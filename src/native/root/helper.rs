@@ -118,8 +118,13 @@ const TOOLS: [&str; 2] = ["iptables", "ip6tables"];
 /// Entry point of the packaged helper binary (see the `root` module). It does
 /// nothing by itself: without an app on the other end of stdin it exits.
 pub fn helper_main() -> io::Result<()> {
-    // SAFETY: SIGHUP is ignored; the closed pipe is what ends the helper.
-    unsafe { signal(1, 1) };
+    // SAFETY: SIGHUP is ignored; the closed pipe is what ends the helper. Some su
+    // daemons ignore SIGCHLD and pass that on, which would hide the results of the
+    // tools run below, so go back to the default.
+    unsafe {
+        signal(1, 1);
+        signal(17, 0);
+    }
     let mut args = std::env::args().skip(1);
     let owner: u32 = args.next().and_then(|a| a.parse().ok()).unwrap_or(0);
     let rules = Rules { owner };

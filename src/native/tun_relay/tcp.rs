@@ -176,6 +176,8 @@ pub struct Tcp {
     /// In-order input was accepted but not yet passed on; see `settle`.
     pub unsettled: bool,
     ack_due: bool,
+    /// `socket` is one end of a socket pair, see `serve`.
+    pub served: bool,
 }
 impl Tcp {
     pub fn new(
@@ -224,6 +226,7 @@ impl Tcp {
             discard: false,
             unsettled: false,
             ack_due: false,
+            served: false,
         }
     }
     pub fn reuse(&self, s: &Segment<'_>) -> bool {
@@ -240,6 +243,7 @@ impl Tcp {
     }
     pub fn interest(&self) -> u32 {
         match self.phase {
+            Phase::Connecting if self.served => IN,
             Phase::Connecting => IN | OUT,
             Phase::Open if self.gate.is_some() => {
                 (if self.send.is_empty() { 0 } else { OUT })
@@ -650,7 +654,16 @@ impl Tcp {
             if mask == 0 {
                 return Ok(());
             }
-            socket.peer_addr()?;
+            if self.served {
+                let mut socket = socket;
+                match socket.read(&mut [0]) {
+                    Ok(0) => return Err(io::ErrorKind::ConnectionRefused.into()),
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+                    other => other?,
+                };
+            } else {
+                socket.peer_addr()?;
+            }
             self.phase = Phase::SynReceived;
             self.active = now;
             self.transmit(SYN | ACK, &[], now, out);
@@ -736,6 +749,7 @@ impl Tcp {
         }
         let idle = now.duration_since(self.active);
         let limit = match self.phase {
+            Phase::Connecting if self.served => 90,
             Phase::Connecting => 20,
             Phase::SynReceived => 30,
             Phase::TimeWait => 60,

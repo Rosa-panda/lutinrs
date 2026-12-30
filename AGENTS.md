@@ -19,6 +19,23 @@ cargo lutinrs apk                       # build and sign; the last line is the A
 Missing tools are named together with the command that installs them. For an
 emulator add `--target x86_64-linux-android`. Install with `adb install -r <APK>`.
 
+## Operate the running app
+
+Every debug build can be read and used from the computer, with no code in the app.
+Prefer this over screenshots and coordinates:
+
+```sh
+cargo lutinrs ui start com.example.app      # then, with one app running:
+cargo lutinrs ui screen                     # the whole page as text, with control names
+cargo lutinrs ui tap save                   # by name, or by the text it shows
+cargo lutinrs ui type host example.com
+cargo lutinrs ui wait 10 "Done"
+```
+
+`cargo lutinrs mcp` serves the same operations as MCP tools. `cargo lutinrs ui --help`
+lists all of them, also those for system dialogs. Give controls named IDs
+(`Id::new("save")`): the names are what you use here.
+
 ## Look things up
 
 ```sh
@@ -68,11 +85,20 @@ another crate.
 | Open a file in another app | `ui::Ui::open_shared_file` | |
 | Installed apps and icons | `ui::Ui::installed_apps` `ui::Node::app_icon` | `query_all_packages = true` |
 | Current network and Wi-Fi changes | `network::current` `network::watch` | `ACCESS_NETWORK_STATE`, optionally `ACCESS_WIFI_STATE` |
+| Which interface is the hotspot, USB or Bluetooth tethering | `network::shared_interfaces` | no permission; empty when off |
 | List local interfaces, IP prefixes and MTU | `native::network_interfaces` `native::NetworkInterface` | feature `socket-io`, Android API 26+, worker thread |
 | Device, mobile and own-app traffic counters and rates | `network::traffic` `network::TrafficSnapshot::delta_since` | `None` is not zero; compare consecutive readings |
 | Send a UTF-8 text or JSON HTTPS POST | `network::post_https` `network::PostResponse` | one explicit write on a worker, `INTERNET`; no retry |
 | Review selected debug request and response bodies between cooperating local apps | `native::body_review::ReviewDesk` `native::body_review::review` | Android/Linux, temporary pairing, client calls on a worker |
 | Ask before allowing a local VPN connection | `native::tun_relay::Route::ask` `native::tun_relay::PendingRoute` | inside `RelayHost::route`, return promptly and answer once |
+| Let the user decide first, then block, relay or handle the connection yourself | `native::tun_relay::Route::ask_with` | as `ask`, with the route used when allowed |
+| Handle an app's TCP connection in process, man-in-the-middle proxy, rewrite bytes | `native::tun_relay::Route::serve` `native::tun_relay::ServedConnection` | the connection arrives as a Unix stream on your worker |
+| TLS client or server over any socket, SNI, ALPN | `tls::connect` `tls::accept` `tls::TlsStream` | worker thread; platform TLS, no dependencies |
+| Create a debugging CA and sign host certificates, decrypt HTTPS | `tls::Authority` `tls::Identity` | the user installs the CA; apps must trust user certificates |
+| Plain blocking TCP connection that bypasses the VPN | `native::net_probe::Probe::connect_tcp` | feature `socket-io`, `INTERNET` |
+| Send text to another app for editing and get it back | `ui::Ui::edit_text_in` `ui::App::text_edited` | result arrives in `text_edited` |
+| Appear in the text selection menu, edit another app's text | `ui::Ui::incoming_text` `ui::Ui::return_text` | `process_text = "menu label"` |
+| Open a system settings page | `ui::Ui::open_settings` | |
 | Server certificate chain, peer IP, resolution, TCP connect and TLS handshake timings | `network::inspect_tls` `network::TlsReport` | one connection on a worker thread, `INTERNET` |
 | HTTPS response status and download rate | `network::check_https` `network::WebMode` `network::WebReport` | one GET on a worker; pass `ctx.cancel_flag()`, `INTERNET` |
 | International domain names, IDN, parse HTTPS authority | `network::ascii_host` `network::ascii_https_url` `network::https_endpoint` | local conversion before DNS or TLS |
@@ -81,7 +107,7 @@ another crate.
 | Round trip statistics and jitter, reverse DNS names | `native::net_probe::PingStats::from_samples` `native::net_probe::ptr_name` | feature `socket-io`; local calculations |
 | Capture this phone's traffic, VPN | `ui::Ui::request_vpn` `ui::Ui::start_vpn` `native::tun_relay::TunRelay` | `vpn = true`, feature `socket-io` |
 | Intercept, rewrite, answer or slow down that traffic | `native::tun_relay` `native::tun_relay::RelayHost` | same; decided per connection |
-| Root: capture every interface, send raw packets, firewall per app, rewrite packets | `native::root` | package `root_helper`; steps in the module docs |
+| Root: capture every interface, send raw packets, firewall per app, rewrite packets | `native::root` `native::root::Root::shared` | package `root_helper`; steps in the module docs |
 | Motion sensors, gyroscope, accelerometer | `native::AppMotionSensors` | events arrive on your Looper thread |
 | Render the whole window yourself | `native::NativeActivityHandler` `rust_native_activity!` | instead of `ui_app!`, not alongside |
 | Anything else Android offers | `ui::Ui::android` `raw::Env` `raw::android` | `unsafe`; read the item first |
@@ -94,7 +120,9 @@ another crate.
    The outcome arrives in an `App` callback. Tell the user about `false`.
 3. Update your state first. Return `Update::Rebuild` to reconcile `view()`, or
    call `ui.set_text`, `ui.list_changed` or `ui.set_canvas` for a local update
-   and return `Update::None`. The next rebuild uses your state again.
+   and return `Update::None`. The next rebuild uses your state again. Exception:
+   an editor keeps the typed text while its described text is unchanged; clear it
+   with `ui.set_text(ID, "")`.
 4. IDs are positive and unique on a screen. Colors are `0xAARRGGBB`: without the
    leading `ff` they are transparent. Sizes are dp.
 5. To fill the rest of a column use `.height(0).weight(1.)`. Lists and images

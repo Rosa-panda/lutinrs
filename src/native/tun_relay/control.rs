@@ -21,6 +21,8 @@ pub enum Route {
     Forward,
     Shape(Shaper),
     Intercept(InterceptOptions),
+    /// Made by [`Route::serve`]: this process is the server.
+    Serve(super::serve::Endpoint),
 }
 
 /// Simulated network conditions: delay, jitter, loss and bandwidth.
@@ -368,7 +370,8 @@ impl Workers {
     ) -> io::Result<Option<Box<Gate>>> {
         let (shaper, policy) = match route {
             Route::Forward => return Ok(None),
-            Route::Reject => return Err(io::Error::from_raw_os_error(13)),
+            // `Serve` never reaches this: the relay opens its endpoint first.
+            Route::Reject | Route::Serve(_) => return Err(io::Error::from_raw_os_error(13)),
             Route::Shape(s) => (s, None),
             Route::Intercept(o) => {
                 check_timeout(o.timeout)?;

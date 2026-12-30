@@ -1,6 +1,7 @@
 use super::*;
 use crate::ui::{
     diff::{self, Op},
+    outline::clickable,
     vector::Drawing,
     Picture,
 };
@@ -68,6 +69,25 @@ impl State {
             }
         }
     }
+    /// Give the lists of a fresh description the counts they are mounted with.
+    pub(super) fn refresh_counts(&self, page: &mut Node) {
+        fn update(n: &mut Node, tree: &Node) {
+            if let Kind::List { count, .. } = &mut n.kind {
+                if let Some(Kind::List { count: now, .. }) = find(tree, n.id).map(|n| &n.kind) {
+                    *count = *now;
+                }
+            }
+            n.children.iter_mut().for_each(|child| update(child, tree));
+        }
+        if let Ok(mounted) = self.mounted.try_borrow() {
+            if let Some((_, tree, ..)) = mounted.as_ref() {
+                update(page, tree);
+            }
+        }
+    }
+    pub(super) fn density(&self) -> Option<f32> {
+        self.mounted.try_borrow().ok()?.as_ref().map(|(_, _, density, _)| *density)
+    }
     pub(super) fn canvas_density(&self, id: i32) -> Option<f32> {
         let mounted = self.mounted.try_borrow().ok()?;
         let (_, tree, density, _) = mounted.as_ref()?;
@@ -96,9 +116,6 @@ impl State {
             }
         }
     }
-}
-fn clickable(n:&Node)->bool {
-    n.id>0 && matches!(n.kind,Kind::Button|Kind::Row|Kind::Column|Kind::Switch(_)|Kind::Canvas(_)|Kind::AppIcon(_)|Kind::Image(_))
 }
 fn target(n:&Node)->bool {n.touch_target || matches!(n.kind,Kind::Button|Kind::Switch(_)) || (n.id>0 && matches!(n.kind,Kind::Canvas(_)|Kind::Image(_)|Kind::AppIcon(_)))}
 fn target_size(n:&Node,v:i32)->i32 {if target(n)&&v>0 {v.max(48)}else{v}}

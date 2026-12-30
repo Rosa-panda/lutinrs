@@ -17,6 +17,8 @@ use std::{
 mod tls;
 #[path = "network_web.rs"]
 mod web;
+#[path = "tls_engine.rs"]
+pub(crate) mod tls_engine;
 pub(crate) use tls::inspect_tls;
 
 const CM: &CStr = c"android/net/ConnectivityManager";
@@ -354,6 +356,34 @@ impl Frame<'_, '_> {
                 None
             },
         }))
+    }
+    /// The tethering state is a sticky broadcast: registering no receiver returns it.
+    pub(super) fn shared_interfaces(&self) -> net::Result<Vec<String>> {
+        let read = || -> Result<Vec<String>> {
+            let j = &self.j;
+            let action = new_key(j.0, "android.net.conn.TETHER_STATE_CHANGED")?;
+            let filter = j.construct(c"android/content/IntentFilter", c"(Ljava/lang/String;)V", &[obj(action.ptr)])?;
+            let state = optional(j.call(
+                self.activity,
+                c"android/content/Context",
+                c"registerReceiver",
+                c"(Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;)Landroid/content/Intent;",
+                &[null(), obj(filter.ptr)],
+            ))?;
+            // Never sent since the start: nothing has been shared yet.
+            let Some(state) = state else { return Ok(Vec::new()) };
+            let extra = new_key(j.0, "tetherArray")?;
+            let names = optional(j.call(
+                state.ptr,
+                c"android/content/Intent",
+                c"getStringArrayListExtra",
+                c"(Ljava/lang/String;)Ljava/util/ArrayList;",
+                &[obj(extra.ptr)],
+            ))?;
+            let Some(names) = names else { return Ok(Vec::new()) };
+            (0..j.list_len(names.ptr)?.clamp(0, 64)).map(|i| string(j.list_get(names.ptr, i)?)).collect()
+        };
+        checked(self.j.0, read().map_err(Into::into))
     }
     pub(super) fn read_network(&self) -> net::Result<Option<NetworkInfo>> {
         if !self.granted(NETWORK_PERMISSION) {

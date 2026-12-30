@@ -185,6 +185,25 @@ pub fn current(ui: &Ui<'_>) -> Result<Option<NetworkInfo>> {
     ui.0.network_current()
 }
 
+/// Interfaces on which this device shares its connection right now, as Android
+/// reports them: Wi-Fi hotspot, USB, Bluetooth or Ethernet tethering. Empty when
+/// sharing is off. Names and addresses do not tell: a hotspot may well be `wlan0`
+/// and uses a random subnet. No permission is needed.
+///
+/// Match the names with [`network_interfaces`](crate::native::network_interfaces)
+/// for addresses and indices.
+/// ```
+/// use lutin_android_bridge::{network, ui::Ui};
+/// fn hotspot_is_on(ui: &Ui) -> bool {
+///     network::shared_interfaces(ui).is_ok_and(|names| !names.is_empty())
+/// }
+/// ```
+#[doc(alias = "tethering")]
+#[doc(alias = "hotspot")]
+pub fn shared_interfaces(ui: &Ui<'_>) -> Result<Vec<String>> {
+    ui.0.network_shared()
+}
+
 /// Subscription to default network, capability and link changes. Keep it in
 /// your App, not a static. Drop unregisters it. Requires ACCESS_NETWORK_STATE.
 /// ```

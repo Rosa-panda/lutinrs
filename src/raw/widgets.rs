@@ -213,11 +213,30 @@ impl Platform for Frame<'_, '_> {
         };
         self.start_request(Request::Export(file), mime, name)
     }
+    fn edit_text_in(&self, package: &str, label: &str, text: &str) -> bool {
+        handoff::fits(text) && self.start_request(Request::Text(text.into()), package, label)
+    }
+    fn incoming_text(&self) -> Option<crate::ui::IncomingText> {
+        self.received_text().unwrap_or_else(|e| {
+            report(self.j.0, &e);
+            None
+        })
+    }
+    fn return_text(&self, text: &str) -> bool {
+        handoff::fits(text) && self.answer_text(text).map_err(|e| report(self.j.0, &e)).is_ok()
+    }
+    fn open_settings(&self, action: &str) -> bool {
+        action.starts_with("android.settings.")
+            && self.settings_screen(action).map_err(|e| report(self.j.0, &e)).is_ok()
+    }
     fn network_current(&self) -> crate::network::Result<Option<crate::network::NetworkInfo>> {
         self.read_network()
     }
     fn network_watch(&self) -> crate::network::Result<crate::network::NetworkWatch> {
         self.watch_network()
+    }
+    fn network_shared(&self) -> crate::network::Result<Vec<String>> {
+        self.shared_interfaces()
     }
     fn request_vpn(&self) -> bool {
         self.request_consent().unwrap_or_else(|e| {
@@ -269,6 +288,7 @@ impl Platform for Frame<'_, '_> {
         &self.screen.files
     }
     fn toast(&self, text: &str) {
+        remote::toasted(text);
         let env = self.j.0;
         if let Ok(Some(main)) = env.android_main_thread() {
             if let Err(e) = unsafe { main.show_toast(self.activity, text, ToastLength::Short) } {
@@ -410,6 +430,8 @@ mod layout;
 mod list;
 #[path = "widget_wake.rs"]
 mod wake;
+#[path = "widget_remote.rs"]
+mod remote;
 #[path = "widget_results.rs"]
 mod results;
 #[path = "network_android.rs"]
@@ -418,6 +440,8 @@ pub(super) mod network;
 mod vpn;
 #[path = "widget_storage.rs"]
 mod storage;
+#[path = "widget_handoff.rs"]
+mod handoff;
 use results::{Pending, Request, Response};
 
 struct Screen {
@@ -684,6 +708,7 @@ impl<A: App + Default> NativeActivityHandler for UiHost<A> {
         let vm = VM.get().ok_or(NativeActivityError::AppRejected)?;
         let state =
             Screen::create::<A>(&env, ctx.activity()?, vm).inspect_err(|e| report(&env, e))?;
+        remote::start(&env, ctx.activity()?);
         // Never reconstruct an export from a path or resurrect a previous
         // Activity's grant. Reserve its code and surface the interruption.
         if let [b'U', b'I', 1, lo, hi, pending] = *saved {
@@ -708,6 +733,7 @@ impl<A: App + Default> NativeActivityHandler for UiHost<A> {
         let result = match event {
             ActivityEvent::Resume if !self.0.resumed.replace(true) => {
                 vpn::watch(&self.0.wake.waker);
+                remote::watch(&self.0.wake.waker);
                 if self.0.interrupted.replace(false) {
                     if let Ok(activity) = ctx.activity() {
                         Frame {
@@ -947,6 +973,7 @@ fn deliver(env: &Env<'_>, receiver: Obj, event: Event) -> Result<()> {
             }
             Event::Wake => {
                 screen.wake.waker.begin_delivery();
+                remote::deliver(&frame, &mut **app)?;
                 match screen.actions.deliver(&mut **app, &ui) {
                     Update::Finish=>Update::Finish,
                     edits=>match app.wake(&ui) {Update::None=>edits, other=>other},
@@ -957,6 +984,7 @@ fn deliver(env: &Env<'_>, receiver: Obj, event: Event) -> Result<()> {
                 Some(Response::PrepareVpn) => app.vpn_permission(false, &ui),
                 Some(Response::Vpn(granted)) => app.vpn_permission(granted, &ui),
                 Some(Response::Document(event)) => app.document(event, &ui),
+                Some(Response::Text(text)) => app.text_edited(text, &ui),
                 Some(Response::Permission(name, granted)) => {
                     app.permission(&name, granted && frame.granted(&name), &ui)
                 }

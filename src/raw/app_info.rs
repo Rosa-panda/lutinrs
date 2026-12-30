@@ -15,6 +15,8 @@ pub struct AppInfo {
     pub version_name: Option<String>,
     pub version_code: i64,
     pub target_sdk: i32,
+    /// Built for debugging, like every package from `cargo lutinrs apk`.
+    pub debuggable: bool,
 }
 
 impl<'thread> Env<'thread> {
@@ -80,6 +82,8 @@ impl<'thread> Env<'thread> {
                 c"targetSdkVersion",
             )
         }?;
+        // SAFETY: as above; `flags` is an int, FLAG_DEBUGGABLE is 2.
+        let flags = unsafe { int_field(self, application.ptr, &application_class, c"flags") }?;
         // SAFETY: known public Context getter returns PackageManager.
         let manager = unsafe {
             object_no_args(
@@ -139,6 +143,7 @@ impl<'thread> Env<'thread> {
             version_name,
             version_code,
             target_sdk,
+            debuggable: flags & 2 != 0,
         })
     }
 }

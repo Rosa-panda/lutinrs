@@ -15,8 +15,11 @@ pub(super) enum Request {
     Export(File),
     Permission(String, bool), // true: continue to system VPN consent
     Vpn,
+    /// For another app's screen; `mime` and `name` carry its package and a label.
+    Text(String),
 }
 pub(super) enum Response {
+    Text(Option<String>),
     PrepareVpn,
     Vpn(bool),
     Document(DocumentEvent),
@@ -73,6 +76,13 @@ impl Frame<'_, '_> {
                         .pending
                         .replace(Some(Pending::Waiting(code, request)));
                     self.prepare_vpn(code)
+                }
+                Request::Text(ref text) => {
+                    let text = text.clone();
+                    screen
+                        .pending
+                        .replace(Some(Pending::Waiting(code, request)));
+                    self.send_text(code, mime, name, &text)
                 }
                 Request::Permission(ref permission, _) => {
                     let name = permission.clone();
@@ -247,6 +257,9 @@ fn handle(
             (Request::Vpn, Reply::Picker(status, _)) => {
                 Ok(Pending::Ready(Response::Vpn(status == -1)))
             }
+            (Request::Text(_), Reply::Picker(status, data)) => {
+                Ok(Pending::Ready(Response::Text(handoff::returned_text(env, status, data)?)))
+            }
             (Request::Permission(name, vpn), Reply::Permission(names, results)) => {
                 let granted = if let (Some(names), Some(results)) = (names, results) {
                     let p = env.borrow_permission_results(i32::from(code), names, results, 1)?;
@@ -320,6 +333,7 @@ fn receive(raw: *mut c_void, owner: *mut c_void, code: i32, reply: Reply) {
             let denial = match &request {
                 Request::Vpn | Request::Permission(_, true) => Some(Response::Vpn(false)),
                 Request::Permission(name, false) => Some(Response::Permission(name.clone(), false)),
+                Request::Text(_) => Some(Response::Text(None)),
                 _ => None,
             };
             let pending = handle(&env, &activity, code, request, reply).unwrap_or_else(|e| {

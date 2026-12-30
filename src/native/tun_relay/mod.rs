@@ -7,7 +7,8 @@
 //! decides per connection: refuse it, ask for permission before opening a socket
 //! with [`Route::ask`], simulate a slow or lossy network, or offer
 //! its content to `RelayHost::intercept`, which passes, drops, rewrites or
-//! answers it, now or minutes later from another thread. Paused connections are
+//! answers it, now or minutes later from another thread. [`Route::serve`] hands
+//! the whole connection to a thread of yours, as a debugging proxy needs. Paused connections are
 //! held by TCP flow control and bounded queues; the others are not affected.
 //!
 //! Content is what the app put on the wire: TLS stays encrypted. TCP content is
@@ -51,6 +52,8 @@
 mod admit;
 mod ask;
 pub use ask::PendingRoute;
+mod serve;
+pub use serve::{Endpoint, ServedConnection};
 mod control;
 use control::Gate;
 pub use control::{
@@ -667,6 +670,7 @@ impl Relay {
             return;
         }
         let mut result = d.result;
+        let mut served = false;
         if let Some(question) = p.policy.as_ref().and_then(ask::Registration::question) {
             // A timely policy return transferred the deadline to the question.
             // Even a reply sent before the callback returned is picked up here.
@@ -686,6 +690,16 @@ impl Relay {
         }
         let result = match result {
             Ok(admit::Approval::Socket(fd)) => Ok(fd),
+            Ok(admit::Approval::Policy(Route::Serve(end))) => {
+                let seed = self.random.hash_one((k, id));
+                end.open(k.protocol).and_then(|(fd, shaper)| {
+                    if let Some(shaper) = shaper {
+                        p.gate = self.workers.gate(p.info, Route::Shape(shaper), seed)?;
+                    }
+                    served = true;
+                    Ok(fd)
+                })
+            }
             Ok(admit::Approval::Policy(route)) => {
                 let seed = self.random.hash_one((k, id));
                 let opened = self.workers.gate(p.info, route, seed).and_then(|gate| {
@@ -728,6 +742,7 @@ impl Relay {
             }
             let mut tcp = Tcp::new(socket, k, &s, isn, now, self.out.mtu);
             tcp.gate = gate;
+            tcp.served = served;
             Transport::Tcp(Box::new(tcp))
         } else {
             Transport::Udp(Datagram {

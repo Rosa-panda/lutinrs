@@ -167,14 +167,15 @@ const CLOSED: u8 = 3;
 
 enum Choice {
     Allow,
-    Shape(Shaper),
+    Route(Route),
     Reject,
 }
 
 pub(super) struct Question {
     pub until: Instant,
     allow_on_timeout: bool,
-    shaper: Option<Shaper>,
+    /// What approval means unless the answer says otherwise.
+    allowed: Route,
     returned: AtomicBool,
     state: AtomicU8,
     choice: OnceLock<Choice>,
@@ -194,15 +195,14 @@ impl Question {
         if now >= self.until {
             let _ = self.state.compare_exchange(WAITING, DEFAULT, Ordering::AcqRel, Ordering::Acquire);
         }
-        let allowed = || self.shaper.clone().map_or(Route::Forward, Route::Shape);
         match self.state.load(Ordering::Acquire) {
             WAITING => None,
             ANSWERED => Some(match self.choice.get()? {
-                Choice::Allow => allowed(),
-                Choice::Shape(shaper) => Route::Shape(shaper.clone()),
+                Choice::Allow => self.allowed.clone(),
+                Choice::Route(route) => route.clone(),
                 Choice::Reject => Route::Reject,
             }),
-            DEFAULT if self.allow_on_timeout => Some(allowed()),
+            DEFAULT if self.allow_on_timeout => Some(self.allowed.clone()),
             _ => Some(Route::Reject),
         }
     }
@@ -223,7 +223,20 @@ impl Route {
     /// mandatory. At most 64 questions per relay, capped at half its descriptor
     /// budget. `WouldBlock` means the caller must choose a route now.
     pub fn ask(wait: Duration, allow_on_timeout: bool) -> io::Result<(Self, PendingRoute)> {
-        Self::prompt(wait, allow_on_timeout, None)
+        Self::ask_with(wait, allow_on_timeout, Self::Forward)
+    }
+
+    /// Ask as in [`Route::ask`]; every approval, including the default one on
+    /// expiry or drop, then takes the route `allowed`: shape, intercept or
+    /// [serve](Route::serve) the connection. With `Serve`, wait for
+    /// [`ServedConnection::admitted`](super::ServedConnection::admitted) before
+    /// contacting the server.
+    pub fn ask_with(
+        wait: Duration,
+        allow_on_timeout: bool,
+        allowed: Self,
+    ) -> io::Result<(Self, PendingRoute)> {
+        Self::prompt(wait, allow_on_timeout, allowed)
     }
 
     /// Ask as in [`Route::ask`], retaining a live TCP or UDP [`Shaper`] for all
@@ -235,13 +248,13 @@ impl Route {
         allow_on_timeout: bool,
         shaper: Shaper,
     ) -> io::Result<(Self, PendingRoute)> {
-        Self::prompt(wait, allow_on_timeout, Some(shaper))
+        Self::prompt(wait, allow_on_timeout, Self::Shape(shaper))
     }
 
     fn prompt(
         wait: Duration,
         allow_on_timeout: bool,
-        shaper: Option<Shaper>,
+        allowed: Self,
     ) -> io::Result<(Self, PendingRoute)> {
         if !(Duration::from_millis(1)..=Duration::from_secs(60)).contains(&wait) {
             return Err(io::Error::new(ErrorKind::InvalidInput, "连接询问时限须为 1 毫秒到 60 秒"));
@@ -251,7 +264,10 @@ impl Route {
             io::Error::new(ErrorKind::InvalidInput, "请在 RelayHost::route 回调内询问本次连接")
         })?;
         link.check(false)?;
-        if shaper.is_some() {
+        if matches!(allowed, Self::Reject) {
+            return Err(io::Error::new(ErrorKind::InvalidInput, "获准后的路由不能是拒绝"));
+        }
+        if !matches!(allowed, Self::Forward) {
             link.check_shaper()?;
         }
         if link.question.get().is_some() {
@@ -264,7 +280,7 @@ impl Route {
         let q = Question {
             until: deadline,
             allow_on_timeout,
-            shaper,
+            allowed,
             returned: AtomicBool::new(false),
             state: AtomicU8::new(WAITING),
             choice: OnceLock::new(),
@@ -304,7 +320,7 @@ impl PendingRoute {
     /// Authorize TCP or UDP with an existing live [`Shaper`]. An unsupported
     /// protocol leaves the question open for a plain allow or reject.
     pub fn allow_with_shaper(&self, shaper: Shaper) -> io::Result<()> {
-        self.commit(Some(Choice::Shape(shaper)))
+        self.commit(Some(Choice::Route(Route::Shape(shaper))))
     }
     /// Refuse this flow without creating an upstream socket.
     pub fn reject(&self) -> io::Result<()> {
@@ -326,7 +342,7 @@ impl PendingRoute {
         let link = self.open()?;
         let q = link.question.get().ok_or_else(closed)?;
         let state = if let Some(choice) = choice {
-            if matches!(choice, Choice::Shape(_)) {
+            if matches!(choice, Choice::Route(_)) {
                 link.check_shaper()?;
             }
             q.choice.set(choice).map_err(|_| answered())?;

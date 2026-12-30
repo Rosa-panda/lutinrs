@@ -561,7 +561,7 @@ pub use java_surface_texture::AppSurfaceTextureProducer;
 #[cfg(target_os = "android")]
 mod widgets;
 #[cfg(target_os = "android")]
-pub(crate) use widgets::network::inspect_tls;
+pub(crate) use widgets::network::{inspect_tls, tls_engine};
 #[cfg(target_os = "android")]
 #[doc(hidden)]
 pub use widgets::UiHost;

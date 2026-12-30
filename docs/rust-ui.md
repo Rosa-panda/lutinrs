@@ -92,6 +92,28 @@ requests cancellation and discards the result. Existing serial workers can
 instead publish to their own queues, then call `ui.waker()`'s cloned handle
 from the worker. Wakeups coalesce: drain all ready results on each wake.
 
+## Operate an app from the computer
+
+Debuggable packages, which is what `cargo lutinrs apk` builds, listen on the local
+socket `@<package>.lutinrs`. It is reachable through adb only, and the app answers
+only adb's shell, root and itself. Release packages do not open it.
+
+`cargo lutinrs ui REQUEST..` sends one request and prints the page after it.
+`cargo lutinrs mcp [-s SERIAL] [-p PACKAGE]` is the same as an MCP server; register it
+with an AI client as a stdio server with the library checkout as working directory.
+
+* Requests run on the UI thread through the same `App` callbacks as touch and
+  keyboard, so `click`, `row_click`, `edited`, `back`, `drag` and `pointer` see no
+  difference. A disabled control is refused.
+* A page is described from `App::view()` and `App::row()`, so it includes what is
+  scrolled out of view. Controls appear as `kind name flags "text"`; the name is
+  the `Id` name with `:index`, or the plain number. Give icons a `description`.
+* A tap by text needs exactly one match, otherwise the reply lists the candidates.
+  Without a matching control it looks through the rows of the lists.
+* Toasts are shown with the page for four seconds.
+* While a permission dialog, a file picker or another app is in front, the app does
+  not answer. Use `device-screen`, `device-tap` and `shot` for those.
+
 ## Virtual lists
 
 In a column use `Node::list(id, count, row_height_dp).fast_scroll().height(0).weight(1.)`.
@@ -145,7 +167,7 @@ the emulator. It handles one `ui_app!` cdylib with one Activity.
 Opt in under `[package.metadata.android]` and build with `cargo lutinrs apk`. Declare
 only what the app uses. `foreground_services = ["microphone"]` adds the
 foreground service and notification declarations, **not** `RECORD_AUDIO`.
-The other supported types are `dataSync` and `mediaPlayback`. Obtain notification
+The other supported types are `dataSync`, `mediaPlayback` and `specialUse`. Obtain notification
 and type-specific permissions before starting from the visible Activity.
 
 * `ui.start_foreground(kind, notification, worker)` runs the worker independently

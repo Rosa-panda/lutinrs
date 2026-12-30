@@ -53,7 +53,7 @@ pub(super) fn uid() -> u32 {
     unsafe { geteuid() }
 }
 
-pub(super) fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
+pub(crate) fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
     let mut peer = Credentials { pid: 0, uid: 0, gid: 0 };
     let mut len = size_of::<Credentials>() as u32;
     // SAFETY: SOL_SOCKET/SO_PEERCRED writes at most len bytes into a native ucred.

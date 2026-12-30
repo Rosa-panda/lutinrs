@@ -100,6 +100,9 @@ impl Span {
 #[cfg(any(target_os = "android", test))]
 #[path = "raw/widget_diff.rs"]
 pub(crate) mod diff;
+#[cfg(any(target_os = "android", test))]
+#[path = "raw/widget_outline.rs"]
+pub(crate) mod outline;
 
 #[path = "raw/widget_canvas.rs"]
 pub mod vector;
@@ -202,6 +205,10 @@ pub trait App: 'static {
     fn vpn_permission(&mut self, _granted: bool, _ui: &Ui<'_>) -> Update {
         Update::None
     }
+    /// Result of `Ui::edit_text_in`; `None` if the user canceled.
+    fn text_edited(&mut self, _text: Option<String>, _ui: &Ui<'_>) -> Update {
+        Update::None
+    }
     /// Result of `Ui::request_permission`, rechecked at delivery time.
     fn permission(&mut self, name: &str, granted: bool, ui: &Ui<'_>) -> Update {
         match name {
@@ -272,10 +279,17 @@ pub(crate) trait Platform {
     fn open_shared_file(&self, path: &FilePath) -> bool;
     fn open_document(&self, mime: &str) -> bool;
     fn export_document(&self, source: &FilePath, mime: &str, name: &str) -> bool;
+    fn edit_text_in(&self, _package: &str, _label: &str, _text: &str) -> bool { false }
+    fn incoming_text(&self) -> Option<IncomingText> { None }
+    fn return_text(&self, _text: &str) -> bool { false }
+    fn open_settings(&self, _action: &str) -> bool { false }
     fn network_current(&self) -> crate::network::Result<Option<crate::network::NetworkInfo>> {
         Err(crate::network::Error::Unsupported)
     }
     fn network_watch(&self) -> crate::network::Result<crate::network::NetworkWatch> {
+        Err(crate::network::Error::Unsupported)
+    }
+    fn network_shared(&self) -> crate::network::Result<Vec<String>> {
         Err(crate::network::Error::Unsupported)
     }
     fn request_vpn(&self) -> bool;
@@ -310,9 +324,66 @@ pub(crate) trait Platform {
     }
     fn finish(&self);
 }
+/// Text another app asked this one to process, see [`Ui::incoming_text`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IncomingText {
+    pub text: String,
+    /// What the caller calls it, possibly empty.
+    pub label: String,
+    /// The caller does not take a changed text back.
+    pub read_only: bool,
+    /// Package that waits for the result, as reported by Android.
+    pub caller: Option<String>,
+}
+/// Longest text for [`Ui::edit_text_in`] and [`Ui::return_text`], in UTF-16 units.
+pub const MAX_HANDOFF_TEXT: usize = 200_000;
+
 /// A scoped handle to the current Activity. Never send it to a worker.
 pub struct Ui<'a>(pub(crate) &'a dyn Platform);
 impl Ui<'_> {
+    /// Hand a text to a screen of another app and get the edited text back in
+    /// [`App::text_edited`]. Uses Android's `ACTION_PROCESS_TEXT`, so any app that
+    /// offers it works, across app UIDs and without a permission. `package` picks
+    /// the app; empty lets the user choose. `label` is shown by apps built with
+    /// this library. False if nothing was opened or the text is too long.
+    ///
+    /// ```
+    /// # use lutin_android_bridge::ui::*;
+    /// struct Client { body: String }
+    /// impl App for Client {
+    ///     fn view(&self) -> Node { Node::text(&*self.body).id(1) }
+    ///     fn click(&mut self, _: i32, ui: &Ui) -> Update {
+    ///         ui.edit_text_in("com.example.editor", "Request body", &self.body);
+    ///         Update::None
+    ///     }
+    ///     fn text_edited(&mut self, text: Option<String>, _: &Ui) -> Update {
+    ///         if let Some(text) = text { self.body = text; } // None: canceled
+    ///         Update::Rebuild
+    ///     }
+    /// }
+    /// ```
+    #[doc(alias = "activity result")]
+    pub fn edit_text_in(&self, package: &str, label: &str, text: &str) -> bool {
+        self.0.edit_text_in(package, label, text)
+    }
+    /// The text this screen was opened with by another app, or by "process text"
+    /// in the text selection menu. Declare the entry in Cargo.toml with
+    /// `process_text = "Menu label"` under `[package.metadata.android]`. Check it
+    /// in `App::init`; answer with [`return_text`](Self::return_text) and `Finish`.
+    pub fn incoming_text(&self) -> Option<IncomingText> {
+        self.0.incoming_text()
+    }
+    /// Set the result for the waiting caller of [`incoming_text`](Self::incoming_text);
+    /// it is delivered once this screen finishes ([`Update::Finish`]). Finishing
+    /// without calling this means canceled.
+    pub fn return_text(&self, text: &str) -> bool {
+        self.0.return_text(text)
+    }
+    /// Open one of Android's settings screens, such as
+    /// `android.settings.SECURITY_SETTINGS`. False if the device has no such screen.
+    pub fn open_settings(&self, action: &str) -> bool {
+        self.0.open_settings(action)
+    }
     /// Launch a system picker on explicit user action. True means dispatched,
     /// not completed. The result is delivered to `App::document` on the UI thread.
     pub fn open_document(&self, mime: &str) -> bool {
@@ -386,6 +457,9 @@ impl Ui<'_> {
     pub fn read(&self, id: impl Into<i32>) -> Option<String> {
         self.0.read(id.into())
     }
+    /// Set the text of one mounted text, button or editor without a rebuild. On an
+    /// editor this replaces what the user typed, which an unchanged [`Node::edit`]
+    /// description does not.
     pub fn set_text(&self, id: impl Into<i32>, text: &str) {
         self.0.set_text(id.into(), text)
     }
@@ -639,6 +713,11 @@ impl Node {
             ..Self::new(Kind::Button)
         }
     }
+    /// A text field. Read what the user typed with [`Ui::read`].
+    ///
+    /// A rebuild replaces the typed text only when `text` differs from the previous
+    /// description, so a draft survives redraws. To clear or reset a field whose
+    /// described text stays the same, call [`Ui::set_text`] or change its `key`.
     pub fn edit(id: impl Into<i32>, text: impl Into<String>, hint: impl Into<String>) -> Self {
         Self {
             id: id.into(),

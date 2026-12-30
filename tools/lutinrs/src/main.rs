@@ -9,6 +9,8 @@ use std::{
 };
 
 mod doctor;
+mod mcp;
+mod remote;
 mod private_service_callback;
 mod private_service_component;
 mod project;
@@ -76,6 +78,33 @@ enum Command {
     /// Check the Android build environment and print how to fix what is missing.
     #[command(display_order = 3)]
     Doctor,
+    /// Operate a running app over adb: read its page as text, tap, type, wait.
+    ///
+    /// Requests: `screen`, `tap TARGET`, `hold TARGET`, `row LIST N [ACTION]`,
+    /// `rows LIST FROM COUNT [CONTAINING]`, `type FIELD TEXT`, `submit FIELD`, `read FIELD`,
+    /// `scroll LIST N`, `drag TARGET X Y`, `touch TARGET "X Y".."`, `back`, `wait SECONDS TEXT`,
+    /// `start [PACKAGE]`, `apps`. TARGET is a control name or text it shows; LIST may be ""
+    /// when the page has one list. For the whole device: `shot FILE.png`,
+    /// `device-screen`, `device-tap TEXT`, `device-tap X Y`, `device-key KEY`.
+    #[command(display_order = 4)]
+    Ui {
+        /// Device serial, needed when several are connected.
+        #[arg(short, long)]
+        serial: Option<String>,
+        /// Package name, needed when several apps are running.
+        #[arg(short, long)]
+        package: Option<String>,
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        request: Vec<String>,
+    },
+    /// Serve the same operations to an AI as an MCP server on stdin and stdout.
+    #[command(display_order = 5)]
+    Mcp {
+        #[arg(short, long)]
+        serial: Option<String>,
+        #[arg(short, long)]
+        package: Option<String>,
+    },
     /// Emit tab-separated minimum API eligibility, without querying a device.
     Capabilities {
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
@@ -132,6 +161,26 @@ fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             doctor::require(&target, level)?;
             ui_apk::build(&target)?;
         }
+        Command::Ui { serial, package, request } => {
+            let mut device = remote::Device::new(serial, package);
+            let parts: Vec<&str> = request.iter().map(String::as_str).collect();
+            let text = match parts[..] {
+                ["apps"] => device.apps()?.join("\n"),
+                ["start"] => device.start(None)?,
+                ["start", package] => device.start(Some(package.into()))?,
+                ["shot", file] => {
+                    std::fs::write(file, device.screenshot()?)?;
+                    String::new()
+                }
+                ["device-screen"] => device.device_screen()?,
+                ["device-tap", x, y] => device.device_tap(x.parse()?, y.parse()?).map(|()| String::new())?,
+                ["device-tap", text] => device.device_tap_text(text).map(|()| String::new())?,
+                ["device-key", key] => device.device_key(key).map(|()| String::new())?,
+                _ => device.ask(&parts)?,
+            };
+            println!("{}", text.trim_end());
+        }
+        Command::Mcp { serial, package } => mcp::serve(remote::Device::new(serial, package))?,
         Command::Doctor => {
             let level = doctor::target_sdk(&std::env::current_dir()?).unwrap_or(35);
             doctor::require("aarch64-linux-android", level)?;

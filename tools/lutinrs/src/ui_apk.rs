@@ -194,6 +194,18 @@ pub fn build(target: &str) -> Result<()> {
         xml
     };
     let mut xml = xml;
+    if let Some(label) = android.get("process_text") {
+        let label = label.as_str().ok_or("process_text must be a string, the menu label")?;
+        let label = label.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;");
+        // The same screen under a second name, with the platform's text contract.
+        // NativeActivity looks for its library in the metadata of the name it was started by.
+        xml = xml.replacen("</application>", &format!(r#"<activity-alias android:name="dev.lutinrs.ui.ProcessText"
+            android:targetActivity="dev.lutinrs.ui.ResultActivity" android:exported="true" android:label="{label}">
+            <meta-data android:name="android.app.lib_name" android:value="{library}"/>
+            <intent-filter><action android:name="android.intent.action.PROCESS_TEXT"/>
+            <category android:name="android.intent.category.DEFAULT"/><data android:mimeType="text/plain"/></intent-filter>
+        </activity-alias></application>"#), 1);
+    }
     if !helpers.is_empty() {
         if xml.contains("android:extractNativeLibs=") {
             xml = xml.replace(
@@ -228,6 +240,7 @@ pub fn build(target: &str) -> Result<()> {
     for kind in &services {
         permission(match *kind {
             "dataSync" => "FOREGROUND_SERVICE_DATA_SYNC",
+            "specialUse" => "FOREGROUND_SERVICE_SPECIAL_USE",
             "mediaPlayback" => "FOREGROUND_SERVICE_MEDIA_PLAYBACK",
             "microphone" => "FOREGROUND_SERVICE_MICROPHONE",
             _ => return Err(format!("unsupported foreground service: {kind}").into()),
@@ -253,7 +266,13 @@ pub fn build(target: &str) -> Result<()> {
         )?;
     }
     if !services.is_empty() {
-        xml = xml.replacen("</application>",&format!(r#"<service android:name="dev.lutinrs.ui.WorkerService" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="{}"/></application>"#, services.join("|")),1);
+        // Android 14+ wants a reason next to specialUse, shown to store reviewers.
+        let reason = if services.contains(&"specialUse") {
+            r#"<property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="user-started long-running work"/>"#
+        } else {
+            ""
+        };
+        xml = xml.replacen("</application>",&format!(r#"<service android:name="dev.lutinrs.ui.WorkerService" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="{}">{reason}</service></application>"#, services.join("|")),1);
         dex_count += 1;
         fs::write(
             dir.join(format!("classes{dex_count}.dex")),

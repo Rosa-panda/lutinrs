@@ -169,6 +169,21 @@ impl Probe<'_> {
         }
         Ok(out.into_iter().flatten().collect())
     }
+    /// Open one TCP connection within this probe's time budget and return it as
+    /// an ordinary blocking stream. Unlike `TcpStream::connect_timeout` it can be
+    /// canceled and calls [`Probe::on_socket`] first, so a VPN app can protect it.
+    /// ```no_run
+    /// use lutin_android_bridge::native::net_probe::Probe;
+    /// let stream = Probe::default().connect_tcp(([127,0,0,1], 8080).into())?;
+    /// # Ok::<(),std::io::Error>(())
+    /// ```
+    pub fn connect_tcp(&self, endpoint: SocketAddr) -> io::Result<TcpStream> {
+        target(endpoint.ip())?;
+        let stream = self.connect(endpoint)?;
+        stream.set_nonblocking(false)?;
+        let _ = stream.set_nodelay(true);
+        Ok(stream)
+    }
     pub(super) fn connect(&self, addr: SocketAddr) -> io::Result<TcpStream> {
         let (s, status) = sys::stream(self, addr, false)?;
         status?;

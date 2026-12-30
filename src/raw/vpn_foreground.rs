@@ -1,5 +1,5 @@
 //! Foreground work independent of the Activity. Opt in with e.g.
-//! `foreground_services = ["dataSync", "mediaPlayback", "microphone"]` under
+//! `foreground_services = ["dataSync", "mediaPlayback", "microphone", "specialUse"]` under
 //! `[package.metadata.android]`. Only declare types the application actually uses.
 //! Android still enforces type-specific permissions and time limits.
 use std::sync::{Arc, Mutex};
@@ -9,6 +9,10 @@ pub enum ServiceType {
     DataSync,
     MediaPlayback,
     Microphone,
+    /// Long-running work of no other type, such as keeping a firewall active.
+    /// `dataSync` is limited to six hours a day from Android 15; this is not. App
+    /// stores ask for a justification. Declare `foreground_services = ["specialUse"]`.
+    SpecialUse,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServiceState {

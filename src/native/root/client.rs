@@ -260,6 +260,21 @@ impl Root {
             other => other,
         }
     }
+    /// The channel every root feature of this app shares, opened like [`Self::open`]
+    /// when nobody holds it. Features that start at the same time ask `su` once.
+    /// Keep the `Arc` while the feature runs: dropping the last one stops the
+    /// helper, which undoes its rules. A lost channel is replaced on the next call.
+    pub fn shared(cancel: impl Fn() -> bool) -> Result<Arc<Self>, RootError> {
+        static SHARED: Mutex<Weak<Root>> = Mutex::new(Weak::new());
+        // Held while the user answers, so that a second caller waits for the same prompt.
+        let mut slot = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(root) = slot.upgrade().filter(|r| r.is_open()) {
+            return Ok(root);
+        }
+        let root = Arc::new(Self::open(cancel)?);
+        *slot = Arc::downgrade(&root);
+        Ok(root)
+    }
     fn start(command: &mut Command, cancel: &impl Fn() -> bool) -> Result<Self, RootError> {
         let mut child = command
             .stdin(Stdio::piped())

@@ -1,12 +1,10 @@
 use super::*;
 use std::{
+    collections::BTreeMap,
     hash::{BuildHasher, RandomState},
     io::{Read, Write},
     net::ToSocketAddrs,
-    sync::{
-        atomic::{AtomicUsize, Ordering},
-        mpsc,
-    },
+    sync::{mpsc, Mutex},
 };
 
 /// Build the reverse DNS name for a [`RecordType::PTR`] query with [`Probe::dns`].
@@ -452,21 +450,23 @@ impl Probe<'_> {
     }
     /// Resolve through the OS (hosts, cache, VPN and private DNS policy). **The
     /// system resolver's sockets cannot be passed to `on_socket` or VPN protect.**
-    /// Canceling stops the wait, not the OS lookup: at most four helpers can be
-    /// in flight, and none retains a probe, callback or app socket.
+    /// Canceling stops the wait, not the OS lookup, which retains no probe, callback
+    /// or app socket. Call it from as many threads as needed: simultaneous calls for
+    /// one name share a single lookup, and a stuck name does not hold up others.
     /// ```no_run
     /// use lutin_android_bridge::native::net_probe::Probe;
     /// let ips = Probe::default().resolve("localhost", |ip| println!("{ip}"))?;
     /// # Ok::<(),std::io::Error>(())
     /// ```
     pub fn resolve(&self, name: &str, mut progress: impl FnMut(IpAddr)) -> io::Result<Vec<IpAddr>> {
-        static ACTIVE: AtomicUsize = AtomicUsize::new(0);
-        struct Slot;
-        impl Drop for Slot {
-            fn drop(&mut self) {
-                ACTIVE.fetch_sub(1, Ordering::Relaxed);
-            }
-        }
+        // io::Error cannot be cloned for everyone who waits.
+        type Found = Result<Vec<IpAddr>, (ErrorKind, String)>;
+        type Lookups = BTreeMap<String, Vec<mpsc::Sender<Found>>>;
+        static ACTIVE: Mutex<Lookups> = Mutex::new(BTreeMap::new());
+        /// Different names looked up at once. Only a dead network with a flood of
+        /// names gets there; it keeps the threads the OS cannot cancel in bounds.
+        const MOST: usize = 32;
+        let active = || ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
         self.remaining()?;
         if name.is_empty() || name.len() > 254 || name.contains('\0') {
             return Err(input("请提供有效主机名，不带端口或路径"));
@@ -476,32 +476,43 @@ impl Probe<'_> {
             self.remaining()?;
             return Ok(vec![ip]);
         }
-        ACTIVE
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-                (n < 4).then_some(n + 1)
-            })
-            .map_err(|_| io::Error::new(ErrorKind::WouldBlock, "系统解析正在进行，请稍后重试"))?;
-        let slot = Slot;
-        let name = name.to_owned();
-        let (tx, rx) = mpsc::sync_channel(1);
-        std::thread::Builder::new()
-            .name("system-resolve".into())
-            .spawn(move || {
-                let result = (name.as_str(), 0).to_socket_addrs().map(|answers| {
-                    let mut out = Vec::new();
-                    for a in answers {
-                        if !out.contains(&a.ip()) {
-                            out.push(a.ip())
+        let (tx, rx) = mpsc::channel();
+        loop {
+            let mut lookups = active();
+            if let Some(waiting) = lookups.get_mut(name) {
+                waiting.push(tx);
+                break;
+            }
+            if lookups.len() < MOST {
+                lookups.insert(name.to_owned(), vec![tx]);
+                drop(lookups);
+                let owned = name.to_owned();
+                let spawned = std::thread::Builder::new().name("system-resolve".into()).spawn(move || {
+                    let found = (owned.as_str(), 0).to_socket_addrs().map(|answers| {
+                        let mut out = Vec::new();
+                        for a in answers {
+                            if !out.contains(&a.ip()) {
+                                out.push(a.ip())
+                            }
                         }
-                    }
-                    out
+                        out
+                    });
+                    let found: Found = found.map_err(|e| (e.kind(), e.to_string()));
+                    let waiting = active().remove(&owned).unwrap_or_default();
+                    waiting.into_iter().for_each(|tx| drop(tx.send(found.clone())));
                 });
-                drop(slot);
-                let _ = tx.send(result);
-            })?;
+                if let Err(e) = spawned {
+                    active().remove(name);
+                    return Err(e);
+                }
+                break;
+            }
+            drop(lookups);
+            std::thread::sleep(self.remaining()?.min(SLICE));
+        }
         let out = loop {
             match rx.recv_timeout(self.remaining()?.min(SLICE)) {
-                Ok(r) => break r?,
+                Ok(r) => break r.map_err(|(kind, text)| io::Error::new(kind, text))?,
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(_) => return Err(io::Error::other("系统解析线程异常结束")),
             }

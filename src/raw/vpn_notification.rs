@@ -188,6 +188,8 @@ impl<'a, 't> Jni<'a, 't> {
                     ServiceType::MediaPlayback => 2,
                     ServiceType::Microphone if api >= 30 => 128,
                     ServiceType::Microphone => 0,
+                    ServiceType::SpecialUse if api >= 34 => 1 << 30,
+                    ServiceType::SpecialUse => 0,
                 };
                 return self.void(
                     service,

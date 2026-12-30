@@ -100,7 +100,15 @@ pub(super) struct Echo {
 }
 impl Echo {
     pub fn start(p: &Probe<'_>, ip: IpAddr, seq: u16, local: bool) -> io::Result<Self> {
-        let socket = sys::echo(p, ip, local)?;
+        Self::send(sys::echo(p, ip, local)?, ip, seq)
+    }
+    /// With a hop limit, reporting who dropped it on the error queue.
+    fn limited(p: &Probe<'_>, ip: IpAddr, seq: u16, ttl: u8) -> io::Result<Self> {
+        let socket = sys::echo(p, ip, false)?;
+        sys::trace_options(&socket, ip.is_ipv4(), ttl)?;
+        Self::send(socket, ip, seq)
+    }
+    fn send(socket: UdpSocket, ip: IpAddr, seq: u16) -> io::Result<Self> {
         let mut packet = [0; 16];
         packet[0] = if ip.is_ipv4() { 8 } else { 128 };
         packet[6..8].copy_from_slice(&seq.to_be_bytes());
@@ -120,16 +128,30 @@ impl Echo {
         }
     }
 }
+/// What to send along the route. Firewalls treat them differently, so if one stops
+/// short of a target that is known to be up, try the other.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TraceWith {
+    /// ICMP echo, like ping and Windows `tracert`. Most public servers answer it.
+    /// Falls back to UDP if the system does not permit ICMP datagram sockets.
+    #[default]
+    Echo,
+    /// UDP to high ports, like Unix `traceroute`. Arrival needs a port-unreachable
+    /// reply from the target, which many servers do not send.
+    Udp,
+}
 #[derive(Debug, Clone, Copy)]
 pub struct TraceOptions {
+    pub with: TraceWith,
     pub max_hops: u8,
-    /// Concurrent UDP probes per TTL (1..=8).
+    /// Concurrent probes per TTL (1..=8).
     pub attempts: u8,
     pub timeout: Duration,
 }
 impl Default for TraceOptions {
     fn default() -> Self {
         Self {
+            with: TraceWith::Echo,
             max_hops: 30,
             attempts: 3,
             timeout: Duration::from_millis(800),
@@ -157,8 +179,31 @@ pub struct TraceReport {
     pub hops: Vec<Vec<Hop>>,
     pub reached: bool,
 }
+enum Shot {
+    Echo(Echo),
+    Udp(UdpSocket),
+}
+impl Shot {
+    fn socket(&self) -> &UdpSocket {
+        match self {
+            Self::Echo(echo) => &echo.socket,
+            Self::Udp(socket) => socket,
+        }
+    }
+    /// The target itself answered.
+    fn arrived(&self) -> io::Result<bool> {
+        match self {
+            Self::Echo(echo) => echo.received(),
+            Self::Udp(socket) => match socket.recv(&mut [0; 1]) {
+                Ok(_) => Ok(true),
+                Err(e) if retry(&e) => Ok(false),
+                Err(e) => Err(e),
+            },
+        }
+    }
+}
 struct Flight {
-    socket: UdpSocket,
+    shot: Shot,
     attempt: u8,
     start: Instant,
 }
@@ -212,7 +257,9 @@ impl Probe<'_> {
         }
         Ok(totals.finish())
     }
-    /// Trace the route to a host, hop by hop, with UDP. A port-unreachable reply counts as arrival only from the target.
+    /// Trace the route to a host, hop by hop, with ICMP echo or UDP ([`TraceWith`]).
+    /// Only a reply from the target itself counts as arrival; a silent hop does not
+    /// mean the route is broken there.
     /// ```no_run
     /// use lutin_android_bridge::native::net_probe::{Probe, TraceOptions};
     /// let path = Probe::default().trace([127,0,0,1].into(), TraceOptions::default(),
@@ -233,27 +280,36 @@ impl Probe<'_> {
             return Err(input("请指定非零跳数和等待时间，每跳尝试 1 至 8 次"));
         }
         let mut report = TraceReport::default();
+        let mut with = options.with;
         for ttl in 1..=options.max_hops {
             let mut pending = Vec::new();
             let mut row = Vec::new();
             for attempt in 1..=options.attempts {
-                let port = 33434
-                    + u16::from(ttl - 1) * u16::from(options.attempts)
-                    + u16::from(attempt - 1);
-                let socket = self.udp(SocketAddr::new(ip, port))?;
-                sys::trace_options(&socket, ip.is_ipv4(), ttl)?;
+                let nth = u16::from(ttl - 1) * u16::from(options.attempts) + u16::from(attempt - 1);
                 let start = Instant::now();
-                socket.send(&[ttl, attempt])?;
-                pending.push(Flight {
-                    socket,
-                    attempt,
-                    start,
-                });
+                let echo = (with == TraceWith::Echo).then(|| Echo::limited(self, ip, nth + 1, ttl));
+                let shot = match echo {
+                    Some(Err(e)) if ttl == 1 && e.kind() == ErrorKind::PermissionDenied => {
+                        with = TraceWith::Udp;
+                        None
+                    }
+                    other => other.transpose()?,
+                };
+                let shot = match shot {
+                    Some(echo) => Shot::Echo(echo),
+                    None => {
+                        let socket = self.udp(SocketAddr::new(ip, 33434 + nth))?;
+                        sys::trace_options(&socket, ip.is_ipv4(), ttl)?;
+                        socket.send(&[ttl, attempt])?;
+                        Shot::Udp(socket)
+                    }
+                };
+                pending.push(Flight { shot, attempt, start });
             }
             let until = self.deadline(options.timeout)?;
             while !pending.is_empty() {
                 let mut interests: Vec<_> =
-                    pending.iter().map(|f| Interest::read(&f.socket)).collect();
+                    pending.iter().map(|f| Interest::read(f.shot.socket())).collect();
                 self.poll(&mut interests, until)?;
                 for i in (0..pending.len()).rev() {
                     let f = &pending[i];
@@ -265,22 +321,18 @@ impl Probe<'_> {
                         state: HopState::Timeout,
                     };
                     if interests[i].ready() {
-                        if let Some((addr, kind, code)) = sys::offender(&f.socket, ip.is_ipv4())? {
+                        if let Some((addr, kind, code)) = sys::offender(f.shot.socket(), ip.is_ipv4())? {
                             hop.addr = Some(addr);
                             hop.state = match (ip.is_ipv4(), kind, code) {
                                 (true, 11, 0) | (false, 3, 0) => HopState::TimeExceeded,
                                 (true, 3, 3) | (false, 1, 4) if addr == ip => HopState::Reached,
                                 _ => HopState::Unreachable { kind, code },
                             };
+                        } else if f.shot.arrived()? {
+                            hop.addr = Some(ip);
+                            hop.state = HopState::Reached;
                         } else {
-                            match f.socket.recv(&mut [0; 1]) {
-                                Ok(_) => {
-                                    hop.addr = Some(ip);
-                                    hop.state = HopState::Reached;
-                                }
-                                Err(e) if retry(&e) => continue,
-                                Err(e) => return Err(e),
-                            }
+                            continue;
                         }
                         hop.rtt = Some(f.start.elapsed());
                     } else if Instant::now() < until {
