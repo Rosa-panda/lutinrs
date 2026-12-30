@@ -224,7 +224,7 @@ fn exact_task_positions<'a, 'p>(
     let mut missing = exact.len();
     if missing != 0 {
         for (at, path) in aliases {
-            if let Some(slot) = exact.get_mut(path) && slot.is_none() {
+            if let Some(slot) = exact.get_mut(path).filter(|slot| slot.is_none()) {
                 *slot = Some(at);
                 missing -= 1;
                 if missing == 0 { break; }
