@@ -595,21 +595,63 @@ fn compatible(a: &Node, b: &Node) -> bool {
             .zip(&b.children)
             .all(|(a, b)| compatible(a, b))
 }
-fn bind(frame: &Frame<'_, '_>, p: Obj, a: &Node, b: &Node,density:f32) -> Result<()> {
-    let j = &frame.j;
-    if a.description!=b.description {j.description(p,b)?;}
-    if let (Kind::Canvas(old),Kind::Canvas(new))=(&a.kind,&b.kind) {
-        if old!=new {frame.screen.drawings.bind(frame,p,new,density,false)?;}
-    }
-    if let (Kind::AppIcon(old), Kind::AppIcon(new)) = (&a.kind, &b.kind) {
-        if old != new {
-            frame.bind_icon(p, new)?;
+// Both the child preflight and the setter path use the same predicates.
+// Only called for rows built by this adapter that already passed compatible.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct RowChanges {
+    description: bool,
+    canvas: bool,
+    icon: bool,
+    id: bool,
+    background: bool,
+    text_color: bool,
+    content: bool,
+}
+impl RowChanges {
+    fn between(a: &Node, b: &Node) -> Self {
+        let text = matches!(a.kind, Kind::Text);
+        Self {
+            description: a.description != b.description,
+            canvas: matches!((&a.kind, &b.kind), (Kind::Canvas(old), Kind::Canvas(new)) if old != new),
+            icon: matches!((&a.kind, &b.kind), (Kind::AppIcon(old), Kind::AppIcon(new)) if old != new),
+            id: b.row_action == 0 && a.id != b.id,
+            background: a.background != b.background,
+            text_color: text && a.color != b.color,
+            content: text && (a.text != b.text || a.spans != b.spans),
         }
     }
-    if b.row_action == 0 && a.id != b.id {
+    fn any(self) -> bool {
+        self != Self::default()
+    }
+}
+
+// Keep container traversal unchanged; only skip a leaf whose original
+// bind would have issued no setters. Compute the local flags once,
+// before resolving the native child, and pass them into its binder.
+fn binding_children<'a>(a: &'a Node, b: &'a Node) -> impl Iterator<Item = (usize, (&'a Node, &'a Node), RowChanges)> {
+    a.children.iter().zip(&b.children).enumerate().filter_map(|(i, (a, b))| {
+        let changes = RowChanges::between(a, b);
+        (!b.children.is_empty() || changes.any()).then_some((i, (a, b), changes))
+    })
+}
+
+fn bind(frame: &Frame<'_, '_>, p: Obj, a: &Node, b: &Node, density:f32) -> Result<()> {
+    bind_with_changes(frame, p, a, b, density, RowChanges::between(a, b))
+}
+
+fn bind_with_changes(frame: &Frame<'_, '_>, p: Obj, a: &Node, b: &Node, density:f32, changes: RowChanges) -> Result<()> {
+    let j = &frame.j;
+    if changes.description {j.description(p,b)?;}
+    if changes.canvas {
+        if let Kind::Canvas(new) = &b.kind {frame.screen.drawings.bind(frame,p,new,density,false)?;}
+    }
+    if changes.icon {
+        if let Kind::AppIcon(new) = &b.kind {frame.bind_icon(p,new)?;}
+    }
+    if changes.id {
         j.void(p, VIEW, c"setId", c"(I)V", &[int(b.id)])?;
     }
-    if a.background != b.background {
+    if changes.background {
         j.void(
             p,
             VIEW,
@@ -618,15 +660,16 @@ fn bind(frame: &Frame<'_, '_>, p: Obj, a: &Node, b: &Node,density:f32) -> Result
             &[int(b.background.unwrap_or(0) as i32)],
         )?;
     }
-    if matches!(a.kind, Kind::Text) {
-        if a.color != b.color {
-            j.void(p, TEXT, c"setTextColor", c"(I)V", &[int(b.color as i32)])?;
-        }
-        if a.text != b.text || a.spans != b.spans {
-            j.content(p, b)?;
-        }
+    if changes.text_color {
+        j.void(p, TEXT, c"setTextColor", c"(I)V", &[int(b.color as i32)])?;
     }
-    if !b.children.is_empty() {
+    if changes.content {
+        j.content(p, b)?;
+    }
+    // A leaf with unchanged bindings needs neither a native child lookup
+    // nor a recursive binder call. Containers still follow the old path.
+    let mut children = binding_children(a, b).peekable();
+    if children.peek().is_some() {
         let env = j.0;
         let ty = env.find_class(GROUP)?;
         let method = method_id(
@@ -645,7 +688,7 @@ fn bind(frame: &Frame<'_, '_>, p: Obj, a: &Node, b: &Node,density:f32) -> Result
             let delete = addr_of!((*table).delete_local_ref)
                 .read()
                 .ok_or(Error::MissingFunction("DeleteLocalRef"))?;
-            for (i, (old, new)) in a.children.iter().zip(&b.children).enumerate() {
+            for (i, (old, new), changes) in children {
                 let child = env.owned_ref(
                     call(
                         env.ptr.as_ptr(),
@@ -656,7 +699,7 @@ fn bind(frame: &Frame<'_, '_>, p: Obj, a: &Node, b: &Node,density:f32) -> Result
                     delete,
                     "row child",
                 )?;
-                bind(frame, child.ptr, old, new,density)?;
+                bind_with_changes(frame, child.ptr, old, new, density, changes)?;
             }
         }
     }
@@ -767,4 +810,98 @@ impl Frame<'_, '_> {
             Ok(result == 0)
         })
     }
+}
+
+#[cfg(test)]
+#[test]
+fn unchanged_row_leaves_do_not_need_native_child_lookup() {
+    fn old_local(a: &Node, b: &Node) -> Vec<&'static str> {
+        let mut ops = Vec::new();
+        if a.description != b.description { ops.push("description"); }
+        if matches!((&a.kind, &b.kind), (Kind::Canvas(old), Kind::Canvas(new)) if old != new) { ops.push("canvas"); }
+        if matches!((&a.kind, &b.kind), (Kind::AppIcon(old), Kind::AppIcon(new)) if old != new) { ops.push("icon"); }
+        if b.row_action == 0 && a.id != b.id { ops.push("id"); }
+        if a.background != b.background { ops.push("background"); }
+        if matches!(a.kind, Kind::Text) {
+            if a.color != b.color { ops.push("color"); }
+            if a.text != b.text || a.spans != b.spans { ops.push("content"); }
+        }
+        ops
+    }
+    fn new_local(c: RowChanges) -> Vec<&'static str> {
+        [(c.description,"description"), (c.canvas,"canvas"), (c.icon,"icon"), (c.id,"id"),
+            (c.background,"background"), (c.text_color,"color"), (c.content,"content")]
+            .into_iter().filter_map(|(changed,name)| changed.then_some(name)).collect()
+    }
+    fn visit_old(a:&Node,b:&Node,path:&mut Vec<usize>,ops:&mut Vec<(Vec<usize>,&'static str)>,lookups:&mut usize) {
+        ops.extend(old_local(a,b).into_iter().map(|op| (path.clone(),op)));
+        for (i,(a,b)) in a.children.iter().zip(&b.children).enumerate() {
+            *lookups+=1;
+            path.push(i);
+            visit_old(a,b,path,ops,lookups);
+            path.pop();
+        }
+    }
+    fn visit_new(a:&Node,b:&Node,changes:RowChanges,path:&mut Vec<usize>,
+        ops:&mut Vec<(Vec<usize>,&'static str)>,lookups:&mut usize) {
+        ops.extend(new_local(changes).into_iter().map(|op| (path.clone(),op)));
+        for (i,(a,b),changes) in binding_children(a,b) {
+            *lookups+=1;
+            path.push(i);
+            visit_new(a,b,changes,path,ops,lookups);
+            path.pop();
+        }
+    }
+    fn compare(a:&Node,b:&Node,expected:Option<(usize,usize)>) {
+        assert!(compatible(a,b));
+        let (mut old,mut new,mut n_old,mut n_new)=(Vec::new(),Vec::new(),0,0);
+        visit_old(a,b,&mut Vec::new(),&mut old,&mut n_old);
+        visit_new(a,b,RowChanges::between(a,b),&mut Vec::new(),&mut new,&mut n_new);
+        assert_eq!(old,new);
+        if let Some(expected)=expected {assert_eq!((n_old,n_new),expected);}
+        assert!(n_new<=n_old);
+    }
+    let a=Node::row((0..100).map(|i|Node::text(i.to_string())).collect());
+    compare(&a,&a.clone(),Some((100,0)));
+    let mut b=a.clone();
+    b.children[55].text="changed".into();
+    compare(&a,&b,Some((100,1)));
+    let a=Node::column(vec![
+        Node::text("old").id(7).description("old"),
+        Node::space(),
+        Node::canvas(|_|{}).revision("old"),
+        Node::app_icon("old"),
+        Node::rich([crate::ui::Span::new("same")]),
+        Node::row((0..16).map(|i|Node::text(i.to_string())).collect()),
+        Node::text("tap").row_action(17),
+    ]);
+    let mut b=a.clone();
+    b.children[0].text="new".into(); b.children[0].color=0x01020304;
+    b.children[0].id=8; b.children[0].description="new".into();
+    b.children[1].background=Some(0x08090a0b);
+    b.children[2]=Node::canvas(|_|{}).revision("new");
+    b.children[3]=Node::app_icon("new");
+    b.children[4].spans[0].color=Some(0xaabbccdd);
+    b.children[5].children[9].description="nested".into();
+    compare(&a,&b,Some((23,7)));
+    // A fresh closure with equal revision is deliberately considered the
+    // same by Drawing::eq; a fresh unversioned closure remains different.
+    let a=Node::canvas(|_|{}).revision("same");
+    let b=Node::canvas(|_|{}).revision("same");
+    compare(&a,&b,Some((0,0)));
+    let a=Node::row(vec![Node::canvas(|_|{})]);
+    let b=Node::row(vec![Node::canvas(|_|{})]);
+    compare(&a,&b,Some((1,1)));
+    let mut bad=a.clone(); bad.children[0].size=f32::NAN;
+    assert!(!compatible(&a,&bad));
+    assert!(has_action(&Node::row(vec![Node::text("tap").row_action(17)])));
+    let (mut deep_a,mut deep_b)=(Node::text("old"),Node::text("new"));
+    for _ in 0..80 {
+        deep_a=Node::column(vec![deep_a]); deep_b=Node::column(vec![deep_b]);
+    }
+    compare(&deep_a,&deep_b,Some((80,80)));
+    compare(&deep_a,&deep_a.clone(),Some((80,79)));
+    let a=Node::row((0..130).map(|_|Node::text("old")).collect());
+    let b=Node::row((0..130).map(|_|Node::text("new")).collect());
+    compare(&a,&b,Some((130,130)));
 }
