@@ -917,12 +917,12 @@ impl<'env, 'thread> NamedExtras<'env, 'thread> {
 }
 
 const INLINE_KEY_BYTES: usize = 64;
-const LONG_KEY_ASCII_MIN: usize = 512;
 
-// Keep the longer-string specialization out of the common short helper's
-// generated code. Samples bypass the full ASCII test on common mixed text.
+// Keep heap conversion out of the common short helper. ASCII can reserve
+// exactly one UTF-16 unit per byte, including medium-length values; samples
+// bypass the full ASCII test on common mixed text.
 #[inline(never)]
-fn long_key_units(name: &str) -> Vec<u16> {
+fn heap_key_units(name: &str) -> Vec<u16> {
     let bytes = name.as_bytes();
     let len = bytes.len();
     if bytes[0].is_ascii()
@@ -939,14 +939,11 @@ fn long_key_units(name: &str) -> Vec<u16> {
 
 // UTF-8 byte length bounds the number of UTF-16 units of a Rust str.
 // Use caller-owned aligned scratch for small strings, and keep the
-// previous allocation/encoder path for anything larger.
+// heap conversion for anything larger.
 fn key_utf16<'a>(name: &str, scratch: &'a mut [u16; INLINE_KEY_BYTES]) -> std::borrow::Cow<'a, [u16]> {
     use std::borrow::Cow;
     if name.len() > scratch.len() {
-        if name.len() >= LONG_KEY_ASCII_MIN {
-            return Cow::Owned(long_key_units(name));
-        }
-        return Cow::Owned(name.encode_utf16().collect());
+        return Cow::Owned(heap_key_units(name));
     }
     if name.is_ascii() {
         for (slot, &byte) in scratch.iter_mut().zip(name.as_bytes()) {
@@ -1012,6 +1009,15 @@ fn key_utf16_inline_preserves_exact_units_and_heap_boundary() {
             let mixed=format!("{}🦀{}",&ascii[..pos],&ascii[pos..]);
             check(&mixed,&mut scratch);
         }
+    }
+    // The heap ASCII specialization also covers the former gap between
+    // the inline scratch and the old 512-byte fast-path threshold.
+    for len in (INLINE_KEY_BYTES + 1)..512 {
+        let ascii: String = (0..len).map(|i| char::from((i % 128) as u8)).collect();
+        check(&ascii, &mut scratch);
+        let mut mixed = ascii.clone();
+        mixed.insert_str(len / 2, "中🦀");
+        check(&mixed, &mut scratch);
     }
     let mut seed=1_u32;
     let mut text=String::new();
