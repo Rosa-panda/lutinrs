@@ -98,6 +98,12 @@ impl<'a, 't> Jni<'a, 't> {
         let env = self.0;
         let class = env.find_class(class)?;
         let method = method_id(env, &class, name, sig, "UI method")?;
+        self.call_resolved_void(p, method, args)
+    }
+    // Only used with live class references and fixed SDK method signatures.
+    // The caller supplies a matching receiver and argument array.
+    fn call_resolved_void(&self, p: Obj, method: Obj, args: &[JValue]) -> Result<()> {
+        let env = self.0;
         let table = env.ready_table()?;
         // SAFETY: all receivers are live instances of the named framework type.
         unsafe {
