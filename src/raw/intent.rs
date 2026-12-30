@@ -916,12 +916,37 @@ impl<'env, 'thread> NamedExtras<'env, 'thread> {
     }
 }
 
+const INLINE_KEY_BYTES: usize = 64;
+
+// UTF-8 byte length bounds the number of UTF-16 units of a Rust str.
+// Use caller-owned aligned scratch for small strings, and keep the
+// previous allocation/encoder path for anything larger.
+fn key_utf16<'a>(name: &str, scratch: &'a mut [u16; INLINE_KEY_BYTES]) -> std::borrow::Cow<'a, [u16]> {
+    use std::borrow::Cow;
+    if name.len() > scratch.len() {
+        return Cow::Owned(name.encode_utf16().collect());
+    }
+    if name.is_ascii() {
+        for (slot, &byte) in scratch.iter_mut().zip(name.as_bytes()) {
+            *slot = u16::from(byte);
+        }
+        return Cow::Borrowed(&scratch[..name.len()]);
+    }
+    let mut len = 0;
+    for unit in name.encode_utf16() {
+        scratch[len] = unit;
+        len += 1;
+    }
+    Cow::Borrowed(&scratch[..len])
+}
+
 pub(super) fn new_key<'env, 'thread>(
     env: &'env Env<'thread>,
     name: &str,
 ) -> Result<OwnedRef<'env, 'thread>, Error> {
     let table = env.ready_table()?;
-    let key: Vec<_> = name.encode_utf16().collect();
+    let mut scratch = [0_u16; INLINE_KEY_BYTES];
+    let key = key_utf16(name, &mut scratch);
     let len = i32::try_from(key.len()).map_err(|_| Error::StringTooLong)?;
     // SAFETY: stable entries NewString and DeleteLocalRef.
     let (new, delete) = unsafe {
@@ -932,8 +957,39 @@ pub(super) fn new_key<'env, 'thread>(
     };
     let new = new.ok_or(Error::MissingFunction("NewString"))?;
     let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
-    // SAFETY: live input has exactly len UTF-16 units. Even an empty Vec
-    // has a non-null aligned pointer and no units are read at length zero.
+    // SAFETY: live input has exactly len UTF-16 units and a non-null
+    // aligned pointer. No units are read at length zero.
     let value = unsafe { new(env.ptr.as_ptr(), key.as_ptr(), len) };
     env.owned_ref(value, delete, "NewString")
+}
+
+#[cfg(test)]
+#[test]
+fn key_utf16_inline_preserves_exact_units_and_heap_boundary() {
+    use std::borrow::Cow;
+    let mut scratch = [0xa5a5; INLINE_KEY_BYTES];
+    fn check(text:&str,scratch:&mut [u16;INLINE_KEY_BYTES]) {
+        let expected:Vec<_>=text.encode_utf16().collect();
+        let actual=key_utf16(text,scratch);
+        assert_eq!(actual.as_ref(),expected);
+        assert!(actual.as_ptr().is_aligned());
+        assert_eq!(matches!(actual,Cow::Borrowed(_)),text.len()<=INLINE_KEY_BYTES);
+    }
+    for text in ["","A","hello", "\0", "中文", "🦀", "A\0中😀", "e\u{301}", "末", "𐍈"] {
+        check(text,&mut scratch);
+    }
+    for count in 0..=70 {
+        for sample in ["a","\0","中","é","😀","a中🦀"] {
+            check(&sample.repeat(count),&mut scratch);
+        }
+    }
+    let mut seed=1_u32;
+    let mut text=String::new();
+    for _ in 0..512 {
+        seed=seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let scalar=char::from_u32(seed % 0x11_0000).unwrap_or('\u{fffd}');
+        text.push(scalar);
+        check(&text,&mut scratch);
+        if text.len()>96 {text.clear();}
+    }
 }
