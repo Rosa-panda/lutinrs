@@ -75,17 +75,16 @@ impl Canvas {
                 [pair[0].0, pair[0].1, pair[1].0, pair[1].1]
             }));
         };
-        if let Some(Shape::Lines(coords, paint_color, paint_width)) = self.shapes.last_mut()
-            && *paint_color == color
-            && *paint_width == width
-        {
-            coords.reserve(additional);
-            append(coords);
-        } else {
-            let mut coords = Vec::with_capacity(additional);
-            append(&mut coords);
-            self.shapes.push(Shape::Lines(coords, color, width));
+        if let Some(Shape::Lines(coords, paint_color, paint_width)) = self.shapes.last_mut() {
+            if *paint_color == color && *paint_width == width {
+                coords.reserve(additional);
+                append(coords);
+                return;
+            }
         }
+        let mut coords = Vec::with_capacity(additional);
+        append(&mut coords);
+        self.shapes.push(Shape::Lines(coords, color, width));
     }
     pub fn polygon(&mut self,points:&[(f32,f32)],color:u32){if let Some(path)=Path::polygon(points){self.path(&path,Paint::Fill(color));}}
     pub fn rect(&mut self,bounds:(f32,f32,f32,f32),color:u32){self.round_rect(bounds,0.,color);}
