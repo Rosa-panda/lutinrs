@@ -22,7 +22,16 @@ impl Input<'_>{
     fn point(&mut self,o:Point)->Result<Point,String>{Ok((o.0+self.num()?,o.1+self.num()?))}
 }
 impl Path {
-    pub(super) fn polygon(points:&[Point])->Option<Self>{let (&start,rest)=points.split_first()?;let mut v=vec![Verb::Move(start)];v.extend(rest.iter().copied().map(Verb::Line));v.push(Verb::Close);Some(Self(v.into()))}
+    pub(super) fn polygon(points:&[Point])->Option<Self>{
+        let (&start,rest)=points.split_first()?;
+        // Every point produces exactly one verb, plus the closing verb.
+        // Collect the exact-size chain directly into the final shared slice.
+        let verbs=std::iter::once(Verb::Move(start))
+            .chain(rest.iter().copied().map(Verb::Line))
+            .chain(std::iter::once(Verb::Close))
+            .collect::<Arc<[Verb]>>();
+        Some(Self(verbs))
+    }
     /// Parse the `d` attribute, not a full XML document. Supports absolute and
     /// relative M/L/H/V/C/S/Q/T/A/Z, repeated parameters and elliptical arcs.
     pub fn svg(data:&str)->Result<Self,String>{
@@ -126,5 +135,24 @@ mod tests {
         assert_eq!(Path::svg(&format!("{prefix}{arc}")).unwrap().0.len(),MAX_VERBS);
         assert_eq!(Path::svg(&format!("{prefix} L0 0{arc}")).unwrap_err(),TOO_LONG);
         assert_eq!(Path::svg(&format!("{prefix}{arc} A1 1 0 0 1 20 0")).unwrap().0.len(),MAX_VERBS);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn polygon_direct_shared_verbs_preserve_every_point_bit() {
+    fn bits(p: Point) -> (u32, u32) { (p.0.to_bits(), p.1.to_bits()) }
+    assert!(Path::polygon(&[]).is_none());
+    let special = [(0., -0.), (f32::from_bits(0x7fc0_1234), f32::INFINITY), (-3.25, 1e20)];
+    for len in [1, 2, 3, 4, 16, 127, 1024, 65_536] {
+        let points: Vec<_> = (0..len).map(|i| special[i % special.len()]).collect();
+        let path = Path::polygon(&points).unwrap();
+        assert_eq!(path.0.len(), len + 1);
+        assert!(matches!(path.0[0], Verb::Move(p) if bits(p) == bits(points[0])));
+        for (verb, &point) in path.0[1..len].iter().zip(&points[1..]) {
+            assert!(matches!(*verb, Verb::Line(p) if bits(p) == bits(point)));
+        }
+        assert!(matches!(path.0[len], Verb::Close));
+        assert!(Arc::ptr_eq(&path.0, &path.clone().0));
     }
 }
