@@ -133,15 +133,17 @@ impl Index {
 fn inherit(items: &mut [Item]) {
     for id in 0..items.len() {
         let Some(parent) = items[id].parent else { continue };
-        let owner = &items[parent];
-        let (paths, features, android) =
-            (owner.paths.clone(), owner.features.clone(), owner.android_only);
-        let item = &mut items[id];
-        item.paths = paths.iter().map(|p| format!("{p}::{}", item.name)).collect();
-        item.features.extend(features);
-        item.android_only |= android;
+        // Builder creates each owner before its trait/impl methods.
+        // Borrow the two disjoint items directly: no intermediate copies
+        // of the owner's paths or complete feature-set allocation.
+        let (earlier, rest) = items.split_at_mut(id);
+        let owner = &mut earlier[parent];
+        let item = &mut rest[0];
+        item.paths = owner.paths.iter().map(|p| format!("{p}::{}", item.name)).collect();
+        item.features.extend(owner.features.iter().cloned());
+        item.android_only |= owner.android_only;
         if !item.paths.is_empty() {
-            items[parent].children.push(id);
+            owner.children.push(id);
         }
     }
 }
@@ -739,4 +741,35 @@ fn permissions(text: &str) -> BTreeSet<String> {
         .filter(|w| ["CAMERA", "INTERNET", "VIBRATE", "WAKE_LOCK"].contains(w)
             || (w.len() > 8 && VERBS.iter().any(|v| w.starts_with(v)) && w.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')))
         .map(String::from).collect()
+}
+
+#[cfg(test)]
+#[test]
+fn inherited_method_metadata_preserves_owner_order_and_hidden_methods() {
+    let source = Source { text: String::new(), file: PathBuf::from("synthetic.rs") };
+    let mut owner = blank(Kind::Trait, "Widget".into(), &source, 1, Vec::new());
+    owner.paths = ["Widget".into(), "outer::Widget".into(), "中文::Widget".into()].into();
+    owner.features = ["alpha".into(), "beta".into()].into();
+    owner.android_only = true;
+    let mut first = blank(Kind::Method, "first".into(), &source, 2, Vec::new());
+    first.parent = Some(0);
+    first.features = ["beta".into(), "gamma".into()].into();
+    let mut hidden = blank(Kind::Struct, "Hidden".into(), &source, 3, Vec::new());
+    hidden.features.insert("hidden".into());
+    let mut unlisted = blank(Kind::Method, "unlisted".into(), &source, 4, Vec::new());
+    unlisted.parent = Some(2);
+    let mut second = blank(Kind::Method, "第二".into(), &source, 5, Vec::new());
+    second.parent = Some(0);
+    let mut items = [owner, first, hidden, unlisted, second];
+    inherit(&mut items);
+    assert_eq!(items[0].children, [1, 4]);
+    assert_eq!(items[1].paths, ["Widget::first", "outer::Widget::first", "中文::Widget::first"]);
+    assert_eq!(items[1].features.iter().map(String::as_str).collect::<Vec<_>>(), ["alpha", "beta", "gamma"]);
+    assert!(items[1].android_only);
+    assert!(items[2].children.is_empty());
+    assert!(items[3].paths.is_empty());
+    assert_eq!(items[3].features.iter().map(String::as_str).collect::<Vec<_>>(), ["hidden"]);
+    assert!(!items[3].android_only);
+    assert_eq!(items[4].paths, ["Widget::第二", "outer::Widget::第二", "中文::Widget::第二"]);
+    assert!(items[4].android_only);
 }
