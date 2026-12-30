@@ -1516,6 +1516,11 @@ impl Write for AtomicAppFile<'_> {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
         self.file.write(data)
     }
+    // Preserve File's scatter-write fast path. Like Write::write, this may
+    // return a short count and does not commit or synchronize the stage.
+    fn write_vectored(&mut self, buffers: &[io::IoSlice<'_>]) -> io::Result<usize> {
+        self.file.write_vectored(buffers)
+    }
     fn flush(&mut self) -> io::Result<()> {
         self.file.flush()
     }
@@ -1534,6 +1539,38 @@ impl Drop for AtomicAppFile<'_> {
 mod tests {
     use super::*;
     use std::{fs, io::Read, path::PathBuf};
+
+    #[test]
+    fn staged_vectored_write_delegates_to_regular_file() -> io::Result<()> {
+        let path = std::env::temp_dir().join(format!("lutinrs-stage-vectored-{}", std::process::id()));
+        fs::create_dir(&path)?;
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        let _cleanup = Cleanup(path.clone());
+        let directory = File::open(&path)?;
+        let target = OsStr::new("record");
+        let mut stage = AtomicAppFile::begin(&directory, target)?;
+        let buffers = [
+            io::IoSlice::new(b""),
+            io::IoSlice::new(b"head"),
+            io::IoSlice::new(b""),
+            io::IoSlice::new(b"body"),
+            io::IoSlice::new(b"tail"),
+        ];
+        assert_eq!(stage.write_vectored(&[])?, 0);
+        assert_eq!(stage.write_vectored(&[io::IoSlice::new(b"")])?, 0);
+        // This small regular-file write fits in a single scatter syscall
+        // on supported Linux/Android filesystems. The public Write contract
+        // still allows a short result, and callers must handle it.
+        assert_eq!(stage.write_vectored(&buffers)?, 12);
+        assert!(!path.join(target).exists());
+        stage.write_all(b"!")?;
+        stage.commit().map_err(io::Error::other)?;
+        assert_eq!(fs::read(path.join(target))?, b"headbodytail!");
+        Ok(())
+    }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64", target_env = "gnu"))]
     #[test]
