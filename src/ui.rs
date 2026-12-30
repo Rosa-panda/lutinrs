@@ -97,6 +97,22 @@ impl Span {
     pub fn bold(self) -> Self { self.font_weight(FontWeight::Bold) }
 }
 
+// Rich text already owns its individual span strings. For medium span
+// lists a byte-count prepass avoids repeated buffer growth. Very short
+// lists do not need it; for large lists the extra walk can dominate the
+// cost of many tiny spans, so retain the original single traversal.
+fn flatten_rich_spans(spans: &[Span]) -> String {
+    if !(8..=256).contains(&spans.len()) {
+        return spans.iter().map(|s| s.text.as_str()).collect();
+    }
+    let capacity = spans.iter().map(|s| s.text.len()).sum();
+    let mut text = String::with_capacity(capacity);
+    for span in spans {
+        text.push_str(&span.text);
+    }
+    text
+}
+
 #[cfg(any(target_os = "android", test))]
 #[path = "raw/widget_diff.rs"]
 pub(crate) mod diff;
@@ -822,7 +838,7 @@ impl Node {
     pub fn line_height(mut self, sp: f32) -> Self { self.line_height = Some(sp.max(1.)); self }
     pub fn rich(spans: impl IntoIterator<Item = Span>) -> Self {
         let spans: Vec<_> = spans.into_iter().collect();
-        let text = spans.iter().map(|s| s.text.as_str()).collect::<String>();
+        let text = flatten_rich_spans(&spans);
         Self { spans, ..Self::text(text) }
     }
     pub fn padding_edges(mut self, edges: Edges) -> Self { self.padding = edges; self }
@@ -925,4 +941,24 @@ pub fn activity_dex(library: &str) -> Result<Vec<u8>, crate::Error> {
             },
         ],
     )
+}
+
+#[cfg(test)]
+#[test]
+fn rich_flattening_preserves_span_order_styles_and_utf8_bytes() {
+    let strings=["", "ascii", "中文", "é", "😀", "a\0b", "𐐀字"];
+    for count in [0,1,4,7,8,16,100,255,256,257,1000] {
+        let spans:Vec<_>=(0..count).map(|i| {
+            let text=strings[i%strings.len()].repeat(i%11);
+            let span=Span::new(text).color(i as u32).background(!(i as u32));
+            if i%2==0 { span.bold() } else { span }
+        }).collect();
+        let expected=spans.iter().map(|s|s.text.as_str()).collect::<String>();
+        let node=Node::rich(spans.clone());
+        assert_eq!(node.text,expected);
+        assert_eq!(node.spans,spans);
+        assert_eq!(flatten_rich_spans(&spans).as_bytes(),expected.as_bytes());
+    }
+    let empty:Vec<_>=(0..100).map(|_|Span::new("")).collect();
+    assert_eq!(flatten_rich_spans(&empty),"");
 }
