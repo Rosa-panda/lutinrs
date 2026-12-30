@@ -466,9 +466,44 @@ impl<'text> SystemUtf8FontRuns<'_, 'text, '_> {
         self.remaining
     }
 }
+// Count UTF-16 units from validated UTF-8: each leading byte
+// contributes one unit, and a four-byte leading byte contributes one
+// extra. At most 65 units can begin in a 64-byte block (a final
+// supplementary scalar may end in the next block). Advance across
+// its continuation bytes to keep every returned offset a boundary.
+#[inline(never)]
+fn utf8_run_bytes_block(
+    text: &str, required: usize, mut length: usize,
+) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut units = length;
+    while required - units >= 65 {
+        let Some((block, _)) = bytes[length..].split_first_chunk::<64>() else { break; };
+        let count: u8 = block.iter().map(|&byte| {
+            u8::from(byte & 0xc0 != 0x80) + u8::from(byte >= 0xf0)
+        }).sum();
+        units += usize::from(count);
+        length += 64;
+        while !text.is_char_boundary(length) {
+            length += 1;
+        }
+    }
+    if units == required {
+        return Some(length);
+    }
+    for ch in text[length..].chars() {
+        units += ch.len_utf16();
+        length += ch.len_utf8();
+        if units >= required {
+            break;
+        }
+    }
+    (units == required).then_some(length)
+}
+
 // Each fully ASCII prefix has one UTF-16 unit per byte. Skip only
-// verified blocks within this run; when Unicode begins, continue the
-// original scalar walk at the end of those blocks, not at byte zero.
+// verified blocks within this run; when Unicode begins, use the
+// original scalar walk for short ranges or bounded blocks for long ones.
 fn utf8_run_bytes(remaining: &str, required: usize) -> Option<usize> {
     let mut length = 0;
     if required >= 32 && remaining.as_bytes().first().is_some_and(u8::is_ascii) {
@@ -482,6 +517,9 @@ fn utf8_run_bytes(remaining: &str, required: usize) -> Option<usize> {
         if length == required {
             return Some(length);
         }
+    }
+    if required.saturating_sub(length) >= 128 {
+        return utf8_run_bytes_block(remaining, required, length);
     }
     let mut units = length;
     for ch in remaining[length..].chars() {
@@ -626,6 +664,39 @@ fn font_utf8_run_mapping_keeps_exact_old_scalar_boundaries() {
     {
         for required in [0,1,2,15,16,17,63,64,65,8190,8191,8192,8193,8194,16_383,16_384,16_385] {
             assert_eq!(utf8_run_bytes(&text,required),reference(&text,required));
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn utf8_block_run_boundaries_match_scalar_mapping_across_every_block_edge() {
+    fn reference(text: &str, required: usize) -> Option<usize> {
+        let (mut units, mut length) = (0, 0);
+        for ch in text.chars() {
+            units += ch.len_utf16();
+            length += ch.len_utf8();
+            if units >= required { break; }
+        }
+        (units == required).then_some(length)
+    }
+    // Exercise every possible scalar crossing of a 64-byte boundary,
+    // including an emoji whose lead is the very last byte of a block.
+    for pad in 0..=64 {
+        for scalar in ['A', char::from(128), 'é', '中', '\u{d7ff}', '\u{e000}', '😀', '\u{10ffff}'] {
+            for first in ["", "é"] {
+                let text = format!("{first}{}{scalar}{}", "x".repeat(pad), "中😀éx".repeat(48));
+                for required in 0..=text.encode_utf16().count() + 2 {
+                    assert_eq!(utf8_run_bytes(&text, required), reference(&text, required));
+                }
+            }
+        }
+    }
+    for text in ["A".repeat(63) + "😀" + &"A".repeat(130),
+        "中".repeat(16_384), "😀".repeat(16_384 / 2)] {
+        for required in [64, 65, 127, 128, 129, 1023, 1024, 16_383,
+            16_384, 16_385, usize::MAX] {
+            assert_eq!(utf8_run_bytes(&text, required), reference(&text, required));
         }
     }
 }
