@@ -16,6 +16,53 @@ const LINE_ARRAY_LIMIT: usize = 65_536;
 fn line_array_replacement(current: usize, needed: usize) -> Option<usize> {
     (needed != current).then_some(needed)
 }
+// Only the five stable SDK Path verbs can enter this cache. Their class
+// local remains live with the method IDs for the duration of one render.
+#[derive(Clone, Copy)]
+enum PathMethod {
+    MoveTo,
+    LineTo,
+    QuadTo,
+    CubicTo,
+    Close,
+}
+impl PathMethod {
+    fn descriptor(self) -> (&'static CStr, &'static CStr) {
+        match self {
+            Self::MoveTo => (c"moveTo", c"(FF)V"),
+            Self::LineTo => (c"lineTo", c"(FF)V"),
+            Self::QuadTo => (c"quadTo", c"(FFFF)V"),
+            Self::CubicTo => (c"cubicTo", c"(FFFFFF)V"),
+            Self::Close => (c"close", c"()V"),
+        }
+    }
+}
+struct PathMethods<C, M> {
+    class: Option<C>,
+    methods: [Option<M>; 5],
+}
+impl<C, M: Copy> PathMethods<C, M> {
+    fn new() -> Self {
+        Self { class: None, methods: [None; 5] }
+    }
+    fn resolve<E>(
+        &mut self, op: PathMethod, find: impl FnOnce() -> std::result::Result<C, E>,
+        lookup: impl FnOnce(&C, &CStr, &CStr) -> std::result::Result<M, E>,
+    ) -> std::result::Result<M, E> {
+        let slot = &mut self.methods[op as usize];
+        if let Some(method) = *slot {
+            return Ok(method);
+        }
+        let class = match &mut self.class {
+            Some(class) => class,
+            slot @ None => slot.insert(find()?),
+        };
+        let (name, sig) = op.descriptor();
+        let method = lookup(class, name, sig)?;
+        *slot = Some(method);
+        Ok(method)
+    }
+}
 struct Bound {
     receiver:VmWeakInstance<'static,'static>,
     drawing:Drawing,
@@ -71,7 +118,7 @@ impl Drawings {
         j.void(view,VIEW,c"setForeground",c"(Landroid/graphics/drawable/Drawable;)V",&[obj(receiver.0.ptr)])
     }
 }
-impl Jni<'_, '_>{
+impl<'a, 't> Jni<'a, 't>{
     pub(super) fn bool_arg(&self,p:Obj,class:&CStr,name:&CStr,sig:&CStr,arg:JValue)->Result<bool>{
         let env=self.0;let ty=env.find_class(class)?;let mid=method_id(env,&ty,name,sig,"UI bool method")?;
         let table=env.ready_table()?;
@@ -98,6 +145,14 @@ impl Jni<'_, '_>{
         )?;
         self.void(p, PAINT, c"setTextAlign", c"(Landroid/graphics/Paint$Align;)V", &[obj(value.ptr)])
     }
+    fn path_verb(
+        &self, cache: &mut PathMethods<LocalClass<'a, 't>, Obj>, path: Obj,
+        op: PathMethod, args: &[JValue],
+    ) -> Result<()> {
+        let method = cache.resolve(op, || self.0.find_class(PATH),
+            |class, name, sig| method_id(self.0, class, name, sig, "UI method"))?;
+        self.call_resolved_void(path, method, args)
+    }
     fn render_shapes(&self,canvas:Obj,list:Canvas,font:f32)->Result<()>{
         let paint=self.construct(PAINT,c"(I)V",&[int(1)])?;
         let p=paint.ptr;
@@ -112,6 +167,7 @@ impl Jni<'_, '_>{
         let mut text_align = Align::Left; // Android's default for a new Paint.
         let mut text_size = None; // One new Paint per render; no cross-frame state.
         let mut line_array: Option<(OwnedRef<'_, '_>, usize)> = None;
+        let mut path_methods = PathMethods::new();
         for shape in list.shapes {
             let (c,w)=match &shape {
                 Shape::Lines(_,c,w)|Shape::Path(_,Paint::Stroke{color:c,width:w})=>(*c,Some(*w)),
@@ -158,11 +214,11 @@ impl Jni<'_, '_>{
                     let native=self.construct(PATH,c"()V",&[])?;
                     let v=native.ptr;
                     for verb in path.0.iter(){match *verb {
-                        Verb::Move((x,y))=>self.void(v,PATH,c"moveTo",c"(FF)V",&[float(x),float(y)])?,
-                        Verb::Line((x,y))=>self.void(v,PATH,c"lineTo",c"(FF)V",&[float(x),float(y)])?,
-                        Verb::Quad((a,b),(x,y))=>self.void(v,PATH,c"quadTo",c"(FFFF)V",&[float(a),float(b),float(x),float(y)])?,
-                        Verb::Cubic((a,b),(c,d),(x,y))=>self.void(v,PATH,c"cubicTo",c"(FFFFFF)V",&[float(a),float(b),float(c),float(d),float(x),float(y)])?,
-                        Verb::Close=>self.void(v,PATH,c"close",c"()V",&[])?,
+                        Verb::Move((x,y))=>self.path_verb(&mut path_methods,v,PathMethod::MoveTo,&[float(x),float(y)])?,
+                        Verb::Line((x,y))=>self.path_verb(&mut path_methods,v,PathMethod::LineTo,&[float(x),float(y)])?,
+                        Verb::Quad((a,b),(x,y))=>self.path_verb(&mut path_methods,v,PathMethod::QuadTo,&[float(a),float(b),float(x),float(y)])?,
+                        Verb::Cubic((a,b),(c,d),(x,y))=>self.path_verb(&mut path_methods,v,PathMethod::CubicTo,&[float(a),float(b),float(c),float(d),float(x),float(y)])?,
+                        Verb::Close=>self.path_verb(&mut path_methods,v,PathMethod::Close,&[])?,
                     }}
                     self.void(canvas,CANVAS,c"drawPath",c"(Landroid/graphics/Path;Landroid/graphics/Paint;)V",&[obj(v),obj(p)])?;
                 }
@@ -274,4 +330,52 @@ fn line_array_scratch_reuses_only_equal_lengths_and_preserves_every_coordinate()
     assert_eq!(simulate(&[LINE_ARRAY_LIMIT*4+8,4,8,80,LINE_ARRAY_LIMIT]),(8,4,LINE_ARRAY_LIMIT*5+96,LINE_ARRAY_LIMIT*2+88));
     assert_eq!(simulate(&[LINE_ARRAY_LIMIT,LINE_ARRAY_LIMIT/2,LINE_ARRAY_LIMIT/4,8,LINE_ARRAY_LIMIT]),
         (5,5,LINE_ARRAY_LIMIT*2+LINE_ARRAY_LIMIT/2+LINE_ARRAY_LIMIT/4+8,LINE_ARRAY_LIMIT*2+LINE_ARRAY_LIMIT/2+LINE_ARRAY_LIMIT/4+8));
+}
+
+#[cfg(test)]
+#[test]
+fn path_method_cache_keeps_class_and_reuses_only_successful_exact_descriptors() {
+    use std::{cell::Cell, rc::Rc};
+    struct Class(Rc<Cell<usize>>);
+    impl Drop for Class {
+        fn drop(&mut self) { self.0.set(self.0.get() + 1); }
+    }
+    let finds = Cell::new(0);
+    let lookups = Cell::new(0);
+    let drops = Rc::new(Cell::new(0));
+    let mut cache = PathMethods::new();
+    let find = || {
+        finds.set(finds.get() + 1);
+        Ok::<_, ()>(Class(drops.clone()))
+    };
+    let lookup = |_: &Class, name: &CStr, sig: &CStr| {
+        lookups.set(lookups.get() + 1);
+        match (name, sig) {
+            (n, s) if n == c"moveTo" && s == c"(FF)V" => Ok(70),
+            (n, s) if n == c"lineTo" && s == c"(FF)V" => Ok(10),
+            (n, s) if n == c"quadTo" && s == c"(FFFF)V" => Ok(90),
+            (n, s) if n == c"cubicTo" && s == c"(FFFFFF)V" => Ok(40),
+            (n, s) if n == c"close" && s == c"()V" => Ok(50),
+            _ => Err(()),
+        }
+    };
+    assert_eq!(cache.resolve(PathMethod::Close, || Err(()), lookup), Err(()));
+    assert_eq!(cache.resolve(PathMethod::Close, find, |_,_,_| Err(())), Err(()));
+    assert_eq!(finds.get(), 1);
+    for _ in 0..200 {
+        for (op, expected) in [
+            (PathMethod::LineTo, 10), (PathMethod::MoveTo, 70),
+            (PathMethod::LineTo, 10), (PathMethod::QuadTo, 90),
+            (PathMethod::CubicTo, 40), (PathMethod::Close, 50),
+        ] {
+            assert_eq!(cache.resolve(op, find, lookup), Ok(expected));
+            assert_eq!(drops.get(), 0);
+        }
+    }
+    assert_eq!((finds.get(), lookups.get()), (1, 5));
+    drop(cache);
+    assert_eq!(drops.get(), 1);
+    let mut fresh = PathMethods::new();
+    assert_eq!(fresh.resolve(PathMethod::MoveTo, find, lookup), Ok(70));
+    assert_eq!((finds.get(), lookups.get()), (2, 6));
 }
