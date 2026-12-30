@@ -252,3 +252,83 @@ mod tests {
         sender.close();
     }
 }
+
+#[cfg(test)]
+mod interleaving_tests {
+    use super::*;
+    use std::{sync::mpsc, time::Duration};
+    #[test]
+    fn concurrent_publisher_is_not_suppressed_before_first_send_succeeds() {
+        let (sender, mut ready) = channel().unwrap();
+        let mut attempts=0;
+        sender.notify_with(|| {
+            attempts+=1;
+            if attempts==1 { sender.notify(); }
+            Err(io::ErrorKind::Interrupted.into())
+        });
+        assert_eq!(attempts,2);
+        assert_eq!(ready.drain().unwrap(),ImageReadinessEvent::Ready);
+        sender.notify();
+        assert_eq!(ready.drain().unwrap(),ImageReadinessEvent::Ready);
+    }
+    #[test]
+    fn older_publisher_cannot_complete_new_inflight_generation() {
+        let (sender, mut ready) = channel().unwrap();
+        let (a_written, a_observed) = mpsc::channel();
+        let (a_resume, a_wait) = mpsc::channel();
+        let (b_claimed, b_observed) = mpsc::channel();
+        let (b_resume, b_wait) = mpsc::channel();
+        let timeout = Duration::from_secs(5);
+        std::thread::scope(|scope| {
+            let sender = &sender;
+            let a = scope.spawn(move || sender.notify_with(|| {
+                let result = (&sender.stream).write(&[1]);
+                a_written.send(()).unwrap();
+                a_wait.recv_timeout(timeout).unwrap();
+                result
+            }));
+            a_observed.recv_timeout(timeout).unwrap();
+            let first = ready.drain();
+            let b = scope.spawn(move || sender.notify_with(|| {
+                b_claimed.send(()).unwrap();
+                b_wait.recv_timeout(timeout).unwrap();
+                Err(io::ErrorKind::BrokenPipe.into())
+            }));
+            b_observed.recv_timeout(timeout).unwrap();
+            a_resume.send(()).unwrap();
+            a.join().unwrap();
+            let before = sender.pending.load(Ordering::Acquire) & MODE_MASK;
+            // B is still in flight and will fail. C must not suppress.
+            sender.notify();
+            b_resume.send(()).unwrap();
+            b.join().unwrap();
+            assert_eq!(first.unwrap(),ImageReadinessEvent::Ready);
+            assert_eq!(before,PUBLISHING);
+            assert_eq!(ready.drain().unwrap(),ImageReadinessEvent::Ready);
+            assert_eq!(ready.drain().unwrap(),ImageReadinessEvent::Idle);
+        });
+    }
+    #[test]
+    fn actual_socket_backpressure_never_suppresses_after_drain() {
+        let (sender,mut ready)=channel().unwrap();
+        let mut count=0;
+        // Fill the real private socket without affecting wake state.
+        loop {
+            match (&sender.stream).write(&[1]) {
+               Ok(1)=>{count+=1;assert!(count<1000000);},
+               Err(e) if e.kind()==io::ErrorKind::WouldBlock=>break,
+               other=>panic!("unexpected write {other:?}")
+            }
+        }
+        sender.notify();
+        assert_eq!(sender.pending.load(Ordering::Acquire)&MODE_MASK,ARMED);
+        let mut drains=0;
+        while ready.drain().unwrap()==ImageReadinessEvent::Ready {
+            drains+=1;assert!(drains<1000000);
+        }
+        sender.notify();
+        assert_eq!(ready.drain().unwrap(),ImageReadinessEvent::Ready);
+        sender.close();
+        assert_eq!(ready.drain().unwrap(),ImageReadinessEvent::Closed);
+    }
+}
