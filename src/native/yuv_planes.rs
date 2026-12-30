@@ -106,6 +106,16 @@ impl<'a> YuvPlane<'a> {
     }
 
     pub fn row(&self, y: usize) -> Option<impl ExactSizeIterator<Item = u8> + 'a> {
+        self.row_with_stride::<0>(y)
+    }
+
+    // A nonzero const stride is selected only after the view's actual
+    // layout is checked, so every visited byte remains an active sample.
+    fn row_with_stride<const STRIDE: usize>(
+        &self,
+        y: usize,
+    ) -> Option<impl ExactSizeIterator<Item = u8> + 'a> {
+        debug_assert!(STRIDE == 0 || STRIDE == self.pixel_stride);
         if y >= self.height {
             return None;
         }
@@ -117,7 +127,7 @@ impl<'a> YuvPlane<'a> {
             self.bytes
                 .get(start..start + count)?
                 .iter()
-                .step_by(self.pixel_stride)
+                .step_by(if STRIDE == 0 { self.pixel_stride } else { STRIDE })
                 // SAFETY: we visit only validated active sample positions;
                 // padding is never assumed initialized.
                 .map(|byte| unsafe { byte.assume_init() }),
@@ -350,6 +360,24 @@ impl<'a> Yuv420View<'a> {
         output: &'output mut [MaybeUninit<u8>],
         stride: usize,
     ) -> Result<ConvertedYuvRgba<'output>, YuvRgbaError> {
+        // Android YUV_420_888 normally has contiguous luma and either
+        // planar (stride 1) or interleaved (stride 2) chroma. Specialize
+        // those checked layouts once per image, not every sample.
+        // Keep the generic implementation for all other valid layouts.
+        // Construction requires contiguous luma and matching Cb/Cr strides.
+        match self.cb.pixel_stride {
+            1 => self.convert_rgba_rows::<1>(matrix, output, stride),
+            2 => self.convert_rgba_rows::<2>(matrix, output, stride),
+            _ => self.convert_rgba_rows::<0>(matrix, output, stride),
+        }
+    }
+
+    fn convert_rgba_rows<'output, const UV: usize>(
+        &self,
+        matrix: YuvRgbaMatrix,
+        output: &'output mut [MaybeUninit<u8>],
+        stride: usize,
+    ) -> Result<ConvertedYuvRgba<'output>, YuvRgbaError> {
         let (visible, span) = self.rgba_span(stride)?;
         let output = output
             .get_mut(..span)
@@ -370,15 +398,15 @@ impl<'a> Yuv420View<'a> {
         };
         let mut row = 0;
         while row < self.y.height {
-            let y = self.y.row(row).ok_or(YuvRgbaError::InconsistentSource)?;
+            let y = self.y.row_with_stride::<1>(row).ok_or(YuvRgbaError::InconsistentSource)?;
             let chroma_row = (row + y_phase) / 2;
             let cb = self
                 .cb
-                .row(chroma_row)
+                .row_with_stride::<UV>(chroma_row)
                 .ok_or(YuvRgbaError::InconsistentSource)?;
             let cr = self
                 .cr
-                .row(chroma_row)
+                .row_with_stride::<UV>(chroma_row)
                 .ok_or(YuvRgbaError::InconsistentSource)?;
             let mut chroma = cb.zip(cr);
             let next_offsets = |(cb, cr)| matrix.offsets(cb, cr);
@@ -399,7 +427,7 @@ impl<'a> Yuv420View<'a> {
             let tail = &mut output[row * stride..];
             if (row + y_phase) & 1 == 0 && row + 1 < self.y.height {
                 // These disjoint output rows share one source chroma row.
-                let y_next = self.y.row(row + 1).ok_or(YuvRgbaError::InconsistentSource)?;
+                let y_next = self.y.row_with_stride::<1>(row + 1).ok_or(YuvRgbaError::InconsistentSource)?;
                 let (first, second) = tail.split_at_mut(stride);
                 let pair = first[..visible].as_chunks_mut::<4>().0.iter_mut().zip(y)
                     .zip(second[..visible].as_chunks_mut::<4>().0.iter_mut().zip(y_next));
@@ -928,6 +956,57 @@ fn paired_rgba_rows_match_independent_pixels_with_crop_phase_and_padding() {
                             }
                         }
                         assert_eq!(output, reference);
+                    }
+                }
+            }
+        }
+    }
+}
+
+
+#[cfg(test)]
+#[test]
+fn specialized_row_strides_match_reference_for_all_crop_phases() {
+    let (width, height) = (12, 10);
+    for pixel_stride in [1, 2, 3, 5] {
+        let (py, pcb, pcr) = (1, pixel_stride, pixel_stride);
+        let (sy, scb, scr) = (width + 3, width / 2 * pixel_stride + 5, width / 2 * pixel_stride + 5);
+        let y: Vec<u8> = (0..(height - 1) * sy + (width - 1) * py + 1).map(|n| (n * 37) as u8).collect();
+        let cb: Vec<u8> = (0..(height / 2 - 1) * scb + (width / 2 - 1) * pcb + 1).map(|n| (n * 61) as u8).collect();
+        let cr: Vec<u8> = (0..(height / 2 - 1) * scr + (width / 2 - 1) * pcr + 1).map(|n| (n * 107) as u8).collect();
+        for matrix in [
+            YuvRgbaMatrix::Bt601Limited, YuvRgbaMatrix::Bt709Limited,
+            YuvRgbaMatrix::Bt601Full, YuvRgbaMatrix::Bt709Full,
+        ] {
+            for left in 0..4 {
+                for top in 0..4 {
+                    for right in [left + 1, left + 2, width - 1, width] {
+                        for bottom in [top + 1, top + 2, height - 1, height] {
+                            let crop = YuvCrop { left, top, right, bottom };
+                            let view = Yuv420View::new(width, height, crop,
+                                YuvPlaneBytes { bytes: &y, row_stride: sy, pixel_stride: py },
+                                YuvPlaneBytes { bytes: &cb, row_stride: scb, pixel_stride: pcb },
+                                YuvPlaneBytes { bytes: &cr, row_stride: scr, pixel_stride: pcr },
+                            ).unwrap();
+                            let stride = (right - left) * 4 + 3;
+                            let mut actual = vec![0x5a; stride * (bottom - top)];
+                            let mut expected = actual.clone();
+                            let span = view.convert_rgba_into(matrix, &mut actual, stride).unwrap();
+                            assert_eq!(span, (bottom - top - 1) * stride + (right - left) * 4);
+                            let (scale, bias) = matrix.luma_scale_bias();
+                            for row in 0..bottom - top {
+                                for col in 0..right - left {
+                                    let [y, cb, cr] = view.sample(col, row).unwrap();
+                                    let luma = scale * i32::from(y) + bias;
+                                    let [r, g, b] = matrix.offsets(cb, cr).map(|offset| {
+                                        ((luma + offset) >> 8).clamp(0, 255) as u8
+                                    });
+                                    let at = row * stride + col * 4;
+                                    expected[at..at + 4].copy_from_slice(&[r, g, b, 255]);
+                                }
+                            }
+                            assert_eq!(actual, expected);
+                        }
                     }
                 }
             }
