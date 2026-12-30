@@ -59,6 +59,7 @@ impl Path {
     }
     #[cfg(any(target_os = "android", test))]
     pub(crate) fn verbs(&self) -> &[Verb] { &self.0.verbs }
+    pub(crate) fn shares_verbs(&self, other: &Self) -> bool { Arc::ptr_eq(&self.0, &other.0) }
     pub(super) fn polygon(points:&[Point])->Option<Self>{let (&start,rest)=points.split_first()?;let mut v=vec![Verb::Move(start)];v.extend(rest.iter().copied().map(Verb::Line));v.push(Verb::Close);Some(Self::from_verbs(v))}
     /// Parse the `d` attribute, not a full XML document. Supports absolute and
     /// relative M/L/H/V/C/S/Q/T/A/Z, repeated parameters and elliptical arcs.

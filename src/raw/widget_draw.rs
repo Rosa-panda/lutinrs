@@ -2,7 +2,7 @@
 //! retains its display list; no bitmap allocation or draw loop on a timer.
 use super::*;
 use super::super::super::{VmGlobalClass,VmWeakInstance};
-use crate::ui::{Canvas,Paint,vector::{Drawing,Shape,svg::Verb}};
+use crate::ui::{Canvas,Paint,vector::{Drawing,Shape,svg::{Path,Verb}}};
 use std::{cell::OnceCell,collections::HashMap};
 const DRAW:&CStr=c"android/graphics/drawable/Drawable";
 const CANVAS:&CStr=c"android/graphics/Canvas";
@@ -62,6 +62,21 @@ impl<C, M: Copy> PathMethods<C, M> {
         *slot = Some(method);
         Ok(method)
     }
+}
+// A native Path is read, not modified, by Canvas.drawPath. Reuse only
+// the last immutable Rust geometry within this render, e.g. fill + stroke.
+// This cache owns at most one local reference and never leaves the render.
+fn native_path<N, E>(
+    last: &mut Option<(Path, N)>,
+    path: Path,
+    build: impl FnOnce(&Path) -> std::result::Result<N, E>,
+) -> std::result::Result<&N, E> {
+    if last.as_ref().is_some_and(|(old, _)| old.shares_verbs(&path)) {
+        return Ok(&last.as_ref().expect("matching path is cached").1);
+    }
+    *last = None;
+    let native = build(&path)?;
+    Ok(&last.insert((path, native)).1)
 }
 struct Bound {
     receiver:VmWeakInstance<'static,'static>,
@@ -168,6 +183,7 @@ impl<'a, 't> Jni<'a, 't>{
         let mut text_context = None; // Only promote the Activity when text is drawn.
         let mut line_array: Option<(OwnedRef<'_, '_>, usize)> = None;
         let mut path_methods = PathMethods::new();
+        let mut recent_path = None;
         for shape in list.shapes {
             let (c,w)=match &shape {
                 Shape::Lines(_,c,w)|Shape::Path(_,Paint::Stroke{color:c,width:w})=>(*c,Some(*w)),
@@ -217,16 +233,19 @@ impl<'a, 't> Jni<'a, 't>{
                     self.void(canvas,CANVAS,c"drawText",c"(Ljava/lang/String;FFLandroid/graphics/Paint;)V",&[obj(t.ptr),float(x),float(y),obj(p)])?;
                 }
                 Shape::Path(path,_)=>{
-                    let native=self.construct(PATH,c"()V",&[])?;
-                    let v=native.ptr;
-                    for verb in path.verbs().iter(){match *verb {
-                        Verb::Move((x,y))=>self.path_verb(&mut path_methods,v,PathMethod::MoveTo,&[float(x),float(y)])?,
-                        Verb::Line((x,y))=>self.path_verb(&mut path_methods,v,PathMethod::LineTo,&[float(x),float(y)])?,
-                        Verb::Quad((a,b),(x,y))=>self.path_verb(&mut path_methods,v,PathMethod::QuadTo,&[float(a),float(b),float(x),float(y)])?,
-                        Verb::Cubic((a,b),(c,d),(x,y))=>self.path_verb(&mut path_methods,v,PathMethod::CubicTo,&[float(a),float(b),float(c),float(d),float(x),float(y)])?,
-                        Verb::Close=>self.path_verb(&mut path_methods,v,PathMethod::Close,&[])?,
-                    }}
-                    self.void(canvas,CANVAS,c"drawPath",c"(Landroid/graphics/Path;Landroid/graphics/Paint;)V",&[obj(v),obj(p)])?;
+                    let native = native_path(&mut recent_path, path, |path| {
+                        let native=self.construct(PATH,c"()V",&[])?;
+                        let v=native.ptr;
+                        for verb in path.verbs().iter(){match *verb {
+                            Verb::Move((x,y))=>self.path_verb(&mut path_methods,v,PathMethod::MoveTo,&[float(x),float(y)])?,
+                            Verb::Line((x,y))=>self.path_verb(&mut path_methods,v,PathMethod::LineTo,&[float(x),float(y)])?,
+                            Verb::Quad((a,b),(x,y))=>self.path_verb(&mut path_methods,v,PathMethod::QuadTo,&[float(a),float(b),float(x),float(y)])?,
+                            Verb::Cubic((a,b),(c,d),(x,y))=>self.path_verb(&mut path_methods,v,PathMethod::CubicTo,&[float(a),float(b),float(c),float(d),float(x),float(y)])?,
+                            Verb::Close=>self.path_verb(&mut path_methods,v,PathMethod::Close,&[])?,
+                        }}
+                        Ok::<_, Error>(native)
+                    })?;
+                    self.void(canvas,CANVAS,c"drawPath",c"(Landroid/graphics/Path;Landroid/graphics/Paint;)V",&[obj(native.ptr),obj(p)])?;
                 }
             }
         }
@@ -440,4 +459,41 @@ fn canvas_sp_uses_nonlinear_platform_pixels_and_keeps_per_render_cache() {
             assert_eq!(last,None);
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn native_path_cache_replays_only_new_storage_and_drops_before_replacement() {
+    use std::{cell::Cell, rc::Rc};
+    struct Native(usize, Rc<Cell<usize>>);
+    impl Drop for Native {
+        fn drop(&mut self) { self.1.set(self.1.get() + 1); }
+    }
+    let a = Path::svg("M 0 0 L 1 2 Q 3 4 5 6 C 7 8 9 10 11 12 Z").unwrap();
+    let equal = Path::svg("M 0 0 L 1 2 Q 3 4 5 6 C 7 8 9 10 11 12 Z").unwrap();
+    assert_eq!(a, equal);
+    assert!(!a.shares_verbs(&equal));
+    let builds = Cell::new(0);
+    let verbs = Cell::new(0);
+    let drops = Rc::new(Cell::new(0));
+    let mut cache = None;
+    let build = |path: &Path| {
+        builds.set(builds.get() + 1);
+        verbs.set(verbs.get() + path.verbs().len());
+        Ok::<_, ()>(Native(builds.get(), drops.clone()))
+    };
+    for _ in 0..1000 {
+        assert_eq!(native_path(&mut cache, a.clone(), build).unwrap().0, 1);
+    }
+    assert_eq!((builds.get(), verbs.get(), drops.get()), (1, a.verbs().len(), 0));
+    assert_eq!(native_path(&mut cache, equal.clone(), build).unwrap().0, 2);
+    assert_eq!(drops.get(), 1);
+    assert!(native_path(&mut cache, a.clone(), |_| Err(())).is_err());
+    assert!(cache.is_none());
+    assert_eq!(drops.get(), 2);
+    assert_eq!(native_path(&mut cache, a.clone(), build).unwrap().0, 3);
+    drop(cache);
+    assert_eq!(drops.get(), 3);
+    let mut next_render = None;
+    assert_eq!(native_path(&mut next_render, a, build).unwrap().0, 4);
 }
