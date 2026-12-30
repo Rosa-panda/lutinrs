@@ -69,13 +69,7 @@ impl DocumentImport {
         let mut data = Vec::new();
         let start = Instant::now();
         self.copy(input, start, &cancel, progress, |b| {
-            if data.capacity() - data.len() < b.len() {
-                let headroom = self.limit.saturating_sub(data.len() as u64).min(1 << 20) as usize;
-                data.try_reserve_exact(headroom)
-                    .map_err(|_| ErrorKind::OutOfMemory)?;
-            }
-            data.extend_from_slice(b);
-            Ok(())
+            append_document_block(&mut data, b, self.limit)
         })?;
         Ok(data)
     }
@@ -220,6 +214,28 @@ impl DocumentImport {
         }
     }
 }
+// Provider validation has already charged this block against the byte budget.
+fn append_document_block(data: &mut Vec<u8>, block: &[u8], limit: u64) -> io::Result<()> {
+    const STEP: usize = 1 << 20;
+    if data.capacity() - data.len() < block.len() {
+        let room = if data.is_empty() && block.len() < BLOCK {
+            // A short initial block may be the entire document.
+            block.len()
+        } else if (1..STEP).contains(&data.capacity()) {
+            // If a short first block was followed by more input, return
+            // to the original first growth target, not STEP beyond it.
+            (STEP - data.len()).max(block.len())
+        } else {
+            STEP
+        };
+        let headroom = limit.saturating_sub(data.len() as u64).min(room as u64) as usize;
+        data.try_reserve_exact(headroom)
+            .map_err(|_| ErrorKind::OutOfMemory)?;
+    }
+    data.extend_from_slice(block);
+    Ok(())
+}
+
 fn temporary_path(dir: &Path) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     dir.join(format!(
@@ -380,5 +396,42 @@ mod write_budget_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod read_buffer_tests {
+    use super::*;
+
+    #[test]
+    fn a_short_document_reserves_only_its_received_bytes() {
+        let mut data = Vec::new();
+        append_document_block(&mut data, b"", 0).unwrap();
+        assert_eq!(data.capacity(), 0);
+        append_document_block(&mut data, b"abc", 64 << 20).unwrap();
+        assert_eq!(data, b"abc");
+        assert_eq!(data.capacity(), 3);
+        append_document_block(&mut data, b"def", 64 << 20).unwrap();
+        assert_eq!(data, b"abcdef");
+        assert_eq!(data.capacity(), 1 << 20);
+    }
+
+    #[test]
+    fn short_prefix_then_full_chunks_keeps_capacity_within_budget() {
+        let limit = 2 * (1 << 20) + 19;
+        let mut data = Vec::new();
+        let mut expected = Vec::new();
+        let chunk = [0xaa; BLOCK];
+        for block in [b"hello".as_slice()].into_iter().chain(std::iter::repeat_n(chunk.as_slice(), 33)) {
+            let block = &block[..block.len().min(limit - data.len())];
+            append_document_block(&mut data, block, limit as u64).unwrap();
+            expected.extend_from_slice(block);
+            assert!(data.capacity() <= limit);
+        }
+        assert_eq!(data.len(), limit);
+        assert_eq!(data, expected);
+        let mut full_first = Vec::new();
+        append_document_block(&mut full_first, &chunk, limit as u64).unwrap();
+        assert_eq!(full_first.capacity(), 1 << 20);
     }
 }
