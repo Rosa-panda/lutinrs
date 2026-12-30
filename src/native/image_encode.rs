@@ -67,11 +67,12 @@ pub enum NativeImageEncoding {
 
 #[cfg(any(target_os = "android", test))]
 fn jpeg_is_opaque(pixels: &[u8], width: u32, stride: u32) -> bool {
+    const ALPHA: u64 = 0xff00_0000_ff00_0000;
+    let visible = width as usize * 4;
     pixels.chunks_exact(stride as usize).all(|row| {
-        row[3..width as usize * 4]
-            .iter()
-            .step_by(4)
-            .all(|&a| a == 255)
+        let (pairs, tail) = row[..visible].as_chunks::<8>();
+        pairs.iter().all(|pair| u64::from_le_bytes(*pair) & ALPHA == ALPHA)
+            && tail.last().is_none_or(|&alpha| alpha == 255)
     })
 }
 
@@ -571,5 +572,29 @@ mod tests {
         assert!(!stream.push(b"a"));
         assert!(!stream.push(b"b"));
         assert!(stream.panic.is_some());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn jpeg_opaque_pairs_handle_unaligned_rows_odd_tail_and_each_alpha() {
+    for width in 1..=19usize {
+        let stride = (width + 3) * 4;
+        let mut storage = vec![0; 1 + stride * 3];
+        let pixels = &mut storage[1..]; // no alignment assumption
+        for row in pixels.chunks_exact_mut(stride) {
+            for pixel in row[..width * 4].as_chunks_mut::<4>().0 {
+                pixel[3] = 255;
+            }
+        }
+        assert!(jpeg_is_opaque(pixels, width as u32, stride as u32));
+        for row in 0..3 {
+            for x in 0..width {
+                let position = row * stride + x * 4 + 3;
+                pixels[position] = 254;
+                assert!(!jpeg_is_opaque(pixels, width as u32, stride as u32));
+                pixels[position] = 255;
+            }
+        }
     }
 }
