@@ -38,6 +38,21 @@ fn valid_font_utf16(units: &[u16]) -> bool {
     !char::decode_utf16(remaining.iter().copied()).any(|c| c.is_err())
 }
 
+// The input is already valid UTF-8. Each non-continuation byte begins
+// one UTF-16 unit, with one extra unit for a four-byte leading byte.
+// Counting leads works even when a scalar straddles a block: no decoding
+// or character boundary adjustment is needed for an entire text length.
+#[inline(never)]
+fn utf16_units_in_blocks(text: &str) -> usize {
+    let (blocks, tail) = text.as_bytes().as_chunks::<64>();
+    let count = |byte: u8| u8::from(byte & 0xc0 != 0x80) + u8::from(byte >= 0xf0);
+    // Each byte contributes at most two, so a 64-byte sum fits in u8.
+    let units: usize = blocks.iter().map(|block| {
+        usize::from(block.iter().copied().map(count).sum::<u8>())
+    }).sum();
+    units + tail.iter().copied().map(|byte| usize::from(count(byte))).sum::<usize>()
+}
+
 impl<'text> FontText<'text> {
     pub fn new(units: &'text [u16]) -> Result<Self, FontTextError> {
         if units.is_empty() {
@@ -67,6 +82,8 @@ impl<'text> FontText<'text> {
         let ascii = text.is_ascii();
         let required = if ascii {
             text.len()
+        } else if text.len() >= 64 {
+            utf16_units_in_blocks(text)
         } else {
             text.chars().map(char::len_utf16).sum::<usize>()
         };
@@ -157,6 +174,31 @@ mod tests {
             let mut buffer = [0xabcd; 2];
             assert_eq!(FontText::encode_utf8(&text, &mut buffer), Err(FontTextError::TooLong));
             assert_eq!(buffer, [0xabcd; 2]);
+        }
+    }
+
+    #[test]
+    fn utf8_length_blocks_match_every_scalar_and_split_boundary() {
+        // Every valid scalar, including the two surrogate-adjacent BMP
+        // endpoints and the highest supplementary scalar.
+        let all: String = (0..=0x10ffff).filter_map(char::from_u32).collect();
+        assert_eq!(utf16_units_in_blocks(&all), all.encode_utf16().count());
+        for pad in 0..=64 {
+            for ch in ['A', '\u{80}', '\u{7ff}', '\u{800}', '\u{d7ff}',
+                '\u{e000}', '中', '😀', '\u{10ffff}'] {
+                for suffix in ["", "é", "中😀a", "中😀a".repeat(32).as_str()] {
+                    let text = format!("{}{ch}{suffix}", "a".repeat(pad));
+                    let expected: Vec<_> = text.encode_utf16().collect();
+                    assert_eq!(utf16_units_in_blocks(&text), expected.len());
+                    let mut buffer = vec![0xabcd; expected.len() + 1];
+                    let short = expected.len() - 1;
+                    assert_eq!(FontText::encode_utf8(&text, &mut buffer[..short]),
+                        Err(FontTextError::OutputTooSmall { required_units: expected.len() }));
+                    assert!(buffer.iter().all(|&unit| unit == 0xabcd));
+                    assert_eq!(FontText::encode_utf8(&text, &mut buffer).unwrap().as_utf16(), expected);
+                    assert_eq!(buffer[expected.len()], 0xabcd);
+                }
+            }
         }
     }
 
