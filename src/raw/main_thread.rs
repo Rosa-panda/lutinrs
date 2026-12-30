@@ -179,6 +179,15 @@ impl<'thread> Env<'thread> {
     }
 }
 
+#[cfg(target_os = "android")]
+impl<'env, 'thread> MainThread<'env, 'thread> {
+    /// Without the Looper proof, only for services Android documents as usable
+    /// from any thread, such as NotificationManager. Never pass it a View.
+    pub(crate) fn unchecked(env: &'env Env<'thread>) -> Self {
+        Self { env }
+    }
+}
+
 impl MainThread<'_, '_> {
     /// Borrow the verified thread's Env.
     pub fn env(&self) -> &Env<'_> {
@@ -295,6 +304,26 @@ impl MainThread<'_, '_> {
         }];
         // SAFETY: exact boolean signature on the caller's own Activity.
         unsafe { self.activity_bool(activity, c"moveTaskToBack", c"(Z)Z", &args) }
+    }
+
+    /// Make this Activity translucent or opaque. Android keeps whatever is
+    /// behind a translucent Activity started and visible. API 30; earlier
+    /// versions return false.
+    /// # Safety
+    /// activity must be a currently usable, live, app-owned Activity reference.
+    pub unsafe fn set_activity_translucent(
+        &self,
+        activity: NonNull<c_void>,
+        translucent: bool,
+    ) -> Result<bool, Error> {
+        if self.env.android_api_level()? < 30 {
+            return Ok(false);
+        }
+        let args = [JValue {
+            boolean: u8::from(translucent),
+        }];
+        // SAFETY: exact boolean signature on the caller's own Activity.
+        unsafe { self.activity_bool(activity, c"setTranslucent", c"(Z)Z", &args) }
     }
 
     /// Return the current requested orientation constant (including unknown

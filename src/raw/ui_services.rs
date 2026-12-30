@@ -7,10 +7,65 @@ use crate::raw::{
     },
     Env, Error,
 };
-use std::{ffi::c_void, num::NonZeroI32, ptr::NonNull};
+use std::{ffi::c_void, num::NonZeroI32, ptr::NonNull, sync::Arc};
 
 const STORE: &str = "ui";
 const CHANNEL: &str = "messages";
+
+pub(crate) trait Post: Send + Sync {
+    fn notify(&self, id: i32, channel: &str, title: &str, text: &str) -> bool;
+    fn cancel(&self, id: i32);
+}
+/// Posts notifications from any thread, from [`Ui::notifier`]. It outlives the
+/// Activity. Does nothing outside Android.
+#[derive(Clone, Default)]
+pub struct Notifier(pub(crate) Option<Arc<dyn Post>>);
+impl Notifier {
+    /// Same as [`Ui::notify`].
+    pub fn notify(&self, id: i32, channel: &str, title: &str, text: &str) -> bool {
+        self.0.as_ref().is_some_and(|p| p.notify(id, channel, title, text))
+    }
+    /// Same as [`Ui::cancel_notification`].
+    pub fn cancel(&self, id: i32) {
+        if let Some(p) = &self.0 {
+            p.cancel(id)
+        }
+    }
+}
+/// # Safety
+/// `context` is a live Context of this app.
+pub(crate) unsafe fn post(
+    env: &Env<'_>,
+    main: &MainThread<'_, '_>,
+    context: NonNull<c_void>,
+    id: i32,
+    channel: &str,
+    title: &str,
+    text: &str,
+) -> Result<bool, Error> {
+    // SAFETY: caller supplies the Context; the class is this library's Activity.
+    unsafe {
+        main.ensure_notification_channel(context, CHANNEL, channel, NotificationImportance::Default)?;
+        let mut open = env.app_intent(context, "dev.lutinrs.ui.ResultActivity")?;
+        open.reuse_activity()?;
+        let note = TextNotification {
+            id,
+            channel_id: CHANNEL,
+            small_icon: env
+                .find_class(c"android/R$drawable")?
+                .static_int(c"stat_notify_chat")?,
+            title,
+            text,
+        };
+        main.post_text_notification_with_activity_tap_and_presentation(
+            context,
+            note,
+            NonZeroI32::MIN,
+            &open,
+            TextNotificationPresentation::new(NotificationUpdateAlert::OnlyAlertOnce, Some(text)),
+        )
+    }
+}
 
 impl Ui<'_> {
     /// The JNI environment and the current Activity, for anything in
@@ -62,6 +117,8 @@ impl Ui<'_> {
         })?
     }
     /// Save a setting, or remove it with `None`. Written in the background.
+    /// Do not end the value with a line break: Android reads it back with
+    /// spaces added after the next start.
     /// ```
     /// # use lutin_android_bridge::ui::Ui;
     /// fn remember(ui: &Ui, sort: &str) { ui.set_preference("sort", Some(sort)); }
@@ -94,39 +151,39 @@ impl Ui<'_> {
         self.service(|_, main, activity| unsafe { main.set_keep_screen_on(activity, on) })
             .is_some()
     }
+    /// Keep the app behind this window running as if still on screen, although
+    /// this window covers it. Android 15 closes every connection of an app
+    /// about five seconds after it leaves the screen; use this while the user
+    /// answers something here that the other app is waiting for. Works when they
+    /// came straight from that app: a notification or recent apps, not the
+    /// launcher. Call it in `App::resume`; it lasts until turned off. False
+    /// below API 30, which has no such limit.
+    pub fn keep_behind_visible(&self, on: bool) -> bool {
+        // SAFETY: as above.
+        self.service(|_, main, activity| unsafe { main.set_activity_translucent(activity, on) })
+            .unwrap_or(false)
+    }
     /// Post a notification that opens the app when tapped. The same `id`
     /// replaces the earlier one without sounding again. Needs `NOTIFICATIONS`,
     /// declared and granted; false if the user has turned notifications off.
     /// `channel` is the name shown in system settings.
     pub fn notify(&self, id: i32, channel: &str, title: &str, text: &str) -> bool {
-        // SAFETY: as above. The class is this library's own Activity.
-        self.service(|env, main, activity| unsafe {
-            main.ensure_notification_channel(
-                activity,
-                CHANNEL,
-                channel,
-                NotificationImportance::Default,
-            )?;
-            let mut open = env.app_intent(activity, "dev.lutinrs.ui.ResultActivity")?;
-            open.reuse_activity()?;
-            let note = TextNotification {
-                id,
-                channel_id: CHANNEL,
-                small_icon: env
-                    .find_class(c"android/R$drawable")?
-                    .static_int(c"stat_notify_chat")?,
-                title,
-                text,
-            };
-            main.post_text_notification_with_activity_tap_and_presentation(
-                activity,
-                note,
-                NonZeroI32::MIN,
-                &open,
-                TextNotificationPresentation::new(NotificationUpdateAlert::OnlyAlertOnce, Some(text)),
-            )
-        })
-        .unwrap_or(false)
+        // SAFETY: as above.
+        self.service(|env, main, activity| unsafe { post(env, main, activity, id, channel, title, text) })
+            .unwrap_or(false)
+    }
+    /// The same from any thread, also while the app is off screen. Callbacks
+    /// such as `App::wake` wait until the app is back, so a service that needs
+    /// the user has to use this.
+    /// ```
+    /// # use lutin_android_bridge::ui::Ui;
+    /// fn watch(ui: &Ui) {
+    ///     let notifier = ui.notifier();
+    ///     std::thread::spawn(move || notifier.notify(1, "Alerts", "Disk full", "Tap to free space"));
+    /// }
+    /// ```
+    pub fn notifier(&self) -> Notifier {
+        self.0.notifier()
     }
     pub fn cancel_notification(&self, id: i32) {
         // SAFETY: as above.

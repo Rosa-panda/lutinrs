@@ -73,7 +73,8 @@ another crate.
 | Copy, paste, share text with another app | `ui::Ui::try_copy` `ui::Ui::paste` `ui::Ui::share_text` | for user actions; `ui::Ui::copy` ignores write errors |
 | Today's date, local time of a file, time zone offset | `native::LocalTime` | std only has UTC seconds |
 | Remember a small setting | `ui::Ui::preference` `ui::Ui::set_preference` | |
-| Post a notification | `ui::Ui::notify` | `POST_NOTIFICATIONS`, declared and requested |
+| Post a notification, from a worker or while off screen | `ui::Ui::notify` `ui::Ui::notifier` | `POST_NOTIFICATIONS`, declared and requested |
+| Stop Android 15 from cutting off the previous app's connections, keep the app behind visible | `ui::Ui::keep_behind_visible` | in `App::resume`, while the other app waits for an answer here |
 | Vibrate on touch, keep the screen on, own version | `ui::Ui::haptic` `ui::Ui::keep_screen_on` `ui::Ui::app_info` | |
 | Keep working off screen, foreground service, notification | `ui::Ui::start_foreground` `ui::foreground::Session` | `foreground_services = [..]` |
 | Record audio, microphone | `audio::VoiceInput` | API 28+, `RECORD_AUDIO` |

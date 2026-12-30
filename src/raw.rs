@@ -137,7 +137,7 @@ struct NativeInterface {
     throw: Option<ThrowFn>,
     _throw_new: Slot,
     exception_occurred: Option<ExceptionOccurredFn>,
-    _exception_describe: Slot,
+    exception_describe: Option<ExceptionClearFn>,
     exception_clear: Option<ExceptionClearFn>,
     _before_global_refs: [Slot; 3],
     new_global_ref: Option<NewGlobalRefFn>,
@@ -256,6 +256,7 @@ const _: () = {
         find_class = 6,
         throw = 13,
         exception_occurred = 15,
+        exception_describe = 16,
         exception_clear = 17,
         new_global_ref = 21,
         delete_global_ref = 22,
@@ -2232,6 +2233,23 @@ impl<'thread> Env<'thread> {
         Ok(true)
     }
 
+    /// Print the pending exception and its stack trace to logcat, then clear it.
+    /// Returns whether there was one.
+    #[cfg(target_os = "android")]
+    pub(crate) fn log_pending_exception(&self) -> Result<bool, Error> {
+        if !self.exception_pending()? {
+            return Ok(false);
+        }
+        let table = self.table()?;
+        // SAFETY: ExceptionDescribe is legal with a pending exception and has
+        // the same void(JNIEnv*) signature as ExceptionClear.
+        if let Some(describe) = unsafe { core::ptr::addr_of!((*table).exception_describe).read() } {
+            unsafe { describe(self.ptr.as_ptr()) };
+        }
+        self.discard_pending_exception()?;
+        Ok(true)
+    }
+
     /// Call a known zero-arg cleanup method, retaining any original Java
     /// exception. Resolve the cleanup method before the fallible read.
     ///
@@ -2411,7 +2429,7 @@ mod tests {
             throw: None,
             _throw_new: None,
             exception_occurred: None,
-            _exception_describe: None,
+            exception_describe: None,
             exception_clear: None,
             _before_global_refs: [None; 3],
             new_global_ref: None,
@@ -2544,7 +2562,7 @@ mod tests {
             throw: None,
             _throw_new: None,
             exception_occurred: None,
-            _exception_describe: None,
+            exception_describe: None,
             exception_clear: None,
             _before_global_refs: [None; 3],
             new_global_ref: None,

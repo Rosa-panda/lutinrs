@@ -108,7 +108,8 @@ pub(crate) mod outline;
 pub mod vector;
 pub use vector::{Canvas, Paint, Path, Pointer, PointerPhase};
 #[path = "raw/ui_services.rs"]
-mod services;
+pub(crate) mod services;
+pub use services::Notifier;
 pub use crate::raw::android::{AppInfo, HapticFeedback};
 #[path = "raw/vpn_foreground.rs"]
 pub mod foreground;
@@ -283,6 +284,7 @@ pub(crate) trait Platform {
     fn incoming_text(&self) -> Option<IncomingText> { None }
     fn return_text(&self, _text: &str) -> bool { false }
     fn open_settings(&self, _action: &str) -> bool { false }
+    fn notifier(&self) -> Notifier { Notifier::default() }
     fn network_current(&self) -> crate::network::Result<Option<crate::network::NetworkInfo>> {
         Err(crate::network::Error::Unsupported)
     }

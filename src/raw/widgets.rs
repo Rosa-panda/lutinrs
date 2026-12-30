@@ -60,7 +60,7 @@ unsafe extern "C" {
     fn __android_log_write(priority: i32, tag: *const c_char, text: *const c_char) -> i32;
 }
 fn report(env: &Env<'_>, error: &dyn core::fmt::Debug) {
-    let _ = env.discard_pending_exception();
+    let _ = env.log_pending_exception();
     if let Ok(message) = std::ffi::CString::new(format!("UI: {error:?}")) {
         unsafe {
             __android_log_write(6, c"LutinRS".as_ptr(), message.as_ptr());
@@ -228,6 +228,9 @@ impl Platform for Frame<'_, '_> {
     fn open_settings(&self, action: &str) -> bool {
         action.starts_with("android.settings.")
             && self.settings_screen(action).map_err(|e| report(self.j.0, &e)).is_ok()
+    }
+    fn notifier(&self) -> crate::ui::Notifier {
+        self.poster().map_err(|e| report(self.j.0, &e)).unwrap_or_default()
     }
     fn network_current(&self) -> crate::network::Result<Option<crate::network::NetworkInfo>> {
         self.read_network()
@@ -430,6 +433,8 @@ mod layout;
 mod list;
 #[path = "widget_wake.rs"]
 mod wake;
+#[path = "widget_notify.rs"]
+mod notify;
 #[path = "widget_remote.rs"]
 mod remote;
 #[path = "widget_results.rs"]
