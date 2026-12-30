@@ -145,11 +145,19 @@ pub fn search(index: &Index, query: &str) -> (Vec<(usize, f32)>, Vec<String>) {
         e.add(&item.module_doc, 0.6);
         e
     }).collect();
-    for (purpose, paths) in tasks(index) {
+    let table = tasks(index);
+    let exact = exact_task_positions(&table, public.iter().enumerate().flat_map(|(at, (_, item))| {
+        item.paths.iter().map(move |path| (at, path.as_str()))
+    }));
+    for (purpose, paths) in &table {
         for (rank, path) in paths.iter().enumerate() {
-            let Some(&found) = find(index, path).first() else { continue };
-            if let Some(at) = public.iter().position(|(id, _)| *id == found) {
-                entries[at].add(&purpose, if rank == 0 { 16. } else { 11. });
+            let Some(wanted) = normalize_path(path) else { continue };
+            let at = exact.get(wanted).copied().flatten().or_else(|| {
+                let found = find(index, path).into_iter().next()?;
+                public.iter().position(|(id, _)| *id == found)
+            });
+            if let Some(at) = at {
+                entries[at].add(purpose, if rank == 0 { 16. } else { 11. });
             }
         }
     }
@@ -200,11 +208,35 @@ fn matches_path_suffix(candidate: &str, wanted: &str, fold: bool) -> bool {
         && if fold { suffix.eq_ignore_ascii_case(wanted) } else { suffix == wanted }
 }
 
-/// Items whose path ends with `path`; exact case first.
-pub fn find(index: &Index, path: &str) -> Vec<usize> {
+fn normalize_path(path: &str) -> Option<&str> {
     let wanted = path.trim().trim_end_matches("()").trim_end_matches('!');
     let wanted = wanted.strip_prefix(super::index::CRATE).unwrap_or(wanted).trim_start_matches("::");
-    if wanted.is_empty() || wanted.contains(char::is_whitespace) { return Vec::new() }
+    (!wanted.is_empty() && !wanted.contains(char::is_whitespace)).then_some(wanted)
+}
+
+// The task table normally uses exact public paths. Scan candidate aliases
+// once in display order and keep the same first match as find(...).first().
+fn exact_task_positions<'a, 'p>(
+    table: &'a [(String, Vec<String>)], aliases: impl Iterator<Item = (usize, &'p str)>,
+) -> HashMap<&'a str, Option<usize>> {
+    let mut exact: HashMap<_, _> = table.iter().flat_map(|(_, paths)| paths)
+        .filter_map(|path| normalize_path(path)).map(|path| (path, None)).collect();
+    let mut missing = exact.len();
+    if missing != 0 {
+        for (at, path) in aliases {
+            if let Some(slot) = exact.get_mut(path) && slot.is_none() {
+                *slot = Some(at);
+                missing -= 1;
+                if missing == 0 { break; }
+            }
+        }
+    }
+    exact
+}
+
+/// Items whose path ends with `path`; exact case first.
+pub fn find(index: &Index, path: &str) -> Vec<usize> {
+    let Some(wanted) = normalize_path(path) else { return Vec::new() };
     let matches = |fold: bool| -> Vec<usize> {
         index.public().filter(|(_, i)| i.paths.iter()
             .any(|p| matches_path_suffix(p, wanted, fold))).map(|(id, _)| id).collect()
@@ -337,6 +369,34 @@ mod scoring_storage_tests {
             total * f32::powf(matched / concepts.len().max(1) as f32, 1.5)
         }).collect();
         assert!(actual.iter().zip(&reference).all(|(a, b)| a.to_bits() == b.to_bits()));
+    }
+
+    #[test]
+    fn task_path_projection_keeps_first_exact_and_does_not_pick_suffix_candidates() {
+        let table = vec![
+            (
+                "first".into(),
+                ["lutin_android_bridge::native::foo()", "native::foo", "Foo", " ", "some thing"]
+                    .into_iter().map(String::from).collect(),
+            ),
+            (
+                "second".into(),
+                ["ui::text!", "native::missing"].into_iter().map(String::from).collect(),
+            ),
+        ];
+        let aliases = [(2, "other::native::foo"), (3, "native::foo"),
+            (3, "short::foo"), (4, "native::foo"), (6, "ui::Text"), (7, "ui::text")];
+        let exact = exact_task_positions(&table, aliases.into_iter());
+        assert_eq!(exact.len(), 4);
+        assert_eq!(exact["native::foo"], Some(3));
+        assert_eq!(exact["ui::text"], Some(7));
+        assert_eq!(exact["Foo"], None);
+        assert_eq!(exact["native::missing"], None);
+        for paths in table.iter().map(|(_, paths)| paths) {
+            for wanted in paths.iter().filter_map(|p| normalize_path(p)) {
+                assert_eq!(exact[wanted], aliases.iter().find(|(_, p)| *p == wanted).map(|(at, _)| *at));
+            }
+        }
     }
 
     #[test]
