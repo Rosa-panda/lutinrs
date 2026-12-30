@@ -33,9 +33,52 @@ impl EglRedrawRegion {
         }
         self.rectangles[keep..].fill(None);
         self.count = keep;
-        *self.rectangles.get_mut(keep)? = Some(next);
+        if keep == MAX_RECTS {
+            // Only compact on overflow: preserve the existing region order
+            // and avoid extra geometry work on the ordinary bounded path.
+            return self.merge_for_room(next);
+        }
+        self.rectangles[keep] = Some(next);
         self.count += 1;
         Some(())
+    }
+
+    fn merge_for_room(&mut self, next: PixelRect) -> Option<()> {
+        // Prefer folding the incoming rectangle directly into one existing
+        // slot. Otherwise one exact pair of earlier rectangles frees a slot.
+        // Never extend the union to include a pixel not in the repair plan.
+        for slot in &mut self.rectangles {
+            if let Some(merged) = exact_rect_union((*slot)?, next) {
+                *slot = Some(merged);
+                return Some(());
+            }
+        }
+        for i in 0..MAX_RECTS {
+            for j in i + 1..MAX_RECTS {
+                if let Some(merged) = exact_rect_union(self.rectangles[i]?, self.rectangles[j]?) {
+                    self.rectangles[i] = Some(merged);
+                    self.rectangles.copy_within(j + 1..MAX_RECTS, j);
+                    self.rectangles[MAX_RECTS - 1] = Some(next);
+                    return Some(());
+                }
+            }
+        }
+        None
+    }
+}
+
+// A single rectangle can represent two equal-span intervals with no gap
+// (including edge contact), without a bounding box over undamaged pixels.
+fn exact_rect_union(a: PixelRect, b: PixelRect) -> Option<PixelRect> {
+    let (ax, ay, bx, by) = (a.x(), a.y(), b.x(), b.y());
+    if ay == by && ax.start <= bx.end && bx.start <= ax.end {
+        PixelRect::new(ax.start.min(bx.start) as i32, ay.start as i32,
+            ax.end.max(bx.end) as i32, ay.end as i32)
+    } else if ax == bx && ay.start <= by.end && by.start <= ay.end {
+        PixelRect::new(ax.start as i32, ay.start.min(by.start) as i32,
+            ax.end as i32, ay.end.max(by.end) as i32)
+    } else {
+        None
     }
 }
 
@@ -172,8 +215,75 @@ mod tests {
             [rect(9), rect(8), rect(7), rect(6), rect(5)]
         );
         let next = (10..18).map(rect).collect::<Vec<_>>();
-        assert_eq!(history.plan(size, Some(2), &next), EglRedrawPlan::Full);
+        let EglRedrawPlan::Partial(region) = history.plan(size, Some(2), &next) else {
+            panic!("adjacent repair rectangles compact exactly")
+        };
+        assert_eq!(region.rectangles().count(), MAX_RECTS);
+        let disjoint_size = (64, 8);
+        history.record(disjoint_size, Some(&[rect(20)]));
+        let disjoint = (0..MAX_RECTS as i32).map(|i| rect(2 * i)).collect::<Vec<_>>();
+        assert_eq!(history.plan(disjoint_size, Some(2), &disjoint), EglRedrawPlan::Full);
         history.reset();
         assert_eq!(history.plan(size, Some(1), &[rect(1)]), EglRedrawPlan::Full);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn overflow_compaction_keeps_exact_pixel_union_and_unrelated_fallback() {
+    fn pixels(rects: impl IntoIterator<Item = PixelRect>) -> std::collections::BTreeSet<(usize, usize)> {
+        rects.into_iter().flat_map(|rect| rect.x().flat_map(move |x| rect.y().map(move |y| (x, y)))).collect()
+    }
+    let shapes: Vec<_> = (0..4).flat_map(|left| (0..4).flat_map(move |top|
+        (left + 1..=4).flat_map(move |right| (top + 1..=4).map(move |bottom|
+            PixelRect::new(left, top, right, bottom).unwrap())))).collect();
+    for &a in &shapes {
+        for &b in &shapes {
+            if let Some(merged) = exact_rect_union(a, b) {
+                assert_eq!(pixels([a,b]), pixels([merged]));
+            }
+        }
+    }
+    let size = (32, 32);
+    for vertical in [false,true] {
+        let strips: Vec<_> = (0..9).map(|i| {
+            if vertical { PixelRect::new(0, 2*i, 2, 2*i + 2) }
+            else { PixelRect::new(2*i, 0, 2*i + 2, 2) }
+        }.unwrap()).collect();
+        let mut history = RedrawHistory::default();
+        history.record(size, Some(&strips[..1]));
+        let EglRedrawPlan::Partial(region) = history.plan(size, Some(2), &strips[1..]) else {
+            panic!("connected strips should fit within repair rectangle budget")
+        };
+        assert_eq!(pixels(strips.iter().copied()), pixels(region.rectangles()));
+    }
+
+    // Incoming rectangle cannot merge, but two prior rectangles can.
+    let strips: Vec<_> = (0..8).map(|i| PixelRect::new(i, 0, i + 1, 2).unwrap()).collect();
+    let separate = PixelRect::new(30, 30, 31, 31).unwrap();
+    let mut history = RedrawHistory::default();
+    history.record(size, Some(&[separate]));
+    let EglRedrawPlan::Partial(region) = history.plan(size, Some(2), &strips) else {
+        panic!("one older exact pair should make room")
+    };
+    assert_eq!(pixels(strips.iter().copied().chain([separate])), pixels(region.rectangles()));
+    // At screen scale the repaired region is 9 × 16 × 16 rather than
+    // the whole 1920 × 1080 surface. The old overflow path drew all of it.
+    let screen = (1920, 1080);
+    let strips: Vec<_> = (0..9).map(|i| PixelRect::new(100+16*i, 50, 116+16*i, 66).unwrap()).collect();
+    let mut full_size = RedrawHistory::default();
+    full_size.record(screen, Some(&strips[..1]));
+    let EglRedrawPlan::Partial(region) = full_size.plan(screen, Some(2), &strips[1..]) else {
+        panic!("screen strips should stay partial")
+    };
+    let expected = pixels(strips.iter().copied());
+    assert_eq!(expected.len(), 2304);
+    assert_eq!(pixels(region.rectangles()), expected);
+
+    let edge = i32::MAX;
+    assert_eq!(exact_rect_union(PixelRect::new(edge - 2, 0, edge - 1, 1).unwrap(),
+        PixelRect::new(edge - 1, 0, edge, 1).unwrap()), PixelRect::new(edge - 2, 0, edge, 1));
+    // Even with a merge opportunity, a history gap remains Full.
+    history.record(size, None);
+    assert_eq!(history.plan(size, Some(2), &strips), EglRedrawPlan::Full);
 }
