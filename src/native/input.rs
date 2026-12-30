@@ -192,6 +192,13 @@ pub struct MotionEvent<'event> {
     _scope: PhantomData<&'event ()>,
     _thread: PhantomData<Rc<()>>,
 }
+// Indices resolved from IDs belong only to this immutable event. Their
+// already-read identities and pointer count can serve the same projection.
+struct MotionPointerSelection<'a> {
+    indices: &'a [usize],
+    resolved: Option<(&'a [i32], usize)>,
+}
+
 impl MotionEvent<'_> {
     pub(crate) fn raw_for_java(&self) -> *const c_void {
         self.ptr.as_ptr().cast()
@@ -297,8 +304,12 @@ impl MotionEvent<'_> {
     /// native scan. Repeated IDs return the same index; any missing ID
     /// returns None without exposing partial results.
     pub fn pointer_indices<const N: usize>(&self, ids: &[i32; N]) -> Option<[usize; N]> {
+        self.pointer_indices_in_event(ids, self.pointer_count())
+    }
+
+    fn pointer_indices_in_event<const N: usize>(&self, ids: &[i32; N], count: usize) -> Option<[usize; N]> {
         let event = self.ptr.as_ptr();
-        let observed = (0..self.pointer_count()).map(|index| {
+        let observed = (0..count).map(|index| {
             // SAFETY: immutable motion event and index bounded by its own count.
             unsafe { AMotionEvent_getPointerId(event, index) }
         });
@@ -454,8 +465,12 @@ impl MotionEvent<'_> {
         time_nanos: &mut [i64],
         metadata: &mut [Option<MotionBatchPointer>],
     ) -> Result<(), InputError> {
-        let indices = self.pointer_indices(ids).ok_or(InputError::PointerOutOfRange)?;
-        self.axes_for_pointers_into(&indices, samples, axes, output, time_nanos, metadata)
+        let count = self.pointer_count();
+        let indices = self.pointer_indices_in_event(ids, count).ok_or(InputError::PointerOutOfRange)?;
+        self.project_axes(
+            MotionPointerSelection { indices: &indices, resolved: Some((ids, count)) },
+            samples, axes, output, time_nanos, metadata,
+        )
     }
 
     /// Project several pointers and time samples from a single event.
@@ -471,6 +486,22 @@ impl MotionEvent<'_> {
         time_nanos: &mut [i64],
         metadata: &mut [Option<MotionBatchPointer>],
     ) -> Result<(), InputError> {
+        self.project_axes(
+            MotionPointerSelection { indices: pointers, resolved: None },
+            samples, axes, output, time_nanos, metadata,
+        )
+    }
+
+    fn project_axes(
+        &self,
+        selection: MotionPointerSelection<'_>,
+        samples: &[MotionSampleTime],
+        axes: &[MotionAxis],
+        output: &mut [f32],
+        time_nanos: &mut [i64],
+        metadata: &mut [Option<MotionBatchPointer>],
+    ) -> Result<(), InputError> {
+        let MotionPointerSelection { indices: pointers, resolved } = selection;
         let row_width = pointers.len().checked_mul(axes.len())
             .ok_or(InputError::AxisOutputLength)?;
         if samples.len().checked_mul(row_width) != Some(output.len()) {
@@ -482,7 +513,7 @@ impl MotionEvent<'_> {
         if pointers.len() != metadata.len() {
             return Err(InputError::MotionPointerOutputLength);
         }
-        let count = self.pointer_count();
+        let count = resolved.map_or_else(|| self.pointer_count(), |(_, count)| count);
         if pointers.iter().any(|&index| index >= count) {
             return Err(InputError::PointerOutOfRange);
         }
@@ -498,10 +529,15 @@ impl MotionEvent<'_> {
         let (source, button_state) = unsafe {
             (AInputEvent_getSource(event) as u32, AMotionEvent_getButtonState(event) as u32)
         };
-        for (&pointer, slot) in pointers.iter().zip(metadata) {
+        for (at, (&pointer, slot)) in pointers.iter().zip(metadata).enumerate() {
             *slot = Some(unsafe {
                 MotionBatchPointer {
-                    pointer_id: AMotionEvent_getPointerId(event, pointer),
+                    // ID resolution already read and matched these exact
+                    // identities in this event, including repeated IDs.
+                    pointer_id: resolved.map_or_else(
+                        || AMotionEvent_getPointerId(event, pointer),
+                        |(ids, _)| ids[at],
+                    ),
                     tool: PointerTool::from_raw(AMotionEvent_getToolType(event, pointer)),
                     source,
                     button_state,
