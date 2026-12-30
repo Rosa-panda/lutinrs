@@ -845,21 +845,19 @@ impl HardwareWriteRegion<'_> {
     /// is never copied; the final row need not include trailing padding.
     pub fn write_strided(&mut self, source: &[u8], source_stride: usize) -> Result<(), HardwareBufferError> {
         let layout = self.write.owner.layout;
-        let row_bytes = layout.visible_region_row(self.region, 0)
-            .ok_or(HardwareBufferError::InvalidRegion)?.len();
-        let rows = self.region.y().len();
-        let required = super::surface_layout::required_strided_span(row_bytes, rows, source_stride)?;
-        if source.len() < required {
-            return Err(LayoutError::InvalidDataLength.into());
-        }
-        for y in 0..rows {
-            let start = y * source_stride;
-            let output = self.row_mut(y).ok_or(HardwareBufferError::InvalidRow)?;
-            // SAFETY: checked source span, exact visible destination and the
-            // caller's exclusive lock prohibit overlapping the source.
-            unsafe { ptr::copy_nonoverlapping(source.as_ptr().add(start), output.as_mut_ptr().cast(), row_bytes) };
-        }
-        Ok(())
+        // The same checked tile copier already serves the native window.
+        // It validates the entire source and target before writing, skips
+        // repeated row geometry checks and coalesces a tight full-width tile.
+        // SAFETY: this live write guard owns exclusive access to the exact
+        // region; the helper writes only that rectangle and no native padding.
+        unsafe {
+            super::surface_layout::copy_redraw_tile(
+                layout, self.write.bits, self.region, source, source_stride,
+            )
+        }.map_err(|error| match error {
+            LayoutError::InvalidDimensions => HardwareBufferError::InvalidRegion,
+            other => other.into(),
+        })
     }
 
     pub fn unlock_sync(self) -> Result<(), HardwareBufferError> {
