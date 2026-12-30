@@ -627,10 +627,10 @@ mod tests {
         let (w, h, stride) = (12, 10, 30);
         let mut y = vec![0; (h - 1) * stride + w * 2];
         let mut uv = vec![0; (h / 2 - 1) * stride + w * 2];
-        for (i, bytes) in y.chunks_exact_mut(2).enumerate() {
+        for (i, bytes) in y.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             bytes.copy_from_slice(&((((i * 173 % 1024) as u16) << 6) | 35).to_le_bytes());
         }
-        for (i, bytes) in uv.chunks_exact_mut(2).enumerate() {
+        for (i, bytes) in uv.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             bytes.copy_from_slice(&((((i * 257 % 1024) as u16) << 6) | 13).to_le_bytes());
         }
         for matrix in [
