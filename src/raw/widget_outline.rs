@@ -37,7 +37,44 @@ fn texts<'a>(n: &'a Node, out: &mut Vec<&'a str>) {
             out.push(text);
         }
     }
+    if n.children.len() >= 256 && likely_distinct_labels(&n.children) {
+        return wide_children(&n.children, out);
+    }
     n.children.iter().filter(|c| !actionable(c)).for_each(|c| texts(c, out));
+}
+
+// Only opt into the wide path when the first few direct labels are
+// distinct. Repeated labels and wrapper-only trees keep the old loop.
+fn likely_distinct_labels(children: &[Node]) -> bool {
+    let [a, b, c, d, ..] = children else { return false; };
+    let (a, b, c, d) = (a.text.as_str(), b.text.as_str(), c.text.as_str(), d.text.as_str());
+    !a.is_empty() && !b.is_empty() && !c.is_empty() && !d.is_empty()
+        && a != b && a != c && a != d && b != c && b != d && c != d
+}
+
+#[cold]
+fn wide_children<'a>(children: &'a [Node], out: &mut Vec<&'a str>) {
+    fn indexed<'a>(n: &'a Node, out: &mut Vec<&'a str>, seen: &mut std::collections::HashSet<&'a str>) {
+        for text in [&n.description, &n.text] {
+            if !text.is_empty() && seen.insert(text.as_str()) {
+                out.push(text);
+            }
+        }
+        n.children.iter().filter(|c| !actionable(c)).for_each(|c| indexed(c, out, seen));
+    }
+    // Stay linear until there are enough distinct labels and enough
+    // remaining children to amortize building a temporary hash index.
+    let mut children = children.iter();
+    while children.len() >= 64 && out.len() < 64 {
+        let child = children.next().expect("at least 64 children");
+        if !actionable(child) { texts(child, out); }
+    }
+    if children.len() < 64 {
+        children.filter(|c| !actionable(c)).for_each(|c| texts(c, out));
+    } else {
+        let mut seen = out.iter().copied().collect();
+        children.filter(|c| !actionable(c)).for_each(|c| indexed(c, out, &mut seen));
+    }
 }
 fn quoted_label(n: &Node) -> String {
     let mut parts = Vec::new();
@@ -214,6 +251,34 @@ pub(crate) fn find<'a>(root: &'a Node, wanted: &str, accept: &dyn Fn(&Node) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indexed_label_texts_preserve_first_order_and_nested_control_boundaries() {
+        fn old<'a>(n: &'a Node, out: &mut Vec<&'a str>) {
+            for text in [&n.description, &n.text] {
+                if !text.is_empty() && !out.contains(&text.as_str()) { out.push(text); }
+            }
+            n.children.iter().filter(|c| !actionable(c)).for_each(|c| old(c, out));
+        }
+        for size in [0, 1, 15, 16, 17, 32, 63, 64, 65, 128, 255, 256, 257, 1024] {
+            for repeat in [1, 8, 17, 64, 65, 1024] {
+                let flat = Node::row((0..size).map(|i| Node::text(format!("label 中😀 {}", i % repeat))).collect());
+                let n = Node::row((0..size).map(|i| Node::column(vec![
+                    Node::text(format!("label 中😀 {}", i % repeat)),
+                    Node::text(format!("detail {}", (size-i) % repeat)),
+                    Node::button(1, "not included"),
+                ])).collect());
+                for n in [&n, &flat] {
+                    let mut expected = Vec::new();
+                    let mut got = Vec::new();
+                    old(n, &mut expected);
+                    texts(n, &mut got);
+                    assert_eq!(got, expected);
+                    assert_eq!(quoted_label(n), quoted(&expected.join(" | ")));
+                }
+            }
+        }
+    }
 
     const SAVE: Id = Id::new("outline.save");
     const CELL: Id = Id::new("outline.cell");
