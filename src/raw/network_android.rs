@@ -48,24 +48,9 @@ fn string(value: OwnedRef<'_, '_>) -> Result<String> {
 }
 fn error_message(env: &Env<'_>) -> Option<String> {
     let message = || -> Result<String> {
-        let table = env.table()?;
-        // SAFETY: ExceptionOccurred/Clear are valid while an exception is pending.
-        let thrown = unsafe {
-            let take = addr_of!((*table).exception_occurred)
-                .read()
-                .ok_or(Error::MissingFunction("ExceptionOccurred"))?;
-            let clear = addr_of!((*table).exception_clear)
-                .read()
-                .ok_or(Error::MissingFunction("ExceptionClear"))?;
-            let delete = addr_of!((*table).delete_local_ref)
-                .read()
-                .ok_or(Error::MissingFunction("DeleteLocalRef"))?;
-            let raw = take(env.ptr.as_ptr());
-            clear(env.ptr.as_ptr());
-            env.owned_ref(raw, delete, "network exception")?
-        };
+        let thrown = env.take_pending_exception()?.ok_or(Error::NullResult("network exception"))?;
         string(Jni(env).object(
-            thrown.ptr,
+            thrown.0.ptr,
             c"java/lang/Throwable",
             c"toString",
             c"()Ljava/lang/String;",
