@@ -65,6 +65,7 @@ another crate.
 | Click a button inside a recycled row | `ui::Node::row_action` `ui::App::row_click` | use a fixed action ID; the index is resolved on tap |
 | Back key, pages inside the app | `ui::App::back` `ui::Node::key` `ui::Ui::forget_page` | a different root `key` per page; scroll positions and drafts come back with it |
 | Choose a photo or video from the gallery, Android Photo Picker | `ui::Ui::pick_images` `ui::VisualMediaType` `ui::App::document` | API 33+, single selection, no storage permission; handle `ui::UiError` before waiting for a result |
+| Pick multiple photos or videos in order, batch import | `ui::Ui::pick_multiple_images` `ui::App::media_picked` `ui::PickedMedia::open` | API 35+, no storage permission; open each item on a worker, even if only one was selected |
 | Pick a file, open a document | `ui::Ui::open_document` `ui::App::document` `native::DocumentImport` | may be a pipe; read it on a worker |
 | Export, save a file where the user wants | `ui::Ui::export_document` | write it under `files_dir()` first |
 | Save app data, private directory | `ui::Ui::files_dir` `native::AtomicAppFile` | |

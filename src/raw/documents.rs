@@ -29,7 +29,7 @@ use core::{
     ptr::{addr_of, NonNull},
 };
 
-/// Media shown for a single selection in the Android Photo Picker (API 33+).
+/// Media shown in the Android Photo Picker (API 33+ single, API 35+ ordered multiple).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VisualMediaType {
     ImageOnly,
@@ -362,9 +362,9 @@ impl MainThread<'_, '_> {
         unsafe { self.request_picker(activity, PickerIntent::pick_images(media), request_code) }
     }
 
-    /// Return the device's maximum selection count for the ordered Android
-    /// Photo Picker (API 35+). No storage permission is required. The caller
-    /// checks the API level before querying `MediaStore.getPickImagesMaxLimit()`.
+    /// Query `MediaStore.getPickImagesMaxLimit()` (API 33+). Ordered selection
+    /// itself requires API 35+. No storage permission is required. The caller
+    /// checks the API level before querying.
     #[doc(alias = "getPickImagesMaxLimit")]
     pub fn pick_images_max_limit(&self) -> Result<u32, Error> {
         let env = self.env();
@@ -400,7 +400,7 @@ impl MainThread<'_, '_> {
     /// The caller checks the API level. There is no fallback to another picker.
     /// `max_items` must be at least 2 and at most [`Self::pick_images_max_limit`];
     /// otherwise this returns [`Error::InvalidDocumentRequest`] without launching.
-    /// Match `request_code` in the Activity result callback.
+    /// Match `request_code` using [`ReceivedActivityResult::picked_media`].
     ///
     /// # Safety
     /// Call on Android's main thread after an explicit user action. `activity`
