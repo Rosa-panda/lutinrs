@@ -200,12 +200,13 @@ impl<'a> P010View<'a> {
             let (uv, _) = uv.as_chunks::<4>();
             let (out, _) = out.as_chunks_mut::<2>();
             for ((y, uv), out) in y.iter().zip(uv).zip(out) {
-                let [cb, cr] = [sample_word(uv, 0), sample_word(uv, 2)];
-                let offsets = matrix.offsets(cb, cr);
-                for (x, slot) in out.iter_mut().enumerate() {
-                    let luma = scale * i32::from(sample_word(y, x * 2)) + bias;
-                    *slot = pack_luma(luma, offsets);
-                }
+                // One four-byte load contains both storage words. The
+                // low six padding bits of each word are still ignored.
+                let chroma = u32::from_le_bytes(*uv);
+                let offsets = matrix.offsets(((chroma >> 6) & 1023) as u16, (chroma >> 22) as u16);
+                let pair = u32::from_le_bytes(*y);
+                out[0] = pack_luma(scale * ((pair >> 6) & 1023) as i32 + bias, offsets);
+                out[1] = pack_luma(scale * (pair >> 22) as i32 + bias, offsets);
             }
         }
         Ok(required)
@@ -657,6 +658,31 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn packed_cells_ignore_every_padding_bit_and_keep_word_order() {
+        let crop = YuvCrop { left: 0, top: 0, right: 2, bottom: 2 };
+        for word in 0..=u16::MAX {
+            let other = word.rotate_left(7) ^ 0xa35c;
+            let mut y = [0; 8];
+            for (slot, value) in y.as_chunks_mut::<2>().0.iter_mut()
+                .zip([word, other, !word, !other]) {
+                *slot = value.to_le_bytes();
+            }
+            let uv = (u32::from(other) << 16 | u32::from(word)).to_le_bytes();
+            let view = P010View::new(2, 2, crop,
+                P010Rows { bytes: &y, stride_bytes: 4 },
+                P010Rows { bytes: &uv, stride_bytes: 4 }).unwrap();
+            let matrix = P010RgbaMatrix::Bt709Limited;
+            let mut actual = [0xdeadbeef; 6];
+            let mut expected = actual;
+            assert_eq!(view.to_rgba10(matrix, &mut actual, 3), Ok(5));
+            assert_eq!(convert_to_rgba10(crop, matrix, &mut expected, 3,
+                |x, row| sample_word(&y, row * 4 + x * 2),
+                |_, _| [sample_word(&uv, 0), sample_word(&uv, 2)]), Ok(5));
+            assert_eq!(actual, expected);
         }
     }
 
