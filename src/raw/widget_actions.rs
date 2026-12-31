@@ -92,7 +92,10 @@ extern "system" fn edited(raw:*mut c_void,receiver:*mut c_void,_:*mut c_void){
             for screen in screens.borrow().iter().filter_map(Weak::upgrade){
                 // All imperative writes and declarative patches happen within
                 // an App callback. Ignore their synchronous TextWatcher echoes.
-                if screen.app.try_borrow_mut().is_err() || !screen.resumed.get(){continue;}
+                // A real edit while paused (an IME commit after onPause, a
+                // non-focused multi-window) is queued: the wake is deferred and
+                // delivered on resume.
+                if screen.app.try_borrow_mut().is_err(){continue;}
                 for (&id,listener) in screen.actions.editors.borrow().iter(){
                     if unsafe{env.is_same_object(listener.local(&env)?.0.ptr,receiver)}? {
                         screen.actions.changed.borrow_mut().insert(id);
