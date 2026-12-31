@@ -112,7 +112,9 @@ pub struct ContentRect {
 }
 /// Raw platform-provided window input, scoped to the app's native callback.
 /// To retain beyond the callback see NativeWindow::retain_raw and stop every
-/// renderer before returning from the Destroyed window event.
+/// renderer before returning from the Destroyed window event. Window and
+/// input-queue Destroyed events are delivered even after an earlier handler
+/// panic quarantined the app (other events are not), so that cleanup runs.
 pub struct ActivityWindow<'frame> {
     raw: NonNull<c_void>,
     _scope: PhantomData<&'frame ()>,
@@ -304,6 +306,23 @@ fn dispatch<A: NativeActivityHandler>(
     raw: *mut RawActivity,
     make: impl for<'a> FnOnce(&'a State<A>) -> ActivityEvent<'a>,
 ) {
+    dispatch_with::<A>(raw, false, make);
+}
+/// Resource-teardown events (window destroyed, input queue destroyed) are
+/// still offered once to an app quarantined by an earlier panic: a render
+/// thread holding the window must learn that the Surface is gone instead of
+/// drawing into it until onDestroy. A further panic stays contained.
+fn dispatch_teardown<A: NativeActivityHandler>(
+    raw: *mut RawActivity,
+    make: impl for<'a> FnOnce(&'a State<A>) -> ActivityEvent<'a>,
+) {
+    dispatch_with::<A>(raw, true, make);
+}
+fn dispatch_with<A: NativeActivityHandler>(
+    raw: *mut RawActivity,
+    even_if_poisoned: bool,
+    make: impl for<'a> FnOnce(&'a State<A>) -> ActivityEvent<'a>,
+) {
     // This boundary catches Rust panics before they can cross the C ABI,
     // including a user destructor reached after a reentrant destroy.
     let _ = catch_unwind(AssertUnwindSafe(|| {
@@ -313,7 +332,7 @@ fn dispatch<A: NativeActivityHandler>(
         let Some(state) = (unsafe { state::<A>(raw) }) else {
             return;
         };
-        if !state.alive.get() || state.poisoned.get() {
+        if !state.alive.get() || (state.poisoned.get() && !even_if_poisoned) {
             return;
         }
         let Ok(mut app) = state.app.try_borrow_mut() else {
@@ -347,12 +366,15 @@ unsafe extern "C" fn focus<A: NativeActivityHandler>(raw: *mut RawActivity, valu
 }
 macro_rules! surface {
     ($name:ident,$variant:ident) => {
+        surface!($name, $variant, dispatch);
+    };
+    ($name:ident,$variant:ident,$dispatch:ident) => {
         unsafe extern "C" fn $name<A: NativeActivityHandler>(
             raw: *mut RawActivity,
             window: *mut c_void,
         ) {
             if let Some(raw_window) = NonNull::new(window) {
-                dispatch::<A>(raw, |_| {
+                $dispatch::<A>(raw, |_| {
                     ActivityEvent::Surface(
                         SurfaceEvent::$variant,
                         ActivityWindow {
@@ -368,7 +390,7 @@ macro_rules! surface {
 surface!(window_created, Created);
 surface!(window_resized, Resized);
 surface!(window_redraw, RedrawNeeded);
-surface!(window_destroyed, Destroyed);
+surface!(window_destroyed, Destroyed, dispatch_teardown);
 // Opaque per-attachment token, never a dereferenceable callback argument.
 static NEXT_INPUT: AtomicUsize = AtomicUsize::new(1);
 thread_local! {
@@ -583,7 +605,7 @@ unsafe extern "C" fn input_destroyed<A: NativeActivityHandler>(
                 false
             }
         };
-        dispatch::<A>(raw, |_| {
+        dispatch_teardown::<A>(raw, |_| {
             ActivityEvent::InputQueue(
                 InputQueueEvent::Destroyed,
                 ActivityInputQueue {
