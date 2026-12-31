@@ -175,6 +175,10 @@ pub fn build(target: &str) -> Result<()> {
     if level >= 31 {
         handled.push_str("|fontWeightAdjustment");
     }
+    // Android 14 recreates the Activity when the user picks a grammatical gender.
+    if level >= 34 {
+        handled.push_str("|grammaticalGender");
+    }
     let xml = match xml.split_once("android:configChanges=\"") {
         Some((head, rest)) => {
             let (_, tail) = rest.split_once('"').ok_or("malformed configChanges")?;
