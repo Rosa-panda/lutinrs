@@ -3,6 +3,8 @@
 #[cfg(any(target_os = "android", test))]
 mod buffer_growth;
 mod media_clock;
+mod mix;
+pub use mix::{mix_stereo_pcm16, PcmLayer};
 mod preview;
 pub use preview::play_pcm16;
 mod output_device;
