@@ -24,15 +24,26 @@ struct Cli {
     /// Every public item, for piping into grep
     #[arg(long)]
     all: bool,
-    /// LutinRS checkout to read; defaults to the one this tool was built from
+    /// LutinRS checkout to read. Defaults to Cargo's selected checkout, or the build checkout when run directly.
     #[arg(long)]
     library: Option<PathBuf>,
 }
 
+fn default_library() -> PathBuf {
+    // `cargo run` knows this checkout even when a shared build directory
+    // supplies another worktree's binary. Ignore unrelated Cargo callers.
+    let tool = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from)
+        .filter(|dir| {
+            dir.is_absolute() && dir.ends_with("tools/api")
+                && std::env::var("CARGO_PKG_NAME").as_deref() == Ok(env!("CARGO_PKG_NAME"))
+        })
+        .unwrap_or_else(|| env!("CARGO_MANIFEST_DIR").into());
+    tool.ancestors().nth(2).unwrap_or(&tool).to_owned()
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let tool = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let library = cli.library.unwrap_or_else(|| tool.ancestors().nth(2).unwrap_or(tool).into());
+    let library = cli.library.unwrap_or_else(default_library);
     match run(&library, &cli.query, cli.limit.max(1), cli.all) {
         Ok(text) => {
             // A closed pipe (`| head`) is not an error.
