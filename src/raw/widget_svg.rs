@@ -80,18 +80,19 @@ impl Input<'_>{
     fn point(&mut self,o:Point)->Result<Point,String>{Ok((o.0+self.num()?,o.1+self.num()?))}
 }
 // A bounded common SVG decimal can be cast through f64 without a
-// second-rounding discrepancy. At most 9 digits gives an exact integer
-// input, and at most 4 fraction digits gives an exact denominator. A
-// non-midpoint N/10^k differs from a binary32 midpoint in binade e
-// by at least 1/(5^k * 2^max(k, 24-e)). For k <= 4 this is either
-// >= 2^(e-34) or >= 1e-4, both larger than half a binary64 ULP in
-// our range (e <= 29). Exact midpoints are representable in f64 and
+// second-rounding discrepancy. At most 9 digits gives exact integer
+// N and denominator 10^k in f64. A non-midpoint N/10^k differs from
+// a binary32 midpoint in binade e by at least 1/(5^k * 2^max(k,24-e)).
+// For k <= 9 this is either > 2^(e-45), or >= 1/10^k. The latter is
+// greater than the f64 relative-rounding bound N/10^k * 2^-53 since
+// N < 2^30. Exact midpoints are representable in f64 and
 // the cast rounds them to nearest-even. Other syntax
 // or lengths use the original standard parser.
 #[inline(never)]
 fn short_decimal(integer: &[u8], fraction: &[u8]) -> Option<f32> {
-    const POW10: [f64; 5] = [1.0, 10.0, 100.0, 1000.0, 10000.0];
-    if !(1..=9).contains(&(integer.len() + fraction.len())) || fraction.len() > 4 {
+    const POW10: [f64; 10] = [1.0, 10.0, 100.0, 1000.0, 10000.0,
+        100000.0, 1000000.0, 10000000.0, 100000000.0, 1000000000.0];
+    if !(1..=9).contains(&(integer.len() + fraction.len())) {
         return None;
     }
     let value = integer.iter().chain(fraction).fold(0u32, |n, &b| n * 10 + u32::from(b - b'0'));
@@ -263,26 +264,31 @@ fn short_decimal_coordinates_match_standard_rounding_and_token_boundaries() {
         assert_eq!(input.i, s.len(), "{s}");
     }
     for value in 0..=20_000 {
-        for fraction in 0..=4 {
+        for fraction in 0..=9 {
             let s = token(value, fraction);
             check(&s);
             check(&format!("-{s}"));
+            if fraction != 0 && value < 10u32.pow(fraction as u32) {
+                let s = format!(".{:0width$}", value, width = fraction);
+                check(&s);
+                check(&format!("-{s}"));
+            }
         }
     }
     let mut seed = 0x7d1a_0931u32;
     for _ in 0..250_000 {
         seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        let s = token(seed % 1_000_000_000, (seed as usize >> 28) % 5);
+        let s = token(seed % 1_000_000_000, (seed as usize >> 28) % 10);
         check(&s);
         if seed & 1 == 0 { check(&format!("-{s}")); }
     }
     // Approach every normal binary32 binade in the accepted range
     // from either side of selected exact rounding midpoints.
-    for exponent in 113..=156u32 {
+    for exponent in 97..=156u32 {
         for mantissa in [0,1,2,17,0x3f_ffff,0x7f_fffe,0x7f_ffff] {
             let bits = (exponent << 23) | mantissa;
             let middle = (f64::from(f32::from_bits(bits)) + f64::from(f32::from_bits(bits + 1))) / 2.0;
-            for fraction in 0..=4 {
+            for fraction in 0..=9 {
                 let scaled = middle * 10f64.powi(fraction as i32);
                 for n in [scaled.floor() - 1.0, scaled.floor(), scaled.ceil(), scaled.ceil() + 1.0] {
                     if (0.0..1_000_000_000.0).contains(&n) {
@@ -295,7 +301,7 @@ fn short_decimal_coordinates_match_standard_rounding_and_token_boundaries() {
         }
     }
     for s in ["-.0", "-0.", "+.0000", "+0.0", ".5", "+1.2", "1.2e3", "-1.2E-2",
-        "0.00001", "1000000000.0", "999999999.", "16777217.0", ".", "-.", "+.", "1.e",
+        "0.00001", ".000000001", "-.000000000", ".999999999", "0.123456789", "1000000000.0", "999999999.", "16777217.0", ".", "-.", "+.", "1.e",
         "000000000.0000"] { check(s); }
     // Adjacent number without a separator: the previous scanner's token
     // boundary is kept, not greedily claimed by the fast path.
