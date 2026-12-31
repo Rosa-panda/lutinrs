@@ -767,6 +767,10 @@ impl std::error::Error for DocumentImportError {}
 pub enum SharedImageStageError {
     InvalidMetadata,
     WorkerRequired,
+    /// The URI resolves to a content provider running under this app's own
+    /// UID. Another app cannot hand this app one of its own URIs to read
+    /// on the sender's behalf (confused deputy).
+    OwnAppProvider,
     Import(DocumentImportError),
 }
 #[cfg(target_os = "android")]
@@ -775,6 +779,7 @@ impl core::fmt::Display for SharedImageStageError {
         match self {
             Self::InvalidMetadata => f.write_str("expected bounded incoming image content URI metadata"),
             Self::WorkerRequired => f.write_str("stage the received image on an app-owned worker"),
+            Self::OwnAppProvider => f.write_str("received image URI points at this app's own content provider"),
             Self::Import(error) => core::fmt::Display::fmt(error, f),
         }
     }
@@ -1026,7 +1031,10 @@ impl super::super::Env<'_> {
     /// single-use resolver-open cancellation signal.
     ///
     /// No data is published automatically and no permission is taken or
-    /// persisted. Cancellation covers the provider open only; a provider
+    /// persisted. A URI whose provider runs under this app's own UID is
+    /// rejected with `OwnAppProvider` before it is opened, so a sender
+    /// cannot make this app import its own private data.
+    /// Cancellation covers the provider open only; a provider
     /// read or local write can still block on the worker. Data remains
     /// untrusted: this API does not decode or verify an image.
     ///
@@ -1045,7 +1053,8 @@ impl super::super::Env<'_> {
         byte_limit: u64,
         cancellation: &DocumentOpenCancellation<'_, '_>,
     ) -> Result<Option<StagedDocumentImport<'directory>>, SharedImageStageError> {
-        self.admit_received_image_worker(selected)?;
+        // SAFETY: caller supplies this app's live Context in this frame.
+        unsafe { self.admit_received_image_worker(context, selected) }?;
         // SAFETY: caller supplies current temporary access and authorizes
         // bounded staging into its private directory. Android decides access.
         unsafe {
@@ -1058,7 +1067,8 @@ impl super::super::Env<'_> {
     /// on an app worker. The one session covers resolver open cancellation
     /// and bounded pipe readiness after open; it does not interrupt a
     /// filesystem write already in progress. Cancellation, exhaustion,
-    /// non-FIFO input or provider-reported errors return no stage.
+    /// non-FIFO input or provider-reported errors return no stage. URIs
+    /// served by this app's own UID are rejected with `OwnAppProvider`.
     ///
     /// # Safety
     /// Supply the current app Context owned by this worker JNI frame,
@@ -1074,7 +1084,8 @@ impl super::super::Env<'_> {
         limits: DocumentPipeImportLimits,
         session: &DocumentPipeImportSession<'_, '_>,
     ) -> Result<Option<StagedDocumentImport<'directory>>, SharedImageStageError> {
-        self.admit_received_image_worker(selected)?;
+        // SAFETY: caller supplies this app's live Context in this frame.
+        unsafe { self.admit_received_image_worker(context, selected) }?;
         let plan = DocumentReadPlan::CancellablePipe(DocumentPipeReadControl {
             byte_limit: limits.byte_limit,
             readiness_budget: limits.readiness_budget,
@@ -1088,8 +1099,8 @@ impl super::super::Env<'_> {
         }.map_err(SharedImageStageError::Import)
     }
 
-    fn admit_received_image_worker(
-        &self, selected: &super::incoming_share::IncomingImageShare,
+    unsafe fn admit_received_image_worker(
+        &self, context: NonNull<c_void>, selected: &super::incoming_share::IncomingImageShare,
     ) -> Result<(), SharedImageStageError> {
         if !super::incoming_share::valid_import_metadata(selected) {
             return Err(SharedImageStageError::InvalidMetadata);
@@ -1098,6 +1109,13 @@ impl super::super::Env<'_> {
             SharedImageStageError::Import(DocumentImportError::Bridge(error))
         })?.is_some() {
             return Err(SharedImageStageError::WorkerRequired);
+        }
+        // SAFETY: caller supplies this app's live Context. Only metadata
+        // lookups run here; the provider itself is not contacted.
+        if unsafe { received_uri_targets_own_uid(self, context, &selected.content_uri) }
+            .map_err(|error| SharedImageStageError::Import(DocumentImportError::Bridge(error)))?
+        {
+            return Err(SharedImageStageError::OwnAppProvider);
         }
         Ok(())
     }
@@ -1201,6 +1219,103 @@ impl super::super::Env<'_> {
         }
         Ok(Some(StagedDocumentImport { file: stage, bytes, reliable_status }))
     }
+}
+
+/// Whether a received content URI resolves to a provider that runs under
+/// this app's own UID. Opening such a URI on behalf of another app is the
+/// confused-deputy pattern Android's security guidance names for shared
+/// URIs: the sender has no grant of its own, but this app can always read
+/// its own (even unexported) providers, so staging it would copy this
+/// app's private data into the "received" import. A URI whose authority
+/// does not resolve here, or resolves to another UID, is left to Android's
+/// normal grant checks when it is opened.
+///
+/// # Safety
+/// `context` is this app's live Context in the current JNI frame.
+#[cfg(target_os = "android")]
+unsafe fn received_uri_targets_own_uid(
+    env: &super::super::Env<'_>, context: NonNull<c_void>, uri_text: &str,
+) -> Result<bool, Error> {
+    use super::{
+        app_info::int_field,
+        calls::{copy_string_bounded, object_no_args},
+        incoming_share::authority_without_user,
+        voip_binding::{field, object_field},
+    };
+    // SAFETY: caller supplies the live app Context; Uri.parse does not
+    // contact any provider.
+    let (_resolver, uri) = unsafe { document_grants::document_resolver_uri(env, context, uri_text)? };
+    let uri_class = env.find_class(c"android/net/Uri")?;
+    // SAFETY: exact nullable no-argument getter on the parsed Uri. Use the
+    // decoded authority: ContentResolver resolves providers from it.
+    let authority = match unsafe {
+        object_no_args(env, uri.ptr, &uri_class, c"getAuthority", c"()Ljava/lang/String;", "Uri.getAuthority")
+    } {
+        Ok(value) => value,
+        // No provider can be acquired without an authority.
+        Err(Error::NullResult(_)) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let (authority, _) = copy_string_bounded(authority, 4096)?;
+    let authority = authority_without_user(&authority);
+    if authority.is_empty() {
+        return Ok(false);
+    }
+    let context_class = env.find_class(c"android/content/Context")?;
+    // SAFETY: exact no-argument Context method on the caller's Context.
+    let manager = unsafe {
+        object_no_args(env, context, &context_class, c"getPackageManager",
+            c"()Landroid/content/pm/PackageManager;", "Context.getPackageManager")
+    }?;
+    let manager_class = env.find_class(c"android/content/pm/PackageManager")?;
+    let lookup = method_id(env, &manager_class, c"resolveContentProvider",
+        c"(Ljava/lang/String;I)Landroid/content/pm/ProviderInfo;", "PackageManager.resolveContentProvider")?;
+    let authority_value = new_key(env, authority)?;
+    let table = env.ready_table()?;
+    // SAFETY: exact JNI slots for object/static-int calls and local deletion.
+    let (call, static_method, static_int, delete) = unsafe {
+        (
+            addr_of!((*table).call_object_method_a).read(),
+            addr_of!((*table).get_static_method_id).read(),
+            addr_of!((*table).call_static_int_method_a).read(),
+            addr_of!((*table).delete_local_ref).read(),
+        )
+    };
+    let call = call.ok_or(Error::MissingFunction("CallObjectMethodA"))?;
+    let static_method = static_method.ok_or(Error::MissingFunction("GetStaticMethodID"))?;
+    let static_int = static_int.ok_or(Error::MissingFunction("CallStaticIntMethodA"))?;
+    let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+    let args = [JValue { object: authority_value.ptr.as_ptr() }, JValue { int: 0 }];
+    // SAFETY: live PackageManager, exact (String, int) descriptor and a
+    // live local String. Flags 0 only resolves the provider record.
+    let raw = unsafe { call(env.ptr.as_ptr(), manager.ptr.as_ptr(), lookup.as_ptr(), args.as_ptr()) };
+    if raw.is_null() && !env.exception_pending()? {
+        return Ok(false);
+    }
+    let info = env.owned_ref(raw, delete, "PackageManager.resolveContentProvider")?;
+    let info_class = env.find_class(c"android/content/pm/ProviderInfo")?;
+    let app_id = field(env, &info_class, c"applicationInfo", c"Landroid/content/pm/ApplicationInfo;")?;
+    // SAFETY: the resolved object is a ProviderInfo and the field type is exact.
+    let Some(app) = (unsafe { object_field(env, info.ptr, app_id) })? else {
+        return Ok(false);
+    };
+    let app_class = env.find_class(c"android/content/pm/ApplicationInfo")?;
+    // SAFETY: ApplicationInfo has a public int `uid` field.
+    let provider_uid = unsafe { int_field(env, app.ptr, &app_class, c"uid") }?;
+    let process = env.find_class(c"android/os/Process")?;
+    let jni = env.ptr.as_ptr();
+    // SAFETY: Process.myUid() is a public static ()I method with no input.
+    let own_uid = unsafe {
+        let id = env.checked_pointer(
+            static_method(jni, process.0.ptr.as_ptr(), c"myUid".as_ptr(), c"()I".as_ptr()),
+            "Process.myUid",
+        )?;
+        static_int(jni, process.0.ptr.as_ptr(), id.as_ptr(), core::ptr::null())
+    };
+    if env.exception_pending()? {
+        return Err(Error::PendingException);
+    }
+    Ok(provider_uid == own_uid)
 }
 
 #[cfg(test)]

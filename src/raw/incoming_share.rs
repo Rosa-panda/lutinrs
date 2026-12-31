@@ -79,6 +79,14 @@ pub(super) fn valid_import_metadata(share: &IncomingImageShare) -> bool {
         && content_uri_shape(&share.content_uri)
 }
 
+/// Strip the optional `userId@` prefix the same way ContentResolver does
+/// (`ContentProvider.getAuthorityWithoutUserId`: everything after the last
+/// '@'), so `content://0@pkg.provider/...` cannot dodge the own-UID check.
+#[cfg(any(target_os = "android", test))]
+pub(super) fn authority_without_user(authority: &str) -> &str {
+    authority.rsplit_once('@').map_or(authority, |(_, host)| host)
+}
+
 fn metadata(
     env: &Env<'_>, intent: NonNull<c_void>, class: &LocalClass<'_, '_>, getter: &CStr, bound: usize,
 ) -> Result<Option<String>, Error> {
@@ -351,7 +359,14 @@ pub(super) fn inspect_image_clip(
 
 #[cfg(test)]
 mod tests {
-    use super::image_mime;
+    use super::{authority_without_user, image_mime};
+    #[test]
+    fn user_prefixed_authorities_resolve_like_content_resolver() {
+        assert_eq!(authority_without_user("dev.app.viewer"), "dev.app.viewer");
+        assert_eq!(authority_without_user("0@dev.app.viewer"), "dev.app.viewer");
+        assert_eq!(authority_without_user("a@10@dev.app.viewer"), "dev.app.viewer");
+        assert_eq!(authority_without_user("dev.app.viewer@"), "");
+    }
     #[test]
     fn only_explicit_image_mime_hints_are_admitted() {
         assert!(image_mime("image/*"));
