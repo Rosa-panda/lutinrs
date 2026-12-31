@@ -6,6 +6,7 @@ use std::{io, ops::Range};
 /// Compression format of the video track selected by [`video_clip_window`].
 /// Android API 28+, feature `media-codec`. This does not imply decoder availability.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum VideoCodec {
     /// H.264 / AVC (`video/avc`).
     Avc,

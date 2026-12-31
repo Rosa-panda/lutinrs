@@ -89,16 +89,17 @@ another crate.
 | Stream a long mix to playback, WAV or AAC | `audio::play_pcm16_stream` `audio::write_wav_pcm16_stream` `native::encode_aac_m4a_stream` | render consecutive zeroed blocks on the caller thread; pass the frame index plus selection start to `audio::mix_stereo_pcm16` |
 | Import AAC from MP4 or M4A | `native::decode_aac_pcm16` | feature `media-codec`; regular file, independent output byte budget, worker thread |
 | Export PCM16 to M4A | `native::encode_aac_m4a` | feature `media-codec`; empty read/write file on a worker |
-| Inspect H.264 metadata | `native::avc_clip_info` | feature `media-codec`, API 28+, coded dimensions, duration and rotation |
-| Put an H.264 clip on a timeline and find a cut point | `native::avc_clip_window` `native::avc_sync_before` | feature `media-codec`, API 28+, use the visible range and absolute sync timestamp, not coded length |
-| Play or scrub H.264 frames | `native::AvcPreview` `native::AvcPreviewFrame` | feature `media-codec`, API 28+, reuse a single worker and decoder; times in microseconds |
+| Inspect MP4 video or put H.264 / H.265 on a timeline | `native::video_clip_window` `native::VideoCodec` | feature `media-codec`, API 28+, first video track, coded duration, rotation and absolute visible interval; does not test decoder availability |
+| Find an H.264 sync sample for an AVC-only copy | `native::avc_clip_window` `native::avc_sync_before` | feature `media-codec`, API 28+, first AVC track; use absolute timestamps |
+| Preview, scrub or get a thumbnail from AVC or HEVC video | `native::VideoPreview` `native::VideoPreviewFrame` | feature `media-codec`, API 28+, reuse one worker and decoder; SDR, CPU-readable 8-bit YUV required |
 | Fit or crossfade video frames | `native::fit_rgba` `native::blend_rgba` | tightly packed premultiplied RGBA8; use a worker |
 | Import, trim or export SRT subtitles | `native::parse_srt` `native::SubtitleCue::clipped` `native::write_srt` | UTF-8, half-open microsecond ranges; clip before exporting a selection |
 | Burn subtitles into video or preview frames | `ui::SubtitleOverlay` `ui::SubtitleOverlay::draw` | API 26+, one per `ui_app!` worker, draw after the image at the same timeline timestamp |
 | Render Unicode text to a transparent bitmap | `raw::Env::caption_rgba` `raw::android::CaptionStyle` | API 26+, Android font shaping and line wrapping, premultiplied RGBA8 |
 | Overlay a caption or watermark | `native::overlay_rgba` | premultiplied packed RGBA8; signed top-left in destination pixels |
 | Call platform APIs on a UI app worker | `raw::android::with_ui_env` | after `ui_app!` startup; no Activity or main-thread dispatch |
-| Join H.264 clips at arbitrary cuts | `native::AvcSequence` `native::AvcSegment` | feature `media-codec`, API 28+, draw a common timeline to a fixed-size RGBA canvas |
+| Join H.264 and H.265 clips at arbitrary cuts | `native::VideoSequence` `native::VideoSegment` | feature `media-codec`, API 28+, draw a common timeline to a fixed-size RGBA canvas |
+| Join H.264 clips from the first AVC track, skipping other video codecs | `native::AvcSequence` `native::AvcPreview` | feature `media-codec`, API 28+, AVC-only selection; `VideoSequence` uses the first video track and errors if unsupported |
 | Render RGBA frames to silent MP4 | `native::encode_rgba_avc` `native::RgbaAvcConfig` | feature `media-codec`, API 30+, worker without a current EGL context |
 | Cut MP4 and replace the audio track | `native::remux_avc_with_aac` | feature `media-codec`, API 30+, strictly ordered AVC starting at a sync frame and AAC covering the cut from zero, including decoder preroll |
 | Pan or zoom a time axis | `ui::TimelineViewport` `ui::Node::pointer` | use frame boundaries and the same units for pointer coordinates and width |
