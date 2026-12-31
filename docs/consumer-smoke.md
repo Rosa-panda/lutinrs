@@ -208,7 +208,9 @@ and [feature resolver behavior](https://doc.rust-lang.org/cargo/reference/featur
 
 ## Device acceptance, separately
 
-Use the APK from **this** build on an ARM64 device at API 26 or later:
+Use the APK from **this** build on an ARM64 device in the target range
+(README, Devices; draft: Android 15 and kernel 6.6+). The APK declares API 26
+as its minimum, but older devices are not a target:
 
 ```sh
 adb install -r target/debug/apk/consumer-smoke.apk

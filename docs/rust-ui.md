@@ -3,8 +3,10 @@
 `lutin_android_bridge::ui` is available with `default-features = false`.
 The application describes the interface in Rust, using the Android framework's
 own TextView, Button, EditText, LinearLayout and ScrollView. There is no Java
-or Kotlin project, XML layout or third-party UI dependency. Use Android API
-26+. `cargo lutinrs new` generates a complete application to start from.
+or Kotlin project, XML layout or third-party UI dependency. Target devices
+are listed under Devices in the README (draft: Android 15 and kernel 6.6+);
+the generated manifest declares API 26 as its minimum.
+`cargo lutinrs new` generates a complete application to start from.
 
 ```rust
 use lutin_android_bridge::ui::{App, Node as N, Ui, Update};
