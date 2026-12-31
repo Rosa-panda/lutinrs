@@ -39,6 +39,7 @@ x86_64 API 35 emulator only. Reason for the kernel number:
 | App, screen, clicks | `ui::App` `ui::Node` `ui::Ui` `ui_app!` | `impl App for S { fn view(&self) -> Node {..} fn click(&mut self, id: i32, ui: &Ui) -> Update {..} }` then `ui_app!(S);` (`view` and `click` are required) |
 | Background task, progress, cancel | `task::Task::spawn` `task::TaskContext::canceled` `ui::App::wake` | `Task::spawn(ui.waker(), move \|ctx\| work(ctx))` |
 | Pick a file | `ui::Ui::open_document` `ui::App::document` | `ui.open_document("*/*")`; result in `App::document` |
+| Pick a photo or video (Photo Picker) | `ui::Ui::pick_images` `ui::VisualMediaType` `ui::App::document` | `ui.pick_images(VisualMediaType::ImageOnly)?`; `Ok` means sent, result in `App::document` (`Opened`, `Canceled`, `Failed`); an `Err` gets no callback. API 33+, single selection, no storage permission |
 | Save a file where the user chooses | `ui::Ui::export_document` `ui::App::document` | `ui.export_document(path, "text/plain", "a.txt")`; result in `App::document` (`Exported`, `Canceled`, `Failed`) |
 | Private files, atomic save | `ui::Ui::files_dir` `native::AtomicAppFile::save` | `AtomicAppFile::save(&dir, "state.json", &bytes)` |
 | Small settings | `ui::Ui::preference` `ui::Ui::set_preference` | `ui.set_preference("theme", Some("dark"))` |
@@ -73,8 +74,9 @@ access. It is not in your training data.
   `task::Task::spawn(ui.waker(), ..)`.
 - `ui.request_..`, `open_..`, `start_..` return whether the call was sent, not
   the result. Where the result goes differs, so check `cargo api` for each:
-  `request_permission` -> `App::permission`, `open_document` and
-  `export_document` -> `App::document`, `request_vpn` -> `App::vpn_permission`;
+  `request_permission` -> `App::permission`, `open_document`,
+  `export_document` and `pick_images` (after `Ok`; an `Err` gets no callback)
+  -> `App::document`, `request_vpn` -> `App::vpn_permission`;
   `open_settings` and `request_shared_storage` have no callback (recheck in
   `App::resume`); `open_shared_file` and `start_foreground` report only the bool.
 - Declare permissions and services under `[package.metadata.android]` in

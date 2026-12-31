@@ -149,8 +149,8 @@ another crate.
    in `Task::spawn(ui.waker(), ..)`. `Ui` cannot leave the callback.
 2. `ui.open_..`, `request_..` and `start_..` return whether the request was sent.
    Only some have an `App` callback (`request_permission` -> `permission`,
-   `open_document`/`export_document` -> `document`, `request_vpn` ->
-   `vpn_permission`). `open_settings` and `request_shared_storage` have none:
+   `open_document`/`export_document` -> `document`, `pick_images` -> `document`
+   after `Ok` (an `Err` gets no callback), `request_vpn` -> `vpn_permission`). `open_settings` and `request_shared_storage` have none:
    recheck in `App::resume`. `open_shared_file` and `start_foreground` report only
    the bool. Tell the user about `false`.
 3. Update your state first. Return `Update::Rebuild` to reconcile `view()`, or
