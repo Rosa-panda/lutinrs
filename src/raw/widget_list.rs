@@ -688,6 +688,15 @@ fn bind(frame: &Frame<'_, '_>, p: Obj, a: &Node, b: &Node, density:f32) -> Resul
     bind_with_changes(frame, p, a, b, density, RowChanges::between(a, b), None)
 }
 
+// Compatible rows can update an anonymous view's background without
+// rebuilding its layout. Refresh the elevation only if the surface formula
+// would produce a different native value for the new background.
+fn row_background_elevation(a: &Node, b: &Node, density: f32) -> Option<f32> {
+    let before = layout::surface_elevation(a.shadow, density, a.background.unwrap_or(0));
+    let after = layout::surface_elevation(b.shadow, density, b.background.unwrap_or(0));
+    (before.to_bits() != after.to_bits()).then_some(after)
+}
+
 fn bind_with_changes(frame: &Frame<'_, '_>, p: Obj, a: &Node, b: &Node, density:f32, changes: RowChanges, plan: Option<&[BindingStep]>) -> Result<()> {
     let j = &frame.j;
     if changes.description {j.description(p,b)?;}
@@ -708,6 +717,9 @@ fn bind_with_changes(frame: &Frame<'_, '_>, p: Obj, a: &Node, b: &Node, density:
             c"(I)V",
             &[int(b.background.unwrap_or(0) as i32)],
         )?;
+        if let Some(elevation) = row_background_elevation(a, b, density) {
+            j.void(p, VIEW, c"setElevation", c"(F)V", &[float(elevation)])?;
+        }
     }
     if changes.text_color {
         j.void(p, TEXT, c"setTextColor", c"(I)V", &[int(b.color as i32)])?;
@@ -1016,4 +1028,24 @@ fn changed_touch_target_requires_rebuilding_recycled_row() {
     ));
     assert!(!compatible(&ordinary, &ordinary.clone().touch_target()));
     assert!(compatible(&ordinary, &ordinary.clone()));
+}
+
+#[cfg(test)]
+#[test]
+fn recycled_background_changes_recompute_shadow_without_rebuilding() {
+    let row = |bg, shadow| Node::text("label").background(bg).shadow(shadow);
+    let light = row(0xffff_ffff, 8.);
+    let dark = row(0xff00_0000, 8.);
+    let other_light = row(0xffee_eeee, 8.);
+    let density = 2.5;
+    assert!(compatible(&light, &dark));
+    assert!(compatible(&dark, &light));
+    assert!(RowChanges::between(&light, &dark).background);
+    assert_eq!(row_background_elevation(&light, &dark, density), Some(8. * density * 0.12));
+    assert_eq!(row_background_elevation(&dark, &light, density), Some(8. * density));
+    assert_eq!(row_background_elevation(&light, &other_light, density), None);
+    assert_eq!(row_background_elevation(&row(0xff00_0000, 0.), &row(0xffff_ffff, 0.), density), None);
+    let transparent = Node::text("label").shadow(8.);
+    assert!(compatible(&transparent, &light));
+    assert_eq!(row_background_elevation(&transparent, &light, density), Some(8. * density));
 }
