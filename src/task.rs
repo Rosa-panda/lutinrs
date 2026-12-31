@@ -222,7 +222,25 @@ impl<T: Send + 'static, P: Send + 'static> Task<T, P> {
         *slot = None;
         Some(result)
     }
-    /// The newest progress not read yet.
+    /// Take the newest unread progress value. Intermediate updates can be skipped.
+    /// In `App::wake`, check [`Task::take`] first. A cancellation request does
+    /// not invalidate a result the worker has already committed.
+    ///
+    /// ```no_run
+    /// use lutin_android_bridge::task::Task;
+    /// struct Model { job: Option<Task<String, u8>>, status: String }
+    /// impl Model {
+    ///     fn update(&mut self) {
+    ///         if let Some(result) = Task::take(&mut self.job) {
+    ///             self.status = result.unwrap_or_else(|lost| lost.to_string());
+    ///         } else if let Some(percent) = self.job.as_ref()
+    ///             .filter(|job| !job.cancel_requested()).and_then(Task::progress)
+    ///         {
+    ///             self.status = format!("{percent}%");
+    ///         }
+    ///     }
+    /// }
+    /// ```
     pub fn progress(&self) -> Option<P> {
         self.progress
             .lock()
