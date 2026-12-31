@@ -238,15 +238,18 @@ mod android {
 
     /// Find the actual keyframe time at or before `time_us` on the first AVC track.
     /// Android API 28+, feature `media-codec`; use a regular file on a worker thread.
-    /// Returns an error rather than rounding forward if there is no earlier sync frame.
+    /// Returns an error if no nonnegative sync time qualifies. A delayed first
+    /// keyframe does not imply a keyframe at zero.
     #[doc(alias = "keyframe")]
     pub fn avc_sync_before(file: File, time_us: u64) -> io::Result<u64> {
         let (mut video, _) = open_video(file)?;
+        // Seek directly: negative preroll does not preclude a later cut.
+        // Neither a pre-zero sync nor a future frame clamped by Android
+        // represents an actual keyframe at the requested position.
         video
             .seek_sync(Duration::from_micros(time_us), AvcSyncSeek::Previous)
             .map_err(container)?
-            .map(sample_time)
-            .transpose()?
+            .and_then(|sample| u64::try_from(sample.presentation_time_us).ok())
             .filter(|&actual| actual <= time_us)
             .ok_or_else(|| {
                 io::Error::new(
@@ -320,8 +323,10 @@ mod android {
     ///
     /// `range_us` is a nonempty, half-open range on the first AVC track. Use
     /// [`avc_sync_before`] to choose an exact keyframe start. A range starting at
-    /// zero may include a delay before the first sync frame. Such an export is
-    /// published only if Android reads back that exact first frame timestamp.
+    /// zero may include a delay if the first frame is a sync frame inside the
+    /// selection. Such an export is published only if Android reads back that
+    /// exact first frame timestamp. Pre-zero AVC samples cannot be copied;
+    /// start at a nonnegative sync frame instead.
     /// The first AAC track of `audio` must be mono or stereo M4A covering the
     /// selection from zero. Negative-PTS preroll and reported encoder delay are
     /// preserved as one MP4 edit, not decoded or guessed from the audio. Both
@@ -463,7 +468,9 @@ mod android {
             timeline.check_video_eof(
                 &range_us,
                 video_duration,
-                video_format.int(c"frame-count"),
+                // A seek to zero may have skipped negative preroll, in which
+                // case the full track count does not describe this selection.
+                video_format.int(c"frame-count").filter(|_| from_start || range_us.start != 0),
                 video_format.int(c"frame-rate"),
             )?;
         } else {
