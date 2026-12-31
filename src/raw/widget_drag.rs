@@ -230,7 +230,12 @@ impl Screen {
         if pointer {
             if action==1 {capture(false)?; return emit(Up,start.density);}
             if !start.moved && dx.hypot(dy)>start.threshold {
-                if dy.abs()>dx.abs(){capture(false)?;return emit(Cancel,start.density);}
+                // Hand a vertical start to an enclosing scroller, but only
+                // when one can actually scroll; otherwise (a full-screen pad,
+                // a vertical slider) the stroke stays with the pointer node.
+                if dy.abs()>dx.abs() && yields_vertical(&j,view).unwrap_or_else(|e|{report(env,&e);true}) {
+                    capture(false)?;return emit(Cancel,start.density);
+                }
                 start.moved=true;
             }
             self.gesture.set(Some(start));return emit(Move,start.density);
@@ -266,6 +271,26 @@ impl Screen {
         }
         Ok(())
     }
+}
+// Whether a View above `view` can scroll vertically in either direction now.
+// The window's root parent is not a View, which ends the walk.
+fn yields_vertical(j: &Jni<'_, '_>, view: Obj) -> Result<bool> {
+    let view_type = j.0.find_class(VIEW)?;
+    let mut parent = j.object(view, VIEW, c"getParent", c"()Landroid/view/ViewParent;")?;
+    // Deeper than any real hierarchy (Android warns past a few dozen levels).
+    for _ in 0..256 {
+        // SAFETY: a live local reference returned by getParent.
+        if !unsafe { view_type.is_instance(parent.ptr) }? {
+            return Ok(false);
+        }
+        for direction in [-1, 1] {
+            if j.bool_arg(parent.ptr, VIEW, c"canScrollVertically", c"(I)Z", int(direction))? {
+                return Ok(true);
+            }
+        }
+        parent = j.object(parent.ptr, VIEW, c"getParent", c"()Landroid/view/ViewParent;")?;
+    }
+    Ok(true)
 }
 extern "system" fn touch(
     raw: *mut c_void,
