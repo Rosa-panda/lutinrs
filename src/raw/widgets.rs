@@ -157,12 +157,27 @@ impl<'a, 't> Jni<'a, 't> {
             env.owned_ref(p, delete, "Activity object getter")
         }
     }
-    fn text_view(&self, activity: Obj, id: i32) -> Result<OwnedRef<'a, 't>> {
-        let view = self.lookup(activity, id)?;
-        if !unsafe { self.0.find_class(TEXT)?.is_instance(view.ptr) }? {
+    fn text_class(&self, view: Obj) -> Result<LocalClass<'a, 't>> {
+        let class = self.0.find_class(TEXT)?;
+        // SAFETY: view is a live local reference from findViewById.
+        if !unsafe { class.is_instance(view) }? {
             return Err(Error::UnexpectedJavaType("TextView"));
         }
+        Ok(class)
+    }
+    fn text_view(&self, activity: Obj, id: i32) -> Result<OwnedRef<'a, 't>> {
+        let view = self.lookup(activity, id)?;
+        self.text_class(view.ptr)?;
         Ok(view)
+    }
+    // The caller holds the same live view and its checked TextView class.
+    fn read_text_contents(&self, view: Obj, class: &LocalClass<'a, 't>) -> Result<String> {
+        // SAFETY: class was checked against this view, and getText has the
+        // fixed zero-argument TextView descriptor.
+        let chars = unsafe {
+            object_no_args(self.0, view, class, c"getText", c"()Ljava/lang/CharSequence;", "UI object getter")
+        }?;
+        copy_string(self.object(chars.ptr, c"java/lang/Object", c"toString", c"()Ljava/lang/String;")?)
     }
     fn listener(
         &self,
@@ -373,16 +388,9 @@ impl Platform for Frame<'_, '_> {
     }
     fn read(&self, id: i32) -> Option<String> {
         let result = (|| {
-            let v = self.j.text_view(self.activity, id)?;
-            let chars = self
-                .j
-                .object(v.ptr, TEXT, c"getText", c"()Ljava/lang/CharSequence;")?;
-            copy_string(self.j.object(
-                chars.ptr,
-                c"java/lang/Object",
-                c"toString",
-                c"()Ljava/lang/String;",
-            )?)
+            let v = self.j.lookup(self.activity, id)?;
+            let class = self.j.text_class(v.ptr)?;
+            self.j.read_text_contents(v.ptr, &class)
         })();
         result.map_err(|e| report(self.j.0, &e)).ok()
     }

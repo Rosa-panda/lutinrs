@@ -165,11 +165,18 @@ impl Frame<'_, '_> {
             let p=v.ptr;
             let value=match n.kind {
                 Kind::Edit=>{
-                    let draft=self.read(n.id).unwrap_or_else(||n.text.clone());
+                    // Read and select from the same checked view. The previous
+                    // second findViewById repeated the tree search and could
+                    // leave selection getters running on a non-TextView.
+                    let class=j.text_class(p)?;
+                    let draft=j.read_text_contents(p,&class).unwrap_or_else(|e| {
+                        report(j.0,&e);
+                        n.text.clone()
+                    });
                     let bytes=draft.len()+n.text.len();
                     if bytes>*remaining {report(j.0,&"Page draft exceeds history budget; save large edits in App::pause");return Ok(());}
                     *remaining-=bytes;
-                    Value::Edit{declared:n.text.clone(),draft,start:j.integer(p,TEXT,c"getSelectionStart")?,end:j.integer(p,TEXT,c"getSelectionEnd")?}
+                    Value::Edit{declared:n.text.clone(),draft,start:j.integer_on(p,&class,c"getSelectionStart")?,end:j.integer_on(p,&class,c"getSelectionEnd")?}
                 }
                 Kind::List{..}=>{
                     let first=self.list_first(n.id);

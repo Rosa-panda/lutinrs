@@ -13,9 +13,13 @@ pub(super) struct Start {
 }
 impl Jni<'_, '_> {
     pub(super) fn integer(&self, receiver: Obj, class: &CStr, name: &CStr) -> Result<i32> {
+        let ty = self.0.find_class(class)?;
+        self.integer_on(receiver, &ty, name)
+    }
+    // Use the already-held class only with a matching live receiver.
+    pub(super) fn integer_on(&self, receiver: Obj, ty: &LocalClass<'_, '_>, name: &CStr) -> Result<i32> {
         let env = self.0;
-        let ty = env.find_class(class)?;
-        let method = method_id(env, &ty, name, c"()I", "UI integer getter")?;
+        let method = method_id(env, ty, name, c"()I", "UI integer getter")?;
         let table = env.ready_table()?;
         // SAFETY: zero-arg integer getter on the matching callback argument.
         let n = unsafe {
