@@ -15,7 +15,7 @@ what is tested and what is missing.
 
 ## Devices
 
-Draft, pending the owner's confirmation: **devices that ship with Android 15
+Decided: **devices that ship with Android 15
 (API 35) and Linux kernel 6.6 or newer.** Older devices are not a target and
 get no fallback path; on an unsupported device a call should fail with an error
 that says the device or kernel lacks the feature.
@@ -23,7 +23,8 @@ that says the device or kernel lacks the feature.
 - Why the kernel number: `native::SealedAppMemory` creates memfds with
   `MFD_NOEXEC_SEAL`, which Linux added in 6.3. Android 15 still allows 6.1,
   5.15 and 5.10 kernels, so the Android version alone is not enough.
-- What the code says today: the generated manifest declares
+- What the code says today (bump planned, see
+  [architecture](docs/architecture.md)): the generated manifest declares
   `min_sdk_version = 26` and `target_sdk_version = 35`; items document their
   own floor (`API 28+` to `API 36+`). CI runs on an x86_64 API 35 emulator; no
   physical device has been tested.

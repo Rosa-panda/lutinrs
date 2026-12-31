@@ -1,6 +1,6 @@
 //! Write whole Android apps in Rust: a general-purpose library meant to be
-//! called by AI assistants, for new devices (draft floor: Android 15 and
-//! kernel 6.6+, see the README).
+//! called by AI assistants, for new devices (floor: devices shipping Android
+//! 15 with kernel 6.6+, see the README).
 //!
 //! Start with [`ui::App`] and [`ui_app!`]; background work is [`task::Task`].
 //! `cargo api <purpose>` finds an item, and `llms.txt` / `AGENTS.md` in the

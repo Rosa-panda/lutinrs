@@ -7,12 +7,13 @@
 > `lutin_android_bridge`; all paths below are relative to it. This crate is not
 > in any model's training data: look names up, do not guess them.
 
-Devices (draft, pending the owner's confirmation): phones that ship with
+Devices (decided): phones that ship with
 Android 15 (API 35) and Linux kernel 6.6 or newer. Older devices are not a
 target and get no fallback path; an unsupported device should get an error
-that says the device or kernel lacks the feature. Today the generated
-manifest still declares `min_sdk_version = 26` and `target_sdk_version = 35`,
-and CI runs on an x86_64 API 35 emulator only. Reason for the kernel number:
+that says the device or kernel lacks the feature. The generated manifest
+still declares `min_sdk_version = 26` and `target_sdk_version = 35`,
+until the planned bump to 35 (docs/architecture.md), and CI runs on an
+x86_64 API 35 emulator only. Reason for the kernel number:
 `native::SealedAppMemory` needs `MFD_NOEXEC_SEAL`, added in Linux 6.3; Android
 15 itself still allows older kernels (6.1, 5.15, 5.10).
 

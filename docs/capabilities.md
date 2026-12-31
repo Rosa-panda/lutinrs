@@ -11,7 +11,7 @@
 - **已有未上真机**：代码在，但只编译过或只有零星主机测试，没有运行时回执。
 - **缺失**：没有现成入口（能用 `raw::Env` 自己调 JNI 不算有）。
 
-**没有任何一项在真机上测过。** 设备范围见 README 的 Devices（草案：Android 15 + 内核 6.6+）。
+**没有任何一项在真机上测过。** 设备范围见 README 的 Devices（已定：出厂 Android 15 + 内核 6.6+）。分层、命名、错误、特性计划见 [architecture.md](architecture.md)。
 
 优先级是“AI 做一个普通新 app 时多常用到”：P0 几乎每个 app 都要，P1 常见，P2 特定类型 app。
 
@@ -71,7 +71,7 @@
 |---|---|---|---|---|
 | 网络状态、变化 | 已有且测过（底层） | `network::current` `network::watch` | 模拟器：`art/check-network-delivery.sh` | P0 |
 | 通用 HTTP 客户端（任意方法、请求头、鉴权、下载） | **缺失**：只有文本/JSON POST（不能带请求头）和 GET 检测 | `network::post_https` `network::check_https` | 无运行时证据 | P0 |
-| TLS | 已有未上真机 | `tls::connect` `tls::accept` | 主机：`src/tls` 2 个测试 | P1 |
+| TLS | 已有未上真机 | `tls::connect` `tls::accept` | 主机：`src/tls` 3 个测试（含无 close_notify 时报 UnexpectedEof） | P1 |
 | 网络诊断、VPN、抓包、root | 已有未上真机（VPN 入口）；UDP 部分已测 | `native::net_probe` `native::tun_relay` `ui::Ui::start_vpn` `native::root` | 模拟器：UDP 回执；VPN 无 | P2 |
 
 ## 媒体与硬件
