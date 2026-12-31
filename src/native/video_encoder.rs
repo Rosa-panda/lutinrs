@@ -109,6 +109,14 @@ impl AvcSurfaceEncoderOutput<'_> {
     pub fn poll(&mut self, timeout: Duration) -> Result<CodecOutput<'_>, MediaCodecError> {
         self.core.output(timeout)
     }
+
+    /// Signal end of input while the input Surface is still connected.
+    /// Call it after the last swap and keep the EGL window surface alive
+    /// until [`Self::poll`] returns the EOS packet: tearing the producer
+    /// down first can drop frames that were swapped but not yet acquired.
+    pub fn finish_input(&mut self) -> Result<(), MediaCodecError> {
+        finish_input(self.core)
+    }
 }
 
 impl NativeAvcSurfaceEncoder {
@@ -153,7 +161,9 @@ impl NativeAvcSurfaceEncoder {
 
     /// Split native producer and codec output for one owning thread.
     /// Poll output as needed while rendering so the codec doesn't stall.
-    /// Drop the rendering/window borrow before closing or signaling EOS.
+    /// Signal EOS with [`AvcSurfaceEncoderOutput::finish_input`] and drain
+    /// to the EOS packet before dropping the rendering/window borrow; drop
+    /// that borrow before closing.
     pub fn split(
         &mut self,
     ) -> Result<(&mut NativeWindow, AvcSurfaceEncoderOutput<'_>), MediaCodecError> {
@@ -183,18 +193,7 @@ impl NativeAvcSurfaceEncoder {
     }
 
     pub fn finish_input(&mut self) -> Result<(), MediaCodecError> {
-        self.core.ready()?;
-        if self.core.input_eos {
-            return Err(MediaCodecError::InputEnded);
-        }
-        if let Err(error) = check("AMediaCodec_signalEndOfInputStream", unsafe {
-            AMediaCodec_signalEndOfInputStream(self.core.raw.as_ptr())
-        }) {
-            self.core.poisoned = true;
-            return Err(error);
-        }
-        self.core.input_eos = true;
-        Ok(())
+        finish_input(&mut self.core)
     }
 
     pub fn poll_output(&mut self, timeout: Duration) -> Result<CodecOutput<'_>, MediaCodecError> {
@@ -204,6 +203,22 @@ impl NativeAvcSurfaceEncoder {
     pub fn close(self) -> Result<(), MediaCodecError> {
         self.core.close()
     }
+}
+
+fn finish_input(core: &mut NativeAudioCodec) -> Result<(), MediaCodecError> {
+    core.ready()?;
+    if core.input_eos {
+        return Err(MediaCodecError::InputEnded);
+    }
+    // SAFETY: live started Surface encoder owned through `core`.
+    if let Err(error) = check("AMediaCodec_signalEndOfInputStream", unsafe {
+        AMediaCodec_signalEndOfInputStream(core.raw.as_ptr())
+    }) {
+        core.poisoned = true;
+        return Err(error);
+    }
+    core.input_eos = true;
+    Ok(())
 }
 
 fn set_controls(
