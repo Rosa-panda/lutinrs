@@ -592,4 +592,3 @@ fn aligned_ordered_identity_shortcut_keeps_duplicate_diagnostics() {
     reverse[90] = reverse[7].clone();
     assert!(aligned_duplicates(&reverse));
 }
-
