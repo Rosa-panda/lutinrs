@@ -116,12 +116,58 @@ fn score(entries: &[Entry], concepts: &[Concept]) -> Vec<f32> {
     }).collect()
 }
 
-pub fn first_sentence(doc: &str) -> String {
-    let paragraph = doc.lines().take_while(|l| !l.trim().is_empty()).collect::<Vec<_>>().join(" ");
-    let end = paragraph.match_indices('.').map(|(i, m)| i + m.len())
-        .find(|&i| i > 12 && !paragraph[..i].ends_with("i.e.") && !paragraph[..i].ends_with("e.g.") && paragraph[i..].chars().next().is_none_or(char::is_whitespace));
-    paragraph[..end.unwrap_or(paragraph.len())].to_string()
+fn sentence_end(paragraph: &str) -> Option<usize> {
+    paragraph.match_indices('.').map(|(i, m)| i + m.len())
+        .find(|&i| i > 12 && !paragraph[..i].ends_with("i.e.") && !paragraph[..i].ends_with("e.g.") && paragraph[i..].chars().next().is_none_or(char::is_whitespace))
 }
+
+pub fn first_sentence(doc: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    let mut lines = doc.lines().take_while(|l| !l.trim().is_empty());
+    let Some(first) = lines.next() else { return Cow::Borrowed("") };
+    // A period at the end of the first line is followed by either the
+    // join's space or EOF. Both are valid boundaries in the old rule.
+    if let Some(end) = sentence_end(first) {
+        return Cow::Borrowed(&first[..end]);
+    }
+    let Some(second) = lines.next() else { return Cow::Borrowed(first) };
+    // Preserve the original joined paragraph for sentences crossing lines;
+    // truncate the owned buffer rather than allocate its prefix again.
+    let mut paragraph = std::iter::once(first).chain(std::iter::once(second)).chain(lines).collect::<Vec<_>>().join(" ");
+    if let Some(end) = sentence_end(&paragraph) { paragraph.truncate(end); }
+    Cow::Owned(paragraph)
+}
+
+#[cfg(test)]
+#[test]
+fn first_sentence_borrows_single_line_and_keeps_joined_boundary_rules() {
+    use std::borrow::Cow;
+    fn reference(doc: &str) -> String {
+        let paragraph = doc.lines().take_while(|l| !l.trim().is_empty()).collect::<Vec<_>>().join(" ");
+        let end = paragraph.match_indices('.').map(|(i, m)| i + m.len())
+            .find(|&i| i > 12 && !paragraph[..i].ends_with("i.e.") && !paragraph[..i].ends_with("e.g.") && paragraph[i..].chars().next().is_none_or(char::is_whitespace));
+        paragraph[..end.unwrap_or(paragraph.len())].to_string()
+    }
+    let fragments = ["", " ", "abc.", "a long sentence.", "e.g.", "i.e.", "hello", ". more", "中文😀.", "x.y", "123456789012.", "end.\u{3000}next", "\t"];
+    for a in fragments {
+        for b in fragments {
+            for c in fragments {
+                for separator in ["\n", "\r\n"] {
+                    let doc = [a,b,c].join(separator);
+                    assert_eq!(first_sentence(&doc), reference(&doc), "{doc:?}");
+                }
+            }
+        }
+    }
+    for doc in ["No period", "A long first sentence. Not shown.", "A long first sentence.\nSecond line", "A long first sentence.\r\nSecond line", ""] {
+        assert!(matches!(first_sentence(doc), Cow::Borrowed(_)));
+        assert_eq!(first_sentence(doc), reference(doc));
+    }
+    let across = "A longer sentence\ncontinues here. More";
+    assert!(matches!(first_sentence(across), Cow::Owned(_)));
+    assert_eq!(first_sentence(across), reference(across));
+}
+
 
 /// Ranked items, and the needs no item is named or described as serving.
 pub fn search(index: &Index, query: &str) -> (Vec<(usize, f32)>, Vec<String>) {
