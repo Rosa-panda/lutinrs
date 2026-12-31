@@ -366,7 +366,7 @@ mod shape_scratch_tests {
 #[cfg(test)]
 #[test]
 fn bound_render_payload_preserves_execution_without_declaration_revision() {
-    let mut canvas = Canvas { width: 10., height: 20., shapes: Vec::new() };
+    let mut canvas = ShapeScratch::default().begin(10., 20.);
     let draw: Rc<dyn Fn(&mut Canvas)> = Rc::new(|c| c.circle((1., 2.), 3., 4));
     let declarative = Drawing::Dynamic(Rc::clone(&draw), Some("long revision".repeat(100)));
     let payload = RenderDrawing::from(&declarative);
