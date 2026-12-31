@@ -706,6 +706,22 @@ impl HardwareReadRegion<'_> {
         if output.len() < required {
             return Err(LayoutError::InvalidDataLength.into());
         }
+        if stride == row_bytes {
+            let layout = self.read.owner.layout;
+            if let Some(range) = layout.contiguous_visible_region(self.region)
+                .filter(|range| range.len() == required)
+            {
+                // SAFETY: the same locked ROI initialization contract as row().
+                // Each visible row covers the whole native stride, checked
+                // first/last bounds are contiguous, and no row padding or
+                // pixels outside this rectangle enter the aggregate slice.
+                let visible = unsafe {
+                    core::slice::from_raw_parts(self.read.bits.as_ptr().add(range.start), range.len())
+                };
+                output[..required].copy_from_slice(visible);
+                return Ok(());
+            }
+        }
         for y in 0..rows {
             let row = self.row(y).ok_or(HardwareBufferError::InvalidRow)?;
             let start = y * stride;
