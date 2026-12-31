@@ -62,3 +62,9 @@ for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-andr
  "$bin/$triple-clang++" -x c++ -std=c++17 -fsyntax-only "$src"
  printf 'Asset descriptor, sendfile64 and lseek64 ABI matched: %s\n' "$triple"
 done
+# The renameat2/RENAME_NOREPLACE block above is guarded by API 30, so it is
+# only compiled when the same source is checked at that API level.
+for triple in aarch64-linux-android30 armv7a-linux-androideabi30 i686-linux-android30 x86_64-linux-android30; do
+ "$bin/$triple-clang++" -x c++ -std=c++17 -fsyntax-only "$src"
+ printf 'Asset descriptor ABI and API 30 renameat2 matched: %s\n' "$triple"
+done
