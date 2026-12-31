@@ -579,6 +579,8 @@ impl NativeFacility {
             | AppTcpSendQueuePolicy | AppTcpKeepalivePolicy | AppTcpSocketMemory
             | AppTcpQueueDepth | AppUdpDatagramSize => (26, true),
             SealedMappingPageAdvice => (30, true),
+            // Sealed memory additionally needs a Linux 6.3+ kernel
+            // (MFD_NOEXEC_SEAL); SealedAppMemory::probe_support checks it.
             ThermalMonitor | SealedAppMemory | SealedMemoryMediaExtractor => (30, true),
             AppProximityOnChange => (26, true),
             ThermalHeadroom | JavaMotionEventCopy | HardwareBufferIdentity | NativeImageAnimation => {

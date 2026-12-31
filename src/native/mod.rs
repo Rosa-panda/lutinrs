@@ -75,6 +75,7 @@ mod sealed_memory;
 #[cfg(any(target_os = "android", all(target_os = "linux", test)))]
 pub use sealed_memory::{
     SealedAppMemory, SealedAppMemoryView, SealedMemoryGenerationError, SealedMemorySupport,
+    StrictMemfdUnavailable,
 };
 #[cfg(target_os = "android")]
 mod shared_memory;

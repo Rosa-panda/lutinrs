@@ -1,4 +1,13 @@
 //! App-owned immutable data through kernel-enforced memfd seals.
+//!
+//! Minimum requirement: a device kernel with Linux 6.3+ `MFD_NOEXEC_SEAL`
+//! (strict non-executable, sealable memfd) and a libc exposing
+//! `memfd_create` (Android API 30+). There is deliberately no weaker
+//! fallback. On an older kernel every creation call fails with
+//! `io::ErrorKind::Unsupported` carrying [`StrictMemfdUnavailable`]
+//! (detect it with [`StrictMemfdUnavailable::find`]); it is never reported
+//! as an invalid argument. [`SealedAppMemory::probe_support`] answers the
+//! same question up front without creating app data.
 use super::NativePageSize;
 use core::{
     ffi::{c_char, c_void},
@@ -101,9 +110,11 @@ fn seal_error() -> io::Error {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SealedMemorySupport {
     Available,
-    /// The runtime libc does not expose the necessary entry point.
+    /// The runtime libc does not expose `memfd_create` (needs Android API 30+).
     LibcUnavailable,
-    /// The syscall or its required non-executable creation flags are unavailable.
+    /// The device kernel lacks `memfd_create` (ENOSYS) or the Linux 6.3+
+    /// `MFD_NOEXEC_SEAL` flag (EINVAL). Sealed memory cannot be used on
+    /// this device; there is no fallback.
     KernelUnavailable { errno: i32 },
 }
 
@@ -118,20 +129,56 @@ fn classify_probe_create_error(error: io::Error) -> io::Result<SealedMemorySuppo
         .ok_or(error)
 }
 
-#[derive(Debug)]
-struct StrictMemfdUnavailable(io::Error);
+/// The device cannot create strict sealed memory: its kernel is older than
+/// Linux 6.3 (no `MFD_NOEXEC_SEAL`) or its libc lacks `memfd_create`.
+///
+/// This is a device limitation, not a caller mistake. It reaches callers
+/// as an `io::Error` of kind `Unsupported` wrapping this value, from
+/// `SealedAppMemory::from_bytes` / `try_generate` (inside
+/// `SealedMemoryGenerationError::Native`) and from APIs built on them such
+/// as APK asset `seal_range`. Use [`StrictMemfdUnavailable::find`] to tell
+/// it apart from other `Unsupported` errors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StrictMemfdUnavailable {
+    /// The runtime libc does not expose `memfd_create`.
+    LibcUnavailable,
+    /// `memfd_create` rejected the strict flags (EINVAL: kernel < 6.3) or
+    /// is missing from the kernel (ENOSYS).
+    KernelUnavailable { errno: i32 },
+}
+
+impl StrictMemfdUnavailable {
+    /// Find this device limitation in an error returned by sealed-memory
+    /// creation or an API that forwards it. Returns `None` for every other
+    /// error, including permission and resource failures.
+    pub fn find(error: &io::Error) -> Option<Self> {
+        if error.kind() != io::ErrorKind::Unsupported {
+            return None;
+        }
+        error.get_ref()?.downcast_ref::<Self>().copied()
+    }
+
+    fn into_io(self) -> io::Error {
+        io::Error::new(io::ErrorKind::Unsupported, self)
+    }
+}
 
 impl core::fmt::Display for StrictMemfdUnavailable {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "strict non-executable memfd is unavailable: {}", self.0)
+        match self {
+            Self::LibcUnavailable => f.write_str(
+                "device libc lacks memfd_create: strict sealed memory needs Android API 30+ and Linux 6.3+",
+            ),
+            Self::KernelUnavailable { errno } => write!(
+                f,
+                "device kernel lacks strict sealed memfd (MFD_NOEXEC_SEAL needs Linux 6.3+); \
+                 memfd_create failed with os error {errno}"
+            ),
+        }
     }
 }
 
-impl std::error::Error for StrictMemfdUnavailable {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&self.0)
-    }
-}
+impl std::error::Error for StrictMemfdUnavailable {}
 
 /// Failure before publishing an immutable generated region.
 #[derive(Debug)]
@@ -173,15 +220,10 @@ fn private_file_with(create: Option<Create>, name: &CStr) -> io::Result<File> {
     if name.to_bytes().len() > MAX_MEMFD_NAME_BYTES {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "memfd name exceeds 249 bytes"));
     }
-    let create = create.ok_or_else(|| {
-        io::Error::new(io::ErrorKind::Unsupported, "memfd_create is not available")
-    })?;
-    create_private_file(create, name).map_err(|error| {
-        if unavailable_create_errno(&error).is_some() {
-            io::Error::new(io::ErrorKind::Unsupported, StrictMemfdUnavailable(error))
-        } else {
-            error
-        }
+    let create = create.ok_or_else(|| StrictMemfdUnavailable::LibcUnavailable.into_io())?;
+    create_private_file(create, name).map_err(|error| match unavailable_create_errno(&error) {
+        Some(errno) => StrictMemfdUnavailable::KernelUnavailable { errno }.into_io(),
+        None => error,
     })
 }
 
@@ -281,6 +323,9 @@ impl Drop for WritableStaging<'_> {
 
 /// An app-owned immutable data descriptor. The kernel rejects all shared
 /// writes and length changes; this is stronger than future-map write denial.
+///
+/// Requires a Linux 6.3+ device kernel (`MFD_NOEXEC_SEAL`); see the module
+/// docs. Creation on older kernels fails with [`StrictMemfdUnavailable`].
 pub struct SealedAppMemory {
     fd: OwnedFd,
     size: usize,
@@ -288,6 +333,8 @@ pub struct SealedAppMemory {
 
 impl SealedAppMemory {
     /// Check this runtime's strict capability using an empty private descriptor.
+    /// `KernelUnavailable` means the device kernel is older than Linux 6.3
+    /// (or lacks memfd); sealed memory cannot be used there at all.
     /// The same flags, publication and receiver checks apply as for actual data.
     /// Permission denials, resource failures and seal verification errors remain
     /// errors. Never retries with weaker flags or overrides platform policy.
@@ -299,7 +346,9 @@ impl SealedAppMemory {
     /// all required seals before exposing it. This never maps writable code
     /// and does not substitute ASharedMemory when full seals are unavailable.
     /// Unsupported means the strict creation entry point or flags were
-    /// unavailable. Policy and resource errors remain separate.
+    /// unavailable: the error wraps [`StrictMemfdUnavailable`] and says the
+    /// device kernel needs Linux 6.3+. Policy and resource errors remain
+    /// separate.
     pub fn from_bytes(name: &CStr, bytes: &[u8], maximum: usize) -> io::Result<Self> {
         if bytes.len() > maximum || bytes.len() > isize::MAX as usize {
             return Err(size_error());
@@ -312,8 +361,20 @@ impl SealedAppMemory {
     /// Write directly into fresh, private, zero-initialized mapped pages.
     /// Only the returned prefix is kept. The writable map is released and
     /// the file truncated before full seals are applied; on any error or
-    /// unwinding, nothing is published.
+    /// unwinding, nothing is published. On a kernel without strict sealed
+    /// memfd (older than Linux 6.3) this returns
+    /// `SealedMemoryGenerationError::Native` with an `Unsupported` error
+    /// wrapping [`StrictMemfdUnavailable`], before `generate` runs.
     pub fn try_generate<E>(
+        name: &CStr,
+        capacity: usize,
+        generate: impl FnOnce(&mut [u8]) -> Result<usize, E>,
+    ) -> Result<Self, SealedMemoryGenerationError<E>> {
+        Self::try_generate_with(memfd_api(), name, capacity, generate)
+    }
+
+    fn try_generate_with<E>(
+        create: Option<Create>,
         name: &CStr,
         capacity: usize,
         generate: impl FnOnce(&mut [u8]) -> Result<usize, E>,
@@ -321,7 +382,7 @@ impl SealedAppMemory {
         if capacity > isize::MAX as usize {
             return Err(SealedMemoryGenerationError::LengthOutOfBounds);
         }
-        let mut file = private_file(name)?;
+        let mut file = private_file_with(create, name)?;
         file.set_len(capacity as u64)?;
         let used = {
             let mut map = WritableStaging::map(&mut file, capacity)?;
@@ -668,20 +729,42 @@ mod tests {
             -1
         }
         assert_eq!(probe_support_with(None).unwrap(), SealedMemorySupport::LibcUnavailable);
-        assert_eq!(private_file_with(None, c"fixture").unwrap_err().kind(), io::ErrorKind::Unsupported);
+        let libc = private_file_with(None, c"fixture").unwrap_err();
+        assert_eq!(libc.kind(), io::ErrorKind::Unsupported);
+        assert_eq!(StrictMemfdUnavailable::find(&libc), Some(StrictMemfdUnavailable::LibcUnavailable));
+        assert!(libc.to_string().contains("Linux 6.3+"));
         assert_eq!(
             probe_support_with(Some(reject_flags)).unwrap(),
             SealedMemorySupport::KernelUnavailable { errno: EINVAL },
         );
         let error = private_file_with(Some(reject_flags), c"fixture").unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        assert_ne!(error.kind(), io::ErrorKind::InvalidInput);
         assert_eq!(
-            error.get_ref().and_then(|e| e.downcast_ref::<StrictMemfdUnavailable>())
-                .and_then(|e| e.0.raw_os_error()),
-            Some(EINVAL),
+            StrictMemfdUnavailable::find(&error),
+            Some(StrictMemfdUnavailable::KernelUnavailable { errno: EINVAL }),
         );
+        let message = error.to_string();
+        assert!(message.contains("device kernel lacks strict sealed memfd"), "{message}");
+        assert!(message.contains("Linux 6.3+"), "{message}");
+        assert!(!message.contains("Invalid argument"), "{message}");
+        // The same error reaches try_generate callers before generation.
+        let generated = SealedAppMemory::try_generate_with(Some(reject_flags), c"fixture", 4, |_| -> Result<usize, ()> {
+            unreachable!("generator must not run without strict memfd")
+        });
+        match generated {
+            Err(SealedMemoryGenerationError::Native(error)) => assert_eq!(
+                StrictMemfdUnavailable::find(&error),
+                Some(StrictMemfdUnavailable::KernelUnavailable { errno: EINVAL }),
+            ),
+            _ => panic!("expected a native Unsupported error"),
+        }
+        let other = io::Error::new(io::ErrorKind::Unsupported, "something else");
+        assert_eq!(StrictMemfdUnavailable::find(&other), None);
         assert_eq!(probe_support_with(Some(reject_policy)).unwrap_err().raw_os_error(), Some(1));
-        assert_eq!(private_file_with(Some(reject_policy), c"fixture").unwrap_err().raw_os_error(), Some(1));
+        let policy = private_file_with(Some(reject_policy), c"fixture").unwrap_err();
+        assert_eq!(policy.raw_os_error(), Some(1));
+        assert_eq!(StrictMemfdUnavailable::find(&policy), None);
         let oversize = std::ffi::CString::new(vec![b'x'; MAX_MEMFD_NAME_BYTES + 1]).unwrap();
         assert_eq!(private_file_with(Some(reject_policy), &oversize).unwrap_err().kind(), io::ErrorKind::InvalidInput);
     }
