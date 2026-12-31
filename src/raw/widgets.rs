@@ -230,6 +230,9 @@ impl Platform for Frame<'_, '_> {
             .map_err(|e| report(self.j.0, &e))
             .is_ok()
     }
+    fn pick_images(&self, media: crate::ui::VisualMediaType) -> std::result::Result<(), crate::ui::UiError> {
+        self.try_start_request(Request::PickImages(media), "", "")
+    }
     fn open_document(&self, mime: &str) -> bool {
         self.start_request(Request::Open, mime, "")
     }
