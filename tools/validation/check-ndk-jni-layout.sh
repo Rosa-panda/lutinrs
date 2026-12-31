@@ -96,6 +96,7 @@ JNI_SLOT(SetCharArrayRegion, 209);
 JNI_SLOT(SetShortArrayRegion, 210);
 JNI_SLOT(SetIntArrayRegion, 211);
 JNI_SLOT(NewLongArray, 180);
+JNI_SLOT(NewFloatArray, 181);
 JNI_SLOT(GetLongArrayRegion, 204);
 JNI_SLOT(GetFloatArrayRegion, 205);
 JNI_SLOT(GetDoubleArrayRegion, 206);
@@ -169,6 +170,7 @@ JNI_TYPE(SetCharArrayRegion, void (*)(JNIEnv*, jcharArray, jsize, jsize, const j
 JNI_TYPE(SetShortArrayRegion, void (*)(JNIEnv*, jshortArray, jsize, jsize, const jshort*));
 JNI_TYPE(SetIntArrayRegion, void (*)(JNIEnv*, jintArray, jsize, jsize, const jint*));
 JNI_TYPE(NewLongArray, jlongArray (*)(JNIEnv*, jsize));
+JNI_TYPE(NewFloatArray, jfloatArray (*)(JNIEnv*, jsize));
 JNI_TYPE(GetLongArrayRegion, void (*)(JNIEnv*, jlongArray, jsize, jsize, jlong*));
 JNI_TYPE(GetFloatArrayRegion, void (*)(JNIEnv*, jfloatArray, jsize, jsize, jfloat*));
 JNI_TYPE(GetDoubleArrayRegion, void (*)(JNIEnv*, jdoubleArray, jsize, jsize, jdouble*));
