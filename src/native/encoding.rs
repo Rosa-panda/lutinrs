@@ -144,42 +144,96 @@ impl Encoding {
     #[doc(alias = "base64_decode")]
     #[doc(alias = "hex_decode")]
     pub fn decode(self, text: &str) -> Result<Vec<u8>, EncodingError> {
-        use EncodingError::*;
         let mut out = buffer(text.len())?;
         match self {
             Self::Utf8 => out.extend_from_slice(text.as_bytes()),
             Self::Hex | Self::Url => {
-                let mut input = text.bytes().enumerate();
-                while let Some((i, b)) = input.next() {
-                    let high = if self == Self::Url {
-                        if b != b'%' {
-                            out.push(b);
-                            continue;
-                        }
-                        let (j, digit) = input.next().ok_or(InvalidEscape(i))?;
-                        hex(digit).ok_or(InvalidEscape(j))?
-                    } else {
-                        if whitespace(b) {
-                            continue;
-                        }
-                        hex(b).ok_or(InvalidHexDigit(i))?
-                    };
-                    let low = match input.next() {
-                        Some((j, digit)) => hex(digit).ok_or(if self == Self::Url {
-                            InvalidEscape(j)
-                        } else {
-                            InvalidHexDigit(j)
-                        })?,
-                        None if self == Self::Url => return Err(InvalidEscape(i)),
-                        None => return Err(UnpairedHexDigit(i)),
-                    };
-                    out.push((high << 4) | low);
-                }
+                let bytes = text.as_bytes();
+                let offset = if bytes.len() >= 32 {
+                    decode_hex_url_prefix(bytes, self, &mut out)
+                } else {
+                    0
+                };
+                decode_hex_url_scalar(&bytes[offset..], offset, self, &mut out)?;
             }
             Self::Base64 | Self::Base64Url => decode_base64(text, self, &mut out)?,
         }
         Ok(out)
     }
+}
+
+static HEX_DECODE: [u8; 256] = {
+    let mut table = [255; 256];
+    let mut i = 0;
+    while i < 16 {
+        if i < 10 {
+            table[b'0' as usize + i] = i as u8;
+        } else {
+            table[b'A' as usize + i - 10] = i as u8;
+            table[b'a' as usize + i - 10] = i as u8;
+        }
+        i += 1;
+    }
+    table
+};
+
+#[inline(never)]
+fn decode_hex_url_prefix(bytes: &[u8], format: Encoding, out: &mut Vec<u8>) -> usize {
+    if format == Encoding::Url {
+        // A percent escape is the only special byte; copy the complete literal prefix.
+        let offset = bytes.iter().position(|&b| b == b'%').unwrap_or(bytes.len());
+        out.extend_from_slice(&bytes[..offset]);
+        return offset;
+    }
+    let (pairs, _) = bytes.as_chunks::<2>();
+    let mut count = 0;
+    for &[a, b] in pairs {
+        let high = HEX_DECODE[usize::from(a)];
+        let low = HEX_DECODE[usize::from(b)];
+        // Fall back to the original parser at the start of the first unusual pair.
+        if (high | low) == 255 {
+            break;
+        }
+        out.push((high << 4) | low);
+        count += 2;
+    }
+    count
+}
+
+fn decode_hex_url_scalar(
+    bytes: &[u8],
+    offset: usize,
+    format: Encoding,
+    out: &mut Vec<u8>,
+) -> Result<(), EncodingError> {
+    use EncodingError::*;
+    let mut input = bytes.iter().copied().enumerate().map(|(i, b)| (i + offset, b));
+    while let Some((i, b)) = input.next() {
+        let high = if format == Encoding::Url {
+            if b != b'%' {
+                out.push(b);
+                continue;
+            }
+            let (j, digit) = input.next().ok_or(InvalidEscape(i))?;
+            hex(digit).ok_or(InvalidEscape(j))?
+        } else {
+            if whitespace(b) {
+                continue;
+            }
+            hex(b).ok_or(InvalidHexDigit(i))?
+        };
+        let low = match input.next() {
+            Some((j, digit)) => hex(digit).ok_or(if format == Encoding::Url {
+                InvalidEscape(j)
+            } else {
+                InvalidHexDigit(j)
+            })?,
+            None if format == Encoding::Url => return Err(InvalidEscape(i)),
+            None => return Err(UnpairedHexDigit(i)),
+        };
+        out.push((high << 4) | low);
+    }
+    Ok(())
 }
 
 fn hex(b: u8) -> Option<u8> {
@@ -302,6 +356,33 @@ fn decode_base64_scalar(text: &str, format: Encoding, out: &mut Vec<u8>) -> Resu
         return Err(NonZeroTail(last));
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn long_hex_and_url_prefixes_preserve_scalar_decoding() {
+    use EncodingError::*;
+    let prefix = "aB".repeat(32);
+    for tail in ["", "f", " f", "f ", " f \n", "\t\r\nff", "é", "f中", "?0", "0?"] {
+        let input = format!("{prefix}{tail}");
+        let mut expected = Vec::new();
+        let reference = decode_hex_url_scalar(input.as_bytes(), 0, Encoding::Hex, &mut expected)
+            .map(|()| expected);
+        assert_eq!(Encoding::Hex.decode(&input), reference, "{input:?}");
+    }
+    for tail in ["", "%", "%f", "%ff", "%?0", "%0?", "%é", "中+%FF", "\0\r\n%00"] {
+        let input = format!("{}{}", "日本語+ abc".repeat(8), tail);
+        let mut expected = Vec::new();
+        let reference = decode_hex_url_scalar(input.as_bytes(), 0, Encoding::Url, &mut expected)
+            .map(|()| expected);
+        assert_eq!(Encoding::Url.decode(&input), reference, "{input:?}");
+    }
+    let input = format!("{prefix}f ");
+    assert_eq!(Encoding::Hex.decode(&input), Err(InvalidHexDigit(65)));
+    let input = format!("{prefix}f");
+    assert_eq!(Encoding::Hex.decode(&input), Err(UnpairedHexDigit(64)));
+    assert_eq!(Encoding::Url.decode(&format!("{prefix}%")), Err(InvalidEscape(64)));
+    assert_eq!(Encoding::Url.decode(&format!("{prefix}%é")), Err(InvalidEscape(65)));
 }
 
 #[cfg(test)]
