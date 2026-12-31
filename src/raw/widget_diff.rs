@@ -1,8 +1,38 @@
 //! Declarative reconciliation. All indices refer to the result of preceding
 //! operations. No references to JNI objects or live editor values belong here.
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
-use super::{Kind, Node};
+use super::{Kind, Node, Picture};
 use std::collections::{HashMap, HashSet};
+
+/// Use the mounted child path so a recycled row with the same ID cannot
+/// intercept the update. Keep the old picture for diffing if upload fails.
+pub(crate) fn update_image<E>(
+    tree: &mut Node, id: i32, picture: Picture,
+    upload: impl FnOnce(&[usize], &Picture) -> Result<(), E>,
+) -> Result<(), E> {
+    fn find<'a>(n: &'a mut Node, id: i32, path: &mut Vec<usize>) -> Option<&'a mut Kind> {
+        if n.id == id {
+            return Some(&mut n.kind);
+        }
+        for (i, child) in n.children.iter_mut().enumerate() {
+            path.push(i);
+            if let Some(kind) = find(child, id, path) {
+                return Some(kind);
+            }
+            path.pop();
+        }
+        None
+    }
+
+    if id <= 0 { return Ok(()); }
+    let mut path = Vec::new();
+    let Some(Kind::Image(current)) = find(tree, id, &mut path) else { return Ok(()) };
+    if !std::sync::Arc::ptr_eq(&current.pixels, &picture.pixels) {
+        upload(&path, &picture)?;
+        *current = picture;
+    }
+    Ok(())
+}
 
 /// Imperative writes are acknowledged after JNI succeeds. A later declarative
 /// update must compare against what we actually displayed, not a stale value.
@@ -495,6 +525,32 @@ mod tests {
             plan(&mounted, &page).unwrap()[..],
             [Op::Child(0, _), Op::Child(1, _)]
         ));
+    }
+    #[test]
+    fn image_update_commits_only_a_successful_upload_to_the_mounted_image() {
+        let first = Picture::from_rgba(1, 1, vec![0; 4]).unwrap();
+        let next = Picture::from_rgba(2, 1, vec![255; 8]).unwrap();
+        let page = |pic| root(vec![
+            Node::app_icon("app").id(1),
+            Node::row(vec![Node::image(pic).id(2), Node::text("label").id(3)]),
+        ]);
+        let original = page(first);
+        let mut mounted = original.clone();
+        for id in [-1, 0, 1, 3, 4] {
+            update_image::<()>(&mut mounted, id, next.clone(), |_, _| panic!("wrong target")).unwrap();
+        }
+        let failed = update_image(&mut mounted, 2, next.clone(), |_, _| Err("upload"));
+        assert_eq!(failed, Err("upload"));
+        assert!(plan(&mounted, &original).unwrap().is_empty());
+
+        update_image(&mut mounted, 2, next.clone(), |path, picture| {
+            assert_eq!(path, [1, 0]);
+            assert!(std::sync::Arc::ptr_eq(&picture.pixels, &next.pixels));
+            Ok::<_, ()>(())
+        }).unwrap();
+        update_image::<()>(&mut mounted, 2, next.clone(), |_, _| panic!("duplicate upload")).unwrap();
+        assert!(plan(&mounted, &page(next)).unwrap().is_empty());
+        assert!(matches!(plan(&mounted, &original).unwrap()[..], [Op::Child(1, _)]));
     }
     #[test]
     fn unchanged_draft_is_not_written_when_siblings_change() {
