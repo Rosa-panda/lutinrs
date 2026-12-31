@@ -2,7 +2,7 @@
 //! retains its display list; no bitmap allocation or draw loop on a timer.
 use super::*;
 use super::super::super::{LocalFloatScratch,VmGlobalClass,VmWeakInstance};
-use crate::ui::{Canvas,Paint,vector::{Drawing,Shape,ShapeScratch,svg::{Path,Verb}}};
+use crate::ui::{Canvas,Paint,vector::{Drawing,Shape,ShapeScratch,retain_line_spare,svg::{Path,Verb}}};
 use std::{cell::OnceCell,collections::HashMap};
 const DRAW:&CStr=c"android/graphics/drawable/Drawable";
 const CANVAS:&CStr=c"android/graphics/Canvas";
@@ -316,6 +316,7 @@ impl<'a, 't> Jni<'a, 't>{
         let mut path_methods = PathMethods::new();
         let mut canvas_methods = CanvasMethods::new();
         let mut recent_path = None;
+        let line_spare = &mut list.line_spare;
         for shape in list.shapes.drain(..) {
             let (c,w)=match &shape {
                 Shape::Lines(_,c,w)|Shape::Path(_,Paint::Stroke{color:c,width:w})=>(*c,Some(*w)),
@@ -342,6 +343,7 @@ impl<'a, 't> Jni<'a, 't>{
                         array.write_exact(part)?;
                         self.canvas_shape(&mut canvas_methods,canvas,CanvasMethod::Lines,&[obj(array.array.ptr),obj(p)])?;
                     }
+                    retain_line_spare(line_spare, v);
                 }
                 Shape::Rect((x,y,w,h),r,_)=>self.canvas_shape(&mut canvas_methods,canvas,CanvasMethod::RoundRect,&[float(x),float(y),float(x+w),float(y+h),float(r),float(r),obj(p)])?,
                 Shape::Circle((x,y),r,_)=>self.canvas_shape(&mut canvas_methods,canvas,CanvasMethod::Circle,&[float(x),float(y),float(r),obj(p)])?,
