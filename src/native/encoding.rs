@@ -234,11 +234,29 @@ static HEX_DECODE: [u8; 256] = {
     table
 };
 
+// Search complete words for a percent byte. The subtraction test
+// detects whether any byte in a word equals zero after xor; locate
+// the exact byte only in a matching word, preserving literal offsets.
+#[inline(never)]
+fn url_escape_offset(bytes: &[u8]) -> usize {
+    let (words, tail) = bytes.as_chunks::<8>();
+    const PERCENT: u64 = u64::from_ne_bytes([b'%'; 8]);
+    const LOW: u64 = 0x0101_0101_0101_0101;
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    for (i, word) in words.iter().enumerate() {
+        let x = u64::from_ne_bytes(*word) ^ PERCENT;
+        if x.wrapping_sub(LOW) & !x & HIGH != 0 {
+            return i * 8 + word.iter().position(|&b| b == b'%').expect("matching word");
+        }
+    }
+    words.len() * 8 + tail.iter().position(|&b| b == b'%').unwrap_or(tail.len())
+}
+
 #[inline(never)]
 fn decode_hex_url_prefix(bytes: &[u8], format: Encoding, out: &mut Vec<u8>) -> usize {
     if format == Encoding::Url {
         // A percent escape is the only special byte; copy the complete literal prefix.
-        let offset = bytes.iter().position(|&b| b == b'%').unwrap_or(bytes.len());
+        let offset = if bytes.len() >= 128 { url_escape_offset(bytes) } else { bytes.iter().position(|&b| b == b'%').unwrap_or(bytes.len()) };
         out.extend_from_slice(&bytes[..offset]);
         return offset;
     }
@@ -614,5 +632,34 @@ fn base64_full_group_decoder_keeps_original_errors_and_offsets() {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn url_escape_word_scan_preserves_every_byte_and_escape_offset() {
+    for byte in 0..=u8::MAX {
+        let mut bytes = [byte; 137];
+        let reference = |b: &[u8]| b.iter().position(|&b| b == b'%').unwrap_or(b.len());
+        assert_eq!(url_escape_offset(&bytes), reference(&bytes));
+        for at in 0..bytes.len() {
+            bytes[at] = b'%';
+            assert_eq!(url_escape_offset(&bytes), reference(&bytes));
+            bytes[at] = byte;
+        }
+    }
+    for size in 0..256 {
+        let mut bytes = vec![0x24; size];
+        assert_eq!(url_escape_offset(&bytes), size);
+        for at in 0..size {
+            bytes[at] = b'%';
+            assert_eq!(url_escape_offset(&bytes), at);
+            bytes[at] = 0x24;
+        }
+    }
+    for offset in [0,1,7,8,31,32,127,128,129,511,1023] {
+        let prefix = "a".repeat(offset);
+        assert_eq!(Encoding::Url.decode(&format!("{prefix}%FF")).unwrap().last(), Some(&255));
+        assert!(Encoding::Url.decode(&format!("{prefix}%x0")).is_err());
     }
 }
