@@ -836,15 +836,22 @@ impl AacMediaExtractor {
         &mut self,
         index: usize,
         mime: &core::ffi::CStr,
-    ) -> Result<i64, MediaContainerError> {
+    ) -> Result<Option<i64>, MediaContainerError> {
         self.0.select_track(index, mime)?;
-        let start = self.sample_time_us()?;
+        // Only a track with no samples has no clock to align to. Propagate
+        // encryption, invalid metadata and native failures rather than guess.
+        let start = self.0.current_sample()?.map(|sample| sample.presentation_time_us);
         // SAFETY: this is the only selected track on the live extractor.
-        check("AMediaExtractor_unselectTrack", unsafe {
+        if let Err(error) = check("AMediaExtractor_unselectTrack", unsafe {
             AMediaExtractor_unselectTrack(self.0.raw.as_ptr(), index)
-        })?;
+        }) {
+            // Native selection state is unknown; never let it look usable.
+            self.0.poisoned = true;
+            return Err(error);
+        }
         self.0.selected = None;
         self.0.current = None;
+        self.0.ended = false; // EOF on an empty video track is not AAC EOF.
         Ok(start)
     }
 

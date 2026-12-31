@@ -21,7 +21,8 @@ fn invalid(message: &'static str) -> io::Error {
 /// The result uses the decoder's sample rate and one or two channels. Trims
 /// encoder delay and padding when reported. For video, adds silence or drops
 /// early audio to align with the first video sample; later timestamp gaps are
-/// not reconstructed. `max_pcm_bytes` bounds both the decoded PCM before
+/// not reconstructed. An empty video track needs no alignment. A failure to
+/// read a video sample's timestamp is an error. `max_pcm_bytes` bounds both the decoded PCM before
 /// trimming and the aligned result, not Android's internal codec buffers.
 /// Cancellation returns `Interrupted`; stalled decoder polling returns `TimedOut`.
 #[cfg(target_os = "android")]
@@ -70,10 +71,10 @@ pub fn decode_aac_pcm16(
         };
     };
     check()?;
-    let video_us = video
-        .map(|(index, mime)| extractor.probe_start_us(index, &mime))
-        .transpose()
-        .map_err(io::Error::other)?;
+    let video_us = match video {
+        Some((index, mime)) => extractor.probe_start_us(index, &mime).map_err(io::Error::other)?,
+        None => None,
+    };
     let track = extractor.select_aac_track(index).map_err(io::Error::other)?;
     let (sample_rate, channels) = layout(&track)?;
     let timing = Timing {
@@ -111,17 +112,20 @@ pub fn decode_aac_pcm16(
                 .map_err(io::Error::other)?
             {
                 AacDecodeInput::Queued(sample) => {
-                    if last_us.is_some_and(|last| last > sample.presentation_time_us) {
+                    let pts = u64::try_from(sample.presentation_time_us)
+                        .map_err(|_| invalid("negative rebased AAC timestamp"))?;
+                    if last_us.is_some_and(|last| last > pts) {
                         return Err(invalid("AAC timestamps went backwards"));
                     }
-                    last_us = Some(sample.presentation_time_us);
+                    last_us = Some(pts);
                     fed = true;
                 }
                 AacDecodeInput::WouldBlock => {}
                 AacDecodeInput::EndOfStream => {
                     let time = last_us.and_then(|last| last.checked_add(1))
+                        .filter(|&t| t <= i64::MAX as u64)
                         .ok_or_else(|| invalid("empty AAC track or timestamp overflow"))?;
-                    sent_eos = decoder.queue(&[], time as u64, true, Duration::ZERO)
+                    sent_eos = decoder.queue(&[], time, true, Duration::ZERO)
                         .map_err(io::Error::other)? == InputResult::Queued;
                     fed = sent_eos;
                 }
@@ -161,7 +165,7 @@ pub fn decode_aac_pcm16(
     check()?;
     let pcm = pcm.ok_or_else(|| invalid("AAC decoder returned no PCM"))?;
     let last_us = last_us.ok_or_else(|| invalid("empty AAC track"))?;
-    timing.finish(pcm, last_us as u64, max_pcm_bytes).map(Some)
+    timing.finish(pcm, last_us, max_pcm_bytes).map(Some)
 }
 
 #[cfg(target_os = "android")]
