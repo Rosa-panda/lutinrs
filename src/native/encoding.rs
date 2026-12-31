@@ -95,6 +95,43 @@ const fn base64_pairs(alphabet: &[u8; 64]) -> [[u8; 2]; 4096] {
 fn url_literal(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~')
 }
+// All lanes are first known ASCII. Setting the high bit before each
+// subtraction prevents cross-byte borrows and leaves one comparison bit.
+#[inline]
+fn literal_word(word: u64) -> bool {
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    const ONE: u64 = 0x0101_0101_0101_0101;
+    if word & HIGH != 0 { return false; }
+    let between = |w: u64, lo: u8, hi: u8| {
+        ((w | HIGH).wrapping_sub(u64::from(lo) * ONE))
+        & ((HIGH | (u64::from(hi) * ONE)).wrapping_sub(w))
+        & HIGH
+    };
+    let mut allowed = between(word | (0x20 * ONE), b'a', b'z') | between(word, b'0', b'9');
+    if allowed != HIGH {
+        let equal = |byte: u8| {
+            HIGH ^ (((word ^ (u64::from(byte) * ONE)) | HIGH).wrapping_sub(ONE) & HIGH)
+        };
+        allowed |= between(word, b'-', b'.') | equal(b'_') | equal(b'~');
+    }
+    allowed == HIGH
+}
+
+#[inline(never)]
+fn url_literal_prefix(bytes: &[u8]) -> usize {
+    let head = bytes.len().min(16);
+    if let Some(at) = bytes[..head].iter().position(|&byte| !url_literal(byte)) {
+        return at;
+    }
+    let (blocks, tail) = bytes[head..].as_chunks::<8>();
+    for (i, block) in blocks.iter().enumerate() {
+        if !literal_word(u64::from_ne_bytes(*block)) {
+            return head + i * 8 + block.iter().position(|&byte| !url_literal(byte)).unwrap_or(block.len());
+        }
+    }
+    head + blocks.len() * 8 + tail.iter().position(|&byte| !url_literal(byte)).unwrap_or(tail.len())
+}
+
 static STANDARD_PAIRS: [[u8; 2]; 4096] = base64_pairs(STANDARD);
 static URL_SAFE_PAIRS: [[u8; 2]; 4096] = base64_pairs(URL_SAFE);
 
@@ -134,7 +171,7 @@ impl Encoding {
         };
         let capacity = capacity.ok_or(EncodingError::TooLarge)?;
         let literal = if self == Self::Url && bytes.len() >= 128 {
-            bytes.iter().position(|&byte| !url_literal(byte)).unwrap_or(bytes.len())
+            url_literal_prefix(bytes)
         } else { 0 };
         let mut out = buffer(if self == Self::Url && literal == bytes.len() { literal } else { capacity })?;
         match self {
@@ -742,5 +779,39 @@ fn hex_block_lanes_and_fallback_keep_exact_digits_and_positions() {
         let mut expected = Vec::new();
         let result = decode_hex_url_scalar(text.as_bytes(), 0, Encoding::Hex, &mut expected).map(|()| expected);
         assert_eq!(Encoding::Hex.decode(text), result);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn url_encode_literal_words_keep_rfc_alphabet_and_first_escape() {
+    // Each lane and byte value, with all three kinds of unreserved
+    // neighbours. Cross-byte borrows must not change the result.
+    for background in [b"abcdefgh", b"01234567", b"-._~AZ09"] {
+        for lane in 0..8 {
+            for byte in 0..=u8::MAX {
+                let mut word = *background;
+                word[lane] = byte;
+                assert_eq!(literal_word(u64::from_ne_bytes(word)), word.iter().copied().all(url_literal));
+            }
+        }
+    }
+    for len in 0..=256 {
+        let mut bytes = vec![b'a'; len];
+        assert_eq!(url_literal_prefix(&bytes), len);
+        for pos in 0..len {
+            let saved = bytes[pos];
+            bytes[pos] = b' ';
+            assert_eq!(url_literal_prefix(&bytes), pos);
+            let expected = "a".repeat(pos) + "%20" + &"a".repeat(len - pos - 1);
+            assert_eq!(Encoding::Url.encode(&bytes).unwrap(), expected);
+            bytes[pos] = saved;
+        }
+    }
+    let mut seed = 1234u64;
+    for _ in 0..32768 {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let word = seed.to_ne_bytes();
+        assert_eq!(literal_word(seed), word.iter().copied().all(url_literal));
     }
 }
