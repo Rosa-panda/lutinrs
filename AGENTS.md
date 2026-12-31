@@ -89,14 +89,20 @@ another crate.
 | Update a live image or a video preview | `ui::Ui::set_image` `ui::Picture::from_rgba` | keep the current picture in app state; use a mounted image with its own ID |
 | Draw a waveform | `audio::WaveformIndex` `ui::Canvas::line` | index once on a worker; query visible peaks with the original full sample buffer |
 | Mix tracks, balance, fade or resample audio | `audio::mix_stereo_pcm16` `audio::PcmLayer` | pass full source slices; start, offset, length and fades are output frames |
+| Stream a long mix to playback, WAV or AAC | `audio::play_pcm16_stream` `audio::write_wav_pcm16_stream` `native::encode_aac_m4a_stream` | render consecutive zeroed blocks on the caller thread; pass the frame index plus selection start to `audio::mix_stereo_pcm16` |
 | Import AAC from MP4 or M4A | `native::decode_aac_pcm16` | feature `media-codec`; regular file, independent output byte budget, worker thread |
 | Export PCM16 to M4A | `native::encode_aac_m4a` | feature `media-codec`; empty read/write file on a worker |
 | Inspect H.264 video and find a cut point | `native::avc_clip_info` `native::avc_sync_before` | feature `media-codec`, API 28+, use the actual sync timestamp |
 | Play or scrub H.264 frames | `native::AvcPreview` `native::AvcPreviewFrame` | feature `media-codec`, API 28+, reuse a single worker and decoder; times in microseconds |
 | Fit or crossfade video frames | `native::fit_rgba` `native::blend_rgba` | tightly packed premultiplied RGBA8; use a worker |
+| Import, trim or export SRT subtitles | `native::parse_srt` `native::SubtitleCue::clipped` `native::write_srt` | UTF-8, half-open microsecond ranges; clip before exporting a selection |
+| Burn subtitles into video or preview frames | `ui::SubtitleOverlay` `ui::SubtitleOverlay::draw` | API 26+, one per `ui_app!` worker, draw after the image at the same timeline timestamp |
+| Render Unicode text to a transparent bitmap | `raw::Env::caption_rgba` `raw::android::CaptionStyle` | API 26+, Android font shaping and line wrapping, premultiplied RGBA8 |
+| Overlay a caption or watermark | `native::overlay_rgba` | premultiplied packed RGBA8; signed top-left in destination pixels |
+| Call platform APIs on a UI app worker | `raw::android::with_ui_env` | after `ui_app!` startup; no Activity or main-thread dispatch |
 | Join H.264 clips at arbitrary cuts | `native::AvcSequence` `native::AvcSegment` | feature `media-codec`, API 28+, draw a common timeline to a fixed-size RGBA canvas |
 | Render RGBA frames to silent MP4 | `native::encode_rgba_avc` `native::RgbaAvcConfig` | feature `media-codec`, API 30+, worker without a current EGL context |
-| Cut MP4 and replace the audio track | `native::remux_avc_with_aac` | feature `media-codec`, API 30+, strictly ordered AVC starting at a sync frame and zero-based AAC |
+| Cut MP4 and replace the audio track | `native::remux_avc_with_aac` | feature `media-codec`, API 30+, strictly ordered AVC starting at a sync frame and AAC covering the cut from zero, including decoder preroll |
 | Pan or zoom a time axis | `ui::TimelineViewport` `ui::Node::pointer` | use frame boundaries and the same units for pointer coordinates and width |
 | Undo and redo | `history::EditHistory` | commit small immutable snapshots; share large assets separately |
 | Record video, camera | `native::CameraRecording` | feature `media-codec`, `CAMERA` |

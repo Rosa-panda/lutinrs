@@ -1,3 +1,4 @@
+use super::Pcm16Source;
 use std::io::{self, ErrorKind, Read, Write};
 
 // KSDATAFORMAT_SUBTYPE_PCM, in the byte order used by WAVEFORMATEXTENSIBLE.
@@ -160,26 +161,78 @@ impl WavPcm16 {
 /// with no speaker mapping specified. Invalid parameters and sizes that do not
 /// fit RIFF are rejected before writing. Output is streamed without seeking or
 /// copying the entire recording. Flush buffered writers before publishing the file.
+/// To generate the samples as you write, use [`write_wav_pcm16_stream`].
 #[doc(alias = "export")]
 pub fn write_wav_pcm16(
-    mut writer: impl Write,
+    writer: impl Write,
     sample_rate: u32,
     channels: u16,
     samples: &[i16],
 ) -> io::Result<()> {
+    write_wav(writer, sample_rate, channels, Pcm16Source::Slice(samples))
+}
+
+/// Renders and writes a PCM16 WAV file in blocks without buffering the full recording.
+///
+/// Supply the exact number of output `frames` and the sample rate in Hz. On the
+/// calling thread, `render` receives the first output frame (starting at zero)
+/// and a zeroed slice of whole interleaved frames. Each call advances by
+/// `block.len() / channels` frames. No blocks are requested for an empty file.
+///
+/// Uses the same header and channel layout as [`write_wav_pcm16`]. Invalid
+/// parameters or lengths that exceed RIFF limits fail before writing or rendering.
+/// No seeking, Android API, permissions or Cargo features are required. Run on a
+/// worker and flush buffered writers on success. A render or write error can
+/// leave a partial file; discard it rather than publishing it.
+///
+/// ```
+/// use lutin_android_bridge::audio::{mix_stereo_pcm16, write_wav_pcm16_stream, PcmLayer};
+/// use std::io::{self, Write};
+///
+/// // Export 1.0–2.0 s of a 48 kHz mix without resetting resampler phase.
+/// fn export(writer: impl Write, layers: &[PcmLayer<'_>]) -> io::Result<()> {
+///     write_wav_pcm16_stream(writer, 48_000, 2, 48_000, |start, pcm| {
+///         mix_stereo_pcm16(layers, 48_000, 48_000 + start, pcm)
+///     })
+/// }
+/// ```
+#[doc(alias = "export")]
+#[doc(alias = "streaming")]
+pub fn write_wav_pcm16_stream(
+    writer: impl Write,
+    sample_rate: u32,
+    channels: u16,
+    frames: u64,
+    mut render: impl FnMut(u64, &mut [i16]) -> io::Result<()>,
+) -> io::Result<()> {
+    write_wav(
+        writer,
+        sample_rate,
+        channels,
+        Pcm16Source::stream(frames, &mut render),
+    )
+}
+
+fn write_wav(
+    mut writer: impl Write,
+    sample_rate: u32,
+    channels: u16,
+    mut source: Pcm16Source<'_>,
+) -> io::Result<()> {
     let input_error = |message: &'static str| io::Error::new(ErrorKind::InvalidInput, message);
     let (align, byte_rate) = layout(sample_rate, channels)
         .ok_or_else(|| input_error("WAV channels and rate must be positive and fit the header"))?;
-    if !samples.len().is_multiple_of(usize::from(channels)) {
-        return Err(input_error("expected complete PCM16 frames"));
-    }
+    let frames = source.frames(usize::from(channels))?;
     let (tag, fmt_size) = if channels > 2 {
         (0xfffe_u16, 40_u32)
     } else {
         (1, 16)
     };
     let too_large = || input_error("PCM16 recording exceeds RIFF size limit");
-    let data_size = u32::try_from(std::mem::size_of_val(samples)).map_err(|_| too_large())?;
+    let data_size = u32::try_from(frames)
+        .ok()
+        .and_then(|n| n.checked_mul(u32::from(align)))
+        .ok_or_else(too_large)?;
     let riff_size = data_size.checked_add(20 + fmt_size).ok_or_else(too_large)?;
 
     writer.write_all(b"RIFF")?;
@@ -201,11 +254,17 @@ pub fn write_wav_pcm16(
     writer.write_all(b"data")?;
     writer.write_all(&data_size.to_le_bytes())?;
     let mut buf = [0; 8192];
-    for block in samples.chunks(buf.len() / 2) {
-        for (pair, sample) in buf.as_chunks_mut::<2>().0.iter_mut().zip(block) {
-            *pair = sample.to_le_bytes();
+    let channels = usize::from(channels);
+    let mut start = 0;
+    while start < frames {
+        let samples = source.block(start, channels)?;
+        for block in samples.chunks(buf.len() / 2) {
+            for (pair, sample) in buf.as_chunks_mut::<2>().0.iter_mut().zip(block) {
+                *pair = sample.to_le_bytes();
+            }
+            writer.write_all(&buf[..block.len() * 2])?;
         }
-        writer.write_all(&buf[..block.len() * 2])?;
+        start += (samples.len() / channels) as u64;
     }
     Ok(())
 }
@@ -254,6 +313,68 @@ mod tests {
         }
         file[44] = 3; // Extensible IEEE float, not PCM.
         assert!(WavPcm16::read(file.as_slice(), file.len()).is_err());
+    }
+
+    #[test]
+    fn streamed_multichannel_blocks_match_slice_output_even_with_short_writes() {
+        struct Short(Vec<u8>);
+        impl Write for Short {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.write(&bytes[..bytes.len().min(7)])
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut file = Short(Vec::new());
+        let mut next = 0;
+        let mut calls = 0;
+        write_wav_pcm16_stream(&mut file, 48000, 3, 5003, |start, block| {
+            assert_eq!(start, next);
+            assert!(!block.is_empty() && block.len().is_multiple_of(3));
+            assert!(block.iter().all(|&s| s == 0));
+            for frame in block.as_chunks_mut::<3>().0 {
+                next += 1;
+                frame[0] = next as i16;
+                frame[2] = -frame[0];
+            }
+            calls += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert!(calls > 1);
+        assert_eq!(next, 5003);
+        let samples: Vec<i16> = (1..=5003).flat_map(|i| [i, 0, -i]).collect();
+        let mut expected = Vec::new();
+        write_wav_pcm16(&mut expected, 48000, 3, &samples).unwrap();
+        assert_eq!(file.0, expected);
+    }
+
+    #[test]
+    fn stream_validates_before_output_and_stops_at_render_errors() {
+        let mut file = Vec::new();
+        for frames in [u64::MAX, u64::from(u32::MAX) / 4] {
+            let err =
+                write_wav_pcm16_stream(&mut file, 48000, 2, frames, |_, _| panic!()).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::InvalidInput);
+        }
+        assert!(file.is_empty());
+        write_wav_pcm16_stream(&mut file, 48000, 2, 0, |_, _| panic!()).unwrap();
+        assert_eq!(file.len(), 44);
+
+        file.clear();
+        let mut first_bytes = 0;
+        let err = write_wav_pcm16_stream(&mut file, 48000, 2, 5003, |start, block| {
+            if start != 0 {
+                return Err(ErrorKind::Interrupted.into());
+            }
+            first_bytes = std::mem::size_of_val(block);
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Interrupted);
+        assert_eq!(file.len(), 44 + first_bytes);
     }
 
     #[test]

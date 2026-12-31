@@ -280,6 +280,13 @@ pub use vector::{Canvas, Paint, Path, Pointer, PointerPhase};
 #[path = "raw/widget_viewport.rs"]
 mod viewport;
 pub use viewport::TimelineViewport;
+#[cfg(any(target_os = "android", test))]
+#[path = "raw/widget_subtitles.rs"]
+mod subtitles;
+#[cfg(target_os = "android")]
+pub use subtitles::SubtitleOverlay;
+#[cfg(target_os = "android")]
+pub use crate::raw::android::CaptionStyle;
 #[path = "raw/ui_services.rs"]
 pub(crate) mod services;
 pub use services::Notifier;

@@ -49,6 +49,8 @@ mod local_time;
 pub use local_time::LocalTime;
 mod document_import;
 pub use document_import::DocumentImport;
+mod subtitles;
+pub use subtitles::{parse_srt, write_srt, SubtitleCue};
 mod event;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 mod event_counter;
@@ -312,7 +314,7 @@ pub use image_decode::{AnimatedFrameBlend, AnimatedFrameDisposal, AnimatedFrameM
 #[cfg(target_os = "android")]
 pub use image_decode::{DecodedPackedRgba, DecodedRgba, DecodedRgbaF16, NativeAnimatedFrameUpdate, NativeAnimatedImageFrame, NativeF16ImageDecoder, NativeImageAnimation, NativeImageDecoder, NativeImageSource, NativePackedImageDecoder, probe_native_image_source_header, probe_native_image_source_header_from_file};
 mod rgba_fit;
-pub use rgba_fit::{blend_rgba, fit_rgba};
+pub use rgba_fit::{blend_rgba, fit_rgba, overlay_rgba};
 #[cfg(any(target_os = "android", test))]
 mod image_rows;
 #[cfg(any(target_os = "android", test))]
@@ -340,7 +342,7 @@ pub use aac_import::decode_aac_pcm16;
 mod aac_export;
 #[cfg(feature = "media-codec")]
 #[cfg(target_os = "android")]
-pub use aac_export::encode_aac_m4a;
+pub use aac_export::{encode_aac_m4a, encode_aac_m4a_stream};
 #[cfg(feature = "media-codec")]
 #[cfg(target_os = "android")]
 mod media_container;
