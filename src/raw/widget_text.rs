@@ -70,28 +70,61 @@ fn rich_numeric_typeface<E>(spans: &[Span], read_sdk: impl FnOnce() -> std::resu
     }
 }
 
-// This cache belongs to one rich content call: numeric API choice and
-// mono/family are fixed there. Typeface itself can be shared across
-// distinct TypefaceSpan instances; the spans must never be reused.
+// One rich content call uses one normal base family. The numeric weight
+// overload creates a derived Typeface; it does not mutate that base.
+// Share its local reference across weights, not the span objects.
 struct RichFaces<T> {
-    slots: [Option<T>; 4],
+    base: Option<T>,
+    variants: [Option<T>; 3],
 }
 impl<T> RichFaces<T> {
     fn new() -> Self {
-        Self { slots: [None, None, None, None] }
+        Self { base: None, variants: [None, None, None] }
     }
-    fn get_or_try_insert<E>(&mut self, weight: FontWeight, create: impl FnOnce() -> std::result::Result<T, E>) -> std::result::Result<&T, E> {
+    fn numeric<E>(
+        &mut self, weight: FontWeight,
+        create_base: impl FnOnce() -> std::result::Result<T, E>,
+        derive: impl FnOnce(&T, FontWeight) -> std::result::Result<T, E>,
+    ) -> std::result::Result<&T, E> {
+        if self.base.is_none() {
+            self.base = Some(create_base()?);
+        }
+        let base = self.base.as_ref().expect("successful rich base Typeface creation");
         let index = match weight {
+            FontWeight::Regular => return Ok(base),
             FontWeight::Light => 0,
-            FontWeight::Regular => 1,
-            FontWeight::Medium => 2,
-            FontWeight::Bold => 3,
+            FontWeight::Medium => 1,
+            FontWeight::Bold => 2,
         };
-        let slot = &mut self.slots[index];
+        let slot = &mut self.variants[index];
         if slot.is_none() {
-            *slot = Some(create()?);
+            *slot = Some(derive(base, weight)?);
         }
         Ok(slot.as_ref().expect("successful rich Typeface creation"))
+    }
+}
+
+// API 26/27 use TypefaceSpan(String). Family names are immutable; keep
+// at most three exact names in this content call. Mono/family selection
+// is fixed per Node. Bold still gets its own StyleSpan.
+struct RichFamilies<T> {
+    mono: bool,
+    slots: [Option<T>; 3],
+}
+impl<T> RichFamilies<T> {
+    fn new(mono: bool) -> Self { Self { mono, slots: [None, None, None] } }
+    fn get<E>(&mut self, weight: FontWeight, create: impl FnOnce(&str) -> std::result::Result<T, E>)
+        -> std::result::Result<&T, E> {
+        let index = if self.mono { 0 } else {
+            match weight {
+                FontWeight::Light => 0,
+                FontWeight::Medium => 1,
+                FontWeight::Regular | FontWeight::Bold => 2,
+            }
+        };
+        let slot = &mut self.slots[index];
+        if slot.is_none() { *slot = Some(create(family(self.mono, weight))?); }
+        Ok(slot.as_ref().expect("successful family name creation"))
     }
 }
 
@@ -297,6 +330,7 @@ impl<'a, 't> Jni<'a, 't> {
         let spans = styled_span_prefix(&n.spans);
         let numeric = rich_numeric_typeface(spans, || self.0.android_api_level())?;
         let mut faces = RichFaces::new();
+        let mut families = RichFamilies::new(n.mono);
         let mut setter = RichSpanSetter::new();
         let mut constructors = RichConstructors::new();
         for span in spans {
@@ -325,14 +359,19 @@ impl<'a, 't> Jni<'a, 't> {
             }
             if let Some(weight) = span.weight {
                 if numeric {
-                    let face = faces.get_or_try_insert(weight, || {
-                        self.face_with_numeric(n.mono, weight, numeric)
-                    })?;
+                    let face = faces.numeric(
+                        weight,
+                        || self.face_with_numeric(n.mono, FontWeight::Regular, true),
+                        |base, weight| self.static_object(
+                            FACE, c"create", c"(Landroid/graphics/Typeface;IZ)Landroid/graphics/Typeface;",
+                            &[obj(base.ptr), int(weight as i32), flag(false)],
+                        ),
+                    )?;
                     apply(self.construct_rich_span(
                         &mut constructors, RichCtor::TypefaceObject, &[obj(face.ptr)],
                     )?)?;
                 } else {
-                    let name = new_key(self.0, family(n.mono, weight))?;
+                    let name = families.get(weight, |name| new_key(self.0, name))?;
                     apply(self.construct_rich_span(&mut constructors, RichCtor::TypefaceFamily, &[obj(name.ptr)])?)?;
                     if weight == FontWeight::Bold {
                         apply(self.construct_rich_span(
@@ -438,37 +477,57 @@ fn rich_weight_api_read_is_only_needed_once_for_visible_weighted_spans() {
 
 #[cfg(test)]
 #[test]
-fn rich_faces_reuses_successful_weight_values_only_in_its_own_content() {
+fn rich_faces_share_one_base_and_only_successful_numeric_derivations() {
     use core::cell::Cell;
-    let calls=Cell::new(0);
-    let mut faces=RichFaces::new();
-    for _ in 0..100 {
-        assert_eq!(*faces.get_or_try_insert(FontWeight::Bold, || {
-            calls.set(calls.get()+1);
-            Ok::<_,()>(700)
-        }).unwrap(),700);
-    }
-    assert_eq!(calls.get(),1);
-
-    let mut faces=RichFaces::new();
-    calls.set(0);
-    let weights=[FontWeight::Light,FontWeight::Regular,FontWeight::Medium,FontWeight::Bold];
-    for i in 0..100 {
-        let weight=weights[i%4];
-        let stored=faces.get_or_try_insert(weight,|| {
-            calls.set(calls.get()+1);
-            Ok::<_,()>(weight as i32)
+    let base_calls = Cell::new(0);
+    let derived_calls = Cell::new(0);
+    let weights = [FontWeight::Bold, FontWeight::Light, FontWeight::Regular, FontWeight::Medium];
+    let mut faces = RichFaces::new();
+    for weight in weights.into_iter().cycle().take(1000) {
+        let value = faces.numeric(weight, || {
+            base_calls.set(base_calls.get() + 1);
+            Ok::<_, ()>(FontWeight::Regular as i32)
+        }, |base, weight| {
+            assert_eq!(*base, FontWeight::Regular as i32);
+            derived_calls.set(derived_calls.get() + 1);
+            Ok(weight as i32)
         }).unwrap();
-        assert_eq!(*stored,weight as i32);
+        assert_eq!(*value, weight as i32);
     }
-    assert_eq!(calls.get(),4);
+    assert_eq!((base_calls.get(), derived_calls.get()), (1, 3));
 
-    let mut fresh=RichFaces::new();
-    assert_eq!(fresh.get_or_try_insert(FontWeight::Medium,||Err::<i32,_>("Typeface unavailable")),Err("Typeface unavailable"));
-    let stored=fresh.get_or_try_insert(FontWeight::Medium,||Ok::<_,()>(500)).unwrap();
-    assert_eq!(*stored,500);
-    let again=fresh.get_or_try_insert(FontWeight::Medium,|| -> std::result::Result<i32, ()> {panic!("already created")}).unwrap();
-    assert_eq!(*again,500);
+    let mut fresh = RichFaces::new();
+    assert_eq!(fresh.numeric(FontWeight::Bold, || Err::<i32,_>("base unavailable"),
+        |_,_| panic!("must not derive without a base")), Err("base unavailable"));
+    assert_eq!(fresh.numeric(FontWeight::Bold, || Ok(400), |_,_| Err("weight unavailable")), Err("weight unavailable"));
+    assert_eq!(fresh.numeric(FontWeight::Regular, || panic!("base cached"), |_,_| Err("regular must not derive")), Ok(&400));
+    assert_eq!(fresh.numeric(FontWeight::Bold, || panic!("base cached"), |base,weight| {
+        assert_eq!(*base,400);
+        Ok::<_, ()>(weight as i32)
+    }), Ok(&700));
+}
+
+#[cfg(test)]
+#[test]
+fn rich_legacy_families_share_immutable_names_without_merging_span_styles() {
+    use core::cell::Cell;
+    let weights = [FontWeight::Regular,FontWeight::Bold,FontWeight::Medium,FontWeight::Light];
+    for mono in [false,true] {
+        let calls = Cell::new(0);
+        let mut cache = RichFamilies::new(mono);
+        for weight in weights.into_iter().cycle().take(1000) {
+            let name = cache.get(weight,|value| {
+                calls.set(calls.get()+1);
+                Ok::<_, ()>(value.to_owned())
+            }).unwrap();
+            assert_eq!(name,family(mono,weight));
+        }
+        assert_eq!(calls.get(),if mono {1}else{3});
+    }
+    let mut cache = RichFamilies::new(false);
+    assert_eq!(cache.get(FontWeight::Bold,|_|Err::<String,_>("new string failed")),Err("new string failed"));
+    assert_eq!(cache.get(FontWeight::Regular,|name|Ok::<_,()>(name.to_owned())).unwrap(),"sans-serif");
+    assert_eq!(cache.get(FontWeight::Bold,|_| -> std::result::Result<String,()> {panic!("same family cached")}).unwrap(),"sans-serif");
 }
 
 #[cfg(test)]
