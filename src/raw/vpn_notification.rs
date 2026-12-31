@@ -90,20 +90,18 @@ impl<'a, 't> Jni<'a, 't> {
             c"()Landroid/content/pm/PackageManager;",
         )?;
         let package = self.object(service, CONTEXT, c"getPackageName", c"()Ljava/lang/String;")?;
-        let launch = self.call(
+        let launch = match self.call(
             pm.ptr,
             c"android/content/pm/PackageManager",
             c"getLaunchIntentForPackage",
             c"(Ljava/lang/String;)Landroid/content/Intent;",
             &[obj(package.ptr)],
-        )?;
-        self.call(
-            launch.ptr,
-            INTENT,
-            c"addFlags",
-            c"(I)Landroid/content/Intent;",
-            &[int(0x24000000)],
-        )?; // SINGLE_TOP | CLEAR_TOP
+        ) {
+            Ok(launch) => Some(launch),
+            // No launcher Activity: the notification just has nothing to open.
+            Err(Error::NullResult(_)) => None,
+            Err(e) => return Err(e),
+        };
         let pending = |method: &CStr, intent: Obj| {
             self.static_call(
                 PENDING,
@@ -112,12 +110,21 @@ impl<'a, 't> Jni<'a, 't> {
                 &[obj(service), int(0), obj(intent), int(0x0c000000)],
             )
         }; // UPDATE_CURRENT | IMMUTABLE
-        let tap = pending(c"getActivity", launch.ptr)?;
-        set(
-            c"setContentIntent",
-            c"(Landroid/app/PendingIntent;)Landroid/app/Notification$Builder;",
-            &[obj(tap.ptr)],
-        )?;
+        if let Some(launch) = launch {
+            self.call(
+                launch.ptr,
+                INTENT,
+                c"addFlags",
+                c"(I)Landroid/content/Intent;",
+                &[int(0x24000000)],
+            )?; // SINGLE_TOP | CLEAR_TOP
+            let tap = pending(c"getActivity", launch.ptr)?;
+            set(
+                c"setContentIntent",
+                c"(Landroid/app/PendingIntent;)Landroid/app/Notification$Builder;",
+                &[obj(tap.ptr)],
+            )?;
+        }
         let button = |action: &str, label: &str| -> Result<()> {
             let it = self.service_intent(service, lane, &format!("{action}:{id}"))?;
             let target = pending(c"getService", it.ptr)?;
@@ -176,11 +183,50 @@ impl<'a, 't> Jni<'a, 't> {
         note: &ForegroundNotification,
         job: Option<&Job>,
     ) -> Result<()> {
-        let lane = ticket.lane;
         let note = self.notification(service, ticket, note, job.is_none())?;
+        let kind = match job {
+            Some(Job::Other(kind, _)) => Some(*kind),
+            _ => None,
+        };
+        self.start_foreground(service, ticket.lane, note.ptr, kind)
+    }
+    /// The smallest notification, for an Android start that has no session or
+    /// whose real notification failed. Only ever followed by stopSelf: a
+    /// service started with startForegroundService must call startForeground
+    /// before it stops, or Android ends the app.
+    pub(super) fn acknowledge(&self, service: Obj, lane: &Lane, kind: Option<ServiceType>) -> Result<()> {
+        // Channels persist, but recreate one that was removed: an unknown
+        // channel would make startForeground itself fail. Disabled
+        // notifications don't matter here, so only clear what failed.
+        if self.channel(service, lane).is_err() {
+            self.0.discard_pending_exception()?;
+        }
+        let icon = self
+            .0
+            .find_class(c"android/R$drawable")?
+            .static_int(c"stat_notify_sync")?;
+        let channel = new_key(self.0, lane.channel)?;
+        let b = self.construct(
+            BUILDER,
+            c"(Landroid/content/Context;Ljava/lang/String;)V",
+            &[obj(service), obj(channel.ptr)],
+        )?;
+        let title = new_key(self.0, lane.label)?;
+        self.call(b.ptr, BUILDER, c"setSmallIcon", c"(I)Landroid/app/Notification$Builder;", &[int(icon)])?;
+        self.call(
+            b.ptr,
+            BUILDER,
+            c"setContentTitle",
+            c"(Ljava/lang/CharSequence;)Landroid/app/Notification$Builder;",
+            &[obj(title.ptr)],
+        )?;
+        let note = self.object(b.ptr, BUILDER, c"build", c"()Landroid/app/Notification;")?;
+        self.start_foreground(service, lane, note.ptr, kind)
+    }
+    fn start_foreground(&self, service: Obj, lane: &Lane, note: Obj, kind: Option<ServiceType>) -> Result<()> {
         // The manifest can declare several types but each start must select
         // only the active one (e.g. playback must not require microphone).
-        if let Some(Job::Other(kind, _)) = job {
+        if let Some(kind) = kind {
             let api = self.0.android_api_level()?;
             if api >= 29 {
                 let mask = match kind {
@@ -196,7 +242,7 @@ impl<'a, 't> Jni<'a, 't> {
                     SERVICE,
                     c"startForeground",
                     c"(ILandroid/app/Notification;I)V",
-                    &[int(lane.notification), obj(note.ptr), int(mask)],
+                    &[int(lane.notification), obj(note), int(mask)],
                 );
             }
         }
@@ -205,7 +251,7 @@ impl<'a, 't> Jni<'a, 't> {
             SERVICE,
             c"startForeground",
             c"(ILandroid/app/Notification;)V",
-            &[int(lane.notification), obj(note.ptr)],
+            &[int(lane.notification), obj(note)],
         )
     }
 }

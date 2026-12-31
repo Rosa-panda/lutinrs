@@ -221,13 +221,30 @@ impl Lane {
     }
     fn command(&self, j: &Jni<'_, '_>, this: Obj, intent: Option<Obj>, start: i32) -> Result<()> {
         let action = intent.and_then(|it| {
-            j.object(it, INTENT, c"getAction", c"()Ljava/lang/String;")
-                .and_then(copy_string)
-                .ok()
+            match j.object(it, INTENT, c"getAction", c"()Ljava/lang/String;").and_then(copy_string) {
+                Ok(action) => Some(action),
+                Err(_) => {
+                    // Never go on calling into Java with its exception pending.
+                    let _ = j.0.discard_pending_exception();
+                    None
+                }
+            }
         });
+        // Only startForegroundService sends `start:`. Android ends the app if
+        // such a start stops before startForeground, so acknowledge it first.
+        let starting = action.as_deref().is_some_and(|a| a.starts_with("start:"));
+        let acknowledge = |kind: Option<ServiceType>| {
+            if let Err(e) = j.acknowledge(this, self, kind) {
+                report(j.0, &e);
+            }
+        };
         let mut slot = lock(&self.active);
         let Some(s) = slot.as_mut() else {
             drop(slot);
+            // A start delivered after its session ended, or to a new process.
+            if starting {
+                acknowledge(None);
+            }
             return j.void(this, SERVICE, c"stopSelf", c"(I)V", &[int(start)]);
         };
         let ticket = s.ticket;
@@ -247,6 +264,13 @@ impl Lane {
             return Ok(());
         }
         if action.as_deref() != Some(&format!("start:{id}")) {
+            // A stale start while this session's own one is still on its way:
+            // its real notification replaces this one moments later.
+            let early = starting && s.java.is_none();
+            drop(slot);
+            if early {
+                acknowledge(None);
+            }
             return Ok(());
         }
         // startForegroundService must be acknowledged even when the UI
@@ -255,10 +279,16 @@ impl Lane {
             return Ok(());
         }
         let job = s.pending.take();
+        let kind = match &job {
+            Some(Job::Other(kind, _)) => Some(*kind),
+            _ => None,
+        };
+        let mut shown = false;
         let launch = (|| {
             let java = Arc::new(j.keep(this)?);
             s.java = Some(java.clone());
             j.foreground(this, ticket, &s.note, job.as_ref())?;
+            shown = true;
             Ok::<_, Error>(java)
         })();
         drop(slot);
@@ -275,6 +305,9 @@ impl Lane {
         });
         if let Err(e) = result {
             report(j.0, &e);
+            if !shown {
+                acknowledge(kind);
+            }
             ticket.finish(Some("前台服务启动失败"), false);
             j.void(this, SERVICE, c"stopSelf", c"(I)V", &[int(start)])?;
         }
