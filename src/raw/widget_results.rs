@@ -4,7 +4,7 @@ use super::super::{
     CreatedDocument, DocumentCreation, DocumentSelection, PermissionState, SelectedDocument,
 };
 use super::*;
-use crate::ui::DocumentEvent;
+use crate::ui::{DocumentEvent, UiError, VisualMediaType};
 use std::{
     fs::File,
     sync::mpsc::{self, Receiver, TryRecvError},
@@ -12,6 +12,7 @@ use std::{
 
 pub(super) enum Request {
     Open,
+    PickImages(VisualMediaType),
     Export(File),
     Permission(String, bool), // true: continue to system VPN consent
     Vpn,
@@ -35,30 +36,65 @@ impl Pending {
         !matches!(self, Self::Waiting(..))
     }
 }
+/// The first request code, as `Screen::next_code` starts in widgets.rs.
+const FIRST_CODE: u16 = 1024;
 fn failed(message: &str) -> Response {
     Response::Document(DocumentEvent::Failed(message.into()))
 }
 
 impl Frame<'_, '_> {
     pub(super) fn start_request(&self, request: Request, mime: &str, name: &str) -> bool {
+        self.try_start_request(request, mime, name).is_ok()
+    }
+
+    pub(super) fn try_start_request(
+        &self,
+        request: Request,
+        mime: &str,
+        name: &str,
+    ) -> std::result::Result<(), UiError> {
         let screen = self.screen;
-        if !screen.supports_results || !screen.resumed.get() || screen.pending.borrow().is_some() {
-            return false;
-        }
+        if !screen.supports_results { return Err(UiError::MissingResultActivity); }
+        if !screen.resumed.get() { return Err(UiError::NotResumed); }
+        if screen.pending.borrow().is_some() { return Err(UiError::RequestPending); }
         let env = self.j.0;
-        let Ok(Some(main)) = env.android_main_thread() else {
-            return false;
+        let photo = matches!(request, Request::PickImages(_));
+        let fail = |err| {
+            if photo && err == Error::PendingException {
+                // Consume only this dispatch's exception; the caller handles
+                // missing picker support separately from an invalid request.
+                if let Ok(Some(thrown)) = env.take_pending_exception() {
+                    // SAFETY: `thrown` is a live local in this JNI frame.
+                    if let Ok(exception) = unsafe { env.object_class_name(thrown.0.ptr) } {
+                        return if exception == "android.content.ActivityNotFoundException" {
+                            UiError::DeviceUnsupported { requires: "a system Photo Picker that handles ACTION_PICK_IMAGES" }
+                        } else {
+                            UiError::Platform { exception }
+                        };
+                    }
+                }
+            }
+            report(env, &err);
+            UiError::Jni(err)
         };
+        let main = env.android_main_thread().map_err(fail)?.ok_or(UiError::WrongThread)?;
+        if photo && env.android_api_level().map_err(fail)? < 33 {
+            return Err(UiError::DeviceUnsupported { requires: "Android 13 (API 33+) Photo Picker" });
+        }
         let code = screen.next_code.get();
-        let Some(next) = code.checked_add(1) else {
-            return false;
-        };
-        screen.next_code.set(next);
+        // Start again after the last code instead of refusing every later request.
+        // Only one request is pending at a time, and a result must also match the
+        // Activity and the request type, so reusing an old code is safe.
+        screen.next_code.set(code.checked_add(1).unwrap_or(FIRST_CODE));
         // Install state before dispatch: permission callbacks can be synchronous.
         // SAFETY: this is a live foreground Activity. The short pending borrow
         // is released before any Android call, even on the synchronous path.
         let result = unsafe {
             match request {
+                Request::PickImages(media) => {
+                    screen.pending.replace(Some(Pending::Waiting(code, request)));
+                    main.request_pick_images(self.activity, media, code)
+                }
                 Request::Open => {
                     screen
                         .pending
@@ -93,7 +129,7 @@ impl Frame<'_, '_> {
                             Response::Permission(name, true)
                         };
                         screen.pending.replace(Some(Pending::Ready(event)));
-                        return true;
+                        return Ok(());
                     }
                     screen
                         .pending
@@ -104,11 +140,9 @@ impl Frame<'_, '_> {
         };
         if let Err(e) = result {
             screen.pending.borrow_mut().take();
-            report(env, &e);
-            false
-        } else {
-            true
+            return Err(fail(e));
         }
+        Ok(())
     }
     pub(super) fn granted(&self, name: &str) -> bool {
         if name == crate::ui::NOTIFICATIONS && self.j.0.android_api_level().is_ok_and(|v| v < 33) {
@@ -280,7 +314,7 @@ fn handle(
                     return Ok(Pending::Ready(Response::Document(DocumentEvent::Canceled)));
                 }
                 let job = match request {
-                    Request::Open => match result.document_selection(code)? {
+                    Request::Open | Request::PickImages(_) => match result.document_selection(code)? {
                         DocumentSelection::SelectedContentUri(selected) => Job::Open(selected),
                         _ => return Err(Error::InvalidDocumentRequest),
                     },
