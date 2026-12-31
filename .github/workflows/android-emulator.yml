@@ -87,8 +87,10 @@ jobs:
     timeout-minutes: 25
     env:
       ANDROID_TEST_API: ${{ inputs.api || '35' }}
-      PICKER_EVENT: ${{ github.event_name }}
-      PICKER_PR_NUMBER: ${{ github.event.number || 0 }}
+      # Optional exploratory fixtures: run on workflow_dispatch inputs, or on a
+      # pull request carrying the matching label (like android-16k-smoke).
+      PICKER_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'android-document-picker-smoke') }}
+      PHOTO_RESELECTION_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'android-photo-reselection-smoke') }}
       TEST_PHOTO_RESELECTION: ${{ inputs.test_photo_reselection || false }}
       TEST_SYSTEM_DOCUMENT_PICKER: ${{ inputs.test_system_document_picker || false }}
       TEST_PREDICTIVE_SWIPE: ${{ inputs.test_predictive_swipe || false }}
@@ -202,7 +204,7 @@ jobs:
       - name: Package the isolated photo-permission receiver
         if: >-
           env.ANDROID_TEST_API == '35' &&
-          (inputs.test_photo_reselection || (github.event_name == 'pull_request' && github.event.number == 2))
+          (inputs.test_photo_reselection || contains(github.event.pull_request.labels.*.name, 'android-photo-reselection-smoke'))
         run: |
           mapfile -t dex_files < <(find examples/runnable/target/x86_64-linux-android/debug/build -type f -path '*/out/callback.dex')
           test "${#dex_files[@]}" = 1
@@ -445,7 +447,7 @@ jobs:
               failed=1
             fi
             if [[ "$TEST_SYSTEM_DOCUMENT_PICKER" == true ||
-                  ( "$PICKER_EVENT" == pull_request && "$PICKER_PR_NUMBER" == 2 ) ]]; then
+                    "$PICKER_LABEL" == true ]]; then
               # Separate the strict opt-in result from the exploratory draft verdict.
               if bash tools/validation/art/check-system-document-tree.sh "$RUNNER_TEMP/document-picker-provider.apk"; then
                 echo 'picker_outcome=passed' >> "$GITHUB_OUTPUT"
@@ -533,7 +535,7 @@ jobs:
             failed=1
           fi
           if [[ "$ANDROID_TEST_API" == 35 &&
-                ( "$TEST_PHOTO_RESELECTION" == true || ( "$PICKER_EVENT" == pull_request && "$PICKER_PR_NUMBER" == 2 ) ) ]]; then
+                ( "$TEST_PHOTO_RESELECTION" == true || "$PHOTO_RESELECTION_LABEL" == true ) ]]; then
             if bash tools/validation/art/check-photo-reselection.sh \
                 "$RUNNER_TEMP/photo-reselection-owner.apk" "$RUNNER_TEMP/photo-reselection-receiver.apk"; then
               echo 'photo_reselection_outcome=passed' >> "$GITHUB_OUTPUT"
@@ -586,7 +588,7 @@ jobs:
               if [[ "$ANDROID_TEST_API" != 35 ]]; then
                 verdict='Not run: this fixture targets API 35.'
               elif [[ "$TEST_SYSTEM_DOCUMENT_PICKER" == true ||
-                      ( "$PICKER_EVENT" == pull_request && "$PICKER_PR_NUMBER" == 2 ) ]]; then
+                        "$PICKER_LABEL" == true ]]; then
                 verdict='Not reached: an earlier setup, packaging or runtime step stopped the job.'
               else
                 verdict='Not requested.'
