@@ -74,18 +74,23 @@ public final class NetworkDeliveryProbe extends Instrumentation {
     @Override public void onStart() {
         Bundle output = new Bundle();
         int result = Activity.RESULT_CANCELED;
+        // Fixed stage names only, so a failure says where it stopped without device data.
+        String stage = "load_library";
         try {
             System.loadLibrary("lutinrs_runnable_demo");
+            stage = "observe";
             Context context = getTargetContext();
             int status = observe(context, context.getClassLoader());
             if (status == 0) {
                 output.putString("lutinrs_network_delivery", "received Android default-network capabilities and unregistered on ART");
                 output.putString("lutinrs_network_policy", "received Android app default-network policy on ART");
+                stage = "link_mtu";
                 requireLinkMtu(context);
                 output.putString("lutinrs_network_link_mtu",
                         "verified default, explicit and live SDK link MTU without probing the network");
                 if (context.checkSelfPermission(android.Manifest.permission.INTERNET)
                         == PackageManager.PERMISSION_GRANTED) {
+                    stage = "active_network";
                     ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
                     // The preceding test unregisters its callback. Android can
                     // briefly have no current default after reporting the earlier
@@ -108,6 +113,7 @@ public final class NetworkDeliveryProbe extends Instrumentation {
                         output.putString("lutinrs_network_socket_prerequisite",
                                 "no current app default network before the deadline");
                     }
+                    stage = "socket";
                     int socketStatus = verifySocketBinding(active);
                     if (socketStatus != 0) {
                         output.putInt("lutinrs_network_socket_failure", socketStatus);
@@ -209,7 +215,7 @@ public final class NetworkDeliveryProbe extends Instrumentation {
                 output.putInt("lutinrs_network_delivery_failure", status);
             }
         } catch (RuntimeException | LinkageError exception) {
-            output.putString("lutinrs_network_delivery_failure", exception.getClass().getSimpleName());
+            output.putString("lutinrs_network_delivery_failure", exception.getClass().getSimpleName() + " at " + stage);
         }
         finish(result, output);
     }
