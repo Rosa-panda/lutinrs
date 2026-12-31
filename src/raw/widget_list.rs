@@ -731,16 +731,43 @@ fn build_list_row(
         }
     }
     let installed = screen.lists.current.borrow().len();
-    let view = frame.build_row(&node, list.density)?;
+    let built = (|| {
+        let view = frame.build_row(&node, list.density)?;
+        row_params(&frame.j, view.ptr, list.height)?;
+        let global = keep(&view)?;
+        Ok((view, global))
+    })();
     let nested = screen.lists.current.borrow().get(installed..).map(<[_]>::to_vec).unwrap_or_default();
-    row_params(&frame.j, view.ptr, list.height)?;
+    let (view, global) = match built {
+        Ok(built) => built,
+        Err(e) => {
+            // The row is never returned: nothing can reach the lists it installed.
+            screen.lists.retire_nested(nested);
+            return Err(e);
+        }
+    };
     if rows.len() >= 96 {
-        // Bounded, as before; an evicted row may still be on screen, so its
-        // nested lists stay installed.
-        rows.pop_front();
+        evict_row(&frame.j, screen, &mut rows)?;
     }
-    rows.push_back((keep(&view)?, node, nested));
+    rows.push_back((global, node, nested));
     Ok(LocalInstance(view).into_raw())
+}
+/// Frees room in a full row cache. A row whose view is off the window is
+/// dropped with its nested lists, which nothing on screen uses; a convertView
+/// that comes back later is simply rebuilt. Only when every kept row is still
+/// attached is the oldest dropped with its nested lists left installed.
+fn evict_row(j: &Jni<'_, '_>, screen: &Screen, rows: &mut std::collections::VecDeque<Row>) -> Result<()> {
+    for i in 0..rows.len() {
+        let view = rows[i].0.local(j.0)?;
+        if !j.focus_method(view.0.ptr, c"isAttachedToWindow")? {
+            if let Some((_, _, nested)) = rows.remove(i) {
+                screen.lists.retire_nested(nested);
+            }
+            return Ok(());
+        }
+    }
+    rows.pop_front();
+    Ok(())
 }
 fn has_action(n: &Node) -> bool {
     n.row_action > 0 || n.children.iter().any(has_action)
