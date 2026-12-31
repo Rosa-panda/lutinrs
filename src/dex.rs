@@ -464,7 +464,6 @@ fn component_class(class: &str, superclass: &str, library: Option<&str>, methods
     out
 }
 
-/// The header's magic and fields, then the signature and the checksum, last: over what follows each.
 // Parameter IDs are already sorted lexicographically in the prototype table.
 // Common callbacks have only a handful of parameters; don't heap-allocate
 // a temporary lookup key for each method reference.
@@ -487,6 +486,7 @@ fn prototype_id(protos: &[(u32, Vec<u32>, String)], ret: u32, params: &[&str], t
     }.expect("listed") as u32
 }
 
+/// The header's magic and fields, then the signature and the checksum, last: over what follows each.
 fn finish(out: &mut [u8], fields: [(u32, u32); 20]) {
     out[..8].copy_from_slice(b"dex\n035\0");
     for (at, value) in fields {
