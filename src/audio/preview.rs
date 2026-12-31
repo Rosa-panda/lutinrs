@@ -183,6 +183,9 @@ fn play_android(
         match state {
             PlaybackState::Stopped if reported == total => break,
             PlaybackState::Stopping if reported == total => {}
+            // Stop was requested. Some HALs (MMAP, vendor) still report the
+            // started state briefly; wait for the transition, bounded by STALL.
+            PlaybackState::Starting | PlaybackState::Started if reported == total => {}
             PlaybackState::Starting | PlaybackState::Started if reported < total => {
                 if !refill(&mut producer, &mut source, total, &mut submitted, &canceled)? {
                     break;

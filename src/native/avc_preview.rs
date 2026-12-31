@@ -26,15 +26,17 @@ pub struct AvcPreviewFrame {
 
 /// Preview H.264 video on one worker thread (API 28+, Cargo feature
 /// `media-codec`). The first AVC track must be unencrypted. Reuse this
-/// object during playback. Android must provide an AVC decoder with
-/// CPU-readable 8-bit YUV output. Color is approximate for missing metadata;
-/// there is no HDR tone mapping.
+/// object during playback. Frames that an MP4 edit list places before zero
+/// are decoded as references but never returned. Android must provide an
+/// AVC decoder with CPU-readable 8-bit YUV output. Color is approximate for
+/// missing metadata; there is no HDR tone mapping.
 #[cfg(target_os = "android")]
 #[doc(alias = "thumbnail")]
 #[doc(alias = "scrub")]
 #[doc(alias = "H.264")]
 pub struct AvcPreview {
     extractor: AvcMediaExtractor,
+    first_seek_us: u64,
     format: CodecFormat,
     matrix: YuvRgbaMatrix,
     rotation: BufferRotation,
@@ -53,10 +55,25 @@ struct Frames {
     current: Option<AvcPreviewFrame>,
     next: Option<AvcPreviewFrame>,
     visible_from: u64,
+    origin_us: i64,
     ended: bool,
 }
 
 impl Frames {
+    fn starting_at(first_us: i64) -> Self {
+        // Decode from the actual first sample after open or seek. Shift only
+        // negative preroll; a late first frame keeps its container timestamp.
+        Self { origin_us: first_us.min(0), ..Self::default() }
+    }
+
+    fn display_time(&self, codec_us: i64) -> io::Result<Option<u64>> {
+        if codec_us < 0 {
+            return Err(Error::new(ErrorKind::InvalidData, "negative AVC decoder timestamp"));
+        }
+        // Opposite signs cannot overflow. Pre-zero pictures are references only.
+        Ok(u64::try_from(codec_us + self.origin_us).ok())
+    }
+
     fn needs_seek(&self, time: u64) -> bool {
         let latest = self.next.as_ref().or(self.current.as_ref());
         time < self.visible_from
@@ -112,8 +129,11 @@ impl AvcPreview {
             let degrees = format.int(c"rotation-degrees").unwrap_or(0).rem_euclid(360);
             let rotation = BufferRotation::from_clockwise_degrees(degrees as u16)
                 .ok_or_else(|| Error::new(ErrorKind::InvalidData, "invalid video rotation"))?;
+            let first = extractor.peek_sample().map_err(Error::other)?
+                .ok_or_else(|| Error::new(ErrorKind::UnexpectedEof, "empty AVC track"))?;
             let mut preview = Self {
                 extractor,
+                first_seek_us: u64::try_from(first.presentation_time_us).unwrap_or(0),
                 matrix: preview_matrix(&format, None),
                 format,
                 rotation,
@@ -121,7 +141,7 @@ impl AvcPreview {
                 software: false,
                 decoder: None,
                 input_ended: false,
-                frames: Frames::default(),
+                frames: Frames::starting_at(first.presentation_time_us),
             };
             preview.decoder = Some(preview.start()?);
             return Ok(preview);
@@ -190,9 +210,8 @@ impl AvcPreview {
                 {
                     decoder = None;
                 }
-                self.frames = Frames::default();
+                self.frames = self.seek(time_us)?;
                 self.input_ended = false;
-                self.seek(time_us)?;
                 check()?;
             }
             let mut decoder = match decoder {
@@ -219,16 +238,28 @@ impl AvcPreview {
         }
     }
 
-    fn seek(&mut self, time_us: u64) -> io::Result<()> {
+    fn seek(&mut self, time_us: u64) -> io::Result<Frames> {
         let duration = self.format.int64(c"durationUs").filter(|&d| d > 0);
-        let target = duration.map_or(time_us, |d| time_us.min(d as u64 - 1));
-        let mut seek = |time| self.extractor
-            .seek_sync(Duration::from_micros(time), AvcSyncSeek::Previous)
-            .map_err(Error::other);
-        if seek(target)?.is_none() && (target == 0 || seek(0)?.is_none()) {
-            return Err(Error::new(ErrorKind::UnexpectedEof, "no AVC sync sample"));
+        let target = duration.map_or(time_us, |d| time_us.min(d as u64 - 1))
+            .max(self.first_seek_us);
+        let mut seek = |time| {
+            // Seeking before a delayed start can return EOF. Seek to the
+            // actual first PTS instead, but never skip ahead to a later GOP.
+            let mode = if time == self.first_seek_us && time != 0 {
+                AvcSyncSeek::Closest
+            } else {
+                AvcSyncSeek::Previous
+            };
+            self.extractor.seek_sync(Duration::from_micros(time), mode)
+                .map(|sample| sample.filter(|s| i128::from(s.presentation_time_us) <= i128::from(time)))
+                .map_err(Error::other)
+        };
+        let mut sample = seek(target)?;
+        if sample.is_none() && target != self.first_seek_us {
+            sample = seek(self.first_seek_us)?;
         }
-        Ok(())
+        let sample = sample.ok_or_else(|| Error::new(ErrorKind::UnexpectedEof, "no AVC sync sample"))?;
+        Ok(Frames::starting_at(sample.presentation_time_us))
     }
 
     fn decode(
@@ -244,10 +275,13 @@ impl AvcPreview {
             check()?;
             let mut wait = Duration::from_millis(3);
             if !self.input_ended {
-                match self.extractor.queue_sample(decoder, Duration::ZERO).map_err(Error::other)? {
+                match self.extractor
+                    .queue_sample_from(decoder, self.frames.origin_us, Duration::ZERO)
+                    .map_err(Error::other)?
+                {
                     AvcDecodeInput::Queued(sample) => {
-                        let pts = sample.presentation_time_us as u64;
-                        if pts <= time {
+                        let pts = self.frames.display_time(sample.presentation_time_us)?;
+                        if let Some(pts) = pts.filter(|&pts| pts <= time) {
                             candidate = candidate.max(pts);
                         }
                         wait = Duration::ZERO;
@@ -265,18 +299,26 @@ impl AvcPreview {
                     continue;
                 }
                 SurfaceVideoOutput::EndOfStream => {
+                    if !self.input_ended {
+                        return Err(Error::new(ErrorKind::UnexpectedEof, "AVC decoder ended before input EOS"));
+                    }
                     self.frames.ended = true;
                     break;
                 }
                 SurfaceVideoOutput::Frame(frame) => {
                     let info = frame.info();
-                    let pts = u64::try_from(info.presentation_time_us)
-                        .map_err(|_| Error::new(ErrorKind::InvalidData, "negative AVC frame time"))?;
+                    if info.is_eos() && !self.input_ended {
+                        return Err(Error::new(ErrorKind::UnexpectedEof, "AVC decoder ended before input EOS"));
+                    }
+                    self.frames.ended = info.is_eos();
+                    let Some(pts) = self.frames.display_time(info.presentation_time_us)? else {
+                        frame.discard().map_err(Error::other)?;
+                        continue;
+                    };
                     if pts < candidate && !info.is_eos() {
                         frame.discard().map_err(Error::other)?;
                         continue;
                     }
-                    self.frames.ended = info.is_eos();
                     frame.submit().map_err(Error::other)?;
                     pts
                 }
@@ -394,6 +436,24 @@ fn render(
 mod tests {
     use super::*;
     use crate::native::{YuvCrop, YuvPlaneBytes};
+
+    #[test]
+    fn decoder_origin_follows_the_positioned_sample_without_hiding_a_late_start() {
+        let mut frames = Frames::starting_at(-40_000);
+        assert_eq!(frames.display_time(0).unwrap(), None);
+        assert_eq!(frames.display_time(39_999).unwrap(), None);
+        assert_eq!(frames.display_time(40_000).unwrap(), Some(0));
+        assert_eq!(frames.display_time(80_000).unwrap(), Some(40_000));
+        assert!(frames.display_time(-1).is_err());
+        frames.ended = true;
+        assert!(frames.ready(0));
+        assert_eq!(frames.snapshot().err().unwrap().kind(), ErrorKind::UnexpectedEof);
+
+        let frames = Frames::starting_at(33_333);
+        assert_eq!(frames.origin_us, 0);
+        assert_eq!(frames.display_time(33_333).unwrap(), Some(33_333));
+        assert_eq!(frames.display_time(i64::MAX).unwrap(), Some(i64::MAX as u64));
+    }
 
     #[test]
     fn presentation_intervals_cover_repeats_lookahead_and_eos() {

@@ -78,7 +78,9 @@ impl Timeline {
             if self.video_count != 0 && v <= self.video_last {
                 return Err(reordered());
             }
-            self.video_step = v - self.video_last;
+            // A first frame after zero (a track starting at 33 ms) is not
+            // a frame interval; it must not widen the EOF tolerance.
+            self.video_step = if self.video_count == 0 { 0 } else { v - self.video_last };
             self.video_last = v;
             self.video_count += 1;
             Ok(Some((Track::Video, v)))
@@ -236,14 +238,18 @@ mod android {
 
     /// Find the actual keyframe time at or before `time_us` on the first AVC track.
     /// Android API 28+, feature `media-codec`; use a regular file on a worker thread.
-    /// Returns an error rather than rounding forward if there is no earlier sync frame.
+    /// Returns an error if no nonnegative sync time qualifies. A delayed first
+    /// keyframe does not imply a keyframe at zero.
     #[doc(alias = "keyframe")]
     pub fn avc_sync_before(file: File, time_us: u64) -> io::Result<u64> {
         let (mut video, _) = open_video(file)?;
+        // Seek directly: negative preroll does not preclude a later cut.
+        // Neither a pre-zero sync nor a future frame clamped by Android
+        // represents an actual keyframe at the requested position.
         video
             .seek_sync(Duration::from_micros(time_us), AvcSyncSeek::Previous)
             .map_err(container)?
-            .map(sample_time)
+            .and_then(|sample| u64::try_from(sample.presentation_time_us).ok())
             .filter(|&actual| actual <= time_us)
             .ok_or_else(|| {
                 io::Error::new(
@@ -253,9 +259,16 @@ mod android {
             })
     }
 
-    fn sample_time(sample: ExtractedSample) -> u64 {
-        // The extractors reject negative PTS before exposing any sample.
-        sample.presentation_time_us as u64
+    // Lossless copying cannot keep samples an MP4 edit list places before
+    // zero: the output writer has no edit list for them.
+    fn sample_time(sample: ExtractedSample) -> io::Result<u64> {
+        u64::try_from(sample.presentation_time_us).map_err(|_| {
+            invalid("samples before time zero (MP4 edit list) cannot be copied without re-encoding")
+        })
+    }
+
+    fn head_time(sample: Option<ExtractedSample>) -> io::Result<Option<u64>> {
+        sample.map(sample_time).transpose()
     }
 
     fn sample_buffer(buffer: &mut Vec<u8>, len: usize) -> io::Result<&mut [u8]> {
@@ -309,12 +322,17 @@ mod android {
     /// is needed for app-owned files. Run on a worker with two stable regular files.
     ///
     /// `range_us` is a nonempty, half-open range on the first AVC track. Use
-    /// [`avc_sync_before`] to choose an exact keyframe start. The first AAC track
-    /// of `audio` must be mono or stereo M4A covering the selection from zero.
-    /// Negative-PTS preroll and reported encoder delay are preserved as one MP4
-    /// edit, not decoded or guessed from the audio. Both presentations end at the
-    /// selected duration, subject to MP4 timescale rounding. Reordered AVC B-frames
-    /// cannot be copied by this writer. One shared sample buffer is limited to 16 MiB.
+    /// [`avc_sync_before`] to choose an exact keyframe start. A range starting at
+    /// zero may include a delay if the first frame is a sync frame inside the
+    /// selection. Such an export is published only if Android reads back that
+    /// exact first frame timestamp. Pre-zero AVC samples cannot be copied;
+    /// start at a nonnegative sync frame instead.
+    /// The first AAC track of `audio` must be mono or stereo M4A covering the
+    /// selection from zero. Negative-PTS preroll and reported encoder delay are
+    /// preserved as one MP4 edit, not decoded or guessed from the audio. Both
+    /// presentations end at the selected duration, subject to MP4 timescale
+    /// rounding. Reordered AVC B-frames cannot be copied by this writer.
+    /// One shared sample buffer is limited to 16 MiB.
     /// Android does not distinguish premature end from EOF. If an exact frame count
     /// is unavailable for the selection, a final video hold longer than twice the
     /// larger of the nominal and last observed frame intervals is rejected.
@@ -361,17 +379,26 @@ mod android {
         }
         let span = range_us.end - range_us.start;
         let mut video_head = if range_us.start == 0 {
-            video.peek_sample()
+            video.peek_sample().map_err(container)?
         } else {
-            video.seek_sync(Duration::from_micros(range_us.start), AvcSyncSeek::Closest)
+            None
+        };
+        // Only a freshly selected track can establish a leading gap. Seeking
+        // past negative preroll must still land on the exact requested sync.
+        let from_start = video_head.is_some_and(|s| s.presentation_time_us >= 0);
+        if !from_start {
+            video_head = video
+                .seek_sync(Duration::from_micros(range_us.start), AvcSyncSeek::Closest)
+                .map_err(container)?;
         }
-        .map_err(container)?;
-        if !video_head.is_some_and(|s| s.is_sync && sample_time(s) == range_us.start) {
-            return Err(io::Error::new(
+        let video_delay_us = match head_time(video_head.filter(|s| s.is_sync))? {
+            Some(time) if time == range_us.start => 0,
+            Some(time) if from_start && time < range_us.end => time,
+            _ => return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "start on an AVC keyframe; align with avc_sync_before",
-            ));
-        }
+            )),
+        };
         check_cancel()?;
         let (mut audio, audio_format) = open_audio(audio)?;
         let origin = audio.sample_time_us().map_err(container)?;
@@ -394,8 +421,8 @@ mod android {
         let mut reported = None;
         while let Some((track, pts)) = timeline.next(
             &range_us,
-            video_head.map(sample_time),
-            audio_head.map(sample_time),
+            head_time(video_head)?,
+            head_time(audio_head)?,
             max_audio_step,
         )? {
             check_cancel()?;
@@ -441,7 +468,9 @@ mod android {
             timeline.check_video_eof(
                 &range_us,
                 video_duration,
-                video_format.int(c"frame-count"),
+                // A seek to zero may have skipped negative preroll, in which
+                // case the full track count does not describe this selection.
+                video_format.int(c"frame-count").filter(|_| from_start || range_us.start != 0),
                 video_format.int(c"frame-rate"),
             )?;
         } else {
@@ -454,7 +483,7 @@ mod android {
                 let Some(sample) = video.peek_sample().map_err(container)? else {
                     break;
                 };
-                if sample_time(sample) < range_us.end {
+                if sample_time(sample)? < range_us.end {
                     return Err(reordered());
                 }
                 if sample.is_sync {
@@ -469,7 +498,21 @@ mod android {
             .map_err(container)?;
         check_cancel()?;
         muxer
-            .finish_with_audio_edit(preroll_us, span)
+            .finish_with_audio_edit(preroll_us, span, |file| {
+                // A muxer may normalize a nonzero first PTS. Check the actual
+                // staged movie after the AAC edit, before replacing the target.
+                if video_delay_us != 0 {
+                    let (mut output, _) = open_video(file)?;
+                    let first = output.peek_sample().map_err(container)?;
+                    if head_time(first.filter(|s| s.is_sync))? != Some(video_delay_us) {
+                        return Err(io::Error::new(
+                            io::ErrorKind::Unsupported,
+                            "MP4 did not preserve the AVC delay; cut at the first keyframe instead",
+                        ));
+                    }
+                }
+                Ok(())
+            })
             .map_err(io::Error::other)?;
         progress(span);
         Ok(())
@@ -522,6 +565,27 @@ mod tests {
         ] {
             assert_eq!(t.next(&range, v, a, 21_334).unwrap(), expected);
         }
+    }
+
+    #[test]
+    fn first_frame_after_zero_keeps_its_offset_and_eof_tolerance() {
+        let mut t = Timeline {
+            preroll_us: 21_333,
+            ..Timeline::default()
+        };
+        let range = 0..100_000;
+        for (a, expected) in [
+            (0, (Audio, 0)),
+            (21_333, (Audio, 21_333)),
+            (42_666, (Audio, 42_666)),
+            (63_999, (Video, 40_000)),
+        ] {
+            assert_eq!(t.next(&range, Some(40_000), Some(a), 21_334).unwrap(), Some(expected));
+        }
+        assert_eq!(t.video_step, 0);
+        // The leading gap is not evidence that the last frame covers 60 ms.
+        assert!(t.check_video_eof(&range, range.end, None, None).is_err());
+        assert!(t.check_video_eof(&range, range.end, None, Some(30)).is_ok());
     }
 
     #[test]
