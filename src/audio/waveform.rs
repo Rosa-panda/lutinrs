@@ -120,6 +120,9 @@ impl WaveformIndex {
         // Carry the fractional width rather than multiplying large frame offsets.
         let mut start = frames.start as usize;
         let count = frames.end as usize - start;
+        if count <= columns / 2 {
+            return Ok(self.repeated_peaks(samples, start, count, columns));
+        }
         let width = count / columns;
         let remainder = count % columns;
         let mut carry = 0;
@@ -135,6 +138,28 @@ impl WaveformIndex {
             start = end;
         }
         Ok(peaks)
+    }
+
+    // In a deeply zoomed window the floor boundaries repeat each source
+    // frame. Emit its exact ceil-boundary run after reading it once.
+    #[cold]
+    #[inline(never)]
+    fn repeated_peaks(&self, samples: &[i16], start: usize, count: usize, columns: usize) -> Vec<Peak> {
+        let base = columns / count;
+        let extra = columns % count;
+        let mut carry = count - 1;
+        let mut peaks = Vec::with_capacity(columns);
+        let frames = &samples[start * self.channels..(start + count) * self.channels];
+        for frame in frames.chunks_exact(self.channels) {
+            carry += extra;
+            let mut copies = base;
+            if carry >= count {
+                carry -= count;
+                copies += 1;
+            }
+            peaks.resize(peaks.len() + copies, scan(frame));
+        }
+        peaks
     }
 
     fn column(&self, samples: &[i16], start: usize, end: usize) -> Peak {
@@ -217,5 +242,41 @@ mod tests {
         assert!(index.peaks(&pcm, 0..u64::MAX, 1).is_err());
         assert!(index.peaks(&pcm, 0..1, 0).is_err());
         assert!(index.peaks(&pcm, 0..1, usize::MAX).is_err());
+    }
+
+
+    #[test]
+    fn zoomed_runs_match_floor_columns_for_all_small_counts_and_offsets() {
+        for channels in [1u16, 2, 6] {
+            let channels = usize::from(channels);
+            let mut seed = 11u32;
+            let pcm: Vec<i16> = (0..(80 * channels)).map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 16) as i16
+            }).collect();
+            let index = WaveformIndex::new(&pcm, channels as u16).unwrap();
+            for start in [0usize, 3, 15] {
+                for count in 1..=64usize {
+                    for columns in 1..=129usize {
+                        let peaks = index.peaks(&pcm, start as u64..(start + count) as u64, columns).unwrap();
+                        assert_eq!(peaks.len(), columns);
+                        for (i, peak) in peaks.into_iter().enumerate() {
+                            let a = start + i * count / columns;
+                            let b = start + (i + 1) * count / columns;
+                            assert_eq!(peak, scan(&pcm[a * channels..b.max(a + 1) * channels]));
+                        }
+                    }
+                }
+                for count in [1usize, 3, 17] {
+                    let columns = WaveformIndex::MAX_COLUMNS;
+                    let peaks = index.peaks(&pcm, start as u64..(start + count) as u64, columns).unwrap();
+                    assert_eq!(peaks.len(), columns);
+                    for (i, peak) in peaks.into_iter().enumerate() {
+                        let a = start + i * count / columns;
+                        assert_eq!(peak, scan(&pcm[a * channels..(a + 1) * channels]));
+                    }
+                }
+            }
+        }
     }
 }
