@@ -311,7 +311,7 @@ pub use image_decode::{AnimatedFrameBlend, AnimatedFrameDisposal, AnimatedFrameM
 #[cfg(target_os = "android")]
 pub use image_decode::{DecodedPackedRgba, DecodedRgba, DecodedRgbaF16, NativeAnimatedFrameUpdate, NativeAnimatedImageFrame, NativeF16ImageDecoder, NativeImageAnimation, NativeImageDecoder, NativeImageSource, NativePackedImageDecoder, probe_native_image_source_header, probe_native_image_source_header_from_file};
 mod rgba_fit;
-pub use rgba_fit::{blend_rgba, fit_rgba};
+pub use rgba_fit::{blend_rgba, fit_rgba, overlay_rgba};
 #[cfg(any(target_os = "android", test))]
 mod image_rows;
 #[cfg(any(target_os = "android", test))]

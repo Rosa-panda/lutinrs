@@ -502,6 +502,18 @@ thread_local! {
 }
 static VM: OnceLock<Vm<'static>> = OnceLock::new();
 
+/// Run a short JNI operation on the calling thread of a `ui_app!` application.
+///
+/// The UI host must already have started. This obtains the process VM, not an
+/// Activity or a main-thread dispatcher. Workers may use framework APIs that do
+/// not require the main thread. Never move a callback's `Ui` or local references
+/// to the worker. Attachment and exception handling follow [`Vm::with_attached_env`].
+/// Returns [`Error::NullVm`] before host startup. Android only, no permissions.
+#[doc(alias = "worker JNI")]
+pub fn with_ui_env<T>(run: impl for<'frame> FnOnce(&Env<'frame>) -> T) -> std::result::Result<T, Error> {
+    VM.get().ok_or(Error::NullVm)?.with_attached_env(run)
+}
+
 #[doc(hidden)]
 pub struct UiHost<A>(Rc<Screen>, PhantomData<A>);
 impl Screen {

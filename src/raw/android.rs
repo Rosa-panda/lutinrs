@@ -567,5 +567,7 @@ mod widgets;
 #[cfg(target_os = "android")]
 pub(crate) use widgets::network::{inspect_tls, tls_engine};
 #[cfg(target_os = "android")]
+pub use widgets::with_ui_env;
+#[cfg(target_os = "android")]
 #[doc(hidden)]
 pub use widgets::UiHost;
