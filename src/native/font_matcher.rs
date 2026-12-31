@@ -1,5 +1,5 @@
 //! Public Android system-font matching and enumeration without shaping or file reads.
-use super::{FontText, FontTextError};
+use super::{FontText, FontTextError, ndk_symbols::resolve_ndk_table};
 use core::{
     ffi::{c_char, c_void, CStr},
     iter::FusedIterator,
@@ -22,9 +22,12 @@ struct Font {
 #[repr(C)]
 struct CatalogCursor { _opaque: [u8; 0] }
 
+// Each lazily published table retains one library reference. A missing
+// required symbol drops that table's temporary reference; optional face
+// style still remains independently optional on an otherwise valid table.
 macro_rules! symbol {
-    ($name:literal, $signature:ty) => {{
-        let ptr = super::image_reader::lookup_optional(c"libandroid.so", $name)?;
+    ($lookup:expr, $name:literal, $signature:ty) => {{
+        let ptr = $lookup($name)?;
         // SAFETY: fixed public symbol and exact NDK signature.
         unsafe { core::mem::transmute::<*mut c_void, $signature>(ptr.as_ptr()) }
     }};
@@ -64,36 +67,36 @@ struct CatalogApi {
 
 fn catalog_api() -> Result<&'static CatalogApi, FontMatchError> {
     static API: OnceLock<Option<CatalogApi>> = OnceLock::new();
-    API.get_or_init(|| Some(CatalogApi {
-        open: symbol!(c"ASystemFontIterator_open", unsafe extern "C" fn() -> *mut CatalogCursor),
-        next: symbol!(c"ASystemFontIterator_next", unsafe extern "C" fn(*mut CatalogCursor) -> *mut Font),
-        close: symbol!(c"ASystemFontIterator_close", unsafe extern "C" fn(*mut CatalogCursor)),
-    })).as_ref().ok_or(FontMatchError::Unsupported)
+    API.get_or_init(|| resolve_ndk_table(c"libandroid.so", |lookup| Some(CatalogApi {
+        open: symbol!(lookup, c"ASystemFontIterator_open", unsafe extern "C" fn() -> *mut CatalogCursor),
+        next: symbol!(lookup, c"ASystemFontIterator_next", unsafe extern "C" fn(*mut CatalogCursor) -> *mut Font),
+        close: symbol!(lookup, c"ASystemFontIterator_close", unsafe extern "C" fn(*mut CatalogCursor)),
+    }))).as_ref().ok_or(FontMatchError::Unsupported)
 }
 
 fn api() -> Result<&'static Api, FontMatchError> {
     static API: OnceLock<Option<Api>> = OnceLock::new();
-    API.get_or_init(|| {
+    API.get_or_init(|| resolve_ndk_table(c"libandroid.so", |lookup| {
         Some(Api {
             create: symbol!(
-                c"AFontMatcher_create",
+                lookup, c"AFontMatcher_create",
                 unsafe extern "C" fn() -> *mut Matcher
             ),
-            destroy: symbol!(c"AFontMatcher_destroy", unsafe extern "C" fn(*mut Matcher)),
+            destroy: symbol!(lookup, c"AFontMatcher_destroy", unsafe extern "C" fn(*mut Matcher)),
             style: symbol!(
-                c"AFontMatcher_setStyle",
+                lookup, c"AFontMatcher_setStyle",
                 unsafe extern "C" fn(*mut Matcher, u16, bool)
             ),
             locales: symbol!(
-                c"AFontMatcher_setLocales",
+                lookup, c"AFontMatcher_setLocales",
                 unsafe extern "C" fn(*mut Matcher, *const c_char)
             ),
             variant: symbol!(
-                c"AFontMatcher_setFamilyVariant",
+                lookup, c"AFontMatcher_setFamilyVariant",
                 unsafe extern "C" fn(*mut Matcher, u32)
             ),
             match_text: symbol!(
-                c"AFontMatcher_match",
+                lookup, c"AFontMatcher_match",
                 unsafe extern "C" fn(
                     *const Matcher,
                     *const c_char,
@@ -103,40 +106,40 @@ fn api() -> Result<&'static Api, FontMatchError> {
                 ) -> *mut Font
             ),
         })
-    }).as_ref().ok_or(FontMatchError::Unsupported)
+    })).as_ref().ok_or(FontMatchError::Unsupported)
 }
 
 fn face_api() -> Result<&'static FaceApi, FontMatchError> {
     static API: OnceLock<Option<FaceApi>> = OnceLock::new();
-    API.get_or_init(|| {
+    API.get_or_init(|| resolve_ndk_table(c"libandroid.so", |lookup| {
         Some(FaceApi {
-            close: symbol!(c"AFont_close", unsafe extern "C" fn(*mut Font)),
+            close: symbol!(lookup, c"AFont_close", unsafe extern "C" fn(*mut Font)),
             path: symbol!(
-                c"AFont_getFontFilePath",
+                lookup, c"AFont_getFontFilePath",
                 unsafe extern "C" fn(*const Font) -> *const c_char
             ),
             index: symbol!(
-                c"AFont_getCollectionIndex",
+                lookup, c"AFont_getCollectionIndex",
                 unsafe extern "C" fn(*const Font) -> usize
             ),
             axis_count: symbol!(
-                c"AFont_getAxisCount",
+                lookup, c"AFont_getAxisCount",
                 unsafe extern "C" fn(*const Font) -> usize
             ),
             axis_tag: symbol!(
-                c"AFont_getAxisTag",
+                lookup, c"AFont_getAxisTag",
                 unsafe extern "C" fn(*const Font, u32) -> u32
             ),
             axis_value: symbol!(
-                c"AFont_getAxisValue",
+                lookup, c"AFont_getAxisValue",
                 unsafe extern "C" fn(*const Font, u32) -> f32
             ),
             style: (|| Some(FaceStyleApi {
-                weight: symbol!(c"AFont_getWeight", unsafe extern "C" fn(*const Font) -> u16),
-                italic: symbol!(c"AFont_isItalic", unsafe extern "C" fn(*const Font) -> bool),
+                weight: symbol!(lookup, c"AFont_getWeight", unsafe extern "C" fn(*const Font) -> u16),
+                italic: symbol!(lookup, c"AFont_isItalic", unsafe extern "C" fn(*const Font) -> bool),
             }))(),
         })
-    })
+    }))
     .as_ref()
     .ok_or(FontMatchError::Unsupported)
 }
