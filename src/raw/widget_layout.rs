@@ -26,6 +26,8 @@ pub(super) struct State {
     icons: RefCell<VecDeque<(String, Option<Picture>)>>,
     pages: pages::History,
     themed: RefCell<Option<(bool, Global)>>,
+    /// Click listener for Switches; see `toggle`.
+    toggle: std::cell::OnceCell<Global>,
 }
 const SCROLL: &CStr = c"android/widget/ScrollView";
 const SCROLL_X: &CStr = c"android/widget/HorizontalScrollView";
@@ -922,12 +924,16 @@ impl<'a, 't> Layout<'a, 't> {
         self.j
             .void(p, VIEW, c"setPadding", c"(IIII)V", &self.sides(n.padding))?;
         if clickable {
+            let toggle = match n.kind {
+                Kind::Switch(_) => Some(self.screen.toggle_listener(&self.j, self.activity)?),
+                _ => None,
+            };
             self.j.void(
                 p,
                 VIEW,
                 c"setOnClickListener",
                 c"(Landroid/view/View$OnClickListener;)V",
-                &[obj(self.listener)],
+                &[obj(toggle.as_ref().map_or(self.listener, |t| t.0.ptr))],
             )?;
         }
         if clickable
@@ -960,6 +966,72 @@ impl<'a, 't> Layout<'a, 't> {
         }
         Ok(v)
     }
+}
+
+impl Screen {
+    /// The listener every clickable Switch gets instead of the shared one.
+    fn toggle_listener<'a, 't>(&self, j: &Jni<'a, 't>, activity: Obj) -> Result<LocalInstance<'a, 't>> {
+        if self.layout.toggle.get().is_none() {
+            let class = j.listener(
+                activity,
+                c"dev.lutinrs.ui.Toggle",
+                "Landroid/view/View$OnClickListener;",
+                crate::Method {
+                    name: "onClick",
+                    params: &["Landroid/view/View;"],
+                    ret: "V",
+                },
+                NativeMethod::new(
+                    c"onClick",
+                    c"(Landroid/view/View;)V",
+                    NonNull::new(toggle as *mut c_void).unwrap(),
+                )
+                .ok_or(Error::InvalidClassName)?,
+            )?;
+            // SAFETY: generated stateless native listener with no constructor.
+            let instance = unsafe { class.alloc_instance() }?;
+            let _ = self.layout.toggle.set(VM.get().ok_or(Error::NullVm)?.keep_instance(&instance)?);
+        }
+        self.layout.toggle.get().ok_or(Error::InvalidClassName)?.local(j.0)
+    }
+}
+
+/// `CompoundButton.performClick` flips the Switch before it calls its click
+/// listener, so the view would show the new state even when the App keeps the
+/// old one (returns `Update::None`, rebuilds the same `checked`, or the click is
+/// dropped while paused). Flip it back first, then deliver the ordinary click:
+/// the declaration alone decides `checked`, and the render the click causes
+/// (or a list row rebuilt later) calls `setChecked` when the App changed it.
+extern "system" fn toggle(raw: *mut c_void, receiver: *mut c_void, view: *mut c_void) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: these arguments come only from the registered JNI native.
+        let (Ok(env), Some(receiver), Some(view)) =
+            (unsafe { Env::from_raw(raw) }, NonNull::new(receiver), NonNull::new(view))
+        else {
+            return;
+        };
+        if let Err(e) = Jni(&env).void(view, c"android/widget/CompoundButton", c"toggle", c"()V", &[]) {
+            report(&env, &e);
+        }
+        let screens = SCREENS.with(|s| s.borrow().iter().filter_map(Weak::upgrade).collect::<Vec<_>>());
+        for screen in screens {
+            let click = (|| -> Result<_> {
+                let Some(own) = screen.layout.toggle.get() else { return Ok(None) };
+                // SAFETY: both are live references on this thread.
+                if !unsafe { env.is_same_object(own.local(&env)?.0.ptr, receiver) }? {
+                    return Ok(None);
+                }
+                screen.click.local(&env).map(Some)
+            })();
+            match click {
+                Ok(None) => continue,
+                // The shared click path checks the Activity state and the view's ID.
+                Ok(Some(click)) => super::click(raw, click.0.ptr.as_ptr(), view.as_ptr()),
+                Err(e) => report(&env, &e),
+            }
+            return;
+        }
+    }));
 }
 
 impl<'a, 't> Frame<'a, 't> {
