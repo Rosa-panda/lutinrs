@@ -286,6 +286,25 @@ pub struct SharedSnapshot {
 pub struct SharedSnapshotWriter<'mapping, 'memory> {
     mapping: &'mapping mut SharedMapping<'memory>,
     len: usize,
+    /// Bytes the next generic `append_read` offers (and must zero).
+    read_offer: usize,
+}
+
+/// Largest span a generic reader is offered and zeroed per call.
+const MAX_READ_OFFER: usize = 16 * 1024;
+/// Smallest span after short reads.
+const MIN_READ_OFFER: usize = 512;
+
+/// Adapt the next generic-read offer to what the source actually returns:
+/// a read that fills its offer doubles it (up to 16 KiB); a short read
+/// shrinks it to twice the returned count (at least 512 bytes). Small
+/// socket-sized reads then stop clearing 16 KiB on every call.
+fn next_read_offer(current: usize, offered: usize, count: usize) -> usize {
+    if count >= offered {
+        if offered >= current { (current * 2).min(MAX_READ_OFFER) } else { current }
+    } else {
+        count.saturating_mul(2).clamp(MIN_READ_OFFER, MAX_READ_OFFER)
+    }
 }
 
 /// Owns a read-only mapping of an initialized snapshot prefix.
@@ -333,6 +352,7 @@ impl SharedSnapshot {
         let mut writer = SharedSnapshotWriter {
             mapping: &mut mapping,
             len: 0,
+            read_offer: MAX_READ_OFFER,
         };
         generate(&mut writer).map_err(SharedSnapshotError::Generate)?;
         let len = writer.len;
@@ -377,7 +397,11 @@ impl SharedSnapshotWriter<'_, '_> {
 
     /// Read once directly into the final snapshot mapping, without an
     /// intermediate buffer. At most 16 KiB is offered and zeroed per
-    /// generic read. A short read appends only its returned prefix. A source
+    /// generic read (the first call offers the full 16 KiB, capped by
+    /// `max_bytes`). After a short read the next offer shrinks to twice
+    /// the returned count, but not below 512 bytes, and doubles again
+    /// whenever a read fills it, so small reads do not each clear 16 KiB.
+    /// A short read appends only its returned prefix. A source
     /// error or invalid byte count does not advance the snapshot prefix
     /// or undo side effects on the source.
     ///
@@ -400,7 +424,7 @@ impl SharedSnapshotWriter<'_, '_> {
         }
         // A generic Read may inspect unfilled output before writing.
         // Bound clearing independently of the caller's remaining capacity.
-        let offered = max_bytes.min(16 * 1024);
+        let offered = max_bytes.min(self.read_offer);
         let span = self.mapping.writable_region(self.len, offered).map_err(io::Error::other)?;
         let bytes = span.as_mut_ptr().cast::<u8>();
         // SAFETY: span is the bounded exclusive writable suffix of our
@@ -411,7 +435,9 @@ impl SharedSnapshotWriter<'_, '_> {
             core::slice::from_raw_parts_mut(bytes, offered)
         };
         let count = source.read(bytes)?;
-        self.publish_read_count(count, offered)
+        let published = self.publish_read_count(count, offered)?;
+        self.read_offer = next_read_offer(self.read_offer, offered, count);
+        Ok(published)
     }
 
     /// Read once from an app-supplied descriptor directly into its final
