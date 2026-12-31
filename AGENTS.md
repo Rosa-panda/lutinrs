@@ -84,6 +84,7 @@ another crate.
 | Update a live image or a video preview | `ui::Ui::set_image` `ui::Picture::from_rgba` | keep the current picture in app state; use a mounted image with its own ID |
 | Draw a waveform | `audio::WaveformIndex` `ui::Canvas::line` | index once on a worker; query visible peaks with the original full sample buffer |
 | Mix tracks, balance, fade or resample audio | `audio::mix_stereo_pcm16` `audio::PcmLayer` | pass full source slices; start, offset, length and fades are output frames |
+| Stream a long mix to playback, WAV or AAC | `audio::play_pcm16_stream` `audio::write_wav_pcm16_stream` `native::encode_aac_m4a_stream` | render consecutive zeroed blocks on the caller thread; pass the frame index plus selection start to `audio::mix_stereo_pcm16` |
 | Import AAC from MP4 or M4A | `native::decode_aac_pcm16` | feature `media-codec`; regular file, independent output byte budget, worker thread |
 | Export PCM16 to M4A | `native::encode_aac_m4a` | feature `media-codec`; empty read/write file on a worker |
 | Inspect H.264 video and find a cut point | `native::avc_clip_info` `native::avc_sync_before` | feature `media-codec`, API 28+, use the actual sync timestamp |
