@@ -206,6 +206,12 @@ fn target_size(n:&Node,v:i32)->i32 {if target(n)&&v>0 {v.max(48)}else{v}}
 fn light(bg: u32) -> bool {
     ((bg >> 16) & 255) * 299 + ((bg >> 8) & 255) * 587 + (bg & 255) * 114 > 150_000
 }
+
+// Both initial surface creation and recycled-row background changes must
+// use the same contrast-dependent elevation and DP-to-pixel calculation.
+pub(super) fn surface_elevation(shadow: f32, density: f32, bg: u32) -> f32 {
+    shadow * density * if light(bg) { 1. } else { 0.12 }
+}
 impl<'a, 't> Jni<'a, 't> {
     pub(super) fn description(&self,p:Obj,n:&Node)->Result<()> {
         let value=new_key(self.0,&n.description)?;

@@ -38,7 +38,7 @@ impl Layout<'_, '_> {
             c"(Z)V",
             &[flag(n.radius > 0.)],
         )?;
-        let elevation = n.shadow * self.density * if light(bg) { 1. } else { 0.12 };
+        let elevation = surface_elevation(n.shadow, self.density, bg);
         self.j
             .void(p, VIEW, c"setElevation", c"(F)V", &[float(elevation)])
     }
