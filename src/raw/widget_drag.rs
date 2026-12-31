@@ -121,24 +121,52 @@ impl Screen {
     }
     // Android can pause or reconfigure the Activity without delivering the
     // final MOVE/UP. End a pointer preview before its view loses the listener.
+    // The App saw Down, so it always gets Cancel: the view's size is best
+    // effort (0 when the view can no longer be found or read), and delivery
+    // does not depend on that view still being the one mounted under the ID.
     pub(super) fn cancel_pointer(&self, env: &Env<'_>) -> Result<()> {
         let Some(start) = self.gesture.take().filter(|s| self.layout.pointer(s.id)) else {
             return Ok(());
         };
-        let listener = self.touch.borrow().as_ref().map(|g| g.local(env)).transpose()?;
-        let Some(listener) = listener else { return Ok(()) };
         let j = Jni(env);
         let activity = self.activity.local(env)?;
-        let view = j.lookup(activity.0.ptr, start.id)?;
-        let view_type = env.find_class(VIEW)?;
+        let size = (|| -> Result<(f32, f32)> {
+            let view = j.lookup(activity.0.ptr, start.id)?;
+            let view_type = env.find_class(VIEW)?;
+            Ok((
+                j.integer_on(view.ptr, &view_type, c"getWidth")? as f32,
+                j.integer_on(view.ptr, &view_type, c"getHeight")? as f32,
+            ))
+        })();
+        let (width, height) = size.unwrap_or_else(|e| {
+            report(env, &e);
+            (0., 0.)
+        });
         let point = crate::ui::Pointer {
             phase: crate::ui::PointerPhase::Cancel,
             x: start.x / start.density,
             y: start.y / start.density,
-            width: j.integer_on(view.ptr, &view_type, c"getWidth")? as f32 / start.density,
-            height: j.integer_on(view.ptr, &view_type, c"getHeight")? as f32 / start.density,
+            width: width / start.density,
+            height: height / start.density,
         };
-        deliver(env, listener.0.ptr, Event::Pointer(view.ptr, point))
+        let frame = Frame {
+            j,
+            activity: activity.0.ptr,
+            screen: self,
+        };
+        let ui = Ui(&frame);
+        // Borrowed only while the App itself is running; there is nobody
+        // else to tell then, as with every other event.
+        let Ok(mut app) = self.app.try_borrow_mut() else {
+            return Ok(());
+        };
+        match app.pointer(start.id, point, &ui) {
+            Update::None => {}
+            Update::Finish => ui.finish(),
+            Update::Rebuild => frame.render(app.view())?,
+        }
+        drop(app);
+        self.schedule(env)
     }
     fn track(&self, env: &Env<'_>, receiver: Obj, view: Obj, event: Obj) -> Result<()> {
         let j = Jni(env);
