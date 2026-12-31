@@ -1,6 +1,7 @@
 //! App-owned ListView count changes. Commit the declarative count only
-//! after Android accepted the notification; a partial native update is
-//! never mistaken for a completed patch.
+//! after Android accepted the notification, and roll the adapter's count back
+//! when it did not; a partial native update is never mistaken for a
+//! completed patch.
 use std::cell::Cell;
 
 pub(super) fn update_list_count<E>(
@@ -13,7 +14,8 @@ pub(super) fn update_list_count<E>(
     commit: impl FnOnce(u32),
 ) -> Result<(), E> {
     let next = requested.min(i32::MAX as u32);
-    let old = count.get() as u32;
+    let (before, before_jump) = (count.get(), jump.get());
+    let old = before as u32;
     // Read any required native anchor before changing the model. A failed
     // position query cannot leave half a count update behind.
     let next_jump = if next == 0 {
@@ -28,7 +30,15 @@ pub(super) fn update_list_count<E>(
     count.set(next as i32);
     invalidate();
     jump.set(next_jump);
-    notify()?;
+    if let Err(e) = notify() {
+        // Without the notification the ListView still holds the old count;
+        // an adapter answering the new one makes its next layout throw
+        // IllegalStateException. Positions stay invalidated: the old layout
+        // is not known to be current any more than the new one.
+        count.set(before);
+        jump.set(before_jump);
+        return Err(e);
+    }
     commit(next);
     Ok(())
 }
@@ -68,6 +78,28 @@ fn count_update_only_commits_after_notification_and_preserves_anchor_rules() {
     );
     assert_eq!(failure, Err("notify failed"));
     assert_eq!(committed.get(), None);
+    // The adapter answers the count the ListView was last told about.
+    assert_eq!(count.get(), 10);
+    assert_eq!(jump.get(), None);
+    assert!(dirty.get());
+
+    // A failed notify also restores an earlier pending jump.
+    jump.set(Some(7));
+    let failure = update_list_count(
+        &count, &jump, 4,
+        || panic!("existing jump does not require a position query"),
+        || {},
+        || {
+            assert_eq!(count.get(), 4);
+            assert_eq!(jump.get(), Some(3));
+            Err("notify failed")
+        },
+        |_| panic!("must not commit a failed notify"),
+    );
+    assert_eq!(failure, Err("notify failed"));
+    assert_eq!(count.get(), 10);
+    assert_eq!(jump.get(), Some(7));
+    jump.set(Some(2));
 
     update_list_count(
         &count, &jump, 2,
