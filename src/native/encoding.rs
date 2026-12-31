@@ -240,7 +240,7 @@ fn decode_hex_url_prefix(bytes: &[u8], format: Encoding, out: &mut Vec<u8>) -> u
         // A percent escape is the only special byte; copy the complete literal prefix.
         let offset = bytes.iter().position(|&b| b == b'%').unwrap_or(bytes.len());
         out.extend_from_slice(&bytes[..offset]);
-        return offset;
+        return offset + decode_url_escape_run(&bytes[offset..], out);
     }
     let (pairs, _) = bytes.as_chunks::<2>();
     let mut count = 0;
@@ -253,6 +253,28 @@ fn decode_hex_url_prefix(bytes: &[u8], format: Encoding, out: &mut Vec<u8>) -> u
         }
         out.push((high << 4) | low);
         count += 2;
+    }
+    count
+}
+
+// Dense percent-encoded text commonly consists of contiguous triples.
+// Decode only complete, checked triples; the original parser resumes at
+// the first non-triplet or invalid digit so exact error offsets survive.
+fn decode_url_escape_run(bytes: &[u8], out: &mut Vec<u8>) -> usize {
+    if bytes.len() < 24 || bytes[3] != b'%' || bytes[6] != b'%' {
+        return 0;
+    }
+    let (blocks, _) = bytes.as_chunks::<12>();
+    let mut count = 0;
+    for &[p0, a0, b0, p1, a1, b1, p2, a2, b2, p3, a3, b3] in blocks {
+        if ((p0 ^ b'%') | (p1 ^ b'%') | (p2 ^ b'%') | (p3 ^ b'%')) != 0 { break; }
+        let (a0,b0) = (HEX_DECODE[a0 as usize], HEX_DECODE[b0 as usize]);
+        let (a1,b1) = (HEX_DECODE[a1 as usize], HEX_DECODE[b1 as usize]);
+        let (a2,b2) = (HEX_DECODE[a2 as usize], HEX_DECODE[b2 as usize]);
+        let (a3,b3) = (HEX_DECODE[a3 as usize], HEX_DECODE[b3 as usize]);
+        if (a0 | b0 | a1 | b1 | a2 | b2 | a3 | b3) > 15 { break; }
+        out.extend_from_slice(&[(a0 << 4) | b0, (a1 << 4) | b1, (a2 << 4) | b2, (a3 << 4) | b3]);
+        count += 12;
     }
     count
 }
@@ -614,5 +636,41 @@ fn base64_full_group_decoder_keeps_original_errors_and_offsets() {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn dense_url_blocks_preserve_scalar_output_and_first_error() {
+    let compare = |text: &str| {
+        let mut expected = Vec::new();
+        let result = decode_hex_url_scalar(text.as_bytes(), 0, Encoding::Url, &mut expected)
+            .map(|_| expected);
+        assert_eq!(Encoding::Url.decode(text), result);
+    };
+    let alphabet = *b"%09AFafg+ \nz/";
+    for n in [24, 25, 31, 32, 33, 48, 255, 1024] {
+        let mut text = "%Ab".repeat(n / 3);
+        text.push_str(&"x".repeat(n % 3));
+        for at in 0..n {
+            for b in alphabet {
+                let mut bytes = text.clone().into_bytes();
+                bytes[at] = b;
+                compare(&String::from_utf8(bytes).unwrap());
+            }
+        }
+        compare(&format!("中文+{text}%"));
+        compare(&format!("+{text}%A"));
+        compare(&format!("{}{}%G0", "%00".repeat(n), "%ff".repeat(n)));
+    }
+    let mut seed = 713u64;
+    for _ in 0..4096 {
+        let mut text = "%E4%B8%AD".repeat(16);
+        for _ in 0..8 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let at = (seed >> 32) as usize % text.len();
+            text.replace_range(at..at+1, std::str::from_utf8(&[alphabet[seed as usize % alphabet.len()]]).unwrap());
+        }
+        compare(&text);
     }
 }
