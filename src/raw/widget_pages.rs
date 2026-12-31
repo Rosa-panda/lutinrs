@@ -96,6 +96,67 @@ impl State {
         if self.mounted.borrow().as_ref().is_some_and(|(_,root,..)|root.key.as_deref()==Some(key)){self.pages.skip.set(true);}
     }
 }
+
+// Keep the child's original save policy, even when Android rejects the
+// parent snapshot. A failure in the restoration must not replace an
+// earlier failure; the caller runs that cleanup with the pending Java
+// exception temporarily preserved.
+fn save_without_child<E, S>(
+    enabled: bool,
+    mut set: S,
+    save: impl FnOnce() -> std::result::Result<(), E>,
+    restore_after_error: impl FnOnce(&mut S),
+) -> std::result::Result<(), E>
+where
+    S: FnMut(bool) -> std::result::Result<(), E>,
+{
+    if !enabled {
+        return save();
+    }
+    match set(false).and_then(|()| save()) {
+        Ok(()) => set(true),
+        Err(error) => {
+            restore_after_error(&mut set);
+            Err(error)
+        }
+    }
+}
+
+impl Jni<'_, '_> {
+    fn save_scroll_only(&self, parent: Obj, child: Obj, state: Obj) -> Result<()> {
+        let env = self.0;
+        let view = env.find_class(VIEW)?;
+        let getter = method_id(env, &view, c"isSaveFromParentEnabled", c"()Z", "View.isSaveFromParentEnabled")?;
+        let table = env.ready_table()?;
+        // SAFETY: both receivers are live View instances, and the exact
+        // no-argument boolean method was resolved on View.
+        let enabled = unsafe {
+            let call = addr_of!((*table).call_boolean_method_a).read()
+                .ok_or(Error::MissingFunction("CallBooleanMethodA"))?;
+            call(env.ptr.as_ptr(), child.as_ptr(), getter.as_ptr(), ptr::null())
+        };
+        if env.exception_pending()? {
+            return Err(Error::PendingException);
+        }
+        if enabled == 0 {
+            return self.void(parent, VIEW, c"saveHierarchyState", STATE, &[obj(state)]);
+        }
+        // Resolve before changing the flag. Retain the View class through
+        // both setter calls, including best-effort exception-safe cleanup.
+        let setter = method_id(env, &view, c"setSaveFromParentEnabled", c"(Z)V", "View.setSaveFromParentEnabled")?;
+        save_without_child(
+            enabled != 0,
+            |enabled| self.call_resolved_void(child, setter, &[flag(enabled)]),
+            || self.void(parent, VIEW, c"saveHierarchyState", STATE, &[obj(state)]),
+            |set| {
+                let _ = env.with_preserved_drop_exception(|| {
+                    let _ = set(true);
+                });
+            },
+        )
+    }
+}
+
 impl Frame<'_, '_> {
     fn save_page(&self,page:&mut Page,n:&Node,remaining:&mut usize)->Result<()> {
         let j=&self.j;
@@ -120,9 +181,7 @@ impl Frame<'_, '_> {
                     // with independent keys and must never be restored by Android.
                     let state=j.construct(ARRAY,c"()V",&[])?;
                     let child=j.child(p,0)?;
-                    j.void(child.ptr,VIEW,c"setSaveFromParentEnabled",c"(Z)V",&[flag(false)])?;
-                    j.void(p,VIEW,c"saveHierarchyState",STATE,&[obj(state.ptr)])?;
-                    j.void(child.ptr,VIEW,c"setSaveFromParentEnabled",c"(Z)V",&[flag(true)])?;
+                    j.save_scroll_only(p, child.ptr, state.ptr)?;
                     Value::Scroll{horizontal:matches!(n.kind,Kind::ScrollX),state:VM.get().ok_or(Error::NullVm)?.keep_instance(&LocalInstance(state))?}
                 }
             };
@@ -226,4 +285,61 @@ fn indexed_page_restore_matches_first_preorder_id_and_key_guard() {
     }
     assert!(lookup.index.is_none() && lookup.budget.is_none());
 
+}
+
+#[cfg(test)]
+#[test]
+fn scroll_save_restores_original_flag_and_keeps_first_error() {
+    for enabled in [false, true] {
+        for fail_disable in [false, true] {
+            for fail_save in [false, true] {
+                for fail_restore in [false, true] {
+                    let actual = Cell::new(enabled);
+                    let calls = RefCell::new(Vec::new());
+                    let result = save_without_child(
+                        enabled,
+                        |value| {
+                            calls.borrow_mut().push(if value { "restore" } else { "disable" });
+                            if value && fail_restore {
+                                return Err("restore");
+                            }
+                            actual.set(value);
+                            if !value && fail_disable {
+                                // Even if a setter changes state before erroring,
+                                // cleanup must attempt to recover the original flag.
+                                return Err("disable");
+                            }
+                            Ok(())
+                        },
+                        || {
+                            calls.borrow_mut().push("save");
+                            assert!(!actual.get());
+                            if fail_save { Err("save") } else { Ok(()) }
+                        },
+                        |set| {
+                            calls.borrow_mut().push("preserve");
+                            let _ = set(true);
+                        },
+                    );
+                    if !enabled {
+                        assert_eq!(calls.into_inner(), ["save"]);
+                        assert_eq!(result, if fail_save { Err("save") } else { Ok(()) });
+                        assert!(!actual.get());
+                    } else if fail_disable {
+                        assert_eq!(calls.into_inner(), ["disable", "preserve", "restore"]);
+                        assert_eq!(result, Err("disable"));
+                        assert_eq!(actual.get(), !fail_restore);
+                    } else if fail_save {
+                        assert_eq!(calls.into_inner(), ["disable", "save", "preserve", "restore"]);
+                        assert_eq!(result, Err("save"));
+                        assert_eq!(actual.get(), !fail_restore);
+                    } else {
+                        assert_eq!(calls.into_inner(), ["disable", "save", "restore"]);
+                        assert_eq!(result, if fail_restore { Err("restore") } else { Ok(()) });
+                        assert_eq!(actual.get(), !fail_restore);
+                    }
+                }
+            }
+        }
+    }
 }
