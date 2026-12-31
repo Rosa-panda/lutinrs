@@ -197,6 +197,13 @@ pub(super) fn deliver(frame: &Frame<'_, '_>, app: &mut dyn App) -> Result<()> {
     }
     Ok(())
 }
+/// A row number or count. Clients may send `3.0`; f64 holds every u32 exactly.
+fn whole_number(text: &str) -> Option<u32> {
+    text.parse().ok().or_else(|| {
+        let n: f64 = text.parse().ok()?;
+        (n.fract() == 0.0 && (0.0..=u32::MAX as f64).contains(&n)).then_some(n as u32)
+    })
+}
 fn count(n: &Node) -> u32 {
     if let Kind::List { count, .. } = n.kind { count } else { 0 }
 }
@@ -211,6 +218,10 @@ fn run(frame: &Frame<'_, '_>, app: &mut dyn App, request: &str) -> std::result::
     let is_edit = |n: &Node| matches!(n.kind, Kind::Edit);
     let number = |text: Option<&str>, what: &str| -> std::result::Result<f32, String> {
         text.and_then(|t| t.trim().parse().ok()).ok_or(format!("{verb} needs {what}"))
+    };
+    // Rows go past 2^24, where f32 skips whole numbers.
+    let whole = |text: Option<&str>, what: &str| -> std::result::Result<u32, String> {
+        text.and_then(|t| whole_number(t.trim())).ok_or(format!("{verb} needs {what}"))
     };
     let control = |wanted: &str, accept: &dyn Fn(&Node) -> bool| {
         let found = outline::find(&page, wanted, accept)?.ok_or(format!("Nothing on this page is called {wanted:?} or says so"))?;
@@ -252,8 +263,8 @@ fn run(frame: &Frame<'_, '_>, app: &mut dyn App, request: &str) -> std::result::
         // list, first row, how many, only those containing this text
         "rows" => {
             let (id, count) = list(lines.next().unwrap_or(""))?;
-            let from = number(lines.next(), "a first row")? as u32;
-            let most = number(lines.next(), "a count")? as usize;
+            let from = whole(lines.next(), "a first row")?;
+            let most = whole(lines.next(), "a count")? as usize;
             let wanted = lines.next().unwrap_or("");
             let mut out = format!("list {} with {count} rows\n", outline::name(id));
             let rows = (from..count).map(|i| (i, outline::row(&app.row(id, i))));
@@ -283,7 +294,7 @@ fn run(frame: &Frame<'_, '_>, app: &mut dyn App, request: &str) -> std::result::
         // list, row, then nothing, "hold" or the name of one of its actions
         "row" => {
             let (id, count) = list(lines.next().unwrap_or(""))?;
-            let index = number(lines.next(), "a row number")? as u32;
+            let index = whole(lines.next(), "a row number")?;
             if index >= count {
                 return Err(format!("There are only {count} rows"));
             }
@@ -318,7 +329,7 @@ fn run(frame: &Frame<'_, '_>, app: &mut dyn App, request: &str) -> std::result::
         }
         "scroll" => {
             let (id, _) = list(lines.next().unwrap_or(""))?;
-            ui.list_scroll_to(id, number(lines.next(), "a row number")? as u32);
+            ui.list_scroll_to(id, whole(lines.next(), "a row number")?);
             quiet(Update::None)
         }
         "drag" => {
