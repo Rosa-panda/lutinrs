@@ -271,20 +271,22 @@ const fn quantize_half_alpha2(bits: u16) -> u32 {
     (bits >= 0x3156) as u32 + (bits >= 0x3800) as u32 + (bits >= 0x3aab) as u32
 }
 
-// The const public packer stays arithmetic. For bulk image conversion,
-// a bounded 32 KiB table includes the low zero and high clamped positive
-// regions, allowing direct indices for all normalized RGB words. The
-// 10 KiB increase over the previous table removes per-channel range
-// branching for common three-channel normalized pixels. All other
-// half encodings keep the identical clamp and NaN behavior.
+// The const public packer stays arithmetic. Large decoded pixel copies
+// reuse the exact precomputed nontrivial positive RGB range: about 22 KiB,
+// rather than a full 65,536-entry table. Clamp/NaN and alpha handling use
+// the same numeric rules as the arithmetic packer.
 #[cfg(any(target_os = "android", test))]
-const RGB10_TABLE_LEN: usize = 0x4000;
+const RGB10_FIRST: u16 = 0x1002;
+#[cfg(any(target_os = "android", test))]
+const RGB10_CLAMP: u16 = 0x3bff;
+#[cfg(any(target_os = "android", test))]
+const RGB10_TABLE_LEN: usize = (RGB10_CLAMP - RGB10_FIRST) as usize;
 #[cfg(any(target_os = "android", test))]
 static RGB10_TABLE: [u16; RGB10_TABLE_LEN] = {
     let mut table = [0; RGB10_TABLE_LEN];
     let mut i = 0;
     while i < RGB10_TABLE_LEN {
-        table[i] = quantize_half_rgb10(i as u16) as u16;
+        table[i] = quantize_half_rgb10(RGB10_FIRST + i as u16) as u16;
         i += 1;
     }
     table
@@ -293,8 +295,45 @@ static RGB10_TABLE: [u16; RGB10_TABLE_LEN] = {
 #[cfg(any(target_os = "android", test))]
 #[inline]
 fn quantize_half_rgb10_bulk(bits: u16) -> u32 {
-    if bits < RGB10_TABLE_LEN as u16 {
-        u32::from(RGB10_TABLE[bits as usize])
+    if !(RGB10_FIRST..=0x7c00).contains(&bits) {
+        return 0;
+    }
+    if bits >= RGB10_CLAMP {
+        return 1023;
+    }
+    u32::from(RGB10_TABLE[usize::from(bits - RGB10_FIRST)])
+}
+
+#[cfg(any(target_os = "android", test))]
+#[inline]
+fn pack_half_bulk([r, g, b, a]: [u16; 4]) -> u32 {
+    if r | g | b == 0 {
+        return quantize_half_alpha2(a) << 30;
+    }
+    quantize_half_rgb10_bulk(r)
+        | (quantize_half_rgb10_bulk(g) << 10)
+        | (quantize_half_rgb10_bulk(b) << 20)
+        | (quantize_half_alpha2(a) << 30)
+}
+
+#[cfg(any(target_os = "android", test))]
+const DENSE_TABLE_LEN: usize = 0x4000;
+#[cfg(any(target_os = "android", test))]
+static DENSE_TABLE: [u16; DENSE_TABLE_LEN] = {
+    let mut table = [0; DENSE_TABLE_LEN];
+    let mut i = 0;
+    while i < DENSE_TABLE_LEN {
+        table[i] = quantize_half_rgb10(i as u16) as u16;
+        i += 1;
+    }
+    table
+};
+
+#[cfg(any(target_os = "android", test))]
+#[inline]
+fn quantize_dense_rgb10(bits: u16) -> u32 {
+    if bits < DENSE_TABLE_LEN as u16 {
+        u32::from(DENSE_TABLE[bits as usize])
     } else {
         1023 * u32::from(bits <= 0x7c00)
     }
@@ -302,25 +341,54 @@ fn quantize_half_rgb10_bulk(bits: u16) -> u32 {
 
 #[cfg(any(target_os = "android", test))]
 #[inline]
-fn pack_half_bulk([r, g, b, a]: [u16; 4]) -> u32 {
+fn pack_dense([r, g, b, a]: [u16; 4]) -> u32 {
     let rgb = r | g | b;
-    if rgb == 0 {
-        return quantize_half_alpha2(a) << 30;
-    }
     let alpha = quantize_half_alpha2(a) << 30;
-    // OR is bounded iff every channel is bounded. One check admits
-    // all three indices; no unchecked indexing, and the exact arithmetic
-    // table handles positive subnormals, zero and the clamped tail.
-    if rgb < RGB10_TABLE_LEN as u16 {
-        return u32::from(RGB10_TABLE[r as usize])
-            | (u32::from(RGB10_TABLE[g as usize]) << 10)
-            | (u32::from(RGB10_TABLE[b as usize]) << 20) | alpha;
+    if rgb < DENSE_TABLE_LEN as u16 {
+        if r == g && r == b {
+            return (u32::from(DENSE_TABLE[r as usize]) * 0x0010_0401) | alpha;
+        }
+        return u32::from(DENSE_TABLE[r as usize])
+            | (u32::from(DENSE_TABLE[g as usize]) << 10)
+            | (u32::from(DENSE_TABLE[b as usize]) << 20) | alpha;
     }
-    quantize_half_rgb10_bulk(r)
-        | (quantize_half_rgb10_bulk(g) << 10)
-        | (quantize_half_rgb10_bulk(b) << 20)
+    quantize_dense_rgb10(r)
+        | (quantize_dense_rgb10(g) << 10)
+        | (quantize_dense_rgb10(b) << 20)
         | alpha
 }
+
+
+// The second, bounded table is used only by the dense contiguous path.
+// Preserve the original packing loop (and its compiler vectorization)
+// for sparse images or caller-padded rows. The initial full proof never
+// admits a zero RGB word, and stops at the first black one.
+#[cfg(any(target_os = "android", test))]
+fn dense_rgb_image(words: &[u64], width: usize, stride: usize, output_stride: usize) -> bool {
+    if words.len() < 1024 || width != stride || width != output_stride {
+        return false;
+    }
+    const RGB_MASK: u64 = if cfg!(target_endian = "little") { 0x0000_ffff_ffff_ffff } else { 0xffff_ffff_ffff_0000 };
+    words.iter().all(|word| word & RGB_MASK != 0)
+}
+
+#[cfg(any(target_os = "android", test))]
+#[inline(never)]
+fn pack_dense_image(words: &[u64], output: &mut [u32]) {
+    for (dst, &word) in output.iter_mut().zip(words) {
+        *dst = pack_dense(f16_channel_words(word));
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
+fn f16_channel_words(word: u64) -> [u16; 4] {
+    let bytes = word.to_ne_bytes();
+    core::array::from_fn(|channel| {
+        let i = channel * 2;
+        u16::from_ne_bytes([bytes[i], bytes[i + 1]])
+    })
+}
+
 
 /// Interpretation of decoded RGBA samples.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -516,7 +584,7 @@ mod android {
         AnimatedFrameMetadata, AnimatedSourceDamage, AnimatedImageRepeat, DecodedAlphaMode, DecodedColorSpace, DecodedHardwareRgba, ImageCrop,
         EncodedAnimationFrameRect, validate_animation_metadata,
         ImageDecodeError, ImageDecodeTargetSpace, PackedRgba10, RgbaDecodeLayout,
-        SampledImageDecode, ImageHeaderAlpha, NativeImageSourceHeader, header_size_within_limit, pack_half_bulk,
+        SampledImageDecode, ImageHeaderAlpha, NativeImageSourceHeader, header_size_within_limit, pack_half_bulk, dense_rgb_image, pack_dense_image, f16_channel_words,
     };
     use crate::native::{HardwareWrite, PixelFormat};
     use crate::raw::android::AppAsset;
@@ -1771,6 +1839,14 @@ mod android {
             let span = layout.required_bytes(stride)?;
             let output = output.get_mut(..span / 4)
                 .ok_or(ImageDecodeError::DestinationTooSmall { required: span })?;
+            // Contiguous visible source and destination have identical
+            // pixel counts; never scan padding or alter the scalar row path.
+            if self.output.len() == output.len() && dense_rgb_image(
+                self.output, layout.width(), self.stride_words, stride_words,
+            ) {
+                pack_dense_image(self.output, output);
+                return Ok(span / 4);
+            }
             for y in 0..layout.height() {
                 let start = y * stride_words;
                 let source = self.row_words(y).ok_or(ImageDecodeError::InvalidGeometry)?;
@@ -1822,14 +1898,6 @@ mod android {
             self.row_words(y)?.get(x).copied().map(f16_channel_words)
         }
     }
-    fn f16_channel_words(word: u64) -> [u16; 4] {
-        let bytes = word.to_ne_bytes();
-        core::array::from_fn(|channel| {
-            let i = channel * 2;
-            u16::from_ne_bytes([bytes[i], bytes[i + 1]])
-        })
-    }
-
     /// Borrowed decoded visible rows; never includes row padding.
     pub struct DecodedRgba<'output> {
         output: &'output [u8],
@@ -2080,15 +2148,38 @@ fn half_pack_matches_scalar_reference_for_mixed_pixels() {
 
 #[cfg(test)]
 #[test]
-fn bulk_rgb10_joint_range_matches_const_packer_at_each_channel_boundary() {
-    for bits in 0..=u16::MAX {
-        for lane in 0..4 {
-            let mut pixel = [0x1002, 0x3800, 0x3bff, 0x3c00];
-            pixel[lane] = bits;
-            assert_eq!(pack_half_bulk(pixel), PackedRgba10::word_from_f16(pixel));
+fn dense_image_gate_preserves_exact_packing_and_rejects_black_or_padding() {
+    let pack = |channels: [u16;4]| {
+        let mut bytes = [0;8];
+        for (dst, value) in bytes.as_chunks_mut::<2>().0.iter_mut().zip(channels) {
+            *dst = value.to_ne_bytes();
         }
-        let normalized = [bits & 0x3fff, bits.rotate_left(5) & 0x3fff,
-            bits.rotate_right(3) & 0x3fff, bits];
-        assert_eq!(pack_half_bulk(normalized), PackedRgba10::word_from_f16(normalized));
+        u64::from_ne_bytes(bytes)
+    };
+    let mut words = vec![pack([0x1002,0x3800,0x3bff,0x3c00]); 1024];
+    assert!(dense_rgb_image(&words, 32,32,32));
+    assert!(!dense_rgb_image(&words[..1023], 32,32,32));
+    assert!(!dense_rgb_image(&words, 32,33,32));
+    assert!(!dense_rgb_image(&words, 32,32,33));
+    for i in [0,1,31,32,512,1023] {
+        let save = words[i];
+        words[i] = pack([0,0,0,0x3c00]);
+        assert!(!dense_rgb_image(&words,32,32,32));
+        words[i] = save;
     }
+    // Compare all half patterns even when they are outside normalized RGB.
+    for bits in 0..=u16::MAX {
+        let gray = [bits,bits,bits,bits.rotate_left(3)];
+        assert_eq!(pack_dense(gray),PackedRgba10::word_from_f16(gray));
+        for lane in 0..4 {
+            let mut pixel = [0x1002,0x3800,0x3bff,0x3c00];
+            pixel[lane] = bits;
+            assert_eq!(pack_dense(pixel),PackedRgba10::word_from_f16(pixel));
+        }
+    }
+    let source = (0..1024).map(|i| pack([1+i as u16,0x3800,0x3bff,0x3c00])).collect::<Vec<_>>();
+    let mut output = vec![0xdeadbeef; 1025];
+    pack_dense_image(&source,&mut output[..1024]);
+    assert_eq!(output[..1024],source.iter().map(|&w| PackedRgba10::word_from_f16(f16_channel_words(w))).collect::<Vec<_>>());
+    assert_eq!(output[1024],0xdeadbeef);
 }
