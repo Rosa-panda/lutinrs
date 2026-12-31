@@ -85,7 +85,7 @@ pub(super) fn copy_string_under_budget(
     copy_string_under_budget_with_scratch(value, max_units, None)
 }
 
-fn copy_string_under_budget_with_scratch(
+pub(super) fn copy_string_under_budget_with_scratch(
     value: OwnedRef<'_, '_>, max_units: usize, scratch: Option<&mut Vec<u16>>,
 ) -> Result<BoundedJavaString, Error> {
     let env = value.env;
@@ -221,10 +221,10 @@ fn with_string_scratch<T>(
     copy(&mut heap)
 }
 
-// Reuse moderate temporary regions only within one returned String[].
+// Reuse moderate temporary regions only within one bounded String[] or cursor batch.
 // Very short strings already use the stack; very long strings keep the
 // original exact allocation so one huge entry cannot retain a huge scratch
-// buffer for the rest of the array. Every offered unit starts initialized.
+// buffer for the rest of the batch. Every offered unit starts initialized.
 const ARRAY_SCRATCH_MAX_UNITS: usize = 4096;
 fn with_array_string_scratch<T>(
     size: usize, scratch: &mut Vec<u16>, copy: impl FnOnce(&mut [u16]) -> Result<T, Error>,
@@ -277,6 +277,58 @@ fn array_string_scratch_reuses_only_moderate_initialized_regions() {
         assert!(units.iter().all(|&unit| unit == 0));
         Ok(())
     }).unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn cursor_string_scratch_keeps_budget_and_strict_errors_in_jni_order() {
+    use super::super::{NativeInterface, RawEnv};
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    static REGIONS: AtomicUsize = AtomicUsize::new(0);
+    unsafe extern "system" fn no_exception(_: *mut RawEnv) -> u8 { 0 }
+    unsafe extern "system" fn length(_: *mut RawEnv, value: *mut c_void) -> i32 {
+        unsafe { (&*value.cast::<Vec<u16>>()).len() as i32 }
+    }
+    unsafe extern "system" fn region(_: *mut RawEnv, value: *mut c_void, start: i32, len: i32, output: *mut u16) {
+        REGIONS.fetch_add(1, Ordering::Relaxed);
+        let units = unsafe { &*value.cast::<Vec<u16>>() };
+        unsafe { core::ptr::copy_nonoverlapping(units.as_ptr().add(start as usize), output, len as usize) };
+    }
+    unsafe extern "system" fn release(_: *mut RawEnv, _: *mut c_void) {}
+    // All slots are nullable or raw C pointers, and the fixture owns the
+    // in-memory UTF-16 vectors. No Android provider or JNI VM is opened.
+    let mut table: NativeInterface = unsafe { core::mem::zeroed() };
+    table.get_string_length = Some(length);
+    table.get_string_region = Some(region);
+    table.exception_check = Some(no_exception);
+    table.delete_local_ref = Some(release);
+    let mut raw: RawEnv = &table;
+    let env = unsafe { Env::from_raw(core::ptr::addr_of_mut!(raw).cast()) }.unwrap();
+    let mut scratch = Vec::new();
+    let mut values = [vec![0x4e2d; 512], vec![b'x' as u16; 129], vec![b'y' as u16; 128],
+        vec![0x4e2d; 4097], vec![0xd800; 129], vec![b'z' as u16; 256]];
+    for (i, units) in values.iter_mut().enumerate() {
+        let ptr = NonNull::from(&mut *units).cast();
+        let owned = || OwnedRef { env: &env, ptr, delete: release };
+        let capacity = scratch.capacity();
+        let previous = scratch.as_ptr();
+        let before = REGIONS.load(Ordering::Relaxed);
+        assert!(matches!(copy_string_under_budget_with_scratch(owned(), units.len() - 1, Some(&mut scratch)),
+            Ok(BoundedJavaString::OverBudget(n)) if n == units.len()));
+        assert_eq!(REGIONS.load(Ordering::Relaxed), before);
+        let actual = copy_string_under_budget_with_scratch(owned(), units.len(), Some(&mut scratch));
+        match String::from_utf16(units) {
+            Ok(text) => assert!(matches!(actual, Ok(BoundedJavaString::Copied(value, n)) if value == text && n == units.len())),
+            Err(_) => assert!(matches!(actual, Err(Error::InvalidUtf16))),
+        }
+        assert_eq!(REGIONS.load(Ordering::Relaxed), before + 1);
+        if i != 0 {
+            // Larger than our reuse bound and stack-sized values must not
+            // retain extra memory; the later valid read reuses the same Vec.
+            assert_eq!(scratch.capacity(), capacity);
+            assert_eq!(scratch.as_ptr(), previous);
+        }
+    }
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 //! Bounded metadata for the immediate children of an explicitly selected root.
 use super::super::{Env, Error, JValue};
-use super::{calls::{BoundedJavaString, copy_string_under_budget, method_id, object_no_args},
+use super::{calls::{BoundedJavaString, copy_string_under_budget_with_scratch, method_id, object_no_args},
     intent::new_key, share_provider::parse_share_uri, SelectedDocumentTree};
 use core::{ffi::c_void, ptr::{self, addr_of, NonNull}};
 
@@ -266,6 +266,8 @@ impl Env<'_> {
             }
             let mut entries = Vec::new();
             let mut remaining = limits.max_total_utf16_units;
+            // One bounded temporary region for all strings in this cursor.
+            let mut scratch = Vec::new();
             loop {
                 let has_next = unsafe { boolean(env, rows.ptr.as_ptr(), next.as_ptr(), ptr::null()) } != 0;
                 pending()?;
@@ -283,7 +285,7 @@ impl Env<'_> {
                             Error::NullResult(_) => DocumentTreeChildrenError::InvalidProviderRow,
                             error => error.into(),
                         })?;
-                    match copy_string_under_budget(value, remaining)? {
+                    match copy_string_under_budget_with_scratch(value, remaining, Some(&mut scratch))? {
                         BoundedJavaString::Copied(value, units) => { remaining -= units; Ok(value) }
                         BoundedJavaString::OverBudget(_) => Err(DocumentTreeChildrenError::MetadataBudgetExceeded),
                     }
