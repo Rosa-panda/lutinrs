@@ -66,6 +66,33 @@ impl<'thread> Env<'thread> {
     pub unsafe fn app_sp_to_px(&self, context: NonNull<c_void>, sp: f32) -> Result<f32, Error> {
         // SAFETY: caller guarantees the supplied live Context.
         let metrics = unsafe { get_metrics(self, context) }?;
+        self.apply_sp_to_px(&metrics, sp)
+    }
+
+    // The same metrics object supplies both Android's nonlinear SP
+    // conversion and the logical DIP density. No cached configuration or
+    // independent resource lookup is used for the ratio.
+    pub(crate) unsafe fn app_sp_to_dp(
+        &self, context: NonNull<c_void>, sp: f32,
+    ) -> Result<Option<f32>, Error> {
+        if !valid_text_dimension(sp) {
+            return Ok(None);
+        }
+        // SAFETY: same live Context precondition as app_sp_to_px.
+        let metrics = unsafe { get_metrics(self, context) }?;
+        let class = self.find_class(c"android/util/DisplayMetrics")?;
+        // SAFETY: the exact DisplayMetrics instance and public float field.
+        let density = unsafe { float_field(self, metrics.ptr, &class, c"density") }?;
+        if !density.is_finite() || density <= 0.0 {
+            return Ok(None);
+        }
+        let pixels = self.apply_sp_to_px(&metrics, sp)?;
+        Ok(text_pixels_to_dp(pixels, density))
+    }
+
+    fn apply_sp_to_px(
+        &self, metrics: &OwnedRef<'_, '_>, sp: f32,
+    ) -> Result<f32, Error> {
         let class = self.find_class(c"android/util/TypedValue")?;
         let table = self.ready_table()?;
         // SAFETY: slots 113 and 137 for static method ID and typed float call.
@@ -109,6 +136,38 @@ impl<'thread> Env<'thread> {
             Ok(result)
         }
     }
+}
+
+fn valid_text_dimension(value: f32) -> bool {
+    value.is_finite() && value >= 0.0
+}
+
+fn text_pixels_to_dp(pixels: f32, density: f32) -> Option<f32> {
+    if !valid_text_dimension(pixels) || !density.is_finite() || density <= 0.0 {
+        return None;
+    }
+    let dp = pixels / density;
+    valid_text_dimension(dp).then_some(dp)
+}
+
+#[cfg(test)]
+#[test]
+fn text_dp_preserves_platform_conversion_and_rejects_invalid_ratios() {
+    // Synthetic nonlinear platform results: do not reconstruct them from
+    // the fontScale setting or the nominal size.
+    assert_eq!(text_pixels_to_dp(32.0, 2.0), Some(16.0));
+    assert_eq!(text_pixels_to_dp(80.0, 2.0), Some(40.0));
+    assert_eq!(text_pixels_to_dp(0.0, 2.0), Some(0.0));
+    assert_eq!(text_pixels_to_dp(1.25, 1.25), Some(1.0));
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0] {
+        assert!(!valid_text_dimension(bad));
+        assert_eq!(text_pixels_to_dp(bad, 2.0), None);
+        assert_eq!(text_pixels_to_dp(1.0, bad), None);
+    }
+    assert!(valid_text_dimension(0.0));
+    assert!(valid_text_dimension(16.0));
+    assert_eq!(text_pixels_to_dp(1.0, 0.0), None);
+    assert_eq!(text_pixels_to_dp(f32::MAX, f32::MIN_POSITIVE), None);
 }
 
 /// Caller supplies a live Android Context.
