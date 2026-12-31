@@ -100,8 +100,10 @@ Rename plan (**planned, not done**):
   (`raw >= 0x4000_0000`) dispatches only `clicked(id)`, whose default forwards `click(id.raw())`; an old plain positive
   integer (for example the README counter's `1`/`2` or bare row integers), for which `Id::from_raw` returns `None`,
   dispatches only `click(raw)`. The bridge never mints a new `Id` for such a value and passes its `.raw()`, because that
-  would change the number an existing `match` sees. The old `click(i32)` entry is removed only after the examples and
-  README have moved to `ui::Id`.
+  would change the number an existing `match` sees. While both exist, the old `click(i32)` also gets a default
+  implementation (`Update::None`); today it is required, so an app that implements only `clicked` would fail with
+  E0046. The old `click(i32)` entry is removed only after the examples, the README and the starter template
+  (`tools/lutinrs/starter/app.rs`, whose `STATUS`/`START`/`CANCEL` are the plain integers 1/2/3) have moved to `ui::Id`.
   This is a deliberate exception to naming rule 4 (callback = Android callback without `on`), because `click` is taken during the migration.
 - `export_document`: Android's `ACTION_CREATE_DOCUMENT` only returns a URI that the app then writes. This method also copies
   the given private file into the picked document and reports `DocumentEvent::Exported`, so the name says "from_file".
@@ -198,14 +200,14 @@ Planned features (grouped by capability; sizes are current line counts):
 | Feature | Modules | Size |
 |---|---|---|
 | Always on (no feature) | `task` `history`, the JNI core of `raw`, the generation layer, the file/time/Looper basics of `native` | — |
-| `ui` (default) | `ui`, `src/raw/widget*.rs`, `src/raw/ui_services.rs` | About 14k lines |
+| `ui` (default) | `ui`, `src/raw/widget*.rs`, `src/raw/ui_services.rs`; also the general foreground service (`ui::foreground`) and the installed-app list (`ui::InstalledApp`, `ui::AppOwner`) once they move out of `vpn*.rs` (step 3) | About 14k lines |
 | `network` (default) | `network`, `tls`, `src/raw/network_*.rs` | About 2k lines |
 | `audio` (default) | `audio` | About 5k lines |
 | `media-codec` (exists) | AAC/AVC/MP4, `native::CameraRecording`, YUV | About 6k+ lines |
 | `camera` | Metadata and planning in `src/native/camera_*.rs` | About 4.5k lines |
 | `graphics` | EGL, SurfaceControl, HardwareBuffer, Choreographer; `vulkan` (exists) sits under it | — |
 | `socket-io` (exists, renamed to `net-tools`) | `native::net_probe`, network interfaces, datagram timestamps | About 2k lines |
-| `vpn` | `ui::vpn`, `src/raw/vpn*.rs`, `native::tun_relay`; depends on `net-tools` | About 6k lines |
+| `vpn` | `ui::vpn` (`Tunnel`, `VpnOptions`, `VpnState`), the VpnService parts of `src/raw/vpn*.rs`, `native::tun_relay`; depends on `net-tools` | About 6k lines |
 | `root` | `native::root`; depends on `net-tools` | About 2.7k lines |
 | `telecom` | `telecom`, `src/raw/voip*.rs` | About 3.8k lines |
 | `body-review` | `native::body_review` | About 400 lines |
@@ -228,7 +230,12 @@ Migration order (one PR per step; CI builds `--no-default-features`, each featur
    feature branches onto main before starting; each later step is one PR, leaf modules first.
 1. Add only the feature names, without `cfg` (empty aliases), so docs and `cargo api` can show them first.
 2. Leaf modules get `cfg` first: `root`, `body-review`, `telecom` (nothing depends on them).
-3. `vpn`; rename `socket-io` to `net-tools` (the old name stays as an alias for one release).
+3. `vpn`; rename `socket-io` to `net-tools` (the old name stays as an alias for one release). Before the `cfg`, move out what
+   is not VPN: the foreground service (`src/raw/vpn_foreground.rs`, the service intent and notification code in
+   `src/raw/vpn_notification.rs`) and the installed-app list (`InstalledApp` and `AppOwner` in `src/raw/vpn.rs`,
+   `src/raw/vpn_apps.rs`). Today `ui.rs` re-exports them and `Ui::start_foreground` / `Ui::installed_apps` use them,
+   so they stay in `ui`. Acceptance for this step: the starter template with only `ui` enabled still builds and runs a
+   plain foreground service and lists installed apps on Android, without turning on `vpn`.
 4. `camera`, `graphics` (`vulkan` moves under `graphics`).
 5. `audio`, `network`.
 6. `ui` last (first move `src/raw/widget*.rs` into `src/ui/android/`, see section 1).

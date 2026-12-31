@@ -36,17 +36,18 @@ x86_64 API 35 emulator only. Reason for the kernel number:
 
 | Capability | Items | Typical call |
 |---|---|---|
-| App, screen, clicks | `ui::App` `ui::Node` `ui::Ui` `ui_app!` | `impl App for S { fn view(&self) -> Node {..} }` then `ui_app!(S);` |
+| App, screen, clicks | `ui::App` `ui::Node` `ui::Ui` `ui_app!` | `impl App for S { fn view(&self) -> Node {..} fn click(&mut self, id: i32, ui: &Ui) -> Update {..} }` then `ui_app!(S);` (`view` and `click` are required) |
 | Background task, progress, cancel | `task::Task::spawn` `task::TaskContext::canceled` `ui::App::wake` | `Task::spawn(ui.waker(), move \|ctx\| work(ctx))` |
 | Pick a file | `ui::Ui::open_document` `ui::App::document` | `ui.open_document("*/*")`; result in `App::document` |
-| Save a file where the user chooses | `ui::Ui::export_document` | `ui.export_document(path, "text/plain", "a.txt")` |
+| Save a file where the user chooses | `ui::Ui::export_document` `ui::App::document` | `ui.export_document(path, "text/plain", "a.txt")`; result in `App::document` (`Exported`, `Canceled`, `Failed`) |
 | Private files, atomic save | `ui::Ui::files_dir` `native::AtomicAppFile::save` | `AtomicAppFile::save(&dir, "state.json", &bytes)` |
 | Small settings | `ui::Ui::preference` `ui::Ui::set_preference` | `ui.set_preference("theme", Some("dark"))` |
 | Runtime permission | `ui::Ui::request_permission` `ui::App::permission` | `ui.request_permission("android.permission.CAMERA")` |
 | Notification | `ui::Ui::notify` `ui::Ui::notifier` | `ui.notify(1, "updates", "Title", "Text")` |
 | Foreground service | `ui::Ui::start_foreground` `ui::foreground::Session` | `ui.start_foreground(ServiceType::DataSync, note, move \|svc\| ..)` |
 | Clipboard, share text | `ui::Ui::try_copy` `ui::Ui::paste` `ui::Ui::share_text` | `ui.share_text("hello")` |
-| Open settings, open a file elsewhere | `ui::Ui::open_settings` `ui::Ui::open_shared_file` | `ui.open_shared_file(path)` |
+| Open a settings screen | `ui::Ui::open_settings` `ui::App::resume` | `ui.open_settings("android.settings.SECURITY_SETTINGS")`; no result callback, recheck state in `App::resume` |
+| Open a shared-storage file in another app | `ui::Ui::open_shared_file` `ui::Ui::shared_storage` | needs `MANAGE_EXTERNAL_STORAGE` in Cargo.toml (`cargo lutinrs apk` then adds the viewer provider) and the user's grant; `path` must be under `ui.shared_storage()`, not `files_dir()`; returns whether a viewer started, no callback |
 | Back key, pages | `ui::App::back` `ui::Node::key` | return `Update::Rebuild` after changing page state |
 | Network state | `network::current` `network::watch` | `network::current(ui)` |
 | HTTPS request | `network::post_https` `network::check_https` | `post_https(url, "application/json", body, ctx.cancel_flag())` on a worker |
@@ -70,8 +71,12 @@ access. It is not in your training data.
 - Find items with `cargo api <purpose>`; read one with `cargo api <path>`.
 - App callbacks run on the main thread; files, sockets and computation go in
   `task::Task::spawn(ui.waker(), ..)`.
-- `ui.request_..`, `open_..`, `start_..` return whether the request was sent;
-  the result arrives in an `App` callback.
+- `ui.request_..`, `open_..`, `start_..` return whether the call was sent, not
+  the result. Where the result goes differs, so check `cargo api` for each:
+  `request_permission` -> `App::permission`, `open_document` and
+  `export_document` -> `App::document`, `request_vpn` -> `App::vpn_permission`;
+  `open_settings` and `request_shared_storage` have no callback (recheck in
+  `App::resume`); `open_shared_file` and `start_foreground` report only the bool.
 - Declare permissions and services under `[package.metadata.android]` in
   Cargo.toml, then request them at run time. Build with `cargo lutinrs apk`.
 - Inspect the running debug app with `cargo lutinrs ui screen`.

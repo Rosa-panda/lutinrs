@@ -146,7 +146,11 @@ another crate.
 1. Every `App` callback runs on the main thread. Files, sockets and computation go
    in `Task::spawn(ui.waker(), ..)`. `Ui` cannot leave the callback.
 2. `ui.open_..`, `request_..` and `start_..` return whether the request was sent.
-   The outcome arrives in an `App` callback. Tell the user about `false`.
+   Only some have an `App` callback (`request_permission` -> `permission`,
+   `open_document`/`export_document` -> `document`, `request_vpn` ->
+   `vpn_permission`). `open_settings` and `request_shared_storage` have none:
+   recheck in `App::resume`. `open_shared_file` and `start_foreground` report only
+   the bool. Tell the user about `false`.
 3. Update your state first. Return `Update::Rebuild` to reconcile `view()`, or
    call `ui.set_text`, `ui.list_changed` or `ui.set_canvas` for a local update
    and return `Update::None`. The next rebuild uses your state again. Exception:
