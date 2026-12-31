@@ -351,6 +351,11 @@ pub(super) unsafe fn fill_rgba8888_redraw(
     let row = x.len();
     let stride = layout.stride_bytes();
     let start = y.start * stride + x.start;
+    // Byte fills can use the standard library's bulk memset for small
+    // contiguous redraws. Padded/cropped rows retain the original pixel
+    // fill: repeated short memsets regressed on native ARM64 Linux.
+    let uniform = row == stride && (256..=64 * 1024).contains(&(row * y.len()))
+        && rgba.iter().all(|&channel| channel == rgba[0]);
     let rgba = rgba.map(MaybeUninit::new);
     let fill = |offset: usize, len: usize| {
         // SAFETY: offset and len are from the already validated layout
@@ -359,7 +364,11 @@ pub(super) unsafe fn fill_rgba8888_redraw(
         let bytes = unsafe {
             core::slice::from_raw_parts_mut(destination.as_ptr().add(offset).cast::<MaybeUninit<u8>>(), len)
         };
-        bytes.as_chunks_mut::<4>().0.fill(rgba);
+        if uniform {
+            bytes.fill(rgba[0]);
+        } else {
+            bytes.as_chunks_mut::<4>().0.fill(rgba);
+        }
     };
     if row == stride {
         fill(start, row * y.len());
@@ -1032,4 +1041,27 @@ fn rgba_uniform_redraw_preserves_neighbors_and_stride_padding() {
     let mut frame = [0xff; 16];
     unsafe { fill_rgba8888_redraw(tight, NonNull::new(frame.as_mut_ptr()).unwrap(), None, color).unwrap() };
     assert_eq!(frame.as_chunks::<4>().0, &[color; 4]);
+}
+
+#[cfg(test)]
+#[test]
+fn byte_uniform_redraw_writes_exact_pixels_for_every_channel_and_stride() {
+    use core::ptr::NonNull;
+    for (width,height,stride) in [(4,4,4),(64,2,64),(65,3,70),(128,128,128),(129,128,129)] {
+        let layout = BufferLayout::new(width,height,stride,PixelFormat::Rgba8888).unwrap();
+        for rect in [None, PixelRect::new(1,1,width-1,height)] {
+            let mut pixels = vec![0x5a; layout.total_bytes()];
+            for channel in 0..=u8::MAX {
+                let color = [channel;4];
+                pixels.fill(0x5a);
+                unsafe { fill_rgba8888_redraw(layout, NonNull::new(pixels.as_mut_ptr()).unwrap(), rect, color).unwrap(); }
+                for (y,row) in pixels.chunks_exact(layout.stride_bytes()).enumerate() {
+                    for (x,pixel) in row.as_chunks::<4>().0.iter().enumerate() {
+                        let visible = rect.map_or(x < layout.width(), |r| r.x().contains(&x) && r.y().contains(&y));
+                        assert_eq!(pixel, if visible { &color } else { &[0x5a;4] });
+                    }
+                }
+            }
+        }
+    }
 }
