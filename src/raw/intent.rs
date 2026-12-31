@@ -934,6 +934,39 @@ fn heap_key_units(name: &str) -> Vec<u16> {
     {
         return bytes.iter().copied().map(u16::from).collect();
     }
+    // Dense three-byte BMP text can use one exact allocation and a
+    // branch-free extraction of the three UTF-8 payload bytes per unit.
+    // The input is a valid str: if every third byte starts a three-byte
+    // scalar, each triple is complete and cannot encode a surrogate.
+    if len >= 96 && len.is_multiple_of(3) && bytes[0] & 0xf0 == 0xe0 {
+        let (triples, _) = bytes.as_chunks::<3>();
+        let is_bmp_lead = |triple: &[u8; 3]| triple[0] & 0xf0 == 0xe0;
+        let count = triples.len();
+        let (blocks, tail) = bytes.as_chunks::<24>();
+        if is_bmp_lead(&triples[count / 4])
+            && is_bmp_lead(&triples[count / 2])
+            && is_bmp_lead(&triples[count - 1 - count / 4])
+            && is_bmp_lead(&triples[count - 1])
+            && blocks.iter().all(|block| {
+                let (words, _) = block.as_chunks::<8>();
+                let a = u64::from_le_bytes(words[0]);
+                let b = u64::from_le_bytes(words[1]);
+                let c = u64::from_le_bytes(words[2]);
+                // The lead byte moves by one lane in each successive
+                // eight-byte word; eight complete triples make 24 bytes.
+                ((a ^ 0x00e0_0000_e000_00e0) & 0x00f0_0000_f000_00f0)
+                    | ((b ^ 0xe000_00e0_0000_e000) & 0xf000_00f0_0000_f000)
+                    | ((c ^ 0x0000_e000_00e0_0000) & 0x0000_f000_00f0_0000) == 0
+            })
+            && tail.as_chunks::<3>().0.iter().all(is_bmp_lead)
+        {
+            return triples.iter().map(|triple| {
+                (u16::from(triple[0] & 0x0f) << 12)
+                    | (u16::from(triple[1] & 0x3f) << 6)
+                    | u16::from(triple[2] & 0x3f)
+            }).collect();
+        }
+    }
     name.encode_utf16().collect()
 }
 
@@ -1027,5 +1060,28 @@ fn key_utf16_inline_preserves_exact_units_and_heap_boundary() {
         text.push(scalar);
         check(&text,&mut scratch);
         if text.len()>96 {text.clear();}
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn heap_key_three_byte_blocks_keep_all_scalars_and_reject_mixed_boundaries() {
+    let all: Vec<char> = (0x800..=0xffff).filter_map(char::from_u32).collect();
+    for chunk in all.chunks(511) {
+        let text: String = chunk.iter().collect();
+        let expected: Vec<_> = text.encode_utf16().collect();
+        assert_eq!(heap_key_units(&text), expected);
+    }
+    // Replacement spans deliberately preserve a byte length divisible
+    // by three. A non-three-byte lead in any mask lane must force the
+    // general decoder, including the last partial 24-byte block.
+    for count in [32, 33, 63, 64, 65, 127, 128, 129] {
+        for at in 0..=count {
+            for inserted in ["abc", "éx", "😀ab", "\0ab", "ééé"] {
+                let text = format!("{}{inserted}{}", "中".repeat(at), "日".repeat(count - at));
+                assert_eq!(text.len() % 3, 0);
+                assert_eq!(heap_key_units(&text), text.encode_utf16().collect::<Vec<_>>());
+            }
+        }
     }
 }
