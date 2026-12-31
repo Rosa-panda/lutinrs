@@ -11,6 +11,7 @@ pub(crate) fn units(text: &str) -> usize {
     if text.is_ascii() {
         return bytes.len();
     }
+    if bytes.len() >= 512 { return units_wide(bytes); }
     const HIGH: u64 = 0x8080_8080_8080_8080;
     let (groups, tail) = bytes.as_chunks::<8>();
     let mut count = bytes.len();
@@ -28,6 +29,17 @@ pub(crate) fn units(text: &str) -> usize {
         count += usize::from(byte >= 0xf0);
     }
     count
+}
+
+// Wide inputs use the same per-byte UTF-8 lead count as FontText. A
+// 64-byte reduction fits in a byte; the compiler can vectorize these
+// independent lanes without one population count per machine word.
+#[inline(never)]
+fn units_wide(bytes: &[u8]) -> usize {
+    let (blocks, tail) = bytes.as_chunks::<64>();
+    let count = |byte: u8| u8::from(byte & 0xc0 != 0x80) + u8::from(byte >= 0xf0);
+    blocks.iter().map(|block| usize::from(block.iter().copied().map(count).sum::<u8>())).sum::<usize>()
+        + tail.iter().copied().map(|byte| usize::from(count(byte))).sum::<usize>()
 }
 
 /// Android's selection positions are UTF-16 offsets, not UTF-8 bytes.
@@ -62,6 +74,31 @@ mod tests {
             let text = "A\0é中😀\u{10ffff}".repeat(n);
             assert_eq!(units(&text), text.encode_utf16().count());
             assert_eq!(units(&"x".repeat(n)), n);
+        }
+    }
+
+    #[test]
+    fn wide_unit_counts_preserve_mixed_scalars_across_block_and_threshold_edges() {
+        let sample = ["a", "é", "中", "😀", "\u{10ffff}", "\0", "\u{07ff}", "\u{0800}"];
+        for prefix in 0..=128 {
+            for suffix in 0..=64 {
+                let mut text = "x".repeat(prefix);
+                text.push_str(&sample.join("").repeat(31));
+                text.push_str(&"y".repeat(suffix));
+                assert_eq!(units(&text), text.encode_utf16().count());
+                let mut text = "x".repeat(prefix + 448);
+                text.push_str(&sample.join(""));
+                text.push_str(&"y".repeat(suffix));
+                assert_eq!(units(&text), text.encode_utf16().count());
+            }
+        }
+        let mut seed = 0x12de_3456_789au64;
+        for length in [127, 128, 255, 256, 511, 512, 1023, 1024, 4096] {
+            let text: String = (0..length).map(|_| {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                char::from_u32(((seed >> 32) % 0x110000) as u32).unwrap_or('x')
+            }).collect();
+            assert_eq!(units(&text), text.encode_utf16().count());
         }
     }
 
