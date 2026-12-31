@@ -81,7 +81,14 @@ another crate.
 | Play sound | `audio::open_output` | you produce the PCM |
 | Preview an audio selection | `audio::play_pcm16` | worker thread; pass only the selected interleaved frames; stop on pause |
 | Read or write PCM16 WAV | `audio::WavPcm16::read` `audio::write_wav_pcm16` | worker thread; set a byte budget including metadata; no seek required |
+| Update a live image or a video preview | `ui::Ui::set_image` `ui::Picture::from_rgba` | keep the current picture in app state; use a mounted image with its own ID |
 | Draw a waveform | `audio::WaveformIndex` `ui::Canvas::line` | index once on a worker; query visible peaks with the original full sample buffer |
+| Mix tracks, balance, fade or resample audio | `audio::mix_stereo_pcm16` `audio::PcmLayer` | pass full source slices; start, offset, length and fades are output frames |
+| Import AAC from MP4 or M4A | `native::decode_aac_pcm16` | feature `media-codec`; regular file, independent output byte budget, worker thread |
+| Export PCM16 to M4A | `native::encode_aac_m4a` | feature `media-codec`; empty read/write file on a worker |
+| Inspect H.264 video and find a cut point | `native::avc_clip_info` `native::avc_sync_before` | feature `media-codec`, API 28+, use the actual sync timestamp |
+| Play or scrub H.264 frames | `native::AvcPreview` `native::AvcPreviewFrame` | feature `media-codec`, API 28+, reuse a single worker and decoder; times in microseconds |
+| Cut MP4 and replace the audio track | `native::remux_avc_with_aac` | feature `media-codec`, API 30+, strictly ordered AVC starting at a sync frame and zero-based AAC |
 | Pan or zoom a time axis | `ui::TimelineViewport` `ui::Node::pointer` | use frame boundaries and the same units for pointer coordinates and width |
 | Undo and redo | `history::EditHistory` | commit small immutable snapshots; share large assets separately |
 | Record video, camera | `native::CameraRecording` | feature `media-codec`, `CAMERA` |
