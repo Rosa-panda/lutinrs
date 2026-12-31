@@ -15,25 +15,34 @@ pub enum FontTextError {
     OutputTooSmall { required_units: usize },
 }
 
-// Any UTF-16 surrogate has exactly this high-five-bit pattern. A block
-// containing none is independently valid, so only the first possibly
-// paired block and its suffix need the standard decoder. The preceding
-// blocks cannot leave a high surrogate awaiting its low surrogate.
+// Blocks without surrogates are already valid. Decode one sparse
+// surrogate-containing block (including a possible low surrogate across
+// the boundary), then resume block checks. Dense supplementary text uses
+// the standard decoder for the remainder instead of rescanning every block.
 fn valid_font_utf16(units: &[u16]) -> bool {
     const BLOCK: usize = 64;
     let mut remaining = units;
-    if units.len() >= BLOCK
-        && !units[..4].iter().any(|&unit| (unit & 0xf800) == 0xd800)
-    {
-        while let Some((block, tail)) = remaining.split_first_chunk::<BLOCK>() {
-            let has_surrogate = block.iter().fold(false, |found, &unit| {
-                found | ((unit & 0xf800) == 0xd800)
-            });
-            if has_surrogate {
-                break;
-            }
+    let mut previous_had_surrogate = false;
+    while let Some((block, tail)) = remaining.split_first_chunk::<BLOCK>() {
+        let has_surrogate = block.iter().fold(false, |found, &unit| {
+            found | ((unit & 0xf800) == 0xd800)
+        });
+        if !has_surrogate {
+            previous_had_surrogate = false;
             remaining = tail;
+            continue;
         }
+        if previous_had_surrogate {
+            break;
+        }
+        previous_had_surrogate = true;
+        // The last high surrogate, if any, is validated together with
+        // the next unit. If the tail is empty the decoder rejects it.
+        let count = BLOCK + usize::from((block[BLOCK - 1] & 0xfc00) == 0xd800 && !tail.is_empty());
+        if char::decode_utf16(remaining[..count].iter().copied()).any(|c| c.is_err()) {
+            return false;
+        }
+        remaining = &remaining[count..];
     }
     !char::decode_utf16(remaining.iter().copied()).any(|c| c.is_err())
 }
@@ -206,6 +215,26 @@ fn font_utf16_bmp_block_scan_preserves_strict_surrogate_validation() {
                 units[pos + 1] = b;
                 assert_eq!(FontText::new(&units).is_ok(), reference(&units));
             }
+        }
+    }
+    // Valid pairs can straddle the block boundary, and a valid earlier
+    // pair must not hide a malformed unit in a later resumed block.
+    for start in [0, 1, 3, 31, 62, 63, 64, 65, 127, 128, 191, 192] {
+        for second in [256, 319, 320, 511, 512, 1023] {
+            let mut units = vec![0x4e2d; 2048];
+            units[start] = 0xd83d;
+            units[start + 1] = 0xde80;
+            units[second] = 0xd800;
+            units[second + 1] = 0xdc00;
+            assert!(valid_font_utf16(&units));
+            for bad in [second - 1, second, second + 1, second + 2, 2047] {
+                let previous = units[bad];
+                units[bad] = 0xdfff;
+                assert_eq!(valid_font_utf16(&units), reference(&units));
+                units[bad] = previous;
+            }
+            units[second + 1] = 0x4e2d;
+            assert!(!valid_font_utf16(&units));
         }
     }
     let mut seed = 0x1357_2468_u32;
