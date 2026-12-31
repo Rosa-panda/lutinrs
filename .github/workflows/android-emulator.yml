@@ -2,6 +2,8 @@ name: Android emulator smoke
 on:
   pull_request:
     paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
       - 'src/**'
       - 'examples/runnable/**'
       - 'examples/native-activity/**'
