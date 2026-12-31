@@ -353,7 +353,7 @@ pub use media_container::{
 #[cfg(all(feature = "media-codec", any(target_os = "android", test)))]
 mod avc_remux;
 #[cfg(all(feature = "media-codec", target_os = "android"))]
-pub use avc_remux::{avc_clip_info, avc_sync_before, remux_avc_with_aac, AvcClipInfo};
+pub use avc_remux::{avc_clip_info, avc_clip_window, avc_sync_before, remux_avc_with_aac, AvcClipInfo};
 #[cfg(all(feature = "media-codec", any(target_os = "android", test)))]
 mod rgba_avc;
 #[cfg(all(feature = "media-codec", target_os = "android"))]

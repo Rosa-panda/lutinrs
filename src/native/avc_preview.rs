@@ -240,8 +240,10 @@ impl AvcPreview {
 
     fn seek(&mut self, time_us: u64) -> io::Result<Frames> {
         let duration = self.format.int64(c"durationUs").filter(|&d| d > 0);
-        let target = duration.map_or(time_us, |d| time_us.min(d as u64 - 1))
-            .max(self.first_seek_us);
+        // durationUs counts coded media, not a leading gap on the movie clock.
+        let target = duration.map_or(time_us, |d| {
+            time_us.min(self.first_seek_us.saturating_add(d as u64 - 1))
+        }).max(self.first_seek_us);
         let mut seek = |time| {
             // Seeking before a delayed start can return EOF. Seek to the
             // actual first PTS instead, but never skip ahead to a later GOP.
