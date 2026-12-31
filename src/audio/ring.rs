@@ -337,6 +337,19 @@ impl<T: PcmSample> PcmProducer<T> {
         })
     }
 
+    /// Publish up to the available number of silent whole frames, without
+    /// allocating a temporary PCM buffer or invoking a per-sample generator.
+    /// The unwritten suffix remains the caller's responsibility, as in push.
+    pub fn push_silence(&mut self, frames: usize) -> Result<usize, PcmRingError> {
+        self.push_frames(frames, |dest, _, samples| {
+            // SAFETY: push_frames exclusively owns the checked contiguous
+            // range of initialized ring slots until publishing the head.
+            // Use the sample type's canonical silence, including +0.0 for f32.
+            unsafe { core::slice::from_raw_parts_mut(dest, samples) }.fill(T::ZERO);
+            Ok(())
+        })
+    }
+
     /// Generate samples directly into the available whole-frame prefix.
     /// Indices are local to this call and visited in ascending frame, then
     /// channel order, including across the wrap. Returns committed frames;
@@ -714,6 +727,33 @@ mod tests {
         assert_eq!(producer.push_native_pcm16_bytes(&bytes[12..]), Ok(1));
         assert_eq!(consumer.render(&mut landed[..2]), Ok(1));
         assert_eq!(landed[..2], [7, -7]);
+    }
+
+    #[test]
+    fn silent_frames_preserve_old_samples_wrap_and_closed_input() {
+        for channels in 1..=8 {
+            let (mut p, mut q) = pcm_ring::<i16>(8, channels).unwrap();
+            assert_eq!(p.push(&vec![7; 6 * channels]), Ok(6));
+            assert_eq!(q.render(&mut vec![0; 5 * channels]), Ok(5));
+            assert_eq!(p.push_silence(usize::MAX), Ok(7));
+            assert_eq!(p.push_silence(1), Ok(0));
+            let mut output = vec![9; 8 * channels];
+            assert_eq!(q.render(&mut output), Ok(8));
+            assert!(output[..channels].iter().all(|&v| v == 7));
+            assert!(output[channels..].iter().all(|&v| v == 0));
+            assert_eq!(p.push_silence(0), Ok(0));
+        }
+        let (mut p, mut q) = pcm_ring::<f32>(4, 2).unwrap();
+        assert_eq!(p.push(&[-0.0; 6]), Ok(3));
+        assert_eq!(q.render(&mut [1.0; 4]), Ok(2));
+        assert_eq!(p.push_silence(10), Ok(3));
+        let mut output = [1.0; 8];
+        assert_eq!(q.render(&mut output), Ok(4));
+        assert!(output[..2].iter().all(|value| value.to_bits() == (-0.0_f32).to_bits()));
+        assert!(output[2..].iter().all(|value| value.to_bits() == 0));
+        p.0.input_closed.store(true, Ordering::Release);
+        assert_eq!(p.push_silence(0), Err(PcmRingError::InputClosed));
+        assert_eq!(p.push_silence(1), Err(PcmRingError::InputClosed));
     }
 
     #[test]
