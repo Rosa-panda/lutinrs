@@ -402,8 +402,28 @@ fn list_event(raw: *mut c_void, receiver: *mut c_void, view: *mut c_void, layout
                 )? {
                     continue;
                 }
-                for list in screen.lists.current.borrow().iter() {
+                let lists = screen.lists.current.borrow();
+                for list in lists.iter() {
                     if same(&env, &list.view, view)? {
+                        // A normal scroll already supplied the live view and
+                        // matched this screen's listener and retained list.
+                        // Reuse it, rather than promoting Activity and then
+                        // looking up the same list by ID and promoting it again.
+                        // If an ID is duplicated, retain the original first-ID
+                        // lookup behavior (and all layout/reassertion handling).
+                        if !layout && list.jump.get().is_none()
+                            && lists.iter().find(|candidate| candidate.id == list.id)
+                                .is_some_and(|first| Rc::ptr_eq(first, list))
+                        {
+                            let end = at_end_view(&env, view).unwrap_or_else(|error| {
+                                report(&env, &error);
+                                false
+                            });
+                            if list.at_end.replace(end) != end {
+                                screen.wake.waker.wake();
+                            }
+                            break;
+                        }
                         let activity = screen.activity.local(&env)?;
                         let frame = Frame {
                             j: Jni(&env),
@@ -845,29 +865,32 @@ impl Frame<'_, '_> {
         })
     }
     pub(super) fn at_end(&self, id: i32) -> bool {
-        self.on_list(id, |_, p| {
-            let env = self.j.0;
-            let ty = env.find_class(VIEW)?;
-            let mid = method_id(env, &ty, c"canScrollVertically", c"(I)Z", "scrollable")?;
-            let table = env.ready_table()?;
-            let result = unsafe {
-                let call = addr_of!((*table).call_boolean_method_a)
-                    .read()
-                    .ok_or(Error::MissingFunction("CallBooleanMethodA"))?;
-                call(
-                    env.ptr.as_ptr(),
-                    p.as_ptr(),
-                    mid.as_ptr(),
-                    [int(1)].as_ptr(),
-                )
-            };
-            if env.exception_pending()? {
-                return Err(Error::PendingException);
-            }
-            Ok(result == 0)
-        })
+        self.on_list(id, |_, p| at_end_view(self.j.0, p))
     }
 }
+
+// A live ListView already checked by the caller; the method belongs to View.
+fn at_end_view(env: &Env<'_>, p: Obj) -> Result<bool> {
+    let ty = env.find_class(VIEW)?;
+    let mid = method_id(env, &ty, c"canScrollVertically", c"(I)Z", "scrollable")?;
+    let table = env.ready_table()?;
+    let result = unsafe {
+        let call = addr_of!((*table).call_boolean_method_a)
+            .read()
+            .ok_or(Error::MissingFunction("CallBooleanMethodA"))?;
+        call(
+            env.ptr.as_ptr(),
+            p.as_ptr(),
+            mid.as_ptr(),
+            [int(1)].as_ptr(),
+        )
+    };
+    if env.exception_pending()? {
+        return Err(Error::PendingException);
+    }
+    Ok(result == 0)
+}
+
 
 #[cfg(test)]
 #[test]
