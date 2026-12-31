@@ -445,6 +445,8 @@ impl Platform for Frame<'_, '_> {
 mod actions;
 #[path = "widget_draw.rs"]
 mod draw;
+#[path = "caption_bitmap.rs"]
+pub(super) mod caption_bitmap;
 #[path = "widget_text.rs"]
 mod text;
 #[path = "widget_drag.rs"]
