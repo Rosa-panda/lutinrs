@@ -200,7 +200,7 @@ impl<'a, 't> Jni<'a, 't> {
             if span.text.is_empty() {
                 continue;
             }
-            let end = start + span.text.encode_utf16().count() as i32;
+            let end = start + crate::ui::utf16::units(&span.text) as i32;
             let mut apply = |v: OwnedRef<'_, '_>| {
                 let method = setter.resolve(
                     || self.0.find_class(SPANNABLE),

@@ -120,6 +120,10 @@ pub(crate) mod diff;
 #[path = "raw/widget_outline.rs"]
 pub(crate) mod outline;
 
+#[cfg(any(target_os = "android", test))]
+#[path = "raw/widget_utf16.rs"]
+pub(crate) mod utf16;
+
 #[path = "raw/widget_canvas.rs"]
 pub mod vector;
 pub use vector::{Canvas, Paint, Path, Pointer, PointerPhase};
