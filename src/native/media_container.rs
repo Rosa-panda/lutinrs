@@ -755,8 +755,23 @@ impl<'directory> AtomicAvcAacMp4Muxer<'directory> {
     /// Both lanes must have a complete sample or the staging file is
     /// discarded. A post-publication sync error is not a rollback.
     pub fn finish(self) -> Result<(), AtomicAvcError> {
+        self.finish_with_audio_edit(0, 0)
+    }
+
+    // The edit must succeed on the finalized staging inode before publication.
+    pub(super) fn finish_with_audio_edit(
+        self,
+        delay_us: u64,
+        duration_us: u64,
+    ) -> Result<(), AtomicAvcError> {
         let Self { writer, stage } = self;
-        drop(writer.finish().map_err(AtomicAvcError::Finalize)?);
+        let mut file = writer.finish().map_err(AtomicAvcError::Finalize)?;
+        if !super::aac_export::edit::apply(&mut file, delay_us, duration_us)
+            .map_err(|e| AtomicAvcError::Finalize(e.into()))?
+        {
+            return Err(AtomicAvcError::Finalize(MediaContainerError::Unsupported));
+        }
+        drop(file);
         stage.commit().map_err(AtomicAvcError::Publish)
     }
 }
@@ -833,6 +848,22 @@ impl AacMediaExtractor {
         self.0.signed_sample()?
             .map(|sample| sample.presentation_time_us)
             .ok_or(MediaContainerError::InvalidPacket)
+    }
+
+    // Remux preroll without weakening the public nonnegative timeline.
+    pub(super) fn peek_sample_from(
+        &mut self,
+        origin_us: i64,
+    ) -> Result<Option<ExtractedSample>, MediaContainerError> {
+        self.0.current_sample_from(origin_us)
+    }
+
+    pub(super) fn read_sample_from(
+        &mut self,
+        origin_us: i64,
+        destination: &mut [u8],
+    ) -> Result<Option<ExtractedSample>, MediaContainerError> {
+        self.0.read_sample_from(origin_us, destination)
     }
 
     /// Reposition this selected AAC track to the native start position
@@ -1192,7 +1223,15 @@ impl RegularMediaExtractor {
         &mut self,
         destination: &mut [u8],
     ) -> Result<Option<ExtractedSample>, MediaContainerError> {
-        let Some(sample) = self.current_sample()? else {
+        self.read_sample_from(0, destination)
+    }
+
+    fn read_sample_from(
+        &mut self,
+        origin_us: i64,
+        destination: &mut [u8],
+    ) -> Result<Option<ExtractedSample>, MediaContainerError> {
+        let Some(sample) = self.current_sample_from(origin_us)? else {
             return Ok(None);
         };
         if sample.len > destination.len() {
