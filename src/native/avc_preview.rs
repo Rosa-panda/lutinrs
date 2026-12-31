@@ -128,10 +128,14 @@ impl Frames {
         self.ended || self.next.is_some() || self.current.as_ref().is_some_and(|f| f.time_us >= time)
     }
 
-    fn snapshot(&self) -> io::Result<VideoPreviewFrame> {
-        let frame = self.current.as_ref().ok_or_else(|| {
+    fn displayed(&self) -> io::Result<&VideoPreviewFrame> {
+        self.current.as_ref().ok_or_else(|| {
             Error::new(ErrorKind::UnexpectedEof, "track produced no video frames")
-        })?;
+        })
+    }
+
+    fn snapshot(&self) -> io::Result<VideoPreviewFrame> {
+        let frame = self.displayed()?;
         let mut rgba = Vec::new();
         rgba.try_reserve_exact(frame.rgba.len()).map_err(Error::other)?;
         rgba.extend_from_slice(&frame.rgba);
@@ -230,6 +234,24 @@ impl VideoPreview {
         time_us: u64,
         canceled: impl Fn() -> bool,
     ) -> io::Result<VideoPreviewFrame> {
+        self.read_at(time_us, canceled, Frames::snapshot)
+    }
+
+    // A sequence fits the pixels immediately, before another decode or seek.
+    pub(super) fn frame_ref_at(
+        &mut self,
+        time_us: u64,
+        canceled: impl Fn() -> bool,
+    ) -> io::Result<&VideoPreviewFrame> {
+        self.read_at(time_us, canceled, Frames::displayed)
+    }
+
+    fn read_at<'a, T>(
+        &'a mut self,
+        time_us: u64,
+        canceled: impl Fn() -> bool,
+        read: impl FnOnce(&'a Frames) -> io::Result<T>,
+    ) -> io::Result<T> {
         let deadline = Instant::now() + Duration::from_secs(5);
         let check = || {
             if canceled() {
@@ -265,7 +287,7 @@ impl VideoPreview {
             };
             match self.decode(&mut decoder, time_us, &check) {
                 Ok(()) => {
-                    let frame = self.frames.snapshot()?;
+                    let frame = read(&self.frames)?;
                     self.decoder = Some(decoder);
                     check()?;
                     return Ok(frame);
@@ -505,15 +527,22 @@ mod tests {
         let mut frames = Frames::default();
         assert!(frames.needs_seek(8_000_000));
         assert_eq!(frames.snapshot().err().unwrap().kind(), ErrorKind::UnexpectedEof);
-        frames.push(frame(10), 0);
+        let first = frame(10);
+        let pixels = first.rgba.as_ptr();
+        frames.push(first, 0);
         assert!(frames.ready(0));
         assert!(!frames.needs_seek(5));
         assert!(frames.ready(10));
         assert!(!frames.ready(20));
         frames.push(frame(200_000), 20);
         assert!(frames.ready(199_999));
-        assert_eq!(frames.snapshot().unwrap().time_us, 10);
+        assert_eq!(frames.displayed().unwrap().rgba.as_ptr(), pixels);
+        let mut owned = frames.snapshot().unwrap();
+        owned.rgba[0] = 0;
+        assert_eq!(frames.displayed().unwrap().rgba[0], 255);
         assert!(frames.ready(200_000));
+        assert_eq!(owned.time_us, 10);
+        assert_eq!(frames.displayed().unwrap().time_us, 200_000);
         assert!(frames.needs_seek(199_999));
         assert!(!frames.ready(400_000));
         frames.ended = true;
