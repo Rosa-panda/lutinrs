@@ -13,9 +13,14 @@ consumer; external generator side effects do not roll back. A closed or
 full ring does not invoke the generator. The design follows explicit
 write-then-publish SPSC chunk ownership, as also used by
 [rtrb WriteChunk](https://docs.rs/rtrb/latest/rtrb/chunks/struct.WriteChunk.html).
-The API 35 example uses the producer with AAudio silence, and separately
-checks patterned stereo in software only. No audible media or timing
-improvement is claimed.
+For a pause, preroll or other intentional silence, use
+`producer.push_silence(frames)`. This fills the same accepted ring prefix
+with the sample type's canonical zero without a temporary array or a callback
+per sample. Its result is the number of committed frames, just like
+`push_generated`; a full ring accepts zero and a retired ring returns an error.
+The API 35 example uses this path for AAudio silence and separately checks
+patterned stereo generation in software only. No audible media or device
+timing improvement is claimed.
 
 For sources that can fail mid-frame, `try_push_generated` returns the
 source error separately from ring closure. The entire attempted prefix
