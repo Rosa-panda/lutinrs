@@ -699,21 +699,42 @@ fn next_planned_child<'a>(a: &'a Node, b: &'a Node, steps: &mut &'a [BindingStep
     Some((step.child, (&a.children[step.child], &b.children[step.child]), step.changes, Some(children)))
 }
 
+// One recycled row may contain many changed ViewGroups. Resolve the
+// framework child getter lazily once and hold its local class for the
+// complete binding; no JNI lookup is added for an unchanged row.
+fn row_child_method<C, M: Copy, E>(
+    cached: &mut Option<(C, M)>,
+    find: impl FnOnce() -> std::result::Result<C, E>,
+    lookup: impl FnOnce(&C) -> std::result::Result<M, E>,
+) -> std::result::Result<M, E> {
+    if let Some((_, method)) = cached { return Ok(*method); }
+    let class = find()?;
+    let method = lookup(&class)?;
+    *cached = Some((class, method));
+    Ok(method)
+}
+
+struct RowBind<'a, 't> {
+    density: f32,
+    child_method: Option<(LocalClass<'a, 't>, Obj)>,
+}
+
 fn bind(frame: &Frame<'_, '_>, p: Obj, a: &Node, b: &Node, density:f32) -> Result<()> {
+    let mut row = RowBind { density, child_method: None };
     if let Some(plan) = nested_binding_plan(a, b) {
         return match plan.first() {
-            Some(root) => bind_with_changes(frame, p, a, b, density, root.changes, Some(&plan[1..])),
+            Some(root) => bind_with_changes(frame, p, a, b, root.changes, Some(&plan[1..]), &mut row),
             None => Ok(()),
         };
     }
-    bind_with_changes(frame, p, a, b, density, RowChanges::between(a, b), None)
+    bind_with_changes(frame, p, a, b, RowChanges::between(a, b), None, &mut row)
 }
 
-fn bind_with_changes(frame: &Frame<'_, '_>, p: Obj, a: &Node, b: &Node, density:f32, changes: RowChanges, plan: Option<&[BindingStep]>) -> Result<()> {
+fn bind_with_changes<'a, 't>(frame: &Frame<'a, 't>, p: Obj, a: &Node, b: &Node, changes: RowChanges, plan: Option<&[BindingStep]>, row: &mut RowBind<'a, 't>) -> Result<()> {
     let j = &frame.j;
     if changes.description {j.description(p,b)?;}
     if changes.canvas {
-        if let Kind::Canvas(new) = &b.kind {frame.screen.drawings.bind(frame,p,new,density,false)?;}
+        if let Kind::Canvas(new) = &b.kind {frame.screen.drawings.bind(frame,p,new,row.density,false)?;}
     }
     if changes.icon {
         if let Kind::AppIcon(new) = &b.kind {frame.bind_icon(p,new)?;}
@@ -749,13 +770,10 @@ fn bind_with_changes(frame: &Frame<'_, '_>, p: Obj, a: &Node, b: &Node, density:
     }).peekable();
     if children.peek().is_some() {
         let env = j.0;
-        let ty = env.find_class(GROUP)?;
-        let method = method_id(
-            env,
-            &ty,
-            c"getChildAt",
-            c"(I)Landroid/view/View;",
-            "getChildAt",
+        let method = row_child_method(
+            &mut row.child_method,
+            || env.find_class(GROUP),
+            |ty| method_id(env, ty, c"getChildAt", c"(I)Landroid/view/View;", "getChildAt"),
         )?;
         let table = env.ready_table()?;
         // SAFETY: compatible checked that this is the same LinearLayout tree.
@@ -777,7 +795,7 @@ fn bind_with_changes(frame: &Frame<'_, '_>, p: Obj, a: &Node, b: &Node, density:
                     delete,
                     "row child",
                 )?;
-                bind_with_changes(frame, child.ptr, old, new, density, changes, plan)?;
+                bind_with_changes(frame, child.ptr, old, new, changes, plan, row)?;
             }
         }
     }
@@ -1040,4 +1058,62 @@ fn changed_touch_target_requires_rebuilding_recycled_row() {
     ));
     assert!(!compatible(&ordinary, &ordinary.clone().touch_target()));
     assert!(compatible(&ordinary, &ordinary.clone()));
+}
+
+#[test]
+fn row_child_lookup_holds_one_class_per_binding_and_retries_failures() {
+    struct Class<'a>(&'a Cell<usize>);
+    impl Drop for Class<'_> { fn drop(&mut self) { self.0.set(self.0.get()+1); } }
+    let drops=Cell::new(0);
+    let finds=Cell::new(0);
+    let lookups=Cell::new(0);
+    let mut cached=None;
+    let find=|| { finds.set(finds.get()+1); Ok::<_, i32>(Class(&drops)) };
+    assert_eq!(row_child_method(&mut cached, || Err::<Class<'_>, _>(1), |_| Ok(7)), Err(1));
+    assert!(cached.is_none());
+    assert_eq!(row_child_method(&mut cached, find, |_| Err::<usize, _>(2)), Err(2));
+    assert_eq!(drops.get(), 1);
+    for _ in 0..1000 {
+        assert_eq!(row_child_method(&mut cached, find, |_| {
+            lookups.set(lookups.get()+1);
+            Ok(7)
+        }), Ok(7));
+    }
+    assert_eq!((finds.get(), lookups.get(), drops.get()), (2,1,1));
+    drop(cached);
+    assert_eq!(drops.get(),2);
+}
+
+#[test]
+fn row_child_lookup_is_once_for_many_changed_nested_groups() {
+    let a = Node::column((0..12).map(|_| Node::row((0..8).map(|_| Node::column(vec![
+        Node::text("old"), Node::text("same"),
+    ])).collect())).collect());
+    let mut b = a.clone();
+    for group in &mut b.children {
+        for row in &mut group.children {
+            row.children[0].text = "new".into();
+        }
+    }
+    assert!(compatible(&a, &b));
+    let dense = nested_binding_plan(&a, &b).unwrap();
+    assert_eq!(dense.iter().filter(|s| s.span > 1).count(), 109);
+    let same = nested_binding_plan(&a, &a).unwrap();
+    assert!(same.is_empty());
+    let mut sparse = a.clone();
+    sparse.children[3].children[4].children[0].text = "new".into();
+    sparse.children[10].children[2].children[0].text = "new".into();
+    let sparse = nested_binding_plan(&a, &sparse).unwrap();
+    assert_eq!(sparse.iter().filter(|s| s.span > 1).count(), 5);
+    for steps in [same, sparse, dense] {
+        let mut cached = None;
+        let mut classes = 0;
+        let mut methods = 0;
+        for _ in steps.iter().filter(|s| s.span > 1) {
+            assert_eq!(row_child_method(&mut cached, || { classes += 1; Ok::<_, ()>(()) },
+                |_| { methods += 1; Ok(1) }), Ok(1));
+        }
+        let expected = usize::from(!steps.is_empty());
+        assert_eq!((classes, methods), (expected, expected));
+    }
 }
