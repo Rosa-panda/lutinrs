@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # This test acts only on the disposable emulator launched by its workflow.
 set -euo pipefail
+# check_callback runs inside $(...); without this, bash clears errexit there
+# and a failed command in it would not stop the run.
+shopt -s inherit_errexit
 apk=${1:?Pass the Runnable demo APK}
 serial=emulator-5554
 package=dev.lutinrs.runnable
@@ -91,7 +94,10 @@ check_callback() {
         --el lutinrs-smoke-long -9876543210123 \
         --ei lutinrs-smoke-count -17 --es lutinrs-smoke-text callback-fixture | tr -d '\r')
     printf '%s\n' "$start" >&2
-    grep -q '^Status: ok$' <<< "$start"
+    grep -q '^Status: ok$' <<< "$start" || {
+        printf 'am start did not report Status: ok for %s.\n' "$launch" >&2
+        return 1
+    }
     for (( attempt=0; attempt<20; attempt++ )); do
         pid=$(adb_cmd shell pidof -s "$package" | tr -d '\r' || true)
         if [[ $pid =~ ^[0-9]+$ && $pid != "$previous_pid" ]]; then
