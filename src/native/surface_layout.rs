@@ -352,10 +352,9 @@ pub(super) unsafe fn fill_rgba8888_redraw(
     let stride = layout.stride_bytes();
     let start = y.start * stride + x.start;
     // Byte fills can use the standard library's bulk memset for small
-    // redraw tiles (especially transparent/white). Leave large contiguous
-    // spans on the existing bandwidth-oriented pixel fill.
-    let span = if row == stride { row * y.len() } else { row };
-    let uniform = (256..=64 * 1024).contains(&span)
+    // contiguous redraws. Padded/cropped rows retain the original pixel
+    // fill: repeated short memsets regressed on native ARM64 Linux.
+    let uniform = row == stride && (256..=64 * 1024).contains(&(row * y.len()))
         && rgba.iter().all(|&channel| channel == rgba[0]);
     let rgba = rgba.map(MaybeUninit::new);
     let fill = |offset: usize, len: usize| {
