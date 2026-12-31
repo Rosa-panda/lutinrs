@@ -167,11 +167,45 @@ fn decode_java_utf16(units: &[u16]) -> Result<String, Error> {
         let bytes: Vec<u8> = units.iter().map(|&unit| unit as u8).collect();
         return String::from_utf8(bytes).map_err(|_| Error::InvalidUtf16);
     }
+    // Fixed-width BMP text is common for CJK. Never admit a surrogate;
+    // malformed/mixed input still goes to the strict standard decoder.
+    if len >= 128 && bmp3_unit(units[0]) && bmp3_unit(units[len / 4])
+        && bmp3_unit(units[len / 2]) && bmp3_unit(units[len - 1 - len / 4])
+        && bmp3_unit(units[len - 1]) && bmp3_units(units)
+    {
+        if let Some(size) = len.checked_mul(3).filter(|&size| size <= isize::MAX as usize) {
+            let mut bytes = vec![0; size];
+            for (&unit, slot) in units.iter().zip(bytes.as_chunks_mut::<3>().0) {
+                *slot = [
+                    (0xe0 | (unit >> 12)) as u8,
+                    (0x80 | ((unit >> 6) & 0x3f)) as u8,
+                    (0x80 | (unit & 0x3f)) as u8,
+                ];
+            }
+            debug_assert!(std::str::from_utf8(&bytes).is_ok());
+            // SAFETY: bmp3_units rejects every value outside the
+            // three-byte BMP range and every surrogate. Each input
+            // unit was written as its exact three-byte UTF-8 sequence,
+            // with no extra bytes, so this Vec is well-formed UTF-8.
+            return Ok(unsafe { String::from_utf8_unchecked(bytes) });
+        }
+    }
     // Preserve the platform's exact UTF-16 decoding and invalid-surrogate
     // rejection for all other strings, never replace malformed units.
     String::from_utf16(units).map_err(|_| Error::InvalidUtf16)
 }
 
+
+#[inline]
+fn bmp3_unit(unit: u16) -> bool {
+    (unit >= 0x800) & ((unit & 0xf800) != 0xd800)
+}
+
+fn bmp3_units(units: &[u16]) -> bool {
+    let (blocks, tail) = units.as_chunks::<64>();
+    blocks.iter().all(|block| block.iter().fold(true, |valid, &unit| valid & bmp3_unit(unit)))
+        && tail.iter().copied().all(bmp3_unit)
+}
 const SHORT_STRING_UNITS: usize = 128;
 
 fn with_string_scratch<T>(
@@ -428,5 +462,35 @@ fn ascii_decode_preserves_every_utf16_unit_and_malformed_surrogates() {
             *unit=(seed>>16) as u16;
         }
         check(&units);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn three_byte_java_decode_matches_std_and_rejects_every_surrogate_position() {
+    let all: Vec<u16> = (0x800..=u16::MAX).filter(|&unit| (unit & 0xf800) != 0xd800).collect();
+    for chunk in all.chunks(511) {
+        assert!(bmp3_units(chunk));
+        assert_eq!(decode_java_utf16(chunk).unwrap(), String::from_utf16(chunk).unwrap());
+    }
+    for unit in 0..=u16::MAX {
+        assert_eq!(bmp3_unit(unit), unit >= 0x800 && !(0xd800..=0xdfff).contains(&unit));
+    }
+    // Invalid surrogates and other scalar widths at every alignment
+    // must never enter unchecked UTF-8 construction.
+    for len in [127usize,128,129,191,192,193,255,256,257] {
+        let mut units=vec![0x4e2d;len];
+        for index in 0..len {
+            for replacement in [0,0x7f,0x80,0x7ff,0xd800,0xdbff,0xdc00,0xdfff,0xe000,0xffff] {
+                units[index]=replacement;
+                assert_eq!(decode_java_utf16(&units).ok(),String::from_utf16(&units).ok());
+                units[index]=0x4e2d;
+            }
+        }
+    }
+    for index in 0..=256 {
+        let mut units = vec![0x4e2d;256];
+        units.splice(index..index,[0xd83d,0xde00]);
+        assert_eq!(decode_java_utf16(&units).unwrap(),String::from_utf16(&units).unwrap());
     }
 }
