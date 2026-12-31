@@ -15,7 +15,7 @@
 //! definition, the type lists, the code of the two constructors, the class data and the map.
 //! No fields, no annotations, no debug information.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{borrow::Cow, collections::{BTreeMap, BTreeSet}};
 
 /// A `public native` method of the class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,20 +49,20 @@ pub fn native_class(class: &str, interface: &str, methods: &[Method]) -> Vec<u8>
     let mut strings = BTreeSet::new();
     let mut types = BTreeSet::new();
     for descriptor in [class, OBJECT, interface] {
-        strings.insert(descriptor.to_string());
+        strings.insert(Cow::Borrowed(descriptor));
         types.insert(descriptor);
     }
     for method in methods {
-        strings.insert(method.name.to_string());
-        strings.insert(shorty(method));
+        strings.insert(Cow::Borrowed(method.name));
+        strings.insert(Cow::Owned(shorty(method)));
         for descriptor in std::iter::once(method.ret).chain(method.params.iter().copied()) {
-            strings.insert(descriptor.to_string());
+            strings.insert(Cow::Borrowed(descriptor));
             types.insert(descriptor);
         }
     }
     assert!(strings.iter().all(|s| s.is_ascii() && !s.contains('\0')), "ASCII only");
-    let strings: Vec<String> = strings.into_iter().collect();
-    let string_id = |s: &str| strings.binary_search_by(|x| x.as_str().cmp(s)).expect("listed") as u32;
+    let strings: Vec<Cow<'_, str>> = strings.into_iter().collect();
+    let string_id = |s: &str| strings.binary_search_by(|x| x.as_ref().cmp(s)).expect("listed") as u32;
     // Types sorted by their string id: the same order, the strings being sorted.
     let types: Vec<&str> = types.into_iter().collect();
     let type_id = |d: &str| types.binary_search(&d).expect("listed") as u32;
@@ -75,10 +75,7 @@ pub fn native_class(class: &str, interface: &str, methods: &[Method]) -> Vec<u8>
         }
         set.into_iter().collect()
     };
-    let proto_id = |m: &Method| {
-        let key = (type_id(m.ret), m.params.iter().map(|p| type_id(p)).collect::<Vec<_>>());
-        protos.iter().position(|(r, p, _)| (*r, p) == (key.0, &key.1)).expect("listed") as u32
-    };
+    let proto_id = |m: &Method| prototype_id(&protos, type_id(m.ret), m.params, type_id);
     // Methods, all of the one class: sorted by name, then prototype.
     let mut method_ids: Vec<(u32, u32)> = methods.iter().map(|m| (string_id(m.name), proto_id(m))).collect();
     method_ids.sort_unstable();
@@ -94,18 +91,19 @@ pub fn native_class(class: &str, interface: &str, methods: &[Method]) -> Vec<u8>
 
     let mut out = vec![0u8; data_off as usize];
     // Type lists (the interfaces, and each prototype's parameters), each once, 4-aligned.
-    let mut lists: BTreeMap<Vec<u32>, u32> = BTreeMap::new();
-    lists.insert(vec![type_id(interface)], 0);
+    let interface_list = [type_id(interface)];
+    let mut lists: BTreeMap<&[u32], u32> = BTreeMap::new();
+    lists.insert(&interface_list, 0);
     for (_, params, _) in &protos {
         if !params.is_empty() {
-            lists.insert(params.clone(), 0);
+            lists.insert(params.as_slice(), 0);
         }
     }
     for (list, offset) in lists.iter_mut() {
         align(&mut out);
         *offset = out.len() as u32;
         put_u32(&mut out, list.len() as u32);
-        for t in list {
+        for t in *list {
             out.extend_from_slice(&(*t as u16).to_le_bytes());
         }
     }
@@ -166,7 +164,7 @@ pub fn native_class(class: &str, interface: &str, methods: &[Method]) -> Vec<u8>
         let at = proto_ids_off + 12 * index as u32;
         set_u32(&mut out, at, string_id(shorty));
         set_u32(&mut out, at + 4, *ret);
-        set_u32(&mut out, at + 8, if params.is_empty() { 0 } else { lists[params] });
+        set_u32(&mut out, at + 8, if params.is_empty() { 0 } else { lists[params.as_slice()] });
     }
     let class_type = type_id(class) as u16;
     for (index, (name, proto)) in method_ids.iter().enumerate() {
@@ -179,7 +177,7 @@ pub fn native_class(class: &str, interface: &str, methods: &[Method]) -> Vec<u8>
     set_u32(&mut out, def, type_id(class));
     set_u32(&mut out, def + 4, ACC_PUBLIC | ACC_FINAL);
     set_u32(&mut out, def + 8, type_id(OBJECT));
-    set_u32(&mut out, def + 12, lists[&vec![type_id(interface)]]);
+    set_u32(&mut out, def + 12, lists[interface_list.as_slice()]);
     set_u32(&mut out, def + 16, NO_INDEX);
     set_u32(&mut out, def + 20, 0);
     set_u32(&mut out, def + 24, class_data_off);
@@ -249,34 +247,34 @@ fn component_class(class: &str, superclass: &str, library: Option<&str>, methods
             .collect()
     };
     // Every method the file names: (class, name, return, parameters).
-    let mut refs: Vec<(&str, &str, &str, Vec<&str>)> = vec![
-        (superclass, "<init>", "V", vec![]),
-        (class, "<init>", "V", vec![]),
+    let mut refs: Vec<(&str, &str, &str, &[&str])> = vec![
+        (superclass, "<init>", "V", &[]),
+        (class, "<init>", "V", &[]),
     ];
     if library.is_some() {
-        refs.push((class, "<clinit>", "V", vec![]));
-        refs.push((SYSTEM, "loadLibrary", "V", vec![STRING]));
+        refs.push((class, "<clinit>", "V", &[]));
+        refs.push((SYSTEM, "loadLibrary", "V", &[STRING]));
     }
     for method in methods {
-        refs.push((class, method.name, method.ret, method.params.to_vec()));
+        refs.push((class, method.name, method.ret, method.params));
     }
 
     let mut strings = BTreeSet::new();
     let mut types = BTreeSet::new();
     if let Some(library) = library {
-        strings.insert(library.to_string());
+        strings.insert(Cow::Borrowed(library));
     }
     for (owner, name, ret, params) in &refs {
-        strings.insert(name.to_string());
-        strings.insert(shorty(ret, params));
+        strings.insert(Cow::Borrowed(*name));
+        strings.insert(Cow::Owned(shorty(ret, params)));
         for descriptor in std::iter::once(*owner).chain(std::iter::once(*ret)).chain(params.iter().copied()) {
-            strings.insert(descriptor.to_string());
+            strings.insert(Cow::Borrowed(descriptor));
             types.insert(descriptor);
         }
     }
     assert!(strings.iter().all(|s| s.is_ascii() && !s.contains('\0')), "ASCII only");
-    let strings: Vec<String> = strings.into_iter().collect();
-    let string_id = |s: &str| strings.binary_search_by(|x| x.as_str().cmp(s)).expect("listed") as u32;
+    let strings: Vec<Cow<'_, str>> = strings.into_iter().collect();
+    let string_id = |s: &str| strings.binary_search_by(|x| x.as_ref().cmp(s)).expect("listed") as u32;
     let types: Vec<&str> = types.into_iter().collect();
     let type_id = |d: &str| types.binary_search(&d).expect("listed") as u32;
 
@@ -287,10 +285,7 @@ fn component_class(class: &str, superclass: &str, library: Option<&str>, methods
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let proto_id = |ret: &str, params: &[&str]| {
-        let key = (type_id(ret), params.iter().map(|p| type_id(p)).collect::<Vec<_>>());
-        protos.iter().position(|(r, p, _)| (*r, p) == (key.0, &key.1)).expect("listed") as u32
-    };
+    let proto_id = |ret: &str, params: &[&str]| prototype_id(&protos, type_id(ret), params, type_id);
     // Method ids: by class, then name, then prototype.
     let mut method_ids: Vec<(u32, u32, u32)> =
         refs.iter().map(|(owner, name, ret, params)| (type_id(owner), string_id(name), proto_id(ret, params))).collect();
@@ -336,10 +331,10 @@ fn component_class(class: &str, superclass: &str, library: Option<&str>, methods
     let init_code = code(&mut out, 1, 1, &[0x1070, super_init, 0x0000, 0x000e]);
 
     // Type lists: each prototype's parameters, each once, 4-aligned.
-    let mut lists: BTreeMap<Vec<u32>, u32> = BTreeMap::new();
+    let mut lists: BTreeMap<&[u32], u32> = BTreeMap::new();
     for (_, params, _) in &protos {
         if !params.is_empty() {
-            lists.insert(params.clone(), 0);
+            lists.insert(params.as_slice(), 0);
         }
     }
     align(&mut out);
@@ -348,7 +343,7 @@ fn component_class(class: &str, superclass: &str, library: Option<&str>, methods
         align(&mut out);
         *offset = out.len() as u32;
         put_u32(&mut out, list.len() as u32);
-        for t in list {
+        for t in *list {
             out.extend_from_slice(&(*t as u16).to_le_bytes());
         }
     }
@@ -418,7 +413,7 @@ fn component_class(class: &str, superclass: &str, library: Option<&str>, methods
         let at = proto_ids_off + 12 * index as u32;
         set_u32(&mut out, at, string_id(shorty));
         set_u32(&mut out, at + 4, *ret);
-        set_u32(&mut out, at + 8, if params.is_empty() { 0 } else { lists[params] });
+        set_u32(&mut out, at + 8, if params.is_empty() { 0 } else { lists[params.as_slice()] });
     }
     for (index, (owner, name, proto)) in method_ids.iter().enumerate() {
         let at = (method_ids_off + 8 * index as u32) as usize;
@@ -464,6 +459,28 @@ fn component_class(class: &str, superclass: &str, library: Option<&str>, methods
 }
 
 /// The header's magic and fields, then the signature and the checksum, last: over what follows each.
+// Parameter IDs are already sorted lexicographically in the prototype table.
+// Common callbacks have only a handful of parameters; don't heap-allocate
+// a temporary lookup key for each method reference.
+fn prototype_id(protos: &[(u32, Vec<u32>, String)], ret: u32, params: &[&str], type_id: impl Fn(&str) -> u32) -> u32 {
+    let mut stack = [0u32; 16];
+    let large;
+    let ids = if params.len() <= stack.len() {
+        for (slot, param) in stack.iter_mut().zip(params) { *slot = type_id(param); }
+        &stack[..params.len()]
+    } else {
+        large = params.iter().map(|p| type_id(p)).collect::<Vec<_>>();
+        large.as_slice()
+    };
+    let key = (ret, ids);
+    // Keep the cheap direct scan for a tiny callback interface.
+    if protos.len() < 16 {
+        protos.iter().position(|(r, p, _)| (*r, p.as_slice()) == key)
+    } else {
+        protos.binary_search_by(|(r, p, _)| (*r, p.as_slice()).cmp(&key)).ok()
+    }.expect("listed") as u32
+}
+
 fn finish(out: &mut [u8], fields: [(u32, u32); 20]) {
     out[..8].copy_from_slice(b"dex\n035\0");
     for (at, value) in fields {
@@ -570,6 +587,25 @@ fn sha1_block(h: &mut [u32; 5], block: &[u8; 64]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prototype_lookup_matches_sorted_ids_across_small_and_large_keys() {
+        let type_id = |name: &str| name.parse::<u32>().unwrap();
+        let names: Vec<_> = (0..254).map(|i| i.to_string()).collect();
+        for count in [1usize, 15, 16, 128] {
+            let mut keys: Vec<_> = (0..count).map(|i| {
+                let size = [0, 1, 15, 16, 17, 254][i % 6];
+                let params = (0..size).map(|p| ((p + i) % names.len()) as u32).collect::<Vec<_>>();
+                ((i % 7) as u32, params, String::new())
+            }).collect();
+            keys.sort();
+            keys.dedup();
+            for (i, (ret, params, _)) in keys.iter().enumerate() {
+                let args: Vec<_> = params.iter().map(|&p| names[p as usize].as_str()).collect();
+                assert_eq!(prototype_id(&keys, *ret, &args, type_id), i as u32);
+            }
+        }
+    }
 
     #[test]
     fn sha1_borrowed_blocks_preserve_padding_boundaries() {
