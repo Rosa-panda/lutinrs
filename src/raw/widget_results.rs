@@ -16,7 +16,9 @@ pub(super) enum Request {
     Open,
     PickImages(VisualMediaType),
     PickMultiple(VisualMediaType, u32),
-    Export(File),
+    /// The source, and whether it may be the same file the user picks as
+    /// the target (anything outside `files_dir()`).
+    Export(File, bool),
     Permission(String, bool), // true: continue to system VPN consent
     Vpn,
     /// For another app's screen; `mime` and `name` carry its package and a label.
@@ -119,7 +121,7 @@ impl Frame<'_, '_> {
                         .replace(Some(Pending::Waiting(code, request)));
                     main.request_open_document(self.activity, mime, code)
                 }
-                Request::Export(_) => {
+                Request::Export(..) => {
                     screen
                         .pending
                         .replace(Some(Pending::Waiting(code, request)));
@@ -232,7 +234,7 @@ impl PickedMedia {
 
 enum Job {
     Open(SelectedDocument),
-    Export(File, CreatedDocument),
+    Export(File, bool, CreatedDocument),
 }
 impl Job {
     fn run(self, env: &Env<'_>, activity: Obj) -> Result<DocumentEvent> {
@@ -244,7 +246,7 @@ impl Job {
                     let (file, name) = open_selection(env, activity, &selection)?;
                     Ok(DocumentEvent::Opened { file, name })
                 }
-                Self::Export(input, target) => {
+                Self::Export(input, shared, target) => {
                     // Independent Activity instances can choose the same target.
                     // Do not allow another truncate/write while the previous
                     // provider is still committing. Never block the main thread.
@@ -253,6 +255,23 @@ impl Job {
                         return Ok(DocumentEvent::Failed(
                             "上一份文件仍在导出，请稍后重试".into(),
                         ));
+                    };
+                    // The picker can return the source itself (DocumentsUI
+                    // offers to overwrite an existing file), and opening the
+                    // target with "wt" would empty it before it is read. A
+                    // source outside files_dir() is first copied to an
+                    // unlinked file in the app's cache, before the target is
+                    // opened, so a failed copy leaves the target untouched.
+                    let input = if shared {
+                        let cache = env.app_cache_dir(activity)?;
+                        match crate::native::private_snapshot(&input, &cache) {
+                            Ok(copy) => copy,
+                            Err(_) => return Ok(DocumentEvent::Failed(
+                                "无法先复制一份源文件（可能空间不足），目标文件没有改动".into(),
+                            )),
+                        }
+                    } else {
+                        input
                     };
                     let length = input
                         .metadata()
@@ -384,8 +403,8 @@ fn handle(
                         DocumentSelection::SelectedContentUri(selected) => Job::Open(selected),
                         _ => return Err(Error::InvalidDocumentRequest),
                     },
-                    Request::Export(file) => match result.document_creation(code)? {
-                        DocumentCreation::Created(target) => Job::Export(file, target),
+                    Request::Export(file, shared) => match result.document_creation(code)? {
+                        DocumentCreation::Created(target) => Job::Export(file, shared, target),
                         _ => return Err(Error::InvalidDocumentRequest),
                     },
                     _ => return Err(Error::InvalidDocumentRequest),

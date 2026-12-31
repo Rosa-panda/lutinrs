@@ -302,6 +302,37 @@ pub fn open_regular(source: &std::path::Path) -> io::Result<File> {
     reopen_anchored_app_file(anchored, &metadata)
 }
 
+/// Copy `input` from its start into a new file in `directory` that has no
+/// name: it is created owner-only, unlinked at once, and read back from 0.
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+pub(crate) fn private_snapshot(input: &File, directory: &std::path::Path) -> io::Result<File> {
+    use std::{io::{Seek, SeekFrom}, os::unix::fs::{FileExt, OpenOptionsExt}, sync::atomic::{AtomicU64, Ordering}};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let path = directory.join(format!(
+        ".lutinrs-export-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed),
+    ));
+    let mut copy = std::fs::OpenOptions::new()
+        .read(true).write(true).create_new(true).mode(0o600).open(&path)?;
+    let _ = std::fs::remove_file(&path);
+    // Positional reads: the caller's file offset is not assumed to be 0.
+    let mut buffer = vec![0; 1 << 16];
+    let mut offset = 0;
+    loop {
+        let read = match input.read_at(&mut buffer, offset) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        copy.write_all_at(&buffer[..read], offset)?;
+        offset += read as u64;
+    }
+    copy.seek(SeekFrom::Start(0))?;
+    Ok(copy)
+}
+
 /// As `open_regular_beneath`, but return a directory descriptor (including root).
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
 pub fn open_directory_beneath(
@@ -1610,6 +1641,24 @@ mod tests {
         // A plain open of a FIFO with no writer would block this test forever.
         assert_eq!(open_regular(&root.join("fifo")).unwrap_err().kind(), io::ErrorKind::InvalidInput);
         assert_eq!(open_regular(&root).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn a_private_snapshot_survives_truncating_its_source() {
+        let (root, _cleanup) = anchored_fixture("snapshot");
+        let bytes: Vec<u8> = (0..200_000u32).map(|i| i as u8).collect();
+        fs::write(root.join("source"), &bytes).unwrap();
+        let mut source = open_regular(&root.join("source")).unwrap();
+        source.read_exact(&mut [0; 7]).unwrap(); // the offset is not 0
+        let mut copy = private_snapshot(&source, &root).unwrap();
+        // What "wt" on the same file does to the original.
+        fs::OpenOptions::new().write(true).truncate(true).open(root.join("source")).unwrap();
+        let mut read = Vec::new();
+        copy.read_to_end(&mut read).unwrap();
+        assert_eq!(read, bytes);
+        let left: Vec<_> = fs::read_dir(&root).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left, ["source"], "the copy has no name");
     }
 
     #[cfg(all(target_os = "linux", target_env = "gnu"))]

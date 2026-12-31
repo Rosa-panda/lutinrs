@@ -243,7 +243,8 @@ impl Platform for Frame<'_, '_> {
         // Below files_dir() symlinks are not followed; any other regular file
         // the app can read (cache, external files, shared storage) is opened
         // as is. Neither path opens a FIFO or device, which could block here.
-        let file = if source.starts_with(self.files_dir()) {
+        let private = source.starts_with(self.files_dir());
+        let file = if private {
             crate::native::open_regular_beneath(self.files_dir(), source)
         } else {
             crate::native::open_regular(source)
@@ -251,7 +252,7 @@ impl Platform for Frame<'_, '_> {
         let Ok(file) = file else {
             return false;
         };
-        self.start_request(Request::Export(file), mime, name)
+        self.start_request(Request::Export(file, !private), mime, name)
     }
     fn edit_text_in(&self, package: &str, label: &str, text: &str) -> bool {
         handoff::fits(text) && self.start_request(Request::Text(text.into()), package, label)

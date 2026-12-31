@@ -72,7 +72,7 @@ another crate.
 | Choose a photo or video from the gallery, Android Photo Picker | `ui::Ui::pick_images` `ui::VisualMediaType` `ui::App::document` | API 33+, single selection, no storage permission; handle `ui::UiError` before waiting for a result |
 | Pick multiple photos or videos in order, batch import | `ui::Ui::pick_multiple_images` `ui::App::media_picked` `ui::PickedMedia::open` | API 35+, no storage permission; open each item on a worker, even if only one was selected |
 | Pick a file, open a document | `ui::Ui::open_document` `ui::App::document` `native::DocumentImport` | may be a pipe; read it on a worker |
-| Export, save a file where the user wants | `ui::Ui::export_document` | write it under `files_dir()` first |
+| Export, save a file where the user wants | `ui::Ui::export_document` | write it under `files_dir()` first; another path is copied once more before the save, in case the user picks that same file |
 | Save app data, private directory | `ui::Ui::files_dir` `native::AtomicAppFile` | |
 | Request a permission | `ui::Ui::request_permission` `ui::App::permission` | declare it in Cargo.toml too |
 | Show an image | `ui::Picture` `ui::Node::image` | |

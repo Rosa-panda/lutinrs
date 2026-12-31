@@ -670,7 +670,11 @@ impl Ui<'_> {
     }
     /// Let the user pick a destination (`ACTION_CREATE_DOCUMENT`) and copy a
     /// regular file there, without deleting the source. Any readable path works;
-    /// below `files_dir()` symlinks are not followed.
+    /// below `files_dir()` symlinks are not followed. A source outside
+    /// `files_dir()` is first copied to a private, unnamed file in the app's
+    /// cache, off the UI thread, because the user may pick that same file as
+    /// the destination; that needs free space for one more copy, and if the
+    /// copy fails the destination is left untouched (`DocumentEvent::Failed`).
     pub fn export_document(&self, source: &FilePath, mime: &str, suggested_name: &str) -> bool {
         self.0.export_document(source, mime, suggested_name)
     }
