@@ -3,6 +3,7 @@
 use super::super::super::{GlobalRefKind, VmGlobalClass};
 use super::*;
 use super::super::widget_row_layout::RowLayout;
+use super::super::widget_list_count::update_list_count;
 const LIST: &CStr = c"android/widget/ListView";
 const ADAPTER: &CStr = c"android/widget/BaseAdapter";
 const ITEMS: &CStr = c"android/widget/AdapterView";
@@ -814,18 +815,12 @@ fn bind_with_changes<'a, 't>(frame: &Frame<'a, 't>, p: Obj, a: &Node, b: &Node, 
     Ok(())
 }
 impl Frame<'_, '_> {
+    fn list_for_id(&self, id: i32) -> Option<Rc<List>> {
+        self.screen.lists.current.borrow().iter().find(|l| l.id == id).cloned()
+    }
+
     fn on_list<T: Default>(&self, id: i32, run: impl FnOnce(&List, Obj) -> Result<T>) -> T {
-        let Some(list) = self
-            .screen
-            .lists
-            .current
-            .borrow()
-            .iter()
-            .find(|l| l.id == id)
-            .cloned()
-        else {
-            return T::default();
-        };
+        let Some(list) = self.list_for_id(id) else { return T::default() };
         list.view
             .local(self.j.0)
             .and_then(|view| run(&list, view.0.ptr))
@@ -834,24 +829,31 @@ impl Frame<'_, '_> {
                 T::default()
             })
     }
+
+    fn change_list_on(&self, list: &List, view: Obj, count: u32) -> Result<()> {
+        let adapter = list.adapter.local(self.j.0)?;
+        update_list_count(
+            &list.count,
+            &list.jump,
+            count,
+            || self.first_visible_on(view),
+            || list.row_layout.invalidate(),
+            || self.j.void(adapter.0.ptr, ADAPTER, c"notifyDataSetChanged", c"()V", &[]),
+            |next| self.screen.layout.count_written(list.id, next),
+        )
+    }
+
+    // Imperative Ui::list_changed retains its existing report-and-return API.
     pub(super) fn change_list(&self, id: i32, count: u32) {
-        self.on_list(id, |list, _| {
-            let adapter = list.adapter.local(self.j.0)?;
-            let count = count.min(i32::MAX as u32);
-            let old = list.count.replace(count as i32);
-            list.row_layout.invalidate();
-            if count == 0 {
-                list.jump.set(None);
-            } else if let Some(index) = list.jump.get() {
-                list.jump.set(Some(index.min(count - 1)));
-            } else if count < old as u32 && self.first_visible(id) >= count {
-                list.jump.set(Some(count - 1));
-            }
-            self.j
-                .void(adapter.0.ptr, ADAPTER, c"notifyDataSetChanged", c"()V", &[])?;
-            self.screen.layout.count_written(id, count);
-            Ok(())
-        })
+        self.on_list(id, |list, view| self.change_list_on(list, view, count));
+    }
+
+    // A declarative patch must not swallow an adapter failure. Let the
+    // existing reconciliation error path repair the partially applied mount.
+    pub(super) fn patch_list_count(&self, id: i32, count: u32) -> Result<()> {
+        let list = self.list_for_id(id).ok_or(Error::NullResult("mounted ListView"))?;
+        let view = list.view.local(self.j.0)?;
+        self.change_list_on(&list, view.0.ptr, count)
     }
     pub(super) fn scroll_list(&self, id: i32, index: u32) {
         self.on_list(id, |list, p| {
@@ -872,28 +874,30 @@ impl Frame<'_, '_> {
         })
     }
     pub(super) fn first_visible(&self, id: i32) -> u32 {
-        self.on_list(id, |_, p| {
-            let env = self.j.0;
-            let ty = env.find_class(ITEMS)?;
-            let mid = method_id(
-                env,
-                &ty,
-                c"getFirstVisiblePosition",
-                c"()I",
-                "first visible",
-            )?;
-            let table = env.ready_table()?;
-            let result = unsafe {
-                let call = addr_of!((*table).call_int_method_a)
-                    .read()
-                    .ok_or(Error::MissingFunction("CallIntMethodA"))?;
-                call(env.ptr.as_ptr(), p.as_ptr(), mid.as_ptr(), ptr::null())
-            };
-            if env.exception_pending()? {
-                return Err(Error::PendingException);
-            }
-            Ok(result.max(0) as u32)
-        })
+        self.on_list(id, |_, p| self.first_visible_on(p))
+    }
+
+    fn first_visible_on(&self, p: Obj) -> Result<u32> {
+        let env = self.j.0;
+        let ty = env.find_class(ITEMS)?;
+        let mid = method_id(
+            env,
+            &ty,
+            c"getFirstVisiblePosition",
+            c"()I",
+            "first visible",
+        )?;
+        let table = env.ready_table()?;
+        let result = unsafe {
+            let call = addr_of!((*table).call_int_method_a)
+                .read()
+                .ok_or(Error::MissingFunction("CallIntMethodA"))?;
+            call(env.ptr.as_ptr(), p.as_ptr(), mid.as_ptr(), ptr::null())
+        };
+        if env.exception_pending()? {
+            return Err(Error::PendingException);
+        }
+        Ok(result.max(0) as u32)
     }
     pub(super) fn at_end(&self, id: i32) -> bool {
         self.on_list(id, |_, p| at_end_view(self.j.0, p))
