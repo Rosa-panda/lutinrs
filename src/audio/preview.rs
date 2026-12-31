@@ -1,3 +1,4 @@
+use super::Pcm16Source;
 use std::io;
 
 /// Play a selection of interleaved mono or stereo PCM16 on a worker thread (Android API 26+).
@@ -14,13 +15,61 @@ use std::io;
 ///
 /// An empty selection or cancellation returns `Ok(())` without forcing a final
 /// progress update. Playback stalls time out. Non-Android playback returns
-/// [`io::ErrorKind::Unsupported`].
+/// [`io::ErrorKind::Unsupported`]. See [`play_pcm16_stream`] for on-demand rendering.
 #[doc(alias = "preview")]
 #[doc(alias = "playback")]
 pub fn play_pcm16(
     sample_rate: u32,
     channels: u16,
     samples: &[i16],
+    canceled: impl Fn() -> bool,
+    progress: impl FnMut(u64),
+) -> io::Result<()> {
+    play(
+        sample_rate,
+        channels,
+        Pcm16Source::Slice(samples),
+        canceled,
+        progress,
+    )
+}
+
+/// Plays mono or stereo PCM16 rendered in blocks on a worker thread (Android API 26+).
+///
+/// Supply the sample rate in Hz and total output `frames`. `render` receives the
+/// first output frame (starting at zero) and a zeroed slice of whole interleaved
+/// frames. Calls are consecutive, advancing by `block.len() / channels` frames.
+/// Rendering runs ahead of playback with bounded storage. All callbacks run on
+/// the calling thread, never on the real-time audio thread. Return promptly to
+/// avoid underruns. A render error ends playback and is returned to the caller.
+///
+/// As in [`play_pcm16`], `progress` tracks played frames, not queued frames.
+/// Empty input or cancellation returns `Ok(())` without forcing a final update.
+/// Playback stalls time out; non-Android playback returns [`io::ErrorKind::Unsupported`].
+/// No permission or Cargo feature is required. The caller manages audio focus.
+#[doc(alias = "preview")]
+#[doc(alias = "streaming")]
+pub fn play_pcm16_stream(
+    sample_rate: u32,
+    channels: u16,
+    frames: u64,
+    mut render: impl FnMut(u64, &mut [i16]) -> io::Result<()>,
+    canceled: impl Fn() -> bool,
+    progress: impl FnMut(u64),
+) -> io::Result<()> {
+    play(
+        sample_rate,
+        channels,
+        Pcm16Source::stream(frames, &mut render),
+        canceled,
+        progress,
+    )
+}
+
+fn play(
+    sample_rate: u32,
+    channels: u16,
+    source: Pcm16Source<'_>,
     canceled: impl Fn() -> bool,
     progress: impl FnMut(u64),
 ) -> io::Result<()> {
@@ -31,18 +80,19 @@ pub fn play_pcm16(
             "PCM16 needs a positive sample rate that fits in an AAudio int32",
         ));
     }
-    if !matches!(channels, 1 | 2) || !samples.len().is_multiple_of(channels) {
+    if !matches!(channels, 1 | 2) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "provide whole interleaved PCM16 frames with one or two channels",
         ));
     }
-    if samples.is_empty() || canceled() {
+    let frames = source.frames(channels)?;
+    if frames == 0 || canceled() {
         return Ok(());
     }
     #[cfg(target_os = "android")]
     {
-        play(sample_rate, channels, samples, canceled, progress)
+        play_android(sample_rate, channels, frames, source, canceled, progress)
     }
     #[cfg(not(target_os = "android"))]
     {
@@ -54,11 +104,41 @@ pub fn play_pcm16(
     }
 }
 
+// Limit each pass to the initial free space so even a slow renderer returns
+// control to the playback clock. A false result means cancellation.
+#[cfg(any(target_os = "android", test))]
+fn refill(
+    producer: &mut super::PcmProducer<i16>,
+    source: &mut Pcm16Source<'_>,
+    total: u64,
+    submitted: &mut u64,
+    canceled: &impl Fn() -> bool,
+) -> io::Result<bool> {
+    let mut room = producer.free_frames();
+    while *submitted < total && room != 0 {
+        if canceled() {
+            return Ok(false);
+        }
+        let block = source.block(*submitted, producer.channels())?;
+        if canceled() {
+            return Ok(false);
+        }
+        let written = producer.push(block).map_err(io::Error::other)?;
+        if written == 0 {
+            break;
+        }
+        *submitted += written as u64;
+        room = room.saturating_sub(written);
+    }
+    Ok(true)
+}
+
 #[cfg(target_os = "android")]
-fn play(
+fn play_android(
     sample_rate: u32,
     channels: usize,
-    samples: &[i16],
+    total: u64,
+    mut source: Pcm16Source<'_>,
     canceled: impl Fn() -> bool,
     mut progress: impl FnMut(u64),
 ) -> io::Result<()> {
@@ -67,7 +147,6 @@ fn play(
 
     const POLL: Duration = Duration::from_millis(10);
     const STALL: Duration = Duration::from_secs(3);
-    let total = (samples.len() / channels) as u64;
     let (mut producer, mut stream) = open_output::<i16>(OutputConfig {
         sample_rate_hz: sample_rate,
         channels,
@@ -75,22 +154,15 @@ fn play(
         usage: AudioUsage::Media,
     })
     .map_err(io::Error::other)?;
-    let mut submitted = producer.push(samples).map_err(io::Error::other)?;
-    if canceled() {
+    let mut submitted = 0;
+    if !refill(&mut producer, &mut source, total, &mut submitted, &canceled)? || canceled() {
         return stream.close().map_err(io::Error::other);
     }
     stream.request_start().map_err(io::Error::other)?;
     let mut head = Playhead::default();
     let mut reported = 0;
     let mut advanced = Instant::now();
-    loop {
-        if canceled() {
-            // Stop would drain queued audio. Pause instead and retire the stream.
-            if reported < total {
-                let _ = stream.request_pause();
-            }
-            break;
-        }
+    while !canceled() {
         if let Some(error) = stream.callback_error() {
             return Err(io::Error::other(error));
         }
@@ -102,14 +174,12 @@ fn play(
             PlaybackState::Stopped if reported == total => break,
             PlaybackState::Stopping if reported == total => {}
             PlaybackState::Starting | PlaybackState::Started if reported < total => {
-                if submitted < total as usize {
-                    submitted += producer
-                        .push(&samples[submitted * channels..])
-                        .map_err(io::Error::other)?;
+                if !refill(&mut producer, &mut source, total, &mut submitted, &canceled)? {
+                    break;
                 }
                 let queued = producer.capacity_frames() - producer.free_frames();
                 // A concurrent callback fault can close the ring and zero free_frames.
-                let rendered = submitted.saturating_sub(queued) as u64;
+                let rendered = submitted.saturating_sub(queued as u64);
                 let queue = stream.sample_native_queue().map_err(io::Error::other)?;
                 let played = match stream.playback_timestamp() {
                     Ok(Some(stamp)) => stamp.frame_position,
@@ -143,6 +213,10 @@ fn play(
             ));
         }
         std::thread::sleep(POLL);
+    }
+    if reported < total {
+        // Stop would drain queued audio on cancellation. Pause and retire instead.
+        let _ = stream.request_pause();
     }
     stream.close().map_err(io::Error::other)
 }
@@ -185,6 +259,55 @@ mod tests {
         }
         play_pcm16(48000, 2, &[1, 2], || true, |_| panic!()).unwrap();
         play_pcm16(48000, 1, &[], || false, |_| panic!()).unwrap();
+        play_pcm16_stream(48000, 2, u64::MAX, |_, _| panic!(), || true, |_| panic!()).unwrap();
+        play_pcm16_stream(48000, 1, 0, |_, _| panic!(), || false, |_| panic!()).unwrap();
+    }
+
+    #[test]
+    fn short_ring_pushes_keep_the_unwritten_stereo_tail_across_wraps() {
+        let (mut producer, mut consumer) = crate::audio::pcm_ring(1024, 2).unwrap();
+        let total = 4103;
+        let mut next = 0;
+        let mut render = |start, block: &mut [i16]| {
+            assert_eq!(start, next);
+            assert!(block.len().is_multiple_of(2));
+            for (i, sample) in block.iter_mut().enumerate() {
+                *sample = (start as usize * 2 + i + 1) as i16;
+            }
+            next += (block.len() / 2) as u64;
+            Ok(())
+        };
+        let mut source = Pcm16Source::stream(total, &mut render);
+        let mut submitted = 0;
+        let mut output = vec![0; total as usize * 2];
+        for chunk in output.chunks_mut(613 * 2) {
+            assert!(refill(&mut producer, &mut source, total, &mut submitted, &|| false).unwrap());
+            assert_eq!(consumer.render(chunk).unwrap(), chunk.len() / 2);
+        }
+        assert_eq!((submitted, next), (total, total));
+        assert!(output.into_iter().eq(1..=2 * total as i16));
+    }
+
+    #[test]
+    fn cancel_during_render_does_not_publish_the_block() {
+        let (mut producer, _consumer) = crate::audio::pcm_ring(8, 1).unwrap();
+        let canceled = std::cell::Cell::new(false);
+        let mut render = |_, _: &mut [i16]| {
+            canceled.set(true);
+            Ok(())
+        };
+        let mut source = Pcm16Source::stream(u64::MAX, &mut render);
+        let mut submitted = 0;
+        assert!(!refill(
+            &mut producer,
+            &mut source,
+            u64::MAX,
+            &mut submitted,
+            &|| canceled.get()
+        )
+        .unwrap());
+        assert_eq!(submitted, 0);
+        assert_eq!(producer.free_frames(), 8);
     }
 
     #[test]
