@@ -1,9 +1,42 @@
-//! Copy a sync-aligned H.264 selection and a premixed AAC track without decoding.
+//! Inspect video tracks or copy a sync-aligned H.264 selection and premixed AAC without decoding.
 
+use super::CodecColorTransfer;
 use std::{io, ops::Range};
+
+/// Compression format of the video track selected by [`video_clip_window`].
+/// Android API 28+, feature `media-codec`. This does not imply decoder availability.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum VideoCodec {
+    /// H.264 / AVC (`video/avc`).
+    Avc,
+    /// H.265 / HEVC (`video/hevc`).
+    Hevc,
+}
 
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+fn unsupported(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::Unsupported, message)
+}
+
+fn check_video_format(
+    codec: VideoCodec,
+    profile: Option<i32>,
+    transfer: Option<CodecColorTransfer>,
+) -> io::Result<()> {
+    // MediaCodecInfo profile numbers are codec-specific: 2 is HEVC Main 10
+    // but also ordinary AVC Main. An absent profile does not imply Main 10.
+    const HEVC_PROFILE_MAIN: i32 = 1;
+    if codec == VideoCodec::Hevc && profile.is_some_and(|p| p > 0 && p != HEVC_PROFILE_MAIN) {
+        return Err(unsupported("expected HEVC Main (8-bit SDR), not Main 10 or another profile"));
+    }
+    if matches!(transfer, Some(CodecColorTransfer::Pq | CodecColorTransfer::Hlg)) {
+        return Err(unsupported("HDR video requires tone mapping; use an SDR source"));
+    }
+    Ok(())
 }
 
 fn reordered() -> io::Error {
@@ -17,7 +50,7 @@ fn picture_window(duration_us: u64, first_us: i64) -> io::Result<Range<u64>> {
     let start = first_us.max(0) as u64;
     let end = duration_us.checked_add_signed(first_us)
         .filter(|&end| end > start && end <= i64::MAX as u64)
-        .ok_or_else(|| invalid("AVC has no visible duration or its timestamps overflow"))?;
+        .ok_or_else(|| invalid("video has no visible duration or its timestamps overflow"))?;
     Ok(start..end)
 }
 
@@ -135,7 +168,7 @@ impl Timeline {
 
 #[cfg(target_os = "android")]
 mod android {
-    use super::{invalid, reordered, Timeline, Track};
+    use super::{check_video_format, invalid, reordered, unsupported, Timeline, Track, VideoCodec};
     use crate::native::{
         mp4_explicit_track_end_supported, AacMediaExtractor, AtomicAvcAacMp4Muxer,
         AvcMediaExtractor, AvcSyncSeek, CodecFormat, ExtractedSample, MediaContainerError,
@@ -156,6 +189,20 @@ mod android {
         pub rotation: i32,
     }
 
+    /// Coded dimensions, duration, rotation and codec of the first video track.
+    /// Android API 28+, feature `media-codec`. Width and height are not swapped for rotation.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub struct VideoClipInfo {
+        pub width: u32,
+        pub height: u32,
+        /// Android track duration, including any pre-zero reference pictures.
+        /// Use the interval from [`video_clip_window`] for the visible duration.
+        pub duration_us: u64,
+        /// Clockwise degrees: 0, 90, 180 or 270.
+        pub rotation: i32,
+        pub codec: VideoCodec,
+    }
+
     fn container(error: MediaContainerError) -> io::Error {
         match error {
             MediaContainerError::Io(error) => error,
@@ -172,29 +219,64 @@ mod android {
                 invalid("invalid container or incompatible AVC/AAC track format")
             }
             MediaContainerError::EncryptedSample => {
-                invalid("remuxing requires unencrypted samples")
+                invalid("expected unencrypted media samples")
             }
             MediaContainerError::InvalidPacket => {
-                invalid("invalid media sample, timestamp or AVC framing")
+                invalid("invalid media sample, timestamp or video framing")
             }
             other => io::Error::other(other),
         }
     }
 
+    fn select_first_avc(source: &mut AvcMediaExtractor) -> Result<Option<CodecFormat>, MediaContainerError> {
+        for index in 0..source.track_count() {
+            match source.select_avc_track(index) {
+                Ok(format) => return Ok(Some(format)),
+                Err(MediaContainerError::InvalidFormat) => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(None)
+    }
+
     fn open_video(file: File) -> io::Result<(AvcMediaExtractor, CodecFormat)> {
         let len = file.metadata()?.len();
         let mut source = AvcMediaExtractor::new(file, 0, len).map_err(container)?;
-        for index in 0..source.track_count() {
-            if source
-                .track_format(index)
-                .map_err(container)?
-                .has_mime(c"video/avc")
-            {
-                let format = source.select_avc_track(index).map_err(container)?;
-                return Ok((source, format));
-            }
+        let format = select_first_avc(&mut source).map_err(container)?
+            .ok_or_else(|| invalid("expected an MP4 with an AVC (H.264) video track"))?;
+        Ok((source, format))
+    }
+
+    // Legacy preview looks for the first AVC track. Otherwise use the first
+    // video/* track, even if unsupported: decode_aac_pcm16 aligns to that track.
+    pub(in crate::native) fn open_video_source(
+        file: File,
+        avc_only: bool,
+    ) -> io::Result<(AvcMediaExtractor, CodecFormat, VideoCodec)> {
+        let len = file.metadata()?.len();
+        let mut source = AvcMediaExtractor::new(file, 0, len).map_err(io::Error::other)?;
+        if avc_only {
+            let format = select_first_avc(&mut source).map_err(io::Error::other)?
+                .ok_or_else(|| unsupported("file has no H.264 video track"))?;
+            return Ok((source, format, VideoCodec::Avc));
         }
-        Err(invalid("expected an MP4 with an AVC (H.264) video track"))
+        for index in 0..source.track_count() {
+            let mut track = source.track_format(index).map_err(io::Error::other)?;
+            let mime = track.mime().ok_or_else(|| invalid("missing track MIME type"))?;
+            let (format, codec) = match mime.to_bytes() {
+                b"video/avc" => (source.select_avc_track(index), VideoCodec::Avc),
+                b"video/hevc" => (source.select_hevc_track(index), VideoCodec::Hevc),
+                m if m.starts_with(b"video/") => {
+                    return Err(unsupported("expected AVC or HEVC as the first video track"));
+                }
+                m if !m.contains(&b'/') => return Err(invalid("invalid track MIME type")),
+                _ => continue,
+            };
+            let format = format.map_err(io::Error::other)?;
+            check_video_format(codec, format.int(c"profile"), format.video_color().transfer)?;
+            return Ok((source, format, codec));
+        }
+        Err(unsupported("file has no video track"))
     }
 
     fn open_audio(file: File) -> io::Result<(AacMediaExtractor, CodecFormat)> {
@@ -256,27 +338,73 @@ mod android {
     /// ```
     #[doc(alias = "video timeline")]
     pub fn avc_clip_window(file: File) -> io::Result<(AvcClipInfo, Range<u64>)> {
-        let (mut video, format) = open_video(file)?;
+        let (video, format) = open_video(file)?;
         let info = clip_info(&format)?;
+        Ok((info, visible_window(video, info.duration_us)?))
+    }
+
+    /// Read AVC (H.264) or HEVC (H.265) metadata and the visible range in absolute microseconds.
+    /// Android API 28+, feature `media-codec`; no permission needed for an open file.
+    /// On a worker, pass a regular MP4 file with an unencrypted first video sample.
+    /// Uses the first `video/*` track, as in [`crate::native::decode_aac_pcm16`];
+    /// an unsupported first video track is an error, not a reason to try the next.
+    ///
+    /// For SDR video. Rejects PQ/HLG transfer and HEVC profiles other than Main
+    /// (8-bit) when reported by Android. Missing profile or transfer metadata
+    /// is allowed. This does not inspect the bitstream to verify bit depth or
+    /// dynamic range, or check whether the device can decode the track.
+    ///
+    /// As with [`avc_clip_window`], the range assumes one continuous normal-speed
+    /// edit. It shifts the coded duration by the first presentation timestamp
+    /// and excludes pre-zero pictures. Add `visible.start` to relative seek times.
+    ///
+    /// ```no_run
+    /// use lutin_android_bridge::native::{video_clip_window, VideoCodec};
+    /// use std::{fs::File, io};
+    /// fn inspect(file: File) -> io::Result<(VideoCodec, u64)> {
+    ///     let (info, visible) = video_clip_window(file)?;
+    ///     Ok((info.codec, visible.end - visible.start))
+    /// }
+    /// ```
+    #[doc(alias = "hevc")]
+    #[doc(alias = "h265")]
+    #[doc(alias = "video metadata")]
+    pub fn video_clip_window(file: File) -> io::Result<(VideoClipInfo, Range<u64>)> {
+        let (video, format, codec) = super::open_video_source(file, false)?;
+        let info = video_info(&format, codec)?;
+        Ok((info, visible_window(video, info.duration_us)?))
+    }
+
+    fn visible_window(mut video: AvcMediaExtractor, duration_us: u64) -> io::Result<Range<u64>> {
         let first = video.peek_sample().map_err(container)?
-            .ok_or_else(|| invalid("AVC track has no samples"))?;
-        let visible = super::picture_window(info.duration_us, first.presentation_time_us)?;
-        Ok((info, visible))
+            .ok_or_else(|| invalid("video track has no samples"))?;
+        super::picture_window(duration_us, first.presentation_time_us)
     }
 
     fn clip_info(format: &CodecFormat) -> io::Result<AvcClipInfo> {
+        let info = video_info(format, VideoCodec::Avc)?;
+        Ok(AvcClipInfo {
+            width: info.width,
+            height: info.height,
+            duration_us: info.duration_us,
+            rotation: info.rotation,
+        })
+    }
+
+    fn video_info(format: &CodecFormat, codec: VideoCodec) -> io::Result<VideoClipInfo> {
         let dimension = |key| {
             format
                 .int(key)
                 .filter(|&v| v > 0)
                 .map(|v| v as u32)
-                .ok_or_else(|| invalid("missing or invalid AVC dimensions"))
+                .ok_or_else(|| invalid("missing or invalid video dimensions"))
         };
-        Ok(AvcClipInfo {
+        Ok(VideoClipInfo {
             width: dimension(c"width")?,
             height: dimension(c"height")?,
             duration_us: duration(format)?,
             rotation: orientation(format)? as i32,
+            codec,
         })
     }
 
@@ -565,11 +693,32 @@ mod android {
 }
 
 #[cfg(target_os = "android")]
-pub use android::{avc_clip_info, avc_clip_window, avc_sync_before, remux_avc_with_aac, AvcClipInfo};
+pub(super) use android::open_video_source;
+#[cfg(target_os = "android")]
+pub use android::{
+    avc_clip_info, avc_clip_window, avc_sync_before, remux_avc_with_aac, video_clip_window,
+    AvcClipInfo, VideoClipInfo,
+};
 
 #[cfg(test)]
 mod tests {
     use super::{Timeline, Track::*};
+
+    #[test]
+    fn profile_numbers_depend_on_codec_and_missing_tags_do_not_imply_hdr() {
+        use super::{check_video_format, CodecColorTransfer::*, VideoCodec::*};
+        use std::io::ErrorKind::Unsupported;
+
+        check_video_format(Avc, Some(2), Some(SdrVideo)).unwrap();
+        check_video_format(Hevc, Some(1), None).unwrap();
+        check_video_format(Hevc, None, None).unwrap();
+        for profile in [2, 4, 4096, 8192] {
+            assert_eq!(check_video_format(Hevc, Some(profile), None).unwrap_err().kind(), Unsupported);
+        }
+        for transfer in [Pq, Hlg] {
+            assert_eq!(check_video_format(Hevc, None, Some(transfer)).unwrap_err().kind(), Unsupported);
+        }
+    }
 
     #[test]
     fn visible_window_excludes_reference_frames_and_preserves_delayed_sync_times() {
