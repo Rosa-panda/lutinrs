@@ -393,6 +393,8 @@ pub(crate) struct SensorEpoch {
     handle: Option<i32>,
     started_nanos: i64,
     previous: Option<i64>,
+    /// On-change sensors may begin with the platform's cached last reading.
+    initial_cached: bool,
 }
 
 #[cfg(any(target_os = "android", test))]
@@ -402,12 +404,32 @@ impl SensorEpoch {
             handle,
             started_nanos,
             previous: None,
+            initial_cached: false,
+        }
+    }
+
+    /// Epoch for an on-change sensor (light, proximity, humidity, ambient
+    /// temperature). When another client already has such a sensor active,
+    /// SensorService delivers its cached last event to a new connection
+    /// with the original, pre-enable timestamp, and the HAL sends nothing
+    /// new until the value changes. Rejecting that event would leave the
+    /// app without any current value. Events before the start are accepted
+    /// only until the first event at or after the start; ordering is still
+    /// enforced, so later stale events are dropped. The owning queue drains
+    /// its own leftovers before enabling, so a pre-start event can only be
+    /// the platform's cached reading.
+    pub(crate) const fn on_change(handle: Option<i32>, started_nanos: i64) -> Self {
+        Self {
+            handle,
+            started_nanos,
+            previous: None,
+            initial_cached: true,
         }
     }
 
     pub(crate) fn accept(&mut self, handle: i32, timestamp: i64, xyz: [f32; 3]) -> bool {
         if self.handle.is_some_and(|expected| expected != handle)
-            || timestamp < self.started_nanos
+            || (timestamp < self.started_nanos && !self.initial_cached)
             || self.previous.is_some_and(|previous| timestamp < previous)
             || !xyz.into_iter().all(f32::is_finite)
         {
@@ -621,6 +643,24 @@ mod tests {
         assert!(restarted.accept(42, 2_000, value));
         let mut old_api = SensorEpoch::new(None, 1_000);
         assert!(old_api.accept(77, 1_001, value));
+    }
+
+    #[test]
+    fn on_change_epoch_keeps_the_cached_initial_reading_only() {
+        let value = [3.0, 0., 0.];
+        let mut epoch = SensorEpoch::on_change(Some(5), 1_000);
+        assert!(!epoch.accept(6, 400, value));
+        assert!(!epoch.accept(5, 400, [f32::INFINITY, 0., 0.]));
+        // Cached last reading, stamped before this enable.
+        assert!(epoch.accept(5, 400, value));
+        assert!(!epoch.accept(5, 300, value));
+        assert!(epoch.accept(5, 1_200, value));
+        // Once a live event arrived, older ones are stale again.
+        assert!(!epoch.accept(5, 900, value));
+        assert!(epoch.accept(5, 1_200, value));
+        let mut live_first = SensorEpoch::on_change(Some(5), 1_000);
+        assert!(live_first.accept(5, 1_000, value));
+        assert!(!live_first.accept(5, 999, value));
     }
 
     #[test]

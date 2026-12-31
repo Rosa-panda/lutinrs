@@ -210,6 +210,9 @@ impl ProximitySensorQueue<'_> {
         self.0.enable(policy)
     }
     pub fn disable(&mut self) -> Result<bool, SensorError> { self.0.disable() }
+    /// On-change sensors: the first sample after `enable` may be stamped
+    /// before the enable. It is the platform's cached last value, delivered
+    /// when another client already had the sensor active.
     pub fn read(&mut self, output: &mut [ProximitySample]) -> Result<SensorBatch, SensorError> {
         self.0.read(output, accept_proximity_sample)
     }
@@ -231,6 +234,9 @@ impl AmbientLightSensorQueue<'_> {
     pub fn disable(&mut self) -> Result<bool, SensorError> { self.0.disable() }
     /// Read up to 32 events, ignoring malformed, stale or unrelated events.
     /// Caller storage after the returned sample count is unchanged.
+    /// On-change sensors: the first sample after `enable` may be stamped
+    /// before the enable. It is the platform's cached last value, delivered
+    /// when another client already had the sensor active.
     pub fn read(&mut self, output: &mut [AmbientLightSample]) -> Result<SensorBatch, SensorError> {
         self.0.read(output, accept_ambient_light_sample)
     }
@@ -349,6 +355,9 @@ impl HumiditySensorQueue<'_> {
     }
     pub fn disable(&mut self) -> Result<bool, SensorError> { self.0.disable() }
     /// Read valid percent values without clamping or writing unused output.
+    /// On-change sensors: the first sample after `enable` may be stamped
+    /// before the enable. It is the platform's cached last value, delivered
+    /// when another client already had the sensor active.
     pub fn read(&mut self, output: &mut [HumiditySample]) -> Result<SensorBatch, SensorError> {
         self.0.read(output, accept_humidity_sample)
     }
@@ -368,6 +377,9 @@ impl AmbientTemperatureSensorQueue<'_> {
     }
     pub fn disable(&mut self) -> Result<bool, SensorError> { self.0.disable() }
     /// Read ambient Celsius values; valid values below zero are retained.
+    /// On-change sensors: the first sample after `enable` may be stamped
+    /// before the enable. It is the platform's cached last value, delivered
+    /// when another client already had the sensor active.
     pub fn read(&mut self, output: &mut [AmbientTemperatureSample]) -> Result<SensorBatch, SensorError> {
         self.0.read(output, accept_ambient_temperature_sample)
     }
@@ -441,9 +453,36 @@ impl<'owner> SingleSensorQueue<'owner> {
         let start = TimerClock::BootTime.now()
             .map_err(|error| SensorError::EpochClockUnavailable(error.raw_os_error()))?;
         let start = i64::try_from(start.as_nanos()).map_err(|_| SensorError::EpochTimestampOverflow)?;
+        // SAFETY: live system-owned sensor selected from this manager.
+        let on_change = MotionReportingMode::from(unsafe { ASensor_getReportingMode(sensor.as_ptr()) })
+            == MotionReportingMode::OnChange;
+        if on_change {
+            // Leftovers of an earlier enable on this queue must not pass as
+            // the platform's cached initial reading accepted below.
+            Self::drain_pending(queue)?;
+        }
         let result = apply(queue, sensor)?;
-        self.enabled = Some((sensor, SensorEpoch::new(handle, start)));
+        let epoch = if on_change { SensorEpoch::on_change(handle, start) } else { SensorEpoch::new(handle, start) };
+        self.enabled = Some((sensor, epoch));
         Ok(result)
+    }
+
+    /// Discard events already queued while no sensor is enabled. Bounded so
+    /// a misbehaving queue cannot hold the worker.
+    fn drain_pending(queue: NonNull<Queue>) -> Result<(), SensorError> {
+        let mut events: [MaybeUninit<RawEvent>; MAX_READ] = [const { MaybeUninit::uninit() }; MAX_READ];
+        for _ in 0..64 {
+            // SAFETY: exact NDK queue; writable storage for MAX_READ records,
+            // which are discarded without being read.
+            let n = unsafe { ASensorEventQueue_getEvents(queue.as_ptr(), events.as_mut_ptr().cast(), MAX_READ) };
+            if n < 0 {
+                return Err(SensorError::Native { operation: "ASensorEventQueue_getEvents", code: n as i32 });
+            }
+            if (n as usize) < MAX_READ {
+                return Ok(());
+            }
+        }
+        Ok(())
     }
 
     pub fn disable(&mut self) -> Result<bool, SensorError> {
