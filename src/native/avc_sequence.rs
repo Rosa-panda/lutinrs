@@ -147,7 +147,7 @@ impl VideoSequence {
             self.decoder = Some((index, decoder));
         }
         let decoder = &mut self.decoder.as_mut().expect("decoder opened above").1;
-        let frame = decoder.frame_at(source_time, canceled)?;
+        let frame = decoder.frame_ref_at(source_time, canceled)?;
         super::fit_rgba(
             &frame.rgba,
             (frame.width, frame.height),
