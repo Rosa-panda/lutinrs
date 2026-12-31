@@ -277,6 +277,9 @@ pub(crate) mod utf16;
 #[path = "raw/widget_canvas.rs"]
 pub mod vector;
 pub use vector::{Canvas, Paint, Path, Pointer, PointerPhase};
+#[path = "raw/widget_viewport.rs"]
+mod viewport;
+pub use viewport::TimelineViewport;
 #[path = "raw/ui_services.rs"]
 pub(crate) mod services;
 pub use services::Notifier;
