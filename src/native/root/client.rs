@@ -10,7 +10,7 @@ use std::{
     io::{self, Read, Write},
     os::fd::AsRawFd,
     path::Path,
-    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio},
     sync::{
         atomic::{AtomicU32, AtomicU64, Ordering},
         mpsc::{channel, sync_channel, Sender, SyncSender},
@@ -32,6 +32,30 @@ struct DlInfo {
 unsafe extern "C" {
     fn dladdr(address: *const c_void, info: *mut DlInfo) -> c_int;
     fn getuid() -> u32;
+}
+/// What `su` wrote to stderr before closing stdout, at most 4 KiB. Bounded in
+/// time too: a su daemon or a grandchild may keep stderr open after stdout
+/// closed, and a blocking read would then never return.
+fn refusal(errors: Option<ChildStderr>) -> String {
+    let Some(errors) = errors else {
+        return String::new();
+    };
+    let until = Instant::now() + Duration::from_secs(1);
+    let mut text = Vec::new();
+    let mut chunk = [0u8; 1024];
+    while text.len() < 4096 {
+        let left = until.saturating_duration_since(Instant::now()).as_millis() as i32;
+        if left <= 0 {
+            break;
+        }
+        match read_some(errors.as_raw_fd(), &mut chunk, left) {
+            Ok(None) => continue,
+            Ok(Some(n)) if n > 0 => text.extend_from_slice(&chunk[..n]),
+            _ => break,
+        }
+    }
+    text.truncate(4096);
+    String::from_utf8_lossy(&text).trim().to_owned()
 }
 /// The helper lies next to the library this code was loaded from.
 fn helper() -> Result<String, RootError> {
@@ -287,7 +311,43 @@ impl Root {
                 io::ErrorKind::PermissionDenied => RootError::Denied(e.to_string()),
                 _ => e.into(),
             })?;
-        let (input, output, mut errors) =
+        let (input, output, errors) = match Self::handshake(&mut child, cancel) {
+            Ok(pipes) => pipes,
+            Err(e) => {
+                // Every way out of the handshake ends here: the pipes are
+                // already closed, so kill and reap instead of leaving a zombie.
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e);
+            }
+        };
+        // Keep draining: a full stderr pipe would block the helper.
+        if let Some(mut e) = errors {
+            thread::spawn(move || io::copy(&mut e, &mut io::sink()));
+        }
+        let channel = Arc::new(Channel {
+            input: Mutex::new(Some(input)),
+            child: Mutex::new(Some(child)),
+            routes: Mutex::default(),
+            sequence: AtomicU32::new(1),
+        });
+        let weak = Arc::downgrade(&channel);
+        if let Err(e) = thread::Builder::new()
+            .name("root-channel".into())
+            .spawn(move || receive(output, weak))
+        {
+            channel.close(); // closes stdin and reaps the helper
+            return Err(e.into());
+        }
+        Ok(Self(channel))
+    }
+    /// Wait for the helper's greeting. On error the pipes are dropped and the
+    /// caller kills and reaps the child.
+    fn handshake(
+        child: &mut Child,
+        cancel: &impl Fn() -> bool,
+    ) -> Result<(ChildStdin, ChildStdout, Option<ChildStderr>), RootError> {
+        let (input, output, errors) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take());
         let (Some(input), Some(output)) = (input, output) else {
             return Err(io::Error::other("无法打开助手管道").into());
@@ -295,54 +355,32 @@ impl Root {
         let mut hello = [0; HELLO.len()];
         let mut have = 0;
         let until = Instant::now() + Duration::from_secs(60);
-        let failed = loop {
+        loop {
             if cancel() {
-                break RootError::Canceled;
+                return Err(RootError::Canceled);
             }
             if Instant::now() > until {
-                break RootError::Denied("一分钟内没有答复".into());
+                return Err(RootError::Denied("一分钟内没有答复".into()));
             }
             match read_some(output.as_raw_fd(), &mut hello[have..], 100)? {
                 None => continue,
                 Some(0) => {
-                    let mut text = String::new();
-                    if let Some(e) = &mut errors {
-                        let _ = e.take(4096).read_to_string(&mut text);
-                    }
-                    let text = text.trim();
-                    break RootError::Denied(if text.is_empty() {
+                    let text = refusal(errors);
+                    return Err(RootError::Denied(if text.is_empty() {
                         "请求被拒绝".into()
                     } else {
-                        text.into()
-                    });
+                        text
+                    }));
                 }
                 Some(n) => have += n,
             }
             if have == hello.len() {
                 if &hello == HELLO {
-                    // Keep draining: a full stderr pipe would block the helper.
-                    if let Some(mut e) = errors {
-                        thread::spawn(move || io::copy(&mut e, &mut io::sink()));
-                    }
-                    let channel = Arc::new(Channel {
-                        input: Mutex::new(Some(input)),
-                        child: Mutex::new(Some(child)),
-                        routes: Mutex::default(),
-                        sequence: AtomicU32::new(1),
-                    });
-                    let weak = Arc::downgrade(&channel);
-                    thread::Builder::new()
-                        .name("root-channel".into())
-                        .spawn(move || receive(output, weak))?;
-                    return Ok(Self(channel));
+                    return Ok((input, output, errors));
                 }
-                break RootError::Denied("su 返回了无法识别的内容".into());
+                return Err(RootError::Denied("su 返回了无法识别的内容".into()));
             }
-        };
-        drop(input);
-        let _ = child.kill();
-        let _ = child.wait();
-        Err(failed)
+        }
     }
     /// False once the helper is gone; open a new channel then.
     pub fn is_open(&self) -> bool {
@@ -571,5 +609,45 @@ impl Drop for PacketReply {
         } else {
             PacketVerdict::Drop
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn start(script: &str) -> (Result<Root, RootError>, Duration) {
+        let begun = Instant::now();
+        let result = Root::start(Command::new("sh").arg("-c").arg(script), &|| false);
+        (result, begun.elapsed())
+    }
+
+    #[test]
+    fn refusal_is_read_even_if_stderr_stays_open() {
+        // stdout closes when sh exits; a background process keeps stderr open.
+        let (result, took) = start("echo denied >&2; sleep 4 >/dev/null </dev/null & exit 1");
+        match result {
+            Err(RootError::Denied(text)) => assert_eq!(text, "denied"),
+            Err(e) => panic!("unexpected error {e}"),
+            Ok(_) => panic!("unexpected success"),
+        }
+        assert!(took < Duration::from_secs(3), "took {took:?}");
+    }
+
+    #[test]
+    fn unrecognised_greeting_kills_the_child() {
+        let (result, took) = start("printf XXXXXXXX; exec sleep 5");
+        assert!(matches!(result, Err(RootError::Denied(_))));
+        assert!(took < Duration::from_secs(3), "took {took:?}");
+    }
+
+    #[test]
+    fn cancel_kills_the_child() {
+        let begun = Instant::now();
+        let result = Root::start(Command::new("sleep").arg("5"), &|| {
+            begun.elapsed() > Duration::from_millis(200)
+        });
+        assert!(matches!(result, Err(RootError::Canceled)));
+        assert!(begun.elapsed() < Duration::from_secs(3));
     }
 }
