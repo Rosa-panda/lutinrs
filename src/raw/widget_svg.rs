@@ -153,6 +153,13 @@ fn arc(out:&mut Vec<Verb>,a:Point,b:Point,radii:Point,angle:f32,large:bool,sweep
     let (cx,cy)=(y*d,-x*d);
     let start=(y-cy).atan2(x-cx);let mut delta=(-y-cy).atan2(-x-cx)-start;
     if sweep && delta<0.{delta+=std::f64::consts::TAU;}else if !sweep && delta>0.{delta-=std::f64::consts::TAU;}
+    // For distinct endpoints with a tiny normalized chord, both atan2
+    // values can round to the same angle. The requested large arc still
+    // goes almost all the way around the ellipse, not zero degrees.
+    // The missing angle is below the resolution of this subtraction.
+    if large && delta == 0. {
+        delta = if sweep { std::f64::consts::TAU } else { -std::f64::consts::TAU };
+    }
     let n=(delta.abs()/std::f64::consts::FRAC_PI_2).ceil().clamp(1.,4.) as usize;
     if n > MAX_VERBS - out.len() { return Err(TOO_LONG.into()); }
     let step=delta/n as f64;let t=4./3.*(step/4.).tan();
@@ -212,6 +219,29 @@ mod tests {
         ]);
         let path=Path::svg("M1 2 A0 0 0 0 1 1 2").unwrap();
         assert_eq!(path.verbs(),&[Verb::Move((1.,2.))]);
+    }
+
+
+    #[test]
+    fn almost_coincident_distinct_endpoints_keep_the_requested_large_arc() {
+        // Distinct f32 endpoints, but normalized angular separation is
+        // smaller than one f64 ulp near pi/2. Both atan2 results coincide.
+        for radius in [1e6_f32, 1e9] {
+            for end in [1e-12_f32, 1e-10] {
+                for sweep in [0, 1] {
+                    let path = Path::svg(&format!("M0 0 A{radius} {radius} 0 1 {sweep} {end} 0")).unwrap();
+                    let verbs = path.verbs();
+                    assert_eq!(verbs.len(), 5, "four quadrants: radius={radius}, end={end}, sweep={sweep}");
+                    assert!(matches!(verbs[4], Verb::Cubic(_, _, p) if p == (end, 0.)));
+                    let Verb::Cubic(_, _, halfway) = verbs[2] else { panic!("missing midpoint") };
+                    let side = if sweep == 1 { -1. } else { 1. };
+                    assert!((halfway.1 * side - 2. * radius).abs() <= radius * 1e-5, "{halfway:?}");
+                    let small = Path::svg(&format!("M0 0 A{radius} {radius} 0 0 {sweep} {end} 0")).unwrap();
+                    assert_eq!(small.verbs().len(), 2);
+                    assert!(matches!(small.verbs()[1], Verb::Cubic(_, _, p) if p == (end, 0.)));
+                }
+            }
+        }
     }
 
     #[test]
