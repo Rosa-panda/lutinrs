@@ -92,7 +92,10 @@ check_callback() {
         --ez lutinrs-test-virtual-sensor true --ez lutinrs-smoke-bool true --ez lutinrs-smoke-false false \
         --ez lutinrs-test-no-strict-seals "$simulate_missing_seals" \
         --el lutinrs-smoke-long -9876543210123 \
-        --ei lutinrs-smoke-count -17 --es lutinrs-smoke-text callback-fixture | tr -d '\r')
+        --ei lutinrs-smoke-count -17 --es lutinrs-smoke-text callback-fixture | tr -d '\r') || {
+        printf 'am start -W failed or timed out for %s.\n' "$launch" >&2
+        return 1
+    }
     printf '%s\n' "$start" >&2
     grep -q '^Status: ok$' <<< "$start" || {
         printf 'am start did not report Status: ok for %s.\n' "$launch" >&2
