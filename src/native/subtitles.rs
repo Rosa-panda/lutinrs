@@ -155,14 +155,22 @@ pub fn parse_srt(input: &str) -> io::Result<Vec<SubtitleCue>> {
     Ok(cues)
 }
 
-fn timestamp(ms: u64) -> String {
-    format!(
-        "{:02}:{:02}:{:02},{:03}",
-        ms / 3_600_000,
-        ms / 60_000 % 60,
-        ms / 1000 % 60,
-        ms % 1000
-    )
+// Write the timestamp directly into the export buffer rather than allocating
+// two temporary strings for every cue.
+struct Timestamp(u64);
+
+impl core::fmt::Display for Timestamp {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let ms = self.0;
+        write!(
+            f,
+            "{:02}:{:02}:{:02},{:03}",
+            ms / 3_600_000,
+            ms / 60_000 % 60,
+            ms / 1000 % 60,
+            ms % 1000
+        )
+    }
 }
 
 /// Exports SubRip subtitles in slice order, numbered from one, as UTF-8 with LF and no BOM.
@@ -200,8 +208,8 @@ pub fn write_srt(mut writer: impl Write, cues: &[SubtitleCue]) -> io::Result<()>
         writeln!(
             output,
             "{number}\n{} --> {}",
-            timestamp(cue.start_us / 1000),
-            timestamp(end_ms)
+            Timestamp(cue.start_us / 1000),
+            Timestamp(end_ms)
         )?;
         line += 2;
         let mut chars = 0;
@@ -263,6 +271,28 @@ mod tests {
             parse_srt(&srt).unwrap(),
             [cue(0, 1000, "c"), cue(3_599_999_000, 3_600_001_000, "a\nb")]
         );
+    }
+
+    #[test]
+    fn exports_long_hours_and_largest_representable_rounded_end() {
+        let max_ms = u64::MAX / 1000;
+        let start = 360_000_000_001;
+        let cues = [
+            cue(start, start + 1, "A"),
+            cue((max_ms - 1) * 1000 + 999, max_ms * 1000, "B"),
+        ];
+        let mut output = Vec::new();
+        write_srt(&mut output, &cues).unwrap();
+        let srt = String::from_utf8(output).unwrap();
+        assert!(srt.starts_with("1\n100:00:00,000 --> 100:00:00,001\nA\n\n"));
+        assert_eq!(
+            parse_srt(&srt).unwrap(),
+            [cue(start / 1000 * 1000, (start + 1).div_ceil(1000) * 1000, "A"),
+             cue((max_ms - 1) * 1000, max_ms * 1000, "B")]
+        );
+        output = Vec::new();
+        assert!(write_srt(&mut output, &[cue(0, max_ms * 1000 + 1, "A")]).is_err());
+        assert!(output.is_empty());
     }
 
     #[test]
