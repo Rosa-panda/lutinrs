@@ -5,8 +5,8 @@ use super::{
     AMediaCodec_releaseOutputBuffer, BufferInfo, Codec, CodecFormat, CodecPacketInfo, CodecRenderReports, InputResult,
     MediaCodecError, NativeAudioCodec, AGAIN, BUFFERS_CHANGED, FORMAT_CHANGED,
 };
-use crate::native::{NativeWindow, TimerClock, TimerDeadline};
-use core::{ffi::{c_void, CStr}, marker::PhantomData};
+use crate::native::{AppYuvReader, NativeWindow, TimerClock, TimerDeadline, YuvConsumer};
+use core::ffi::{c_void, CStr};
 use std::time::Duration;
 
 #[link(name = "mediandk")]
@@ -60,7 +60,13 @@ pub struct NativeAvcSurfaceDecoder<'window> {
     // methods are not exposed for a surface codec.
     core: NativeAudioCodec,
     saw_output: bool,
-    _window: PhantomData<&'window mut NativeWindow>,
+    // Drop the codec before releasing its native producer and consumer.
+    target: DecoderTarget<'window>,
+}
+
+enum DecoderTarget<'window> {
+    Window(&'window mut NativeWindow),
+    Reader(Box<AppYuvReader>),
 }
 
 /// Results of synchronous output polling; format and buffer changes are
@@ -81,7 +87,7 @@ impl<'window> NativeAvcSurfaceDecoder<'window> {
         window: &'window mut NativeWindow,
         config: AvcSurfaceConfig<'_>,
     ) -> Result<Self, MediaCodecError> {
-        Self::open(window, config, None)
+        Self::open(DecoderTarget::Window(window), config, None)
     }
 
     /// Open a specific AVC decoder. Never silently retry with a different component.
@@ -90,14 +96,19 @@ impl<'window> NativeAvcSurfaceDecoder<'window> {
         config: AvcSurfaceConfig<'_>,
         name: &CStr,
     ) -> Result<Self, MediaCodecError> {
-        Self::open(window, config, Some(name))
+        Self::open(DecoderTarget::Window(window), config, Some(name))
     }
 
     fn open(
-        window: &'window mut NativeWindow,
+        mut target: DecoderTarget<'window>,
         config: AvcSurfaceConfig<'_>,
         name: Option<&CStr>,
     ) -> Result<Self, MediaCodecError> {
+        // Only the native handle goes to MediaCodec, never a Rust reference.
+        let window = match &mut target {
+            DecoderTarget::Window(window) => &mut **window,
+            DecoderTarget::Reader(reader) => reader.split().0,
+        };
         if window.is_poisoned() {
             return Err(MediaCodecError::Poisoned);
         }
@@ -113,7 +124,7 @@ impl<'window> NativeAvcSurfaceDecoder<'window> {
             render_registered: false,
             core,
             saw_output: false,
-            _window: PhantomData,
+            target,
         })
     }
 
@@ -123,7 +134,7 @@ impl<'window> NativeAvcSurfaceDecoder<'window> {
         window: &'window mut NativeWindow,
         format: &CodecFormat,
     ) -> Result<Self, MediaCodecError> {
-        Self::open_track(window, format, None)
+        Self::open_track(DecoderTarget::Window(window), format, None)
     }
 
     /// Like `from_track_format`, using only the requested component.
@@ -132,11 +143,26 @@ impl<'window> NativeAvcSurfaceDecoder<'window> {
         format: &CodecFormat,
         name: &CStr,
     ) -> Result<Self, MediaCodecError> {
-        Self::open_track(window, format, Some(name))
+        Self::open_track(DecoderTarget::Window(window), format, Some(name))
+    }
+
+    pub(in crate::native) fn with_yuv_reader(
+        reader: AppYuvReader,
+        format: &CodecFormat,
+        name: Option<&CStr>,
+    ) -> Result<Self, MediaCodecError> {
+        Self::open_track(DecoderTarget::Reader(Box::new(reader)), format, name)
+    }
+
+    pub(in crate::native) fn yuv_consumer(&mut self) -> Result<YuvConsumer<'_>, MediaCodecError> {
+        match &mut self.target {
+            DecoderTarget::Reader(reader) => Ok(reader.split().1),
+            DecoderTarget::Window(_) => Err(MediaCodecError::InvalidConfig),
+        }
     }
 
     fn open_track(
-        window: &'window mut NativeWindow,
+        target: DecoderTarget<'window>,
         format: &CodecFormat,
         name: Option<&CStr>,
     ) -> Result<Self, MediaCodecError> {
@@ -156,7 +182,7 @@ impl<'window> NativeAvcSurfaceDecoder<'window> {
             .buffer(c"csd-1", 65_536)?
             .ok_or(MediaCodecError::InvalidConfig)?;
         Self::open(
-            window,
+            target,
             AvcSurfaceConfig {
                 width: dimension(c"width")?,
                 height: dimension(c"height")?,
@@ -259,7 +285,7 @@ impl<'window> NativeAvcSurfaceDecoder<'window> {
             render_registered: self.render_registered,
             core: self.core,
             saw_output: self.saw_output,
-            _window: PhantomData,
+            target: DecoderTarget::Window(next),
         })
     }
 

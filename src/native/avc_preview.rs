@@ -1,0 +1,450 @@
+//! Worker-thread AVC playback and scrubbing into small, owned RGBA frames.
+use super::{BufferRotation, Yuv420View, YuvRgbaMatrix};
+#[cfg(target_os = "android")]
+use super::{
+    AppYuvReader, AvcDecodeInput, AvcMediaExtractor, AvcSyncSeek, CodecColorRange,
+    CodecColorStandard, CodecFormat, InputResult, MediaCodecError, MediaContainerError,
+    NativeAvcSurfaceDecoder, SurfaceVideoOutput, YuvFrameWaitError, YuvReaderError,
+};
+use std::io::{self, Error, ErrorKind};
+#[cfg(target_os = "android")]
+use std::{
+    fs::File,
+    time::{Duration, Instant},
+};
+
+/// A visible video frame, cropped and rotated for display. Pass `width`,
+/// `height` and `rgba` directly to `ui::Picture::from_rgba`.
+pub struct AvcPreviewFrame {
+    pub width: u32,
+    pub height: u32,
+    /// Tightly packed RGBA8888 rows with opaque alpha.
+    pub rgba: Vec<u8>,
+    /// Actual presentation timestamp in microseconds, not the requested time.
+    pub time_us: u64,
+}
+
+/// Preview H.264 video on one worker thread (API 28+, Cargo feature
+/// `media-codec`). The first AVC track must be unencrypted. Reuse this
+/// object during playback. Android must provide an AVC decoder with
+/// CPU-readable 8-bit YUV output. Color is approximate for missing metadata;
+/// there is no HDR tone mapping.
+#[cfg(target_os = "android")]
+#[doc(alias = "thumbnail")]
+#[doc(alias = "scrub")]
+#[doc(alias = "H.264")]
+pub struct AvcPreview {
+    extractor: AvcMediaExtractor,
+    format: CodecFormat,
+    matrix: YuvRgbaMatrix,
+    rotation: BufferRotation,
+    max_side: u32,
+    software: bool,
+    // The decoder owns its reader. No borrow of the preview or its fields.
+    decoder: Option<NativeAvcSurfaceDecoder<'static>>,
+    input_ended: bool,
+    frames: Frames,
+}
+
+// One frame of lookahead gives a display interval even for variable-rate
+// video. Never use the extractor's decode order as the presentation order.
+#[derive(Default)]
+struct Frames {
+    current: Option<AvcPreviewFrame>,
+    next: Option<AvcPreviewFrame>,
+    visible_from: u64,
+    ended: bool,
+}
+
+impl Frames {
+    fn needs_seek(&self, time: u64) -> bool {
+        let latest = self.next.as_ref().or(self.current.as_ref());
+        time < self.visible_from
+            || (!self.ended && time.saturating_sub(latest.map_or(0, |f| f.time_us)) > 1_000_000)
+    }
+
+    fn push(&mut self, frame: AvcPreviewFrame, time: u64) {
+        if frame.time_us > time && self.current.is_some() {
+            self.next = Some(frame);
+        } else {
+            // A track can start after zero. Hold its first frame before then.
+            self.visible_from = frame.time_us.min(time);
+            self.current = Some(frame);
+        }
+    }
+
+    fn ready(&mut self, time: u64) -> bool {
+        if let Some(frame) = self.next.take_if(|f| f.time_us <= time) {
+            self.push(frame, time);
+        }
+        self.ended || self.next.is_some() || self.current.as_ref().is_some_and(|f| f.time_us >= time)
+    }
+
+    fn snapshot(&self) -> io::Result<AvcPreviewFrame> {
+        let frame = self.current.as_ref().ok_or_else(|| {
+            Error::new(ErrorKind::UnexpectedEof, "AVC track produced no video frames")
+        })?;
+        let mut rgba = Vec::new();
+        rgba.try_reserve_exact(frame.rgba.len()).map_err(Error::other)?;
+        rgba.extend_from_slice(&frame.rgba);
+        Ok(AvcPreviewFrame { rgba, ..*frame })
+    }
+}
+
+#[cfg(target_os = "android")]
+impl AvcPreview {
+    /// Open an immutable, readable regular file, not a pipe. The longest
+    /// output edge is at most `max_side` (nonzero); images are never enlarged
+    /// and always fit the `Picture` pixel budget. Native decoding is full size.
+    pub fn open(file: File, max_side: u32) -> io::Result<Self> {
+        if max_side == 0 {
+            return Err(Error::new(ErrorKind::InvalidInput, "max_side must be positive"));
+        }
+        let len = file.metadata()?.len();
+        let mut extractor = AvcMediaExtractor::new(file, 0, len).map_err(Error::other)?;
+        for track in 0..extractor.track_count() {
+            let format = match extractor.select_avc_track(track) {
+                Ok(format) => format,
+                Err(MediaContainerError::InvalidFormat) => continue,
+                Err(error) => return Err(Error::other(error)),
+            };
+            // The surface decoder configures only geometry and CSD, not rotation.
+            let degrees = format.int(c"rotation-degrees").unwrap_or(0).rem_euclid(360);
+            let rotation = BufferRotation::from_clockwise_degrees(degrees as u16)
+                .ok_or_else(|| Error::new(ErrorKind::InvalidData, "invalid video rotation"))?;
+            let mut preview = Self {
+                extractor,
+                matrix: preview_matrix(&format, None),
+                format,
+                rotation,
+                max_side,
+                software: false,
+                decoder: None,
+                input_ended: false,
+                frames: Frames::default(),
+            };
+            preview.decoder = Some(preview.start()?);
+            return Ok(preview);
+        }
+        Err(Error::new(ErrorKind::Unsupported, "file has no H.264 video track"))
+    }
+
+    fn start(&mut self) -> io::Result<NativeAvcSurfaceDecoder<'static>> {
+        let size = self.format.video_frame_geometry().map_err(Error::other)?;
+        if size.width.max(size.height) > 4096 {
+            return Err(Error::new(ErrorKind::Unsupported, "AVC decoder supports up to 4096 per edge"));
+        }
+        // YUV_420_888 reader dimensions must be even. Each actual image
+        // supplies its own visible crop, independent of these defaults.
+        let reader = || {
+            AppYuvReader::new(
+                size.width.next_multiple_of(2) as i32,
+                size.height.next_multiple_of(2) as i32,
+                2,
+            ).map_err(Error::other)
+        };
+        let open = |reader, name| NativeAvcSurfaceDecoder::with_yuv_reader(reader, &self.format, name);
+        if !self.software {
+            match open(reader()?, None) {
+                Ok(decoder) => return Ok(decoder),
+                Err(MediaCodecError::Unavailable | MediaCodecError::Native { .. }
+                    | MediaCodecError::UnsupportedVideoSize { .. }) => self.software = true,
+                Err(error) => return Err(Error::other(error)),
+            }
+        }
+        match open(reader()?, Some(c"c2.android.avc.decoder")) {
+            Err(MediaCodecError::Unavailable) => open(reader()?, Some(c"OMX.google.h264.decoder")),
+            result => result,
+        }.map_err(Error::other)
+    }
+
+    /// Get the frame displayed at `time_us`, holding the first or last frame
+    /// outside the track. Nearby forward requests continue the existing decode;
+    /// backward and distant requests seek to a preceding sync sample.
+    /// Cancellation returns `Interrupted`. Polling and conversion share a
+    /// five-second deadline (`TimedOut`); native calls cannot be interrupted.
+    pub fn frame_at(
+        &mut self,
+        time_us: u64,
+        canceled: impl Fn() -> bool,
+    ) -> io::Result<AvcPreviewFrame> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let check = || {
+            if canceled() {
+                Err(Error::new(ErrorKind::Interrupted, "AVC preview canceled"))
+            } else if Instant::now() >= deadline {
+                Err(Error::new(ErrorKind::TimedOut, "AVC preview timed out"))
+            } else {
+                Ok(())
+            }
+        };
+        loop {
+            check()?;
+            // On failure, including cancellation during a surface submission,
+            // drop the entire pair. A late image can never reach the next seek.
+            let mut decoder = self.decoder.take();
+            if decoder.is_none() || self.frames.needs_seek(time_us) {
+                // A fresh codec has not received any input and must not be flushed.
+                if self.frames.current.is_some()
+                    && decoder.as_mut().is_some_and(|d| d.flush_for_seek().is_err())
+                {
+                    decoder = None;
+                }
+                self.frames = Frames::default();
+                self.input_ended = false;
+                self.seek(time_us)?;
+                check()?;
+            }
+            let mut decoder = match decoder {
+                Some(decoder) => decoder,
+                None => {
+                    self.matrix = preview_matrix(&self.format, None);
+                    self.start()?
+                }
+            };
+            match self.decode(&mut decoder, time_us, &check) {
+                Ok(()) => {
+                    let frame = self.frames.snapshot()?;
+                    self.decoder = Some(decoder);
+                    check()?;
+                    return Ok(frame);
+                }
+                // Some platform decoders return private buffers despite the
+                // flexible YUV request. Retry once on a fresh software surface.
+                Err(error) if !self.software && error.kind() == ErrorKind::Unsupported => {
+                    self.software = true;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    fn seek(&mut self, time_us: u64) -> io::Result<()> {
+        let duration = self.format.int64(c"durationUs").filter(|&d| d > 0);
+        let target = duration.map_or(time_us, |d| time_us.min(d as u64 - 1));
+        let mut seek = |time| self.extractor
+            .seek_sync(Duration::from_micros(time), AvcSyncSeek::Previous)
+            .map_err(Error::other);
+        if seek(target)?.is_none() && (target == 0 || seek(0)?.is_none()) {
+            return Err(Error::new(ErrorKind::UnexpectedEof, "no AVC sync sample"));
+        }
+        Ok(())
+    }
+
+    fn decode(
+        &mut self,
+        decoder: &mut NativeAvcSurfaceDecoder<'_>,
+        time: u64,
+        check: &impl Fn() -> io::Result<()>,
+    ) -> io::Result<()> {
+        // Drop preroll at the codec when a better candidate is already queued.
+        // B pictures can make input timestamps non-monotonic.
+        let mut candidate = 0;
+        while !self.frames.ready(time) {
+            check()?;
+            let mut wait = Duration::from_millis(3);
+            if !self.input_ended {
+                match self.extractor.queue_sample(decoder, Duration::ZERO).map_err(Error::other)? {
+                    AvcDecodeInput::Queued(sample) => {
+                        let pts = sample.presentation_time_us as u64;
+                        if pts <= time {
+                            candidate = candidate.max(pts);
+                        }
+                        wait = Duration::ZERO;
+                    }
+                    AvcDecodeInput::WouldBlock => {}
+                    AvcDecodeInput::EndOfStream => {
+                        self.input_ended = decoder.finish_input(Duration::ZERO).map_err(Error::other)?
+                            == InputResult::Queued;
+                    }
+                }
+            }
+            let pts = match decoder.poll_output(wait).map_err(Error::other)? {
+                SurfaceVideoOutput::FormatChanged(output) => {
+                    self.matrix = preview_matrix(&self.format, Some(&output));
+                    continue;
+                }
+                SurfaceVideoOutput::EndOfStream => {
+                    self.frames.ended = true;
+                    break;
+                }
+                SurfaceVideoOutput::Frame(frame) => {
+                    let info = frame.info();
+                    let pts = u64::try_from(info.presentation_time_us)
+                        .map_err(|_| Error::new(ErrorKind::InvalidData, "negative AVC frame time"))?;
+                    if pts < candidate && !info.is_eos() {
+                        frame.discard().map_err(Error::other)?;
+                        continue;
+                    }
+                    self.frames.ended = info.is_eos();
+                    frame.submit().map_err(Error::other)?;
+                    pts
+                }
+                SurfaceVideoOutput::WouldBlock | SurfaceVideoOutput::BuffersChanged => continue,
+            };
+            // Exactly one submission at a time. Drain it completely before
+            // polling another output, even when it is the final EOS frame.
+            let frame = self.read_image(decoder, pts, check)?;
+            self.frames.push(frame, time);
+        }
+        Ok(())
+    }
+
+    fn read_image(
+        &self,
+        decoder: &mut NativeAvcSurfaceDecoder<'_>,
+        pts: u64,
+        check: &impl Fn() -> io::Result<()>,
+    ) -> io::Result<AvcPreviewFrame> {
+        fn read_error(error: YuvReaderError) -> Error {
+            match error {
+                YuvReaderError::Platform { .. } | YuvReaderError::Planes(_) =>
+                    Error::new(ErrorKind::Unsupported, error),
+                _ => Error::other(error),
+            }
+        }
+        let mut consumer = decoder.yuv_consumer().map_err(Error::other)?;
+        let mut pending = loop {
+            check()?;
+            if let Some(pending) = consumer.try_next_async().map_err(read_error)? {
+                break pending;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        let mut image = loop {
+            check()?;
+            match pending.try_into_ready() {
+                Ok(image) => break image,
+                Err((slot, YuvFrameWaitError::Pending)) => pending = slot,
+                Err((_, error)) => return Err(Error::other(format!("AVC image fence: {error:?}"))),
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        let view = image.view().map_err(read_error)?;
+        render(view, pts, self.matrix, self.rotation, self.max_side, check)
+    }
+}
+
+#[cfg(target_os = "android")]
+fn preview_matrix(track: &CodecFormat, output: Option<&CodecFormat>) -> YuvRgbaMatrix {
+    let track = track.video_color();
+    let color = output.map_or(track, CodecFormat::video_color);
+    match (color.standard.or(track.standard), color.range.or(track.range)) {
+        (Some(CodecColorStandard::Bt709), Some(CodecColorRange::Full)) => YuvRgbaMatrix::Bt709Full,
+        (Some(CodecColorStandard::Bt709), _) => YuvRgbaMatrix::Bt709Limited,
+        (_, Some(CodecColorRange::Full)) => YuvRgbaMatrix::Bt601Full,
+        _ => YuvRgbaMatrix::Bt601Limited,
+    }
+}
+
+fn preview_size(width: usize, height: usize, max_side: u32) -> io::Result<(usize, usize)> {
+    let (long, short) = (width.max(height), width.min(height));
+    if short == 0 || long > 4096 || max_side == 0 {
+        return Err(Error::new(ErrorKind::InvalidData, "invalid AVC image size"));
+    }
+    // Picture::from_rgba also caps the area. Bound the long edge first so
+    // that the rounded-down short edge still preserves the aspect ratio.
+    let budget = (4_194_304_u64 * long as u64 / short as u64).isqrt() as usize;
+    let edge = long.min(max_side as usize).min(budget);
+    Ok(((width * edge / long).max(1), (height * edge / long).max(1)))
+}
+
+fn render(
+    view: Yuv420View<'_>,
+    time_us: u64,
+    matrix: YuvRgbaMatrix,
+    rotation: BufferRotation,
+    max_side: u32,
+    check: &impl Fn() -> io::Result<()>,
+) -> io::Result<AvcPreviewFrame> {
+    use BufferRotation::*;
+    let crop = view.crop();
+    let (w, h) = (crop.right - crop.left, crop.bottom - crop.top);
+    let (sw, sh) = match rotation {
+        Identity | Clockwise180 => (w, h),
+        Clockwise90 | Clockwise270 => (h, w),
+    };
+    let (width, height) = preview_size(sw, sh, max_side)?;
+    let mut rgba = Vec::new();
+    rgba.try_reserve_exact(width * height * 4).map_err(Error::other)?;
+    // Sample pixel centers directly in the visible YUV crop. Never allocate
+    // a full-resolution RGBA intermediate just to make a thumbnail.
+    for row in 0..height {
+        if row % 16 == 0 {
+            check()?;
+        }
+        let y = (2 * row + 1) * sh / (2 * height);
+        for column in 0..width {
+            let x = (2 * column + 1) * sw / (2 * width);
+            let (sx, sy) = match rotation {
+                Identity => (x, y),
+                Clockwise90 => (y, h - 1 - x),
+                Clockwise180 => (w - 1 - x, h - 1 - y),
+                Clockwise270 => (w - 1 - y, x),
+            };
+            let sample = view.sample(sx, sy)
+                .ok_or_else(|| Error::new(ErrorKind::InvalidData, "missing AVC image sample"))?;
+            rgba.extend_from_slice(&matrix.rgba_sample(sample));
+        }
+    }
+    Ok(AvcPreviewFrame { width: width as u32, height: height as u32, rgba, time_us })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native::{YuvCrop, YuvPlaneBytes};
+
+    #[test]
+    fn presentation_intervals_cover_repeats_lookahead_and_eos() {
+        let frame = |time_us| AvcPreviewFrame { width: 1, height: 1, rgba: vec![255; 4], time_us };
+        let mut frames = Frames::default();
+        assert!(frames.needs_seek(8_000_000));
+        assert_eq!(frames.snapshot().err().unwrap().kind(), ErrorKind::UnexpectedEof);
+        frames.push(frame(10), 0);
+        assert!(frames.ready(0));
+        assert!(!frames.needs_seek(5));
+        assert!(frames.ready(10));
+        assert!(!frames.ready(20));
+        frames.push(frame(200_000), 20);
+        assert!(frames.ready(199_999));
+        assert_eq!(frames.snapshot().unwrap().time_us, 10);
+        assert!(frames.ready(200_000));
+        assert!(frames.needs_seek(199_999));
+        assert!(!frames.ready(400_000));
+        frames.ended = true;
+        assert!(!frames.needs_seek(u64::MAX));
+        assert!(frames.ready(u64::MAX));
+        assert_eq!(frames.snapshot().unwrap().time_us, 200_000);
+    }
+
+    #[test]
+    fn visible_crop_rotates_clockwise_into_bounded_rgba() {
+        use BufferRotation::*;
+        let plane = |bytes, row_stride| YuvPlaneBytes { bytes, row_stride, pixel_stride: 1 };
+        let view = Yuv420View::new(
+            4, 2, YuvCrop { left: 1, top: 0, right: 4, bottom: 2 },
+            plane(&[0, 1, 2, 3, 0, 4, 5, 6], 4), plane(&[128; 2], 2), plane(&[128; 2], 2),
+        ).unwrap();
+        let draw = |rotation, edge| render(view, 42, YuvRgbaMatrix::Bt601Full, rotation, edge, &|| Ok(())).unwrap();
+        for (rotation, width, height, luma) in [
+            (Identity, 3, 2, [1, 2, 3, 4, 5, 6]),
+            (Clockwise90, 2, 3, [4, 1, 5, 2, 6, 3]),
+            (Clockwise180, 3, 2, [6, 5, 4, 3, 2, 1]),
+            (Clockwise270, 2, 3, [3, 6, 2, 5, 1, 4]),
+        ] {
+            let frame = draw(rotation, u32::MAX);
+            assert_eq!((frame.width, frame.height, frame.time_us), (width, height, 42));
+            assert_eq!(frame.rgba, luma.map(|v| [v, v, v, 255]).concat());
+        }
+        let small = draw(Identity, 1);
+        assert_eq!(small.rgba, [5, 5, 5, 255]);
+        assert_eq!(preview_size(1920, 1080, 640).unwrap(), (640, 360));
+        assert_eq!(preview_size(4096, 4096, u32::MAX).unwrap(), (2048, 2048));
+        assert_eq!(preview_size(1, 4096, 2).unwrap(), (1, 2));
+        assert!(preview_size(3, 2, 0).is_err());
+        let canceled = || Err(ErrorKind::Interrupted.into());
+        assert_eq!(render(view, 0, YuvRgbaMatrix::Bt709Limited, Identity, 2, &canceled)
+            .err().unwrap().kind(), ErrorKind::Interrupted);
+    }
+}

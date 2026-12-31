@@ -260,6 +260,18 @@ impl YuvRgbaMatrix {
         }
     }
 
+    #[cfg(all(feature = "media-codec", any(target_os = "android", test)))]
+    pub(super) fn rgba_sample(self, [y, cb, cr]: [u8; 3]) -> [u8; 4] {
+        Self::pixel(self.luma_scale_bias(), y, self.offsets(cb, cr))
+    }
+
+    #[inline]
+    fn pixel((scale, bias): (i32, i32), y: u8, offsets: [i32; 3]) -> [u8; 4] {
+        let luma = scale * i32::from(y) + bias;
+        let channel = |delta: i32| ((luma + delta) >> 8).clamp(0, 255) as u8;
+        [channel(offsets[0]), channel(offsets[1]), channel(offsets[2]), 255]
+    }
+
     fn offsets(self, cb: u8, cr: u8) -> [i32; 3] {
         let u = i32::from(cb) - 128;
         let v = i32::from(cr) - 128;
@@ -449,18 +461,8 @@ impl<'a> Yuv420View<'a> {
             .ok_or(YuvRgbaError::DestinationTooSmall { required: span })?;
         let x_phase = self.crop.left & 1;
         let y_phase = self.crop.top & 1;
-        let (luma_scale, luma_bias) = matrix.luma_scale_bias();
-        let rgba = |y: u8, offsets: [i32; 3]| {
-            let luma = luma_scale * i32::from(y) + luma_bias;
-            let channel = |bias: i32| ((luma + bias) >> 8i32).clamp(0, 255) as u8;
-            [
-                channel(offsets[0]),
-                channel(offsets[1]),
-                channel(offsets[2]),
-                255,
-            ]
-            .map(MaybeUninit::new)
-        };
+        let luma = matrix.luma_scale_bias();
+        let rgba = |y, offsets| YuvRgbaMatrix::pixel(luma, y, offsets).map(MaybeUninit::new);
         let mut row = 0;
         while row < self.y.height {
             let y = self.y.row_with_stride::<1>(row).ok_or(YuvRgbaError::InconsistentSource)?;
