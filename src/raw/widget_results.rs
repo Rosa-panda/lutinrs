@@ -4,15 +4,18 @@ use super::super::{
     CreatedDocument, DocumentCreation, DocumentSelection, PermissionState, SelectedDocument,
 };
 use super::*;
-use crate::ui::{DocumentEvent, UiError, VisualMediaType};
+use crate::ui::{DocumentEvent, MediaPickerEvent, PickedMedia, UiError, VisualMediaType};
 use std::{
     fs::File,
+    io,
+    sync::Arc,
     sync::mpsc::{self, Receiver, TryRecvError},
 };
 
 pub(super) enum Request {
     Open,
     PickImages(VisualMediaType),
+    PickMultiple(VisualMediaType, u32),
     Export(File),
     Permission(String, bool), // true: continue to system VPN consent
     Vpn,
@@ -24,6 +27,7 @@ pub(super) enum Response {
     PrepareVpn,
     Vpn(bool),
     Document(DocumentEvent),
+    Media(MediaPickerEvent),
     Permission(String, bool),
 }
 pub(super) enum Pending {
@@ -58,7 +62,11 @@ impl Frame<'_, '_> {
         if !screen.resumed.get() { return Err(UiError::NotResumed); }
         if screen.pending.borrow().is_some() { return Err(UiError::RequestPending); }
         let env = self.j.0;
-        let photo = matches!(request, Request::PickImages(_));
+        let limit = match request {
+            Request::PickMultiple(_, max_items) => Some(max_items),
+            _ => None,
+        };
+        let photo = limit.is_some() || matches!(request, Request::PickImages(_));
         let fail = |err| {
             if photo && err == Error::PendingException {
                 // Consume only this dispatch's exception; the caller handles
@@ -78,8 +86,14 @@ impl Frame<'_, '_> {
             UiError::Jni(err)
         };
         let main = env.android_main_thread().map_err(fail)?.ok_or(UiError::WrongThread)?;
-        if photo && env.android_api_level().map_err(fail)? < 33 {
-            return Err(UiError::DeviceUnsupported { requires: "Android 13 (API 33+) Photo Picker" });
+        if photo {
+            let api = env.android_api_level().map_err(fail)?;
+            if limit.is_some() && api < 35 {
+                return Err(UiError::DeviceUnsupported { requires: "Android 15 (API 35+) ordered Photo Picker" });
+            }
+            if api < 33 {
+                return Err(UiError::DeviceUnsupported { requires: "Android 13 (API 33+) Photo Picker" });
+            }
         }
         let code = screen.next_code.get();
         // Start again after the last code instead of refusing every later request.
@@ -91,6 +105,10 @@ impl Frame<'_, '_> {
         // is released before any Android call, even on the synchronous path.
         let result = unsafe {
             match request {
+                Request::PickMultiple(media, max_items) => {
+                    screen.pending.replace(Some(Pending::Waiting(code, request)));
+                    main.request_pick_multiple_images(self.activity, media, max_items, code)
+                }
                 Request::PickImages(media) => {
                     screen.pending.replace(Some(Pending::Waiting(code, request)));
                     main.request_pick_images(self.activity, media, code)
@@ -140,6 +158,10 @@ impl Frame<'_, '_> {
         };
         if let Err(e) = result {
             screen.pending.borrow_mut().take();
+            if let (Some(requested), Error::InvalidDocumentRequest) = (limit, e) {
+                let maximum = main.pick_images_max_limit().map_err(fail)?;
+                return Err(UiError::InvalidMediaLimit { requested, maximum });
+            }
             return Err(fail(e));
         }
         Ok(())
@@ -159,6 +181,55 @@ impl Frame<'_, '_> {
     }
 }
 
+// A slow provider must not keep a destroyed screen and its views alive.
+fn keep_application(env: &Env<'_>, activity: &LocalInstance<'_, '_>) -> Result<Global> {
+    let vm = VM.get().ok_or(Error::NullVm)?;
+    let app = Jni(env).object(
+        activity.0.ptr,
+        ACTIVITY,
+        c"getApplicationContext",
+        c"()Landroid/content/Context;",
+    )?;
+    vm.keep_instance(&LocalInstance(app))
+}
+
+fn open_selection(env: &Env<'_>, context: Obj, selection: &SelectedDocument) -> Result<(File, String)> {
+    // SAFETY: both paths supply a local application Context from this VM and
+    // a token obtained only from the matching foreground picker result.
+    unsafe {
+        let name = env.selected_document_metadata(context, selection, 512)
+            .unwrap_or_else(|_| {
+                let _ = env.discard_pending_exception();
+                None
+            })
+            .and_then(|m| m.display_name)
+            .unwrap_or_else(|| "文件".into());
+        let fd = env.open_selected_document_read(context, selection)?
+            .ok_or(Error::InvalidDocumentDescriptor)?;
+        Ok((File::from(fd), name))
+    }
+}
+
+impl PickedMedia {
+    pub(crate) fn open_android(self) -> io::Result<(File, String)> {
+        with_ui_env(|env| {
+            if env.exception_pending().map_err(io::Error::other)? {
+                return Err(io::Error::other(Error::PendingException));
+            }
+            let opened = (|| {
+                if env.android_main_thread().map_err(io::Error::other)?.is_some() {
+                    return Err(io::Error::new(io::ErrorKind::WouldBlock,
+                        "Move PickedMedia to a worker before calling open"));
+                }
+                let app = self.owner.local(env).map_err(io::Error::other)?;
+                open_selection(env, app.0.ptr, &self.selection).map_err(io::Error::other)
+            })();
+            if opened.is_err() { let _ = env.discard_pending_exception(); }
+            opened
+        }).map_err(io::Error::other)?
+    }
+}
+
 enum Job {
     Open(SelectedDocument),
     Export(File, CreatedDocument),
@@ -170,21 +241,8 @@ impl Job {
         unsafe {
             match self {
                 Self::Open(selection) => {
-                    let name = env
-                        .selected_document_metadata(activity, &selection, 512)
-                        .unwrap_or_else(|_| {
-                            let _ = env.discard_pending_exception();
-                            None
-                        })
-                        .and_then(|m| m.display_name)
-                        .unwrap_or_else(|| "文件".into());
-                    let fd = env
-                        .open_selected_document_read(activity, &selection)?
-                        .ok_or(Error::InvalidDocumentDescriptor)?;
-                    Ok(DocumentEvent::Opened {
-                        file: File::from(fd),
-                        name,
-                    })
+                    let (file, name) = open_selection(env, activity, &selection)?;
+                    Ok(DocumentEvent::Opened { file, name })
                 }
                 Self::Export(input, target) => {
                     // Independent Activity instances can choose the same target.
@@ -222,14 +280,7 @@ impl Job {
     }
     fn spawn(self, env: &Env<'_>, activity: &LocalInstance<'_, '_>) -> Result<Pending> {
         let vm = VM.get().ok_or(Error::NullVm)?;
-        // A slow provider must not keep a destroyed screen and all views alive.
-        let app = Jni(env).object(
-            activity.0.ptr,
-            ACTIVITY,
-            c"getApplicationContext",
-            c"()Landroid/content/Context;",
-        )?;
-        let owner = vm.keep_instance(&LocalInstance(app))?;
+        let owner = keep_application(env, activity)?;
         let (tx, rx) = mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("document-io".into())
@@ -308,6 +359,21 @@ fn handle(
                     _ => Response::Permission(name, granted),
                 }))
             }
+            (Request::PickMultiple(_, limit), Reply::Picker(status, data)) => {
+                let result = env.borrow_activity_result(i32::from(code), status, data)?;
+                let event = match result.picked_media(code, limit)? {
+                    None => MediaPickerEvent::Canceled,
+                    Some(items) => {
+                        let owner = Arc::new(keep_application(env, activity)?);
+                        let picked = items.into_iter().map(|selection| PickedMedia {
+                            selection,
+                            owner: owner.clone(),
+                        }).collect();
+                        MediaPickerEvent::Selected(picked)
+                    }
+                };
+                Ok(Pending::Ready(Response::Media(event)))
+            }
             (request, Reply::Picker(status, data)) => {
                 let result = env.borrow_activity_result(i32::from(code), status, data)?;
                 if !result.is_ok() {
@@ -364,6 +430,7 @@ fn receive(raw: *mut c_void, owner: *mut c_void, code: i32, reply: Reply) {
                 };
                 request
             };
+            let multi = matches!(request, Request::PickMultiple(..));
             let denial = match &request {
                 Request::Vpn | Request::Permission(_, true) => Some(Response::Vpn(false)),
                 Request::Permission(name, false) => Some(Response::Permission(name.clone(), false)),
@@ -372,7 +439,16 @@ fn receive(raw: *mut c_void, owner: *mut c_void, code: i32, reply: Reply) {
             };
             let pending = handle(&env, &activity, code, request, reply).unwrap_or_else(|e| {
                 report(&env, &e);
-                Pending::Ready(denial.unwrap_or_else(|| failed("无法处理系统选择结果")))
+                if multi {
+                    let error = if e == Error::InvalidDocumentRequest {
+                        UiError::InvalidMediaSelection
+                    } else {
+                        UiError::Jni(e)
+                    };
+                    Pending::Ready(Response::Media(MediaPickerEvent::Failed(error)))
+                } else {
+                    Pending::Ready(denial.unwrap_or_else(|| failed("无法处理系统选择结果")))
+                }
             });
             screen.pending.replace(Some(pending));
             if screen.resumed.get() {
