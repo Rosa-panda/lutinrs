@@ -394,7 +394,10 @@ mod tests {
         dual.replace(UdpRoute::Wifi, Some(only));
         let probe_addr = dual.path(UdpRoute::Wifi).unwrap().probe.local_addr().unwrap();
         // Stale echoes of earlier rounds already wait in the probe queue.
-        for _ in 0..300 {
+        // Stay well under the default receive buffer (256 of these 16-byte
+        // datagrams on Linux 6.x): a full queue drops the round's own echo
+        // and the round then waits its whole timeout.
+        for _ in 0..200 {
             probe_peer.send_to(&[1; 16], probe_addr).unwrap();
         }
         let nonce = [9; 16];
@@ -409,7 +412,7 @@ mod tests {
             });
             assert_eq!(dual.probe_round(nonce, Duration::from_secs(2)).unwrap(), Some(UdpRoute::Wifi));
         });
-        // The old loop slept 1 ms per stale datagram (>= 300 ms here).
+        // The old loop slept 1 ms per stale datagram (>= 200 ms here).
         assert!(started.elapsed() < Duration::from_millis(150), "{:?}", started.elapsed());
         let quality = dual.path(UdpRoute::Wifi).unwrap().quality();
         assert_eq!(quality.consecutive_misses, 0);
