@@ -570,6 +570,8 @@ fn compatible(a: &Node, b: &Node) -> bool {
         && a.width == b.width
         && a.height == b.height
         && a.weight == b.weight
+        // Changing this may change both the child's minimum and layout size.
+        && a.touch_target == b.touch_target
         && a.padding == b.padding
         && a.margin == b.margin
         && a.radius == b.radius
@@ -904,4 +906,21 @@ fn unchanged_row_leaves_do_not_need_native_child_lookup() {
     let a=Node::row((0..130).map(|_|Node::text("old")).collect());
     let b=Node::row((0..130).map(|_|Node::text("new")).collect());
     compare(&a,&b,Some((130,130)));
+}
+
+#[cfg(test)]
+#[test]
+fn changed_touch_target_requires_rebuilding_recycled_row() {
+    let ordinary = Node::row(vec![Node::text("old").width(20).height(20)]);
+    let target = Node::row(vec![Node::text("new").width(20).height(20).touch_target()]);
+    assert!(!compatible(&ordinary, &target));
+    assert!(!compatible(&target, &ordinary));
+    let same_geometry = Node::row(vec![Node::text("next").width(20).height(20).touch_target()]);
+    assert!(compatible(&target, &same_geometry));
+    assert!(!compatible(
+        &Node::column(vec![ordinary.clone()]),
+        &Node::column(vec![target.clone()]),
+    ));
+    assert!(!compatible(&ordinary, &ordinary.clone().touch_target()));
+    assert!(compatible(&ordinary, &ordinary.clone()));
 }
