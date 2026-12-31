@@ -1,4 +1,4 @@
-//! Direct NDK byte-buffer AAC and app-surface AVC codecs. No microphone, camera, network,
+//! Direct NDK byte-buffer AAC and app-surface video codecs. No microphone, camera, network,
 //! protected media, or other-app buffers. Rust owns codec and packet lifetime.
 use core::{
     ffi::{c_char, c_long, c_void, CStr},
@@ -405,7 +405,7 @@ impl NativeAudioCodec {
             pending_output: None,
             _thread: PhantomData,
         };
-        if mime == c"video/avc" {
+        if mime == c"video/avc" || mime == c"video/hevc" {
             codec.check_video_size(
                 format.int(c"width").ok_or(MediaCodecError::InvalidConfig)?,
                 format.int(c"height").ok_or(MediaCodecError::InvalidConfig)?,
