@@ -35,6 +35,8 @@ impl Pending {
         !matches!(self, Self::Waiting(..))
     }
 }
+/// The first request code, as `Screen::next_code` starts in widgets.rs.
+const FIRST_CODE: u16 = 1024;
 fn failed(message: &str) -> Response {
     Response::Document(DocumentEvent::Failed(message.into()))
 }
@@ -50,10 +52,10 @@ impl Frame<'_, '_> {
             return false;
         };
         let code = screen.next_code.get();
-        let Some(next) = code.checked_add(1) else {
-            return false;
-        };
-        screen.next_code.set(next);
+        // Start again after the last code instead of refusing every later request.
+        // Only one request is pending at a time, and a result must also match the
+        // Activity and the request type, so reusing an old code is safe.
+        screen.next_code.set(code.checked_add(1).unwrap_or(FIRST_CODE));
         // Install state before dispatch: permission callbacks can be synchronous.
         // SAFETY: this is a live foreground Activity. The short pending borrow
         // is released before any Android call, even on the synchronous path.
