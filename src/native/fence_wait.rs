@@ -153,6 +153,17 @@ mod owned_read_poll {
         ready_or_cancel_once(fd, POLLIN, cancellation, timeout_ms).map(|(ready, _)| ready)
     }
 
+    /// Like `read_or_cancel_once`, but also reports whether a ready
+    /// descriptor carried POLLERR or POLLHUP. A socket whose extended-error
+    /// queue is non-empty keeps reporting POLLERR while ordinary receives
+    /// return EAGAIN, so callers that loop on readiness must not treat that
+    /// state as "keep waiting".
+    pub(in crate::native) fn read_or_cancel_flagged_once(
+        fd: BorrowedFd<'_>, cancellation: BorrowedFd<'_>, timeout_ms: i32,
+    ) -> io::Result<(CancellableReadiness, bool)> {
+        ready_or_cancel_once(fd, POLLIN, cancellation, timeout_ms)
+    }
+
     pub(in crate::native) fn write_or_cancel_once(
         fd: BorrowedFd<'_>, cancellation: BorrowedFd<'_>, timeout_ms: i32,
     ) -> io::Result<(CancellableReadiness, bool)> {
@@ -221,7 +232,8 @@ mod owned_read_poll {
 
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 pub(super) use owned_read_poll::{
-    counter_pending_once, read_many_or_cancel_once, read_or_cancel_once, read_or_terminal_once, CancellableGroupReadiness,
+    counter_pending_once, read_many_or_cancel_once, read_or_cancel_flagged_once, read_or_cancel_once,
+    read_or_terminal_once, CancellableGroupReadiness,
     write_or_cancel_once, CancellableReadiness,
 };
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]

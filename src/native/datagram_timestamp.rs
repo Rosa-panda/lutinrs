@@ -313,6 +313,16 @@ pub enum DatagramBatchWait {
     Received(core::num::NonZeroUsize),
     TimedOut,
     Cancelled,
+    /// The socket reported an error condition (POLLERR/POLLHUP) but neither
+    /// a datagram nor a pending socket error could be received. On a socket
+    /// with `IP_RECVERR`/`IPV6_RECVERR` enabled (for example one returned by
+    /// `Ipv4UdpErrorQueue::into_socket`) this means extended errors are
+    /// queued: Linux keeps reporting POLLERR until they are read. Drain them
+    /// with `Ipv4UdpErrorQueue::try_take` / `Ipv6UdpErrorQueue::try_take`
+    /// on an alias of the same socket before waiting again; otherwise every
+    /// wait returns this immediately instead of spinning until its timeout.
+    /// No datagram was consumed and reports and buffers are unchanged.
+    ErrorQueuePending,
 }
 
 /// One application-owned, already-connected UDP socket with software
@@ -604,6 +614,10 @@ impl TimestampedUdp {
     /// consumes neither. Timeout and cancellation preserve reports and
     /// payload buffers even after a spurious readiness wake. Successful
     /// batches update reports exactly as try_receive_batch does.
+    /// A pending socket error (for example `ConnectionRefused` after an
+    /// ICMP port-unreachable on a socket without `IP_RECVERR`) is returned
+    /// as `Err` once and clears. With `IP_RECVERR`/`IPV6_RECVERR` enabled,
+    /// queued extended errors end the wait as `ErrorQueuePending`.
     #[cfg(any(target_os = "android", test))]
     pub fn wait_receive_batch(
         &mut self,
@@ -639,20 +653,26 @@ impl TimestampedUdp {
         cancel: &super::NativeEventCounter,
         finish: impl Fn(ReceivedDatagram, &Message, &[usize; CONTROL_WORDS]) -> T,
     ) -> io::Result<DatagramBatchWait> {
-        use super::fence_wait::{read_or_cancel_once, wait_until_ready, CancellableReadiness};
+        use super::fence_wait::{read_or_cancel_flagged_once, wait_until_ready, CancellableReadiness};
         Self::check_batch_shape(buffers.len(), reports.len())?;
         let cancellation = cancel.borrowed_poll_fd();
         let mut outcome = DatagramBatchWait::TimedOut;
         wait_until_ready(timeout, std::time::Instant::now, |millis| {
-            outcome = match read_or_cancel_once(self.as_fd(), cancellation, millis)? {
-                CancellableReadiness::Pending => return Ok(false),
-                CancellableReadiness::Cancelled => DatagramBatchWait::Cancelled,
-                CancellableReadiness::Ready => {
+            outcome = match read_or_cancel_flagged_once(self.as_fd(), cancellation, millis)? {
+                (CancellableReadiness::Pending, _) => return Ok(false),
+                (CancellableReadiness::Cancelled, _) => DatagramBatchWait::Cancelled,
+                (CancellableReadiness::Ready, error_condition) => {
                     let count = self.receive_ready_batch(buffers, reports, &finish)?;
-                    let Some(nonzero) = core::num::NonZeroUsize::new(count) else {
-                        return Ok(false);
-                    };
-                    DatagramBatchWait::Received(nonzero)
+                    match core::num::NonZeroUsize::new(count) {
+                        Some(nonzero) => DatagramBatchWait::Received(nonzero),
+                        // POLLERR/POLLHUP persists while an extended-error
+                        // queue is non-empty and ordinary receives report
+                        // EAGAIN; polling again would return at once and
+                        // spin until the timeout.
+                        None if error_condition => DatagramBatchWait::ErrorQueuePending,
+                        // Spurious readable wake: keep waiting.
+                        None => return Ok(false),
+                    }
                 }
             };
             Ok(true)
@@ -1606,6 +1626,51 @@ mod tests {
         );
         assert_eq!(reports, saved);
         assert_eq!(bytes, [0x34; 2]);
+    }
+
+    #[test]
+    fn batch_wait_reports_queued_extended_errors_instead_of_spinning() {
+        use std::time::{Duration, Instant};
+        let closed = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let target = closed.local_addr().unwrap();
+        drop(closed);
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.connect(target).unwrap();
+        let alias = socket.try_clone().unwrap();
+        let mut errors = Ipv4UdpErrorQueue::enable(alias).ok().unwrap();
+        let mut receiver = TimestampedUdp::new(socket).ok().unwrap();
+        receiver
+            .try_send_batch(&[DatagramParts { header: b"x", payload: &[] }])
+            .unwrap();
+        let cancel = crate::native::NativeEventCounter::new().unwrap();
+        let mut bytes = [0_u8; 4];
+        let mut reports = [None];
+        // The first wait may surface the pending socket error once.
+        let mut first = receiver.wait_receive_batch(
+            &mut [&mut bytes], &mut reports, Duration::from_secs(2), &cancel);
+        if let Err(error) = &first {
+            assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
+            first = receiver.wait_receive_batch(
+                &mut [&mut bytes], &mut reports, Duration::from_secs(2), &cancel);
+        }
+        let started = Instant::now();
+        assert_eq!(first.unwrap(), DatagramBatchWait::ErrorQueuePending);
+        assert_eq!(
+            receiver
+                .wait_receive_batch(&mut [&mut bytes], &mut reports, Duration::from_secs(5), &cancel)
+                .unwrap(),
+            DatagramBatchWait::ErrorQueuePending
+        );
+        assert!(started.elapsed() < Duration::from_secs(1), "wait spun toward its timeout");
+        assert_eq!(reports, [None]);
+        assert!(errors.try_take().unwrap().is_some());
+        while errors.try_take().unwrap().is_some() {}
+        assert_eq!(
+            receiver
+                .wait_receive_batch(&mut [&mut bytes], &mut reports, Duration::from_millis(20), &cancel)
+                .unwrap(),
+            DatagramBatchWait::TimedOut
+        );
     }
 
     #[test]
