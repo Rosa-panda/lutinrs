@@ -325,6 +325,12 @@ pub(crate) use image_reader::lookup_optional as lookup_native_symbol;
 #[cfg(target_os = "android")]
 pub use image_reader::{AppRgbaFrame, AppRgbaImage, AppRgbaQueue, ImageQueueError, RgbaColorTag, RgbaFrameInfo};
 #[cfg(feature = "media-codec")]
+#[cfg(any(target_os = "android", test))]
+mod aac_export;
+#[cfg(feature = "media-codec")]
+#[cfg(target_os = "android")]
+pub use aac_export::encode_aac_m4a;
+#[cfg(feature = "media-codec")]
 #[cfg(target_os = "android")]
 mod media_container;
 #[cfg(feature = "media-codec")]
