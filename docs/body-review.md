@@ -1,15 +1,15 @@
-# Reviewing a debug client's request and response bodies
+# Reviewing a client's request and response bodies
 
-`native::body_review` connects two cooperating apps on the same Android device. A client deliberately presents one UTF-8 body, waits for the user, and receives one decision. It never installs a proxy, hooks another process or changes Android's TLS settings. This is separate from VPN connection approval.
+`native::body_review` connects two apps on the same Android device over a local socket. The client presents one UTF-8 body, waits for the user, and receives one decision (keep, replace, cancel). It works inside the client's own code; it is not a proxy and does not touch Android's TLS settings. To intercept other apps' traffic use `native::tun_relay` (VPN) or `native::root`.
 
 ## Client
 
-Use a development build with a visible opt-in and a non-sensitive test endpoint that accepts and returns UTF-8 plain text. On the review device, start a desk and transfer its current pairing code privately to your client. Do not store the code in a URL, file, log, source tree or release build. The client needs `INTERNET` for the HTTPS POST, not for the local review channel.
+The body is any UTF-8 text (JSON, form data, plain text). On the review device, start a desk and give its pairing code to the client; anyone holding the code can pair while the desk is open. The client needs `INTERNET` for the HTTPS POST, not for the local review channel.
 
-Call the following on a worker. It posts only after the request review, and returns the response to the caller only after the second review. Replace the POST with your own ordinary API call if needed. For JSON use `BodyKind::Json` and validate the final schema before sending or consuming anything.
+Call the following on a worker. It posts after the request review and returns the response after the second review. Replace the POST with your own API call. For JSON use `BodyKind::Json`; the channel does not parse it.
 
 ```rust
-#[cfg(all(target_os = "android", debug_assertions))]
+#[cfg(target_os = "android")]
 fn reviewed_text_post(
     code: &str,
     url: &str,
@@ -40,13 +40,13 @@ fn reviewed_text_post(
 }
 ```
 
-A canceled or failed response review does not undo an earlier server write. Never retry a POST automatically. `review` is a blocking operation with its own deadline; the cancellation flag in the example is checked between stages, not while waiting for a person.
+A canceled or failed response review does not undo an earlier server write; retrying the POST sends it again. `review` is a blocking operation with its own deadline; the cancellation flag in the example is checked between stages, not while waiting for a person.
 
 ## Desk
 
-- On an explicit user action, call `ReviewDesk::open()` on a worker and retain the desk while reviewing. Display its `code()` only on demand. Opening a new session creates a new pairing code.
-- Poll `pending()` while the review page is visible. Bind an editor to one `PendingReview.id`, not the row index. Render the label as untrusted text and identify the client by the kernel-reported `peer_uid`.
-- Show a preview, keep a draft separate from the original, and call `answer(id, ReviewAnswer::Replace(draft))` only after confirmation. Use `Original` for no edits and `Cancel` to stop. A successful `answer` queues a decision, not proof that the client consumed it.
-- Discard pending text and drafts on expiry. Dropping the desk closes the local sockets. The channel does not approve unanswered requests or fall back to an IP connection.
+- Call `ReviewDesk::open()` on a worker and keep the desk while reviewing. `code()` is its pairing code; opening a new session creates a new code.
+- Poll `pending()` while the review page is visible. Bind an editor to one `PendingReview.id`, not the row index. The label is the client's text; `peer_uid` is the client's UID as reported by the kernel.
+- Answer with `answer(id, ReviewAnswer::Replace(edited))`, `Original` for no edits or `Cancel` to stop. A successful `answer` queues a decision, not proof that the client consumed it.
+- Dropping the desk closes the local sockets. An unanswered request ends with the client's timeout, not with approval.
 
-A desk lasts 15 minutes, binds to its first successfully paired client UID and supports up to eight in-flight exchanges. The timeout for an individual exchange is at most five minutes. Each original or edited body is limited to 1 MiB. Device security policy can prevent IPC between apps. No headers, destination URL, credentials, or keys are needed by the desk.
+A desk lasts 15 minutes, binds to its first successfully paired client UID and supports up to eight in-flight exchanges. The timeout for an individual exchange is at most five minutes. Each original or edited body is limited to 1 MiB. SELinux policy on some devices blocks socket IPC between apps; the call then fails.

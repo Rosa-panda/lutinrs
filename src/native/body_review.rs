@@ -1,14 +1,14 @@
-//! Explicit, same-device body review for your own Android development builds.
+//! Same-device body review: a client app shows one request or response body
+//! to a reviewing app and gets back keep, replace or cancel.
 //!
-//! Open a [`ReviewDesk`] only on a user action. Show its temporary code privately,
-//! poll [`ReviewDesk::pending`] on UI ticks and call [`ReviewDesk::answer`] for
-//! that exact ID. Drop the desk when leaving the session. Do not log, save or
-//! sync the code, snapshots or edits. No HTTP client, connection or app is hooked.
+//! On the reviewing side, open a [`ReviewDesk`], give its [`ReviewDesk::code`] to
+//! the client, poll [`ReviewDesk::pending`] on UI ticks and call
+//! [`ReviewDesk::answer`] for that exact ID. Dropping the desk ends the session.
+//! The channel is a local socket; it hooks no HTTP client or other app.
 //!
-//! In your own debug client, after explicit opt-in, call [`review`] on a worker
-//! before sending a selected body or before consuming a decoded response. Only
-//! pass non-sensitive UTF-8 text, never URLs, headers, credentials or keys. For
-//! example, with your existing `send_json` and `consume_json` functions:
+//! In the client, call [`review`] on a worker before sending a body or before
+//! consuming a decoded response. Any UTF-8 text works. For example, with your
+//! existing `send_json` and `consume_json` functions:
 //!
 //! ```text
 //! use lutin_android_bridge::native::body_review::{review, BodyKind, Direction, ReviewAnswer};

@@ -4,7 +4,7 @@
 The application describes the interface in Rust, using the Android framework's
 own TextView, Button, EditText, LinearLayout and ScrollView. There is no Java
 or Kotlin project, XML layout or third-party UI dependency. Target devices
-are listed under Devices in the README (draft: Android 15 and kernel 6.6+);
+are listed under Devices in the README (Android 15 and kernel 6.6+);
 the generated manifest declares API 26 as its minimum.
 `cargo lutinrs new` generates a complete application to start from.
 
@@ -140,15 +140,15 @@ the emulator. It handles one `ui_app!` cdylib with one Activity.
 `cargo lutinrs doctor` lists what the build environment is missing.
 
 * `ui.open_document("image/*")` or `ui.open_document("*/*")` opens a system
-  picker on a user click. Check the boolean; false means not dispatched. One
+  picker. Check the boolean; false means not dispatched. One
   outstanding request is allowed per Activity. `App::document` receives
   `DocumentEvent::Opened { file, name }`, `Canceled` or `Failed(message)`.
   The file can be a pipe. Read on a worker with a size limit. Treat the name
   as untrusted display text, never as a path. No permanent grant is taken.
-* For export, finish the source under `ui.files_dir()` first. Call
-  `ui.export_document(&path, "text/plain", "note.txt")` and keep its contents
-  unchanged through completion. The bridge opens the source without following
-  symlinks and streams it on an attached worker to the system-selected target.
+* For export, write the source file first (any readable path; usually under
+  `ui.files_dir()`). Call `ui.export_document(&path, "text/plain", "note.txt")`
+  and keep its contents unchanged through completion. Below `files_dir()` the
+  bridge opens the source without following symlinks; it streams it on an attached worker to the system-selected target.
   `Exported { bytes }` reports successful provider write and close, not an
   atomic or durable remote commit. A provider may leave a partial file on error.
 * The system dialog can pause the Activity. Do not discard pending state on
@@ -156,13 +156,28 @@ the emulator. It handles one `ui_app!` cdylib with one Activity.
   in the foreground; they are not replayed after process death. Keep drafts
   independently. Always handle cancellation and failed dispatch.
 * For runtime permissions, declare the permission, check `ui.permission_granted(name)`,
-  then `ui.request_permission(name)` on user action. Handle `App::permission`
+  then `ui.request_permission(name)`. Handle `App::permission`
   and recheck before use. For example, `ui::MICROPHONE` is `RECORD_AUDIO`;
   granting it alone never starts recording.
 * `native::DocumentImport::new(limit)` bounds bytes read from the current
   cursor. The progress total is optional and may change. Use `temporary` for
   a seekable copy in a private directory, `save_new` or `save_staged` for
   non-overwriting publication. Set idle and overall limits with `timeouts`.
+
+## Notifications
+
+* `ui.notify(id, channel, title, text)` (or `ui.notifier().notify(..)` from a
+  worker) posts a notification that opens the app when tapped. Needs
+  `POST_NOTIFICATIONS` declared and granted on Android 13+.
+* The same `id` replaces the earlier notification. Each `id` gets its own tap
+  token, so tapping one notification never disables another.
+* Android removes a notification when it is tapped (auto-cancel). To keep it,
+  use `raw::android::TextNotificationPresentation::keep_after_tap()`; its token
+  then works for every tap.
+* `channel` is both the channel id and the name shown in system settings: each
+  distinct name is its own channel the user can turn off. `"messages"` (any
+  case) maps to the original `messages` channel. Keep names stable.
+* `ui.cancel_notification(id)` removes one.
 
 ## Foreground services and VPN
 
@@ -190,10 +205,13 @@ and type-specific permissions before starting from the visible Activity.
   and all duplicates first, then call `network.tun_closed()` on the worker.
   `Some(remaining)` is a best-effort budget of at most five seconds from the
   user's stop request, not a new timeout. `None` means return without waiting.
+  A worker that registered no `on_stop` polls `network.stopped()`: after a stop
+  the notification shows "stopping" and the VPN session stays until the worker
+  releases the TUN and returns.
   Revocation or service destruction ends foreground protection immediately.
   Persist long-running work incrementally; Android may still kill the process.
-* `query_all_packages = true` separately opts into broad package visibility;
-  only use it when essential. `helpers = ["name"]` packages a matching Rust
+* `query_all_packages = true` adds `QUERY_ALL_PACKAGES`, so `installed_apps`
+  sees every package (Android 11+ hides most without it). `helpers = ["name"]` packages a matching Rust
   binary for the APK's ABI; it grants no additional privileges.
 
 ## Display a decoded picture
@@ -221,13 +239,13 @@ right and down). Android touch slop separates it from an ordinary click;
 multitouch and cancellation invalidate the current gesture. Refresh the preview
 when a new image is ready, not in response to every input event.
 
-Only applications whose core purpose is file management should declare
-`MANAGE_EXTERNAL_STORAGE`. Use the ordinary document picker otherwise. On
+All-files access needs `MANAGE_EXTERNAL_STORAGE` declared. On
 Android 11+ `Ui::request_shared_storage()` opens the package-specific system
 settings; there is no automatic grant. Check `Ui::shared_storage()` in
 `App::resume` and again before operations. This returns the primary shared
-root only when currently permitted, never other apps' private directories.
-Respect Android/data and Android/obb restrictions and permission revocation.
+root only when currently permitted. Android itself keeps other apps' private
+directories, `Android/data` and `Android/obb` out of reach, and the user can
+revoke the grant at any time.
 
 For file managers built via `cargo lutinrs apk`, `Ui::open_shared_file` sends an
 ACTION_VIEW intent with one temporary read-only content URI. The package's

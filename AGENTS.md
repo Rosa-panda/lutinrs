@@ -6,7 +6,7 @@ VPN, audio, video, sensors, networking) and reuse it instead of rewriting the
 platform layer. No Java, Kotlin or XML layouts. The crate is
 `lutin-android-bridge`, imported as `lutin_android_bridge`.
 
-Target devices (draft, see README): shipped with Android 15 (API 35) and kernel
+Target devices (decided, see README): shipped with Android 15 (API 35) and kernel
 6.6+. No fallback paths for older devices. [llms.txt](llms.txt) is the short
 index; [docs/capabilities.md](docs/capabilities.md) says what is tested.
 
@@ -102,21 +102,21 @@ another crate.
 | Record video, camera | `native::CameraRecording` | feature `media-codec`, `CAMERA` |
 | Encode audio or video, write MP4 | `native::AvcMp4Muxer` `native::AacMp4Muxer` | feature `media-codec` |
 | Scan directories, find duplicate files | `native::inventory_files` `native::analyze_files` | |
-| Manage all shared storage | `ui::Ui::shared_storage` `ui::Ui::request_shared_storage` | file managers only |
+| Manage all shared storage | `ui::Ui::shared_storage` `ui::Ui::request_shared_storage` | `MANAGE_EXTERNAL_STORAGE`; the user allows it in system settings |
 | Open a file in another app | `ui::Ui::open_shared_file` | |
 | Installed apps and icons | `ui::Ui::installed_apps` `ui::Node::app_icon` | `query_all_packages = true` |
 | Current network and Wi-Fi changes | `network::current` `network::watch` | `ACCESS_NETWORK_STATE`, optionally `ACCESS_WIFI_STATE` |
 | Which interface is the hotspot, USB or Bluetooth tethering | `network::shared_interfaces` | no permission; empty when off |
 | List local interfaces, IP prefixes and MTU | `native::network_interfaces` `native::NetworkInterface` | feature `socket-io`, Android API 26+, worker thread |
 | Device, mobile and own-app traffic counters and rates | `network::traffic` `network::TrafficSnapshot::delta_since` | `None` is not zero; compare consecutive readings |
-| Send a UTF-8 text or JSON HTTPS POST | `network::post_https` `network::PostResponse` | one explicit write on a worker, `INTERNET`; no retry |
-| Review selected debug request and response bodies between cooperating local apps | `native::body_review::ReviewDesk` `native::body_review::review` | Android/Linux, temporary pairing, client calls on a worker |
+| Send an HTTPS POST, JSON, form or text | `network::post_https` `network::PostResponse` | any media type, on a worker, `INTERNET`; no custom headers yet |
+| Review and edit request and response bodies between two local apps | `native::body_review::ReviewDesk` `native::body_review::review` | Android/Linux, pairing code, client calls on a worker |
 | Ask before allowing a local VPN connection | `native::tun_relay::Route::ask` `native::tun_relay::PendingRoute` | inside `RelayHost::route`, return promptly and answer once |
 | Let the user decide first, then block, relay or handle the connection yourself | `native::tun_relay::Route::ask_with` | as `ask`, with the route used when allowed |
 | Handle an app's TCP connection in process, man-in-the-middle proxy, rewrite bytes | `native::tun_relay::Route::serve` `native::tun_relay::ServedConnection` | the connection arrives as a Unix stream on your worker |
 | Handle an app's UDP flow in process, local DNS or QUIC server, UDP proxy | `native::tun_relay::Route::serve_datagrams` | one `read` or `write` per datagram; close it to make the port unreachable |
 | Run your own TLS 1.3 handshake, QUIC or DTLS: sign as the server, verify the server's certificate and signature | `tls::Identity::sign` `tls::ServerProof::verify` | worker thread; trust and host name as in `tls::connect` |
-| TLS client or server over any socket, SNI, ALPN | `tls::connect` `tls::accept` `tls::TlsStream` | worker thread; platform TLS, no dependencies |
+| TLS client or server over any socket, SNI, ALPN | `tls::connect` `tls::accept` `tls::TlsStream` | worker thread; platform TLS; `read` gives 0 only after `close_notify`, a bare EOF is `UnexpectedEof` |
 | Create a debugging CA and sign host certificates, decrypt HTTPS | `tls::Authority` `tls::Identity` | the user installs the CA; apps must trust user certificates |
 | Plain blocking TCP connection that bypasses the VPN | `native::net_probe::Probe::connect_tcp` | feature `socket-io`, `INTERNET` |
 | Send text to another app for editing and get it back | `ui::Ui::edit_text_in` `ui::App::text_edited` | result arrives in `text_edited` |
