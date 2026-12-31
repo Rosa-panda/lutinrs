@@ -546,13 +546,13 @@ fn line_height_converts_the_requested_sp_not_the_text_size_ratio() {
     assert_eq!(extra,14.0);
     assert_ne!(extra,(height*20.0/12.0).round()-18.0);
     assert_eq!(line_height_extra(12.25, |sp|Ok::<_,()>(2.0*sp),||Ok(19)),Ok(6.0));
-    assert_eq!(line_height_extra(8.0, |sp|Ok::<_,()>(sp),||Ok(20)),Ok(-12.0));
+    assert_eq!(line_height_extra(8.0, Ok::<_,()>,||Ok(20)),Ok(-12.0));
     let measured=Cell::new(false);
     assert_eq!(line_height_extra(18.0, |_|Err("convert"),||{
         measured.set(true);Ok(12)
     }),Err("convert"));
     assert!(!measured.get());
-    assert_eq!(line_height_extra(18.0,|sp|Ok(sp),||Err("measure")),Err("measure"));
+    assert_eq!(line_height_extra(18.0,Ok,||Err("measure")),Err("measure"));
 }
 
 
