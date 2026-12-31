@@ -87,7 +87,8 @@ another crate.
 | Stream a long mix to playback, WAV or AAC | `audio::play_pcm16_stream` `audio::write_wav_pcm16_stream` `native::encode_aac_m4a_stream` | render consecutive zeroed blocks on the caller thread; pass the frame index plus selection start to `audio::mix_stereo_pcm16` |
 | Import AAC from MP4 or M4A | `native::decode_aac_pcm16` | feature `media-codec`; regular file, independent output byte budget, worker thread |
 | Export PCM16 to M4A | `native::encode_aac_m4a` | feature `media-codec`; empty read/write file on a worker |
-| Inspect H.264 video and find a cut point | `native::avc_clip_info` `native::avc_sync_before` | feature `media-codec`, API 28+, use the actual sync timestamp |
+| Inspect H.264 metadata | `native::avc_clip_info` | feature `media-codec`, API 28+, coded dimensions, duration and rotation |
+| Put an H.264 clip on a timeline and find a cut point | `native::avc_clip_window` `native::avc_sync_before` | feature `media-codec`, API 28+, use the visible range and absolute sync timestamp, not coded length |
 | Play or scrub H.264 frames | `native::AvcPreview` `native::AvcPreviewFrame` | feature `media-codec`, API 28+, reuse a single worker and decoder; times in microseconds |
 | Fit or crossfade video frames | `native::fit_rgba` `native::blend_rgba` | tightly packed premultiplied RGBA8; use a worker |
 | Import, trim or export SRT subtitles | `native::parse_srt` `native::SubtitleCue::clipped` `native::write_srt` | UTF-8, half-open microsecond ranges; clip before exporting a selection |

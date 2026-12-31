@@ -198,24 +198,28 @@ pub fn encode_rgba_avc(
                 .map_err(io::Error::other)?;
             current.unbind().map_err(io::Error::other)?;
         }
-    }
-    check()?;
-    encoder.finish_input().map_err(io::Error::other)?;
-    let start = Instant::now();
-    loop {
         check()?;
-        if start.elapsed() >= Duration::from_secs(10) {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "AVC encoder did not finish",
-            ));
+        // Signal EOS and drain while the EGL window surface is still
+        // connected. Destroying the producer first can discard frames that
+        // were swapped but not yet acquired by the encoder.
+        drain.finish_input().map_err(io::Error::other)?;
+        let start = Instant::now();
+        loop {
+            check()?;
+            if start.elapsed() >= Duration::from_secs(10) {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "AVC encoder did not finish",
+                ));
+            }
+            let event = drain
+                .poll(Duration::from_millis(20))
+                .map_err(io::Error::other)?;
+            if consume(event)? {
+                break;
+            }
         }
-        let event = encoder
-            .poll_output(Duration::from_millis(20))
-            .map_err(io::Error::other)?;
-        if consume(event)? {
-            break;
-        }
+        // The surface, context and display drop here, after the EOS packet.
     }
     encoder.close().map_err(io::Error::other)?;
     if expected.next().is_some() {
