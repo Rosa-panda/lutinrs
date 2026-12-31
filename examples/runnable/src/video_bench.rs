@@ -9,23 +9,33 @@ use std::{
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
+/// Clears `RUNNING` when dropped, also when `measure` panics, so a later
+/// launch in the same process can start the bench again.
+struct RunningGuard;
+impl Drop for RunningGuard {
+    fn drop(&mut self) {
+        RUNNING.store(false, Ordering::Release);
+    }
+}
+
 pub(super) fn start() {
     if RUNNING.swap(true, Ordering::AcqRel) {
         return;
     }
+    let guard = RunningGuard;
+    // A failed spawn drops the closure, and the guard with it.
     if let Err(e) = std::thread::Builder::new()
         .name("avc-bench".into())
-        .spawn(|| {
+        .spawn(move || {
+            let _guard = guard;
             for mode in [VideoMode::P1080x60, VideoMode::P1440x30] {
                 if let Err(error) = measure(mode) {
                     log::error!("AVC bench {mode:?}: {error}");
                 }
             }
             log::info!("AVC bench finished");
-            RUNNING.store(false, Ordering::Release);
         })
     {
-        RUNNING.store(false, Ordering::Release);
         log::error!("AVC bench worker: {e}");
     }
 }
