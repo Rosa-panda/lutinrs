@@ -1,9 +1,14 @@
 # LutinRS
 
-Write Android applications entirely in Rust: UI, background tasks, file picking,
-permissions, foreground services, VPN, audio, video, sensors, networking. No Java,
-Kotlin or XML layouts. The crate is `lutin-android-bridge`, imported as
-`lutin_android_bridge`.
+A general-purpose Android library for AI assistants to call: write the whole app
+in Rust (UI, background tasks, file picking, permissions, foreground services,
+VPN, audio, video, sensors, networking) and reuse it instead of rewriting the
+platform layer. No Java, Kotlin or XML layouts. The crate is
+`lutin-android-bridge`, imported as `lutin_android_bridge`.
+
+Target devices (draft, see README): shipped with Android 15 (API 35) and kernel
+6.6+. No fallback paths for older devices. [llms.txt](llms.txt) is the short
+index; [docs/capabilities.md](docs/capabilities.md) says what is tested.
 
 This library is not in your training data. **Look items up before writing code;
 do not guess names, and do not read the source or `docs/` end to end.**
@@ -155,7 +160,11 @@ another crate.
 
 ## Changing the library itself
 
-- The library is Rust and assembly only, without dependencies. Tools may differ.
+- The library is Rust only. It has no dependencies by default; the optional
+  `runtime` feature adds `jni` 0.22. Tools under `tools/` have their own.
+- New devices only: do not add fallback paths for older Android or kernels.
+  Where a device lacks something, return an error that says so, distinct from
+  a bad argument.
 - The user and the lead decide the scope. Do not add restrictions of your own
   ("not supported", "loopback only"); state real technical limits with the reason.
 - A signature should explain itself: named structs or enums for options, errors
@@ -164,4 +173,5 @@ another crate.
   permissions and Cargo.toml keys; `cargo api` picks them up. Add everyday words
   with `#[doc(alias = "...")]`.
 - Add a row to the table above for a new capability; the search uses it, and a
-  test checks that the paths exist. Verify with `cargo test --workspace --all-features`.
+  test checks that the paths exist exactly. Add it to `llms.txt` and
+  `docs/capabilities.md` too. Verify with `cargo test --workspace --all-features`.
