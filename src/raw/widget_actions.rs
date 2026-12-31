@@ -15,12 +15,34 @@ impl Actions {
     }
     pub(super) fn reset(&self){self.editors.borrow_mut().clear();self.changed.borrow_mut().clear();}
     pub(super) fn deliver(&self,app:&mut dyn App,ui:&Ui)->Update {
-        let mut update=Update::None;
-        for id in self.changed.take(){
-            if let Some(s)=ui.read(id){match app.edited(id,&s,ui){Update::Finish=>return Update::Finish,Update::Rebuild=>update=Update::Rebuild,_=>{}}}
-        }
-        update
+        deliver_edit_ids(&self.changed, |id| {
+            ui.read(id).map_or(Update::None, |s| app.edited(id,&s,ui))
+        })
     }
+}
+// Ordinary text edits usually touch one field per wake. Recycle that
+// small emptied set, without holding its RefCell across app callbacks.
+const MAX_RECYCLED_EDIT_IDS: usize = 256;
+fn deliver_edit_ids(changed: &RefCell<HashSet<i32>>, mut deliver: impl FnMut(i32) -> Update) -> Update {
+    if changed.borrow().is_empty() { return Update::None; }
+    let mut batch = changed.take();
+    let mut update = Update::None;
+    for id in batch.drain() {
+        match deliver(id) {
+            Update::Finish => { update = Update::Finish; break; }
+            Update::Rebuild => update = Update::Rebuild,
+            Update::None => {}
+        }
+    }
+    // Dropping Drain after Finish discards the remainder, as the old
+    // consuming iterator did. A re-entrant notification must stay queued.
+    if batch.capacity() <= MAX_RECYCLED_EDIT_IDS {
+        let mut pending = changed.borrow_mut();
+        if pending.is_empty() && pending.capacity() < batch.capacity() {
+            *pending = batch;
+        }
+    }
+    update
 }
 impl Frame<'_, '_> {
     pub(super) fn bind_long(&self,view:Obj,enabled:bool)->Result<()> {
@@ -85,4 +107,45 @@ extern "system" fn edited(raw:*mut c_void,receiver:*mut c_void,_:*mut c_void){
 extern "system" fn hold(raw:*mut c_void,receiver:*mut c_void,view:*mut c_void)->u8 {
     if let Some(view)=NonNull::new(view){dispatch(raw,receiver,Event::Long(view));}
     1
+}
+
+#[test]
+fn edit_delivery_recycles_small_batches_without_losing_reentrant_ids() {
+    let changed = RefCell::new(HashSet::new());
+    let mut seen = Vec::new();
+    changed.borrow_mut().extend([1, 1, 2]);
+    assert_eq!(deliver_edit_ids(&changed, |id| {
+        seen.push(id);
+        changed.borrow_mut().insert(3);
+        Update::Rebuild
+    }), Update::Rebuild);
+    seen.sort_unstable();
+    assert_eq!(seen, [1, 2]);
+    assert_eq!(*changed.borrow(), HashSet::from([3]));
+    assert_eq!(deliver_edit_ids(&changed, |id| {
+        assert_eq!(id, 3);
+        Update::None
+    }), Update::None);
+    let capacity = changed.borrow().capacity();
+    assert!(capacity > 0 && capacity <= MAX_RECYCLED_EDIT_IDS);
+    changed.borrow_mut().extend([1, 2, 3]);
+    let mut callbacks = 0;
+    assert_eq!(deliver_edit_ids(&changed, |_| {
+        callbacks += 1;
+        Update::Finish
+    }), Update::Finish);
+    assert_eq!(callbacks, 1);
+    assert!(changed.borrow().is_empty());
+    assert_eq!(changed.borrow().capacity(), capacity);
+    changed.borrow_mut().extend([4, 5]);
+    assert_eq!(deliver_edit_ids(&changed, |_| {
+        changed.borrow_mut().insert(42);
+        Update::Finish
+    }), Update::Finish);
+    assert_eq!(*changed.borrow(), HashSet::from([42]));
+    assert_eq!(deliver_edit_ids(&changed, |_| Update::None), Update::None);
+    changed.borrow_mut().extend(0..1000);
+    assert!(changed.borrow().capacity() > MAX_RECYCLED_EDIT_IDS);
+    assert_eq!(deliver_edit_ids(&changed, |_| Update::None), Update::None);
+    assert_eq!(changed.borrow().capacity(), 0);
 }
