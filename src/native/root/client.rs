@@ -272,6 +272,11 @@ impl Root {
     /// Ask `su` for root and start the helper. Blocks until the user answers,
     /// for at most a minute: call it on a worker thread, after the user chose
     /// a root feature. `cancel` is polled ten times a second.
+    ///
+    /// Every call starts its own helper with its own iptables chains, so two
+    /// channels of one app (two calls, or two processes of the app) never
+    /// remove each other's rules; the rules of all open channels apply. Use
+    /// [`Self::shared`] to ask `su` only once per process.
     pub fn open(cancel: impl Fn() -> bool) -> Result<Self, RootError> {
         let path = helper()?;
         // SAFETY: getuid has no preconditions.
