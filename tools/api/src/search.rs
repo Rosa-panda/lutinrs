@@ -1,7 +1,7 @@
 //! Rank public items by purpose, using names, documentation, `#[doc(alias)]`,
 //! the task table in AGENTS.md and a few everyday synonyms.
 use super::index::{Index, Item, Kind};
-use std::{collections::HashMap, fs};
+use std::{collections::{HashMap, HashSet}, fs};
 
 const SYNONYMS: &str = include_str!("synonyms.txt");
 /// Carry no meaning in "how do I ..." questions.
@@ -83,12 +83,20 @@ pub fn tasks(index: &Index) -> Vec<(String, Vec<String>)> {
     }).collect()
 }
 
+// The scorer, its single-concept follow-up ranks, and the missing-term
+// report can only read terms belonging to this query. Keep their weights
+// exactly as before without retaining unrelated documentation vocabulary.
+fn query_terms(concepts: &[Concept]) -> HashSet<&str> {
+    concepts.iter().flat_map(|c| &c.terms).map(|(term, _)| term.as_str()).collect()
+}
+
 struct Entry {
     terms: HashMap<String, f32>,
 }
 impl Entry {
-    fn add(&mut self, text: &str, weight: f32) {
+    fn add(&mut self, text: &str, weight: f32, wanted: &HashSet<&str>) {
         for t in tokens(text) {
+            if !wanted.contains(t.as_str()) { continue }
             let slot = self.terms.entry(t).or_default();
             // A second mention helps a little; the strongest field dominates.
             *slot = slot.max(weight) + slot.min(weight) * 0.15;
@@ -181,22 +189,23 @@ fn first_sentence_borrows_single_line_and_keeps_joined_boundary_rules() {
 pub fn search(index: &Index, query: &str) -> (Vec<(usize, f32)>, Vec<String>) {
     let concepts = concepts(query);
     if concepts.is_empty() { return Default::default() }
+    let query_tokens = query_terms(&concepts);
     let public: Vec<(usize, &Item)> = index.public().collect();
     let mut entries: Vec<Entry> = public.iter().map(|(_, item)| {
         let mut e = Entry { terms: HashMap::new() };
-        e.add(&item.name, 10.);
-        for a in &item.aliases { e.add(a, 14.); }
+        e.add(&item.name, 10., &query_tokens);
+        for a in &item.aliases { e.add(a, 14., &query_tokens); }
         if let Some(p) = item.parent {
             let parent = &index.items[p];
             // `Env` and `Ui` are gateways: their own purpose says little about a method.
-            e.add(&parent.name, 4.);
-            for a in &parent.aliases { e.add(a, 5.); }
+            e.add(&parent.name, 4., &query_tokens);
+            for a in &parent.aliases { e.add(a, 5., &query_tokens); }
         }
-        for part in item.paths[0].split("::") { e.add(part, 3.); }
+        for part in item.paths[0].split("::") { e.add(part, 3., &query_tokens); }
         let first = first_sentence(&item.doc);
-        e.add(&first, 5.);
-        e.add(&item.doc, 1.8);
-        e.add(&item.module_doc, 0.6);
+        e.add(&first, 5., &query_tokens);
+        e.add(&item.doc, 1.8, &query_tokens);
+        e.add(&item.module_doc, 0.6, &query_tokens);
         e
     }).collect();
     let table = tasks(index);
@@ -211,7 +220,7 @@ pub fn search(index: &Index, query: &str) -> (Vec<(usize, f32)>, Vec<String>) {
                 public.iter().position(|(id, _)| *id == found)
             });
             if let Some(at) = at {
-                entries[at].add(purpose, if rank == 0 { 16. } else { 11. });
+                entries[at].add(purpose, if rank == 0 { 16. } else { 11. }, &query_tokens);
             }
         }
     }
@@ -322,6 +331,8 @@ pub fn nearest(index: &Index, query: &str, count: usize) -> Vec<usize> {
 
 /// Matching headings in the guides, as `docs/file.md` and the heading text.
 pub fn guides(index: &Index, query: &str) -> Vec<(String, String)> {
+    let concepts = concepts(query);
+    let query_tokens = query_terms(&concepts);
     let mut files = vec![index.root.join("README.md")];
     files.extend(fs::read_dir(index.root.join("docs")).into_iter().flatten().flatten().map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|e| e == "md")));
@@ -332,14 +343,13 @@ pub fn guides(index: &Index, query: &str) -> Vec<(String, String)> {
             if let Some(heading) = line.strip_prefix('#').map(|l| l.trim_start_matches('#')).filter(|l| l.starts_with(' ')) {
                 places.push((name.clone(), heading.trim().to_string()));
                 let mut e = Entry { terms: HashMap::new() };
-                e.add(heading, 6.);
+                e.add(heading, 6., &query_tokens);
                 entries.push(e);
             } else if let Some(e) = entries.last_mut().filter(|_| places.last().is_some_and(|p| p.0 == name)) {
-                e.add(line, 0.8);
+                e.add(line, 0.8, &query_tokens);
             }
         }
     }
-    let concepts = concepts(query);
     let mut ranked: Vec<_> = score(&entries, &concepts).into_iter().zip(places).collect();
     ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
     ranked.into_iter().filter(|(s, _)| *s > 12.).take(2).map(|(_, p)| p).collect()
@@ -525,5 +535,48 @@ fn ascii_token_runs_keep_scalar_case_and_unicode_separator_semantics() {
     }
     for text in ["URLReader", "readHTTPResponse", "foo_bar42", "API中Rust", "queries running processed classes", &"ReadHTTPResponse 中 case_words.".repeat(2048)] {
         assert_eq!(tokens(text), reference(text));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn query_term_projection_preserves_weights_and_concept_scores() {
+    for query in ["image widget", "read", "save document", "RGB rgba RGB",
+        "unmatched", "how do I", "", "中文😀", "Unicode UTF_8 read"] {
+        let concepts = concepts(query);
+        let wanted = query_terms(&concepts);
+        let mut expected = Vec::new();
+        let mut actual = Vec::new();
+        for i in 0..64 {
+            let mut old = Entry { terms: HashMap::new() };
+            let mut new = Entry { terms: HashMap::new() };
+            for (j, (text, weight)) in [
+                ("a Widget displays an RGB image image 图片😀", 10.),
+                ("RGB visible image read", 14.),
+                ("read UTF_8 documents and save documents", 5.),
+                ("widget panel unicode document", 1.8),
+                ("unrelated integration geometry", 0.6),
+            ].into_iter().enumerate() {
+                if i & (1 << j) == 0 { continue }
+                for token in tokens(text) {
+                    let slot = old.terms.entry(token).or_default();
+                    *slot = slot.max(weight) + slot.min(weight) * 0.15;
+                }
+                new.add(text, weight, &wanted);
+            }
+            assert!(new.terms.keys().all(|t| wanted.contains(t.as_str())));
+            for term in &wanted {
+                assert_eq!(new.terms.get(*term).map(|v| v.to_bits()),
+                    old.terms.get(*term).map(|v| v.to_bits()));
+            }
+            expected.push(old);
+            actual.push(new);
+        }
+        let compare = |c: &[Concept]| {
+            assert!(score(&actual, c).iter().zip(score(&expected, c))
+                .all(|(a, b)| a.to_bits() == b.to_bits()));
+        };
+        compare(&concepts);
+        for c in concepts.chunks(1) { compare(c); }
     }
 }
