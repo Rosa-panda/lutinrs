@@ -183,6 +183,28 @@ fn native_path<N, E>(
     let native = build(&path)?;
     Ok(&last.insert((path, native)).1)
 }
+// Java strings are immutable. Keep one small label local to this render,
+// avoiding repeated NewString for the same chart/grid label. Large input
+// remains transient; neither its Rust string nor JNI ref stays cached.
+fn with_canvas_label<N, E, R>(
+    recent: &mut Option<(String, N)>,
+    text: String,
+    make: impl FnOnce(&str) -> std::result::Result<N, E>,
+    draw: impl FnOnce(&N) -> std::result::Result<R, E>,
+) -> std::result::Result<R, E> {
+    if text.len() > 256 || text.capacity() > 1024 {
+        *recent = None;
+        let native = make(&text)?;
+        return draw(&native);
+    }
+    if !recent.as_ref().is_some_and(|(last, _)| *last == text) {
+        *recent = None;
+        let native = make(&text)?;
+        *recent = Some((text, native));
+    }
+    draw(&recent.as_ref().expect("label is cached").1)
+}
+
 struct Bound {
     receiver:VmWeakInstance<'static,'static>,
     drawing:Drawing,
@@ -316,6 +338,7 @@ impl<'a, 't> Jni<'a, 't>{
         let mut path_methods = PathMethods::new();
         let mut canvas_methods = CanvasMethods::new();
         let mut recent_path = None;
+        let mut recent_label = None;
         for shape in list.shapes.drain(..) {
             let (c,w)=match &shape {
                 Shape::Lines(_,c,w)|Shape::Path(_,Paint::Stroke{color:c,width:w})=>(*c,Some(*w)),
@@ -350,18 +373,19 @@ impl<'a, 't> Jni<'a, 't>{
                         self.paint_align(p, align, &mut aligns)?;
                         text_align = align;
                     }
-                    let t=new_key(self.0,&s)?;
-                    if let Some(scaled) = canvas_text_size(&mut text_size, size, density, |sp| {
-                        let context = match &mut text_context {
-                            Some(context) => context,
-                            slot @ None => slot.insert(activity.local(self.0)?),
-                        };
-                        // SAFETY: a live frame-local Activity Context, retained by its screen.
-                        unsafe { self.0.app_sp_to_px(context.0.ptr, sp) }
-                    })? {
-                        self.paint_number(&mut paint_numbers,p,PaintNumberMethod::TextSize,float(scaled))?;
-                    }
-                    self.canvas_shape(&mut canvas_methods,canvas,CanvasMethod::Text,&[obj(t.ptr),float(x),float(y),obj(p)])?;
+                    with_canvas_label(&mut recent_label, s, |text| new_key(self.0, text), |t| {
+                        if let Some(scaled) = canvas_text_size(&mut text_size, size, density, |sp| {
+                            let context = match &mut text_context {
+                                Some(context) => context,
+                                slot @ None => slot.insert(activity.local(self.0)?),
+                            };
+                            // SAFETY: a live frame-local Activity Context, retained by its screen.
+                            unsafe { self.0.app_sp_to_px(context.0.ptr, sp) }
+                        })? {
+                            self.paint_number(&mut paint_numbers,p,PaintNumberMethod::TextSize,float(scaled))?;
+                        }
+                        self.canvas_shape(&mut canvas_methods,canvas,CanvasMethod::Text,&[obj(t.ptr),float(x),float(y),obj(p)])
+                    })?;
                 }
                 Shape::Path(path,_)=>{
                     let native = native_path(&mut recent_path, path, |path| {
@@ -749,4 +773,52 @@ fn native_path_cache_replays_only_new_storage_and_drops_before_replacement() {
     assert_eq!(drops.get(), 3);
     let mut next_render = None;
     assert_eq!(native_path(&mut next_render, a, build).unwrap().0, 4);
+}
+
+#[cfg(test)]
+#[test]
+fn label_cache_scoped_exact_bounded_and_failure_safe() {
+    use std::cell::Cell;
+    struct Native<'a> { text: String, drops: &'a Cell<usize> }
+    impl Drop for Native<'_> {
+        fn drop(&mut self) { self.drops.set(self.drops.get() + 1); }
+    }
+    let made = Cell::new(0);
+    let drops = Cell::new(0);
+    let mut last = None;
+    let make = |s: &str| {
+        made.set(made.get() + 1);
+        Ok::<_, ()>(Native { text: s.into(), drops: &drops })
+    };
+    let mut drawn = Vec::new();
+    for s in ["same", "same", "same", "中文🐼", "中文🐼", "same", "Same", "Same", "\0", "\0"] {
+        with_canvas_label(&mut last, s.into(), make, |native| {
+            assert_eq!(native.text, s);
+            drawn.push(native.text.clone());
+            Ok(())
+        }).unwrap();
+    }
+    assert_eq!(made.get(), 5);
+    assert_eq!(drops.get(), 4);
+    assert_eq!(drawn.len(), 10);
+
+    let long = "a".repeat(257);
+    with_canvas_label(&mut last, long.clone(), make, |n| {
+        assert_eq!(n.text, long);
+        Ok(())
+    }).unwrap();
+    assert!(last.is_none());
+    let mut over = String::with_capacity(2048);
+    over.push_str("short");
+    with_canvas_label(&mut last, over, make, |n| {
+        assert_eq!(n.text, "short");
+        Ok(())
+    }).unwrap();
+    assert!(last.is_none());
+    with_canvas_label(&mut last, "old".into(), make, |_| Ok(())).unwrap();
+    let result: std::result::Result<(), ()> = with_canvas_label(
+        &mut last, "new".into(), |_| Err::<Native<'_>, ()>(()), |_| panic!("failed creation must not draw"),
+    );
+    assert_eq!(result, Err(()));
+    assert!(last.is_none());
 }
