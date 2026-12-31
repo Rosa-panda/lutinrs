@@ -145,7 +145,9 @@ key. The path is `target/release/ui-apk/`. Keep the keystore: Android installs
 an update only when it is signed with the same key.
 
 Android's automatic backup applies unless the app says otherwise:
-`allow_backup = false` under `[package.metadata.android]` turns it off.
+`allow_backup = false` under `[package.metadata.android]` turns it off, in debug
+and release builds alike. The packager writes it as `android:allowBackup`, and
+stops with an error if the generated manifest already holds a different value.
 `cargo lutinrs doctor` lists what the build environment is missing.
 
 * `ui.open_document("image/*")` or `ui.open_document("*/*")` opens a system

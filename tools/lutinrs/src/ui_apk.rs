@@ -173,14 +173,7 @@ pub fn build(target: &str, release: bool) -> Result<()> {
     let xml = manifest
         .replace(BASE, "android:name=\"dev.lutinrs.ui.ResultActivity\"")
         .replace(NO_CODE, "android:hasCode=\"true\"");
-    let xml = match backup {
-        Some(on) if !xml.contains("android:allowBackup=") => xml.replacen(
-            "<application ",
-            &format!("<application android:allowBackup=\"{on}\" "),
-            1,
-        ),
-        _ => xml,
-    };
+    let xml = with_backup(xml, backup)?;
     // The library redraws through App::configuration_changed. A change missing
     // here makes Android recreate the Activity and lose the application state.
     let mut handled = String::from(
@@ -415,6 +408,24 @@ pub fn build(target: &str, release: bool) -> Result<()> {
 
 const PASSWORD_ENV: &str = "LUTINRS_APKSIGNER_PASSWORD";
 
+/// Writes `allow_backup` as android:allowBackup. None leaves Android's default.
+/// A value that differs from one already in the manifest is an error.
+fn with_backup(xml: String, backup: Option<bool>) -> Result<String> {
+    let Some(on) = backup else { return Ok(xml) };
+    let attr = format!("android:allowBackup=\"{on}\"");
+    if xml.contains("android:allowBackup=") {
+        return if xml.contains(&attr) {
+            Ok(xml)
+        } else {
+            Err("allow_backup differs from android:allowBackup already in the manifest".into())
+        };
+    }
+    if !xml.contains("<application ") {
+        return Err("expected <application in the cargo-apk manifest".into());
+    }
+    Ok(xml.replacen("<application ", &format!("<application {attr} "), 1))
+}
+
 /// The developer's release keystore, found the way cargo-apk 0.10 finds it:
 /// `CARGO_APK_RELEASE_KEYSTORE` with `CARGO_APK_RELEASE_KEYSTORE_PASSWORD`,
 /// else `[package.metadata.android.signing.release]` `path` (relative to the
@@ -562,6 +573,18 @@ mod tests {
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| root.canonicalize().unwrap().join("elsewhere"));
         assert_eq!(super::target_dir(root).unwrap(), expected);
+    }
+
+    #[test]
+    fn allow_backup_is_written_only_when_set() {
+        let xml = "<manifest><application android:label=\"a\">".to_owned();
+        assert_eq!(super::with_backup(xml.clone(), None).unwrap(), xml);
+        for on in [false, true] {
+            let out = super::with_backup(xml.clone(), Some(on)).unwrap();
+            assert!(out.contains(&format!("<application android:allowBackup=\"{on}\" ")));
+            assert_eq!(super::with_backup(out.clone(), Some(on)).unwrap(), out);
+            assert!(super::with_backup(out, Some(!on)).is_err());
+        }
     }
 
     #[test]
