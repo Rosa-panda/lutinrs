@@ -5,16 +5,21 @@ use crate::ui::{
     vector::Drawing,
     Picture,
 };
-use crate::ui::{Edges, InputType, SystemBars};
+use crate::ui::{Edges, InputType, PointerMemo, SystemBars};
 use std::collections::VecDeque;
 #[path = "widget_bars.rs"]
 mod bars;
 #[path = "widget_pages.rs"]
 mod pages;
 
+// A memo belongs to exactly one mounted declaration. The imperative
+// text, canvas and list-count writes below leave IDs, pointer and enabled
+// flags untouched; any replacement creates a fresh memo.
+type Mounted = (Global, Node, f32, f32, PointerMemo);
+
 #[derive(Default)]
 pub(super) struct State {
-    mounted: RefCell<Option<(Global, Node, f32, f32)>>,
+    mounted: RefCell<Option<Mounted>>,
     insets: std::cell::OnceCell<Global>,
     keyboard: Cell<bool>,
     icons: RefCell<VecDeque<(String, Option<Picture>)>>,
@@ -80,7 +85,11 @@ fn unchanged_mount(previous: &Node, next: &Node, ops: &[Op<'_>], config: bool) -
 
 impl State {
     pub(super) fn pointer(&self,id:i32)->bool {
-        self.mounted.try_borrow().ok().and_then(|m|m.as_ref().and_then(|(_,root,..)|find(root,id).map(|n|n.pointer && n.enabled))).unwrap_or(false)
+        let Ok(mounted) = self.mounted.try_borrow() else { return false; };
+        let Some((_, root, _, _, memo)) = mounted.as_ref() else { return false; };
+        // Keep the original first-preorder result and never consult the
+        // memo when the live declaration is unavailable or borrowed.
+        memo.get(id, || find(root,id).is_some_and(|n|n.pointer && n.enabled))
     }
     pub(super) fn search_button(&self, id: i32) -> Option<i32> {
         // Resolve against the current declaration, not the one that built the view.
@@ -124,11 +133,11 @@ impl State {
         }
     }
     pub(super) fn density(&self) -> Option<f32> {
-        self.mounted.try_borrow().ok()?.as_ref().map(|(_, _, density, _)| *density)
+        self.mounted.try_borrow().ok()?.as_ref().map(|(_, _, density, ..)| *density)
     }
     pub(super) fn canvas_density(&self, id: i32) -> Option<f32> {
         let mounted = self.mounted.try_borrow().ok()?;
-        let (_, tree, density, _) = mounted.as_ref()?;
+        let (_, tree, density, ..) = mounted.as_ref()?;
         (id > 0 && matches!(find(tree, id)?.kind, Kind::Canvas(Drawing::Dynamic(..))))
             .then_some(*density)
     }
@@ -999,7 +1008,7 @@ impl<'a, 't> Frame<'a, 't> {
         #[cfg(debug_assertions)]
         bars::check_ids(env, &node);
         let mut old = mounted.take();
-        let plan = old.as_ref().and_then(|(_, previous, density, font)| {
+        let plan = old.as_ref().and_then(|(_, previous, density, font, _)| {
             reconcile_plan(previous, &node, *density == metrics.density && *font == scale, config)
         });
         if old.as_ref().zip(plan.as_deref()).is_some_and(|((_, previous, ..), ops)| {
@@ -1008,8 +1017,8 @@ impl<'a, 't> Frame<'a, 't> {
             // No native setters, bar updates or configuration refreshes.
             // Preserve the mounted view and advance only its Rust description.
             drop(plan);
-            let (outer, _, density, font) = old.take().expect("checked mount");
-            mounted.replace(Some((outer, node, density, font)));
+            let (outer, _, density, font, _) = old.take().expect("checked mount");
+            mounted.replace(Some((outer, node, density, font, PointerMemo::default())));
             return Ok(());
         }
         // Prepare JNI refs only when a patch or a fresh mount needs them.
@@ -1068,8 +1077,8 @@ impl<'a, 't> Frame<'a, 't> {
                 })();
                 match result {
                     Ok(()) => {
-                        let (outer, _, density, font) = old.take().expect("checked mount");
-                        mounted.replace(Some((outer, node, density, font)));
+                        let (outer, _, density, font, _) = old.take().expect("checked mount");
+                        mounted.replace(Some((outer, node, density, font, PointerMemo::default())));
                         return Ok(());
                     }
                     Err(e) => report(env, &e), // Repair a partially applied patch with a clean mount.
@@ -1126,7 +1135,7 @@ impl<'a, 't> Frame<'a, 't> {
                 report(env, &e);
             }
         }
-        mounted.replace(Some((global, node, metrics.density, scale)));
+        mounted.replace(Some((global, node, metrics.density, scale, PointerMemo::default())));
         self.paint_bars(mounted.borrow().as_ref().unwrap().0.local(env)?.0.ptr, bars)
     }
 }
