@@ -65,7 +65,10 @@ pub struct AppOwner {
     pub label: String,
 }
 pub struct Tunnel {
-    /// Non-blocking TUN. Its owner must close it on stop (see `on_stop`).
+    /// Non-blocking TUN. The VPN lasts while this or any duplicate is open,
+    /// and only its owner can close it: do so on stop (see `on_stop` and
+    /// `TunnelNetwork::stopped`). Returning from the worker tells the service
+    /// the TUN is released, so keep the worker running while it is open.
     #[cfg(unix)]
     pub fd: OwnedFd,
     pub mtu: u16,
@@ -77,6 +80,7 @@ pub(crate) trait Network: Send + Sync {
     #[cfg(unix)]
     fn protect(&self, fd: BorrowedFd<'_>) -> bool;
     fn owner(&self, protocol: u8, local: SocketAddr, remote: SocketAddr) -> Option<AppOwner>;
+    fn stopped(&self) -> bool;
     fn stop(&self);
     fn on_stop(&self, wake: Stop, cleanup: bool);
     fn tun_closed(&self) -> Option<std::time::Duration>;
@@ -94,8 +98,16 @@ impl TunnelNetwork {
     pub fn stop(&self) {
         self.0.stop()
     }
+    /// True once a stop was requested (UI, notification or `stop`) or Android
+    /// revoked or destroyed the VPN service. Close the TUN and return then.
+    /// For workers that poll; `on_stop` wakes a blocked one instead.
+    pub fn stopped(&self) -> bool {
+        self.0.stopped()
+    }
     /// Register one nonblocking wakeup to end the worker and drop its fd. If
     /// already stopped, calls it immediately. Never wait for the worker here.
+    /// Without one, a user stop keeps the service and its notification until
+    /// the worker returns, since only the worker can close the TUN.
     pub fn on_stop(&self, wake: Box<dyn FnOnce() + Send>) {
         self.0.on_stop(wake, false)
     }

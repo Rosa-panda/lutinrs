@@ -370,8 +370,27 @@ impl Ticket {
                 return;
             }
             if !matches!(s.cleanup, VpnCleanup::Armed) {
+                if s.wake.is_some() {
+                    // The worker's wakeup promises to release the TUN now.
+                    drop(slot);
+                    self.finish(Some(reason), false);
+                    return;
+                }
+                // Only the worker (or its setup) can close the TUN, and the VPN
+                // lasts while it is open. Keep the service and its notification
+                // until the worker returns, so nothing claims a stop that has
+                // not happened. It sees `stopped()`; `protect` fails from now.
+                let java = s.java.clone();
+                let title = s.note.title.clone();
                 drop(slot);
-                self.finish(Some(reason), false);
+                if let Some(java) = java {
+                    let _ = attached(|j| {
+                        let service = java.local(j.0)?;
+                        j.status_notification(service.0.ptr, self, title, "正在停止，等待隧道关闭", None)
+                            .inspect_err(|e| report(j.0, e))
+                    });
+                }
+                UI.wake();
                 return;
             }
             let deadline = Instant::now() + Duration::from_secs(5);
@@ -543,8 +562,22 @@ impl Ticket {
             drop(slot);
             drop(old);
         } else {
+            // A tunnel whose stop was requested before this wakeup existed
+            // waited for its worker (see `request_stop`). This wakeup now
+            // promises the TUN, so end it as if it had been registered first;
+            // a running cleanup window keeps its own deadline.
+            let late = std::ptr::eq(self.lane, &TUNNEL)
+                && slot.as_ref().is_some_and(|s| {
+                    s.ticket.id == self.id
+                        && s.stopping.is_some()
+                        && s.java.is_some()
+                        && !matches!(s.cleanup, VpnCleanup::Closing { .. })
+                });
             drop(slot);
             wake();
+            if late {
+                self.finish(None, false);
+            }
         }
     }
 }
@@ -578,6 +611,9 @@ impl Network for Service {
             .ok()
             .flatten()
     }
+    fn stopped(&self) -> bool {
+        Control::stopped(&self.ticket)
+    }
     fn stop(&self) {
         // A worker-initiated abort isn't a user request for a cleanup window.
         self.ticket.finish(Some("已停止"), false);
@@ -607,7 +643,7 @@ impl Network for Service {
         // allows us to tell the user forwarding has ended. Never re-start FGS.
         let _ = attached(|j| {
             let service = self.java.local(j.0)?;
-            j.cleanup_notification(service.0.ptr, self.ticket, title, deadline)
+            j.status_notification(service.0.ptr, self.ticket, title, "VPN 隧道已关闭，正在收尾", Some(deadline))
                 .inspect_err(|e| report(j.0, e))
         });
         let slot = lock(&TUNNEL.active);

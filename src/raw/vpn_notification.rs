@@ -145,14 +145,17 @@ impl<'a, 't> Jni<'a, 't> {
         }
         self.object(b.ptr, BUILDER, c"build", c"()Landroid/app/Notification;")
     }
-    pub(super) fn cleanup_notification(
+    /// Replace the running notification with one that has no buttons, while
+    /// the session lasts (and, given a deadline, until then).
+    pub(super) fn status_notification(
         &self,
         service: Obj,
         ticket: Ticket,
         title: String,
-        deadline: Instant,
+        text: &str,
+        deadline: Option<Instant>,
     ) -> Result<()> {
-        let note = ForegroundNotification::new(title, "VPN 隧道已关闭，正在收尾");
+        let note = ForegroundNotification::new(title, text);
         let note = self.notification(service, ticket, &note, true)?;
         let key = new_key(self.0, "notification")?;
         let manager = self.call(
@@ -165,7 +168,9 @@ impl<'a, 't> Jni<'a, 't> {
         // Serialize only the actual replacement with stopForeground. A late
         // update must not resurrect a removed notification or replace a new one.
         let slot = lock(&ticket.lane.active);
-        if slot.as_ref().is_some_and(|s| s.ticket.id == ticket.id) && Instant::now() < deadline {
+        if slot.as_ref().is_some_and(|s| s.ticket.id == ticket.id)
+            && deadline.is_none_or(|deadline| Instant::now() < deadline)
+        {
             self.void(
                 manager.ptr,
                 c"android/app/NotificationManager",
