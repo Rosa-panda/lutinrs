@@ -134,10 +134,20 @@ pub fn build(target: &str, release: bool) -> Result<()> {
             .join(".android/debug.keystore");
         (path, "android".to_owned())
     };
+    for key_dir in ["assets", "resources"] {
+        if let Some(folder) = android.get(key_dir).and_then(|v| v.as_str()) {
+            outside_package(&key.0, &root.join(folder))?;
+        }
+    }
     let tool = |name: &str| Command::new(tools.join(format!("{name}{}", env::consts::EXE_SUFFIX)));
     // Read cargo-apk's output where it really is: with CARGO_TARGET_DIR set, an
     // old ./target would otherwise be packaged without any error.
     let output_dir = target_dir(&root)?;
+    // cargo-apk's apk/ and the ui-apk/ intermediates are shared by every ABI of
+    // a profile, so builds of one profile run one at a time.
+    fs::create_dir_all(output_dir.join(profile))?;
+    let lock = fs::File::create(output_dir.join(profile).join(".lutinrs-apk.lock"))?;
+    lock.lock()?;
     let mut build = Command::new("cargo");
     build
         .env("CARGO_BUILD_BUILD_DIR", "target")
@@ -408,6 +418,21 @@ pub fn build(target: &str, release: bool) -> Result<()> {
 
 const PASSWORD_ENV: &str = "LUTINRS_APKSIGNER_PASSWORD";
 
+/// The keystore must not sit in a folder that is packaged into the APK.
+fn outside_package(keystore: &Path, folder: &Path) -> Result<()> {
+    let (Ok(key), Ok(folder)) = (keystore.canonicalize(), folder.canonicalize()) else {
+        return Ok(()); // a missing folder packages nothing
+    };
+    if key.starts_with(&folder) {
+        return Err(format!(
+            "the signing keystore is inside {}, which is packaged into the APK; move it out",
+            folder.display()
+        )
+        .into());
+    }
+    Ok(())
+}
+
 /// Writes `allow_backup` as android:allowBackup. None leaves Android's default.
 /// A value that differs from one already in the manifest is an error.
 fn with_backup(xml: String, backup: Option<bool>) -> Result<String> {
@@ -573,6 +598,21 @@ mod tests {
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| root.canonicalize().unwrap().join("elsewhere"));
         assert_eq!(super::target_dir(root).unwrap(), expected);
+    }
+
+    #[test]
+    fn a_keystore_in_a_packaged_folder_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let assets = tmp.path().join("assets");
+        std::fs::create_dir_all(assets.join("keys")).unwrap();
+        std::fs::write(assets.join("keys/app.jks"), b"").unwrap();
+        std::fs::write(tmp.path().join("app.jks"), b"").unwrap();
+        assert!(super::outside_package(&assets.join("keys/app.jks"), &assets).is_err());
+        // Through a `..` path too.
+        let sneaky = tmp.path().join("assets/keys/../keys/app.jks");
+        assert!(super::outside_package(&sneaky, &assets).is_err());
+        assert!(super::outside_package(&tmp.path().join("app.jks"), &assets).is_ok());
+        assert!(super::outside_package(&tmp.path().join("app.jks"), &tmp.path().join("none")).is_ok());
     }
 
     #[test]

@@ -142,7 +142,9 @@ it with your own keystore, found as cargo-apk 0.10 finds it: the variables
 `path` and `keystore_password` under `[package.metadata.android.signing.release]`.
 The variables keep the password out of the repository. The keystore holds one
 key. The path is `target/release/ui-apk/`. Keep the keystore: Android installs
-an update only when it is signed with the same key.
+an update only when it is signed with the same key. It must be outside the
+`assets` and `resources` folders, or the build stops before packaging. Builds
+of one profile (debug or release) for several ABIs run one at a time.
 
 Android's automatic backup applies unless the app says otherwise:
 `allow_backup = false` under `[package.metadata.android]` turns it off, in debug
