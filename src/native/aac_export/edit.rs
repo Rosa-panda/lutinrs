@@ -108,14 +108,25 @@ pub(in crate::native) fn apply(
         let moov = root.find(file, b"moov")?.ok_or_else(unsupported)?;
         let mvhd = moov.child(file, b"mvhd")?;
         let mut tracks = moov.contents();
-        let (trak, mdia) = loop {
-            let trak = tracks.find(file, b"trak")?.ok_or_else(unsupported)?;
-            let mdia = trak.child(file, b"mdia")?;
-            if &mdia.child(file, b"hdlr")?.read::<4>(file, 16)? == b"soun" {
-                break (trak, mdia);
+        let mut audio = None;
+        let mut video = None;
+        let mut can_rescale = true;
+        while let Some(track) = tracks.find(file, b"trak")? {
+            let media = track.child(file, b"mdia")?;
+            match &media.child(file, b"hdlr")?.read::<4>(file, 16)? {
+                b"soun" if audio.is_none() => audio = Some((track, media)),
+                b"vide" if video.is_none() => {
+                    let header = track.child(file, b"tkhd")?;
+                    can_rescale &= header.end - header.start >= 32
+                        && header.read::<1>(file, 8)? == [0]
+                        && track.contents().find(file, b"edts")?.is_none();
+                    video = Some(header);
+                }
+                _ => can_rescale = false,
             }
-            tracks.start = trak.end;
-        };
+            tracks.start = track.end;
+        }
+        let (trak, mdia) = audio.ok_or_else(unsupported)?;
         let tkhd = trak.child(file, b"tkhd")?;
         let mdhd = mdia.child(file, b"mdhd")?;
         if mvhd.end > trak.start
@@ -138,12 +149,31 @@ pub(in crate::native) fn apply(
             |us: u64, scale: u32| (u128::from(us) * u128::from(scale) + 500_000) / 1_000_000;
         let skip = i32::try_from(ticks(delay_us, media_scale)).map_err(|_| unsupported())?;
         let movie_scale = mvhd.word(file, 20)?;
-        let span = u32::try_from(ticks(duration_us, movie_scale))
-            .map_err(|_| unsupported())?
-            .max(1);
         if skip == 0 || movie_scale == 0 {
             return Err(unsupported());
         }
+        // At the NDK's 10 kHz movie clock, one 30 fps frame rounds to 333
+        // ticks. Android treats the missing 2 of 1600 PCM frames as padding.
+        // Our audio and optional video have the same presentation span. Use
+        // the audio clock for all movie-time fields if the original one loses
+        // precision. Keep unrelated edits and very long v0 movies on their
+        // original clock, rounding coverage outwards rather than dropping PCM.
+        let frames = ticks(duration_us, media_scale);
+        let precise = ticks(duration_us, movie_scale) * u128::from(media_scale)
+            == frames * u128::from(movie_scale);
+        let rescale = can_rescale && !precise && frames < u128::from(u32::MAX);
+        let (scale, span) = if rescale {
+            (media_scale, frames)
+        } else if precise {
+            (movie_scale, ticks(duration_us, movie_scale))
+        } else {
+            (
+                movie_scale,
+                (u128::from(duration_us) * u128::from(movie_scale)).div_ceil(1_000_000),
+            )
+        };
+        let span = u32::try_from(span).map_err(|_| unsupported())?.max(1);
+        let video = video.filter(|_| rescale);
         let after = Atom {
             start: moov.end,
             end,
@@ -158,9 +188,11 @@ pub(in crate::native) fn apply(
             .checked_add(by)
             .and_then(|n| n.checked_add(EDIT_BYTES))
             .ok_or_else(unsupported)?;
-        Ok((moov, mvhd, trak, tkhd, mdia.start, skip, span, free, by))
+        Ok((
+            moov, mvhd, trak, tkhd, video, mdia.start, skip, scale, span, free, by,
+        ))
     };
-    let (moov, mvhd, trak, tkhd, insert, skip, span, free, by) = match inspect() {
+    let (moov, mvhd, trak, tkhd, video, insert, skip, scale, span, free, by) = match inspect() {
         Err(e) if e.kind() == io::ErrorKind::Unsupported => return Ok(false),
         other => other?,
     };
@@ -199,8 +231,13 @@ pub(in crate::native) fn apply(
     }
     // mvhd, tkhd and segment_duration use the movie clock. Only media_time
     // uses the audio clock. Leave mdhd and stts inclusive of the preroll.
+    put(mvhd.start + by + 20, &scale.to_be_bytes())?;
     put(mvhd.start + by + 24, &span.to_be_bytes())?;
     put(tkhd.start + by + 28, &span.to_be_bytes())?;
+    if let Some(video) = video {
+        let moved = if video.start >= insert { EDIT_BYTES } else { 0 };
+        put(video.start + by + moved + 28, &span.to_be_bytes())?;
+    }
     let mut edit = [0; EDIT_BYTES as usize];
     edit[..16].copy_from_slice(b"\0\0\0\x24edts\0\0\0\x1celst");
     edit[20..24].copy_from_slice(&1u32.to_be_bytes()); // one v0 entry
@@ -219,6 +256,48 @@ mod tests {
     fn atom(kind: &[u8; 4], contents: &[u8]) -> Vec<u8> {
         let size = (contents.len() as u32 + 8).to_be_bytes();
         [size.as_slice(), kind, contents].concat()
+    }
+
+    #[test]
+    fn preserves_all_1600_audio_frames_of_a_single_video_frame() {
+        let mut mvhd = [0; 20];
+        mvhd[12..16].copy_from_slice(&10_000u32.to_be_bytes());
+        let track = |handler: &[u8; 4], rate: u32| {
+            let mut mdhd = [0; 20];
+            mdhd[12..16].copy_from_slice(&rate.to_be_bytes());
+            let mut hdlr = [0; 12];
+            hdlr[8..].copy_from_slice(handler);
+            let mdia = atom(
+                b"mdia",
+                &[atom(b"mdhd", &mdhd), atom(b"hdlr", &hdlr)].concat(),
+            );
+            atom(b"trak", &[atom(b"tkhd", &[0; 24]), mdia].concat())
+        };
+        let audio = track(b"soun", 48_000);
+        let video = track(b"vide", 90_000);
+        for tracks in [[&video, &audio], [&audio, &video]] {
+            let movie = [atom(b"mvhd", &mvhd), tracks[0].clone(), tracks[1].clone()].concat();
+            let mut file = Cursor::new(atom(b"moov", &movie));
+            assert!(apply(&mut file, 42_666, 33_333).unwrap());
+            let moov = Atom {
+                start: 0,
+                end: file.get_ref().len() as u64,
+            };
+            let header = moov.child(&mut file, b"mvhd").unwrap();
+            assert_eq!(header.word(&mut file, 20).unwrap(), 48_000);
+            assert_eq!(header.word(&mut file, 24).unwrap(), 1600);
+            let mut children = moov.contents();
+            for _ in 0..2 {
+                let t = children.find(&mut file, b"trak").unwrap().unwrap();
+                let h = t.child(&mut file, b"tkhd").unwrap();
+                assert_eq!(h.word(&mut file, 28).unwrap(), 1600);
+                if let Some(edts) = t.contents().find(&mut file, b"edts").unwrap() {
+                    let elst = edts.child(&mut file, b"elst").unwrap();
+                    assert_eq!(elst.word(&mut file, 16).unwrap(), 1600);
+                }
+                children.start = t.end;
+            }
+        }
     }
 
     #[test]
