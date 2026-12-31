@@ -172,6 +172,10 @@ pub use media_codec::{
     InputResult, MediaCodecError, NativeAudioCodec, NativeAvcSurfaceDecoder, NativeAvcSurfaceEncoder,
     SurfaceVideoFrame, SurfaceVideoOutput,
 };
+#[cfg(all(feature = "media-codec", any(target_os = "android", test)))]
+mod avc_preview;
+#[cfg(all(feature = "media-codec", target_os = "android"))]
+pub use avc_preview::{AvcPreview, AvcPreviewFrame};
 mod font_text;
 pub use font_text::{FontText, FontTextError};
 #[cfg(target_os = "android")]
