@@ -118,6 +118,74 @@ fn sample_pixel(
     }
 }
 
+/// Composite a tightly packed premultiplied RGBA8 overlay over a packed frame.
+///
+/// `origin` is the signed top-left corner in destination pixels. Portions outside
+/// the destination are clipped. Both inputs must use the same color space. A fully
+/// clipped overlay is a no-op. Invalid sizes or lengths are rejected before writing.
+/// No Android APIs, permissions or features are required.
+#[doc(alias = "source over")]
+#[doc(alias = "watermark")]
+pub fn overlay_rgba(
+    source: &[u8],
+    source_size: (u32, u32),
+    destination: &mut [u8],
+    target_size: (u32, u32),
+    origin: (i32, i32),
+) -> io::Result<()> {
+    let (sw, sh) = frame_size(source_size, source.len())
+        .ok_or_else(|| invalid("provide a complete RGBA8 overlay"))?;
+    let (tw, th) = frame_size(target_size, destination.len())
+        .ok_or_else(|| invalid("provide a complete RGBA8 destination"))?;
+    let axis = |pos: i32, src: usize, dst: usize| {
+        let from = pos.min(0).unsigned_abs() as usize;
+        let to = pos.max(0) as usize;
+        (
+            from,
+            to,
+            src.saturating_sub(from).min(dst.saturating_sub(to)),
+        )
+    };
+    let (sx, dx, width) = axis(origin.0, sw, tw);
+    let (sy, dy, height) = axis(origin.1, sh, th);
+    if width == 0 || height == 0 {
+        return Ok(());
+    }
+    let input = source.as_chunks::<4>().0;
+    let output = destination.as_chunks_mut::<4>().0;
+    for y in 0..height {
+        let row = &input[(sy + y) * sw + sx..][..width];
+        let out = &mut output[(dy + y) * tw + dx..][..width];
+        for (src, dst) in row.iter().zip(out) {
+            match src[3] {
+                0 => continue,
+                255 => *dst = *src,
+                alpha => {
+                    let inverse = u16::from(255 - alpha);
+                    for (value, &top) in dst.iter_mut().zip(src) {
+                        let bottom = (u16::from(*value) * inverse + 127) / 255;
+                        *value = top.saturating_add(bottom as u8);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn overlays_clip_signed_origins_before_blending_premultiplied_pixels() {
+    let mut dest = [0, 0, 90, 180, 10, 20, 30, 40];
+    let src = [7, 8, 9, 255, 100, 0, 12, 128, 0, 0, 0, 0];
+    overlay_rgba(&src, (3, 1), &mut dest, (2, 1), (-1, 0)).unwrap();
+    assert_eq!(dest, [100, 0, 57, 218, 10, 20, 30, 40]);
+    let before = dest;
+    overlay_rgba(&src, (3, 1), &mut dest, (2, 1), (i32::MIN, i32::MAX)).unwrap();
+    assert!(overlay_rgba(&src, (1, 2), &mut dest, (2, 1), (0, 0)).is_err());
+    assert_eq!(dest, before);
+}
+
 fn frame_size((width, height): (u32, u32), bytes: usize) -> Option<(usize, usize)> {
     let (w, h) = (width as usize, height as usize);
     (bytes != 0 && w.checked_mul(h)?.checked_mul(4)? == bytes).then_some((w, h))

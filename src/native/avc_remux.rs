@@ -10,6 +10,24 @@ fn reordered() -> io::Error {
     invalid("AVC timestamps must increase strictly; re-encode reordered B-frames before remuxing")
 }
 
+fn audio_preroll(first: i64, delay: Option<i32>, rate: u64, span: u64) -> io::Result<u64> {
+    // Android can expose the same edit as negative PTS, encoder-delay or both.
+    if first > 0 {
+        return Err(invalid("the AAC presentation must start at zero"));
+    }
+    let frames = u64::try_from(delay.unwrap_or(0)).map_err(|_| invalid("negative AAC delay"))?;
+    let tagged = frames * 1_000_000 / rate;
+    let early = first.unsigned_abs();
+    if tagged != 0 && early != 0 && tagged.abs_diff(early) > 1 {
+        return Err(invalid("inconsistent AAC preroll and encoder delay"));
+    }
+    let preroll = tagged.max(early);
+    if preroll > i64::MAX as u64 - span {
+        return Err(invalid("AAC media duration overflow"));
+    }
+    Ok(preroll)
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Track {
     Video,
@@ -22,10 +40,12 @@ struct Timeline {
     video_last: u64,
     video_step: u64,
     audio_last: Option<u64>,
+    preroll_us: u64,
 }
 
 impl Timeline {
-    // The video clock is absolute; the replacement audio is already clip-relative.
+    // The video clock is absolute. The AAC media clock includes decoder
+    // preroll, but its presentation clock and progress start at the cut.
     fn next(
         &mut self,
         range: &Range<u64>,
@@ -38,7 +58,8 @@ impl Timeline {
             .unwrap_or(range.end)
             .checked_sub(range.start)
             .ok_or_else(reordered)?;
-        let a = audio.unwrap_or(duration).min(duration);
+        let audio_end = duration + self.preroll_us;
+        let a = audio.unwrap_or(audio_end).min(audio_end);
         if let Some(last) = self.audio_last {
             if a <= last {
                 return Err(invalid("AAC timestamps must increase strictly"));
@@ -50,10 +71,10 @@ impl Timeline {
                 ));
             }
         }
-        if v.min(a) >= duration {
+        if v >= duration && a >= audio_end {
             return Ok(None);
         }
-        if v <= a {
+        if v + self.preroll_us <= a {
             if self.video_count != 0 && v <= self.video_last {
                 return Err(reordered());
             }
@@ -252,7 +273,7 @@ mod android {
         Ok(&mut buffer[..len])
     }
 
-    fn check_aac(format: &CodecFormat, span: u64) -> io::Result<u64> {
+    fn check_aac(format: &CodecFormat, first: i64, span: u64) -> io::Result<(u64, u64)> {
         let rate = format
             .int(c"sample-rate")
             .filter(|&r| r > 0)
@@ -279,7 +300,8 @@ mod android {
             .int(c"aac-profile")
             .or_else(|| format.int(c"profile"));
         let frames = if profile == Some(2) { 1024u64 } else { 2048 };
-        Ok((frames * 1_000_000).div_ceil(rate) + rounding)
+        let preroll = super::audio_preroll(first, format.int(c"encoder-delay"), rate, span)?;
+        Ok(((frames * 1_000_000).div_ceil(rate) + rounding, preroll))
     }
 
     /// Trim AVC video and replace its soundtrack with premixed AAC in an atomic MP4 export.
@@ -288,9 +310,10 @@ mod android {
     ///
     /// `range_us` is a nonempty, half-open range on the first AVC track. Use
     /// [`avc_sync_before`] to choose an exact keyframe start. The first AAC track
-    /// of `audio` must be mono or stereo M4A starting at zero and cover the selection.
-    /// Both tracks end at the selected duration, subject to MP4 timescale rounding;
-    /// this does not decode, resample or remove encoder delay. Reordered AVC B-frames
+    /// of `audio` must be mono or stereo M4A covering the selection from zero.
+    /// Negative-PTS preroll and reported encoder delay are preserved as one MP4
+    /// edit, not decoded or guessed from the audio. Both presentations end at the
+    /// selected duration, subject to MP4 timescale rounding. Reordered AVC B-frames
     /// cannot be copied by this writer. One shared sample buffer is limited to 16 MiB.
     /// Android does not distinguish premature end from EOF. If an exact frame count
     /// is unavailable for the selection, a final video hold longer than twice the
@@ -351,11 +374,9 @@ mod android {
         }
         check_cancel()?;
         let (mut audio, audio_format) = open_audio(audio)?;
-        let max_audio_step = check_aac(&audio_format, span)?;
-        let mut audio_head = audio.peek_sample().map_err(container)?;
-        if audio_head.map(sample_time) != Some(0) {
-            return Err(invalid("the first AAC sample must start at zero"));
-        }
+        let origin = audio.sample_time_us().map_err(container)?;
+        let (max_audio_step, preroll_us) = check_aac(&audio_format, origin, span)?;
+        let mut audio_head = audio.peek_sample_from(origin).map_err(container)?;
         check_cancel()?;
         let mut muxer = AtomicAvcAacMp4Muxer::new_with_orientation(
             directory,
@@ -366,7 +387,10 @@ mod android {
         )
         .map_err(container)?;
         let mut buffer = Vec::new();
-        let mut timeline = Timeline::default();
+        let mut timeline = Timeline {
+            preroll_us,
+            ..Timeline::default()
+        };
         let mut reported = None;
         while let Some((track, pts)) = timeline.next(
             &range_us,
@@ -383,7 +407,7 @@ mod android {
             let bytes = sample_buffer(&mut buffer, expected.len)?;
             let read = match track {
                 Track::Video => video.read_sample(bytes),
-                Track::Audio => audio.read_sample(bytes),
+                Track::Audio => audio.read_sample_from(origin, bytes),
             }
             .map_err(container)?;
             if read != Some(expected) {
@@ -400,9 +424,13 @@ mod android {
                     muxer
                         .write_audio_sample(bytes, pts as i64, expected.is_sync)
                         .map_err(container)?;
-                    audio_head = audio.peek_sample().map_err(container)?;
+                    audio_head = audio.peek_sample_from(origin).map_err(container)?;
                 }
             }
+            let pts = match track {
+                Track::Video => pts,
+                Track::Audio => pts.saturating_sub(preroll_us),
+            };
             if reported != Some(pts) {
                 progress(pts);
                 reported = Some(pts);
@@ -434,11 +462,15 @@ mod android {
                 }
             }
         }
-        // The positive, signed duration from the video format bounds both clocks.
+        // The AAC media duration includes the edit's preroll, not a longer movie.
         muxer.end_video_at(span as i64).map_err(container)?;
-        muxer.end_audio_at(span as i64).map_err(container)?;
+        muxer
+            .end_audio_at((span + preroll_us) as i64)
+            .map_err(container)?;
         check_cancel()?;
-        muxer.finish().map_err(io::Error::other)?;
+        muxer
+            .finish_with_audio_edit(preroll_us, span)
+            .map_err(io::Error::other)?;
         progress(span);
         Ok(())
     }
@@ -466,6 +498,30 @@ mod tests {
             assert_eq!(t.next(&range, v, a, 20).unwrap(), expected);
         }
         assert!(t.check_video_eof(&range, 150, None, None).is_ok());
+    }
+
+    #[test]
+    fn preroll_is_copied_once_and_does_not_displace_the_last_audio_packet() {
+        let offset = |first, tag| super::audio_preroll(first, tag, 48_000, 1_000);
+        assert_eq!(offset(-42_666, Some(2048)).unwrap(), 42_666);
+        assert_eq!(offset(0, Some(2048)).unwrap(), 42_666);
+        assert_eq!(offset(-42_666, None).unwrap(), 42_666);
+        assert!(offset(1, None).is_err());
+        assert!(offset(-42_666, Some(1024)).is_err());
+        let mut t = Timeline {
+            preroll_us: 42_666,
+            ..Timeline::default()
+        };
+        let range = 500..1_500;
+        for (v, a, expected) in [
+            (Some(500), Some(0), Some((Audio, 0))),
+            (Some(500), Some(21_333), Some((Audio, 21_333))),
+            (Some(500), Some(42_666), Some((Video, 0))),
+            (None, Some(42_666), Some((Audio, 42_666))),
+            (None, None, None),
+        ] {
+            assert_eq!(t.next(&range, v, a, 21_334).unwrap(), expected);
+        }
     }
 
     #[test]
