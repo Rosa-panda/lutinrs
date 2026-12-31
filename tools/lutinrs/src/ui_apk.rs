@@ -37,6 +37,24 @@ fn tools(sdk: &Path) -> Result<PathBuf> {
         .1)
 }
 
+/// Where cargo, and cargo-apk with it, puts build output: `./target`, unless
+/// `CARGO_TARGET_DIR` or `build.target-dir` moves it.
+fn target_dir(root: &Path) -> Result<PathBuf> {
+    let out = Command::new("cargo")
+        .current_dir(root)
+        .args(["metadata", "--format-version", "1", "--no-deps"])
+        .stderr(std::process::Stdio::inherit())
+        .output()?;
+    if !out.status.success() {
+        return Err(format!("cargo metadata failed: {}", out.status).into());
+    }
+    let metadata: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    let dir = metadata["target_directory"]
+        .as_str()
+        .ok_or("cargo metadata did not report target_directory")?;
+    Ok(PathBuf::from(dir))
+}
+
 pub fn build(target: &str) -> Result<()> {
     let abi = match target {
         "aarch64-linux-android" => "arm64-v8a",
@@ -105,6 +123,9 @@ pub fn build(target: &str) -> Result<()> {
         .ok_or("no home directory")?
         .join(".android/debug.keystore");
     let tool = |name: &str| Command::new(tools.join(format!("{name}{}", env::consts::EXE_SUFFIX)));
+    // Read cargo-apk's output where it really is: with CARGO_TARGET_DIR set, an
+    // old ./target would otherwise be packaged without any error.
+    let output_dir = target_dir(&root)?;
     let mut build = Command::new("cargo");
     build
         .env("CARGO_BUILD_BUILD_DIR", "target")
@@ -113,7 +134,7 @@ pub fn build(target: &str) -> Result<()> {
         build.arg("--lib");
     }
     run(&mut build)?;
-    let apk = root.join("target/debug/apk");
+    let apk = output_dir.join("debug/apk");
     let manifest = fs::read_to_string(apk.join("AndroidManifest.xml"))?;
     const BASE: &str = "android:name=\"android.app.NativeActivity\"";
     const NO_CODE: &str = "android:hasCode=\"false\"";
@@ -130,7 +151,7 @@ pub fn build(target: &str) -> Result<()> {
     if !apk.join(&lib_path).is_file() {
         return Err("expected the cargo-apk native library for this ABI".into());
     }
-    let dir = root.join("target/debug/ui-apk");
+    let dir = output_dir.join("debug/ui-apk");
     fs::create_dir_all(&dir)?;
     let xml = manifest
         .replace(BASE, "android:name=\"dev.lutinrs.ui.ResultActivity\"")
@@ -320,7 +341,7 @@ pub fn build(target: &str) -> Result<()> {
             .args(["apk", "--", "build", "--target", target, "--bin", name]))?;
         fs::create_dir_all(dir.join("lib").join(abi))?;
         fs::copy(
-            root.join("target").join(target).join("debug").join(name),
+            output_dir.join(target).join("debug").join(name),
             dir.join(&entry),
         )?;
         run(tool("aapt")
@@ -450,4 +471,23 @@ fn viewer_dex(library: &str) -> Result<Vec<u8>> {
             },
         ],
     )?)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn target_dir_follows_cargo_configuration() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n").unwrap();
+        std::fs::create_dir_all(root.join(".cargo")).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/lib.rs"), "").unwrap();
+        std::fs::write(root.join(".cargo/config.toml"), "[build]\ntarget-dir = \"elsewhere\"\n").unwrap();
+        // CARGO_TARGET_DIR, when the test itself runs with one, wins over the file.
+        let expected = std::env::var_os("CARGO_TARGET_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| root.canonicalize().unwrap().join("elsewhere"));
+        assert_eq!(super::target_dir(root).unwrap(), expected);
+    }
 }
