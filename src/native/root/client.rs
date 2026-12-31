@@ -2,7 +2,7 @@
 //! subscription so that a slow callback cannot hold up anything else.
 use super::{
     helper::read_some, packet::seal_packet, wire::*, FirewallRule, Frame, Layer, PacketVerdict,
-    QueueOptions, QueuedPacket, RootError,
+    QueueOptions, QueuedPacket, RootError, MAX_REPLACEMENT,
 };
 use std::{
     collections::HashMap,
@@ -594,15 +594,15 @@ impl PacketReply {
                 seal_packet(&mut b)?;
                 (2, b)
             }
-            PacketVerdict::ReplaceRaw(b) if (1..=65535).contains(&b.len()) => (2, b),
-            PacketVerdict::ReplaceRaw(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "数据包须为 1 到 65535 字节",
-                )
-                .into())
-            }
+            PacketVerdict::ReplaceRaw(b) => (2, b),
         };
+        if kind == 2 && !(1..=MAX_REPLACEMENT).contains(&bytes.len()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "替换的数据包须为 1 到 65531 字节（内核 netlink 属性长度上限）",
+            )
+            .into());
+        }
         let mut open = lock(&self.open);
         if !*open {
             return Err(io::Error::new(io::ErrorKind::AlreadyExists, "这个包已答复").into());

@@ -273,6 +273,10 @@ pub struct QueuedPacket {
     /// Complete IPv4 or IPv6 packet, starting at the IP header.
     pub bytes: Vec<u8>,
 }
+/// Largest packet `PacketVerdict::Replace` or `ReplaceRaw` can hand back:
+/// the kernel takes it in a netlink attribute whose 16-bit length includes a
+/// 4-byte header. `PacketReply::respond` refuses longer ones and stays usable.
+pub const MAX_REPLACEMENT: usize = 65531;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PacketVerdict {
     Accept,
@@ -280,7 +284,9 @@ pub enum PacketVerdict {
     /// Send this packet on instead, after `seal_packet` redid its lengths and
     /// checksums. The kernel does not renumber TCP: keep the payload length
     /// unless the connection may break. `tun_relay` rewrites streams freely.
+    /// At most [`MAX_REPLACEMENT`] bytes.
     Replace(Vec<u8>),
-    /// Send exactly these bytes on, even if a checksum is wrong.
+    /// Send exactly these bytes on, even if a checksum is wrong. 1 byte to
+    /// [`MAX_REPLACEMENT`], like `Replace`.
     ReplaceRaw(Vec<u8>),
 }
