@@ -10,12 +10,34 @@ const PAINT:&CStr=c"android/graphics/Paint";
 const PATH:&CStr=c"android/graphics/Path";
 const LINE_ARRAY_LIMIT: usize = 65_536;
 
-// A scratch array may outlast one drawLines call, but only inside the
-// current render. Reuse only the exact length, since a JVM may copy
-// the entire array when borrowing its elements, even for a prefix draw.
-fn line_array_replacement(current: usize, needed: usize) -> Option<usize> {
-    (needed != current).then_some(needed)
+// Keep one small array separately from the ordinary array. Charts can
+// alternate a full chunk and a small tail or short guide lines without
+// repeatedly allocating the large array. Each entry still matches the
+// exact draw length. The additional live Java payload is at most 16 KiB.
+const SMALL_LINE_ARRAY_LIMIT: usize = 4_096;
+
+struct LineArrays<T> {
+    ordinary: Option<(T, usize)>,
+    small: Option<(T, usize)>,
 }
+
+impl<T> LineArrays<T> {
+    fn new() -> Self {
+        Self { ordinary: None, small: None }
+    }
+
+    fn get<E>(&mut self, len: usize, create: impl FnOnce(usize) -> core::result::Result<T, E>)
+        -> core::result::Result<&mut T, E> {
+        let slot = if len <= SMALL_LINE_ARRAY_LIMIT { &mut self.small } else { &mut self.ordinary };
+        if slot.as_ref().is_none_or(|(_, size)| *size != len) {
+            // Retire the previous local before creating its replacement.
+            drop(slot.take());
+            *slot = Some((create(len)?, len));
+        }
+        Ok(&mut slot.as_mut().expect("array was inserted").0)
+    }
+}
+
 // Only the five stable SDK Path verbs can enter this cache. Their class
 // local remains live with the method IDs for the duration of one render.
 #[derive(Clone, Copy)]
@@ -312,7 +334,7 @@ impl<'a, 't> Jni<'a, 't>{
         let mut text_align = Align::Left; // Android's default for a new Paint.
         let mut text_size = None; // One new Paint per render; no cross-frame state.
         let mut text_context = None; // Only promote the Activity when text is drawn.
-        let mut line_array: Option<(LocalFloatScratch<'_, '_>, usize)> = None;
+        let mut line_arrays = LineArrays::<LocalFloatScratch<'_, '_>>::new();
         let mut path_methods = PathMethods::new();
         let mut canvas_methods = CanvasMethods::new();
         let mut recent_path = None;
@@ -328,13 +350,7 @@ impl<'a, 't> Jni<'a, 't>{
                 Shape::Lines(v,..) if v.len()==4=>self.canvas_shape(&mut canvas_methods,canvas,CanvasMethod::Line,&[float(v[0]),float(v[1]),float(v[2]),float(v[3]),obj(p)])?,
                 Shape::Lines(v,..)=>{
                     for part in v.chunks(LINE_ARRAY_LIMIT){
-                        let capacity=line_array.as_ref().map_or(0,|(_,capacity)|*capacity);
-                        if let Some(size)=line_array_replacement(capacity,part.len()) {
-                            drop(line_array.take());
-                            let array=self.0.new_float_array(size)?;
-                            line_array=Some((array,size));
-                        }
-                        let (array,_)=line_array.as_mut().ok_or(Error::ArrayAllocationFailed)?;
+                        let array = line_arrays.get(part.len(), |size| self.0.new_float_array(size))?;
                         // NewFloatArray returned this live
                         // local float[] of the exact chunk length, fully
                         // overwritten here. Canvas uses/copies the values
@@ -552,39 +568,66 @@ fn repeated_canvas_label_sizes_need_one_paint_update_per_run() {
 #[cfg(test)]
 #[test]
 fn line_array_scratch_reuses_only_equal_lengths_and_preserves_every_coordinate() {
-    fn simulate(lengths:&[usize])->(usize,usize,usize,usize) {
-        let mut scratch=Vec::<f32>::new();
-        let (mut old_arrays,mut new_arrays,mut old_floats,mut new_floats)=(0,0,0,0);
-        let mut seed=0x1234_5678_u32;
+    fn simulate(lengths: &[usize]) -> (usize, usize, usize, usize) {
+        let mut scratch = LineArrays::new();
+        let mut old_len = 0;
+        let (mut old_arrays, mut new_arrays, mut old_floats, mut new_floats) = (0, 0, 0, 0);
+        let mut seed = 0x1234_5678_u32;
         for &len in lengths {
-            let points:Vec<f32>=(0..len).map(|_| {
-                seed=seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let points: Vec<f32> = (0..len).map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                 f32::from_bits(seed)
             }).collect();
-            // The renderer's one-line direct drawLine bypasses arrays.
-            if points.len()==4 {continue;}
+            if points.len() == 4 { continue; }
             for part in points.chunks(LINE_ARRAY_LIMIT) {
-                old_arrays+=1;old_floats+=part.len();
-                if let Some(size)=line_array_replacement(scratch.len(),part.len()) {
-                    scratch=vec![f32::NAN;size];
-                    new_arrays+=1;new_floats+=size;
+                if old_len != part.len() {
+                    old_len = part.len();
+                    old_arrays += 1;
+                    old_floats += old_len;
                 }
-                // Exactly the original array length is overwritten and drawn.
-                assert_eq!(scratch.len(),part.len());
-                scratch.copy_from_slice(part);
-                assert!(scratch.iter().zip(part).all(|(&a,&b)|a.to_bits()==b.to_bits()));
-                assert_eq!(part.len()%4,0);
+                let array = scratch.get(part.len(), |size| {
+                    new_arrays += 1;
+                    new_floats += size;
+                    Ok::<_, ()>(vec![f32::NAN; size])
+                }).unwrap();
+                assert_eq!(array.len(), part.len());
+                array.copy_from_slice(part);
+                assert!(array.iter().zip(part).all(|(&a, &b)| a.to_bits() == b.to_bits()));
+                assert_eq!(part.len() % 4, 0);
             }
         }
-        (old_arrays,new_arrays,old_floats,new_floats)
+        (old_arrays, new_arrays, old_floats, new_floats)
     }
-    assert_eq!(simulate(&[0,4]),(0,0,0,0));
-    assert_eq!(simulate(&[8,12,8,16,12]),(5,5,56,56));
-    assert_eq!(simulate(&[8,8,12,12,8]),(5,3,48,28));
-    assert_eq!(simulate(&[LINE_ARRAY_LIMIT*4+8]),(5,2,LINE_ARRAY_LIMIT*4+8,LINE_ARRAY_LIMIT+8));
-    assert_eq!(simulate(&[LINE_ARRAY_LIMIT*4+8,4,8,80,LINE_ARRAY_LIMIT]),(8,4,LINE_ARRAY_LIMIT*5+96,LINE_ARRAY_LIMIT*2+88));
-    assert_eq!(simulate(&[LINE_ARRAY_LIMIT,LINE_ARRAY_LIMIT/2,LINE_ARRAY_LIMIT/4,8,LINE_ARRAY_LIMIT]),
-        (5,5,LINE_ARRAY_LIMIT*2+LINE_ARRAY_LIMIT/2+LINE_ARRAY_LIMIT/4+8,LINE_ARRAY_LIMIT*2+LINE_ARRAY_LIMIT/2+LINE_ARRAY_LIMIT/4+8));
+    let full = LINE_ARRAY_LIMIT;
+    let small = SMALL_LINE_ARRAY_LIMIT;
+    assert_eq!(simulate(&[0, 4]), (0, 0, 0, 0));
+    assert_eq!(simulate(&[8, 12, 8, 16, 12]), (5, 5, 56, 56));
+    assert_eq!(simulate(&[8, 8, 12, 12, 8]), (3, 3, 28, 28));
+    assert_eq!(simulate(&[full * 4 + 8]), (2, 2, full + 8, full + 8));
+    assert_eq!(simulate(&[full * 4 + 8, 4, 8, 80, full]), (4, 3, full * 2 + 88, full + 88));
+    assert_eq!(simulate(&[full, full / 2, full / 4, 8, full]),
+        (5, 5, full * 2 + full / 2 + full / 4 + 8, full * 2 + full / 2 + full / 4 + 8));
+    assert_eq!(simulate(&[full + small; 20]), (40, 2, 20 * (full + small), full + small));
+    assert_eq!(simulate(&[full + small + 4; 20]), (40, 40, 20 * (full + small + 4), 20 * (full + small + 4)));
+}
+
+#[cfg(test)]
+#[test]
+fn line_array_failure_drops_only_the_replaced_slot() {
+    struct Buffer<'a>(usize, &'a Cell<usize>);
+    impl Drop for Buffer<'_> {
+        fn drop(&mut self) { self.1.set(self.1.get() + 1); }
+    }
+    let drops = Cell::new(0);
+    let mut cache = LineArrays::new();
+    assert_eq!(cache.get(LINE_ARRAY_LIMIT, |size| Ok::<_, ()>(Buffer(size, &drops))).unwrap().0, LINE_ARRAY_LIMIT);
+    assert_eq!(cache.get(8, |size| Ok::<_, ()>(Buffer(size, &drops))).unwrap().0, 8);
+    assert!(cache.get(12, |_| Err::<Buffer<'_>, _>(())).is_err());
+    assert_eq!(drops.get(), 1);
+    assert_eq!(cache.get::<()>(LINE_ARRAY_LIMIT, |_| panic!("large slot lost")).unwrap().0, LINE_ARRAY_LIMIT);
+    assert_eq!(cache.get(8, |size| Ok::<_, ()>(Buffer(size, &drops))).unwrap().0, 8);
+    drop(cache);
+    assert_eq!(drops.get(), 3);
 }
 
 #[cfg(test)]
