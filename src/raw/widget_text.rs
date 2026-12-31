@@ -13,6 +13,52 @@ fn family(mono: bool, weight: FontWeight) -> &'static str {
         _ => "sans-serif",
     }
 }
+// Plain trailing runs are still in the complete SpannableString, but
+// no setSpan call can refer to their end offset. Stop measuring at the
+// last nonempty run with a property instead of scanning that tail.
+fn styled_span_prefix(spans: &[Span]) -> &[Span] {
+    let end = spans.iter().rposition(|span| !span.text.is_empty()
+        && (span.color.is_some() || span.background.is_some() || span.weight.is_some()))
+        .map_or(0, |at| at + 1);
+    &spans[..end]
+}
+
+#[cfg(test)]
+#[test]
+fn styled_prefix_keeps_all_visible_ranges_and_ignores_only_unused_tail() {
+    let build = |mask: usize, at: usize| {
+        let text = ["", "a", "中文", "😀"][at % 4];
+        let mut span = Span::new(text);
+        if mask & 1 != 0 { span = span.color(0); }
+        if mask & 2 != 0 { span = span.background(0); }
+        if mask & 4 != 0 { span = span.font_weight(FontWeight::Regular); }
+        span
+    };
+    let offsets = |spans: &[Span]| {
+        let mut start = 0;
+        let mut out = Vec::new();
+        for span in spans {
+            if span.text.is_empty() { continue; }
+            let end = start + crate::ui::utf16::units(&span.text);
+            if span.color.is_some() || span.background.is_some() || span.weight.is_some() {
+                out.push((start, end, span.clone()));
+            }
+            start = end;
+        }
+        out
+    };
+    for code in 0..4096 {
+        let spans: Vec<_> = (0..8).map(|at| build((code >> (at % 4 * 3)) & 7, at + code)).collect();
+        let prefix = styled_span_prefix(&spans);
+        assert_eq!(offsets(prefix), offsets(&spans));
+        assert_eq!(rich_numeric_typeface(prefix, || Ok::<_, ()>(35)), rich_numeric_typeface(&spans, || Ok::<_, ()>(35)));
+    }
+    let spans = [Span::new("prefix"), Span::new("中😀").color(0), Span::new("长".repeat(200_000)), Span::new("").bold()];
+    assert_eq!(styled_span_prefix(&spans).len(), 2);
+    assert_eq!(offsets(styled_span_prefix(&spans)), offsets(&spans));
+    assert!(styled_span_prefix(&spans[2..]).is_empty());
+}
+
 // SDK_INT is stable while Android is booted. Rich text only needs the API
 // distinction for nonempty weighted spans; keep the required read before
 // applying any spans, and reuse it for every typeface in this content call.
@@ -248,11 +294,12 @@ impl<'a, 't> Jni<'a, 't> {
         }
         let rich = self.construct(SPANNABLE, c"(Ljava/lang/CharSequence;)V", &[obj(s.ptr)])?;
         let mut start = 0;
-        let numeric = rich_numeric_typeface(&n.spans, || self.0.android_api_level())?;
+        let spans = styled_span_prefix(&n.spans);
+        let numeric = rich_numeric_typeface(spans, || self.0.android_api_level())?;
         let mut faces = RichFaces::new();
         let mut setter = RichSpanSetter::new();
         let mut constructors = RichConstructors::new();
-        for span in &n.spans {
+        for span in spans {
             if span.text.is_empty() {
                 continue;
             }
