@@ -3,7 +3,7 @@
 use super::frame_ticket::{
     choose_timeline, timeline_values, FrameError, FrameSlot, FrameTiming, NativePresentationTarget,
 };
-use super::refresh_slot::{NativeRefreshPeriod, RefreshSlot};
+use super::refresh_slot::{register_if_clean, NativeRefreshPeriod, RefreshSlot};
 use crate::raw::Env;
 use core::{
     cell::Cell,
@@ -451,39 +451,47 @@ pub struct NativeRefreshSubscription<'env, 'thread> {
     instance: NonNull<c_void>,
     id: usize,
     unregister: RateRegistration,
-    _env: &'env Env<'thread>,
+    env: &'env Env<'thread>,
 }
 
 impl<'env, 'thread> NativeRefreshSubscription<'env, 'thread> {
     /// Keep the caller-owned ART attachment alive: Android's implementation
     /// can otherwise attach a native worker as a daemon while registering.
+    /// Registration can internally call Java. Unavailable is returned if
+    /// an exception is already pending, checking it fails, or registration
+    /// leaves one pending. The caller's Java throwable is not consumed.
+    /// The NDK call returns void; no exception is not proof of delivery.
     pub fn subscribe(env: &'env Env<'thread>) -> Result<Self, FrameError> {
         if !super::looper::has_thread_looper() {
             return Err(FrameError::NoLooper);
         }
-        let api = refresh_api().ok_or(FrameError::Unavailable)?;
-        let instance =
-            NonNull::new(unsafe { AChoreographer_getInstance() }).ok_or(FrameError::Unavailable)?;
-        let id = REFRESH
-            .try_with(|cell| {
-                let mut slot = cell.get();
-                let id = slot.reserve()?;
-                cell.set(slot);
-                Ok(id)
+        register_if_clean(|| env.exception_pending(), || {
+            let api = refresh_api().ok_or(FrameError::Unavailable)?;
+            let instance =
+                NonNull::new(unsafe { AChoreographer_getInstance() }).ok_or(FrameError::Unavailable)?;
+            let id = REFRESH
+                .try_with(|cell| {
+                    let mut slot = cell.get();
+                    let id = slot.reserve()?;
+                    cell.set(slot);
+                    Ok(id)
+                })
+                .map_err(|_| FrameError::Unavailable)??;
+            unsafe {
+                (api.register)(
+                    instance.as_ptr(),
+                    deliver_refresh,
+                    core::ptr::without_provenance_mut(id),
+                );
+            }
+            // A post-registration exception must drop this exact guard:
+            // unregister its native pair and retire the mailbox token.
+            Ok(Self {
+                instance,
+                id,
+                unregister: api.unregister,
+                env,
             })
-            .map_err(|_| FrameError::Unavailable)??;
-        unsafe {
-            (api.register)(
-                instance.as_ptr(),
-                deliver_refresh,
-                core::ptr::without_provenance_mut(id),
-            );
-        }
-        Ok(Self {
-            instance,
-            id,
-            unregister: api.unregister,
-            _env: env,
         })
     }
 
@@ -517,12 +525,17 @@ impl Drop for NativeRefreshSubscription<'_, '_> {
             slot.cancel(self.id);
             cell.set(slot);
         });
-        unsafe {
+        // AOSP unregister currently only erases the native pair, but keep
+        // cleanup safe if a platform implementation internally enters JNI.
+        // Save/restore the original pending throwable, including rollback
+        // after a failed registration. Rust delivery stays retired even if
+        // JNI cleanup cannot be entered.
+        let _ = self.env.with_preserved_drop_exception(|| unsafe {
             (self.unregister)(
                 self.instance.as_ptr(),
                 deliver_refresh,
                 core::ptr::without_provenance_mut(self.id),
             );
-        }
+        });
     }
 }
