@@ -341,7 +341,7 @@ pub use aac_import::decode_aac_pcm16;
 mod aac_export;
 #[cfg(feature = "media-codec")]
 #[cfg(target_os = "android")]
-pub use aac_export::encode_aac_m4a;
+pub use aac_export::{encode_aac_m4a, encode_aac_m4a_stream};
 #[cfg(feature = "media-codec")]
 #[cfg(target_os = "android")]
 mod media_container;
