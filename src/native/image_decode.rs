@@ -361,23 +361,26 @@ fn pack_dense([r, g, b, a]: [u16; 4]) -> u32 {
 
 // The second, bounded table is used only by the dense contiguous path.
 // Preserve the original packing loop (and its compiler vectorization)
-// for sparse images or caller-padded rows. The initial full proof never
-// admits a zero RGB word, and stops at the first black one.
+// for caller-padded rows and for the rest of an image after its first
+// black pixel. Dense packing and its gate are a single pass.
 #[cfg(any(target_os = "android", test))]
-fn dense_rgb_image(words: &[u64], width: usize, stride: usize, output_stride: usize) -> bool {
-    if words.len() < 1024 || width != stride || width != output_stride {
-        return false;
-    }
-    const RGB_MASK: u64 = if cfg!(target_endian = "little") { 0x0000_ffff_ffff_ffff } else { 0xffff_ffff_ffff_0000 };
-    words.iter().all(|word| word & RGB_MASK != 0)
+fn dense_rgb_layout(words: usize, width: usize, stride: usize, output_stride: usize) -> bool {
+    words >= 1024 && width == stride && width == output_stride
 }
 
+// Pack until the first word with zero RGB and return how many were packed.
+// Callers finish the rest with `pack_half_bulk`; both give identical words.
 #[cfg(any(target_os = "android", test))]
 #[inline(never)]
-fn pack_dense_image(words: &[u64], output: &mut [u32]) {
-    for (dst, &word) in output.iter_mut().zip(words) {
+fn pack_dense_prefix(words: &[u64], output: &mut [u32]) -> usize {
+    const RGB_MASK: u64 = if cfg!(target_endian = "little") { 0x0000_ffff_ffff_ffff } else { 0xffff_ffff_ffff_0000 };
+    for (index, (dst, &word)) in output.iter_mut().zip(words).enumerate() {
+        if word & RGB_MASK == 0 {
+            return index;
+        }
         *dst = pack_dense(f16_channel_words(word));
     }
+    words.len().min(output.len())
 }
 
 #[cfg(any(target_os = "android", test))]
@@ -584,7 +587,7 @@ mod android {
         AnimatedFrameMetadata, AnimatedSourceDamage, AnimatedImageRepeat, DecodedAlphaMode, DecodedColorSpace, DecodedHardwareRgba, ImageCrop,
         EncodedAnimationFrameRect, validate_animation_metadata,
         ImageDecodeError, ImageDecodeTargetSpace, PackedRgba10, RgbaDecodeLayout,
-        SampledImageDecode, ImageHeaderAlpha, NativeImageSourceHeader, header_size_within_limit, pack_half_bulk, dense_rgb_image, pack_dense_image, f16_channel_words,
+        SampledImageDecode, ImageHeaderAlpha, NativeImageSourceHeader, header_size_within_limit, pack_half_bulk, dense_rgb_layout, pack_dense_prefix, f16_channel_words,
     };
     use crate::native::{HardwareWrite, PixelFormat};
     use crate::raw::android::AppAsset;
@@ -1841,10 +1844,13 @@ mod android {
                 .ok_or(ImageDecodeError::DestinationTooSmall { required: span })?;
             // Contiguous visible source and destination have identical
             // pixel counts; never scan padding or alter the scalar row path.
-            if self.output.len() == output.len() && dense_rgb_image(
-                self.output, layout.width(), self.stride_words, stride_words,
+            if self.output.len() == output.len() && dense_rgb_layout(
+                self.output.len(), layout.width(), self.stride_words, stride_words,
             ) {
-                pack_dense_image(self.output, output);
+                let done = pack_dense_prefix(self.output, output);
+                for (dst, word) in output[done..].iter_mut().zip(&self.output[done..]) {
+                    *dst = pack_half_bulk(f16_channel_words(*word));
+                }
                 return Ok(span / 4);
             }
             for y in 0..layout.height() {
@@ -2148,7 +2154,7 @@ fn half_pack_matches_scalar_reference_for_mixed_pixels() {
 
 #[cfg(test)]
 #[test]
-fn dense_image_gate_preserves_exact_packing_and_rejects_black_or_padding() {
+fn dense_prefix_preserves_exact_packing_and_stops_at_black_or_padding() {
     let pack = |channels: [u16;4]| {
         let mut bytes = [0;8];
         for (dst, value) in bytes.as_chunks_mut::<2>().0.iter_mut().zip(channels) {
@@ -2157,14 +2163,20 @@ fn dense_image_gate_preserves_exact_packing_and_rejects_black_or_padding() {
         u64::from_ne_bytes(bytes)
     };
     let mut words = vec![pack([0x1002,0x3800,0x3bff,0x3c00]); 1024];
-    assert!(dense_rgb_image(&words, 32,32,32));
-    assert!(!dense_rgb_image(&words[..1023], 32,32,32));
-    assert!(!dense_rgb_image(&words, 32,33,32));
-    assert!(!dense_rgb_image(&words, 32,32,33));
+    assert!(dense_rgb_layout(words.len(), 32,32,32));
+    assert!(!dense_rgb_layout(1023, 32,32,32));
+    assert!(!dense_rgb_layout(words.len(), 32,33,32));
+    assert!(!dense_rgb_layout(words.len(), 32,32,33));
+    let mut scratch = vec![0; 1024];
+    assert_eq!(pack_dense_prefix(&words, &mut scratch), 1024);
     for i in [0,1,31,32,512,1023] {
         let save = words[i];
         words[i] = pack([0,0,0,0x3c00]);
-        assert!(!dense_rgb_image(&words,32,32,32));
+        scratch.fill(0xdeadbeef);
+        // Stops at the black word and leaves it and the rest untouched.
+        assert_eq!(pack_dense_prefix(&words, &mut scratch), i);
+        assert!(scratch[i..].iter().all(|&w| w == 0xdeadbeef));
+        assert!(scratch[..i].iter().all(|&w| w == PackedRgba10::word_from_f16([0x1002,0x3800,0x3bff,0x3c00])));
         words[i] = save;
     }
     // Compare all half patterns even when they are outside normalized RGB.
@@ -2179,7 +2191,17 @@ fn dense_image_gate_preserves_exact_packing_and_rejects_black_or_padding() {
     }
     let source = (0..1024).map(|i| pack([1+i as u16,0x3800,0x3bff,0x3c00])).collect::<Vec<_>>();
     let mut output = vec![0xdeadbeef; 1025];
-    pack_dense_image(&source,&mut output[..1024]);
+    assert_eq!(pack_dense_prefix(&source,&mut output[..1024]), 1024);
+    // Prefix plus bulk tail equals the scalar packing for a mid-image black pixel.
+    let mut mixed = source.clone();
+    mixed[700] = pack([0,0,0,0x3c00]);
+    let mut combined = vec![0; 1024];
+    let done = pack_dense_prefix(&mixed, &mut combined);
+    assert_eq!(done, 700);
+    for (dst, word) in combined[done..].iter_mut().zip(&mixed[done..]) {
+        *dst = pack_half_bulk(f16_channel_words(*word));
+    }
+    assert_eq!(combined, mixed.iter().map(|&w| PackedRgba10::word_from_f16(f16_channel_words(w))).collect::<Vec<_>>());
     assert_eq!(output[..1024],source.iter().map(|&w| PackedRgba10::word_from_f16(f16_channel_words(w))).collect::<Vec<_>>());
     assert_eq!(output[1024],0xdeadbeef);
 }
