@@ -80,9 +80,35 @@ const fn hex_pairs() -> [[u8; 2]; 256] {
 }
 static HEX_PAIRS: [[u8; 2]; 256] = hex_pairs();
 
+// Two six-bit symbols fit in one 12-bit lookup. The tables hold just
+// ASCII pairs (8 KiB each), and are used only for bulk encoding.
+const fn base64_pairs(alphabet: &[u8; 64]) -> [[u8; 2]; 4096] {
+    let mut pairs = [[0; 2]; 4096];
+    let mut i = 0;
+    while i < pairs.len() {
+        pairs[i] = [alphabet[i >> 6], alphabet[i & 63]];
+        i += 1;
+    }
+    pairs
+}
 #[inline]
 fn url_literal(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~')
+}
+static STANDARD_PAIRS: [[u8; 2]; 4096] = base64_pairs(STANDARD);
+static URL_SAFE_PAIRS: [[u8; 2]; 4096] = base64_pairs(URL_SAFE);
+
+// Keep the large-input loop out of the small encoder's code path.
+#[inline(never)]
+fn encode_full_quanta(triples: &[[u8; 3]], pairs: &[[u8; 2]; 4096], out: &mut Vec<u8>) {
+    // The checked capacity already covers these full quanta.
+    out.resize(triples.len() * 4, 0);
+    for (&[a, b, c], dst) in triples.iter().zip(out.as_chunks_mut::<4>().0) {
+        let [a, b, c] = [a, b, c].map(usize::from);
+        let [first, second] = pairs[(a << 4) | (b >> 4)];
+        let [third, fourth] = pairs[((b & 15) << 8) | c];
+        *dst = [first, second, third, fourth];
+    }
 }
 
 fn buffer(len: usize) -> Result<Vec<u8>, EncodingError> {
@@ -135,14 +161,19 @@ impl Encoding {
             Self::Base64 | Self::Base64Url => {
                 let alphabet = if self == Self::Base64 { STANDARD } else { URL_SAFE };
                 let (triples, tail) = bytes.as_chunks::<3>();
-                for &[a, b, c] in triples {
-                    let [a, b, c] = [a, b, c].map(usize::from);
-                    out.extend_from_slice(&[
-                        alphabet[a >> 2],
-                        alphabet[((a & 3) << 4) | (b >> 4)],
-                        alphabet[((b & 15) << 2) | (c >> 6)],
-                        alphabet[c & 63],
-                    ]);
+                if triples.len() < 128 {
+                    for &[a, b, c] in triples {
+                        let [a, b, c] = [a, b, c].map(usize::from);
+                        out.extend_from_slice(&[
+                            alphabet[a >> 2],
+                            alphabet[((a & 3) << 4) | (b >> 4)],
+                            alphabet[((b & 15) << 2) | (c >> 6)],
+                            alphabet[c & 63],
+                        ]);
+                    }
+                } else {
+                    let pairs = if self == Self::Base64 { &STANDARD_PAIRS } else { &URL_SAFE_PAIRS };
+                    encode_full_quanta(triples, pairs, &mut out);
                 }
                 if !tail.is_empty() {
                     let mut word = [0; 4];
@@ -458,6 +489,26 @@ fn url_literal_prefix_and_late_escape_keep_exact_encoding() {
                     assert_eq!(result, format!("{}{escaped}{}", &literal[..index], &literal[index + 1..]));
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn base64_full_destination_groups_keep_byte_order_and_exact_length() {
+    let mut bytes = Vec::with_capacity(3 * 65_536);
+    for a in 0..=u8::MAX {
+        for b in 0..=u8::MAX {
+            bytes.extend_from_slice(&[a, b, a.wrapping_mul(37).wrapping_add(b)]);
+        }
+    }
+    for (format, alphabet) in [(Encoding::Base64, STANDARD), (Encoding::Base64Url, URL_SAFE)] {
+        let encoded = format.encode(&bytes).unwrap();
+        assert_eq!(encoded.len(), 4 * 65_536);
+        for (&[a, b, c], output) in bytes.as_chunks::<3>().0.iter().zip(encoded.as_bytes().as_chunks::<4>().0) {
+            let word = (u32::from(a) << 16) | (u32::from(b) << 8) | u32::from(c);
+            let expected = [18, 12, 6, 0].map(|shift| alphabet[((word >> shift) & 63) as usize]);
+            assert_eq!(*output, expected);
         }
     }
 }
