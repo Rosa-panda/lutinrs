@@ -218,8 +218,9 @@ Dependency direction: features only depend downward: core (no feature) ← `audi
 `ui` and `media-codec` never depend on each other. Code that needs both (for example the UI-side worker that caches codec state
 and JNI so callers never touch JNI) lives behind `#[cfg(all(feature = "ui", feature = "media-codec"))]`.
 When `media-codec` is split out, account for AAC read-back and `audio::WavPcm16`, which `media-codec` uses from `audio`.
-Subtitle drawing (`SubtitleOverlay`, with the generic `SubtitleCue` and `overlay_rgba`) is UI work, not codec work: it also
-draws over hand-made frames and still images, so it lives under `ui` and is never gated on `media-codec`.
+Subtitles split in two. `parse_srt`, `write_srt`, `SubtitleCue` and `overlay_rgba` are plain Rust with no UI and no
+Android requirement, so they stay in core (no feature) for batch tools and apps without a screen. Only
+`ui::SubtitleOverlay` needs `ui`. Neither part is gated on `media-codec`: cues also draw over hand-made frames and still images.
 
 Migration order (one PR per step; CI builds `--no-default-features`, each feature on its own, and `--all-features`):
 

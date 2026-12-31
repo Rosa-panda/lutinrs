@@ -84,6 +84,8 @@ Also note: the `ui` layer (`ui_app!`, `ui::Ui::*`) currently has **no emulator r
 | Audio recording | Done, not on a device | `audio::VoiceInput` | None | P1 |
 | Audio focus, call routing | Done, tested | `raw::android::AppAudioFocusRequest` | Emulator: `art/check-live-audio-focus.sh` | P1 |
 | Codecs, MP4 read/write, editing | Done, tested (AAC, part of AVC) | `native::decode_aac_pcm16` `native::AvcPreview` `native::AvcMp4Muxer` | Emulator: runnable receipt | P2 |
+| Subtitles: SRT read/write, cue timing, RGBA overlay | Done, tested | `native::parse_srt` `native::write_srt` `native::SubtitleCue` `native::overlay_rgba` | Host: `src/native/subtitles.rs` tests; emulator (local API 35, external app): burned-in cues across segments | P2 |
+| Subtitle preview over video | Done, tested | `ui::SubtitleOverlay` | Emulator (local API 35, external app): overlapping cues, seek back, preview through the UI | P2 |
 | Camera recording | Done, not on a device | `native::CameraRecording` | None (the emulator tests only metadata) | P1 |
 | Taking photos, preview | Missing | — | — | P1 |
 | Camera metadata | Done, tested | `native::CameraMetadataRef` | Emulator: `lutinrs_camera_*` | P2 |
