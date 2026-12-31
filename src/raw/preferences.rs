@@ -1,7 +1,7 @@
 //! App-private SharedPreferences with frame-scoped reads and explicit edits.
 use super::super::{Env, Error, JValue, LocalClass, OwnedRef};
 use super::{
-    calls::{BoundedUtf16Region, copy_string, copy_string_array, method_id, object_no_args, string_utf16_region_into},
+    calls::{BoundedUtf16Region, copy_string, copy_string_array_map, method_id, object_no_args, string_utf16_region_into},
     intent::new_key,
 };
 use core::{
@@ -319,12 +319,19 @@ impl<'env, 'thread> AppPreferences<'env, 'thread> {
         // SAFETY: exact Set.toArray(T[]) Java contract. This set belongs to
         // SharedPreferences, and neither this bridge nor app callers may mutate it.
         let array = unsafe { call_object(env, set.ptr, array_id, &args, "Set.toArray String[]") }?;
-        let values = unsafe { copy_string_array(array, max_elements, max_utf16_units) }?;
-        let mut out = Vec::new();
-        out.try_reserve_exact(values.len())
-            .map_err(|_| Error::ArrayAllocationFailed)?;
-        for value in values {
-            out.push(value.ok_or(Error::InvalidPreferenceValue)?);
+        // Keep the first pass's validation/error precedence: even after a
+        // null element, decode the rest and enforce the original budgets.
+        // The set only publishes non-null strings, so no intermediate
+        // Vec<Option<String>> or second reservation is necessary.
+        let mut saw_null = false;
+        let mut out = unsafe {
+            copy_string_array_map(array, max_elements, max_utf16_units, |value| {
+                saw_null |= value.is_none();
+                value
+            })
+        }?;
+        if saw_null {
+            return Err(Error::InvalidPreferenceValue);
         }
         out.sort_unstable();
         Ok(Some(out))
