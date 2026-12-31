@@ -320,6 +320,10 @@ pub(crate) use ndk_symbols::resolve_ndk_table;
 pub(crate) use image_reader::lookup_optional as lookup_native_symbol;
 #[cfg(target_os = "android")]
 pub use image_reader::{AppRgbaFrame, AppRgbaImage, AppRgbaQueue, ImageQueueError, RgbaColorTag, RgbaFrameInfo};
+#[cfg(all(feature = "media-codec", any(target_os = "android", test)))]
+mod aac_import;
+#[cfg(all(feature = "media-codec", target_os = "android"))]
+pub use aac_import::decode_aac_pcm16;
 #[cfg(feature = "media-codec")]
 #[cfg(target_os = "android")]
 mod media_container;
