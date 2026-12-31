@@ -94,6 +94,10 @@ fn verify(env: &Env<'_>, activity: NonNull<c_void>) -> Result<(), Box<dyn std::e
         reset.clear()?;
         reset.apply()?;
     }
+    // Android 11 (API 30) added the null-key notification for clear() (for
+    // apps targeting 30+, as this fixture APK does). Older releases report
+    // only the three put calls (bits 1, 2 and 4).
+    let (calls, events) = if env.android_api_level()? >= 30 { (4, 15) } else { (3, 7) };
     let mut subscription = unsafe { main.prepare_preference_listener(&vm, activity, OWN, &class) }?;
     CALLS.with(|n| n.set(0));
     EVENTS.with(|bits| bits.set(0));
@@ -115,7 +119,7 @@ fn verify(env: &Env<'_>, activity: NonNull<c_void>) -> Result<(), Box<dyn std::e
         let mut clear = prefs.edit()?;
         clear.clear()?;
         clear.apply()?;
-        if CALLS.with(Cell::get) != 4 || EVENTS.with(Cell::get) != 15 {
+        if CALLS.with(Cell::get) != calls || EVENTS.with(Cell::get) != events {
             return Err("private preference key/clear callback mismatch".into());
         }
     }
@@ -124,7 +128,7 @@ fn verify(env: &Env<'_>, activity: NonNull<c_void>) -> Result<(), Box<dyn std::e
     let mut edit = prefs.edit()?;
     edit.put_int("after close", 1)?;
     edit.apply()?;
-    if CALLS.with(Cell::get) != 4 { return Err("preference listener stayed registered".into()); }
+    if CALLS.with(Cell::get) != calls { return Err("preference listener stayed registered".into()); }
     for p in [&prefs, &unrelated] {
         let mut reset = p.edit()?;
         reset.clear()?;
