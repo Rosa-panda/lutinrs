@@ -7,6 +7,14 @@ LutinRS 是给 AI 调用的安卓通用库，目标设备是**出厂 Android 15�
 标“计划”的部分还没做：本地 AI 正在做大功能，等它合并后按这里的顺序改。
 **新代码现在就按“目标”写**，以后就不用再改名。
 
+**验收标准**：一个没见过 LutinRS 的 AI，能很快找到接口、一次用对、下一个应用直接复用，
+不用重写底层。下面每条规则都为这个服务；和它冲突时以它为准。
+
+**门槛按能力分开写**：出厂 Android 15 + 内核 6.6 是整体目标，不是每个接口的实际要求。
+每个能力在文档注释和 `docs/capabilities.md` 里分别写清三样：最低 API 等级、最低内核版本
+（只在用到内核特性时写，如 `MFD_NOEXEC_SEAL` 要 Linux 6.3）、要哪个权限或清单键。
+设备达不到时返回“设备不支持”错误，写明缺的是哪一项，不做降级路径。
+
 ## 1. 分层
 
 | 层 | 模块 | 放什么 | 现有例子 |
@@ -215,7 +223,7 @@ AI 直接用的入口 → 公共层（`ui::Ui` 方法、`ui::App` 回调或模�
      `raw::Env::bind_*_class`，内部调 `binding::bind_embedded`。
    - 清单里要声明的组件（Service、Receiver）：`manifest_class` / `private_app_service_class`，
      并在 `tools/lutinrs/src/ui_apk.rs` 加清单条目和 `[package.metadata.android]` 的开关。
-4. **文档注释**：第一句写用途；写 `API 35+`、权限、Cargo.toml 键；`#[doc(alias = "安卓名")]`；
+4. **文档注释**：第一句写用途；写这个能力自己的门槛（API 等级、需要时写内核版本）、权限、Cargo.toml 键；`#[doc(alias = "安卓名")]`；
    一个 20 行以内的 `no_run` 例子（`cargo api` 会显示）。只写事实，不写劝告。
 5. **主机测试**：同文件 `#[cfg(test)]`，覆盖参数校验和错误分类；`ui` 用假的 `Platform`。
    跑 `cargo test --workspace --all-features`。
