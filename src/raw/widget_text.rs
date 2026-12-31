@@ -74,6 +74,53 @@ impl<C, M: Copy> RichSpanSetter<C, M> {
     }
 }
 
+// Each span still gets a distinct object. Only the JNI class local
+// and its resolved constructor are reused, for this one content build.
+// The two TypefaceSpan signatures occupy separate slots.
+#[derive(Clone, Copy)]
+enum RichCtor {
+    Foreground,
+    Background,
+    TypefaceObject,
+    TypefaceFamily,
+    Style,
+}
+impl RichCtor {
+    fn descriptor(self) -> (&'static CStr, &'static CStr) {
+        match self {
+            Self::Foreground => (c"android/text/style/ForegroundColorSpan", c"(I)V"),
+            Self::Background => (c"android/text/style/BackgroundColorSpan", c"(I)V"),
+            Self::TypefaceObject => (c"android/text/style/TypefaceSpan", c"(Landroid/graphics/Typeface;)V"),
+            Self::TypefaceFamily => (c"android/text/style/TypefaceSpan", c"(Ljava/lang/String;)V"),
+            Self::Style => (c"android/text/style/StyleSpan", c"(I)V"),
+        }
+    }
+}
+struct RichConstructors<C, M> {
+    slots: [Option<(C, M)>; 5],
+}
+impl<C, M: Copy> RichConstructors<C, M> {
+    fn new() -> Self {
+        Self { slots: [None, None, None, None, None] }
+    }
+
+    fn resolve<E>(
+        &mut self, kind: RichCtor,
+        find: impl FnOnce(&CStr) -> std::result::Result<C, E>,
+        lookup: impl FnOnce(&C, &CStr) -> std::result::Result<M, E>,
+    ) -> std::result::Result<(&C, M), E> {
+        let slot = &mut self.slots[kind as usize];
+        if slot.is_none() {
+            let (name, sig) = kind.descriptor();
+            let class = find(name)?;
+            let ctor = lookup(&class, sig)?;
+            *slot = Some((class, ctor));
+        }
+        let (class, ctor) = slot.as_ref().expect("resolved rich span constructor");
+        Ok((class, *ctor))
+    }
+}
+
 // A desired baseline step is specified in sp, independent of the
 // current text size. Android 14+ may scale it nonlinearly, so convert
 // that exact value before subtracting the reset native line height.
@@ -172,6 +219,14 @@ impl<'a, 't> Jni<'a, 't> {
         }
         Ok(())
     }
+    fn construct_rich_span(
+        &self, cache: &mut RichConstructors<LocalClass<'a, 't>, Obj>,
+        kind: RichCtor, args: &[JValue],
+    ) -> Result<OwnedRef<'a, 't>> {
+        let (class, ctor) = cache.resolve(kind, |name| self.0.find_class(name),
+            |class, sig| method_id(self.0, class, c"<init>", sig, "UI constructor"))?;
+        self.construct_resolved(class, ctor, args)
+    }
     pub(super) fn content(&self, p: Obj, n: &Node) -> Result<()> {
         let s = new_key(self.0, &n.text)?;
         if n.spans.is_empty() {
@@ -196,6 +251,7 @@ impl<'a, 't> Jni<'a, 't> {
         let numeric = rich_numeric_typeface(&n.spans, || self.0.android_api_level())?;
         let mut faces = RichFaces::new();
         let mut setter = RichSpanSetter::new();
+        let mut constructors = RichConstructors::new();
         for span in &n.spans {
             if span.text.is_empty() {
                 continue;
@@ -212,33 +268,28 @@ impl<'a, 't> Jni<'a, 't> {
                     &[obj(v.ptr), int(start), int(end), int(33)],
                 )
             };
-            for (class, color) in [
-                (c"android/text/style/ForegroundColorSpan", span.color),
-                (c"android/text/style/BackgroundColorSpan", span.background),
+            for (kind, color) in [
+                (RichCtor::Foreground, span.color),
+                (RichCtor::Background, span.background),
             ] {
                 if let Some(argb) = color {
-                    apply(self.construct(class, c"(I)V", &[int(argb as i32)])?)?;
+                    apply(self.construct_rich_span(&mut constructors, kind, &[int(argb as i32)])?)?;
                 }
             }
             if let Some(weight) = span.weight {
-                let ty = c"android/text/style/TypefaceSpan";
                 if numeric {
                     let face = faces.get_or_try_insert(weight, || {
                         self.face_with_numeric(n.mono, weight, numeric)
                     })?;
-                    apply(self.construct(
-                        ty,
-                        c"(Landroid/graphics/Typeface;)V",
-                        &[obj(face.ptr)],
+                    apply(self.construct_rich_span(
+                        &mut constructors, RichCtor::TypefaceObject, &[obj(face.ptr)],
                     )?)?;
                 } else {
                     let name = new_key(self.0, family(n.mono, weight))?;
-                    apply(self.construct(ty, c"(Ljava/lang/String;)V", &[obj(name.ptr)])?)?;
+                    apply(self.construct_rich_span(&mut constructors, RichCtor::TypefaceFamily, &[obj(name.ptr)])?)?;
                     if weight == FontWeight::Bold {
-                        apply(self.construct(
-                            c"android/text/style/StyleSpan",
-                            c"(I)V",
-                            &[int(1)],
+                        apply(self.construct_rich_span(
+                            &mut constructors, RichCtor::Style, &[int(1)],
                         )?)?;
                     }
                 }
@@ -396,4 +447,45 @@ fn line_height_converts_the_requested_sp_not_the_text_size_ratio() {
     }),Err("convert"));
     assert!(!measured.get());
     assert_eq!(line_height_extra(18.0,|sp|Ok(sp),||Err("measure")),Err("measure"));
+}
+
+
+#[cfg(test)]
+#[test]
+fn rich_span_constructor_cache_retains_exact_classes_and_signatures_per_content() {
+    use std::cell::Cell;
+    struct Class<'a> { name: &'a CStr, drops: &'a Cell<usize> }
+    impl Drop for Class<'_> {
+        fn drop(&mut self) { self.drops.set(self.drops.get() + 1); }
+    }
+    let (finds, lookups, drops) = (Cell::new(0), Cell::new(0), Cell::new(0));
+    let mut cache = RichConstructors::new();
+    for (kind, expected_name, expected_sig) in [
+        (RichCtor::Foreground, c"android/text/style/ForegroundColorSpan", c"(I)V"),
+        (RichCtor::Background, c"android/text/style/BackgroundColorSpan", c"(I)V"),
+        (RichCtor::TypefaceObject, c"android/text/style/TypefaceSpan", c"(Landroid/graphics/Typeface;)V"),
+        (RichCtor::TypefaceFamily, c"android/text/style/TypefaceSpan", c"(Ljava/lang/String;)V"),
+        (RichCtor::Style, c"android/text/style/StyleSpan", c"(I)V"),
+    ] {
+        assert_eq!(kind.descriptor(), (expected_name, expected_sig));
+        let find = |name: &CStr| {
+            assert_eq!(name, expected_name);
+            finds.set(finds.get() + 1);
+            Ok::<_, ()>(Class { name: expected_name, drops: &drops })
+        };
+        // Failure is not a successful cache entry.
+        assert!(cache.resolve(kind, find, |_, _| Err(())).is_err());
+        let lookup = |class: &Class<'_>, sig: &CStr| {
+            assert_eq!((class.name, sig), (expected_name, expected_sig));
+            lookups.set(lookups.get() + 1);
+            Ok::<_, ()>(kind as usize)
+        };
+        for _ in 0..1000 {
+            let (class, ctor) = cache.resolve(kind, find, lookup).unwrap();
+            assert_eq!((class.name, ctor), (expected_name, kind as usize));
+        }
+    }
+    assert_eq!((finds.get(), lookups.get(), drops.get()), (10, 5, 5));
+    drop(cache);
+    assert_eq!(drops.get(), 10);
 }

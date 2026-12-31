@@ -76,6 +76,11 @@ impl<'a, 't> Jni<'a, 't> {
         let env = self.0;
         let class = env.find_class(name)?;
         let ctor = method_id(env, &class, c"<init>", sig, "UI constructor")?;
+        self.construct_resolved(&class, ctor, args)
+    }
+    // The caller retains the matching class and fixed constructor descriptor.
+    fn construct_resolved(&self, class: &LocalClass<'a, 't>, ctor: Obj, args: &[JValue]) -> Result<OwnedRef<'a, 't>> {
+        let env = self.0;
         let table = env.ready_table()?;
         // SAFETY: exact constructor resolved on this local class, packed JNI args.
         unsafe {
