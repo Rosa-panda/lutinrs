@@ -168,19 +168,29 @@ fn answer(request: &str) -> std::result::Result<String, String> {
 }
 
 /// Run what the clients asked for. Called on the UI thread with the app borrowed.
+///
+/// Never fails: the jobs have left the queue, so each must get its answer, and
+/// the caller must go on to deliver the app's own wake in the same event.
 pub(super) fn deliver(frame: &Frame<'_, '_>, app: &mut dyn App) -> Result<()> {
     let jobs = std::mem::take(&mut *JOBS.lock().unwrap_or_else(|e| e.into_inner()));
     for job in jobs {
         let result = run(frame, app, &job.request);
         let answer = match result {
-            Ok((update, text)) => {
-                match update {
-                    Update::None => {}
-                    Update::Finish => frame.finish(),
-                    Update::Rebuild => frame.render(app.view())?,
+            Ok((update, text)) => match update {
+                Update::None => Ok(text),
+                Update::Finish => {
+                    frame.finish();
+                    Ok(text)
                 }
-                Ok(text)
-            }
+                Update::Rebuild => match frame.render(app.view()) {
+                    Ok(()) => Ok(text),
+                    Err(e) => {
+                        // Logged like any other redraw failure; it also clears a pending exception.
+                        report(frame.j.0, &e);
+                        Err(format!("It was done, but the page could not be redrawn: {e:?}"))
+                    }
+                },
+            },
             Err(e) => Err(e),
         };
         let _ = job.reply.send(answer);
