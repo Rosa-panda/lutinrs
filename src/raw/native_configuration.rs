@@ -171,20 +171,14 @@ impl NativeConfiguration {
     /// This creates resource matching data only; it does not change device
     /// or application language.
     pub fn legacy_locale_candidate(language: &str, region: Option<&str>) -> io::Result<Self> {
-        fn letters(value: &str) -> io::Result<[u8; 2]> {
-            let [first, second] = value.as_bytes() else {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected two ASCII locale letters"));
-            };
-            if !first.is_ascii_alphabetic() || !second.is_ascii_alphabetic() {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected two ASCII locale letters"));
-            }
-            Ok([*first, *second])
-        }
-        let language = letters(language)?.map(|b| b.to_ascii_lowercase());
-        let region = region.map(letters).transpose()?.map(|bytes| bytes.map(|b| b.to_ascii_uppercase()));
+        let language = legacy_locale_code(language, false)?;
+        let region = region.map(|region| legacy_locale_code(region, true)).transpose()?;
         let candidate = Self::allocate()?;
-        // SAFETY: owned new configuration. The NDK methods copy exactly
-        // two bytes, not a NUL-terminated string.
+        // SAFETY: owned new configuration. AOSP's setLanguage/setCountry
+        // pack through ResTable_config::packLanguageOrRegion, which reads
+        // in[0], in[1] and then in[2] to decide between a two-letter code
+        // (in[2] is 0 or '-') and a packed three-letter code. Each buffer is
+        // therefore three readable bytes with a NUL third byte.
         unsafe {
             AConfiguration_setLanguage(candidate.raw.as_ptr(), language.as_ptr().cast());
             if let Some(region) = region {
@@ -396,6 +390,23 @@ impl NativeConfiguration {
             direction,
         }
     }
+}
+
+/// Validate one two-letter legacy locale code and return it as a
+/// NUL-terminated three-byte buffer for `AConfiguration_setLanguage` /
+/// `AConfiguration_setCountry`. The NDK packs through
+/// `packLanguageOrRegion`, which reads the third byte to tell two-letter
+/// codes from three-letter ones, so a bare two-byte buffer is both an
+/// out-of-bounds read and a source of garbled qualifiers.
+fn legacy_locale_code(value: &str, upper: bool) -> io::Result<[u8; 3]> {
+    let [first, second] = value.as_bytes() else {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected two ASCII locale letters"));
+    };
+    if !first.is_ascii_alphabetic() || !second.is_ascii_alphabetic() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected two ASCII locale letters"));
+    }
+    let case = |b: u8| if upper { b.to_ascii_uppercase() } else { b.to_ascii_lowercase() };
+    Ok([case(*first), case(*second), 0])
 }
 
 impl Drop for NativeConfiguration {
