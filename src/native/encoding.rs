@@ -132,6 +132,31 @@ fn url_literal_prefix(bytes: &[u8]) -> usize {
     head + blocks.len() * 8 + tail.iter().position(|&byte| !url_literal(byte)).unwrap_or(tail.len())
 }
 
+// Every non-ASCII byte is escaped by the URI component encoder. Find a
+// dense leading run without walking each byte, then write its exact
+// pre-reserved three-byte groups. A short run stays on the scalar path.
+#[inline(never)]
+fn encode_non_ascii_url_prefix(bytes: &[u8], out: &mut Vec<u8>) -> usize {
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    let (words, tail) = bytes.as_chunks::<8>();
+    let count = match words.iter().position(|word| u64::from_ne_bytes(*word) & HIGH != HIGH) {
+        Some(word) => word * 8 + words[word].iter().position(|&byte| byte < 0x80).unwrap_or(8),
+        None => words.len() * 8 + tail.iter().position(|&byte| byte < 0x80).unwrap_or(tail.len()),
+    };
+    if count < 256 {
+        return 0;
+    }
+    let start = out.len();
+    // The initial capacity already covers the worst case: three bytes
+    // per source byte, including this previously unencoded prefix.
+    out.resize(start + count * 3, 0);
+    for (dst, &byte) in out[start..].as_chunks_mut::<3>().0.iter_mut().zip(&bytes[..count]) {
+        let [high, low] = HEX_PAIRS[byte as usize];
+        *dst = [b'%', high, low];
+    }
+    count
+}
+
 static STANDARD_PAIRS: [[u8; 2]; 4096] = base64_pairs(STANDARD);
 static URL_SAFE_PAIRS: [[u8; 2]; 4096] = base64_pairs(URL_SAFE);
 
@@ -186,7 +211,11 @@ impl Encoding {
             }
             Self::Url => {
                 out.extend_from_slice(&bytes[..literal]);
-                for &b in &bytes[literal..] {
+                let rest = &bytes[literal..];
+                let dense = if rest.len() >= 256 && rest[0] >= 0x80 && rest[15] >= 0x80 {
+                    encode_non_ascii_url_prefix(rest, &mut out)
+                } else { 0 };
+                for &b in &rest[dense..] {
                     if url_literal(b) {
                         out.push(b);
                     } else {
@@ -814,4 +843,41 @@ fn url_encode_literal_words_keep_rfc_alphabet_and_first_escape() {
         let word = seed.to_ne_bytes();
         assert_eq!(literal_word(seed), word.iter().copied().all(url_literal));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn url_dense_non_ascii_prefix_preserves_escape_bytes_and_mixed_suffix() {
+    let reference = |bytes: &[u8]| {
+        let mut out = String::new();
+        use std::fmt::Write as _;
+        for &byte in bytes {
+            if url_literal(byte) { out.push(char::from(byte)); }
+            else { write!(out, "%{byte:02X}").unwrap(); }
+        }
+        out
+    };
+    for len in [0,1,15,16,127,128,255,256,257,263,264,511,512,1023] {
+        let dense: Vec<_> = (0..len).map(|i| 128 + (i % 128) as u8).collect();
+        assert_eq!(Encoding::Url.encode(&dense).unwrap(), reference(&dense));
+        for pos in 0..len {
+            let mut mixed = dense.clone();
+            mixed[pos] = b'a';
+            assert_eq!(Encoding::Url.encode(&mixed).unwrap(), reference(&mixed));
+            mixed[pos] = b' ';
+            assert_eq!(Encoding::Url.encode(&mixed).unwrap(), reference(&mixed));
+        }
+        let mut leading = b"prefix-_.".to_vec();
+        leading.extend(&dense);
+        leading.extend(b"ending +%");
+        assert_eq!(Encoding::Url.encode(&leading).unwrap(), reference(&leading));
+    }
+    let bytes = vec![0xe4;256];
+    let mut out = b"prefix".to_vec();
+    out.reserve(bytes.len()*3);
+    assert_eq!(encode_non_ascii_url_prefix(&bytes, &mut out), 256);
+    assert_eq!(out, [b"prefix".as_slice(), reference(&bytes).as_bytes()].concat());
+    let before = out.clone();
+    assert_eq!(encode_non_ascii_url_prefix(&bytes[..255], &mut out), 0);
+    assert_eq!(out, before);
 }
