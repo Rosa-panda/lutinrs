@@ -738,7 +738,7 @@ fn canvas_sp_uses_nonlinear_platform_pixels_and_keeps_per_render_cache() {
     }
     for invalid in [0.0,-0.0,-1.0,f32::INFINITY,f32::NEG_INFINITY,f32::NAN] {
         for _ in 0..2 {
-            assert!(canvas_text_size(&mut last,invalid,2.0,|sp|Ok::<_,()>(sp)).unwrap().is_some());
+            assert!(canvas_text_size(&mut last,invalid,2.0,Ok::<_,()>).unwrap().is_some());
             assert_eq!(last,None);
         }
     }
