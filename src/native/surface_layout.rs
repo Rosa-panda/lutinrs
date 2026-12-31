@@ -440,6 +440,47 @@ unsafe fn copy_redraw_rows(
 mod tests {
     use super::*;
     #[test]
+    fn redraw_tile_matches_region_row_copy_for_packed_and_padded_planes() {
+        for format in [PixelFormat::Rgba8888, PixelFormat::Rgbx8888,
+            PixelFormat::Rgba1010102, PixelFormat::RgbaF16, PixelFormat::Rgb565] {
+            for width in 1..=5 {
+                for height in 1..=5 {
+                    for padding in 0..=2 {
+                        let layout = BufferLayout::new(width, height, width + padding, format).unwrap();
+                        for top in 0..height {
+                            for bottom in top + 1..=height {
+                                for left in 0..width {
+                                    for right in left + 1..=width {
+                                        let rect = PixelRect::new(left, top, right, bottom).unwrap();
+                                        let row_bytes = layout.visible_region_row(rect, 0).unwrap().len();
+                                        let rows = rect.y().len();
+                                        for stride in [row_bytes, row_bytes + 3] {
+                                            let len = required_strided_span(row_bytes, rows, stride).unwrap();
+                                            let source: Vec<_> = (0..len).map(|i| i as u8).collect();
+                                            let mut expected = vec![0xdd; layout.total_bytes()];
+                                            for y in 0..rows {
+                                                expected[layout.visible_region_row(rect, y).unwrap()]
+                                                    .copy_from_slice(&source[y * stride..y * stride + row_bytes]);
+                                            }
+                                            let mut actual = vec![0xdd; layout.total_bytes()];
+                                            let bits = core::ptr::NonNull::new(actual.as_mut_ptr()).unwrap();
+                                            assert_eq!(unsafe { copy_redraw_tile(layout, bits, rect, &source[..len - 1], stride) },
+                                                Err(LayoutError::InvalidDataLength));
+                                            assert!(actual.iter().all(|&b| b == 0xdd));
+                                            unsafe { copy_redraw_tile(layout, bits, rect, &source, stride) }.unwrap();
+                                            assert_eq!(actual, expected);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn redraw_tile_uses_local_origin_and_cannot_touch_neighbor_pixels_or_padding() {
         let layout = BufferLayout::new(5, 4, 7, PixelFormat::Rgba8888).unwrap();
         let tile = PixelRect::new(1, 1, 4, 3).unwrap();
