@@ -21,19 +21,32 @@ pub fn create(
         return Err(format!("no LutinRS source in {}; pass its directory with --library", library.display()).into());
     }
     let library = plain(&fs::canonicalize(library)?);
-    // Cargo reads every `.cargo/config.toml` from the app up to `/`. Inside the
-    // LutinRS checkout the library's own string aliases apply too, and Cargo
-    // refuses to load a string and a list under the same key (two lists would
-    // be joined into one broken command), so the app writes the string form there.
+    // Cargo reads every `.cargo/config.toml` from the app up to `/` and merges
+    // them. It refuses a string and a list under the same key, and joins two
+    // lists into one broken command. So the app's aliases take the form that
+    // the enclosing configs already use (a LutinRS checkout uses strings),
+    // whichever checkout `--library` names.
     let parent = match path.parent() { Some(p) if !p.as_os_str().is_empty() => p, _ => Path::new(".") };
-    let inside_library = fs::canonicalize(parent).map(|p| Path::new(&plain(&p)).starts_with(&library)).unwrap_or(false);
-    if inside_library && library.contains(char::is_whitespace) {
-        return Err(format!(
-            "{} is inside the LutinRS checkout {library}, whose path has a space; Cargo cannot hold that path in \
-             the checkout's aliases. Create the app next to the checkout instead, for example ../{}",
-            path.display(), name
-        ).into());
-    }
+    let enclosing = fs::canonicalize(parent).map_err(|e| format!("cannot read {}: {e}", parent.display()))?;
+    let strings = match inherited_aliases(&enclosing, cargo_home())? {
+        Inherited::Nothing => false,
+        Inherited::Strings(_) if library.contains(char::is_whitespace) => {
+            return Err(format!(
+                "{} is under a Cargo config that sets `cargo api` / `cargo lutinrs` as strings, and the LutinRS \
+                 path {library} has a space, which a string alias cannot hold. Create the app outside that folder, \
+                 for example next to the checkout",
+                path.display()
+            ).into());
+        }
+        Inherited::Strings(_) => true,
+        Inherited::Lists(config) => {
+            return Err(format!(
+                "{} sets `cargo api` / `cargo lutinrs` as lists; Cargo would join them with the app's own into one \
+                 broken command. Create the app outside that folder",
+                config.display()
+            ).into());
+        }
+    };
     fs::create_dir(path).map_err(|e| format!("cannot create {}: {e}", path.display()))?;
     let source = match rev {
         Some(rev) => format!("git = \"https://github.com/Rosa-panda/lutinrs.git\", rev = {}", quoted(rev)),
@@ -49,7 +62,7 @@ pub fn create(
     let fill = |text: &str| {
         text.replace("@NAME@", name).replace("@PACKAGE@", &id).replace("@SOURCE@", &source).replace("@LIBRARY@", &library)
     };
-    let aliases = if inside_library { string_aliases(&library) } else { aliases(&library) };
+    let aliases = if strings { string_aliases(&library) } else { aliases(&library) };
     for (file, text) in FILES.into_iter().chain([(".cargo/config.toml", aliases.as_str())]) {
         let file = path.join(file);
         if let Some(parent) = file.parent() { fs::create_dir_all(parent)?; }
@@ -81,6 +94,44 @@ fn string_aliases(library: &str) -> String {
         quoted(&format!("run --quiet --manifest-path {manifest} -p lutinrs --")),
     )
 }
+/// How the Cargo configs above a new app already define the two aliases.
+#[derive(Debug, PartialEq)]
+enum Inherited {
+    Nothing,
+    Strings(std::path::PathBuf),
+    Lists(std::path::PathBuf),
+}
+
+/// Cargo's own home folder, whose config it also reads.
+fn cargo_home() -> Option<std::path::PathBuf> {
+    std::env::var_os("CARGO_HOME").map(std::path::PathBuf::from).or_else(|| {
+        std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(|h| Path::new(&h).join(".cargo"))
+    })
+}
+
+/// Read `.cargo/config.toml` and the older `.cargo/config` in `dir` and every
+/// folder above it, the way Cargo finds them, plus the one in `home`.
+fn inherited_aliases(dir: &Path, home: Option<std::path::PathBuf>) -> Result<Inherited, Box<dyn std::error::Error>> {
+    let mut configs: Vec<std::path::PathBuf> = dir.ancestors().map(|d| d.join(".cargo")).collect();
+    if let Some(home) = home {
+        if !configs.contains(&home) { configs.push(home); }
+    }
+    let mut found = Inherited::Nothing;
+    for config in configs.iter().flat_map(|d| [d.join("config.toml"), d.join("config")]) {
+        let Ok(text) = fs::read_to_string(&config) else { continue };
+        let table: toml::Table = text.parse().map_err(|e| format!("cannot read {}: {e}", config.display()))?;
+        let Some(alias) = table.get("alias").and_then(|a| a.as_table()) else { continue };
+        for key in ["api", "lutinrs"] {
+            match alias.get(key) {
+                Some(toml::Value::Array(_)) => return Ok(Inherited::Lists(config)),
+                Some(_) if found == Inherited::Nothing => found = Inherited::Strings(config.clone()),
+                _ => {}
+            }
+        }
+    }
+    Ok(found)
+}
+
 /// A TOML string, escaped as needed.
 fn quoted(text: &str) -> String {
     toml::Value::String(text.into()).to_string()
@@ -115,5 +166,29 @@ mod tests {
             let source: toml::Table = toml::from_str(&format!("path = {}", quoted(library))).unwrap();
             assert_eq!(source["path"].as_str(), Some(library));
         }
+    }
+
+    #[test]
+    fn aliases_follow_the_configs_above_the_app_not_the_library() {
+        let root = std::env::temp_dir().join(format!("lutinrs-alias-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let checkout = root.join("a");
+        fs::create_dir_all(checkout.join(".cargo")).unwrap();
+        fs::create_dir_all(checkout.join("apps")).unwrap();
+        fs::create_dir_all(root.join("plain")).unwrap();
+        let home = Some(root.join("home"));
+        let found = |dir: &Path| inherited_aliases(dir, home.clone()).unwrap();
+        fs::write(checkout.join(".cargo/config.toml"), "[alias]\napi = \"run -p lutinrs-api --\"\n").unwrap();
+        assert!(matches!(found(&checkout.join("apps")), Inherited::Strings(_)));
+        assert_eq!(found(&root.join("plain")), Inherited::Nothing);
+        fs::write(checkout.join(".cargo/config.toml"), "[alias]\nlutinrs = [\"run\"]\n").unwrap();
+        assert!(matches!(found(&checkout.join("apps")), Inherited::Lists(_)));
+        fs::write(checkout.join(".cargo/config.toml"), "[alias]\nother = \"run\"\n").unwrap();
+        fs::create_dir_all(root.join("home")).unwrap();
+        fs::write(root.join("home/config.toml"), "[alias]\napi = \"run\"\n").unwrap();
+        assert!(matches!(found(&root.join("plain")), Inherited::Strings(p) if p.starts_with(root.join("home"))));
+        fs::remove_file(root.join("home/config.toml")).unwrap();
+        assert_eq!(found(&checkout.join("apps")), Inherited::Nothing);
+        fs::remove_dir_all(&root).unwrap();
     }
 }

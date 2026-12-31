@@ -3,7 +3,7 @@ use super::Ui;
 use crate::raw::{
     android::{
         AppInfo, HapticFeedback, MainThread, NotificationImportance, NotificationUpdateAlert,
-        TextNotification, TextNotificationPresentation,
+        ReportedChannelImportance, TextNotification, TextNotificationPresentation,
     },
     Env, Error,
 };
@@ -18,6 +18,14 @@ const DEFAULT_CHANNEL: &str = "messages";
 /// names are separate channels the user can switch off one by one.
 fn channel_id(name: &str) -> &str {
     if name.eq_ignore_ascii_case(DEFAULT_CHANNEL) { DEFAULT_CHANNEL } else { name }
+}
+
+/// Before channels were per name, every name posted to "messages". A user who
+/// switched that channel off keeps it off for names that have no channel of
+/// their own yet: nothing is created or posted for them until the user turns
+/// "messages" back on. A channel that already exists follows its own setting.
+fn inherits_block(own: Option<ReportedChannelImportance>, legacy: Option<ReportedChannelImportance>) -> bool {
+    own.is_none() && legacy == Some(ReportedChannelImportance::None)
 }
 
 /// One PendingIntent request code per notification id. Android treats
@@ -63,6 +71,15 @@ pub(crate) unsafe fn post(
     // SAFETY: caller supplies the Context; the class is this library's Activity.
     unsafe {
         let channel_id = channel_id(channel);
+        if channel_id != DEFAULT_CHANNEL {
+            let own = main.app_notification_channel_policy(context, channel_id)?.channel_importance;
+            if own.is_none() {
+                let legacy = main.app_notification_channel_policy(context, DEFAULT_CHANNEL)?.channel_importance;
+                if inherits_block(own, legacy) {
+                    return Ok(false);
+                }
+            }
+        }
         main.ensure_notification_channel(context, channel_id, channel, NotificationImportance::Default)?;
         let mut open = env.app_intent(context, "dev.lutinrs.ui.ResultActivity")?;
         open.reuse_activity()?;
@@ -188,6 +205,9 @@ impl Ui<'_> {
     /// settings and the channel's identity: each distinct name is its own
     /// channel the user can turn off separately, so keep names stable.
     /// "messages" (any case) maps to the original "messages" channel.
+    /// Upgrading from a version where every name shared "messages": while the
+    /// user has that channel switched off, a name without its own channel yet
+    /// stays off too (returns false); it gets one once "messages" is back on.
     pub fn notify(&self, id: i32, channel: &str, title: &str, text: &str) -> bool {
         // SAFETY: as above.
         self.service(|env, main, activity| unsafe { post(env, main, activity, id, channel, title, text) })
@@ -240,7 +260,7 @@ impl Ui<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{channel_id, tap_request_code};
+    use super::{channel_id, inherits_block, tap_request_code, ReportedChannelImportance};
 
     #[test]
     fn channel_names_select_their_own_channel() {
@@ -249,6 +269,16 @@ mod tests {
         assert_ne!(channel_id("Alerts"), channel_id("Chat"));
         assert_eq!(channel_id("messages"), "messages");
         assert_eq!(channel_id("Messages"), "messages");
+    }
+
+    #[test]
+    fn a_blocked_messages_channel_keeps_new_names_off_until_turned_on() {
+        use ReportedChannelImportance as I;
+        assert!(inherits_block(None, Some(I::None)), "upgraded user switched messages off");
+        assert!(!inherits_block(None, Some(I::Default)));
+        assert!(!inherits_block(None, None), "new install");
+        assert!(!inherits_block(Some(I::Default), Some(I::None)), "own channel decides");
+        assert!(!inherits_block(Some(I::None), Some(I::Default)));
     }
 
     #[test]
