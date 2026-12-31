@@ -284,10 +284,12 @@ impl BlockPool {
             return vec![0; offered];
         }
         let spare = self.spare.try_lock().ok().and_then(|mut slot| slot.take());
-        if let Some(mut block) = spare {
-            // Read's safe output region must be initialized even after reuse.
-            block.clear();
-            block.resize(offered, 0);
+        if let Some(block) = spare {
+            // Only full initialized blocks enter this pool. File::read
+            // overwrites the returned byte prefix; provider truncates to
+            // that length before sending it. No need to clear the unused
+            // suffix or zero the bytes about to be overwritten.
+            debug_assert_eq!(block.len(), offered);
             block
         } else {
             vec![0; offered]
@@ -419,7 +421,7 @@ mod write_budget_tests {
         assert_eq!(short, [0; 17]);
         let reused = pool.take(BLOCK);
         assert_eq!(reused.as_ptr(), pointer);
-        assert!(reused.iter().all(|&byte| byte == 0));
+        assert!(reused.iter().all(|&byte| byte == 0xa5));
         pool.recycle(reused);
 
         // Contention falls back immediately to an independently initialized
@@ -441,6 +443,29 @@ mod write_budget_tests {
         pool.recycle(vec![0; 9]);
         assert!(pool.spare.lock().unwrap().is_none());
         assert!(pool.take(0).is_empty());
+    }
+
+    #[test]
+    fn reused_provider_block_exposes_only_the_bytes_read() -> io::Result<()> {
+        let path = temporary_path(&std::env::temp_dir());
+        let mut file = OpenOptions::new().read(true).write(true).create_new(true).open(&path)?;
+        let _stage = Stage(Some(&path));
+        file.write_all(b"new short block")?;
+        file.rewind()?;
+        let stop = Stop::new()?;
+        let original = vec![0xa5; BLOCK];
+        let ptr = original.as_ptr();
+        stop.0.blocks.recycle(original);
+        let (tx, rx) = mpsc::sync_channel(2);
+        provider::<true>(file, BLOCK as u64 * 2, &stop.0, &tx)?;
+        let (block, total) = rx.recv().unwrap()?;
+        assert_eq!(block.as_ptr(), ptr);
+        assert_eq!(block, b"new short block");
+        assert_eq!(total, Some(15));
+        let (eof, total) = rx.recv().unwrap()?;
+        assert!(eof.is_empty());
+        assert_eq!(total, Some(15));
+        Ok(())
     }
 
     #[test]
@@ -490,7 +515,7 @@ mod write_budget_tests {
                 assert!(pool.enabled.load(Ordering::Relaxed));
                 let spare = pool.take(BLOCK);
                 assert_eq!(spare.as_ptr(), pointer);
-                assert!(spare.iter().all(|&byte| byte == 0));
+                assert!(spare.iter().all(|&byte| byte == 2));
             }
         }
     }
