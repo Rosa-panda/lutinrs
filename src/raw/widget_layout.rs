@@ -13,7 +13,7 @@ mod bars;
 mod pages;
 
 // A memo belongs to exactly one mounted declaration. The imperative
-// text, canvas and list-count writes below leave IDs, pointer and enabled
+// text, image, canvas and list-count writes below leave IDs, pointer and enabled
 // flags untouched; any replacement creates a fresh memo.
 type Mounted = (Global, Node, f32, f32, PointerMemo);
 
@@ -1001,6 +1001,25 @@ impl<'a, 't> Frame<'a, 't> {
         }
         let (_, context) = themed.as_ref().ok_or(Error::NullVm)?;
         context.local(self.j.0)
+    }
+    pub(super) fn replace_image(&self, id: i32, picture: Picture) -> Result<()> {
+        let Ok(mut mounted) = self.screen.layout.mounted.try_borrow_mut() else { return Ok(()) };
+        let Some((outer, tree, ..)) = mounted.as_mut() else { return Ok(()) };
+        diff::update_image(tree, id, picture, |path, picture| {
+            // As in reconciliation, the root is child zero of the mounted frame.
+            let mut methods = GroupPatchMethods::new();
+            let mut view = outer.local(self.j.0)?.0;
+            for index in std::iter::once(0).chain(path.iter().copied()) {
+                view = self.j.patch_child(&mut methods, view.ptr, index)?;
+            }
+            let class = self.j.0.find_class(c"android/widget/ImageView")?;
+            // SAFETY: view owns the live local returned by getChildAt.
+            if !unsafe { class.is_instance(view.ptr) }? {
+                return Err(Error::UnexpectedJavaType("ImageView"));
+            }
+            // The renderer can still be using the old bitmap. Never rewrite or recycle it.
+            self.j.image(view.ptr, picture)
+        })
     }
     pub(super) fn bind_icon(&self, p: Obj, package: &str) -> Result<()> {
         let mut cache = self.screen.layout.icons.borrow_mut();
