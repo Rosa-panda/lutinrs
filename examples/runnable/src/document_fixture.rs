@@ -1066,8 +1066,16 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_listTre
             }
             0
         }
+        // The non-String document ID row is skipped, not fatal; it still
+        // uses the second entry slot, so the third row stays unread.
+        (2, Ok(listing)) => {
+            let [dir] = listing.entries() else { return 14; };
+            if dir.document_id != "dir-id" || listing.skipped_rows != 1 || !listing.has_more || listing.close_failed {
+                return 15;
+            }
+            0
+        }
         (1, Err(DocumentTreeChildrenError::MetadataBudgetExceeded))
-        | (2, Err(DocumentTreeChildrenError::InvalidProviderRow))
         | (3, Err(DocumentTreeChildrenError::InvalidLimits))
         | (4, Err(DocumentTreeChildrenError::NoCursor)) => 0,
         _ => 6,
