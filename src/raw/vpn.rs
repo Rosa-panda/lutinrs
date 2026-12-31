@@ -4,7 +4,7 @@
 #[cfg(unix)]
 use std::os::fd::{BorrowedFd, OwnedFd};
 use std::{
-    net::{IpAddr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     sync::{Arc, Mutex},
 };
 
@@ -24,12 +24,12 @@ pub struct VpnOptions {
     pub addresses: Vec<(IpAddr, u8)>,
     /// Empty selects the default routes for enabled families.
     pub routes: Vec<(IpAddr, u8)>,
-    /// Empty copies the active network's DNS servers once, when the tunnel
-    /// is established (none when offline). The copy does not follow later
-    /// network changes: after moving from Wi-Fi to mobile data, a router
-    /// address such as 192.168.1.1 is unreachable. For a long-lived VPN, give
-    /// servers the worker can always reach, such as an address inside the
-    /// tunnel that it answers by forwarding to the current upstream.
+    /// Empty announces [`VpnOptions::TUNNEL_DNS`] for each enabled family, so
+    /// DNS goes through the tunnel like any other traffic. The worker answers
+    /// it: a `tun_relay` host maps those addresses to
+    /// [`TunnelNetwork::upstream_dns`] in `RelayHost::connect_to`, which follows
+    /// network changes. With custom `routes`, host routes to them are added.
+    /// Give servers here only when the worker should not see DNS this way.
     pub dns: Vec<IpAddr>,
     /// Android package allowlist, mutually exclusive with `except_apps`.
     /// Android routes by UID (including shared UIDs), not by packet. Even with
@@ -40,6 +40,14 @@ pub struct VpnOptions {
     /// Package denylist. The VPN app is always excluded. The same UID and
     /// system-traffic caveats as `only_apps` apply; this is not a frame filter.
     pub except_apps: Vec<String>,
+}
+impl VpnOptions {
+    /// The resolvers announced when `dns` is empty: one per family, inside the
+    /// tunnel, next to the default addresses 10.111.0.1 and fd67:7601::1.
+    pub const TUNNEL_DNS: [IpAddr; 2] = [
+        IpAddr::V4(Ipv4Addr::new(10, 111, 0, 2)),
+        IpAddr::V6(Ipv6Addr::new(0xfd67, 0x7601, 0, 0, 0, 0, 0, 2)),
+    ];
 }
 impl Default for VpnOptions {
     fn default() -> Self {
@@ -91,6 +99,7 @@ pub(crate) trait Network: Send + Sync {
     fn stop(&self);
     fn on_stop(&self, wake: Stop, cleanup: bool);
     fn tun_closed(&self) -> Option<std::time::Duration>;
+    fn upstream_dns(&self) -> Vec<IpAddr>;
 }
 pub struct TunnelNetwork(pub(crate) Box<dyn Network>);
 impl TunnelNetwork {
@@ -126,6 +135,26 @@ impl TunnelNetwork {
     /// first. This does not guarantee execution or extend VPN authorization.
     pub fn on_stop_with_cleanup(&self, wake: Box<dyn FnOnce() + Send>) {
         self.0.on_stop(wake, true)
+    }
+    /// DNS servers of the network the tunnel's own sockets use now, read from
+    /// Android each call, so after a move from Wi-Fi to mobile data it gives
+    /// the new ones. Empty when offline or stopped. Answer queries to
+    /// [`VpnOptions::TUNNEL_DNS`] with these. Any thread; a Binder call each time.
+    /// ```no_run
+    /// use lutin_android_bridge::ui::{TunnelNetwork, VpnOptions};
+    /// use std::net::SocketAddr;
+    /// // In `RelayHost::connect_to(&self, flow)`, called with `flow.remote`:
+    /// fn connect_to(network: &TunnelNetwork, remote: SocketAddr) -> SocketAddr {
+    ///     if remote.port() == 53 && VpnOptions::TUNNEL_DNS.contains(&remote.ip()) {
+    ///         if let Some(&ip) = network.upstream_dns().first() {
+    ///             return SocketAddr::new(ip, 53);
+    ///         }
+    ///     }
+    ///     remote
+    /// }
+    /// ```
+    pub fn upstream_dns(&self) -> Vec<IpAddr> {
+        self.0.upstream_dns()
     }
     /// Call only AFTER closing the TUN and any duplicates. Updates the
     /// notification once and returns the remaining user-stop cleanup budget.

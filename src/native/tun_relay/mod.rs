@@ -107,13 +107,21 @@ pub struct FlowInfo {
     pub time_ns: i64,
 }
 /// A panic in a callback fails only that call, never the worker thread:
-/// `route` refuses the flow, `protect` fails its socket, `intercept` drops its
+/// `route` refuses the flow, `protect` or `connect_to` fails its socket, `intercept` drops its
 /// reply while unwinding, which disconnects the flow unless it was already
 /// answered, and `packet` or `modified` skip the event and are counted in
 /// [`RelayReport::last_error`]. (Not with `panic = "abort"`.)
 pub trait RelayHost: Send + Sync + 'static {
     /// Called once per socket before connect. Must not defer protection.
     fn protect(&self, fd: BorrowedFd<'_>) -> bool;
+    /// Where the network socket of an admitted flow connects, on the same
+    /// worker pool as `protect`. The app still sees `flow.remote`: replies
+    /// come from it. The default keeps it. Map the VPN's
+    /// [`TUNNEL_DNS`](crate::ui::VpnOptions::TUNNEL_DNS) to
+    /// [`upstream_dns`](crate::ui::TunnelNetwork::upstream_dns) here.
+    fn connect_to(&self, flow: FlowInfo) -> SocketAddr {
+        flow.remote
+    }
     /// On a bounded worker pool, once per new flow before opening a socket.
     /// False rejects with RST or ICMP. Policy timeout defaults to allow;
     /// firewalls should select fail-closed via `TunRelay::run_with_options`.

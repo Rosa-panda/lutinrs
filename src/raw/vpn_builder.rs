@@ -30,7 +30,7 @@ pub(super) fn validate(o: &VpnOptions) -> bool {
 }
 
 impl Jni<'_, '_> {
-    fn network_dns(&self, cm: Obj) -> Result<Vec<IpAddr>> {
+    pub(super) fn network_dns(&self, cm: Obj) -> Result<Vec<IpAddr>> {
         let active = self.object(cm, CM, c"getActiveNetwork", c"()Landroid/net/Network;")?;
         let props = self.call(
             cm,
@@ -97,6 +97,19 @@ impl Jni<'_, '_> {
                     .push((Ipv6Addr::new(0xfd67, 0x7601, 0, 0, 0, 0, 0, 1).into(), 128));
             }
         }
+        let custom_routes = !options.routes.is_empty();
+        if options.dns.is_empty() {
+            options.dns = VpnOptions::TUNNEL_DNS
+                .into_iter()
+                .filter(|ip| enabled(&options, *ip))
+                .collect();
+            if custom_routes {
+                // The resolver must be inside the tunnel to reach the worker.
+                for ip in options.dns.clone() {
+                    options.routes.push((ip, if ip.is_ipv4() { 32 } else { 128 }));
+                }
+            }
+        }
         if options.routes.is_empty() {
             if options.ipv4 {
                 options.routes.push((Ipv4Addr::UNSPECIFIED.into(), 0));
@@ -117,17 +130,6 @@ impl Jni<'_, '_> {
                     &[obj(text.ptr), int((*len).into())],
                 )?;
             }
-        }
-        if options.dns.is_empty() {
-            let cm = service.connectivity.local(self.0)?;
-            options.dns = match self.network_dns(cm.0.ptr) {
-                Ok(ips) => ips
-                    .into_iter()
-                    .filter(|ip| enabled(&options, *ip))
-                    .collect(),
-                Err(Error::NullResult(_)) => Vec::new(), // offline, let Android inherit
-                Err(e) => return Err(e),
-            };
         }
         for ip in &options.dns {
             let text = new_key(self.0, &ip.to_string())?;

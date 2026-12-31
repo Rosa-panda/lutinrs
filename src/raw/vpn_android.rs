@@ -12,7 +12,7 @@ use crate::{
 };
 use std::{
     collections::HashMap,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     os::fd::{AsRawFd, BorrowedFd},
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -620,6 +620,20 @@ impl Network for Service {
     }
     fn on_stop(&self, wake: Stop, cleanup: bool) {
         self.ticket.register_stop(wake, cleanup);
+    }
+    fn upstream_dns(&self) -> Vec<IpAddr> {
+        if self.ticket.stopped() {
+            return Vec::new();
+        }
+        // The app is excluded from its own VPN: its default is the physical network.
+        attached(|j| {
+            let cm = self.connectivity.local(j.0)?;
+            match j.network_dns(cm.0.ptr) {
+                Err(Error::NullResult(_)) => Ok(Vec::new()), // offline
+                other => other,
+            }
+        })
+        .unwrap_or_default()
     }
     fn tun_closed(&self) -> Option<Duration> {
         let (deadline, title) = {
