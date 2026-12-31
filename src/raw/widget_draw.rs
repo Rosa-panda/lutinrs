@@ -2,7 +2,7 @@
 //! retains its display list; no bitmap allocation or draw loop on a timer.
 use super::*;
 use super::super::super::{LocalFloatScratch,VmGlobalClass,VmWeakInstance};
-use crate::ui::{Canvas,Paint,vector::{Drawing,Shape,ShapeScratch,svg::{Path,Verb}}};
+use crate::ui::{Canvas,Paint,vector::{Drawing,RenderDrawing,Shape,ShapeScratch,svg::{Path,Verb}}};
 use std::{cell::OnceCell,collections::HashMap};
 const DRAW:&CStr=c"android/graphics/drawable/Drawable";
 const CANVAS:&CStr=c"android/graphics/Canvas";
@@ -189,7 +189,7 @@ fn native_path<N, E>(
 }
 struct Bound {
     receiver:VmWeakInstance<'static,'static>,
-    drawing:Drawing,
+    drawing:RenderDrawing,
     density:f32,
 }
 #[derive(Default)]
@@ -213,7 +213,7 @@ impl Drawings {
                 if !unsafe { env.is_same_object(receiver.0.ptr, native.ptr) }? {
                     return Err(Error::UnexpectedJavaType("Canvas drawable"));
                 }
-                item.drawing = drawing.clone();
+                item.drawing = RenderDrawing::from(drawing);
                 drop(items);
                 return j.void(view, VIEW, c"invalidate", c"()V", &[]);
             }
@@ -237,7 +237,7 @@ impl Drawings {
         j.bool_arg(receiver.0.ptr,DRAW,c"setLevel",c"(I)Z",int(key))?;
         let mut items=self.items.borrow_mut();
         if key%32==0 {items.retain(|_,v| !matches!(v.receiver.local(env),Ok(None)));}
-        items.insert(key,Bound{receiver:vm.keep_weak_instance(&receiver)?,drawing:drawing.clone(),density});
+        items.insert(key,Bound{receiver:vm.keep_weak_instance(&receiver)?,drawing:RenderDrawing::from(drawing),density});
         drop(items);
         j.void(view,VIEW,c"setForeground",c"(Landroid/graphics/drawable/Drawable;)V",&[obj(receiver.0.ptr)])
     }
@@ -410,8 +410,8 @@ fn render(j:&Jni<'_, '_>,receiver:Obj,canvas:Obj)->Result<()> {
     if w<=0.||h<=0.{return Ok(());}
     let mut c=screen.drawings.shapes.begin(w/density,h/density);
     let (x,y,scale)=match drawing {
-        Drawing::Dynamic(f,_)=>{f(&mut c);(0.,0.,density)},
-        Drawing::Icon(path,size,paint)=>{let side=w.min(h).min(24.*density);c.path(&path,paint);((w-side)/2.,(h-side)/2.,side/size)}
+        RenderDrawing::Dynamic(f)=>{f(&mut c);(0.,0.,density)},
+        RenderDrawing::Icon(path,size,paint)=>{let side=w.min(h).min(24.*density);c.path(&path,paint);((w-side)/2.,(h-side)/2.,side/size)}
     };
     let save=j.integer(canvas,CANVAS,c"save")?;
     let result=(||{

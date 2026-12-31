@@ -146,6 +146,22 @@ pub(crate) enum Drawing {
     Dynamic(Rc<dyn Fn(&mut Canvas)>,Option<String>),
     Icon(Path,f32,Paint),
 }
+// Revision strings describe declarative equality, not drawing. A bound
+// drawable only needs the execution payload. Keep that distinction so
+// cloning a mounted callback does not allocate/copy its revision per frame.
+#[derive(Clone)]
+pub(crate) enum RenderDrawing {
+    Dynamic(Rc<dyn Fn(&mut Canvas)>),
+    Icon(Path, f32, Paint),
+}
+impl From<&Drawing> for RenderDrawing {
+    fn from(drawing: &Drawing) -> Self {
+        match drawing {
+            Drawing::Dynamic(draw, _) => Self::Dynamic(Rc::clone(draw)),
+            Drawing::Icon(path, size, paint) => Self::Icon(path.clone(), *size, *paint),
+        }
+    }
+}
 impl std::fmt::Debug for Drawing {
     fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {f.write_str("Drawing")}
 }
@@ -249,4 +265,27 @@ mod shape_scratch_tests {
         scratch.reset();
         assert_eq!(scratch.begin(1., 1.).shapes.capacity(), 0);
     }
+}
+
+
+#[cfg(test)]
+#[test]
+fn bound_render_payload_preserves_execution_without_declaration_revision() {
+    let mut canvas = Canvas { width: 10., height: 20., shapes: Vec::new() };
+    let draw: Rc<dyn Fn(&mut Canvas)> = Rc::new(|c| c.circle((1., 2.), 3., 4));
+    let declarative = Drawing::Dynamic(Rc::clone(&draw), Some("long revision".repeat(100)));
+    let payload = RenderDrawing::from(&declarative);
+    assert_eq!(Rc::strong_count(&draw), 3);
+    let RenderDrawing::Dynamic(bound) = payload.clone() else { panic!() };
+    assert!(Rc::ptr_eq(&bound, &draw));
+    bound(&mut canvas);
+    assert_eq!(canvas.shapes, vec![Shape::Circle((1., 2.), 3., 4)]);
+    drop(declarative);
+    bound(&mut canvas);
+    assert_eq!(canvas.shapes.len(), 2);
+    let path = Path::svg("M 0 0 L 1 2").unwrap();
+    let payload = RenderDrawing::from(&Drawing::Icon(path.clone(), 24., Paint::Fill(3)));
+    let RenderDrawing::Icon(retained, size, paint) = payload.clone() else { panic!() };
+    assert!(retained.shares_verbs(&path));
+    assert_eq!((size, paint), (24., Paint::Fill(3)));
 }
