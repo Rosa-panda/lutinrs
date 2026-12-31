@@ -108,7 +108,7 @@ impl Device {
                 }
                 Err(e) => return Err(e),
             };
-            let _ = stream.set_read_timeout(Some(Duration::from_secs(620)));
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(700)));
             let mut request = parts.join("\n").replace('\0', "").into_bytes();
             request.push(0);
             let mut answer = Vec::new();

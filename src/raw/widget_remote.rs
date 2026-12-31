@@ -19,7 +19,11 @@ use std::{
         android::net::SocketAddrExt,
         unix::net::{SocketAddr, UnixListener, UnixStream},
     },
-    sync::{mpsc, Mutex, Once},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc::{self, RecvTimeoutError},
+        Mutex, Once,
+    },
     thread,
     time::Instant,
 };
@@ -29,9 +33,16 @@ const ROWS: u32 = 30;
 /// How far to look for a row by its text.
 const SEARCHED: u32 = 5000;
 const PATIENCE: Duration = Duration::from_secs(5);
+/// How much longer to wait for a request the UI thread has already taken.
+const BUSY: Duration = Duration::from_secs(60);
 const AWAY: &str = "The app is not on screen. A system screen may cover it, or start the app first";
+/// The request left the queue, so it may have had its effect: repeating it could do it twice.
+const UNKNOWN: &str = "Outcome unknown: the app took the request but did not answer, so it may have run or may still be running. \
+Do not repeat it; read the screen first to see whether it happened";
+const SLOW: &str = "The app is busy and did not answer in time. Ask again shortly";
 
 struct Job {
+    id: u64,
     request: String,
     reply: mpsc::Sender<std::result::Result<String, String>>,
 }
@@ -102,14 +113,31 @@ fn serve(mut stream: UnixStream) {
     let _ = stream.write_all(answer.as_bytes());
 }
 fn ask(request: &str) -> std::result::Result<String, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let (reply, answer) = mpsc::channel();
-    JOBS.lock().unwrap_or_else(|e| e.into_inner()).push(Job { request: request.into(), reply });
+    JOBS.lock().unwrap_or_else(|e| e.into_inner()).push(Job { id, request: request.into(), reply });
     SCREEN.wake();
-    answer.recv_timeout(PATIENCE).unwrap_or_else(|_| {
-        // Nobody waits for it any more: do not run it when the app comes back.
-        JOBS.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        Err(AWAY.into())
-    })
+    // Reading twice does no harm; anything else might act twice.
+    let reads = matches!(request.lines().next(), Some("screen" | "rows" | "read"));
+    let unknown = || Err(if reads { SLOW } else { UNKNOWN }.into());
+    match answer.recv_timeout(PATIENCE) {
+        Ok(result) => return result,
+        // Taken and dropped without an answer, for example by a panic in the app.
+        Err(RecvTimeoutError::Disconnected) => return unknown(),
+        Err(RecvTimeoutError::Timeout) => {}
+    }
+    {
+        // Still queued: take back this request only, so it never runs late.
+        // Other connections' requests stay; they wait for their own answers.
+        let mut jobs = JOBS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(at) = jobs.iter().position(|job| job.id == id) {
+            jobs.remove(at);
+            return Err(if reads { AWAY.into() } else { format!("{AWAY}. Nothing was done") });
+        }
+    }
+    // The UI thread has it: it runs now, or has just answered.
+    answer.recv_timeout(BUSY).unwrap_or_else(|_| unknown())
 }
 fn answer(request: &str) -> std::result::Result<String, String> {
     let verb = request.lines().next().unwrap_or("");
