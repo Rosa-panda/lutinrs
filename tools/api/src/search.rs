@@ -353,6 +353,14 @@ mod tests {
         Index::load(&crate::default_library()).unwrap()
     }
 
+    /// The exact public path, as `cargo api <path>` lists it first; no suffix
+    /// or case-folded fallback, so a misspelled table entry cannot pass.
+    fn exists_exactly(index: &Index, path: &str) -> bool {
+        normalize_path(path).is_some_and(|wanted| {
+            index.public().any(|(_, i)| i.paths.iter().any(|p| p == wanted))
+        })
+    }
+
     /// The task table is written by hand; renaming an item must not leave it behind.
     #[test]
     fn every_path_in_the_task_table_exists() {
@@ -361,7 +369,8 @@ mod tests {
         assert!(rows.len() > 15);
         for (purpose, paths) in rows {
             for path in paths {
-                assert!(!find(&index, &path).is_empty(), "AGENTS.md, {purpose}: {path} does not exist");
+                let near = find(&index, &path).iter().map(|&id| index.items[id].paths[0].clone()).collect::<Vec<_>>();
+                assert!(exists_exactly(&index, &path), "AGENTS.md, {purpose}: {path} is not an exact public path; close matches: {near:?}");
             }
         }
     }
