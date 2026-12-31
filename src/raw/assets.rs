@@ -94,6 +94,8 @@ fn read_vectored_preserving_position(
 }
 
 #[cfg(any(target_os = "android", test))]
+// Deliberate fallible reservation: vec![0; N] would lose the small-copy fallback.
+#[allow(clippy::slow_vector_initialization)]
 fn copy_exact_preserving_position(
     stream: &mut (impl std::io::Read + std::io::Seek),
     offset: u64,
@@ -105,11 +107,48 @@ fn copy_exact_preserving_position(
     }
     at_asset_position(stream, offset, |source| {
         let mut bounded = std::io::Read::take(source, length);
-        if std::io::copy(&mut bounded, output)? != length {
+        let copied = if length >= 1024 * 1024 {
+            // A compressed AAsset is a custom native Read, not a file
+            // descriptor eligible for a kernel copy. Batch its read calls.
+            // Allocation failure can keep the original small-buffer path.
+            let mut buffer = Vec::new();
+            if buffer.try_reserve_exact(64 * 1024).is_ok() {
+                buffer.resize(64 * 1024, 0);
+                copy_asset_chunks(&mut bounded, output, &mut buffer)?
+            } else {
+                std::io::copy(&mut bounded, output)?
+            }
+        } else {
+            std::io::copy(&mut bounded, output)?
+        };
+        if copied != length {
             return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "short APK asset range"));
         }
         Ok(())
     })
+}
+
+#[cfg(any(target_os = "android", test))]
+fn copy_asset_chunks(
+    source: &mut impl std::io::Read,
+    output: &mut impl std::io::Write,
+    buffer: &mut [u8],
+) -> std::io::Result<u64> {
+    use std::io;
+    let mut copied = 0;
+    loop {
+        match source.read(buffer) {
+            Ok(0) => return Ok(copied),
+            Ok(count) => {
+                // Like io::copy, publish the returned prefix before asking
+                // for more data, including when the next read reaches EOF.
+                output.write_all(&buffer[..count])?;
+                copied += count as u64;
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 #[cfg(any(target_os = "android", test))]
@@ -143,6 +182,58 @@ fn copy_cancellable_preserving_position(
         }
         Ok(!cancelled()?)
     })
+}
+
+#[cfg(test)]
+#[test]
+fn long_asset_copy_batches_reads_restores_cursor_and_preserves_short_prefix() {
+    use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
+    struct Source { inner: Cursor<Vec<u8>>, reads: usize, interrupt: bool }
+    impl Read for Source {
+        fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+            self.reads += 1;
+            if self.interrupt {
+                self.interrupt = false;
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            self.inner.read(output)
+        }
+    }
+    impl Seek for Source {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> { self.inner.seek(to) }
+    }
+    struct Writer { data: Vec<u8>, interrupt: bool, max: usize }
+    impl Write for Writer {
+        fn write(&mut self, input: &[u8]) -> io::Result<usize> {
+            if self.interrupt {
+                self.interrupt = false;
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let n = input.len().min(self.max.saturating_sub(self.data.len())).min(32768);
+            if n == 0 { return Err(io::Error::other("synthetic output failure")); }
+            self.data.extend_from_slice(&input[..n]);
+            Ok(n)
+        }
+        fn flush(&mut self) -> io::Result<()> { Ok(()) }
+    }
+    let length = 1024 * 1024 + 3;
+    let bytes: Vec<u8> = (0..length + 13).map(|i| (i * 37) as u8).collect();
+    let mut source = Source { inner: Cursor::new(bytes.clone()), reads: 0, interrupt: true };
+    source.seek(SeekFrom::Start(7)).unwrap();
+    let mut out = Writer { data: Vec::new(), interrupt: true, max: usize::MAX };
+    copy_exact_preserving_position(&mut source, 11, length as u64, &mut out).unwrap();
+    assert_eq!(out.data, bytes[11..11+length]);
+    assert_eq!(source.stream_position().unwrap(), 7);
+    assert_eq!(source.reads, 18); // 17 data reads and one interruption.
+    let mut out = Vec::new();
+    let err = copy_exact_preserving_position(&mut source, 11, (length + 5) as u64, &mut out).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+    assert_eq!(out, bytes[11..]);
+    assert_eq!(source.stream_position().unwrap(), 7);
+    let mut out = Writer { data: Vec::new(), interrupt: false, max: 70_001 };
+    assert!(copy_exact_preserving_position(&mut source, 11, length as u64, &mut out).is_err());
+    assert_eq!(out.data, bytes[11..11+70_001]);
+    assert_eq!(source.stream_position().unwrap(), 7);
 }
 
 #[cfg(target_os = "android")]
