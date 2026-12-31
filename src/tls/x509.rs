@@ -33,7 +33,8 @@ fn name(common: &str) -> Vec<u8> {
     };
     sequence(&[&part(ORGANIZATION, "LutinRS"), &part(COMMON_NAME, common)])
 }
-/// UTCTime, valid through 2049.
+/// UTCTime for 1950 through 2049, GeneralizedTime otherwise (RFC 5280 4.1.2.5):
+/// a two-digit year of 50 or more means 19YY to every reader.
 fn time(unix: i64) -> Vec<u8> {
     let days = unix.div_euclid(DAY);
     let second = unix.rem_euclid(DAY);
@@ -47,14 +48,12 @@ fn time(unix: i64) -> Vec<u8> {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
-    let text = format!(
-        "{:02}{month:02}{day:02}{:02}{:02}{:02}Z",
-        year % 100,
-        second / 3600,
-        second / 60 % 60,
-        second % 60
-    );
-    tlv(0x17, &[text.as_bytes()])
+    let clock = format!("{month:02}{day:02}{:02}{:02}{:02}Z", second / 3600, second / 60 % 60, second % 60);
+    if (1950..2050).contains(&year) {
+        tlv(0x17, &[format!("{:02}{clock}", year % 100).as_bytes()])
+    } else {
+        tlv(0x18, &[format!("{year:04}{clock}").as_bytes()])
+    }
 }
 fn extension(oid: &[u8], critical: bool, value: &[u8]) -> Vec<u8> {
     let critical: &[u8] = if critical { &[1, 1, 0xff] } else { &[] };
@@ -225,6 +224,14 @@ mod tests {
     fn dates_and_issuer_round_trip() {
         assert_eq!(&time(951_782_400)[2..], b"000229000000Z");
         assert_eq!(&time(1_798_588_800)[2..], b"261230000000Z");
+        // The last UTCTime second, then GeneralizedTime from 2050 on.
+        assert_eq!(time(2_524_607_999), [&[0x17, 13][..], b"491231235959Z"].concat());
+        assert_eq!(time(2_524_608_000), [&[0x18, 15][..], b"20500101000000Z"].concat());
+        // A CA made in 2041 for ten years ends in 2050, not 1950.
+        let ca = authority("Test CA", &sequence(&[&[7; 91]]), [9; 16], 2_240_611_200);
+        let validity = [time(2_240_611_200 - DAY), time(2_240_611_200 + 3650 * DAY)].concat();
+        assert!(ca.windows(validity.len()).any(|w| w == validity));
+        assert_eq!(&time(2_240_611_200 + 3650 * DAY)[2..], b"20501230000000Z");
         let spki = sequence(&[&[7; 91]]);
         let tbs = authority("Test CA", &spki, [9; 16], 1_798_588_800);
         let cert = signed(&tbs, &[1; 70]);
