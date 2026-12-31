@@ -237,8 +237,11 @@ static reads and a deliberately invalid target without attempting capture.
 An explicitly advertised zoom ratio can widen the field of view below 1×.
 `plan_centered` prefers that control and reports requests outside its range,
 rather than quietly switching controls. When only a digital crop limit is
-available, it computes `[left, top, width, height]` in the *supplied* active
-array, rounding the retained dimensions up. Pass the camera's correct
+available, it computes `[left, top, width, height]` relative to the active
+array, whose own top-left corner is `(0, 0)` (`ACAMERA_SCALER_CROP_REGION`
+uses that coordinate system), so the neutral 1× crop is `[0, 0, w, h]` and
+the offset of the active array inside the pixel array is not added. Retained
+dimensions are rounded up. Pass the camera's correct
 coordinate domain for the chosen distortion-correction mode. A device may
 adjust the suggested crop, and a ratio plan is not a freeform crop request.
 Nothing is submitted to Camera2, and missing metadata is not invented.

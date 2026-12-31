@@ -582,7 +582,9 @@ mod platform {
         ///
         /// The current cursor is restored before a result is exposed. If
         /// Android cannot restore it, return the seek error and discard any
-        /// new descriptor. This requires runtime support for full seals.
+        /// new descriptor. Needs Linux 6.3+ (`MFD_NOEXEC_SEAL`); on older
+        /// kernels it fails with `io::ErrorKind::Unsupported`, detectable with
+        /// [`StrictMemfdUnavailable::find`](crate::native::StrictMemfdUnavailable::find).
         pub fn seal_range(
             &mut self, name: &CStr, offset: u64, length: u64, max_bytes: u64,
         ) -> io::Result<SealedAppMemory> {
