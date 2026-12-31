@@ -6,7 +6,7 @@ use net::{
     WebMethod, WebRequest, POST_BODY_LIMIT, WEB_BYTE_LIMIT, WEB_TIME_LIMIT,
 };
 use std::{
-    sync::{mpsc, TryLockError},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -166,12 +166,6 @@ type Exchange = (WebReport, Vec<u8>);
 
 impl WebRequest<'_> {
     pub(crate) fn run(self, cancel: &AtomicBool) -> WebResult<Exchange> {
-        static ACTIVE: Mutex<()> = Mutex::new(());
-        let _permit = match ACTIVE.try_lock() {
-            Ok(g) => g,
-            Err(TryLockError::WouldBlock) => return Err(WebError::Busy),
-            Err(TryLockError::Poisoned(e)) => e.into_inner(),
-        };
         let budget = Budget { start: Instant::now(), cancel };
         let vm = VM.get().ok_or(WebError::Unsupported)?;
         vm.with_attached_env(|env| {
