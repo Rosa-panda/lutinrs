@@ -231,6 +231,9 @@ mod realtime_tests {
 }
 
 fn offset_duration(nonnegative: i128) -> Duration {
+    if let Ok(nanos) = u64::try_from(nonnegative) {
+        return Duration::from_nanos(nanos);
+    }
     let nanos = nonnegative as u128;
     Duration::new(
         (nanos / 1_000_000_000) as u64,
@@ -244,6 +247,12 @@ fn ns(value: Duration) -> i128 {
 }
 
 fn to_duration(value: i128) -> Option<Duration> {
+    // Ordinary elapsed clock readings fit the native nanosecond width.
+    // Keep the wide path for all larger Duration endpoints, and reject
+    // negative or unrepresentable values exactly as before.
+    if let Ok(nanos) = u64::try_from(value) {
+        return Some(Duration::from_nanos(nanos));
+    }
     let nanos = u128::try_from(value).ok()?;
     let seconds = u64::try_from(nanos / 1_000_000_000).ok()?;
     Some(Duration::new(seconds, (nanos % 1_000_000_000) as u32))
@@ -390,5 +399,37 @@ mod tests {
         let sample = NativeClockCorrelation::sample(Duration::from_secs(1)).unwrap();
         let projected = sample.boot_to_monotonic(boot).unwrap();
         assert!(projected.earliest <= after && before <= projected.latest);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn clock_duration_conversion_keeps_native_and_wide_boundaries() {
+    fn reference(value: i128) -> Option<Duration> {
+        let ns = u128::try_from(value).ok()?;
+        let seconds = u64::try_from(ns / 1_000_000_000).ok()?;
+        Some(Duration::new(seconds, (ns % 1_000_000_000) as u32))
+    }
+    let max = Duration::MAX.as_nanos() as i128;
+    let check = |n| {
+        let expected = reference(n);
+        assert_eq!(to_duration(n), expected);
+        if let Some(duration) = expected {
+            // offset_duration is only called for finite, nonnegative
+            // differences between correlation bounds.
+            assert_eq!(offset_duration(n), duration);
+        }
+    };
+    for n in [i128::MIN, -1, 0, 1, 999_999_999, 1_000_000_000, i64::MAX as i128,
+        u64::MAX as i128 - 1, u64::MAX as i128, u64::MAX as i128 + 1,
+        max - 1, max, max + 1, i128::MAX] {
+        check(n);
+    }
+    let mut seed = 0x7844_1515_u128;
+    for _ in 0..10_000 {
+        seed = seed.wrapping_mul(0xda942042e4dd58b5).wrapping_add(1);
+        check(seed as u64 as i128);
+        check((seed % (max as u128 + 1)) as i128);
+        check(seed as i128);
     }
 }
