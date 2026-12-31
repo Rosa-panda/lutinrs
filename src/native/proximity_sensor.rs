@@ -8,7 +8,7 @@ use super::{
     ASensor_isWakeUpSensor, Duration, FdToken, LoopError, Manager, MaybeUninit, NativeLooper,
     NonNull, PollOutcome, Queue, RawEvent, Sensor, SensorBatch, SensorEpoch, SensorError, TimerClock,
 };
-use crate::native::sensor_types::{accept_ambient_light_sample, accept_ambient_temperature_sample, accept_humidity_sample, accept_magnetic_field, accept_pressure_sample, accept_proximity_sample};
+use crate::native::sensor_types::{accept_ambient_light_sample, drain_until_empty, accept_ambient_temperature_sample, accept_humidity_sample, accept_magnetic_field, accept_pressure_sample, accept_proximity_sample};
 use crate::native::{AmbientLightProperties, AmbientLightSample, AmbientTemperatureProperties, AmbientTemperatureSample, HumidityProperties, HumiditySample, MagneticFieldProperties, MagneticFieldSample, MotionReportingMode, PressureProperties, PressureSample, ProximityProperties, ProximitySample, ProximityWakePolicy, SensorSampling};
 
 const MAGNETIC_FIELD: i32 = 2;
@@ -471,18 +471,11 @@ impl<'owner> SingleSensorQueue<'owner> {
     /// a misbehaving queue cannot hold the worker.
     fn drain_pending(queue: NonNull<Queue>) -> Result<(), SensorError> {
         let mut events: [MaybeUninit<RawEvent>; MAX_READ] = [const { MaybeUninit::uninit() }; MAX_READ];
-        for _ in 0..64 {
+        drain_until_empty(|| {
             // SAFETY: exact NDK queue; writable storage for MAX_READ records,
             // which are discarded without being read.
-            let n = unsafe { ASensorEventQueue_getEvents(queue.as_ptr(), events.as_mut_ptr().cast(), MAX_READ) };
-            if n < 0 {
-                return Err(SensorError::Native { operation: "ASensorEventQueue_getEvents", code: n as i32 });
-            }
-            if (n as usize) < MAX_READ {
-                return Ok(());
-            }
-        }
-        Ok(())
+            unsafe { ASensorEventQueue_getEvents(queue.as_ptr(), events.as_mut_ptr().cast(), MAX_READ) }
+        })
     }
 
     pub fn disable(&mut self) -> Result<bool, SensorError> {

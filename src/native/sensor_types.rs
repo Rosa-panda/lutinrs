@@ -552,6 +552,24 @@ impl core::fmt::Display for SensorError {
 }
 impl std::error::Error for SensorError {}
 #[cfg(any(target_os = "android", test))]
+/// Reads stale events until the queue reports none. Android returns 0 only
+/// when its socket has no data; a read shorter than asked is one packet, not
+/// an empty queue. Reaching the bound is an error, never taken as empty.
+pub(crate) fn drain_until_empty(mut read: impl FnMut() -> isize) -> Result<(), SensorError> {
+    const DRAIN_READS: usize = 64;
+    for _ in 0..DRAIN_READS {
+        match read() {
+            0 => return Ok(()),
+            n if n < 0 => {
+                return Err(SensorError::Native { operation: "ASensorEventQueue_getEvents", code: n as i32 })
+            }
+            _ => {}
+        }
+    }
+    // EBUSY: the disabled queue kept delivering.
+    Err(SensorError::Native { operation: "drain stale ASensorEventQueue events", code: -16 })
+}
+#[cfg(any(target_os = "android", test))]
 pub(super) fn motion_metadata_source<T>(
     active: Option<T>, platform_default: impl FnOnce() -> Option<T>,
 ) -> Option<T> {
@@ -560,6 +578,20 @@ pub(super) fn motion_metadata_source<T>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn draining_stops_only_at_an_empty_read() {
+        use super::drain_until_empty;
+        // Two short packets, then empty: all three reads happen.
+        let mut reads = vec![0, 1, 1].into_iter().rev();
+        let mut calls = 0;
+        assert!(drain_until_empty(|| { calls += 1; reads.next().unwrap() }).is_ok());
+        assert_eq!(calls, 3, "a short read is not an empty queue");
+        // An error is reported.
+        assert!(matches!(drain_until_empty(|| -22), Err(SensorError::Native { code: -22, .. })));
+        // A queue that never empties is an error, not success.
+        assert!(matches!(drain_until_empty(|| 32), Err(SensorError::Native { code: -16, .. })));
+    }
+
     use super::*;
 
     #[test]
