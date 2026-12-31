@@ -271,6 +271,51 @@ const fn quantize_half_alpha2(bits: u16) -> u32 {
     (bits >= 0x3156) as u32 + (bits >= 0x3800) as u32 + (bits >= 0x3aab) as u32
 }
 
+// The const public packer stays arithmetic. Large decoded pixel copies
+// reuse the exact precomputed nontrivial positive RGB range: about 22 KiB,
+// rather than a full 65,536-entry table. Clamp/NaN and alpha handling use
+// the same numeric rules as the arithmetic packer.
+#[cfg(any(target_os = "android", test))]
+const RGB10_FIRST: u16 = 0x1002;
+#[cfg(any(target_os = "android", test))]
+const RGB10_CLAMP: u16 = 0x3bff;
+#[cfg(any(target_os = "android", test))]
+const RGB10_TABLE_LEN: usize = (RGB10_CLAMP - RGB10_FIRST) as usize;
+#[cfg(any(target_os = "android", test))]
+static RGB10_TABLE: [u16; RGB10_TABLE_LEN] = {
+    let mut table = [0; RGB10_TABLE_LEN];
+    let mut i = 0;
+    while i < RGB10_TABLE_LEN {
+        table[i] = quantize_half_rgb10(RGB10_FIRST + i as u16) as u16;
+        i += 1;
+    }
+    table
+};
+
+#[cfg(any(target_os = "android", test))]
+#[inline]
+fn quantize_half_rgb10_bulk(bits: u16) -> u32 {
+    if !(RGB10_FIRST..=0x7c00).contains(&bits) {
+        return 0;
+    }
+    if bits >= RGB10_CLAMP {
+        return 1023;
+    }
+    u32::from(RGB10_TABLE[usize::from(bits - RGB10_FIRST)])
+}
+
+#[cfg(any(target_os = "android", test))]
+#[inline]
+fn pack_half_bulk([r, g, b, a]: [u16; 4]) -> u32 {
+    if r | g | b == 0 {
+        return quantize_half_alpha2(a) << 30;
+    }
+    quantize_half_rgb10_bulk(r)
+        | (quantize_half_rgb10_bulk(g) << 10)
+        | (quantize_half_rgb10_bulk(b) << 20)
+        | (quantize_half_alpha2(a) << 30)
+}
+
 /// Interpretation of decoded RGBA samples.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DecodedColorSpace {
@@ -465,7 +510,7 @@ mod android {
         AnimatedFrameMetadata, AnimatedSourceDamage, AnimatedImageRepeat, DecodedAlphaMode, DecodedColorSpace, DecodedHardwareRgba, ImageCrop,
         EncodedAnimationFrameRect, validate_animation_metadata,
         ImageDecodeError, ImageDecodeTargetSpace, PackedRgba10, RgbaDecodeLayout,
-        SampledImageDecode, ImageHeaderAlpha, NativeImageSourceHeader, header_size_within_limit,
+        SampledImageDecode, ImageHeaderAlpha, NativeImageSourceHeader, header_size_within_limit, pack_half_bulk,
     };
     use crate::native::{HardwareWrite, PixelFormat};
     use crate::raw::android::AppAsset;
@@ -1724,7 +1769,7 @@ mod android {
                 let start = y * stride_words;
                 let source = self.row_words(y).ok_or(ImageDecodeError::InvalidGeometry)?;
                 for (dst, word) in output[start..start + layout.width()].iter_mut().zip(source) {
-                    *dst = PackedRgba10::word_from_f16(f16_channel_words(*word));
+                    *dst = pack_half_bulk(f16_channel_words(*word));
                 }
             }
             Ok(span / 4)
@@ -1758,7 +1803,7 @@ mod android {
                 let source = self.row_words(y).ok_or(ImageDecodeError::InvalidGeometry)?;
                 let row = &mut bytes[start..start + layout.row_bytes()];
                 for (packed, source) in row.as_chunks_mut::<4>().0.iter_mut().zip(source) {
-                    let word = PackedRgba10::word_from_f16(f16_channel_words(*source));
+                    let word = pack_half_bulk(f16_channel_words(*source));
                     for (slot, byte) in packed.iter_mut().zip(word.to_le_bytes()) {
                         slot.write(byte);
                     }
@@ -1954,6 +1999,26 @@ mod tests {
             .layout((16, 12), (8, 6)),
             Err(ImageDecodeError::ExceedsOutputBudget)
         );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn bulk_rgb10_table_preserves_every_half_code_and_packed_output() {
+    for bits in 0..=u16::MAX {
+        assert_eq!(quantize_half_rgb10_bulk(bits), quantize_half_rgb10(bits));
+        assert_eq!(pack_half_bulk([0, 0, 0, bits]), PackedRgba10::word_from_f16([0, 0, 0, bits]));
+        let channels = [bits, !bits, bits.rotate_left(3), bits];
+        assert_eq!(pack_half_bulk(channels), PackedRgba10::word_from_f16(channels));
+    }
+    let mut state = 0x6ba2_98eeu32;
+    for _ in 0..100_000 {
+        let mut channels = [0; 4];
+        for channel in &mut channels {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *channel = (state >> 16) as u16;
+        }
+        assert_eq!(pack_half_bulk(channels), PackedRgba10::word_from_f16(channels));
     }
 }
 
