@@ -7747,7 +7747,7 @@ fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::
         return Err("AAudio reported a timestamp before the stream was started".into());
     }
     const SILENT_FRAMES: usize = 1024;
-    if producer.push_generated(SILENT_FRAMES, |_, _| 0)? != SILENT_FRAMES {
+    if producer.push_silence(SILENT_FRAMES)? != SILENT_FRAMES {
         return Err("AAudio generated silence was not staged before startup".into());
     }
 
@@ -7860,7 +7860,7 @@ fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::
             )
             .into());
         }
-        producer.push_generated(SILENT_FRAMES, |_, _| 0)?;
+        producer.push_silence(SILENT_FRAMES)?;
         // Only this app's native worker sleeps; audio callback never blocks.
         std::thread::sleep(Duration::from_millis(10));
     }

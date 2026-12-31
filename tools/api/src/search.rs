@@ -28,18 +28,26 @@ fn stem(word: &str) -> String {
 /// Split snake_case, CamelCase and prose alike.
 fn tokens(text: &str) -> Vec<String> {
     let mut out = Vec::new();
-    let mut word = String::new();
-    let chars: Vec<char> = text.chars().collect();
-    for (i, &c) in chars.iter().enumerate() {
-        let boundary = c.is_ascii_uppercase()
-            && (i > 0 && !chars[i - 1].is_ascii_uppercase()
-                || chars.get(i + 1).is_some_and(char::is_ascii_lowercase));
-        if (!c.is_ascii_alphanumeric() || boundary) && !word.is_empty() {
-            out.push(stem(&std::mem::take(&mut word)));
+    let mut start = None;
+    // Tokens are ASCII runs; scan scalars only once with one lookahead.
+    // Their byte offsets let us stem the original slice directly, without
+    // a whole-text char array or a temporary String for every token.
+    let mut chars = text.char_indices().peekable();
+    let mut previous_upper = false;
+    while let Some((i, c)) = chars.next() {
+        let upper = c.is_ascii_uppercase();
+        let boundary = upper && (i > 0 && !previous_upper
+            || chars.peek().is_some_and(|(_, next)| next.is_ascii_lowercase()));
+        previous_upper = upper;
+        let alnum = c.is_ascii_alphanumeric();
+        if !alnum || boundary {
+            if let Some(from) = start.take() {
+                out.push(stem(&text[from..i]));
+            }
         }
-        if c.is_ascii_alphanumeric() { word.push(c); }
+        if alnum && start.is_none() { start = Some(i); }
     }
-    if !word.is_empty() { out.push(stem(&word)); }
+    if let Some(from) = start { out.push(stem(&text[from..])); }
     out
 }
 
@@ -116,12 +124,58 @@ fn score(entries: &[Entry], concepts: &[Concept]) -> Vec<f32> {
     }).collect()
 }
 
-pub fn first_sentence(doc: &str) -> String {
-    let paragraph = doc.lines().take_while(|l| !l.trim().is_empty()).collect::<Vec<_>>().join(" ");
-    let end = paragraph.match_indices('.').map(|(i, m)| i + m.len())
-        .find(|&i| i > 12 && !paragraph[..i].ends_with("i.e.") && !paragraph[..i].ends_with("e.g.") && paragraph[i..].chars().next().is_none_or(char::is_whitespace));
-    paragraph[..end.unwrap_or(paragraph.len())].to_string()
+fn sentence_end(paragraph: &str) -> Option<usize> {
+    paragraph.match_indices('.').map(|(i, m)| i + m.len())
+        .find(|&i| i > 12 && !paragraph[..i].ends_with("i.e.") && !paragraph[..i].ends_with("e.g.") && paragraph[i..].chars().next().is_none_or(char::is_whitespace))
 }
+
+pub fn first_sentence(doc: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    let mut lines = doc.lines().take_while(|l| !l.trim().is_empty());
+    let Some(first) = lines.next() else { return Cow::Borrowed("") };
+    // A period at the end of the first line is followed by either the
+    // join's space or EOF. Both are valid boundaries in the old rule.
+    if let Some(end) = sentence_end(first) {
+        return Cow::Borrowed(&first[..end]);
+    }
+    let Some(second) = lines.next() else { return Cow::Borrowed(first) };
+    // Preserve the original joined paragraph for sentences crossing lines;
+    // truncate the owned buffer rather than allocate its prefix again.
+    let mut paragraph = std::iter::once(first).chain(std::iter::once(second)).chain(lines).collect::<Vec<_>>().join(" ");
+    if let Some(end) = sentence_end(&paragraph) { paragraph.truncate(end); }
+    Cow::Owned(paragraph)
+}
+
+#[cfg(test)]
+#[test]
+fn first_sentence_borrows_single_line_and_keeps_joined_boundary_rules() {
+    use std::borrow::Cow;
+    fn reference(doc: &str) -> String {
+        let paragraph = doc.lines().take_while(|l| !l.trim().is_empty()).collect::<Vec<_>>().join(" ");
+        let end = paragraph.match_indices('.').map(|(i, m)| i + m.len())
+            .find(|&i| i > 12 && !paragraph[..i].ends_with("i.e.") && !paragraph[..i].ends_with("e.g.") && paragraph[i..].chars().next().is_none_or(char::is_whitespace));
+        paragraph[..end.unwrap_or(paragraph.len())].to_string()
+    }
+    let fragments = ["", " ", "abc.", "a long sentence.", "e.g.", "i.e.", "hello", ". more", "中文😀.", "x.y", "123456789012.", "end.\u{3000}next", "\t"];
+    for a in fragments {
+        for b in fragments {
+            for c in fragments {
+                for separator in ["\n", "\r\n"] {
+                    let doc = [a,b,c].join(separator);
+                    assert_eq!(first_sentence(&doc), reference(&doc), "{doc:?}");
+                }
+            }
+        }
+    }
+    for doc in ["No period", "A long first sentence. Not shown.", "A long first sentence.\nSecond line", "A long first sentence.\r\nSecond line", ""] {
+        assert!(matches!(first_sentence(doc), Cow::Borrowed(_)));
+        assert_eq!(first_sentence(doc), reference(doc));
+    }
+    let across = "A longer sentence\ncontinues here. More";
+    assert!(matches!(first_sentence(across), Cow::Owned(_)));
+    assert_eq!(first_sentence(across), reference(across));
+}
+
 
 /// Ranked items, and the needs no item is named or described as serving.
 pub fn search(index: &Index, query: &str) -> (Vec<(usize, f32)>, Vec<String>) {
@@ -429,5 +483,44 @@ mod scoring_storage_tests {
             let actual: Vec<String> = bigrams(text).into_iter().map(|(a,b)| [a,b].into_iter().collect()).collect();
             assert_eq!(actual, expected);
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn ascii_token_runs_keep_scalar_case_and_unicode_separator_semantics() {
+    fn reference(text: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut word = String::new();
+        let chars: Vec<char> = text.chars().collect();
+        for (i, &c) in chars.iter().enumerate() {
+            let boundary = c.is_ascii_uppercase()
+                && (i > 0 && !chars[i - 1].is_ascii_uppercase()
+                    || chars.get(i + 1).is_some_and(char::is_ascii_lowercase));
+            if (!c.is_ascii_alphanumeric() || boundary) && !word.is_empty() {
+                out.push(stem(&std::mem::take(&mut word)));
+            }
+            if c.is_ascii_alphanumeric() { word.push(c); }
+        }
+        if !word.is_empty() { out.push(stem(&word)); }
+        out
+    }
+    for first in 0..=127u8 {
+        for second in 0..=127u8 {
+            let text = format!("X{}{}a", char::from(first), char::from(second));
+            assert_eq!(tokens(&text), reference(&text), "{text:?}");
+        }
+    }
+    let alphabet = ['a','A','Z','z','7','_','-','é','中','😀','İ','Σ','\u{10ffff}','\n',' '];
+    let mut state = 0x7b4d39a1u32;
+    for len in 0..256 {
+        let text: String = (0..len).map(|_| {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            alphabet[state as usize % alphabet.len()]
+        }).collect();
+        assert_eq!(tokens(&text), reference(&text), "{text:?}");
+    }
+    for text in ["URLReader", "readHTTPResponse", "foo_bar42", "API中Rust", "queries running processed classes", &"ReadHTTPResponse 中 case_words.".repeat(2048)] {
+        assert_eq!(tokens(text), reference(text));
     }
 }

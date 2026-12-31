@@ -338,6 +338,27 @@ fn validate_target(target: &OsStr) -> io::Result<()> {
     Ok(())
 }
 
+// inotify names are byte-preserving and NUL-terminated, with optional
+// alignment padding. Scan long names in native words, then find the
+// exact first zero within the matching word. No unaligned loads or
+// reads past the event's declared name extent.
+#[inline]
+fn name_end(name: &[u8]) -> Option<usize> {
+    if name.len() < 24 {
+        return name.iter().position(|&byte| byte == 0);
+    }
+    const ONE: u64 = 0x0101_0101_0101_0101;
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    let (words, tail) = name.as_chunks::<8>();
+    for (index, &bytes) in words.iter().enumerate() {
+        let word = u64::from_ne_bytes(bytes);
+        if (word.wrapping_sub(ONE) & !word & HIGH) != 0 {
+            return bytes.iter().position(|&byte| byte == 0).map(|at| index * 8 + at);
+        }
+    }
+    tail.iter().position(|&byte| byte == 0).map(|at| words.len() * 8 + at)
+}
+
 pub struct DirectoryChanges<'buffer> {
     remaining: &'buffer [u8],
     watch: i32,
@@ -372,9 +393,7 @@ impl<'buffer> Iterator for DirectoryChanges<'buffer> {
                 // It is an invalidation barrier, not a malformed record.
                 DirectoryChange::DirectoryChanged
             } else {
-                let end = name
-                    .iter()
-                    .position(|b| *b == 0)
+                let end = name_end(name)
                     .filter(|n| *n > 0)
                     .ok_or_else(invalid)?;
                 DirectoryChange::Entry {
@@ -662,4 +681,40 @@ mod tests {
         assert_eq!(closed_event.observed_events, 1);
         assert_eq!(closed_event.flags.unwrap().raw(), DirectoryChangeFlags::CLOSED_AFTER_WRITE);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn directory_name_terminator_keeps_exact_first_zero_at_every_word_boundary() {
+    for length in [0, 1, 7, 8, 15, 16, 23, 24, 25, 31, 32, 63, 64, 127, 255, 256, 1025] {
+        for offset in 0..8 {
+            for byte in [1, 0x7f, 0x80, 0xff] {
+                let mut storage = vec![byte; length + offset];
+                let name = &mut storage[offset..];
+                assert_eq!(name_end(name), None);
+                for at in 0..length {
+                    name[at] = 0;
+                    assert_eq!(name_end(name), name.iter().position(|&b| b == 0));
+                    if at + 1 < length {
+                        name[at + 1] = 0;
+                        assert_eq!(name_end(name), Some(at));
+                        name[at + 1] = byte;
+                    }
+                    name[at] = byte;
+                }
+            }
+        }
+    }
+    let mut state = 0x5f3a2178u32;
+    for len in 0..=512 {
+        let mut bytes = vec![0; len];
+        for byte in &mut bytes {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            *byte = (state >> 24) as u8;
+        }
+        assert_eq!(name_end(&bytes), bytes.iter().position(|&b| b == 0));
+        for byte in &mut bytes { *byte = (*byte).max(1); }
+        assert_eq!(name_end(&bytes), None);
+    }
+
 }

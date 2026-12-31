@@ -13,6 +13,76 @@ enum Value {
     List(u32,i32),
     Scroll{horizontal:bool,state:Global},
 }
+// Resolve a page entry against the new declarative node before asking
+// Android to walk its native view tree. Rejected saved values require no
+// findViewById call and cannot block later valid entries on lookup failure.
+enum RestoreAction<'a> {
+    Edit { text: Option<&'a str>, selection: Option<(i32, i32)> },
+    List { first: i32, offset: i32 },
+    Scroll(&'a Global),
+}
+
+fn restore_action<'a>(n: &Node, value: &'a Value, config: bool) -> Option<RestoreAction<'a>> {
+    match (&n.kind, value) {
+        // App-owned on_edit values are authoritative unless the exact
+        // saved text already matches, or this is a configuration rebuild.
+        (Kind::Edit, Value::Edit { declared, draft, start, end })
+            if config || n.text == *draft || (n.text == *declared && !n.on_edit) => {
+            let text = (n.text != *draft).then_some(draft.as_str());
+            let selection = crate::ui::utf16::selection_fits(draft, *start, *end)
+                .then_some((*start, *end));
+            if text.is_none() && selection.is_none() {
+                None
+            } else {
+                Some(RestoreAction::Edit { text, selection })
+            }
+        }
+        (Kind::List { count, first: wanted, .. }, Value::List(first, offset))
+            if *count > 0 && (config || *wanted == 0) =>
+            Some(RestoreAction::List {
+                first: (*first).min(*count - 1).min(i32::MAX as u32) as i32,
+                offset: *offset,
+            }),
+        (Kind::Scroll | Kind::ScrollX, Value::Scroll { horizontal, state })
+            if *horizontal == matches!(n.kind, Kind::ScrollX) =>
+            Some(RestoreAction::Scroll(state)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn page_restore_rejects_no_op_entries_before_native_lookup() {
+    let value = |start, end| Value::Edit {
+        declared: "initial".into(), draft: "中😀".into(), start, end,
+    };
+    let changed = Node::edit(1, "app update", "");
+    assert!(restore_action(&changed, &value(0, 3), false).is_none());
+    let declared = Node::edit(1, "initial", "");
+    assert!(matches!(restore_action(&declared, &value(0, 3), false),
+        Some(RestoreAction::Edit { text: Some("中😀"), selection: Some((0, 3)) })));
+    assert!(restore_action(&declared.clone().on_edit(), &value(0, 3), false).is_none());
+    assert!(matches!(restore_action(&changed, &value(0, 3), true),
+        Some(RestoreAction::Edit { text: Some("中😀"), selection: Some((0, 3)) })));
+    let exact = Node::edit(1, "中😀", "").on_edit();
+    assert!(restore_action(&exact, &value(-1, -1), false).is_none());
+    assert!(matches!(restore_action(&exact, &value(3, 0), false),
+        Some(RestoreAction::Edit { text: None, selection: Some((3, 0)) })));
+    assert!(matches!(restore_action(&declared, &value(4, 4), false),
+        Some(RestoreAction::Edit { text: Some("中😀"), selection: None })));
+    assert!(restore_action(&Node::text("replacement"), &value(0, 3), true).is_none());
+
+    let saved = Value::List(u32::MAX, -8);
+    let list = Node::list(1, 12, 20);
+    assert!(matches!(restore_action(&list, &saved, false),
+        Some(RestoreAction::List { first: 11, offset: -8 })));
+    assert!(restore_action(&list.clone().first_row(4), &saved, false).is_none());
+    assert!(matches!(restore_action(&list.first_row(4), &saved, true),
+        Some(RestoreAction::List { first: 11, offset: -8 })));
+    assert!(restore_action(&Node::list(1, 0, 20), &saved, true).is_none());
+    assert!(restore_action(&exact, &saved, true).is_none());
+}
+
 const ARRAY:&CStr=c"android/util/SparseArray";
 const STATE:&CStr=c"(Landroid/util/SparseArray;)V";
 const INDEXED_RESTORE_MIN:usize=16;
@@ -222,19 +292,16 @@ impl Frame<'_, '_> {
         let mut lookup=RestoreLookup::new(entries.len());
         while let Some((id,key,value))=entries.next() {
             let Some(n)=lookup.target(root,id,entries.as_slice().iter().map(|(id,_,_)|*id)).filter(|n|n.key==key) else{continue};
+            let Some(action) = restore_action(n, &value, config) else { continue };
             let v=self.j.lookup(self.activity,id)?;
             let p=v.ptr;
-            match (&n.kind,value){
-                // An editor with `on_edit` lives in the application model, which
-                // already declared its text. Others only exist in the view.
-                (Kind::Edit,Value::Edit{declared,draft,start,end}) if config || n.text==draft || (n.text==declared && !n.on_edit)=>{
-                    if draft!=n.text {self.j.string(p,c"setText",&draft)?;}
-                    if crate::ui::utf16::selection_fits(&draft,start,end){self.j.void(p,EDIT,c"setSelection",c"(II)V",&[int(start),int(end)])?;}
+            match action {
+                RestoreAction::Edit { text, selection } => {
+                    if let Some(text) = text { self.j.string(p,c"setText",text)?; }
+                    if let Some((start,end)) = selection { self.j.void(p,EDIT,c"setSelection",c"(II)V",&[int(start),int(end)])?; }
                 }
-                // `first_row` on a page that is opened again is a new request.
-                (Kind::List{count,first:wanted,..},Value::List(first,offset)) if *count>0 && (config || *wanted==0)=>self.j.void(p,c"android/widget/ListView",c"setSelectionFromTop",c"(II)V",&[int(first.min(*count-1).min(i32::MAX as u32) as i32),int(offset)])?,
-                (Kind::Scroll|Kind::ScrollX,Value::Scroll{horizontal,state}) if horizontal==matches!(n.kind,Kind::ScrollX)=>self.j.void(p,VIEW,c"restoreHierarchyState",STATE,&[obj(state.local(self.j.0)?.0.ptr)])?,
-                _=>{}
+                RestoreAction::List { first, offset } => self.j.void(p,c"android/widget/ListView",c"setSelectionFromTop",c"(II)V",&[int(first),int(offset)])?,
+                RestoreAction::Scroll(state) => self.j.void(p,VIEW,c"restoreHierarchyState",STATE,&[obj(state.local(self.j.0)?.0.ptr)])?,
             }
         }
         Ok(())

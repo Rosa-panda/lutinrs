@@ -55,9 +55,14 @@ impl Input<'_>{
         while self.s.get(self.i).is_some_and(u8::is_ascii_digit){self.i+=1;}
         match self.s.get(self.i) {
             Some(b'.')=>{
+                let dot=self.i;
                 self.i+=1;
+                let fraction=self.i;
                 while self.s.get(self.i).is_some_and(u8::is_ascii_digit){self.i+=1;}
                 if matches!(self.s.get(self.i),Some(b'e'|b'E')){self.exponent();}
+                else if let Some(value) = short_decimal(&self.s[digits..dot], &self.s[fraction..self.i]) {
+                    return Ok(if first == Some(b'-') { -value } else { value });
+                }
             },
             Some(b'e'|b'E')=>self.exponent(),
             // Ordinary integer coordinates are already ASCII-validated.
@@ -74,6 +79,26 @@ impl Input<'_>{
     }
     fn point(&mut self,o:Point)->Result<Point,String>{Ok((o.0+self.num()?,o.1+self.num()?))}
 }
+// A bounded common SVG decimal can be cast through f64 without a
+// second-rounding discrepancy. At most 9 digits gives exact integer
+// N and denominator 10^k in f64. A non-midpoint N/10^k differs from
+// a binary32 midpoint in binade e by at least 1/(5^k * 2^max(k,24-e)).
+// For k <= 9 this is either > 2^(e-45), or >= 1/10^k. The latter is
+// greater than the f64 relative-rounding bound N/10^k * 2^-53 since
+// N < 2^30. Exact midpoints are representable in f64 and
+// the cast rounds them to nearest-even. Other syntax
+// or lengths use the original standard parser.
+#[inline(never)]
+fn short_decimal(integer: &[u8], fraction: &[u8]) -> Option<f32> {
+    const POW10: [f64; 10] = [1.0, 10.0, 100.0, 1000.0, 10000.0,
+        100000.0, 1000000.0, 10000000.0, 100000000.0, 1000000000.0];
+    if !(1..=9).contains(&(integer.len() + fraction.len())) {
+        return None;
+    }
+    let value = integer.iter().chain(fraction).fold(0u32, |n, &b| n * 10 + u32::from(b - b'0'));
+    Some((f64::from(value) / POW10[fraction.len()]) as f32)
+}
+
 impl Path {
     fn from_verbs(verbs: Vec<Verb>) -> Self {
         Self(Arc::new(PathData { verbs: verbs.into_boxed_slice(), reflexive: std::sync::OnceLock::new() }))
@@ -153,6 +178,13 @@ fn arc(out:&mut Vec<Verb>,a:Point,b:Point,radii:Point,angle:f32,large:bool,sweep
     let (cx,cy)=(y*d,-x*d);
     let start=(y-cy).atan2(x-cx);let mut delta=(-y-cy).atan2(-x-cx)-start;
     if sweep && delta<0.{delta+=std::f64::consts::TAU;}else if !sweep && delta>0.{delta-=std::f64::consts::TAU;}
+    // For distinct endpoints with a tiny normalized chord, both atan2
+    // values can round to the same angle. The requested large arc still
+    // goes almost all the way around the ellipse, not zero degrees.
+    // The missing angle is below the resolution of this subtraction.
+    if large && delta == 0. {
+        delta = if sweep { std::f64::consts::TAU } else { -std::f64::consts::TAU };
+    }
     let n=(delta.abs()/std::f64::consts::FRAC_PI_2).ceil().clamp(1.,4.) as usize;
     if n > MAX_VERBS - out.len() { return Err(TOO_LONG.into()); }
     let step=delta/n as f64;let t=4./3.*(step/4.).tan();
@@ -214,6 +246,29 @@ mod tests {
         assert_eq!(path.verbs(),&[Verb::Move((1.,2.))]);
     }
 
+
+    #[test]
+    fn almost_coincident_distinct_endpoints_keep_the_requested_large_arc() {
+        // Distinct f32 endpoints, but normalized angular separation is
+        // smaller than one f64 ulp near pi/2. Both atan2 results coincide.
+        for radius in [1e6_f32, 1e9] {
+            for end in [1e-12_f32, 1e-10] {
+                for sweep in [0, 1] {
+                    let path = Path::svg(&format!("M0 0 A{radius} {radius} 0 1 {sweep} {end} 0")).unwrap();
+                    let verbs = path.verbs();
+                    assert_eq!(verbs.len(), 5, "four quadrants: radius={radius}, end={end}, sweep={sweep}");
+                    assert!(matches!(verbs[4], Verb::Cubic(_, _, p) if p == (end, 0.)));
+                    let Verb::Cubic(_, _, halfway) = verbs[2] else { panic!("missing midpoint") };
+                    let side = if sweep == 1 { -1. } else { 1. };
+                    assert!((halfway.1 * side - 2. * radius).abs() <= radius * 1e-5, "{halfway:?}");
+                    let small = Path::svg(&format!("M0 0 A{radius} {radius} 0 0 {sweep} {end} 0")).unwrap();
+                    assert_eq!(small.verbs().len(), 2);
+                    assert!(matches!(small.verbs()[1], Verb::Cubic(_, _, p) if p == (end, 0.)));
+                }
+            }
+        }
+    }
+
     #[test]
     fn verb_budget_applies_to_all_generated_cubics() {
         let arc=" A10 10 0 0 1 20 0";
@@ -222,6 +277,68 @@ mod tests {
         assert_eq!(Path::svg(&format!("{prefix} L0 0{arc}")).unwrap_err(),TOO_LONG);
         assert_eq!(Path::svg(&format!("{prefix}{arc} A1 1 0 0 1 20 0")).unwrap().verbs().len(),MAX_VERBS);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn short_decimal_coordinates_match_standard_rounding_and_token_boundaries() {
+    fn token(value: u32, fraction: usize) -> String {
+        if fraction == 0 { return format!("{value}."); }
+        let scale = 10u32.pow(fraction as u32);
+        format!("{}.{:0width$}", value / scale, value % scale, width = fraction)
+    }
+    fn check(s: &str) {
+        let expected = s.parse::<f32>().ok().filter(|v| v.abs() <= 1e9).map(f32::to_bits);
+        let mut input = Input { s: s.as_bytes(), i: 0 };
+        assert_eq!(input.num().ok().map(f32::to_bits), expected, "{s}");
+        assert_eq!(input.i, s.len(), "{s}");
+    }
+    for value in 0..=20_000 {
+        for fraction in 0..=9 {
+            let s = token(value, fraction);
+            check(&s);
+            check(&format!("-{s}"));
+            if fraction != 0 && value < 10u32.pow(fraction as u32) {
+                let s = format!(".{:0width$}", value, width = fraction);
+                check(&s);
+                check(&format!("-{s}"));
+            }
+        }
+    }
+    let mut seed = 0x7d1a_0931u32;
+    for _ in 0..250_000 {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let s = token(seed % 1_000_000_000, (seed as usize >> 28) % 10);
+        check(&s);
+        if seed & 1 == 0 { check(&format!("-{s}")); }
+    }
+    // Approach every normal binary32 binade in the accepted range
+    // from either side of selected exact rounding midpoints.
+    for exponent in 97..=156u32 {
+        for mantissa in [0,1,2,17,0x3f_ffff,0x7f_fffe,0x7f_ffff] {
+            let bits = (exponent << 23) | mantissa;
+            let middle = (f64::from(f32::from_bits(bits)) + f64::from(f32::from_bits(bits + 1))) / 2.0;
+            for fraction in 0..=9 {
+                let scaled = middle * 10f64.powi(fraction as i32);
+                for n in [scaled.floor() - 1.0, scaled.floor(), scaled.ceil(), scaled.ceil() + 1.0] {
+                    if (0.0..1_000_000_000.0).contains(&n) {
+                        let s = token(n as u32, fraction);
+                        check(&s);
+                        check(&format!("-{s}"));
+                    }
+                }
+            }
+        }
+    }
+    for s in ["-.0", "-0.", "+.0000", "+0.0", ".5", "+1.2", "1.2e3", "-1.2E-2",
+        "0.00001", ".000000001", "-.000000000", ".999999999", "0.123456789", "1000000000.0", "999999999.", "16777217.0", ".", "-.", "+.", "1.e",
+        "000000000.0000"] { check(s); }
+    // Adjacent number without a separator: the previous scanner's token
+    // boundary is kept, not greedily claimed by the fast path.
+    let mut input = Input { s: b"0.6.5-1.25", i: 0 };
+    assert_eq!(input.num().unwrap().to_bits(), 0.6f32.to_bits());
+    assert_eq!(input.num().unwrap().to_bits(), 0.5f32.to_bits());
+    assert_eq!(input.num().unwrap().to_bits(), (-1.25f32).to_bits());
 }
 
 #[cfg(test)]

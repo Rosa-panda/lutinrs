@@ -85,7 +85,7 @@ pub(super) fn copy_string_under_budget(
     copy_string_under_budget_with_scratch(value, max_units, None)
 }
 
-fn copy_string_under_budget_with_scratch(
+pub(super) fn copy_string_under_budget_with_scratch(
     value: OwnedRef<'_, '_>, max_units: usize, scratch: Option<&mut Vec<u16>>,
 ) -> Result<BoundedJavaString, Error> {
     let env = value.env;
@@ -167,11 +167,45 @@ fn decode_java_utf16(units: &[u16]) -> Result<String, Error> {
         let bytes: Vec<u8> = units.iter().map(|&unit| unit as u8).collect();
         return String::from_utf8(bytes).map_err(|_| Error::InvalidUtf16);
     }
+    // Fixed-width BMP text is common for CJK. Never admit a surrogate;
+    // malformed/mixed input still goes to the strict standard decoder.
+    if len >= 128 && bmp3_unit(units[0]) && bmp3_unit(units[len / 4])
+        && bmp3_unit(units[len / 2]) && bmp3_unit(units[len - 1 - len / 4])
+        && bmp3_unit(units[len - 1]) && bmp3_units(units)
+    {
+        if let Some(size) = len.checked_mul(3).filter(|&size| size <= isize::MAX as usize) {
+            let mut bytes = vec![0; size];
+            for (&unit, slot) in units.iter().zip(bytes.as_chunks_mut::<3>().0) {
+                *slot = [
+                    (0xe0 | (unit >> 12)) as u8,
+                    (0x80 | ((unit >> 6) & 0x3f)) as u8,
+                    (0x80 | (unit & 0x3f)) as u8,
+                ];
+            }
+            debug_assert!(std::str::from_utf8(&bytes).is_ok());
+            // SAFETY: bmp3_units rejects every value outside the
+            // three-byte BMP range and every surrogate. Each input
+            // unit was written as its exact three-byte UTF-8 sequence,
+            // with no extra bytes, so this Vec is well-formed UTF-8.
+            return Ok(unsafe { String::from_utf8_unchecked(bytes) });
+        }
+    }
     // Preserve the platform's exact UTF-16 decoding and invalid-surrogate
     // rejection for all other strings, never replace malformed units.
     String::from_utf16(units).map_err(|_| Error::InvalidUtf16)
 }
 
+
+#[inline]
+fn bmp3_unit(unit: u16) -> bool {
+    (unit >= 0x800) & ((unit & 0xf800) != 0xd800)
+}
+
+fn bmp3_units(units: &[u16]) -> bool {
+    let (blocks, tail) = units.as_chunks::<64>();
+    blocks.iter().all(|block| block.iter().fold(true, |valid, &unit| valid & bmp3_unit(unit)))
+        && tail.iter().copied().all(bmp3_unit)
+}
 const SHORT_STRING_UNITS: usize = 128;
 
 fn with_string_scratch<T>(
@@ -187,10 +221,10 @@ fn with_string_scratch<T>(
     copy(&mut heap)
 }
 
-// Reuse moderate temporary regions only within one returned String[].
+// Reuse moderate temporary regions only within one bounded String[] or cursor batch.
 // Very short strings already use the stack; very long strings keep the
 // original exact allocation so one huge entry cannot retain a huge scratch
-// buffer for the rest of the array. Every offered unit starts initialized.
+// buffer for the rest of the batch. Every offered unit starts initialized.
 const ARRAY_SCRATCH_MAX_UNITS: usize = 4096;
 fn with_array_string_scratch<T>(
     size: usize, scratch: &mut Vec<u16>, copy: impl FnOnce(&mut [u16]) -> Result<T, Error>,
@@ -243,6 +277,58 @@ fn array_string_scratch_reuses_only_moderate_initialized_regions() {
         assert!(units.iter().all(|&unit| unit == 0));
         Ok(())
     }).unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn cursor_string_scratch_keeps_budget_and_strict_errors_in_jni_order() {
+    use super::super::{NativeInterface, RawEnv};
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    static REGIONS: AtomicUsize = AtomicUsize::new(0);
+    unsafe extern "system" fn no_exception(_: *mut RawEnv) -> u8 { 0 }
+    unsafe extern "system" fn length(_: *mut RawEnv, value: *mut c_void) -> i32 {
+        unsafe { (&*value.cast::<Vec<u16>>()).len() as i32 }
+    }
+    unsafe extern "system" fn region(_: *mut RawEnv, value: *mut c_void, start: i32, len: i32, output: *mut u16) {
+        REGIONS.fetch_add(1, Ordering::Relaxed);
+        let units = unsafe { &*value.cast::<Vec<u16>>() };
+        unsafe { core::ptr::copy_nonoverlapping(units.as_ptr().add(start as usize), output, len as usize) };
+    }
+    unsafe extern "system" fn release(_: *mut RawEnv, _: *mut c_void) {}
+    // All slots are nullable or raw C pointers, and the fixture owns the
+    // in-memory UTF-16 vectors. No Android provider or JNI VM is opened.
+    let mut table: NativeInterface = unsafe { core::mem::zeroed() };
+    table.get_string_length = Some(length);
+    table.get_string_region = Some(region);
+    table.exception_check = Some(no_exception);
+    table.delete_local_ref = Some(release);
+    let mut raw: RawEnv = &table;
+    let env = unsafe { Env::from_raw(core::ptr::addr_of_mut!(raw).cast()) }.unwrap();
+    let mut scratch = Vec::new();
+    let mut values = [vec![0x4e2d; 512], vec![b'x' as u16; 129], vec![b'y' as u16; 128],
+        vec![0x4e2d; 4097], vec![0xd800; 129], vec![b'z' as u16; 256]];
+    for (i, units) in values.iter_mut().enumerate() {
+        let ptr = NonNull::from(&mut *units).cast();
+        let owned = || OwnedRef { env: &env, ptr, delete: release };
+        let capacity = scratch.capacity();
+        let previous = scratch.as_ptr();
+        let before = REGIONS.load(Ordering::Relaxed);
+        assert!(matches!(copy_string_under_budget_with_scratch(owned(), units.len() - 1, Some(&mut scratch)),
+            Ok(BoundedJavaString::OverBudget(n)) if n == units.len()));
+        assert_eq!(REGIONS.load(Ordering::Relaxed), before);
+        let actual = copy_string_under_budget_with_scratch(owned(), units.len(), Some(&mut scratch));
+        match String::from_utf16(units) {
+            Ok(text) => assert!(matches!(actual, Ok(BoundedJavaString::Copied(value, n)) if value == text && n == units.len())),
+            Err(_) => assert!(matches!(actual, Err(Error::InvalidUtf16))),
+        }
+        assert_eq!(REGIONS.load(Ordering::Relaxed), before + 1);
+        if i != 0 {
+            // Larger than our reuse bound and stack-sized values must not
+            // retain extra memory; the later valid read reuses the same Vec.
+            assert_eq!(scratch.capacity(), capacity);
+            assert_eq!(scratch.as_ptr(), previous);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -428,5 +514,35 @@ fn ascii_decode_preserves_every_utf16_unit_and_malformed_surrogates() {
             *unit=(seed>>16) as u16;
         }
         check(&units);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn three_byte_java_decode_matches_std_and_rejects_every_surrogate_position() {
+    let all: Vec<u16> = (0x800..=u16::MAX).filter(|&unit| (unit & 0xf800) != 0xd800).collect();
+    for chunk in all.chunks(511) {
+        assert!(bmp3_units(chunk));
+        assert_eq!(decode_java_utf16(chunk).unwrap(), String::from_utf16(chunk).unwrap());
+    }
+    for unit in 0..=u16::MAX {
+        assert_eq!(bmp3_unit(unit), unit >= 0x800 && !(0xd800..=0xdfff).contains(&unit));
+    }
+    // Invalid surrogates and other scalar widths at every alignment
+    // must never enter unchecked UTF-8 construction.
+    for len in [127usize,128,129,191,192,193,255,256,257] {
+        let mut units=vec![0x4e2d;len];
+        for index in 0..len {
+            for replacement in [0,0x7f,0x80,0x7ff,0xd800,0xdbff,0xdc00,0xdfff,0xe000,0xffff] {
+                units[index]=replacement;
+                assert_eq!(decode_java_utf16(&units).ok(),String::from_utf16(&units).ok());
+                units[index]=0x4e2d;
+            }
+        }
+    }
+    for index in 0..=256 {
+        let mut units = vec![0x4e2d;256];
+        units.splice(index..index,[0xd83d,0xde00]);
+        assert_eq!(decode_java_utf16(&units).unwrap(),String::from_utf16(&units).unwrap());
     }
 }

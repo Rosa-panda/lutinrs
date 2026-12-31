@@ -18,21 +18,34 @@ impl EglRedrawRegion {
     }
 
     fn add(&mut self, next: PixelRect) -> Option<()> {
-        if self.rectangles().any(|rect| rect.covers(next)) {
-            return Some(());
-        }
-        // Remove older rectangles entirely covered by the incoming one.
-        let mut keep = 0;
-        for i in 0..self.count {
-            if let Some(rect) = self.rectangles[i] {
-                if !next.covers(rect) {
-                    self.rectangles[keep] = Some(rect);
-                    keep += 1;
+        // In one pass detect an already covered rectangle and record
+        // which existing slots the incoming rectangle covers. Do not mutate
+        // a region until we know the incoming rectangle is not redundant.
+        const _: () = assert!(MAX_RECTS <= u8::BITS as usize);
+        let mut remove = 0u8;
+        for (i, rect) in self.rectangles[..self.count].iter().enumerate() {
+            if let Some(rect) = rect {
+                if rect.covers(next) {
+                    return Some(());
+                }
+                if next.covers(*rect) {
+                    remove |= 1u8 << i;
                 }
             }
         }
-        self.rectangles[keep..].fill(None);
-        self.count = keep;
+        let mut keep = self.count;
+        if remove != 0 {
+            // Only compact if the incoming rectangle replaces older slots.
+            keep = remove.trailing_zeros() as usize;
+            for i in keep + 1..self.count {
+                if remove & (1u8 << i) == 0 {
+                    self.rectangles[keep] = self.rectangles[i];
+                    keep += 1;
+                }
+            }
+            self.rectangles[keep..self.count].fill(None);
+            self.count = keep;
+        }
         if keep == MAX_RECTS {
             // Only compact on overflow: preserve the existing region order
             // and avoid extra geometry work on the ordinary bounded path.
@@ -93,18 +106,24 @@ fn covered_by_union(target: PixelRect, covers: impl Iterator<Item = PixelRect> +
     let mut left = tx.start;
     while left < tx.end {
         let mut right = tx.end;
+        let mut first_bottom = ty.start;
         for rect in covers.clone() {
-            let x = rect.x();
-            for edge in [x.start, x.end] {
-                if edge > left { right = right.min(edge); }
-            }
+            let (x, y) = (rect.x(), rect.y());
+            let edge = if x.start > left { x.start } else if x.end > left { x.end } else { right };
+            right = right.min(edge);
+            // Because right ends at the nearest edge, a rectangle
+            // containing left spans the entire half-open slab. Extend
+            // the first y prefix while finding that edge.
+            let candidate = if x.start <= left && x.end > left && y.start <= ty.start { y.end.min(ty.end) } else { ty.start };
+            first_bottom = first_bottom.max(candidate);
         }
-        let mut top = ty.start;
+        if first_bottom == ty.start { return false; }
+        let mut top = first_bottom;
         while top < ty.end {
             let mut bottom = top;
             for rect in covers.clone() {
                 let (x, y) = (rect.x(), rect.y());
-                if x.start <= left && x.end >= right && y.start <= top {
+                if x.start <= left && x.end > left && y.start <= top {
                     bottom = bottom.max(y.end.min(ty.end));
                 }
             }
@@ -339,6 +358,32 @@ fn overflow_compaction_keeps_exact_pixel_union_and_unrelated_fallback() {
 
 #[cfg(test)]
 #[test]
+fn first_union_prefix_preserves_half_open_edges_and_later_y_extensions() {
+    let r = |l,t,r,b| PixelRect::new(l,t,r,b).unwrap();
+    let end = i32::MAX;
+    let target = r(end - 100, end - 100, end, end);
+    let mut covers = [
+        r(end - 110, end - 110, end - 50, end - 50),
+        r(end - 100, end - 50, end - 50, end),
+        r(end - 50, end - 100, end, end - 60),
+        r(end - 50, end - 60, end, end),
+    ];
+    for shift in 0..covers.len() {
+        covers.rotate_left(shift);
+        assert!(covered_by_union(target, covers.into_iter()));
+    }
+    // Merely touching the left boundary does not cover its first slab.
+    let outside = r(end - 110, end - 110, end - 100, end);
+    assert!(!covered_by_union(target, [outside, covers[1]].into_iter()));
+    // A hole in a later y band or at the first y position must fail.
+    let a = r(end - 100, end - 100, end, end - 70);
+    let b = r(end - 100, end - 69, end, end);
+    assert!(!covered_by_union(target, [a, b].into_iter()));
+    assert!(!covered_by_union(target, [b].into_iter()));
+}
+
+#[cfg(test)]
+#[test]
 fn union_containment_matches_pixel_oracle_and_avoids_redundant_overflow() {
     fn mask(rect: PixelRect) -> u64 {
         rect.x().flat_map(|x| rect.y().map(move |y| 1u64 << (x * 4 + y))).fold(0, |a,b| a|b)
@@ -403,4 +448,52 @@ fn union_containment_matches_pixel_oracle_and_avoids_redundant_overflow() {
     region.add(next).unwrap();
     assert_eq!(region.rectangles().count(), MAX_RECTS);
     assert_eq!(pixels(region.rectangles().collect()), pixels(expected));
+}
+
+#[cfg(test)]
+#[test]
+fn one_pass_region_add_preserves_entire_order_and_overflow_decisions() {
+    fn previous(region: &mut EglRedrawRegion, next: PixelRect) -> Option<()> {
+        if region.rectangles().any(|rect| rect.covers(next)) {
+            return Some(());
+        }
+        let mut keep = 0;
+        for i in 0..region.count {
+            if let Some(rect) = region.rectangles[i] {
+                if !next.covers(rect) {
+                    region.rectangles[keep] = Some(rect);
+                    keep += 1;
+                }
+            }
+        }
+        region.rectangles[keep..].fill(None);
+        region.count = keep;
+        if keep == MAX_RECTS {
+            return region.merge_for_room(next);
+        }
+        region.rectangles[keep] = Some(next);
+        region.count += 1;
+        Some(())
+    }
+
+    let mut seed = 0xc01d_1234u32;
+    for group in 0..8192 {
+        let (mut old, mut new) = (EglRedrawRegion::EMPTY, EglRedrawRegion::EMPTY);
+        let limit = if group % 2 == 0 { 5 } else { 64 };
+        for _ in 0..20 {
+            let mut coordinate = || {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (seed >> 16) as i32 % limit
+            };
+            let (x,y) = (coordinate(), coordinate());
+            let next = PixelRect::new(x, y, x + 1 + coordinate(), y + 1 + coordinate()).unwrap();
+            let before = previous(&mut old, next);
+            let after = new.add(next);
+            assert_eq!(before, after);
+            assert_eq!(old, new, "group {group}");
+            assert!(new.rectangles[..new.count].iter().all(Option::is_some));
+            assert!(new.rectangles[new.count..].iter().all(Option::is_none));
+            if after.is_none() { break; }
+        }
+    }
 }

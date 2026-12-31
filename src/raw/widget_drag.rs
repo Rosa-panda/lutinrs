@@ -69,10 +69,9 @@ impl Jni<'_, '_> {
         }
         Ok(n)
     }
-    fn coordinate(&self, event: Obj, name: &CStr) -> Result<f32> {
+    fn coordinate_on(&self, event: Obj, ty: &LocalClass<'_, '_>, name: &CStr) -> Result<f32> {
         let env = self.0;
-        let ty = env.find_class(MOTION)?;
-        let method = method_id(env, &ty, name, c"()F", "MotionEvent coordinate")?;
+        let method = method_id(env, ty, name, c"()F", "MotionEvent coordinate")?;
         let table = env.ready_table()?;
         // SAFETY: MotionEvent.getX/getY for pointer zero, no index argument.
         let value = unsafe {
@@ -131,24 +130,29 @@ impl Screen {
         let j = Jni(env);
         let activity = self.activity.local(env)?;
         let view = j.lookup(activity.0.ptr, start.id)?;
+        let view_type = env.find_class(VIEW)?;
         let point = crate::ui::Pointer {
             phase: crate::ui::PointerPhase::Cancel,
             x: start.x / start.density,
             y: start.y / start.density,
-            width: j.integer(view.ptr, VIEW, c"getWidth")? as f32 / start.density,
-            height: j.integer(view.ptr, VIEW, c"getHeight")? as f32 / start.density,
+            width: j.integer_on(view.ptr, &view_type, c"getWidth")? as f32 / start.density,
+            height: j.integer_on(view.ptr, &view_type, c"getHeight")? as f32 / start.density,
         };
         deliver(env, listener.0.ptr, Event::Pointer(view.ptr, point))
     }
     fn track(&self, env: &Env<'_>, receiver: Obj, view: Obj, event: Obj) -> Result<()> {
         let j = Jni(env);
-        let action = j.integer(event, MOTION, c"getActionMasked")?;
+        // Both callback arguments are live framework instances. Retain the
+        // two classes in this callback only; no JNI class survives an event.
+        let motion_type = env.find_class(MOTION)?;
+        let action = j.integer_on(event, &motion_type, c"getActionMasked")?;
         let prior = self.gesture.take();
-        let id = j.integer(view, VIEW, c"getId")?;
+        let view_type = env.find_class(VIEW)?;
+        let id = j.integer_on(view, &view_type, c"getId")?;
         let pointer=self.layout.pointer(id);
-        let (x, y) = (j.coordinate(event, c"getX")?, j.coordinate(event, c"getY")?);
+        let (x, y) = (j.coordinate_on(event, &motion_type, c"getX")?, j.coordinate_on(event, &motion_type, c"getY")?);
         let emit_at=|phase,density:f32,(x,y):(f32,f32)|->Result<()> {
-            let pointer=crate::ui::Pointer{phase,x:x/density,y:y/density,width:j.integer(view,VIEW,c"getWidth")? as f32/density,height:j.integer(view,VIEW,c"getHeight")? as f32/density};
+            let pointer=crate::ui::Pointer{phase,x:x/density,y:y/density,width:j.integer_on(view,&view_type,c"getWidth")? as f32/density,height:j.integer_on(view,&view_type,c"getHeight")? as f32/density};
             deliver(env,receiver,Event::Pointer(view,pointer))
         };
         let emit=|phase,density|emit_at(phase,density,(x,y));
@@ -159,7 +163,7 @@ impl Screen {
         use crate::ui::PointerPhase::*;
         // Any second finger, CANCEL, malformed event or interrupted gesture
         // invalidates this stream. A later UP must not trigger a click.
-        if invalid_pointer_event(action, (x,y), || j.integer(event, MOTION, c"getPointerCount"))? {
+        if invalid_pointer_event(action, (x,y), || j.integer_on(event, &motion_type, c"getPointerCount"))? {
             // `prior` was taken above: no later UP can finish this gesture.
             return retire_invalid_preview(prior,id,pointer,(x,y),
                 || capture(false), |density, position| emit_at(Cancel,density,position));
@@ -209,8 +213,8 @@ impl Screen {
             return Ok(());
         }
         if start.moved {
-            let w = j.integer(view, VIEW, c"getWidth")?;
-            let h = j.integer(view, VIEW, c"getHeight")?;
+            let w = j.integer_on(view, &view_type, c"getWidth")?;
+            let h = j.integer_on(view, &view_type, c"getHeight")?;
             if w > 0 && h > 0 {
                 deliver(
                     env,
@@ -220,8 +224,7 @@ impl Screen {
             }
         } else {
             // Use the framework click path, including accessibility feedback.
-            let ty = env.find_class(VIEW)?;
-            let mid = method_id(env, &ty, c"performClick", c"()Z", "View.performClick")?;
+            let mid = method_id(env, &view_type, c"performClick", c"()Z", "View.performClick")?;
             let table = env.ready_table()?;
             unsafe {
                 let call = addr_of!((*table).call_boolean_method_a)

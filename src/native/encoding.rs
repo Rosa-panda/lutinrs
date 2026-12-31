@@ -95,6 +95,68 @@ const fn base64_pairs(alphabet: &[u8; 64]) -> [[u8; 2]; 4096] {
 fn url_literal(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~')
 }
+// All lanes are first known ASCII. Setting the high bit before each
+// subtraction prevents cross-byte borrows and leaves one comparison bit.
+#[inline]
+fn literal_word(word: u64) -> bool {
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    const ONE: u64 = 0x0101_0101_0101_0101;
+    if word & HIGH != 0 { return false; }
+    let between = |w: u64, lo: u8, hi: u8| {
+        ((w | HIGH).wrapping_sub(u64::from(lo) * ONE))
+        & ((HIGH | (u64::from(hi) * ONE)).wrapping_sub(w))
+        & HIGH
+    };
+    let mut allowed = between(word | (0x20 * ONE), b'a', b'z') | between(word, b'0', b'9');
+    if allowed != HIGH {
+        let equal = |byte: u8| {
+            HIGH ^ (((word ^ (u64::from(byte) * ONE)) | HIGH).wrapping_sub(ONE) & HIGH)
+        };
+        allowed |= between(word, b'-', b'.') | equal(b'_') | equal(b'~');
+    }
+    allowed == HIGH
+}
+
+#[inline(never)]
+fn url_literal_prefix(bytes: &[u8]) -> usize {
+    let head = bytes.len().min(16);
+    if let Some(at) = bytes[..head].iter().position(|&byte| !url_literal(byte)) {
+        return at;
+    }
+    let (blocks, tail) = bytes[head..].as_chunks::<8>();
+    for (i, block) in blocks.iter().enumerate() {
+        if !literal_word(u64::from_ne_bytes(*block)) {
+            return head + i * 8 + block.iter().position(|&byte| !url_literal(byte)).unwrap_or(block.len());
+        }
+    }
+    head + blocks.len() * 8 + tail.iter().position(|&byte| !url_literal(byte)).unwrap_or(tail.len())
+}
+
+// Every non-ASCII byte is escaped by the URI component encoder. Find a
+// dense leading run without walking each byte, then write its exact
+// pre-reserved three-byte groups. A short run stays on the scalar path.
+#[inline(never)]
+fn encode_non_ascii_url_prefix(bytes: &[u8], out: &mut Vec<u8>) -> usize {
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    let (words, tail) = bytes.as_chunks::<8>();
+    let count = match words.iter().position(|word| u64::from_ne_bytes(*word) & HIGH != HIGH) {
+        Some(word) => word * 8 + words[word].iter().position(|&byte| byte < 0x80).unwrap_or(8),
+        None => words.len() * 8 + tail.iter().position(|&byte| byte < 0x80).unwrap_or(tail.len()),
+    };
+    if count < 256 {
+        return 0;
+    }
+    let start = out.len();
+    // The initial capacity already covers the worst case: three bytes
+    // per source byte, including this previously unencoded prefix.
+    out.resize(start + count * 3, 0);
+    for (dst, &byte) in out[start..].as_chunks_mut::<3>().0.iter_mut().zip(&bytes[..count]) {
+        let [high, low] = HEX_PAIRS[byte as usize];
+        *dst = [b'%', high, low];
+    }
+    count
+}
+
 static STANDARD_PAIRS: [[u8; 2]; 4096] = base64_pairs(STANDARD);
 static URL_SAFE_PAIRS: [[u8; 2]; 4096] = base64_pairs(URL_SAFE);
 
@@ -134,7 +196,7 @@ impl Encoding {
         };
         let capacity = capacity.ok_or(EncodingError::TooLarge)?;
         let literal = if self == Self::Url && bytes.len() >= 128 {
-            bytes.iter().position(|&byte| !url_literal(byte)).unwrap_or(bytes.len())
+            url_literal_prefix(bytes)
         } else { 0 };
         let mut out = buffer(if self == Self::Url && literal == bytes.len() { literal } else { capacity })?;
         match self {
@@ -149,7 +211,11 @@ impl Encoding {
             }
             Self::Url => {
                 out.extend_from_slice(&bytes[..literal]);
-                for &b in &bytes[literal..] {
+                let rest = &bytes[literal..];
+                let dense = if rest.len() >= 256 && rest[0] >= 0x80 && rest[15] >= 0x80 {
+                    encode_non_ascii_url_prefix(rest, &mut out)
+                } else { 0 };
+                for &b in &rest[dense..] {
                     if url_literal(b) {
                         out.push(b);
                     } else {
@@ -204,13 +270,23 @@ impl Encoding {
         let mut out = buffer(text.len())?;
         match self {
             Self::Utf8 => out.extend_from_slice(text.as_bytes()),
-            Self::Hex | Self::Url => {
+            Self::Hex => {
+                let bytes = text.as_bytes();
+                let mut offset = if bytes.len() >= 64
+                    && bytes[..8].iter().all(|&b| HEX_DECODE[b as usize] <= 15)
+                {
+                    decode_hex_blocks(bytes, &mut out)
+                } else { 0 };
+                if bytes.len() - offset >= 32 {
+                    offset += decode_hex_url_prefix(&bytes[offset..], self, &mut out);
+                }
+                decode_hex_scalar(&bytes[offset..], offset, &mut out)?;
+            }
+            Self::Url => {
                 let bytes = text.as_bytes();
                 let offset = if bytes.len() >= 32 {
                     decode_hex_url_prefix(bytes, self, &mut out)
-                } else {
-                    0
-                };
+                } else { 0 };
                 decode_hex_url_scalar(&bytes[offset..], offset, self, &mut out)?;
             }
             Self::Base64 | Self::Base64Url => decode_base64(text, self, &mut out)?,
@@ -234,13 +310,59 @@ static HEX_DECODE: [u8; 256] = {
     table
 };
 
+// Search complete words for a percent byte. The subtraction test
+// detects whether any byte in a word equals zero after xor; locate
+// the exact byte only in a matching word, preserving literal offsets.
+#[inline(never)]
+fn url_escape_offset(bytes: &[u8]) -> usize {
+    let (words, tail) = bytes.as_chunks::<8>();
+    const PERCENT: u64 = u64::from_ne_bytes([b'%'; 8]);
+    const LOW: u64 = 0x0101_0101_0101_0101;
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    for (i, word) in words.iter().enumerate() {
+        let x = u64::from_ne_bytes(*word) ^ PERCENT;
+        if x.wrapping_sub(LOW) & !x & HIGH != 0 {
+            return i * 8 + word.iter().position(|&b| b == b'%').expect("matching word");
+        }
+    }
+    words.len() * 8 + tail.iter().position(|&b| b == b'%').unwrap_or(tail.len())
+}
+
+// Arithmetic nibble classification in fixed-size blocks is independent
+// of locale, and maps every other byte to the scalar parser's sentinel.
+#[inline]
+fn hex_lane(byte: u8) -> u8 {
+    let decimal = byte.wrapping_sub(b'0');
+    let letter = (byte | 0x20).wrapping_sub(b'a');
+    if decimal <= 9 { decimal } else if letter <= 5 { letter + 10 } else { 255 }
+}
+
+// Keep dense block decoding out of the ordinary scalar/pair path.
+#[inline(never)]
+fn decode_hex_blocks(bytes: &[u8], out: &mut Vec<u8>) -> usize {
+    let mut count = 0;
+    for block in bytes.as_chunks::<64>().0 {
+        let nibbles = block.map(hex_lane);
+        if nibbles.iter().fold(0, |bits, &n| bits | n) > 15 {
+            break;
+        }
+        let mut decoded = [0_u8; 32];
+        for (out, &[high, low]) in decoded.iter_mut().zip(nibbles.as_chunks::<2>().0) {
+            *out = (high << 4) | low;
+        }
+        out.extend_from_slice(&decoded);
+        count += 64;
+    }
+    count
+}
+
 #[inline(never)]
 fn decode_hex_url_prefix(bytes: &[u8], format: Encoding, out: &mut Vec<u8>) -> usize {
     if format == Encoding::Url {
         // A percent escape is the only special byte; copy the complete literal prefix.
-        let offset = bytes.iter().position(|&b| b == b'%').unwrap_or(bytes.len());
+        let offset = if bytes.len() >= 128 { url_escape_offset(bytes) } else { bytes.iter().position(|&b| b == b'%').unwrap_or(bytes.len()) };
         out.extend_from_slice(&bytes[..offset]);
-        return offset;
+        return offset + decode_url_escape_run(&bytes[offset..], out);
     }
     let (pairs, _) = bytes.as_chunks::<2>();
     let mut count = 0;
@@ -253,6 +375,28 @@ fn decode_hex_url_prefix(bytes: &[u8], format: Encoding, out: &mut Vec<u8>) -> u
         }
         out.push((high << 4) | low);
         count += 2;
+    }
+    count
+}
+
+// Dense percent-encoded text commonly consists of contiguous triples.
+// Decode only complete, checked triples; the original parser resumes at
+// the first non-triplet or invalid digit so exact error offsets survive.
+fn decode_url_escape_run(bytes: &[u8], out: &mut Vec<u8>) -> usize {
+    if bytes.len() < 24 || bytes[3] != b'%' || bytes[6] != b'%' {
+        return 0;
+    }
+    let (blocks, _) = bytes.as_chunks::<12>();
+    let mut count = 0;
+    for &[p0, a0, b0, p1, a1, b1, p2, a2, b2, p3, a3, b3] in blocks {
+        if ((p0 ^ b'%') | (p1 ^ b'%') | (p2 ^ b'%') | (p3 ^ b'%')) != 0 { break; }
+        let (a0,b0) = (HEX_DECODE[a0 as usize], HEX_DECODE[b0 as usize]);
+        let (a1,b1) = (HEX_DECODE[a1 as usize], HEX_DECODE[b1 as usize]);
+        let (a2,b2) = (HEX_DECODE[a2 as usize], HEX_DECODE[b2 as usize]);
+        let (a3,b3) = (HEX_DECODE[a3 as usize], HEX_DECODE[b3 as usize]);
+        if (a0 | b0 | a1 | b1 | a2 | b2 | a3 | b3) > 15 { break; }
+        out.extend_from_slice(&[(a0 << 4) | b0, (a1 << 4) | b1, (a2 << 4) | b2, (a3 << 4) | b3]);
+        count += 12;
     }
     count
 }
@@ -295,6 +439,23 @@ fn decode_hex_url_scalar(
 
 fn hex(b: u8) -> Option<u8> {
     (b as char).to_digit(16).map(|n| n as u8)
+}
+
+// Hex whitespace may separate complete byte pairs only. Keep the original
+// URL scalar path independent and use its exact error order for Hex.
+fn decode_hex_scalar(bytes: &[u8], offset: usize, out: &mut Vec<u8>) -> Result<(), EncodingError> {
+    use EncodingError::*;
+    let mut input = bytes.iter().copied().enumerate().map(|(i, b)| (i + offset, b));
+    while let Some((i, b)) = input.next() {
+        if whitespace(b) { continue; }
+        let high = HEX_DECODE[b as usize];
+        if high > 15 { return Err(InvalidHexDigit(i)); }
+        let (j, b) = input.next().ok_or(UnpairedHexDigit(i))?;
+        let low = HEX_DECODE[b as usize];
+        if low > 15 { return Err(InvalidHexDigit(j)); }
+        out.push((high << 4) | low);
+    }
+    Ok(())
 }
 fn whitespace(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\r' | b'\n')
@@ -614,5 +775,167 @@ fn base64_full_group_decoder_keeps_original_errors_and_offsets() {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn url_escape_word_scan_preserves_every_byte_and_escape_offset() {
+    for byte in 0..=u8::MAX {
+        let mut bytes = [byte; 137];
+        let reference = |b: &[u8]| b.iter().position(|&b| b == b'%').unwrap_or(b.len());
+        assert_eq!(url_escape_offset(&bytes), reference(&bytes));
+        for at in 0..bytes.len() {
+            bytes[at] = b'%';
+            assert_eq!(url_escape_offset(&bytes), reference(&bytes));
+            bytes[at] = byte;
+        }
+    }
+    for size in 0..256 {
+        let mut bytes = vec![0x24; size];
+        assert_eq!(url_escape_offset(&bytes), size);
+        for at in 0..size {
+            bytes[at] = b'%';
+            assert_eq!(url_escape_offset(&bytes), at);
+            bytes[at] = 0x24;
+        }
+    }
+    for offset in [0,1,7,8,31,32,127,128,129,511,1023] {
+        let prefix = "a".repeat(offset);
+        assert_eq!(Encoding::Url.decode(&format!("{prefix}%FF")).unwrap().last(), Some(&255));
+        assert!(Encoding::Url.decode(&format!("{prefix}%x0")).is_err());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn hex_block_lanes_and_fallback_keep_exact_digits_and_positions() {
+    for byte in 0..=255 {
+        assert_eq!(hex_lane(byte), HEX_DECODE[byte as usize]);
+        assert_eq!(hex(byte), (byte as char).to_digit(16).map(|n| n as u8));
+    }
+    for len in [31usize, 32, 63, 64, 65, 127, 128, 129, 257] {
+        for i in 0..len {
+            for bad in [" ", "\t", "\n", "x", "%", "é", "０"] {
+                let mut text = "Ab".repeat(len.div_ceil(2));
+                text.truncate(len);
+                text.replace_range(i..i+1, bad);
+                let mut scalar = Vec::new();
+                let expected = decode_hex_url_scalar(text.as_bytes(), 0, Encoding::Hex, &mut scalar).map(|()| scalar);
+                assert_eq!(Encoding::Hex.decode(&text), expected, "{len} {i} {bad:?}");
+            }
+        }
+        let text = "0123456789ABCDEF".repeat(len.div_ceil(16));
+        let text = &text[..len];
+        let mut expected = Vec::new();
+        let result = decode_hex_url_scalar(text.as_bytes(), 0, Encoding::Hex, &mut expected).map(|()| expected);
+        assert_eq!(Encoding::Hex.decode(text), result);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn url_encode_literal_words_keep_rfc_alphabet_and_first_escape() {
+    // Each lane and byte value, with all three kinds of unreserved
+    // neighbours. Cross-byte borrows must not change the result.
+    for background in [b"abcdefgh", b"01234567", b"-._~AZ09"] {
+        for lane in 0..8 {
+            for byte in 0..=u8::MAX {
+                let mut word = *background;
+                word[lane] = byte;
+                assert_eq!(literal_word(u64::from_ne_bytes(word)), word.iter().copied().all(url_literal));
+            }
+        }
+    }
+    for len in 0..=256 {
+        let mut bytes = vec![b'a'; len];
+        assert_eq!(url_literal_prefix(&bytes), len);
+        for pos in 0..len {
+            let saved = bytes[pos];
+            bytes[pos] = b' ';
+            assert_eq!(url_literal_prefix(&bytes), pos);
+            let expected = "a".repeat(pos) + "%20" + &"a".repeat(len - pos - 1);
+            assert_eq!(Encoding::Url.encode(&bytes).unwrap(), expected);
+            bytes[pos] = saved;
+        }
+    }
+    let mut seed = 1234u64;
+    for _ in 0..32768 {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let word = seed.to_ne_bytes();
+        assert_eq!(literal_word(seed), word.iter().copied().all(url_literal));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn url_dense_non_ascii_prefix_preserves_escape_bytes_and_mixed_suffix() {
+    let reference = |bytes: &[u8]| {
+        let mut out = String::new();
+        use std::fmt::Write as _;
+        for &byte in bytes {
+            if url_literal(byte) { out.push(char::from(byte)); }
+            else { write!(out, "%{byte:02X}").unwrap(); }
+        }
+        out
+    };
+    for len in [0,1,15,16,127,128,255,256,257,263,264,511,512,1023] {
+        let dense: Vec<_> = (0..len).map(|i| 128 + (i % 128) as u8).collect();
+        assert_eq!(Encoding::Url.encode(&dense).unwrap(), reference(&dense));
+        for pos in 0..len {
+            let mut mixed = dense.clone();
+            mixed[pos] = b'a';
+            assert_eq!(Encoding::Url.encode(&mixed).unwrap(), reference(&mixed));
+            mixed[pos] = b' ';
+            assert_eq!(Encoding::Url.encode(&mixed).unwrap(), reference(&mixed));
+        }
+        let mut leading = b"prefix-_.".to_vec();
+        leading.extend(&dense);
+        leading.extend(b"ending +%");
+        assert_eq!(Encoding::Url.encode(&leading).unwrap(), reference(&leading));
+    }
+    let bytes = vec![0xe4;256];
+    let mut out = b"prefix".to_vec();
+    out.reserve(bytes.len()*3);
+    assert_eq!(encode_non_ascii_url_prefix(&bytes, &mut out), 256);
+    assert_eq!(out, [b"prefix".as_slice(), reference(&bytes).as_bytes()].concat());
+    let before = out.clone();
+    assert_eq!(encode_non_ascii_url_prefix(&bytes[..255], &mut out), 0);
+    assert_eq!(out, before);
+}
+
+#[cfg(test)]
+#[test]
+fn dense_url_blocks_preserve_scalar_output_and_first_error() {
+    let compare = |text: &str| {
+        let mut expected = Vec::new();
+        let result = decode_hex_url_scalar(text.as_bytes(), 0, Encoding::Url, &mut expected)
+            .map(|_| expected);
+        assert_eq!(Encoding::Url.decode(text), result);
+    };
+    let alphabet = *b"%09AFafg+ \nz/";
+    for n in [24, 25, 31, 32, 33, 48, 255, 1024] {
+        let mut text = "%Ab".repeat(n / 3);
+        text.push_str(&"x".repeat(n % 3));
+        for at in 0..n {
+            for b in alphabet {
+                let mut bytes = text.clone().into_bytes();
+                bytes[at] = b;
+                compare(&String::from_utf8(bytes).unwrap());
+            }
+        }
+        compare(&format!("中文+{text}%"));
+        compare(&format!("+{text}%A"));
+        compare(&format!("{}{}%G0", "%00".repeat(n), "%ff".repeat(n)));
+    }
+    let mut seed = 713u64;
+    for _ in 0..4096 {
+        let mut text = "%E4%B8%AD".repeat(16);
+        for _ in 0..8 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let at = (seed >> 32) as usize % text.len();
+            text.replace_range(at..at+1, std::str::from_utf8(&[alphabet[seed as usize % alphabet.len()]]).unwrap());
+        }
+        compare(&text);
     }
 }

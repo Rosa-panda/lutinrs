@@ -2,7 +2,7 @@
 //! retains its display list; no bitmap allocation or draw loop on a timer.
 use super::*;
 use super::super::super::{LocalFloatScratch,VmGlobalClass,VmWeakInstance};
-use crate::ui::{Canvas,Paint,vector::{Drawing,Shape,ShapeScratch,svg::{Path,Verb}}};
+use crate::ui::{Canvas,Paint,vector::{Drawing,RenderDrawing,Shape,ShapeScratch,retain_line_spare,svg::{Path,Verb}}};
 use std::{cell::OnceCell,collections::HashMap};
 const DRAW:&CStr=c"android/graphics/drawable/Drawable";
 const CANVAS:&CStr=c"android/graphics/Canvas";
@@ -10,12 +10,34 @@ const PAINT:&CStr=c"android/graphics/Paint";
 const PATH:&CStr=c"android/graphics/Path";
 const LINE_ARRAY_LIMIT: usize = 65_536;
 
-// A scratch array may outlast one drawLines call, but only inside the
-// current render. Reuse only the exact length, since a JVM may copy
-// the entire array when borrowing its elements, even for a prefix draw.
-fn line_array_replacement(current: usize, needed: usize) -> Option<usize> {
-    (needed != current).then_some(needed)
+// Keep one small array separately from the ordinary array. Charts can
+// alternate a full chunk and a small tail or short guide lines without
+// repeatedly allocating the large array. Each entry still matches the
+// exact draw length. The additional live Java payload is at most 16 KiB.
+const SMALL_LINE_ARRAY_LIMIT: usize = 4_096;
+
+struct LineArrays<T> {
+    ordinary: Option<(T, usize)>,
+    small: Option<(T, usize)>,
 }
+
+impl<T> LineArrays<T> {
+    fn new() -> Self {
+        Self { ordinary: None, small: None }
+    }
+
+    fn get<E>(&mut self, len: usize, create: impl FnOnce(usize) -> core::result::Result<T, E>)
+        -> core::result::Result<&mut T, E> {
+        let slot = if len <= SMALL_LINE_ARRAY_LIMIT { &mut self.small } else { &mut self.ordinary };
+        if slot.as_ref().is_none_or(|(_, size)| *size != len) {
+            // Retire the previous local before creating its replacement.
+            drop(slot.take());
+            *slot = Some((create(len)?, len));
+        }
+        Ok(&mut slot.as_mut().expect("array was inserted").0)
+    }
+}
+
 // Only the five stable SDK Path verbs can enter this cache. Their class
 // local remains live with the method IDs for the duration of one render.
 #[derive(Clone, Copy)]
@@ -123,34 +145,38 @@ fn render_enum<T, E>(
         slot @ None => slot.insert(load()?),
     })
 }
-// Numeric properties can change for every chart point. Resolve their public
-// Paint methods only when first used in this render; the class local stays
-// live with the IDs, and no property write or exception check is omitted.
+// Numeric and enum properties can alternate for every chart point.
+// Resolve their public Paint methods only when first used in this render;
+// the class local stays live, and every original write/exception check remains.
 #[derive(Clone, Copy)]
-enum PaintNumberMethod {
+enum PaintMethod {
     Color,
     StrokeWidth,
     TextSize,
+    Style,
+    TextAlign,
 }
-impl PaintNumberMethod {
+impl PaintMethod {
     fn descriptor(self) -> (&'static CStr, &'static CStr) {
         match self {
             Self::Color => (c"setColor", c"(I)V"),
             Self::StrokeWidth => (c"setStrokeWidth", c"(F)V"),
             Self::TextSize => (c"setTextSize", c"(F)V"),
+            Self::Style => (c"setStyle", c"(Landroid/graphics/Paint$Style;)V"),
+            Self::TextAlign => (c"setTextAlign", c"(Landroid/graphics/Paint$Align;)V"),
         }
     }
 }
-struct PaintNumberMethods<C, M> {
+struct PaintMethods<C, M> {
     class: Option<C>,
-    methods: [Option<M>; 3],
+    methods: [Option<M>; 5],
 }
-impl<C, M: Copy> PaintNumberMethods<C, M> {
+impl<C, M: Copy> PaintMethods<C, M> {
     fn new() -> Self {
-        Self { class: None, methods: [None; 3] }
+        Self { class: None, methods: [None; 5] }
     }
     fn resolve<E>(
-        &mut self, op: PaintNumberMethod, find: impl FnOnce() -> std::result::Result<C, E>,
+        &mut self, op: PaintMethod, find: impl FnOnce() -> std::result::Result<C, E>,
         lookup: impl FnOnce(&C, &CStr, &CStr) -> std::result::Result<M, E>,
     ) -> std::result::Result<M, E> {
         let slot = &mut self.methods[op as usize];
@@ -183,9 +209,31 @@ fn native_path<N, E>(
     let native = build(&path)?;
     Ok(&last.insert((path, native)).1)
 }
+// Java strings are immutable. Keep one small label local to this render,
+// avoiding repeated NewString for the same chart/grid label. Large input
+// remains transient; neither its Rust string nor JNI ref stays cached.
+fn with_canvas_label<N, E, R>(
+    recent: &mut Option<(String, N)>,
+    text: String,
+    make: impl FnOnce(&str) -> std::result::Result<N, E>,
+    draw: impl FnOnce(&N) -> std::result::Result<R, E>,
+) -> std::result::Result<R, E> {
+    if text.len() > 256 || text.capacity() > 1024 {
+        *recent = None;
+        let native = make(&text)?;
+        return draw(&native);
+    }
+    if !recent.as_ref().is_some_and(|(last, _)| *last == text) {
+        *recent = None;
+        let native = make(&text)?;
+        *recent = Some((text, native));
+    }
+    draw(&recent.as_ref().expect("label is cached").1)
+}
+
 struct Bound {
     receiver:VmWeakInstance<'static,'static>,
-    drawing:Drawing,
+    drawing:RenderDrawing,
     density:f32,
 }
 #[derive(Default)]
@@ -209,7 +257,7 @@ impl Drawings {
                 if !unsafe { env.is_same_object(receiver.0.ptr, native.ptr) }? {
                     return Err(Error::UnexpectedJavaType("Canvas drawable"));
                 }
-                item.drawing = drawing.clone();
+                item.drawing = RenderDrawing::from(drawing);
                 drop(items);
                 return j.void(view, VIEW, c"invalidate", c"()V", &[]);
             }
@@ -233,7 +281,7 @@ impl Drawings {
         j.bool_arg(receiver.0.ptr,DRAW,c"setLevel",c"(I)Z",int(key))?;
         let mut items=self.items.borrow_mut();
         if key%32==0 {items.retain(|_,v| !matches!(v.receiver.local(env),Ok(None)));}
-        items.insert(key,Bound{receiver:vm.keep_weak_instance(&receiver)?,drawing:drawing.clone(),density});
+        items.insert(key,Bound{receiver:vm.keep_weak_instance(&receiver)?,drawing:RenderDrawing::from(drawing),density});
         drop(items);
         j.void(view,VIEW,c"setForeground",c"(Landroid/graphics/drawable/Drawable;)V",&[obj(receiver.0.ptr)])
     }
@@ -246,15 +294,15 @@ impl<'a, 't> Jni<'a, 't>{
         let ok=unsafe {addr_of!((*table).call_boolean_method_a).read().ok_or(Error::MissingFunction("CallBooleanMethodA"))?(env.ptr.as_ptr(),p.as_ptr(),mid.as_ptr(),&arg)};
         if env.exception_pending()? {return Err(Error::PendingException);}Ok(ok!=0)
     }
-    fn paint_style(&self, p: Obj, stroke: bool, styles: &mut [Option<OwnedRef<'a, 't>>; 2]) -> Result<()> {
+    fn paint_style(&self, p: Obj, stroke: bool, styles: &mut [Option<OwnedRef<'a, 't>>; 2], methods: &mut PaintMethods<LocalClass<'a, 't>, Obj>) -> Result<()> {
         let style = render_enum(&mut styles[usize::from(stroke)], || {
             let name = new_key(self.0, if stroke { "STROKE" } else { "FILL" })?;
             self.static_object(c"android/graphics/Paint$Style", c"valueOf",
                 c"(Ljava/lang/String;)Landroid/graphics/Paint$Style;", &[obj(name.ptr)])
         })?;
-        self.void(p, PAINT, c"setStyle", c"(Landroid/graphics/Paint$Style;)V", &[obj(style.ptr)])
+        self.paint_property(methods, p, PaintMethod::Style, obj(style.ptr))
     }
-    fn paint_align(&self, p: Obj, align: Align, aligns: &mut [Option<OwnedRef<'a, 't>>; 3]) -> Result<()> {
+    fn paint_align(&self, p: Obj, align: Align, aligns: &mut [Option<OwnedRef<'a, 't>>; 3], methods: &mut PaintMethods<LocalClass<'a, 't>, Obj>) -> Result<()> {
         let (slot, name) = match align {
             Align::Left => (0, "LEFT"),
             Align::Center => (1, "CENTER"),
@@ -269,7 +317,7 @@ impl<'a, 't> Jni<'a, 't>{
                 &[obj(name.ptr)],
             )
         })?;
-        self.void(p, PAINT, c"setTextAlign", c"(Landroid/graphics/Paint$Align;)V", &[obj(value.ptr)])
+        self.paint_property(methods, p, PaintMethod::TextAlign, obj(value.ptr))
     }
     fn path_verb(
         &self, cache: &mut PathMethods<LocalClass<'a, 't>, Obj>, path: Obj,
@@ -287,9 +335,9 @@ impl<'a, 't> Jni<'a, 't>{
             |class, name, sig| method_id(self.0, class, name, sig, "UI method"))?;
         self.call_resolved_void(canvas, method, args)
     }
-    fn paint_number(
-        &self, cache: &mut PaintNumberMethods<LocalClass<'a, 't>, Obj>, paint: Obj,
-        op: PaintNumberMethod, arg: JValue,
+    fn paint_property(
+        &self, cache: &mut PaintMethods<LocalClass<'a, 't>, Obj>, paint: Obj,
+        op: PaintMethod, arg: JValue,
     ) -> Result<()> {
         let method = cache.resolve(op, || self.0.find_class(PAINT),
             |class, name, sig| method_id(self.0, class, name, sig, "UI method"))?;
@@ -307,34 +355,30 @@ impl<'a, 't> Jni<'a, 't>{
         }
         let mut styles = [None, None];
         let mut aligns = [None, None, None];
-        let mut paint_numbers = PaintNumberMethods::new();
+        let mut paint_methods = PaintMethods::new();
         let mut color=None; let mut width=0.;let mut stroke=false;
         let mut text_align = Align::Left; // Android's default for a new Paint.
         let mut text_size = None; // One new Paint per render; no cross-frame state.
         let mut text_context = None; // Only promote the Activity when text is drawn.
-        let mut line_array: Option<(LocalFloatScratch<'_, '_>, usize)> = None;
+        let mut line_arrays = LineArrays::<LocalFloatScratch<'_, '_>>::new();
         let mut path_methods = PathMethods::new();
         let mut canvas_methods = CanvasMethods::new();
         let mut recent_path = None;
+        let mut recent_label = None;
+        let line_spare = &mut list.line_spare;
         for shape in list.shapes.drain(..) {
             let (c,w)=match &shape {
                 Shape::Lines(_,c,w)|Shape::Path(_,Paint::Stroke{color:c,width:w})=>(*c,Some(*w)),
                 Shape::Path(_,Paint::Fill(c))|Shape::Text(_,_,_,c,_)|Shape::Circle(_,_,c)|Shape::Rect(_,_,c)=>(*c,None),
             };
-            if color!=Some(c){self.paint_number(&mut paint_numbers,p,PaintNumberMethod::Color,int(c as i32))?;color=Some(c);}
-            if let Some(w)=w {if w!=width {self.paint_number(&mut paint_numbers,p,PaintNumberMethod::StrokeWidth,float(w))?;width=w;}}
-            if stroke!=w.is_some(){stroke=w.is_some();self.paint_style(p,stroke,&mut styles)?;}
+            if color!=Some(c){self.paint_property(&mut paint_methods,p,PaintMethod::Color,int(c as i32))?;color=Some(c);}
+            if let Some(w)=w {if w!=width {self.paint_property(&mut paint_methods,p,PaintMethod::StrokeWidth,float(w))?;width=w;}}
+            if stroke!=w.is_some(){stroke=w.is_some();self.paint_style(p,stroke,&mut styles,&mut paint_methods)?;}
             match shape {
                 Shape::Lines(v,..) if v.len()==4=>self.canvas_shape(&mut canvas_methods,canvas,CanvasMethod::Line,&[float(v[0]),float(v[1]),float(v[2]),float(v[3]),obj(p)])?,
                 Shape::Lines(v,..)=>{
                     for part in v.chunks(LINE_ARRAY_LIMIT){
-                        let capacity=line_array.as_ref().map_or(0,|(_,capacity)|*capacity);
-                        if let Some(size)=line_array_replacement(capacity,part.len()) {
-                            drop(line_array.take());
-                            let array=self.0.new_float_array(size)?;
-                            line_array=Some((array,size));
-                        }
-                        let (array,_)=line_array.as_mut().ok_or(Error::ArrayAllocationFailed)?;
+                        let array = line_arrays.get(part.len(), |size| self.0.new_float_array(size))?;
                         // NewFloatArray returned this live
                         // local float[] of the exact chunk length, fully
                         // overwritten here. Canvas uses/copies the values
@@ -342,26 +386,28 @@ impl<'a, 't> Jni<'a, 't>{
                         array.write_exact(part)?;
                         self.canvas_shape(&mut canvas_methods,canvas,CanvasMethod::Lines,&[obj(array.array.ptr),obj(p)])?;
                     }
+                    retain_line_spare(line_spare, v);
                 }
                 Shape::Rect((x,y,w,h),r,_)=>self.canvas_shape(&mut canvas_methods,canvas,CanvasMethod::RoundRect,&[float(x),float(y),float(x+w),float(y+h),float(r),float(r),obj(p)])?,
                 Shape::Circle((x,y),r,_)=>self.canvas_shape(&mut canvas_methods,canvas,CanvasMethod::Circle,&[float(x),float(y),float(r),obj(p)])?,
                 Shape::Text((x, y), s, size, _, align) => {
                     if text_align != align {
-                        self.paint_align(p, align, &mut aligns)?;
+                        self.paint_align(p, align, &mut aligns, &mut paint_methods)?;
                         text_align = align;
                     }
-                    let t=new_key(self.0,&s)?;
-                    if let Some(scaled) = canvas_text_size(&mut text_size, size, density, |sp| {
-                        let context = match &mut text_context {
-                            Some(context) => context,
-                            slot @ None => slot.insert(activity.local(self.0)?),
-                        };
-                        // SAFETY: a live frame-local Activity Context, retained by its screen.
-                        unsafe { self.0.app_sp_to_px(context.0.ptr, sp) }
-                    })? {
-                        self.paint_number(&mut paint_numbers,p,PaintNumberMethod::TextSize,float(scaled))?;
-                    }
-                    self.canvas_shape(&mut canvas_methods,canvas,CanvasMethod::Text,&[obj(t.ptr),float(x),float(y),obj(p)])?;
+                    with_canvas_label(&mut recent_label, s, |text| new_key(self.0, text), |t| {
+                        if let Some(scaled) = canvas_text_size(&mut text_size, size, density, |sp| {
+                            let context = match &mut text_context {
+                                Some(context) => context,
+                                slot @ None => slot.insert(activity.local(self.0)?),
+                            };
+                            // SAFETY: a live frame-local Activity Context, retained by its screen.
+                            unsafe { self.0.app_sp_to_px(context.0.ptr, sp) }
+                        })? {
+                            self.paint_property(&mut paint_methods,p,PaintMethod::TextSize,float(scaled))?;
+                        }
+                        self.canvas_shape(&mut canvas_methods,canvas,CanvasMethod::Text,&[obj(t.ptr),float(x),float(y),obj(p)])
+                    })?;
                 }
                 Shape::Path(path,_)=>{
                     let native = native_path(&mut recent_path, path, |path| {
@@ -406,8 +452,8 @@ fn render(j:&Jni<'_, '_>,receiver:Obj,canvas:Obj)->Result<()> {
     if w<=0.||h<=0.{return Ok(());}
     let mut c=screen.drawings.shapes.begin(w/density,h/density);
     let (x,y,scale)=match drawing {
-        Drawing::Dynamic(f,_)=>{f(&mut c);(0.,0.,density)},
-        Drawing::Icon(path,size,paint)=>{let side=w.min(h).min(24.*density);c.path(&path,paint);((w-side)/2.,(h-side)/2.,side/size)}
+        RenderDrawing::Dynamic(f)=>{f(&mut c);(0.,0.,density)},
+        RenderDrawing::Icon(path,size,paint)=>{let side=w.min(h).min(24.*density);c.path(&path,paint);((w-side)/2.,(h-side)/2.,side/size)}
     };
     let save=j.integer(canvas,CANVAS,c"save")?;
     let result=(||{
@@ -552,39 +598,66 @@ fn repeated_canvas_label_sizes_need_one_paint_update_per_run() {
 #[cfg(test)]
 #[test]
 fn line_array_scratch_reuses_only_equal_lengths_and_preserves_every_coordinate() {
-    fn simulate(lengths:&[usize])->(usize,usize,usize,usize) {
-        let mut scratch=Vec::<f32>::new();
-        let (mut old_arrays,mut new_arrays,mut old_floats,mut new_floats)=(0,0,0,0);
-        let mut seed=0x1234_5678_u32;
+    fn simulate(lengths: &[usize]) -> (usize, usize, usize, usize) {
+        let mut scratch = LineArrays::new();
+        let mut old_len = 0;
+        let (mut old_arrays, mut new_arrays, mut old_floats, mut new_floats) = (0, 0, 0, 0);
+        let mut seed = 0x1234_5678_u32;
         for &len in lengths {
-            let points:Vec<f32>=(0..len).map(|_| {
-                seed=seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let points: Vec<f32> = (0..len).map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                 f32::from_bits(seed)
             }).collect();
-            // The renderer's one-line direct drawLine bypasses arrays.
-            if points.len()==4 {continue;}
+            if points.len() == 4 { continue; }
             for part in points.chunks(LINE_ARRAY_LIMIT) {
-                old_arrays+=1;old_floats+=part.len();
-                if let Some(size)=line_array_replacement(scratch.len(),part.len()) {
-                    scratch=vec![f32::NAN;size];
-                    new_arrays+=1;new_floats+=size;
+                if old_len != part.len() {
+                    old_len = part.len();
+                    old_arrays += 1;
+                    old_floats += old_len;
                 }
-                // Exactly the original array length is overwritten and drawn.
-                assert_eq!(scratch.len(),part.len());
-                scratch.copy_from_slice(part);
-                assert!(scratch.iter().zip(part).all(|(&a,&b)|a.to_bits()==b.to_bits()));
-                assert_eq!(part.len()%4,0);
+                let array = scratch.get(part.len(), |size| {
+                    new_arrays += 1;
+                    new_floats += size;
+                    Ok::<_, ()>(vec![f32::NAN; size])
+                }).unwrap();
+                assert_eq!(array.len(), part.len());
+                array.copy_from_slice(part);
+                assert!(array.iter().zip(part).all(|(&a, &b)| a.to_bits() == b.to_bits()));
+                assert_eq!(part.len() % 4, 0);
             }
         }
-        (old_arrays,new_arrays,old_floats,new_floats)
+        (old_arrays, new_arrays, old_floats, new_floats)
     }
-    assert_eq!(simulate(&[0,4]),(0,0,0,0));
-    assert_eq!(simulate(&[8,12,8,16,12]),(5,5,56,56));
-    assert_eq!(simulate(&[8,8,12,12,8]),(5,3,48,28));
-    assert_eq!(simulate(&[LINE_ARRAY_LIMIT*4+8]),(5,2,LINE_ARRAY_LIMIT*4+8,LINE_ARRAY_LIMIT+8));
-    assert_eq!(simulate(&[LINE_ARRAY_LIMIT*4+8,4,8,80,LINE_ARRAY_LIMIT]),(8,4,LINE_ARRAY_LIMIT*5+96,LINE_ARRAY_LIMIT*2+88));
-    assert_eq!(simulate(&[LINE_ARRAY_LIMIT,LINE_ARRAY_LIMIT/2,LINE_ARRAY_LIMIT/4,8,LINE_ARRAY_LIMIT]),
-        (5,5,LINE_ARRAY_LIMIT*2+LINE_ARRAY_LIMIT/2+LINE_ARRAY_LIMIT/4+8,LINE_ARRAY_LIMIT*2+LINE_ARRAY_LIMIT/2+LINE_ARRAY_LIMIT/4+8));
+    let full = LINE_ARRAY_LIMIT;
+    let small = SMALL_LINE_ARRAY_LIMIT;
+    assert_eq!(simulate(&[0, 4]), (0, 0, 0, 0));
+    assert_eq!(simulate(&[8, 12, 8, 16, 12]), (5, 5, 56, 56));
+    assert_eq!(simulate(&[8, 8, 12, 12, 8]), (3, 3, 28, 28));
+    assert_eq!(simulate(&[full * 4 + 8]), (2, 2, full + 8, full + 8));
+    assert_eq!(simulate(&[full * 4 + 8, 4, 8, 80, full]), (4, 3, full * 2 + 88, full + 88));
+    assert_eq!(simulate(&[full, full / 2, full / 4, 8, full]),
+        (5, 5, full * 2 + full / 2 + full / 4 + 8, full * 2 + full / 2 + full / 4 + 8));
+    assert_eq!(simulate(&[full + small; 20]), (40, 2, 20 * (full + small), full + small));
+    assert_eq!(simulate(&[full + small + 4; 20]), (40, 40, 20 * (full + small + 4), 20 * (full + small + 4)));
+}
+
+#[cfg(test)]
+#[test]
+fn line_array_failure_drops_only_the_replaced_slot() {
+    struct Buffer<'a>(usize, &'a Cell<usize>);
+    impl Drop for Buffer<'_> {
+        fn drop(&mut self) { self.1.set(self.1.get() + 1); }
+    }
+    let drops = Cell::new(0);
+    let mut cache = LineArrays::new();
+    assert_eq!(cache.get(LINE_ARRAY_LIMIT, |size| Ok::<_, ()>(Buffer(size, &drops))).unwrap().0, LINE_ARRAY_LIMIT);
+    assert_eq!(cache.get(8, |size| Ok::<_, ()>(Buffer(size, &drops))).unwrap().0, 8);
+    assert!(cache.get(12, |_| Err::<Buffer<'_>, _>(())).is_err());
+    assert_eq!(drops.get(), 1);
+    assert_eq!(cache.get::<()>(LINE_ARRAY_LIMIT, |_| panic!("large slot lost")).unwrap().0, LINE_ARRAY_LIMIT);
+    assert_eq!(cache.get(8, |size| Ok::<_, ()>(Buffer(size, &drops))).unwrap().0, 8);
+    drop(cache);
+    assert_eq!(drops.get(), 3);
 }
 
 #[cfg(test)]
@@ -673,7 +746,7 @@ fn canvas_sp_uses_nonlinear_platform_pixels_and_keeps_per_render_cache() {
 
 #[cfg(test)]
 #[test]
-fn numeric_paint_methods_resolve_once_per_render_without_caching_failures() {
+fn paint_methods_resolve_once_per_render_without_caching_failures() {
     use std::cell::Cell;
     use std::rc::Rc;
     struct Class(Rc<Cell<usize>>);
@@ -693,23 +766,27 @@ fn numeric_paint_methods_resolve_once_per_render_without_caching_failures() {
             (b"setColor",b"(I)V")=>1,
             (b"setStrokeWidth",b"(F)V")=>2,
             (b"setTextSize",b"(F)V")=>3,
-            _=>panic!("unexpected numeric Paint descriptor"),
+            (b"setStyle",b"(Landroid/graphics/Paint$Style;)V")=>4,
+            (b"setTextAlign",b"(Landroid/graphics/Paint$Align;)V")=>5,
+            _=>panic!("unexpected Paint descriptor"),
         })
     };
-    let mut methods=PaintNumberMethods::new();
-    assert_eq!(methods.resolve(PaintNumberMethod::Color, || Err::<Class, _>(()), lookup),Err(()));
-    assert_eq!(methods.resolve(PaintNumberMethod::Color, find, |_,_,_|Err::<i32,_>(())),Err(()));
+    let mut methods=PaintMethods::new();
+    assert_eq!(methods.resolve(PaintMethod::Color, || Err::<Class, _>(()), lookup),Err(()));
+    assert_eq!(methods.resolve(PaintMethod::Color, find, |_,_,_|Err::<i32,_>(())),Err(()));
+    assert_eq!(methods.resolve(PaintMethod::Style, find, |_,_,_|Err::<i32,_>(())),Err(()));
+    assert_eq!(methods.resolve(PaintMethod::TextAlign, find, |_,_,_|Err::<i32,_>(())),Err(()));
     for _ in 0..1000 {
-        for (op,id) in [(PaintNumberMethod::Color,1),(PaintNumberMethod::StrokeWidth,2),(PaintNumberMethod::TextSize,3)] {
+        for (op,id) in [(PaintMethod::Color,1),(PaintMethod::StrokeWidth,2),(PaintMethod::TextSize,3),(PaintMethod::Style,4),(PaintMethod::TextAlign,5)] {
             assert_eq!(methods.resolve(op,find,lookup),Ok(id));
         }
     }
-    assert_eq!((finds.get(),lookups.get(),drops.get()),(1,3,0));
+    assert_eq!((finds.get(),lookups.get(),drops.get()),(1,5,0));
     drop(methods);
     assert_eq!(drops.get(),1);
-    let mut second=PaintNumberMethods::new();
-    assert_eq!(second.resolve(PaintNumberMethod::Color,find,lookup),Ok(1));
-    assert_eq!((finds.get(),lookups.get()),(2,4));
+    let mut second=PaintMethods::new();
+    assert_eq!(second.resolve(PaintMethod::Color,find,lookup),Ok(1));
+    assert_eq!((finds.get(),lookups.get()),(2,6));
     drop(second);
     assert_eq!(drops.get(),2);
 }
@@ -749,4 +826,52 @@ fn native_path_cache_replays_only_new_storage_and_drops_before_replacement() {
     assert_eq!(drops.get(), 3);
     let mut next_render = None;
     assert_eq!(native_path(&mut next_render, a, build).unwrap().0, 4);
+}
+
+#[cfg(test)]
+#[test]
+fn label_cache_scoped_exact_bounded_and_failure_safe() {
+    use std::cell::Cell;
+    struct Native<'a> { text: String, drops: &'a Cell<usize> }
+    impl Drop for Native<'_> {
+        fn drop(&mut self) { self.drops.set(self.drops.get() + 1); }
+    }
+    let made = Cell::new(0);
+    let drops = Cell::new(0);
+    let mut last = None;
+    let make = |s: &str| {
+        made.set(made.get() + 1);
+        Ok::<_, ()>(Native { text: s.into(), drops: &drops })
+    };
+    let mut drawn = Vec::new();
+    for s in ["same", "same", "same", "中文🐼", "中文🐼", "same", "Same", "Same", "\0", "\0"] {
+        with_canvas_label(&mut last, s.into(), make, |native| {
+            assert_eq!(native.text, s);
+            drawn.push(native.text.clone());
+            Ok(())
+        }).unwrap();
+    }
+    assert_eq!(made.get(), 5);
+    assert_eq!(drops.get(), 4);
+    assert_eq!(drawn.len(), 10);
+
+    let long = "a".repeat(257);
+    with_canvas_label(&mut last, long.clone(), make, |n| {
+        assert_eq!(n.text, long);
+        Ok(())
+    }).unwrap();
+    assert!(last.is_none());
+    let mut over = String::with_capacity(2048);
+    over.push_str("short");
+    with_canvas_label(&mut last, over, make, |n| {
+        assert_eq!(n.text, "short");
+        Ok(())
+    }).unwrap();
+    assert!(last.is_none());
+    with_canvas_label(&mut last, "old".into(), make, |_| Ok(())).unwrap();
+    let result: std::result::Result<(), ()> = with_canvas_label(
+        &mut last, "new".into(), |_| Err::<Native<'_>, ()>(()), |_| panic!("failed creation must not draw"),
+    );
+    assert_eq!(result, Err(()));
+    assert!(last.is_none());
 }

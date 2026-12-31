@@ -2,6 +2,8 @@
 //! Only visible rows cross JNI. No Java object or allocation per logical item.
 use super::super::super::{GlobalRefKind, VmGlobalClass};
 use super::*;
+use super::super::widget_row_layout::RowLayout;
+use super::super::widget_list_count::update_list_count;
 const LIST: &CStr = c"android/widget/ListView";
 const ADAPTER: &CStr = c"android/widget/BaseAdapter";
 const ITEMS: &CStr = c"android/widget/AdapterView";
@@ -25,7 +27,7 @@ struct List {
     adapter: Global,
     count: Cell<i32>,
     at_end: Cell<bool>,
-    dirty: Cell<bool>,
+    row_layout: RowLayout,
     jump: Cell<Option<u32>>,
     height: i32,
     density: f32,
@@ -42,7 +44,8 @@ fn keep(view: &OwnedRef<'_, '_>) -> Result<Global> {
         .map(VmGlobalInstance)
 }
 fn same(env: &Env<'_>, global: &Global, value: Obj) -> Result<bool> {
-    unsafe { env.is_same_object(global.local(env)?.0.ptr, value) }
+    // SAFETY: value is a live View or listener passed to this JNI callback.
+    unsafe { global.same_live_object(env, value) }
 }
 fn native(
     name: &'static CStr,
@@ -206,11 +209,10 @@ impl Lists {
         }
     }
     pub(super) fn refresh(&self, j: &Jni<'_, '_>) -> Result<()> {
-        for list in self.current.borrow().iter() {
+        RowLayout::refresh_all(&self.current.borrow(), |list| &list.row_layout, |list| {
             let adapter = list.adapter.local(j.0)?;
-            j.void(adapter.0.ptr, ADAPTER, c"notifyDataSetChanged", c"()V", &[])?;
-        }
-        Ok(())
+            j.void(adapter.0.ptr, ADAPTER, c"notifyDataSetChanged", c"()V", &[])
+        })
     }
     pub(super) fn reset(&self) {
         self.current.borrow_mut().clear();
@@ -223,7 +225,7 @@ impl Lists {
     }
     pub(super) fn clicked(&self, env: &Env<'_>, view: Obj, index: u32) -> Result<Option<i32>> {
         for list in self.current.borrow().iter() {
-            if index < list.count.get() as u32 && same(env, &list.view, view)? {
+            if list.row_layout.accepts(list.count.get(), index) && same(env, &list.view, view)? {
                 return Ok(Some(list.id));
             }
         }
@@ -242,7 +244,7 @@ impl Lists {
         for list in self.current.borrow().iter() {
             // Positions describe the last layout. Do not act on stale rows
             // between notifyDataSetChanged and the next layout pass.
-            if list.dirty.get() { continue; }
+            if list.row_layout.dirty() { continue; }
             let parent = list.view.local(env)?;
             // SAFETY: the installed ListView is an AdapterView, with a single
             // live View argument and an int result (INVALID_POSITION is -1).
@@ -252,7 +254,7 @@ impl Lists {
                 call(env.ptr.as_ptr(), parent.0.ptr.as_ptr(), mid.as_ptr(), [obj(child)].as_ptr())
             };
             if env.exception_pending()? { return Err(Error::PendingException); }
-            if !(0..list.count.get()).contains(&index) { continue; }
+            if index < 0 || !list.row_layout.accepts(list.count.get(), index as u32) { continue; }
             let tag = j.object(child, VIEW, c"getTag", c"()Ljava/lang/Object;")?;
             let integer = c"java/lang/Integer";
             if !unsafe { env.find_class(integer)?.is_instance(tag.ptr) }? { return Ok(None); }
@@ -286,7 +288,7 @@ impl Lists {
             adapter: vm()?.keep_instance(&adapter)?,
             count: Cell::new(count),
             at_end: Cell::new(true),
-            dirty: Cell::new(false),
+            row_layout: RowLayout::default(),
             jump: Cell::new(None),
             height,
             density,
@@ -402,8 +404,28 @@ fn list_event(raw: *mut c_void, receiver: *mut c_void, view: *mut c_void, layout
                 )? {
                     continue;
                 }
-                for list in screen.lists.current.borrow().iter() {
+                let lists = screen.lists.current.borrow();
+                for list in lists.iter() {
                     if same(&env, &list.view, view)? {
+                        // A normal scroll already supplied the live view and
+                        // matched this screen's listener and retained list.
+                        // Reuse it, rather than promoting Activity and then
+                        // looking up the same list by ID and promoting it again.
+                        // If an ID is duplicated, retain the original first-ID
+                        // lookup behavior (and all layout/reassertion handling).
+                        if !layout && list.jump.get().is_none()
+                            && lists.iter().find(|candidate| candidate.id == list.id)
+                                .is_some_and(|first| Rc::ptr_eq(first, list))
+                        {
+                            let end = at_end_view(&env, view).unwrap_or_else(|error| {
+                                report(&env, &error);
+                                false
+                            });
+                            if list.at_end.replace(end) != end {
+                                screen.wake.waker.wake();
+                            }
+                            break;
+                        }
                         let activity = screen.activity.local(&env)?;
                         let frame = Frame {
                             j: Jni(&env),
@@ -411,7 +433,7 @@ fn list_event(raw: *mut c_void, receiver: *mut c_void, view: *mut c_void, layout
                             screen: &screen,
                         };
                         if layout {
-                            list.dirty.set(false);
+                            list.row_layout.complete();
                             if let Some(index) = list.jump.take() {
                                 // AbsListView may restore its old anchor during handleDataChanged.
                                 // Reassert an explicit request once after that traversal.
@@ -678,21 +700,51 @@ fn next_planned_child<'a>(a: &'a Node, b: &'a Node, steps: &mut &'a [BindingStep
     Some((step.child, (&a.children[step.child], &b.children[step.child]), step.changes, Some(children)))
 }
 
+// One recycled row may contain many changed ViewGroups. Resolve the
+// framework child getter lazily once and hold its local class for the
+// complete binding; no JNI lookup is added for an unchanged row.
+fn row_child_method<C, M: Copy, E>(
+    cached: &mut Option<(C, M)>,
+    find: impl FnOnce() -> std::result::Result<C, E>,
+    lookup: impl FnOnce(&C) -> std::result::Result<M, E>,
+) -> std::result::Result<M, E> {
+    if let Some((_, method)) = cached { return Ok(*method); }
+    let class = find()?;
+    let method = lookup(&class)?;
+    *cached = Some((class, method));
+    Ok(method)
+}
+
+struct RowBind<'a, 't> {
+    density: f32,
+    child_method: Option<(LocalClass<'a, 't>, Obj)>,
+}
+
 fn bind(frame: &Frame<'_, '_>, p: Obj, a: &Node, b: &Node, density:f32) -> Result<()> {
+    let mut row = RowBind { density, child_method: None };
     if let Some(plan) = nested_binding_plan(a, b) {
         return match plan.first() {
-            Some(root) => bind_with_changes(frame, p, a, b, density, root.changes, Some(&plan[1..])),
+            Some(root) => bind_with_changes(frame, p, a, b, root.changes, Some(&plan[1..]), &mut row),
             None => Ok(()),
         };
     }
-    bind_with_changes(frame, p, a, b, density, RowChanges::between(a, b), None)
+    bind_with_changes(frame, p, a, b, RowChanges::between(a, b), None, &mut row)
 }
 
-fn bind_with_changes(frame: &Frame<'_, '_>, p: Obj, a: &Node, b: &Node, density:f32, changes: RowChanges, plan: Option<&[BindingStep]>) -> Result<()> {
+// Compatible rows can update an anonymous view's background without
+// rebuilding its layout. Refresh the elevation only if the surface formula
+// would produce a different native value for the new background.
+fn row_background_elevation(a: &Node, b: &Node, density: f32) -> Option<f32> {
+    let before = layout::surface_elevation(a.shadow, density, a.background.unwrap_or(0));
+    let after = layout::surface_elevation(b.shadow, density, b.background.unwrap_or(0));
+    (before.to_bits() != after.to_bits()).then_some(after)
+}
+
+fn bind_with_changes<'a, 't>(frame: &Frame<'a, 't>, p: Obj, a: &Node, b: &Node, changes: RowChanges, plan: Option<&[BindingStep]>, row: &mut RowBind<'a, 't>) -> Result<()> {
     let j = &frame.j;
     if changes.description {j.description(p,b)?;}
     if changes.canvas {
-        if let Kind::Canvas(new) = &b.kind {frame.screen.drawings.bind(frame,p,new,density,false)?;}
+        if let Kind::Canvas(new) = &b.kind {frame.screen.drawings.bind(frame,p,new,row.density,false)?;}
     }
     if changes.icon {
         if let Kind::AppIcon(new) = &b.kind {frame.bind_icon(p,new)?;}
@@ -708,6 +760,9 @@ fn bind_with_changes(frame: &Frame<'_, '_>, p: Obj, a: &Node, b: &Node, density:
             c"(I)V",
             &[int(b.background.unwrap_or(0) as i32)],
         )?;
+        if let Some(elevation) = row_background_elevation(a, b, row.density) {
+            j.void(p, VIEW, c"setElevation", c"(F)V", &[float(elevation)])?;
+        }
     }
     if changes.text_color {
         j.void(p, TEXT, c"setTextColor", c"(I)V", &[int(b.color as i32)])?;
@@ -728,13 +783,10 @@ fn bind_with_changes(frame: &Frame<'_, '_>, p: Obj, a: &Node, b: &Node, density:
     }).peekable();
     if children.peek().is_some() {
         let env = j.0;
-        let ty = env.find_class(GROUP)?;
-        let method = method_id(
-            env,
-            &ty,
-            c"getChildAt",
-            c"(I)Landroid/view/View;",
-            "getChildAt",
+        let method = row_child_method(
+            &mut row.child_method,
+            || env.find_class(GROUP),
+            |ty| method_id(env, ty, c"getChildAt", c"(I)Landroid/view/View;", "getChildAt"),
         )?;
         let table = env.ready_table()?;
         // SAFETY: compatible checked that this is the same LinearLayout tree.
@@ -756,25 +808,19 @@ fn bind_with_changes(frame: &Frame<'_, '_>, p: Obj, a: &Node, b: &Node, density:
                     delete,
                     "row child",
                 )?;
-                bind_with_changes(frame, child.ptr, old, new, density, changes, plan)?;
+                bind_with_changes(frame, child.ptr, old, new, changes, plan, row)?;
             }
         }
     }
     Ok(())
 }
 impl Frame<'_, '_> {
+    fn list_for_id(&self, id: i32) -> Option<Rc<List>> {
+        self.screen.lists.current.borrow().iter().find(|l| l.id == id).cloned()
+    }
+
     fn on_list<T: Default>(&self, id: i32, run: impl FnOnce(&List, Obj) -> Result<T>) -> T {
-        let Some(list) = self
-            .screen
-            .lists
-            .current
-            .borrow()
-            .iter()
-            .find(|l| l.id == id)
-            .cloned()
-        else {
-            return T::default();
-        };
+        let Some(list) = self.list_for_id(id) else { return T::default() };
         list.view
             .local(self.j.0)
             .and_then(|view| run(&list, view.0.ptr))
@@ -783,24 +829,31 @@ impl Frame<'_, '_> {
                 T::default()
             })
     }
+
+    fn change_list_on(&self, list: &List, view: Obj, count: u32) -> Result<()> {
+        let adapter = list.adapter.local(self.j.0)?;
+        update_list_count(
+            &list.count,
+            &list.jump,
+            count,
+            || self.first_visible_on(view),
+            || list.row_layout.invalidate(),
+            || self.j.void(adapter.0.ptr, ADAPTER, c"notifyDataSetChanged", c"()V", &[]),
+            |next| self.screen.layout.count_written(list.id, next),
+        )
+    }
+
+    // Imperative Ui::list_changed retains its existing report-and-return API.
     pub(super) fn change_list(&self, id: i32, count: u32) {
-        self.on_list(id, |list, _| {
-            let adapter = list.adapter.local(self.j.0)?;
-            let count = count.min(i32::MAX as u32);
-            let old = list.count.replace(count as i32);
-            list.dirty.set(true);
-            if count == 0 {
-                list.jump.set(None);
-            } else if let Some(index) = list.jump.get() {
-                list.jump.set(Some(index.min(count - 1)));
-            } else if count < old as u32 && self.first_visible(id) >= count {
-                list.jump.set(Some(count - 1));
-            }
-            self.j
-                .void(adapter.0.ptr, ADAPTER, c"notifyDataSetChanged", c"()V", &[])?;
-            self.screen.layout.count_written(id, count);
-            Ok(())
-        })
+        self.on_list(id, |list, view| self.change_list_on(list, view, count));
+    }
+
+    // A declarative patch must not swallow an adapter failure. Let the
+    // existing reconciliation error path repair the partially applied mount.
+    pub(super) fn patch_list_count(&self, id: i32, count: u32) -> Result<()> {
+        let list = self.list_for_id(id).ok_or(Error::NullResult("mounted ListView"))?;
+        let view = list.view.local(self.j.0)?;
+        self.change_list_on(&list, view.0.ptr, count)
     }
     pub(super) fn scroll_list(&self, id: i32, index: u32) {
         self.on_list(id, |list, p| {
@@ -808,7 +861,7 @@ impl Frame<'_, '_> {
                 return Ok(());
             }
             let index = index.min(list.count.get() as u32 - 1);
-            if list.dirty.get() {
+            if list.row_layout.dirty() {
                 list.jump.set(Some(index));
             }
             self.j.void(
@@ -821,53 +874,58 @@ impl Frame<'_, '_> {
         })
     }
     pub(super) fn first_visible(&self, id: i32) -> u32 {
-        self.on_list(id, |_, p| {
-            let env = self.j.0;
-            let ty = env.find_class(ITEMS)?;
-            let mid = method_id(
-                env,
-                &ty,
-                c"getFirstVisiblePosition",
-                c"()I",
-                "first visible",
-            )?;
-            let table = env.ready_table()?;
-            let result = unsafe {
-                let call = addr_of!((*table).call_int_method_a)
-                    .read()
-                    .ok_or(Error::MissingFunction("CallIntMethodA"))?;
-                call(env.ptr.as_ptr(), p.as_ptr(), mid.as_ptr(), ptr::null())
-            };
-            if env.exception_pending()? {
-                return Err(Error::PendingException);
-            }
-            Ok(result.max(0) as u32)
-        })
+        self.on_list(id, |_, p| self.first_visible_on(p))
+    }
+
+    fn first_visible_on(&self, p: Obj) -> Result<u32> {
+        let env = self.j.0;
+        let ty = env.find_class(ITEMS)?;
+        let mid = method_id(
+            env,
+            &ty,
+            c"getFirstVisiblePosition",
+            c"()I",
+            "first visible",
+        )?;
+        let table = env.ready_table()?;
+        let result = unsafe {
+            let call = addr_of!((*table).call_int_method_a)
+                .read()
+                .ok_or(Error::MissingFunction("CallIntMethodA"))?;
+            call(env.ptr.as_ptr(), p.as_ptr(), mid.as_ptr(), ptr::null())
+        };
+        if env.exception_pending()? {
+            return Err(Error::PendingException);
+        }
+        Ok(result.max(0) as u32)
     }
     pub(super) fn at_end(&self, id: i32) -> bool {
-        self.on_list(id, |_, p| {
-            let env = self.j.0;
-            let ty = env.find_class(VIEW)?;
-            let mid = method_id(env, &ty, c"canScrollVertically", c"(I)Z", "scrollable")?;
-            let table = env.ready_table()?;
-            let result = unsafe {
-                let call = addr_of!((*table).call_boolean_method_a)
-                    .read()
-                    .ok_or(Error::MissingFunction("CallBooleanMethodA"))?;
-                call(
-                    env.ptr.as_ptr(),
-                    p.as_ptr(),
-                    mid.as_ptr(),
-                    [int(1)].as_ptr(),
-                )
-            };
-            if env.exception_pending()? {
-                return Err(Error::PendingException);
-            }
-            Ok(result == 0)
-        })
+        self.on_list(id, |_, p| at_end_view(self.j.0, p))
     }
 }
+
+// A live ListView already checked by the caller; the method belongs to View.
+fn at_end_view(env: &Env<'_>, p: Obj) -> Result<bool> {
+    let ty = env.find_class(VIEW)?;
+    let mid = method_id(env, &ty, c"canScrollVertically", c"(I)Z", "scrollable")?;
+    let table = env.ready_table()?;
+    let result = unsafe {
+        let call = addr_of!((*table).call_boolean_method_a)
+            .read()
+            .ok_or(Error::MissingFunction("CallBooleanMethodA"))?;
+        call(
+            env.ptr.as_ptr(),
+            p.as_ptr(),
+            mid.as_ptr(),
+            [int(1)].as_ptr(),
+        )
+    };
+    if env.exception_pending()? {
+        return Err(Error::PendingException);
+    }
+    Ok(result == 0)
+}
+
 
 #[cfg(test)]
 #[test]
@@ -1016,4 +1074,83 @@ fn changed_touch_target_requires_rebuilding_recycled_row() {
     ));
     assert!(!compatible(&ordinary, &ordinary.clone().touch_target()));
     assert!(compatible(&ordinary, &ordinary.clone()));
+}
+
+#[cfg(test)]
+#[test]
+fn row_child_lookup_holds_one_class_per_binding_and_retries_failures() {
+    struct Class<'a>(&'a Cell<usize>);
+    impl Drop for Class<'_> { fn drop(&mut self) { self.0.set(self.0.get()+1); } }
+    let drops=Cell::new(0);
+    let finds=Cell::new(0);
+    let lookups=Cell::new(0);
+    let mut cached=None;
+    let find=|| { finds.set(finds.get()+1); Ok::<_, i32>(Class(&drops)) };
+    assert_eq!(row_child_method(&mut cached, || Err::<Class<'_>, _>(1), |_| Ok(7)), Err(1));
+    assert!(cached.is_none());
+    assert_eq!(row_child_method(&mut cached, find, |_| Err::<usize, _>(2)), Err(2));
+    assert_eq!(drops.get(), 1);
+    for _ in 0..1000 {
+        assert_eq!(row_child_method(&mut cached, find, |_| {
+            lookups.set(lookups.get()+1);
+            Ok(7)
+        }), Ok(7));
+    }
+    assert_eq!((finds.get(), lookups.get(), drops.get()), (2,1,1));
+    drop(cached);
+    assert_eq!(drops.get(),2);
+}
+
+#[test]
+fn row_child_lookup_is_once_for_many_changed_nested_groups() {
+    let a = Node::column((0..12).map(|_| Node::row((0..8).map(|_| Node::column(vec![
+        Node::text("old"), Node::text("same"),
+    ])).collect())).collect());
+    let mut b = a.clone();
+    for group in &mut b.children {
+        for row in &mut group.children {
+            row.children[0].text = "new".into();
+        }
+    }
+    assert!(compatible(&a, &b));
+    let dense = nested_binding_plan(&a, &b).unwrap();
+    assert_eq!(dense.iter().filter(|s| s.span > 1).count(), 109);
+    let same = nested_binding_plan(&a, &a).unwrap();
+    assert!(same.is_empty());
+    let mut sparse = a.clone();
+    sparse.children[3].children[4].children[0].text = "new".into();
+    sparse.children[10].children[2].children[0].text = "new".into();
+    let sparse = nested_binding_plan(&a, &sparse).unwrap();
+    assert_eq!(sparse.iter().filter(|s| s.span > 1).count(), 5);
+    for steps in [same, sparse, dense] {
+        let mut cached = None;
+        let mut classes = 0;
+        let mut methods = 0;
+        for _ in steps.iter().filter(|s| s.span > 1) {
+            assert_eq!(row_child_method(&mut cached, || { classes += 1; Ok::<_, ()>(()) },
+                |_| { methods += 1; Ok(1) }), Ok(1));
+        }
+        let expected = usize::from(!steps.is_empty());
+        assert_eq!((classes, methods), (expected, expected));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn recycled_background_changes_recompute_shadow_without_rebuilding() {
+    let row = |bg, shadow| Node::text("label").background(bg).shadow(shadow);
+    let light = row(0xffff_ffff, 8.);
+    let dark = row(0xff00_0000, 8.);
+    let other_light = row(0xffee_eeee, 8.);
+    let density = 2.5;
+    assert!(compatible(&light, &dark));
+    assert!(compatible(&dark, &light));
+    assert!(RowChanges::between(&light, &dark).background);
+    assert_eq!(row_background_elevation(&light, &dark, density), Some(8. * density * 0.12));
+    assert_eq!(row_background_elevation(&dark, &light, density), Some(8. * density));
+    assert_eq!(row_background_elevation(&light, &other_light, density), None);
+    assert_eq!(row_background_elevation(&row(0xff00_0000, 0.), &row(0xffff_ffff, 0.), density), None);
+    let transparent = Node::text("label").shadow(8.);
+    assert!(compatible(&transparent, &light));
+    assert_eq!(row_background_elevation(&transparent, &light, density), Some(8. * density));
 }

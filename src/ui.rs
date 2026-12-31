@@ -43,6 +43,14 @@ struct Names {
     ids: Vec<Id>,
     raw: std::collections::HashMap<Id, i32>,
 }
+// IDs never expire. Publish the common first allocation range into a
+// bounded append-only reverse table, shared by every thread. Readers
+// need no lock after a slot is initialized; large process-local indices
+// and not-yet-published slots use the original interner.
+const FAST_REVERSE_IDS: usize = 4096;
+static REVERSE_IDS: [std::sync::OnceLock<Id>; FAST_REVERSE_IDS] =
+    [const { std::sync::OnceLock::new() }; FAST_REVERSE_IDS];
+
 fn names() -> std::sync::MutexGuard<'static, Names> {
     static NAMES: std::sync::LazyLock<std::sync::Mutex<Names>> = std::sync::LazyLock::new(Default::default);
     NAMES.lock().unwrap_or_else(|e| e.into_inner())
@@ -83,14 +91,25 @@ impl Id {
     fn intern(self) -> i32 {
         let mut names = names();
         if let Some(&raw) = names.raw.get(&self) { return raw; }
-        let raw = Self::BASE.checked_add(names.ids.len() as i32).expect("too many UI names; use App::row_click for lists");
+        let index = names.ids.len();
+        let raw = Self::BASE.checked_add(index as i32).expect("too many UI names; use App::row_click for lists");
         names.ids.push(self);
         names.raw.insert(self, raw);
+        if let Some(slot) = REVERSE_IDS.get(index) {
+            // The mutex establishes a unique index. Publish before leaving
+            // it so every returned raw ID has the matching reverse value.
+            let published = slot.set(self);
+            debug_assert!(published.is_ok());
+        }
         raw
     }
     pub fn from_raw(raw: i32) -> Option<Self> {
         if raw < Self::BASE { return None; }
-        names().ids.get((raw - Self::BASE) as usize).copied()
+        let index = (raw - Self::BASE) as usize;
+        if let Some(id) = REVERSE_IDS.get(index).and_then(|slot| slot.get()) {
+            return Some(*id);
+        }
+        names().ids.get(index).copied()
     }
 }
 impl From<Id> for i32 {
@@ -132,6 +151,31 @@ fn hot_id_cache_preserves_interner_identity_across_threads_and_collisions() {
             });
         }
     });
+}
+
+#[cfg(test)]
+#[test]
+fn published_reverse_ids_match_the_interner_across_threads_and_outside_fast_range() {
+    let name = Id::new("reverse-publication-test");
+    // Ensure we exercise a real index outside the fast table as well.
+    let ids: Vec<_> = (0..FAST_REVERSE_IDS as u32 + 64).map(|i| name.at(i)).collect();
+    let raw: Vec<_> = ids.iter().map(|id| id.raw()).collect();
+    assert!(raw.iter().any(|&raw| (raw - Id::BASE) as usize >= FAST_REVERSE_IDS));
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                for (&id, &raw) in ids.iter().zip(&raw) {
+                    assert_eq!(Id::from_raw(raw), Some(id));
+                    let index = (raw - Id::BASE) as usize;
+                    if let Some(slot) = REVERSE_IDS.get(index) {
+                        assert_eq!(slot.get(), Some(&id));
+                    }
+                }
+            });
+        }
+    });
+    assert_eq!(Id::from_raw(i32::MAX), None);
+    assert_eq!(Id::from_raw(Id::BASE - 1), None);
 }
 
 /// Android 28+ uses numeric weights. Android 26–27 uses system light/medium
@@ -182,6 +226,46 @@ fn flatten_rich_spans(spans: &[Span]) -> String {
 #[cfg(any(target_os = "android", test))]
 #[path = "raw/widget_diff.rs"]
 pub(crate) mod diff;
+// A repeated touch callback usually targets the same live declaration.
+// Its mount owns the memo, so replacing that declaration cannot reuse it.
+#[cfg(any(target_os = "android", test))]
+#[derive(Default)]
+pub(crate) struct PointerMemo(std::cell::Cell<Option<(i32, bool)>>);
+
+#[cfg(any(target_os = "android", test))]
+impl PointerMemo {
+    pub(crate) fn get(&self, id: i32, resolve: impl FnOnce() -> bool) -> bool {
+        if let Some((last, enabled)) = self.0.get() {
+            if id == last { return enabled; }
+        }
+        let enabled = resolve();
+        self.0.set(Some((id, enabled)));
+        enabled
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn pointer_memo_reuses_one_id_and_never_survives_a_new_mount() {
+    use std::cell::Cell;
+    let calls = Cell::new(0);
+    let memo = PointerMemo::default();
+    let read = |value| { calls.set(calls.get()+1); value };
+    assert!(memo.get(7, || read(true)));
+    for _ in 0..1000 { assert!(memo.get(7, || panic!("cached ID"))); }
+    assert!(!memo.get(8, || read(false)));
+    assert!(!memo.get(8, || panic!("cached negative ID")));
+    assert!(memo.get(7, || read(true)));
+    assert_eq!(calls.get(), 3);
+    // A fresh mount (including one with the same ID) starts empty.
+    let replacement = PointerMemo::default();
+    assert!(!replacement.get(7, || read(false)));
+    assert_eq!(calls.get(), 4);
+    // The original memo can still accompany the original tree if mount
+    // preparation failed before a replacement was published.
+    assert!(memo.get(7, || panic!("restored original declaration")));
+}
+
 #[cfg(any(target_os = "android", test))]
 #[path = "raw/widget_outline.rs"]
 pub(crate) mod outline;

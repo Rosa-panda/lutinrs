@@ -558,6 +558,10 @@ mod java_surface_texture;
 #[cfg(target_os = "android")]
 pub use java_surface_texture::AppSurfaceTextureProducer;
 
+#[cfg(any(target_os = "android", test))]
+mod widget_row_layout;
+#[cfg(any(target_os = "android", test))]
+mod widget_list_count;
 #[cfg(target_os = "android")]
 mod widgets;
 #[cfg(target_os = "android")]

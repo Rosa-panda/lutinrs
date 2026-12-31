@@ -92,6 +92,58 @@ pub struct YuvPlane<'a> {
     pixel_stride: usize,
 }
 
+// Public-row iteration has its own explicit nth so seeking does not
+// fall through Iterator's repeated next() path for a dynamic stride.
+struct ActiveRowSamples<'a> {
+    bytes: &'a [MaybeUninit<u8>],
+    pixels: core::ops::Range<usize>,
+    stride: usize,
+}
+impl ActiveRowSamples<'_> {
+    #[inline]
+    fn get(&self, x: usize) -> u8 {
+        // SAFETY: the checked row and its pixel range select only initialized
+        // active samples. A stride never reads its intervening bytes.
+        unsafe { self.bytes[x * self.stride].assume_init() }
+    }
+}
+impl Iterator for ActiveRowSamples<'_> {
+    type Item = u8;
+    #[inline]
+    fn next(&mut self) -> Option<u8> {
+        let x = self.pixels.next()?;
+        Some(self.get(x))
+    }
+    #[inline]
+    fn nth(&mut self, n: usize) -> Option<u8> {
+        let x = self.pixels.nth(n)?;
+        Some(self.get(x))
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.pixels.size_hint()
+    }
+    fn count(self) -> usize {
+        self.pixels.len()
+    }
+    fn last(self) -> Option<u8> {
+        (!self.pixels.is_empty()).then(|| self.get(self.pixels.end - 1))
+    }
+    fn fold<B, F>(self, init: B, f: F) -> B where F: FnMut(B, u8) -> B {
+        if self.pixels.is_empty() {
+            return init;
+        }
+        // Preserve the existing efficient strided bulk iteration for
+        // sequential consumers; only seeking needs the direct index path.
+        let start = self.pixels.start * self.stride;
+        let end = (self.pixels.end - 1) * self.stride + 1;
+        self.bytes[start..end].iter().step_by(self.stride)
+            // SAFETY: the remaining range selects only active samples.
+            .map(|byte| unsafe { byte.assume_init() }).fold(init, f)
+    }
+}
+impl ExactSizeIterator for ActiveRowSamples<'_> {}
+impl core::iter::FusedIterator for ActiveRowSamples<'_> {}
+
 impl<'a> YuvPlane<'a> {
     pub fn width(&self) -> usize {
         self.width
@@ -102,11 +154,24 @@ impl<'a> YuvPlane<'a> {
     }
 
     pub fn sample(&self, x: usize, y: usize) -> Option<u8> {
-        self.row(y)?.nth(x)
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        // The plane constructor validated the largest active offset and
+        // both strides. Random access does not need to form a whole-row
+        // iterator, and this offset cannot name padding.
+        let offset = y * self.row_stride + x * self.pixel_stride;
+        // SAFETY: exactly one active, previously validated sample.
+        self.bytes.get(offset).map(|byte| unsafe { byte.assume_init() })
     }
 
     pub fn row(&self, y: usize) -> Option<impl ExactSizeIterator<Item = u8> + 'a> {
-        self.row_with_stride::<0>(y)
+        if y >= self.height { return None; }
+        let start = y * self.row_stride;
+        let stride = self.pixel_stride;
+        let count = (self.width - 1) * stride + 1;
+        let bytes = self.bytes.get(start..start + count)?;
+        Some(ActiveRowSamples { bytes, pixels: 0..self.width, stride })
     }
 
     // A nonzero const stride is selected only after the view's actual
@@ -1008,6 +1073,81 @@ fn specialized_row_strides_match_reference_for_all_crop_phases() {
                             assert_eq!(actual, expected);
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn direct_sample_matches_strided_rows_without_accessing_padding() {
+    for pixel_stride in [1,2,3,5] {
+        for left in 0..4 {
+            for top in 0..3 {
+                let (width,height) = (17,9);
+                let row_stride = (left + width) * pixel_stride + 11;
+                // Only selected sample bytes are initialized. Interleaved
+                // neighbors, row padding and the left/top margin are not.
+                let mut bytes = vec![MaybeUninit::uninit(); (top+height)*row_stride];
+                for y in 0..height {
+                    for x in 0..width {
+                        bytes[(top+y)*row_stride + (left+x)*pixel_stride]
+                            .write(((y*width+x)%251) as u8);
+                    }
+                }
+                let view = plane(YuvCrop {left, top, right:left+width,bottom:top+height},
+                    PlaneStorage {bytes:&bytes,row_stride,pixel_stride}).unwrap();
+                for y in (0..=height).chain([usize::MAX]) {
+                    for x in (0..=width).chain([usize::MAX]) {
+                        assert_eq!(view.sample(x,y), view.row(y).and_then(|mut row| row.nth(x)));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn active_row_skip_preserves_remaining_length_and_initialized_stride() {
+    for pixel_stride in [1,2,3,5] {
+        for left in 0..4 {
+            for top in 0..3 {
+                let (width,height) = (17,9);
+                let row_stride = (left + width) * pixel_stride + 11;
+                let mut bytes = vec![MaybeUninit::uninit(); (top+height)*row_stride];
+                for y in 0..height {
+                    for x in 0..width {
+                        bytes[(top+y)*row_stride + (left+x)*pixel_stride].write(((y*width+x)%251) as u8);
+                    }
+                }
+                let view = plane(YuvCrop {left,top,right:left+width,bottom:top+height},
+                    PlaneStorage {bytes:&bytes,row_stride,pixel_stride}).unwrap();
+                assert!(view.row(height).is_none());
+                for y in 0..height {
+                    let reference: Vec<_> = view.row_with_stride::<0>(y).unwrap().collect();
+                    assert_eq!(view.row(y).unwrap().collect::<Vec<_>>(), reference);
+                    for skip in (0..=width).chain([usize::MAX]) {
+                        let expected = reference.get(skip).copied();
+                        let remaining = &reference[skip.saturating_add(1).min(width)..];
+                        let after_skip = || {
+                            let mut it = view.row(y).unwrap();
+                            assert_eq!(it.len(), width);
+                            assert_eq!(it.nth(skip), expected);
+                            assert_eq!(it.len(), remaining.len());
+                            assert_eq!(it.size_hint(), (remaining.len(),Some(remaining.len())));
+                            it
+                        };
+                        assert_eq!(after_skip().collect::<Vec<_>>(), remaining);
+                        assert_eq!(after_skip().count(), remaining.len());
+                        assert_eq!(after_skip().last(), remaining.last().copied());
+                        assert_eq!(after_skip().map(usize::from).sum::<usize>(), remaining.iter().map(|&x|usize::from(x)).sum::<usize>());
+                    }
+                    let mut exhausted = view.row(y).unwrap();
+                    assert_eq!(exhausted.nth(usize::MAX),None);
+                    assert_eq!(exhausted.next(),None);
+                    assert_eq!(exhausted.nth(1),None);
                 }
             }
         }

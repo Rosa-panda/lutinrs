@@ -5,16 +5,22 @@ use crate::ui::{
     vector::Drawing,
     Picture,
 };
-use crate::ui::{Edges, InputType, SystemBars};
+use crate::ui::{Edges, InputType, PointerMemo, SystemBars};
 use std::collections::VecDeque;
 #[path = "widget_bars.rs"]
 mod bars;
 #[path = "widget_pages.rs"]
 mod pages;
 
+// A memo belongs to exactly one mounted declaration. The imperative
+// text, canvas and list-count writes below leave IDs, pointer and enabled
+// flags untouched; any replacement creates a fresh memo.
+type Mounted = (Global, Node, f32, f32, PointerMemo);
+
 #[derive(Default)]
 pub(super) struct State {
-    mounted: RefCell<Option<(Global, Node, f32, f32)>>,
+    mounted: RefCell<Option<Mounted>>,
+    text_writes: RefCell<diff::TextWriteMemo>,
     insets: std::cell::OnceCell<Global>,
     keyboard: Cell<bool>,
     icons: RefCell<VecDeque<(String, Option<Picture>)>>,
@@ -28,6 +34,43 @@ const GROUP: &CStr = c"android/view/ViewGroup";
 const BUTTON: &CStr = c"android/widget/Button";
 const PARAMS: &CStr = c"android/widget/LinearLayout$LayoutParams";
 const FRAME_PARAMS: &CStr = c"android/widget/FrameLayout$LayoutParams";
+
+// A reconciliation can touch hundreds of existing ViewGroup children.
+// Cache only these fixed SDK methods in one patch, retaining the class
+// local until all recursive calls and repairs have returned.
+#[derive(Clone, Copy)]
+enum GroupPatchMethod { Child, Remove, Add }
+impl GroupPatchMethod {
+    fn descriptor(self) -> (&'static CStr, &'static CStr, &'static str) {
+        match self {
+            Self::Child => (c"getChildAt", c"(I)Landroid/view/View;", "getChildAt"),
+            Self::Remove => (c"removeViewAt", c"(I)V", "UI method"),
+            Self::Add => (c"addView", c"(Landroid/view/View;I)V", "UI method"),
+        }
+    }
+}
+struct GroupPatchMethods<C, M> {
+    class: Option<C>,
+    methods: [Option<M>; 3],
+}
+impl<C, M: Copy> GroupPatchMethods<C, M> {
+    fn new() -> Self { Self { class: None, methods: [None; 3] } }
+    fn resolve<E>(
+        &mut self, op: GroupPatchMethod, find: impl FnOnce() -> std::result::Result<C, E>,
+        lookup: impl FnOnce(&C, &CStr, &CStr, &'static str) -> std::result::Result<M,E>,
+    ) -> std::result::Result<M,E> {
+        let slot = &mut self.methods[op as usize];
+        if let Some(method) = *slot { return Ok(method); }
+        let class = match &mut self.class {
+            Some(class) => class,
+            empty @ None => empty.insert(find()?),
+        };
+        let (name, sig, operation) = op.descriptor();
+        let method = lookup(class, name, sig, operation)?;
+        *slot = Some(method);
+        Ok(method)
+    }
+}
 
 // A mounted switch is reused only under the same density/theme. The
 // owned thumb has constant geometry/color. The track only varies with
@@ -80,7 +123,11 @@ fn unchanged_mount(previous: &Node, next: &Node, ops: &[Op<'_>], config: bool) -
 
 impl State {
     pub(super) fn pointer(&self,id:i32)->bool {
-        self.mounted.try_borrow().ok().and_then(|m|m.as_ref().and_then(|(_,root,..)|find(root,id).map(|n|n.pointer && n.enabled))).unwrap_or(false)
+        let Ok(mounted) = self.mounted.try_borrow() else { return false; };
+        let Some((_, root, _, _, memo)) = mounted.as_ref() else { return false; };
+        // Keep the original first-preorder result and never consult the
+        // memo when the live declaration is unavailable or borrowed.
+        memo.get(id, || find(root,id).is_some_and(|n|n.pointer && n.enabled))
     }
     pub(super) fn search_button(&self, id: i32) -> Option<i32> {
         // Resolve against the current declaration, not the one that built the view.
@@ -124,11 +171,11 @@ impl State {
         }
     }
     pub(super) fn density(&self) -> Option<f32> {
-        self.mounted.try_borrow().ok()?.as_ref().map(|(_, _, density, _)| *density)
+        self.mounted.try_borrow().ok()?.as_ref().map(|(_, _, density, ..)| *density)
     }
     pub(super) fn canvas_density(&self, id: i32) -> Option<f32> {
         let mounted = self.mounted.try_borrow().ok()?;
-        let (_, tree, density, _) = mounted.as_ref()?;
+        let (_, tree, density, ..) = mounted.as_ref()?;
         (id > 0 && matches!(find(tree, id)?.kind, Kind::Canvas(Drawing::Dynamic(..))))
             .then_some(*density)
     }
@@ -150,7 +197,7 @@ impl State {
     pub(super) fn text_written(&self, id: i32, text: &str) {
         if let Ok(mut mounted) = self.mounted.try_borrow_mut() {
             if let Some((_, tree, ..)) = mounted.as_mut() {
-                diff::text_written(tree, id, text);
+                self.text_writes.borrow_mut().write(tree, id, text);
             }
         }
     }
@@ -159,6 +206,12 @@ fn target(n:&Node)->bool {n.touch_target || matches!(n.kind,Kind::Button|Kind::S
 fn target_size(n:&Node,v:i32)->i32 {if target(n)&&v>0 {v.max(48)}else{v}}
 fn light(bg: u32) -> bool {
     ((bg >> 16) & 255) * 299 + ((bg >> 8) & 255) * 587 + (bg & 255) * 114 > 150_000
+}
+
+// Both initial surface creation and recycled-row background changes must
+// use the same contrast-dependent elevation and DP-to-pixel calculation.
+pub(super) fn surface_elevation(shadow: f32, density: f32, bg: u32) -> f32 {
+    shadow * density * if light(bg) { 1. } else { 0.12 }
 }
 impl<'a, 't> Jni<'a, 't> {
     pub(super) fn description(&self,p:Obj,n:&Node)->Result<()> {
@@ -421,15 +474,19 @@ impl<'a, 't> Jni<'a, 't> {
         self.content(p, n)
     }
     fn child(&self, p: Obj, index: usize) -> Result<OwnedRef<'a, 't>> {
+        self.patch_child(&mut GroupPatchMethods::new(), p, index)
+    }
+    fn patch_method(&self, methods: &mut GroupPatchMethods<LocalClass<'a, 't>, Obj>, op: GroupPatchMethod) -> Result<Obj> {
+        methods.resolve(op, || self.0.find_class(GROUP),
+            |class, name, sig, operation| method_id(self.0, class, name, sig, operation))
+    }
+    fn patch_void(&self, methods: &mut GroupPatchMethods<LocalClass<'a, 't>, Obj>, p: Obj, op: GroupPatchMethod, args: &[JValue]) -> Result<()> {
+        let method = self.patch_method(methods, op)?;
+        self.call_resolved_void(p, method, args)
+    }
+    fn patch_child(&self, methods: &mut GroupPatchMethods<LocalClass<'a, 't>, Obj>, p: Obj, index: usize) -> Result<OwnedRef<'a, 't>> {
         let env = self.0;
-        let ty = env.find_class(GROUP)?;
-        let method = method_id(
-            env,
-            &ty,
-            c"getChildAt",
-            c"(I)Landroid/view/View;",
-            "getChildAt",
-        )?;
+        let method = self.patch_method(methods, GroupPatchMethod::Child)?;
         let table = env.ready_table()?;
         // SAFETY: the plan addresses only child slots of our own native ViewGroups.
         unsafe {
@@ -676,13 +733,13 @@ impl<'a, 't> Layout<'a, 't> {
                 }
             }
             Kind::List { count, .. } if !matches!(a.kind, Kind::List { count: n, .. } if n == *count) => {
-                self.frame().change_list(b.id, *count);
+                self.frame().patch_list_count(b.id, *count)?;
             }
             _ => {}
         }
         Ok(())
     }
-    fn apply(&self, p: Obj, frame: bool, n: &Node, ops: &[Op<'_>]) -> Result<()> {
+    fn apply(&self, p: Obj, frame: bool, n: &Node, ops: &[Op<'_>], methods: &mut GroupPatchMethods<LocalClass<'a, 't>, Obj>) -> Result<()> {
         let j = &self.j;
         let scroll = matches!(n.kind, Kind::Scroll | Kind::ScrollX);
         for op in ops {
@@ -690,33 +747,27 @@ impl<'a, 't> Layout<'a, 't> {
                 Op::Duplicate => report(j.0, &"Duplicate sibling key/ID; using position"),
                 Op::Set(a, b) => self.set(p, frame, a, b)?,
                 Op::Child(i, nested) => {
-                    self.apply(j.child(p, *i)?.ptr, scroll, &n.children[*i], nested)?
+                    self.apply(j.patch_child(methods, p, *i)?.ptr, scroll, &n.children[*i], nested, methods)?
                 }
                 Op::Insert(i, child) => self.add(p, scroll, child, *i as i32)?,
                 Op::Remove(i, old) => {
-                    let v = j.child(p, *i)?;
+                    let v = j.patch_child(methods, p, *i)?;
                     if j.focus_method(v.ptr, c"hasFocus")? {
                         self.frame().hide_keyboard();
                     }
                     self.screen.lists.remove(old);
                     self.screen.actions.remove(old);
-                    j.void(p, GROUP, c"removeViewAt", c"(I)V", &[int(*i as i32)])?;
+                    j.patch_void(methods, p, GroupPatchMethod::Remove, &[int(*i as i32)])?;
                 }
                 Op::Move(from, to) => {
-                    let v = j.child(p, *from)?;
+                    let v = j.patch_child(methods, p, *from)?;
                     let focus = if j.focus_method(v.ptr, c"hasFocus")? {
                         Some(j.object(v.ptr, VIEW, c"findFocus", c"()Landroid/view/View;")?)
                     } else {
                         None
                     };
-                    j.void(p, GROUP, c"removeViewAt", c"(I)V", &[int(*from as i32)])?;
-                    j.void(
-                        p,
-                        GROUP,
-                        c"addView",
-                        c"(Landroid/view/View;I)V",
-                        &[obj(v.ptr), int(*to as i32)],
-                    )?;
+                    j.patch_void(methods, p, GroupPatchMethod::Remove, &[int(*from as i32)])?;
+                    j.patch_void(methods, p, GroupPatchMethod::Add, &[obj(v.ptr), int(*to as i32)])?;
                     if let Some(focus) = focus {
                         j.focus_method(focus.ptr, c"requestFocus")?;
                     }
@@ -998,8 +1049,9 @@ impl<'a, 't> Frame<'a, 't> {
         };
         #[cfg(debug_assertions)]
         bars::check_ids(env, &node);
+        self.screen.layout.text_writes.borrow_mut().clear();
         let mut old = mounted.take();
-        let plan = old.as_ref().and_then(|(_, previous, density, font)| {
+        let plan = old.as_ref().and_then(|(_, previous, density, font, _)| {
             reconcile_plan(previous, &node, *density == metrics.density && *font == scale, config)
         });
         if old.as_ref().zip(plan.as_deref()).is_some_and(|((_, previous, ..), ops)| {
@@ -1008,8 +1060,8 @@ impl<'a, 't> Frame<'a, 't> {
             // No native setters, bar updates or configuration refreshes.
             // Preserve the mounted view and advance only its Rust description.
             drop(plan);
-            let (outer, _, density, font) = old.take().expect("checked mount");
-            mounted.replace(Some((outer, node, density, font)));
+            let (outer, _, density, font, _) = old.take().expect("checked mount");
+            mounted.replace(Some((outer, node, density, font, PointerMemo::default())));
             return Ok(());
         }
         // Prepare JNI refs only when a patch or a fresh mount needs them.
@@ -1052,8 +1104,9 @@ impl<'a, 't> Frame<'a, 't> {
                 let result = (|| -> Result<()> {
                     let container = outer.local(env)?;
                     if !ops.is_empty() {
-                        let root = self.j.child(container.0.ptr, 0)?;
-                        layout.apply(root.ptr, true, &node, &ops)?;
+                        let mut methods = GroupPatchMethods::new();
+                        let root = self.j.patch_child(&mut methods, container.0.ptr, 0)?;
+                        layout.apply(root.ptr, true, &node, &ops, &mut methods)?;
                     }
                     if previous.background != node.background
                         || previous.bars != node.bars
@@ -1068,8 +1121,8 @@ impl<'a, 't> Frame<'a, 't> {
                 })();
                 match result {
                     Ok(()) => {
-                        let (outer, _, density, font) = old.take().expect("checked mount");
-                        mounted.replace(Some((outer, node, density, font)));
+                        let (outer, _, density, font, _) = old.take().expect("checked mount");
+                        mounted.replace(Some((outer, node, density, font, PointerMemo::default())));
                         return Ok(());
                     }
                     Err(e) => report(env, &e), // Repair a partially applied patch with a clean mount.
@@ -1126,7 +1179,7 @@ impl<'a, 't> Frame<'a, 't> {
                 report(env, &e);
             }
         }
-        mounted.replace(Some((global, node, metrics.density, scale)));
+        mounted.replace(Some((global, node, metrics.density, scale, PointerMemo::default())));
         self.paint_bars(mounted.borrow().as_ref().unwrap().0.local(env)?.0.ptr, bars)
     }
 }
@@ -1217,4 +1270,40 @@ fn switch_keeps_owned_drawables_until_their_visual_spec_changes() {
             }
         }
     }
+}
+
+
+#[cfg(test)]
+#[test]
+fn group_patch_method_cache_keeps_exact_descriptors_and_retries_failures() {
+    use std::{cell::Cell, rc::Rc};
+    struct Class(Rc<Cell<usize>>);
+    impl Drop for Class { fn drop(&mut self) { self.0.set(self.0.get()+1); } }
+    let finds = Cell::new(0);
+    let ids = Cell::new(0);
+    let drops = Rc::new(Cell::new(0));
+    let find = || { finds.set(finds.get()+1); Ok::<_, ()>(Class(drops.clone())) };
+    let lookup = |_: &Class, name: &CStr, sig: &CStr, operation: &'static str| {
+        ids.set(ids.get()+1);
+        Ok::<_, ()>(match (name.to_bytes(), sig.to_bytes(), operation) {
+            (b"getChildAt", b"(I)Landroid/view/View;", "getChildAt") => 1,
+            (b"removeViewAt", b"(I)V", "UI method") => 2,
+            (b"addView", b"(Landroid/view/View;I)V", "UI method") => 3,
+            _ => panic!("unexpected ViewGroup patch descriptor"),
+        })
+    };
+    let mut methods = GroupPatchMethods::new();
+    assert_eq!(methods.resolve(GroupPatchMethod::Child, || Err::<Class,_>(()), lookup), Err(()));
+    assert_eq!(methods.resolve(GroupPatchMethod::Child, find, |_,_,_,_|Err::<i32,_>(())), Err(()));
+    for _ in 0..1000 {
+        for (op, expected) in [(GroupPatchMethod::Child,1),(GroupPatchMethod::Remove,2),(GroupPatchMethod::Add,3)] {
+            assert_eq!(methods.resolve(op, find, lookup), Ok(expected));
+        }
+    }
+    assert_eq!((finds.get(), ids.get(), drops.get()), (1,3,0));
+    drop(methods);
+    assert_eq!(drops.get(), 1);
+    let mut second = GroupPatchMethods::new();
+    assert_eq!(second.resolve(GroupPatchMethod::Add, find, lookup), Ok(3));
+    assert_eq!((finds.get(), ids.get()), (2,4));
 }
