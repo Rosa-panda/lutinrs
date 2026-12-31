@@ -371,6 +371,9 @@ mod tests {
         let index = index();
         for (query, expected) in [
             ("record audio", "audio::VoiceInput"),
+            ("audio mixing", "audio::mix_stereo_pcm16"),
+            ("join H.264 clips", "native::AvcSequence"),
+            ("render RGBA frames", "native::encode_rgba_avc"),
             ("pick a file", "ui::Ui::open_document"),
             ("save a file where the user wants", "ui::Ui::export_document"),
             ("intercept traffic", "native::tun_relay"),

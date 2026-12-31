@@ -176,6 +176,10 @@ pub use media_codec::{
 mod avc_preview;
 #[cfg(all(feature = "media-codec", target_os = "android"))]
 pub use avc_preview::{AvcPreview, AvcPreviewFrame};
+#[cfg(all(feature = "media-codec", target_os = "android"))]
+mod avc_sequence;
+#[cfg(all(feature = "media-codec", target_os = "android"))]
+pub use avc_sequence::{AvcSegment, AvcSequence};
 mod font_text;
 pub use font_text::{FontText, FontTextError};
 #[cfg(target_os = "android")]
