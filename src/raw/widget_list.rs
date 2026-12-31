@@ -42,7 +42,8 @@ fn keep(view: &OwnedRef<'_, '_>) -> Result<Global> {
         .map(VmGlobalInstance)
 }
 fn same(env: &Env<'_>, global: &Global, value: Obj) -> Result<bool> {
-    unsafe { env.is_same_object(global.local(env)?.0.ptr, value) }
+    // SAFETY: value is a live View or listener passed to this JNI callback.
+    unsafe { global.same_live_object(env, value) }
 }
 fn native(
     name: &'static CStr,

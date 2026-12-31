@@ -816,6 +816,20 @@ impl VmGlobalInstance<'_, '_> {
     ) -> Result<LocalInstance<'env, 'thread>, Error> {
         self.0.local(env).map(LocalInstance)
     }
+    /// Compare this owned strong global with a live same-VM callback object.
+    /// No local promotion is necessary for IsSameObject.
+    ///
+    /// # Safety
+    /// `value` must be a live strong JNI reference usable by this env.
+    #[cfg(any(target_os = "android", test))]
+    unsafe fn same_live_object(&self, env: &Env<'_>, value: NonNull<c_void>) -> Result<bool, Error> {
+        self.0.vm.check_env(env)?;
+        let global = self.0.ptr.ok_or(Error::NullResult("closed global reference"))?;
+        // SAFETY: this guard retains a strong global from this VM until
+        // the call ends; the caller guarantees the other live reference.
+        unsafe { env.is_same_object(global, value) }
+    }
+
     /// Release the global reference explicitly. Not a callback cancellation.
     pub fn close(self) -> Result<(), Error> {
         self.0.close()
@@ -2467,6 +2481,66 @@ mod tests {
         let env = unsafe { Env::from_raw(core::ptr::addr_of_mut!(raw).cast()) }.unwrap();
         assert!(matches!(unsafe { env.try_promote_global_ref(simulated) }, Err(Error::PendingException)));
         assert_eq!(DELETED.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn strong_global_identity_skips_local_promotion_and_checks_vm_and_exceptions() {
+        use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
+        static CURRENT_VM: AtomicPtr<RawVm> = AtomicPtr::new(core::ptr::null_mut());
+        static COMPARES: AtomicUsize = AtomicUsize::new(0);
+        static PENDING: AtomicBool = AtomicBool::new(false);
+        static FAIL_COMPARE: AtomicBool = AtomicBool::new(false);
+        unsafe extern "system" fn vm_of(_: *mut RawEnv, out: *mut *mut RawVm) -> i32 {
+            unsafe { out.write(CURRENT_VM.load(Ordering::Relaxed)) };
+            0
+        }
+        unsafe extern "system" fn exception(_: *mut RawEnv) -> u8 {
+            u8::from(PENDING.load(Ordering::Relaxed))
+        }
+        unsafe extern "system" fn same(_: *mut RawEnv, first: *mut c_void, second: *mut c_void) -> u8 {
+            COMPARES.fetch_add(1, Ordering::Relaxed);
+            if FAIL_COMPARE.load(Ordering::Relaxed) { PENDING.store(true, Ordering::Relaxed); }
+            u8::from(first == second)
+        }
+        // These are mock VM and JNI tables; no JNI handle leaves this test.
+        let invoke: InvokeInterface = unsafe { core::mem::zeroed() };
+        let mut raw_vm: RawVm = &invoke;
+        let mut other_vm: RawVm = &invoke;
+        let vm = Vm { ptr: NonNull::from(&mut raw_vm), _lifetime: PhantomData };
+        CURRENT_VM.store(&mut raw_vm, Ordering::Relaxed);
+        let mut table: NativeInterface = unsafe { core::mem::zeroed() };
+        table.get_java_vm = Some(vm_of);
+        table.exception_check = Some(exception);
+        table.is_same_object = Some(same);
+        // Deliberately leave NewLocalRef/DeleteLocalRef absent.
+        let mut raw: RawEnv = &table;
+        let env = unsafe { Env::from_raw(core::ptr::addr_of_mut!(raw).cast()) }.unwrap();
+        let mut first = 0u8;
+        let mut second = 0u8;
+        let first = NonNull::from(&mut first).cast();
+        let second = NonNull::from(&mut second).cast();
+        let mut global = core::mem::ManuallyDrop::new(VmGlobalInstance(VmOwnedRef {
+            vm: &vm, ptr: Some(first), kind: GlobalRefKind::Strong,
+        }));
+        assert!(unsafe { global.same_live_object(&env, first) }.unwrap());
+        assert!(!unsafe { global.same_live_object(&env, second) }.unwrap());
+        assert_eq!(COMPARES.load(Ordering::Relaxed), 2);
+        CURRENT_VM.store(&mut other_vm, Ordering::Relaxed);
+        assert!(matches!(unsafe { global.same_live_object(&env, first) }, Err(Error::WrongVm)));
+        CURRENT_VM.store(&mut raw_vm, Ordering::Relaxed);
+        PENDING.store(true, Ordering::Relaxed);
+        assert!(matches!(unsafe { global.same_live_object(&env, first) }, Err(Error::PendingException)));
+        assert_eq!(COMPARES.load(Ordering::Relaxed), 2);
+        PENDING.store(false, Ordering::Relaxed);
+        FAIL_COMPARE.store(true, Ordering::Relaxed);
+        assert!(matches!(unsafe { global.same_live_object(&env, first) }, Err(Error::PendingException)));
+        assert_eq!(COMPARES.load(Ordering::Relaxed), 3);
+        PENDING.store(false, Ordering::Relaxed);
+        FAIL_COMPARE.store(false, Ordering::Relaxed);
+        global.0.ptr = None;
+        assert!(matches!(unsafe { global.same_live_object(&env, first) }, Err(Error::NullResult("closed global reference"))));
+        assert_eq!(COMPARES.load(Ordering::Relaxed), 3);
+        CURRENT_VM.store(core::ptr::null_mut(), Ordering::Relaxed);
     }
 
     #[test]
