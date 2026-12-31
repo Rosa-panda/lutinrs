@@ -52,6 +52,38 @@ pub(crate) enum Shape {
 /// `(left,top,width,height)`, text origins are on the baseline.
 #[derive(Clone,Debug,PartialEq)]
 pub struct Canvas { pub(crate) width:f32,pub(crate) height:f32,pub(crate) shapes:Vec<Shape> }
+// Keep only the empty allocation, never the strings, paths, or line
+// buffers owned by the previous draw. One bounded scratch per screen.
+// The slot is empty while the app callback and JNI run, so nested draws
+// can use their own storage without borrowing across either boundary.
+#[derive(Default)]
+pub(crate) struct ShapeScratch(std::cell::RefCell<Vec<Shape>>);
+
+impl ShapeScratch {
+    const MAX_BYTES: usize = 64 * 1024;
+
+    pub(crate) fn begin(&self, width: f32, height: f32) -> Canvas {
+        Canvas { width, height, shapes: std::mem::take(&mut *self.0.borrow_mut()) }
+    }
+
+    pub(crate) fn recycle(&self, mut canvas: Canvas) {
+        canvas.shapes.clear();
+        let capacity = canvas.shapes.capacity();
+        if capacity == 0 || capacity > Self::MAX_BYTES / std::mem::size_of::<Shape>() {
+            return;
+        }
+        let mut available = self.0.borrow_mut();
+        // A nested draw may already have returned useful storage.
+        if capacity > available.capacity() {
+            *available = canvas.shapes;
+        }
+    }
+
+    pub(crate) fn reset(&self) {
+        *self.0.borrow_mut() = Vec::new();
+    }
+}
+
 impl Canvas {
     pub fn size(&self)->(f32,f32){(self.width,self.height)}
     /// Consecutive segments with the same paint share one native draw call.
@@ -172,5 +204,49 @@ mod polyline_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod shape_scratch_tests {
+    use super::*;
+
+    #[test]
+    fn reuses_only_empty_bounded_storage_and_allows_nested_draws() {
+        let scratch = ShapeScratch::default();
+        let mut outer = scratch.begin(20., 30.);
+        let path = Path::svg("M 0 0 L 1 2").unwrap();
+        for _ in 0..100 {
+            outer.circle((1., 2.), 3., 4);
+        }
+        outer.text((1., 2.), "a prior frame", 12., 4);
+        outer.path(&path, Paint::Fill(4));
+        let cap = outer.shapes.capacity();
+        let pointer = outer.shapes.as_ptr();
+        let mut nested = scratch.begin(2., 3.);
+        assert_eq!(nested.size(), (2., 3.));
+        assert!(nested.shapes.is_empty());
+        nested.rect((1., 2., 3., 4.), 5);
+        scratch.recycle(nested);
+        // Simulate a failed renderer after it has consumed one shape.
+        let first = outer.shapes.drain(..).next();
+        assert!(matches!(first, Some(Shape::Circle(..))));
+        scratch.recycle(outer);
+        let mut next = scratch.begin(200., 300.);
+        assert_eq!(next.size(), (200., 300.));
+        assert!(next.shapes.is_empty());
+        assert_eq!(next.shapes.capacity(), cap);
+        assert_eq!(next.shapes.as_ptr(), pointer);
+        next.text((1., 2.), "discard before drawing", 13., 4);
+        scratch.recycle(next);
+        let mut huge = scratch.begin(1., 1.);
+        huge.shapes.reserve(ShapeScratch::MAX_BYTES / std::mem::size_of::<Shape>() + 1);
+        scratch.recycle(huge);
+        assert_eq!(scratch.begin(1., 1.).shapes.capacity(), 0);
+        let mut reusable = scratch.begin(1., 1.);
+        reusable.circle((0., 0.), 1., 2);
+        scratch.recycle(reusable);
+        scratch.reset();
+        assert_eq!(scratch.begin(1., 1.).shapes.capacity(), 0);
     }
 }

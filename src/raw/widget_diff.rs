@@ -27,7 +27,7 @@ pub(crate) enum Op<'a> {
     Move(usize, usize),
     Duplicate,
 }
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
 enum Identity<'a> {
     Key(&'a str),
     Id(i32),
@@ -149,8 +149,87 @@ fn aligned_duplicates(nodes: &[Node]) -> bool {
             })
         });
     }
-    let mut seen = HashSet::new();
-    nodes.iter().filter_map(identity).any(|id| !seen.insert(id))
+    // Sequential IDs and ordered keys are common in unchanged forms.
+    // Strict monotonicity proves uniqueness without hashing or allocation.
+    // Anonymous nodes do not participate in duplicate diagnostics.
+    use std::cmp::Ordering;
+    let mut ids = nodes.iter().filter_map(identity);
+    let Some(mut previous) = ids.next() else { return false };
+    let Some(next) = ids.next() else { return false };
+    let direction = previous.cmp(&next);
+    if direction == Ordering::Equal { return true; }
+    previous = next;
+    for id in ids {
+        match previous.cmp(&id) {
+            Ordering::Equal => return true,
+            order if order == direction => previous = id,
+            _ => {
+                // Unordered lists must still catch duplicates anywhere,
+                // including in the already-inspected prefix.
+                let mut seen = HashSet::new();
+                return nodes.iter().filter_map(identity).any(|id| !seen.insert(id));
+            }
+        }
+    }
+    false
+}
+
+// Once selected children are moved into the finished prefix, the remaining
+// old indices stay in their original sorted order. A Fenwick prefix sum
+// over those indices gives exactly the old position/rotation offset.
+struct RemainingRanks {
+    counts: Vec<usize>,
+}
+impl RemainingRanks {
+    fn new(len: usize) -> Self {
+        // Every entry starts present; each Fenwick node holds its low-bit span.
+        Self { counts: (1..=len).map(usize::isolate_lowest_one).collect() }
+    }
+
+    fn take(&mut self, position: usize) -> usize {
+        let mut offset = 0;
+        let mut i = position;
+        while i != 0 {
+            offset += self.counts[i - 1];
+            i &= i - 1;
+        }
+        let mut i = position + 1;
+        while i <= self.counts.len() {
+            self.counts[i - 1] -= 1;
+            i += i.isolate_lowest_one();
+        }
+        offset
+    }
+}
+
+// Cold continuation after the direct loop has already done several
+// list-lengths of position searches/rotations. The unprocessed suffix is
+// sorted, because moving an element to the front never reorders the rest.
+#[cold]
+#[inline(never)]
+fn finish_ranked_reorder<'a>(
+    a: &'a [Node],
+    b: &'a [Node],
+    remaining: &[usize],
+    sources: impl Iterator<Item = (usize, Option<usize>)>,
+    ops: &mut Vec<Op<'a>>,
+) {
+    let mut ranks = RemainingRanks::new(remaining.len());
+    for (i, src) in sources {
+        let Some(j) = src else {
+            ops.push(Op::Insert(i, &b[i]));
+            continue;
+        };
+        let position = remaining.binary_search(&j).unwrap();
+        let offset = ranks.take(position);
+        if offset != 0 {
+            ops.push(Op::Move(i + offset, i));
+        }
+        let nested = diff(&a[j], &b[i]);
+        if !nested.is_empty() {
+            ops.push(Op::Child(i, nested));
+        }
+    }
 }
 
 fn diff<'a>(old: &'a Node, new: &'a Node) -> Vec<Op<'a>> {
@@ -217,21 +296,36 @@ fn diff<'a>(old: &'a Node, new: &'a Node) -> Vec<Op<'a>> {
         .filter_map(|(i, keep)| keep.then_some(i))
         .collect();
     let mut cursor = 0;
-    for (i, src) in sources.into_iter().enumerate() {
+    let mut movement = 0usize;
+    let budget = live.len().saturating_mul(4);
+    let mut pending = sources.into_iter().enumerate();
+    for (i, src) in pending.by_ref() {
         let Some(j) = src else {
             ops.push(Op::Insert(i, &b[i]));
             continue;
         };
-        if live[cursor] != j {
+        let activate = if live[cursor] != j {
             let offset = live[cursor..].iter().position(|&v| v == j).unwrap();
             live[cursor..=cursor + offset].rotate_right(1);
             ops.push(Op::Move(i + offset, i));
-        }
+            movement = movement.saturating_add(offset);
+            movement > budget && live.len() - cursor > 64
+        } else {
+            false
+        };
         cursor += 1;
         let nested = diff(&a[j], &b[i]);
         if !nested.is_empty() {
             ops.push(Op::Child(i, nested));
         }
+        if activate {
+            break;
+        }
+    }
+    // If the direct loop activated the rank path, its last iteration always
+    // leaves at least 64 kept children. Otherwise the iterator is exhausted.
+    if cursor < live.len() {
+        finish_ranked_reorder(a, b, &live[cursor..], pending, &mut ops);
     }
     ops
 }
@@ -289,6 +383,75 @@ mod tests {
             ]
         ));
     }
+    #[test]
+    fn remaining_sibling_ranks_preserve_rotation_offsets() {
+        let mut seed = 0x729a_b187_u32;
+        for count in [0, 1, 8, 63, 64, 65, 128, 256, 1024] {
+            let initial: Vec<_> = (0..count).map(|i| i * 3 + 1).collect();
+            for mode in 0..12 {
+                let mut target = initial.clone();
+                match mode {
+                    0 => {}
+                    1 => target.reverse(),
+                    2 if count > 0 => target.rotate_left(1),
+                    3 => {
+                        for pair in target.as_chunks_mut::<2>().0 { pair.swap(0, 1); }
+                    }
+                    _ => {
+                        for i in (1..target.len()).rev() {
+                            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                            target.swap(i, (seed as usize) % (i + 1));
+                        }
+                    }
+                }
+                let mut expected = initial.clone();
+                let mut ranks = RemainingRanks::new(initial.len());
+                for source in target {
+                    let rank = expected.iter().position(|&v| v == source).unwrap();
+                    expected.remove(rank);
+                    let position = initial.binary_search(&source).unwrap();
+                    assert_eq!(ranks.take(position), rank, "count {count}, mode {mode}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn large_mixed_sibling_reorder_preserves_remove_insert_move_and_set_order() {
+        let old = root((0..512).map(|i| Node::text("old").key(i)).collect());
+        let mut desired: Vec<_> = (0..512).rev().filter(|i| i % 7 != 0).map(Some).collect();
+        for i in (0..desired.len()).step_by(11).rev() { desired.insert(i, None); }
+        let new = root(desired.iter().enumerate().map(|(i, source)| {
+            match source {
+                Some(j) => Node::text(if j % 17 == 0 { "changed" } else { "old" }).key(j),
+                None => Node::text("new").key(1_000 + i),
+            }
+        }).collect());
+        let mut expected = Vec::new();
+        for j in (0..512).rev() {
+            if j % 7 == 0 { expected.push((0, j, 0)); }
+        }
+        let mut live: Vec<_> = (0..512).filter(|j| j % 7 != 0).collect();
+        for (i, source) in desired.into_iter().enumerate() {
+            if let Some(j) = source {
+                let offset = live.iter().position(|&v| v == j).unwrap();
+                live.remove(offset);
+                if offset != 0 { expected.push((2, i + offset, i)); }
+                if j % 17 == 0 { expected.push((3, i, 0)); }
+            } else {
+                expected.push((1, i, 0));
+            }
+        }
+        let actual: Vec<_> = plan(&old, &new).unwrap().iter().map(|op| match op {
+            Op::Remove(i, _) => (0, *i, 0),
+            Op::Insert(i, _) => (1, *i, 0),
+            Op::Move(from, to) => (2, *from, *to),
+            Op::Child(i, nested) if matches!(nested.as_slice(), [Op::Set(..)]) => (3, *i, 0),
+            other => panic!("unexpected operation {other:?}"),
+        }).collect();
+        assert_eq!(actual, expected);
+    }
+
     #[test]
     fn duplicate_keys_are_positional_and_scoped_to_siblings() {
         let a = root(vec![Node::text("a").key(1), Node::text("b").key(1)]);
@@ -393,4 +556,39 @@ fn positional_control_proof_preserves_original_navigation_heuristic() {
     let sparse=Node::column((0..1000).map(|i|Node::space().id(if i%100==0 {1} else {0})).collect());
     assert!(!same_control_ids(&sparse,&sparse));
     assert!(!navigation(&sparse,&sparse));
+}
+
+#[cfg(test)]
+#[test]
+fn aligned_ordered_identity_shortcut_keeps_duplicate_diagnostics() {
+    let variants = [
+        Node::text("anonymous"),
+        Node::text("id").id(1),
+        Node::text("id").id(2),
+        Node::text("key").key("1"),
+        Node::text("key").key("2"),
+    ];
+    let reference = |nodes: &[Node]| {
+        let mut seen = HashSet::new();
+        nodes.iter().filter_map(identity).any(|id| !seen.insert(id))
+    };
+    // Length > 8 exercises the monotone and fallback lanes. Anonymous
+    // entries are interleaved, and numeric and string identity domains
+    // stay distinct even when their written values match.
+    for code in 0..5usize.pow(6) {
+        let mut code = code;
+        let mut nodes = vec![variants[0].clone(); 3];
+        for _ in 0..6 {
+            nodes.push(variants[code % 5].clone());
+            code /= 5;
+        }
+        assert_eq!(aligned_duplicates(&nodes), reference(&nodes));
+    }
+    let sorted: Vec<_> = (1..=100).map(|id| Node::text("row").id(id)).collect();
+    let mut reverse = sorted.clone();
+    reverse.reverse();
+    assert!(!aligned_duplicates(&sorted));
+    assert!(!aligned_duplicates(&reverse));
+    reverse[90] = reverse[7].clone();
+    assert!(aligned_duplicates(&reverse));
 }

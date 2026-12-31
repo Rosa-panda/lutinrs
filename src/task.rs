@@ -149,6 +149,7 @@ pub struct Task<T, P = ()> {
     control: Arc<Control>,
     progress: Arc<Mutex<Option<P>>>,
     result: mpsc::Receiver<T>,
+    terminal_delivered: AtomicBool,
 }
 impl<T: Send + 'static, P: Send + 'static> Task<T, P> {
     /// Fails only when the system cannot start another thread.
@@ -187,19 +188,37 @@ impl<T: Send + 'static, P: Send + 'static> Task<T, P> {
             control,
             progress,
             result,
+            terminal_delivered: AtomicBool::new(false),
         })
     }
-    /// The result once finished. Never blocks. Take it only once.
+    /// Deliver the terminal result once. Never blocks. None means the
+    /// worker is still pending or its terminal result was already taken.
     pub fn poll(&self) -> Option<Result<T, TaskLost>> {
-        match self.result.try_recv() {
+        // Receiver is !Sync, so calls on this Task cannot race. Remember
+        // consumption separately from channel state: disconnected after
+        // a successful receive is not a lost worker.
+        if self.terminal_delivered.load(Ordering::Relaxed) {
+            return None;
+        }
+        let outcome = match self.result.try_recv() {
             Ok(value) => Some(Ok(value)),
             Err(TryRecvError::Empty) => None,
             Err(TryRecvError::Disconnected) => Some(Err(TaskLost)),
+        };
+        if outcome.is_some() {
+            self.terminal_delivered.store(true, Ordering::Relaxed);
         }
+        outcome
     }
-    /// Clear `slot` and return the result if its task has finished.
+    /// Clear a finished task from `slot`. Return its terminal result if
+    /// not already polled; a pending task remains in the slot.
     pub fn take(slot: &mut Option<Self>) -> Option<Result<T, TaskLost>> {
-        let result = slot.as_ref()?.poll()?;
+        let task = slot.as_ref()?;
+        if task.terminal_delivered.load(Ordering::Relaxed) {
+            *slot = None;
+            return None;
+        }
+        let result = task.poll()?;
         *slot = None;
         Some(result)
     }
@@ -300,6 +319,43 @@ mod tests {
         let task = Task::<u8>::spawn(waker, |_| panic!("expected by this test")).unwrap();
         until(|| (count.load(Ordering::SeqCst) == 2).then_some(()));
         assert_eq!(task.poll(), Some(Err(TaskLost)));
+    }
+
+    #[test]
+    fn terminal_poll_never_confuses_consumed_success_with_lost_worker() {
+        fn mailbox() -> (mpsc::SyncSender<u8>, Task<u8>) {
+            let (send, result) = mpsc::sync_channel(1);
+            (send, Task {
+                control: Arc::new(Control::default()),
+                progress: Arc::new(Mutex::new(None)),
+                result,
+                terminal_delivered: AtomicBool::new(false),
+            })
+        }
+        let (send, task) = mailbox();
+        assert_eq!(task.poll(), None);
+        send.send(7).unwrap();
+        drop(send);
+        assert_eq!(task.poll(), Some(Ok(7)));
+        assert_eq!(task.poll(), None);
+        assert_eq!(task.poll(), None);
+        let mut consumed = Some(task);
+        assert_eq!(Task::take(&mut consumed), None);
+        assert!(consumed.is_none());
+
+        let (send, lost) = mailbox();
+        assert_eq!(lost.poll(), None);
+        drop(send);
+        assert_eq!(lost.poll(), Some(Err(TaskLost)));
+        assert_eq!(lost.poll(), None);
+        assert_eq!(lost.poll(), None);
+
+        let (send, task) = mailbox();
+        send.send(9).unwrap();
+        drop(send);
+        let mut slot = Some(task);
+        assert_eq!(Task::take(&mut slot), Some(Ok(9)));
+        assert!(slot.is_none());
     }
 
     #[test]

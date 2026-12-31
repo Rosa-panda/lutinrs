@@ -94,11 +94,17 @@ impl AudioMediaClock {
             .frame_position
             .checked_sub(media_origin_frame)
             .ok_or(MediaClockError::BeforeMediaOrigin)?;
-        let ns = u128::from(frames) * 1_000_000_000 / u128::from(rate.get());
-        let elapsed = Duration::new(
-            u64::try_from(ns / 1_000_000_000).map_err(|_| MediaClockError::OutOfRange)?,
-            (ns % 1_000_000_000) as u32,
-        );
+        let rate = u64::from(rate.get());
+        const NANOS: u64 = 1_000_000_000;
+        // Normal stream positions fit in one native-width multiplication.
+        // For very long streams split whole seconds and residual frames
+        // before multiplying: residual < rate <= u32::MAX, so the product
+        // fits u64 and the quotient is strictly below one second.
+        let elapsed = if let Some(ns) = frames.checked_mul(NANOS) {
+            Duration::from_nanos(ns / rate)
+        } else {
+            Duration::new(frames / rate, ((frames % rate) * NANOS / rate) as u32)
+        };
         Ok(Self {
             media_at_sample: media_origin_pts
                 .checked_add(elapsed)
@@ -176,6 +182,40 @@ mod tests {
             clock.target_monotonic(Duration::ZERO, Duration::MAX),
             Err(MediaClockError::OutOfRange)
         );
+    }
+
+    #[test]
+    fn frame_duration_matches_wide_integer_reference_at_both_paths() {
+        fn check(frames: u64, rate: u32) {
+            let reference = u128::from(frames) * 1_000_000_000 / u128::from(rate);
+            let expected = Duration::new(
+                (reference / 1_000_000_000) as u64,
+                (reference % 1_000_000_000) as u32,
+            );
+            let sample = PlaybackTimestamp { frame_position: frames, monotonic_nanos: 17 };
+            let rate = NonZeroU32::new(rate).unwrap();
+            let clock = AudioMediaClock::new(sample, 0, Duration::ZERO, rate).unwrap();
+            assert_eq!(clock.media_at_sample, expected);
+            assert_eq!(clock.target_monotonic(expected, Duration::ZERO), Ok(Duration::from_nanos(17)));
+            let origin = Duration::MAX.checked_sub(expected).unwrap();
+            assert_eq!(AudioMediaClock::new(sample, 0, origin, rate).unwrap().media_at_sample, Duration::MAX);
+            if let Some(origin) = origin.checked_add(Duration::from_nanos(1)) {
+                assert_eq!(AudioMediaClock::new(sample, 0, origin, rate), Err(MediaClockError::OutOfRange));
+            }
+        }
+        const SWITCH: u64 = u64::MAX / 1_000_000_000;
+        for rate in [1, 8_000, 44_100, 48_000, 192_000, u32::MAX] {
+            for frames in [0, 1, u64::from(rate) - 1, u64::from(rate), SWITCH - 1, SWITCH, SWITCH + 1, u64::MAX] {
+                check(frames, rate);
+            }
+        }
+        let mut seed = 1_u64;
+        for _ in 0..10_000 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let rate = (seed as u32).max(1);
+            check(seed, rate);
+            check(seed >> 32, rate);
+        }
     }
 
     #[test]

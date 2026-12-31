@@ -388,6 +388,13 @@ impl<'a> Reader<'a> {
     }
 }
 
+// Byte comparison failures identify the side that could not be read.
+enum CompareFailure {
+    Left,
+    Right,
+    Work(io::Error),
+}
+
 struct Work<'a> {
     reader: Reader<'a>,
     cancel: &'a AtomicBool,
@@ -530,15 +537,17 @@ impl Work<'_> {
         Ok(())
     }
 
-    fn equal(&mut self, a: &mut File, b: &mut File, len: u64) -> io::Result<bool> {
-        a.rewind()?;
+    fn equal(
+        &mut self, a: &mut (impl Read + Seek), b: &mut impl Read, len: u64,
+    ) -> Result<bool, CompareFailure> {
+        a.rewind().map_err(|_| CompareFailure::Left)?;
         let mut left = len;
         while left != 0 {
             let size = left.min(BLOCK as u64);
-            self.charge(size * 2)?;
+            self.charge(size * 2).map_err(CompareFailure::Work)?;
             let n = size as usize;
-            a.read_exact(&mut self.left[..n])?;
-            b.read_exact(&mut self.right[..n])?;
+            a.read_exact(&mut self.left[..n]).map_err(|_| CompareFailure::Left)?;
+            b.read_exact(&mut self.right[..n]).map_err(|_| CompareFailure::Right)?;
             if self.left[..n] != self.right[..n] {
                 return Ok(false);
             }
@@ -547,7 +556,14 @@ impl Work<'_> {
         Ok(true)
     }
 
-    fn confirm(&mut self, mut items: &mut [Candidate]) -> io::Result<()> {
+    fn confirm(&mut self, items: &mut [Candidate]) -> io::Result<()> {
+        self.confirm_using(items, |work, a, b, len| work.equal(a, b, len))
+    }
+
+    fn confirm_using(
+        &mut self, mut items: &mut [Candidate],
+        mut equal: impl FnMut(&mut Self, &mut File, &mut File, u64) -> Result<bool, CompareFailure>,
+    ) -> io::Result<()> {
         // Bound even adversarial full-hash collisions. A hash is never
         // evidence of equality: only a successful byte comparison is.
         let mut comparisons = items.len() * 4;
@@ -578,21 +594,39 @@ impl Work<'_> {
                     other.valid = false;
                     continue;
                 };
-                let same = self.equal(&mut a, &mut b, first.stamp.len);
-                if self.exhausted {
-                    return Ok(());
-                }
-                if same.is_err() && first.verify(&a).is_err() {
-                    break;
-                }
-                if same.is_err() || other.verify(&b).is_err() {
-                    other.valid = false;
-                } else if matches!(same, Ok(true)) {
-                    rest.swap(i, matches);
-                    matches += 1;
+                match equal(self, &mut a, &mut b, first.stamp.len) {
+                    Err(CompareFailure::Work(error)) => {
+                        if self.exhausted {
+                            return Ok(());
+                        }
+                        return Err(error);
+                    }
+                    Err(CompareFailure::Left) => {
+                        // A read failure need not alter metadata. Retire
+                        // this failed anchor, not a healthy comparison peer.
+                        // Earlier provisional matches stay in rest and may
+                        // independently form their own group on the next pass.
+                        first.valid = false;
+                        break;
+                    }
+                    Err(CompareFailure::Right) => {
+                        if first.verify(&a).is_err() {
+                            first.valid = false;
+                            break;
+                        }
+                        other.valid = false;
+                    }
+                    Ok(same) => {
+                        if other.verify(&b).is_err() {
+                            other.valid = false;
+                        } else if same {
+                            rest.swap(i, matches);
+                            matches += 1;
+                        }
+                    }
                 }
             }
-            if first.verify(&a).is_err() {
+            if first.verify(&a).is_err() || !first.valid {
                 first.valid = false;
                 items = rest;
                 continue;
@@ -818,5 +852,131 @@ impl FileInventory {
             check(cancel)?;
         }
         Ok(report)
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod compare_tests {
+    use super::*;
+    use std::io::Cursor;
+
+    struct Faulty<R>(R);
+    impl<R> Read for Faulty<R> {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::from_raw_os_error(5)) // Synthetic EIO, no failing device.
+        }
+    }
+    impl<R: Seek> Seek for Faulty<R> {
+        fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> { self.0.seek(pos) }
+    }
+
+    fn work<'a>(root: &'a Path, cancel: &'a AtomicBool, progress: &'a mut dyn FnMut(u64,u64)) -> Work<'a> {
+        Work {
+            reader: Reader::new(root), cancel, progress,
+            total: 3, screened: 0, hash: RandomState::new(),
+            remaining: MAX_READ, exhausted: false, groups: 0,
+            left: vec![0; BLOCK], right: vec![0; BLOCK],
+        }
+    }
+
+    #[test]
+    fn compare_distinguishes_io_side_and_work_limit() {
+        let cancel = AtomicBool::new(false);
+        let mut progress = |_, _| {};
+        let mut work = work(Path::new(""), &cancel, &mut progress);
+        let data = b"same";
+        assert!(matches!(work.equal(&mut Faulty(Cursor::new(data)), &mut Cursor::new(data), 4), Err(CompareFailure::Left)));
+        assert!(matches!(work.equal(&mut Cursor::new(data), &mut Faulty(Cursor::new(data)), 4), Err(CompareFailure::Right)));
+        assert!(matches!(work.equal(&mut Cursor::new(data), &mut Cursor::new(data), 4), Ok(true)));
+        assert!(matches!(work.equal(&mut Cursor::new(data), &mut Cursor::new(b"diff"), 4), Ok(false)));
+        work.remaining = 7;
+        assert!(matches!(work.equal(&mut Cursor::new(data), &mut Cursor::new(data), 4), Err(CompareFailure::Work(_))));
+        assert!(work.exhausted);
+        assert_eq!(work.remaining, 7);
+        work.exhausted = false;
+        cancel.store(true, Ordering::Relaxed);
+        let error = work.equal(&mut Cursor::new(data), &mut Cursor::new(data), 4);
+        assert!(matches!(error, Err(CompareFailure::Work(e)) if e.kind() == io::ErrorKind::Interrupted));
+        assert!(!work.exhausted);
+        assert_eq!(work.remaining, 7);
+    }
+
+    #[test]
+    fn left_read_failure_preserves_healthy_peers_and_provisional_matches() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!("lutinrs-compare-eio-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        struct Clean(PathBuf);
+        impl Drop for Clean {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        let _cleanup = Clean(root.clone());
+        for name in ["a", "b", "c"] {
+            fs::write(root.join(name), b"same")?;
+        }
+        let candidates = || -> io::Result<Vec<Candidate>> {
+            ["a", "b", "c"].into_iter().map(|name| {
+                let path = Path::new(name).to_owned().into_boxed_path();
+                let stamp = stamp(&File::open(root.join(name))?)?;
+                Ok(Candidate { path, stamp, tag: 0, group: 0, valid: true })
+            }).collect()
+        };
+        let cancel = AtomicBool::new(false);
+        let mut progress = |_, _| {};
+        for fail_left in [true, false] {
+            let mut items = candidates()?;
+            let mut work = work(&root, &cancel, &mut progress);
+            let mut calls = 0;
+            work.confirm_using(&mut items, |work, a, b, len| {
+                calls += 1;
+                // For a left-side failure, first a==b matches before a
+                // fails while comparing with c. b and c must be regrouped.
+                if fail_left && calls == 2 {
+                    work.equal(&mut Faulty(a), b, len)
+                } else if !fail_left && calls == 1 {
+                    work.equal(a, &mut Faulty(b), len)
+                } else {
+                    work.equal(a, b, len)
+                }
+            })?;
+            assert!(!work.exhausted);
+            assert_eq!(work.groups, 1);
+            let rejected = Path::new(if fail_left { "a" } else { "b" });
+            for item in &items {
+                if item.path.as_ref() == rejected {
+                    assert!(!item.valid, "unreadable comparison side must retire: {:?}", item.path);
+                    assert_eq!(item.group, 0);
+                } else {
+                    assert!(item.valid, "healthy peer must not retire: {:?}", item.path);
+                    assert_eq!(item.group, 1);
+                }
+                // Every underlying synthetic file retains its original stamp:
+                // EIO has no metadata-change signal to reveal the bad side.
+                item.verify(&File::open(root.join(&item.path))?)?;
+            }
+            assert_eq!(calls, if fail_left { 3 } else { 2 });
+        }
+        // Cancel wins even if the next comparison also exceeds its budget;
+        // neither case incorrectly labels either source as unreadable.
+        for cancelled in [false, true] {
+            let mut items = candidates()?;
+            let mut work = work(&root, &cancel, &mut progress);
+            work.remaining = 7;
+            let outcome = work.confirm_using(&mut items, |work, a, b, len| {
+                cancel.store(cancelled, Ordering::Relaxed);
+                work.equal(a, b, len)
+            });
+            if cancelled {
+                assert!(matches!(outcome, Err(e) if e.kind() == io::ErrorKind::Interrupted));
+                assert!(!work.exhausted);
+            } else {
+                outcome?;
+                assert!(work.exhausted);
+            }
+            assert_eq!(work.groups, 0);
+            assert_eq!(work.remaining, 7);
+            assert!(items.iter().all(|item| item.valid && item.group == 0));
+            cancel.store(false, Ordering::Relaxed);
+        }
+        Ok(())
     }
 }

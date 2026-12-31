@@ -143,6 +143,10 @@ impl Readback {
         Self::with_visibility(device, physical, words, false)
     }
 
+    fn reusable(&self, words: usize, allow_invalidation: bool) -> bool {
+        self.words == words && (allow_invalidation || !self.requires_invalidation)
+    }
+
     fn with_visibility(
         device: Handle,
         physical: Handle,
@@ -310,13 +314,9 @@ impl Drop for Readback {
 
 impl NativeVulkanQueue {
     /// Configure a bounded private host-visible, host-coherent readback
-    /// allocation. Replacing it is only allowed when no commands are pending.
+    /// allocation. Replacing or reusing it is only allowed when no commands are pending.
     pub fn prepare_readback(&mut self, words: usize) -> Result<(), VulkanError> {
-        self.ensure_idle()?;
-        self.readback = Some(Readback::new(self.device.as_ptr(), self.physical, words)?);
-        self.readback_image = None;
-        self.readback_result = false;
-        Ok(())
+        self.prepare_readback_buffer(words, false).map(|_| ())
     }
 
     /// Prepare a readback even if the device lacks a compatible coherent
@@ -324,11 +324,19 @@ impl NativeVulkanQueue {
     /// and explicit host invalidation after the fence. Returns true if the
     /// selected type needs this step. Existing coherent-only APIs are unchanged.
     pub fn prepare_portable_readback(&mut self, words: usize) -> Result<bool, VulkanError> {
+        self.prepare_readback_buffer(words, true)
+    }
+
+    fn prepare_readback_buffer(&mut self, words: usize, allow_invalidation: bool) -> Result<bool, VulkanError> {
         self.ensure_idle()?;
-        let buffer = Readback::with_visibility(self.device.as_ptr(), self.physical, words, true)?;
-        let invalidates = buffer.requires_invalidation;
+        if !self.readback.as_ref().is_some_and(|buffer| buffer.reusable(words, allow_invalidation)) {
+            // Keep the previous allocation/result if a replacement fails.
+            self.readback = Some(Readback::with_visibility(self.device.as_ptr(), self.physical, words, allow_invalidation)?);
+        }
+        let invalidates = self.readback.as_ref().expect("prepared readback").requires_invalidation;
         self.readback_image = None;
-        self.readback = Some(buffer);
+        // Re-preparing a private allocation must still hide the previous
+        // result until a new transfer has completed.
         self.readback_result = false;
         Ok(invalidates)
     }
@@ -352,14 +360,25 @@ impl NativeVulkanQueue {
         if !(1..=1024).contains(&width) || !(1..=1024).contains(&height) {
             return Err(VulkanError::ResourceLimit);
         }
-        let readback = Readback::new(
-            self.device.as_ptr(),
-            self.physical,
-            (width * height) as usize,
-        )?;
-        let image = ImageTransfer::new(self.device.as_ptr(), self.physical, width, height)?;
-        self.readback = Some(readback);
-        self.readback_image = Some(image);
+        let words = (width * height) as usize;
+        // Prepare all newly required resources before committing either.
+        // The old buffer/image and completed result survive allocation errors.
+        let readback = if self.readback.as_ref().is_some_and(|buffer| buffer.reusable(words, false)) {
+            None
+        } else {
+            Some(Readback::new(self.device.as_ptr(), self.physical, words)?)
+        };
+        let image = if self.readback_image.as_ref().is_some_and(|image| image.matches_extent(width, height)) {
+            None
+        } else {
+            Some(ImageTransfer::new(self.device.as_ptr(), self.physical, width, height)?)
+        };
+        if let Some(readback) = readback {
+            self.readback = Some(readback);
+        }
+        if let Some(image) = image {
+            self.readback_image = Some(image);
+        }
         self.readback_result = false;
         Ok(())
     }

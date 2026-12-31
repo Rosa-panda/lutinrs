@@ -39,10 +39,40 @@ fn texts<'a>(n: &'a Node, out: &mut Vec<&'a str>) {
     }
     n.children.iter().filter(|c| !actionable(c)).for_each(|c| texts(c, out));
 }
-fn label(n: &Node) -> String {
-    let mut out = Vec::new();
-    texts(n, &mut out);
-    out.join(" | ")
+fn quoted_label(n: &Node) -> String {
+    let mut parts = Vec::new();
+    texts(n, &mut parts);
+    if let [one] = parts.as_slice() {
+        return quoted(one);
+    }
+    let bytes = parts.iter().map(|text| text.len()).sum::<usize>()
+        + parts.len().saturating_sub(1) * 3;
+    if bytes <= LONG {
+        return quoted(&parts.join(" | "));
+    }
+    // The outline never prints more than LONG Unicode scalars. Keep
+    // only that exact joined prefix, but still report its full byte count.
+    let mut prefix = String::with_capacity(bytes.min(LONG * 4));
+    let mut left = LONG;
+    let append = |part: &str, prefix: &mut String, left: &mut usize| {
+        if let Some((end, _)) = part.char_indices().nth(*left) {
+            prefix.push_str(&part[..end]);
+            *left = 0;
+        } else {
+            prefix.push_str(part);
+            *left -= part.chars().count();
+        }
+    };
+    for (i, part) in parts.into_iter().enumerate() {
+        if left == 0 { break; }
+        if i != 0 { append(" | ", &mut prefix, &mut left); }
+        if left != 0 { append(part, &mut prefix, &mut left); }
+    }
+    if prefix.len() < bytes {
+        format!("{prefix:?}… ({bytes} bytes)")
+    } else {
+        format!("{prefix:?}")
+    }
 }
 fn nested<'a>(n: &'a Node, out: &mut Vec<&'a Node>) {
     for child in &n.children {
@@ -64,9 +94,9 @@ pub(crate) fn controls(root: &Node) -> Vec<&Node> {
 
 /// One list row: `label`, then the actions of its own as `[action "label"]`.
 pub(crate) fn row(n: &Node) -> String {
-    let mut out = quoted(&label(n));
+    let mut out = quoted_label(n);
     for action in controls(n).into_iter().filter(|c| c.row_action > 0) {
-        let _ = write!(out, " [{} {}]", name(action.row_action), quoted(&label(action)));
+        let _ = write!(out, " [{} {}]", name(action.row_action), quoted_label(action));
     }
     out
 }
@@ -77,10 +107,11 @@ pub(crate) fn screen(root: &Node, value: &dyn Fn(i32) -> Option<String>, list: &
     if let Some(key) = &root.key {
         let _ = writeln!(out, "page {key:?}");
     }
-    describe(root, value, list, &mut out);
+    describe(root, false, value, list, &mut out);
     out
 }
-fn describe(n: &Node, value: &dyn Fn(i32) -> Option<String>, list: &dyn Fn(&Node, &mut String), out: &mut String) {
+fn describe(n: &Node, own: bool, value: &dyn Fn(i32) -> Option<String>, list: &dyn Fn(&Node, &mut String), out: &mut String) {
+    let children = || n.children.iter().filter(|child| !own || !actionable(child));
     let mut flags = String::new();
     for (on, flag) in [
         (!n.enabled, " disabled"),
@@ -101,16 +132,20 @@ fn describe(n: &Node, value: &dyn Fn(i32) -> Option<String>, list: &dyn Fn(&Node
             Kind::Canvas(_) => "canvas",
             _ => "item",
         };
-        let _ = writeln!(out, "{kind} {}{flags} {}", name(n.id), quoted(&label(n)));
+        let _ = writeln!(out, "{kind} {}{flags} {}", name(n.id), quoted_label(n));
         let mut inner = Vec::new();
-        nested(n, &mut inner);
+        for child in children() {
+            if actionable(child) { inner.push(child); }
+            nested(child, &mut inner);
+        }
         inner.into_iter().for_each(|child| describe_own(child, value, list, out));
         return;
     }
     match &n.kind {
         Kind::Edit => {
-            let text = value(n.id).unwrap_or_else(|| n.text.clone());
-            let _ = write!(out, "edit {}{flags} {}", name(n.id), quoted(&text));
+            let live = value(n.id);
+            let text = live.as_deref().unwrap_or(n.text.as_str());
+            let _ = write!(out, "edit {}{flags} {}", name(n.id), quoted(text));
             if !n.hint.is_empty() {
                 let _ = write!(out, " hint {}", quoted(&n.hint));
             }
@@ -121,7 +156,14 @@ fn describe(n: &Node, value: &dyn Fn(i32) -> Option<String>, list: &dyn Fn(&Node
         }
         Kind::List { count, .. } => {
             let _ = writeln!(out, "list {} with {count} rows", name(n.id));
-            list(n, out);
+            if own && n.children.iter().any(actionable) {
+                // The private list callback previously received this
+                // filtered Node. Keep that exact data contract.
+                let alone = Node { children: children().cloned().collect(), ..n.clone() };
+                list(&alone, out);
+            } else {
+                list(n, out);
+            }
         }
         _ => {
             for text in [&n.description, &n.text] {
@@ -129,15 +171,17 @@ fn describe(n: &Node, value: &dyn Fn(i32) -> Option<String>, list: &dyn Fn(&Node
                     let _ = writeln!(out, "{}", quoted(text));
                 }
             }
-            n.children.iter().for_each(|c| describe(c, value, list, out));
+            children().for_each(|c| describe(c, false, value, list, out));
         }
     }
 }
 /// A control inside a clickable row; what is inside it comes on its own.
 fn describe_own(n: &Node, value: &dyn Fn(i32) -> Option<String>, list: &dyn Fn(&Node, &mut String), out: &mut String) {
-    let alone = Node { children: n.children.iter().filter(|c| !actionable(c)).cloned().collect(), ..n.clone() };
     out.push_str("  ");
-    describe(&alone, value, list, out);
+    // Restrict only this control's direct children, just as the former
+    // cloned Node did. Descendants retain their original structure;
+    // describing text must not duplicate whole subtrees or canvas data.
+    describe(n, true, value, list, out);
 }
 
 /// The control called `wanted`: by name or number first, then by what it says.
@@ -161,7 +205,7 @@ pub(crate) fn find<'a>(root: &'a Node, wanted: &str, accept: &dyn Fn(&Node) -> b
         [] => Ok(None),
         [one] => Ok(Some(one)),
         _ => {
-            let names: Vec<String> = found.iter().map(|n| format!("{} {}", name(n.id), quoted(&label(n)))).collect();
+            let names: Vec<String> = found.iter().map(|n| format!("{} {}", name(n.id), quoted_label(n))).collect();
             Err(format!("Several controls say {wanted:?}. Use one of these names: {}", names.join(", ")))
         }
     }
@@ -174,6 +218,42 @@ mod tests {
     const SAVE: Id = Id::new("outline.save");
     const CELL: Id = Id::new("outline.cell");
     const HOST: Id = Id::new("outline.host");
+
+    #[test]
+    fn quoted_labels_preserve_joined_prefix_at_unicode_and_separator_edges() {
+        for first in ["a", "中", "😀", "a\n"] {
+            for n in [0, 1, 298, 299, 300, 597, 598, 599, 600, 601, 800] {
+                let text = first.repeat(n);
+                let row = Node::row(vec![Node::text(text.clone()), Node::text(text),
+                    Node::text("中😀|\n".repeat(900)), Node::button(123, "excluded")]);
+                let mut parts = Vec::new();
+                texts(&row, &mut parts);
+                assert_eq!(quoted_label(&row), quoted(&parts.join(" | ")));
+            }
+        }
+    }
+
+    #[test]
+    fn nested_controls_keep_original_outline_order_and_list_callback_view() {
+        let mut list = Node::list(12, 3, 40);
+        list.children = vec![Node::button(13, "list button"), Node::text("list note")];
+        let node = Node::column(vec![Node::row(vec![
+            Node::text("row"), Node::button(11, "go"), list,
+            Node::column(vec![Node::button(14, "deeper")]),
+        ]).id(10)]).id(9);
+        let printed = screen(&node, &|_| None, &|n, out| {
+            let _ = writeln!(out, "  children={:?}", n.children.iter().map(|c| c.id).collect::<Vec<_>>());
+        });
+        assert_eq!(printed, concat!(
+            "item 9 \"\"\n", "  item 10 \"row\"\n", "  button 14 \"deeper\"\n",
+            "  button 11 \"go\"\n", "  list 12 with 3 rows\n", "  children=[0]\n",
+            "  button 13 \"list button\"\n", "  button 14 \"deeper\"\n",
+        ));
+        let editor = Node::edit(15, "中".repeat(800), "hint");
+        let expected = format!("edit 15 \"{}\"… (2400 bytes) hint \"hint\"\n", "中".repeat(600));
+        assert_eq!(screen(&editor, &|_| None, &|_, _| {}), expected);
+        assert_eq!(screen(&editor, &|_| Some("live".into()), &|_, _| {}), "edit 15 \"live\" hint \"hint\"\n");
+    }
 
     #[test]
     fn controls_are_named_and_found() {

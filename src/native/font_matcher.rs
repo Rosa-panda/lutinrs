@@ -1,5 +1,5 @@
 //! Public Android system-font matching and enumeration without shaping or file reads.
-use super::{FontText, FontTextError};
+use super::{FontText, FontTextError, ndk_symbols::resolve_ndk_table};
 use core::{
     ffi::{c_char, c_void, CStr},
     iter::FusedIterator,
@@ -22,9 +22,12 @@ struct Font {
 #[repr(C)]
 struct CatalogCursor { _opaque: [u8; 0] }
 
+// Each lazily published table retains one library reference. A missing
+// required symbol drops that table's temporary reference; optional face
+// style still remains independently optional on an otherwise valid table.
 macro_rules! symbol {
-    ($name:literal, $signature:ty) => {{
-        let ptr = super::image_reader::lookup_optional(c"libandroid.so", $name)?;
+    ($lookup:expr, $name:literal, $signature:ty) => {{
+        let ptr = $lookup($name)?;
         // SAFETY: fixed public symbol and exact NDK signature.
         unsafe { core::mem::transmute::<*mut c_void, $signature>(ptr.as_ptr()) }
     }};
@@ -64,36 +67,36 @@ struct CatalogApi {
 
 fn catalog_api() -> Result<&'static CatalogApi, FontMatchError> {
     static API: OnceLock<Option<CatalogApi>> = OnceLock::new();
-    API.get_or_init(|| Some(CatalogApi {
-        open: symbol!(c"ASystemFontIterator_open", unsafe extern "C" fn() -> *mut CatalogCursor),
-        next: symbol!(c"ASystemFontIterator_next", unsafe extern "C" fn(*mut CatalogCursor) -> *mut Font),
-        close: symbol!(c"ASystemFontIterator_close", unsafe extern "C" fn(*mut CatalogCursor)),
-    })).as_ref().ok_or(FontMatchError::Unsupported)
+    API.get_or_init(|| resolve_ndk_table(c"libandroid.so", |lookup| Some(CatalogApi {
+        open: symbol!(lookup, c"ASystemFontIterator_open", unsafe extern "C" fn() -> *mut CatalogCursor),
+        next: symbol!(lookup, c"ASystemFontIterator_next", unsafe extern "C" fn(*mut CatalogCursor) -> *mut Font),
+        close: symbol!(lookup, c"ASystemFontIterator_close", unsafe extern "C" fn(*mut CatalogCursor)),
+    }))).as_ref().ok_or(FontMatchError::Unsupported)
 }
 
 fn api() -> Result<&'static Api, FontMatchError> {
     static API: OnceLock<Option<Api>> = OnceLock::new();
-    API.get_or_init(|| {
+    API.get_or_init(|| resolve_ndk_table(c"libandroid.so", |lookup| {
         Some(Api {
             create: symbol!(
-                c"AFontMatcher_create",
+                lookup, c"AFontMatcher_create",
                 unsafe extern "C" fn() -> *mut Matcher
             ),
-            destroy: symbol!(c"AFontMatcher_destroy", unsafe extern "C" fn(*mut Matcher)),
+            destroy: symbol!(lookup, c"AFontMatcher_destroy", unsafe extern "C" fn(*mut Matcher)),
             style: symbol!(
-                c"AFontMatcher_setStyle",
+                lookup, c"AFontMatcher_setStyle",
                 unsafe extern "C" fn(*mut Matcher, u16, bool)
             ),
             locales: symbol!(
-                c"AFontMatcher_setLocales",
+                lookup, c"AFontMatcher_setLocales",
                 unsafe extern "C" fn(*mut Matcher, *const c_char)
             ),
             variant: symbol!(
-                c"AFontMatcher_setFamilyVariant",
+                lookup, c"AFontMatcher_setFamilyVariant",
                 unsafe extern "C" fn(*mut Matcher, u32)
             ),
             match_text: symbol!(
-                c"AFontMatcher_match",
+                lookup, c"AFontMatcher_match",
                 unsafe extern "C" fn(
                     *const Matcher,
                     *const c_char,
@@ -103,40 +106,40 @@ fn api() -> Result<&'static Api, FontMatchError> {
                 ) -> *mut Font
             ),
         })
-    }).as_ref().ok_or(FontMatchError::Unsupported)
+    })).as_ref().ok_or(FontMatchError::Unsupported)
 }
 
 fn face_api() -> Result<&'static FaceApi, FontMatchError> {
     static API: OnceLock<Option<FaceApi>> = OnceLock::new();
-    API.get_or_init(|| {
+    API.get_or_init(|| resolve_ndk_table(c"libandroid.so", |lookup| {
         Some(FaceApi {
-            close: symbol!(c"AFont_close", unsafe extern "C" fn(*mut Font)),
+            close: symbol!(lookup, c"AFont_close", unsafe extern "C" fn(*mut Font)),
             path: symbol!(
-                c"AFont_getFontFilePath",
+                lookup, c"AFont_getFontFilePath",
                 unsafe extern "C" fn(*const Font) -> *const c_char
             ),
             index: symbol!(
-                c"AFont_getCollectionIndex",
+                lookup, c"AFont_getCollectionIndex",
                 unsafe extern "C" fn(*const Font) -> usize
             ),
             axis_count: symbol!(
-                c"AFont_getAxisCount",
+                lookup, c"AFont_getAxisCount",
                 unsafe extern "C" fn(*const Font) -> usize
             ),
             axis_tag: symbol!(
-                c"AFont_getAxisTag",
+                lookup, c"AFont_getAxisTag",
                 unsafe extern "C" fn(*const Font, u32) -> u32
             ),
             axis_value: symbol!(
-                c"AFont_getAxisValue",
+                lookup, c"AFont_getAxisValue",
                 unsafe extern "C" fn(*const Font, u32) -> f32
             ),
             style: (|| Some(FaceStyleApi {
-                weight: symbol!(c"AFont_getWeight", unsafe extern "C" fn(*const Font) -> u16),
-                italic: symbol!(c"AFont_isItalic", unsafe extern "C" fn(*const Font) -> bool),
+                weight: symbol!(lookup, c"AFont_getWeight", unsafe extern "C" fn(*const Font) -> u16),
+                italic: symbol!(lookup, c"AFont_isItalic", unsafe extern "C" fn(*const Font) -> bool),
             }))(),
         })
-    })
+    }))
     .as_ref()
     .ok_or(FontMatchError::Unsupported)
 }
@@ -466,9 +469,44 @@ impl<'text> SystemUtf8FontRuns<'_, 'text, '_> {
         self.remaining
     }
 }
+// Count UTF-16 units from validated UTF-8: each leading byte
+// contributes one unit, and a four-byte leading byte contributes one
+// extra. At most 65 units can begin in a 64-byte block (a final
+// supplementary scalar may end in the next block). Advance across
+// its continuation bytes to keep every returned offset a boundary.
+#[inline(never)]
+fn utf8_run_bytes_block(
+    text: &str, required: usize, mut length: usize,
+) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut units = length;
+    while required - units >= 65 {
+        let Some((block, _)) = bytes[length..].split_first_chunk::<64>() else { break; };
+        let count: u8 = block.iter().map(|&byte| {
+            u8::from(byte & 0xc0 != 0x80) + u8::from(byte >= 0xf0)
+        }).sum();
+        units += usize::from(count);
+        length += 64;
+        while !text.is_char_boundary(length) {
+            length += 1;
+        }
+    }
+    if units == required {
+        return Some(length);
+    }
+    for ch in text[length..].chars() {
+        units += ch.len_utf16();
+        length += ch.len_utf8();
+        if units >= required {
+            break;
+        }
+    }
+    (units == required).then_some(length)
+}
+
 // Each fully ASCII prefix has one UTF-16 unit per byte. Skip only
-// verified blocks within this run; when Unicode begins, continue the
-// original scalar walk at the end of those blocks, not at byte zero.
+// verified blocks within this run; when Unicode begins, use the
+// original scalar walk for short ranges or bounded blocks for long ones.
 fn utf8_run_bytes(remaining: &str, required: usize) -> Option<usize> {
     let mut length = 0;
     if required >= 32 && remaining.as_bytes().first().is_some_and(u8::is_ascii) {
@@ -482,6 +520,9 @@ fn utf8_run_bytes(remaining: &str, required: usize) -> Option<usize> {
         if length == required {
             return Some(length);
         }
+    }
+    if required.saturating_sub(length) >= 128 {
+        return utf8_run_bytes_block(remaining, required, length);
     }
     let mut units = length;
     for ch in remaining[length..].chars() {
@@ -626,6 +667,39 @@ fn font_utf8_run_mapping_keeps_exact_old_scalar_boundaries() {
     {
         for required in [0,1,2,15,16,17,63,64,65,8190,8191,8192,8193,8194,16_383,16_384,16_385] {
             assert_eq!(utf8_run_bytes(&text,required),reference(&text,required));
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn utf8_block_run_boundaries_match_scalar_mapping_across_every_block_edge() {
+    fn reference(text: &str, required: usize) -> Option<usize> {
+        let (mut units, mut length) = (0, 0);
+        for ch in text.chars() {
+            units += ch.len_utf16();
+            length += ch.len_utf8();
+            if units >= required { break; }
+        }
+        (units == required).then_some(length)
+    }
+    // Exercise every possible scalar crossing of a 64-byte boundary,
+    // including an emoji whose lead is the very last byte of a block.
+    for pad in 0..=64 {
+        for scalar in ['A', char::from(128), 'é', '中', '\u{d7ff}', '\u{e000}', '😀', '\u{10ffff}'] {
+            for first in ["", "é"] {
+                let text = format!("{first}{}{scalar}{}", "x".repeat(pad), "中😀éx".repeat(48));
+                for required in 0..=text.encode_utf16().count() + 2 {
+                    assert_eq!(utf8_run_bytes(&text, required), reference(&text, required));
+                }
+            }
+        }
+    }
+    for text in ["A".repeat(63) + "😀" + &"A".repeat(130),
+        "中".repeat(16_384), "😀".repeat(16_384 / 2)] {
+        for required in [64, 65, 127, 128, 129, 1023, 1024, 16_383,
+            16_384, 16_385, usize::MAX] {
+            assert_eq!(utf8_run_bytes(&text, required), reference(&text, required));
         }
     }
 }

@@ -232,6 +232,28 @@ impl BufferLayout {
         let x = rect.x();
         Some(full.start + x.start * bpp..full.start + x.end * bpp)
     }
+
+    /// A multi-row ROI forms one initialized visible byte span only when
+    /// each row covers the complete native stride. Cropped or padded rows
+    /// must remain separate even if all their visible pixels are valid.
+    #[cfg(any(target_os = "android", test))]
+    pub(super) fn contiguous_visible_region(self, rect: PixelRect) -> Option<core::ops::Range<usize>> {
+        let rows = rect.y().len();
+        if rows < 2 {
+            return None;
+        }
+        let first = self.visible_region_row(rect, 0)?;
+        if first.len() != self.stride_bytes {
+            return None;
+        }
+        let last = self.visible_region_row(rect, rows - 1)?;
+        let bytes = first.len().checked_mul(rows)?;
+        let end = first.start.checked_add(bytes)?;
+        if end != last.end || end > self.total_bytes {
+            return None;
+        }
+        Some(first.start..end)
+    }
 }
 /// Copy exactly the visible packed image. Tight strides take one memcpy,
 /// padded strides copy only initialized rows, leaving padding undefined.
@@ -417,6 +439,47 @@ unsafe fn copy_redraw_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn redraw_tile_matches_region_row_copy_for_packed_and_padded_planes() {
+        for format in [PixelFormat::Rgba8888, PixelFormat::Rgbx8888,
+            PixelFormat::Rgba1010102, PixelFormat::RgbaF16, PixelFormat::Rgb565] {
+            for width in 1..=5 {
+                for height in 1..=5 {
+                    for padding in 0..=2 {
+                        let layout = BufferLayout::new(width, height, width + padding, format).unwrap();
+                        for top in 0..height {
+                            for bottom in top + 1..=height {
+                                for left in 0..width {
+                                    for right in left + 1..=width {
+                                        let rect = PixelRect::new(left, top, right, bottom).unwrap();
+                                        let row_bytes = layout.visible_region_row(rect, 0).unwrap().len();
+                                        let rows = rect.y().len();
+                                        for stride in [row_bytes, row_bytes + 3] {
+                                            let len = required_strided_span(row_bytes, rows, stride).unwrap();
+                                            let source: Vec<_> = (0..len).map(|i| i as u8).collect();
+                                            let mut expected = vec![0xdd; layout.total_bytes()];
+                                            for y in 0..rows {
+                                                expected[layout.visible_region_row(rect, y).unwrap()]
+                                                    .copy_from_slice(&source[y * stride..y * stride + row_bytes]);
+                                            }
+                                            let mut actual = vec![0xdd; layout.total_bytes()];
+                                            let bits = core::ptr::NonNull::new(actual.as_mut_ptr()).unwrap();
+                                            assert_eq!(unsafe { copy_redraw_tile(layout, bits, rect, &source[..len - 1], stride) },
+                                                Err(LayoutError::InvalidDataLength));
+                                            assert!(actual.iter().all(|&b| b == 0xdd));
+                                            unsafe { copy_redraw_tile(layout, bits, rect, &source, stride) }.unwrap();
+                                            assert_eq!(actual, expected);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn redraw_tile_uses_local_origin_and_cannot_touch_neighbor_pixels_or_padding() {
         let layout = BufferLayout::new(5, 4, 7, PixelFormat::Rgba8888).unwrap();
@@ -862,6 +925,63 @@ fn region_rows_never_include_margin_or_stride_padding() {
     assert_eq!(layout.visible_region_row(sub, usize::MAX), None);
     assert_eq!(layout.visible_region_row(PixelRect::new(2, 1, 8, 3).unwrap(), 0), None);
     assert_eq!(layout.visible_region_row(PixelRect::new(6, 4, 7, 5).unwrap(), 0), Some(216..220));
+}
+
+#[cfg(test)]
+#[test]
+fn contiguous_roi_span_matches_exact_adjacent_rows_without_padding() {
+    for format in [PixelFormat::Rgba8888, PixelFormat::Rgb565, PixelFormat::RgbaF16] {
+        for width in 1..=6 {
+            for height in 1..=5 {
+                for stride in width..=width + 3 {
+                    let layout = BufferLayout::new(width, height, stride, format).unwrap();
+                    let source: Vec<u8> = (0..layout.total_bytes()).map(|i| i as u8).collect();
+                    for left in 0..width {
+                        for right in left + 1..=width {
+                            for top in 0..height {
+                                for bottom in top + 1..=height {
+                                    let rect = PixelRect::new(left, top, right, bottom).unwrap();
+                                    let rows: Vec<_> = (0..rect.y().len())
+                                        .map(|y| layout.visible_region_row(rect, y).unwrap()).collect();
+                                    let expected = if rows.len() > 1 &&
+                                        rows.windows(2).all(|pair| pair[0].end == pair[1].start)
+                                    {
+                                        Some(rows.first().unwrap().start..rows.last().unwrap().end)
+                                    } else {
+                                        None
+                                    };
+                                    let contiguous = layout.contiguous_visible_region(rect);
+                                    assert_eq!(contiguous, expected);
+                                    let row_bytes = rows[0].len();
+                                    for dst_stride in [row_bytes, row_bytes + 3] {
+                                        let len = required_strided_span(row_bytes, rows.len(), dst_stride).unwrap();
+                                        let mut ordinary = vec![0xa5; len + 5];
+                                        for (y, range) in rows.iter().enumerate() {
+                                            let start = y * dst_stride;
+                                            ordinary[start..start + row_bytes].copy_from_slice(&source[range.clone()]);
+                                        }
+                                        let mut optimized = vec![0xa5; len + 5];
+                                        if let Some(range) = contiguous.clone().filter(|_| dst_stride == row_bytes) {
+                                            optimized[..len].copy_from_slice(&source[range]);
+                                        } else {
+                                            for (y, range) in rows.iter().enumerate() {
+                                                let start = y * dst_stride;
+                                                optimized[start..start + row_bytes].copy_from_slice(&source[range.clone()]);
+                                            }
+                                        }
+                                        assert_eq!(optimized, ordinary);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let layout = BufferLayout::new(2, 2, 2, PixelFormat::Rgba8888).unwrap();
+    assert!(layout.contiguous_visible_region(PixelRect::new(0, 0, 3, 2).unwrap()).is_none());
+    assert!(layout.contiguous_visible_region(PixelRect::new(0, 0, 2, 3).unwrap()).is_none());
 }
 
 #[cfg(any(target_os = "android", test))]

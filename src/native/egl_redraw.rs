@@ -63,8 +63,57 @@ impl EglRedrawRegion {
                 }
             }
         }
+        // Overlapping shapes need not share an exact edge span. If one
+        // rectangle is already covered by the union of the others, it
+        // contributes no pixels and can be omitted to stay within budget.
+        if covered_by_union(next, self.rectangles.iter().copied().flatten()) {
+            return Some(());
+        }
+        for i in 0..MAX_RECTS {
+            let target = self.rectangles[i]?;
+            let cover = self.rectangles.iter().enumerate()
+                .filter(|(j, _)| *j != i).filter_map(|(_, rect)| *rect)
+                .chain(core::iter::once(next));
+            if covered_by_union(target, cover) {
+                self.rectangles.copy_within(i + 1..MAX_RECTS, i);
+                self.rectangles[MAX_RECTS - 1] = Some(next);
+                return Some(());
+            }
+        }
         None
     }
+}
+
+// Sweep only rectangle-edge slabs, not pixels. Within each slab, coverage
+// is constant in x; greedily extending the y prefix proves complete
+// coverage, including edge contact. The caller supplies at most MAX_RECTS
+// covers, and no coordinate-sized temporary storage or arithmetic is needed.
+fn covered_by_union(target: PixelRect, covers: impl Iterator<Item = PixelRect> + Clone) -> bool {
+    let (tx, ty) = (target.x(), target.y());
+    let mut left = tx.start;
+    while left < tx.end {
+        let mut right = tx.end;
+        for rect in covers.clone() {
+            let x = rect.x();
+            for edge in [x.start, x.end] {
+                if edge > left { right = right.min(edge); }
+            }
+        }
+        let mut top = ty.start;
+        while top < ty.end {
+            let mut bottom = top;
+            for rect in covers.clone() {
+                let (x, y) = (rect.x(), rect.y());
+                if x.start <= left && x.end >= right && y.start <= top {
+                    bottom = bottom.max(y.end.min(ty.end));
+                }
+            }
+            if bottom == top { return false; }
+            top = bottom;
+        }
+        left = right;
+    }
+    true
 }
 
 // A single rectangle can represent two equal-span intervals with no gap
@@ -286,4 +335,72 @@ fn overflow_compaction_keeps_exact_pixel_union_and_unrelated_fallback() {
     // Even with a merge opportunity, a history gap remains Full.
     history.record(size, None);
     assert_eq!(history.plan(size, Some(2), &strips), EglRedrawPlan::Full);
+}
+
+#[cfg(test)]
+#[test]
+fn union_containment_matches_pixel_oracle_and_avoids_redundant_overflow() {
+    fn mask(rect: PixelRect) -> u64 {
+        rect.x().flat_map(|x| rect.y().map(move |y| 1u64 << (x * 4 + y))).fold(0, |a,b| a|b)
+    }
+    let shapes: Vec<_> = (0..4).flat_map(|left| (0..4).flat_map(move |top|
+        (left+1..=4).flat_map(move |right| (top+1..=4).map(move |bottom|
+            PixelRect::new(left,top,right,bottom).unwrap())))).collect();
+    for &target in &shapes {
+        for &a in &shapes {
+            for &b in &shapes {
+                assert_eq!(covered_by_union(target, [a,b].into_iter()), mask(target) & !(mask(a)|mask(b)) == 0);
+            }
+        }
+    }
+    let mut seed = 0x1234_5678_u32;
+    for _ in 0..4096 {
+        let mut choose = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            shapes[(seed >> 16) as usize % shapes.len()]
+        };
+        let target = choose();
+        let covers: [PixelRect; MAX_RECTS] = core::array::from_fn(|_| choose());
+        let union = covers.iter().copied().map(mask).fold(0, |a,b| a|b);
+        assert_eq!(covered_by_union(target, covers.into_iter()), mask(target) & !union == 0);
+    }
+
+    let rect = |l,t,r,b| PixelRect::new(l,t,r,b).unwrap();
+    let a = rect(100,50,116,82);
+    let b = rect(112,52,130,80);
+    let redundant = rect(104,54,120,78);
+    let mut initial = vec![a,b];
+    initial.extend((0..6).map(|i| rect(300+20*i,50,304+20*i,54)));
+    // No individual rectangle contains the incoming one, and the old
+    // pair-only compaction has no exact merge to free a slot.
+    assert!(initial.iter().all(|r| !r.covers(redundant) && !redundant.covers(*r)));
+    let mut all = initial.clone();
+    all.push(redundant);
+    assert!(all.iter().enumerate().all(|(i,a)| all[i+1..].iter().all(|b| exact_rect_union(*a,*b).is_none())));
+    let mut region = EglRedrawRegion::EMPTY;
+    for r in &initial { region.add(*r).unwrap(); }
+    region.add(redundant).unwrap();
+    assert_eq!(region.rectangles().collect::<Vec<_>>(), initial);
+    let screen = (1920,1080);
+    let mut history = RedrawHistory::default();
+    history.record(screen, Some(&initial));
+    let EglRedrawPlan::Partial(repair) = history.plan(screen, Some(2), &[redundant]) else {
+        panic!("redundant overlapping rectangles must not force a full repair");
+    };
+    let pixels = |rects: Vec<PixelRect>| rects.into_iter().flat_map(|r| r.x().flat_map(move |x| r.y().map(move |y| (x,y)))).collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(pixels(repair.rectangles().collect()), pixels(initial.clone()));
+
+    // Neither the incoming rectangle nor a single old rectangle covers
+    // the old middle piece, but their union does cover it exactly.
+    let victim = rect(104,54,120,78);
+    let next = rect(112,50,130,80);
+    initial[1] = victim;
+    let mut region = EglRedrawRegion::EMPTY;
+    for r in &initial { region.add(*r).unwrap(); }
+    let mut expected = initial.clone();
+    expected.push(next);
+    assert!(expected.iter().enumerate().all(|(i,a)| expected[i+1..].iter().all(|b| exact_rect_union(*a,*b).is_none())));
+    region.add(next).unwrap();
+    assert_eq!(region.rectangles().count(), MAX_RECTS);
+    assert_eq!(pixels(region.rectangles().collect()), pixels(expected));
 }

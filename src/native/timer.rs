@@ -313,12 +313,24 @@ impl TimerCadence {
         };
         let overflow = || io::Error::new(io::ErrorKind::InvalidInput, "native cadence deadline overflow");
         let period_nanos = self.period.as_nanos();
-        let elapsed_deadlines = elapsed.as_nanos() / period_nanos + 1;
-        let advance = elapsed_deadlines.checked_mul(period_nanos).ok_or_else(overflow)?;
-        let next_nanos = self.next.when.as_nanos().checked_add(advance).ok_or_else(overflow)?;
-        let seconds = u64::try_from(next_nanos / 1_000_000_000).map_err(|_| overflow())?;
-        let nanos = (next_nanos % 1_000_000_000) as u32;
-        let next = TimerDeadline::at(self.next.clock, Duration::new(seconds, nanos))?;
+        let elapsed_nanos = elapsed.as_nanos();
+        // The next deadline is also observed + (period - elapsed % period).
+        // Retain the original phase without multiplying a possibly large
+        // elapsed-deadline count back into nanoseconds.
+        let (elapsed_deadlines, until_next) = match (u64::try_from(elapsed_nanos), u64::try_from(period_nanos)) {
+            (Ok(elapsed), Ok(period)) => (
+                u128::from(elapsed / period) + 1,
+                Duration::from_nanos(period - elapsed % period),
+            ),
+            _ => {
+                let remaining = period_nanos - elapsed_nanos % period_nanos;
+                (
+                    elapsed_nanos / period_nanos + 1,
+                    Duration::new((remaining / 1_000_000_000) as u64, (remaining % 1_000_000_000) as u32),
+                )
+            }
+        };
+        let next = TimerDeadline::at(self.next.clock, observed.when.checked_add(until_next).ok_or_else(overflow)?)?;
         self.next = next;
         Ok(TimerCadenceAdvance { next, elapsed_deadlines })
     }
@@ -812,20 +824,16 @@ fn period_batch(
     let out_of_range = || io::Error::new(
         io::ErrorKind::InvalidInput, "periodic timer phase exceeds native deadline range",
     );
-    let interval_ns = interval.as_nanos();
-    // Linux hrtimer uses a signed 64-bit nanosecond ktime_t. Check that
-    // representation in addition to timerfd's userspace timespec ABI.
-    let next_ns = interval_ns.checked_mul(u128::from(count.get()))
-        .and_then(|delta| first.elapsed_timestamp().as_nanos().checked_add(delta))
-        .filter(|value| *value <= i64::MAX as u128)
+    // Linux hrtimer uses a signed 64-bit nanosecond ktime_t. Reject
+    // unrepresentable components before multiplying; count is nonzero,
+    // so neither can exceed the final deadline bound in a valid batch.
+    let interval_ns = u64::try_from(interval.as_nanos()).map_err(|_| out_of_range())?;
+    let first_ns = u64::try_from(first.elapsed_timestamp().as_nanos()).map_err(|_| out_of_range())?;
+    let next_ns = interval_ns.checked_mul(count.get())
+        .and_then(|delta| first_ns.checked_add(delta))
+        .filter(|value| *value <= i64::MAX as u64)
         .ok_or_else(out_of_range)?;
-    let deadline = |ns: u128| {
-        const NS_PER_SECOND: u128 = 1_000_000_000;
-        TimerDeadline::at(
-            first.clock(),
-            Duration::new((ns / NS_PER_SECOND) as u64, (ns % NS_PER_SECOND) as u32),
-        )
-    };
+    let deadline = |ns: u64| TimerDeadline::at(first.clock(), Duration::from_nanos(ns));
     Ok(PeriodicTimerBatch {
         expirations: count,
         latest_due: deadline(next_ns - interval_ns)?,
@@ -908,6 +916,60 @@ mod tests {
         assert!(period_batch(first, Duration::ZERO, NonZeroU64::MIN).is_err());
         assert!(period_batch(first, n(1), NonZeroU64::MAX).is_err());
         assert!(period_batch(first, Duration::from_secs(i64::MAX as u64), NonZeroU64::MAX).is_err());
+    }
+
+    #[test]
+    fn native_width_phase_arithmetic_matches_wide_reference() {
+        fn reference_cadence(first: TimerDeadline, observed: TimerDeadline, period: Duration) -> io::Result<TimerCadenceAdvance> {
+            let Some(elapsed) = observed.when.checked_sub(first.when) else {
+                return Ok(TimerCadenceAdvance { next: first, elapsed_deadlines: 0 });
+            };
+            let overflow = || io::Error::new(io::ErrorKind::InvalidInput, "native cadence deadline overflow");
+            let period = period.as_nanos();
+            let count = elapsed.as_nanos() / period + 1;
+            let ns = first.when.as_nanos().checked_add(count.checked_mul(period).ok_or_else(overflow)?).ok_or_else(overflow)?;
+            let seconds = u64::try_from(ns / 1_000_000_000).map_err(|_| overflow())?;
+            let next = TimerDeadline::at(first.clock, Duration::new(seconds, (ns % 1_000_000_000) as u32))?;
+            Ok(TimerCadenceAdvance { next, elapsed_deadlines: count })
+        }
+        fn reference_batch(first: TimerDeadline, interval: Duration, count: NonZeroU64) -> io::Result<PeriodicTimerBatch> {
+            let overflow = || io::Error::new(io::ErrorKind::InvalidInput, "periodic timer phase exceeds native deadline range");
+            let step = interval.as_nanos();
+            let ns = step.checked_mul(u128::from(count.get()))
+                .and_then(|delta| first.when.as_nanos().checked_add(delta))
+                .filter(|&value| value <= i64::MAX as u128).ok_or_else(overflow)?;
+            let deadline = |n: u128| TimerDeadline::at(first.clock, Duration::new((n / 1_000_000_000) as u64, (n % 1_000_000_000) as u32));
+            Ok(PeriodicTimerBatch { expirations: count, latest_due: deadline(ns - step)?, next_due: deadline(ns)? })
+        }
+        let check = |first: Duration, observed: Duration, period: Duration, count: NonZeroU64| {
+            let (Ok(first), Ok(observed)) = (TimerDeadline::at(TimerClock::Monotonic, first), TimerDeadline::at(TimerClock::Monotonic, observed)) else { return; };
+            let mut cadence = TimerCadence::new(first, period).unwrap();
+            let expected = reference_cadence(first, observed, period);
+            let actual = cadence.advance_after(observed);
+            assert_eq!(actual.as_ref().map_err(|e| e.to_string()), expected.as_ref().map_err(|e| e.to_string()));
+            assert_eq!(cadence.next_deadline(), actual.map_or(first, |result| result.next));
+            assert_eq!(period_batch(first, period, count).map_err(|e| e.to_string()), reference_batch(first, period, count).map_err(|e| e.to_string()));
+        };
+        let durations = [Duration::from_nanos(1), Duration::from_nanos(3), Duration::from_nanos(i64::MAX as u64),
+            Duration::from_nanos(u64::MAX), Duration::from_nanos(u64::MAX) + Duration::from_nanos(1),
+            Duration::new(c_long::MAX as u64, 999_999_998), Duration::new(c_long::MAX as u64, 999_999_999)];
+        for first in durations {
+            for observed in durations {
+                for period in durations.into_iter().chain([Duration::MAX]) {
+                    for count in [NonZeroU64::MIN, NonZeroU64::new(3).unwrap(), NonZeroU64::MAX] {
+                        check(first, observed, period, count);
+                    }
+                }
+            }
+        }
+        let mut seed = 0x1720_u64;
+        for _ in 0..10_000 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let first = Duration::from_nanos((seed >> 32).max(1));
+            let observed = Duration::from_nanos(seed.max(1));
+            let period = Duration::from_nanos((seed % 1_000_000_000).max(1));
+            check(first, observed, period, NonZeroU64::new((seed >> 16).max(1)).unwrap());
+        }
     }
 
     #[test]

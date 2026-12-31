@@ -15,27 +15,51 @@ pub enum FontTextError {
     OutputTooSmall { required_units: usize },
 }
 
-// Any UTF-16 surrogate has exactly this high-five-bit pattern. A block
-// containing none is independently valid, so only the first possibly
-// paired block and its suffix need the standard decoder. The preceding
-// blocks cannot leave a high surrogate awaiting its low surrogate.
+// Blocks without surrogates are already valid. Decode one sparse
+// surrogate-containing block (including a possible low surrogate across
+// the boundary), then resume block checks. Dense supplementary text uses
+// the standard decoder for the remainder instead of rescanning every block.
 fn valid_font_utf16(units: &[u16]) -> bool {
     const BLOCK: usize = 64;
     let mut remaining = units;
-    if units.len() >= BLOCK
-        && !units[..4].iter().any(|&unit| (unit & 0xf800) == 0xd800)
-    {
-        while let Some((block, tail)) = remaining.split_first_chunk::<BLOCK>() {
-            let has_surrogate = block.iter().fold(false, |found, &unit| {
-                found | ((unit & 0xf800) == 0xd800)
-            });
-            if has_surrogate {
-                break;
-            }
+    let mut previous_had_surrogate = false;
+    while let Some((block, tail)) = remaining.split_first_chunk::<BLOCK>() {
+        let has_surrogate = block.iter().fold(false, |found, &unit| {
+            found | ((unit & 0xf800) == 0xd800)
+        });
+        if !has_surrogate {
+            previous_had_surrogate = false;
             remaining = tail;
+            continue;
         }
+        if previous_had_surrogate {
+            break;
+        }
+        previous_had_surrogate = true;
+        // The last high surrogate, if any, is validated together with
+        // the next unit. If the tail is empty the decoder rejects it.
+        let count = BLOCK + usize::from((block[BLOCK - 1] & 0xfc00) == 0xd800 && !tail.is_empty());
+        if char::decode_utf16(remaining[..count].iter().copied()).any(|c| c.is_err()) {
+            return false;
+        }
+        remaining = &remaining[count..];
     }
     !char::decode_utf16(remaining.iter().copied()).any(|c| c.is_err())
+}
+
+// The input is already valid UTF-8. Each non-continuation byte begins
+// one UTF-16 unit, with one extra unit for a four-byte leading byte.
+// Counting leads works even when a scalar straddles a block: no decoding
+// or character boundary adjustment is needed for an entire text length.
+#[inline(never)]
+fn utf16_units_in_blocks(text: &str) -> usize {
+    let (blocks, tail) = text.as_bytes().as_chunks::<64>();
+    let count = |byte: u8| u8::from(byte & 0xc0 != 0x80) + u8::from(byte >= 0xf0);
+    // Each byte contributes at most two, so a 64-byte sum fits in u8.
+    let units: usize = blocks.iter().map(|block| {
+        usize::from(block.iter().copied().map(count).sum::<u8>())
+    }).sum();
+    units + tail.iter().copied().map(|byte| usize::from(count(byte))).sum::<usize>()
 }
 
 impl<'text> FontText<'text> {
@@ -67,6 +91,8 @@ impl<'text> FontText<'text> {
         let ascii = text.is_ascii();
         let required = if ascii {
             text.len()
+        } else if text.len() >= 64 {
+            utf16_units_in_blocks(text)
         } else {
             text.chars().map(char::len_utf16).sum::<usize>()
         };
@@ -161,6 +187,31 @@ mod tests {
     }
 
     #[test]
+    fn utf8_length_blocks_match_every_scalar_and_split_boundary() {
+        // Every valid scalar, including the two surrogate-adjacent BMP
+        // endpoints and the highest supplementary scalar.
+        let all: String = (0..=0x10ffff).filter_map(char::from_u32).collect();
+        assert_eq!(utf16_units_in_blocks(&all), all.encode_utf16().count());
+        for pad in 0..=64 {
+            for ch in ['A', '\u{80}', '\u{7ff}', '\u{800}', '\u{d7ff}',
+                '\u{e000}', '中', '😀', '\u{10ffff}'] {
+                for suffix in ["", "é", "中😀a", "中😀a".repeat(32).as_str()] {
+                    let text = format!("{}{ch}{suffix}", "a".repeat(pad));
+                    let expected: Vec<_> = text.encode_utf16().collect();
+                    assert_eq!(utf16_units_in_blocks(&text), expected.len());
+                    let mut buffer = vec![0xabcd; expected.len() + 1];
+                    let short = expected.len() - 1;
+                    assert_eq!(FontText::encode_utf8(&text, &mut buffer[..short]),
+                        Err(FontTextError::OutputTooSmall { required_units: expected.len() }));
+                    assert!(buffer.iter().all(|&unit| unit == 0xabcd));
+                    assert_eq!(FontText::encode_utf8(&text, &mut buffer).unwrap().as_utf16(), expected);
+                    assert_eq!(buffer[expected.len()], 0xabcd);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn validated_remainders_never_split_surrogate_pairs() {
         let units = [u16::from(b'A'), 0xd83d, 0xde00, u16::from(b'B')];
         let text = FontText::new(&units).unwrap();
@@ -206,6 +257,26 @@ fn font_utf16_bmp_block_scan_preserves_strict_surrogate_validation() {
                 units[pos + 1] = b;
                 assert_eq!(FontText::new(&units).is_ok(), reference(&units));
             }
+        }
+    }
+    // Valid pairs can straddle the block boundary, and a valid earlier
+    // pair must not hide a malformed unit in a later resumed block.
+    for start in [0, 1, 3, 31, 62, 63, 64, 65, 127, 128, 191, 192] {
+        for second in [256, 319, 320, 511, 512, 1023] {
+            let mut units = vec![0x4e2d; 2048];
+            units[start] = 0xd83d;
+            units[start + 1] = 0xde80;
+            units[second] = 0xd800;
+            units[second + 1] = 0xdc00;
+            assert!(valid_font_utf16(&units));
+            for bad in [second - 1, second, second + 1, second + 2, 2047] {
+                let previous = units[bad];
+                units[bad] = 0xdfff;
+                assert_eq!(valid_font_utf16(&units), reference(&units));
+                units[bad] = previous;
+            }
+            units[second + 1] = 0x4e2d;
+            assert!(!valid_font_utf16(&units));
         }
     }
     let mut seed = 0x1357_2468_u32;

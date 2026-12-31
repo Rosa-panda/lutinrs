@@ -10,10 +10,16 @@ pub(super) fn first_ready_in_mask(mask: u16) -> Option<usize> {
 }
 
 fn poll_millis(remaining: Duration) -> i32 {
-    remaining
-        .as_nanos()
-        .div_ceil(1_000_000)
-        .min(i32::MAX as u128) as i32
+    // poll's signed millisecond ceiling can be checked in seconds
+    // first. The remaining whole seconds and ceil fractional millisecond
+    // fit u32, including at the exact i32 boundary.
+    const MAX: u32 = i32::MAX as u32;
+    let seconds = remaining.as_secs();
+    if seconds > u64::from(MAX / 1_000) {
+        return i32::MAX;
+    }
+    let millis = seconds as u32 * 1_000 + remaining.subsec_nanos().div_ceil(1_000_000);
+    millis.min(MAX) as i32
 }
 
 pub(super) fn wait_until_ready(
@@ -299,5 +305,26 @@ mod tests {
         assert_eq!(checked.get(), 1);
         assert_eq!(poll_millis(Duration::from_nanos(1)), 1);
         assert_eq!(poll_millis(Duration::from_secs(u64::MAX)), i32::MAX);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn poll_millis_native_width_preserves_ceil_and_saturation() {
+    let check = |d: Duration| {
+        let reference = d.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as i32;
+        assert_eq!(poll_millis(d), reference);
+    };
+    for seconds in [0, 1, 2_147_482, 2_147_483, 2_147_484, u64::MAX] {
+        for nanos in [0, 1, 999_999, 1_000_000, 646_000_000, 647_000_000, 647_000_001, 999_999_999] {
+            check(Duration::new(seconds, nanos));
+        }
+    }
+    let mut seed = 1_u64;
+    for _ in 0..100_000 {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let nanos = (seed % 1_000_000_000) as u32;
+        check(Duration::new(seed % 2_147_484, nanos));
+        check(Duration::new(seed, nanos));
     }
 }

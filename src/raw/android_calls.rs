@@ -82,6 +82,12 @@ pub(super) enum BoundedJavaString {
 pub(super) fn copy_string_under_budget(
     value: OwnedRef<'_, '_>, max_units: usize,
 ) -> Result<BoundedJavaString, Error> {
+    copy_string_under_budget_with_scratch(value, max_units, None)
+}
+
+fn copy_string_under_budget_with_scratch(
+    value: OwnedRef<'_, '_>, max_units: usize, scratch: Option<&mut Vec<u16>>,
+) -> Result<BoundedJavaString, Error> {
     let env = value.env;
     let table = env.ready_table()?;
     // SAFETY: the caller obtained a String via an exact return descriptor.
@@ -104,7 +110,7 @@ pub(super) fn copy_string_under_budget(
         return Ok(BoundedJavaString::Copied(String::new(), 0));
     }
     let copy = copy.ok_or(Error::MissingFunction("GetStringRegion"))?;
-    with_string_scratch(size, |units| {
+    let read = |units: &mut [u16]| {
         // SAFETY: String is immutable; the length returned by the JVM
         // exactly matches this initialized temporary UTF-16 region.
         unsafe {
@@ -114,10 +120,14 @@ pub(super) fn copy_string_under_budget(
             return Err(Error::PendingException);
         }
         decode_java_utf16(units).map(|text| BoundedJavaString::Copied(text, size))
-    })
+    };
+    match scratch {
+        Some(scratch) => with_array_string_scratch(size, scratch, read),
+        None => with_string_scratch(size, read),
+    }
 }
 
-const LONG_ASCII_UNITS: usize = 128;
+const ASCII_FAST_MIN_UNITS: usize = 32;
 const ASCII_BLOCK_UNITS: usize = 64;
 
 #[inline]
@@ -142,11 +152,11 @@ fn ascii_units(units: &[u16]) -> bool {
 }
 
 fn decode_java_utf16(units: &[u16]) -> Result<String, Error> {
-    // For long ASCII input, narrow in bulk. The OR reduction proves each
+    // For medium and long ASCII input, narrow in bulk. The OR reduction proves each
     // code unit fits a single ASCII byte. Sample the ends and interior
     // first to retain the ordinary decoder on common mixed text.
     let len = units.len();
-    if len >= LONG_ASCII_UNITS
+    if len >= ASCII_FAST_MIN_UNITS
         && units[0] <= 0x7f
         && units[len / 4] <= 0x7f
         && units[len / 2] <= 0x7f
@@ -175,6 +185,64 @@ fn with_string_scratch<T>(
     heap.try_reserve_exact(size).map_err(|_| Error::ArrayAllocationFailed)?;
     heap.resize(size, 0_u16);
     copy(&mut heap)
+}
+
+// Reuse moderate temporary regions only within one returned String[].
+// Very short strings already use the stack; very long strings keep the
+// original exact allocation so one huge entry cannot retain a huge scratch
+// buffer for the rest of the array. Every offered unit starts initialized.
+const ARRAY_SCRATCH_MAX_UNITS: usize = 4096;
+fn with_array_string_scratch<T>(
+    size: usize, scratch: &mut Vec<u16>, copy: impl FnOnce(&mut [u16]) -> Result<T, Error>,
+) -> Result<T, Error> {
+    if !(SHORT_STRING_UNITS + 1..=ARRAY_SCRATCH_MAX_UNITS).contains(&size) {
+        return with_string_scratch(size, copy);
+    }
+    scratch.clear();
+    scratch.try_reserve_exact(size).map_err(|_| Error::ArrayAllocationFailed)?;
+    scratch.resize(size, 0_u16);
+    copy(scratch)
+}
+
+#[cfg(test)]
+#[test]
+fn array_string_scratch_reuses_only_moderate_initialized_regions() {
+    let mut scratch = Vec::new();
+    for len in [128, 129, 256, 256, 129, 4096, 4097, 128, 1024, 4096, 8192] {
+        let previous_capacity = scratch.capacity();
+        let previous_pointer = scratch.as_ptr();
+        let text = with_array_string_scratch(len, &mut scratch, |units| {
+            assert_eq!(units.len(), len);
+            assert!(units.iter().all(|&unit| unit == 0));
+            units.fill(0x4e2d);
+            units[len - 2] = 0xd83d;
+            units[len - 1] = 0xde80;
+            decode_java_utf16(units)
+        }).unwrap();
+        assert_eq!(text.encode_utf16().count(), len);
+        assert!(text.ends_with('🚀'));
+        if (SHORT_STRING_UNITS + 1..=ARRAY_SCRATCH_MAX_UNITS).contains(&len) {
+            assert!(scratch.capacity() >= len);
+            if previous_capacity >= len {
+                assert_eq!(scratch.as_ptr(), previous_pointer);
+                assert_eq!(scratch.capacity(), previous_capacity);
+            }
+        } else {
+            assert_eq!(scratch.capacity(), previous_capacity);
+            assert_eq!(scratch.as_ptr(), previous_pointer);
+        }
+    }
+    // A failed JNI read cannot leak partially written scratch into the
+    // next initialized read, and strict UTF-16 decoding still rejects it.
+    let failed = with_array_string_scratch(129, &mut scratch, |units| {
+        units[0] = 0xd800;
+        decode_java_utf16(units)
+    });
+    assert!(matches!(failed, Err(Error::InvalidUtf16)));
+    with_array_string_scratch(129, &mut scratch, |units| {
+        assert!(units.iter().all(|&unit| unit == 0));
+        Ok(())
+    }).unwrap();
 }
 
 #[cfg(test)]
@@ -233,6 +301,21 @@ pub(super) unsafe fn copy_string_array(
     max_elements: usize,
     max_utf16_units: usize,
 ) -> Result<Vec<Option<String>>, Error> {
+    // SAFETY: same live String[] contract as this wrapper.
+    unsafe { copy_string_array_map(array, max_elements, max_utf16_units, Some) }
+}
+
+/// Decode into the caller's final Rust element type. Mapping may omit null
+/// entries, but all remaining elements and their UTF-16 budgets are still
+/// validated in their original order before returning.
+/// # Safety
+/// array must be a live Java String[] in its Env.
+pub(super) unsafe fn copy_string_array_map<T>(
+    array: OwnedRef<'_, '_>,
+    max_elements: usize,
+    max_utf16_units: usize,
+    mut map: impl FnMut(Option<String>) -> Option<T>,
+) -> Result<Vec<T>, Error> {
     let env = array.env;
     let table = env.ready_table()?;
     // SAFETY: exact array slots.
@@ -259,17 +342,26 @@ pub(super) unsafe fn copy_string_array(
     out.try_reserve_exact(count)
         .map_err(|_| Error::ArrayAllocationFailed)?;
     let mut remaining = max_utf16_units;
+    let mut scratch = Vec::new();
     for index in 0..len {
         // SAFETY: in-bounds index, valid String[] element or null.
         let raw = unsafe { get(env.ptr.as_ptr(), array.ptr.as_ptr(), index) };
-        match env.owned_ref(raw, delete, "String[] element") {
+        let value = match env.owned_ref(raw, delete, "String[] element") {
             Ok(value) => {
-                let (text, units) = copy_string_bounded(value, remaining)?;
+                let (text, units) = match copy_string_under_budget_with_scratch(
+                    value, remaining, Some(&mut scratch),
+                )? {
+                    BoundedJavaString::Copied(text, units) => (text, units),
+                    BoundedJavaString::OverBudget(_) => return Err(Error::StringTooLong),
+                };
                 remaining -= units;
-                out.push(Some(text));
+                Some(text)
             }
-            Err(Error::NullResult(_)) => out.push(None),
+            Err(Error::NullResult(_)) => None,
             Err(error) => return Err(error),
+        };
+        if let Some(value) = map(value) {
+            out.push(value);
         }
     }
     Ok(out)
@@ -286,9 +378,28 @@ fn ascii_decode_preserves_every_utf16_unit_and_malformed_surrogates() {
             Err(_)=>assert!(matches!(actual,Err(Error::InvalidUtf16))),
         }
     }
-    for len in [0,1,127,128,129,1024,65536] {
+    for len in [0,1,31,32,33,63,64,65,127,128,129,1024,65536] {
         let units:Vec<_>=(0..len).map(|i| (i%128) as u16).collect();
         check(&units);
+    }
+    // Every position at the new medium-length boundary must either be
+    // proven ASCII or fall back to the strict UTF-16 decoder.
+    for len in [31, 32, 33, 63, 64, 65, 127] {
+        let mut units = vec![b'x' as u16; len];
+        for index in 0..len {
+            for unit in [0x80, 0x1234, 0xd800, 0xdc00, 0xffff] {
+                units[index] = unit;
+                check(&units);
+            }
+            units[index] = b'x' as u16;
+        }
+        for index in 0..len - 1 {
+            units[index] = 0xd83d;
+            units[index + 1] = 0xde80;
+            check(&units);
+            units[index] = b'x' as u16;
+            units[index + 1] = b'x' as u16;
+        }
     }
     let mut units=vec![b'x' as u16;130];
     for index in [0,65,129] {

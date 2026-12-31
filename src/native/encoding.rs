@@ -69,6 +69,48 @@ const HEX: &[u8; 16] = b"0123456789ABCDEF";
 const STANDARD: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const URL_SAFE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
+const fn hex_pairs() -> [[u8; 2]; 256] {
+    let mut pairs = [[0; 2]; 256];
+    let mut i = 0;
+    while i < pairs.len() {
+        pairs[i] = [HEX[i >> 4], HEX[i & 15]];
+        i += 1;
+    }
+    pairs
+}
+static HEX_PAIRS: [[u8; 2]; 256] = hex_pairs();
+
+// Two six-bit symbols fit in one 12-bit lookup. The tables hold just
+// ASCII pairs (8 KiB each), and are used only for bulk encoding.
+const fn base64_pairs(alphabet: &[u8; 64]) -> [[u8; 2]; 4096] {
+    let mut pairs = [[0; 2]; 4096];
+    let mut i = 0;
+    while i < pairs.len() {
+        pairs[i] = [alphabet[i >> 6], alphabet[i & 63]];
+        i += 1;
+    }
+    pairs
+}
+#[inline]
+fn url_literal(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~')
+}
+static STANDARD_PAIRS: [[u8; 2]; 4096] = base64_pairs(STANDARD);
+static URL_SAFE_PAIRS: [[u8; 2]; 4096] = base64_pairs(URL_SAFE);
+
+// Keep the large-input loop out of the small encoder's code path.
+#[inline(never)]
+fn encode_full_quanta(triples: &[[u8; 3]], pairs: &[[u8; 2]; 4096], out: &mut Vec<u8>) {
+    // The checked capacity already covers these full quanta.
+    out.resize(triples.len() * 4, 0);
+    for (&[a, b, c], dst) in triples.iter().zip(out.as_chunks_mut::<4>().0) {
+        let [a, b, c] = [a, b, c].map(usize::from);
+        let [first, second] = pairs[(a << 4) | (b >> 4)];
+        let [third, fourth] = pairs[((b & 15) << 8) | c];
+        *dst = [first, second, third, fourth];
+    }
+}
+
 fn buffer(len: usize) -> Result<Vec<u8>, EncodingError> {
     let mut out = Vec::new();
     out.try_reserve_exact(len).map_err(|_| EncodingError::TooLarge)?;
@@ -90,33 +132,48 @@ impl Encoding {
             Self::Url => bytes.len().checked_mul(3),
             Self::Base64 | Self::Base64Url => bytes.len().div_ceil(3).checked_mul(4),
         };
-        let mut out = buffer(capacity.ok_or(EncodingError::TooLarge)?)?;
+        let capacity = capacity.ok_or(EncodingError::TooLarge)?;
+        let literal = if self == Self::Url && bytes.len() >= 128 {
+            bytes.iter().position(|&byte| !url_literal(byte)).unwrap_or(bytes.len())
+        } else { 0 };
+        let mut out = buffer(if self == Self::Url && literal == bytes.len() { literal } else { capacity })?;
         match self {
             Self::Utf8 => out.extend_from_slice(bytes),
-            Self::Hex | Self::Url => {
-                for &b in bytes {
-                    if self == Self::Url {
-                        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
-                            out.push(b);
-                            continue;
-                        }
-                        out.push(b'%');
+            Self::Hex => {
+                // The checked capacity is exactly two bytes per input.
+                // Write fixed output pairs without growing the Vec per byte.
+                out.resize(capacity, 0);
+                for (pair, &b) in out.as_chunks_mut::<2>().0.iter_mut().zip(bytes) {
+                    *pair = HEX_PAIRS[b as usize];
+                }
+            }
+            Self::Url => {
+                out.extend_from_slice(&bytes[..literal]);
+                for &b in &bytes[literal..] {
+                    if url_literal(b) {
+                        out.push(b);
+                    } else {
+                        let [high, low] = HEX_PAIRS[b as usize];
+                        out.extend_from_slice(&[b'%', high, low]);
                     }
-                    out.push(HEX[(b >> 4) as usize]);
-                    out.push(HEX[(b & 15) as usize]);
                 }
             }
             Self::Base64 | Self::Base64Url => {
                 let alphabet = if self == Self::Base64 { STANDARD } else { URL_SAFE };
                 let (triples, tail) = bytes.as_chunks::<3>();
-                for &[a, b, c] in triples {
-                    let [a, b, c] = [a, b, c].map(usize::from);
-                    out.extend_from_slice(&[
-                        alphabet[a >> 2],
-                        alphabet[((a & 3) << 4) | (b >> 4)],
-                        alphabet[((b & 15) << 2) | (c >> 6)],
-                        alphabet[c & 63],
-                    ]);
+                if triples.len() < 128 {
+                    for &[a, b, c] in triples {
+                        let [a, b, c] = [a, b, c].map(usize::from);
+                        out.extend_from_slice(&[
+                            alphabet[a >> 2],
+                            alphabet[((a & 3) << 4) | (b >> 4)],
+                            alphabet[((b & 15) << 2) | (c >> 6)],
+                            alphabet[c & 63],
+                        ]);
+                    }
+                } else {
+                    let pairs = if self == Self::Base64 { &STANDARD_PAIRS } else { &URL_SAFE_PAIRS };
+                    encode_full_quanta(triples, pairs, &mut out);
                 }
                 if !tail.is_empty() {
                     let mut word = [0; 4];
@@ -144,42 +201,96 @@ impl Encoding {
     #[doc(alias = "base64_decode")]
     #[doc(alias = "hex_decode")]
     pub fn decode(self, text: &str) -> Result<Vec<u8>, EncodingError> {
-        use EncodingError::*;
         let mut out = buffer(text.len())?;
         match self {
             Self::Utf8 => out.extend_from_slice(text.as_bytes()),
             Self::Hex | Self::Url => {
-                let mut input = text.bytes().enumerate();
-                while let Some((i, b)) = input.next() {
-                    let high = if self == Self::Url {
-                        if b != b'%' {
-                            out.push(b);
-                            continue;
-                        }
-                        let (j, digit) = input.next().ok_or(InvalidEscape(i))?;
-                        hex(digit).ok_or(InvalidEscape(j))?
-                    } else {
-                        if whitespace(b) {
-                            continue;
-                        }
-                        hex(b).ok_or(InvalidHexDigit(i))?
-                    };
-                    let low = match input.next() {
-                        Some((j, digit)) => hex(digit).ok_or(if self == Self::Url {
-                            InvalidEscape(j)
-                        } else {
-                            InvalidHexDigit(j)
-                        })?,
-                        None if self == Self::Url => return Err(InvalidEscape(i)),
-                        None => return Err(UnpairedHexDigit(i)),
-                    };
-                    out.push((high << 4) | low);
-                }
+                let bytes = text.as_bytes();
+                let offset = if bytes.len() >= 32 {
+                    decode_hex_url_prefix(bytes, self, &mut out)
+                } else {
+                    0
+                };
+                decode_hex_url_scalar(&bytes[offset..], offset, self, &mut out)?;
             }
             Self::Base64 | Self::Base64Url => decode_base64(text, self, &mut out)?,
         }
         Ok(out)
     }
+}
+
+static HEX_DECODE: [u8; 256] = {
+    let mut table = [255; 256];
+    let mut i = 0;
+    while i < 16 {
+        if i < 10 {
+            table[b'0' as usize + i] = i as u8;
+        } else {
+            table[b'A' as usize + i - 10] = i as u8;
+            table[b'a' as usize + i - 10] = i as u8;
+        }
+        i += 1;
+    }
+    table
+};
+
+#[inline(never)]
+fn decode_hex_url_prefix(bytes: &[u8], format: Encoding, out: &mut Vec<u8>) -> usize {
+    if format == Encoding::Url {
+        // A percent escape is the only special byte; copy the complete literal prefix.
+        let offset = bytes.iter().position(|&b| b == b'%').unwrap_or(bytes.len());
+        out.extend_from_slice(&bytes[..offset]);
+        return offset;
+    }
+    let (pairs, _) = bytes.as_chunks::<2>();
+    let mut count = 0;
+    for &[a, b] in pairs {
+        let high = HEX_DECODE[usize::from(a)];
+        let low = HEX_DECODE[usize::from(b)];
+        // Fall back to the original parser at the start of the first unusual pair.
+        if (high | low) == 255 {
+            break;
+        }
+        out.push((high << 4) | low);
+        count += 2;
+    }
+    count
+}
+
+fn decode_hex_url_scalar(
+    bytes: &[u8],
+    offset: usize,
+    format: Encoding,
+    out: &mut Vec<u8>,
+) -> Result<(), EncodingError> {
+    use EncodingError::*;
+    let mut input = bytes.iter().copied().enumerate().map(|(i, b)| (i + offset, b));
+    while let Some((i, b)) = input.next() {
+        let high = if format == Encoding::Url {
+            if b != b'%' {
+                out.push(b);
+                continue;
+            }
+            let (j, digit) = input.next().ok_or(InvalidEscape(i))?;
+            hex(digit).ok_or(InvalidEscape(j))?
+        } else {
+            if whitespace(b) {
+                continue;
+            }
+            hex(b).ok_or(InvalidHexDigit(i))?
+        };
+        let low = match input.next() {
+            Some((j, digit)) => hex(digit).ok_or(if format == Encoding::Url {
+                InvalidEscape(j)
+            } else {
+                InvalidHexDigit(j)
+            })?,
+            None if format == Encoding::Url => return Err(InvalidEscape(i)),
+            None => return Err(UnpairedHexDigit(i)),
+        };
+        out.push((high << 4) | low);
+    }
+    Ok(())
 }
 
 fn hex(b: u8) -> Option<u8> {
@@ -189,7 +300,65 @@ fn whitespace(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\r' | b'\n')
 }
 
+const fn reverse_alphabet(alphabet: &[u8; 64]) -> [u8; 256] {
+    let mut table = [u8::MAX; 256];
+    let mut digit = 0;
+    while digit < alphabet.len() {
+        table[alphabet[digit] as usize] = digit as u8;
+        digit += 1;
+    }
+    table
+}
+
+static STANDARD_DECODE: [u8; 256] = reverse_alphabet(STANDARD);
+static URL_SAFE_DECODE: [u8; 256] = reverse_alphabet(URL_SAFE);
+
+#[inline(always)]
 fn decode_base64(text: &str, format: Encoding, out: &mut Vec<u8>) -> Result<(), EncodingError> {
+    if text.len() < 32 {
+        return decode_base64_scalar(text, format, out);
+    }
+    decode_base64_groups(text, format, out)
+}
+
+#[inline(never)]
+fn decode_base64_groups(text: &str, format: Encoding, out: &mut Vec<u8>) -> Result<(), EncodingError> {
+    let table = if format == Encoding::Base64 { &STANDARD_DECODE } else { &URL_SAFE_DECODE };
+    let mut prefix = 0;
+    for group in text.as_bytes().as_chunks::<4>().0 {
+        let [a, b, c, d] = group.map(|byte| table[byte as usize]);
+        // Valid digits are 0..=63. Whitespace, padding and every
+        // other byte take the existing strict scalar path from the
+        // beginning of this group with the original error positions.
+        if a | b | c | d > 63 {
+            break;
+        }
+        out.extend_from_slice(&[
+            (a << 2) | (b >> 4),
+            (b << 4) | (c >> 2),
+            (c << 6) | d,
+        ]);
+        prefix += 4;
+    }
+    if prefix == text.len() {
+        return Ok(());
+    }
+    // Every consumed byte was an ASCII alphabet digit, so the
+    // suffix starts at a valid UTF-8 boundary and a fresh bit group.
+    decode_base64_scalar(&text[prefix..], format, out).map_err(|error| {
+        use EncodingError::*;
+        match error {
+            InvalidBase64Digit(i) => InvalidBase64Digit(prefix + i),
+            IncompleteBase64(i) => IncompleteBase64(prefix + i),
+            InvalidPadding(i) => InvalidPadding(prefix + i),
+            NonZeroTail(i) => NonZeroTail(prefix + i),
+            error => error,
+        }
+    })
+}
+
+#[inline(always)]
+fn decode_base64_scalar(text: &str, format: Encoding, out: &mut Vec<u8>) -> Result<(), EncodingError> {
     use EncodingError::*;
     // Keep only the bits not yet emitted. After 1, 2, 3, 4 digits these are 6, 4, 2, 0.
     let mut pending = 0u16;
@@ -248,6 +417,104 @@ fn decode_base64(text: &str, format: Encoding, out: &mut Vec<u8>) -> Result<(), 
 
 #[cfg(test)]
 #[test]
+fn long_hex_and_url_prefixes_preserve_scalar_decoding() {
+    use EncodingError::*;
+    let prefix = "aB".repeat(32);
+    for tail in ["", "f", " f", "f ", " f \n", "\t\r\nff", "é", "f中", "?0", "0?"] {
+        let input = format!("{prefix}{tail}");
+        let mut expected = Vec::new();
+        let reference = decode_hex_url_scalar(input.as_bytes(), 0, Encoding::Hex, &mut expected)
+            .map(|()| expected);
+        assert_eq!(Encoding::Hex.decode(&input), reference, "{input:?}");
+    }
+    for tail in ["", "%", "%f", "%ff", "%?0", "%0?", "%é", "中+%FF", "\0\r\n%00"] {
+        let input = format!("{}{}", "日本語+ abc".repeat(8), tail);
+        let mut expected = Vec::new();
+        let reference = decode_hex_url_scalar(input.as_bytes(), 0, Encoding::Url, &mut expected)
+            .map(|()| expected);
+        assert_eq!(Encoding::Url.decode(&input), reference, "{input:?}");
+    }
+    let input = format!("{prefix}f ");
+    assert_eq!(Encoding::Hex.decode(&input), Err(InvalidHexDigit(65)));
+    let input = format!("{prefix}f");
+    assert_eq!(Encoding::Hex.decode(&input), Err(UnpairedHexDigit(64)));
+    assert_eq!(Encoding::Url.decode(&format!("{prefix}%")), Err(InvalidEscape(64)));
+    assert_eq!(Encoding::Url.decode(&format!("{prefix}%é")), Err(InvalidEscape(65)));
+}
+
+#[cfg(test)]
+#[test]
+fn hex_and_url_encoders_match_each_byte_and_mixed_lengths() {
+    fn reference(bytes: &[u8], url: bool) -> String {
+        use std::fmt::Write;
+        let mut text = String::new();
+        for &b in bytes {
+            if url && (b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~')) {
+                text.push(char::from(b));
+            } else {
+                if url {
+                    text.push('%');
+                }
+                write!(text, "{b:02X}").unwrap();
+            }
+        }
+        text
+    }
+    for byte in 0..=u8::MAX {
+        assert_eq!(Encoding::Hex.encode(&[byte]).unwrap(), reference(&[byte], false));
+        assert_eq!(Encoding::Url.encode(&[byte]).unwrap(), reference(&[byte], true));
+    }
+    let data: Vec<u8> = (0..65_539).map(|n| (n * 37) as u8).collect();
+    for len in [0, 1, 2, 3, 15, 16, 17, 255, 256, 257, 4095, 4096, 65539] {
+        let bytes = &data[..len];
+        for (encoding, url) in [(Encoding::Hex, false), (Encoding::Url, true)] {
+            assert_eq!(encoding.encode(bytes).unwrap(), reference(bytes, url));
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn url_literal_prefix_and_late_escape_keep_exact_encoding() {
+    for len in [0, 1, 127, 128, 129, 255, 256, 4096] {
+        let raw = b"AZaz09-._~".iter().copied().cycle().take(len).collect::<Vec<_>>();
+        let literal = Encoding::Url.encode(&raw).unwrap();
+        assert_eq!(literal.as_bytes(), raw);
+        if len > 0 {
+            for index in [0, len / 2, len - 1] {
+                for (byte, escaped) in [(b' ', "%20"), (b'+', "%2B"), (b'%', "%25"), (0xff, "%FF")] {
+                    let mut changed = raw.clone();
+                    changed[index] = byte;
+                    let result = Encoding::Url.encode(&changed).unwrap();
+                    assert_eq!(result, format!("{}{escaped}{}", &literal[..index], &literal[index + 1..]));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn base64_full_destination_groups_keep_byte_order_and_exact_length() {
+    let mut bytes = Vec::with_capacity(3 * 65_536);
+    for a in 0..=u8::MAX {
+        for b in 0..=u8::MAX {
+            bytes.extend_from_slice(&[a, b, a.wrapping_mul(37).wrapping_add(b)]);
+        }
+    }
+    for (format, alphabet) in [(Encoding::Base64, STANDARD), (Encoding::Base64Url, URL_SAFE)] {
+        let encoded = format.encode(&bytes).unwrap();
+        assert_eq!(encoded.len(), 4 * 65_536);
+        for (&[a, b, c], output) in bytes.as_chunks::<3>().0.iter().zip(encoded.as_bytes().as_chunks::<4>().0) {
+            let word = (u32::from(a) << 16) | (u32::from(b) << 8) | u32::from(c);
+            let expected = [18, 12, 6, 0].map(|shift| alphabet[((word >> shift) & 63) as usize]);
+            assert_eq!(*output, expected);
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn base64_full_triples_and_tails_match_the_previous_scalar_encoder() {
     fn original(bytes: &[u8], alphabet: &[u8; 64], padded: bool) -> String {
         let mut output = String::new();
@@ -287,6 +554,64 @@ fn base64_full_triples_and_tails_match_the_previous_scalar_encoder() {
             for second in 0..=u8::MAX {
                 let bytes = [first, second];
                 assert_eq!(format.encode(&bytes).unwrap(), original(&bytes, alphabet, padded));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn base64_full_group_decoder_keeps_original_errors_and_offsets() {
+    fn reference(format: Encoding, text: &str) -> Result<Vec<u8>, EncodingError> {
+        let mut out = buffer(text.len())?;
+        decode_base64_scalar(text, format, &mut out)?;
+        Ok(out)
+    }
+    for format in [Encoding::Base64, Encoding::Base64Url] {
+        let mut seed = 0x51d8_baa1u32;
+        let bytes: Vec<_> = (0..65537).map(|_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 24) as u8
+        }).collect();
+        for len in (0..=256).chain([4095, 4096, 4097, 65535, 65536, 65537]) {
+            let text = format.encode(&bytes[..len]).unwrap();
+            assert_eq!(format.decode(&text), Ok(bytes[..len].to_vec()));
+            assert_eq!(format.decode(text.trim_end_matches('=')), Ok(bytes[..len].to_vec()));
+            assert_eq!(format.decode(&text), reference(format, &text));
+        }
+        for size in [0, 1, 2, 3, 22, 23, 24, 25, 48, 49] {
+            let text = format.encode(&bytes[..size]).unwrap();
+            for position in 0..=text.len() {
+                for code in 0..=127u8 {
+                    let mut insert = text.clone();
+                    insert.insert(position, char::from(code));
+                    assert_eq!(format.decode(&insert), reference(format, &insert));
+                    if position < text.len() {
+                        let mut replaced = text.clone();
+                        replaced.replace_range(position..position + 1, &char::from(code).to_string());
+                        assert_eq!(format.decode(&replaced), reference(format, &replaced));
+                    }
+                }
+                for non_ascii in [char::from(128), 'é', '中', '🚀'] {
+                    let mut insert = text.clone();
+                    insert.insert(position, non_ascii);
+                    assert_eq!(format.decode(&insert), reference(format, &insert));
+                }
+            }
+        }
+        // Every possible two-digit tail and padding variation, after a
+        // decoded full-group prefix. Include invalid nonzero unused bits.
+        let alphabet = if format == Encoding::Base64 { STANDARD } else { URL_SAFE };
+        for &a in alphabet {
+            for &b in alphabet {
+                let mut text = "AAAA".repeat(8);
+                text.push(char::from(a));
+                text.push(char::from(b));
+                for suffix in ["", "=", "==", "===", " \t=\n= ", "=A"] {
+                    let mut value = text.clone();
+                    value.push_str(suffix);
+                    assert_eq!(format.decode(&value), reference(format, &value));
+                }
             }
         }
     }

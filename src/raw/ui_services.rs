@@ -189,13 +189,27 @@ impl Ui<'_> {
         // SAFETY: as above.
         self.service(|_, main, activity| unsafe { main.cancel_notification(activity, id) });
     }
-    /// The user's text size setting; 1 is normal. Multiply by it to compute
-    /// how much text at some `size` fits, or the height of a row that holds it.
+    /// The user's informational text-size setting; 1 is normal and also the
+    /// fallback outside Android. Do not multiply SP by this setting to size
+    /// text: Android 14+ may scale different font sizes nonlinearly.
+    /// Use [`Self::sp_to_dp`] for a text dimension in declarative DP units.
     pub fn font_scale(&self) -> f32 {
         // SAFETY: as above.
         self.service(|env, _, activity| unsafe { env.app_configuration(activity) })
             .map_or(1., |c| c.font_scale)
     }
+    /// Convert one nonnegative finite SP text dimension to DP using the
+    /// current Activity's Android resource metrics, including nonlinear
+    /// font scaling on Android 14+. Useful for custom text sizing with DP
+    /// coordinates. This does not measure glyphs, line height or text fit;
+    /// keep non-text padding and layout spacing in DP.
+    /// Returns None without a live Android Activity, on bridge failure,
+    /// or if the supplied size or resulting dimension is invalid.
+    pub fn sp_to_dp(&self, sp: f32) -> Option<f32> {
+        // SAFETY: service supplies the live Activity on this main-thread frame.
+        self.service(|env, _, activity| unsafe { env.app_sp_to_dp(activity, sp) })?
+    }
+
     /// This app's package name and version.
     pub fn app_info(&self) -> Option<AppInfo> {
         // SAFETY: as above.
