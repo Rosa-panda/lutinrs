@@ -1,7 +1,7 @@
 //! App-owned window inset queries and explicit keyboard visibility requests.
 use super::super::{Error, JValue, LocalClass, OwnedRef};
 use super::{
-    app_info::int_field,
+    app_info::{field_id, int_field},
     calls::{method_id, object_no_args},
     MainThread,
 };
@@ -90,6 +90,38 @@ pub struct AppSystemBarIcons {
 }
 const LIGHT_STATUS: i32 = 8;
 const LIGHT_NAVIGATION: i32 = 16;
+
+// All values from this WindowInsets query are the same final SDK
+// Insets class. Resolve each public int field lazily on the first
+// object so lookup/read/error order is unchanged, and reuse only its
+// successful IDs while the caller retains the local class reference.
+struct InsetFieldIds<T>([Option<T>; 4]);
+
+impl<T: Copy> InsetFieldIds<T> {
+    fn new() -> Self { Self([None; 4]) }
+
+    fn read<E>(
+        &mut self,
+        mut resolve: impl FnMut(&CStr) -> Result<T, E>,
+        mut get: impl FnMut(T) -> Result<i32, E>,
+    ) -> Result<Insets, E> {
+        let mut values = [0; 4];
+        for ((slot, target), name) in self.0.iter_mut().zip(&mut values)
+            .zip([c"left", c"top", c"right", c"bottom"]) {
+            let id = match *slot {
+                Some(id) => id,
+                None => {
+                    let id = resolve(name)?;
+                    *slot = Some(id);
+                    id
+                }
+            };
+            *target = get(id)?;
+        }
+        let [left, top, right, bottom] = values;
+        Ok(Insets { left, top, right, bottom })
+    }
+}
 
 impl MainThread<'_, '_> {
     /// Snapshot one Android WindowMetrics bounds for this Activity.
@@ -353,17 +385,28 @@ impl MainThread<'_, '_> {
         let call = call.ok_or(Error::MissingFunction("CallObjectMethodA"))?;
         let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
         let mut result = [Insets { left: 0, top: 0, right: 0, bottom: 0 }; N];
+        let mut fields = InsetFieldIds::new();
         for (target, mask) in result.iter_mut().zip(masks) {
             let args = [JValue { int: mask }];
             // SAFETY: checked live WindowInsets and the exact SDK signature.
             let raw = unsafe { call(env.ptr.as_ptr(), event.as_ptr(), get.as_ptr(), args.as_ptr()) };
             let value = env.owned_ref(raw, delete, "WindowInsets.getInsets")?;
-            *target = unsafe { Insets {
-                left: int_field(env, value.ptr, &value_class, c"left")?,
-                top: int_field(env, value.ptr, &value_class, c"top")?,
-                right: int_field(env, value.ptr, &value_class, c"right")?,
-                bottom: int_field(env, value.ptr, &value_class, c"bottom")?,
-            } };
+            *target = fields.read(
+                |name| field_id(env, &value_class, name, c"I"),
+                |id| {
+                    let table = env.ready_table()?;
+                    // SAFETY: the same retained Insets class supplies each
+                    // public int field ID and getInsets returns an Insets.
+                    let get = unsafe { addr_of!((*table).get_int_field).read() }
+                        .ok_or(Error::MissingFunction("GetIntField"))?;
+                    let value = unsafe { get(env.ptr.as_ptr(), value.ptr.as_ptr(), id.as_ptr()) };
+                    if env.exception_pending()? {
+                        Err(Error::PendingException)
+                    } else {
+                        Ok(value)
+                    }
+                },
+            )?;
         }
         Ok(result)
     }
@@ -670,4 +713,64 @@ fn window_bounds_preserve_origins_while_rejecting_inverted_edges() {
     assert_eq!(full.height_pixels(), u32::MAX);
     assert_eq!(AppWindowBounds::checked([1, 0, 0, 1]), Err(Error::InvalidWindowBounds));
     assert_eq!(AppWindowBounds::checked([0, 1, 1, 0]), Err(Error::InvalidWindowBounds));
+}
+
+#[cfg(test)]
+#[test]
+fn insets_field_ids_resolve_once_and_preserve_read_order_and_errors() {
+    use std::cell::RefCell;
+    let events = RefCell::new(Vec::new());
+    let names = [c"left", c"top", c"right", c"bottom"];
+    let mut fields = InsetFieldIds::new();
+    for base in [-10, 0, 100] {
+        let actual = fields.read(
+            |name| {
+                let index = names.iter().position(|&n| n == name).unwrap();
+                events.borrow_mut().push(("resolve", index));
+                Ok::<_, ()>(index)
+            },
+            |index| {
+                events.borrow_mut().push(("get", index));
+                Ok(base + index as i32)
+            },
+        ).unwrap();
+        assert_eq!(actual, Insets { left: base, top: base + 1, right: base + 2, bottom: base + 3 });
+    }
+    let expected: Vec<_> = (0..4).flat_map(|i| [("resolve", i), ("get", i)])
+        .chain((0..2).flat_map(|_| (0..4).map(|i| ("get", i)))).collect();
+    assert_eq!(*events.borrow(), expected);
+
+    // A failed lookup or read stops immediately: no later field is read.
+    for failed in 0..4 {
+        for fail_resolve in [false, true] {
+            let mut fields = InsetFieldIds::new();
+            let events = RefCell::new(Vec::new());
+            let result = fields.read(
+                |name| {
+                    let i = names.iter().position(|&n| n == name).unwrap();
+                    events.borrow_mut().push(("resolve", i));
+                    if fail_resolve && i == failed { Err("lookup") } else { Ok(i) }
+                },
+                |i| {
+                    events.borrow_mut().push(("get", i));
+                    if !fail_resolve && i == failed { Err("read") } else { Ok(i as i32) }
+                },
+            );
+            assert_eq!(result, Err(if fail_resolve { "lookup" } else { "read" }));
+            let mut expected: Vec<_> = (0..failed).flat_map(|i| [("resolve", i), ("get", i)]).collect();
+            expected.push(("resolve", failed));
+            if !fail_resolve { expected.push(("get", failed)); }
+            assert_eq!(events.into_inner(), expected);
+        }
+    }
+    let mut seen = Vec::new();
+    let result = fields.read(
+        |_| panic!("successful field IDs must be reused"),
+        |i| {
+            seen.push(i);
+            if i == 2 { Err("later read") } else { Ok(i as i32) }
+        },
+    );
+    assert_eq!(result, Err("later read"));
+    assert_eq!(seen, [0, 1, 2]);
 }
