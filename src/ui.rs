@@ -290,7 +290,7 @@ pub use crate::raw::android::CaptionStyle;
 #[path = "raw/ui_services.rs"]
 pub(crate) mod services;
 pub use services::Notifier;
-pub use crate::raw::android::{AppInfo, HapticFeedback};
+pub use crate::raw::android::{AppInfo, HapticFeedback, VisualMediaType};
 #[path = "raw/vpn_foreground.rs"]
 pub mod foreground;
 pub use foreground::{ForegroundNotification, ForegroundService, ServiceState, ServiceType};
@@ -334,6 +334,39 @@ pub enum Update {
     /// input unless their declared text changes. Change the root key to navigate.
     Rebuild,
     Finish,
+}
+
+/// A system UI request could not start. No result callback follows this error.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum UiError {
+    DeviceUnsupported { requires: &'static str },
+    MissingResultActivity,
+    NotResumed,
+    RequestPending,
+    WrongThread,
+    Platform { exception: String },
+    Jni(crate::raw::Error),
+}
+
+impl std::fmt::Display for UiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::DeviceUnsupported { requires } => write!(f, "This device needs {requires}"),
+            Self::MissingResultActivity => f.write_str("Build with cargo lutinrs apk to receive Activity results"),
+            Self::NotResumed => f.write_str("Wait for the Activity to resume before opening system UI"),
+            Self::RequestPending => f.write_str("Wait for the pending Activity result before starting another request"),
+            Self::WrongThread => f.write_str("Start this request on the Android main thread in an App callback"),
+            Self::Platform { exception } => write!(f, "Android rejected the Activity request: {exception}"),
+            Self::Jni(error) => write!(f, "Activity request failed: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for UiError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        if let Self::Jni(err) = self { Some(err) } else { None }
+    }
 }
 
 /// A response to one explicit system picker request. Display names are
@@ -380,6 +413,8 @@ impl Picture {
 }
 
 pub trait App: 'static {
+    /// Result of [`Ui::pick_images`], [`Ui::open_document`] or [`Ui::export_document`].
+    /// An opened file belongs to the app; move it to a worker for reading.
     fn document(&mut self, _event: DocumentEvent, _ui: &Ui<'_>) -> Update {
         Update::None
     }
@@ -459,6 +494,9 @@ pub(crate) trait Platform {
     fn request_shared_storage(&self) -> bool;
     fn open_shared_file(&self, path: &FilePath) -> bool;
     fn open_document(&self, mime: &str) -> bool;
+    fn pick_images(&self, _media: VisualMediaType) -> Result<(), UiError> {
+        Err(UiError::DeviceUnsupported { requires: "Android Photo Picker (API 33+)" })
+    }
     fn export_document(&self, source: &FilePath, mime: &str, name: &str) -> bool;
     fn edit_text_in(&self, _package: &str, _label: &str, _text: &str) -> bool { false }
     fn incoming_text(&self) -> Option<IncomingText> { None }
@@ -636,6 +674,39 @@ impl Ui<'_> {
     /// Offer one selected regular file to another viewer, read-only.
     pub fn open_shared_file(&self, path: &FilePath) -> bool {
         self.0.open_shared_file(path)
+    }
+    /// Open the system Photo Picker for one image or video (API 33+).
+    ///
+    /// Uses `MediaStore.ACTION_PICK_IMAGES`. No media or storage permissions,
+    /// Cargo features or manifest changes are needed. Build with `cargo lutinrs apk`.
+    /// Call from a foreground [`App`] callback. `Ok(())` means dispatched;
+    /// [`App::document`] receives [`DocumentEvent::Opened`], [`DocumentEvent::Canceled`]
+    /// or [`DocumentEvent::Failed`]. The file can be a pipe: use
+    /// [`crate::native::DocumentImport`] on a worker before seeking or decoding.
+    /// For a file browser instead of a gallery use [`Self::open_document`].
+    ///
+    /// ```no_run
+    /// use lutin_android_bridge::ui::{App, DocumentEvent, Node, Ui, Update, VisualMediaType};
+    /// struct Gallery(String);
+    /// impl App for Gallery {
+    ///     fn view(&self) -> Node {
+    ///         Node::column(vec![Node::button(1, "Pick video"), Node::text(&self.0)])
+    ///     }
+    ///     fn click(&mut self, _: i32, ui: &Ui<'_>) -> Update {
+    ///         if let Err(e) = ui.pick_images(VisualMediaType::VideoOnly) { self.0 = e.to_string(); }
+    ///         Update::Rebuild
+    ///     }
+    ///     fn document(&mut self, event: DocumentEvent, _: &Ui<'_>) -> Update {
+    ///         if let DocumentEvent::Opened { name, .. } = event { self.0 = name; }
+    ///         Update::Rebuild
+    ///     }
+    /// }
+    /// ```
+    #[doc(alias = "ACTION_PICK_IMAGES")]
+    #[doc(alias = "PickVisualMedia")]
+    #[doc(alias = "gallery")]
+    pub fn pick_images(&self, media: VisualMediaType) -> Result<(), UiError> {
+        self.0.pick_images(media)
     }
     pub fn files_dir(&self) -> &FilePath {
         self.0.files_dir()

@@ -1,4 +1,4 @@
-//! Explicit, user-visible Android Storage Access Framework picker requests.
+//! Explicit, user-visible Android Storage Access Framework and Photo Picker requests.
 //! Descriptors are opened only after a matching picker result is accepted.
 #[path = "document_grants.rs"]
 mod document_grants;
@@ -28,6 +28,14 @@ use core::{
     ffi::c_void,
     ptr::{addr_of, NonNull},
 };
+
+/// Media shown for a single selection in the Android Photo Picker (API 33+).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VisualMediaType {
+    ImageOnly,
+    VideoOnly,
+    ImageAndVideo,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DocumentSelection {
@@ -181,7 +189,66 @@ fn mime_filter(mime: &str) -> bool {
     }
     (ty == "*" && sub == "*") || (token(ty) && (sub == "*" || token(sub)))
 }
+
+struct PickerIntent<'a> {
+    action: &'static str,
+    category: Option<&'static str>,
+    mime: Option<&'a str>,
+    title: Option<&'a str>,
+}
+
+impl<'a> PickerIntent<'a> {
+    fn document(mime: &'a str, title: Option<&'a str>) -> Result<Self, Error> {
+        if !mime_filter(mime) {
+            return Err(Error::InvalidDocumentRequest);
+        }
+        Ok(Self {
+            action: if title.is_some() {
+                "android.intent.action.CREATE_DOCUMENT"
+            } else {
+                "android.intent.action.OPEN_DOCUMENT"
+            },
+            category: Some("android.intent.category.OPENABLE"),
+            mime: Some(mime),
+            title,
+        })
+    }
+
+    fn pick_images(media: VisualMediaType) -> Self {
+        Self {
+            action: "android.provider.action.PICK_IMAGES",
+            category: None,
+            mime: match media {
+                VisualMediaType::ImageOnly => Some("image/*"),
+                VisualMediaType::VideoOnly => Some("video/*"),
+                VisualMediaType::ImageAndVideo => None,
+            },
+            title: None,
+        }
+    }
+}
+
 impl MainThread<'_, '_> {
+    /// Launch the Android Photo Picker for one image or video (API 33+).
+    /// No storage permission is required. The caller checks the API level;
+    /// this sends `MediaStore.ACTION_PICK_IMAGES` without a fallback.
+    /// Pass `request_code` to [`ReceivedActivityResult::document_selection`]
+    /// in the Activity result callback to get the read-only URI or cancellation.
+    ///
+    /// # Safety
+    /// Call on Android's main thread after an explicit user action. `activity`
+    /// must be a live app-owned foreground Activity in this JNI frame.
+    #[doc(alias = "ACTION_PICK_IMAGES")]
+    pub unsafe fn request_pick_images(
+        &self,
+        activity: NonNull<c_void>,
+        media: VisualMediaType,
+        request_code: u16,
+    ) -> Result<(), Error> {
+        // SAFETY: caller supplies the live foreground Activity for a fixed picker action.
+        unsafe { self.request_picker(activity, PickerIntent::pick_images(media), request_code) }
+    }
+
     /// Open the ordinary system document picker following an explicit
     /// user action. The user chooses a single document or cancels. No broad
     /// storage permission, persisted grants or automatic reads are requested.
@@ -194,8 +261,9 @@ impl MainThread<'_, '_> {
         mime: &str,
         request_code: u16,
     ) -> Result<(), Error> {
+        let picker = PickerIntent::document(mime, None)?;
         // SAFETY: caller owns foreground Activity; fixed OS picker action.
-        unsafe { self.request_document(activity, mime, request_code, None) }
+        unsafe { self.request_picker(activity, picker, request_code) }
     }
 
     /// Open the ordinary system Create Document UI; the proposed filename
@@ -217,20 +285,17 @@ impl MainThread<'_, '_> {
         {
             return Err(Error::InvalidDocumentRequest);
         }
+        let picker = PickerIntent::document(mime, Some(suggested_name))?;
         // SAFETY: fixed user-visible picker, not automatic file creation.
-        unsafe { self.request_document(activity, mime, request_code, Some(suggested_name)) }
+        unsafe { self.request_picker(activity, picker, request_code) }
     }
 
-    unsafe fn request_document(
+    unsafe fn request_picker(
         &self,
         activity: NonNull<c_void>,
-        mime: &str,
+        picker: PickerIntent<'_>,
         request_code: u16,
-        name: Option<&str>,
     ) -> Result<(), Error> {
-        if !mime_filter(mime) {
-            return Err(Error::InvalidDocumentRequest);
-        }
         let env = self.env();
         let class = env.find_class(c"android/content/Intent")?;
         let ctor = method_id(
@@ -240,30 +305,7 @@ impl MainThread<'_, '_> {
             c"(Ljava/lang/String;)V",
             "Intent action constructor",
         )?;
-        let category = method_id(
-            env,
-            &class,
-            c"addCategory",
-            c"(Ljava/lang/String;)Landroid/content/Intent;",
-            "Intent.addCategory",
-        )?;
-        let set_type = method_id(
-            env,
-            &class,
-            c"setType",
-            c"(Ljava/lang/String;)Landroid/content/Intent;",
-            "Intent.setType",
-        )?;
-        let action = new_key(
-            env,
-            if name.is_some() {
-                "android.intent.action.CREATE_DOCUMENT"
-            } else {
-                "android.intent.action.OPEN_DOCUMENT"
-            },
-        )?;
-        let openable = new_key(env, "android.intent.category.OPENABLE")?;
-        let mime = new_key(env, mime)?;
+        let action = new_key(env, picker.action)?;
         let table = env.ready_table()?;
         // SAFETY: exact object construction, method and local deletion slots.
         let (new, call, void, delete) = unsafe {
@@ -281,8 +323,8 @@ impl MainThread<'_, '_> {
         let args = [JValue {
             object: action.ptr.as_ptr(),
         }];
-        // SAFETY: fixed Android SAF action constructor.
-        let intent = env.owned_ref(
+        // SAFETY: fixed Android picker action passed to Intent(String).
+        let mut intent = env.owned_ref(
             unsafe {
                 new(
                     env.ptr.as_ptr(),
@@ -292,39 +334,39 @@ impl MainThread<'_, '_> {
                 )
             },
             delete,
-            "SAF Intent",
+            "picker Intent",
         )?;
-        let args = [JValue {
-            object: openable.ptr.as_ptr(),
-        }];
-        let intent = env.owned_ref(
-            unsafe {
-                call(
-                    env.ptr.as_ptr(),
-                    intent.ptr.as_ptr(),
-                    category.as_ptr(),
-                    args.as_ptr(),
-                )
-            },
-            delete,
-            "Intent.addCategory",
-        )?;
-        let args = [JValue {
-            object: mime.ptr.as_ptr(),
-        }];
-        let mut intent = env.owned_ref(
-            unsafe {
-                call(
-                    env.ptr.as_ptr(),
-                    intent.ptr.as_ptr(),
-                    set_type.as_ptr(),
-                    args.as_ptr(),
-                )
-            },
-            delete,
-            "Intent.setType",
-        )?;
-        if let Some(name) = name {
+        for (method, label, value) in [
+            (c"addCategory", "Intent.addCategory", picker.category),
+            (c"setType", "Intent.setType", picker.mime),
+        ] {
+            let Some(value) = value else { continue };
+            let id = method_id(
+                env,
+                &class,
+                method,
+                c"(Ljava/lang/String;)Landroid/content/Intent;",
+                label,
+            )?;
+            let value = new_key(env, value)?;
+            let args = [JValue {
+                object: value.ptr.as_ptr(),
+            }];
+            // SAFETY: both Intent methods take one String and return the Intent.
+            intent = env.owned_ref(
+                unsafe {
+                    call(
+                        env.ptr.as_ptr(),
+                        intent.ptr.as_ptr(),
+                        id.as_ptr(),
+                        args.as_ptr(),
+                    )
+                },
+                delete,
+                label,
+            )?;
+        }
+        if let Some(name) = picker.title {
             let id = method_id(
                 env,
                 &class,
@@ -361,7 +403,7 @@ impl MainThread<'_, '_> {
             &class,
             c"startActivityForResult",
             c"(Landroid/content/Intent;I)V",
-            "Activity SAF result",
+            "Activity.startActivityForResult",
         )?;
         let args = [
             JValue {
@@ -372,7 +414,7 @@ impl MainThread<'_, '_> {
             },
         ];
         // SAFETY: caller supplied foreground Activity. Fixed user-visible
-        // SAF action, no target package, no silent access or persist flags.
+        // picker action, no target package, no silent access or persist flags.
         unsafe {
             void(
                 env.ptr.as_ptr(),
@@ -1320,7 +1362,32 @@ unsafe fn received_uri_targets_own_uid(
 
 #[cfg(test)]
 mod tests {
-    use super::{copy_document_bytes, mime_filter};
+    use super::{copy_document_bytes, mime_filter, PickerIntent, VisualMediaType};
+
+    #[test]
+    fn photo_picker_filters_stay_separate_from_saf_options() {
+        for (media, mime) in [
+            (VisualMediaType::ImageOnly, Some("image/*")),
+            (VisualMediaType::VideoOnly, Some("video/*")),
+            (VisualMediaType::ImageAndVideo, None),
+        ] {
+            let picker = PickerIntent::pick_images(media);
+            assert_eq!(picker.action, "android.provider.action.PICK_IMAGES");
+            assert_eq!(picker.mime, mime);
+            assert_eq!(picker.category, None);
+            assert_eq!(picker.title, None);
+        }
+        for (title, action) in [
+            (None, "android.intent.action.OPEN_DOCUMENT"),
+            (Some("photo.jpg"), "android.intent.action.CREATE_DOCUMENT"),
+        ] {
+            let picker = PickerIntent::document("image/jpeg", title).unwrap();
+            assert_eq!(picker.action, action);
+            assert_eq!(picker.mime, Some("image/jpeg"));
+            assert_eq!(picker.category, Some("android.intent.category.OPENABLE"));
+            assert_eq!(picker.title, title);
+        }
+    }
 
     #[test]
     fn document_copy_limit_requires_eof_without_staging_the_overflow_byte() {

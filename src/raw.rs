@@ -2283,6 +2283,28 @@ impl<'thread> Env<'thread> {
         Ok(unsafe { function(self.ptr.as_ptr()) })
     }
 
+    /// Consume the pending Java exception and return a scoped reference to it.
+    /// Only for native boundaries which own exception handling. Resolve all
+    /// three JNI slots before clearing anything, even on a partial table.
+    #[cfg(target_os = "android")]
+    pub(crate) fn take_pending_exception(&self) -> Result<Option<LocalInstance<'_, 'thread>>, Error> {
+        let table = self.table()?;
+        // SAFETY: ExceptionOccurred and ExceptionClear may run with a pending
+        // exception. A non-null result is a fresh local on this JNI thread.
+        unsafe {
+            let take = core::ptr::addr_of!((*table).exception_occurred).read()
+                .ok_or(Error::MissingFunction("ExceptionOccurred"))?;
+            let clear = core::ptr::addr_of!((*table).exception_clear).read()
+                .ok_or(Error::MissingFunction("ExceptionClear"))?;
+            let delete = core::ptr::addr_of!((*table).delete_local_ref).read()
+                .ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+            let raw = take(self.ptr.as_ptr());
+            if raw.is_null() { return Ok(None); }
+            clear(self.ptr.as_ptr());
+            self.owned_ref(raw, delete, "ExceptionOccurred").map(LocalInstance).map(Some)
+        }
+    }
+
     /// Explicitly consume a pending Java exception at a native boundary.
     /// Returns false if none was pending. Do not use this when the Java
     /// caller is meant to receive the exception.

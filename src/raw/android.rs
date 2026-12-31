@@ -226,7 +226,7 @@ pub use documents::{DocumentImportError, DocumentOpenCancellation, DocumentOpenC
 pub use documents::{
     CreatedDocument, DocumentCreation, DocumentSelection, PersistableDocumentRead,
     PersistableDocumentSelection, PersistedDocumentRead, SelectedDocument, SelectedDocumentMetadata,
-    SelectedDocumentMetadataFields, SelectedDocumentName, SelectedDocumentSize,
+    SelectedDocumentMetadataFields, SelectedDocumentName, SelectedDocumentSize, VisualMediaType,
 };
 #[path = "sharing.rs"]
 mod sharing;
