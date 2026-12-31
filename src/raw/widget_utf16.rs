@@ -39,7 +39,20 @@ pub(crate) fn selection_fits(text: &str, start: i32, end: i32) -> bool {
     }
     let required = start.max(end) as usize;
     let bytes = text.len();
-    required <= bytes.div_ceil(3) || (required <= bytes && required <= units(text))
+    if required <= bytes.div_ceil(3) { return true; }
+    if required > bytes { return false; }
+    // A short ASCII prefix gives a stronger lower bound for the rest of
+    // a long editor buffer: p + ceil((bytes-p)/3) UTF-16 units. Do not
+    // scan the entire buffer when its saved cursor is already provably
+    // valid. Restrict the speculative scan to the first quarter; an
+    // interior non-ASCII byte or late selection uses the existing count.
+    if bytes >= 1024 && required.checked_mul(3).is_some_and(|n| {
+        let prefix = (n - bytes).div_ceil(2);
+        prefix <= bytes / 4 && text.as_bytes()[..prefix].is_ascii()
+    }) {
+        return true;
+    }
+    required <= units(text)
 }
 
 #[cfg(test)]
@@ -81,5 +94,29 @@ mod tests {
         let count = text.encode_utf16().count() as i32;
         assert!(selection_fits(&text, 0, count));
         assert!(!selection_fits(&text, count+1, 0));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn long_selection_prefix_proof_matches_exact_utf16_at_every_offset() {
+    let mut samples = Vec::new();
+    for n in [1023, 1024, 1025, 2048, 4096] {
+        samples.push("a".repeat(n));
+        for at in [0, n / 8, n / 4, n - 1] {
+            samples.push(format!("{}中{}", "a".repeat(at), "a".repeat(n-at-1)));
+            samples.push(format!("{}😀{}", "a".repeat(at), "a".repeat(n-at-1)));
+        }
+    }
+    samples.push("中文😀é".repeat(400));
+    for text in samples {
+        let units = text.encode_utf16().count() as i32;
+        for required in 0..=text.len() as i32 + 1 {
+            assert_eq!(selection_fits(&text, required, 0), required <= units);
+            assert_eq!(selection_fits(&text, 0, required), required <= units);
+        }
+        assert!(!selection_fits(&text, -1, 0));
+        assert!(!selection_fits(&text, 0, -1));
+        assert!(!selection_fits(&text, i32::MAX, 0));
     }
 }
