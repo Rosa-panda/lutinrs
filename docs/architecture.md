@@ -96,7 +96,12 @@ Rename plan (**planned, not done**):
 - `click`: changing `click`'s parameter type under the same name cannot be bridged with a `#[deprecated]` forwarder
   (same name, different signature), and today any positive integer can be passed as the id. So the migration adds a new,
   differently named typed callback `clicked(id: ui::Id, ui)` whose default implementation calls the old `click(id.raw(), ui)`.
-  The bridge dispatches only `clicked`. The old `click(i32)` stays for one migration release and is then removed.
+  During the migration the bridge decides per raw id: a value that `ui::Id::from_raw` maps back to a name
+  (`raw >= 0x4000_0000`) dispatches only `clicked(id)`, whose default forwards `click(id.raw())`; an old plain positive
+  integer (for example the README counter's `1`/`2` or bare row integers), for which `Id::from_raw` returns `None`,
+  dispatches only `click(raw)`. The bridge never mints a new `Id` for such a value and passes its `.raw()`, because that
+  would change the number an existing `match` sees. The old `click(i32)` entry is removed only after the examples and
+  README have moved to `ui::Id`.
   This is a deliberate exception to naming rule 4 (callback = Android callback without `on`), because `click` is taken during the migration.
 - `export_document`: Android's `ACTION_CREATE_DOCUMENT` only returns a URI that the app then writes. This method also copies
   the given private file into the picked document and reports `DocumentEvent::Exported`, so the name says "from_file".
@@ -213,6 +218,8 @@ Dependency direction: features only depend downward: core (no feature) ← `audi
 `ui` and `media-codec` never depend on each other. Code that needs both (for example the UI-side worker that caches codec state
 and JNI so callers never touch JNI) lives behind `#[cfg(all(feature = "ui", feature = "media-codec"))]`.
 When `media-codec` is split out, account for AAC read-back and `audio::WavPcm16`, which `media-codec` uses from `audio`.
+Subtitle drawing (`SubtitleOverlay`, with the generic `SubtitleCue` and `overlay_rgba`) is UI work, not codec work: it also
+draws over hand-made frames and still images, so it lives under `ui` and is never gated on `media-codec`.
 
 Migration order (one PR per step; CI builds `--no-default-features`, each feature on its own, and `--all-features`):
 
