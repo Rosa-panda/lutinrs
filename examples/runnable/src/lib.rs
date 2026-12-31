@@ -2350,6 +2350,10 @@ fn verify_native_vulkan_queue() -> Result<(), Box<dyn std::error::Error>> {
             match queue.prepare_readback(257) {
                 Ok(()) => {
                     for pattern in [0x7e5a_0183, 0xb126_e94d] {
+                        queue.prepare_readback(257)?;
+                        if queue.readback_words().is_some() {
+                            return Err("Vulkan reprepare exposed the previous fill".into());
+                        }
                         queue.submit_readback_fill(pattern)?;
                         if queue.readback_words().is_some()
                             || !matches!(queue.prepare_readback(1), Err(VulkanError::Pending)) {
@@ -2375,21 +2379,27 @@ fn verify_native_vulkan_queue() -> Result<(), Box<dyn std::error::Error>> {
             }
             match queue.prepare_portable_readback(65) {
                 Ok(invalidate) => {
-                    queue.submit_readback_fill(0x29b5_f06c)?;
-                    if queue.readback_words().is_some() {
-                        return Err("portable Vulkan readback exposed pending bytes".into());
-                    }
-                    let mut complete = false;
-                    for _ in 0..20 {
-                        if queue.wait(std::time::Duration::from_millis(100))? == VulkanFenceWait::Signaled {
-                            complete = true;
-                            break;
+                    for pattern in [0x29b5_f06c, 0xf7c0_51a3] {
+                        if queue.prepare_portable_readback(65)? != invalidate
+                            || queue.readback_words().is_some() {
+                            return Err("portable Vulkan reprepare changed mode or exposed stale words".into());
                         }
-                    }
-                    if !complete || !queue.readback_words().is_some_and(|words| {
-                        words.len() == 65 && words.iter().all(|&word| word == 0x29b5_f06c)
-                    }) {
-                        return Err("portable Vulkan readback did not expose the exact completed fill".into());
+                        queue.submit_readback_fill(pattern)?;
+                        if queue.readback_words().is_some() {
+                            return Err("portable Vulkan readback exposed pending bytes".into());
+                        }
+                        let mut complete = false;
+                        for _ in 0..20 {
+                            if queue.wait(std::time::Duration::from_millis(100))? == VulkanFenceWait::Signaled {
+                                complete = true;
+                                break;
+                            }
+                        }
+                        if !complete || !queue.readback_words().is_some_and(|words| {
+                            words.len() == 65 && words.iter().all(|&word| word == pattern)
+                        }) {
+                            return Err("portable Vulkan readback did not expose the exact completed fill".into());
+                        }
                     }
                     if invalidate {
                         log::info!("LutinRS verified portable Vulkan readback with explicit invalidation");
@@ -2405,6 +2415,10 @@ fn verify_native_vulkan_queue() -> Result<(), Box<dyn std::error::Error>> {
             match queue.prepare_rgba8_image_readback(7, 3) {
                 Ok(()) => {
                     for color in [[0, 255, 0, 255], [255, 0, 255, 0]] {
+                        queue.prepare_rgba8_image_readback(7, 3)?;
+                        if queue.readback_words().is_some() {
+                            return Err("Vulkan image reprepare exposed the previous copy".into());
+                        }
                         queue.submit_rgba8_image_readback(color)?;
                         if queue.readback_words().is_some()
                             || !matches!(queue.prepare_rgba8_image_readback(2, 3), Err(VulkanError::Pending)) {

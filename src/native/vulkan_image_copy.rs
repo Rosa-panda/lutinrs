@@ -106,6 +106,10 @@ pub(in crate::native::vulkan) struct ImageTransfer {
 }
 
 impl ImageTransfer {
+    pub(super) fn matches_extent(&self, width: u32, height: u32) -> bool {
+        self.extent.width == width && self.extent.height == height
+    }
+
     pub(super) fn new(
         device: Handle,
         physical: Handle,
