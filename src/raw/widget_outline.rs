@@ -170,12 +170,9 @@ fn describe(n: &Node, own: bool, value: &dyn Fn(i32) -> Option<String>, list: &d
             _ => "item",
         };
         let _ = writeln!(out, "{kind} {}{flags} {}", name(n.id), quoted_label(n));
-        let mut inner = Vec::new();
-        for child in children() {
-            if actionable(child) { inner.push(child); }
-            nested(child, &mut inner);
-        }
-        inner.into_iter().for_each(|child| describe_own(child, value, list, out));
+        let mut controls = Vec::new();
+        inner(n, &mut controls);
+        controls.into_iter().for_each(|child| describe_own(child, value, list, out));
         return;
     }
     match &n.kind {
@@ -209,6 +206,27 @@ fn describe(n: &Node, own: bool, value: &dyn Fn(i32) -> Option<String>, list: &d
                 }
             }
             children().for_each(|c| describe(c, false, value, list, out));
+        }
+    }
+}
+/// The controls inside control `n` that describing `n` itself leaves out, in
+/// reading order, each once. A clickable control describes what is inside it
+/// itself, so the walk stops there; edits and lists show none of their
+/// controls, so it goes on into them. Other controls (a row action on a text)
+/// print their plain children in full, so only their own controls are added.
+fn inner<'a>(n: &'a Node, out: &mut Vec<&'a Node>) {
+    let plain = !clickable(n) && !matches!(n.kind, Kind::Edit | Kind::List { .. });
+    walk(n, !plain, out);
+}
+fn walk<'a>(n: &'a Node, through_plain: bool, out: &mut Vec<&'a Node>) {
+    for child in &n.children {
+        if actionable(child) {
+            out.push(child);
+            if !clickable(child) {
+                inner(child, out);
+            }
+        } else if through_plain {
+            walk(child, true, out);
         }
     }
 }
@@ -309,15 +327,38 @@ mod tests {
         let printed = screen(&node, &|_| None, &|n, out| {
             let _ = writeln!(out, "  children={:?}", n.children.iter().map(|c| c.id).collect::<Vec<_>>());
         });
+        // Each control once, in reading order.
         assert_eq!(printed, concat!(
-            "item 9 \"\"\n", "  item 10 \"row\"\n", "  button 14 \"deeper\"\n",
-            "  button 11 \"go\"\n", "  list 12 with 3 rows\n", "  children=[0]\n",
+            "item 9 \"\"\n", "  item 10 \"row\"\n", "  button 11 \"go\"\n",
+            "  list 12 with 3 rows\n", "  children=[0]\n",
             "  button 13 \"list button\"\n", "  button 14 \"deeper\"\n",
         ));
         let editor = Node::edit(15, "中".repeat(800), "hint");
         let expected = format!("edit 15 \"{}\"… (2400 bytes) hint \"hint\"\n", "中".repeat(600));
         assert_eq!(screen(&editor, &|_| None, &|_, _| {}), expected);
         assert_eq!(screen(&editor, &|_| Some("live".into()), &|_, _| {}), "edit 15 \"live\" hint \"hint\"\n");
+    }
+
+    #[test]
+    fn deeply_nested_controls_are_listed_once() {
+        // Clickable inside clickable, an edit and a plain wrapper in between.
+        let mut node = Node::column(vec![Node::button(30, "deepest"), Node::edit(31, "", "note")]).id(29);
+        for id in (21..29).rev() {
+            node = Node::column(vec![Node::text(format!("level {id}")), Node::row(vec![node])]).id(id);
+        }
+        let printed = screen(&node, &|_| None, &|_, _| {});
+        for id in 21..32 {
+            let lines = printed.lines().filter(|l| l.trim_start().split(' ').nth(1) == Some(&id.to_string())).count();
+            assert_eq!(lines, 1, "{id} in\n{printed}");
+        }
+        let order: Vec<&str> = printed.lines().map(|l| l.trim_start().split(' ').nth(1).unwrap_or("")).collect();
+        assert_eq!(order, (21..32).map(|i| i.to_string()).collect::<Vec<_>>());
+        // A row action on plain text keeps its own controls and plain children once.
+        let mut action = Node::column(vec![Node::text("inside"), Node::button(41, "act")]).row_action(SAVE);
+        action.text = "label".into();
+        let printed = screen(&Node::row(vec![action]).id(40), &|_| None, &|_, _| {});
+        assert_eq!(printed.matches("button 41").count(), 1, "{printed}");
+        assert_eq!(printed.matches("\"inside\"").count(), 1, "{printed}");
     }
 
     #[test]
