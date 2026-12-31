@@ -271,22 +271,20 @@ const fn quantize_half_alpha2(bits: u16) -> u32 {
     (bits >= 0x3156) as u32 + (bits >= 0x3800) as u32 + (bits >= 0x3aab) as u32
 }
 
-// The const public packer stays arithmetic. Large decoded pixel copies
-// reuse the exact precomputed nontrivial positive RGB range: about 22 KiB,
-// rather than a full 65,536-entry table. Clamp/NaN and alpha handling use
-// the same numeric rules as the arithmetic packer.
+// The const public packer stays arithmetic. For bulk image conversion,
+// a bounded 32 KiB table includes the low zero and high clamped positive
+// regions, allowing direct indices for all normalized RGB words. The
+// 10 KiB increase over the previous table removes per-channel range
+// branching for common three-channel normalized pixels. All other
+// half encodings keep the identical clamp and NaN behavior.
 #[cfg(any(target_os = "android", test))]
-const RGB10_FIRST: u16 = 0x1002;
-#[cfg(any(target_os = "android", test))]
-const RGB10_CLAMP: u16 = 0x3bff;
-#[cfg(any(target_os = "android", test))]
-const RGB10_TABLE_LEN: usize = (RGB10_CLAMP - RGB10_FIRST) as usize;
+const RGB10_TABLE_LEN: usize = 0x4000;
 #[cfg(any(target_os = "android", test))]
 static RGB10_TABLE: [u16; RGB10_TABLE_LEN] = {
     let mut table = [0; RGB10_TABLE_LEN];
     let mut i = 0;
     while i < RGB10_TABLE_LEN {
-        table[i] = quantize_half_rgb10(RGB10_FIRST + i as u16) as u16;
+        table[i] = quantize_half_rgb10(i as u16) as u16;
         i += 1;
     }
     table
@@ -295,25 +293,33 @@ static RGB10_TABLE: [u16; RGB10_TABLE_LEN] = {
 #[cfg(any(target_os = "android", test))]
 #[inline]
 fn quantize_half_rgb10_bulk(bits: u16) -> u32 {
-    if !(RGB10_FIRST..=0x7c00).contains(&bits) {
-        return 0;
+    if bits < RGB10_TABLE_LEN as u16 {
+        u32::from(RGB10_TABLE[bits as usize])
+    } else {
+        1023 * u32::from(bits <= 0x7c00)
     }
-    if bits >= RGB10_CLAMP {
-        return 1023;
-    }
-    u32::from(RGB10_TABLE[usize::from(bits - RGB10_FIRST)])
 }
 
 #[cfg(any(target_os = "android", test))]
 #[inline]
 fn pack_half_bulk([r, g, b, a]: [u16; 4]) -> u32 {
-    if r | g | b == 0 {
+    let rgb = r | g | b;
+    if rgb == 0 {
         return quantize_half_alpha2(a) << 30;
+    }
+    let alpha = quantize_half_alpha2(a) << 30;
+    // OR is bounded iff every channel is bounded. One check admits
+    // all three indices; no unchecked indexing, and the exact arithmetic
+    // table handles positive subnormals, zero and the clamped tail.
+    if rgb < RGB10_TABLE_LEN as u16 {
+        return u32::from(RGB10_TABLE[r as usize])
+            | (u32::from(RGB10_TABLE[g as usize]) << 10)
+            | (u32::from(RGB10_TABLE[b as usize]) << 20) | alpha;
     }
     quantize_half_rgb10_bulk(r)
         | (quantize_half_rgb10_bulk(g) << 10)
         | (quantize_half_rgb10_bulk(b) << 20)
-        | (quantize_half_alpha2(a) << 30)
+        | alpha
 }
 
 /// Interpretation of decoded RGBA samples.
@@ -2068,5 +2074,21 @@ fn half_pack_matches_scalar_reference_for_mixed_pixels() {
         let [r, g, b, a] = channels;
         let reference = old(r, 1023) | (old(g, 1023) << 10) | (old(b, 1023) << 20) | (old(a, 3) << 30);
         assert_eq!(PackedRgba10::word_from_f16(channels), reference);
+    }
+}
+
+
+#[cfg(test)]
+#[test]
+fn bulk_rgb10_joint_range_matches_const_packer_at_each_channel_boundary() {
+    for bits in 0..=u16::MAX {
+        for lane in 0..4 {
+            let mut pixel = [0x1002, 0x3800, 0x3bff, 0x3c00];
+            pixel[lane] = bits;
+            assert_eq!(pack_half_bulk(pixel), PackedRgba10::word_from_f16(pixel));
+        }
+        let normalized = [bits & 0x3fff, bits.rotate_left(5) & 0x3fff,
+            bits.rotate_right(3) & 0x3fff, bits];
+        assert_eq!(pack_half_bulk(normalized), PackedRgba10::word_from_f16(normalized));
     }
 }
