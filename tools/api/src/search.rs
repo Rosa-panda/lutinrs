@@ -350,7 +350,7 @@ mod tests {
     use super::*;
 
     fn index() -> Index {
-        Index::load(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))).unwrap()
+        Index::load(&crate::default_library()).unwrap()
     }
 
     /// The task table is written by hand; renaming an item must not leave it behind.

@@ -53,7 +53,7 @@ enum Command {
         rev: Option<String>,
         #[arg(long)]
         package_id: Option<String>,
-        /// LutinRS checkout to depend on. Defaults to the one this tool was built from.
+        /// LutinRS checkout to depend on. Defaults to Cargo's selected checkout, or the build checkout when run directly.
         #[arg(long)]
         library: Option<PathBuf>,
         /// Callback smoke app on the android-activity adapter, without a UI.
@@ -258,8 +258,15 @@ fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             }
             let library = library.unwrap_or_else(|| {
-                let tool = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-                tool.ancestors().nth(2).unwrap_or(tool).into()
+                // `cargo run` selects the checkout even from a generated app.
+                // A shared binary can have a different build-time path.
+                let tool = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from)
+                    .filter(|dir| {
+                        dir.is_absolute() && dir.ends_with("tools/lutinrs")
+                            && std::env::var("CARGO_PKG_NAME").as_deref() == Ok(env!("CARGO_PKG_NAME"))
+                    })
+                    .unwrap_or_else(|| env!("CARGO_MANIFEST_DIR").into());
+                tool.ancestors().nth(2).unwrap_or(&tool).to_owned()
             });
             starter::create(&output, &name, package_id.as_deref(), &library, rev.as_deref())?;
             println!("Created {}. Start at src/lib.rs; notes are in AGENTS.md", output.display());
