@@ -537,6 +537,11 @@ mod java_bitmap;
 #[cfg(target_os = "android")]
 pub use java_bitmap::{AppBitmapError, AppBitmapRgbaRows, AppBitmapRgbaRowsMut};
 #[cfg(target_os = "android")]
+pub use widgets::caption_bitmap::{CaptionBitmap, CaptionError, CaptionStyle};
+// Exercise the size limits on the host without the Android JNI adapter.
+#[cfg(all(test, not(target_os = "android")))]
+mod caption_bitmap;
+#[cfg(target_os = "android")]
 mod visual_media_thumbnail;
 #[cfg(target_os = "android")]
 pub use visual_media_thumbnail::{
@@ -566,6 +571,8 @@ mod widget_list_count;
 mod widgets;
 #[cfg(target_os = "android")]
 pub(crate) use widgets::network::{inspect_tls, tls_engine};
+#[cfg(target_os = "android")]
+pub use widgets::with_ui_env;
 #[cfg(target_os = "android")]
 #[doc(hidden)]
 pub use widgets::UiHost;
