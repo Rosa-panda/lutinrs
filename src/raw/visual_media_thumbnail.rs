@@ -247,7 +247,19 @@ impl Env<'_> {
         };
         // SAFETY: fresh, initialized framework Bitmap remains a local strong reference;
         // the caller excludes use or mutation until this Rust-only view is released.
-        unsafe { self.with_app_rgba_bitmap_rows(bitmap.ptr, max_extent_bytes, inspect) }
-            .map_err(Into::into)
+        let result = unsafe { self.with_app_rgba_bitmap_rows(bitmap.ptr, max_extent_bytes, inspect) };
+        // The pixel lock is released and no Java code saw this Bitmap, so
+        // free its pixels now instead of waiting for GC; a gallery grid
+        // loads many in a row. Best effort, keeping any pending exception.
+        let _ = self.with_preserved_drop_exception(|| {
+            let Ok(class) = self.find_class(c"android/graphics/Bitmap") else { return };
+            let Ok(recycle) = method_id(self, &class, c"recycle", c"()V", "Bitmap.recycle") else { return };
+            let Ok(table) = self.ready_table() else { return };
+            // SAFETY: exact JNI void-call slot; recycle()V on the live Bitmap.
+            if let Some(call) = unsafe { addr_of!((*table).call_void_method_a).read() } {
+                unsafe { call(thread, bitmap.ptr.as_ptr(), recycle.as_ptr(), ptr::null()) };
+            }
+        });
+        result.map_err(Into::into)
     }
 }
