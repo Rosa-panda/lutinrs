@@ -1,4 +1,4 @@
-//! App-owned, unencrypted AVC streamed directly into a native producer surface.
+//! App-owned, unencrypted AVC and internal HEVC preview on native surfaces.
 use super::codec_render_observer::Subscription;
 use super::{
     check, timeout, AMediaCodec_dequeueOutputBuffer, AMediaCodec_getOutputFormat,
@@ -25,28 +25,79 @@ pub struct AvcSurfaceConfig<'a> {
     /// One AVC picture parameter set including a four-byte Annex B start code.
     pub pps: &'a [u8],
 }
-impl AvcSurfaceConfig<'_> {
-    fn format(self) -> Result<CodecFormat, MediaCodecError> {
-        fn nal(data: &[u8], kind: u8) -> bool {
-            (6..=65536).contains(&data.len())
+
+const MAX_CSD_BYTES: usize = 65_536;
+
+enum SurfaceCsd<'a> {
+    Avc { sps: &'a [u8], pps: &'a [u8] },
+    Hevc(&'a [u8]),
+}
+
+impl SurfaceCsd<'_> {
+    fn format(
+        self,
+        width: u32,
+        height: u32,
+    ) -> Result<(&'static CStr, CodecFormat), MediaCodecError> {
+        fn avc_nal(data: &[u8], kind: u8) -> bool {
+            (6..=MAX_CSD_BYTES).contains(&data.len())
                 && data.starts_with(&[0, 0, 0, 1])
                 && data[4] & 0x9f == kind
         }
-        if !(1..=4096).contains(&self.width)
-            || !(1..=4096).contains(&self.height)
-            || !nal(self.sps, 7)
-            || !nal(self.pps, 8)
-        {
+        if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) {
             return Err(MediaCodecError::InvalidConfig);
         }
+        let (mime, csd0, csd1) = match self {
+            Self::Avc { sps, pps } if avc_nal(sps, 7) && avc_nal(pps, 8) => {
+                (c"video/avc", sps, Some(pps))
+            }
+            Self::Hevc(data) if valid_hevc_csd(data) => (c"video/hevc", data, None),
+            _ => return Err(MediaCodecError::InvalidConfig),
+        };
+        // Preview applies rotation itself. MediaCodec submits the CSD at start;
+        // do not forward track rotation or queue the parameter sets again.
         let mut format = CodecFormat::new()?;
-        format.set_string(c"mime", c"video/avc");
-        format.set_int(c"width", self.width as i32);
-        format.set_int(c"height", self.height as i32);
-        format.set_bytes(c"csd-0", self.sps);
-        format.set_bytes(c"csd-1", self.pps);
-        Ok(format)
+        format.set_string(c"mime", mime);
+        format.set_int(c"width", width as i32);
+        format.set_int(c"height", height as i32);
+        format.set_bytes(c"csd-0", csd0);
+        if let Some(pps) = csd1 {
+            format.set_bytes(c"csd-1", pps);
+        }
+        Ok((mime, format))
     }
+}
+
+// MediaCodec expects Annex B VPS + SPS + PPS together in csd-0. Check framing
+// and two-byte NAL headers only; leave parameter-set parsing to the decoder.
+fn valid_hevc_csd(mut data: &[u8]) -> bool {
+    let (mut vps, mut sps, mut pps) = (false, false, false);
+    while !data.is_empty() {
+        let Some(bytes) = data.strip_prefix(&[0, 0, 0, 1]) else {
+            return false;
+        };
+        // Match the three-byte suffix so a short start code cannot hide in a
+        // payload. The next iteration checks the full four-byte prefix.
+        let end = bytes
+            .windows(4)
+            .position(|w| w[1..] == [0, 0, 1])
+            .unwrap_or(bytes.len());
+        let (nal, rest) = bytes.split_at(end);
+        // Require a payload and nonzero temporal_id_plus1. Keeping the
+        // forbidden_zero_bit in the type comparison rejects set bits too.
+        if nal.len() < 3 || nal[1] & 7 == 0 {
+            return false;
+        }
+        match nal[0] >> 1 {
+            32 => vps = true,
+            33 if vps => sps = true,
+            34 if sps => pps = true,
+            39 | 40 => {} // Optional prefix/suffix SEI.
+            _ => return false,
+        }
+        data = rest;
+    }
+    pps
 }
 
 /// Native AVC decoder targeting the app's own producer. Output is returned
@@ -100,8 +151,19 @@ impl<'window> NativeAvcSurfaceDecoder<'window> {
     }
 
     fn open(
-        mut target: DecoderTarget<'window>,
+        target: DecoderTarget<'window>,
         config: AvcSurfaceConfig<'_>,
+        name: Option<&CStr>,
+    ) -> Result<Self, MediaCodecError> {
+        let AvcSurfaceConfig { width, height, sps, pps } = config;
+        Self::open_surface(target, width, height, SurfaceCsd::Avc { sps, pps }, name)
+    }
+
+    fn open_surface(
+        mut target: DecoderTarget<'window>,
+        width: u32,
+        height: u32,
+        csd: SurfaceCsd<'_>,
         name: Option<&CStr>,
     ) -> Result<Self, MediaCodecError> {
         // Only the native handle goes to MediaCodec, never a Rust reference.
@@ -112,9 +174,10 @@ impl<'window> NativeAvcSurfaceDecoder<'window> {
         if window.is_poisoned() {
             return Err(MediaCodecError::Poisoned);
         }
+        let (mime, format) = csd.format(width, height)?;
         let mut core = NativeAudioCodec::configure(
-            config.format()?,
-            c"video/avc",
+            format,
+            mime,
             super::CodecRole::Decoder(name),
             window.as_raw().as_ptr(),
         )?;
@@ -146,12 +209,24 @@ impl<'window> NativeAvcSurfaceDecoder<'window> {
         Self::open_track(DecoderTarget::Window(window), format, Some(name))
     }
 
+    // Only the internal preview path can open HEVC. Its caller selects an
+    // 8-bit SDR track and, when requested, a matching software component.
     pub(in crate::native) fn with_yuv_reader(
         reader: AppYuvReader,
         format: &CodecFormat,
         name: Option<&CStr>,
     ) -> Result<Self, MediaCodecError> {
-        Self::open_track(DecoderTarget::Reader(Box::new(reader)), format, name)
+        let target = DecoderTarget::Reader(Box::new(reader));
+        if !format.has_mime(c"video/hevc") {
+            return Self::open_track(target, format, name);
+        }
+        let size = format
+            .video_frame_geometry()
+            .map_err(|_| MediaCodecError::InvalidConfig)?;
+        let csd = format
+            .buffer(c"csd-0", MAX_CSD_BYTES)?
+            .ok_or(MediaCodecError::InvalidConfig)?;
+        Self::open_surface(target, size.width, size.height, SurfaceCsd::Hevc(&csd), name)
     }
 
     pub(in crate::native) fn yuv_consumer(&mut self) -> Result<YuvConsumer<'_>, MediaCodecError> {
@@ -176,10 +251,10 @@ impl<'window> NativeAvcSurfaceDecoder<'window> {
                 .ok_or(MediaCodecError::InvalidConfig)
         };
         let sps = format
-            .buffer(c"csd-0", 65_536)?
+            .buffer(c"csd-0", MAX_CSD_BYTES)?
             .ok_or(MediaCodecError::InvalidConfig)?;
         let pps = format
-            .buffer(c"csd-1", 65_536)?
+            .buffer(c"csd-1", MAX_CSD_BYTES)?
             .ok_or(MediaCodecError::InvalidConfig)?;
         Self::open(
             target,
@@ -194,8 +269,9 @@ impl<'window> NativeAvcSurfaceDecoder<'window> {
     }
 
     /// # Safety
-    /// The caller initializes exactly length bytes on success, retains no
-    /// pointer, and the data is one app-owned unencrypted AVC access unit.
+    /// The caller writes exactly `length` initialized bytes on success, never
+    /// accesses beyond that length and retains no pointer. Supply one app-owned
+    /// unencrypted access unit matching the configured AVC or HEVC track.
     pub(in crate::native) unsafe fn queue_prepared<E: From<MediaCodecError>>(
         &mut self,
         length: usize,
@@ -303,7 +379,7 @@ impl<'window> NativeAvcSurfaceDecoder<'window> {
             return Err(MediaCodecError::FlushNotReady);
         }
         // SAFETY: synchronous codec, no outstanding output guard, owned producer.
-        if let Err(error) = check("AMediaCodec_flush AVC", unsafe {
+        if let Err(error) = check("AMediaCodec_flush video", unsafe {
             AMediaCodec_flush(self.core.raw.as_ptr())
         }) {
             self.core.poisoned = true;

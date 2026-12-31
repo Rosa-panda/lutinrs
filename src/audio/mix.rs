@@ -89,6 +89,46 @@ pub fn mix_stereo_pcm16(
 
 impl PcmLayer<'_> {
     fn add_to(&self, rate: u32, block_start: u128, block: &mut [[f64; 2]]) {
+        if self.fade_in == 0 && self.fade_out == 0 && self.sample_rate.is_multiple_of(rate) {
+            self.add_integral_to(self.sample_rate / rate, block_start, block);
+        } else {
+            self.add_interpolated_to(rate, block_start, block);
+        }
+    }
+
+    // With an integral step, every untrimmed output boundary lands on an
+    // exact source frame. Compute the same ceil length in output frames
+    // before applying the original trim and timeline intersection.
+    #[inline(never)]
+    fn add_integral_to(&self, step: u32, block_start: u128, block: &mut [[f64; 2]]) {
+        let start = u128::from(self.start);
+        let block_end = block_start + block.len() as u128;
+        if start >= block_end || self.gain == 0.0 {
+            return;
+        }
+        let channels = usize::from(self.channels);
+        let offset = u128::from(self.offset);
+        let total = ((self.samples.len() / channels) as u128).div_ceil(u128::from(step));
+        let length = total.saturating_sub(offset)
+            .min(self.length.map_or(u128::MAX, u128::from));
+        let first = start.max(block_start);
+        let last = (start + length).min(block_end);
+        if first >= last {
+            return;
+        }
+        let source = (offset + first - start) * u128::from(step);
+        let target = &mut block[(first - block_start) as usize..(last - block_start) as usize];
+        let pan = f64::from(self.pan);
+        let left = f64::from(self.gain) * (1.0 - pan.max(0.0));
+        let right = f64::from(self.gain) * (1.0 + pan.min(0.0));
+        add_integral_samples(
+            &self.samples[source as usize * channels..],
+            channels, step as usize, left, right, target,
+        );
+    }
+
+    #[inline(never)]
+    fn add_interpolated_to(&self, rate: u32, block_start: u128, block: &mut [[f64; 2]]) {
         let start = u128::from(self.start);
         let block_end = block_start + block.len() as u128;
         if start >= block_end || self.gain == 0.0 {
@@ -138,6 +178,44 @@ impl PcmLayer<'_> {
             if fraction >= u64::from(rate) {
                 fraction -= u64::from(rate);
                 source += 1;
+            }
+        }
+    }
+}
+
+// Integral source steps with no fades need neither interpolation nor
+// per-frame phase/ramp evaluation. Keep each channel's original addition
+// and gain multiplication separate, including stereo channel ordering.
+#[inline(never)]
+fn add_integral_samples(
+    samples: &[i16], channels: usize, step: usize, left: f64, right: f64,
+    target: &mut [[f64; 2]],
+) {
+    if channels == 1 {
+        if step == 1 {
+            for (&sample, frame) in samples.iter().zip(target) {
+                let sample = f64::from(sample);
+                frame[0] += sample * left;
+                frame[1] += sample * right;
+            }
+        } else {
+            for (&sample, frame) in samples.iter().step_by(step).zip(target) {
+                let sample = f64::from(sample);
+                frame[0] += sample * left;
+                frame[1] += sample * right;
+            }
+        }
+    } else {
+        let pairs = samples.as_chunks::<2>().0;
+        if step == 1 {
+            for (&[a, b], frame) in pairs.iter().zip(target) {
+                frame[0] += f64::from(a) * left;
+                frame[1] += f64::from(b) * right;
+            }
+        } else {
+            for (&[a, b], frame) in pairs.iter().step_by(step).zip(target) {
+                frame[0] += f64::from(a) * left;
+                frame[1] += f64::from(b) * right;
             }
         }
     }
@@ -312,4 +390,75 @@ mod tests {
         assert!(mix_stereo_pcm16(&[], 48_000, 0, &mut out[..1]).is_err());
         assert_eq!(out, [9, 9]);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn integral_mix_matches_interpolation_bits_and_preserves_clip_boundaries() {
+    let samples: Vec<i16> = (0..2048_u32).map(|i| {
+        if i % 17 == 0 { i16::MIN } else if i % 13 == 0 { i16::MAX }
+        else if i % 7 == 0 { 0 } else { i.wrapping_mul(1_664_525) as i16 }
+    }).collect();
+    for channels in [1_usize, 2] {
+        for step in [1_usize, 2, 3, 7] {
+            for gain in [0.0, 0.25, 1.0, 2.0, f32::MAX] {
+                for pan in [-1.0_f32, -0.5, -0.0, 0.0, 0.25, 1.0] {
+                    let left = f64::from(gain) * (1.0 - f64::from(pan).max(0.0));
+                    let right = f64::from(gain) * (1.0 + f64::from(pan).min(0.0));
+                    for first in [0_usize, 1, 3, samples.len() / channels - 1] {
+                        let frames = ((samples.len() / channels - first).div_ceil(step)).min(256);
+                        let mut actual = vec![[-0.0, 3.125]; frames];
+                        let mut expected = actual.clone();
+                        for (at, out) in expected.iter_mut().enumerate() {
+                            let i = (first + at * step) * channels;
+                            let j = (i + channels).min(samples.len() - channels);
+                            let sample = |channel: usize| {
+                                let a = f64::from(samples[i + channel]);
+                                let b = f64::from(samples[j + channel]);
+                                a + (b - a) * 0.0
+                            };
+                            out[0] += sample(0) * left * 1.0;
+                            out[1] += sample(channels - 1) * right * 1.0;
+                        }
+                        add_integral_samples(&samples[first * channels..], channels, step, left, right, &mut actual);
+                        for (a, b) in actual.into_iter().zip(expected) {
+                            assert_eq!(a.map(f64::to_bits), b.map(f64::to_bits));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let layers = [
+        PcmLayer {
+            samples: &samples, channels: 2, sample_rate: 48_000,
+            start: 7, offset: 3, length: Some(777), gain: 0.25, pan: -0.5,
+            fade_in: 0, fade_out: 0,
+        },
+        PcmLayer {
+            samples: &samples, channels: 1, sample_rate: 96_000,
+            start: 9, offset: 11, length: Some(901), gain: 0.5, pan: 0.25,
+            fade_in: 0, fade_out: 0,
+        },
+    ];
+    let mut whole = [9; 2048];
+    mix_stereo_pcm16(&layers, 48_000, 0, &mut whole).unwrap();
+    let mut split = [9; 2048];
+    for (i, block) in split.chunks_mut(74).enumerate() {
+        mix_stereo_pcm16(&layers, 48_000, (i * 37) as u64, block).unwrap();
+    }
+    assert_eq!(whole, split);
+
+    // The timeline uses widened positions, even if a render block crosses
+    // u64::MAX; an excessive trim offset is empty instead of overflowing.
+    let layer = PcmLayer {
+        samples: &[11, 22, 33, 44, 55], channels: 1, sample_rate: 96_000,
+        start: u64::MAX - 1, offset: 1, length: Some(10), gain: 1.0, pan: 0.0,
+        fade_in: 0, fade_out: 0,
+    };
+    let mut out = [9; 10];
+    mix_stereo_pcm16(&[layer], 48_000, u64::MAX - 2, &mut out).unwrap();
+    assert_eq!(out, [0, 0, 33, 33, 55, 55, 0, 0, 0, 0]);
+    mix_stereo_pcm16(&[PcmLayer { offset: u64::MAX, ..layer }], 48_000, u64::MAX, &mut out).unwrap();
+    assert_eq!(out, [0; 10]);
 }

@@ -178,11 +178,11 @@ pub use media_codec::{
 #[cfg(all(feature = "media-codec", any(target_os = "android", test)))]
 mod avc_preview;
 #[cfg(all(feature = "media-codec", target_os = "android"))]
-pub use avc_preview::{AvcPreview, AvcPreviewFrame};
+pub use avc_preview::{AvcPreview, VideoPreview, VideoPreviewFrame, VideoPreviewFrame as AvcPreviewFrame};
 #[cfg(all(feature = "media-codec", target_os = "android"))]
 mod avc_sequence;
 #[cfg(all(feature = "media-codec", target_os = "android"))]
-pub use avc_sequence::{AvcSegment, AvcSequence};
+pub use avc_sequence::{AvcSequence, VideoSegment, VideoSegment as AvcSegment, VideoSequence};
 mod font_text;
 pub use font_text::{FontText, FontTextError};
 #[cfg(target_os = "android")]
@@ -354,7 +354,7 @@ pub use media_container::{
 #[cfg(all(feature = "media-codec", any(target_os = "android", test)))]
 mod avc_remux;
 #[cfg(all(feature = "media-codec", target_os = "android"))]
-pub use avc_remux::{avc_clip_info, avc_clip_window, avc_sync_before, remux_avc_with_aac, AvcClipInfo};
+pub use avc_remux::{avc_clip_info, avc_clip_window, avc_sync_before, remux_avc_with_aac, video_clip_window, AvcClipInfo, VideoClipInfo, VideoCodec};
 #[cfg(all(feature = "media-codec", any(target_os = "android", test)))]
 mod rgba_avc;
 #[cfg(all(feature = "media-codec", target_os = "android"))]

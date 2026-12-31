@@ -344,12 +344,37 @@ fn aligned_duplicates(nodes: &[Node]) -> bool {
             _ => {
                 // Unordered lists must still catch duplicates anywhere,
                 // including in the already-inspected prefix.
+                if nodes.len() >= 32 && matches!(previous, Identity::Id(1..=1024))
+                    && matches!(id, Identity::Id(1..=1024)) {
+                    return unordered_control_duplicates(nodes);
+                }
                 let mut seen = HashSet::new();
                 return nodes.iter().filter_map(identity).any(|id| !seen.insert(id));
             }
         }
     }
     false
+}
+
+
+// Unordered common IDs still need a set, but use the same bounded domain
+// as navigation. Keys and outlier IDs retain the original exact identity.
+#[cold]
+fn unordered_control_duplicates(nodes: &[Node]) -> bool {
+    let mut low = [0u64; 16];
+    let mut other = HashSet::new();
+    nodes.iter().filter_map(identity).any(|id| {
+        if let Identity::Id(value @ 1..=1024) = id {
+            let index = (value - 1) as usize;
+            let word = &mut low[index / 64];
+            let bit = 1u64 << (index % 64);
+            let duplicate = *word & bit != 0;
+            *word |= bit;
+            duplicate
+        } else {
+            !other.insert(id)
+        }
+    })
 }
 
 // Once selected children are moved into the finished prefix, the remaining
@@ -891,4 +916,45 @@ fn text_memo_keeps_four_hot_labels_and_backs_off_after_churn() {
     memo.clear();
     for _ in 0..3 { assert!(memo.write(&mut root,64,"cached again")); }
     assert!(memo.slots.iter().any(|slot|slot.id==64 && matches!(slot.path,TextWritePath::Ready(_))));
+}
+
+
+// This is a sibling identity check, not a control-ID assignment. Keys,
+// positive IDs and anonymous declarations keep the old disjoint semantics.
+#[cfg(test)]
+#[test]
+fn unordered_common_control_ids_keep_the_exact_duplicate_diagnostic() {
+    let expected = |nodes: &[Node]| {
+        let mut seen = HashSet::new();
+        nodes.iter().filter_map(identity).any(|id| !seen.insert(id))
+    };
+    let mut seed = 7u32;
+    for size in [8usize, 31, 32, 33, 64, 128, 256, 1024, 1300] {
+        for scenario in 0..8 {
+            let mut nodes: Vec<_> = (0..size).map(|i| {
+                let id = i as i32 + 1;
+                match scenario {
+                    0 | 1 => Node::text("row").id(id),
+                    2 => Node::text("row").id(id + 1024),
+                    3 => Node::text("row").key(id),
+                    4 => if i % 3 == 0 { Node::text("row").key(id) } else { Node::text("row").id(id) },
+                    5 => if i % 3 == 0 { Node::space() } else { Node::text("row").id(id) },
+                    6 => Node::text("row").id(if i % 4 == 0 { id + 4096 } else { id }),
+                    _ => Node::text("row").id(if i % 3 == 0 { 1 } else { id }),
+                }
+            }).collect();
+            for _ in 0..7 {
+                for i in (1..nodes.len()).rev() {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    nodes.swap(i, seed as usize % (i + 1));
+                }
+                assert_eq!(aligned_duplicates(&nodes), expected(&nodes));
+                if scenario == 1 {
+                    let last = nodes.len() - 1;
+                    nodes[last] = nodes[0].clone();
+                    assert_eq!(aligned_duplicates(&nodes), expected(&nodes));
+                }
+            }
+        }
+    }
 }
