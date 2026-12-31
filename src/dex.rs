@@ -118,19 +118,25 @@ pub fn native_class(class: &str, interface: &str, methods: &[Method]) -> Vec<u8>
         out.extend_from_slice(s.as_bytes());
         out.push(0);
     }
-    // Class data: no fields, no direct methods, the virtual ones by method id.
-    let class_data_off = out.len() as u32;
-    uleb(&mut out, 0);
-    uleb(&mut out, 0);
-    uleb(&mut out, 0);
-    uleb(&mut out, method_ids.len() as u32);
-    // Each method id as the difference from the one before; the class's methods are all the
-    // methods in the file, so they are ids 0, 1, 2, …
-    for index in 0..method_ids.len() as u32 {
-        uleb(&mut out, if index == 0 { 0 } else { 1 });
-        uleb(&mut out, ACC_PUBLIC | ACC_NATIVE);
+    // A marker interface can have no native methods. An empty class
+    // has no class_data_item, just as its method/prototype sections are
+    // absent. Otherwise retain the exact existing delta-encoded layout.
+    let class_data_off = if method_ids.is_empty() {
+        0
+    } else {
+        let offset = out.len() as u32;
         uleb(&mut out, 0);
-    }
+        uleb(&mut out, 0);
+        uleb(&mut out, 0);
+        uleb(&mut out, method_ids.len() as u32);
+        // The class's methods are all the methods in the file.
+        for index in 0..method_ids.len() as u32 {
+            uleb(&mut out, if index == 0 { 0 } else { 1 });
+            uleb(&mut out, ACC_PUBLIC | ACC_NATIVE);
+            uleb(&mut out, 0);
+        }
+        offset
+    };
     // The map: every section, in the order of their offsets.
     align(&mut out);
     let map_off = out.len() as u32;
@@ -143,11 +149,11 @@ pub fn native_class(class: &str, interface: &str, methods: &[Method]) -> Vec<u8>
         (0x0006, 1, class_defs_off),
         (0x1001, lists.len() as u32, data_off),
         (0x2002, strings.len() as u32, string_data_off),
-        (0x2000, 1, class_data_off),
+        (0x2000, u32::from(class_data_off != 0), class_data_off),
         (0x1000, 1, map_off),
     ];
-    put_u32(&mut out, map.len() as u32);
-    for (kind, size, offset) in map {
+    put_u32(&mut out, map.iter().filter(|(_, size, _)| *size != 0).count() as u32);
+    for (kind, size, offset) in map.into_iter().filter(|(_, size, _)| *size != 0) {
         out.extend_from_slice(&kind.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
         put_u32(&mut out, size);
@@ -199,11 +205,11 @@ pub fn native_class(class: &str, interface: &str, methods: &[Method]) -> Vec<u8>
             (64, types.len() as u32),
             (68, type_ids_off),
             (72, protos.len() as u32),
-            (76, proto_ids_off),
+            (76, if protos.is_empty() { 0 } else { proto_ids_off }),
             (80, 0),
             (84, 0),
             (88, method_ids.len() as u32),
-            (92, method_ids_off),
+            (92, if method_ids.is_empty() { 0 } else { method_ids_off }),
             (96, 1),
             (100, class_defs_off),
             (104, file_size - data_off),
@@ -666,6 +672,29 @@ mod tests {
             last = offset;
         }
         assert_eq!(u32_at(dex, map + 4 + 12 * (count - 1) + 8) as usize, map);
+    }
+
+    #[test]
+    fn marker_interface_has_no_empty_dex_sections() {
+        // The public interface emitter accepts an empty method list.
+        let dex = crate::interface("Ldev/lutinrs/Marker;", "Ljava/io/Serializable;", &[]).unwrap();
+        header_describes(&dex);
+        for at in [72, 76, 88, 92] {
+            assert_eq!(u32_at(&dex, at), 0, "header field {at}");
+        }
+        let class_def = u32_at(&dex, 100) as usize;
+        assert_eq!(u32_at(&dex, class_def + 24), 0);
+        let map = u32_at(&dex, 52) as usize;
+        let count = u32_at(&dex, map) as usize;
+        let kinds: Vec<_> = (0..count).map(|i| {
+            let at = map + 4 + 12 * i;
+            assert_ne!(u32_at(&dex, at + 4), 0);
+            u16::from_le_bytes(dex[at..at + 2].try_into().unwrap())
+        }).collect();
+        assert_eq!(kinds, [0, 1, 2, 6, 0x1001, 0x2002, 0x1000]);
+        // The implemented interface type list remains present.
+        let interfaces = u32_at(&dex, class_def + 12) as usize;
+        assert_eq!(u32_at(&dex, interfaces), 1);
     }
 
     /// Reads the file back the way Android does and finds the class and its methods.
