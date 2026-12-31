@@ -403,7 +403,8 @@ extern "system" fn verify_server(raw: Raw, _: Raw, chain: Raw, auth: Raw) {
 extern "system" fn reject_client(raw: Raw, _: Raw, _: Raw, _: Raw) {
     // SAFETY: valid JNI callback. This is never a server-side trust manager.
     if let Ok(env) = unsafe { Env::from_raw(raw) } {
-        let _ = reject(&env);
+        // A panic must not unwind into Java; either way the client is refused.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| reject(&env)));
     }
 }
 extern "system" fn issuers(raw: Raw, _: Raw) -> Raw {
@@ -411,10 +412,14 @@ extern "system" fn issuers(raw: Raw, _: Raw) -> Raw {
     let Ok(env) = (unsafe { Env::from_raw(raw) }) else {
         return ptr::null_mut();
     };
-    Jni(&env)
-        .object_array(X509, None)
-        .map(|a| LocalInstance(a).into_raw())
-        .unwrap_or(ptr::null_mut())
+    // A panic must not unwind into Java; it gets the same null as any failure.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        Jni(&env)
+            .object_array(X509, None)
+            .map(|a| LocalInstance(a).into_raw())
+            .unwrap_or(ptr::null_mut())
+    }))
+    .unwrap_or(ptr::null_mut())
 }
 
 fn handshake(
