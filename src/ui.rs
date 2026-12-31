@@ -336,11 +336,14 @@ pub enum Update {
     Finish,
 }
 
-/// A system UI request could not start. No result callback follows this error.
+/// An error dispatching or handling a system UI request. If dispatch returns
+/// `Err`, no result callback follows it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum UiError {
     DeviceUnsupported { requires: &'static str },
+    InvalidMediaLimit { requested: u32, maximum: u32 },
+    InvalidMediaSelection,
     MissingResultActivity,
     NotResumed,
     RequestPending,
@@ -353,6 +356,8 @@ impl std::fmt::Display for UiError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::DeviceUnsupported { requires } => write!(f, "This device needs {requires}"),
+            Self::InvalidMediaLimit { requested, maximum } => write!(f, "Requested {requested} items; use 2..={maximum} for pick_multiple_images or pick_images for one"),
+            Self::InvalidMediaSelection => f.write_str("The picker returned invalid or excess items; select the media again"),
             Self::MissingResultActivity => f.write_str("Build with cargo lutinrs apk to receive Activity results"),
             Self::NotResumed => f.write_str("Wait for the Activity to resume before opening system UI"),
             Self::RequestPending => f.write_str("Wait for the pending Activity result before starting another request"),
@@ -366,6 +371,47 @@ impl std::fmt::Display for UiError {
 impl std::error::Error for UiError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         if let Self::Jni(err) = self { Some(err) } else { None }
+    }
+}
+
+/// Result of [`Ui::pick_multiple_images`]. Even one chosen item is returned
+/// through [`App::media_picked`], never through the single-file callback.
+#[derive(Debug)]
+pub enum MediaPickerEvent {
+    /// Nonempty, in selection order. No file descriptors have been opened yet.
+    Selected(Vec<PickedMedia>),
+    Canceled,
+    Failed(UiError),
+}
+
+/// A temporary Photo Picker selection that can be moved to a worker.
+/// Keeps the application context, not the Activity. No persistent grant is taken.
+pub struct PickedMedia {
+    #[cfg(target_os = "android")]
+    pub(crate) selection: crate::raw::android::SelectedDocument,
+    #[cfg(target_os = "android")]
+    pub(crate) owner: std::sync::Arc<crate::raw::VmGlobalInstance<'static, 'static>>,
+    #[cfg(not(target_os = "android"))]
+    _private: (),
+}
+
+impl std::fmt::Debug for PickedMedia {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PickedMedia").finish_non_exhaustive()
+    }
+}
+
+impl PickedMedia {
+    /// Open this item for reading on a worker, returning `(file, display_name)`.
+    /// The name is metadata, not a path. The file can be a pipe. Open, consume
+    /// and drop one item at a time to avoid holding a descriptor per selection.
+    /// Use [`crate::native::DocumentImport`] for a bounded private copy.
+    /// Access may expire; this does not recover selections after a process restart.
+    pub fn open(self) -> std::io::Result<(std::fs::File, String)> {
+        #[cfg(target_os = "android")]
+        { self.open_android() }
+        #[cfg(not(target_os = "android"))]
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "Photo Picker requires Android"))
     }
 }
 
@@ -413,6 +459,11 @@ impl Picture {
 }
 
 pub trait App: 'static {
+    /// Result of [`Ui::pick_multiple_images`]. Move the selected items to a
+    /// worker before opening them. This callback runs on the UI thread.
+    fn media_picked(&mut self, _event: MediaPickerEvent, _ui: &Ui<'_>) -> Update {
+        Update::None
+    }
     /// Result of [`Ui::pick_images`], [`Ui::open_document`] or [`Ui::export_document`].
     /// An opened file belongs to the app; move it to a worker for reading.
     fn document(&mut self, _event: DocumentEvent, _ui: &Ui<'_>) -> Update {
@@ -496,6 +547,9 @@ pub(crate) trait Platform {
     fn open_document(&self, mime: &str) -> bool;
     fn pick_images(&self, _media: VisualMediaType) -> Result<(), UiError> {
         Err(UiError::DeviceUnsupported { requires: "Android Photo Picker (API 33+)" })
+    }
+    fn pick_multiple_images(&self, _media: VisualMediaType, _max_items: u32) -> Result<(), UiError> {
+        Err(UiError::DeviceUnsupported { requires: "ordered Android Photo Picker (API 35+)" })
     }
     fn export_document(&self, source: &FilePath, mime: &str, name: &str) -> bool;
     fn edit_text_in(&self, _package: &str, _label: &str, _text: &str) -> bool { false }
@@ -704,6 +758,35 @@ impl Ui<'_> {
     #[doc(alias = "gallery")]
     pub fn pick_images(&self, media: VisualMediaType) -> Result<(), UiError> {
         self.0.pick_images(media)
+    }
+    /// Pick multiple photos or videos in selection order (Android API 35+).
+    ///
+    /// Build with `cargo lutinrs apk`; no storage permission or Cargo feature
+    /// is required. `max_items` must be 2 through `MediaStore.getPickImagesMaxLimit()`.
+    /// [`UiError::InvalidMediaLimit`] reports the device maximum. For a single
+    /// slot call [`Self::pick_images`] instead. `Ok(())` means launched. The
+    /// result arrives in [`App::media_picked`], including cancellation and a
+    /// one-item selection. Duplicate URIs retain their first position.
+    ///
+    /// ```no_run
+    /// use lutin_android_bridge::{task::Task, ui::{PickedMedia, Ui, UiError, VisualMediaType}};
+    /// use std::io;
+    /// fn choose(ui: &Ui<'_>) -> Result<(), UiError> {
+    ///     ui.pick_multiple_images(VisualMediaType::VideoOnly, 8)
+    /// }
+    /// // In App::media_picked, pass MediaPickerEvent::Selected(items) here.
+    /// // Keep the returned Task in app state until App::wake takes its result.
+    /// fn names(ui: &Ui<'_>, items: Vec<PickedMedia>) -> io::Result<Task<io::Result<Vec<String>>, ()>> {
+    ///     Task::spawn(ui.waker(), move |_| {
+    ///         items.into_iter().map(|item| item.open().map(|(_, name)| name)).collect()
+    ///     })
+    /// }
+    /// ```
+    #[doc(alias = "PickMultipleVisualMedia")]
+    #[doc(alias = "EXTRA_PICK_IMAGES_IN_ORDER")]
+    #[doc(alias = "multi-select")]
+    pub fn pick_multiple_images(&self, media: VisualMediaType, max_items: u32) -> Result<(), UiError> {
+        self.0.pick_multiple_images(media, max_items)
     }
     pub fn files_dir(&self) -> &FilePath {
         self.0.files_dir()

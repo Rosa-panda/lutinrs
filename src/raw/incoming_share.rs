@@ -58,7 +58,7 @@ pub enum IncomingImageClipResult {
 }
 
 const MAX_ITEMS: i32 = 8;
-const MAX_URI_UNITS: usize = 4096;
+pub(super) const MAX_URI_UNITS: usize = 4096;
 const MAX_BATCH_UNITS: usize = 16_384;
 
 fn image_mime(value: &str) -> bool {
@@ -293,9 +293,42 @@ pub(super) fn inspect_image_clip(
         Err(error) => return Err(error),
     };
     if has_stream()? { return Ok(ExplicitStreamPresent); }
+    Ok(match clip_content(env, intent, &class, MAX_ITEMS, is_single, MAX_BATCH_UNITS)? {
+        ClipContent::MissingClip => MissingClip,
+        ClipContent::MalformedClip => MalformedClip,
+        ClipContent::OverBudget => OverBudget,
+        ClipContent::Uris(content_uris) => Images(IncomingImageShares { mime_type, content_uris }),
+    })
+}
+
+pub(super) fn picker_clip_uris(
+    env: &Env<'_>, intent: NonNull<c_void>, max_items: i32,
+) -> Result<Vec<String>, Error> {
+    let class = env.find_class(c"android/content/Intent")?;
+    // A picker has its own selection limit, not the smaller SEND_MULTIPLE budget.
+    let budget = (max_items as usize).saturating_mul(MAX_URI_UNITS);
+    match clip_content(env, intent, &class, max_items, false, budget)? {
+        ClipContent::MissingClip => Ok(Vec::new()),
+        ClipContent::Uris(uris) => Ok(uris),
+        ClipContent::MalformedClip | ClipContent::OverBudget => Err(Error::InvalidDocumentRequest),
+    }
+}
+
+enum ClipContent {
+    MissingClip,
+    MalformedClip,
+    OverBudget,
+    Uris(Vec<String>),
+}
+
+fn clip_content(
+    env: &Env<'_>, intent: NonNull<c_void>, class: &LocalClass<'_, '_>,
+    max_items: i32, is_single: bool, mut remaining: usize,
+) -> Result<ClipContent, Error> {
+    use ClipContent::*;
     // SAFETY: known nullable ClipData getter on the delivered Intent.
     let clip = match unsafe {
-        object_no_args(env, intent, &class, c"getClipData", c"()Landroid/content/ClipData;", "incoming ClipData")
+        object_no_args(env, intent, class, c"getClipData", c"()Landroid/content/ClipData;", "incoming ClipData")
     } {
         Ok(value) => value,
         Err(Error::NullResult(_)) => return Ok(MissingClip),
@@ -319,14 +352,13 @@ pub(super) fn inspect_image_clip(
     // SAFETY: live ClipData and exact getItemCount() method.
     let items = unsafe { count(env.ptr.as_ptr(), clip.ptr.as_ptr(), count_id.as_ptr(), core::ptr::null()) };
     if env.exception_pending()? { return Err(Error::PendingException); }
-    if items > MAX_ITEMS { return Ok(OverBudget); }
+    if items > max_items { return Ok(OverBudget); }
     if items <= 0 || (is_single && items != 1) { return Ok(MalformedClip); }
     let item_class = env.find_class(c"android/content/ClipData$Item")?;
     let uri_class = env.find_class(c"android/net/Uri")?;
     let object_class = env.find_class(c"java/lang/Object")?;
     let mut content_uris = Vec::new();
     content_uris.try_reserve_exact(items as usize).map_err(|_| Error::ArrayAllocationFailed)?;
-    let mut remaining = MAX_BATCH_UNITS;
     for index in 0..items {
         let args = [JValue { int: index }];
         // SAFETY: bounded index and the platform Item return descriptor.
@@ -354,7 +386,7 @@ pub(super) fn inspect_image_clip(
             Err(error) => return Err(error),
         }
     }
-    Ok(Images(IncomingImageShares { mime_type, content_uris }))
+    Ok(Uris(content_uris))
 }
 
 #[cfg(test)]
