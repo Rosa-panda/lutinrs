@@ -631,6 +631,10 @@ impl CameraZoomCapabilities {
     /// centered crop when ratio control is absent and a digital limit is
     /// present. For crop planning supply the active array for the selected
     /// distortion-correction mode; this helper does not select that domain.
+    /// Only the basis size is used: `ACAMERA_SCALER_CROP_REGION` is
+    /// expressed relative to the active array, whose top-left corner is
+    /// (0, 0), so the active array's offset inside the pixel array is not
+    /// added to the returned rectangle.
     /// The platform may adjust the suggested rectangle before capture.
     pub fn plan_centered(
         self,
@@ -651,15 +655,15 @@ impl CameraZoomCapabilities {
         if !(1.0..=max).contains(&requested) {
             return Err(CameraZoomPlanError::OutsideRange);
         }
-        let (left, top) = crop_basis.origin();
+        // CROP_REGION coordinates start at the active array's own top-left.
         let (width, height) = crop_basis.size();
         // Round up to retain at least the dimensions requested; rounding
         // downward could request more magnification than the reported cap.
         let retained = |source: u32| (f64::from(source) / f64::from(requested)).ceil() as u32;
         let (w, h) = (retained(width), retained(height));
         Ok(CameraZoomPlan::CenteredDigitalCrop([
-            left + (width - w) / 2,
-            top + (height - h) / 2,
+            (width - w) / 2,
+            (height - h) / 2,
             w,
             h,
         ]))
@@ -711,8 +715,9 @@ fn zoom_planning_keeps_ratio_and_digital_crop_separate() {
     assert_eq!(modern.plan_centered(0.5, active), Ok(CameraZoomPlan::ZoomRatio(0.5)));
     assert_eq!(modern.plan_centered(4.0, active), Err(CameraZoomPlanError::OutsideRange));
     let digital = zoom_capabilities(None, Some(CameraMetadataValues::Float(&[2.0])), None).unwrap();
-    assert_eq!(digital.plan_centered(2.0, active), Ok(CameraZoomPlan::CenteredDigitalCrop([97, 79, 161, 121])));
-    assert_eq!(digital.plan_centered(1.0, active), Ok(CameraZoomPlan::CenteredDigitalCrop([17, 19, 321, 241])));
+    assert_eq!(digital.plan_centered(2.0, active), Ok(CameraZoomPlan::CenteredDigitalCrop([80, 60, 161, 121])));
+    // The active array's own offset (17, 19) is not part of CROP_REGION.
+    assert_eq!(digital.plan_centered(1.0, active), Ok(CameraZoomPlan::CenteredDigitalCrop([0, 0, 321, 241])));
     assert_eq!(digital.plan_centered(0.99, active), Err(CameraZoomPlanError::OutsideRange));
     assert_eq!(digital.plan_centered(f32::NAN, active), Err(CameraZoomPlanError::InvalidRatio));
     assert_eq!(
