@@ -1002,6 +1002,10 @@ pub enum SharedImageStageError {
     /// The URI resolves to a content provider running under this app's own
     /// UID. Another app cannot hand this app one of its own URIs to read
     /// on the sender's behalf (confused deputy).
+    ///
+    /// Added after the first three variants: an exhaustive `match` on this
+    /// enum written before needs a new arm. Treat it like a refused share
+    /// (show nothing was imported); retrying cannot succeed.
     OwnAppProvider,
     Import(DocumentImportError),
 }
