@@ -70,7 +70,18 @@ fn jpeg_is_opaque(pixels: &[u8], width: u32, stride: u32) -> bool {
     const ALPHA: u64 = 0xff00_0000_ff00_0000;
     let visible = width as usize * 4;
     pixels.chunks_exact(stride as usize).all(|row| {
-        let (pairs, tail) = row[..visible].as_chunks::<8>();
+        let (blocks, rest) = row[..visible].as_chunks::<128>();
+        // AND combines the alpha lanes of 32 visible pixels. Every
+        // alpha must be 255 for the combined alpha mask to survive;
+        // the fixed-size reduction allows vectorization without new unsafe.
+        if !blocks.iter().all(|block| {
+            let (pairs, _) = block.as_chunks::<8>();
+            pairs.iter().fold(u64::MAX, |bits, pair| bits & u64::from_le_bytes(*pair))
+                & ALPHA == ALPHA
+        }) {
+            return false;
+        }
+        let (pairs, tail) = rest.as_chunks::<8>();
         pairs.iter().all(|pair| u64::from_le_bytes(*pair) & ALPHA == ALPHA)
             && tail.last().is_none_or(|&alpha| alpha == 255)
     })
@@ -592,7 +603,7 @@ mod tests {
 #[cfg(test)]
 #[test]
 fn jpeg_opaque_pairs_handle_unaligned_rows_odd_tail_and_each_alpha() {
-    for width in 1..=19usize {
+    for width in 1..=70usize {
         let stride = (width + 3) * 4;
         let mut storage = vec![0; 1 + stride * 3];
         let pixels = &mut storage[1..]; // no alignment assumption
