@@ -52,6 +52,35 @@ impl Id {
     pub const fn new(name: &'static str) -> Self { Self { name, index: 0 } }
     pub const fn at(self, index: u32) -> Self { Self { index, ..self } }
     pub fn raw(self) -> i32 {
+        // Only ordinary names and small fixed control groups use the
+        // hot slots. Large numbered groups retain the original path.
+        if self.index >= 8 { return self.intern(); }
+        // Interned IDs never expire. A small thread-local direct-mapped
+        // cache can bypass the global lock on repeated UI renders.
+        // Static string address and length identify the exact borrowed
+        // spelling; different addresses still use normal interning.
+        thread_local! {
+            static HOT: [std::cell::Cell<Option<(Id, i32)>>; 128] =
+                const { [const { std::cell::Cell::new(None) }; 128] };
+        }
+        let address = self.name.as_ptr().addr();
+        let key = address.wrapping_add((self.index as usize).wrapping_mul(0x9e37));
+        let mixed = (key ^ (key >> 16)).wrapping_mul(0x45d9f3b);
+        let slot = (mixed ^ (mixed >> 16)) & 127;
+        HOT.try_with(|cache| {
+            if let Some((id, raw)) = cache[slot].get() {
+                if id.index == self.index && id.name.len() == self.name.len()
+                    && id.name.as_ptr() == self.name.as_ptr()
+                {
+                    return raw;
+                }
+            }
+            let raw = self.intern();
+            cache[slot].set(Some((self, raw)));
+            raw
+        }).unwrap_or_else(|_| self.intern())
+    }
+    fn intern(self) -> i32 {
         let mut names = names();
         if let Some(&raw) = names.raw.get(&self) { return raw; }
         let raw = Self::BASE.checked_add(names.ids.len() as i32).expect("too many UI names; use App::row_click for lists");
@@ -66,6 +95,43 @@ impl Id {
 }
 impl From<Id> for i32 {
     fn from(id: Id) -> i32 { id.raw() }
+}
+
+
+#[cfg(test)]
+#[test]
+fn hot_id_cache_preserves_interner_identity_across_threads_and_collisions() {
+    let first: &'static str = Box::leak(String::from("same-name").into_boxed_str());
+    let second: &'static str = Box::leak(String::from("same-name").into_boxed_str());
+    assert_ne!(first.as_ptr(), second.as_ptr());
+    let ids = [
+        Id::new(first), Id::new(second),
+        Id::new(first).at(1), Id::new(second).at(7),
+        Id::new(first).at(8), Id::new(second).at(u32::MAX),
+        Id::new(&first[..4]), Id::new("same"),
+    ];
+    let raw = ids.map(Id::raw);
+    assert_eq!(raw[0], raw[1]);
+    assert_eq!(raw[6], raw[7]);
+    assert_ne!(raw[0], raw[6]);
+    assert_ne!(raw[2], raw[3]);
+    assert_ne!(raw[4], raw[5]);
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                for step in 0..1000 {
+                    // Repeatedly collide with ordinary, larger indexes and
+                    // other names; the interner remains the source of truth.
+                    let other = Id::new("other").at(step);
+                    assert_eq!(Id::from_raw(other.raw()), Some(other));
+                    for (id, expected) in ids.into_iter().zip(raw) {
+                        assert_eq!(id.raw(), expected);
+                        assert_eq!(Id::from_raw(expected), Some(id));
+                    }
+                }
+            });
+        }
+    });
 }
 
 /// Android 28+ uses numeric weights. Android 26–27 uses system light/medium
