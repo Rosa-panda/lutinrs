@@ -862,6 +862,41 @@ impl Node {
     pub fn system_bars(mut self, bars: SystemBars) -> Self { self.bars = Some(bars); self }
     /// Hide this subtree (e.g. bottom navigation) while the soft keyboard is visible.
     pub fn hide_on_keyboard(mut self) -> Self { self.hide_ime = true; self }
+
+    /// Traverse the model once, resolving a native view only when a hidden
+    /// node (or its descendant) actually needs that view. Each ancestor is
+    /// retained for the rest of its branch, so sibling targets reuse it.
+    #[cfg(any(target_os = "android", test))]
+    pub(crate) fn visit_keyboard_hidden<V, E>(
+        &self,
+        resolve: &mut dyn FnMut() -> std::result::Result<V, E>,
+        child: &impl Fn(&V, usize) -> std::result::Result<V, E>,
+        update: &impl Fn(&V) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
+        fn resolved<'a, V, E>(
+            view: &'a mut Option<V>,
+            resolve: &mut dyn FnMut() -> std::result::Result<V, E>,
+        ) -> std::result::Result<&'a V, E> {
+            if view.is_none() {
+                *view = Some(resolve()?);
+            }
+            Ok(view.as_ref().expect("resolved view"))
+        }
+
+        let mut view = None;
+        if self.hide_ime {
+            update(resolved(&mut view, resolve)?)?;
+        }
+        for (index, node) in self.children.iter().enumerate() {
+            if node.hide_ime || !node.children.is_empty() {
+                // The resolver is only invoked when this branch contains
+                // a target. It may resolve shared ancestor handles first.
+                let mut resolve_child = || child(resolved(&mut view, resolve)?, index);
+                node.visit_keyboard_hidden(&mut resolve_child, child, update)?;
+            }
+        }
+        Ok(())
+    }
     pub fn align(mut self, v: Align) -> Self {
         self.align = v;
         self
@@ -965,4 +1000,98 @@ fn rich_flattening_preserves_span_order_styles_and_utf8_bytes() {
     }
     let empty:Vec<_>=(0..100).map(|_|Span::new("")).collect();
     assert_eq!(flatten_rich_spans(&empty),"");
+}
+#[cfg(test)]
+#[test]
+fn keyboard_hidden_views_are_resolved_once_and_only_along_needed_paths() {
+    use std::cell::RefCell;
+
+    fn tree(depth: usize, next: &mut i32, hidden: &impl Fn(i32) -> bool) -> Node {
+        let id = *next;
+        *next += 1;
+        let node = if depth == 0 { Node::space() } else {
+            Node::column((0..4).map(|_| tree(depth - 1, next, hidden)).collect())
+        }.id(id);
+        if hidden(id) { node.hide_on_keyboard() } else { node }
+    }
+    fn old_walk(node: &Node, path: &mut Vec<usize>, reads: &mut Vec<Vec<usize>>, hides: &mut Vec<Vec<usize>>) {
+        reads.push(path.clone());
+        if node.hide_ime { hides.push(path.clone()); }
+        for (i, child) in node.children.iter().enumerate() {
+            if child.hide_ime || !child.children.is_empty() {
+                path.push(i);
+                old_walk(child, path, reads, hides);
+                path.pop();
+            }
+        }
+    }
+    for (depth, count) in [(0, 1), (1, 5), (5, 1365)] {
+        for mode in 0..6 {
+            let node = tree(depth, &mut 1, &|id| match mode {
+                0 => false, 1 => id == 1, 2 => id == 2,
+                3 => id == count, 4 => id % 17 == 0, _ => true,
+            });
+            let (mut old_reads, mut old_hides) = (Vec::new(), Vec::new());
+            old_walk(&node, &mut Vec::new(), &mut old_reads, &mut old_hides);
+            let (reads, hides) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+            node.visit_keyboard_hidden(
+                &mut || { reads.borrow_mut().push(Vec::new()); Ok::<_, ()>(Vec::new()) },
+                &|parent: &Vec<usize>, index| {
+                    let mut path = parent.clone(); path.push(index);
+                    reads.borrow_mut().push(path.clone()); Ok(path)
+                },
+                &|view| { hides.borrow_mut().push(view.clone()); Ok(()) },
+            ).unwrap();
+            let reads = reads.into_inner();
+            assert_eq!(old_hides, hides.into_inner());
+            // Only prefixes of actual target paths are needed, in the
+            // original traversal order, with no duplicate child lookups.
+            let needed: Vec<_> = old_reads.iter().filter(|p| old_hides.iter().any(|h| h.starts_with(p))).cloned().collect();
+            assert_eq!(reads, needed);
+            if depth == 5 && mode == 0 {
+                assert_eq!(old_reads.len(), 341);
+                assert!(reads.is_empty());
+            }
+        }
+    }
+    // A failure to resolve an unrelated branch must not affect the
+    // hidden node. A failure on the actual target still propagates.
+    let node = Node::column(vec![Node::column(vec![Node::space()]), Node::text("nav").hide_on_keyboard()]);
+    let resolves = RefCell::new(Vec::new());
+    let result = node.visit_keyboard_hidden(
+        &mut || Ok::<_, ()>(0),
+        &|_, i| { resolves.borrow_mut().push(i); if i == 0 { Err(()) } else { Ok(i) } },
+        &|_| Ok(()),
+    );
+    assert_eq!(result, Ok(()));
+    assert_eq!(resolves.into_inner(), [1]);
+    assert_eq!(node.visit_keyboard_hidden(&mut || Ok::<_, ()>(0), &|_, _| Err(()), &|_| Ok(())), Err(()));
+}
+
+#[cfg(test)]
+#[test]
+fn lazy_keyboard_view_handles_drop_on_update_failure() {
+    use std::cell::Cell;
+    struct Handle<'a>(&'a Cell<usize>);
+    impl Drop for Handle<'_> {
+        fn drop(&mut self) { self.0.set(self.0.get() + 1); }
+    }
+    let node = Node::column(vec![
+        Node::column(vec![Node::text("one").hide_on_keyboard(), Node::text("two").hide_on_keyboard()]),
+        Node::text("three").hide_on_keyboard(),
+    ]);
+    let (created, dropped, updates) = (Cell::new(0), Cell::new(0), Cell::new(0));
+    let make = || { created.set(created.get() + 1); Ok::<_, ()>(Handle(&dropped)) };
+    let result = node.visit_keyboard_hidden(
+        &mut || make(),
+        &|_: &Handle<'_>, _| make(),
+        &|_| {
+            updates.set(updates.get() + 1);
+            if updates.get() == 2 { Err(()) } else { Ok(()) }
+        },
+    );
+    assert_eq!(result, Err(()));
+    assert_eq!(updates.get(), 2);
+    assert_eq!(created.get(), 4); // root, their shared parent, two targets
+    assert_eq!(dropped.get(), created.get());
 }
