@@ -1,66 +1,66 @@
-# 顶层设计
+# Top-level design
 
-LutinRS 是给 AI 调用的安卓通用库，目标设备是**出厂 Android 15（API 35）且内核 6.6+**。
-本文是所有新代码要遵守的骨架：分层、命名、错误、线程、特性、新增能力的步骤。
-能力现状和优先级见 [capabilities.md](capabilities.md)；这里不重复。
+LutinRS is a general Android library for AI to call. The target devices **ship with Android 15 (API 35) and run kernel 6.6+**.
+This document is the skeleton all new code follows: layering, naming, errors, threads, features, and the steps for adding a capability.
+Current capabilities and priorities are in [capabilities.md](capabilities.md); they are not repeated here.
 
-标“计划”的部分还没做：本地 AI 正在做大功能，等它合并后按这里的顺序改。
-**新代码现在就按“目标”写**，以后就不用再改名。
+Parts marked "planned" are not done yet: the local AI is working on large features, and once those merge the changes follow the order given here.
+**Write new code to the "target" now**, so it never needs renaming later.
 
-**验收标准**：一个没见过 LutinRS 的 AI，能很快找到接口、一次用对、下一个应用直接复用，
-不用重写底层。下面每条规则都为这个服务；和它冲突时以它为准。
+**Acceptance criterion**: an AI that has never seen LutinRS can find the interface quickly, use it correctly the first time, and reuse it directly in the next app
+without rewriting the lower layers. Every rule below serves this; where a rule conflicts with it, this criterion wins.
 
-**门槛按能力分开写**：出厂 Android 15 + 内核 6.6 是整体目标，不是每个接口的实际要求。
-每个能力在文档注释和 `docs/capabilities.md` 里分别写清三样：最低 API 等级、最低内核版本
-（只在用到内核特性时写，如 `MFD_NOEXEC_SEAL` 要 Linux 6.3）、要哪个权限或清单键。
-设备达不到时返回“设备不支持”错误，写明缺的是哪一项，不做降级路径。
+**Requirements are stated per capability**: shipping Android 15 + kernel 6.6 is the overall target, not the actual requirement of each interface.
+For each capability, the doc comment and `docs/capabilities.md` state three things separately: the minimum API level, the minimum kernel version
+(only when a kernel feature is used, e.g. `MFD_NOEXEC_SEAL` needs Linux 6.3), and the required permission or manifest key.
+When the device falls short, return a "device unsupported" error that names what is missing; there is no fallback path.
 
-## 1. 分层
+## 1. Layers
 
-| 层 | 模块 | 放什么 | 现有例子 |
+| Layer | Modules | Contents | Existing examples |
 |---|---|---|---|
-| 生成层（主机也能跑） | `spec` `dex` `binding`，crate 根的 `interface` `manifest_class` | 校验 JNI 描述符，生成回调类的 DEX，加载并注册 | `src/spec.rs` `src/dex.rs` `src/binding.rs` `src/preferences_listener_dex.rs` |
-| `raw` | `raw::Env` `raw::Vm` `raw::Error`，`raw::android::*` | JNI ABI，以及按**一个 Java 类/服务**做的薄封装；`unsafe` 集中在这里 | `src/raw/notifications.rs`（NotificationManager）、`src/raw/clipboard.rs`、`src/raw/documents.rs`（SAF） |
-| `native` | `native::*` | NDK C API 和内核调用（AImageDecoder、AAudio、ASensor、memfd、socket） | `src/native/image_decode.rs` `src/native/sealed_memory.rs` `src/native/sensors.rs`，子目录 `src/native/tun_relay/` `src/native/root/` `src/native/net_probe/` |
-| 面向 AI 的公共层 | `ui` `task` `network` `tls` `audio` `history` `telecom` | 安全 API：无裸指针、无 `unsafe`，异步结果走 `ui::App` 回调或 `task::Task` | `src/ui.rs` `src/task.rs` `src/network.rs` `src/tls/mod.rs` `src/audio/mod.rs` |
-| 工具 | `tools/lutinrs` `tools/api` `tools/validation` | 生成项目、打 APK、远程操作界面；`cargo api` 查条目；模拟器验收 | `tools/lutinrs/src/ui_apk.rs` `tools/api/src/index.rs` |
+| Generation layer (also runs on the host) | `spec` `dex` `binding`, crate-root `interface` `manifest_class` | Validate JNI descriptors, generate DEX for callback classes, load and register them | `src/spec.rs` `src/dex.rs` `src/binding.rs` `src/preferences_listener_dex.rs` |
+| `raw` | `raw::Env` `raw::Vm` `raw::Error`, `raw::android::*` | The JNI ABI, plus thin wrappers per **one Java class/service**; `unsafe` is concentrated here | `src/raw/notifications.rs` (NotificationManager), `src/raw/clipboard.rs`, `src/raw/documents.rs` (SAF) |
+| `native` | `native::*` | NDK C APIs and kernel calls (AImageDecoder, AAudio, ASensor, memfd, socket) | `src/native/image_decode.rs` `src/native/sealed_memory.rs` `src/native/sensors.rs`, subdirectories `src/native/tun_relay/` `src/native/root/` `src/native/net_probe/` |
+| AI-facing public layer | `ui` `task` `network` `tls` `audio` `history` `telecom` | Safe APIs: no raw pointers, no `unsafe`; async results go through `ui::App` callbacks or `task::Task` | `src/ui.rs` `src/task.rs` `src/network.rs` `src/tls/mod.rs` `src/audio/mod.rs` |
+| Tools | `tools/lutinrs` `tools/api` `tools/validation` | Generate projects, build APKs, operate the UI remotely; `cargo api` looks up items; emulator acceptance | `tools/lutinrs/src/ui_apk.rs` `tools/api/src/index.rs` |
 
-依赖方向只能向下：公共层 → `native` → `raw` → 生成层。
+Dependencies only point downward: public layer → `native` → `raw` → generation layer.
 
-- `native` 只为拿 JNI 句柄才用 `raw`（`src/native/activity.rs` 用 `raw::Env`/`raw::Vm`，
-  `src/native/atomic_file.rs` 用 `raw::android::AssetRegion`）。
-- `raw`、`native` 不得引用公共层类型。现有例外是 `ui` 的安卓实现：`src/raw/widgets.rs`、
-  `src/raw/widget_*.rs`、`src/raw/ui_services.rs`、`src/raw/vpn_android.rs` 物理上在 `raw/`
-  （`src/ui.rs` 用 `#[path]` 引入一部分），逻辑上属于 `ui`。计划把它们挪到 `src/ui/android/`，不改行为。
-- `network` 的安卓实现在 `src/raw/network_web.rs` `src/raw/network_tls.rs`，`tls` 的在
-  `src/raw/tls_engine.rs`，同上属于各自的公共模块。
-- `ui` 的安卓实现与主机实现之间只有一条缝：crate 内的 `Platform` trait（`src/ui.rs`）。
-  安卓实现是 `src/raw/widgets.rs` 的 `impl Platform for Frame`，主机测试用假的实现。
+- `native` uses `raw` only to get JNI handles (`src/native/activity.rs` uses `raw::Env`/`raw::Vm`,
+  `src/native/atomic_file.rs` uses `raw::android::AssetRegion`).
+- `raw` and `native` must not refer to public-layer types. The existing exception is the Android implementation of `ui`: `src/raw/widgets.rs`,
+  `src/raw/widget_*.rs`, `src/raw/ui_services.rs`, `src/raw/vpn_android.rs` are physically in `raw/`
+  (`src/ui.rs` pulls some of them in with `#[path]`) but logically belong to `ui`. The plan is to move them to `src/ui/android/` without changing behavior.
+- The Android implementation of `network` is in `src/raw/network_web.rs` `src/raw/network_tls.rs`, and that of `tls` in
+  `src/raw/tls_engine.rs`; as above, they belong to their respective public modules.
+- Between the Android and host implementations of `ui` there is only one seam: the crate-internal `Platform` trait (`src/ui.rs`).
+  The Android implementation is `impl Platform for Frame` in `src/raw/widgets.rs`; host tests use a fake implementation.
 
-新代码放哪：调 Java 类 → `src/raw/<能力>.rs`；调 NDK/内核 → `src/native/<能力>.rs`；
-AI 直接用的入口 → 公共层（`ui::Ui` 方法、`ui::App` 回调或模块函数），内部转调前两层。
+Where new code goes: calls into a Java class → `src/raw/<capability>.rs`; calls into the NDK/kernel → `src/native/<capability>.rs`;
+entry points the AI uses directly → the public layer (`ui::Ui` methods, `ui::App` callbacks or module functions), which call into the two layers below.
 
-## 2. 命名
+## 2. Naming
 
-规则（新代码照写，旧名按下表计划改）：
+Rules (new code follows them; old names are renamed per the plan in the table below):
 
-1. 类型名 = 安卓类的简单名，NDK 去掉 `A` 前缀：`AudioRecord`、`ImageDecoder`（AImageDecoder）、
-   `SharedPreferences`、`NotificationManager`。
-2. 方法名 = Java 方法的 snake_case；getter 去掉 `get`，保留 `set_` `is_`：
-   `getFilesDir` → `files_dir`，`setKeepScreenOn` → `set_keep_screen_on`，`isNightModeActive` → `is_night_mode_active`。
-3. 发 Intent 的方法用 action 名：`ACTION_OPEN_DOCUMENT` → `open_document`，`ACTION_CREATE_DOCUMENT` → `create_document`。
-4. `ui::App` 回调 = 安卓回调去掉 `on`：`onResume` → `resume`，`onRequestPermissionsResult` → `request_permissions_result`。
-5. 常量用安卓原名：权限字符串叫 `RECORD_AUDIO`、`POST_NOTIFICATIONS`。
-6. 安卓没有对应物的保留描述性名字（`ui::Node`、`task::Task`、`native::LocalTime`），
-   加 `#[doc(alias = "最接近的安卓名")]`，`cargo api` 会搜到。
-7. 改名时旧名留一个版本：`#[deprecated(note = "renamed to create_document")]` 的转发函数，
-   新名加 `#[doc(alias = "旧名")]`。编译器警告会直接告诉 AI 新名字。
+1. Type name = the Android class's simple name; NDK types drop the `A` prefix: `AudioRecord`, `ImageDecoder` (AImageDecoder),
+   `SharedPreferences`, `NotificationManager`.
+2. Method name = the Java method in snake_case; getters drop `get`, `set_` and `is_` are kept:
+   `getFilesDir` → `files_dir`, `setKeepScreenOn` → `set_keep_screen_on`, `isNightModeActive` → `is_night_mode_active`.
+3. Methods that send an Intent use the action name: `ACTION_OPEN_DOCUMENT` → `open_document`. For `ACTION_CREATE_DOCUMENT`, a method that only returns the URI/descriptor would be `create_document`; the one that also copies a file into it is `create_document_from_file`.
+4. `ui::App` callback = the Android callback without `on`: `onResume` → `resume`, `onRequestPermissionsResult` → `request_permissions_result`.
+5. Constants use the Android name: permission strings are `RECORD_AUDIO`, `POST_NOTIFICATIONS`.
+6. Things with no Android counterpart keep a descriptive name (`ui::Node`, `task::Task`, `native::LocalTime`)
+   and get `#[doc(alias = "closest Android name")]`, which `cargo api` finds.
+7. When renaming, keep the old name for one release: a forwarding function with `#[deprecated(note = "renamed to create_document_from_file")]`,
+   and `#[doc(alias = "old name")]` on the new name. The compiler warning tells the AI the new name directly.
 
-改名计划（**计划，未做**）：
+Rename plan (**planned, not done**):
 
-| 现名 | 计划名 | 对应安卓 API |
+| Current name | Planned name | Android API |
 |---|---|---|
-| `ui::Ui::export_document` | `ui::Ui::create_document` | `ACTION_CREATE_DOCUMENT` |
+| `ui::Ui::export_document` | `ui::Ui::create_document_from_file` | `ACTION_CREATE_DOCUMENT` |
 | `ui::Ui::open_shared_file` | `ui::Ui::view_file` | `ACTION_VIEW` |
 | `ui::Ui::share_text` | `ui::Ui::send_text` | `ACTION_SEND` |
 | `ui::Ui::request_vpn` | `ui::Ui::prepare_vpn` | `VpnService.prepare` |
@@ -69,10 +69,10 @@ AI 直接用的入口 → 公共层（`ui::Ui` 方法、`ui::App` 回调或模�
 | `ui::Ui::request_permission` | `ui::Ui::request_permissions(&[&str])` | `Activity.requestPermissions` |
 | `ui::App::permission` | `ui::App::request_permissions_result` | `onRequestPermissionsResult` |
 | `ui::App::init` | `ui::App::create` | `onCreate` |
-| `ui::App::click(id: i32, ..)` | `ui::App::click(id: ui::Id, ..)` | `OnClickListener.onClick`；回调直接给 `Id` |
-| `ui::Ui::preference` / `ui::Ui::set_preference` | `ui::Ui::shared_preferences()` 的 `get_string` / `edit().put_string` | `SharedPreferences` |
-| `raw::android::AppPreferences` | `raw::android::SharedPreferences` | 同上 |
-| `ui::Ui::copy` + `ui::Ui::try_copy` | 合成 `ui::Ui::set_primary_clip`（返回 `Result`） | `ClipboardManager.setPrimaryClip` |
+| `ui::App::click(id: i32, ..)` | `ui::App::clicked(id: ui::Id, ..)` | `OnClickListener.onClick` |
+| `ui::Ui::preference` / `ui::Ui::set_preference` | `get_string` / `edit().put_string` on `ui::Ui::shared_preferences()` | `SharedPreferences` |
+| `raw::android::AppPreferences` | `raw::android::SharedPreferences` | Same as above |
+| `ui::Ui::copy` + `ui::Ui::try_copy` | Merged into `ui::Ui::set_primary_clip` (returns `Result`) | `ClipboardManager.setPrimaryClip` |
 | `ui::Ui::paste` | `ui::Ui::primary_clip_text` | `ClipboardManager.getPrimaryClip` |
 | `ui::Ui::haptic` | `ui::Ui::perform_haptic_feedback` | `View.performHapticFeedback` |
 | `ui::Ui::keep_screen_on` | `ui::Ui::set_keep_screen_on` | `View.setKeepScreenOn` |
@@ -81,165 +81,186 @@ AI 直接用的入口 → 公共层（`ui::Ui` 方法、`ui::App` 回调或模�
 | `ui::Ui::width_dp` | `ui::Ui::screen_width_dp` | `Configuration.screenWidthDp` |
 | `ui::Ui::installed_apps` / `ui::InstalledApp` | `ui::Ui::installed_packages` / `ui::PackageInfo` | `PackageManager.getInstalledPackages` |
 | `ui::Ui::app_icon` | `ui::Ui::application_icon` | `PackageManager.getApplicationIcon` |
-| `ui::Ui::shared_storage` / `ui::Ui::request_shared_storage` | `external_storage_directory` / `request_manage_external_storage` | `Environment.getExternalStorageDirectory`、`MANAGE_EXTERNAL_STORAGE` |
+| `ui::Ui::shared_storage` / `ui::Ui::request_shared_storage` | `external_storage_directory` / `request_manage_external_storage` | `Environment.getExternalStorageDirectory`, `MANAGE_EXTERNAL_STORAGE` |
 | `ui::Ui::incoming_text` / `ui::Ui::return_text` | `process_text_intent` / `set_process_text_result` | `ACTION_PROCESS_TEXT` |
 | `ui::Notifier` / `ui::Ui::notifier` / `ui::Ui::cancel_notification` | `ui::NotificationManager` / `notification_manager()` / `.cancel(id)` | `NotificationManager` |
 | `ui::Picture` | `ui::Bitmap` | `android.graphics.Bitmap` |
-| `audio::VoiceInput` | `audio::AudioInputStream`（与 `audio::AudioOutputStream` 成对） | AAudio 输入流 |
-| `native::NativeImageDecoder`（9 个构造） | `native::ImageDecoder::new(source, options)` | `AImageDecoder` |
-| `native::AppMotionSensors`（每种传感器一个 `open_*`） | `native::SensorManager::open(SensorType)` | `ASensorManager` |
-| `native::AtomicAppFile`（11 个 `begin*`） | `native::AtomicFile` + 选项结构体 | `android.util.AtomicFile` |
+| `audio::VoiceInput` | `audio::AudioInputStream` (paired with `audio::AudioOutputStream`) | AAudio input stream |
+| `native::NativeImageDecoder` (9 constructors) | `native::ImageDecoder::new(source, options)` | `AImageDecoder` |
+| `native::AppMotionSensors` (one `open_*` per sensor) | `native::SensorManager::open(SensorType)` | `ASensorManager` |
+| `native::AtomicAppFile` (11 `begin*`) | `native::AtomicFile` + an options struct | `android.util.AtomicFile` |
 | `network::current` / `network::watch` | `network::active_network` / `network::register_default_network_callback` | `ConnectivityManager` |
 
-同一功能多个入口的也一起收：文档读取的 `raw::Env::stage_selected_document_import`、
-`stage_selected_document_pipe_import`、`stage_selected_document_slice`、`read_selected_document_slice`
-及其 `_with_*` 变体，收成一个入口 + 选项结构体。
+`click` and `export_document` need more than a rename:
 
-## 3. 错误模型
+- `click`: changing `click`'s parameter type under the same name cannot be bridged with a `#[deprecated]` forwarder
+  (same name, different signature), and today any positive integer can be passed as the id. So the migration adds a new,
+  differently named typed callback `clicked(id: ui::Id, ui)` whose default implementation calls the old `click(id.raw(), ui)`.
+  The bridge dispatches only `clicked`. The old `click(i32)` stays for one migration release and is then removed.
+  This is a deliberate exception to naming rule 4 (callback = Android callback without `on`), because `click` is taken during the migration.
+- `export_document`: Android's `ACTION_CREATE_DOCUMENT` only returns a URI that the app then writes. This method also copies
+  the given private file into the picked document and reports `DocumentEvent::Exported`, so the name says "from_file".
+  `export_document` stays as a `#[deprecated]` forwarder for one release. Downstream apps use it as:
+  private staging file → system save dialog → `DocumentEvent::Exported`.
 
-现状（调查）：
+Features with several entry points are consolidated too: the document-reading functions `raw::Env::stage_selected_document_import`,
+`stage_selected_document_pipe_import`, `stage_selected_document_slice`, `read_selected_document_slice`
+and their `_with_*` variants become one entry point + an options struct.
 
-- crate 根 `Error`：DEX 生成的参数错误（`src/lib.rs`）。
-- `raw::Error`：JNI 层一个 49 个变体的平铺枚举（`src/raw.rs`）。
-- 约 100 个按能力的枚举：`network::Error`、`native::ImageDecodeError`、`native::MediaCodecError`、
-  `audio::AudioError`、`native::root::RootError`、`native::NativeActivityError` 等，多数包一层
-  `Jni(raw::Error)`。
-- 约 250 个公开函数返回 `io::Result`（文件、socket、memfd）。设备不支持用
-  `io::ErrorKind::Unsupported` + 类型化负载表示：`native::StrictMemfdUnavailable`，用
-  `native::StrictMemfdUnavailable::find` 取出（`src/native/sealed_memory.rs`）。
-- `ui::Ui` 约 20 个方法返回 `bool`（“请求已发出”），失败原因只进日志。
-- `ui::Ui::try_copy` 返回 `Result<(), String>`；`task::TaskLost` 表示工作线程 panic。
-- 问题：`network::Error::Unsupported` 实际表示“不在安卓 Activity 里”，不是设备不支持；
-  `bool` 和 `String` 无法 match。
+## 3. Error model
 
-规则（新代码照写）：
+Current state (survey):
 
-1. 每个能力一个 `<能力>Error`，`#[non_exhaustive]`，实现 `Display` 和 `std::error::Error`，
-   JNI 失败包成 `Jni(raw::Error)`。返回 `io::Result` 的保持 `io::Error`，但负载要类型化。
-2. 设备缺能力单独一个变体，与参数错误分开。不写降级路径：
+- Crate-root `Error`: argument errors from DEX generation (`src/lib.rs`).
+- `raw::Error`: a flat enum with 49 variants in the JNI layer (`src/raw.rs`).
+- About 100 per-capability enums: `network::Error`, `native::ImageDecodeError`, `native::MediaCodecError`,
+  `audio::AudioError`, `native::root::RootError`, `native::NativeActivityError` and others, most wrapping
+  `Jni(raw::Error)`.
+- About 250 public functions return `io::Result` (files, sockets, memfd). Device-unsupported is expressed as
+  `io::ErrorKind::Unsupported` + a typed payload: `native::StrictMemfdUnavailable`, extracted with
+  `native::StrictMemfdUnavailable::find` (`src/native/sealed_memory.rs`).
+- About 20 `ui::Ui` methods return `bool` ("request dispatched"); the failure reason only goes to the log.
+- `ui::Ui::try_copy` returns `Result<(), String>`; `task::TaskLost` means the worker thread panicked.
+- Problems: `network::Error::Unsupported` actually means "not inside an Android Activity", not device-unsupported;
+  `bool` and `String` cannot be matched.
+
+Rules (new code follows them):
+
+1. One `<Capability>Error` per capability, `#[non_exhaustive]`, implementing `Display` and `std::error::Error`;
+   JNI failures are wrapped as `Jni(raw::Error)`. Functions returning `io::Result` keep `io::Error`, but with a typed payload.
+2. A missing device capability gets its own variant, separate from argument errors. No fallback path:
 
    ```rust
    #[non_exhaustive]
    #[derive(Debug)]
    pub enum PhotoPickerError {
-       /// 设备缺这个能力。`requires` 写清需要什么，如 "Android 15 (API 35)"。
+       /// The device lacks this capability. `requires` states what is needed, e.g. "Android 15 (API 35)".
        DeviceUnsupported { requires: &'static str },
-       /// 参数不对；Display 说明要改成什么。
+       /// Wrong argument; Display says what to change it to.
        InvalidArgument(&'static str),
-       /// 未声明或未授予的 manifest 权限名。
+       /// Name of the manifest permission that is not declared or not granted.
        Permission(&'static str),
        WrongThread,
        Canceled,
-       /// Java 异常：类名和消息。
+       /// Java exception: class name and message.
        Platform(String),
        Jni(crate::raw::Error),
    }
    ```
 
-   返回 `io::Result` 的函数照 `StrictMemfdUnavailable` 做：`ErrorKind::Unsupported` + 负载类型 + `find`。
-3. `Display` 写给 AI 的改法，不写现象。好例子：`network::Error::WrongThread` 的
-   “Run inspect_tls, check_https or post_https on a worker thread, not the Android UI thread”。
-4. `bool` 只用于“已发出、结果在回调里”。改名时（第 2 节）`ui::Ui` 的请求方法改返回
-   `Result<(), UiError>`，把现在只写日志的原因交给调用方。
-5. panic 不跨 JNI 边界：回调入口用 `catch_unwind`（`src/raw/widget_actions.rs` 等）；用户回调 panic
-   只让那一个操作失败（例：`native::tun_relay::RelayHost` 回调 panic 只让那条流失败）。
+   Functions returning `io::Result` follow `StrictMemfdUnavailable`: `ErrorKind::Unsupported` + a payload type + `find`.
+3. `Display` tells the AI how to fix it, not what happened. Good example: `network::Error::WrongThread`'s
+   "Run inspect_tls, check_https or post_https on a worker thread, not the Android UI thread".
+4. `bool` is only for "dispatched, the result arrives in a callback". During the renames (section 2), `ui::Ui` request methods change to return
+   `Result<(), UiError>`, handing the reasons that today only go to the log to the caller.
+5. Panics do not cross the JNI boundary: callback entry points use `catch_unwind` (`src/raw/widget_actions.rs` and others); a user callback panic
+   fails only that one operation (example: a `native::tun_relay::RelayHost` callback panic fails only that flow).
 
-## 4. 生命周期与线程
+## 4. Lifecycle and threads
 
-- **UI 线程**：`ui::App` 的所有回调都在安卓主 Looper 上。`ui::Ui<'a>` 借用当前 Activity，不是
-  `Send`，不能带出回调。阻塞操作（`network::post_https` 等）在主线程上返回 `WrongThread`。
-- **工作线程**：`task::Task::spawn(ui.waker(), |ctx| ..)` 起一个名为 `lutin-task` 的 std 线程。
-  `ctx.progress(v)` 只保留最新值；`ctx.canceled()` / `ctx.cancel_flag()` 由闭包自己检查。
-  丢弃 `Task` = 请求取消并丢弃结果；`Task::take(&mut slot)` 在 `App::wake` 里取结果；
-  闭包 panic 得到 `task::TaskLost`。
-- **唤醒**：`task::Waker` 可 Clone、`Send + Sync`，不持有 Activity；同一轮的多次 `wake` 合并，
-  间隔至少 16 ms。`App::wake` 只在前台运行，暂停期间的唤醒在 resume 时送达。
-  主机上用 `task::Waker::disconnected()` 跑应用逻辑。
-- **能跨线程**：`ui::Notifier`（比 Activity 活得久）、`task::Waker`。**不能跨线程**：`ui::Ui`、
-  `raw::Env`、`audio::VoiceInput`（在读数据的线程里创建、读、丢弃）。
-- **JNI attach**：`raw::Vm::with_attached_env` 只在需要时 attach、只 detach 自己 attach 的线程；
-  `raw::Vm::with_current_env` 从不 attach。不要缓存 `raw::Env`；跨调用保留的引用用
-  `raw::VmGlobalInstance`。`raw::android::MainThread` 是“正在主 Looper 上”的证明。
-- **Activity 重建**：`cargo lutinrs apk` 在清单里声明所有能处理的 `configChanges`
-  （`tools/lutinrs/src/ui_apk.rs`），旋转、语言、深色模式不重建，只调 `App::configuration_changed`。
-  真重建（进程被杀或未列出的变化）会用 `Default` 新建 App（`raw::android::UiHost` 要求
-  `App + Default`），内存状态丢失：要持久的数据写文件或偏好。进行中的系统请求在 `save_state`
-  里只保留请求码，中断后提示用户重试。
-- **比 Activity 长的工作**：前台服务用进程级 `static` 的 `ui::foreground::Session`，重建后
-  `attach`；任务的迟到完成通知送给最新的 UI。
-- **整窗自绘**：`native::NativeActivityHandler` + `rust_native_activity!` 代替 `ui_app!`，
-  回调同样在主线程，`save_state` 只存字节。
+- **UI thread**: all `ui::App` callbacks run on the Android main Looper. `ui::Ui<'a>` borrows the current Activity, is not
+  `Send`, and cannot be taken out of a callback. Blocking operations (`network::post_https` and others) return `WrongThread` on the main thread.
+- **Worker threads**: `task::Task::spawn(ui.waker(), |ctx| ..)` starts a std thread named `lutin-task`.
+  `ctx.progress(v)` keeps only the latest value; the closure checks `ctx.canceled()` / `ctx.cancel_flag()` itself.
+  Dropping a `Task` = request cancellation and discard the result; `Task::take(&mut slot)` takes the result in `App::wake`;
+  a closure panic yields `task::TaskLost`.
+- **Waking**: `task::Waker` is Clone and `Send + Sync`, and holds no Activity; multiple `wake` calls in one round are merged,
+  at least 16 ms apart. `App::wake` runs only in the foreground; wakes during a pause are delivered on resume.
+  On the host, use `task::Waker::disconnected()` to run app logic.
+- **Can cross threads**: `ui::Notifier` (outlives the Activity), `task::Waker`. **Cannot cross threads**: `ui::Ui`,
+  `raw::Env`, `audio::VoiceInput` (created, read and dropped on the thread that reads the data).
+- **JNI attach**: `raw::Vm::with_attached_env` attaches only when needed and detaches only threads it attached itself;
+  `raw::Vm::with_current_env` never attaches. Do not cache `raw::Env`; for references kept across calls use
+  `raw::VmGlobalInstance`. `raw::android::MainThread` is proof of "currently on the main Looper".
+- **Activity recreation**: `cargo lutinrs apk` declares every `configChanges` it can handle in the manifest
+  (`tools/lutinrs/src/ui_apk.rs`), so rotation, locale and dark mode do not recreate the Activity; only `App::configuration_changed` is called.
+  A real recreation (process killed, or a change not listed) creates a new App with `Default` (`raw::android::UiHost` requires
+  `App + Default`), and in-memory state is lost: data that must persist goes to a file or preferences. For in-progress system requests, `save_state`
+  keeps only the request code; after an interruption, prompt the user to retry.
+- **Work that outlives the Activity**: foreground services use a process-level `static` `ui::foreground::Session`, which is
+  `attach`ed again after recreation; late task completion notifications go to the latest UI.
+- **Full-window custom drawing**: `native::NativeActivityHandler` + `rust_native_activity!` instead of `ui_app!`;
+  callbacks are also on the main thread, and `save_state` stores only bytes.
 
-## 5. Cargo 特性（计划）
+## 5. Cargo features (planned)
 
-现状：`default = ["media-codec", "socket-io", "vulkan"]`，另有 `runtime`（jni-rs 适配）。
-生成的 app 用 `default-features = false`（`tools/lutinrs/starter/manifest.toml`）。
-`cargo api` 已会显示条目需要的特性（`tools/api/src/index.rs`）。
+Current state: `default = ["media-codec", "socket-io", "vulkan"]`, plus `runtime` (jni-rs adapter).
+Generated apps use `default-features = false` (`tools/lutinrs/starter/manifest.toml`).
+`cargo api` already shows the features an item needs (`tools/api/src/index.rs`).
 
-计划的特性（按能力分组，行数是现在的规模）：
+Planned features (grouped by capability; sizes are current line counts):
 
-| 特性 | 模块 | 规模 |
+| Feature | Modules | Size |
 |---|---|---|
-| 总在（无特性） | `task` `history`、`raw` 的 JNI 核心、生成层、`native` 的文件/时间/Looper 基础 | — |
-| `ui`（默认） | `ui`、`src/raw/widget*.rs`、`src/raw/ui_services.rs` | 约 1.4 万行 |
-| `network`（默认） | `network`、`tls`、`src/raw/network_*.rs` | 约 2 千行 |
-| `audio`（默认） | `audio` | 约 5 千行 |
-| `media-codec`（已有） | AAC/AVC/MP4、`native::CameraRecording`、YUV | 约 6 千行以上 |
-| `camera` | `src/native/camera_*.rs` 元数据与规划 | 约 4.5 千行 |
-| `graphics` | EGL、SurfaceControl、HardwareBuffer、Choreographer；`vulkan`（已有）挂在它下面 | — |
-| `socket-io`（已有，改名 `net-tools`） | `native::net_probe`、网络接口、数据报时间戳 | 约 2 千行 |
-| `vpn` | `ui::vpn`、`src/raw/vpn*.rs`、`native::tun_relay`；依赖 `net-tools` | 约 6 千行 |
-| `root` | `native::root`；依赖 `net-tools` | 约 2.7 千行 |
-| `telecom` | `telecom`、`src/raw/voip*.rs` | 约 3.8 千行 |
-| `body-review` | `native::body_review` | 约 400 行 |
+| Always on (no feature) | `task` `history`, the JNI core of `raw`, the generation layer, the file/time/Looper basics of `native` | — |
+| `ui` (default) | `ui`, `src/raw/widget*.rs`, `src/raw/ui_services.rs` | About 14k lines |
+| `network` (default) | `network`, `tls`, `src/raw/network_*.rs` | About 2k lines |
+| `audio` (default) | `audio` | About 5k lines |
+| `media-codec` (exists) | AAC/AVC/MP4, `native::CameraRecording`, YUV | About 6k+ lines |
+| `camera` | Metadata and planning in `src/native/camera_*.rs` | About 4.5k lines |
+| `graphics` | EGL, SurfaceControl, HardwareBuffer, Choreographer; `vulkan` (exists) sits under it | — |
+| `socket-io` (exists, renamed to `net-tools`) | `native::net_probe`, network interfaces, datagram timestamps | About 2k lines |
+| `vpn` | `ui::vpn`, `src/raw/vpn*.rs`, `native::tun_relay`; depends on `net-tools` | About 6k lines |
+| `root` | `native::root`; depends on `net-tools` | About 2.7k lines |
+| `telecom` | `telecom`, `src/raw/voip*.rs` | About 3.8k lines |
+| `body-review` | `native::body_review` | About 400 lines |
 
-默认集 = 普通 app 用得到的：`ui` `network` `audio`。生成的 app 改为用默认集，按需加其他。
+Default set = what an ordinary app uses: `ui` `network` `audio`. Generated projects keep `default-features = false`;
+the starter template (`tools/lutinrs/starter/manifest.toml`) lists the features it uses explicitly (at least `ui`, once that feature exists),
+so a new feature never silently grows an app.
 
-迁移顺序（每步一个 PR，CI 编译 `--no-default-features`、每个特性单独、`--all-features`）：
+Dependency direction: features only depend downward: core (no feature) ← `audio` ← `media-codec`; `ui` depends only on core;
+`ui` and `media-codec` never depend on each other. Code that needs both (for example the UI-side worker that caches codec state
+and JNI so callers never touch JNI) lives behind `#[cfg(all(feature = "ui", feature = "media-codec"))]`.
+When `media-codec` is split out, account for AAC read-back and `audio::WavPcm16`, which `media-codec` uses from `audio`.
 
-1. 只加特性名，不加 `cfg`（空别名），文档和 `cargo api` 先能显示。
-2. 叶子模块先上 `cfg`：`root`、`body-review`、`telecom`（没人依赖它们）。
-3. `vpn`；`socket-io` 改名 `net-tools`（旧名留作别名一个版本）。
-4. `camera`、`graphics`（`vulkan` 挂到 `graphics` 下）。
-5. `audio`、`network`。
-6. 最后 `ui`（要先把 `src/raw/widget*.rs` 挪进 `src/ui/android/`，见第 1 节）。
-7. 生成模板、examples、CI 的 `min_sdk_version` / `--min-api` 从 26 改到 35，删掉 API < 35 的分支。
+Migration order (one PR per step; CI builds `--no-default-features`, each feature on its own, and `--all-features`):
 
-## 6. 新增一个能力的步骤
+0. Wait for the open feature branches (PR #159 captions and the streaming playback/WAV/AAC branch) to merge, then sync all
+   feature branches onto main before starting; each later step is one PR, leaf modules first.
+1. Add only the feature names, without `cfg` (empty aliases), so docs and `cargo api` can show them first.
+2. Leaf modules get `cfg` first: `root`, `body-review`, `telecom` (nothing depends on them).
+3. `vpn`; rename `socket-io` to `net-tools` (the old name stays as an alias for one release).
+4. `camera`, `graphics` (`vulkan` moves under `graphics`).
+5. `audio`, `network`.
+6. `ui` last (first move `src/raw/widget*.rs` into `src/ui/android/`, see section 1).
+7. Change `min_sdk_version` / `--min-api` in the generated template, examples and CI from 26 to 35, and delete the API < 35 branches.
 
-样板：`src/raw/haptic_support.rs` + `examples/runnable/src/haptic_support_fixture.rs`
-+ `docs/native-haptic-support.md`。
+## 6. Steps for adding a capability
 
-1. **代码**：Java 类 → `src/raw/<能力>.rs`，在 `src/raw/android.rs` 里 `pub use`；NDK →
-   `src/native/<能力>.rs`，在 `src/native/mod.rs` 里 `pub use`。按第 2 节起名，按第 3 节写错误。
-   只写 API 35+ 的路径，缺能力返回 `DeviceUnsupported`。
-2. **公共入口**：AI 用的方法加在 `ui::Ui` 上（`Platform` 加方法，主机给默认实现，
-   `src/raw/widgets.rs` 给安卓实现）；异步结果加 `ui::App` 回调；后台能力给模块函数，在
-   worker 上调用。
-3. **需要 Java 回调时**不写 Java，用 Rust 生成 DEX：
-   - 单方法监听器：`src/raw/widgets.rs` 的 `Jni::listener`（例：`dev.lutinrs.ui.Press` 实现
-     `View$OnClickListener`）。
-   - 可复用的回调类：仿 `src/preferences_listener_dex.rs`，写 `*_spec` 和
-     `raw::Env::bind_*_class`，内部调 `binding::bind_embedded`。
-   - 清单里要声明的组件（Service、Receiver）：`manifest_class` / `private_app_service_class`，
-     并在 `tools/lutinrs/src/ui_apk.rs` 加清单条目和 `[package.metadata.android]` 的开关。
-4. **文档注释**：第一句写用途；写这个能力自己的门槛（API 等级、需要时写内核版本）、权限、Cargo.toml 键；`#[doc(alias = "安卓名")]`；
-   一个 20 行以内的 `no_run` 例子（`cargo api` 会显示）。只写事实，不写劝告。
-5. **主机测试**：同文件 `#[cfg(test)]`，覆盖参数校验和错误分类；`ui` 用假的 `Platform`。
-   跑 `cargo test --workspace --all-features`。
-6. **模拟器证据**：在 `examples/runnable/src/<能力>_fixture.rs` 打 `LutinRS verified <做了什么>`
-   日志，并在 `tools/validation/check-native-core-emulator.sh` 或
-   `tools/validation/check-emulator-callback.sh` 里精确匹配；需要 Java 端驱动的放
-   `tools/validation/art/check-*.sh`，输出 `lutinrs_<能力>=verified`。
-7. **索引**：`AGENTS.md` 任务表加一行（测试会核对路径精确存在）；常用的加进 `llms.txt`；
-   `docs/capabilities.md` 改对应行的状态和证据。
-8. **特性**：特性落地后（第 5 节），新模块放在所属能力的特性下。
+Template: `src/raw/haptic_support.rs` + `examples/runnable/src/haptic_support_fixture.rs`
++ `docs/native-haptic-support.md`.
 
-## 7. 相关文档
+1. **Code**: Java class → `src/raw/<capability>.rs`, `pub use` it in `src/raw/android.rs`; NDK →
+   `src/native/<capability>.rs`, `pub use` it in `src/native/mod.rs`. Name it per section 2, write errors per section 3.
+   Write only the API 35+ path; a missing capability returns `DeviceUnsupported`.
+2. **Public entry point**: methods the AI uses go on `ui::Ui` (add a method to `Platform`, with a default implementation for the host and
+   the Android implementation in `src/raw/widgets.rs`); async results get a `ui::App` callback; background capabilities get module functions, called on
+   a worker.
+3. **When a Java callback is needed**, write no Java; generate DEX from Rust:
+   - Single-method listener: `Jni::listener` in `src/raw/widgets.rs` (example: `dev.lutinrs.ui.Press` implements
+     `View$OnClickListener`).
+   - Reusable callback class: follow `src/preferences_listener_dex.rs`, write `*_spec` and
+     `raw::Env::bind_*_class`, which call `binding::bind_embedded` internally.
+   - Components that must be declared in the manifest (Service, Receiver): `manifest_class` / `private_app_service_class`,
+     and add the manifest entry and the `[package.metadata.android]` switch in `tools/lutinrs/src/ui_apk.rs`.
+4. **Doc comment**: the first sentence states the purpose; state this capability's own requirements (API level, kernel version when needed), permission, Cargo.toml keys; `#[doc(alias = "Android name")]`;
+   a `no_run` example of at most 20 lines (`cargo api` shows it). Facts only, no advice.
+5. **Host tests**: `#[cfg(test)]` in the same file, covering argument validation and error classification; `ui` uses the fake `Platform`.
+   Run `cargo test --workspace --all-features`.
+6. **Emulator evidence**: in `examples/runnable/src/<capability>_fixture.rs`, log `LutinRS verified <what was done>`,
+   and match it exactly in `tools/validation/check-native-core-emulator.sh` or
+   `tools/validation/check-emulator-callback.sh`; anything that needs a Java-side driver goes in
+   `tools/validation/art/check-*.sh`, printing `lutinrs_<capability>=verified`.
+7. **Index**: add a row to the `AGENTS.md` task table (a test checks that the paths exist exactly); add common ones to `llms.txt`;
+   update the status and evidence of the matching row in `docs/capabilities.md`.
+8. **Features**: once features land (section 5), new modules go under the feature of the capability they belong to.
 
-- [capabilities.md](capabilities.md)：有什么、测过什么、先补什么（P0：HTTP 客户端、照片选择器、
-  `ui` 层模拟器回执、真机证据）。
-- [AGENTS.md](../AGENTS.md)、[llms.txt](../llms.txt)：给 AI 的入口和索引。
-- [rust-ui.md](rust-ui.md)：`ui` 的用法细节。
-- 生成层的不变量不变：DEX 只从随 app 打包的声明生成，回调路径上不做类加载，Rust panic 不跨
-  JNI。细节在 `src/binding.rs`、`src/dex.rs` 的文档注释里。
+## 7. Related docs
+
+- [capabilities.md](capabilities.md): what exists, what is tested, what to add first (P0: HTTP client, photo picker,
+  emulator receipts for the `ui` layer, physical-device evidence).
+- [AGENTS.md](../AGENTS.md), [llms.txt](../llms.txt): entry points and indexes for AI.
+- [rust-ui.md](rust-ui.md): usage details for `ui`.
+- The generation layer's invariants are unchanged: DEX is generated only from declarations packaged with the app, no class loading happens on callback paths, and Rust panics do not cross
+  JNI. Details are in the doc comments of `src/binding.rs` and `src/dex.rs`.

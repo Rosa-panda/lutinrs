@@ -1,120 +1,120 @@
-# 目标能力清单
+# Target capability checklist
 
-一个普通新 app 常用的安卓能力，LutinRS 有没有、测没测过、先补哪个。这不是规范，
-只是现状和优先级；新增能力后改一行即可。核对基准：提交 2f89a66。
+The Android capabilities an ordinary new app commonly uses: whether LutinRS has them, whether they are tested, and which to add first. This is not a spec,
+only current state and priority; after adding a capability, change one row. Checked against commit 2f89a66.
 
-状态：
+Statuses:
 
-- **已有且测过**：有运行时证据，并写明在哪测的。“模拟器”指 `.github/workflows/android-emulator.yml`
-  在 x86_64 API 35 模拟器上的回执（`tools/validation/check-*.sh`、`tools/validation/art/check-*.sh`
-  里的 `lutinrs_*=verified` / `LutinRS verified ...` 标记），只在 PR 上跑；“主机”指 `cargo test`。
-- **已有未上真机**：代码在，但只编译过或只有零星主机测试，没有运行时回执。
-- **缺失**：没有现成入口（能用 `raw::Env` 自己调 JNI 不算有）。
+- **Done, tested**: has runtime evidence, with where it was tested. "Emulator" means receipts from `.github/workflows/android-emulator.yml`
+  on an x86_64 API 35 emulator (the `lutinrs_*=verified` / `LutinRS verified ...` markers in `tools/validation/check-*.sh` and `tools/validation/art/check-*.sh`),
+  which runs only on PRs; "host" means `cargo test`.
+- **Done, not on a device**: the code exists, but has only been compiled or has only a few host tests; no runtime receipt.
+- **Missing**: no ready-made entry point (being able to call JNI yourself through `raw::Env` does not count).
 
-**没有任何一项在真机上测过。** 设备范围见 README 的 Devices（已定：出厂 Android 15 + 内核 6.6+）。分层、命名、错误、特性计划见 [architecture.md](architecture.md)。
+**Nothing has been tested on a physical device.** The device range is in the README's Devices section (decided: ships with Android 15 + kernel 6.6+). Layering, naming, errors and the feature plan are in [architecture.md](architecture.md).
 
-优先级是“AI 做一个普通新 app 时多常用到”：P0 几乎每个 app 都要，P1 常见，P2 特定类型 app。
+Priority means "how often an AI building an ordinary new app needs it": P0 almost every app needs it, P1 common, P2 specific kinds of app.
 
-另外要注意：`ui` 层（`ui_app!`、`ui::Ui::*`）目前**没有任何模拟器运行**，CI 只跑 `examples/runnable`
-（直接用 `raw` / `native`）和若干测试夹具。下表里“底层已测”的能力，其 `ui::Ui` 入口仍算未上真机。
+Also note: the `ui` layer (`ui_app!`, `ui::Ui::*`) currently has **no emulator run at all**; CI runs only `examples/runnable`
+(which uses `raw` / `native` directly) and some test fixtures. For capabilities in the tables below whose "lower layer is tested", the `ui::Ui` entry point still counts as not on a device.
 
-## 界面与交互
+## UI and interaction
 
-| 能力 | 状态 | 入口 | 证据 | 优先级 |
+| Capability | Status | Entry points | Evidence | Priority |
 |---|---|---|---|---|
-| 声明式界面、按钮、列表、画布 | 已有未上真机 | `ui::App` `ui::Node` `ui_app!` | 主机：`src/ui.rs` 少量测试；无模拟器 | P0 |
-| 文本输入、键盘类型 | 已有未上真机 | `ui::Node::edit` `ui::Node::input_type` | 无运行时证据 | P0 |
-| 生命周期、配置变化（旋转、语言） | 已有且测过（native 入口） | `ui::App::pause` `ui::App::configuration_changed` `native::NativeActivityHandler` | 模拟器：`check-native-core-emulator.sh`（启动、退出码、保存状态）、`check-emulator-callback.sh`（Activity 替换） | P0 |
-| 返回键、预测性返回 | 已有且测过（底层） | `ui::App::back` `raw::android::AppBackRegistration` | 模拟器：`art/check-predictive-gesture.sh` | P0 |
-| 边到边、系统栏 insets（target 35 强制边到边） | 已有且测过（读取） | `ui` 根节点自动避让；`raw` 读 WindowInsets | 模拟器：`lutinrs_borrowed_window_insets` | P0 |
-| 深色模式 | 已有未上真机 | `ui::Ui::dark_mode` | 无 | P1 |
-| 字体缩放、dp/sp | 已有未上真机 | `ui::Ui::font_scale` `ui::Ui::sp_to_dp` | 无 | P1 |
-| 本地化（应用语言、字符串资源） | 已有且测过（读取） | `raw::Env::app_selected_locales` `raw::Env::app_string_resource` | 模拟器：runnable 回执 | P1 |
-| 无障碍（内容描述） | 已有未上真机 | `ui::Node::description` | 无；TalkBack 未测 | P1 |
-| 触感反馈 | 已有且测过（能力查询） | `ui::Ui::haptic` | 模拟器：`lutinrs_haptic_effect_support` | P2 |
-| 桌面小部件、快捷方式、快捷设置 Tile | 缺失 | — | — | P2 |
-| WebView | 缺失 | — | — | P1 |
-| 地图 | 缺失（需第三方 SDK） | — | — | P2 |
+| Declarative UI, buttons, lists, canvas | Done, not on a device | `ui::App` `ui::Node` `ui_app!` | Host: a few tests in `src/ui.rs`; no emulator | P0 |
+| Text input, keyboard types | Done, not on a device | `ui::Node::edit` `ui::Node::input_type` | No runtime evidence | P0 |
+| Lifecycle, configuration changes (rotation, locale) | Done, tested (native entry point) | `ui::App::pause` `ui::App::configuration_changed` `native::NativeActivityHandler` | Emulator: `check-native-core-emulator.sh` (launch, exit code, saved state), `check-emulator-callback.sh` (Activity replacement) | P0 |
+| Back key, predictive back | Done, tested (lower layer) | `ui::App::back` `raw::android::AppBackRegistration` | Emulator: `art/check-predictive-gesture.sh` | P0 |
+| Edge-to-edge, system bar insets (target 35 enforces edge-to-edge) | Done, tested (reading) | `ui` root node avoids them automatically; `raw` reads WindowInsets | Emulator: `lutinrs_borrowed_window_insets` | P0 |
+| Dark mode | Done, not on a device | `ui::Ui::dark_mode` | None | P1 |
+| Font scaling, dp/sp | Done, not on a device | `ui::Ui::font_scale` `ui::Ui::sp_to_dp` | None | P1 |
+| Localization (app language, string resources) | Done, tested (reading) | `raw::Env::app_selected_locales` `raw::Env::app_string_resource` | Emulator: runnable receipt | P1 |
+| Accessibility (content descriptions) | Done, not on a device | `ui::Node::description` | None; TalkBack not tested | P1 |
+| Haptic feedback | Done, tested (capability query) | `ui::Ui::haptic` | Emulator: `lutinrs_haptic_effect_support` | P2 |
+| Home screen widgets, shortcuts, Quick Settings tiles | Missing | — | — | P2 |
+| WebView | Missing | — | — | P1 |
+| Maps | Missing (needs a third-party SDK) | — | — | P2 |
 
-## 权限、通知、后台
+## Permissions, notifications, background
 
-| 能力 | 状态 | 入口 | 证据 | 优先级 |
+| Capability | Status | Entry points | Evidence | Priority |
 |---|---|---|---|---|
-| 运行时权限 | 已有且测过（底层） | `ui::Ui::request_permission` `ui::App::permission` `raw::Env::self_permission` | 模拟器：`lutinrs_permission_full_code`、相册权限回执 | P0 |
-| 通知（发、替换、取消、点击） | 已有且测过（底层） | `ui::Ui::notify` `ui::Ui::notifier` | 模拟器：`art/check-notification-ledger.sh` | P0 |
-| 后台线程任务、进度、取消 | 已有且测过 | `task::Task` | 主机：`src/task.rs` 7 个测试 | P0 |
-| 前台服务 | 已有未上真机 | `ui::Ui::start_foreground` `ui::foreground::Session` | 无 | P1 |
-| 定时任务调度（WorkManager / JobScheduler 等价物） | 缺失（只能查询已有 job 的等待原因） | `raw::Env::app_job_pending_reason` | — | P1 |
-| 闹钟、精确定时（AlarmManager） | 缺失 | — | — | P1 |
-| 开机自启（BOOT_COMPLETED） | 缺失（可用 `manifest_class` 自己声明接收器） | — | — | P2 |
-| 推送（FCM） | 缺失（依赖 Google Play 服务） | — | — | P2 |
+| Runtime permissions | Done, tested (lower layer) | `ui::Ui::request_permission` `ui::App::permission` `raw::Env::self_permission` | Emulator: `lutinrs_permission_full_code`, photo permission receipt | P0 |
+| Notifications (post, replace, cancel, tap) | Done, tested (lower layer) | `ui::Ui::notify` `ui::Ui::notifier` | Emulator: `art/check-notification-ledger.sh` | P0 |
+| Background thread tasks, progress, cancellation | Done, tested | `task::Task` | Host: 7 tests in `src/task.rs` | P0 |
+| Foreground service | Done, not on a device | `ui::Ui::start_foreground` `ui::foreground::Session` | None | P1 |
+| Scheduled jobs (WorkManager / JobScheduler equivalent) | Missing (can only query the pending reason of an existing job) | `raw::Env::app_job_pending_reason` | — | P1 |
+| Alarms, exact timing (AlarmManager) | Missing | — | — | P1 |
+| Start on boot (BOOT_COMPLETED) | Missing (a receiver can be declared yourself with `manifest_class`) | — | — | P2 |
+| Push (FCM) | Missing (depends on Google Play services) | — | — | P2 |
 
-## 文件、存储、分享
+## Files, storage, sharing
 
-| 能力 | 状态 | 入口 | 证据 | 优先级 |
+| Capability | Status | Entry points | Evidence | Priority |
 |---|---|---|---|---|
-| 选择文件、打开文档、目录树 | 已有且测过（底层） | `ui::Ui::open_document` `ui::App::document` `raw::Env::stage_selected_document_import` | 模拟器：`art/check-system-document-tree.sh`（真 DocumentsUI）、`art/check-persisted-document.sh` | P0 |
-| 另存为（CREATE_DOCUMENT） | 已有且测过（底层） | `ui::Ui::export_document` `raw::Env::write_created_document` | 模拟器：`lutinrs_document_file_range_save` | P0 |
-| 系统照片选择器（Photo Picker） | 缺失 | — | — | P0 |
-| 相册读取、部分访问、缩略图、保存到相册 | 已有且测过 | `raw::Env::visible_visual_media_page` `raw::Env::publish_gallery_image` | 模拟器：`art/check-photo-reselection.sh`、`art/check-photo-owner.sh`、`art/check-gallery-sharesheet.sh` | P1 |
-| 私有文件、原子保存 | 已有且测过 | `ui::Ui::files_dir` `native::AtomicAppFile` | 模拟器：runnable 原子发布回执 | P0 |
-| 键值偏好 | 已有且测过（底层） | `ui::Ui::preference` `raw::android::AppPreferences` | 模拟器：runnable “app-private preferences” | P0 |
-| 数据库 | 缺失（可直接用 rusqlite 等 crate） | — | — | P1 |
-| 剪贴板 | 已有且测过（底层） | `ui::Ui::try_copy` `ui::Ui::paste` | 模拟器：`lutinrs_clipboard_*` | P0 |
-| 分享出去 | 已有且测过（图片）；文本未测 | `ui::Ui::share_text` `raw::Env::publish_gallery_image` | 模拟器：`art/check-gallery-sharesheet.sh` | P0 |
-| 接收分享、文本选择菜单 | 已有且测过（图片） | `ui::Ui::incoming_text` `raw::android::IncomingImageShare` | 模拟器：`lutinrs_incoming_image_result` | P1 |
-| 打开其他 app、深链接、Intent 读取 | 部分：能读 Intent、用别的 app 打开文件；无 https 应用链接声明 | `raw::Env::activity_intent` `ui::Ui::open_shared_file` | 模拟器：runnable Intent 回执 | P1 |
+| Pick a file, open a document, document tree | Done, tested (lower layer) | `ui::Ui::open_document` `ui::App::document` `raw::Env::stage_selected_document_import` | Emulator: `art/check-system-document-tree.sh` (real DocumentsUI), `art/check-persisted-document.sh` | P0 |
+| Save as (CREATE_DOCUMENT) | Done, tested (lower layer) | `ui::Ui::export_document` `raw::Env::write_created_document` | Emulator: `lutinrs_document_file_range_save` | P0 |
+| System photo picker (Photo Picker) | Missing | — | — | P0 |
+| Gallery reading, partial access, thumbnails, save to gallery | Done, tested | `raw::Env::visible_visual_media_page` `raw::Env::publish_gallery_image` | Emulator: `art/check-photo-reselection.sh`, `art/check-photo-owner.sh`, `art/check-gallery-sharesheet.sh` | P1 |
+| Private files, atomic save | Done, tested | `ui::Ui::files_dir` `native::AtomicAppFile` | Emulator: runnable atomic publish receipt | P0 |
+| Key-value preferences | Done, tested (lower layer) | `ui::Ui::preference` `raw::android::AppPreferences` | Emulator: runnable "app-private preferences" | P0 |
+| Database | Missing (crates such as rusqlite can be used directly) | — | — | P1 |
+| Clipboard | Done, tested (lower layer) | `ui::Ui::try_copy` `ui::Ui::paste` | Emulator: `lutinrs_clipboard_*` | P0 |
+| Share out | Done, tested (images); text not tested | `ui::Ui::share_text` `raw::Env::publish_gallery_image` | Emulator: `art/check-gallery-sharesheet.sh` | P0 |
+| Receive shares, text selection menu | Done, tested (images) | `ui::Ui::incoming_text` `raw::android::IncomingImageShare` | Emulator: `lutinrs_incoming_image_result` | P1 |
+| Open other apps, deep links, reading the Intent | Partial: can read the Intent and open files with another app; no https app link declaration | `raw::Env::activity_intent` `ui::Ui::open_shared_file` | Emulator: runnable Intent receipt | P1 |
 
-## 网络
+## Network
 
-| 能力 | 状态 | 入口 | 证据 | 优先级 |
+| Capability | Status | Entry points | Evidence | Priority |
 |---|---|---|---|---|
-| 网络状态、变化 | 已有且测过（底层） | `network::current` `network::watch` | 模拟器：`art/check-network-delivery.sh` | P0 |
-| 通用 HTTP 客户端（任意方法、请求头、鉴权、下载） | **缺失**：只有文本/JSON POST（不能带请求头）和 GET 检测 | `network::post_https` `network::check_https` | 无运行时证据 | P0 |
-| TLS | 已有未上真机 | `tls::connect` `tls::accept` | 主机：`src/tls` 3 个测试（含无 close_notify 时报 UnexpectedEof） | P1 |
-| 网络诊断、VPN、抓包、root | 已有未上真机（VPN 入口）；UDP 部分已测 | `native::net_probe` `native::tun_relay` `ui::Ui::start_vpn` `native::root` | 模拟器：UDP 回执；VPN 无 | P2 |
+| Network state, changes | Done, tested (lower layer) | `network::current` `network::watch` | Emulator: `art/check-network-delivery.sh` | P0 |
+| General HTTP client (any method, request headers, auth, downloads) | **Missing**: only text/JSON POST (no request headers) and a GET check | `network::post_https` `network::check_https` | No runtime evidence | P0 |
+| TLS | Done, not on a device | `tls::connect` `tls::accept` | Host: 3 tests in `src/tls` (including UnexpectedEof when close_notify is missing) | P1 |
+| Network diagnostics, VPN, packet capture, root | Done, not on a device (VPN entry point); UDP part tested | `native::net_probe` `native::tun_relay` `ui::Ui::start_vpn` `native::root` | Emulator: UDP receipt; VPN none | P2 |
 
-## 媒体与硬件
+## Media and hardware
 
-| 能力 | 状态 | 入口 | 证据 | 优先级 |
+| Capability | Status | Entry points | Evidence | Priority |
 |---|---|---|---|---|
-| 图片解码、编码、显示 | 已有且测过 | `native::NativeImageDecoder` `ui::Picture` | 模拟器：runnable PNG/JPEG/WebP/GIF 回执 | P0 |
-| 音频播放（PCM） | 已有且测过 | `audio::open_output` `audio::play_pcm16` | 模拟器：runnable AAudio 回执；主机：`src/audio` | P1 |
-| 播放普通媒体文件（MP3、MP4 等） | 缺失（只有 AAC/H.264 解码） | — | — | P1 |
-| 录音 | 已有未上真机 | `audio::VoiceInput` | 无 | P1 |
-| 音频焦点、通话路由 | 已有且测过 | `raw::android::AppAudioFocusRequest` | 模拟器：`art/check-live-audio-focus.sh` | P1 |
-| 编解码、MP4 读写、剪辑 | 已有且测过（AAC、AVC 部分） | `native::decode_aac_pcm16` `native::AvcPreview` `native::AvcMp4Muxer` | 模拟器：runnable 回执 | P2 |
-| 相机录像 | 已有未上真机 | `native::CameraRecording` | 无（模拟器只测元数据） | P1 |
-| 拍照、预览 | 缺失 | — | — | P1 |
-| 相机元数据 | 已有且测过 | `native::CameraMetadataRef` | 模拟器：`lutinrs_camera_*` | P2 |
-| 传感器 | 已有且测过 | `native::AppMotionSensors` | 模拟器：`art/check-proximity.sh`、runnable 运动回执 | P2 |
-| 定位 | 缺失 | — | — | P1 |
-| 生物识别 | 缺失 | — | — | P1 |
-| 蓝牙、NFC、USB | 缺失 | — | — | P2 |
-| 电话、VoIP | 已有且测过 | `telecom` `raw::android::VoipEndpointList` | 模拟器：`art/check-voip-endpoints.sh`、`art/check-binding-probe.sh` | P2 |
-| EGL、Vulkan、整窗自绘 | 已有且测过 | `native::NativeActivityHandler` `native::NativeVulkanInstance` | 模拟器：runnable 回执 | P2 |
-| 温控、性能提示 | 已有且测过 | `native::NativeThermalMonitor` `native::AppPerformanceHintSession` | 模拟器：`art/check-thermal-callback.sh`、ADPF 回执 | P2 |
+| Image decoding, encoding, display | Done, tested | `native::NativeImageDecoder` `ui::Picture` | Emulator: runnable PNG/JPEG/WebP/GIF receipt | P0 |
+| Audio playback (PCM) | Done, tested | `audio::open_output` `audio::play_pcm16` | Emulator: runnable AAudio receipt; host: `src/audio` | P1 |
+| Play ordinary media files (MP3, MP4, etc.) | Missing (only AAC/H.264 decoding) | — | — | P1 |
+| Audio recording | Done, not on a device | `audio::VoiceInput` | None | P1 |
+| Audio focus, call routing | Done, tested | `raw::android::AppAudioFocusRequest` | Emulator: `art/check-live-audio-focus.sh` | P1 |
+| Codecs, MP4 read/write, editing | Done, tested (AAC, part of AVC) | `native::decode_aac_pcm16` `native::AvcPreview` `native::AvcMp4Muxer` | Emulator: runnable receipt | P2 |
+| Camera recording | Done, not on a device | `native::CameraRecording` | None (the emulator tests only metadata) | P1 |
+| Taking photos, preview | Missing | — | — | P1 |
+| Camera metadata | Done, tested | `native::CameraMetadataRef` | Emulator: `lutinrs_camera_*` | P2 |
+| Sensors | Done, tested | `native::AppMotionSensors` | Emulator: `art/check-proximity.sh`, runnable motion receipt | P2 |
+| Location | Missing | — | — | P1 |
+| Biometrics | Missing | — | — | P1 |
+| Bluetooth, NFC, USB | Missing | — | — | P2 |
+| Telephony, VoIP | Done, tested | `telecom` `raw::android::VoipEndpointList` | Emulator: `art/check-voip-endpoints.sh`, `art/check-binding-probe.sh` | P2 |
+| EGL, Vulkan, full-window custom drawing | Done, tested | `native::NativeActivityHandler` `native::NativeVulkanInstance` | Emulator: runnable receipt | P2 |
+| Thermal, performance hints | Done, tested | `native::NativeThermalMonitor` `native::AppPerformanceHintSession` | Emulator: `art/check-thermal-callback.sh`, ADPF receipt | P2 |
 
-## 不在范围内
+## Out of scope
 
-- 应用内更新、应用内购买：Google Play 专有库，不做。
-- 应用商店上架流程、签名密钥管理：由开发者自己处理。
+- In-app updates, in-app purchases: Google Play proprietary libraries; not done.
+- App store publishing, signing key management: handled by the developer.
 
-## 最该先补的缺口（P0）
+## Gaps to fill first (P0)
 
-1. 通用 HTTP 客户端（请求头、方法、鉴权、流式下载）。
-2. 系统照片选择器。
-3. `ui` 层的模拟器回执：用 `cargo lutinrs new` 生成的 app 跑一遍界面、权限、通知、文件选择。
-4. 真机证据：任何一项都还没有。
+1. General HTTP client (request headers, methods, auth, streaming downloads).
+2. System photo picker.
+3. Emulator receipts for the `ui` layer: run an app generated by `cargo lutinrs new` through UI, permissions, notifications and file picking.
+4. Physical-device evidence: none for any item yet.
 
-## 社区 crate 对比
+## Community crate comparison
 
-| crate | 覆盖 | 与 LutinRS 的关系 |
+| crate | Coverage | Relation to LutinRS |
 |---|---|---|
-| [ndk](https://docs.rs/ndk) / ndk-sys 0.9 | NDK C API 绑定：asset、audio、media、hardware_buffer、looper、native_window、bitmap、font、sync 等 | 同一层；LutinRS 不依赖它，自己声明并用 NDK 头文件核对 |
-| [android-activity](https://docs.rs/android-activity) 0.6 | NativeActivity / GameActivity 胶水、生命周期、输入、主循环（winit 用它） | LutinRS 有自己的 `ui_app!` / `rust_native_activity!` 入口；`examples/runnable` 演示与它共存 |
-| [jni](https://docs.rs/jni) 0.22 | 通用 JNI 绑定，调用 Java 要自己写类名和签名 | LutinRS 的 `raw` 自己实现 JNI；`runtime` 特性保留 jni-rs 适配作对比 |
-| Robius：robius-open、robius-authentication、robius-directories、robius-android-env | 跨平台小功能：打开 URI、生物识别（Android 用 BiometricPrompt，API 28+）、应用目录、取 JavaVM | 覆盖了 LutinRS 缺的生物识别；粒度是单功能、跨平台，没有界面和后台服务 |
+| [ndk](https://docs.rs/ndk) / ndk-sys 0.9 | NDK C API bindings: asset, audio, media, hardware_buffer, looper, native_window, bitmap, font, sync, etc. | Same layer; LutinRS does not depend on it, it declares its own and checks them against the NDK headers |
+| [android-activity](https://docs.rs/android-activity) 0.6 | NativeActivity / GameActivity glue, lifecycle, input, main loop (used by winit) | LutinRS has its own `ui_app!` / `rust_native_activity!` entry points; `examples/runnable` shows coexisting with it |
+| [jni](https://docs.rs/jni) 0.22 | General JNI bindings; calling Java means writing class names and signatures yourself | LutinRS's `raw` implements JNI itself; the `runtime` feature keeps a jni-rs adapter for comparison |
+| Robius: robius-open, robius-authentication, robius-directories, robius-android-env | Small cross-platform features: open a URI, biometrics (BiometricPrompt on Android, API 28+), app directories, get the JavaVM | Covers biometrics, which LutinRS lacks; granularity is single-feature and cross-platform, with no UI and no background services |
 
-结论：社区 crate 各管一层或一个功能，没有一个覆盖“界面 + 权限 + 通知 + 文件 + 后台 + 网络”整套；
-LutinRS 的空缺（定位、生物识别、HTTP、照片选择器）可以参考 Robius 的做法补。
+Conclusion: community crates each handle one layer or one feature; none covers the whole set of "UI + permissions + notifications + files + background + network".
+LutinRS's gaps (location, biometrics, HTTP, photo picker) can be filled by following Robius's approach.
