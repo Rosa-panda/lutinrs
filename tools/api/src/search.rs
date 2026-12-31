@@ -393,6 +393,24 @@ mod tests {
         assert!(checked > 20, "llms.txt lists only {checked} paths");
     }
 
+    /// docs/capabilities.md names entry points inline; every Rust path in it
+    /// (`a::B::c` or `macro!`) must be an exact public path.
+    #[test]
+    fn every_path_in_the_capability_list_exists() {
+        let index = index();
+        let text = fs::read_to_string(index.root.join("docs/capabilities.md")).unwrap();
+        let rust_path = |t: &str| {
+            let t = t.trim_end_matches('!');
+            !t.is_empty() && t.split("::").all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        };
+        let paths: Vec<&str> = text.split('`').skip(1).step_by(2)
+            .filter(|t| (t.contains("::") || t.ends_with('!')) && rust_path(t)).collect();
+        assert!(paths.len() > 40, "docs/capabilities.md lists only {} paths", paths.len());
+        for path in paths {
+            assert!(exists_exactly(&index, path), "docs/capabilities.md: {path} is not an exact public path");
+        }
+    }
+
     #[test]
     fn purposes_lead_to_the_right_item() {
         let index = index();
