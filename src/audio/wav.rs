@@ -184,6 +184,18 @@ pub fn write_wav_pcm16(
 /// No seeking, Android API, permissions or Cargo features are required. Run on a
 /// worker and flush buffered writers on success. A render or write error can
 /// leave a partial file; discard it rather than publishing it.
+///
+/// ```
+/// use lutin_android_bridge::audio::{mix_stereo_pcm16, write_wav_pcm16_stream, PcmLayer};
+/// use std::io::{self, Write};
+///
+/// // Export 1.0–2.0 s of a 48 kHz mix without resetting resampler phase.
+/// fn export(writer: impl Write, layers: &[PcmLayer<'_>]) -> io::Result<()> {
+///     write_wav_pcm16_stream(writer, 48_000, 2, 48_000, |start, pcm| {
+///         mix_stereo_pcm16(layers, 48_000, 48_000 + start, pcm)
+///     })
+/// }
+/// ```
 #[doc(alias = "export")]
 #[doc(alias = "streaming")]
 pub fn write_wav_pcm16_stream(
@@ -322,7 +334,7 @@ mod tests {
             assert_eq!(start, next);
             assert!(!block.is_empty() && block.len().is_multiple_of(3));
             assert!(block.iter().all(|&s| s == 0));
-            for frame in block.chunks_exact_mut(3) {
+            for frame in block.as_chunks_mut::<3>().0 {
                 next += 1;
                 frame[0] = next as i16;
                 frame[2] = -frame[0];

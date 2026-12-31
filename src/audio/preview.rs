@@ -47,6 +47,16 @@ pub fn play_pcm16(
 /// Empty input or cancellation returns `Ok(())` without forcing a final update.
 /// Playback stalls time out; non-Android playback returns [`io::ErrorKind::Unsupported`].
 /// No permission or Cargo feature is required. The caller manages audio focus.
+///
+/// ```no_run
+/// use lutin_android_bridge::{audio::{mix_stereo_pcm16, play_pcm16_stream, PcmLayer}, task::TaskContext};
+///
+/// fn preview(layers: &[PcmLayer<'_>], frames: u64, ctx: &TaskContext<u64>) -> std::io::Result<()> {
+///     play_pcm16_stream(48_000, 2, frames,
+///         |start, pcm| mix_stereo_pcm16(layers, 48_000, start, pcm),
+///         || ctx.canceled(), |played| { ctx.progress(played); })
+/// }
+/// ```
 #[doc(alias = "preview")]
 #[doc(alias = "streaming")]
 pub fn play_pcm16_stream(

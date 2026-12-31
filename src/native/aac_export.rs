@@ -78,6 +78,17 @@ pub fn encode_aac_m4a(
 /// `progress` counts cumulative real frames accepted by the encoder, not file
 /// completion. Cancellation returns [`ErrorKind::Interrupted`]. Only `Ok(())`
 /// indicates that the file has been finalized and synced.
+///
+/// ```no_run
+/// use lutin_android_bridge::{audio::{mix_stereo_pcm16, PcmLayer}, native::encode_aac_m4a_stream};
+/// use std::{fs::File, io};
+///
+/// fn export(file: File, layers: &[PcmLayer<'_>], frames: u64) -> io::Result<()> {
+///     encode_aac_m4a_stream(file, 48_000, 2, frames,
+///         |start, pcm| mix_stereo_pcm16(layers, 48_000, start, pcm),
+///         || false, |_| {})
+/// }
+/// ```
 #[cfg(target_os = "android")]
 #[doc(alias = "pcm16")]
 #[doc(alias = "mix")]
@@ -473,7 +484,7 @@ mod tests {
         let mut render = |start, block: &mut [i16]| {
             calls.push((start, block.len()));
             assert!(block.iter().all(|&s| s == 0));
-            for (i, frame) in block.chunks_exact_mut(2).enumerate() {
+            for (i, frame) in block.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                 let value = (start + i as u64 + 1) as i16;
                 frame.copy_from_slice(&[value, -value]);
             }
@@ -485,7 +496,7 @@ mod tests {
         while submitted < 4096 {
             let pcm = input.pending(submitted, 511, &mut render).unwrap();
             assert!((2..=1022).contains(&pcm.len()) && pcm.len().is_multiple_of(2));
-            for frame in pcm.chunks_exact(2) {
+            for &frame in pcm.as_chunks::<2>().0 {
                 let value = if submitted < 1025 {
                     submitted as i16 + 1
                 } else {
