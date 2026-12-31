@@ -141,9 +141,45 @@ fn normalized_premul_f16_pixel(pixel: u64) -> bool {
     (bounds - pixel) & LANE_HIGH == LANE_HIGH
 }
 
+const OPAQUE_ALPHA: u64 = if cfg!(target_endian = "little") { 0x3c00_0000_0000_0000 } else { 0x3c00 };
+const ALPHA_MASK: u64 = if cfg!(target_endian = "little") { 0xffff_0000_0000_0000 } else { 0xffff };
+
+#[inline(never)]
+fn normalized_opaque_row(row: &[u64]) -> bool {
+    // Binary16 nonnegative encodings are ordered by magnitude through
+    // 1.0 (0x3c00). Subtract sign-clear lanes from guarded 0x3c00
+    // bounds: no lane borrows from another, and a cleared guard means
+    // that lane exceeds 1.0. Require fixed positive 1.0 alpha and no
+    // sign bits for the fast proof; all other cases use the existing
+    // exact premultiplied/signed-zero validator.
+    let (blocks, rest) = row.as_chunks::<16>();
+    for (i, block) in blocks.iter().enumerate() {
+        const GUARD: u64 = 0x8000_8000_8000_8000;
+        const LIMIT: u64 = 0xbc00_bc00_bc00_bc00;
+        let violation = block.iter().fold(0, |bad, &pixel| {
+            bad | (pixel & GUARD) | ((pixel ^ OPAQUE_ALPHA) & ALPHA_MASK)
+                | (!(LIMIT.wrapping_sub(pixel & !GUARD)) & GUARD)
+        });
+        if violation != 0 {
+            // Avoid paying for both checks in every subsequent block
+            // of a row that contains translucent or signed-zero pixels.
+            return row[i * 16..].iter().copied().all(normalized_premul_f16_pixel);
+        }
+    }
+    rest.iter().copied().all(normalized_premul_f16_pixel)
+}
+
 fn normalized_premul_f16(pixels: &[u64], width: u32, stride_words: usize) -> bool {
+    let width = width as usize;
+    // Choose once, and preserve the original scalar scan for the
+    // usual translucent or short image. Opaque rows still validate
+    // each pixel and fall back if the sample was not representative.
+    if width >= 64 && pixels.len() >= stride_words && [pixels[0], pixels[width/4], pixels[width/2], pixels[width-1]]
+        .iter().all(|p| p & ALPHA_MASK == OPAQUE_ALPHA) {
+        return pixels.chunks_exact(stride_words).all(|row| normalized_opaque_row(&row[..width]));
+    }
     pixels.chunks_exact(stride_words).all(|row| {
-        row[..width as usize].iter().copied().all(normalized_premul_f16_pixel)
+        row[..width].iter().copied().all(normalized_premul_f16_pixel)
     })
 }
 
@@ -669,4 +705,43 @@ fn parallel_f16_channel_validation_matches_scalar_for_every_half_word() {
         assert_eq!(normalized_premul_f16_pixel(pack(channels)), expected, "{channels:?}");
     }
 
+}
+
+
+#[cfg(test)]
+#[test]
+fn opaque_f16_batch_preserves_scalar_validation_and_ignores_padding() {
+    let pack = |channels: [u16; 4]| {
+        let mut bytes = [0; 8];
+        for (i, channel) in channels.into_iter().enumerate() {
+            bytes[2*i..2*i+2].copy_from_slice(&channel.to_ne_bytes());
+        }
+        u64::from_ne_bytes(bytes)
+    };
+    let opaque = pack([0x3000, 0x3400, 0x3800, 0x3c00]);
+    let mut pixels = vec![opaque; 64];
+    for index in [0, 1, 15, 16, 31, 63] {
+        for lane in 0..4 {
+            for word in 0..=u16::MAX {
+                let mut channels = [0x3000, 0x3400, 0x3800, 0x3c00];
+                channels[lane] = word;
+                pixels[index] = pack(channels);
+                let expected = pixels.iter().copied().all(normalized_premul_f16_pixel);
+                assert_eq!(normalized_premul_f16(&pixels, 64, 64), expected);
+            }
+            pixels[index] = opaque;
+        }
+    }
+    for width in [1, 15, 16, 63, 64, 65, 95, 128, 129] {
+        let stride = width + 7;
+        let mut padded = vec![opaque; stride * 3];
+        for row in padded.chunks_exact_mut(stride) {
+            row[width..].fill(u64::MAX);
+        }
+        assert!(normalized_premul_f16(&padded, width as u32, stride));
+        padded[stride + width - 1] = pack([0x8000, 0, 0, 0]);
+        assert!(normalized_premul_f16(&padded, width as u32, stride));
+        padded[stride + width - 1] = pack([1, 0, 0, 0]);
+        assert!(!normalized_premul_f16(&padded, width as u32, stride));
+    }
 }
