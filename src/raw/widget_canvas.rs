@@ -50,37 +50,80 @@ pub(crate) enum Shape {
 }
 /// A cloneable, comparable display list. Coordinates are dp; rectangles are
 /// `(left,top,width,height)`, text origins are on the baseline.
-#[derive(Clone,Debug,PartialEq)]
-pub struct Canvas { pub(crate) width:f32,pub(crate) height:f32,pub(crate) shapes:Vec<Shape> }
-// Keep only the empty allocation, never the strings, paths, or line
-// buffers owned by the previous draw. One bounded scratch per screen.
+pub struct Canvas {
+    pub(crate) width:f32,
+    pub(crate) height:f32,
+    pub(crate) shapes:Vec<Shape>,
+    pub(crate) line_spare:Vec<f32>,
+}
+impl Clone for Canvas {
+    fn clone(&self) -> Self {
+        Self { width:self.width, height:self.height, shapes:self.shapes.clone(), line_spare:Vec::new() }
+    }
+}
+impl std::fmt::Debug for Canvas {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Canvas").field("width", &self.width).field("height", &self.height)
+            .field("shapes", &self.shapes).finish()
+    }
+}
+impl PartialEq for Canvas {
+    fn eq(&self, other: &Self) -> bool {
+        self.width == other.width && self.height == other.height && self.shapes == other.shapes
+    }
+}
+const MIN_SPARE_FLOATS: usize = 1024;
+const MAX_SPARE_FLOATS: usize = 256 * 1024 / std::mem::size_of::<f32>();
+// One empty allocation per drawing, not per shape. No live coordinate
+// elements or shared Java array survive; retain bounded capacity only.
+pub(crate) fn retain_line_spare(spare: &mut Vec<f32>, mut line: Vec<f32>) {
+    let cap = line.capacity();
+    if (MIN_SPARE_FLOATS..=MAX_SPARE_FLOATS).contains(&cap) && cap > spare.capacity() {
+        line.clear();
+        *spare = line;
+    }
+}
+// Keep only empty allocations, never the strings, paths, or visible
+// coordinates owned by the previous draw. Bounded scratch per screen.
 // The slot is empty while the app callback and JNI run, so nested draws
 // can use their own storage without borrowing across either boundary.
 #[derive(Default)]
-pub(crate) struct ShapeScratch(std::cell::RefCell<Vec<Shape>>);
+struct ScratchStorage {
+    shapes: Vec<Shape>,
+    line_spare: Vec<f32>,
+}
+#[derive(Default)]
+pub(crate) struct ShapeScratch(std::cell::RefCell<ScratchStorage>);
 
 impl ShapeScratch {
     const MAX_BYTES: usize = 64 * 1024;
 
     pub(crate) fn begin(&self, width: f32, height: f32) -> Canvas {
-        Canvas { width, height, shapes: std::mem::take(&mut *self.0.borrow_mut()) }
+        let ScratchStorage { shapes, line_spare } = std::mem::take(&mut *self.0.borrow_mut());
+        Canvas { width, height, shapes, line_spare }
     }
 
     pub(crate) fn recycle(&self, mut canvas: Canvas) {
-        canvas.shapes.clear();
-        let capacity = canvas.shapes.capacity();
-        if capacity == 0 || capacity > Self::MAX_BYTES / std::mem::size_of::<Shape>() {
-            return;
+        // An interrupted render may leave undrawn shapes. Recycle only
+        // their bounded allocations, never their coordinates or other data.
+        for shape in canvas.shapes.drain(..) {
+            if let Shape::Lines(line, ..) = shape {
+                retain_line_spare(&mut canvas.line_spare, line);
+            }
         }
+        let capacity = canvas.shapes.capacity();
+        let keep_shapes = capacity != 0 && capacity <= Self::MAX_BYTES / std::mem::size_of::<Shape>();
+        if !keep_shapes && canvas.line_spare.capacity() == 0 { return; }
         let mut available = self.0.borrow_mut();
+        retain_line_spare(&mut available.line_spare, canvas.line_spare);
         // A nested draw may already have returned useful storage.
-        if capacity > available.capacity() {
-            *available = canvas.shapes;
+        if keep_shapes && capacity > available.shapes.capacity() {
+            available.shapes = canvas.shapes;
         }
     }
 
     pub(crate) fn reset(&self) {
-        *self.0.borrow_mut() = Vec::new();
+        *self.0.borrow_mut() = ScratchStorage::default();
     }
 }
 
@@ -114,7 +157,12 @@ impl Canvas {
                 return;
             }
         }
-        let mut coords = Vec::with_capacity(additional);
+        let mut coords = if (MIN_SPARE_FLOATS..=MAX_SPARE_FLOATS).contains(&additional)
+            && self.line_spare.capacity() >= additional {
+            std::mem::take(&mut self.line_spare)
+        } else {
+            Vec::with_capacity(additional)
+        };
         append(&mut coords);
         self.shapes.push(Shape::Lines(coords, color, width));
     }
@@ -191,7 +239,7 @@ mod polyline_tests {
     use super::*;
 
     fn blank() -> Canvas {
-        Canvas { width: 100., height: 100., shapes: Vec::new() }
+        Canvas { width: 100., height: 100., shapes: Vec::new(), line_spare: Vec::new() }
     }
 
     fn line_batches(canvas: &Canvas) -> Vec<(Vec<u32>, u32, u32)> {
@@ -226,6 +274,53 @@ mod polyline_tests {
 #[cfg(test)]
 mod shape_scratch_tests {
     use super::*;
+
+    #[test]
+    fn retains_one_bounded_line_allocation_without_affecting_canvas_value() {
+        let scratch = ShapeScratch::default();
+        let points: Vec<_> = (0..4000).map(|i| (i as f32, -(i as f32))).collect();
+        let mut first = scratch.begin(80., 60.);
+        first.polyline(&points, 0xff000000, 1.);
+        let expected = first.clone();
+        let Shape::Lines(line, ..) = first.shapes.pop().unwrap() else { panic!("line") };
+        let pointer = line.as_ptr();
+        let capacity = line.capacity();
+        // This is the renderer's successful owned-batch path.
+        retain_line_spare(&mut first.line_spare, line);
+        scratch.recycle(first);
+
+        let mut next = scratch.begin(80., 60.);
+        assert_eq!(next.line_spare.capacity(), capacity);
+        assert!(next.line_spare.is_empty());
+        let clone = next.clone();
+        assert_eq!(next, clone);
+        assert_eq!(format!("{next:?}"), format!("{clone:?}"));
+        assert_eq!(clone.line_spare.capacity(), 0);
+        // While next owns its scratch, a nested draw has no alias.
+        let mut nested = scratch.begin(1., 1.);
+        assert!(nested.line_spare.is_empty());
+        nested.polyline(&points[..1000], 1, 1.);
+        scratch.recycle(nested);
+        next.polyline(&points, 0xff000000, 1.);
+        assert_eq!(next, expected);
+        let Shape::Lines(line, ..) = &next.shapes[0] else { panic!("line") };
+        assert_eq!(line.as_ptr(), pointer);
+        // Interrupted-before-render path also returns the empty allocation.
+        scratch.recycle(next);
+        let mut next = scratch.begin(80., 60.);
+        assert_eq!(next.line_spare.as_ptr(), pointer);
+        assert!(next.line_spare.is_empty());
+        next.polyline(&[(1., 2.), (3., 4.)], 1, 1.);
+        assert_eq!(next.line_spare.as_ptr(), pointer);
+        // An oversized batch never replaces the bounded spare.
+        let mut large = Vec::with_capacity(MAX_SPARE_FLOATS + 1);
+        large.push(1.);
+        retain_line_spare(&mut next.line_spare, large);
+        assert_eq!(next.line_spare.as_ptr(), pointer);
+        scratch.recycle(next);
+        scratch.reset();
+        assert_eq!(scratch.begin(1., 1.).line_spare.capacity(), 0);
+    }
 
     #[test]
     fn reuses_only_empty_bounded_storage_and_allows_nested_draws() {
