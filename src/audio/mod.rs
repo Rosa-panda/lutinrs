@@ -29,6 +29,8 @@ mod queue_depth;
 pub use queue_depth::{PendingFrameBounds, PlaybackQueueSample};
 mod waveform;
 pub use waveform::{WaveformError, WaveformIndex};
+mod wav;
+pub use wav::{write_wav_pcm16, WavPcm16};
 mod ring;
 #[cfg(any(target_os = "android", test))]
 mod render_gate;
