@@ -2,7 +2,7 @@
 //! retains its display list; no bitmap allocation or draw loop on a timer.
 use super::*;
 use super::super::super::{LocalFloatScratch,VmGlobalClass,VmWeakInstance};
-use crate::ui::{Canvas,Paint,vector::{Drawing,Shape,svg::{Path,Verb}}};
+use crate::ui::{Canvas,Paint,vector::{Drawing,Shape,ShapeScratch,svg::{Path,Verb}}};
 use std::{cell::OnceCell,collections::HashMap};
 const DRAW:&CStr=c"android/graphics/drawable/Drawable";
 const CANVAS:&CStr=c"android/graphics/Canvas";
@@ -193,9 +193,10 @@ pub(super) struct Drawings {
     class:OnceCell<VmGlobalClass<'static,'static>>,
     next:Cell<i32>,
     items:RefCell<HashMap<i32,Bound>>,
+    shapes:ShapeScratch,
 }
 impl Drawings {
-    pub(super) fn reset(&self){self.items.borrow_mut().clear();}
+    pub(super) fn reset(&self){self.items.borrow_mut().clear();self.shapes.reset();}
     pub(super) fn bind(&self,frame:&Frame<'_, '_>,view:Obj,drawing:&Drawing,density:f32,initial:bool)->Result<()> {
         let j=&frame.j;let env=j.0;
         if !initial {
@@ -294,7 +295,7 @@ impl<'a, 't> Jni<'a, 't>{
             |class, name, sig| method_id(self.0, class, name, sig, "UI method"))?;
         self.call_resolved_void(paint, method, &[arg])
     }
-    fn render_shapes(&self,canvas:Obj,list:Canvas,density:f32,activity:&Global)->Result<()>{
+    fn render_shapes(&self,canvas:Obj,list:&mut Canvas,density:f32,activity:&Global)->Result<()>{
         let paint=self.construct(PAINT,c"(I)V",&[int(1)])?;
         let p=paint.ptr;
         // Icon ends and polyline corners are round. Butt caps leave notches.
@@ -315,7 +316,7 @@ impl<'a, 't> Jni<'a, 't>{
         let mut path_methods = PathMethods::new();
         let mut canvas_methods = CanvasMethods::new();
         let mut recent_path = None;
-        for shape in list.shapes {
+        for shape in list.shapes.drain(..) {
             let (c,w)=match &shape {
                 Shape::Lines(_,c,w)|Shape::Path(_,Paint::Stroke{color:c,width:w})=>(*c,Some(*w)),
                 Shape::Path(_,Paint::Fill(c))|Shape::Text(_,_,_,c,_)|Shape::Circle(_,_,c)|Shape::Rect(_,_,c)=>(*c,None),
@@ -403,7 +404,7 @@ fn render(j:&Jni<'_, '_>,receiver:Obj,canvas:Obj)->Result<()> {
     let dim=|name:&CStr|j.integer(bounds.ptr,c"android/graphics/Rect",name).map(|n|n as f32);
     let (w,h)=(dim(c"width")?,dim(c"height")?);
     if w<=0.||h<=0.{return Ok(());}
-    let mut c=Canvas{width:w/density,height:h/density,shapes:Vec::new()};
+    let mut c=screen.drawings.shapes.begin(w/density,h/density);
     let (x,y,scale)=match drawing {
         Drawing::Dynamic(f,_)=>{f(&mut c);(0.,0.,density)},
         Drawing::Icon(path,size,paint)=>{let side=w.min(h).min(24.*density);c.path(&path,paint);((w-side)/2.,(h-side)/2.,side/size)}
@@ -412,8 +413,9 @@ fn render(j:&Jni<'_, '_>,receiver:Obj,canvas:Obj)->Result<()> {
     let result=(||{
         if x!=0.||y!=0.{j.void(canvas,CANVAS,c"translate",c"(FF)V",&[float(x),float(y)])?;}
         j.void(canvas,CANVAS,c"scale",c"(FF)V",&[float(scale),float(scale)])?;
-        j.render_shapes(canvas,c,density,&screen.activity)
+        j.render_shapes(canvas,&mut c,density,&screen.activity)
     })();
+    screen.drawings.shapes.recycle(c);
     if let Err(e)=result {report(j.0,&e);}
     j.void(canvas,CANVAS,c"restoreToCount",c"(I)V",&[int(save)])
 }
