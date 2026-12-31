@@ -67,6 +67,64 @@ impl SelectedDocument {
     }
 }
 
+fn picked_documents(
+    data: Option<String>,
+    clip: Vec<String>,
+    max_items: usize,
+) -> Result<Vec<SelectedDocument>, Error> {
+    let mut selected = Vec::new();
+    for uri in data.into_iter().chain(clip) {
+        if !super::clipboard::content_uri_shape(&uri) {
+            return Err(Error::InvalidDocumentRequest);
+        }
+        let document = SelectedDocument { uri };
+        if !selected.contains(&document) {
+            if selected.len() == max_items {
+                return Err(Error::InvalidDocumentRequest);
+            }
+            selected.push(document);
+        }
+    }
+    if selected.is_empty() {
+        return Err(Error::InvalidDocumentRequest);
+    }
+    Ok(selected)
+}
+
+#[test]
+fn picked_media_keeps_data_then_first_occurrences_in_clip_order() {
+    let a = "content://media/a";
+    let b = "content://media/b";
+    let c = "content://media/c";
+    let clip = vec![c.into(), a.into(), b.into(), c.into()];
+    let picked = picked_documents(Some(a.into()), clip, 4).unwrap();
+    let uris: Vec<_> = picked.iter().map(SelectedDocument::as_uri).collect();
+    assert_eq!(uris, [a, c, b]);
+    for (data, clip) in [
+        (Some(a.into()), vec![]),
+        (None, vec![a.into()]),
+        (Some(a.into()), vec![a.into()]),
+    ] {
+        let single = picked_documents(data, clip, 1).unwrap();
+        assert_eq!(single, [SelectedDocument { uri: a.into() }]);
+    }
+}
+
+#[test]
+fn picked_media_rejects_invalid_results_without_returning_partial_selections() {
+    let mut result = ReceivedActivityResult { request_code: 7, result_code: 0, data: None };
+    assert_eq!(result.picked_media(7, 2), Ok(None));
+    result.result_code = -1;
+    assert_eq!(result.picked_media(8, 2), Ok(None));
+    let invalid = Err(Error::InvalidDocumentRequest);
+    assert_eq!(result.picked_media(7, 2), Err(Error::InvalidDocumentRequest));
+    assert_eq!(picked_documents(None, vec![], 2), invalid);
+    let a = "content://media/a";
+    assert_eq!(picked_documents(Some(a.into()), vec!["content://media/b".into()], 1), invalid);
+    assert_eq!(picked_documents(Some(a.into()), vec!["file:///bad".into()], 2), invalid);
+    assert_eq!(picked_documents(Some("content:///bad".into()), vec![a.into()], 2), invalid);
+}
+
 /// Result of the app's outstanding explicit Create Document request.
 #[derive(Debug, PartialEq, Eq)]
 pub enum DocumentCreation {
@@ -124,6 +182,43 @@ impl core::fmt::Display for CreatedDocumentWriteError {
 impl std::error::Error for CreatedDocumentWriteError {}
 
 impl ReceivedActivityResult<'_, '_> {
+    /// Read the content URIs returned by the Android Photo Picker (API 33+).
+    /// Pass the limit from the original request. An unrelated request code or
+    /// non-OK result returns `None`. The Intent data URI comes first, then
+    /// ClipData in returned order, keeping the first occurrence of each URI.
+    ///
+    /// An empty or malformed selection, a URI over 4096 UTF-16 units, or more
+    /// than `max_items` clip entries or distinct URIs rejects the whole result
+    /// with [`Error::InvalidDocumentRequest`]. No provider is opened or grant
+    /// persisted. The owned tokens can be moved to a worker.
+    #[doc(alias = "ClipData")]
+    pub fn picked_media(
+        &self,
+        expected_request_code: u16,
+        max_items: u32,
+    ) -> Result<Option<Vec<SelectedDocument>>, Error> {
+        use super::{calls::BoundedJavaString, incoming_share::MAX_URI_UNITS};
+
+        if self.request_code != expected_request_code || !self.is_ok() {
+            return Ok(None);
+        }
+        let intent = self.data.as_ref().ok_or(Error::InvalidDocumentRequest)?;
+        let limit = i32::try_from(max_items).map_err(|_| Error::InvalidDocumentRequest)?;
+        if limit == 0 {
+            return Err(Error::InvalidDocumentRequest);
+        }
+        let data = match intent.data_string_under_budget(MAX_URI_UNITS) {
+            Ok(None) => None,
+            Ok(Some(BoundedJavaString::Copied(uri, _))) => Some(uri),
+            Ok(Some(BoundedJavaString::OverBudget(_))) | Err(Error::InvalidUtf16 | Error::StringTooLong) => {
+                return Err(Error::InvalidDocumentRequest);
+            }
+            Err(error) => return Err(error),
+        };
+        let clip = intent.picker_clip_uris(limit)?;
+        picked_documents(data, clip, max_items as usize).map(Some)
+    }
+
     /// Extract a one-shot token for a matching explicit Create Document result.
     /// # Safety
     /// This must be the result of the app's own outstanding user-initiated
