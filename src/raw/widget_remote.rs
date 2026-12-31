@@ -224,6 +224,9 @@ fn run(frame: &Frame<'_, '_>, app: &mut dyn App, request: &str) -> std::result::
         text.and_then(|t| whole_number(t.trim())).ok_or(format!("{verb} needs {what}"))
     };
     let control = |wanted: &str, accept: &dyn Fn(&Node) -> bool| {
+        if wanted.is_empty() {
+            return Err(format!("{verb} needs the name of a control, or the text it shows"));
+        }
         let found = outline::find(&page, wanted, accept)?.ok_or(format!("Nothing on this page is called {wanted:?} or says so"))?;
         if found.enabled { Ok(found) } else { Err(format!("{wanted:?} is disabled")) }
     };
@@ -276,6 +279,9 @@ fn run(frame: &Frame<'_, '_>, app: &mut dyn App, request: &str) -> std::result::
         "tap" | "hold" => {
             let hold = verb == "hold";
             let accept = |n: &Node| outline::clickable(n) && (!hold || n.long_click);
+            if rest.is_empty() {
+                return Err(format!("{verb} needs the name of a control, or the text it shows"));
+            }
             if let Some(found) = outline::find(&page, rest, &accept)? {
                 if !found.enabled {
                     return Err(format!("{rest:?} is disabled"));
@@ -285,7 +291,7 @@ fn run(frame: &Frame<'_, '_>, app: &mut dyn App, request: &str) -> std::result::
             // Not a control: a list row that says so.
             let rows = outline::controls(&page).into_iter().filter(|n| is_list(n));
             let hit = rows.flat_map(|n| (0..count(n).min(SEARCHED)).map(|i| (n.id, i)))
-                .find(|(id, i)| !rest.is_empty() && outline::row(&app.row(*id, *i)).contains(rest));
+                .find(|(id, i)| outline::row(&app.row(*id, *i)).contains(rest));
             let Some((id, i)) = hit else {
                 return Err(format!("Nothing on this page is called {rest:?} or says so"));
             };

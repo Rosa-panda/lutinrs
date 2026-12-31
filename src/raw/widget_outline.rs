@@ -242,6 +242,10 @@ fn describe_own(n: &Node, value: &dyn Fn(i32) -> Option<String>, list: &dyn Fn(&
 /// The control called `wanted`: by name or number first, then by what it says.
 /// `accept` narrows it down to controls the operation applies to.
 pub(crate) fn find<'a>(root: &'a Node, wanted: &str, accept: &dyn Fn(&Node) -> bool) -> Result<Option<&'a Node>, String> {
+    // Nothing named: an empty hint or label must not count as a match.
+    if wanted.is_empty() {
+        return Ok(None);
+    }
     let all: Vec<&Node> = controls(root).into_iter().filter(|n| n.row_action == 0 && accept(n)).collect();
     if let Some(found) = all.iter().find(|n| n.id > 0 && name(n.id) == wanted) {
         return Ok(Some(found));
@@ -249,11 +253,13 @@ pub(crate) fn find<'a>(root: &'a Node, wanted: &str, accept: &dyn Fn(&Node) -> b
     let says = |n: &Node, test: &dyn Fn(&str) -> bool| {
         let mut own = Vec::new();
         texts(n, &mut own);
-        own.push(&n.hint);
+        if !n.hint.is_empty() {
+            own.push(&n.hint);
+        }
         own.into_iter().any(test)
     };
     let mut found: Vec<&Node> = all.iter().copied().filter(|n| says(n, &|t| t == wanted)).collect();
-    if found.is_empty() && !wanted.is_empty() {
+    if found.is_empty() {
         found = all.iter().copied().filter(|n| says(n, &|t| t.contains(wanted))).collect();
     }
     match found[..] {
@@ -382,6 +388,10 @@ mod tests {
         assert_eq!(id("443"), Ok(Some(CELL.raw())));
         assert_eq!(id("Save"), Ok(Some(SAVE.raw())));
         assert_eq!(id("nothing"), Ok(None));
+        // An empty target names nothing, though most controls have an empty hint.
+        let lone = Node::column(vec![Node::button(SAVE, "Save rule")]);
+        assert_eq!(find(&lone, "", &clickable).map(|n| n.map(|n| n.id)), Ok(None));
+        assert_eq!(find(&page, "", &|_| true).map(|n| n.map(|n| n.id)), Ok(None));
         assert!(id("e").unwrap_err().contains("outline.save"));
         let row_node = Node::row(vec![Node::text("GET /"), Node::text("copy").row_action(SAVE)]);
         assert_eq!(row(&row_node), "\"GET /\" [outline.save \"copy\"]");
