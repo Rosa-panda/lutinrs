@@ -182,6 +182,46 @@ fn flatten_rich_spans(spans: &[Span]) -> String {
 #[cfg(any(target_os = "android", test))]
 #[path = "raw/widget_diff.rs"]
 pub(crate) mod diff;
+// A repeated touch callback usually targets the same live declaration.
+// Its mount owns the memo, so replacing that declaration cannot reuse it.
+#[cfg(any(target_os = "android", test))]
+#[derive(Default)]
+pub(crate) struct PointerMemo(std::cell::Cell<Option<(i32, bool)>>);
+
+#[cfg(any(target_os = "android", test))]
+impl PointerMemo {
+    pub(crate) fn get(&self, id: i32, resolve: impl FnOnce() -> bool) -> bool {
+        if let Some((last, enabled)) = self.0.get() {
+            if id == last { return enabled; }
+        }
+        let enabled = resolve();
+        self.0.set(Some((id, enabled)));
+        enabled
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn pointer_memo_reuses_one_id_and_never_survives_a_new_mount() {
+    use std::cell::Cell;
+    let calls = Cell::new(0);
+    let memo = PointerMemo::default();
+    let read = |value| { calls.set(calls.get()+1); value };
+    assert!(memo.get(7, || read(true)));
+    for _ in 0..1000 { assert!(memo.get(7, || panic!("cached ID"))); }
+    assert!(!memo.get(8, || read(false)));
+    assert!(!memo.get(8, || panic!("cached negative ID")));
+    assert!(memo.get(7, || read(true)));
+    assert_eq!(calls.get(), 3);
+    // A fresh mount (including one with the same ID) starts empty.
+    let replacement = PointerMemo::default();
+    assert!(!replacement.get(7, || read(false)));
+    assert_eq!(calls.get(), 4);
+    // The original memo can still accompany the original tree if mount
+    // preparation failed before a replacement was published.
+    assert!(memo.get(7, || panic!("restored original declaration")));
+}
+
 #[cfg(any(target_os = "android", test))]
 #[path = "raw/widget_outline.rs"]
 pub(crate) mod outline;
