@@ -62,6 +62,20 @@ fn utf16_units_in_blocks(text: &str) -> usize {
     units + tail.iter().copied().map(|byte| usize::from(count(byte))).sum::<usize>()
 }
 
+
+// For valid UTF-8, a three-byte BMP scalar is the only way to use
+// exactly three input bytes per UTF-16 unit. The already computed
+// total length proves that every scalar is such a triple.
+#[inline(never)]
+fn write_three_byte_bmp(text: &str, active: &mut [u16]) {
+    let (triples, _) = text.as_bytes().as_chunks::<3>();
+    for (target, triple) in active.iter_mut().zip(triples) {
+        *target = (u16::from(triple[0] & 0x0f) << 12)
+            | (u16::from(triple[1] & 0x3f) << 6)
+            | u16::from(triple[2] & 0x3f);
+    }
+}
+
 impl<'text> FontText<'text> {
     pub fn new(units: &'text [u16]) -> Result<Self, FontTextError> {
         if units.is_empty() {
@@ -100,6 +114,10 @@ impl<'text> FontText<'text> {
             return Err(FontTextError::TooLong);
         }
         let active = buffer.get_mut(..required).ok_or(FontTextError::OutputTooSmall { required_units: required })?;
+        if required >= 32 && text.len() == required * 3 {
+            write_three_byte_bmp(text, active);
+            return Ok(Self(active));
+        }
         if ascii {
             for (target, byte) in active.iter_mut().zip(text.bytes()) {
                 *target = u16::from(byte);
@@ -183,6 +201,37 @@ mod tests {
             let mut buffer = [0xabcd; 2];
             assert_eq!(FontText::encode_utf8(&text, &mut buffer), Err(FontTextError::TooLong));
             assert_eq!(buffer, [0xabcd; 2]);
+        }
+    }
+
+    #[test]
+    fn three_byte_bmp_fast_path_matches_std_for_every_scalar_and_mixed_fallback() {
+        let all: Vec<char> = (0x800..=0xffff).filter_map(char::from_u32).collect();
+        let mut scratch = vec![0xabcd; MAX_UTF16_UNITS + 3];
+        for chars in all.chunks(MAX_UTF16_UNITS) {
+            let text: String = chars.iter().collect();
+            let expected: Vec<_> = text.encode_utf16().collect();
+            assert_eq!(text.len(), expected.len() * 3);
+            scratch.fill(0xabcd);
+            assert_eq!(FontText::encode_utf8(&text, &mut scratch[..expected.len() - 1]),
+                Err(FontTextError::OutputTooSmall { required_units: expected.len() }));
+            assert!(scratch.iter().all(|&unit| unit == 0xabcd));
+            assert_eq!(FontText::encode_utf8(&text, &mut scratch).unwrap().as_utf16(), expected);
+            assert!(scratch[expected.len()..].iter().all(|&unit| unit == 0xabcd));
+        }
+        // Every non-three-byte scalar has a strictly smaller byte/unit
+        // ratio; inserting one anywhere must retain the std decoder.
+        for count in [31, 32, 33, 63, 64, 65, 1024] {
+            for at in [0, count / 2, count] {
+                for ch in ['x', '\0', 'é', '😀', '\u{10ffff}'] {
+                    let text = format!("{}{ch}{}", "中".repeat(at), "日".repeat(count - at));
+                    let expected: Vec<_> = text.encode_utf16().collect();
+                    assert_ne!(text.len(), expected.len() * 3);
+                    scratch.fill(0xabcd);
+                    assert_eq!(FontText::encode_utf8(&text, &mut scratch).unwrap().as_utf16(), expected);
+                    assert!(scratch[expected.len()..].iter().all(|&unit| unit == 0xabcd));
+                }
+            }
         }
     }
 
