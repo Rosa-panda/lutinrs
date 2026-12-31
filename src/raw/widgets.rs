@@ -234,14 +234,13 @@ impl Platform for Frame<'_, '_> {
         self.start_request(Request::Open, mime, "")
     }
     fn export_document(&self, source: &Path, mime: &str, name: &str) -> bool {
-        // Below files_dir() symlinks are not followed; any other path the app
-        // can read (cache, external files, shared storage) is opened as is.
+        // Below files_dir() symlinks are not followed; any other regular file
+        // the app can read (cache, external files, shared storage) is opened
+        // as is. Neither path opens a FIFO or device, which could block here.
         let file = if source.starts_with(self.files_dir()) {
             crate::native::open_regular_beneath(self.files_dir(), source)
         } else {
-            std::fs::File::open(source).and_then(|f| {
-                if f.metadata()?.is_file() { Ok(f) } else { Err(std::io::ErrorKind::InvalidInput.into()) }
-            })
+            crate::native::open_regular(source)
         };
         let Ok(file) = file else {
             return false;

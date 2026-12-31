@@ -286,6 +286,22 @@ pub fn open_regular_beneath(root: &std::path::Path, source: &std::path::Path) ->
     open_beneath(root, source, false)
 }
 
+/// Open any regular file the app can read, following symlinks as `File::open`
+/// does. The path is first pinned with O_PATH, which never opens contents,
+/// so a FIFO, socket or device fails at once instead of blocking the caller
+/// (a FIFO with no writer would hang a plain open). The pinned inode is then
+/// reopened for reading and checked to be the same regular file.
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+pub fn open_regular(source: &std::path::Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let anchored = std::fs::OpenOptions::new().read(true).custom_flags(PATH_ONLY).open(source)?;
+    let metadata = anchored.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected a regular file"));
+    }
+    reopen_anchored_app_file(anchored, &metadata)
+}
+
 /// As `open_regular_beneath`, but return a directory descriptor (including root).
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
 pub fn open_directory_beneath(
@@ -1576,6 +1592,24 @@ mod tests {
         fs::read_dir(directory).unwrap().all(|entry| {
             !entry.unwrap().file_name().to_string_lossy().starts_with("LutinRS-recovery-")
         })
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn open_regular_follows_links_and_rejects_fifos_without_blocking() {
+        let (root, _cleanup) = anchored_fixture("open-regular");
+        fs::write(root.join("file"), b"data").unwrap();
+        std::os::unix::fs::symlink(root.join("file"), root.join("link")).unwrap();
+        let fifo = std::ffi::CString::new(root.join("fifo").as_os_str().as_bytes()).unwrap();
+        extern "C" { fn mkfifo(path: *const std::ffi::c_char, mode: u32) -> i32; }
+        // SAFETY: a valid NUL-terminated path; mkfifo only creates the node.
+        assert_eq!(unsafe { mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let mut text = String::new();
+        open_regular(&root.join("link")).unwrap().read_to_string(&mut text).unwrap();
+        assert_eq!(text, "data");
+        // A plain open of a FIFO with no writer would block this test forever.
+        assert_eq!(open_regular(&root.join("fifo")).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(open_regular(&root).unwrap_err().kind(), io::ErrorKind::InvalidInput);
     }
 
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
