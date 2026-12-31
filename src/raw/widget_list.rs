@@ -20,6 +20,9 @@ struct Classes {
 pub(super) struct Lists {
     classes: std::cell::OnceCell<Classes>,
     current: RefCell<Vec<Rc<List>>>,
+    /// Lists removed from the page, so that a late getCount/getView on their
+    /// adapter still gets the count its ListView last saw. Bounded; rows dropped.
+    retired: RefCell<Vec<Rc<List>>>,
 }
 struct List {
     id: i32,
@@ -201,7 +204,7 @@ impl Lists {
         if matches!(node.kind, Kind::List { .. }) {
             let mut lists = self.current.borrow_mut();
             if let Some(i) = lists.iter().position(|l| l.id == node.id) {
-                lists.remove(i);
+                self.retire(lists.remove(i));
             }
         }
         for child in &node.children {
@@ -215,7 +218,19 @@ impl Lists {
         })
     }
     pub(super) fn reset(&self) {
-        self.current.borrow_mut().clear();
+        let removed = std::mem::take(&mut *self.current.borrow_mut());
+        for list in removed {
+            self.retire(list);
+        }
+    }
+    fn retire(&self, list: Rc<List>) {
+        // Its row views belong to the removed ListView; release them now.
+        list.rows.borrow_mut().clear();
+        let mut retired = self.retired.borrow_mut();
+        if retired.len() >= 4 {
+            retired.remove(0);
+        }
+        retired.push(list);
     }
     pub(super) fn accepts(&self, env: &Env<'_>, receiver: Obj, long: bool) -> Result<bool> {
         let Some(c) = self.classes.get() else {
@@ -494,92 +509,173 @@ extern "system" fn item(_: *mut c_void, _: *mut c_void, _: i32) -> *mut c_void {
 extern "system" fn item_id(_: *mut c_void, _: *mut c_void, index: i32) -> i64 {
     index.into()
 }
-fn with_adapter<T: Default>(
-    raw: *mut c_void,
-    receiver: *mut c_void,
-    run: impl FnOnce(&Env<'_>, &Screen, &List) -> Result<T>,
-) -> T {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let (Ok(env), Some(receiver)) = (unsafe { Env::from_raw(raw) }, NonNull::new(receiver))
-        else {
-            return T::default();
-        };
-        let result = SCREENS.with(|s| -> Result<T> {
-            for screen in s.borrow().iter().filter_map(Weak::upgrade) {
-                for list in screen.lists.current.borrow().iter() {
-                    if same(&env, &list.adapter, receiver)? {
-                        return run(&env, &screen, list);
+/// The owning screen, the list, and whether it is still mounted.
+type Adapted = (Rc<Screen>, Rc<List>, bool);
+/// The list an adapter callback is for, cloned out of every RefCell so that
+/// building a row may install a nested ListView (which borrows `current`
+/// mutably) without a BorrowMutError. A comparison that fails is returned
+/// only if no other list matches.
+fn find_adapter(env: &Env<'_>, receiver: Obj) -> Result<Option<Adapted>> {
+    let Ok(screens) = SCREENS
+        .with(|s| s.try_borrow().map(|s| s.iter().filter_map(Weak::upgrade).collect::<Vec<_>>()))
+    else {
+        report(env, &"adapter callback while the screen list is being changed");
+        return Ok(None);
+    };
+    let mut failure = None;
+    for screen in screens {
+        for (lists, live) in [(&screen.lists.current, true), (&screen.lists.retired, false)] {
+            let Ok(candidates) = lists.try_borrow().map(|l| l.clone()) else {
+                report(env, &"adapter callback while its lists are being changed");
+                continue;
+            };
+            for list in candidates {
+                match same(env, &list.adapter, receiver) {
+                    Ok(true) => return Ok(Some((Rc::clone(&screen), list, live))),
+                    Ok(false) => {}
+                    Err(e) => {
+                        failure.get_or_insert(e);
                     }
                 }
             }
-            Ok(T::default())
-        });
-        result.unwrap_or_else(|e| {
-            report(&env, &e);
-            T::default()
-        })
-    }))
-    .unwrap_or_default()
+        }
+    }
+    failure.map_or(Ok(None), Err)
 }
 extern "system" fn count(raw: *mut c_void, receiver: *mut c_void) -> i32 {
-    with_adapter(raw, receiver, |_, _, list| Ok(list.count.get()))
+    std::panic::catch_unwind(|| {
+        let (Ok(env), Some(receiver)) = (unsafe { Env::from_raw(raw) }, NonNull::new(receiver))
+        else {
+            return 0;
+        };
+        // A removed list keeps answering with the count its ListView last saw.
+        find_adapter(&env, receiver).map_or_else(
+            |e| {
+                report(&env, &e);
+                0
+            },
+            |found| found.map_or(0, |(_, list, _)| list.count.get()),
+        )
+    })
+    .unwrap_or(0)
 }
+// ListView throws (in framework code Rust cannot catch) when getView returns
+// null, so every failure below still answers with a View.
 extern "system" fn row(
     raw: *mut c_void,
     receiver: *mut c_void,
     index: i32,
     convert: *mut c_void,
-    _parent: *mut c_void,
+    parent: *mut c_void,
 ) -> *mut c_void {
-    with_adapter(raw, receiver, |env, screen, list| {
-        let activity = screen.activity.local(env)?;
-        let frame = Frame {
-            j: Jni(env),
-            activity: activity.0.ptr,
-            screen,
+    // SAFETY: these arguments come only from the registered JNI native.
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else {
+        return convert;
+    };
+    let mut height = -2;
+    let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(receiver) = NonNull::new(receiver) else {
+            return Ok(None);
         };
-        let node = screen
-            .app
-            .try_borrow()
-            .ok()
-            .filter(|_| (0..list.count.get()).contains(&index))
-            .map_or_else(Node::space, |app| app.row(list.id, index as u32));
-        let mut rows = list.rows.borrow_mut();
-        if let Some(view) = NonNull::new(convert) {
-            for (global, prev) in rows.iter_mut() {
-                if same(env, global, view)? {
-                    if compatible(prev, &node) {
-                        // A click posted by the old item must not reach its successor.
+        let Some((screen, list, live)) = find_adapter(&env, receiver)? else {
+            return Ok(None);
+        };
+        height = list.height;
+        if !live {
+            return Ok(None);
+        }
+        build_list_row(&env, &screen, &list, index, convert).map(Some)
+    }));
+    match built {
+        Ok(Ok(Some(view))) => return view,
+        Ok(Ok(None)) => {}
+        Ok(Err(e)) => report(&env, &e),
+        Err(_) => report(&env, &"getView panicked"),
+    }
+    std::panic::catch_unwind(|| {
+        let Some(parent) = NonNull::new(parent) else {
+            return convert;
+        };
+        empty_row(&Jni(&env), parent, height).map_or_else(
+            |e| {
+                report(&env, &e);
+                convert
+            },
+            |view| LocalInstance(view).into_raw(),
+        )
+    })
+    .unwrap_or(convert)
+}
+fn empty_row<'a, 't>(j: &Jni<'a, 't>, parent: Obj, height: i32) -> Result<OwnedRef<'a, 't>> {
+    let context = j.object(parent, VIEW, c"getContext", c"()Landroid/content/Context;")?;
+    let view = j.construct(VIEW, c"(Landroid/content/Context;)V", &[obj(context.ptr)])?;
+    row_params(j, view.ptr, height)?;
+    Ok(view)
+}
+fn row_params(j: &Jni<'_, '_>, view: Obj, height: i32) -> Result<()> {
+    let params = j.construct(
+        c"android/widget/AbsListView$LayoutParams",
+        c"(II)V",
+        &[int(-1), int(height)],
+    )?;
+    j.void(
+        view,
+        VIEW,
+        c"setLayoutParams",
+        c"(Landroid/view/ViewGroup$LayoutParams;)V",
+        &[obj(params.ptr)],
+    )
+}
+fn build_list_row(
+    env: &Env<'_>,
+    screen: &Screen,
+    list: &List,
+    index: i32,
+    convert: *mut c_void,
+) -> Result<*mut c_void> {
+    let activity = screen.activity.local(env)?;
+    let frame = Frame {
+        j: Jni(env),
+        activity: activity.0.ptr,
+        screen,
+    };
+    let node = screen
+        .app
+        .try_borrow()
+        .ok()
+        .filter(|_| (0..list.count.get()).contains(&index))
+        .map_or_else(Node::space, |app| app.row(list.id, index as u32));
+    let mut rows = list.rows.borrow_mut();
+    if let Some(view) = NonNull::new(convert) {
+        for (i, (global, prev)) in rows.iter_mut().enumerate() {
+            if same(env, global, view)? {
+                if compatible(prev, &node) {
+                    // A click posted by the old item must not reach its successor.
+                    let bound = (|| {
                         if has_action(prev) {
                             frame.j.void(view, VIEW, c"cancelPendingInputEvents", c"()V", &[])?;
                         }
-                        bind(&frame, view, prev, &node,list.density)?;
-                        *prev = node;
-                        return Ok(convert);
+                        bind(&frame, view, prev, &node, list.density)
+                    })();
+                    if let Err(e) = bound {
+                        // Half bound: never offer this view as a match again.
+                        rows.remove(i);
+                        return Err(e);
                     }
-                    break;
+                    *prev = node;
+                    return Ok(convert);
                 }
+                break;
             }
         }
-        let view = frame.build_row(&node, list.density)?;
-        let params = frame.j.construct(
-            c"android/widget/AbsListView$LayoutParams",
-            c"(II)V",
-            &[int(-1), int(list.height)],
-        )?;
-        frame.j.void(
-            view.ptr,
-            VIEW,
-            c"setLayoutParams",
-            c"(Landroid/view/ViewGroup$LayoutParams;)V",
-            &[obj(params.ptr)],
-        )?;
-        if rows.len() >= 96 {
-            rows.pop_front();
-        }
-        rows.push_back((keep(&view)?, node));
-        Ok(LocalInstance(view).into_raw())
-    })
+    }
+    let view = frame.build_row(&node, list.density)?;
+    row_params(&frame.j, view.ptr, list.height)?;
+    if rows.len() >= 96 {
+        rows.pop_front();
+    }
+    rows.push_back((keep(&view)?, node));
+    Ok(LocalInstance(view).into_raw())
 }
 fn has_action(n: &Node) -> bool {
     n.row_action > 0 || n.children.iter().any(has_action)
