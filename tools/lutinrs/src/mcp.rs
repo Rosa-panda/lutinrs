@@ -138,51 +138,90 @@ fn base64(data: &[u8]) -> String {
     out
 }
 
+/// Protocol versions this server speaks, newest first.
+const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
 /// Serve until the client closes the input.
 pub fn serve(mut device: Device) -> std::io::Result<()> {
     let mut out = std::io::stdout().lock();
     for line in std::io::stdin().lock().lines() {
-        let Ok(message) = serde_json::from_str::<Value>(&line?) else { continue };
-        // Notifications have no ID and get no answer.
-        let Some(id) = message.get("id").filter(|_| message.get("method").is_some()) else { continue };
-        let input = &message["params"];
-        let result = match message["method"].as_str().unwrap_or("") {
-            "initialize" => json!({
-                "protocolVersion": input["protocolVersion"].as_str().unwrap_or("2025-06-18"),
+        if let Some(answer) = reply(&mut device, &line?) {
+            writeln!(out, "{answer}")?;
+            out.flush()?;
+        }
+    }
+    Ok(())
+}
+/// The answer to one line of input, if it needs one.
+fn reply(device: &mut Device, line: &str) -> Option<Value> {
+    if line.trim().is_empty() {
+        return None;
+    }
+    let Ok(message) = serde_json::from_str::<Value>(line) else {
+        // JSON-RPC: a request that cannot be parsed gets a parse error with a null ID.
+        let error = json!({ "code": -32700, "message": "Parse error: each line must be one JSON-RPC message" });
+        return Some(json!({ "jsonrpc": "2.0", "id": null, "error": error }));
+    };
+    // Notifications have no ID and get no answer.
+    let id = message.get("id").filter(|_| message.get("method").is_some())?;
+    let input = &message["params"];
+    let result = match message["method"].as_str().unwrap_or("") {
+        "initialize" => {
+            // Agree to the client's version if known, otherwise offer the newest one.
+            let asked = input["protocolVersion"].as_str().unwrap_or("");
+            let version = VERSIONS.into_iter().find(|v| *v == asked).unwrap_or(VERSIONS[0]);
+            json!({
+                "protocolVersion": version,
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "lutinrs", "version": env!("CARGO_PKG_VERSION") },
                 "instructions": GUIDE,
-            }),
-            "ping" => json!({}),
-            "tools/list" => json!({ "tools": tools() }),
-            "tools/call" => {
-                let result = call(&mut device, input["name"].as_str().unwrap_or(""), &input["arguments"]);
-                let failed = result.is_err();
-                let content = match result {
-                    Ok(Output::Png(png)) => json!({ "type": "image", "data": base64(&png), "mimeType": "image/png" }),
-                    Ok(Output::Text(text)) | Err(text) => json!({ "type": "text", "text": text }),
-                };
-                json!({ "content": [content], "isError": failed })
-            }
-            other => {
-                let error = json!({ "code": -32601, "message": format!("Unknown method {other}") });
-                writeln!(out, "{}", json!({ "jsonrpc": "2.0", "id": id, "error": error }))?;
-                out.flush()?;
-                continue;
-            }
-        };
-        writeln!(out, "{}", json!({ "jsonrpc": "2.0", "id": id, "result": result }))?;
-        out.flush()?;
-    }
-    Ok(())
+            })
+        }
+        "ping" => json!({}),
+        "tools/list" => json!({ "tools": tools() }),
+        "tools/call" => {
+            let result = call(device, input["name"].as_str().unwrap_or(""), &input["arguments"]);
+            let failed = result.is_err();
+            let content = match result {
+                Ok(Output::Png(png)) => json!({ "type": "image", "data": base64(&png), "mimeType": "image/png" }),
+                Ok(Output::Text(text)) | Err(text) => json!({ "type": "text", "text": text }),
+            };
+            json!({ "content": [content], "isError": failed })
+        }
+        other => {
+            let error = json!({ "code": -32601, "message": format!("Unknown method {other}") });
+            return Some(json!({ "jsonrpc": "2.0", "id": id, "error": error }));
+        }
+    };
+    Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn bad_json_gets_a_parse_error_and_versions_are_negotiated() {
+        let mut device = Device::new(None, None);
+        let error = reply(&mut device, "not json").unwrap();
+        assert_eq!(error["error"]["code"], -32700);
+        assert!(error["id"].is_null());
+        assert_eq!(reply(&mut device, ""), None);
+        assert_eq!(reply(&mut device, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#), None);
+        let version = |asked: &str| {
+            let line = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": asked } });
+            reply(&mut Device::new(None, None), &line.to_string()).unwrap()["result"]["protocolVersion"].clone()
+        };
+        assert_eq!(version("2025-03-26"), "2025-03-26");
+        assert_eq!(version("1999-01-01"), VERSIONS[0]);
+        let ping = reply(&mut device, r#"{"jsonrpc":"2.0","id":"a","method":"ping"}"#).unwrap();
+        assert_eq!(ping, json!({ "jsonrpc": "2.0", "id": "a", "result": {} }));
+    }
+
     #[test]
     fn base64_pads() {
         for (from, to) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg==")] {
-            assert_eq!(super::base64(from.as_bytes()), to);
+            assert_eq!(base64(from.as_bytes()), to);
         }
     }
 }
