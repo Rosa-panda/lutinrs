@@ -81,10 +81,11 @@ Also note: the `ui` layer (`ui_app!`, `ui::Ui::*`) currently has **no emulator r
 |---|---|---|---|---|
 | Image decoding, encoding, display | Done, tested | `native::NativeImageDecoder` `ui::Picture` | Emulator: runnable PNG/JPEG/WebP/GIF receipt | P0 |
 | Audio playback (PCM) | Done, tested | `audio::open_output` `audio::play_pcm16` | Emulator: runnable AAudio receipt; host: `src/audio` | P1 |
-| Play ordinary media files (MP3, MP4, etc.) | Missing (only AAC/H.264 decoding) | — | — | P1 |
+| Play ordinary media files (MP3, MP4, etc.) | Missing: no all-in-one player; AAC, AVC and HEVC Main SDR decoding exist (rows below) | — | — | P1 |
 | Audio recording | Done, not on a device | `audio::VoiceInput` | None | P1 |
 | Audio focus, call routing | Done, tested | `raw::android::AppAudioFocusRequest` | Emulator: `art/check-live-audio-focus.sh` | P1 |
-| Codecs, MP4 read/write, editing | Done, tested (AAC, part of AVC) | `native::decode_aac_pcm16` `native::AvcPreview` `native::AvcMp4Muxer` | Emulator: runnable receipt | P2 |
+| Video input: inspect, preview, scrub, join AVC and HEVC clips | Done, tested (local, not CI) | `native::video_clip_window` `native::VideoPreview` `native::VideoSequence` | Emulator (local API 35, by the local AI): HEVC Main 8-bit with B-frames, seeks, HEVC+AVC+HEVC timeline exported to AVC; Main10/PQ refused. SDR, CPU-readable 8-bit YUV, at most 4096 per side; no HDR mapping | P1 |
+| Audio decoding, MP4 assembly and remuxing | Done, tested (AAC; output and remuxing AVC only) | `native::decode_aac_pcm16` `native::AvcMp4Muxer` `native::remux_avc_with_aac` | Emulator: runnable receipt | P2 |
 | Subtitles: SRT read/write, cue timing, RGBA overlay | Done, tested | `native::parse_srt` `native::write_srt` `native::SubtitleCue` `native::overlay_rgba` | Host: `src/native/subtitles.rs` tests; emulator (local API 35, external app): burned-in cues across segments | P2 |
 | Subtitle preview over video | Done, tested | `ui::SubtitleOverlay` | Emulator (local API 35, external app): overlapping cues, seek back, preview through the UI | P2 |
 | Camera recording | Done, not on a device | `native::CameraRecording` | None (the emulator tests only metadata) | P1 |
