@@ -27,6 +27,9 @@ unsafe extern "C" {
 
 /// PCM16 mono voice input (API 28+). The owner must already have RECORD_AUDIO
 /// and the user's consent. Never open this alongside an SDK-owned microphone.
+///
+/// Not `Send`: open, read and drop it on the same worker thread. Create it
+/// inside that thread rather than opening it on the UI thread and moving it.
 pub struct VoiceInput {
     raw: NonNull<Stream>,
     rate: u32,
