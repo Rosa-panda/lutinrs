@@ -55,9 +55,14 @@ impl Input<'_>{
         while self.s.get(self.i).is_some_and(u8::is_ascii_digit){self.i+=1;}
         match self.s.get(self.i) {
             Some(b'.')=>{
+                let dot=self.i;
                 self.i+=1;
+                let fraction=self.i;
                 while self.s.get(self.i).is_some_and(u8::is_ascii_digit){self.i+=1;}
                 if matches!(self.s.get(self.i),Some(b'e'|b'E')){self.exponent();}
+                else if let Some(value) = short_decimal(&self.s[digits..dot], &self.s[fraction..self.i]) {
+                    return Ok(if first == Some(b'-') { -value } else { value });
+                }
             },
             Some(b'e'|b'E')=>self.exponent(),
             // Ordinary integer coordinates are already ASCII-validated.
@@ -74,6 +79,25 @@ impl Input<'_>{
     }
     fn point(&mut self,o:Point)->Result<Point,String>{Ok((o.0+self.num()?,o.1+self.num()?))}
 }
+// A bounded common SVG decimal can be cast through f64 without a
+// second-rounding discrepancy. At most 9 digits gives an exact integer
+// input, and at most 4 fraction digits gives an exact denominator. A
+// non-midpoint N/10^k differs from a binary32 midpoint in binade e
+// by at least 1/(5^k * 2^max(k, 24-e)). For k <= 4 this is either
+// >= 2^(e-34) or >= 1e-4, both larger than half a binary64 ULP in
+// our range (e <= 29). Exact midpoints are representable in f64 and
+// the cast rounds them to nearest-even. Other syntax
+// or lengths use the original standard parser.
+#[inline(never)]
+fn short_decimal(integer: &[u8], fraction: &[u8]) -> Option<f32> {
+    const POW10: [f64; 5] = [1.0, 10.0, 100.0, 1000.0, 10000.0];
+    if !(1..=9).contains(&(integer.len() + fraction.len())) || fraction.len() > 4 {
+        return None;
+    }
+    let value = integer.iter().chain(fraction).fold(0u32, |n, &b| n * 10 + u32::from(b - b'0'));
+    Some((f64::from(value) / POW10[fraction.len()]) as f32)
+}
+
 impl Path {
     fn from_verbs(verbs: Vec<Verb>) -> Self {
         Self(Arc::new(PathData { verbs: verbs.into_boxed_slice(), reflexive: std::sync::OnceLock::new() }))
@@ -222,6 +246,63 @@ mod tests {
         assert_eq!(Path::svg(&format!("{prefix} L0 0{arc}")).unwrap_err(),TOO_LONG);
         assert_eq!(Path::svg(&format!("{prefix}{arc} A1 1 0 0 1 20 0")).unwrap().verbs().len(),MAX_VERBS);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn short_decimal_coordinates_match_standard_rounding_and_token_boundaries() {
+    fn token(value: u32, fraction: usize) -> String {
+        if fraction == 0 { return format!("{value}."); }
+        let scale = 10u32.pow(fraction as u32);
+        format!("{}.{:0width$}", value / scale, value % scale, width = fraction)
+    }
+    fn check(s: &str) {
+        let expected = s.parse::<f32>().ok().filter(|v| v.abs() <= 1e9).map(f32::to_bits);
+        let mut input = Input { s: s.as_bytes(), i: 0 };
+        assert_eq!(input.num().ok().map(f32::to_bits), expected, "{s}");
+        assert_eq!(input.i, s.len(), "{s}");
+    }
+    for value in 0..=20_000 {
+        for fraction in 0..=4 {
+            let s = token(value, fraction);
+            check(&s);
+            check(&format!("-{s}"));
+        }
+    }
+    let mut seed = 0x7d1a_0931u32;
+    for _ in 0..250_000 {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let s = token(seed % 1_000_000_000, (seed as usize >> 28) % 5);
+        check(&s);
+        if seed & 1 == 0 { check(&format!("-{s}")); }
+    }
+    // Approach every normal binary32 binade in the accepted range
+    // from either side of selected exact rounding midpoints.
+    for exponent in 113..=156u32 {
+        for mantissa in [0,1,2,17,0x3f_ffff,0x7f_fffe,0x7f_ffff] {
+            let bits = (exponent << 23) | mantissa;
+            let middle = (f64::from(f32::from_bits(bits)) + f64::from(f32::from_bits(bits + 1))) / 2.0;
+            for fraction in 0..=4 {
+                let scaled = middle * 10f64.powi(fraction as i32);
+                for n in [scaled.floor() - 1.0, scaled.floor(), scaled.ceil(), scaled.ceil() + 1.0] {
+                    if (0.0..1_000_000_000.0).contains(&n) {
+                        let s = token(n as u32, fraction);
+                        check(&s);
+                        check(&format!("-{s}"));
+                    }
+                }
+            }
+        }
+    }
+    for s in ["-.0", "-0.", "+.0000", "+0.0", ".5", "+1.2", "1.2e3", "-1.2E-2",
+        "0.00001", "1000000000.0", "999999999.", "16777217.0", ".", "-.", "+.", "1.e",
+        "000000000.0000"] { check(s); }
+    // Adjacent number without a separator: the previous scanner's token
+    // boundary is kept, not greedily claimed by the fast path.
+    let mut input = Input { s: b"0.6.5-1.25", i: 0 };
+    assert_eq!(input.num().unwrap().to_bits(), 0.6f32.to_bits());
+    assert_eq!(input.num().unwrap().to_bits(), 0.5f32.to_bits());
+    assert_eq!(input.num().unwrap().to_bits(), (-1.25f32).to_bits());
 }
 
 #[cfg(test)]
