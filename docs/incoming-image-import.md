@@ -56,6 +56,12 @@ Use a new signal or session for each attempt. For a reliable FIFO, an
 [Android peer-reported error](https://developer.android.com/reference/android/os/ParcelFileDescriptor#checkError())
 discards the stage even if some bytes arrived.
 
+A received URI that points at this app's own provider is refused with
+`SharedImageStageError::OwnAppProvider` before anything is opened: another
+app cannot make this app read its own private documents for it. Code that
+matches every variant of `SharedImageStageError` needs an arm for it; handle
+it as a refused share.
+
 ## 3. Keep byte acceptance separate from image acceptance
 
 Treat a successful stage as opaque bytes. It exposes the received byte count
