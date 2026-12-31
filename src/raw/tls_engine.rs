@@ -33,16 +33,24 @@ fn run<T>(work: impl FnOnce(&Jni<'_, '_>) -> net::Result<T>) -> io::Result<T> {
 }
 pub(crate) fn attached<T>(work: impl FnOnce() -> T) -> T {
     let mut work = Some(work);
+    let mut done = None;
     if let Some(vm) = VM.get() {
-        if let Ok(Some(done)) = vm.with_attached_env(|_| work.take().map(|work| work())) {
-            return done;
-        }
+        // An error here is a failed attach (the work has not run), or one that
+        // came after the work: an exception it left behind (already cleared) or
+        // a failed detach. Neither changes what the work returned.
+        let _ = vm.with_attached_env(|_| {
+            if let Some(work) = work.take() {
+                done = Some(work());
+            }
+        });
     }
-    match work {
-        Some(work) => work(),
-        // The closure ran; only an exception it left behind could end up here,
-        // and every call in this module clears its own.
-        None => unreachable!("attached work already ran"),
+    match (done, work) {
+        (Some(done), _) => done,
+        // Not attached: every call in this module attaches for itself.
+        (None, Some(work)) => work(),
+        // `work` is taken only right before `done` is set, and a panic in it
+        // unwinds out of this function.
+        (None, None) => unreachable!("attached work ran without a result"),
     }
 }
 
