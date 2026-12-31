@@ -102,7 +102,15 @@ impl<'a> YuvPlane<'a> {
     }
 
     pub fn sample(&self, x: usize, y: usize) -> Option<u8> {
-        self.row(y)?.nth(x)
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        // The plane constructor validated the largest active offset and
+        // both strides. Random access does not need to form a whole-row
+        // iterator, and this offset cannot name padding.
+        let offset = y * self.row_stride + x * self.pixel_stride;
+        // SAFETY: exactly one active, previously validated sample.
+        self.bytes.get(offset).map(|byte| unsafe { byte.assume_init() })
     }
 
     pub fn row(&self, y: usize) -> Option<impl ExactSizeIterator<Item = u8> + 'a> {
@@ -1007,6 +1015,35 @@ fn specialized_row_strides_match_reference_for_all_crop_phases() {
                             }
                             assert_eq!(actual, expected);
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn direct_sample_matches_strided_rows_without_accessing_padding() {
+    for pixel_stride in [1,2,3,5] {
+        for left in 0..4 {
+            for top in 0..3 {
+                let (width,height) = (17,9);
+                let row_stride = (left + width) * pixel_stride + 11;
+                // Only selected sample bytes are initialized. Interleaved
+                // neighbors, row padding and the left/top margin are not.
+                let mut bytes = vec![MaybeUninit::uninit(); (top+height)*row_stride];
+                for y in 0..height {
+                    for x in 0..width {
+                        bytes[(top+y)*row_stride + (left+x)*pixel_stride]
+                            .write(((y*width+x)%251) as u8);
+                    }
+                }
+                let view = plane(YuvCrop {left, top, right:left+width,bottom:top+height},
+                    PlaneStorage {bytes:&bytes,row_stride,pixel_stride}).unwrap();
+                for y in (0..=height).chain([usize::MAX]) {
+                    for x in (0..=width).chain([usize::MAX]) {
+                        assert_eq!(view.sample(x,y), view.row(y).and_then(|mut row| row.nth(x)));
                     }
                 }
             }
