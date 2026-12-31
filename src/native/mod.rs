@@ -328,6 +328,12 @@ mod media_container;
 pub use media_container::{
     mp4_explicit_track_end_supported, AacDecodeInput, AacMediaExtractor, AacMp4Muxer, AtomicAacError, AtomicAacMp4Muxer, AtomicAvcAacMp4Muxer, AtomicAvcError, AtomicAvcMp4Muxer, AvcDecodeInput, AvcMediaExtractor, AvcMp4Muxer, AvcSyncSeek, ExtractedSample, MediaContainerError, MediaSyncSeek, Mp4VideoOrientation,
 };
+#[cfg(feature = "media-codec")]
+#[cfg(any(target_os = "android", test))]
+mod rgba_avc;
+#[cfg(feature = "media-codec")]
+#[cfg(target_os = "android")]
+pub use rgba_avc::{encode_rgba_avc, RgbaAvcConfig};
 #[cfg(target_os = "android")]
 mod local_binder;
 #[cfg(target_os = "android")]
