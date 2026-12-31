@@ -518,38 +518,19 @@ fn adler32(data: &[u8]) -> u32 {
 /// for it.
 fn sha1(data: &[u8]) -> [u8; 20] {
     let mut h: [u32; 5] = [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476, 0xc3d2_e1f0];
-    let mut message = data.to_vec();
-    message.push(0x80);
-    while message.len() % 64 != 56 {
-        message.push(0);
+    // Complete blocks already live in the DEX output. Borrow them in
+    // place and construct only the one or two padded final blocks.
+    let (blocks, tail) = data.as_chunks::<64>();
+    for block in blocks {
+        sha1_block(&mut h, block);
     }
-    message.extend_from_slice(&((data.len() as u64) * 8).to_be_bytes());
-    for block in message.chunks(64) {
-        let mut w = [0u32; 80];
-        for i in 0..16 {
-            w[i] = u32::from_be_bytes([block[4 * i], block[4 * i + 1], block[4 * i + 2], block[4 * i + 3]]);
-        }
-        for i in 16..80 {
-            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e] = h;
-        for (i, word) in w.iter().enumerate() {
-            let (f, k) = match i {
-                0..20 => ((b & c) | (!b & d), 0x5a82_7999),
-                20..40 => (b ^ c ^ d, 0x6ed9_eba1),
-                40..60 => ((b & c) | (b & d) | (c & d), 0x8f1b_bcdc),
-                _ => (b ^ c ^ d, 0xca62_c1d6),
-            };
-            let t = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(*word);
-            e = d;
-            d = c;
-            c = b.rotate_left(30);
-            b = a;
-            a = t;
-        }
-        for (x, y) in h.iter_mut().zip([a, b, c, d, e]) {
-            *x = x.wrapping_add(y);
-        }
+    let mut padded = [0u8; 128];
+    padded[..tail.len()].copy_from_slice(tail);
+    padded[tail.len()] = 0x80;
+    let end = if tail.len() < 56 { 64 } else { 128 };
+    padded[end - 8..end].copy_from_slice(&((data.len() as u64) * 8).to_be_bytes());
+    for block in padded[..end].as_chunks::<64>().0 {
+        sha1_block(&mut h, block);
     }
     let mut out = [0u8; 20];
     for (i, word) in h.iter().enumerate() {
@@ -558,9 +539,66 @@ fn sha1(data: &[u8]) -> [u8; 20] {
     out
 }
 
+fn sha1_block(h: &mut [u32; 5], block: &[u8; 64]) {
+    let mut w = [0u32; 80];
+    for (word, bytes) in w[..16].iter_mut().zip(block.as_chunks::<4>().0) {
+        *word = u32::from_be_bytes(*bytes);
+    }
+    for i in 16..80 {
+        w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+    }
+    let [mut a, mut b, mut c, mut d, mut e] = *h;
+    for (i, word) in w.iter().enumerate() {
+        let (f, k) = match i {
+            0..20 => ((b & c) | (!b & d), 0x5a82_7999),
+            20..40 => (b ^ c ^ d, 0x6ed9_eba1),
+            40..60 => ((b & c) | (b & d) | (c & d), 0x8f1b_bcdc),
+            _ => (b ^ c ^ d, 0xca62_c1d6),
+        };
+        let t = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(*word);
+        e = d;
+        d = c;
+        c = b.rotate_left(30);
+        b = a;
+        a = t;
+    }
+    for (x, y) in h.iter_mut().zip([a, b, c, d, e]) {
+        *x = x.wrapping_add(y);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sha1_borrowed_blocks_preserve_padding_boundaries() {
+        // Independent SHA-1 reference vectors, including the threshold
+        // that requires an additional final block.
+        let vectors = [
+            (0, "da39a3ee5e6b4b0d3255bfef95601890afd80709"),
+            (1, "067d5096f219c64b53bb1c7d5e3754285b565a47"),
+            (54, "e5d956aa039fb09be02efb91ee8646e55fccaf14"),
+            (55, "c4622048cfef59b72875839ee7ae1cbcf55e7658"),
+            (56, "ddc12942656468475970fa4fa49161f52ed138e4"),
+            (57, "c3299df7d6a56509d38a55d09ccf403d4a56d044"),
+            (63, "7f8c3fa49f1297bd8b9feb964b6b419987f9f0d1"),
+            (64, "a334b47180c61fd522f99905ec02c36f9e848211"),
+            (65, "dd27d9eb923d39687e10872c3e8133ba2f0a68a1"),
+            (119, "bea949473b1ec34747ce121c3293624b5d9d8f84"),
+            (120, "bf05266acd3ec21592b4d42aaea97fa6f3e51926"),
+            (127, "b2b4bfd7b2112a167b77a600cca227593523c406"),
+            (128, "3b1953091899492377f686c266b81d84b5d40f70"),
+            (129, "4fd6558b2a93925fb7129447e1d1fac8cff56287"),
+            (1024, "3d43695d5e945cea897d489cff9ff45bb019498b"),
+            (65536, "cbb517f1eca9d4a41c9bd716837fd41c0307e865"),
+        ];
+        for (len, expected) in vectors {
+            let data: Vec<u8> = (0..len).map(|i| ((i * 37 + 11) & 255) as u8).collect();
+            let actual: String = sha1(&data).iter().map(|b| format!("{b:02x}")).collect();
+            assert_eq!(actual, expected, "length {len}");
+        }
+    }
 
     fn u32_at(dex: &[u8], at: usize) -> u32 {
         u32::from_le_bytes(dex[at..at + 4].try_into().unwrap())
