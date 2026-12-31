@@ -20,6 +20,7 @@ type Mounted = (Global, Node, f32, f32, PointerMemo);
 #[derive(Default)]
 pub(super) struct State {
     mounted: RefCell<Option<Mounted>>,
+    text_writes: RefCell<diff::TextWriteMemo>,
     insets: std::cell::OnceCell<Global>,
     keyboard: Cell<bool>,
     icons: RefCell<VecDeque<(String, Option<Picture>)>>,
@@ -196,7 +197,7 @@ impl State {
     pub(super) fn text_written(&self, id: i32, text: &str) {
         if let Ok(mut mounted) = self.mounted.try_borrow_mut() {
             if let Some((_, tree, ..)) = mounted.as_mut() {
-                diff::text_written(tree, id, text);
+                self.text_writes.borrow_mut().write(tree, id, text);
             }
         }
     }
@@ -1048,6 +1049,7 @@ impl<'a, 't> Frame<'a, 't> {
         };
         #[cfg(debug_assertions)]
         bars::check_ids(env, &node);
+        self.screen.layout.text_writes.borrow_mut().clear();
         let mut old = mounted.take();
         let plan = old.as_ref().and_then(|(_, previous, density, font, _)| {
             reconcile_plan(previous, &node, *density == metrics.density && *font == scale, config)
