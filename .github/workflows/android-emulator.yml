@@ -53,6 +53,61 @@ on:
       - 'tools/validation/consumer/**'
       - 'tools/validation/test_check_callback_apk.py'
       - '.github/workflows/android-emulator.yml'
+  # Every merge to main is checked on Android as well, not only pull requests.
+  push:
+    branches: [main]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'src/**'
+      - 'examples/runnable/**'
+      - 'examples/native-activity/**'
+      - 'tools/validation/check-native-core-emulator.sh'
+      - 'tools/validation/native_lifecycle.py'
+      - 'tools/validation/test_native_lifecycle.py'
+      - 'tools/validation/check-ndk-activity.sh'
+      - 'tools/validation/check-ndk-jni-layout.sh'
+      - 'tools/validation/check-emulator-callback.sh'
+      - 'tools/validation/check_callback_apk.py'
+      - 'tools/validation/check-ndk-aaudio.sh'
+      - 'tools/validation/check-ndk-looper.sh'
+      - 'tools/validation/check-ndk-timer.sh'
+      - 'tools/validation/check-ndk-window.sh'
+      - 'tools/validation/check-ndk-input.sh'
+      - 'tools/validation/check-ndk-sensor.sh'
+      - 'tools/validation/check-ndk-memory.sh'
+      - 'tools/validation/check-ndk-egl.sh'
+      - 'tools/validation/check-ndk-codec.sh'
+      - 'tools/validation/check-ndk-image-reader.sh'
+      - 'tools/validation/check-yuv-lifetimes.sh'
+      - 'tools/validation/check-aaudio-session-lifetime.sh'
+      - 'tools/validation/check-asset-dir-lifetime.sh'
+      - 'tools/validation/check-jni-resource-lifetimes.sh'
+      - 'tools/validation/check-ndk-local-binder.sh'
+      - 'tools/validation/check-ndk-font.sh'
+      - 'tools/validation/check-ndk-adpf.sh'
+      - 'tools/validation/check-ndk-vulkan.sh'
+      - 'tools/validation/check-ndk-surface-control.sh'
+      - 'tools/validation/check-ndk-asset-region.sh'
+      - 'tools/validation/check-ndk-configuration.sh'
+      - 'tools/validation/check-ndk-trace.sh'
+      - 'tools/validation/check-ndk-network-socket.sh'
+      - 'tools/validation/check-ndk-choreographer.sh'
+      - 'tools/validation/check-ndk-camera-metadata.sh'
+      - 'tools/validation/build_cloud_smoke_apk.py'
+      - 'tools/validation/test_build_cloud_smoke_apk.py'
+      - 'tools/validation/art/**'
+      - 'tools/validation/build_binding_probe_apk.py'
+      - 'tools/validation/build_document_grant_fixture_apk.py'
+      - 'tools/validation/build_network_probe_apk.py'
+      - 'tools/validation/check-android-page-size.py'
+      - 'tools/lutinrs/specs/cloud-*.toml'
+      - 'tools/lutinrs/src/**'
+      - 'tools/lutinrs/templates/**'
+      - 'tools/validation/check-consumer-emulator.sh'
+      - 'tools/validation/consumer/**'
+      - 'tools/validation/test_check_callback_apk.py'
+      - '.github/workflows/android-emulator.yml'
   workflow_dispatch:
     inputs:
       api:
@@ -80,8 +135,73 @@ permissions:
   contents: read
 concurrency:
   group: android-emulator-${{ github.ref }}
-  cancel-in-progress: true
+  # A newer commit replaces a pull request's run; each merge to main keeps its own.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  packaging:
+    # The generated UI app through `cargo lutinrs apk`, debug and --release.
+    # No emulator: it checks what the two packages declare and who signed them.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_DEV_STRIP: debuginfo
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Android and Rust toolchains
+        run: |
+          sdk="$RUNNER_TEMP/android-sdk"
+          mkdir -p "$sdk/cmdline-tools"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://dl.google.com/android/repository/commandlinetools-linux-14742923_latest.zip \
+            -o "$RUNNER_TEMP/android-tools.zip"
+          echo "48833c34b761c10cb20bcd16582129395d121b27  $RUNNER_TEMP/android-tools.zip" | sha1sum --check
+          unzip -q "$RUNNER_TEMP/android-tools.zip" -d "$RUNNER_TEMP/android-tools"
+          mv "$RUNNER_TEMP/android-tools/cmdline-tools" "$sdk/cmdline-tools/20.0"
+          manager="$sdk/cmdline-tools/20.0/bin/sdkmanager"
+          (set +o pipefail; yes | "$manager" --sdk_root="$sdk" --licenses > /dev/null)
+          "$manager" --sdk_root="$sdk" --install 'ndk;27.2.12479018' 'platforms;android-35' 'build-tools;35.0.0'
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\nANDROID_NDK_HOME=%s\n' "$sdk" "$sdk" "$sdk/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target x86_64-linux-android
+          cargo install cargo-apk --version 0.10.0 --locked
+      - name: Package a generated UI app, debug and release
+        env:
+          CONSUMER_REV: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          cargo build --locked -p lutinrs
+          lutinrs="$GITHUB_WORKSPACE/target/debug/lutinrs"
+          "$lutinrs" new ui-smoke --rev "$CONSUMER_REV" --package-id dev.example.uismoke -o "$RUNNER_TEMP/ui-smoke"
+          cd "$RUNNER_TEMP/ui-smoke"
+          "$lutinrs" apk --target x86_64-linux-android
+          # A throwaway key made on the runner for this check; none is committed.
+          export CARGO_APK_RELEASE_KEYSTORE="$RUNNER_TEMP/ui-smoke-release.p12"
+          CARGO_APK_RELEASE_KEYSTORE_PASSWORD="$(openssl rand -hex 16)"
+          export CARGO_APK_RELEASE_KEYSTORE_PASSWORD
+          keytool -genkeypair -noprompt -keystore "$CARGO_APK_RELEASE_KEYSTORE" -storetype PKCS12 \
+            -storepass:env CARGO_APK_RELEASE_KEYSTORE_PASSWORD -alias release -keyalg RSA -keysize 2048 \
+            -validity 1 -dname CN=lutinrs-release-check
+          "$lutinrs" apk --target x86_64-linux-android --release
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          mapfile -t debug < <(find target/debug/ui-apk -maxdepth 1 -name '*-x86_64.apk')
+          mapfile -t release < <(find target/release/ui-apk -maxdepth 1 -name '*-x86_64.apk')
+          test "${#debug[@]}" = 1 && test "${#release[@]}" = 1
+          "$tools/aapt" dump badging "${debug[0]}" | grep -qx application-debuggable
+          if "$tools/aapt" dump badging "${release[0]}" | grep -qx application-debuggable; then
+            echo "release APK is debuggable"; exit 1
+          fi
+          # No forced allowBackup: Android's default applies unless the app sets allow_backup.
+          for apk in "${debug[0]}" "${release[0]}"; do
+            if "$tools/aapt" dump xmltree "$apk" AndroidManifest.xml | grep -q allowBackup; then
+              echo "$apk declares allowBackup"; exit 1
+            fi
+          done
+          "$tools/apksigner" verify --print-certs "${release[0]}" | grep -q 'CN=lutinrs-release-check'
+          if "$tools/apksigner" verify --print-certs "${debug[0]}" | grep -q 'CN=lutinrs-release-check'; then
+            echo "debug APK carries the release key"; exit 1
+          fi
   callback:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
