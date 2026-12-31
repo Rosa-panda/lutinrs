@@ -195,6 +195,7 @@ struct PickerIntent<'a> {
     category: Option<&'static str>,
     mime: Option<&'a str>,
     title: Option<&'a str>,
+    ordered_max: Option<i32>,
 }
 
 impl<'a> PickerIntent<'a> {
@@ -211,6 +212,7 @@ impl<'a> PickerIntent<'a> {
             category: Some("android.intent.category.OPENABLE"),
             mime: Some(mime),
             title,
+            ordered_max: None,
         })
     }
 
@@ -224,7 +226,23 @@ impl<'a> PickerIntent<'a> {
                 VisualMediaType::ImageAndVideo => None,
             },
             title: None,
+            ordered_max: None,
         }
+    }
+
+    fn pick_multiple_images(
+        media: VisualMediaType,
+        max_items: u32,
+        device_limit: impl FnOnce() -> Result<u32, Error>,
+    ) -> Result<Self, Error> {
+        let max = i32::try_from(max_items).map_err(|_| Error::InvalidDocumentRequest)?;
+        if max_items < 2 || max_items > device_limit()? {
+            return Err(Error::InvalidDocumentRequest);
+        }
+        Ok(Self {
+            ordered_max: Some(max),
+            ..Self::pick_images(media)
+        })
     }
 }
 
@@ -247,6 +265,64 @@ impl MainThread<'_, '_> {
     ) -> Result<(), Error> {
         // SAFETY: caller supplies the live foreground Activity for a fixed picker action.
         unsafe { self.request_picker(activity, PickerIntent::pick_images(media), request_code) }
+    }
+
+    /// Return the device's maximum selection count for the ordered Android
+    /// Photo Picker (API 35+). No storage permission is required. The caller
+    /// checks the API level before querying `MediaStore.getPickImagesMaxLimit()`.
+    #[doc(alias = "getPickImagesMaxLimit")]
+    pub fn pick_images_max_limit(&self) -> Result<u32, Error> {
+        let env = self.env();
+        let class = env.find_class(c"android/provider/MediaStore")?;
+        let table = env.ready_table()?;
+        // SAFETY: exact JNI slots for static method lookup and int calls.
+        let (get, call) = unsafe {
+            (
+                addr_of!((*table).get_static_method_id).read(),
+                addr_of!((*table).call_static_int_method_a).read(),
+            )
+        };
+        let get = get.ok_or(Error::MissingFunction("GetStaticMethodID"))?;
+        let call = call.ok_or(Error::MissingFunction("CallStaticIntMethodA"))?;
+        let jni = env.ptr.as_ptr();
+        let store = class.0.ptr.as_ptr();
+        // SAFETY: MediaStore.getPickImagesMaxLimit() is a public static int getter.
+        let limit = unsafe {
+            let id = env.checked_pointer(
+                get(jni, store, c"getPickImagesMaxLimit".as_ptr(), c"()I".as_ptr()),
+                "MediaStore.getPickImagesMaxLimit",
+            )?;
+            call(jni, store, id.as_ptr(), core::ptr::null())
+        };
+        if env.exception_pending()? {
+            return Err(Error::PendingException);
+        }
+        u32::try_from(limit).map_err(|_| Error::InvalidDocumentRequest)
+    }
+
+    /// Launch the Android Photo Picker for multiple photos or videos in the
+    /// user's selection order (API 35+). No storage permission is required.
+    /// The caller checks the API level. There is no fallback to another picker.
+    /// `max_items` must be at least 2 and at most [`Self::pick_images_max_limit`];
+    /// otherwise this returns [`Error::InvalidDocumentRequest`] without launching.
+    /// Match `request_code` in the Activity result callback.
+    ///
+    /// # Safety
+    /// Call on Android's main thread after an explicit user action. `activity`
+    /// must be a live app-owned foreground Activity in this JNI frame.
+    #[doc(alias = "EXTRA_PICK_IMAGES_IN_ORDER")]
+    #[doc(alias = "EXTRA_PICK_IMAGES_MAX")]
+    pub unsafe fn request_pick_multiple_images(
+        &self,
+        activity: NonNull<c_void>,
+        media: VisualMediaType,
+        max_items: u32,
+        request_code: u16,
+    ) -> Result<(), Error> {
+        let picker =
+            PickerIntent::pick_multiple_images(media, max_items, || self.pick_images_max_limit())?;
+        // SAFETY: caller supplies the live foreground Activity for a fixed picker action.
+        unsafe { self.request_picker(activity, picker, request_code) }
     }
 
     /// Open the ordinary system document picker following an explicit
@@ -366,24 +442,17 @@ impl MainThread<'_, '_> {
                 label,
             )?;
         }
-        if let Some(name) = picker.title {
-            let id = method_id(
-                env,
-                &class,
-                c"putExtra",
-                c"(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",
-                "Intent.putExtra title",
-            )?;
-            let title = new_key(env, "android.intent.extra.TITLE")?;
-            let value = new_key(env, name)?;
+        let mut put_extra = |key: &str, signature, value: JValue, label| -> Result<(), Error> {
+            let id = method_id(env, &class, c"putExtra", signature, label)?;
+            let key = new_key(env, key)?;
             let args = [
                 JValue {
-                    object: title.ptr.as_ptr(),
+                    object: key.ptr.as_ptr(),
                 },
-                JValue {
-                    object: value.ptr.as_ptr(),
-                },
+                value,
             ];
+            // SAFETY: each putExtra overload below pairs its descriptor with
+            // the matching JNI value and keeps any String alive for the call.
             intent = env.owned_ref(
                 unsafe {
                     call(
@@ -394,7 +463,33 @@ impl MainThread<'_, '_> {
                     )
                 },
                 delete,
+                label,
+            )?;
+            Ok(())
+        };
+        if let Some(name) = picker.title {
+            let value = new_key(env, name)?;
+            put_extra(
+                "android.intent.extra.TITLE",
+                c"(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",
+                JValue {
+                    object: value.ptr.as_ptr(),
+                },
                 "Intent.putExtra title",
+            )?;
+        }
+        if let Some(max) = picker.ordered_max {
+            put_extra(
+                "android.provider.extra.PICK_IMAGES_MAX",
+                c"(Ljava/lang/String;I)Landroid/content/Intent;",
+                JValue { int: max },
+                "Intent.putExtra PICK_IMAGES_MAX",
+            )?;
+            put_extra(
+                "android.provider.extra.PICK_IMAGES_IN_ORDER",
+                c"(Ljava/lang/String;Z)Landroid/content/Intent;",
+                JValue { boolean: 1 },
+                "Intent.putExtra PICK_IMAGES_IN_ORDER",
             )?;
         }
         let class = env.find_class(c"android/app/Activity")?;
@@ -1256,11 +1351,16 @@ mod tests {
             (VisualMediaType::VideoOnly, Some("video/*")),
             (VisualMediaType::ImageAndVideo, None),
         ] {
-            let picker = PickerIntent::pick_images(media);
-            assert_eq!(picker.action, "android.provider.action.PICK_IMAGES");
-            assert_eq!(picker.mime, mime);
-            assert_eq!(picker.category, None);
-            assert_eq!(picker.title, None);
+            let single = PickerIntent::pick_images(media);
+            let multi = PickerIntent::pick_multiple_images(media, 2, || Ok(5)).unwrap();
+            assert_eq!(single.ordered_max, None);
+            assert_eq!(multi.ordered_max, Some(2));
+            for picker in [single, multi] {
+                assert_eq!(picker.action, "android.provider.action.PICK_IMAGES");
+                assert_eq!(picker.mime, mime);
+                assert_eq!(picker.category, None);
+                assert_eq!(picker.title, None);
+            }
         }
         for (title, action) in [
             (None, "android.intent.action.OPEN_DOCUMENT"),
@@ -1271,7 +1371,31 @@ mod tests {
             assert_eq!(picker.mime, Some("image/jpeg"));
             assert_eq!(picker.category, Some("android.intent.category.OPENABLE"));
             assert_eq!(picker.title, title);
+            assert_eq!(picker.ordered_max, None);
         }
+    }
+
+    #[test]
+    fn ordered_photo_picker_checks_the_device_limit_before_launch() {
+        use super::Error;
+
+        let media = VisualMediaType::ImageAndVideo;
+        for max in [0, 1, u32::MAX] {
+            assert!(matches!(
+                PickerIntent::pick_multiple_images(media, max, || panic!("no JNI query needed")),
+                Err(Error::InvalidDocumentRequest)
+            ));
+        }
+        let picker = PickerIntent::pick_multiple_images(media, 5, || Ok(5)).unwrap();
+        assert_eq!(picker.ordered_max, Some(5));
+        assert!(matches!(
+            PickerIntent::pick_multiple_images(media, 6, || Ok(5)),
+            Err(Error::InvalidDocumentRequest)
+        ));
+        assert!(matches!(
+            PickerIntent::pick_multiple_images(media, 2, || Err(Error::PendingException)),
+            Err(Error::PendingException)
+        ));
     }
 
     #[test]
