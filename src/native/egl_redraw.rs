@@ -93,18 +93,24 @@ fn covered_by_union(target: PixelRect, covers: impl Iterator<Item = PixelRect> +
     let mut left = tx.start;
     while left < tx.end {
         let mut right = tx.end;
+        let mut first_bottom = ty.start;
         for rect in covers.clone() {
-            let x = rect.x();
-            for edge in [x.start, x.end] {
-                if edge > left { right = right.min(edge); }
-            }
+            let (x, y) = (rect.x(), rect.y());
+            let edge = if x.start > left { x.start } else if x.end > left { x.end } else { right };
+            right = right.min(edge);
+            // Because right ends at the nearest edge, a rectangle
+            // containing left spans the entire half-open slab. Extend
+            // the first y prefix while finding that edge.
+            let candidate = if x.start <= left && x.end > left && y.start <= ty.start { y.end.min(ty.end) } else { ty.start };
+            first_bottom = first_bottom.max(candidate);
         }
-        let mut top = ty.start;
+        if first_bottom == ty.start { return false; }
+        let mut top = first_bottom;
         while top < ty.end {
             let mut bottom = top;
             for rect in covers.clone() {
                 let (x, y) = (rect.x(), rect.y());
-                if x.start <= left && x.end >= right && y.start <= top {
+                if x.start <= left && x.end > left && y.start <= top {
                     bottom = bottom.max(y.end.min(ty.end));
                 }
             }
@@ -335,6 +341,32 @@ fn overflow_compaction_keeps_exact_pixel_union_and_unrelated_fallback() {
     // Even with a merge opportunity, a history gap remains Full.
     history.record(size, None);
     assert_eq!(history.plan(size, Some(2), &strips), EglRedrawPlan::Full);
+}
+
+#[cfg(test)]
+#[test]
+fn first_union_prefix_preserves_half_open_edges_and_later_y_extensions() {
+    let r = |l,t,r,b| PixelRect::new(l,t,r,b).unwrap();
+    let end = i32::MAX;
+    let target = r(end - 100, end - 100, end, end);
+    let mut covers = [
+        r(end - 110, end - 110, end - 50, end - 50),
+        r(end - 100, end - 50, end - 50, end),
+        r(end - 50, end - 100, end, end - 60),
+        r(end - 50, end - 60, end, end),
+    ];
+    for shift in 0..covers.len() {
+        covers.rotate_left(shift);
+        assert!(covered_by_union(target, covers.into_iter()));
+    }
+    // Merely touching the left boundary does not cover its first slab.
+    let outside = r(end - 110, end - 110, end - 100, end);
+    assert!(!covered_by_union(target, [outside, covers[1]].into_iter()));
+    // A hole in a later y band or at the first y position must fail.
+    let a = r(end - 100, end - 100, end, end - 70);
+    let b = r(end - 100, end - 69, end, end);
+    assert!(!covered_by_union(target, [a, b].into_iter()));
+    assert!(!covered_by_union(target, [b].into_iter()));
 }
 
 #[cfg(test)]
