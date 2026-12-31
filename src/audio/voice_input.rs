@@ -25,8 +25,9 @@ unsafe extern "C" {
     ) -> i32;
 }
 
-/// PCM16 mono voice input (API 28+). The owner must already have RECORD_AUDIO
-/// and the user's consent. Never open this alongside an SDK-owned microphone.
+/// PCM16 mono voice input (API 28+, AAudio input stream). Needs RECORD_AUDIO
+/// granted. Android gives the microphone to one recorder at a time, so another
+/// SDK's open recorder in the same app makes this one silent or fail.
 ///
 /// Not `Send`: open, read and drop it on the same worker thread. Create it
 /// inside that thread rather than opening it on the UI thread and moving it.
