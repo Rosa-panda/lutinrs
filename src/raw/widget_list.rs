@@ -637,11 +637,58 @@ fn binding_children<'a>(a: &'a Node, b: &'a Node) -> impl Iterator<Item = (usize
     })
 }
 
-fn bind(frame: &Frame<'_, '_>, p: Obj, a: &Node, b: &Node, density:f32) -> Result<()> {
-    bind_with_changes(frame, p, a, b, density, RowChanges::between(a, b))
+#[derive(Clone, Copy)]
+struct BindingStep {
+    child: usize,
+    changes: RowChanges,
+    span: usize,
 }
 
-fn bind_with_changes(frame: &Frame<'_, '_>, p: Obj, a: &Node, b: &Node, density:f32, changes: RowChanges) -> Result<()> {
+// Append in reverse sibling order with the parent last, then reverse once.
+// No allocation is necessary when the complete nested row is unchanged.
+fn plan_binding(a: &Node, b: &Node, child: usize, steps: &mut Vec<BindingStep>) {
+    let start = steps.len();
+    let changes = RowChanges::between(a, b);
+    for (index, (old, new)) in a.children.iter().zip(&b.children).enumerate().rev() {
+        plan_binding(old, new, index, steps);
+    }
+    let descendants = steps.len() - start;
+    if changes.any() || descendants != 0 {
+        steps.push(BindingStep { child, changes, span: descendants + 1 });
+    }
+}
+
+fn nested_binding_plan(a: &Node, b: &Node) -> Option<Vec<BindingStep>> {
+    // Keep the cheap, allocation-free original binding for flat rows.
+    if b.children.iter().all(|child| child.children.is_empty()) {
+        return None;
+    }
+    let mut steps = Vec::new();
+    plan_binding(a, b, 0, &mut steps);
+    steps.reverse();
+    Some(steps)
+}
+
+type ChildBinding<'a> = (usize, (&'a Node, &'a Node), RowChanges, Option<&'a [BindingStep]>);
+
+fn next_planned_child<'a>(a: &'a Node, b: &'a Node, steps: &mut &'a [BindingStep]) -> Option<ChildBinding<'a>> {
+    let step = steps.first()?;
+    let children = &steps[1..step.span];
+    *steps = &steps[step.span..];
+    Some((step.child, (&a.children[step.child], &b.children[step.child]), step.changes, Some(children)))
+}
+
+fn bind(frame: &Frame<'_, '_>, p: Obj, a: &Node, b: &Node, density:f32) -> Result<()> {
+    if let Some(plan) = nested_binding_plan(a, b) {
+        return match plan.first() {
+            Some(root) => bind_with_changes(frame, p, a, b, density, root.changes, Some(&plan[1..])),
+            None => Ok(()),
+        };
+    }
+    bind_with_changes(frame, p, a, b, density, RowChanges::between(a, b), None)
+}
+
+fn bind_with_changes(frame: &Frame<'_, '_>, p: Obj, a: &Node, b: &Node, density:f32, changes: RowChanges, plan: Option<&[BindingStep]>) -> Result<()> {
     let j = &frame.j;
     if changes.description {j.description(p,b)?;}
     if changes.canvas {
@@ -668,9 +715,17 @@ fn bind_with_changes(frame: &Frame<'_, '_>, p: Obj, a: &Node, b: &Node, density:
     if changes.content {
         j.content(p, b)?;
     }
-    // A leaf with unchanged bindings needs neither a native child lookup
-    // nor a recursive binder call. Containers still follow the old path.
-    let mut children = binding_children(a, b).peekable();
+    // Walk only the changed branches in a nested row. Flat rows retain the
+    // direct leaf filter. Both deliver setters in the original preorder.
+    let mut planned = plan.unwrap_or_default();
+    let mut direct = binding_children(a, b);
+    let mut children = std::iter::from_fn(|| {
+        if plan.is_some() {
+            next_planned_child(a, b, &mut planned)
+        } else {
+            direct.next().map(|(i, pair, changes)| (i, pair, changes, None))
+        }
+    }).peekable();
     if children.peek().is_some() {
         let env = j.0;
         let ty = env.find_class(GROUP)?;
@@ -690,7 +745,7 @@ fn bind_with_changes(frame: &Frame<'_, '_>, p: Obj, a: &Node, b: &Node, density:
             let delete = addr_of!((*table).delete_local_ref)
                 .read()
                 .ok_or(Error::MissingFunction("DeleteLocalRef"))?;
-            for (i, (old, new), changes) in children {
+            for (i, (old, new), changes, plan) in children {
                 let child = env.owned_ref(
                     call(
                         env.ptr.as_ptr(),
@@ -701,7 +756,7 @@ fn bind_with_changes(frame: &Frame<'_, '_>, p: Obj, a: &Node, b: &Node, density:
                     delete,
                     "row child",
                 )?;
-                bind_with_changes(frame, child.ptr, old, new, density, changes)?;
+                bind_with_changes(frame, child.ptr, old, new, density, changes, plan)?;
             }
         }
     }
@@ -816,6 +871,24 @@ impl Frame<'_, '_> {
 
 #[cfg(test)]
 #[test]
+fn sparse_nested_binding_plan_keeps_only_changed_ancestor_paths() {
+    let a = Node::column((0..12).map(|_| Node::row((0..8).map(|_| Node::column(vec![
+        Node::text("same"), Node::text("same"),
+    ])).collect())).collect());
+    assert_eq!(nested_binding_plan(&a,&a).unwrap().capacity(),0);
+    let mut b = a.clone();
+    b.children[3].children[4].children[1].text = "one".into();
+    b.children[10].children[2].children[0].text = "two".into();
+    assert!(compatible(&a,&b));
+    let steps = nested_binding_plan(&a,&b).unwrap();
+    assert_eq!(steps.len(),7); // root and two disjoint three-edge paths
+    assert_eq!(steps.iter().map(|s| (s.child,s.span)).collect::<Vec<_>>(),
+        [(0,7),(3,3),(4,2),(1,1),(10,3),(2,2),(0,1)]);
+    assert!(nested_binding_plan(&Node::row(vec![Node::text("a")]), &Node::row(vec![Node::text("b")])).is_none());
+}
+
+#[cfg(test)]
+#[test]
 fn unchanged_row_leaves_do_not_need_native_child_lookup() {
     fn old_local(a: &Node, b: &Node) -> Vec<&'static str> {
         let mut ops = Vec::new();
@@ -854,6 +927,16 @@ fn unchanged_row_leaves_do_not_need_native_child_lookup() {
             path.pop();
         }
     }
+    fn visit_sparse<'a>(a:&'a Node,b:&'a Node,changes:RowChanges,mut plan:&'a [BindingStep],path:&mut Vec<usize>,
+        ops:&mut Vec<(Vec<usize>,&'static str)>,lookups:&mut usize) {
+        ops.extend(new_local(changes).into_iter().map(|op| (path.clone(),op)));
+        while let Some((i,(a,b),changes,children)) = next_planned_child(a,b,&mut plan) {
+            *lookups += 1;
+            path.push(i);
+            visit_sparse(a,b,changes,children.unwrap(),path,ops,lookups);
+            path.pop();
+        }
+    }
     fn compare(a:&Node,b:&Node,expected:Option<(usize,usize)>) {
         assert!(compatible(a,b));
         let (mut old,mut new,mut n_old,mut n_new)=(Vec::new(),Vec::new(),0,0);
@@ -862,6 +945,16 @@ fn unchanged_row_leaves_do_not_need_native_child_lookup() {
         assert_eq!(old,new);
         if let Some(expected)=expected {assert_eq!((n_old,n_new),expected);}
         assert!(n_new<=n_old);
+        if let Some(plan) = nested_binding_plan(a,b) {
+            let (mut sparse,mut n_sparse) = (Vec::new(),0);
+            if let Some(root) = plan.first() {
+                assert_eq!(root.span, plan.len());
+                visit_sparse(a,b,root.changes,&plan[1..],&mut Vec::new(),&mut sparse,&mut n_sparse);
+            } else { assert_eq!(plan.capacity(),0); }
+            assert_eq!(old,sparse);
+            assert!(n_sparse<=n_new);
+            if old.is_empty() { assert_eq!(n_sparse,0); }
+        }
     }
     let a=Node::row((0..100).map(|i|Node::text(i.to_string())).collect());
     compare(&a,&a.clone(),Some((100,0)));
