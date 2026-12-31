@@ -228,18 +228,10 @@ impl<'a, 't> Jni<'a, 't> {
         // checks native stride and unlocks before setImageBitmap can draw it.
         unsafe {
             env.with_app_rgba_bitmap_rows_mut(pixels.ptr, 20 * 1024 * 1024, |mut rows| {
-                for (y, row) in picture
-                    .pixels
-                    .chunks_exact(picture.width as usize * 4)
-                    .enumerate()
-                {
-                    let dst = rows.row_mut(y as u32).ok_or(Error::ArrayAllocationFailed)?;
-                    if dst.len() != row.len() {
-                        return Err(Error::ArrayAllocationFailed);
-                    }
-                    dst.copy_from_slice(row);
+                if rows.width() != picture.width || rows.height() != picture.height {
+                    return Err(Error::ArrayAllocationFailed);
                 }
-                Ok(())
+                rows.copy_from_packed_rgba(&picture.pixels).map_err(|_| Error::ArrayAllocationFailed)
             })
         }
         .map_err(|_| Error::ArrayAllocationFailed)??;

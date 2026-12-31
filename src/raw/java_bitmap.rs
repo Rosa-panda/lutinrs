@@ -38,6 +38,7 @@ pub enum AppBitmapError {
     NotHardware,
     Immutable,
     InvalidLayout,
+    InvalidDataLength,
     ByteLimit,
     Native { function: &'static str, code: i32 },
 }
@@ -52,6 +53,7 @@ impl core::fmt::Display for AppBitmapError {
             Self::NotHardware => f.write_str("requires a hardware-backed bitmap"),
             Self::Immutable => f.write_str("Bitmap does not permit writes"),
             Self::InvalidLayout => f.write_str("invalid native bitmap layout"),
+            Self::InvalidDataLength => f.write_str("packed RGBA data length does not match the visible bitmap"),
             Self::ByteLimit => f.write_str("bitmap extent is larger than the caller's byte limit"),
             Self::Native { function, code } => write!(f, "{function} failed: {code}"),
         }
@@ -74,6 +76,26 @@ pub struct AppBitmapRgbaRows<'view> {
 impl AppBitmapRgbaRows<'_> {
     pub const fn width(&self) -> u32 { self.width }
     pub const fn height(&self) -> u32 { self.height }
+
+    /// Copy all visible stored RGBA bytes to a tightly packed caller buffer.
+    /// Padding is never read. A wrong buffer length fails before any write.
+    pub fn copy_to_packed_rgba(&self, output: &mut [u8]) -> Result<(), AppBitmapError> {
+        let length = self.row_bytes.checked_mul(self.height as usize).ok_or(AppBitmapError::InvalidLayout)?;
+        if output.len() != length {
+            return Err(AppBitmapError::InvalidDataLength);
+        }
+        if self.stride == self.row_bytes {
+            // SAFETY: the validated visible extent is contiguous, stays
+            // initialized and locked for this borrow, with no padding.
+            let pixels = unsafe { slice::from_raw_parts(self.pixels.as_ptr(), length) };
+            output.copy_from_slice(pixels);
+        } else {
+            for (index, row) in output.chunks_exact_mut(self.row_bytes).enumerate() {
+                row.copy_from_slice(self.row(index as u32).expect("validated visible row"));
+            }
+        }
+        Ok(())
+    }
 
     /// Exactly four stored bytes per pixel, with no row padding.
     pub fn row(&self, index: u32) -> Option<&[u8]> {
@@ -99,6 +121,27 @@ impl AppBitmapRgbaRowsMut<'_> {
     pub const fn height(&self) -> u32 { self.view.height() }
 
     pub fn row(&self, index: u32) -> Option<&[u8]> { self.view.row(index) }
+
+    /// Copy exact tightly packed visible RGBA bytes from caller storage.
+    /// The existing Bitmap alpha/color representation is unchanged.
+    /// A wrong length leaves every visible byte and all padding untouched.
+    pub fn copy_from_packed_rgba(&mut self, input: &[u8]) -> Result<(), AppBitmapError> {
+        let length = self.view.row_bytes.checked_mul(self.view.height as usize).ok_or(AppBitmapError::InvalidLayout)?;
+        if input.len() != length {
+            return Err(AppBitmapError::InvalidDataLength);
+        }
+        if self.view.stride == self.view.row_bytes {
+            // SAFETY: the entire validated visible extent is contiguous,
+            // initialized and exclusively borrowed while the lock is active.
+            let pixels = unsafe { slice::from_raw_parts_mut(self.view.pixels.as_ptr(), length) };
+            pixels.copy_from_slice(input);
+        } else {
+            for (index, row) in input.chunks_exact(self.view.row_bytes).enumerate() {
+                self.row_mut(index as u32).expect("validated visible row").copy_from_slice(row);
+            }
+        }
+        Ok(())
+    }
 
     /// Only the visible part of one row. Preserve the Bitmap's original
     /// alpha convention (including premultiplication if configured).
@@ -329,5 +372,47 @@ impl Env<'_> {
             }
         }
         Ok(info)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn packed_bitmap_copy_validates_length_and_preserves_padding() {
+    for width in [1u32, 3, 32, 1024] {
+        for height in [1u32, 2, 9, 64] {
+            for padding in [0u32, 1, 8, 64] {
+                let row_bytes = width * 4;
+                let stride = row_bytes + padding;
+                let info = BitmapInfo { width, height, stride, format: RGBA_8888, flags: 0 };
+                let (row, stride) = byte_extent(&info, usize::MAX).unwrap();
+                // Allocate exactly the visible extent (no final-row padding).
+                let extent = (height as usize - 1) * stride + row;
+                let mut backing = vec![0xA5u8; extent];
+                let input: Vec<u8> = (0..row * height as usize).map(|i| (i % 239) as u8).collect();
+                {
+                    let mut rows = AppBitmapRgbaRowsMut {
+                        view: AppBitmapRgbaRows { pixels: NonNull::new(backing.as_mut_ptr()).unwrap(), width, height, stride, row_bytes: row,
+                            _view: PhantomData, _thread: PhantomData },
+                        _exclusive: PhantomData,
+                    };
+                    assert_eq!(rows.copy_from_packed_rgba(&input[..input.len()-1]), Err(AppBitmapError::InvalidDataLength));
+                    assert!(rows.row(0).unwrap().iter().all(|&b| b == 0xA5));
+                    rows.copy_from_packed_rgba(&input).unwrap();
+                    let mut output = vec![0x77; input.len() + 1];
+                    assert_eq!(rows.view.copy_to_packed_rgba(&mut output), Err(AppBitmapError::InvalidDataLength));
+                    assert!(output.iter().all(|&b| b == 0x77));
+                    output.pop();
+                    rows.view.copy_to_packed_rgba(&mut output).unwrap();
+                    assert_eq!(output, input);
+                }
+                for y in 0..height as usize {
+                    let start = y * stride;
+                    assert_eq!(&backing[start..start+row], &input[y*row..(y+1)*row]);
+                    if y+1 < height as usize {
+                        assert!(backing[start+row..start+stride].iter().all(|&b| b == 0xA5));
+                    }
+                }
+            }
+        }
     }
 }
