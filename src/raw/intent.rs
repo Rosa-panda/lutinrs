@@ -450,6 +450,10 @@ impl ActivityIntent<'_, '_> {
         }
     }
 
+    pub(super) fn picker_clip_uris(&self, max_items: i32) -> Result<Vec<String>, Error> {
+        super::incoming_share::picker_clip_uris(self.reader.env, self.intent.ptr, max_items)
+    }
+
     /// Read one already-delivered image ACTION_SEND with an explicit
     /// EXTRA_STREAM. API 34+ only; older Android is reported separately.
     /// Does not read companion text, fall back to ClipData, handle lists,

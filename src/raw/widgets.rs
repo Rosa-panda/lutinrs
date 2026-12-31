@@ -233,6 +233,9 @@ impl Platform for Frame<'_, '_> {
     fn pick_images(&self, media: crate::ui::VisualMediaType) -> std::result::Result<(), crate::ui::UiError> {
         self.try_start_request(Request::PickImages(media), "", "")
     }
+    fn pick_multiple_images(&self, media: crate::ui::VisualMediaType, max_items: u32) -> std::result::Result<(), crate::ui::UiError> {
+        self.try_start_request(Request::PickMultiple(media, max_items), "", "")
+    }
     fn open_document(&self, mime: &str) -> bool {
         self.start_request(Request::Open, mime, "")
     }
@@ -1030,6 +1033,7 @@ fn deliver(env: &Env<'_>, receiver: Obj, event: Event) -> Result<()> {
                 Some(Response::PrepareVpn) => app.vpn_permission(false, &ui),
                 Some(Response::Vpn(granted)) => app.vpn_permission(granted, &ui),
                 Some(Response::Document(event)) => app.document(event, &ui),
+                Some(Response::Media(event)) => app.media_picked(event, &ui),
                 Some(Response::Text(text)) => app.text_edited(text, &ui),
                 Some(Response::Permission(name, granted)) => {
                     app.permission(&name, granted && frame.granted(&name), &ui)
