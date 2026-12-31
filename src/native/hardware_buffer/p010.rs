@@ -1,7 +1,7 @@
 //! Rust-owned CPU mapping of Android's public P010 allocation format.
 use super::*;
 use crate::native::{
-    p010::{check_crop, convert_to_hardware_rgba10, convert_to_rgba10},
+    p010::{check_crop, convert_to_hardware_rgba10, convert_to_rgba10, valid_upload_codes},
     P010Error, P010RgbaMatrix, YuvCrop,
 };
 
@@ -170,8 +170,8 @@ impl P010HardwareBuffer {
         let (w, h) = (self.width, self.height);
         if y.len() != w * h
             || uv.len() != (w / 2) * (h / 2)
-            || y.iter().any(|&v| v > 1023)
-            || uv.iter().flatten().any(|&v| v > 1023)
+            || !valid_upload_codes(y)
+            || !valid_upload_codes(uv.as_flattened())
         {
             return Err(P010HardwareError::InvalidSamples);
         }
