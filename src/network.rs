@@ -606,7 +606,7 @@ impl DownloadSample {
     /// ```
     pub fn bytes_per_second(&self) -> Option<f64> {
         (self.bytes != 0 && !self.elapsed.is_zero())
-            .then(|| self.bytes as f64 / self.elapsed.as_secs_f64())
+            .then_some(self.bytes as f64 / self.elapsed.as_secs_f64())
     }
 }
 
