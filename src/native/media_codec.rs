@@ -159,15 +159,19 @@ impl CodecFormat {
     pub(super) fn is_aac(&self) -> bool {
         self.has_mime(c"audio/mp4a-latm")
     }
-    pub(super) fn has_mime(&self, expected: &CStr) -> bool {
+    fn mime_ptr(&self) -> Option<*const c_char> {
         let mut value = ptr::null();
-        if !unsafe { AMediaFormat_getString(self.raw.as_ptr(), c"mime".as_ptr(), &mut value) }
-            || value.is_null()
-        {
-            return false;
-        }
+        let found = unsafe { AMediaFormat_getString(self.raw.as_ptr(), c"mime".as_ptr(), &mut value) };
+        (found && !value.is_null()).then_some(value)
+    }
+    pub(super) fn mime(&mut self) -> Option<&CStr> {
+        // SAFETY: the exclusive borrow prevents another getString call or
+        // deletion of this format while the native string is borrowed.
+        Some(unsafe { CStr::from_ptr(self.mime_ptr()?) })
+    }
+    pub(super) fn has_mime(&self, expected: &CStr) -> bool {
         // Native string remains valid for this immediate comparison.
-        (unsafe { CStr::from_ptr(value) }) == expected
+        self.mime_ptr().is_some_and(|p| unsafe { CStr::from_ptr(p) } == expected)
     }
     fn from_raw(raw: *mut Format) -> Result<Self, MediaCodecError> {
         Ok(Self {

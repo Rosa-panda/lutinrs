@@ -200,8 +200,15 @@ and type-specific permissions before starting from the visible Activity.
 premultiplied RGBA8888 with both sides in 1..=4096 and at most 4,194,304
 pixels. Check the `Option`. Decode/sample on a worker before creating the
 picture. `Node::image(picture).height(0).weight(1.)` uses Android's
-aspect-preserving FIT_CENTER in a column. Cloning a Picture shares the Rust
-bytes; each view rebuild copies visible rows to a new Android bitmap.
+aspect-preserving FIT_CENTER in a column. Cloning a `Picture` shares the Rust
+bytes. Each new picture is copied into a fresh Android bitmap; the renderer
+may still be reading the previous one.
+
+For a preview, mount `Node::image(self.frame.clone()).id(PREVIEW)` with a
+finite height. When a frame is ready, store it in `self.frame`, call
+`ui.set_image(PREVIEW, self.frame.clone())` and return `Update::None`.
+The next rebuild uses the picture from `view()` again. Use `ui.list_changed`
+instead for images in recycled list rows.
 
 
 ## Drag and shared storage
@@ -209,7 +216,7 @@ bytes; each view rebuild copies visible rows to a new Android bitmap.
 Use `.id(id).draggable()` on an enabled button, row or column. `App::drag`
 receives one completed drag (fractions of the view width and height, positive
 right and down). Android touch slop separates it from an ordinary click;
-multitouch and cancellation invalidate the current gesture. Rebuild only
+multitouch and cancellation invalidate the current gesture. Refresh the preview
 when a new image is ready, not in response to every input event.
 
 Only applications whose core purpose is file management should declare

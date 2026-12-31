@@ -172,6 +172,10 @@ pub use media_codec::{
     InputResult, MediaCodecError, NativeAudioCodec, NativeAvcSurfaceDecoder, NativeAvcSurfaceEncoder,
     SurfaceVideoFrame, SurfaceVideoOutput,
 };
+#[cfg(all(feature = "media-codec", any(target_os = "android", test)))]
+mod avc_preview;
+#[cfg(all(feature = "media-codec", target_os = "android"))]
+pub use avc_preview::{AvcPreview, AvcPreviewFrame};
 mod font_text;
 pub use font_text::{FontText, FontTextError};
 #[cfg(target_os = "android")]
@@ -320,6 +324,16 @@ pub(crate) use ndk_symbols::resolve_ndk_table;
 pub(crate) use image_reader::lookup_optional as lookup_native_symbol;
 #[cfg(target_os = "android")]
 pub use image_reader::{AppRgbaFrame, AppRgbaImage, AppRgbaQueue, ImageQueueError, RgbaColorTag, RgbaFrameInfo};
+#[cfg(all(feature = "media-codec", any(target_os = "android", test)))]
+mod aac_import;
+#[cfg(all(feature = "media-codec", target_os = "android"))]
+pub use aac_import::decode_aac_pcm16;
+#[cfg(feature = "media-codec")]
+#[cfg(any(target_os = "android", test))]
+mod aac_export;
+#[cfg(feature = "media-codec")]
+#[cfg(target_os = "android")]
+pub use aac_export::encode_aac_m4a;
 #[cfg(feature = "media-codec")]
 #[cfg(target_os = "android")]
 mod media_container;
@@ -328,6 +342,10 @@ mod media_container;
 pub use media_container::{
     mp4_explicit_track_end_supported, AacDecodeInput, AacMediaExtractor, AacMp4Muxer, AtomicAacError, AtomicAacMp4Muxer, AtomicAvcAacMp4Muxer, AtomicAvcError, AtomicAvcMp4Muxer, AvcDecodeInput, AvcMediaExtractor, AvcMp4Muxer, AvcSyncSeek, ExtractedSample, MediaContainerError, MediaSyncSeek, Mp4VideoOrientation,
 };
+#[cfg(all(feature = "media-codec", any(target_os = "android", test)))]
+mod avc_remux;
+#[cfg(all(feature = "media-codec", target_os = "android"))]
+pub use avc_remux::{avc_clip_info, avc_sync_before, remux_avc_with_aac, AvcClipInfo};
 #[cfg(target_os = "android")]
 mod local_binder;
 #[cfg(target_os = "android")]

@@ -479,6 +479,7 @@ pub(crate) trait Platform {
     fn files_dir(&self) -> &FilePath;
     fn read(&self, id: i32) -> Option<String>;
     fn set_text(&self, id: i32, text: &str);
+    fn set_image(&self, _id: i32, _picture: Picture) {}
     fn set_canvas(&self, _id: i32, _drawing: vector::Drawing) {}
     fn hide_keyboard(&self) {}
     fn forget_page(&self, _key:&str) {}
@@ -637,6 +638,20 @@ impl Ui<'_> {
     /// description does not.
     pub fn set_text(&self, id: impl Into<i32>, text: &str) {
         self.0.set_text(id.into(), text)
+    }
+    /// Replace the picture of one mounted [`Node::image`] without rebuilding the screen.
+    /// API 26+, no permission required.
+    ///
+    /// Keep the new [`Picture`] in your state, pass a cheap clone here and return
+    /// [`Update::None`]. The next [`Update::Rebuild`] uses [`App::view`] again.
+    /// Each new picture is copied into a fresh Android bitmap on the UI thread.
+    ///
+    /// Use a unique positive ID. Missing IDs, app icons and other non-image nodes
+    /// are ignored. For recycled list rows, update the model and call [`Ui::list_changed`].
+    #[doc(alias = "preview frame")]
+    #[doc(alias = "refresh image")]
+    pub fn set_image(&self, id: impl Into<i32>, picture: Picture) {
+        self.0.set_image(id.into(), picture)
     }
     /// Replace the drawing of one mounted [`Node::canvas`] and request a redraw.
     /// Return [`Update::None`] to leave the view tree, scroll offsets and input intact.
@@ -924,6 +939,7 @@ impl Node {
         self
     }
     /// A centered, aspect-preserving image. Give the view a finite area.
+    /// Assign an ID to replace the picture in place with [`Ui::set_image`].
     pub fn image(picture: Picture) -> Self {
         Self::new(Kind::Image(picture))
     }

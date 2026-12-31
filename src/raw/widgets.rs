@@ -424,6 +424,11 @@ impl Platform for Frame<'_, '_> {
             self.screen.layout.text_written(id, text);
         }
     }
+    fn set_image(&self, id: i32, picture: crate::ui::Picture) {
+        if let Err(e) = self.replace_image(id, picture) {
+            report(self.j.0, &e);
+        }
+    }
     fn set_canvas(&self, id: i32, drawing: crate::ui::vector::Drawing) {
         let Some(density) = self.screen.layout.canvas_density(id) else { return };
         if let Err(e) = self.j.lookup(self.activity, id).and_then(|v| {
