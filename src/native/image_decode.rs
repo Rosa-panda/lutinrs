@@ -222,7 +222,7 @@ pub struct PackedRgba10 {
 
 impl PackedRgba10 {
     /// Explicit numeric packing from IEEE binary16 RGBA channel words.
-    /// Clamp finite values to [0,1], use ties-to-even rounding, map NaNs
+    /// Clamp finite values to \[0,1\], use ties-to-even rounding, map NaNs
     /// to zero and infinities to the corresponding endpoint. This is not
     /// color management, alpha association, tone mapping or decoder fallback.
     pub const fn word_from_f16([r, g, b, a]: [u16; 4]) -> u32 {
