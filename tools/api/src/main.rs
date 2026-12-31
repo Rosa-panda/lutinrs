@@ -301,10 +301,88 @@ fn blocks(text: &str) -> Vec<String> {
     out
 }
 
+/// Require evidence for the receiver, not just a method name elsewhere in the file.
+fn method_line(code: &str, owner: &Item, item: &Item) -> Option<usize> {
+    use proc_macro2::{Delimiter, TokenStream, TokenTree};
+    let ty = owner.name.as_str();
+    if !code.contains(&item.name) || !mentions(code, ty) { return None }
+    let sig = item.signature.strip_prefix("pub ").unwrap_or(&item.signature);
+    let instance = syn::parse_str::<syn::Signature>(sig).is_ok_and(|s| s.receiver().is_some());
+    // Treat each argument list as a single token: Type::build(other()).step().method().
+    let mut groups = vec![(code.parse::<TokenStream>().ok()?, 0, false, None)];
+    while let Some((tokens, mut scope, implementation, collection)) = groups.pop() {
+        let mut words = Vec::new();
+        for token in tokens {
+            let TokenTree::Group(g) = token else {
+                let span = token.span().byte_range();
+                let word = code.get(span.clone())?;
+                if word == "fn" { scope = span.start; }
+                words.push(word);
+                continue
+            };
+            let prefix = words.as_slice();
+            if g.delimiter() == Delimiter::Parenthesis && prefix.last() == Some(&item.name.as_str()) {
+                // Look backwards within this function only; another function can reuse the name.
+                let local = &code[scope..g.span_open().byte_range().start];
+                let bound = |var: &str| local.rsplit(['(', ')', ',', ';', '{', '}']).find_map(|part| {
+                    let (left, right) = part.split_once([':', '='])?;
+                    if left.split_whitespace().last() != Some(var) || right.starts_with(':') { return None }
+                    Some(mentions(right, ty))
+                }).unwrap_or_else(|| var.eq_ignore_ascii_case(ty) && mentions(local, ty));
+                let matched = match prefix {
+                    [.., t, ":", ":", _] => *t == ty,
+                    [.., "fn", _] => implementation,
+                    [receiver @ .., ".", _] if instance => {
+                        let mut root = receiver;
+                        while let [rest @ .., ".", _, "()"] = root { root = rest; }
+                        match root {
+                            [.., t, ":", ":", _, "()"] => *t == ty,
+                            ["|", arg, "|", var] if arg == var => collection.is_some_and(bound),
+                            [.., var] if root.len() == receiver.len() => bound(var),
+                            _ => false,
+                        }
+                    }
+                    _ => false,
+                };
+                if matched { return Some(g.span_open().start().line - 1) }
+            }
+            let implementation = owner.kind == Kind::Trait && matches!(prefix, [.., "impl", t, "for", _] if *t == ty);
+            // A typed collection can supply the argument of an iterator closure.
+            let collection = match prefix { [.., var, ".", _, "()", ".", _] => Some(*var), _ => None };
+            groups.push((g.stream(), scope, implementation, collection));
+            words.push("()");
+        }
+    }
+    None
+}
+
+#[test]
+fn examples_follow_the_queried_owner() {
+    let index = Index::load(&default_library()).unwrap();
+    let lookup = |path| {
+        let [id] = search::find(&index, path)[..] else { panic!("{path}") };
+        &index.items[id]
+    };
+    let sample = |path| {
+        let mut out = String::new();
+        example(&index, lookup(path), &mut out);
+        out
+    };
+    let open = sample("ui::PickedMedia::open");
+    assert!(open.contains("Vec<PickedMedia>") && open.contains("item.open()"));
+    assert!(sample("task::Task::take").contains("Task::take("));
+    assert!(sample("ui::Ui::set_text").contains("ui.set_text("));
+    let mixed = "fn load(ui: &Ui, input: File) { DocumentImport::new(1024).read(input, stop, report); }";
+    assert_eq!(method_line(mixed, lookup("ui::Ui"), lookup("ui::Ui::read")), None);
+    assert_eq!(method_line(mixed, lookup("native::DocumentImport"), lookup("native::DocumentImport::read")), Some(0));
+    let take = "fn clear(job: Option<Task<()>>) { job.take(); }";
+    assert_eq!(method_line(take, lookup("task::Task"), lookup("task::Task::take")), None);
+}
+
 fn example(index: &Index, item: &Item, out: &mut String) {
     let owner = item.parent.map(|p| &index.items[p]);
     let uses = |code: &str| match owner {
-        Some(_) => [".", "::", "fn "].iter().any(|p| code.contains(&format!("{p}{}(", item.name))),
+        Some(o) => method_line(code, o, item).is_some(),
         None => mentions(code, &item.name),
     };
     let mut print = |place: &str, code: &str| {
@@ -315,6 +393,15 @@ fn example(index: &Index, item: &Item, out: &mut String) {
     if !blocks(&item.doc).is_empty() || item.kind == Kind::Module { return }
     for (place, doc) in owner.map(|o| ("type documentation", o.doc.as_str())).into_iter().chain([("module documentation", item.module_doc.as_str())]) {
         if let Some(code) = blocks(doc).into_iter().find(|c| uses(c)) { return print(place, &code) }
+    }
+    if let Some(owner) = owner {
+        // A companion API often shows how to receive and use the type together.
+        let best = index.public().map(|(_, i)| i)
+            .filter(|i| i.doc.contains(&owner.name) && i.doc.contains(&item.name))
+            .flat_map(|i| blocks(&i.doc).into_iter().map(move |code| (i, code)))
+            .filter(|(_, code)| code.lines().count() <= 60 && uses(code))
+            .min_by_key(|(_, code)| code.len());
+        if let Some((source, code)) = best { return print(&source.paths[0], &code) }
     }
     let mut files: Vec<_> = fs::read_dir(index.root.join("docs")).into_iter().flatten().flatten().map(|e| e.path()).collect();
     files.sort();
@@ -330,9 +417,12 @@ fn example(index: &Index, item: &Item, out: &mut String) {
     walk(&index.root.join("tools/lutinrs/starter"), &mut code_files);
     for file in code_files {
         let text = fs::read_to_string(&file).unwrap_or_default();
-        if owner.is_some_and(|o| !mentions(&text, &o.name) && o.kind != Kind::Struct) { continue }
         let lines: Vec<&str> = text.lines().collect();
-        let Some(at) = lines.iter().position(|l| !l.trim_start().starts_with("use ") && !l.trim_start().starts_with("//") && uses(l)) else { continue };
+        let at = match owner {
+            Some(o) => method_line(&text, o, item),
+            None => lines.iter().position(|l| !l.trim_start().starts_with("use ") && !l.trim_start().starts_with("//") && uses(l)),
+        };
+        let Some(at) = at else { continue };
         let place = file.strip_prefix(&index.root).unwrap_or(&file).display().to_string().replace('\\', "/");
         return print(&format!("{place}:{}", at + 1), &lines[at.saturating_sub(5)..lines.len().min(at + 10)].join("\n"));
     }

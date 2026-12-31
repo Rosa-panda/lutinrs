@@ -384,8 +384,9 @@ pub enum MediaPickerEvent {
     Failed(UiError),
 }
 
-/// A temporary Photo Picker selection that can be moved to a worker.
-/// Keeps the application context, not the Activity. No persistent grant is taken.
+/// A temporary selection from [`Ui::pick_multiple_images`] (API 35+).
+/// Move the items in [`MediaPickerEvent::Selected`] to a worker. They keep
+/// the application context, not the Activity. No persistent grant is taken.
 pub struct PickedMedia {
     #[cfg(target_os = "android")]
     pub(crate) selection: crate::raw::android::SelectedDocument,
@@ -403,8 +404,10 @@ impl std::fmt::Debug for PickedMedia {
 
 impl PickedMedia {
     /// Open this item for reading on a worker, returning `(file, display_name)`.
-    /// The name is metadata, not a path. The file can be a pipe. Open, consume
-    /// and drop one item at a time to avoid holding a descriptor per selection.
+    /// This consumes the item, even on error. Calling it from an [`App`] callback
+    /// returns [`std::io::ErrorKind::WouldBlock`]; move it to a worker first.
+    /// The name may be a numeric alias, not a path or the original file name.
+    /// The file can be a pipe. Open, consume and drop one item at a time.
     /// Use [`crate::native::DocumentImport`] for a bounded private copy.
     /// Access may expire; this does not recover selections after a process restart.
     pub fn open(self) -> std::io::Result<(std::fs::File, String)> {
@@ -791,6 +794,17 @@ impl Ui<'_> {
     pub fn files_dir(&self) -> &FilePath {
         self.0.files_dir()
     }
+    /// Read the live text of a mounted editor, button or label by ID.
+    /// An empty editor returns `Some(String::new())`. `None` means the view
+    /// is missing or could not be read. See [`Node::edit`] and [`Self::set_text`].
+    ///
+    /// ```no_run
+    /// use lutin_android_bridge::ui::{Id, Node, Ui};
+    /// const TITLE: Id = Id::new("title");
+    /// fn field() -> Node { Node::edit(TITLE, "", "Project title") }
+    /// // In the Save button callback, before leaving this screen:
+    /// fn title(ui: &Ui<'_>) -> Option<String> { ui.read(TITLE) }
+    /// ```
     pub fn read(&self, id: impl Into<i32>) -> Option<String> {
         self.0.read(id.into())
     }
