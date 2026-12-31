@@ -240,8 +240,19 @@ fn append_document_block(data: &mut Vec<u8>, block: &[u8], limit: u64) -> io::Re
             STEP
         };
         let headroom = limit.saturating_sub(data.len() as u64).min(room as u64) as usize;
-        data.try_reserve_exact(headroom)
-            .map_err(|_| ErrorKind::OutOfMemory)?;
+        // Large images may outgrow many fixed steps. Keep the small
+        // collector path unchanged, then grow by at most one eighth of
+        // its observed capacity, bounded by the caller's byte limit.
+        // If the extra reservation fails, retry the original bounded step.
+        let larger = data.capacity() >= 8 * STEP && {
+            let preferred = limit.saturating_sub(data.len() as u64)
+                .min(room.max(data.capacity() / 8) as u64) as usize;
+            preferred > headroom && data.try_reserve_exact(preferred).is_ok()
+        };
+        if !larger {
+            data.try_reserve_exact(headroom)
+                .map_err(|_| ErrorKind::OutOfMemory)?;
+        }
     }
     data.extend_from_slice(block);
     Ok(())
@@ -633,4 +644,31 @@ mod read_buffer_tests {
         append_document_block(&mut full_first, &chunk, limit as u64).unwrap();
         assert_eq!(full_first.capacity(), 1 << 20);
     }
+}
+
+// Large collections use bounded growth based only on bytes actually read.
+// Ordinary short-document capacity and the caller's ceiling stay exact.
+#[cfg(test)]
+#[test]
+fn large_document_growth_reduces_reservations_without_exceeding_limit() {
+    const MIB: usize = 1 << 20;
+    let limit = 16 * MIB + 19;
+    let chunk = [0x5a; BLOCK];
+    let mut data = Vec::new();
+    let mut reservations = 0;
+    while data.len() < limit {
+        let n = (limit - data.len()).min(BLOCK);
+        let before = data.capacity();
+        let used = data.len();
+        append_document_block(&mut data, &chunk[..n], limit as u64).unwrap();
+        if data.capacity() != before {
+            reservations += 1;
+            let step = if before >= 8 * MIB { MIB.max(before / 8) } else { MIB };
+            assert!(data.capacity() <= used + step);
+        }
+        assert!(data.capacity() <= limit);
+    }
+    assert_eq!(data.len(), limit);
+    assert!(data.iter().all(|&byte| byte == 0x5a));
+    assert!(reservations < limit.div_ceil(MIB));
 }
