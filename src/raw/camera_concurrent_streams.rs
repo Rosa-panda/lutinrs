@@ -65,27 +65,52 @@ fn row_matches(slots: &[ConcurrentStreamSlot], requests: &[ConcurrentOutputReque
     if slots.len() != requests.len() || slots.iter().any(|s| s.input) {
         return false;
     }
+    if let ([slot], [request]) = (slots, requests) {
+        return slot.format == request.format && slot.sizes.contains(&request.size);
+    }
     let mut edges = [0u16; MAX_SLOTS];
-    for (request, out) in requests.iter().zip(edges.iter_mut()) {
-        for (index, slot) in slots.iter().enumerate() {
+    for (index, request) in requests.iter().enumerate() {
+        // Repeated adjacent requests still need distinct slots, but their
+        // compatibility masks are identical. No search of earlier requests.
+        if index != 0 && requests[index - 1] == *request {
+            edges[index] = edges[index - 1];
+            continue;
+        }
+        let mut mask = 0;
+        for (slot_index, slot) in slots.iter().enumerate() {
             if slot.format == request.format && slot.sizes.contains(&request.size) {
-                *out |= 1u16 << index;
+                mask |= 1u16 << slot_index;
+            }
+        }
+        // An impossible request cannot become possible by adding more.
+        if mask == 0 { return false; }
+        edges[index] = mask;
+    }
+    let mut owner = [None; MAX_SLOTS];
+    let mut free = ((1u32 << slots.len()) - 1) as u16;
+    for (index, mask) in edges[..requests.len()].iter().enumerate() {
+        // Prefer an unused compatible slot. Only search an augmenting
+        // path through earlier assignments when this cannot work.
+        let available = mask & free;
+        if available != 0 {
+            let slot = available.trailing_zeros() as usize;
+            free &= !(1u16 << slot);
+            owner[slot] = Some(index);
+        } else {
+            let mut seen = 0;
+            if !assign(index, &edges, &mut owner, &mut free, &mut seen) {
+                return false;
             }
         }
     }
-    let mut owner = [None; MAX_SLOTS];
-    // Bounded augmenting paths: unlike a greedy first match, these can
-    // move an earlier request to a different compatible slot.
-    (0..requests.len()).all(|index| {
-        let mut seen = 0;
-        assign(index, &edges, &mut owner, &mut seen)
-    })
+    true
 }
 
 fn assign(
     request: usize,
     edges: &[u16; MAX_SLOTS],
     owner: &mut [Option<usize>; MAX_SLOTS],
+    free: &mut u16,
     seen: &mut u16,
 ) -> bool {
     loop {
@@ -93,10 +118,13 @@ fn assign(
         if available == 0 { return false; }
         let slot = available.trailing_zeros() as usize;
         *seen |= 1u16 << slot;
-        if owner[slot].is_none_or(|earlier| assign(earlier, edges, owner, seen)) {
-            owner[slot] = Some(request);
-            return true;
+        if let Some(earlier) = owner[slot] {
+            if !assign(earlier, edges, owner, free, seen) { continue; }
+        } else {
+            *free &= !(1u16 << slot);
         }
+        owner[slot] = Some(request);
+        return true;
     }
 }
 
@@ -342,4 +370,36 @@ mod tests {
         assert_eq!(catalog.find_listed_output_row(&[request(35, size(1280, 721)), request(34, small)]), None);
         assert_eq!(catalog.find_listed_output_row(&[request(35, small), request(34, p)]), Some(1));
     }
+    #[test]
+    fn matches_every_small_bipartite_graph_against_exhaustive_assignment() {
+        fn oracle(edges: &[u16], used: u16) -> bool {
+            let Some((&first, rest)) = edges.split_first() else { return true };
+            (0..MAX_SLOTS).any(|bit| {
+                let flag = 1u16 << bit;
+                first & flag != 0 && used & flag == 0 && oracle(rest, used | flag)
+            })
+        }
+        for n in 1..=4 {
+            let requests: Vec<_> = (0..n).map(|i| request(35, size(i as u32 + 1, 1))).collect();
+            for graph in 0..(1u32 << (n * n)) {
+                let mut masks = [0u16; 4];
+                for (i, mask) in masks.iter_mut().take(n).enumerate() {
+                    *mask = ((graph >> (i*n)) & ((1<<n)-1)) as u16;
+                }
+                let slots: Vec<_> = (0..n).map(|column| {
+                    let sizes = (0..n).filter(|&i| masks[i] & (1u16<<column) != 0)
+                        .map(|i| requests[i].size).collect();
+                    slot(35, sizes)
+                }).collect();
+                assert_eq!(row_matches(&slots, &requests), oracle(&masks[..n], 0), "n={n}, graph={graph}");
+            }
+        }
+        let repeated = request(35, size(1920, 1080));
+        let eight = vec![slot(35, vec![repeated.size]); 16];
+        assert!(row_matches(&eight, &[repeated; 16]));
+        let mut impossible = eight;
+        impossible[15].sizes.clear();
+        assert!(!row_matches(&impossible, &[repeated; 16]));
+    }
+
 }
