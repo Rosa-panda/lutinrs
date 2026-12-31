@@ -27,6 +27,8 @@ pub use channel_layout::OutputChannelLayout;
 pub use media_clock::{AudioMediaClock, ClockedPlaybackTimestamp, MediaClockError, PlaybackClock, PlaybackTimestamp};
 mod queue_depth;
 pub use queue_depth::{PendingFrameBounds, PlaybackQueueSample};
+mod wav;
+pub use wav::{write_wav_pcm16, WavPcm16};
 mod ring;
 #[cfg(any(target_os = "android", test))]
 mod render_gate;
