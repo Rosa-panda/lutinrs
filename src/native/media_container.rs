@@ -1036,6 +1036,12 @@ impl AvcMediaExtractor {
         self.0.select_track(index, c"video/avc")
     }
 
+    // Only the internal video source uses HEVC. Seeking, peeking and queuing
+    // use the same NDK extractor; never expose this selection as public AVC.
+    pub(super) fn select_hevc_track(&mut self, index: usize) -> Result<CodecFormat, MediaContainerError> {
+        self.0.select_track(index, c"video/hevc")
+    }
+
     /// Select an AVC track and open its surface decoder, without consuming a sample.
     /// `None` lets Android choose the component. If codec creation fails the
     /// track remains selected; retry with the same index and another name.
