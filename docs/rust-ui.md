@@ -198,10 +198,13 @@ and type-specific permissions before starting from the visible Activity.
   traffic may have no application owner. `native::tun_relay` requires `socket-io`.
   Its drop counters cover user-space queues, not loss before reading the TUN.
 * With `dns` left empty the VPN announces `VpnOptions::TUNNEL_DNS` (10.111.0.2,
-  fd67:7601::2), so DNS enters the tunnel. The worker answers it: a
-  `tun_relay` host returns `network.upstream_dns()` for those addresses in
-  `RelayHost::connect_to`, which reads the current network's servers each time
-  and so keeps working after a move from Wi-Fi to mobile data.
+  fd67:7601::2), so DNS enters the tunnel. A `tun_relay` worker needs no code
+  for it: the default `RelayHost::connect_to` sends those queries to
+  `TunnelNetwork::upstream_dns()`, read from the current network each time, so
+  DNS keeps working after a move from Wi-Fi to mobile data. A host that
+  overrides `connect_to` returns `ui::vpn::tunnel_dns_target(flow.remote)` for
+  flows it leaves alone. A worker that reads the TUN without `tun_relay` must
+  answer these addresses itself, or set `dns` to servers it can reach.
 * Use `tunnel.network.on_stop(...)` for immediate shutdown. If the worker needs
   to flush local output, opt in with `on_stop_with_cleanup(...)` **instead**.
   The callback must promptly signal shutdown, not perform I/O. Release the TUN

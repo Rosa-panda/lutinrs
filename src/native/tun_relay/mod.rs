@@ -116,11 +116,14 @@ pub trait RelayHost: Send + Sync + 'static {
     fn protect(&self, fd: BorrowedFd<'_>) -> bool;
     /// Where the network socket of an admitted flow connects, on the same
     /// worker pool as `protect`. The app still sees `flow.remote`: replies
-    /// come from it. The default keeps it. Map the VPN's
-    /// [`TUNNEL_DNS`](crate::ui::VpnOptions::TUNNEL_DNS) to
-    /// [`upstream_dns`](crate::ui::TunnelNetwork::upstream_dns) here.
+    /// come from it. The default keeps it, except port 53 of the VPN's
+    /// [`TUNNEL_DNS`](crate::ui::VpnOptions::TUNNEL_DNS), which goes to the
+    /// running tunnel's [`upstream_dns`](crate::ui::TunnelNetwork::upstream_dns).
+    /// An override replaces both; return
+    /// [`tunnel_dns_target`](crate::ui::vpn::tunnel_dns_target)`(flow.remote)`
+    /// for flows it does not change to keep DNS working.
     fn connect_to(&self, flow: FlowInfo) -> SocketAddr {
-        flow.remote
+        crate::ui::vpn::tunnel_dns_target(flow.remote)
     }
     /// On a bounded worker pool, once per new flow before opening a socket.
     /// False rejects with RST or ICMP. Policy timeout defaults to allow;

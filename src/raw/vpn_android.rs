@@ -525,11 +525,11 @@ impl Ticket {
             return Ok(());
         }
         drop(setup);
-        worker(Tunnel {
-            fd,
-            mtu,
-            network: Arc::new(TunnelNetwork(Box::new(network))),
-        });
+        let network = Arc::new(TunnelNetwork(Box::new(network)));
+        *crate::ui::vpn::CURRENT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(&network));
+        worker(Tunnel { fd, mtu, network });
         Ok(())
     }
 }
