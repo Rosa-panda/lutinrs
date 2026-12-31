@@ -1,10 +1,21 @@
 //! App <-> helper framing: little-endian length, tag, fields. Both ends come
 //! from the same APK, but every read is still bounds-checked.
 use super::{Direction, FirewallAction, FirewallRule, IpProtocol, PacketMatch};
-use std::{io, net::IpAddr};
+use std::{
+    io,
+    net::IpAddr,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc::SyncSender,
+    },
+};
 
 pub const HELLO: &[u8; 8] = b"LRSROOT1";
 pub const MAX: usize = 1024 * 1024;
+/// Byte budget of each event queue (helper output, app-side capture and
+/// interception), next to their entry counts. Past it, frames count as lost
+/// and held packets are settled by their timeout default.
+pub const QUEUE_BYTES: usize = 32 * 1024 * 1024;
 // Requests: sequence number first, answered by REPLY.
 pub const CAPTURE: u8 = 1;
 pub const CAPTURE_STOP: u8 = 2;
@@ -166,6 +177,19 @@ pub fn direction(v: u8) -> io::Result<Direction> {
         1 => Ok(Direction::Inbound),
         _ => Err(bad()),
     }
+}
+/// Queue `item` of `n` bytes unless the entry count or `QUEUE_BYTES` is used
+/// up. The consumer subtracts `n` from `queued` when it takes the item.
+pub fn offer<T>(tx: &SyncSender<T>, queued: &AtomicUsize, n: usize, item: T) -> bool {
+    if queued.fetch_add(n, Ordering::AcqRel) + n > QUEUE_BYTES {
+        queued.fetch_sub(n, Ordering::AcqRel);
+        return false;
+    }
+    if tx.try_send(item).is_err() {
+        queued.fetch_sub(n, Ordering::AcqRel);
+        return false;
+    }
+    true
 }
 /// Bytes read from the pipe, cut into messages. Messages are handed out by
 /// moving a cursor; consumed bytes are dropped once per `extend`, so a read

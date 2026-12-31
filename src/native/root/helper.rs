@@ -14,7 +14,7 @@ use std::{
     },
     process::{Command, Stdio},
     sync::{
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
         mpsc::{sync_channel, Receiver, SyncSender},
         Arc,
     },
@@ -332,6 +332,9 @@ struct Shared {
     capturing: AtomicU32,
     lost: AtomicU32,
     done: AtomicBool,
+    /// Bytes waiting for the writer thread. Events stop at `QUEUE_BYTES`:
+    /// frames of up to 64 KiB (GRO) would let 4096 entries reach 256 MiB.
+    queued: AtomicUsize,
 }
 fn writer(rx: Receiver<Vec<u8>>, shared: Arc<Shared>) {
     let mut out = io::BufWriter::with_capacity(256 * 1024, io::stdout());
@@ -339,8 +342,10 @@ fn writer(rx: Receiver<Vec<u8>>, shared: Arc<Shared>) {
         out.write_all(HELLO)?;
         out.flush()?;
         while let Ok(m) = rx.recv() {
+            shared.queued.fetch_sub(m.len(), Ordering::AcqRel);
             out.write_all(&m)?;
             while let Ok(m) = rx.try_recv() {
+                shared.queued.fetch_sub(m.len(), Ordering::AcqRel);
                 out.write_all(&m)?;
             }
             out.flush()?;
@@ -444,8 +449,11 @@ impl Worker<'_> {
                     .bytes(e.to_string().as_bytes())
             }
         };
+        // Replies are small and never dropped; they only count toward the budget.
+        let reply = reply.done();
+        self.shared.queued.fetch_add(reply.len(), Ordering::AcqRel);
         self.tx
-            .send(reply.done())
+            .send(reply)
             .map_err(|_| io::ErrorKind::BrokenPipe.into())
     }
     fn firewall(&mut self, r: &mut Reader<'_>) -> io::Result<()> {
@@ -517,7 +525,8 @@ impl Worker<'_> {
                             .u32(p.uid.unwrap_or(0))
                             .u32(p.interface)
                             .bytes(p.bytes);
-                        tx.try_send(m.done()).is_ok()
+                        let m = m.done();
+                        offer(&tx, &shared.queued, m.len(), m)
                     });
                     if result.is_err() {
                         thread::sleep(Duration::from_millis(20));
@@ -722,7 +731,8 @@ impl Worker<'_> {
                         .u64(time)
                         .u32(shared.lost.load(Ordering::Acquire))
                         .bytes(&data[..held]);
-                    if tx.try_send(m.done()).is_err() {
+                    let m = m.done();
+                    if !offer(&tx, &shared.queued, m.len(), m) {
                         shared.lost.fetch_add(1, Ordering::AcqRel);
                     }
                 }

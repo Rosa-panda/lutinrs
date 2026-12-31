@@ -12,7 +12,7 @@ use std::{
     path::Path,
     process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio},
     sync::{
-        atomic::{AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering},
         mpsc::{channel, sync_channel, Sender, SyncSender},
         Arc, Mutex, MutexGuard, Weak,
     },
@@ -97,11 +97,17 @@ fn helper() -> Result<String, RootError> {
 }
 type Answer = Sender<Result<(), RootError>>;
 type Captured = (Layer, bool, u32, u32, i64, Vec<u8>);
-type QueueRoute = (u32, Duration, SyncSender<(QueuedPacket, u32, Instant)>);
+type QueueRoute = (
+    u32,
+    Duration,
+    SyncSender<(QueuedPacket, u32, Instant)>,
+    Arc<AtomicUsize>,
+);
+type CaptureRoute = (SyncSender<Captured>, Arc<AtomicU64>, Arc<AtomicUsize>);
 #[derive(Default)]
 struct Routes {
     answers: HashMap<u32, Answer>,
-    capture: Option<(SyncSender<Captured>, Arc<AtomicU64>)>,
+    capture: Option<CaptureRoute>,
     queue: Option<QueueRoute>,
     closed: bool,
 }
@@ -224,11 +230,12 @@ fn dispatch(channel: &Channel, message: &[u8]) -> io::Result<()> {
             let outbound = r.u8()? != 0;
             let (interface, original, time, lost) = (r.u32()?, r.u32()?, r.u64()?, r.u32()?);
             let data = r.bytes()?.to_vec();
-            if let Some((tx, dropped)) = &lock(&channel.routes).capture {
+            if let Some((tx, dropped, queued)) = &lock(&channel.routes).capture {
                 // The high half counts losses here, the low half the helper's.
                 let here = dropped.load(Ordering::Relaxed) >> 32;
+                let n = data.len();
                 let frame = (layer, outbound, interface, original, time as i64, data);
-                let here = here + u64::from(tx.try_send(frame).is_err());
+                let here = here + u64::from(!offer(tx, queued, n, frame));
                 dropped.store(here << 32 | u64::from(lost), Ordering::Relaxed);
             }
         }
@@ -243,10 +250,11 @@ fn dispatch(channel: &Channel, message: &[u8]) -> io::Result<()> {
                 interface: r.u32()?,
                 bytes: r.bytes()?.to_vec(),
             };
-            if let Some((g, timeout, tx)) = &lock(&channel.routes).queue {
+            if let Some((g, timeout, tx, queued)) = &lock(&channel.routes).queue {
                 if *g == generation {
                     // If this is full, the helper's timeout settles the packet.
-                    let _ = tx.try_send((packet, id, Instant::now() + *timeout));
+                    let n = packet.bytes.len();
+                    let _ = offer(tx, queued, n, (packet, id, Instant::now() + *timeout));
                 }
             }
         }
@@ -394,10 +402,13 @@ impl Root {
     ) -> Result<Capture, RootError> {
         let (tx, rx) = sync_channel::<Captured>(8192);
         let dropped = Arc::new(AtomicU64::new(0));
+        let queued = Arc::new(AtomicUsize::new(0));
+        let taken = queued.clone();
         thread::Builder::new()
             .name("root-capture".into())
             .spawn(move || {
                 for (layer, outbound, interface, original, time_ns, data) in rx {
+                    taken.fetch_sub(data.len(), Ordering::AcqRel);
                     on_frame(Frame {
                         layer,
                         outbound,
@@ -408,7 +419,7 @@ impl Root {
                     });
                 }
             })?;
-        lock(&self.0.routes).capture = Some((tx, dropped.clone()));
+        lock(&self.0.routes).capture = Some((tx, dropped.clone(), queued));
         if let Err(e) = self.0.request(CAPTURE, |w| w) {
             lock(&self.0.routes).capture = None;
             return Err(e);
@@ -464,18 +475,21 @@ impl Root {
         }
         let generation = self.0.sequence.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = sync_channel::<(QueuedPacket, u32, Instant)>(4096);
+        let queued = Arc::new(AtomicUsize::new(0));
+        let taken = queued.clone();
         {
             let mut routes = lock(&self.0.routes);
             if routes.queue.is_some() {
                 return bad("已有一组逐包拦截在运行，请先停止");
             }
-            routes.queue = Some((generation, options.timeout, tx));
+            routes.queue = Some((generation, options.timeout, tx, queued));
         }
         let (weak, accept) = (Arc::downgrade(&self.0), options.accept_on_timeout);
         let started = thread::Builder::new()
             .name("root-packets".into())
             .spawn(move || {
                 for (packet, id, until) in rx {
+                    taken.fetch_sub(packet.bytes.len(), Ordering::AcqRel);
                     let reply = PacketReply {
                         channel: weak.clone(),
                         generation,
@@ -519,6 +533,8 @@ pub struct Capture {
 }
 impl Capture {
     /// Frames that existed but were not delivered, in the kernel or on the way.
+    /// Each queue on the way holds at most 32 MiB; a callback slower than the
+    /// traffic loses frames here instead of growing memory.
     pub fn dropped(&self) -> u64 {
         let n = self.dropped.load(Ordering::Relaxed);
         (n >> 32) + (n & 0xffff_ffff)
@@ -620,6 +636,26 @@ mod tests {
         let begun = Instant::now();
         let result = Root::start(Command::new("sh").arg("-c").arg(script), &|| false);
         (result, begun.elapsed())
+    }
+
+    #[test]
+    fn offer_respects_the_byte_budget_and_the_count() {
+        let (tx, rx) = sync_channel::<Vec<u8>>(3);
+        let queued = AtomicUsize::new(0);
+        let big = QUEUE_BYTES / 2;
+        assert!(offer(&tx, &queued, big, vec![]));
+        assert!(offer(&tx, &queued, big, vec![]));
+        // Over the byte budget although the channel has room.
+        assert!(!offer(&tx, &queued, 1, vec![]));
+        assert_eq!(queued.load(Ordering::Acquire), QUEUE_BYTES);
+        // The consumer gives the bytes back.
+        rx.recv().unwrap();
+        queued.fetch_sub(big, Ordering::AcqRel);
+        assert!(offer(&tx, &queued, 1, vec![]));
+        assert!(offer(&tx, &queued, 1, vec![]));
+        // Over the entry count although bytes remain.
+        assert!(!offer(&tx, &queued, 1, vec![]));
+        assert_eq!(queued.load(Ordering::Acquire), big + 2);
     }
 
     #[test]
