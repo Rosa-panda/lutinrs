@@ -11,6 +11,37 @@ pub(super) struct Start {
     threshold: f32,
     density:f32,
 }
+
+// Preserve the native getter's short-circuit order: cancellation actions
+// need no pointer-count query, and a normal action must have one pointer.
+fn invalid_pointer_event<E>(
+    action: i32, position: (f32, f32),
+    pointer_count: impl FnOnce() -> std::result::Result<i32, E>,
+) -> std::result::Result<bool, E> {
+    Ok(!matches!(action, 0..=2) || pointer_count()? != 1
+        || !position.0.is_finite() || !position.1.is_finite())
+}
+
+// A malformed one-finger event retires the existing preview just like
+// ACTION_CANCEL or a second finger. Never pass its nonfinite position to
+// the app; the accepted DOWN position is a safe cancellation fallback.
+fn retire_invalid_preview<E>(
+    prior: Option<Start>, id: i32, pointer: bool, position: (f32, f32),
+    release: impl FnOnce() -> std::result::Result<(), E>,
+    cancel: impl FnOnce(f32, (f32, f32)) -> std::result::Result<(), E>,
+) -> std::result::Result<(), E> {
+    if let Some(start) = prior.filter(|s| s.id == id && pointer) {
+        let position = if position.0.is_finite() && position.1.is_finite() {
+            position
+        } else {
+            (start.x, start.y)
+        };
+        release()?;
+        cancel(start.density, position)?;
+    }
+    Ok(())
+}
+
 impl Jni<'_, '_> {
     pub(super) fn integer(&self, receiver: Obj, class: &CStr, name: &CStr) -> Result<i32> {
         let ty = self.0.find_class(class)?;
@@ -116,10 +147,11 @@ impl Screen {
         let id = j.integer(view, VIEW, c"getId")?;
         let pointer=self.layout.pointer(id);
         let (x, y) = (j.coordinate(event, c"getX")?, j.coordinate(event, c"getY")?);
-        let emit=|phase,density:f32|->Result<()> {
+        let emit_at=|phase,density:f32,(x,y):(f32,f32)|->Result<()> {
             let pointer=crate::ui::Pointer{phase,x:x/density,y:y/density,width:j.integer(view,VIEW,c"getWidth")? as f32/density,height:j.integer(view,VIEW,c"getHeight")? as f32/density};
             deliver(env,receiver,Event::Pointer(view,pointer))
         };
+        let emit=|phase,density|emit_at(phase,density,(x,y));
         let capture=|disallow:bool|->Result<()> {
             let parent=j.object(view,VIEW,c"getParent",c"()Landroid/view/ViewParent;")?;
             j.void(parent.ptr,c"android/view/ViewParent",c"requestDisallowInterceptTouchEvent",c"(Z)V",&[flag(disallow)])
@@ -127,12 +159,10 @@ impl Screen {
         use crate::ui::PointerPhase::*;
         // Any second finger, CANCEL, malformed event or interrupted gesture
         // invalidates this stream. A later UP must not trigger a click.
-        if !matches!(action, 0..=2) || j.integer(event, MOTION, c"getPointerCount")? != 1 {
-            if let Some(start)=prior.filter(|s|s.id==id && pointer){capture(false)?;emit(Cancel,start.density)?;}
-            return Ok(());
-        }
-        if !x.is_finite() || !y.is_finite() {
-            return Ok(());
+        if invalid_pointer_event(action, (x,y), || j.integer(event, MOTION, c"getPointerCount"))? {
+            // `prior` was taken above: no later UP can finish this gesture.
+            return retire_invalid_preview(prior,id,pointer,(x,y),
+                || capture(false), |density, position| emit_at(Cancel,density,position));
         }
         if action == 0 {
             let activity = self.activity.local(env)?;
@@ -249,4 +279,60 @@ impl Screen {
         };
         unsafe { env.is_same_object(listener.local(env)?.0.ptr, receiver) }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn invalid_pointer_preview_releases_before_finite_cancel_once() {
+    use std::cell::RefCell;
+    let start = Start { id: 7, x: 3., y: 5., moved: true, threshold: 4., density: 2. };
+    let run = |prior, id, pointer, position, release_fails| {
+        let log = RefCell::new(Vec::new());
+        let result = retire_invalid_preview(prior, id, pointer, position, || {
+            log.borrow_mut().push((0, 0., (0., 0.)));
+            if release_fails { Err("release") } else { Ok(()) }
+        }, |density, position| {
+            log.borrow_mut().push((1, density, position));
+            Ok(())
+        });
+        (result, log.into_inner())
+    };
+    for position in [(f32::NAN, 12.), (12., f32::INFINITY), (f32::NEG_INFINITY, f32::NAN)] {
+        assert_eq!(run(Some(start), 7, true, position, false),
+            (Ok(()), vec![(0, 0., (0., 0.)), (1, 2., (3., 5.))]));
+    }
+    assert_eq!(run(Some(start), 7, true, (8., 9.), false),
+        (Ok(()), vec![(0, 0., (0., 0.)), (1, 2., (8., 9.))]));
+    assert_eq!(run(Some(start), 7, true, (8., 9.), true),
+        (Err("release"), vec![(0, 0., (0., 0.))]));
+    assert_eq!(run(Some(start), 8, true, (f32::NAN, 2.), false), (Ok(()), vec![]));
+    assert_eq!(run(Some(start), 7, false, (f32::NAN, 2.), false), (Ok(()), vec![]));
+    assert_eq!(run(None, 7, true, (f32::NAN, 2.), false), (Ok(()), vec![]));
+    // Screen::track takes the gesture before dispatch. Repeated malformed
+    // events retain no active preview to cancel, and cannot later click.
+    let gesture = std::cell::Cell::new(Some(start));
+    assert_eq!(run(gesture.take(), 7, true, (f32::NAN, 2.), false).1.len(), 2);
+    assert_eq!(run(gesture.take(), 7, true, (f32::NAN, 2.), false).1.len(), 0);
+}
+
+#[cfg(test)]
+#[test]
+fn malformed_pointer_event_is_invalid_without_changing_normal_actions() {
+    use std::cell::Cell;
+    let calls = Cell::new(0);
+    for action in [-1, 3, 5, 6, 8] {
+        assert_eq!(invalid_pointer_event(action, (4., 5.), || {
+            calls.set(calls.get()+1); Ok::<_, ()>(1)
+        }), Ok(true));
+    }
+    assert_eq!(calls.get(), 0);
+    for action in 0..=2 {
+        for count in [0, 1, 2] {
+            for position in [(4., 5.), (f32::NAN, 5.), (4., f32::INFINITY)] {
+                let old_finite = count == 1 && position.0.is_finite() && position.1.is_finite();
+                assert_eq!(invalid_pointer_event(action, position, || Ok::<_, ()>(count)), Ok(!old_finite));
+            }
+        }
+    }
+    assert_eq!(invalid_pointer_event(2, (f32::NAN, 5.), || Err::<i32,_>("native error")), Err("native error"));
 }
