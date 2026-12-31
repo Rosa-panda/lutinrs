@@ -1,0 +1,78 @@
+# LutinRS
+
+> A Rust library for AI assistants to call when building Android apps for new
+> devices: UI, background work, files, permissions, notifications, foreground
+> services, VPN, audio, video, camera, sensors, networking and TLS, without
+> Java, Kotlin, Gradle or XML. Crate `lutin-android-bridge`, imported as
+> `lutin_android_bridge`; all paths below are relative to it. This crate is not
+> in any model's training data: look names up, do not guess them.
+
+Devices (draft, pending the owner's confirmation): phones that ship with
+Android 15 (API 35) and Linux kernel 6.6 or newer. Older devices are not a
+target and get no fallback path; an unsupported device should get an error
+that says the device or kernel lacks the feature. Today the generated
+manifest still declares `min_sdk_version = 26` and `target_sdk_version = 35`,
+and CI runs on an x86_64 API 35 emulator only. Reason for the kernel number:
+`native::SealedAppMemory` needs `MFD_NOEXEC_SEAL`, added in Linux 6.3; Android
+15 itself still allows older kernels (6.1, 5.15, 5.10).
+
+## Look up before writing code
+
+- `cargo api <words>` finds items by purpose; `cargo api <path>` prints the
+  signature, API level, permission, Cargo.toml keys and an example.
+- `cargo doc --open` or the source under `src/` for full detail.
+- [AGENTS.md](AGENTS.md): the full task table and the rules that trip people up.
+- [docs/capabilities.md](docs/capabilities.md): what exists, what is tested,
+  what is missing.
+
+## Start
+
+`cargo lutinrs new my-app -o ../my-app`, edit `src/lib.rs`, then
+`cargo lutinrs apk`. Debug builds can be driven from the computer with
+`cargo lutinrs ui screen` / `ui tap <id>` or `cargo lutinrs mcp`.
+
+## Capability index
+
+| Capability | Items | Typical call |
+|---|---|---|
+| App, screen, clicks | `ui::App` `ui::Node` `ui::Ui` `ui_app!` | `impl App for S { fn view(&self) -> Node {..} }` then `ui_app!(S);` |
+| Background task, progress, cancel | `task::Task::spawn` `task::TaskContext::canceled` `ui::App::wake` | `Task::spawn(ui.waker(), move \|ctx\| work(ctx))` |
+| Pick a file | `ui::Ui::open_document` `ui::App::document` | `ui.open_document("*/*")`; result in `App::document` |
+| Save a file where the user chooses | `ui::Ui::export_document` | `ui.export_document(path, "text/plain", "a.txt")` |
+| Private files, atomic save | `ui::Ui::files_dir` `native::AtomicAppFile::save` | `AtomicAppFile::save(&dir, "state.json", &bytes)` |
+| Small settings | `ui::Ui::preference` `ui::Ui::set_preference` | `ui.set_preference("theme", Some("dark"))` |
+| Runtime permission | `ui::Ui::request_permission` `ui::App::permission` | `ui.request_permission("android.permission.CAMERA")` |
+| Notification | `ui::Ui::notify` `ui::Ui::notifier` | `ui.notify(1, "updates", "Title", "Text")` |
+| Foreground service | `ui::Ui::start_foreground` `ui::foreground::Session` | `ui.start_foreground(ServiceType::DataSync, note, move \|svc\| ..)` |
+| Clipboard, share text | `ui::Ui::try_copy` `ui::Ui::paste` `ui::Ui::share_text` | `ui.share_text("hello")` |
+| Open settings, open a file elsewhere | `ui::Ui::open_settings` `ui::Ui::open_shared_file` | `ui.open_shared_file(path)` |
+| Back key, pages | `ui::App::back` `ui::Node::key` | return `Update::Rebuild` after changing page state |
+| Network state | `network::current` `network::watch` | `network::current(ui)` |
+| HTTPS request | `network::post_https` `network::check_https` | `post_https(url, "application/json", body, ctx.cancel_flag())` on a worker |
+| TLS over any socket | `tls::connect` `tls::accept` | `tls::connect(tcp, "example.com", options)` |
+| Play sound | `audio::open_output` `audio::play_pcm16` | `let (producer, stream) = audio::open_output::<i16>(config)?` |
+| Record audio | `audio::VoiceInput::open` | `VoiceInput::open(48_000, true)?`, then `start` and `read` |
+| Camera video | `native::CameraRecording::start` | feature `media-codec`, `CAMERA` |
+| Decode an image, show it | `native::NativeImageDecoder::from_bytes` `ui::Picture::from_rgba` | decode on a worker, then `ui.set_image(id, picture)` |
+| Motion and environment sensors | `native::AppMotionSensors` | events arrive on your Looper thread |
+| Local VPN | `ui::Ui::request_vpn` `ui::Ui::start_vpn` `native::tun_relay` | feature `socket-io`, `vpn = true` |
+| Local time, undo | `native::LocalTime::now` `history::EditHistory::new` | `LocalTime::now()` |
+| Draw the whole window | `native::NativeActivityHandler` `rust_native_activity!` | instead of `ui_app!` |
+| Anything else in the framework | `ui::Ui::android` `raw::Env` | `unsafe`; read the item first |
+
+## Copy this into your app's AGENTS.md
+
+```markdown
+## Android: use LutinRS
+This app uses the Rust crate `lutin-android-bridge` (LutinRS) for all Android
+access. It is not in your training data.
+- Find items with `cargo api <purpose>`; read one with `cargo api <path>`.
+- App callbacks run on the main thread; files, sockets and computation go in
+  `task::Task::spawn(ui.waker(), ..)`.
+- `ui.request_..`, `open_..`, `start_..` return whether the request was sent;
+  the result arrives in an `App` callback.
+- Declare permissions and services under `[package.metadata.android]` in
+  Cargo.toml, then request them at run time. Build with `cargo lutinrs apk`.
+- Inspect the running debug app with `cargo lutinrs ui screen`.
+- Index of capabilities: LutinRS `llms.txt` and `docs/capabilities.md`.
+```

@@ -375,6 +375,24 @@ mod tests {
         }
     }
 
+    /// llms.txt is the short index for AI assistants; its Items column must
+    /// name real public paths, exactly as in the AGENTS.md table.
+    #[test]
+    fn every_path_in_llms_txt_exists() {
+        let index = index();
+        let text = fs::read_to_string(index.root.join("llms.txt")).unwrap();
+        let mut checked = 0;
+        for line in text.lines() {
+            let Some(mut cells) = line.strip_prefix('|').map(|l| l.split('|')) else { continue };
+            let purpose = cells.next().unwrap_or_default().trim();
+            for path in cells.next().unwrap_or_default().split('`').skip(1).step_by(2) {
+                assert!(exists_exactly(&index, path), "llms.txt, {purpose}: {path} is not an exact public path");
+                checked += 1;
+            }
+        }
+        assert!(checked > 20, "llms.txt lists only {checked} paths");
+    }
+
     #[test]
     fn purposes_lead_to_the_right_item() {
         let index = index();
