@@ -676,7 +676,7 @@ impl<'a, 't> Layout<'a, 't> {
                 }
             }
             Kind::List { count, .. } if !matches!(a.kind, Kind::List { count: n, .. } if n == *count) => {
-                self.frame().change_list(b.id, *count);
+                self.frame().patch_list_count(b.id, *count)?;
             }
             _ => {}
         }
