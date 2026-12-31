@@ -16,6 +16,26 @@ pub struct SubtitleCue {
     pub text: String,
 }
 
+impl SubtitleCue {
+    /// Whether this cue is visible at a given presentation time, in microseconds.
+    pub fn active_at(&self, time_us: u64) -> bool {
+        self.start_us <= time_us && time_us < self.end_us
+    }
+
+    /// Intersect with a cut and shift its start to time zero, without rounding.
+    /// Returns `None` for empty cuts or no overlap, including touching endpoints.
+    #[doc(alias = "trim")]
+    pub fn clipped(&self, range_us: std::ops::Range<u64>) -> Option<Self> {
+        let start = self.start_us.max(range_us.start);
+        let end = self.end_us.min(range_us.end);
+        (start < end).then(|| Self {
+            start_us: start - range_us.start,
+            end_us: end - range_us.start,
+            text: self.text.clone(),
+        })
+    }
+}
+
 fn check_size(bytes: &[u8], kind: ErrorKind) -> io::Result<()> {
     if bytes.len() > MAX_BYTES {
         let line = 1 + bytes[..MAX_BYTES].iter().filter(|&&b| b == b'\n').count();
