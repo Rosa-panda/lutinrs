@@ -422,6 +422,7 @@ impl Platform for Frame<'_, '_> {
             report(self.j.0, &e)
         } else {
             self.screen.layout.text_written(id, text);
+            self.screen.actions.overwritten(id);
         }
     }
     fn set_image(&self, id: i32, picture: crate::ui::Picture) {

@@ -36,8 +36,11 @@ struct List {
     density: f32,
     // Only accept convertView after matching its identity and layout. The
     // bound also handles a ListView discarding scrap on repeated resizes.
-    rows: RefCell<std::collections::VecDeque<(Global, Node)>>,
+    rows: RefCell<std::collections::VecDeque<Row>>,
 }
+/// A row view this adapter built, the node it shows, and the nested lists
+/// that building it installed (retired with the row).
+type Row = (Global, Node, Vec<Rc<List>>);
 fn vm() -> Result<&'static Vm<'static>> {
     VM.get().ok_or(Error::InvalidClassName)
 }
@@ -202,9 +205,13 @@ impl Classes {
 impl Lists {
     pub(super) fn remove(&self, node: &Node) {
         if matches!(node.kind, Kind::List { .. }) {
-            let mut lists = self.current.borrow_mut();
-            if let Some(i) = lists.iter().position(|l| l.id == node.id) {
-                self.retire(lists.remove(i));
+            // Release the borrow first: retiring also retires nested lists.
+            let removed = {
+                let mut lists = self.current.borrow_mut();
+                lists.iter().position(|l| l.id == node.id).map(|i| lists.remove(i))
+            };
+            if let Some(list) = removed {
+                self.retire(list);
             }
         }
         for child in &node.children {
@@ -224,13 +231,30 @@ impl Lists {
         }
     }
     fn retire(&self, list: Rc<List>) {
-        // Its row views belong to the removed ListView; release them now.
-        list.rows.borrow_mut().clear();
+        // Its row views belong to the removed ListView; release them now,
+        // with the lists nested in those rows.
+        let rows = std::mem::take(&mut *list.rows.borrow_mut());
+        for (_, _, nested) in rows {
+            self.retire_nested(nested);
+        }
         let mut retired = self.retired.borrow_mut();
         if retired.len() >= 4 {
             retired.remove(0);
         }
         retired.push(list);
+    }
+    /// Retire lists that a replaced or released row had installed. Only these
+    /// exact instances leave `current`; another live row may use the same id.
+    fn retire_nested(&self, nested: Vec<Rc<List>>) {
+        for inner in nested {
+            let removed = {
+                let mut lists = self.current.borrow_mut();
+                lists.iter().position(|l| Rc::ptr_eq(l, &inner)).map(|i| lists.remove(i))
+            };
+            if let Some(inner) = removed {
+                self.retire(inner);
+            }
+        }
     }
     pub(super) fn accepts(&self, env: &Env<'_>, receiver: Obj, long: bool) -> Result<bool> {
         let Some(c) = self.classes.get() else {
@@ -256,7 +280,13 @@ impl Lists {
         let ty = env.find_class(ITEMS)?;
         let mid = method_id(env, &ty, c"getPositionForView", c"(Landroid/view/View;)I", "item position")?;
         let table = env.ready_table()?;
-        for list in self.current.borrow().iter() {
+        // getPositionForView also answers for any descendant, so an outer
+        // ListView reports its own row for a control inside a nested list's
+        // row. Only the nearest ListView above the control owns its action.
+        let Some(owner) = self.nearest_list(j, child)? else {
+            return Ok(None);
+        };
+        for list in self.current.borrow().iter().filter(|list| Rc::ptr_eq(list, &owner)) {
             // Positions describe the last layout. Do not act on stale rows
             // between notifyDataSetChanged and the next layout pass.
             if list.row_layout.dirty() { continue; }
@@ -275,6 +305,27 @@ impl Lists {
             if !unsafe { env.find_class(integer)?.is_instance(tag.ptr) }? { return Ok(None); }
             let action = j.integer(tag.ptr, integer, c"intValue")?;
             return Ok((action > 0).then_some((action, index as u32)));
+        }
+        Ok(None)
+    }
+    /// The installed list whose ListView is the closest ancestor of `view`.
+    /// The window's root parent is not a View, which ends the walk.
+    fn nearest_list(&self, j: &Jni<'_, '_>, view: Obj) -> Result<Option<Rc<List>>> {
+        let env = j.0;
+        let view_type = env.find_class(VIEW)?;
+        let mut parent = j.object(view, VIEW, c"getParent", c"()Landroid/view/ViewParent;")?;
+        // Deeper than any real hierarchy (Android warns past a few dozen levels).
+        for _ in 0..256 {
+            // SAFETY: a live local reference returned by getParent.
+            if !unsafe { view_type.is_instance(parent.ptr) }? {
+                return Ok(None);
+            }
+            for list in self.current.borrow().iter() {
+                if same(env, &list.view, parent.ptr)? {
+                    return Ok(Some(list.clone()));
+                }
+            }
+            parent = j.object(parent.ptr, VIEW, c"getParent", c"()Landroid/view/ViewParent;")?;
         }
         Ok(None)
     }
@@ -647,7 +698,8 @@ fn build_list_row(
         .map_or_else(Node::space, |app| app.row(list.id, index as u32));
     let mut rows = list.rows.borrow_mut();
     if let Some(view) = NonNull::new(convert) {
-        for (i, (global, prev)) in rows.iter_mut().enumerate() {
+        let mut replaced = None;
+        for (i, (global, prev, _)) in rows.iter_mut().enumerate() {
             if same(env, global, view)? {
                 if compatible(prev, &node) {
                     // A click posted by the old item must not reach its successor.
@@ -659,22 +711,35 @@ fn build_list_row(
                     })();
                     if let Err(e) = bound {
                         // Half bound: never offer this view as a match again.
-                        rows.remove(i);
+                        if let Some((_, _, nested)) = rows.remove(i) {
+                            screen.lists.retire_nested(nested);
+                        }
                         return Err(e);
                     }
                     *prev = node;
                     return Ok(convert);
                 }
+                replaced = Some(i);
                 break;
             }
         }
+        // ListView drops this convertView for the new row returned below. A
+        // row that is never compatible (one holding a nested list) would
+        // otherwise leave its stale entry and nested lists behind every time.
+        if let Some((_, _, nested)) = replaced.and_then(|i| rows.remove(i)) {
+            screen.lists.retire_nested(nested);
+        }
     }
+    let installed = screen.lists.current.borrow().len();
     let view = frame.build_row(&node, list.density)?;
+    let nested = screen.lists.current.borrow().get(installed..).map(<[_]>::to_vec).unwrap_or_default();
     row_params(&frame.j, view.ptr, list.height)?;
     if rows.len() >= 96 {
+        // Bounded, as before; an evicted row may still be on screen, so its
+        // nested lists stay installed.
         rows.pop_front();
     }
-    rows.push_back((keep(&view)?, node));
+    rows.push_back((keep(&view)?, node, nested));
     Ok(LocalInstance(view).into_raw())
 }
 fn has_action(n: &Node) -> bool {
@@ -912,7 +977,10 @@ fn bind_with_changes<'a, 't>(frame: &Frame<'a, 't>, p: Obj, a: &Node, b: &Node, 
 }
 impl Frame<'_, '_> {
     fn list_for_id(&self, id: i32) -> Option<Rc<List>> {
-        self.screen.lists.current.borrow().iter().find(|l| l.id == id).cloned()
+        // Rows retire their nested lists when replaced, but an id can still be
+        // installed twice (two rows, or a row past the 96 kept); the newest
+        // instance is the one the latest build showed.
+        self.screen.lists.current.borrow().iter().rev().find(|l| l.id == id).cloned()
     }
 
     fn on_list<T: Default>(&self, id: i32, run: impl FnOnce(&List, Obj) -> Result<T>) -> T {

@@ -716,7 +716,10 @@ impl<'a, 't> Layout<'a, 't> {
                     || (a.mono != b.mono && !b.spans.is_empty()))
                     && !(self.config && editor)
                 {
-                    j.content(p, b)?;
+                    let written = j.content_written(p, b)?;
+                    if written && editor {
+                        self.screen.actions.overwritten(b.id);
+                    }
                 }
                 // Refresh the active IME only after both its hint and action are final.
                 if (mode_changed || search_changed) && j.focus_method(p, c"hasFocus")? {
