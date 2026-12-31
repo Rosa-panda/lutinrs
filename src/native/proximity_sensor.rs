@@ -1,14 +1,14 @@
 //! App-owned single-sensor NDK Looper queues.
 use super::{
     addr_of, get_handle_api, status, AppMotionSensors, ASensorEventQueue_disableSensor,
-    ASensorEventQueue_enableSensor, ASensorEventQueue_getEvents, ASensorEventQueue_registerSensor, ASensorEventQueue_setEventRate,
+    ASensorEventQueue_enableSensor, ASensorEventQueue_getEvents, ASensorEventQueue_hasEvents, ASensorEventQueue_registerSensor, ASensorEventQueue_setEventRate,
     ASensorManager_destroyEventQueue, ASensor_getMinDelay,
     ASensorManager_getDefaultSensor, ASensorManager_getDefaultSensorEx, ASensor_getReportingMode,
     ASensor_getResolution,
     ASensor_isWakeUpSensor, Duration, FdToken, LoopError, Manager, MaybeUninit, NativeLooper,
     NonNull, PollOutcome, Queue, RawEvent, Sensor, SensorBatch, SensorEpoch, SensorError, TimerClock,
 };
-use crate::native::sensor_types::{accept_ambient_light_sample, drain_until_empty, accept_ambient_temperature_sample, accept_humidity_sample, accept_magnetic_field, accept_pressure_sample, accept_proximity_sample};
+use crate::native::sensor_types::{accept_ambient_light_sample, drain_until_empty, DRAIN_BATCH, accept_ambient_temperature_sample, accept_humidity_sample, accept_magnetic_field, accept_pressure_sample, accept_proximity_sample};
 use crate::native::{AmbientLightProperties, AmbientLightSample, AmbientTemperatureProperties, AmbientTemperatureSample, HumidityProperties, HumiditySample, MagneticFieldProperties, MagneticFieldSample, MotionReportingMode, PressureProperties, PressureSample, ProximityProperties, ProximitySample, ProximityWakePolicy, SensorSampling};
 
 const MAGNETIC_FIELD: i32 = 2;
@@ -470,12 +470,19 @@ impl<'owner> SingleSensorQueue<'owner> {
     /// Discard events already queued while no sensor is enabled. Bounded so
     /// a misbehaving queue cannot hold the worker.
     fn drain_pending(queue: NonNull<Queue>) -> Result<(), SensorError> {
-        let mut events: [MaybeUninit<RawEvent>; MAX_READ] = [const { MaybeUninit::uninit() }; MAX_READ];
-        drain_until_empty(|| {
-            // SAFETY: exact NDK queue; writable storage for MAX_READ records,
-            // which are discarded without being read.
-            unsafe { ASensorEventQueue_getEvents(queue.as_ptr(), events.as_mut_ptr().cast(), MAX_READ) }
-        })
+        // Room for a whole receive buffer, so no read leaves events behind.
+        let mut events: Vec<MaybeUninit<RawEvent>> = Vec::with_capacity(DRAIN_BATCH);
+        // SAFETY: MaybeUninit needs no initialization.
+        unsafe { events.set_len(DRAIN_BATCH) };
+        drain_until_empty(
+            || {
+                // SAFETY: exact NDK queue; writable storage for DRAIN_BATCH
+                // records, which are discarded without being read.
+                unsafe { ASensorEventQueue_getEvents(queue.as_ptr(), events.as_mut_ptr().cast(), DRAIN_BATCH) }
+            },
+            // SAFETY: exact NDK queue; a zero-timeout poll of its socket.
+            || unsafe { ASensorEventQueue_hasEvents(queue.as_ptr()) },
+        )
     }
 
     pub fn disable(&mut self) -> Result<bool, SensorError> {
