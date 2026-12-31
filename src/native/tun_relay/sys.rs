@@ -100,7 +100,8 @@ pub fn open(
     let tcp = protocol == 6;
     let kind = if tcp { 1 } else { 2 };
     let fd = own(unsafe { socket(family, kind | CLOEXEC | NONBLOCK, protocol as i32) })?;
-    if !host.protect(fd.as_fd()) {
+    // A panic counts as a failed protection: the socket is never used.
+    if !super::guarded("protect", || host.protect(fd.as_fd()))? {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "VPN 套接字保护失败",

@@ -130,9 +130,17 @@ pub(super) fn policy(
         return Ok(None);
     }
     CURRENT.set(link);
-    let route = host.route(info);
+    let route = super::guarded("route", || host.route(info));
     let Some(link) = CURRENT.take().upgrade() else {
         return Ok(None);
+    };
+    let route = match route {
+        Ok(route) => route,
+        Err(e) => {
+            // A panic refuses the flow, also if it had already asked the user.
+            link.closed.store(true, Ordering::Release);
+            return Err(e);
+        }
     };
     if let Some(q) = link.question.get() {
         // Asking cannot turn a refusal into a forward or a content callback.

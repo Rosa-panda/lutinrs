@@ -314,9 +314,16 @@ impl Reply {
 }
 impl Drop for Reply {
     fn drop(&mut self) {
-        let mut state = self.0.state.lock().unwrap();
+        // Never panic here: this also runs while a callback unwinds.
+        let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
         if !state.closed && state.result.is_none() {
-            state.expire();
+            if thread::panicking() {
+                // The code deciding this content crashed: fail the flow rather
+                // than let a fallback of Pass forward what nobody checked.
+                state.result = Some((Verdict::Disconnect, None));
+            } else {
+                state.expire();
+            }
             drop(state);
             self.0.notify();
         }
@@ -355,7 +362,9 @@ impl Workers {
                     let job = jobs.lock().unwrap().recv();
                     let Ok((item, reply)) = job else { break };
                     if reply.0.open().is_ok() {
-                        host.intercept(item, reply);
+                        // On a panic the reply is dropped while unwinding,
+                        // which disconnects the flow (see `Reply::drop`).
+                        let _ = super::guarded("intercept", || host.intercept(item, reply));
                     }
                 })?;
         }
@@ -671,5 +680,55 @@ impl Gate {
         let unit = lane.paced.pop_front()?;
         lane.paced_bytes -= unit.bytes.len();
         Some(unit)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ticket(stop: &Arc<StopSignal>) -> Arc<Ticket> {
+        Arc::new(Ticket {
+            state: Mutex::new(Decision {
+                until: Instant::now() + Duration::from_secs(10),
+                fallback: Fallback::Pass,
+                result: None,
+                closed: false,
+            }),
+            wake: Weak::new(),
+            stop: Arc::downgrade(stop),
+            id: 1,
+            protocol: 6,
+            direction: Outbound,
+        })
+    }
+    fn result(t: &Ticket) -> Option<Verdict> {
+        t.state.lock().unwrap().result.as_ref().map(|r| r.0.clone())
+    }
+
+    #[test]
+    fn a_reply_lost_in_a_panic_disconnects() {
+        let stop = Arc::new(StopSignal::new().unwrap());
+        // Dropped normally: the flow's fallback, here Pass.
+        let calm = ticket(&stop);
+        drop(Reply(calm.clone()));
+        assert_eq!(result(&calm), Some(Verdict::Pass));
+        // Dropped while the callback unwinds: the flow fails.
+        let crashed = ticket(&stop);
+        let reply = Reply(crashed.clone());
+        let outcome = super::super::guarded("intercept", move || {
+            let _held = reply;
+            panic!("intercept boom");
+        });
+        assert!(outcome.unwrap_err().to_string().contains("intercept boom"));
+        assert_eq!(result(&crashed), Some(Verdict::Disconnect));
+        // A reply answered before the panic keeps its answer.
+        let answered = ticket(&stop);
+        let reply = Reply(answered.clone());
+        let _ = super::super::guarded("intercept", move || {
+            reply.respond(Verdict::Replace(b"ok".to_vec())).unwrap();
+            panic!("late boom");
+        });
+        assert_eq!(result(&answered), Some(Verdict::Replace(b"ok".to_vec())));
     }
 }
