@@ -88,6 +88,9 @@ another crate.
 | Export PCM16 to M4A | `native::encode_aac_m4a` | feature `media-codec`; empty read/write file on a worker |
 | Inspect H.264 video and find a cut point | `native::avc_clip_info` `native::avc_sync_before` | feature `media-codec`, API 28+, use the actual sync timestamp |
 | Play or scrub H.264 frames | `native::AvcPreview` `native::AvcPreviewFrame` | feature `media-codec`, API 28+, reuse a single worker and decoder; times in microseconds |
+| Fit or crossfade video frames | `native::fit_rgba` `native::blend_rgba` | tightly packed premultiplied RGBA8; use a worker |
+| Join H.264 clips at arbitrary cuts | `native::AvcSequence` `native::AvcSegment` | feature `media-codec`, API 28+, draw a common timeline to a fixed-size RGBA canvas |
+| Render RGBA frames to silent MP4 | `native::encode_rgba_avc` `native::RgbaAvcConfig` | feature `media-codec`, API 30+, worker without a current EGL context |
 | Cut MP4 and replace the audio track | `native::remux_avc_with_aac` | feature `media-codec`, API 30+, strictly ordered AVC starting at a sync frame and zero-based AAC |
 | Pan or zoom a time axis | `ui::TimelineViewport` `ui::Node::pointer` | use frame boundaries and the same units for pointer coordinates and width |
 | Undo and redo | `history::EditHistory` | commit small immutable snapshots; share large assets separately |

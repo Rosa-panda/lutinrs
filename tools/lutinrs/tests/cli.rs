@@ -5,7 +5,10 @@ use std::{
 const PIN: &str = "0123456789abcdef0123456789abcdef01234567";
 
 fn invoke(dir: &std::path::Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_lutinrs"))
+    // A shared test binary can embed another worktree's target directory.
+    let cli = std::env::var_os("CARGO_BIN_EXE_lutinrs")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_lutinrs").into());
+    Command::new(cli)
         .current_dir(dir)
         .args(args)
         .output()

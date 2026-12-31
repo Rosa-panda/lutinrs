@@ -176,6 +176,10 @@ pub use media_codec::{
 mod avc_preview;
 #[cfg(all(feature = "media-codec", target_os = "android"))]
 pub use avc_preview::{AvcPreview, AvcPreviewFrame};
+#[cfg(all(feature = "media-codec", target_os = "android"))]
+mod avc_sequence;
+#[cfg(all(feature = "media-codec", target_os = "android"))]
+pub use avc_sequence::{AvcSegment, AvcSequence};
 mod font_text;
 pub use font_text::{FontText, FontTextError};
 #[cfg(target_os = "android")]
@@ -306,6 +310,8 @@ mod image_decode;
 pub use image_decode::{AnimatedFrameBlend, AnimatedFrameDisposal, AnimatedFrameMetadata, AnimatedSourceDamage, AnimatedImageRepeat, DecodedAlphaMode, DecodedColorSpace, DecodedHardwareRgba, EncodedAnimationFrameRect, ImageCrop, ImageDecodeError, ImageDecodeTargetSpace, ImageHeaderAlpha, NativeImageSourceHeader, PackedRgba10, RgbaDecodeLayout, SampledImageDecode};
 #[cfg(target_os = "android")]
 pub use image_decode::{DecodedPackedRgba, DecodedRgba, DecodedRgbaF16, NativeAnimatedFrameUpdate, NativeAnimatedImageFrame, NativeF16ImageDecoder, NativeImageAnimation, NativeImageDecoder, NativeImageSource, NativePackedImageDecoder, probe_native_image_source_header, probe_native_image_source_header_from_file};
+mod rgba_fit;
+pub use rgba_fit::{blend_rgba, fit_rgba};
 #[cfg(any(target_os = "android", test))]
 mod image_rows;
 #[cfg(any(target_os = "android", test))]
@@ -346,6 +352,10 @@ pub use media_container::{
 mod avc_remux;
 #[cfg(all(feature = "media-codec", target_os = "android"))]
 pub use avc_remux::{avc_clip_info, avc_sync_before, remux_avc_with_aac, AvcClipInfo};
+#[cfg(all(feature = "media-codec", any(target_os = "android", test)))]
+mod rgba_avc;
+#[cfg(all(feature = "media-codec", target_os = "android"))]
+pub use rgba_avc::{encode_rgba_avc, RgbaAvcConfig};
 #[cfg(target_os = "android")]
 mod local_binder;
 #[cfg(target_os = "android")]
