@@ -44,6 +44,14 @@ pub fn fit_rgba(
     let top = (th - height) / 2;
     let step_x = sw as f64 / width as f64;
     let step_y = sh as f64 / height as f64;
+    // Horizontal sample coordinates depend only on x. Keep one bounded
+    // map for sufficiently tall resizes, but never require extra memory
+    // for the original fit operation to succeed.
+    let x_map = if (width, height) != (sw, sh) {
+        horizontal_samples(width, height, step_x, sw)
+    } else {
+        None
+    };
     let source = source.as_chunks::<4>().0;
     let destination = destination.as_chunks_mut::<4>().0;
     for (y, row) in destination.chunks_exact_mut(tw).enumerate() {
@@ -61,16 +69,53 @@ pub fn fit_rgba(
         let (y0, y1, fy) = sample(y - top, step_y, sh);
         let upper = &source[y0 * sw..][..sw];
         let lower = &source[y1 * sw..][..sw];
-        for (x, pixel) in image.iter_mut().enumerate() {
-            let (x0, x1, fx) = sample(x, step_x, sw);
-            for c in 0..4 {
-                let a = lerp(upper[x0][c] as f32, upper[x1][c] as f32, fx);
-                let b = lerp(lower[x0][c] as f32, lower[x1][c] as f32, fx);
-                pixel[c] = lerp(a, b, fy).round() as u8;
+        if let Some(map) = &x_map {
+            for (pixel, &(x0, x1, fx)) in image.iter_mut().zip(map) {
+                sample_pixel(pixel, upper, lower, x0 as usize, x1 as usize, fx, fy);
+            }
+        } else {
+            for (x, pixel) in image.iter_mut().enumerate() {
+                let (x0, x1, fx) = sample(x, step_x, sw);
+                for c in 0..4 {
+                    let a = lerp(upper[x0][c] as f32, upper[x1][c] as f32, fx);
+                    let b = lerp(lower[x0][c] as f32, lower[x1][c] as f32, fx);
+                    pixel[c] = lerp(a, b, fy).round() as u8;
+                }
             }
         }
     }
     Ok(())
+}
+
+// A u32 source dimension makes both indices representable in u32.
+// The map retains at most 48 KiB (4096 entries, twelve bytes each).
+type HorizontalSample = (u32, u32, f32);
+
+fn horizontal_samples(
+    width: usize, height: usize, step: f64, source_width: usize,
+) -> Option<Vec<HorizontalSample>> {
+    if !(16..=4096).contains(&width) || height < 8 {
+        return None;
+    }
+    let mut map = Vec::new();
+    map.try_reserve_exact(width).ok()?;
+    for x in 0..width {
+        let (x0, x1, fx) = sample(x, step, source_width);
+        map.push((x0 as u32, x1 as u32, fx));
+    }
+    Some(map)
+}
+
+#[inline]
+fn sample_pixel(
+    pixel: &mut [u8; 4], upper: &[[u8; 4]], lower: &[[u8; 4]],
+    x0: usize, x1: usize, fx: f32, fy: f32,
+) {
+    for c in 0..4 {
+        let a = lerp(upper[x0][c] as f32, upper[x1][c] as f32, fx);
+        let b = lerp(lower[x0][c] as f32, lower[x1][c] as f32, fx);
+        pixel[c] = lerp(a, b, fy).round() as u8;
+    }
 }
 
 fn frame_size((width, height): (u32, u32), bytes: usize) -> Option<(usize, usize)> {
@@ -181,5 +226,56 @@ mod tests {
             assert!(blend_rgba(&mut out, &[0; 4], amount).is_err());
         }
         assert_eq!(out, [9; 4]);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn horizontal_samples_preserve_exact_coordinates_and_bounded_admission() {
+    assert_eq!(core::mem::size_of::<HorizontalSample>(), 12);
+    assert!(horizontal_samples(15, 64, 1.0, 15).is_none());
+    assert!(horizontal_samples(16, 7, 1.0, 16).is_none());
+    assert!(horizontal_samples(4097, 16, 1.0, 4097).is_none());
+    for width in [16, 17, 31, 64, 1920, 4096] {
+        for source_width in [1, 2, 13, 16, 31, 641, 1920, 4096] {
+            let step = source_width as f64 / width as f64;
+            let map = horizontal_samples(width, 8, step, source_width).unwrap();
+            assert_eq!(map.len(), width);
+            for (x, &(a, b, f)) in map.iter().enumerate() {
+                let (x0, x1, fx) = sample(x, step, source_width);
+                assert_eq!((a as usize, b as usize, f.to_bits()), (x0, x1, fx.to_bits()));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn mapped_and_scalar_rows_keep_every_channel_and_alpha_byte() {
+    let mut seed = 0x1234_5678_u32;
+    let mut bytes = || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 24) as u8
+    };
+    for source_width in [1, 2, 5, 17, 31, 641] {
+        let upper: Vec<[u8; 4]> = (0..source_width).map(|_| core::array::from_fn(|_| bytes())).collect();
+        let lower: Vec<[u8; 4]> = (0..source_width).map(|_| core::array::from_fn(|_| bytes())).collect();
+        for width in [16, 17, 31, 63, 128, 1920, 4096] {
+            let step = source_width as f64 / width as f64;
+            let map = horizontal_samples(width, 8, step, source_width).unwrap();
+            for fy in [0.0_f32, 0.125, 0.5, 0.75, 1.0] {
+                for (x, &(x0, x1, fx)) in map.iter().enumerate() {
+                    let (a, b, gx) = sample(x, step, source_width);
+                    let mut mapped = [0; 4];
+                    sample_pixel(&mut mapped, &upper, &lower, x0 as usize, x1 as usize, fx, fy);
+                    let expected = core::array::from_fn(|c| {
+                        let u = lerp(upper[a][c] as f32, upper[b][c] as f32, gx);
+                        let l = lerp(lower[a][c] as f32, lower[b][c] as f32, gx);
+                        lerp(u, l, fy).round() as u8
+                    });
+                    assert_eq!(mapped, expected);
+                }
+            }
+        }
     }
 }
