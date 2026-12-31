@@ -677,18 +677,18 @@ fn numeric_paint_methods_resolve_once_per_render_without_caching_failures() {
         })
     };
     let mut methods=PaintNumberMethods::new();
-    assert_eq!(methods.resolve(PaintNumberMethod::Color, || Err::<Class, _>(()), &lookup),Err(()));
-    assert_eq!(methods.resolve(PaintNumberMethod::Color, &find, |_,_,_|Err::<i32,_>(())),Err(()));
+    assert_eq!(methods.resolve(PaintNumberMethod::Color, || Err::<Class, _>(()), lookup),Err(()));
+    assert_eq!(methods.resolve(PaintNumberMethod::Color, find, |_,_,_|Err::<i32,_>(())),Err(()));
     for _ in 0..1000 {
         for (op,id) in [(PaintNumberMethod::Color,1),(PaintNumberMethod::StrokeWidth,2),(PaintNumberMethod::TextSize,3)] {
-            assert_eq!(methods.resolve(op,&find,&lookup),Ok(id));
+            assert_eq!(methods.resolve(op,find,lookup),Ok(id));
         }
     }
     assert_eq!((finds.get(),lookups.get(),drops.get()),(1,3,0));
     drop(methods);
     assert_eq!(drops.get(),1);
     let mut second=PaintNumberMethods::new();
-    assert_eq!(second.resolve(PaintNumberMethod::Color,&find,&lookup),Ok(1));
+    assert_eq!(second.resolve(PaintNumberMethod::Color,find,lookup),Ok(1));
     assert_eq!((finds.get(),lookups.get()),(2,4));
     drop(second);
     assert_eq!(drops.get(),2);
