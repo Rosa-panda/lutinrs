@@ -90,6 +90,7 @@ unsafe extern "C" {
     fn AMediaExtractor_getTrackCount(extractor: *mut Extractor) -> usize;
     fn AMediaExtractor_getTrackFormat(extractor: *mut Extractor, index: usize) -> *mut c_void;
     fn AMediaExtractor_selectTrack(extractor: *mut Extractor, index: usize) -> i32;
+    fn AMediaExtractor_unselectTrack(extractor: *mut Extractor, index: usize) -> i32;
     fn AMediaExtractor_seekTo(extractor: *mut Extractor, time_us: i64, mode: i32) -> i32;
     fn AMediaExtractor_getSampleTrackIndex(extractor: *mut Extractor) -> i32;
     fn AMediaExtractor_getSampleFlags(extractor: *mut Extractor) -> u32;
@@ -810,6 +811,30 @@ impl AacMediaExtractor {
         self.0.select_track(index, c"audio/mp4a-latm")
     }
 
+    // Inspect the video origin before selecting audio. No video decoder or
+    // second parse of the container is needed, regardless of the video codec.
+    pub(super) fn probe_start_us(
+        &mut self,
+        index: usize,
+        mime: &core::ffi::CStr,
+    ) -> Result<i64, MediaContainerError> {
+        self.0.select_track(index, mime)?;
+        let start = self.sample_time_us()?;
+        // SAFETY: this is the only selected track on the live extractor.
+        check("AMediaExtractor_unselectTrack", unsafe {
+            AMediaExtractor_unselectTrack(self.0.raw.as_ptr(), index)
+        })?;
+        self.0.selected = None;
+        self.0.current = None;
+        Ok(start)
+    }
+
+    pub(super) fn sample_time_us(&mut self) -> Result<i64, MediaContainerError> {
+        self.0.signed_sample()?
+            .map(|sample| sample.presentation_time_us)
+            .ok_or(MediaContainerError::InvalidPacket)
+    }
+
     /// Reposition this selected AAC track to the native start position
     /// without reopening the source or consuming the resulting sample.
     /// The returned timestamp is the container's actual sample time.
@@ -862,10 +887,21 @@ impl AacMediaExtractor {
         decoder: &mut NativeAudioCodec,
         wait: std::time::Duration,
     ) -> Result<AacDecodeInput, MediaContainerError> {
+        self.queue_sample_from(decoder, 0, wait)
+    }
+
+    // Keep the first AAC access units even when an MP4 edit list gives
+    // them negative PTS. Only the decoder timeline is rebased, in us.
+    pub(super) fn queue_sample_from(
+        &mut self,
+        decoder: &mut NativeAudioCodec,
+        origin_us: i64,
+        wait: std::time::Duration,
+    ) -> Result<AacDecodeInput, MediaContainerError> {
         if !decoder.accepts_aac_samples() {
             return Err(MediaContainerError::DecoderRequired);
         }
-        let Some(sample) = self.0.current_sample()? else {
+        let Some(sample) = self.0.current_sample_from(origin_us)? else {
             return Ok(AacDecodeInput::EndOfStream);
         };
         // SAFETY: queue_prepared validates capacity and the NDK fills the
@@ -1209,6 +1245,23 @@ impl RegularMediaExtractor {
     }
 
     fn current_sample(&mut self) -> Result<Option<ExtractedSample>, MediaContainerError> {
+        self.current_sample_from(0)
+    }
+
+    fn current_sample_from(&mut self, origin_us: i64) -> Result<Option<ExtractedSample>, MediaContainerError> {
+        let Some(mut sample) = self.signed_sample()? else {
+            return Ok(None);
+        };
+        // Rebase a copy, never the cached timestamp: WouldBlock can retry it.
+        let Some(time) = sample.presentation_time_us.checked_sub(origin_us).filter(|&t| t >= 0) else {
+            self.poisoned = true;
+            return Err(MediaContainerError::InvalidPacket);
+        };
+        sample.presentation_time_us = time;
+        Ok(Some(sample))
+    }
+
+    fn signed_sample(&mut self) -> Result<Option<ExtractedSample>, MediaContainerError> {
         if self.poisoned {
             return Err(MediaContainerError::Poisoned);
         }
@@ -1245,7 +1298,7 @@ impl RegularMediaExtractor {
             return Err(MediaContainerError::InvalidPacket);
         }
         let time = unsafe { AMediaExtractor_getSampleTime(self.raw.as_ptr()) };
-        if time < 0 {
+        if time == -1 { // NDK sentinel for an unavailable sample time.
             self.poisoned = true;
             return Err(MediaContainerError::InvalidPacket);
         }
