@@ -204,13 +204,23 @@ impl Encoding {
         let mut out = buffer(text.len())?;
         match self {
             Self::Utf8 => out.extend_from_slice(text.as_bytes()),
-            Self::Hex | Self::Url => {
+            Self::Hex => {
+                let bytes = text.as_bytes();
+                let mut offset = if bytes.len() >= 64
+                    && bytes[..8].iter().all(|&b| HEX_DECODE[b as usize] <= 15)
+                {
+                    decode_hex_blocks(bytes, &mut out)
+                } else { 0 };
+                if bytes.len() - offset >= 32 {
+                    offset += decode_hex_url_prefix(&bytes[offset..], self, &mut out);
+                }
+                decode_hex_scalar(&bytes[offset..], offset, &mut out)?;
+            }
+            Self::Url => {
                 let bytes = text.as_bytes();
                 let offset = if bytes.len() >= 32 {
                     decode_hex_url_prefix(bytes, self, &mut out)
-                } else {
-                    0
-                };
+                } else { 0 };
                 decode_hex_url_scalar(&bytes[offset..], offset, self, &mut out)?;
             }
             Self::Base64 | Self::Base64Url => decode_base64(text, self, &mut out)?,
@@ -233,6 +243,34 @@ static HEX_DECODE: [u8; 256] = {
     }
     table
 };
+
+// Arithmetic nibble classification in fixed-size blocks is independent
+// of locale, and maps every other byte to the scalar parser's sentinel.
+#[inline]
+fn hex_lane(byte: u8) -> u8 {
+    let decimal = byte.wrapping_sub(b'0');
+    let letter = (byte | 0x20).wrapping_sub(b'a');
+    if decimal <= 9 { decimal } else if letter <= 5 { letter + 10 } else { 255 }
+}
+
+// Keep dense block decoding out of the ordinary scalar/pair path.
+#[inline(never)]
+fn decode_hex_blocks(bytes: &[u8], out: &mut Vec<u8>) -> usize {
+    let mut count = 0;
+    for block in bytes.as_chunks::<64>().0 {
+        let nibbles = block.map(hex_lane);
+        if nibbles.iter().fold(0, |bits, &n| bits | n) > 15 {
+            break;
+        }
+        let mut decoded = [0_u8; 32];
+        for (out, &[high, low]) in decoded.iter_mut().zip(nibbles.as_chunks::<2>().0) {
+            *out = (high << 4) | low;
+        }
+        out.extend_from_slice(&decoded);
+        count += 64;
+    }
+    count
+}
 
 #[inline(never)]
 fn decode_hex_url_prefix(bytes: &[u8], format: Encoding, out: &mut Vec<u8>) -> usize {
@@ -295,6 +333,23 @@ fn decode_hex_url_scalar(
 
 fn hex(b: u8) -> Option<u8> {
     (b as char).to_digit(16).map(|n| n as u8)
+}
+
+// Hex whitespace may separate complete byte pairs only. Keep the original
+// URL scalar path independent and use its exact error order for Hex.
+fn decode_hex_scalar(bytes: &[u8], offset: usize, out: &mut Vec<u8>) -> Result<(), EncodingError> {
+    use EncodingError::*;
+    let mut input = bytes.iter().copied().enumerate().map(|(i, b)| (i + offset, b));
+    while let Some((i, b)) = input.next() {
+        if whitespace(b) { continue; }
+        let high = HEX_DECODE[b as usize];
+        if high > 15 { return Err(InvalidHexDigit(i)); }
+        let (j, b) = input.next().ok_or(UnpairedHexDigit(i))?;
+        let low = HEX_DECODE[b as usize];
+        if low > 15 { return Err(InvalidHexDigit(j)); }
+        out.push((high << 4) | low);
+    }
+    Ok(())
 }
 fn whitespace(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\r' | b'\n')
@@ -614,5 +669,31 @@ fn base64_full_group_decoder_keeps_original_errors_and_offsets() {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn hex_block_lanes_and_fallback_keep_exact_digits_and_positions() {
+    for byte in 0..=255 {
+        assert_eq!(hex_lane(byte), HEX_DECODE[byte as usize]);
+        assert_eq!(hex(byte), (byte as char).to_digit(16).map(|n| n as u8));
+    }
+    for len in [31usize, 32, 63, 64, 65, 127, 128, 129, 257] {
+        for i in 0..len {
+            for bad in [" ", "\t", "\n", "x", "%", "é", "０"] {
+                let mut text = "Ab".repeat(len.div_ceil(2));
+                text.truncate(len);
+                text.replace_range(i..i+1, bad);
+                let mut scalar = Vec::new();
+                let expected = decode_hex_url_scalar(text.as_bytes(), 0, Encoding::Hex, &mut scalar).map(|()| scalar);
+                assert_eq!(Encoding::Hex.decode(&text), expected, "{len} {i} {bad:?}");
+            }
+        }
+        let text = "0123456789ABCDEF".repeat(len.div_ceil(16));
+        let text = &text[..len];
+        let mut expected = Vec::new();
+        let result = decode_hex_url_scalar(text.as_bytes(), 0, Encoding::Hex, &mut expected).map(|()| expected);
+        assert_eq!(Encoding::Hex.decode(text), result);
     }
 }
