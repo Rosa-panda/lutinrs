@@ -18,7 +18,8 @@ pub enum FontTextError {
 // Blocks without surrogates are already valid. Decode one sparse
 // surrogate-containing block (including a possible low surrogate across
 // the boundary), then resume block checks. Dense supplementary text uses
-// the standard decoder for the remainder instead of rescanning every block.
+// adjacent surrogate validation for a long remainder, or the standard
+// decoder for a short one.
 fn valid_font_utf16(units: &[u16]) -> bool {
     const BLOCK: usize = 64;
     let mut remaining = units;
@@ -33,6 +34,9 @@ fn valid_font_utf16(units: &[u16]) -> bool {
             continue;
         }
         if previous_had_surrogate {
+            if remaining.len() >= 256 {
+                return valid_dense_surrogates(remaining);
+            }
             break;
         }
         previous_had_surrogate = true;
@@ -45,6 +49,21 @@ fn valid_font_utf16(units: &[u16]) -> bool {
         remaining = &remaining[count..];
     }
     !char::decode_utf16(remaining.iter().copied()).any(|c| c.is_err())
+}
+
+// A well-formed UTF-16 sequence has a high surrogate exactly before
+// each low surrogate. Compare those neighboring classifications in
+// fixed, independently reducible blocks without decoding scalar values.
+fn valid_dense_surrogates(units: &[u16]) -> bool {
+    let high = |unit: u16| unit & 0xfc00 == 0xd800;
+    let low = |unit: u16| unit & 0xfc00 == 0xdc00;
+    let Some((&first, rest)) = units.split_first() else { return true };
+    if low(first) || units.last().is_some_and(|&last| high(last)) { return false; }
+    let (left, left_tail) = units[..units.len()-1].as_chunks::<64>();
+    let (right, right_tail) = rest.as_chunks::<64>();
+    left.iter().zip(right).all(|(a,b)| {
+        a.iter().zip(b).fold(true, |valid, (&a,&b)| valid & (high(a) == low(b)))
+    }) && left_tail.iter().zip(right_tail).all(|(&a,&b)| high(a) == low(b))
 }
 
 // The input is already valid UTF-8. Each non-continuation byte begins
@@ -292,4 +311,42 @@ fn font_utf16_bmp_block_scan_preserves_strict_surrogate_validation() {
     }
     assert_eq!(FontText::new(&[]), Err(FontTextError::Empty));
     assert_eq!(FontText::new(&vec![0; MAX_UTF16_UNITS+1]), Err(FontTextError::TooLong));
+}
+
+#[cfg(test)]
+#[test]
+fn dense_utf16_adjacency_validation_matches_decoder() {
+    let reference = |units: &[u16]| !char::decode_utf16(units.iter().copied()).any(|c| c.is_err());
+    for n in [0, 1, 63, 64, 65, 127, 128, 129, 255, 256, 257, 1024, MAX_UTF16_UNITS] {
+        let mut units = [0xd83d, 0xde00].repeat(n / 2);
+        if n % 2 == 1 { units.push(0x4e2d); }
+        assert!(valid_dense_surrogates(&units));
+        assert_eq!(valid_font_utf16(&units), reference(&units));
+        for at in [0, 1, 62, 63, 64, 65, 127, 128, 255, 256, n.saturating_sub(1)] {
+            if at >= n { continue; }
+            let original = units[at];
+            for bad in [0x41, 0xd7ff, 0xd800, 0xdbff, 0xdc00, 0xdfff, 0xe000] {
+                units[at] = bad;
+                assert_eq!(valid_dense_surrogates(&units), reference(&units), "len={n}, at={at}");
+                assert_eq!(valid_font_utf16(&units), reference(&units), "len={n}, at={at}");
+            }
+            units[at] = original;
+        }
+    }
+    let mut seed = 239u64;
+    for _ in 0..4096 {
+        let mut units = Vec::new();
+        for _ in 0..512 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            match seed >> 61 {
+                0..=3 => units.extend_from_slice(&[0xd800 | ((seed >> 16) as u16 & 0x3ff), 0xdc00 | (seed as u16 & 0x3ff)]),
+                _ => units.push((seed as u16) & 0x7fff),
+            }
+        }
+        assert!(valid_dense_surrogates(&units));
+        let at = ((seed >> 32) as usize) % units.len();
+        units[at] = (seed >> 16) as u16;
+        assert_eq!(valid_dense_surrogates(&units), reference(&units));
+        assert_eq!(valid_font_utf16(&units), reference(&units));
+    }
 }
