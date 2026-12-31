@@ -53,6 +53,31 @@ fn system_bars(root: &Node) -> SystemBars {
     root.bars
         .unwrap_or_else(|| SystemBars::new(root.background.unwrap_or(0xffffffff)))
 }
+
+// A patch is meaningful only when native layout metrics and theme agree.
+// Avoid constructing a full diff for a screen that must be remounted.
+fn reconcile_plan<'a>(
+    previous: &'a Node, next: &'a Node, same_metrics: bool, config: bool,
+) -> Option<Vec<Op<'a>>> {
+    if !same_metrics || system_bars(previous).dark_icons != system_bars(next).dark_icons {
+        return None;
+    }
+    fn structural(ops: &[Op<'_>]) -> bool {
+        ops.iter().any(|op| match op {
+            Op::Child(_, nested) => structural(nested),
+            Op::Insert(..) | Op::Remove(..) => true,
+            _ => false,
+        })
+    }
+    diff::plan(previous, next).filter(|ops| !(config && structural(ops)))
+}
+
+fn unchanged_mount(previous: &Node, next: &Node, ops: &[Op<'_>], config: bool) -> bool {
+    !config && ops.is_empty()
+        && previous.background == next.background
+        && previous.bars == next.bars
+}
+
 impl State {
     pub(super) fn pointer(&self,id:i32)->bool {
         self.mounted.try_borrow().ok().and_then(|m|m.as_ref().and_then(|(_,root,..)|find(root,id).map(|n|n.pointer && n.enabled))).unwrap_or(false)
@@ -968,11 +993,50 @@ impl<'a, 't> Frame<'a, 't> {
         node.width = -1;
         node.height = -1;
         let metrics = unsafe { env.app_resource_metrics(self.activity) }?;
-        let listener = self.screen.click.local(env)?;
-        let keys = self.screen.keys.local(env)?;
         let bars = system_bars(&node);
         let dark = !bars.dark_icons;
-        let context = self.themed(dark)?;
+        let mounted = &self.screen.layout.mounted;
+        // Read the current font before taking the mount; a failed native
+        // configuration query must not retire the last displayed tree.
+        let old_font = mounted.borrow().as_ref().map(|m| m.3);
+        let scale = if config || old_font.is_none() {
+            unsafe { env.app_configuration(self.activity) }?.font_scale
+        } else {
+            old_font.unwrap_or(1.)
+        };
+        #[cfg(debug_assertions)]
+        bars::check_ids(env, &node);
+        let mut old = mounted.take();
+        let plan = old.as_ref().and_then(|(_, previous, density, font)| {
+            reconcile_plan(previous, &node, *density == metrics.density && *font == scale, config)
+        });
+        if old.as_ref().zip(plan.as_deref()).is_some_and(|((_, previous, ..), ops)| {
+            unchanged_mount(previous, &node, ops, config)
+        }) {
+            // No native setters, bar updates or configuration refreshes.
+            // Preserve the mounted view and advance only its Rust description.
+            drop(plan);
+            let (outer, _, density, font) = old.take().expect("checked mount");
+            mounted.replace(Some((outer, node, density, font)));
+            return Ok(());
+        }
+        // Prepare JNI refs only when a patch or a fresh mount needs them.
+        // None of this changes the displayed tree; restore it if preparation
+        // fails instead of forgetting the previously mounted controls.
+        let prepared = (|| -> Result<_> {
+            let listener = self.screen.click.local(env)?;
+            let keys = self.screen.keys.local(env)?;
+            let context = self.themed(dark)?;
+            Ok((listener, keys, context))
+        })();
+        let (listener, keys, context) = match prepared {
+            Ok(refs) => refs,
+            Err(error) => {
+                drop(plan);
+                mounted.replace(old);
+                return Err(error);
+            }
+        };
         let layout = Layout {
             screen: self.screen,
             j: Jni(env),
@@ -985,36 +1049,14 @@ impl<'a, 't> Frame<'a, 't> {
             config,
             row:false,
         };
-        let mounted = &self.screen.layout.mounted;
-        let old = mounted.take();
-        let scale = if config || old.is_none() {
-            unsafe { env.app_configuration(self.activity) }?.font_scale
-        } else {
-            old.as_ref().map_or(1., |m| m.3)
-        };
-        #[cfg(debug_assertions)]
-        bars::check_ids(env, &node);
         let mut page = None;
-        if let Some((outer, previous, density, font)) = old {
+        if let Some((outer, previous, ..)) = old.as_ref() {
             // Views keep the theme they were created with.
-            let retheme = system_bars(&previous).dark_icons == dark;
-            let plan = diff::plan(&previous, &node);
-            fn structural(ops: &[Op<'_>]) -> bool {
-                ops.iter().any(|op| match op {
-                    Op::Child(_, nested) => structural(nested),
-                    Op::Insert(..) | Op::Remove(..) => true,
-                    _ => false,
-                })
-            }
+            let retheme = system_bars(previous).dark_icons == dark;
             if config {
                 self.screen.layout.icons.borrow_mut().clear();
             }
-            if let Some(ops) = plan.filter(|ops| {
-                density == metrics.density
-                    && font == scale
-                    && !retheme
-                    && !(config && structural(ops))
-            }) {
+            if let Some(ops) = plan {
                 let result = (|| -> Result<()> {
                     let container = outer.local(env)?;
                     if !ops.is_empty() {
@@ -1034,6 +1076,7 @@ impl<'a, 't> Frame<'a, 't> {
                 })();
                 match result {
                     Ok(()) => {
+                        let (outer, _, density, font) = old.take().expect("checked mount");
                         mounted.replace(Some((outer, node, density, font)));
                         return Ok(());
                     }
@@ -1041,11 +1084,12 @@ impl<'a, 't> Frame<'a, 't> {
                 }
             }
             let same = (config || retheme) && previous.key == node.key;
-            page = self.transition(&previous, &node, same);
+            page = self.transition(previous, &node, same);
             if !same {
                 self.hide_keyboard();
             }
         }
+        drop(old);
         self.screen.gesture.set(None);
         self.screen.lists.reset();
         self.screen.actions.reset();
@@ -1092,6 +1136,65 @@ impl<'a, 't> Frame<'a, 't> {
         }
         mounted.replace(Some((global, node, metrics.density, scale)));
         self.paint_bars(mounted.borrow().as_ref().unwrap().0.local(env)?.0.ptr, bars)
+    }
+}
+
+
+#[cfg(test)]
+#[test]
+fn quiet_mount_requires_identical_visuals_metrics_and_no_config_refresh() {
+    let a = Node::column(vec![Node::text("old").id(2)]).key("page");
+    let unchanged = a.clone();
+    let ops = reconcile_plan(&a, &unchanged, true, false).unwrap();
+    assert!(unchanged_mount(&a, &unchanged, &ops, false));
+    assert!(reconcile_plan(&a,&unchanged,false,false).is_none());
+    assert!(!unchanged_mount(&a,&unchanged,&ops,true));
+    let mut changed=a.clone(); changed.children[0].text="new".into();
+    let ops=reconcile_plan(&a,&changed,true,false).unwrap();
+    assert!(!unchanged_mount(&a,&changed,&ops,false));
+    let mut inserted=a.clone(); inserted.children.push(Node::text("new").id(3));
+    assert!(reconcile_plan(&a,&inserted,true,false).is_some());
+    assert!(reconcile_plan(&a,&inserted,true,true).is_none());
+    let mut bar=a.clone(); bar.bars=Some(SystemBars::new(0xffeeeeee));
+    let ops=reconcile_plan(&a,&bar,true,false).unwrap();
+    assert!(!unchanged_mount(&a,&bar,&ops,false));
+    let dark=a.clone().background(0xff000000);
+    assert!(reconcile_plan(&a,&dark,true,false).is_none());
+    let duplicate=Node::column(vec![Node::text("a").id(2),Node::text("b").id(2)]).key("page");
+    let ops=reconcile_plan(&duplicate,&duplicate,true,false).unwrap();
+    assert!(!unchanged_mount(&duplicate,&duplicate,&ops,false));
+}
+
+
+#[cfg(test)]
+#[test]
+fn reconcile_plan_preserves_the_previous_mount_decision_matrix() {
+    fn structural(ops: &[Op<'_>]) -> bool {
+        ops.iter().any(|op| match op {
+            Op::Child(_, nested) => structural(nested),
+            Op::Insert(..) | Op::Remove(..) => true,
+            _ => false,
+        })
+    }
+    let a=Node::column(vec![Node::text("a").id(2),Node::text("b").id(3)]).key("page");
+    let mut text=a.clone(); text.children[0].text="change".into();
+    let mut reordered=a.clone(); reordered.children.swap(0,1);
+    let mut inserted=a.clone(); inserted.children.push(Node::text("c").id(4));
+    let mut bars=a.clone(); bars.bars=Some(SystemBars::new(0xeeeeeeee));
+    let pages=[a.clone(),text,reordered,inserted,bars,a.clone().background(0xff000000),a.clone().key("next")];
+    for previous in &pages {
+        for next in &pages {
+            for same_metrics in [false,true] {
+                for config in [false,true] {
+                    let retheme = system_bars(previous).dark_icons == !system_bars(next).dark_icons;
+                    let old=diff::plan(previous,next).filter(|ops| {
+                        same_metrics && !retheme && !(config && structural(ops))
+                    });
+                    let new=reconcile_plan(previous,next,same_metrics,config);
+                    assert_eq!(old.as_ref().map(Vec::len),new.as_ref().map(Vec::len));
+                }
+            }
+        }
     }
 }
 
