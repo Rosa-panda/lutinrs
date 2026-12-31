@@ -107,14 +107,40 @@ fn same_control_ids(a: &Node, b: &Node) -> bool {
     }
     visit(a,b,&mut 32)
 }
+// Common app-control IDs are small positive integers. A small fixed
+// bitmap records these once without hashing/allocating, while uncommon
+// large IDs retain the original set semantics. Both halves are disjoint.
+#[derive(Default)]
+struct ControlIds {
+    low: [u64; 16],
+    high: HashSet<i32>,
+}
+impl ControlIds {
+    fn insert(&mut self, id: i32) {
+        if id > 0 {
+            let index = (id - 1) as usize;
+            if let Some(word) = self.low.get_mut(index / 64) {
+                *word |= 1 << (index % 64);
+            } else {
+                self.high.insert(id);
+            }
+        }
+    }
+    fn len(&self) -> usize {
+        self.low.iter().map(|word| word.count_ones() as usize).sum::<usize>() + self.high.len()
+    }
+    fn common(&self, other: &Self) -> usize {
+        self.low.iter().zip(&other.low).map(|(a, b)| (a & b).count_ones() as usize).sum::<usize>()
+            + self.high.intersection(&other.high).count()
+    }
+}
+
 // Old clients often wrap every screen in the same anonymous Scroll/Column.
 // Treat a substantially different set of controls as navigation. A stable
 // root key opts out, e.g. a wizard updating a form in place.
 fn navigation(a: &Node, b: &Node) -> bool {
-    fn controls(n: &Node, ids: &mut HashSet<i32>) {
-        if n.id > 0 {
-            ids.insert(n.id);
-        }
+    fn controls(n: &Node, ids: &mut ControlIds) {
+        ids.insert(n.id);
         for child in &n.children {
             controls(child, ids);
         }
@@ -122,15 +148,16 @@ fn navigation(a: &Node, b: &Node) -> bool {
     if a.key.is_some() || same_control_ids(a, b) {
         return false;
     }
-    let (mut left, mut right) = (HashSet::new(), HashSet::new());
+    let (mut left, mut right) = (ControlIds::default(), ControlIds::default());
     controls(a, &mut left);
     controls(b, &mut right);
-    let common = left.intersection(&right).count();
-    let shorter = left.len().min(right.len());
+    let common = left.common(&right);
+    let (left, right) = (left.len(), right.len());
+    let shorter = left.min(right);
     if shorter > 0 {
-        return common * 2 < shorter || (common <= 1 && left.len().max(right.len()) > 4);
+        return common * 2 < shorter || (common <= 1 && left.max(right) > 4);
     }
-    left.len().max(right.len()) > 2
+    left.max(right) > 2
 }
 /// None means install a new screen, including new native input and scroll state.
 pub(crate) fn plan<'a>(old: &'a Node, new: &'a Node) -> Option<Vec<Op<'a>>> {
@@ -556,6 +583,38 @@ fn positional_control_proof_preserves_original_navigation_heuristic() {
     let sparse=Node::column((0..1000).map(|i|Node::space().id(if i%100==0 {1} else {0})).collect());
     assert!(!same_control_ids(&sparse,&sparse));
     assert!(!navigation(&sparse,&sparse));
+}
+
+#[cfg(test)]
+#[test]
+fn small_control_bitmap_and_large_ids_keep_exact_set_semantics() {
+    let controls = |ids: &[i32]| {
+        let mut result = ControlIds::default();
+        for &id in ids { result.insert(id); }
+        result
+    };
+    let set = |ids: &[i32]| ids.iter().copied().filter(|&id| id > 0).collect::<HashSet<_>>();
+    let mut seed = 0u64;
+    for case in 0..2048 {
+        let mut next = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            match seed % 8 {
+                0 => i32::MAX,
+                1 => i32::MIN,
+                2 => 0,
+                _ => ((seed >> 32) % 2050) as i32 - 2,
+            }
+        };
+        let a: Vec<_> = (0..case % 257).map(|_| next()).collect();
+        let b: Vec<_> = (0..case % 113).map(|_| next()).collect();
+        let (la, lb) = (controls(&a), controls(&b));
+        let (ra, rb) = (set(&a), set(&b));
+        assert_eq!((la.len(), lb.len(), la.common(&lb)), (ra.len(), rb.len(), ra.intersection(&rb).count()));
+    }
+    let a = [1, 63, 64, 65, 1023, 1024, 1025, i32::MAX, 1024, 1, 0, -1];
+    let b = [1, 64, 1024, 1025, i32::MAX, 1025, -1];
+    assert_eq!(controls(&a).len(), 8);
+    assert_eq!(controls(&a).common(&controls(&b)), 5);
 }
 
 #[cfg(test)]
