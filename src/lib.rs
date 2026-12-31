@@ -5,6 +5,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod audio;
+pub mod history;
 pub mod task;
 pub mod ui;
 pub mod binding;
