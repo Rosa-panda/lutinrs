@@ -35,9 +35,13 @@ jobs:
         run: cargo +1.100.1 clippy --workspace --locked --all-features --all-targets -- -D warnings
       - name: Compile actual Rust JNI tables for four Android targets
         run: |
+          # 32-bit ABIs (armv7, i686) differ in pointer width, c_long and struct
+          # layout, so every feature set is compiled for every target.
           for target in aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android; do
             cargo +1.100.1 check --locked --lib --no-default-features --target "$target"
-            printf 'Rust JNI table layout compiled: %s\n' "$target"
+            cargo +1.100.1 check --locked --lib --target "$target"
+            cargo +1.100.1 check --locked --lib --all-features --target "$target"
+            printf 'Rust JNI table layout compiled with no, default and all features: %s\n' "$target"
           done
       - name: Android ARM64 library lint (direct native ABI)
         run: cargo +1.100.1 clippy --locked --all-features --target aarch64-linux-android -- -D warnings
@@ -46,4 +50,26 @@ jobs:
         run: cargo +1.100.1 clippy --locked --target aarch64-linux-android -- -D warnings
       - name: Rust-only native Activity compile and lint
         working-directory: examples/native-activity
-        run: cargo +1.100.1 clippy --locked --target aarch64-linux-android -- -D warnings
+        run: |
+          # The emulator workflow builds both fixture features into APKs, so
+          # lint them here too instead of only the default feature set.
+          cargo +1.100.1 clippy --locked --target aarch64-linux-android -- -D warnings
+          cargo +1.100.1 clippy --locked --target aarch64-linux-android --features unmanaged-lifecycle-fixture -- -D warnings
+          cargo +1.100.1 clippy --locked --target aarch64-linux-android --features invalid-bootstrap-fixture -- -D warnings
+  msrv:
+    name: Minimum supported Rust version
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the toolchain named by rust-version
+        run: |
+          msrv=$(sed -n 's/^rust-version = "\([0-9.]*\)"$/\1/p' Cargo.toml)
+          test -n "$msrv"
+          printf 'MSRV=%s\n' "$msrv" >> "$GITHUB_ENV"
+          rustup toolchain install "$msrv" --profile minimal --target aarch64-linux-android
+      - name: Check the workspace with the declared minimum Rust
+        run: |
+          cargo "+$MSRV" check --workspace --locked --all-features --all-targets
+          cargo "+$MSRV" check --locked --lib --all-features --target aarch64-linux-android
