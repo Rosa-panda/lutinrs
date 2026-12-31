@@ -79,6 +79,11 @@ another crate.
 | Keep working off screen, foreground service, notification | `ui::Ui::start_foreground` `ui::foreground::Session` | `foreground_services = [..]` |
 | Record audio, microphone | `audio::VoiceInput` | API 28+, `RECORD_AUDIO` |
 | Play sound | `audio::open_output` | you produce the PCM |
+| Preview an audio selection | `audio::play_pcm16` | worker thread; pass only the selected interleaved frames; stop on pause |
+| Read or write PCM16 WAV | `audio::WavPcm16::read` `audio::write_wav_pcm16` | worker thread; set a byte budget including metadata; no seek required |
+| Draw a waveform | `audio::WaveformIndex` `ui::Canvas::line` | index once on a worker; query visible peaks with the original full sample buffer |
+| Pan or zoom a time axis | `ui::TimelineViewport` `ui::Node::pointer` | use frame boundaries and the same units for pointer coordinates and width |
+| Undo and redo | `history::EditHistory` | commit small immutable snapshots; share large assets separately |
 | Record video, camera | `native::CameraRecording` | feature `media-codec`, `CAMERA` |
 | Encode audio or video, write MP4 | `native::AvcMp4Muxer` `native::AacMp4Muxer` | feature `media-codec` |
 | Scan directories, find duplicate files | `native::inventory_files` `native::analyze_files` | |
