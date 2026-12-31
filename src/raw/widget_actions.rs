@@ -14,6 +14,11 @@ impl Actions {
         for child in &node.children{self.remove(child);}
     }
     pub(super) fn reset(&self){self.editors.borrow_mut().clear();self.changed.borrow_mut().clear();}
+    /// The program replaced this field's text (`Ui::set_text` or a declarative
+    /// patch). A user edit still queued from before, for example an IME commit
+    /// while paused, now describes text that is gone: delivering it would read
+    /// the program's own text back as `App::edited`.
+    pub(super) fn overwritten(&self,id:i32){self.changed.borrow_mut().remove(&id);}
     pub(super) fn deliver(&self,app:&mut dyn App,ui:&Ui)->Update {
         deliver_edit_ids(&self.changed, |id| {
             ui.read(id).map_or(Update::None, |s| app.edited(id,&s,ui))

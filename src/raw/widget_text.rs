@@ -307,6 +307,11 @@ impl<'a, 't> Jni<'a, 't> {
         self.construct_resolved(class, ctor, args)
     }
     pub(super) fn content(&self, p: Obj, n: &Node) -> Result<()> {
+        self.content_written(p, n).map(drop)
+    }
+    /// Like `content`, and reports whether the view's text was replaced
+    /// (`false` when an editor already shows exactly this text).
+    pub(super) fn content_written(&self, p: Obj, n: &Node) -> Result<bool> {
         let s = new_key(self.0, &n.text)?;
         if n.spans.is_empty() {
             if n.on_edit && matches!(n.kind, Kind::Edit) {
@@ -320,10 +325,10 @@ impl<'a, 't> Jni<'a, 't> {
                     c"(Ljava/lang/CharSequence;)Z",
                     obj(live.ptr),
                 )? {
-                    return Ok(());
+                    return Ok(false);
                 }
             }
-            return self.void(p, TEXT, c"setText", c"(Ljava/lang/CharSequence;)V", &[obj(s.ptr)]);
+            return self.void(p, TEXT, c"setText", c"(Ljava/lang/CharSequence;)V", &[obj(s.ptr)]).map(|()| true);
         }
         let rich = self.construct(SPANNABLE, c"(Ljava/lang/CharSequence;)V", &[obj(s.ptr)])?;
         let mut start = 0;
@@ -389,6 +394,7 @@ impl<'a, 't> Jni<'a, 't> {
             c"(Ljava/lang/CharSequence;)V",
             &[obj(rich.ptr)],
         )
+        .map(|()| true)
     }
 }
 
