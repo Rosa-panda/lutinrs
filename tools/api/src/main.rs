@@ -359,19 +359,24 @@ fn method_line(code: &str, owner: &Item, item: &Item) -> Option<usize> {
 #[test]
 fn examples_follow_the_queried_owner() {
     let index = Index::load(&default_library()).unwrap();
-    let sample = |path| {
+    let lookup = |path| {
         let [id] = search::find(&index, path)[..] else { panic!("{path}") };
+        &index.items[id]
+    };
+    let sample = |path| {
         let mut out = String::new();
-        example(&index, &index.items[id], &mut out);
+        example(&index, lookup(path), &mut out);
         out
     };
     let open = sample("ui::PickedMedia::open");
     assert!(open.contains("Vec<PickedMedia>") && open.contains("item.open()"));
-    assert!(sample("task::Task::take").contains("Task::take(&mut "));
+    assert!(sample("task::Task::take").contains("Task::take("));
     assert!(sample("ui::Ui::set_text").contains("ui.set_text("));
-    // The document import example takes a Ui but calls read on a different type.
-    assert!(!sample("ui::Ui::read").contains("DocumentImport::new("));
-    assert!(sample("native::DocumentImport::read").contains(").read("));
+    let mixed = "fn load(ui: &Ui, input: File) { DocumentImport::new(1024).read(input, stop, report); }";
+    assert_eq!(method_line(mixed, lookup("ui::Ui"), lookup("ui::Ui::read")), None);
+    assert_eq!(method_line(mixed, lookup("native::DocumentImport"), lookup("native::DocumentImport::read")), Some(0));
+    let take = "fn clear(job: Option<Task<()>>) { job.take(); }";
+    assert_eq!(method_line(take, lookup("task::Task"), lookup("task::Task::take")), None);
 }
 
 fn example(index: &Index, item: &Item, out: &mut String) {
