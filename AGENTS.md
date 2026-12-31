@@ -138,6 +138,7 @@ another crate.
 | Round trip statistics and jitter, reverse DNS names | `native::net_probe::PingStats::from_samples` `native::net_probe::ptr_name` | feature `socket-io`; local calculations |
 | Capture this phone's traffic, VPN | `ui::Ui::request_vpn` `ui::Ui::start_vpn` `native::tun_relay::TunRelay` | `vpn = true`, feature `socket-io` |
 | Intercept, rewrite, answer or slow down that traffic | `native::tun_relay` `native::tun_relay::RelayHost` | same; decided per connection |
+| DNS of the VPN | `ui::VpnOptions::TUNNEL_DNS` `native::tun_relay::RelayHost::connect_to` `ui::TunnelNetwork::upstream_dns` | with `dns` empty, queries go to `TUNNEL_DNS`; map them to `upstream_dns()` in `connect_to` |
 | Root: capture every interface, send raw packets, firewall per app, rewrite packets | `native::root` `native::root::Root::shared` | package `root_helper`; steps in the module docs |
 | Motion sensors, gyroscope, accelerometer | `native::AppMotionSensors` | events arrive on your Looper thread |
 | Render the whole window yourself | `native::NativeActivityHandler` `rust_native_activity!` | instead of `ui_app!`, not alongside |
