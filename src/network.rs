@@ -526,7 +526,9 @@ pub fn ascii_host(host: &str) -> Result<String> {
 /// ```
 pub fn inspect_tls(host: &str, port: u16) -> Result<TlsReport> {
     let ip = host.parse::<IpAddr>().is_ok();
-    if port == 0 || (!ip && !dns_name(host)) {
+    // Like `check_https`: `127.1` or `0x7f.1` is no DNS name, and the resolver
+    // would quietly turn it into an address.
+    if port == 0 || (!ip && (!dns_name(host) || numeric_alias(host))) {
         return Err(Error::InvalidEndpoint);
     }
     #[cfg(target_os = "android")]
@@ -875,5 +877,22 @@ pub fn post_https(
     {
         let _ = (host, port, authority, resource, media);
         Err(Error::Unsupported)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inspect_tls_refuses_numeric_aliases_like_check_https() {
+        for host in ["127.1", "0x7f.1", "0x7f000001", "123", "1.2.3"] {
+            assert!(matches!(inspect_tls(host, 443), Err(Error::InvalidEndpoint)), "{host}");
+            assert!(matches!(check_https(&format!("https://{host}/"), WebMode::Status, &AtomicBool::new(false)), Err(Error::InvalidUrl)), "{host}");
+        }
+        // Real addresses and names still reach the platform (absent on the host).
+        for host in ["127.0.0.1", "::1", "example.com", "1.example"] {
+            assert!(matches!(inspect_tls(host, 443), Err(Error::Unsupported)), "{host}");
+        }
     }
 }
