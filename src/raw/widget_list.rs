@@ -2,6 +2,7 @@
 //! Only visible rows cross JNI. No Java object or allocation per logical item.
 use super::super::super::{GlobalRefKind, VmGlobalClass};
 use super::*;
+use super::super::widget_row_layout::RowLayout;
 const LIST: &CStr = c"android/widget/ListView";
 const ADAPTER: &CStr = c"android/widget/BaseAdapter";
 const ITEMS: &CStr = c"android/widget/AdapterView";
@@ -25,7 +26,7 @@ struct List {
     adapter: Global,
     count: Cell<i32>,
     at_end: Cell<bool>,
-    dirty: Cell<bool>,
+    row_layout: RowLayout,
     jump: Cell<Option<u32>>,
     height: i32,
     density: f32,
@@ -207,11 +208,10 @@ impl Lists {
         }
     }
     pub(super) fn refresh(&self, j: &Jni<'_, '_>) -> Result<()> {
-        for list in self.current.borrow().iter() {
+        RowLayout::refresh_all(&self.current.borrow(), |list| &list.row_layout, |list| {
             let adapter = list.adapter.local(j.0)?;
-            j.void(adapter.0.ptr, ADAPTER, c"notifyDataSetChanged", c"()V", &[])?;
-        }
-        Ok(())
+            j.void(adapter.0.ptr, ADAPTER, c"notifyDataSetChanged", c"()V", &[])
+        })
     }
     pub(super) fn reset(&self) {
         self.current.borrow_mut().clear();
@@ -224,7 +224,7 @@ impl Lists {
     }
     pub(super) fn clicked(&self, env: &Env<'_>, view: Obj, index: u32) -> Result<Option<i32>> {
         for list in self.current.borrow().iter() {
-            if index < list.count.get() as u32 && same(env, &list.view, view)? {
+            if list.row_layout.accepts(list.count.get(), index) && same(env, &list.view, view)? {
                 return Ok(Some(list.id));
             }
         }
@@ -243,7 +243,7 @@ impl Lists {
         for list in self.current.borrow().iter() {
             // Positions describe the last layout. Do not act on stale rows
             // between notifyDataSetChanged and the next layout pass.
-            if list.dirty.get() { continue; }
+            if list.row_layout.dirty() { continue; }
             let parent = list.view.local(env)?;
             // SAFETY: the installed ListView is an AdapterView, with a single
             // live View argument and an int result (INVALID_POSITION is -1).
@@ -253,7 +253,7 @@ impl Lists {
                 call(env.ptr.as_ptr(), parent.0.ptr.as_ptr(), mid.as_ptr(), [obj(child)].as_ptr())
             };
             if env.exception_pending()? { return Err(Error::PendingException); }
-            if !(0..list.count.get()).contains(&index) { continue; }
+            if index < 0 || !list.row_layout.accepts(list.count.get(), index as u32) { continue; }
             let tag = j.object(child, VIEW, c"getTag", c"()Ljava/lang/Object;")?;
             let integer = c"java/lang/Integer";
             if !unsafe { env.find_class(integer)?.is_instance(tag.ptr) }? { return Ok(None); }
@@ -287,7 +287,7 @@ impl Lists {
             adapter: vm()?.keep_instance(&adapter)?,
             count: Cell::new(count),
             at_end: Cell::new(true),
-            dirty: Cell::new(false),
+            row_layout: RowLayout::default(),
             jump: Cell::new(None),
             height,
             density,
@@ -432,7 +432,7 @@ fn list_event(raw: *mut c_void, receiver: *mut c_void, view: *mut c_void, layout
                             screen: &screen,
                         };
                         if layout {
-                            list.dirty.set(false);
+                            list.row_layout.complete();
                             if let Some(index) = list.jump.take() {
                                 // AbsListView may restore its old anchor during handleDataChanged.
                                 // Reassert an explicit request once after that traversal.
@@ -839,7 +839,7 @@ impl Frame<'_, '_> {
             let adapter = list.adapter.local(self.j.0)?;
             let count = count.min(i32::MAX as u32);
             let old = list.count.replace(count as i32);
-            list.dirty.set(true);
+            list.row_layout.invalidate();
             if count == 0 {
                 list.jump.set(None);
             } else if let Some(index) = list.jump.get() {
@@ -859,7 +859,7 @@ impl Frame<'_, '_> {
                 return Ok(());
             }
             let index = index.min(list.count.get() as u32 - 1);
-            if list.dirty.get() {
+            if list.row_layout.dirty() {
                 list.jump.set(Some(index));
             }
             self.j.void(
