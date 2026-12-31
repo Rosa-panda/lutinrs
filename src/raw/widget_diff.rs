@@ -6,6 +6,16 @@ use std::collections::{HashMap, HashSet};
 
 /// Imperative writes are acknowledged after JNI succeeds. A later declarative
 /// update must compare against what we actually displayed, not a stale value.
+fn text_target(n: &Node, id: i32) -> bool {
+    id > 0 && n.id == id && matches!(n.kind, Kind::Text | Kind::Edit | Kind::Button)
+}
+
+fn write_text(n: &mut Node, text: &str) {
+    n.spans.clear();
+    n.text.clear();
+    n.text.push_str(text);
+}
+
 pub(crate) fn text_written(tree: &mut Node, id: i32, text: &str) -> bool {
     if id > 0 && tree.id == id && matches!(tree.kind, Kind::Text | Kind::Edit | Kind::Button) {
         tree.spans.clear();
@@ -16,6 +26,117 @@ pub(crate) fn text_written(tree: &mut Node, id: i32, text: &str) -> bool {
     tree.children
         .iter_mut()
         .any(|child| text_written(child, id, text))
+}
+
+// Repeated imperative timer/score/status writes need not rescan a stable
+// declaration. Observe a target twice before recording a bounded child
+// path. A few frequently updated labels share a tiny per-mount memo; an
+// extended run of distinct IDs disables it until the next declaration.
+const TEXT_PATH_DEPTH: usize = 16;
+const TEXT_MEMO_SLOTS: usize = 4;
+const TEXT_MISS_LIMIT: u8 = 16;
+const MIN_TEXT_MEMO_NODES: usize = 32;
+
+struct TextPath {
+    indices: [u16; TEXT_PATH_DEPTH],
+    len: usize,
+}
+
+#[derive(Default)]
+enum TextWritePath {
+    #[default]
+    Observe,
+    Ready(TextPath),
+    Uncached,
+}
+
+#[derive(Default)]
+struct TextWriteSlot {
+    id: i32,
+    path: TextWritePath,
+}
+
+#[derive(Default)]
+pub(crate) struct TextWriteMemo {
+    admitted: Option<bool>,
+    slots: [TextWriteSlot; TEXT_MEMO_SLOTS],
+    next: usize,
+    misses: u8,
+}
+
+impl TextWriteMemo {
+    /// Must be called before replacing the declaration. Imperative text,
+    /// count and Canvas updates do not change IDs or child order.
+    pub(crate) fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    pub(crate) fn write(&mut self, tree: &mut Node, id: i32, text: &str) -> bool {
+        if id <= 0 { return false; }
+        if self.misses >= TEXT_MISS_LIMIT
+            || !*self.admitted.get_or_insert_with(|| { let mut remaining = MIN_TEXT_MEMO_NODES; enough_text_nodes(tree, &mut remaining) })
+        {
+            return text_written(tree, id, text);
+        }
+        let Some(slot) = self.slots.iter_mut().find(|slot| slot.id == id) else {
+            self.slots[self.next] = TextWriteSlot { id, path: TextWritePath::Observe };
+            self.next = (self.next + 1) % TEXT_MEMO_SLOTS;
+            self.misses += 1;
+            return text_written(tree, id, text);
+        };
+        self.misses = 0;
+        match &slot.path {
+            TextWritePath::Ready(path) => {
+                let target = path.indices[..path.len].iter().try_fold(&mut *tree, |node, &at| node.children.get_mut(at as usize));
+                if let Some(target) = target.filter(|n| text_target(n, id)) {
+                    write_text(target, text);
+                    true
+                } else {
+                    // Defensive fallback on an unexpected stale path.
+                    slot.path = TextWritePath::Uncached;
+                    text_written(tree, id, text)
+                }
+            }
+            TextWritePath::Uncached => text_written(tree, id, text),
+            TextWritePath::Observe => {
+                let mut indices = [0; TEXT_PATH_DEPTH];
+                let found = write_text_path(tree, id, text, &mut indices, 0, true);
+                slot.path = match found {
+                    Some(Some(len)) => TextWritePath::Ready(TextPath { indices, len }),
+                    _ => TextWritePath::Uncached,
+                };
+                found.is_some()
+            }
+        }
+    }
+}
+
+// One bounded probe per declaration; a small form is already cheap to
+// scan and should not allocate or maintain a path memo.
+fn enough_text_nodes(n: &Node, remaining: &mut usize) -> bool {
+    *remaining = remaining.saturating_sub(1);
+    if n.children.len() >= *remaining { return true; }
+    n.children.iter().any(|child| enough_text_nodes(child, remaining))
+}
+
+// Some(None) means the first eligible node has an unrepresentable path,
+// not that it was absent. Never continue to a later duplicate.
+fn write_text_path(
+    n: &mut Node, id: i32, text: &str, indices: &mut [u16; TEXT_PATH_DEPTH], depth: usize,
+    representable: bool,
+) -> Option<Option<usize>> {
+    if text_target(n, id) {
+        write_text(n, text);
+        return Some((depth <= TEXT_PATH_DEPTH && representable).then_some(depth));
+    }
+    for (at, child) in n.children.iter_mut().enumerate() {
+        let at = u16::try_from(at).ok();
+        if let (Some(slot), Some(at)) = (indices.get_mut(depth), at) { *slot = at; }
+        if let Some(found) = write_text_path(child, id, text, indices, depth + 1, representable && at.is_some()) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 #[derive(Debug)]
@@ -591,4 +712,68 @@ fn aligned_ordered_identity_shortcut_keeps_duplicate_diagnostics() {
     assert!(!aligned_duplicates(&reverse));
     reverse[90] = reverse[7].clone();
     assert!(aligned_duplicates(&reverse));
+}
+
+#[cfg(test)]
+#[test]
+fn text_write_memo_matches_first_eligible_node_and_invalidates_on_remount() {
+    let mut tree = Node::column(vec![
+        Node::row(vec![Node::text("unrelated"), Node::rich([crate::ui::Span::new("first")]).id(7)]),
+        Node::text("second").id(7),
+        Node::button(9, "button"),
+    ]);
+    let mut memo = TextWriteMemo::default();
+    let mut old = tree.clone();
+    for (id,text) in [(7,"one"),(7,"two"),(7,"three"),(9,"four"),(7,"five"),(7,"six"),(42,"missing"),(42,"missing"),(42,"missing")] {
+        assert_eq!(memo.write(&mut tree,id,text),text_written(&mut old,id,text));
+        assert!(diff(&tree,&old).is_empty());
+    }
+    assert_eq!(tree.children[0].children[1].text, "six");
+    assert_eq!(tree.children[1].text, "second");
+
+    // A new declaration has an earlier matching ID and different structure.
+    tree = Node::column(vec![Node::text("new first").id(7), tree]);
+    old = tree.clone();
+    memo.clear();
+    for text in ["new one","new two","new three"] {
+        assert_eq!(memo.write(&mut tree,7,text),text_written(&mut old,7,text));
+        assert!(diff(&tree,&old).is_empty());
+    }
+    assert_eq!(tree.children[0].text,"new three");
+
+    let mut deep = Node::text("deep first").id(7);
+    for _ in 0..40 { deep = Node::column(vec![deep]); }
+    tree = Node::column(vec![deep, Node::text("shallow duplicate").id(7)]);
+    memo.clear();
+    old = tree.clone();
+    for text in ["deep one","deep two","deep three"] {
+        assert_eq!(memo.write(&mut tree,7,text),text_written(&mut old,7,text));
+        assert!(diff(&tree,&old).is_empty());
+    }
+    assert!(memo.slots.iter().any(|slot|slot.id==7 && matches!(slot.path, TextWritePath::Uncached)));
+    assert_eq!(tree.children[1].text,"shallow duplicate");
+}
+
+#[cfg(test)]
+#[test]
+fn text_memo_keeps_four_hot_labels_and_backs_off_after_churn() {
+    let mut small=Node::column((1..=8).map(|id|Node::text("-").id(id)).collect());
+    let mut small_memo=TextWriteMemo::default();
+    for _ in 0..3 { assert!(small_memo.write(&mut small,8,"small")); }
+    assert_eq!(small_memo.admitted,Some(false));
+    assert!(small_memo.slots.iter().all(|slot|slot.id==0));
+
+    let mut root=Node::column((1..=64).map(|id|Node::text("-").id(id)).collect());
+    let mut memo=TextWriteMemo::default();
+    for _ in 0..3 {
+        for id in [61,62,63,64] { assert!(memo.write(&mut root,id,"hot")); }
+    }
+    assert!(memo.slots.iter().all(|slot|matches!(slot.path,TextWritePath::Ready(_))));
+    for id in 1..=32 { assert!(memo.write(&mut root,id,"moving")); }
+    assert_eq!(memo.misses,TEXT_MISS_LIMIT);
+    for _ in 0..3 { assert!(memo.write(&mut root,64,"fallback")); }
+    assert_eq!(root.children[63].text,"fallback");
+    memo.clear();
+    for _ in 0..3 { assert!(memo.write(&mut root,64,"cached again")); }
+    assert!(memo.slots.iter().any(|slot|slot.id==64 && matches!(slot.path,TextWritePath::Ready(_))));
 }
