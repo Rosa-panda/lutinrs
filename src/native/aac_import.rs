@@ -20,10 +20,11 @@ fn invalid(message: &'static str) -> io::Error {
 ///
 /// The result uses the decoder's sample rate and one or two channels. Trims
 /// encoder delay and padding when reported. For video, adds silence or drops
-/// early audio to align with the first video sample; later timestamp gaps are
-/// not reconstructed. An empty video track needs no alignment. A failure to
-/// read a video sample's timestamp is an error. `max_pcm_bytes` bounds both the decoded PCM before
-/// trimming and the aligned result, not Android's internal codec buffers.
+/// early audio to align with the first video timestamp (clamped to zero for
+/// preroll); later timestamp gaps are not reconstructed. An empty video track
+/// needs no alignment. An encrypted or unreadable first sample is an error.
+/// `max_pcm_bytes` bounds both the decoded PCM before trimming and the
+/// aligned result, not Android's internal codec buffers.
 /// Cancellation returns `Interrupted`; stalled decoder polling returns `TimedOut`.
 #[cfg(target_os = "android")]
 #[doc(alias = "m4a")]
