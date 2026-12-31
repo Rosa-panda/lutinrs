@@ -149,18 +149,18 @@ impl Drop for Channel {
 fn receive(mut out: ChildStdout, channel: Weak<Channel>) {
     let mut run = || -> io::Result<()> {
         let mut chunk = vec![0; 256 * 1024];
-        let mut buffer = Vec::new();
+        let mut inbox = Inbox::default();
         loop {
             let n = out.read(&mut chunk)?;
             if n == 0 {
                 return Ok(());
             }
-            buffer.extend_from_slice(&chunk[..n]);
-            while let Some(message) = split(&mut buffer)? {
+            inbox.extend(&chunk[..n]);
+            while let Some(message) = inbox.take()? {
                 let Some(channel) = channel.upgrade() else {
                     return Ok(());
                 };
-                dispatch(&channel, &message)?;
+                dispatch(&channel, message)?;
             }
         }
     };

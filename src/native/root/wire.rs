@@ -167,20 +167,115 @@ pub fn direction(v: u8) -> io::Result<Direction> {
         _ => Err(bad()),
     }
 }
-/// Pop one complete message off the front of `buffer`.
-pub fn split(buffer: &mut Vec<u8>) -> io::Result<Option<Vec<u8>>> {
-    let Some(head) = buffer.get(..4) else {
-        return Ok(None);
-    };
-    let n = u32::from_le_bytes([head[0], head[1], head[2], head[3]]) as usize;
-    if n == 0 || n > MAX {
-        return Err(bad());
+/// Bytes read from the pipe, cut into messages. Messages are handed out by
+/// moving a cursor; consumed bytes are dropped once per `extend`, so a read
+/// holding thousands of small messages costs linear time, not quadratic.
+#[derive(Default)]
+pub struct Inbox {
+    data: Vec<u8>,
+    at: usize,
+}
+impl Inbox {
+    pub fn extend(&mut self, bytes: &[u8]) {
+        if self.at > 0 {
+            self.data.drain(..self.at);
+            self.at = 0;
+        }
+        self.data.extend_from_slice(bytes);
     }
-    if buffer.len() < 4 + n {
-        return Ok(None);
+    /// The next complete message without its length prefix, if one is here.
+    pub fn take(&mut self) -> io::Result<Option<&[u8]>> {
+        let rest = &self.data[self.at..];
+        let Some(head) = rest.get(..4) else {
+            return Ok(None);
+        };
+        let n = u32::from_le_bytes([head[0], head[1], head[2], head[3]]) as usize;
+        if n == 0 || n > MAX {
+            return Err(bad());
+        }
+        if rest.len() < 4 + n {
+            return Ok(None);
+        }
+        let start = self.at + 4;
+        self.at = start + n;
+        Ok(Some(&self.data[start..start + n]))
     }
-    let rest = buffer.split_off(4 + n);
-    let mut message = std::mem::replace(buffer, rest);
-    message.drain(..4);
-    Ok(Some(message))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inbox_cuts_messages_across_reads() {
+        let a = Writer::new(REPLY).u32(7).u8(0).u32(0).bytes(&[]).done();
+        let b = Writer::new(FRAME).bytes(&[1, 2, 3]).done();
+        let mut stream = a.clone();
+        stream.extend_from_slice(&b);
+        let mut inbox = Inbox::default();
+        // Feed byte by byte: no message may appear before it is complete.
+        let mut got = Vec::new();
+        for byte in &stream {
+            inbox.extend(std::slice::from_ref(byte));
+            while let Some(m) = inbox.take().unwrap() {
+                got.push(m.to_vec());
+            }
+        }
+        assert_eq!(got, vec![a[4..].to_vec(), b[4..].to_vec()]);
+        assert!(inbox.take().unwrap().is_none());
+    }
+
+    #[test]
+    fn inbox_rejects_bad_lengths() {
+        let mut inbox = Inbox::default();
+        inbox.extend(&0u32.to_le_bytes());
+        assert!(inbox.take().is_err());
+        let mut inbox = Inbox::default();
+        inbox.extend(&((MAX + 1) as u32).to_le_bytes());
+        assert!(inbox.take().is_err());
+    }
+
+    #[test]
+    fn inbox_is_linear_for_many_small_messages() {
+        // 64k messages in one read: the old split copied the tail each time.
+        let one = Writer::new(VERDICT).u32(1).u32(2).u8(0).bytes(&[]).done();
+        let mut stream = Vec::new();
+        for _ in 0..65536 {
+            stream.extend_from_slice(&one);
+        }
+        let mut inbox = Inbox::default();
+        inbox.extend(&stream);
+        let mut count = 0;
+        while let Some(m) = inbox.take().unwrap() {
+            assert_eq!(m, &one[4..]);
+            count += 1;
+        }
+        assert_eq!(count, 65536);
+        // The consumed bytes are released on the next read.
+        inbox.extend(&one[..2]);
+        assert_eq!(inbox.data.len(), 2);
+    }
+
+    #[test]
+    fn matching_round_trips_and_is_checked() {
+        let m = PacketMatch::outbound()
+            .uid(10123)
+            .protocol(IpProtocol::Tcp)
+            .network("10.0.0.0".parse().unwrap(), 8)
+            .remote_ports(443..=443)
+            .interface("wlan0");
+        let bytes = Writer::new(FIREWALL)
+            .rule(&FirewallRule::new(m, FirewallAction::Reject))
+            .done();
+        let mut r = Reader(&bytes[5..]);
+        let rule = r.rule().unwrap();
+        assert_eq!(rule.action, FirewallAction::Reject);
+        assert_eq!(rule.matching.uid, Some(10123));
+        assert_eq!(rule.matching.remote_ports, Some(443..=443));
+        assert_eq!(rule.matching.interface.as_deref(), Some("wlan0"));
+        // An interface name that could inject iptables options is refused.
+        let evil = PacketMatch::outbound().interface("-j ACCEPT");
+        let bytes = Writer::new(FIREWALL).matching(&evil).done();
+        assert!(Reader(&bytes[5..]).matching().is_err());
+    }
 }

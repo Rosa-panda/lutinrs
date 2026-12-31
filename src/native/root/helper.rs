@@ -366,17 +366,17 @@ fn worker(rules: &Rules) -> io::Result<()> {
         raw: [None, None],
         link: None,
     };
-    let mut buffer = Vec::new();
+    let mut inbox = Inbox::default();
     let mut chunk = vec![0; 256 * 1024];
     // SAFETY: as above.
     while !shared.done.load(Ordering::Acquire) && unsafe { getppid() } == parent {
         match read_some(0, &mut chunk, 250)? {
             None => continue,
             Some(0) => break,
-            Some(n) => buffer.extend_from_slice(&chunk[..n]),
+            Some(n) => inbox.extend(&chunk[..n]),
         }
-        while let Some(m) = split(&mut buffer)? {
-            state.handle(&m)?;
+        while let Some(m) = inbox.take()? {
+            state.handle(m)?;
         }
     }
     shared.done.store(true, Ordering::Release);
