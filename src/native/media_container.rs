@@ -755,14 +755,15 @@ impl<'directory> AtomicAvcAacMp4Muxer<'directory> {
     /// Both lanes must have a complete sample or the staging file is
     /// discarded. A post-publication sync error is not a rollback.
     pub fn finish(self) -> Result<(), AtomicAvcError> {
-        self.finish_with_audio_edit(0, 0)
+        self.finish_with_audio_edit(0, 0, |_| Ok(()))
     }
 
-    // The edit must succeed on the finalized staging inode before publication.
+    // Both the edit and any readback must succeed before publication.
     pub(super) fn finish_with_audio_edit(
         self,
         delay_us: u64,
         duration_us: u64,
+        verify: impl FnOnce(File) -> std::io::Result<()>,
     ) -> Result<(), AtomicAvcError> {
         let Self { writer, stage } = self;
         let mut file = writer.finish().map_err(AtomicAvcError::Finalize)?;
@@ -771,7 +772,7 @@ impl<'directory> AtomicAvcAacMp4Muxer<'directory> {
         {
             return Err(AtomicAvcError::Finalize(MediaContainerError::Unsupported));
         }
-        drop(file);
+        verify(file).map_err(|e| AtomicAvcError::Finalize(e.into()))?;
         stage.commit().map_err(AtomicAvcError::Publish)
     }
 }
@@ -779,6 +780,9 @@ impl<'directory> AtomicAvcAacMp4Muxer<'directory> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ExtractedSample {
     pub len: usize,
+    /// Container presentation time. Negative for samples that an MP4 edit
+    /// list places before the track start (decoder preroll or AAC priming);
+    /// such samples are still needed to decode the ones that follow.
     pub presentation_time_us: i64,
     pub is_sync: bool,
 }
@@ -845,12 +849,13 @@ impl AacMediaExtractor {
     }
 
     pub(super) fn sample_time_us(&mut self) -> Result<i64, MediaContainerError> {
-        self.0.signed_sample()?
+        self.0.current_sample()?
             .map(|sample| sample.presentation_time_us)
             .ok_or(MediaContainerError::InvalidPacket)
     }
 
-    // Remux preroll without weakening the public nonnegative timeline.
+    // The remuxer's AAC media clock starts at the first access unit, not
+    // necessarily at presentation time zero.
     pub(super) fn peek_sample_from(
         &mut self,
         origin_us: i64,
@@ -863,7 +868,7 @@ impl AacMediaExtractor {
         origin_us: i64,
         destination: &mut [u8],
     ) -> Result<Option<ExtractedSample>, MediaContainerError> {
-        self.0.read_sample_from(origin_us, destination)
+        self.0.read_sample(destination, Some(origin_us))
     }
 
     /// Reposition this selected AAC track to the native start position
@@ -907,12 +912,14 @@ impl AacMediaExtractor {
         &mut self,
         destination: &mut [u8],
     ) -> Result<Option<ExtractedSample>, MediaContainerError> {
-        self.0.read_sample(destination)
+        self.0.read_sample(destination, None)
     }
 
     /// Feed one complete unencrypted AAC sample directly into an app AAC
     /// decoder slot, without Rust staging. WouldBlock and failed submissions
     /// keep the extractor's position; the caller still owns decoder EOS.
+    /// A sample with a negative container time (MP4 edit-list priming) is
+    /// refused with `InvalidPacket`; `decode_aac_pcm16` rebases instead.
     pub fn queue_sample(
         &mut self,
         decoder: &mut NativeAudioCodec,
@@ -940,7 +947,8 @@ impl AacMediaExtractor {
         match unsafe {
             decoder.queue_prepared(
                 sample.len,
-                sample.presentation_time_us as u64,
+                u64::try_from(sample.presentation_time_us)
+                    .map_err(|_| MediaContainerError::InvalidPacket)?,
                 wait,
                 |dest| self.0.read_current_into(dest, sample.len),
             )
@@ -1077,17 +1085,29 @@ impl AvcMediaExtractor {
         &mut self,
         destination: &mut [u8],
     ) -> Result<Option<ExtractedSample>, MediaContainerError> {
-        self.0.read_sample(destination)
+        self.0.read_sample(destination, None)
     }
 
     /// Feed directly into the codec-owned input slot. Before submitting, use
     /// the selected track's format to configure the provided AVC decoder.
+    /// A sample with a negative container time (MP4 edit list) is refused
+    /// with `InvalidPacket` without consuming it or poisoning the source.
     pub fn queue_sample(
         &mut self,
         decoder: &mut NativeAvcSurfaceDecoder<'_>,
         wait: std::time::Duration,
     ) -> Result<AvcDecodeInput, MediaContainerError> {
-        let Some(sample) = self.0.current_sample()? else {
+        self.queue_sample_from(decoder, 0, wait)
+    }
+
+    // As for AAC, only decoder input and the returned copy are rebased.
+    pub(super) fn queue_sample_from(
+        &mut self,
+        decoder: &mut NativeAvcSurfaceDecoder<'_>,
+        origin_us: i64,
+        wait: std::time::Duration,
+    ) -> Result<AvcDecodeInput, MediaContainerError> {
+        let Some(sample) = self.0.current_sample_from(origin_us)? else {
             return Ok(AvcDecodeInput::EndOfStream);
         };
         // SAFETY: validated slot capacity and plaintext sample length;
@@ -1095,7 +1115,8 @@ impl AvcMediaExtractor {
         match unsafe {
             decoder.queue_prepared(
                 sample.len,
-                sample.presentation_time_us as u64,
+                u64::try_from(sample.presentation_time_us)
+                    .map_err(|_| MediaContainerError::InvalidPacket)?,
                 wait,
                 |dest| self.0.read_current_into(dest, sample.len),
             )
@@ -1222,16 +1243,14 @@ impl RegularMediaExtractor {
     fn read_sample(
         &mut self,
         destination: &mut [u8],
+        origin_us: Option<i64>,
     ) -> Result<Option<ExtractedSample>, MediaContainerError> {
-        self.read_sample_from(0, destination)
-    }
-
-    fn read_sample_from(
-        &mut self,
-        origin_us: i64,
-        destination: &mut [u8],
-    ) -> Result<Option<ExtractedSample>, MediaContainerError> {
-        let Some(sample) = self.current_sample_from(origin_us)? else {
+        // Match peek_sample: only explicit rebasing requires a nonnegative PTS.
+        let sample = match origin_us {
+            Some(origin) => self.current_sample_from(origin)?,
+            None => self.current_sample()?,
+        };
+        let Some(sample) = sample else {
             return Ok(None);
         };
         if sample.len > destination.len() {
@@ -1283,24 +1302,22 @@ impl RegularMediaExtractor {
         self.current_sample()
     }
 
-    fn current_sample(&mut self) -> Result<Option<ExtractedSample>, MediaContainerError> {
-        self.current_sample_from(0)
-    }
-
+    // Refuse an invalid rebase without poisoning: the native cursor is
+    // still valid, so the caller may skip or retry from another origin.
     fn current_sample_from(&mut self, origin_us: i64) -> Result<Option<ExtractedSample>, MediaContainerError> {
-        let Some(mut sample) = self.signed_sample()? else {
+        let Some(mut sample) = self.current_sample()? else {
             return Ok(None);
         };
         // Rebase a copy, never the cached timestamp: WouldBlock can retry it.
         let Some(time) = sample.presentation_time_us.checked_sub(origin_us).filter(|&t| t >= 0) else {
-            self.poisoned = true;
             return Err(MediaContainerError::InvalidPacket);
         };
         sample.presentation_time_us = time;
         Ok(Some(sample))
     }
 
-    fn signed_sample(&mut self) -> Result<Option<ExtractedSample>, MediaContainerError> {
+    // Inspection and ordinary reads return the original signed container PTS.
+    fn current_sample(&mut self) -> Result<Option<ExtractedSample>, MediaContainerError> {
         if self.poisoned {
             return Err(MediaContainerError::Poisoned);
         }
