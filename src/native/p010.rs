@@ -142,6 +142,11 @@ impl<'a> P010View<'a> {
         output: &mut [u32],
         stride_words: usize,
     ) -> Result<usize, P010Error> {
+        // Complete chroma cells admit a contiguous row loop with no per-pixel
+        // coordinate multiplication. Keep the generic path for partial cells.
+        if self.crop.left & 1 == 0 && self.crop.right & 1 == 0 {
+            return self.even_to_rgba10(matrix, output, stride_words);
+        }
         convert_to_rgba10(
             self.crop,
             matrix,
@@ -156,6 +161,40 @@ impl<'a> P010View<'a> {
                 ]
             },
         )
+    }
+    fn even_to_rgba10(
+        self,
+        matrix: P010RgbaMatrix,
+        output: &mut [u32],
+        stride_words: usize,
+    ) -> Result<usize, P010Error> {
+        let (width, height) = self.dimensions();
+        let output = checked_output(output, width, height, stride_words)?;
+        let required = output.len();
+        let (scale, bias) = matrix.luma_scale_bias();
+        // Plane bounds were validated by new(); subcrop only narrows them.
+        // Each slice covers exactly the active row, including a final
+        // short backing row with no trailing stride padding.
+        for row in 0..height {
+            let ystart = (self.crop.top + row) * self.y.stride_bytes + self.crop.left * 2;
+            let uvstart = ((self.crop.top + row) / 2) * self.uv.stride_bytes + self.crop.left * 2;
+            let dst = row * stride_words;
+            let y = &self.y.bytes[ystart..ystart + width * 2];
+            let uv = &self.uv.bytes[uvstart..uvstart + width * 2];
+            let out = &mut output[dst..dst + width];
+            let (y, _) = y.as_chunks::<4>();
+            let (uv, _) = uv.as_chunks::<4>();
+            let (out, _) = out.as_chunks_mut::<2>();
+            for ((y, uv), out) in y.iter().zip(uv).zip(out) {
+                let [cb, cr] = [sample_word(uv, 0), sample_word(uv, 2)];
+                let offsets = matrix.offsets(cb, cr);
+                for (x, slot) in out.iter_mut().enumerate() {
+                    let luma = scale * i32::from(sample_word(y, x * 2)) + bias;
+                    *slot = pack_luma(luma, offsets);
+                }
+            }
+        }
+        Ok(required)
     }
     /// Convert directly into an exclusive CPU lock on a matching Android
     /// packed RGBA10 allocation, without a temporary RGB frame.
@@ -192,6 +231,26 @@ pub(super) fn check_crop(crop: YuvCrop, width: usize, height: usize) -> Result<(
     Ok(())
 }
 
+fn checked_output(
+    output: &mut [u32],
+    width: usize,
+    height: usize,
+    stride_words: usize,
+) -> Result<&mut [u32], P010Error> {
+    if stride_words < width {
+        return Err(P010Error::InvalidStride);
+    }
+    let required = (height - 1)
+        .checked_mul(stride_words)
+        .and_then(|n| n.checked_add(width))
+        .ok_or(P010Error::LayoutOverflow)?;
+    output
+        .get_mut(..required)
+        .ok_or(P010Error::DestinationTooSmall {
+            required_words: required,
+        })
+}
+
 // Callers have validated the crop and both input plane bounds.
 pub(super) fn convert_to_rgba10(
     crop: YuvCrop,
@@ -202,18 +261,8 @@ pub(super) fn convert_to_rgba10(
     read_chroma: impl Fn(usize, usize) -> [u16; 2],
 ) -> Result<usize, P010Error> {
     let (width, height) = (crop.right - crop.left, crop.bottom - crop.top);
-    if stride_words < width {
-        return Err(P010Error::InvalidStride);
-    }
-    let required = (height - 1)
-        .checked_mul(stride_words)
-        .and_then(|n| n.checked_add(width))
-        .ok_or(P010Error::LayoutOverflow)?;
-    let output = output
-        .get_mut(..required)
-        .ok_or(P010Error::DestinationTooSmall {
-            required_words: required,
-        })?;
+    let output = checked_output(output, width, height, stride_words)?;
+    let required = output.len();
     convert_pixels(crop, matrix, read_luma, read_chroma, |x, row, word| {
         output[row * stride_words + x] = word;
     });
@@ -250,6 +299,12 @@ pub(super) fn convert_to_hardware_rgba10(
         }
     });
     Ok(())
+}
+
+#[inline]
+fn pack_luma(luma: i32, offsets: [i32; 3]) -> u32 {
+    let code = |offset: i32| ((luma + offset) >> 12).clamp(0, 1023) as u32;
+    (3 << 30) | (code(offsets[2]) << 20) | (code(offsets[1]) << 10) | code(offsets[0])
 }
 
 fn convert_pixels(
@@ -299,9 +354,7 @@ fn convert_rows<const ROWS: usize>(
         }
         for lane in 0..ROWS {
             let luma = luma_scale * i32::from(read_luma(absolute, y + lane)) + luma_bias;
-            let code = |offset: i32| ((luma + offset) >> 12).clamp(0, 1023) as u32;
-            let word =
-                (3 << 30) | (code(offsets[2]) << 20) | (code(offsets[1]) << 10) | code(offsets[0]);
+            let word = pack_luma(luma, offsets);
             write_word(x, row + lane, word);
         }
     }
@@ -562,6 +615,60 @@ mod tests {
                             let chroma_rows = (top + height - 1) / 2 - top / 2 + 1;
                             assert_eq!(chroma_reads.get(), chroma_cols * chroma_rows);
                             assert_eq!(packed, reference);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn contiguous_rows_match_generic_conversion_for_all_crop_phases() {
+        let (w, h, stride) = (12, 10, 30);
+        let mut y = vec![0; (h - 1) * stride + w * 2];
+        let mut uv = vec![0; (h / 2 - 1) * stride + w * 2];
+        for (i, bytes) in y.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            bytes.copy_from_slice(&((((i * 173 % 1024) as u16) << 6) | 35).to_le_bytes());
+        }
+        for (i, bytes) in uv.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            bytes.copy_from_slice(&((((i * 257 % 1024) as u16) << 6) | 13).to_le_bytes());
+        }
+        for matrix in [
+            P010RgbaMatrix::Bt601Limited,
+            P010RgbaMatrix::Bt709Limited,
+            P010RgbaMatrix::Bt2020NonConstantLimited,
+            P010RgbaMatrix::Bt601Full,
+            P010RgbaMatrix::Bt709Full,
+            P010RgbaMatrix::Bt2020NonConstantFull,
+        ] {
+            for left in 0..w {
+                for top in 0..h {
+                    for right in left + 1..=w {
+                        for bottom in top + 1..=h {
+                            let crop = YuvCrop { left, top, right, bottom };
+                            let view = P010View::new(w, h, crop,
+                                P010Rows { bytes: &y, stride_bytes: stride },
+                                P010Rows { bytes: &uv, stride_bytes: stride }).unwrap();
+                            let (width, height) = view.dimensions();
+                            let out_stride = width + 3;
+                            let required = (height - 1) * out_stride + width;
+                            let mut actual = vec![0xdeadbeef; required + 3];
+                            let mut expected = actual.clone();
+                            let base_result = convert_to_rgba10(crop, matrix, &mut expected, out_stride,
+                                |x, row| sample_word(&y, row * stride + x * 2),
+                                |x, row| {
+                                    let offset = row * stride + x * 4;
+                                    [sample_word(&uv, offset), sample_word(&uv, offset + 2)]
+                                }).unwrap();
+                            assert_eq!(view.to_rgba10(matrix, &mut actual, out_stride), Ok(base_result));
+                            assert_eq!(actual, expected);
+                            actual.fill(0xdeadbeef);
+                            assert_eq!(view.to_rgba10(matrix, &mut actual[..required - 1], out_stride),
+                                Err(P010Error::DestinationTooSmall { required_words: required }));
+                            assert!(actual.iter().all(|&v| v == 0xdeadbeef));
+                            assert_eq!(view.to_rgba10(matrix, &mut actual, width - 1),
+                                Err(P010Error::InvalidStride));
+                            assert!(actual.iter().all(|&v| v == 0xdeadbeef));
                         }
                     }
                 }
