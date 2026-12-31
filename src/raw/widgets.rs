@@ -234,7 +234,16 @@ impl Platform for Frame<'_, '_> {
         self.start_request(Request::Open, mime, "")
     }
     fn export_document(&self, source: &Path, mime: &str, name: &str) -> bool {
-        let Ok(file) = crate::native::open_regular_beneath(self.files_dir(), source) else {
+        // Below files_dir() symlinks are not followed; any other path the app
+        // can read (cache, external files, shared storage) is opened as is.
+        let file = if source.starts_with(self.files_dir()) {
+            crate::native::open_regular_beneath(self.files_dir(), source)
+        } else {
+            std::fs::File::open(source).and_then(|f| {
+                if f.metadata()?.is_file() { Ok(f) } else { Err(std::io::ErrorKind::InvalidInput.into()) }
+            })
+        };
+        let Ok(file) = file else {
             return false;
         };
         self.start_request(Request::Export(file), mime, name)
@@ -252,8 +261,7 @@ impl Platform for Frame<'_, '_> {
         handoff::fits(text) && self.answer_text(text).map_err(|e| report(self.j.0, &e)).is_ok()
     }
     fn open_settings(&self, action: &str) -> bool {
-        action.starts_with("android.settings.")
-            && self.settings_screen(action).map_err(|e| report(self.j.0, &e)).is_ok()
+        !action.is_empty() && self.settings_screen(action).map_err(|e| report(self.j.0, &e)).is_ok()
     }
     fn notifier(&self) -> crate::ui::Notifier {
         self.poster().map_err(|e| report(self.j.0, &e)).unwrap_or_default()

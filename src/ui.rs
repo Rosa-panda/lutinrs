@@ -555,22 +555,25 @@ impl Ui<'_> {
     pub fn return_text(&self, text: &str) -> bool {
         self.0.return_text(text)
     }
-    /// Open one of Android's settings screens, such as
-    /// `android.settings.SECURITY_SETTINGS`. False if the device has no such screen.
+    /// Start the Activity for an Intent action, usually a settings screen such
+    /// as `android.settings.SECURITY_SETTINGS` (`Settings.ACTION_*`). False if
+    /// no installed Activity handles the action.
     pub fn open_settings(&self, action: &str) -> bool {
         self.0.open_settings(action)
     }
-    /// Launch a system picker on explicit user action. True means dispatched,
+    /// Launch the system picker (`ACTION_OPEN_DOCUMENT`). True means dispatched,
     /// not completed. The result is delivered to `App::document` on the UI thread.
     pub fn open_document(&self, mime: &str) -> bool {
         self.0.open_document(mime)
     }
-    /// Export a regular file below files_dir(), without deleting the source.
+    /// Let the user pick a destination (`ACTION_CREATE_DOCUMENT`) and copy a
+    /// regular file there, without deleting the source. Any readable path works;
+    /// below `files_dir()` symlinks are not followed.
     pub fn export_document(&self, source: &FilePath, mime: &str, suggested_name: &str) -> bool {
         self.0.export_document(source, mime, suggested_name)
     }
-    /// Request consent after a user action. True means dispatched; even an
-    /// existing grant is delivered asynchronously through `App::vpn_permission`.
+    /// Ask Android for VPN consent (`VpnService.prepare`). True means dispatched;
+    /// even an existing grant is delivered asynchronously through `App::vpn_permission`.
     pub fn request_vpn(&self) -> bool {
         self.0.request_vpn()
     }
@@ -603,15 +606,15 @@ impl Ui<'_> {
     pub fn permission_granted(&self, name: &str) -> bool {
         self.0.permission_granted(name)
     }
-    /// Request one manifest-declared Android runtime permission on explicit
-    /// user action. Returns dispatch status, not the grant. See `App::permission`.
+    /// Request one manifest-declared Android runtime permission. Returns
+    /// dispatch status, not the grant. See `App::permission`.
     pub fn request_permission(&self, name: &str) -> bool {
         self.0.request_permission(name)
     }
     pub fn microphone_granted(&self) -> bool {
         self.permission_granted(MICROPHONE)
     }
-    /// Only request following an explicit user action. Never starts capture.
+    /// Request `RECORD_AUDIO`. Does not start capture.
     pub fn request_microphone(&self) -> bool {
         self.request_permission(MICROPHONE)
     }
@@ -700,12 +703,12 @@ impl Ui<'_> {
     pub fn toast(&self, text: &str) {
         self.0.toast(text)
     }
-    /// For a user-initiated copy action in the foreground. Use [`Self::try_copy`]
+    /// Write plain text to the clipboard, ignoring errors. Use [`Self::try_copy`]
     /// if the app needs to tell the user when the write fails.
     pub fn copy(&self, text: &str) {
         let _ = self.try_copy(text);
     }
-    /// Write plain text to the clipboard on an explicit foreground user action.
+    /// Write plain text to the clipboard (`ClipboardManager.setPrimaryClip`).
     /// `Ok(())` means Android's write call returned without an error. This never
     /// reads the clipboard to verify its contents or their availability later.
     ///
