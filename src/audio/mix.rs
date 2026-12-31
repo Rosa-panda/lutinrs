@@ -3,14 +3,18 @@ use std::io;
 /// A complete or trimmed PCM16 clip on the output timeline of [`mix_stereo_pcm16`].
 #[derive(Debug, Clone, Copy)]
 pub struct PcmLayer<'a> {
-    /// Whole interleaved frames. The slice boundaries define the clip's fades.
+    /// Whole interleaved source frames. Keep the same slice across clip splits.
     pub samples: &'a [i16],
     /// One for mono (copied to both sides), two for stereo (left, right).
     pub channels: u16,
     /// Source frames per second, before resampling.
     pub sample_rate: u32,
-    /// Output frame at which the first source frame plays.
+    /// Output frame at which the trimmed clip starts playing.
     pub start: u64,
+    /// Frames to skip in the resampled source, at the output rate.
+    pub offset: u64,
+    /// Maximum output frames to keep after `offset`, or `None` for the rest.
+    pub length: Option<u64>,
     /// Finite, nonnegative linear multiplier. `1.0` preserves the level.
     pub gain: f32,
     /// Linear balance from `-1.0` (left only) to `1.0` (right only).
@@ -26,9 +30,11 @@ pub struct PcmLayer<'a> {
 ///
 /// `rate` is the output rate in Hz and `start` is the first output frame. To render
 /// in blocks, keep the same layers and advance `start` by `output.len() / 2` per call.
-/// A layer lasts `ceil(source_frames * rate / sample_rate)` output frames. Linear
-/// interpolation holds the last source frame at the right edge. Where linear fades
-/// overlap, the lower gain wins. Only the final sum is rounded and saturated.
+/// Each source resamples to `ceil(source_frames * rate / sample_rate)` frames
+/// by linear interpolation, holding its last frame at the right edge. `offset`
+/// and `length` trim that result without resetting the interpolation phase.
+/// Fades run from the trimmed clip edges; where they overlap, the lower gain wins.
+/// Only the final sum is rounded and saturated.
 ///
 /// No Android API, permissions or Cargo features are required. Returns
 /// [`io::ErrorKind::InvalidInput`] without changing `output` for zero rates,
@@ -89,16 +95,21 @@ impl PcmLayer<'_> {
             return;
         }
 
-        // Use wide integers for timeline ends and for the exact source position
-        // at the intersection. Neither a seek nor a block boundary resets phase.
+        // Measure phase from the untrimmed source in units of 1/rate source
+        // frames. A cut limits playback, not the samples used for interpolation.
         let channels = usize::from(self.channels);
         let first = start.max(block_start);
-        let phase = (first - start) * u128::from(self.sample_rate);
-        let span = (self.samples.len() / channels) as u128 * u128::from(rate);
-        if phase >= span {
+        let offset = u128::from(self.offset);
+        let source_rate = u128::from(self.sample_rate);
+        let phase = (offset + (first - start)) * source_rate;
+        let mut end_phase = (self.samples.len() / channels) as u128 * u128::from(rate);
+        if let Some(length) = self.length {
+            end_phase = end_phase.min((offset + u128::from(length)) * source_rate);
+        }
+        if phase >= end_phase {
             return;
         }
-        let end = start + span.div_ceil(u128::from(self.sample_rate));
+        let end = start + (end_phase.div_ceil(source_rate) - offset);
         let last = end.min(block_end);
         let target = &mut block[(first - block_start) as usize..(last - block_start) as usize];
         let mut source = (phase / u128::from(rate)) as u64;
@@ -150,6 +161,8 @@ mod tests {
             channels: 1,
             sample_rate: 48_000,
             start: 0,
+            offset: 0,
+            length: None,
             gain: 1.0,
             pan: 0.0,
             fade_in: 0,
@@ -212,6 +225,42 @@ mod tests {
         let mut out = [9; 12];
         mix_stereo_pcm16(&[layer], 96_000, 0, &mut out).unwrap();
         assert_eq!(out, [0, 0, 0, 150, 0, 300, 0, 300, 0, 150, 0, 0]);
+
+        let trimmed = PcmLayer {
+            samples: &[600; 5],
+            offset: 1,
+            length: Some(6),
+            ..layer
+        };
+        let mut cropped = [9; 12];
+        mix_stereo_pcm16(&[trimmed], 96_000, 0, &mut cropped).unwrap();
+        assert_eq!(cropped, out);
+    }
+
+    #[test]
+    fn splitting_between_source_frames_preserves_resampling_phase() {
+        let clip = PcmLayer {
+            sample_rate: 44_100,
+            start: 7,
+            ..mono(&[0, 160, 320, 480, 640, 800])
+        };
+        let parts = [
+            PcmLayer {
+                length: Some(3),
+                ..clip
+            },
+            PcmLayer {
+                start: clip.start + 3,
+                offset: 3,
+                ..clip
+            },
+        ];
+        let mut whole = [0; 16];
+        let mut split = [9; 16];
+        mix_stereo_pcm16(&[clip], 48_000, clip.start, &mut whole).unwrap();
+        mix_stereo_pcm16(&parts, 48_000, clip.start, &mut split).unwrap();
+        assert_eq!(split[3 * 2], 441);
+        assert_eq!(split, whole);
     }
 
     #[test]
