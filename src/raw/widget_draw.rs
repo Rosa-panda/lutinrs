@@ -123,34 +123,38 @@ fn render_enum<T, E>(
         slot @ None => slot.insert(load()?),
     })
 }
-// Numeric properties can change for every chart point. Resolve their public
-// Paint methods only when first used in this render; the class local stays
-// live with the IDs, and no property write or exception check is omitted.
+// Numeric and enum properties can alternate for every chart point.
+// Resolve their public Paint methods only when first used in this render;
+// the class local stays live, and every original write/exception check remains.
 #[derive(Clone, Copy)]
-enum PaintNumberMethod {
+enum PaintMethod {
     Color,
     StrokeWidth,
     TextSize,
+    Style,
+    TextAlign,
 }
-impl PaintNumberMethod {
+impl PaintMethod {
     fn descriptor(self) -> (&'static CStr, &'static CStr) {
         match self {
             Self::Color => (c"setColor", c"(I)V"),
             Self::StrokeWidth => (c"setStrokeWidth", c"(F)V"),
             Self::TextSize => (c"setTextSize", c"(F)V"),
+            Self::Style => (c"setStyle", c"(Landroid/graphics/Paint$Style;)V"),
+            Self::TextAlign => (c"setTextAlign", c"(Landroid/graphics/Paint$Align;)V"),
         }
     }
 }
-struct PaintNumberMethods<C, M> {
+struct PaintMethods<C, M> {
     class: Option<C>,
-    methods: [Option<M>; 3],
+    methods: [Option<M>; 5],
 }
-impl<C, M: Copy> PaintNumberMethods<C, M> {
+impl<C, M: Copy> PaintMethods<C, M> {
     fn new() -> Self {
-        Self { class: None, methods: [None; 3] }
+        Self { class: None, methods: [None; 5] }
     }
     fn resolve<E>(
-        &mut self, op: PaintNumberMethod, find: impl FnOnce() -> std::result::Result<C, E>,
+        &mut self, op: PaintMethod, find: impl FnOnce() -> std::result::Result<C, E>,
         lookup: impl FnOnce(&C, &CStr, &CStr) -> std::result::Result<M, E>,
     ) -> std::result::Result<M, E> {
         let slot = &mut self.methods[op as usize];
@@ -246,15 +250,15 @@ impl<'a, 't> Jni<'a, 't>{
         let ok=unsafe {addr_of!((*table).call_boolean_method_a).read().ok_or(Error::MissingFunction("CallBooleanMethodA"))?(env.ptr.as_ptr(),p.as_ptr(),mid.as_ptr(),&arg)};
         if env.exception_pending()? {return Err(Error::PendingException);}Ok(ok!=0)
     }
-    fn paint_style(&self, p: Obj, stroke: bool, styles: &mut [Option<OwnedRef<'a, 't>>; 2]) -> Result<()> {
+    fn paint_style(&self, p: Obj, stroke: bool, styles: &mut [Option<OwnedRef<'a, 't>>; 2], methods: &mut PaintMethods<LocalClass<'a, 't>, Obj>) -> Result<()> {
         let style = render_enum(&mut styles[usize::from(stroke)], || {
             let name = new_key(self.0, if stroke { "STROKE" } else { "FILL" })?;
             self.static_object(c"android/graphics/Paint$Style", c"valueOf",
                 c"(Ljava/lang/String;)Landroid/graphics/Paint$Style;", &[obj(name.ptr)])
         })?;
-        self.void(p, PAINT, c"setStyle", c"(Landroid/graphics/Paint$Style;)V", &[obj(style.ptr)])
+        self.paint_property(methods, p, PaintMethod::Style, obj(style.ptr))
     }
-    fn paint_align(&self, p: Obj, align: Align, aligns: &mut [Option<OwnedRef<'a, 't>>; 3]) -> Result<()> {
+    fn paint_align(&self, p: Obj, align: Align, aligns: &mut [Option<OwnedRef<'a, 't>>; 3], methods: &mut PaintMethods<LocalClass<'a, 't>, Obj>) -> Result<()> {
         let (slot, name) = match align {
             Align::Left => (0, "LEFT"),
             Align::Center => (1, "CENTER"),
@@ -269,7 +273,7 @@ impl<'a, 't> Jni<'a, 't>{
                 &[obj(name.ptr)],
             )
         })?;
-        self.void(p, PAINT, c"setTextAlign", c"(Landroid/graphics/Paint$Align;)V", &[obj(value.ptr)])
+        self.paint_property(methods, p, PaintMethod::TextAlign, obj(value.ptr))
     }
     fn path_verb(
         &self, cache: &mut PathMethods<LocalClass<'a, 't>, Obj>, path: Obj,
@@ -287,9 +291,9 @@ impl<'a, 't> Jni<'a, 't>{
             |class, name, sig| method_id(self.0, class, name, sig, "UI method"))?;
         self.call_resolved_void(canvas, method, args)
     }
-    fn paint_number(
-        &self, cache: &mut PaintNumberMethods<LocalClass<'a, 't>, Obj>, paint: Obj,
-        op: PaintNumberMethod, arg: JValue,
+    fn paint_property(
+        &self, cache: &mut PaintMethods<LocalClass<'a, 't>, Obj>, paint: Obj,
+        op: PaintMethod, arg: JValue,
     ) -> Result<()> {
         let method = cache.resolve(op, || self.0.find_class(PAINT),
             |class, name, sig| method_id(self.0, class, name, sig, "UI method"))?;
@@ -307,7 +311,7 @@ impl<'a, 't> Jni<'a, 't>{
         }
         let mut styles = [None, None];
         let mut aligns = [None, None, None];
-        let mut paint_numbers = PaintNumberMethods::new();
+        let mut paint_methods = PaintMethods::new();
         let mut color=None; let mut width=0.;let mut stroke=false;
         let mut text_align = Align::Left; // Android's default for a new Paint.
         let mut text_size = None; // One new Paint per render; no cross-frame state.
@@ -321,9 +325,9 @@ impl<'a, 't> Jni<'a, 't>{
                 Shape::Lines(_,c,w)|Shape::Path(_,Paint::Stroke{color:c,width:w})=>(*c,Some(*w)),
                 Shape::Path(_,Paint::Fill(c))|Shape::Text(_,_,_,c,_)|Shape::Circle(_,_,c)|Shape::Rect(_,_,c)=>(*c,None),
             };
-            if color!=Some(c){self.paint_number(&mut paint_numbers,p,PaintNumberMethod::Color,int(c as i32))?;color=Some(c);}
-            if let Some(w)=w {if w!=width {self.paint_number(&mut paint_numbers,p,PaintNumberMethod::StrokeWidth,float(w))?;width=w;}}
-            if stroke!=w.is_some(){stroke=w.is_some();self.paint_style(p,stroke,&mut styles)?;}
+            if color!=Some(c){self.paint_property(&mut paint_methods,p,PaintMethod::Color,int(c as i32))?;color=Some(c);}
+            if let Some(w)=w {if w!=width {self.paint_property(&mut paint_methods,p,PaintMethod::StrokeWidth,float(w))?;width=w;}}
+            if stroke!=w.is_some(){stroke=w.is_some();self.paint_style(p,stroke,&mut styles,&mut paint_methods)?;}
             match shape {
                 Shape::Lines(v,..) if v.len()==4=>self.canvas_shape(&mut canvas_methods,canvas,CanvasMethod::Line,&[float(v[0]),float(v[1]),float(v[2]),float(v[3]),obj(p)])?,
                 Shape::Lines(v,..)=>{
@@ -347,7 +351,7 @@ impl<'a, 't> Jni<'a, 't>{
                 Shape::Circle((x,y),r,_)=>self.canvas_shape(&mut canvas_methods,canvas,CanvasMethod::Circle,&[float(x),float(y),float(r),obj(p)])?,
                 Shape::Text((x, y), s, size, _, align) => {
                     if text_align != align {
-                        self.paint_align(p, align, &mut aligns)?;
+                        self.paint_align(p, align, &mut aligns, &mut paint_methods)?;
                         text_align = align;
                     }
                     let t=new_key(self.0,&s)?;
@@ -359,7 +363,7 @@ impl<'a, 't> Jni<'a, 't>{
                         // SAFETY: a live frame-local Activity Context, retained by its screen.
                         unsafe { self.0.app_sp_to_px(context.0.ptr, sp) }
                     })? {
-                        self.paint_number(&mut paint_numbers,p,PaintNumberMethod::TextSize,float(scaled))?;
+                        self.paint_property(&mut paint_methods,p,PaintMethod::TextSize,float(scaled))?;
                     }
                     self.canvas_shape(&mut canvas_methods,canvas,CanvasMethod::Text,&[obj(t.ptr),float(x),float(y),obj(p)])?;
                 }
@@ -673,7 +677,7 @@ fn canvas_sp_uses_nonlinear_platform_pixels_and_keeps_per_render_cache() {
 
 #[cfg(test)]
 #[test]
-fn numeric_paint_methods_resolve_once_per_render_without_caching_failures() {
+fn paint_methods_resolve_once_per_render_without_caching_failures() {
     use std::cell::Cell;
     use std::rc::Rc;
     struct Class(Rc<Cell<usize>>);
@@ -693,23 +697,27 @@ fn numeric_paint_methods_resolve_once_per_render_without_caching_failures() {
             (b"setColor",b"(I)V")=>1,
             (b"setStrokeWidth",b"(F)V")=>2,
             (b"setTextSize",b"(F)V")=>3,
-            _=>panic!("unexpected numeric Paint descriptor"),
+            (b"setStyle",b"(Landroid/graphics/Paint$Style;)V")=>4,
+            (b"setTextAlign",b"(Landroid/graphics/Paint$Align;)V")=>5,
+            _=>panic!("unexpected Paint descriptor"),
         })
     };
-    let mut methods=PaintNumberMethods::new();
-    assert_eq!(methods.resolve(PaintNumberMethod::Color, || Err::<Class, _>(()), lookup),Err(()));
-    assert_eq!(methods.resolve(PaintNumberMethod::Color, find, |_,_,_|Err::<i32,_>(())),Err(()));
+    let mut methods=PaintMethods::new();
+    assert_eq!(methods.resolve(PaintMethod::Color, || Err::<Class, _>(()), lookup),Err(()));
+    assert_eq!(methods.resolve(PaintMethod::Color, find, |_,_,_|Err::<i32,_>(())),Err(()));
+    assert_eq!(methods.resolve(PaintMethod::Style, find, |_,_,_|Err::<i32,_>(())),Err(()));
+    assert_eq!(methods.resolve(PaintMethod::TextAlign, find, |_,_,_|Err::<i32,_>(())),Err(()));
     for _ in 0..1000 {
-        for (op,id) in [(PaintNumberMethod::Color,1),(PaintNumberMethod::StrokeWidth,2),(PaintNumberMethod::TextSize,3)] {
+        for (op,id) in [(PaintMethod::Color,1),(PaintMethod::StrokeWidth,2),(PaintMethod::TextSize,3),(PaintMethod::Style,4),(PaintMethod::TextAlign,5)] {
             assert_eq!(methods.resolve(op,find,lookup),Ok(id));
         }
     }
-    assert_eq!((finds.get(),lookups.get(),drops.get()),(1,3,0));
+    assert_eq!((finds.get(),lookups.get(),drops.get()),(1,5,0));
     drop(methods);
     assert_eq!(drops.get(),1);
-    let mut second=PaintNumberMethods::new();
-    assert_eq!(second.resolve(PaintNumberMethod::Color,find,lookup),Ok(1));
-    assert_eq!((finds.get(),lookups.get()),(2,4));
+    let mut second=PaintMethods::new();
+    assert_eq!(second.resolve(PaintMethod::Color,find,lookup),Ok(1));
+    assert_eq!((finds.get(),lookups.get()),(2,6));
     drop(second);
     assert_eq!(drops.get(),2);
 }
