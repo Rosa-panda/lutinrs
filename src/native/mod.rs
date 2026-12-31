@@ -49,6 +49,8 @@ mod local_time;
 pub use local_time::LocalTime;
 mod document_import;
 pub use document_import::DocumentImport;
+mod subtitles;
+pub use subtitles::{parse_srt, write_srt, SubtitleCue};
 mod event;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 mod event_counter;
