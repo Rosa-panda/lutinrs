@@ -1,6 +1,14 @@
 use std::io::{self, ErrorKind};
 
+pub(super) mod edit;
+
 const AAC_FRAMES: usize = 1024;
+// AOSP C2SoftAacEnc opens FDK with the default modules. In libAACenc/src,
+// aacenc_lib.cpp's DELAY_AAC is 1024 + 576; metadata_main.cpp's
+// FDK_MetadataEnc_Init adds 448 to reach the next frame boundary even in
+// metadata mode 0. Codec2 copies confBuf but not nDelay and stamps the first
+// output with the first input PTS. This is NOT a general AAC-LC constant.
+const C2_LC_DELAY: usize = 2 * AAC_FRAMES;
 
 /// Encode interleaved mono or stereo PCM16 as a single AAC-LC track in an M4A file.
 ///
@@ -10,9 +18,11 @@ const AAC_FRAMES: usize = 1024;
 /// `create_new(true)` for a new destination. Discard the file on any error.
 ///
 /// The encoder uses the input sample rate (standard AAC rates through 48 kHz)
-/// and requests up to 64 kbit/s per channel. The first audio packet starts at
-/// zero. Encoder priming and padding can make playback longer than the input;
-/// this is not a gapless export.
+/// and requests up to 64 kbit/s per channel. For reported priming or the
+/// Android Codec2 software AAC-LC encoder, a standard MP4 edit starts playback
+/// at the first input frame. Decoder preroll stays in the file and may have
+/// negative timestamps. Unknown delay, other muxer layouts, rounding or players
+/// ignoring edits can leave priming or padding. This is not a gapless guarantee.
 ///
 /// Both callbacks run on the calling thread. `progress` reports cumulative PCM
 /// frames accepted by the encoder, not completion of the file. Cancellation
@@ -75,15 +85,22 @@ pub fn encode_aac_m4a(
     let pcm =
         unsafe { std::slice::from_raw_parts(samples.as_ptr().cast::<u8>(), size_of_val(samples)) };
     let total = pcm.len() / stride;
-    // Some Android AAC encoders do not flush a partial access unit on EOS.
-    // Complete it with silence, never counted as input progress.
-    let padded = total.next_multiple_of(AAC_FRAMES);
+    let android_c2 = encoder
+        .component_name()
+        .ok()
+        .flatten()
+        .is_some_and(|name| name.as_c_str() == c"c2.android.aac.encoder");
+    // Android 15 C2SoftAacEnc does not flush the FDK delay line on empty
+    // EOS. Also cover clips shorter than the delay, before we have a format.
+    // Neither the partial unit nor the drain silence counts as input progress.
+    let padded = total.next_multiple_of(AAC_FRAMES) + if android_c2 { C2_LC_DELAY } else { 0 };
     let mut submitted = 0;
     let mut slot_frames = AAC_FRAMES;
     let mut sent_eos = false;
     let mut file = Some(file);
     let mut muxer = None;
     let mut csd = Vec::new();
+    let mut reported_delay = None;
     let mut delay_frames = 0;
     let mut timeline = Timeline::default();
     let mut last_submit = Instant::now();
@@ -148,6 +165,9 @@ pub fn encode_aac_m4a(
                         "AAC encoder changed the track configuration",
                     ));
                 }
+                if timeline.first.is_none() {
+                    reported_delay = format.int(c"encoder-delay").or(reported_delay);
+                }
                 if next.is_empty() {
                     continue;
                 }
@@ -159,7 +179,6 @@ pub fn encode_aac_m4a(
                             "expected AAC-LC configuration",
                         ));
                     }
-                    delay_frames = format.int(c"encoder-delay").unwrap_or(0).max(0) as usize;
                     muxer = Some(AacMp4Muxer::new(file, &format).map_err(io::Error::other)?);
                     csd = next;
                 }
@@ -173,10 +192,24 @@ pub fn encode_aac_m4a(
                             "AAC encoder did not provide a track format with csd-0",
                         )
                     })?;
-                    let pts = timeline.packet(info.presentation_time_us)?;
-                    track
-                        .write_sample(packet.bytes(), pts, true)
-                        .map_err(io::Error::other)?;
+                    // The standard two-byte LC config has frameLengthFlag = 0.
+                    let c2_lc = android_c2 && csd.len() == 2 && csd[1] & 7 == 0;
+                    if timeline.first.is_none() {
+                        delay_frames = priming(
+                            c2_lc,
+                            reported_delay,
+                            info.presentation_time_us,
+                            sample_rate,
+                        );
+                    }
+                    // Newer C2 revisions also drain on EOS. Consume those packets
+                    // but don't extend the file with our own extra silence.
+                    if !c2_lc || timeline.packets < (total + delay_frames).div_ceil(AAC_FRAMES) {
+                        let pts = timeline.packet(info.presentation_time_us)?;
+                        track
+                            .write_sample(packet.bytes(), pts, true)
+                            .map_err(io::Error::other)?;
+                    }
                 }
                 // EOS can be on the last real access unit or on a separate empty buffer.
                 packet.release().map_err(io::Error::other)?;
@@ -200,7 +233,25 @@ pub fn encode_aac_m4a(
     if super::mp4_explicit_track_end_supported() {
         muxer.end_at(end).map_err(io::Error::other)?;
     }
-    muxer.finish().map_err(io::Error::other)?.sync_all()?;
+    let mut file = muxer.finish().map_err(io::Error::other)?;
+    check_cancel()?;
+    if delay_frames != 0 {
+        // Do not apply an edit to a stream too short to cover the whole input.
+        let needed = total + delay_frames;
+        if timeline.packets >= needed.div_ceil(AAC_FRAMES) && end >= time_us(needed, sample_rate)? {
+            edit::apply(
+                &mut file,
+                time_us(delay_frames, sample_rate)? as u64,
+                time_us(total, sample_rate)? as u64,
+            )?;
+        } else if android_c2 {
+            return Err(io::Error::new(
+                ErrorKind::UnexpectedEof,
+                "AAC encoder did not drain the input tail",
+            ));
+        }
+    }
+    file.sync_all()?;
     check_cancel()
 }
 
@@ -249,10 +300,27 @@ fn time_us(frames: usize, sample_rate: u32) -> io::Result<i64> {
     })
 }
 
+fn priming(c2_lc: bool, reported: Option<i32>, first: i64, rate: u32) -> usize {
+    // MediaFormat.KEY_ENCODER_DELAY counts decoded frames, not samples
+    // across all channels. A negative PTS relative to our zero input origin
+    // can describe the same delay; never add the two. Explicit zero wins.
+    match reported {
+        Some(frames) => frames.max(0) as usize,
+        None if first < 0 => {
+            let frames =
+                (u128::from(first.unsigned_abs()) * u128::from(rate) + 500_000) / 1_000_000;
+            i32::try_from(frames).unwrap_or(0) as usize
+        }
+        None if c2_lc && first == 0 => C2_LC_DELAY,
+        None => 0,
+    }
+}
+
 #[derive(Default)]
 struct Timeline {
     first: Option<i64>,
     last: i64,
+    packets: usize,
 }
 
 impl Timeline {
@@ -272,28 +340,27 @@ impl Timeline {
         } else {
             self.first = Some(pts);
         }
+        self.packets += 1;
         Ok(self.last)
     }
 
     fn end(&self, frames: usize, delay: usize, rate: u32) -> io::Result<i64> {
-        let first = self.first.ok_or_else(|| {
+        self.first.ok_or_else(|| {
             io::Error::new(
                 ErrorKind::UnexpectedEof,
                 "AAC encoder returned no audio packets",
             )
         })?;
-        // Some encoders expose delay in the format, some in negative PTS.
-        // Do not count it twice or cut off a flush packet for unreported delay.
-        let priming = time_us(delay, rate)?.max(first.saturating_neg());
-        let end = time_us(frames, rate)?.saturating_add(priming);
+        let end = time_us(frames + delay, rate)?;
         let full = self
             .last
             .checked_add(time_us(AAC_FRAMES, rate)?)
             .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "AAC end timestamp overflow"))?;
         // A one-microsecond rounding difference at the input boundary can
         // otherwise turn the last delayed access unit into a zero-tick sample.
-        Ok(if end - self.last >= time_us(1, rate)? {
-            end.min(full)
+        let frame = time_us(1, rate)?;
+        Ok(if end - self.last >= frame && end - full < frame {
+            end
         } else {
             full
         })
@@ -308,6 +375,23 @@ mod tests {
     fn small_slots_never_split_a_stereo_frame() {
         assert_eq!(frames_in_slot(2047, 4).unwrap(), 511);
         assert!(frames_in_slot(3, 4).is_err());
+    }
+
+    #[test]
+    fn uses_one_delay_source_and_covers_even_a_one_frame_clip() {
+        let delay = |c2, tag, pts| priming(c2, tag, pts, 48_000);
+        assert_eq!(delay(false, None, 0), 0);
+        assert_eq!(delay(true, None, 0), 2048);
+        assert_eq!(delay(true, Some(0), 0), 0);
+        assert_eq!(delay(true, Some(960), 0), 960);
+        assert_eq!(delay(false, None, -21_333), 1024);
+        assert_eq!(delay(true, Some(1024), -21_333), 1024);
+        let mut track = Timeline::default();
+        for pts in [0, 21_333, 42_666] {
+            assert_eq!(track.packet(pts).unwrap(), pts);
+        }
+        assert_eq!(track.end(1, C2_LC_DELAY, 48_000).unwrap(), 42_687);
+        assert_eq!(track.end(1024, C2_LC_DELAY, 48_000).unwrap(), 64_000);
     }
 
     #[test]
