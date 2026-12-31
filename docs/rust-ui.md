@@ -94,7 +94,7 @@ from the worker. Wakeups coalesce: drain all ready results on each wake.
 
 ## Operate an app from the computer
 
-Debuggable packages, which is what `cargo lutinrs apk` builds, listen on the local
+Debuggable packages, which `cargo lutinrs apk` builds without `--release`, listen on the local
 socket `@<package>.lutinrs`. It is reachable through adb only, and the app answers
 only adb's shell, root and itself. Release packages do not open it.
 
@@ -132,9 +132,20 @@ A bare `android.app.NativeActivity` has no NDK callbacks for picker and
 permission results, so package with `cargo lutinrs apk` from the application
 directory, not with cargo-apk alone. It adds `dev.lutinrs.ui.ResultActivity`
 (emitted by Rust, no Java compiler) and the service and visibility declarations
-requested below, disables app backup, signs with the debug key and prints the
-final path under `target/debug/ui-apk/`. Use `--target x86_64-linux-android` for
-the emulator. It handles one `ui_app!` cdylib with one Activity.
+requested below, signs with the debug key and prints the final path under
+`target/debug/ui-apk/`. Use `--target x86_64-linux-android` for the emulator.
+It handles one `ui_app!` cdylib with one Activity.
+
+`cargo lutinrs apk --release` builds a package that is not debuggable and signs
+it with your own keystore, found as cargo-apk 0.10 finds it: the variables
+`CARGO_APK_RELEASE_KEYSTORE` and `CARGO_APK_RELEASE_KEYSTORE_PASSWORD`, or
+`path` and `keystore_password` under `[package.metadata.android.signing.release]`.
+The variables keep the password out of the repository. The keystore holds one
+key. The path is `target/release/ui-apk/`. Keep the keystore: Android installs
+an update only when it is signed with the same key.
+
+Android's automatic backup applies unless the app says otherwise:
+`allow_backup = false` under `[package.metadata.android]` turns it off.
 `cargo lutinrs doctor` lists what the build environment is missing.
 
 * `ui.open_document("image/*")` or `ui.open_document("*/*")` opens a system

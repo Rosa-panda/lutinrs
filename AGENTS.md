@@ -16,6 +16,9 @@ cd ../my-app && cargo check             # edit src/lib.rs; the host check is fas
 cargo lutinrs apk                       # build and sign; the last line is the APK path
 ```
 
+`cargo lutinrs apk --release` signs with the developer's own keystore and is not
+debuggable; docs/rust-ui.md says where the keystore is given.
+
 Missing tools are named together with the command that installs them. For an
 emulator add `--target x86_64-linux-android`. Install with `adb install -r <APK>`.
 

@@ -68,12 +68,16 @@ enum Command {
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
-    /// Build a debug-signed APK of the app in the current directory.
+    /// Build and sign the APK of the app in the current directory.
     #[command(display_order = 2, alias = "ui-apk")]
     Apk {
         /// Use x86_64-linux-android for the emulator.
         #[arg(long, default_value = "aarch64-linux-android")]
         target: String,
+        /// Not debuggable, signed with your own keystore: CARGO_APK_RELEASE_KEYSTORE
+        /// and CARGO_APK_RELEASE_KEYSTORE_PASSWORD, or [package.metadata.android.signing.release].
+        #[arg(long)]
+        release: bool,
     },
     /// Check the Android build environment and print how to fix what is missing.
     #[command(display_order = 3)]
@@ -156,10 +160,10 @@ enum Command {
 
 fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
     match command {
-        Command::Apk { target } => {
+        Command::Apk { target, release } => {
             let level = doctor::target_sdk(&std::env::current_dir()?)?;
             doctor::require(&target, level)?;
-            ui_apk::build(&target)?;
+            ui_apk::build(&target, release)?;
         }
         Command::Ui { serial, package, request } => {
             let mut device = remote::Device::new(serial, package);
