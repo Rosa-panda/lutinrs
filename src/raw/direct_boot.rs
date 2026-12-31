@@ -49,16 +49,18 @@ impl core::fmt::Display for DeviceProtectedContextError {
 impl std::error::Error for DeviceProtectedContextError {}
 
 impl<'thread> Env<'thread> {
-    /// Get a frame-local device-protected Context on API 24+. This does not
-    /// mutate the original Context, copy files or change user unlock state.
-    /// Only use it for this app's data meant to be available before unlock.
+    /// Get a frame-local device-protected Context. This does not mutate the
+    /// original Context, copy files or change user unlock state. Only use it
+    /// for this app's data meant to be available before unlock. Android added
+    /// this in API 24 and the library floor is API 26, so the result is always
+    /// `Some` on a supported device (the `Option` is kept for source
+    /// compatibility).
     ///
     /// # Safety
     /// Supply this app's live Context for its own Android user in this JNI frame.
     pub unsafe fn app_device_protected_context(
         &self, context: NonNull<c_void>,
     ) -> Result<Option<DeviceProtectedAppContext<'_, 'thread>>, DeviceProtectedContextError> {
-        if self.android_api_level()? < 24 { return Ok(None); }
         let class = self.find_class(c"android/content/Context")?;
         if !unsafe { class.is_instance(context) }? { return Err(Error::UnexpectedJavaType("Context").into()); }
         // SAFETY: checked own Context and exact public SDK method.
