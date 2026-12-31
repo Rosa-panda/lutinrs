@@ -44,7 +44,9 @@ enum Phase { Prepared, Active, Cleanup, Closed }
 /// Android normally stores its listener weakly. Explicitly close on the
 /// main thread, then release application receiver state. An already posted
 /// platform callback is not a delivery barrier; it fails the Rust gate
-/// after close. Drop releases JNI globals (not a framework method call).
+/// after close. Dropping an active subscription on the main thread also
+/// unregisters it (best effort, preserving any pending Java exception);
+/// call `close` to see errors. Drop then releases the JNI globals.
 #[must_use = "retain and explicitly close this preferences listener"]
 pub struct AppPreferenceSubscription<'owner, 'vm> {
     vm: &'owner Vm<'vm>,
@@ -160,5 +162,27 @@ impl AppPreferenceSubscription<'_, '_> {
                 Ok(AppPreferenceChange::KeyTooLong { required_utf16_units })
             }
         }
+    }
+}
+
+impl Drop for AppPreferenceSubscription<'_, '_> {
+    fn drop(&mut self) {
+        if !matches!(self.phase, Phase::Active | Phase::Cleanup) {
+            return;
+        }
+        self.phase = Phase::Cleanup;
+        // Without this, an active framework registration outlives the Rust
+        // gate until the weakly held listener is collected, and callbacks
+        // keep reaching the stateless generated listener. Same pattern as
+        // AppBackRegistration: only on the main thread, never over a
+        // pending application exception.
+        let _ = self.vm.with_current_env(|env| {
+            let _ = env.with_preserved_drop_exception(|| {
+                if env.android_main_thread().is_ok_and(|main| main.is_some()) {
+                    let _ = self.dispatch(env, self.unregister);
+                }
+            });
+        });
+        self.phase = Phase::Closed;
     }
 }
