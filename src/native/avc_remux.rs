@@ -1,0 +1,495 @@
+//! Copy a sync-aligned H.264 selection and a premixed AAC track without decoding.
+
+use std::{io, ops::Range};
+
+fn invalid(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+fn reordered() -> io::Error {
+    invalid("AVC timestamps must increase strictly; re-encode reordered B-frames before remuxing")
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Track {
+    Video,
+    Audio,
+}
+
+#[derive(Default)]
+struct Timeline {
+    video_count: u64,
+    video_last: u64,
+    video_step: u64,
+    audio_last: Option<u64>,
+}
+
+impl Timeline {
+    // The video clock is absolute; the replacement audio is already clip-relative.
+    fn next(
+        &mut self,
+        range: &Range<u64>,
+        video: Option<u64>,
+        audio: Option<u64>,
+        max_audio_step: u64,
+    ) -> io::Result<Option<(Track, u64)>> {
+        let duration = range.end - range.start;
+        let v = video
+            .unwrap_or(range.end)
+            .checked_sub(range.start)
+            .ok_or_else(reordered)?;
+        let a = audio.unwrap_or(duration).min(duration);
+        if let Some(last) = self.audio_last {
+            if a <= last {
+                return Err(invalid("AAC timestamps must increase strictly"));
+            }
+            if a - last > max_audio_step {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "AAC has a gap or ends before the selected range is covered",
+                ));
+            }
+        }
+        if v.min(a) >= duration {
+            return Ok(None);
+        }
+        if v <= a {
+            if self.video_count != 0 && v <= self.video_last {
+                return Err(reordered());
+            }
+            self.video_step = v - self.video_last;
+            self.video_last = v;
+            self.video_count += 1;
+            Ok(Some((Track::Video, v)))
+        } else {
+            self.audio_last = Some(a);
+            Ok(Some((Track::Audio, a)))
+        }
+    }
+
+    // NDK advance reports both EOF and read failures as false. Where available,
+    // use MP4's exact frame count for a walk from zero. For a suffix, reject an
+    // unexplained gap rather than making a truncated stream appear complete.
+    fn check_video_eof(
+        &self,
+        range: &Range<u64>,
+        duration_us: u64,
+        frames: Option<i32>,
+        fps: Option<i32>,
+    ) -> io::Result<()> {
+        let frames = frames.filter(|&n| n > 0);
+        let complete = if let Some(count) = frames.filter(|_| range.start == 0) {
+            self.video_count == count as u64
+        } else {
+            let nominal = match (frames, fps.filter(|&n| n > 0)) {
+                (Some(n), _) => duration_us.div_ceil(n as u64),
+                (_, Some(n)) => 1_000_000u64.div_ceil(n as u64),
+                _ => 0,
+            };
+            let tail = range.end - range.start - self.video_last;
+            tail <= self.video_step.max(nominal).saturating_mul(2)
+        };
+        if !complete {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "AVC ended before the selected range was covered",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "android")]
+mod android {
+    use super::{invalid, reordered, Timeline, Track};
+    use crate::native::{
+        mp4_explicit_track_end_supported, AacMediaExtractor, AtomicAvcAacMp4Muxer,
+        AvcMediaExtractor, AvcSyncSeek, CodecFormat, ExtractedSample, MediaContainerError,
+        Mp4VideoOrientation,
+    };
+    use std::{ffi::OsStr, fs::File, io, ops::Range, time::Duration};
+
+    /// Coded dimensions, reported duration and clockwise playback rotation of an AVC track.
+    /// Android API 28+, feature `media-codec`. Width and height are not swapped for rotation.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub struct AvcClipInfo {
+        pub width: u32,
+        pub height: u32,
+        pub duration_us: u64,
+        /// Clockwise degrees: 0, 90, 180 or 270.
+        pub rotation: i32,
+    }
+
+    fn container(error: MediaContainerError) -> io::Error {
+        match error {
+            MediaContainerError::Io(error) => error,
+            MediaContainerError::Unsupported => io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Android media extractor (API 28+) or MP4 muxer unavailable",
+            ),
+            MediaContainerError::InvalidFile => invalid("expected a nonempty regular media file"),
+            MediaContainerError::InvalidTimestamp => io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the requested time must fit in signed 64-bit microseconds",
+            ),
+            MediaContainerError::InvalidFormat => {
+                invalid("invalid container or incompatible AVC/AAC track format")
+            }
+            MediaContainerError::EncryptedSample => {
+                invalid("remuxing requires unencrypted samples")
+            }
+            MediaContainerError::InvalidPacket => {
+                invalid("invalid media sample, timestamp or AVC framing")
+            }
+            other => io::Error::other(other),
+        }
+    }
+
+    fn open_video(file: File) -> io::Result<(AvcMediaExtractor, CodecFormat)> {
+        let len = file.metadata()?.len();
+        let mut source = AvcMediaExtractor::new(file, 0, len).map_err(container)?;
+        for index in 0..source.track_count() {
+            if source
+                .track_format(index)
+                .map_err(container)?
+                .has_mime(c"video/avc")
+            {
+                let format = source.select_avc_track(index).map_err(container)?;
+                return Ok((source, format));
+            }
+        }
+        Err(invalid("expected an MP4 with an AVC (H.264) video track"))
+    }
+
+    fn open_audio(file: File) -> io::Result<(AacMediaExtractor, CodecFormat)> {
+        let len = file.metadata()?.len();
+        let mut source = AacMediaExtractor::new(file, 0, len).map_err(container)?;
+        for index in 0..source.track_count() {
+            if source.track_format(index).map_err(container)?.is_aac() {
+                let format = source.select_aac_track(index).map_err(container)?;
+                return Ok((source, format));
+            }
+        }
+        Err(invalid("expected an M4A with an AAC audio track"))
+    }
+
+    fn duration(format: &CodecFormat) -> io::Result<u64> {
+        format
+            .reported_duration()
+            .map_err(io::Error::other)?
+            .filter(|d| !d.is_zero())
+            .map(|d| d.as_micros() as u64)
+            .ok_or_else(|| invalid("expected a positive MP4 track duration"))
+    }
+
+    fn orientation(format: &CodecFormat) -> io::Result<Mp4VideoOrientation> {
+        match format.int(c"rotation-degrees").unwrap_or(0).rem_euclid(360) {
+            0 => Ok(Mp4VideoOrientation::Deg0),
+            90 => Ok(Mp4VideoOrientation::Deg90),
+            180 => Ok(Mp4VideoOrientation::Deg180),
+            270 => Ok(Mp4VideoOrientation::Deg270),
+            _ => Err(invalid("MP4 rotation must be a multiple of 90 degrees")),
+        }
+    }
+
+    /// Read the first AVC track's size, duration and rotation from a regular MP4 file.
+    /// Android API 28+, feature `media-codec`; no permission needed for an open file.
+    /// This reads metadata, not a guarantee that all samples are decodable or ordered.
+    #[doc(alias = "video info")]
+    pub fn avc_clip_info(file: File) -> io::Result<AvcClipInfo> {
+        let (_, format) = open_video(file)?;
+        let dimension = |key| {
+            format
+                .int(key)
+                .filter(|&v| v > 0)
+                .map(|v| v as u32)
+                .ok_or_else(|| invalid("missing or invalid AVC dimensions"))
+        };
+        Ok(AvcClipInfo {
+            width: dimension(c"width")?,
+            height: dimension(c"height")?,
+            duration_us: duration(&format)?,
+            rotation: orientation(&format)? as i32,
+        })
+    }
+
+    /// Find the actual keyframe time at or before `time_us` on the first AVC track.
+    /// Android API 28+, feature `media-codec`; use a regular file on a worker thread.
+    /// Returns an error rather than rounding forward if there is no earlier sync frame.
+    #[doc(alias = "keyframe")]
+    pub fn avc_sync_before(file: File, time_us: u64) -> io::Result<u64> {
+        let (mut video, _) = open_video(file)?;
+        video
+            .seek_sync(Duration::from_micros(time_us), AvcSyncSeek::Previous)
+            .map_err(container)?
+            .map(sample_time)
+            .filter(|&actual| actual <= time_us)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "no AVC keyframe at or before this time",
+                )
+            })
+    }
+
+    fn sample_time(sample: ExtractedSample) -> u64 {
+        // The extractors reject negative PTS before exposing any sample.
+        sample.presentation_time_us as u64
+    }
+
+    fn sample_buffer(buffer: &mut Vec<u8>, len: usize) -> io::Result<&mut [u8]> {
+        if len > 16 * 1024 * 1024 {
+            return Err(invalid(
+                "encoded sample exceeds the 16 MiB remux buffer limit",
+            ));
+        }
+        if buffer.len() < len {
+            buffer
+                .try_reserve_exact(len - buffer.len())
+                .map_err(|error| io::Error::new(io::ErrorKind::OutOfMemory, error))?;
+            buffer.resize(len, 0);
+        }
+        Ok(&mut buffer[..len])
+    }
+
+    fn check_aac(format: &CodecFormat, span: u64) -> io::Result<u64> {
+        let rate = format
+            .int(c"sample-rate")
+            .filter(|&r| r > 0)
+            .ok_or_else(|| invalid("missing AAC sample rate"))? as u64;
+        let config = format
+            .buffer_len(c"csd-0", 65_536)
+            .map_err(io::Error::other)?;
+        if format.int(c"is-adts").unwrap_or(0) != 0
+            || !matches!(format.int(c"channel-count"), Some(1 | 2))
+            || !matches!(config, Some(2..))
+        {
+            return Err(invalid(
+                "expected mono or stereo AAC with M4A codec configuration",
+            ));
+        }
+        // Mixing rounds to PCM frames; the M4A timescale can round once more.
+        let rounding = 2_000_000u64.div_ceil(rate);
+        if duration(format)? + rounding < span {
+            return Err(invalid("mix AAC for the full selection before remuxing"));
+        }
+        // AAC-LC covers up to 1024 PCM frames. Allow HE-AAC's doubled output
+        // where the extractor does not explicitly identify the LC profile.
+        let profile = format
+            .int(c"aac-profile")
+            .or_else(|| format.int(c"profile"));
+        let frames = if profile == Some(2) { 1024u64 } else { 2048 };
+        Ok((frames * 1_000_000).div_ceil(rate) + rounding)
+    }
+
+    /// Trim AVC video and replace its soundtrack with premixed AAC in an atomic MP4 export.
+    /// Android API 30+ for explicit track ends, feature `media-codec`. No permission
+    /// is needed for app-owned files. Run on a worker with two stable regular files.
+    ///
+    /// `range_us` is a nonempty, half-open range on the first AVC track. Use
+    /// [`avc_sync_before`] to choose an exact keyframe start. The first AAC track
+    /// of `audio` must be mono or stereo M4A starting at zero and cover the selection.
+    /// Both tracks end at the selected duration, subject to MP4 timescale rounding;
+    /// this does not decode, resample or remove encoder delay. Reordered AVC B-frames
+    /// cannot be copied by this writer. One shared sample buffer is limited to 16 MiB.
+    /// Android does not distinguish premature end from EOF. If an exact frame count
+    /// is unavailable for the selection, a final video hold longer than twice the
+    /// larger of the nominal and last observed frame intervals is rejected.
+    ///
+    /// `target` is a single name in the open app-private `directory`. Cancellation
+    /// before finalization returns `Interrupted` without publishing. `progress` reports
+    /// relative microseconds, reaching the duration only after successful publication.
+    /// A directory sync failure after publication does not roll back the replacement.
+    #[doc(alias = "replace audio")]
+    #[doc(alias = "trim video")]
+    pub fn remux_avc_with_aac(
+        video: File,
+        audio: File,
+        directory: &File,
+        target: &OsStr,
+        range_us: Range<u64>,
+        canceled: impl Fn() -> bool,
+        mut progress: impl FnMut(u64),
+    ) -> io::Result<()> {
+        let check_cancel = || {
+            if canceled() {
+                Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "MP4 export canceled",
+                ))
+            } else {
+                Ok(())
+            }
+        };
+        check_cancel()?;
+        if !mp4_explicit_track_end_supported() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "precise MP4 trimming requires Android API 30+",
+            ));
+        }
+        let (mut video, video_format) = open_video(video)?;
+        let video_duration = duration(&video_format)?;
+        if range_us.is_empty() || range_us.end > video_duration {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "choose a nonempty range inside the AVC track",
+            ));
+        }
+        let span = range_us.end - range_us.start;
+        let mut video_head = if range_us.start == 0 {
+            video.peek_sample()
+        } else {
+            video.seek_sync(Duration::from_micros(range_us.start), AvcSyncSeek::Closest)
+        }
+        .map_err(container)?;
+        if !video_head.is_some_and(|s| s.is_sync && sample_time(s) == range_us.start) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "start on an AVC keyframe; align with avc_sync_before",
+            ));
+        }
+        check_cancel()?;
+        let (mut audio, audio_format) = open_audio(audio)?;
+        let max_audio_step = check_aac(&audio_format, span)?;
+        let mut audio_head = audio.peek_sample().map_err(container)?;
+        if audio_head.map(sample_time) != Some(0) {
+            return Err(invalid("the first AAC sample must start at zero"));
+        }
+        check_cancel()?;
+        let mut muxer = AtomicAvcAacMp4Muxer::new_with_orientation(
+            directory,
+            target,
+            &video_format,
+            &audio_format,
+            orientation(&video_format)?,
+        )
+        .map_err(container)?;
+        let mut buffer = Vec::new();
+        let mut timeline = Timeline::default();
+        let mut reported = None;
+        while let Some((track, pts)) = timeline.next(
+            &range_us,
+            video_head.map(sample_time),
+            audio_head.map(sample_time),
+            max_audio_step,
+        )? {
+            check_cancel()?;
+            let expected = match track {
+                Track::Video => video_head,
+                Track::Audio => audio_head,
+            }
+            .ok_or_else(|| invalid("missing selected sample"))?;
+            let bytes = sample_buffer(&mut buffer, expected.len)?;
+            let read = match track {
+                Track::Video => video.read_sample(bytes),
+                Track::Audio => audio.read_sample(bytes),
+            }
+            .map_err(container)?;
+            if read != Some(expected) {
+                return Err(invalid("media sample changed during export"));
+            }
+            match track {
+                Track::Video => {
+                    muxer
+                        .write_video_sample(bytes, pts as i64, expected.is_sync)
+                        .map_err(container)?;
+                    video_head = video.peek_sample().map_err(container)?;
+                }
+                Track::Audio => {
+                    muxer
+                        .write_audio_sample(bytes, pts as i64, expected.is_sync)
+                        .map_err(container)?;
+                    audio_head = audio.peek_sample().map_err(container)?;
+                }
+            }
+            if reported != Some(pts) {
+                progress(pts);
+                reported = Some(pts);
+            }
+        }
+        check_cancel()?;
+        if video_head.is_none() {
+            timeline.check_video_eof(
+                &range_us,
+                video_duration,
+                video_format.int(c"frame-count"),
+                video_format.int(c"frame-rate"),
+            )?;
+        } else {
+            // A reference picture beyond the cut can precede in-range B-frames
+            // in decode order. Look ahead one AVC decoded picture buffer (up to
+            // 16 frames) without staging those payloads or scanning the rest.
+            for _ in 0..16 {
+                check_cancel()?;
+                video.skip_sample().map_err(container)?;
+                let Some(sample) = video.peek_sample().map_err(container)? else {
+                    break;
+                };
+                if sample_time(sample) < range_us.end {
+                    return Err(reordered());
+                }
+                if sample.is_sync {
+                    break;
+                }
+            }
+        }
+        // The positive, signed duration from the video format bounds both clocks.
+        muxer.end_video_at(span as i64).map_err(container)?;
+        muxer.end_audio_at(span as i64).map_err(container)?;
+        check_cancel()?;
+        muxer.finish().map_err(io::Error::other)?;
+        progress(span);
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "android")]
+pub use android::{avc_clip_info, avc_sync_before, remux_avc_with_aac, AvcClipInfo};
+
+#[cfg(test)]
+mod tests {
+    use super::{Timeline, Track::*};
+
+    #[test]
+    fn merges_relative_times_and_excludes_both_track_ends() {
+        let mut t = Timeline::default();
+        let range = 100..150;
+        for (v, a, expected) in [
+            (Some(100), Some(0), Some((Video, 0))),
+            (Some(130), Some(0), Some((Audio, 0))),
+            (Some(130), Some(20), Some((Audio, 20))),
+            (Some(130), Some(40), Some((Video, 30))),
+            (Some(150), Some(40), Some((Audio, 40))),
+            (Some(150), Some(50), None),
+        ] {
+            assert_eq!(t.next(&range, v, a, 20).unwrap(), expected);
+        }
+        assert!(t.check_video_eof(&range, 150, None, None).is_ok());
+    }
+
+    #[test]
+    fn rejects_reordered_frames_and_early_eof() {
+        let mut t = Timeline::default();
+        let range = 0..1_000_000;
+        t.next(&range, Some(0), Some(0), 21_334).unwrap();
+        t.next(&range, Some(80_000), Some(0), 21_334).unwrap();
+        assert!(t.next(&range, Some(80_000), None, 21_334).is_err());
+        t.next(&range, Some(80_000), Some(21_333), 21_334).unwrap();
+        assert!(t.next(&range, Some(80_000), Some(21_333), 21_334).is_err());
+        let mut t = Timeline::default();
+        t.next(&range, Some(0), None, 21_334).unwrap();
+        t.next(&range, Some(80_000), None, 21_334).unwrap();
+        assert!(t
+            .next(&range, Some(40_000), None, 21_334)
+            .unwrap_err()
+            .to_string()
+            .contains("B-frames"));
+        assert!(t
+            .check_video_eof(&range, range.end, Some(25), Some(25))
+            .is_err());
+        assert!(t
+            .check_video_eof(&range, range.end, None, Some(25))
+            .is_err());
+    }
+}

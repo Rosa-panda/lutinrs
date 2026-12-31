@@ -328,6 +328,10 @@ mod media_container;
 pub use media_container::{
     mp4_explicit_track_end_supported, AacDecodeInput, AacMediaExtractor, AacMp4Muxer, AtomicAacError, AtomicAacMp4Muxer, AtomicAvcAacMp4Muxer, AtomicAvcError, AtomicAvcMp4Muxer, AvcDecodeInput, AvcMediaExtractor, AvcMp4Muxer, AvcSyncSeek, ExtractedSample, MediaContainerError, MediaSyncSeek, Mp4VideoOrientation,
 };
+#[cfg(all(feature = "media-codec", any(target_os = "android", test)))]
+mod avc_remux;
+#[cfg(all(feature = "media-codec", target_os = "android"))]
+pub use avc_remux::{avc_clip_info, avc_sync_before, remux_avc_with_aac, AvcClipInfo};
 #[cfg(target_os = "android")]
 mod local_binder;
 #[cfg(target_os = "android")]
