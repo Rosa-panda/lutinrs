@@ -24,7 +24,12 @@ pub struct VpnOptions {
     pub addresses: Vec<(IpAddr, u8)>,
     /// Empty selects the default routes for enabled families.
     pub routes: Vec<(IpAddr, u8)>,
-    /// Empty inherits DNS from the active network.
+    /// Empty copies the active network's DNS servers once, when the tunnel
+    /// is established (none when offline). The copy does not follow later
+    /// network changes: after moving from Wi-Fi to mobile data, a router
+    /// address such as 192.168.1.1 is unreachable. For a long-lived VPN, give
+    /// servers the worker can always reach, such as an address inside the
+    /// tunnel that it answers by forwarding to the current upstream.
     pub dns: Vec<IpAddr>,
     /// Android package allowlist, mutually exclusive with `except_apps`.
     /// Android routes by UID (including shared UIDs), not by packet. Even with
@@ -51,6 +56,8 @@ impl Default for VpnOptions {
         }
     }
 }
+/// From `Ui::installed_apps`, which loads every app's label on the UI thread:
+/// with hundreds of apps that can take seconds. Call it once and keep the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstalledApp {
     pub uid: u32,
