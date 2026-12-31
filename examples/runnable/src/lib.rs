@@ -8821,8 +8821,10 @@ fn verify_app_preferences(
 }
 
 fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std::error::Error>> {
-    // SAFETY: NativeActivity owns the VM and the Activity; app remains live
-    // throughout this call. with_attached_env supplies only this thread's env.
+    // SAFETY: NativeActivity owns the VM and the Activity. android_main joins
+    // this self-check thread before it returns, and NativeActivity's onDestroy
+    // waits for that return, so both stay live throughout this call.
+    // with_attached_env supplies only this thread's env.
     let vm = unsafe { Vm::from_raw(app.vm_as_ptr()) }?;
     let activity = NonNull::new(app.activity_as_ptr()).ok_or("null NativeActivity reference")?;
     vm.with_attached_env(|env| {
@@ -9312,6 +9314,11 @@ fn android_main(app: AndroidApp) {
     let mut submitted = false;
     let mut receiver_sent = false;
     let mut window_verified = false;
+    // The self-check takes seconds (GPU fences, codecs, sensor batches). The
+    // NativeActivity glue blocks Java's UI thread in onPause, onStop and
+    // window teardown until this loop handles the command, so the check runs
+    // on its own thread and this loop stays free for lifecycle events.
+    let mut check: Option<SelfCheck> = None;
     while !done {
         app.poll_events(None, |event| match event {
             PollEvent::Main(MainEvent::InitWindow { .. }) if !window_verified => {
@@ -9321,13 +9328,19 @@ fn android_main(app: AndroidApp) {
                 }
             }
             PollEvent::Main(MainEvent::Resume { .. }) => {
+                if let Some(running) = check.take() {
+                    if running.is_finished() {
+                        running.finish(&mut submitted, &mut receiver_sent);
+                    } else {
+                        check = Some(running);
+                    }
+                }
                 if submitted {
                     log::info!("LutinRS activity instance {instance} resumed without resubmission");
+                } else if check.is_some() {
+                    log::info!("LutinRS activity instance {instance} resumed while its self-check runs");
                 } else {
-                    match submit(&app, &mut receiver_sent) {
-                        Ok(()) => submitted = true,
-                        Err(error) => log::error!("Could not submit bridge callback: {error:?}"),
-                    }
+                    check = SelfCheck::start(&app, receiver_sent);
                 }
             }
             PollEvent::Main(MainEvent::Pause) => {
@@ -9339,6 +9352,74 @@ fn android_main(app: AndroidApp) {
             }
             _ => {}
         });
+        // The worker wakes this loop when it ends; collect its result.
+        if check.as_ref().is_some_and(SelfCheck::is_finished) {
+            if let Some(finished) = check.take() {
+                finished.finish(&mut submitted, &mut receiver_sent);
+            }
+        }
+    }
+    // The Activity global reference used by the worker belongs to
+    // NativeActivity, whose onDestroy waits for android_main to return.
+    // Joining here keeps that reference live until the check has ended.
+    if let Some(running) = check.take() {
+        running.finish(&mut submitted, &mut receiver_sent);
+    }
+}
+
+/// One `submit` run on a dedicated thread. It reports whether the callback
+/// was submitted and whether the one-shot receiver Intent was already sent.
+struct SelfCheck {
+    worker: std::thread::JoinHandle<(bool, bool)>,
+    /// Set just before the worker wakes the loop, so the wake-up is never
+    /// missed while the thread is still exiting; join then waits only for that.
+    ended: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl SelfCheck {
+    fn start(app: &AndroidApp, receiver_sent: bool) -> Option<Self> {
+        let worker_app = app.clone();
+        let waker = app.create_waker();
+        let ended = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_ended = ended.clone();
+        let spawned = std::thread::Builder::new()
+            .name("lutin-self-check".into())
+            .spawn(move || {
+                let mut sent = receiver_sent;
+                let submitted = match submit(&worker_app, &mut sent) {
+                    Ok(()) => true,
+                    Err(error) => {
+                        log::error!("Could not submit bridge callback: {error:?}");
+                        false
+                    }
+                };
+                worker_ended.store(true, Ordering::Release);
+                waker.wake();
+                (submitted, sent)
+            });
+        match spawned {
+            Ok(worker) => Some(Self { worker, ended }),
+            Err(error) => {
+                log::error!("Could not submit bridge callback: self-check thread: {error}");
+                None
+            }
+        }
+    }
+
+    fn is_finished(&self) -> bool {
+        self.ended.load(Ordering::Acquire) || self.worker.is_finished()
+    }
+
+    /// Wait for the worker. A failed run leaves `submitted` false so that
+    /// a later Resume retries, exactly as the synchronous check did.
+    fn finish(self, submitted: &mut bool, receiver_sent: &mut bool) {
+        match self.worker.join() {
+            Ok((done, sent)) => {
+                *submitted |= done;
+                *receiver_sent |= sent;
+            }
+            Err(_) => log::error!("Could not submit bridge callback: self-check thread panicked"),
+        }
     }
 }
 
