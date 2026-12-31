@@ -68,7 +68,8 @@ impl DocumentImport {
     ) -> io::Result<Vec<u8>> {
         let mut data = Vec::new();
         let start = Instant::now();
-        self.copy(input, start, &cancel, progress, |b| {
+        // The Vec collector retains the original per-read allocation path.
+        self.copy::<false>(input, start, &cancel, progress, |b| {
             append_document_block(&mut data, b, self.limit)
         })?;
         Ok(data)
@@ -96,7 +97,7 @@ impl DocumentImport {
         let mut out = options.open(&path)?;
         #[cfg(not(windows))]
         fs::remove_file(&path)?;
-        let (_, last) = self.copy(input, start, &cancel, progress, |b| out.write_all(b))?;
+        let (_, last) = self.copy::<true>(input, start, &cancel, progress, |b| out.write_all(b))?;
         out.sync_all()?;
         out.rewind()?;
         self.check(start, last, &cancel)?;
@@ -132,7 +133,7 @@ impl DocumentImport {
         }
         let mut out = File::create_new(stage)?;
         let guard = Stage(Some(stage));
-        let (done, last) = self.copy(input, start, &cancel, progress, |b| out.write_all(b))?;
+        let (done, last) = self.copy::<true>(input, start, &cancel, progress, |b| out.write_all(b))?;
         out.sync_all()?;
         drop(out);
         self.check(start, last, &cancel)?;
@@ -150,7 +151,7 @@ impl DocumentImport {
         }
         Ok(done)
     }
-    fn copy(
+    fn copy<const RECYCLE: bool>(
         self,
         input: File,
         start: Instant,
@@ -163,24 +164,26 @@ impl DocumentImport {
         let stop = Stop::new()?;
         let signal = stop.0.clone();
         std::thread::Builder::new().spawn(move || {
-            if let Err(error) = provider(input, self.limit, &signal, &tx) {
+            if let Err(error) = provider::<RECYCLE>(input, self.limit, &signal, &tx) {
                 let _ = tx.send(Err(error));
             }
         })?;
-        self.copy_blocks(rx, start, cancel, progress, Instant::now, write)
+        self.copy_blocks::<RECYCLE>((rx, &stop.0.blocks), start, cancel, progress, Instant::now, write)
     }
-    fn copy_blocks(
+    fn copy_blocks<const RECYCLE: bool>(
         self,
-        rx: mpsc::Receiver<Message>,
+        mailbox: (mpsc::Receiver<Message>, &BlockPool),
         start: Instant,
         cancel: &impl Fn() -> bool,
         mut progress: impl FnMut(u64, Option<u64>),
         now: impl Fn() -> Instant,
         mut write: impl FnMut(&[u8]) -> io::Result<()>,
     ) -> io::Result<(u64, Instant)> {
+        let (rx, blocks) = mailbox;
         let mut done = 0;
         let mut last = start;
         let mut reported_total = None;
+        let mut seen_full = false;
         loop {
             let at = now();
             self.check_at(start, last, at, cancel)?;
@@ -211,6 +214,14 @@ impl DocumentImport {
             last = written;
             reported_total = total;
             progress(done, total);
+            // Activate recycling only after two actually completed full
+            // blocks. Small imports and short tails never touch the pool.
+            if RECYCLE && block.len() == BLOCK {
+                if seen_full {
+                    blocks.recycle(block);
+                }
+                seen_full = true;
+            }
         }
     }
 }
@@ -256,8 +267,49 @@ impl Drop for Stage<'_> {
         }
     }
 }
+// At most one reusable input allocation per import, independent of the
+// cancellation flag/notification and ready-block channel. Neither endpoint
+// waits for the other or holds this lock while doing any I/O or zeroing.
+#[derive(Default)]
+struct BlockPool {
+    enabled: AtomicBool,
+    spare: Mutex<Option<Vec<u8>>>,
+}
+impl BlockPool {
+    fn take(&self, offered: usize) -> Vec<u8> {
+        // The consumer enables this independently of any provider size
+        // estimate. The mutex publishes the actual allocation, not this
+        // advisory flag: a missed or contended spare is just a fresh block.
+        if offered != BLOCK || !self.enabled.load(Ordering::Relaxed) {
+            return vec![0; offered];
+        }
+        let spare = self.spare.try_lock().ok().and_then(|mut slot| slot.take());
+        if let Some(mut block) = spare {
+            // Read's safe output region must be initialized even after reuse.
+            block.clear();
+            block.resize(offered, 0);
+            block
+        } else {
+            vec![0; offered]
+        }
+    }
+    fn recycle(&self, block: Vec<u8>) {
+        // Only exact full blocks are retained, and an occupied pool is not
+        // replaced. Any rejected block drops after the guard.
+        if block.len() != BLOCK || block.capacity() != BLOCK {
+            return;
+        }
+        if let Ok(mut slot) = self.spare.try_lock() {
+            if slot.is_none() {
+                *slot = Some(block);
+                self.enabled.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+}
 struct Signal {
     cancel: AtomicBool,
+    blocks: BlockPool,
     #[cfg(target_os = "android")]
     event: super::NativeEventCounter,
 }
@@ -274,6 +326,7 @@ impl Stop {
         Ok(Self(
             Arc::new(Signal {
                 cancel: AtomicBool::new(false),
+                blocks: BlockPool::default(),
                 #[cfg(target_os = "android")]
                 event,
             }),
@@ -292,7 +345,7 @@ impl Drop for Stop {
 type Message = io::Result<(Vec<u8>, Option<u64>)>;
 // Even fstat or a regular read can block inside a remote provider. Keep its
 // descriptor off the caller's worker; the reader never owns the output or UI.
-fn provider(
+fn provider<const RECYCLE: bool>(
     mut input: File,
     mut remaining: u64,
     stop: &Signal,
@@ -323,7 +376,8 @@ fn provider(
                 Err(e) => return Err(e),
             }
         }
-        let mut block = vec![0; remaining.saturating_add(1).min(BLOCK as u64) as usize];
+        let offered = remaining.saturating_add(1).min(BLOCK as u64) as usize;
+        let mut block = if RECYCLE { stop.blocks.take(offered) } else { vec![0; offered] };
         let n = match input.read(&mut block) {
             Ok(n) => n,
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
@@ -353,6 +407,121 @@ mod write_budget_tests {
     use std::cell::{Cell, RefCell};
 
     #[test]
+    fn block_pool_reuses_only_one_initialized_bounded_buffer_and_never_waits() {
+        let pool = BlockPool::default();
+        let mut initial = pool.take(BLOCK);
+        initial.fill(0xa5);
+        let pointer = initial.as_ptr();
+        pool.recycle(initial);
+        assert!(pool.enabled.load(Ordering::Relaxed));
+        // A short request bypasses the pool entirely.
+        let short = pool.take(17);
+        assert_eq!(short, [0; 17]);
+        let reused = pool.take(BLOCK);
+        assert_eq!(reused.as_ptr(), pointer);
+        assert!(reused.iter().all(|&byte| byte == 0));
+        pool.recycle(reused);
+
+        // Contention falls back immediately to an independently initialized
+        // block, and returning it cannot wait or overwrite the held spare.
+        let held = pool.spare.lock().unwrap();
+        let fresh = pool.take(BLOCK);
+        assert_ne!(fresh.as_ptr(), pointer);
+        assert!(fresh.iter().all(|&byte| byte == 0));
+        pool.recycle(fresh);
+        assert_eq!(held.as_ref().unwrap().as_ptr(), pointer);
+        drop(held);
+
+        // An occupied pool retains the first spare, and oversized or short
+        // allocations provided by any future caller are never retained.
+        pool.recycle(vec![0; BLOCK]);
+        let again = pool.take(BLOCK);
+        assert_eq!(again.as_ptr(), pointer);
+        pool.recycle(vec![0; BLOCK + 1]);
+        pool.recycle(vec![0; 9]);
+        assert!(pool.spare.lock().unwrap().is_none());
+        assert!(pool.take(0).is_empty());
+    }
+
+    #[test]
+    fn pool_activates_only_after_two_completed_full_blocks() {
+        for late in [false, true] {
+            let (tx, rx) = mpsc::sync_channel(4);
+            let first = vec![1; BLOCK];
+            let second = vec![2; BLOCK];
+            let pointer = second.as_ptr();
+            tx.send(Ok((first, None))).unwrap();
+            tx.send(Ok((second, None))).unwrap();
+            tx.send(Ok((vec![3; 17], None))).unwrap();
+            tx.send(Ok((Vec::new(), None))).unwrap();
+            let pool = BlockPool::default();
+            let start = Instant::now();
+            let clock = Cell::new(start);
+            let writes = Cell::new(0);
+            let result = DocumentImport::new((2 * BLOCK + 17) as u64).timeouts(
+                Duration::from_secs(1), Duration::from_secs(5),
+            ).copy_blocks::<true>(
+                (rx, &pool), start, &|| false, |_, _| {},
+                || clock.get(),
+                |block| {
+                    let n = writes.get();
+                    writes.set(n + 1);
+                    if n < 2 {
+                        assert!(!pool.enabled.load(Ordering::Relaxed));
+                        assert!(pool.spare.lock().unwrap().is_none());
+                        assert_eq!(block.len(), BLOCK);
+                        if late && n == 1 {
+                            clock.set(start + Duration::from_secs(1));
+                        }
+                    } else {
+                        assert_eq!(block, [3; 17]);
+                        assert!(pool.enabled.load(Ordering::Relaxed));
+                    }
+                    Ok(())
+                },
+            );
+            if late {
+                assert_eq!(result.unwrap_err().kind(), ErrorKind::TimedOut);
+                assert!(!pool.enabled.load(Ordering::Relaxed));
+                assert!(pool.spare.lock().unwrap().is_none());
+            } else {
+                assert_eq!(result.unwrap().0, (2 * BLOCK + 17) as u64);
+                assert_eq!(writes.get(), 3);
+                assert!(pool.enabled.load(Ordering::Relaxed));
+                let spare = pool.take(BLOCK);
+                assert_eq!(spare.as_ptr(), pointer);
+                assert!(spare.iter().all(|&byte| byte == 0));
+            }
+        }
+    }
+
+    #[test]
+    fn collecting_document_does_not_enable_streaming_pool() {
+        let (tx, rx) = mpsc::sync_channel(4);
+        for marker in [1, 2, 3] {
+            tx.send(Ok((vec![marker; BLOCK], None))).unwrap();
+        }
+        tx.send(Ok((Vec::new(), None))).unwrap();
+        let pool = BlockPool::default();
+        let start = Instant::now();
+        let writes = Cell::new(0);
+        let result = DocumentImport::new((3 * BLOCK) as u64).copy_blocks::<false>(
+            (rx, &pool), start, &|| false, |_, _| {}, || start,
+            |block| {
+                let n = writes.get() + 1;
+                writes.set(n);
+                assert_eq!(block.len(), BLOCK);
+                assert_eq!(block[0], n);
+                Ok(())
+            },
+        );
+        assert_eq!(result.unwrap().0, (3 * BLOCK) as u64);
+        assert_eq!(writes.get(), 3);
+        assert!(!pool.enabled.load(Ordering::Relaxed));
+        assert!(pool.spare.lock().unwrap().is_none());
+    }
+
+    #[test]
     fn successful_write_must_finish_within_previous_progress_budget() {
         let idle = Duration::from_secs(1);
         let total = Duration::from_secs(5);
@@ -370,8 +539,9 @@ mod write_budget_tests {
             let cancelled = Cell::new(false);
             let writes = Cell::new(0);
             let reports = RefCell::new(Vec::new());
-            let result = DocumentImport::new(3).timeouts(idle, total).copy_blocks(
-                rx,
+            let pool = BlockPool::default();
+            let result = DocumentImport::new(3).timeouts(idle, total).copy_blocks::<true>(
+                (rx, &pool),
                 start,
                 &|| cancelled.get(),
                 |done, estimate| reports.borrow_mut().push((done, estimate)),
@@ -389,10 +559,14 @@ mod write_budget_tests {
                 None => {
                     assert_eq!(result.unwrap(), (3, start + delay));
                     assert_eq!(*reports.borrow(), [(3, Some(3))]);
+                    assert!(pool.spare.lock().unwrap().is_none());
+                    assert!(!pool.enabled.load(Ordering::Relaxed));
                 }
                 Some(kind) => {
                     assert_eq!(result.unwrap_err().kind(), kind);
                     assert!(reports.borrow().is_empty());
+                    assert!(pool.spare.lock().unwrap().is_none());
+                    assert!(!pool.enabled.load(Ordering::Relaxed));
                 }
             }
         }
