@@ -412,7 +412,21 @@ jobs:
           "$emulator" -avd lutinrs-smoke -port 5554 -camera-back emulated -camera-front none \
             -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on > emulator.log 2>&1 &
           emulator_pid=$!
-          trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
+          # On any failing exit, keep the full emulator log, logcat and driver
+          # logs for the diagnostics artifact before stopping the emulator.
+          collect_and_stop() {
+            local rc=$?
+            if (( rc != 0 )); then
+              diagnostics="$RUNNER_TEMP/emulator-diagnostics"
+              mkdir -p "$diagnostics"
+              cp emulator.log "$diagnostics/" 2>/dev/null || true
+              cp "$RUNNER_TEMP"/lutinrs-*-driver.log "$diagnostics/" 2>/dev/null || true
+              timeout 30 adb -s emulator-5554 logcat -d -v threadtime > "$diagnostics/logcat.txt" 2>&1 || true
+              timeout 30 adb -s emulator-5554 logcat -b crash -d -v threadtime > "$diagnostics/logcat-crash.txt" 2>&1 || true
+            fi
+            kill "$emulator_pid" 2>/dev/null || true
+          }
+          trap collect_and_stop EXIT
           # Independent fixtures should all report evidence even when one
           # fails. Keep the final job failed if any required check fails.
           failed=0
@@ -641,6 +655,10 @@ jobs:
             if (( rc != 0 )); then
               tail -150 emulator-16k.log >&2 || true
               timeout 10 adb devices -l >&2 || true
+              diagnostics="$RUNNER_TEMP/emulator-diagnostics/16k"
+              mkdir -p "$diagnostics"
+              cp emulator-16k.log "$diagnostics/" 2>/dev/null || true
+              timeout 30 adb -s "${LUTINRS_TEST_EMULATOR:-emulator-5556}" logcat -d -v threadtime > "$diagnostics/logcat.txt" 2>&1 || true
             fi
             kill "$emulator_pid" 2>/dev/null || true
           }
@@ -665,3 +683,11 @@ jobs:
           bash tools/validation/check-consumer-emulator.sh \
             "$RUNNER_TEMP/direct-consumer/target/debug/apk/consumer-smoke.apk" \
             35 dev.example.consumer.direct 16384
+      - name: Retain emulator diagnostics after a failure
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lutinrs-emulator-diagnostics-api${{ env.ANDROID_TEST_API }}
+          path: ${{ runner.temp }}/emulator-diagnostics/
+          if-no-files-found: ignore
+          retention-days: 7
