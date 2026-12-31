@@ -81,7 +81,16 @@ impl Path {
     #[cfg(any(target_os = "android", test))]
     pub(crate) fn verbs(&self) -> &[Verb] { &self.0.verbs }
     pub(crate) fn shares_verbs(&self, other: &Self) -> bool { Arc::ptr_eq(&self.0, &other.0) }
-    pub(super) fn polygon(points:&[Point])->Option<Self>{let (&start,rest)=points.split_first()?;let mut v=vec![Verb::Move(start)];v.extend(rest.iter().copied().map(Verb::Line));v.push(Verb::Close);Some(Self::from_verbs(v))}
+    pub(super) fn polygon(points:&[Point])->Option<Self>{
+        let (&start,rest)=points.split_first()?;
+        // Every point produces exactly one verb, plus the closing verb.
+        // Collect the exact-size chain directly into the final shared slice.
+        let verbs=std::iter::once(Verb::Move(start))
+            .chain(rest.iter().copied().map(Verb::Line))
+            .chain(std::iter::once(Verb::Close))
+            .collect();
+        Some(Self::from_verbs(verbs))
+    }
     /// Parse the `d` attribute, not a full XML document. Supports absolute and
     /// relative M/L/H/V/C/S/Q/T/A/Z, repeated parameters and elliptical arcs.
     pub fn svg(data:&str)->Result<Self,String>{
@@ -227,4 +236,24 @@ fn integer_coordinates_keep_float_rounding_and_signed_zero() {
     for v in 0..100_000 { check(&v.to_string()); check(&format!("-{v}")); }
     for v in 999_999_900..=1_000_000_100 { check(&v.to_string()); check(&format!("-{v}")); }
     for token in ["-0","+0","0000000000","-00000000000","9999999999","1.0","-.5","+1e2","12e-2","1e999","+","1e","-.","."] {check(token);}
+}
+
+#[cfg(test)]
+#[test]
+fn polygon_direct_shared_verbs_preserve_every_point_bit() {
+    fn bits(p: Point) -> (u32, u32) { (p.0.to_bits(), p.1.to_bits()) }
+    assert!(Path::polygon(&[]).is_none());
+    let special = [(0., -0.), (f32::from_bits(0x7fc0_1234), f32::INFINITY), (-3.25, 1e20)];
+    for len in [1, 2, 3, 4, 16, 127, 1024, 65_536] {
+        let points: Vec<_> = (0..len).map(|i| special[i % special.len()]).collect();
+        let path = Path::polygon(&points).unwrap();
+        let verbs = path.verbs();
+        assert_eq!(verbs.len(), len + 1);
+        assert!(matches!(verbs[0], Verb::Move(p) if bits(p) == bits(points[0])));
+        for (verb, &point) in verbs[1..len].iter().zip(&points[1..]) {
+            assert!(matches!(*verb, Verb::Line(p) if bits(p) == bits(point)));
+        }
+        assert!(matches!(verbs[len], Verb::Close));
+        assert!(path.shares_verbs(&path.clone()));
+    }
 }
