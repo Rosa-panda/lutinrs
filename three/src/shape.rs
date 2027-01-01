@@ -102,7 +102,7 @@ fn inside(p:Vector2,ring:&[Vector2])->bool{
     for (i,&a) in ring.iter().enumerate(){
         let b=ring[(i+1)%ring.len()];
         if on_segment(a,b,p){return false;}
-        if (a.y>p.y)!=(b.y>p.y)&&f64::from(p.x)<(f64::from(b.x)-f64::from(a.x))*(f64::from(p.y)-f64::from(a.y))/(f64::from(b.y)-f64::from(a.y))+f64::from(a.x){inside=!inside;}
+        if (a.y>p.y)!=(b.y>p.y)&&f64::from(p.x)<(f64::from(b.x)-f64::from(a.x))*(f64::from(p.y)-f64::from(a.y))/(f64::from(b.y)-f64::from(a.y))+f64::from(a.x){inside = !inside;}
     }inside
 }
 fn normalize_ring(mut p:Vec<Vector2>,ccw:bool)->Result<Vec<Vector2>,GeometryError>{
