@@ -247,7 +247,7 @@ impl NativeVulkanInstance {
     }
     pub fn hardware_image_device(&self) -> Result<NativeVulkanImageDevice, VulkanError> {
         if self.0.api_version < VK_API_1_1 {
-            return Err(VulkanError::Unavailable);
+            return Err(VulkanError::DeviceUnsupported { requires: "Vulkan 1.1" });
         }
         let proc = unsafe {
             vkGetInstanceProcAddr(
@@ -255,7 +255,7 @@ impl NativeVulkanInstance {
                 c"vkGetPhysicalDeviceImageFormatProperties2".as_ptr(),
             )
         }
-        .ok_or(VulkanError::Unavailable)?;
+        .ok_or(VulkanError::DeviceUnsupported { requires: "vkGetPhysicalDeviceImageFormatProperties2 (Vulkan 1.1)" })?;
         let get_image_format = unsafe { core::mem::transmute::<Proc, GetImageFormat>(proc) };
         for physical in self.physical_devices()? {
             if !supports_vulkan11(physical) || !supports_extensions(physical)? {
@@ -297,7 +297,7 @@ impl NativeVulkanInstance {
                 unsafe {
                     vkDestroyDevice(raw, ptr::null());
                 }
-                return Err(VulkanError::Unavailable);
+                return Err(VulkanError::DeviceUnsupported { requires: "VK_ANDROID_external_memory_android_hardware_buffer" });
             };
             let get_buffer = unsafe { core::mem::transmute::<Proc, GetBufferProps>(proc) };
             return Ok(NativeVulkanImageDevice {
@@ -311,7 +311,7 @@ impl NativeVulkanInstance {
                 active_memory: null_non_dispatch(),
             });
         }
-        Err(VulkanError::Unavailable)
+        Err(VulkanError::DeviceUnsupported { requires: "a graphics queue family with VK_ANDROID_external_memory_android_hardware_buffer" })
     }
 }
 /// Private external-memory device with the exact Android extension and its
@@ -435,7 +435,7 @@ impl NativeVulkanImageDevice {
     pub fn f16_transfer_source_eligible(&self, buffer: &HardwareBuffer) -> Result<bool, VulkanError> {
         match self.packed_binding_info(buffer, PixelFormat::RgbaF16, RGBA_FLOAT_16, SAMPLED | TRANSFER_SOURCE) {
             Ok(_) => Ok(true),
-            Err(VulkanError::Unavailable) => Ok(false),
+            Err(VulkanError::DeviceUnsupported { .. }) => Ok(false),
             Err(error) => Err(error),
         }
     }
@@ -449,7 +449,7 @@ impl NativeVulkanImageDevice {
     ) -> Result<(u64, u32), VulkanError> {
         let layout = buffer.layout();
         if !buffer.gpu_importable() || layout.format() != pixel_format {
-            return Err(VulkanError::Unavailable);
+            return Err(VulkanError::DeviceUnsupported { requires: "Vulkan import of this HardwareBuffer (it must be GPU-importable and in the requested format)" });
         }
         let external = ExternalImageInfo {
             stype: 1000071000,
@@ -486,7 +486,7 @@ impl NativeVulkanImageDevice {
         };
         let status = unsafe { (self.get_image_format)(self.physical, &input, &mut out) };
         if status == FORMAT_NOT_SUPPORTED {
-            return Err(VulkanError::Unavailable);
+            return Err(VulkanError::DeviceUnsupported { requires: "Vulkan import of this HardwareBuffer format and usage" });
         }
         check("vkGetPhysicalDeviceImageFormatProperties2 AHB", status)?;
         if ep.properties.features & IMPORTABLE == 0
@@ -499,7 +499,7 @@ impl NativeVulkanImageDevice {
             || out.properties.samples & 1 == 0
             || buffer.usage_flags() & usage.usage != usage.usage
         {
-            return Err(VulkanError::Unavailable);
+            return Err(VulkanError::DeviceUnsupported { requires: "Vulkan import of this HardwareBuffer format and usage" });
         }
         let mut format = BufferFormatProperties {
             stype: 1000129002,
@@ -529,7 +529,7 @@ impl NativeVulkanImageDevice {
             || props.allocation_size > out.properties.max_resource
             || props.memory_types == 0
         {
-            return Err(VulkanError::Unavailable);
+            return Err(VulkanError::DeviceUnsupported { requires: "Vulkan import of this HardwareBuffer format and usage" });
         }
         Ok((props.allocation_size, props.memory_types))
     }

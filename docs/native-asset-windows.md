@@ -16,7 +16,7 @@ and [NDK asset contract](https://developer.android.com/ndk/reference/group/asset
 Linux tests cover an extent above 4 GiB. API 35 tests a real stored APK
 asset, nesting, EOF and unchanged guard bytes/parent position.
 
-`AtomicAppFile::begin_from_asset_region` stages a checked stored window
+`AtomicFile::begin_with(.., StageSource::AssetRegion { .. }, None)` stages a checked stored window
 on a worker, using the library's native [sendfile extent transfer](https://man7.org/linux/man-pages/man2/sendfile.2.html).
 The caller sets the maximum bytes before any stage is created. A dropped
 stage leaves the previous app file intact; only an explicit commit
@@ -28,7 +28,7 @@ visibility until commit and checked output bytes.
 
 ### Cancel a stored asset transfer
 
-`AtomicAppFile::begin_from_asset_region_cancellable` retains the same
+`AtomicFile::begin_with(.., StageSource::AssetRegion { .. }, Some(counter))` retains the same
 byte budget and private descriptor. It checks the supplied app event
 counter around bounded (at most 1 MiB) positional native transfers.
 The existing app file and original asset cursor are unaffected on
@@ -55,7 +55,7 @@ and [the Android asset descriptor ABI](https://developer.android.com/ndk/referen
 
 ### Scatter a compressed asset range into caller slices
 
-`AppAsset::read_exact_vectored_at` treats up to eight mutable slices as
+`Asset::read_exact_vectored_at` treats up to eight mutable slices as
 one contiguous range, skipping empties. It validates the full extent
 before modifying a slice and uses one positioning seek and one restore
 for the batch. There is no Rust join buffer or request for a whole APK
@@ -81,7 +81,7 @@ compares a synthetic sparse cache file with Android's
 [Os.fstat](https://developer.android.com/reference/android/system/Os#fstat(java.io.FileDescriptor))
 on the same descriptor. No hardware space or efficiency measurement.
 
-`AtomicAppFile::commit_if_absent_with_allocated_limit` applies a caller's
+`AtomicFile::commit_if_absent_with_allocated_limit` applies a caller's
 allocated-byte cap at publication, after syncing the private inode and
 before the atomic no-replace rename. A rejected stage is dropped, and a
 potential existing target is untouched. This is not a quota or a bound

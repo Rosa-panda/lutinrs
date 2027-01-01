@@ -83,7 +83,7 @@ Failure returns both the image and the fence unchanged, so the caller
 can obtain a fresh descriptor or otherwise establish completion.
 
 
-`NativeSyncFence::merge` composes two caller-owned native dependencies
+`SyncFence::merge` composes two caller-owned native dependencies
 into a newly owned sync descriptor via
 [libsync](https://developer.android.com/ndk/reference/group/sync).
 Neither input is consumed and Rust does not wait in the merge call.
@@ -224,7 +224,7 @@ packed format to native bitmap storage in
 The runtime smoke compares a native buffer readback to separately
 projected words, without activating a display or GPU consumer.
 
-`NativeF16ImageDecoder::decode_hardware` can write the first frame
+`F16ImageDecoder::decode_hardware` can write the first frame
 directly into an exact-size `PixelFormat::RgbaF16` CPU lock on an app-owned
 Android hardware buffer. It checks native allocation format, visible
 stride, alignment and output budget before the platform call and returns

@@ -24,9 +24,9 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkHapticSupp
         || !matches!(unsafe { env.app_haptic_effect_support(vibrator, &effects, &mut result[..4]) },
         Err(HapticSupportError::OutputTooShort))
         || result != [PAD; 6] { return 4; }
-    if unsafe { env.app_haptic_effect_support(vibrator, &[], &mut result) } != Ok(Some(0))
+    if unsafe { env.app_haptic_effect_support(vibrator, &[], &mut result) } != Ok(0)
         || result != [PAD; 6] { return 5; }
-    if unsafe { env.app_haptic_effect_support(vibrator, &effects, &mut result) } != Ok(Some(5))
+    if unsafe { env.app_haptic_effect_support(vibrator, &effects, &mut result) } != Ok(5)
         || result.map(HapticEffectSupport::raw) != [a, b, c, d, e, PAD.raw()] { return 6; }
     0
 }
@@ -47,7 +47,7 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkHapticDura
         != Err(HapticSupportError::OutputTooShort) || output != [guard; 5] { return 3; }
     if [a, b, c, d].iter().any(|&duration| duration < 0) { return 4; }
     if unsafe { env.app_haptic_primitive_durations(vibrator, &requests, &mut output) }
-        != Ok(Some(4)) || output.map(|entry| entry.map_or(0, NonZeroU32::get))
+        != Ok(4) || output.map(|entry| entry.map_or(0, NonZeroU32::get))
         != [a as u32, b as u32, c as u32, d as u32, u32::MAX] { return 5; }
     0
 }

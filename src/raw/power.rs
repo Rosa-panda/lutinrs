@@ -36,9 +36,9 @@ impl From<i32> for ThermalStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AppPowerInfo {
     pub power_save_mode: bool,
-    /// Not available on SDK levels below 29. Thermal throttling status
-    /// is a coarse workload hint, not a temperature or private sensor reading.
-    pub thermal_status: Option<ThermalStatus>,
+    /// Thermal throttling status is a coarse workload hint, not a
+    /// temperature or private sensor reading.
+    pub thermal_status: ThermalStatus,
 }
 impl Env<'_> {
     /// Read normal PowerManager workload hints. No wakelock, device
@@ -105,7 +105,7 @@ impl Env<'_> {
         if self.exception_pending()? {
             return Err(Error::PendingException);
         }
-        let thermal_status = if self.android_api_level()? >= 29 {
+        let thermal_status = {
             let id = method_id(
                 self,
                 &class,
@@ -128,9 +128,7 @@ impl Env<'_> {
             if self.exception_pending()? {
                 return Err(Error::PendingException);
             }
-            Some(status.into())
-        } else {
-            None
+            status.into()
         };
         Ok(AppPowerInfo {
             power_save_mode,

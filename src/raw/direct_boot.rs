@@ -1,6 +1,6 @@
 //! Direct Boot context selection and read-only state for the owning app.
 use super::super::{Env, Error, JValue, LocalInstance};
-use super::{calls::{method_id, object_no_args}, intent::new_key, AppPreferences};
+use super::{calls::{method_id, object_no_args}, intent::new_key, SharedPreferences};
 use core::{ffi::c_void, ptr::{self, addr_of, NonNull}};
 
 /// The Context's storage scope and the framework's current user-unlock state.
@@ -23,7 +23,7 @@ impl<'env, 'thread> DeviceProtectedAppContext<'env, 'thread> {
     /// Open MODE_PRIVATE preferences in this exact device-protected
     /// Context. An equal name in the ordinary credential-protected
     /// Context is a different file. No lookup or fallback is attempted in it.
-    pub fn preferences(&self, name: &str) -> Result<AppPreferences<'env, 'thread>, Error> {
+    pub fn preferences(&self, name: &str) -> Result<SharedPreferences<'env, 'thread>, Error> {
         // SAFETY: this type only contains a live local app-owned Context
         // returned by the checked device-protected factory on this thread.
         unsafe { self.0.0.env.app_preferences(self.as_raw(), name) }
@@ -33,6 +33,7 @@ impl<'env, 'thread> DeviceProtectedAppContext<'env, 'thread> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DeviceProtectedContextError { Bridge(Error), UnexpectedStorageScope }
 
 impl From<Error> for DeviceProtectedContextError {
@@ -51,9 +52,8 @@ impl std::error::Error for DeviceProtectedContextError {}
 impl<'thread> Env<'thread> {
     /// Get a frame-local device-protected Context. This does not mutate the
     /// original Context, copy files or change user unlock state. Only use it
-    /// for this app's data meant to be available before unlock. Android added
-    /// this in API 24 and the library floor is API 26, so the result is always
-    /// `Some` on a supported device (the `Option` is kept for source
+    /// for this app's data meant to be available before unlock. The result is
+    /// always `Some` on a supported device (the `Option` is kept for source
     /// compatibility).
     ///
     /// # Safety

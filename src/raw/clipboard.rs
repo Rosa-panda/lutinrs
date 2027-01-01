@@ -213,7 +213,7 @@ impl MainThread<'_, '_> {
     /// same returned ClipData before touching any item. A known copy time
     /// from `offer` may reject stale data; equality is not identity.
     ///
-    /// Available on API 26+. The result is only URI text (up to 4096
+    /// The result is only URI text (up to 4096
     /// UTF-16 code units). No
     /// content provider is opened, no MIME or image bytes are verified,
     /// and no permission is taken or persisted by this bridge.
@@ -274,7 +274,6 @@ impl MainThread<'_, '_> {
     /// Returns `None` when no compatible description is observable; this
     /// cannot distinguish missing clipboard data from lack of focus. Does
     /// not read the clip payload, open URIs, or subscribe to changes.
-    /// Available on API 26+ (for the copy timestamp).
     ///
     /// # Safety
     /// `context` must be a live foreground app Context in this JNI frame.
@@ -557,7 +556,7 @@ unsafe fn mark_sensitive_plain_clip(
         "PersistableBundle.putBoolean",
     )?;
     // Public API 33 constant's documented literal; the bundle and setExtras
-    // are already available on this library's minimum API 26.
+    // are available on every supported release.
     let key = new_key(env, "android.content.extra.IS_SENSITIVE")?;
     let table = env.ready_table()?;
     // SAFETY: exact JNI CallVoidMethodA function-pointer slot.

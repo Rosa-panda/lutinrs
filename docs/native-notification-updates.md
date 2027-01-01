@@ -1,6 +1,6 @@
 # Post and replace an app-owned notification from Rust
 
-This recipe uses ordinary notifications on API 26+. The bridge is not a
+This recipe uses ordinary notifications. The bridge is not a
 notification listener and does not implement a foreground service. Pin a
 verified public revision that includes `TextNotificationPresentation` and
 the new submission method; both are on [draft PR #2](https://github.com/Rosa-panda/lutinrs/pull/2),
@@ -15,7 +15,7 @@ post. Android persists channel choices, and your app should not try to
 override the user's settings. See
 [Android channels](https://developer.android.com/develop/ui/views/notifications/channels)
 and [Android notification permission](https://developer.android.com/develop/ui/views/notifications/notification-permission).
-API 33+ needs the normal manifest and runtime permission flow in your app.
+Your app needs the normal manifest and runtime permission flow.
 The Rust helper can check permission, but will not request it for you.
 
 ## Submit the current text

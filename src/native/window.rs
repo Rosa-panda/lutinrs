@@ -110,14 +110,14 @@ fn rate_api() -> Option<&'static RateApi> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WindowError {
     NullWindow,
     Poisoned,
     InvalidGeometry,
     InvalidRow,
     InvalidDamage,
-    FrameRateUnsupported,
-    DataSpaceUnsupported,
+    DeviceUnsupported { requires: &'static str },
     NullBuffer,
     Layout(LayoutError),
     Native { operation: &'static str, code: i32 },
@@ -125,7 +125,18 @@ pub enum WindowError {
 }
 impl core::fmt::Display for WindowError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::NullWindow => f.write_str("Android returned a null ANativeWindow; wait for the next surface-created callback"),
+            Self::Poisoned => f.write_str("A previous lock or post on this window failed and left it unusable; wait for the next surface-created callback"),
+            Self::InvalidGeometry => f.write_str("Pass a buffer width and height greater than zero"),
+            Self::InvalidRow => f.write_str("Pass a row index below the locked buffer height"),
+            Self::InvalidDamage => f.write_str("Pass damage rectangles inside the window with positive width and height"),
+            Self::DeviceUnsupported { requires } => write!(f, "This device lacks {requires}; every Android 15 device has it, so report this device as unsupported"),
+            Self::NullBuffer => f.write_str("Android locked the window without a buffer; skip this frame"),
+            Self::Layout(error) => core::fmt::Display::fmt(error, f),
+            Self::Native { operation, code } => write!(f, "{operation} failed with status {code}; the surface was probably destroyed, so wait for the next surface-created callback"),
+            Self::Jni(error) => core::fmt::Display::fmt(error, f),
+        }
     }
 }
 impl std::error::Error for WindowError {}
@@ -230,7 +241,7 @@ impl NativeWindow {
         Ok((w, h, format.into()))
     }
     /// Ahead of first render and after choosing geometry, optionally send
-    /// Android's API 30+ preallocation hint for this exclusive producer.
+    /// Android's preallocation hint for this exclusive producer.
     /// The caller bounds visible pixels per buffer, not stride, queue
     /// length or total native memory. The platform may do nothing. This
     /// call may block; it neither dequeues nor posts a user frame.
@@ -270,8 +281,8 @@ impl NativeWindow {
             ANativeWindow_setBuffersGeometry(self.ptr.as_ptr(), width, height, format)
         })
     }
-    /// Tag subsequently queued window buffers with a clockwise rotation
-    /// (API 26+). Identity clears it. The native compositor/consumer applies
+    /// Tag subsequently queued window buffers with a clockwise rotation.
+    /// Identity clears it. The native compositor/consumer applies
     /// the transform; this does not rotate CPU memory or the physical display.
     pub fn set_buffer_rotation(&mut self, rotation: super::BufferRotation) -> Result<(), WindowError> {
         if self.poisoned {
@@ -290,7 +301,9 @@ impl NativeWindow {
         if self.poisoned {
             return Err(WindowError::Poisoned);
         }
-        let api = rate_api().ok_or(WindowError::FrameRateUnsupported)?;
+        let api = rate_api().ok_or(WindowError::DeviceUnsupported {
+            requires: "ANativeWindow_setFrameRate (Android 11, API 30)",
+        })?;
         let window = self.ptr.as_ptr();
         if let Some(set) = api.set_with_strategy {
             return status("ANativeWindow_setFrameRateWithChangeStrategy", unsafe {
@@ -305,7 +318,9 @@ impl NativeWindow {
         let legacy = api
             .set
             .filter(|_| hint.switching() == FrameRateSwitch::SeamlessOnly)
-            .ok_or(WindowError::FrameRateUnsupported)?;
+            .ok_or(WindowError::DeviceUnsupported {
+                requires: "ANativeWindow_setFrameRateWithChangeStrategy (Android 12, API 31)",
+            })?;
         status("ANativeWindow_setFrameRate", unsafe {
             legacy(window, hint.hz(), hint.compatibility() as i8)
         })
@@ -316,7 +331,9 @@ impl NativeWindow {
         if self.poisoned {
             return Err(WindowError::Poisoned);
         }
-        let api = rate_api().ok_or(WindowError::FrameRateUnsupported)?;
+        let api = rate_api().ok_or(WindowError::DeviceUnsupported {
+            requires: "ANativeWindow_setFrameRate (Android 11, API 30)",
+        })?;
         let window = self.ptr.as_ptr();
         // Zero is the public clearing contract, including on platforms
         // whose NDK header provides clearFrameRate only as an inline helper.
@@ -325,7 +342,9 @@ impl NativeWindow {
                 set(window, 0.0, 0, 0)
             });
         }
-        let set = api.set.ok_or(WindowError::FrameRateUnsupported)?;
+        let set = api.set.ok_or(WindowError::DeviceUnsupported {
+                requires: "ANativeWindow_setFrameRateWithChangeStrategy (Android 12, API 31)",
+            })?;
         status("ANativeWindow_setFrameRate", unsafe { set(window, 0.0, 0) })
     }
 

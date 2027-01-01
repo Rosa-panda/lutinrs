@@ -52,7 +52,7 @@ impl<'thread> Env<'thread> {
         self.owned_ref(result, delete, "AInputEvent_toJava").map(LocalInstance)
     }
 
-    /// Copy a MotionEvent already delivered to this app (API31+), without
+    /// Copy a MotionEvent already delivered to this app, without
     /// handing it to another window, queue, or process. The NativeActivity
     /// input queue's separate ownership and dispatch are unchanged.
     ///
@@ -73,7 +73,7 @@ impl<'thread> Env<'thread> {
     }
 
     /// Return an owned Rust value for a KeyEvent already supplied to this
-    /// app (API31+). Does not install listeners, record events, or inject
+    /// app. Does not install listeners, record events, or inject
     /// input. The temporary native copy is released before returning.
     ///
     /// # Safety

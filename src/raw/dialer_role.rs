@@ -10,7 +10,6 @@ use core::{
 /// permission status, or the identity of any other role holder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppDialerRoleState {
-    UnsupportedApi,
     ServiceUnavailable,
     RoleUnavailable,
     NotHeld,
@@ -18,7 +17,7 @@ pub enum AppDialerRoleState {
 }
 
 impl Env<'_> {
-    /// Query the public API 29+ RoleManager for this app only. Does not
+    /// Query the public RoleManager for this app only. Does not
     /// request or change a role, start an Activity or initiate a call.
     /// The returned state is a momentary platform observation.
     ///
@@ -33,9 +32,6 @@ impl Env<'_> {
         let class = self.find_class(c"android/content/Context")?;
         if !unsafe { class.is_instance(context) }? {
             return Err(Error::UnexpectedJavaType("Context"));
-        }
-        if self.android_api_level()? < 29 {
-            return Ok(AppDialerRoleState::UnsupportedApi);
         }
         let manager_class = self.find_class(c"android/app/role/RoleManager")?;
         let get = method_id(

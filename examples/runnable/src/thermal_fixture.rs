@@ -1,13 +1,13 @@
 //! Read-only thermal callback verification on the disposable CI emulator.
 use core::ffi::c_void;
 use lutin_android_bridge::native::{
-    FdInterest, FdToken, NativeLooper, NativeThermalMonitor, NativeThermalStatus, PollEvent,
+    FdInterest, FdToken, Looper, NativeThermalMonitor, NativeThermalStatus, PollEvent,
     ThermalNotifications,
 };
 use std::time::{Duration, Instant};
 
 fn wait_status(
-    looper: &mut NativeLooper, notifications: &mut ThermalNotifications,
+    looper: &mut Looper, notifications: &mut ThermalNotifications,
     token: FdToken, wanted: NativeThermalStatus, after: u32,
 ) -> Result<u32, i32> {
     let deadline = Instant::now() + Duration::from_secs(12);
@@ -38,7 +38,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     android_logger::init_once(android_logger::Config::default()
         .with_tag("lutinrs-demo").with_max_level(log::LevelFilter::Info));
     match std::thread::spawn(move || -> Result<(), i32> {
-        let mut looper = NativeLooper::prepare().map_err(|_| 2)?;
+        let mut looper = Looper::prepare().map_err(|_| 2)?;
         let (mut monitor, mut notifications) = NativeThermalMonitor::open_with_notifications().map_err(|_| 3)?;
         let fd = notifications.try_clone_poll_fd().map_err(|_| 4)?;
         let token = looper.register(fd, FdInterest::Read).map_err(|_| 4)?;

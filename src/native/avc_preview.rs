@@ -3,7 +3,7 @@ use super::{BufferRotation, Yuv420View, YuvRgbaMatrix};
 #[cfg(target_os = "android")]
 use super::{
     AppYuvReader, AvcDecodeInput, AvcMediaExtractor, AvcSyncSeek, CodecColorRange,
-    CodecColorStandard, CodecFormat, InputResult, MediaCodecError, NativeAvcSurfaceDecoder,
+    CodecColorStandard, CodecFormat, InputResult, MediaCodecError, AvcSurfaceDecoder,
     SurfaceVideoOutput, VideoCodec, YuvFrameWaitError, YuvReaderError,
 };
 use std::io::{self, Error, ErrorKind};
@@ -14,7 +14,7 @@ use std::{
 };
 
 /// A visible video frame, cropped and rotated for display. Pass `width`,
-/// `height` and `rgba` directly to `ui::Picture::from_rgba`.
+/// `height` and `rgba` directly to `ui::Bitmap::from_rgba`.
 pub struct VideoPreviewFrame {
     pub width: u32,
     pub height: u32,
@@ -24,7 +24,7 @@ pub struct VideoPreviewFrame {
     pub time_us: u64,
 }
 
-/// Preview only the first H.264 track (API 28+, feature `media-codec`).
+/// Preview only the first H.264 track (feature `media-codec`).
 /// Use [`VideoPreview`] for files that may contain H.265 instead.
 #[cfg(target_os = "android")]
 pub struct AvcPreview(VideoPreview);
@@ -43,7 +43,7 @@ impl AvcPreview {
     }
 }
 
-/// Preview or scrub H.264 (AVC) and H.265 (HEVC) video on a worker (API 28+).
+/// Preview or scrub H.264 (AVC) and H.265 (HEVC) video on a worker.
 /// Requires `media-codec`, no permission for an open regular file. Reuse the
 /// decoder on the same worker. The first video track must be unencrypted and
 /// Android must provide a decoder with CPU-readable 8-bit YUV output. Use
@@ -74,7 +74,7 @@ pub struct VideoPreview {
     max_side: u32,
     software: bool,
     // The decoder owns its reader. No borrow of the preview or its fields.
-    decoder: Option<NativeAvcSurfaceDecoder<'static>>,
+    decoder: Option<AvcSurfaceDecoder<'static>>,
     input_ended: bool,
     frames: Frames,
 }
@@ -189,7 +189,7 @@ impl VideoPreview {
         Ok(preview)
     }
 
-    fn start(&mut self) -> io::Result<NativeAvcSurfaceDecoder<'static>> {
+    fn start(&mut self) -> io::Result<AvcSurfaceDecoder<'static>> {
         let size = self.format.video_frame_geometry().map_err(Error::other)?;
         if size.width.max(size.height) > 4096 {
             return Err(Error::new(ErrorKind::Unsupported, "video decoder supports up to 4096 per edge"));
@@ -203,7 +203,7 @@ impl VideoPreview {
                 2,
             ).map_err(Error::other)
         };
-        let open = |reader, name| NativeAvcSurfaceDecoder::with_yuv_reader(reader, &self.format, name);
+        let open = |reader, name| AvcSurfaceDecoder::with_yuv_reader(reader, &self.format, name);
         if !self.software {
             match open(reader()?, None) {
                 Ok(decoder) => return Ok(decoder),
@@ -336,7 +336,7 @@ impl VideoPreview {
 
     fn decode(
         &mut self,
-        decoder: &mut NativeAvcSurfaceDecoder<'_>,
+        decoder: &mut AvcSurfaceDecoder<'_>,
         time: u64,
         check: &impl Fn() -> io::Result<()>,
     ) -> io::Result<()> {
@@ -410,7 +410,7 @@ impl VideoPreview {
 
     fn read_image(
         &self,
-        decoder: &mut NativeAvcSurfaceDecoder<'_>,
+        decoder: &mut AvcSurfaceDecoder<'_>,
         pts: u64,
         reuse: Option<VideoPreviewFrame>,
         check: &impl Fn() -> io::Result<()>,

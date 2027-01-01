@@ -8,10 +8,22 @@ license = "MIT"
 description = "Rust bridge for Android framework callbacks"
 
 [features]
-default = ["media-codec", "socket-io", "vulkan"]
-media-codec = []
-socket-io = []
-vulkan = []
+# Each optional capability is independently selectable (docs/architecture.md §5).
+default = ["ui", "network", "audio"]
+ui = []
+network = []
+audio = []
+media-codec = ["audio", "graphics"]
+camera = []
+graphics = []
+vulkan = ["graphics"]
+net-tools = []
+vpn = ["ui", "net-tools"]
+root = ["net-tools"]
+telecom = []
+body-review = []
+# Old name of net-tools, kept for one release.
+socket-io = ["net-tools"]
 runtime = ["dep:jni"]
 
 [dependencies]

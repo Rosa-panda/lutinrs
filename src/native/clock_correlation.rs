@@ -17,11 +17,22 @@ pub struct BootTimestampRange {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CameraTimestampProjectionError {
     MissingSource,
     UnsupportedSource(CameraTimestampSource),
     OutOfRange,
 }
+impl core::fmt::Display for CameraTimestampProjectionError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::MissingSource => f.write_str("The camera did not report its timestamp source; read SENSOR_INFO_TIMESTAMP_SOURCE first"),
+            Self::UnsupportedSource(source) => write!(f, "This camera stamps frames with {source:?}, which has no monotonic mapping; compare those timestamps only with each other"),
+            Self::OutOfRange => f.write_str("The timestamp is outside the measured boot-time offset; take a fresh clock sample"),
+        }
+    }
+}
+impl std::error::Error for CameraTimestampProjectionError {}
 
 /// What two bracketed observations establish about the boot-time offset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,6 +149,7 @@ pub struct RealtimeClockSample {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RealtimeProjectionError {
     InvalidTimestamp,
     UnorderedSamples,
@@ -145,6 +157,18 @@ pub enum RealtimeProjectionError {
     OutsideBracket,
     InconsistentClock,
 }
+impl core::fmt::Display for RealtimeProjectionError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::InvalidTimestamp => f.write_str("Pass a wall-clock time with nanoseconds below 1,000,000,000"),
+            Self::UnorderedSamples => f.write_str("Pass the earlier clock sample first"),
+            Self::WindowTooWide => f.write_str("The two clock samples are farther apart than the allowed window; take them closer together or allow a wider window"),
+            Self::OutsideBracket => f.write_str("The wall-clock time is not between the two samples; take samples that bracket it"),
+            Self::InconsistentClock => f.write_str("The wall clock moved differently from the monotonic clock between the samples, so it was adjusted; take new samples"),
+        }
+    }
+}
+impl std::error::Error for RealtimeProjectionError {}
 
 impl RealtimeClockSample {
     /// Read CLOCK_REALTIME through SystemTime between two CLOCK_MONOTONIC
@@ -172,7 +196,7 @@ impl RealtimeClockSample {
     /// clock change or suspend. The result is conditional, not latency.
     #[cfg(any(target_os = "android", all(target_os = "linux",
         any(target_arch = "x86_64", target_arch = "x86", target_arch = "arm", target_arch = "aarch64"))))]
-    #[cfg(feature = "socket-io")]
+    #[cfg(feature = "net-tools")]
     pub fn datagram_to_monotonic(
         self, later: Self, received: super::DatagramRealtime, maximum_window: Duration,
     ) -> Result<MonotonicTimestampRange, RealtimeProjectionError> {
@@ -184,7 +208,7 @@ impl RealtimeClockSample {
     }
 
     #[cfg(any(target_os = "android", test))]
-    #[cfg(any(test, feature = "socket-io"))]
+    #[cfg(any(test, feature = "net-tools"))]
     fn project_wall_ns(
         self, later: Self, wall_ns: i128, maximum_window: Duration,
     ) -> Result<MonotonicTimestampRange, RealtimeProjectionError> {

@@ -180,7 +180,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
 
 unsafe fn read_fixture_back_event(
     main: &lutin_android_bridge::raw::android::MainThread<'_, '_>, event: NonNull<c_void>,
-) -> Result<lutin_android_bridge::raw::android::AppBackEventSnapshot, lutin_android_bridge::raw::android::AppBackEventError> {
+) -> Result<lutin_android_bridge::raw::android::BackEvent, lutin_android_bridge::raw::android::AppBackEventError> {
     BACK_READER.with(|reader| {
         let reader = reader.borrow();
         let reader = reader.as_ref().ok_or(lutin_android_bridge::raw::Error::NullResult("fixture Back reader"))?;
@@ -210,19 +210,19 @@ fn gesture_receiver(
 }
 
 unsafe extern "system" fn back_started(raw: *mut c_void, receiver: *mut c_void, event: *mut c_void) {
-    use lutin_android_bridge::raw::android::{AppBackEventSnapshot, BackSwipeEdge};
+    use lutin_android_bridge::raw::android::{BackEvent, BackSwipeEdge};
     let (Ok(env), Some(event)) = (unsafe { Env::from_raw(raw) }, NonNull::new(event)) else { return; };
     let Ok(Some(main)) = env.android_main_thread() else { return; };
     if GESTURE_ACTIVE.load(Ordering::Relaxed) {
         if gesture_receiver(&main, receiver)
             && matches!(unsafe { read_fixture_back_event(&main, event) },
-                Ok(AppBackEventSnapshot { touch: Some(_), edge: BackSwipeEdge::Left, .. }))
+                Ok(BackEvent { touch: Some(_), edge: BackSwipeEdge::Left, .. }))
         {
             GESTURE_START.fetch_add(1, Ordering::Relaxed);
         }
         return;
     }
-    let expected = AppBackEventSnapshot {
+    let expected = BackEvent {
         touch: Some([-3.5, 87.0]), progress: 0.0, edge: BackSwipeEdge::Left,
     };
     if unsafe { read_fixture_back_event(&main, event) } == Ok(expected)
@@ -233,23 +233,23 @@ unsafe extern "system" fn back_started(raw: *mut c_void, receiver: *mut c_void, 
 }
 
 unsafe extern "system" fn back_progressed(raw: *mut c_void, receiver: *mut c_void, event: *mut c_void) {
-    use lutin_android_bridge::raw::android::{AppBackEventError, AppBackEventSnapshot, BackSwipeEdge};
+    use lutin_android_bridge::raw::android::{AppBackEventError, BackEvent, BackSwipeEdge};
     let (Ok(env), Some(event)) = (unsafe { Env::from_raw(raw) }, NonNull::new(event)) else { return; };
     let Ok(Some(main)) = env.android_main_thread() else { return; };
     if GESTURE_ACTIVE.load(Ordering::Relaxed) {
         if gesture_receiver(&main, receiver)
             && matches!(unsafe { read_fixture_back_event(&main, event) },
-                Ok(AppBackEventSnapshot { touch: Some(_), edge: BackSwipeEdge::Left, progress }) if progress > 0.01)
+                Ok(BackEvent { touch: Some(_), edge: BackSwipeEdge::Left, progress }) if progress > 0.01)
         {
             GESTURE_PROGRESS.fetch_add(1, Ordering::Relaxed);
         }
         return;
     }
     let bit = match unsafe { read_fixture_back_event(&main, event) } {
-        Ok(AppBackEventSnapshot {
+        Ok(BackEvent {
             touch: Some([44.25, 10.0]), progress: 0.625, edge: BackSwipeEdge::Right,
         }) => 2,
-        Ok(AppBackEventSnapshot { touch: None, progress: 1.0, edge: BackSwipeEdge::Left }) => 4,
+        Ok(BackEvent { touch: None, progress: 1.0, edge: BackSwipeEdge::Left }) => 4,
         Err(AppBackEventError::InvalidProgress) => 8,
         _ => 0,
     };

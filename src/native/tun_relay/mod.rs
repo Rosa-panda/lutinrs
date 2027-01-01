@@ -63,6 +63,7 @@ pub use control::{
 };
 use Direction::{Inbound, Outbound};
 mod ip;
+#[cfg(feature = "root")]
 pub(super) use ip::{checksum, pseudo, u16_at};
 mod sys;
 mod tcp;
@@ -116,14 +117,15 @@ pub trait RelayHost: Send + Sync + 'static {
     fn protect(&self, fd: BorrowedFd<'_>) -> bool;
     /// Where the network socket of an admitted flow connects, on the same
     /// worker pool as `protect`. The app still sees `flow.remote`: replies
-    /// come from it. The default keeps it, except port 53 of the VPN's
-    /// [`TUNNEL_DNS`](crate::ui::VpnOptions::TUNNEL_DNS), which goes to the
-    /// running tunnel's [`upstream_dns`](crate::ui::TunnelNetwork::upstream_dns).
-    /// An override replaces both; return
-    /// [`tunnel_dns_target`](crate::ui::vpn::tunnel_dns_target)`(flow.remote)`
-    /// for flows it does not change to keep DNS working.
+    /// come from it. The default keeps it. With feature `vpn`, port 53 of
+    /// `ui::VpnOptions::TUNNEL_DNS` goes to the running tunnel's `upstream_dns`.
+    /// An override can return `ui::vpn::tunnel_dns_target(flow.remote)` for
+    /// flows it does not change to keep that behavior.
     fn connect_to(&self, flow: FlowInfo) -> SocketAddr {
-        crate::ui::vpn::tunnel_dns_target(flow.remote)
+        #[cfg(feature = "vpn")]
+        { crate::ui::vpn::tunnel_dns_target(flow.remote) }
+        #[cfg(not(feature = "vpn"))]
+        { flow.remote }
     }
     /// On a bounded worker pool, once per new flow before opening a socket.
     /// False rejects with RST or ICMP. Policy timeout defaults to allow;

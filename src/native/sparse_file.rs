@@ -118,7 +118,7 @@ fn seek(file: &File, offset: u64, whence: i32) -> io::Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native::AtomicAppFile;
+    use crate::native::AtomicFile;
     use std::{
         fs::{self, OpenOptions},
         io::{Seek, Write},
@@ -170,7 +170,7 @@ mod tests {
             AppFileDataRange::Unsupported => {}
             AppFileDataRange::End => panic!("lost the written range"),
         }
-        let mut stage = AtomicAppFile::begin(&dir, name)?;
+        let mut stage = AtomicFile::begin(&dir, name)?;
         stage.write_all(b"new")?;
         stage.commit().map_err(io::Error::other)?;
         assert_eq!(PublishedSparseFile::open(&dir, name)?.len(), 3);
@@ -218,7 +218,7 @@ mod tests {
         let first = source.next_data_range(0)?;
         if matches!(first, AppFileDataRange::Unsupported) {
             assert_eq!(
-                AtomicAppFile::begin_from_sparse_generation(
+                AtomicFile::stage_sparse_generation(
                     &directory,
                     out_name,
                     &mut source,
@@ -234,7 +234,7 @@ mod tests {
             return Ok(());
         }
         assert_eq!(
-            AtomicAppFile::begin_from_sparse_generation(
+            AtomicFile::stage_sparse_generation(
                 &directory,
                 out_name,
                 &mut source,
@@ -247,7 +247,7 @@ mod tests {
         );
         if matches!(&first, AppFileDataRange::Data(range) if range.end < SECOND) {
             assert_eq!(
-                AtomicAppFile::begin_from_sparse_generation(
+                AtomicFile::stage_sparse_generation(
                     &directory,
                     out_name,
                     &mut source,
@@ -262,7 +262,7 @@ mod tests {
         assert_eq!(fs::read(path.join(out_name))?, b"old");
         assert_eq!(fs::read_dir(&path)?.count(), 2);
         let old = File::open(path.join(out_name))?;
-        let mut stage = AtomicAppFile::begin_from_sparse_generation(
+        let mut stage = AtomicFile::stage_sparse_generation(
             &directory,
             out_name,
             &mut source,

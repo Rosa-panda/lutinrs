@@ -6,8 +6,14 @@ use core::{ffi::c_void, ptr::{self, addr_of, NonNull}};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackSwipeEdge { Left, Right, NonEdge, Unrecognized(i32) }
 
+/// Old name of [`BackEvent`].
+#[deprecated(note = "renamed to BackEvent")]
+pub type AppBackEventSnapshot = BackEvent;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct AppBackEventSnapshot {
+#[doc(alias = "android.window.BackEvent")]
+#[doc(alias = "AppBackEventSnapshot")]
+pub struct BackEvent {
     /// Framework coordinates in absolute pixels; None for absent touch.
     pub touch: Option<[f32; 2]>,
     pub progress: f32,
@@ -15,22 +21,29 @@ pub struct AppBackEventSnapshot {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AppBackEventError { Bridge(Error), InvalidProgress, InvalidCoordinates }
 
 impl From<Error> for AppBackEventError {
     fn from(value: Error) -> Self { Self::Bridge(value) }
 }
 impl core::fmt::Display for AppBackEventError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { write!(f, "{self:?}") }
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Bridge(error) => core::fmt::Display::fmt(error, f),
+            Self::InvalidProgress => f.write_str("Android reported back progress outside 0.0..=1.0; ignore this back event"),
+            Self::InvalidCoordinates => f.write_str("Android reported a back touch point with one coordinate missing; ignore this back event"),
+        }
+    }
 }
 impl std::error::Error for AppBackEventError {}
 
-fn snapshot(x: f32, y: f32, progress: f32, edge: i32) -> Result<AppBackEventSnapshot, AppBackEventError> {
+fn snapshot(x: f32, y: f32, progress: f32, edge: i32) -> Result<BackEvent, AppBackEventError> {
     if !(0.0..=1.0).contains(&progress) { return Err(AppBackEventError::InvalidProgress); }
     let touch = if x.is_finite() && y.is_finite() { Some([x, y]) }
         else if x.is_nan() && y.is_nan() { None }
         else { return Err(AppBackEventError::InvalidCoordinates); };
-    Ok(AppBackEventSnapshot {
+    Ok(BackEvent {
         touch, progress,
         edge: match edge {
             0 => BackSwipeEdge::Left,
@@ -63,7 +76,7 @@ impl BackEventGetters {
     // SAFETY: event must be a live strong reference in the JNI frame.
     unsafe fn read(
         &self, env: &Env<'_>, class: &LocalClass<'_, '_>, event: NonNull<c_void>,
-    ) -> Result<AppBackEventSnapshot, AppBackEventError> {
+    ) -> Result<BackEvent, AppBackEventError> {
         if !unsafe { class.is_instance(event) }? {
             return Err(Error::UnexpectedJavaType("BackEvent").into());
         }
@@ -101,7 +114,7 @@ impl AppBackEventReader<'_, '_> {
     /// through the owning window registration before reading real callbacks.
     pub unsafe fn read(
         &self, main: &MainThread<'_, '_>, event: NonNull<c_void>,
-    ) -> Result<AppBackEventSnapshot, AppBackEventError> {
+    ) -> Result<BackEvent, AppBackEventError> {
         let env = main.env();
         let class = self.class.local(env)?;
         // SAFETY: the class belongs to the same live VM and the caller owns the event.
@@ -110,21 +123,19 @@ impl AppBackEventReader<'_, '_> {
 }
 
 impl MainThread<'_, '_> {
-    /// Resolve BackEvent getter IDs once for a series of API 34+ callbacks.
+    /// Resolve BackEvent getter IDs once for a series of callbacks.
     pub fn prepare_back_event_reader<'owner, 'vm>(
         &self, vm: &'owner Vm<'vm>,
     ) -> Result<Option<AppBackEventReader<'owner, 'vm>>, AppBackEventError> {
         let env = self.env();
         vm.check_env(env)?;
-        if env.android_api_level()? < 34 { return Ok(None); }
         let class = env.find_class(BACK_EVENT)?;
         let getters = BackEventGetters::resolve(env, &class)?;
         Ok(Some(AppBackEventReader { getters, class: vm.keep_class(&class)? }))
     }
 
-    /// Copy one API 34+ callback payload. No listener is registered and
-    /// no gesture is observed outside the supplied callback. Before API 34
-    /// return None without resolving BackEvent.
+    /// Copy one callback payload. No listener is registered and
+    /// no gesture is observed outside the supplied callback.
     ///
     /// # Safety
     /// The supplied reference must be live in this JNI frame. For actual
@@ -132,9 +143,8 @@ impl MainThread<'_, '_> {
     /// before reading this payload.
     pub unsafe fn back_event_snapshot(
         &self, event: NonNull<c_void>,
-    ) -> Result<Option<AppBackEventSnapshot>, AppBackEventError> {
+    ) -> Result<Option<BackEvent>, AppBackEventError> {
         let env = self.env();
-        if env.android_api_level()? < 34 { return Ok(None); }
         let class = env.find_class(BACK_EVENT)?;
         let getters = BackEventGetters::resolve(env, &class)?;
         unsafe { getters.read(env, &class, event) }.map(Some)

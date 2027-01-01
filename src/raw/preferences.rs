@@ -67,18 +67,26 @@ pub enum PreferenceStringRead<'out> {
 }
 
 /// Private preference object and its method IDs, scoped to this JNI frame.
-pub struct AppPreferences<'env, 'thread> {
+#[doc(alias = "AppPreferences")]
+pub struct SharedPreferences<'env, 'thread> {
     value: OwnedRef<'env, 'thread>,
     class: LocalClass<'env, 'thread>,
     methods: ReadIds,
 }
 
-/// An edit transaction. Dropping without apply/commit does not publish changes.
-pub struct AppPreferenceEditor<'env, 'thread> {
+/// Renamed to [`SharedPreferences`].
+#[deprecated(note = "renamed to raw::android::SharedPreferences")]
+pub type AppPreferences<'env, 'thread> = SharedPreferences<'env, 'thread>;
+/// An edit transaction (`SharedPreferences.Editor`). Dropping without apply/commit does not publish changes.
+#[doc(alias = "AppPreferenceEditor")]
+pub struct SharedPreferencesEditor<'env, 'thread> {
     value: OwnedRef<'env, 'thread>,
     class: LocalClass<'env, 'thread>,
     methods: EditIds,
 }
+/// Renamed to [`SharedPreferencesEditor`].
+#[deprecated(note = "renamed to raw::android::SharedPreferencesEditor")]
+pub type AppPreferenceEditor<'env, 'thread> = SharedPreferencesEditor<'env, 'thread>;
 
 impl<'thread> Env<'thread> {
     /// Open a named preferences file using MODE_PRIVATE only.
@@ -91,7 +99,7 @@ impl<'thread> Env<'thread> {
         &self,
         context: NonNull<c_void>,
         name: &str,
-    ) -> Result<AppPreferences<'_, 'thread>, Error> {
+    ) -> Result<SharedPreferences<'_, 'thread>, Error> {
         if !valid_name(name) {
             return Err(Error::InvalidPreferenceName);
         }
@@ -115,7 +123,7 @@ impl<'thread> Env<'thread> {
         let value =
             unsafe { call_object(self, context, id, &args, "Context.getSharedPreferences") }?;
         let class = self.find_class(c"android/content/SharedPreferences")?;
-        Ok(AppPreferences {
+        Ok(SharedPreferences {
             value,
             class,
             methods: ReadIds::default(),
@@ -158,7 +166,7 @@ unsafe fn call_object<'env, 'thread>(
     env.owned_ref(value, delete, operation)
 }
 
-impl<'env, 'thread> AppPreferences<'env, 'thread> {
+impl<'env, 'thread> SharedPreferences<'env, 'thread> {
     pub(super) fn into_instance(self) -> super::super::LocalInstance<'env, 'thread> {
         super::super::LocalInstance(self.value)
     }
@@ -489,7 +497,7 @@ impl<'env, 'thread> AppPreferences<'env, 'thread> {
         }
     }
 
-    pub fn edit(&self) -> Result<AppPreferenceEditor<'env, 'thread>, Error> {
+    pub fn edit(&self) -> Result<SharedPreferencesEditor<'env, 'thread>, Error> {
         let env = self.value.env;
         // SAFETY: edit() returns a live Editor in this frame.
         let value = unsafe {
@@ -503,7 +511,7 @@ impl<'env, 'thread> AppPreferences<'env, 'thread> {
             )
         }?;
         let class = env.find_class(c"android/content/SharedPreferences$Editor")?;
-        Ok(AppPreferenceEditor {
+        Ok(SharedPreferencesEditor {
             value,
             class,
             methods: EditIds::default(),
@@ -511,7 +519,7 @@ impl<'env, 'thread> AppPreferences<'env, 'thread> {
     }
 }
 
-impl AppPreferenceEditor<'_, '_> {
+impl SharedPreferencesEditor<'_, '_> {
     pub fn put_string(&mut self, key: &str, value: &str) -> Result<(), Error> {
         let env = self.value.env;
         let value = new_key(env, value)?;

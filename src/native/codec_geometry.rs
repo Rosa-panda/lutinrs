@@ -18,6 +18,7 @@ pub struct VideoFrameGeometry {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum VideoFrameGeometryError {
     InvalidFrameSize,
     IncompleteCrop,
@@ -27,7 +28,12 @@ pub enum VideoFrameGeometryError {
 
 impl core::fmt::Display for VideoFrameGeometryError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::InvalidFrameSize => f.write_str("The codec reported a missing or nonpositive frame width or height; wait for the next output format change before reading frames"),
+            Self::IncompleteCrop => f.write_str("The codec reported only some of crop-left/top/right/bottom; treat the frame as uncropped or wait for the next output format change"),
+            Self::ConflictingCrop => f.write_str("The codec's packed crop rectangle disagrees with its separate crop keys; wait for the next output format change"),
+            Self::InvalidCrop => f.write_str("The codec reported a crop rectangle outside the frame or with right < left or bottom < top; wait for the next output format change"),
+        }
     }
 }
 impl std::error::Error for VideoFrameGeometryError {}

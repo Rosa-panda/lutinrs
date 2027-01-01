@@ -22,8 +22,8 @@ See the [NDK media contract](https://developer.android.com/ndk/reference/group/m
 and [AOSP's per-buffer format forwarding](https://android.googlesource.com/platform/frameworks/av/+/android-cts-9.0_r2/media/ndk/NdkMediaCodec.cpp).
 
 The API 35 gate requires the Rust main-thread callback and a successful
-media worker in the *same process* on two cold launches. The API 26
-on-demand workflow retains the callback-only check. The API 35 worker
+media worker in the *same process* on two cold launches. The APK declares
+API 35 as its minimum, so it no longer installs on an API 26 emulator. The API 35 worker
 also probes the exact app-owned CPU-readable RGBA hardware descriptor.
 Supported devices compare each initialized row against the ordinary output
 after synchronous unlock; unsupported devices report an explicit skip.
@@ -209,8 +209,8 @@ and [feature resolver behavior](https://doc.rust-lang.org/cargo/reference/featur
 ## Device acceptance, separately
 
 Use the APK from **this** build on an ARM64 device in the target range
-(README, Devices: Android 15 and kernel 6.6+). The APK declares API 26
-as its minimum, but older devices are not a target:
+(README, Devices: Android 15 and kernel 6.6+). The APK declares API 35
+as its minimum:
 
 ```sh
 adb install -r target/debug/apk/consumer-smoke.apk
@@ -252,7 +252,7 @@ regeneration or a file from a previous build.
 ```sh
 python3 tools/validation/check_callback_apk.py \
   --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
-  --apk /path/to/demo.apk --package dev.lutinrs.runnable --min-api 26 \
+  --apk /path/to/demo.apk --package dev.lutinrs.runnable --min-api 35 \
   --abi arm64-v8a --library liblutinrs_runnable_demo.so \
   --dex /path/to/target/aarch64-linux-android/debug/build/BUILD_ID/out/callback.dex
 ```

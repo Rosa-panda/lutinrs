@@ -72,6 +72,7 @@ impl<'a> From<YuvPlaneBytes<'a>> for PlaneStorage<'a> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum YuvPlaneError {
     InvalidCrop,
     InvalidStride,
@@ -80,6 +81,19 @@ pub enum YuvPlaneError {
     WrongFormat,
     Platform { function: &'static str, status: i32 },
 }
+impl core::fmt::Display for YuvPlaneError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::InvalidCrop => f.write_str("The image reported a crop outside its planes; skip this frame"),
+            Self::InvalidStride => f.write_str("The image reported a plane stride too small for its width; skip this frame"),
+            Self::Truncated => f.write_str("A plane is shorter than its stride and height require; skip this frame"),
+            Self::LayoutOverflow => f.write_str("The plane size does not fit in memory; skip this frame"),
+            Self::WrongFormat => f.write_str("Use an image in YUV_420_888 format for this call"),
+            Self::Platform { function, status } => write!(f, "{function} failed with media status {status}; skip this frame"),
+        }
+    }
+}
+impl std::error::Error for YuvPlaneError {}
 
 /// A cropped plane view. Row reads exclude padding, interleaved neighbors,
 /// and any trailing allocation beyond the final visible sample.
@@ -211,6 +225,7 @@ pub enum YuvRgbaMatrix {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum YuvRgbaError {
     UnsupportedCodecColor,
     InvalidOutputStride,
@@ -221,7 +236,14 @@ pub enum YuvRgbaError {
 }
 impl core::fmt::Display for YuvRgbaError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::UnsupportedCodecColor => f.write_str("The codec reported a color standard or range this converter does not handle; use BT.601, BT.709 or BT.2020 limited or full range"),
+            Self::InvalidOutputStride => f.write_str("Pass an RGBA output stride of at least width times 4 bytes"),
+            Self::DestinationTooSmall { required } => write!(f, "Pass an RGBA output buffer of at least {required} bytes"),
+            Self::OutputLayoutOverflow => f.write_str("The RGBA output size does not fit in memory; convert a smaller crop"),
+            Self::InconsistentSource => f.write_str("The YUV planes disagree with the frame size; skip this frame"),
+            Self::IncompatibleHardwareDestination => f.write_str("Pass a HardwareBuffer with CPU write usage in RGBA_8888 format and the frame's size"),
+        }
     }
 }
 impl std::error::Error for YuvRgbaError {}

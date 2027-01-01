@@ -455,7 +455,7 @@ impl ActivityIntent<'_, '_> {
     }
 
     /// Read one already-delivered image ACTION_SEND with an explicit
-    /// EXTRA_STREAM. API 34+ only; older Android is reported separately.
+    /// EXTRA_STREAM through the typed getter.
     /// Does not read companion text, fall back to ClipData, handle lists,
     /// open a provider, take a grant, or choose a recipient.
     pub fn incoming_image_share(
@@ -466,8 +466,8 @@ impl ActivityIntent<'_, '_> {
         })
     }
 
-    /// Read an already-delivered image SEND_MULTIPLE typed stream list on
-    /// API 34+. At most eight content URIs, 4096 UTF-16 units each and
+    /// Read an already-delivered image SEND_MULTIPLE typed stream list.
+    /// At most eight content URIs, 4096 UTF-16 units each and
     /// 16,384 total. Rejects all of a malformed list; no partial result,
     /// fallback, provider open, grant or dispatch.
     pub fn incoming_image_shares(
@@ -619,7 +619,7 @@ impl MainThread<'_, '_> {
     }
 
     /// Retain the callback's Intent and its framework-provided ComponentCaller (API 35+).
-    /// Returns false before API 35 without changing either. This does not share
+    /// This does not share
     /// identity, compare callers, inspect their data, or grant URI access.
     /// Android's IllegalStateException outside the callback is left pending.
     /// # Safety
@@ -631,9 +631,6 @@ impl MainThread<'_, '_> {
         intent: &ActivityIntent<'_, '_>,
     ) -> Result<bool, Error> {
         let env = self.env();
-        if env.android_api_level()? < 35 {
-            return Ok(false);
-        }
         let class = env.find_class(c"android/app/Activity")?;
         // SAFETY: exact Android 15 method on the live Activity; Java decides
         // whether a current callback attribution exists.

@@ -112,10 +112,16 @@ impl std::error::Error for SyncFenceAdoptionError {
     }
 }
 
+/// Old name of [`SyncFence`].
+#[deprecated(note = "renamed to SyncFence")]
+pub type NativeSyncFence = SyncFence;
+
 /// One independently owned descriptor for an app GPU, CPU-unlock or
 /// compositor fence. It is not proof that any particular resource is ready.
-pub struct NativeSyncFence(OwnedFd);
-impl NativeSyncFence {
+#[doc(alias = "android.hardware.SyncFence")]
+#[doc(alias = "NativeSyncFence")]
+pub struct SyncFence(OwnedFd);
+impl SyncFence {
     pub(super) fn from_native_owned(fd: OwnedFd) -> Self {
         Self(fd)
     }
@@ -362,7 +368,7 @@ impl NativeSyncFence {
     }
 }
 fn borrowed_fence_group<'a>(
-    fences: &[&'a NativeSyncFence],
+    fences: &[&'a SyncFence],
 ) -> io::Result<[Option<BorrowedFd<'a>>; MAX_NATIVE_SYNC_FENCE_GROUP]> {
     if !(1..=MAX_NATIVE_SYNC_FENCE_GROUP).contains(&fences.len()) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "native sync group needs one to eight fences"));
@@ -374,7 +380,7 @@ fn borrowed_fence_group<'a>(
     Ok(descriptors)
 }
 
-impl AsFd for NativeSyncFence {
+impl AsFd for SyncFence {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.0.as_fd()
     }

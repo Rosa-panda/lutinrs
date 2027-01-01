@@ -1,6 +1,6 @@
 # Read native haptic capabilities
 
-On API 30+, `Env::app_haptic_effect_support` queries the exact borrowed
+`Env::app_haptic_effect_support` queries the exact borrowed
 Android Vibrator, with batches of at most eight predefined effects.
 It preserves order, duplicates, unknown support and unrecognized
 platform values. A "no" result describes native support only; Android
@@ -22,9 +22,9 @@ and [AOSP Android 14 Vibrator](https://android.googlesource.com/platform/framewo
 ## Primitive duration estimates
 
 `Env::app_haptic_primitive_durations` uses the same bounded, typed
-int-array bridge from API 31. The entries are positive millisecond
+int-array bridge. The entries are positive millisecond
 estimates; Android reports zero for unsupported primitives. The Rust
-API keeps those as None per entry, distinct from API unavailability.
+API keeps those as None per entry.
 Malformed negative replies are rejected before any output is updated.
 These numbers do not estimate app scheduling costs or prove completion.
 
@@ -42,8 +42,8 @@ and [public primitive IDs](https://developer.android.com/reference/android/os/Vi
 one-argument [View.performHapticFeedback](https://developer.android.com/reference/android/view/View#performHapticFeedback(int))
 API for explicit app UI interactions. It never sets ignore flags, requests
 a vibration permission, falls back automatically or claims a physical
-effect. The [SDK constant versions and IDs](https://developer.android.com/reference/android/view/HapticFeedbackConstants)
-gate newer actions (confirm/reject on API 30; segment feedback on API 34).
+effect. Every action uses its [SDK constant ID](https://developer.android.com/reference/android/view/HapticFeedbackConstants),
+and all of them exist on API 35.
 Use the result as Android's report, not an actuator reading.
 
 The API 35 fixture records the two native-originating values in a test

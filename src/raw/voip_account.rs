@@ -10,8 +10,8 @@ use core::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum VoipAccountError {
-    UnsupportedApi,
     InvalidAccount,
     InvalidCall,
     TooManyEndpoints,
@@ -26,7 +26,14 @@ impl From<Error> for VoipAccountError {
 }
 impl core::fmt::Display for VoipAccountError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::InvalidAccount => f.write_str("Pass an account ID and label that are nonempty, short and free of control characters"),
+            Self::InvalidCall => f.write_str("Pass a peer key and display name that are nonempty, short and free of control characters"),
+            Self::TooManyEndpoints => f.write_str("Android reported more audio endpoints than this library accepts; use the default route"),
+            Self::InvalidPlatformResult => f.write_str("Telecom returned an unexpected object; treat the account list as empty"),
+            Self::PermissionUnavailable => f.write_str("Declare android.permission.MANAGE_OWN_CALLS in the app manifest"),
+            Self::Jni(error) => core::fmt::Display::fmt(error, f),
+        }
     }
 }
 impl std::error::Error for VoipAccountError {}
@@ -132,9 +139,6 @@ impl<'thread> Env<'thread> {
     ) -> Result<PreparedVoipAccount<'_, 'thread>, VoipAccountError> {
         if !valid_id(id) || !valid_label(label) {
             return Err(VoipAccountError::InvalidAccount);
-        }
-        if self.android_api_level()? < 34 {
-            return Err(VoipAccountError::UnsupportedApi);
         }
         let package = unsafe { self.app_package_name(context) }?;
         let package_key = new_key(self, &package)?;
@@ -629,9 +633,6 @@ impl Env<'_> {
         &self,
         endpoint: NonNull<c_void>,
     ) -> Result<VoipEndpointKind, VoipAccountError> {
-        if self.android_api_level()? < 34 {
-            return Err(VoipAccountError::UnsupportedApi);
-        }
         let class = self.find_class(c"android/telecom/CallEndpoint")?;
         if !unsafe { class.is_instance(endpoint)? } {
             return Err(VoipAccountError::InvalidPlatformResult);
@@ -670,7 +671,7 @@ impl VoipEndpointChoice<'_, '_> {
 }
 
 impl<'thread> Env<'thread> {
-    /// Borrow the available route choices from this app's own API 34+
+    /// Borrow the available route choices from this app's own
     /// CallEventCallback. No account, call or route is changed.
     ///
     /// # Safety
@@ -682,9 +683,6 @@ impl<'thread> Env<'thread> {
         list: NonNull<c_void>,
     ) -> Result<VoipEndpointList<'_, 'thread>, VoipAccountError> {
         const MAX_ENDPOINTS: i32 = 64;
-        if self.android_api_level()? < 34 {
-            return Err(VoipAccountError::UnsupportedApi);
-        }
         let list_class = self.find_class(c"java/util/List")?;
         if !unsafe { list_class.is_instance(list)? } {
             return Err(VoipAccountError::InvalidPlatformResult);

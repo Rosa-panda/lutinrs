@@ -2,7 +2,7 @@
 use super::super::{Error, JValue, LocalInstance, Vm, VmGlobalInstance};
 use super::{
     calls::{copy_string, method_id, object_no_args},
-    voip_control::retain_object,
+    jni_fields::retain_object,
     MainThread, PrivateServiceResolution,
 };
 use crate::service_binding::{
@@ -18,6 +18,7 @@ use core::{
 use std::rc::Rc;
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum PrivateServiceSessionError {
     Resolution(PrivateServiceResolution),
     WrongCallback,
@@ -39,7 +40,15 @@ impl From<PrivateServiceStateError> for PrivateServiceSessionError {
 }
 impl core::fmt::Display for PrivateServiceSessionError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::Resolution(resolution) => write!(f, "The service is not ready to bind ({resolution:?}); declare it in this app's manifest as a non-exported service"),
+            Self::WrongCallback => f.write_str("This connection callback belongs to another binding; pass the callback this session created"),
+            Self::MissingConnectedBinder => f.write_str("The service is not connected yet; wait for onServiceConnected"),
+            Self::AlreadySubmitted => f.write_str("This session already issued its first call; use the connected binder instead"),
+            Self::UnbindNotPending => f.write_str("Unbind was not started on this session; call unbind first"),
+            Self::Jni(error) => core::fmt::Display::fmt(error, f),
+            Self::State(error) => core::fmt::Display::fmt(error, f),
+        }
     }
 }
 impl std::error::Error for PrivateServiceSessionError {}

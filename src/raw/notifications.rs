@@ -1,6 +1,6 @@
 //! Ordinary app-owned local notifications through Android's normal OS policy.
 use super::super::{Env, Error, JValue, LocalClass, OwnedRef};
-use super::{calls::method_id, intent::new_key, AppIntent, MainThread, PermissionState};
+use super::{calls::method_id, intent::new_key, Intent, MainThread, PermissionState};
 use core::{
     ffi::{c_void, CStr},
     num::NonZeroI32,
@@ -15,7 +15,7 @@ unsafe fn activity_tap<'env, 'thread>(
     env: &'env Env<'thread>,
     context: NonNull<c_void>,
     request_code: NonZeroI32,
-    intent: &AppIntent<'_, '_>,
+    intent: &Intent<'_, '_>,
     one_shot: bool,
 ) -> Result<OwnedRef<'env, 'thread>, Error> {
     // SAFETY: the caller supplies a live app Context. Reject other JNI frames
@@ -23,7 +23,7 @@ unsafe fn activity_tap<'env, 'thread>(
     intent.check_owner(env, &unsafe { env.app_package_name(context) }?)?;
     let class = env.find_class(c"android/content/Intent")?;
     let args = [JValue { object: intent.intent_ptr().as_ptr() }];
-    // SAFETY: same-environment explicit AppIntent, exact copy constructor.
+    // SAFETY: same-environment explicit Intent, exact copy constructor.
     let copy = unsafe { construct(env, &class, c"(Landroid/content/Intent;)V", &args) }?;
     let add = method_id(env, &class, c"addFlags", c"(I)Landroid/content/Intent;", "tap NEW_TASK")?;
     let args = [JValue { int: ACTIVITY_NEW_TASK }];
@@ -307,7 +307,6 @@ impl Manager<'_, '_> {
     fn channel_policy(
         &self,
         channel_id: &str,
-        sdk: i32,
     ) -> Result<(Option<ReportedChannelImportance>, NotificationChannelGroupState), Error> {
         let env = self.value.env;
         let key = new_key(env, channel_id)?;
@@ -339,7 +338,7 @@ impl Manager<'_, '_> {
         if env.exception_pending()? {
             return Err(Error::PendingException);
         }
-        let group_state = self.channel_group_state(&channel, &class, sdk)?;
+        let group_state = self.channel_group_state(&channel, &class)?;
         Ok((Some(ReportedChannelImportance::from_raw(raw)), group_state))
     }
 
@@ -347,7 +346,6 @@ impl Manager<'_, '_> {
         &self,
         channel: &OwnedRef<'_, '_>,
         channel_class: &LocalClass<'_, '_>,
-        sdk: i32,
     ) -> Result<NotificationChannelGroupState, Error> {
         let env = self.value.env;
         let group_id = method_id(
@@ -360,9 +358,6 @@ impl Manager<'_, '_> {
             Err(Error::NullResult("NotificationChannel.getGroup")) => return Ok(NotificationChannelGroupState::Ungrouped),
             Err(error) => return Err(error),
         };
-        if sdk < 28 {
-            return Ok(NotificationChannelGroupState::Unavailable);
-        }
         let lookup = method_id(
             env, &self.class, c"getNotificationChannelGroup",
             c"(Ljava/lang/String;)Landroid/app/NotificationChannelGroup;",
@@ -436,8 +431,7 @@ impl MainThread<'_, '_> {
         context: NonNull<c_void>,
     ) -> Result<bool, Error> {
         let env = self.env();
-        if env.android_api_level()? >= 33
-            && unsafe { env.self_permission(context, "android.permission.POST_NOTIFICATIONS") }?
+        if unsafe { env.self_permission(context, "android.permission.POST_NOTIFICATIONS") }?
                 != PermissionState::Granted
         {
             return Ok(false);
@@ -462,12 +456,10 @@ impl MainThread<'_, '_> {
         }
         let env = self.env();
         let manager = unsafe { manager(env, context) }?;
-        let sdk = env.android_api_level()?;
-        let permission = sdk < 33
-            || unsafe { env.self_permission(context, "android.permission.POST_NOTIFICATIONS") }?
-                == PermissionState::Granted;
+        let permission = unsafe { env.self_permission(context, "android.permission.POST_NOTIFICATIONS") }?
+            == PermissionState::Granted;
         let app_notifications_enabled = permission && manager.enabled()?;
-        let (channel_importance, channel_group) = manager.channel_policy(channel_id, sdk)?;
+        let (channel_importance, channel_group) = manager.channel_policy(channel_id)?;
         Ok(AppNotificationChannelPolicy { app_notifications_enabled, channel_importance, channel_group })
     }
 
@@ -580,7 +572,7 @@ impl MainThread<'_, '_> {
         context: NonNull<c_void>,
         notification: TextNotification<'_>,
         request_code: NonZeroI32,
-        intent: &AppIntent<'_, '_>,
+        intent: &Intent<'_, '_>,
     ) -> Result<bool, Error> {
         // SAFETY: caller supplies same-frame own Context and own Activity target.
         unsafe { self.post_notification(
@@ -599,7 +591,7 @@ impl MainThread<'_, '_> {
         context: NonNull<c_void>,
         notification: TextNotification<'_>,
         request_code: NonZeroI32,
-        intent: &AppIntent<'_, '_>,
+        intent: &Intent<'_, '_>,
         alert: NotificationUpdateAlert,
     ) -> Result<bool, Error> {
         // SAFETY: the caller supplies the live own Context and Activity target.
@@ -622,7 +614,7 @@ impl MainThread<'_, '_> {
         context: NonNull<c_void>,
         notification: TextNotification<'_>,
         request_code: NonZeroI32,
-        intent: &AppIntent<'_, '_>,
+        intent: &Intent<'_, '_>,
         presentation: TextNotificationPresentation<'_>,
     ) -> Result<bool, Error> {
         // SAFETY: caller supplies the live own Context and Activity target.
@@ -633,7 +625,7 @@ impl MainThread<'_, '_> {
         &self,
         context: NonNull<c_void>,
         notification: TextNotification<'_>,
-        tap: Option<(NonZeroI32, &AppIntent<'_, '_>)>,
+        tap: Option<(NonZeroI32, &Intent<'_, '_>)>,
         presentation: TextNotificationPresentation<'_>,
     ) -> Result<bool, Error> {
         if !valid_channel(notification.channel_id) || notification.small_icon == 0 {

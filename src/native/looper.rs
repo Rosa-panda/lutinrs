@@ -52,7 +52,7 @@ struct WakeState {
     active: AtomicBool,
 }
 // SAFETY: this object only supports thread-safe NDK acquire/release/wake;
-// poll and registration remain confined to the NativeLooper owner thread.
+// poll and registration remain confined to the Looper owner thread.
 unsafe impl Send for WakeState {}
 unsafe impl Sync for WakeState {}
 impl Drop for WakeState {
@@ -89,6 +89,7 @@ impl core::fmt::Display for RegisterError {
 impl std::error::Error for RegisterError {}
 /// Failure of an interest change, with explicit FD ownership.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum RearmError {
     /// Rust still owns the old descriptor and token. If Android returned
     /// a removal error, this is not a guarantee of native membership.
@@ -105,9 +106,15 @@ impl core::fmt::Display for RearmError {
     }
 }
 impl std::error::Error for RearmError {}
+/// Old name of [`Looper`].
+#[deprecated(note = "renamed to Looper")]
+pub type NativeLooper = Looper;
+
 /// Own a dedicated native thread's ALooper reference, with a bounded
 /// poll-once API and explicitly owned descriptors. Not Send or Sync.
-pub struct NativeLooper {
+#[doc(alias = "ALooper")]
+#[doc(alias = "NativeLooper")]
+pub struct Looper {
     wake: Arc<WakeState>,
     registrations: BTreeMap<FdToken, OwnedFd>,
     input_tokens: BTreeSet<FdToken>,
@@ -117,7 +124,7 @@ pub struct NativeLooper {
     observed_wake: usize,
     _owner: PhantomData<Rc<()>>,
 }
-impl NativeLooper {
+impl Looper {
     /// Create once on a **fresh app-owned native worker**. Refuses any
     /// previously prepared Looper to avoid stealing Activity/framework
     /// events. Android's thread-associated reference remains until thread
@@ -320,7 +327,7 @@ impl NativeLooper {
         complete_poll(&mut self.observed_wake, before, after, event)
     }
 }
-impl Drop for NativeLooper {
+impl Drop for Looper {
     fn drop(&mut self) {
         self.wake.active.store(false, Ordering::Release);
         // Registration may use the fd number; remove before closing each fd.
@@ -336,6 +343,7 @@ impl Drop for NativeLooper {
 }
 
 /// The thread has a platform Looper; does not acquire or create one.
+#[cfg_attr(not(feature = "graphics"), allow(dead_code))]
 pub(super) fn has_thread_looper() -> bool {
     !unsafe { ALooper_forThread() }.is_null()
 }

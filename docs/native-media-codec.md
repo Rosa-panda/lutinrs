@@ -1,6 +1,7 @@
 # Direct NDK byte-buffer audio codec
 
-LutinRS directly owns Android `libmediandk` AAC-LC encoder and decoder handles.
+Use `native::MediaCodec::aac_encoder` or `native::MediaCodec::aac_decoder`
+(feature `media-codec`) for Android `libmediandk` AAC-LC handles.
 The current scope is application-provided PCM/encoded bytes, mono or stereo,
 standard sample rates through 48 kHz, and a bounded synchronous worker data
 path. No microphone, camera, network, protected-media APIs or playback are
@@ -42,14 +43,15 @@ It never opens paths, appends, truncates existing files or supplies geodata.
 The extractor owns a bounded file descriptor region, validates track count,
 selects a single AAC track, and reads complete unencrypted samples directly
 into caller storage. A too-small destination leaves the sample pending,
-without a partial read or advance. API28's public sample-size symbol is
-resolved once; older platforms without it return unavailable instead of
-guessing sample size.
+without a partial read or advance. A missing `AMediaExtractor_getSampleSize`
+symbol returns `MediaContainerError::DeviceUnsupported { requires }` rather
+than guessing a size. A null extractor or muxer handle returns `Unavailable`;
+check resources and file access before retrying.
 
 Sources: [NDK MediaExtractor and Muxer reference](https://developer.android.com/ndk/reference/group/media),
 [AOSP muxer implementation](https://android.googlesource.com/platform/frameworks/av/+/e1368e4257fa747e78eee204f136e67e176fbef9/media/ndk/NdkMediaMuxer.cpp)
 and [AOSP MediaSampleReaderNDK](https://android.googlesource.com/platform/frameworks/av/+/92da43cc21656232d89cd886e504e69bafd39128/media/libmediatranscoding/transcoder/MediaSampleReaderNDK.cpp).
-The disposable API28+ fixture exclusively creates an app-cache file from
+The disposable fixture exclusively creates an app-cache file from
 the synthetic AAC output, finalizes and extracts every access unit, checks
 byte identity and order plus too-small-buffer behavior, then deletes only
 the newly created file. No personal media or network input is accessed.
@@ -74,7 +76,7 @@ and [AOSP extractor API implementation](https://android.googlesource.com/platfor
 
 ### Decode a stored APK asset
 
-For an uncompressed media asset, call `AppAsset::try_region` then pass the
+For an uncompressed media asset, call `Asset::try_region` then pass the
 owned extent to `AacMediaExtractor::from_asset_region`. This opens the
 asset's start and length in the installed APK without exposing the APK
 descriptor or copying the asset to a temporary file. A prior Rust reader
@@ -111,7 +113,7 @@ See the [NDK media muxer contract](https://developer.android.com/ndk/reference/g
 
 ### Unencrypted AVC directly to an app surface
 
-`NativeAvcSurfaceDecoder` accepts complete Annex B AVC access units and separate
+`AvcSurfaceDecoder` accepts complete Annex B AVC access units and separate
 SPS/PPS for an app-owned `NativeWindow`. The codec producer exclusively borrows
 the window, and the decoded output guard either discards or submits its native
 slot exactly once. Timed submission uses a tagged CLOCK_MONOTONIC deadline.
@@ -141,7 +143,7 @@ selects the track and opens the system decoder. Both operations report
 `MediaContainerError`; `Codec` and `Io` retain their underlying errors.
 If opening fails, no sample has been consumed. Retry on the same track
 with `Some(component_name)` to select an available component explicitly.
-For separate setup use `NativeAvcSurfaceDecoder::from_track_format_by_name`
+For separate setup use `AvcSurfaceDecoder::from_track_format_by_name`
 or `new_by_name` with an ASCII `&CStr`. There is no silent fallback and
 no component name is guaranteed to exist on every device.
 
@@ -205,12 +207,10 @@ For an exact final sample duration, mark the last presentation boundary
 with `end_at` or the paired writer's `end_video_at` / `end_audio_at`. An
 explicit end must be strictly later than the last accepted sample and is
 final for that track; its sibling remains independent. The bridge sends a
-zero-length EOS timing marker, not an extra sample. To avoid reporting
-success when the old writer ignores that marker, explicit ends require
-Android 11/API 30 or newer. Call `mp4_explicit_track_end_supported`
-first or handle `MediaContainerError::Unsupported`; rejection does not
-close the track or change the existing default finalization behavior.
-The Android R change is documented in the upstream-authored
+zero-length EOS timing marker, not an extra sample. All supported Android
+releases honor the marker; the compatibility query
+`mp4_explicit_track_end_supported()` always returns `true`.
+The behavior is documented in the upstream
 [MPEG4 writer change](https://github.com/LineageOS/android_frameworks_av/commit/e95bf12f916f39112cc4a7b6d31b92e68001b870).
 Native failure leaves an atomic
 export unpublished; successful finalization still depends on the usual
@@ -263,11 +263,13 @@ Android AAC fixture compares exact bytes against the drained PCM, with no
 microphone, playback, or external media. The path avoids an intermediate
 conversion allocation; it is not end-to-end zero-copy.
 
-### Informational surface-decoder render observations (API 33+)
+### Informational surface-decoder render observations
 
 The app-owned AVC surface decoder can register the public
 [NDK render notification](https://developer.android.com/ndk/reference/group/media#a-mediacodec_set-on-frame-rendered-callback)
-before output polling. It is not asynchronous input/output buffer mode.
+before output polling. If the callback symbol is absent, registration returns
+`MediaCodecError::DeviceUnsupported { requires }`. This is not asynchronous
+input/output buffer mode.
 The native callback copies only timestamps into a coalescing Rust snapshot
 and uses a nonblocking FD to wake the app. No user code runs on the codec
 thread, and the callback carries an opaque token rather than a Rust pointer.
@@ -288,7 +290,7 @@ Reference: [AOSP NDK render callback registration and dispatch](https://android.
 ### Request an AVC synchronization frame
 
 The app-owned AVC Surface encoder can ask for a sync frame with the public
-API 26 `AMediaCodec_setParameters` contract. The Rust output guard can issue
+`AMediaCodec_setParameters` contract. The Rust output guard can issue
 the request while EGL borrows the input Surface. The parameter format is
 allocated only on this explicit control path, transfers no ownership, and
 is not consulted in the packet loop. Requests after end of input are rejected.
@@ -323,7 +325,7 @@ Source: [MediaCodec dynamic video bitrate parameter](https://developer.android.c
 
 `component_name` borrows a started app-owned AAC or AVC codec and returns
 the owned NDK result paired with `AMediaCodec_releaseName`; it does not copy
-or enumerate names. Before API 28, or without both symbols, it returns
+or enumerate names. If either symbol is missing it returns
 `None`. An empty or null result on a successful getter is an error, not a
 fictional component. The guard cannot outlive or close the same codec.
 A component name is useful for diagnostics but does not establish hardware
@@ -339,8 +341,8 @@ The fixture reads the app encoder and decoder without publishing vendor names.
 `accepted_input_format` exposes the configured codec's native input format
 rather than echoing the original request. `buffer_format` on a live packet
 or Surface frame addresses its exact dequeued index, not the most recent
-format-change event. Both are opt-in public API 28 queries; old platforms
-return `None`. Each returned `CodecFormat` owns its native allocation and
+format-change event. These opt-in diagnostic queries return `None` if the
+corresponding symbol is missing. Each `CodecFormat` owns its native allocation and
 survives releasing the packet or closing the codec. There is no allocation
 or query in the normal output loop unless called. Format information alone
 does not expose pixels or establish effective bitrate.
@@ -397,7 +399,7 @@ end of stream. The immutable stored length is used to reject empty,
 overflowing, or out-of-range extents before duplicating the descriptor. This does not validate recording, playback to a display or
 arbitrary externally provided media.
 
-For compressed APK assets, `AppAsset::seal_range` streams the bounded
+For compressed APK assets, `Asset::seal_range` streams the bounded
 extent directly into the temporary writable mapping before sealing it.
 It avoids asking Android for a whole-asset view and restores the original
 asset cursor before publishing the descriptor. The fixture checks the cursor
@@ -488,7 +490,7 @@ snapshots outlive the extractor and sealed source.
 ### Interpret the declared visible output crop
 
 `CodecFormat::video_frame_geometry` reads the declared output frame size
-and, when present, its crop. It checks the native API 28 `crop` rectangle
+and, when present, its crop. It checks the native `crop` rectangle
 and accepts complete individual crop keys on systems exposing those.
 An incomplete individual-only crop, conflicting forms, or out-of-frame
 bounds are rejected. The result converts inclusive Android right/bottom
@@ -557,7 +559,7 @@ its compiled-in synthetic samples.
 
 ## AAC decoder reuse after drain
 
-`NativeAudioCodec::restart_drained_aac` keeps one app-owned synchronous decoder for
+`MediaCodec::restart_drained_aac` keeps one app-owned synchronous decoder for
 another same-configuration segment after both ends have reached EOS. It does not
 flush an uninitialized codec, flush an encoder, reset an external PCM queue, or
 take the place of reconfiguration. Failure poisons the old instance; use a new

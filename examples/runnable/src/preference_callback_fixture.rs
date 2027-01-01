@@ -94,10 +94,8 @@ fn verify(env: &Env<'_>, activity: NonNull<c_void>) -> Result<(), Box<dyn std::e
         reset.clear()?;
         reset.apply()?;
     }
-    // Android 11 (API 30) added the null-key notification for clear() (for
-    // apps targeting 30+, as this fixture APK does). Older releases report
-    // only the three put calls (bits 1, 2 and 4).
-    let (calls, events) = if env.android_api_level()? >= 30 { (4, 15) } else { (3, 7) };
+    // Three put calls (bits 1, 2 and 4) plus clear()'s null-key notification (bit 8).
+    let (calls, events) = (4, 15);
     let mut subscription = unsafe { main.prepare_preference_listener(&vm, activity, OWN, &class) }?;
     CALLS.with(|n| n.set(0));
     EVENTS.with(|bits| bits.set(0));

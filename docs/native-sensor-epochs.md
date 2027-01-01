@@ -8,7 +8,7 @@ events whose sensor timestamp predates its new registration boundary.
 Samples that move backwards in a sensor's own time order or contain a
 nonfinite axis are skipped. Equal timestamps are permitted.
 
-On API 29+ the public
+The public
 [NDK sensor handle](https://developer.android.com/ndk/reference/group/sensor)
 is used only to check that a same-type event belongs to the selected
 sensor. On older versions the check falls back to type and timestamp.
@@ -58,7 +58,7 @@ accelerometer before registering the existing synthetic sample queue.
 
 ### Inactive direct-channel ownership
 
-`AppMotionSensors::open_inactive_direct_channel` asks the selected app
+`SensorManager::open_inactive_direct_channel` asks the selected app
 sensor whether it advertises the shared-memory transport, then allocates
 a bounded native event-record region and (if supported) obtains an inactive
 direct channel. Using the [NDK ownership contract](https://developer.android.com/ndk/reference/group/sensor)
@@ -82,7 +82,7 @@ and other work that relies on every sample. See
 
 ### Calibrated magnetic field without mixing motion events
 
-`AppMotionSensors::open_magnetic_field` creates a separate app-owned Looper
+`SensorManager::open_magnetic_field` creates a separate app-owned Looper
 queue. Query default properties without registering, then explicitly submit
 a continuous timing request and disable it when the foreground feature
 ends. Up to 32 events can be read per call into caller storage. Results

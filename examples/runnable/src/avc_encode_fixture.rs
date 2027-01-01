@@ -2,7 +2,7 @@
 use super::avc_fixture::AVC_SIDE;
 use lutin_android_bridge::native::{
     AvcEncoderControls, AvcSurfaceEncodeConfig, CodecFormat, CodecOutput, EglDisplay, InputResult,
-    MediaCodecError, NativeAvcSurfaceDecoder, NativeAvcSurfaceEncoder, ProducerDataSpace,
+    MediaCodecError, AvcSurfaceDecoder, AvcSurfaceEncoder, ProducerDataSpace,
     SurfaceVideoOutput,
 };
 use std::time::{Duration, Instant};
@@ -62,7 +62,7 @@ pub fn verify(pixels: Option<&'static core::ffi::CStr>) -> Result<(), String> {
 }
 
 fn encode_and_decode(pixels: Option<&core::ffi::CStr>) -> Result<(), Box<dyn std::error::Error>> {
-    let mut encoder = NativeAvcSurfaceEncoder::new(AvcSurfaceEncodeConfig {
+    let mut encoder = AvcSurfaceEncoder::new(AvcSurfaceEncodeConfig {
         width: AVC_SIDE as u32,
         height: AVC_SIDE as u32,
         bitrate: 150_000,
@@ -215,8 +215,8 @@ fn verify_encoded_colors(
     let (next_reader, mut next_window) = super::avc_fixture::offscreen()?;
     let mut next_target = Some(&mut next_window);
     let mut decoder = match pixels {
-        Some(name) => NativeAvcSurfaceDecoder::from_track_format_by_name(&mut window, format, name)?,
-        None => NativeAvcSurfaceDecoder::from_track_format(&mut window, format)?,
+        Some(name) => AvcSurfaceDecoder::from_track_format_by_name(&mut window, format, name)?,
+        None => AvcSurfaceDecoder::from_track_format(&mut window, format)?,
     };
     {
         let name = decoder

@@ -1,7 +1,7 @@
 # Bounded wait for multiple app-owned sync files
 
 When a worker already owns the original dependencies, use
-`NativeSyncFence::wait_all_cancellable` for one to eight sync files.
+`SyncFence::wait_all_cancellable` for one to eight sync files.
 This waits without creating a replacement descriptor, checks actual
 libsync status when each descriptor becomes ready, and returns the input
 index for a native failure. Success does not validate buffer/fence
@@ -20,7 +20,7 @@ fixture uses two original app EGL fences, cancels with both available,
 then observes both independently. Host tests check readiness bits and
 ignored slots using non-GPU eventfds.
 
-`NativeSyncFence::kernel_summary` uses the public
+`SyncFence::kernel_summary` uses the public
 [Linux 6.6 sync-file UAPI](https://github.com/torvalds/linux/blob/v6.6/include/uapi/linux/sync_file.h)
 with input count zero and a null array pointer. The
 [kernel implementation](https://github.com/torvalds/linux/blob/v6.6/drivers/dma-buf/sync_file.c)

@@ -25,19 +25,23 @@ unsafe extern "C" {
     ) -> i32;
 }
 
-/// PCM16 mono voice input (API 28+, AAudio input stream). Needs RECORD_AUDIO
+/// PCM16 mono voice input (AAudio input stream). Needs RECORD_AUDIO
 /// granted. Android gives the microphone to one recorder at a time, so another
 /// SDK's open recorder in the same app makes this one silent or fail.
 ///
 /// Not `Send`: open, read and drop it on the same worker thread. Create it
 /// inside that thread rather than opening it on the UI thread and moving it.
-pub struct VoiceInput {
+#[doc(alias = "VoiceInput")]
+pub struct AudioInputStream {
     raw: NonNull<Stream>,
     rate: u32,
     session: Option<NonZeroI32>,
     started: bool,
 }
-impl VoiceInput {
+/// Renamed to [`AudioInputStream`], paired with [`AudioOutputStream`](crate::audio::AudioOutputStream).
+#[deprecated(note = "renamed to audio::AudioInputStream")]
+pub type VoiceInput = AudioInputStream;
+impl AudioInputStream {
     /// Request Android's VOICE_COMMUNICATION input preset. This does not promise
     /// any particular echo canceller or noise suppression implementation.
     /// A separate `start` is required; use `effects` to allocate an app session.
@@ -45,11 +49,8 @@ impl VoiceInput {
         if !(8_000..=48_000).contains(&sample_rate_hz) {
             return Err(AudioError::InvalidConfig);
         }
-        let library = AudioLibrary::open().ok_or(AudioError::UnsupportedVoiceUsage)?;
-        let preset = library.symbol(c"AAudioStreamBuilder_setInputPreset");
-        if preset.is_null() {
-            return Err(AudioError::UnsupportedVoiceUsage);
-        }
+        let library = AudioLibrary::open()?;
+        let preset = library.required_symbol(c"AAudioStreamBuilder_setInputPreset")?;
         let api = effects.then(EffectSessionApi::load).transpose()?;
         let mut builder = ptr::null_mut();
         // SAFETY: matching NDK ABI. Owned builder and stream are each immediately
@@ -161,7 +162,7 @@ impl VoiceInput {
         Ok(())
     }
 }
-impl Drop for VoiceInput {
+impl Drop for AudioInputStream {
     fn drop(&mut self) {
         let _ = self.stop();
         // SAFETY: unique owner, no async callbacks, all reads have returned.

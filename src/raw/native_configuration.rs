@@ -3,66 +3,72 @@ use core::{ffi::{c_char, c_void}, marker::PhantomData, ptr::NonNull};
 use std::{io, rc::Rc};
 
 #[repr(C)]
-struct Configuration {
+struct AConfiguration {
     _opaque: [u8; 0],
 }
 
 #[link(name = "android")]
 unsafe extern "C" {
-    fn AConfiguration_new() -> *mut Configuration;
-    fn AConfiguration_delete(config: *mut Configuration);
-    fn AConfiguration_fromAssetManager(config: *mut Configuration, manager: *mut c_void);
-    fn AConfiguration_copy(dest: *mut Configuration, src: *mut Configuration);
-    fn AConfiguration_diff(old: *mut Configuration, new: *mut Configuration) -> i32;
-    fn AConfiguration_match(candidate: *mut Configuration, requested: *mut Configuration) -> i32;
+    fn AConfiguration_new() -> *mut AConfiguration;
+    fn AConfiguration_delete(config: *mut AConfiguration);
+    fn AConfiguration_fromAssetManager(config: *mut AConfiguration, manager: *mut c_void);
+    fn AConfiguration_copy(dest: *mut AConfiguration, src: *mut AConfiguration);
+    fn AConfiguration_diff(old: *mut AConfiguration, new: *mut AConfiguration) -> i32;
+    fn AConfiguration_match(candidate: *mut AConfiguration, requested: *mut AConfiguration) -> i32;
     fn AConfiguration_isBetterThan(
-        candidate: *mut Configuration,
-        current: *mut Configuration,
-        requested: *mut Configuration,
+        candidate: *mut AConfiguration,
+        current: *mut AConfiguration,
+        requested: *mut AConfiguration,
     ) -> i32;
-    fn AConfiguration_setLanguage(config: *mut Configuration, language: *const c_char);
-    fn AConfiguration_setCountry(config: *mut Configuration, country: *const c_char);
-    fn AConfiguration_setOrientation(config: *mut Configuration, orientation: i32);
-    fn AConfiguration_setUiModeNight(config: *mut Configuration, night: i32);
-    fn AConfiguration_setDensity(config: *mut Configuration, density: i32);
-    fn AConfiguration_setLayoutDirection(config: *mut Configuration, direction: i32);
-    fn AConfiguration_setScreenWidthDp(config: *mut Configuration, width: i32);
-    fn AConfiguration_setScreenHeightDp(config: *mut Configuration, height: i32);
-    fn AConfiguration_setSmallestScreenWidthDp(config: *mut Configuration, width: i32);
-    fn AConfiguration_getDensity(config: *mut Configuration) -> i32;
-    fn AConfiguration_getOrientation(config: *mut Configuration) -> i32;
-    fn AConfiguration_getScreenWidthDp(config: *mut Configuration) -> i32;
-    fn AConfiguration_getScreenHeightDp(config: *mut Configuration) -> i32;
-    fn AConfiguration_getSmallestScreenWidthDp(config: *mut Configuration) -> i32;
-    fn AConfiguration_getUiModeNight(config: *mut Configuration) -> i32;
-    fn AConfiguration_getLayoutDirection(config: *mut Configuration) -> i32;
+    fn AConfiguration_setLanguage(config: *mut AConfiguration, language: *const c_char);
+    fn AConfiguration_setCountry(config: *mut AConfiguration, country: *const c_char);
+    fn AConfiguration_setOrientation(config: *mut AConfiguration, orientation: i32);
+    fn AConfiguration_setUiModeNight(config: *mut AConfiguration, night: i32);
+    fn AConfiguration_setDensity(config: *mut AConfiguration, density: i32);
+    fn AConfiguration_setLayoutDirection(config: *mut AConfiguration, direction: i32);
+    fn AConfiguration_setScreenWidthDp(config: *mut AConfiguration, width: i32);
+    fn AConfiguration_setScreenHeightDp(config: *mut AConfiguration, height: i32);
+    fn AConfiguration_setSmallestScreenWidthDp(config: *mut AConfiguration, width: i32);
+    fn AConfiguration_getDensity(config: *mut AConfiguration) -> i32;
+    fn AConfiguration_getOrientation(config: *mut AConfiguration) -> i32;
+    fn AConfiguration_getScreenWidthDp(config: *mut AConfiguration) -> i32;
+    fn AConfiguration_getScreenHeightDp(config: *mut AConfiguration) -> i32;
+    fn AConfiguration_getSmallestScreenWidthDp(config: *mut AConfiguration) -> i32;
+    fn AConfiguration_getUiModeNight(config: *mut AConfiguration) -> i32;
+    fn AConfiguration_getLayoutDirection(config: *mut AConfiguration) -> i32;
 }
+
+/// Old name of [`Configuration`].
+#[deprecated(note = "renamed to Configuration")]
+pub type NativeConfiguration = Configuration;
 
 /// An owned copy of the app's native resource configuration. It does not
 /// own or retain an AssetManager. Refresh overwrites an existing allocation.
-pub struct NativeConfiguration {
-    raw: NonNull<Configuration>,
+#[doc(alias = "AConfiguration")]
+#[doc(alias = "NativeConfiguration")]
+pub struct Configuration {
+    raw: NonNull<AConfiguration>,
     _owner: PhantomData<Rc<()>>,
 }
 
 /// Two reusable resource snapshots for one app resource scope. Refresh with
 /// the manager from that same scope, usually in a configuration callback.
 pub struct NativeConfigurationTracker {
-    current: NativeConfiguration,
-    scratch: NativeConfiguration,
+    current: Configuration,
+    scratch: Configuration,
 }
 
 impl NativeConfigurationTracker {
     /// Latest retained snapshot, initially the one read at construction.
-    pub fn current(&self) -> &NativeConfiguration {
+    pub fn current(&self) -> &Configuration {
         &self.current
     }
 
     // SAFETY: manager is the live, borrowed AssetManager for this scope.
     pub(crate) unsafe fn from_manager(manager: NonNull<c_void>) -> io::Result<Self> {
         Ok(Self {
-            current: unsafe { NativeConfiguration::from_manager(manager) }?,
-            scratch: NativeConfiguration::allocate()?,
+            current: unsafe { Configuration::from_manager(manager) }?,
+            scratch: Configuration::allocate()?,
         })
     }
 
@@ -146,7 +152,7 @@ pub struct NativeLayoutMetrics {
     pub direction: ResourceLayoutDirection,
 }
 
-impl NativeConfiguration {
+impl Configuration {
     fn allocate() -> io::Result<Self> {
         let raw = NonNull::new(unsafe { AConfiguration_new() })
             .ok_or_else(|| io::Error::other("could not allocate native resource configuration"))?;
@@ -409,7 +415,7 @@ fn legacy_locale_code(value: &str, upper: bool) -> io::Result<[u8; 3]> {
     Ok([case(*first), case(*second), 0])
 }
 
-impl Drop for NativeConfiguration {
+impl Drop for Configuration {
     fn drop(&mut self) {
         unsafe { AConfiguration_delete(self.raw.as_ptr()) };
     }

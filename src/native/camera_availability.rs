@@ -87,6 +87,7 @@ mod platform {
     use std::{collections::HashMap, io, os::fd::OwnedFd, sync::{Arc, Mutex, OnceLock, Weak}};
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[non_exhaustive]
     pub enum CameraAvailabilityError {
         InvalidCameraId,
         CallbackTokenExhausted,

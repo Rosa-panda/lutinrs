@@ -3,8 +3,8 @@
 These APIs operate on **app-owned** transports, capture devices and codecs.
 They do not take over WebRTC's sockets, restart ICE, provide signalling or
 implement an encrypted media protocol. No device is opened by importing the
-library. `socket-io` and `media-codec` are on by default. Voice input requires
-API 28+, Camera2 recording uses the Android `media-codec` feature.
+library. Opt into `net-tools` for socket helpers and `media-codec` for codecs.
+Voice input requires `audio`. Camera2 recording needs both `media-codec` and `camera`.
 
 ## Wi-Fi and cellular paths
 
@@ -71,11 +71,11 @@ rate. `None` means this conservative check cannot approve the mode. A positive
 answer is not a session guarantee. Handle native errors and try a lower mode.
 
 ```rust
-use lutin_android_bridge::native::{CameraRecording, CodecOutput, NativeAvcSurfaceEncoder, VideoMode};
+use lutin_android_bridge::native::{CameraRecording, CodecOutput, AvcSurfaceEncoder, VideoMode};
 use std::time::Duration;
 let mode = VideoMode::P720x30;
 let rate = mode.camera_rate(&mut metadata.view())?.ok_or("no suitable camera rate")?;
-let mut encoder = NativeAvcSurfaceEncoder::new(mode.encoder(mode.settings().3))?;
+let mut encoder = AvcSurfaceEncoder::new(mode.encoder(mode.settings().3))?;
 {
     let (surface, mut drain) = encoder.split()?;
     let camera = CameraRecording::start(camera_id, surface, rate)?;
@@ -102,7 +102,7 @@ The snippets use application-defined sinks and lifecycle hooks. Do not block
 the controller on packet transmission. Drop/stop capture before releasing the
 encoder window. Changing cameras closes the first session and starts another;
 recheck the new camera's modes. Renegotiate parameter sets when rebuilding.
-`NativeAvcSurfaceEncoder::new_by_name` selects a component explicitly.
+`AvcSurfaceEncoder::new_by_name` selects a component explicitly.
 
 ## Adaptation
 
@@ -125,7 +125,7 @@ Android applied the change:
 
 ## Voice audio
 
-After explicit RECORD_AUDIO authorization, use `audio::VoiceInput::open(48000,
+After explicit RECORD_AUDIO authorization, use `audio::AudioInputStream::open(48000,
 false)` or, on an attached JNI worker, `raw::android::ProcessedVoiceInput::open(env,
 48000)`. Both require an explicit `start()`. On a worker, allocate `let mut pcm = [0i16; 480];` and call
 `input.read(&mut pcm, timeout)?`. Consume only the returned mono PCM16

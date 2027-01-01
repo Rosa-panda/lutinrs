@@ -4,7 +4,7 @@ pub use crate::telecom_state::{
     PendingTransition, TransactionError, TransactionId,
 };
 
-/// Exact Android API 34+ call-control and event callback class contracts.
+/// Exact Android call-control and event callback class contracts.
 /// These are only declarations for build-time DEX / runtime JNI binding;
 /// they never register an account or a callback with Telecom.
 /// The adapter must implement every method and own all callback lifetimes.

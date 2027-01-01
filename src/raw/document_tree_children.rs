@@ -93,10 +93,10 @@ impl ListedDocumentTreeFile<'_> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DocumentTreeChildrenError {
     Bridge(Error),
     InvalidLimits,
-    UnsupportedApi,
     NoCursor,
     QuerySignalAlreadyUsed,
     InvalidProviderRow,
@@ -107,7 +107,16 @@ impl From<Error> for DocumentTreeChildrenError {
     fn from(error: Error) -> Self { Self::Bridge(error) }
 }
 impl core::fmt::Display for DocumentTreeChildrenError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { write!(f, "{self:?}") }
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Bridge(error) => core::fmt::Display::fmt(error, f),
+            Self::InvalidLimits => f.write_str("Pass a child count limit and metadata byte limit greater than zero"),
+            Self::NoCursor => f.write_str("The document provider returned no cursor; check the tree URI is still granted and retry"),
+            Self::QuerySignalAlreadyUsed => f.write_str("This cancellation signal was already used by another query; pass a new one"),
+            Self::InvalidProviderRow => f.write_str("The document provider returned a row without the required columns; skip this provider"),
+            Self::MetadataBudgetExceeded => f.write_str("The children's names and MIME types exceed the metadata byte limit; raise the limit or list fewer children"),
+        }
+    }
 }
 impl std::error::Error for DocumentTreeChildrenError {}
 
@@ -194,7 +203,6 @@ impl Env<'_> {
         launch: impl FnOnce(&mut dyn FnMut(*mut c_void) -> *mut c_void) -> Result<*mut c_void, DocumentTreeChildrenError>,
     ) -> Result<DocumentTreeChildren<'tree>, DocumentTreeChildrenError> {
         if !valid_limits(limits) { return Err(DocumentTreeChildrenError::InvalidLimits); }
-        if self.android_api_level()? < 21 { return Err(DocumentTreeChildrenError::UnsupportedApi); }
         let context_class = self.find_class(c"android/content/Context")?;
         if !unsafe { context_class.is_instance(context) }? {
             return Err(Error::UnexpectedJavaType("Context").into());

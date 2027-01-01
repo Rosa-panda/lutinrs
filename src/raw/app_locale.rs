@@ -52,16 +52,13 @@ unsafe fn locale_manager<'env, 'thread>(
 impl Env<'_> {
     /// Read this app's selected locales, ordered by the platform. Empty
     /// means no app-specific override, not an empty system language list.
-    /// API below 33 returns None; no other apps' locale settings are queried.
+    /// No other apps' locale settings are queried.
     /// # Safety
     /// context is a live app-owned Context in this JNI frame.
     pub unsafe fn app_selected_locales(
         &self,
         context: NonNull<c_void>,
-    ) -> Result<Option<Vec<String>>, Error> {
-        if self.android_api_level()? < 33 {
-            return Ok(None);
-        }
+    ) -> Result<Vec<String>, Error> {
         let manager = unsafe { locale_manager(self, context) }?;
         let class = self.find_class(c"android/app/LocaleManager")?;
         // SAFETY: documented exact app locale getter on live manager.
@@ -87,29 +84,26 @@ impl Env<'_> {
             )
         }?;
         let tags = copy_string(tags)?;
-        Ok(Some(if tags.is_empty() {
+        Ok(if tags.is_empty() {
             Vec::new()
         } else {
             tags.split(',').map(str::to_owned).collect()
-        }))
+        })
     }
 }
 impl MainThread<'_, '_> {
     /// Set only this application's preferred BCP47 locales as chosen by
     /// the app user, in preference order. Empty restores system defaults.
-    /// Android may recreate the Activity. Returns false below API 33;
-    /// no system-wide locale or other-app settings are modified.
+    /// Android may recreate the Activity. No system-wide locale or
+    /// other-app settings are modified.
     /// # Safety
     /// context is a live Context owned by this application in this frame.
     pub unsafe fn set_app_selected_locales(
         &self,
         context: NonNull<c_void>,
         tags: &[&str],
-    ) -> Result<bool, Error> {
+    ) -> Result<(), Error> {
         let env = self.env();
-        if env.android_api_level()? < 33 {
-            return Ok(false);
-        }
         if tags.iter().any(|tag| {
             tag.is_empty()
                 || tag.contains(',')
@@ -233,7 +227,7 @@ impl MainThread<'_, '_> {
         if env.exception_pending()? {
             Err(Error::PendingException)
         } else {
-            Ok(true)
+            Ok(())
         }
     }
 }

@@ -21,9 +21,9 @@ pub struct VisualMediaIndexedSize {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum VisualMediaIndexedSizeError {
     Bridge(Error),
-    UnsupportedApi(i32),
     NoCursor,
     InvalidColumn,
     InvalidValue,
@@ -38,7 +38,13 @@ impl From<Error> for VisualMediaIndexedSizeError {
 
 impl core::fmt::Display for VisualMediaIndexedSizeError {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(formatter, "{self:?}")
+        match self {
+            Self::Bridge(error) => write!(formatter, "Check the row's current visibility and handle any pending Java exception: {error}"),
+            Self::NoCursor => formatter.write_str("Check MediaStore availability and retry; a missing cursor does not mean the item was deleted"),
+            Self::InvalidColumn => formatter.write_str("Skip indexed size hints when MediaStore omits _size, width or height"),
+            Self::InvalidValue => formatter.write_str("Ignore invalid indexed values; require nonnegative integer sizes and dimensions"),
+            Self::UnexpectedRowCount => formatter.write_str("Refresh the listing; the item URI returned more than one row"),
+        }
     }
 }
 
@@ -64,7 +70,7 @@ fn shape(raw: [Option<i64>; 3]) -> Result<VisualMediaIndexedSize, VisualMediaInd
 
 impl Env<'_> {
     /// Query only the indexed byte size and dimensions of this emitted
-    /// primary MediaStore row (Android 10+). Does not open or decode media,
+    /// primary MediaStore row. Does not open or decode media,
     /// persist grants, or apply EXIF orientation. SQL NULL and zero dimensions
     /// are unknown; a zero-byte size remains known. An absent row is None.
     /// Android checks current visibility; a stale row may be absent or denied.
@@ -78,10 +84,6 @@ impl Env<'_> {
         context: NonNull<c_void>,
         row: &ListedVisualMedia<'_>,
     ) -> Result<Option<VisualMediaIndexedSize>, VisualMediaIndexedSizeError> {
-        let api = self.android_api_level()?;
-        if api < 29 {
-            return Err(VisualMediaIndexedSizeError::UnsupportedApi(api));
-        }
         let context_class = self.find_class(c"android/content/Context")?;
         // SAFETY: caller provides a live reference on this attached thread.
         if !unsafe { context_class.is_instance(context) }? {

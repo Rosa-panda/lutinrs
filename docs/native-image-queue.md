@@ -88,8 +88,8 @@ maps with matching metadata and exact pixels.
 
 ### Decode the first image directly into app-owned rows
 
-`NativeImageDecoder` borrows encoded data and uses API30 Android's public
-`AImageDecoder`, without a Java Bitmap or Rust staging image. It
+`ImageDecoder::new(source, options)` borrows the encoded source (bytes, an APK
+asset or a file) and uses Android's public `AImageDecoder`, without a Java Bitmap or Rust staging image. It
 selects premultiplied RGBA8888 and retains Android's color-space behavior.
 The caller sets an output byte budget, supplies the row stride and storage,
 and can borrow only the visible decoded rows. Padding after the last row
@@ -117,8 +117,8 @@ opaque neighbors and the original output span canary. See the
 
 ### Decode a bounded region without a full Rust output image
 
-`NativeImageDecoder::cropped_from_bytes`, `cropped_from_asset`, and
-`cropped_from_file` call `AImageDecoder_setCrop` with a checked by-value
+`ImageDecoder::new` with `ImageDecodeOptions::Cropped(sampled, crop)` calls
+`AImageDecoder_setCrop` with a checked by-value
 NDK `ARect`. Coordinates use half-open bounds in Android's output
 image *after* native sampling. Empty or out-of-bounds crops fail before
 native decoding. The original source pixel limit still applies; the
@@ -136,7 +136,7 @@ budget rejection, and the crop coordinate system after native sampling.
 
 ### Decode dependent animation frames into one borrowed span
 
-`NativeImageDecoder::into_animation` resolves the API 31 NDK animation
+`ImageDecoder::into_animation` resolves the NDK animation
 symbols as a group and uses one exclusive caller pixel span for the entire
 cursor. The next frame cannot overwrite a view still borrowed by Rust.
 Each succeeding frame is advanced and decoded exactly once so the
@@ -163,7 +163,7 @@ encoder errors, and a writer panic resumes after the native call returns.
 The inputs and writer remain alive for the synchronous call.
 
 A generic writer can contain partial output after an error. To publish a
-file only after complete encoding, pass a private `AtomicAppFile` as
+file only after complete encoding, pass a private `AtomicFile` as
 the writer and commit it only on success. The disposable fixture verifies
 budget enforcement, a propagated write failure, and a native PNG round
 trip with exact premultiplied pixels. See [AndroidBitmap_compress](https://developer.android.com/ndk/reference/group/bitmap#AndroidBitmap_compress)
@@ -189,7 +189,7 @@ No encoding-throughput or compression-ratio claim is made.
 ### Decode an APK image without reading it into Rust first
 
 Open a bundled asset and pass its mutable guard to
-`NativeImageDecoder::from_asset`. The bridge rewinds it before using
+`ImageDecoder::new(&mut asset, options)`. The bridge rewinds it before using
 the NDK's native `AAsset` stream without requesting a whole encoded-byte
 buffer or APK mapping from Rust. The asset cannot be used concurrently while
 the decoder borrows it. Its cursor after decoding is unspecified; seek it
@@ -204,7 +204,7 @@ and the [AOSP asset stream adapter](https://android.googlesource.com/platform/fr
 
 ### Codec-selected thumbnail size
 
-`NativeImageDecoder::sampled_from_bytes` and `sampled_from_asset` ask the
+`ImageDecoder::new` with `ImageDecodeOptions::Sampled(..)` asks the
 Android NDK for its efficient dimensions at a requested sample ratio, then
 configure that target before decoding. A checked source-pixel ceiling is
 independent of the caller's output-byte and stride budget. The constructor
@@ -229,10 +229,10 @@ rather than only checking whether Android accepted the setting. See the
 
 ### Direct app-file decode
 
-`NativeImageDecoder::from_file` and `sampled_from_file` stream a readable,
+`ImageDecoder::new(&mut file, options)` streams a readable,
 seekable regular file through the public `AImageDecoder_createFromFd` interface.
-They rewind the input, then borrow it until the decoder drops. The input
-offset after decoding is unspecified. Neither method closes the caller's
+It rewinds the input, then borrows it until the decoder drops. The input
+offset after decoding is unspecified. It neither closes the caller's
 descriptor or copies all encoded bytes into a Rust buffer. Cloned descriptors
 can share an offset, so keep other reads/seeks and writers out of that interval.
 This complements atomic local PNG publication: commit first, then open the
@@ -254,14 +254,14 @@ path only. See the [NDK newest-image contract](https://developer.android.com/ndk
 
 ### Color tags on unconverted native RGBA buffers
 
-On API 28+ the queue can set and read its own producer's color tag using
+The queue can set and read its own producer's color tag using
 `ANativeWindow_setBuffersDataSpace` and `ANativeWindow_getBuffersDataSpace`.
 The queue must be drained, and a tag change requires a new complete frame before
 accepting damage. The app must write bytes in the matching color space; setting
 a tag does not convert them. For its own submissions, the queue retains the
 explicitly selected producer tag as separate Rust provenance metadata.
 
-On API 34+ `reported_color_tag` returns what `AImage_getDataSpace` reports
+`reported_color_tag` returns what `AImage_getDataSpace` reports
 for the acquired image, without CPU mapping. It is not proof that Android
 preserved the producer tag in this getter. For example, the [Android 15 AImage
 implementation](https://android.googlesource.com/platform/frameworks/av/+/refs/tags/android-15.0.0_r1/media/ndk/NdkImage.cpp)
@@ -270,7 +270,7 @@ symbol returns an error rather than an invented or presumed value.
 
 ### Separate consumer default from producer and image metadata
 
-On API34+, `AppRgbaQueue::consumer_default_color_tag` directly queries
+`AppRgbaQueue::consumer_default_color_tag` directly queries
 the retained native window through
 [ANativeWindow_getBuffersDefaultDataSpace](https://developer.android.com/ndk/reference/group/a-native-window#anativewindow_getbuffersdefaultdataspace).
 [AOSP native window](https://android.googlesource.com/platform/frameworks/native/+/refs/heads/main/libs/nativewindow/ANativeWindow.cpp)
@@ -447,7 +447,7 @@ The Android fixture checks a disposable transparent PNG and opaque JPEG
 with different output geometry, plus budget rejection without pixel output.
 
 
-When the next step is decoding, use `NativeImageSource::open`, consult
+When the next step is decoding, use `EncodedImageSource::open`, consult
 `header()`, then move it into `into_rgba` or `into_sampled_rgba`. This
 avoids creating a second decoder just to inspect the first. The same
 thread-affine handle retains its input borrow until it is dropped; any
@@ -461,7 +461,7 @@ A successful header read does not guarantee a complete pixel decode.
 
 ### Opt in to encoded animation-frame metadata
 
-`NativeImageAnimation::next_frame_with_metadata` yields the same composited
+`ImageAnimation::next_frame_with_metadata` yields the same composited
 frame together with its source canvas dimensions, encoded update rectangle,
 disposal mode, blend mode and potential alpha in the new rectangle.
 Rectangles use half-open original encoded coordinates, even if the decoder
@@ -476,7 +476,7 @@ define the struct and policy values. Four installed NDK ABIs are compiled
 against those getters. A synthetic API 35 GIF checks the full source canvas,
 two exact subrectangles and prior-frame disposal against known composite pixels.
 
-`NativeImageAnimation::next_frame_with_source_damage` also returns up to
+`ImageAnimation::next_frame_with_source_damage` also returns up to
 two conservative source-coordinate regions. It reports the previous frame
 rectangle if Android restores it to background or previous state, plus the
 new frame rectangle. Two distant regions stay separate, so the consumer

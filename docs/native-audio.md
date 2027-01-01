@@ -87,7 +87,7 @@ a submitted communication mode request, and uncertain effects requiring
 cleanup. Focus losses prevent additional route requests; the app controls
 pausing its own PCM. No background retries or automatic call actions.
 
-On API31+ an active focused session can enumerate ephemeral communication
+An active focused session can enumerate ephemeral communication
 route choices by category and select only a fresh token from the same
 session. A private generation and local device ID prevent stale selections;
 no device name, hardware address, other app usage or call monitoring.
@@ -153,7 +153,7 @@ burst growth and both ceilings. The emulator fixture observes the initial
 native count while rendering only silence. It does not provoke audio dropouts or
 measure output latency, and does not assume a resize will occur.
 
-### Hardware format versus callback PCM (API 34+)
+### Hardware format versus callback PCM
 
 `AudioOutputStream::hardware_format` calls three public AAudio queries on
 the Rust-owned output stream, from the control thread. It is separate from
@@ -174,7 +174,7 @@ The API 35 test queries the app's silent output while running and checks
 that its negotiated i16 mono PCM remains unchanged. It is not a measurement
 of a physical audio device or its conversion cost.
 
-### Split native resource release from final close (API 30+)
+### Split native resource release from final close
 
 `AudioOutputStream::release_resources` consumes the live output
 controller and calls `AAudioStream_release` on its control thread.
@@ -192,7 +192,7 @@ The emulator checks release, the closing state, readable negotiated
 format, and final close on the app's silent stream. This does not prove
 immediate release of physical audio resources on a legacy route.
 
-### Explicit output effects session (API 28+)
+### Explicit output effects session
 
 `open_output_with_effect_session` requests AAudio's own allocation
 sentinel, opens an ordinary app-owned output, and checks that Android
@@ -265,7 +265,7 @@ References: [AAudio positional stream channel masks](https://developer.android.c
 
 ### Opt an app-owned output stream out of playback capture
 
-On API 29+, `open_output_with_capture_restriction` requests a stream-local
+`open_output_with_capture_restriction` requests a stream-local
 `SystemOnly` or `Disallow` policy before opening the native output.
 Both public native symbols must be available; the library rejects a
 weaker or unrecognized returned policy instead of opening unprotected
@@ -415,7 +415,7 @@ and close contract](https://developer.android.com/ndk/guides/audio/aaudio/aaudio
 ### Keep connected output format profiles correlated
 
 `app_audio_output_profiles` reads public Android `AudioProfile` rows from
-connected **output** devices (API 31+). Only output category and numeric
+connected **output** devices. Only output category and numeric
 format, encapsulation, rate and positional/index channel-mask arrays are
 returned. Identity, address, product name, inputs and samples are not
 collected. Devices, profiles and arrays have independent bounds. A missing
@@ -455,7 +455,7 @@ contract](https://developer.android.com/ndk/guides/audio/aaudio/aaudio#creating-
 
 ### Control spatialization on one app-owned output
 
-On API 32 and newer, `AudioOutputOptions::with_spatialization` can
+`AudioOutputOptions::with_spatialization` can
 require either normal platform policy (`Auto`) or no additional
 spatialization (`Never`), for example when the app already produces
 binaural PCM. The unset default does not resolve these optional symbols
@@ -472,7 +472,7 @@ and [AOSP builder/getter forwarding](https://android.googlesource.com/platform/f
 
 ### Describe media speech and other output content
 
-On API 28 and newer an app can set `AudioOutputOptions::with_content_type`
+An app can set `AudioOutputOptions::with_content_type`
 to Speech, Music, Movie or Sonification. This describes one stream to
 AAudio; it does not set a communication mode, choose an output device or
 start playback. Speech can be media (for example, a podcast); the separate

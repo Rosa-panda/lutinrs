@@ -3,7 +3,7 @@
 //! no display capture, external layers, or access to system compositor state.
 use super::surface_commit_state::State;
 use super::{
-    BufferRotation, HardwareBuffer, LayerColorSpace, NativePresentationTarget, NativeSyncFence,
+    BufferRotation, HardwareBuffer, LayerColorSpace, NativePresentationTarget, SyncFence,
     NativeWindow, PixelRect, SurfaceBufferStyle, SurfaceCommitStatus, SurfaceReleaseStatus,
 };
 use super::{LayerPlacement, SurfaceComposition};
@@ -212,30 +212,36 @@ fn api() -> Result<&'static Api, SurfaceLayerError> {
         Some(result)
     })
     .as_ref()
-    .ok_or(SurfaceLayerError::Unavailable)
+    .ok_or(SurfaceLayerError::DeviceUnsupported { requires: "ASurfaceControl (Android 10, API 29)" })
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum SurfaceLayerError {
     Unavailable,
+    DeviceUnsupported { requires: &'static str },
     Closed,
     Pending,
     InvalidBuffer,
     NoCurrentBuffer,
     InvalidDamage,
-    DamageUnavailable,
-    TransformUnavailable,
-    ColorSpaceUnavailable,
-    PlacementUnavailable,
-    OpacityUnavailable,
-    FrameTimelineUnavailable,
-    PresentationStatsUnavailable,
     AllocationFailed,
     TokenExhausted,
     RegistryUnavailable,
 }
 impl core::fmt::Display for SurfaceLayerError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::Unavailable => f.write_str("Android could not create a surface layer for this window; wait for the next surface-created callback and retry"),
+            Self::DeviceUnsupported { requires } => write!(f, "This device lacks {requires}; every Android 15 device has it, so report this device as unsupported"),
+            Self::Closed => f.write_str("This surface layer was closed; create a new layer"),
+            Self::Pending => f.write_str("The previous commit is still pending; wait for its completion before committing again"),
+            Self::InvalidBuffer => f.write_str("Pass a buffer that is neither on screen now nor still held by the pending commit; rotate between at least three buffers"),
+            Self::NoCurrentBuffer => f.write_str("Set a buffer on this layer before changing only its damage or properties"),
+            Self::InvalidDamage => f.write_str("Pass damage rectangles inside the buffer with positive width and height"),
+            Self::AllocationFailed => f.write_str("Android could not allocate a surface transaction; free memory and retry"),
+            Self::TokenExhausted => f.write_str("The process used up its surface commit IDs; restart the process"),
+            Self::RegistryUnavailable => f.write_str("The commit registry is unusable because a thread panicked while holding it; restart the process"),
+        }
     }
 }
 impl std::error::Error for SurfaceLayerError {}
@@ -315,7 +321,7 @@ type PresentationSlot = Mutex<Option<SurfacePresentationReport>>;
 /// proof of presentation and never permits reusing a displayed buffer.
 pub struct SurfacePresentationReport {
     pub latch_time_ns: Option<u64>,
-    pub present_fence: Option<NativeSyncFence>,
+    pub present_fence: Option<SyncFence>,
 }
 
 fn record_presentation(stats: *mut Stats, slot: &PresentationSlot) {
@@ -331,7 +337,7 @@ fn record_presentation(stats: *mut Stats, slot: &PresentationSlot) {
     let fd = unsafe { fence(stats) };
     let latch_time_ns = u64::try_from(timestamp).ok().filter(|time| *time != 0);
     let present_fence =
-        (fd >= 0).then(|| NativeSyncFence::from_native_owned(unsafe { OwnedFd::from_raw_fd(fd) }));
+        (fd >= 0).then(|| SyncFence::from_native_owned(unsafe { OwnedFd::from_raw_fd(fd) }));
     if let Ok(mut slot) = slot.lock() {
         *slot = Some(SurfacePresentationReport {
             latch_time_ns,
@@ -405,7 +411,7 @@ impl std::error::Error for SurfaceSubmitError {}
 /// release fence. It is not the buffer displayed by the current transaction.
 pub struct RetiredSurfaceBuffer {
     buffer: HardwareBuffer,
-    release_fence: NativeSyncFence,
+    release_fence: SyncFence,
 }
 /// Result of checking a retired buffer without waiting. A non-successful
 /// result preserves the exact old buffer and fence together.
@@ -464,10 +470,16 @@ pub enum SurfaceLayerVisibility {
     Shown,
 }
 
+/// Old name of [`SurfaceControl`].
+#[deprecated(note = "renamed to SurfaceControl")]
+pub type AppSurfaceLayer<'window> = SurfaceControl<'window>;
+
 /// A child layer of this app's own live producer window. Holds the parent
 /// exclusively, and owns one pending transaction and its current immutable
 /// buffer. An optional previous release token never exposes the current buffer.
-pub struct AppSurfaceLayer<'window> {
+#[doc(alias = "ASurfaceControl")]
+#[doc(alias = "AppSurfaceLayer")]
+pub struct SurfaceControl<'window> {
     api: &'static Api,
     control: Option<NonNull<Control>>,
     pending: Option<Pending>,
@@ -477,7 +489,7 @@ pub struct AppSurfaceLayer<'window> {
     _parent: PhantomData<&'window mut NativeWindow>,
     _owned_parent: Option<NativeWindow>,
 }
-impl<'window> AppSurfaceLayer<'window> {
+impl<'window> SurfaceControl<'window> {
     pub fn new(parent: &'window mut NativeWindow) -> Result<Self, SurfaceLayerError> {
         Self::create(parent)
     }
@@ -600,7 +612,7 @@ impl<'window> AppSurfaceLayer<'window> {
         }
     }
 
-    /// Submit a replacement with an explicit compositor damage hint on API 29+.
+    /// Submit a replacement with an explicit compositor damage hint.
     /// Rectangles use incoming buffer coordinates (right/bottom exclusive).
     /// Requires 1–8 in-bounds rectangles and a completed previous buffer with
     /// the same dimensions and pixel format. Use ordinary submit for the first
@@ -637,7 +649,7 @@ impl<'window> AppSurfaceLayer<'window> {
         self.api.transform.is_some()
     }
 
-    /// Submit a complete app buffer with a SurfaceControl rotation (API 31+).
+    /// Submit a complete app buffer with a SurfaceControl rotation.
     /// The transform is set in the same transaction as the buffer. A later
     /// ordinary full submit restores identity, not the old transform.
     /// Rotate a layer, not CPU memory, other apps, or the physical display.
@@ -738,7 +750,7 @@ impl<'window> AppSurfaceLayer<'window> {
     }
 
     /// Atomically submit an app buffer and its public composition metadata,
-    /// including optional layer-wide alpha (API 29+). Alpha scales the
+    /// including optional layer-wide alpha. Alpha scales the
     /// premultiplied contribution; it is not a CPU pixel operation.
     ///
     /// # Safety
@@ -808,7 +820,7 @@ impl<'window> AppSurfaceLayer<'window> {
                 self.api
                     .alpha
                     .map(|set| (set, opacity.value()))
-                    .ok_or(SurfaceLayerError::OpacityUnavailable)
+                    .ok_or(SurfaceLayerError::DeviceUnsupported { requires: "ASurfaceTransaction_setBufferAlpha (Android 10, API 29)" })
             })
             .transpose()?;
             let placement_update = super::surface_layout::layer_placement_update(
@@ -823,7 +835,7 @@ impl<'window> AppSurfaceLayer<'window> {
                     self.api
                         .position
                         .map(|set| (set, xy))
-                        .ok_or(SurfaceLayerError::PlacementUnavailable)
+                        .ok_or(SurfaceLayerError::DeviceUnsupported { requires: "ASurfaceTransaction_setPosition and ASurfaceTransaction_setScale (Android 12, API 31)" })
                 })
                 .transpose()?;
             let scale = placement_update
@@ -832,7 +844,7 @@ impl<'window> AppSurfaceLayer<'window> {
                     self.api
                         .scale
                         .map(|set| (set, xy))
-                        .ok_or(SurfaceLayerError::PlacementUnavailable)
+                        .ok_or(SurfaceLayerError::DeviceUnsupported { requires: "ASurfaceTransaction_setPosition and ASurfaceTransaction_setScale (Android 12, API 31)" })
                 })
                 .transpose()?;
             let transform = super::surface_layout::layer_rotation_update(
@@ -845,7 +857,7 @@ impl<'window> AppSurfaceLayer<'window> {
                 self.api
                     .transform
                     .map(|set| (set, rotation.native_bits()))
-                    .ok_or(SurfaceLayerError::TransformUnavailable)
+                    .ok_or(SurfaceLayerError::DeviceUnsupported { requires: "ASurfaceTransaction_setBufferTransform (Android 12, API 31)" })
             })
             .transpose()?;
             let color = super::surface_layout::layer_color_update(
@@ -858,7 +870,7 @@ impl<'window> AppSurfaceLayer<'window> {
                 self.api
                     .color
                     .map(|set| (set, space as u32))
-                    .ok_or(SurfaceLayerError::ColorSpaceUnavailable)
+                    .ok_or(SurfaceLayerError::DeviceUnsupported { requires: "ASurfaceTransaction_setBufferDataSpace (Android 10, API 29)" })
             })
             .transpose()?;
             let region = damage
@@ -876,7 +888,7 @@ impl<'window> AppSurfaceLayer<'window> {
                     let set = self
                         .api
                         .damage
-                        .ok_or(SurfaceLayerError::DamageUnavailable)?;
+                        .ok_or(SurfaceLayerError::DeviceUnsupported { requires: "ASurfaceTransaction_setDamageRegion (Android 10, API 29)" })?;
                     Ok((set, rectangles.as_ptr(), count))
                 })
                 .transpose()?;
@@ -886,7 +898,7 @@ impl<'window> AppSurfaceLayer<'window> {
                 let set = self
                     .api
                     .damage
-                    .ok_or(SurfaceLayerError::DamageUnavailable)?;
+                    .ok_or(SurfaceLayerError::DeviceUnsupported { requires: "ASurfaceTransaction_setDamageRegion (Android 10, API 29)" })?;
                 Some((set, core::ptr::from_ref(full), 1))
             } else {
                 region
@@ -896,13 +908,13 @@ impl<'window> AppSurfaceLayer<'window> {
                     self.api
                         .timeline
                         .map(|set| (set, target.timing().vsync_id))
-                        .ok_or(SurfaceLayerError::FrameTimelineUnavailable)
+                        .ok_or(SurfaceLayerError::DeviceUnsupported { requires: "ASurfaceTransaction_setFrameTimeline (Android 13, API 33)" })
                 })
                 .transpose()?;
             let presentation = if observe {
                 self.api
                     .presentation
-                    .ok_or(SurfaceLayerError::PresentationStatsUnavailable)?;
+                    .ok_or(SurfaceLayerError::DeviceUnsupported { requires: "ASurfaceTransactionStats_getLatchTime and ASurfaceTransactionStats_getPresentFenceFd (Android 10, API 29)" })?;
                 Some(Arc::new(Mutex::new(None)))
             } else {
                 None
@@ -1035,7 +1047,7 @@ impl<'window> AppSurfaceLayer<'window> {
         let (buffer, _) = pending.previous.take()?;
         Some(RetiredSurfaceBuffer {
             buffer,
-            release_fence: NativeSyncFence::from_native_owned(release_fence),
+            release_fence: SyncFence::from_native_owned(release_fence),
         })
     }
 
@@ -1067,7 +1079,7 @@ impl<'window> AppSurfaceLayer<'window> {
         Ok(())
     }
 }
-impl AppSurfaceLayer<'static> {
+impl SurfaceControl<'static> {
     /// Retain the supplied producer across Activity callbacks by moving its
     /// existing owned reference into the layer. This does not extend the
     /// Android surface lifecycle: close/drop before returning from the
@@ -1084,7 +1096,7 @@ impl AppSurfaceLayer<'static> {
         }
     }
 }
-impl Drop for AppSurfaceLayer<'_> {
+impl Drop for SurfaceControl<'_> {
     fn drop(&mut self) {
         if self.close().is_err() {
             // Best effort: no dangling callback storage even if native

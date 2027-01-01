@@ -11,6 +11,7 @@ use core::{
 };
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum VoipHandshakeError {
     WrongTransaction,
     AlreadyAttempted,
@@ -39,7 +40,22 @@ impl From<TransactionError> for VoipHandshakeError {
 }
 impl core::fmt::Display for VoipHandshakeError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::WrongTransaction => f.write_str("This handshake belongs to another pending call step; use the handshake for the current step"),
+            Self::AlreadyAttempted => f.write_str("This handshake was already answered; create a new one for the next call step"),
+            #[cfg(target_os = "android")]
+            Self::BudgetAlreadyBound => f.write_str("This handshake already has an acknowledgement budget; bind it once"),
+            #[cfg(target_os = "android")]
+            Self::BudgetNotBound => f.write_str("Bind an acknowledgement budget before answering this handshake"),
+            #[cfg(target_os = "android")]
+            Self::BudgetElapsed => f.write_str("The acknowledgement budget ran out, so the call step was expired; start the step again"),
+            #[cfg(target_os = "android")]
+            Self::Budget(error) => core::fmt::Display::fmt(error, f),
+            Self::WrongDisconnectCauseObject => f.write_str("Pass an android.telecom.DisconnectCause"),
+            Self::WrongConsumerObject => f.write_str("Pass the java.util.function.Consumer that Telecom gave this call step"),
+            Self::Jni(error) => core::fmt::Display::fmt(error, f),
+            Self::State(error) => core::fmt::Display::fmt(error, f),
+        }
     }
 }
 impl std::error::Error for VoipHandshakeError {}
@@ -98,6 +114,7 @@ pub struct VoipAckBudget {
 }
 #[cfg(any(target_os = "android", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum VoipAckBudgetError {
     WrongTransaction,
     InvalidBudget,
@@ -107,7 +124,14 @@ pub enum VoipAckBudgetError {
 #[cfg(any(target_os = "android", test))]
 impl core::fmt::Display for VoipAckBudgetError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::WrongTransaction => f.write_str("This budget belongs to another pending call step; create a budget for the current step"),
+            Self::InvalidBudget => f.write_str("Pass an acknowledgement budget greater than zero and at most 5 seconds"),
+            #[cfg(target_os = "android")]
+            Self::Clock(Some(code)) => write!(f, "Reading CLOCK_BOOTTIME failed (errno {code}); retry"),
+            #[cfg(target_os = "android")]
+            Self::Clock(None) => f.write_str("Reading CLOCK_BOOTTIME failed; retry"),
+        }
     }
 }
 #[cfg(any(target_os = "android", test))]

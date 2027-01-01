@@ -207,7 +207,7 @@ fn api() -> Result<&'static Api, NativeThermalError> {
         Some(result)
     })
     .as_ref()
-    .ok_or(NativeThermalError::Unavailable)
+    .ok_or(NativeThermalError::DeviceUnsupported { requires: "AThermal (Android 11, API 30)" })
 }
 unsafe extern "C" fn changed(_data: *mut c_void, status: i32) {
     // Static callback storage and only weak Rust observers. No app code,
@@ -225,8 +225,10 @@ unsafe extern "C" fn changed(_data: *mut c_void, status: i32) {
     }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum NativeThermalError {
     Unavailable,
+    DeviceUnsupported { requires: &'static str },
     CallbackModuleUnavailable,
     Closed,
     RegistryUnavailable,
@@ -240,7 +242,21 @@ pub enum NativeThermalError {
 }
 impl core::fmt::Display for NativeThermalError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::Unavailable => f.write_str("This device's thermal HAL gave no thermal manager or no valid headroom; run without thermal data"),
+            Self::DeviceUnsupported { requires } => write!(f, "This device lacks {requires}; every Android 15 device has it, so report this device as unsupported"),
+            Self::CallbackModuleUnavailable => f.write_str("The library could not pin its own module for the thermal callback; load lutinrs as a normal shared library"),
+            Self::Closed => f.write_str("This thermal monitor was closed; open a new one"),
+            Self::RegistryUnavailable => f.write_str("The thermal registry is unusable because a thread panicked while holding it; restart the process"),
+            Self::TokenExhausted => f.write_str("The process used up its thermal monitor IDs; restart the process"),
+            Self::NotificationIo { errno: Some(code) } => write!(f, "Creating the thermal notification fd failed (errno {code}); close unused fds and retry"),
+            Self::NotificationIo { errno: None } => f.write_str("Creating the thermal notification fd failed; close unused fds and retry"),
+            Self::InvalidForecast => f.write_str("Pass a headroom forecast of 0 to 60 seconds"),
+            Self::InvalidThresholdBuffer => f.write_str("Android returned a malformed headroom threshold list; treat thresholds as unreported"),
+            Self::InvalidThresholds(error) => core::fmt::Display::fmt(error, f),
+            Self::RateLimited => f.write_str("Android allows one headroom read per 10 seconds; reuse the last value until then"),
+            Self::Native { operation, code } => write!(f, "{operation} failed with code {code}; keep the last known thermal status"),
+        }
     }
 }
 impl std::error::Error for NativeThermalError {}
@@ -395,7 +411,9 @@ impl NativeThermalMonitor {
             .process
             .api
             .headroom
-            .ok_or(NativeThermalError::Unavailable)?;
+            .ok_or(NativeThermalError::DeviceUnsupported {
+                requires: "AThermal_getThermalHeadroom (Android 12, API 31)",
+            })?;
         {
             let mut last = HEADROOM_LAST
                 .lock()

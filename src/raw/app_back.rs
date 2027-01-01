@@ -5,6 +5,7 @@ use core::{ffi::c_void, marker::PhantomData, ptr::{addr_of, NonNull}};
 use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum AppBackError {
     Bridge(Error),
     WindowRetired,
@@ -91,9 +92,6 @@ impl MainThread<'_, '_> {
     ) -> Result<Option<AppBackRegistration<'owner, 'vm>>, AppBackError> {
         let env = self.env();
         vm.check_env(env)?;
-        if env.android_api_level()? < 33 {
-            return Ok(None);
-        }
         if listener_class.0.env.ptr != env.ptr {
             return Err(Error::WrongVm.into());
         }

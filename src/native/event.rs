@@ -60,6 +60,7 @@ pub struct PollOutcome {
     pub wake_observed: bool,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LoopError {
     ExistingThreadLooper,
     NullLooper,
@@ -69,7 +70,13 @@ pub enum LoopError {
 }
 impl core::fmt::Display for LoopError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::ExistingThreadLooper => f.write_str("This thread already has an ALooper; use the existing one or prepare a looper on a new thread"),
+            Self::NullLooper => f.write_str("ALooper_prepare returned null; retry on a new thread"),
+            Self::TokenExhausted => f.write_str("This looper used up its fd tokens; remove unused registrations or create a new looper"),
+            Self::TimeoutOverflow => f.write_str("Pass a poll timeout of at most i32::MAX milliseconds (about 24 days)"),
+            Self::Native { operation, code } => write!(f, "{operation} failed with code {code}; check that the fd is still open and registered on this looper"),
+        }
     }
 }
 impl std::error::Error for LoopError {}

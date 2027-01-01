@@ -96,7 +96,7 @@ span. Only a successful byte count becomes visible, no more than the
 caller requested. This is not a speed benchmark or a claim about what the
 kernel copies internally.
 
-### App Java shared-memory handoff (API 27+)
+### App Java shared-memory handoff
 
 `Env::duplicate_app_shared_memory` checks the app-supplied Java object,
 copies its descriptor through the public Android JNI ABI, bounds the
@@ -198,7 +198,7 @@ caller suffix, and unchanged cursor.
 
 ### Atomic first-writer-wins publication in app-private storage
 
-`AtomicAppFile::commit_if_absent` flushes the private staged file and
+`AtomicFile::commit_if_absent` flushes the private staged file and
 uses directory-relative `renameat2(RENAME_NOREPLACE)` on Android API
 30+. An existing name, including a dangling symlink, is never replaced.
 An unavailable API or failing filesystem is reported without an
@@ -238,7 +238,7 @@ The fixtures exercise a replacement and reject an app-local symlink.
 
 ### Reserve capacity before publishing an app file
 
-`AtomicAppFile::reserve_range` invokes native Bionic/Linux
+`AtomicFile::reserve_range` invokes native Bionic/Linux
 `fallocate64(FALLOC_FL_KEEP_SIZE)` on the unpublished inode. It reports
 unsupported allocation and storage errors; it does not pad the file,
 move the cursor, or expose a partial publication. Use it on an app-owned
@@ -253,7 +253,7 @@ The host and Android fixtures use a bounded 8 KiB reservation on a
 disposable app file and check overflow, original visibility and exact
 final bytes. This is not a storage throughput measurement.
 
-`AtomicAppFile::try_stage_pipe` feeds a caller-owned anonymous
+`AtomicFile::try_stage_pipe` feeds a caller-owned anonymous
 `PipeReader` into the unpublished inode using native Linux/Bionic
 `splice`. Only one bounded transfer is attempted. Empty-but-open,
 positive partial progress, and drained-and-closed are separate outcomes.
@@ -318,7 +318,7 @@ suffixed statvfs64 structure; this interface does not invent missing bits.
 The Linux fixture verifies the same open file after a rename; the API 35
 fixture compares an open app cache directory and its file descriptor.
 
-`AtomicAppFile::begin_reserved_from_range` composes capacity reservation
+`AtomicFile::begin_with(.., StageSource::ReservedRange { .. }, None)` composes capacity reservation
 and the existing native direct range copy before an explicit commit.
 It validates source bounds before creating the unpublished stage, reserves
 only the required nonempty output, and then copies through Bionic
@@ -371,7 +371,7 @@ and [AOSP Android 15 Looper's eventfd wake](https://github.com/aosp-mirror/platf
 
 ### Cancel a pipe wait before the next private file chunk
 
-`AtomicAppFile::stage_pipe_cancellable` waits for one bounded native
+`AtomicFile::stage_pipe_cancellable` waits for one bounded native
 pipe-to-stage splice or an app-owned event counter. Cancellation wins if
 both FDs are ready in the same poll. It consumes neither queued pipe
 bytes nor the event counter, leaves the staged prefix private, and does
@@ -445,7 +445,7 @@ the original range and a separate reader after an atomic replacement.
 
 ### Clear a range in an unpublished app file
 
-`AtomicAppFile::clear_staged_range` uses `fallocate64(PUNCH_HOLE | KEEP_SIZE)`
+`AtomicFile::clear_staged_range` uses `fallocate64(PUNCH_HOLE | KEEP_SIZE)`
 only on the new stage. It rejects empty, overflowing and past-EOF ranges.
 Success reads as zero everywhere inside the range, leaves adjacent bytes,
 size and cursor unchanged, and may free whole covered blocks. It does not
@@ -462,7 +462,7 @@ post-clear append position; it does not estimate bytes reclaimed.
 
 ### Copy a sparse generation into an unpublished stage
 
-`AtomicAppFile::begin_from_sparse_generation` threads a caller-owned,
+`AtomicFile::begin_with(.., StageSource::SparseGeneration { .. }, None)` threads a caller-owned,
 immutable generation's logical extents into a fresh stage using
 [`sendfile64`](https://github.com/aosp-mirror/platform_bionic/blob/android-15.0.0_r1/libc/include/sys/sendfile.h).
 It writes only ranges the source filesystem says contain data, keeps the
@@ -481,7 +481,7 @@ new bytes, logical EOF and trailing append position.
 
 ### Foreground proximity sensor on its own native queue
 
-An app can call `AppMotionSensors::proximity_properties` without
+An app can call `SensorManager::proximity_properties` without
 enabling the sensor. `open_proximity` creates a separate foreground
 queue so that motion and proximity reads cannot consume each other's
 events. Enable and disable explicitly on the owning Rust worker. The

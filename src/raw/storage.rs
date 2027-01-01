@@ -33,8 +33,6 @@ impl Env<'_> {
     }
 
     /// Resolve the app-private directory excluded from automatic backup.
-    /// Available from API 21; the bridge minimum is API 26.
-    ///
     /// # Safety
     /// The argument must be a live android.content.Context reference in
     /// this VM, usable on the current thread through this call.
@@ -72,7 +70,7 @@ impl Env<'_> {
         }
     }
 
-    /// Resolve the supplied Context's app data root (API 24+).
+    /// Resolve the supplied Context's app data root.
     /// The Context determines its credential- or device-protected storage scope.
     ///
     /// # Safety

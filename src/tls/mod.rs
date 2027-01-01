@@ -147,8 +147,8 @@ pub fn attached<T>(run: impl FnOnce() -> T) -> T {
 
 /// A certificate authority of your own, for servers on devices you control.
 /// Clients accept its certificates only after the user installed
-/// [`certificate`](Self::certificate) in the Android settings, and apps targeting
-/// API 24+ only if their network security configuration trusts user certificates.
+/// [`certificate`](Self::certificate) in the Android settings, and only if their
+/// network security configuration trusts user certificates.
 #[doc(alias = "self-signed certificate")]
 #[doc(alias = "root certificate")]
 #[derive(Clone)]
@@ -248,7 +248,7 @@ impl ServerProof<'_> {
 
 #[derive(Clone, Copy, Debug)]
 pub struct ClientOptions<'a> {
-    /// Protocols to offer, best first (API 29+, ignored before).
+    /// Protocols to offer, best first.
     pub alpn: &'a [&'a str],
     /// Also trust certificates the user installed, not just the system's.
     /// The app's own network security configuration does not apply then.
@@ -292,8 +292,8 @@ where
     let engine = platform::Engine::client(host, options.alpn, options.trust_user_certificates)?;
     TlsStream::new(socket, engine)
 }
-/// Answer a client with `identity`. `alpn` lists supported protocols, best first
-/// (API 29+). A client that does not trust the issuer makes this fail.
+/// Answer a client with `identity`. `alpn` lists supported protocols, best first.
+/// A client that does not trust the issuer makes this fail.
 pub fn accept<S>(socket: S, identity: &Identity, alpn: &[&str]) -> io::Result<TlsStream<S>>
 where
     for<'a> &'a S: Read + Write,

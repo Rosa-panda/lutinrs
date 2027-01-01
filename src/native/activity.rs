@@ -1,6 +1,6 @@
 //! Direct ANativeActivity ABI and Rust-owned main-thread lifecycle state.
 //! The application chooses its rendering/input/audio worker ownership.
-use super::{AppInputQueue, BorrowedInputEvent, InputError, NativeSavedState, NextInput};
+use super::{InputQueue, BorrowedInputEvent, InputError, NativeSavedState, NextInput};
 use crate::raw::{Env, Vm};
 use core::{
     cell::{Cell, RefCell},
@@ -68,6 +68,7 @@ unsafe extern "C" {
     fn ANativeActivity_finish(activity: *mut RawActivity);
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum NativeActivityError {
     NullActivity,
     NullCallbacks,
@@ -81,7 +82,17 @@ pub enum NativeActivityError {
 }
 impl core::fmt::Display for NativeActivityError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::NullActivity => f.write_str("Android passed no ANativeActivity; call this only from the generated ANativeActivity_onCreate entry"),
+            Self::NullCallbacks => f.write_str("Android passed no callback table; the Activity was finished, so declare it as android.app.NativeActivity in the manifest and start it again"),
+            Self::NullAssetManager => f.write_str("This Activity has no AssetManager; use it only while the Activity is alive"),
+            Self::AlreadyInstalled => f.write_str("This Activity already has a handler; export only one rust_native_activity! per library"),
+            Self::InvalidSavedState => f.write_str("Android passed a saved-state length with no data; the Activity was finished, so start it again"),
+            Self::AppRejected => f.write_str("The app's create callback refused to start; see the reason the app logged"),
+            Self::Panicked => f.write_str("The app callback panicked and the Activity was finished; fix the panic shown in the log"),
+            Self::Destroyed => f.write_str("The Activity was destroyed during this call; wait for the next create"),
+            Self::Jni(error) => core::fmt::Display::fmt(error, f),
+        }
     }
 }
 impl std::error::Error for NativeActivityError {}
@@ -156,12 +167,18 @@ pub enum ActivityEvent<'frame> {
     InputQueue(InputQueueEvent, ActivityInputQueue<'frame>),
     ContentRect(ContentRect),
 }
-pub struct NativeActivityContext<'frame> {
+/// Old name of [`NativeActivity`].
+#[deprecated(note = "renamed to NativeActivity")]
+pub type NativeActivityContext<'frame> = NativeActivity<'frame>;
+
+#[doc(alias = "ANativeActivity")]
+#[doc(alias = "NativeActivityContext")]
+pub struct NativeActivity<'frame> {
     raw: NonNull<RawActivity>,
     alive: &'frame Cell<bool>,
     _thread: PhantomData<Rc<()>>,
 }
-impl NativeActivityContext<'_> {
+impl NativeActivity<'_> {
     fn check(&self) -> Result<&RawActivity, NativeActivityError> {
         if !self.alive.get() {
             return Err(NativeActivityError::Destroyed);
@@ -229,16 +246,16 @@ pub trait NativeActivityHandler: Sized + 'static {
     /// never attach a second consumer to a managed input queue.
     const MANAGE_INPUT: bool = true;
     fn create(
-        context: &NativeActivityContext<'_>,
+        context: &NativeActivity<'_>,
         saved_state: &[u8],
     ) -> Result<Self, NativeActivityError>;
-    fn event(&mut self, context: &NativeActivityContext<'_>, event: ActivityEvent<'_>);
+    fn event(&mut self, context: &NativeActivity<'_>, event: ActivityEvent<'_>);
     /// Handle a borrowed native event, returning true only if consumed.
     /// The framework pre-dispatch path is handled by the library; never
     /// finish an event yourself. Keep this main-thread hook short.
     fn input(
         &mut self,
-        _context: &NativeActivityContext<'_>,
+        _context: &NativeActivity<'_>,
         _event: BorrowedInputEvent<'_>,
     ) -> bool {
         false
@@ -247,18 +264,18 @@ pub trait NativeActivityHandler: Sized + 'static {
     /// Report an unexpected managed queue read failure without exposing
     /// input contents. Repeated errors in the same bounded callback can
     /// retire the Activity rather than leaving an unresponsive window.
-    fn input_error(&mut self, _context: &NativeActivityContext<'_>, _error: InputError) {}
+    fn input_error(&mut self, _context: &NativeActivity<'_>, _error: InputError) {}
 
     /// Persist bytes only, never pointers or file descriptors. Existing
     /// implementations remain supported; the default native path copies
     /// their returned Vec into a C allocator buffer.
-    fn save_state(&mut self, _context: &NativeActivityContext<'_>) -> Option<Vec<u8>> {
+    fn save_state(&mut self, _context: &NativeActivity<'_>) -> Option<Vec<u8>> {
         None
     }
 
     /// Override this to encode directly into the buffer Android will take
     /// ownership of. The Android framework can still copy that buffer.
-    fn save_native_state(&mut self, context: &NativeActivityContext<'_>) -> Option<NativeSavedState> {
+    fn save_native_state(&mut self, context: &NativeActivity<'_>) -> Option<NativeSavedState> {
         self.save_state(context)
             .and_then(|bytes| NativeSavedState::copy_from(&bytes))
     }
@@ -284,8 +301,8 @@ impl<A> State<A> {
         self.request_finish_once(raw);
     }
 
-    fn context(&self, raw: NonNull<RawActivity>) -> NativeActivityContext<'_> {
-        NativeActivityContext {
+    fn context(&self, raw: NonNull<RawActivity>) -> NativeActivity<'_> {
+        NativeActivity {
             raw,
             alive: &self.alive,
             _thread: PhantomData,
@@ -487,7 +504,7 @@ unsafe extern "C" fn input_ready<A: NativeActivityHandler>(
         };
         let mut scope = ();
         // App-only, exclusive queue, with cancellation before destruction.
-        let mut queue = unsafe { AppInputQueue::from_raw(identity.queue, &mut scope) };
+        let mut queue = unsafe { InputQueue::from_raw(identity.queue, &mut scope) };
         let mut failures = super::input_types::ManagedInputReadFailures::default();
         for _ in 0..32 {
             if !current() {
@@ -777,7 +794,18 @@ pub unsafe fn install_native_activity<A: NativeActivityHandler>(
     } else {
         unsafe { core::slice::from_raw_parts(saved_state.cast::<u8>(), size) }
     };
-    let result = catch_unwind(AssertUnwindSafe(|| A::create(&state.context(raw), saved)))
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        #[cfg(any(feature = "ui", feature = "network"))]
+        {
+            use crate::raw::android::PROCESS_VM;
+            // SAFETY: ANativeActivity supplies the process JavaVM. Unlike its
+            // Activity and JNIEnv, it outlives every callback and worker.
+            if PROCESS_VM.get().is_none() {
+                let _ = PROCESS_VM.set(unsafe { Vm::from_raw(raw.as_ref().vm) }?);
+            }
+        }
+        A::create(&state.context(raw), saved)
+    }))
         .map_err(|_| NativeActivityError::Panicked)
         .and_then(|value| value);
     match result {

@@ -35,13 +35,19 @@ pub struct CameraAutoLockRequest {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum CameraAutoLockPlanError {
     NotReported(CameraAutoLockControl),
     Unsupported(CameraAutoLockControl),
 }
 
 impl core::fmt::Display for CameraAutoLockPlanError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { write!(f, "{self:?}") }
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::NotReported(control) => write!(f, "This camera does not report whether {control:?} lock is available; leave {control:?} unset"),
+            Self::Unsupported(control) => write!(f, "This camera cannot lock {control:?}; leave {control:?} unset or choose another camera"),
+        }
+    }
 }
 impl std::error::Error for CameraAutoLockPlanError {}
 

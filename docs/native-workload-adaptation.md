@@ -24,7 +24,7 @@ API31 headroom queries are opt-in and conservatively limited to once per
 unavailable symbols are explicit errors. No automatic query loop.
 
 ## Performance hints
-`AppPerformanceHintSession` uses public API33 direct NDK entry points,
+`PerformanceHintSession` uses public API33 direct NDK entry points,
 creates a session for the current app thread only, accepts positive checked
 work durations, skips duplicate target changes, and closes the session.
 The app reports actual measured work cycles; the OS decides what to do

@@ -11,8 +11,6 @@ use core::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TelecomFeatureState {
-    /// This feature name was not public on the current Android API level.
-    NotDefinedOnApi,
     NotAdvertised,
     Advertised,
 }
@@ -42,7 +40,6 @@ impl Env<'_> {
         if !unsafe { class.is_instance(context) }? {
             return Err(Error::UnexpectedJavaType("Context"));
         }
-        let sdk = self.android_api_level()?;
         // SAFETY: this receiver was checked against Context and the exact
         // return descriptor identifies the public PackageManager object.
         let manager = unsafe {
@@ -90,9 +87,7 @@ impl Env<'_> {
             }
         };
         let feature = |name| -> Result<TelecomFeatureState, Error> {
-            if sdk < 33 {
-                Ok(TelecomFeatureState::NotDefinedOnApi)
-            } else if has(name)? {
+            if has(name)? {
                 Ok(TelecomFeatureState::Advertised)
             } else {
                 Ok(TelecomFeatureState::NotAdvertised)

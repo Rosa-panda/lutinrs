@@ -56,6 +56,29 @@ fn target_dir(root: &Path) -> Result<PathBuf> {
     Ok(PathBuf::from(dir))
 }
 
+// The host tool can have different features from the app. Ask Cargo for the
+// target's resolved normal dependencies, including defaults and forwarded
+// features, but not host build dependencies, proc macros or tests.
+fn require_vpn(root: &Path, target: &str) -> Result<()> {
+    let out = Command::new("cargo")
+        .current_dir(root)
+        .args(["tree", "--target", target, "--edges", "normal,no-proc-macro",
+               "--prefix", "none", "--format", "{p}\t{f}", "--color", "never"])
+        .stderr(std::process::Stdio::inherit())
+        .output()?;
+    if !out.status.success() {
+        return Err(format!("cargo tree failed: {}", out.status).into());
+    }
+    if !String::from_utf8(out.stdout)?.lines().any(|line| {
+        line.starts_with("lutin-android-bridge ") && line.rsplit_once('\t').is_some_and(|(_, features)| {
+            features.split(',').any(|f| f == "vpn")
+        })
+    }) {
+        return Err("vpn = true requires feature `vpn` on the app's lutin-android-bridge dependency".into());
+    }
+    Ok(())
+}
+
 pub fn build(target: &str, release: bool) -> Result<()> {
     let abi = match target {
         "aarch64-linux-android" => "arm64-v8a",
@@ -78,6 +101,9 @@ pub fn build(target: &str, release: bool) -> Result<()> {
         }
     };
     let vpn = enabled("vpn")?;
+    if vpn {
+        require_vpn(&root, target)?;
+    }
     let packages = enabled("query_all_packages")?;
     let list = |key: &str| -> Result<Vec<&str>> {
         let Some(value) = android.get(key) else {
@@ -117,11 +143,12 @@ pub fn build(target: &str, release: bool) -> Result<()> {
     }
     let sdk = PathBuf::from(env::var_os("ANDROID_HOME").ok_or("set ANDROID_HOME")?);
     let tools = tools(&sdk)?;
-    let level = android
-        .get("sdk")
+    let sdk_table = android.get("sdk");
+    let level = sdk_table
         .and_then(|s| s.get("target_sdk_version"))
         .and_then(|s| s.as_integer())
         .ok_or("set target_sdk_version")?;
+    supported_min_sdk(sdk_table.and_then(|s| s.get("min_sdk_version")).and_then(|s| s.as_integer()))?;
     let jar = sdk.join(format!("platforms/android-{level}/android.jar"));
     let profile = if release { "release" } else { "debug" };
     let debug_key = debug_keystore(
@@ -430,6 +457,22 @@ pub fn build(target: &str, release: bool) -> Result<()> {
 }
 
 const PASSWORD_ENV: &str = "LUTINRS_APKSIGNER_PASSWORD";
+
+/// LutinRS targets devices that ship with Android 15; the library has no
+/// code paths for older releases, so an older minimum would install an app
+/// that fails at run time.
+const MIN_SDK: i64 = 35;
+
+fn supported_min_sdk(declared: Option<i64>) -> Result<()> {
+    match declared {
+        Some(level) if level >= MIN_SDK => Ok(()),
+        _ => Err(format!(
+            "set min_sdk_version = {MIN_SDK} (Android 15) under [package.metadata.android.sdk]; \
+             LutinRS does not support older devices"
+        )
+        .into()),
+    }
+}
 const DEBUG_PASSWORD: &str = "android";
 
 /// The debug keystore where cargo-apk 0.10 keeps it: `ANDROID_SDK_HOME/.android`,
@@ -742,6 +785,14 @@ mod tests {
         assert_eq!(find(None, p("/user"), p("/home")), p("/user/debug.keystore"));
         assert_eq!(find(None, None, p("/home")), p("/home/.android/debug.keystore"));
         assert_eq!(find(None, None, None), None);
+    }
+
+    #[test]
+    fn the_minimum_sdk_is_android_15() {
+        assert!(super::supported_min_sdk(Some(35)).is_ok());
+        assert!(super::supported_min_sdk(Some(36)).is_ok());
+        assert!(super::supported_min_sdk(Some(26)).is_err());
+        assert!(super::supported_min_sdk(None).is_err());
     }
 
     #[test]

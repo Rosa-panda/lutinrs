@@ -1,9 +1,8 @@
-# Predictive Back for one Android app window (API 34+)
+# Predictive Back for one Android app window
 
 Generate `app_back_animation_spec`, bind the four exact native methods
 and prepare it using the same app-owned `prepare_app_back` registration
-as committed Back. Binding is unavailable below API 34; the existing
-API 33 committed callback path is unchanged. Prepare and activate only
+as committed Back. The committed callback path is unchanged. Prepare and activate only
 for the intended live Activity using the Android main-thread proof.
 Use its existing receiver admission and explicit close, including for
 progress that may already have been posted.

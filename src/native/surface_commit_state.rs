@@ -6,7 +6,9 @@ pub enum SurfaceCommitStatus {
     Completed,
     Cancelled,
 }
+#[cfg_attr(not(feature = "graphics"), allow(dead_code))]
 pub(super) struct State(AtomicU8);
+#[cfg_attr(not(feature = "graphics"), allow(dead_code))]
 impl State {
     pub(super) fn new() -> Self {
         Self(AtomicU8::new(0))

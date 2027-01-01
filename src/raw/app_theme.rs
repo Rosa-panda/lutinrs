@@ -53,7 +53,7 @@ unsafe fn ui_mode_manager<'env, 'thread>(
 }
 impl MainThread<'_, '_> {
     /// Persist a normal app-only light/dark choice in response to explicit
-    /// user preference (API31+). Android may recreate Activity. This is
+    /// user preference. Android may recreate Activity. This is
     /// not a global night mode change, nor a "follow system" reset.
     /// # Safety
     /// context is a live app-owned Context in this JNI frame.
@@ -61,11 +61,8 @@ impl MainThread<'_, '_> {
         &self,
         context: NonNull<c_void>,
         mode: AppNightPreference,
-    ) -> Result<bool, Error> {
+    ) -> Result<(), Error> {
         let env = self.env();
-        if env.android_api_level()? < 31 {
-            return Ok(false);
-        }
         let manager = unsafe { ui_mode_manager(env, context) }?;
         let class = env.find_class(c"android/app/UiModeManager")?;
         let id = method_id(
@@ -92,23 +89,20 @@ impl MainThread<'_, '_> {
         if env.exception_pending()? {
             Err(Error::PendingException)
         } else {
-            Ok(true)
+            Ok(())
         }
     }
 }
 impl Env<'_> {
     /// Read Android's color-contrast preference for accessible app design.
-    /// API34+ reports a platform value between -1 and 1. No observation,
+    /// Android reports a platform value between -1 and 1. No observation,
     /// listener, telemetry, or modification of the user preference.
     /// # Safety
     /// context is a live app-owned Context in this JNI frame.
     pub unsafe fn app_color_contrast(
         &self,
         context: NonNull<c_void>,
-    ) -> Result<Option<f32>, Error> {
-        if self.android_api_level()? < 34 {
-            return Ok(None);
-        }
+    ) -> Result<f32, Error> {
         let manager = unsafe { ui_mode_manager(self, context) }?;
         let class = self.find_class(c"android/app/UiModeManager")?;
         let id = method_id(
@@ -133,7 +127,7 @@ impl Env<'_> {
         if self.exception_pending()? {
             Err(Error::PendingException)
         } else {
-            Ok(Some(result))
+            Ok(result)
         }
     }
 }

@@ -12,12 +12,24 @@ use super::{
 use core::{marker::PhantomData, ptr::NonNull};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum P010ImageError {
     WrongFormat,
     InvalidCrop,
     InvalidPlane,
     Platform { call: &'static str, status: i32 },
 }
+impl core::fmt::Display for P010ImageError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::WrongFormat => f.write_str("Use an image in YCBCR_P010 format for this call"),
+            Self::InvalidCrop => f.write_str("The image reported a crop outside its planes; skip this frame"),
+            Self::InvalidPlane => f.write_str("The image reported a P010 plane with the wrong pixel stride or length; skip this frame"),
+            Self::Platform { call, status } => write!(f, "{call} failed with media status {status}; skip this frame"),
+        }
+    }
+}
+impl std::error::Error for P010ImageError {}
 
 #[derive(Clone, Copy)]
 struct Plane {

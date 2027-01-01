@@ -242,7 +242,7 @@ mod platform {
     use super::super::asset_region::AssetRegion;
     use super::super::calls::object_no_args;
     use super::super::native_configuration::{
-        ConfigurationChanges, NativeConfiguration, NativeConfigurationTracker,
+        ConfigurationChanges, Configuration, NativeConfigurationTracker,
     };
     use super::{
         asset_extent_capacity, asset_extent_fits, buffer_length, copy_cancellable_preserving_position,
@@ -299,15 +299,21 @@ mod platform {
         Buffer = 3,
     }
 
+    /// Old name of [`AssetManager`].
+    #[deprecated(note = "renamed to AssetManager")]
+    pub type AppAssets<'env, 'thread> = AssetManager<'env, 'thread>;
+
     /// AssetManager whose Java owner is held in this exact JNI frame.
     /// An opened asset/dir borrows this guard, so it must close first.
-    pub struct AppAssets<'env, 'thread> {
+    #[doc(alias = "AAssetManager")]
+    #[doc(alias = "AppAssets")]
+    pub struct AssetManager<'env, 'thread> {
         _java: OwnedRef<'env, 'thread>,
         native: NonNull<c_void>,
     }
 
     /// Borrowed native manager of this application's current Activity.
-    /// Unlike AppAssets, this path needs no Java object lookup or JNI frame.
+    /// Unlike AssetManager, this path needs no Java object lookup or JNI frame.
     /// The Activity callback owns the native manager; open children cannot
     /// outlive the borrowed context.
     pub struct NativeAssets<'activity> {
@@ -329,8 +335,14 @@ mod platform {
         }
     }
 
+    /// Old name of [`Asset`].
+    #[deprecated(note = "renamed to Asset")]
+    pub type AppAsset<'manager> = Asset<'manager>;
+
     /// Open read-only APK asset. Not shared across threads; close on Drop.
-    pub struct AppAsset<'manager> {
+    #[doc(alias = "AAsset")]
+    #[doc(alias = "AppAsset")]
+    pub struct Asset<'manager> {
         native: NonNull<c_void>,
         _manager: PhantomData<&'manager ()>,
         _thread: PhantomData<Rc<()>>,
@@ -355,9 +367,15 @@ mod platform {
         }
     }
 
+    /// Old name of [`AssetDir`].
+    #[deprecated(note = "renamed to AssetDir")]
+    pub type AppAssetDir<'manager> = AssetDir<'manager>;
+
     /// Exclusive native APK asset directory iterator. Borrow native names
     /// for one step, or use Iterator for owned UTF-8 names.
-    pub struct AppAssetDir<'manager> {
+    #[doc(alias = "AAssetDir")]
+    #[doc(alias = "AppAssetDir")]
+    pub struct AssetDir<'manager> {
         native: NonNull<c_void>,
         _manager: PhantomData<&'manager ()>,
         _thread: PhantomData<Rc<()>>,
@@ -372,7 +390,7 @@ mod platform {
         pub unsafe fn app_assets(
             &self,
             context: NonNull<c_void>,
-        ) -> Result<AppAssets<'_, 'thread>, Error> {
+        ) -> Result<AssetManager<'_, 'thread>, Error> {
             let class = self.find_class(c"android/content/Context")?;
             // SAFETY: caller supplies a live Context and exact AssetManager getter.
             let java = unsafe {
@@ -386,10 +404,10 @@ mod platform {
                 )
             }?;
             // SAFETY: NDK receives a live JNIEnv and a Java AssetManager.
-            // The local ref is kept by AppAssets, per NDK's lifetime contract.
+            // The local ref is kept by AssetManager, per NDK's lifetime contract.
             let native = unsafe { AAssetManager_fromJava(self.ptr.as_ptr(), java.ptr.as_ptr()) };
             let native = self.checked_pointer(native, "AAssetManager_fromJava")?;
-            Ok(AppAssets {
+            Ok(AssetManager {
                 _java: java,
                 native,
             })
@@ -411,14 +429,14 @@ mod platform {
         manager: &'manager NonNull<c_void>,
         path: &str,
         mode: AssetMode,
-    ) -> io::Result<AppAsset<'manager>> {
+    ) -> io::Result<Asset<'manager>> {
         let path = name(path, false)?;
         // SAFETY: callers borrow a live platform manager and valid path.
         let native = unsafe { AAssetManager_open(manager.as_ptr(), path.as_ptr(), mode as i32) };
         let native = NonNull::new(native).ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, "APK asset could not be opened")
         })?;
-        Ok(AppAsset {
+        Ok(Asset {
             native,
             _manager: PhantomData,
             _thread: PhantomData,
@@ -428,7 +446,7 @@ mod platform {
     fn open_asset_dir<'manager>(
         manager: &'manager NonNull<c_void>,
         path: &str,
-    ) -> io::Result<AppAssetDir<'manager>> {
+    ) -> io::Result<AssetDir<'manager>> {
         let path = name(path, true)?;
         // SAFETY: callers borrow a live platform manager and valid path.
         let native = unsafe { AAssetManager_openDir(manager.as_ptr(), path.as_ptr()) };
@@ -438,7 +456,7 @@ mod platform {
                 "APK asset directory could not be opened",
             )
         })?;
-        Ok(AppAssetDir {
+        Ok(AssetDir {
             native,
             _manager: PhantomData,
             _thread: PhantomData,
@@ -447,23 +465,23 @@ mod platform {
 
     macro_rules! asset_access {
         () => {
-            pub fn open(&self, path: &str) -> io::Result<AppAsset<'_>> {
+            pub fn open(&self, path: &str) -> io::Result<Asset<'_>> {
                 self.open_with_mode(path, AssetMode::Streaming)
             }
 
-            pub fn open_with_mode(&self, path: &str, mode: AssetMode) -> io::Result<AppAsset<'_>> {
+            pub fn open_with_mode(&self, path: &str, mode: AssetMode) -> io::Result<Asset<'_>> {
                 open_asset(&self.native, path, mode)
             }
 
             /// Copy the current app resource configuration using the public NDK.
-            pub fn configuration(&self) -> io::Result<NativeConfiguration> {
+            pub fn configuration(&self) -> io::Result<Configuration> {
                 // SAFETY: borrowed guard preserves its manager's lifetime.
-                unsafe { NativeConfiguration::from_manager(self.native) }
+                unsafe { Configuration::from_manager(self.native) }
             }
 
             /// Refresh a preallocated snapshot; no native heap allocation by
             /// this wrapper. Keep the previous snapshot separately for diff.
-            pub fn refresh_configuration(&self, snapshot: &mut NativeConfiguration) {
+            pub fn refresh_configuration(&self, snapshot: &mut Configuration) {
                 // SAFETY: borrowed manager, unique mutable snapshot.
                 unsafe {
                     snapshot.refresh_from_manager(self.native);
@@ -487,13 +505,13 @@ mod platform {
             }
 
             /// Iterate filenames directly in an asset directory (empty string = root).
-            pub fn open_dir(&self, path: &str) -> io::Result<AppAssetDir<'_>> {
+            pub fn open_dir(&self, path: &str) -> io::Result<AssetDir<'_>> {
                 open_asset_dir(&self.native, path)
             }
         };
     }
 
-    impl AppAssets<'_, '_> {
+    impl AssetManager<'_, '_> {
         asset_access!();
     }
 
@@ -501,7 +519,7 @@ mod platform {
         asset_access!();
     }
 
-    impl AppAsset<'_> {
+    impl Asset<'_> {
         /// For crate-owned native decoders that exclusively borrow this guard.
         pub(crate) fn native_input_ptr(&mut self) -> NonNull<c_void> {
             self.native
@@ -666,7 +684,7 @@ mod platform {
         }
     }
 
-    impl Read for AppAsset<'_> {
+    impl Read for Asset<'_> {
         fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
             if buffer.is_empty() {
                 return Ok(0);
@@ -684,7 +702,7 @@ mod platform {
         }
     }
 
-    impl Seek for AppAsset<'_> {
+    impl Seek for Asset<'_> {
         fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
             let (offset, whence) = match position {
                 SeekFrom::Start(n) => (
@@ -702,14 +720,14 @@ mod platform {
         }
     }
 
-    impl Drop for AppAsset<'_> {
+    impl Drop for Asset<'_> {
         fn drop(&mut self) {
             // SAFETY: sole owner closes asset before the borrowed manager drops.
             unsafe { AAsset_close(self.native.as_ptr()) };
         }
     }
 
-    impl AppAssetDir<'_> {
+    impl AssetDir<'_> {
         /// Borrow the next regular-file name as native bytes without a copy.
         /// The exclusive borrow prevents advancing, rewinding or dropping
         /// this iterator while the native filename scratch slot is live.
@@ -732,7 +750,7 @@ mod platform {
         }
     }
 
-    impl Iterator for AppAssetDir<'_> {
+    impl Iterator for AssetDir<'_> {
         type Item = io::Result<String>;
         fn next(&mut self) -> Option<Self::Item> {
             self.next_name().map(|name| {
@@ -743,7 +761,7 @@ mod platform {
         }
     }
 
-    impl Drop for AppAssetDir<'_> {
+    impl Drop for AssetDir<'_> {
         fn drop(&mut self) {
             // SAFETY: sole owner closes iterator before manager drops.
             unsafe { AAssetDir_close(self.native.as_ptr()) };
@@ -752,7 +770,16 @@ mod platform {
 }
 
 #[cfg(target_os = "android")]
-pub use platform::{AppAsset, AppAssetBuffer, AppAssetDir, AppAssets, AssetMode, NativeAssets};
+pub use platform::{Asset, AppAssetBuffer, AssetDir, AssetManager, AssetMode, NativeAssets};
+#[cfg(target_os = "android")]
+#[allow(deprecated)]
+pub use platform::AppAsset;
+#[cfg(target_os = "android")]
+#[allow(deprecated)]
+pub use platform::AppAssetDir;
+#[cfg(target_os = "android")]
+#[allow(deprecated)]
+pub use platform::AppAssets;
 
 #[cfg(test)]
 mod tests {

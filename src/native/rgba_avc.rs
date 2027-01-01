@@ -2,8 +2,8 @@ use std::io;
 
 #[cfg(target_os = "android")]
 use super::{
-    mp4_explicit_track_end_supported, AtomicAvcMp4Muxer, AvcSurfaceEncodeConfig, CodecOutput,
-    EglDisplay, MediaCodecError, NativeAvcSurfaceEncoder,
+    AtomicAvcMp4Muxer, AvcSurfaceEncodeConfig, AvcSurfaceEncoder, CodecOutput,
+    EglDisplay, MediaCodecError,
 };
 #[cfg(target_os = "android")]
 use std::{
@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Output size, frame rate and timeline for [`encode_rgba_avc`] (Android API 30+).
+/// Output size, frame rate and timeline for [`encode_rgba_avc`].
 /// Both dimensions must be even and in 16..=4096. The device encoder may
 /// impose tighter size, rate or alignment limits.
 #[cfg(target_os = "android")]
@@ -42,7 +42,7 @@ fn frame_times(fps: u32, duration_us: u64) -> io::Result<impl Iterator<Item = u6
     Ok((0..count).map(move |i| i * 1_000_000 / fps))
 }
 
-/// Encode RGBA frames to a silent H.264/AVC MP4 on a worker thread (Android API 30+).
+/// Encode RGBA frames to a silent H.264/AVC MP4 on a worker thread.
 ///
 /// Requires `media-codec`, a recordable EGL window and no current EGL context
 /// on this thread. No permission is needed. `target` is one entry in the open
@@ -81,15 +81,9 @@ pub fn encode_rgba_avc(
     };
     check()?;
     let times = frame_times(config.fps, config.duration_us)?;
-    if !mp4_explicit_track_end_supported() {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "explicit MP4 track duration requires Android API 30+",
-        ));
-    }
     // MediaFormat.KEY_MAX_B_FRAMES defaults to zero. Verify actual output
     // timestamps as well: this muxer cannot represent reordered pictures.
-    let mut encoder = NativeAvcSurfaceEncoder::new(AvcSurfaceEncodeConfig {
+    let mut encoder = AvcSurfaceEncoder::new(AvcSurfaceEncodeConfig {
         width: config.width,
         height: config.height,
         frames_per_second: config.fps,
@@ -167,7 +161,7 @@ pub fn encode_rgba_avc(
         gl::prepare(&current, size)?;
         current.unbind().map_err(io::Error::other)?;
 
-        // NativeAvcSurfaceEncoder checked both dimensions before opening.
+        // AvcSurfaceEncoder checked both dimensions before opening.
         let len = config.width as usize * config.height as usize * 4;
         let mut rgba = Vec::new();
         rgba.try_reserve_exact(len)

@@ -1,6 +1,6 @@
 # App-owned native SurfaceControl
 
-The public Android NDK SurfaceControl ABI (API 29+) is the native
+The public Android NDK SurfaceControl ABI is the native
 composition extension seam for an application's own child layer.
 LutinRS resolves the optional symbols from libandroid at runtime,
 retains the application's window lifetime through an exclusive Rust
@@ -59,10 +59,10 @@ a later replacement, otherwise the retired reference is dropped.
 
 ### Tag an app transaction with its Android frame timeline
 
-On API 33+, request a preferred `NativeFrameTicket` and consume it with
+Request a preferred `NativeFrameTicket` and consume it with
 `try_take_presentation_target`. The returned one-shot target comes from a
 real native Choreographer callback, not an arbitrary application integer.
-Pass it to `AppSurfaceLayer::submit_for_timeline` with the same buffer and
+Pass it to `SurfaceControl::submit_for_timeline` with the same buffer and
 acquire-fence ownership rules as a normal submit. Failure returns the
 buffer and fence; a retry needs a fresh target. On older systems the
 ordinary submission path remains available.
@@ -89,9 +89,9 @@ and either a successful present-fence signal or an explicit unavailable
 result. See the [NDK present fence contract](https://developer.android.com/ndk/reference/group/native-activity#ASurfaceTransactionStats_getPresentFenceFd).
 
 
-## Replacement buffer damage (API 29+)
+## Replacement buffer damage
 
-`AppSurfaceLayer::submit_damaged` passes one to eight nonempty buffer-pixel
+`SurfaceControl::submit_damaged` passes one to eight nonempty buffer-pixel
 rectangles to `ASurfaceTransaction_setDamageRegion` in the same transaction
 as the app's buffer and optional timeline target. Coordinates are top-left
 buffer pixels, not EGL's bottom-left convention. Rectangles are borrowed only

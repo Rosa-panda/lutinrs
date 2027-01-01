@@ -2,7 +2,7 @@
 //! called by AI assistants, for new devices (floor: devices shipping Android
 //! 15 with kernel 6.6+, see the README).
 //!
-//! Start with [`ui::App`] and [`ui_app!`]; background work is [`task::Task`].
+//! Start with `ui::App` and `ui_app!` (feature `ui`); background work is [`task::Task`].
 //! `cargo api <purpose>` finds an item, and `llms.txt` / `AGENTS.md` in the
 //! repository map tasks to items.
 //!
@@ -11,20 +11,26 @@
 //! Enable `runtime` for the jni-rs adapter.
 #![deny(unsafe_op_in_unsafe_fn)]
 
+#[cfg(feature = "audio")]
 pub mod audio;
 pub mod history;
 pub mod task;
+#[cfg(feature = "ui")]
 pub mod ui;
 pub mod binding;
 pub mod native;
+#[cfg(feature = "network")]
 pub mod network;
+#[cfg(feature = "network")]
 pub mod tls;
 pub mod service_binding;
 mod service_connection_dex;
 pub use service_connection_dex::{private_service_connection_spec, PrivateServiceComponentEvent, PrivateServiceConnected, PrivateServiceConnectionCallbacks};
 mod dex;
 pub mod raw;
+#[cfg(feature = "telecom")]
 pub mod telecom;
+#[cfg(feature = "telecom")]
 mod telecom_state;
 #[cfg(feature = "runtime")]
 pub mod runtime;
@@ -44,6 +50,7 @@ pub use communication_route_dex::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Error {
     InvalidClass,
     InvalidMethodName,
@@ -56,12 +63,12 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::InvalidClass => "invalid or conflicting class descriptor",
-            Self::InvalidMethodName => "invalid native method name",
-            Self::InvalidDescriptor => "invalid parameter or return descriptor",
-            Self::DuplicateMethod => "duplicate native method signature",
-            Self::InvalidLibraryName => "invalid bare native library name",
-            Self::TooManyMethodsOrParameters => "too many methods or parameter slots",
+            Self::InvalidClass => "Use a JNI class descriptor like Lcom/example/Callback; that is not a java.lang class and differs from the superclass",
+            Self::InvalidMethodName => "Use a Java method name of at most 128 ASCII letters, digits, _ or $ that does not start with a digit",
+            Self::InvalidDescriptor => "Use JNI type descriptors such as I, J, Z, [B or Ljava/lang/String; for parameters and the return type",
+            Self::DuplicateMethod => "Declare each method name and parameter list once; overloads cannot differ only by return type",
+            Self::InvalidLibraryName => "Pass the bare library name, such as myapp for libmyapp.so: at most 128 ASCII letters, digits or _, without lib, .so or a path",
+            Self::TooManyMethodsOrParameters => "Split the class: declare at most 128 methods, each with at most 254 parameter slots (long and double take two)",
         })
     }
 }

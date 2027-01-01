@@ -10,6 +10,7 @@ pub struct NativeBinding<'decl> {
 }
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
     Spec(crate::Error),
     BindingCount,
@@ -80,7 +81,7 @@ fn prepare(
     Ok((class, rows))
 }
 
-/// Load and register an embedded callback on Android API 26+. This uses only
+/// Load and register an embedded callback on Android. This uses only
 /// the direct Rust JNI implementation. The result stays inside the supplied
 /// JNI frame; this function does not provide a process-global cache.
 ///

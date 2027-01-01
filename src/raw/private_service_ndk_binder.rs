@@ -42,8 +42,9 @@ fn api() -> Option<&'static Api> {
 }
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum PrivateNdkBinderError {
-    NativeInterfaceUnavailable,
+    DeviceUnsupported { requires: &'static str },
     NullConversion,
     RemoteEndpoint,
     Jni(Error),
@@ -61,7 +62,13 @@ impl From<PrivateServiceSessionError> for PrivateNdkBinderError {
 }
 impl core::fmt::Display for PrivateNdkBinderError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::DeviceUnsupported { requires } => write!(f, "This device lacks {requires}; every Android 15 device has it, so report this device as unsupported"),
+            Self::NullConversion => f.write_str("Android returned no native binder for the service; unbind and bind again"),
+            Self::RemoteEndpoint => f.write_str("The bound service runs in another process; bind only to a service declared in this app's own process"),
+            Self::Jni(error) => core::fmt::Display::fmt(error, f),
+            Self::Session(error) => core::fmt::Display::fmt(error, f),
+        }
     }
 }
 impl std::error::Error for PrivateNdkBinderError {}
@@ -154,10 +161,7 @@ impl<'thread> Env<'thread> {
         if readiness != super::PrivateServiceResolution::Ready {
             return Err(PrivateServiceSessionError::Resolution(readiness).into());
         }
-        if self.android_api_level()? < 29 {
-            return Err(PrivateNdkBinderError::NativeInterfaceUnavailable);
-        }
-        let api = api().ok_or(PrivateNdkBinderError::NativeInterfaceUnavailable)?;
+        let api = api().ok_or(PrivateNdkBinderError::DeviceUnsupported { requires: "AIBinder_fromJavaBinder and AIBinder_toJavaBinder (Android 10, API 29)" })?;
         // SAFETY: genuine local Rust-owned Binder and the same JNI frame.
         // The Rust strong owner stays live while we normalize the platform
         // reference's ownership, just as for the reverse projection.
@@ -178,10 +182,7 @@ impl PrivateServiceSession<'_, '_> {
     ) -> Result<Option<T>, PrivateNdkBinderError> {
         let env = main.env();
         self.with_connected_binder(main, |java| {
-            if env.android_api_level()? < 29 {
-                return Err(PrivateNdkBinderError::NativeInterfaceUnavailable);
-            }
-            let api = api().ok_or(PrivateNdkBinderError::NativeInterfaceUnavailable)?;
+            let api = api().ok_or(PrivateNdkBinderError::DeviceUnsupported { requires: "AIBinder_fromJavaBinder and AIBinder_toJavaBinder (Android 10, API 29)" })?;
             // SAFETY: the exact Java Binder was validated in the session's
             // callback and remains live in this frame; converter adds one ref.
             let raw = unsafe { (api.from_java)(env.ptr.as_ptr().cast(), java.as_raw()) };

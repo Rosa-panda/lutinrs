@@ -91,7 +91,7 @@ DEX, never edits a manifest or grants a permission. A Cargo `build.rs` can
 use `private_service_connection_spec` directly, as the runnable fixture
 does; class loading and native registration still occur only at runtime.
 
-On Android API 29+, `with_connected_native_binder` optionally converts
+`with_connected_native_binder` optionally converts
 the observed own-service handle via NDK `AIBinder_fromJavaBinder`. One
 all-or-nothing symbol table is cached with a single library reference. It
 rejects a remote proxy, balances the single strong reference with

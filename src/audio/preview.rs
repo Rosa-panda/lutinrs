@@ -1,7 +1,7 @@
 use super::Pcm16Source;
 use std::io;
 
-/// Play a selection of interleaved mono or stereo PCM16 on a worker thread (Android API 26+).
+/// Play a selection of interleaved mono or stereo PCM16 on a worker thread.
 ///
 /// Pass just the selected samples, at their original sample rate in Hz. The stream
 /// must accept that exact format. No permission or Cargo feature is required;
@@ -34,7 +34,7 @@ pub fn play_pcm16(
     )
 }
 
-/// Plays mono or stereo PCM16 rendered in blocks on a worker thread (Android API 26+).
+/// Plays mono or stereo PCM16 rendered in blocks on a worker thread.
 ///
 /// Supply the sample rate in Hz and total output `frames`. `render` receives the
 /// first output frame (starting at zero) and a zeroed slice of whole interleaved
@@ -109,7 +109,7 @@ fn play(
         let _ = progress;
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "PCM16 playback requires Android API 26+",
+            "PCM16 playback requires Android",
         ))
     }
 }

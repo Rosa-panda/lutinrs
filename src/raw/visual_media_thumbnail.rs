@@ -12,12 +12,12 @@ use core::{
 };
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum VisualMediaThumbnailError {
     Bridge(Error),
     Bitmap(AppBitmapError),
     InvalidTargetSize,
     SignalAlreadyUsed,
-    UnsupportedApi(i32),
 }
 
 impl From<Error> for VisualMediaThumbnailError {
@@ -34,7 +34,12 @@ impl From<AppBitmapError> for VisualMediaThumbnailError {
 
 impl core::fmt::Display for VisualMediaThumbnailError {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(formatter, "{self:?}")
+        match self {
+            Self::Bridge(error) => write!(formatter, "Check item access and handle any pending Java exception, including cancellation: {error}"),
+            Self::Bitmap(error) => write!(formatter, "Check the thumbnail bitmap and pixel budget: {error}"),
+            Self::InvalidTargetSize => formatter.write_str("Request a thumbnail width and height of 1–1024 pixels each"),
+            Self::SignalAlreadyUsed => formatter.write_str("Create a fresh VisualMediaThumbnailCancellation for each load"),
+        }
     }
 }
 
@@ -137,10 +142,6 @@ impl Env<'_> {
         let (width, height) = target;
         if !(1..=1024).contains(&width) || !(1..=1024).contains(&height) {
             return Err(VisualMediaThumbnailError::InvalidTargetSize);
-        }
-        let api = self.android_api_level()?;
-        if api < 29 {
-            return Err(VisualMediaThumbnailError::UnsupportedApi(api));
         }
         let context_class = self.find_class(c"android/content/Context")?;
         // SAFETY: the context reference is live on this thread.

@@ -188,7 +188,7 @@ impl Env<'_> {
         unsafe { decode_output_categories(self, devices.ptr) }
     }
 
-    /// Read Android's correlated output profiles (API 31+). Returns None
+    /// Read Android's correlated output profiles. Returns None
     /// on older SDKs, not a claim that there are no devices. Empty lists
     /// are preserved and no device IDs, names, inputs, routes or audio
     /// samples are read. Actual stream/route participation still requires
@@ -199,7 +199,6 @@ impl Env<'_> {
         &self,
         context: NonNull<c_void>,
     ) -> Result<Option<Vec<AudioOutputProfiles>>, Error> {
-        if self.android_api_level()? < 31 { return Ok(None) }
         // SAFETY: app-owned context and exact framework output flag.
         let devices = unsafe { output_devices(self, context) }?;
         let reader = OutputProfileReader::new(self)?;
@@ -387,6 +386,7 @@ unsafe fn decode_output_devices<T>(
 
 /// Resolve profiles of one fresh communication output already checked by
 /// the owning app session. Never inspect an input or expose a device ID.
+#[cfg_attr(not(feature = "audio"), allow(dead_code))]
 pub(super) unsafe fn communication_output_profiles(
     env: &Env<'_>,
     device: NonNull<c_void>,
@@ -412,6 +412,7 @@ pub(super) unsafe fn communication_output_profiles(
 
 struct OutputProfileReader<'env, 'thread> {
     env: &'env Env<'thread>,
+    #[cfg_attr(not(feature = "audio"), allow(dead_code))]
     device: super::super::LocalClass<'env, 'thread>,
     list: super::super::LocalClass<'env, 'thread>,
     profile: super::super::LocalClass<'env, 'thread>,

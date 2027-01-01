@@ -3,7 +3,7 @@ use super::super::{Env, Error, JValue, OwnedRef};
 use super::{
     calls::{copy_string_bounded, method_id, object_no_args},
     intent::new_key,
-    voip_binding::{boolean_field, field, object_field},
+    jni_fields::{boolean_field, field, object_field},
 };
 use core::{
     ffi::c_void,

@@ -18,8 +18,8 @@ pub struct NetworkInterface {
     pub addresses: Vec<(IpAddr, Option<u8>)>,
 }
 
-/// List local network interfaces visible to the caller on Android API 26+ or Linux.
-/// Enable `socket-io`; declare `android.permission.INTERNET` for socket queries
+/// List local network interfaces visible to the caller on Android or Linux.
+/// Enable `net-tools`; declare `android.permission.INTERNET` for socket queries
 /// on Android. Call on a worker thread. No packets are sent to other hosts.
 ///
 /// This non-atomic snapshot can omit interfaces (especially those without IPs)

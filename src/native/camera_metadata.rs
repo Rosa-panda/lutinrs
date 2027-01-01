@@ -43,6 +43,7 @@ const _: () = {
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CameraMetadataError {
     Platform(i32),
     CopyFailed,
@@ -80,7 +81,40 @@ pub enum CameraMetadataError {
 
 impl core::fmt::Display for CameraMetadataError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "camera metadata: {self:?}")
+        match self {
+            Self::Platform(status) => write!(f, "The camera service returned status {status}; check the CAMERA grant and that the camera ID exists, then retry"),
+            Self::CopyFailed => f.write_str("Android could not copy the camera characteristics; retry, and free memory if it keeps failing"),
+            Self::ManagerUnavailable => f.write_str("Android returned no camera manager; the camera service is not running, so retry later"),
+            Self::MissingOutput => f.write_str("The camera service returned no data; retry"),
+            Self::InvalidCameraId => f.write_str("Pass a camera ID from camera_ids, as a nonempty string with no NUL"),
+            Self::MalformedIdList => f.write_str("The camera reported malformed camera ID list metadata; treat this value as unreported for this camera"),
+            Self::MalformedStreamCatalog => f.write_str("The camera reported malformed stream configuration metadata; treat this value as unreported for this camera"),
+            Self::MalformedOutputTiming => f.write_str("The camera reported malformed output frame duration metadata; treat this value as unreported for this camera"),
+            Self::MalformedAeRates => f.write_str("The camera reported malformed auto-exposure frame rate metadata; treat this value as unreported for this camera"),
+            Self::MalformedAeCompensation => f.write_str("The camera reported malformed exposure compensation metadata; treat this value as unreported for this camera"),
+            Self::MalformedAutoLockAvailability => f.write_str("The camera reported malformed auto-lock availability metadata; treat this value as unreported for this camera"),
+            Self::MalformedStabilizationModes => f.write_str("The camera reported malformed stabilization mode metadata; treat this value as unreported for this camera"),
+            Self::MalformedOutputCapacity => f.write_str("The camera reported malformed maximum output stream metadata; treat this value as unreported for this camera"),
+            Self::MalformedDynamicRangeProfiles => f.write_str("The camera reported malformed dynamic range profile metadata; treat this value as unreported for this camera"),
+            Self::MalformedPipelineMetadata => f.write_str("The camera reported malformed pipeline depth metadata; treat this value as unreported for this camera"),
+            Self::MalformedPlacement => f.write_str("The camera reported malformed lens facing or sensor orientation metadata; treat this value as unreported for this camera"),
+            Self::MalformedSensorArrays => f.write_str("The camera reported malformed sensor array size metadata; treat this value as unreported for this camera"),
+            Self::MalformedManualSensorLimits => f.write_str("The camera reported malformed manual sensor limit metadata; treat this value as unreported for this camera"),
+            Self::MalformedRequestCapabilities => f.write_str("The camera reported malformed request capability metadata; treat this value as unreported for this camera"),
+            Self::MalformedOrientationMap => f.write_str("The camera reported malformed device-state orientation metadata; treat this value as unreported for this camera"),
+            Self::MalformedTimestampSource => f.write_str("The camera reported malformed timestamp source metadata; treat this value as unreported for this camera"),
+            Self::MalformedLensIntrinsics => f.write_str("The camera reported malformed lens intrinsic calibration metadata; treat this value as unreported for this camera"),
+            Self::MalformedLensPose => f.write_str("The camera reported malformed lens pose metadata; treat this value as unreported for this camera"),
+            Self::MalformedFocusLimits => f.write_str("The camera reported malformed focus distance metadata; treat this value as unreported for this camera"),
+            Self::MalformedRawStaticLevels => f.write_str("The camera reported malformed RAW black and white level metadata; treat this value as unreported for this camera"),
+            Self::MalformedTestPatternModes => f.write_str("The camera reported malformed test pattern metadata; treat this value as unreported for this camera"),
+            Self::MalformedLegacyLensDistortion => f.write_str("The camera reported malformed lens distortion metadata; treat this value as unreported for this camera"),
+            Self::MalformedZoomCapabilities => f.write_str("The camera reported malformed zoom metadata; treat this value as unreported for this camera"),
+            Self::MalformedMeteringLimits => f.write_str("The camera reported malformed metering region limit metadata; treat this value as unreported for this camera"),
+            Self::InconsistentTag => f.write_str("The camera returned a value whose type does not match its tag; treat this value as unreported"),
+            Self::UnknownType(kind) => write!(f, "The camera returned metadata type {kind}, which this library does not read; treat this value as unreported"),
+            Self::InvalidStorage => f.write_str("The camera returned a misaligned or oversized buffer; treat this value as unreported"),
+        }
     }
 }
 impl std::error::Error for CameraMetadataError {}
@@ -280,6 +314,16 @@ pub enum CameraSolidColorError {
     InvalidSensorBits,
     ChannelOutOfRange { index: usize },
 }
+impl core::fmt::Display for CameraSolidColorError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::NotAdvertised => f.write_str("This camera does not offer the solid-color test pattern; choose another camera or another pattern"),
+            Self::InvalidSensorBits => f.write_str("Pass the sensor's bit depth as 1..=32"),
+            Self::ChannelOutOfRange { index } => write!(f, "Channel {index} is larger than the sensor bit depth allows; use a value below 2^bits"),
+        }
+    }
+}
+impl std::error::Error for CameraSolidColorError {}
 
 /// Sensor-ordered [R, G_even, G_odd, B] metadata words. Calling this
 /// encoder never writes a camera request or enables a sensor pattern.
@@ -368,6 +412,16 @@ pub enum CameraBayerRangeError {
     NotBayer,
     EmptyChannelRange,
 }
+impl core::fmt::Display for CameraBayerRangeError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::MissingMetadata => f.write_str("This camera does not report its color filter, black levels and white level; read RAW from another camera"),
+            Self::NotBayer => f.write_str("This camera's sensor is not a Bayer sensor; use a per-pixel path instead of Bayer channel ranges"),
+            Self::EmptyChannelRange => f.write_str("The camera reports a black level at or above its white level; read dynamic levels from the capture result instead"),
+        }
+    }
+}
+impl std::error::Error for CameraBayerRangeError {}
 
 impl CameraRawStaticLevels {
     /// Prepare ranges once, rejecting non-Bayer patterns and metadata
@@ -608,11 +662,22 @@ pub enum CameraZoomPlan {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum CameraZoomPlanError {
     InvalidRatio,
     OutsideRange,
     Unreported,
 }
+impl core::fmt::Display for CameraZoomPlanError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::InvalidRatio => f.write_str("Pass a finite zoom ratio greater than 0"),
+            Self::OutsideRange => f.write_str("Pass a zoom ratio inside the range this camera reports (zoom_ratio_range, or 1.0..=maximum_digital_crop)"),
+            Self::Unreported => f.write_str("This camera reports no zoom range; do not zoom it"),
+        }
+    }
+}
+impl std::error::Error for CameraZoomPlanError {}
 
 impl CameraZoomCapabilities {
     pub fn zoom_ratio_range(self) -> Option<[f32; 2]> {
@@ -1021,25 +1086,7 @@ pub struct CameraPlacement {
     pub sensor_orientation: Option<CameraSensorOrientation>,
 }
 
-/// Timestamp domain advertised for this camera's SENSOR_TIMESTAMP metadata.
-/// Not an actual timestamp, offset measurement, or proof of frame delivery.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CameraTimestampSource {
-    /// Camera-local monotonic timestamps; do not assume a shared clock.
-    CameraLocal,
-    /// Android elapsedRealtimeNanos domain, i.e. CLOCK_BOOTTIME.
-    BootTime,
-    Unrecognized(u8),
-}
-impl CameraTimestampSource {
-    fn from_raw(raw: u8) -> Self {
-        match raw {
-            0 => Self::CameraLocal,
-            1 => Self::BootTime,
-            other => Self::Unrecognized(other),
-        }
-    }
-}
+pub use super::camera_timestamp::CameraTimestampSource;
 
 fn orientation_for_state(
     values: &[i64],

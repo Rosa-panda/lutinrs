@@ -198,7 +198,7 @@ impl Readback {
             properties.types[..properties.type_count as usize]
                 .iter().map(|kind| (kind.flags, kind.heap)),
             allow_invalidation,
-        ).ok_or(VulkanError::Unavailable)?;
+        ).ok_or(VulkanError::DeviceUnsupported { requires: "host-visible Vulkan memory for readback" })?;
         if requires_invalidation && requirements.size > MAX_WHOLE_MAPPING {
             return Err(VulkanError::ResourceLimit);
         }

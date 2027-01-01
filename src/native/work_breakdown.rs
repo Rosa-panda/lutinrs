@@ -3,6 +3,7 @@ use super::{NativeWorkTiming, TimerClock, TimerDeadline};
 use core::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WorkBreakdownError {
     WrongClock,
     InvalidElapsed,
@@ -10,6 +11,18 @@ pub enum WorkBreakdownError {
     MissingMeasurement,
     TimestampOverflow,
 }
+impl core::fmt::Display for WorkBreakdownError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::WrongClock => f.write_str("Measure the work start with the monotonic clock (TimerClock::Monotonic)"),
+            Self::InvalidElapsed => f.write_str("Pass an elapsed time greater than zero that fits in i64 nanoseconds"),
+            Self::InvalidComponent => f.write_str("Pass CPU and GPU durations that are nonzero when present and fit in i64 nanoseconds"),
+            Self::MissingMeasurement => f.write_str("Report at least one of CPU or GPU duration"),
+            Self::TimestampOverflow => f.write_str("The work start plus elapsed time does not fit in i64 nanoseconds; report a shorter span"),
+        }
+    }
+}
+impl std::error::Error for WorkBreakdownError {}
 
 /// Monotonic start, wall duration and independently measured CPU/GPU cost.
 /// This representation never chooses synthetic timings to influence Android.

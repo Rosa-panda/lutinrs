@@ -6,8 +6,9 @@ use std::{
 };
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum ImageEncodeError {
-    Unavailable,
+    DeviceUnsupported { requires: &'static str },
     InvalidGeometry,
     InputTooSmall { required: usize },
     JpegRequiresOpaquePixels,
@@ -20,7 +21,18 @@ pub enum ImageEncodeError {
 }
 impl core::fmt::Display for ImageEncodeError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::DeviceUnsupported { requires } => write!(f, "This device lacks {requires}; every Android 15 device has it, so report this device as unsupported"),
+            Self::InvalidGeometry => f.write_str("Pass a width and height greater than zero and a stride of at least width times bytes per pixel"),
+            Self::InputTooSmall { required } => write!(f, "Pass at least {required} bytes of pixels"),
+            Self::JpegRequiresOpaquePixels => f.write_str("JPEG has no alpha; make every pixel opaque or encode PNG or WebP"),
+            Self::NonNormalizedF16Pixel => f.write_str("Keep every F16 channel between 0.0 and 1.0 and finite before encoding"),
+            Self::UnexpectedPngDepth => f.write_str("Android wrote a PNG with an unexpected bit depth; encode again as 8-bit RGBA"),
+            Self::OutputLimit => f.write_str("The encoded image is larger than the output limit; lower the quality or size, or raise the limit"),
+            Self::Writer(error) => write!(f, "Writing the encoded image failed: {error}"),
+            Self::InvalidCallback => f.write_str("Android called the encoder's write callback with invalid data; stop and discard the output"),
+            Self::Native(code) => write!(f, "AndroidBitmap_compress failed with status {code}; check the pixel format and quality"),
+        }
     }
 }
 impl std::error::Error for ImageEncodeError {
@@ -51,9 +63,11 @@ impl ImageCompressionLevel {
     }
 }
 
-/// API 30 Android bitmap encoding formats, with no implicit WebP mode switch.
+/// Android bitmap encoding formats, with no implicit WebP mode switch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NativeImageEncoding {
+#[doc(alias = "NativeImageEncoding")]
+#[doc(alias = "AndroidBitmapCompressFormat")]
+pub enum ImageEncoding {
     Png,
     /// Visual quality. Input pixels must be opaque; no implicit alpha drop.
     Jpeg(ImageCompressionLevel),
@@ -276,7 +290,7 @@ impl EncodeStream<'_> {
 mod android {
     use super::{
         input_len, input_len_for, jpeg_is_opaque, normalized_premul_f16, EncodeStream,
-        ImageEncodeError, NativeImageEncoding, Png16Header,
+        ImageEncodeError, ImageEncoding, Png16Header,
     };
     use core::{
         ffi::{c_char, c_void},
@@ -373,7 +387,7 @@ mod android {
         output: &mut dyn Write,
     ) -> Result<usize, ImageEncodeError> {
         encode_native_image(
-            NativeImageEncoding::Png,
+            ImageEncoding::Png,
             pixels,
             width,
             height,
@@ -383,15 +397,15 @@ mod android {
         )
     }
 
-    /// Encode app-owned premultiplied sRGB RGBA into a writer on API30+.
+    /// Encode app-owned premultiplied sRGB RGBA into a writer.
     /// The input includes complete stride bytes for every row. It is not
     /// copied by the Rust bridge. JPEG scans visible alpha before writing;
     /// pad bytes are not pixels and are not scanned. The writer may hold partial bytes
-    /// on failure; stage it with AtomicAppFile if publication must be atomic.
+    /// on failure; stage it with AtomicFile if publication must be atomic.
     /// The byte cap bounds encoded bytes given to the writer, not platform
     /// memory or time. A writer panic resumes only after C has returned.
     pub fn encode_native_image(
-        encoding: NativeImageEncoding,
+        encoding: ImageEncoding,
         pixels: &[u8],
         width: u32,
         height: u32,
@@ -407,17 +421,17 @@ mod android {
             return Err(ImageEncodeError::OutputLimit);
         }
         let (format, level, flags) = match encoding {
-            NativeImageEncoding::Png => (PNG, 100, PREMULTIPLIED),
-            NativeImageEncoding::Jpeg(quality) => {
+            ImageEncoding::Png => (PNG, 100, PREMULTIPLIED),
+            ImageEncoding::Jpeg(quality) => {
                 if !jpeg_is_opaque(pixels, width, stride) {
                     return Err(ImageEncodeError::JpegRequiresOpaquePixels);
                 }
                 (JPEG, i32::from(quality.get()), OPAQUE)
             }
-            NativeImageEncoding::WebpLossy(quality) => {
+            ImageEncoding::WebpLossy(quality) => {
                 (WEBP_LOSSY, i32::from(quality.get()), PREMULTIPLIED)
             }
-            NativeImageEncoding::WebpLossless { effort } => {
+            ImageEncoding::WebpLossless { effort } => {
                 (WEBP_LOSSLESS, i32::from(effort.get()), PREMULTIPLIED)
             }
         };
@@ -488,7 +502,9 @@ mod android {
         output_limit: usize,
         output: &mut dyn Write,
     ) -> Result<usize, ImageEncodeError> {
-        let compress = compress_api().ok_or(ImageEncodeError::Unavailable)?;
+        let compress = compress_api().ok_or(ImageEncodeError::DeviceUnsupported {
+            requires: "AndroidBitmap_compress (Android 11, API 30)",
+        })?;
         let mut stream = EncodeStream {
             writer: output,
             maximum: output_limit,

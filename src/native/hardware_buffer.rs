@@ -5,7 +5,7 @@ pub use channel::{app_hardware_buffer_channel, AppHardwareBufferReceiver, AppHar
 mod p010;
 pub use p010::{P010HardwareBuffer, P010HardwareError, P010HardwareRead};
 
-use super::{BufferLayout, LayoutError, NativeSyncFence, PixelFormat, PixelRect, SyncFenceStatus};
+use super::{BufferLayout, LayoutError, SyncFence, PixelFormat, PixelRect, SyncFenceStatus};
 use core::{
     ffi::c_void,
     marker::PhantomData,
@@ -167,6 +167,7 @@ fn allocation_description(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum HardwareBufferError {
     InvalidGeometry,
     NullBuffer,
@@ -183,7 +184,21 @@ pub enum HardwareBufferError {
 }
 impl core::fmt::Display for HardwareBufferError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::InvalidGeometry => f.write_str("Pass a width, height and layer count greater than zero that fit the chosen format"),
+            Self::NullBuffer => f.write_str("Android returned a null HardwareBuffer; lower the size or usage flags and retry"),
+            Self::Layout(error) => core::fmt::Display::fmt(error, f),
+            Self::Poisoned => f.write_str("A previous lock or unlock on this buffer failed and left it unusable; drop it and allocate a new one"),
+            Self::LockOutstanding => f.write_str("Drop the current CPU lock guard before locking this buffer again"),
+            Self::InvalidRow => f.write_str("Pass a row index below the buffer height"),
+            Self::InvalidRegion => f.write_str("Pass a lock region inside the buffer with positive width and height"),
+            Self::ReadUsageNotDeclared => f.write_str("Allocate the buffer with CPU_READ usage before locking it for reading"),
+            Self::UnexpectedMappedLayout => f.write_str("Android mapped the buffer with a layout this format does not allow; allocate a new buffer"),
+            Self::FenceQuery(Some(code)) => write!(f, "Reading the buffer's sync fence failed (errno {code}); retry the lock"),
+            Self::FenceQuery(None) => f.write_str("Reading the buffer's sync fence failed; retry the lock"),
+            Self::FenceStatus(status) => write!(f, "The buffer's sync fence reported {status:?}; wait for the producer to finish and retry"),
+            Self::Native { operation, code } => write!(f, "{operation} failed with status {code}; check the buffer's usage flags and size"),
+        }
     }
 }
 impl std::error::Error for HardwareBufferError {}
@@ -192,7 +207,7 @@ impl From<LayoutError> for HardwareBufferError {
         Self::Layout(e)
     }
 }
-fn check_acquire_fence(fence: &NativeSyncFence) -> Result<bool, HardwareBufferError> {
+fn check_acquire_fence(fence: &SyncFence) -> Result<bool, HardwareBufferError> {
     fence
         .status()
         .map_err(|error| HardwareBufferError::FenceQuery(error.raw_os_error()))?
@@ -290,7 +305,7 @@ pub struct HardwareBuffer {
 }
 impl HardwareBuffer {
     /// Ask Android whether it can allocate this exact app-owned packed
-    /// buffer description (API 29+). The probe does not reserve resources
+    /// buffer description. The probe does not reserve resources
     /// or claim GPU import, format performance, or later success.
     pub fn allocation_support(
         width: i32,
@@ -366,10 +381,11 @@ impl HardwareBuffer {
     pub fn layout(&self) -> BufferLayout {
         self.layout
     }
+    #[cfg_attr(not(feature = "graphics"), allow(dead_code))]
     pub(super) fn gpu_importable(&self) -> bool {
         !self.poisoned && !self.cpu_locked && self.usage & GPU_SAMPLED != 0
     }
-    /// Native identity of this allocation (API 31+), independent of its
+    /// Native identity of this allocation, independent of its
     /// JNI wrapper or dimensions. This makes no claim about pixel readiness.
     pub fn allocation_id(&self) -> Result<Option<HardwareBufferId>, HardwareBufferError> {
         // SAFETY: self owns its native reference until drop.
@@ -441,7 +457,7 @@ impl HardwareBuffer {
     }
 
     /// Like lock_read, but require Android to independently report the
-    /// CPU mapping's byte stride and pixel size (API 29+). A missing symbol
+    /// CPU mapping's byte stride and pixel size. A missing symbol
     /// returns None, mapper errors are reported, and an inconsistent layout
     /// returns an error after unlocking. It never infers an unknown layout.
     ///
@@ -499,7 +515,7 @@ impl HardwareBuffer {
     /// cannot pair an arbitrary sync fd with a physical buffer.
     pub unsafe fn try_lock_read_after(
         &mut self,
-        fence: &NativeSyncFence,
+        fence: &SyncFence,
     ) -> Result<Option<HardwareRead<'_>>, HardwareBufferError> {
         self.check_cpu_usage(CPU_READ_OFTEN)?;
         if !check_acquire_fence(fence)? {
@@ -518,7 +534,7 @@ impl HardwareBuffer {
     /// Completion must initialize every byte of the selected visible region.
     /// No CPU/GPU use may overlap the native read lock.
     pub unsafe fn try_lock_read_region_after(
-        &mut self, region: PixelRect, fence: &NativeSyncFence,
+        &mut self, region: PixelRect, fence: &SyncFence,
     ) -> Result<Option<HardwareReadRegion<'_>>, HardwareBufferError> {
         if !region.fits_in(self.layout.width(), self.layout.height()) {
             return Err(HardwareBufferError::InvalidRegion);
@@ -582,7 +598,7 @@ impl HardwareBuffer {
     /// The fence must cover all previous accesses to this exact allocation,
     /// not just the region; all overlapping CPU/GPU access is prohibited.
     pub unsafe fn try_lock_write_region_after(
-        &mut self, region: PixelRect, fence: &NativeSyncFence,
+        &mut self, region: PixelRect, fence: &SyncFence,
     ) -> Result<Option<HardwareWriteRegion<'_>>, HardwareBufferError> {
         if !region.fits_in(self.layout.width(), self.layout.height()) {
             return Err(HardwareBufferError::InvalidRegion);
@@ -606,7 +622,7 @@ impl HardwareBuffer {
     /// This method cannot prove that a sync-file belongs to this buffer.
     pub unsafe fn try_lock_write_after(
         &mut self,
-        fence: &NativeSyncFence,
+        fence: &SyncFence,
     ) -> Result<Option<HardwareWrite<'_>>, HardwareBufferError> {
         self.check_cpu_usage(CPU_WRITE_OFTEN)?;
         if !check_acquire_fence(fence)? {
@@ -821,9 +837,9 @@ impl HardwareWrite<'_> {
     }
     /// Return a typed sync fence for this CPU write when Android needs
     /// asynchronous completion. None means the native unlock completed.
-    pub fn unlock_sync_fence(self) -> Result<Option<super::NativeSyncFence>, HardwareBufferError> {
+    pub fn unlock_sync_fence(self) -> Result<Option<super::SyncFence>, HardwareBufferError> {
         self.unlock_fence()
-            .map(|fd| fd.map(super::NativeSyncFence::from_native_owned))
+            .map(|fd| fd.map(super::SyncFence::from_native_owned))
     }
 
     fn unlock(&mut self, with_fence: bool) -> Result<Option<OwnedFd>, HardwareBufferError> {
@@ -880,7 +896,7 @@ impl HardwareWriteRegion<'_> {
         self.write.unlock_sync()
     }
 
-    pub fn unlock_sync_fence(self) -> Result<Option<NativeSyncFence>, HardwareBufferError> {
+    pub fn unlock_sync_fence(self) -> Result<Option<SyncFence>, HardwareBufferError> {
         self.write.unlock_sync_fence()
     }
 }

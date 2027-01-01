@@ -12,7 +12,7 @@ const C2_LC_DELAY: u64 = 2 * AAC_FRAMES;
 
 /// Encode interleaved mono or stereo PCM16 as a single AAC-LC track in an M4A file.
 ///
-/// Android API 21+, Cargo feature `media-codec`. No permission is needed for an
+/// Requires `media-codec`. No permission is needed for an
 /// app-private file. On a worker thread, pass a nonempty slice and an exclusively
 /// owned, empty regular file opened for reading and writing, not appending. Use
 /// `create_new(true)` for a new destination. Discard the file on any error.
@@ -62,7 +62,7 @@ pub fn encode_aac_m4a(
 
 /// Render mono or stereo PCM16 in blocks and encode it as AAC-LC in an M4A file.
 ///
-/// Android API 21+, Cargo feature `media-codec`. No permission is needed for an
+/// Requires `media-codec`. No permission is needed for an
 /// app-private file. Pass an exclusively owned, empty regular file opened for
 /// reading and writing without append. Sample rates, timing and finalization
 /// follow [`encode_aac_m4a`]. Discard the file on any error.
@@ -102,7 +102,7 @@ pub fn encode_aac_m4a_stream(
     mut progress: impl FnMut(u64),
 ) -> io::Result<()> {
     use super::{
-        AacAudioConfig, AacMp4Muxer, CodecOutput, InputResult, MediaCodecError, NativeAudioCodec,
+        AacAudioConfig, AacMp4Muxer, CodecOutput, InputResult, MediaCodecError, MediaCodec,
     };
     use std::time::{Duration, Instant};
 
@@ -131,7 +131,7 @@ pub fn encode_aac_m4a_stream(
         channels: channels as u8,
         bitrate: sample_rate.min(32_000) * 2 * u32::from(channels),
     };
-    let mut encoder = NativeAudioCodec::aac_encoder(config).map_err(|error| match error {
+    let mut encoder = MediaCodec::aac_encoder(config).map_err(|error| match error {
         MediaCodecError::InvalidConfig => io::Error::new(
             ErrorKind::InvalidInput,
             "use a standard AAC sample rate from 8000 to 48000 Hz",
@@ -285,9 +285,7 @@ pub fn encode_aac_m4a_stream(
     let end = timeline.end(frames, delay_frames, sample_rate)?;
     let mut muxer =
         muxer.ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "missing AAC track"))?;
-    if super::mp4_explicit_track_end_supported() {
-        muxer.end_at(end).map_err(io::Error::other)?;
-    }
+    muxer.end_at(end).map_err(io::Error::other)?;
     let mut file = muxer.finish().map_err(io::Error::other)?;
     check_cancel()?;
     if delay_frames != 0 {

@@ -10,7 +10,7 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkMotionPref
 ) -> i32 {
     let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return 2 };
     let Some(context) = NonNull::new(context) else { return 3 };
-    let Ok(sensors) = (unsafe { env.app_motion_sensors(context) }) else { return 4 };
+    let Ok(sensors) = (unsafe { env.sensor_manager(context) }) else { return 4 };
     let kind = if gyro == 0 { MotionSensor::Accelerometer } else { MotionSensor::Gyroscope };
     use MotionProbeSelection::*;
     let selection = match selection {

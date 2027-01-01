@@ -5,16 +5,23 @@
 //! `android.permission.ACCESS_WIFI_STATE` for Wi-Fi metrics, and
 //! `android.permission.INTERNET` for TLS and HTTPS. No location permission is requested.
 //! [`traffic`] reads byte counters without these permissions or a packet capture.
-//! [`check_https`] uses GET; only [`post_https`] sends an app-supplied body.
+//! HTTPS and traffic counters work from `rust_native_activity!` without `ui`.
+//! Activity-bound queries and subscriptions also need the `ui` feature.
+//! [`check_https`] samples a GET; [`post_https`] sends a buffered POST.
+//! [`HttpRequest`] supports custom methods, streaming uploads and atomic downloads.
 //!
 //! ```
+//! # #[cfg(feature = "ui")]
+//! # mod example {
 //! use lutin_android_bridge::{network, ui::Ui};
 //! fn start(ui: &Ui) -> network::Result<network::NetworkWatch> {
-//!     let watch = network::watch(ui)?;
-//!     if let Some(link) = network::current(ui)? { println!("{:?}", link.dns); }
+//!     let watch = network::register_default_network_callback(ui)?;
+//!     if let Some(link) = network::active_network(ui)? { println!("{:?}", link.dns); }
 //!     Ok(watch)
 //! }
+//! # }
 //! ```
+#[cfg(feature = "ui")]
 use crate::ui::Ui;
 use std::{
     net::IpAddr,
@@ -39,6 +46,12 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Error {
+    /// Called off Android, or before the Android Activity initialized the
+    /// library (use an Android `ui_app!`). Not a device limit.
+    #[doc(alias = "Unsupported")]
+    NoActivity,
+    /// Old name of [`Error::NoActivity`]; never returned. Match `NoActivity`.
+    #[deprecated(note = "never returned; match network::Error::NoActivity")]
     Unsupported,
     WrongThread,
     Permission(&'static str),
@@ -56,15 +69,29 @@ pub enum Error {
     InvalidResponse(&'static str),
     Limit(&'static str),
     Platform(String),
+    /// [`HttpRequest::header`] got a name that is not an HTTP token, a value
+    /// with a line break or control character, or a framing header the
+    /// library sets itself.
+    InvalidHeader(String),
+    /// [`HttpRequest::new`] got a method that is not an HTTP token.
+    InvalidMethod,
+    /// Reading an upload failed, including EOF before its declared length.
+    Input(std::io::Error),
+    /// Streaming the response or preparing a file for publication failed.
+    Output(std::io::Error),
+    /// The download replaced its destination, but directory sync failed.
+    PublishedButUnsynced(std::io::Error),
 }
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Unsupported => {
-                f.write_str("Use an Android ui_app! after Activity initialization")
+            Self::NoActivity => {
+                f.write_str("Use rust_native_activity! or ui_app! after Activity initialization")
             }
+            #[allow(deprecated)]
+            Self::Unsupported => f.write_str("Old name of NoActivity; match network::Error::NoActivity"),
             Self::WrongThread => {
-                f.write_str("Run inspect_tls, check_https or post_https on a worker thread, not the Android UI thread")
+                f.write_str("Run inspect_tls, check_https, post_https or HttpRequest::send on a worker thread, not the Android UI thread")
             }
             Self::Permission(p) => write!(f, "Declare {p} in the Android manifest"),
             Self::InvalidEndpoint => f.write_str(
@@ -85,6 +112,14 @@ impl std::fmt::Display for Error {
             Self::InvalidResponse(reason) => write!(f, "Invalid HTTP response: {reason}"),
             Self::Limit(what) => write!(f, "Android network data exceeds the limit for {what}"),
             Self::Platform(reason) => f.write_str(reason),
+            Self::InvalidHeader(name) => write!(
+                f,
+                "Header {name:?}: use a token name like X-Api-Key and a value without line breaks or control characters; Content-Length, Transfer-Encoding and Connection are set by the library",
+            ),
+            Self::InvalidMethod => f.write_str("Supply an HTTP method token like GET, POST, PUT, PATCH or DELETE"),
+            Self::Input(error) => write!(f, "Check the upload reader and its declared byte count: {error}"),
+            Self::Output(error) => write!(f, "Check the response destination and available space: {error}"),
+            Self::PublishedButUnsynced(error) => write!(f, "Download already published; check storage before retrying directory sync: {error}"),
         }
     }
 }
@@ -124,7 +159,7 @@ pub enum WifiBand {
 /// ACCESS_WIFI_STATE. These link metrics do not require location permission.
 /// No SSID, BSSID, scan results or location-bearing identifiers are read.
 /// `None` is an unknown value (including device/API limitations); rates are
-/// link speeds, not measured throughput. Separate TX/RX require API 29+.
+/// link speeds, not measured throughput.
 /// ```
 /// use lutin_android_bridge::network::WifiInfo;
 /// fn signal(w: &WifiInfo) -> Option<i32> { w.rssi_dbm }
@@ -181,12 +216,21 @@ pub struct NetworkInfo {
 /// ```
 /// use lutin_android_bridge::{network, ui::Ui};
 /// fn update(ui: &Ui) -> network::Result<()> {
-///     if let Some(n) = network::current(ui)? { println!("{:?}", n.interface); }
+///     if let Some(n) = network::active_network(ui)? { println!("{:?}", n.interface); }
 ///     Ok(())
 /// }
 /// ```
-pub fn current(ui: &Ui<'_>) -> Result<Option<NetworkInfo>> {
+#[doc(alias = "current")]
+#[doc(alias = "getActiveNetwork")]
+#[cfg(feature = "ui")]
+pub fn active_network(ui: &Ui<'_>) -> Result<Option<NetworkInfo>> {
     ui.0.network_current()
+}
+/// Renamed to [`active_network`].
+#[deprecated(note = "renamed to network::active_network")]
+#[cfg(feature = "ui")]
+pub fn current(ui: &Ui<'_>) -> Result<Option<NetworkInfo>> {
+    active_network(ui)
 }
 
 /// Interfaces on which this device shares its connection right now, as Android
@@ -204,6 +248,7 @@ pub fn current(ui: &Ui<'_>) -> Result<Option<NetworkInfo>> {
 /// ```
 #[doc(alias = "tethering")]
 #[doc(alias = "hotspot")]
+#[cfg(feature = "ui")]
 pub fn shared_interfaces(ui: &Ui<'_>) -> Result<Vec<String>> {
     ui.0.network_shared()
 }
@@ -235,10 +280,19 @@ impl NetworkWatch {
 /// Multiple notifications can coalesce; this does not poll signal strength.
 /// ```
 /// use lutin_android_bridge::{network, ui::Ui};
-/// fn subscribe(ui: &Ui) -> network::Result<network::NetworkWatch> { network::watch(ui) }
+/// fn subscribe(ui: &Ui) -> network::Result<network::NetworkWatch> { network::register_default_network_callback(ui) }
 /// ```
-pub fn watch(ui: &Ui<'_>) -> Result<NetworkWatch> {
+#[doc(alias = "watch")]
+#[doc(alias = "registerDefaultNetworkCallback")]
+#[cfg(feature = "ui")]
+pub fn register_default_network_callback(ui: &Ui<'_>) -> Result<NetworkWatch> {
     ui.0.network_watch()
+}
+/// Renamed to [`register_default_network_callback`].
+#[deprecated(note = "renamed to network::register_default_network_callback")]
+#[cfg(feature = "ui")]
+pub fn watch(ui: &Ui<'_>) -> Result<NetworkWatch> {
+    register_default_network_callback(ui)
 }
 
 /// Network-layer bytes reported by Android. `None` means the platform does
@@ -372,7 +426,7 @@ pub fn traffic() -> Result<TrafficSnapshot> {
     }
     #[cfg(not(target_os = "android"))]
     {
-        Err(Error::Unsupported)
+        Err(Error::NoActivity)
     }
 }
 
@@ -508,7 +562,7 @@ pub fn ascii_host(host: &str) -> Result<String> {
         }
         #[cfg(not(target_os = "android"))]
         {
-            return Err(Error::Unsupported);
+            return Err(Error::NoActivity);
         }
     };
     if !dns_name(&ascii) || numeric_alias(&ascii) {
@@ -541,7 +595,7 @@ pub fn inspect_tls(host: &str, port: u16) -> Result<TlsReport> {
     }
     #[cfg(not(target_os = "android"))]
     {
-        Err(Error::Unsupported)
+        Err(Error::NoActivity)
     }
 }
 
@@ -665,20 +719,39 @@ impl std::fmt::Debug for PostResponse {
 pub(crate) const POST_BODY_LIMIT: usize = 1 << 20;
 
 #[cfg(target_os = "android")]
-#[derive(Clone, Copy)]
-pub(crate) enum WebMethod<'a> {
+pub(crate) enum WebMethod<'a, 'input> {
     Get(WebMode),
     Post(&'a [u8]),
+    /// An [`HttpRequest`]: any method, whole body read strictly.
+    Send { body: http::Upload<'input>, method: &'a str, limit: u64, follow: bool },
 }
 
 #[cfg(target_os = "android")]
-pub(crate) struct WebRequest<'a> {
+pub(crate) struct WebRequest<'a, 'input> {
     pub url: &'a str,
     pub host: &'a str,
     pub port: u16,
     pub headers: String,
-    pub method: WebMethod<'a>,
+    pub method: WebMethod<'a, 'input>,
 }
+
+/// What one connection produced: the final response's report, the sink
+/// (holding collected bytes), and every header field for `HttpRequest`.
+#[cfg(target_os = "android")]
+pub(crate) struct Exchange<'w> {
+    pub report: WebReport,
+    pub sink: response::Sink<'w>,
+    pub fields: Vec<(String, String)>,
+    pub trailers: Vec<(String, String)>,
+    pub redirect: Option<String>,
+    /// Payload bytes read, whatever the sink.
+    pub body_bytes: u64,
+}
+
+#[cfg(any(target_os = "android", test))]
+pub(crate) mod response;
+pub(crate) mod http;
+pub use http::{HttpRequest, HttpResponse, HTTP_RESPONSE_LIMIT};
 
 fn web_origin(authority: &str) -> Result<(&str, u16)> {
     let (host, suffix) = if let Some(literal) = authority.strip_prefix('[') {
@@ -807,13 +880,13 @@ pub fn check_https(url: &str, mode: WebMode, cancel: &AtomicBool) -> Result<WebR
             "GET {slash}{resource} HTTP/1.1\r\nHost: {authority}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
         );
         WebRequest { url, host, port, headers, method: WebMethod::Get(mode) }
-            .run(cancel)
-            .map(|(report, _)| report)
+            .run(&response::Budget::new(WEB_TIME_LIMIT, cancel), response::Sink::Discard)
+            .map(|exchange| exchange.report)
     }
     #[cfg(not(target_os = "android"))]
     {
         let _ = (host, port, authority, resource, mode);
-        Err(Error::Unsupported)
+        Err(Error::NoActivity)
     }
 }
 
@@ -866,14 +939,15 @@ pub fn post_https(
             "POST {slash}{resource} HTTP/1.1\r\nHost: {authority}\r\nContent-Type: {media}\r\nContent-Length: {}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
             body.len(),
         );
-        let (report, body) = WebRequest { url, host, port, headers, method: WebMethod::Post(body) }
-            .run(cancel)?;
-        Ok(PostResponse { status: report.status, content_type: report.content_type, body })
+        let exchange = WebRequest { url, host, port, headers, method: WebMethod::Post(body) }
+            .run(&response::Budget::new(WEB_TIME_LIMIT, cancel), response::Sink::Collect(Vec::with_capacity(16 << 10)))?;
+        let response::Sink::Collect(body) = exchange.sink else { unreachable!("POST collects its body") };
+        Ok(PostResponse { status: exchange.report.status, content_type: exchange.report.content_type, body })
     }
     #[cfg(not(target_os = "android"))]
     {
         let _ = (host, port, authority, resource, media);
-        Err(Error::Unsupported)
+        Err(Error::NoActivity)
     }
 }
 
@@ -910,7 +984,7 @@ mod tests {
         }
         // Real addresses and names still reach the platform (absent on the host).
         for host in ["127.0.0.1", "::1", "example.com", "1.example"] {
-            assert!(matches!(inspect_tls(host, 443), Err(Error::Unsupported)), "{host}");
+            assert!(matches!(inspect_tls(host, 443), Err(Error::NoActivity)), "{host}");
         }
     }
 }

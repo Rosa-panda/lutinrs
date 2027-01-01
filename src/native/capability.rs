@@ -5,7 +5,7 @@
 pub enum NativeFacility {
     NativeActivity,
     NativeResourceQualifierMatch,
-    NativeLooper,
+    Looper,
     NativeTimer,
     ThreadWorkTiming,
     ProcessWorkTiming,
@@ -176,7 +176,7 @@ impl NativeFacility {
     pub const ALL: &[Self] = &[
         Self::NativeActivity,
         Self::NativeResourceQualifierMatch,
-        Self::NativeLooper,
+        Self::Looper,
         Self::NativeTimer,
         Self::ThreadWorkTiming,
         Self::ProcessWorkTiming,
@@ -332,7 +332,7 @@ impl NativeFacility {
         match self {
             Self::NativeActivity => "native-activity",
             Self::NativeResourceQualifierMatch => "native-resource-qualifier-match",
-            Self::NativeLooper => "native-looper",
+            Self::Looper => "native-looper",
             Self::NativeTimer => "native-timer",
             Self::ThreadWorkTiming => "thread-work-timing",
             Self::ProcessWorkTiming => "process-work-timing",
@@ -491,7 +491,7 @@ impl NativeFacility {
     pub const fn requirement(self, lp64: bool) -> NativeRequirement {
         use NativeFacility::*;
         let (min_api, runtime_probe) = match self {
-            NativeActivity | NativeLooper | NativeWindow | NativeInputQueue => (9, false),
+            NativeActivity | Looper | NativeWindow | NativeInputQueue => (9, false),
             SharedMemory | NativeTimer | ThreadWorkTiming | ProcessWorkTiming | ProcessResourceAccounting | ReadOnlySharedSnapshot => (26, false),
             // These checked direct symbols work at the toolkit's API 26
             // package floor; this does not date the matcher introduction.

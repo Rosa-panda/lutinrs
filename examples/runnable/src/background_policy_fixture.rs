@@ -1,6 +1,6 @@
 //! Isolated ART comparison of the caller's own public scheduling hints.
 use core::{ffi::c_void, ptr::NonNull};
-use lutin_android_bridge::raw::{Env, Error, android::AppStandbyBucket};
+use lutin_android_bridge::raw::{Env, Error, android::StandbyBucket};
 
 #[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkBackgroundPolicy(
@@ -13,7 +13,7 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkBackground
         return 3;
     }
     let Ok(Some(value)) = (unsafe { env.app_background_policy(context) }) else { return 4 };
-    use AppStandbyBucket::*;
+    use StandbyBucket::*;
     let observed = match value.standby_bucket {
         None => i32::MIN,
         Some(Active) => 10,

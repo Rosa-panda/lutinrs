@@ -18,8 +18,14 @@ pub struct Insets {
     pub right: i32,
     pub bottom: i32,
 }
+/// Old name of [`WindowInsets`].
+#[deprecated(note = "renamed to WindowInsets")]
+pub type AppWindowInsets = WindowInsets;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AppWindowInsets {
+#[doc(alias = "android.view.WindowInsets")]
+#[doc(alias = "AppWindowInsets")]
+pub struct WindowInsets {
     pub system_bars: Insets,
     pub display_cutout: Insets,
     pub keyboard: Insets,
@@ -125,7 +131,7 @@ impl<T: Copy> InsetFieldIds<T> {
 
 impl MainThread<'_, '_> {
     /// Snapshot one Android WindowMetrics bounds for this Activity.
-    /// Returns None before API 30; no legacy Display-size substitution.
+    /// Always `Some` on supported devices; no legacy Display-size substitution.
     /// It does not subtract system bars, cutouts or the keyboard.
     ///
     /// # Safety
@@ -133,15 +139,12 @@ impl MainThread<'_, '_> {
     pub unsafe fn app_window_bounds(
         &self, activity: NonNull<c_void>, kind: AppWindowBoundsKind,
     ) -> Result<Option<AppWindowBounds>, Error> {
-        let env = self.env();
-        if env.android_api_level()? < 30 { return Ok(None); }
-
         let metrics = unsafe { self.own_window_metrics(activity, kind) }?;
         unsafe { self.window_bounds_from_metrics(metrics.ptr) }.map(Some)
     }
 
     /// Read the bounds and stable system-bar/cutout insets from the
-    /// same current metrics object. API 30 or newer. Does not alter
+    /// same current metrics object. Does not alter
     /// system-bar, cutout or IME visibility and does not read other windows.
     ///
     /// # Safety
@@ -150,8 +153,6 @@ impl MainThread<'_, '_> {
         &self, activity: NonNull<c_void>,
     ) -> Result<Option<AppWindowLayout>, Error> {
         let env = self.env();
-        if env.android_api_level()? < 30 { return Ok(None); }
-
         let metrics = unsafe { self.own_window_metrics(activity, AppWindowBoundsKind::Current) }?;
         let bounds = unsafe { self.window_bounds_from_metrics(metrics.ptr) }?;
         let metrics_class = env.find_class(c"android/view/WindowMetrics")?;
@@ -264,11 +265,8 @@ impl MainThread<'_, '_> {
     pub unsafe fn app_window_insets(
         &self,
         activity: NonNull<c_void>,
-    ) -> Result<Option<AppWindowInsets>, Error> {
+    ) -> Result<Option<WindowInsets>, Error> {
         let env = self.env();
-        if env.android_api_level()? < 30 {
-            return Ok(None);
-        }
         let activity_class = env.find_class(c"android/app/Activity")?;
         // SAFETY: caller owns live Activity; exact framework getters.
         let window = unsafe {
@@ -315,7 +313,7 @@ impl MainThread<'_, '_> {
     /// Decode the exact WindowInsets delivered to this app's view callback.
     /// Unlike the root getter, this retains the effect of any ancestor that
     /// already applied or consumed insets. The returned values are owned.
-    /// Returns None below API 30. This does not install or change a listener,
+    /// This does not install or change a listener,
     /// consume insets, or query visibility-independent IME size.
     ///
     /// # Safety
@@ -324,17 +322,13 @@ impl MainThread<'_, '_> {
     pub unsafe fn app_window_insets_from_event(
         &self,
         event: NonNull<c_void>,
-    ) -> Result<Option<AppWindowInsets>, Error> {
-        let env = self.env();
-        if env.android_api_level()? < 30 {
-            return Ok(None);
-        }
+    ) -> Result<Option<WindowInsets>, Error> {
         let class = unsafe { self.checked_window_insets_event(event) }?;
         unsafe { self.decode_window_insets(event, &class) }.map(Some)
     }
 
     /// Read the three distinct Android gesture/tap areas from the supplied
-    /// callback event (API 30+). No consumption, exclusion or layout changes.
+    /// callback event. No consumption, exclusion or layout changes.
     ///
     /// # Safety
     /// `event` is a live strong reference in the current app-owned
@@ -342,9 +336,6 @@ impl MainThread<'_, '_> {
     pub unsafe fn app_window_gesture_insets_from_event(
         &self, event: NonNull<c_void>,
     ) -> Result<Option<AppWindowGestureInsets>, Error> {
-        if self.env().android_api_level()? < 30 {
-            return Ok(None);
-        }
         let class = unsafe { self.checked_window_insets_event(event) }?;
         let masks = [
             self.inset_type(c"systemGestures")?,
@@ -413,7 +404,7 @@ impl MainThread<'_, '_> {
 
     unsafe fn decode_window_insets(
         &self, event: NonNull<c_void>, class: &LocalClass<'_, '_>,
-    ) -> Result<AppWindowInsets, Error> {
+    ) -> Result<WindowInsets, Error> {
         let env = self.env();
         let ime = self.inset_type(c"ime")?;
         let [system_bars, display_cutout, keyboard] = unsafe {
@@ -433,7 +424,7 @@ impl MainThread<'_, '_> {
         if env.exception_pending()? {
             return Err(Error::PendingException);
         }
-        Ok(AppWindowInsets { system_bars, display_cutout, keyboard, keyboard_visible })
+        Ok(WindowInsets { system_bars, display_cutout, keyboard, keyboard_visible })
     }
 
     /// Request normal IME show/hide for this Activity's own window, e.g.
@@ -449,9 +440,6 @@ impl MainThread<'_, '_> {
         show: bool,
     ) -> Result<bool, Error> {
         let env = self.env();
-        if env.android_api_level()? < 30 {
-            return Ok(false);
-        }
         let activity_class = env.find_class(c"android/app/Activity")?;
         // SAFETY: live caller-owned Activity.
         let window = unsafe {
@@ -620,9 +608,6 @@ impl MainThread<'_, '_> {
         fits: bool,
     ) -> Result<bool, Error> {
         let env = self.env();
-        if env.android_api_level()? < 30 {
-            return Ok(false);
-        }
         let activity_class = env.find_class(c"android/app/Activity")?;
         let window = unsafe {
             object_no_args(
@@ -669,9 +654,6 @@ impl MainThread<'_, '_> {
         activity: NonNull<c_void>,
     ) -> Result<Option<super::super::OwnedRef<'_, '_>>, Error> {
         let env = self.env();
-        if env.android_api_level()? < 30 {
-            return Ok(None);
-        }
         let activity_class = env.find_class(c"android/app/Activity")?;
         let window = unsafe {
             object_no_args(

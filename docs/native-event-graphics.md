@@ -92,7 +92,7 @@ separates the supported array from the active mode. The foreground
 emulator Activity compares the Rust catalog with the same SDK query
 without requesting a mode or changing the refresh rate.
 
-On API 31+, each mode separately exposes the
+Each mode separately exposes the
 [advertised seamless refresh alternatives](https://developer.android.com/reference/android/view/Display.Mode#getAlternativeRefreshRates()).
 An empty array is distinct from an unavailable API, and listing a
 rate does not mean Android will switch to it. Rust copies the JNI
@@ -132,7 +132,7 @@ or motion properties. Motion action/index decoding, multiple pointers,
 coordinates, pressure and historical event batches use the NDK accessors
 without allocation. The view is lifetime-bound and does not log input,
 inject events, or inspect other apps. Native Activity queue registration
-can attach to a dedicated NativeLooper using a fresh token; the guard
+can attach to a dedicated Looper using a fresh token; the guard
 detaches on drop. Queue ownership stays with the app lifecycle. For every
 successfully acquired event, Android gets exactly one finish result,
 unless the OS pre-dispatches it and takes responsibility back. The
@@ -181,7 +181,7 @@ axes against the standard pointer view, checks an invalid index leaves
 output untouched, and requires synthetic down/up in the same instance. It
 does not record coordinates or install an input service.
 
-### Observe native display cadence (API 30+)
+### Observe native display cadence
 
 Use `NativeRefreshSubscription` on an ART-attached thread with an Android Looper to
 receive the current native vsync period and later changes. After the app
@@ -204,7 +204,7 @@ defines callback delivery and removal.
 
 `NativeEventCounter` creates one app-owned nonblocking
 [Bionic eventfd](https://android.googlesource.com/platform/bionic/+/e0848bbf/libc/include/sys/eventfd.h).
-Register its duplicate with a `NativeLooper`. Worker-owned
+Register its duplicate with a `Looper`. Worker-owned
 `NativeEventSender` values add positive counts; the owner drains their
 total in one read. There is no payload queue or Java callback. A full
 counter returns explicit backpressure without dropping any previously
@@ -256,7 +256,7 @@ through the native Looper before removing its own files.
 
 ### Stream and atomically publish an app file
 
-`AtomicAppFile` takes an already-open, app-controlled local directory
+`AtomicFile` takes an already-open, app-controlled local directory
 and one relative entry name. It streams into a new private staging file,
 syncs the file, publishes it with directory-relative `renameat`, then
 syncs the directory. An existing reader sees the same old inode while new
@@ -274,7 +274,7 @@ and [POSIX rename](https://pubs.opengroup.org/onlinepubs/9799919799/functions/re
 
 #### Stage a complete file generation by reflink when supported
 
-`AtomicAppFile::begin_app_generation` takes an already-open immutable
+`AtomicFile::begin_with(.., StageSource::AppGeneration { .. }, None)` takes an already-open immutable
 app file and a byte budget. On Linux/GNU it requests a bounded
 [copy-on-write clone](https://www.man7.org/linux/man-pages/man2/FICLONE.2const.html).
 Unsupported and cross-mount requests select a fresh file for the exact
@@ -290,7 +290,7 @@ snapshot. Appending to the private result does not alter the source.
 #### Reload after an atomic save
 
 Watch the **directory**, not a previously opened target inode. For a file
-written by `AtomicAppFile`, reload when a directory event has the target
+written by `AtomicFile`, reload when a directory event has the target
 entry name and `DirectoryChangeFlags::MOVED_TO`. Reopen the target instead
 of rereading an old descriptor. Ignore temporary stage close/delete
 events: an aborted write has no move-in event for the destination. Do not
@@ -319,7 +319,7 @@ sample are useful. See [Bionic clock APIs](https://android.googlesource.com/plat
 
 ### Kernel file ranges into private staging
 
-`AtomicAppFile::begin_from_range` copies exactly a validated range of a stable,
+`AtomicFile::begin_with(.., StageSource::Range { .. }, None)` copies exactly a validated range of a stable,
 app-owned regular file into a new private staging inode via Bionic
 [`sendfile64`](https://android.googlesource.com/platform/bionic/+/f45bc14d5497c30bd43e22d025e3b88812b2baa4/libc/include/sys/sendfile.h).
 The [Bionic test](https://android.googlesource.com/platform/bionic/+/23bfed2a1/tests/sys_sendfile_test.cpp)
@@ -335,7 +335,7 @@ Commit remains explicit, with the existing sync and rename semantics.
 
 ### Rearm readiness without losing descriptor ownership
 
-A dedicated `NativeLooper` can switch an owned descriptor's interest
+A dedicated `Looper` can switch an owned descriptor's interest
 between read, write and both. `rearm` retires the previous token and
 registers the same descriptor under a new token; the transition is not
 atomic. On remove failure Rust retains ownership for recovery without
@@ -349,7 +349,7 @@ inform the split. The emulator uses a disposable app socketpair with
 readable bytes already queued, switches to write-only readiness, switches
 back, and verifies the original bytes and absence of retired token lookup.
 
-### Independently owned app MotionEvent copies (API 31+)
+### Independently owned app MotionEvent copies
 
 `Env::copy_app_motion_event` accepts only a Java MotionEvent already
 held by this app and copies it through the public NDK. Its Rust view is
@@ -379,7 +379,7 @@ and [pinned AOSP implementation](https://android.googlesource.com/platform/frame
 The ART test round-trips an app-private reader's producer, rejects a wrong
 JNI type, and checks the original Rust owner after Java releases its Surface.
 
-### Keep the Java SurfaceTexture consumer alive (API 28+)
+### Keep the Java SurfaceTexture consumer alive
 
 `Env::open_app_surface_texture` obtains a strong Java local reference
 before opening the native ASurfaceTexture and acquiring its producer.
@@ -405,7 +405,7 @@ These compile checks complement rather than replace the real ART fixture.
 
 ### Select a platform timeline against an app rendering budget
 
-On API 33+, `NativeFrameBudgetTicket::request` accepts an absolute
+`NativeFrameBudgetTicket::request` accepts an absolute
 `CLOCK_MONOTONIC` deadline floor, such as the app's estimated completion
 time. In the native callback Rust picks the earliest predicted
 presentation among Android's candidates that meet that floor, using the
@@ -425,7 +425,7 @@ and [AOSP Choreographer contract](https://android.googlesource.com/platform/fram
 
 ### Wait on an owned graphics fence without guessing its terminal status
 
-`NativeSyncFence::wait_for_signal` waits on one app-owned native fence
+`SyncFence::wait_for_signal` waits on one app-owned native fence
 descriptor with a monotonic CPU-side time bound. A zero duration checks
 without sleeping; a nonzero budget belongs on a worker, never on the
 Android UI or audio callback. Interrupted syscalls recalculate the time
@@ -520,7 +520,7 @@ two-thread session. If the emulator refuses to create one, that is
 reported explicitly rather than counted as a working device hint.
 
 
-On API 34, `replace_workers` can move the *same* native session to
+`replace_workers` can move the *same* native session to
 a new set of scoped app workers. The new lifetime is assigned only
 after `APerformanceHint_setThreads` succeeds. An error closes the
 consumed group so a caller cannot keep reporting against uncertain
@@ -581,7 +581,7 @@ and [Linux v6.12 native accounting](https://github.com/torvalds/linux/blob/v6.12
 
 ### Cancel waiting without cancelling GPU work
 
-`NativeSyncFence::wait_cancellable` polls an app-owned sync file alongside
+`SyncFence::wait_cancellable` polls an app-owned sync file alongside
 a dedicated `NativeEventCounter`. It returns timeout, cancellation, or the
 observed native status independently. If both descriptors are ready in
 one poll, cancellation wins without draining the event counter. The fence
@@ -655,7 +655,7 @@ and [Linux 6.12 timekeeping](https://www.kernel.org/doc/html/v6.12/core-api/time
 ### Delayed frame notification
 
 `NativeDelayedFrameTicket::request(delay_millis)` posts one timestamp-only
-notification on the current native Looper's Choreographer (Android API 29+).
+notification on the current native Looper's Choreographer.
 It does not reserve the immediate frame or timeline lane. There is no
 public NDK cancellation call: dropping the ticket discards its Rust
 observation, but the delayed lane cannot be reused until the OS delivers
@@ -693,7 +693,7 @@ is another reason not to treat success as measured timing.
 
 ### Wait for any app-owned native completion fence
 
-`NativeSyncFence::wait_any_cancellable` waits on at most eight original
+`SyncFence::wait_any_cancellable` waits on at most eight original
 descriptors and returns the lowest ready index in the observed poll,
 not the fence that completed earliest in absolute time. Use it when an
 app can reclaim one ready resource without waiting for the entire group.
@@ -709,7 +709,7 @@ actual app EGL fences; the host mask test checks non-first readiness.
 
 ### Validate imported app sync files without duplicating them
 
-`NativeSyncFence::adopt` consumes a caller-owned close-on-exec descriptor
+`SyncFence::adopt` consumes a caller-owned close-on-exec descriptor
 and returns the same owner plus one native status snapshot. An error
 returns the unchanged owner through `SyncFenceAdoptionError::into_parts`.
 This is useful at Android graphics interop boundaries where another app
@@ -723,7 +723,7 @@ and [Bionic fcntl](https://android.googlesource.com/platform/bionic/+/3623d80675
 
 ### Hide or show the app's existing child layer without re-uploading it
 
-`AppSurfaceLayer::request_visibility` submits a property-only transaction
+`SurfaceControl::request_visibility` submits a property-only transaction
 on the same owner thread. It does not create a buffer, transfer a fence,
 or consume a previous release receipt. It rejects showing an empty
 layer and refuses changes while a buffer transaction is pending. A
@@ -736,7 +736,7 @@ and reuse route.
 See Android's [SurfaceControl NDK transaction contracts](https://developer.android.com/ndk/reference/group/native-activity)
 and the [Android SurfaceComposerClient layer visibility implementation](https://github.com/LineageOS/android_frameworks_native/blob/lineage-22.1/libs/gui/SurfaceComposerClient.cpp).
 
-When a Looper owns the descriptor, `NativeSyncFence::status_of` can check
+When a Looper owns the descriptor, `SyncFence::status_of` can check
 its `BorrowedFd` without cloning, waiting, or claiming ownership. This
 uses the same [Linux sync-file status path](https://github.com/torvalds/linux/blob/v6.6/drivers/dma-buf/sync_file.c)
 as the owned wrapper. The API 35 fixture moves the original EGL merge

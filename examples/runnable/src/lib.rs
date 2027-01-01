@@ -1927,13 +1927,12 @@ fn verify_virtual_motion_sensor(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
         MotionSample, MotionSampleWithAccuracy, MotionSampling, MotionSensor, MotionSensorSelection,
-        NativeLooper, PollEvent, SensorError, TimerClock,
+        Looper, PollEvent, SensorError, TimerClock,
     };
     use std::time::{Duration, Instant};
     // SAFETY: own app Context. No sensor sampling on a real device by
     // default: CI alone supplies a synthetic virtual-sensor test flag.
-    let sensors = unsafe { env.app_motion_sensors(activity) }?;
-    let explicit_selection = env.android_api_level()? >= 29;
+    let sensors = unsafe { env.sensor_manager(activity) }?;
     std::thread::spawn(move || -> Result<(), String> {
         use lutin_android_bridge::native::DirectMotionChannelError;
         if !matches!(
@@ -1956,7 +1955,7 @@ fn verify_virtual_motion_sensor(
             }
             Err(error) => return Err(error.to_string()),
         }
-        let mut owner = NativeLooper::prepare().map_err(|e| e.to_string())?;
+        let mut owner = Looper::prepare().map_err(|e| e.to_string())?;
         let mut queue = sensors.open(&mut owner).map_err(|e| e.to_string())?;
         let capability = queue
             .capabilities(MotionSensor::Accelerometer)
@@ -2017,7 +2016,7 @@ fn verify_virtual_motion_sensor(
         }
         let start = TimerClock::BootTime.now().map_err(|e| e.to_string())?;
         let start = i64::try_from(start.as_nanos()).map_err(|e| e.to_string())?;
-        if explicit_selection {
+        {
             let kind = MotionSensor::Accelerometer;
             let requested = MotionSampling {
                 period: Duration::from_millis(20),
@@ -2046,9 +2045,6 @@ fn verify_virtual_motion_sensor(
                 Err(SensorError::AlreadyEnabled)) {
                 return Err("explicit registration allowed a second variant of the same kind".into());
             }
-        } else {
-            queue.enable(MotionSensor::Accelerometer, Duration::from_millis(20))
-                .map_err(|e| e.to_string())?;
         }
         let slower = Duration::from_millis(35);
         let requested = queue.set_streaming_period(MotionSensor::Accelerometer, slower)
@@ -2107,7 +2103,7 @@ fn verify_virtual_motion_sensor(
         if !found || !queue.disable(MotionSensor::Accelerometer).map_err(|e| e.to_string())? {
             return Err("latest motion fixture did not receive a current reading".into());
         }
-        if explicit_selection {
+        {
             let kind = MotionSensor::Accelerometer;
             let default = sensors.preflight(kind, MotionSensorSelection::PlatformDefault)
                 .map_err(|e| e.to_string())?.ok_or("virtual accelerometer default absent after disable")?;
@@ -2127,10 +2123,8 @@ fn verify_virtual_motion_sensor(
     .map_err(|_| "sensor fixture worker panicked")??;
     log::info!("LutinRS verified virtual NDK sensor event batches with timing request");
     log::info!("LutinRS verified native virtual sensor restart with boot-time sample boundary");
-    if explicit_selection {
-        log::info!("LutinRS verified exact non-wake motion registration with fresh samples");
-        log::info!("LutinRS verified live motion metadata follows the registered sensor");
-    }
+    log::info!("LutinRS verified exact non-wake motion registration with fresh samples");
+    log::info!("LutinRS verified live motion metadata follows the registered sensor");
     log::info!("LutinRS verified native sensor period update without reregistering");
     log::info!("LutinRS verified bounded last motion readings from enabled virtual sensor only");
     log::info!("LutinRS verified native motion status alongside virtual samples");
@@ -2145,12 +2139,12 @@ fn verify_native_vulkan_hardware_image() -> Result<(), Box<dyn std::error::Error
         let result = (|| -> Result<bool, Box<dyn std::error::Error>> {
             let instance = match NativeVulkanInstance::for_hardware_images() {
                 Ok(instance) => instance,
-                Err(VulkanError::Unavailable) => return Ok(false),
+                Err(VulkanError::DeviceUnsupported { .. }) => return Ok(false),
                 Err(error) => return Err(error.into()),
             };
             let mut device = match instance.hardware_image_device() {
                 Ok(device) => device,
-                Err(VulkanError::Unavailable) => return Ok(false),
+                Err(VulkanError::DeviceUnsupported { .. }) => return Ok(false),
                 Err(error) => return Err(error.into()),
             };
             let mut buffer = HardwareBuffer::allocate(
@@ -2165,12 +2159,12 @@ fn verify_native_vulkan_hardware_image() -> Result<(), Box<dyn std::error::Error
             writer.write_packed(&bytes)?;
             writer.unlock_sync()?;
             // SAFETY: synchronized CPU completion and no other producer.
-            if !matches!(unsafe { device.bind_rgba10_buffer(&mut buffer) }, Err(VulkanError::Unavailable)) {
+            if !matches!(unsafe { device.bind_rgba10_buffer(&mut buffer) }, Err(VulkanError::DeviceUnsupported { .. })) {
                 return Err("Vulkan accepted RGBA8888 as packed RGB10".into());
             }
             let imported = match unsafe { device.bind_rgba_buffer(&mut buffer) } {
                 Ok(image) => image,
-                Err(VulkanError::Unavailable) => return Ok(false),
+                Err(VulkanError::DeviceUnsupported { .. }) => return Ok(false),
                 Err(error) => return Err(error.into()),
             };
             if imported.dimensions() != (16, 8) || imported.allocation_size() == 0
@@ -2198,7 +2192,7 @@ fn verify_native_vulkan_hardware_image() -> Result<(), Box<dyn std::error::Error
                         drop(image);
                         log::info!("LutinRS verified Vulkan packed RGB10 hardware image binding");
                     }
-                    Err(VulkanError::Unavailable) => log::info!("LutinRS Vulkan packed RGB10 hardware import unavailable"),
+                    Err(VulkanError::DeviceUnsupported { .. }) => log::info!("LutinRS Vulkan packed RGB10 hardware import unavailable"),
                     Err(error) => return Err(error.into()),
                 };
             } else {
@@ -2221,7 +2215,7 @@ fn verify_native_vulkan_hardware_image() -> Result<(), Box<dyn std::error::Error
                         drop(image);
                         log::info!("LutinRS verified Vulkan F16 hardware image binding");
                     }
-                    Err(VulkanError::Unavailable) => log::info!("LutinRS Vulkan F16 hardware import unavailable"),
+                    Err(VulkanError::DeviceUnsupported { .. }) => log::info!("LutinRS Vulkan F16 hardware import unavailable"),
                     Err(error) => return Err(error.into()),
                 };
             } else {
@@ -2264,7 +2258,7 @@ fn verify_native_vulkan_queue() -> Result<(), Box<dyn std::error::Error>> {
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
             let instance = match NativeVulkanInstance::new() {
                 Ok(instance) => instance,
-                Err(VulkanError::Unavailable) => {
+                Err(VulkanError::DeviceUnsupported { .. }) => {
                     log::info!("LutinRS native Vulkan graphics queue unavailable");
                     return Ok(());
                 }
@@ -2272,7 +2266,7 @@ fn verify_native_vulkan_queue() -> Result<(), Box<dyn std::error::Error>> {
             };
             let mut queue = match instance.graphics_queue() {
                 Ok(queue) => queue,
-                Err(VulkanError::Unavailable) => {
+                Err(VulkanError::DeviceUnsupported { .. }) => {
                     log::info!("LutinRS native Vulkan graphics queue unavailable");
                     return Ok(());
                 }
@@ -2294,7 +2288,7 @@ fn verify_native_vulkan_queue() -> Result<(), Box<dyn std::error::Error>> {
                 return Err("Vulkan exposed a timestamp before submission".into());
             }
             if bits == 0 {
-                if !matches!(queue.submit_timestamp_probe(), Err(VulkanError::Unavailable)) {
+                if !matches!(queue.submit_timestamp_probe(), Err(VulkanError::DeviceUnsupported { .. })) {
                     return Err("Vulkan submitted timestamp with no valid bits".into());
                 }
                 log::info!("LutinRS native Vulkan timestamp not supported on selected queue");
@@ -2380,7 +2374,7 @@ fn verify_native_vulkan_queue() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     log::info!("LutinRS verified Vulkan GPU transfer to own coherent readback");
                 }
-                Err(VulkanError::Unavailable) => log::info!("LutinRS Vulkan coherent readback unavailable"),
+                Err(VulkanError::DeviceUnsupported { .. }) => log::info!("LutinRS Vulkan coherent readback unavailable"),
                 Err(error) => return Err(error.into()),
             }
             match queue.prepare_portable_readback(65) {
@@ -2413,7 +2407,7 @@ fn verify_native_vulkan_queue() -> Result<(), Box<dyn std::error::Error>> {
                         log::info!("LutinRS verified portable Vulkan readback with coherent memory");
                     }
                 }
-                Err(VulkanError::Unavailable) => {
+                Err(VulkanError::DeviceUnsupported { .. }) => {
                     log::info!("LutinRS portable Vulkan host-visible readback unavailable");
                 }
                 Err(error) => return Err(error.into()),
@@ -2440,7 +2434,7 @@ fn verify_native_vulkan_queue() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     log::info!("LutinRS verified Vulkan private RGBA8 image clear and host copy");
                 }
-                Err(VulkanError::Unavailable) => log::info!("LutinRS Vulkan private RGBA8 image copy unavailable"),
+                Err(VulkanError::DeviceUnsupported { .. }) => log::info!("LutinRS Vulkan private RGBA8 image copy unavailable"),
                 Err(error) => return Err(error.into()),
             }
             drop(queue);
@@ -2456,7 +2450,7 @@ fn verify_native_vulkan_queue() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn verify_native_adpf_workers(api_level: i32) -> Result<(), String> {
+fn verify_native_adpf_workers() -> Result<(), String> {
     use lutin_android_bridge::native::{
         with_current_hint_worker, AppHintWorkerGroup, PerformanceHintError,
     };
@@ -2485,17 +2479,15 @@ fn verify_native_adpf_workers(api_level: i32) -> Result<(), String> {
                             std::hint::black_box(checksum);
                             group.report_actual(start.elapsed()).map_err(|error| error.to_string())?;
                             log::info!("LutinRS verified scoped multi-worker Android ADPF session");
-                            if api_level >= 34 {
-                                match group.replace_workers(&[child]) {
-                                    Ok(rebound) if rebound.worker_count() == 1 && rebound.target_duration() == target => {
-                                        log::info!("LutinRS verified native ADPF worker replacement on one retained session");
-                                    }
-                                    Ok(_) => return Err("native ADPF replacement lost the original target".into()),
-                                    Err(PerformanceHintError::WorkerRetargetUnavailable) |
-                                    Err(PerformanceHintError::Native { operation: "APerformanceHint_setThreads", code: 38 | -38 }) =>
-                                        log::info!("LutinRS native ADPF worker replacement unavailable"),
-                                    Err(error) => return Err(error.to_string()),
+                            match group.replace_workers(&[child]) {
+                                Ok(rebound) if rebound.worker_count() == 1 && rebound.target_duration() == target => {
+                                    log::info!("LutinRS verified native ADPF worker replacement on one retained session");
                                 }
+                                Ok(_) => return Err("native ADPF replacement lost the original target".into()),
+                                Err(PerformanceHintError::DeviceUnsupported { .. }) |
+                                Err(PerformanceHintError::Native { operation: "APerformanceHint_setThreads", code: 38 | -38 }) =>
+                                    log::info!("LutinRS native ADPF worker replacement unavailable"),
+                                Err(error) => return Err(error.to_string()),
                             }
                         }
                         Err(PerformanceHintError::Unavailable) => {
@@ -2513,11 +2505,11 @@ fn verify_native_adpf_workers(api_level: i32) -> Result<(), String> {
 fn verify_native_adpf(api_level: i32) -> Result<(), Box<dyn std::error::Error>> {
     std::thread::spawn(move || -> Result<(), String> {
         use lutin_android_bridge::native::{
-            AppPerformanceHintSession, NativeThermalError, NativeThermalMonitor,
+            PerformanceHintSession, NativeThermalError, NativeThermalMonitor,
             PerformanceHintError,
         };
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-            if api_level >= 30 {
+            {
                 match NativeThermalMonitor::open() {
                     Ok(mut monitor) => {
                         let observer = monitor.observer();
@@ -2526,7 +2518,7 @@ fn verify_native_adpf(api_level: i32) -> Result<(), Box<dyn std::error::Error>> 
                         // load, device temperature changes or recurring polls.
                         static HEADROOM_CHECKED: std::sync::atomic::AtomicBool =
                             std::sync::atomic::AtomicBool::new(false);
-                        if api_level >= 31 && !HEADROOM_CHECKED.swap(true, Ordering::AcqRel) {
+                        if !HEADROOM_CHECKED.swap(true, Ordering::AcqRel) {
                             match monitor.headroom(0) {
                                 Ok(_) | Err(NativeThermalError::Unavailable) => {}
                                 Err(error) => return Err(error.into()),
@@ -2540,8 +2532,8 @@ fn verify_native_adpf(api_level: i32) -> Result<(), Box<dyn std::error::Error>> 
                         // process listener, but owns its own close state.
                         let (second, mut notifications) = NativeThermalMonitor::open_with_notifications()?;
                         let second_observer = second.observer();
-                        use lutin_android_bridge::native::{FdInterest, NativeLooper, PollEvent};
-                        let mut looper = NativeLooper::prepare()?;
+                        use lutin_android_bridge::native::{FdInterest, Looper, PollEvent};
+                        let mut looper = Looper::prepare()?;
                         let token = looper.register(notifications.try_clone_poll_fd()?, FdInterest::Read)?;
                         if let Some(initial) = notifications.try_take_latest()? {
                             if initial.closed || initial.status.is_none() {
@@ -2619,14 +2611,14 @@ fn verify_native_adpf(api_level: i32) -> Result<(), Box<dyn std::error::Error>> 
                     Err(error) => return Err(error.into()),
                 }
             }
-            if api_level >= 33 {
+            {
                 if !matches!(
-                    AppPerformanceHintSession::for_current_thread(std::time::Duration::ZERO),
+                    PerformanceHintSession::for_current_thread(std::time::Duration::ZERO),
                     Err(PerformanceHintError::InvalidDuration)
                 ) {
                     return Err("invalid performance duration accepted".into());
                 }
-                match AppPerformanceHintSession::for_current_thread(
+                match PerformanceHintSession::for_current_thread(
                     std::time::Duration::from_millis(16),
                 ) {
                     Ok(mut session) => {
@@ -2641,7 +2633,7 @@ fn verify_native_adpf(api_level: i32) -> Result<(), Box<dyn std::error::Error>> 
                         // Completion of the measured fixture work; no fake
                         // duration and no claim about a frequency/boost.
                         session.report_actual(start.elapsed())?;
-                        if api_level >= 35 {
+                        {
                             use lutin_android_bridge::native::{measure_native_work, NativeWorkBreakdown};
                             // Short work can fit inside one emulator CPU-clock
                             // tick. Retry with bounded larger real work, never
@@ -2666,7 +2658,7 @@ fn verify_native_adpf(api_level: i32) -> Result<(), Box<dyn std::error::Error>> 
                             let report = report.ok_or("native clock did not resolve a measured ADPF work cycle")?;
                             match session.report_breakdown(report) {
                                 Ok(()) => log::info!("LutinRS verified structured native ADPF report of measured app work"),
-                                Err(PerformanceHintError::StructuredReportUnavailable)
+                                Err(PerformanceHintError::DeviceUnsupported { .. })
                                 | Err(PerformanceHintError::Native {
                                     operation: "APerformanceHint_reportActualWorkDuration2",
                                     code: 38 | -38,
@@ -2678,7 +2670,7 @@ fn verify_native_adpf(api_level: i32) -> Result<(), Box<dyn std::error::Error>> 
                         if session.target_duration() != std::time::Duration::from_millis(20) {
                             return Err("performance hint target mismatch".into());
                         }
-                        if api_level >= 35 {
+                        {
                             use lutin_android_bridge::native::HintPowerPreference;
                             if session.last_power_preference().is_some() {
                                 return Err("fresh ADPF session inferred a power preference".into());
@@ -2695,7 +2687,7 @@ fn verify_native_adpf(api_level: i32) -> Result<(), Box<dyn std::error::Error>> 
                                     }
                                     log::info!("LutinRS verified native ADPF efficiency preference and default restore");
                                 }
-                                Err(PerformanceHintError::PowerPreferenceUnavailable)
+                                Err(PerformanceHintError::DeviceUnsupported { .. })
                                 | Err(PerformanceHintError::Native {
                                     operation: "APerformanceHint_setPreferPowerEfficiency",
                                     code: 38 | -38,
@@ -2711,7 +2703,7 @@ fn verify_native_adpf(api_level: i32) -> Result<(), Box<dyn std::error::Error>> 
                     }
                     Err(error) => return Err(error.into()),
                 }
-                verify_native_adpf_workers(api_level)?;
+                verify_native_adpf_workers()?;
             }
             Ok(())
         })();
@@ -3057,8 +3049,8 @@ fn verify_local_binder_bytes() -> Result<(), Box<dyn std::error::Error>> {
 
 
 // Tiny synthetic 3x2 RGBA PNG. No storage, network, or user pixels.
-fn verify_native_image_decode(api_level: i32) -> Result<(), Box<dyn std::error::Error>> {
-    use lutin_android_bridge::native::{DecodedAlphaMode, ImageDecodeError, NativeImageDecoder};
+fn verify_native_image_decode() -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::{DecodedAlphaMode, ImageDecodeError, ImageDecoder, ImageDecodeOptions};
     const PNG: &[u8] = &[
         137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 3, 0, 0, 0, 2, 8, 6,
         0, 0, 0, 157, 116, 102, 26, 0, 0, 0, 26, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 240,
@@ -3066,12 +3058,12 @@ fn verify_native_image_decode(api_level: i32) -> Result<(), Box<dyn std::error::
         170, 62, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
     ];
     if !matches!(
-        NativeImageDecoder::from_bytes(PNG, 23),
+        ImageDecoder::new(PNG, ImageDecodeOptions::full(23)),
         Err(ImageDecodeError::ExceedsOutputBudget)
     ) {
         return Err("native image decode did not check output budget".into());
     }
-    let mut decoder = NativeImageDecoder::from_bytes(PNG, 28)?;
+    let mut decoder = ImageDecoder::new(PNG, ImageDecodeOptions::full(28))?;
     let layout = decoder.layout();
     if (layout.width(), layout.height(), layout.row_bytes()) != (3, 2, 12)
         || layout.required_bytes(16)? != 28
@@ -3098,7 +3090,7 @@ fn verify_native_image_decode(api_level: i32) -> Result<(), Box<dyn std::error::
         return Err("native PNG visible rows or premultiplied alpha mismatch".into());
     }
     output.fill(0x55);
-    let mut decoder = NativeImageDecoder::from_bytes(PNG, 28)?.into_straight_alpha()?;
+    let mut decoder = ImageDecoder::new(PNG, ImageDecodeOptions::full(28))?.into_straight_alpha()?;
     let image = decoder.decode_into(&mut output, 16)?;
     if image.alpha_mode() != DecodedAlphaMode::Straight
         || image.row(1).and_then(|row| row.get(..8)) != Some(&[255, 0, 0, 128, 7, 17, 29, 255])
@@ -3106,10 +3098,10 @@ fn verify_native_image_decode(api_level: i32) -> Result<(), Box<dyn std::error::
     {
         return Err("native PNG did not preserve straight RGB and independent alpha".into());
     }
-    if !matches!(NativeImageDecoder::from_bytes(PNG, 47)?.into_f16(), Err(ImageDecodeError::ExceedsOutputBudget)) {
+    if !matches!(ImageDecoder::new(PNG, ImageDecodeOptions::full(47))?.into_f16(), Err(ImageDecodeError::ExceedsOutputBudget)) {
         return Err("native F16 decoder accepted the smaller RGBA8-sized output budget".into());
     }
-    let mut f16_decoder = NativeImageDecoder::from_bytes(PNG, 56)?.into_srgb()?.into_f16()?;
+    let mut f16_decoder = ImageDecoder::new(PNG, ImageDecodeOptions::full(56))?.into_srgb()?.into_f16()?;
     const TAIL: u64 = 0xdead_beef_1234_5678;
     let mut half = [TAIL; 8];
     if !matches!(
@@ -3125,11 +3117,11 @@ fn verify_native_image_decode(api_level: i32) -> Result<(), Box<dyn std::error::
         const CANARY: u32 = 0x3a3a_5a5a;
         let mut projected = [CANARY; 8];
         if !matches!(f16.write_packed_rgba10(&mut projected[..6], 4),
-            Err(ImageDecodeError::DestinationTooSmall { required: 28 }))
-            || projected != [CANARY; 8]
+        Err(ImageDecodeError::DestinationTooSmall { required: 28 }))
+        || projected != [CANARY; 8]
         {
-            return Err("F16 packed projection touched an undersized destination".into());
-        }
+        return Err("F16 packed projection touched an undersized destination".into());
+    }
         if f16.write_packed_rgba10(&mut projected, 4)? != 7
             || projected[0] != PackedRgba10::word_from_f16([0x3c00, 0, 0, 0x3c00])
             || projected[2] != PackedRgba10::word_from_f16([0, 0, 0x3c00, 0x3c00])
@@ -3151,9 +3143,9 @@ fn verify_native_image_decode(api_level: i32) -> Result<(), Box<dyn std::error::
     {
         return Err("native F16 RGBA channel bits, output bounds or mode mismatch".into());
     }
-    if api_level >= 33 {
+    {
         use lutin_android_bridge::native::{DecodedColorSpace, PackedRgba10};
-        let mut packed = NativeImageDecoder::from_bytes(PNG, 28)?.into_srgb()?.into_rgba10()?;
+        let mut packed = ImageDecoder::new(PNG, ImageDecodeOptions::full(28))?.into_srgb()?.into_rgba10()?;
         const PRESERVE: u32 = 0xa5a5_5a5a;
         let mut words = [PRESERVE; 8];
         if !matches!(
@@ -3196,9 +3188,9 @@ fn verify_native_image_decode(api_level: i32) -> Result<(), Box<dyn std::error::
 fn verify_hardware_rgba_decode(encoded: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
         DecodedAlphaMode, DecodedColorSpace, HardwareBuffer, HardwareBufferUsage,
-        ImageDecodeError, NativeImageDecoder, PixelFormat,
+        ImageDecodeError, ImageDecoder, ImageDecodeOptions, PixelFormat,
     };
-    let mut decoder = NativeImageDecoder::from_bytes(encoded, 8192)?.into_srgb()?;
+    let mut decoder = ImageDecoder::new(encoded, ImageDecodeOptions::full(8192))?.into_srgb()?;
     let mut wrong = HardwareBuffer::allocate(4, 2, PixelFormat::Rgba8888, HardwareBufferUsage::CpuReadWrite)?;
     // SAFETY: this fixture owns both fresh allocations; no GPU or alias.
     let mut wrong_lock = unsafe { wrong.lock_write() }?;
@@ -3230,7 +3222,7 @@ fn verify_hardware_rgba_decode(encoded: &[u8]) -> Result<(), Box<dyn std::error:
 }
 
 fn verify_native_png_encode(sealed_supported: bool) -> Result<(), Box<dyn std::error::Error>> {
-    use lutin_android_bridge::native::{encode_native_png, ImageEncodeError, NativeImageDecoder};
+    use lutin_android_bridge::native::{encode_native_png, ImageEncodeError, ImageDecoder, ImageDecodeOptions};
     use std::io::{self, Write};
     // App-owned synthetic premultiplied rows, including initialized stride padding.
     let rgba = [255, 0, 0, 255, 128, 0, 0, 128, 17, 17, 17, 17];
@@ -3265,7 +3257,7 @@ fn verify_native_png_encode(sealed_supported: bool) -> Result<(), Box<dyn std::e
     if written != output.len() || !output.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Err("native bitmap compressor did not emit a complete PNG stream".into());
     }
-    let mut decoder = NativeImageDecoder::from_bytes(&output, 8)?;
+    let mut decoder = ImageDecoder::new(&output, ImageDecodeOptions::full(8))?;
     let mut decoded = [0; 8];
     let image = decoder.decode_into(&mut decoded, 8)?;
     if image.row(0) != Some(&rgba[..8]) || image.row(1).is_some() {
@@ -3283,7 +3275,7 @@ fn verify_native_png_encode(sealed_supported: bool) -> Result<(), Box<dyn std::e
 
 fn verify_native_png16_encode() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
-        encode_native_linear_png16, ImageDecodeTargetSpace, ImageEncodeError, NativeImageDecoder,
+        encode_native_linear_png16, ImageDecodeTargetSpace, ImageEncodeError, ImageDecoder, ImageDecodeOptions,
     };
     let pack = |channels: [u16; 4]| {
         let mut bytes = [0; 8];
@@ -3312,7 +3304,7 @@ fn verify_native_png16_encode() -> Result<(), Box<dyn std::error::Error>> {
     if count != output.len() || output.get(24) != Some(&16) {
         return Err("native half-float encoder did not emit a PNG16 stream".into());
     }
-    let mut decoder = NativeImageDecoder::from_bytes(&output, 16)?
+    let mut decoder = ImageDecoder::new(&output, ImageDecodeOptions::full(16))?
         .into_f16()?
         .into_target_space(ImageDecodeTargetSpace::ExtendedLinearSrgb)?;
     let mut restored = [0; 2];
@@ -3367,7 +3359,7 @@ fn verify_native_png16_encode() -> Result<(), Box<dyn std::error::Error>> {
         let usage = if gpu_sampled { shared } else { HardwareBufferUsage::CpuReadWrite };
         match HardwareBuffer::allocation_support(2, 1, format, usage)? {
             HardwareAllocationSupport::Supported => {
-                let mut decoder = NativeImageDecoder::from_bytes(&output, 16)?
+                let mut decoder = ImageDecoder::new(&output, ImageDecodeOptions::full(16))?
                     .into_f16()?.into_target_space(ImageDecodeTargetSpace::ExtendedLinearSrgb)?;
                 let mut native = HardwareBuffer::allocate(2, 1, format, usage)?;
                 // SAFETY: private new allocation; no active GPU or other access.
@@ -3411,7 +3403,7 @@ fn verify_native_png16_encode() -> Result<(), Box<dyn std::error::Error>> {
                     match binding {
                         Ok(true) => log::info!("LutinRS verified Vulkan binds the same Android-decoded F16 buffer"),
                         Ok(false) => return Err("decoder-to-Vulkan F16 binding metadata mismatch".into()),
-                        Err(VulkanError::Unavailable) => log::info!("LutinRS Android-decoded F16 Vulkan binding unavailable"),
+                        Err(VulkanError::DeviceUnsupported { .. }) => log::info!("LutinRS Android-decoded F16 Vulkan binding unavailable"),
                         Err(error) => return Err(error.into()),
                     }
                 } else {
@@ -3432,13 +3424,13 @@ fn verify_native_png16_encode() -> Result<(), Box<dyn std::error::Error>> {
 
 fn verify_vulkan_f16_roundtrip(pngs: [&[u8]; 2], mismatch: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
-        ImageDecodeTargetSpace, NativeImageDecoder, NativeVulkanInstance,
+        ImageDecodeTargetSpace, ImageDecoder, ImageDecodeOptions, NativeVulkanInstance,
         VulkanError, VulkanF16TransferError, VulkanFenceWait,
     };
     use std::time::Duration;
     let instance = match NativeVulkanInstance::for_hardware_images() {
         Ok(x) => x,
-        Err(VulkanError::Unavailable) => {
+        Err(VulkanError::DeviceUnsupported { .. }) => {
             log::info!("LutinRS Vulkan decoder-backed F16 round trip unavailable");
             return Ok(());
         }
@@ -3446,13 +3438,13 @@ fn verify_vulkan_f16_roundtrip(pngs: [&[u8]; 2], mismatch: &[u8]) -> Result<(), 
     };
     let mut transfer = match instance.prepare_f16_transfer(2, 1) {
         Ok(x) => x,
-        Err(VulkanF16TransferError::Vulkan(VulkanError::Unavailable)) => {
+        Err(VulkanF16TransferError::Vulkan(VulkanError::DeviceUnsupported { .. })) => {
             log::info!("LutinRS Vulkan decoder-backed F16 round trip unavailable");
             return Ok(());
         }
         Err(e) => return Err(e.into()),
     };
-    let decoder = |encoded| NativeImageDecoder::from_bytes(encoded, 16)?
+    let decoder = |encoded| ImageDecoder::new(encoded, ImageDecodeOptions::full(16))?
         .into_f16()?.into_target_space(ImageDecodeTargetSpace::ExtendedLinearSrgb);
     if !matches!(transfer.decode(&mut decoder(pngs[0])?), Err(VulkanF16TransferError::WrongPhase))
         || transfer.pixels().is_some()
@@ -3525,8 +3517,8 @@ fn verify_vulkan_f16_roundtrip(pngs: [&[u8]; 2], mismatch: &[u8]) -> Result<(), 
 
 fn verify_native_jpeg_webp_encode() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
-        encode_native_image, ImageCompressionLevel, ImageEncodeError, NativeImageDecoder,
-        NativeImageEncoding,
+        encode_native_image, ImageCompressionLevel, ImageEncodeError, ImageDecoder, ImageDecodeOptions,
+        ImageEncoding,
     };
     // A platform encoder may prepend a VP8X/ICC chunk, so walk bounded RIFF
     // chunks instead of requiring the codec fourcc to be the first chunk.
@@ -3552,7 +3544,7 @@ fn verify_native_jpeg_webp_encode() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let quality = ImageCompressionLevel::new(100).unwrap();
-    let jpeg = NativeImageEncoding::Jpeg(quality);
+    let jpeg = ImageEncoding::Jpeg(quality);
     let mut output = Vec::new();
     let transparent = [128, 0, 0, 128, 0, 0, 0, 0];
     if !matches!(
@@ -3567,7 +3559,7 @@ fn verify_native_jpeg_webp_encode() -> Result<(), Box<dyn std::error::Error>> {
     let mut row = pixel.repeat(16);
     row.extend_from_slice(&[0; 4]); // Not an alpha channel: this is stride padding.
     let padded_source = row.repeat(16);
-    for encoding in [jpeg, NativeImageEncoding::WebpLossy(quality)] {
+    for encoding in [jpeg, ImageEncoding::WebpLossy(quality)] {
         output.clear();
         let count = encode_native_image(encoding, &padded_source, 16, 16, 68, 4096, &mut output)?;
         let signature = if encoding == jpeg {
@@ -3578,7 +3570,7 @@ fn verify_native_jpeg_webp_encode() -> Result<(), Box<dyn std::error::Error>> {
         if !signature || count != output.len() {
             return Err("native lossy encoder emitted the wrong format or size".into());
         }
-        let mut decoder = NativeImageDecoder::from_bytes(&output, 1024)?;
+        let mut decoder = ImageDecoder::new(&output, ImageDecodeOptions::full(1024))?;
         let mut decoded = [0; 1024];
         let image = decoder.decode_into(&mut decoded, 64)?;
         let row = image.row(15).ok_or("missing last native lossy row")?;
@@ -3596,7 +3588,7 @@ fn verify_native_jpeg_webp_encode() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let lossless = NativeImageEncoding::WebpLossless {
+    let lossless = ImageEncoding::WebpLossless {
         effort: ImageCompressionLevel::new(65).unwrap(),
     };
     output.clear();
@@ -3604,7 +3596,7 @@ fn verify_native_jpeg_webp_encode() -> Result<(), Box<dyn std::error::Error>> {
     if count != output.len() || webp_codec(&output) != Some(b"VP8L") {
         return Err("native lossless WebP emitted the wrong bitstream".into());
     }
-    let mut decoder = NativeImageDecoder::from_bytes(&output, 8)?;
+    let mut decoder = ImageDecoder::new(&output, ImageDecodeOptions::full(8))?;
     let mut decoded = [0; 8];
     let image = decoder.decode_into(&mut decoded, 8)?;
     if image.row(0) != Some(&transparent) || image.row(1).is_some() {
@@ -3615,7 +3607,7 @@ fn verify_native_jpeg_webp_encode() -> Result<(), Box<dyn std::error::Error>> {
 
 fn verify_native_sampled_decode() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
-        encode_native_png, ImageDecodeError, NativeImageDecoder, SampledImageDecode,
+        encode_native_png, ImageDecodeError, ImageDecoder, ImageDecodeOptions, SampledImageDecode,
     };
     let pixel = [52, 89, 131, 255];
     let source = pixel.repeat(16 * 12);
@@ -3627,27 +3619,21 @@ fn verify_native_sampled_decode() -> Result<(), Box<dyn std::error::Error>> {
         max_output_bytes: 212,
     };
     if !matches!(
-        NativeImageDecoder::sampled_from_bytes(
-            &png,
-            SampledImageDecode {
-                max_source_pixels: 191,
-                ..options
-            }
-        ),
+        ImageDecoder::new(&png, ImageDecodeOptions::Sampled(SampledImageDecode {
+            max_source_pixels: 191,
+            ..options
+        })),
         Err(ImageDecodeError::ExceedsSourcePixelBudget)
     ) || !matches!(
-        NativeImageDecoder::sampled_from_bytes(
-            &png,
-            SampledImageDecode {
-                max_output_bytes: 191,
-                ..options
-            }
-        ),
+        ImageDecoder::new(&png, ImageDecodeOptions::Sampled(SampledImageDecode {
+            max_output_bytes: 191,
+            ..options
+        })),
         Err(ImageDecodeError::ExceedsOutputBudget)
     ) {
         return Err("native sampled decode accepted an insufficient source or output cap".into());
     }
-    let mut decoder = NativeImageDecoder::sampled_from_bytes(&png, options)?;
+    let mut decoder = ImageDecoder::new(&png, ImageDecodeOptions::Sampled(options))?;
     let layout = decoder.layout();
     if (layout.width(), layout.height(), layout.required_bytes(36)?) != (8, 6, 212) {
         return Err("native half-size PNG returned unexpected geometry".into());
@@ -3673,7 +3659,7 @@ fn verify_native_sampled_decode() -> Result<(), Box<dyn std::error::Error>> {
 
 fn verify_native_region_decode() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
-        encode_native_png, ImageCrop, ImageDecodeError, NativeImageDecoder, SampledImageDecode,
+        encode_native_png, ImageCrop, ImageDecodeError, ImageDecoder, ImageDecodeOptions, SampledImageDecode,
     };
     let source = (0..16u8)
         .flat_map(|i| [i * 11, i * 7, i * 13, 255])
@@ -3692,22 +3678,18 @@ fn verify_native_region_decode() -> Result<(), Box<dyn std::error::Error>> {
         bottom: 3,
     };
     if !matches!(
-        NativeImageDecoder::cropped_from_bytes(&png, options, ImageCrop { right: 5, ..crop }),
+        ImageDecoder::new(&png, ImageDecodeOptions::Cropped(options, ImageCrop { right: 5, ..crop })),
         Err(ImageDecodeError::InvalidCrop),
     ) || !matches!(
-        NativeImageDecoder::cropped_from_bytes(
-            &png,
-            SampledImageDecode {
-                max_source_pixels: 15,
-                ..options
-            },
-            crop,
-        ),
+        ImageDecoder::new(&png, ImageDecodeOptions::Cropped(SampledImageDecode {
+            max_source_pixels: 15,
+            ..options
+        }, crop)),
         Err(ImageDecodeError::ExceedsSourcePixelBudget),
     ) {
         return Err("native image crop failed to validate its full source or bounds".into());
     }
-    let mut decoder = NativeImageDecoder::cropped_from_bytes(&png, options, crop)?;
+    let mut decoder = ImageDecoder::new(&png, ImageDecodeOptions::Cropped(options, crop))?;
     let layout = decoder.layout();
     if (layout.width(), layout.height(), layout.required_bytes(12)?) != (2, 2, 20) {
         return Err("native image crop output layout mismatch".into());
@@ -3727,21 +3709,17 @@ fn verify_native_region_decode() -> Result<(), Box<dyn std::error::Error>> {
         ..options
     };
     if !matches!(
-        NativeImageDecoder::cropped_from_bytes(&png, scaled, crop),
+        ImageDecoder::new(&png, ImageDecodeOptions::Cropped(scaled, crop)),
         Err(ImageDecodeError::InvalidCrop),
     ) {
         return Err("native image crop coordinates were not checked after sizing".into());
     }
-    let mut decoder = NativeImageDecoder::cropped_from_bytes(
-        &png,
-        scaled,
-        ImageCrop {
-            left: 1,
-            top: 1,
-            right: 2,
-            bottom: 2,
-        },
-    )?;
+    let mut decoder = ImageDecoder::new(&png, ImageDecodeOptions::Cropped(scaled, ImageCrop {
+        left: 1,
+        top: 1,
+        right: 2,
+        bottom: 2,
+    }))?;
     let mut pixel = [0; 4];
     let view = decoder.decode_into(&mut pixel, 4)?;
     if !view
@@ -3756,7 +3734,7 @@ fn verify_native_region_decode() -> Result<(), Box<dyn std::error::Error>> {
 
 fn verify_native_animation_decode() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{AnimatedFrameBlend, AnimatedFrameDisposal, AnimatedImageRepeat,
-        EncodedAnimationFrameRect, NativeImageDecoder};
+        EncodedAnimationFrameRect, ImageDecoder, ImageDecodeOptions};
     use std::time::Duration;
 
     // Synthetic 4×3 GIF: an all-red frame, a one-pixel blue update with
@@ -3775,7 +3753,7 @@ fn verify_native_animation_decode() -> Result<(), Box<dyn std::error::Error>> {
     ];
     let mut output = [0x7f; 60];
     {
-        let decoder = NativeImageDecoder::from_bytes(GIF, 56)?;
+        let decoder = ImageDecoder::new(GIF, ImageDecodeOptions::full(56))?;
         let mut animation = decoder.into_animation(&mut output, 20)?;
         if animation.repeat() != AnimatedImageRepeat::Finite(2) {
             return Err("native GIF repeat count mismatch".into());
@@ -3870,7 +3848,7 @@ fn verify_native_animation_decode() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn verify_native_srgb_decode() -> Result<(), Box<dyn std::error::Error>> {
-    use lutin_android_bridge::native::{DecodedColorSpace, ImageDecodeError, ImageDecodeTargetSpace, NativeImageDecoder};
+    use lutin_android_bridge::native::{DecodedColorSpace, ImageDecodeError, ImageDecodeTargetSpace, ImageDecoder, ImageDecodeOptions};
     // Synthetic one-pixel PNG: gamma 1.0 and sRGB chromaticities.
     // The explicit sRGB transform must change the three encoded linear
     // samples (13, 64, 144) according to the sRGB transfer function.
@@ -3885,7 +3863,7 @@ fn verify_native_srgb_decode() -> Result<(), Box<dyn std::error::Error>> {
         0xdd, 0x4, 0x57, 0xb2, 0x81, 0x0, 0x0, 0x0, 0x0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60,
         0x82,
     ];
-    let mut native = NativeImageDecoder::from_bytes(LINEAR_PNG, 4)?;
+    let mut native = ImageDecoder::new(LINEAR_PNG, ImageDecodeOptions::full(4))?;
     let mut native_bytes = [0; 4];
     if native.decode_into(&mut native_bytes, 4)?.color_space() != DecodedColorSpace::Native {
         return Err("native decode incorrectly labeled its output sRGB".into());
@@ -3906,13 +3884,13 @@ fn verify_native_srgb_decode() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     if !matches!(
-        NativeImageDecoder::from_bytes(LINEAR_PNG, 8)?
+        ImageDecoder::new(LINEAR_PNG, ImageDecodeOptions::full(8))?
             .into_target_space(ImageDecodeTargetSpace::ExtendedLinearSrgb),
         Err(ImageDecodeError::TargetSpaceRequiresF16),
     ) {
         return Err("byte RGBA path accepted the extended linear output".into());
     }
-    let mut floating = NativeImageDecoder::from_bytes(LINEAR_PNG, 8)?
+    let mut floating = ImageDecoder::new(LINEAR_PNG, ImageDecodeOptions::full(8))?
         .into_f16()?
         .into_target_space(ImageDecodeTargetSpace::ExtendedLinearSrgb)?;
     let mut color = [0_u64];
@@ -3940,7 +3918,7 @@ fn verify_native_srgb_decode() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn verify_native_allocation_commit(cache: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
-    use lutin_android_bridge::native::{AppFileAllocationLimitExceeded, AtomicAppFile, AtomicFileCommitError};
+    use lutin_android_bridge::native::{AppFileAllocationLimitExceeded, AtomicFile, AtomicFileCommitError};
     use std::{ffi::OsStr, fs, io::Write};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let tag = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -3953,7 +3931,7 @@ fn verify_native_allocation_commit(cache: &std::path::Path) -> Result<(), Box<dy
     let _cleanup = Cleanup(path.clone());
     let dir = fs::File::open(&path)?;
     let name = OsStr::new("result");
-    let mut stage = AtomicAppFile::begin(&dir, name)?;
+    let mut stage = AtomicFile::begin(&dir, name)?;
     stage.write_all(&[27; 4096])?;
     let Err(AtomicFileCommitError::BeforePublish(error)) = stage.commit_if_absent_with_allocated_limit(0) else {
         return Err("reported allocated cap did not reject the synced file".into());
@@ -3963,7 +3941,7 @@ fn verify_native_allocation_commit(cache: &std::path::Path) -> Result<(), Box<dy
     if exceeded.limit_bytes != 0 || exceeded.observed_bytes == 0 || fs::read_dir(&path)?.next().is_some() {
         return Err("allocation cap retained a private stage or target".into());
     }
-    let mut stage = AtomicAppFile::begin(&dir, name)?;
+    let mut stage = AtomicFile::begin(&dir, name)?;
     stage.write_all(&[17; 4096])?;
     let stats = stage.commit_if_absent_with_allocated_limit(1 << 20)?;
     if stats.logical_bytes != 4096 || stats.allocated_bytes == 0 || stats.allocated_bytes > 1 << 20
@@ -3971,7 +3949,7 @@ fn verify_native_allocation_commit(cache: &std::path::Path) -> Result<(), Box<dy
     {
         return Err("in-budget publication differed from the staged file".into());
     }
-    let mut collision = AtomicAppFile::begin(&dir, name)?;
+    let mut collision = AtomicFile::begin(&dir, name)?;
     collision.write_all(&[19; 4096])?;
     if !matches!(collision.commit_if_absent_with_allocated_limit(1 << 20),
         Err(AtomicFileCommitError::BeforePublish(error)) if error.kind() == std::io::ErrorKind::AlreadyExists)
@@ -3986,8 +3964,8 @@ fn verify_native_allocation_commit(cache: &std::path::Path) -> Result<(), Box<dy
 
 fn verify_native_png_file(cache: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
-        encode_native_png, probe_native_image_source_header_from_file, AtomicAppFile,
-        ImageDecodeError, NativeImageDecoder, SampledImageDecode,
+        encode_native_png, probe_native_image_source_header_from_file, AtomicFile,
+        ImageDecodeError, ImageDecoder, ImageDecodeOptions, SampledImageDecode,
     };
     use std::{
         ffi::OsStr,
@@ -4009,7 +3987,7 @@ fn verify_native_png_file(cache: &std::path::Path) -> Result<(), Box<dyn std::er
     let _cleanup = Cleanup(folder.clone());
     let mut directory = fs::File::open(&folder)?;
     if !matches!(
-        NativeImageDecoder::from_file(&mut directory, 16),
+        ImageDecoder::new(&mut directory, ImageDecodeOptions::full(16)),
         Err(ImageDecodeError::InvalidInput)
     ) {
         return Err("native PNG accepted a non-regular file".into());
@@ -4019,7 +3997,7 @@ fn verify_native_png_file(cache: &std::path::Path) -> Result<(), Box<dyn std::er
     let rgba = [
         12, 37, 80, 255, 12, 37, 80, 255, 12, 37, 80, 255, 12, 37, 80, 255,
     ];
-    let mut stage = AtomicAppFile::begin(&directory, name)?;
+    let mut stage = AtomicFile::begin(&directory, name)?;
     encode_native_png(&rgba, 2, 2, 8, 4096, &mut stage)?;
     if file_path.try_exists()? {
         return Err("native PNG exposed its destination before commit".into());
@@ -4053,7 +4031,7 @@ fn verify_native_png_file(cache: &std::path::Path) -> Result<(), Box<dyn std::er
     log::info!("LutinRS verified direct file PNG header dimensions and budgets without decoding pixels");
     file.seek(SeekFrom::Start(4))?;
     {
-        let mut decoder = NativeImageDecoder::from_file(&mut file, 16)?;
+        let mut decoder = ImageDecoder::new(&mut file, ImageDecodeOptions::full(16))?;
         let mut bytes = [0; 16];
         decoder.decode_into(&mut bytes, 8)?;
         if bytes != rgba {
@@ -4061,14 +4039,11 @@ fn verify_native_png_file(cache: &std::path::Path) -> Result<(), Box<dyn std::er
         }
     }
     {
-        let mut decoder = NativeImageDecoder::sampled_from_file(
-            &mut file,
-            SampledImageDecode {
-                sample_size: 2,
-                max_source_pixels: 4,
-                max_output_bytes: 4,
-            },
-        )?;
+        let mut decoder = ImageDecoder::new(&mut file, ImageDecodeOptions::Sampled(SampledImageDecode {
+            sample_size: 2,
+            max_source_pixels: 4,
+            max_output_bytes: 4,
+        }))?;
         let mut bytes = [0; 4];
         decoder.decode_into(&mut bytes, 4)?;
         if (decoder.layout().width(), decoder.layout().height()) != (1, 1) || bytes != rgba[..4] {
@@ -4228,10 +4203,10 @@ fn verify_native_latest_queue() -> Result<(), Box<dyn std::error::Error>> {
 fn verify_native_rgba_queue() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
         AppRgbaImage, AppRgbaQueue, FdInterest, FdToken, ImageQueueError, ImageReadiness,
-        ImageReadinessEvent, NativeLooper, PixelRect, PollEvent, WindowError,
+        ImageReadinessEvent, Looper, PixelRect, PollEvent, WindowError,
     };
     fn wait_ready(
-        looper: &mut NativeLooper,
+        looper: &mut Looper,
         token: FdToken,
         readiness: &mut ImageReadiness,
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -4294,7 +4269,7 @@ fn verify_native_rgba_queue() -> Result<(), Box<dyn std::error::Error>> {
     std::thread::spawn(|| -> Result<(), String> {
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
             let mut queue = AppRgbaQueue::new(7, 5, 2)?;
-            let mut looper = NativeLooper::prepare()?;
+            let mut looper = Looper::prepare()?;
             let mut readiness = queue.attach_readiness()?;
             let mut token = looper.register(readiness.try_clone_poll_fd()?, FdInterest::Read)?;
             if readiness.drain()? != ImageReadinessEvent::Idle
@@ -4469,9 +4444,9 @@ fn verify_native_rgba_queue() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-type GpuImportProbe = (bool, Option<lutin_android_bridge::native::NativeSyncFence>);
+type GpuImportProbe = (bool, Option<lutin_android_bridge::native::SyncFence>);
 
-fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSyncFence>, Box<dyn std::error::Error>> {
+fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::SyncFence>, Box<dyn std::error::Error>> {
     // Own buffer filled on CPU and read via an EGLImage texture FBO.
     // This is not a screen readback, camera frame or external buffer.
     let (supported, completed_fence) = std::thread::spawn(|| -> Result<GpuImportProbe, String> {
@@ -4532,7 +4507,7 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
             // SAFETY: synchronous CPU unlock; no external producer/consumer.
             let mut texture = match unsafe { current.import_hardware_texture(&mut buffer) } {
                 Ok(texture) => texture,
-                Err(EglImageError::Unsupported) => return Ok((false, None)),
+                Err(EglImageError::DeviceUnsupported { .. }) => return Ok((false, None)),
                 Err(error) => return Err(error.into()),
             };
             let sample_rgba = |texture_name: u32, x: i32, y: i32| -> Result<[u8; 4], Box<dyn std::error::Error>> {
@@ -4564,7 +4539,7 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
                 Ok(early) => {
                     match texture.enqueue_sync_wait(&early) {
                         Ok(()) => log::info!("LutinRS verified own GPU server fence wait"),
-                        Err(EglImageError::Unsupported) => {
+                        Err(EglImageError::DeviceUnsupported { .. }) => {
                             log::info!("LutinRS GPU server fence wait extensions unavailable");
                         }
                         Err(error) => return Err(error.into()),
@@ -4576,11 +4551,11 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
                     // A fresh worker moves the original merged descriptor
                     // into its direct native Looper, with no second owner.
                     let combined = early.merge(c"lutinrs-frame-ready", &fence)?;
-                    let completed = std::thread::spawn(move || -> Result<lutin_android_bridge::native::NativeSyncFence, String> {
-                        use lutin_android_bridge::native::{FdInterest, NativeLooper, PollEvent, SyncFenceStatus};
-                        let result = (|| -> Result<lutin_android_bridge::native::NativeSyncFence, Box<dyn std::error::Error>> {
+                    let completed = std::thread::spawn(move || -> Result<lutin_android_bridge::native::SyncFence, String> {
+                        use lutin_android_bridge::native::{FdInterest, Looper, PollEvent, SyncFenceStatus};
+                        let result = (|| -> Result<lutin_android_bridge::native::SyncFence, Box<dyn std::error::Error>> {
                             use std::os::fd::{AsFd, AsRawFd, OwnedFd};
-                            let mut looper = NativeLooper::prepare()?;
+                            let mut looper = Looper::prepare()?;
                             let original = combined.into_fd();
                             let number = original.as_raw_fd();
                             let token = looper.register(original, FdInterest::Read)?;
@@ -4595,12 +4570,12 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
                                     if found == token && events.readable() && !events.error() {
                                         let borrowed = looper.descriptor(token).ok_or("native fence registration missing")?;
                                         if borrowed.as_raw_fd() != number
-                                            || lutin_android_bridge::native::NativeSyncFence::status_of(borrowed)? != SyncFenceStatus::Signaled
+                                            || lutin_android_bridge::native::SyncFence::status_of(borrowed)? != SyncFenceStatus::Signaled
                                         {
                                             return Err("borrowed native fence status lost descriptor ownership or completion".into());
                                         }
                                         let original = looper.remove(token)?.ok_or("native fence owner not returned by Looper")?;
-                                        let (combined, status) = lutin_android_bridge::native::NativeSyncFence::adopt(original)?;
+                                        let (combined, status) = lutin_android_bridge::native::SyncFence::adopt(original)?;
                                         if combined.as_fd().as_raw_fd() != number || status != SyncFenceStatus::Signaled
                                             || early.wait_for_signal(std::time::Duration::from_millis(80))? != SyncFenceStatus::Signaled
                                             || fence.status()? != SyncFenceStatus::Signaled
@@ -4608,29 +4583,29 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
                                             return Err("merged GPU sync-file did not preserve both dependencies".into());
                                         }
                                         log::info!("LutinRS verified original GPU fence status borrowed from its Looper registration");
-                                        use lutin_android_bridge::native::{NativeEventCounter, NativeSyncFence, SyncFenceAnyWait, SyncFenceGroupWait};
+                                        use lutin_android_bridge::native::{NativeEventCounter, SyncFence, SyncFenceAnyWait, SyncFenceGroupWait};
                                         let mut cancel = NativeEventCounter::new()?;
                                         let one = std::num::NonZeroU64::MIN;
                                         cancel.sender()?.notify(one)?;
                                         let inputs = [&early, &fence];
-                                        if NativeSyncFence::wait_any_cancellable(&inputs, std::time::Duration::ZERO, &cancel)?
+                                        if SyncFence::wait_any_cancellable(&inputs, std::time::Duration::ZERO, &cancel)?
                                             != SyncFenceAnyWait::Cancelled
                                         {
                                             return Err("first native fence readiness did not honor cancellation".into());
                                         }
-                                        if NativeSyncFence::wait_all_cancellable(&inputs, std::time::Duration::ZERO, &cancel)?
+                                        if SyncFence::wait_all_cancellable(&inputs, std::time::Duration::ZERO, &cancel)?
                                             != SyncFenceGroupWait::Cancelled || cancel.try_take()? != Some(one)
                                         {
                                             return Err("native sync group did not preserve cancellation priority".into());
                                         }
-                                        if NativeSyncFence::wait_all_cancellable(&inputs, std::time::Duration::from_millis(100), &cancel)?
+                                        if SyncFence::wait_all_cancellable(&inputs, std::time::Duration::from_millis(100), &cancel)?
                                             != SyncFenceGroupWait::AllSignaled
                                         {
                                             return Err("native sync group did not observe both original fences".into());
                                         }
-                                        if NativeSyncFence::wait_any_cancellable(&inputs, std::time::Duration::ZERO, &cancel)?
+                                        if SyncFence::wait_any_cancellable(&inputs, std::time::Duration::ZERO, &cancel)?
                                             != (SyncFenceAnyWait::Observed { index: 0, status: SyncFenceStatus::Signaled })
-                                            || NativeSyncFence::wait_any_cancellable(&[], std::time::Duration::ZERO, &cancel)
+                                            || SyncFence::wait_any_cancellable(&[], std::time::Duration::ZERO, &cancel)
                                                 .err().map(|error| error.kind()) != Some(std::io::ErrorKind::InvalidInput)
                                         {
                                             return Err("first native fence readiness did not honor the bounded group".into());
@@ -4638,16 +4613,16 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
                                         log::info!("LutinRS verified waiting for one original EGL fence with cancellation priority");
                                         let external = early.try_clone()?.into_fd();
                                         let number = external.as_raw_fd();
-                                        let (adopted, status) = NativeSyncFence::adopt(external)?;
+                                        let (adopted, status) = SyncFence::adopt(external)?;
                                         if adopted.as_fd().as_raw_fd() != number || status != SyncFenceStatus::Signaled {
                                             return Err("valid sync file adoption replaced the supplied descriptor or lost status".into());
                                         }
                                         let ordinary: OwnedFd = std::fs::File::open("/dev/null")?.into();
-                                        if NativeSyncFence::status_of(ordinary.as_fd()).is_ok() {
+                                        if SyncFence::status_of(ordinary.as_fd()).is_ok() {
                                             return Err("borrowed fence query accepted an ordinary device file".into());
                                         }
                                         let number = ordinary.as_raw_fd();
-                                        let rejected = match NativeSyncFence::adopt(ordinary) {
+                                        let rejected = match SyncFence::adopt(ordinary) {
                                             Ok(_) => return Err("sync-file adoption accepted an ordinary device file".into()),
                                             Err(error) => error,
                                         };
@@ -4682,7 +4657,7 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
                     log::info!("LutinRS verified merged native GPU sync files and original ownership");
                     Some(completed)
                 }
-                Err(EglImageError::Unsupported) => {
+                Err(EglImageError::DeviceUnsupported { .. }) => {
                     texture.finish_gpu()?;
                     log::info!("LutinRS native GPU fence extension unavailable");
                     None
@@ -4853,15 +4828,14 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
 }
 
 fn verify_native_frame_ticket(
-    api_level: i32,
     vm: lutin_android_bridge::raw::Vm<'_>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     std::thread::spawn(move || -> Result<(), String> {
         use lutin_android_bridge::native::{
-            FrameError, NativeDelayedFrameTicket, NativeFrameTicket, NativeLooper,
+            FrameError, NativeDelayedFrameTicket, NativeFrameTicket, Looper,
         };
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-            let mut looper = NativeLooper::prepare()?;
+            let mut looper = Looper::prepare()?;
             // Abandon one request: the OS must deliver it before allowing
             // reuse, rather than accumulating unsent callback pointers.
             let mut ticket = NativeFrameTicket::request()?;
@@ -4899,7 +4873,7 @@ fn verify_native_frame_ticket(
             if !matches!(ticket.try_take(), Err(FrameError::Stale)) {
                 return Err("duplicate frame delivery".into());
             }
-            if api_level >= 29 {
+            {
                 use std::time::{Duration, Instant};
                 let discarded = NativeDelayedFrameTicket::request(30)?;
                 drop(discarded);
@@ -4955,7 +4929,7 @@ fn verify_native_frame_ticket(
                 }
                 log::info!("LutinRS verified delayed native frame and independent immediate lane");
             }
-            if api_level >= 33 {
+            {
                 let mut timeline = NativeFrameTicket::request_preferred_timeline()?;
                 let mut value = None;
                 for _ in 0..20 {
@@ -4984,9 +4958,7 @@ fn verify_native_frame_ticket(
     })
     .join()
     .map_err(|_| "frame worker panicked")??;
-    if api_level >= 30 {
-        verify_native_refresh_subscription(vm)?;
-    }
+    verify_native_refresh_subscription(vm)?;
     log::info!("LutinRS verified native Choreographer frame ticket");
     Ok(())
 }
@@ -4994,13 +4966,13 @@ fn verify_native_frame_ticket(
 fn verify_native_refresh_subscription(
     vm: lutin_android_bridge::raw::Vm<'_>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use lutin_android_bridge::native::{FrameError, NativeLooper, NativeRefreshSubscription};
+    use lutin_android_bridge::native::{FrameError, Looper, NativeRefreshSubscription};
     std::thread::scope(|scope| {
         scope
             .spawn(move || -> Result<(), String> {
                 vm.with_attached_env(|env| {
                     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-                        let mut looper = NativeLooper::prepare()?;
+                        let mut looper = Looper::prepare()?;
                         // Android supplies the initial value; the fixture does not
                         // request any display mode change to generate this event.
                         for _ in 0..2 {
@@ -5051,7 +5023,7 @@ fn verify_aac_container(
     packets: &[(Vec<u8>, u64)],
 ) -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
-        AacAudioConfig, AacMediaExtractor, AacMp4Muxer, MediaContainerError, MediaSyncSeek, NativeAudioCodec,
+        AacAudioConfig, AacMediaExtractor, AacMp4Muxer, MediaContainerError, MediaSyncSeek, MediaCodec,
     };
     static NEXT_FILE: AtomicUsize = AtomicUsize::new(0);
     let sequence = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
@@ -5144,7 +5116,7 @@ fn verify_aac_container(
         bitrate: 64_000,
     };
     {
-        let mut encoder = NativeAudioCodec::aac_encoder(config)?;
+        let mut encoder = MediaCodec::aac_encoder(config)?;
         if !matches!(
             extractor.queue_sample(&mut encoder, std::time::Duration::ZERO),
             Err(MediaContainerError::DecoderRequired)
@@ -5153,7 +5125,7 @@ fn verify_aac_container(
         }
         encoder.close()?;
     }
-    let mut decoder = NativeAudioCodec::aac_decoder(config, &csd)?;
+    let mut decoder = MediaCodec::aac_decoder(config, &csd)?;
     let decoded_samples = drain_aac_extractor(&mut extractor, &mut decoder)?;
     if decoded_samples != expected_samples {
         return Err("direct MP4 feed changed sample order or metadata".into());
@@ -5285,7 +5257,7 @@ fn verify_atomic_aac_container(
 
 fn drain_aac_extractor(
     extractor: &mut lutin_android_bridge::native::AacMediaExtractor,
-    decoder: &mut lutin_android_bridge::native::NativeAudioCodec,
+    decoder: &mut lutin_android_bridge::native::MediaCodec,
 ) -> Result<Vec<lutin_android_bridge::native::ExtractedSample>, Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{AacDecodeInput, CodecOutput, InputResult};
     let wait = std::time::Duration::from_millis(20);
@@ -5330,9 +5302,9 @@ fn drain_aac_extractor(
 }
 
 fn verify_bundled_png(
-    manager: &lutin_android_bridge::raw::android::AppAssets<'_, '_>,
+    manager: &lutin_android_bridge::raw::android::AssetManager<'_, '_>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use lutin_android_bridge::native::{NativeImageDecoder, SampledImageDecode};
+    use lutin_android_bridge::native::{ImageDecoder, ImageDecodeOptions, SampledImageDecode};
     use std::io::{Read, Seek, SeekFrom};
     for (asset_name, stored) in [
         ("lutinrs-rgba-stored.png", true),
@@ -5349,7 +5321,7 @@ fn verify_bundled_png(
         }
         // The decoder must open from byte zero even though we just read a
         // prefix. It retains the native asset, not an allocated Rust copy.
-        let mut decoder = NativeImageDecoder::from_asset(&mut asset, 28)?;
+        let mut decoder = ImageDecoder::new(&mut asset, ImageDecodeOptions::full(28))?;
         let mut output = [0x55; 32];
         let rows = decoder.decode_into(&mut output, 16)?;
         if rows.row(0) != Some(&[255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255])
@@ -5360,14 +5332,11 @@ fn verify_bundled_png(
             return Err("native packaged PNG produced an unexpected image".into());
         }
         drop(decoder);
-        let mut decoder = NativeImageDecoder::sampled_from_asset(
-            &mut asset,
-            SampledImageDecode {
-                sample_size: 1,
-                max_source_pixels: 6,
-                max_output_bytes: 28,
-            },
-        )?;
+        let mut decoder = ImageDecoder::new(&mut asset, ImageDecodeOptions::Sampled(SampledImageDecode {
+            sample_size: 1,
+            max_source_pixels: 6,
+            max_output_bytes: 28,
+        }))?;
         let mut sampled_output = [0x55; 32];
         decoder.decode_into(&mut sampled_output, 16)?;
         if sampled_output != output {
@@ -5387,9 +5356,9 @@ fn verify_bundled_png(
 
 fn verify_bundled_aac(
     sealed_supported: bool,
-    manager: &lutin_android_bridge::raw::android::AppAssets<'_, '_>,
+    manager: &lutin_android_bridge::raw::android::AssetManager<'_, '_>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use lutin_android_bridge::native::{AacAudioConfig, AacMediaExtractor, NativeAudioCodec};
+    use lutin_android_bridge::native::{AacAudioConfig, AacMediaExtractor, MediaCodec};
     use std::io::{Seek, SeekFrom};
     if manager
         .open("lutinrs-silent-deflated.mp4")?
@@ -5420,7 +5389,7 @@ fn verify_bundled_aac(
     let csd = track
         .buffer(c"csd-0", 1024)?
         .ok_or("APK AAC configuration missing")?;
-    let decoder = NativeAudioCodec::aac_decoder(
+    let decoder = MediaCodec::aac_decoder(
         AacAudioConfig {
             sample_rate: 48_000,
             channels: 1,
@@ -5539,13 +5508,13 @@ fn relay_sealed_aac_asset(
 }
 
 fn verify_native_codec(
-    cache: Option<std::path::PathBuf>,
+    cache: std::path::PathBuf,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // NDK AAC encoding/decoding of a fixed, synthetic PCM fixture only.
     // No microphone, media device, playback, network or personal media.
     std::thread::spawn(move || -> Result<(), String> {
         use lutin_android_bridge::native::{
-            AacAudioConfig, CodecOutput, InputResult, MediaCodecError, NativeAudioCodec,
+            AacAudioConfig, CodecOutput, InputResult, MediaCodecError, MediaCodec,
         };
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
             let config = AacAudioConfig {
@@ -5554,7 +5523,7 @@ fn verify_native_codec(
                 bitrate: 64_000,
             };
             let wait = std::time::Duration::from_millis(20);
-            let mut encoder = NativeAudioCodec::aac_encoder(config)?;
+            let mut encoder = MediaCodec::aac_encoder(config)?;
             const PCM_BYTES: usize = 2048;
             let mut produced_bytes = 0;
             let overflow = encoder.queue_generated(PCM_BYTES, u64::MAX, false, wait, |_| {
@@ -5635,15 +5604,13 @@ fn verify_native_codec(
             if !sent_eos || !got_eos || packets.is_empty() {
                 return Err("AAC encoder did not drain".into());
             }
-            if let Some(cache) = cache.as_deref() {
-                verify_aac_container(
-                    cache,
-                    output_format.as_ref().ok_or("AAC output format missing")?,
-                    &packets,
-                )?;
-            }
+            verify_aac_container(
+                &cache,
+                output_format.as_ref().ok_or("AAC output format missing")?,
+                &packets,
+            )?;
             let csd = csd.ok_or("AAC configuration missing")?;
-            let mut decoder = NativeAudioCodec::aac_decoder(config, &csd)?;
+            let mut decoder = MediaCodec::aac_decoder(config, &csd)?;
             if !matches!(decoder.restart_drained_aac(), Err(MediaCodecError::FlushNotReady)) {
                 return Err("AAC decoder accepted restart before its first drain".into());
             }
@@ -6274,7 +6241,7 @@ fn verify_sealed_app_memory() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn verify_hardware_buffer_channel(expect_identity: bool) -> Result<(), Box<dyn std::error::Error>> {
+fn verify_hardware_buffer_channel() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
         app_hardware_buffer_channel, HardwareBuffer, HardwareBufferError, HardwareBufferUsage,
         PixelFormat,
@@ -6291,7 +6258,7 @@ fn verify_hardware_buffer_channel(expect_identity: bool) -> Result<(), Box<dyn s
         7, 3, PixelFormat::Rgba8888, HardwareBufferUsage::CpuReadWriteGpuSampled,
     )?;
     let identity = source.allocation_id()?;
-    if expect_identity && identity.is_none() {
+    if identity.is_none() {
         return Err("expected native hardware-buffer allocation identity".into());
     }
     let pixels = [0xa9; 7 * 4];
@@ -6381,7 +6348,7 @@ fn verify_hardware_buffer() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn verify_owned_hardware_read(
-    completed: Option<&lutin_android_bridge::native::NativeSyncFence>,
+    completed: Option<&lutin_android_bridge::native::SyncFence>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
         HardwareBuffer, HardwareBufferUsage, HardwareRead, PixelFormat,
@@ -6489,8 +6456,8 @@ fn verify_native_directory_watch(
     let cache = cache.to_path_buf();
     std::thread::spawn(move || -> Result<(), String> {
         use lutin_android_bridge::native::{
-            AtomicAppFile, DirectoryChange, DirectoryChangeFlags, FdInterest, NativeDirectoryWatch,
-            NativeLooper, PollEvent,
+            AtomicFile, DirectoryChange, DirectoryChangeFlags, FdInterest, NativeDirectoryWatch,
+            Looper, PollEvent, StageSource, Staged,
         };
         use std::{
             ffi::OsStr,
@@ -6555,7 +6522,7 @@ fn verify_native_directory_watch(
             let _cleanup = Cleanup(path.clone());
             let root = fs::File::open(&path)?;
             let mut watch = NativeDirectoryWatch::new(&root)?;
-            let mut looper = NativeLooper::prepare()?;
+            let mut looper = Looper::prepare()?;
             let token = looper.register(watch.try_clone_poll_fd()?, FdInterest::Read)?;
             let mut scratch = [0; 4096];
             if watch.read_batch(&mut scratch)?.next().is_some() {
@@ -6644,7 +6611,7 @@ fn verify_native_directory_watch(
                     }
                     log::info!("LutinRS verified native app file and directory descriptor volume accounting");
                     {
-                        let mut staging = AtomicAppFile::begin(&root, OsStr::new(AFTER))?;
+                        let mut staging = AtomicFile::begin(&root, OsStr::new(AFTER))?;
                         staging.write_all(b"discard this stage")?;
                     }
                     if target_published(&mut watch, &mut scratch, OsStr::new(AFTER))?
@@ -6653,7 +6620,7 @@ fn verify_native_directory_watch(
                     {
                         return Err("app file abort changed the destination or left a stage".into());
                     }
-                    let mut stage = AtomicAppFile::begin(&root, OsStr::new(AFTER))?;
+                    let mut stage = AtomicFile::begin(&root, OsStr::new(AFTER))?;
                     stage.write_all(b"atomic ")?;
                     if stage.reserve_range(i64::MAX as u64, 1).err().map(|e| e.kind())
                         != Some(std::io::ErrorKind::InvalidInput)
@@ -6668,7 +6635,7 @@ fn verify_native_directory_watch(
                     }
                     use std::os::fd::AsFd;
                     let pipe_token = looper.register(pipe_in.as_fd().try_clone_to_owned()?, FdInterest::Read)?;
-                    let await_pipe = |looper: &mut NativeLooper, hangup| -> Result<(), Box<dyn std::error::Error>> {
+                    let await_pipe = |looper: &mut Looper, hangup| -> Result<(), Box<dyn std::error::Error>> {
                         for _ in 0..10 {
                             let event = looper.poll_once(Duration::from_millis(100))?;
                             if matches!(event.event, PollEvent::Ready { token: ready, events }
@@ -6738,16 +6705,18 @@ fn verify_native_directory_watch(
                     looper.remove(token)?;
                     let mut source = fs::File::open(&target)?;
                     source.seek(SeekFrom::Start(2))?;
-                    if AtomicAppFile::begin_from_range(&root, OsStr::new(AFTER), &source, 7, 20)
+                    let beyond_eof = StageSource::Range { file: &source, offset: 7, len: 20 };
+                    if AtomicFile::begin_with(&root, AFTER, beyond_eof, None)
                         .err()
                         .map(|err| err.kind())
                         != Some(std::io::ErrorKind::UnexpectedEof)
                     {
                         return Err("native range beyond EOF was not rejected".into());
                     }
-                    let mut range = AtomicAppFile::begin_reserved_from_range(
-                        &root, OsStr::new(AFTER), &source, 7, 11,
-                    )?;
+                    let reserved = StageSource::ReservedRange { file: &source, offset: 7, len: 11 };
+                    let mut range = AtomicFile::begin_with(&root, AFTER, reserved, None)?
+                        .into_file()
+                        .ok_or("uncancelled reserved range stage was discarded")?;
                     range.write_all(b"!")?;
                     if source.stream_position()? != 2 || fs::read(&target)? != b"atomic replacement"
                     {
@@ -6779,7 +6748,10 @@ fn verify_native_directory_watch(
                     use lutin_android_bridge::native::FileGenerationTransfer;
                     let generated = OsStr::new("generation.pub");
                     let size = source.metadata()?.len();
-                    let (mut full, transfer) = AtomicAppFile::begin_app_generation(&root, generated, &source, size)?;
+                    let whole = StageSource::AppGeneration { file: &source, max_bytes: size, reflink: false };
+                    let Staged::Ready { file: mut full, transfer } = AtomicFile::begin_with(&root, generated, whole, None)? else {
+                        return Err("uncancelled app generation stage was discarded".into());
+                    };
                     if transfer != FileGenerationTransfer::Copied || source.stream_position()? != 2
                         || path.join(generated).exists()
                     {
@@ -6804,9 +6776,10 @@ fn verify_native_directory_watch(
                     let mut clone_input = fs::File::open(&clone_source)?;
                     clone_input.seek(SeekFrom::Start(7))?;
                     let entries = fs::read_dir(&path)?.count();
-                    match AtomicAppFile::begin_app_generation_with_reflink(&root, clone_target,
-                        &clone_input, size as u64) {
-                        Ok((mut clone_stage, method)) => {
+                    let clone = StageSource::AppGeneration { file: &clone_input, max_bytes: size as u64, reflink: true };
+                    match AtomicFile::begin_with(&root, clone_target, clone, None) {
+                        Ok(Staged::Cancelled) => return Err("uncancelled reflink stage was discarded".into()),
+                        Ok(Staged::Ready { file: mut clone_stage, transfer: method }) => {
                             if !matches!(method, FileGenerationTransfer::Reflinked | FileGenerationTransfer::Copied)
                                 || fs::read(path.join(clone_target))? != b"previous"
                                 || clone_input.stream_position()? != 7
@@ -7106,7 +7079,7 @@ fn verify_native_descriptor_count() -> Result<(), Box<dyn std::error::Error>> {
 
 fn verify_app_fd_channel() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
-        app_fd_channel, AppFdSendWait, AppFdWait, FdInterest, NativeEventCounter, NativeLooper, PollEvent,
+        app_fd_channel, AppFdSendWait, AppFdWait, FdInterest, NativeEventCounter, Looper, PollEvent,
         ReceivedAppFd,
     };
     use std::{
@@ -7120,7 +7093,7 @@ fn verify_app_fd_channel() -> Result<(), Box<dyn std::error::Error>> {
         if !matches!(receiver.receive_with_timeout(Duration::ZERO).map_err(|e| e.to_string())?, ReceivedAppFd::WouldBlock) {
             return Err("private fd channel unexpectedly had a record".into());
         }
-        let mut looper = NativeLooper::prepare().map_err(|e| e.to_string())?;
+        let mut looper = Looper::prepare().map_err(|e| e.to_string())?;
         let registered = receiver.try_clone_poll_fd().map_err(|e| e.to_string())?;
         let token = looper.register(registered, FdInterest::Read).map_err(|e| e.to_string())?;
         let (offered, mut peer) = UnixStream::pair().map_err(|e| e.to_string())?;
@@ -7237,7 +7210,7 @@ fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
     // Dedicated Rust native thread: never poll NativeActivity/main Looper.
     let result = std::thread::spawn(|| -> Result<(), String> {
         use lutin_android_bridge::native::{
-            EventNotify, FdInterest, NativeEventCounter, NativeLooper, NativeTimer, PollEvent,
+            EventNotify, FdInterest, NativeEventCounter, Looper, NativeTimer, PollEvent,
             TimerClock, TimerDeadline,
         };
         use std::{
@@ -7246,7 +7219,7 @@ fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
             os::unix::net::UnixStream,
             time::Duration,
         };
-        let mut owner = NativeLooper::prepare().map_err(|e| e.to_string())?;
+        let mut owner = Looper::prepare().map_err(|e| e.to_string())?;
         let nonblocking = owner.poll_once(Duration::ZERO).map_err(|e| e.to_string())?;
         if nonblocking.event != PollEvent::Timeout || nonblocking.wake_observed {
             return Err("fresh idle Looper did not report an immediate timeout".into());
@@ -7726,7 +7699,7 @@ fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::Error>> {
+fn verify_native_audio_output() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::audio::{
         open_output_with_notices, AudioUsage, OutputConfig, PlaybackStartOutcome, PlaybackState,
     };
@@ -7816,22 +7789,17 @@ fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::
     }
     log::info!("LutinRS verified bounded AAudio startup reached Started");
     let app_format = stream.format();
-    match (api_level >= 34, stream.hardware_format()?) {
-        (true, Some(hardware)) => {
-            if hardware.sample_rate_hz == 0
-                || hardware.channels == 0
-                || app_format.sample_rate_hz != 48000
-                || app_format.channels != 1
-                || app_format.aaudio_format != 1
-                || stream.format() != app_format
-            {
-                return Err("AAudio hardware geometry did not preserve the app PCM contract".into());
-            }
-            log::info!("LutinRS verified AAudio hardware format query separate from app PCM");
-        }
-        (false, None) => {}
-        _ => return Err("unexpected AAudio hardware format capability".into()),
+    let hardware = stream.hardware_format()?.ok_or("unexpected AAudio hardware format capability")?;
+    if hardware.sample_rate_hz == 0
+        || hardware.channels == 0
+        || app_format.sample_rate_hz != 48000
+        || app_format.channels != 1
+        || app_format.aaudio_format != 1
+        || stream.format() != app_format
+    {
+        return Err("AAudio hardware geometry did not preserve the app PCM contract".into());
     }
+    log::info!("LutinRS verified AAudio hardware format query separate from app PCM");
     let deadline = Instant::now() + Duration::from_millis(2500);
     let mut first = None;
     loop {
@@ -7904,17 +7872,14 @@ fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::
         let _ = stream.wait_state_change(state, Duration::from_millis(500));
     }
     use lutin_android_bridge::audio::OutputResourceRelease;
-    match (api_level >= 30, stream.release_resources()?) {
-        (true, OutputResourceRelease::Released(released)) => {
-            if released.state()? != PlaybackState::Closing || released.format() != app_format {
-                return Err("AAudio release did not preserve a queryable closing owner".into());
-            }
-            released.close()?;
-            log::info!("LutinRS verified native AAudio two-phase release and final close");
-        }
-        (false, OutputResourceRelease::Unsupported(output)) => output.close()?,
-        _ => return Err("unexpected AAudio release availability".into()),
+    let OutputResourceRelease::Released(released) = stream.release_resources()? else {
+        return Err("unexpected AAudio release availability".into());
+    };
+    if released.state()? != PlaybackState::Closing || released.format() != app_format {
+        return Err("AAudio release did not preserve a queryable closing owner".into());
     }
+    released.close()?;
+    log::info!("LutinRS verified native AAudio two-phase release and final close");
     let retirement = notices.drain()?;
     let drained = notices.drain()?;
     if !retirement.wake || !retirement.retired || retirement.fault.is_some()
@@ -7957,7 +7922,7 @@ fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::
         default.stream.close()?;
         log::info!("LutinRS verified AAudio exclusive preference with {actual} and subsequent shared default");
     }
-    if api_level >= 28 {
+    {
         use lutin_android_bridge::audio::open_output_with_effect_session;
         let (_producer, session_stream) = open_output_with_effect_session::<i16>(OutputConfig {
             sample_rate_hz: 48000,
@@ -7973,7 +7938,7 @@ fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::
         session_stream.close()?;
         log::info!("LutinRS verified opt-in native effects session on an inactive AAudio stream");
     }
-    if api_level >= 32 {
+    {
         use lutin_android_bridge::audio::{open_output_with_channel_layout, AudioError, OutputChannelLayout};
         let stereo = OutputConfig {
             sample_rate_hz: 48000,
@@ -7998,7 +7963,7 @@ fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::
         stream.close()?;
         log::info!("LutinRS verified exact native AAudio stereo position mask");
     }
-    if api_level >= 29 {
+    {
         use lutin_android_bridge::audio::{open_output_with_capture_restriction, OutputCaptureRestriction};
         let (_pcm, restricted) = open_output_with_capture_restriction::<i16>(
             OutputConfig {
@@ -8017,7 +7982,7 @@ fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::
         restricted.close()?;
         log::info!("LutinRS verified native AAudio playback capture opt-out");
     }
-    if api_level >= 32 {
+    {
         use lutin_android_bridge::audio::{
             open_output_with_options, AudioError, AudioOutputOptions, OutputCaptureRestriction,
             OutputChannelLayout,
@@ -8240,8 +8205,8 @@ fn verify_app_storage(
         .open(&probe)?;
     drop(file);
     std::fs::remove_file(probe)?;
-    if env.android_api_level()? >= 30 {
-        use lutin_android_bridge::native::{AtomicAppFile, AtomicFileCommitError, DirectoryChangeFlags, NativeDirectoryWatch, open_published_app_file};
+    {
+        use lutin_android_bridge::native::{AtomicFile, AtomicFileCommitError, DirectoryChangeFlags, NativeDirectoryWatch, open_published_app_file};
         use std::{ffi::OsStr, io::{Read, Write}};
         struct Clean(std::path::PathBuf);
         impl Drop for Clean {
@@ -8254,8 +8219,8 @@ fn verify_app_storage(
         let name = OsStr::new("native-winner");
         let mut watch = NativeDirectoryWatch::new(&owned)?;
         let mut directory_buffer = [0_u8; 4096];
-        let mut first = AtomicAppFile::begin(&owned, name)?;
-        let mut second = AtomicAppFile::begin(&owned, name)?;
+        let mut first = AtomicFile::begin(&owned, name)?;
+        let mut second = AtomicFile::begin(&owned, name)?;
         first.write_all(b"winner")?;
         second.write_all(b"loser")?;
         first.commit_if_absent()?;
@@ -8278,7 +8243,7 @@ fn verify_app_storage(
             return Err("failed publication unexpectedly invalidated the public entry".into());
         }
         let mut old = open_published_app_file(&owned, name)?;
-        let mut next = AtomicAppFile::begin(&owned, name)?;
+        let mut next = AtomicFile::begin(&owned, name)?;
         next.write_all(b"fresh")?;
         next.commit()?;
         let mut new = open_published_app_file(&owned, name)?;
@@ -8504,9 +8469,11 @@ fn verify_app_assets(
         }
         let before_stage = deflated.seek(SeekFrom::Start(7))?;
         verify_asset_publication(&cache, &FIXTURE[1..5], |root, name, budget| {
-            lutin_android_bridge::native::AtomicAppFile::begin_from_asset_stream(
-                root, name, &mut deflated, 1, 4, budget,
-            )
+            use lutin_android_bridge::native::{AtomicFile, StageSource};
+            let source = StageSource::AssetStream { asset: &mut deflated, offset: 1, length: 4, max_bytes: budget };
+            AtomicFile::begin_with(root, name, source, None)?
+                .into_file()
+                .ok_or_else(|| std::io::Error::other("uncancelled APK stream stage was discarded"))
         })?;
         if deflated.stream_position()? != before_stage {
             return Err("deflated APK stage did not restore the source cursor".into());
@@ -8519,13 +8486,8 @@ fn verify_app_assets(
         if region_bytes != FIXTURE {
             return Err("APK asset descriptor bytes mismatch".into());
         }
-        let api_level = env.android_api_level()?;
-        if api_level >= 28 {
-            verify_bundled_aac(sealed_supported, &manager)?;
-        }
-        if api_level >= 30 {
-            verify_bundled_png(&manager)?;
-        }
+        verify_bundled_aac(sealed_supported, &manager)?;
+        verify_bundled_png(&manager)?;
         log::info!("LutinRS verified bounded APK asset descriptor");
     }
     log::info!("LutinRS verified APK asset read, seek and directory");
@@ -8543,14 +8505,19 @@ fn verify_packaged_asset_stage(
         return Err("stored APK fixture extent differs from expected bytes".into());
     }
     verify_asset_publication(cache, expected, |root, name, budget| {
-        lutin_android_bridge::native::AtomicAppFile::begin_from_asset_region(root, name, window, budget)
+        use lutin_android_bridge::native::{AtomicFile, StageSource};
+        let source = StageSource::AssetRegion { region: window, max_bytes: budget };
+        AtomicFile::begin_with(root, name, source, None)?
+            .into_file()
+            .ok_or_else(|| std::io::Error::other("uncancelled APK region stage was discarded"))
     })?;
     if window.stream_position()? != before {
         return Err("stored APK asset stage changed its source cursor".into());
     }
     log::info!("LutinRS verified exact APK asset window staged by native transfer and atomically published");
-    use lutin_android_bridge::native::{AtomicAppFile, NativeEventCounter};
+    use lutin_android_bridge::native::{AtomicFile, NativeEventCounter, StageSource, Staged};
     use std::{io, num::NonZeroU64};
+    let region = |max_bytes| StageSource::AssetRegion { region: window, max_bytes };
     let mut cancellation = NativeEventCounter::new()?;
     let signal = NonZeroU64::new(5).ok_or("fixed cancellation count")?;
     let sender = cancellation.sender()?;
@@ -8558,21 +8525,20 @@ fn verify_packaged_asset_stage(
         if budget < window.len() {
             // Budget refusal must take precedence over a ready cancel.
             sender.notify(signal)?;
-            let refused = AtomicAppFile::begin_from_asset_region_cancellable(
-                root, name, window, budget, &cancellation,
-            );
+            let refused = AtomicFile::begin_with(root, name, region(budget), Some(&cancellation))
+                .map(Staged::into_file);
             if cancellation.try_take()? != Some(signal) {
                 return Err(io::Error::other("stored APK budget refusal drained cancellation"));
             }
             return refused.and(Err(io::Error::other("stored APK accepted short budget")));
         }
         sender.notify(signal)?;
-        if AtomicAppFile::begin_from_asset_region_cancellable(
-            root, name, window, budget, &cancellation,
-        )?.is_some() || cancellation.try_take()? != Some(signal) {
+        if AtomicFile::begin_with(root, name, region(budget), Some(&cancellation))?
+            .into_file().is_some() || cancellation.try_take()? != Some(signal) {
             return Err(io::Error::other("stored APK cancel staged data or drained caller signal"));
         }
-        AtomicAppFile::begin_from_asset_region_cancellable(root, name, window, budget, &cancellation)?
+        AtomicFile::begin_with(root, name, region(budget), Some(&cancellation))?
+            .into_file()
             .ok_or_else(|| io::Error::other("stored APK unexpectedly cancelled after signal was drained"))
     })?;
     if window.stream_position()? != before {
@@ -8587,7 +8553,7 @@ fn verify_asset_publication(
     expected: &[u8],
     mut stage: impl for<'directory> FnMut(
         &'directory std::fs::File, &std::ffi::OsStr, u64,
-    ) -> std::io::Result<lutin_android_bridge::native::AtomicAppFile<'directory>>,
+    ) -> std::io::Result<lutin_android_bridge::native::AtomicFile<'directory>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use std::{ffi::OsStr, fs};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -8629,10 +8595,10 @@ fn verify_asset_publication(
 
 fn verify_cancelled_asset_publication(
     cache: &std::path::Path,
-    asset: &mut lutin_android_bridge::raw::android::AppAsset<'_>,
+    asset: &mut lutin_android_bridge::raw::android::Asset<'_>,
     expected: &[u8],
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use lutin_android_bridge::native::{AtomicAppFile, NativeEventCounter};
+    use lutin_android_bridge::native::{AtomicFile, NativeEventCounter, StageSource};
     use std::{ffi::OsStr, fs, io::Seek, num::NonZeroU64};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let folder = cache.join(format!("lutinrs-asset-cancel-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
@@ -8652,15 +8618,17 @@ fn verify_cancelled_asset_publication(
     let signal = NonZeroU64::new(5).ok_or("fixed cancellation count")?;
     cancellation.sender()?.notify(signal)?;
     let length = u64::try_from(expected.len())?;
-    if AtomicAppFile::begin_from_asset_stream_cancellable(&directory, target, asset, 1, length, length, &cancellation)?.is_some()
+    let stream = StageSource::AssetStream { asset: &mut *asset, offset: 1, length, max_bytes: length };
+    if AtomicFile::begin_with(&directory, target, stream, Some(&cancellation))?.into_file().is_some()
         || !cancellation.is_pending()? || cancellation.try_take()? != Some(signal)
         || cancellation.is_pending()? || asset.stream_position()? != before || fs::read_dir(&folder)?.count() != 0
     {
         return Err("cancelled APK staging changed its cursor, drained cancellation, or left a stage".into());
     }
-    let completed = AtomicAppFile::begin_from_asset_stream_cancellable(
-        &directory, target, asset, 1, length, length, &cancellation,
-    )?.ok_or("uncancelled compressed stage was discarded")?;
+    let stream = StageSource::AssetStream { asset: &mut *asset, offset: 1, length, max_bytes: length };
+    let completed = AtomicFile::begin_with(&directory, target, stream, Some(&cancellation))?
+        .into_file()
+        .ok_or("uncancelled compressed stage was discarded")?;
     completed.commit()?;
     if fs::read(folder.join(target))? != expected || asset.stream_position()? != before {
         return Err("uncancelled APK staging did not preserve exact data and cursor".into());
@@ -8928,9 +8896,7 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 log::info!("LutinRS verified Android memory sizing");
                 // SAFETY: live app-owned Context; read-only workload hints.
                 let power = unsafe { env.app_power_info(activity) }?;
-                if env.android_api_level()? >= 29 && power.thermal_status.is_none() {
-                    return Err("missing modern Android thermal status".into());
-                }
+                log::info!("LutinRS thermal status {:?}", power.thermal_status);
                 log::info!("LutinRS verified Android power sizing");
                 // The disposable APK declares no ACCESS_NETWORK_STATE.
                 // Only the permission-not-available branch is tested here.
@@ -8941,27 +8907,21 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 {
                     return Err("unexpected network-state permission in smoke APK".into());
                 }
-                if env.android_api_level()? >= 30
-                    && unsafe { env.app_default_network_link_mtu(activity) }?
-                        != lutin_android_bridge::raw::android::AppDefaultNetworkLinkMtu::PermissionUnavailable(
-                            lutin_android_bridge::raw::android::PermissionState::Denied,
-                        )
+                if unsafe { env.app_default_network_link_mtu(activity) }?
+                    != lutin_android_bridge::raw::android::AppDefaultNetworkLinkMtu::PermissionUnavailable(
+                        lutin_android_bridge::raw::android::PermissionState::Denied,
+                    )
                 {
                     return Err("unexpected link MTU for a receiver without network-state permission".into());
                 }
                 log::info!("LutinRS verified unavailable network-state permission");
                 // SAFETY: live Context, own application's locale override only.
-                if env.android_api_level()? >= 33
-                    && unsafe { env.app_selected_locales(activity) }?.is_none()
-                {
-                    return Err("missing app locale availability".into());
-                }
+                let _app_locales = unsafe { env.app_selected_locales(activity) }?;
                 log::info!("LutinRS verified own app locale query");
                 // Read-only color contrast from normal app Context.
-                if env.android_api_level()? >= 34
-                    && unsafe { env.app_color_contrast(activity) }?.is_none()
-                {
-                    return Err("missing contrast availability".into());
+                let contrast = unsafe { env.app_color_contrast(activity) }?;
+                if !(-1.0..=1.0).contains(&contrast) {
+                    return Err("app color contrast outside -1..=1".into());
                 }
                 log::info!("LutinRS verified app color contrast");
                 // No timing claim: exercise all three distinct clock getters.
@@ -8988,16 +8948,14 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 log::info!("LutinRS verified all three Android clock values against native clock brackets");
                 log::info!("LutinRS verified Android clock domains");
                 // Query only current app display; mode refresh is not FPS.
-                if let Some(display) = unsafe { env.app_display_info(activity) }? {
-                    if !display.refresh_hz.is_finite()
-                        || display.refresh_hz <= 0.0
-                        || display.mode_width_pixels <= 0
-                        || display.mode_height_pixels <= 0
-                    {
-                        return Err("invalid app display hints".into());
-                    }
-                } else if env.android_api_level()? >= 30 {
-                    return Err("missing display on attached Activity".into());
+                let display = unsafe { env.app_display_info(activity) }?
+                    .ok_or("missing display on attached Activity")?;
+                if !display.refresh_hz.is_finite()
+                    || display.refresh_hz <= 0.0
+                    || display.mode_width_pixels <= 0
+                    || display.mode_height_pixels <= 0
+                {
+                    return Err("invalid app display hints".into());
                 }
                 log::info!("LutinRS verified own display mode");
                 // Query coarse filesystem capacity of the app's own files dir.
@@ -9012,9 +8970,7 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                     return Err("invalid app filesystem capacity".into());
                 }
                 log::info!("LutinRS verified app storage capacity");
-                if env.android_api_level()? >= 28 {
-                    verify_native_audio_output(env.android_api_level()?)?;
-                }
+                verify_native_audio_output()?;
                 if verify_virtual_sensor {
                     if !is_virtual_smoke_device() {
                         return Err("sensor fixture is restricted to virtual devices".into());
@@ -9025,9 +8981,9 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 verify_app_fd_channel()?;
                 verify_native_work_timing()?;
                 verify_hardware_buffer()?;
-                verify_hardware_buffer_channel(env.android_api_level()? >= 31)?;
+                verify_hardware_buffer_channel()?;
                 verify_native_shared_memory()?;
-                let sealed_supported = if env.android_api_level()? >= 30 {
+                let sealed_supported = {
                     use lutin_android_bridge::native::{SealedAppMemory, SealedMemorySupport};
                     // Override only the disposable demo's input to this branch. The library
                     // always probes the actual kernel and never substitutes weaker seals.
@@ -9044,8 +9000,6 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                             false
                         }
                     }
-                } else {
-                    false
                 };
                 if sealed_supported {
                     verify_sealed_app_memory()?;
@@ -9055,54 +9009,29 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 verify_owned_hardware_read(completed_release_fence.as_ref())?;
                 verify_native_rgba_queue()?;
                 verify_native_latest_queue()?;
-                if env.android_api_level()? >= 34 {
-                    verify_native_queue_color_tags()?;
-                }
-                if env.android_api_level()? >= 30 {
-                    verify_native_image_decode(env.android_api_level()?)?;
-                    verify_native_png_encode(sealed_supported)?;
-                    verify_native_sampled_decode()?;
-                    verify_native_srgb_decode()?;
-                    if env.android_api_level()? >= 31 {
-                        verify_native_animation_decode()?;
-                    }
-                }
+                verify_native_queue_color_tags()?;
+                verify_native_image_decode()?;
+                verify_native_png_encode(sealed_supported)?;
+                verify_native_sampled_decode()?;
+                verify_native_srgb_decode()?;
+                verify_native_animation_decode()?;
                 verify_native_adpf(env.android_api_level()?)?;
                 verify_native_vulkan_queue()?;
                 verify_native_vulkan_hardware_image()?;
-                if env.android_api_level()? >= 29 {
-                    verify_local_binder(sealed_supported)?;
-                    verify_native_system_fonts()?;
-                }
+                verify_local_binder(sealed_supported)?;
+                verify_native_system_fonts()?;
                 let own_cache = unsafe { env.app_cache_dir(activity) }?;
-                if lutin_android_bridge::native::mp4_explicit_track_end_supported() != (env.android_api_level()? >= 30) {
-                    return Err("native MP4 explicit-duration gate differed from SDK_INT".into());
-                }
-                let mut decoders = avc_fixture::FixtureDecoders::default();
-                if env.android_api_level()? >= 28 {
-                    decoders = avc_fixture::verify_mp4(&own_cache, sealed_supported)?;
-                    avc_fixture::verify_atomic_mux(&own_cache)?;
-                }
-                if env.android_api_level()? >= 30 {
-                    verify_native_png_file(&own_cache)?;
-                }
-                if env.android_api_level()? >= 35 {
-                    verify_native_allocation_commit(&own_cache)?;
-                }
+                let decoders = avc_fixture::verify_mp4(&own_cache, sealed_supported)?;
+                avc_fixture::verify_atomic_mux(&own_cache)?;
+                verify_native_png_file(&own_cache)?;
+                verify_native_allocation_commit(&own_cache)?;
                 verify_native_directory_watch(&own_cache)?;
-                let codec_cache = if env.android_api_level()? >= 28 {
-                    Some(own_cache)
-                } else {
-                    None
-                };
-                verify_native_codec(codec_cache)?;
+                verify_native_codec(own_cache)?;
                 let pixels = decoders.pixels;
                 avc_fixture::verify(completed_release_fence, decoders)?;
                 avc_encode_fixture::verify(pixels)?;
-                if env.android_api_level()? >= 29 || cfg!(target_pointer_width = "64") {
-                    verify_native_frame_ticket(env.android_api_level()?, env.java_vm()?)?;
-                }
-                if env.android_api_level()? >= 34 {
+                verify_native_frame_ticket(env.java_vm()?)?;
+                {
                     // Local descriptor construction only. No account registration,
                     // permissions, network/media, or call operations.
                     let account = unsafe {
@@ -9770,7 +9699,6 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_inspec
     let Ok(intent) = (unsafe { env.borrow_intent(intent) }) else { return -3 };
     match intent.incoming_image_shares() {
         Ok(NotImageSendMultiple) => 0,
-        Ok(UnsupportedPlatform) => 1,
         Ok(MissingStream) => 2,
         Ok(MalformedStream) => 3,
         Ok(OverBudget) => 4,
@@ -9817,7 +9745,6 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_inspec
     let Ok(intent) = (unsafe { env.borrow_intent(intent) }) else { return -3 };
     match intent.incoming_image_share() {
         Ok(NotImageSend) => 0,
-        Ok(UnsupportedPlatform) => 1,
         Ok(MissingStream) => 2,
         Ok(MalformedStream) => 3,
         Ok(OverBudget) => 4,

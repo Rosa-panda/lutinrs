@@ -9,13 +9,13 @@ const MAX_ID_BYTES: usize = 256;
 /// Current public Android advertisement, not stream compatibility or a reservation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CameraPairAdvertisement {
-    UnsupportedApi,
     ServiceUnavailable,
     AdvertisedTogether,
     NotAdvertisedTogether,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum CameraPairQueryError {
     InvalidPair,
     TooManyGroups,
@@ -44,7 +44,7 @@ fn valid_id(id: &str) -> bool {
 
 impl Env<'_> {
     /// Check whether both app-selected cameras appear in the same advertised
-    /// set on API 30+. Does not return other camera IDs or infer that either
+    /// set. Does not return other camera IDs or infer that either
     /// can currently be opened. Specific stream configurations still require
     /// a separate platform check.
     ///
@@ -59,9 +59,6 @@ impl Env<'_> {
         use CameraPairAdvertisement as Status;
         if first == second || !valid_id(first) || !valid_id(second) {
             return Err(CameraPairQueryError::InvalidPair);
-        }
-        if self.android_api_level()? < 30 {
-            return Ok(Status::UnsupportedApi);
         }
 
         let context_class = self.find_class(c"android/content/Context")?;

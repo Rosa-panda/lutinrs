@@ -7,9 +7,9 @@ use core::{
     ptr::{self, NonNull},
 };
 use lutin_android_bridge::native::{
-    AppSurfaceLayer, BufferRotation, HardwareBuffer, HardwareBufferUsage, LayerColorSpace,
+    SurfaceControl, BufferRotation, HardwareBuffer, HardwareBufferUsage, LayerColorSpace,
     LayerOpacity, LayerPlacement, NativeFrameBudgetResult, NativeFrameBudgetTicket,
-    NativePresentationTarget, NativeSyncFence, NativeWindow, PixelFormat, PixelRect,
+    NativePresentationTarget, SyncFence, NativeWindow, PixelFormat, PixelRect,
     RetiredSurfaceBuffer, SurfaceBufferStyle, SurfaceCommit, SurfaceCommitStatus,
     SurfaceComposition, SurfaceLayerError, SurfaceLayerVisibility, SurfaceReclaim, SurfaceReleaseStatus, SyncFenceStatus,
     TimerClock,
@@ -42,13 +42,12 @@ thread_local! {
 const FIRST_COLOR: [u8; 4] = [0x20, 0x40, 0x60, 0xff];
 struct Probe {
     instance: usize,
-    layer: AppSurfaceLayer<'static>,
+    layer: SurfaceControl<'static>,
     phase: Phase,
     frames: u16,
     first_allocation: usize,
-    attach_timeline: bool,
     report_checked: bool,
-    pending_present: Option<NativeSyncFence>,
+    pending_present: Option<SyncFence>,
 }
 enum Phase {
     First(SurfaceCommit),
@@ -182,7 +181,7 @@ impl Probe {
                         "verified native frame target satisfies budget",
                         self.instance,
                     );
-                    self.submit_replacement(Some(target))
+                    self.submit_replacement(target)
                 }
                 _ => {
                     log(c"LutinRS own SurfaceControl budget target unavailable");
@@ -301,21 +300,17 @@ impl Probe {
                     return false;
                 }
                 marker("verified own SurfaceControl visibility submitted without replacing its buffer", self.instance);
-                if self.attach_timeline {
-                    match NativeFrameBudgetTicket::request(u64::MAX) {
-                        Ok(ticket) => {
-                            self.phase = Phase::WaitingForNoBudget(ticket);
-                            self.frames = 0;
-                            true
-                        }
-                        Err(_) => {
-                            log(c"LutinRS own SurfaceControl could not request a budget timeline");
-                            self.phase = Phase::Finished;
-                            false
-                        }
+                match NativeFrameBudgetTicket::request(u64::MAX) {
+                    Ok(ticket) => {
+                        self.phase = Phase::WaitingForNoBudget(ticket);
+                        self.frames = 0;
+                        true
                     }
-                } else {
-                    self.submit_replacement(None)
+                    Err(_) => {
+                        log(c"LutinRS own SurfaceControl could not request a budget timeline");
+                        self.phase = Phase::Finished;
+                        false
+                    }
                 }
             }
             SurfaceCommitStatus::Completed => {
@@ -372,12 +367,10 @@ impl Probe {
                     "verified own SurfaceControl partial damage completed",
                     self.instance,
                 );
-                if self.attach_timeline {
-                    marker(
-                        "verified own SurfaceControl timeline-tagged completion",
-                        self.instance,
-                    );
-                }
+                marker(
+                    "verified own SurfaceControl timeline-tagged completion",
+                    self.instance,
+                );
 
                 if let Some(previous) = previous {
                     marker(
@@ -599,7 +592,7 @@ impl Probe {
         }
     }
 
-    fn submit_replacement(&mut self, timeline: Option<NativePresentationTarget>) -> bool {
+    fn submit_replacement(&mut self, timeline: NativePresentationTarget) -> bool {
         match fresh_buffer().and_then(|mut buffer| {
             let damage = PixelRect::new(2, 3, 4, 5).ok_or(())?;
             let mut pixels = [0u8; 8 * 8 * 4];
@@ -614,7 +607,7 @@ impl Probe {
             write_pixels(&mut buffer, &pixels)?;
             unsafe {
                 self.layer
-                    .submit_damaged(buffer, None, timeline, true, &[damage])
+                    .submit_damaged(buffer, None, Some(timeline), true, &[damage])
             }
             .map_err(|_| ())
         }) {
@@ -678,7 +671,7 @@ fn fresh_buffer() -> Result<HardwareBuffer, ()> {
         .map_err(|_| ())
 }
 fn submit_full(
-    child: &mut AppSurfaceLayer<'_>,
+    child: &mut SurfaceControl<'_>,
     mut buffer: HardwareBuffer,
 ) -> Result<SurfaceCommit, ()> {
     let mut pixels = vec![0; buffer.layout().packed_bytes()];
@@ -697,12 +690,11 @@ fn write_pixels(buffer: &mut HardwareBuffer, pixels: &[u8]) -> Result<(), ()> {
 pub(crate) fn start(
     window: NativeWindow,
     instance: usize,
-    attach_timeline: bool,
 ) -> Result<Fixture, ()> {
     let token = NEXT
         .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
         .map_err(|_| ())?;
-    let mut layer = AppSurfaceLayer::from_owned_window(window).map_err(|_| ())?;
+    let mut layer = SurfaceControl::from_owned_window(window).map_err(|_| ())?;
     if layer.request_visibility(SurfaceLayerVisibility::Shown)
         != Err(SurfaceLayerError::NoCurrentBuffer)
     {
@@ -740,7 +732,6 @@ pub(crate) fn start(
                 phase: Phase::First(first),
                 frames: 0,
                 first_allocation,
-                attach_timeline,
                 report_checked: false,
                 pending_present: None,
             },

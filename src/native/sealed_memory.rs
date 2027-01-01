@@ -2,7 +2,7 @@
 //!
 //! Minimum requirement: a device kernel with Linux 6.3+ `MFD_NOEXEC_SEAL`
 //! (strict non-executable, sealable memfd) and a libc exposing
-//! `memfd_create` (Android API 30+). There is deliberately no weaker
+//! `memfd_create`. There is deliberately no weaker
 //! fallback. On an older kernel every creation call fails with
 //! `io::ErrorKind::Unsupported` carrying [`StrictMemfdUnavailable`]
 //! (detect it with [`StrictMemfdUnavailable::find`]); it is never reported
@@ -139,6 +139,7 @@ fn classify_probe_create_error(error: io::Error) -> io::Result<SealedMemorySuppo
 /// as APK asset `seal_range`. Use [`StrictMemfdUnavailable::find`] to tell
 /// it apart from other `Unsupported` errors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StrictMemfdUnavailable {
     /// The runtime libc does not expose `memfd_create`.
     LibcUnavailable,
@@ -182,6 +183,7 @@ impl std::error::Error for StrictMemfdUnavailable {}
 
 /// Failure before publishing an immutable generated region.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum SealedMemoryGenerationError<E> {
     Generate(E),
     LengthOutOfBounds,

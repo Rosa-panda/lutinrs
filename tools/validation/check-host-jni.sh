@@ -4,7 +4,8 @@ set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-rustc --edition=2021 --crate-type=cdylib -C panic=abort \
+# The fixture compiles the library files directly, so it names the features they need.
+rustc --edition=2021 --crate-type=cdylib -C panic=abort --cfg 'feature="audio"' --cfg 'feature="telecom"' \
     "$root/tools/validation/jvm/native.rs" -o "$out/libjni_smoke.so"
 # Compile only verification ABI stubs into the temporary host classpath.
 set -- "$root/tools/validation/jvm/android/content/SharedPreferences.java" \

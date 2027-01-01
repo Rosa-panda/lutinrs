@@ -41,9 +41,9 @@ pub enum AppDefaultNetworkLinkMtu {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AppLinkMtuError {
     Bridge(Error),
-    UnsupportedApi(i32),
     InvalidMtu(i32),
 }
 
@@ -54,8 +54,11 @@ impl From<Error> for AppLinkMtuError {
 }
 
 impl core::fmt::Display for AppLinkMtuError {
-    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(formatter, "{self:?}")
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Bridge(error) => core::fmt::Display::fmt(error, f),
+            Self::InvalidMtu(raw) => write!(f, "Android reported link MTU {raw}, which is not valid; treat the MTU as unknown"),
+        }
     }
 }
 
@@ -82,10 +85,6 @@ impl Env<'_> {
         context: NonNull<c_void>,
     ) -> Result<AppDefaultNetworkLinkMtu, AppLinkMtuError> {
         use AppDefaultNetworkLinkMtu as State;
-        let api = self.android_api_level()?;
-        if api < 30 {
-            return Err(AppLinkMtuError::UnsupportedApi(api));
-        }
         // SAFETY: caller supplies a live Context for the calling app.
         let permission = unsafe { self.self_permission(context, "android.permission.ACCESS_NETWORK_STATE") }?;
         if permission != PermissionState::Granted {
@@ -122,7 +121,7 @@ impl Env<'_> {
             Err(Error::NullResult(_)) => return Ok(State::LinkPropertiesUnavailable),
             Err(error) => return Err(error.into()),
         };
-        // SAFETY: exact SDK result; API level was checked above.
+        // SAFETY: exact SDK result, a live LinkProperties local.
         let value = unsafe { read_link_mtu(self, link.ptr)? };
         Ok(State::Observed(value))
     }
@@ -138,10 +137,6 @@ impl Env<'_> {
         &self,
         properties: NonNull<c_void>,
     ) -> Result<AppLinkMtu, AppLinkMtuError> {
-        let api = self.android_api_level()?;
-        if api < 30 {
-            return Err(AppLinkMtuError::UnsupportedApi(api));
-        }
         // SAFETY: caller guarantees reference validity; helper checks its Java type.
         unsafe { read_link_mtu(self, properties) }
     }
@@ -339,7 +334,7 @@ const CALLBACK_ARG: &core::ffi::CStr = c"(Landroid/net/ConnectivityManager$Netwo
 const CALLBACK_NAME: &core::ffi::CStr = c"android/net/ConnectivityManager$NetworkCallback";
 
 impl<'vm> Vm<'vm> {
-    /// Subscribe to this app's default network (Android API 24+). Use the
+    /// Subscribe to this app's default network. Use the
     /// supplied `onCapabilitiesChanged` payload; do not query ConnectivityManager
     /// synchronously on the callback thread. Android can deliver events before
     /// this call returns. Give each subscription a fresh callback and give its

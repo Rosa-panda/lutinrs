@@ -56,6 +56,28 @@ jobs:
           cargo +1.100.1 clippy --locked --target aarch64-linux-android -- -D warnings
           cargo +1.100.1 clippy --locked --target aarch64-linux-android --features unmanaged-lifecycle-fixture -- -D warnings
           cargo +1.100.1 clippy --locked --target aarch64-linux-android --features invalid-bootstrap-fixture -- -D warnings
+  features:
+    name: Isolated features (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86_64-unknown-linux-gnu, aarch64-linux-android]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check each capability without workspace feature unification
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component clippy --target "$TARGET"
+          lint=(cargo +1.100.1 clippy --locked -p lutin-android-bridge --lib --target "$TARGET" --no-default-features)
+          "${lint[@]}" -- -D warnings
+          for feature in ui network audio media-codec camera graphics vulkan net-tools vpn root telecom body-review socket-io runtime; do
+            echo "Checking $feature on $TARGET"
+            "${lint[@]}" --features "$feature" -- -D warnings
+          done
   msrv:
     name: Minimum supported Rust version
     runs-on: ubuntu-24.04

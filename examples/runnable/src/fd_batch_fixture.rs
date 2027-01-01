@@ -1,5 +1,5 @@
 use lutin_android_bridge::native::{
-    app_fd_batch_channel, FdInterest, NativeLooper, PollEvent, ReceivedAppFdBatch,
+    app_fd_batch_channel, FdInterest, Looper, PollEvent, ReceivedAppFdBatch,
 };
 use std::{
     ffi::c_void,
@@ -29,7 +29,7 @@ fn check_batch() -> Result<(), i32> {
     ) {
         return Err(3);
     }
-    let mut looper = NativeLooper::prepare().map_err(|_| 4)?;
+    let mut looper = Looper::prepare().map_err(|_| 4)?;
     let fd = receiver.try_clone_poll_fd().map_err(|_| 4)?;
     let token = looper.register(fd, FdInterest::Read).map_err(|_| 4)?;
     let (first, mut peer_a) = UnixStream::pair().map_err(|_| 5)?;

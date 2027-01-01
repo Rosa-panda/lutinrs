@@ -102,7 +102,7 @@ unsafe extern "C" fn deliver_delayed(nanos: i64, data: *mut c_void) {
     });
 }
 
-/// An API 29+ one-shot frame notification following an explicit millisecond
+/// A one-shot frame notification following an explicit millisecond
 /// delay. This does not schedule rendering work or guarantee presentation.
 /// Each Looper thread may have only one outstanding delayed notification,
 /// independently of immediate frame or timeline requests.
@@ -119,7 +119,9 @@ impl NativeDelayedFrameTicket {
         if !super::looper::has_thread_looper() {
             return Err(FrameError::NoLooper);
         }
-        let post = post_delayed64().ok_or(FrameError::Unavailable)?;
+        let post = post_delayed64().ok_or(FrameError::DeviceUnsupported {
+            requires: "AChoreographer_postFrameCallbackDelayed64 (Android 10, API 29)",
+        })?;
         let instance =
             NonNull::new(unsafe { AChoreographer_getInstance() }).ok_or(FrameError::Unavailable)?;
         let id = DELAYED_SLOT.try_with(|cell| {
@@ -198,7 +200,9 @@ unsafe extern "C" fn deliver_timeline(native: *const c_void, data: *mut c_void) 
             if native.is_null() {
                 return Err(FrameError::InvalidTimeline);
             }
-            let api = vsync_api().ok_or(FrameError::Unavailable)?;
+            let api = vsync_api().ok_or(FrameError::DeviceUnsupported {
+                requires: "AChoreographer_postVsyncCallback (Android 13, API 33)",
+            })?;
             // SAFETY: native owns these records until this callback returns.
             let count = unsafe { (api.count)(native) };
             let preferred = unsafe { (api.preferred)(native) };
@@ -267,7 +271,9 @@ impl NativeFrameTicket {
         let post = post64();
         #[cfg(target_pointer_width = "32")]
         if post.is_none() {
-            return Err(FrameError::Unavailable);
+            return Err(FrameError::DeviceUnsupported {
+                requires: "AChoreographer_postFrameCallback64 (Android 10, API 29)",
+            });
         }
         let id = reserve(None)?;
         let data = core::ptr::without_provenance_mut::<c_void>(id);
@@ -304,7 +310,9 @@ impl NativeFrameTicket {
         if !super::looper::has_thread_looper() {
             return Err(FrameError::NoLooper);
         }
-        let api = vsync_api().ok_or(FrameError::Unavailable)?;
+        let api = vsync_api().ok_or(FrameError::DeviceUnsupported {
+                requires: "AChoreographer_postVsyncCallback (Android 13, API 33)",
+            })?;
         let instance =
             NonNull::new(unsafe { AChoreographer_getInstance() }).ok_or(FrameError::Unavailable)?;
         let id = reserve(minimum_deadline_ns)?;
@@ -371,7 +379,7 @@ pub enum NativeFrameBudgetResult {
 pub struct NativeFrameBudgetTicket(NativeFrameTicket);
 
 impl NativeFrameBudgetTicket {
-    /// API 33+. Choose the earliest predicted presentation whose native
+    /// Choose the earliest predicted presentation whose native
     /// deadline is at or after the given CLOCK_MONOTONIC nanosecond value.
     /// Prefer Android's own preferred timeline when predictions tie. This
     /// does not move a deadline or guarantee Android will present on time.
@@ -466,7 +474,9 @@ impl<'env, 'thread> NativeRefreshSubscription<'env, 'thread> {
             return Err(FrameError::NoLooper);
         }
         register_if_clean(|| env.exception_pending(), || {
-            let api = refresh_api().ok_or(FrameError::Unavailable)?;
+            let api = refresh_api().ok_or(FrameError::DeviceUnsupported {
+                requires: "AChoreographer_registerRefreshRateCallback (Android 11, API 30)",
+            })?;
             let instance =
                 NonNull::new(unsafe { AChoreographer_getInstance() }).ok_or(FrameError::Unavailable)?;
             let id = REFRESH

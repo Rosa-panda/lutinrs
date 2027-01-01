@@ -25,7 +25,6 @@ pub type CommunicationRouteChangedCallback =
 impl<'thread> raw::Env<'thread> {
     /// Bind the exact generated API 31 interface. Never registers a route
     /// listener, requests focus, switches a route, or captures audio.
-    /// Returns None below API 31 without loading the generated class.
     ///
     /// # Safety
     /// Parent, DEX and callback must satisfy `binding::bind_embedded`'s
@@ -39,9 +38,6 @@ impl<'thread> raw::Env<'thread> {
         dex: &[u8],
         callback: CommunicationRouteChangedCallback,
     ) -> Result<Option<raw::LocalClass<'a, 'thread>>, binding::Error> {
-        if self.android_api_level().map_err(binding::Error::Jni)? < 31 {
-            return Ok(None);
-        }
         let spec = communication_route_listener_spec(class).map_err(binding::Error::Spec)?;
         let function = NonNull::new((callback as *const ()).cast_mut().cast())
             .expect("a Rust function pointer is nonnull");
@@ -102,9 +98,6 @@ impl<'thread> raw::Env<'thread> {
         dex: &[u8],
         callback: AppAudioFocusChangeCallback,
     ) -> Result<Option<raw::LocalClass<'a, 'thread>>, binding::Error> {
-        if self.android_api_level().map_err(binding::Error::Jni)? < 26 {
-            return Ok(None);
-        }
         let spec = audio_focus_listener_spec(class).map_err(binding::Error::Spec)?;
         let function = NonNull::new((callback as *const ()).cast_mut().cast())
             .expect("a Rust function pointer is nonnull");

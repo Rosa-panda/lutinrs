@@ -3,17 +3,23 @@ use super::super::{Env, Error, JValue, LocalInstance, Vm, VmGlobalInstance};
 use super::calls::method_id;
 use core::{ptr::addr_of, time::Duration};
 
+/// Old name of [`Handler`].
+#[deprecated(note = "renamed to Handler")]
+pub type AppMainHandler<'env, 'thread> = Handler<'env, 'thread>;
+
 /// A Handler bound explicitly to Android's main Looper. Queued callbacks
 /// belong to this specific Handler object; dropping a reference is not
 /// cancellation. The app controls its Activity lifecycle.
-pub struct AppMainHandler<'env, 'thread>(LocalInstance<'env, 'thread>);
+#[doc(alias = "android.os.Handler")]
+#[doc(alias = "AppMainHandler")]
+pub struct Handler<'env, 'thread>(LocalInstance<'env, 'thread>);
 pub struct RetainedMainHandler<'owner, 'vm>(VmGlobalInstance<'owner, 'vm>);
 
 impl<'thread> Env<'thread> {
     /// Create a Handler explicitly bound to the app's main Looper. Can
     /// be called from an attached app worker; does not start a thread,
     /// service, repeating task or process.
-    pub fn app_main_handler(&self) -> Result<AppMainHandler<'_, 'thread>, Error> {
+    pub fn app_main_handler(&self) -> Result<Handler<'_, 'thread>, Error> {
         let looper = self.find_class(c"android/os/Looper")?;
         let handler = self.find_class(c"android/os/Handler")?;
         let ctor = method_id(
@@ -74,10 +80,11 @@ impl<'thread> Env<'thread> {
             delete,
             "Handler constructor",
         )?;
-        Ok(AppMainHandler(LocalInstance(value)))
+        Ok(Handler(LocalInstance(value)))
     }
 }
-impl AppMainHandler<'_, '_> {
+impl Handler<'_, '_> {
+    #[cfg_attr(not(feature = "audio"), allow(dead_code))]
     pub(super) fn as_raw(&self) -> *mut core::ffi::c_void {
         self.0.as_raw()
     }
@@ -195,8 +202,8 @@ impl RetainedMainHandler<'_, '_> {
     pub fn local<'env, 'thread>(
         &self,
         env: &'env Env<'thread>,
-    ) -> Result<AppMainHandler<'env, 'thread>, Error> {
-        self.0.local(env).map(AppMainHandler)
+    ) -> Result<Handler<'env, 'thread>, Error> {
+        self.0.local(env).map(Handler)
     }
     /// Release retained reference; does not remove pending callbacks.
     pub fn close(self) -> Result<(), Error> {

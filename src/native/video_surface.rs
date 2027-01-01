@@ -3,7 +3,7 @@ use super::codec_render_observer::Subscription;
 use super::{
     check, timeout, AMediaCodec_dequeueOutputBuffer, AMediaCodec_getOutputFormat,
     AMediaCodec_releaseOutputBuffer, BufferInfo, Codec, CodecFormat, CodecPacketInfo, CodecRenderReports, InputResult,
-    MediaCodecError, NativeAudioCodec, AGAIN, BUFFERS_CHANGED, FORMAT_CHANGED,
+    MediaCodecError, MediaCodec, AGAIN, BUFFERS_CHANGED, FORMAT_CHANGED,
 };
 use crate::native::{AppYuvReader, NativeWindow, TimerClock, TimerDeadline, YuvConsumer};
 use core::ffi::{c_void, CStr};
@@ -103,13 +103,15 @@ fn valid_hevc_csd(mut data: &[u8]) -> bool {
 /// Native AVC decoder targeting the app's own producer. Output is returned
 /// to that surface instead of ever retrieving or mapping decoded bytes in
 /// Rust. The window is borrowed until the codec is stopped and released.
-pub struct NativeAvcSurfaceDecoder<'window> {
+#[doc(alias = "NativeAvcSurfaceDecoder")]
+#[doc(alias = "AMediaCodec")]
+pub struct AvcSurfaceDecoder<'window> {
     // Retire this token before the codec is stopped/deleted on Drop.
     render_subscription: Option<Subscription>,
     render_registered: bool,
     // Reuse the private native owner/input-slot machinery. Its audio output
     // methods are not exposed for a surface codec.
-    core: NativeAudioCodec,
+    core: MediaCodec,
     saw_output: bool,
     // Drop the codec before releasing its native producer and consumer.
     target: DecoderTarget<'window>,
@@ -130,7 +132,7 @@ pub enum SurfaceVideoOutput<'codec> {
     Frame(SurfaceVideoFrame<'codec>),
 }
 
-impl<'window> NativeAvcSurfaceDecoder<'window> {
+impl<'window> AvcSurfaceDecoder<'window> {
     /// Open the public unencrypted decoder. Native availability is device
     /// dependent. Supply trustworthy CSD and access units; requested geometry
     /// is not a limit on native parser/decoder internal resources.
@@ -175,7 +177,7 @@ impl<'window> NativeAvcSurfaceDecoder<'window> {
             return Err(MediaCodecError::Poisoned);
         }
         let (mime, format) = csd.format(width, height)?;
-        let mut core = NativeAudioCodec::configure(
+        let mut core = MediaCodec::configure(
             format,
             mime,
             super::CodecRole::Decoder(name),
@@ -303,7 +305,7 @@ impl<'window> NativeAvcSurfaceDecoder<'window> {
         self.core.queue(&[], 0, true, wait)
     }
 
-    /// Observe render timestamps before output polling (API 33+). The
+    /// Observe render timestamps before output polling. The
     /// platform may delay or omit samples. This does not change synchronous
     /// buffer ownership or imply presentation on a display.
     pub fn observe_rendered_frames(&mut self) -> Result<CodecRenderReports, MediaCodecError> {
@@ -339,7 +341,7 @@ impl<'window> NativeAvcSurfaceDecoder<'window> {
     pub fn retarget_output<'next>(
         self,
         next: &'next mut NativeWindow,
-    ) -> Result<NativeAvcSurfaceDecoder<'next>, MediaCodecError> {
+    ) -> Result<AvcSurfaceDecoder<'next>, MediaCodecError> {
         self.core.ready()?;
         if self.render_subscription.is_some() {
             return Err(MediaCodecError::RenderObservationActive);
@@ -356,7 +358,7 @@ impl<'window> NativeAvcSurfaceDecoder<'window> {
         check("AMediaCodec_setOutputSurface", unsafe {
             AMediaCodec_setOutputSurface(self.core.raw.as_ptr(), next.as_raw().as_ptr())
         })?;
-        Ok(NativeAvcSurfaceDecoder {
+        Ok(AvcSurfaceDecoder {
             render_subscription: self.render_subscription,
             render_registered: self.render_registered,
             core: self.core,
@@ -473,7 +475,7 @@ impl<'window> NativeAvcSurfaceDecoder<'window> {
 
 /// The exact dequeued surface output slot. Dropping it does not render it.
 pub struct SurfaceVideoFrame<'codec> {
-    core: &'codec mut NativeAudioCodec,
+    core: &'codec mut MediaCodec,
     index: usize,
     info: CodecPacketInfo,
     released: bool,

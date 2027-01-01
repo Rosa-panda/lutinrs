@@ -166,21 +166,26 @@ fn api() -> Result<&'static Api, PerformanceHintError> {
         Some(result)
     })
     .as_ref()
-    .ok_or(PerformanceHintError::Unavailable)
+    .ok_or(PerformanceHintError::DeviceUnsupported { requires: "APerformanceHint (Android 12, API 31)" })
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum PerformanceHintError {
     Unavailable,
+    DeviceUnsupported { requires: &'static str },
     InvalidDuration,
     InvalidWorkerGroup,
-    WorkerRetargetUnavailable,
-    StructuredReportUnavailable,
-    PowerPreferenceUnavailable,
     Native { operation: &'static str, code: i32 },
 }
 impl core::fmt::Display for PerformanceHintError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::Unavailable => f.write_str("This device's power HAL offers no performance hint sessions; run without hints"),
+            Self::DeviceUnsupported { requires } => write!(f, "This device lacks {requires}; every Android 15 device has it, so report this device as unsupported"),
+            Self::InvalidDuration => f.write_str("Pass a work duration greater than zero that fits in i64 nanoseconds"),
+            Self::InvalidWorkerGroup => f.write_str("Pass 1 to 8 workers and no worker twice"),
+            Self::Native { operation, code } => write!(f, "{operation} failed with code {code}; keep using the session without this report, or recreate it"),
+        }
     }
 }
 impl std::error::Error for PerformanceHintError {}
@@ -228,7 +233,7 @@ pub fn with_current_hint_worker<R>(
 /// outlast this handle. This owner is not exported as a mutable single-thread
 /// session, which would lose that lifetime guarantee.
 pub struct AppHintWorkerGroup<'workers> {
-    session: AppPerformanceHintSession,
+    session: PerformanceHintSession,
     count: usize,
     _workers: PhantomData<&'workers ()>,
 }
@@ -257,7 +262,7 @@ impl<'workers> AppHintWorkerGroup<'workers> {
     ) -> Result<Self, PerformanceHintError> {
         let ids = distinct_worker_ids(workers)?;
         Ok(Self {
-            session: AppPerformanceHintSession::create_for_owned_workers(
+            session: PerformanceHintSession::create_for_owned_workers(
                 &ids[..workers.len()],
                 target,
             )?,
@@ -267,7 +272,7 @@ impl<'workers> AppHintWorkerGroup<'workers> {
     }
 
     /// Move an existing app-owned native session to a new scoped worker
-    /// set (API34+). On success its target, report record and preference
+    /// set. On success its target, report record and preference
     /// stay with the same native owner. Any error closes this consumed
     /// group rather than exposing a session with uncertain worker identity.
     pub fn replace_workers<'replacement>(
@@ -275,7 +280,7 @@ impl<'workers> AppHintWorkerGroup<'workers> {
         workers: &[AppHintWorker<'replacement>],
     ) -> Result<AppHintWorkerGroup<'replacement>, PerformanceHintError> {
         let ids = distinct_worker_ids(workers)?;
-        let set = set_owned_workers_api().ok_or(PerformanceHintError::WorkerRetargetUnavailable)?;
+        let set = set_owned_workers_api().ok_or(PerformanceHintError::DeviceUnsupported { requires: "APerformanceHint_setThreads (Android 14, API 34)" })?;
         // SAFETY: both old and replacement workers are still live. Only the
         // new lifetime is attached to a session after confirmed native success.
         check("APerformanceHint_setThreads", unsafe {
@@ -318,10 +323,16 @@ impl<'workers> AppHintWorkerGroup<'workers> {
     }
 }
 
+/// Old name of [`PerformanceHintSession`].
+#[deprecated(note = "renamed to PerformanceHintSession")]
+pub type AppPerformanceHintSession = PerformanceHintSession;
+
 /// Explicit scoped hints for the current application rendering/work thread.
 /// No foreign thread IDs are accepted. No automatic update loop or claim
 /// of actual CPU/GPU performance. The caller supplies measured durations.
-pub struct AppPerformanceHintSession {
+#[doc(alias = "APerformanceHintSession")]
+#[doc(alias = "AppPerformanceHintSession")]
+pub struct PerformanceHintSession {
     api: &'static Api,
     raw: NonNull<Session>,
     target_ns: i64,
@@ -330,7 +341,7 @@ pub struct AppPerformanceHintSession {
     power_preference: Option<HintPowerPreference>,
     _thread: PhantomData<Rc<()>>,
 }
-impl AppPerformanceHintSession {
+impl PerformanceHintSession {
     pub fn for_current_thread(target: Duration) -> Result<Self, PerformanceHintError> {
         let thread = unsafe { gettid() };
         if thread <= 0 {
@@ -400,15 +411,15 @@ impl AppPerformanceHintSession {
         completed: NativeWorkBreakdown,
     ) -> Result<(), PerformanceHintError> {
         if self.structured.is_none() {
-            let api = structured_api().ok_or(PerformanceHintError::StructuredReportUnavailable)?;
+            let api = structured_api().ok_or(PerformanceHintError::DeviceUnsupported { requires: "AWorkDuration (Android 15, API 35)" })?;
             let raw = NonNull::new(unsafe { (api.create)() })
-                .ok_or(PerformanceHintError::StructuredReportUnavailable)?;
+                .ok_or(PerformanceHintError::Native { operation: "AWorkDuration_create", code: 0 })?;
             self.structured = Some(WorkSlot { raw, api });
         }
         let slot = self
             .structured
             .as_mut()
-            .ok_or(PerformanceHintError::StructuredReportUnavailable)?;
+            .ok_or(PerformanceHintError::DeviceUnsupported { requires: "AWorkDuration (Android 15, API 35)" })?;
         // SAFETY: the session owns its sole private work record. All fields
         // are rewritten from a checked completed sample before reporting.
         let result = unsafe {
@@ -437,7 +448,7 @@ impl AppPerformanceHintSession {
         if self.power_preference == Some(preference) {
             return Ok(());
         }
-        let set = power_preference_api().ok_or(PerformanceHintError::PowerPreferenceUnavailable)?;
+        let set = power_preference_api().ok_or(PerformanceHintError::DeviceUnsupported { requires: "APerformanceHint_setPreferPowerEfficiency (Android 15, API 35)" })?;
         // SAFETY: live owned session, caller chose the current app's mode.
         check("APerformanceHint_setPreferPowerEfficiency", unsafe {
             set(
@@ -453,7 +464,7 @@ impl AppPerformanceHintSession {
         Duration::from_nanos(self.target_ns as u64)
     }
 }
-impl Drop for AppPerformanceHintSession {
+impl Drop for PerformanceHintSession {
     fn drop(&mut self) {
         unsafe {
             (self.api.close)(self.raw.as_ptr());

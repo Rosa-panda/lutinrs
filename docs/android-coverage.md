@@ -125,7 +125,7 @@ direct JNI instead of a plugin dispatch layer.
 
 The additional directory getters call `Context.getNoBackupFilesDir` (API
 21), `getCodeCacheDir` (API 21) and `getDataDir` (API 24). All are within
-our API 26 minimum. `app_package_name` returns the supplied Context's
+our API 35 minimum. `app_package_name` returns the supplied Context's
 package rather than inferring it from a process or path. No external
 storage permission is necessary. Use no-backup storage for app data that
 must not participate in Android's automatic backup; generated code cache
@@ -143,7 +143,7 @@ all four distinct subdirectories against the actual data root.
 
 [AndroidX ContextCompat, ce4a69f](https://github.com/androidx/androidx/blob/ce4a69f26b7a715e92d02c4e8885f6d55a3e77fd/core/core/src/main/java/androidx/core/content/ContextCompat.java)
 also delegates no-backup/code-cache paths to Context and gates getDataDir
-at API 24; the LutinRS API 26 floor makes a legacy fallback unnecessary.
+at API 24; the LutinRS API 35 floor makes a legacy fallback unnecessary.
 
 ### Intent action, data and explicit MIME type
 
@@ -258,7 +258,7 @@ configuration guesses; invalid resource exceptions remain pending. The
 implementation follows [AOSP Android 15 Context.getString/getColor](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/content/Context.java),
 which resolves the resource and theme, and [Resources.getDimensionPixelSize](https://developer.android.com/reference/android/content/res/Resources#getDimensionPixelSize(int)).
 [AndroidX ContextCompat](https://github.com/androidx/androidx/blob/ce4a69f26b7a715e92d02c4e8885f6d55a3e77fd/core/core/src/main/java/androidx/core/content/ContextCompat.java)
-also delegates color lookup to the Context; the API 26 floor avoids legacy
+also delegates color lookup to the Context; the API 35 floor avoids legacy
 fallbacks. The host fixture checks exact Unicode, empty string, ARGB bits,
 signed pixel sizes and exceptions. The Android smoke uses actual public
 android.R resource IDs and checks nonempty text, transparent color and
@@ -296,8 +296,7 @@ is opened.
 `Env::app_info` retrieves only the supplied Context's package metadata
 with zero flags. It returns an owned package name, nullable version name,
 signed 64-bit version code and target SDK, distinct from the device SDK.
-The wrapper uses the legacy versionCode field on API 26/27 and
-getLongVersionCode (API 28+) otherwise. It does not enumerate packages,
+The wrapper uses getLongVersionCode (API 28, below the API 35 minimum). It does not enumerate packages,
 request package visibility permissions, or resolve signatures.
 The three exact instance-field ABI slots are checked on all four NDK ABIs.
 
@@ -335,7 +334,7 @@ The night-mode mask excludes unrelated UI-mode bits. Unknown enum values
 are preserved; SP conversion still uses TypedValue rather than this
 font-scale value. Refresh when the app receives a configuration change.
 [AndroidX ConfigurationCompat](https://github.com/androidx/androidx/blob/ce4a69f26b7a715e92d02c4e8885f6d55a3e77fd/core/core/src/main/java/androidx/core/os/ConfigurationCompat.java)
-uses the Android LocaleList API at API 24+, already below our API 26
+uses the Android LocaleList API at API 24+, already below our API 35
 minimum; see also [Configuration](https://developer.android.com/reference/android/content/res/Configuration).
 Host ABI checks verify tag ordering and masked modes; the Android smoke
 checks a valid actual resource configuration without logging locale values.
@@ -452,7 +451,7 @@ acceptance remains separate.
 
 ### Image paste offer without reading clipboard content
 
-On API 26+, `MainThread::clipboard_image_offer` is a foreground UI
+`MainThread::clipboard_image_offer` is a foreground UI
 query, not a paste. It requests only
 [`getPrimaryClipDescription`](https://developer.android.com/reference/android/content/ClipboardManager#getPrimaryClipDescription()),
 asks the platform to match `image/*`, and returns the
@@ -553,8 +552,8 @@ without logging actual memory values.
 ### Power and thermal workload hints
 
 `Env::app_power_info` reads normal Android battery saver mode and the
-coarse thermal throttling status (API 29 and up). Unknown future status
-values remain explicit; absence on an older API is distinct from no
+coarse thermal throttling status. Unknown future status
+values remain explicit; absence is distinct from no
 throttling. It never requests an exemption, wakelock, device control or
 background monitoring. An application can reduce its workload using these
 hints rather than overriding Android's policies.
@@ -585,7 +584,7 @@ The Android app-local receiver checks fixed synthetic payloads.
 ### Window insets and keyboard requests
 
 MainThread reads its own Activity root window's system bar, display cutout
-and IME insets in physical pixels, plus IME visibility. On API 30+ it can
+and IME insets in physical pixels, plus IME visibility. It can
 submit an explicit show/hide IME request for that same app window. Missing
 root insets or controller are distinct from a visible keyboard. A successful
 request does not imply actual visibility; the app remains responsible for
@@ -641,12 +640,12 @@ only its isolated preference file.
 The main-thread guard can query the app's ordinary notification policy,
 ensure a named channel with a normal initial importance, submit a simple
 text notification with an app-owned resource icon, and cancel that app's
-individual ID. Android checks POST_NOTIFICATIONS (API 33+) and the user's
+individual ID. Android checks POST_NOTIFICATIONS and the user's
 app notification setting. Content uses private lockscreen visibility; actual
 display remains Android's decision. Not implemented yet: full-screen
 notifications, reading other apps' notifications and notification listeners.
 
-`ui::Ui::notify` / `ui::Notifier::notify` derive the tap token's request code
+`ui::Ui::notify` / `ui::NotificationManager::notify` derive the tap token's request code
 from the notification id, so each id has its own token and the same id
 replaces it. Tapped notifications are auto-cancelled; set
 `TextNotificationPresentation::keep_after_tap` to keep them, which also drops
@@ -699,9 +698,8 @@ For an App workflow from delivery through private quarantine, see the
 
 `ActivityIntent::incoming_image_share` inspects only an already-delivered
 single ACTION_SEND with an image MIME hint and explicit EXTRA_STREAM.
-It follows AndroidX's API 34 typed-getter floor and independently checks
-the returned Uri class. Older Android returns `UnsupportedPlatform`
-without reading extras. Missing, present-invalid and over-budget streams
+It uses the typed getter, present on every supported device, and
+independently checks the returned Uri class. Missing, present-invalid and over-budget streams
 are separate results. URI text is capped at 4096 UTF-16 units and only
 content URI shape is accepted. Sources:
 [Android receive guide](https://developer.android.com/training/sharing/receive)
@@ -715,7 +713,7 @@ does not prove access. The isolated JVM and API 35 fixtures construct
 synthetic Intents without dispatch or provider resolution.
 
 `ActivityIntent::incoming_image_shares` separately handles explicit
-ACTION_SEND_MULTIPLE typed ArrayLists on API 34+. It rejects an empty,
+ACTION_SEND_MULTIPLE typed ArrayLists. It rejects an empty,
 oversized or partially invalid batch, checks every item type,
 returns at most eight URI strings in their original order (including
 duplicates), and enforces 4096 UTF-16 units per URI and 16,384 total.
@@ -938,7 +936,7 @@ also followed by the [AndroidX compatibility implementation](https://github.com/
 Host tests exercise partial updates and preservation of unrelated bits;
 real device rendering is not asserted.
 
-For API 33+, LocaleManager exposes only the application's own selected
+LocaleManager exposes only the application's own selected
 locale list and explicit change request. An empty list restores following the system
 rather than changing global device language. Input tags are checked
 individually using Java's strict Locale.Builder, then LocaleList
@@ -952,9 +950,9 @@ reset, and absence without changing host or device language. The Android
 demo only queries its own selected locale availability.
 
 Per-app light/dark theme settings use only UiModeManager's
-setApplicationNightMode on API31+. The preference persists for this app
+setApplicationNightMode. The preference persists for this app
 and may cause Activity recreation; this helper is not a global mode
-setter, follow-system reset or automatic sensor-based mode. API34+ also
+setter, follow-system reset or automatic sensor-based mode. Android also
 offers the normal color-contrast value for accessible app rendering,
 without observing user identity or changing system settings. See
 [UiModeManager](https://developer.android.com/reference/android/app/UiModeManager)
@@ -1024,8 +1022,7 @@ latency or throughput from these smoke readings.
 
 ### App display mode hints
 
-A visual app Activity can query its own associated display (modern
-API30+) for framework refresh rate, current mode refresh rate and mode
+A visual app Activity can query its own associated display for framework refresh rate, current mode refresh rate and mode
 pixel dimensions, plus documented display rotation. The current mode
 dimensions are not app content geometry; refresh settings are not
 measured FPS. No display enumeration, identifiers or mode changes are
@@ -1148,7 +1145,7 @@ and [Android notification channel behavior](https://developer.android.com/develo
 
 The same readback also reports whether the channel has no group,
 its group state is unavailable, or Android explicitly reports the
-group blocked or not blocked. Group state is read on API 28+ and is
+group blocked or not blocked. Group state is
 independent from the app permission and the channel importance. The
 bridge does not read any group identifiers into Rust, change user
 policy or infer that a notification would be delivered. The API 35
@@ -1168,7 +1165,7 @@ CheckJNI and the configured API 35 ART emulator remain separate runtime tests.
 
 ### Decode the insets already delivered by an app view
 
-`MainThread::app_window_insets_from_event` (API 30+) checks the Java type
+`MainThread::app_window_insets_from_event` checks the Java type
 and decodes the borrowed event itself, which may differ from decor-root
 insets after a parent handled them. It leaves dispatch and return policy
 to the existing view listener; it does not install, replace or remove
@@ -1212,7 +1209,7 @@ separate from charge status. No power settings or battery conditions
 are changed. See [Android battery monitoring](https://developer.android.com/training/monitoring-device-state/battery-monitoring)
 and [BatteryManager](https://developer.android.com/reference/android/os/BatteryManager).
 
-`Env::app_background_policy` (API 28+) pairs the calling app's
+`Env::app_background_policy` pairs the calling app's
 `ActivityManager.isBackgroundRestricted` result with its
 `UsageStatsManager.getAppStandbyBucket` result. It does not consult
 other apps, events, global usage, exemptions, or modify restrictions.
@@ -1251,13 +1248,12 @@ Rust operation directly through `libandroid` (`ATrace_*`). It does not start or
 configure recording. Fixed static labels have no allocation; the operation
 always executes even when no trace is requested. Nested operations close on the
 same OS thread on return or unwind. A future's execution is not implicitly
-traced. On API 29+, use a `native::begin_native_async_trace` guard to mark a
+traced. Use a `native::begin_native_async_trace` guard to mark a
 task explicitly from submission to completion: it may move across threads
 and drops with the identical name and unique process-local cookie. Use a
 name owned by the application and not shared with another instrumentation
 producer. `native::native_trace_counter` emits signed 64-bit app observations
-such as queue depth. Newer symbols resolve lazily; API 26–28 retain their
-synchronous path. System categories and private tracing are out of scope.
+such as queue depth. Newer symbols resolve lazily. System categories and private tracing are out of scope.
 Trace activation can change externally while the operation runs; a recorded
 marker or completed pair is therefore not guaranteed by the API.
 

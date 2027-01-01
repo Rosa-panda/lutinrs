@@ -11,7 +11,16 @@ mod positioned_io;
 #[path = "assets.rs"]
 mod assets;
 #[cfg(target_os = "android")]
-pub use assets::{AppAsset, AppAssetBuffer, AppAssetDir, AppAssets, AssetMode, NativeAssets};
+pub use assets::{Asset, AppAssetBuffer, AssetDir, AssetManager, AssetMode, NativeAssets};
+#[cfg(target_os = "android")]
+#[allow(deprecated)]
+pub use assets::AppAsset;
+#[cfg(target_os = "android")]
+#[allow(deprecated)]
+pub use assets::AppAssetDir;
+#[cfg(target_os = "android")]
+#[allow(deprecated)]
+pub use assets::AppAssets;
 #[cfg(target_os = "android")]
 pub use asset_region::AssetRegion;
 #[cfg(target_os = "android")]
@@ -21,13 +30,18 @@ pub use asset_region::AssetReadMapping;
 mod native_configuration;
 #[cfg(target_os = "android")]
 pub use native_configuration::{
-    ConfigurationChanges, NativeConfiguration, NativeConfigurationTracker, NativeLayoutMetrics,
+    ConfigurationChanges, Configuration, NativeConfigurationTracker, NativeLayoutMetrics,
     ResourceDensity, ResourceLayoutDirection, ResourceNightMode, ResourceOrientation,
 };
+#[cfg(target_os = "android")]
+#[allow(deprecated)]
+pub use native_configuration::NativeConfiguration;
 #[path = "app_info.rs"]
 mod app_info;
 #[path = "android_calls.rs"]
 mod calls;
+#[path = "jni_fields.rs"]
+mod jni_fields;
 #[path = "components.rs"]
 mod components;
 mod private_service;
@@ -39,7 +53,9 @@ mod private_service_ndk_binder;
 #[cfg(target_os = "android")]
 pub use private_service_ndk_binder::{PrivateNdkBinderError, ScopedLocalServiceBinder};
 pub use app_info::AppInfo;
-pub use components::{AppActivityResultCode, AppIntent, ReceivedActivityResult};
+pub use components::{AppActivityResultCode, Intent, ReceivedActivityResult};
+#[allow(deprecated)]
+pub use components::AppIntent;
 #[path = "intent.rs"]
 pub(crate) mod intent;
 #[path = "incoming_share.rs"]
@@ -47,6 +63,8 @@ mod incoming_share;
 pub use incoming_share::{IncomingImageClipResult, IncomingImageShare, IncomingImageShareResult, IncomingImageShares, IncomingImageSharesResult};
 #[path = "permissions.rs"]
 mod permissions;
+#[cfg(feature = "ui")]
+pub(crate) use permissions::permission_name;
 pub use permissions::{
     PendingPermissionRequest, PermissionDecision, PermissionRequestMatch, PermissionResult,
     PermissionState, PlatformPermissionResult, VisualMediaPermissions,
@@ -55,7 +73,9 @@ pub use permissions::{
 mod preferences;
 mod preference_callbacks;
 pub use preference_callbacks::{AppPreferenceChange, AppPreferenceListenerError, AppPreferenceSubscription};
-pub use preferences::{AppPreferenceEditor, AppPreferences, PreferenceStringRead};
+pub use preferences::{PreferenceStringRead, SharedPreferences, SharedPreferencesEditor};
+#[allow(deprecated)]
+pub use preferences::{AppPreferenceEditor, AppPreferences};
 #[path = "app_theme.rs"]
 mod app_theme;
 pub use app_theme::AppNightPreference;
@@ -72,10 +92,14 @@ mod clock;
 pub use clock::AndroidClockSnapshot;
 #[path = "app_process_exit.rs"]
 mod app_process_exit;
-pub use app_process_exit::{AppProcessExit, AppProcessExitError, AppProcessExitQuery, AppProcessExitReason, AppProcessExitStatus};
+pub use app_process_exit::{ApplicationExitInfo, AppProcessExitError, AppProcessExitQuery, AppProcessExitReason, AppProcessExitStatus};
+#[allow(deprecated)]
+pub use app_process_exit::AppProcessExit;
 
 #[path = "memory.rs"]
 mod memory;
+pub use memory::MemoryInfo;
+#[allow(deprecated)]
 pub use memory::AppMemoryInfo;
 mod memory_callbacks;
 mod audio_output_inventory;
@@ -101,7 +125,9 @@ pub use connectivity::{
 };
 #[path = "background_policy.rs"]
 mod background_policy;
-pub use background_policy::{AppBackgroundPolicy, AppStandbyBucket};
+pub use background_policy::{AppBackgroundPolicy, StandbyBucket};
+#[allow(deprecated)]
+pub use background_policy::AppStandbyBucket;
 #[path = "battery.rs"]
 mod battery;
 pub use battery::{AppBatteryChargeStatus, AppBatteryLevel, AppBatterySnapshot};
@@ -119,60 +145,86 @@ mod power;
 pub use power::{AppPowerInfo, ThermalStatus};
 #[path = "display.rs"]
 mod display;
-pub use display::{AppDisplayInfo, AppDisplayMode, AppDisplayModesError, DisplayRotation};
+pub use display::{AppDisplayInfo, DisplayMode, AppDisplayModesError, DisplayRotation};
+#[allow(deprecated)]
+pub use display::AppDisplayMode;
 #[path = "metrics.rs"]
 mod metrics;
 pub use metrics::ResourceMetrics;
 #[path = "clipboard.rs"]
 mod clipboard;
 pub use clipboard::{ClipboardImageOffer, ClipboardImagePaste};
+#[cfg(feature = "telecom")]
 #[path = "voip_handshake.rs"]
 mod voip_handshake;
+#[cfg(feature = "telecom")]
 pub use voip_handshake::{VoipDisconnectCause, VoipHandshake, VoipHandshakeError};
-#[cfg(target_os = "android")]
+#[cfg(all(feature = "telecom", target_os = "android"))]
 pub use voip_handshake::{VoipAckBudget, VoipAckBudgetError};
+#[cfg(feature = "telecom")]
 #[path = "voip_control.rs"]
 mod voip_control;
+#[cfg(feature = "telecom")]
 pub use voip_control::{
     AppVoipCallId, AppVoipControl, AppVoipOutcome, AppVoipRouteOutcome, VoipControlError, VoipFailureCode,
     VoipFailureDisposition, VoipFailureReport, VoipRouteOutcomeStatus,
 };
+#[cfg(feature = "telecom")]
 #[path = "voip_admission.rs"]
 mod voip_admission;
+#[cfg(feature = "telecom")]
 pub use voip_admission::AppVoipAdmission;
+#[cfg(feature = "telecom")]
 #[path = "voip_mute.rs"]
 mod voip_mute;
+#[cfg(feature = "telecom")]
 pub use voip_mute::{AppVoipMuteObserver, VoipMuteObservation};
+#[cfg(feature = "telecom")]
 #[path = "voip_binding.rs"]
 mod voip_binding;
+#[cfg(feature = "telecom")]
 pub use voip_binding::{VoipBindingReadiness, VoipBindingCheckError};
+#[cfg(feature = "telecom")]
 #[path = "voip_routes.rs"]
 mod voip_routes;
+#[cfg(feature = "telecom")]
 pub use voip_routes::{RetainedVoipEndpoint, VoipRouteCatalog, VoipRouteChoice, VoipRouteError};
+#[cfg(feature = "telecom")]
 #[path = "voip_account.rs"]
 mod voip_account;
+#[cfg(feature = "telecom")]
 pub use voip_account::{
     PreparedVoipAccount, PreparedVoipCallAttributes, VoipAccountError, VoipAttributeSummary,
     VoipEndpointChoice, VoipEndpointKind, VoipEndpointList,
 };
+#[cfg(feature = "audio")]
 #[path = "communication_audio.rs"]
 mod communication_audio;
+#[cfg(feature = "audio")]
 #[cfg(target_os = "android")]
 mod voice_effects;
+#[cfg(feature = "audio")]
 #[cfg(target_os = "android")]
 pub use voice_effects::{ProcessedVoiceInput, VoiceEffect, VoiceEffectStatus};
 #[path = "app_back.rs"]
 mod app_back;
 pub use app_back::{AppBackError, AppBackRegistration};
 mod app_back_event;
-pub use app_back_event::{AppBackEventError, AppBackEventReader, AppBackEventSnapshot, BackSwipeEdge};
+pub use app_back_event::{AppBackEventError, AppBackEventReader, BackEvent, BackSwipeEdge};
+#[allow(deprecated)]
+pub use app_back_event::AppBackEventSnapshot;
 
+#[cfg(feature = "audio")]
 #[path = "app_audio_focus.rs"]
 mod app_audio_focus;
+#[cfg(feature = "audio")]
 pub use app_audio_focus::{
-    AppAudioFocusRequest, AppFocusCallbackToken, AppFocusContent, AppFocusError, AppFocusGain,
+    AudioFocusRequest, AppFocusCallbackToken, AppFocusContent, AppFocusError, AppFocusGain,
     AppFocusOptions, AppFocusState, AppFocusUsage,
 };
+#[cfg(feature = "audio")]
+#[allow(deprecated)]
+pub use app_audio_focus::AppAudioFocusRequest;
 #[path = "dialer.rs"]
 mod dialer;
 pub use dialer::{
@@ -193,6 +245,7 @@ pub use camera_concurrency::{CameraPairAdvertisement, CameraPairQueryError};
 pub use telecom_features::{DeviceTelecomFeatures, TelecomFeatureState};
 #[path = "documents.rs"]
 mod documents;
+#[cfg(feature = "ui")]
 pub(crate) use documents::{valid_create_document_mime, valid_document_name};
 mod document_tree;
 mod document_tree_children;
@@ -202,6 +255,7 @@ pub use document_tree_children::{DocumentTreeChild, DocumentTreeChildren, Docume
 pub use document_tree::{DocumentTreeSelection, SelectedDocumentTree};
 #[cfg(unix)]
 mod file_range_export;
+#[cfg(feature = "audio")]
 pub use communication_audio::{
     AudioSessionState, CommunicationAudioSession, CommunicationRoute, CommunicationRouteConfirmation,
     CommunicationRouteKind, CommunicationRouteObservation, CommunicationRouteStatus,
@@ -209,7 +263,9 @@ pub use communication_audio::{
 };
 #[path = "handler.rs"]
 mod handler;
-pub use handler::{AppMainHandler, RetainedMainHandler};
+pub use handler::{Handler, RetainedMainHandler};
+#[allow(deprecated)]
+pub use handler::AppMainHandler;
 #[path = "frame.rs"]
 mod frame;
 #[path = "notifications.rs"]
@@ -223,7 +279,7 @@ pub use documents::{DocumentSliceError, SelectedDocumentSlice};
 #[cfg(target_os = "android")]
 pub use documents::{DocumentImportError, DocumentOpenCancellation, DocumentOpenCancelRequest,
     DocumentPipeCancelReceipt, DocumentPipeImportLimits, DocumentPipeImportSession, DocumentPipeReadControl,
-    SharedImageStageError, StagedDocumentImport};
+    DocumentStage, SharedImageStageError, StagedDocument, StagedDocumentImport};
 pub use documents::{
     CreatedDocument, DocumentCreation, DocumentSelection, PersistableDocumentRead,
     PersistableDocumentSelection, PersistedDocumentRead, SelectedDocument, SelectedDocumentMetadata,
@@ -257,8 +313,12 @@ mod window_insets;
 mod window_screen_policy;
 #[path = "window_insets_animation.rs"]
 mod window_insets_animation;
+pub use window_insets_animation::WindowInsetsAnimation;
+#[allow(deprecated)]
 pub use window_insets_animation::AppWindowInsetsAnimation;
-pub use window_insets::{AppWindowGestureInsets, AppSystemBarIcons, AppWindowBounds, AppWindowBoundsKind, AppWindowInsets, AppWindowLayout, Insets};
+pub use window_insets::{AppWindowGestureInsets, AppSystemBarIcons, AppWindowBounds, AppWindowBoundsKind, WindowInsets, AppWindowLayout, Insets};
+#[allow(deprecated)]
+pub use window_insets::AppWindowInsets;
 #[path = "ui.rs"]
 mod ui;
 pub use ui::{HapticFeedback, ToastLength};
@@ -326,14 +386,24 @@ impl<'thread> Env<'thread> {
         Ok(LocalInstance(self.owned_ref(owned, delete, "ANativeWindow_toSurface")?))
     }
 
-    /// Prepare this app's own motion-sensor manager token. No sensors
-    /// enabled, no sampling, and no other package names are accepted.
+    /// This app's own sensor manager. No sensor is enabled and nothing is
+    /// sampled until a queue is opened and enabled.
     /// # Safety
     /// context is a live app-owned Android Context in this JNI frame.
     #[cfg(target_os="android")]
-    pub unsafe fn app_motion_sensors(&self,context:NonNull<c_void>)->Result<crate::native::AppMotionSensors,Error>{
+    #[doc(alias = "app_motion_sensors")]
+    #[doc(alias = "SENSOR_SERVICE")]
+    pub unsafe fn sensor_manager(&self,context:NonNull<c_void>)->Result<crate::native::SensorManager,Error>{
         let package=unsafe{self.app_package_name(context)}?;
-        crate::native::AppMotionSensors::own_package(package).map_err(|_|Error::InvalidComponentName)
+        crate::native::SensorManager::own_package(package).map_err(|_|Error::InvalidComponentName)
+    }
+    /// Renamed to [`Env::sensor_manager`].
+    /// # Safety
+    /// Same as [`Env::sensor_manager`].
+    #[cfg(target_os="android")]
+    #[deprecated(note = "renamed to raw::Env::sensor_manager")]
+    pub unsafe fn app_motion_sensors(&self,context:NonNull<c_void>)->Result<crate::native::SensorManager,Error>{
+        unsafe{self.sensor_manager(context)}
     }
 
     /// Read Android's running framework API level (Build.VERSION.SDK_INT).
@@ -537,10 +607,11 @@ pub use java_shared_memory::JavaSharedMemoryError;
 mod java_bitmap;
 #[cfg(target_os = "android")]
 pub use java_bitmap::{AppBitmapError, AppBitmapRgbaRows, AppBitmapRgbaRowsMut};
-#[cfg(target_os = "android")]
+#[cfg(all(feature = "ui", target_os = "android"))]
 pub use widgets::caption_bitmap::{CaptionBitmap, CaptionError, CaptionStyle};
 // Exercise the size limits on the host without the Android JNI adapter.
-#[cfg(all(test, not(target_os = "android")))]
+#[cfg(all(feature = "ui", test, not(target_os = "android")))]
+#[path = "../ui/android/caption_bitmap.rs"]
 mod caption_bitmap;
 #[cfg(target_os = "android")]
 mod visual_media_thumbnail;
@@ -562,18 +633,33 @@ mod java_motion_event;
 #[cfg(target_os = "android")]
 mod java_surface_texture;
 #[cfg(target_os = "android")]
+pub use java_surface_texture::SurfaceTexture;
+#[cfg(target_os = "android")]
+#[allow(deprecated)]
 pub use java_surface_texture::AppSurfaceTextureProducer;
 
-#[cfg(any(target_os = "android", test))]
+#[cfg(all(target_os = "android", any(feature = "ui", feature = "network")))]
+#[path = "framework.rs"]
+mod framework;
+#[cfg(all(target_os = "android", any(feature = "ui", feature = "network")))]
+pub(crate) use framework::VM as PROCESS_VM;
+#[cfg(all(target_os = "android", feature = "network"))]
+#[path = "../network/android.rs"]
+mod network;
+#[cfg(all(target_os = "android", feature = "network"))]
+pub(crate) use network::{inspect_tls, tls_engine};
+
+#[cfg(all(feature = "ui", any(target_os = "android", test)))]
+#[path = "../ui/android/row_layout.rs"]
 mod widget_row_layout;
-#[cfg(any(target_os = "android", test))]
+#[cfg(all(feature = "ui", any(target_os = "android", test)))]
+#[path = "../ui/android/list_count.rs"]
 mod widget_list_count;
-#[cfg(target_os = "android")]
+#[cfg(all(feature = "ui", target_os = "android"))]
+#[path = "../ui/android/widgets.rs"]
 mod widgets;
-#[cfg(target_os = "android")]
-pub(crate) use widgets::network::{inspect_tls, tls_engine};
-#[cfg(target_os = "android")]
+#[cfg(all(feature = "ui", target_os = "android"))]
 pub use widgets::with_ui_env;
-#[cfg(target_os = "android")]
+#[cfg(all(feature = "ui", target_os = "android"))]
 #[doc(hidden)]
 pub use widgets::UiHost;

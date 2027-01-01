@@ -440,6 +440,24 @@ mod tests {
     }
 
     #[test]
+    fn old_names_lead_to_the_renamed_item() {
+        let index = index();
+        for (old, path, new) in [
+            ("share_text", "ui::Ui::share_text", "ui::Ui::send_text"),
+            ("installed_apps", "ui::Ui::installed_apps", "ui::Ui::installed_applications"),
+            ("try_copy", "ui::Ui::try_copy", "ui::Ui::set_primary_clip"),
+            ("VoiceInput", "audio::VoiceInput", "audio::AudioInputStream"),
+            ("Picture", "ui::Picture", "ui::Bitmap"),
+            ("open_settings", "ui::Ui::open_settings", "ui::Ui::start_activity"),
+        ] {
+            assert!(!exists_exactly(&index, path), "{path} is deprecated and must not be listed");
+            let found = search(&index, old).0;
+            let top = found.first().map(|(id, _)| index.items[*id].paths[0].as_str());
+            assert_eq!(top, Some(new), "{old}");
+        }
+    }
+
+    #[test]
     fn purposes_lead_to_the_right_item() {
         let index = index();
         // The CLI recommends exactly the first result. A related callback, a
@@ -447,7 +465,7 @@ mod tests {
         for (query, expected) in [
             ("file picker", "ui::Ui::open_document"),
             ("pick a file and read it", "ui::Ui::open_document"),
-            ("open a file in another app", "ui::Ui::open_shared_file"),
+            ("open a file in another app", "ui::Ui::view_file"),
             ("ACTION_OPEN_DOCUMENT", "ui::Ui::open_document"),
             ("ACTION_CREATE_DOCUMENT", "ui::Ui::create_document_from_file"),
             ("save as", "ui::Ui::create_document_from_file"),
@@ -456,14 +474,14 @@ mod tests {
             ("MediaStore.ACTION_PICK_IMAGES", "ui::Ui::pick_images"),
             ("PickVisualMedia", "ui::Ui::pick_images"),
             ("EXTRA_PICK_IMAGES_IN_ORDER", "ui::Ui::pick_multiple_images"),
-            ("request notification permission", "ui::Ui::request_permission"),
+            ("request notification permission", "ui::Ui::request_permissions"),
             ("post a notification", "ui::Ui::notify"),
         ] {
             let found = search(&index, query).0;
             assert_eq!(found.first().map(|(id, _)| index.items[*id].paths[0].as_str()), Some(expected), "{query}");
         }
         for (query, expected) in [
-            ("record audio", "audio::VoiceInput"),
+            ("record audio", "audio::AudioInputStream"),
             ("audio mixing", "audio::mix_stereo_pcm16"),
             ("join H.264 clips", "native::AvcSequence"),
             ("H.265 metadata", "native::video_clip_window"),

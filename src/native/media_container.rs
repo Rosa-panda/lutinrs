@@ -1,8 +1,8 @@
 //! Direct NDK AAC and AVC container data paths on app-owned regular files.
 //! No paths, network URLs, protected media, append or arbitrary overwrite.
 use super::{
-    AtomicAppFile, AtomicFileCommitError, CodecFormat, CodecPacket, InputResult, MediaCodecError,
-    NativeAudioCodec, NativeAvcSurfaceDecoder, SealedAppMemory,
+    AtomicFile, AtomicFileCommitError, CodecFormat, CodecPacket, InputResult, MediaCodecError,
+    MediaCodec, AvcSurfaceDecoder, SealedAppMemory,
 };
 use crate::raw::android::AssetRegion;
 use core::{
@@ -19,26 +19,10 @@ use std::{
     sync::OnceLock,
 };
 
-/// Whether this Android release supports an explicit final MP4 sample
-/// duration via an empty EOS sample. This is separate from muxer setup.
-pub fn mp4_explicit_track_end_supported() -> bool {
-    static SUPPORTED: OnceLock<bool> = OnceLock::new();
-    *SUPPORTED.get_or_init(|| {
-        type DeviceApiLevel = unsafe extern "C" fn() -> i32;
-        let sdk = super::ndk_symbols::resolve_ndk_table(c"libc.so", |lookup| {
-            let symbol = lookup(c"android_get_device_api_level")?;
-            // SAFETY: exact Bionic API-level getter. Resolve dynamically
-            // because older devices do not export it as a function.
-            Some(unsafe { core::mem::transmute::<*mut c_void, DeviceApiLevel>(symbol.as_ptr()) })
-        });
-        let level = sdk.map_or(-1, |get| unsafe { get() });
-        u32::try_from(level).is_ok_and(|api|
-            !matches!(
-                super::NativeFacility::Mp4ExplicitTrackEnd.eligibility(api, cfg!(target_pointer_width = "64")),
-                super::ApiEligibility::TooOld { .. }
-            )
-        )
-    })
+/// Explicit MP4 track ends via an empty EOS sample are available on all
+/// supported Android releases. This does not test muxer setup.
+pub const fn mp4_explicit_track_end_supported() -> bool {
+    true
 }
 
 #[repr(C)]
@@ -130,8 +114,12 @@ fn sample_size() -> Option<SampleSize> {
     })
 }
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum MediaContainerError {
-    Unsupported,
+    DeviceUnsupported { requires: &'static str },
+    /// Android returned a null handle, without a status code.
+    Unavailable { operation: &'static str },
+    UnsupportedEditLayout,
     InvalidFile,
     InvalidFormat,
     InvalidTrack,
@@ -164,7 +152,25 @@ impl From<MediaCodecError> for MediaContainerError {
 }
 impl core::fmt::Display for MediaContainerError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::DeviceUnsupported { requires } => write!(f, "Use a device that provides {requires}"),
+            Self::Unavailable { operation } => write!(f, "{operation} returned no handle; release unused media resources and check file access before retrying"),
+            Self::UnsupportedEditLayout => f.write_str("The MP4 layout cannot be edited safely; use an AAC track without preroll or re-encode the audio"),
+            Self::InvalidFile => f.write_str("Use a regular file: a nonempty in-bounds range for input or an empty read/write file for output"),
+            Self::InvalidFormat => f.write_str("Check the container and track MIME type; supply matching codec configuration and valid audio or video dimensions"),
+            Self::InvalidTrack => f.write_str("Select an existing track by its zero-based index and read only that track"),
+            Self::InvalidPacket => f.write_str("Write complete samples in timestamp order before ending the track; start AVC with an Annex B sync frame and end after the last sample"),
+            Self::InvalidTimestamp => f.write_str("Seek to a time that fits in signed 64-bit microseconds"),
+            Self::DecoderRequired => f.write_str("Pass an AAC decoder, not an encoder, to queue extracted audio"),
+            Self::NoTrackSelected => f.write_str("Select a track before reading samples or seeking"),
+            Self::AlreadySelected => f.write_str("Open a new extractor to select another track"),
+            Self::EncryptedSample => f.write_str("Use unencrypted media samples"),
+            Self::BufferTooSmall { required } => write!(f, "Retry with at least {required} bytes of sample storage"),
+            Self::Poisoned => f.write_str("Reopen the container after a failed operation; write at least one sample per track before finishing"),
+            Self::Native { operation, code } => write!(f, "{operation} returned {code}; check the file and track format before reopening the container"),
+            Self::Io(error) => write!(f, "Check media file access and available storage: {error}"),
+            Self::Codec(error) => error.fmt(f),
+        }
     }
 }
 impl std::error::Error for MediaContainerError {
@@ -336,7 +342,7 @@ impl<const N: usize> Mp4Writer<N> {
         validate()?;
         file.seek(SeekFrom::Start(0))?;
         let raw = NonNull::new(unsafe { AMediaMuxer_new(file.as_raw_fd(), 0) })
-            .ok_or(MediaContainerError::Unsupported)?;
+            .ok_or(MediaContainerError::Unavailable { operation: "AMediaMuxer_new" })?;
         let mut result = Self {
             raw: Some(raw),
             file: Some(file),
@@ -443,9 +449,6 @@ impl<const N: usize> Mp4Writer<N> {
         if self.ended[slot] || self.last_time[slot].is_none_or(|last| end_time_us <= last) {
             return Err(MediaContainerError::InvalidPacket);
         }
-        if !mp4_explicit_track_end_supported() {
-            return Err(MediaContainerError::Unsupported);
-        }
         let info = SampleBufferInfo {
             offset: 0,
             size: 0,
@@ -502,6 +505,7 @@ impl<const N: usize> Drop for Mp4Writer<N> {
 
 /// The atomic container could not finalize or the local file publication failed.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum AtomicAacError {
     Finalize(MediaContainerError),
     Publish(AtomicFileCommitError),
@@ -510,7 +514,7 @@ impl core::fmt::Display for AtomicAacError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Finalize(error) => write!(f, "AAC container not published: {error}"),
-            Self::Publish(error) => error.fmt(f),
+            Self::Publish(error) => write!(f, "Check storage and verify the target before retrying: {error}"),
         }
     }
 }
@@ -530,7 +534,7 @@ impl std::error::Error for AtomicAacError {
 pub struct AtomicAacMp4Muxer<'directory> {
     // Drop the native writer before unlinking the still-private stage.
     muxer: AacMp4Muxer,
-    stage: AtomicAppFile<'directory>,
+    stage: AtomicFile<'directory>,
 }
 impl<'directory> AtomicAacMp4Muxer<'directory> {
     pub fn new(
@@ -538,7 +542,7 @@ impl<'directory> AtomicAacMp4Muxer<'directory> {
         target: &OsStr,
         format: &CodecFormat,
     ) -> Result<Self, MediaContainerError> {
-        let stage = AtomicAppFile::begin(directory, target)?;
+        let stage = AtomicFile::begin(directory, target)?;
         let muxer = AacMp4Muxer::new(stage.try_clone_staging_file()?, format)?;
         Ok(Self { muxer, stage })
     }
@@ -570,9 +574,10 @@ impl<'directory> AtomicAacMp4Muxer<'directory> {
 /// An uncommitted, app-local AVC MP4 that publishes only on native finalize.
 pub struct AtomicAvcMp4Muxer<'directory> {
     muxer: AvcMp4Muxer,
-    stage: AtomicAppFile<'directory>,
+    stage: AtomicFile<'directory>,
 }
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum AtomicAvcError {
     Finalize(MediaContainerError),
     Publish(AtomicFileCommitError),
@@ -581,7 +586,7 @@ impl core::fmt::Display for AtomicAvcError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Finalize(error) => write!(f, "AVC container not published: {error}"),
-            Self::Publish(error) => error.fmt(f),
+            Self::Publish(error) => write!(f, "Check storage and verify the target before retrying: {error}"),
         }
     }
 }
@@ -619,7 +624,7 @@ impl<'directory> AtomicAvcMp4Muxer<'directory> {
         format: &CodecFormat,
         orientation: Option<Mp4VideoOrientation>,
     ) -> Result<Self, MediaContainerError> {
-        let stage = AtomicAppFile::begin(directory, target)?;
+        let stage = AtomicFile::begin(directory, target)?;
         let file = stage.try_clone_staging_file()?;
         let muxer = match orientation {
             Some(orientation) => AvcMp4Muxer::new_with_orientation(file, format, orientation)?,
@@ -662,7 +667,7 @@ impl<'directory> AtomicAvcMp4Muxer<'directory> {
 /// Rust. Both must have samples before successful atomic publication.
 pub struct AtomicAvcAacMp4Muxer<'directory> {
     writer: Mp4Writer<2>,
-    stage: AtomicAppFile<'directory>,
+    stage: AtomicFile<'directory>,
 }
 impl<'directory> AtomicAvcAacMp4Muxer<'directory> {
     pub fn new(
@@ -693,7 +698,7 @@ impl<'directory> AtomicAvcAacMp4Muxer<'directory> {
         audio: &CodecFormat,
         orientation: Option<Mp4VideoOrientation>,
     ) -> Result<Self, MediaContainerError> {
-        let stage = AtomicAppFile::begin(directory, target)?;
+        let stage = AtomicFile::begin(directory, target)?;
         let writer = Mp4Writer::open(stage.try_clone_staging_file()?, [video, audio], orientation, || {
             valid_avc_format(video)?;
             valid_aac_format(audio)
@@ -770,7 +775,7 @@ impl<'directory> AtomicAvcAacMp4Muxer<'directory> {
         if !super::aac_export::edit::apply(&mut file, delay_us, duration_us)
             .map_err(|e| AtomicAvcError::Finalize(e.into()))?
         {
-            return Err(AtomicAvcError::Finalize(MediaContainerError::Unsupported));
+            return Err(AtomicAvcError::Finalize(MediaContainerError::UnsupportedEditLayout));
         }
         verify(file).map_err(|e| AtomicAvcError::Finalize(e.into()))?;
         stage.commit().map_err(AtomicAvcError::Publish)
@@ -929,7 +934,7 @@ impl AacMediaExtractor {
     /// refused with `InvalidPacket`; `decode_aac_pcm16` rebases instead.
     pub fn queue_sample(
         &mut self,
-        decoder: &mut NativeAudioCodec,
+        decoder: &mut MediaCodec,
         wait: std::time::Duration,
     ) -> Result<AacDecodeInput, MediaContainerError> {
         self.queue_sample_from(decoder, 0, wait)
@@ -939,7 +944,7 @@ impl AacMediaExtractor {
     // them negative PTS. Only the decoder timeline is rebased, in us.
     pub(super) fn queue_sample_from(
         &mut self,
-        decoder: &mut NativeAudioCodec,
+        decoder: &mut MediaCodec,
         origin_us: i64,
         wait: std::time::Duration,
     ) -> Result<AacDecodeInput, MediaContainerError> {
@@ -1051,7 +1056,7 @@ impl AvcMediaExtractor {
         index: usize,
         window: &'window mut super::NativeWindow,
         component: Option<&core::ffi::CStr>,
-    ) -> Result<NativeAvcSurfaceDecoder<'window>, MediaContainerError> {
+    ) -> Result<AvcSurfaceDecoder<'window>, MediaContainerError> {
         if self.0.poisoned {
             return Err(MediaContainerError::Poisoned);
         }
@@ -1061,8 +1066,8 @@ impl AvcMediaExtractor {
             self.select_avc_track(index)?
         };
         Ok(match component {
-            Some(name) => NativeAvcSurfaceDecoder::from_track_format_by_name(window, &format, name)?,
-            None => NativeAvcSurfaceDecoder::from_track_format(window, &format)?,
+            Some(name) => AvcSurfaceDecoder::from_track_format_by_name(window, &format, name)?,
+            None => AvcSurfaceDecoder::from_track_format(window, &format)?,
         })
     }
 
@@ -1107,7 +1112,7 @@ impl AvcMediaExtractor {
     /// with `InvalidPacket` without consuming it or poisoning the source.
     pub fn queue_sample(
         &mut self,
-        decoder: &mut NativeAvcSurfaceDecoder<'_>,
+        decoder: &mut AvcSurfaceDecoder<'_>,
         wait: std::time::Duration,
     ) -> Result<AvcDecodeInput, MediaContainerError> {
         self.queue_sample_from(decoder, 0, wait)
@@ -1116,7 +1121,7 @@ impl AvcMediaExtractor {
     // As for AAC, only decoder input and the returned copy are rebased.
     pub(super) fn queue_sample_from(
         &mut self,
-        decoder: &mut NativeAvcSurfaceDecoder<'_>,
+        decoder: &mut AvcSurfaceDecoder<'_>,
         origin_us: i64,
         wait: std::time::Duration,
     ) -> Result<AvcDecodeInput, MediaContainerError> {
@@ -1192,9 +1197,11 @@ impl RegularMediaExtractor {
     }
 
     fn open(file: File, extent: ExtractorExtent) -> Result<Self, MediaContainerError> {
-        let get_size = sample_size().ok_or(MediaContainerError::Unsupported)?;
+        let get_size = sample_size().ok_or(MediaContainerError::DeviceUnsupported {
+            requires: "AMediaExtractor_getSampleSize (libmediandk.so)",
+        })?;
         let raw = NonNull::new(unsafe { AMediaExtractor_new() })
-            .ok_or(MediaContainerError::Unsupported)?;
+            .ok_or(MediaContainerError::Unavailable { operation: "AMediaExtractor_new" })?;
         let mut result = Self {
             raw,
             file,

@@ -7,6 +7,7 @@ const MAX_UTF16_UNITS: usize = 16_384;
 pub struct FontText<'text>(&'text [u16]);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FontTextError {
     Empty,
     TooLong,
@@ -172,7 +173,13 @@ impl<'text> FontText<'text> {
 
 impl core::fmt::Display for FontTextError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::Empty => f.write_str("Pass nonempty text"),
+            Self::TooLong => f.write_str("Split the text into runs of at most 16,384 UTF-16 units"),
+            Self::InvalidUtf16 => f.write_str("Pass valid UTF-16 with no unpaired surrogates"),
+            Self::InvalidNativeRun => f.write_str("Android reported a font run length that does not fit the text; stop matching this text"),
+            Self::OutputTooSmall { required_units } => write!(f, "Pass a scratch buffer of at least {required_units} UTF-16 units"),
+        }
     }
 }
 impl std::error::Error for FontTextError {}

@@ -3,7 +3,7 @@ use core::{ffi::c_void, marker::PhantomData, ptr::NonNull};
 use lutin_android_bridge::audio::{AudioMediaClock, PlaybackTimestamp};
 use lutin_android_bridge::native::{
     AppYuvReader, HardwareBuffer, HardwareBufferUsage, PixelFormat, AvcDecodeInput, AvcMediaExtractor, AvcSurfaceConfig, AvcSyncSeek, InputResult, MediaCodecError,
-    NativeAvcSurfaceDecoder, NativeSyncFence, NativeWindow, SurfaceVideoOutput, SyncFenceStatus, TimerClock, TimerDeadline, Yuv420View, YuvCrop, YuvRgbaMatrix,
+    AvcSurfaceDecoder, SyncFence, NativeWindow, SurfaceVideoOutput, SyncFenceStatus, TimerClock, TimerDeadline, Yuv420View, YuvCrop, YuvRgbaMatrix,
 };
 use std::time::{Duration, Instant};
 
@@ -199,7 +199,7 @@ pub(super) struct FixtureDecoders {
     pub(super) pixels: Option<&'static core::ffi::CStr>,
 }
 
-pub fn verify(completed_release_fence: Option<NativeSyncFence>, decoders: FixtureDecoders) -> Result<(), String> {
+pub fn verify(completed_release_fence: Option<SyncFence>, decoders: FixtureDecoders) -> Result<(), String> {
     std::thread::spawn(move || fixture(completed_release_fence, decoders))
         .join()
         .map_err(|_| "AVC fixture worker panicked".to_owned())?
@@ -231,7 +231,7 @@ fn offscreen_with_format(width: i32, height: i32, format: i32) -> Result<(Fixtur
     Ok((reader, window))
 }
 
-fn fixture(completed_release_fence: Option<NativeSyncFence>, decoders: FixtureDecoders) -> Result<(), String> {
+fn fixture(completed_release_fence: Option<SyncFence>, decoders: FixtureDecoders) -> Result<(), String> {
     let mut reader = AppYuvReader::new(AVC_SIDE, AVC_SIDE, 2).map_err(|e| format!("owned YUV reader: {e:?}"))?;
     let (window, mut consumer) = reader.split();
     let mut removals = consumer.attach_buffer_removals().map_err(|e| format!("YUV removals: {e:?}"))?;
@@ -256,12 +256,12 @@ fn fixture(completed_release_fence: Option<NativeSyncFence>, decoders: FixtureDe
         pps: PPS,
     };
     let mut decoder = match decoders.pixels {
-        Some(name) => NativeAvcSurfaceDecoder::new_by_name(window, config, name),
-        None => NativeAvcSurfaceDecoder::new(window, config),
+        Some(name) => AvcSurfaceDecoder::new_by_name(window, config, name),
+        None => AvcSurfaceDecoder::new(window, config),
     }.map_err(|e| e.to_string())?;
     let mut render_reports = match decoder.observe_rendered_frames() {
         Ok(reports) => Some(reports),
-        Err(lutin_android_bridge::native::MediaCodecError::RenderObservationUnsupported) => None,
+        Err(MediaCodecError::DeviceUnsupported { .. }) => None,
         Err(error) => return Err(error.to_string()),
     };
     let input = [(FRAME_A, 100_000), (FRAME_B, 300_000)];
@@ -445,8 +445,8 @@ fn fixture(completed_release_fence: Option<NativeSyncFence>, decoders: FixtureDe
         log::info!("LutinRS verified native codec render-time report and observer retirement");
     }
     decoder.close().map_err(|e| e.to_string())?;
-    use lutin_android_bridge::native::{FdInterest, NativeLooper, PollEvent};
-    let mut looper = NativeLooper::prepare().map_err(|e| e.to_string())?;
+    use lutin_android_bridge::native::{FdInterest, Looper, PollEvent};
+    let mut looper = Looper::prepare().map_err(|e| e.to_string())?;
     let token = looper
         .register(removals.try_clone_poll_fd().map_err(|e| e.to_string())?, FdInterest::Read)
         .map_err(|e| format!("YUV removal descriptor: {e:?}"))?;
@@ -509,8 +509,8 @@ fn verify_async_cancellation(component: Option<&core::ffi::CStr>) -> Result<(), 
         width: AVC_SIDE as u32, height: AVC_SIDE as u32, sps: SPS, pps: PPS,
     };
     let mut decoder = match component {
-        Some(name) => NativeAvcSurfaceDecoder::new_by_name(window, config, name),
-        None => NativeAvcSurfaceDecoder::new(window, config),
+        Some(name) => AvcSurfaceDecoder::new_by_name(window, config, name),
+        None => AvcSurfaceDecoder::new(window, config),
     }.map_err(|e| e.to_string())?;
     if let Some(expected) = component {
         let actual = decoder.component_name().map_err(|e| e.to_string())?
@@ -817,7 +817,7 @@ fn verify_sealed_avc(
 
 fn verify_seek_resume(
     extractor: &mut AvcMediaExtractor,
-    decoder: &mut NativeAvcSurfaceDecoder<'_>,
+    decoder: &mut AvcSurfaceDecoder<'_>,
     reader: &FixtureReader,
 ) -> Result<(), String> {
     decoder.flush_for_seek().map_err(|e| e.to_string())?;
@@ -986,14 +986,9 @@ pub fn verify_atomic_mux(cache: &std::path::Path) -> Result<(), Box<dyn std::err
     if !matches!(muxer.end_at(last_time), Err(MediaContainerError::InvalidPacket)) {
         return Err("AVC mux accepted a zero-duration last sample".into());
     }
-    let explicit = lutin_android_bridge::native::mp4_explicit_track_end_supported();
-    if explicit {
-        muxer.end_at(video_end)?;
-        if !matches!(muxer.end_at(video_end + 1), Err(MediaContainerError::InvalidPacket)) {
-            return Err("AVC mux accepted a duplicate end marker".into());
-        }
-    } else if !matches!(muxer.end_at(video_end), Err(MediaContainerError::Unsupported)) {
-        return Err("AVC mux did not refuse explicit timing on the old implementation".into());
+    muxer.end_at(video_end)?;
+    if !matches!(muxer.end_at(video_end + 1), Err(MediaContainerError::InvalidPacket)) {
+        return Err("AVC mux accepted a duplicate end marker".into());
     }
     if fs::read(&target_path)? != PREVIOUS {
         return Err("AVC output published before finalization".into());
@@ -1012,13 +1007,11 @@ pub fn verify_atomic_mux(cache: &std::path::Path) -> Result<(), Box<dyn std::err
     if exported.int(c"rotation-degrees") != Some(90) {
         return Err("AVC MP4 did not retain its 90-degree playback matrix".into());
     }
-    if explicit {
-        let duration = exported.reported_duration()?.ok_or("AVC MP4 is missing track duration")?;
-        if duration.as_micros().abs_diff(u128::try_from(video_end - first_time)?) > 34 {
-            return Err("AVC MP4 did not retain the requested final sample duration".into());
-        }
-        log::info!("LutinRS verified explicit MP4 track end after API gating");
+    let duration = exported.reported_duration()?.ok_or("AVC MP4 is missing track duration")?;
+    if duration.as_micros().abs_diff(u128::try_from(video_end - first_time)?) > 34 {
+        return Err("AVC MP4 did not retain the requested final sample duration".into());
     }
+    log::info!("LutinRS verified explicit MP4 track end after API gating");
     let mut first_input = None;
     let mut first_output = None;
     for (input, expected) in &samples {
@@ -1139,21 +1132,11 @@ pub fn verify_atomic_paired_mux(
     let last_audio = i64::try_from(audio.last().ok_or("missing audio sample")?.1 - audio_base)?;
     let video_end = last_video.checked_add(190_000).ok_or("invalid video tail")?;
     let audio_end = last_audio.checked_add(64_000).ok_or("invalid audio tail")?;
-    let explicit = lutin_android_bridge::native::mp4_explicit_track_end_supported();
-    if explicit {
-        muxer.end_video_at(video_end)?;
-        if muxer.write_video_sample(&video[0].0, video_end + 1, true).is_ok() {
-            return Err("paired video accepted a sample after its end marker".into());
-        }
-        muxer.end_audio_at(audio_end)?;
-    } else {
-        use lutin_android_bridge::native::MediaContainerError;
-        if !matches!(muxer.end_video_at(video_end), Err(MediaContainerError::Unsupported))
-            || !matches!(muxer.end_audio_at(audio_end), Err(MediaContainerError::Unsupported))
-        {
-            return Err("paired mux did not refuse explicit timing on the old implementation".into());
-        }
+    muxer.end_video_at(video_end)?;
+    if muxer.write_video_sample(&video[0].0, video_end + 1, true).is_ok() {
+        return Err("paired video accepted a sample after its end marker".into());
     }
+    muxer.end_audio_at(audio_end)?;
     if fs::read(&target)? != PRIOR {
         return Err("paired output visible before finalization".into());
     }
@@ -1177,15 +1160,13 @@ pub fn verify_atomic_paired_mux(
     if audio_format.int(c"rotation-degrees").is_some_and(|degrees| degrees != 0) {
         return Err("paired MP4 attached video rotation to the AAC track".into());
     }
-    if explicit {
-        for (format, end) in [(video_format, video_end), (audio_format, audio_end)] {
-            let duration = format.reported_duration()?.ok_or("paired MP4 is missing track duration")?;
-            if duration.as_micros().abs_diff(u128::try_from(end)?) > 34 {
-                return Err("paired MP4 changed an explicit independent track duration".into());
-            }
+    for (format, end) in [(video_format, video_end), (audio_format, audio_end)] {
+        let duration = format.reported_duration()?.ok_or("paired MP4 is missing track duration")?;
+        if duration.as_micros().abs_diff(u128::try_from(end)?) > 34 {
+            return Err("paired MP4 changed an explicit independent track duration".into());
         }
-        log::info!("LutinRS verified explicit MP4 track end after API gating");
     }
+    log::info!("LutinRS verified explicit MP4 track end after API gating");
     for (bytes, expected) in &video {
         let actual = video_out
             .read_sample(&mut scratch)?
@@ -1392,7 +1373,7 @@ fn verify_p010_reader_preflight() -> Result<(), String> {
     }
     let mut reader = match AppYuvReader::new_p010(32, 32, 2, color) {
         Ok(reader) => reader,
-        Err(YuvReaderError::FormatApiUnavailable) => {
+        Err(YuvReaderError::DeviceUnsupported { .. }) => {
             log::info!("LutinRS P010 image-reader format API is not exposed by this runtime");
             return Ok(());
         }
@@ -1558,7 +1539,7 @@ fn check_decoded_codec_sdr(cache: &std::path::Path) -> Result<(), i32> {
     let mut extractor = regular_probe_extractor(cache, MP4)?;
     let format = extractor.select_avc_track(0).map_err(|_| 2)?;
     let (reader, mut window) = offscreen().map_err(|_| 3)?;
-    let mut decoder = NativeAvcSurfaceDecoder::from_track_format(&mut window, &format)
+    let mut decoder = AvcSurfaceDecoder::from_track_format(&mut window, &format)
         .map_err(|_| 3)?;
     let limit = Instant::now() + Duration::from_secs(3);
     let mut input_ended = false;

@@ -147,7 +147,9 @@ impl RgbaColorTag {
 }
 
 fn image_color_tag(slot: &ImageSlot<'_>) -> Result<RgbaColorTag, ImageQueueError> {
-    let get = get_data_space_api().ok_or(ImageQueueError::ColorTagUnavailable)?;
+    let get = get_data_space_api().ok_or(ImageQueueError::DeviceUnsupported {
+        requires: "AImage_getDataSpace (Android 14, API 34)",
+    })?;
     let mut raw = 0;
     // SAFETY: the slot keeps this exact owned image live.
     status("AImage_getDataSpace", unsafe {
@@ -157,13 +159,14 @@ fn image_color_tag(slot: &ImageSlot<'_>) -> Result<RgbaColorTag, ImageQueueError
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ImageQueueError {
     InvalidConfig,
     InvalidFrame,
     MissingInitialFrame,
     DamageRequiresLosslessQueue,
     InvalidColorTag,
-    ColorTagUnavailable,
+    DeviceUnsupported { requires: &'static str },
     QueueFull,
     OutstandingImage,
     ReadinessAlreadyAttached,
@@ -180,13 +183,29 @@ impl From<WindowError> for ImageQueueError {
 }
 impl core::fmt::Display for ImageQueueError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::InvalidConfig => f.write_str("Pass a width and height greater than zero and a max image count from 1 to 64"),
+            Self::InvalidFrame => f.write_str("Write a frame that matches the queue's width, height and format"),
+            Self::MissingInitialFrame => f.write_str("Submit a full first frame before submitting damage-only frames"),
+            Self::DamageRequiresLosslessQueue => f.write_str("Damage-only frames need a lossless queue; create the queue in lossless mode or submit full frames"),
+            Self::InvalidColorTag => f.write_str("Pass a color tag this queue's format supports"),
+            Self::DeviceUnsupported { requires } => write!(f, "This device lacks {requires}; every Android 15 device has it, so report this device as unsupported"),
+            Self::QueueFull => f.write_str("All images are in use; release an image before acquiring another"),
+            Self::OutstandingImage => f.write_str("Drop the current image guard before acquiring the next image"),
+            Self::ReadinessAlreadyAttached => f.write_str("This queue already has a readiness listener; drop it before attaching another"),
+            Self::ReadinessUnavailable => f.write_str("The readiness registry is unusable (a thread panicked while holding it, or IDs ran out); restart the process"),
+            Self::ReadinessIo(Some(code)) => write!(f, "The readiness event fd failed (errno {code}); recreate the queue"),
+            Self::ReadinessIo(None) => f.write_str("The readiness event fd failed; recreate the queue"),
+            Self::Poisoned => f.write_str("A previous call on this queue failed and left it unusable; drop it and create a new queue"),
+            Self::Native { operation, code } => write!(f, "{operation} failed with media status {code}; recreate the queue"),
+            Self::Window(error) => core::fmt::Display::fmt(error, f),
+        }
     }
 }
 impl std::error::Error for ImageQueueError {}
 fn color_window_error(error: WindowError) -> ImageQueueError {
     match error {
-        WindowError::DataSpaceUnsupported => ImageQueueError::ColorTagUnavailable,
+        WindowError::DeviceUnsupported { requires } => ImageQueueError::DeviceUnsupported { requires },
         WindowError::Poisoned => ImageQueueError::Poisoned,
         WindowError::Native { operation, code } => ImageQueueError::Native { operation, code },
         other => ImageQueueError::Window(other),
@@ -376,7 +395,7 @@ impl AppRgbaQueue {
             Ok(())
         }
     }
-    /// Attach color interpretation to future buffers (Android API 28+).
+    /// Attach color interpretation to future buffers.
     /// The queue must be drained. Bytes are not converted: initialize a
     /// full frame in the matching color space before requesting damage.
     pub fn set_color_tag(&mut self, tag: RgbaColorTag) -> Result<(), ImageQueueError> {
@@ -392,7 +411,7 @@ impl AppRgbaQueue {
         Ok(())
     }
 
-    /// Query the native producer's current setting (API 28+). This is not
+    /// Query the native producer's current setting. This is not
     /// the value reported by the separate AImageReader consumer API.
     pub fn producer_color_tag(&self) -> Result<RgbaColorTag, ImageQueueError> {
         let tag = self.producer.as_ref().ok_or(ImageQueueError::Poisoned)?
@@ -400,7 +419,7 @@ impl AppRgbaQueue {
         Ok(RgbaColorTag::from_raw(tag.raw()))
     }
 
-    /// Read this queue's native consumer default dataspace (API 34+).
+    /// Read this queue's native consumer default dataspace.
     ///
     /// The result is not the producer override or a particular image's tag.
     /// A reported unspecified or unrecognized tag is preserved. This call
@@ -691,7 +710,7 @@ impl<'queue> AppRgbaFrame<'queue> {
         self.info
     }
 
-    /// Query Android's AImage dataspace report (API 34+), without mapping
+    /// Query Android's AImage dataspace report, without mapping
     /// CPU pixels. Some implementations derive it from the reader format,
     /// independently of the producer tag. An absent API is not `Unspecified`.
     pub fn reported_color_tag(&self) -> Result<RgbaColorTag, ImageQueueError> {

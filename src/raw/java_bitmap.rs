@@ -291,7 +291,7 @@ impl Env<'_> {
     }
 
     /// Retain an independent metadata-only reference to the allocation
-    /// behind an app-supplied hardware Bitmap (API 30+). Does not lock
+    /// behind an app-supplied hardware Bitmap. Does not lock
     /// pixels, import to GPU, or retain the Java Bitmap or its ColorSpace.
     ///
     /// # Safety

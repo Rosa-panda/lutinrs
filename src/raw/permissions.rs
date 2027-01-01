@@ -19,7 +19,7 @@ pub enum PermissionState {
     Other(i32),
 }
 
-fn permission_name(name: &str) -> bool {
+pub(crate) fn permission_name(name: &str) -> bool {
     name.contains('.')
         && name.split('.').all(|part| {
             let mut bytes = part.bytes();
@@ -35,28 +35,13 @@ fn permission_name(name: &str) -> bool {
 pub struct VisualMediaPermissions {
     pub images: PermissionState,
     pub video: PermissionState,
-    /// None on API 33, which has no selected-photo permission.
-    pub user_selected: Option<PermissionState>,
+    /// READ_MEDIA_VISUAL_USER_SELECTED, independent of full image/video access.
+    pub user_selected: PermissionState,
 }
 
 const VISUAL_IMAGES: &str = "android.permission.READ_MEDIA_IMAGES";
 const VISUAL_VIDEO: &str = "android.permission.READ_MEDIA_VIDEO";
 const VISUAL_SELECTED: &str = "android.permission.READ_MEDIA_VISUAL_USER_SELECTED";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum VisualPermissionLayout {
-    Unavailable,
-    MediaTypes,
-    MediaTypesAndSelection,
-}
-
-const fn visual_permission_layout(api: i32) -> VisualPermissionLayout {
-    match api {
-        ..=32 => VisualPermissionLayout::Unavailable,
-        33 => VisualPermissionLayout::MediaTypes,
-        _ => VisualPermissionLayout::MediaTypesAndSelection,
-    }
-}
 
 impl Env<'_> {
     /// Check only the supplied app Context's own current permission state.
@@ -76,8 +61,7 @@ impl Env<'_> {
     }
 
     /// Query the app's image and video permissions independently, plus
-    /// the shared selected-visual-media permission on Android 14+.
-    /// Returns None below API 33 without querying these permissions.
+    /// the shared selected-visual-media permission.
     ///
     /// These sequential observations are not atomic and do not enumerate
     /// or guarantee access to any item. In Android's legacy compatibility
@@ -91,22 +75,11 @@ impl Env<'_> {
     pub unsafe fn self_visual_media_permissions(
         &self,
         context: NonNull<c_void>,
-    ) -> Result<Option<VisualMediaPermissions>, Error> {
-        match visual_permission_layout(self.android_api_level()?) {
-            VisualPermissionLayout::Unavailable => Ok(None),
-            VisualPermissionLayout::MediaTypes => {
-                let [images, video] = unsafe {
-                    self.check_self_permissions(context, [VISUAL_IMAGES, VISUAL_VIDEO])
-                }?;
-                Ok(Some(VisualMediaPermissions { images, video, user_selected: None }))
-            }
-            VisualPermissionLayout::MediaTypesAndSelection => {
-                let [images, video, user_selected] = unsafe {
-                    self.check_self_permissions(context, [VISUAL_IMAGES, VISUAL_VIDEO, VISUAL_SELECTED])
-                }?;
-                Ok(Some(VisualMediaPermissions { images, video, user_selected: Some(user_selected) }))
-            }
-        }
+    ) -> Result<VisualMediaPermissions, Error> {
+        let [images, video, user_selected] = unsafe {
+            self.check_self_permissions(context, [VISUAL_IMAGES, VISUAL_VIDEO, VISUAL_SELECTED])
+        }?;
+        Ok(VisualMediaPermissions { images, video, user_selected })
     }
 
     // The caller supplies a live Context and already validated names. All
@@ -146,16 +119,6 @@ impl Env<'_> {
             };
         }
         Ok(result)
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn visual_permission_layout_covers_android_13_and_14_boundaries() {
-    use VisualPermissionLayout::{MediaTypes, MediaTypesAndSelection, Unavailable};
-    for (api, expected) in [(26, Unavailable), (32, Unavailable), (33, MediaTypes),
-            (34, MediaTypesAndSelection), (35, MediaTypesAndSelection)] {
-        assert_eq!(visual_permission_layout(api), expected);
     }
 }
 

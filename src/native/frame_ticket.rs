@@ -1,6 +1,8 @@
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum FrameError {
     NoLooper,
+    DeviceUnsupported { requires: &'static str },
     Unavailable,
     Busy,
     TokenExhausted,
@@ -10,7 +12,16 @@ pub enum FrameError {
 }
 impl core::fmt::Display for FrameError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::NoLooper => f.write_str("Call from a thread that has an ALooper (the UI thread, or a thread you prepared a Looper on)"),
+            Self::DeviceUnsupported { requires } => write!(f, "This device's libandroid.so lacks {requires}; every Android 15 device has it, so report this device as unsupported"),
+            Self::Unavailable => f.write_str("The thread's AChoreographer could not be used: no instance, the thread is exiting, or a Java exception was pending; call from a live looper thread with no pending exception"),
+            Self::Busy => f.write_str("A frame callback is already pending on this thread; wait for it or drop its ticket before requesting another"),
+            Self::TokenExhausted => f.write_str("This thread used up its frame callback IDs; continue on a new thread"),
+            Self::Stale => f.write_str("This frame ticket was already read or replaced; request a new frame"),
+            Self::InvalidTimestamp => f.write_str("Android reported a negative frame time; skip this frame"),
+            Self::InvalidTimeline => f.write_str("Android reported malformed frame timelines; skip this frame's timeline data"),
+        }
     }
 }
 impl std::error::Error for FrameError {}

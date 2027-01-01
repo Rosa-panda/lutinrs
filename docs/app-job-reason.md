@@ -1,6 +1,6 @@
 # App-owned job pending reason
 
-From API 34, pass the exact app-owned JobScheduler reference to
+Pass the exact app-owned JobScheduler reference to
 `Env::app_job_pending_reason`. This respects namespaces: identical IDs
 in different scheduler instances need not refer to the same job.
 Android reports one reason at the instant of the query. Missing,

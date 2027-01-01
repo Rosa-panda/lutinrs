@@ -116,6 +116,7 @@ unsafe extern "C" fn closed(token: Handle, _: Handle) {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RecordingError {
     InvalidConfiguration,
     Unavailable,
@@ -126,7 +127,11 @@ pub enum RecordingError {
 }
 impl core::fmt::Display for RecordingError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "camera recording: {self:?}")
+        match self {
+            Self::InvalidConfiguration => f.write_str("Pass a nonempty camera ID, a window that is not poisoned, and a frame rate range of 1..=120 fps with minimum <= maximum"),
+            Self::Unavailable => f.write_str("Android returned no camera object; check the CAMERA grant, close other apps using the camera, and retry"),
+            Self::Native { operation, status } => write!(f, "{operation} returned camera status {status}; check the CAMERA grant and that the camera ID exists, then retry"),
+        }
     }
 }
 impl std::error::Error for RecordingError {}
@@ -200,7 +205,7 @@ impl<'window> CameraRecording<'window> {
     /// Starts live capture immediately. Needs the CAMERA permission granted
     /// (Android checks it while the app is in the foreground or runs a camera
     /// foreground service), a camera id and the input window from
-    /// `NativeAvcSurfaceEncoder::split`. Use a worker thread. Does not request
+    /// `AvcSurfaceEncoder::split`. Use a worker thread. Does not request
     /// permissions, write a file, record audio or start a service.
     pub fn start(
         camera_id: &CStr,

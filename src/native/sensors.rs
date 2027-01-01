@@ -7,7 +7,7 @@ pub use proximity::{AmbientLightSensorQueue, AmbientTemperatureSensorQueue, Humi
 use super::sensor_types::{motion_metadata_source, SensorEpoch};
 use super::{
     FdToken, LatestMotionBatch, LoopError, MotionAccuracy, MotionSample, MotionSampleWithAccuracy, MotionSampling,
-    MotionSensor, MotionSensorCapabilities, MotionSensorProperties, NativeLooper, PollOutcome, SensorBatch, SensorError,
+    MotionSensor, MotionSensorCapabilities, MotionSensorProperties, Looper, PollOutcome, SensorBatch, SensorError,
     SharedMemory, SharedMemoryError, TimerClock,
 };
 use core::{
@@ -169,6 +169,7 @@ const DIRECT_HARDWARE_BUFFER: i32 = 2;
 const MAX_DIRECT_RECORDS: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DirectMotionChannelError {
     InvalidCapacity,
     ManagerUnavailable,
@@ -179,7 +180,14 @@ pub enum DirectMotionChannelError {
 }
 impl core::fmt::Display for DirectMotionChannelError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::InvalidCapacity => f.write_str("Pass a direct channel record capacity from 1 to 4096"),
+            Self::ManagerUnavailable => f.write_str("Android returned no sensor manager for this app; call from the app's own process"),
+            Self::SensorUnavailable => f.write_str("This device has no default sensor of this kind; run without it"),
+            Self::Memory(error) => core::fmt::Display::fmt(error, f),
+            Self::Native(code) => write!(f, "Creating the direct sensor channel failed with code {code}; this sensor does not support direct channels, so use a sensor queue"),
+            Self::InvalidNativeChannel => f.write_str("Android returned channel ID 0; use a sensor queue instead"),
+        }
     }
 }
 impl std::error::Error for DirectMotionChannelError {}
@@ -211,12 +219,20 @@ impl Drop for DirectMotionChannel {
     }
 }
 
-/// App package binding derived from its own Android Context; no arbitrary
-/// package names or cross-app queries. Create the actual queue on its
-/// dedicated native worker only during an explicit app feature.
-pub struct AppMotionSensors {
+/// This app's Android sensor manager (`ASensorManager`), from
+/// [`raw::Env::sensor_manager`](crate::raw::Env::sensor_manager). Check a
+/// sensor with `preflight` or `*_properties`, then open its queue with the
+/// matching `open_*` method (accelerometer and gyroscope share `open`). Each
+/// queue has its own sample type, so a reading cannot be mixed up with
+/// another sensor's. Create the queue on its native Looper thread.
+#[doc(alias = "AppMotionSensors")]
+#[doc(alias = "ASensorManager")]
+pub struct SensorManager {
     package: CString,
 }
+/// Renamed to [`SensorManager`].
+#[deprecated(note = "renamed to native::SensorManager")]
+pub type AppMotionSensors = SensorManager;
 /// Select the platform default or an exact wake-up class for a motion sensor.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum MotionSensorSelection {
@@ -255,7 +271,7 @@ pub struct MotionSensorPreflight {
     pub properties: MotionSensorProperties,
 }
 
-impl AppMotionSensors {
+impl SensorManager {
     /// Probe a motion sensor without opening a Looper, queue or direct
     /// channel. None means no sensor matches that type and wake class.
     /// The snapshot does not prove permission, measured rate or delivery.
@@ -317,7 +333,7 @@ impl AppMotionSensors {
     /// Open an empty motion queue; explicit enable remains separate.
     pub fn open<'owner>(
         &self,
-        owner: &'owner mut NativeLooper,
+        owner: &'owner mut Looper,
     ) -> Result<MotionSensorQueue<'owner>, SensorError> {
         let (manager, queue, token) = self.open_raw_queue(owner)?;
         Ok(MotionSensorQueue {
@@ -338,7 +354,7 @@ impl AppMotionSensors {
 
     fn open_raw_queue(
         &self,
-        owner: &mut NativeLooper,
+        owner: &mut Looper,
     ) -> Result<(NonNull<Manager>, NonNull<Queue>, FdToken), SensorError> {
         let manager = self.app_manager()?;
         let token = owner.add_sensor_token().map_err(|_| SensorError::TokenExhausted)?;
@@ -358,7 +374,7 @@ impl AppMotionSensors {
 pub struct MotionSensorQueue<'owner> {
     manager: NonNull<Manager>,
     queue: Option<NonNull<Queue>>,
-    owner: &'owner mut NativeLooper,
+    owner: &'owner mut Looper,
     token: FdToken,
     enabled: [Option<EnabledSensor>; 2],
 }
@@ -430,7 +446,7 @@ impl MotionSensorQueue<'_> {
     }
 
     /// Register one exact wake class with no fallback. The explicit modes
-    /// require Android's public sensor identity getter (API 29+); the
+    /// require Android's public sensor identity getter; the
     /// default path and timing/ownership rules are unchanged. This does
     /// not promise hardware wake behavior or delivered frequency.
     pub fn enable_with_selection(
@@ -444,7 +460,7 @@ impl MotionSensorQueue<'_> {
         let (period, latency) = requested.native()?;
         let handle_api = get_handle_api();
         if selection != MotionSensorSelection::PlatformDefault && handle_api.is_none() {
-            return Err(SensorError::ExactIdentityUnavailable);
+            return Err(SensorError::DeviceUnsupported { requires: "ASensor_getHandle (Android 9, API 28)" });
         }
         let sensor = select_motion_sensor(self.manager, kind, selection)
             .ok_or(SensorError::Unavailable)?;

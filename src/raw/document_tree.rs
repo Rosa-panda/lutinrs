@@ -78,7 +78,7 @@ impl ReceivedActivityResult<'_, '_> {
 
 impl MainThread<'_, '_> {
     /// Launch the system directory picker after an explicit app user action.
-    /// Returns false below API 21. No initial URI, arbitrary action,
+    /// No initial URI, arbitrary action,
     /// persistent grant, recipient class or provider scan is supplied.
     ///
     /// # Safety
@@ -87,7 +87,6 @@ impl MainThread<'_, '_> {
         &self, activity: NonNull<c_void>, request_code: u16,
     ) -> Result<bool, Error> {
         let env = self.env();
-        if env.android_api_level()? < 21 { return Ok(false); }
         let owner = env.find_class(c"android/app/Activity")?;
         if !unsafe { owner.is_instance(activity) }? {
             return Err(Error::UnexpectedJavaType("Activity"));

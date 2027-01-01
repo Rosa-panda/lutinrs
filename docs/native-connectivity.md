@@ -60,7 +60,7 @@ The packaging check rejects any additional permission or app component and
 checks the exact self-target instrumentation, signature and 16 KiB entry
 alignment before the CLI smoke job installs it on its own emulator.
 
-### App policy is separate from capabilities (API 29+)
+### App policy is separate from capabilities
 
 Opt into the fourth native override with
 `default_network_policy_callback_class`; the baseline three-method DEX is

@@ -1,5 +1,5 @@
 //! Historical exit diagnostics for one known PID in this app's package.
-use super::{calls::{method_id, object_no_args}, communication_audio::object, intent::new_key};
+use super::{calls::{method_id, object_no_args}, intent::new_key, jni_fields::object};
 use super::super::{Env, Error, JValue};
 use core::{ffi::{c_void, CStr}, num::NonZeroU32, ptr::{addr_of, NonNull}};
 
@@ -44,8 +44,14 @@ pub enum AppProcessExitStatus {
     Signal(i32),
 }
 
+/// Old name of [`ApplicationExitInfo`].
+#[deprecated(note = "renamed to ApplicationExitInfo")]
+pub type AppProcessExit = ApplicationExitInfo;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct AppProcessExit {
+#[doc(alias = "android.app.ApplicationExitInfo")]
+#[doc(alias = "AppProcessExit")]
+pub struct ApplicationExitInfo {
     pub reason: AppProcessExitReason,
     /// Android's wall-clock timestamp in milliseconds since Unix epoch.
     /// Not a monotonic timestamp or a guarantee of process identity.
@@ -54,7 +60,7 @@ pub struct AppProcessExit {
     /// other reasons do not interpret this platform field.
     pub status: Option<AppProcessExitStatus>,
 }
-impl AppProcessExit {
+impl ApplicationExitInfo {
     fn decode(raw: i32, status: i32, timestamp: i64) -> Result<Self, AppProcessExitError> {
         let reason = AppProcessExitReason::from_platform(raw);
         let timestamp_ms = u64::try_from(timestamp).map_err(|_| AppProcessExitError::MalformedRecord)?;
@@ -70,11 +76,11 @@ impl AppProcessExit {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AppProcessExitQuery {
-    UnsupportedApi,
     NotRecorded,
-    Recorded(AppProcessExit),
+    Recorded(ApplicationExitInfo),
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum AppProcessExitError {
     Bridge(Error),
     InvalidPid,
@@ -96,7 +102,7 @@ impl std::error::Error for AppProcessExitError {}
 
 impl Env<'_> {
     /// Read at most one platform record for a specific prior PID of the
-    /// supplied app Context (API 30+). An absent, aged-out, or out-of-package
+    /// supplied app Context. An absent, aged-out, or out-of-package
     /// result is NotRecorded. No enumeration, traces, or free-text data.
     /// Call off the main thread outside of a disposable test. PIDs can be
     /// reused; use the wall-clock timestamp to qualify a stored PID.
@@ -110,9 +116,6 @@ impl Env<'_> {
         pid: NonZeroU32,
     ) -> Result<AppProcessExitQuery, AppProcessExitError> {
         let pid = i32::try_from(pid.get()).map_err(|_| AppProcessExitError::InvalidPid)?;
-        if self.android_api_level()? < 30 {
-            return Ok(AppProcessExitQuery::UnsupportedApi);
-        }
         let cls = self.find_class(c"android/content/Context")?;
         let activity_service = new_key(self, "activity")?;
         let service = method_id(self, &cls, c"getSystemService", c"(Ljava/lang/String;)Ljava/lang/Object;",
@@ -188,17 +191,17 @@ impl Env<'_> {
         check()?;
         let reason = read(c"getReason")?;
         let status = if reason == 1 || reason == 2 { read(c"getStatus")? } else { 0 };
-        Ok(AppProcessExitQuery::Recorded(AppProcessExit::decode(reason, status, timestamp)?))
+        Ok(AppProcessExitQuery::Recorded(ApplicationExitInfo::decode(reason, status, timestamp)?))
     }
 }
 
 #[cfg(test)]
 #[test]
 fn reason_status_and_clock_are_not_conflated() {
-    assert_eq!(AppProcessExit::decode(1, 0, 7).unwrap().status, Some(AppProcessExitStatus::ExitCode(0)));
-    assert_eq!(AppProcessExit::decode(2, 9, 7).unwrap().status, Some(AppProcessExitStatus::Signal(9)));
-    assert_eq!(AppProcessExit::decode(3, 9, 7).unwrap().status, None);
-    assert_eq!(AppProcessExit::decode(123, 0, 7).unwrap().reason, AppProcessExitReason::Unknown(123));
-    assert_eq!(AppProcessExit::decode(2, 0, 7), Err(AppProcessExitError::MalformedRecord));
-    assert_eq!(AppProcessExit::decode(1, 0, -1), Err(AppProcessExitError::MalformedRecord));
+    assert_eq!(ApplicationExitInfo::decode(1, 0, 7).unwrap().status, Some(AppProcessExitStatus::ExitCode(0)));
+    assert_eq!(ApplicationExitInfo::decode(2, 9, 7).unwrap().status, Some(AppProcessExitStatus::Signal(9)));
+    assert_eq!(ApplicationExitInfo::decode(3, 9, 7).unwrap().status, None);
+    assert_eq!(ApplicationExitInfo::decode(123, 0, 7).unwrap().reason, AppProcessExitReason::Unknown(123));
+    assert_eq!(ApplicationExitInfo::decode(2, 0, 7), Err(AppProcessExitError::MalformedRecord));
+    assert_eq!(ApplicationExitInfo::decode(1, 0, -1), Err(AppProcessExitError::MalformedRecord));
 }

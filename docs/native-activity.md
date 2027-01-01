@@ -65,13 +65,13 @@ The independent fixture records a distinct instance identity for each create. An
 
 ### Direct asset manager
 
-The callback-scoped `NativeActivityContext::assets` borrows the platform's
+The callback-scoped `NativeActivity::assets` borrows the platform's
 public `ANativeActivity.assetManager` field. The Rust asset and directory
 guards are identical to the JNI-based adapter, but this path performs no JVM
 lookup. Children cannot outlive the live Activity callback. The independent
 fixture reads its APK's fixed asset before the first JNI query.
 
-`AppAsset::borrow_buffer(max_bytes)` asks the public NDK for a read-only
+`Asset::borrow_buffer(max_bytes)` asks the public NDK for a read-only
 whole-asset slice. The length limit is checked before Android materializes
 the buffer. Rust adds no payload copy; Android may still allocate or inflate
 data, as reported by `is_allocated()`. The slice cannot outlive the asset
@@ -94,7 +94,7 @@ independent of the borrowed manager, and have deterministic native teardown.
 This is the NDK resource configuration, not a window-size measurement or a
 substitute for a toolkit's layout engine. Rust-owned resource catalogs can
 pass candidates for one logical resource to
-`NativeConfiguration::best_resource_match`. It filters using
+`Configuration::best_resource_match`. It filters using
 `AConfiguration_match` before comparing candidates with
 `AConfiguration_isBetterThan`. Equal candidates retain order; incompatible
 candidates never take part in ranking. The public symbol takes the candidate
@@ -156,7 +156,7 @@ crosses the native ABI. AOSP queues this finish request for normal
 There is no input injection,
 event recording, or other-window access.
 
-### Current app window bounds (API 30+)
+### Current app window bounds
 
 On an app Activity's main thread, call `app_window_bounds` with
 `AppWindowBoundsKind::Current` for the framework window area in the
@@ -165,8 +165,8 @@ configuration. It preserves the Android rectangle origin and does not
 subtract insets. Query `app_window_insets` separately for system bars,
 display cutouts and the keyboard when computing usable space. Neither
 bounds snapshot is a physical display-mode size or a measured child View.
-Below API 30 the query returns `None` rather than substituting display
-metrics. See [Android WindowManager](https://developer.android.com/reference/android/view/WindowManager).
+The query returns `None` rather than substituting display metrics when
+no display is attached. See [Android WindowManager](https://developer.android.com/reference/android/view/WindowManager).
 The API 35 fixture compares current and maximum separately to the
 foreground Activity's SDK values; it does not exercise split screen or
 foldable hardware.
@@ -263,13 +263,13 @@ API 35 fixture copies two synthetic events with opposite pointer ordering
 and validates single-contact versus whole-gesture cancellation separately;
 neither is evidence of physical palm rejection.
 
-### Explicit committed system Back (API 33+)
+### Explicit committed system Back
 
 Build the app-owned callback through `app_back_listener_spec`, bind it
 through the app class loader, then prepare and activate one registration
 through `MainThread`. The Activity must allow Android's
 [system Back callbacks](https://developer.android.com/reference/android/window/OnBackInvokedCallback)
-in its manifest. On API 33 use application-level opt-in; per-Activity
+in its manifest. Use application-level opt-in; per-Activity
 overrides are supported from API 34. A nonthrowing registration is
 not proof that a disabled dispatcher will deliver Back. Registration
 uses default priority and is local to that Activity's dispatcher. It is not a legacy key intercept,
@@ -366,7 +366,7 @@ It uses an Android-supplied Activity pointer with a synthetic null
 restore buffer and positive size, expects typed rejection without entering
 the application, then checks that Android retires the Activity.
 
-For positional reads of compressed APK assets, `AppAsset::read_exact_at`
+For positional reads of compressed APK assets, `Asset::read_exact_at`
 fills an exact caller-owned slice without opening another descriptor or
 asking Android for the entire uncompressed buffer. It restores the
 original streaming position, including after a short read. If restoration
@@ -376,17 +376,17 @@ random reads of uncompressed large assets. See the
 [NDK asset API](https://developer.android.com/ndk/reference/group/asset) and
 [Android's compressed asset implementation](https://github.com/LineageOS/android_frameworks_base/blob/652182c4d30d4897138c288f8044432c502567c5/libs/androidfw/Asset.cpp).
 
-Use `AtomicAppFile::begin_from_asset_stream` to stage a bounded range
+Use `AtomicFile::begin_with(.., StageSource::AssetStream { .. }, None)` to stage a bounded range
 from a deflated APK asset into app-private storage. It retains the
 asset's sequential position and leaves publication to an explicit
 commit. No memfd, whole-asset buffer request, or intermediate published
 file is needed. Android may still allocate or decompress internally.
 For a stored asset with an uncompressed file extent, prefer
-`begin_from_asset_region` for native file-to-file transfer.
+`StageSource::AssetRegion` for native file-to-file transfer.
 See the [Rust bounded copy contract](https://doc.rust-lang.org/std/io/fn.copy.html)
 and [Linux atomic replacement semantics](https://man7.org/linux/man-pages/man2/rename.2.html).
 
-The worker-only `begin_from_asset_stream_cancellable` checks a separate
+The worker-only `StageSource::AssetStream` stage with a cancellation counter checks a separate
 app-owned event counter between bounded native reads and writes. It does
 not drain the counter or interrupt a decompression or file syscall
 already in progress. A cancellation observed before completion discards

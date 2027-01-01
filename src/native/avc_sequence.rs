@@ -11,7 +11,7 @@ pub struct VideoSegment {
     pub duration_us: u64,
 }
 
-/// Join H.264 clips using only the first AVC track in each file (API 28+, feature `media-codec`).
+/// Join H.264 clips using only the first AVC track in each file (feature `media-codec`).
 /// Use [`VideoSequence`] to include H.265 clips.
 pub struct AvcSequence(VideoSequence);
 
@@ -39,7 +39,7 @@ impl AvcSequence {
 
 /// Join H.264 (AVC) and H.265 (HEVC) video clips at arbitrary cut points.
 ///
-/// Use on a worker with `media-codec`, API 28+. No permissions are needed
+/// Use on a worker with `media-codec`. No permissions are needed
 /// for open regular files. Only one [`super::VideoPreview`] decoder is retained;
 /// changing segments opens a new one. Rotation is applied before fitting the
 /// image with opaque black letterboxing. Mix audio separately. No HDR conversion.

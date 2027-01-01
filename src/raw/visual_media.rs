@@ -143,9 +143,9 @@ impl<'revision> PrimaryVisualMediaChangePage<'revision> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum VisibleVisualMediaError {
     Bridge(Error),
-    UnsupportedApi(i32),
     InvalidPageSize,
     WrongCollection,
     NoCursor,
@@ -165,7 +165,18 @@ impl From<Error> for VisibleVisualMediaError {
 
 impl core::fmt::Display for VisibleVisualMediaError {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(formatter, "{self:?}")
+        match self {
+            Self::Bridge(error) => write!(formatter, "Check the app Context, current media access and any pending Java exception: {error}"),
+            Self::InvalidPageSize => formatter.write_str("Request 1–64 media IDs per page"),
+            Self::WrongCollection => formatter.write_str("Use a continuation from the same image or video collection"),
+            Self::NoCursor => formatter.write_str("Check MediaStore availability and retry the query; a missing cursor is not an empty page"),
+            Self::InvalidIdColumn => formatter.write_str("Discard the page; require a non-null integer _id for every MediaStore row"),
+            Self::InvalidIdOrder => formatter.write_str("Restart paging; MediaStore IDs must be positive and strictly descending"),
+            Self::ChangeWindowReset => formatter.write_str("Refresh the full catalogue and capture a new MediaStore revision"),
+            Self::WrongChangeWindow => formatter.write_str("Use a continuation from the same change window or start with None"),
+            Self::InvalidGenerationColumn => formatter.write_str("Discard the change page; require integer generation_modified values"),
+            Self::GenerationOutsideWindow => formatter.write_str("Refresh the catalogue; a row fell outside the requested generation window"),
+        }
     }
 }
 
@@ -224,7 +235,7 @@ fn media_selection(
 
 impl Env<'_> {
     /// Read 1–64 IDs in descending order from one primary external MediaStore
-    /// collection on Android 10+. Each call makes a fresh query, using the
+    /// collection. Each call makes a fresh query, using the
     /// previous page's exclusive ID bound rather than an offset, and reads at
     /// most one extra row to distinguish an exhausted page. It is not a
     /// snapshot across pages; restart after a permission or catalogue change.
@@ -248,15 +259,11 @@ impl Env<'_> {
         if continuation.is_some_and(|cursor| cursor.collection != collection) {
             return Err(VisibleVisualMediaError::WrongCollection);
         }
-        let api = self.android_api_level()?;
-        if api < 29 {
-            return Err(VisibleVisualMediaError::UnsupportedApi(api));
-        }
         // SAFETY: same live Context; the cursor is bound to the collection.
         unsafe { self.query_live_media_ids(context, collection, continuation, page_size, None) }
     }
 
-    /// Query one primary MediaStore collection on Android 11+ for rows with
+    /// Query one primary MediaStore collection for rows with
     /// a latest modification in a fixed generation window. Does not report
     /// deletions or additions/removals of permission; refresh the full visible
     /// listing after permission changes. An item updated beyond the upper
@@ -285,10 +292,6 @@ impl Env<'_> {
             if cursor.cursor.collection != collection {
                 return Err(VisibleVisualMediaError::WrongCollection);
             }
-        }
-        let api = self.android_api_level()?;
-        if api < 30 {
-            return Err(VisibleVisualMediaError::UnsupportedApi(api));
         }
         // SAFETY: the caller supplied a live reference; the helper checks its type.
         let check = unsafe { self.primary_media_epoch_reader(context)? };

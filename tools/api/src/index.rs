@@ -211,7 +211,7 @@ impl Builder {
                         id
                     } else {
                         let (path, inner) = if let Some(custom) = path_attribute(&m.attrs) {
-                            let path = here.join(custom);
+                            let path = lexical(&here.join(custom));
                             let inner = path.parent().unwrap_or(here).to_path_buf();
                             (path, inner)
                         } else {
@@ -630,8 +630,14 @@ fn aliases(attrs: &[syn::Attribute]) -> Vec<String> {
     }
     out
 }
+/// `#[doc(hidden)]` and `#[deprecated]` items stay out of the index, so only
+/// current names are suggested. A renamed item carries its old name as
+/// `#[doc(alias)]`, which still finds it.
 fn hidden(attrs: &[syn::Attribute]) -> bool {
-    attrs.iter().any(|a| matches!(&a.meta, Meta::List(l) if a.path().is_ident("doc") && l.tokens.to_string() == "hidden"))
+    attrs.iter().any(|a| {
+        a.path().is_ident("deprecated")
+            || matches!(&a.meta, Meta::List(l) if a.path().is_ident("doc") && l.tokens.to_string() == "hidden")
+    })
 }
 fn path_attribute(attrs: &[syn::Attribute]) -> Option<String> {
     attrs.iter().find_map(|a| match &a.meta {
@@ -772,4 +778,27 @@ fn inherited_method_metadata_preserves_owner_order_and_hidden_methods() {
     assert!(!items[3].android_only);
     assert_eq!(items[4].paths, ["Widget::第二", "outer::Widget::第二", "中文::Widget::第二"]);
     assert!(items[4].android_only);
+}
+
+/// Drop `.` and fold `..` so `#[path = "../ui/android/widgets.rs"]` reports
+/// `src/ui/android/widgets.rs`, not `src/raw/../ui/android/widgets.rs`.
+fn lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir if matches!(out.components().next_back(), Some(std::path::Component::Normal(_))) => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+#[test]
+fn path_attribute_files_report_their_real_directory() {
+    assert_eq!(lexical(Path::new("/r/src/raw/../ui/android/widgets.rs")), Path::new("/r/src/ui/android/widgets.rs"));
+    assert_eq!(lexical(Path::new("src/./a/../../b.rs")), Path::new("b.rs"));
+    assert_eq!(lexical(Path::new("../x.rs")), Path::new("../x.rs"));
 }

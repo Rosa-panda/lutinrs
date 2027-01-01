@@ -59,11 +59,14 @@ mod aaudio;
 mod hardware_format;
 #[cfg(target_os = "android")]
 pub use aaudio::{
-    VoiceInput, open_output, open_output_with_effect_session, open_output_with_notices, open_output_with_channel_layout, open_output_with_capture_restriction, AudioError, AudioOutputStream, AudioUsage,
+    AudioInputStream, open_output, open_output_with_effect_session, open_output_with_notices, open_output_with_channel_layout, open_output_with_capture_restriction, AudioError, AudioOutputStream, AudioUsage,
     BufferTune, OutputBufferTuner, OutputConfig, OutputEffectSession, OutputFormat,
     open_gated_output_with_options, open_output_with_options, OpenedAudioOutput, OutputResourceRelease, PlaybackStartOutcome,
     PlaybackState, PlaybackStats, ReleasedAudioOutput, ReportedOutputUsage,
 };
+#[cfg(target_os = "android")]
+#[allow(deprecated)]
+pub use aaudio::VoiceInput;
 #[cfg(target_os = "android")]
 pub use hardware_format::{HardwareOutputFormat, HardwareSampleFormat};
 

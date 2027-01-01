@@ -1,11 +1,11 @@
 //! App-owned single-sensor NDK Looper queues.
 use super::{
-    addr_of, get_handle_api, status, AppMotionSensors, ASensorEventQueue_disableSensor,
+    addr_of, get_handle_api, status, SensorManager, ASensorEventQueue_disableSensor,
     ASensorEventQueue_enableSensor, ASensorEventQueue_getEvents, ASensorEventQueue_hasEvents, ASensorEventQueue_registerSensor, ASensorEventQueue_setEventRate,
     ASensorManager_destroyEventQueue, ASensor_getMinDelay,
     ASensorManager_getDefaultSensor, ASensorManager_getDefaultSensorEx, ASensor_getReportingMode,
     ASensor_getResolution,
-    ASensor_isWakeUpSensor, Duration, FdToken, LoopError, Manager, MaybeUninit, NativeLooper,
+    ASensor_isWakeUpSensor, Duration, FdToken, LoopError, Manager, MaybeUninit, Looper,
     NonNull, PollOutcome, Queue, RawEvent, Sensor, SensorBatch, SensorEpoch, SensorError, TimerClock,
 };
 use crate::native::sensor_types::{accept_ambient_light_sample, drain_until_empty, DRAIN_BATCH, accept_ambient_temperature_sample, accept_humidity_sample, accept_magnetic_field, accept_pressure_sample, accept_proximity_sample};
@@ -32,7 +32,7 @@ fn select_sensor(manager: NonNull<Manager>, kind: i32, policy: ProximityWakePoli
     NonNull::new(sensor.cast_mut())
 }
 
-impl AppMotionSensors {
+impl SensorManager {
     /// Inspect the app's default calibrated magnetic sensor without enabling it.
     pub fn magnetic_field_properties(&self) -> Result<Option<MagneticFieldProperties>, SensorError> {
         let Some(sensor) = select_sensor(self.app_manager()?, MAGNETIC_FIELD, ProximityWakePolicy::PlatformDefault)
@@ -52,7 +52,7 @@ impl AppMotionSensors {
 
     /// Open an empty queue on the caller's Looper; start sampling explicitly.
     pub fn open_magnetic_field<'owner>(
-        &self, owner: &'owner mut NativeLooper,
+        &self, owner: &'owner mut Looper,
     ) -> Result<MagneticFieldSensorQueue<'owner>, SensorError> {
         Ok(MagneticFieldSensorQueue(SingleSensorQueue::new(self, owner, MAGNETIC_FIELD)?))
     }
@@ -86,7 +86,7 @@ impl AppMotionSensors {
     /// feature; this method does not enable the sensor or hold a wake lock.
     pub fn open_proximity<'owner>(
         &self,
-        owner: &'owner mut NativeLooper,
+        owner: &'owner mut Looper,
     ) -> Result<ProximitySensorQueue<'owner>, SensorError> {
         Ok(ProximitySensorQueue(SingleSensorQueue::new(self, owner, PROXIMITY)?))
     }
@@ -111,7 +111,7 @@ impl AppMotionSensors {
     /// Open a separate empty Looper queue. The caller controls enable,
     /// disable, and close; no brightness or Android setting is changed.
     pub fn open_ambient_light<'owner>(
-        &self, owner: &'owner mut NativeLooper,
+        &self, owner: &'owner mut Looper,
     ) -> Result<AmbientLightSensorQueue<'owner>, SensorError> {
         Ok(AmbientLightSensorQueue(SingleSensorQueue::new(self, owner, LIGHT)?))
     }
@@ -138,7 +138,7 @@ impl AppMotionSensors {
 
     /// Open an empty app-owned barometer queue on the supplied Looper.
     pub fn open_pressure<'owner>(
-        &self, owner: &'owner mut NativeLooper,
+        &self, owner: &'owner mut Looper,
     ) -> Result<PressureSensorQueue<'owner>, SensorError> {
         Ok(PressureSensorQueue(SingleSensorQueue::new(self, owner, PRESSURE)?, None))
     }
@@ -162,7 +162,7 @@ impl AppMotionSensors {
 
     /// Open an empty humidity queue tied to the calling worker's Looper.
     pub fn open_humidity<'owner>(
-        &self, owner: &'owner mut NativeLooper,
+        &self, owner: &'owner mut Looper,
     ) -> Result<HumiditySensorQueue<'owner>, SensorError> {
         Ok(HumiditySensorQueue(SingleSensorQueue::new(self, owner, HUMIDITY)?))
     }
@@ -187,7 +187,7 @@ impl AppMotionSensors {
 
     /// Open an empty app-owned ambient temperature queue.
     pub fn open_ambient_temperature<'owner>(
-        &self, owner: &'owner mut NativeLooper,
+        &self, owner: &'owner mut Looper,
     ) -> Result<AmbientTemperatureSensorQueue<'owner>, SensorError> {
         Ok(AmbientTemperatureSensorQueue(SingleSensorQueue::new(self, owner, AMBIENT_TEMPERATURE)?))
     }
@@ -390,13 +390,13 @@ struct SingleSensorQueue<'owner> {
     kind: i32,
     manager: NonNull<Manager>,
     queue: Option<NonNull<Queue>>,
-    owner: &'owner mut NativeLooper,
+    owner: &'owner mut Looper,
     token: FdToken,
     enabled: Option<(NonNull<Sensor>, SensorEpoch)>,
 }
 
 impl<'owner> SingleSensorQueue<'owner> {
-    fn new(sensors: &AppMotionSensors, owner: &'owner mut NativeLooper, kind: i32) -> Result<Self, SensorError> {
+    fn new(sensors: &SensorManager, owner: &'owner mut Looper, kind: i32) -> Result<Self, SensorError> {
         let (manager, queue, token) = sensors.open_raw_queue(owner)?;
         Ok(Self { kind, manager, queue: Some(queue), owner, token, enabled: None })
     }

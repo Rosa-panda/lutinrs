@@ -38,7 +38,6 @@ impl AppJobPendingReason {
 
 impl Env<'_> {
     /// Query one existing app job in the exact supplied JobScheduler namespace.
-    /// Below API 34 returns None, without resolving JobScheduler methods.
     /// No enumeration, scheduling, cancellation, or policy change occurs.
     /// The platform result is a snapshot, not a prediction of when work runs.
     ///
@@ -48,9 +47,6 @@ impl Env<'_> {
     pub unsafe fn app_job_pending_reason(
         &self, scheduler: NonNull<c_void>, id: i32,
     ) -> Result<Option<AppJobPendingReason>, Error> {
-        if self.android_api_level()? < 34 {
-            return Ok(None);
-        }
         let class = self.find_class(c"android/app/job/JobScheduler")?;
         if !unsafe { class.is_instance(scheduler) }? {
             return Err(Error::UnexpectedJavaType("JobScheduler"));

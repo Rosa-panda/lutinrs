@@ -1,6 +1,6 @@
 //! Zero-copy public GPU import of an app-allocated AHardwareBuffer.
 //! Does not obtain any display, camera, other-app, or externally owned buffer.
-use super::{CurrentEgl, HardwareBuffer, NativeSyncFence};
+use super::{CurrentEgl, HardwareBuffer, SyncFence};
 use core::{
     cell::OnceCell,
     ffi::{c_char, c_void, CStr},
@@ -56,8 +56,9 @@ unsafe extern "C" {
     fn glFlush();
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum EglImageError {
-    Unsupported,
+    DeviceUnsupported { requires: &'static str },
     InvalidBuffer,
     WrongContext,
     OutstandingTexture,
@@ -67,7 +68,16 @@ pub enum EglImageError {
 }
 impl core::fmt::Display for EglImageError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::DeviceUnsupported { requires } => write!(f, "This device's EGL/GLES lacks {requires}; every Android 15 device is expected to have it, so report this device as unsupported"),
+            Self::InvalidBuffer => f.write_str("Allocate the HardwareBuffer with GPU_SAMPLED_IMAGE usage so the GPU can import it"),
+            Self::WrongContext => f.write_str("Make this EGL context current on the calling thread before the call"),
+            Self::OutstandingTexture => f.write_str("Drop the previous imported hardware texture before importing another one on this context"),
+            Self::DuplicateFence(Some(code)) => write!(f, "Duplicating the sync fence fd failed (errno {code}); close unused fds and retry"),
+            Self::DuplicateFence(None) => f.write_str("Duplicating the sync fence fd failed; close unused fds and retry"),
+            Self::Egl { operation, code } => write!(f, "{operation} failed with EGL error 0x{code:04x}; check that the display, context and buffer are still valid"),
+            Self::Gl { operation, code } => write!(f, "{operation} failed with GL error 0x{code:04x}; check that this context is current and the texture is still bound"),
+        }
     }
 }
 impl std::error::Error for EglImageError {}
@@ -119,8 +129,10 @@ fn image_extensions(list: &[u8]) -> bool {
     })
 }
 
-fn proc(name: &CStr) -> Result<Proc, EglImageError> {
-    unsafe { eglGetProcAddress(name.as_ptr()) }.ok_or(EglImageError::Unsupported)
+fn proc(name: &'static CStr) -> Result<Proc, EglImageError> {
+    unsafe { eglGetProcAddress(name.as_ptr()) }.ok_or(EglImageError::DeviceUnsupported {
+        requires: name.to_str().unwrap_or("an EGL extension function"),
+    })
 }
 struct SyncGuard {
     display: Handle,
@@ -141,7 +153,7 @@ impl Drop for SyncGuard {
 fn enqueue_sync_wait(
     display: Handle,
     context: Handle,
-    fence: &NativeSyncFence,
+    fence: &SyncFence,
     cache: &OnceCell<WaitFenceApi>,
 ) -> Result<(), EglImageError> {
     if context.is_null() || unsafe { eglGetCurrentContext() } != context {
@@ -150,14 +162,14 @@ fn enqueue_sync_wait(
     let egl = unsafe { eglQueryString(display, EGL_EXTENSIONS) };
     let gl = unsafe { glGetString(GL_EXTENSIONS) };
     if egl.is_null() || gl.is_null() {
-        return Err(EglImageError::Unsupported);
+        return Err(EglImageError::DeviceUnsupported { requires: "EGL_ANDROID_native_fence_sync, EGL_KHR_fence_sync, EGL_KHR_wait_sync and GL_OES_EGL_sync" });
     }
     let egl = unsafe { CStr::from_ptr(egl) }.to_bytes();
     let gl = unsafe { CStr::from_ptr(gl.cast()) }.to_bytes();
     if !fence_extensions(egl, true)
         || !extension(gl, b"GL_OES_EGL_sync")
     {
-        return Err(EglImageError::Unsupported);
+        return Err(EglImageError::DeviceUnsupported { requires: "EGL_ANDROID_native_fence_sync, EGL_KHR_fence_sync, EGL_KHR_wait_sync and GL_OES_EGL_sync" });
     }
     // Khronos EGL 1.5: a function pointer is not itself proof of extension
     // support. Keep all context/extension checks above on every call, and
@@ -256,12 +268,12 @@ impl TextureOwner {
             let display = self.image.display;
             let extensions = unsafe { eglQueryString(display, EGL_EXTENSIONS) };
             if extensions.is_null() {
-                return Err(EglImageError::Unsupported);
+                return Err(EglImageError::DeviceUnsupported { requires: "EGL_ANDROID_native_fence_sync and EGL_KHR_fence_sync" });
             }
             let extensions = unsafe { CStr::from_ptr(extensions) }.to_bytes();
             if !fence_extensions(extensions, false)
             {
-                return Err(EglImageError::Unsupported);
+                return Err(EglImageError::DeviceUnsupported { requires: "EGL_ANDROID_native_fence_sync and EGL_KHR_fence_sync" });
             }
             // SAFETY: fixed Khronos signatures for this initialized display.
             let create =
@@ -305,7 +317,7 @@ impl CurrentEgl<'_, '_, '_> {
     /// Enqueue a GPU-side dependency on the current app GLES context.
     /// The caller's typed fence is retained. No client-side wait is issued;
     /// the app still coordinates the actual resources that the fence guards.
-    pub fn enqueue_sync_wait(&mut self, fence: &NativeSyncFence) -> Result<(), EglImageError> {
+    pub fn enqueue_sync_wait(&mut self, fence: &SyncFence) -> Result<(), EglImageError> {
         let (display, context, _) = self.raw_handles();
         enqueue_sync_wait(display, context, fence, self.sync_wait_api_cache())
     }
@@ -351,7 +363,9 @@ impl CurrentEgl<'_, '_, '_> {
             return Err(EglImageError::InvalidBuffer);
         }
         if !self.supports_hardware_texture()? {
-            return Err(EglImageError::Unsupported);
+            return Err(EglImageError::DeviceUnsupported {
+                requires: "EGL_ANDROID_get_native_client_buffer, EGL_ANDROID_image_native_buffer, EGL_KHR_image_base and GL_OES_EGL_image",
+            });
         }
         // As with wait imports, check current context and advertised
         // extensions above on every call. Reuse only the successful exact
@@ -485,14 +499,14 @@ impl EglHardwareTexture<'_, '_> {
     }
     /// Create a typed, app-owned native GPU completion fence that can be
     /// queried for successful signal independently of readiness.
-    pub fn completion_sync_fence(&mut self) -> Result<super::NativeSyncFence, EglImageError> {
+    pub fn completion_sync_fence(&mut self) -> Result<super::SyncFence, EglImageError> {
         self.completion_fence()
-            .map(super::NativeSyncFence::from_native_owned)
+            .map(super::SyncFence::from_native_owned)
     }
 
     /// Enqueue an app-owned fence dependency on this texture's bound GLES
     /// context. Later GPU commands observe it without a CPU fence wait.
-    pub fn enqueue_sync_wait(&mut self, fence: &NativeSyncFence) -> Result<(), EglImageError> {
+    pub fn enqueue_sync_wait(&mut self, fence: &SyncFence) -> Result<(), EglImageError> {
         let owner = self.owner();
         enqueue_sync_wait(owner.image.display, owner.context, fence, &owner.wait_api)
     }

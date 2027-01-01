@@ -41,9 +41,6 @@ impl Env<'_> {
         session: &mut AppCallSession,
         receiver: NonNull<c_void>,
     ) -> Result<AppVoipAdmission<'owner, 'vm>, VoipControlError> {
-        if self.android_api_level()? < 34 {
-            return Err(VoipControlError::UnsupportedApi);
-        }
         vm.check_env(self)?;
         let class = self.find_class(c"android/os/OutcomeReceiver")?;
         if !unsafe { class.is_instance(receiver)? } {

@@ -7,12 +7,24 @@ pub struct NativeThermalThresholds {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ThermalThresholdError {
     InvalidStatus,
     InvalidHeadroom,
     DuplicateStatus,
     UnorderedHeadroom,
 }
+impl core::fmt::Display for ThermalThresholdError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::InvalidStatus => f.write_str("Android reported a thermal status outside NONE..SHUTDOWN; treat thresholds as unreported"),
+            Self::InvalidHeadroom => f.write_str("Android reported a negative or non-finite headroom threshold; treat thresholds as unreported"),
+            Self::DuplicateStatus => f.write_str("Android reported the same thermal status twice; treat thresholds as unreported"),
+            Self::UnorderedHeadroom => f.write_str("Android reported headroom thresholds that do not rise with status; treat thresholds as unreported"),
+        }
+    }
+}
+impl std::error::Error for ThermalThresholdError {}
 
 impl NativeThermalThresholds {
     /// Validate sparse thresholds without inferring defaults for omitted states.

@@ -60,6 +60,7 @@ fn native_playback_domains_require_explicit_conversion() {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MediaClockError {
     BeforeMediaOrigin,
     OutsideProjectionWindow,
@@ -67,7 +68,11 @@ pub enum MediaClockError {
 }
 impl core::fmt::Display for MediaClockError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::BeforeMediaOrigin => f.write_str("The playback sample is earlier than the media origin frame; anchor the clock at a frame the stream has already played"),
+            Self::OutsideProjectionWindow => f.write_str("The media time is farther from the anchor than max_projection; take a fresh playback timestamp or allow a wider window"),
+            Self::OutOfRange => f.write_str("The projected time does not fit a Duration; use media times near the anchor"),
+        }
     }
 }
 impl std::error::Error for MediaClockError {}

@@ -1,5 +1,5 @@
 //! Optional diagnostics on the exact app-owned codec or dequeued output slot.
-use super::{Codec, CodecFormat, Format, MediaCodecError, NativeAudioCodec};
+use super::{Codec, CodecFormat, Format, MediaCodecError, MediaCodec};
 use core::{
     ffi::{c_char, c_void},
     mem::transmute,
@@ -40,7 +40,7 @@ impl CodecFormat {
 
     /// Get declared pre-rotation frame and crop geometry. Never use this
     /// to infer stride, bytes, planes or allocation size of an output slot.
-    /// Older systems can still supply complete individual crop keys.
+    /// A format can also supply complete individual crop keys.
     pub fn video_frame_geometry(
         &self,
     ) -> Result<crate::native::VideoFrameGeometry, crate::native::VideoFrameGeometryError> {
@@ -95,9 +95,9 @@ fn buffer_api() -> Option<BufferFormat> {
     })
 }
 
-impl NativeAudioCodec {
+impl MediaCodec {
     /// Read the input format the codec accepted at configuration time.
-    /// Public API 28+, returns None when the symbol is unavailable. The
+    /// Returns None when the diagnostic symbol is unavailable. The
     /// returned format owns its allocation independently of the codec.
     pub fn accepted_input_format(&self) -> Result<Option<CodecFormat>, MediaCodecError> {
         self.ready()?;

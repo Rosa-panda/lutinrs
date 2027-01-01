@@ -100,6 +100,7 @@ pub struct CameraMeteringRegion {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum CameraMeteringError {
     InvalidArraySize,
     TooManyRegions,
@@ -110,7 +111,13 @@ pub enum CameraMeteringError {
 
 impl core::fmt::Display for CameraMeteringError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::InvalidArraySize => f.write_str("Pass the sensor array size as a nonzero width and height up to i32::MAX"),
+            Self::TooManyRegions => f.write_str("Pass no more regions than max_regions reports for this control"),
+            Self::ShortDestination => f.write_str("Give a destination with 5 values per region"),
+            Self::InvalidBounds { index } => write!(f, "Region {index} must have left < right and top < bottom inside the array size"),
+            Self::InvalidWeight { index } => write!(f, "Region {index} needs a weight of 0..=1000"),
+        }
     }
 }
 impl std::error::Error for CameraMeteringError {}

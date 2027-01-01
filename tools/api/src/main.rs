@@ -130,7 +130,7 @@ fn heading(item: &Item) -> String {
 fn flags(item: &Item) -> String {
     let mut out = Vec::new();
     if item.is_unsafe { out.push("unsafe".into()); }
-    if let Some(api) = item.min_api.filter(|a| *a > 26) { out.push(format!("API {api}+")); }
+    if let Some(api) = item.min_api.filter(|a| *a > 35) { out.push(format!("API {api}+")); }
     out.extend(item.features.iter().map(|f| format!("feature {f}")));
     if !item.permissions.is_empty() { out.push(item.permissions.iter().cloned().collect::<Vec<_>>().join(", ")); }
     if out.is_empty() { String::new() } else { format!("  [{}]", out.join("; ")) }

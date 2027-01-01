@@ -1,6 +1,7 @@
 //! Exact CallControl identity for an application-owned VoIP session.
 //! No carrier call, account registration, or call creation API.
-use super::super::{Env, Error, JValue, LocalInstance, Vm, VmGlobalInstance};
+use super::super::{Env, Error, JValue, Vm, VmGlobalInstance};
+pub(super) use super::jni_fields::retain_object;
 use super::{
     calls::method_id, voip_account::object, VoipEndpointKind, VoipRouteCatalog, VoipRouteChoice, VoipRouteError,
 };
@@ -14,8 +15,8 @@ use core::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum VoipControlError {
-    UnsupportedApi,
     WrongObject,
     WrongTransaction,
     AdmissionAlreadySubmitted,
@@ -46,7 +47,20 @@ impl From<VoipRouteError> for VoipControlError {
 }
 impl core::fmt::Display for VoipControlError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::WrongObject => f.write_str("Pass an android.os.OutcomeReceiver from this call session"),
+            Self::WrongTransaction => f.write_str("This call is waiting on Telecom, disconnected or uncertain; wait for the current transaction to finish"),
+            Self::AdmissionAlreadySubmitted => f.write_str("Set call options before submitting the call to Telecom"),
+            Self::BindingCheck(error) => core::fmt::Display::fmt(error, f),
+            Self::BindingNotReady(readiness) => write!(f, "The call service binding is not ready ({readiness:?}); declare the service in the manifest and wait for it to bind"),
+            Self::UnsupportedTransition => f.write_str("This pending step only allows activate or hold; call the matching method"),
+            Self::Jni(error) => core::fmt::Display::fmt(error, f),
+            Self::SubmissionUncertain(error) => write!(f, "Telecom may or may not have accepted the call ({error}); treat the call as ended and start a new one"),
+            Self::State(error) => core::fmt::Display::fmt(error, f),
+            Self::Route(error) => core::fmt::Display::fmt(error, f),
+            Self::UnsupportedRoute => f.write_str("Pick an earpiece, speaker, wired headset or Bluetooth route; streaming and unknown routes cannot be chosen"),
+            Self::InvalidMuteValue => f.write_str("Telecom reported a mute state that is not true or false; treat mute as unknown"),
+        }
     }
 }
 impl std::error::Error for VoipControlError {}
@@ -101,30 +115,6 @@ fn local_cause<'env, 'thread>(
 const ROUTE: &CStr =
     c"(Landroid/telecom/CallEndpoint;Ljava/util/concurrent/Executor;Landroid/os/OutcomeReceiver;)V";
 
-/// Retain an already verified strong reference from the current frame.
-pub(super) unsafe fn retain_object<'owner, 'vm>(
-    env: &Env<'_>,
-    vm: &'owner Vm<'vm>,
-    object: NonNull<c_void>,
-) -> Result<VmGlobalInstance<'owner, 'vm>, Error> {
-    vm.check_env(env)?;
-    let table = env.ready_table()?;
-    let (duplicate, delete) = unsafe {
-        (
-            addr_of!((*table).new_local_ref).read(),
-            addr_of!((*table).delete_local_ref).read(),
-        )
-    };
-    let duplicate = duplicate.ok_or(Error::MissingFunction("NewLocalRef"))?;
-    let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
-    // SAFETY: called after validating the borrowed object in this JNI frame.
-    let local = LocalInstance(env.owned_ref(
-        unsafe { duplicate(env.ptr.as_ptr(), object.as_ptr()) },
-        delete,
-        "VoIP control object",
-    )?);
-    vm.keep_instance(&local)
-}
 
 /// Identifier Telecom assigned to this app's own delivered CallControl.
 /// This is only for in-app correlation; it is not a phone number, session
@@ -253,9 +243,6 @@ impl Env<'_> {
         &self,
         exception: NonNull<c_void>,
     ) -> Result<VoipFailureCode, VoipControlError> {
-        if self.android_api_level()? < 34 {
-            return Err(VoipControlError::UnsupportedApi);
-        }
         let class = self.find_class(CALL_EXCEPTION)?;
         if !unsafe { class.is_instance(exception)? } {
             return Err(VoipControlError::WrongObject);
@@ -293,9 +280,6 @@ impl Env<'_> {
     ) -> Result<AppVoipControl<'owner, 'vm>, VoipControlError> {
         if session.phase() != CallPhase::AwaitingPlatform {
             return Err(VoipControlError::WrongTransaction);
-        }
-        if self.android_api_level()? < 34 {
-            return Err(VoipControlError::UnsupportedApi);
         }
         let class = self.find_class(CONTROL)?;
         if !unsafe { class.is_instance(control)? } {

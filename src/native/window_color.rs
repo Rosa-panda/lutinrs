@@ -33,26 +33,28 @@ fn get_api(default: bool) -> Option<GetTag> {
 }
 
 impl NativeWindow {
-    /// Tag future queued buffers (API 28+); the app supplies matching
+    /// Tag future queued buffers; the app supplies matching
     /// initialized pixel data. This does not change pixels, consumer
     /// defaults, or metadata of buffers already queued.
     pub fn set_producer_data_space(&mut self, tag: ProducerDataSpace) -> Result<(), WindowError> {
         if self.poisoned {
             return Err(WindowError::Poisoned);
         }
-        let set = set_api().ok_or(WindowError::DataSpaceUnsupported)?;
+        let set = set_api().ok_or(WindowError::DeviceUnsupported {
+            requires: "ANativeWindow_setBuffersDataSpace (Android 9, API 28)",
+        })?;
         status("ANativeWindow_setBuffersDataSpace", unsafe {
             set(self.ptr.as_ptr(), tag.as_android().raw())
         })
     }
 
-    /// Read this window's producer tag (API 28+), separate from defaults.
+    /// Read this window's producer tag, separate from defaults.
     /// Future native tags are returned as-is.
     pub fn producer_data_space(&self) -> Result<AndroidDataSpace, WindowError> {
         self.query_data_space(false)
     }
 
-    /// Read the consumer's advertised default (API 34+), which is neither
+    /// Read the consumer's advertised default, which is neither
     /// the producer override nor confirmation about a delivered image.
     pub fn consumer_default_data_space(&self) -> Result<AndroidDataSpace, WindowError> {
         self.query_data_space(true)
@@ -62,7 +64,13 @@ impl NativeWindow {
         if self.poisoned {
             return Err(WindowError::Poisoned);
         }
-        let get = get_api(default).ok_or(WindowError::DataSpaceUnsupported)?;
+        let get = get_api(default).ok_or(WindowError::DeviceUnsupported {
+            requires: if default {
+                "ANativeWindow_getBuffersDefaultDataSpace (Android 14, API 34)"
+            } else {
+                "ANativeWindow_getBuffersDataSpace (Android 9, API 28)"
+            },
+        })?;
         // SAFETY: exact public NDK function and live app-owned window.
         let value = unsafe { get(self.ptr.as_ptr()) };
         if value < 0 {

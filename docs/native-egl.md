@@ -59,7 +59,7 @@ application buffers or display acquisition are exposed.
 The optional emulator fixture fills a private RGBA allocation, imports it,
 then reads a single pixel via its own framebuffer. Unavailable extensions
 are recorded distinctly rather than claimed as successful GPU import.
-The typed `NativeSyncFence` owns an independently closeable descriptor.
+The typed `SyncFence` owns an independently closeable descriptor.
 The fixture gives a duplicate to its native Looper and checks the original
 fence via [public libsync](https://developer.android.com/ndk/reference/group/sync)
 after readiness, because readiness alone does not establish success. The
@@ -68,7 +68,7 @@ those APIs provide a descriptor.
 
 API33+ also exposes a one-shot preferred frame timeline (vsync identity, expected presentation and deadline) through the direct NDK callback. The callback validates its preferred index, copies only these scalars before platform data becomes invalid, and uses the same single generation slot. Timeline values are scheduling predictions, not measured frame rates. Releases below API 33 are outside the target devices (README, Devices).
 
-For app-produced `NativeSyncFence` values, `enqueue_sync_wait` queues a
+For app-produced `SyncFence` values, `enqueue_sync_wait` queues a
 GPU-side dependency via [EGL_KHR_wait_sync](https://registry.khronos.org/EGL/extensions/KHR/EGL_KHR_wait_sync.txt)
 with the required EGL and OpenGL ES extensions. The original stays owned
 by the caller; only a new duplicate is transferred to EGL. The library

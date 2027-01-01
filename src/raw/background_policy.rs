@@ -3,8 +3,14 @@ use super::super::{Env, Error, JValue};
 use super::{calls::method_id, intent::new_key};
 use core::{ffi::c_void, ptr::{self, addr_of, NonNull}};
 
+/// Old name of [`StandbyBucket`].
+#[deprecated(note = "renamed to StandbyBucket")]
+pub type AppStandbyBucket = StandbyBucket;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AppStandbyBucket {
+#[doc(alias = "UsageStatsManager.getAppStandbyBucket")]
+#[doc(alias = "AppStandbyBucket")]
+pub enum StandbyBucket {
     Active,
     WorkingSet,
     Frequent,
@@ -12,7 +18,7 @@ pub enum AppStandbyBucket {
     Restricted,
     Unrecognized(i32),
 }
-impl From<i32> for AppStandbyBucket {
+impl From<i32> for StandbyBucket {
     fn from(raw: i32) -> Self {
         match raw {
             10 => Self::Active,
@@ -30,12 +36,12 @@ pub struct AppBackgroundPolicy {
     pub background_restricted: bool,
     /// Android's own-app standby result, or None if no service exists.
     /// A bucket does not determine all network or job constraints.
-    pub standby_bucket: Option<AppStandbyBucket>,
+    pub standby_bucket: Option<StandbyBucket>,
 }
 
 impl Env<'_> {
     /// Read Android's background-restriction and standby hints for the
-    /// calling app, not other packages. Below API 28 returns None.
+    /// calling app, not other packages.
     /// These are sequential reads and are not proof a job can run. No
     /// events, global usage history, exemptions or settings are used.
     ///
@@ -44,9 +50,6 @@ impl Env<'_> {
     pub unsafe fn app_background_policy(
         &self, context: NonNull<c_void>,
     ) -> Result<Option<AppBackgroundPolicy>, Error> {
-        if self.android_api_level()? < 28 {
-            return Ok(None);
-        }
         let context_class = self.find_class(c"android/content/Context")?;
         if !unsafe { context_class.is_instance(context) }? {
             return Err(Error::UnexpectedJavaType("Context"));
@@ -120,7 +123,7 @@ impl Env<'_> {
 #[cfg(test)]
 #[test]
 fn public_standby_values_do_not_guess_unknown_bucket() {
-    use AppStandbyBucket::*;
-    assert_eq!([10, 20, 30, 40, 45, 50, -1].map(AppStandbyBucket::from),
+    use StandbyBucket::*;
+    assert_eq!([10, 20, 30, 40, 45, 50, -1].map(StandbyBucket::from),
         [Active, WorkingSet, Frequent, Rare, Restricted, Unrecognized(50), Unrecognized(-1)]);
 }

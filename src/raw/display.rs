@@ -26,7 +26,7 @@ pub struct AppDisplayInfo {
 }
 impl Env<'_> {
     /// Read only the display associated with the supplied visual Activity.
-    /// API30+; None if no display is attached. Does not enumerate displays,
+    /// None if no display is attached. Does not enumerate displays,
     /// device identities, or change display mode. Use resources and window
     /// insets for actual app layout dimensions.
     /// # Safety
@@ -36,9 +36,6 @@ impl Env<'_> {
         &self,
         activity: NonNull<c_void>,
     ) -> Result<Option<AppDisplayInfo>, Error> {
-        if self.android_api_level()? < 30 {
-            return Ok(None);
-        }
         let class = self.find_class(c"android/content/Context")?;
         // SAFETY: caller guarantees visual Activity / Context.
         let display = match unsafe {
@@ -142,20 +139,27 @@ impl Env<'_> {
 const MAX_DISPLAY_MODES: usize = 256;
 const MAX_ALTERNATIVE_RATES: usize = 256;
 
+/// Old name of [`DisplayMode`].
+#[deprecated(note = "renamed to DisplayMode")]
+pub type AppDisplayMode = DisplayMode;
+
 /// One mode advertised for the Activity's display. IDs only have meaning
 /// for that display and the current platform configuration.
 #[derive(Debug, Clone, PartialEq)]
-pub struct AppDisplayMode {
+#[doc(alias = "android.view.Display.Mode")]
+#[doc(alias = "AppDisplayMode")]
+pub struct DisplayMode {
     pub id: i32,
     pub width_pixels: i32,
     pub height_pixels: i32,
     pub refresh_hz: f32,
-    /// Android 12+ seamless alternatives; Some(empty) means none listed.
+    /// Seamless alternatives, always `Some`; Some(empty) means none listed.
     /// Listing a rate does not guarantee the system will switch to it.
     pub seamless_refresh_hz: Option<Vec<f32>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AppDisplayModesError {
     InvalidMode,
     LimitExceeded,
@@ -179,7 +183,7 @@ impl std::error::Error for AppDisplayModesError {}
 
 impl Env<'_> {
     /// Catalog the modes advertised for one visual Activity's own display,
-    /// in Android's order. API 30+; None when unavailable. The catalog is
+    /// in Android's order. None when unavailable. The catalog is
     /// not a snapshot of the active mode, a switch request, or a promise
     /// Android will switch to any of these modes.
     ///
@@ -188,11 +192,7 @@ impl Env<'_> {
     pub unsafe fn app_display_modes(
         &self,
         activity: NonNull<c_void>,
-    ) -> Result<Option<Vec<AppDisplayMode>>, AppDisplayModesError> {
-        let api_level = self.android_api_level()?;
-        if api_level < 30 {
-            return Ok(None);
-        }
+    ) -> Result<Option<Vec<DisplayMode>>, AppDisplayModesError> {
         let context = self.find_class(c"android/content/Context")?;
         let display = match unsafe {
             object_no_args(
@@ -217,13 +217,9 @@ impl Env<'_> {
         let width = method_id(self, &mode_type, ids[1], c"()I", "display mode width")?;
         let height = method_id(self, &mode_type, ids[2], c"()I", "display mode height")?;
         let refresh = method_id(self, &mode_type, c"getRefreshRate", c"()F", "display mode refresh")?;
-        let alternatives = if api_level >= 31 {
-            Some(method_id(
-                self, &mode_type, c"getAlternativeRefreshRates", c"()[F", "display mode alternatives",
-            )?)
-        } else {
-            None
-        };
+        let alternatives = Some(method_id(
+            self, &mode_type, c"getAlternativeRefreshRates", c"()[F", "display mode alternatives",
+        )?);
         let table = self.ready_table()?;
         // SAFETY: read only the existing typed JNI slots from this environment.
         let (length, element, int, float, object, delete) = unsafe {
@@ -299,7 +295,7 @@ impl Env<'_> {
             } else {
                 None
             };
-            result.push(AppDisplayMode {
+            result.push(DisplayMode {
                 id, width_pixels, height_pixels, refresh_hz, seamless_refresh_hz,
             });
         }

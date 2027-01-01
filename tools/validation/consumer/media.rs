@@ -1,7 +1,7 @@
 //! Linked into the disposable external consumer, using only public bridge APIs.
 use lutin_android_bridge::native::{
     AppYuvReader, AvcDecodeInput, AvcMediaExtractor, CodecVideoColor, HardwareAllocationSupport,
-    HardwareBuffer, HardwareBufferUsage, InputResult, NativeAvcSurfaceDecoder, PixelFormat,
+    HardwareBuffer, HardwareBufferUsage, InputResult, AvcSurfaceDecoder, PixelFormat,
     SealedAppMemory, SurfaceVideoOutput, Yuv420View, YuvRgbaMatrix,
 };
 use std::time::{Duration, Instant};
@@ -53,7 +53,7 @@ pub(super) fn verify() -> Result<(), String> {
     let mut reader = AppYuvReader::new(SIDE as i32, SIDE as i32, 2)
         .map_err(|e| format!("YUV reader: {e:?}"))?;
     let (window, mut consumer) = reader.split();
-    let mut decoder = NativeAvcSurfaceDecoder::from_track_format(window, &track)
+    let mut decoder = AvcSurfaceDecoder::from_track_format(window, &track)
         .map_err(|e| format!("AVC decoder: {e:?}"))?;
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut input_done = false;

@@ -1,7 +1,7 @@
 //! Emulator-only native sensor fixtures; never sample a physical device.
 use core::{ffi::c_void, ptr::NonNull};
 use lutin_android_bridge::native::{
-    MotionReportingMode, NativeLooper, PollEvent, ProximitySample, ProximityWakePolicy, SensorError,
+    MotionReportingMode, Looper, PollEvent, ProximitySample, ProximityWakePolicy, SensorError,
 };
 use lutin_android_bridge::raw::Env;
 use std::time::{Duration, Instant};
@@ -13,7 +13,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     if !super::is_virtual_smoke_device() { return 1; }
     let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return 2 };
     let Some(context) = NonNull::new(context) else { return 3 };
-    let Ok(sensors) = (unsafe { env.app_motion_sensors(context) }) else { return 4 };
+    let Ok(sensors) = (unsafe { env.sensor_manager(context) }) else { return 4 };
     android_logger::init_once(android_logger::Config::default()
         .with_tag("lutinrs-demo").with_max_level(log::LevelFilter::Info));
     match std::thread::spawn(move || -> Result<(), i32> {
@@ -38,7 +38,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
             if nonwake.is_none() { return Err(30) }
             ProximityWakePolicy::NonWakeUpOnly
         };
-        let mut owner = NativeLooper::prepare().map_err(|_| 8)?;
+        let mut owner = Looper::prepare().map_err(|_| 8)?;
         let mut queue = sensors.open_proximity(&mut owner).map_err(|_| 9)?;
         let sentinel = ProximitySample { timestamp_nanos: -1, distance_cm: -1.0 };
         let mut samples = [sentinel; 4];
@@ -102,13 +102,13 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     if !super::is_virtual_smoke_device() { return 1; }
     let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return 2 };
     let Some(context) = NonNull::new(context) else { return 3 };
-    let Ok(sensors) = (unsafe { env.app_motion_sensors(context) }) else { return 4 };
+    let Ok(sensors) = (unsafe { env.sensor_manager(context) }) else { return 4 };
     android_logger::init_once(android_logger::Config::default()
         .with_tag("lutinrs-demo").with_max_level(log::LevelFilter::Info));
     match std::thread::spawn(move || -> Result<(), i32> {
         let info = sensors.ambient_light_properties().map_err(|_| 5)?.ok_or(6)?;
         if info.reporting_mode != MotionReportingMode::OnChange { return Err(7); }
-        let mut owner = NativeLooper::prepare().map_err(|_| 8)?;
+        let mut owner = Looper::prepare().map_err(|_| 8)?;
         let mut queue = sensors.open_ambient_light(&mut owner).map_err(|_| 9)?;
         let sentinel = AmbientLightSample { timestamp_nanos: -1, lux: -1.0 };
         let mut samples = [sentinel; 4];
@@ -158,12 +158,12 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     if !super::is_virtual_smoke_device() { return 1; }
     let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return 2 };
     let Some(context) = NonNull::new(context) else { return 3 };
-    let Ok(sensors) = (unsafe { env.app_motion_sensors(context) }) else { return 4 };
+    let Ok(sensors) = (unsafe { env.sensor_manager(context) }) else { return 4 };
     android_logger::init_once(android_logger::Config::default()
         .with_tag("lutinrs-demo").with_max_level(log::LevelFilter::Info));
     match std::thread::spawn(move || -> Result<(), i32> {
         let properties = sensors.pressure_properties().map_err(|_| 5)?.ok_or(6)?;
-        let mut owner = NativeLooper::prepare().map_err(|_| 8)?;
+        let mut owner = Looper::prepare().map_err(|_| 8)?;
         let mut queue = sensors.open_pressure(&mut owner).map_err(|_| 9)?;
         let sentinel = PressureSample { timestamp_nanos: -1, pressure_hpa: -1.0 };
         let mut samples = [sentinel; 4];
@@ -240,12 +240,12 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     if !super::is_virtual_smoke_device() { return 1; }
     let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return 2 };
     let Some(context) = NonNull::new(context) else { return 3 };
-    let Ok(sensors) = (unsafe { env.app_motion_sensors(context) }) else { return 4 };
+    let Ok(sensors) = (unsafe { env.sensor_manager(context) }) else { return 4 };
     android_logger::init_once(android_logger::Config::default()
         .with_tag("lutinrs-demo").with_max_level(log::LevelFilter::Info));
     match std::thread::spawn(move || -> Result<(), i32> {
         let _properties = sensors.humidity_properties().map_err(|_| 5)?.ok_or(6)?;
-        let mut owner = NativeLooper::prepare().map_err(|_| 8)?;
+        let mut owner = Looper::prepare().map_err(|_| 8)?;
         let mut queue = sensors.open_humidity(&mut owner).map_err(|_| 9)?;
         let sentinel = HumiditySample { timestamp_nanos: -1, relative_percent: -1.0 };
         let mut samples = [sentinel; 4];
@@ -295,12 +295,12 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     if !super::is_virtual_smoke_device() { return 1; }
     let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return 2 };
     let Some(context) = NonNull::new(context) else { return 3 };
-    let Ok(sensors) = (unsafe { env.app_motion_sensors(context) }) else { return 4 };
+    let Ok(sensors) = (unsafe { env.sensor_manager(context) }) else { return 4 };
     android_logger::init_once(android_logger::Config::default()
         .with_tag("lutinrs-demo").with_max_level(log::LevelFilter::Info));
     match std::thread::spawn(move || -> Result<(), i32> {
         let _properties = sensors.ambient_temperature_properties().map_err(|_| 5)?.ok_or(6)?;
-        let mut owner = NativeLooper::prepare().map_err(|_| 8)?;
+        let mut owner = Looper::prepare().map_err(|_| 8)?;
         let mut queue = sensors.open_ambient_temperature(&mut owner).map_err(|_| 9)?;
         let sentinel = AmbientTemperatureSample { timestamp_nanos: -1, celsius: -1.0 };
         let mut samples = [sentinel; 4];
@@ -351,7 +351,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     if !super::is_virtual_smoke_device() { return 1; }
     let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return 2 };
     let Some(context) = NonNull::new(context) else { return 3 };
-    let Ok(sensors) = (unsafe { env.app_motion_sensors(context) }) else { return 4 };
+    let Ok(sensors) = (unsafe { env.sensor_manager(context) }) else { return 4 };
     android_logger::init_once(android_logger::Config::default()
         .with_tag("lutinrs-demo").with_max_level(log::LevelFilter::Info));
     match std::thread::spawn(move || -> Result<(), i32> {
@@ -363,7 +363,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         {
             return Err(7);
         }
-        let mut owner = NativeLooper::prepare().map_err(|_| 8)?;
+        let mut owner = Looper::prepare().map_err(|_| 8)?;
         let mut queue = sensors.open_magnetic_field(&mut owner).map_err(|_| 9)?;
         let sentinel = MagneticFieldSample { timestamp_nanos: -1, xyz_microtesla: [-4000.0; 3],
             accuracy: MotionAccuracy::Unknown(-99) };

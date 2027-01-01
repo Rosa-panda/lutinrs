@@ -343,6 +343,7 @@ const _: () = {
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Error {
     NullEnv,
     NullVm,
@@ -821,7 +822,7 @@ impl VmGlobalInstance<'_, '_> {
     ///
     /// # Safety
     /// `value` must be a live strong JNI reference usable by this env.
-    #[cfg(any(target_os = "android", test))]
+    #[cfg(any(all(feature = "ui", target_os = "android"), test))]
     unsafe fn same_live_object(&self, env: &Env<'_>, value: NonNull<c_void>) -> Result<bool, Error> {
         self.0.vm.check_env(env)?;
         let global = self.0.ptr.ok_or(Error::NullResult("closed global reference"))?;
@@ -1003,14 +1004,14 @@ impl LocalIntArray<'_, '_> {
 
 /// A fresh private float[] for repeated exact-size Canvas uploads. Its
 /// length and type come from the direct JNI constructor and cannot change.
-#[cfg(any(target_os = "android", test))]
+#[cfg(any(all(feature = "ui", target_os = "android"), test))]
 struct LocalFloatScratch<'env, 'thread> {
     array: OwnedRef<'env, 'thread>,
     length: i32,
     write: SetFloatArrayRegionFn,
 }
 
-#[cfg(any(target_os = "android", test))]
+#[cfg(any(all(feature = "ui", target_os = "android"), test))]
 impl LocalFloatScratch<'_, '_> {
     fn write_exact(&mut self, input: &[f32]) -> Result<(), Error> {
         if input.len() != self.length as usize { return Err(Error::ArrayTooLarge); }
@@ -2080,7 +2081,7 @@ impl<'thread> Env<'thread> {
 
     /// Allocate an exact-length JVM-owned float[] directly, without a
     /// temporary FloatBuffer or any borrowed native memory.
-    #[cfg(any(target_os = "android", test))]
+    #[cfg(any(all(feature = "ui", target_os = "android"), test))]
     fn new_float_array(&self, length: usize) -> Result<LocalFloatScratch<'_, 'thread>, Error> {
         let length = i32::try_from(length).map_err(|_| Error::ArrayTooLarge)?;
         let table = self.ready_table()?;
@@ -2163,7 +2164,7 @@ impl<'thread> Env<'thread> {
     }
 
     /// Load an app-owned class from a trusted, build-time DEX image using
-    /// Android's InMemoryDexClassLoader (API 26+). The returned class is
+    /// Android's InMemoryDexClassLoader. The returned class is
     /// frame-local; this call does not register native methods or cache it.
     /// If Android cannot load the class, any Java exception is preserved.
     ///
@@ -2286,7 +2287,7 @@ impl<'thread> Env<'thread> {
     /// Consume the pending Java exception and return a scoped reference to it.
     /// Only for native boundaries which own exception handling. Resolve all
     /// three JNI slots before clearing anything, even on a partial table.
-    #[cfg(target_os = "android")]
+    #[cfg(all(target_os = "android", any(feature = "ui", feature = "network")))]
     pub(crate) fn take_pending_exception(&self) -> Result<Option<LocalInstance<'_, 'thread>>, Error> {
         let table = self.table()?;
         // SAFETY: ExceptionOccurred and ExceptionClear may run with a pending
@@ -2322,7 +2323,7 @@ impl<'thread> Env<'thread> {
 
     /// Print the pending exception and its stack trace to logcat, then clear it.
     /// Returns whether there was one.
-    #[cfg(target_os = "android")]
+    #[cfg(all(target_os = "android", feature = "ui"))]
     pub(crate) fn log_pending_exception(&self) -> Result<bool, Error> {
         if !self.exception_pending()? {
             return Ok(false);

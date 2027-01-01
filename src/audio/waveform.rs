@@ -17,6 +17,7 @@ fn scan(samples: &[i16]) -> Peak {
 
 /// Invalid PCM data or display bounds for a waveform.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WaveformError {
     InvalidChannels,
     InvalidSamples,

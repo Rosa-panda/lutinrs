@@ -72,6 +72,7 @@ impl AppFocusState {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum AppFocusError {
     Bridge(Error),
     GenerationExhausted,
@@ -97,9 +98,15 @@ impl core::fmt::Display for AppFocusError {
 }
 impl std::error::Error for AppFocusError {}
 
+/// Old name of [`AudioFocusRequest`].
+#[deprecated(note = "renamed to AudioFocusRequest")]
+pub type AppAudioFocusRequest<'owner, 'vm> = AudioFocusRequest<'owner, 'vm>;
+
 /// Exact app-owned AudioFocusRequest, independent of Android mode and routes.
 #[must_use = "explicitly abandon this app's focus request"]
-pub struct AppAudioFocusRequest<'owner, 'vm> {
+#[doc(alias = "android.media.AudioFocusRequest")]
+#[doc(alias = "AppAudioFocusRequest")]
+pub struct AudioFocusRequest<'owner, 'vm> {
     vm: &'owner Vm<'vm>,
     manager: VmGlobalInstance<'owner, 'vm>,
     request: VmGlobalInstance<'owner, 'vm>,
@@ -111,8 +118,8 @@ pub struct AppAudioFocusRequest<'owner, 'vm> {
 }
 
 impl MainThread<'_, '_> {
-    /// Construct one focus-only request. None means Android is below API
-    /// 26. This does not request focus, set mode, route, or play audio.
+    /// Construct one focus-only request. Always `Some` on supported devices.
+    /// This does not request focus, set mode, route, or play audio.
     ///
     /// # Safety
     /// Context is app-owned and live in this frame. The listener must be
@@ -125,14 +132,11 @@ impl MainThread<'_, '_> {
         context: NonNull<c_void>,
         listener: &LocalInstance<'_, '_>,
         options: AppFocusOptions,
-    ) -> Result<Option<AppAudioFocusRequest<'owner, 'vm>>, AppFocusError> {
+    ) -> Result<Option<AudioFocusRequest<'owner, 'vm>>, AppFocusError> {
         let env = self.env();
         vm.check_env(env)?;
         if listener.0.env.ptr != env.ptr {
             return Err(Error::WrongVm.into());
-        }
-        if env.android_api_level()? < 26 {
-            return Ok(None);
         }
         let listener_class = env.find_class(c"android/media/AudioManager$OnAudioFocusChangeListener")?;
         let actual = NonNull::new(listener.as_raw()).ok_or(Error::NullResult("app audio focus listener"))?;
@@ -171,7 +175,7 @@ impl MainThread<'_, '_> {
             &[JValue { object: listener.as_raw() }, JValue { object: handler.as_raw() }]) }?;
         let build = method_id(env, &request_class, c"build", c"()Landroid/media/AudioFocusRequest;", "audio focus request")?;
         let request = unsafe { object(env, request.ptr, build, &[], "audio focus request") }?;
-        Ok(Some(AppAudioFocusRequest {
+        Ok(Some(AudioFocusRequest {
             vm,
             manager: vm.keep_instance(&LocalInstance(manager))?,
             request: vm.keep_instance(&LocalInstance(request))?,
@@ -184,7 +188,7 @@ impl MainThread<'_, '_> {
     }
 }
 
-impl AppAudioFocusRequest<'_, '_> {
+impl AudioFocusRequest<'_, '_> {
     pub const fn state(&self) -> AppFocusState { self.state }
     /// Capture when installing the app's listener, not after another request.
     pub const fn callback_token(&self) -> AppFocusCallbackToken { self.token }
@@ -311,7 +315,7 @@ impl AppAudioFocusRequest<'_, '_> {
     }
 }
 
-impl Drop for AppAudioFocusRequest<'_, '_> {
+impl Drop for AudioFocusRequest<'_, '_> {
     fn drop(&mut self) {
         #[cfg(target_os = "android")]
         self.output.retire();

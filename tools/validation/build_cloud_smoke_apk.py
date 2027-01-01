@@ -40,7 +40,7 @@ PHOTO_PERMISSIONS = (
 )
 MANIFEST = f'''<manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="{PACKAGE}" android:versionCode="1" android:versionName="1">
-    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
+    <uses-sdk android:minSdkVersion="35" android:targetSdkVersion="35" />
     <!--notification-fixture-permission-->
     <!--grant-fixture-queries-->
     <application android:label="LutinRS Cloud Smoke" android:hasCode="true"
@@ -148,7 +148,7 @@ def add_voip_fixture(root, sdk, platform):
         source.with_name("GallerySharesheetFixture.java"), source.with_name("DocumentPickerFixture.java"),
         source.with_name("PhotoReselectionFixture.java"))
     classes = sorted(compiled.rglob("*.class"))
-    run(sdk / "d8", "--min-api", "26", "--lib", platform, "--output", compiled, *classes)
+    run(sdk / "d8", "--min-api", "35", "--lib", platform, "--output", compiled, *classes)
     dex = compiled / "classes.dex"
     description = run(sdk / "dexdump", dex, capture=True)
     if (not 0x70 <= dex.stat().st_size <= LIMIT_DEX
@@ -251,7 +251,7 @@ def build(source, callback, cli, sdk, platform, abi, output,
         expected = f.read(LIMIT_DEX + 1)
     check_packaging(source, abi, LIBRARY, expected)
     check_manifest(run(sdk / "aapt", "dump", "badging", source, capture=True),
-                   PACKAGE, 26, abi)
+                   PACKAGE, 35, abi)
     run(sdk / "apksigner", "verify", source)
     native_path = f"lib/{abi}/{LIBRARY}"
     bundled = bundled_mp4()
@@ -357,7 +357,7 @@ def build(source, callback, cli, sdk, platform, abi, output,
         run(sdk / "apksigner", "verify", signed)
         run(sdk / "zipalign", "-c", "-P", "16", "4", signed)
         badging = run(sdk / "aapt", "dump", "badging", signed, capture=True)
-        check_manifest(badging, PACKAGE, 26, abi)
+        check_manifest(badging, PACKAGE, 35, abi)
         if f"launchable-activity: name='{CLASS}'" not in badging:
             raise ValueError("signed APK lacks the generated launcher")
         tree = run(sdk / "aapt", "dump", "xmltree", signed, "AndroidManifest.xml", capture=True)

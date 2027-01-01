@@ -172,7 +172,7 @@ impl Env<'_> {
             1 => LayoutDirection::RightToLeft,
             n => LayoutDirection::Other(n),
         };
-        // SAFETY: Configuration.getLocales is API 24+, our minimum is 26.
+        // SAFETY: Configuration.getLocales exists on every supported release.
         let locales = unsafe {
             object_no_args(
                 self,

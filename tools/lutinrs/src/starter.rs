@@ -63,8 +63,20 @@ pub fn create(
             }
         }
     };
+    // The starter uses only ui. An offline pin can predate the feature split;
+    // use that revision's defaults rather than guessing its available names.
+    let features = if rev.is_some() {
+        ""
+    } else if fs::read_to_string(format!("{library}/Cargo.toml"))
+        .is_ok_and(|toml| toml.lines().any(|line| line.starts_with("ui = ")))
+    {
+        r#", default-features = false, features = ["ui"]"#
+    } else {
+        ", default-features = false"
+    };
     let fill = |text: &str| {
         text.replace("@NAME@", name).replace("@PACKAGE@", &id).replace("@SOURCE@", &source).replace("@LIBRARY@", &library)
+            .replace("@FEATURES@", features)
     };
     let aliases = if strings { string_aliases(&library) } else { aliases(&library) };
     for (file, text) in FILES.into_iter().chain([(".cargo/config.toml", aliases.as_str())]) {

@@ -86,11 +86,18 @@ pub fn create(
         return Err("starter template layout changed; update the generator".into());
     }
     let pin = format!("git = \"https://github.com/Rosa-panda/lutinrs.git\", rev = \"{rev}\"");
-    let manifest = MANIFEST
+    // The callback starter uses only the core. Do not propagate the runnable
+    // fixture's optional capabilities into either role of a pinned dependency.
+    let dependency = format!("lutin-android-bridge = {{ {pin}, default-features = false }}");
+    let mut manifest = String::new();
+    for line in MANIFEST.lines() {
+        manifest.push_str(if line.starts_with("lutin-android-bridge = ") { &dependency } else { line });
+        manifest.push('\n');
+    }
+    let manifest = manifest
         .replace("lutinrs-runnable-demo", name)
         .replace("LutinRS callback demo", name)
-        .replace(OLD_ID, id)
-        .replace("path = \"../..\"", &pin);
+        .replace(OLD_ID, id);
     let (manifest, host_source, host_name) = match host {
         ActivityHost::AndroidActivity => (manifest, EXISTING_HOST, "android-activity host"),
         ActivityHost::DirectNative => (
@@ -107,7 +114,7 @@ pub fn create(
     let class = format!("L{}/Callback;", id.replace('.', "/"));
     let callback = CALLBACK.replace(OLD_CLASS, &class);
     let app = format!("{}\n{host_source}", APP.replace(OLD_ID, id));
-    let mut readme = format!("# {name}\n\nStandalone ARM64 Android Runnable smoke app ({host_name}). Bridge revision: `{rev}`.\n\nWith Android SDK/NDK and cargo-apk installed, run `cargo apk build`. On an API 26+ device start package `{id}` and check `adb logcat -s lutinrs-demo:I` for the callback line.\n");
+    let mut readme = format!("# {name}\n\nStandalone ARM64 Android Runnable smoke app ({host_name}). Bridge revision: `{rev}`.\n\nWith Android SDK/NDK and cargo-apk installed, run `cargo apk build`. On an Android 15+ device start package `{id}` and check `adb logcat -s lutinrs-demo:I` for the callback line.\n");
     if host == ActivityHost::DirectNativeVisible {
         readme.push_str("\nThe starter draws an amber vertical stripe on a dark window at create, resize or redraw. Each buffer and window ref stays inside its native callback; there is no display loop or Java glue. A successful native post is not by itself proof of screen presentation.\n");
     }

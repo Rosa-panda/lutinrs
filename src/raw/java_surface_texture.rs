@@ -50,17 +50,23 @@ impl Drop for NativeTexture {
     }
 }
 
+/// Old name of [`SurfaceTexture`].
+#[deprecated(note = "renamed to SurfaceTexture")]
+pub type AppSurfaceTextureProducer<'env, 'thread> = SurfaceTexture<'env, 'thread>;
+
 /// Native app producer tied to both the native SurfaceTexture and an owned
 /// strong JNI reference to its Java consumer. Does not attach to an EGL
 /// context, update/delete a texture, or acquire consumer frames.
-pub struct AppSurfaceTextureProducer<'env, 'thread> {
+#[doc(alias = "android.graphics.SurfaceTexture")]
+#[doc(alias = "AppSurfaceTextureProducer")]
+pub struct SurfaceTexture<'env, 'thread> {
     // Rust drops fields in declaration order: producer, native wrapper,
     // finally the strong Java reference.
     producer: NativeWindow,
     _native: NativeTexture,
     _java: OwnedRef<'env, 'thread>,
 }
-impl AppSurfaceTextureProducer<'_, '_> {
+impl SurfaceTexture<'_, '_> {
     /// Borrow the native producer without extending its owner lifetime.
     pub fn window(&self) -> &NativeWindow {
         &self.producer
@@ -69,7 +75,7 @@ impl AppSurfaceTextureProducer<'_, '_> {
 
 impl<'thread> Env<'thread> {
     /// Open the producer of a Java SurfaceTexture explicitly owned by this
-    /// app (API28+). Rust creates its own JNI, consumer and producer refs.
+    /// app. Rust creates its own JNI, consumer and producer refs.
     /// Dropping this guard does not call SurfaceTexture.release() on Java.
     ///
     /// # Safety
@@ -79,7 +85,7 @@ impl<'thread> Env<'thread> {
     pub unsafe fn open_app_surface_texture(
         &self,
         surface_texture: NonNull<c_void>,
-    ) -> Result<AppSurfaceTextureProducer<'_, 'thread>, Error> {
+    ) -> Result<SurfaceTexture<'_, 'thread>, Error> {
         let api = api()?;
         let table = self.ready_table()?;
         let class = self.find_class(c"android/graphics/SurfaceTexture")?;
@@ -110,7 +116,7 @@ impl<'thread> Env<'thread> {
         // separately from the SurfaceTexture wrapper and Java owner.
         let window = NonNull::new(unsafe { (api.acquire)(native.ptr.as_ptr()) })
             .ok_or(Error::NullResult("ASurfaceTexture_acquireANativeWindow"))?;
-        Ok(AppSurfaceTextureProducer {
+        Ok(SurfaceTexture {
             producer: unsafe { NativeWindow::adopt_owned(window) },
             _native: native,
             _java: java,

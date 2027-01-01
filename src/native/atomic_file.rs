@@ -7,10 +7,10 @@
 //! ```no_run
 //! # #[cfg(target_os = "android")]
 //! fn preferences(files_dir: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
-//!     use lutin_android_bridge::native::AtomicAppFile;
+//!     use lutin_android_bridge::native::AtomicFile;
 //!     let dir = std::fs::File::open(files_dir)?;
-//!     AtomicAppFile::save(&dir, "theme", b"dark")?;
-//!     let theme = AtomicAppFile::read(&dir, "theme", 32)?;
+//!     AtomicFile::save(&dir, "theme", b"dark")?;
+//!     let theme = AtomicFile::read(&dir, "theme", 32)?;
 //!     assert_eq!(theme, b"dark");
 //!     Ok(())
 //! }
@@ -304,7 +304,7 @@ pub fn open_regular(source: &std::path::Path) -> io::Result<File> {
 
 /// Copy `input` from its start into a new file in `directory` that has no
 /// name: it is created owner-only, unlinked at once, and read back from 0.
-#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+#[cfg(any(all(feature = "ui", target_os = "android"), all(test, target_os = "linux", target_env = "gnu")))]
 pub(crate) fn private_snapshot(input: &File, directory: &std::path::Path) -> io::Result<File> {
     use std::{io::{Seek, SeekFrom}, os::unix::fs::{FileExt, OpenOptionsExt}, sync::atomic::{AtomicU64, Ordering}};
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -639,6 +639,7 @@ pub fn try_app_file_lease(directory: &File, name: &OsStr) -> io::Result<Option<A
 /// A failure either prevented publication or occurred while syncing the
 /// directory after the new name was already made visible.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum AtomicFileCommitError {
     BeforePublish(io::Error),
     PublishedButUnsynced(io::Error),
@@ -660,17 +661,100 @@ impl std::error::Error for AtomicFileCommitError {
     }
 }
 
-/// Exclusive private staging file for a single entry in an already-open
-/// app-owned local directory. The application must control that directory's
-/// entries; callers should serialize competing writers if last-writer-wins
-/// is not acceptable. Dropping without commit removes only the staging file.
-/// A process crash can leave a staging file, never a half-written target.
-pub struct AtomicAppFile<'directory> {
+/// Write one app file so readers see the old bytes or the new bytes,
+/// never half of them (like `android.util.AtomicFile`).
+///
+/// `save` and `read` cover whole small files. For anything else, start a
+/// private stage with `begin` (empty) or `begin_with` (filled from a
+/// [`StageSource`]), write to it, then `commit`. Dropping without commit
+/// removes only the stage, and a process crash can leave a stage file but
+/// never a half-written target. The stage lives in an already-open app
+/// directory whose entries the app controls; serialize competing writers if
+/// last-writer-wins is not acceptable.
+#[doc(alias = "AtomicAppFile")]
+#[doc(alias = "android.util.AtomicFile")]
+pub struct AtomicFile<'directory> {
     directory: &'directory File,
     stage: CString,
     target: CString,
     file: File,
     unpublished: bool,
+}
+
+impl core::fmt::Debug for AtomicFile<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        // File's Debug can reveal private paths, including the target name.
+        f.debug_struct("AtomicFile").finish_non_exhaustive()
+    }
+}
+
+/// Renamed to [`AtomicFile`].
+#[deprecated(note = "renamed to native::AtomicFile")]
+pub type AtomicAppFile<'directory> = AtomicFile<'directory>;
+
+/// Where [`AtomicFile::begin_with`] takes a new stage's first bytes from.
+/// Every source is copied natively (no Rust payload buffer) and is checked
+/// against its limits before the stage is created.
+#[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+#[non_exhaustive]
+pub enum StageSource<'source, 'asset> {
+    /// `len` bytes of a readable regular file, starting at `offset`. The
+    /// source cursor is unchanged, and the source must stay stable.
+    Range { file: &'source File, offset: u64, len: u64 },
+    /// Like `Range`, but first reserve the destination space, so a full disk
+    /// fails before any byte moves.
+    ReservedRange { file: &'source File, offset: u64, len: u64 },
+    /// A whole immutable app file of at most `max_bytes`. With `reflink`,
+    /// try a copy-on-write clone first and copy only when the filesystem
+    /// cannot clone; the outcome's `transfer` says which happened. Linux
+    /// hosts always try the clone.
+    AppGeneration { file: &'source File, max_bytes: u64, reflink: bool },
+    /// A published sparse file, copying only its data extents, within
+    /// both limits.
+    #[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+    SparseGeneration {
+        file: &'source mut super::PublishedSparseFile,
+        max_logical_bytes: u64,
+        max_data_extents: usize,
+    },
+    /// One stored (uncompressed) APK asset window of at most `max_bytes`.
+    #[cfg(target_os = "android")]
+    AssetRegion { region: &'source crate::raw::android::AssetRegion, max_bytes: u64 },
+    /// `length` bytes of an opened APK asset from `offset`, compressed or
+    /// not, within `max_bytes`. The asset cursor is restored afterwards.
+    #[cfg(target_os = "android")]
+    AssetStream {
+        asset: &'source mut crate::raw::android::Asset<'asset>,
+        offset: u64,
+        length: u64,
+        max_bytes: u64,
+    },
+    #[cfg(not(target_os = "android"))]
+    #[doc(hidden)]
+    _Asset(core::marker::PhantomData<&'asset ()>, core::convert::Infallible),
+}
+
+/// What [`AtomicFile::begin_with`] produced.
+#[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+#[derive(Debug)]
+#[must_use]
+pub enum Staged<'directory> {
+    /// The stage holds the source bytes. Write more if needed, then commit.
+    Ready { file: AtomicFile<'directory>, transfer: FileGenerationTransfer },
+    /// The cancellation counter fired; the stage was discarded and the
+    /// published file is untouched. The counter is not drained.
+    Cancelled,
+}
+
+#[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+impl<'directory> Staged<'directory> {
+    /// The stage, or None when it was cancelled.
+    pub fn into_file(self) -> Option<AtomicFile<'directory>> {
+        match self {
+            Self::Ready { file, .. } => Some(file),
+            Self::Cancelled => None,
+        }
+    }
 }
 
 /// How an app-file generation was staged.
@@ -783,7 +867,7 @@ fn probe_pipe_after_limit(
     Ok(observed.unwrap_or(CancellableStagedPipe::TimedOut))
 }
 
-impl<'directory> AtomicAppFile<'directory> {
+impl<'directory> AtomicFile<'directory> {
     /// Read one regular app file, rejecting links, paths and contents over
     /// `max_bytes`. Missing files return `NotFound`, never an empty default.
     pub fn read(directory: &File, name: &str, max_bytes: usize) -> io::Result<Vec<u8>> {
@@ -1066,16 +1150,30 @@ impl<'directory> AtomicAppFile<'directory> {
         target_os = "android",
         all(test, target_os = "linux", target_env = "gnu")
     ))]
-    pub fn begin_from_sparse_generation(
+    pub(crate) fn stage_sparse_generation(
         directory: &'directory File,
         target: &OsStr,
         source: &mut super::PublishedSparseFile,
         max_logical_bytes: u64,
         max_data_extents: usize,
     ) -> io::Result<Self> {
+        Ok(Self::stage_sparse_using(directory, target, source, max_logical_bytes, max_data_extents, None)?
+            .expect("no cancellation counter"))
+    }
+
+    #[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+    fn stage_sparse_using(
+        directory: &'directory File,
+        target: &OsStr,
+        source: &mut super::PublishedSparseFile,
+        max_logical_bytes: u64,
+        max_data_extents: usize,
+        cancellation: Option<&super::NativeEventCounter>,
+    ) -> io::Result<Option<Self>> {
         use super::AppFileDataRange;
         use std::io::{Seek, SeekFrom};
 
+        let pending = || cancellation.map_or(Ok(false), super::NativeEventCounter::is_pending);
         let length = source.len();
         if length > max_logical_bytes || max_data_extents == 0 {
             return Err(io::Error::new(
@@ -1093,6 +1191,9 @@ impl<'directory> AtomicAppFile<'directory> {
         let mut position = 0;
         let mut remaining_extents = max_data_extents;
         loop {
+            if pending()? {
+                return Ok(None);
+            }
             match source.next_data_range(position)? {
                 AppFileDataRange::End => break,
                 AppFileDataRange::Unsupported => {
@@ -1109,11 +1210,14 @@ impl<'directory> AtomicAppFile<'directory> {
                         ));
                     }
                     stage.file.seek(SeekFrom::Start(range.start))?;
-                    stage.copy_exact_native_range(
-                        source.source_file(),
-                        range.start,
-                        range.end - range.start,
-                    )?;
+                    let len = range.end - range.start;
+                    if cancellation.is_some() {
+                        if !stage.copy_native_range_using(source.source_file(), range.start, len, 1024 * 1024, pending)? {
+                            return Ok(None);
+                        }
+                    } else {
+                        stage.copy_exact_native_range(source.source_file(), range.start, len)?;
+                    }
                     position = range.end;
                     remaining_extents -= 1;
                 }
@@ -1127,7 +1231,7 @@ impl<'directory> AtomicAppFile<'directory> {
         }
         stage.file.set_len(length)?;
         stage.file.seek(SeekFrom::Start(length))?;
-        Ok(stage)
+        Ok((!pending()?).then_some(stage))
     }
 
     /// Stage exactly a byte range from a stable app-owned regular file via
@@ -1138,7 +1242,7 @@ impl<'directory> AtomicAppFile<'directory> {
     /// On failure any partial staging file is discarded. On success the
     /// caller can append more bytes, then explicitly commit as usual.
     #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
-    pub fn begin_from_range(
+    pub(crate) fn stage_range(
         directory: &'directory File,
         target: &OsStr,
         source: &File,
@@ -1154,7 +1258,7 @@ impl<'directory> AtomicAppFile<'directory> {
     /// call may finish before cancellation is observed. The source position
     /// and existing destination are unchanged; publication is explicit.
     #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
-    pub fn begin_from_range_cancellable(
+    pub(crate) fn stage_range_cancellable(
         directory: &'directory File,
         target: &OsStr,
         source: &File,
@@ -1162,7 +1266,7 @@ impl<'directory> AtomicAppFile<'directory> {
         len: u64,
         cancellation: &super::NativeEventCounter,
     ) -> io::Result<Option<Self>> {
-        Self::begin_cancellable_range_using(directory, target, source, offset, len,
+        Self::begin_cancellable_range_using(directory, target, source, offset, len, false,
             || cancellation.is_pending())
     }
 
@@ -1173,6 +1277,7 @@ impl<'directory> AtomicAppFile<'directory> {
         source: &File,
         offset: u64,
         len: u64,
+        preallocate: bool,
         mut cancelled: impl FnMut() -> io::Result<bool>,
     ) -> io::Result<Option<Self>> {
         Self::validate_native_range(source, offset, len)?;
@@ -1180,6 +1285,9 @@ impl<'directory> AtomicAppFile<'directory> {
             return Ok(None);
         }
         let mut stage = Self::begin(directory, target)?;
+        if preallocate && len != 0 {
+            stage.reserve_range(0, len)?;
+        }
         let copied = stage.copy_native_range_using(source, offset, len,
             1024 * 1024, cancelled)?;
         Ok(copied.then_some(stage))
@@ -1190,49 +1298,22 @@ impl<'directory> AtomicAppFile<'directory> {
     /// The caller must keep the source stable throughout; the byte copy is
     /// not a concurrent snapshot.
     ///
-    /// Linux/GNU tries a native reflink before falling back for unsupported
-    /// or cross-mount requests. Android directly uses native file copying:
-    /// its app sandbox can refuse the reflink ioctl. Access and I/O errors
+    /// Linux/GNU always tries a native reflink. On Android the caller must
+    /// opt in: the app sandbox can refuse the ioctl. Access and I/O errors
     /// from the selected path are reported, not ignored.
     #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
-    pub fn begin_app_generation(
+    fn stage_app_generation(
         directory: &'directory File,
         target: &OsStr,
         source: &File,
         max_bytes: u64,
+        reflink: bool,
     ) -> io::Result<(Self, FileGenerationTransfer)> {
-        #[cfg(target_os = "android")]
-        {
-            let length = Self::validate_app_generation(source, max_bytes)?;
-            let stage = Self::begin_from_range(directory, target, source, 0, length)?;
-            Self::check_app_generation_length(source, &stage.file, length)?;
-            let method = if length == 0 {
-                FileGenerationTransfer::Empty
-            } else {
-                FileGenerationTransfer::Copied
-            };
-            Ok((stage, method))
+        let source = StageSource::AppGeneration { file: source, max_bytes, reflink };
+        match Self::begin_with(directory, target, source, None)? {
+            Staged::Ready { file, transfer } => Ok((file, transfer)),
+            Staged::Cancelled => unreachable!("no cancellation counter"),
         }
-        #[cfg(all(target_os = "linux", target_env = "gnu"))]
-        {
-            Self::begin_app_generation_using(directory, target, source, max_bytes, try_clone_generation)
-        }
-    }
-
-    /// Opt in to Android's copy-on-write file clone before staging by copy.
-    /// The existing Android begin_app_generation stays copy-only.
-    /// Only EXDEV, ENOTTY and EOPNOTSUPP permit a fresh copy. Permission
-    /// denials and all other native errors are preserved. The source must
-    /// remain an immutable app-owned generation through staging.
-    /// Successful staging does not publish or change the source cursor.
-    #[cfg(target_os = "android")]
-    pub fn begin_app_generation_with_reflink(
-        directory: &'directory File,
-        target: &OsStr,
-        source: &File,
-        max_bytes: u64,
-    ) -> io::Result<(Self, FileGenerationTransfer)> {
-        Self::begin_app_generation_using(directory, target, source, max_bytes, try_clone_generation)
     }
 
     #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
@@ -1259,29 +1340,41 @@ impl<'directory> AtomicAppFile<'directory> {
         target: &OsStr,
         source: &File,
         max_bytes: u64,
+        reflink: bool,
+        cancellation: Option<&super::NativeEventCounter>,
         clone: impl FnOnce(&File, &File, u64) -> io::Result<()>,
-    ) -> io::Result<(Self, FileGenerationTransfer)> {
+    ) -> io::Result<Staged<'directory>> {
         use std::io::{Seek, SeekFrom};
+        let pending = || cancellation.map_or(Ok(false), super::NativeEventCounter::is_pending);
         let length = Self::validate_app_generation(source, max_bytes)?;
-        let mut stage = Self::begin(directory, target)?;
-        if length == 0 {
-            Self::check_app_generation_length(source, &stage.file, length)?;
-            return Ok((stage, FileGenerationTransfer::Empty));
-        }
-        let method = match clone(source, &stage.file, length) {
-            Ok(()) => FileGenerationTransfer::Reflinked,
-            Err(error) if matches!(error.raw_os_error(), Some(18 | 25 | 95)) => {
-                // EXDEV, ENOTTY, EOPNOTSUPP. Never write over an inode
-                // that could have been changed by a failed native clone.
-                drop(stage);
-                stage = Self::begin_from_range(directory, target, source, 0, length)?;
-                FileGenerationTransfer::Copied
+        if reflink && length != 0 {
+            let mut stage = Self::begin(directory, target)?;
+            if pending()? { return Ok(Staged::Cancelled); }
+            match clone(source, &stage.file, length) {
+                Ok(()) => {
+                    Self::check_app_generation_length(source, &stage.file, length)?;
+                    stage.file.seek(SeekFrom::Start(length))?;
+                    if pending()? { return Ok(Staged::Cancelled); }
+                    return Ok(Staged::Ready { file: stage, transfer: FileGenerationTransfer::Reflinked });
+                }
+                // Only EXDEV, ENOTTY and EOPNOTSUPP permit a copy. Discard
+                // the possibly changed clone inode before creating a fresh one.
+                Err(error) if matches!(error.raw_os_error(), Some(18 | 25 | 95)) => {}
+                Err(error) => return Err(error),
             }
-            Err(error) => return Err(error),
+        }
+        let file = match cancellation {
+            None => Self::stage_range(directory, target, source, 0, length)?,
+            Some(counter) => {
+                let Some(file) = Self::stage_range_cancellable(directory, target, source, 0, length, counter)?
+                else { return Ok(Staged::Cancelled) };
+                file
+            }
         };
-        Self::check_app_generation_length(source, &stage.file, length)?;
-        stage.file.seek(SeekFrom::Start(length))?;
-        Ok((stage, method))
+        Self::check_app_generation_length(source, &file.file, length)?;
+        if pending()? { return Ok(Staged::Cancelled); }
+        let transfer = if length == 0 { FileGenerationTransfer::Empty } else { FileGenerationTransfer::Copied };
+        Ok(Staged::Ready { file, transfer })
     }
 
     /// Copy one exact stored APK asset window into a private app file
@@ -1290,7 +1383,7 @@ impl<'directory> AtomicAppFile<'directory> {
     /// The asset's cursor is unchanged, and publication is still explicit.
     /// No compressed asset stream or raw APK descriptor is exposed.
     #[cfg(target_os = "android")]
-    pub fn begin_from_asset_region(
+    pub(crate) fn stage_asset_region(
         directory: &'directory File,
         target: &OsStr,
         source: &crate::raw::android::AssetRegion,
@@ -1300,14 +1393,14 @@ impl<'directory> AtomicAppFile<'directory> {
         if length > max_bytes {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "stored APK window exceeds stage byte budget"));
         }
-        Self::begin_from_range(directory, target, file, start, length)
+        Self::stage_range(directory, target, file, start, length)
     }
 
     /// Stage a stored APK window with the same zero-user-buffer transfer
     /// and bounded cancellation checks as a regular file range.
     /// The APK descriptor remains private, and the caller controls commit.
     #[cfg(target_os = "android")]
-    pub fn begin_from_asset_region_cancellable(
+    pub(crate) fn stage_asset_region_cancellable(
         directory: &'directory File,
         target: &OsStr,
         source: &crate::raw::android::AssetRegion,
@@ -1318,7 +1411,7 @@ impl<'directory> AtomicAppFile<'directory> {
         if length > max_bytes {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "stored APK window exceeds stage byte budget"));
         }
-        Self::begin_from_range_cancellable(directory, target, file, start, length, cancellation)
+        Self::stage_range_cancellable(directory, target, file, start, length, cancellation)
     }
 
     /// Stage an exact stream range from this app's APK, even if compressed.
@@ -1328,10 +1421,10 @@ impl<'directory> AtomicAppFile<'directory> {
     /// and an existing target is untouched. No memfd or whole-asset buffer
     /// request is needed; Android may still decompress internally.
     #[cfg(target_os = "android")]
-    pub fn begin_from_asset_stream(
+    pub(crate) fn stage_asset_stream(
         directory: &'directory File,
         target: &OsStr,
-        asset: &mut crate::raw::android::AppAsset<'_>,
+        asset: &mut crate::raw::android::Asset<'_>,
         offset: u64,
         length: u64,
         max_bytes: u64,
@@ -1348,10 +1441,10 @@ impl<'directory> AtomicAppFile<'directory> {
     /// Sampling occurs between bounded reads and writes; it cannot
     /// interrupt a native decompression or file syscall already started.
     #[cfg(target_os = "android")]
-    pub fn begin_from_asset_stream_cancellable(
+    pub(crate) fn stage_asset_stream_cancellable(
         directory: &'directory File,
         target: &OsStr,
-        asset: &mut crate::raw::android::AppAsset<'_>,
+        asset: &mut crate::raw::android::Asset<'_>,
         offset: u64,
         length: u64,
         max_bytes: u64,
@@ -1370,7 +1463,7 @@ impl<'directory> AtomicAppFile<'directory> {
 
     #[cfg(target_os = "android")]
     fn validate_asset_stage(
-        asset: &crate::raw::android::AppAsset<'_>,
+        asset: &crate::raw::android::Asset<'_>,
         offset: u64,
         length: u64,
         max_bytes: u64,
@@ -1381,14 +1474,14 @@ impl<'directory> AtomicAppFile<'directory> {
         asset.validate_stream_extent(offset, length)
     }
 
-    /// Like `begin_from_range`, but reserve the nonempty destination
+    /// Like `stage_range`, but reserve the nonempty destination
     /// range before any source bytes move. A failed reservation drops the
     /// private stage and never changes the published name.
     ///
     /// This does not guarantee other allocations or make the source
     /// immutable. Source cursor and explicit commit semantics are unchanged.
     #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
-    pub fn begin_reserved_from_range(
+    pub(crate) fn stage_reserved_range(
         directory: &'directory File,
         target: &OsStr,
         source: &File,
@@ -1500,7 +1593,7 @@ impl<'directory> AtomicAppFile<'directory> {
     #[cfg(target_os = "android")]
     pub(crate) fn probe_staged_image_header(
         &mut self, max_encoded_bytes: u64, max_source_pixels: u64,
-    ) -> Result<super::NativeImageSourceHeader, super::ImageDecodeError> {
+    ) -> Result<super::ImageDecoderHeaderInfo, super::ImageDecodeError> {
         super::probe_native_image_source_header_from_file(
             &mut self.file, max_encoded_bytes, max_source_pixels,
         )
@@ -1587,7 +1680,179 @@ impl<'directory> AtomicAppFile<'directory> {
         Ok(checked)
     }
 }
-impl Write for AtomicAppFile<'_> {
+#[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+impl<'directory> AtomicFile<'directory> {
+    /// Start a stage for `target` (one entry name, never a path) in
+    /// `directory`, filled from `source`. Nothing is published until
+    /// `commit`. With a `cancellation` counter, a ready counter returns
+    /// `Staged::Cancelled` without draining it. Copies check between bounded
+    /// chunks (at most 1 MiB for file data) and sparse extents. A blocking
+    /// reservation, clone or I/O call cannot be interrupted; the counter is
+    /// checked again before returning a stage. Call on a worker thread.
+    ///
+    /// ```no_run
+    /// # fn demo(dir: &std::fs::File, old: &std::fs::File) -> std::io::Result<()> {
+    /// use lutin_android_bridge::native::{AtomicFile, StageSource, Staged};
+    /// let source = StageSource::Range { file: old, offset: 0, len: 4096 };
+    /// if let Staged::Ready { file: mut stage, .. } = AtomicFile::begin_with(dir, "copy.bin", source, None)? {
+    ///     use std::io::Write;
+    ///     stage.write_all(b"tail")?;
+    ///     stage.commit().map_err(std::io::Error::other)?;
+    /// }
+    /// # Ok(()) }
+    /// ```
+    #[doc(alias = "begin_from_range")]
+    #[doc(alias = "begin_reserved_from_range")]
+    #[doc(alias = "begin_app_generation")]
+    #[doc(alias = "begin_from_sparse_generation")]
+    #[doc(alias = "begin_from_asset_region")]
+    #[doc(alias = "begin_from_asset_stream")]
+    #[doc(alias = "copy_file_atomically")]
+    pub fn begin_with(
+        directory: &'directory File,
+        target: impl AsRef<OsStr>,
+        source: StageSource<'_, '_>,
+        cancellation: Option<&super::NativeEventCounter>,
+    ) -> io::Result<Staged<'directory>> {
+        let target = target.as_ref();
+        let pending = || cancellation.map_or(Ok(false), super::NativeEventCounter::is_pending);
+        let staged = match source {
+            StageSource::Range { file, offset, len } => match cancellation {
+                None => Some(Self::stage_range(directory, target, file, offset, len)?),
+                Some(counter) => Self::stage_range_cancellable(directory, target, file, offset, len, counter)?,
+            },
+            StageSource::ReservedRange { file, offset, len } => match cancellation {
+                None => Some(Self::stage_reserved_range(directory, target, file, offset, len)?),
+                Some(_) if pending()? => None,
+                Some(_) => Self::begin_cancellable_range_using(directory, target, file, offset, len, true, pending)?,
+            },
+            StageSource::AppGeneration { file, max_bytes, reflink } => {
+                if pending()? { return Ok(Staged::Cancelled); }
+                return Self::begin_app_generation_using(directory, target, file, max_bytes,
+                    reflink || cfg!(target_os = "linux"), cancellation, try_clone_generation);
+            }
+            #[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+            StageSource::SparseGeneration { file, max_logical_bytes, max_data_extents } => {
+                if pending()? { return Ok(Staged::Cancelled); }
+                Self::stage_sparse_using(directory, target, file, max_logical_bytes, max_data_extents, cancellation)?
+            }
+            #[cfg(target_os = "android")]
+            StageSource::AssetRegion { region, max_bytes } => match cancellation {
+                None => Some(Self::stage_asset_region(directory, target, region, max_bytes)?),
+                Some(counter) => Self::stage_asset_region_cancellable(directory, target, region, max_bytes, counter)?,
+            },
+            #[cfg(target_os = "android")]
+            StageSource::AssetStream { asset, offset, length, max_bytes } => match cancellation {
+                None => Some(Self::stage_asset_stream(directory, target, asset, offset, length, max_bytes)?),
+                Some(counter) => Self::stage_asset_stream_cancellable(
+                    directory, target, asset, offset, length, max_bytes, counter,
+                )?,
+            },
+            #[cfg(not(target_os = "android"))]
+            StageSource::_Asset(_, never) => match never {},
+        };
+        let Some(file) = staged else { return Ok(Staged::Cancelled) };
+        let transfer = if file.file.metadata()?.len() == 0 {
+            FileGenerationTransfer::Empty
+        } else {
+            FileGenerationTransfer::Copied
+        };
+        Ok(Staged::Ready { file, transfer })
+    }
+
+    /// Use `begin_with(.., StageSource::Range { .. }, None)`.
+    #[deprecated(note = "use AtomicFile::begin_with with StageSource::Range")]
+    pub fn begin_from_range(
+        directory: &'directory File, target: &OsStr, source: &File, offset: u64, len: u64,
+    ) -> io::Result<Self> {
+        Self::stage_range(directory, target, source, offset, len)
+    }
+
+    /// Use `begin_with(.., StageSource::Range { .. }, Some(counter))`.
+    #[deprecated(note = "use AtomicFile::begin_with with StageSource::Range and a cancellation counter")]
+    pub fn begin_from_range_cancellable(
+        directory: &'directory File, target: &OsStr, source: &File, offset: u64, len: u64,
+        cancellation: &super::NativeEventCounter,
+    ) -> io::Result<Option<Self>> {
+        Self::stage_range_cancellable(directory, target, source, offset, len, cancellation)
+    }
+
+    /// Use `begin_with(.., StageSource::ReservedRange { .. }, None)`.
+    #[deprecated(note = "use AtomicFile::begin_with with StageSource::ReservedRange")]
+    pub fn begin_reserved_from_range(
+        directory: &'directory File, target: &OsStr, source: &File, offset: u64, len: u64,
+    ) -> io::Result<Self> {
+        Self::stage_reserved_range(directory, target, source, offset, len)
+    }
+
+    /// Use `begin_with(.., StageSource::AppGeneration { reflink: false, .. }, None)`.
+    #[deprecated(note = "use AtomicFile::begin_with with StageSource::AppGeneration")]
+    pub fn begin_app_generation(
+        directory: &'directory File, target: &OsStr, source: &File, max_bytes: u64,
+    ) -> io::Result<(Self, FileGenerationTransfer)> {
+        Self::stage_app_generation(directory, target, source, max_bytes, false)
+    }
+
+    /// Use `begin_with(.., StageSource::AppGeneration { reflink: true, .. }, None)`.
+    #[cfg(target_os = "android")]
+    #[deprecated(note = "use AtomicFile::begin_with with StageSource::AppGeneration { reflink: true, .. }")]
+    pub fn begin_app_generation_with_reflink(
+        directory: &'directory File, target: &OsStr, source: &File, max_bytes: u64,
+    ) -> io::Result<(Self, FileGenerationTransfer)> {
+        Self::stage_app_generation(directory, target, source, max_bytes, true)
+    }
+
+    /// Use `begin_with(.., StageSource::SparseGeneration { .. }, None)`.
+    #[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+    #[deprecated(note = "use AtomicFile::begin_with with StageSource::SparseGeneration")]
+    pub fn begin_from_sparse_generation(
+        directory: &'directory File, target: &OsStr, source: &mut super::PublishedSparseFile,
+        max_logical_bytes: u64, max_data_extents: usize,
+    ) -> io::Result<Self> {
+        Self::stage_sparse_generation(directory, target, source, max_logical_bytes, max_data_extents)
+    }
+
+    /// Use `begin_with(.., StageSource::AssetRegion { .. }, None)`.
+    #[cfg(target_os = "android")]
+    #[deprecated(note = "use AtomicFile::begin_with with StageSource::AssetRegion")]
+    pub fn begin_from_asset_region(
+        directory: &'directory File, target: &OsStr, source: &crate::raw::android::AssetRegion, max_bytes: u64,
+    ) -> io::Result<Self> {
+        Self::stage_asset_region(directory, target, source, max_bytes)
+    }
+
+    /// Use `begin_with(.., StageSource::AssetRegion { .. }, Some(counter))`.
+    #[cfg(target_os = "android")]
+    #[deprecated(note = "use AtomicFile::begin_with with StageSource::AssetRegion and a cancellation counter")]
+    pub fn begin_from_asset_region_cancellable(
+        directory: &'directory File, target: &OsStr, source: &crate::raw::android::AssetRegion, max_bytes: u64,
+        cancellation: &super::NativeEventCounter,
+    ) -> io::Result<Option<Self>> {
+        Self::stage_asset_region_cancellable(directory, target, source, max_bytes, cancellation)
+    }
+
+    /// Use `begin_with(.., StageSource::AssetStream { .. }, None)`.
+    #[cfg(target_os = "android")]
+    #[deprecated(note = "use AtomicFile::begin_with with StageSource::AssetStream")]
+    pub fn begin_from_asset_stream(
+        directory: &'directory File, target: &OsStr, asset: &mut crate::raw::android::Asset<'_>,
+        offset: u64, length: u64, max_bytes: u64,
+    ) -> io::Result<Self> {
+        Self::stage_asset_stream(directory, target, asset, offset, length, max_bytes)
+    }
+
+    /// Use `begin_with(.., StageSource::AssetStream { .. }, Some(counter))`.
+    #[cfg(target_os = "android")]
+    #[deprecated(note = "use AtomicFile::begin_with with StageSource::AssetStream and a cancellation counter")]
+    pub fn begin_from_asset_stream_cancellable(
+        directory: &'directory File, target: &OsStr, asset: &mut crate::raw::android::Asset<'_>,
+        offset: u64, length: u64, max_bytes: u64, cancellation: &super::NativeEventCounter,
+    ) -> io::Result<Option<Self>> {
+        Self::stage_asset_stream_cancellable(directory, target, asset, offset, length, max_bytes, cancellation)
+    }
+}
+
+impl Write for AtomicFile<'_> {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
         self.file.write(data)
     }
@@ -1600,7 +1865,7 @@ impl Write for AtomicAppFile<'_> {
         self.file.flush()
     }
 }
-impl Drop for AtomicAppFile<'_> {
+impl Drop for AtomicFile<'_> {
     fn drop(&mut self) {
         if self.unpublished {
             // SAFETY: only the uniquely created staging entry in the
@@ -1779,7 +2044,7 @@ mod tests {
         let _cleanup = Cleanup(path.clone());
         let directory = File::open(&path)?;
         let target = OsStr::new("record");
-        let mut stage = AtomicAppFile::begin(&directory, target)?;
+        let mut stage = AtomicFile::begin(&directory, target)?;
         let buffers = [
             io::IoSlice::new(b""),
             io::IoSlice::new(b"head"),
@@ -1812,7 +2077,7 @@ mod tests {
         let _cleanup = Cleanup(path.clone());
         let directory = File::open(&path).unwrap();
         let target = OsStr::new("target");
-        let mut stage = AtomicAppFile::begin(&directory, target).unwrap();
+        let mut stage = AtomicFile::begin(&directory, target).unwrap();
         stage.write_all(&[42; 4096]).unwrap();
         let Err(AtomicFileCommitError::BeforePublish(cause)) = stage.commit_if_absent_with_allocated_limit(0) else {
             panic!("allocation cap must reject staged nonzero blocks");
@@ -1822,14 +2087,14 @@ mod tests {
         assert!(capped.observed_bytes > 0);
         assert!(fs::read_dir(&path).unwrap().next().is_none());
 
-        let mut stage = AtomicAppFile::begin(&directory, target).unwrap();
+        let mut stage = AtomicFile::begin(&directory, target).unwrap();
         stage.write_all(&[13; 4096]).unwrap();
         let account = stage.commit_if_absent_with_allocated_limit(1 << 20).unwrap();
         assert_eq!(account.logical_bytes, 4096);
         assert_eq!(fs::read(path.join(target)).unwrap(), [13; 4096]);
 
         let empty = OsStr::new("empty");
-        let account = AtomicAppFile::begin(&directory, empty).unwrap().commit_if_absent_with_allocated_limit(0).unwrap();
+        let account = AtomicFile::begin(&directory, empty).unwrap().commit_if_absent_with_allocated_limit(0).unwrap();
         assert_eq!(account.allocated_bytes, 0);
         assert!(path.join(empty).exists());
     }
@@ -1845,7 +2110,7 @@ mod tests {
         }
         let _cleanup = Cleanup(path.clone());
         let directory = File::open(&path).unwrap();
-        let mut stage = AtomicAppFile::begin(&directory, OsStr::new("target")).unwrap();
+        let mut stage = AtomicFile::begin(&directory, OsStr::new("target")).unwrap();
         stage.file.write_all(b"ABCDEF").unwrap();
 
         let mut output = [0_u8; 5];
@@ -1876,26 +2141,41 @@ mod tests {
         source.seek(SeekFrom::Start(4)).unwrap();
         let directory = File::open(&path).unwrap();
         let target = OsStr::new("final");
-        assert!(AtomicAppFile::begin_app_generation_using(
-            &directory, target, &source, 9, |_, _, _| panic!("budget must reject before cloning")
+        assert!(AtomicFile::begin_app_generation_using(
+            &directory, target, &source, 9, true, None, |_, _, _| panic!("budget must reject before cloning")
         ).is_err());
-        let (mut stage, mode) = AtomicAppFile::begin_app_generation_using(
-            &directory, target, &source, 10, |_, mut partial, length| {
+        let Staged::Ready { file: mut stage, transfer: mode } = AtomicFile::begin_app_generation_using(
+            &directory, target, &source, 10, true, None, |_, mut partial, length| {
                 assert_eq!(length, 10);
                 partial.write_all(b"discard entire failed inode")?;
                 Err(io::Error::from_raw_os_error(95))
             }
-        ).unwrap();
+        ).unwrap() else { panic!("no cancellation counter") };
         assert_eq!(mode, FileGenerationTransfer::Copied);
         assert_eq!(source.stream_position().unwrap(), 4);
         assert_eq!(fs::read(path.join("final")).unwrap(), b"previous");
         stage.write_all(b"!").unwrap();
         stage.commit().unwrap();
         assert_eq!(fs::read(path.join("final")).unwrap(), b"generation!");
-        let denied = AtomicAppFile::begin_app_generation_using(
-            &directory, target, &source, 10, |_, _, _| Err(io::Error::from_raw_os_error(13))
+        let denied = AtomicFile::begin_app_generation_using(
+            &directory, target, &source, 10, true, None, |_, _, _| Err(io::Error::from_raw_os_error(13))
         );
         assert!(matches!(denied, Err(error) if error.kind() == io::ErrorKind::PermissionDenied));
+        // Latch cancellation during a native clone, both on success and
+        // when the filesystem would normally trigger a fresh byte copy.
+        for unsupported in [false, true] {
+            let mut cancel = super::super::NativeEventCounter::new().unwrap();
+            let sender = cancel.sender().unwrap();
+            let result = AtomicFile::begin_app_generation_using(
+                &directory, target, &source, 10, true, Some(&cancel), |_, stage, length| {
+                    stage.set_len(length)?;
+                    sender.notify(core::num::NonZeroU64::MIN)?;
+                    if unsupported { Err(io::Error::from_raw_os_error(95)) } else { Ok(()) }
+                },
+            ).unwrap();
+            assert!(matches!(result, Staged::Cancelled));
+            assert_eq!(cancel.try_take().unwrap(), Some(core::num::NonZeroU64::MIN));
+        }
         assert_eq!(fs::read(path.join("final")).unwrap(), b"generation!");
         assert_eq!(fs::read_dir(&path).unwrap().count(), 2);
     }
@@ -1925,7 +2205,7 @@ mod tests {
             let (mut read, mut write) = io::pipe().unwrap();
             write.write_all(bytes).unwrap();
             drop(write);
-            let mut file = AtomicAppFile::begin(&dir, name).unwrap();
+            let mut file = AtomicFile::begin(&dir, name).unwrap();
             assert_eq!(file.stage_bounded_pipe(&mut read, limit, Duration::from_secs(1), &cancel).unwrap(), expected);
             assert_eq!(file.file.metadata().unwrap().len(), staged);
         }
@@ -1934,7 +2214,7 @@ mod tests {
             let (mut read, mut write) = io::pipe().unwrap();
             write.write_all(b"ready").unwrap();
             cancel.sender().unwrap().notify(NonZeroU64::MIN).unwrap();
-            let mut file = AtomicAppFile::begin(&dir, name).unwrap();
+            let mut file = AtomicFile::begin(&dir, name).unwrap();
             assert_eq!(file.stage_bounded_pipe(&mut read, 0, Duration::from_secs(1), &cancel).unwrap(),
                 BoundedPipeCopy::Cancelled);
             let mut bytes = [0; 5];
@@ -1945,7 +2225,7 @@ mod tests {
         {
             let cancel = crate::native::NativeEventCounter::new().unwrap();
             let (mut read, _idle_writer) = io::pipe().unwrap();
-            let mut file = AtomicAppFile::begin(&dir, name).unwrap();
+            let mut file = AtomicFile::begin(&dir, name).unwrap();
             assert_eq!(file.stage_bounded_pipe(&mut read, 1, Duration::from_millis(15), &cancel).unwrap(),
                 BoundedPipeCopy::TimedOut);
         }
@@ -1975,15 +2255,15 @@ mod tests {
         fs::write(path.join("source"), b"headerBODYtail").unwrap();
         let mut source = File::open(path.join("source")).unwrap();
         source.seek(SeekFrom::Start(2)).unwrap();
-        assert!(AtomicAppFile::begin_reserved_from_range(&dir, name, &source, 6, 99).is_err());
+        assert!(AtomicFile::stage_reserved_range(&dir, name, &source, 6, 99).is_err());
         assert_eq!(fs::read_dir(&path).unwrap().count(), 2);
         {
             let empty =
-                AtomicAppFile::begin_reserved_from_range(&dir, name, &source, 14, 0).unwrap();
+                AtomicFile::stage_reserved_range(&dir, name, &source, 14, 0).unwrap();
             assert_eq!(empty.file.metadata().unwrap().len(), 0);
         }
         let mut exact =
-            AtomicAppFile::begin_reserved_from_range(&dir, name, &source, 6, 4).unwrap();
+            AtomicFile::stage_reserved_range(&dir, name, &source, 6, 4).unwrap();
         assert_eq!(exact.file.metadata().unwrap().len(), 4);
         assert_eq!(source.stream_position().unwrap(), 2);
         assert_eq!(fs::read(path.join(name)).unwrap(), b"already published");
@@ -1991,6 +2271,72 @@ mod tests {
         exact.commit().unwrap();
         assert_eq!(fs::read(path.join(name)).unwrap(), b"BODY!");
         assert_eq!(fs::read_dir(&path).unwrap().count(), 2);
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn begin_with_stages_each_host_source_and_honours_a_ready_counter() {
+        use std::{io::{Seek, SeekFrom}, num::NonZeroU64};
+        let path = std::env::temp_dir().join(format!("lutinrs-begin-with-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir(&path).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        let _cleanup = Cleanup(path.clone());
+        let directory = File::open(&path).unwrap();
+        fs::write(path.join("out"), b"previous").unwrap();
+        fs::write(path.join("source"), b"0123456789").unwrap();
+        let mut source = File::open(path.join("source")).unwrap();
+        source.seek(SeekFrom::Start(3)).unwrap();
+
+        let range = StageSource::Range { file: &source, offset: 2, len: 5 };
+        let Staged::Ready { file, transfer } = AtomicFile::begin_with(&directory, "out", range, None).unwrap() else {
+            panic!("no counter, so nothing can cancel");
+        };
+        assert_eq!(transfer, FileGenerationTransfer::Copied);
+        assert_eq!(fs::read(path.join("out")).unwrap(), b"previous");
+        file.commit().unwrap();
+        assert_eq!(fs::read(path.join("out")).unwrap(), b"23456");
+        assert_eq!(source.stream_position().unwrap(), 3);
+
+        let reserved = StageSource::ReservedRange { file: &source, offset: 0, len: 3 };
+        AtomicFile::begin_with(&directory, "out", reserved, None).unwrap().into_file().unwrap().commit().unwrap();
+        assert_eq!(fs::read(path.join("out")).unwrap(), b"012");
+
+        let empty = fs::File::create(path.join("empty")).unwrap();
+        let whole = StageSource::AppGeneration { file: &empty, max_bytes: 0, reflink: true };
+        let Staged::Ready { transfer, .. } = AtomicFile::begin_with(&directory, "out", whole, None).unwrap() else {
+            panic!("no counter, so nothing can cancel");
+        };
+        assert_eq!(transfer, FileGenerationTransfer::Empty);
+        let too_big = StageSource::AppGeneration { file: &source, max_bytes: 9, reflink: false };
+        assert_eq!(
+            AtomicFile::begin_with(&directory, "out", too_big, None).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput,
+        );
+        assert!(AtomicFile::begin_with(&directory, "a/b", StageSource::Range { file: &source, offset: 0, len: 1 }, None).is_err());
+
+        let mut sparse = super::super::PublishedSparseFile::open(&directory, OsStr::new("source")).unwrap();
+        let mut counter = super::super::NativeEventCounter::new().unwrap();
+        counter.sender().unwrap().notify(NonZeroU64::new(2).unwrap()).unwrap();
+        for source in [
+            StageSource::SparseGeneration { file: &mut sparse, max_logical_bytes: 10, max_data_extents: 1 },
+            StageSource::Range { file: &source, offset: 0, len: 10 },
+            StageSource::ReservedRange { file: &source, offset: 0, len: 10 },
+            StageSource::AppGeneration { file: &source, max_bytes: 10, reflink: false },
+        ] {
+            let outcome = AtomicFile::begin_with(&directory, "out", source, Some(&counter)).unwrap();
+            assert!(matches!(outcome, Staged::Cancelled));
+        }
+        // Only out, source and empty remain: no cancelled stage was left.
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 3);
+        assert_eq!(fs::read(path.join("out")).unwrap(), b"012");
+        assert_eq!(counter.try_take().unwrap(), NonZeroU64::new(2));
+        let range = StageSource::Range { file: &source, offset: 0, len: 10 };
+        AtomicFile::begin_with(&directory, "out", range, Some(&counter)).unwrap().into_file().unwrap().commit().unwrap();
+        assert_eq!(fs::read(path.join("out")).unwrap(), b"0123456789");
     }
 
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -2015,8 +2361,8 @@ mod tests {
         let signal = NonZeroU64::new(3).unwrap();
         let sender = cancellation.sender().unwrap();
         let mut observed = 0;
-        let stage = AtomicAppFile::begin_cancellable_range_using(
-            &directory, target, &source, 0, len, || {
+        let stage = AtomicFile::begin_cancellable_range_using(
+            &directory, target, &source, 0, len, true, || {
                 observed += 1;
                 if observed == 3 {
                     // First bounded syscall already completed. The stage
@@ -2138,7 +2484,7 @@ mod tests {
         let target = OsStr::new("target");
         fs::write(path.join(target), b"published").unwrap();
         let (mut reader, mut writer) = io::pipe().unwrap();
-        let mut stage = AtomicAppFile::begin(&directory, target).unwrap();
+        let mut stage = AtomicFile::begin(&directory, target).unwrap();
         assert!(stage.try_stage_pipe(&mut reader, 0).is_err());
         assert!(stage.try_stage_pipe(&mut reader, 1024 * 1024 + 1).is_err());
         assert_eq!(
@@ -2193,7 +2539,7 @@ mod tests {
         let (mut reader, mut writer) = io::pipe().unwrap();
         let mut cancel = NativeEventCounter::new().unwrap();
         let notify = cancel.sender().unwrap();
-        let mut stage = AtomicAppFile::begin(&directory, name).unwrap();
+        let mut stage = AtomicFile::begin(&directory, name).unwrap();
         stage.write_all(b"prefix:").unwrap();
         assert_eq!(
             stage
@@ -2249,7 +2595,7 @@ mod tests {
         let directory = File::open(&path).unwrap();
         let target = OsStr::new("target");
         fs::write(path.join(target), b"original").unwrap();
-        let mut stage = AtomicAppFile::begin(&directory, target).unwrap();
+        let mut stage = AtomicFile::begin(&directory, target).unwrap();
         stage.write_all(b"ab").unwrap();
         assert!(stage.reserve_range(0, 0).is_err());
         assert!(stage.reserve_range(i64::MAX as u64, 1).is_err());
@@ -2281,7 +2627,7 @@ mod tests {
         let name = OsStr::new("published");
         let file_path = path.join(name);
         fs::write(&file_path, b"old").unwrap();
-        let mut stage = AtomicAppFile::begin(&dir, name).unwrap();
+        let mut stage = AtomicFile::begin(&dir, name).unwrap();
         let mut expected = vec![0x6b; 128 * 1024];
         stage.write_all(&expected).unwrap();
         for (offset, length) in [(0, 0), (expected.len() as u64, 1), (u64::MAX, 2)] {
@@ -2332,8 +2678,8 @@ mod tests {
         }
         let _cleanup = Cleanup(path.clone());
         let directory = File::open(&path).unwrap();
-        let mut a = AtomicAppFile::begin(&directory, OsStr::new("winner")).unwrap();
-        let mut b = AtomicAppFile::begin(&directory, OsStr::new("winner")).unwrap();
+        let mut a = AtomicFile::begin(&directory, OsStr::new("winner")).unwrap();
+        let mut b = AtomicFile::begin(&directory, OsStr::new("winner")).unwrap();
         a.write_all(b"one").unwrap();
         b.write_all(b"two").unwrap();
         let together = std::sync::Barrier::new(2);
@@ -2362,7 +2708,7 @@ mod tests {
         }
         assert_eq!(fs::read_dir(&path).unwrap().count(), 1);
         std::os::unix::fs::symlink("missing", path.join("link")).unwrap();
-        let mut rejected = AtomicAppFile::begin(&directory, OsStr::new("link")).unwrap();
+        let mut rejected = AtomicFile::begin(&directory, OsStr::new("link")).unwrap();
         rejected.write_all(b"not published").unwrap();
         assert!(matches!(rejected.commit_if_absent(),
             Err(AtomicFileCommitError::BeforePublish(e)) if e.kind() == io::ErrorKind::AlreadyExists));
@@ -2398,7 +2744,7 @@ mod tests {
         assert!(matches!(refresh_published_app_file(&directory, OsStr::new("missing"), &old).unwrap(), PublishedAppFileUpdate::Missing));
         assert!(refresh_published_app_file(&directory, OsStr::new("pretend"), &old).is_err());
         assert!(refresh_published_app_file(&directory, OsStr::new("folder"), &old).is_err());
-        let mut stage = AtomicAppFile::begin(&directory, record).unwrap();
+        let mut stage = AtomicFile::begin(&directory, record).unwrap();
         stage.write_all(b"after").unwrap();
         stage.commit().unwrap();
         let PublishedAppFileUpdate::Replaced(mut new) =
@@ -2431,13 +2777,13 @@ mod tests {
         let mut old = File::open(&target).unwrap();
         let dir = File::open(&path).unwrap();
         {
-            let mut staged = AtomicAppFile::begin(&dir, OsStr::new("record")).unwrap();
+            let mut staged = AtomicFile::begin(&dir, OsStr::new("record")).unwrap();
             staged.write_all(b"incomplete").unwrap();
         }
         assert_eq!(fs::read(&target).unwrap(), b"original");
         assert_eq!(fs::read_dir(&path).unwrap().count(), 1);
         {
-            let mut staged = AtomicAppFile::begin(&dir, OsStr::new("record")).unwrap();
+            let mut staged = AtomicFile::begin(&dir, OsStr::new("record")).unwrap();
             staged.write_all(b"complete").unwrap();
             assert_eq!(fs::read(&target).unwrap(), b"original");
             staged.commit().unwrap();
@@ -2455,13 +2801,13 @@ mod tests {
             fs::write(&source_path, b"before-PAYLOAD-after").unwrap();
             let mut source = File::open(source_path).unwrap();
             source.seek(SeekFrom::Start(2)).unwrap();
-            let error = AtomicAppFile::begin_from_range(&dir, OsStr::new("record"), &source, 7, 80)
+            let error = AtomicFile::stage_range(&dir, OsStr::new("record"), &source, 7, 80)
                 .err()
                 .unwrap();
             assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
             assert_eq!(fs::read_dir(&path).unwrap().count(), 2);
             let mut stage =
-                AtomicAppFile::begin_from_range(&dir, OsStr::new("record"), &source, 7, 7).unwrap();
+                AtomicFile::stage_range(&dir, OsStr::new("record"), &source, 7, 7).unwrap();
             stage.write_all(b"!").unwrap();
             assert_eq!(source.stream_position().unwrap(), 2);
             assert_eq!(fs::read(&target).unwrap(), b"complete");
@@ -2476,7 +2822,7 @@ mod tests {
                 .unwrap();
             let large_offset = (1_u64 << 31) + 9;
             sparse.write_all_at(b"upper", large_offset).unwrap();
-            let stage = AtomicAppFile::begin_from_range(
+            let stage = AtomicFile::stage_range(
                 &dir,
                 OsStr::new("record"),
                 &source,
@@ -2493,7 +2839,7 @@ mod tests {
         fs::write(&referent, b"leave intact").unwrap();
         fs::remove_file(&target).unwrap();
         std::os::unix::fs::symlink(&referent, &target).unwrap();
-        let mut staged = AtomicAppFile::begin(&dir, OsStr::new("record")).unwrap();
+        let mut staged = AtomicFile::begin(&dir, OsStr::new("record")).unwrap();
         staged.write_all(b"regular data").unwrap();
         staged.commit().unwrap();
         assert!(!fs::symlink_metadata(&target).unwrap().is_symlink());
