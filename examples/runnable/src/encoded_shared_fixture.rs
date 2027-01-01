@@ -1,7 +1,7 @@
 //! Integrated native codec and private descriptor-lifetime smoke fixture.
 use core::num::NonZeroI32;
 use lutin_android_bridge::native::{
-    encode_native_linear_png16, AppLocalBinder, ImageDecodeTargetSpace, NativeImageDecoder,
+    encode_native_linear_png16, AppLocalBinder, ImageDecodeTargetSpace, ImageDecoder, ImageDecodeOptions,
     SealedAppMemory,
 };
 use std::io::Cursor;
@@ -23,8 +23,8 @@ pub(super) fn verify() -> Result<(), Box<dyn std::error::Error>> {
         move |_, fd| {
             let borrowed = SealedAppMemory::from_owned_descriptor(fd, LIMIT).map_err(|_| reject)?;
             let encoded = borrowed.map().map_err(|_| reject)?;
-            let mut decoder = NativeImageDecoder::from_bytes(encoded.bytes(), 8)
-                .and_then(NativeImageDecoder::into_f16)
+            let mut decoder = ImageDecoder::new(encoded.bytes(), ImageDecodeOptions::full(8))
+                .and_then(ImageDecoder::into_f16)
                 .and_then(|decoder| {
                     decoder.into_target_space(ImageDecodeTargetSpace::ExtendedLinearSrgb)
                 })

@@ -14,12 +14,15 @@ pub use atomic_file::{rename_noreplace, open_directory_beneath, open_regular, op
 #[cfg(target_os = "android")]
 pub(crate) use atomic_file::private_snapshot;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+#[allow(deprecated)]
+pub use atomic_file::AtomicAppFile;
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 pub use atomic_file::{
-    AppFileLease, AtomicAppFile, AtomicFileCommitError, PublishedAppFileUpdate,
+    AppFileLease, AtomicFile, AtomicFileCommitError, PublishedAppFileUpdate,
     open_published_app_file, refresh_published_app_file, try_app_file_lease,
 };
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
-pub use atomic_file::{CancellableStagedPipe, FileGenerationTransfer, StagedPipeProgress};
+pub use atomic_file::{CancellableStagedPipe, FileGenerationTransfer, StageSource, Staged, StagedPipeProgress};
 #[cfg(target_os = "android")]
 pub(crate) use atomic_file::BoundedPipeCopy;
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
@@ -102,8 +105,11 @@ pub use activity::{
     SurfaceEvent,
 };
 #[cfg(target_os = "android")]
+#[allow(deprecated)]
+pub use sensors::AppMotionSensors;
+#[cfg(target_os = "android")]
 pub use sensors::{
-    AppMotionSensors, DirectMotionChannel, DirectMotionChannelError, MotionProbeSelection,
+    SensorManager, DirectMotionChannel, DirectMotionChannelError, MotionProbeSelection,
     AmbientLightSensorQueue, AmbientTemperatureSensorQueue, HumiditySensorQueue, MagneticFieldSensorQueue, MotionSensorPreflight, MotionSensorQueue, MotionSensorSelection, PressureSensorQueue, ProximitySensorQueue,
 };
 mod input_types;
@@ -312,9 +318,12 @@ pub use camera_metadata::{CameraCharacteristicsSource, CameraMetadataRef, Camera
 #[cfg(any(target_os = "android", test))]
 mod image_decode;
 #[cfg(any(target_os = "android", test))]
-pub use image_decode::{AnimatedFrameBlend, AnimatedFrameDisposal, AnimatedFrameMetadata, AnimatedSourceDamage, AnimatedImageRepeat, DecodedAlphaMode, DecodedColorSpace, DecodedHardwareRgba, EncodedAnimationFrameRect, ImageCrop, ImageDecodeError, ImageDecodeTargetSpace, ImageHeaderAlpha, NativeImageSourceHeader, PackedRgba10, RgbaDecodeLayout, SampledImageDecode};
+pub use image_decode::{AnimatedFrameBlend, AnimatedFrameDisposal, AnimatedFrameMetadata, AnimatedSourceDamage, AnimatedImageRepeat, DecodedAlphaMode, DecodedColorSpace, DecodedHardwareRgba, EncodedAnimationFrameRect, ImageCrop, ImageDecodeError, ImageDecodeOptions, ImageDecodeTargetSpace, ImageHeaderAlpha, NativeImageSourceHeader, PackedRgba10, RgbaDecodeLayout, SampledImageDecode};
 #[cfg(target_os = "android")]
-pub use image_decode::{DecodedPackedRgba, DecodedRgba, DecodedRgbaF16, NativeAnimatedFrameUpdate, NativeAnimatedImageFrame, NativeF16ImageDecoder, NativeImageAnimation, NativeImageDecoder, NativeImageSource, NativePackedImageDecoder, probe_native_image_source_header, probe_native_image_source_header_from_file};
+pub use image_decode::{DecodedPackedRgba, DecodedRgba, DecodedRgbaF16, NativeAnimatedFrameUpdate, NativeAnimatedImageFrame, NativeF16ImageDecoder, NativeImageAnimation, ImageDecoder, ImageSource, NativeImageSource, NativePackedImageDecoder, probe_native_image_source_header, probe_native_image_source_header_from_file};
+#[cfg(target_os = "android")]
+#[allow(deprecated)]
+pub use image_decode::NativeImageDecoder;
 mod rgba_fit;
 pub use rgba_fit::{blend_rgba, fit_rgba, overlay_rgba};
 #[cfg(any(target_os = "android", test))]

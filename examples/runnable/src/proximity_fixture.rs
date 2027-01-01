@@ -13,7 +13,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     if !super::is_virtual_smoke_device() { return 1; }
     let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return 2 };
     let Some(context) = NonNull::new(context) else { return 3 };
-    let Ok(sensors) = (unsafe { env.app_motion_sensors(context) }) else { return 4 };
+    let Ok(sensors) = (unsafe { env.sensor_manager(context) }) else { return 4 };
     android_logger::init_once(android_logger::Config::default()
         .with_tag("lutinrs-demo").with_max_level(log::LevelFilter::Info));
     match std::thread::spawn(move || -> Result<(), i32> {
@@ -102,7 +102,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     if !super::is_virtual_smoke_device() { return 1; }
     let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return 2 };
     let Some(context) = NonNull::new(context) else { return 3 };
-    let Ok(sensors) = (unsafe { env.app_motion_sensors(context) }) else { return 4 };
+    let Ok(sensors) = (unsafe { env.sensor_manager(context) }) else { return 4 };
     android_logger::init_once(android_logger::Config::default()
         .with_tag("lutinrs-demo").with_max_level(log::LevelFilter::Info));
     match std::thread::spawn(move || -> Result<(), i32> {
@@ -158,7 +158,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     if !super::is_virtual_smoke_device() { return 1; }
     let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return 2 };
     let Some(context) = NonNull::new(context) else { return 3 };
-    let Ok(sensors) = (unsafe { env.app_motion_sensors(context) }) else { return 4 };
+    let Ok(sensors) = (unsafe { env.sensor_manager(context) }) else { return 4 };
     android_logger::init_once(android_logger::Config::default()
         .with_tag("lutinrs-demo").with_max_level(log::LevelFilter::Info));
     match std::thread::spawn(move || -> Result<(), i32> {
@@ -240,7 +240,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     if !super::is_virtual_smoke_device() { return 1; }
     let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return 2 };
     let Some(context) = NonNull::new(context) else { return 3 };
-    let Ok(sensors) = (unsafe { env.app_motion_sensors(context) }) else { return 4 };
+    let Ok(sensors) = (unsafe { env.sensor_manager(context) }) else { return 4 };
     android_logger::init_once(android_logger::Config::default()
         .with_tag("lutinrs-demo").with_max_level(log::LevelFilter::Info));
     match std::thread::spawn(move || -> Result<(), i32> {
@@ -295,7 +295,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     if !super::is_virtual_smoke_device() { return 1; }
     let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return 2 };
     let Some(context) = NonNull::new(context) else { return 3 };
-    let Ok(sensors) = (unsafe { env.app_motion_sensors(context) }) else { return 4 };
+    let Ok(sensors) = (unsafe { env.sensor_manager(context) }) else { return 4 };
     android_logger::init_once(android_logger::Config::default()
         .with_tag("lutinrs-demo").with_max_level(log::LevelFilter::Info));
     match std::thread::spawn(move || -> Result<(), i32> {
@@ -351,7 +351,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     if !super::is_virtual_smoke_device() { return 1; }
     let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return 2 };
     let Some(context) = NonNull::new(context) else { return 3 };
-    let Ok(sensors) = (unsafe { env.app_motion_sensors(context) }) else { return 4 };
+    let Ok(sensors) = (unsafe { env.sensor_manager(context) }) else { return 4 };
     android_logger::init_once(android_logger::Config::default()
         .with_tag("lutinrs-demo").with_max_level(log::LevelFilter::Info));
     match std::thread::spawn(move || -> Result<(), i32> {

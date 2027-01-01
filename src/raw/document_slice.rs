@@ -196,7 +196,7 @@ impl Env<'_> {
         max_bytes: u64,
         directory: &'directory std::fs::File,
         target: &std::ffi::OsStr,
-    ) -> Result<Option<crate::native::AtomicAppFile<'directory>>, DocumentSliceError> {
+    ) -> Result<Option<crate::native::AtomicFile<'directory>>, DocumentSliceError> {
         unsafe {
             self.read_selected_document_slice(context, document, max_bytes, |window| {
                 stage_window(directory, target, window)
@@ -220,7 +220,7 @@ impl Env<'_> {
         directory: &'directory std::fs::File,
         target: &std::ffi::OsStr,
         cancellation: &DocumentOpenCancellation<'_, '_>,
-    ) -> Result<Option<crate::native::AtomicAppFile<'directory>>, DocumentSliceError> {
+    ) -> Result<Option<crate::native::AtomicFile<'directory>>, DocumentSliceError> {
         unsafe {
             self.read_selected_document_slice_with_open_cancel(
                 context, document, max_bytes, cancellation,
@@ -489,10 +489,10 @@ fn stage_window<'directory>(
     directory: &'directory std::fs::File,
     target: &std::ffi::OsStr,
     window: SelectedDocumentSlice<'_>,
-) -> io::Result<crate::native::AtomicAppFile<'directory>> {
+) -> io::Result<crate::native::AtomicFile<'directory>> {
     // Duplicate only for the bounded transfer; the provider fd never escapes.
     let source = std::fs::File::from(window.fd.try_clone_to_owned()?);
-    crate::native::AtomicAppFile::begin_from_range(directory, target, &source, window.start, window.length)
+    crate::native::AtomicFile::stage_range(directory, target, &source, window.start, window.length)
 }
 
 #[cfg(test)]

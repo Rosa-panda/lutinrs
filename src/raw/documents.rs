@@ -1040,7 +1040,7 @@ impl std::error::Error for SharedImageStageError {
 #[cfg(target_os = "android")]
 #[must_use]
 pub struct StagedDocumentImport<'directory> {
-    file: crate::native::AtomicAppFile<'directory>,
+    file: crate::native::AtomicFile<'directory>,
     bytes: u64,
     reliable_status: bool,
 }
@@ -1386,7 +1386,7 @@ impl super::super::Env<'_> {
         let boolean = boolean.ok_or(Error::MissingFunction("CallBooleanMethodA"))?;
         let int = int.ok_or(Error::MissingFunction("CallIntMethodA"))?;
         let void = void.ok_or(Error::MissingFunction("CallVoidMethodA"))?;
-        let mut stage = crate::native::AtomicAppFile::begin(directory, target)?;
+        let mut stage = crate::native::AtomicFile::begin(directory, target)?;
         // SAFETY: live app Context and selected read token. Android checks
         // the current permission; no persistent grant is requested.
         let opened = match cancellation {

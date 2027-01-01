@@ -60,7 +60,7 @@ CI runs `examples/runnable` and lower-level fixtures, not the generated `ui_app!
 | System photo picker (Photo Picker) | Done, tested (single selection) | `ui::Ui::pick_images` `ui::VisualMediaType` `ui::App::document` | Emulator (local API 35 x86_64, external app, not a CI receipt): image, video and image-and-video filters; cancel and reopen; a second request while one is pending; restart recovery | P0 |
 | Ordered multiple selection (Photo Picker) | Done, tested | `ui::Ui::pick_multiple_images` `ui::App::media_picked` `ui::MediaPickerEvent` `ui::PickedMedia::open` | Emulator (local API 35 x86_64, new app without default features, not a CI receipt): device limit 100; 1 and 101 rejected at once with `InvalidMediaLimit` without taking the request; cancel and reopen; one item still arrives in `media_picked`; three mixed items read in selection order; `open` on the main thread refused with `WouldBlock` | P1 |
 | Gallery reading, partial access, thumbnails, save to gallery | Done, tested | `raw::Env::visible_visual_media_page` `raw::Env::publish_gallery_image` | Emulator: `art/check-photo-reselection.sh`, `art/check-photo-owner.sh`, `art/check-gallery-sharesheet.sh` | P1 |
-| Private files, atomic save | Done, tested | `ui::Ui::files_dir` `native::AtomicAppFile` | Emulator: runnable atomic publish receipt | P0 |
+| Private files, atomic save | Done, tested | `ui::Ui::files_dir` `native::AtomicFile` | Emulator: runnable atomic publish receipt | P0 |
 | Key-value preferences | Done, tested (lower layer) | `ui::Ui::shared_preferences` `raw::android::SharedPreferences` | Emulator: runnable "app-private preferences" | P0 |
 | Database | Missing (crates such as rusqlite can be used directly) | — | — | P1 |
 | Clipboard | Done, tested (lower layer) | `ui::Ui::set_primary_clip` `ui::Ui::primary_clip_text` | Emulator: `lutinrs_clipboard_*` | P0 |
@@ -82,7 +82,7 @@ CI runs `examples/runnable` and lower-level fixtures, not the generated `ui_app!
 
 | Capability | Status | Entry points | Evidence | Priority |
 |---|---|---|---|---|
-| Image decoding, encoding, display | Done, tested | `native::NativeImageDecoder` `ui::Bitmap` | Emulator: runnable PNG/JPEG/WebP/GIF receipt | P0 |
+| Image decoding, encoding, display | Done, tested | `native::ImageDecoder` `ui::Bitmap` | Emulator: runnable PNG/JPEG/WebP/GIF receipt | P0 |
 | Audio playback (PCM) | Done, tested | `audio::open_output` `audio::play_pcm16` | Emulator: runnable AAudio receipt; host: `src/audio` | P1 |
 | Play ordinary media files (MP3, MP4, etc.) | Missing: no all-in-one player; AAC, AVC and HEVC Main SDR decoding exist (rows below) | — | — | P1 |
 | Audio recording | Done, not on a device | `audio::AudioInputStream` | None | P1 |
@@ -94,7 +94,7 @@ CI runs `examples/runnable` and lower-level fixtures, not the generated `ui_app!
 | Camera recording | Done, not on a device | `native::CameraRecording` | None (the emulator tests only metadata) | P1 |
 | Taking photos, preview | Missing | — | — | P1 |
 | Camera metadata | Done, tested | `native::CameraMetadataRef` | Emulator: `lutinrs_camera_*` | P2 |
-| Sensors | Done, tested | `native::AppMotionSensors` | Emulator: `art/check-proximity.sh`, runnable motion receipt | P2 |
+| Sensors | Done, tested | `native::SensorManager` | Emulator: `art/check-proximity.sh`, runnable motion receipt | P2 |
 | Location | Missing | — | — | P1 |
 | Biometrics | Missing | — | — | P1 |
 | Bluetooth, NFC, USB | Missing | — | — | P2 |

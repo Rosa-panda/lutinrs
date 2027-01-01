@@ -328,14 +328,24 @@ impl<'thread> Env<'thread> {
         Ok(LocalInstance(self.owned_ref(owned, delete, "ANativeWindow_toSurface")?))
     }
 
-    /// Prepare this app's own motion-sensor manager token. No sensors
-    /// enabled, no sampling, and no other package names are accepted.
+    /// This app's own sensor manager. No sensor is enabled and nothing is
+    /// sampled until a queue is opened and enabled.
     /// # Safety
     /// context is a live app-owned Android Context in this JNI frame.
     #[cfg(target_os="android")]
-    pub unsafe fn app_motion_sensors(&self,context:NonNull<c_void>)->Result<crate::native::AppMotionSensors,Error>{
+    #[doc(alias = "app_motion_sensors")]
+    #[doc(alias = "SENSOR_SERVICE")]
+    pub unsafe fn sensor_manager(&self,context:NonNull<c_void>)->Result<crate::native::SensorManager,Error>{
         let package=unsafe{self.app_package_name(context)}?;
-        crate::native::AppMotionSensors::own_package(package).map_err(|_|Error::InvalidComponentName)
+        crate::native::SensorManager::own_package(package).map_err(|_|Error::InvalidComponentName)
+    }
+    /// Renamed to [`Env::sensor_manager`].
+    /// # Safety
+    /// Same as [`Env::sensor_manager`].
+    #[cfg(target_os="android")]
+    #[deprecated(note = "renamed to raw::Env::sensor_manager")]
+    pub unsafe fn app_motion_sensors(&self,context:NonNull<c_void>)->Result<crate::native::SensorManager,Error>{
+        unsafe{self.sensor_manager(context)}
     }
 
     /// Read Android's running framework API level (Build.VERSION.SDK_INT).

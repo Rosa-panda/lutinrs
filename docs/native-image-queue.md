@@ -88,8 +88,8 @@ maps with matching metadata and exact pixels.
 
 ### Decode the first image directly into app-owned rows
 
-`NativeImageDecoder` borrows encoded data and uses API30 Android's public
-`AImageDecoder`, without a Java Bitmap or Rust staging image. It
+`ImageDecoder::new(source, options)` borrows the encoded source (bytes, an APK
+asset or a file) and uses Android's public `AImageDecoder`, without a Java Bitmap or Rust staging image. It
 selects premultiplied RGBA8888 and retains Android's color-space behavior.
 The caller sets an output byte budget, supplies the row stride and storage,
 and can borrow only the visible decoded rows. Padding after the last row
@@ -117,8 +117,8 @@ opaque neighbors and the original output span canary. See the
 
 ### Decode a bounded region without a full Rust output image
 
-`NativeImageDecoder::cropped_from_bytes`, `cropped_from_asset`, and
-`cropped_from_file` call `AImageDecoder_setCrop` with a checked by-value
+`ImageDecoder::new` with `ImageDecodeOptions::Cropped(sampled, crop)` calls
+`AImageDecoder_setCrop` with a checked by-value
 NDK `ARect`. Coordinates use half-open bounds in Android's output
 image *after* native sampling. Empty or out-of-bounds crops fail before
 native decoding. The original source pixel limit still applies; the
@@ -136,7 +136,7 @@ budget rejection, and the crop coordinate system after native sampling.
 
 ### Decode dependent animation frames into one borrowed span
 
-`NativeImageDecoder::into_animation` resolves the API 31 NDK animation
+`ImageDecoder::into_animation` resolves the NDK animation
 symbols as a group and uses one exclusive caller pixel span for the entire
 cursor. The next frame cannot overwrite a view still borrowed by Rust.
 Each succeeding frame is advanced and decoded exactly once so the
@@ -163,7 +163,7 @@ encoder errors, and a writer panic resumes after the native call returns.
 The inputs and writer remain alive for the synchronous call.
 
 A generic writer can contain partial output after an error. To publish a
-file only after complete encoding, pass a private `AtomicAppFile` as
+file only after complete encoding, pass a private `AtomicFile` as
 the writer and commit it only on success. The disposable fixture verifies
 budget enforcement, a propagated write failure, and a native PNG round
 trip with exact premultiplied pixels. See [AndroidBitmap_compress](https://developer.android.com/ndk/reference/group/bitmap#AndroidBitmap_compress)
@@ -189,7 +189,7 @@ No encoding-throughput or compression-ratio claim is made.
 ### Decode an APK image without reading it into Rust first
 
 Open a bundled asset and pass its mutable guard to
-`NativeImageDecoder::from_asset`. The bridge rewinds it before using
+`ImageDecoder::new(&mut asset, options)`. The bridge rewinds it before using
 the NDK's native `AAsset` stream without requesting a whole encoded-byte
 buffer or APK mapping from Rust. The asset cannot be used concurrently while
 the decoder borrows it. Its cursor after decoding is unspecified; seek it
@@ -204,7 +204,7 @@ and the [AOSP asset stream adapter](https://android.googlesource.com/platform/fr
 
 ### Codec-selected thumbnail size
 
-`NativeImageDecoder::sampled_from_bytes` and `sampled_from_asset` ask the
+`ImageDecoder::new` with `ImageDecodeOptions::Sampled(..)` asks the
 Android NDK for its efficient dimensions at a requested sample ratio, then
 configure that target before decoding. A checked source-pixel ceiling is
 independent of the caller's output-byte and stride budget. The constructor
@@ -229,10 +229,10 @@ rather than only checking whether Android accepted the setting. See the
 
 ### Direct app-file decode
 
-`NativeImageDecoder::from_file` and `sampled_from_file` stream a readable,
+`ImageDecoder::new(&mut file, options)` streams a readable,
 seekable regular file through the public `AImageDecoder_createFromFd` interface.
-They rewind the input, then borrow it until the decoder drops. The input
-offset after decoding is unspecified. Neither method closes the caller's
+It rewinds the input, then borrows it until the decoder drops. The input
+offset after decoding is unspecified. It neither closes the caller's
 descriptor or copies all encoded bytes into a Rust buffer. Cloned descriptors
 can share an offset, so keep other reads/seeks and writers out of that interval.
 This complements atomic local PNG publication: commit first, then open the

@@ -1,6 +1,6 @@
 //! App-owned single-sensor NDK Looper queues.
 use super::{
-    addr_of, get_handle_api, status, AppMotionSensors, ASensorEventQueue_disableSensor,
+    addr_of, get_handle_api, status, SensorManager, ASensorEventQueue_disableSensor,
     ASensorEventQueue_enableSensor, ASensorEventQueue_getEvents, ASensorEventQueue_hasEvents, ASensorEventQueue_registerSensor, ASensorEventQueue_setEventRate,
     ASensorManager_destroyEventQueue, ASensor_getMinDelay,
     ASensorManager_getDefaultSensor, ASensorManager_getDefaultSensorEx, ASensor_getReportingMode,
@@ -32,7 +32,7 @@ fn select_sensor(manager: NonNull<Manager>, kind: i32, policy: ProximityWakePoli
     NonNull::new(sensor.cast_mut())
 }
 
-impl AppMotionSensors {
+impl SensorManager {
     /// Inspect the app's default calibrated magnetic sensor without enabling it.
     pub fn magnetic_field_properties(&self) -> Result<Option<MagneticFieldProperties>, SensorError> {
         let Some(sensor) = select_sensor(self.app_manager()?, MAGNETIC_FIELD, ProximityWakePolicy::PlatformDefault)
@@ -396,7 +396,7 @@ struct SingleSensorQueue<'owner> {
 }
 
 impl<'owner> SingleSensorQueue<'owner> {
-    fn new(sensors: &AppMotionSensors, owner: &'owner mut NativeLooper, kind: i32) -> Result<Self, SensorError> {
+    fn new(sensors: &SensorManager, owner: &'owner mut NativeLooper, kind: i32) -> Result<Self, SensorError> {
         let (manager, queue, token) = sensors.open_raw_queue(owner)?;
         Ok(Self { kind, manager, queue: Some(queue), owner, token, enabled: None })
     }

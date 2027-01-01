@@ -1932,7 +1932,7 @@ fn verify_virtual_motion_sensor(
     use std::time::{Duration, Instant};
     // SAFETY: own app Context. No sensor sampling on a real device by
     // default: CI alone supplies a synthetic virtual-sensor test flag.
-    let sensors = unsafe { env.app_motion_sensors(activity) }?;
+    let sensors = unsafe { env.sensor_manager(activity) }?;
     let explicit_selection = env.android_api_level()? >= 29;
     std::thread::spawn(move || -> Result<(), String> {
         use lutin_android_bridge::native::DirectMotionChannelError;
@@ -3058,7 +3058,7 @@ fn verify_local_binder_bytes() -> Result<(), Box<dyn std::error::Error>> {
 
 // Tiny synthetic 3x2 RGBA PNG. No storage, network, or user pixels.
 fn verify_native_image_decode(api_level: i32) -> Result<(), Box<dyn std::error::Error>> {
-    use lutin_android_bridge::native::{DecodedAlphaMode, ImageDecodeError, NativeImageDecoder};
+    use lutin_android_bridge::native::{DecodedAlphaMode, ImageDecodeError, ImageDecoder, ImageDecodeOptions};
     const PNG: &[u8] = &[
         137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 3, 0, 0, 0, 2, 8, 6,
         0, 0, 0, 157, 116, 102, 26, 0, 0, 0, 26, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 240,
@@ -3066,12 +3066,12 @@ fn verify_native_image_decode(api_level: i32) -> Result<(), Box<dyn std::error::
         170, 62, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
     ];
     if !matches!(
-        NativeImageDecoder::from_bytes(PNG, 23),
+        ImageDecoder::new(PNG, ImageDecodeOptions::full(23)),
         Err(ImageDecodeError::ExceedsOutputBudget)
     ) {
         return Err("native image decode did not check output budget".into());
     }
-    let mut decoder = NativeImageDecoder::from_bytes(PNG, 28)?;
+    let mut decoder = ImageDecoder::new(PNG, ImageDecodeOptions::full(28))?;
     let layout = decoder.layout();
     if (layout.width(), layout.height(), layout.row_bytes()) != (3, 2, 12)
         || layout.required_bytes(16)? != 28
@@ -3098,7 +3098,7 @@ fn verify_native_image_decode(api_level: i32) -> Result<(), Box<dyn std::error::
         return Err("native PNG visible rows or premultiplied alpha mismatch".into());
     }
     output.fill(0x55);
-    let mut decoder = NativeImageDecoder::from_bytes(PNG, 28)?.into_straight_alpha()?;
+    let mut decoder = ImageDecoder::new(PNG, ImageDecodeOptions::full(28))?.into_straight_alpha()?;
     let image = decoder.decode_into(&mut output, 16)?;
     if image.alpha_mode() != DecodedAlphaMode::Straight
         || image.row(1).and_then(|row| row.get(..8)) != Some(&[255, 0, 0, 128, 7, 17, 29, 255])
@@ -3106,10 +3106,10 @@ fn verify_native_image_decode(api_level: i32) -> Result<(), Box<dyn std::error::
     {
         return Err("native PNG did not preserve straight RGB and independent alpha".into());
     }
-    if !matches!(NativeImageDecoder::from_bytes(PNG, 47)?.into_f16(), Err(ImageDecodeError::ExceedsOutputBudget)) {
+    if !matches!(ImageDecoder::new(PNG, ImageDecodeOptions::full(47))?.into_f16(), Err(ImageDecodeError::ExceedsOutputBudget)) {
         return Err("native F16 decoder accepted the smaller RGBA8-sized output budget".into());
     }
-    let mut f16_decoder = NativeImageDecoder::from_bytes(PNG, 56)?.into_srgb()?.into_f16()?;
+    let mut f16_decoder = ImageDecoder::new(PNG, ImageDecodeOptions::full(56))?.into_srgb()?.into_f16()?;
     const TAIL: u64 = 0xdead_beef_1234_5678;
     let mut half = [TAIL; 8];
     if !matches!(
@@ -3125,11 +3125,11 @@ fn verify_native_image_decode(api_level: i32) -> Result<(), Box<dyn std::error::
         const CANARY: u32 = 0x3a3a_5a5a;
         let mut projected = [CANARY; 8];
         if !matches!(f16.write_packed_rgba10(&mut projected[..6], 4),
-            Err(ImageDecodeError::DestinationTooSmall { required: 28 }))
-            || projected != [CANARY; 8]
+        Err(ImageDecodeError::DestinationTooSmall { required: 28 }))
+        || projected != [CANARY; 8]
         {
-            return Err("F16 packed projection touched an undersized destination".into());
-        }
+        return Err("F16 packed projection touched an undersized destination".into());
+    }
         if f16.write_packed_rgba10(&mut projected, 4)? != 7
             || projected[0] != PackedRgba10::word_from_f16([0x3c00, 0, 0, 0x3c00])
             || projected[2] != PackedRgba10::word_from_f16([0, 0, 0x3c00, 0x3c00])
@@ -3153,7 +3153,7 @@ fn verify_native_image_decode(api_level: i32) -> Result<(), Box<dyn std::error::
     }
     if api_level >= 33 {
         use lutin_android_bridge::native::{DecodedColorSpace, PackedRgba10};
-        let mut packed = NativeImageDecoder::from_bytes(PNG, 28)?.into_srgb()?.into_rgba10()?;
+        let mut packed = ImageDecoder::new(PNG, ImageDecodeOptions::full(28))?.into_srgb()?.into_rgba10()?;
         const PRESERVE: u32 = 0xa5a5_5a5a;
         let mut words = [PRESERVE; 8];
         if !matches!(
@@ -3196,9 +3196,9 @@ fn verify_native_image_decode(api_level: i32) -> Result<(), Box<dyn std::error::
 fn verify_hardware_rgba_decode(encoded: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
         DecodedAlphaMode, DecodedColorSpace, HardwareBuffer, HardwareBufferUsage,
-        ImageDecodeError, NativeImageDecoder, PixelFormat,
+        ImageDecodeError, ImageDecoder, ImageDecodeOptions, PixelFormat,
     };
-    let mut decoder = NativeImageDecoder::from_bytes(encoded, 8192)?.into_srgb()?;
+    let mut decoder = ImageDecoder::new(encoded, ImageDecodeOptions::full(8192))?.into_srgb()?;
     let mut wrong = HardwareBuffer::allocate(4, 2, PixelFormat::Rgba8888, HardwareBufferUsage::CpuReadWrite)?;
     // SAFETY: this fixture owns both fresh allocations; no GPU or alias.
     let mut wrong_lock = unsafe { wrong.lock_write() }?;
@@ -3230,7 +3230,7 @@ fn verify_hardware_rgba_decode(encoded: &[u8]) -> Result<(), Box<dyn std::error:
 }
 
 fn verify_native_png_encode(sealed_supported: bool) -> Result<(), Box<dyn std::error::Error>> {
-    use lutin_android_bridge::native::{encode_native_png, ImageEncodeError, NativeImageDecoder};
+    use lutin_android_bridge::native::{encode_native_png, ImageEncodeError, ImageDecoder, ImageDecodeOptions};
     use std::io::{self, Write};
     // App-owned synthetic premultiplied rows, including initialized stride padding.
     let rgba = [255, 0, 0, 255, 128, 0, 0, 128, 17, 17, 17, 17];
@@ -3265,7 +3265,7 @@ fn verify_native_png_encode(sealed_supported: bool) -> Result<(), Box<dyn std::e
     if written != output.len() || !output.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Err("native bitmap compressor did not emit a complete PNG stream".into());
     }
-    let mut decoder = NativeImageDecoder::from_bytes(&output, 8)?;
+    let mut decoder = ImageDecoder::new(&output, ImageDecodeOptions::full(8))?;
     let mut decoded = [0; 8];
     let image = decoder.decode_into(&mut decoded, 8)?;
     if image.row(0) != Some(&rgba[..8]) || image.row(1).is_some() {
@@ -3283,7 +3283,7 @@ fn verify_native_png_encode(sealed_supported: bool) -> Result<(), Box<dyn std::e
 
 fn verify_native_png16_encode() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
-        encode_native_linear_png16, ImageDecodeTargetSpace, ImageEncodeError, NativeImageDecoder,
+        encode_native_linear_png16, ImageDecodeTargetSpace, ImageEncodeError, ImageDecoder, ImageDecodeOptions,
     };
     let pack = |channels: [u16; 4]| {
         let mut bytes = [0; 8];
@@ -3312,7 +3312,7 @@ fn verify_native_png16_encode() -> Result<(), Box<dyn std::error::Error>> {
     if count != output.len() || output.get(24) != Some(&16) {
         return Err("native half-float encoder did not emit a PNG16 stream".into());
     }
-    let mut decoder = NativeImageDecoder::from_bytes(&output, 16)?
+    let mut decoder = ImageDecoder::new(&output, ImageDecodeOptions::full(16))?
         .into_f16()?
         .into_target_space(ImageDecodeTargetSpace::ExtendedLinearSrgb)?;
     let mut restored = [0; 2];
@@ -3367,7 +3367,7 @@ fn verify_native_png16_encode() -> Result<(), Box<dyn std::error::Error>> {
         let usage = if gpu_sampled { shared } else { HardwareBufferUsage::CpuReadWrite };
         match HardwareBuffer::allocation_support(2, 1, format, usage)? {
             HardwareAllocationSupport::Supported => {
-                let mut decoder = NativeImageDecoder::from_bytes(&output, 16)?
+                let mut decoder = ImageDecoder::new(&output, ImageDecodeOptions::full(16))?
                     .into_f16()?.into_target_space(ImageDecodeTargetSpace::ExtendedLinearSrgb)?;
                 let mut native = HardwareBuffer::allocate(2, 1, format, usage)?;
                 // SAFETY: private new allocation; no active GPU or other access.
@@ -3432,7 +3432,7 @@ fn verify_native_png16_encode() -> Result<(), Box<dyn std::error::Error>> {
 
 fn verify_vulkan_f16_roundtrip(pngs: [&[u8]; 2], mismatch: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
-        ImageDecodeTargetSpace, NativeImageDecoder, NativeVulkanInstance,
+        ImageDecodeTargetSpace, ImageDecoder, ImageDecodeOptions, NativeVulkanInstance,
         VulkanError, VulkanF16TransferError, VulkanFenceWait,
     };
     use std::time::Duration;
@@ -3452,7 +3452,7 @@ fn verify_vulkan_f16_roundtrip(pngs: [&[u8]; 2], mismatch: &[u8]) -> Result<(), 
         }
         Err(e) => return Err(e.into()),
     };
-    let decoder = |encoded| NativeImageDecoder::from_bytes(encoded, 16)?
+    let decoder = |encoded| ImageDecoder::new(encoded, ImageDecodeOptions::full(16))?
         .into_f16()?.into_target_space(ImageDecodeTargetSpace::ExtendedLinearSrgb);
     if !matches!(transfer.decode(&mut decoder(pngs[0])?), Err(VulkanF16TransferError::WrongPhase))
         || transfer.pixels().is_some()
@@ -3525,7 +3525,7 @@ fn verify_vulkan_f16_roundtrip(pngs: [&[u8]; 2], mismatch: &[u8]) -> Result<(), 
 
 fn verify_native_jpeg_webp_encode() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
-        encode_native_image, ImageCompressionLevel, ImageEncodeError, NativeImageDecoder,
+        encode_native_image, ImageCompressionLevel, ImageEncodeError, ImageDecoder, ImageDecodeOptions,
         NativeImageEncoding,
     };
     // A platform encoder may prepend a VP8X/ICC chunk, so walk bounded RIFF
@@ -3578,7 +3578,7 @@ fn verify_native_jpeg_webp_encode() -> Result<(), Box<dyn std::error::Error>> {
         if !signature || count != output.len() {
             return Err("native lossy encoder emitted the wrong format or size".into());
         }
-        let mut decoder = NativeImageDecoder::from_bytes(&output, 1024)?;
+        let mut decoder = ImageDecoder::new(&output, ImageDecodeOptions::full(1024))?;
         let mut decoded = [0; 1024];
         let image = decoder.decode_into(&mut decoded, 64)?;
         let row = image.row(15).ok_or("missing last native lossy row")?;
@@ -3604,7 +3604,7 @@ fn verify_native_jpeg_webp_encode() -> Result<(), Box<dyn std::error::Error>> {
     if count != output.len() || webp_codec(&output) != Some(b"VP8L") {
         return Err("native lossless WebP emitted the wrong bitstream".into());
     }
-    let mut decoder = NativeImageDecoder::from_bytes(&output, 8)?;
+    let mut decoder = ImageDecoder::new(&output, ImageDecodeOptions::full(8))?;
     let mut decoded = [0; 8];
     let image = decoder.decode_into(&mut decoded, 8)?;
     if image.row(0) != Some(&transparent) || image.row(1).is_some() {
@@ -3615,7 +3615,7 @@ fn verify_native_jpeg_webp_encode() -> Result<(), Box<dyn std::error::Error>> {
 
 fn verify_native_sampled_decode() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
-        encode_native_png, ImageDecodeError, NativeImageDecoder, SampledImageDecode,
+        encode_native_png, ImageDecodeError, ImageDecoder, ImageDecodeOptions, SampledImageDecode,
     };
     let pixel = [52, 89, 131, 255];
     let source = pixel.repeat(16 * 12);
@@ -3627,27 +3627,21 @@ fn verify_native_sampled_decode() -> Result<(), Box<dyn std::error::Error>> {
         max_output_bytes: 212,
     };
     if !matches!(
-        NativeImageDecoder::sampled_from_bytes(
-            &png,
-            SampledImageDecode {
-                max_source_pixels: 191,
-                ..options
-            }
-        ),
+        ImageDecoder::new(&png, ImageDecodeOptions::Sampled(SampledImageDecode {
+            max_source_pixels: 191,
+            ..options
+        })),
         Err(ImageDecodeError::ExceedsSourcePixelBudget)
     ) || !matches!(
-        NativeImageDecoder::sampled_from_bytes(
-            &png,
-            SampledImageDecode {
-                max_output_bytes: 191,
-                ..options
-            }
-        ),
+        ImageDecoder::new(&png, ImageDecodeOptions::Sampled(SampledImageDecode {
+            max_output_bytes: 191,
+            ..options
+        })),
         Err(ImageDecodeError::ExceedsOutputBudget)
     ) {
         return Err("native sampled decode accepted an insufficient source or output cap".into());
     }
-    let mut decoder = NativeImageDecoder::sampled_from_bytes(&png, options)?;
+    let mut decoder = ImageDecoder::new(&png, ImageDecodeOptions::Sampled(options))?;
     let layout = decoder.layout();
     if (layout.width(), layout.height(), layout.required_bytes(36)?) != (8, 6, 212) {
         return Err("native half-size PNG returned unexpected geometry".into());
@@ -3673,7 +3667,7 @@ fn verify_native_sampled_decode() -> Result<(), Box<dyn std::error::Error>> {
 
 fn verify_native_region_decode() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
-        encode_native_png, ImageCrop, ImageDecodeError, NativeImageDecoder, SampledImageDecode,
+        encode_native_png, ImageCrop, ImageDecodeError, ImageDecoder, ImageDecodeOptions, SampledImageDecode,
     };
     let source = (0..16u8)
         .flat_map(|i| [i * 11, i * 7, i * 13, 255])
@@ -3692,22 +3686,18 @@ fn verify_native_region_decode() -> Result<(), Box<dyn std::error::Error>> {
         bottom: 3,
     };
     if !matches!(
-        NativeImageDecoder::cropped_from_bytes(&png, options, ImageCrop { right: 5, ..crop }),
+        ImageDecoder::new(&png, ImageDecodeOptions::Cropped(options, ImageCrop { right: 5, ..crop })),
         Err(ImageDecodeError::InvalidCrop),
     ) || !matches!(
-        NativeImageDecoder::cropped_from_bytes(
-            &png,
-            SampledImageDecode {
-                max_source_pixels: 15,
-                ..options
-            },
-            crop,
-        ),
+        ImageDecoder::new(&png, ImageDecodeOptions::Cropped(SampledImageDecode {
+            max_source_pixels: 15,
+            ..options
+        }, crop)),
         Err(ImageDecodeError::ExceedsSourcePixelBudget),
     ) {
         return Err("native image crop failed to validate its full source or bounds".into());
     }
-    let mut decoder = NativeImageDecoder::cropped_from_bytes(&png, options, crop)?;
+    let mut decoder = ImageDecoder::new(&png, ImageDecodeOptions::Cropped(options, crop))?;
     let layout = decoder.layout();
     if (layout.width(), layout.height(), layout.required_bytes(12)?) != (2, 2, 20) {
         return Err("native image crop output layout mismatch".into());
@@ -3727,21 +3717,17 @@ fn verify_native_region_decode() -> Result<(), Box<dyn std::error::Error>> {
         ..options
     };
     if !matches!(
-        NativeImageDecoder::cropped_from_bytes(&png, scaled, crop),
+        ImageDecoder::new(&png, ImageDecodeOptions::Cropped(scaled, crop)),
         Err(ImageDecodeError::InvalidCrop),
     ) {
         return Err("native image crop coordinates were not checked after sizing".into());
     }
-    let mut decoder = NativeImageDecoder::cropped_from_bytes(
-        &png,
-        scaled,
-        ImageCrop {
-            left: 1,
-            top: 1,
-            right: 2,
-            bottom: 2,
-        },
-    )?;
+    let mut decoder = ImageDecoder::new(&png, ImageDecodeOptions::Cropped(scaled, ImageCrop {
+        left: 1,
+        top: 1,
+        right: 2,
+        bottom: 2,
+    }))?;
     let mut pixel = [0; 4];
     let view = decoder.decode_into(&mut pixel, 4)?;
     if !view
@@ -3756,7 +3742,7 @@ fn verify_native_region_decode() -> Result<(), Box<dyn std::error::Error>> {
 
 fn verify_native_animation_decode() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{AnimatedFrameBlend, AnimatedFrameDisposal, AnimatedImageRepeat,
-        EncodedAnimationFrameRect, NativeImageDecoder};
+        EncodedAnimationFrameRect, ImageDecoder, ImageDecodeOptions};
     use std::time::Duration;
 
     // Synthetic 4×3 GIF: an all-red frame, a one-pixel blue update with
@@ -3775,7 +3761,7 @@ fn verify_native_animation_decode() -> Result<(), Box<dyn std::error::Error>> {
     ];
     let mut output = [0x7f; 60];
     {
-        let decoder = NativeImageDecoder::from_bytes(GIF, 56)?;
+        let decoder = ImageDecoder::new(GIF, ImageDecodeOptions::full(56))?;
         let mut animation = decoder.into_animation(&mut output, 20)?;
         if animation.repeat() != AnimatedImageRepeat::Finite(2) {
             return Err("native GIF repeat count mismatch".into());
@@ -3870,7 +3856,7 @@ fn verify_native_animation_decode() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn verify_native_srgb_decode() -> Result<(), Box<dyn std::error::Error>> {
-    use lutin_android_bridge::native::{DecodedColorSpace, ImageDecodeError, ImageDecodeTargetSpace, NativeImageDecoder};
+    use lutin_android_bridge::native::{DecodedColorSpace, ImageDecodeError, ImageDecodeTargetSpace, ImageDecoder, ImageDecodeOptions};
     // Synthetic one-pixel PNG: gamma 1.0 and sRGB chromaticities.
     // The explicit sRGB transform must change the three encoded linear
     // samples (13, 64, 144) according to the sRGB transfer function.
@@ -3885,7 +3871,7 @@ fn verify_native_srgb_decode() -> Result<(), Box<dyn std::error::Error>> {
         0xdd, 0x4, 0x57, 0xb2, 0x81, 0x0, 0x0, 0x0, 0x0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60,
         0x82,
     ];
-    let mut native = NativeImageDecoder::from_bytes(LINEAR_PNG, 4)?;
+    let mut native = ImageDecoder::new(LINEAR_PNG, ImageDecodeOptions::full(4))?;
     let mut native_bytes = [0; 4];
     if native.decode_into(&mut native_bytes, 4)?.color_space() != DecodedColorSpace::Native {
         return Err("native decode incorrectly labeled its output sRGB".into());
@@ -3906,13 +3892,13 @@ fn verify_native_srgb_decode() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     if !matches!(
-        NativeImageDecoder::from_bytes(LINEAR_PNG, 8)?
+        ImageDecoder::new(LINEAR_PNG, ImageDecodeOptions::full(8))?
             .into_target_space(ImageDecodeTargetSpace::ExtendedLinearSrgb),
         Err(ImageDecodeError::TargetSpaceRequiresF16),
     ) {
         return Err("byte RGBA path accepted the extended linear output".into());
     }
-    let mut floating = NativeImageDecoder::from_bytes(LINEAR_PNG, 8)?
+    let mut floating = ImageDecoder::new(LINEAR_PNG, ImageDecodeOptions::full(8))?
         .into_f16()?
         .into_target_space(ImageDecodeTargetSpace::ExtendedLinearSrgb)?;
     let mut color = [0_u64];
@@ -3940,7 +3926,7 @@ fn verify_native_srgb_decode() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn verify_native_allocation_commit(cache: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
-    use lutin_android_bridge::native::{AppFileAllocationLimitExceeded, AtomicAppFile, AtomicFileCommitError};
+    use lutin_android_bridge::native::{AppFileAllocationLimitExceeded, AtomicFile, AtomicFileCommitError};
     use std::{ffi::OsStr, fs, io::Write};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let tag = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -3953,7 +3939,7 @@ fn verify_native_allocation_commit(cache: &std::path::Path) -> Result<(), Box<dy
     let _cleanup = Cleanup(path.clone());
     let dir = fs::File::open(&path)?;
     let name = OsStr::new("result");
-    let mut stage = AtomicAppFile::begin(&dir, name)?;
+    let mut stage = AtomicFile::begin(&dir, name)?;
     stage.write_all(&[27; 4096])?;
     let Err(AtomicFileCommitError::BeforePublish(error)) = stage.commit_if_absent_with_allocated_limit(0) else {
         return Err("reported allocated cap did not reject the synced file".into());
@@ -3963,7 +3949,7 @@ fn verify_native_allocation_commit(cache: &std::path::Path) -> Result<(), Box<dy
     if exceeded.limit_bytes != 0 || exceeded.observed_bytes == 0 || fs::read_dir(&path)?.next().is_some() {
         return Err("allocation cap retained a private stage or target".into());
     }
-    let mut stage = AtomicAppFile::begin(&dir, name)?;
+    let mut stage = AtomicFile::begin(&dir, name)?;
     stage.write_all(&[17; 4096])?;
     let stats = stage.commit_if_absent_with_allocated_limit(1 << 20)?;
     if stats.logical_bytes != 4096 || stats.allocated_bytes == 0 || stats.allocated_bytes > 1 << 20
@@ -3971,7 +3957,7 @@ fn verify_native_allocation_commit(cache: &std::path::Path) -> Result<(), Box<dy
     {
         return Err("in-budget publication differed from the staged file".into());
     }
-    let mut collision = AtomicAppFile::begin(&dir, name)?;
+    let mut collision = AtomicFile::begin(&dir, name)?;
     collision.write_all(&[19; 4096])?;
     if !matches!(collision.commit_if_absent_with_allocated_limit(1 << 20),
         Err(AtomicFileCommitError::BeforePublish(error)) if error.kind() == std::io::ErrorKind::AlreadyExists)
@@ -3986,8 +3972,8 @@ fn verify_native_allocation_commit(cache: &std::path::Path) -> Result<(), Box<dy
 
 fn verify_native_png_file(cache: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
-        encode_native_png, probe_native_image_source_header_from_file, AtomicAppFile,
-        ImageDecodeError, NativeImageDecoder, SampledImageDecode,
+        encode_native_png, probe_native_image_source_header_from_file, AtomicFile,
+        ImageDecodeError, ImageDecoder, ImageDecodeOptions, SampledImageDecode,
     };
     use std::{
         ffi::OsStr,
@@ -4009,7 +3995,7 @@ fn verify_native_png_file(cache: &std::path::Path) -> Result<(), Box<dyn std::er
     let _cleanup = Cleanup(folder.clone());
     let mut directory = fs::File::open(&folder)?;
     if !matches!(
-        NativeImageDecoder::from_file(&mut directory, 16),
+        ImageDecoder::new(&mut directory, ImageDecodeOptions::full(16)),
         Err(ImageDecodeError::InvalidInput)
     ) {
         return Err("native PNG accepted a non-regular file".into());
@@ -4019,7 +4005,7 @@ fn verify_native_png_file(cache: &std::path::Path) -> Result<(), Box<dyn std::er
     let rgba = [
         12, 37, 80, 255, 12, 37, 80, 255, 12, 37, 80, 255, 12, 37, 80, 255,
     ];
-    let mut stage = AtomicAppFile::begin(&directory, name)?;
+    let mut stage = AtomicFile::begin(&directory, name)?;
     encode_native_png(&rgba, 2, 2, 8, 4096, &mut stage)?;
     if file_path.try_exists()? {
         return Err("native PNG exposed its destination before commit".into());
@@ -4053,7 +4039,7 @@ fn verify_native_png_file(cache: &std::path::Path) -> Result<(), Box<dyn std::er
     log::info!("LutinRS verified direct file PNG header dimensions and budgets without decoding pixels");
     file.seek(SeekFrom::Start(4))?;
     {
-        let mut decoder = NativeImageDecoder::from_file(&mut file, 16)?;
+        let mut decoder = ImageDecoder::new(&mut file, ImageDecodeOptions::full(16))?;
         let mut bytes = [0; 16];
         decoder.decode_into(&mut bytes, 8)?;
         if bytes != rgba {
@@ -4061,14 +4047,11 @@ fn verify_native_png_file(cache: &std::path::Path) -> Result<(), Box<dyn std::er
         }
     }
     {
-        let mut decoder = NativeImageDecoder::sampled_from_file(
-            &mut file,
-            SampledImageDecode {
-                sample_size: 2,
-                max_source_pixels: 4,
-                max_output_bytes: 4,
-            },
-        )?;
+        let mut decoder = ImageDecoder::new(&mut file, ImageDecodeOptions::Sampled(SampledImageDecode {
+            sample_size: 2,
+            max_source_pixels: 4,
+            max_output_bytes: 4,
+        }))?;
         let mut bytes = [0; 4];
         decoder.decode_into(&mut bytes, 4)?;
         if (decoder.layout().width(), decoder.layout().height()) != (1, 1) || bytes != rgba[..4] {
@@ -5332,7 +5315,7 @@ fn drain_aac_extractor(
 fn verify_bundled_png(
     manager: &lutin_android_bridge::raw::android::AppAssets<'_, '_>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use lutin_android_bridge::native::{NativeImageDecoder, SampledImageDecode};
+    use lutin_android_bridge::native::{ImageDecoder, ImageDecodeOptions, SampledImageDecode};
     use std::io::{Read, Seek, SeekFrom};
     for (asset_name, stored) in [
         ("lutinrs-rgba-stored.png", true),
@@ -5349,7 +5332,7 @@ fn verify_bundled_png(
         }
         // The decoder must open from byte zero even though we just read a
         // prefix. It retains the native asset, not an allocated Rust copy.
-        let mut decoder = NativeImageDecoder::from_asset(&mut asset, 28)?;
+        let mut decoder = ImageDecoder::new(&mut asset, ImageDecodeOptions::full(28))?;
         let mut output = [0x55; 32];
         let rows = decoder.decode_into(&mut output, 16)?;
         if rows.row(0) != Some(&[255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255])
@@ -5360,14 +5343,11 @@ fn verify_bundled_png(
             return Err("native packaged PNG produced an unexpected image".into());
         }
         drop(decoder);
-        let mut decoder = NativeImageDecoder::sampled_from_asset(
-            &mut asset,
-            SampledImageDecode {
-                sample_size: 1,
-                max_source_pixels: 6,
-                max_output_bytes: 28,
-            },
-        )?;
+        let mut decoder = ImageDecoder::new(&mut asset, ImageDecodeOptions::Sampled(SampledImageDecode {
+            sample_size: 1,
+            max_source_pixels: 6,
+            max_output_bytes: 28,
+        }))?;
         let mut sampled_output = [0x55; 32];
         decoder.decode_into(&mut sampled_output, 16)?;
         if sampled_output != output {
@@ -6489,8 +6469,8 @@ fn verify_native_directory_watch(
     let cache = cache.to_path_buf();
     std::thread::spawn(move || -> Result<(), String> {
         use lutin_android_bridge::native::{
-            AtomicAppFile, DirectoryChange, DirectoryChangeFlags, FdInterest, NativeDirectoryWatch,
-            NativeLooper, PollEvent,
+            AtomicFile, DirectoryChange, DirectoryChangeFlags, FdInterest, NativeDirectoryWatch,
+            NativeLooper, PollEvent, StageSource, Staged,
         };
         use std::{
             ffi::OsStr,
@@ -6644,7 +6624,7 @@ fn verify_native_directory_watch(
                     }
                     log::info!("LutinRS verified native app file and directory descriptor volume accounting");
                     {
-                        let mut staging = AtomicAppFile::begin(&root, OsStr::new(AFTER))?;
+                        let mut staging = AtomicFile::begin(&root, OsStr::new(AFTER))?;
                         staging.write_all(b"discard this stage")?;
                     }
                     if target_published(&mut watch, &mut scratch, OsStr::new(AFTER))?
@@ -6653,7 +6633,7 @@ fn verify_native_directory_watch(
                     {
                         return Err("app file abort changed the destination or left a stage".into());
                     }
-                    let mut stage = AtomicAppFile::begin(&root, OsStr::new(AFTER))?;
+                    let mut stage = AtomicFile::begin(&root, OsStr::new(AFTER))?;
                     stage.write_all(b"atomic ")?;
                     if stage.reserve_range(i64::MAX as u64, 1).err().map(|e| e.kind())
                         != Some(std::io::ErrorKind::InvalidInput)
@@ -6738,16 +6718,18 @@ fn verify_native_directory_watch(
                     looper.remove(token)?;
                     let mut source = fs::File::open(&target)?;
                     source.seek(SeekFrom::Start(2))?;
-                    if AtomicAppFile::begin_from_range(&root, OsStr::new(AFTER), &source, 7, 20)
+                    let beyond_eof = StageSource::Range { file: &source, offset: 7, len: 20 };
+                    if AtomicFile::begin_with(&root, AFTER, beyond_eof, None)
                         .err()
                         .map(|err| err.kind())
                         != Some(std::io::ErrorKind::UnexpectedEof)
                     {
                         return Err("native range beyond EOF was not rejected".into());
                     }
-                    let mut range = AtomicAppFile::begin_reserved_from_range(
-                        &root, OsStr::new(AFTER), &source, 7, 11,
-                    )?;
+                    let reserved = StageSource::ReservedRange { file: &source, offset: 7, len: 11 };
+                    let mut range = AtomicFile::begin_with(&root, AFTER, reserved, None)?
+                        .into_file()
+                        .ok_or("uncancelled reserved range stage was discarded")?;
                     range.write_all(b"!")?;
                     if source.stream_position()? != 2 || fs::read(&target)? != b"atomic replacement"
                     {
@@ -6779,7 +6761,10 @@ fn verify_native_directory_watch(
                     use lutin_android_bridge::native::FileGenerationTransfer;
                     let generated = OsStr::new("generation.pub");
                     let size = source.metadata()?.len();
-                    let (mut full, transfer) = AtomicAppFile::begin_app_generation(&root, generated, &source, size)?;
+                    let whole = StageSource::AppGeneration { file: &source, max_bytes: size, reflink: false };
+                    let Staged::Ready { file: mut full, transfer } = AtomicFile::begin_with(&root, generated, whole, None)? else {
+                        return Err("uncancelled app generation stage was discarded".into());
+                    };
                     if transfer != FileGenerationTransfer::Copied || source.stream_position()? != 2
                         || path.join(generated).exists()
                     {
@@ -6804,9 +6789,10 @@ fn verify_native_directory_watch(
                     let mut clone_input = fs::File::open(&clone_source)?;
                     clone_input.seek(SeekFrom::Start(7))?;
                     let entries = fs::read_dir(&path)?.count();
-                    match AtomicAppFile::begin_app_generation_with_reflink(&root, clone_target,
-                        &clone_input, size as u64) {
-                        Ok((mut clone_stage, method)) => {
+                    let clone = StageSource::AppGeneration { file: &clone_input, max_bytes: size as u64, reflink: true };
+                    match AtomicFile::begin_with(&root, clone_target, clone, None) {
+                        Ok(Staged::Cancelled) => return Err("uncancelled reflink stage was discarded".into()),
+                        Ok(Staged::Ready { file: mut clone_stage, transfer: method }) => {
                             if !matches!(method, FileGenerationTransfer::Reflinked | FileGenerationTransfer::Copied)
                                 || fs::read(path.join(clone_target))? != b"previous"
                                 || clone_input.stream_position()? != 7
@@ -8241,7 +8227,7 @@ fn verify_app_storage(
     drop(file);
     std::fs::remove_file(probe)?;
     if env.android_api_level()? >= 30 {
-        use lutin_android_bridge::native::{AtomicAppFile, AtomicFileCommitError, DirectoryChangeFlags, NativeDirectoryWatch, open_published_app_file};
+        use lutin_android_bridge::native::{AtomicFile, AtomicFileCommitError, DirectoryChangeFlags, NativeDirectoryWatch, open_published_app_file};
         use std::{ffi::OsStr, io::{Read, Write}};
         struct Clean(std::path::PathBuf);
         impl Drop for Clean {
@@ -8254,8 +8240,8 @@ fn verify_app_storage(
         let name = OsStr::new("native-winner");
         let mut watch = NativeDirectoryWatch::new(&owned)?;
         let mut directory_buffer = [0_u8; 4096];
-        let mut first = AtomicAppFile::begin(&owned, name)?;
-        let mut second = AtomicAppFile::begin(&owned, name)?;
+        let mut first = AtomicFile::begin(&owned, name)?;
+        let mut second = AtomicFile::begin(&owned, name)?;
         first.write_all(b"winner")?;
         second.write_all(b"loser")?;
         first.commit_if_absent()?;
@@ -8278,7 +8264,7 @@ fn verify_app_storage(
             return Err("failed publication unexpectedly invalidated the public entry".into());
         }
         let mut old = open_published_app_file(&owned, name)?;
-        let mut next = AtomicAppFile::begin(&owned, name)?;
+        let mut next = AtomicFile::begin(&owned, name)?;
         next.write_all(b"fresh")?;
         next.commit()?;
         let mut new = open_published_app_file(&owned, name)?;
@@ -8504,9 +8490,11 @@ fn verify_app_assets(
         }
         let before_stage = deflated.seek(SeekFrom::Start(7))?;
         verify_asset_publication(&cache, &FIXTURE[1..5], |root, name, budget| {
-            lutin_android_bridge::native::AtomicAppFile::begin_from_asset_stream(
-                root, name, &mut deflated, 1, 4, budget,
-            )
+            use lutin_android_bridge::native::{AtomicFile, StageSource};
+            let source = StageSource::AssetStream { asset: &mut deflated, offset: 1, length: 4, max_bytes: budget };
+            AtomicFile::begin_with(root, name, source, None)?
+                .into_file()
+                .ok_or_else(|| std::io::Error::other("uncancelled APK stream stage was discarded"))
         })?;
         if deflated.stream_position()? != before_stage {
             return Err("deflated APK stage did not restore the source cursor".into());
@@ -8543,14 +8531,19 @@ fn verify_packaged_asset_stage(
         return Err("stored APK fixture extent differs from expected bytes".into());
     }
     verify_asset_publication(cache, expected, |root, name, budget| {
-        lutin_android_bridge::native::AtomicAppFile::begin_from_asset_region(root, name, window, budget)
+        use lutin_android_bridge::native::{AtomicFile, StageSource};
+        let source = StageSource::AssetRegion { region: window, max_bytes: budget };
+        AtomicFile::begin_with(root, name, source, None)?
+            .into_file()
+            .ok_or_else(|| std::io::Error::other("uncancelled APK region stage was discarded"))
     })?;
     if window.stream_position()? != before {
         return Err("stored APK asset stage changed its source cursor".into());
     }
     log::info!("LutinRS verified exact APK asset window staged by native transfer and atomically published");
-    use lutin_android_bridge::native::{AtomicAppFile, NativeEventCounter};
+    use lutin_android_bridge::native::{AtomicFile, NativeEventCounter, StageSource, Staged};
     use std::{io, num::NonZeroU64};
+    let region = |max_bytes| StageSource::AssetRegion { region: window, max_bytes };
     let mut cancellation = NativeEventCounter::new()?;
     let signal = NonZeroU64::new(5).ok_or("fixed cancellation count")?;
     let sender = cancellation.sender()?;
@@ -8558,21 +8551,20 @@ fn verify_packaged_asset_stage(
         if budget < window.len() {
             // Budget refusal must take precedence over a ready cancel.
             sender.notify(signal)?;
-            let refused = AtomicAppFile::begin_from_asset_region_cancellable(
-                root, name, window, budget, &cancellation,
-            );
+            let refused = AtomicFile::begin_with(root, name, region(budget), Some(&cancellation))
+                .map(Staged::into_file);
             if cancellation.try_take()? != Some(signal) {
                 return Err(io::Error::other("stored APK budget refusal drained cancellation"));
             }
             return refused.and(Err(io::Error::other("stored APK accepted short budget")));
         }
         sender.notify(signal)?;
-        if AtomicAppFile::begin_from_asset_region_cancellable(
-            root, name, window, budget, &cancellation,
-        )?.is_some() || cancellation.try_take()? != Some(signal) {
+        if AtomicFile::begin_with(root, name, region(budget), Some(&cancellation))?
+            .into_file().is_some() || cancellation.try_take()? != Some(signal) {
             return Err(io::Error::other("stored APK cancel staged data or drained caller signal"));
         }
-        AtomicAppFile::begin_from_asset_region_cancellable(root, name, window, budget, &cancellation)?
+        AtomicFile::begin_with(root, name, region(budget), Some(&cancellation))?
+            .into_file()
             .ok_or_else(|| io::Error::other("stored APK unexpectedly cancelled after signal was drained"))
     })?;
     if window.stream_position()? != before {
@@ -8587,7 +8579,7 @@ fn verify_asset_publication(
     expected: &[u8],
     mut stage: impl for<'directory> FnMut(
         &'directory std::fs::File, &std::ffi::OsStr, u64,
-    ) -> std::io::Result<lutin_android_bridge::native::AtomicAppFile<'directory>>,
+    ) -> std::io::Result<lutin_android_bridge::native::AtomicFile<'directory>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use std::{ffi::OsStr, fs};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -8632,7 +8624,7 @@ fn verify_cancelled_asset_publication(
     asset: &mut lutin_android_bridge::raw::android::AppAsset<'_>,
     expected: &[u8],
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use lutin_android_bridge::native::{AtomicAppFile, NativeEventCounter};
+    use lutin_android_bridge::native::{AtomicFile, NativeEventCounter, StageSource};
     use std::{ffi::OsStr, fs, io::Seek, num::NonZeroU64};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let folder = cache.join(format!("lutinrs-asset-cancel-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
@@ -8652,15 +8644,17 @@ fn verify_cancelled_asset_publication(
     let signal = NonZeroU64::new(5).ok_or("fixed cancellation count")?;
     cancellation.sender()?.notify(signal)?;
     let length = u64::try_from(expected.len())?;
-    if AtomicAppFile::begin_from_asset_stream_cancellable(&directory, target, asset, 1, length, length, &cancellation)?.is_some()
+    let stream = StageSource::AssetStream { asset: &mut *asset, offset: 1, length, max_bytes: length };
+    if AtomicFile::begin_with(&directory, target, stream, Some(&cancellation))?.into_file().is_some()
         || !cancellation.is_pending()? || cancellation.try_take()? != Some(signal)
         || cancellation.is_pending()? || asset.stream_position()? != before || fs::read_dir(&folder)?.count() != 0
     {
         return Err("cancelled APK staging changed its cursor, drained cancellation, or left a stage".into());
     }
-    let completed = AtomicAppFile::begin_from_asset_stream_cancellable(
-        &directory, target, asset, 1, length, length, &cancellation,
-    )?.ok_or("uncancelled compressed stage was discarded")?;
+    let stream = StageSource::AssetStream { asset: &mut *asset, offset: 1, length, max_bytes: length };
+    let completed = AtomicFile::begin_with(&directory, target, stream, Some(&cancellation))?
+        .into_file()
+        .ok_or("uncancelled compressed stage was discarded")?;
     completed.commit()?;
     if fs::read(folder.join(target))? != expected || asset.stream_position()? != before {
         return Err("uncancelled APK staging did not preserve exact data and cursor".into());

@@ -46,7 +46,7 @@ with the developer's keystore from `CARGO_APK_RELEASE_KEYSTORE` and
 | Pick a photo or video (Photo Picker) | `ui::Ui::pick_images` `ui::VisualMediaType` `ui::App::document` | `ui.pick_images(VisualMediaType::ImageOnly)?`; `Ok` means sent, result in `App::document` (`Opened`, `Canceled`, `Failed`); an `Err` gets no callback. single selection, no storage permission |
 | Pick several photos or videos in order | `ui::Ui::pick_multiple_images` `ui::App::media_picked` `ui::PickedMedia::open` | `ui.pick_multiple_images(VisualMediaType::ImageAndVideo, 10)?`; `max_items` is 2..=device limit; result in `App::media_picked` (`Selected(Vec<PickedMedia>)` in selection order, never empty, even for one item; `Canceled`; `Failed`). Move the items to a worker and `open()` one at a time; an item is not a path and its access is not kept. no storage permission |
 | Save a file where the user chooses | `ui::Ui::create_document_from_file` `ui::App::document` `ui::UiError` | `ui.create_document_from_file(path, "text/plain", "a.txt")`; `Err` gets no callback. On `Ok(())` keep the source unchanged until `App::document` (`Exported`, `Canceled`, `Failed`) |
-| Private files, atomic save | `ui::Ui::files_dir` `native::AtomicAppFile::save` | `AtomicAppFile::save(&dir, "state.json", &bytes)` |
+| Private files, atomic save | `ui::Ui::files_dir` `native::AtomicFile::save` `native::AtomicFile::begin_with` | `AtomicFile::save(&dir, "state.json", &bytes)`; copy a file or asset with `begin_with(&dir, name, StageSource::Range { .. }, None)` |
 | Small settings | `ui::Ui::shared_preferences` `raw::android::SharedPreferences` | `let mut e = ui.shared_preferences()?.edit().map_err(UiError::Jni)?;` then `put_string`, `apply` (these return `raw::Error`) |
 | Runtime permission | `ui::Ui::check_self_permission` `ui::Ui::request_permissions` `ui::App::request_permissions_result` | Check first, then `ui.request_permissions(&[name])`; `Ok` means dispatched, not granted |
 | Notification | `ui::Ui::notify` `ui::Ui::notification_manager` `ui::NotificationManager::cancel` | `ui.notify(1, "updates", "Title", "Text")?`; declare and request `POST_NOTIFICATIONS`; `Err` says why nothing was posted |
@@ -62,8 +62,8 @@ with the developer's keystore from `CARGO_APK_RELEASE_KEYSTORE` and
 | Record audio | `audio::AudioInputStream::open` | `AudioInputStream::open(48_000, true)?`, then `start` and `read` |
 | Camera video | `native::CameraRecording::start` | feature `media-codec`, `CAMERA` |
 | Preview or join AVC / HEVC videos | `native::video_clip_window` `native::VideoPreview` `native::VideoSequence` | feature `media-codec`, on a worker with a readable file; SDR 8-bit only; joined output is AVC |
-| Decode an image, show it | `native::NativeImageDecoder::from_bytes` `ui::Bitmap::from_rgba` | decode on a worker, then `ui.set_image(id, picture)` |
-| Motion and environment sensors | `native::AppMotionSensors` | events arrive on your Looper thread |
+| Decode an image, show it | `native::ImageDecoder::new` `native::ImageDecodeOptions` `ui::Bitmap::from_rgba` | decode on a worker, then `ui.set_image(id, picture)` |
+| Motion and environment sensors | `raw::Env::sensor_manager` `native::SensorManager` | events arrive on your Looper thread |
 | Local VPN | `ui::Ui::prepare_vpn` `ui::Ui::start_vpn` `native::tun_relay` | feature `socket-io`, `vpn = true`; with `dns` empty, DNS goes through the tunnel to `ui::VpnOptions::TUNNEL_DNS` |
 | Local time, undo | `native::LocalTime::now` `history::EditHistory::new` | `LocalTime::now()` |
 | Draw the whole window | `native::NativeActivityHandler` `rust_native_activity!` | instead of `ui_app!` |

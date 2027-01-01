@@ -376,17 +376,17 @@ random reads of uncompressed large assets. See the
 [NDK asset API](https://developer.android.com/ndk/reference/group/asset) and
 [Android's compressed asset implementation](https://github.com/LineageOS/android_frameworks_base/blob/652182c4d30d4897138c288f8044432c502567c5/libs/androidfw/Asset.cpp).
 
-Use `AtomicAppFile::begin_from_asset_stream` to stage a bounded range
+Use `AtomicFile::begin_with(.., StageSource::AssetStream { .. }, None)` to stage a bounded range
 from a deflated APK asset into app-private storage. It retains the
 asset's sequential position and leaves publication to an explicit
 commit. No memfd, whole-asset buffer request, or intermediate published
 file is needed. Android may still allocate or decompress internally.
 For a stored asset with an uncompressed file extent, prefer
-`begin_from_asset_region` for native file-to-file transfer.
+`StageSource::AssetRegion` for native file-to-file transfer.
 See the [Rust bounded copy contract](https://doc.rust-lang.org/std/io/fn.copy.html)
 and [Linux atomic replacement semantics](https://man7.org/linux/man-pages/man2/rename.2.html).
 
-The worker-only `begin_from_asset_stream_cancellable` checks a separate
+The worker-only `StageSource::AssetStream` stage with a cancellation counter checks a separate
 app-owned event counter between bounded native reads and writes. It does
 not drain the counter or interrupt a decompression or file syscall
 already in progress. A cancellation observed before completion discards

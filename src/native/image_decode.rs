@@ -159,6 +159,27 @@ pub struct SampledImageDecode {
     pub max_output_bytes: usize,
 }
 
+/// Output size for [`ImageDecoder::new`](crate::native::ImageDecoder::new).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ImageDecodeOptions {
+    /// Full-size output. `max_output_bytes` bounds the caller's buffer,
+    /// including row padding.
+    Full { max_output_bytes: usize },
+    /// Android's sampled (thumbnail) size, decoded straight into the
+    /// smaller buffer; no full-size image is allocated by Rust.
+    Sampled(SampledImageDecode),
+    /// Sampled, then cropped. Crop coordinates are measured after
+    /// sampling. The source-pixel cap still covers the whole encoded image,
+    /// and a crop does not bound Android's internal working memory.
+    Cropped(SampledImageDecode, ImageCrop),
+}
+impl ImageDecodeOptions {
+    /// Full-size output in at most `max_output_bytes`.
+    pub const fn full(max_output_bytes: usize) -> Self {
+        Self::Full { max_output_bytes }
+    }
+}
+
 #[cfg(any(target_os = "android", test))]
 impl SampledImageDecode {
     fn checked_sample(self) -> Result<i32, ImageDecodeError> {
@@ -586,7 +607,7 @@ mod android {
     use super::{
         AnimatedFrameMetadata, AnimatedSourceDamage, AnimatedImageRepeat, DecodedAlphaMode, DecodedColorSpace, DecodedHardwareRgba, ImageCrop,
         EncodedAnimationFrameRect, validate_animation_metadata,
-        ImageDecodeError, ImageDecodeTargetSpace, PackedRgba10, RgbaDecodeLayout,
+        ImageDecodeError, ImageDecodeOptions, ImageDecodeTargetSpace, PackedRgba10, RgbaDecodeLayout,
         SampledImageDecode, ImageHeaderAlpha, NativeImageSourceHeader, header_size_within_limit, pack_half_bulk, dense_rgb_layout, pack_dense_prefix, f16_channel_words,
     };
     use crate::native::{HardwareWrite, PixelFormat};
@@ -943,11 +964,11 @@ mod android {
         pub fn into_rgba(
             self,
             max_output_bytes: usize,
-        ) -> Result<NativeImageDecoder<'encoded>, ImageDecodeError> {
+        ) -> Result<ImageDecoder<'encoded>, ImageDecodeError> {
             if max_output_bytes == 0 {
                 return Err(ImageDecodeError::InvalidInput);
             }
-            NativeImageDecoder::configure(self.decoder, max_output_bytes, None)
+            ImageDecoder::configure(self.decoder, max_output_bytes, None)
         }
 
         /// Configure sampled and optionally cropped premultiplied RGBA
@@ -957,16 +978,59 @@ mod android {
             self,
             options: SampledImageDecode,
             crop: Option<ImageCrop>,
-        ) -> Result<NativeImageDecoder<'encoded>, ImageDecodeError> {
+        ) -> Result<ImageDecoder<'encoded>, ImageDecodeError> {
             let plan = DecodePlan::new(options, crop)?;
-            NativeImageDecoder::configure(self.decoder, options.max_output_bytes, Some(plan))
+            ImageDecoder::configure(self.decoder, options.max_output_bytes, Some(plan))
         }
     }
 
-    /// First-frame Android NDK image decoder. The input bytes or
-    /// native asset stay borrowed for its full lifetime. No Java Bitmap or
-    /// extra Rust payload buffer.
-    pub struct NativeImageDecoder<'encoded> {
+    /// Where [`ImageDecoder::new`] reads the encoded image. Each form stays
+    /// borrowed until the decoder drops. `&[u8]`, `&mut AppAsset` and
+    /// `&mut File` convert into it, so pass them directly.
+    pub enum ImageSource<'encoded, 'asset> {
+        /// Encoded bytes in memory.
+        Bytes(&'encoded [u8]),
+        /// An open APK asset, read as a seekable stream without copying it
+        /// into Rust. It is rewound first; its cursor is unspecified after
+        /// the decoder drops.
+        Asset(&'encoded mut AppAsset<'asset>),
+        /// An open, readable regular file, rewound first. Its final offset
+        /// is unspecified. Do not seek or write through cloned handles while
+        /// the decoder lives; the platform may share the file offset.
+        File(&'encoded mut File),
+    }
+    impl<'encoded> From<&'encoded [u8]> for ImageSource<'encoded, '_> {
+        fn from(bytes: &'encoded [u8]) -> Self {
+            Self::Bytes(bytes)
+        }
+    }
+    impl<'encoded> From<&'encoded Vec<u8>> for ImageSource<'encoded, '_> {
+        fn from(bytes: &'encoded Vec<u8>) -> Self {
+            Self::Bytes(bytes)
+        }
+    }
+    impl<'encoded, const N: usize> From<&'encoded [u8; N]> for ImageSource<'encoded, '_> {
+        fn from(bytes: &'encoded [u8; N]) -> Self {
+            Self::Bytes(bytes)
+        }
+    }
+    impl<'encoded, 'asset> From<&'encoded mut AppAsset<'asset>> for ImageSource<'encoded, 'asset> {
+        fn from(asset: &'encoded mut AppAsset<'asset>) -> Self {
+            Self::Asset(asset)
+        }
+    }
+    impl<'encoded> From<&'encoded mut File> for ImageSource<'encoded, '_> {
+        fn from(file: &'encoded mut File) -> Self {
+            Self::File(file)
+        }
+    }
+
+    /// First-frame Android NDK image decoder. Open it with
+    /// [`ImageDecoder::new`]. The input stays borrowed for its full
+    /// lifetime. No Java Bitmap or extra Rust payload buffer.
+    #[doc(alias = "NativeImageDecoder")]
+    #[doc(alias = "AImageDecoder")]
+    pub struct ImageDecoder<'encoded> {
         handle: DecoderHandle,
         layout: RgbaDecodeLayout,
         color_space: DecodedColorSpace,
@@ -974,45 +1038,76 @@ mod android {
         _input: PhantomData<&'encoded [u8]>,
         _thread: PhantomData<Rc<()>>,
     }
-    impl<'encoded> NativeImageDecoder<'encoded> {
-        /// Select premultiplied RGBA8888, preserving the native decoder's
-        /// color-space behavior. max_output_bytes bounds caller output,
-        /// not memory the Android codec may allocate internally.
+    impl<'encoded> ImageDecoder<'encoded> {
+        /// Open a first-frame decoder for `source` (bytes, an APK asset or a
+        /// regular file) with premultiplied RGBA8888 output, preserving the
+        /// native decoder's color-space behavior. `options` sets the output
+        /// size: full, sampled (a thumbnail) or sampled then cropped. Budgets
+        /// bound caller output, not memory the Android codec may allocate
+        /// internally.
+        /// ```no_run
+        /// # use lutin_android_bridge::native::{ImageDecoder, ImageDecodeOptions, ImageDecodeError};
+        /// fn decode(png: &[u8]) -> Result<(), ImageDecodeError> {
+        ///     let mut decoder = ImageDecoder::new(png, ImageDecodeOptions::full(4 << 20))?;
+        ///     let layout = decoder.layout();
+        ///     let mut pixels = vec![0u8; layout.required_bytes(layout.row_bytes())?];
+        ///     let _image = decoder.decode_into(&mut pixels, layout.row_bytes())?;
+        ///     Ok(())
+        /// }
+        /// ```
+        #[doc(alias = "AImageDecoder")]
+        #[doc(alias = "from_bytes")]
+        #[doc(alias = "from_asset")]
+        #[doc(alias = "from_file")]
+        pub fn new<'asset>(
+            source: impl Into<ImageSource<'encoded, 'asset>>,
+            options: ImageDecodeOptions,
+        ) -> Result<Self, ImageDecodeError>
+        where
+            'asset: 'encoded,
+        {
+            let (max_output_bytes, plan) = match options {
+                ImageDecodeOptions::Full { max_output_bytes } => (max_output_bytes, None),
+                ImageDecodeOptions::Sampled(sampled) => {
+                    (sampled.max_output_bytes, Some(DecodePlan::new(sampled, None)?))
+                }
+                ImageDecodeOptions::Cropped(sampled, crop) => {
+                    (sampled.max_output_bytes, Some(DecodePlan::new(sampled, Some(crop))?))
+                }
+            };
+            match source.into() {
+                ImageSource::Bytes(encoded) => Self::open_bytes(encoded, max_output_bytes, plan),
+                ImageSource::Asset(asset) => Self::open_asset(asset, max_output_bytes, plan),
+                ImageSource::File(file) => Self::open_file(file, max_output_bytes, plan),
+            }
+        }
+
+        /// Same as [`ImageDecoder::new`] with [`ImageDecodeOptions::full`].
+        #[deprecated(note = "use ImageDecoder::new(bytes, ImageDecodeOptions::full(max_output_bytes))")]
         pub fn from_bytes(
             encoded: &'encoded [u8],
             max_output_bytes: usize,
         ) -> Result<Self, ImageDecodeError> {
-            Self::open_bytes(encoded, max_output_bytes, None)
+            Self::new(encoded, ImageDecodeOptions::full(max_output_bytes))
         }
 
-        /// Choose codec-recommended dimensions, then decode directly into
-        /// the smaller caller buffer; no full-size image is allocated by Rust.
-        /// Native codecs may still allocate private working memory.
+        /// Same as [`ImageDecoder::new`] with [`ImageDecodeOptions::Sampled`].
+        #[deprecated(note = "use ImageDecoder::new(bytes, ImageDecodeOptions::Sampled(options))")]
         pub fn sampled_from_bytes(
             encoded: &'encoded [u8],
             options: SampledImageDecode,
         ) -> Result<Self, ImageDecodeError> {
-            Self::open_bytes(
-                encoded,
-                options.max_output_bytes,
-                Some(DecodePlan::new(options, None)?),
-            )
+            Self::new(encoded, ImageDecodeOptions::Sampled(options))
         }
 
-        /// Decode the requested region directly into the caller's smaller
-        /// output. Crop coordinates are measured after Android subsampling.
-        /// The source-pixel cap still covers the full encoded image. A crop
-        /// does not bound Android's internal working allocation.
+        /// Same as [`ImageDecoder::new`] with [`ImageDecodeOptions::Cropped`].
+        #[deprecated(note = "use ImageDecoder::new(bytes, ImageDecodeOptions::Cropped(options, crop))")]
         pub fn cropped_from_bytes(
             encoded: &'encoded [u8],
             options: SampledImageDecode,
             crop: ImageCrop,
         ) -> Result<Self, ImageDecodeError> {
-            Self::open_bytes(
-                encoded,
-                options.max_output_bytes,
-                Some(DecodePlan::new(options, Some(crop))?),
-            )
+            Self::new(encoded, ImageDecodeOptions::Cropped(options, crop))
         }
 
         fn open_bytes(
@@ -1032,40 +1127,32 @@ mod android {
             Self::finish_open(api, raw, max_output_bytes, sampled)
         }
 
-        /// Decode using the already-open native APK asset as a seekable
-        /// stream, without obtaining a full asset buffer in Rust. The asset
-        /// is rewound first and is unavailable for other access while the
-        /// decoder is live. Its cursor is unspecified after decoder drop.
+        /// Same as [`ImageDecoder::new`] over an asset with [`ImageDecodeOptions::full`].
+        #[deprecated(note = "use ImageDecoder::new(asset, ImageDecodeOptions::full(max_output_bytes))")]
         pub fn from_asset(
             asset: &'encoded mut AppAsset<'_>,
             max_output_bytes: usize,
         ) -> Result<Self, ImageDecodeError> {
-            Self::open_asset(asset, max_output_bytes, None)
+            Self::new(asset, ImageDecodeOptions::full(max_output_bytes))
         }
 
-        /// The sampled path over an exclusively borrowed, seekable APK asset.
+        /// Same as [`ImageDecoder::new`] over an asset with [`ImageDecodeOptions::Sampled`].
+        #[deprecated(note = "use ImageDecoder::new(asset, ImageDecodeOptions::Sampled(options))")]
         pub fn sampled_from_asset(
             asset: &'encoded mut AppAsset<'_>,
             options: SampledImageDecode,
         ) -> Result<Self, ImageDecodeError> {
-            Self::open_asset(
-                asset,
-                options.max_output_bytes,
-                Some(DecodePlan::new(options, None)?),
-            )
+            Self::new(asset, ImageDecodeOptions::Sampled(options))
         }
 
-        /// Apply native sampling and cropping to a borrowed APK asset.
+        /// Same as [`ImageDecoder::new`] over an asset with [`ImageDecodeOptions::Cropped`].
+        #[deprecated(note = "use ImageDecoder::new(asset, ImageDecodeOptions::Cropped(options, crop))")]
         pub fn cropped_from_asset(
             asset: &'encoded mut AppAsset<'_>,
             options: SampledImageDecode,
             crop: ImageCrop,
         ) -> Result<Self, ImageDecodeError> {
-            Self::open_asset(
-                asset,
-                options.max_output_bytes,
-                Some(DecodePlan::new(options, Some(crop))?),
-            )
+            Self::new(asset, ImageDecodeOptions::Cropped(options, crop))
         }
 
         fn open_asset(
@@ -1090,41 +1177,32 @@ mod android {
             Self::finish_open(api, raw, max_output_bytes, sampled)
         }
 
-        /// Decode from an open, readable, caller-owned regular file. The
-        /// file is rewound and remains borrowed until this decoder drops.
-        /// The final offset is unspecified. Do not seek/write concurrently
-        /// through cloned handles; the platform may share the file offset.
+        /// Same as [`ImageDecoder::new`] over a file with [`ImageDecodeOptions::full`].
+        #[deprecated(note = "use ImageDecoder::new(file, ImageDecodeOptions::full(max_output_bytes))")]
         pub fn from_file(
             file: &'encoded mut File,
             max_output_bytes: usize,
         ) -> Result<Self, ImageDecodeError> {
-            Self::open_file(file, max_output_bytes, None)
+            Self::new(file, ImageDecodeOptions::full(max_output_bytes))
         }
 
-        /// Stream a thumbnail from the file with the same source, ratio
-        /// and output budgets as `sampled_from_bytes`.
+        /// Same as [`ImageDecoder::new`] over a file with [`ImageDecodeOptions::Sampled`].
+        #[deprecated(note = "use ImageDecoder::new(file, ImageDecodeOptions::Sampled(options))")]
         pub fn sampled_from_file(
             file: &'encoded mut File,
             options: SampledImageDecode,
         ) -> Result<Self, ImageDecodeError> {
-            Self::open_file(
-                file,
-                options.max_output_bytes,
-                Some(DecodePlan::new(options, None)?),
-            )
+            Self::new(file, ImageDecodeOptions::Sampled(options))
         }
 
-        /// Apply native sampling and cropping to a borrowed regular file.
+        /// Same as [`ImageDecoder::new`] over a file with [`ImageDecodeOptions::Cropped`].
+        #[deprecated(note = "use ImageDecoder::new(file, ImageDecodeOptions::Cropped(options, crop))")]
         pub fn cropped_from_file(
             file: &'encoded mut File,
             options: SampledImageDecode,
             crop: ImageCrop,
         ) -> Result<Self, ImageDecodeError> {
-            Self::open_file(
-                file,
-                options.max_output_bytes,
-                Some(DecodePlan::new(options, Some(crop))?),
-            )
+            Self::new(file, ImageDecodeOptions::Cropped(options, crop))
         }
 
         fn open_file(
@@ -1503,7 +1581,7 @@ mod android {
     /// cursor so the next decode cannot overwrite pixels still in use.
     pub struct NativeImageAnimation<'encoded, 'output> {
         info: AnimationFrameInfo,
-        decoder: NativeImageDecoder<'encoded>,
+        decoder: ImageDecoder<'encoded>,
         api: &'static AnimationApi,
         output: &'output mut [u8],
         stride: usize,
@@ -1642,7 +1720,7 @@ mod android {
     /// First-frame packed 10-bit decoder, separate from the byte RGBA and
     /// F16 decoder types. One aligned output word holds a native pixel.
     pub struct NativePackedImageDecoder<'encoded> {
-        inner: NativeImageDecoder<'encoded>,
+        inner: ImageDecoder<'encoded>,
     }
 
     impl NativePackedImageDecoder<'_> {
@@ -1722,7 +1800,7 @@ mod android {
 
     /// First-frame half-float RGBA output into aligned caller storage.
     pub struct NativeF16ImageDecoder<'encoded> {
-        inner: NativeImageDecoder<'encoded>,
+        inner: ImageDecoder<'encoded>,
         layout: RgbaDecodeLayout,
     }
 
@@ -1931,10 +2009,14 @@ mod android {
     }
 }
 
+/// Renamed to [`ImageDecoder`]; open it with [`ImageDecoder::new`].
+#[cfg(target_os = "android")]
+#[deprecated(note = "renamed to native::ImageDecoder; open with ImageDecoder::new(source, options)")]
+pub type NativeImageDecoder<'encoded> = ImageDecoder<'encoded>;
 #[cfg(target_os = "android")]
 pub use android::{
     DecodedPackedRgba, DecodedRgba, DecodedRgbaF16, NativeAnimatedFrameUpdate, NativeAnimatedImageFrame,
-    NativeF16ImageDecoder, NativeImageAnimation, NativeImageDecoder, NativeImageSource, NativePackedImageDecoder,
+    NativeF16ImageDecoder, NativeImageAnimation, ImageDecoder, ImageSource, NativeImageSource, NativePackedImageDecoder,
     probe_native_image_source_header, probe_native_image_source_header_from_file,
 };
 

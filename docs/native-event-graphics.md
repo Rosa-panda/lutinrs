@@ -256,7 +256,7 @@ through the native Looper before removing its own files.
 
 ### Stream and atomically publish an app file
 
-`AtomicAppFile` takes an already-open, app-controlled local directory
+`AtomicFile` takes an already-open, app-controlled local directory
 and one relative entry name. It streams into a new private staging file,
 syncs the file, publishes it with directory-relative `renameat`, then
 syncs the directory. An existing reader sees the same old inode while new
@@ -274,7 +274,7 @@ and [POSIX rename](https://pubs.opengroup.org/onlinepubs/9799919799/functions/re
 
 #### Stage a complete file generation by reflink when supported
 
-`AtomicAppFile::begin_app_generation` takes an already-open immutable
+`AtomicFile::begin_with(.., StageSource::AppGeneration { .. }, None)` takes an already-open immutable
 app file and a byte budget. On Linux/GNU it requests a bounded
 [copy-on-write clone](https://www.man7.org/linux/man-pages/man2/FICLONE.2const.html).
 Unsupported and cross-mount requests select a fresh file for the exact
@@ -290,7 +290,7 @@ snapshot. Appending to the private result does not alter the source.
 #### Reload after an atomic save
 
 Watch the **directory**, not a previously opened target inode. For a file
-written by `AtomicAppFile`, reload when a directory event has the target
+written by `AtomicFile`, reload when a directory event has the target
 entry name and `DirectoryChangeFlags::MOVED_TO`. Reopen the target instead
 of rereading an old descriptor. Ignore temporary stage close/delete
 events: an aborted write has no move-in event for the destination. Do not
@@ -319,7 +319,7 @@ sample are useful. See [Bionic clock APIs](https://android.googlesource.com/plat
 
 ### Kernel file ranges into private staging
 
-`AtomicAppFile::begin_from_range` copies exactly a validated range of a stable,
+`AtomicFile::begin_with(.., StageSource::Range { .. }, None)` copies exactly a validated range of a stable,
 app-owned regular file into a new private staging inode via Bionic
 [`sendfile64`](https://android.googlesource.com/platform/bionic/+/f45bc14d5497c30bd43e22d025e3b88812b2baa4/libc/include/sys/sendfile.h).
 The [Bionic test](https://android.googlesource.com/platform/bionic/+/23bfed2a1/tests/sys_sendfile_test.cpp)

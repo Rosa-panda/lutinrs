@@ -211,12 +211,20 @@ impl Drop for DirectMotionChannel {
     }
 }
 
-/// App package binding derived from its own Android Context; no arbitrary
-/// package names or cross-app queries. Create the actual queue on its
-/// dedicated native worker only during an explicit app feature.
-pub struct AppMotionSensors {
+/// This app's Android sensor manager (`ASensorManager`), from
+/// [`raw::Env::sensor_manager`](crate::raw::Env::sensor_manager). Check a
+/// sensor with `preflight` or `*_properties`, then open its queue with the
+/// matching `open_*` method (accelerometer and gyroscope share `open`). Each
+/// queue has its own sample type, so a reading cannot be mixed up with
+/// another sensor's. Create the queue on its native Looper thread.
+#[doc(alias = "AppMotionSensors")]
+#[doc(alias = "ASensorManager")]
+pub struct SensorManager {
     package: CString,
 }
+/// Renamed to [`SensorManager`].
+#[deprecated(note = "renamed to native::SensorManager")]
+pub type AppMotionSensors = SensorManager;
 /// Select the platform default or an exact wake-up class for a motion sensor.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum MotionSensorSelection {
@@ -255,7 +263,7 @@ pub struct MotionSensorPreflight {
     pub properties: MotionSensorProperties,
 }
 
-impl AppMotionSensors {
+impl SensorManager {
     /// Probe a motion sensor without opening a Looper, queue or direct
     /// channel. None means no sensor matches that type and wake class.
     /// The snapshot does not prove permission, measured rate or delivery.

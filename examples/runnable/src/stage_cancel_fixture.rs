@@ -1,5 +1,5 @@
 use lutin_android_bridge::{
-    native::{AtomicAppFile, CancellableStagedPipe, NativeEventCounter},
+    native::{AtomicFile, CancellableStagedPipe, NativeEventCounter},
     raw::Env,
 };
 use std::{
@@ -46,7 +46,7 @@ fn run_fixture(cache: PathBuf) -> Result<(), i32> {
     let target = OsStr::new("published");
     fs::write(path.join(target), b"old").map_err(|_| 4)?;
     let (mut incoming, mut producer) = io::pipe().map_err(|_| 5)?;
-    let mut stage = AtomicAppFile::begin(&directory, target).map_err(|_| 5)?;
+    let mut stage = AtomicFile::begin(&directory, target).map_err(|_| 5)?;
     stage.write_all(b"prefix:").map_err(|_| 5)?;
     let mut signal = NativeEventCounter::new().map_err(|_| 6)?;
     producer.write_all(b"body").map_err(|_| 6)?;
@@ -233,7 +233,7 @@ fn run_sparse_fixture(cache: PathBuf) -> Result<(), i32> {
         return Err(6);
     }
 
-    let mut stage = AtomicAppFile::begin(&dir, name).map_err(|_| 7)?;
+    let mut stage = AtomicFile::begin(&dir, name).map_err(|_| 7)?;
     stage.write_all(b"new").map_err(|_| 7)?;
     stage.commit().map_err(|_| 7)?;
     let mut contents = [0; 6];
@@ -283,7 +283,7 @@ fn run_stage_clear_fixture(cache: PathBuf) -> Result<(), i32> {
     let dir = File::open(&path).map_err(|_| 4)?;
     let target = path.join(NAME);
     fs::write(&target, b"old").map_err(|_| 4)?;
-    let mut stage = AtomicAppFile::begin(&dir, OsStr::new(NAME)).map_err(|_| 5)?;
+    let mut stage = AtomicFile::begin(&dir, OsStr::new(NAME)).map_err(|_| 5)?;
     let mut expected = vec![0x6b; LENGTH];
     stage.write_all(&expected).map_err(|_| 5)?;
     if stage
@@ -331,7 +331,7 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkSparseStag
 }
 
 fn run_sparse_copy_fixture(cache: PathBuf) -> Result<(), i32> {
-    use lutin_android_bridge::native::{AppFileDataRange, PublishedSparseFile};
+    use lutin_android_bridge::native::{AppFileDataRange, PublishedSparseFile, StageSource};
     use std::os::unix::fs::FileExt;
     const SOURCE: &str = "source";
     const TARGET: &str = "published";
@@ -365,11 +365,14 @@ fn run_sparse_copy_fixture(cache: PathBuf) -> Result<(), i32> {
     let old = File::open(&target).map_err(|_| 5)?;
     let mut source = PublishedSparseFile::open(&dir, OsStr::new(SOURCE)).map_err(|_| 5)?;
     let name = OsStr::new(TARGET);
-    if AtomicAppFile::begin_from_sparse_generation(&dir, name, &mut source, LENGTH - 1, 2)
+    let short_logical = StageSource::SparseGeneration { file: &mut source, max_logical_bytes: LENGTH - 1, max_data_extents: 2 };
+    if AtomicFile::begin_with(&dir, name, short_logical, None)
         .err()
         .map(|e| e.kind())
         != Some(io::ErrorKind::InvalidInput)
-        || AtomicAppFile::begin_from_sparse_generation(&dir, name, &mut source, LENGTH, 1)
+        || AtomicFile::begin_with(&dir, name, StageSource::SparseGeneration {
+            file: &mut source, max_logical_bytes: LENGTH, max_data_extents: 1,
+        }, None)
             .err()
             .map(|e| e.kind())
             != Some(io::ErrorKind::InvalidInput)
@@ -378,8 +381,11 @@ fn run_sparse_copy_fixture(cache: PathBuf) -> Result<(), i32> {
     {
         return Err(6);
     }
-    let mut stage = AtomicAppFile::begin_from_sparse_generation(&dir, name, &mut source, LENGTH, 2)
-        .map_err(|_| 7)?;
+    let whole = StageSource::SparseGeneration { file: &mut source, max_logical_bytes: LENGTH, max_data_extents: 2 };
+    let mut stage = AtomicFile::begin_with(&dir, name, whole, None)
+        .map_err(|_| 7)?
+        .into_file()
+        .ok_or(7)?;
     stage.write_all(b"!").map_err(|_| 7)?;
     if fs::read(&target).map_err(|_| 7)? != b"old" {
         return Err(7);

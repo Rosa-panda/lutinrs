@@ -387,7 +387,7 @@ mod android {
     /// The input includes complete stride bytes for every row. It is not
     /// copied by the Rust bridge. JPEG scans visible alpha before writing;
     /// pad bytes are not pixels and are not scanned. The writer may hold partial bytes
-    /// on failure; stage it with AtomicAppFile if publication must be atomic.
+    /// on failure; stage it with AtomicFile if publication must be atomic.
     /// The byte cap bounds encoded bytes given to the writer, not platform
     /// memory or time. A writer panic resumes only after C has returned.
     pub fn encode_native_image(

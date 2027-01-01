@@ -1,6 +1,6 @@
 # Native motion sensor preflight
 
-`AppMotionSensors::preflight` borrows one native default accelerometer
+`SensorManager::preflight` borrows one native default accelerometer
 or gyroscope internally and returns only scalar metadata. Platform
 default selection matches the existing queue. An explicit wake-up
 class uses `ASensorManager_getDefaultSensorEx` and returns None if that

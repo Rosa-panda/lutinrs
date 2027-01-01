@@ -78,10 +78,10 @@ another crate.
 | Pick multiple photos or videos in order, batch import | `ui::Ui::pick_multiple_images` `ui::App::media_picked` `ui::PickedMedia::open` | no storage permission; open each item on a worker, even if only one was selected |
 | Pick a file, choose and read a document with the system file picker | `ui::Ui::open_document` `ui::App::document` `native::DocumentImport` | no storage permission; may be a pipe, read it on a worker |
 | Export, save a file where the user wants | `ui::Ui::create_document_from_file` `ui::App::document` | concrete MIME and file name, not a path; `Ok(())` starts the picker, notifies via `document`; outside `files_dir()` needs space for a private copy |
-| Save app data, private directory | `ui::Ui::files_dir` `native::AtomicAppFile` | |
+| Save app data, private directory | `ui::Ui::files_dir` `native::AtomicFile` | `begin_with` + `StageSource` copies a file, range or asset |
 | Request runtime permissions, e.g. for notifications | `ui::Ui::request_permissions` `ui::App::request_permissions_result` | declare them in Cargo.toml too |
 | Show an image | `ui::Bitmap` `ui::Node::image` | |
-| Decode an image, thumbnail | `native::NativeImageDecoder` | |
+| Decode an image, thumbnail | `native::ImageDecoder::new` `native::ImageDecodeOptions` | bytes, `&mut AppAsset` or `&mut File` |
 | Copy, paste, share text with another app | `ui::Ui::set_primary_clip` `ui::Ui::primary_clip_text` `ui::Ui::send_text` | for user actions; check the `Result` of `set_primary_clip` |
 | Today's date, local time of a file, time zone offset | `native::LocalTime` | std only has UTC seconds |
 | Remember a small setting | `ui::Ui::shared_preferences` `raw::android::SharedPreferences` | `edit()`, `put_*`, then `apply()` |
@@ -147,7 +147,7 @@ another crate.
 | Intercept, rewrite, answer or slow down that traffic | `native::tun_relay` `native::tun_relay::RelayHost` | same; decided per connection |
 | DNS of the VPN | `ui::VpnOptions::TUNNEL_DNS` `ui::vpn::tunnel_dns_target` `ui::TunnelNetwork::upstream_dns` | with `dns` empty, queries go to `TUNNEL_DNS`; `tun_relay` forwards them by default; an overridden `RelayHost::connect_to` returns `tunnel_dns_target(flow.remote)` for flows it leaves alone |
 | Root: capture every interface, send raw packets, firewall per app, rewrite packets | `native::root` `native::root::Root::shared` | package `root_helper`; steps in the module docs |
-| Motion sensors, gyroscope, accelerometer | `native::AppMotionSensors` | events arrive on your Looper thread |
+| Motion sensors, gyroscope, accelerometer | `raw::Env::sensor_manager` `native::SensorManager` | events arrive on your Looper thread |
 | Render the whole window yourself | `native::NativeActivityHandler` `rust_native_activity!` | instead of `ui_app!`, not alongside |
 | Anything else Android offers | `ui::Ui::android` `raw::Env` `raw::android` | `unsafe`; read the item first |
 

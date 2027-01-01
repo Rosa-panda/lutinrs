@@ -1,7 +1,7 @@
 //! Direct NDK AAC and AVC container data paths on app-owned regular files.
 //! No paths, network URLs, protected media, append or arbitrary overwrite.
 use super::{
-    AtomicAppFile, AtomicFileCommitError, CodecFormat, CodecPacket, InputResult, MediaCodecError,
+    AtomicFile, AtomicFileCommitError, CodecFormat, CodecPacket, InputResult, MediaCodecError,
     NativeAudioCodec, NativeAvcSurfaceDecoder, SealedAppMemory,
 };
 use crate::raw::android::AssetRegion;
@@ -530,7 +530,7 @@ impl std::error::Error for AtomicAacError {
 pub struct AtomicAacMp4Muxer<'directory> {
     // Drop the native writer before unlinking the still-private stage.
     muxer: AacMp4Muxer,
-    stage: AtomicAppFile<'directory>,
+    stage: AtomicFile<'directory>,
 }
 impl<'directory> AtomicAacMp4Muxer<'directory> {
     pub fn new(
@@ -538,7 +538,7 @@ impl<'directory> AtomicAacMp4Muxer<'directory> {
         target: &OsStr,
         format: &CodecFormat,
     ) -> Result<Self, MediaContainerError> {
-        let stage = AtomicAppFile::begin(directory, target)?;
+        let stage = AtomicFile::begin(directory, target)?;
         let muxer = AacMp4Muxer::new(stage.try_clone_staging_file()?, format)?;
         Ok(Self { muxer, stage })
     }
@@ -570,7 +570,7 @@ impl<'directory> AtomicAacMp4Muxer<'directory> {
 /// An uncommitted, app-local AVC MP4 that publishes only on native finalize.
 pub struct AtomicAvcMp4Muxer<'directory> {
     muxer: AvcMp4Muxer,
-    stage: AtomicAppFile<'directory>,
+    stage: AtomicFile<'directory>,
 }
 #[derive(Debug)]
 pub enum AtomicAvcError {
@@ -619,7 +619,7 @@ impl<'directory> AtomicAvcMp4Muxer<'directory> {
         format: &CodecFormat,
         orientation: Option<Mp4VideoOrientation>,
     ) -> Result<Self, MediaContainerError> {
-        let stage = AtomicAppFile::begin(directory, target)?;
+        let stage = AtomicFile::begin(directory, target)?;
         let file = stage.try_clone_staging_file()?;
         let muxer = match orientation {
             Some(orientation) => AvcMp4Muxer::new_with_orientation(file, format, orientation)?,
@@ -662,7 +662,7 @@ impl<'directory> AtomicAvcMp4Muxer<'directory> {
 /// Rust. Both must have samples before successful atomic publication.
 pub struct AtomicAvcAacMp4Muxer<'directory> {
     writer: Mp4Writer<2>,
-    stage: AtomicAppFile<'directory>,
+    stage: AtomicFile<'directory>,
 }
 impl<'directory> AtomicAvcAacMp4Muxer<'directory> {
     pub fn new(
@@ -693,7 +693,7 @@ impl<'directory> AtomicAvcAacMp4Muxer<'directory> {
         audio: &CodecFormat,
         orientation: Option<Mp4VideoOrientation>,
     ) -> Result<Self, MediaContainerError> {
-        let stage = AtomicAppFile::begin(directory, target)?;
+        let stage = AtomicFile::begin(directory, target)?;
         let writer = Mp4Writer::open(stage.try_clone_staging_file()?, [video, audio], orientation, || {
             valid_avc_format(video)?;
             valid_aac_format(audio)

@@ -88,9 +88,9 @@ Rename plan. "Done" means the new name is in place and the old name is a `#[depr
 | `ui::Notifier` / `ui::Ui::notifier` / `ui::Ui::cancel_notification` | `ui::NotificationManager` / `notification_manager()` / `.cancel(id)` | `NotificationManager` | Done |
 | `ui::Picture` | `ui::Bitmap` | `android.graphics.Bitmap` | Done |
 | `audio::VoiceInput` | `audio::AudioInputStream` (paired with `audio::AudioOutputStream`) | AAudio input stream | Done |
-| `native::NativeImageDecoder` (9 constructors) | `native::ImageDecoder::new(source, options)` | `AImageDecoder` | Planned |
-| `native::AppMotionSensors` (one `open_*` per sensor) | `native::SensorManager::open(SensorType)` | `ASensorManager` | Planned |
-| `native::AtomicAppFile` (11 `begin*`) | `native::AtomicFile` + an options struct | `android.util.AtomicFile` | Planned |
+| `native::NativeImageDecoder` (9 constructors) | `native::ImageDecoder::new(source, options)` | `AImageDecoder` | Done |
+| `native::AppMotionSensors`, `raw::Env::app_motion_sensors` | `native::SensorManager` (keeps one typed `open_*` per sensor, each with its own sample type), `raw::Env::sensor_manager` | `ASensorManager` | Done |
+| `native::AtomicAppFile` (11 `begin*`) | `native::AtomicFile`: `begin` (empty) or `begin_with(dir, name, StageSource, cancellation)` | `android.util.AtomicFile` | Done |
 | `network::current` / `network::watch` | `network::active_network` / `network::register_default_network_callback` | `ConnectivityManager` | Done |
 
 `click` and `export_document` need more than a rename:
