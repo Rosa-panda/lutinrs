@@ -267,7 +267,7 @@ impl Job {
                         match crate::native::private_snapshot(&input, &cache) {
                             Ok(copy) => copy,
                             Err(_) => return Ok(DocumentEvent::Failed(
-                                "无法先复制一份源文件（可能空间不足），目标文件没有改动".into(),
+                                "无法先复制一份源文件（空间不足或源文件在复制时变短），目标文件没有改动".into(),
                             )),
                         }
                     } else {

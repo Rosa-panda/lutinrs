@@ -313,15 +313,24 @@ pub(crate) fn private_snapshot(input: &File, directory: &std::path::Path) -> io:
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed),
     ));
+    // The length when the copy starts bounds it: a source that keeps growing
+    // does not keep the export going, and one that shrinks fails it.
+    let metadata = input.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "export source is not a regular file"));
+    }
+    let length = metadata.len();
     let mut copy = std::fs::OpenOptions::new()
         .read(true).write(true).create_new(true).mode(0o600).open(&path)?;
-    let _ = std::fs::remove_file(&path);
+    // A copy that kept its name would leave the whole source in the cache.
+    std::fs::remove_file(&path)?;
     // Positional reads: the caller's file offset is not assumed to be 0.
     let mut buffer = vec![0; 1 << 16];
     let mut offset = 0;
-    loop {
-        let read = match input.read_at(&mut buffer, offset) {
-            Ok(0) => break,
+    while offset < length {
+        let want = buffer.len().min((length - offset) as usize);
+        let read = match input.read_at(&mut buffer[..want], offset) {
+            Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "export source shrank while it was copied")),
             Ok(read) => read,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e),
@@ -1659,6 +1668,23 @@ mod tests {
         assert_eq!(read, bytes);
         let left: Vec<_> = fs::read_dir(&root).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(left, ["source"], "the copy has no name");
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn a_private_snapshot_takes_only_regular_files() {
+        let (root, _cleanup) = anchored_fixture("snapshot-kind");
+        fs::create_dir(root.join("folder")).unwrap();
+        let folder = File::open(root.join("folder")).unwrap();
+        assert_eq!(private_snapshot(&folder, &root).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        fs::write(root.join("empty"), b"").unwrap();
+        let mut copy = private_snapshot(&open_regular(&root.join("empty")).unwrap(), &root).unwrap();
+        let mut read = Vec::new();
+        copy.read_to_end(&mut read).unwrap();
+        assert!(read.is_empty());
+        let mut left: Vec<_> = fs::read_dir(&root).unwrap().map(|e| e.unwrap().file_name()).collect();
+        left.sort();
+        assert_eq!(left, ["empty", "folder"], "no copy is left behind");
     }
 
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
