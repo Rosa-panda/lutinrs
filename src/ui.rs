@@ -347,6 +347,12 @@ pub enum UiError {
     DeviceUnsupported { requires: &'static str },
     InvalidMediaLimit { requested: u32, maximum: u32 },
     InvalidMediaSelection,
+    /// Creating a document requires a concrete MIME type, not a picker filter.
+    InvalidDocumentMime,
+    /// The proposed display name is empty, a path or a dot component.
+    InvalidDocumentName,
+    /// The export source could not be opened as a readable regular file.
+    DocumentSource { kind: std::io::ErrorKind },
     MissingResultActivity,
     NotResumed,
     RequestPending,
@@ -361,6 +367,9 @@ impl std::fmt::Display for UiError {
             Self::DeviceUnsupported { requires } => write!(f, "This device needs {requires}"),
             Self::InvalidMediaLimit { requested, maximum } => write!(f, "Requested {requested} items; use 2..={maximum} for pick_multiple_images or pick_images for one"),
             Self::InvalidMediaSelection => f.write_str("The picker returned invalid or excess items; select the media again"),
+            Self::InvalidDocumentMime => f.write_str("Supply one concrete MIME type such as text/plain, without wildcards or parameters"),
+            Self::InvalidDocumentName => f.write_str("Supply a file name such as report.txt, not a path, an empty name, . or ..; omit NUL"),
+            Self::DocumentSource { kind } => write!(f, "Use an existing, readable regular file as the export source ({kind})"),
             Self::MissingResultActivity => f.write_str("Build with cargo lutinrs apk to receive Activity results"),
             Self::NotResumed => f.write_str("Wait for the Activity to resume before opening system UI"),
             Self::RequestPending => f.write_str("Wait for the pending Activity result before starting another request"),
@@ -470,7 +479,7 @@ pub trait App: 'static {
     fn media_picked(&mut self, _event: MediaPickerEvent, _ui: &Ui<'_>) -> Update {
         Update::None
     }
-    /// Result of [`Ui::pick_images`], [`Ui::open_document`] or [`Ui::export_document`].
+    /// Result of [`Ui::pick_images`], [`Ui::open_document`] or [`Ui::create_document_from_file`].
     /// An opened file belongs to the app; move it to a worker for reading.
     fn document(&mut self, _event: DocumentEvent, _ui: &Ui<'_>) -> Update {
         Update::None
@@ -609,16 +618,18 @@ impl dyn App {
     }
 }
 
-#[test]
-fn named_and_integer_clicks_dispatch_once_and_preserve_the_update() {
-    // Routing is independent of Android. Any platform call here is a bug.
-    struct NoPlatform;
+#[cfg(test)]
+mod no_platform {
+    use super::*;
+
+    // A host callback or an invalid argument must not reach Android.
+    pub(super) struct NoPlatform;
     impl Platform for NoPlatform {
         fn shared_storage(&self) -> Option<std::path::PathBuf> { unreachable!() }
         fn request_shared_storage(&self) -> bool { unreachable!() }
         fn open_shared_file(&self, _: &FilePath) -> bool { unreachable!() }
         fn open_document(&self, _: &str) -> bool { unreachable!() }
-        fn export_document(&self, _: &FilePath, _: &str, _: &str) -> bool { unreachable!() }
+        fn create_document_from_file(&self, _: &FilePath, _: &str, _: &str) -> Result<(), UiError> { unreachable!() }
         fn request_vpn(&self) -> bool { unreachable!() }
         fn start_vpn(&self, _: VpnOptions, _: vpn::Worker) -> bool { unreachable!() }
         fn stop_vpn(&self) { unreachable!() }
@@ -634,6 +645,23 @@ fn named_and_integer_clicks_dispatch_once_and_preserve_the_update() {
         fn toast(&self, _: &str) { unreachable!() }
         fn finish(&self) { unreachable!() }
     }
+}
+
+#[test]
+fn create_document_rejects_bad_metadata_before_opening_the_source() {
+    let ui = Ui(&no_platform::NoPlatform);
+    let source = FilePath::new("unused");
+    for mime in ["", "text", "*/*", "image/*", "text/plain; charset=utf-8"] {
+        assert_eq!(ui.create_document_from_file(source, mime, "report.txt"), Err(UiError::InvalidDocumentMime));
+    }
+    for name in ["", ".", "..", "a/b", "a\\b", "x\0y"] {
+        assert_eq!(ui.create_document_from_file(source, "text/plain", name), Err(UiError::InvalidDocumentName));
+    }
+}
+
+#[test]
+fn named_and_integer_clicks_dispatch_once_and_preserve_the_update() {
+    use no_platform::NoPlatform;
     #[derive(Default)]
     struct Legacy(Vec<i32>);
     impl App for Legacy {
@@ -678,7 +706,7 @@ pub(crate) trait Platform {
     fn pick_multiple_images(&self, _media: VisualMediaType, _max_items: u32) -> Result<(), UiError> {
         Err(UiError::DeviceUnsupported { requires: "ordered Android Photo Picker (API 35+)" })
     }
-    fn export_document(&self, source: &FilePath, mime: &str, name: &str) -> bool;
+    fn create_document_from_file(&self, source: &FilePath, mime: &str, name: &str) -> Result<(), UiError>;
     fn edit_text_in(&self, _package: &str, _label: &str, _text: &str) -> bool { false }
     fn incoming_text(&self) -> Option<IncomingText> { None }
     fn return_text(&self, _text: &str) -> bool { false }
@@ -823,32 +851,53 @@ impl Ui<'_> {
     pub fn open_document(&self, mime: &str) -> bool {
         self.0.open_document(mime)
     }
-    /// Let the user pick a destination (`ACTION_CREATE_DOCUMENT`) and copy a
-    /// regular file there, without deleting the source. Any readable path works;
-    /// below `files_dir()` symlinks are not followed. A source outside
-    /// `files_dir()` is first copied to a private, unnamed file in the app's
-    /// cache, off the UI thread, because the user may pick that same file as
-    /// the destination; that needs free space for one more copy, and if the
-    /// copy fails the destination is left untouched (`DocumentEvent::Failed`).
+    /// Save a copy of a regular file where the user chooses (`ACTION_CREATE_DOCUMENT`).
     ///
-    /// Build with `cargo lutinrs apk` (generated app: API 26+). No storage
-    /// permission is needed for the destination. `false` means no request
-    /// was sent. Otherwise keep the source unchanged until [`App::document`]
-    /// receives [`DocumentEvent::Exported`], `Canceled` or `Failed`.
+    /// Build with `cargo lutinrs apk` (generated app: API 26+). No extra feature
+    /// or storage permission is needed for the destination. Supply one concrete
+    /// MIME type without parameters and a nonempty file name (no path separators,
+    /// NUL, `.` or `..`). The user can change the name in the system dialog.
+    ///
+    /// Call from a foreground callback. `Err` means not dispatched: no callback
+    /// follows. [`UiError::DocumentSource`] carries the I/O error kind, distinct
+    /// from bad arguments, [`UiError::RequestPending`] and missing picker support.
+    /// `Ok(())` means dispatched, **not saved**. Keep the source unchanged until
+    /// [`App::document`] receives [`DocumentEvent::Exported`],
+    /// [`DocumentEvent::Canceled`] or [`DocumentEvent::Failed`].
+    ///
+    /// Below [`Ui::files_dir`] the source is opened without following symlinks.
+    /// Other readable regular files are first copied on a worker to an unnamed
+    /// private cache file in case the user picks the source itself. This needs
+    /// space for one extra copy. A snapshot failure leaves the destination untouched.
     ///
     /// ```no_run
     /// use lutin_android_bridge::ui::Ui;
     /// // After a worker has finished writing report.txt in the app's files directory:
     /// fn save_as(ui: &Ui<'_>) {
     ///     let source = ui.files_dir().join("report.txt");
-    ///     if !ui.export_document(&source, "text/plain", "report.txt") {
-    ///         ui.toast("Could not start saving the report");
+    ///     if let Err(error) = ui.create_document_from_file(&source, "text/plain", "report.txt") {
+    ///         ui.toast(&error.to_string());
     ///     }
     /// }
     /// ```
     #[doc(alias = "ACTION_CREATE_DOCUMENT")]
+    #[doc(alias = "export_document")]
+    pub fn create_document_from_file(
+        &self, source: &FilePath, mime: &str, suggested_name: &str,
+    ) -> Result<(), UiError> {
+        if !crate::raw::android::valid_create_document_mime(mime) {
+            return Err(UiError::InvalidDocumentMime);
+        }
+        if !crate::raw::android::valid_document_name(suggested_name) {
+            return Err(UiError::InvalidDocumentName);
+        }
+        self.0.create_document_from_file(source, mime, suggested_name)
+    }
+    /// Compatibility wrapper for [`Ui::create_document_from_file`]. Returns
+    /// `true` only when dispatched; use the new method to inspect failures.
+    #[deprecated(note = "use Ui::create_document_from_file and handle its Result<(), UiError>")]
     pub fn export_document(&self, source: &FilePath, mime: &str, suggested_name: &str) -> bool {
-        self.0.export_document(source, mime, suggested_name)
+        self.create_document_from_file(source, mime, suggested_name).is_ok()
     }
     /// Ask Android for VPN consent (`VpnService.prepare`). True means dispatched;
     /// even an existing grant is delivered asynchronously through `App::vpn_permission`.

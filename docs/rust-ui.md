@@ -208,10 +208,17 @@ stops with an error if the generated manifest already holds a different value.
   `DocumentEvent::Opened { file, name }`, `Canceled` or `Failed(message)`.
   The file can be a pipe. Read on a worker with a size limit. Treat the name
   as untrusted display text, never as a path. No permanent grant is taken.
-* For export, write the source file first (any readable path; usually under
-  `ui.files_dir()`). Call `ui.export_document(&path, "text/plain", "note.txt")`
-  and keep its contents unchanged through completion. Below `files_dir()` the
-  bridge opens the source without following symlinks; it streams it on an attached worker to the system-selected target.
+* To save a copy, first finish writing a regular file, usually under `ui.files_dir()`.
+  Call `ui.create_document_from_file(&path, "text/plain", "note.txt")`.
+  `Err` means no callback: check `UiError::InvalidDocumentMime` (no wildcard
+  or parameters), `InvalidDocumentName` (a name, not a path), `DocumentSource`
+  (I/O error kind), or the Activity and picker errors. The deprecated
+  `export_document` reports only whether dispatch succeeded.
+  On `Ok(())`, keep the source unchanged until `App::document` reports
+  `Exported`, `Canceled` or `Failed`. Below `files_dir()` the bridge opens
+  the source without following symlinks. For other paths, a worker snapshots
+  the source in private cache before opening the chosen target for writing,
+  so choosing the source itself cannot truncate it before it is read.
   `Exported { bytes }` reports successful provider write and close, not an
   atomic or durable remote commit. A provider may leave a partial file on error.
 * The system dialog can pause the Activity. Do not discard pending state on
@@ -323,7 +330,7 @@ ACTION_VIEW intent with one temporary read-only content URI. The package's
 non-exported provider recognizes only issued tokens, never arbitrary paths.
 It keeps up to 16 open descriptors; tokens expire after five minutes or on
 process exit. Already opened descriptors are not revocable. There may be no
-installed viewer. This feature is independent of `Ui::export_document`,
+installed viewer. This feature is independent of `Ui::create_document_from_file`,
 which writes to a user-selected destination, not the original.
 
 ## Read-only file analysis

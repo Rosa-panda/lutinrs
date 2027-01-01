@@ -60,7 +60,6 @@ Rename plan (**planned, not done**):
 
 | Current name | Planned name | Android API |
 |---|---|---|
-| `ui::Ui::export_document` | `ui::Ui::create_document_from_file` | `ACTION_CREATE_DOCUMENT` |
 | `ui::Ui::open_shared_file` | `ui::Ui::view_file` | `ACTION_VIEW` |
 | `ui::Ui::share_text` | `ui::Ui::send_text` | `ACTION_SEND` |
 | `ui::Ui::request_vpn` | `ui::Ui::prepare_vpn` | `VpnService.prepare` |
@@ -99,10 +98,9 @@ Rename plan (**planned, not done**):
   presses and drags retain separate callbacks. The README and default starter use named IDs; a pinned `--rev`
   starter uses the original integer interface so it can target older libraries. Do not remove `click` while
   plain integer controls still depend on it. This is an exception to naming rule 4: `click` was already taken.
-- `export_document`: Android's `ACTION_CREATE_DOCUMENT` only returns a URI that the app then writes. This method also copies
-  the given private file into the picked document and reports `DocumentEvent::Exported`, so the name says "from_file".
-  `export_document` stays as a `#[deprecated]` forwarder for one release. Downstream apps use it as:
-  private staging file → system save dialog → `DocumentEvent::Exported`.
+- `create_document_from_file` (implemented, compatibility period): Android's `ACTION_CREATE_DOCUMENT` returns a URI.
+  This method also copies the supplied file and reports completion in `App::document`. Its `Result<(), UiError>`
+  covers dispatch only. `export_document` remains a deprecated boolean forwarder for one release.
 
 Features with several entry points are consolidated too: the document-reading functions `raw::Env::stage_selected_document_import`,
 `stage_selected_document_pipe_import`, `stage_selected_document_slice`, `read_selected_document_slice`

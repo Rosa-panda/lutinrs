@@ -193,6 +193,7 @@ pub use camera_concurrency::{CameraPairAdvertisement, CameraPairQueryError};
 pub use telecom_features::{DeviceTelecomFeatures, TelecomFeatureState};
 #[path = "documents.rs"]
 mod documents;
+pub(crate) use documents::{valid_create_document_mime, valid_document_name};
 mod document_tree;
 mod document_tree_children;
 #[cfg(target_os = "android")]
