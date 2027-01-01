@@ -237,8 +237,10 @@ fn implicit_union_difference_and_intersection_are_closed() {
     let smooth=a.clone().smooth_union(b.clone(),0.3).unwrap();
     let cut=a.clone().difference(b.clone(),Color::hex(0x00ff00)).unwrap();
     let fields=[a.clone().union(b.clone()).unwrap(),a.intersection(b).unwrap(),cut,smooth];
-    for field in fields{
+    for (i,field) in fields.into_iter().enumerate(){
         let g=field.mesh(bounds,[28,28,28]).unwrap();
+        if i==2{assert!(g.colors.contains(&Color::hex(0x00ff00)));}
+        if i==3{assert!(g.colors.iter().any(|c|c.r>0.02&&c.b>0.02));}
         let r=g.topology_report().unwrap();
         assert!(r.is_closed());assert!(!g.colors.is_empty());
         assert_eq!(field.mesh(bounds,[28,28,28]).unwrap(),g);

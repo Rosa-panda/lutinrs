@@ -57,7 +57,8 @@ let glb = export_glb(&scene)?;
   an sRGB RGB image with depth testing, hierarchical TRS, diffuse lighting and
   PNG and PPM encoding (PNG uses stored DEFLATE blocks). Transparent materials are rejected; no PBR simulation.
 - Consumer example: `cargo run -p lutinrs-three --example model -- model-output`.
-  Writes original procedural fox and tree GLBs and four actual PNG views each;
+  Writes original procedural fox and seeded tree GLBs using smooth implicit
+  geometry for body/roots/canopy and four actual PNG views each;
   prints a reduced silhouette from each render to stdout. `render_four_views`
   also produces a deterministic 2×2 contact sheet using scoped CPU threads.
   `inspect_studio` supplies transformed bounds and per-mesh closure, winding,
