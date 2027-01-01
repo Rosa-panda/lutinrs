@@ -65,25 +65,9 @@ impl Default for VpnOptions {
         }
     }
 }
-/// From `Ui::installed_applications`, which loads every app's label on the UI thread:
-/// with hundreds of apps that can take seconds. Call it once and keep the list.
-#[doc(alias = "InstalledApp")]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ApplicationInfo {
-    pub uid: u32,
-    pub package: String,
-    pub label: String,
-    pub system: bool,
-}
-/// Renamed to [`ApplicationInfo`].
-#[deprecated(note = "renamed to ui::ApplicationInfo")]
-pub type InstalledApp = ApplicationInfo;
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AppOwner {
-    pub uid: u32,
-    pub package: String,
-    pub label: String,
-}
+// Keep the original paths for callers that imported these from ui::vpn.
+#[allow(deprecated)]
+pub use super::{AppOwner, ApplicationInfo, InstalledApp};
 pub struct Tunnel {
     /// Non-blocking TUN. The VPN lasts while this or any duplicate is open,
     /// and only its owner can close it: do so on stop (see `on_stop` and

@@ -56,6 +56,29 @@ fn target_dir(root: &Path) -> Result<PathBuf> {
     Ok(PathBuf::from(dir))
 }
 
+// The host tool can have different features from the app. Ask Cargo for the
+// target's resolved normal dependencies, including defaults and forwarded
+// features, but not host build dependencies, proc macros or tests.
+fn require_vpn(root: &Path, target: &str) -> Result<()> {
+    let out = Command::new("cargo")
+        .current_dir(root)
+        .args(["tree", "--target", target, "--edges", "normal,no-proc-macro",
+               "--prefix", "none", "--format", "{p}\t{f}", "--color", "never"])
+        .stderr(std::process::Stdio::inherit())
+        .output()?;
+    if !out.status.success() {
+        return Err(format!("cargo tree failed: {}", out.status).into());
+    }
+    if !String::from_utf8(out.stdout)?.lines().any(|line| {
+        line.starts_with("lutin-android-bridge ") && line.rsplit_once('\t').is_some_and(|(_, features)| {
+            features.split(',').any(|f| f == "vpn")
+        })
+    }) {
+        return Err("vpn = true requires feature `vpn` on the app's lutin-android-bridge dependency".into());
+    }
+    Ok(())
+}
+
 pub fn build(target: &str, release: bool) -> Result<()> {
     let abi = match target {
         "aarch64-linux-android" => "arm64-v8a",
@@ -78,6 +101,9 @@ pub fn build(target: &str, release: bool) -> Result<()> {
         }
     };
     let vpn = enabled("vpn")?;
+    if vpn {
+        require_vpn(&root, target)?;
+    }
     let packages = enabled("query_all_packages")?;
     let list = |key: &str| -> Result<Vec<&str>> {
         let Some(value) = android.get(key) else {

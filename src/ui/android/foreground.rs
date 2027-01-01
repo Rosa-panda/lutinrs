@@ -7,30 +7,40 @@ use crate::{
     task::Waker,
     ui::{
         foreground::{self, Control},
-        vpn::{AppOwner, Network, Stop, Tunnel, TunnelNetwork, VpnOptions, Worker},
-        ForegroundNotification, ForegroundService, ServiceState, ServiceType, NOTIFICATIONS,
+        ForegroundNotification, ForegroundService, ServiceState, ServiceType,
     },
 };
+#[cfg(feature = "vpn")]
+use crate::ui::{
+    vpn::{Network, Tunnel, TunnelNetwork, VpnOptions, Worker},
+    AppOwner, NOTIFICATIONS,
+};
+#[cfg(feature = "vpn")]
 use std::{
     collections::HashMap,
     net::{IpAddr, SocketAddr},
     os::fd::{AsRawFd, BorrowedFd},
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        mpsc, Arc, Mutex, MutexGuard,
-    },
+    sync::mpsc,
     time::Instant,
 };
-#[path = "vpn_apps.rs"]
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc, Mutex, MutexGuard,
+};
+type Stop = Box<dyn FnOnce() + Send>;
+#[path = "apps.rs"]
 mod apps;
+#[cfg(feature = "vpn")]
 #[path = "vpn_builder.rs"]
 mod builder;
-#[path = "vpn_notification.rs"]
+#[path = "foreground_notification.rs"]
 mod notification;
+#[cfg(feature = "vpn")]
 const VPN: &CStr = c"android/net/VpnService";
 const CONTEXT: &CStr = c"android/content/Context";
 const INTENT: &CStr = c"android/content/Intent";
 const SERVICE: &CStr = c"android/app/Service";
+#[cfg(feature = "vpn")]
 const CM: &CStr = c"android/net/ConnectivityManager";
 
 struct Lane {
@@ -41,6 +51,7 @@ struct Lane {
     state: &'static Mutex<ServiceState>,
     active: Mutex<Option<Session>>,
 }
+#[cfg(feature = "vpn")]
 static TUNNEL: Lane = Lane {
     class: "dev.lutinrs.ui.TunnelService",
     channel: "lutinrs.vpn",
@@ -63,9 +74,11 @@ struct Ticket {
     id: u64,
 }
 enum Job {
+    #[cfg(feature = "vpn")]
     Vpn(VpnOptions, Worker),
     Other(ServiceType, foreground::Worker),
 }
+#[cfg(feature = "vpn")]
 enum VpnCleanup {
     Off,
     Armed,
@@ -84,6 +97,7 @@ struct Session {
     java: Option<Arc<Global>>,
     wake: Option<Stop>,
     stopping: Option<&'static str>,
+    #[cfg(feature = "vpn")]
     cleanup: VpnCleanup,
 }
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -105,12 +119,13 @@ static UI: crate::task::UiWatch = crate::task::UiWatch::new();
 pub(super) fn watch(waker: &Waker) {
     UI.watch(waker);
 }
+#[cfg(feature = "vpn")]
 impl Frame<'_, '_> {
     pub(super) fn request_consent(&self) -> std::result::Result<(), UiError> {
         let request = if self.granted(NOTIFICATIONS) {
             Request::Vpn
         } else {
-            Request::Permission(vec![NOTIFICATIONS.into()], true)
+            Request::Permission(vec![NOTIFICATIONS.into()], results::PermissionTarget::Vpn)
         };
         self.try_start_request(request, "", "")
     }
@@ -152,6 +167,8 @@ impl Frame<'_, '_> {
         let note = ForegroundNotification::new(&options.session, "本地 VPN 正在处理网络流量");
         self.launch_service(&TUNNEL, note, Job::Vpn(options, worker))
     }
+}
+impl Frame<'_, '_> {
     pub(super) fn launch_worker(
         &self,
         kind: ServiceType,
@@ -197,6 +214,7 @@ impl Frame<'_, '_> {
                 java: None,
                 wake: None,
                 stopping: None,
+                #[cfg(feature = "vpn")]
                 cleanup: VpnCleanup::Off,
             });
             *lock(lane.state) = ServiceState::Starting;
@@ -217,6 +235,7 @@ impl Frame<'_, '_> {
         Ok(())
     }
 }
+#[cfg(feature = "vpn")]
 pub(super) fn stop_current() {
     TUNNEL.stop();
 }
@@ -348,12 +367,14 @@ impl Lane {
 impl Ticket {
     fn running(self) -> bool {
         let slot = lock(&self.lane.active);
-        if slot.as_ref().is_none_or(|s| {
-            s.ticket.id != self.id || (std::ptr::eq(self.lane, &TUNNEL) && s.stopping.is_some())
-        }) {
+        let Some(s) = slot.as_ref().filter(|s| s.ticket.id == self.id) else {
+            return false;
+        };
+        #[cfg(feature = "vpn")]
+        if std::ptr::eq(self.lane, &TUNNEL) && s.stopping.is_some() {
             return false;
         }
-        *lock(self.lane.state) = ServiceState::Running;
+        *lock(s.ticket.lane.state) = ServiceState::Running;
         drop(slot);
         UI.wake();
         true
@@ -369,6 +390,7 @@ impl Ticket {
         s.stopping = Some(reason);
         // Only an already delivered tunnel can arm this path. Setup, default
         // tunnels and forced lifecycle callbacks never wait for cleanup.
+        #[cfg(feature = "vpn")]
         let timer = if std::ptr::eq(self.lane, &TUNNEL) {
             if let Some(job) = s.pending.take() {
                 // Retain only the ticket and notification for the outstanding
@@ -419,6 +441,7 @@ impl Ticket {
         drop(slot);
         // The watchdog owns only this ticket, not a Service or a TUN. Arm it
         // independently of the application callback; never join on the UI.
+        #[cfg(feature = "vpn")]
         let failed = timer.is_some_and(|(deadline, rx)| {
             std::thread::Builder::new()
                 .name("vpn-stop".into())
@@ -433,11 +456,12 @@ impl Ticket {
         if let Some(wake) = wake {
             wake();
         }
+        #[cfg(feature = "vpn")]
         if failed {
             self.finish(None, false);
-        } else {
-            UI.wake();
+            return;
         }
+        UI.wake();
     }
     fn finish(self, reason: Option<&str>, destroyed: bool) {
         let session = {
@@ -478,29 +502,24 @@ impl Ticket {
             UI.wake();
         }
     }
-    fn run(self, java: Arc<Global>, job: Job) {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match job {
+    fn run(self, _java: Arc<Global>, job: Job) {
+        let reason = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match job {
             Job::Other(_, worker) => {
                 if self.running() {
                     worker(ForegroundService(Arc::new(self)));
                 }
-                Ok(())
+                None
             }
             // Stay attached across the callback to avoid attaching per flow.
+            #[cfg(feature = "vpn")]
             Job::Vpn(options, worker) => attached(|j| {
-                self.tunnel(j, java, options, worker)
+                self.tunnel(j, _java, options, worker)
                     .inspect_err(|e| report(j.0, e))
-            }),
+            }).err().map(|_| "无法建立 VPN 隧道"),
         }));
-        self.finish(
-            match result {
-                Ok(Ok(())) => None,
-                Ok(Err(_)) => Some("无法建立 VPN 隧道"),
-                Err(_) => Some("工作线程异常"),
-            },
-            false,
-        );
+        self.finish(reason.unwrap_or(Some("工作线程异常")), false);
     }
+    #[cfg(feature = "vpn")]
     fn tunnel(
         self,
         j: &Jni<'_, '_>,
@@ -557,17 +576,16 @@ impl Control for Ticket {
     }
 }
 impl Ticket {
-    fn register_stop(self, wake: Stop, cleanup: bool) {
+    fn register_stop(self, wake: Stop, _cleanup: bool) {
         let mut slot = lock(&self.lane.active);
         if let Some(s) = slot
             .as_mut()
             .filter(|s| s.ticket.id == self.id && s.stopping.is_none())
         {
-            s.cleanup = if cleanup {
-                VpnCleanup::Armed
-            } else {
-                VpnCleanup::Off
-            };
+            #[cfg(feature = "vpn")]
+            {
+                s.cleanup = if _cleanup { VpnCleanup::Armed } else { VpnCleanup::Off };
+            }
             let old = s.wake.replace(wake);
             drop(slot);
             drop(old);
@@ -576,6 +594,7 @@ impl Ticket {
             // waited for its worker (see `request_stop`). This wakeup now
             // promises the TUN, so end it as if it had been registered first;
             // a running cleanup window keeps its own deadline.
+            #[cfg(feature = "vpn")]
             let late = std::ptr::eq(self.lane, &TUNNEL)
                 && slot.as_ref().is_some_and(|s| {
                     s.ticket.id == self.id
@@ -585,18 +604,21 @@ impl Ticket {
                 });
             drop(slot);
             wake();
+            #[cfg(feature = "vpn")]
             if late {
                 self.finish(None, false);
             }
         }
     }
 }
+#[cfg(feature = "vpn")]
 struct Service {
     ticket: Ticket,
     java: Arc<Global>,
     connectivity: Global,
     owners: Mutex<HashMap<u32, AppOwner>>,
 }
+#[cfg(feature = "vpn")]
 impl Network for Service {
     fn protect(&self, fd: BorrowedFd<'_>) -> bool {
         !self.ticket.stopped()
@@ -688,6 +710,7 @@ fn callback(
         }
     }));
 }
+#[cfg(feature = "vpn")]
 #[unsafe(no_mangle)]
 extern "system" fn Java_dev_lutinrs_ui_TunnelService_onStartCommand(
     raw: *mut c_void,
@@ -701,12 +724,14 @@ extern "system" fn Java_dev_lutinrs_ui_TunnelService_onStartCommand(
     });
     2 // START_NOT_STICKY: a new process has no worker or consent request.
 }
+#[cfg(feature = "vpn")]
 #[unsafe(no_mangle)]
 extern "system" fn Java_dev_lutinrs_ui_TunnelService_onRevoke(raw: *mut c_void, this: *mut c_void) {
     callback(raw, this, |j, p| {
         TUNNEL.disconnected(j, p, "系统已断开 VPN", false)
     });
 }
+#[cfg(feature = "vpn")]
 #[unsafe(no_mangle)]
 extern "system" fn Java_dev_lutinrs_ui_TunnelService_onDestroy(
     raw: *mut c_void,

@@ -207,14 +207,17 @@ impl Platform for Frame<'_, '_> {
     fn network_shared(&self) -> crate::network::Result<Vec<String>> {
         self.shared_interfaces()
     }
+    #[cfg(feature = "vpn")]
     fn request_vpn(&self) -> std::result::Result<(), UiError> {
         self.request_consent()
     }
+    #[cfg(feature = "vpn")]
     fn start_vpn(&self, options: crate::ui::VpnOptions, worker: crate::ui::vpn::Worker) -> std::result::Result<(), UiError> {
         self.launch_vpn(options, worker)
     }
+    #[cfg(feature = "vpn")]
     fn stop_vpn(&self) {
-        vpn::stop_current();
+        services::stop_current();
     }
     fn installed_apps(&self) -> Vec<crate::ui::ApplicationInfo> {
         self.visible_apps().unwrap_or_else(|e| {
@@ -233,7 +236,7 @@ impl Platform for Frame<'_, '_> {
     }
     fn request_permissions(&self, names: &[&str]) -> std::result::Result<(), UiError> {
         let names = names.iter().map(|&name| name.to_owned()).collect();
-        self.try_start_request(Request::Permission(names, false), "", "")
+        self.try_start_request(Request::Permission(names, results::PermissionTarget::App), "", "")
     }
     fn start_foreground(
         &self,
@@ -244,7 +247,7 @@ impl Platform for Frame<'_, '_> {
         self.launch_worker(kind, note, worker)
     }
     fn stop_foreground(&self) {
-        vpn::stop_worker();
+        services::stop_worker();
     }
 
     fn files_dir(&self) -> &Path {
@@ -400,8 +403,8 @@ mod results;
 #[cfg(feature = "network")]
 #[path = "connectivity.rs"]
 mod connectivity;
-#[path = "vpn.rs"]
-mod vpn;
+#[path = "foreground.rs"]
+mod services;
 #[path = "storage.rs"]
 mod storage;
 #[path = "handoff.rs"]
@@ -718,7 +721,7 @@ impl<A: App + Default> NativeActivityHandler for UiHost<A> {
         let Ok(env) = ctx.env() else { return };
         let result = match event {
             ActivityEvent::Resume if !self.0.resumed.replace(true) => {
-                vpn::watch(&self.0.wake.waker);
+                services::watch(&self.0.wake.waker);
                 remote::watch(&self.0.wake.waker);
                 if self.0.interrupted.replace(false) {
                     if let Ok(activity) = ctx.activity() {
@@ -972,6 +975,7 @@ fn deliver(env: &Env<'_>, receiver: Obj, event: Event) -> Result<()> {
                 }
             }
             Event::Tick => match screen.take_response() {
+                #[cfg(feature = "vpn")]
                 Some(Response::PrepareVpn) => match frame.try_start_request(Request::Vpn, "", "") {
                     Ok(()) => Update::None,
                     Err(error) => {
@@ -980,6 +984,7 @@ fn deliver(env: &Env<'_>, receiver: Obj, event: Event) -> Result<()> {
                         app.vpn_permission(false, &ui)
                     }
                 },
+                #[cfg(feature = "vpn")]
                 Some(Response::Vpn(granted)) => app.vpn_permission(granted, &ui),
                 Some(Response::Document(event)) => app.document(event, &ui),
                 Some(Response::Media(event)) => app.media_picked(event, &ui),

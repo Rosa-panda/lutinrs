@@ -19,15 +19,35 @@ pub(super) enum Request {
     /// The source, and whether it may be the same file the user picks as
     /// the target (anything outside `files_dir()`).
     Export(File, bool),
-    /// Names in request order; true: continue to system VPN consent.
-    Permission(Vec<String>, bool),
+    /// Names in request order and where to deliver the result.
+    Permission(Vec<String>, PermissionTarget),
+    #[cfg(feature = "vpn")]
     Vpn,
     /// For another app's screen; `mime` and `name` carry its package and a label.
     Text(String),
 }
+#[derive(Clone, Copy)]
+pub(super) enum PermissionTarget {
+    App,
+    #[cfg(feature = "vpn")]
+    Vpn,
+}
+impl PermissionTarget {
+    fn response(self, granted: Vec<(String, bool)>) -> Response {
+        match self {
+            Self::App => Response::Permission(granted),
+            #[cfg(feature = "vpn")]
+            Self::Vpn if granted.iter().all(|(_, holds)| *holds) => Response::PrepareVpn,
+            #[cfg(feature = "vpn")]
+            Self::Vpn => Response::Vpn(false),
+        }
+    }
+}
 pub(super) enum Response {
     Text(Option<String>),
+    #[cfg(feature = "vpn")]
     PrepareVpn,
+    #[cfg(feature = "vpn")]
     Vpn(bool),
     Document(DocumentEvent),
     Media(MediaPickerEvent),
@@ -79,7 +99,9 @@ impl Frame<'_, '_> {
                 requires: "a document picker that handles ACTION_OPEN_DOCUMENT",
             }),
             Request::Text(_) => Some(UiError::ActivityNotFound { action: handoff::ACTION.into() }),
-            Request::Vpn | Request::Permission(..) => None,
+            #[cfg(feature = "vpn")]
+            Request::Vpn => None,
+            Request::Permission(..) => None,
         };
         // Consume only this dispatch's exception and name it.
         let fail = |err| match (UiError::from_android(env, err), &missing) {
@@ -118,6 +140,7 @@ impl Frame<'_, '_> {
                         .replace(Some(Pending::Waiting(code, request)));
                     main.request_create_document(self.activity, mime, name, code)
                 }
+                #[cfg(feature = "vpn")]
                 Request::Vpn => {
                     screen
                         .pending
@@ -131,14 +154,10 @@ impl Frame<'_, '_> {
                         .replace(Some(Pending::Waiting(code, request)));
                     self.send_text(code, mime, name, &text)
                 }
-                Request::Permission(ref names, vpn) => {
+                Request::Permission(ref names, target) => {
                     let names = names.clone();
                     if names.iter().all(|name| self.granted(name)) {
-                        let event = if vpn {
-                            Response::PrepareVpn
-                        } else {
-                            Response::Permission(names.into_iter().map(|name| (name, true)).collect())
-                        };
+                        let event = target.response(names.into_iter().map(|name| (name, true)).collect());
                         screen.pending.replace(Some(Pending::Ready(event)));
                         return Ok(());
                     }
@@ -347,13 +366,14 @@ fn handle(
     // SAFETY: live platform Intent or permission arrays in this JNI frame.
     unsafe {
         match (request, reply) {
+            #[cfg(feature = "vpn")]
             (Request::Vpn, Reply::Picker(status, _)) => {
                 Ok(Pending::Ready(Response::Vpn(status == -1)))
             }
             (Request::Text(_), Reply::Picker(status, data)) => {
                 Ok(Pending::Ready(Response::Text(handoff::returned_text(env, status, data)?)))
             }
-            (Request::Permission(requested, vpn), Reply::Permission(names, results)) => {
+            (Request::Permission(requested, target), Reply::Permission(names, results)) => {
                 // Empty arrays mean the dialog was dismissed: nothing granted.
                 let decisions = match (names, results) {
                     (Some(names), Some(results)) => {
@@ -369,12 +389,7 @@ fn handle(
                     let holds = decided && env.self_permission(activity.0.ptr, &name)? == PermissionState::Granted;
                     granted.push((name, holds));
                 }
-                let all = granted.iter().all(|(_, holds)| *holds);
-                Ok(Pending::Ready(match (vpn, all) {
-                    (true, true) => Response::PrepareVpn,
-                    (true, false) => Response::Vpn(false),
-                    _ => Response::Permission(granted),
-                }))
+                Ok(Pending::Ready(target.response(granted)))
             }
             (Request::PickMultiple(_, limit), Reply::Picker(status, data)) => {
                 let result = env.borrow_activity_result(i32::from(code), status, data)?;
@@ -449,9 +464,10 @@ fn receive(raw: *mut c_void, owner: *mut c_void, code: i32, reply: Reply) {
             };
             let multi = matches!(request, Request::PickMultiple(..));
             let denial = match &request {
-                Request::Vpn | Request::Permission(_, true) => Some(Response::Vpn(false)),
-                Request::Permission(names, false) => {
-                    Some(Response::Permission(names.iter().map(|name| (name.clone(), false)).collect()))
+                #[cfg(feature = "vpn")]
+                Request::Vpn => Some(Response::Vpn(false)),
+                Request::Permission(names, target) => {
+                    Some(target.response(names.iter().map(|name| (name.clone(), false)).collect()))
                 }
                 Request::Text(_) => Some(Response::Text(None)),
                 _ => None,

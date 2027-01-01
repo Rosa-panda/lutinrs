@@ -294,10 +294,30 @@ pub use foreground::{ForegroundNotification, ForegroundService, ServiceState, Se
 pub const MICROPHONE: &str = "android.permission.RECORD_AUDIO";
 pub const NOTIFICATIONS: &str = "android.permission.POST_NOTIFICATIONS";
 
+#[cfg(feature = "vpn")]
 pub mod vpn;
-pub use vpn::{AppOwner, ApplicationInfo, Tunnel, TunnelNetwork, VpnOptions, VpnState};
-#[allow(deprecated)]
-pub use vpn::InstalledApp;
+#[cfg(feature = "vpn")]
+pub use vpn::{Tunnel, TunnelNetwork, VpnOptions, VpnState};
+
+/// From `Ui::installed_applications`, which loads every app's label on the UI thread:
+/// with hundreds of apps that can take seconds. Call it once and keep the list.
+#[doc(alias = "InstalledApp")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApplicationInfo {
+    pub uid: u32,
+    pub package: String,
+    pub label: String,
+    pub system: bool,
+}
+/// Renamed to [`ApplicationInfo`].
+#[deprecated(note = "renamed to ui::ApplicationInfo")]
+pub type InstalledApp = ApplicationInfo;
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppOwner {
+    pub uid: u32,
+    pub package: String,
+    pub label: String,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Align {
@@ -366,8 +386,10 @@ pub enum UiError {
     InvalidNotification,
     /// A service of this kind is already running.
     ServiceRunning,
+    #[cfg(feature = "vpn")]
     /// The [`VpnOptions`] do not describe a tunnel Android accepts.
     InvalidVpnOptions,
+    #[cfg(feature = "vpn")]
     /// The user has not allowed this app's VPN yet.
     VpnNotPrepared,
     /// Notifications are off for this app: not granted, or switched off.
@@ -400,8 +422,13 @@ impl std::fmt::Display for UiError {
             Self::PermissionRequired { name } => write!(f, "Declare {name} in Cargo.toml and get the user's grant first"),
             Self::FileNotViewable => f.write_str("Pass a regular file under Ui::external_storage_directory, outside Android/data and Android/obb"),
             Self::InvalidNotification => f.write_str("Give the foreground notification a nonempty title and stop label"),
+            #[cfg(not(feature = "vpn"))]
+            Self::ServiceRunning => f.write_str("Call stop_foreground_service before starting another service"),
+            #[cfg(feature = "vpn")]
             Self::ServiceRunning => f.write_str("Stop the running service (stop_foreground_service or stop_vpn) before starting another"),
+            #[cfg(feature = "vpn")]
             Self::InvalidVpnOptions => f.write_str("Enable ipv4 or ipv6, use an mtu of at least 576 (1280 with ipv6), set only_apps or except_apps but not both, and keep addresses, routes and dns in enabled families with valid prefixes; if you list addresses, give each enabled family one"),
+            #[cfg(feature = "vpn")]
             Self::VpnNotPrepared => f.write_str("Call Ui::prepare_vpn and wait for App::vpn_permission(true) before start_vpn"),
             Self::NotificationsOff => f.write_str("Request ui::NOTIFICATIONS, or ask the user to turn notifications on for this app in system settings"),
             Self::ChannelOff { channel } => write!(f, "Ask the user to turn the {channel} notification channel back on in system settings"),
@@ -554,6 +581,7 @@ pub trait App: 'static {
     fn document(&mut self, _event: DocumentEvent, _ui: &Ui<'_>) -> Update {
         Update::None
     }
+    #[cfg(feature = "vpn")]
     fn vpn_permission(&mut self, _granted: bool, _ui: &Ui<'_>) -> Update {
         Update::None
     }
@@ -744,8 +772,11 @@ mod no_platform {
         fn open_shared_file(&self, _: &FilePath) -> Result<(), UiError> { unreachable!() }
         fn open_document(&self, _: &str) -> Result<(), UiError> { unreachable!() }
         fn create_document_from_file(&self, _: &FilePath, _: &str, _: &str) -> Result<(), UiError> { unreachable!() }
+        #[cfg(feature = "vpn")]
         fn request_vpn(&self) -> Result<(), UiError> { unreachable!() }
+        #[cfg(feature = "vpn")]
         fn start_vpn(&self, _: VpnOptions, _: vpn::Worker) -> Result<(), UiError> { unreachable!() }
+        #[cfg(feature = "vpn")]
         fn stop_vpn(&self) { unreachable!() }
         fn installed_apps(&self) -> Vec<ApplicationInfo> { unreachable!() }
         fn app_icon(&self, _: &str) -> Option<Bitmap> { unreachable!() }
@@ -893,8 +924,11 @@ pub(crate) trait Platform {
     fn network_shared(&self) -> crate::network::Result<Vec<String>> {
         Err(crate::network::Error::NoActivity)
     }
+    #[cfg(feature = "vpn")]
     fn request_vpn(&self) -> Result<(), UiError>;
+    #[cfg(feature = "vpn")]
     fn start_vpn(&self, options: VpnOptions, worker: vpn::Worker) -> Result<(), UiError>;
+    #[cfg(feature = "vpn")]
     fn stop_vpn(&self);
     fn installed_apps(&self) -> Vec<ApplicationInfo>;
     fn app_icon(&self, package: &str) -> Option<Bitmap>;
@@ -1119,6 +1153,7 @@ impl Ui<'_> {
     pub fn export_document(&self, source: &FilePath, mime: &str, suggested_name: &str) -> bool {
         self.create_document_from_file(source, mime, suggested_name).is_ok()
     }
+    #[cfg(feature = "vpn")]
     /// Ask Android for VPN consent (`VpnService.prepare`), first asking for
     /// `POST_NOTIFICATIONS` if needed. `Ok(())` means dispatched; even an existing
     /// grant is delivered asynchronously through [`App::vpn_permission`].
@@ -1127,11 +1162,13 @@ impl Ui<'_> {
     pub fn prepare_vpn(&self) -> Result<(), UiError> {
         self.0.request_vpn()
     }
+    #[cfg(feature = "vpn")]
     /// Renamed to [`Ui::prepare_vpn`], which returns the reason.
     #[deprecated(note = "use Ui::prepare_vpn and handle its Result<(), UiError>")]
     pub fn request_vpn(&self) -> bool {
         self.prepare_vpn().is_ok()
     }
+    #[cfg(feature = "vpn")]
     /// Start the VPN foreground service. The worker owns the tunnel until it returns.
     /// [`UiError::VpnNotPrepared`] before [`App::vpn_permission`] reported `true`,
     /// [`UiError::InvalidVpnOptions`], [`UiError::ServiceRunning`] or [`UiError::NotResumed`].
@@ -1139,6 +1176,7 @@ impl Ui<'_> {
     pub fn start_vpn(&self, options: VpnOptions, on_tunnel: Box<dyn FnOnce(Tunnel) + Send>) -> Result<(), UiError> {
         self.0.start_vpn(options, on_tunnel)
     }
+    #[cfg(feature = "vpn")]
     pub fn stop_vpn(&self) {
         self.0.stop_vpn()
     }

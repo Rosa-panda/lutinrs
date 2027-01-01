@@ -145,6 +145,7 @@ impl<'a, 't> Jni<'a, 't> {
     }
     /// Replace the running notification with one that has no buttons, while
     /// the session lasts (and, given a deadline, until then).
+    #[cfg(feature = "vpn")]
     pub(super) fn status_notification(
         &self,
         service: Obj,

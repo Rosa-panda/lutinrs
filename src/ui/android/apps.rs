@@ -1,9 +1,8 @@
 use super::*;
+#[cfg(feature = "vpn")]
+use crate::raw::android::calls::copy_string_array;
 use crate::{
-    raw::android::{
-        app_info::{field_id, int_field},
-        calls::copy_string_array,
-    },
+    raw::android::app_info::{field_id, int_field},
     ui::{ApplicationInfo, Bitmap},
 };
 const PM: &CStr = c"android/content/pm/PackageManager";
@@ -57,6 +56,9 @@ impl<'a, 't> Jni<'a, 't> {
             )?)
         }
     }
+}
+#[cfg(feature = "vpn")]
+impl<'a, 't> Jni<'a, 't> {
     fn owner_info(&self, service: Obj, uid: u32) -> Result<AppOwner> {
         let pm = self.pm(service)?;
         let packages = self.call(
@@ -102,6 +104,7 @@ impl<'a, 't> Jni<'a, 't> {
         )
     }
 }
+#[cfg(feature = "vpn")]
 impl Service {
     pub(super) fn lookup(
         &self,
