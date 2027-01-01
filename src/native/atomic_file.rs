@@ -328,7 +328,7 @@ pub(crate) fn private_snapshot(input: &File, directory: &std::path::Path) -> io:
     let mut buffer = vec![0; 1 << 16];
     let mut offset = 0;
     while offset < length {
-        let want = buffer.len().min((length - offset) as usize);
+        let want = (length - offset).min(buffer.len() as u64) as usize;
         let read = match input.read_at(&mut buffer[..want], offset) {
             Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "export source shrank while it was copied")),
             Ok(read) => read,
