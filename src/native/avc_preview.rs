@@ -121,10 +121,16 @@ impl Frames {
         }
     }
 
-    fn ready(&mut self, time: u64) -> bool {
-        if let Some(frame) = self.next.take_if(|f| f.time_us <= time) {
-            self.push(frame, time);
-        }
+    // Only a frame held over from the previous request can become due here.
+    // Its predecessor can back the next lookahead without keeping a spare in Frames.
+    fn advance(&mut self, time: u64) -> Option<VideoPreviewFrame> {
+        let frame = self.next.take_if(|f| f.time_us <= time)?;
+        let previous = self.current.take();
+        self.push(frame, time);
+        previous
+    }
+
+    fn ready(&self, time: u64) -> bool {
         self.ended || self.next.is_some() || self.current.as_ref().is_some_and(|f| f.time_us >= time)
     }
 
@@ -337,6 +343,7 @@ impl VideoPreview {
         // Drop preroll at the codec when a better candidate is already queued.
         // B pictures can make input timestamps non-monotonic.
         let mut candidate = 0;
+        let mut retired = self.frames.advance(time);
         while !self.frames.ready(time) {
             check()?;
             let mut wait = Duration::from_millis(3);
@@ -392,7 +399,10 @@ impl VideoPreview {
             };
             // Exactly one submission at a time. Drain it completely before
             // polling another output, even when it is the final EOS frame.
-            let frame = self.read_image(decoder, pts, check)?;
+            // A future picture must not overwrite the one still on display.
+            // A failed read discards the decoder and forces a seek on retry.
+            let reuse = if pts <= time { self.frames.current.take() } else { retired.take() };
+            let frame = self.read_image(decoder, pts, reuse, check)?;
             self.frames.push(frame, time);
         }
         Ok(())
@@ -402,6 +412,7 @@ impl VideoPreview {
         &self,
         decoder: &mut NativeAvcSurfaceDecoder<'_>,
         pts: u64,
+        reuse: Option<VideoPreviewFrame>,
         check: &impl Fn() -> io::Result<()>,
     ) -> io::Result<VideoPreviewFrame> {
         fn read_error(error: YuvReaderError) -> Error {
@@ -429,7 +440,7 @@ impl VideoPreview {
             std::thread::sleep(Duration::from_millis(1));
         };
         let view = image.view().map_err(read_error)?;
-        render(view, pts, self.matrix, self.rotation, self.max_side, check)
+        render(view, pts, self.matrix, self.rotation, self.max_side, reuse, check)
     }
 }
 
@@ -463,6 +474,7 @@ fn render(
     matrix: YuvRgbaMatrix,
     rotation: BufferRotation,
     max_side: u32,
+    reuse: Option<VideoPreviewFrame>,
     check: &impl Fn() -> io::Result<()>,
 ) -> io::Result<VideoPreviewFrame> {
     use BufferRotation::*;
@@ -473,8 +485,12 @@ fn render(
         Clockwise90 | Clockwise270 => (h, w),
     };
     let (width, height) = preview_size(sw, sh, max_side)?;
-    let mut rgba = Vec::new();
-    rgba.try_reserve_exact(width * height * 4).map_err(Error::other)?;
+    // Don't pin a large previous allocation if the output geometry shrinks.
+    let bytes = width * height * 4;
+    let mut rgba = reuse.filter(|frame| frame.rgba.len() == bytes)
+        .map(|frame| frame.rgba).unwrap_or_default();
+    rgba.clear();
+    rgba.try_reserve_exact(bytes).map_err(Error::other)?;
     // Sample pixel centers directly in the visible YUV crop. Never allocate
     // a full-resolution RGBA intermediate just to make a thumbnail.
     for row in 0..height {
@@ -535,11 +551,14 @@ mod tests {
         assert!(frames.ready(10));
         assert!(!frames.ready(20));
         frames.push(frame(200_000), 20);
+        assert!(frames.advance(199_999).is_none());
         assert!(frames.ready(199_999));
         assert_eq!(frames.displayed().unwrap().rgba.as_ptr(), pixels);
         let mut owned = frames.snapshot().unwrap();
         owned.rgba[0] = 0;
         assert_eq!(frames.displayed().unwrap().rgba[0], 255);
+        let retired = frames.advance(200_000).unwrap();
+        assert_eq!(retired.rgba.as_ptr(), pixels);
         assert!(frames.ready(200_000));
         assert_eq!(owned.time_us, 10);
         assert_eq!(frames.displayed().unwrap().time_us, 200_000);
@@ -559,25 +578,32 @@ mod tests {
             4, 2, YuvCrop { left: 1, top: 0, right: 4, bottom: 2 },
             plane(&[0, 1, 2, 3, 0, 4, 5, 6], 4), plane(&[128; 2], 2), plane(&[128; 2], 2),
         ).unwrap();
-        let draw = |rotation, edge| render(view, 42, YuvRgbaMatrix::Bt601Full, rotation, edge, &|| Ok(())).unwrap();
+        let draw = |rotation, edge, reuse| render(view, 42, YuvRgbaMatrix::Bt601Full, rotation, edge, reuse, &|| Ok(())).unwrap();
+        let mut reuse = None;
         for (rotation, width, height, luma) in [
             (Identity, 3, 2, [1, 2, 3, 4, 5, 6]),
             (Clockwise90, 2, 3, [4, 1, 5, 2, 6, 3]),
             (Clockwise180, 3, 2, [6, 5, 4, 3, 2, 1]),
             (Clockwise270, 2, 3, [3, 6, 2, 5, 1, 4]),
         ] {
-            let frame = draw(rotation, u32::MAX);
+            let pointer = reuse.as_ref().map(|f: &VideoPreviewFrame| f.rgba.as_ptr());
+            let frame = draw(rotation, u32::MAX, reuse);
+            if let Some(previous) = pointer {
+                assert_eq!(frame.rgba.as_ptr(), previous);
+            }
             assert_eq!((frame.width, frame.height, frame.time_us), (width, height, 42));
             assert_eq!(frame.rgba, luma.map(|v| [v, v, v, 255]).concat());
+            reuse = Some(frame);
         }
-        let small = draw(Identity, 1);
+        let small = draw(Identity, 1, reuse);
         assert_eq!(small.rgba, [5, 5, 5, 255]);
         assert_eq!(preview_size(1920, 1080, 640).unwrap(), (640, 360));
         assert_eq!(preview_size(4096, 4096, u32::MAX).unwrap(), (2048, 2048));
         assert_eq!(preview_size(1, 4096, 2).unwrap(), (1, 2));
         assert!(preview_size(3, 2, 0).is_err());
         let canceled = || Err(ErrorKind::Interrupted.into());
-        assert_eq!(render(view, 0, YuvRgbaMatrix::Bt709Limited, Identity, 2, &canceled)
+        let reuse = Some(draw(Identity, 2, None));
+        assert_eq!(render(view, 0, YuvRgbaMatrix::Bt709Limited, Identity, 2, reuse, &canceled)
             .err().unwrap().kind(), ErrorKind::Interrupted);
     }
 }
