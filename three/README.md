@@ -1,0 +1,61 @@
+# lutinrs-three
+
+A std-only, platform-independent procedural modeling crate. Phase 1a provides an
+owned scene tree, geometry and static GLB export. It has no browser, GPU, or
+Android bridge dependency. The API is designed to be reusable by a future
+headless renderer.
+
+```rust
+use lutinrs_three::*;
+let mut scene = Scene::new();
+let mut head = Mesh::new(SphereGeometry::new(0.5,32,16),
+    MeshStandardMaterial { color: Color::hex(0xbc6133),
+        roughness: 0.8, ..Default::default() });
+head.position.set(0.0,1.2,0.3);
+scene.add(head);
+let glb = export_glb(&scene)?;
+# Ok::<(), ExportError>(())
+```
+
+## Supported now
+
+- `Vector2`, `Vector3`, intrinsic XYZ Euler rotation (radians), quaternion and
+  encoded hex to linear sRGB color.
+- `Group` and `Scene` own their children; `add` accepts a mesh or group and
+  returns an editable node. Edit before insertion or via the owned node afterward.
+  There are no parent pointers or shared mutable handles, so cyclic scene trees
+  cannot be constructed.
+- Full Box, Sphere, Cylinder, Cone, Torus, Plane, Circle geometries with indexed
+  triangles, normals, UVs. Default values follow the documented Three.js defaults
+  within this subset. Box/Plane currently one quad per face; no angular slices.
+  Rust requires explicit positional arguments or `Default`. Constructors
+  `new` panic on invalid arguments; prefer `try_new` for data-driven input.
+- `BufferGeometry` typed attributes, validation, bounds, area-weighted normal
+  recomputation, local transformation, merge with equal attribute presence.
+  This initial version is indexed-only and does not automatically weld vertices.
+- `MeshStandardMaterial` linear colors, roughness, metalness, emissive,
+  transparency, vertex-color and double-sided flags. GLB exporter retains names,
+  hierarchy, TRS, normal, UV and enabled linear vertex colors, deduplicates
+  equal materials and writes aligned little-endian typed accessors. No external
+  URLs or file access. For unusual non-unit custom normals, export rejects the
+  invalid attribute; normalize first. Only `export_glb` returns bytes; write to a
+  path using std yourself.
+- `SeededRandom` deterministic integer generator. Primitive topology is derived
+  from integer segment counts, not floating-point branching.
+- Example: `cargo run -p lutinrs-three --example model -- model.glb`.
+
+## Reference conventions
+
+Right-handed +Y up; all angles in radians; mesh-local units are caller-defined
+(meters when used as glTF). Three.js documents the corresponding geometry and
+material constructors at https://threejs.org/docs/ . GLB container, attribute
+accessor, and PBR conventions follow
+https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html . The implementation is
+original Rust, not a translation of third-party source.
+
+## Not implemented yet
+
+Other listed primitives, shapes/paths/extrusion/lathe/tube, instancing, GLB
+import, cameras/lights, CPU preview and PNG encoding, smooth unions and closed
+mesh boolean operations remain subsequent milestones; they are not exposed as
+placeholder APIs. No platform runtime support is claimed by this source alone.

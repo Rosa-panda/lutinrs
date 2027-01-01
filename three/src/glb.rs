@@ -1,0 +1,178 @@
+//! glTF 2.0 binary export of the crate's static triangle scene subset.
+use crate::{BufferGeometry, GeometryError, Mesh, MeshStandardMaterial, Node, Quaternion, Scene};
+use std::{error::Error, fmt};
+
+const MAX_BYTES: usize = 256 * 1024 * 1024;
+const MAX_NODES: usize = 100_000;
+const MAX_DEPTH: usize = 128;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExportError {
+    Geometry(GeometryError),
+    InvalidTransform,
+    InvalidMaterial,
+    InvalidAttribute,
+    TooLarge,
+}
+impl From<GeometryError> for ExportError {fn from(e:GeometryError)->Self {Self::Geometry(e)}}
+impl fmt::Display for ExportError {fn fmt(&self,f:&mut fmt::Formatter<'_>)->fmt::Result {write!(f,"GLB export failed: {self:?}")}}
+impl Error for ExportError {}
+
+fn quote(s:&str)->String {
+    use std::fmt::Write;
+    let mut out=String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c <= '\u{1f}' => { write!(&mut out,"\\u{:04x}",c as u32).expect("writing to String"); }
+            c => out.push(c),
+        }
+    }
+    out.push('"'); out
+}
+fn nums(v:&[f32])->String {format!("[{}]",v.iter().map(ToString::to_string).collect::<Vec<_>>().join(","))}
+fn ids(v:&[usize])->String {format!("[{}]",v.iter().map(ToString::to_string).collect::<Vec<_>>().join(","))}
+fn unit(v:f32)->bool {v.is_finite() && (0.0..=1.0).contains(&v)}
+#[derive(Default)]
+struct Writer {
+    bin:Vec<u8>,
+    views:Vec<String>,
+    accessors:Vec<String>,
+    nodes:Vec<String>,
+    meshes:Vec<String>,
+    materials:Vec<(MeshStandardMaterial,String)>,
+    emissive_strength:bool,
+}
+impl Writer {
+    fn check_bytes(&self, add:usize)->Result<(),ExportError> {
+        if self.bin.len().checked_add(add).is_none_or(|n| n>MAX_BYTES) {Err(ExportError::TooLarge)}else{Ok(())}
+    }
+    fn view(&mut self, start:usize, target:u32)->usize {
+        let i=self.views.len();
+        self.views.push(format!("{{\"buffer\":0,\"byteOffset\":{start},\"byteLength\":{},\"target\":{target}}}",self.bin.len()-start));
+        i
+    }
+    fn floats<const N:usize>(&mut self, values:impl Iterator<Item=[f32;N]>, count:usize, kind:&str, bounds:Option<([f32;3],[f32;3])>)->Result<usize,ExportError> {
+        let bytes=count.checked_mul(N).and_then(|n| n.checked_mul(4)).ok_or(ExportError::TooLarge)?;
+        self.check_bytes(bytes)?;
+        let start=self.bin.len();
+        for v in values {for x in v {self.bin.extend(x.to_le_bytes());}}
+        let view=self.view(start,34962);
+        let extra=bounds.map_or_else(String::new,|(min,max)|format!(",\"min\":{},\"max\":{}",nums(&min),nums(&max)));
+        let i=self.accessors.len();
+        self.accessors.push(format!("{{\"bufferView\":{view},\"componentType\":5126,\"count\":{count},\"type\":\"{kind}\"{extra}}}"));
+        Ok(i)
+    }
+    fn indices(&mut self, values:&[u32])->Result<usize,ExportError> {
+        self.check_bytes(values.len().checked_mul(4).ok_or(ExportError::TooLarge)?)?;
+        let start=self.bin.len();
+        for x in values { self.bin.extend(x.to_le_bytes());}
+        let view=self.view(start,34963);
+        let i=self.accessors.len();
+        self.accessors.push(format!("{{\"bufferView\":{view},\"componentType\":5125,\"count\":{},\"type\":\"SCALAR\"}}",values.len()));
+        Ok(i)
+    }
+    fn material(&mut self,m:&MeshStandardMaterial)->Result<usize,ExportError> {
+        if !m.color.to_array().into_iter().all(unit) || !m.emissive.to_array().into_iter().all(unit)
+            || !unit(m.roughness) || !unit(m.metalness) || !unit(m.opacity) || !m.emissive_intensity.is_finite() || m.emissive_intensity<0.0 {
+            return Err(ExportError::InvalidMaterial);
+        }
+        if let Some(i)=self.materials.iter().position(|(old,_)|old==m) {return Ok(i);}
+        let mut emissive=m.emissive.to_array();
+        let mut ext=String::new();
+        if m.emissive_intensity>1.0 {
+            ext=format!(",\"extensions\":{{\"KHR_materials_emissive_strength\":{{\"emissiveStrength\":{}}}}}",m.emissive_intensity);
+            self.emissive_strength=true;
+        } else {for c in &mut emissive {*c*=m.emissive_intensity;}}
+        let mode=if m.transparent {"BLEND"} else {"OPAQUE"};
+        let c=m.color;
+        let json=format!("{{\"name\":{},\"pbrMetallicRoughness\":{{\"baseColorFactor\":{},\"metallicFactor\":{},\"roughnessFactor\":{}}},\"emissiveFactor\":{},\"alphaMode\":\"{mode}\",\"doubleSided\":{}{ext}}}",quote(&m.name),nums(&[c.r,c.g,c.b,m.opacity]),m.metalness,m.roughness,nums(&emissive),m.double_sided);
+        let i=self.materials.len();self.materials.push((m.clone(),json));Ok(i)
+    }
+    fn geometry(&mut self,g:&BufferGeometry,m:&MeshStandardMaterial)->Result<(String,usize),ExportError> {
+        g.validate()?;
+        let count=g.positions.len();
+        let bounds=g.compute_bounding_box().ok_or(ExportError::InvalidAttribute)?;
+        let pos=self.floats(g.positions.iter().map(|v|v.to_array()),count,"VEC3",Some((bounds.min.to_array(),bounds.max.to_array())))?;
+        let mut attrs=format!("\"POSITION\":{pos}");
+        if !g.normals.is_empty() {
+            // glTF requires unit normals; reject unsupported custom values explicitly.
+            if g.normals.iter().any(|n|(n.length()-1.0).abs()>0.001) {return Err(ExportError::InvalidAttribute);}
+            let a=self.floats(g.normals.iter().map(|v|v.to_array()),count,"VEC3",None)?;
+            attrs.push_str(&format!(",\"NORMAL\":{a}"));
+        }
+        if !g.uvs.is_empty() {
+            // UVs are geometry's native coordinates. No image textures in this subset.
+            let a=self.floats(g.uvs.iter().map(|v|[v.x,v.y]),count,"VEC2",None)?;
+            attrs.push_str(&format!(",\"TEXCOORD_0\":{a}"));
+        }
+        if m.vertex_colors && !g.colors.is_empty() {
+            if g.colors.iter().any(|c| !c.to_array().into_iter().all(unit)) {return Err(ExportError::InvalidAttribute);}
+            let a=self.floats(g.colors.iter().map(|v|v.to_array()),count,"VEC3",None)?;
+            attrs.push_str(&format!(",\"COLOR_0\":{a}"));
+        }
+        Ok((attrs,self.indices(&g.indices)?))
+    }
+    fn mesh(&mut self,m:&Mesh)->Result<usize,ExportError> {
+        let material=self.material(&m.material)?;
+        let (attrs,indices)=self.geometry(&m.geometry,&m.material)?;
+        let i=self.meshes.len();
+        self.meshes.push(format!("{{\"name\":{},\"primitives\":[{{\"attributes\":{{{attrs}}},\"indices\":{indices},\"material\":{material},\"mode\":4}}]}}",quote(&m.name)));
+        Ok(i)
+    }
+    fn node(&mut self,n:&Node,depth:usize)->Result<usize,ExportError> {
+        if depth>MAX_DEPTH || self.nodes.len()>=MAX_NODES {return Err(ExportError::TooLarge);}
+        let obj=n.object();
+        if obj.name.len()>1024*1024 || !obj.position.is_finite() || !obj.rotation.is_finite() || !obj.scale.is_finite() {
+            return Err(ExportError::InvalidTransform);
+        }
+        let rotation=Quaternion::from_euler(obj.rotation).to_array();
+        if !rotation.into_iter().all(f32::is_finite) {return Err(ExportError::InvalidTransform);}
+        let i=self.nodes.len();self.nodes.push(String::new());
+        let extra=match n {
+            Node::Mesh(m)=>format!(",\"mesh\":{}",self.mesh(m)?),
+            Node::Group(g)=>{
+                let children=g.children.iter().map(|child|self.node(child,depth+1)).collect::<Result<Vec<_>,_>>()?;
+                if children.is_empty(){String::new()}else{format!(",\"children\":{}",ids(&children))}
+            }
+        };
+        self.nodes[i]=format!("{{\"name\":{},\"translation\":{},\"rotation\":{},\"scale\":{}{extra}}}",quote(&obj.name),nums(&obj.position.to_array()),nums(&rotation),nums(&obj.scale.to_array()));
+        Ok(i)
+    }
+}
+/// Export a static scene as GLB 2.0 bytes. No file system access, external URI,
+/// or texture lookup. Indexed triangle meshes, names and hierarchy are retained.
+/// Vertex colors are included when the mesh material enables them. Unsupported
+/// custom normals and non-finite inputs produce errors rather than invalid JSON.
+/// Maximum encoded buffer/document size is 256 MiB.
+pub fn export_glb(scene:&Scene)->Result<Vec<u8>,ExportError> {
+    let mut w=Writer::default();
+    let roots=scene.children.iter().map(|n|w.node(n,0)).collect::<Result<Vec<_>,_>>()?;
+    let mut json=String::from("{\"asset\":{\"version\":\"2.0\",\"generator\":\"lutinrs-three\"},\"scene\":0,\"scenes\":[{");
+    if !roots.is_empty(){json.push_str(&format!("\"nodes\":{}",ids(&roots)));}
+    json.push_str("}]");
+    // Empty optional top-level arrays are not valid glTF, so omit them.
+    for (key,array) in [("nodes",&w.nodes),("meshes",&w.meshes),("bufferViews",&w.views),("accessors",&w.accessors)] {
+        if !array.is_empty(){json.push_str(&format!(",\"{key}\":[{}]",array.join(",")));}
+    }
+    if !w.materials.is_empty(){
+        json.push_str(&format!(",\"materials\":[{}]",w.materials.iter().map(|(_,s)|s.as_str()).collect::<Vec<_>>().join(",")));
+    }
+    if !w.bin.is_empty(){json.push_str(&format!(",\"buffers\":[{{\"byteLength\":{}}}]",w.bin.len()));}
+    if w.emissive_strength{json.push_str(",\"extensionsUsed\":[\"KHR_materials_emissive_strength\"]");}
+    json.push('}');
+    let mut j=json.into_bytes();
+    while !j.len().is_multiple_of(4){j.push(b' ');}
+    let bin_chunk=if w.bin.is_empty(){0}else{8+w.bin.len()};
+    let total=20usize.checked_add(j.len()).and_then(|n|n.checked_add(bin_chunk)).ok_or(ExportError::TooLarge)?;
+    if total>MAX_BYTES || total>u32::MAX as usize{return Err(ExportError::TooLarge);}
+    let mut out=Vec::with_capacity(total);
+    out.extend(b"glTF");out.extend(2u32.to_le_bytes());out.extend((total as u32).to_le_bytes());
+    out.extend((j.len() as u32).to_le_bytes());out.extend(b"JSON");out.extend(j);
+    if !w.bin.is_empty(){out.extend((w.bin.len() as u32).to_le_bytes());out.extend([b'B',b'I',b'N',0]);out.extend(w.bin);}
+    Ok(out)
+}

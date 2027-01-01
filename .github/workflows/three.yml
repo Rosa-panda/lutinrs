@@ -1,0 +1,49 @@
+name: Three modeling checks
+
+on:
+  pull_request:
+    paths:
+      - 'three/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/three.yml'
+  push:
+    branches: ['three/modeling']
+    paths:
+      - 'three/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/three.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.99.0 --profile minimal --component clippy
+      - run: cargo +1.99.0 test --locked -p lutinrs-three
+      - run: cargo +1.99.0 clippy --locked -p lutinrs-three --all-targets -- -D warnings
+      - run: cargo +1.99.0 doc --locked -p lutinrs-three --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
+  targets:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: aarch64-linux-android
+          - os: macos-latest
+            target: aarch64-apple-ios
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.99.0 --profile minimal --target ${{ matrix.target }}
+      - run: cargo +1.99.0 check --locked -p lutinrs-three --target ${{ matrix.target }}

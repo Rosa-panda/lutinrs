@@ -1,0 +1,102 @@
+use lutinrs_three::*;
+use std::collections::HashMap;
+
+fn outward(g:&BufferGeometry) {
+    g.validate().unwrap();
+    for t in g.indices.chunks_exact(3) {
+        let [a,b,c]=[t[0] as usize,t[1] as usize,t[2] as usize];
+        let face=(g.positions[b]-g.positions[a]).cross(g.positions[c]-g.positions[a]);
+        assert!(face.length()>1e-7,"degenerate triangle {t:?}");
+        let normal=g.normals[a]+g.normals[b]+g.normals[c];
+        assert!(face.dot(normal)>0.0,"inverted triangle {t:?}");
+    }
+}
+fn closed(g:&BufferGeometry) {
+    // Seam and flat-shading vertices are duplicated in GPU geometry. Count
+    // oriented edges by their exact positions, treating -0.0 as +0.0.
+    let key=|p:Vector3|p.to_array().map(|v|if v==0.0 {0}else{v.to_bits()});
+    type Edge = ([u32;3], [u32;3]);
+    let mut edges:HashMap<Edge,(u32,i32)>=HashMap::new();
+    for t in g.indices.chunks_exact(3) {
+        let p=t.iter().map(|&i|key(g.positions[i as usize])).collect::<Vec<_>>();
+        for (a,b) in [(p[0],p[1]),(p[1],p[2]),(p[2],p[0])] {
+            let (lo,hi,sign)=if a<b {(a,b,1)}else{(b,a,-1)};
+            assert_ne!(lo,hi);
+            let e=edges.entry((lo,hi)).or_default();e.0+=1;e.1+=sign;
+        }
+    }
+    assert!(edges.values().all(|&(n,orientation)|n==2 && orientation==0));
+}
+#[test]
+fn primitive_winding_and_closure() {
+    let geometries: [BufferGeometry; 5] = [
+        BoxGeometry::default().into(),
+        SphereGeometry::new(1.0,16,8).into(),
+        CylinderGeometry::new(0.6,1.0,2.0,16,3,false).into(),
+        ConeGeometry::new(1.0,2.0,16,2,false).into(),
+        TorusGeometry::new(1.0,0.25,8,24).into(),
+    ];
+    for g in geometries { outward(&g); closed(&g); }
+    outward(&PlaneGeometry::default());
+    outward(&CircleGeometry::new(1.0,16));
+}
+#[test]
+fn transforms_and_bounds() {
+    let mut g:BufferGeometry=BoxGeometry::new(2.0,4.0,6.0).into();
+    let b=g.compute_bounding_box().unwrap();
+    assert_eq!(b.size(),Vector3::new(2.0,4.0,6.0));
+    g.transform(Vector3::new(3.0,0.0,0.0),Euler::default(),Vector3::new(-2.0,1.0,1.0)).unwrap();
+    outward(&g);closed(&g);
+    let b=g.compute_bounding_box().unwrap();
+    assert_eq!(b.center(),Vector3::new(3.0,0.0,0.0));
+    assert_eq!(b.size(),Vector3::new(4.0,4.0,6.0));
+}
+#[test]
+fn input_validation() {
+    assert!(SphereGeometry::try_new(f32::NAN,32,16).is_err());
+    assert!(SphereGeometry::try_new(1.0,usize::MAX,16).is_err());
+    assert!(CylinderGeometry::try_new(0.0,0.0,1.0,12,1,false).is_err());
+    let mut g:BufferGeometry=PlaneGeometry::default().into();
+    g.indices[0]=u32::MAX;
+    assert_eq!(g.validate(),Err(GeometryError::IndexOutOfRange));
+}
+#[test]
+fn glb_layout_and_exact_names() {
+    let mut scene=Scene::new();
+    let material=MeshStandardMaterial { name:"leaf \"原名\"".into(), ..Default::default() };
+    let mut group=Group::new();
+    group.name="pose_a".into();
+    let mut mesh=Mesh::new(SphereGeometry::new(1.0,8,4),material.clone());
+    mesh.name="芽".into();
+    group.add(mesh);
+    scene.add(group);
+    scene.add(Mesh::new(BoxGeometry::default(),material));
+    let bytes=export_glb(&scene).unwrap();
+    let u32at=|p:usize|u32::from_le_bytes(bytes[p..p+4].try_into().unwrap()) as usize;
+    assert_eq!(&bytes[..4],b"glTF");
+    assert_eq!(u32at(4),2);
+    assert_eq!(u32at(8),bytes.len());
+    assert_eq!(&bytes[16..20],b"JSON");
+    let json_end=20+u32at(12);
+    assert_eq!(json_end%4,0);
+    let json=std::str::from_utf8(&bytes[20..json_end]).unwrap();
+    assert!(json.contains("\"name\":\"pose_a\""));
+    assert!(json.contains("\"name\":\"芽\""));
+    assert!(json.contains("leaf \\\"原名\\\""));
+    assert_eq!(json.matches("\"pbrMetallicRoughness\"").count(),1);
+    assert_eq!(&bytes[json_end+4..json_end+8],b"BIN\0");
+    assert_eq!(json_end+8+u32at(json_end),bytes.len());
+    let mut bad=Scene::new();
+    let mut mesh=Mesh::new(BoxGeometry::default(),MeshStandardMaterial::default());
+    mesh.position.x=f32::INFINITY;bad.add(mesh);
+    assert_eq!(export_glb(&bad),Err(ExportError::InvalidTransform));
+    assert_eq!(export_glb(&scene).unwrap(),bytes);
+}
+#[test]
+fn repeatable_rng_and_color() {
+    let mut a=SeededRandom::new(123);
+    let mut b=SeededRandom::new(123);
+    for _ in 0..100 {assert_eq!(a.next_u64(),b.next_u64());}
+    assert!((0.0..1.0).contains(&a.next_f32()));
+    assert!((Color::hex(0x808080).r-0.21586).abs()<0.0001);
+}

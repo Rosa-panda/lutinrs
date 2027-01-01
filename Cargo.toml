@@ -30,6 +30,6 @@ runtime = ["dep:jni"]
 jni = { version = "0.22", optional = true, default-features = false }
 
 [workspace]
-members = ["tools/api", "tools/lutinrs"]
+members = ["tools/api", "tools/lutinrs", "three"]
 exclude = ["examples/runnable", "examples/native-activity"]
 resolver = "2"

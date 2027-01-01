@@ -1,0 +1,37 @@
+//! Portable, CPU-independent procedural mesh and scene data.
+//!
+//! Right-handed coordinates, Y up, radians, and linear RGB. Geometry constructors
+//! use familiar Three.js names and argument order; Rust owns nodes after insertion.
+//! See the crate README for the supported subset and differences.
+
+#![forbid(unsafe_code)]
+
+mod geometry;
+mod math;
+mod primitives;
+mod scene;
+mod glb;
+
+pub use geometry::{Bounds, BufferGeometry, GeometryError};
+pub use math::{Color, Euler, Quaternion, Vector2, Vector3};
+pub use primitives::{BoxGeometry, CircleGeometry, ConeGeometry, CylinderGeometry, PlaneGeometry, SphereGeometry, TorusGeometry};
+pub use scene::{Group, Mesh, MeshStandardMaterial, Node, Object3D, Scene};
+pub use glb::{export_glb, ExportError};
+
+/// Reproducible integer-based random sequence (SplitMix64).
+#[derive(Clone, Debug)]
+pub struct SeededRandom(u64);
+impl SeededRandom {
+    pub const fn new(seed: u64) -> Self { Self(seed) }
+    pub fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e3779b97f4a7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+        z ^ (z >> 31)
+    }
+    /// Uniformly spaced values in [0, 1), using 24 significant bits.
+    pub fn next_f32(&mut self) -> f32 {
+        (self.next_u64() >> 40) as f32 * (1.0 / 16_777_216.0)
+    }
+}
