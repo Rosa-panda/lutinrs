@@ -81,6 +81,17 @@ pub enum Error {
     Output(std::io::Error),
     /// The download replaced its destination, but directory sync failed.
     PublishedButUnsynced(std::io::Error),
+    /// The network failed: no connection could be made (the text starts with
+    /// "cannot connect"), or it broke later, reset by the server or a
+    /// middlebox, the network changed, or an HTTP/2 stream was reset. The
+    /// text carries the platform's reason and, for [`HttpRequest`], how many
+    /// body bytes arrived, how long it ran and over how many connections.
+    /// A refused certificate is [`Error::Platform`], never this.
+    /// [`HttpRequest`] already resumes a GET download where the server allows
+    /// it, so this is what was left after that.
+    #[doc(alias = "SocketException")]
+    #[doc(alias = "connection reset")]
+    Connection(String),
 }
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -101,7 +112,7 @@ impl std::fmt::Display for Error {
                 "Cannot convert this IDN unambiguously; enter its exact ASCII A-labels (xn--...) instead",
             ),
             Self::InvalidUrl => f.write_str(
-                "Supply one absolute ASCII https:// URL without credentials, fragments or spaces; percent-encode the path and query",
+                "Supply one absolute ASCII https:// URL (HttpRequest also takes http://) without credentials, fragments or spaces; percent-encode the path and query",
             ),
             Self::InvalidContentType => f.write_str(
                 "Supply a media type like application/json or text/plain; charset=utf-8, without control characters or line breaks",
@@ -120,6 +131,10 @@ impl std::fmt::Display for Error {
             Self::Input(error) => write!(f, "Check the upload reader and its declared byte count: {error}"),
             Self::Output(error) => write!(f, "Check the response destination and available space: {error}"),
             Self::PublishedButUnsynced(error) => write!(f, "Download already published; check storage before retrying directory sync: {error}"),
+            Self::Connection(reason) => write!(
+                f,
+                "Connection lost: {reason}. Retry when the network is back; HttpRequest resumes a GET download where the server allows it",
+            ),
         }
     }
 }
@@ -718,42 +733,68 @@ impl std::fmt::Debug for PostResponse {
 
 pub(crate) const POST_BODY_LIMIT: usize = 1 << 20;
 
+/// `check_https` and `post_https`: one fixed request on one connection.
+/// [`HttpRequest`] uses the pooled client in `client`.
 #[cfg(target_os = "android")]
-pub(crate) enum WebMethod<'a, 'input> {
+pub(crate) enum WebMethod<'a> {
     Get(WebMode),
     Post(&'a [u8]),
-    /// An [`HttpRequest`]: any method, whole body read strictly.
-    Send { body: http::Upload<'input>, method: &'a str, limit: u64, follow: bool },
 }
 
 #[cfg(target_os = "android")]
-pub(crate) struct WebRequest<'a, 'input> {
+pub(crate) struct WebRequest<'a> {
     pub url: &'a str,
     pub host: &'a str,
     pub port: u16,
     pub headers: String,
-    pub method: WebMethod<'a, 'input>,
+    pub method: WebMethod<'a>,
 }
 
-/// What one connection produced: the final response's report, the sink
-/// (holding collected bytes), and every header field for `HttpRequest`.
+/// What one connection produced: the final response's report and the sink
+/// (holding collected bytes).
 #[cfg(target_os = "android")]
 pub(crate) struct Exchange<'w> {
     pub report: WebReport,
     pub sink: response::Sink<'w>,
-    pub fields: Vec<(String, String)>,
-    pub trailers: Vec<(String, String)>,
-    pub redirect: Option<String>,
-    /// Payload bytes read, whatever the sink.
-    pub body_bytes: u64,
 }
 
 #[cfg(any(target_os = "android", test))]
+pub(crate) mod inflate;
+#[cfg(any(target_os = "android", test))]
+pub(crate) mod hpack;
+#[cfg(any(target_os = "android", test))]
 pub(crate) mod response;
+#[cfg(any(target_os = "android", test))]
+pub(crate) mod h2;
+#[cfg(any(target_os = "android", test))]
+pub(crate) mod client;
+#[cfg(target_os = "android")]
+pub(crate) use crate::raw::android::network_client as android_client;
+mod cookies;
 pub(crate) mod http;
+pub use cookies::CookieJar;
 pub use http::{HttpRequest, HttpResponse, HTTP_RESPONSE_LIMIT};
 
+/// Close the idle connections [`HttpRequest`] keeps for reuse, for example
+/// after the device changes networks or before the app goes to the
+/// background. Requests in flight are not affected. Returns at once: the
+/// sockets close on a short-lived thread, so the UI thread may call it. A
+/// no-op off Android.
+/// ```
+/// lutin_android_bridge::network::close_idle_connections();
+/// ```
+#[doc(alias = "evictAll")]
+#[doc(alias = "connection pool")]
+pub fn close_idle_connections() {
+    #[cfg(target_os = "android")]
+    android_client::close_idle();
+}
+
 fn web_origin(authority: &str) -> Result<(&str, u16)> {
+    web_origin_port(authority, 443)
+}
+
+fn web_origin_port(authority: &str, default_port: u16) -> Result<(&str, u16)> {
     let (host, suffix) = if let Some(literal) = authority.strip_prefix('[') {
         let (ip, rest) = literal.split_once(']').ok_or(Error::InvalidUrl)?;
         ip.parse::<std::net::Ipv6Addr>().map_err(|_| Error::InvalidUrl)?;
@@ -766,7 +807,7 @@ fn web_origin(authority: &str) -> Result<(&str, u16)> {
         (host, rest)
     };
     let port = if suffix.is_empty() {
-        443
+        default_port
     } else {
         suffix.strip_prefix(':')
             .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
@@ -831,6 +872,32 @@ fn https_authority(url: &str) -> Result<(&str, &str)> {
 fn https_parts(url: &str) -> Result<(&str, u16, &str, &str)> {
     let (authority, resource) = https_authority(url)?;
     let (host, port) = web_origin(authority)?;
+    check_resource(resource)?;
+    Ok((host, port, authority, resource))
+}
+
+/// [`HttpRequest`]'s URL rules: those of [`https_endpoint`], plus `http://`
+/// (default port 80). Returns whether it is HTTPS, the host without IPv6
+/// brackets, the port, the authority as written and the path with query.
+pub(crate) fn url_parts(url: &str) -> Result<(bool, &str, u16, &str, &str)> {
+    if url.len() > 8192 {
+        return Err(Error::Limit("HTTP URL (8192 bytes)"));
+    }
+    let (scheme, rest) = url.split_once("://").ok_or(Error::InvalidUrl)?;
+    let secure = if scheme.eq_ignore_ascii_case("https") {
+        true
+    } else if scheme.eq_ignore_ascii_case("http") {
+        false
+    } else {
+        return Err(Error::InvalidUrl);
+    };
+    let (authority, resource) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
+    let (host, port) = web_origin_port(authority, if secure { 443 } else { 80 })?;
+    check_resource(resource)?;
+    Ok((secure, host, port, authority, resource))
+}
+
+fn check_resource(resource: &str) -> Result<()> {
     let mut input = resource.bytes();
     while let Some(b) = input.next() {
         if b == b'%' {
@@ -841,7 +908,7 @@ fn https_parts(url: &str) -> Result<(&str, u16, &str, &str)> {
             return Err(Error::InvalidUrl);
         }
     }
-    Ok((host, port, authority, resource))
+    Ok(())
 }
 
 /// Check one user-selected HTTPS URL on a worker thread (INTERNET, Android

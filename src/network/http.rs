@@ -1,7 +1,10 @@
-//! General HTTPS client: any method, your headers, auth, JSON or any body,
-//! redirects, and streamed downloads. One request per connection, verified
-//! with Android's own TLS trust and hostname checks.
-use super::{https_parts, Error, Result, WEB_TIME_LIMIT};
+//! General HTTP client: any method, your headers, auth, JSON or any body,
+//! redirects, cookies, gzip, HTTP/2, pooled connections, resumed and
+//! streamed downloads. TLS is verified with Android's own trust and hostname
+//! checks.
+use super::{url_parts, CookieJar, Error, Result};
+#[cfg(any(target_os = "android", test))]
+use super::WEB_TIME_LIMIT;
 use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
@@ -17,16 +20,28 @@ pub const HTTP_RESPONSE_LIMIT: u64 = 8 << 20;
 
 const HEAD_LIMIT: usize = 64 << 10;
 
-/// One HTTPS request over a fresh, direct HTTP/1.1 connection per hop.
-/// Call [`send`](Self::send), [`send_from`](Self::send_from) (stream an upload),
+/// One HTTP request, like OkHttp or `fetch`. Call [`send`](Self::send),
+/// [`send_from`](Self::send_from) (stream an upload),
 /// [`send_to`](Self::send_to) (stream to a writer) or [`download_to_file`](Self::download_to_file)
 /// on a worker thread. Needs `android.permission.INTERNET`.
 ///
-/// Defaults: 15 s of network time including redirects
-/// ([`timeout`](Self::timeout)), up to 5 HTTPS redirects
-/// ([`redirects`](Self::redirects)), `Accept-Encoding: identity` unless you
-/// set it, no cookies kept between requests, no proxy. Every status,
-/// including 4xx and 5xx, is a response, not an error.
+/// Defaults:
+/// - HTTP/2 when the server offers it over TLS (ALPN), otherwise HTTP/1.1
+///   keep-alive; idle connections are reused per host for 60 s
+///   ([`http2`](Self::http2), [`close_idle_connections`](super::close_idle_connections)).
+/// - `Accept-Encoding: gzip, deflate` with the body decoded for you
+///   ([`decompress`](Self::decompress)).
+/// - 15 s total for `send` with an in-memory body; no total limit for
+///   streamed uploads and downloads, which instead fail after 30 s without
+///   progress ([`timeout`](Self::timeout), [`idle_timeout`](Self::idle_timeout)).
+/// - A GET body cut off by the network is resumed with a `Range` request
+///   when the server sent an `ETag` or `Last-Modified` ([`resume`](Self::resume)).
+/// - Up to 5 redirects ([`redirects`](Self::redirects)); no cookies unless you
+///   pass a [`CookieJar`]; no proxy.
+/// - `http://` URLs are sent in clear text only where the app's network
+///   security config allows it (`android:usesCleartextTraffic`).
+///
+/// Every status, including 4xx and 5xx, is a response, not an error.
 ///
 /// ```no_run
 /// use lutin_android_bridge::network::HttpRequest;
@@ -49,14 +64,23 @@ const HEAD_LIMIT: usize = 64 << 10;
 #[doc(alias = "reqwest")]
 #[derive(Clone)]
 pub struct HttpRequest {
-    method: String,
-    url: String,
-    headers: Vec<(String, String)>,
-    body: Vec<u8>,
-    timeout: Duration,
-    max_response_bytes: Option<u64>,
-    redirects: u8,
+    pub(crate) method: String,
+    pub(crate) url: String,
+    pub(crate) headers: Vec<(String, String)>,
+    pub(crate) body: Vec<u8>,
+    /// `None`: 15 s for an in-memory exchange, no total limit for streams.
+    pub(crate) timeout: Option<Duration>,
+    pub(crate) idle: Duration,
+    pub(crate) max_response_bytes: Option<u64>,
+    pub(crate) redirects: u8,
+    pub(crate) http2: bool,
+    pub(crate) decompress: bool,
+    pub(crate) resume: bool,
+    pub(crate) jar: Option<CookieJar>,
 }
+
+/// Default [`HttpRequest::idle_timeout`].
+pub(crate) const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 impl std::fmt::Debug for HttpRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -85,15 +109,17 @@ pub(crate) enum Upload<'a> {
 }
 
 impl Upload<'_> {
-    fn length(&self) -> Option<u64> {
+    pub(crate) fn length(&self) -> Option<u64> {
         match self {
             Self::Bytes(bytes) => Some(bytes.len() as u64),
             Self::Stream(_, length) => *length,
         }
     }
 
+    /// Send the body through `send`. A stream of unknown length is framed
+    /// as HTTP/1.1 chunks when `chunked`; HTTP/2 frames it itself.
     #[cfg(any(target_os = "android", test))]
-    pub(crate) fn send(&mut self, budget: &super::response::Budget<'_>, mut send: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
+    pub(crate) fn send(&mut self, budget: &super::response::Budget<'_>, chunked: bool, mut send: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
         use std::io::{Error as IoError, ErrorKind};
         use super::response::BLOCK;
         let (input, mut left) = match self {
@@ -117,6 +143,11 @@ impl Upload<'_> {
                 }
                 send(&buf[6..6 + n])?;
                 *remaining -= n as u64;
+            } else if !chunked {
+                if n == 0 {
+                    return Ok(());
+                }
+                send(&buf[6..6 + n])?;
             } else if n == 0 {
                 return send(b"0\r\n\r\n");
             } else {
@@ -143,9 +174,14 @@ impl HttpRequest {
             url: url.into(),
             headers: Vec::new(),
             body: Vec::new(),
-            timeout: WEB_TIME_LIMIT,
+            timeout: None,
+            idle: IDLE_TIMEOUT,
             max_response_bytes: None,
             redirects: 5,
+            http2: true,
+            decompress: true,
+            resume: true,
+            jar: None,
         }
     }
     /// `GET url`.
@@ -162,7 +198,9 @@ impl HttpRequest {
     pub fn head(url: impl Into<String>) -> Self { Self::new("HEAD", url) }
 
     /// Add one header. Repeat the call to send a name twice. `Host` and
-    /// `Accept-Encoding` replace the library's defaults; `Content-Length`,
+    /// `Accept-Encoding` replace the library's defaults (your own
+    /// `Accept-Encoding` turns off [`decompress`](Self::decompress), and your
+    /// own `Range` or `If-Range` turns off [`resume`](Self::resume)); `Content-Length`,
     /// `Transfer-Encoding` and `Connection` are refused at `send` because
     /// the library frames the request itself.
     pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
@@ -207,12 +245,72 @@ impl HttpRequest {
         self.body("application/x-www-form-urlencoded", encoded)
     }
 
-    /// One time budget across all hops (default 15 s), not reset by progress.
-    /// Paused for local upload reads, writer calls and file staging; file commit
-    /// is outside it. A blocking local call or platform DNS lookup cannot be
-    /// interrupted: timeout and cancellation are checked when it returns.
+    /// One total time budget across all hops, redirects and resumes, not
+    /// reset by progress. Default: 15 s for [`send`](Self::send) with an
+    /// in-memory body; none for [`send_from`](Self::send_from),
+    /// [`send_to`](Self::send_to) and [`download_to_file`](Self::download_to_file),
+    /// which rely on [`idle_timeout`](Self::idle_timeout) so a large transfer
+    /// on a slow link is not cut off. Paused for local upload reads, writer
+    /// calls and file staging; file commit is outside it. A blocking local
+    /// call or platform DNS lookup cannot be interrupted: timeout and
+    /// cancellation are checked when it returns.
     pub fn timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = timeout;
+        self.timeout = Some(timeout);
+        self
+    }
+
+    /// Fail with `Error::Timeout` when no byte moves for this long (default
+    /// 30 s): connecting, waiting for the server, or mid-body. Every byte sent
+    /// or received starts it again. A stalled GET download is first resumed
+    /// as [`resume`](Self::resume) describes.
+    #[doc(alias = "read timeout")]
+    #[doc(alias = "setSoTimeout")]
+    pub fn idle_timeout(mut self, timeout: Duration) -> Self {
+        self.idle = timeout;
+        self
+    }
+
+    /// Offer HTTP/2 to TLS servers through ALPN (default `true`). `false`
+    /// always speaks HTTP/1.1. `HttpResponse::http_version` says which was used.
+    pub fn http2(mut self, enabled: bool) -> Self {
+        self.http2 = enabled;
+        self
+    }
+
+    /// Ask for `gzip, deflate` and decode the body (default `true`). The
+    /// response then has no `Content-Encoding` or `Content-Length` field,
+    /// `decoded` names the coding, and `body_bytes` and
+    /// [`max_response_bytes`](Self::max_response_bytes) count decoded bytes.
+    /// Other codings (such as `br`) are passed through untouched. `false`
+    /// sends `Accept-Encoding: identity`.
+    #[doc(alias = "gzip")]
+    #[doc(alias = "Accept-Encoding")]
+    pub fn decompress(mut self, enabled: bool) -> Self {
+        self.decompress = enabled;
+        self
+    }
+
+    /// Resume a GET body that the network cut off (default `true`). When the
+    /// 200 response carried a strong `ETag` or a `Last-Modified`, the library
+    /// reconnects and asks for the rest with `Range` and `If-Range`, up to 8
+    /// times, each after new bytes arrived, waiting out a network change for
+    /// up to the idle timeout. If the file changed on the server, a memory
+    /// body or `download_to_file` starts again from the first byte;
+    /// `send_to` fails instead, since bytes already written cannot be taken
+    /// back. `HttpResponse::resumed` counts the resumes.
+    #[doc(alias = "Range")]
+    #[doc(alias = "retry")]
+    pub fn resume(mut self, enabled: bool) -> Self {
+        self.resume = enabled;
+        self
+    }
+
+    /// Send and keep cookies in `jar`, shared by every request given the same
+    /// jar. `Set-Cookie` from redirects is stored too. Cookies you add with
+    /// [`header`](Self::header) are sent as well.
+    #[doc(alias = "cookies")]
+    pub fn cookie_jar(mut self, jar: &CookieJar) -> Self {
+        self.jar = Some(jar.clone());
         self
     }
 
@@ -224,9 +322,11 @@ impl HttpRequest {
         self
     }
 
-    /// Follow at most `count` HTTPS redirects (default 5). `0` returns the
-    /// 3xx response itself. A redirect to a non-HTTPS URL is not followed;
-    /// its response is read normally. A 303 (except HEAD) or POST 301/302
+    /// Follow at most `count` redirects (default 5). `0` returns the 3xx
+    /// response itself. A redirect to a scheme other than `http` or `https`
+    /// is not followed; its response is read normally. `Authorization`,
+    /// `Cookie` and `Proxy-Authorization` you set are dropped when the
+    /// scheme, host or port changes. A 303 (except HEAD) or POST 301/302
     /// switches to GET. See [`send_from`](Self::send_from) for one-shot uploads.
     pub fn redirects(mut self, count: u8) -> Self {
         self.redirects = count;
@@ -297,7 +397,7 @@ impl HttpRequest {
         if !token(&self.method) {
             return Err(Error::InvalidMethod);
         }
-        let (_, _, authority, resource) = https_parts(&self.url)?;
+        let (_, _, _, authority, resource) = url_parts(&self.url)?;
         // Check everything the first hop sends before any connection.
         request_head(&self.method, authority, resource, &self.headers, body.length())?;
         #[cfg(target_os = "android")]
@@ -312,77 +412,33 @@ impl HttpRequest {
     }
 
     #[cfg(target_os = "android")]
-    fn run(&self, cancel: &AtomicBool, mut body: Upload<'_>, out: Destination<'_>) -> Result<HttpResponse> {
-        use super::{response::{Budget, Sink}, WebMethod, WebRequest};
+    fn run(&self, cancel: &AtomicBool, body: Upload<'_>, out: Destination<'_>) -> Result<HttpResponse> {
+        use super::response::{Budget, Sink};
         use crate::native::AtomicFileCommitError;
-        let budget = Budget::new(self.timeout, cancel);
+        let in_memory = matches!((&body, &out), (Upload::Bytes(_), Destination::Memory));
+        let total = self.timeout.unwrap_or(if in_memory { WEB_TIME_LIMIT } else { Duration::MAX });
+        let budget = Budget::with_idle(total, self.idle, cancel);
         let limit = self.max_response_bytes.unwrap_or(match out {
             Destination::Memory => HTTP_RESPONSE_LIMIT,
             _ => u64::MAX,
         });
-        let mut sink = match out {
+        let sink = match out {
             Destination::Memory => Sink::Collect(Vec::new()),
             Destination::Writer(out) => Sink::Write(out, &budget),
             Destination::File(dir, name) => Sink::File(dir, name, &budget),
         };
-        let mut url = self.url.clone();
-        let mut method = self.method.clone();
-        let mut headers = self.headers.clone();
-        let mut replay: &[u8] = match &body {
-            Upload::Bytes(bytes) => bytes,
-            Upload::Stream(..) => &[],
-        };
-        let mut hop = 0;
-        loop {
-            budget.check()?;
-            let (host, port, authority, resource) = https_parts(&url)?;
-            let head = request_head(&method, authority, resource, &headers, body.length())?;
-            let request = WebRequest {
-                url: &url,
-                host,
-                port,
-                headers: head,
-                method: WebMethod::Send { body, method: &method, limit, follow: hop < self.redirects },
-            };
-            let exchange = request.run(&budget, sink)?;
-            let status = exchange.report.status;
-            let Some(next) = exchange.redirect else {
-                let body = match exchange.sink {
-                    Sink::Collect(bytes) => bytes,
-                    Sink::Staged(file, _) => {
-                        if cancel.load(Ordering::Acquire) {
-                            return Err(Error::Canceled);
-                        }
-                        file.commit().map_err(|e| match e {
-                            AtomicFileCommitError::BeforePublish(e) => Error::Output(e),
-                            AtomicFileCommitError::PublishedButUnsynced(e) => Error::PublishedButUnsynced(e),
-                        })?;
-                        Vec::new()
-                    }
-                    _ => Vec::new(),
-                };
-                return Ok(HttpResponse {
-                    status, url, headers: exchange.fields, trailers: exchange.trailers,
-                    body, body_bytes: exchange.body_bytes,
-                });
-            };
-            // The redirect's own body was never read, so the sink is unused.
-            sink = exchange.sink;
-            if !same_origin(&url, &next) {
-                headers.retain(|(name, _)| {
-                    !["Authorization", "Cookie", "Proxy-Authorization", "Host"]
-                        .iter().any(|secret| name.eq_ignore_ascii_case(secret))
-                });
+        let mut connector = super::android_client::Android::new(self.http2);
+        let (response, sink) = super::client::run(self, &mut connector, &budget, body, sink, limit)?;
+        if let Sink::Staged(file, ..) = sink {
+            if cancel.load(Ordering::Acquire) {
+                return Err(Error::Canceled);
             }
-            if redirects_to_get(status, &method) {
-                method = "GET".into();
-                replay = &[];
-                headers.retain(|(name, _)| !name.eq_ignore_ascii_case("Content-Type"));
-            }
-            body = Upload::Bytes(replay);
-            url = next;
-            hop += 1;
+            file.commit().map_err(|e| match e {
+                AtomicFileCommitError::BeforePublish(e) => Error::Output(e),
+                AtomicFileCommitError::PublishedButUnsynced(e) => Error::PublishedButUnsynced(e),
+            })?;
         }
+        Ok(response)
     }
 }
 
@@ -404,11 +460,22 @@ pub struct HttpResponse {
     /// Chunked trailer fields in order, never merged into `headers` or used
     /// for framing, redirects or content metadata.
     pub trailers: Vec<(String, String)>,
-    /// Payload after removing transfer framing, without content decompression.
+    /// Payload after removing transfer framing, decoded when `decoded` is set.
     /// Empty for `send_to`, `download_to_file`, HEAD, 204, 205 and 304.
     pub body: Vec<u8>,
-    /// Body bytes received, including streamed or discarded data.
+    /// Body bytes delivered (decoded when `decoded` is set), including
+    /// streamed or discarded data and every resumed part.
     pub body_bytes: u64,
+    /// `"HTTP/2"`, `"HTTP/1.1"` or `"HTTP/1.0"`, as the final response used.
+    pub http_version: &'static str,
+    /// The final response came over a connection an earlier request had used.
+    pub connection_reused: bool,
+    /// The content coding the library decoded (`"gzip"` or `"deflate"`), or
+    /// `None` when `body` is exactly what the server sent.
+    pub decoded: Option<&'static str>,
+    /// How many times the body was resumed after the network cut it off. The
+    /// status and headers are those of the first, complete 200 response.
+    pub resumed: u32,
 }
 
 impl HttpResponse {
@@ -445,16 +512,19 @@ impl std::fmt::Debug for HttpResponse {
             .field("status", &self.status)
             .field("header_names", &names)
             .field("body_bytes", &self.body_bytes)
+            .field("http_version", &self.http_version)
+            .field("decoded", &self.decoded)
             .finish_non_exhaustive()
     }
 }
 
-fn token(value: &str) -> bool {
+pub(crate) fn token(value: &str) -> bool {
     !value.is_empty() && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
 }
 
-/// The request line and header block, validated. Pure, so tested on the host.
-fn request_head(
+/// The HTTP/1.1 request line and header block, validated. The client adds
+/// `Accept-Encoding` to `headers` itself. Pure, so tested on the host.
+pub(crate) fn request_head(
     method: &str,
     authority: &str,
     resource: &str,
@@ -486,10 +556,7 @@ fn request_head(
         Some(n) => head.push_str(&format!("Content-Length: {n}\r\n")),
         None => head.push_str("Transfer-Encoding: chunked\r\n"),
     }
-    if !has("Accept-Encoding") {
-        head.push_str("Accept-Encoding: identity\r\n");
-    }
-    head.push_str("Connection: close\r\n\r\n");
+    head.push_str("\r\n");
     if head.len() > HEAD_LIMIT {
         return Err(Error::Limit("HTTP request headers (64 KiB)"));
     }
@@ -497,7 +564,7 @@ fn request_head(
 }
 
 #[cfg(any(target_os = "android", test))]
-fn redirects_to_get(status: u16, method: &str) -> bool {
+pub(crate) fn redirects_to_get(status: u16, method: &str) -> bool {
     (status == 303 && !method.eq_ignore_ascii_case("HEAD"))
         || (matches!(status, 301 | 302) && method.eq_ignore_ascii_case("POST"))
 }
@@ -516,20 +583,22 @@ impl Upload<'_> {
 }
 
 #[cfg(any(target_os = "android", test))]
-/// Resolve a `Location` against the current URL. Only HTTPS targets that
-/// pass the URL rules are returned. Pure, so tested on the host.
-fn redirect_target(current: &str, location: &str) -> Option<String> {
+/// Resolve a `Location` against the current URL. Only `http` and `https`
+/// targets that pass the URL rules are returned. Pure, so tested on the host.
+pub(crate) fn redirect_target(current: &str, location: &str) -> Option<String> {
     let location = location.split('#').next().unwrap_or("");
-    let (authority, resource) = super::https_authority(current).ok()?;
-    let origin = format!("https://{authority}");
+    let (secure, _, _, authority, resource) = url_parts(current).ok()?;
+    let scheme = if secure { "https" } else { "http" };
+    let origin = format!("{scheme}://{authority}");
     let path = resource.split('?').next().unwrap_or("");
     let path = if path.is_empty() { "/" } else { path };
-    let target = if location.get(..8).is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://")) {
+    let absolute = ["https://", "http://"].iter().any(|s| location.get(..s.len()).is_some_and(|p| p.eq_ignore_ascii_case(s)));
+    let target = if absolute {
         location.to_owned()
     } else if let Some(rest) = location.strip_prefix("//") {
-        format!("https://{rest}")
+        format!("{scheme}://{rest}")
     } else if location.contains("://") || location.split(['/', '?']).next().is_some_and(|first| first.contains(':')) {
-        return None; // another scheme, such as http: or intent:
+        return None; // another scheme, such as intent: or javascript:
     } else if location.starts_with('?') {
         format!("{origin}{path}{location}")
     } else {
@@ -541,7 +610,7 @@ fn redirect_target(current: &str, location: &str) -> Option<String> {
         };
         format!("{origin}{}{query}", remove_dot_segments(&merged))
     };
-    https_parts(&target).ok()?;
+    url_parts(&target).ok()?;
     Some(target)
 }
 
@@ -566,10 +635,13 @@ fn remove_dot_segments(path: &str) -> String {
     format!("/{}", out.join("/"))
 }
 
+/// Same scheme, host and port: where credentials may follow a redirect.
 #[cfg(any(target_os = "android", test))]
-fn same_origin(a: &str, b: &str) -> bool {
-    match (super::https_endpoint(a), super::https_endpoint(b)) {
-        (Ok((host_a, port_a)), Ok((host_b, port_b))) => port_a == port_b && host_a.eq_ignore_ascii_case(host_b),
+pub(crate) fn same_origin(a: &str, b: &str) -> bool {
+    match (url_parts(a), url_parts(b)) {
+        (Ok((secure_a, host_a, port_a, ..)), Ok((secure_b, host_b, port_b, ..))) => {
+            secure_a == secure_b && port_a == port_b && host_a.eq_ignore_ascii_case(host_b)
+        }
         _ => false,
     }
 }
@@ -605,7 +677,7 @@ mod tests {
     use super::*;
 
     fn head_of(request: &HttpRequest) -> Result<String> {
-        let (_, _, authority, resource) = https_parts(&request.url)?;
+        let (_, _, _, authority, resource) = url_parts(&request.url)?;
         request_head(&request.method, authority, resource, &request.headers, Some(request.body.len() as u64))
     }
 
@@ -617,10 +689,12 @@ mod tests {
             .json(b"{}".to_vec());
         assert_eq!(
             head_of(&request).unwrap(),
-            "PUT /v1/items/7?x=1 HTTP/1.1\r\nHost: api.example.com:8443\r\nAuthorization: Bearer t0k\r\nX-Trace: a b\r\nContent-Type: application/json\r\nContent-Length: 2\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
+            "PUT /v1/items/7?x=1 HTTP/1.1\r\nHost: api.example.com:8443\r\nAuthorization: Bearer t0k\r\nX-Trace: a b\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n",
         );
         let get = HttpRequest::get("https://example.com").header("Host", "cdn.example").header("Accept-Encoding", "gzip");
-        assert_eq!(head_of(&get).unwrap(), "GET / HTTP/1.1\r\nHost: cdn.example\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n");
+        assert_eq!(head_of(&get).unwrap(), "GET / HTTP/1.1\r\nHost: cdn.example\r\nAccept-Encoding: gzip\r\n\r\n");
+        let plain = HttpRequest::get("http://example.com:8080/x");
+        assert_eq!(head_of(&plain).unwrap(), "GET /x HTTP/1.1\r\nHost: example.com:8080\r\n\r\n");
         assert!(head_of(&HttpRequest::post("https://example.com/")).unwrap().contains("Content-Length: 0\r\n"));
         assert!(!head_of(&HttpRequest::delete("https://example.com/")).unwrap().contains("Content-Length"));
     }
@@ -635,7 +709,8 @@ mod tests {
         assert!(matches!(HttpRequest::new("GE T", "https://example.com/").send(&cancel), Err(Error::InvalidMethod)));
         let twice = HttpRequest::get("https://example.com/").header("Host", "a").header("host", "b");
         assert!(matches!(twice.send(&cancel), Err(Error::InvalidHeader(ref n)) if n == "Host"));
-        assert!(matches!(HttpRequest::get("http://example.com/").send(&cancel), Err(Error::InvalidUrl)));
+        assert!(matches!(HttpRequest::get("ftp://example.com/").send(&cancel), Err(Error::InvalidUrl)));
+        assert!(matches!(HttpRequest::get("http://example.com/").send(&cancel), Err(Error::NoActivity)));
         assert!(matches!(HttpRequest::get("https://example.com/a b").send(&cancel), Err(Error::InvalidUrl)));
         let big = "x".repeat(HEAD_LIMIT);
         assert!(matches!(HttpRequest::get("https://example.com/").header("X-Big", big).send(&cancel), Err(Error::Limit(_))));
@@ -654,10 +729,10 @@ mod tests {
         let source = vec![b'a'; BLOCK + 2];
         let mut input = source.as_slice();
         let mut upload = Upload::Stream(&mut input, Some(BLOCK as u64));
-        upload.send(&budget, |chunk| { wire.extend_from_slice(chunk); Ok(()) }).unwrap();
+        upload.send(&budget, true, |chunk| { wire.extend_from_slice(chunk); Ok(()) }).unwrap();
         assert_eq!(wire, &source[..BLOCK]);
         assert_eq!(input, b"aa");
-        assert!(matches!(Upload::Stream(&mut input, Some(3)).send(&budget, |_| Ok(())),
+        assert!(matches!(Upload::Stream(&mut input, Some(3)).send(&budget, true, |_| Ok(())),
             Err(Error::Input(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof));
 
         wire.clear();
@@ -665,8 +740,13 @@ mod tests {
         let mut upload = Upload::Stream(&mut input, None);
         let head = request_head("PUT", "example.com", "/", &[], upload.length()).unwrap();
         assert!(head.contains("Transfer-Encoding: chunked\r\n") && !head.contains("Content-Length"));
-        upload.send(&budget, |chunk| { wire.extend_from_slice(chunk); Ok(()) }).unwrap();
+        upload.send(&budget, true, |chunk| { wire.extend_from_slice(chunk); Ok(()) }).unwrap();
         assert_eq!(wire, b"3\r\nabc\r\n0\r\n\r\n");
+        // HTTP/2 frames a stream of unknown length itself: raw bytes only.
+        let mut raw = Vec::new();
+        let mut input = &b"abc"[..];
+        Upload::Stream(&mut input, None).send(&budget, false, |chunk| { raw.extend_from_slice(chunk); Ok(()) }).unwrap();
+        assert_eq!(raw, b"abc");
         let url = "https://example.com/";
         for code in [301, 302, 307, 308] {
             assert_eq!(upload.redirect(url, "PUT", code, "/next"), None);
@@ -674,11 +754,11 @@ mod tests {
         assert!(upload.redirect(url, "PUT", 303, "/next").is_some());
         assert!(upload.redirect(url, "POST", 302, "/next").is_some());
         assert!(Upload::Bytes(b"a").redirect(url, "PUT", 307, "/next").is_some());
-        assert!(upload.redirect(url, "POST", 302, "http://example.com").is_none());
+        assert!(upload.redirect(url, "POST", 302, "intent://example.com").is_none());
     }
 
     #[test]
-    fn resolves_redirects_to_https_only() {
+    fn resolves_redirects_to_http_and_https_only() {
         let base = "https://example.com:8443/a/b/c?q=1";
         assert_eq!(redirect_target(base, "https://other.example/x").as_deref(), Some("https://other.example/x"));
         assert_eq!(redirect_target(base, "HTTPS://other.example/x#frag").as_deref(), Some("HTTPS://other.example/x"));
@@ -695,10 +775,14 @@ mod tests {
         // A non-ASCII Location must not panic; it is not a valid URL here.
         assert_eq!(redirect_target(base, "hé://x"), None);
         assert_eq!(redirect_target(base, "é"), None);
-        for refused in ["http://example.com/", "intent://x", "javascript:alert(1)", "/has space", "mailto:a@b"] {
+        for refused in ["ftp://example.com/", "intent://x", "javascript:alert(1)", "/has space", "mailto:a@b"] {
             assert_eq!(redirect_target(base, refused), None, "{refused}");
         }
+        assert_eq!(redirect_target(base, "http://example.com/").as_deref(), Some("http://example.com/"));
+        assert_eq!(redirect_target("http://example.com/a", "//cdn.example/y").as_deref(), Some("http://cdn.example/y"));
+        assert_eq!(redirect_target("http://example.com:8080/a/b", "c").as_deref(), Some("http://example.com:8080/a/c"));
         assert!(same_origin("https://Example.com/a", "https://example.com:443/b"));
+        assert!(!same_origin("https://example.com/", "http://example.com:443/"));
         assert!(!same_origin("https://example.com/", "https://example.com:8443/"));
         assert!(!same_origin("https://example.com/", "https://api.example.com/"));
     }

@@ -156,8 +156,11 @@ impl<'a, 't> Jni<'a, 't> {
         let sample = self.single(&kind, first.ptr)?;
         self.call(list.ptr, LIST, c"toArray", c"([Ljava/lang/Object;)[Ljava/lang/Object;", &[obj(sample.ptr)])
     }
-    /// Throws unless the chain leads to a CA that is trusted for servers.
-    fn check_chain(&self, chain: Obj, user: bool) -> Result<()> {
+    /// Throws unless the chain leads to a CA that is trusted for servers of
+    /// `host`. The host-aware check applies the app's network security
+    /// config for that host (its `<domain-config>` anchors and pins); the
+    /// plain check throws whenever the app has any domain-config.
+    fn check_chain(&self, chain: Obj, host: &str, user: bool) -> Result<()> {
         let managers = self.trust_managers(user)?;
         let list = self.static_call(
             c"java/util/Arrays",
@@ -167,13 +170,20 @@ impl<'a, 't> Jni<'a, 't> {
         )?;
         let manager = self.list_get(list.ptr, 0)?;
         let kind = new_key(self.0, "GENERIC")?;
-        self.void(
-            manager.ptr,
-            c"javax/net/ssl/X509TrustManager",
+        let host = new_key(self.0, host)?;
+        let extensions = self.construct(
+            c"android/net/http/X509TrustManagerExtensions",
+            c"(Ljavax/net/ssl/X509TrustManager;)V",
+            &[obj(manager.ptr)],
+        )?;
+        self.call(
+            extensions.ptr,
+            c"android/net/http/X509TrustManagerExtensions",
             c"checkServerTrusted",
-            c"([Ljava/security/cert/X509Certificate;Ljava/lang/String;)V",
-            &[obj(chain), obj(kind.ptr)],
+            c"([Ljava/security/cert/X509Certificate;Ljava/lang/String;Ljava/lang/String;)Ljava/util/List;",
+            &[obj(chain), obj(kind.ptr), obj(host.ptr)],
         )
+        .map(drop)
     }
     fn check_signature(&self, certificate: &[u8], algorithm: &str, data: &[u8], signature: &[u8]) -> Result<bool> {
         let certificate = self.parse_certificate(certificate)?;
@@ -370,9 +380,9 @@ pub(crate) fn trusted(der: &[u8]) -> io::Result<bool> {
 }
 
 /// Checks the chain, then whether the first certificate made the signature.
-pub(crate) fn verify(chain: &[Vec<u8>], algorithm: &str, data: &[u8], signature: &[u8], user: bool) -> io::Result<bool> {
+pub(crate) fn verify(chain: &[Vec<u8>], host: &str, algorithm: &str, data: &[u8], signature: &[u8], user: bool) -> io::Result<bool> {
     run(|j| {
-        j.check_chain(j.chain(chain)?.ptr, user)?;
+        j.check_chain(j.chain(chain)?.ptr, host, user)?;
         Ok(j.check_signature(&chain[0], algorithm, data, signature)?)
     })
 }

@@ -66,7 +66,7 @@ mod platform {
     pub fn trusted(_: &[u8]) -> io::Result<bool> {
         no()
     }
-    pub fn verify(_: &[Vec<u8>], _: &str, _: &[u8], _: &[u8], _: bool) -> io::Result<bool> {
+    pub fn verify(_: &[Vec<u8>], _: &str, _: &str, _: &[u8], _: &[u8], _: bool) -> io::Result<bool> {
         no()
     }
     impl Context {
@@ -239,7 +239,7 @@ impl ServerProof<'_> {
             0x0806 => "SHA512withRSA/PSS",
             _ => return wrong("Unsupported signature scheme"),
         };
-        if !platform::verify(self.chain, algorithm, self.signed, self.signature, trust_user_certificates)? {
+        if !platform::verify(self.chain, host, algorithm, self.signed, self.signature, trust_user_certificates)? {
             return wrong("The server does not own its certificate");
         }
         Ok(())

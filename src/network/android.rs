@@ -14,6 +14,8 @@ use std::{
 mod tls;
 #[path = "android_web.rs"]
 mod web;
+#[path = "android_client.rs"]
+pub(crate) mod client;
 #[path = "../tls/engine.rs"]
 pub(crate) mod tls_engine;
 pub(crate) use tls::inspect_tls;

@@ -20,35 +20,47 @@ const OUTPUT: &CStr = c"java/io/OutputStream";
 
 impl Budget<'_> {
     /// Java treats zero as an unlimited timeout.
-    fn timeout_ms(&self) -> i32 {
+    pub(super) fn timeout_ms(&self) -> i32 {
         self.remaining().as_millis().clamp(1, i32::MAX as u128) as i32
     }
 
     // Socket timeouts alone cannot bound a peer that sends a trickle of data.
     // Close the current Java socket, never a borrowed fd. Only VM-owned globals
     // cross threads; dropping the sender ends this scoped waiter immediately.
-    fn watch(&self, mut current: Global, sockets: mpsc::Receiver<Global>) {
+    // Returns whether it closed anything, so a caller never pools a socket
+    // this closed. Sockets handed over after the end are closed too.
+    pub(super) fn watch(&self, mut current: Global, sockets: mpsc::Receiver<Global>) -> bool {
         while self.check().is_ok() {
             let left = self.remaining();
             match sockets.recv_timeout(left.min(Duration::from_millis(80))) {
                 Ok(ssl) => current = ssl,
-                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return false,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
         }
-        if let Some(vm) = VM.get() {
-            let _ = vm.with_attached_env(|env| {
-                if let Ok(socket) = current.local(env) {
-                    close(&Jni(env), socket.0.ptr);
-                } else {
-                    let _ = env.discard_pending_exception();
-                }
-            });
+        let shut = |socket: Global| {
+            if let Some(vm) = VM.get() {
+                let _ = vm.with_attached_env(|env| {
+                    if let Ok(socket) = socket.local(env) {
+                        close(&Jni(env), socket.0.ptr);
+                    } else {
+                        let _ = env.discard_pending_exception();
+                    }
+                });
+            }
+        };
+        shut(current);
+        while let Ok(socket) = sockets.recv() {
+            shut(socket);
         }
+        true
     }
 }
 
-fn close(j: &Jni<'_, '_>, socket: Obj) {
+pub(super) fn close(j: &Jni<'_, '_>, socket: Obj) {
+    // Every caller has already taken what it needs from a pending
+    // exception; with one pending, the close below would not run.
+    let _ = j.0.discard_pending_exception();
     if j.void(socket, TCP, c"close", c"()V", &[]).is_err() {
         let _ = j.0.discard_pending_exception();
     }
@@ -65,7 +77,7 @@ fn with_socket<T>(
     result
 }
 
-fn direct_socket<'a, 't>(j: &Jni<'a, 't>) -> Result<OwnedRef<'a, 't>> {
+pub(super) fn direct_socket<'a, 't>(j: &Jni<'a, 't>) -> Result<OwnedRef<'a, 't>> {
     let env = j.0;
     let proxy = env.find_class(c"java/net/Proxy")?;
     let table = env.ready_table()?;
@@ -90,7 +102,7 @@ fn direct_socket<'a, 't>(j: &Jni<'a, 't>) -> Result<OwnedRef<'a, 't>> {
     j.construct(TCP, c"(Ljava/net/Proxy;)V", &[obj(direct.ptr)])
 }
 
-fn wrap_tls<'a, 't>(j: &Jni<'a, 't>, tcp: Obj, host: Obj, port: i32) -> Result<OwnedRef<'a, 't>> {
+pub(super) fn wrap_tls<'a, 't>(j: &Jni<'a, 't>, tcp: Obj, host: Obj, port: i32) -> Result<OwnedRef<'a, 't>> {
     let algorithm = new_key(j.0, "TLS")?;
     let context = j.static_call(
         CTX,
@@ -151,7 +163,7 @@ fn handshake(j: &Jni<'_, '_>, ssl: Obj, timeout_ms: i32) -> Result<Duration> {
     Ok(started.elapsed())
 }
 
-impl WebRequest<'_, '_> {
+impl WebRequest<'_> {
     pub(crate) fn run<'w>(mut self, budget: &Budget<'_>, sink: Sink<'w>) -> WebResult<Exchange<'w>> {
         let vm = VM.get().ok_or(WebError::NoActivity)?;
         vm.with_attached_env(|env| {
@@ -272,10 +284,8 @@ impl WebRequest<'_, '_> {
         let sent = Instant::now();
         send(self.headers.as_bytes())?;
         // Never retry a socket write: an exception can mean partial delivery.
-        match &mut self.method {
-            WebMethod::Post(body) => send(body)?,
-            WebMethod::Send { body, .. } => body.send(budget, send)?,
-            WebMethod::Get(_) => {}
+        if let WebMethod::Post(body) = &self.method {
+            send(body)?;
         }
         budget.check()?;
         j.void(output.ptr, OUTPUT, c"flush", c"()V", &[])?;
@@ -301,36 +311,17 @@ impl WebRequest<'_, '_> {
             unsafe { j.0.byte_array_region_into(array.ptr, 0, &mut out[..n as usize]) }?;
             Ok(n as usize)
         };
+        let mut sink = sink;
         let mut response = match self.method {
-            WebMethod::Get(_) => Response::new(read, sink, WEB_BYTE_LIMIT, "GET sample", Framing::Sample),
+            WebMethod::Get(_) => Response::new(read, &mut sink, WEB_BYTE_LIMIT, "GET sample", Framing::Sample),
             WebMethod::Post(_) => {
-                Response::new(read, sink, POST_BODY_LIMIT as u64, "POST response body (1 MiB)", Framing::Post)
+                Response::new(read, &mut sink, POST_BODY_LIMIT as u64, "POST response body (1 MiB)", Framing::Post)
             }
-            WebMethod::Send { limit, .. } => Response::new(
-                read,
-                sink,
-                limit,
-                "HTTP response body (HttpRequest::max_response_bytes)",
-                Framing::General,
-            ),
         };
         let (mut report, chunked) = response.headers(self.url, budget.start)?;
         budget.check()?;
-        let mut redirect = None;
         match &self.method {
             WebMethod::Post(_) => response.complete(&report, chunked, false)?,
-            WebMethod::Send { body, method, follow, .. } => {
-                if *follow {
-                    redirect = report.location.as_deref().and_then(|location| {
-                        body.redirect(self.url, method, report.status, location)
-                    });
-                }
-                // Skip only a hop that will actually be followed.
-                if redirect.is_none() {
-                    response.complete(&report, chunked, method.eq_ignore_ascii_case("HEAD"))?;
-                }
-                budget.check()?;
-            }
             WebMethod::Get(WebMode::Download) if matches!(report.status, 200..=203 | 206..=299) => {
                 let result = checked(j.0, response.body(report.content_length, chunked));
                 let stop = match result {
@@ -347,8 +338,7 @@ impl WebRequest<'_, '_> {
             }
             WebMethod::Get(_) => {}
         }
-        let body_bytes = response.bytes;
-        let (sink, fields, trailers) = response.finish();
-        Ok(Exchange { report, sink, fields, trailers, redirect, body_bytes })
+        drop(response);
+        Ok(Exchange { report, sink })
     }
 }
