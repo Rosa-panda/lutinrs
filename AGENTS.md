@@ -189,6 +189,11 @@ another crate.
 
 ## Changing the library itself
 
+- Branches: `main` plus one short-lived branch per open pull request, named by
+  purpose (`api/multi-query`). Keep using that branch until the work is merged;
+  GitHub deletes it then, so delete the local copy and its worktree too. Close
+  abandoned work and delete its branch. Do not push branches only to run a one-time
+  CI job, or keep dated copies, integration and review branches on the remote.
 - With multiple checkouts and a shared Cargo `build-dir`, include
   `{workspace-path-hash}` under the shared build root (Cargo 1.99 tested).
   Otherwise a tool or test from another checkout can look fresh. This affects
