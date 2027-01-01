@@ -2,6 +2,7 @@
 //! and ordinary work have distinct components and notification IDs but share
 //! the same generation, cancellation, notification and lifetime rules.
 use super::*;
+use crate::ui::UiError;
 use crate::{
     task::Waker,
     ui::{
@@ -107,13 +108,13 @@ pub(super) fn watch(waker: &Waker) {
     UI.watch(waker);
 }
 impl Frame<'_, '_> {
-    pub(super) fn request_consent(&self) -> Result<bool> {
+    pub(super) fn request_consent(&self) -> std::result::Result<(), UiError> {
         let request = if self.granted(NOTIFICATIONS) {
             Request::Vpn
         } else {
-            Request::Permission(NOTIFICATIONS.into(), true)
+            Request::Permission(vec![NOTIFICATIONS.into()], true)
         };
-        Ok(self.start_request(request, "", ""))
+        self.try_start_request(request, "", "")
     }
     fn consent(&self) -> Result<Option<OwnedRef<'_, '_>>> {
         match self.j.static_call(
@@ -143,9 +144,12 @@ impl Frame<'_, '_> {
         }
         Ok(())
     }
-    pub(super) fn launch_vpn(&self, options: VpnOptions, worker: Worker) -> Result<()> {
-        if !builder::validate(&options) || self.consent()?.is_some() {
-            return Err(Error::InvalidServiceRequest);
+    pub(super) fn launch_vpn(&self, options: VpnOptions, worker: Worker) -> std::result::Result<(), UiError> {
+        if !builder::validate(&options) {
+            return Err(UiError::InvalidVpnOptions);
+        }
+        if self.consent().map_err(|e| UiError::from_android(self.j.0, e))?.is_some() {
+            return Err(UiError::VpnNotPrepared);
         }
         let note = ForegroundNotification::new(&options.session, "本地 VPN 正在处理网络流量");
         self.launch_service(&TUNNEL, note, Job::Vpn(options, worker))
@@ -155,7 +159,7 @@ impl Frame<'_, '_> {
         kind: ServiceType,
         note: ForegroundNotification,
         worker: foreground::Worker,
-    ) -> Result<()> {
+    ) -> std::result::Result<(), UiError> {
         self.launch_service(&WORK, note, Job::Other(kind, worker))
     }
     fn launch_service(
@@ -163,21 +167,29 @@ impl Frame<'_, '_> {
         lane: &'static Lane,
         note: ForegroundNotification,
         job: Job,
-    ) -> Result<()> {
+    ) -> std::result::Result<(), UiError> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        if !self.screen.resumed.get() || note.title.is_empty() || note.stop_label.is_empty() {
-            return Err(Error::InvalidServiceRequest);
+        let env = self.j.0;
+        if !self.screen.resumed.get() {
+            return Err(UiError::NotResumed);
         }
-        self.j.channel(self.activity, lane)?;
+        if note.title.is_empty() || note.stop_label.is_empty() {
+            return Err(UiError::InvalidNotification);
+        }
+        if lock(&lane.active).is_some() {
+            return Err(UiError::ServiceRunning);
+        }
+        self.j.channel(self.activity, lane).map_err(|e| UiError::from_android(env, e))?;
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let ticket = Ticket { lane, id };
         let intent = self
             .j
-            .service_intent(self.activity, lane, &format!("start:{id}"))?;
+            .service_intent(self.activity, lane, &format!("start:{id}"))
+            .map_err(|e| UiError::from_android(env, e))?;
         {
             let mut slot = lock(&lane.active);
             if slot.is_some() {
-                return Err(Error::InvalidServiceRequest);
+                return Err(UiError::ServiceRunning);
             }
             *slot = Some(Session {
                 ticket,
@@ -198,9 +210,10 @@ impl Frame<'_, '_> {
             c"(Landroid/content/Intent;)Landroid/content/ComponentName;",
             &[obj(intent.ptr)],
         ) {
-            report(self.j.0, &e);
+            // Clear and name the exception before any further Java call.
+            let error = UiError::from_android(env, e);
             ticket.finish(Some("前台服务启动失败"), false);
-            return Err(Error::InvalidServiceRequest);
+            return Err(error);
         }
         self.waker().wake();
         Ok(())

@@ -134,19 +134,31 @@ impl Ui<'_> {
         };
         result.map_err(|e| self.0.report(&e)).ok()
     }
-    /// Open the system share sheet with this text. True means it was opened,
+    /// As [`Self::service`], with the reason on failure.
+    fn try_service<T>(
+        &self,
+        run: impl FnOnce(&Env<'_>, &MainThread<'_, '_>, NonNull<c_void>) -> Result<T, Error>,
+    ) -> Result<T, super::UiError> {
+        use super::UiError;
+        let (env, activity) = self.android().ok_or(UiError::DeviceUnsupported { requires: "an Android Activity" })?;
+        let main = env
+            .android_main_thread()
+            .map_err(|e| UiError::from_android(env, e))?
+            .ok_or(UiError::WrongThread)?;
+        run(env, &main, activity).map_err(|e| UiError::from_android(env, e))
+    }
+    /// Open the system share sheet with this text. `Ok(())` means it was opened,
     /// not that the user sent anything. Save files with [`Ui::create_document_from_file`].
     #[doc(alias = "share_text")]
     #[doc(alias = "ACTION_SEND")]
-    pub fn send_text(&self, text: &str) -> bool {
-        // SAFETY: `service` supplies the live Activity on the main thread.
-        self.service(|_, main, activity| unsafe { main.show_text_sharesheet(activity, text) })
-            .is_some()
+    pub fn send_text(&self, text: &str) -> Result<(), super::UiError> {
+        // SAFETY: `try_service` supplies the live Activity on the main thread.
+        self.try_service(|_, main, activity| unsafe { main.show_text_sharesheet(activity, text) })
     }
-    /// Renamed to [`Ui::send_text`].
-    #[deprecated(note = "renamed to Ui::send_text")]
+    /// Renamed to [`Ui::send_text`], which returns the reason.
+    #[deprecated(note = "use Ui::send_text and handle its Result<(), UiError>")]
     pub fn share_text(&self, text: &str) -> bool {
-        self.send_text(text)
+        self.send_text(text).is_ok()
     }
     /// The text on the clipboard, for a paste button. Android shows the user
     /// that it was read. `None` if it is empty or not plain text.
@@ -252,7 +264,7 @@ impl Ui<'_> {
     /// stays off too (returns false); it gets one once "messages" is back on.
     ///
     /// ```no_run
-    /// use lutin_android_bridge::ui::{App, Id, Node, Ui, Update, NOTIFICATIONS};
+    /// use lutin_android_bridge::ui::{App, Id, Node, PermissionResult, Ui, Update, NOTIFICATIONS};
     /// #[derive(Default)]
     /// struct Alerts;
     /// fn post(ui: &Ui<'_>) {
@@ -262,11 +274,11 @@ impl Ui<'_> {
     ///     fn view(&self) -> Node { Node::button(Id::new("post"), "Send notification") }
     ///     fn clicked(&mut self, _: Id, ui: &Ui<'_>) -> Update {
     ///         if ui.check_self_permission(NOTIFICATIONS) { post(ui); }
-    ///         else if !ui.request_permission(NOTIFICATIONS) { ui.toast("Request not sent"); }
+    ///         else if let Err(e) = ui.request_permissions(&[NOTIFICATIONS]) { ui.toast(&e.to_string()); }
     ///         Update::None
     ///     }
-    ///     fn permission(&mut self, name: &str, granted: bool, ui: &Ui<'_>) -> Update {
-    ///         if name == NOTIFICATIONS && granted { post(ui); }
+    ///     fn request_permissions_result(&mut self, results: &[PermissionResult], ui: &Ui<'_>) -> Update {
+    ///         if results.iter().any(|r| r.name == NOTIFICATIONS && r.granted) { post(ui); }
     ///         Update::None
     ///     }
     /// }

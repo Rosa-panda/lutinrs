@@ -203,7 +203,7 @@ stops with an error if the generated manifest already holds a different value.
 `cargo lutinrs doctor` lists what the build environment is missing.
 
 * `ui.open_document("image/*")` or `ui.open_document("*/*")` opens a system
-  picker. Check the boolean; false means not dispatched. One
+  picker. `Err` means not dispatched and says why. One
   outstanding request is allowed per Activity. `App::document` receives
   `DocumentEvent::Opened { file, name }`, `Canceled` or `Failed(message)`.
   The file can be a pipe. Read on a worker with a size limit. Treat the name
@@ -226,8 +226,9 @@ stops with an error if the generated manifest already holds a different value.
   in the foreground; they are not replayed after process death. Keep drafts
   independently. Always handle cancellation and failed dispatch.
 * For runtime permissions, declare the permission, check `ui.check_self_permission(name)`,
-  then `ui.request_permission(name)`. Handle `App::permission`
-  and recheck before use. For example, `ui::MICROPHONE` is `RECORD_AUDIO`;
+  then `ui.request_permissions(&[name])` (several names share one dialog).
+  Handle `App::request_permissions_result`, one entry per name in request
+  order, and recheck before use. For example, `ui::MICROPHONE` is `RECORD_AUDIO`;
   granting it alone never starts recording.
 * `native::DocumentImport::new(limit)` bounds bytes read from the current
   cursor. The progress total is optional and may change. Use `temporary` for
@@ -262,11 +263,13 @@ and type-specific permissions before starting from the visible Activity.
   requests shutdown: finish writing and return promptly to end the notification.
   System teardown or process death need not wait for cleanup.
 * To reconnect after Activity recreation, use a process-local static
-  `ui::foreground::Session<S, T>`. Call `start` once, `attach` on recreation,
+  `ui::foreground::Session<S, T>`. Call `start` once (`Err(UiError::ServiceRunning)`
+  until the last result is consumed), `attach` on recreation,
   and `poll(&shared)` on resume and wake. Consume the result before restarting.
   Do not store UI references. Recovery after process death requires durable data.
 * `vpn = true` adds a separate VPN service. Request Android consent with
-  `ui.prepare_vpn()` before `start_vpn`. Selection routes by UID; system control
+  `ui.prepare_vpn()` and wait for `App::vpn_permission(true)` before `start_vpn`
+  (`Err(UiError::VpnNotPrepared)` otherwise). Selection routes by UID; system control
   traffic may have no application owner. `native::tun_relay` requires `socket-io`.
   Its drop counters cover user-space queues, not loss before reading the TUN.
 * With `dns` left empty the VPN announces `VpnOptions::TUNNEL_DNS` (10.111.0.2,

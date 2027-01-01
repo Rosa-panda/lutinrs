@@ -42,7 +42,7 @@ CI runs `examples/runnable` and lower-level fixtures, not the generated `ui_app!
 
 | Capability | Status | Entry points | Evidence | Priority |
 |---|---|---|---|---|
-| Runtime permissions | Done, tested | `ui::Ui::request_permission` `ui::App::permission` `raw::Env::self_permission` | Local emulator: denied then granted `POST_NOTIFICATIONS` via Android dialogs, one callback per request; lower layer: `lutinrs_permission_full_code`, photo permission receipt | P0 |
+| Runtime permissions | Done, tested | `ui::Ui::request_permissions` `ui::App::request_permissions_result` `raw::Env::self_permission` | Local emulator: denied then granted `POST_NOTIFICATIONS` via Android dialogs, one callback per request; lower layer: `lutinrs_permission_full_code`, photo permission receipt | P0 |
 | Notifications (post, replace, cancel, tap) | Done, tested in part | `ui::Ui::notify` `ui::Ui::notification_manager` `ui::NotificationManager::cancel` | Local emulator: refused while denied; after grant one active system record, same-ID replacement then removal. Tap tested only at the lower layer: `art/check-notification-ledger.sh` | P0 |
 | Background thread tasks, progress, cancellation | Done, tested | `task::Task` `ui::App::wake` | Host: `src/task.rs`. Local emulator: canceled, started again, completed with 664579 primes; another run survived Home and return | P0 |
 | Foreground service | Done, not on a device | `ui::Ui::start_foreground_service` `ui::foreground::Session` | None | P1 |

@@ -2,10 +2,10 @@
 //! `ACTION_PROCESS_TEXT` is the platform's own contract for this: no shared UID,
 //! file, provider or permission is involved, and Android names the caller.
 use super::*;
-use crate::ui::{IncomingText, MAX_HANDOFF_TEXT};
+use crate::ui::IncomingText;
 
 const INTENT: &CStr = c"android/content/Intent";
-const ACTION: &str = "android.intent.action.PROCESS_TEXT";
+pub(super) const ACTION: &str = "android.intent.action.PROCESS_TEXT";
 const TEXT_EXTRA: &str = "android.intent.extra.PROCESS_TEXT";
 const LOCKED: &str = "android.intent.extra.PROCESS_TEXT_READONLY";
 const LABEL: &str = "android.intent.extra.SUBJECT";
@@ -130,8 +130,4 @@ pub(super) fn returned_text(env: &Env<'_>, status: i32, intent: Option<Obj>) -> 
         Some(intent) => Jni(env).text_extra(intent, TEXT_EXTRA),
         None => Ok(None),
     }
-}
-/// Binder transactions are limited to about 1 MB, two bytes per unit.
-pub(super) fn fits(text: &str) -> bool {
-    text.encode_utf16().count() <= MAX_HANDOFF_TEXT
 }

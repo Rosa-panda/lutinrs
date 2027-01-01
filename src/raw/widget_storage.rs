@@ -2,6 +2,7 @@
 //! changes. Viewers receive one read-only content URI, never a file:// path.
 use super::super::share_provider::parse_share_uri;
 use super::*;
+use crate::ui::UiError;
 use std::{
     fs::File,
     io::Read,
@@ -162,11 +163,14 @@ impl Frame<'_, '_> {
             None,
         )
     }
-    pub(super) fn open_file(&self, path: &Path) -> Result<()> {
-        let root = self.storage_root()?.ok_or(Error::InvalidDocumentRequest)?;
-        let relative = path
-            .strip_prefix(&root)
-            .map_err(|_| Error::InvalidDocumentRequest)?;
+    pub(super) fn open_file(&self, path: &Path) -> std::result::Result<(), UiError> {
+        const VIEW: &str = "android.intent.action.VIEW";
+        let env = self.j.0;
+        let root = self
+            .storage_root()
+            .map_err(|e| UiError::from_android(env, e))?
+            .ok_or(UiError::PermissionRequired { name: "android.permission.MANAGE_EXTERNAL_STORAGE" })?;
+        let relative = path.strip_prefix(&root).map_err(|_| UiError::FileNotViewable)?;
         let mut parts = relative.iter();
         if parts
             .next()
@@ -175,20 +179,20 @@ impl Frame<'_, '_> {
                 .next()
                 .is_some_and(|c| c.eq_ignore_ascii_case("data") || c.eq_ignore_ascii_case("obb"))
         {
-            return Err(Error::InvalidDocumentRequest);
+            return Err(UiError::FileNotViewable);
         }
-        let file = crate::native::open_regular_beneath(&root, path)
-            .map_err(|_| Error::InvalidDocumentDescriptor)?;
         let name = path
             .file_name()
             .and_then(|n| n.to_str())
-            .ok_or(Error::InvalidDocumentRequest)?
+            .ok_or(UiError::FileNotViewable)?
             .to_owned();
-        let package = unsafe { self.j.0.app_package_name(self.activity) }?;
+        let file = crate::native::open_regular_beneath(&root, path)
+            .map_err(|e| UiError::DocumentSource { kind: e.kind() })?;
+        let package = unsafe { env.app_package_name(self.activity) }.map_err(|e| UiError::from_android(env, e))?;
         let mut key = [0u8; 16];
         File::open("/dev/urandom")
             .and_then(|mut f| f.read_exact(&mut key))
-            .map_err(|_| Error::InvalidDocumentDescriptor)?;
+            .map_err(|_| UiError::Jni(Error::InvalidDocumentDescriptor))?;
         let uri = format!(
             "content://{package}.viewer/{:032x}",
             u128::from_le_bytes(key)
@@ -208,14 +212,14 @@ impl Frame<'_, '_> {
                 name,
             });
         }
-        let result = self.launch("android.intent.action.VIEW", &uri, Some(mime));
+        let result = self.launch(VIEW, &uri, Some(mime));
         if result.is_err() {
             GRANTS
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .retain(|g| g.uri != uri);
         }
-        result
+        result.map_err(|e| UiError::starting(env, e, VIEW))
     }
 }
 fn mime_for(path: &Path) -> &'static str {

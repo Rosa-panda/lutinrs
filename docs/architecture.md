@@ -55,6 +55,8 @@ Rules (new code follows them; old names are renamed per the plan in the table be
    and get `#[doc(alias = "closest Android name")]`, which `cargo api` finds.
 7. When renaming, keep the old name for one release: a forwarding function with `#[deprecated(note = "renamed to create_document_from_file")]`,
    and `#[doc(alias = "old name")]` on the new name. The compiler warning tells the AI the new name directly.
+   A return type that changes without a new name (for example `bool` to `Result<(), UiError>`) changes in place: the
+   compiler error at each call says what to handle, and a deprecated forwarder would need a second name.
 
 Rename plan. "Done" means the new name is in place and the old name is a `#[deprecated]` forwarder or alias for one release;
 `cargo api` lists only the new name and finds it by the old one:
@@ -66,8 +68,9 @@ Rename plan. "Done" means the new name is in place and the old name is a `#[depr
 | `ui::Ui::request_vpn` | `ui::Ui::prepare_vpn` | `VpnService.prepare` | Done |
 | `ui::Ui::start_foreground` / `ui::Ui::stop_foreground` | `start_foreground_service` / `stop_foreground_service` | `Context.startForegroundService` | Done |
 | `ui::Ui::permission_granted` | `ui::Ui::check_self_permission` | `Context.checkSelfPermission` | Done |
-| `ui::Ui::request_permission` | `ui::Ui::request_permissions(&[&str])` | `Activity.requestPermissions` | Planned |
-| `ui::App::permission` | `ui::App::request_permissions_result` | `onRequestPermissionsResult` | Planned |
+| `ui::Ui::request_permission` | `ui::Ui::request_permissions(&[&str])` | `Activity.requestPermissions` | Done |
+| `ui::App::permission` | `ui::App::request_permissions_result` | `onRequestPermissionsResult` | Done |
+| `ui::Ui::open_settings` | `ui::Ui::start_activity` | `Context.startActivity` | Done |
 | `ui::App::init` | `ui::App::create` | `onCreate` | Done |
 | `ui::Ui::preference` / `ui::Ui::set_preference` | `get_string` / `edit().put_string` on `ui::Ui::shared_preferences()` | `SharedPreferences` | Planned |
 | `raw::android::AppPreferences` / `AppPreferenceEditor` | `raw::android::SharedPreferences` / `SharedPreferencesEditor` | Same as above | Done |
@@ -119,10 +122,12 @@ Current state (survey):
 - About 250 public functions return `io::Result` (files, sockets, memfd). Device-unsupported is expressed as
   `io::ErrorKind::Unsupported` + a typed payload: `native::StrictMemfdUnavailable`, extracted with
   `native::StrictMemfdUnavailable::find` (`src/native/sealed_memory.rs`).
-- About 20 `ui::Ui` methods return `bool` ("request dispatched"); the failure reason only goes to the log.
+- `ui::Ui` request methods return `Result<(), UiError>`; `Err` carries the reason and means no callback follows.
+  Renamed methods keep their old name as a deprecated `bool` forwarder for one release. Methods whose name did not
+  change (`open_document`, `edit_text_in`, `start_vpn`, `request_microphone`, `ui::foreground::Session::start`)
+  changed their return type in place; the compiler points at each call.
 - `ui::Ui::set_primary_clip` returns `Result<(), UiError>` (it replaced `try_copy`, which returned `Result<(), String>`); `task::TaskLost` means the worker thread panicked.
-- Problems: `network::Error::Unsupported` actually means "not inside an Android Activity", not device-unsupported;
-  `bool` cannot be matched.
+- Problems: `network::Error::Unsupported` actually means "not inside an Android Activity", not device-unsupported.
 
 Rules (new code follows them):
 
@@ -151,8 +156,9 @@ Rules (new code follows them):
    Functions returning `io::Result` follow `StrictMemfdUnavailable`: `ErrorKind::Unsupported` + a payload type + `find`.
 3. `Display` tells the AI how to fix it, not what happened. Good example: `network::Error::WrongThread`'s
    "Run inspect_tls, check_https or post_https on a worker thread, not the Android UI thread".
-4. `bool` is only for "dispatched, the result arrives in a callback". During the renames (section 2), `ui::Ui` request methods change to return
-   `Result<(), UiError>`, handing the reasons that today only go to the log to the caller.
+4. A request method returns `Result<(), UiError>`: `Ok` means dispatched and the result arrives in a callback (if it has
+   one); `Err` means not dispatched, no callback follows, and the variant says what to change. Plain queries may still
+   return `bool`.
 5. Panics do not cross the JNI boundary: callback entry points use `catch_unwind` (`src/raw/widget_actions.rs` and others); a user callback panic
    fails only that one operation (example: a `native::tun_relay::RelayHost` callback panic fails only that flow).
 

@@ -19,7 +19,8 @@ pub(super) enum Request {
     /// The source, and whether it may be the same file the user picks as
     /// the target (anything outside `files_dir()`).
     Export(File, bool),
-    Permission(String, bool), // true: continue to system VPN consent
+    /// Names in request order; true: continue to system VPN consent.
+    Permission(Vec<String>, bool),
     Vpn,
     /// For another app's screen; `mime` and `name` carry its package and a label.
     Text(String),
@@ -30,7 +31,8 @@ pub(super) enum Response {
     Vpn(bool),
     Document(DocumentEvent),
     Media(MediaPickerEvent),
-    Permission(String, bool),
+    /// Each requested name and whether Android granted it.
+    Permission(Vec<(String, bool)>),
 }
 pub(super) enum Pending {
     Waiting(u16, Request),
@@ -49,10 +51,6 @@ fn failed(message: &str) -> Response {
 }
 
 impl Frame<'_, '_> {
-    pub(super) fn start_request(&self, request: Request, mime: &str, name: &str) -> bool {
-        self.try_start_request(request, mime, name).is_ok()
-    }
-
     pub(super) fn try_start_request(
         &self,
         request: Request,
@@ -68,30 +66,26 @@ impl Frame<'_, '_> {
             Request::PickMultiple(_, max_items) => Some(max_items),
             _ => None,
         };
-        let photo = limit.is_some() || matches!(request, Request::PickImages(_));
-        let export = matches!(request, Request::Export(..));
-        let fail = |err| {
-            if (photo || export) && err == Error::PendingException {
-                // Consume only this dispatch's exception; the caller handles
-                // missing picker support separately from an invalid request.
-                if let Ok(Some(thrown)) = env.take_pending_exception() {
-                    // SAFETY: `thrown` is a live local in this JNI frame.
-                    if let Ok(exception) = unsafe { env.object_class_name(thrown.0.ptr) } {
-                        return if exception == "android.content.ActivityNotFoundException" {
-                            let requires = if export {
-                                "a document picker that handles ACTION_CREATE_DOCUMENT"
-                            } else {
-                                "a system Photo Picker that handles ACTION_PICK_IMAGES"
-                            };
-                            UiError::DeviceUnsupported { requires }
-                        } else {
-                            UiError::Platform { exception }
-                        };
-                    }
-                }
-            }
-            report(env, &err);
-            UiError::Jni(err)
+        // What a missing handler means for this request: the system picker
+        // is absent, or the named app has no such screen.
+        let missing = match &request {
+            Request::PickImages(_) | Request::PickMultiple(..) => Some(UiError::DeviceUnsupported {
+                requires: "a system Photo Picker that handles ACTION_PICK_IMAGES",
+            }),
+            Request::Export(..) => Some(UiError::DeviceUnsupported {
+                requires: "a document picker that handles ACTION_CREATE_DOCUMENT",
+            }),
+            Request::Open => Some(UiError::DeviceUnsupported {
+                requires: "a document picker that handles ACTION_OPEN_DOCUMENT",
+            }),
+            Request::Text(_) => Some(UiError::ActivityNotFound { action: handoff::ACTION.into() }),
+            Request::Vpn | Request::Permission(..) => None,
+        };
+        // Consume only this dispatch's exception and name it.
+        let fail = |err| match (UiError::from_android(env, err), &missing) {
+            (UiError::Platform { exception }, Some(missing))
+                if exception == "android.content.ActivityNotFoundException" => missing.clone(),
+            (other, _) => other,
         };
         let main = env.android_main_thread().map_err(fail)?.ok_or(UiError::WrongThread)?;
         let code = screen.next_code.get();
@@ -137,13 +131,13 @@ impl Frame<'_, '_> {
                         .replace(Some(Pending::Waiting(code, request)));
                     self.send_text(code, mime, name, &text)
                 }
-                Request::Permission(ref permission, _) => {
-                    let name = permission.clone();
-                    if self.granted(&name) {
-                        let event = if matches!(request, Request::Permission(_, true)) {
+                Request::Permission(ref names, vpn) => {
+                    let names = names.clone();
+                    if names.iter().all(|name| self.granted(name)) {
+                        let event = if vpn {
                             Response::PrepareVpn
                         } else {
-                            Response::Permission(name, true)
+                            Response::Permission(names.into_iter().map(|name| (name, true)).collect())
                         };
                         screen.pending.replace(Some(Pending::Ready(event)));
                         return Ok(());
@@ -151,7 +145,8 @@ impl Frame<'_, '_> {
                     screen
                         .pending
                         .replace(Some(Pending::Waiting(code, request)));
-                    main.request_permissions(self.activity, &[&name], i32::from(code))
+                    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                    main.request_permissions(self.activity, &names, i32::from(code))
                 }
             }
         };
@@ -358,18 +353,27 @@ fn handle(
             (Request::Text(_), Reply::Picker(status, data)) => {
                 Ok(Pending::Ready(Response::Text(handoff::returned_text(env, status, data)?)))
             }
-            (Request::Permission(name, vpn), Reply::Permission(names, results)) => {
-                let granted = if let (Some(names), Some(results)) = (names, results) {
-                    let p = env.borrow_permission_results(i32::from(code), names, results, 1)?;
-                    matches!(p.decisions.as_slice(),[one] if one.permission==name && one.state==PermissionState::Granted)
-                        && env.self_permission(activity.0.ptr, &name)? == PermissionState::Granted
-                } else {
-                    false
+            (Request::Permission(requested, vpn), Reply::Permission(names, results)) => {
+                // Empty arrays mean the dialog was dismissed: nothing granted.
+                let decisions = match (names, results) {
+                    (Some(names), Some(results)) => {
+                        env.borrow_permission_results(i32::from(code), names, results, requested.len())?.decisions
+                    }
+                    _ => Vec::new(),
                 };
-                Ok(Pending::Ready(match (vpn, granted) {
+                let mut granted = Vec::with_capacity(requested.len());
+                for name in requested {
+                    let decided = decisions
+                        .iter()
+                        .any(|d| d.permission == name && d.state == PermissionState::Granted);
+                    let holds = decided && env.self_permission(activity.0.ptr, &name)? == PermissionState::Granted;
+                    granted.push((name, holds));
+                }
+                let all = granted.iter().all(|(_, holds)| *holds);
+                Ok(Pending::Ready(match (vpn, all) {
                     (true, true) => Response::PrepareVpn,
                     (true, false) => Response::Vpn(false),
-                    _ => Response::Permission(name, granted),
+                    _ => Response::Permission(granted),
                 }))
             }
             (Request::PickMultiple(_, limit), Reply::Picker(status, data)) => {
@@ -446,7 +450,9 @@ fn receive(raw: *mut c_void, owner: *mut c_void, code: i32, reply: Reply) {
             let multi = matches!(request, Request::PickMultiple(..));
             let denial = match &request {
                 Request::Vpn | Request::Permission(_, true) => Some(Response::Vpn(false)),
-                Request::Permission(name, false) => Some(Response::Permission(name.clone(), false)),
+                Request::Permission(names, false) => {
+                    Some(Response::Permission(names.iter().map(|name| (name.clone(), false)).collect()))
+                }
                 Request::Text(_) => Some(Response::Text(None)),
                 _ => None,
             };

@@ -448,6 +448,7 @@ mod tests {
             ("try_copy", "ui::Ui::try_copy", "ui::Ui::set_primary_clip"),
             ("VoiceInput", "audio::VoiceInput", "audio::AudioInputStream"),
             ("Picture", "ui::Picture", "ui::Bitmap"),
+            ("open_settings", "ui::Ui::open_settings", "ui::Ui::start_activity"),
         ] {
             assert!(!exists_exactly(&index, path), "{path} is deprecated and must not be listed");
             let found = search(&index, old).0;
@@ -473,7 +474,7 @@ mod tests {
             ("MediaStore.ACTION_PICK_IMAGES", "ui::Ui::pick_images"),
             ("PickVisualMedia", "ui::Ui::pick_images"),
             ("EXTRA_PICK_IMAGES_IN_ORDER", "ui::Ui::pick_multiple_images"),
-            ("request notification permission", "ui::Ui::request_permission"),
+            ("request notification permission", "ui::Ui::request_permissions"),
             ("post a notification", "ui::Ui::notify"),
         ] {
             let found = search(&index, query).0;

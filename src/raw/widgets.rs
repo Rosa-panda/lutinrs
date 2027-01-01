@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     native::{ActivityEvent, NativeActivityContext, NativeActivityError, NativeActivityHandler},
-    ui::{Align, App, Kind, Node, Platform, Ui, Update},
+    ui::{Align, App, Kind, Node, Platform, Ui, UiError, Update},
 };
 use core::{
     ffi::{c_char, c_void, CStr},
@@ -220,28 +220,26 @@ impl Platform for Frame<'_, '_> {
             None
         })
     }
-    fn request_shared_storage(&self) -> bool {
-        self.storage_settings()
-            .map_err(|e| report(self.j.0, &e))
-            .is_ok()
+    fn request_shared_storage(&self) -> std::result::Result<(), UiError> {
+        self.storage_settings().map_err(|e| {
+            UiError::starting(self.j.0, e, "android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION")
+        })
     }
-    fn open_shared_file(&self, path: &Path) -> bool {
+    fn open_shared_file(&self, path: &Path) -> std::result::Result<(), UiError> {
         self.open_file(path)
-            .map_err(|e| report(self.j.0, &e))
-            .is_ok()
     }
-    fn pick_images(&self, media: crate::ui::VisualMediaType) -> std::result::Result<(), crate::ui::UiError> {
+    fn pick_images(&self, media: crate::ui::VisualMediaType) -> std::result::Result<(), UiError> {
         self.try_start_request(Request::PickImages(media), "", "")
     }
-    fn pick_multiple_images(&self, media: crate::ui::VisualMediaType, max_items: u32) -> std::result::Result<(), crate::ui::UiError> {
+    fn pick_multiple_images(&self, media: crate::ui::VisualMediaType, max_items: u32) -> std::result::Result<(), UiError> {
         self.try_start_request(Request::PickMultiple(media, max_items), "", "")
     }
-    fn open_document(&self, mime: &str) -> bool {
-        self.start_request(Request::Open, mime, "")
+    fn open_document(&self, mime: &str) -> std::result::Result<(), UiError> {
+        self.try_start_request(Request::Open, mime, "")
     }
     fn create_document_from_file(
         &self, source: &Path, mime: &str, name: &str,
-    ) -> std::result::Result<(), crate::ui::UiError> {
+    ) -> std::result::Result<(), UiError> {
         // Below files_dir() symlinks are not followed; any other regular file
         // the app can read (cache, external files, shared storage) is opened
         // as is. Neither path opens a FIFO or device, which could block here.
@@ -251,11 +249,11 @@ impl Platform for Frame<'_, '_> {
         } else {
             crate::native::open_regular(source)
         };
-        let file = file.map_err(|e| crate::ui::UiError::DocumentSource { kind: e.kind() })?;
+        let file = file.map_err(|e| UiError::DocumentSource { kind: e.kind() })?;
         self.try_start_request(Request::Export(file, !private), mime, name)
     }
-    fn edit_text_in(&self, package: &str, label: &str, text: &str) -> bool {
-        handoff::fits(text) && self.start_request(Request::Text(text.into()), package, label)
+    fn edit_text_in(&self, package: &str, label: &str, text: &str) -> std::result::Result<(), UiError> {
+        self.try_start_request(Request::Text(text.into()), package, label)
     }
     fn incoming_text(&self) -> Option<crate::ui::IncomingText> {
         self.received_text().unwrap_or_else(|e| {
@@ -263,11 +261,11 @@ impl Platform for Frame<'_, '_> {
             None
         })
     }
-    fn return_text(&self, text: &str) -> bool {
-        handoff::fits(text) && self.answer_text(text).map_err(|e| report(self.j.0, &e)).is_ok()
+    fn return_text(&self, text: &str) -> std::result::Result<(), UiError> {
+        self.answer_text(text).map_err(|e| UiError::from_android(self.j.0, e))
     }
-    fn open_settings(&self, action: &str) -> bool {
-        !action.is_empty() && self.settings_screen(action).map_err(|e| report(self.j.0, &e)).is_ok()
+    fn open_settings(&self, action: &str) -> std::result::Result<(), UiError> {
+        self.settings_screen(action).map_err(|e| UiError::starting(self.j.0, e, action))
     }
     fn notifier(&self) -> crate::ui::NotificationManager {
         self.poster().map_err(|e| report(self.j.0, &e)).unwrap_or_default()
@@ -281,16 +279,11 @@ impl Platform for Frame<'_, '_> {
     fn network_shared(&self) -> crate::network::Result<Vec<String>> {
         self.shared_interfaces()
     }
-    fn request_vpn(&self) -> bool {
-        self.request_consent().unwrap_or_else(|e| {
-            report(self.j.0, &e);
-            false
-        })
+    fn request_vpn(&self) -> std::result::Result<(), UiError> {
+        self.request_consent()
     }
-    fn start_vpn(&self, options: crate::ui::VpnOptions, worker: crate::ui::vpn::Worker) -> bool {
+    fn start_vpn(&self, options: crate::ui::VpnOptions, worker: crate::ui::vpn::Worker) -> std::result::Result<(), UiError> {
         self.launch_vpn(options, worker)
-            .map_err(|e| report(self.j.0, &e))
-            .is_ok()
     }
     fn stop_vpn(&self) {
         vpn::stop_current();
@@ -310,18 +303,17 @@ impl Platform for Frame<'_, '_> {
     fn permission_granted(&self, name: &str) -> bool {
         self.granted(name)
     }
-    fn request_permission(&self, name: &str) -> bool {
-        self.start_request(Request::Permission(name.into(), false), "", "")
+    fn request_permissions(&self, names: &[&str]) -> std::result::Result<(), UiError> {
+        let names = names.iter().map(|&name| name.to_owned()).collect();
+        self.try_start_request(Request::Permission(names, false), "", "")
     }
     fn start_foreground(
         &self,
         kind: crate::ui::ServiceType,
         note: crate::ui::ForegroundNotification,
         worker: crate::ui::foreground::Worker,
-    ) -> bool {
+    ) -> std::result::Result<(), UiError> {
         self.launch_worker(kind, note, worker)
-            .map_err(|e| report(self.j.0, &e))
-            .is_ok()
     }
     fn stop_foreground(&self) {
         vpn::stop_worker();
@@ -339,8 +331,7 @@ impl Platform for Frame<'_, '_> {
             }
         }
     }
-    fn set_primary_clip(&self, text: &str) -> std::result::Result<(), crate::ui::UiError> {
-        use crate::ui::UiError;
+    fn set_primary_clip(&self, text: &str) -> std::result::Result<(), UiError> {
         let env = self.j.0;
         let main = match env.android_main_thread() {
             Ok(Some(main)) => main,
@@ -1057,14 +1048,27 @@ fn deliver(env: &Env<'_>, receiver: Obj, event: Event) -> Result<()> {
                 }
             }
             Event::Tick => match screen.take_response() {
-                Some(Response::PrepareVpn) if frame.start_request(Request::Vpn, "", "") => Update::None,
-                Some(Response::PrepareVpn) => app.vpn_permission(false, &ui),
+                Some(Response::PrepareVpn) => match frame.try_start_request(Request::Vpn, "", "") {
+                    Ok(()) => Update::None,
+                    Err(error) => {
+                        // No caller to return it to: log it, then tell the app.
+                        report(env, &error);
+                        app.vpn_permission(false, &ui)
+                    }
+                },
                 Some(Response::Vpn(granted)) => app.vpn_permission(granted, &ui),
                 Some(Response::Document(event)) => app.document(event, &ui),
                 Some(Response::Media(event)) => app.media_picked(event, &ui),
                 Some(Response::Text(text)) => app.text_edited(text, &ui),
-                Some(Response::Permission(name, granted)) => {
-                    app.permission(&name, granted && frame.granted(&name), &ui)
+                Some(Response::Permission(results)) => {
+                    let results: Vec<_> = results
+                        .into_iter()
+                        .map(|(name, granted)| {
+                            let granted = granted && frame.granted(&name);
+                            crate::ui::PermissionResult { name, granted }
+                        })
+                        .collect();
+                    app.request_permissions_result(&results, &ui)
                 }
                 None if app.tick_ms() > 0 => app.tick(&ui),
                 None => Update::None,

@@ -132,7 +132,9 @@ impl<S, T> Session<S, T> {
 }
 impl<S: Send + Sync + 'static, T: Send + 'static> Session<S, T> {
     /// Dispatches to the service's existing worker thread. No extra thread
-    /// or Activity reference. `None` means busy or not dispatched.
+    /// or Activity reference. [`UiError::ServiceRunning`](super::UiError::ServiceRunning)
+    /// while an earlier run's result is still unread; other errors are those of
+    /// [`Ui::start_foreground_service`](super::Ui::start_foreground_service).
     pub fn start(
         &self,
         ui: &super::Ui<'_>,
@@ -140,10 +142,10 @@ impl<S: Send + Sync + 'static, T: Send + 'static> Session<S, T> {
         note: ForegroundNotification,
         state: S,
         run: impl FnOnce(ForegroundService, Arc<S>) -> T + Send + 'static,
-    ) -> Option<Arc<S>> {
+    ) -> Result<Arc<S>, super::UiError> {
         let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if slot.is_some() {
-            return None;
+            return Err(super::UiError::ServiceRunning);
         }
         let shared = Arc::new(state);
         let worker = shared.clone();
@@ -153,13 +155,14 @@ impl<S: Send + Sync + 'static, T: Send + 'static> Session<S, T> {
             result,
         });
         drop(slot);
-        if ui.start_foreground_service(kind, note, move |service| {
+        match ui.start_foreground_service(kind, note, move |service| {
             let _ = tx.send(run(service, worker));
         }) {
-            Some(shared)
-        } else {
-            let _ = self.poll(&shared);
-            None
+            Ok(()) => Ok(shared),
+            Err(error) => {
+                let _ = self.poll(&shared);
+                Err(error)
+            }
         }
     }
 }

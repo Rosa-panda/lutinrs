@@ -79,7 +79,7 @@ another crate.
 | Pick a file, choose and read a document with the system file picker | `ui::Ui::open_document` `ui::App::document` `native::DocumentImport` | no storage permission; may be a pipe, read it on a worker |
 | Export, save a file where the user wants | `ui::Ui::create_document_from_file` `ui::App::document` | concrete MIME and file name, not a path; `Ok(())` starts the picker, notifies via `document`; outside `files_dir()` needs space for a private copy |
 | Save app data, private directory | `ui::Ui::files_dir` `native::AtomicAppFile` | |
-| Request a runtime permission, e.g. for notifications | `ui::Ui::request_permission` `ui::App::permission` | declare it in Cargo.toml too |
+| Request runtime permissions, e.g. for notifications | `ui::Ui::request_permissions` `ui::App::request_permissions_result` | declare them in Cargo.toml too |
 | Show an image | `ui::Bitmap` `ui::Node::image` | |
 | Decode an image, thumbnail | `native::NativeImageDecoder` | |
 | Copy, paste, share text with another app | `ui::Ui::set_primary_clip` `ui::Ui::primary_clip_text` `ui::Ui::send_text` | for user actions; check the `Result` of `set_primary_clip` |
@@ -136,7 +136,7 @@ another crate.
 | Plain blocking TCP connection that bypasses the VPN | `native::net_probe::Probe::connect_tcp` | feature `socket-io`, `INTERNET` |
 | Send text to another app for editing and get it back | `ui::Ui::edit_text_in` `ui::App::text_edited` | result arrives in `text_edited` |
 | Appear in the text selection menu, edit another app's text | `ui::Ui::process_text_intent` `ui::Ui::set_process_text_result` | `process_text = "menu label"` |
-| Open a system settings page | `ui::Ui::open_settings` | |
+| Open a system settings page | `ui::Ui::start_activity` | |
 | Server certificate chain, peer IP, resolution, TCP connect and TLS handshake timings | `network::inspect_tls` `network::TlsReport` | one connection on a worker thread, `INTERNET` |
 | HTTPS response status and download rate | `network::check_https` `network::WebMode` `network::WebReport` | one GET on a worker; pass `ctx.cancel_flag()`, `INTERNET` |
 | International domain names, IDN, parse HTTPS authority | `network::ascii_host` `network::ascii_https_url` `network::https_endpoint` | local conversion before DNS or TLS |
@@ -155,13 +155,15 @@ another crate.
 
 1. Every `App` callback runs on the main thread. Files, sockets and computation go
    in `Task::spawn(ui.waker(), ..)`. `Ui` cannot leave the callback.
-2. `ui.open_..`, `request_..` and `start_..` return whether the request was sent.
-   Only some have an `App` callback (`request_permission` -> `permission`,
-   `open_document` -> `document` after `true`, `create_document_from_file` and
-   `pick_images` -> `document` after `Ok` (an `Err` gets no callback), `pick_multiple_images` ->
-   `media_picked`, `prepare_vpn` -> `vpn_permission`). `open_settings` and `request_manage_external_storage` have none:
-   recheck in `App::resume`. `view_file` and `start_foreground_service` report only
-   the bool. Tell the user about `false`.
+2. `ui.open_..`, `request_..`, `start_..`, `pick_..`, `prepare_vpn`, `view_file` and
+   `send_text` return `Result<(), UiError>`: `Ok` means the request was sent, `Err`
+   says why not and no callback follows. Only some have an `App` callback
+   (`request_permissions` -> `request_permissions_result`, `open_document`,
+   `create_document_from_file` and `pick_images` -> `document`, `pick_multiple_images` ->
+   `media_picked`, `prepare_vpn` -> `vpn_permission`, `edit_text_in` -> `text_edited`).
+   `start_activity` and `request_manage_external_storage` have none: recheck in
+   `App::resume`. `view_file`, `send_text` and `start_foreground_service` have none
+   either. Show the user the `Err`; its text says what to change.
 3. Update your state first. Return `Update::Rebuild` to reconcile `view()`, or
    call `ui.set_text`, `ui.list_changed` or `ui.set_canvas` for a local update
    and return `Update::None`. The next rebuild uses your state again. Exception:

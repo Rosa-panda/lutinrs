@@ -355,8 +355,30 @@ pub enum UiError {
     InvalidDocumentMime,
     /// The proposed display name is empty, a path or a dot component.
     InvalidDocumentName,
-    /// The export source could not be opened as a readable regular file.
+    /// The file could not be opened as a readable regular file.
     DocumentSource { kind: std::io::ErrorKind },
+    /// [`Ui::request_permissions`] got no names, a repeated name, or one that is
+    /// not a dotted identifier such as `android.permission.CAMERA`.
+    InvalidPermissions,
+    /// Text for another app is longer than [`MAX_HANDOFF_TEXT`] UTF-16 units.
+    TextTooLong { maximum: usize },
+    /// [`Ui::start_activity`] got an empty action.
+    InvalidAction,
+    /// No installed app has an Activity for this Intent action.
+    ActivityNotFound { action: String },
+    /// The app does not hold this permission now.
+    PermissionRequired { name: &'static str },
+    /// [`Ui::view_file`] got a path that is not a regular file under
+    /// [`Ui::external_storage_directory`], or one in `Android/data` or `Android/obb`.
+    FileNotViewable,
+    /// A foreground service notification needs a title and a stop label.
+    InvalidNotification,
+    /// A service of this kind is already running.
+    ServiceRunning,
+    /// The [`VpnOptions`] do not describe a tunnel Android accepts.
+    InvalidVpnOptions,
+    /// The user has not allowed this app's VPN yet.
+    VpnNotPrepared,
     MissingResultActivity,
     NotResumed,
     RequestPending,
@@ -373,13 +395,53 @@ impl std::fmt::Display for UiError {
             Self::InvalidMediaSelection => f.write_str("The picker returned invalid or excess items; select the media again"),
             Self::InvalidDocumentMime => f.write_str("Supply one concrete MIME type such as text/plain, without wildcards or parameters"),
             Self::InvalidDocumentName => f.write_str("Supply a file name such as report.txt, not a path, an empty name, . or ..; omit NUL"),
-            Self::DocumentSource { kind } => write!(f, "Use an existing, readable regular file as the export source ({kind})"),
+            Self::DocumentSource { kind } => write!(f, "Use an existing, readable regular file ({kind})"),
+            Self::InvalidPermissions => f.write_str("Pass one or more distinct full permission names, such as android.permission.CAMERA"),
+            Self::TextTooLong { maximum } => write!(f, "Shorten the text to at most {maximum} UTF-16 units; Android cannot pass more to another app"),
+            Self::InvalidAction => f.write_str("Supply an Intent action such as android.settings.SECURITY_SETTINGS"),
+            Self::ActivityNotFound { action } => write!(f, "No installed app handles {action}; check the action or package name"),
+            Self::PermissionRequired { name } => write!(f, "Declare {name} in Cargo.toml and get the user's grant first"),
+            Self::FileNotViewable => f.write_str("Pass a regular file under Ui::external_storage_directory, outside Android/data and Android/obb"),
+            Self::InvalidNotification => f.write_str("Give the foreground notification a nonempty title and stop label"),
+            Self::ServiceRunning => f.write_str("Stop the running service (stop_foreground_service or stop_vpn) before starting another"),
+            Self::InvalidVpnOptions => f.write_str("Enable ipv4 or ipv6, use an mtu of at least 576 (1280 with ipv6), set only_apps or except_apps but not both, and keep addresses, routes and dns in enabled families with valid prefixes; if you list addresses, give each enabled family one"),
+            Self::VpnNotPrepared => f.write_str("Call Ui::prepare_vpn and wait for App::vpn_permission(true) before start_vpn"),
             Self::MissingResultActivity => f.write_str("Build with cargo lutinrs apk to receive Activity results"),
             Self::NotResumed => f.write_str("Wait for the Activity to resume before opening system UI"),
             Self::RequestPending => f.write_str("Wait for the pending Activity result before starting another request"),
             Self::WrongThread => f.write_str("Call this on the Android main thread, from an App callback"),
             Self::Platform { exception } => write!(f, "Android rejected the call: {exception}"),
             Self::Jni(error) => write!(f, "Android call failed: {error}"),
+        }
+    }
+}
+
+impl UiError {
+    /// A failed Android call. A pending Java exception is cleared and named,
+    /// so the caller can tell a refusal by Android from a broken JNI call.
+    pub(crate) fn from_android(env: &crate::raw::Env<'_>, error: crate::raw::Error) -> Self {
+        if error == crate::raw::Error::PendingException {
+            #[cfg(target_os = "android")]
+            if let Ok(Some(thrown)) = env.take_pending_exception() {
+                if let Some(thrown) = std::ptr::NonNull::new(thrown.as_raw()) {
+                    // SAFETY: `thrown` is a live local in this JNI frame.
+                    if let Ok(exception) = unsafe { env.object_class_name(thrown) } {
+                        return Self::Platform { exception };
+                    }
+                }
+            }
+            let _ = env.discard_pending_exception();
+        }
+        Self::Jni(error)
+    }
+    /// As [`Self::from_android`] for a call that starts an Activity for `action`.
+    #[cfg(target_os = "android")]
+    pub(crate) fn starting(env: &crate::raw::Env<'_>, error: crate::raw::Error, action: &str) -> Self {
+        match Self::from_android(env, error) {
+            Self::Platform { exception } if exception == "android.content.ActivityNotFoundException" => {
+                Self::ActivityNotFound { action: action.into() }
+            }
+            other => other,
         }
     }
 }
@@ -499,8 +561,40 @@ pub trait App: 'static {
     fn text_edited(&mut self, _text: Option<String>, _ui: &Ui<'_>) -> Update {
         Update::None
     }
-    /// Result of [`Ui::request_permission`], rechecked at delivery time.
+    /// Result of [`Ui::request_permissions`]: one entry per requested name, in
+    /// request order, each rechecked at delivery time. A dismissed dialog
+    /// reports every name as not granted. Its default calls the deprecated
+    /// [`App::permission`] once per entry, so apps that implement it keep working.
+    ///
+    /// ```
+    /// use lutin_android_bridge::ui::{App, Node, PermissionResult, Ui, Update};
+    /// struct Camera { allowed: bool }
+    /// impl App for Camera {
+    ///     fn view(&self) -> Node { Node::text(if self.allowed { "Ready" } else { "Camera off" }) }
+    ///     fn request_permissions_result(&mut self, results: &[PermissionResult], _: &Ui) -> Update {
+    ///         self.allowed = results.iter().all(|r| r.granted);
+    ///         Update::Rebuild
+    ///     }
+    /// }
+    /// ```
     #[doc(alias = "onRequestPermissionsResult")]
+    #[doc(alias = "permission")]
+    fn request_permissions_result(&mut self, results: &[PermissionResult], ui: &Ui<'_>) -> Update {
+        let mut update = Update::None;
+        for result in results {
+            #[allow(deprecated)]
+            let next = self.permission(&result.name, result.granted, ui);
+            update = match (update, next) {
+                (Update::Finish, _) | (_, Update::Finish) => Update::Finish,
+                (Update::Rebuild, _) | (_, Update::Rebuild) => Update::Rebuild,
+                _ => Update::None,
+            };
+        }
+        update
+    }
+    /// One permission from the deprecated single-name request. Implement
+    /// [`App::request_permissions_result`] instead.
+    #[deprecated(note = "implement App::request_permissions_result")]
     fn permission(&mut self, name: &str, granted: bool, ui: &Ui<'_>) -> Update {
         match name {
             MICROPHONE => self.microphone_permission(granted, ui),
@@ -646,18 +740,18 @@ mod no_platform {
     pub(super) struct NoPlatform;
     impl Platform for NoPlatform {
         fn shared_storage(&self) -> Option<std::path::PathBuf> { unreachable!() }
-        fn request_shared_storage(&self) -> bool { unreachable!() }
-        fn open_shared_file(&self, _: &FilePath) -> bool { unreachable!() }
-        fn open_document(&self, _: &str) -> bool { unreachable!() }
+        fn request_shared_storage(&self) -> Result<(), UiError> { unreachable!() }
+        fn open_shared_file(&self, _: &FilePath) -> Result<(), UiError> { unreachable!() }
+        fn open_document(&self, _: &str) -> Result<(), UiError> { unreachable!() }
         fn create_document_from_file(&self, _: &FilePath, _: &str, _: &str) -> Result<(), UiError> { unreachable!() }
-        fn request_vpn(&self) -> bool { unreachable!() }
-        fn start_vpn(&self, _: VpnOptions, _: vpn::Worker) -> bool { unreachable!() }
+        fn request_vpn(&self) -> Result<(), UiError> { unreachable!() }
+        fn start_vpn(&self, _: VpnOptions, _: vpn::Worker) -> Result<(), UiError> { unreachable!() }
         fn stop_vpn(&self) { unreachable!() }
         fn installed_apps(&self) -> Vec<ApplicationInfo> { unreachable!() }
         fn app_icon(&self, _: &str) -> Option<Bitmap> { unreachable!() }
         fn permission_granted(&self, _: &str) -> bool { unreachable!() }
-        fn request_permission(&self, _: &str) -> bool { unreachable!() }
-        fn start_foreground(&self, _: ServiceType, _: ForegroundNotification, _: foreground::Worker) -> bool { unreachable!() }
+        fn request_permissions(&self, _: &[&str]) -> Result<(), UiError> { unreachable!() }
+        fn start_foreground(&self, _: ServiceType, _: ForegroundNotification, _: foreground::Worker) -> Result<(), UiError> { unreachable!() }
         fn stop_foreground(&self) { unreachable!() }
         fn files_dir(&self) -> &FilePath { unreachable!() }
         fn read(&self, _: i32) -> Option<String> { unreachable!() }
@@ -677,6 +771,55 @@ fn create_document_rejects_bad_metadata_before_opening_the_source() {
     for name in ["", ".", "..", "a/b", "a\\b", "x\0y"] {
         assert_eq!(ui.create_document_from_file(source, "text/plain", name), Err(UiError::InvalidDocumentName));
     }
+}
+
+#[test]
+fn request_methods_reject_bad_arguments_before_reaching_android() {
+    let ui = Ui(&no_platform::NoPlatform);
+    assert_eq!(ui.request_permissions(&[]), Err(UiError::InvalidPermissions));
+    assert_eq!(ui.request_permissions(&[NOTIFICATIONS, ""]), Err(UiError::InvalidPermissions));
+    assert_eq!(ui.request_permissions(&[NOTIFICATIONS, NOTIFICATIONS]), Err(UiError::InvalidPermissions));
+    assert_eq!(ui.request_permissions(&["CAMERA"]), Err(UiError::InvalidPermissions));
+    assert_eq!(ui.start_activity(""), Err(UiError::InvalidAction));
+    let long = "x".repeat(MAX_HANDOFF_TEXT + 1);
+    let too_long = Err(UiError::TextTooLong { maximum: MAX_HANDOFF_TEXT });
+    assert_eq!(ui.edit_text_in("", "", &long), too_long);
+    assert_eq!(ui.set_process_text_result(&long), too_long);
+}
+
+#[test]
+#[allow(deprecated)]
+fn permission_results_reach_apps_that_only_implement_the_old_callback() {
+    #[derive(Default)]
+    struct Old(Vec<(String, bool)>);
+    impl App for Old {
+        fn view(&self) -> Node { Node::space() }
+        fn permission(&mut self, name: &str, granted: bool, _: &Ui) -> Update {
+            self.0.push((name.into(), granted));
+            if granted { Update::Rebuild } else { Update::None }
+        }
+    }
+    let ui = Ui(&no_platform::NoPlatform);
+    let mut app = Old::default();
+    let results = [
+        PermissionResult { name: NOTIFICATIONS.into(), granted: false },
+        PermissionResult { name: "android.permission.CAMERA".into(), granted: true },
+    ];
+    assert_eq!(app.request_permissions_result(&results, &ui), Update::Rebuild);
+    assert_eq!(app.0, [(NOTIFICATIONS.to_string(), false), ("android.permission.CAMERA".to_string(), true)]);
+    assert_eq!(app.request_permissions_result(&[], &ui), Update::None);
+    struct Mic(bool);
+    impl App for Mic {
+        fn view(&self) -> Node { Node::space() }
+        fn microphone_permission(&mut self, granted: bool, _: &Ui) -> Update {
+            self.0 = granted;
+            Update::Finish
+        }
+    }
+    let mut mic = Mic(false);
+    let granted = [PermissionResult { name: MICROPHONE.into(), granted: true }];
+    assert_eq!(mic.request_permissions_result(&granted, &ui), Update::Finish);
+    assert!(mic.0);
 }
 
 #[test]
@@ -717,9 +860,9 @@ fn named_and_integer_clicks_dispatch_once_and_preserve_the_update() {
 
 pub(crate) trait Platform {
     fn shared_storage(&self) -> Option<std::path::PathBuf>;
-    fn request_shared_storage(&self) -> bool;
-    fn open_shared_file(&self, path: &FilePath) -> bool;
-    fn open_document(&self, mime: &str) -> bool;
+    fn request_shared_storage(&self) -> Result<(), UiError>;
+    fn open_shared_file(&self, path: &FilePath) -> Result<(), UiError>;
+    fn open_document(&self, mime: &str) -> Result<(), UiError>;
     fn pick_images(&self, _media: VisualMediaType) -> Result<(), UiError> {
         Err(UiError::DeviceUnsupported { requires: "Android Photo Picker (API 33+)" })
     }
@@ -727,10 +870,16 @@ pub(crate) trait Platform {
         Err(UiError::DeviceUnsupported { requires: "ordered Android Photo Picker (API 35+)" })
     }
     fn create_document_from_file(&self, source: &FilePath, mime: &str, name: &str) -> Result<(), UiError>;
-    fn edit_text_in(&self, _package: &str, _label: &str, _text: &str) -> bool { false }
+    fn edit_text_in(&self, _package: &str, _label: &str, _text: &str) -> Result<(), UiError> {
+        Err(UiError::DeviceUnsupported { requires: "an Android Activity" })
+    }
     fn incoming_text(&self) -> Option<IncomingText> { None }
-    fn return_text(&self, _text: &str) -> bool { false }
-    fn open_settings(&self, _action: &str) -> bool { false }
+    fn return_text(&self, _text: &str) -> Result<(), UiError> {
+        Err(UiError::DeviceUnsupported { requires: "an Android Activity" })
+    }
+    fn open_settings(&self, _action: &str) -> Result<(), UiError> {
+        Err(UiError::DeviceUnsupported { requires: "an Android Activity" })
+    }
     fn notifier(&self) -> NotificationManager { NotificationManager::default() }
     fn network_current(&self) -> crate::network::Result<Option<crate::network::NetworkInfo>> {
         Err(crate::network::Error::Unsupported)
@@ -741,14 +890,14 @@ pub(crate) trait Platform {
     fn network_shared(&self) -> crate::network::Result<Vec<String>> {
         Err(crate::network::Error::Unsupported)
     }
-    fn request_vpn(&self) -> bool;
-    fn start_vpn(&self, options: VpnOptions, worker: vpn::Worker) -> bool;
+    fn request_vpn(&self) -> Result<(), UiError>;
+    fn start_vpn(&self, options: VpnOptions, worker: vpn::Worker) -> Result<(), UiError>;
     fn stop_vpn(&self);
     fn installed_apps(&self) -> Vec<ApplicationInfo>;
     fn app_icon(&self, package: &str) -> Option<Bitmap>;
     fn permission_granted(&self, name: &str) -> bool;
-    fn request_permission(&self, name: &str) -> bool;
-    fn start_foreground(&self, kind: ServiceType, note: ForegroundNotification, worker: foreground::Worker) -> bool;
+    fn request_permissions(&self, names: &[&str]) -> Result<(), UiError>;
+    fn start_foreground(&self, kind: ServiceType, note: ForegroundNotification, worker: foreground::Worker) -> Result<(), UiError>;
     fn stop_foreground(&self);
     fn files_dir(&self) -> &FilePath;
     fn read(&self, id: i32) -> Option<String>;
@@ -785,8 +934,24 @@ pub struct IncomingText {
     /// Package that waits for the result, as reported by Android.
     pub caller: Option<String>,
 }
+/// One entry of [`App::request_permissions_result`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PermissionResult {
+    /// The full name that was requested, such as `android.permission.CAMERA`.
+    pub name: String,
+    /// The app holds it now.
+    pub granted: bool,
+}
 /// Longest text for [`Ui::edit_text_in`] and [`Ui::set_process_text_result`], in UTF-16 units.
 pub const MAX_HANDOFF_TEXT: usize = 200_000;
+/// Binder transactions are limited to about 1 MB, two bytes per unit.
+fn fits_handoff(text: &str) -> Result<(), UiError> {
+    if text.encode_utf16().count() <= MAX_HANDOFF_TEXT {
+        Ok(())
+    } else {
+        Err(UiError::TextTooLong { maximum: MAX_HANDOFF_TEXT })
+    }
+}
 
 /// A scoped handle to the current Activity. Never send it to a worker.
 pub struct Ui<'a>(pub(crate) &'a dyn Platform);
@@ -795,7 +960,9 @@ impl Ui<'_> {
     /// [`App::text_edited`]. Uses Android's `ACTION_PROCESS_TEXT`, so any app that
     /// offers it works, across app UIDs and without a permission. `package` picks
     /// the app; empty lets the user choose. `label` is shown by apps built with
-    /// this library. False if nothing was opened or the text is too long.
+    /// this library. `Err` means nothing was opened and no callback follows:
+    /// [`UiError::TextTooLong`], [`UiError::ActivityNotFound`] when `package`
+    /// has no such screen, or the usual request errors.
     ///
     /// ```
     /// use lutin_android_bridge::ui::{App, Id, Node, Ui, Update};
@@ -803,7 +970,9 @@ impl Ui<'_> {
     /// impl App for Client {
     ///     fn view(&self) -> Node { Node::button(Id::new("edit"), &self.body) }
     ///     fn clicked(&mut self, _: Id, ui: &Ui) -> Update {
-    ///         ui.edit_text_in("com.example.editor", "Request body", &self.body);
+    ///         if let Err(e) = ui.edit_text_in("com.example.editor", "Request body", &self.body) {
+    ///             ui.toast(&e.to_string());
+    ///         }
     ///         Update::None
     ///     }
     ///     fn text_edited(&mut self, text: Option<String>, _: &Ui) -> Update {
@@ -813,7 +982,8 @@ impl Ui<'_> {
     /// }
     /// ```
     #[doc(alias = "activity result")]
-    pub fn edit_text_in(&self, package: &str, label: &str, text: &str) -> bool {
+    pub fn edit_text_in(&self, package: &str, label: &str, text: &str) -> Result<(), UiError> {
+        fits_handoff(text)?;
         self.0.edit_text_in(package, label, text)
     }
     /// The text this screen was opened with by another app, or by "process text"
@@ -832,27 +1002,41 @@ impl Ui<'_> {
     }
     /// Set the result for the waiting caller of [`process_text_intent`](Self::process_text_intent);
     /// it is delivered once this screen finishes ([`Update::Finish`]). Finishing
-    /// without calling this means canceled.
+    /// without calling this means canceled. [`UiError::TextTooLong`] above
+    /// [`MAX_HANDOFF_TEXT`].
     #[doc(alias = "return_text")]
-    pub fn set_process_text_result(&self, text: &str) -> bool {
+    #[doc(alias = "setResult")]
+    pub fn set_process_text_result(&self, text: &str) -> Result<(), UiError> {
+        fits_handoff(text)?;
         self.0.return_text(text)
     }
-    /// Renamed to [`Ui::set_process_text_result`].
-    #[deprecated(note = "renamed to Ui::set_process_text_result")]
+    /// Renamed to [`Ui::set_process_text_result`], which returns the reason.
+    #[deprecated(note = "use Ui::set_process_text_result and handle its Result<(), UiError>")]
     pub fn return_text(&self, text: &str) -> bool {
-        self.set_process_text_result(text)
+        self.set_process_text_result(text).is_ok()
     }
-    /// Start the Activity for an Intent action, usually a settings screen such
-    /// as `android.settings.SECURITY_SETTINGS` (`Settings.ACTION_*`). False if
-    /// no installed Activity handles the action.
-    pub fn open_settings(&self, action: &str) -> bool {
+    /// Start the Activity for an Intent action (`Context.startActivity`),
+    /// usually a settings screen such as `android.settings.SECURITY_SETTINGS`
+    /// (`Settings.ACTION_*`). There is no result callback: recheck state in
+    /// [`App::resume`]. [`UiError::ActivityNotFound`] if no installed app handles it.
+    #[doc(alias = "open_settings")]
+    #[doc(alias = "startActivity")]
+    pub fn start_activity(&self, action: &str) -> Result<(), UiError> {
+        if action.is_empty() {
+            return Err(UiError::InvalidAction);
+        }
         self.0.open_settings(action)
+    }
+    /// Renamed to [`Ui::start_activity`], which returns the reason.
+    #[deprecated(note = "use Ui::start_activity and handle its Result<(), UiError>")]
+    pub fn open_settings(&self, action: &str) -> bool {
+        self.start_activity(action).is_ok()
     }
     /// Open the system file picker to choose a document (`ACTION_OPEN_DOCUMENT`).
     ///
     /// Build with `cargo lutinrs apk`. No storage
-    /// permission or Cargo feature is needed. `false` means no request was
-    /// sent; `true` means wait for [`App::document`], including cancellation.
+    /// permission or Cargo feature is needed. `Err` means no request was
+    /// sent; `Ok(())` means wait for [`App::document`], including cancellation.
     /// [`DocumentEvent::Opened`] gives a display name, not a path. To read
     /// the file, move it to a worker and use [`native::DocumentImport`](crate::native::DocumentImport);
     /// the descriptor may be a pipe.
@@ -864,7 +1048,7 @@ impl Ui<'_> {
     /// impl App for Files {
     ///     fn view(&self) -> Node { Node::column(vec![Node::button(Id::new("pick"), "Choose file"), Node::text(&self.0)]) }
     ///     fn clicked(&mut self, _: Id, ui: &Ui<'_>) -> Update {
-    ///         if !ui.open_document("*/*") { self.0 = "Could not open picker".into(); }
+    ///         if let Err(e) = ui.open_document("*/*") { self.0 = e.to_string(); }
     ///         Update::Rebuild
     ///     }
     ///     fn document(&mut self, event: DocumentEvent, _: &Ui<'_>) -> Update {
@@ -881,7 +1065,7 @@ impl Ui<'_> {
     /// ```
     #[doc(alias = "ACTION_OPEN_DOCUMENT")]
     #[doc(alias = "file picker")]
-    pub fn open_document(&self, mime: &str) -> bool {
+    pub fn open_document(&self, mime: &str) -> Result<(), UiError> {
         self.0.open_document(mime)
     }
     /// Save a copy of a regular file where the user chooses (`ACTION_CREATE_DOCUMENT`).
@@ -932,20 +1116,24 @@ impl Ui<'_> {
     pub fn export_document(&self, source: &FilePath, mime: &str, suggested_name: &str) -> bool {
         self.create_document_from_file(source, mime, suggested_name).is_ok()
     }
-    /// Ask Android for VPN consent (`VpnService.prepare`). True means dispatched;
-    /// even an existing grant is delivered asynchronously through `App::vpn_permission`.
+    /// Ask Android for VPN consent (`VpnService.prepare`), first asking for
+    /// `POST_NOTIFICATIONS` if needed. `Ok(())` means dispatched; even an existing
+    /// grant is delivered asynchronously through [`App::vpn_permission`].
     #[doc(alias = "request_vpn")]
     #[doc(alias = "VpnService.prepare")]
-    pub fn prepare_vpn(&self) -> bool {
+    pub fn prepare_vpn(&self) -> Result<(), UiError> {
         self.0.request_vpn()
     }
-    /// Renamed to [`Ui::prepare_vpn`].
-    #[deprecated(note = "renamed to Ui::prepare_vpn")]
+    /// Renamed to [`Ui::prepare_vpn`], which returns the reason.
+    #[deprecated(note = "use Ui::prepare_vpn and handle its Result<(), UiError>")]
     pub fn request_vpn(&self) -> bool {
-        self.prepare_vpn()
+        self.prepare_vpn().is_ok()
     }
-    /// Starts a foreground service. The worker owns the tunnel until it returns.
-    pub fn start_vpn(&self, options: VpnOptions, on_tunnel: Box<dyn FnOnce(Tunnel) + Send>) -> bool {
+    /// Start the VPN foreground service. The worker owns the tunnel until it returns.
+    /// [`UiError::VpnNotPrepared`] before [`App::vpn_permission`] reported `true`,
+    /// [`UiError::InvalidVpnOptions`], [`UiError::ServiceRunning`] or [`UiError::NotResumed`].
+    #[doc(alias = "VpnService.Builder")]
+    pub fn start_vpn(&self, options: VpnOptions, on_tunnel: Box<dyn FnOnce(Tunnel) + Send>) -> Result<(), UiError> {
         self.0.start_vpn(options, on_tunnel)
     }
     pub fn stop_vpn(&self) {
@@ -981,6 +1169,9 @@ impl Ui<'_> {
     }
     /// Start a user-visible worker. Declare the matching `foreground_services`
     /// type in the APK and obtain notification and type-specific permissions first.
+    /// `Ok(())` means the service was asked to start and the worker will run.
+    /// [`UiError::ServiceRunning`], [`UiError::InvalidNotification`] or
+    /// [`UiError::NotResumed`] mean it was not.
     #[doc(alias = "start_foreground")]
     #[doc(alias = "startForegroundService")]
     pub fn start_foreground_service(
@@ -988,18 +1179,18 @@ impl Ui<'_> {
         kind: ServiceType,
         notification: ForegroundNotification,
         worker: impl FnOnce(ForegroundService) + Send + 'static,
-    ) -> bool {
+    ) -> Result<(), UiError> {
         self.0.start_foreground(kind, notification, Box::new(worker))
     }
-    /// Renamed to [`Ui::start_foreground_service`].
-    #[deprecated(note = "renamed to Ui::start_foreground_service")]
+    /// Renamed to [`Ui::start_foreground_service`], which returns the reason.
+    #[deprecated(note = "use Ui::start_foreground_service and handle its Result<(), UiError>")]
     pub fn start_foreground(
         &self,
         kind: ServiceType,
         notification: ForegroundNotification,
         worker: impl FnOnce(ForegroundService) + Send + 'static,
     ) -> bool {
-        self.start_foreground_service(kind, notification, worker)
+        self.start_foreground_service(kind, notification, worker).is_ok()
     }
     /// Stop the service started by [`Ui::start_foreground_service`].
     #[doc(alias = "stop_foreground")]
@@ -1022,21 +1213,45 @@ impl Ui<'_> {
     pub fn permission_granted(&self, name: &str) -> bool {
         self.check_self_permission(name)
     }
-    /// Request one Android runtime permission with `Activity.requestPermissions`.
-    /// Declare its full `name` under `[[package.metadata.android.uses_permission]]`
-    /// in Cargo.toml and build with `cargo lutinrs apk`. Check [`Ui::check_self_permission`]
-    /// first. `false` means no request was sent; `true` means wait for
-    /// [`App::permission`], not that access was granted. See [`Ui::notify`] for an example.
+    /// Request Android runtime permissions in one system dialog
+    /// (`Activity.requestPermissions`). Declare each full name under
+    /// `[[package.metadata.android.uses_permission]]` in Cargo.toml and build
+    /// with `cargo lutinrs apk`. Check [`Ui::check_self_permission`] first.
+    /// `Err` means no request was sent and no callback follows; `Ok(())` means
+    /// wait for [`App::request_permissions_result`], not that access was granted.
+    /// If every permission is already held, the result still arrives there.
+    /// See [`Ui::notify`] for an example.
     #[doc(alias = "requestPermissions")]
+    #[doc(alias = "request_permission")]
+    pub fn request_permissions(&self, names: &[&str]) -> Result<(), UiError> {
+        // Android rejects the same name twice and names that are not dotted
+        // identifiers; say so here instead of as a JNI failure.
+        let dotted = |name: &str| {
+            name.contains('.')
+                && name.split('.').all(|part| {
+                    let mut bytes = part.bytes();
+                    bytes.next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+                        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                })
+        };
+        let repeated = names.iter().enumerate().any(|(i, name)| names[..i].contains(name));
+        if names.is_empty() || repeated || !names.iter().all(|name| dotted(name)) {
+            return Err(UiError::InvalidPermissions);
+        }
+        self.0.request_permissions(names)
+    }
+    /// Replaced by [`Ui::request_permissions`], which takes several names and
+    /// returns the reason.
+    #[deprecated(note = "use Ui::request_permissions with a one-name slice and handle its Result<(), UiError>")]
     pub fn request_permission(&self, name: &str) -> bool {
-        self.0.request_permission(name)
+        self.request_permissions(&[name]).is_ok()
     }
     pub fn microphone_granted(&self) -> bool {
         self.check_self_permission(MICROPHONE)
     }
     /// Request `RECORD_AUDIO`. Does not start capture.
-    pub fn request_microphone(&self) -> bool {
-        self.request_permission(MICROPHONE)
+    pub fn request_microphone(&self) -> Result<(), UiError> {
+        self.request_permissions(&[MICROPHONE])
     }
     /// Primary shared storage only if Android currently grants all-files management.
     #[doc(alias = "shared_storage")]
@@ -1049,31 +1264,35 @@ impl Ui<'_> {
     pub fn shared_storage(&self) -> Option<std::path::PathBuf> {
         self.external_storage_directory()
     }
-    /// Open the app-specific Settings page. This does NOT grant access.
+    /// Open the app-specific Settings page where the user allows all-files
+    /// access. This does NOT grant it and has no callback: check
+    /// [`Ui::external_storage_directory`] in [`App::resume`].
     #[doc(alias = "request_shared_storage")]
     #[doc(alias = "MANAGE_EXTERNAL_STORAGE")]
-    pub fn request_manage_external_storage(&self) -> bool {
+    pub fn request_manage_external_storage(&self) -> Result<(), UiError> {
         self.0.request_shared_storage()
     }
-    /// Renamed to [`Ui::request_manage_external_storage`].
-    #[deprecated(note = "renamed to Ui::request_manage_external_storage")]
+    /// Renamed to [`Ui::request_manage_external_storage`], which returns the reason.
+    #[deprecated(note = "use Ui::request_manage_external_storage and handle its Result<(), UiError>")]
     pub fn request_shared_storage(&self) -> bool {
-        self.request_manage_external_storage()
+        self.request_manage_external_storage().is_ok()
     }
     /// Open a shared file in another app's viewer (`ACTION_VIEW`), read-only.
     /// Requires `MANAGE_EXTERNAL_STORAGE` declared and granted, and a
     /// regular file under [`Ui::external_storage_directory`]. Build with `cargo lutinrs apk`.
-    /// `true` means launched; there is no result callback. To let the user
-    /// choose a file for this app instead, use [`Ui::open_document`].
+    /// `Ok(())` means launched; there is no result callback.
+    /// [`UiError::PermissionRequired`] without the grant, [`UiError::FileNotViewable`]
+    /// for another path, [`UiError::ActivityNotFound`] if no app views this type.
+    /// To let the user choose a file for this app instead, use [`Ui::open_document`].
     #[doc(alias = "ACTION_VIEW")]
     #[doc(alias = "open_shared_file")]
-    pub fn view_file(&self, path: &FilePath) -> bool {
+    pub fn view_file(&self, path: &FilePath) -> Result<(), UiError> {
         self.0.open_shared_file(path)
     }
-    /// Renamed to [`Ui::view_file`].
-    #[deprecated(note = "renamed to Ui::view_file")]
+    /// Renamed to [`Ui::view_file`], which returns the reason.
+    #[deprecated(note = "use Ui::view_file and handle its Result<(), UiError>")]
     pub fn open_shared_file(&self, path: &FilePath) -> bool {
-        self.view_file(path)
+        self.view_file(path).is_ok()
     }
     /// Open the system Photo Picker for one image or video.
     ///

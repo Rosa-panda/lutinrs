@@ -42,17 +42,17 @@ with the developer's keystore from `CARGO_APK_RELEASE_KEYSTORE` and
 |---|---|---|
 | App, screen, clicks | `ui::App` `ui::Node` `ui::Id` `ui::App::clicked` `ui_app!` | `impl App for S { fn view(&self) -> Node {..} fn clicked(&mut self, id: Id, ui: &Ui) -> Update {..} }` then `ui_app!(S);`. Use `Id::new("save")` for named controls. Only `view` is required; bare integers use `click(i32)` |
 | Background task, progress, cancel | `task::Task::spawn` `task::TaskContext::canceled` `ui::App::wake` | `Task::spawn(ui.waker(), move \|ctx\| work(ctx))` |
-| Pick a file | `ui::Ui::open_document` `ui::App::document` `native::DocumentImport` | `ui.open_document("*/*")`; only `true` gets a callback. No storage permission; read the file on a worker. The name is not a path |
+| Pick a file | `ui::Ui::open_document` `ui::App::document` `native::DocumentImport` | `ui.open_document("*/*")`; only `Ok` gets a callback. No storage permission; read the file on a worker. The name is not a path |
 | Pick a photo or video (Photo Picker) | `ui::Ui::pick_images` `ui::VisualMediaType` `ui::App::document` | `ui.pick_images(VisualMediaType::ImageOnly)?`; `Ok` means sent, result in `App::document` (`Opened`, `Canceled`, `Failed`); an `Err` gets no callback. single selection, no storage permission |
 | Pick several photos or videos in order | `ui::Ui::pick_multiple_images` `ui::App::media_picked` `ui::PickedMedia::open` | `ui.pick_multiple_images(VisualMediaType::ImageAndVideo, 10)?`; `max_items` is 2..=device limit; result in `App::media_picked` (`Selected(Vec<PickedMedia>)` in selection order, never empty, even for one item; `Canceled`; `Failed`). Move the items to a worker and `open()` one at a time; an item is not a path and its access is not kept. no storage permission |
 | Save a file where the user chooses | `ui::Ui::create_document_from_file` `ui::App::document` `ui::UiError` | `ui.create_document_from_file(path, "text/plain", "a.txt")`; `Err` gets no callback. On `Ok(())` keep the source unchanged until `App::document` (`Exported`, `Canceled`, `Failed`) |
 | Private files, atomic save | `ui::Ui::files_dir` `native::AtomicAppFile::save` | `AtomicAppFile::save(&dir, "state.json", &bytes)` |
 | Small settings | `ui::Ui::preference` `ui::Ui::set_preference` | `ui.set_preference("theme", Some("dark"))` |
-| Runtime permission | `ui::Ui::check_self_permission` `ui::Ui::request_permission` `ui::App::permission` | Check first, then `ui.request_permission(name)`; `true` means dispatched, not granted |
+| Runtime permission | `ui::Ui::check_self_permission` `ui::Ui::request_permissions` `ui::App::request_permissions_result` | Check first, then `ui.request_permissions(&[name])`; `Ok` means dispatched, not granted |
 | Notification | `ui::Ui::notify` `ui::Ui::notification_manager` `ui::NotificationManager::cancel` | `ui.notify(1, "updates", "Title", "Text")`; declare and request `POST_NOTIFICATIONS` |
 | Foreground service | `ui::Ui::start_foreground_service` `ui::foreground::Session` | `ui.start_foreground_service(ServiceType::DataSync, note, move \|svc\| ..)` |
 | Clipboard, share text | `ui::Ui::set_primary_clip` `ui::Ui::primary_clip_text` `ui::Ui::send_text` | `ui.send_text("hello")` |
-| Open a settings screen | `ui::Ui::open_settings` `ui::App::resume` | `ui.open_settings("android.settings.SECURITY_SETTINGS")`; no result callback, recheck state in `App::resume` |
+| Open a settings screen | `ui::Ui::start_activity` `ui::App::resume` | `ui.start_activity("android.settings.SECURITY_SETTINGS")`; no result callback, recheck state in `App::resume` |
 | Open a shared-storage file in another app | `ui::Ui::view_file` `ui::Ui::external_storage_directory` | needs `MANAGE_EXTERNAL_STORAGE` in Cargo.toml (`cargo lutinrs apk` then adds the viewer provider) and the user's grant; `path` must be under `ui.external_storage_directory()`, not `files_dir()`; returns whether a viewer started, no callback |
 | Back key, pages | `ui::App::back` `ui::Node::key` | return `Update::Rebuild` after changing page state |
 | Network state | `network::active_network` `network::register_default_network_callback` | `network::active_network(ui)` |
@@ -78,13 +78,15 @@ access. It is not in your training data.
 - Find items with `cargo api <purpose>`; read one with `cargo api <path>`.
 - App callbacks run on the main thread; files, sockets and computation go in
   `task::Task::spawn(ui.waker(), ..)`.
-- `ui.request_..`, `open_..`, `start_..` return whether the call was sent, not
-  the result. Where the result goes differs, so check `cargo api` for each:
-  `request_permission` -> `App::permission`, `open_document` (after `true`),
-  `create_document_from_file` and `pick_images` (after `Ok`; an `Err` gets no callback)
-  -> `App::document`, `pick_multiple_images` -> `App::media_picked`, `prepare_vpn` -> `App::vpn_permission`;
-  `open_settings` and `request_manage_external_storage` have no callback (recheck in
-  `App::resume`); `view_file` and `start_foreground_service` report only the bool.
+- `ui.request_..`, `open_..`, `start_..`, `pick_..`, `prepare_vpn`, `view_file`
+  and `send_text` return `Result<(), UiError>`: `Ok` means the call was sent, not
+  the result; `Err` says why not, and no callback follows. Where the result goes
+  differs, so check `cargo api` for each: `request_permissions` ->
+  `App::request_permissions_result`, `open_document`, `create_document_from_file`
+  and `pick_images` -> `App::document`, `pick_multiple_images` -> `App::media_picked`,
+  `prepare_vpn` -> `App::vpn_permission`, `edit_text_in` -> `App::text_edited`;
+  `start_activity` and `request_manage_external_storage` have no callback (recheck in
+  `App::resume`); `view_file`, `send_text` and `start_foreground_service` have none.
 - Declare permissions and services under `[package.metadata.android]` in
   Cargo.toml, then request them at run time. Build with `cargo lutinrs apk`.
   Android's automatic backup applies unless `allow_backup = false` is set there.
