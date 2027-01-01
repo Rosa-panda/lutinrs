@@ -558,8 +558,13 @@ impl std::error::Error for SensorError {}
 /// short one, says nothing about what is left, and 0 means either "socket
 /// empty" or "a packet of only additional info". Callers read with room for
 /// a whole packet ([`DRAIN_BATCH`] events) so nothing stays buffered, and only
-/// a 0 read followed by `has_events() == 0` (nothing on the socket) counts as
-/// empty. Reaching the bound is an error, never taken as empty.
+/// a 0 read with nothing on the socket counts as empty. `has_events` is
+/// `ASensorEventQueue_hasEvents`: 1 means data is waiting. Android 15 returns
+/// -1, not 0, for an idle socket (it returns -1 whenever `revents` is not
+/// exactly POLLIN, including 0), so both 0 and -1 mean nothing to read; a
+/// hung-up socket also reads -1 and cannot deliver stale events either. Any
+/// other negative value is `-errno` from poll. Reaching the bound is an
+/// error, never taken as empty.
 pub(crate) fn drain_until_empty(
     mut read: impl FnMut() -> isize, mut has_events: impl FnMut() -> i32,
 ) -> Result<(), SensorError> {
@@ -567,7 +572,7 @@ pub(crate) fn drain_until_empty(
     for _ in 0..DRAIN_READS {
         match read() {
             0 => match has_events() {
-                0 => return Ok(()),
+                0 | -1 => return Ok(()),
                 1 => {}
                 code => return Err(SensorError::Native { operation: "ASensorEventQueue_hasEvents", code }),
             },
@@ -599,19 +604,21 @@ mod tests {
         // Two short packets, then an empty socket: all three reads happen.
         let mut reads = vec![0, 1, 1].into_iter().rev();
         let mut calls = 0;
-        assert!(drain_until_empty(|| { calls += 1; reads.next().unwrap() }, || 0).is_ok());
+        assert!(drain_until_empty(|| { calls += 1; reads.next().unwrap() }, || -1).is_ok());
         assert_eq!(calls, 3, "a short read is not an empty queue");
+        // Android 15 reports an idle socket as -1; 0 is accepted too.
+        assert!(drain_until_empty(|| 0, || 0).is_ok());
         // A packet of only additional info reads as 0 while more packets wait.
         let mut reads = vec![0, 2, 0].into_iter().rev();
-        let mut socket = vec![0, 1].into_iter().rev();
+        let mut socket = vec![-1, 1].into_iter().rev();
         let mut calls = 0;
         assert!(drain_until_empty(|| { calls += 1; reads.next().unwrap() }, || socket.next().unwrap()).is_ok());
         assert_eq!(calls, 3, "a filtered packet is not an empty queue");
         // Errors from either call are reported.
         assert!(matches!(drain_until_empty(|| -22, || 0), Err(SensorError::Native { code: -22, .. })));
         assert!(matches!(
-            drain_until_empty(|| 0, || -1),
-            Err(SensorError::Native { operation: "ASensorEventQueue_hasEvents", code: -1 })
+            drain_until_empty(|| 0, || -4),
+            Err(SensorError::Native { operation: "ASensorEventQueue_hasEvents", code: -4 })
         ));
         // A queue that never empties is an error, not success.
         assert!(matches!(drain_until_empty(|| 32, || 1), Err(SensorError::Native { code: -16, .. })));
