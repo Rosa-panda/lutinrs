@@ -31,7 +31,7 @@
 #![cfg_attr(not(target_os="android"),allow(dead_code))]
 use super::{Align, Kind, Node};
 use std::rc::Rc;
-#[path="widget_svg.rs"] pub(crate) mod svg;
+pub(crate) mod svg;
 pub use svg::Path;
 #[derive(Clone,Copy,Debug,PartialEq)]
 pub enum Paint { Fill(u32), Stroke { color:u32, width:f32 } }

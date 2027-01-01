@@ -227,7 +227,6 @@ fn flatten_rich_spans(spans: &[Span]) -> String {
 }
 
 #[cfg(any(target_os = "android", test))]
-#[path = "raw/widget_diff.rs"]
 pub(crate) mod diff;
 // A repeated touch callback usually targets the same live declaration.
 // Its mount owns the memo, so replacing that declaration cannot reuse it.
@@ -270,39 +269,31 @@ fn pointer_memo_reuses_one_id_and_never_survives_a_new_mount() {
 }
 
 #[cfg(any(target_os = "android", test))]
-#[path = "raw/widget_outline.rs"]
 pub(crate) mod outline;
 
 #[cfg(any(target_os = "android", test))]
-#[path = "raw/widget_utf16.rs"]
 pub(crate) mod utf16;
 
-#[path = "raw/widget_canvas.rs"]
 pub mod vector;
 pub use vector::{Canvas, Paint, Path, Pointer, PointerPhase};
-#[path = "raw/widget_viewport.rs"]
 mod viewport;
 pub use viewport::TimelineViewport;
 #[cfg(any(target_os = "android", test))]
-#[path = "raw/widget_subtitles.rs"]
 mod subtitles;
 #[cfg(target_os = "android")]
 pub use subtitles::SubtitleOverlay;
 #[cfg(target_os = "android")]
 pub use crate::raw::android::CaptionStyle;
-#[path = "raw/ui_services.rs"]
 pub(crate) mod services;
 pub use services::NotificationManager;
 #[allow(deprecated)]
 pub use services::Notifier;
 pub use crate::raw::android::{AppInfo, HapticFeedback, VisualMediaType};
-#[path = "raw/vpn_foreground.rs"]
 pub mod foreground;
 pub use foreground::{ForegroundNotification, ForegroundService, ServiceState, ServiceType};
 pub const MICROPHONE: &str = "android.permission.RECORD_AUDIO";
 pub const NOTIFICATIONS: &str = "android.permission.POST_NOTIFICATIONS";
 
-#[path = "raw/vpn.rs"]
 pub mod vpn;
 pub use vpn::{AppOwner, ApplicationInfo, Tunnel, TunnelNetwork, VpnOptions, VpnState};
 #[allow(deprecated)]

@@ -13,11 +13,11 @@ use std::{
         Arc, Mutex,
     },
 };
-#[path = "network_tls.rs"]
+#[path = "android_tls.rs"]
 mod tls;
-#[path = "network_web.rs"]
+#[path = "android_web.rs"]
 mod web;
-#[path = "tls_engine.rs"]
+#[path = "../tls/engine.rs"]
 pub(crate) mod tls_engine;
 pub(crate) use tls::inspect_tls;
 

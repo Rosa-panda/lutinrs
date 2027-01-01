@@ -729,9 +729,7 @@ pub(crate) fn is_redirect(status: u16) -> bool {
 }
 
 #[cfg(any(target_os = "android", test))]
-#[path = "network_response.rs"]
 pub(crate) mod response;
-#[path = "network_http.rs"]
 mod http;
 pub use http::{HttpRequest, HttpResponse, HTTP_RESPONSE_LIMIT};
 

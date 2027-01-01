@@ -553,6 +553,7 @@ pub use java_bitmap::{AppBitmapError, AppBitmapRgbaRows, AppBitmapRgbaRowsMut};
 pub use widgets::caption_bitmap::{CaptionBitmap, CaptionError, CaptionStyle};
 // Exercise the size limits on the host without the Android JNI adapter.
 #[cfg(all(test, not(target_os = "android")))]
+#[path = "../ui/android/caption_bitmap.rs"]
 mod caption_bitmap;
 #[cfg(target_os = "android")]
 mod visual_media_thumbnail;
@@ -577,10 +578,13 @@ mod java_surface_texture;
 pub use java_surface_texture::AppSurfaceTextureProducer;
 
 #[cfg(any(target_os = "android", test))]
+#[path = "../ui/android/row_layout.rs"]
 mod widget_row_layout;
 #[cfg(any(target_os = "android", test))]
+#[path = "../ui/android/list_count.rs"]
 mod widget_list_count;
 #[cfg(target_os = "android")]
+#[path = "../ui/android/widgets.rs"]
 mod widgets;
 #[cfg(target_os = "android")]
 pub(crate) use widgets::network::{inspect_tls, tls_engine};

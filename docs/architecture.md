@@ -29,13 +29,13 @@ Dependencies only point downward: public layer → `native` → `raw` → genera
 
 - `native` uses `raw` only to get JNI handles (`src/native/activity.rs` uses `raw::Env`/`raw::Vm`,
   `src/native/atomic_file.rs` uses `raw::android::AssetRegion`).
-- `raw` and `native` must not refer to public-layer types. The existing exception is the Android implementation of `ui`: `src/raw/widgets.rs`,
-  `src/raw/widget_*.rs`, `src/raw/ui_services.rs`, `src/raw/vpn_android.rs` are physically in `raw/`
-  (`src/ui.rs` pulls some of them in with `#[path]`) but logically belong to `ui`. The plan is to move them to `src/ui/android/` without changing behavior.
-- The Android implementation of `network` is in `src/raw/network_web.rs` `src/raw/network_tls.rs`, and that of `tls` in
-  `src/raw/tls_engine.rs`; as above, they belong to their respective public modules.
+- `raw` and `native` must not refer to public-layer types. A public module's own Android implementation lives in that module's
+  directory, not in `raw/`: `ui` in `src/ui/android/` (`widgets.rs` is the entry point; `src/raw/android.rs` still loads it with
+  `#[path]`, so its crate path is `raw::android::widgets`), `network` in `src/network/android.rs` `src/network/android_web.rs`
+  `src/network/android_tls.rs`, and `tls` in `src/tls/engine.rs`. The platform-neutral parts of `ui` sit beside `src/ui.rs`
+  in `src/ui/` (`diff.rs`, `vector.rs`, `services.rs`, `foreground.rs`, `vpn.rs` and others).
 - Between the Android and host implementations of `ui` there is only one seam: the crate-internal `Platform` trait (`src/ui.rs`).
-  The Android implementation is `impl Platform for Frame` in `src/raw/widgets.rs`; host tests use a fake implementation.
+  The Android implementation is `impl Platform for Frame` in `src/ui/android/widgets.rs`; host tests use a fake implementation.
 
 Where new code goes: calls into a Java class → `src/raw/<capability>.rs`; calls into the NDK/kernel → `src/native/<capability>.rs`;
 entry points the AI uses directly → the public layer (`ui::Ui` methods, `ui::App` callbacks or module functions), which call into the two layers below.
@@ -159,7 +159,7 @@ Rules (new code follows them):
 4. A request method returns `Result<(), UiError>`: `Ok` means dispatched and the result arrives in a callback (if it has
    one); `Err` means not dispatched, no callback follows, and the variant says what to change. Plain queries may still
    return `bool`.
-5. Panics do not cross the JNI boundary: callback entry points use `catch_unwind` (`src/raw/widget_actions.rs` and others); a user callback panic
+5. Panics do not cross the JNI boundary: callback entry points use `catch_unwind` (`src/ui/android/actions.rs` and others); a user callback panic
    fails only that one operation (example: a `native::tun_relay::RelayHost` callback panic fails only that flow).
 
 ## 4. Lifecycle and threads
@@ -199,14 +199,14 @@ Planned features (grouped by capability; sizes are current line counts):
 | Feature | Modules | Size |
 |---|---|---|
 | Always on (no feature) | `task` `history`, the JNI core of `raw`, the generation layer, the file/time/Looper basics of `native` | — |
-| `ui` (default) | `ui`, `src/raw/widget*.rs`, `src/raw/ui_services.rs`; also the general foreground service (`ui::foreground`) and the installed-app list (`ui::InstalledApp`, `ui::AppOwner`) once they move out of `vpn*.rs` (step 3) | About 14k lines |
+| `ui` (default) | `ui`, `src/ui/`, `src/ui/android/`; also the general foreground service (`ui::foreground`) and the installed-app list (`ui::InstalledApp`, `ui::AppOwner`) once they move out of the VPN files (step 3) | About 14k lines |
 | `network` (default) | `network`, `tls`, `src/raw/network_*.rs` | About 2k lines |
 | `audio` (default) | `audio` | About 5k lines |
 | `media-codec` (exists) | AAC/AVC/MP4, `native::CameraRecording`, YUV | About 6k+ lines |
 | `camera` | Metadata and planning in `src/native/camera_*.rs` | About 4.5k lines |
 | `graphics` | EGL, SurfaceControl, HardwareBuffer, Choreographer; `vulkan` (exists) sits under it | — |
 | `socket-io` (exists, renamed to `net-tools`) | `native::net_probe`, network interfaces, datagram timestamps | About 2k lines |
-| `vpn` | `ui::vpn` (`Tunnel`, `VpnOptions`, `VpnState`), the VpnService parts of `src/raw/vpn*.rs`, `native::tun_relay`; depends on `net-tools` | About 6k lines |
+| `vpn` | `ui::vpn` (`Tunnel`, `VpnOptions`, `VpnState`), the VpnService parts of `src/ui/vpn.rs` and `src/ui/android/vpn*.rs`, `native::tun_relay`; depends on `net-tools` | About 6k lines |
 | `root` | `native::root`; depends on `net-tools` | About 2.7k lines |
 | `telecom` | `telecom`, `src/raw/voip*.rs` | About 3.8k lines |
 | `body-review` | `native::body_review` | About 400 lines |
@@ -230,14 +230,14 @@ Migration order (one PR per step; CI builds `--no-default-features`, each featur
 1. Add only the feature names, without `cfg` (empty aliases), so docs and `cargo api` can show them first.
 2. Leaf modules get `cfg` first: `root`, `body-review`, `telecom` (nothing depends on them).
 3. `vpn`; rename `socket-io` to `net-tools` (the old name stays as an alias for one release). Before the `cfg`, move out what
-   is not VPN: the foreground service (`src/raw/vpn_foreground.rs`, the service intent and notification code in
-   `src/raw/vpn_notification.rs`) and the installed-app list (`ApplicationInfo` and `AppOwner` in `src/raw/vpn.rs`,
-   `src/raw/vpn_apps.rs`). Today `ui.rs` re-exports them and `Ui::start_foreground_service` / `Ui::installed_applications` use them,
+   is not VPN: the foreground service (`src/ui/foreground.rs`, the service intent and notification code in
+   `src/ui/android/vpn_notification.rs`) and the installed-app list (`ApplicationInfo` and `AppOwner` in `src/ui/vpn.rs`,
+   `src/ui/android/vpn_apps.rs`). Today `ui.rs` re-exports them and `Ui::start_foreground_service` / `Ui::installed_applications` use them,
    so they stay in `ui`. Acceptance for this step: the starter template with only `ui` enabled still builds and runs a
    plain foreground service and lists installed apps on Android, without turning on `vpn`.
 4. `camera`, `graphics` (`vulkan` moves under `graphics`).
 5. `audio`, `network`.
-6. `ui` last (first move `src/raw/widget*.rs` into `src/ui/android/`, see section 1).
+6. `ui` last (its Android files are already in `src/ui/android/`, see section 1).
 7. Change `min_sdk_version` / `--min-api` in the generated template, examples and CI from 26 to 35, and delete the API < 35 branches. Done for the template, examples, validation scripts and library code; the CI workflow change is listed for the local maintainer.
 
 ## 6. Steps for adding a capability
@@ -249,10 +249,10 @@ Template: `src/raw/haptic_support.rs` + `examples/runnable/src/haptic_support_fi
    `src/native/<capability>.rs`, `pub use` it in `src/native/mod.rs`. Name it per section 2, write errors per section 3.
    Write only the API 35+ path; a missing capability returns `DeviceUnsupported`.
 2. **Public entry point**: methods the AI uses go on `ui::Ui` (add a method to `Platform`, with a default implementation for the host and
-   the Android implementation in `src/raw/widgets.rs`); async results get a `ui::App` callback; background capabilities get module functions, called on
+   the Android implementation in `src/ui/android/widgets.rs`); async results get a `ui::App` callback; background capabilities get module functions, called on
    a worker.
 3. **When a Java callback is needed**, write no Java; generate DEX from Rust:
-   - Single-method listener: `Jni::listener` in `src/raw/widgets.rs` (example: `dev.lutinrs.ui.Press` implements
+   - Single-method listener: `Jni::listener` in `src/ui/android/widgets.rs` (example: `dev.lutinrs.ui.Press` implements
      `View$OnClickListener`).
    - Reusable callback class: follow `src/preferences_listener_dex.rs`, write `*_spec` and
      `raw::Env::bind_*_class`, which call `binding::bind_embedded` internally.

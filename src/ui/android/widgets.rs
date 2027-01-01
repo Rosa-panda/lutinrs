@@ -445,37 +445,37 @@ impl Platform for Frame<'_, '_> {
     }
 }
 
-#[path = "widget_actions.rs"]
+#[path = "actions.rs"]
 mod actions;
-#[path = "widget_draw.rs"]
+#[path = "draw.rs"]
 mod draw;
 #[path = "caption_bitmap.rs"]
 pub(super) mod caption_bitmap;
-#[path = "widget_text.rs"]
+#[path = "text.rs"]
 mod text;
-#[path = "widget_drag.rs"]
+#[path = "drag.rs"]
 mod drag;
-#[path = "widget_ime.rs"]
+#[path = "ime.rs"]
 mod ime;
-#[path = "widget_layout.rs"]
+#[path = "layout.rs"]
 mod layout;
-#[path = "widget_list.rs"]
+#[path = "list.rs"]
 mod list;
-#[path = "widget_wake.rs"]
+#[path = "wake.rs"]
 mod wake;
-#[path = "widget_notify.rs"]
+#[path = "notify.rs"]
 mod notify;
-#[path = "widget_remote.rs"]
+#[path = "remote.rs"]
 mod remote;
-#[path = "widget_results.rs"]
+#[path = "results.rs"]
 mod results;
-#[path = "network_android.rs"]
+#[path = "../../network/android.rs"]
 pub(super) mod network;
-#[path = "vpn_android.rs"]
+#[path = "vpn.rs"]
 mod vpn;
-#[path = "widget_storage.rs"]
+#[path = "storage.rs"]
 mod storage;
-#[path = "widget_handoff.rs"]
+#[path = "handoff.rs"]
 mod handoff;
 use results::{Pending, Request, Response};
 

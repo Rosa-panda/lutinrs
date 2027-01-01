@@ -1,5 +1,5 @@
 //! Operate an app built with the library from this computer, over adb. The app side
-//! is `src/raw/widget_remote.rs`. Permission dialogs, file pickers and other apps are
+//! is `src/ui/android/remote.rs`. Permission dialogs, file pickers and other apps are
 //! outside its pages; for those there are the `device` operations.
 use std::{
     env,

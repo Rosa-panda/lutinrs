@@ -7,9 +7,9 @@ use crate::ui::{
 };
 use crate::ui::{Edges, InputType, PointerMemo, SystemBars};
 use std::collections::VecDeque;
-#[path = "widget_bars.rs"]
+#[path = "bars.rs"]
 mod bars;
-#[path = "widget_pages.rs"]
+#[path = "pages.rs"]
 mod pages;
 
 // A memo belongs to exactly one mounted declaration. The imperative
