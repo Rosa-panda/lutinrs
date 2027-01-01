@@ -286,7 +286,7 @@ fn run(frame: &Frame<'_, '_>, app: &mut dyn App, request: &str) -> std::result::
                 if !found.enabled {
                     return Err(format!("{rest:?} is disabled"));
                 }
-                return quiet(if hold { app.long_click(found.id, &ui) } else { app.click(found.id, &ui) });
+                return quiet(if hold { app.long_click(found.id, &ui) } else { app.dispatch_click(found.id, &ui) });
             }
             // Not a control: a list row that says so.
             let rows = outline::controls(&page).into_iter().filter(|n| is_list(n));
@@ -331,7 +331,7 @@ fn run(frame: &Frame<'_, '_>, app: &mut dyn App, request: &str) -> std::result::
             if edit.search_action == 0 {
                 return Err(format!("{rest:?} does not submit anything, tap a button instead"));
             }
-            quiet(app.click(edit.search_action, &ui))
+            quiet(app.dispatch_click(edit.search_action, &ui))
         }
         "scroll" => {
             let (id, _) = list(lines.next().unwrap_or(""))?;

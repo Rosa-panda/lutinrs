@@ -221,7 +221,7 @@ impl Ui<'_> {
     /// }
     /// impl App for Alerts {
     ///     fn view(&self) -> Node { Node::button(Id::new("post"), "Send notification") }
-    ///     fn click(&mut self, _: i32, ui: &Ui<'_>) -> Update {
+    ///     fn clicked(&mut self, _: Id, ui: &Ui<'_>) -> Update {
     ///         if ui.permission_granted(NOTIFICATIONS) { post(ui); }
     ///         else if !ui.request_permission(NOTIFICATIONS) { ui.toast("Request not sent"); }
     ///         Update::None

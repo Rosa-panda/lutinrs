@@ -9,21 +9,23 @@ the generated manifest declares API 26 as its minimum.
 `cargo lutinrs new` generates a complete application to start from.
 
 ```rust
-use lutin_android_bridge::ui::{App, Node as N, Ui, Update};
+use lutin_android_bridge::ui::{App, Id, Node as N, Ui, Update};
 
+const COUNT: Id = Id::new("count");
+const ADD: Id = Id::new("add");
 #[derive(Default)]
 struct Counter(u64);
 impl App for Counter {
     fn view(&self) -> N {
         N::column(vec![
-            N::text(self.0.to_string()).id(1).size(36.).bold(),
-            N::button(2, "Add one").height(56),
+            N::text(self.0.to_string()).id(COUNT).size(36.).bold(),
+            N::button(ADD, "Add one").height(56),
         ]).padding(20, 12).background(0xfff4f7fb)
     }
-    fn click(&mut self, id: i32, ui: &Ui<'_>) -> Update {
-        if id == 2 {
+    fn clicked(&mut self, id: Id, ui: &Ui<'_>) -> Update {
+        if id == ADD {
             self.0 = self.0.saturating_add(1);
-            ui.set_text(1, &self.0.to_string());
+            ui.set_text(COUNT, &self.0.to_string());
         }
         Update::None
     }
@@ -40,11 +42,18 @@ lutin_android_bridge::ui_app!(Counter);
 * Coordinates are dp; text is sp. Use `-1` for match-parent, `-2` for
   wrap-content, and a zero dimension on the weighted axis. A root always
   fills the inset-aware content area. A scroll view has one vertical child.
-* Assign distinct IDs from `1..0x01000000`. A button, row or column with an
-  ID is clickable. `Ui::read` returns the current native text. `set_text`
-  updates one text widget. `copy` is for explicit user actions only.
+* Use distinct names on a screen. `Id::new("tab").at(2)` arrives in
+  `App::clicked` with `id.name == "tab"` and `id.index == 2`. For a boundless
+  set of data rows use `App::row_click`, not an interned name per record.
+  Buttons, rows and columns with an ID are clickable. `Ui::read` returns
+  current native text; `set_text` updates one widget. `copy` is for explicit
+  user actions only.
+* Older apps implementing `click(i32, ..)` still receive the same numbers.
+  For an ID recognized by `Id::from_raw`, `clicked` runs instead and forwards
+  to `click` only by default. Other integers go directly to `click`. Override
+  both to handle mixed controls separately. Do not persist process-local IDs.
 * `Node::edit(QUERY, text, hint).search_action(FIND)` sends a single-line
-  keyboard Search or Enter to the same `App::click(FIND, ui)` handler as the
+  keyboard Search or Enter to the same `App::clicked(FIND, ui)` handler as the
   search button. Read `ui.read(QUERY)` there. Call `ui.hide_keyboard()` after
   successful submission; keep the editor available for invalid input.
 * `Update::Rebuild` compares the new description with the mounted tree.
@@ -105,7 +114,7 @@ only adb's shell, root and itself. Release packages do not open it.
 with an AI client as a stdio server with the library checkout as working directory.
 
 * Requests run on the UI thread through the same `App` callbacks as touch and
-  keyboard, so `click`, `row_click`, `edited`, `back`, `drag` and `pointer` see no
+  keyboard, so `clicked`, `click`, `row_click`, `edited`, `back`, `drag` and `pointer` see no
   difference. A disabled control is refused.
 * A page is described from `App::view()` and `App::row()`, so it includes what is
   scrolled out of view. Controls appear as `kind name flags "text"`; the name is
@@ -134,8 +143,8 @@ serial=emulator-5554
 adb -s "$serial" install -r target/debug/ui-apk/ui_smoke-x86_64.apk
 ui() { cargo lutinrs ui -s "$serial" -p dev.lutinrs.smoke.starter "$@"; }
 ui start                               # Count primes in the background
-ui tap Start && ui tap Cancel && ui wait 10 Canceled
-ui tap Start && ui wait 60 '664579 primes up to 10000000'
+ui tap start && ui tap cancel && ui wait 10 Canceled
+ui tap start && ui wait 60 '664579 primes up to 10000000'
 ui device-screen                       # verify the mounted text, not just view()
 ```
 

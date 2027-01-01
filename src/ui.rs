@@ -31,8 +31,9 @@ impl SystemBars {
 }
 
 /// A symbolic ID. Names only need to be unique within the current screen.
-/// Match `Id::from_raw(id)` in App callbacks. Raw numbers are process-local;
-/// never persist them. Use row callbacks instead of interning unbounded data IDs.
+/// Match it directly in [`App::clicked`], or use [`Id::from_raw`] for callbacks
+/// taking `i32`. Raw numbers are process-local; never persist them. Use row
+/// callbacks instead of interning unbounded data IDs.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub struct Id {
     pub name: &'static str,
@@ -57,7 +58,9 @@ fn names() -> std::sync::MutexGuard<'static, Names> {
 }
 impl Id {
     const BASE: i32 = 0x4000_0000;
+    /// Name a control for [`App::clicked`] and `cargo lutinrs ui`.
     pub const fn new(name: &'static str) -> Self { Self { name, index: 0 } }
+    /// Select a member of a fixed control group, e.g. `TAB.at(2)` for `tab:2`.
     pub const fn at(self, index: u32) -> Self { Self { index, ..self } }
     pub fn raw(self) -> i32 {
         // Only ordinary names and small fixed control groups use the
@@ -505,7 +508,57 @@ pub trait App: 'static {
     fn row_long_click(&mut self, _list: i32, _index: u32, _ui: &Ui<'_>) -> Update {
         Update::None
     }
-    fn click(&mut self, id: i32, ui: &Ui<'_>) -> Update;
+    /// Handle a named control's click or editor submission on the UI thread.
+    ///
+    /// Pass an [`Id`] to [`Node::button`] or [`Node::search_action`]. This callback
+    /// receives the name and index directly. Its default calls [`App::click`] with
+    /// the original integer. Overriding it replaces that forwarding, so a named
+    /// click runs only your `clicked` handler. List actions use [`App::row_click`].
+    /// Available in `ui_app!` (generated app: API 26+), no permissions or features.
+    ///
+    /// ```no_run
+    /// use lutin_android_bridge::ui::{App, Id, Node, Ui, Update};
+    /// const TAB: Id = Id::new("tab");
+    /// #[derive(Default)]
+    /// struct Tabs(u32);
+    /// impl App for Tabs {
+    ///     fn view(&self) -> Node {
+    ///         Node::column(vec![
+    ///             Node::segments(TAB, ["Files", "Photos"], self.0 as usize),
+    ///             Node::text(if self.0 == 0 { "Files" } else { "Photos" }),
+    ///         ])
+    ///     }
+    ///     fn clicked(&mut self, id: Id, _: &Ui<'_>) -> Update {
+    ///         if id.name != TAB.name { return Update::None; }
+    ///         self.0 = id.index;
+    ///         Update::Rebuild
+    ///     }
+    /// }
+    /// lutin_android_bridge::ui_app!(Tabs);
+    /// ```
+    #[doc(alias = "onClick")]
+    fn clicked(&mut self, id: Id, ui: &Ui<'_>) -> Update {
+        self.click(id.raw(), ui)
+    }
+    /// Handle a plain integer ID, or a named control via the default [`App::clicked`].
+    /// IDs that [`Id::from_raw`] cannot resolve arrive here unchanged. Existing
+    /// apps implementing only `click` continue to receive both kinds of ID.
+    ///
+    /// ```no_run
+    /// use lutin_android_bridge::ui::{App, Node, Ui, Update};
+    /// #[derive(Default)]
+    /// struct Legacy;
+    /// impl App for Legacy {
+    ///     fn view(&self) -> Node { Node::button(42, "Close") }
+    ///     fn click(&mut self, id: i32, _: &Ui<'_>) -> Update {
+    ///         if id == 42 { Update::Finish } else { Update::None }
+    ///     }
+    /// }
+    /// lutin_android_bridge::ui_app!(Legacy);
+    /// ```
+    fn click(&mut self, _id: i32, _ui: &Ui<'_>) -> Update {
+        Update::None
+    }
     /// Changes from an editor marked `on_edit`, coalesced on the UI queue.
     fn edited(&mut self, _id: i32, _text: &str, _ui: &Ui<'_>) -> Update { Update::None }
     /// Long presses on views marked `on_long_click`. Replaces the short click.
@@ -542,6 +595,76 @@ pub trait App: 'static {
     fn tick_ms(&self) -> u32 {
         0
     }
+}
+
+// Android views and the debug UI both carry raw integers. Only the existing
+// interner can say whether an integer represents a named control.
+#[cfg(any(target_os = "android", test))]
+impl dyn App {
+    pub(crate) fn dispatch_click(&mut self, raw: i32, ui: &Ui<'_>) -> Update {
+        match Id::from_raw(raw) {
+            Some(id) => self.clicked(id, ui),
+            None => self.click(raw, ui),
+        }
+    }
+}
+
+#[test]
+fn named_and_integer_clicks_dispatch_once_and_preserve_the_update() {
+    // Routing is independent of Android. Any platform call here is a bug.
+    struct NoPlatform;
+    impl Platform for NoPlatform {
+        fn shared_storage(&self) -> Option<std::path::PathBuf> { unreachable!() }
+        fn request_shared_storage(&self) -> bool { unreachable!() }
+        fn open_shared_file(&self, _: &FilePath) -> bool { unreachable!() }
+        fn open_document(&self, _: &str) -> bool { unreachable!() }
+        fn export_document(&self, _: &FilePath, _: &str, _: &str) -> bool { unreachable!() }
+        fn request_vpn(&self) -> bool { unreachable!() }
+        fn start_vpn(&self, _: VpnOptions, _: vpn::Worker) -> bool { unreachable!() }
+        fn stop_vpn(&self) { unreachable!() }
+        fn installed_apps(&self) -> Vec<InstalledApp> { unreachable!() }
+        fn app_icon(&self, _: &str) -> Option<Picture> { unreachable!() }
+        fn permission_granted(&self, _: &str) -> bool { unreachable!() }
+        fn request_permission(&self, _: &str) -> bool { unreachable!() }
+        fn start_foreground(&self, _: ServiceType, _: ForegroundNotification, _: foreground::Worker) -> bool { unreachable!() }
+        fn stop_foreground(&self) { unreachable!() }
+        fn files_dir(&self) -> &FilePath { unreachable!() }
+        fn read(&self, _: i32) -> Option<String> { unreachable!() }
+        fn set_text(&self, _: i32, _: &str) { unreachable!() }
+        fn toast(&self, _: &str) { unreachable!() }
+        fn finish(&self) { unreachable!() }
+    }
+    #[derive(Default)]
+    struct Legacy(Vec<i32>);
+    impl App for Legacy {
+        fn view(&self) -> Node { Node::space() }
+        fn click(&mut self, id: i32, _: &Ui) -> Update {
+            self.0.push(id);
+            Update::Rebuild
+        }
+    }
+    #[derive(Default)]
+    struct Both { named: Vec<Id>, old: Legacy }
+    impl App for Both {
+        fn view(&self) -> Node { Node::space() }
+        fn clicked(&mut self, id: Id, _: &Ui) -> Update {
+            self.named.push(id);
+            Update::Finish
+        }
+        fn click(&mut self, id: i32, ui: &Ui) -> Update { self.old.click(id, ui) }
+    }
+    let ui = Ui(&NoPlatform);
+    let named = Id::new("tab").at(17);
+    let mut old = Legacy::default();
+    let mut both = Both::default();
+    for raw in [2, named.raw(), i32::MAX] {
+        assert_eq!((&mut old as &mut dyn App).dispatch_click(raw, &ui), Update::Rebuild);
+        let expected = if raw == named.raw() { Update::Finish } else { Update::Rebuild };
+        assert_eq!((&mut both as &mut dyn App).dispatch_click(raw, &ui), expected);
+    }
+    assert_eq!(old.0, [2, named.raw(), i32::MAX]);
+    assert_eq!(both.old.0, [2, i32::MAX]);
+    assert_eq!(both.named, [named]);
 }
 
 pub(crate) trait Platform {
@@ -627,11 +750,11 @@ impl Ui<'_> {
     /// this library. False if nothing was opened or the text is too long.
     ///
     /// ```
-    /// # use lutin_android_bridge::ui::*;
+    /// use lutin_android_bridge::ui::{App, Id, Node, Ui, Update};
     /// struct Client { body: String }
     /// impl App for Client {
-    ///     fn view(&self) -> Node { Node::text(&*self.body).id(1) }
-    ///     fn click(&mut self, _: i32, ui: &Ui) -> Update {
+    ///     fn view(&self) -> Node { Node::button(Id::new("edit"), &self.body) }
+    ///     fn clicked(&mut self, _: Id, ui: &Ui) -> Update {
     ///         ui.edit_text_in("com.example.editor", "Request body", &self.body);
     ///         Update::None
     ///     }
@@ -679,7 +802,7 @@ impl Ui<'_> {
     /// struct Files(String);
     /// impl App for Files {
     ///     fn view(&self) -> Node { Node::column(vec![Node::button(Id::new("pick"), "Choose file"), Node::text(&self.0)]) }
-    ///     fn click(&mut self, _: i32, ui: &Ui<'_>) -> Update {
+    ///     fn clicked(&mut self, _: Id, ui: &Ui<'_>) -> Update {
     ///         if !ui.open_document("*/*") { self.0 = "Could not open picker".into(); }
     ///         Update::Rebuild
     ///     }
@@ -807,13 +930,14 @@ impl Ui<'_> {
     /// For a file browser instead of a gallery use [`Self::open_document`].
     ///
     /// ```no_run
-    /// use lutin_android_bridge::ui::{App, DocumentEvent, Node, Ui, Update, VisualMediaType};
+    /// use lutin_android_bridge::ui::{App, DocumentEvent, Id, Node, Ui, Update, VisualMediaType};
+    /// #[derive(Default)]
     /// struct Gallery(String);
     /// impl App for Gallery {
     ///     fn view(&self) -> Node {
-    ///         Node::column(vec![Node::button(1, "Pick video"), Node::text(&self.0)])
+    ///         Node::column(vec![Node::button(Id::new("video"), "Pick video"), Node::text(&self.0)])
     ///     }
-    ///     fn click(&mut self, _: i32, ui: &Ui<'_>) -> Update {
+    ///     fn clicked(&mut self, _: Id, ui: &Ui<'_>) -> Update {
     ///         if let Err(e) = ui.pick_images(VisualMediaType::VideoOnly) { self.0 = e.to_string(); }
     ///         Update::Rebuild
     ///     }
@@ -822,6 +946,7 @@ impl Ui<'_> {
     ///         Update::Rebuild
     ///     }
     /// }
+    /// lutin_android_bridge::ui_app!(Gallery);
     /// ```
     #[doc(alias = "ACTION_PICK_IMAGES")]
     #[doc(alias = "PickVisualMedia")]
@@ -1098,7 +1223,7 @@ impl Node {
     }
     /// Give a text, row, column or button inside [`App::row`] its own tap action.
     /// Tapping it calls [`App::row_click`] with `(action, current_row_index, ui)`
-    /// instead of the regular row tap or [`App::click`]. The rest of the row is
+    /// instead of the regular row tap or [`App::clicked`]. The rest of the row is
     /// unaffected. Outside a list row this setting is ignored.
     ///
     /// Reuse the same positive action ID in every row, distinct from the list ID.
@@ -1135,6 +1260,7 @@ impl Node {
             ..Self::new(Kind::Text)
         }
     }
+    /// A button. Pass an [`Id`] for [`App::clicked`] or a positive integer for [`App::click`].
     pub fn button(id: impl Into<i32>, text: impl Into<String>) -> Self {
         Self {
             id: id.into(),
@@ -1173,8 +1299,9 @@ impl Node {
         }
         self
     }
-    /// On a single-line editor, send Search or Enter to `App::click` with
-    /// this positive action ID. Use `Ui::hide_keyboard` after a successful submit.
+    /// On a single-line editor, send Search or Enter to the same callback as
+    /// a button: [`App::clicked`] for an [`Id`], [`App::click`] for a plain integer.
+    /// Use [`Ui::hide_keyboard`] after a successful submit.
     pub fn search_action(mut self, button_id: impl Into<i32>) -> Self {
         if matches!(self.kind, Kind::Edit) && !self.multiline {
             self.search_action = button_id.into().max(0);
@@ -1330,7 +1457,8 @@ impl Node {
     /// Reserve at least 48dp in each dimension. A weighted parent must have
     /// enough room for the requested targets.
     pub fn touch_target(mut self)->Self {self.touch_target=true;self}
-    /// Change the state in `App::click`, then return `Update::Rebuild`.
+    /// Change the state in [`App::clicked`] (or [`App::click`] for a plain integer),
+    /// then return [`Update::Rebuild`].
     pub fn switch(id:impl Into<i32>, checked:bool)->Self {
         Self::new(Kind::Switch(checked)).id(id).width(56).height(48).color(0xff2968bb).background(0xff888888)
     }

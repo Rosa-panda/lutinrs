@@ -61,7 +61,8 @@ another crate.
 
 | Task | Items | Note |
 |---|---|---|
-| Build a UI, handle clicks and lifecycle | `ui::App` `ui::Node` `ui::Ui` `ui_app!` | state lives in your struct, `view()` describes it |
+| Build a UI, handle lifecycle | `ui::App` `ui::Node` `ui::Ui` `ui_app!` | state lives in your struct, `view()` describes it |
+| Handle a button click, tap or editor submission | `ui::App::clicked` `ui::Id` `ui::Node::button` `ui::Node::search_action` | use a named ID; the default forwards to `click(i32)`, plain integers still go to `click` directly |
 | Background work: start a task with progress | `task::Task` `task::Task::spawn` `ui::App::wake` | in `wake`, use `Task::take(&mut slot)` for the result or `task.progress()` while running |
 | Cancel a running task | `task::Task::cancel` `task::TaskContext::canceled` `task::Task::cancel_requested` | check `ctx.canceled()` in the worker; keep the handle until the result arrives |
 | Long scrolling list | `ui::Node::list` `ui::App::row` | never inside another scroll |
@@ -166,8 +167,9 @@ another crate.
    and return `Update::None`. The next rebuild uses your state again. Exception:
    an editor keeps the typed text while its described text is unchanged; clear it
    with `ui.set_text(ID, "")`.
-4. IDs are positive and unique on a screen. Colors are `0xAARRGGBB`: without the
-   leading `ff` they are transparent. Sizes are dp.
+4. Give each control a distinct `Id::new("name")` or `Id::at` index on a screen.
+   Handle it in `App::clicked`; a bare integer such as `1` needs `App::click`.
+   Colors are `0xAARRGGBB`: without the leading `ff` they are transparent. Sizes are dp.
 5. To fill the rest of a column use `.height(0).weight(1.)`. Lists and images
    need their height given this way or as a number.
 6. Permissions, foreground services and VPN are declared under
