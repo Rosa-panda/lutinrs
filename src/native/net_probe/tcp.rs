@@ -91,7 +91,7 @@ impl Probe<'_> {
             || options.timeout.is_zero()
         {
             return Err(input(
-                "请提供 1 至 65535 个非零服务端口，并发数 1 至 1024，等待时间须大于零",
+                "give 1..=65535 nonzero ports, concurrency 1..=1024 and a nonzero wait",
             ));
         }
         let mut seen = std::collections::HashSet::new();
@@ -218,7 +218,7 @@ impl Probe<'_> {
                         } else {
                             ErrorKind::UnexpectedEof
                         },
-                        "端点提前结束，请检查方向和字节数",
+                        "the endpoint ended early; check the direction and byte count",
                     ))
                 }
                 Err(e) if retry(&e) => self.wait_stream(s, write)?,
@@ -245,7 +245,7 @@ impl Probe<'_> {
     ) -> io::Result<TransferProgress> {
         target(endpoint.ip())?;
         if bytes == 0 || endpoint.port() == 0 {
-            return Err(input("请指定非零传输字节数和自备 TCP 端点的端口"));
+            return Err(input("give a nonzero byte count and the port of your own TCP endpoint"));
         }
         let mut s = self.connect(endpoint)?;
         let mut buf = vec![0; 64 * 1024];

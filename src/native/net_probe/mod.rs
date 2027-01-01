@@ -96,11 +96,11 @@ impl<'a> Probe<'a> {
     }
     fn remaining(&self) -> io::Result<Duration> {
         if (self.stop)() {
-            return Err(io::Error::new(ErrorKind::Interrupted, "探测已取消"));
+            return Err(io::Error::new(ErrorKind::Interrupted, "probe canceled"));
         }
         let left = self.budget.saturating_sub(self.start.elapsed());
         if left.is_zero() {
-            return Err(io::Error::new(ErrorKind::TimedOut, "已超过本次探测总时限"));
+            return Err(io::Error::new(ErrorKind::TimedOut, "probe exceeded its total time limit"));
         }
         Ok(left)
     }
@@ -108,7 +108,7 @@ impl<'a> Probe<'a> {
         let span = timeout.min(self.remaining()?);
         Instant::now()
             .checked_add(span)
-            .ok_or_else(|| input("请缩短探测时限"))
+            .ok_or_else(|| input("probe time limit is too long; shorten it"))
     }
     // One poll, including error/hangup wakeups. Never retry a user cancellation.
     fn poll(&self, interests: &mut [Interest], until: Instant) -> io::Result<()> {
@@ -156,7 +156,7 @@ fn target(ip: IpAddr) -> io::Result<()> {
         || ip == Ipv4Addr::BROADCAST
         || matches!(ip, IpAddr::V6(a) if a.to_ipv4_mapped().is_some())
     {
-        return Err(input("请指定单播 IPv4 或原生 IPv6 目标地址"));
+        return Err(input("give a unicast IPv4 or native IPv6 target address"));
     }
     Ok(())
 }
@@ -183,7 +183,7 @@ pub fn subnet(ip: IpAddr, prefix: u8) -> io::Result<Subnet> {
         IpAddr::V6(a) => (u128::from(a), 128),
     };
     if prefix > bits {
-        return Err(input("IPv4 前缀需为 0..=32，IPv6 为 0..=128"));
+        return Err(input("prefix must be 0..=32 for IPv4 and 0..=128 for IPv6"));
     }
     let addr = |n| {
         if bits == 32 {

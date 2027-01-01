@@ -206,9 +206,11 @@ stops with an error if the generated manifest already holds a different value.
 * `ui.open_document("image/*")` or `ui.open_document("*/*")` opens a system
   picker. `Err` means not dispatched and says why. One
   outstanding request is allowed per Activity. `App::document` receives
-  `DocumentEvent::Opened { file, name }`, `Canceled` or `Failed(message)`.
+  `DocumentEvent::Opened { file, name }`, `Canceled` or `Failed(DocumentFailure)`.
   The file can be a pipe. Read on a worker with a size limit. Treat the name
-  as untrusted display text, never as a path. No permanent grant is taken.
+  as untrusted display text, never as a path; it is `None` when the provider
+  gives none, so show the app's own word then. `match` the `DocumentFailure`
+  to tell the user what happened in the app's language. No permanent grant is taken.
 * To save a copy, first finish writing a regular file, usually under `ui.files_dir()`.
   Call `ui.create_document_from_file(&path, "text/plain", "note.txt")`.
   `Err` means no callback: check `UiError::InvalidDocumentMime` (no wildcard
@@ -224,7 +226,10 @@ stops with an error if the generated manifest already holds a different value.
   atomic or durable remote commit. A provider may leave a partial file on error.
 * The system dialog can pause the Activity. Do not discard pending state on
   that pause. Results are scoped to the original instance and delivered only
-  in the foreground; they are not replayed after process death. Keep drafts
+  in the foreground; they are not replayed after process death. After a
+  recreation the new instance gets `App::request_lost` once, before its first
+  `App::resume`: tell the user in the app's words that the last action may not
+  have finished. The library shows nothing itself. Keep drafts
   independently. Always handle cancellation and failed dispatch.
 * For runtime permissions, declare the permission, check `ui.check_self_permission(name)`,
   then `ui.request_permissions(&[name])` (several names share one dialog).
@@ -294,6 +299,17 @@ and type-specific permissions before starting from the visible Activity.
   releases the TUN and returns.
   Revocation or service destruction ends foreground protection immediately.
   Persist long-running work incrementally; Android may still kill the process.
+* Every notification text is the app's. `ForegroundNotification::new(title, text)`
+  takes the main two; `.stop_label(..)` and `.channel(..)` set the Stop button
+  and the name shown in the app's notification settings (defaults "Stop" and
+  "Foreground tasks"). The VPN's texts are `VpnOptions::notification`
+  (`VpnNotification`: running, stopping, closing, canceled, Stop button,
+  channel name); its title is `VpnOptions::session`. Defaults are English.
+* `foreground::state()` and `vpn::state()` end in `Stopped(StopReason)`:
+  `Finished`, `Stopped` (the app's own stop), `NotificationStop`, `Revoked`
+  (turned off in Settings or replaced by another VPN), `TimedOut`, `Destroyed`,
+  `StartFailed`, `TunnelFailed` or `Panicked`. `match` it to show a message in
+  the app's language; `Display` is English, for logs.
 * `query_all_packages = true` adds `QUERY_ALL_PACKAGES`, so `installed_applications`
   sees every package (Android hides most without it). `helpers = ["name"]` packages a matching Rust
   binary for the APK's ABI; it grants no additional privileges.

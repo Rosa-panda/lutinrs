@@ -86,7 +86,7 @@ impl Writer {
 }
 pub struct Reader<'a>(pub &'a [u8]);
 fn bad() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, "root 助手消息格式错误")
+    io::Error::new(io::ErrorKind::InvalidData, "malformed message from the root helper")
 }
 impl<'a> Reader<'a> {
     fn take(&mut self, n: usize) -> io::Result<&'a [u8]> {

@@ -14,27 +14,98 @@ pub enum ServiceType {
     /// stores ask for a justification. Declare `foreground_services = ["specialUse"]`.
     SpecialUse,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServiceState {
     Idle,
     Starting,
     Running,
-    Stopped(String),
+    /// `match` the reason to tell the user in the app's own words.
+    Stopped(StopReason),
+}
+/// Why a foreground worker or the VPN stopped. `Display` is a short English
+/// sentence for logs; show the user the app's own text for each reason.
+///
+/// ```
+/// use lutin_android_bridge::ui::StopReason;
+/// fn label(reason: StopReason) -> &'static str {
+///     match reason {
+///         StopReason::Finished | StopReason::Stopped => "Done",
+///         StopReason::NotificationStop => "Stopped from the notification",
+///         StopReason::Revoked => "Another VPN took over",
+///         StopReason::TimedOut => "Android's time limit was reached",
+///         _ => "Stopped unexpectedly",
+///     }
+/// }
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum StopReason {
+    /// The worker returned by itself.
+    Finished,
+    /// The app called `stop` (`ForegroundService::stop`, `vpn::stop`, or the
+    /// VPN worker's own `TunnelNetwork::stop`).
+    Stopped,
+    /// The user pressed Stop in the notification.
+    NotificationStop,
+    /// Android refused to start the service, or its notification failed.
+    StartFailed,
+    /// Android refused to establish the VPN tunnel.
+    TunnelFailed,
+    /// The worker panicked.
+    Panicked,
+    /// The system took the VPN away: the user turned it off in Settings or
+    /// another app started its own VPN (`VpnService.onRevoke`).
+    Revoked,
+    /// Android's time limit for the service type ran out (`onTimeout`, e.g.
+    /// `dataSync`'s six hours a day).
+    TimedOut,
+    /// Android destroyed the service before the worker returned.
+    Destroyed,
+}
+impl std::fmt::Display for StopReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Finished => "the task finished",
+            Self::Stopped => "stopped",
+            Self::NotificationStop => "stopped from the notification",
+            Self::StartFailed => "the foreground service could not start",
+            Self::TunnelFailed => "the VPN tunnel could not be established",
+            Self::Panicked => "the worker panicked",
+            Self::Revoked => "the system disconnected the VPN",
+            Self::TimedOut => "the foreground service reached Android's time limit",
+            Self::Destroyed => "Android destroyed the foreground service",
+        })
+    }
 }
 pub(crate) static STATE: Mutex<ServiceState> = Mutex::new(ServiceState::Idle);
 /// State of the ordinary worker, independent of `vpn::state()`. Changes wake
 /// the UI. A process restart never silently restarts a worker.
 pub fn state() -> ServiceState {
-    STATE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    *STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 pub(crate) type Action = Arc<dyn Fn() + Send + Sync>;
 /// Tapping the notification returns to the app. Stop is always present.
+/// Every text here is shown to the user: the defaults are English, so set
+/// `stop_label` and `channel` in the app's language too.
+///
+/// ```
+/// use lutin_android_bridge::ui::ForegroundNotification;
+/// let note = ForegroundNotification::new("Backup", "Uploading photos")
+///     .stop_label("Cancel")
+///     .channel("Backups");
+/// assert_eq!(note.stop_label, "Cancel");
+/// ```
 #[derive(Clone)]
 pub struct ForegroundNotification {
     pub title: String,
     pub text: String,
+    /// The Stop button. Default "Stop". Must not be empty.
     pub stop_label: String,
+    /// The name of this kind of notification in the app's system settings
+    /// (its notification channel). Default "Foreground tasks". Must not be
+    /// empty. Android keeps the last name given.
+    pub channel: String,
     pub(crate) action: Option<(String, Action)>,
 }
 impl ForegroundNotification {
@@ -42,9 +113,20 @@ impl ForegroundNotification {
         Self {
             title: title.into(),
             text: text.into(),
-            stop_label: "停止".into(),
+            stop_label: "Stop".into(),
+            channel: "Foreground tasks".into(),
             action: None,
         }
+    }
+    /// Sets [`ForegroundNotification::stop_label`].
+    pub fn stop_label(mut self, label: impl Into<String>) -> Self {
+        self.stop_label = label.into();
+        self
+    }
+    /// Sets [`ForegroundNotification::channel`].
+    pub fn channel(mut self, name: impl Into<String>) -> Self {
+        self.channel = name.into();
+        self
     }
     /// Optional additional button (e.g. play/pause). This callback runs on
     /// Android's main thread; just signal the worker, never block here.

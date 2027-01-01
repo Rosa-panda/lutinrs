@@ -172,7 +172,8 @@ another crate.
    `media_picked`, `prepare_vpn` -> `vpn_permission`, `edit_text_in` -> `text_edited`).
    `start_activity` and `request_manage_external_storage` have none: recheck in
    `App::resume`. `view_file`, `send_text` and `start_foreground_service` have none
-   either. Show the user the `Err`; its text says what to change.
+   either. The `Err`'s text is English and says what to change; in an app that
+   is not in English, match the variant and show the user your own words.
 3. Update your state first. Return `Update::Rebuild` to reconcile `view()`, or
    call `ui.set_text`, `ui.list_changed` or `ui.set_canvas` for a local update
    and return `Update::None`. The next rebuild uses your state again. Exception:
@@ -192,6 +193,13 @@ another crate.
    (now `ui`, `network`, `audio`) to support revisions before the feature split.
    When an item needs another, `cargo api <name>` shows which, and it goes in
    `features` of the dependency. README.md lists every feature.
+9. The library writes no text for the end user: errors are English for you, and
+   everything the user can see comes from the app. Set it in the app's language:
+   `ForegroundNotification` (`title`, `text`, `stop_label`, `channel`),
+   `VpnOptions::session` and `VpnOptions::notification`, and your own messages
+   for `StopReason` (in `ServiceState::Stopped`), `DocumentFailure` (in
+   `DocumentEvent::Failed`), `App::request_lost`, and an `Opened` or `open()`
+   name that is `None`.
 
 ## Changing the library itself
 

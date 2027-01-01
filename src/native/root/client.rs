@@ -61,7 +61,7 @@ fn refusal(errors: Option<ChildStderr>) -> String {
 fn helper() -> Result<String, RootError> {
     let missing = |s: &str| {
         RootError::MissingHelper(format!(
-            "{s}，请在 Cargo.toml 的 helpers 里加入 \"root_helper\""
+            "{s}; add \"root_helper\" to helpers in Cargo.toml"
         ))
     };
     let mut info = DlInfo {
@@ -74,7 +74,7 @@ fn helper() -> Result<String, RootError> {
     if unsafe { dladdr(helper as *const () as *const c_void, &mut info) } == 0
         || info.file.is_null()
     {
-        return Err(missing("找不到应用的原生库目录"));
+        return Err(missing("the app's native library directory was not found"));
     }
     // SAFETY: a NUL-terminated loader string that lives as long as this object.
     let library = unsafe { CStr::from_ptr(info.file) }
@@ -91,7 +91,7 @@ fn helper() -> Result<String, RootError> {
         || !path.is_file()
         || path.canonicalize()? != path
     {
-        return Err(missing(&format!("没有 {name}")));
+        return Err(missing(&format!("{name} is missing")));
     }
     Ok(name)
 }
@@ -133,7 +133,7 @@ impl Channel {
         let message = body(Writer::new(tag).u32(sequence)).done();
         if message.len() > MAX {
             return Err(
-                io::Error::new(io::ErrorKind::InvalidInput, "一次提交的内容超过 1 MiB").into(),
+                io::Error::new(io::ErrorKind::InvalidInput, "one submission is larger than 1 MiB").into(),
             );
         }
         let (tx, rx) = channel();
@@ -363,7 +363,7 @@ impl Root {
         let (input, output, errors) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take());
         let (Some(input), Some(output)) = (input, output) else {
-            return Err(io::Error::other("无法打开助手管道").into());
+            return Err(io::Error::other("could not open the helper pipes").into());
         };
         let mut hello = [0; HELLO.len()];
         let mut have = 0;
@@ -373,14 +373,14 @@ impl Root {
                 return Err(RootError::Canceled);
             }
             if Instant::now() > until {
-                return Err(RootError::Denied("一分钟内没有答复".into()));
+                return Err(RootError::Denied("no answer within one minute".into()));
             }
             match read_some(output.as_raw_fd(), &mut hello[have..], 100)? {
                 None => continue,
                 Some(0) => {
                     let text = refusal(errors);
                     return Err(RootError::Denied(if text.is_empty() {
-                        "请求被拒绝".into()
+                        "the request was refused".into()
                     } else {
                         text
                     }));
@@ -391,7 +391,7 @@ impl Root {
                 if &hello == HELLO {
                     return Ok((input, output, errors));
                 }
-                return Err(RootError::Denied("su 返回了无法识别的内容".into()));
+                return Err(RootError::Denied("su returned unrecognized output".into()));
             }
         }
     }
@@ -470,10 +470,10 @@ impl Root {
     ) -> Result<Interception, RootError> {
         let bad = |m| Err(io::Error::new(io::ErrorKind::InvalidInput, m).into());
         if options.matches.is_empty() {
-            return bad("请至少给出一个匹配条件");
+            return bad("give at least one match condition");
         }
         if !(Duration::from_millis(1)..=Duration::from_secs(60)).contains(&options.timeout) {
-            return bad("请设置 1 毫秒到 60 秒之间的答复超时");
+            return bad("reply timeout must be 1 ms..=60 s");
         }
         for m in &options.matches {
             m.check()?;
@@ -485,7 +485,7 @@ impl Root {
         {
             let mut routes = lock(&self.0.routes);
             if routes.queue.is_some() {
-                return bad("已有一组逐包拦截在运行，请先停止");
+                return bad("a packet interception is already running; stop it first");
             }
             routes.queue = Some((generation, options.timeout, tx, queued));
         }
@@ -599,16 +599,16 @@ impl PacketReply {
         if kind == 2 && !(1..=MAX_REPLACEMENT).contains(&bytes.len()) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "替换的数据包须为 1 到 65531 字节（内核 netlink 属性长度上限）",
+                "a replacement packet must be 1..=65531 bytes (the kernel's netlink attribute limit)",
             )
             .into());
         }
         let mut open = lock(&self.open);
         if !*open {
-            return Err(io::Error::new(io::ErrorKind::AlreadyExists, "这个包已答复").into());
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, "this packet was already answered").into());
         }
         if Instant::now() >= self.until {
-            return Err(io::Error::new(io::ErrorKind::TimedOut, "答复已过期").into());
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "the reply came too late").into());
         }
         *open = false;
         let message = Writer::new(VERDICT)

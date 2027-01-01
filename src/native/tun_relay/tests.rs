@@ -168,7 +168,7 @@ fn panicking_callbacks_fail_only_their_flow() {
     let report = running.join().unwrap().unwrap();
     assert_eq!(report.rejected, 9);
     let why = report.last_error.unwrap();
-    assert!(why.contains("RelayHost::packet 回调 panic：packet boom"), "{why}");
+    assert!(why.contains("RelayHost::packet callback panicked: packet boom"), "{why}");
 }
 
 /// `connect_to` moves only the network socket: a datagram the app sent to

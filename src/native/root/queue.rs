@@ -57,7 +57,7 @@ fn message(
         if value.len() > MAX_ATTRIBUTE {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("netlink 属性最多 {MAX_ATTRIBUTE} 字节"),
+                format!("a netlink attribute has at most {MAX_ATTRIBUTE} bytes"),
             ));
         }
         b.extend_from_slice(&((value.len() + 4) as u16).to_ne_bytes());
@@ -112,7 +112,7 @@ impl Queue {
     pub fn open(first: u16, timeout: Duration, accept: bool) -> io::Result<Self> {
         let unsupported = |e: io::Error| match e.raw_os_error() {
             // EPROTONOSUPPORT, EINVAL (no subsystem), EOPNOTSUPP
-            Some(93 | 22 | 95) => io::Error::new(io::ErrorKind::Unsupported, "NFQUEUE（逐包拦截）"),
+            Some(93 | 22 | 95) => io::Error::new(io::ErrorKind::Unsupported, "NFQUEUE (per-packet interception)"),
             _ => e,
         };
         // SAFETY: AF_NETLINK, SOCK_RAW | CLOEXEC, NETLINK_NETFILTER; result checked.

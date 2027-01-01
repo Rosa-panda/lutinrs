@@ -104,7 +104,7 @@ pub fn open(
     if !super::guarded("protect", || host.protect(fd.as_fd()))? {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "VPN 套接字保护失败",
+            "VPN socket protection failed",
         ));
     }
     if std::time::Instant::now() >= until || stop.stopped() {

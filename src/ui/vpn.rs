@@ -11,7 +11,7 @@ use std::{
 pub use super::ServiceState as VpnState;
 pub(crate) static STATE: Mutex<VpnState> = Mutex::new(VpnState::Idle);
 pub fn state() -> VpnState {
-    STATE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    *STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 #[derive(Debug, Clone)]
@@ -41,6 +41,55 @@ pub struct VpnOptions {
     /// Package denylist. The VPN app is always excluded. The same UID and
     /// system-traffic caveats as `only_apps` apply; this is not a frame filter.
     pub except_apps: Vec<String>,
+    /// What the VPN's notification says, in the app's language. The title
+    /// is `session`.
+    pub notification: VpnNotification,
+}
+/// Texts of the VPN's foreground notification. Every one is shown to the
+/// user, so set them in the app's language; the defaults are English.
+///
+/// ```
+/// use lutin_android_bridge::ui::{VpnNotification, VpnOptions};
+/// let options = VpnOptions {
+///     session: "Firewall".into(),
+///     notification: VpnNotification {
+///         text: "Filtering traffic".into(),
+///         ..VpnNotification::default()
+///     },
+///     ..VpnOptions::default()
+/// };
+/// assert_eq!(options.notification.stop_label, "Stop");
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VpnNotification {
+    /// While the VPN runs. Default "Local VPN is handling network traffic".
+    pub text: String,
+    /// After a stop request, while the worker still holds the TUN. Default
+    /// "Stopping, waiting for the tunnel to close".
+    pub stopping: String,
+    /// After the worker confirmed the TUN closed, during the cleanup window
+    /// of up to five seconds. Default "VPN tunnel closed, finishing up".
+    pub closing: String,
+    /// A stop that came before Android started the service. Default
+    /// "VPN start canceled".
+    pub canceled: String,
+    /// The Stop button. Default "Stop". Must not be empty.
+    pub stop_label: String,
+    /// The name of the VPN's notification channel in the app's system
+    /// settings. Default "VPN". Must not be empty.
+    pub channel: String,
+}
+impl Default for VpnNotification {
+    fn default() -> Self {
+        Self {
+            text: "Local VPN is handling network traffic".into(),
+            stopping: "Stopping, waiting for the tunnel to close".into(),
+            closing: "VPN tunnel closed, finishing up".into(),
+            canceled: "VPN start canceled".into(),
+            stop_label: "Stop".into(),
+            channel: "VPN".into(),
+        }
+    }
 }
 impl VpnOptions {
     /// The resolvers announced when `dns` is empty: one per family, inside the
@@ -62,6 +111,7 @@ impl Default for VpnOptions {
             dns: Vec::new(),
             only_apps: Vec::new(),
             except_apps: Vec::new(),
+            notification: VpnNotification::default(),
         }
     }
 }

@@ -412,7 +412,7 @@ impl Tcp {
                 self.gate = Some(gate);
                 return Err(io::Error::new(
                     io::ErrorKind::ConnectionAborted,
-                    "连接被规则断开",
+                    "connection closed by a rule",
                 ));
             }
             if gate.cut == Some(Outbound) && !self.eof {

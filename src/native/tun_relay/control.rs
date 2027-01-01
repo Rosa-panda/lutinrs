@@ -51,13 +51,13 @@ fn invalid(message: &'static str) -> io::Error {
 impl Shape {
     fn check(self) -> io::Result<()> {
         if self.delay.max(self.jitter) > Duration::from_secs(60) {
-            return Err(invalid("时延和抖动均不得超过 60 秒"));
+            return Err(invalid("delay and jitter must each be at most 60 s"));
         }
         if self.loss_per_mille > 1000 {
-            return Err(invalid("丢包千分比须在 0 到 1000 之间"));
+            return Err(invalid("loss per mille must be 0..=1000"));
         }
         if (1..1024).contains(&self.bytes_per_second) {
-            return Err(invalid("每秒字节数至少为 1024，或设为 0 取消限速"));
+            return Err(invalid("bytes per second must be at least 1024, or 0 for no limit"));
         }
         Ok(())
     }
@@ -106,7 +106,7 @@ impl Default for InterceptOptions {
 }
 fn check_timeout(t: Duration) -> io::Result<()> {
     if !(Duration::from_millis(1)..=Duration::from_secs(86400)).contains(&t) {
-        return Err(invalid("请设置 1 毫秒到 24 小时之间的答复超时"));
+        return Err(invalid("reply timeout must be 1 ms..=24 h"));
     }
     Ok(())
 }
@@ -182,7 +182,7 @@ impl Verdict {
             Verdict::Respond(b, end) => (b, *end),
             Verdict::Both { forward, back, end } => {
                 if *end && direction == Outbound && !forward.is_empty() {
-                    return Err(invalid("结束应用侧会同时断开服务器，此时 forward 必须为空"));
+                    return Err(invalid("ending the app side also disconnects the server, so forward must be empty"));
                 }
                 (
                     if forward.len() > back.len() {
@@ -197,14 +197,14 @@ impl Verdict {
         };
         if protocol == 17 && end {
             return Err(invalid(
-                "UDP 没有结束标志，请把 Respond 的第二个参数设为 false",
+                "UDP has no end marker; set the second argument of Respond to false",
             ));
         }
         if protocol == 17 && bytes.len() > MAX_DATAGRAM_PAYLOAD {
-            return Err(invalid("一个 UDP 数据报最多 65507 字节"));
+            return Err(invalid("a UDP datagram has at most 65507 bytes"));
         }
         if bytes.len() > MAX_STREAM_PAYLOAD {
-            return Err(invalid("一次最多提交 32 MiB，请分多次答复"));
+            return Err(invalid("one reply takes at most 32 MiB; answer in several parts"));
         }
         Ok(())
     }
@@ -259,17 +259,17 @@ impl Ticket {
         if state.closed || self.stop.upgrade().is_none_or(|s| s.stopped()) {
             return Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
-                "连接或转发已结束",
+                "the connection or forwarding has ended",
             ));
         }
         if state.result.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
-                "这份内容已答复",
+                "this content was already answered",
             ));
         }
         if Instant::now() >= state.until {
-            return Err(io::Error::new(io::ErrorKind::TimedOut, "答复已过期"));
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "the reply came too late"));
         }
         Ok(state)
     }
@@ -301,7 +301,7 @@ impl Reply {
     pub fn respond_with_shape(&self, verdict: Verdict, shape: Shape) -> io::Result<()> {
         shape.check()?;
         if verdict == Verdict::Disconnect {
-            return Err(invalid("断开连接后不能继续整形，请只提交断开"));
+            return Err(invalid("a disconnected flow cannot be shaped; submit only the disconnect"));
         }
         self.commit(verdict, Some(shape))
     }
@@ -396,7 +396,7 @@ impl Workers {
         };
         if !matches!(flow.protocol, 6 | 17) {
             return Err(invalid(
-                "整形和拦停仅适用于 TCP 或 UDP，其他协议请选 Forward 或 Reject",
+                "shaping and holding work only for TCP or UDP; use Forward or Reject for other protocols",
             ));
         }
         Ok(Some(Box::new(Gate {

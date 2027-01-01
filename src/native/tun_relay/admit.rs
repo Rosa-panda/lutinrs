@@ -126,7 +126,7 @@ impl Admissions {
                 until: p.until,
                 policy: Weak::new(),
             })
-            .map_err(|_| io::Error::other("套接字保护队列已满"))
+            .map_err(|_| io::Error::other("the socket protection queue is full"))
     }
     pub fn start(&self, info: FlowInfo, now: Instant, timeout: Duration) -> io::Result<Pending> {
         let until = now + timeout;
@@ -137,7 +137,7 @@ impl Admissions {
                 until,
                 policy: policy.callback(),
             })
-            .map_err(|_| io::Error::other("连接判定队列已满"))?;
+            .map_err(|_| io::Error::other("the connection decision queue is full"))?;
         Ok(Pending {
             info,
             gate: None,

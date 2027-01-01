@@ -7,12 +7,12 @@ use crate::{
     task::Waker,
     ui::{
         foreground::{self, Control},
-        ForegroundNotification, ForegroundService, ServiceState, ServiceType,
+        ForegroundNotification, ForegroundService, ServiceState, ServiceType, StopReason,
     },
 };
 #[cfg(feature = "vpn")]
 use crate::ui::{
-    vpn::{Network, Tunnel, TunnelNetwork, VpnOptions, Worker},
+    vpn::{Network, Tunnel, TunnelNetwork, VpnNotification, VpnOptions, Worker},
     AppOwner, NOTIFICATIONS,
 };
 #[cfg(feature = "vpn")]
@@ -46,7 +46,12 @@ const CM: &CStr = c"android/net/ConnectivityManager";
 struct Lane {
     class: &'static str,
     channel: &'static str,
-    label: &'static str,
+    /// Its worker thread's name.
+    thread: &'static str,
+    /// The channel name given at the last start, or `default_name`. Android
+    /// keeps the last name it was given, so a start with no session reuses it.
+    name: Mutex<Option<String>>,
+    default_name: &'static str,
     notification: i32,
     state: &'static Mutex<ServiceState>,
     active: Mutex<Option<Session>>,
@@ -55,7 +60,9 @@ struct Lane {
 static TUNNEL: Lane = Lane {
     class: "dev.lutinrs.ui.TunnelService",
     channel: "lutinrs.vpn",
-    label: "VPN",
+    thread: "vpn",
+    name: Mutex::new(None),
+    default_name: "VPN",
     notification: 721,
     state: &crate::ui::vpn::STATE,
     active: Mutex::new(None),
@@ -63,7 +70,9 @@ static TUNNEL: Lane = Lane {
 static WORK: Lane = Lane {
     class: "dev.lutinrs.ui.WorkerService",
     channel: "lutinrs.worker",
-    label: "前台任务",
+    thread: "foreground-work",
+    name: Mutex::new(None),
+    default_name: "Foreground tasks",
     notification: 722,
     state: &foreground::STATE,
     active: Mutex::new(None),
@@ -75,7 +84,7 @@ struct Ticket {
 }
 enum Job {
     #[cfg(feature = "vpn")]
-    Vpn(VpnOptions, Worker),
+    Vpn(Box<VpnOptions>, Worker),
     Other(ServiceType, foreground::Worker),
 }
 #[cfg(feature = "vpn")]
@@ -96,7 +105,10 @@ struct Session {
     note: ForegroundNotification,
     java: Option<Arc<Global>>,
     wake: Option<Stop>,
-    stopping: Option<&'static str>,
+    stopping: Option<StopReason>,
+    /// The VPN's status texts; `None` for ordinary work.
+    #[cfg(feature = "vpn")]
+    texts: Option<VpnNotification>,
     #[cfg(feature = "vpn")]
     cleanup: VpnCleanup,
 }
@@ -164,8 +176,11 @@ impl Frame<'_, '_> {
         if self.consent().map_err(|e| UiError::from_android(self.j.0, e))?.is_some() {
             return Err(UiError::VpnNotPrepared);
         }
-        let note = ForegroundNotification::new(&options.session, "本地 VPN 正在处理网络流量");
-        self.launch_service(&TUNNEL, note, Job::Vpn(options, worker))
+        let texts = options.notification.clone();
+        let note = ForegroundNotification::new(&options.session, &texts.text)
+            .stop_label(&texts.stop_label)
+            .channel(&texts.channel);
+        self.launch_service(&TUNNEL, note, Job::Vpn(Box::new(options), worker), Some(texts))
     }
 }
 impl Frame<'_, '_> {
@@ -175,26 +190,31 @@ impl Frame<'_, '_> {
         note: ForegroundNotification,
         worker: foreground::Worker,
     ) -> std::result::Result<(), UiError> {
-        self.launch_service(&WORK, note, Job::Other(kind, worker))
+        self.launch_service(&WORK, note, Job::Other(kind, worker), None)
     }
     fn launch_service(
         &self,
         lane: &'static Lane,
         note: ForegroundNotification,
         job: Job,
+        #[cfg(feature = "vpn")] texts: Option<VpnNotification>,
+        #[cfg(not(feature = "vpn"))] _texts: Option<std::convert::Infallible>,
     ) -> std::result::Result<(), UiError> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let env = self.j.0;
         if !self.screen.resumed.get() {
             return Err(UiError::NotResumed);
         }
-        if note.title.is_empty() || note.stop_label.is_empty() {
+        if note.title.is_empty() || note.stop_label.is_empty() || note.channel.is_empty() {
             return Err(UiError::InvalidNotification);
         }
         if lock(&lane.active).is_some() {
             return Err(UiError::ServiceRunning);
         }
-        self.j.channel(self.activity, lane).map_err(|e| UiError::from_android(env, e))?;
+        self.j
+            .channel(self.activity, lane, &note.channel)
+            .map_err(|e| UiError::from_android(env, e))?;
+        *lock(&lane.name) = Some(note.channel.clone());
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let ticket = Ticket { lane, id };
         let intent = self
@@ -215,6 +235,8 @@ impl Frame<'_, '_> {
                 wake: None,
                 stopping: None,
                 #[cfg(feature = "vpn")]
+                texts,
+                #[cfg(feature = "vpn")]
                 cleanup: VpnCleanup::Off,
             });
             *lock(lane.state) = ServiceState::Starting;
@@ -228,7 +250,7 @@ impl Frame<'_, '_> {
         ) {
             // Clear and name the exception before any further Java call.
             let error = UiError::from_android(env, e);
-            ticket.finish(Some("前台服务启动失败"), false);
+            ticket.finish(Some(StopReason::StartFailed), false);
             return Err(error);
         }
         self.waker().wake();
@@ -282,7 +304,7 @@ impl Lane {
         s.start_id = start;
         if action.as_deref() == Some(&format!("stop:{id}")) {
             drop(slot);
-            ticket.request_stop("已从通知停止");
+            ticket.request_stop(StopReason::NotificationStop);
             return Ok(());
         }
         if action.as_deref() == Some(&format!("action:{id}")) {
@@ -328,7 +350,7 @@ impl Lane {
                 return Ok(());
             };
             std::thread::Builder::new()
-                .name(self.label.into())
+                .name(self.thread.into())
                 .spawn(move || ticket.run(java, job))
                 .map(drop)
                 .map_err(|_| Error::InvalidServiceRequest)
@@ -338,7 +360,7 @@ impl Lane {
             if !shown {
                 acknowledge(kind);
             }
-            ticket.finish(Some("前台服务启动失败"), false);
+            ticket.finish(Some(StopReason::StartFailed), false);
             j.void(this, SERVICE, c"stopSelf", c"(I)V", &[int(start)])?;
         }
         Ok(())
@@ -347,7 +369,7 @@ impl Lane {
         &self,
         j: &Jni<'_, '_>,
         this: Obj,
-        reason: &str,
+        reason: StopReason,
         destroyed: bool,
     ) -> Result<()> {
         let active = lock(&self.active)
@@ -379,7 +401,7 @@ impl Ticket {
         UI.wake();
         true
     }
-    fn request_stop(self, reason: &'static str) {
+    fn request_stop(self, reason: StopReason) {
         let mut slot = lock(&self.lane.active);
         let Some(s) = slot
             .as_mut()
@@ -395,8 +417,10 @@ impl Ticket {
             if let Some(job) = s.pending.take() {
                 // Retain only the ticket and notification for the outstanding
                 // Android start. Release the worker (and e.g. its sender) now.
-                s.note.text = "VPN 启动已取消".into();
-                *lock(self.lane.state) = ServiceState::Stopped(reason.into());
+                if let Some(texts) = &s.texts {
+                    s.note.text = texts.canceled.clone();
+                }
+                *lock(self.lane.state) = ServiceState::Stopped(reason);
                 drop(slot);
                 drop(job);
                 UI.wake();
@@ -415,11 +439,14 @@ impl Ticket {
                 // not happened. It sees `stopped()`; `protect` fails from now.
                 let java = s.java.clone();
                 let title = s.note.title.clone();
+                let text = s.texts.as_ref().map(|t| t.stopping.clone()).unwrap_or_default();
+                let channel = s.note.channel.clone();
                 drop(slot);
                 if let Some(java) = java {
                     let _ = attached(|j| {
                         let service = java.local(j.0)?;
-                        j.status_notification(service.0.ptr, self, title, "正在停止，等待隧道关闭", None)
+                        let note = ForegroundNotification::new(title, text).channel(channel);
+                        j.status_notification(service.0.ptr, self, note, None)
                             .inspect_err(|e| report(j.0, e))
                     });
                 }
@@ -463,7 +490,7 @@ impl Ticket {
         }
         UI.wake();
     }
-    fn finish(self, reason: Option<&str>, destroyed: bool) {
+    fn finish(self, reason: Option<StopReason>, destroyed: bool) {
         let session = {
             let mut slot = lock(&self.lane.active);
             let Some(s) = slot.as_ref().filter(|s| s.ticket.id == self.id) else {
@@ -489,8 +516,8 @@ impl Ticket {
                     });
                 }
             }
-            let reason = reason.or(s.stopping).unwrap_or("任务已结束");
-            *lock(self.lane.state) = ServiceState::Stopped(reason.into());
+            let reason = reason.or(s.stopping).unwrap_or(StopReason::Finished);
+            *lock(self.lane.state) = ServiceState::Stopped(reason);
             slot.take()
         };
         // Never invoke application code or drop closures under the session lock.
@@ -513,11 +540,11 @@ impl Ticket {
             // Stay attached across the callback to avoid attaching per flow.
             #[cfg(feature = "vpn")]
             Job::Vpn(options, worker) => attached(|j| {
-                self.tunnel(j, _java, options, worker)
+                self.tunnel(j, _java, *options, worker)
                     .inspect_err(|e| report(j.0, e))
-            }).err().map(|_| "无法建立 VPN 隧道"),
+            }).err().map(|_| StopReason::TunnelFailed),
         }));
-        self.finish(reason.unwrap_or(Some("工作线程异常")), false);
+        self.finish(reason.unwrap_or(Some(StopReason::Panicked)), false);
     }
     #[cfg(feature = "vpn")]
     fn tunnel(
@@ -564,7 +591,7 @@ impl Ticket {
 }
 impl Control for Ticket {
     fn stop(&self) {
-        self.request_stop("已停止");
+        self.request_stop(StopReason::Stopped);
     }
     fn stopped(&self) -> bool {
         lock(&self.lane.active)
@@ -647,7 +674,7 @@ impl Network for Service {
     }
     fn stop(&self) {
         // A worker-initiated abort isn't a user request for a cleanup window.
-        self.ticket.finish(Some("已停止"), false);
+        self.ticket.finish(Some(StopReason::Stopped), false);
     }
     fn on_stop(&self, wake: Stop, cleanup: bool) {
         self.ticket.register_stop(wake, cleanup);
@@ -667,7 +694,7 @@ impl Network for Service {
         .unwrap_or_default()
     }
     fn tun_closed(&self) -> Option<Duration> {
-        let (deadline, title) = {
+        let (deadline, note) = {
             let mut slot = lock(&TUNNEL.active);
             let s = slot.as_mut().filter(|s| s.ticket.id == self.ticket.id)?;
             let VpnCleanup::Closing {
@@ -682,13 +709,16 @@ impl Network for Service {
                 return deadline.checked_duration_since(Instant::now());
             }
             *tun_closed = true;
-            (*deadline, s.note.title.clone())
+            let text = s.texts.as_ref().map(|t| t.closing.clone()).unwrap_or_default();
+            let note = ForegroundNotification::new(s.note.title.clone(), text)
+                .channel(s.note.channel.clone());
+            (*deadline, note)
         };
         // The descriptor belongs to the worker: only its explicit confirmation
         // allows us to tell the user forwarding has ended. Never re-start FGS.
         let _ = attached(|j| {
             let service = self.java.local(j.0)?;
-            j.status_notification(service.0.ptr, self.ticket, title, "VPN 隧道已关闭，正在收尾", Some(deadline))
+            j.status_notification(service.0.ptr, self.ticket, note, Some(deadline))
                 .inspect_err(|e| report(j.0, e))
         });
         let slot = lock(&TUNNEL.active);
@@ -728,7 +758,7 @@ extern "system" fn Java_dev_lutinrs_ui_TunnelService_onStartCommand(
 #[unsafe(no_mangle)]
 extern "system" fn Java_dev_lutinrs_ui_TunnelService_onRevoke(raw: *mut c_void, this: *mut c_void) {
     callback(raw, this, |j, p| {
-        TUNNEL.disconnected(j, p, "系统已断开 VPN", false)
+        TUNNEL.disconnected(j, p, StopReason::Revoked, false)
     });
 }
 #[cfg(feature = "vpn")]
@@ -738,7 +768,7 @@ extern "system" fn Java_dev_lutinrs_ui_TunnelService_onDestroy(
     this: *mut c_void,
 ) {
     callback(raw, this, |j, p| {
-        TUNNEL.disconnected(j, p, "VPN 服务已关闭", true)
+        TUNNEL.disconnected(j, p, StopReason::Destroyed, true)
     });
 }
 #[unsafe(no_mangle)]
@@ -770,7 +800,7 @@ extern "system" fn Java_dev_lutinrs_ui_WorkerService_onTimeout(
     _kind: i32,
 ) {
     callback(raw, this, |j, p| {
-        WORK.disconnected(j, p, "前台任务达到系统时限", false)
+        WORK.disconnected(j, p, StopReason::TimedOut, false)
     });
 }
 #[unsafe(no_mangle)]
@@ -779,6 +809,6 @@ extern "system" fn Java_dev_lutinrs_ui_WorkerService_onDestroy(
     this: *mut c_void,
 ) {
     callback(raw, this, |j, p| {
-        WORK.disconnected(j, p, "前台服务已关闭", true)
+        WORK.disconnected(j, p, StopReason::Destroyed, true)
     });
 }

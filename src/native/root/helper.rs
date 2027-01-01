@@ -290,7 +290,7 @@ impl Rules {
                 if !Self::run(tool, &[&base[..], &["-C", parent, "-j", &chain]].concat())
                     && !Self::run(tool, &[&base[..], hook, &["-j", &chain]].concat())
                 {
-                    return Err(io::Error::other(format!("无法挂接 {tool} {parent}")));
+                    return Err(io::Error::other(format!("could not hook {tool} {parent}")));
                 }
             }
         }
@@ -299,7 +299,7 @@ impl Rules {
     fn restore(tool: &str, text: &str) -> io::Result<()> {
         let missing = |e: io::Error| match e.kind() {
             io::ErrorKind::NotFound => {
-                io::Error::new(io::ErrorKind::Unsupported, format!("系统没有 {tool}"))
+                io::Error::new(io::ErrorKind::Unsupported, format!("the system has no {tool}"))
             }
             _ => e,
         };
@@ -575,7 +575,7 @@ impl Worker<'_> {
         if self.queue.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "已有一组逐包拦截在运行，请先停止",
+                "a packet interception is already running; stop it first",
             ));
         }
         let generation = r.u32()?;
@@ -646,7 +646,7 @@ impl Worker<'_> {
         }
     }
     fn send_ip(&mut self, b: &[u8]) -> io::Result<()> {
-        let bad = || io::Error::new(io::ErrorKind::InvalidInput, "不是完整的 IP 数据包");
+        let bad = || io::Error::new(io::ErrorKind::InvalidInput, "not a complete IP packet");
         let (v6, address) = match b.first().ok_or_else(bad)? >> 4 {
             4 if b.len() >= 20 => (false, IpAddr::from([b[16], b[17], b[18], b[19]])),
             6 if b.len() >= 40 => (
@@ -700,11 +700,11 @@ impl Worker<'_> {
     }
     fn send_frame(&mut self, name: &str, b: &[u8]) -> io::Result<()> {
         let bad = |m| io::Error::new(io::ErrorKind::InvalidInput, m);
-        let name = CString::new(name).map_err(|_| bad("网卡名称无效"))?;
+        let name = CString::new(name).map_err(|_| bad("invalid interface name"))?;
         // SAFETY: name is NUL-terminated.
         let index = unsafe { if_nametoindex(name.as_ptr()) };
         if index == 0 {
-            return Err(bad("没有这个网卡"));
+            return Err(bad("no such interface"));
         }
         let hardware =
             std::fs::read_to_string(format!("/sys/class/net/{}/type", name.to_string_lossy()))
@@ -712,13 +712,13 @@ impl Worker<'_> {
                 .and_then(|s| s.trim().parse::<u16>().ok());
         let protocol = match hardware {
             Some(1 | 772) | None => u16::from_be_bytes([
-                *b.get(12).ok_or_else(|| bad("以太网帧至少 14 字节"))?,
-                *b.get(13).ok_or_else(|| bad("以太网帧至少 14 字节"))?,
+                *b.get(12).ok_or_else(|| bad("an Ethernet frame has at least 14 bytes"))?,
+                *b.get(13).ok_or_else(|| bad("an Ethernet frame has at least 14 bytes"))?,
             ]),
-            _ => match b.first().ok_or_else(|| bad("空帧"))? >> 4 {
+            _ => match b.first().ok_or_else(|| bad("empty frame"))? >> 4 {
                 4 => 0x0800,
                 6 => 0x86dd,
-                _ => return Err(bad("这个网卡没有链路层头，内容须是 IP 包")),
+                _ => return Err(bad("this interface has no link-layer header; send an IP packet")),
             },
         };
         if self.link.is_none() {
@@ -728,7 +728,7 @@ impl Worker<'_> {
             self.link = Some(unsafe { OwnedFd::from_raw_fd(raw) });
         }
         let Some(fd) = &self.link else {
-            return Err(bad("空帧"));
+            return Err(bad("empty frame"));
         };
         let to = LinkAddress {
             family: 17,

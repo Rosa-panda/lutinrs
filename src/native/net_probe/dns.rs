@@ -132,7 +132,7 @@ fn compressed_answer_respects_record_end_and_rejects_loops() {
 }
 
 fn malformed() -> io::Error {
-    invalid("DNS 应答的名称、长度或记录格式不正确")
+    invalid("DNS answer has a malformed name, length or record")
 }
 struct Cursor<'a> {
     msg: &'a [u8],
@@ -323,7 +323,7 @@ pub(super) fn question(id: u16, name: &str, kind: RecordType) -> io::Result<Vec<
                 || q.len() + label.len() + 2 > 267
             {
                 return Err(input(
-                    "请输入有效 DNS 名称，国际域名请使用 ASCII/Punycode，单段不超过 63 字节",
+                    "give a valid DNS name: ASCII or Punycode for international names, each label at most 63 bytes",
                 ));
             }
             q.push(label.len() as u8);
@@ -338,7 +338,7 @@ pub(super) fn question(id: u16, name: &str, kind: RecordType) -> io::Result<Vec<
 fn header<'a>(msg: &'a [u8], q: &[u8]) -> io::Result<(Cursor<'a>, u16, u16)> {
     let mut c = Cursor::new(msg);
     if c.take(2)? != &q[..2] {
-        return Err(invalid("DNS 应答编号不符"));
+        return Err(invalid("DNS answer id does not match the query"));
     }
     let flags = c.word()?;
     if flags & 0xf800 != 0x8000 || c.word()? != 1 {
@@ -349,7 +349,7 @@ fn header<'a>(msg: &'a [u8], q: &[u8]) -> io::Result<(Cursor<'a>, u16, u16)> {
     let mut query = Cursor::new(q);
     query.pos = 12;
     if !c.name()?.eq_ignore_ascii_case(&query.name()?) || c.take(4)? != query.take(4)? {
-        return Err(invalid("DNS 应答问题与请求不符"));
+        return Err(invalid("DNS answer question does not match the query"));
     }
     Ok((c, flags, count))
 }
@@ -393,7 +393,7 @@ impl Probe<'_> {
     ) -> io::Result<DnsAnswer> {
         target(server.ip())?;
         if server.port() == 0 {
-            return Err(input("请输入 DNS 端口，通常为 53"));
+            return Err(input("give a nonzero DNS port, usually 53"));
         }
         let start = Instant::now();
         let id = RandomState::new().hash_one(start) as u16;
@@ -424,7 +424,7 @@ impl Probe<'_> {
         let elapsed = start.elapsed();
         let (mut c, flags, count) = header(&msg, &q)?;
         if flags & 512 != 0 {
-            return Err(invalid("DNS TCP 应答仍被截断"));
+            return Err(invalid("DNS answer over TCP is still truncated"));
         }
         let mut records = Vec::new();
         for _ in 0..count {
@@ -464,7 +464,7 @@ impl Probe<'_> {
         let active = || ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
         self.remaining()?;
         if name.is_empty() || name.len() > 254 || name.contains('\0') {
-            return Err(input("请提供有效主机名，不带端口或路径"));
+            return Err(input("give a valid host name without a port or path"));
         }
         if let Ok(ip) = name.parse::<IpAddr>() {
             progress(ip);
@@ -509,7 +509,7 @@ impl Probe<'_> {
             match rx.recv_timeout(self.remaining()?.min(SLICE)) {
                 Ok(r) => break r.map_err(|(kind, text)| io::Error::new(kind, text))?,
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(_) => return Err(io::Error::other("系统解析线程异常结束")),
+                Err(_) => return Err(io::Error::other("system resolver thread ended abnormally")),
             }
         };
         for &ip in &out {

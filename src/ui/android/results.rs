@@ -4,7 +4,7 @@ use super::super::{
     CreatedDocument, DocumentCreation, DocumentSelection, PermissionState, SelectedDocument,
 };
 use super::*;
-use crate::ui::{DocumentEvent, MediaPickerEvent, PickedMedia, UiError, VisualMediaType};
+use crate::ui::{DocumentEvent, DocumentFailure, MediaPickerEvent, PickedMedia, UiError, VisualMediaType};
 use std::{
     fs::File,
     io,
@@ -66,8 +66,8 @@ impl Pending {
 }
 /// The first request code, as `Screen::next_code` starts in widgets.rs.
 const FIRST_CODE: u16 = 1024;
-fn failed(message: &str) -> Response {
-    Response::Document(DocumentEvent::Failed(message.into()))
+fn failed(why: DocumentFailure) -> Response {
+    Response::Document(DocumentEvent::Failed(why))
 }
 
 impl Frame<'_, '_> {
@@ -203,7 +203,7 @@ fn keep_application(env: &Env<'_>, activity: &LocalInstance<'_, '_>) -> Result<G
     vm.keep_instance(&LocalInstance(app))
 }
 
-fn open_selection(env: &Env<'_>, context: Obj, selection: &SelectedDocument) -> Result<(File, String)> {
+fn open_selection(env: &Env<'_>, context: Obj, selection: &SelectedDocument) -> Result<(File, Option<String>)> {
     // SAFETY: both paths supply a local application Context from this VM and
     // a token obtained only from the matching foreground picker result.
     unsafe {
@@ -212,8 +212,7 @@ fn open_selection(env: &Env<'_>, context: Obj, selection: &SelectedDocument) -> 
                 let _ = env.discard_pending_exception();
                 None
             })
-            .and_then(|m| m.display_name)
-            .unwrap_or_else(|| "文件".into());
+            .and_then(|m| m.display_name);
         let fd = env.open_selected_document_read(context, selection)?
             .ok_or(Error::InvalidDocumentDescriptor)?;
         Ok((File::from(fd), name))
@@ -221,7 +220,7 @@ fn open_selection(env: &Env<'_>, context: Obj, selection: &SelectedDocument) -> 
 }
 
 impl PickedMedia {
-    pub(crate) fn open_android(self) -> io::Result<(File, String)> {
+    pub(crate) fn open_android(self) -> io::Result<(File, Option<String>)> {
         with_ui_env(|env| {
             if env.exception_pending().map_err(io::Error::other)? {
                 return Err(io::Error::other(Error::PendingException));
@@ -260,9 +259,7 @@ impl Job {
                     // provider is still committing. Never block the main thread.
                     static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
                     let Ok(_writer) = WRITER.try_lock() else {
-                        return Ok(DocumentEvent::Failed(
-                            "上一份文件仍在导出，请稍后重试".into(),
-                        ));
+                        return Ok(DocumentEvent::Failed(DocumentFailure::Busy));
                     };
                     // The picker can return the source itself (DocumentsUI
                     // offers to overwrite an existing file), and opening the
@@ -274,9 +271,7 @@ impl Job {
                         let cache = env.app_cache_dir(activity)?;
                         match crate::native::private_snapshot(&input, &cache) {
                             Ok(copy) => copy,
-                            Err(_) => return Ok(DocumentEvent::Failed(
-                                "无法先复制一份源文件（空间不足或源文件在复制时变短），目标文件没有改动".into(),
-                            )),
+                            Err(_) => return Ok(DocumentEvent::Failed(DocumentFailure::Snapshot)),
                         }
                     } else {
                         input
@@ -322,7 +317,7 @@ impl Job {
                 });
                 let event = match result {
                     Ok(Ok(event)) => event,
-                    _ => DocumentEvent::Failed("无法读写所选文件，请检查权限和可用空间".into()),
+                    _ => DocumentEvent::Failed(DocumentFailure::Io),
                 };
                 let _ = tx.send(event);
             })
@@ -342,7 +337,7 @@ impl Screen {
                     *slot = Some(Pending::Working(rx));
                     None
                 }
-                Err(TryRecvError::Disconnected) => Some(failed("文件操作被中断")),
+                Err(TryRecvError::Disconnected) => Some(failed(DocumentFailure::Interrupted)),
             },
             waiting => {
                 *slot = Some(waiting);
@@ -482,7 +477,7 @@ fn receive(raw: *mut c_void, owner: *mut c_void, code: i32, reply: Reply) {
                     };
                     Pending::Ready(Response::Media(MediaPickerEvent::Failed(error)))
                 } else {
-                    Pending::Ready(denial.unwrap_or_else(|| failed("无法处理系统选择结果")))
+                    Pending::Ready(denial.unwrap_or_else(|| failed(DocumentFailure::InvalidResult)))
                 }
             });
             screen.pending.replace(Some(pending));
