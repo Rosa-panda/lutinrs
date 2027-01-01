@@ -706,8 +706,8 @@ pub enum StageSource<'source, 'asset> {
     ReservedRange { file: &'source File, offset: u64, len: u64 },
     /// A whole immutable app file of at most `max_bytes`. With `reflink`,
     /// try a copy-on-write clone first and copy only when the filesystem
-    /// cannot clone; the outcome's `transfer` says which happened. Linux
-    /// hosts always try the clone.
+    /// cannot clone or the Android sandbox refuses (usual on phones); the
+    /// outcome's `transfer` says which happened. Linux hosts always try the clone.
     AppGeneration { file: &'source File, max_bytes: u64, reflink: bool },
     /// A published sparse file, copying only its data extents, within
     /// both limits.
@@ -1299,8 +1299,8 @@ impl<'directory> AtomicFile<'directory> {
     /// not a concurrent snapshot.
     ///
     /// Linux/GNU always tries a native reflink. On Android the caller must
-    /// opt in: the app sandbox can refuse the ioctl. Access and I/O errors
-    /// from the selected path are reported, not ignored.
+    /// opt in, and gets a copy when the app sandbox refuses the ioctl, as
+    /// phones do. Other errors are reported, not ignored.
     #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
     fn stage_app_generation(
         directory: &'directory File,
@@ -1357,9 +1357,11 @@ impl<'directory> AtomicFile<'directory> {
                     if pending()? { return Ok(Staged::Cancelled); }
                     return Ok(Staged::Ready { file: stage, transfer: FileGenerationTransfer::Reflinked });
                 }
-                // Only EXDEV, ENOTTY and EOPNOTSUPP permit a copy. Discard
-                // the possibly changed clone inode before creating a fresh one.
-                Err(error) if matches!(error.raw_os_error(), Some(18 | 25 | 95)) => {}
+                // Only EACCES, EXDEV, ENOTTY and EOPNOTSUPP permit a copy. Both
+                // files are already open, so EACCES is the Android sandbox
+                // refusing the ioctl itself. Discard the possibly changed
+                // clone inode before creating a fresh one.
+                Err(error) if matches!(error.raw_os_error(), Some(13 | 18 | 25 | 95)) => {}
                 Err(error) => return Err(error),
             }
         }
@@ -2148,7 +2150,7 @@ mod tests {
             &directory, target, &source, 10, true, None, |_, mut partial, length| {
                 assert_eq!(length, 10);
                 partial.write_all(b"discard entire failed inode")?;
-                Err(io::Error::from_raw_os_error(95))
+                Err(io::Error::from_raw_os_error(13))
             }
         ).unwrap() else { panic!("no cancellation counter") };
         assert_eq!(mode, FileGenerationTransfer::Copied);
@@ -2158,9 +2160,9 @@ mod tests {
         stage.commit().unwrap();
         assert_eq!(fs::read(path.join("final")).unwrap(), b"generation!");
         let denied = AtomicFile::begin_app_generation_using(
-            &directory, target, &source, 10, true, None, |_, _, _| Err(io::Error::from_raw_os_error(13))
+            &directory, target, &source, 10, true, None, |_, _, _| Err(io::Error::from_raw_os_error(28))
         );
-        assert!(matches!(denied, Err(error) if error.kind() == io::ErrorKind::PermissionDenied));
+        assert!(matches!(denied, Err(error) if error.raw_os_error() == Some(28)));
         // Latch cancellation during a native clone, both on success and
         // when the filesystem would normally trigger a fresh byte copy.
         for unsupported in [false, true] {

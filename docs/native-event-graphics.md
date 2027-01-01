@@ -278,10 +278,10 @@ and [POSIX rename](https://pubs.opengroup.org/onlinepubs/9799919799/functions/re
 app file and a byte budget. On Linux/GNU it requests a bounded
 [copy-on-write clone](https://www.man7.org/linux/man-pages/man2/FICLONE.2const.html).
 Unsupported and cross-mount requests select a fresh file for the exact
-native byte copy. The Android app sandbox can refuse the clone ioctl
-even in private app storage; Android selects native copying directly
-without attempting that ioctl. Permission, space and other errors from
-the selected path fail without publication.
+native byte copy. Android tries the clone only with `reflink: true`; its
+app sandbox usually refuses the ioctl even in private app storage, and the
+copy is used then too. Space and other errors from the selected path fail
+without publication.
 The result identifies the path actually used; neither the source cursor
 nor the published name changes before commit. Keep the source stable
 during the operation: the non-clone path does not take a concurrent

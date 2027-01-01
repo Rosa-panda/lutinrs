@@ -46,7 +46,9 @@ Everything above `android_client.rs` runs on the host in
 ## Device checks (Android 15)
 
 All seven passed on the API 35 x86_64 emulator on 2027-01-01, with local and
-public servers; no physical device yet. For a repeatable run, serve a file
+public servers. On an arm64 phone (API 37, kernel 6.6) large downloads,
+server resets, HTTP/2, reuse, gzip and uploads passed; the network drop was
+not repeated there, since it also cuts wireless adb. For a repeatable run, serve a file
 from the computer (`10.0.2.2` on the emulator, `adb reverse` on a phone) and
 cut the connection in the server instead of depending on a distant host.
 
