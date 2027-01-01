@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 fn outward(g:&BufferGeometry) {
     g.validate().unwrap();
-    for t in g.indices.chunks_exact(3) {
+    for t in g.indices.as_chunks::<3>().0 {
         let [a,b,c]=[t[0] as usize,t[1] as usize,t[2] as usize];
         let face=(g.positions[b]-g.positions[a]).cross(g.positions[c]-g.positions[a]);
         assert!(face.length()>1e-7,"degenerate triangle {t:?}");
@@ -17,7 +17,7 @@ fn closed(g:&BufferGeometry) {
     let key=|p:Vector3|p.to_array().map(|v|if v==0.0 {0}else{v.to_bits()});
     type Edge = ([u32;3], [u32;3]);
     let mut edges:HashMap<Edge,(u32,i32)>=HashMap::new();
-    for t in g.indices.chunks_exact(3) {
+    for t in g.indices.as_chunks::<3>().0 {
         let p=t.iter().map(|&i|key(g.positions[i as usize])).collect::<Vec<_>>();
         for (a,b) in [(p[0],p[1]),(p[1],p[2]),(p[2],p[0])] {
             let (lo,hi,sign)=if a<b {(a,b,1)}else{(b,a,-1)};

@@ -70,7 +70,7 @@ impl BufferGeometry {
     pub fn compute_vertex_normals(&mut self) -> Result<(), GeometryError> {
         self.validate()?;
         let mut norms = vec![Vector3::ZERO; self.positions.len()];
-        for t in self.indices.chunks_exact(3) {
+        for t in self.indices.as_chunks::<3>().0 {
             let (a,b,c)=(t[0] as usize,t[1] as usize,t[2] as usize);
             let cross=(self.positions[b]-self.positions[a]).cross(self.positions[c]-self.positions[a]);
             for i in [a,b,c] { norms[i]=norms[i]+cross; }
@@ -92,7 +92,7 @@ impl BufferGeometry {
         self.positions=positions;
         self.normals=normals;
         if (scale.x < 0.0) ^ (scale.y < 0.0) ^ (scale.z < 0.0) {
-            for tri in self.indices.chunks_exact_mut(3) { tri.swap(1,2); }
+            for tri in self.indices.as_chunks_mut::<3>().0 { tri.swap(1,2); }
         }
         Ok(())
     }
