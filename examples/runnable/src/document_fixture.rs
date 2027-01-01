@@ -1,7 +1,7 @@
 //! The isolated ART fixture writes only fixed synthetic bytes to an app-owned pipe.
 use core::{ffi::c_void, ptr::NonNull};
 use lutin_android_bridge::raw::{
-    android::{CreatedDocumentWriteError, DocumentCreation},
+    android::{CreatedDocumentWriteError, DocumentCreation, DocumentImportError, DocumentStage, StagedDocument},
     Env,
 };
 use std::io::Write;
@@ -131,15 +131,16 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readSli
         } else {
             None
         };
+        let stage = || unsafe {
+            env.stage_selected_document(context, &document, &directory, target, DocumentStage::Slice {
+                max_bytes: if scenario == 4 { 5 } else { 6 },
+                open_cancel: cancellation.as_ref(),
+            })
+        };
         let output = if let Some(signal) = cancellation.as_ref() {
             if scenario == 6 && signal.request_cancel() != Ok(DocumentOpenCancelRequest::Requested) {
                 return 16;
             }
-            let stage = || unsafe {
-                env.stage_selected_document_slice_with_open_cancel(
-                    context, &document, 6, &directory, target, signal,
-                )
-            };
             if scenario == 7 {
                 PROVIDER_OPEN_ENTERED.store(false, Ordering::Release);
                 let (opened, signalled) = std::thread::scope(|threads| {
@@ -162,11 +163,7 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readSli
                 stage()
             }
         } else {
-            unsafe {
-                env.stage_selected_document_slice(
-                    context, &document, if scenario == 4 { 5 } else { 6 }, &directory, target,
-                )
-            }
+            stage()
         };
         if let Some(signal) = cancellation.as_ref() {
             if signal.request_cancel() != Ok(DocumentOpenCancelRequest::OpenFinished) {
@@ -174,7 +171,7 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readSli
                 return 18;
             }
             if scenario >= 6 {
-                if matches!(output, Err(DocumentSliceError::Bridge(Error::PendingException)))
+                if matches!(output, Err(DocumentImportError::Slice(DocumentSliceError::Bridge(Error::PendingException))))
                     && env.exception_pending().unwrap_or(false)
                     && std::fs::read(&path).ok().as_deref() == Some(b"previous")
                     && std::fs::read_dir(&root).is_ok_and(|entries| entries.count() == 1)
@@ -195,9 +192,9 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readSli
             return 10;
         }
         if scenario == 4 {
-            return if matches!(output, Err(DocumentSliceError::ByteLimit)) { 0 } else { 11 };
+            return if matches!(output, Err(DocumentImportError::Slice(DocumentSliceError::ByteLimit))) { 0 } else { 11 };
         }
-        let Ok(Some(mut stage)) = output else { return 12 };
+        let Ok(Some(StagedDocument::Slice(mut stage))) = output else { return 12 };
         if stage.write_all(b"!").is_err()
             || std::fs::read(&path).ok().as_deref() != Some(b"previous")
             || stage.commit().is_err()
@@ -339,11 +336,11 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readFix
     scenario: i32,
 ) -> i32 {
     use lutin_android_bridge::{native::AtomicFileCommitError, raw::{
-        android::{DocumentImportError, DocumentOpenCancellation, DocumentOpenCancelRequest, DocumentPipeImportLimits,
+        android::{DocumentOpenCancellation, DocumentOpenCancelRequest, DocumentPipeImportLimits,
             DocumentPipeImportSession, DocumentPipeReadControl, DocumentSelection},
         Error,
     }};
-    use std::{ffi::OsStr, fs, path::PathBuf, sync::atomic::AtomicUsize};
+    use std::{fs, path::PathBuf, sync::atomic::AtomicUsize};
     const PAYLOAD: &[u8] = b"LutinRS import fixture";
     const SENTINEL: &[u8] = b"keep existing";
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -396,19 +393,16 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readFix
     }
     // SAFETY: ephemeral private directory and app's synthetic picker result.
     let open = || unsafe {
-        match cancellation.as_ref() {
-            Some(signal) => env.stage_selected_document_import_with_open_cancel(
-                context, &document, &directory, OsStr::new(target), limit, signal,
-            ),
-            None => env.stage_selected_document_import(context, &document, &directory, OsStr::new(target), limit),
-        }
+        env.stage_selected_document(context, &document, &directory, target, DocumentStage::Import {
+            byte_limit: limit, open_cancel: cancellation.as_ref(),
+        })
     };
     let open_session = |owner: &DocumentPipeImportSession<'_, '_>| {
         // SAFETY: this fixture uses the private provider and disjoint stage.
-        unsafe { env.stage_selected_document_pipe_import_with_session(
-            context, &document, &directory, OsStr::new(target),
-            DocumentPipeImportLimits { byte_limit: limit, readiness_budget: std::time::Duration::from_secs(4) }, owner,
-        ) }
+        unsafe { env.stage_selected_document(context, &document, &directory, target, DocumentStage::PipeSession {
+            limits: DocumentPipeImportLimits { byte_limit: limit, readiness_budget: std::time::Duration::from_secs(4) },
+            session: owner,
+        }) }
     };
     fn wait_until_staged(root: &std::path::Path, limit: u64) -> bool {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
@@ -464,12 +458,12 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readFix
         let read_pipe = || {
             // SAFETY: same private synthetic document and directory; only
             // this fixture drains the read end of the reliable pipe.
-            unsafe { env.stage_selected_document_pipe_import(context, &document, &directory,
-                OsStr::new(target), DocumentPipeReadControl {
+            unsafe { env.stage_selected_document(context, &document, &directory, target,
+                DocumentStage::Pipe(DocumentPipeReadControl {
                     byte_limit: limit,
                     readiness_budget: Duration::from_millis(if scenario == 10 { 300 } else { 4_000 }),
                     cancellation: &counter,
-                })
+                }))
             }
         };
         if scenario == 11 {
@@ -493,7 +487,7 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readFix
         open()
     };
     match (scenario, staged) {
-        (0 | 5 | 7, Ok(Some(import))) => {
+        (0 | 5 | 7, Ok(Some(StagedDocument::Import(import)))) => {
             if root.join("new").exists() || import.bytes() != PAYLOAD.len() as u64
                     || !import.reliable_provider_status() || import.commit_if_absent().is_err()
                     || !fs::read(root.join("new")).is_ok_and(|bytes| bytes == PAYLOAD) {
@@ -508,7 +502,7 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readFix
                 return 19;
             }
         }
-        (3, Ok(Some(import))) => {
+        (3, Ok(Some(StagedDocument::Import(import)))) => {
             if !matches!(import.commit_if_absent(), Err(AtomicFileCommitError::BeforePublish(error))
                 if error.kind() == std::io::ErrorKind::AlreadyExists) {
                 return 20;
@@ -538,8 +532,8 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readFix
             return 27;
         }
         // SAFETY: same disposable test input; production code must use a new signal.
-        if !matches!(unsafe { env.stage_selected_document_import_with_open_cancel(
-                context, &document, &directory, OsStr::new("unused"), limit, signal) },
+        if !matches!(unsafe { env.stage_selected_document(context, &document, &directory, "unused",
+                DocumentStage::Import { byte_limit: limit, open_cancel: Some(signal) }) },
                 Err(DocumentImportError::OpenSignalAlreadyUsed)) {
             let _ = env.discard_pending_exception();
             return 28;

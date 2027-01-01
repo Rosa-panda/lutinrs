@@ -133,9 +133,10 @@ About 160 other `App*` / `Native*` types keep their names for now: most have no 
 rule 1 directly. The direct NativeActivity starter templates (`tools/lutinrs/templates/host_direct_*.rs`) still say
 `NativeActivityContext`, because `lutinrs new` pins them to a library revision that may predate the rename.
 
-Features with several entry points are consolidated too: the document-reading functions `raw::Env::stage_selected_document_import`,
-`stage_selected_document_pipe_import`, `stage_selected_document_slice`, `read_selected_document_slice`
-and their `_with_*` variants become one entry point + an options struct.
+For staging selected documents, use `raw::Env::stage_selected_document` with `raw::android::DocumentStage`
+(`Import`, `Pipe`, `PipeSession` or `Slice`). The six old staging methods remain deprecated for one release.
+`read_selected_document_slice` and its open-cancellable variant borrow the provider window for a callback
+without creating a file; they are separate from staging.
 
 ## 3. Error model
 

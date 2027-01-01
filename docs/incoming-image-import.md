@@ -57,9 +57,9 @@ discards the stage even if some bytes arrived.
 
 A received URI that points at this app's own provider is refused with
 `SharedImageStageError::OwnAppProvider` before anything is opened: another
-app cannot make this app read its own private documents for it. Code that
-matches every variant of `SharedImageStageError` needs an arm for it; handle
-it as a refused share.
+app cannot make this app read its own private documents for it. Refuse the
+share without retrying. Keep a catch-all arm when matching the non-exhaustive
+`SharedImageStageError` or its nested `DocumentImportError`.
 
 ## 3. Keep byte acceptance separate from image acceptance
 

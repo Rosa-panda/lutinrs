@@ -146,6 +146,7 @@ impl core::fmt::Debug for CreatedDocument {
 
 #[cfg(unix)]
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum CreatedDocumentWriteError {
     Bridge(Error),
     /// The provider returned a descriptor wrapper, but getFd did not provide
@@ -169,11 +170,11 @@ impl From<Error> for CreatedDocumentWriteError {
 impl core::fmt::Display for CreatedDocumentWriteError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::Bridge(error) => core::fmt::Display::fmt(error, f),
-            Self::DescriptorUnavailable { .. } => f.write_str("provider did not return a usable write descriptor"),
-            Self::CallbackJavaException { .. } => f.write_str("document writer left a pending Java exception"),
-            Self::Write(error) => write!(f, "document write failed: {error}"),
-            Self::WriteAndClose { write, close } => write!(f, "document write failed: {write}; provider close failed: {close}"),
+            Self::Bridge(error) => write!(f, "check the JNI exception and write grant before choosing a new destination: {error}"),
+            Self::DescriptorUnavailable { .. } => f.write_str("choose a provider that supplies a writable document descriptor"),
+            Self::CallbackJavaException { .. } => f.write_str("handle Java exceptions inside the writer and return an I/O error on failure"),
+            Self::Write(error) => write!(f, "check the writer and available space before saving again: {error}"),
+            Self::WriteAndClose { write, close } => write!(f, "check the partial document before retrying; write failed: {write}; provider close failed: {close}"),
         }
     }
 }
@@ -954,7 +955,10 @@ impl<'owner, 'vm> DocumentOpenCancellation<'owner, 'vm> {
 
 #[cfg(target_os = "android")]
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum DocumentImportError {
+    /// The provider's finite window could not be opened, staged or closed.
+    Slice(DocumentSliceError),
     Bridge(Error),
     LocalIo(std::io::Error),
     ByteLimitExceeded,
@@ -981,26 +985,37 @@ impl From<std::io::Error> for DocumentImportError {
 impl core::fmt::Display for DocumentImportError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::Bridge(error) => core::fmt::Display::fmt(error, f),
-            Self::LocalIo(error) => core::fmt::Display::fmt(error, f),
-            Self::ByteLimitExceeded => f.write_str("selected document exceeds the byte limit"),
-            Self::OpenSignalAlreadyUsed => f.write_str("document open signal has already been used"),
-            Self::UnreliableNonRegularSource => f.write_str("provider stream does not expose a readable error channel"),
-            Self::ExpectedReliablePipe => f.write_str("cancellable input requires an Android reliable FIFO"),
-            Self::PipeReadCancelled => f.write_str("selected document pipe read cancelled"),
-            Self::PipeReadTimedOut => f.write_str("selected document pipe readiness budget elapsed"),
-            Self::ProviderDescriptorFailure => f.write_str("provider could not expose the input descriptor"),
-            Self::ProviderReportedReadError => f.write_str("provider reported a read error at EOF"),
+            Self::Slice(error) => write!(f, "check the provider's regular file window and byte limit: {error}"),
+            Self::Bridge(error) => write!(f, "check the JNI exception and the selected document's read grant: {error}"),
+            Self::LocalIo(error) => write!(f, "check the input descriptor, private destination and free space: {error}"),
+            Self::ByteLimitExceeded => f.write_str("choose a smaller document or raise the import byte limit"),
+            Self::OpenSignalAlreadyUsed => f.write_str("create a fresh DocumentOpenCancellation or DocumentPipeImportSession for each open"),
+            Self::UnreliableNonRegularSource => f.write_str("choose a regular file or a stream with reliable provider error reporting"),
+            Self::ExpectedReliablePipe => f.write_str("choose a reliable Android FIFO for cancellable reads; use Import for a regular file"),
+            Self::PipeReadCancelled => f.write_str("pipe read cancelled; start a new import to retry"),
+            Self::PipeReadTimedOut => f.write_str("increase the pipe readiness budget or choose a faster source"),
+            Self::ProviderDescriptorFailure => f.write_str("choose a document whose provider supplies a readable file descriptor"),
+            Self::ProviderReportedReadError => f.write_str("retry the import or choose another source; the provider reported an error at EOF"),
         }
     }
 }
 
 #[cfg(target_os = "android")]
-impl std::error::Error for DocumentImportError {}
+impl std::error::Error for DocumentImportError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Slice(error) => Some(error),
+            Self::Bridge(error) => Some(error),
+            Self::LocalIo(error) => Some(error),
+            _ => None,
+        }
+    }
+}
 
 /// Separate admission from underlying document staging errors.
 #[cfg(target_os = "android")]
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum SharedImageStageError {
     InvalidMetadata,
     WorkerRequired,
@@ -1008,9 +1023,7 @@ pub enum SharedImageStageError {
     /// UID. Another app cannot hand this app one of its own URIs to read
     /// on the sender's behalf (confused deputy).
     ///
-    /// Added after the first three variants: an exhaustive `match` on this
-    /// enum written before needs a new arm. Treat it like a refused share
-    /// (show nothing was imported); retrying cannot succeed.
+    /// Refuse the share without retrying it.
     OwnAppProvider,
     Import(DocumentImportError),
 }
@@ -1018,9 +1031,9 @@ pub enum SharedImageStageError {
 impl core::fmt::Display for SharedImageStageError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::InvalidMetadata => f.write_str("expected bounded incoming image content URI metadata"),
+            Self::InvalidMetadata => f.write_str("select a shared image with valid, bounded content URI metadata"),
             Self::WorkerRequired => f.write_str("stage the received image on an app-owned worker"),
-            Self::OwnAppProvider => f.write_str("received image URI points at this app's own content provider"),
+            Self::OwnAppProvider => f.write_str("reject the share without retrying: the URI points to this app's own provider"),
             Self::Import(error) => core::fmt::Display::fmt(error, f),
         }
     }
@@ -1038,6 +1051,7 @@ impl std::error::Error for SharedImageStageError {
 /// Unpublished app-local bytes from a completed, checked read. Dropping it
 /// discards the staging inode. Publication never replaces an existing entry.
 #[cfg(target_os = "android")]
+#[derive(Debug)]
 #[must_use]
 pub struct StagedDocumentImport<'directory> {
     file: crate::native::AtomicFile<'directory>,
@@ -1141,6 +1155,14 @@ impl<'owner, 'vm> DocumentPipeImportSession<'owner, 'vm> {
         Ok(Self { open, counter, sender })
     }
 
+    fn read_plan(&self, limits: DocumentPipeImportLimits) -> DocumentReadPlan<'_> {
+        DocumentReadPlan::CancellablePipe(DocumentPipeReadControl {
+            byte_limit: limits.byte_limit,
+            readiness_budget: limits.readiness_budget,
+            cancellation: &self.counter,
+        })
+    }
+
     /// Whether the one attempted resolver open returned. This is a
     /// monotonic status for progress/cancellation orchestration, not
     /// evidence that opening succeeded or that the FIFO is ready.
@@ -1168,8 +1190,84 @@ enum DocumentReadPlan<'counter> {
     CancellablePipe(DocumentPipeReadControl<'counter>),
 }
 
+/// Choose how [`crate::raw::Env::stage_selected_document`] reads a picker result.
+#[cfg(target_os = "android")]
+#[non_exhaustive]
+pub enum DocumentStage<'a, 'owner, 'vm> {
+    /// Read to EOF, including unknown-length input. Non-regular streams must
+    /// report reliable status. A fresh signal cancels resolver open only.
+    Import {
+        byte_limit: u64,
+        open_cancel: Option<&'a DocumentOpenCancellation<'owner, 'vm>>,
+    },
+    /// Read a reliable FIFO with a readiness budget and cancellation after open.
+    Pipe(DocumentPipeReadControl<'a>),
+    /// Cover both resolver open and FIFO readiness with one fresh session.
+    PipeSession {
+        limits: DocumentPipeImportLimits,
+        session: &'a DocumentPipeImportSession<'owner, 'vm>,
+    },
+    /// Copy only the provider's finite regular-file window, not the enclosing
+    /// file. A fresh signal cancels resolver open only, not the range copy.
+    Slice {
+        max_bytes: u64,
+        open_cancel: Option<&'a DocumentOpenCancellation<'owner, 'vm>>,
+    },
+}
+
+/// A private stage. Drop to discard it; publication is always explicit.
+#[cfg(target_os = "android")]
+#[derive(Debug)]
+#[must_use]
+pub enum StagedDocument<'directory> {
+    /// `Import`, `Pipe` and `PipeSession` never permit replacing an existing file.
+    Import(StagedDocumentImport<'directory>),
+    /// `Slice` returns a writable stage positioned just after the copied window.
+    Slice(crate::native::AtomicFile<'directory>),
+}
+
 #[cfg(target_os = "android")]
 impl super::super::Env<'_> {
+    /// Stage a selected document or its finite window on a worker thread.
+    /// `Ok(None)` means the provider returned no descriptor. A pipe budget
+    /// covers readiness after open, not an in-progress filesystem write.
+    /// Cancellation and provider errors return no stage. Check whether to
+    /// publish even after success: cancellation may race completion.
+    /// For a borrowed window without staging, use `read_selected_document_slice`.
+    ///
+    /// # Safety
+    /// Supply this app's live Context in this JNI frame, an explicit picker
+    /// selection, and an app-private directory. Read a FIFO exclusively.
+    #[doc(alias = "stage_selected_document_import")]
+    #[doc(alias = "stage_selected_document_import_with_open_cancel")]
+    #[doc(alias = "stage_selected_document_pipe_import")]
+    #[doc(alias = "stage_selected_document_pipe_import_with_session")]
+    #[doc(alias = "stage_selected_document_slice")]
+    #[doc(alias = "stage_selected_document_slice_with_open_cancel")]
+    pub unsafe fn stage_selected_document<'directory>(
+        &self,
+        context: NonNull<c_void>,
+        document: &SelectedDocument,
+        directory: &'directory std::fs::File,
+        target: impl AsRef<std::ffi::OsStr>,
+        options: DocumentStage<'_, '_, '_>,
+    ) -> Result<Option<StagedDocument<'directory>>, DocumentImportError> {
+        let target = target.as_ref();
+        let (plan, cancel) = match options {
+            DocumentStage::Import { byte_limit, open_cancel } => (DocumentReadPlan::Blocking(byte_limit), open_cancel),
+            DocumentStage::Pipe(control) => (DocumentReadPlan::CancellablePipe(control), None),
+            DocumentStage::PipeSession { limits, session } => (session.read_plan(limits), Some(&session.open)),
+            DocumentStage::Slice { max_bytes, open_cancel } => {
+                // SAFETY: the caller supplies the same context, picker token and private directory.
+                return unsafe { self.stage_selected_slice(context, document, max_bytes, directory, target, open_cancel) }
+                    .map(|stage| stage.map(StagedDocument::Slice)).map_err(DocumentImportError::Slice);
+            }
+        };
+        // SAFETY: the caller owns the context and directory and reads exclusively.
+        unsafe { self.stage_document_uri_import_impl(context, document.as_uri(), directory, target, plan, cancel) }
+            .map(|stage| stage.map(StagedDocument::Import))
+    }
+
     /// Stage a user-selected document in the application's private directory.
     /// Performs blocking I/O; use a worker. Never assume the document is
     /// seekable or sized. This keeps the provider wrapper alive to read EOF
@@ -1184,6 +1282,7 @@ impl super::super::Env<'_> {
     /// The Context is live and app-owned in this JNI frame; the document is
     /// from this app's explicit picker, and directory is the app's own
     /// private destination. Callers should not pass a shared directory.
+    #[deprecated(note = "use stage_selected_document with DocumentStage::Import")]
     pub unsafe fn stage_selected_document_import<'directory>(
         &self,
         context: NonNull<c_void>,
@@ -1203,6 +1302,7 @@ impl super::super::Env<'_> {
     /// # Safety
     /// Provide this app's live Context, explicit picker selection and
     /// private destination directory, as for stage_selected_document_import.
+    #[deprecated(note = "use stage_selected_document with DocumentStage::Import")]
     pub unsafe fn stage_selected_document_import_with_open_cancel<'directory>(
         &self,
         context: NonNull<c_void>,
@@ -1227,6 +1327,7 @@ impl super::super::Env<'_> {
     /// # Safety
     /// Supply this app's live Context, explicit picker result and private
     /// destination directory. App must not concurrently read the same FIFO.
+    #[deprecated(note = "use stage_selected_document with DocumentStage::Pipe")]
     pub unsafe fn stage_selected_document_pipe_import<'directory>(
         &self,
         context: NonNull<c_void>,
@@ -1247,6 +1348,7 @@ impl super::super::Env<'_> {
     /// # Safety
     /// Supply the app's live Context, an explicit picker result, a private
     /// destination directory, and exclusive read access to this FIFO.
+    #[deprecated(note = "use stage_selected_document with DocumentStage::PipeSession")]
     pub unsafe fn stage_selected_document_pipe_import_with_session<'directory>(
         &self,
         context: NonNull<c_void>,
@@ -1256,11 +1358,7 @@ impl super::super::Env<'_> {
         limits: DocumentPipeImportLimits,
         session: &DocumentPipeImportSession<'_, '_>,
     ) -> Result<Option<StagedDocumentImport<'directory>>, DocumentImportError> {
-        let plan = DocumentReadPlan::CancellablePipe(DocumentPipeReadControl {
-            byte_limit: limits.byte_limit,
-            readiness_budget: limits.readiness_budget,
-            cancellation: &session.counter,
-        });
+        let plan = session.read_plan(limits);
         // SAFETY: same private directory and explicit picker ownership; the
         // signal then remains associated with this single resolver call.
         unsafe { self.stage_document_uri_import_impl(context, document.as_uri(), directory, target, plan, Some(&session.open)) }
@@ -1327,11 +1425,7 @@ impl super::super::Env<'_> {
     ) -> Result<Option<StagedDocumentImport<'directory>>, SharedImageStageError> {
         // SAFETY: caller supplies this app's live Context in this frame.
         unsafe { self.admit_received_image_worker(context, selected) }?;
-        let plan = DocumentReadPlan::CancellablePipe(DocumentPipeReadControl {
-            byte_limit: limits.byte_limit,
-            readiness_budget: limits.readiness_budget,
-            cancellation: &session.counter,
-        });
+        let plan = session.read_plan(limits);
         // SAFETY: selected URI has valid syntax, the caller owns the worker
         // and target scope, and the Android resolver checks actual access.
         unsafe {

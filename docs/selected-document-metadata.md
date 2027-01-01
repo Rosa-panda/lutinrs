@@ -39,7 +39,7 @@ byte budget instead of allocating or retrying based on this field.
 | Consumer need | API on an attached app worker | Contract |
 | --- | --- | --- |
 | Inspect or read a byte range of an explicitly selected document | [`read_selected_document_slice`](../src/raw/document_slice.rs) | Uses the opened asset's declared window. If its declared length is unknown and its start is zero, a regular-file stat size may establish a bounded whole-file window. Other unknown extents are refused. This remains a positioned reader, not a stream reader. |
-| Import the complete contents of a picker-selected document | [`stage_selected_document_import`](../src/raw/documents.rs) | Reads within the independent byte limit, including unknown-length data; non-regular streams require reliable provider status. Stages privately on a worker. The caller explicitly uses `commit_if_absent` to publish, or drops the stage to discard it. |
+| Import the complete contents of a picker-selected document | [`stage_selected_document`](../src/raw/documents.rs) with `DocumentStage::Import` | Reads within the independent byte limit, including unknown-length data; non-regular streams require reliable provider status. Stages privately on a worker. The caller explicitly uses `commit_if_absent` to publish, or drops the stage to discard it. |
 
 The two paths are deliberate choices, not an automatic fallback. A
 listed tree file keeps its narrower [positioned-window contract](selected-document-tree.md#read-one-file-from-the-listing);

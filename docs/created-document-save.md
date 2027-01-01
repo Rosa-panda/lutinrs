@@ -60,8 +60,25 @@ and [reliable descriptor close](https://developer.android.com/reference/android/
 
 ## Stage an import without detaching the provider
 
-`stage_selected_document_import` is an Android-only worker operation for
-a matching Open Document result. It keeps Java's PFD and status channel
+On an attached Android worker, call `Env::stage_selected_document` for
+a matching Open Document result. Choose `raw::android::DocumentStage` by
+transport; the old `stage_selected_document_*` names are deprecated.
+
+```rust
+use lutin_android_bridge::raw::android::{DocumentStage, StagedDocument};
+
+let options = DocumentStage::Import { byte_limit, open_cancel: None };
+// SAFETY: this worker owns a live app Context, the picker selection and
+// exclusive access to the stream. The destination directory is private.
+let staged = unsafe {
+    env.stage_selected_document(context, &document, &directory, "input.bin", options)?
+};
+if let Some(StagedDocument::Import(import)) = staged {
+    import.commit_if_absent()?;
+}
+```
+
+`Ok(None)` means no descriptor was returned. `Import` keeps Java's PFD and status channel
 alive, drains at most the chosen byte limit into a private unpublished
 file, and reads at most one extra byte to distinguish overflow from EOF.
 That byte is never written. A reliable descriptor must pass
@@ -85,8 +102,8 @@ exact limit rules and no replacement of a preexisting synthetic file.
 ## Cancel just the provider open
 
 Construct one `DocumentOpenCancellation` using the current JNI frame and
-its owning Java VM. Pass it to
-`stage_selected_document_import_with_open_cancel`. An app control thread
+its owning Java VM. Pass `DocumentStage::Import { byte_limit, open_cancel: Some(&signal) }`
+to `stage_selected_document`. An app control thread
 can call `request_cancel` before or during the resolver open. The exact
 Java CancellationSignal is retained for that one open and localized on
 each attached caller; no thread ever shares another thread's JNIEnv.
@@ -110,7 +127,8 @@ and [pinned Android 15 source](https://github.com/aosp-mirror/platform_framework
 
 ## Cancel a reliable pipe read, including the final EOF probe
 
-`stage_selected_document_pipe_import` is an opt-in transport for a
+`DocumentStage::Pipe(DocumentPipeReadControl { byte_limit, readiness_budget, cancellation: &counter })`
+selects the pipe transport for a
 user-selected, reliable Android FIFO. It is separate from canceling the
 resolver open, and refuses regular files, sockets, or sources without
 the provider's reliable status channel. Give it a private eventfd
@@ -136,7 +154,8 @@ the existing native staged-pipe readiness implementation.
 ### One cancel control across both phases
 
 For a user-facing reliable-pipe import, use one
-`DocumentPipeImportSession` and `stage_selected_document_pipe_import_with_session`.
+`DocumentPipeImportSession` and `DocumentStage::PipeSession { limits, session: &session }`.
+Both pipe modes return `StagedDocument::Import` on a successful read.
 Call `request_cancel` on a control worker. It latches the native pipe
 counter **before** calling the Java open signal. That ordering prevents
 a gap where resolver open has just returned but the worker has not yet
@@ -212,17 +231,19 @@ an extent larger than the caller's budget is refused.
 A zero-length extent is valid. The wrapper closes the provider asset on
 success, refusal, and unwind without persisting any additional access.
 
-For importing that section into an app-private file,
-`stage_selected_document_slice` uses the existing native range transfer,
-without building a Rust copy of the payload. The provider owns its
-descriptor until the transfer finishes; a successful close is required
-before handing back the uncommitted stage. The previous file remains
-visible until an explicit commit. For pipes or other cases without a bounded regular extent, use the
-separate streaming document import interfaces.
+For importing that section into an app-private file, pass
+`DocumentStage::Slice { max_bytes, open_cancel: None }` to `stage_selected_document`.
+It transfers the range natively without building a Rust copy of the payload.
+The provider owns its descriptor until the transfer finishes; a successful
+close is required before handing back `StagedDocument::Slice(file)`. You may
+append to this `AtomicFile` and explicitly commit it. Until then the previous
+file remains visible. Window failures retain their `DocumentSliceError` in
+`DocumentImportError::Slice`. For pipes or other cases without a bounded
+regular extent, choose a streaming mode instead.
 
 For a provider that may take time to open, use
-`read_selected_document_slice_with_open_cancel` or
-`stage_selected_document_slice_with_open_cancel` with a fresh
+`read_selected_document_slice_with_open_cancel` or set `open_cancel: Some(&signal)`
+in `DocumentStage::Slice` with a fresh
 `DocumentOpenCancellation`. The same one-shot signal type can be used by
 either an entire-file open or a subsection open, but never by both. An
 app-owned control thread can request cancellation before or during the

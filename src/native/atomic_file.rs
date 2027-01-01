@@ -681,6 +681,13 @@ pub struct AtomicFile<'directory> {
     unpublished: bool,
 }
 
+impl core::fmt::Debug for AtomicFile<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        // File's Debug can reveal private paths, including the target name.
+        f.debug_struct("AtomicFile").finish_non_exhaustive()
+    }
+}
+
 /// Renamed to [`AtomicFile`].
 #[deprecated(note = "renamed to native::AtomicFile")]
 pub type AtomicAppFile<'directory> = AtomicFile<'directory>;
@@ -729,6 +736,7 @@ pub enum StageSource<'source, 'asset> {
 
 /// What [`AtomicFile::begin_with`] produced.
 #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+#[derive(Debug)]
 #[must_use]
 pub enum Staged<'directory> {
     /// The stage holds the source bytes. Write more if needed, then commit.
@@ -1149,9 +1157,23 @@ impl<'directory> AtomicFile<'directory> {
         max_logical_bytes: u64,
         max_data_extents: usize,
     ) -> io::Result<Self> {
+        Ok(Self::stage_sparse_using(directory, target, source, max_logical_bytes, max_data_extents, None)?
+            .expect("no cancellation counter"))
+    }
+
+    #[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+    fn stage_sparse_using(
+        directory: &'directory File,
+        target: &OsStr,
+        source: &mut super::PublishedSparseFile,
+        max_logical_bytes: u64,
+        max_data_extents: usize,
+        cancellation: Option<&super::NativeEventCounter>,
+    ) -> io::Result<Option<Self>> {
         use super::AppFileDataRange;
         use std::io::{Seek, SeekFrom};
 
+        let pending = || cancellation.map_or(Ok(false), super::NativeEventCounter::is_pending);
         let length = source.len();
         if length > max_logical_bytes || max_data_extents == 0 {
             return Err(io::Error::new(
@@ -1169,6 +1191,9 @@ impl<'directory> AtomicFile<'directory> {
         let mut position = 0;
         let mut remaining_extents = max_data_extents;
         loop {
+            if pending()? {
+                return Ok(None);
+            }
             match source.next_data_range(position)? {
                 AppFileDataRange::End => break,
                 AppFileDataRange::Unsupported => {
@@ -1185,11 +1210,14 @@ impl<'directory> AtomicFile<'directory> {
                         ));
                     }
                     stage.file.seek(SeekFrom::Start(range.start))?;
-                    stage.copy_exact_native_range(
-                        source.source_file(),
-                        range.start,
-                        range.end - range.start,
-                    )?;
+                    let len = range.end - range.start;
+                    if cancellation.is_some() {
+                        if !stage.copy_native_range_using(source.source_file(), range.start, len, 1024 * 1024, pending)? {
+                            return Ok(None);
+                        }
+                    } else {
+                        stage.copy_exact_native_range(source.source_file(), range.start, len)?;
+                    }
                     position = range.end;
                     remaining_extents -= 1;
                 }
@@ -1203,7 +1231,7 @@ impl<'directory> AtomicFile<'directory> {
         }
         stage.file.set_len(length)?;
         stage.file.seek(SeekFrom::Start(length))?;
-        Ok(stage)
+        Ok((!pending()?).then_some(stage))
     }
 
     /// Stage exactly a byte range from a stable app-owned regular file via
@@ -1238,7 +1266,7 @@ impl<'directory> AtomicFile<'directory> {
         len: u64,
         cancellation: &super::NativeEventCounter,
     ) -> io::Result<Option<Self>> {
-        Self::begin_cancellable_range_using(directory, target, source, offset, len,
+        Self::begin_cancellable_range_using(directory, target, source, offset, len, false,
             || cancellation.is_pending())
     }
 
@@ -1249,6 +1277,7 @@ impl<'directory> AtomicFile<'directory> {
         source: &File,
         offset: u64,
         len: u64,
+        preallocate: bool,
         mut cancelled: impl FnMut() -> io::Result<bool>,
     ) -> io::Result<Option<Self>> {
         Self::validate_native_range(source, offset, len)?;
@@ -1256,6 +1285,9 @@ impl<'directory> AtomicFile<'directory> {
             return Ok(None);
         }
         let mut stage = Self::begin(directory, target)?;
+        if preallocate && len != 0 {
+            stage.reserve_range(0, len)?;
+        }
         let copied = stage.copy_native_range_using(source, offset, len,
             1024 * 1024, cancelled)?;
         Ok(copied.then_some(stage))
@@ -1266,49 +1298,22 @@ impl<'directory> AtomicFile<'directory> {
     /// The caller must keep the source stable throughout; the byte copy is
     /// not a concurrent snapshot.
     ///
-    /// Linux/GNU tries a native reflink before falling back for unsupported
-    /// or cross-mount requests. Android directly uses native file copying:
-    /// its app sandbox can refuse the reflink ioctl. Access and I/O errors
+    /// Linux/GNU always tries a native reflink. On Android the caller must
+    /// opt in: the app sandbox can refuse the ioctl. Access and I/O errors
     /// from the selected path are reported, not ignored.
     #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
-    pub(crate) fn stage_app_generation(
+    fn stage_app_generation(
         directory: &'directory File,
         target: &OsStr,
         source: &File,
         max_bytes: u64,
+        reflink: bool,
     ) -> io::Result<(Self, FileGenerationTransfer)> {
-        #[cfg(target_os = "android")]
-        {
-            let length = Self::validate_app_generation(source, max_bytes)?;
-            let stage = Self::stage_range(directory, target, source, 0, length)?;
-            Self::check_app_generation_length(source, &stage.file, length)?;
-            let method = if length == 0 {
-                FileGenerationTransfer::Empty
-            } else {
-                FileGenerationTransfer::Copied
-            };
-            Ok((stage, method))
+        let source = StageSource::AppGeneration { file: source, max_bytes, reflink };
+        match Self::begin_with(directory, target, source, None)? {
+            Staged::Ready { file, transfer } => Ok((file, transfer)),
+            Staged::Cancelled => unreachable!("no cancellation counter"),
         }
-        #[cfg(all(target_os = "linux", target_env = "gnu"))]
-        {
-            Self::begin_app_generation_using(directory, target, source, max_bytes, try_clone_generation)
-        }
-    }
-
-    /// Opt in to Android's copy-on-write file clone before staging by copy.
-    /// The plain Android app-generation stage stays copy-only.
-    /// Only EXDEV, ENOTTY and EOPNOTSUPP permit a fresh copy. Permission
-    /// denials and all other native errors are preserved. The source must
-    /// remain an immutable app-owned generation through staging.
-    /// Successful staging does not publish or change the source cursor.
-    #[cfg(target_os = "android")]
-    pub(crate) fn stage_app_generation_reflink(
-        directory: &'directory File,
-        target: &OsStr,
-        source: &File,
-        max_bytes: u64,
-    ) -> io::Result<(Self, FileGenerationTransfer)> {
-        Self::begin_app_generation_using(directory, target, source, max_bytes, try_clone_generation)
     }
 
     #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
@@ -1335,29 +1340,41 @@ impl<'directory> AtomicFile<'directory> {
         target: &OsStr,
         source: &File,
         max_bytes: u64,
+        reflink: bool,
+        cancellation: Option<&super::NativeEventCounter>,
         clone: impl FnOnce(&File, &File, u64) -> io::Result<()>,
-    ) -> io::Result<(Self, FileGenerationTransfer)> {
+    ) -> io::Result<Staged<'directory>> {
         use std::io::{Seek, SeekFrom};
+        let pending = || cancellation.map_or(Ok(false), super::NativeEventCounter::is_pending);
         let length = Self::validate_app_generation(source, max_bytes)?;
-        let mut stage = Self::begin(directory, target)?;
-        if length == 0 {
-            Self::check_app_generation_length(source, &stage.file, length)?;
-            return Ok((stage, FileGenerationTransfer::Empty));
-        }
-        let method = match clone(source, &stage.file, length) {
-            Ok(()) => FileGenerationTransfer::Reflinked,
-            Err(error) if matches!(error.raw_os_error(), Some(18 | 25 | 95)) => {
-                // EXDEV, ENOTTY, EOPNOTSUPP. Never write over an inode
-                // that could have been changed by a failed native clone.
-                drop(stage);
-                stage = Self::stage_range(directory, target, source, 0, length)?;
-                FileGenerationTransfer::Copied
+        if reflink && length != 0 {
+            let mut stage = Self::begin(directory, target)?;
+            if pending()? { return Ok(Staged::Cancelled); }
+            match clone(source, &stage.file, length) {
+                Ok(()) => {
+                    Self::check_app_generation_length(source, &stage.file, length)?;
+                    stage.file.seek(SeekFrom::Start(length))?;
+                    if pending()? { return Ok(Staged::Cancelled); }
+                    return Ok(Staged::Ready { file: stage, transfer: FileGenerationTransfer::Reflinked });
+                }
+                // Only EXDEV, ENOTTY and EOPNOTSUPP permit a copy. Discard
+                // the possibly changed clone inode before creating a fresh one.
+                Err(error) if matches!(error.raw_os_error(), Some(18 | 25 | 95)) => {}
+                Err(error) => return Err(error),
             }
-            Err(error) => return Err(error),
+        }
+        let file = match cancellation {
+            None => Self::stage_range(directory, target, source, 0, length)?,
+            Some(counter) => {
+                let Some(file) = Self::stage_range_cancellable(directory, target, source, 0, length, counter)?
+                else { return Ok(Staged::Cancelled) };
+                file
+            }
         };
-        Self::check_app_generation_length(source, &stage.file, length)?;
-        stage.file.seek(SeekFrom::Start(length))?;
-        Ok((stage, method))
+        Self::check_app_generation_length(source, &file.file, length)?;
+        if pending()? { return Ok(Staged::Cancelled); }
+        let transfer = if length == 0 { FileGenerationTransfer::Empty } else { FileGenerationTransfer::Copied };
+        Ok(Staged::Ready { file, transfer })
     }
 
     /// Copy one exact stored APK asset window into a private app file
@@ -1668,9 +1685,10 @@ impl<'directory> AtomicFile<'directory> {
     /// Start a stage for `target` (one entry name, never a path) in
     /// `directory`, filled from `source`. Nothing is published until
     /// `commit`. With a `cancellation` counter, a ready counter returns
-    /// `Staged::Cancelled`: range and asset copies check it between bounded
-    /// chunks, the other sources check it once before they start. Call on a
-    /// worker thread; file I/O can block.
+    /// `Staged::Cancelled` without draining it. Copies check between bounded
+    /// chunks (at most 1 MiB for file data) and sparse extents. A blocking
+    /// reservation, clone or I/O call cannot be interrupted; the counter is
+    /// checked again before returning a stage. Call on a worker thread.
     ///
     /// ```no_run
     /// # fn demo(dir: &std::fs::File, old: &std::fs::File) -> std::io::Result<()> {
@@ -1703,33 +1721,20 @@ impl<'directory> AtomicFile<'directory> {
                 None => Some(Self::stage_range(directory, target, file, offset, len)?),
                 Some(counter) => Self::stage_range_cancellable(directory, target, file, offset, len, counter)?,
             },
-            StageSource::ReservedRange { file, offset, len } => {
-                if pending()? { None } else { Some(Self::stage_reserved_range(directory, target, file, offset, len)?) }
-            }
+            StageSource::ReservedRange { file, offset, len } => match cancellation {
+                None => Some(Self::stage_reserved_range(directory, target, file, offset, len)?),
+                Some(_) if pending()? => None,
+                Some(_) => Self::begin_cancellable_range_using(directory, target, file, offset, len, true, pending)?,
+            },
             StageSource::AppGeneration { file, max_bytes, reflink } => {
-                if pending()? {
-                    return Ok(Staged::Cancelled);
-                }
-                #[cfg(target_os = "android")]
-                let (file, transfer) = if reflink {
-                    Self::stage_app_generation_reflink(directory, target, file, max_bytes)?
-                } else {
-                    Self::stage_app_generation(directory, target, file, max_bytes)?
-                };
-                #[cfg(not(target_os = "android"))]
-                let (file, transfer) = {
-                    let _ = reflink;
-                    Self::stage_app_generation(directory, target, file, max_bytes)?
-                };
-                return Ok(Staged::Ready { file, transfer });
+                if pending()? { return Ok(Staged::Cancelled); }
+                return Self::begin_app_generation_using(directory, target, file, max_bytes,
+                    reflink || cfg!(target_os = "linux"), cancellation, try_clone_generation);
             }
             #[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
             StageSource::SparseGeneration { file, max_logical_bytes, max_data_extents } => {
-                if pending()? {
-                    None
-                } else {
-                    Some(Self::stage_sparse_generation(directory, target, file, max_logical_bytes, max_data_extents)?)
-                }
+                if pending()? { return Ok(Staged::Cancelled); }
+                Self::stage_sparse_using(directory, target, file, max_logical_bytes, max_data_extents, cancellation)?
             }
             #[cfg(target_os = "android")]
             StageSource::AssetRegion { region, max_bytes } => match cancellation {
@@ -1785,7 +1790,7 @@ impl<'directory> AtomicFile<'directory> {
     pub fn begin_app_generation(
         directory: &'directory File, target: &OsStr, source: &File, max_bytes: u64,
     ) -> io::Result<(Self, FileGenerationTransfer)> {
-        Self::stage_app_generation(directory, target, source, max_bytes)
+        Self::stage_app_generation(directory, target, source, max_bytes, false)
     }
 
     /// Use `begin_with(.., StageSource::AppGeneration { reflink: true, .. }, None)`.
@@ -1794,7 +1799,7 @@ impl<'directory> AtomicFile<'directory> {
     pub fn begin_app_generation_with_reflink(
         directory: &'directory File, target: &OsStr, source: &File, max_bytes: u64,
     ) -> io::Result<(Self, FileGenerationTransfer)> {
-        Self::stage_app_generation_reflink(directory, target, source, max_bytes)
+        Self::stage_app_generation(directory, target, source, max_bytes, true)
     }
 
     /// Use `begin_with(.., StageSource::SparseGeneration { .. }, None)`.
@@ -2137,15 +2142,15 @@ mod tests {
         let directory = File::open(&path).unwrap();
         let target = OsStr::new("final");
         assert!(AtomicFile::begin_app_generation_using(
-            &directory, target, &source, 9, |_, _, _| panic!("budget must reject before cloning")
+            &directory, target, &source, 9, true, None, |_, _, _| panic!("budget must reject before cloning")
         ).is_err());
-        let (mut stage, mode) = AtomicFile::begin_app_generation_using(
-            &directory, target, &source, 10, |_, mut partial, length| {
+        let Staged::Ready { file: mut stage, transfer: mode } = AtomicFile::begin_app_generation_using(
+            &directory, target, &source, 10, true, None, |_, mut partial, length| {
                 assert_eq!(length, 10);
                 partial.write_all(b"discard entire failed inode")?;
                 Err(io::Error::from_raw_os_error(95))
             }
-        ).unwrap();
+        ).unwrap() else { panic!("no cancellation counter") };
         assert_eq!(mode, FileGenerationTransfer::Copied);
         assert_eq!(source.stream_position().unwrap(), 4);
         assert_eq!(fs::read(path.join("final")).unwrap(), b"previous");
@@ -2153,9 +2158,24 @@ mod tests {
         stage.commit().unwrap();
         assert_eq!(fs::read(path.join("final")).unwrap(), b"generation!");
         let denied = AtomicFile::begin_app_generation_using(
-            &directory, target, &source, 10, |_, _, _| Err(io::Error::from_raw_os_error(13))
+            &directory, target, &source, 10, true, None, |_, _, _| Err(io::Error::from_raw_os_error(13))
         );
         assert!(matches!(denied, Err(error) if error.kind() == io::ErrorKind::PermissionDenied));
+        // Latch cancellation during a native clone, both on success and
+        // when the filesystem would normally trigger a fresh byte copy.
+        for unsupported in [false, true] {
+            let mut cancel = super::super::NativeEventCounter::new().unwrap();
+            let sender = cancel.sender().unwrap();
+            let result = AtomicFile::begin_app_generation_using(
+                &directory, target, &source, 10, true, Some(&cancel), |_, stage, length| {
+                    stage.set_len(length)?;
+                    sender.notify(core::num::NonZeroU64::MIN)?;
+                    if unsupported { Err(io::Error::from_raw_os_error(95)) } else { Ok(()) }
+                },
+            ).unwrap();
+            assert!(matches!(result, Staged::Cancelled));
+            assert_eq!(cancel.try_take().unwrap(), Some(core::num::NonZeroU64::MIN));
+        }
         assert_eq!(fs::read(path.join("final")).unwrap(), b"generation!");
         assert_eq!(fs::read_dir(&path).unwrap().count(), 2);
     }
@@ -2293,14 +2313,16 @@ mod tests {
         assert_eq!(transfer, FileGenerationTransfer::Empty);
         let too_big = StageSource::AppGeneration { file: &source, max_bytes: 9, reflink: false };
         assert_eq!(
-            AtomicFile::begin_with(&directory, "out", too_big, None).err().unwrap().kind(),
+            AtomicFile::begin_with(&directory, "out", too_big, None).unwrap_err().kind(),
             io::ErrorKind::InvalidInput,
         );
         assert!(AtomicFile::begin_with(&directory, "a/b", StageSource::Range { file: &source, offset: 0, len: 1 }, None).is_err());
 
+        let mut sparse = super::super::PublishedSparseFile::open(&directory, OsStr::new("source")).unwrap();
         let mut counter = super::super::NativeEventCounter::new().unwrap();
         counter.sender().unwrap().notify(NonZeroU64::new(2).unwrap()).unwrap();
         for source in [
+            StageSource::SparseGeneration { file: &mut sparse, max_logical_bytes: 10, max_data_extents: 1 },
             StageSource::Range { file: &source, offset: 0, len: 10 },
             StageSource::ReservedRange { file: &source, offset: 0, len: 10 },
             StageSource::AppGeneration { file: &source, max_bytes: 10, reflink: false },
@@ -2340,7 +2362,7 @@ mod tests {
         let sender = cancellation.sender().unwrap();
         let mut observed = 0;
         let stage = AtomicFile::begin_cancellable_range_using(
-            &directory, target, &source, 0, len, || {
+            &directory, target, &source, 0, len, true, || {
                 observed += 1;
                 if observed == 3 {
                     // First bounded syscall already completed. The stage
