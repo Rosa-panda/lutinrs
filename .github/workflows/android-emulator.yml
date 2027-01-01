@@ -49,6 +49,7 @@ on:
       - 'tools/lutinrs/specs/cloud-*.toml'
       - 'tools/lutinrs/src/**'
       - 'tools/lutinrs/templates/**'
+      - 'tools/lutinrs/starter/**'
       - 'tools/validation/check-consumer-emulator.sh'
       - 'tools/validation/consumer/**'
       - 'tools/validation/test_check_callback_apk.py'
@@ -201,6 +202,18 @@ jobs:
             --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
             --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
             --abi x86_64 --voip-art --notification-art --output "$RUNNER_TEMP/cloud-smoke.apk"
+      - name: Build a generated UI-only starter with its result Activity
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          tool="$GITHUB_WORKSPACE/target/debug/lutinrs"
+          "$tool" new ui-smoke --library "$GITHUB_WORKSPACE" --package-id dev.lutinrs.smoke.starter -o "$RUNNER_TEMP/ui-smoke"
+          cd "$RUNNER_TEMP/ui-smoke"
+          grep -F 'default-features = false, features = ["ui"]' Cargo.toml
+          "$tool" apk --target x86_64-linux-android
+          apk=target/debug/ui-apk/ui_smoke-x86_64.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" > "$RUNNER_TEMP/ui-smoke-badging"
+          grep -Fx "sdkVersion:'35'" "$RUNNER_TEMP/ui-smoke-badging"
+          grep -F "launchable-activity: name='dev.lutinrs.ui.ResultActivity'" "$RUNNER_TEMP/ui-smoke-badging"
       - name: Package the isolated photo-permission receiver
         if: >-
           env.ANDROID_TEST_API == '35' &&
@@ -569,6 +582,15 @@ jobs:
                 echo '::warning::Optional photo reselection did not pass; see its instrumentation receipt.'
               fi
             fi
+          fi
+          # Exercise the generated app, not just the lower-level callback fixtures.
+          ui() { timeout 90 target/debug/lutinrs ui -s emulator-5554 -p dev.lutinrs.smoke.starter "$@"; }
+          result='664579 primes up to 10000000'
+          if ! (timeout 60 adb -s emulator-5554 install -r "$RUNNER_TEMP/ui-smoke/target/debug/ui-apk/ui_smoke-x86_64.apk" &&
+                ui start && ui wait 10 'Count primes in the background' &&
+                ui tap start && ui wait 60 "$result" &&
+                ui device-screen | grep -F "$result"); then
+            note_failure 'generated UI starter: launch, named click, worker and mounted result'
           fi
           if (( failed )); then
             printf 'Failed emulator checks:\n' >&2
