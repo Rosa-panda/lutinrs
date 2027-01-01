@@ -73,7 +73,7 @@ CI runs `examples/runnable` and lower-level fixtures, not the generated `ui_app!
 | Capability | Status | Entry points | Evidence | Priority |
 |---|---|---|---|---|
 | Network state, changes | Done, tested (lower layer) | `network::active_network` `network::register_default_network_callback` | Emulator: `art/check-network-delivery.sh` | P0 |
-| General HTTP client (any method, request headers, auth, downloads) | **Missing**: only text/JSON POST (no request headers) and a GET check | `network::post_https` `network::check_https` | No runtime evidence | P0 |
+| General HTTP client (any method, request headers, auth, downloads) | Done, host-tested: any method, your headers, bearer and basic auth, JSON or form bodies, HTTPS redirects (credentials dropped across origins), whole or streamed bodies with limits and a deadline. HTTPS only; no HTTP/2, no connection reuse, no cookie store | `network::HttpRequest` `network::HttpResponse` `network::HttpRequest::send_to` | Host tests of the response parser, request head, header checks and redirect resolution. No emulator or device evidence | P0 |
 | TLS | Done, not on a device | `tls::connect` `tls::accept` | Host: 3 tests in `src/tls` (including UnexpectedEof when close_notify is missing) | P1 |
 | Network diagnostics, VPN, packet capture, root | Done, not on a device (VPN entry point); UDP part tested | `native::net_probe` `native::tun_relay` `ui::Ui::start_vpn` `native::root` | Emulator: UDP receipt; VPN none | P2 |
 | VPN DNS through the tunnel | Done, not on a device | `ui::VpnOptions::TUNNEL_DNS` `ui::vpn::tunnel_dns_target` `ui::TunnelNetwork::upstream_dns` | Host tests only | P2 |
@@ -117,7 +117,7 @@ CI runs `examples/runnable` and lower-level fixtures, not the generated `ui_app!
 
 ## Gaps to fill first (P0)
 
-1. General HTTP client (request headers, methods, auth, streaming downloads).
+1. Device evidence for the general HTTP client (`network::HttpRequest`) against a real server.
 2. Automate the local `ui_app!` checks in CI. The generated app, runtime permission, notification records, file picker and Photo Picker have local receipts only.
 3. Physical-device evidence: none for any item yet.
 
@@ -131,4 +131,4 @@ CI runs `examples/runnable` and lower-level fixtures, not the generated `ui_app!
 | Robius: robius-open, robius-authentication, robius-directories, robius-android-env | Small cross-platform features: open a URI, biometrics (BiometricPrompt on Android), app directories, get the JavaVM | Covers biometrics, which LutinRS lacks; granularity is single-feature and cross-platform, with no UI and no background services |
 
 Conclusion: community crates each handle one layer or one feature; none covers the whole set of "UI + permissions + notifications + files + background + network".
-LutinRS's gaps (location, biometrics, HTTP) can be filled by following Robius's approach.
+LutinRS's gaps (location, biometrics) can be filled by following Robius's approach.

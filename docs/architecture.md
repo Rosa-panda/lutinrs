@@ -155,7 +155,7 @@ Rules (new code follows them):
 
    Functions returning `io::Result` follow `StrictMemfdUnavailable`: `ErrorKind::Unsupported` + a payload type + `find`.
 3. `Display` tells the AI how to fix it, not what happened. Good example: `network::Error::WrongThread`'s
-   "Run inspect_tls, check_https or post_https on a worker thread, not the Android UI thread".
+   "Run inspect_tls, check_https, post_https or HttpRequest::send on a worker thread, not the Android UI thread".
 4. A request method returns `Result<(), UiError>`: `Ok` means dispatched and the result arrives in a callback (if it has
    one); `Err` means not dispatched, no callback follows, and the variant says what to change. Plain queries may still
    return `bool`.
@@ -272,7 +272,7 @@ Template: `src/raw/haptic_support.rs` + `examples/runnable/src/haptic_support_fi
 
 ## 7. Related docs
 
-- [capabilities.md](capabilities.md): what exists, what is tested, what to add first (P0: HTTP client, photo picker,
+- [capabilities.md](capabilities.md): what exists, what is tested, what to add first (P0: HTTP client device evidence, photo picker,
   emulator receipts for the `ui` layer, physical-device evidence).
 - [AGENTS.md](../AGENTS.md), [llms.txt](../llms.txt): entry points and indexes for AI.
 - [rust-ui.md](rust-ui.md): usage details for `ui`.

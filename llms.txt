@@ -56,7 +56,7 @@ with the developer's keystore from `CARGO_APK_RELEASE_KEYSTORE` and
 | Open a shared-storage file in another app | `ui::Ui::view_file` `ui::Ui::external_storage_directory` | needs `MANAGE_EXTERNAL_STORAGE` in Cargo.toml (`cargo lutinrs apk` then adds the viewer provider) and the user's grant; `path` must be under `ui.external_storage_directory()`, not `files_dir()`; returns whether a viewer started, no callback |
 | Back key, pages | `ui::App::back` `ui::Node::key` | return `Update::Rebuild` after changing page state |
 | Network state | `network::active_network` `network::register_default_network_callback` | `network::active_network(ui)` |
-| HTTPS request | `network::post_https` `network::check_https` | `post_https(url, "application/json", body, ctx.cancel_flag())` on a worker |
+| HTTPS request, REST API, download | `network::HttpRequest` `network::HttpResponse` | `HttpRequest::post(url).bearer(token).json(body).send(ctx.cancel_flag())?` on a worker; `send_to(&mut file, cancel)` streams a download |
 | TLS over any socket | `tls::connect` `tls::accept` | `tls::connect(tcp, "example.com", options)` |
 | Play sound | `audio::open_output` `audio::play_pcm16` | `let (producer, stream) = audio::open_output::<i16>(config)?` |
 | Record audio | `audio::AudioInputStream::open` | `AudioInputStream::open(48_000, true)?`, then `start` and `read` |

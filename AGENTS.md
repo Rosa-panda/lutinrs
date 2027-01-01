@@ -124,7 +124,9 @@ another crate.
 | Which interface is the hotspot, USB or Bluetooth tethering | `network::shared_interfaces` | no permission; empty when off |
 | List local interfaces, IP prefixes and MTU | `native::network_interfaces` `native::NetworkInterface` | feature `socket-io`, worker thread |
 | Device, mobile and own-app traffic counters and rates | `network::traffic` `network::TrafficSnapshot::delta_since` | `None` is not zero; compare consecutive readings |
-| Send an HTTPS POST, JSON, form or text | `network::post_https` `network::PostResponse` | any media type, on a worker, `INTERNET`; no custom headers yet |
+| Call an HTTPS API: any method, headers, bearer or basic auth, JSON or form body, redirects | `network::HttpRequest` `network::HttpResponse` | on a worker, `INTERNET`; every status is a response; `max_response_bytes`, `timeout`, `redirects` |
+| Download a file over HTTPS | `network::HttpRequest::send_to` `native::AtomicFile` | stream into a staged file, keep it only on `Ok`; raise `timeout` for large files |
+| Quick HTTPS POST with a 1 MiB reply | `network::post_https` `network::PostResponse` | any media type, no custom headers; use `HttpRequest` when you need them |
 | Review and edit request and response bodies between two local apps | `native::body_review::ReviewDesk` `native::body_review::review` | Android/Linux, pairing code, client calls on a worker |
 | Ask before allowing a local VPN connection | `native::tun_relay::Route::ask` `native::tun_relay::PendingRoute` | inside `RelayHost::route`, return promptly and answer once |
 | Let the user decide first, then block, relay or handle the connection yourself | `native::tun_relay::Route::ask_with` | as `ask`, with the route used when allowed |
