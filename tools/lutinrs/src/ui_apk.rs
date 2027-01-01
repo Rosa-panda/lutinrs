@@ -653,11 +653,15 @@ mod tests {
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(root.join("src/lib.rs"), "").unwrap();
         std::fs::write(root.join(".cargo/config.toml"), "[build]\ntarget-dir = \"elsewhere\"\n").unwrap();
+        // Both sides exist and are canonicalized: on Windows cargo reports a
+        // plain drive path while canonicalize() adds the \\?\ prefix.
+        std::fs::create_dir_all(root.join("elsewhere")).unwrap();
         // CARGO_TARGET_DIR, when the test itself runs with one, wins over the file.
         let expected = std::env::var_os("CARGO_TARGET_DIR")
             .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| root.canonicalize().unwrap().join("elsewhere"));
-        assert_eq!(super::target_dir(root).unwrap(), expected);
+            .unwrap_or_else(|| root.join("elsewhere"));
+        let actual = super::target_dir(root).unwrap();
+        assert_eq!(actual.canonicalize().unwrap(), expected.canonicalize().unwrap());
     }
 
     #[test]
