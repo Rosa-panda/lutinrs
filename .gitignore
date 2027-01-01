@@ -2,3 +2,5 @@
 /examples/runnable/target/
 /examples/native-activity/target/
 *.apk
+__pycache__/
+*.pyc
