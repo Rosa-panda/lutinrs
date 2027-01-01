@@ -44,6 +44,7 @@ pub(crate) trait Post: Send + Sync {
 /// Posts and cancels notifications from any thread, from
 /// [`Ui::notification_manager`]. It outlives the Activity. Both operations
 /// return an error if the Android application context was unavailable.
+/// `Clone` (a shared handle), `Send` and `Sync`: clone it into workers.
 #[doc(alias = "Notifier")]
 #[derive(Clone)]
 pub struct NotificationManager(pub(crate) Result<Arc<dyn Post>, super::UiError>);

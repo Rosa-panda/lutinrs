@@ -16,6 +16,25 @@ const CHECK: Duration = Duration::from_millis(50);
 /// as `TimedOut`, and exceeding the byte budget as `FileTooLarge`. The progress
 /// callback gets bytes actually copied and an optional estimate of the bytes
 /// remaining at the initial cursor. Only data read counts against the limit.
+///
+/// All calls block the calling thread, so run them on a worker. `cancel` and
+/// the time limits are checked before anything starts, at least every 50 ms
+/// while waiting for the provider, and before and after each write of a
+/// block of up to 64 KiB. `progress` runs on the calling thread after each
+/// block is written, so at most once per 64 KiB, and once more at the end
+/// when nothing was copied or the size estimate proved wrong.
+///
+/// The provider is read on a thread of its own, which stops once its current
+/// read returns after the call ends; a pipe is polled so cancellation wakes
+/// it. At most two provider reads run at once in a process; another import
+/// then fails with `WouldBlock` ("document providers still busy").
+///
+/// On any error, cancellation included, nothing is left on disk:
+/// [`read`](Self::read) writes no file; [`temporary`](Self::temporary)
+/// unlinks its file as soon as it is opened (delete-on-close on Windows);
+/// [`save_new`](Self::save_new) and [`save_staged`](Self::save_staged)
+/// remove the stage they created and never create or touch `dst`. Once
+/// `dst` is published the call succeeds even if `cancel` turns true.
 #[derive(Debug, Clone, Copy)]
 pub struct DocumentImport {
     limit: u64,
@@ -23,7 +42,8 @@ pub struct DocumentImport {
     total: Duration,
 }
 impl DocumentImport {
-    /// Defaults to 45 s without progress and 10 minutes overall.
+    /// Reads at most `limit` bytes. Defaults to 45 s without progress and 10
+    /// minutes overall; change them with [`Self::timeouts`].
     pub fn new(limit: u64) -> Self {
         Self {
             limit,
@@ -31,6 +51,7 @@ impl DocumentImport {
             total: Duration::from_secs(600),
         }
     }
+    /// `idle`: longest wait for the next block; `total`: longest whole import.
     pub fn timeouts(mut self, idle: Duration, total: Duration) -> Self {
         self.idle = idle;
         self.total = total;

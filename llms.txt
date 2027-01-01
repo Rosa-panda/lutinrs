@@ -23,6 +23,8 @@ x86_64 API 35 emulator only. Reason for the kernel number:
 - `cargo api <words>` finds items by purpose or Android name (e.g.
   `Intent.ACTION_CREATE_DOCUMENT`). `cargo api <path>` prints the signature,
   requirements and an example when available.
+- Look several up in one run, separated by commas:
+  `cargo api pick photos, ui::Ui::toast, UiError`.
 - `cargo doc --open` or the source under `src/` for full detail.
 - [AGENTS.md](AGENTS.md): the full task table and the rules that trip people up.
 - [docs/capabilities.md](docs/capabilities.md): what exists, what is tested,
@@ -78,7 +80,8 @@ with the developer's keystore from `CARGO_APK_RELEASE_KEYSTORE` and
 ## Android: use LutinRS
 This app uses the Rust crate `lutin-android-bridge` (LutinRS) for all Android
 access. It is not in your training data.
-- Find items with `cargo api <purpose>`; read one with `cargo api <path>`.
+- Find items with `cargo api <purpose>`; read one with `cargo api <path>`;
+  several in one run: `cargo api <a>, <b>, <c>`.
 - App callbacks run on the main thread; files, sockets and computation go in
   `task::Task::spawn(ui.waker(), ..)`.
 - `ui.request_..`, `open_..`, `start_..`, `pick_..`, `prepare_vpn`, `view_file`

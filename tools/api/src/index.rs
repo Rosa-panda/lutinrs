@@ -46,6 +46,8 @@ pub struct Item {
     pub android_only: bool,
     pub permissions: BTreeSet<String>,
     pub min_api: Option<u32>,
+    /// For enums, the variant names, so `cargo api Variant` finds its enum.
+    pub variants: Vec<String>,
     pub file: PathBuf,
     pub line: usize,
     cfgs: Vec<Meta>,
@@ -280,7 +282,10 @@ impl Builder {
             syn::Item::Enum(e) => {
                 let start = e.vis.span().byte_range().start;
                 let end = e.span().byte_range().end;
-                (is_public(&e.vis), make(Kind::Enum, &e.ident, &e.attrs, dedent(source.slice(start..end))))
+                let mut built = make(Kind::Enum, &e.ident, &e.attrs, dedent(source.slice(start..end)));
+                built.variants = e.variants.iter().filter(|v| !hidden(&v.attrs) && conditions(&v.attrs).iter().all(|c| holds(c, "android", None)))
+                    .map(|v| v.ident.to_string()).collect();
+                (is_public(&e.vis), built)
             }
             syn::Item::Type(t) => {
                 let start = t.vis.span().byte_range().start;
@@ -397,6 +402,7 @@ impl Builder {
             .filter_map(|t| match t { TokenTree::Ident(i) => Some(i.to_string()), _ => None }).collect();
         let mut item = described(Kind::Enum, name.to_string(), &call.attrs, source, line, cfgs);
         item.signature = format!("pub enum {name} {{ {}, Other(..) }}", variants.join(", "));
+        item.variants = variants;
         self.items.push(item);
         let id = self.items.len() - 1;
         self.modules[module].names.push((name.to_string(), Target::Item(id), true));
@@ -495,7 +501,7 @@ fn blank(kind: Kind, name: String, source: &Source, line: usize, cfgs: Vec<Meta>
         paths: Vec::new(), parent: None, children: Vec::new(), signature: String::new(),
         doc: String::new(), module_doc: String::new(), aliases: Vec::new(), traits: BTreeSet::new(),
         returns: String::new(), is_unsafe: false, required: false, features: BTreeSet::new(),
-        android_only: false, permissions: BTreeSet::new(), min_api: None, file: source.file.clone(),
+        android_only: false, permissions: BTreeSet::new(), min_api: None, variants: Vec::new(), file: source.file.clone(),
     }
 }
 fn described(

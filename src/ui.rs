@@ -356,10 +356,19 @@ pub enum Update {
 
 /// An error dispatching or handling a system UI request. If dispatch returns
 /// `Err`, no result callback follows it.
+///
+/// `Display` prints one English sentence that says what to change, written
+/// for the developer: it names functions, Cargo.toml and Android settings,
+/// so log it or show it while developing, and give users your own words.
+/// `Platform` carries the Java exception class Android threw, and `Jni` a
+/// failed JNI call. The enum is `Clone`, `Eq`, `Send` and `Sync`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum UiError {
     DeviceUnsupported { requires: &'static str },
+    /// [`Ui::pick_multiple_images`] got fewer than 2 items or more than the
+    /// device allows. `maximum` is `MediaStore.getPickImagesMaxLimit()`, read
+    /// when the call was made. Nothing was launched.
     InvalidMediaLimit { requested: u32, maximum: u32 },
     InvalidMediaSelection,
     /// Creating a document requires a concrete MIME type, not a picker filter.
@@ -492,6 +501,8 @@ pub enum MediaPickerEvent {
 /// A temporary selection from [`Ui::pick_multiple_images`].
 /// Move the items in [`MediaPickerEvent::Selected`] to a worker. They keep
 /// the application context, not the Activity. No persistent grant is taken.
+///
+/// `Send` and `Sync`, not `Clone`: each item is opened at most once.
 pub struct PickedMedia {
     #[cfg(target_os = "android")]
     pub(crate) selection: crate::raw::android::SelectedDocument,
@@ -500,6 +511,16 @@ pub struct PickedMedia {
     #[cfg(not(target_os = "android"))]
     _private: (),
 }
+
+// What the documentation promises about crossing threads, checked when the
+// crate is built for every target and feature set.
+const _: () = {
+    const fn send_sync<T: Send + Sync>() {}
+    send_sync::<PickedMedia>();
+    send_sync::<NotificationManager>();
+    send_sync::<UiError>();
+    send_sync::<MediaPickerEvent>();
+};
 
 impl std::fmt::Debug for PickedMedia {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -570,22 +591,47 @@ impl Bitmap {
     }
 }
 
+/// A screen written in Rust: [`App::view`] describes it, the other methods
+/// react to input and to system results. Register it with `ui_app!`.
+///
+/// Every method runs on the Android main (UI) thread, one at a time.
+///
+/// Result callbacks ([`App::media_picked`], [`App::document`],
+/// [`App::request_permissions_result`], [`App::text_edited`] and, with the
+/// `vpn` feature, `vpn_permission`): after a request method returned
+/// `Ok(())`, exactly one of them follows for that request, also for a
+/// cancellation. It arrives only while the Activity is resumed, checked
+/// every 50 ms, so a result that comes back during a pause waits for the
+/// resume. [`App::document`] for a picked document arrives once a worker
+/// has opened it. Only one request runs at a time; another gets
+/// [`UiError::RequestPending`]. Rotation, locale and dark mode do not
+/// recreate the Activity under `cargo lutinrs apk`, so results still
+/// arrive. After a real recreation (the process was killed, or a change
+/// the manifest does not list) the new App never gets the old request's
+/// result: on its first resume the bridge shows the toast
+/// "上次系统操作未确认完成，请检查结果后重试" instead, and the app should offer
+/// to try again.
 pub trait App: 'static {
     /// Result of [`Ui::pick_multiple_images`]. Move the selected items to a
-    /// worker before opening them. This callback runs on the UI thread.
+    /// worker before opening them. Runs on the UI thread, while resumed; see
+    /// [`App`] for when it arrives.
     fn media_picked(&mut self, _event: MediaPickerEvent, _ui: &Ui<'_>) -> Update {
         Update::None
     }
     /// Result of [`Ui::pick_images`], [`Ui::open_document`] or [`Ui::create_document_from_file`].
     /// An opened file belongs to the app; move it to a worker for reading.
+    /// Runs on the UI thread, while resumed; see [`App`] for when it arrives.
     fn document(&mut self, _event: DocumentEvent, _ui: &Ui<'_>) -> Update {
         Update::None
     }
+    /// Result of [`Ui::prepare_vpn`]: `true` once the user allowed this app's
+    /// VPN. Runs on the UI thread, while resumed; see [`App`].
     #[cfg(feature = "vpn")]
     fn vpn_permission(&mut self, _granted: bool, _ui: &Ui<'_>) -> Update {
         Update::None
     }
-    /// Result of `Ui::edit_text_in`; `None` if the user canceled.
+    /// Result of `Ui::edit_text_in`; `None` if the user canceled. Runs on the
+    /// UI thread, while resumed; see [`App`].
     fn text_edited(&mut self, _text: Option<String>, _ui: &Ui<'_>) -> Update {
         Update::None
     }
@@ -1366,8 +1412,10 @@ impl Ui<'_> {
     /// Pick multiple photos or videos in selection order.
     ///
     /// Build with `cargo lutinrs apk`; no storage permission or Cargo feature
-    /// is required. `max_items` must be 2 through `MediaStore.getPickImagesMaxLimit()`.
-    /// [`UiError::InvalidMediaLimit`] reports the device maximum. For a single
+    /// is required. `max_items` must be 2 through `MediaStore.getPickImagesMaxLimit()`,
+    /// the device's own limit, read from Android when the call is made.
+    /// Otherwise nothing opens and [`UiError::InvalidMediaLimit`] reports that
+    /// maximum; no [`App::media_picked`] follows. For a single
     /// slot call [`Self::pick_images`] instead. `Ok(())` means launched. The
     /// result arrives in [`App::media_picked`], including cancellation and a
     /// one-item selection. Duplicate URIs retain their first position.
