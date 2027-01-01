@@ -66,7 +66,7 @@ mod platform {
     pub fn trusted(_: &[u8]) -> io::Result<bool> {
         no()
     }
-    pub fn verify(_: &[Vec<u8>], _: &str, _: &[u8], _: &[u8], _: bool) -> io::Result<bool> {
+    pub fn verify(_: &[Vec<u8>], _: &str, _: &str, _: &[u8], _: &[u8], _: bool) -> io::Result<bool> {
         no()
     }
     impl Context {
@@ -225,6 +225,10 @@ impl ServerProof<'_> {
     #[doc(alias = "X509TrustManager")]
     pub fn verify(&self, host: &str, trust_user_certificates: bool) -> io::Result<()> {
         let wrong = |why: &str| Err(io::Error::new(ErrorKind::InvalidData, why));
+        if host.is_empty() || host.contains('*') {
+            // A literal "*" would match a wildcard name in the certificate.
+            return Err(io::Error::new(ErrorKind::InvalidInput, "Pass the server's own host name, not a pattern"));
+        }
         let Some(own) = self.chain.first() else { return wrong("The server sent no certificate") };
         if !x509::matches(own, host) {
             return wrong("The certificate is for another host");
@@ -239,7 +243,7 @@ impl ServerProof<'_> {
             0x0806 => "SHA512withRSA/PSS",
             _ => return wrong("Unsupported signature scheme"),
         };
-        if !platform::verify(self.chain, algorithm, self.signed, self.signature, trust_user_certificates)? {
+        if !platform::verify(self.chain, host, algorithm, self.signed, self.signature, trust_user_certificates)? {
             return wrong("The server does not own its certificate");
         }
         Ok(())

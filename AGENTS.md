@@ -124,9 +124,9 @@ another crate.
 | Which interface is the hotspot, USB or Bluetooth tethering | `network::shared_interfaces` | no permission; empty when off |
 | List local interfaces, IP prefixes and MTU | `native::network_interfaces` `native::NetworkInterface` | feature `net-tools`, worker thread |
 | Device, mobile and own-app traffic counters and rates | `network::traffic` `network::TrafficSnapshot::delta_since` | `None` is not zero; compare consecutive readings |
-| Call an HTTPS API: any method, headers, bearer or basic auth, JSON or form body, redirects | `network::HttpRequest` `network::HttpResponse` | on a worker, `INTERNET`; every status is a response; `max_response_bytes`, `timeout`, `redirects` |
+| Call an HTTP(S) API: any method, headers, bearer or basic auth, JSON or form body, redirects, cookies | `network::HttpRequest` `network::HttpResponse` `network::CookieJar` | on a worker, `INTERNET`; every status is a response; HTTP/2, connection reuse and gzip are on by default; `max_response_bytes`, `timeout`, `idle_timeout`, `redirects`, `cookie_jar` |
 | Upload a file or reader over HTTPS | `network::HttpRequest::send_from` | worker, `INTERNET`; `Some(bytes)` for a fixed length or `None` for chunked; no stream replay on redirects |
-| Download a file over HTTPS | `network::HttpRequest::download_to_file` `network::HttpRequest::send_to` | worker, `INTERNET`; atomic replacement only for a complete non-HEAD 200; `send_to` writes any status to a writer without rollback |
+| Download a file over HTTP(S), any size | `network::HttpRequest::download_to_file` `network::HttpRequest::send_to` | worker, `INTERNET`; resumes after a network drop when the server sends `ETag` or `Last-Modified`; no total limit, 30 s idle limit; atomic replacement only for a complete non-HEAD 200; `send_to` writes any status to a writer without rollback |
 | Quick HTTPS POST with a 1 MiB reply | `network::post_https` `network::PostResponse` | any media type, no custom headers; use `HttpRequest` when you need them |
 | Review and edit request and response bodies between two local apps | `native::body_review::ReviewDesk` `native::body_review::review` | Android/Linux, pairing code, client calls on a worker |
 | Ask before allowing a local VPN connection | `native::tun_relay::Route::ask` `native::tun_relay::PendingRoute` | inside `RelayHost::route`, return promptly and answer once |

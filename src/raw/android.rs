@@ -647,7 +647,7 @@ pub(crate) use framework::VM as PROCESS_VM;
 #[path = "../network/android.rs"]
 mod network;
 #[cfg(all(target_os = "android", feature = "network"))]
-pub(crate) use network::{inspect_tls, tls_engine};
+pub(crate) use network::{client as network_client, inspect_tls, tls_engine};
 
 #[cfg(all(feature = "ui", any(target_os = "android", test)))]
 #[path = "../ui/android/row_layout.rs"]
