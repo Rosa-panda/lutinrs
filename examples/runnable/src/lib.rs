@@ -1933,7 +1933,6 @@ fn verify_virtual_motion_sensor(
     // SAFETY: own app Context. No sensor sampling on a real device by
     // default: CI alone supplies a synthetic virtual-sensor test flag.
     let sensors = unsafe { env.sensor_manager(activity) }?;
-    let explicit_selection = env.android_api_level()? >= 29;
     std::thread::spawn(move || -> Result<(), String> {
         use lutin_android_bridge::native::DirectMotionChannelError;
         if !matches!(
@@ -2017,7 +2016,7 @@ fn verify_virtual_motion_sensor(
         }
         let start = TimerClock::BootTime.now().map_err(|e| e.to_string())?;
         let start = i64::try_from(start.as_nanos()).map_err(|e| e.to_string())?;
-        if explicit_selection {
+        {
             let kind = MotionSensor::Accelerometer;
             let requested = MotionSampling {
                 period: Duration::from_millis(20),
@@ -2046,9 +2045,6 @@ fn verify_virtual_motion_sensor(
                 Err(SensorError::AlreadyEnabled)) {
                 return Err("explicit registration allowed a second variant of the same kind".into());
             }
-        } else {
-            queue.enable(MotionSensor::Accelerometer, Duration::from_millis(20))
-                .map_err(|e| e.to_string())?;
         }
         let slower = Duration::from_millis(35);
         let requested = queue.set_streaming_period(MotionSensor::Accelerometer, slower)
@@ -2107,7 +2103,7 @@ fn verify_virtual_motion_sensor(
         if !found || !queue.disable(MotionSensor::Accelerometer).map_err(|e| e.to_string())? {
             return Err("latest motion fixture did not receive a current reading".into());
         }
-        if explicit_selection {
+        {
             let kind = MotionSensor::Accelerometer;
             let default = sensors.preflight(kind, MotionSensorSelection::PlatformDefault)
                 .map_err(|e| e.to_string())?.ok_or("virtual accelerometer default absent after disable")?;
@@ -2127,10 +2123,8 @@ fn verify_virtual_motion_sensor(
     .map_err(|_| "sensor fixture worker panicked")??;
     log::info!("LutinRS verified virtual NDK sensor event batches with timing request");
     log::info!("LutinRS verified native virtual sensor restart with boot-time sample boundary");
-    if explicit_selection {
-        log::info!("LutinRS verified exact non-wake motion registration with fresh samples");
-        log::info!("LutinRS verified live motion metadata follows the registered sensor");
-    }
+    log::info!("LutinRS verified exact non-wake motion registration with fresh samples");
+    log::info!("LutinRS verified live motion metadata follows the registered sensor");
     log::info!("LutinRS verified native sensor period update without reregistering");
     log::info!("LutinRS verified bounded last motion readings from enabled virtual sensor only");
     log::info!("LutinRS verified native motion status alongside virtual samples");
@@ -2456,7 +2450,7 @@ fn verify_native_vulkan_queue() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn verify_native_adpf_workers(api_level: i32) -> Result<(), String> {
+fn verify_native_adpf_workers() -> Result<(), String> {
     use lutin_android_bridge::native::{
         with_current_hint_worker, AppHintWorkerGroup, PerformanceHintError,
     };
@@ -2485,17 +2479,15 @@ fn verify_native_adpf_workers(api_level: i32) -> Result<(), String> {
                             std::hint::black_box(checksum);
                             group.report_actual(start.elapsed()).map_err(|error| error.to_string())?;
                             log::info!("LutinRS verified scoped multi-worker Android ADPF session");
-                            if api_level >= 34 {
-                                match group.replace_workers(&[child]) {
-                                    Ok(rebound) if rebound.worker_count() == 1 && rebound.target_duration() == target => {
-                                        log::info!("LutinRS verified native ADPF worker replacement on one retained session");
-                                    }
-                                    Ok(_) => return Err("native ADPF replacement lost the original target".into()),
-                                    Err(PerformanceHintError::DeviceUnsupported { .. }) |
-                                    Err(PerformanceHintError::Native { operation: "APerformanceHint_setThreads", code: 38 | -38 }) =>
-                                        log::info!("LutinRS native ADPF worker replacement unavailable"),
-                                    Err(error) => return Err(error.to_string()),
+                            match group.replace_workers(&[child]) {
+                                Ok(rebound) if rebound.worker_count() == 1 && rebound.target_duration() == target => {
+                                    log::info!("LutinRS verified native ADPF worker replacement on one retained session");
                                 }
+                                Ok(_) => return Err("native ADPF replacement lost the original target".into()),
+                                Err(PerformanceHintError::DeviceUnsupported { .. }) |
+                                Err(PerformanceHintError::Native { operation: "APerformanceHint_setThreads", code: 38 | -38 }) =>
+                                    log::info!("LutinRS native ADPF worker replacement unavailable"),
+                                Err(error) => return Err(error.to_string()),
                             }
                         }
                         Err(PerformanceHintError::Unavailable) => {
@@ -2517,7 +2509,7 @@ fn verify_native_adpf(api_level: i32) -> Result<(), Box<dyn std::error::Error>> 
             PerformanceHintError,
         };
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-            if api_level >= 30 {
+            {
                 match NativeThermalMonitor::open() {
                     Ok(mut monitor) => {
                         let observer = monitor.observer();
@@ -2526,7 +2518,7 @@ fn verify_native_adpf(api_level: i32) -> Result<(), Box<dyn std::error::Error>> 
                         // load, device temperature changes or recurring polls.
                         static HEADROOM_CHECKED: std::sync::atomic::AtomicBool =
                             std::sync::atomic::AtomicBool::new(false);
-                        if api_level >= 31 && !HEADROOM_CHECKED.swap(true, Ordering::AcqRel) {
+                        if !HEADROOM_CHECKED.swap(true, Ordering::AcqRel) {
                             match monitor.headroom(0) {
                                 Ok(_) | Err(NativeThermalError::Unavailable) => {}
                                 Err(error) => return Err(error.into()),
@@ -2619,7 +2611,7 @@ fn verify_native_adpf(api_level: i32) -> Result<(), Box<dyn std::error::Error>> 
                     Err(error) => return Err(error.into()),
                 }
             }
-            if api_level >= 33 {
+            {
                 if !matches!(
                     PerformanceHintSession::for_current_thread(std::time::Duration::ZERO),
                     Err(PerformanceHintError::InvalidDuration)
@@ -2641,7 +2633,7 @@ fn verify_native_adpf(api_level: i32) -> Result<(), Box<dyn std::error::Error>> 
                         // Completion of the measured fixture work; no fake
                         // duration and no claim about a frequency/boost.
                         session.report_actual(start.elapsed())?;
-                        if api_level >= 35 {
+                        {
                             use lutin_android_bridge::native::{measure_native_work, NativeWorkBreakdown};
                             // Short work can fit inside one emulator CPU-clock
                             // tick. Retry with bounded larger real work, never
@@ -2678,7 +2670,7 @@ fn verify_native_adpf(api_level: i32) -> Result<(), Box<dyn std::error::Error>> 
                         if session.target_duration() != std::time::Duration::from_millis(20) {
                             return Err("performance hint target mismatch".into());
                         }
-                        if api_level >= 35 {
+                        {
                             use lutin_android_bridge::native::HintPowerPreference;
                             if session.last_power_preference().is_some() {
                                 return Err("fresh ADPF session inferred a power preference".into());
@@ -2711,7 +2703,7 @@ fn verify_native_adpf(api_level: i32) -> Result<(), Box<dyn std::error::Error>> 
                     }
                     Err(error) => return Err(error.into()),
                 }
-                verify_native_adpf_workers(api_level)?;
+                verify_native_adpf_workers()?;
             }
             Ok(())
         })();
@@ -3057,7 +3049,7 @@ fn verify_local_binder_bytes() -> Result<(), Box<dyn std::error::Error>> {
 
 
 // Tiny synthetic 3x2 RGBA PNG. No storage, network, or user pixels.
-fn verify_native_image_decode(api_level: i32) -> Result<(), Box<dyn std::error::Error>> {
+fn verify_native_image_decode() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{DecodedAlphaMode, ImageDecodeError, ImageDecoder, ImageDecodeOptions};
     const PNG: &[u8] = &[
         137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 3, 0, 0, 0, 2, 8, 6,
@@ -3151,7 +3143,7 @@ fn verify_native_image_decode(api_level: i32) -> Result<(), Box<dyn std::error::
     {
         return Err("native F16 RGBA channel bits, output bounds or mode mismatch".into());
     }
-    if api_level >= 33 {
+    {
         use lutin_android_bridge::native::{DecodedColorSpace, PackedRgba10};
         let mut packed = ImageDecoder::new(PNG, ImageDecodeOptions::full(28))?.into_srgb()?.into_rgba10()?;
         const PRESERVE: u32 = 0xa5a5_5a5a;
@@ -4836,7 +4828,6 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::SyncFence>
 }
 
 fn verify_native_frame_ticket(
-    api_level: i32,
     vm: lutin_android_bridge::raw::Vm<'_>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     std::thread::spawn(move || -> Result<(), String> {
@@ -4882,7 +4873,7 @@ fn verify_native_frame_ticket(
             if !matches!(ticket.try_take(), Err(FrameError::Stale)) {
                 return Err("duplicate frame delivery".into());
             }
-            if api_level >= 29 {
+            {
                 use std::time::{Duration, Instant};
                 let discarded = NativeDelayedFrameTicket::request(30)?;
                 drop(discarded);
@@ -4938,7 +4929,7 @@ fn verify_native_frame_ticket(
                 }
                 log::info!("LutinRS verified delayed native frame and independent immediate lane");
             }
-            if api_level >= 33 {
+            {
                 let mut timeline = NativeFrameTicket::request_preferred_timeline()?;
                 let mut value = None;
                 for _ in 0..20 {
@@ -4967,9 +4958,7 @@ fn verify_native_frame_ticket(
     })
     .join()
     .map_err(|_| "frame worker panicked")??;
-    if api_level >= 30 {
-        verify_native_refresh_subscription(vm)?;
-    }
+    verify_native_refresh_subscription(vm)?;
     log::info!("LutinRS verified native Choreographer frame ticket");
     Ok(())
 }
@@ -5519,7 +5508,7 @@ fn relay_sealed_aac_asset(
 }
 
 fn verify_native_codec(
-    cache: Option<std::path::PathBuf>,
+    cache: std::path::PathBuf,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // NDK AAC encoding/decoding of a fixed, synthetic PCM fixture only.
     // No microphone, media device, playback, network or personal media.
@@ -5615,13 +5604,11 @@ fn verify_native_codec(
             if !sent_eos || !got_eos || packets.is_empty() {
                 return Err("AAC encoder did not drain".into());
             }
-            if let Some(cache) = cache.as_deref() {
-                verify_aac_container(
-                    cache,
-                    output_format.as_ref().ok_or("AAC output format missing")?,
-                    &packets,
-                )?;
-            }
+            verify_aac_container(
+                &cache,
+                output_format.as_ref().ok_or("AAC output format missing")?,
+                &packets,
+            )?;
             let csd = csd.ok_or("AAC configuration missing")?;
             let mut decoder = NativeAudioCodec::aac_decoder(config, &csd)?;
             if !matches!(decoder.restart_drained_aac(), Err(MediaCodecError::FlushNotReady)) {
@@ -6254,7 +6241,7 @@ fn verify_sealed_app_memory() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn verify_hardware_buffer_channel(expect_identity: bool) -> Result<(), Box<dyn std::error::Error>> {
+fn verify_hardware_buffer_channel() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
         app_hardware_buffer_channel, HardwareBuffer, HardwareBufferError, HardwareBufferUsage,
         PixelFormat,
@@ -6271,7 +6258,7 @@ fn verify_hardware_buffer_channel(expect_identity: bool) -> Result<(), Box<dyn s
         7, 3, PixelFormat::Rgba8888, HardwareBufferUsage::CpuReadWriteGpuSampled,
     )?;
     let identity = source.allocation_id()?;
-    if expect_identity && identity.is_none() {
+    if identity.is_none() {
         return Err("expected native hardware-buffer allocation identity".into());
     }
     let pixels = [0xa9; 7 * 4];
@@ -7712,7 +7699,7 @@ fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::Error>> {
+fn verify_native_audio_output() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::audio::{
         open_output_with_notices, AudioUsage, OutputConfig, PlaybackStartOutcome, PlaybackState,
     };
@@ -7802,22 +7789,17 @@ fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::
     }
     log::info!("LutinRS verified bounded AAudio startup reached Started");
     let app_format = stream.format();
-    match (api_level >= 34, stream.hardware_format()?) {
-        (true, Some(hardware)) => {
-            if hardware.sample_rate_hz == 0
-                || hardware.channels == 0
-                || app_format.sample_rate_hz != 48000
-                || app_format.channels != 1
-                || app_format.aaudio_format != 1
-                || stream.format() != app_format
-            {
-                return Err("AAudio hardware geometry did not preserve the app PCM contract".into());
-            }
-            log::info!("LutinRS verified AAudio hardware format query separate from app PCM");
-        }
-        (false, None) => {}
-        _ => return Err("unexpected AAudio hardware format capability".into()),
+    let hardware = stream.hardware_format()?.ok_or("unexpected AAudio hardware format capability")?;
+    if hardware.sample_rate_hz == 0
+        || hardware.channels == 0
+        || app_format.sample_rate_hz != 48000
+        || app_format.channels != 1
+        || app_format.aaudio_format != 1
+        || stream.format() != app_format
+    {
+        return Err("AAudio hardware geometry did not preserve the app PCM contract".into());
     }
+    log::info!("LutinRS verified AAudio hardware format query separate from app PCM");
     let deadline = Instant::now() + Duration::from_millis(2500);
     let mut first = None;
     loop {
@@ -7890,17 +7872,14 @@ fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::
         let _ = stream.wait_state_change(state, Duration::from_millis(500));
     }
     use lutin_android_bridge::audio::OutputResourceRelease;
-    match (api_level >= 30, stream.release_resources()?) {
-        (true, OutputResourceRelease::Released(released)) => {
-            if released.state()? != PlaybackState::Closing || released.format() != app_format {
-                return Err("AAudio release did not preserve a queryable closing owner".into());
-            }
-            released.close()?;
-            log::info!("LutinRS verified native AAudio two-phase release and final close");
-        }
-        (false, OutputResourceRelease::Unsupported(output)) => output.close()?,
-        _ => return Err("unexpected AAudio release availability".into()),
+    let OutputResourceRelease::Released(released) = stream.release_resources()? else {
+        return Err("unexpected AAudio release availability".into());
+    };
+    if released.state()? != PlaybackState::Closing || released.format() != app_format {
+        return Err("AAudio release did not preserve a queryable closing owner".into());
     }
+    released.close()?;
+    log::info!("LutinRS verified native AAudio two-phase release and final close");
     let retirement = notices.drain()?;
     let drained = notices.drain()?;
     if !retirement.wake || !retirement.retired || retirement.fault.is_some()
@@ -7943,7 +7922,7 @@ fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::
         default.stream.close()?;
         log::info!("LutinRS verified AAudio exclusive preference with {actual} and subsequent shared default");
     }
-    if api_level >= 28 {
+    {
         use lutin_android_bridge::audio::open_output_with_effect_session;
         let (_producer, session_stream) = open_output_with_effect_session::<i16>(OutputConfig {
             sample_rate_hz: 48000,
@@ -7959,7 +7938,7 @@ fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::
         session_stream.close()?;
         log::info!("LutinRS verified opt-in native effects session on an inactive AAudio stream");
     }
-    if api_level >= 32 {
+    {
         use lutin_android_bridge::audio::{open_output_with_channel_layout, AudioError, OutputChannelLayout};
         let stereo = OutputConfig {
             sample_rate_hz: 48000,
@@ -7984,7 +7963,7 @@ fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::
         stream.close()?;
         log::info!("LutinRS verified exact native AAudio stereo position mask");
     }
-    if api_level >= 29 {
+    {
         use lutin_android_bridge::audio::{open_output_with_capture_restriction, OutputCaptureRestriction};
         let (_pcm, restricted) = open_output_with_capture_restriction::<i16>(
             OutputConfig {
@@ -8003,7 +7982,7 @@ fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::
         restricted.close()?;
         log::info!("LutinRS verified native AAudio playback capture opt-out");
     }
-    if api_level >= 32 {
+    {
         use lutin_android_bridge::audio::{
             open_output_with_options, AudioError, AudioOutputOptions, OutputCaptureRestriction,
             OutputChannelLayout,
@@ -8226,7 +8205,7 @@ fn verify_app_storage(
         .open(&probe)?;
     drop(file);
     std::fs::remove_file(probe)?;
-    if env.android_api_level()? >= 30 {
+    {
         use lutin_android_bridge::native::{AtomicFile, AtomicFileCommitError, DirectoryChangeFlags, NativeDirectoryWatch, open_published_app_file};
         use std::{ffi::OsStr, io::{Read, Write}};
         struct Clean(std::path::PathBuf);
@@ -8507,13 +8486,8 @@ fn verify_app_assets(
         if region_bytes != FIXTURE {
             return Err("APK asset descriptor bytes mismatch".into());
         }
-        let api_level = env.android_api_level()?;
-        if api_level >= 28 {
-            verify_bundled_aac(sealed_supported, &manager)?;
-        }
-        if api_level >= 30 {
-            verify_bundled_png(&manager)?;
-        }
+        verify_bundled_aac(sealed_supported, &manager)?;
+        verify_bundled_png(&manager)?;
         log::info!("LutinRS verified bounded APK asset descriptor");
     }
     log::info!("LutinRS verified APK asset read, seek and directory");
@@ -8933,11 +8907,10 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 {
                     return Err("unexpected network-state permission in smoke APK".into());
                 }
-                if env.android_api_level()? >= 30
-                    && unsafe { env.app_default_network_link_mtu(activity) }?
-                        != lutin_android_bridge::raw::android::AppDefaultNetworkLinkMtu::PermissionUnavailable(
-                            lutin_android_bridge::raw::android::PermissionState::Denied,
-                        )
+                if unsafe { env.app_default_network_link_mtu(activity) }?
+                    != lutin_android_bridge::raw::android::AppDefaultNetworkLinkMtu::PermissionUnavailable(
+                        lutin_android_bridge::raw::android::PermissionState::Denied,
+                    )
                 {
                     return Err("unexpected link MTU for a receiver without network-state permission".into());
                 }
@@ -8975,16 +8948,14 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 log::info!("LutinRS verified all three Android clock values against native clock brackets");
                 log::info!("LutinRS verified Android clock domains");
                 // Query only current app display; mode refresh is not FPS.
-                if let Some(display) = unsafe { env.app_display_info(activity) }? {
-                    if !display.refresh_hz.is_finite()
-                        || display.refresh_hz <= 0.0
-                        || display.mode_width_pixels <= 0
-                        || display.mode_height_pixels <= 0
-                    {
-                        return Err("invalid app display hints".into());
-                    }
-                } else if env.android_api_level()? >= 30 {
-                    return Err("missing display on attached Activity".into());
+                let display = unsafe { env.app_display_info(activity) }?
+                    .ok_or("missing display on attached Activity")?;
+                if !display.refresh_hz.is_finite()
+                    || display.refresh_hz <= 0.0
+                    || display.mode_width_pixels <= 0
+                    || display.mode_height_pixels <= 0
+                {
+                    return Err("invalid app display hints".into());
                 }
                 log::info!("LutinRS verified own display mode");
                 // Query coarse filesystem capacity of the app's own files dir.
@@ -8999,9 +8970,7 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                     return Err("invalid app filesystem capacity".into());
                 }
                 log::info!("LutinRS verified app storage capacity");
-                if env.android_api_level()? >= 28 {
-                    verify_native_audio_output(env.android_api_level()?)?;
-                }
+                verify_native_audio_output()?;
                 if verify_virtual_sensor {
                     if !is_virtual_smoke_device() {
                         return Err("sensor fixture is restricted to virtual devices".into());
@@ -9012,9 +8981,9 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 verify_app_fd_channel()?;
                 verify_native_work_timing()?;
                 verify_hardware_buffer()?;
-                verify_hardware_buffer_channel(env.android_api_level()? >= 31)?;
+                verify_hardware_buffer_channel()?;
                 verify_native_shared_memory()?;
-                let sealed_supported = if env.android_api_level()? >= 30 {
+                let sealed_supported = {
                     use lutin_android_bridge::native::{SealedAppMemory, SealedMemorySupport};
                     // Override only the disposable demo's input to this branch. The library
                     // always probes the actual kernel and never substitutes weaker seals.
@@ -9031,8 +9000,6 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                             false
                         }
                     }
-                } else {
-                    false
                 };
                 if sealed_supported {
                     verify_sealed_app_memory()?;
@@ -9042,54 +9009,29 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 verify_owned_hardware_read(completed_release_fence.as_ref())?;
                 verify_native_rgba_queue()?;
                 verify_native_latest_queue()?;
-                if env.android_api_level()? >= 34 {
-                    verify_native_queue_color_tags()?;
-                }
-                if env.android_api_level()? >= 30 {
-                    verify_native_image_decode(env.android_api_level()?)?;
-                    verify_native_png_encode(sealed_supported)?;
-                    verify_native_sampled_decode()?;
-                    verify_native_srgb_decode()?;
-                    if env.android_api_level()? >= 31 {
-                        verify_native_animation_decode()?;
-                    }
-                }
+                verify_native_queue_color_tags()?;
+                verify_native_image_decode()?;
+                verify_native_png_encode(sealed_supported)?;
+                verify_native_sampled_decode()?;
+                verify_native_srgb_decode()?;
+                verify_native_animation_decode()?;
                 verify_native_adpf(env.android_api_level()?)?;
                 verify_native_vulkan_queue()?;
                 verify_native_vulkan_hardware_image()?;
-                if env.android_api_level()? >= 29 {
-                    verify_local_binder(sealed_supported)?;
-                    verify_native_system_fonts()?;
-                }
+                verify_local_binder(sealed_supported)?;
+                verify_native_system_fonts()?;
                 let own_cache = unsafe { env.app_cache_dir(activity) }?;
-                if lutin_android_bridge::native::mp4_explicit_track_end_supported() != (env.android_api_level()? >= 30) {
-                    return Err("native MP4 explicit-duration gate differed from SDK_INT".into());
-                }
-                let mut decoders = avc_fixture::FixtureDecoders::default();
-                if env.android_api_level()? >= 28 {
-                    decoders = avc_fixture::verify_mp4(&own_cache, sealed_supported)?;
-                    avc_fixture::verify_atomic_mux(&own_cache)?;
-                }
-                if env.android_api_level()? >= 30 {
-                    verify_native_png_file(&own_cache)?;
-                }
-                if env.android_api_level()? >= 35 {
-                    verify_native_allocation_commit(&own_cache)?;
-                }
+                let decoders = avc_fixture::verify_mp4(&own_cache, sealed_supported)?;
+                avc_fixture::verify_atomic_mux(&own_cache)?;
+                verify_native_png_file(&own_cache)?;
+                verify_native_allocation_commit(&own_cache)?;
                 verify_native_directory_watch(&own_cache)?;
-                let codec_cache = if env.android_api_level()? >= 28 {
-                    Some(own_cache)
-                } else {
-                    None
-                };
-                verify_native_codec(codec_cache)?;
+                verify_native_codec(own_cache)?;
                 let pixels = decoders.pixels;
                 avc_fixture::verify(completed_release_fence, decoders)?;
                 avc_encode_fixture::verify(pixels)?;
-                if env.android_api_level()? >= 29 || cfg!(target_pointer_width = "64") {
-                    verify_native_frame_ticket(env.android_api_level()?, env.java_vm()?)?;
-                }
-                if env.android_api_level()? >= 34 {
+                verify_native_frame_ticket(env.java_vm()?)?;
+                {
                     // Local descriptor construction only. No account registration,
                     // permissions, network/media, or call operations.
                     let account = unsafe {

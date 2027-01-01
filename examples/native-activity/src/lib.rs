@@ -434,7 +434,7 @@ impl NativeActivityHandler for Demo {
             }
         }
         if let Some((source_pid, source_id)) = restored {
-            if source_pid != std::process::id() && env.android_api_level()? >= 30 {
+            if source_pid != std::process::id() {
                 start_exit_history_fixture(context, &env, activity, source_pid, id)?;
             }
             if let Ok(message) = CString::new(format!(
@@ -525,27 +525,18 @@ impl NativeActivityHandler for Demo {
                 } else {
                     log(c"LutinRS native fixture parent window not posted");
                 }
-                if ctx.sdk_version().is_ok_and(|api| api >= 30) {
-                    let hint = FrameRateHint::new(
-                        30.0,
-                        FrameRateCompatibility::Adaptive,
-                        FrameRateSwitch::SeamlessOnly,
-                    )
-                    .expect("constant valid fixture rate");
-                    if window.request_frame_rate(hint).is_ok() && window.clear_frame_rate().is_ok()
-                    {
-                        log_instance(self.id, "frame rate hint applied and cleared");
-                    }
+                let hint = FrameRateHint::new(
+                    30.0,
+                    FrameRateCompatibility::Adaptive,
+                    FrameRateSwitch::SeamlessOnly,
+                )
+                .expect("constant valid fixture rate");
+                if window.request_frame_rate(hint).is_ok() && window.clear_frame_rate().is_ok() {
+                    log_instance(self.id, "frame rate hint applied and cleared");
                 }
-                if ctx.sdk_version().is_ok_and(|api| api >= 29) {
-                    match surface_fixture::start(
-                        window,
-                        self.id,
-                        ctx.sdk_version().is_ok_and(|api| api >= 33),
-                    ) {
-                        Ok(layer) => self.surface_fixture = Some(layer),
-                        Err(()) => log(c"LutinRS own SurfaceControl fixture failed to submit"),
-                    }
+                match surface_fixture::start(window, self.id) {
+                    Ok(layer) => self.surface_fixture = Some(layer),
+                    Err(()) => log(c"LutinRS own SurfaceControl fixture failed to submit"),
                 }
             }
             ActivityEvent::Surface(SurfaceEvent::Destroyed, _) => {

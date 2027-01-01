@@ -46,7 +46,6 @@ struct Probe {
     phase: Phase,
     frames: u16,
     first_allocation: usize,
-    attach_timeline: bool,
     report_checked: bool,
     pending_present: Option<SyncFence>,
 }
@@ -182,7 +181,7 @@ impl Probe {
                         "verified native frame target satisfies budget",
                         self.instance,
                     );
-                    self.submit_replacement(Some(target))
+                    self.submit_replacement(target)
                 }
                 _ => {
                     log(c"LutinRS own SurfaceControl budget target unavailable");
@@ -301,21 +300,17 @@ impl Probe {
                     return false;
                 }
                 marker("verified own SurfaceControl visibility submitted without replacing its buffer", self.instance);
-                if self.attach_timeline {
-                    match NativeFrameBudgetTicket::request(u64::MAX) {
-                        Ok(ticket) => {
-                            self.phase = Phase::WaitingForNoBudget(ticket);
-                            self.frames = 0;
-                            true
-                        }
-                        Err(_) => {
-                            log(c"LutinRS own SurfaceControl could not request a budget timeline");
-                            self.phase = Phase::Finished;
-                            false
-                        }
+                match NativeFrameBudgetTicket::request(u64::MAX) {
+                    Ok(ticket) => {
+                        self.phase = Phase::WaitingForNoBudget(ticket);
+                        self.frames = 0;
+                        true
                     }
-                } else {
-                    self.submit_replacement(None)
+                    Err(_) => {
+                        log(c"LutinRS own SurfaceControl could not request a budget timeline");
+                        self.phase = Phase::Finished;
+                        false
+                    }
                 }
             }
             SurfaceCommitStatus::Completed => {
@@ -372,12 +367,10 @@ impl Probe {
                     "verified own SurfaceControl partial damage completed",
                     self.instance,
                 );
-                if self.attach_timeline {
-                    marker(
-                        "verified own SurfaceControl timeline-tagged completion",
-                        self.instance,
-                    );
-                }
+                marker(
+                    "verified own SurfaceControl timeline-tagged completion",
+                    self.instance,
+                );
 
                 if let Some(previous) = previous {
                     marker(
@@ -599,7 +592,7 @@ impl Probe {
         }
     }
 
-    fn submit_replacement(&mut self, timeline: Option<NativePresentationTarget>) -> bool {
+    fn submit_replacement(&mut self, timeline: NativePresentationTarget) -> bool {
         match fresh_buffer().and_then(|mut buffer| {
             let damage = PixelRect::new(2, 3, 4, 5).ok_or(())?;
             let mut pixels = [0u8; 8 * 8 * 4];
@@ -614,7 +607,7 @@ impl Probe {
             write_pixels(&mut buffer, &pixels)?;
             unsafe {
                 self.layer
-                    .submit_damaged(buffer, None, timeline, true, &[damage])
+                    .submit_damaged(buffer, None, Some(timeline), true, &[damage])
             }
             .map_err(|_| ())
         }) {
@@ -697,7 +690,6 @@ fn write_pixels(buffer: &mut HardwareBuffer, pixels: &[u8]) -> Result<(), ()> {
 pub(crate) fn start(
     window: NativeWindow,
     instance: usize,
-    attach_timeline: bool,
 ) -> Result<Fixture, ()> {
     let token = NEXT
         .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
@@ -740,7 +732,6 @@ pub(crate) fn start(
                 phase: Phase::First(first),
                 frames: 0,
                 first_allocation,
-                attach_timeline,
                 report_checked: false,
                 pending_present: None,
             },

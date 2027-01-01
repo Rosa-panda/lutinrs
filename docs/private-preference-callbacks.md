@@ -12,9 +12,8 @@ In the bound callback, use the main-thread proof and `read_change` to
 check both object identities and copy the raw key into caller UTF-16
 scratch. Missing key means Android's clear notification; empty is a
 distinct key. An oversized key is reported with its required length
-without modifying output. Android documents a null clear event for
-apps targeting Android 11 or later; its absence does not imply a clear
-failed.
+without modifying output. Absence of a clear notification does not imply
+that the clear failed.
 
 Explicitly close before retiring app callback state. A failed JNI
 unregister leaves local delivery off and is retryable. Drop only releases
@@ -25,7 +24,9 @@ must pass the live registration gate before touching app state.
 and [Android 15 SharedPreferencesImpl](https://android.googlesource.com/platform/prebuilts/fullsdk/sources/+/refs/heads/androidx-core-telecom-release/android-35/android/app/SharedPreferencesImpl.java)
 describe weak registration, main-thread dispatch and clear behavior.
 The API 35 disposable fixture uses two synthetic private file names and
-checks a Unicode key, an empty key, an oversized key, clear, and close.
+requires exactly four callbacks (event mask `0xf`): a Unicode key, an
+empty key, an oversized key and clear. An edit after close must not add
+a callback.
 
 A second API 35 fixture commits a disposable preference on a non-main
 thread. It verifies that Android delivers the notification on the main
