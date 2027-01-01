@@ -75,10 +75,10 @@ another crate.
 | Back key, pages inside the app | `ui::App::back` `ui::Node::key` `ui::Ui::forget_page` | a different root `key` per page; scroll positions and drafts come back with it |
 | Choose a photo or video from the gallery, Android Photo Picker | `ui::Ui::pick_images` `ui::VisualMediaType` `ui::App::document` | API 33+, single selection, no storage permission; handle `ui::UiError` before waiting for a result |
 | Pick multiple photos or videos in order, batch import | `ui::Ui::pick_multiple_images` `ui::App::media_picked` `ui::PickedMedia::open` | API 35+, no storage permission; open each item on a worker, even if only one was selected |
-| Pick a file, open a document | `ui::Ui::open_document` `ui::App::document` `native::DocumentImport` | may be a pipe; read it on a worker |
+| Pick a file, choose and read a document with the system file picker | `ui::Ui::open_document` `ui::App::document` `native::DocumentImport` | no storage permission; may be a pipe, read it on a worker |
 | Export, save a file where the user wants | `ui::Ui::export_document` | write it under `files_dir()` first; another path is copied once more before the save, in case the user picks that same file |
 | Save app data, private directory | `ui::Ui::files_dir` `native::AtomicAppFile` | |
-| Request a permission | `ui::Ui::request_permission` `ui::App::permission` | declare it in Cargo.toml too |
+| Request a runtime permission, e.g. for notifications | `ui::Ui::request_permission` `ui::App::permission` | declare it in Cargo.toml too |
 | Show an image | `ui::Picture` `ui::Node::image` | |
 | Decode an image, thumbnail | `native::NativeImageDecoder` | API 30+ |
 | Copy, paste, share text with another app | `ui::Ui::try_copy` `ui::Ui::paste` `ui::Ui::share_text` | for user actions; `ui::Ui::copy` ignores write errors |
@@ -180,6 +180,10 @@ another crate.
 
 ## Changing the library itself
 
+- With multiple checkouts and a shared Cargo `build-dir`, include
+  `{workspace-path-hash}` under the shared build root (Cargo 1.99 tested).
+  Otherwise a tool or test from another checkout can look fresh. This affects
+  `cargo api`, `cargo lutinrs` and `cargo test`, even with separate `target/` folders.
 - The library is Rust only. It has no dependencies by default; the optional
   `runtime` feature adds `jni` 0.22. Tools under `tools/` have their own.
 - New devices only: do not add fallback paths for older Android or kernels.

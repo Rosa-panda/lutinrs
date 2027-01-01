@@ -200,7 +200,10 @@ impl Ui<'_> {
     }
     /// Post a notification that opens the app when tapped and goes away once
     /// tapped. The same `id` replaces the earlier one without sounding again.
-    /// Needs `NOTIFICATIONS`, declared and granted; false if the user has
+    /// Build with `cargo lutinrs apk` (API 26+). On Android 13+, add
+    /// `name = "android.permission.POST_NOTIFICATIONS"` under
+    /// `[[package.metadata.android.uses_permission]]` in Cargo.toml and request
+    /// [`NOTIFICATIONS`](crate::ui::NOTIFICATIONS) at run time. Returns false if the user has
     /// turned notifications off. `channel` is both the name shown in system
     /// settings and the channel's identity: each distinct name is its own
     /// channel the user can turn off separately, so keep names stable.
@@ -208,6 +211,28 @@ impl Ui<'_> {
     /// Upgrading from a version where every name shared "messages": while the
     /// user has that channel switched off, a name without its own channel yet
     /// stays off too (returns false); it gets one once "messages" is back on.
+    ///
+    /// ```no_run
+    /// use lutin_android_bridge::ui::{App, Id, Node, Ui, Update, NOTIFICATIONS};
+    /// #[derive(Default)]
+    /// struct Alerts;
+    /// fn post(ui: &Ui<'_>) {
+    ///     if !ui.notify(1, "Reports", "Report ready", "Tap to open") { ui.toast("Not posted"); }
+    /// }
+    /// impl App for Alerts {
+    ///     fn view(&self) -> Node { Node::button(Id::new("post"), "Send notification") }
+    ///     fn click(&mut self, _: i32, ui: &Ui<'_>) -> Update {
+    ///         if ui.permission_granted(NOTIFICATIONS) { post(ui); }
+    ///         else if !ui.request_permission(NOTIFICATIONS) { ui.toast("Request not sent"); }
+    ///         Update::None
+    ///     }
+    ///     fn permission(&mut self, name: &str, granted: bool, ui: &Ui<'_>) -> Update {
+    ///         if name == NOTIFICATIONS && granted { post(ui); }
+    ///         Update::None
+    ///     }
+    /// }
+    /// lutin_android_bridge::ui_app!(Alerts);
+    /// ```
     pub fn notify(&self, id: i32, channel: &str, title: &str, text: &str) -> bool {
         // SAFETY: as above.
         self.service(|env, main, activity| unsafe { post(env, main, activity, id, channel, title, text) })
@@ -226,6 +251,7 @@ impl Ui<'_> {
     pub fn notifier(&self) -> Notifier {
         self.0.notifier()
     }
+    /// Remove this app's notification with the same ID as [`Ui::notify`].
     pub fn cancel_notification(&self, id: i32) {
         // SAFETY: as above.
         self.service(|_, main, activity| unsafe { main.cancel_notification(activity, id) });

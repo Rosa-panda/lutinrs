@@ -187,10 +187,22 @@ fn first_sentence_borrows_single_line_and_keeps_joined_boundary_rules() {
 
 /// Ranked items, and the needs no item is named or described as serving.
 pub fn search(index: &Index, query: &str) -> (Vec<(usize, f32)>, Vec<String>) {
-    let concepts = concepts(query);
+    // A compound Android symbol may include its declaring class. Drop a
+    // qualifier only for a known alias, not for prose or a codec like H.265.
+    let query = query.trim();
+    let symbol = query.rsplit('.').next().unwrap_or(query);
+    let public: Vec<(usize, &Item)> = index.public().collect();
+    let mut literal = HashSet::new();
+    if query.split('.').all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+        && tokens(symbol).len() > 1
+    {
+        for &(id, item) in &public {
+            if item.aliases.iter().any(|a| a.eq_ignore_ascii_case(symbol)) { literal.insert(id); }
+        }
+    }
+    let concepts = concepts(if literal.is_empty() { query } else { symbol });
     if concepts.is_empty() { return Default::default() }
     let query_tokens = query_terms(&concepts);
-    let public: Vec<(usize, &Item)> = index.public().collect();
     let mut entries: Vec<Entry> = public.iter().map(|(_, item)| {
         let mut e = Entry { terms: HashMap::new() };
         e.add(&item.name, 10., &query_tokens);
@@ -234,11 +246,17 @@ pub fn search(index: &Index, query: &str) -> (Vec<(usize, f32)>, Vec<String>) {
         }).filter(|(_, s)| *s > 0.).collect();
         ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| index.items[a.0].paths[0].cmp(&index.items[b.0].paths[0])));
         let best = ranked.first().map_or(0., |r| r.1);
+        // For a compound symbol the terms in one Concept are alternatives.
+        // A literal doc alias beats a partial token match (ACTION_OPEN_DOCUMENT
+        // vs ACTION_CREATE_DOCUMENT). Preserve normal ranking among its owners.
+        if !literal.is_empty() {
+            ranked.sort_by_key(|(id, _)| !literal.contains(id));
+        }
         let mut per_parent: HashMap<usize, usize> = HashMap::new();
         ranked.retain(|(id, s)| {
             let seen = per_parent.entry(index.items[*id].parent.unwrap_or(*id)).or_default();
             *seen += 1;
-            *seen <= 4 && *s > best * 0.12
+            *seen <= 4 && (*s > best * 0.12 || literal.contains(id))
         });
         let strong = ranked.iter().filter(|(_, s)| *s > best * 0.38).count();
         ranked.truncate(strong.max(4));
@@ -424,6 +442,24 @@ mod tests {
     #[test]
     fn purposes_lead_to_the_right_item() {
         let index = index();
+        // The CLI recommends exactly the first result. A related callback, a
+        // different action, or a picker with a different arity is not enough.
+        for (query, expected) in [
+            ("file picker", "ui::Ui::open_document"),
+            ("pick a file and read it", "ui::Ui::open_document"),
+            ("open a file in another app", "ui::Ui::open_shared_file"),
+            ("ACTION_OPEN_DOCUMENT", "ui::Ui::open_document"),
+            ("ACTION_CREATE_DOCUMENT", "ui::Ui::export_document"),
+            ("android.content.Intent.ACTION_CREATE_DOCUMENT", "ui::Ui::export_document"),
+            ("MediaStore.ACTION_PICK_IMAGES", "ui::Ui::pick_images"),
+            ("PickVisualMedia", "ui::Ui::pick_images"),
+            ("EXTRA_PICK_IMAGES_IN_ORDER", "ui::Ui::pick_multiple_images"),
+            ("request notification permission", "ui::Ui::request_permission"),
+            ("post a notification", "ui::Ui::notify"),
+        ] {
+            let found = search(&index, query).0;
+            assert_eq!(found.first().map(|(id, _)| index.items[*id].paths[0].as_str()), Some(expected), "{query}");
+        }
         for (query, expected) in [
             ("record audio", "audio::VoiceInput"),
             ("audio mixing", "audio::mix_stereo_pcm16"),

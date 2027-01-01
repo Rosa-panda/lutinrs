@@ -114,7 +114,38 @@ with an AI client as a stdio server with the library checkout as working directo
   Without a matching control it looks through the rows of the lists.
 * Toasts are shown with the page for four seconds.
 * While a permission dialog, a file picker or another app is in front, the app does
-  not answer. Use `device-screen`, `device-tap` and `shot` for those.
+  not answer. Use `device-screen`, `device-tap` and `shot` for those. Labels are
+  plain text, not XML: pass the actual characters, including emoji.
+
+### Check a generated UI app on an emulator
+
+From the library checkout, with an API 35 x86_64 emulator running (replace the
+serial as needed). Use a fresh project directory. This exercises the generator,
+its Cargo aliases, the result-aware packager and the actual UI, not the raw
+NativeActivity fixture in CI.
+
+```sh
+cargo lutinrs new ui-smoke --package-id dev.lutinrs.smoke.starter -o ../ui-smoke
+cd ../ui-smoke
+cargo check
+cargo api 'file picker' -n 1            # ui::Ui::open_document
+cargo lutinrs apk --target x86_64-linux-android
+serial=emulator-5554
+adb -s "$serial" install -r target/debug/ui-apk/ui_smoke-x86_64.apk
+ui() { cargo lutinrs ui -s "$serial" -p dev.lutinrs.smoke.starter "$@"; }
+ui start                               # Count primes in the background
+ui tap Start && ui tap Cancel && ui wait 10 Canceled
+ui tap Start && ui wait 60 '664579 primes up to 10000000'
+ui device-screen                       # verify the mounted text, not just view()
+```
+
+Cancel while the button is present; completion can win the race. On another
+run use `ui device-key HOME` during progress, then `ui start` and wait for the
+same count. For system results, replace the generated `src/lib.rs` with the
+Rust example from `cargo api ui::Ui::open_document`, rebuild, install with `-r`
+and start. `ui tap pick`, `ui device-key BACK`, `ui wait 10 Canceled` should let
+you reopen the picker. Choose a test file with `ui device-tap` using the label
+from `ui device-screen`; `ui screen` should now show its display name.
 
 ## Virtual lists
 
