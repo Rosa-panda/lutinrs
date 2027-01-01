@@ -140,7 +140,15 @@ It handles one `ui_app!` cdylib with one Activity.
 it with your own keystore, found as cargo-apk 0.10 finds it: the variables
 `CARGO_APK_RELEASE_KEYSTORE` and `CARGO_APK_RELEASE_KEYSTORE_PASSWORD`, or
 `path` and `keystore_password` under `[package.metadata.android.signing.release]`.
-The variables keep the password out of the repository. The keystore holds one
+The variables keep the password out of the repository. Only the final signing
+step reads that keystore, and its password reaches apksigner through the
+environment, never a command line. cargo-apk, which signs its own intermediate
+package on the way, gets the debug keystore in place of the release one, so it
+and the build scripts it runs never see the release password; that package is
+taken apart and its signature is not in the result. The debug keystore must
+exist: a build without `--release` creates it. The release build stops with an
+error if the manifest is debuggable, for example with `debuggable = true` under
+`[package.metadata.android.application]`. The keystore holds one
 key. The path is `target/release/ui-apk/`. Keep the keystore: Android installs
 an update only when it is signed with the same key. It must be outside the
 `assets` and `resources` folders, or the build stops before packaging. Builds
