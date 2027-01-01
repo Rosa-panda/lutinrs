@@ -39,29 +39,33 @@ fn tap_request_code(id: i32) -> NonZeroI32 {
 
 pub(crate) trait Post: Send + Sync {
     fn notify(&self, id: i32, channel: &str, title: &str, text: &str) -> Result<(), super::UiError>;
-    fn cancel(&self, id: i32);
+    fn cancel(&self, id: i32) -> Result<(), super::UiError>;
 }
 /// Posts and cancels notifications from any thread, from
-/// [`Ui::notification_manager`]. It outlives the Activity. Does nothing outside Android.
+/// [`Ui::notification_manager`]. It outlives the Activity. Both operations
+/// return an error if the Android application context was unavailable.
 #[doc(alias = "Notifier")]
-#[derive(Clone, Default)]
-pub struct NotificationManager(pub(crate) Option<Arc<dyn Post>>);
+#[derive(Clone)]
+pub struct NotificationManager(pub(crate) Result<Arc<dyn Post>, super::UiError>);
+impl Default for NotificationManager {
+    fn default() -> Self {
+        Self(Err(super::UiError::DeviceUnsupported { requires: "an Android app" }))
+    }
+}
 /// Renamed to [`NotificationManager`].
 #[deprecated(note = "renamed to ui::NotificationManager")]
 pub type Notifier = NotificationManager;
 impl NotificationManager {
     /// Same as [`Ui::notify`].
     pub fn notify(&self, id: i32, channel: &str, title: &str, text: &str) -> Result<(), super::UiError> {
-        match &self.0 {
-            Some(p) => p.notify(id, channel, title, text),
-            None => Err(super::UiError::DeviceUnsupported { requires: "an Android app" }),
-        }
+        self.0.as_ref().map_err(Clone::clone)?.notify(id, channel, title, text)
     }
     /// Remove this app's notification with the same ID as [`Self::notify`].
-    pub fn cancel(&self, id: i32) {
-        if let Some(p) = &self.0 {
-            p.cancel(id)
-        }
+    /// `Ok(())` means Android accepted the request, even if that notification
+    /// was already dismissed or never posted.
+    #[doc(alias = "cancel_notification")]
+    pub fn cancel(&self, id: i32) -> Result<(), super::UiError> {
+        self.0.as_ref().map_err(Clone::clone)?.cancel(id)
     }
 }
 /// # Safety
@@ -346,9 +350,8 @@ impl Ui<'_> {
     pub fn notifier(&self) -> NotificationManager {
         self.notification_manager()
     }
-    /// Renamed: use `ui.notification_manager().cancel(id)`
-    /// ([`NotificationManager::cancel`]).
-    #[deprecated(note = "use Ui::notification_manager().cancel(id)")]
+    /// Replaced by [`NotificationManager::cancel`], which returns the reason on failure.
+    #[deprecated(note = "use Ui::notification_manager().cancel(id) and handle its Result<(), UiError>")]
     pub fn cancel_notification(&self, id: i32) {
         // SAFETY: as above.
         self.service(|_, main, activity| unsafe { main.cancel_notification(activity, id) });

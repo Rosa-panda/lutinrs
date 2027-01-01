@@ -193,7 +193,7 @@ impl Platform for Frame<'_, '_> {
         self.settings_screen(action).map_err(|e| UiError::starting(self.j.0, e, action))
     }
     fn notifier(&self) -> crate::ui::NotificationManager {
-        self.poster().map_err(|e| report(self.j.0, &e)).unwrap_or_default()
+        crate::ui::NotificationManager(self.poster().map_err(|e| UiError::from_android(self.j.0, e)))
     }
     #[cfg(feature = "network")]
     fn network_current(&self) -> crate::network::Result<Option<crate::network::NetworkInfo>> {

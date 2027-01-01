@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     raw::android::MainThread,
     ui::{
-        services::{post, NotificationManager, Post},
+        services::{post, Post},
         UiError,
     },
 };
@@ -48,21 +48,15 @@ impl Post for Poster {
         // SAFETY: the retained application Context lives as long as the process.
         self.run(|env, main, context| unsafe { post(env, main, context, id, channel, title, text) })
     }
-    fn cancel(&self, id: i32) {
+    fn cancel(&self, id: i32) -> std::result::Result<(), UiError> {
         // SAFETY: as above.
-        let result = self.run(|env, main, context| {
+        self.run(|env, main, context| {
             unsafe { main.cancel_notification(context, id) }.map_err(|e| UiError::from_android(env, e))
-        });
-        if let Err(error) = result {
-            if let Ok(message) = std::ffi::CString::new(format!("UI: cancel notification {id}: {error:?}")) {
-                // SAFETY: NUL-terminated tag and message, Android's logging call.
-                unsafe { __android_log_write(6, c"LutinRS".as_ptr(), message.as_ptr()) };
-            }
-        }
+        })
     }
 }
 impl Frame<'_, '_> {
-    pub(super) fn poster(&self) -> Result<NotificationManager> {
+    pub(super) fn poster(&self) -> Result<Arc<dyn Post>> {
         let vm = VM.get().ok_or(Error::NullVm)?;
         let app = self.j.object(
             self.activity,
@@ -70,7 +64,7 @@ impl Frame<'_, '_> {
             c"getApplicationContext",
             c"()Landroid/content/Context;",
         )?;
-        Ok(NotificationManager(Some(Arc::new(Poster(vm.keep_instance(&LocalInstance(app))?)))))
+        Ok(Arc::new(Poster(vm.keep_instance(&LocalInstance(app))?)))
     }
 }
 

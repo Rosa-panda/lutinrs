@@ -489,7 +489,7 @@ pub enum MediaPickerEvent {
     Failed(UiError),
 }
 
-/// A temporary selection from [`Ui::pick_multiple_images`] (API 35+).
+/// A temporary selection from [`Ui::pick_multiple_images`].
 /// Move the items in [`MediaPickerEvent::Selected`] to a worker. They keep
 /// the application context, not the Activity. No persistent grant is taken.
 pub struct PickedMedia {
@@ -895,10 +895,10 @@ pub(crate) trait Platform {
     fn open_shared_file(&self, path: &FilePath) -> Result<(), UiError>;
     fn open_document(&self, mime: &str) -> Result<(), UiError>;
     fn pick_images(&self, _media: VisualMediaType) -> Result<(), UiError> {
-        Err(UiError::DeviceUnsupported { requires: "Android Photo Picker (API 33+)" })
+        Err(UiError::DeviceUnsupported { requires: "a system Photo Picker that handles ACTION_PICK_IMAGES" })
     }
     fn pick_multiple_images(&self, _media: VisualMediaType, _max_items: u32) -> Result<(), UiError> {
-        Err(UiError::DeviceUnsupported { requires: "ordered Android Photo Picker (API 35+)" })
+        Err(UiError::DeviceUnsupported { requires: "a system Photo Picker with ordered multiple selection" })
     }
     fn create_document_from_file(&self, source: &FilePath, mime: &str, name: &str) -> Result<(), UiError>;
     fn edit_text_in(&self, _package: &str, _label: &str, _text: &str) -> Result<(), UiError> {
@@ -1267,16 +1267,9 @@ impl Ui<'_> {
     pub fn request_permissions(&self, names: &[&str]) -> Result<(), UiError> {
         // Android rejects the same name twice and names that are not dotted
         // identifiers; say so here instead of as a JNI failure.
-        let dotted = |name: &str| {
-            name.contains('.')
-                && name.split('.').all(|part| {
-                    let mut bytes = part.bytes();
-                    bytes.next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
-                        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                })
-        };
-        let repeated = names.iter().enumerate().any(|(i, name)| names[..i].contains(name));
-        if names.is_empty() || repeated || !names.iter().all(|name| dotted(name)) {
+        if names.is_empty() || names.iter().enumerate().any(|(i, name)| {
+            !crate::raw::android::permission_name(name) || names[..i].contains(name)
+        }) {
             return Err(UiError::InvalidPermissions);
         }
         self.0.request_permissions(names)
@@ -1370,7 +1363,7 @@ impl Ui<'_> {
     pub fn pick_images(&self, media: VisualMediaType) -> Result<(), UiError> {
         self.0.pick_images(media)
     }
-    /// Pick multiple photos or videos in selection order (Android API 35+).
+    /// Pick multiple photos or videos in selection order.
     ///
     /// Build with `cargo lutinrs apk`; no storage permission or Cargo feature
     /// is required. `max_items` must be 2 through `MediaStore.getPickImagesMaxLimit()`.

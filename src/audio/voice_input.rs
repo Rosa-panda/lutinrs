@@ -49,11 +49,8 @@ impl AudioInputStream {
         if !(8_000..=48_000).contains(&sample_rate_hz) {
             return Err(AudioError::InvalidConfig);
         }
-        let library = AudioLibrary::open().ok_or(AudioError::DeviceUnsupported { requires: "AAudioStreamBuilder_setUsage (Android 9, API 28)" })?;
-        let preset = library.symbol(c"AAudioStreamBuilder_setInputPreset");
-        if preset.is_null() {
-            return Err(AudioError::DeviceUnsupported { requires: "AAudioStreamBuilder_setUsage (Android 9, API 28)" });
-        }
+        let library = AudioLibrary::open()?;
+        let preset = library.required_symbol(c"AAudioStreamBuilder_setInputPreset")?;
         let api = effects.then(EffectSessionApi::load).transpose()?;
         let mut builder = ptr::null_mut();
         // SAFETY: matching NDK ABI. Owned builder and stream are each immediately

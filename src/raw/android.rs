@@ -63,6 +63,8 @@ mod incoming_share;
 pub use incoming_share::{IncomingImageClipResult, IncomingImageShare, IncomingImageShareResult, IncomingImageShares, IncomingImageSharesResult};
 #[path = "permissions.rs"]
 mod permissions;
+#[cfg(feature = "ui")]
+pub(crate) use permissions::permission_name;
 pub use permissions::{
     PendingPermissionRequest, PermissionDecision, PermissionRequestMatch, PermissionResult,
     PermissionState, PlatformPermissionResult, VisualMediaPermissions,

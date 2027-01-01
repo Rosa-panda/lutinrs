@@ -263,8 +263,8 @@ impl PlaybackStartOutcome {
 pub enum AudioError {
     Ring(PcmRingError),
     InvalidConfig,
-    /// The device's `libaaudio.so` lacks a call the library needs; `requires`
-    /// names it. Every Android 15 device has these, so this means a broken ROM.
+    /// `requires` names the AAudio library that could not be opened or the
+    /// required symbol that could not be found in it.
     DeviceUnsupported { requires: &'static str },
     OutputContentTypeMismatch { requested: OutputContentType, actual: i32 },
     SpatializationMismatch { requested: OutputSpatialization, actual: i32 },
@@ -305,7 +305,7 @@ impl core::fmt::Display for AudioError {
         match self {
             Self::Ring(error) => error.fmt(f),
             Self::InvalidConfig => f.write_str("Fix the stream settings: a positive sample rate (8000..=48000 Hz for voice input), a channel layout with the configured channel count, buffer and callback frames no larger than the ring or i32::MAX, Speech content with VoiceCommunication usage, and voice reads of at most one second with a timeout of at most 1 s"),
-            Self::DeviceUnsupported { requires } => write!(f, "This device's AAudio lacks {requires}; run on an Android 15 or newer device with a stock system image"),
+            Self::DeviceUnsupported { requires } => write!(f, "This device needs {requires} for AAudio; run on an Android 15 or newer device with a stock system image"),
             Self::OutputContentTypeMismatch { requested, actual } => write!(f, "Android opened the output with content type {actual}, not {requested:?}; open without a content type or accept the one Android chose"),
             Self::SpatializationMismatch { requested, actual } => write!(f, "Android opened the output with spatialization {actual}, not {requested:?}; open without a spatialization behavior or accept the one Android chose"),
             Self::InvalidEffectSession(id) => write!(f, "Android returned audio session {id} instead of a positive ID; open the stream again without effects"),
@@ -349,13 +349,24 @@ impl Drop for StreamBuilder {
 }
 struct AudioLibrary(NonNull<c_void>);
 impl AudioLibrary {
-    fn open() -> Option<Self> {
+    fn open() -> Result<Self, AudioError> {
         // SAFETY: fixed standard Android system library.
-        NonNull::new(unsafe { dlopen(c"libaaudio.so".as_ptr(), RTLD_NOW) }).map(Self)
+        NonNull::new(unsafe { dlopen(c"libaaudio.so".as_ptr(), RTLD_NOW) })
+            .map(Self)
+            .ok_or(AudioError::DeviceUnsupported { requires: "libaaudio.so" })
     }
     fn symbol(&self, name: &core::ffi::CStr) -> *mut c_void {
         // SAFETY: this handle remains open and the name is NUL-terminated.
         unsafe { dlsym(self.0.as_ptr(), name.as_ptr()) }
+    }
+    fn required_symbol(&self, name: &'static core::ffi::CStr) -> Result<*mut c_void, AudioError> {
+        let symbol = self.symbol(name);
+        if symbol.is_null() {
+            return Err(AudioError::DeviceUnsupported {
+                requires: name.to_str().unwrap_or("a required AAudio symbol"),
+            });
+        }
+        Ok(symbol)
     }
 }
 impl Drop for AudioLibrary {
@@ -373,12 +384,9 @@ struct EffectSessionApi {
 }
 impl EffectSessionApi {
     fn load() -> Result<Self, AudioError> {
-        let library = AudioLibrary::open().ok_or(AudioError::DeviceUnsupported { requires: "AAudioStreamBuilder_setSessionId (Android 9, API 28)" })?;
-        let set = library.symbol(c"AAudioStreamBuilder_setSessionId");
-        let get = library.symbol(c"AAudioStream_getSessionId");
-        if set.is_null() || get.is_null() {
-            return Err(AudioError::DeviceUnsupported { requires: "AAudioStreamBuilder_setSessionId (Android 9, API 28)" });
-        }
+        let library = AudioLibrary::open()?;
+        let set = library.required_symbol(c"AAudioStreamBuilder_setSessionId")?;
+        let get = library.required_symbol(c"AAudioStream_getSessionId")?;
         // SAFETY: fixed public API28 NDK ABI, not caller-chosen symbols.
         // Hold the dlopen reference through both calls below.
         Ok(unsafe {
@@ -401,12 +409,9 @@ struct ChannelLayoutApi {
 }
 impl ChannelLayoutApi {
     fn load() -> Result<Self, AudioError> {
-        let library = AudioLibrary::open().ok_or(AudioError::DeviceUnsupported { requires: "AAudioStreamBuilder_setChannelMask (Android 12L, API 32)" })?;
-        let set = library.symbol(c"AAudioStreamBuilder_setChannelMask");
-        let get = library.symbol(c"AAudioStream_getChannelMask");
-        if set.is_null() || get.is_null() {
-            return Err(AudioError::DeviceUnsupported { requires: "AAudioStreamBuilder_setChannelMask (Android 12L, API 32)" });
-        }
+        let library = AudioLibrary::open()?;
+        let set = library.required_symbol(c"AAudioStreamBuilder_setChannelMask")?;
+        let get = library.required_symbol(c"AAudioStream_getChannelMask")?;
         // SAFETY: these exact public API-32 signatures are checked against
         // the NDK headers. Keep the library live through both native calls.
         Ok(unsafe {
@@ -426,12 +431,9 @@ struct CaptureRestrictionApi {
 }
 impl CaptureRestrictionApi {
     fn load() -> Result<Self, AudioError> {
-        let library = AudioLibrary::open().ok_or(AudioError::DeviceUnsupported { requires: "AAudioStreamBuilder_setAllowedCapturePolicy (Android 10, API 29)" })?;
-        let set = library.symbol(c"AAudioStreamBuilder_setAllowedCapturePolicy");
-        let get = library.symbol(c"AAudioStream_getAllowedCapturePolicy");
-        if set.is_null() || get.is_null() {
-            return Err(AudioError::DeviceUnsupported { requires: "AAudioStreamBuilder_setAllowedCapturePolicy (Android 10, API 29)" });
-        }
+        let library = AudioLibrary::open()?;
+        let set = library.required_symbol(c"AAudioStreamBuilder_setAllowedCapturePolicy")?;
+        let get = library.required_symbol(c"AAudioStream_getAllowedCapturePolicy")?;
         // SAFETY: exact public API-29 NDK signatures and a live library.
         Ok(unsafe {
             Self {
@@ -450,12 +452,9 @@ struct SpatializationApi {
 }
 impl SpatializationApi {
     fn load() -> Result<Self, AudioError> {
-        let library = AudioLibrary::open().ok_or(AudioError::DeviceUnsupported { requires: "AAudioStreamBuilder_setSpatializationBehavior (Android 12L, API 32)" })?;
-        let set = library.symbol(c"AAudioStreamBuilder_setSpatializationBehavior");
-        let get = library.symbol(c"AAudioStream_getSpatializationBehavior");
-        if set.is_null() || get.is_null() {
-            return Err(AudioError::DeviceUnsupported { requires: "AAudioStreamBuilder_setSpatializationBehavior (Android 12L, API 32)" });
-        }
+        let library = AudioLibrary::open()?;
+        let set = library.required_symbol(c"AAudioStreamBuilder_setSpatializationBehavior")?;
+        let get = library.required_symbol(c"AAudioStream_getSpatializationBehavior")?;
         // SAFETY: exact public API-32 NDK signatures and a live library.
         Ok(unsafe {
             Self {
@@ -474,12 +473,9 @@ struct OutputContentTypeApi {
 }
 impl OutputContentTypeApi {
     fn load() -> Result<Self, AudioError> {
-        let library = AudioLibrary::open().ok_or(AudioError::DeviceUnsupported { requires: "AAudioStreamBuilder_setContentType (Android 9, API 28)" })?;
-        let set = library.symbol(c"AAudioStreamBuilder_setContentType");
-        let get = library.symbol(c"AAudioStream_getContentType");
-        if set.is_null() || get.is_null() {
-            return Err(AudioError::DeviceUnsupported { requires: "AAudioStreamBuilder_setContentType (Android 9, API 28)" });
-        }
+        let library = AudioLibrary::open()?;
+        let set = library.required_symbol(c"AAudioStreamBuilder_setContentType")?;
+        let get = library.required_symbol(c"AAudioStream_getContentType")?;
         // SAFETY: exact public API-28 NDK signatures and a live library.
         Ok(unsafe {
             Self {
@@ -493,12 +489,9 @@ impl OutputContentTypeApi {
 
 /// Fixed public API28 setters, without an API28 link-time requirement.
 fn voice_usage(builder: NonNull<Builder>) -> Result<(), AudioError> {
-    let handle = AudioLibrary::open().ok_or(AudioError::DeviceUnsupported { requires: "AAudioStreamBuilder_setUsage (Android 9, API 28)" })?;
-    let usage = handle.symbol(c"AAudioStreamBuilder_setUsage");
-    let content = handle.symbol(c"AAudioStreamBuilder_setContentType");
-    if usage.is_null() || content.is_null() {
-        return Err(AudioError::DeviceUnsupported { requires: "AAudioStreamBuilder_setUsage (Android 9, API 28)" });
-    }
+    let handle = AudioLibrary::open()?;
+    let usage = handle.required_symbol(c"AAudioStreamBuilder_setUsage")?;
+    let content = handle.required_symbol(c"AAudioStreamBuilder_setContentType")?;
     // SAFETY: NDK specifies both exact (builder*, int32_t) -> void
     // signatures; dlsym gives the public function pointer on Android ABI.
     type Setter = unsafe extern "C" fn(*mut Builder, i32);
@@ -895,7 +888,7 @@ impl<T: PcmSample> AudioOutputStream<T> {
     /// Call from the owner/control thread, never the real-time callback.
     pub fn hardware_format(&self) -> Result<Option<HardwareOutputFormat>, AudioError> {
         let stream = self.pointer()?;
-        let Some(library) = AudioLibrary::open() else {
+        let Ok(library) = AudioLibrary::open() else {
             return Ok(None);
         };
         let rate = library.symbol(c"AAudioStream_getHardwareSampleRate");
@@ -1114,7 +1107,7 @@ impl<T: PcmSample> AudioOutputStream<T> {
     /// A native error consumes the stream and attempts final close via Drop
     /// rather than assuming the partially released stream can be reused.
     pub fn release_resources(self) -> Result<OutputResourceRelease<T>, AudioError> {
-        let Some(library) = AudioLibrary::open() else {
+        let Ok(library) = AudioLibrary::open() else {
             return Ok(OutputResourceRelease::Unsupported(self));
         };
         let release = library.symbol(c"AAudioStream_release");

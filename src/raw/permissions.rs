@@ -19,7 +19,7 @@ pub enum PermissionState {
     Other(i32),
 }
 
-fn permission_name(name: &str) -> bool {
+pub(crate) fn permission_name(name: &str) -> bool {
     name.contains('.')
         && name.split('.').all(|part| {
             let mut bytes = part.bytes();
