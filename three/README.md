@@ -23,7 +23,10 @@ let glb = export_glb(&scene)?;
 - `Group` and `Scene` own their children; `add` accepts a mesh or group and
   returns an editable node. Edit before insertion or via the owned node afterward.
   There are no parent pointers or shared mutable handles, so cyclic scene trees
-  cannot be constructed.
+  cannot be constructed. `find_named_mut` locates the first named node; use
+  `InstancedMesh` for one geometry/material with independently editable TRS
+  instances. GLB writes one mesh with multiple node references, no extension.
+  Import currently expands shared references into ordinary owned mesh data.
 - Full Box, Sphere, Cylinder, Cone, Torus, Plane, Circle, Capsule, Ring,
   Tetrahedron, Octahedron, Icosahedron, Dodecahedron, TorusKnot and
   RoundedBox geometries with indexed
@@ -87,7 +90,7 @@ original Rust, not a translation of third-party source.
 ## Not implemented yet
 
 Additional primitive options (partial arcs, box/plane subdivisions),
-arbitrary holed/concave bevel, instancing, perspective cameras/lights,
+arbitrary holed/concave bevel, perspective cameras/lights,
 clearcoat/transparency, exact arbitrary mesh booleans remain subsequent milestones; they are not exposed as
 placeholder APIs. No platform runtime support is claimed by this source alone.
 

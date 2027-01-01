@@ -1,7 +1,7 @@
 //! Deterministic CPU orthographic preview of opaque triangle scenes.
 //! World-space transforms, depth testing and metallic-roughness direct lighting.
 //! Not a full game renderer: no shadow maps or image-based environment.
-use crate::{Color, GeometryError, MeshStandardMaterial, Node, Object3D, Quaternion, Scene, Vector3};
+use crate::{BufferGeometry, Color, GeometryError, MeshStandardMaterial, Node, Object3D, Quaternion, Scene, Vector3};
 use std::{error::Error, fmt};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,13 +47,7 @@ impl Affine {
         if !world.offset.is_finite() || world.columns.iter().any(|c| !c.is_finite()) { return Err(StudioError::InvalidScene); }
         Ok(world)
     }
-    fn normal(self, n: Vector3) -> Vector3 {
-        let [a, b, c] = self.columns;
-        let cof = b.cross(c)*n.x + c.cross(a)*n.y + a.cross(b)*n.z;
-        let determinant = a.dot(b.cross(c));
-        // Cofactor matrix divided by determinant; its normalization needs only sign.
-        if determinant < 0.0 { (cof * -1.0).normalized() } else { cof.normalized() }
-    }
+
 }
 
 #[derive(Clone, Copy)]
@@ -66,36 +60,53 @@ const MAX_SAMPLES: u64 = 200_000_000;
 fn material_color(m: &MeshStandardMaterial, c: Color) -> Color {
     Color::linear(m.color.r*c.r, m.color.g*c.g, m.color.b*c.b)
 }
-fn collect(node: &Node, parent: Affine, depth: u8, triangles: &mut Vec<Triangle>) -> Result<(), StudioError> {
-    if depth >= 128 { return Err(StudioError::TooLarge); }
-    let world = parent.child(node.object())?;
-    match node {
-        Node::Group(g) => { for child in &g.children { collect(child, world, depth+1, triangles)?; } }
-        Node::Mesh(m) => {
-            let g = &m.geometry;
-            g.validate()?;
-            let mat = &m.material;
-            if mat.transparent { return Err(StudioError::UnsupportedMaterial); }
-            if !mat.color.is_finite() || !mat.emissive.is_finite() || !mat.emissive_intensity.is_finite() || mat.emissive_intensity < 0.0 || !(0.0..=1.0).contains(&mat.roughness) || !(0.0..=1.0).contains(&mat.metalness) { return Err(StudioError::InvalidScene); }
-            if triangles.len().checked_add(g.indices.len()/3).is_none_or(|n| n > MAX_TRIANGLES) { return Err(StudioError::TooLarge); }
-            let emissive = Color::linear(mat.emissive.r*mat.emissive_intensity, mat.emissive.g*mat.emissive_intensity, mat.emissive.b*mat.emissive_intensity);
-            if !emissive.is_finite() { return Err(StudioError::InvalidScene); }
-            let mirrored = world.columns[0].dot(world.columns[1].cross(world.columns[2])) < 0.0;
-            for &idx in g.indices.as_chunks::<3>().0 {
-                let idx = if mirrored { [idx[0],idx[2],idx[1]] } else { idx };
-                let mut vertices = idx.map(|i| {
-                    let i = i as usize;
-                    Vertex { position: world.point(g.positions[i]), normal: g.normals.get(i).map_or(Vector3::ZERO, |&n| world.normal(n)), color: material_color(mat, if mat.vertex_colors { g.colors.get(i).copied().unwrap_or(Color::WHITE) } else { Color::WHITE }) }
-                });
-                if vertices.iter().any(|v| !v.position.is_finite() || !v.color.is_finite()) { return Err(StudioError::InvalidScene); }
-                let face = (vertices[1].position - vertices[0].position).cross(vertices[2].position - vertices[0].position).normalized();
-                if face == Vector3::ZERO { continue; }
-                for v in &mut vertices { if v.normal == Vector3::ZERO { v.normal = face; } }
-                triangles.push(Triangle { vertices, emissive, roughness:mat.roughness,metalness:mat.metalness,double_sided: mat.double_sided });
-            }
+fn collect_mesh(g:&BufferGeometry,mat:&MeshStandardMaterial,world:Affine,triangles:&mut Vec<Triangle>)->Result<(),StudioError>{
+    g.validate()?;
+    if mat.transparent{return Err(StudioError::UnsupportedMaterial);}
+    if !mat.color.is_finite()||!mat.emissive.is_finite()||!mat.emissive_intensity.is_finite()||mat.emissive_intensity<0.0||!(0.0..=1.0).contains(&mat.roughness)||!(0.0..=1.0).contains(&mat.metalness){return Err(StudioError::InvalidScene);}
+    if g.positions.len()>1_000_000||triangles.len().checked_add(g.indices.len()/3).is_none_or(|n|n>MAX_TRIANGLES){return Err(StudioError::TooLarge);}
+    let emissive=Color::linear(mat.emissive.r*mat.emissive_intensity,mat.emissive.g*mat.emissive_intensity,mat.emissive.b*mat.emissive_intensity);
+    if !emissive.is_finite(){return Err(StudioError::InvalidScene);}
+    let [a,b,c]=world.columns;
+    let cof=[b.cross(c),c.cross(a),a.cross(b)];
+    let mirrored=a.dot(cof[0])<0.0;
+    let norm=|n:Vector3|{
+        let v=cof[0]*n.x+cof[1]*n.y+cof[2]*n.z;
+        if mirrored{(v*(-1.0)).normalized()}else{v.normalized()}
+    };
+    // Transform each authored vertex once instead of once per indexed corner.
+    let vertices:Vec<_>=g.positions.iter().enumerate().map(|(i,&p)|Vertex{
+        position:world.point(p),normal:g.normals.get(i).map_or(Vector3::ZERO,|&n|norm(n)),
+        color:material_color(mat,if mat.vertex_colors{g.colors.get(i).copied().unwrap_or(Color::WHITE)}else{Color::WHITE})
+    }).collect();
+    if vertices.iter().any(|v|!v.position.is_finite()||!v.color.is_finite()){return Err(StudioError::InvalidScene);}
+    for &idx in g.indices.as_chunks::<3>().0{
+        let idx=if mirrored{[idx[0],idx[2],idx[1]]}else{idx};
+        let mut v=idx.map(|i|vertices[i as usize]);
+        let face=(v[1].position-v[0].position).cross(v[2].position-v[0].position).normalized();
+        if face==Vector3::ZERO{continue;}
+        for p in &mut v{if p.normal==Vector3::ZERO{p.normal=face;}}
+        triangles.push(Triangle{vertices:v,emissive,roughness:mat.roughness,metalness:mat.metalness,double_sided:mat.double_sided});
+    }
+    Ok(())
+}
+fn collect(node:&Node,parent:Affine,depth:u8,triangles:&mut Vec<Triangle>)->Result<(),StudioError>{
+    if depth>=128{return Err(StudioError::TooLarge);}
+    let world=parent.child(node.object())?;
+    match node{
+        Node::Group(g)=>{for child in &g.children{collect(child,world,depth+1,triangles)?;}}
+        Node::Mesh(m)=>collect_mesh(&m.geometry,&m.material,world,triangles)?,
+        Node::Instanced(m)=>{
+            if m.instances.len()>100_000||m.instances.len().checked_mul(m.geometry.indices.len()/3).and_then(|n|n.checked_add(triangles.len())).is_none_or(|n|n>MAX_TRIANGLES){return Err(StudioError::TooLarge);}
+            for i in &m.instances{collect_mesh(&m.geometry,&m.material,world.child(i)?,triangles)?;}
         }
     }
     Ok(())
+}
+fn collect_scene(scene:&Scene)->Result<Vec<Triangle>,StudioError>{
+    let mut triangles=Vec::new();
+    for node in &scene.children{collect(node,Affine::IDENTITY,0,&mut triangles)?;}
+    Ok(triangles)
 }
 fn axes(view: StudioView) -> [Vector3; 3] {
     let camera = match view { StudioView::Front => Vector3::Z, StudioView::Back => Vector3::Z * -1.0, StudioView::Left => Vector3::X * -1.0, StudioView::Right => Vector3::X, StudioView::Top => Vector3::Y, StudioView::Isometric => Vector3::new(1.0,0.65,1.0).normalized() };
@@ -153,15 +164,20 @@ pub fn render_studio(scene: &Scene, view: StudioView, width: u32, height: u32) -
 }
 /// Custom studio settings; set contact_shadow=false for a flat background.
 pub fn render_studio_with_settings(scene:&Scene,view:StudioView,width:u32,height:u32,settings:StudioSettings)->Result<StudioImage,StudioError>{
-    let pixels = (width as usize).checked_mul(height as usize).filter(|&n| n>0 && n<=MAX_PIXELS).ok_or(StudioError::InvalidSize)?;
-    if width > 4096 || height > 4096 { return Err(StudioError::InvalidSize); }
-    let mut triangles = Vec::new();
-    for node in &scene.children { collect(node, Affine::IDENTITY, 0, &mut triangles)?; }
+    let pixels=checked_pixels(width,height)?;
+    let triangles=collect_scene(scene)?;
+    rasterize(&triangles,view,width,height,pixels,settings)
+}
+fn checked_pixels(width:u32,height:u32)->Result<usize,StudioError>{
+    if width>4096||height>4096{return Err(StudioError::InvalidSize);}
+    (width as usize).checked_mul(height as usize).filter(|&n|n>0&&n<=MAX_PIXELS).ok_or(StudioError::InvalidSize)
+}
+fn rasterize(triangles:&[Triangle],view:StudioView,width:u32,height:u32,pixels:usize,settings:StudioSettings)->Result<StudioImage,StudioError>{
     let [right, up, camera] = axes(view);
     let project = |p: Vector3| Vector3::new(p.dot(right),p.dot(up),p.dot(camera));
     let mut lo = Vector3::new(f32::INFINITY,f32::INFINITY,0.0);
     let mut hi = Vector3::new(f32::NEG_INFINITY,f32::NEG_INFINITY,0.0);
-    for tri in &triangles { for v in tri.vertices {
+    for tri in triangles { for v in tri.vertices {
         let p = project(v.position);
         if !p.is_finite() { return Err(StudioError::InvalidScene); }
         lo.x=lo.x.min(p.x); lo.y=lo.y.min(p.y); hi.x=hi.x.max(p.x); hi.y=hi.y.max(p.y);
@@ -178,7 +194,7 @@ pub fn render_studio_with_settings(scene:&Scene,view:StudioView,width:u32,height
         let lowest=triangles.iter().flat_map(|t|t.vertices.iter()).map(|v|v.position.y).fold(f32::INFINITY,f32::min);
         let mut ground_lo=Vector3::new(f32::INFINITY,f32::INFINITY,0.0);
         let mut ground_hi=Vector3::new(f32::NEG_INFINITY,f32::NEG_INFINITY,0.0);
-        for t in &triangles{for v in t.vertices{
+        for t in triangles{for v in t.vertices{
             let p=project(Vector3::new(v.position.x,lowest,v.position.z));
             ground_lo.x=ground_lo.x.min(p.x);ground_lo.y=ground_lo.y.min(p.y);
             ground_hi.x=ground_hi.x.max(p.x);ground_hi.y=ground_hi.y.max(p.y);
@@ -204,7 +220,7 @@ pub fn render_studio_with_settings(scene:&Scene,view:StudioView,width:u32,height
     let light = (camera*0.8+up*0.6-right*0.35).normalized();
     let fill = (camera*0.5+up*0.15+right*0.85).normalized();
     let mut samples = 0u64;
-    for tri in &triangles {
+    for tri in triangles {
         let p = tri.vertices.map(|v| { let q = project(v.position); Vector3::new((q.x-center.x)*scale+width as f32*0.5,(center.y-q.y)*scale+height as f32*0.5,q.z) });
         let area = edge(p[0],p[1],p[2].x,p[2].y);
         if !area.is_finite() || area.abs()<1e-10 || (!tri.double_sided && area>0.0) { continue; }
@@ -247,8 +263,11 @@ pub fn render_four_views(scene:&Scene,width:u32,height:u32)->Result<StudioImage,
     let h=height.checked_mul(2).ok_or(StudioError::InvalidSize)?;
     let pixels=(w as usize).checked_mul(h as usize).filter(|&n|n>0&&n<=MAX_PIXELS).ok_or(StudioError::InvalidSize)?;
     if w>4096||h>4096{return Err(StudioError::InvalidSize);}
+    let triangles=collect_scene(scene)?;
+    let shared=&triangles;
+    let view_pixels=checked_pixels(width,height)?;
     let images=std::thread::scope(|scope| {
-        let jobs=[StudioView::Front,StudioView::Right,StudioView::Back,StudioView::Isometric].map(|view|scope.spawn(move||render_studio(scene,view,width,height)));
+        let jobs=[StudioView::Front,StudioView::Right,StudioView::Back,StudioView::Isometric].map(|view|scope.spawn(move||rasterize(shared,view,width,height,view_pixels,StudioSettings::default())));
         jobs.into_iter().map(|j|j.join().map_err(|_|StudioError::InvalidScene)?).collect::<Result<Vec<_>,_>>()
     })?;
     let mut rgb=vec![0u8;pixels*3];
@@ -275,31 +294,34 @@ pub struct StudioReport{
     pub bounds:Option<crate::Bounds>,
 }
 pub fn inspect_studio(scene:&Scene)->Result<StudioReport,StudioError>{
+    fn mesh(geometry:&BufferGeometry,report:crate::GeometryReport,world:Affine,out:&mut StudioReport)->Result<(),StudioError>{
+        if out.meshes>=100_000{return Err(StudioError::TooLarge);}
+        out.meshes+=1;out.closed_meshes+=usize::from(report.is_closed());
+        let t=&mut out.topology;
+        t.triangles+=report.triangles;
+        if t.triangles>MAX_TRIANGLES{return Err(StudioError::TooLarge);}
+        t.boundary_edges+=report.boundary_edges;t.non_manifold_edges+=report.non_manifold_edges;
+        t.inconsistent_winding_edges+=report.inconsistent_winding_edges;
+        t.degenerate_triangles+=report.degenerate_triangles;t.inverted_normal_triangles+=report.inverted_normal_triangles;
+        for &v in &geometry.positions{
+            let p=world.point(v);
+            if !p.is_finite(){return Err(StudioError::InvalidScene);}
+            if let Some(b)=&mut out.bounds{
+                b.min=Vector3::new(b.min.x.min(p.x),b.min.y.min(p.y),b.min.z.min(p.z));
+                b.max=Vector3::new(b.max.x.max(p.x),b.max.y.max(p.y),b.max.z.max(p.z));
+            }else{out.bounds=Some(crate::Bounds{min:p,max:p});}
+        }
+        Ok(())
+    }
     fn visit(n:&Node,parent:Affine,depth:u8,out:&mut StudioReport)->Result<(),StudioError>{
-        if depth>=128||out.meshes>=100_000{return Err(StudioError::TooLarge);}
+        if depth>=128{return Err(StudioError::TooLarge);}
         let world=parent.child(n.object())?;
         match n{
             Node::Group(g)=>{for child in &g.children{visit(child,world,depth+1,out)?;}}
-            Node::Mesh(m)=>{
+            Node::Mesh(m)=>mesh(&m.geometry,m.geometry.topology_report()?,world,out)?,
+            Node::Instanced(m)=>{
                 let report=m.geometry.topology_report()?;
-                out.meshes+=1;
-                out.closed_meshes+=usize::from(report.is_closed());
-                let t=&mut out.topology;
-                t.triangles+=report.triangles;
-                if t.triangles>MAX_TRIANGLES{return Err(StudioError::TooLarge);}
-                t.boundary_edges+=report.boundary_edges;
-                t.non_manifold_edges+=report.non_manifold_edges;
-                t.inconsistent_winding_edges+=report.inconsistent_winding_edges;
-                t.degenerate_triangles+=report.degenerate_triangles;
-                t.inverted_normal_triangles+=report.inverted_normal_triangles;
-                for &v in &m.geometry.positions{
-                    let p=world.point(v);
-                    if !p.is_finite(){return Err(StudioError::InvalidScene);}
-                    if let Some(b)=&mut out.bounds{
-                        b.min=Vector3::new(b.min.x.min(p.x),b.min.y.min(p.y),b.min.z.min(p.z));
-                        b.max=Vector3::new(b.max.x.max(p.x),b.max.y.max(p.y),b.max.z.max(p.z));
-                    }else{out.bounds=Some(crate::Bounds{min:p,max:p});}
-                }
+                for i in &m.instances{mesh(&m.geometry,report,world.child(i)?,out)?;}
             }
         }
         Ok(())

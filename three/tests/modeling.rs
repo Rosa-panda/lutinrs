@@ -326,3 +326,26 @@ fn lathe_and_closed_tube_topology(){
     let tube=TubeGeometry::new(&line,8,0.1,12,false);
     assert_eq!(tube.topology_report().unwrap().boundary_edges,24);
 }
+
+#[test]
+fn shared_instances_export_once_and_render_like_expanded_meshes(){
+    let geometry:BufferGeometry=SphereGeometry::new(0.4,16,8).into();
+    let material=MeshStandardMaterial::default();
+    let mut instanced=InstancedMesh::new(geometry.clone(),material.clone(),3);
+    instanced.name="seeds".into();
+    let mut expanded=Group::new();expanded.name="seeds".into();
+    for i in 0..3{
+        let transform=Object3D{name:format!("seed_{i}"),position:Vector3::new(i as f32-1.0,0.0,0.0),..Default::default()};
+        instanced.set_transform_at(i,transform.clone()).unwrap();
+        let mut m=Mesh::new(geometry.clone(),material.clone());m.object=transform;expanded.add(m);
+    }
+    let mut scene=Scene::new();scene.add(instanced);
+    let mut expected=Scene::new();expected.add(expanded);
+    assert_eq!(inspect_studio(&scene).unwrap(),inspect_studio(&expected).unwrap());
+    assert_eq!(render_four_views(&scene,64,64).unwrap(),render_four_views(&expected,64,64).unwrap());
+    let bytes=export_glb(&scene).unwrap();let old=export_glb(&expected).unwrap();
+    assert!(bytes.len()*2<old.len());
+    let imported=import_glb(&bytes).unwrap();
+    assert_eq!(render_four_views(&scene,64,64).unwrap(),render_four_views(&imported,64,64).unwrap());
+    assert!(scene.find_named_mut("seeds").unwrap().as_instanced_mut().is_some());
+}

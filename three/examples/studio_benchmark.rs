@@ -12,8 +12,21 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
         scene.add(mesh);
     }
     let report=inspect_studio(&scene)?;
-    let start=Instant::now();
-    let image=render_four_views(&scene,512,512)?;
-    println!("Studio benchmark: {} triangles, 4 x 512² views, {:.3} ms (render only), {} RGB bytes",report.topology.triangles,start.elapsed().as_secs_f64()*1000.0,image.rgb.len());
+    let separate=||std::thread::scope(|scope|{
+        let source=&scene;
+        let jobs=[StudioView::Front,StudioView::Right,StudioView::Back,StudioView::Isometric].map(|v|scope.spawn(move||render_studio(source,v,512,512)));
+        jobs.into_iter().map(|j|j.join().expect("render thread")).collect::<Result<Vec<_>,_>>()
+    });
+    // Warm up both paths. Independent path excludes sheet compositing;
+    // shared path includes it, making the time comparison conservative.
+    std::hint::black_box(separate()?);
+    std::hint::black_box(render_four_views(&scene,512,512)?);
+    let mut each=[0.0f64;3];let mut shared=[0.0f64;3];
+    for i in 0..3{
+        let start=Instant::now();std::hint::black_box(separate()?);each[i]=start.elapsed().as_secs_f64()*1000.0;
+        let start=Instant::now();std::hint::black_box(render_four_views(&scene,512,512)?);shared[i]=start.elapsed().as_secs_f64()*1000.0;
+    }
+    let mut a=each;let mut b=shared;a.sort_by(f64::total_cmp);b.sort_by(f64::total_cmp);
+    println!("Studio benchmark: {} triangles, 4 x 512² views; separate {:?} ms, shared {:?} ms, median {:.3} vs {:.3} ms",report.topology.triangles,each,shared,a[1],b[1]);
     Ok(())
 }

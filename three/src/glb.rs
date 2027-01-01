@@ -1,5 +1,5 @@
 //! glTF 2.0 binary export of the crate's static triangle scene subset.
-use crate::{BufferGeometry, GeometryError, Mesh, MeshStandardMaterial, Node, Quaternion, Scene};
+use crate::{BufferGeometry, GeometryError, MeshStandardMaterial, Node, Object3D, Quaternion, Scene};
 use std::{collections::HashMap, error::Error, fmt};
 
 const MAX_BYTES: usize = 256 * 1024 * 1024;
@@ -133,35 +133,50 @@ impl Writer {
         }
         Ok((attrs,self.indices(&g.indices)?))
     }
-    fn mesh(&mut self,m:&Mesh)->Result<usize,ExportError> {
-        let material=self.material(&m.material)?;
-        let (attrs,indices)=self.geometry(&m.geometry,&m.material)?;
+    fn mesh(&mut self,name:&str,geometry:&BufferGeometry,mat:&MeshStandardMaterial)->Result<usize,ExportError> {
+        if name.len()>1024*1024{return Err(ExportError::TooLarge);}
+        let material=self.material(mat)?;
+        let (attrs,indices)=self.geometry(geometry,mat)?;
         let i=self.meshes.len();
-        let json=format!("{{\"name\":{},\"primitives\":[{{\"attributes\":{{{attrs}}},\"indices\":{indices},\"material\":{material},\"mode\":4}}]}}",quote(&m.name));
+        let json=format!("{{\"name\":{},\"primitives\":[{{\"attributes\":{{{attrs}}},\"indices\":{indices},\"material\":{material},\"mode\":4}}]}}",quote(name));
         self.account_json(json.len())?;
         self.meshes.push(json);
         Ok(i)
     }
-    fn node(&mut self,n:&Node,depth:usize)->Result<usize,ExportError> {
-        if depth>MAX_DEPTH || self.nodes.len()>=MAX_NODES {return Err(ExportError::TooLarge);}
-        let obj=n.object();
-        if obj.name.len()>1024*1024 || !obj.position.is_finite() || !obj.rotation.is_finite() || !obj.scale.is_finite() {
-            return Err(ExportError::InvalidTransform);
-        }
+    fn reserve_node(&mut self,depth:usize)->Result<usize,ExportError>{
+        if depth>MAX_DEPTH||self.nodes.len()>=MAX_NODES{return Err(ExportError::TooLarge);}
+        let i=self.nodes.len();self.nodes.push(String::new());Ok(i)
+    }
+    fn store_node(&mut self,i:usize,obj:&Object3D,extra:&str)->Result<(),ExportError>{
+        if obj.name.len()>1024*1024||!obj.position.is_finite()||!obj.rotation.is_finite()||!obj.scale.is_finite(){return Err(ExportError::InvalidTransform);}
         let rotation=Quaternion::from_euler(obj.rotation).to_array();
-        if !rotation.into_iter().all(f32::is_finite) {return Err(ExportError::InvalidTransform);}
-        let i=self.nodes.len();self.nodes.push(String::new());
-        let extra=match n {
-            Node::Mesh(m)=>format!(",\"mesh\":{}",self.mesh(m)?),
+        if !rotation.into_iter().all(f32::is_finite){return Err(ExportError::InvalidTransform);}
+        let json=format!("{{\"name\":{},\"translation\":{},\"rotation\":{},\"scale\":{}{extra}}}",quote(&obj.name),nums(&obj.position.to_array()),nums(&rotation),nums(&obj.scale.to_array()));
+        self.account_json(json.len())?;self.nodes[i]=json;Ok(())
+    }
+    fn node(&mut self,n:&Node,depth:usize)->Result<usize,ExportError>{
+        let i=self.reserve_node(depth)?;
+        let extra=match n{
+            Node::Mesh(m)=>format!(",\"mesh\":{}",self.mesh(&m.name,&m.geometry,&m.material)?),
             Node::Group(g)=>{
                 let children=g.children.iter().map(|child|self.node(child,depth+1)).collect::<Result<Vec<_>,_>>()?;
                 if children.is_empty(){String::new()}else{format!(",\"children\":{}",ids(&children))}
             }
+            Node::Instanced(m)=>{
+                if m.instances.is_empty(){String::new()}else{
+                    if m.instances.len()>MAX_NODES-self.nodes.len(){return Err(ExportError::TooLarge);}
+                    let mesh=self.mesh(&m.name,&m.geometry,&m.material)?;
+                    let mut children=Vec::with_capacity(m.instances.len());
+                    let mesh_ref=format!(",\"mesh\":{mesh}");
+                    for transform in &m.instances{
+                        let child=self.reserve_node(depth+1)?;
+                        self.store_node(child,transform,&mesh_ref)?;children.push(child);
+                    }
+                    format!(",\"children\":{}",ids(&children))
+                }
+            }
         };
-        let json=format!("{{\"name\":{},\"translation\":{},\"rotation\":{},\"scale\":{}{extra}}}",quote(&obj.name),nums(&obj.position.to_array()),nums(&rotation),nums(&obj.scale.to_array()));
-        self.account_json(json.len())?;
-        self.nodes[i]=json;
-        Ok(i)
+        self.store_node(i,n.object(),&extra)?;Ok(i)
     }
 }
 /// Export a static scene as GLB 2.0 bytes. No file system access, external URI,

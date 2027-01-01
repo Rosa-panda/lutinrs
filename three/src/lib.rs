@@ -21,7 +21,7 @@ mod shape;
 pub use geometry::{Bounds, BufferGeometry, GeometryError, GeometryReport};
 pub use math::{Color, Euler, Quaternion, Vector2, Vector3};
 pub use primitives::{BoxGeometry, CapsuleGeometry, CatmullRomCurve3, CircleGeometry, ConeGeometry, CylinderGeometry, DodecahedronGeometry, IcosahedronGeometry, LatheGeometry, OctahedronGeometry, PlaneGeometry, RingGeometry, RoundedBoxGeometry, SphereGeometry, TetrahedronGeometry, TorusGeometry, TorusKnotGeometry, TubeGeometry};
-pub use scene::{Group, Mesh, MeshStandardMaterial, Node, Object3D, Scene};
+pub use scene::{Group, InstancedMesh, Mesh, MeshStandardMaterial, Node, Object3D, Scene};
 pub use glb::{export_glb, ExportError};
 pub use import::{import_glb, ImportError};
 pub use sdf::{Sdf, SdfError, FieldSample};
