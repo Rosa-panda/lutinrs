@@ -1,4 +1,5 @@
 """Independent stdlib validation of public Rust example's generated files."""
+import base64
 import json
 import pathlib
 import struct
@@ -52,6 +53,20 @@ def check_png(path, dimensions=(256,256)):
             count += raw[p:p+3] != b"\xeb\xeb\xeb"
     assert width*height*0.03 < count < width*height*0.9
     print(path.name, count, "foreground pixels")
+    # CI logs carry a compact real rendered thumbnail for headless inspection.
+    if path.stem.endswith("_studio"):
+        step = 4
+        tw, th = width // step, height // step
+        thumb = bytearray()
+        for y in range(th):
+            thumb.append(0)
+            for x in range(tw):
+                p = (y*step+step//2)*stride+1+(x*step+step//2)*3
+                thumb.extend(raw[p:p+3])
+        def chunk(kind, content):
+            return struct.pack(">I", len(content))+kind+content+struct.pack(">I", zlib.crc32(kind+content))
+        preview = b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">2I5B",tw,th,8,2,0,0,0))+chunk(b"IDAT",zlib.compress(thumb))+chunk(b"IEND",b"")
+        print("PREVIEW_PNG", path.stem, base64.b64encode(preview).decode("ascii"))
 
 folder = pathlib.Path(sys.argv[1])
 for name in ("fox", "tree"):

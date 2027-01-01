@@ -18,7 +18,7 @@ mod json;
 
 pub use geometry::{Bounds, BufferGeometry, GeometryError, GeometryReport};
 pub use math::{Color, Euler, Quaternion, Vector2, Vector3};
-pub use primitives::{BoxGeometry, CircleGeometry, ConeGeometry, CylinderGeometry, PlaneGeometry, SphereGeometry, TorusGeometry};
+pub use primitives::{BoxGeometry, CapsuleGeometry, CircleGeometry, ConeGeometry, CylinderGeometry, DodecahedronGeometry, IcosahedronGeometry, OctahedronGeometry, PlaneGeometry, RingGeometry, RoundedBoxGeometry, SphereGeometry, TetrahedronGeometry, TorusGeometry, TorusKnotGeometry};
 pub use scene::{Group, Mesh, MeshStandardMaterial, Node, Object3D, Scene};
 pub use glb::{export_glb, ExportError};
 pub use import::{import_glb, ImportError};

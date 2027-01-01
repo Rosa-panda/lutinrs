@@ -24,10 +24,13 @@ let glb = export_glb(&scene)?;
   returns an editable node. Edit before insertion or via the owned node afterward.
   There are no parent pointers or shared mutable handles, so cyclic scene trees
   cannot be constructed.
-- Full Box, Sphere, Cylinder, Cone, Torus, Plane, Circle geometries with indexed
+- Full Box, Sphere, Cylinder, Cone, Torus, Plane, Circle, Capsule, Ring,
+  Tetrahedron, Octahedron, Icosahedron, Dodecahedron, TorusKnot and
+  RoundedBox geometries with indexed
   triangles, normals, UVs. Default values follow the documented Three.js defaults
   within this subset. Box/Plane currently one quad per face; no angular slices.
-  Rust requires explicit positional arguments or `Default`. Constructors
+  Polyhedra use recursive four-way subdivisions (detail 0–5), not Three.js's
+  subdivision count. Rust requires explicit positional arguments or `Default`. Constructors
   `new` panic on invalid arguments; prefer `try_new` for data-driven input.
 - `BufferGeometry` typed attributes, validation, bounds, area-weighted normal
   recomputation, local transformation, merge with equal attribute presence.

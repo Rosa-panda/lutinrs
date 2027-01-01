@@ -208,3 +208,23 @@ fn diagnostics_detect_open_and_closed_meshes() {
     let report=inspect_studio(&scene).unwrap();
     assert_eq!((report.meshes,report.closed_meshes,report.topology.triangles),(2,1,14));
 }
+
+#[test]
+fn additional_primitives_are_oriented_and_closed() {
+    let geometries:[BufferGeometry;8]=[
+        CapsuleGeometry::new(0.4,1.0,8,16).into(),
+        CapsuleGeometry::new(0.4,0.0,8,16).into(),
+        TetrahedronGeometry::new(1.0,0).into(),
+        OctahedronGeometry::new(1.0,1).into(),
+        IcosahedronGeometry::new(1.0,1).into(),
+        DodecahedronGeometry::new(1.0,0).into(),
+        TorusKnotGeometry::new(1.0,0.12,96,12,2,3).into(),
+        RoundedBoxGeometry::new(2.0,1.0,3.0,3,0.2).into(),
+    ];
+    for g in geometries {outward(&g);closed(&g);}
+    outward(&RingGeometry::new(0.5,1.0,32,3));
+    assert_eq!(TetrahedronGeometry::default().indices.len()/3,4);
+    assert_eq!(OctahedronGeometry::default().indices.len()/3,8);
+    assert_eq!(IcosahedronGeometry::default().indices.len()/3,20);
+    assert_eq!(DodecahedronGeometry::default().indices.len()/3,36);
+}
