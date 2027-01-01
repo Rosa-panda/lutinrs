@@ -328,6 +328,22 @@ pub fn find(index: &Index, path: &str) -> Vec<usize> {
     if exact.is_empty() { matches(true) } else { exact }
 }
 
+/// Enums with a variant called `path`, or `Enum::Variant` with the enum's
+/// path in front: a variant has no page of its own, its enum's page shows it.
+pub fn variant(index: &Index, path: &str) -> Vec<usize> {
+    let Some(wanted) = normalize_path(path) else { return Vec::new() };
+    let (owner, name) = wanted.rsplit_once("::").map_or(("", wanted), |(o, n)| (o, n));
+    let matches = |fold: bool| -> Vec<usize> {
+        index.public().filter(|(_, i)| i.kind == Kind::Enum
+            && i.variants.iter().any(|v| if fold { v.eq_ignore_ascii_case(name) } else { v == name })
+            && (owner.is_empty() || i.paths.iter().any(|p| matches_path_suffix(p, owner, fold))))
+            .map(|(id, _)| id).collect()
+    };
+    let exact = matches(false);
+    // A lowercase word is a purpose (`camera`), not a variant name.
+    if exact.is_empty() && name.chars().any(|c| c.is_ascii_uppercase()) { matches(true) } else { exact }
+}
+
 fn bigrams(text: &str) -> Vec<(char, char)> {
     let padded = std::iter::once(' ')
         .chain(text.chars().map(|c| c.to_ascii_lowercase()))

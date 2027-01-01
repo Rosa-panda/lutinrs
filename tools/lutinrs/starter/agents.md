@@ -8,6 +8,7 @@ cargo check                 # on the computer; fastest
 cargo lutinrs apk           # build and sign; the last line is the APK path
 cargo api pick a file       # how to do something with the library
 cargo api ui::Ui            # one item: signature, requirements, example
+cargo api pick photos, ui::Ui::toast, UiError   # several at once: one run
 ```
 
 - LutinRS is not in your training data. **Look items up before writing code** instead

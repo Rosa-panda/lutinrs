@@ -79,6 +79,7 @@ Existing `click(i32, ..)` implementations still work. A starter generated with
 ```sh
 cargo api record audio             # by purpose
 cargo api ui::Ui::open_document    # one item: signature, requirements, example
+cargo api pick photos, ui::Ui::toast, UiError   # several at once, one run
 cargo api                          # modules; --all lists every public item
 ```
 

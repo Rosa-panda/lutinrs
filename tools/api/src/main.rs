@@ -12,15 +12,18 @@ use std::{fmt::Write, fs, path::{Path, PathBuf}, process::ExitCode};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-/// Find a LutinRS item: `cargo api record audio`, `cargo api ui::Ui::open_document`
+/// Find LutinRS items: `cargo api record audio`, `cargo api ui::Ui::open_document`,
+/// several at once: `cargo api pick photos, ui::Ui::toast, UiError`
 #[derive(Parser)]
 #[command(name = "cargo api", version)]
 struct Cli {
-    /// What you want to do, in English, or an item name; empty for the modules
+    /// What you want to do, in English, or an item name; empty for the modules.
+    /// Separate several lookups with commas, or list item names
+    /// (`ui::Ui::toast UiError "pick a file"`): one run answers them all.
     query: Vec<String>,
-    /// Most results to print
-    #[arg(short = 'n', long, default_value_t = 8)]
-    limit: usize,
+    /// Most results to print for a purpose [default: 8, or 4 each when several lookups run together]
+    #[arg(short = 'n', long)]
+    limit: Option<usize>,
     /// Every public item, for piping into grep
     #[arg(long)]
     all: bool,
@@ -44,7 +47,7 @@ fn default_library() -> PathBuf {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let library = cli.library.unwrap_or_else(default_library);
-    match run(&library, &cli.query, cli.limit.max(1), cli.all) {
+    match run(&library, &cli.query, cli.limit.map(|n| n.max(1)), cli.all) {
         Ok(text) => {
             // A closed pipe (`| head`) is not an error.
             let _ = std::io::Write::write_all(&mut std::io::stdout().lock(), text.as_bytes());
@@ -57,36 +60,88 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(library: &Path, query: &[String], limit: usize, all: bool) -> Result<String> {
+fn run(library: &Path, query: &[String], limit: Option<usize>, all: bool) -> Result<String> {
     let index = Index::load(library)?;
     if !index.unreadable.is_empty() {
         eprintln!("note: skipped {}: missing or not valid Rust right now", index.unreadable.join(", "));
     }
-    let query = query.join(" ");
-    let mut out = String::new();
     if all {
         let mut lines: Vec<String> = index.public().map(|(_, i)| line(i)).collect();
         lines.sort();
         return Ok(lines.join("\n") + "\n");
     }
-    if query.trim().is_empty() {
-        overview(&index, &mut out);
-        return Ok(out);
+    match &split(&index, query)[..] {
+        [one] => {
+            let mut out = String::new();
+            match answer(&index, one, limit.unwrap_or(8)) {
+                Answer::Page(id, note) => {
+                    out += &note;
+                    out += &page(&index, id, &mut Batch::default()).whole();
+                }
+                Answer::Text(text) => out = text,
+            }
+            Ok(out)
+        }
+        several => Ok(batch(&index, several, limit.unwrap_or(4))),
     }
-    let exact = search::find(&index, &query);
+}
+
+/// One lookup per comma-separated part; or, with no comma, one per argument
+/// when every argument is a lookup of its own (a path, a quoted phrase or a
+/// type name). Otherwise the words are one purpose, as before.
+fn split(index: &Index, args: &[String]) -> Vec<String> {
+    let joined = args.join(" ");
+    if joined.contains(',') {
+        let parts: Vec<String> = joined.split(',').map(str::trim).filter(|p| !p.is_empty()).map(String::from).collect();
+        return if parts.is_empty() { vec![String::new()] } else { parts };
+    }
+    let alone = |arg: &String| {
+        let arg = arg.trim();
+        arg.contains("::") || arg.contains(char::is_whitespace)
+            || (arg.starts_with(|c: char| c.is_ascii_uppercase()) && (!search::find(index, arg).is_empty() || !search::variant(index, arg).is_empty()))
+    };
+    if args.len() > 1 && args.iter().all(alone) {
+        return args.iter().map(|a| a.trim().to_string()).collect();
+    }
+    vec![joined]
+}
+
+enum Answer {
+    /// One item: its page, after a note such as which enum holds a variant.
+    Page(usize, String),
+    Text(String),
+}
+
+/// The answer to one lookup, exactly as a lone `cargo api` prints it.
+fn answer(index: &Index, query: &str, limit: usize) -> Answer {
+    let mut out = String::new();
+    if query.trim().is_empty() {
+        overview(index, &mut out);
+        return Answer::Text(out);
+    }
+    let exact = search::find(index, query);
     if let [only] = exact[..] {
-        page(&index, only, &mut out);
-        return Ok(out);
+        return Answer::Page(only, String::new());
     }
     if exact.len() > 1 {
         let _ = writeln!(out, "{} items share this name; repeat with a full path:", exact.len());
         for &id in exact.iter().take(12) { let _ = writeln!(out, "{}", line(&index.items[id])); }
         if exact.len() > 12 { let _ = writeln!(out, "… {} more; add the type name", exact.len() - 12); }
-        return Ok(out);
+        return Answer::Text(out);
     }
-    let (found, missing) = search::search(&index, &query);
+    let owners = search::variant(index, query);
+    let name = query.trim().rsplit("::").next().unwrap_or(query);
+    if let [only] = owners[..] {
+        return Answer::Page(only, format!("`{name}` is a variant of enum {}:\n\n", index.items[only].paths[0]));
+    }
+    if owners.len() > 1 {
+        let _ = writeln!(out, "{} enums have a variant `{name}`; repeat with the enum, e.g. Enum::{name}:", owners.len());
+        for &id in owners.iter().take(12) { let _ = writeln!(out, "{}", line(&index.items[id])); }
+        return Answer::Text(out);
+    }
+    let (found, missing) = search::search(index, query);
     if found.is_empty() {
-        let near = search::nearest(&index, &query, 5);
+        let near = search::nearest(index, query, 5);
         if near.is_empty() {
             let _ = writeln!(out, "Nothing for `{query}`. Use other English words, or run `cargo api` alone for the modules.");
         } else {
@@ -98,7 +153,7 @@ fn run(library: &Path, query: &[String], limit: usize, all: bool) -> Result<Stri
         let _ = writeln!(out, "No item is named for `{}`.{}\n", missing.join("`, `"), if found.is_empty() { "" } else { " If none of these fits, use std, another crate or your own code:" });
     }
     for (id, _) in found.iter().take(limit) { let _ = writeln!(out, "{}", line(&index.items[*id])); }
-    let guides = search::guides(&index, &query);
+    let guides = search::guides(index, query);
     if !guides.is_empty() {
         let _ = writeln!(out, "\nGuides:");
         for (file, heading) in guides { let _ = writeln!(out, "  {file} -> {heading}"); }
@@ -107,7 +162,140 @@ fn run(library: &Path, query: &[String], limit: usize, all: bool) -> Result<Stri
         let _ = writeln!(out, "\nSignature, requirements and example: cargo api {}", index.items[*id].paths[0]);
         if found.len() > limit { let _ = writeln!(out, "{} weaker matches; show them with -n {}", found.len() - limit, found.len()); }
     }
-    Ok(out)
+    Answer::Text(out)
+}
+
+/// What several lookups in one run share, so each part is printed once.
+#[derive(Default)]
+struct Batch {
+    /// Items with a page in this run; `Related` need not repeat them.
+    pages: Vec<usize>,
+    /// The `Needs` line every page shares, printed once at the top.
+    needs: Option<String>,
+}
+
+/// An item page in the parts a long batch can shorten.
+struct Page {
+    body: String,
+    /// The example block, if any, and the code it shows.
+    example: Option<(String, String)>,
+    /// `Get a X from` with its leading newline, kept apart to merge repeats.
+    sources: Option<String>,
+    tail: String,
+    /// The item's one-line form: signature and first sentence.
+    line: String,
+}
+impl Page {
+    fn whole(&self) -> String {
+        let (head, rest) = self.body.split_once(SOURCES_MARK).unwrap_or((&self.body, ""));
+        let example = self.example.as_ref().map_or("", |(text, _)| text.as_str());
+        format!("{head}{}{rest}{example}{}", self.sources.as_deref().unwrap_or(""), self.tail)
+    }
+}
+/// Where `Get a X from` goes inside the body; never printed.
+const SOURCES_MARK: &str = "\u{0}sources\u{0}";
+
+/// About one screen of text for an assistant; longer output tends to be
+/// saved to a file and read a second time.
+const BATCH_BUDGET: usize = 24_000;
+
+/// Several lookups in one run: one index, shared parts printed once, the
+/// whole kept under [`BATCH_BUDGET`] by shortening the longest pages first.
+fn batch(index: &Index, queries: &[String], limit: usize) -> String {
+    let answers: Vec<Answer> = queries.iter().map(|q| answer(index, q, limit)).collect();
+    let mut shared = Batch::default();
+    for answer in &answers {
+        if let Answer::Page(id, _) = answer { if !shared.pages.contains(id) { shared.pages.push(*id); } }
+    }
+    let needs: Vec<Option<String>> = shared.pages.iter().map(|&id| needs(index, &index.items[id])).collect();
+    if needs.len() > 1 && needs[0].is_some() && needs.iter().all(|n| *n == needs[0]) {
+        shared.needs = needs[0].clone();
+    }
+    // A repeated item is printed once; later lookups point back to it.
+    let pages: Vec<Option<Page>> = answers.iter().enumerate().map(|(i, a)| match a {
+        Answer::Page(id, _) if !answers[..i].iter().any(|b| matches!(b, Answer::Page(other, _) if other == id)) => Some(page(index, *id, &mut shared)),
+        _ => None,
+    }).collect();
+    // 0: whole, 1: a page without its example, 2: a page as one line, or a
+    // list cut to its best match.
+    let mut level = vec![0u8; answers.len()];
+    let render = |pages: &[Option<Page>], level: &[u8]| {
+        let mut out = String::new();
+        if let Some(needs) = &shared.needs { let _ = writeln!(out, "Every item page below needs: {}", needs.trim_start_matches("Needs: ")); }
+        let mut examples: Vec<(&str, &str)> = Vec::new();
+        let mut made: Vec<(&str, &str)> = Vec::new();
+        let mut shown: Vec<(usize, &str)> = Vec::new();
+        for (i, (query, answer)) in queries.iter().zip(&answers).enumerate() {
+            let _ = writeln!(out, "{}=== {query} ===", if out.is_empty() { "" } else { "\n" });
+            let (id, note) = match answer {
+                Answer::Text(text) => {
+                    match queries[..i].iter().zip(&answers).find(|(_, b)| matches!(b, Answer::Text(t) if t == text)) {
+                        Some((first, _)) => { let _ = writeln!(out, "The same as under `{first}` above."); }
+                        None if level[i] == 2 => {
+                            // The first line and its first sentence, as a page's one line.
+                            for line in text.lines().take(2) { let _ = writeln!(out, "{line}"); }
+                        }
+                        None => out += text,
+                    }
+                    continue
+                }
+                Answer::Page(id, note) => (id, note),
+            };
+            out += note;
+            let Some(page) = &pages[i] else {
+                let first = shown.iter().find(|(seen, _)| seen == id).map_or("", |(_, q)| q);
+                let _ = writeln!(out, "{}: the page under `{first}` above.", index.items[*id].paths[0]);
+                continue;
+            };
+            shown.push((*id, query));
+            if level[i] == 2 { let _ = writeln!(out, "{}", page.line); continue }
+            let (head, rest) = page.body.split_once(SOURCES_MARK).unwrap_or((&page.body, ""));
+            out += head;
+            if let Some(line) = &page.sources {
+                match made.iter().find(|(l, _)| l == line) {
+                    Some((_, first)) => { let _ = writeln!(out, "\n{}: as under `{first}` above.", line.trim().split_once(':').map_or("", |(h, _)| h)); }
+                    None => { out += line; made.push((line, query)); }
+                }
+            }
+            out += rest;
+            if let (Some((text, code)), 0) = (&page.example, level[i]) {
+                match examples.iter().find(|(c, _)| c == code) {
+                    Some((_, first)) => { let _ = writeln!(out, "\nExample: the same as under `{first}` above."); }
+                    None => { out += text; examples.push((code, query)); }
+                }
+            }
+            out += &page.tail;
+        }
+        let named = |at: u8| -> Vec<String> {
+            queries.iter().zip(level).filter(|(_, l)| **l == at).map(|(q, _)| format!("`{q}`")).collect()
+        };
+        let (cut, short) = (named(1), named(2));
+        if !cut.is_empty() || !short.is_empty() {
+            let mut parts = Vec::new();
+            if !cut.is_empty() { parts.push(format!("without their example: {}", cut.join(", "))); }
+            if !short.is_empty() { parts.push(format!("to their first line: {}", short.join(", "))); }
+            let _ = writeln!(out, "\nShortened to stay under {BATCH_BUDGET} characters ({}). Look one up alone to see all of it.", parts.join("; "));
+        }
+        out
+    };
+    // Shorten the longest answers first: examples go before anything else,
+    // then whole answers shrink to their first line. Nothing is dropped.
+    let size = |i: usize| match (&answers[i], &pages[i]) {
+        (_, Some(page)) => page.whole().len(),
+        // A repeated list already prints as one line.
+        (Answer::Text(text), _) if !answers[..i].iter().any(|b| matches!(b, Answer::Text(t) if t == text)) => text.len(),
+        _ => 0,
+    };
+    let mut out = render(&pages, &level);
+    while out.chars().count() > BATCH_BUDGET {
+        let longest = |can: &dyn Fn(usize) -> bool| (0..answers.len()).filter(|&i| can(i)).max_by_key(|&i| (size(i), std::cmp::Reverse(i)));
+        let next = longest(&|i| level[i] == 0 && pages[i].as_ref().is_some_and(|p| p.example.is_some())).map(|i| (i, 1))
+            .or_else(|| longest(&|i| level[i] < 2 && (pages[i].is_some() || (matches!(answers[i], Answer::Text(_)) && size(i) > 0))).map(|i| (i, 2)));
+        let Some((i, to)) = next else { break };
+        level[i] = to;
+        out = render(&pages, &level);
+    }
+    out
 }
 
 /// The signature with the callable path in place of the bare name.
@@ -143,7 +331,7 @@ fn line(item: &Item) -> String {
 }
 
 fn overview(index: &Index, out: &mut String) {
-    let _ = writeln!(out, "Usage: cargo api record audio | cargo api ui::Ui::open_document\n");
+    let _ = writeln!(out, "Usage: cargo api record audio | cargo api ui::Ui::open_document | cargo api pick photos, ui::Ui::toast, UiError\n");
     for (_, item) in index.public().filter(|(_, i)| i.kind == Kind::Module) {
         let path = &item.paths[0];
         let count = index.public().filter(|(_, i)| i.parent.is_none() && i.kind != Kind::Module
@@ -153,9 +341,10 @@ fn overview(index: &Index, out: &mut String) {
     let _ = writeln!(out, "\nCommon tasks and rules: AGENTS.md");
 }
 
-fn page(index: &Index, id: usize, out: &mut String) {
+fn page(index: &Index, id: usize, shared: &mut Batch) -> Page {
     let item = &index.items[id];
     let owner = item.parent.map(|p| &index.items[p]);
+    let mut out = String::new();
     let _ = writeln!(out, "{}", item.paths[0]);
     match item.kind {
         Kind::Macro => { let _ = writeln!(out, "{CRATE}::{}", item.signature.replace('\n', &format!("\n{CRATE}::"))); }
@@ -166,20 +355,28 @@ fn page(index: &Index, id: usize, out: &mut String) {
         let _ = writeln!(out, "// {} method of `{}`", if item.required { "required" } else { "optional" }, owner.name);
     }
     if !item.doc.is_empty() { let _ = writeln!(out, "\n{}", item.doc); }
-    needs(index, item, out);
-    related(index, item, out);
+    if let Some(line) = needs(index, item).filter(|_| shared.needs.is_none()) { let _ = writeln!(out, "\n{line}"); }
+    related(index, item, &shared.pages, &mut out);
     if !item.traits.is_empty() {
         let shown: Vec<_> = item.traits.iter().filter(|t| !["Display", "Error"].contains(&t.as_str())).cloned().collect();
         if !shown.is_empty() { let _ = writeln!(out, "\nImplements: {}", shown.join(", ")); }
     }
-    sources(index, id, out);
-    if item.kind == Kind::Module { contents(index, item, out); } else { members(index, item, out); }
-    example(index, item, out);
-    if item.paths.len() > 1 { let _ = writeln!(out, "\nAlso at: {}", item.paths[1..].join(", ")); }
-    let _ = writeln!(out, "\nSource: {}:{}", item.file.display().to_string().replace('\\', "/"), item.line);
+    out += SOURCES_MARK;
+    if item.kind == Kind::Module { contents(index, item, &mut out); } else { members(index, item, &mut out); }
+    let mut tail = String::new();
+    if item.paths.len() > 1 { let _ = writeln!(tail, "\nAlso at: {}", item.paths[1..].join(", ")); }
+    let _ = writeln!(tail, "\nSource: {}:{}", item.file.display().to_string().replace('\\', "/"), item.line);
+    Page {
+        body: out,
+        example: example(index, item),
+        sources: sources(index, id).map(|line| format!("\n{line}\n")),
+        tail,
+        line: line(item),
+    }
 }
 
-fn needs(index: &Index, item: &Item, out: &mut String) {
+/// The `Needs: ...` line, if the item needs anything beyond the defaults.
+fn needs(index: &Index, item: &Item) -> Option<String> {
     let owner = item.parent.map(|p| &index.items[p]);
     let mut list = Vec::new();
     if item.is_unsafe { list.push("an unsafe block that upholds the conditions above".to_string()); }
@@ -193,16 +390,16 @@ fn needs(index: &Index, item: &Item, out: &mut String) {
         list.push(format!("permission {}", item.permissions.iter().cloned().collect::<Vec<_>>().join(", ")));
     }
     if item.android_only { list.push("an Android target; absent on the host".into()); }
-    if !list.is_empty() { let _ = writeln!(out, "\nNeeds: {}", list.join("; ")); }
+    (!list.is_empty()).then(|| format!("Needs: {}", list.join("; ")))
 }
 
 /// Callbacks and companions named in the documentation, so one lookup is enough.
-fn related(index: &Index, item: &Item, out: &mut String) {
+fn related(index: &Index, item: &Item, skip: &[usize], out: &mut String) {
     let mut shown = Vec::new();
     for name in item.doc.split('`').skip(1).step_by(2).filter(|n| !n.contains(char::is_whitespace)) {
         if let [id] = search::find(index, name)[..] {
             let other = &index.items[id];
-            if !shown.contains(&id) && !std::ptr::eq(other, item) && item.parent != Some(id) { shown.push(id); }
+            if !shown.contains(&id) && !skip.contains(&id) && !std::ptr::eq(other, item) && item.parent != Some(id) { shown.push(id); }
         }
     }
     // Types a caller has to build or take apart; the ubiquitous ones only add noise.
@@ -211,7 +408,7 @@ fn related(index: &Index, item: &Item, out: &mut String) {
         let types: Vec<usize> = search::find(index, word).into_iter()
             .filter(|&id| matches!(index.items[id].kind, Kind::Struct | Kind::Enum | Kind::Trait) && index.items[id].name == word).collect();
         if let [id] = types[..] {
-            if !shown.contains(&id) && item.parent != Some(id) { shown.push(id); }
+            if !shown.contains(&id) && !skip.contains(&id) && item.parent != Some(id) { shown.push(id); }
         }
     }
     if shown.is_empty() { return }
@@ -224,10 +421,11 @@ fn mentions(text: &str, name: &str) -> bool {
 }
 
 /// How a caller obtains the type, which signatures alone rarely make obvious.
-fn sources(index: &Index, id: usize, out: &mut String) {
+/// `Get a X from: ...`, the calls that give the item's type.
+fn sources(index: &Index, id: usize) -> Option<String> {
     let target = index.items[id].parent.unwrap_or(id);
     let ty = &index.items[target];
-    if !matches!(ty.kind, Kind::Struct | Kind::Enum) || (ty.kind == Kind::Enum && index.items[id].parent.is_none() && ty.signature.len() < 400) { return }
+    if !matches!(ty.kind, Kind::Struct | Kind::Enum) || (ty.kind == Kind::Enum && index.items[id].parent.is_none() && ty.signature.len() < 400) { return None }
     let made: Vec<String> = index.public().filter(|(i, f)| {
         *i != id && matches!(f.kind, Kind::Fn | Kind::Method) && {
             let own = f.parent == Some(target);
@@ -240,11 +438,11 @@ fn sources(index: &Index, id: usize, out: &mut String) {
         .map(|(_, f)| f.paths[0].clone()).collect();
     if !made.is_empty() {
         let more = if made.len() > 6 { format!(", … ({} in all)", made.len()) } else { String::new() };
-        let _ = writeln!(out, "\nGet a {} from: {}{more}", ty.name, made[..made.len().min(6)].join(", "));
+        Some(format!("Get a {} from: {}{more}", ty.name, made[..made.len().min(6)].join(", ")))
     } else if !passed.is_empty() {
         let more = if passed.len() > 3 { ", …" } else { "" };
-        let _ = writeln!(out, "\nGet a {} as a callback argument: {}{more}", ty.name, passed[..passed.len().min(3)].join(", "));
-    }
+        Some(format!("Get a {} as a callback argument: {}{more}", ty.name, passed[..passed.len().min(3)].join(", ")))
+    } else { None }
 }
 
 fn members(index: &Index, item: &Item, out: &mut String) {
@@ -364,9 +562,7 @@ fn examples_follow_the_queried_owner() {
         &index.items[id]
     };
     let sample = |path| {
-        let mut out = String::new();
-        example(&index, lookup(path), &mut out);
-        out
+        example(&index, lookup(path)).map(|(text, _)| text).unwrap_or_default()
     };
     let open = sample("ui::PickedMedia::open");
     assert!(open.contains("Vec<PickedMedia>") && open.contains("item.open()"));
@@ -379,18 +575,21 @@ fn examples_follow_the_queried_owner() {
     assert_eq!(method_line(take, lookup("task::Task"), lookup("task::Task::take")), None);
 }
 
-fn example(index: &Index, item: &Item, out: &mut String) {
+/// The example block and the code it shows, for an item whose own
+/// documentation has none.
+fn example(index: &Index, item: &Item) -> Option<(String, String)> {
     let owner = item.parent.map(|p| &index.items[p]);
     let uses = |code: &str| match owner {
         Some(o) => method_line(code, o, item).is_some(),
         None => mentions(code, &item.name),
     };
-    let mut print = |place: &str, code: &str| {
+    let print = |place: &str, code: &str| {
         let lines: Vec<&str> = code.lines().collect();
-        let _ = writeln!(out, "\nExample ({place}):\n```rust\n{}\n```", lines[..lines.len().min(60)].join("\n"));
+        let shown = lines[..lines.len().min(60)].join("\n");
+        Some((format!("\nExample ({place}):\n```rust\n{shown}\n```\n"), shown))
     };
     // The item page already shows its own documentation.
-    if !blocks(&item.doc).is_empty() || item.kind == Kind::Module { return }
+    if !blocks(&item.doc).is_empty() || item.kind == Kind::Module { return None }
     for (place, doc) in owner.map(|o| ("type documentation", o.doc.as_str())).into_iter().chain([("module documentation", item.module_doc.as_str())]) {
         if let Some(code) = blocks(doc).into_iter().find(|c| uses(c)) { return print(place, &code) }
     }
@@ -426,6 +625,7 @@ fn example(index: &Index, item: &Item, out: &mut String) {
         let place = file.strip_prefix(&index.root).unwrap_or(&file).display().to_string().replace('\\', "/");
         return print(&format!("{place}:{}", at + 1), &lines[at.saturating_sub(5)..lines.len().min(at + 10)].join("\n"));
     }
+    None
 }
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     walk_once(dir, out, &mut std::collections::HashSet::new());
@@ -459,5 +659,85 @@ mod walk_tests {
         super::walk(&root, &mut found);
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(found.len(), 1, "{found:?}");
+    }
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+
+    fn args(words: &[&str]) -> Vec<String> { words.iter().map(|w| w.to_string()).collect() }
+
+    #[test]
+    fn lookups_split_on_commas_or_standalone_names() {
+        let index = Index::load(&default_library()).unwrap();
+        let split = |words: &[&str]| split(&index, &args(words));
+        assert_eq!(split(&["pick", "photos,", "show", "notification,", "ui::Ui::toast"]),
+            ["pick photos", "show notification", "ui::Ui::toast"]);
+        assert_eq!(split(&["pick photos, ui::Ui::toast"]), ["pick photos", "ui::Ui::toast"]);
+        assert_eq!(split(&["ui::Ui::toast", "UiError", "pick a file"]), ["ui::Ui::toast", "UiError", "pick a file"]);
+        assert_eq!(split(&["InvalidMediaLimit", "ui::Ui"]), ["InvalidMediaLimit", "ui::Ui"]);
+        // One purpose, as before: a lowercase word or an unknown capital joins the rest.
+        assert_eq!(split(&["record", "audio"]), ["record audio"]);
+        assert_eq!(split(&["Env", "clipboard"]), ["Env clipboard"]);
+        assert_eq!(split(&["Nosuchthing", "UiError"]), ["Nosuchthing UiError"]);
+        assert_eq!(split(&["ui::Ui::toast"]), ["ui::Ui::toast"]);
+        assert_eq!(split(&[]), [""]);
+        assert_eq!(split(&[",", " , "]), [""]);
+        assert_eq!(split(&["a,", "", ",b"]), ["a", "b"]);
+    }
+
+    #[test]
+    fn a_variant_name_finds_its_enum() {
+        let index = Index::load(&default_library()).unwrap();
+        for name in ["InvalidMediaLimit", "UiError::InvalidMediaLimit", "ui::UiError::InvalidMediaLimit"] {
+            let owners = search::variant(&index, name);
+            assert_eq!(owners.len(), 1, "{name}");
+            assert_eq!(index.items[owners[0]].paths[0], "ui::UiError");
+        }
+        // A lowercase word stays a purpose even if a variant is spelled like it.
+        assert!(search::variant(&index, "invalidmedialimit").is_empty());
+    }
+
+    #[test]
+    fn batches_share_parts_and_stay_under_budget() {
+        let library = default_library();
+        let text = run(&library, &args(&["ui::Ui::toast, ui::Ui::view_file, UiError, InvalidMediaLimit, nosuchthing, pick a file, pick a file"]), None, false).unwrap();
+        assert_eq!(text.matches("=== ").count(), 7);
+        assert_eq!(text.matches("Get a Ui as a callback argument: ui::").count(), 1, "{text}");
+        assert!(text.contains("Get a Ui as a callback argument: as under `ui::Ui::toast` above."));
+        assert!(text.contains("ui::UiError: the page under `UiError` above."));
+        assert!(text.contains("No `nosuchthing`."));
+        assert!(text.contains("The same as under `pick a file` above."));
+        // ui::Ui::toast is not listed as related to the view_file page, or the other way round.
+        let view = &text[text.find("=== ui::Ui::view_file").unwrap()..text.find("=== UiError").unwrap()];
+        assert!(!view.contains("  ui::Ui::toast("), "{view}");
+        // Purpose lookups list fewer items when several run together.
+        let purpose = &text[text.find("=== pick a file").unwrap()..];
+        assert!(purpose.lines().filter(|l| l.starts_with("ui::") || l.starts_with("struct ") || l.starts_with("enum ")).count() <= 4, "{purpose}");
+
+        let many = "ui::Ui, ui::Ui::open_document, native::DocumentImport, record audio, Env clipboard, ui::Ui::toast, UiError, \
+            pick a file, InvalidMediaLimit, ui::Ui::pick_multiple_images, pick photos, show notification, task::Task, \
+            background work with progress, notify, ui::PickedMedia, ui::NotificationManager, ACTION_OPEN_DOCUMENT, \
+            nosuchthing, http, network::HttpRequest, save as, ui::Ui::view_file, ui::App";
+        let text = run(&library, &args(&[many]), None, false).unwrap();
+        assert!(text.chars().count() <= BATCH_BUDGET, "{}", text.chars().count());
+        assert_eq!(text.matches("\n=== ").count() + 1, 24);
+        assert!(text.contains("Shortened to stay under"), "a page this long must be named as shortened");
+    }
+
+    #[test]
+    fn one_lookup_prints_as_before() {
+        let library = default_library();
+        let index = Index::load(&library).unwrap();
+        for query in ["ui::Ui::toast", "record audio", "InvalidMediaLimit"] {
+            let batch = run(&library, &args(&[query]), None, false).unwrap();
+            assert!(!batch.contains("=== "), "{query}");
+            let alone = match answer(&index, query, 8) {
+                Answer::Page(id, note) => note + &page(&index, id, &mut Batch::default()).whole(),
+                Answer::Text(text) => text,
+            };
+            assert_eq!(batch, alone);
+        }
     }
 }

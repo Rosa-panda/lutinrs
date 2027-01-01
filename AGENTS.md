@@ -50,8 +50,14 @@ lists all of them, also those for system dialogs. Give controls named IDs
 ```sh
 cargo api cancelable task          # by purpose
 cargo api ui::Ui::open_document    # one item: signature, requirements, example
+cargo api pick photos, ui::Ui::toast, UiError   # several at once, one run
 cargo api                          # modules; --all prints everything, for grep
 ```
+
+Look up everything a change needs in one call: separate lookups with commas, or
+list item names (`cargo api ui::Ui::toast UiError "pick a file"`). The source is
+read once, shared parts print once, and the whole stays under about 24,000
+characters; a shortened item is named at the end, to look up alone.
 
 Works here and in generated applications, always from the current source. "No
 item is named for ..." usually means the library does not have it: use std or
