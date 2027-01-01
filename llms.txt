@@ -93,6 +93,10 @@ access. It is not in your training data.
   `prepare_vpn` -> `App::vpn_permission`, `edit_text_in` -> `App::text_edited`;
   `start_activity` and `request_manage_external_storage` have no callback (recheck in
   `App::resume`); `view_file`, `send_text` and `start_foreground_service` have none.
+- The library writes no text for the end user; its errors are English, for you.
+  Give every notification text (`ForegroundNotification`, `VpnOptions::session`,
+  `VpnOptions::notification`) in the app's language, and `match`
+  `ui::StopReason`, `ui::DocumentFailure` and `App::request_lost` to show your own words.
 - Declare permissions and services under `[package.metadata.android]` in
   Cargo.toml, then request them at run time. Build with `cargo lutinrs apk`.
   Android's automatic backup applies unless `allow_backup = false` is set there.

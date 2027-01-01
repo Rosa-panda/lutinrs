@@ -93,22 +93,22 @@ impl Probe<'_> {
         self.remaining()?;
         let subnet = subnet(local.into(), prefix)?;
         if !(1..=512).contains(&options.concurrency) {
-            return Err(input("并发数须为 1 至 512"));
+            return Err(input("concurrency must be 1..=512"));
         }
         if options.max_hosts > 65536 || prefix < 16 || (1usize << (32 - prefix)) > options.max_hosts
         {
             return Err(input(
-                "网段地址总数超过 max_hosts（最大 65536，即 /16）",
+                "the subnet has more addresses than max_hosts (at most 65536, a /16)",
             ));
         }
         if options.tcp_port == Some(0) || options.timeout.is_zero() {
-            return Err(input("请指定非零等待时间和有效的本地服务端口"));
+            return Err(input("give a nonzero wait and a valid local service port"));
         }
         let (IpAddr::V4(first), IpAddr::V4(last)) = (subnet.first_host, subnet.last_host) else {
             unreachable!()
         };
         if local < first || local > last {
-            return Err(input("请传入本机接口地址，不要传入网络号或广播地址"));
+            return Err(input("give this device's interface address, not the network or broadcast address"));
         }
         // Binding a concrete source rejects unassigned addresses before any probe.
         let mdns = sys::udp(self, local.into())?;

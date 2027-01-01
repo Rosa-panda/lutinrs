@@ -64,7 +64,7 @@ impl Link {
         if !matches!(self.protocol, 6 | 17) {
             return Err(io::Error::new(
                 ErrorKind::InvalidInput,
-                "只有 TCP 或 UDP 可以附加弱网设置",
+                "only TCP or UDP can take network shaping",
             ));
         }
         Ok(())
@@ -162,10 +162,10 @@ pub(super) fn policy(
 }
 
 fn closed() -> io::Error {
-    io::Error::new(ErrorKind::NotConnected, "连接询问已撤销或转发已停止")
+    io::Error::new(ErrorKind::NotConnected, "the connection question was withdrawn or forwarding stopped")
 }
 fn answered() -> io::Error {
-    io::Error::new(ErrorKind::AlreadyExists, "连接询问已有答复")
+    io::Error::new(ErrorKind::AlreadyExists, "the connection question was already answered")
 }
 
 const WAITING: u8 = 0;
@@ -265,26 +265,26 @@ impl Route {
         allowed: Self,
     ) -> io::Result<(Self, PendingRoute)> {
         if !(Duration::from_millis(1)..=Duration::from_secs(60)).contains(&wait) {
-            return Err(io::Error::new(ErrorKind::InvalidInput, "连接询问时限须为 1 毫秒到 60 秒"));
+            return Err(io::Error::new(ErrorKind::InvalidInput, "the connection question timeout must be 1 ms..=60 s"));
         }
         let deadline = Instant::now() + wait;
         let link = CURRENT.with_borrow(Weak::upgrade).ok_or_else(|| {
-            io::Error::new(ErrorKind::InvalidInput, "请在 RelayHost::route 回调内询问本次连接")
+            io::Error::new(ErrorKind::InvalidInput, "ask about a connection only inside its RelayHost::route callback")
         })?;
         link.check(false)?;
         if matches!(allowed, Self::Reject) {
-            return Err(io::Error::new(ErrorKind::InvalidInput, "获准后的路由不能是拒绝"));
+            return Err(io::Error::new(ErrorKind::InvalidInput, "the route for an allowed connection cannot be a rejection"));
         }
         if !matches!(allowed, Self::Forward) {
             link.check_shaper()?;
         }
         if link.question.get().is_some() {
-            return Err(io::Error::new(ErrorKind::AlreadyExists, "每条连接只能询问一次"));
+            return Err(io::Error::new(ErrorKind::AlreadyExists, "each connection can be asked about only once"));
         }
         let pool = &link.pool;
         pool.count.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
             (n < pool.limit).then_some(n + 1)
-        }).map_err(|_| io::Error::new(ErrorKind::WouldBlock, "连接询问已满，请直接放行或拒绝"))?;
+        }).map_err(|_| io::Error::new(ErrorKind::WouldBlock, "too many open connection questions; forward or reject directly"))?;
         let q = Question {
             until: deadline,
             allow_on_timeout,

@@ -27,12 +27,12 @@ impl Endpoint {
         if protocol != self.protocol {
             return Err(io::Error::new(
                 ErrorKind::InvalidInput,
-                "Route::serve 用于 TCP，Route::serve_datagrams 用于 UDP",
+                "use Route::serve for TCP and Route::serve_datagrams for UDP",
             ));
         }
         let socket = self.socket.lock().unwrap_or_else(|e| e.into_inner()).take();
         let mut socket = socket.ok_or_else(|| {
-            io::Error::new(ErrorKind::InvalidInput, "每次 Route::serve 只能用于一条连接")
+            io::Error::new(ErrorKind::InvalidInput, "each Route::serve can be used for one connection only")
         })?;
         socket.write_all(&[1])?;
         Ok((socket.into(), self.shaper))

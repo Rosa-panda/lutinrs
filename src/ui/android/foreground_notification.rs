@@ -22,7 +22,7 @@ impl<'a, 't> Jni<'a, 't> {
         )?;
         Ok(it)
     }
-    pub(super) fn channel(&self, context: Obj, lane: &Lane) -> Result<()> {
+    pub(super) fn channel(&self, context: Obj, lane: &Lane, name: &str) -> Result<()> {
         let main = self
             .0
             .android_main_thread()?
@@ -32,7 +32,7 @@ impl<'a, 't> Jni<'a, 't> {
             main.ensure_notification_channel(
                 context,
                 lane.channel,
-                lane.label,
+                name,
                 NotificationImportance::Low,
             )?;
             main.app_notification_channel_policy(context, lane.channel)?
@@ -46,6 +46,21 @@ impl<'a, 't> Jni<'a, 't> {
             return Err(Error::InvalidNotification);
         }
         Ok(())
+    }
+    /// Whether the lane's channel is absent; an error counts as absent.
+    fn channel_missing(&self, context: Obj, lane: &Lane) -> bool {
+        let Ok(Some(main)) = self.0.android_main_thread() else {
+            let _ = self.0.discard_pending_exception();
+            return true;
+        };
+        // SAFETY: the service on its main thread.
+        match unsafe { main.app_notification_channel_policy(context, lane.channel) } {
+            Ok(policy) => policy.channel_importance.is_none(),
+            Err(_) => {
+                let _ = self.0.discard_pending_exception();
+                true
+            }
+        }
     }
     fn notification(
         &self,
@@ -150,11 +165,9 @@ impl<'a, 't> Jni<'a, 't> {
         &self,
         service: Obj,
         ticket: Ticket,
-        title: String,
-        text: &str,
+        note: ForegroundNotification,
         deadline: Option<Instant>,
     ) -> Result<()> {
-        let note = ForegroundNotification::new(title, text);
         let note = self.notification(service, ticket, &note, true)?;
         let key = new_key(self.0, "notification")?;
         let manager = self.call(
@@ -201,9 +214,15 @@ impl<'a, 't> Jni<'a, 't> {
     pub(super) fn acknowledge(&self, service: Obj, lane: &Lane, kind: Option<ServiceType>) -> Result<()> {
         // Channels persist, but recreate one that was removed: an unknown
         // channel would make startForeground itself fail. Disabled
-        // notifications don't matter here, so only clear what failed.
-        if self.channel(service, lane).is_err() {
-            self.0.discard_pending_exception()?;
+        // notifications don't matter here, so only clear what failed. The
+        // name is the app's from this process; a new process has none, so it
+        // leaves an existing channel's name as the app last set it.
+        let name = lock(&lane.name).clone();
+        if name.is_some() || self.channel_missing(service, lane) {
+            let label = name.as_deref().unwrap_or(lane.default_name);
+            if self.channel(service, lane, label).is_err() {
+                self.0.discard_pending_exception()?;
+            }
         }
         let icon = self
             .0
@@ -215,15 +234,18 @@ impl<'a, 't> Jni<'a, 't> {
             c"(Landroid/content/Context;Ljava/lang/String;)V",
             &[obj(service), obj(channel.ptr)],
         )?;
-        let title = new_key(self.0, lane.label)?;
         self.call(b.ptr, BUILDER, c"setSmallIcon", c"(I)Landroid/app/Notification$Builder;", &[int(icon)])?;
-        self.call(
-            b.ptr,
-            BUILDER,
-            c"setContentTitle",
-            c"(Ljava/lang/CharSequence;)Landroid/app/Notification$Builder;",
-            &[obj(title.ptr)],
-        )?;
+        // Only the app's own words: without them Android shows just the app name.
+        if let Some(name) = &name {
+            let title = new_key(self.0, name)?;
+            self.call(
+                b.ptr,
+                BUILDER,
+                c"setContentTitle",
+                c"(Ljava/lang/CharSequence;)Landroid/app/Notification$Builder;",
+                &[obj(title.ptr)],
+            )?;
+        }
         let note = self.object(b.ptr, BUILDER, c"build", c"()Landroid/app/Notification;")?;
         self.start_foreground(service, lane, note.ptr, kind)
     }

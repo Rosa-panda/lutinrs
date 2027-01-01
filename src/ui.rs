@@ -290,14 +290,14 @@ pub use services::NotificationManager;
 pub use services::Notifier;
 pub use crate::raw::android::{AppInfo, HapticFeedback, VisualMediaType};
 pub mod foreground;
-pub use foreground::{ForegroundNotification, ForegroundService, ServiceState, ServiceType};
+pub use foreground::{ForegroundNotification, ForegroundService, ServiceState, ServiceType, StopReason};
 pub const MICROPHONE: &str = "android.permission.RECORD_AUDIO";
 pub const NOTIFICATIONS: &str = "android.permission.POST_NOTIFICATIONS";
 
 #[cfg(feature = "vpn")]
 pub mod vpn;
 #[cfg(feature = "vpn")]
-pub use vpn::{Tunnel, TunnelNetwork, VpnOptions, VpnState};
+pub use vpn::{Tunnel, TunnelNetwork, VpnNotification, VpnOptions, VpnState};
 
 /// From `Ui::installed_applications`, which loads every app's label on the UI thread:
 /// with hundreds of apps that can take seconds. Call it once and keep the list.
@@ -530,13 +530,14 @@ impl std::fmt::Debug for PickedMedia {
 
 impl PickedMedia {
     /// Open this item for reading on a worker, returning `(file, display_name)`.
-    /// This consumes the item, even on error. Calling it from an [`App`] callback
+    /// The name is `None` when the provider gives none; show the app's own
+    /// word for it then. This consumes the item, even on error. Calling it from an [`App`] callback
     /// returns [`std::io::ErrorKind::WouldBlock`]; move it to a worker first.
     /// The name may be a numeric alias, not a path or the original file name.
     /// The file can be a pipe. Open, consume and drop one item at a time.
     /// Use [`crate::native::DocumentImport`] for a bounded private copy.
     /// Access may expire; this does not recover selections after a process restart.
-    pub fn open(self) -> std::io::Result<(std::fs::File, String)> {
+    pub fn open(self) -> std::io::Result<(std::fs::File, Option<String>)> {
         #[cfg(target_os = "android")]
         { self.open_android() }
         #[cfg(not(target_os = "android"))]
@@ -545,14 +546,57 @@ impl PickedMedia {
 }
 
 /// A response to one explicit system picker request. Display names are
-/// untrusted metadata, never file paths. The descriptor can be a pipe.
+/// untrusted metadata, never file paths; `None` when the provider gives
+/// none. The descriptor can be a pipe.
 #[derive(Debug)]
 pub enum DocumentEvent {
-    Opened { file: std::fs::File, name: String },
+    Opened { file: std::fs::File, name: Option<String> },
     Exported { bytes: u64 },
     Canceled,
-    Failed(String),
+    /// `match` the reason to tell the user in the app's own words.
+    Failed(DocumentFailure),
 }
+/// Why a document request failed. `Display` is a short English sentence for
+/// logs; show the user the app's own text for each case.
+///
+/// ```
+/// use lutin_android_bridge::ui::DocumentFailure;
+/// fn message(why: DocumentFailure) -> &'static str {
+///     match why {
+///         DocumentFailure::Busy => "Another export is still running. Try again shortly.",
+///         DocumentFailure::Snapshot => "Not enough space to copy the file first.",
+///         _ => "The file could not be read or saved.",
+///     }
+/// }
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum DocumentFailure {
+    /// An earlier export is still writing. Nothing changed; try again later.
+    Busy,
+    /// A source shared with other apps could not be copied first (no space,
+    /// or it got shorter while it was copied). The target is unchanged.
+    Snapshot,
+    /// The file could not be opened, read or written: a provider error, a
+    /// revoked permission or no space.
+    Io,
+    /// The worker that opened or wrote the file ended without a result.
+    Interrupted,
+    /// The system picker's answer could not be used.
+    InvalidResult,
+}
+impl std::fmt::Display for DocumentFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Busy => "an earlier export is still writing; try again later",
+            Self::Snapshot => "the source could not be copied first (no space, or it shrank while copied); the target is unchanged",
+            Self::Io => "the selected file could not be read or written; check permissions and free space",
+            Self::Interrupted => "the file operation was interrupted",
+            Self::InvalidResult => "the system picker's result could not be handled",
+        })
+    }
+}
+impl std::error::Error for DocumentFailure {}
 
 /// Bounded, premultiplied RGBA8888 image, cheaply cloned across layouts.
 #[doc(alias = "Picture")]
@@ -608,10 +652,18 @@ impl Bitmap {
 /// recreate the Activity under `cargo lutinrs apk`, so results still
 /// arrive. After a real recreation (the process was killed, or a change
 /// the manifest does not list) the new App never gets the old request's
-/// result: on its first resume the bridge shows the toast
-/// "上次系统操作未确认完成，请检查结果后重试" instead, and the app should offer
-/// to try again.
+/// result: [`App::request_lost`] runs instead, before the first
+/// [`App::resume`], and the app should offer to try again.
 pub trait App: 'static {
+    /// A system request made by an earlier instance of this screen (a
+    /// picker, a document, a permission or VPN dialog) never delivered its
+    /// result, because Android recreated the Activity meanwhile. Runs once,
+    /// on the first resume after the recreation, before [`App::resume`].
+    /// Tell the user in the app's words that the last action may not have
+    /// finished, e.g. with [`Ui::toast`]. The default does nothing.
+    fn request_lost(&mut self, _ui: &Ui<'_>) -> Update {
+        Update::None
+    }
     /// Result of [`Ui::pick_multiple_images`]. Move the selected items to a
     /// worker before opening them. Runs on the UI thread, while resumed; see
     /// [`App`] for when it arrives.
@@ -1136,9 +1188,9 @@ impl Ui<'_> {
     ///     }
     ///     fn document(&mut self, event: DocumentEvent, _: &Ui<'_>) -> Update {
     ///         self.0 = match event {
-    ///             DocumentEvent::Opened { name, .. } => name,
+    ///             DocumentEvent::Opened { name, .. } => name.unwrap_or_else(|| "Unnamed file".into()),
     ///             DocumentEvent::Canceled => "Canceled".into(),
-    ///             DocumentEvent::Failed(e) => e,
+    ///             DocumentEvent::Failed(_) => "Could not open the file".into(),
     ///             DocumentEvent::Exported { .. } => return Update::None,
     ///         };
     ///         Update::Rebuild
@@ -1397,7 +1449,7 @@ impl Ui<'_> {
     ///         Update::Rebuild
     ///     }
     ///     fn document(&mut self, event: DocumentEvent, _: &Ui<'_>) -> Update {
-    ///         if let DocumentEvent::Opened { name, .. } = event { self.0 = name; }
+    ///         if let DocumentEvent::Opened { name, .. } = event { self.0 = name.unwrap_or_default(); }
     ///         Update::Rebuild
     ///     }
     /// }
@@ -1428,7 +1480,7 @@ impl Ui<'_> {
     /// }
     /// // In App::media_picked, pass MediaPickerEvent::Selected(items) here.
     /// // Keep the returned Task in app state until App::wake takes its result.
-    /// fn names(ui: &Ui<'_>, items: Vec<PickedMedia>) -> io::Result<Task<io::Result<Vec<String>>, ()>> {
+    /// fn names(ui: &Ui<'_>, items: Vec<PickedMedia>) -> io::Result<Task<io::Result<Vec<Option<String>>>, ()>> {
     ///     Task::spawn(ui.waker(), move |_| {
     ///         items.into_iter().map(|item| item.open().map(|(_, name)| name)).collect()
     ///     })

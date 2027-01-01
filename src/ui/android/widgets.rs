@@ -273,7 +273,9 @@ impl Platform for Frame<'_, '_> {
             }
         };
         // SAFETY: this frame holds the live Activity on the verified main thread.
-        unsafe { main.copy_plain_text(self.activity, "文本", text) }.map_err(|e| {
+        // No label: a clip label is shown by some keyboards and clipboard
+        // tools, and any fixed word would be in one language.
+        unsafe { main.copy_plain_text(self.activity, "", text) }.map_err(|e| {
             // Log and clear the exception before the app shows an error. The
             // error never carries the clip or a Java exception message.
             report(env, &e);
@@ -723,16 +725,6 @@ impl<A: App + Default> NativeActivityHandler for UiHost<A> {
             ActivityEvent::Resume if !self.0.resumed.replace(true) => {
                 services::watch(&self.0.wake.waker);
                 remote::watch(&self.0.wake.waker);
-                if self.0.interrupted.replace(false) {
-                    if let Ok(activity) = ctx.activity() {
-                        Frame {
-                            j: Jni(&env),
-                            activity,
-                            screen: &self.0,
-                        }
-                        .toast("上次系统操作未确认完成，请检查结果后重试");
-                    }
-                }
                 if let Ok(activity) = ctx.activity() {
                     let frame = Frame {
                         j: Jni(&env),
@@ -740,7 +732,20 @@ impl<A: App + Default> NativeActivityHandler for UiHost<A> {
                         screen: &self.0,
                     };
                     let mut app = self.0.app.borrow_mut();
-                    match app.resume(&Ui(&frame)) {
+                    let lost = if self.0.interrupted.replace(false) {
+                        app.request_lost(&Ui(&frame))
+                    } else {
+                        Update::None
+                    };
+                    let update = match lost {
+                        Update::Finish => Update::Finish,
+                        lost => match (lost, app.resume(&Ui(&frame))) {
+                            (_, Update::Finish) => Update::Finish,
+                            (Update::Rebuild, _) | (_, Update::Rebuild) => Update::Rebuild,
+                            _ => Update::None,
+                        },
+                    };
+                    match update {
                         Update::None => {}
                         Update::Finish => frame.finish(),
                         Update::Rebuild => {

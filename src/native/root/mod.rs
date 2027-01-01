@@ -75,12 +75,12 @@ pub enum RootError {
 impl fmt::Display for RootError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotRooted => f.write_str("设备没有 root（找不到 su）"),
-            Self::Denied(s) => write!(f, "没有获得 root 授权：{s}"),
-            Self::MissingHelper(s) => write!(f, "安装包里没有 root 助手：{s}"),
-            Self::Unsupported(s) => write!(f, "这台设备的内核不支持：{s}"),
-            Self::Canceled => f.write_str("已取消"),
-            Self::Closed => f.write_str("root 助手已退出"),
+            Self::NotRooted => f.write_str("the device is not rooted (no su found)"),
+            Self::Denied(s) => write!(f, "root access was not granted: {s}"),
+            Self::MissingHelper(s) => write!(f, "the package has no root helper: {s}"),
+            Self::Unsupported(s) => write!(f, "not supported by this device's kernel: {s}"),
+            Self::Canceled => f.write_str("canceled"),
+            Self::Closed => f.write_str("the root helper has exited"),
             Self::Io(e) => e.fmt(f),
         }
     }
@@ -189,25 +189,25 @@ impl PacketMatch {
     fn check(&self) -> io::Result<()> {
         let bad = |m| Err(io::Error::new(io::ErrorKind::InvalidInput, m));
         if self.uid.is_some() && self.direction == Direction::Inbound {
-            return bad("收到的包还没有归属应用，uid 只能用于 outbound()");
+            return bad("an inbound packet has no owning app yet; uid works only with outbound()");
         }
         if (self.remote_ports.is_some() || self.local_ports.is_some())
             && self.protocol == Some(IpProtocol::Icmp)
         {
-            return bad("ICMP 没有端口");
+            return bad("ICMP has no ports");
         }
         if [&self.remote_ports, &self.local_ports]
             .into_iter()
             .flatten()
             .any(|p| p.is_empty())
         {
-            return bad("端口范围的起点大于终点");
+            return bad("the port range starts after it ends");
         }
         if self
             .remote
             .is_some_and(|(a, n)| n > if a.is_ipv4() { 32 } else { 128 })
         {
-            return bad("地址前缀长度过大");
+            return bad("the address prefix is too long");
         }
         if self.interface.as_ref().is_some_and(|n| {
             n.is_empty()
@@ -217,7 +217,7 @@ impl PacketMatch {
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b))
         }) {
-            return bad("网卡名称无效");
+            return bad("invalid interface name");
         }
         Ok(())
     }

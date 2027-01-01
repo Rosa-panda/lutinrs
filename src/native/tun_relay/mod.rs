@@ -216,7 +216,7 @@ fn guarded<T>(callback: &str, f: impl FnOnce() -> T) -> io::Result<T> {
             .copied()
             .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
             .unwrap_or("");
-        io::Error::other(format!("RelayHost::{callback} 回调 panic：{why}"))
+        io::Error::other(format!("RelayHost::{callback} callback panicked: {why}"))
     })
 }
 const TUN: u64 = 1;
@@ -374,7 +374,7 @@ impl Datagram {
         if gate.closed {
             return Err(io::Error::new(
                 io::ErrorKind::ConnectionAborted,
-                "连接被规则断开",
+                "connection closed by a rule",
             ));
         }
         while let Some(unit) = gate.next(Outbound, now) {
@@ -680,7 +680,7 @@ impl Relay {
                 || self.tokens.len() + self.pending.len() >= self.admissions.capacity
                 || self.flows.len() + self.pending.len() >= MAX_FLOWS * 3
             {
-                Err(io::Error::other("连接或文件描述符预算已满"))
+                Err(io::Error::other("the connection or file descriptor budget is full"))
             } else {
                 self.admissions
                     .start(info, now, self.options.policy_timeout)
@@ -1034,7 +1034,7 @@ impl Relay {
                     }
                     TUN => {
                         if event.mask & ERROR != 0 {
-                            return Err(io::Error::other("虚拟网卡已断开"));
+                            return Err(io::Error::other("the TUN device was disconnected"));
                         }
                         if event.mask & OUT != 0 {
                             self.out.drain()
@@ -1109,13 +1109,13 @@ impl TunRelay {
         if !(Duration::from_millis(1)..=Duration::from_secs(30)).contains(&options.policy_timeout) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "无效的连接判定超时",
+                "invalid connection decision timeout",
             ));
         }
         if !(576..=32768).contains(&mtu) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "无效虚拟网卡 MTU",
+                "invalid TUN MTU",
             ));
         }
         sys::nonblocking(fd.as_fd())?;
@@ -1186,14 +1186,14 @@ impl TunRelay {
             thread::sleep(Duration::from_millis(1))
         }
         if observer.is_finished() && observer.join().is_err() {
-            return Err(io::Error::other("转发观察回调异常退出"));
+            return Err(io::Error::other("the relay observer callback panicked"));
         }
         let mut panics = panics.lock().unwrap_or_else(|e| e.into_inner());
         let (count, first) = std::mem::take(&mut *panics);
         if let Some(first) = first {
-            let mut text = format!("{first}（共 {count} 次，已跳过对应事件）");
+            let mut text = format!("{first} ({count} times; those events were skipped)");
             if let Some(earlier) = report.last_error.take() {
-                text = format!("{earlier}；{text}");
+                text = format!("{earlier}; {text}");
             }
             report.last_error = Some(text);
         }

@@ -2,7 +2,7 @@ use super::*;
 fn unavailable<T>() -> io::Result<T> {
     Err(io::Error::new(
         ErrorKind::Unsupported,
-        "请在 Android 或 Linux 设备上运行套接字探测",
+        "socket probes run only on Android or Linux",
     ))
 }
 pub(super) struct Interest;

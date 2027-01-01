@@ -94,7 +94,7 @@ fn protect(p: &Probe<'_>, s: &impl AsFd) -> io::Result<()> {
     if !(p.protect)(s.as_fd()) {
         return Err(io::Error::new(
             ErrorKind::PermissionDenied,
-            "套接字保护失败，请检查 VPN 是否仍在运行",
+            "protecting the socket failed; check that the VPN is still running",
         ));
     }
     p.remaining().map(|_| ())
@@ -144,7 +144,7 @@ fn open(p: &Probe<'_>, ip: IpAddr, tcp: bool, local: bool) -> io::Result<OwnedFd
                 } else {
                     e.kind()
                 },
-                "系统不允许 ICMP 数据报，请检查 INTERNET 权限和 ping_group_range",
+                "the system refuses ICMP datagram sockets; check the INTERNET permission and ping_group_range",
             ));
         }
         return Err(e);
@@ -243,14 +243,14 @@ pub(super) fn offender(s: &UdpSocket, v4: bool) -> io::Result<Option<(IpAddr, u8
         || b[0] > msg.control_len
         || b[0] < header + 16
     {
-        return Err(invalid("路由错误队列记录不完整"));
+        return Err(invalid("incomplete record in the socket error queue"));
     }
     // SAFETY: b is initialized; the first control's length is checked above.
     let c = unsafe { std::slice::from_raw_parts(b.as_ptr().cast::<u8>(), b[0]) };
     let int = |i| i32::from_ne_bytes(c[i..i + 4].try_into().unwrap());
     let d = &c[header..];
     if (int(word), int(word + 4)) != if v4 { (0, 11) } else { (41, 25) } {
-        return Err(invalid("路由错误队列类型不符"));
+        return Err(invalid("unexpected record type in the socket error queue"));
     }
     if d[4] == 1 {
         return Err(io::Error::from_raw_os_error(int(header)));
@@ -262,7 +262,7 @@ pub(super) fn offender(s: &UdpSocket, v4: bool) -> io::Result<Option<(IpAddr, u8
         (false, 3, 40..) if d[16..18] == 10u16.to_ne_bytes() => {
             IpAddr::V6(Ipv6Addr::from(<[u8; 16]>::try_from(&d[24..40]).unwrap()))
         }
-        _ => return Err(invalid("路由错误队列没有有效的响应地址")),
+        _ => return Err(invalid("socket error queue record has no valid sender address")),
     };
     Ok(Some((ip, d[5], d[6])))
 }

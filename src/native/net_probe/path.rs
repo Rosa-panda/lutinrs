@@ -43,7 +43,7 @@ impl PingStats {
     /// samples cannot come from one run and return [`ErrorKind::InvalidInput`].
     pub fn from_samples(samples: &[PingSample]) -> io::Result<Self> {
         if samples.len() > usize::from(u16::MAX) {
-            return Err(input("单次 Ping 最多 65535 个样本，请按次分别统计"));
+            return Err(input("one ping run takes at most 65535 samples; split it into several runs"));
         }
         let mut totals = PingTotals::default();
         for &sample in samples {
@@ -224,7 +224,7 @@ impl Probe<'_> {
     ) -> io::Result<PingStats> {
         target(ip)?;
         if options.count == 0 || options.timeout.is_zero() {
-            return Err(input("请指定非零次数和单次等待时间"));
+            return Err(input("give a nonzero count and a nonzero wait per attempt"));
         }
         let mut totals = PingTotals::default();
         for seq in 1..=options.count {
@@ -277,7 +277,7 @@ impl Probe<'_> {
             || !(1..=8).contains(&options.attempts)
             || options.timeout.is_zero()
         {
-            return Err(input("请指定非零跳数和等待时间，每跳尝试 1 至 8 次"));
+            return Err(input("give nonzero hops and wait, and 1..=8 attempts per hop"));
         }
         let mut report = TraceReport::default();
         let mut with = options.with;

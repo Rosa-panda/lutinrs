@@ -8,11 +8,11 @@ use std::{
 /// header, TCP, UDP, ICMP and ICMPv6. Other protocols keep their payload as is,
 /// and so do fragments, whose checksum covers bytes that are not here.
 pub fn seal_packet(b: &mut [u8]) -> io::Result<()> {
-    let bad = || io::Error::new(io::ErrorKind::InvalidInput, "不是完整的 IP 数据包");
+    let bad = || io::Error::new(io::ErrorKind::InvalidInput, "not a complete IP packet");
     if b.len() > 65535 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "数据包超过 65535 字节",
+            "the packet is larger than 65535 bytes",
         ));
     }
     let total = b.len();
