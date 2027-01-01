@@ -69,15 +69,21 @@ impl Frame<'_, '_> {
             _ => None,
         };
         let photo = limit.is_some() || matches!(request, Request::PickImages(_));
+        let export = matches!(request, Request::Export(..));
         let fail = |err| {
-            if photo && err == Error::PendingException {
+            if (photo || export) && err == Error::PendingException {
                 // Consume only this dispatch's exception; the caller handles
                 // missing picker support separately from an invalid request.
                 if let Ok(Some(thrown)) = env.take_pending_exception() {
                     // SAFETY: `thrown` is a live local in this JNI frame.
                     if let Ok(exception) = unsafe { env.object_class_name(thrown.0.ptr) } {
                         return if exception == "android.content.ActivityNotFoundException" {
-                            UiError::DeviceUnsupported { requires: "a system Photo Picker that handles ACTION_PICK_IMAGES" }
+                            let requires = if export {
+                                "a document picker that handles ACTION_CREATE_DOCUMENT"
+                            } else {
+                                "a system Photo Picker that handles ACTION_PICK_IMAGES"
+                            };
+                            UiError::DeviceUnsupported { requires }
                         } else {
                             UiError::Platform { exception }
                         };

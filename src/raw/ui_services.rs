@@ -131,7 +131,7 @@ impl Ui<'_> {
         result.map_err(|e| self.0.report(&e)).ok()
     }
     /// Open the system share sheet with this text. True means it was opened,
-    /// not that the user sent anything. Export files with `export_document`.
+    /// not that the user sent anything. Save files with [`Ui::create_document_from_file`].
     pub fn share_text(&self, text: &str) -> bool {
         // SAFETY: `service` supplies the live Activity on the main thread.
         self.service(|_, main, activity| unsafe { main.show_text_sharesheet(activity, text) })

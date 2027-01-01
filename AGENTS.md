@@ -77,7 +77,7 @@ another crate.
 | Choose a photo or video from the gallery, Android Photo Picker | `ui::Ui::pick_images` `ui::VisualMediaType` `ui::App::document` | API 33+, single selection, no storage permission; handle `ui::UiError` before waiting for a result |
 | Pick multiple photos or videos in order, batch import | `ui::Ui::pick_multiple_images` `ui::App::media_picked` `ui::PickedMedia::open` | API 35+, no storage permission; open each item on a worker, even if only one was selected |
 | Pick a file, choose and read a document with the system file picker | `ui::Ui::open_document` `ui::App::document` `native::DocumentImport` | no storage permission; may be a pipe, read it on a worker |
-| Export, save a file where the user wants | `ui::Ui::export_document` | write it under `files_dir()` first; another path is copied once more before the save, in case the user picks that same file |
+| Export, save a file where the user wants | `ui::Ui::create_document_from_file` `ui::App::document` | concrete MIME and file name, not a path; `Ok(())` starts the picker, notifies via `document`; outside `files_dir()` needs space for a private copy |
 | Save app data, private directory | `ui::Ui::files_dir` `native::AtomicAppFile` | |
 | Request a runtime permission, e.g. for notifications | `ui::Ui::request_permission` `ui::App::permission` | declare it in Cargo.toml too |
 | Show an image | `ui::Picture` `ui::Node::image` | |
@@ -157,8 +157,8 @@ another crate.
    in `Task::spawn(ui.waker(), ..)`. `Ui` cannot leave the callback.
 2. `ui.open_..`, `request_..` and `start_..` return whether the request was sent.
    Only some have an `App` callback (`request_permission` -> `permission`,
-   `open_document`/`export_document` -> `document`, `pick_images` -> `document`
-   after `Ok` (an `Err` gets no callback), `pick_multiple_images` ->
+   `open_document` -> `document` after `true`, `create_document_from_file` and
+   `pick_images` -> `document` after `Ok` (an `Err` gets no callback), `pick_multiple_images` ->
    `media_picked`, `request_vpn` -> `vpn_permission`). `open_settings` and `request_shared_storage` have none:
    recheck in `App::resume`. `open_shared_file` and `start_foreground` report only
    the bool. Tell the user about `false`.

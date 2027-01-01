@@ -285,6 +285,14 @@ fn mime_filter(mime: &str) -> bool {
     (ty == "*" && sub == "*") || (token(ty) && (sub == "*" || token(sub)))
 }
 
+pub(crate) fn valid_create_document_mime(mime: &str) -> bool {
+    !mime.contains('*') && mime_filter(mime)
+}
+
+pub(crate) fn valid_document_name(name: &str) -> bool {
+    !matches!(name, "" | "." | "..") && !name.contains(['/', '\\', '\0'])
+}
+
 struct PickerIntent<'a> {
     action: &'static str,
     category: Option<&'static str>,
@@ -295,7 +303,11 @@ struct PickerIntent<'a> {
 
 impl<'a> PickerIntent<'a> {
     fn document(mime: &'a str, title: Option<&'a str>) -> Result<Self, Error> {
-        if !mime_filter(mime) {
+        let valid = match title {
+            Some(name) => valid_create_document_mime(mime) && valid_document_name(name),
+            None => mime_filter(mime),
+        };
+        if !valid {
             return Err(Error::InvalidDocumentRequest);
         }
         Ok(Self {
@@ -449,13 +461,6 @@ impl MainThread<'_, '_> {
         suggested_name: &str,
         request_code: u16,
     ) -> Result<(), Error> {
-        if suggested_name.is_empty()
-            || suggested_name.contains(['/', '\\', '\0'])
-            || matches!(suggested_name, "." | "..")
-            || mime.contains('*')
-        {
-            return Err(Error::InvalidDocumentRequest);
-        }
         let picker = PickerIntent::document(mime, Some(suggested_name))?;
         // SAFETY: fixed user-visible picker, not automatic file creation.
         unsafe { self.request_picker(activity, picker, request_code) }
@@ -1560,6 +1565,8 @@ mod tests {
 
     #[test]
     fn photo_picker_filters_stay_separate_from_saf_options() {
+        use super::Error;
+
         for (media, mime) in [
             (VisualMediaType::ImageOnly, Some("image/*")),
             (VisualMediaType::VideoOnly, Some("video/*")),
@@ -1576,6 +1583,11 @@ mod tests {
                 assert_eq!(picker.title, None);
             }
         }
+        for filter in ["*/*", "image/*"] {
+            assert!(PickerIntent::document(filter, None).is_ok());
+            assert!(matches!(PickerIntent::document(filter, Some("photo.jpg")), Err(Error::InvalidDocumentRequest)));
+        }
+        assert!(matches!(PickerIntent::document("image/jpeg", Some("dir/photo.jpg")), Err(Error::InvalidDocumentRequest)));
         for (title, action) in [
             (None, "android.intent.action.OPEN_DOCUMENT"),
             (Some("photo.jpg"), "android.intent.action.CREATE_DOCUMENT"),

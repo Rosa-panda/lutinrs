@@ -239,7 +239,9 @@ impl Platform for Frame<'_, '_> {
     fn open_document(&self, mime: &str) -> bool {
         self.start_request(Request::Open, mime, "")
     }
-    fn export_document(&self, source: &Path, mime: &str, name: &str) -> bool {
+    fn create_document_from_file(
+        &self, source: &Path, mime: &str, name: &str,
+    ) -> std::result::Result<(), crate::ui::UiError> {
         // Below files_dir() symlinks are not followed; any other regular file
         // the app can read (cache, external files, shared storage) is opened
         // as is. Neither path opens a FIFO or device, which could block here.
@@ -249,10 +251,8 @@ impl Platform for Frame<'_, '_> {
         } else {
             crate::native::open_regular(source)
         };
-        let Ok(file) = file else {
-            return false;
-        };
-        self.start_request(Request::Export(file, !private), mime, name)
+        let file = file.map_err(|e| crate::ui::UiError::DocumentSource { kind: e.kind() })?;
+        self.try_start_request(Request::Export(file, !private), mime, name)
     }
     fn edit_text_in(&self, package: &str, label: &str, text: &str) -> bool {
         handoff::fits(text) && self.start_request(Request::Text(text.into()), package, label)
