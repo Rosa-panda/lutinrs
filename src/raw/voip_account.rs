@@ -326,9 +326,9 @@ impl<'env, 'thread> PreparedVoipAccount<'env, 'thread> {
         Ok(value & TRANSACTIONAL != 0)
     }
 
-    /// Explicit app-owned account registration only. The application must
-    /// obtain the user's opt-in before invoking this method. Registration is
-    /// persistent Android state, not a call, and Drop never alters it.
+    /// Register this app's own phone account (`TelecomManager.registerPhoneAccount`).
+    /// Registration is persistent Android state, not a call, and Drop never
+    /// alters it.
     /// # Safety
     /// context must be a live Context from the same app/VM/frame.
     pub unsafe fn register(&self, context: NonNull<c_void>) -> Result<(), VoipAccountError> {

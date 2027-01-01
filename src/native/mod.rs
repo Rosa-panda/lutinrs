@@ -10,7 +10,9 @@ pub use saved_state::NativeSavedState;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 mod atomic_file;
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
-pub use atomic_file::{rename_noreplace, open_directory_beneath, open_regular_beneath, AnchoredDirectory};
+pub use atomic_file::{rename_noreplace, open_directory_beneath, open_regular, open_regular_beneath, AnchoredDirectory};
+#[cfg(target_os = "android")]
+pub(crate) use atomic_file::private_snapshot;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 pub use atomic_file::{
     AppFileLease, AtomicAppFile, AtomicFileCommitError, PublishedAppFileUpdate,

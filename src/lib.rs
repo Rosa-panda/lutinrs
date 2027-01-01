@@ -1,7 +1,14 @@
-//! Generate small Android callback classes in Rust.
+//! Write whole Android apps in Rust: a general-purpose library meant to be
+//! called by AI assistants, for new devices (floor: devices shipping Android
+//! 15 with kernel 6.6+, see the README).
+//!
+//! Start with [`ui::App`] and [`ui_app!`]; background work is [`task::Task`].
+//! `cargo api <purpose>` finds an item, and `llms.txt` / `AGENTS.md` in the
+//! repository map tasks to items.
 //!
 //! The library has no dependencies with default features and can be used by
-//! build scripts on the host. Enable `runtime` for the JNI loading adapter.
+//! build scripts on the host, for example to emit callback classes as DEX.
+//! Enable `runtime` for the jni-rs adapter.
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod audio;

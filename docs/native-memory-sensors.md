@@ -152,8 +152,10 @@ handoff use independently owned non-inheritable descriptors.
 Linux kernels and Android application policies may require explicit
 non-executable memfd creation. LutinRS always requests `MFD_NOEXEC_SEAL`
 and checks `F_SEAL_EXEC` and non-executable mode on adoption. It neither
-retries with executable-capable flags nor changes platform policy. Older
-kernels without the required flags return an error. Use
+retries with executable-capable flags nor changes platform policy. Kernels
+older than Linux 6.3 lack `MFD_NOEXEC_SEAL` and return `io::ErrorKind::Unsupported`
+carrying `native::StrictMemfdUnavailable`; detect it with
+`StrictMemfdUnavailable::find(&error)` (it is never an invalid-argument error). Use
 `SealedAppMemory::probe_support()` when the feature is optional. It checks
 creation and every required seal on an empty private descriptor. A missing
 libc entry point or unsupported creation flags can be reported separately
@@ -495,8 +497,9 @@ and [AOSP reporting modes](https://source.android.com/docs/core/interaction/sens
 Strict memfd creation reports `Unsupported` if the runtime libc has no
 entry point or the kernel rejects the fixed non-executable creation
 flags with an unavailable error. The original native error is retained
-as context. An invalid debug name, permission denial, descriptor limit,
-or failed seal validation is not reclassified as unavailable. Use
+as context and `StrictMemfdUnavailable::find` returns `Some`. An invalid
+debug name, permission denial, descriptor limit, or failed seal validation
+is not reclassified as unavailable (`find` returns `None`). Use
 `probe_support` for the specific libc/kernel result. This never retries
 with weaker flags. A host test substitutes fixed libc responses at the
 library boundary; it is not a run on an old Android kernel. See

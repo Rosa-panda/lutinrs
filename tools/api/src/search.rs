@@ -363,6 +363,14 @@ mod tests {
         Index::load(&crate::default_library()).unwrap()
     }
 
+    /// The exact public path, as `cargo api <path>` lists it first; no suffix
+    /// or case-folded fallback, so a misspelled table entry cannot pass.
+    fn exists_exactly(index: &Index, path: &str) -> bool {
+        normalize_path(path).is_some_and(|wanted| {
+            index.public().any(|(_, i)| i.paths.iter().any(|p| p == wanted))
+        })
+    }
+
     /// The task table is written by hand; renaming an item must not leave it behind.
     #[test]
     fn every_path_in_the_task_table_exists() {
@@ -371,8 +379,45 @@ mod tests {
         assert!(rows.len() > 15);
         for (purpose, paths) in rows {
             for path in paths {
-                assert!(!find(&index, &path).is_empty(), "AGENTS.md, {purpose}: {path} does not exist");
+                let near = find(&index, &path).iter().map(|&id| index.items[id].paths[0].clone()).collect::<Vec<_>>();
+                assert!(exists_exactly(&index, &path), "AGENTS.md, {purpose}: {path} is not an exact public path; close matches: {near:?}");
             }
+        }
+    }
+
+    /// llms.txt is the short index for AI assistants; its Items column must
+    /// name real public paths, exactly as in the AGENTS.md table.
+    #[test]
+    fn every_path_in_llms_txt_exists() {
+        let index = index();
+        let text = fs::read_to_string(index.root.join("llms.txt")).unwrap();
+        let mut checked = 0;
+        for line in text.lines() {
+            let Some(mut cells) = line.strip_prefix('|').map(|l| l.split('|')) else { continue };
+            let purpose = cells.next().unwrap_or_default().trim();
+            for path in cells.next().unwrap_or_default().split('`').skip(1).step_by(2) {
+                assert!(exists_exactly(&index, path), "llms.txt, {purpose}: {path} is not an exact public path");
+                checked += 1;
+            }
+        }
+        assert!(checked > 20, "llms.txt lists only {checked} paths");
+    }
+
+    /// docs/capabilities.md names entry points inline; every Rust path in it
+    /// (`a::B::c` or `macro!`) must be an exact public path.
+    #[test]
+    fn every_path_in_the_capability_list_exists() {
+        let index = index();
+        let text = fs::read_to_string(index.root.join("docs/capabilities.md")).unwrap();
+        let rust_path = |t: &str| {
+            let t = t.trim_end_matches('!');
+            !t.is_empty() && t.split("::").all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        };
+        let paths: Vec<&str> = text.split('`').skip(1).step_by(2)
+            .filter(|t| (t.contains("::") || t.ends_with('!')) && rust_path(t)).collect();
+        assert!(paths.len() > 40, "docs/capabilities.md lists only {} paths", paths.len());
+        for path in paths {
+            assert!(exists_exactly(&index, path), "docs/capabilities.md: {path} is not an exact public path");
         }
     }
 

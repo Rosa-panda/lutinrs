@@ -566,7 +566,8 @@ impl MainThread<'_, '_> {
     /// keep it instead). Assign different stable request codes to independent
     /// notifications; changing only Intent extras does not split identities.
     /// Reusing a code for the same component updates that token's extras,
-    /// including tokens already held by the system. Do not put secrets in it.
+    /// including tokens already held by the system. Android keeps the extras
+    /// with the token.
     ///
     /// Android decides whether and how to deliver a later tap. This does not
     /// start an Activity, request permissions, or implement warm intent routing.

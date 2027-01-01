@@ -286,6 +286,62 @@ pub fn open_regular_beneath(root: &std::path::Path, source: &std::path::Path) ->
     open_beneath(root, source, false)
 }
 
+/// Open any regular file the app can read, following symlinks as `File::open`
+/// does. The path is first pinned with O_PATH, which never opens contents,
+/// so a FIFO, socket or device fails at once instead of blocking the caller
+/// (a FIFO with no writer would hang a plain open). The pinned inode is then
+/// reopened for reading and checked to be the same regular file.
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+pub fn open_regular(source: &std::path::Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let anchored = std::fs::OpenOptions::new().read(true).custom_flags(PATH_ONLY).open(source)?;
+    let metadata = anchored.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected a regular file"));
+    }
+    reopen_anchored_app_file(anchored, &metadata)
+}
+
+/// Copy `input` from its start into a new file in `directory` that has no
+/// name: it is created owner-only, unlinked at once, and read back from 0.
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+pub(crate) fn private_snapshot(input: &File, directory: &std::path::Path) -> io::Result<File> {
+    use std::{io::{Seek, SeekFrom}, os::unix::fs::{FileExt, OpenOptionsExt}, sync::atomic::{AtomicU64, Ordering}};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let path = directory.join(format!(
+        ".lutinrs-export-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed),
+    ));
+    // The length when the copy starts bounds it: a source that keeps growing
+    // does not keep the export going, and one that shrinks fails it.
+    let metadata = input.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "export source is not a regular file"));
+    }
+    let length = metadata.len();
+    let mut copy = std::fs::OpenOptions::new()
+        .read(true).write(true).create_new(true).mode(0o600).open(&path)?;
+    // A copy that kept its name would leave the whole source in the cache.
+    std::fs::remove_file(&path)?;
+    // Positional reads: the caller's file offset is not assumed to be 0.
+    let mut buffer = vec![0; 1 << 16];
+    let mut offset = 0;
+    while offset < length {
+        let want = (length - offset).min(buffer.len() as u64) as usize;
+        let read = match input.read_at(&mut buffer[..want], offset) {
+            Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "export source shrank while it was copied")),
+            Ok(read) => read,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        copy.write_all_at(&buffer[..read], offset)?;
+        offset += read as u64;
+    }
+    copy.seek(SeekFrom::Start(0))?;
+    Ok(copy)
+}
+
 /// As `open_regular_beneath`, but return a directory descriptor (including root).
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
 pub fn open_directory_beneath(
@@ -1576,6 +1632,59 @@ mod tests {
         fs::read_dir(directory).unwrap().all(|entry| {
             !entry.unwrap().file_name().to_string_lossy().starts_with("LutinRS-recovery-")
         })
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn open_regular_follows_links_and_rejects_fifos_without_blocking() {
+        let (root, _cleanup) = anchored_fixture("open-regular");
+        fs::write(root.join("file"), b"data").unwrap();
+        std::os::unix::fs::symlink(root.join("file"), root.join("link")).unwrap();
+        let fifo = std::ffi::CString::new(root.join("fifo").as_os_str().as_bytes()).unwrap();
+        extern "C" { fn mkfifo(path: *const std::ffi::c_char, mode: u32) -> i32; }
+        // SAFETY: a valid NUL-terminated path; mkfifo only creates the node.
+        assert_eq!(unsafe { mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let mut text = String::new();
+        open_regular(&root.join("link")).unwrap().read_to_string(&mut text).unwrap();
+        assert_eq!(text, "data");
+        // A plain open of a FIFO with no writer would block this test forever.
+        assert_eq!(open_regular(&root.join("fifo")).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(open_regular(&root).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn a_private_snapshot_survives_truncating_its_source() {
+        let (root, _cleanup) = anchored_fixture("snapshot");
+        let bytes: Vec<u8> = (0..200_000u32).map(|i| i as u8).collect();
+        fs::write(root.join("source"), &bytes).unwrap();
+        let mut source = open_regular(&root.join("source")).unwrap();
+        source.read_exact(&mut [0; 7]).unwrap(); // the offset is not 0
+        let mut copy = private_snapshot(&source, &root).unwrap();
+        // What "wt" on the same file does to the original.
+        fs::OpenOptions::new().write(true).truncate(true).open(root.join("source")).unwrap();
+        let mut read = Vec::new();
+        copy.read_to_end(&mut read).unwrap();
+        assert_eq!(read, bytes);
+        let left: Vec<_> = fs::read_dir(&root).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left, ["source"], "the copy has no name");
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn a_private_snapshot_takes_only_regular_files() {
+        let (root, _cleanup) = anchored_fixture("snapshot-kind");
+        fs::create_dir(root.join("folder")).unwrap();
+        let folder = File::open(root.join("folder")).unwrap();
+        assert_eq!(private_snapshot(&folder, &root).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        fs::write(root.join("empty"), b"").unwrap();
+        let mut copy = private_snapshot(&open_regular(&root.join("empty")).unwrap(), &root).unwrap();
+        let mut read = Vec::new();
+        copy.read_to_end(&mut read).unwrap();
+        assert!(read.is_empty());
+        let mut left: Vec<_> = fs::read_dir(&root).unwrap().map(|e| e.unwrap().file_name()).collect();
+        left.sort();
+        assert_eq!(left, ["empty", "folder"], "no copy is left behind");
     }
 
     #[cfg(all(target_os = "linux", target_env = "gnu"))]

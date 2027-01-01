@@ -240,10 +240,19 @@ impl Platform for Frame<'_, '_> {
         self.start_request(Request::Open, mime, "")
     }
     fn export_document(&self, source: &Path, mime: &str, name: &str) -> bool {
-        let Ok(file) = crate::native::open_regular_beneath(self.files_dir(), source) else {
+        // Below files_dir() symlinks are not followed; any other regular file
+        // the app can read (cache, external files, shared storage) is opened
+        // as is. Neither path opens a FIFO or device, which could block here.
+        let private = source.starts_with(self.files_dir());
+        let file = if private {
+            crate::native::open_regular_beneath(self.files_dir(), source)
+        } else {
+            crate::native::open_regular(source)
+        };
+        let Ok(file) = file else {
             return false;
         };
-        self.start_request(Request::Export(file), mime, name)
+        self.start_request(Request::Export(file, !private), mime, name)
     }
     fn edit_text_in(&self, package: &str, label: &str, text: &str) -> bool {
         handoff::fits(text) && self.start_request(Request::Text(text.into()), package, label)
@@ -258,8 +267,7 @@ impl Platform for Frame<'_, '_> {
         handoff::fits(text) && self.answer_text(text).map_err(|e| report(self.j.0, &e)).is_ok()
     }
     fn open_settings(&self, action: &str) -> bool {
-        action.starts_with("android.settings.")
-            && self.settings_screen(action).map_err(|e| report(self.j.0, &e)).is_ok()
+        !action.is_empty() && self.settings_screen(action).map_err(|e| report(self.j.0, &e)).is_ok()
     }
     fn notifier(&self) -> crate::ui::Notifier {
         self.poster().map_err(|e| report(self.j.0, &e)).unwrap_or_default()

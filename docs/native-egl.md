@@ -66,7 +66,7 @@ after readiness, because readiness alone does not establish success. The
 same typed fence is used for CPU unlock and compositor retirement when
 those APIs provide a descriptor.
 
-API33+ also exposes a one-shot preferred frame timeline (vsync identity, expected presentation and deadline) through the direct NDK callback. The callback validates its preferred index, copies only these scalars before platform data becomes invalid, and uses the same single generation slot. Timeline values are scheduling predictions, not measured frame rates. The app can explicitly fall back to timestamp-only mode on older releases.
+API33+ also exposes a one-shot preferred frame timeline (vsync identity, expected presentation and deadline) through the direct NDK callback. The callback validates its preferred index, copies only these scalars before platform data becomes invalid, and uses the same single generation slot. Timeline values are scheduling predictions, not measured frame rates. Releases below API 33 are outside the target devices (README, Devices).
 
 For app-produced `NativeSyncFence` values, `enqueue_sync_wait` queues a
 GPU-side dependency via [EGL_KHR_wait_sync](https://registry.khronos.org/EGL/extensions/KHR/EGL_KHR_wait_sync.txt)

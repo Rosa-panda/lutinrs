@@ -136,7 +136,7 @@ pub fn native_trace_enabled() -> bool {
 
 /// Execute a synchronous operation, optionally recording its scope in Android
 /// system traces. Takes a static label, performs no allocation, and does not
-/// start a recording or request permissions. Use fixed labels without secrets.
+/// start a recording or request permissions. Labels appear verbatim in traces.
 ///
 /// The operation always runs, including when tracing is disabled or the label
 /// is empty, longer than 127 bytes, or contains a reserved delimiter/control

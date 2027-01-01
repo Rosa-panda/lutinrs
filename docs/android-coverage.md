@@ -641,12 +641,17 @@ only its isolated preference file.
 The main-thread guard can query the app's ordinary notification policy,
 ensure a named channel with a normal initial importance, submit a simple
 text notification with an app-owned resource icon, and cancel that app's
-individual ID. Android's POST_NOTIFICATIONS permission is checked on
-modern APIs, as is the user's app notification setting. The bridge does
-not request permission implicitly, override channel settings or DND,
-use full-screen notifications, access other notifications, install
-listeners, or send anything externally. Content uses private lockscreen
-visibility; actual display remains Android's decision.
+individual ID. Android checks POST_NOTIFICATIONS (API 33+) and the user's
+app notification setting. Content uses private lockscreen visibility; actual
+display remains Android's decision. Not implemented yet: full-screen
+notifications, reading other apps' notifications and notification listeners.
+
+`ui::Ui::notify` / `ui::Notifier::notify` derive the tap token's request code
+from the notification id, so each id has its own token and the same id
+replaces it. Tapped notifications are auto-cancelled; set
+`TextNotificationPresentation::keep_after_tap` to keep them, which also drops
+`FLAG_ONE_SHOT` so later taps still open the app. The channel id is the
+channel name; `"messages"` (any case) keeps the original `messages` id.
 
 [Android notification channels](https://developer.android.com/develop/ui/views/notifications/channels),
 [notification permission](https://developer.android.com/develop/ui/views/notifications/notification-permission)
@@ -1092,8 +1097,8 @@ code: extras alone do not identify distinct
 [PendingIntents](https://developer.android.com/reference/android/app/PendingIntent).
 Reusing a code on the same component deliberately replaces the extras
 of that token. This uses Android's creator-update semantics and is not
-a mechanism for changing anyone else's token. Never put secrets in the
-extra data. A denied notification never prepares a token.
+a mechanism for changing anyone else's token. Android keeps the extras
+with the token. A denied notification never prepares a token.
 
 The host fixture verifies unique request-code behavior, update semantics
 and fixed flags. On API 35, the disposable app's own notification ledger

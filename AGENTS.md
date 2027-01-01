@@ -1,9 +1,14 @@
 # LutinRS
 
-Write Android applications entirely in Rust: UI, background tasks, file picking,
-permissions, foreground services, VPN, audio, video, sensors, networking. No Java,
-Kotlin or XML layouts. The crate is `lutin-android-bridge`, imported as
-`lutin_android_bridge`.
+A general-purpose Android library for AI assistants to call: write the whole app
+in Rust (UI, background tasks, file picking, permissions, foreground services,
+VPN, audio, video, sensors, networking) and reuse it instead of rewriting the
+platform layer. No Java, Kotlin or XML layouts. The crate is
+`lutin-android-bridge`, imported as `lutin_android_bridge`.
+
+Target devices (decided, see README): shipped with Android 15 (API 35) and kernel
+6.6+. No fallback paths for older devices. [llms.txt](llms.txt) is the short
+index; [docs/capabilities.md](docs/capabilities.md) says what is tested.
 
 This library is not in your training data. **Look items up before writing code;
 do not guess names, and do not read the source or `docs/` end to end.**
@@ -71,7 +76,7 @@ another crate.
 | Choose a photo or video from the gallery, Android Photo Picker | `ui::Ui::pick_images` `ui::VisualMediaType` `ui::App::document` | API 33+, single selection, no storage permission; handle `ui::UiError` before waiting for a result |
 | Pick multiple photos or videos in order, batch import | `ui::Ui::pick_multiple_images` `ui::App::media_picked` `ui::PickedMedia::open` | API 35+, no storage permission; open each item on a worker, even if only one was selected |
 | Pick a file, open a document | `ui::Ui::open_document` `ui::App::document` `native::DocumentImport` | may be a pipe; read it on a worker |
-| Export, save a file where the user wants | `ui::Ui::export_document` | write it under `files_dir()` first |
+| Export, save a file where the user wants | `ui::Ui::export_document` | write it under `files_dir()` first; another path is copied once more before the save, in case the user picks that same file |
 | Save app data, private directory | `ui::Ui::files_dir` `native::AtomicAppFile` | |
 | Request a permission | `ui::Ui::request_permission` `ui::App::permission` | declare it in Cargo.toml too |
 | Show an image | `ui::Picture` `ui::Node::image` | |
@@ -111,21 +116,21 @@ another crate.
 | Record video, camera | `native::CameraRecording` | feature `media-codec`, `CAMERA` |
 | Encode audio or video, write MP4 | `native::AvcMp4Muxer` `native::AacMp4Muxer` | feature `media-codec` |
 | Scan directories, find duplicate files | `native::inventory_files` `native::analyze_files` | |
-| Manage all shared storage | `ui::Ui::shared_storage` `ui::Ui::request_shared_storage` | file managers only |
+| Manage all shared storage | `ui::Ui::shared_storage` `ui::Ui::request_shared_storage` | `MANAGE_EXTERNAL_STORAGE`; the user allows it in system settings |
 | Open a file in another app | `ui::Ui::open_shared_file` | |
 | Installed apps and icons | `ui::Ui::installed_apps` `ui::Node::app_icon` | `query_all_packages = true` |
 | Current network and Wi-Fi changes | `network::current` `network::watch` | `ACCESS_NETWORK_STATE`, optionally `ACCESS_WIFI_STATE` |
 | Which interface is the hotspot, USB or Bluetooth tethering | `network::shared_interfaces` | no permission; empty when off |
 | List local interfaces, IP prefixes and MTU | `native::network_interfaces` `native::NetworkInterface` | feature `socket-io`, Android API 26+, worker thread |
 | Device, mobile and own-app traffic counters and rates | `network::traffic` `network::TrafficSnapshot::delta_since` | `None` is not zero; compare consecutive readings |
-| Send a UTF-8 text or JSON HTTPS POST | `network::post_https` `network::PostResponse` | one explicit write on a worker, `INTERNET`; no retry |
-| Review selected debug request and response bodies between cooperating local apps | `native::body_review::ReviewDesk` `native::body_review::review` | Android/Linux, temporary pairing, client calls on a worker |
+| Send an HTTPS POST, JSON, form or text | `network::post_https` `network::PostResponse` | any media type, on a worker, `INTERNET`; no custom headers yet |
+| Review and edit request and response bodies between two local apps | `native::body_review::ReviewDesk` `native::body_review::review` | Android/Linux, pairing code, client calls on a worker |
 | Ask before allowing a local VPN connection | `native::tun_relay::Route::ask` `native::tun_relay::PendingRoute` | inside `RelayHost::route`, return promptly and answer once |
 | Let the user decide first, then block, relay or handle the connection yourself | `native::tun_relay::Route::ask_with` | as `ask`, with the route used when allowed |
 | Handle an app's TCP connection in process, man-in-the-middle proxy, rewrite bytes | `native::tun_relay::Route::serve` `native::tun_relay::ServedConnection` | the connection arrives as a Unix stream on your worker |
 | Handle an app's UDP flow in process, local DNS or QUIC server, UDP proxy | `native::tun_relay::Route::serve_datagrams` | one `read` or `write` per datagram; close it to make the port unreachable |
 | Run your own TLS 1.3 handshake, QUIC or DTLS: sign as the server, verify the server's certificate and signature | `tls::Identity::sign` `tls::ServerProof::verify` | worker thread; trust and host name as in `tls::connect` |
-| TLS client or server over any socket, SNI, ALPN | `tls::connect` `tls::accept` `tls::TlsStream` | worker thread; platform TLS, no dependencies |
+| TLS client or server over any socket, SNI, ALPN | `tls::connect` `tls::accept` `tls::TlsStream` | worker thread; platform TLS; `read` gives 0 only after `close_notify`, a bare EOF is `UnexpectedEof` |
 | Create a debugging CA and sign host certificates, decrypt HTTPS | `tls::Authority` `tls::Identity` | the user installs the CA; apps must trust user certificates |
 | Plain blocking TCP connection that bypasses the VPN | `native::net_probe::Probe::connect_tcp` | feature `socket-io`, `INTERNET` |
 | Send text to another app for editing and get it back | `ui::Ui::edit_text_in` `ui::App::text_edited` | result arrives in `text_edited` |
@@ -150,7 +155,12 @@ another crate.
 1. Every `App` callback runs on the main thread. Files, sockets and computation go
    in `Task::spawn(ui.waker(), ..)`. `Ui` cannot leave the callback.
 2. `ui.open_..`, `request_..` and `start_..` return whether the request was sent.
-   The outcome arrives in an `App` callback. Tell the user about `false`.
+   Only some have an `App` callback (`request_permission` -> `permission`,
+   `open_document`/`export_document` -> `document`, `pick_images` -> `document`
+   after `Ok` (an `Err` gets no callback), `pick_multiple_images` ->
+   `media_picked`, `request_vpn` -> `vpn_permission`). `open_settings` and `request_shared_storage` have none:
+   recheck in `App::resume`. `open_shared_file` and `start_foreground` report only
+   the bool. Tell the user about `false`.
 3. Update your state first. Return `Update::Rebuild` to reconcile `view()`, or
    call `ui.set_text`, `ui.list_changed` or `ui.set_canvas` for a local update
    and return `Update::None`. The next rebuild uses your state again. Exception:
@@ -170,7 +180,11 @@ another crate.
 
 ## Changing the library itself
 
-- The library is Rust and assembly only, without dependencies. Tools may differ.
+- The library is Rust only. It has no dependencies by default; the optional
+  `runtime` feature adds `jni` 0.22. Tools under `tools/` have their own.
+- New devices only: do not add fallback paths for older Android or kernels.
+  Where a device lacks something, return an error that says so, distinct from
+  a bad argument.
 - The user and the lead decide the scope. Do not add restrictions of your own
   ("not supported", "loopback only"); state real technical limits with the reason.
 - A signature should explain itself: named structs or enums for options, errors
@@ -179,4 +193,5 @@ another crate.
   permissions and Cargo.toml keys; `cargo api` picks them up. Add everyday words
   with `#[doc(alias = "...")]`.
 - Add a row to the table above for a new capability; the search uses it, and a
-  test checks that the paths exist. Verify with `cargo test --workspace --all-features`.
+  test checks that the paths exist exactly. Add it to `llms.txt` and
+  `docs/capabilities.md` too. Verify with `cargo test --workspace --all-features`.

@@ -46,8 +46,10 @@ pub enum Error {
     /// IDN conversion would change or discard input. Supply the exact ASCII A-label instead.
     AmbiguousIdn,
     InvalidUrl,
-    /// POST accepts only the bare media types `text/plain` and `application/json`.
+    /// The media type is empty, has no `/`, or contains control characters
+    /// such as CR or LF, which would end the header line.
     InvalidContentType,
+    /// Not returned since HTTPS calls may overlap; kept so matches still compile.
     Busy,
     Canceled,
     Timeout,
@@ -74,7 +76,9 @@ impl std::fmt::Display for Error {
             Self::InvalidUrl => f.write_str(
                 "Supply one absolute ASCII https:// URL without credentials, fragments or spaces; percent-encode the path and query",
             ),
-            Self::InvalidContentType => f.write_str("Use text/plain or application/json without parameters"),
+            Self::InvalidContentType => f.write_str(
+                "Supply a media type like application/json or text/plain; charset=utf-8, without control characters or line breaks",
+            ),
             Self::Busy => f.write_str("Wait for the active HTTPS request to finish or cancel it"),
             Self::Canceled => f.write_str("HTTPS request canceled"),
             Self::Timeout => f.write_str("HTTPS request timed out"),
@@ -771,7 +775,7 @@ fn https_parts(url: &str) -> Result<(&str, u16, &str, &str)> {
 /// `ui_app!`). Supply an absolute ASCII URL of at most 8192 bytes with a DNS
 /// name (IDNs as A-labels), IPv4 or bracketed IPv6, optional port, and a
 /// percent-encoded path/query. No userinfo or fragments. Queries are sent as
-/// supplied and included in the report; do not put secrets in them.
+/// supplied and are included in the returned report.
 ///
 /// Uses Android's TLS trust and HTTPS host checks before sending a direct
 /// HTTP/1.1 GET. No cookies, authentication, redirects, retries, caching or
@@ -779,8 +783,8 @@ fn https_parts(url: &str) -> Result<(&str, u16, &str, &str)> {
 /// read ahead). `Download` discards up to [`WEB_BYTE_LIMIT`] payload bytes;
 /// transfer framing is bounded separately. No content decoding is performed.
 ///
-/// One HTTPS operation at a time, shared with [`post_https`]; overlapping
-/// calls return [`Error::Busy`]. Set `cancel`
+/// Calls may run in parallel on several workers, each with its own
+/// connection. Set `cancel`
 /// (e.g. `TaskContext::cancel_flag`) to stop with [`Error::Canceled`]. The
 /// [`WEB_TIME_LIMIT`] deadline covers setup and sampling. Android DNS may
 /// return later; no connection is started after cancellation or expiry.
@@ -813,24 +817,25 @@ pub fn check_https(url: &str, mode: WebMode, cancel: &AtomicBool) -> Result<WebR
     }
 }
 
-/// Send one explicitly confirmed, app-authored POST on a worker thread
-/// (Android `ui_app!`, INTERNET). The URL uses the strict [`https_endpoint`]
-/// rules. The only media types are `text/plain` and `application/json` without
-/// parameters. Supply the final bytes: no serialization, newline conversion or
-/// logging. Content-Length is the byte count, including for an empty body.
+/// Send one POST on a worker thread (Android `ui_app!`, INTERNET). The URL
+/// uses the [`https_endpoint`] rules. `content_type` is any media type, with
+/// parameters if needed (`application/json`, `text/plain; charset=utf-8`,
+/// `application/x-www-form-urlencoded`); it is sent as given. Supply the final
+/// bytes: no serialization, newline conversion or logging. Content-Length is
+/// the byte count, including for an empty body.
 ///
 /// A direct JSSE connection verifies the server certificate and hostname
-/// before sending. No caller-supplied headers, cookies, credentials, redirects,
-/// retries or proxies. A redirect is returned as a response, never followed.
-/// Do not include secrets in the URL. The server may already have processed
-/// the request on cancellation, timeout or read failure; do not retry blindly.
+/// before sending. Not implemented yet: other headers, cookies, credentials,
+/// following redirects, retries and proxies. A redirect is returned as a
+/// response. The server may already have processed the request on
+/// cancellation, timeout or read failure, so a retry may repeat it.
 ///
 /// Request and response bodies are each limited to 1 MiB. Fixed-length,
 /// chunked and EOF-delimited responses are supported. Unsupported encodings,
 /// ambiguous framing, incomplete bodies and limit violations return errors,
 /// not partial data. Headers are limited to 64 KiB, chunk metadata to 256 KiB
-/// and individual lines to 16 KiB. Shares [`check_https`]'s single in-flight
-/// slot, cancellation flag semantics and [`WEB_TIME_LIMIT`] including setup.
+/// and individual lines to 16 KiB. Same parallelism, cancellation flag
+/// semantics and [`WEB_TIME_LIMIT`] (including setup) as [`check_https`].
 /// ```no_run
 /// use lutin_android_bridge::network;
 /// use std::sync::atomic::AtomicBool;
@@ -852,15 +857,7 @@ pub fn post_https(
     if body.len() > POST_BODY_LIMIT {
         return Err(Error::Limit("POST request body (1 MiB)"));
     }
-    // Only constants go on the wire. Never interpolate caller-controlled
-    // media type parameters, whitespace or extra header lines.
-    let media = if content_type.eq_ignore_ascii_case("text/plain") {
-        "text/plain"
-    } else if content_type.eq_ignore_ascii_case("application/json") {
-        "application/json"
-    } else {
-        return Err(Error::InvalidContentType);
-    };
+    let media = media_type(content_type)?;
     let (host, port, authority, resource) = https_parts(url)?;
     #[cfg(target_os = "android")]
     {
@@ -880,9 +877,30 @@ pub fn post_https(
     }
 }
 
+/// A header value that stays one header: `type/subtype` plus optional
+/// parameters, no control characters (CR, LF, NUL) and no non-ASCII bytes.
+fn media_type(value: &str) -> Result<&str> {
+    let value = value.trim_matches([' ', '\t']);
+    let essence = value.split(';').next().unwrap_or("").trim_end_matches([' ', '\t']);
+    let token = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_graphic() && !b"()<>@,;:\\\"/[]?={}".contains(&b));
+    let valid = essence.split_once('/').is_some_and(|(kind, sub)| token(kind) && token(sub))
+        && value.bytes().all(|b| b == b'\t' || (b' '..=b'~').contains(&b));
+    if valid { Ok(value) } else { Err(Error::InvalidContentType) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn post_accepts_any_well_formed_media_type_and_refuses_header_breaks() {
+        for ok in ["application/json", "TEXT/PLAIN", "text/plain; charset=utf-8", "application/x-www-form-urlencoded", "application/vnd.api+json", " image/png "] {
+            assert!(media_type(ok).is_ok(), "{ok}");
+        }
+        for bad in ["", "json", "/json", "text/", "text/plain\r\nX-Evil: 1", "text/plain\n", "a b/c", "text/plain\0", "text/плейн"] {
+            assert!(matches!(media_type(bad), Err(Error::InvalidContentType)), "{bad:?}");
+        }
+    }
 
     #[test]
     fn inspect_tls_refuses_numeric_aliases_like_check_https() {

@@ -1,4 +1,4 @@
-//! Foreground clipboard operations for explicit app UI actions.
+//! Clipboard operations (`ClipboardManager`): copy and paste plain text, paste images.
 //! No listener, background polling, coercion, provider or URI resolution.
 use super::super::{Env, Error, JValue, OwnedRef};
 use super::{
@@ -208,8 +208,8 @@ pub(super) fn content_uri_shape(text: &str) -> bool {
 }
 
 impl MainThread<'_, '_> {
-    /// Read only the first content URI from the current clip when the
-    /// user explicitly pastes an image. Checks the MIME metadata from the
+    /// Read the first content URI from the current clip, for pasting an
+    /// image. Checks the MIME metadata from the
     /// same returned ClipData before touching any item. A known copy time
     /// from `offer` may reject stale data; equality is not identity.
     ///
@@ -220,7 +220,7 @@ impl MainThread<'_, '_> {
     ///
     /// # Safety
     /// `context` must be a live foreground app Context in this JNI frame.
-    /// Call only for an explicit user paste of image content.
+    /// Android 10+ lets only the focused app or the default IME read the clipboard.
     pub unsafe fn paste_image_content_uri(
         &self,
         context: NonNull<c_void>,
@@ -307,35 +307,33 @@ impl MainThread<'_, '_> {
         image_description(env, &description)
     }
 
-    /// Copy plain text when the person explicitly invokes an app copy action.
-    /// Android owns the clipboard and its access/visibility policy. Do not
-    /// use this to copy secrets automatically or log the provided text.
+    /// Copy plain text (`ClipboardManager.setPrimaryClip`). Android owns the
+    /// clipboard and its access/visibility policy. The text is not logged.
     /// # Safety
-    /// context is a live foreground app Context usable in this frame. The
-    /// app must have an appropriate user-initiated copy action.
+    /// context is a live app Context usable in this frame.
     pub unsafe fn copy_plain_text(
         &self,
         context: NonNull<c_void>,
         label: &str,
         text: &str,
     ) -> Result<(), Error> {
-        // SAFETY: same foreground Context and explicit action contract.
+        // SAFETY: same live Context contract.
         unsafe { self.copy_plain_text_inner(context, label, text, false) }
     }
 
     /// Copy plain text with Android's optional sensitive-preview hint.
     /// This neither encrypts nor protects access to the clipboard. The OS
-    /// and receiving apps decide whether to honor the display hint. Use a
-    /// non-sensitive label and do not use this to copy text automatically.
+    /// and receiving apps decide whether to honor the display hint; the label
+    /// is shown as given.
     /// # Safety
-    /// Same foreground Context and explicit action as [Self::copy_plain_text].
+    /// Same Context as [Self::copy_plain_text].
     pub unsafe fn copy_plain_text_with_sensitive_hint(
         &self,
         context: NonNull<c_void>,
         label: &str,
         text: &str,
     ) -> Result<(), Error> {
-        // SAFETY: same foreground Context and explicit action contract.
+        // SAFETY: same live Context contract.
         unsafe { self.copy_plain_text_inner(context, label, text, true) }
     }
 
@@ -426,19 +424,18 @@ impl MainThread<'_, '_> {
         }
     }
 
-    /// Read only the first existing plain-text item during an explicit paste
-    /// action. None on missing/inaccessible clipboard or non-text item.
+    /// Read the first existing plain-text item. None on missing/inaccessible
+    /// clipboard or non-text item; Android 10+ returns nothing unless the app
+    /// has focus or is the default IME.
     ///
-    /// This never coerces other clip types, opens content providers, reads
-    /// URIs/Intents, listens for changes, or bypasses foreground policy.
+    /// Other clip types are not coerced, content providers are not opened.
     /// # Safety
-    /// context is a live foreground app Context in this frame; the app must
-    /// call this only for the person's explicit paste action.
+    /// context is a live app Context in this frame.
     pub unsafe fn paste_plain_text(
         &self,
         context: NonNull<c_void>,
     ) -> Result<Option<String>, Error> {
-        // SAFETY: this wrapper has the same foreground and explicit-paste contract.
+        // SAFETY: this wrapper has the same live Context contract.
         unsafe { self.paste_plain_text_bounded(context, usize::MAX) }
     }
 
@@ -450,8 +447,7 @@ impl MainThread<'_, '_> {
     /// it to String, then recheck the returned String before copying. The
     /// budget does not constrain Android's clipboard transport.
     /// # Safety
-    /// Same foreground Context and explicit-paste requirements as
-    /// [Self::paste_plain_text]. Does not open a content provider or coerce text.
+    /// Same live Context as [Self::paste_plain_text]. Does not open a content provider or coerce text.
     pub unsafe fn paste_plain_text_bounded(
         &self,
         context: NonNull<c_void>,

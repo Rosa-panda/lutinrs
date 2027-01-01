@@ -1,0 +1,132 @@
+# Target capability checklist
+
+The Android capabilities an ordinary new app commonly uses: whether LutinRS has them, whether they are tested, and which to add first. This is not a spec,
+only current state and priority; after adding a capability, change one row. Checked against commit 2f89a66.
+
+Statuses:
+
+- **Done, tested**: has runtime evidence, with where it was tested. "Emulator" means receipts from `.github/workflows/android-emulator.yml`
+  on an x86_64 API 35 emulator (the `lutinrs_*=verified` / `LutinRS verified ...` markers in `tools/validation/check-*.sh` and `tools/validation/art/check-*.sh`),
+  which runs only on PRs; "host" means `cargo test`.
+- **Done, not on a device**: the code exists, but has only been compiled or has only a few host tests; no runtime receipt.
+- **Missing**: no ready-made entry point (being able to call JNI yourself through `raw::Env` does not count).
+
+**Nothing has been tested on a physical device.** The device range is in the README's Devices section (decided: ships with Android 15 + kernel 6.6+). Layering, naming, errors and the feature plan are in [architecture.md](architecture.md).
+
+Priority means "how often an AI building an ordinary new app needs it": P0 almost every app needs it, P1 common, P2 specific kinds of app.
+
+Also note: the `ui` layer (`ui_app!`, `ui::Ui::*`) currently has **no emulator run at all**; CI runs only `examples/runnable`
+(which uses `raw` / `native` directly) and some test fixtures. For capabilities in the tables below whose "lower layer is tested", the `ui::Ui` entry point still counts as not on a device.
+
+## UI and interaction
+
+| Capability | Status | Entry points | Evidence | Priority |
+|---|---|---|---|---|
+| Declarative UI, buttons, lists, canvas | Done, not on a device | `ui::App` `ui::Node` `ui_app!` | Host: a few tests in `src/ui.rs`; no emulator | P0 |
+| Text input, keyboard types | Done, not on a device | `ui::Node::edit` `ui::Node::input_type` | No runtime evidence | P0 |
+| Lifecycle, configuration changes (rotation, locale) | Done, tested (native entry point) | `ui::App::pause` `ui::App::configuration_changed` `native::NativeActivityHandler` | Emulator: `check-native-core-emulator.sh` (launch, exit code, saved state), `check-emulator-callback.sh` (Activity replacement) | P0 |
+| Back key, predictive back | Done, tested (lower layer) | `ui::App::back` `raw::android::AppBackRegistration` | Emulator: `art/check-predictive-gesture.sh` | P0 |
+| Edge-to-edge, system bar insets (target 35 enforces edge-to-edge) | Done, tested (reading) | `ui` root node avoids them automatically; `raw` reads WindowInsets | Emulator: `lutinrs_borrowed_window_insets` | P0 |
+| Dark mode | Done, not on a device | `ui::Ui::dark_mode` | None | P1 |
+| Font scaling, dp/sp | Done, not on a device | `ui::Ui::font_scale` `ui::Ui::sp_to_dp` | None | P1 |
+| Localization (app language, string resources) | Done, tested (reading) | `raw::Env::app_selected_locales` `raw::Env::app_string_resource` | Emulator: runnable receipt | P1 |
+| Accessibility (content descriptions) | Done, not on a device | `ui::Node::description` | None; TalkBack not tested | P1 |
+| Haptic feedback | Done, tested (capability query) | `ui::Ui::haptic` | Emulator: `lutinrs_haptic_effect_support` | P2 |
+| Home screen widgets, shortcuts, Quick Settings tiles | Missing | — | — | P2 |
+| WebView | Missing | — | — | P1 |
+| Maps | Missing (needs a third-party SDK) | — | — | P2 |
+
+## Permissions, notifications, background
+
+| Capability | Status | Entry points | Evidence | Priority |
+|---|---|---|---|---|
+| Runtime permissions | Done, tested (lower layer) | `ui::Ui::request_permission` `ui::App::permission` `raw::Env::self_permission` | Emulator: `lutinrs_permission_full_code`, photo permission receipt | P0 |
+| Notifications (post, replace, cancel, tap) | Done, tested (lower layer) | `ui::Ui::notify` `ui::Ui::notifier` | Emulator: `art/check-notification-ledger.sh` | P0 |
+| Background thread tasks, progress, cancellation | Done, tested | `task::Task` | Host: 7 tests in `src/task.rs` | P0 |
+| Foreground service | Done, not on a device | `ui::Ui::start_foreground` `ui::foreground::Session` | None | P1 |
+| Scheduled jobs (WorkManager / JobScheduler equivalent) | Missing (can only query the pending reason of an existing job) | `raw::Env::app_job_pending_reason` | — | P1 |
+| Alarms, exact timing (AlarmManager) | Missing | — | — | P1 |
+| Start on boot (BOOT_COMPLETED) | Missing (a receiver can be declared yourself with `manifest_class`) | — | — | P2 |
+| Push (FCM) | Missing (depends on Google Play services) | — | — | P2 |
+
+## Files, storage, sharing
+
+| Capability | Status | Entry points | Evidence | Priority |
+|---|---|---|---|---|
+| Pick a file, open a document, document tree | Done, tested (lower layer) | `ui::Ui::open_document` `ui::App::document` `raw::Env::stage_selected_document_import` | Emulator: `art/check-system-document-tree.sh` (real DocumentsUI), `art/check-persisted-document.sh` | P0 |
+| Save as (CREATE_DOCUMENT) | Done, tested (lower layer) | `ui::Ui::export_document` `raw::Env::write_created_document` | Emulator: `lutinrs_document_file_range_save` | P0 |
+| System photo picker (Photo Picker) | Done, tested (single selection) | `ui::Ui::pick_images` `ui::VisualMediaType` `ui::App::document` | Emulator (local API 35 x86_64, external app, not a CI receipt): image, video and image-and-video filters; cancel and reopen; a second request while one is pending; restart recovery | P0 |
+| Ordered multiple selection (Photo Picker) | Done, tested | `ui::Ui::pick_multiple_images` `ui::App::media_picked` `ui::MediaPickerEvent` `ui::PickedMedia::open` | Emulator (local API 35 x86_64, new app without default features, not a CI receipt): device limit 100; 1 and 101 rejected at once with `InvalidMediaLimit` without taking the request; cancel and reopen; one item still arrives in `media_picked`; three mixed items read in selection order; `open` on the main thread refused with `WouldBlock` | P1 |
+| Gallery reading, partial access, thumbnails, save to gallery | Done, tested | `raw::Env::visible_visual_media_page` `raw::Env::publish_gallery_image` | Emulator: `art/check-photo-reselection.sh`, `art/check-photo-owner.sh`, `art/check-gallery-sharesheet.sh` | P1 |
+| Private files, atomic save | Done, tested | `ui::Ui::files_dir` `native::AtomicAppFile` | Emulator: runnable atomic publish receipt | P0 |
+| Key-value preferences | Done, tested (lower layer) | `ui::Ui::preference` `raw::android::AppPreferences` | Emulator: runnable "app-private preferences" | P0 |
+| Database | Missing (crates such as rusqlite can be used directly) | — | — | P1 |
+| Clipboard | Done, tested (lower layer) | `ui::Ui::try_copy` `ui::Ui::paste` | Emulator: `lutinrs_clipboard_*` | P0 |
+| Share out | Done, tested (images); text not tested | `ui::Ui::share_text` `raw::Env::publish_gallery_image` | Emulator: `art/check-gallery-sharesheet.sh` | P0 |
+| Receive shares, text selection menu | Done, tested (images) | `ui::Ui::incoming_text` `raw::android::IncomingImageShare` | Emulator: `lutinrs_incoming_image_result` | P1 |
+| Open other apps, deep links, reading the Intent | Partial: can read the Intent and open files with another app; no https app link declaration | `raw::Env::activity_intent` `ui::Ui::open_shared_file` | Emulator: runnable Intent receipt | P1 |
+
+## Network
+
+| Capability | Status | Entry points | Evidence | Priority |
+|---|---|---|---|---|
+| Network state, changes | Done, tested (lower layer) | `network::current` `network::watch` | Emulator: `art/check-network-delivery.sh` | P0 |
+| General HTTP client (any method, request headers, auth, downloads) | **Missing**: only text/JSON POST (no request headers) and a GET check | `network::post_https` `network::check_https` | No runtime evidence | P0 |
+| TLS | Done, not on a device | `tls::connect` `tls::accept` | Host: 3 tests in `src/tls` (including UnexpectedEof when close_notify is missing) | P1 |
+| Network diagnostics, VPN, packet capture, root | Done, not on a device (VPN entry point); UDP part tested | `native::net_probe` `native::tun_relay` `ui::Ui::start_vpn` `native::root` | Emulator: UDP receipt; VPN none | P2 |
+| VPN DNS through the tunnel | Done, not on a device | `ui::VpnOptions::TUNNEL_DNS` `ui::vpn::tunnel_dns_target` `ui::TunnelNetwork::upstream_dns` | Host tests only | P2 |
+
+## Media and hardware
+
+| Capability | Status | Entry points | Evidence | Priority |
+|---|---|---|---|---|
+| Image decoding, encoding, display | Done, tested | `native::NativeImageDecoder` `ui::Picture` | Emulator: runnable PNG/JPEG/WebP/GIF receipt | P0 |
+| Audio playback (PCM) | Done, tested | `audio::open_output` `audio::play_pcm16` | Emulator: runnable AAudio receipt; host: `src/audio` | P1 |
+| Play ordinary media files (MP3, MP4, etc.) | Missing: no all-in-one player; AAC, AVC and HEVC Main SDR decoding exist (rows below) | — | — | P1 |
+| Audio recording | Done, not on a device | `audio::VoiceInput` | None | P1 |
+| Audio focus, call routing | Done, tested | `raw::android::AppAudioFocusRequest` | Emulator: `art/check-live-audio-focus.sh` | P1 |
+| Video input: inspect, preview, scrub, join AVC and HEVC clips | Done, tested (local, not CI) | `native::video_clip_window` `native::VideoPreview` `native::VideoSequence` | Emulator (local API 35, by the local AI): HEVC Main 8-bit with B-frames, seeks, HEVC+AVC+HEVC timeline exported to AVC; Main10/PQ refused. SDR, CPU-readable 8-bit YUV, at most 4096 per side; no HDR mapping | P1 |
+| Audio decoding, MP4 assembly and remuxing | Done, tested (AAC; output and remuxing AVC only) | `native::decode_aac_pcm16` `native::AvcMp4Muxer` `native::remux_avc_with_aac` | Emulator: runnable receipt | P2 |
+| Subtitles: SRT read/write, cue timing, RGBA overlay | Done, tested | `native::parse_srt` `native::write_srt` `native::SubtitleCue` `native::overlay_rgba` | Host: `src/native/subtitles.rs` tests; emulator (local API 35, external app): burned-in cues across segments | P2 |
+| Subtitle preview over video | Done, tested | `ui::SubtitleOverlay` | Emulator (local API 35, external app): overlapping cues, seek back, preview through the UI | P2 |
+| Camera recording | Done, not on a device | `native::CameraRecording` | None (the emulator tests only metadata) | P1 |
+| Taking photos, preview | Missing | — | — | P1 |
+| Camera metadata | Done, tested | `native::CameraMetadataRef` | Emulator: `lutinrs_camera_*` | P2 |
+| Sensors | Done, tested | `native::AppMotionSensors` | Emulator: `art/check-proximity.sh`, runnable motion receipt | P2 |
+| Location | Missing | — | — | P1 |
+| Biometrics | Missing | — | — | P1 |
+| Bluetooth, NFC, USB | Missing | — | — | P2 |
+| Telephony, VoIP | Done, tested | `telecom` `raw::android::VoipEndpointList` | Emulator: `art/check-voip-endpoints.sh`, `art/check-binding-probe.sh` | P2 |
+| EGL, Vulkan, full-window custom drawing | Done, tested | `native::NativeActivityHandler` `native::NativeVulkanInstance` | Emulator: runnable receipt | P2 |
+| Thermal, performance hints | Done, tested | `native::NativeThermalMonitor` `native::AppPerformanceHintSession` | Emulator: `art/check-thermal-callback.sh`, ADPF receipt | P2 |
+
+## Build and release
+
+| Capability | Status | Entry points | Evidence | Priority |
+|---|---|---|---|---|
+| Debug package with the result-aware Activity | Done, not on a device | `cargo lutinrs apk` | Host: tests in `tools/lutinrs/src/ui_apk.rs`; CI fixtures use plain `cargo apk` | P0 |
+| Release package, developer's own key, not debuggable | Done, not on a device | `cargo lutinrs apk --release` | Host: tests in `tools/lutinrs/src/ui_apk.rs`; not in CI | P0 |
+| Backup on or off | Done, not on a device | `allow_backup` under `[package.metadata.android]` | Host: `allow_backup_is_written_only_when_set` | P1 |
+
+## Out of scope
+
+- In-app updates, in-app purchases: Google Play proprietary libraries; not done.
+- App store publishing, creating and keeping the signing key: handled by the developer (`--release` only uses the key).
+
+## Gaps to fill first (P0)
+
+1. General HTTP client (request headers, methods, auth, streaming downloads).
+2. Emulator receipts for the `ui` layer: run an app generated by `cargo lutinrs new` through UI, permissions, notifications, file picking and the photo picker.
+3. Physical-device evidence: none for any item yet.
+
+## Community crate comparison
+
+| crate | Coverage | Relation to LutinRS |
+|---|---|---|
+| [ndk](https://docs.rs/ndk) / ndk-sys 0.9 | NDK C API bindings: asset, audio, media, hardware_buffer, looper, native_window, bitmap, font, sync, etc. | Same layer; LutinRS does not depend on it, it declares its own and checks them against the NDK headers |
+| [android-activity](https://docs.rs/android-activity) 0.6 | NativeActivity / GameActivity glue, lifecycle, input, main loop (used by winit) | LutinRS has its own `ui_app!` / `rust_native_activity!` entry points; `examples/runnable` shows coexisting with it |
+| [jni](https://docs.rs/jni) 0.22 | General JNI bindings; calling Java means writing class names and signatures yourself | LutinRS's `raw` implements JNI itself; the `runtime` feature keeps a jni-rs adapter for comparison |
+| Robius: robius-open, robius-authentication, robius-directories, robius-android-env | Small cross-platform features: open a URI, biometrics (BiometricPrompt on Android, API 28+), app directories, get the JavaVM | Covers biometrics, which LutinRS lacks; granularity is single-feature and cross-platform, with no UI and no background services |
+
+Conclusion: community crates each handle one layer or one feature; none covers the whole set of "UI + permissions + notifications + files + background + network".
+LutinRS's gaps (location, biometrics, HTTP) can be filled by following Robius's approach.
