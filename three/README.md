@@ -87,6 +87,7 @@ and `new` for fixed known dimensions.
   GLB export retains named hierarchy/materials, deduplicates materials, writes
   aligned accessors. Import supports embedded static triangle scenes with
   f32 vector attributes and unsigned indices, checked lengths and offsets.
+  Unsupported named fields, extensions and attributes identify their names.
   Flat shading duplicates face normals; clearcoat uses a Khronos extension.
 - CPU orthographic studio: GGX/Smith/Schlick direct illumination, key/fill,
   hemispheric ambient, a monotonic tone shoulder, sRGB, optional soft 2D

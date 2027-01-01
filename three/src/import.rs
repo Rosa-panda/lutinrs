@@ -14,6 +14,8 @@ pub enum ImportError {
     InvalidAttribute,
     InvalidScene,
     Unsupported,
+    /// Named field, extension or mode that is outside the supported subset.
+    UnsupportedFeature(String),
     TooLarge,
     Geometry(GeometryError),
 }
@@ -84,8 +86,8 @@ fn color(a: [f32; 3]) -> Color {
     Color::linear(a[0], a[1], a[2])
 }
 fn require_absent(j: &Json, keys: &[&str]) -> Result<(), ImportError> {
-    if keys.iter().any(|k| j.get(k).is_some()) {
-        Err(ImportError::Unsupported)
+    if let Some(key) = keys.iter().find(|k| j.get(k).is_some()) {
+        Err(ImportError::UnsupportedFeature((*key).to_owned()))
     } else {
         Ok(())
     }
@@ -168,7 +170,7 @@ fn material(j: &Json) -> Result<MeshStandardMaterial, ImportError> {
                     clearcoat = float(v, "clearcoatFactor", 0.0)?;
                     clearcoat_roughness = float(v, "clearcoatRoughnessFactor", 0.0)?;
                 }
-                _ => return Err(ImportError::Unsupported),
+                _ => return Err(ImportError::UnsupportedFeature(k.clone())),
             }
         }
     }
@@ -185,7 +187,7 @@ fn material(j: &Json) -> Result<MeshStandardMaterial, ImportError> {
     let transparent = match j.get("alphaMode").map_or(Ok("OPAQUE"), Json::string)? {
         "OPAQUE" => false,
         "BLEND" => true,
-        _ => return Err(ImportError::Unsupported),
+        mode => return Err(ImportError::UnsupportedFeature(format!("alphaMode {mode}"))),
     };
     Ok(MeshStandardMaterial {
         name: name(j)?,
@@ -269,7 +271,7 @@ impl<'a> Reader<'a> {
             .ok_or(ImportError::InvalidReference)?;
         require_absent(a, &["sparse", "extensions"])?;
         if a.get("normalized").map_or(Ok(false), Json::boolean)? {
-            return Err(ImportError::Unsupported);
+            return Err(ImportError::UnsupportedFeature("normalized accessor".into()));
         }
         let component = required(a, "componentType")?.uint()?;
         let size = match component {
@@ -347,7 +349,7 @@ impl<'a> Reader<'a> {
         let attrs = required(p, "attributes")?;
         for k in attrs.object()?.keys() {
             if !matches!(k.as_str(), "POSITION" | "NORMAL" | "TEXCOORD_0" | "COLOR_0") {
-                return Err(ImportError::Unsupported);
+                return Err(ImportError::UnsupportedFeature(format!("attribute {k}")));
             }
         }
         let positions: Vec<Vector3> = self
@@ -510,7 +512,7 @@ pub fn import_glb(bytes: &[u8]) -> Result<Scene, ImportError> {
             e.string()?,
             "KHR_materials_emissive_strength" | "KHR_materials_clearcoat"
         ) {
-            return Err(ImportError::Unsupported);
+            return Err(ImportError::UnsupportedFeature(e.string()?.to_owned()));
         }
     }
     let bin = if json_end == bytes.len() {

@@ -264,7 +264,8 @@ fn import_rejects_unsupported_or_invalid_scene_metadata() {
     let uri = container(
         r#"{"asset":{"version":"2.0"},"buffers":[{"uri":"external.bin","byteLength":4}],"scenes":[{}]}"#,
     );
-    assert_eq!(import_glb(&uri), Err(ImportError::Unsupported));
+    let unsupported = ImportError::UnsupportedFeature("uri".into());
+    assert_eq!(import_glb(&uri), Err(unsupported));
     let missing = container(r#"{"asset":{"version":"2.0"},"nodes":[{}],"scenes":[{"nodes":[2]}]}"#);
     assert_eq!(import_glb(&missing), Err(ImportError::InvalidReference));
 }
