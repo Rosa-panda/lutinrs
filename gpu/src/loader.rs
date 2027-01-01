@@ -102,7 +102,11 @@ mod native {
     }
 
     pub(super) fn graphics_device() -> Result<crate::GraphicsDeviceInfo, GpuError> {
-        device::probe()
+        device::probe(None)
+    }
+
+    pub(super) fn buffer_roundtrip(bytes: &[u8]) -> Result<crate::GraphicsDeviceInfo, GpuError> {
+        device::probe(Some(bytes))
     }
 
     fn decode_version(raw: u32) -> Result<ApiVersion, GpuError> {
@@ -162,4 +166,11 @@ pub(crate) fn graphics_device() -> Result<GraphicsDeviceInfo, GpuError> {
     { native::graphics_device() }
     #[cfg(not(any(target_os = "android", target_os = "linux", target_os = "windows")))]
     { Err(GpuError::UnsupportedPlatform(Backend::Vulkan)) }
+}
+
+pub(crate) fn buffer_roundtrip(bytes: &[u8]) -> Result<GraphicsDeviceInfo, GpuError> {
+    #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+    { native::buffer_roundtrip(bytes) }
+    #[cfg(not(any(target_os = "android", target_os = "linux", target_os = "windows")))]
+    { let _ = bytes; Err(GpuError::UnsupportedPlatform(Backend::Vulkan)) }
 }

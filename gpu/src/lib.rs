@@ -1,9 +1,10 @@
 //! A dependency-free foundation for native graphics.
 //!
 //! This initial milestone provides validated resource descriptors and a Vulkan
-//! loader-version check and transient logical-device/graphics-queue probe. It
-//! does not yet allocate GPU buffers or images, create pipelines or surfaces,
-//! or render. Metal remains explicitly unimplemented.
+//! loader-version check, transient logical-device/graphics-queue probe and
+//! host-visible transfer-buffer roundtrip. It does not yet allocate images,
+//! create pipelines or surfaces, submit commands or render. Metal remains
+//! explicitly unimplemented.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -58,6 +59,8 @@ pub enum GpuError {
     InvalidNativeHandle(&'static str),
     EnumerationLimit,
     NoGraphicsQueue,
+    NoCoherentHostMemory,
+    BufferRoundtripMismatch,
     UnexpectedApiVersion(u32),
     NativeError(i32),
     InvalidDescriptor(&'static str),
@@ -75,6 +78,8 @@ impl std::fmt::Display for GpuError {
             Self::InvalidNativeHandle(name) => write!(f, "native graphics command {name} returned a null handle"),
             Self::EnumerationLimit => f.write_str("graphics enumeration exceeded the bounded probe limit"),
             Self::NoGraphicsQueue => f.write_str("no physical device with a graphics queue was found"),
+            Self::NoCoherentHostMemory => f.write_str("no compatible host-visible coherent buffer memory type"),
+            Self::BufferRoundtripMismatch => f.write_str("mapped buffer bytes differ from the uploaded bytes"),
             Self::UnexpectedApiVersion(v) => write!(f, "unexpected graphics API version {v:#x}"),
             Self::NativeError(code) => write!(f, "native graphics API returned {code}"),
             Self::InvalidDescriptor(reason) => write!(f, "invalid graphics descriptor: {reason}"),
@@ -122,5 +127,41 @@ pub fn probe_graphics_device(backend: Backend) -> Result<GraphicsDeviceInfo, Gpu
         } else {
             GpuError::UnsupportedPlatform(backend)
         }),
+    }
+}
+
+/// Maximum caller byte count accepted by the short-lived buffer probe.
+pub const MAX_BUFFER_PROBE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Create a temporary graphics device and native transfer buffer, then copy
+/// and compare the caller's bytes through host-visible, coherent device
+/// memory. No GPU commands execute; this is host mapping verification, not
+/// an offscreen rendering or GPU readback test.
+///
+/// Rejects empty inputs and requests over MAX_BUFFER_PROBE_BYTES before
+/// loading a native backend. All memory and device resources are released
+/// before returning; no native handles or mapped pointer escape.
+pub fn probe_buffer_roundtrip(backend: Backend, bytes: &[u8]) -> Result<GraphicsDeviceInfo, GpuError> {
+    if bytes.is_empty() || bytes.len() > MAX_BUFFER_PROBE_BYTES {
+        return Err(GpuError::InvalidDescriptor("buffer probe length outside bounds"));
+    }
+    match backend {
+        Backend::Vulkan => loader::buffer_roundtrip(bytes),
+        Backend::Metal => Err(if cfg!(any(target_os = "macos", target_os = "ios")) {
+            GpuError::NotImplemented(backend)
+        } else {
+            GpuError::UnsupportedPlatform(backend)
+        }),
+    }
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::*;
+    #[test]
+    fn buffer_probe_length_precedes_backend() {
+        assert!(matches!(probe_buffer_roundtrip(Backend::Metal, &[]), Err(GpuError::InvalidDescriptor(_))));
+        let too_large = vec![0; MAX_BUFFER_PROBE_BYTES + 1];
+        assert!(matches!(probe_buffer_roundtrip(Backend::Metal, &too_large), Err(GpuError::InvalidDescriptor(_))));
     }
 }

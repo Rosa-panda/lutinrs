@@ -121,7 +121,9 @@ macro_rules! instance_command {
     }};
 }
 
-pub(super) fn probe() -> Result<GraphicsDeviceInfo, GpuError> {
+mod buffer;
+
+pub(super) fn probe(bytes: Option<&[u8]>) -> Result<GraphicsDeviceInfo, GpuError> {
     let library = Library::open()?;
     let get = library.entry()?;
     // Load destruction functions before any resource creation so every later
@@ -192,6 +194,9 @@ pub(super) fn probe() -> Result<GraphicsDeviceInfo, GpuError> {
         // SAFETY: device requested exactly one queue in this family.
         unsafe { get_queue(device.as_ptr(), family, 0, &mut queue) };
         if queue.is_null() { return Err(GpuError::InvalidNativeHandle("vkGetDeviceQueue")); }
+        if let Some(bytes) = bytes {
+            buffer::roundtrip(&library, physical, &device, bytes)?;
+        }
         // Queue is owned by the device and must not be separately destroyed.
         // The device drops here before its enclosing instance.
         return Ok(GraphicsDeviceInfo { backend: Backend::Vulkan, graphics_queue_family: family });

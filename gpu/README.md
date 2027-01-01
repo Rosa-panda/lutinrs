@@ -15,8 +15,11 @@ ordinary Rust values instead of Vulkan handles or Objective-C pointers.
 - Transient Vulkan 1.0 core logical-device/graphics-queue creation and
   destruction. No GPU commands are submitted and no handles escape the probe.
 - Vulkan 1.1 is the proposed baseline, not a claim about installed devices.
+- Bounded native transfer-buffer allocation, coherent host mapping, byte
+  copy/compare and ordered destruction. Nothing is submitted to the GPU;
+  this validates mapped storage, not GPU readback or computation.
 - Metal explicitly returns NotImplemented on Apple. No rendering path,
-  persistent device, GPU allocation, shader, window or surface exists yet.
+  persistent device, image, shader, window or surface exists yet.
 
 Try the public API:
 
@@ -26,10 +29,11 @@ cargo test -p lutinrs-gpu --locked
 ```
 
 The example checks a 640×360 RGBA offscreen/readback plan and probes the
-native loader and creates/destroys a transient graphics device. It does not
-render. Set LUTINRS_GPU_REQUIRE_VULKAN=1 on a Vulkan host to treat loader
+native loader and creates/destroys a transient graphics device. It also
+checks 4096 synthetic bytes through native mapped buffer storage. It does not
+render or submit anything to a GPU. Set LUTINRS_GPU_REQUIRE_VULKAN=1 on a Vulkan host to treat loader
 absence as an error; LUTINRS_GPU_REQUIRE_DEVICE=1 requires actual device
-creation. Linux CI selects lavapipe when its ICD is present.
+creation and coherent buffer mapping. Linux CI selects lavapipe when its ICD is present.
 
 ## Planned layers
 
@@ -55,3 +59,7 @@ descriptor unit tests or compile-only cross-target checks.
   load the fixed Vulkan DLL from the system directory.
 - [Apple Metal default GPU](https://developer.apple.com/documentation/metal/getting-the-default-gpu):
   future backend; no Apple runtime claim yet.
+
+- [Vulkan memory type flags](https://docs.vulkan.org/refpages/latest/refpages/source/VkMemoryPropertyFlagBits.html)
+  and [vkMapMemory](https://docs.vulkan.org/refpages/latest/refpages/source/vkMapMemory.html):
+  the mapped probe requires host visibility and coherence, and submits no GPU work.

@@ -1,5 +1,5 @@
 use lutinrs_gpu::{
-    probe_graphics_device, probe_loader, Backend, BufferDescriptor, BufferUsage, Extent2d,
+    probe_buffer_roundtrip, probe_graphics_device, probe_loader, Backend, BufferDescriptor, BufferUsage, Extent2d,
     TextureCopyLayout, TextureDescriptor, TextureFormat, TextureUsage,
 };
 
@@ -24,6 +24,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(error) if std::env::var_os("LUTINRS_GPU_REQUIRE_DEVICE").is_some() => return Err(error.into()),
         Err(error) => println!("Graphics device not validated: {error}"),
     }
-    println!("No image, GPU resource, or rendering created yet.");
+    let sample: Vec<u8> = (0..4096u32).map(|index| (index.wrapping_mul(31) ^ (index >> 3)) as u8).collect();
+    match probe_buffer_roundtrip(backend, &sample) {
+        Ok(_) => println!("Native coherent buffer mapping: {} bytes matched", sample.len()),
+        Err(error) if std::env::var_os("LUTINRS_GPU_REQUIRE_DEVICE").is_some() => return Err(error.into()),
+        Err(error) => println!("Native buffer mapping not validated: {error}"),
+    }
+    println!("No command submission, GPU readback, image, or rendering created yet.");
     Ok(())
 }

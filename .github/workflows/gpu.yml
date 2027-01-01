@@ -25,10 +25,17 @@ jobs:
         env:
           LUTINRS_GPU_REQUIRE_VULKAN: '1'
         run: |
-          if test -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json; then
-            export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
-            export LUTINRS_GPU_REQUIRE_DEVICE=1
-          else
+          # Mesa in newer Ubuntu noble-updates uses lvp_icd.json;
+          # the original noble package names it lvp_icd.x86_64.json.
+          for icd in /usr/share/vulkan/icd.d/lvp_icd.json /usr/share/vulkan/icd.d/lvp_icd.x86_64.json; do
+            if test -f "$icd"; then
+              export VK_DRIVER_FILES="$icd"
+              export LUTINRS_GPU_REQUIRE_DEVICE=1
+              echo "Selected software Vulkan ICD: $icd"
+              break
+            fi
+          done
+          if test -z "${LUTINRS_GPU_REQUIRE_DEVICE:-}"; then
             echo "Software Vulkan ICD absent; graphics-device probe not required"
           fi
           cargo +1.100.1 run -p lutinrs-gpu --locked --example offscreen_plan
