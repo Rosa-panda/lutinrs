@@ -18,12 +18,20 @@ jobs:
       - run: rustup toolchain install 1.100.1 --profile minimal --component clippy
       - run: cargo +1.100.1 test -p lutinrs-gpu --locked
       - run: cargo +1.100.1 clippy -p lutinrs-gpu --locked --all-targets -- -D warnings
+      - run: cargo +1.100.1 doc -p lutinrs-gpu --locked --no-deps
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install --yes libvulkan1
+        run: sudo apt-get update && sudo apt-get install --yes libvulkan1 mesa-vulkan-drivers
       - if: runner.os == 'Linux'
         env:
           LUTINRS_GPU_REQUIRE_VULKAN: '1'
-        run: cargo +1.100.1 run -p lutinrs-gpu --locked --example offscreen_plan
+        run: |
+          if test -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json; then
+            export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+            export LUTINRS_GPU_REQUIRE_DEVICE=1
+          else
+            echo "Software Vulkan ICD absent; graphics-device probe not required"
+          fi
+          cargo +1.100.1 run -p lutinrs-gpu --locked --example offscreen_plan
       - if: runner.os != 'Linux'
         run: cargo +1.100.1 run -p lutinrs-gpu --locked --example offscreen_plan
       - if: runner.os == 'Linux'

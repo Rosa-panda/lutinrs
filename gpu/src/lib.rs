@@ -1,8 +1,9 @@
 //! A dependency-free foundation for native graphics.
 //!
 //! This initial milestone provides validated resource descriptors and a Vulkan
-//! loader-version check. It does not yet create devices, GPU resources, pipelines,
-//! surfaces, or rendered images. Metal remains explicitly unimplemented.
+//! loader-version check and transient logical-device/graphics-queue probe. It
+//! does not yet allocate GPU buffers or images, create pipelines or surfaces,
+//! or render. Metal remains explicitly unimplemented.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -53,6 +54,10 @@ pub enum GpuError {
     NotImplemented(Backend),
     LoaderUnavailable(Backend),
     MissingLoaderEntry,
+    MissingNativeCommand(&'static str),
+    InvalidNativeHandle(&'static str),
+    EnumerationLimit,
+    NoGraphicsQueue,
     UnexpectedApiVersion(u32),
     NativeError(i32),
     InvalidDescriptor(&'static str),
@@ -66,6 +71,10 @@ impl std::fmt::Display for GpuError {
             Self::NotImplemented(b) => write!(f, "{b:?} is not implemented in this milestone"),
             Self::LoaderUnavailable(b) => write!(f, "{b:?} system graphics loader is unavailable"),
             Self::MissingLoaderEntry => f.write_str("graphics loader entry is missing"),
+            Self::MissingNativeCommand(name) => write!(f, "native graphics command {name} is missing"),
+            Self::InvalidNativeHandle(name) => write!(f, "native graphics command {name} returned a null handle"),
+            Self::EnumerationLimit => f.write_str("graphics enumeration exceeded the bounded probe limit"),
+            Self::NoGraphicsQueue => f.write_str("no physical device with a graphics queue was found"),
             Self::UnexpectedApiVersion(v) => write!(f, "unexpected graphics API version {v:#x}"),
             Self::NativeError(code) => write!(f, "native graphics API returned {code}"),
             Self::InvalidDescriptor(reason) => write!(f, "invalid graphics descriptor: {reason}"),
@@ -84,6 +93,30 @@ impl std::error::Error for GpuError {}
 pub fn probe_loader(backend: Backend) -> Result<LoaderInfo, GpuError> {
     match backend {
         Backend::Vulkan => loader::vulkan(),
+        Backend::Metal => Err(if cfg!(any(target_os = "macos", target_os = "ios")) {
+            GpuError::NotImplemented(backend)
+        } else {
+            GpuError::UnsupportedPlatform(backend)
+        }),
+    }
+}
+
+/** Receipt from the transient graphics device probe; no persistent native
+ *  handle is exposed. It does not establish offscreen rendering support.
+ */
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GraphicsDeviceInfo {
+    pub backend: Backend,
+    pub graphics_queue_family: u32,
+}
+
+/// Create one temporary native logical device and acquire one graphics queue.
+/// No commands are submitted; the queue, device and instance are released
+/// before returning. The probe uses Vulkan 1.0 core commands and does not
+/// claim that the physical device supports the proposed Vulkan 1.1 baseline.
+pub fn probe_graphics_device(backend: Backend) -> Result<GraphicsDeviceInfo, GpuError> {
+    match backend {
+        Backend::Vulkan => loader::graphics_device(),
         Backend::Metal => Err(if cfg!(any(target_os = "macos", target_os = "ios")) {
             GpuError::NotImplemented(backend)
         } else {

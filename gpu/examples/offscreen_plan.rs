@@ -1,5 +1,5 @@
 use lutinrs_gpu::{
-    probe_loader, Backend, BufferDescriptor, BufferUsage, Extent2d,
+    probe_graphics_device, probe_loader, Backend, BufferDescriptor, BufferUsage, Extent2d,
     TextureCopyLayout, TextureDescriptor, TextureFormat, TextureUsage,
 };
 
@@ -19,6 +19,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(error) if std::env::var_os("LUTINRS_GPU_REQUIRE_VULKAN").is_some() => return Err(error.into()),
         Err(error) => println!("Native backend not available: {error}"),
     }
-    println!("No device, image, or rendering created yet.");
+    match probe_graphics_device(backend) {
+        Ok(device) => println!("Created and destroyed {:?} graphics device, queue family {}", device.backend, device.graphics_queue_family),
+        Err(error) if std::env::var_os("LUTINRS_GPU_REQUIRE_DEVICE").is_some() => return Err(error.into()),
+        Err(error) => println!("Graphics device not validated: {error}"),
+    }
+    println!("No image, GPU resource, or rendering created yet.");
     Ok(())
 }

@@ -1,0 +1,225 @@
+//! Minimal Vulkan core graphics-device probe. No resource allocation or queue submission.
+use super::{Library, VkVoidFunction};
+use crate::{Backend, GpuError, GraphicsDeviceInfo};
+use std::ffi::{c_char, c_void};
+use std::ptr::{self, NonNull};
+
+type Handle = *mut c_void;
+type Allocator = *const c_void;
+type Destroy = unsafe extern "system" fn(Handle, Allocator);
+type CreateInstance = unsafe extern "system" fn(*const InstanceCreateInfo, Allocator, *mut Handle) -> i32;
+type EnumeratePhysicalDevices = unsafe extern "system" fn(Handle, *mut u32, *mut Handle) -> i32;
+type GetQueueFamilyProperties = unsafe extern "system" fn(Handle, *mut u32, *mut QueueFamilyProperties);
+type CreateDevice = unsafe extern "system" fn(Handle, *const DeviceCreateInfo, Allocator, *mut Handle) -> i32;
+type GetDeviceQueue = unsafe extern "system" fn(Handle, u32, u32, *mut Handle);
+
+#[repr(C)]
+struct ApplicationInfo {
+    s_type: i32,
+    p_next: *const c_void,
+    application_name: *const c_char,
+    application_version: u32,
+    engine_name: *const c_char,
+    engine_version: u32,
+    api_version: u32,
+}
+
+#[repr(C)]
+struct InstanceCreateInfo {
+    s_type: i32,
+    p_next: *const c_void,
+    flags: u32,
+    application_info: *const ApplicationInfo,
+    enabled_layer_count: u32,
+    enabled_layer_names: *const *const c_char,
+    enabled_extension_count: u32,
+    enabled_extension_names: *const *const c_char,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct QueueFamilyProperties {
+    queue_flags: u32,
+    queue_count: u32,
+    timestamp_valid_bits: u32,
+    min_image_transfer_granularity: [u32; 3],
+}
+
+#[repr(C)]
+struct DeviceQueueCreateInfo {
+    s_type: i32,
+    p_next: *const c_void,
+    flags: u32,
+    queue_family_index: u32,
+    queue_count: u32,
+    queue_priorities: *const f32,
+}
+
+#[repr(C)]
+struct DeviceCreateInfo {
+    s_type: i32,
+    p_next: *const c_void,
+    flags: u32,
+    queue_create_info_count: u32,
+    queue_create_infos: *const DeviceQueueCreateInfo,
+    enabled_layer_count: u32,
+    enabled_layer_names: *const *const c_char,
+    enabled_extension_count: u32,
+    enabled_extension_names: *const *const c_char,
+    enabled_features: *const c_void,
+}
+
+/// Owned dispatchable handle constrained by the loader lifetime. The device
+/// handle is created after the instance and drops first. Neither submits work.
+struct OwnedHandle<'a> {
+    pointer: NonNull<c_void>,
+    destroy: Destroy,
+    _library: &'a Library,
+}
+
+impl<'a> OwnedHandle<'a> {
+    fn new(pointer: Handle, destroy: Destroy, library: &'a Library, name: &'static str) -> Result<Self, GpuError> {
+        let pointer = NonNull::new(pointer).ok_or(GpuError::InvalidNativeHandle(name))?;
+        Ok(Self { pointer, destroy, _library: library })
+    }
+    fn as_ptr(&self) -> Handle { self.pointer.as_ptr() }
+}
+
+impl Drop for OwnedHandle<'_> {
+    fn drop(&mut self) {
+        // SAFETY: uniquely owned instance/device; no work has been submitted,
+        // children drop first, and the corresponding loader remains alive.
+        unsafe { (self.destroy)(self.as_ptr(), ptr::null()) };
+    }
+}
+
+fn result(code: i32) -> Result<(), GpuError> {
+    if code == 0 { Ok(()) } else { Err(GpuError::NativeError(code)) }
+}
+
+const MAX_DEVICES: u32 = 64;
+const MAX_QUEUE_FAMILIES: u32 = 256;
+const VK_QUEUE_GRAPHICS_BIT: u32 = 1;
+
+// Only fixed core Vulkan 1.0 commands are named in this private module.
+// Khronos specifies exact signatures, including VKAPI_CALL on Windows.
+macro_rules! direct_command {
+    ($library:expr, $symbol:literal, $label:literal, $ty:ty) => {{
+        let p = $library.symbol($symbol).ok_or(GpuError::MissingNativeCommand($label))?;
+        // SAFETY: this fixed exported Vulkan command has the declared ABI.
+        unsafe { std::mem::transmute::<VkVoidFunction, $ty>(p) }
+    }};
+}
+
+macro_rules! instance_command {
+    ($get:expr, $instance:expr, $symbol:literal, $label:literal, $ty:ty) => {{
+        // SAFETY: instance is null for a global command or remains live for an
+        // instance command; the name is fixed and NUL-terminated.
+        let p = unsafe { $get($instance, $symbol.as_ptr()) }.ok_or(GpuError::MissingNativeCommand($label))?;
+        // SAFETY: the fixed command has the declared Vulkan ABI.
+        unsafe { std::mem::transmute::<VkVoidFunction, $ty>(p) }
+    }};
+}
+
+pub(super) fn probe() -> Result<GraphicsDeviceInfo, GpuError> {
+    let library = Library::open()?;
+    let get = library.entry()?;
+    // Load destruction functions before any resource creation so every later
+    // error path can unwind without leaking successfully created objects.
+    let destroy_instance = direct_command!(library, c"vkDestroyInstance", "vkDestroyInstance", Destroy);
+    let destroy_device = direct_command!(library, c"vkDestroyDevice", "vkDestroyDevice", Destroy);
+    let get_queue = direct_command!(library, c"vkGetDeviceQueue", "vkGetDeviceQueue", GetDeviceQueue);
+    let create_instance = instance_command!(get, ptr::null_mut(), c"vkCreateInstance", "vkCreateInstance", CreateInstance);
+    let application = ApplicationInfo {
+        s_type: 0, p_next: ptr::null(), application_name: c"lutinrs-gpu".as_ptr(),
+        application_version: 0, engine_name: ptr::null(), engine_version: 0, api_version: 1 << 22,
+    };
+    let instance_info = InstanceCreateInfo {
+        s_type: 1, p_next: ptr::null(), flags: 0, application_info: &application,
+        enabled_layer_count: 0, enabled_layer_names: ptr::null(),
+        enabled_extension_count: 0, enabled_extension_names: ptr::null(),
+    };
+    let mut instance = ptr::null_mut();
+    // SAFETY: all borrowed structures and output storage remain valid; no
+    // extensions, layers, custom allocator or optional features requested.
+    result(unsafe { create_instance(&instance_info, ptr::null(), &mut instance) })?;
+    let instance = OwnedHandle::new(instance, destroy_instance, &library, "vkCreateInstance")?;
+    let enumerate = instance_command!(get, instance.as_ptr(), c"vkEnumeratePhysicalDevices", "vkEnumeratePhysicalDevices", EnumeratePhysicalDevices);
+    let queue_properties = instance_command!(get, instance.as_ptr(), c"vkGetPhysicalDeviceQueueFamilyProperties", "vkGetPhysicalDeviceQueueFamilyProperties", GetQueueFamilyProperties);
+    let create_device = instance_command!(get, instance.as_ptr(), c"vkCreateDevice", "vkCreateDevice", CreateDevice);
+    let mut count = 0u32;
+    // SAFETY: null array asks for the required count.
+    result(unsafe { enumerate(instance.as_ptr(), &mut count, ptr::null_mut()) })?;
+    if count > MAX_DEVICES { return Err(GpuError::EnumerationLimit); }
+    if count == 0 { return Err(GpuError::NoGraphicsQueue); }
+    let mut physical_devices = vec![ptr::null_mut(); count as usize];
+    // SAFETY: the array contains count writable handles, and allocation stays live.
+    result(unsafe { enumerate(instance.as_ptr(), &mut count, physical_devices.as_mut_ptr()) })?;
+    if count as usize > physical_devices.len() { return Err(GpuError::EnumerationLimit); }
+    physical_devices.truncate(count as usize);
+
+    for physical in physical_devices {
+        if physical.is_null() { return Err(GpuError::InvalidNativeHandle("vkEnumeratePhysicalDevices")); }
+        let mut families = 0u32;
+        // SAFETY: valid physical handle borrowed from the live instance.
+        unsafe { queue_properties(physical, &mut families, ptr::null_mut()) };
+        if families > MAX_QUEUE_FAMILIES { return Err(GpuError::EnumerationLimit); }
+        if families == 0 { continue; }
+        let mut properties = vec![QueueFamilyProperties::default(); families as usize];
+        // SAFETY: count and backing storage are both writable for the query.
+        unsafe { queue_properties(physical, &mut families, properties.as_mut_ptr()) };
+        if families as usize > properties.len() { return Err(GpuError::EnumerationLimit); }
+        properties.truncate(families as usize);
+        let Some(family) = pick_graphics_family(&properties) else { continue; };
+
+        let priority = 1.0f32;
+        let queue_info = DeviceQueueCreateInfo {
+            s_type: 2, p_next: ptr::null(), flags: 0, queue_family_index: family,
+            queue_count: 1, queue_priorities: &priority,
+        };
+        let device_info = DeviceCreateInfo {
+            s_type: 3, p_next: ptr::null(), flags: 0, queue_create_info_count: 1,
+            queue_create_infos: &queue_info, enabled_layer_count: 0,
+            enabled_layer_names: ptr::null(), enabled_extension_count: 0,
+            enabled_extension_names: ptr::null(), enabled_features: ptr::null(),
+        };
+        let mut device = ptr::null_mut();
+        // SAFETY: queue index/count were verified; borrowed structures and
+        // priority stay live, and no optional features/extensions requested.
+        result(unsafe { create_device(physical, &device_info, ptr::null(), &mut device) })?;
+        let device = OwnedHandle::new(device, destroy_device, &library, "vkCreateDevice")?;
+        let mut queue = ptr::null_mut();
+        // SAFETY: device requested exactly one queue in this family.
+        unsafe { get_queue(device.as_ptr(), family, 0, &mut queue) };
+        if queue.is_null() { return Err(GpuError::InvalidNativeHandle("vkGetDeviceQueue")); }
+        // Queue is owned by the device and must not be separately destroyed.
+        // The device drops here before its enclosing instance.
+        return Ok(GraphicsDeviceInfo { backend: Backend::Vulkan, graphics_queue_family: family });
+    }
+    Err(GpuError::NoGraphicsQueue)
+}
+
+fn pick_graphics_family(properties: &[QueueFamilyProperties]) -> Option<u32> {
+    properties.iter().position(|props| {
+        props.queue_count > 0 && props.queue_flags & VK_QUEUE_GRAPHICS_BIT != 0
+    }).map(|index| index as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_nonempty_graphics_family() {
+        let families = [
+            QueueFamilyProperties { queue_flags: 1, queue_count: 0, ..Default::default() },
+            QueueFamilyProperties { queue_flags: 2, queue_count: 3, ..Default::default() },
+            QueueFamilyProperties { queue_flags: 3, queue_count: 1, ..Default::default() },
+        ];
+        assert_eq!(pick_graphics_family(&families), Some(2));
+        assert_eq!(pick_graphics_family(&families[..2]), None);
+        assert_eq!(pick_graphics_family(&[]), None);
+        assert_eq!(std::mem::size_of::<QueueFamilyProperties>(), 24);
+        assert_eq!(std::mem::align_of::<QueueFamilyProperties>(), 4);
+    }
+}

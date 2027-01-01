@@ -12,9 +12,11 @@ ordinary Rust values instead of Vulkan handles or Objective-C pointers.
 - Fixed native Vulkan loader version query: Linux, Android, Windows.
   The loader handle is private and released after the query. Loader version
   is not hardware support or a successful device creation.
+- Transient Vulkan 1.0 core logical-device/graphics-queue creation and
+  destruction. No GPU commands are submitted and no handles escape the probe.
 - Vulkan 1.1 is the proposed baseline, not a claim about installed devices.
 - Metal explicitly returns NotImplemented on Apple. No rendering path,
-  device, GPU allocation, shader, window or surface exists at this stage.
+  persistent device, GPU allocation, shader, window or surface exists yet.
 
 Try the public API:
 
@@ -24,12 +26,14 @@ cargo test -p lutinrs-gpu --locked
 ```
 
 The example checks a 640×360 RGBA offscreen/readback plan and probes the
-native loader. It does not render. Set LUTINRS_GPU_REQUIRE_VULKAN=1 on a
-Vulkan host to treat loader absence as an error.
+native loader and creates/destroys a transient graphics device. It does not
+render. Set LUTINRS_GPU_REQUIRE_VULKAN=1 on a Vulkan host to treat loader
+absence as an error; LUTINRS_GPU_REQUIRE_DEVICE=1 requires actual device
+creation. Linux CI selects lavapipe when its ICD is present.
 
 ## Planned layers
 
-1. Native device/queue lifetime; bounded buffer/texture resource creation,
+1. Persistent native device/queue lifetime; bounded buffer/texture resource creation,
    memory requirements, command submission and offscreen readback.
 2. Typed visual shader expression subset, lowering to SPIR-V and MSL.
 3. Render pipelines, triangle draw and independently checked image output.
@@ -43,7 +47,7 @@ descriptor unit tests or compile-only cross-target checks.
 ## ABI and specifications
 
 - [Khronos Vulkan specification](https://registry.khronos.org/vulkan/specs/latest/html/vkspec.html):
-  global instance commands and loader version queries; missing enumeration
+  global instance commands, device and queue lifetime, and loader version queries; missing enumeration
   denotes a Vulkan 1.0 loader.
 - [Android native Vulkan support](https://developer.android.com/games/develop/vulkan/native-engine-support):
   device baseline/profile requirements are separate from the loader.

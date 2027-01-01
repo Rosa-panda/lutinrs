@@ -1,11 +1,11 @@
-use crate::{GpuError, LoaderInfo};
+use crate::{GpuError, GraphicsDeviceInfo, LoaderInfo};
 #[cfg(not(any(target_os = "android", target_os = "linux", target_os = "windows")))]
 use crate::Backend;
 
 #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
 mod native {
     use crate::{ApiVersion, Backend, GpuError, LoaderInfo};
-    use std::ffi::{c_char, c_void};
+    use std::ffi::{c_char, c_void, CStr};
     use std::ptr::{self, NonNull};
 
     type VkVoidFunction = unsafe extern "system" fn();
@@ -14,6 +14,7 @@ mod native {
     type EnumerateInstanceVersion = unsafe extern "system" fn(*mut u32) -> i32;
 
     struct Library(NonNull<c_void>);
+    mod device;
 
     #[cfg(any(target_os = "android", target_os = "linux"))]
     mod system {
@@ -39,14 +40,13 @@ mod native {
                     .ok_or(GpuError::LoaderUnavailable(Backend::Vulkan))
             }
 
-            pub(super) fn entry(&self) -> Result<GetInstanceProcAddr, GpuError> {
-                // SAFETY: the library is live and this is the fixed loader symbol.
-                let address = unsafe { dlsym(self.0.as_ptr(), c"vkGetInstanceProcAddr".as_ptr()) };
-                if address.is_null() {
-                    return Err(GpuError::MissingLoaderEntry);
-                }
-                // SAFETY: Vulkan specifies this symbol's exact system ABI.
-                Ok(unsafe { std::mem::transmute::<*mut c_void, GetInstanceProcAddr>(address) })
+            pub(super) fn symbol(&self, name: &CStr) -> Option<VkVoidFunction> {
+                // SAFETY: library is live; all names are fixed internal commands.
+                let address = unsafe { dlsym(self.0.as_ptr(), name.as_ptr()) };
+                NonNull::new(address).map(|address| {
+                    // SAFETY: dlsym returns a function address for the fixed Vulkan commands.
+                    unsafe { std::mem::transmute::<*mut c_void, VkVoidFunction>(address.as_ptr()) }
+                })
             }
         }
         impl Drop for Library {
@@ -77,12 +77,12 @@ mod native {
                     .map(Self)
                     .ok_or(GpuError::LoaderUnavailable(Backend::Vulkan))
             }
-            pub(super) fn entry(&self) -> Result<GetInstanceProcAddr, GpuError> {
-                // SAFETY: library is live; name is fixed and NUL-terminated.
-                let entry = unsafe { GetProcAddress(self.0.as_ptr(), c"vkGetInstanceProcAddr".as_ptr()) }
-                    .ok_or(GpuError::MissingLoaderEntry)?;
-                // SAFETY: Vulkan specifies the exact ABI of the proc address.
-                Ok(unsafe { std::mem::transmute::<FarProc, GetInstanceProcAddr>(entry) })
+            pub(super) fn symbol(&self, name: &CStr) -> Option<VkVoidFunction> {
+                // SAFETY: library is live; name is a fixed internal command.
+                unsafe { GetProcAddress(self.0.as_ptr(), name.as_ptr()) }.map(|entry| {
+                    // SAFETY: FARPROC is a function pointer; fixed Vulkan commands use system ABI.
+                    unsafe { std::mem::transmute::<FarProc, VkVoidFunction>(entry) }
+                })
             }
         }
         impl Drop for Library {
@@ -91,6 +91,18 @@ mod native {
                 unsafe { FreeLibrary(self.0.as_ptr()) };
             }
         }
+    }
+
+    impl Library {
+        fn entry(&self) -> Result<GetInstanceProcAddr, GpuError> {
+            let entry = self.symbol(c"vkGetInstanceProcAddr").ok_or(GpuError::MissingLoaderEntry)?;
+            // SAFETY: Vulkan specifies this fixed symbol's exact system ABI.
+            Ok(unsafe { std::mem::transmute::<VkVoidFunction, GetInstanceProcAddr>(entry) })
+        }
+    }
+
+    pub(super) fn graphics_device() -> Result<crate::GraphicsDeviceInfo, GpuError> {
+        device::probe()
     }
 
     fn decode_version(raw: u32) -> Result<ApiVersion, GpuError> {
@@ -141,6 +153,13 @@ mod native {
 pub(crate) fn vulkan() -> Result<LoaderInfo, GpuError> {
     #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
     { native::vulkan() }
+    #[cfg(not(any(target_os = "android", target_os = "linux", target_os = "windows")))]
+    { Err(GpuError::UnsupportedPlatform(Backend::Vulkan)) }
+}
+
+pub(crate) fn graphics_device() -> Result<GraphicsDeviceInfo, GpuError> {
+    #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+    { native::graphics_device() }
     #[cfg(not(any(target_os = "android", target_os = "linux", target_os = "windows")))]
     { Err(GpuError::UnsupportedPlatform(Backend::Vulkan)) }
 }
