@@ -74,6 +74,7 @@ Also note: the `ui` layer (`ui_app!`, `ui::Ui::*`) currently has **no emulator r
 | General HTTP client (any method, request headers, auth, downloads) | **Missing**: only text/JSON POST (no request headers) and a GET check | `network::post_https` `network::check_https` | No runtime evidence | P0 |
 | TLS | Done, not on a device | `tls::connect` `tls::accept` | Host: 3 tests in `src/tls` (including UnexpectedEof when close_notify is missing) | P1 |
 | Network diagnostics, VPN, packet capture, root | Done, not on a device (VPN entry point); UDP part tested | `native::net_probe` `native::tun_relay` `ui::Ui::start_vpn` `native::root` | Emulator: UDP receipt; VPN none | P2 |
+| VPN DNS through the tunnel | Done, not on a device | `ui::VpnOptions::TUNNEL_DNS` `ui::vpn::tunnel_dns_target` `ui::TunnelNetwork::upstream_dns` | Host tests only | P2 |
 
 ## Media and hardware
 
@@ -99,10 +100,18 @@ Also note: the `ui` layer (`ui_app!`, `ui::Ui::*`) currently has **no emulator r
 | EGL, Vulkan, full-window custom drawing | Done, tested | `native::NativeActivityHandler` `native::NativeVulkanInstance` | Emulator: runnable receipt | P2 |
 | Thermal, performance hints | Done, tested | `native::NativeThermalMonitor` `native::AppPerformanceHintSession` | Emulator: `art/check-thermal-callback.sh`, ADPF receipt | P2 |
 
+## Build and release
+
+| Capability | Status | Entry points | Evidence | Priority |
+|---|---|---|---|---|
+| Debug package with the result-aware Activity | Done, not on a device | `cargo lutinrs apk` | Host: tests in `tools/lutinrs/src/ui_apk.rs`; CI fixtures use plain `cargo apk` | P0 |
+| Release package, developer's own key, not debuggable | Done, not on a device | `cargo lutinrs apk --release` | Host: tests in `tools/lutinrs/src/ui_apk.rs`; not in CI | P0 |
+| Backup on or off | Done, not on a device | `allow_backup` under `[package.metadata.android]` | Host: `allow_backup_is_written_only_when_set` | P1 |
+
 ## Out of scope
 
 - In-app updates, in-app purchases: Google Play proprietary libraries; not done.
-- App store publishing, signing key management: handled by the developer.
+- App store publishing, creating and keeping the signing key: handled by the developer (`--release` only uses the key).
 
 ## Gaps to fill first (P0)
 

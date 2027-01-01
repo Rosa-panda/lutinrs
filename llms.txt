@@ -31,6 +31,9 @@ x86_64 API 35 emulator only. Reason for the kernel number:
 `cargo lutinrs new my-app -o ../my-app`, edit `src/lib.rs`, then
 `cargo lutinrs apk`. Debug builds can be driven from the computer with
 `cargo lutinrs ui screen` / `ui tap <id>` or `cargo lutinrs mcp`.
+`cargo lutinrs apk --release` builds a package that is not debuggable, signed
+with the developer's keystore from `CARGO_APK_RELEASE_KEYSTORE` and
+`CARGO_APK_RELEASE_KEYSTORE_PASSWORD` (docs/rust-ui.md).
 
 ## Capability index
 
@@ -60,7 +63,7 @@ x86_64 API 35 emulator only. Reason for the kernel number:
 | Preview or join AVC / HEVC videos | `native::video_clip_window` `native::VideoPreview` `native::VideoSequence` | feature `media-codec`, API 28+, on a worker with a readable file; SDR 8-bit only; joined output is AVC |
 | Decode an image, show it | `native::NativeImageDecoder::from_bytes` `ui::Picture::from_rgba` | decode on a worker, then `ui.set_image(id, picture)` |
 | Motion and environment sensors | `native::AppMotionSensors` | events arrive on your Looper thread |
-| Local VPN | `ui::Ui::request_vpn` `ui::Ui::start_vpn` `native::tun_relay` | feature `socket-io`, `vpn = true` |
+| Local VPN | `ui::Ui::request_vpn` `ui::Ui::start_vpn` `native::tun_relay` | feature `socket-io`, `vpn = true`; with `dns` empty, DNS goes through the tunnel to `ui::VpnOptions::TUNNEL_DNS` |
 | Local time, undo | `native::LocalTime::now` `history::EditHistory::new` | `LocalTime::now()` |
 | Draw the whole window | `native::NativeActivityHandler` `rust_native_activity!` | instead of `ui_app!` |
 | Anything else in the framework | `ui::Ui::android` `raw::Env` | `unsafe`; read the item first |
@@ -83,6 +86,7 @@ access. It is not in your training data.
   `App::resume`); `open_shared_file` and `start_foreground` report only the bool.
 - Declare permissions and services under `[package.metadata.android]` in
   Cargo.toml, then request them at run time. Build with `cargo lutinrs apk`.
+  Android's automatic backup applies unless `allow_backup = false` is set there.
 - Inspect the running debug app with `cargo lutinrs ui screen`.
 - Index of capabilities: LutinRS `llms.txt` and `docs/capabilities.md`.
 ```
