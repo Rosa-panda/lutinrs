@@ -307,7 +307,6 @@ impl Manager<'_, '_> {
     fn channel_policy(
         &self,
         channel_id: &str,
-        sdk: i32,
     ) -> Result<(Option<ReportedChannelImportance>, NotificationChannelGroupState), Error> {
         let env = self.value.env;
         let key = new_key(env, channel_id)?;
@@ -339,7 +338,7 @@ impl Manager<'_, '_> {
         if env.exception_pending()? {
             return Err(Error::PendingException);
         }
-        let group_state = self.channel_group_state(&channel, &class, sdk)?;
+        let group_state = self.channel_group_state(&channel, &class)?;
         Ok((Some(ReportedChannelImportance::from_raw(raw)), group_state))
     }
 
@@ -347,7 +346,6 @@ impl Manager<'_, '_> {
         &self,
         channel: &OwnedRef<'_, '_>,
         channel_class: &LocalClass<'_, '_>,
-        sdk: i32,
     ) -> Result<NotificationChannelGroupState, Error> {
         let env = self.value.env;
         let group_id = method_id(
@@ -360,9 +358,6 @@ impl Manager<'_, '_> {
             Err(Error::NullResult("NotificationChannel.getGroup")) => return Ok(NotificationChannelGroupState::Ungrouped),
             Err(error) => return Err(error),
         };
-        if sdk < 28 {
-            return Ok(NotificationChannelGroupState::Unavailable);
-        }
         let lookup = method_id(
             env, &self.class, c"getNotificationChannelGroup",
             c"(Ljava/lang/String;)Landroid/app/NotificationChannelGroup;",
@@ -436,8 +431,7 @@ impl MainThread<'_, '_> {
         context: NonNull<c_void>,
     ) -> Result<bool, Error> {
         let env = self.env();
-        if env.android_api_level()? >= 33
-            && unsafe { env.self_permission(context, "android.permission.POST_NOTIFICATIONS") }?
+        if unsafe { env.self_permission(context, "android.permission.POST_NOTIFICATIONS") }?
                 != PermissionState::Granted
         {
             return Ok(false);
@@ -462,12 +456,10 @@ impl MainThread<'_, '_> {
         }
         let env = self.env();
         let manager = unsafe { manager(env, context) }?;
-        let sdk = env.android_api_level()?;
-        let permission = sdk < 33
-            || unsafe { env.self_permission(context, "android.permission.POST_NOTIFICATIONS") }?
-                == PermissionState::Granted;
+        let permission = unsafe { env.self_permission(context, "android.permission.POST_NOTIFICATIONS") }?
+            == PermissionState::Granted;
         let app_notifications_enabled = permission && manager.enabled()?;
-        let (channel_importance, channel_group) = manager.channel_policy(channel_id, sdk)?;
+        let (channel_importance, channel_group) = manager.channel_policy(channel_id)?;
         Ok(AppNotificationChannelPolicy { app_notifications_enabled, channel_importance, channel_group })
     }
 

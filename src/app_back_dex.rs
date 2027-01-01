@@ -30,9 +30,6 @@ impl<'thread> raw::Env<'thread> {
         dex: &[u8],
         callback: AppBackInvokedCallback,
     ) -> Result<Option<raw::LocalClass<'a, 'thread>>, binding::Error> {
-        if self.android_api_level().map_err(binding::Error::Jni)? < 33 {
-            return Ok(None);
-        }
         let spec = app_back_listener_spec(class).map_err(binding::Error::Spec)?;
         let function = NonNull::new((callback as *const ()).cast_mut().cast())
             .expect("a Rust function pointer is nonnull");
@@ -88,7 +85,6 @@ impl<'thread> raw::Env<'thread> {
         &'a self, parent: Option<NonNull<c_void>>, class: &str, dex: &[u8],
         callbacks: AppBackAnimationCallbacks,
     ) -> Result<Option<raw::LocalClass<'a, 'thread>>, binding::Error> {
-        if self.android_api_level().map_err(binding::Error::Jni)? < 34 { return Ok(None); }
         let spec = app_back_animation_spec(class).map_err(binding::Error::Spec)?;
         let bind = |method, callback: *const ()| NativeBinding {
             method,

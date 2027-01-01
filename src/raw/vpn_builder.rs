@@ -74,9 +74,7 @@ impl Jni<'_, '_> {
         set(c"setSession", string, &[obj(session.ptr)])?;
         set(c"setMtu", number, &[int(options.mtu.into())])?;
         set(c"setBlocking", boolean, &[flag(false)])?;
-        if service.modern {
-            set(c"setMetered", boolean, &[flag(false)])?;
-        }
+        set(c"setMetered", boolean, &[flag(false)])?;
         // A disabled family should continue to use the underlying network,
         // not Android's default black hole for families without a VPN address.
         if !options.ipv4 {

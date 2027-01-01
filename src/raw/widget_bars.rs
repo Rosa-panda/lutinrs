@@ -103,55 +103,24 @@ impl Frame<'_, '_> {
             c"getWindow",
             c"()Landroid/view/Window;",
         )?;
-        let level = j.0.android_api_level()?;
-        // Modern windows use the outer frame as a backdrop under transparent bars.
-        let color = if level >= 30 { 0 } else { bars.color as i32 };
-        if level < 35 {
-            for method in [c"setStatusBarColor", c"setNavigationBarColor"] {
-                j.void(window.ptr, WINDOW, method, c"(I)V", &[int(color)])?;
+        // The outer frame paints under transparent system bars (edge to edge).
+        j.void(
+            window.ptr,
+            WINDOW,
+            c"setNavigationBarContrastEnforced",
+            c"(Z)V",
+            &[flag(false)],
+        )?;
+        if let Some(main) = j.0.android_main_thread()? {
+            // SAFETY: window and controller belong to this frame's live Activity.
+            unsafe {
+                main.set_app_decor_fits_system_windows(self.activity, false)?;
+                main.set_app_system_bar_icons(
+                    self.activity,
+                    Some(bars.dark_icons),
+                    Some(bars.dark_icons),
+                )?;
             }
-        }
-        if level >= 29 {
-            j.void(
-                window.ptr,
-                WINDOW,
-                c"setNavigationBarContrastEnforced",
-                c"(Z)V",
-                &[flag(false)],
-            )?;
-        }
-        if level >= 30 {
-            if let Some(main) = j.0.android_main_thread()? {
-                // SAFETY: window and controller belong to this frame's live Activity.
-                unsafe {
-                    main.set_app_decor_fits_system_windows(self.activity, false)?;
-                    main.set_app_system_bar_icons(
-                        self.activity,
-                        Some(bars.dark_icons),
-                        Some(bars.dark_icons),
-                    )?;
-                }
-            }
-        } else {
-            let decor = j.object(
-                window.ptr,
-                WINDOW,
-                c"getDecorView",
-                c"()Landroid/view/View;",
-            )?;
-            let old = j.integer(decor.ptr, VIEW, c"getSystemUiVisibility")?;
-            let mask = 0x2000 | 0x10;
-            j.void(
-                decor.ptr,
-                VIEW,
-                c"setSystemUiVisibility",
-                c"(I)V",
-                &[int(if bars.dark_icons {
-                    old | mask
-                } else {
-                    old & !mask
-                })],
-            )?;
         }
         Ok(())
     }

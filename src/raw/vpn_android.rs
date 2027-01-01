@@ -516,7 +516,6 @@ impl Ticket {
             ticket: self,
             java,
             connectivity: j.keep(cm.ptr)?,
-            modern: j.0.android_api_level()? >= 29,
             owners: Mutex::new(HashMap::new()),
         };
         let mtu = options.mtu;
@@ -585,7 +584,6 @@ struct Service {
     ticket: Ticket,
     java: Arc<Global>,
     connectivity: Global,
-    modern: bool,
     owners: Mutex<HashMap<u32, AppOwner>>,
 }
 impl Network for Service {
@@ -604,7 +602,7 @@ impl Network for Service {
             .is_ok_and(|v| v != 0)
     }
     fn owner(&self, protocol: u8, local: SocketAddr, remote: SocketAddr) -> Option<AppOwner> {
-        if !self.modern || !matches!(protocol, 6 | 17) || self.ticket.stopped() {
+        if !matches!(protocol, 6 | 17) || self.ticket.stopped() {
             return None;
         }
         attached(|j| self.lookup(j, protocol, local, remote))

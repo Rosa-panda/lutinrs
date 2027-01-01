@@ -199,7 +199,6 @@ impl Env<'_> {
         &self,
         context: NonNull<c_void>,
     ) -> Result<Option<Vec<AudioOutputProfiles>>, Error> {
-        if self.android_api_level()? < 31 { return Ok(None) }
         // SAFETY: app-owned context and exact framework output flag.
         let devices = unsafe { output_devices(self, context) }?;
         let reader = OutputProfileReader::new(self)?;

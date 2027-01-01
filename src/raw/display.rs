@@ -36,9 +36,6 @@ impl Env<'_> {
         &self,
         activity: NonNull<c_void>,
     ) -> Result<Option<AppDisplayInfo>, Error> {
-        if self.android_api_level()? < 30 {
-            return Ok(None);
-        }
         let class = self.find_class(c"android/content/Context")?;
         // SAFETY: caller guarantees visual Activity / Context.
         let display = match unsafe {
@@ -150,7 +147,7 @@ pub struct AppDisplayMode {
     pub width_pixels: i32,
     pub height_pixels: i32,
     pub refresh_hz: f32,
-    /// Android 12+ seamless alternatives; Some(empty) means none listed.
+    /// Seamless alternatives, always `Some`; Some(empty) means none listed.
     /// Listing a rate does not guarantee the system will switch to it.
     pub seamless_refresh_hz: Option<Vec<f32>>,
 }
@@ -189,10 +186,6 @@ impl Env<'_> {
         &self,
         activity: NonNull<c_void>,
     ) -> Result<Option<Vec<AppDisplayMode>>, AppDisplayModesError> {
-        let api_level = self.android_api_level()?;
-        if api_level < 30 {
-            return Ok(None);
-        }
         let context = self.find_class(c"android/content/Context")?;
         let display = match unsafe {
             object_no_args(
@@ -217,13 +210,9 @@ impl Env<'_> {
         let width = method_id(self, &mode_type, ids[1], c"()I", "display mode width")?;
         let height = method_id(self, &mode_type, ids[2], c"()I", "display mode height")?;
         let refresh = method_id(self, &mode_type, c"getRefreshRate", c"()F", "display mode refresh")?;
-        let alternatives = if api_level >= 31 {
-            Some(method_id(
-                self, &mode_type, c"getAlternativeRefreshRates", c"()[F", "display mode alternatives",
-            )?)
-        } else {
-            None
-        };
+        let alternatives = Some(method_id(
+            self, &mode_type, c"getAlternativeRefreshRates", c"()[F", "display mode alternatives",
+        )?);
         let table = self.ready_table()?;
         // SAFETY: read only the existing typed JNI slots from this environment.
         let (length, element, int, float, object, delete) = unsafe {

@@ -137,7 +137,7 @@ impl<'thread> Env<'thread> {
         let version_name = unsafe { string_field(self, info.ptr, &info_class, c"versionName") }?;
         // SAFETY: PackageInfo and its class match.
         let version_code =
-            unsafe { version_code(self, info.ptr, &info_class, self.android_api_level()?) }?;
+            unsafe { version_code(self, info.ptr, &info_class) }?;
         Ok(AppInfo {
             package_name,
             version_name,
@@ -220,12 +220,7 @@ unsafe fn version_code(
     env: &Env<'_>,
     receiver: NonNull<c_void>,
     class: &LocalClass<'_, '_>,
-    sdk: i32,
 ) -> Result<i64, Error> {
-    if sdk < 28 {
-        // SAFETY: PackageInfo.versionCode is a legacy int field.
-        return unsafe { int_field(env, receiver, class, c"versionCode") }.map(i64::from);
-    }
     let id = method_id(
         env,
         class,
@@ -237,7 +232,7 @@ unsafe fn version_code(
     // SAFETY: exact CallLongMethodA slot.
     let call = unsafe { addr_of!((*table).call_long_method_a).read() }
         .ok_or(Error::MissingFunction("CallLongMethodA"))?;
-    // SAFETY: API checked and exact no-arg PackageInfo method declaration.
+    // SAFETY: exact no-arg PackageInfo method declaration (API 28, below the minimum SDK).
     let result = unsafe {
         call(
             env.ptr.as_ptr(),

@@ -5,7 +5,8 @@ The application describes the interface in Rust, using the Android framework's
 own TextView, Button, EditText, LinearLayout and ScrollView. There is no Java
 or Kotlin project, XML layout or third-party UI dependency. Target devices
 are listed under Devices in the README (Android 15 and kernel 6.6+);
-the generated manifest declares API 26 as its minimum.
+the generated manifest declares API 35 as its minimum, and `cargo lutinrs apk`
+refuses a lower one.
 `cargo lutinrs new` generates a complete application to start from.
 
 ```rust

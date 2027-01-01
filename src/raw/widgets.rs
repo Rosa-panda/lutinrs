@@ -672,7 +672,8 @@ impl Screen {
         });
         screen.app.borrow_mut().init(&Ui(&frame));
         frame.render(screen.app.borrow().view())?;
-        if env.android_api_level()? >= 33 {
+        // Scoped: the back callback borrows `frame`, which borrows `screen`.
+        {
             let class = frame.j.listener(
                 activity,
                 c"dev.lutinrs.ui.Back",

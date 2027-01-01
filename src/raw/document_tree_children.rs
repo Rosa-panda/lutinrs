@@ -194,7 +194,6 @@ impl Env<'_> {
         launch: impl FnOnce(&mut dyn FnMut(*mut c_void) -> *mut c_void) -> Result<*mut c_void, DocumentTreeChildrenError>,
     ) -> Result<DocumentTreeChildren<'tree>, DocumentTreeChildrenError> {
         if !valid_limits(limits) { return Err(DocumentTreeChildrenError::InvalidLimits); }
-        if self.android_api_level()? < 21 { return Err(DocumentTreeChildrenError::UnsupportedApi); }
         let context_class = self.find_class(c"android/content/Context")?;
         if !unsafe { context_class.is_instance(context) }? {
             return Err(Error::UnexpectedJavaType("Context").into());

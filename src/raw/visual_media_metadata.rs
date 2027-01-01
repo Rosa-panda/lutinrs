@@ -78,10 +78,6 @@ impl Env<'_> {
         context: NonNull<c_void>,
         row: &ListedVisualMedia<'_>,
     ) -> Result<Option<VisualMediaIndexedSize>, VisualMediaIndexedSizeError> {
-        let api = self.android_api_level()?;
-        if api < 29 {
-            return Err(VisualMediaIndexedSizeError::UnsupportedApi(api));
-        }
         let context_class = self.find_class(c"android/content/Context")?;
         // SAFETY: caller provides a live reference on this attached thread.
         if !unsafe { context_class.is_instance(context) }? {

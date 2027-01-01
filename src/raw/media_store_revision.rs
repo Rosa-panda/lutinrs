@@ -83,10 +83,6 @@ impl Env<'_> {
         &self,
         context: NonNull<c_void>,
     ) -> Result<PrimaryMediaStoreRevision, PrimaryMediaStoreRevisionError> {
-        let api = self.android_api_level()?;
-        if api < 30 {
-            return Err(PrimaryMediaStoreRevisionError::UnsupportedApi(api));
-        }
         let context_class = self.find_class(c"android/content/Context")?;
         // SAFETY: caller provides a valid reference on this JNI thread.
         if !unsafe { context_class.is_instance(context) }? {

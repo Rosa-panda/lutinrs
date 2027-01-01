@@ -20,9 +20,8 @@ for its manifest and user-confirmation guidance.
 - If you also accept `ACTION_SEND_MULTIPLE`, use `incoming_image_shares`.
   It returns at most eight URIs, in order, or rejects the entire metadata
   result. It does not import or atomically publish a batch of files.
-- On API 26–33 these typed getters return `UnsupportedPlatform`. Those
-  releases are below the target devices (README, Devices), so add no
-  alternative flow for them; report the error. Do not retry as an untyped parse. See the
+- The typed getters exist on every supported device (API 35 minimum), so
+  `UnsupportedPlatform` is no longer returned. Do not retry as an untyped parse. See the
   [IntentCompat contract](https://developer.android.com/reference/androidx/core/content/IntentCompat).
 
 A delivered URI and its ClipData carrier are not a grant. A receiver can

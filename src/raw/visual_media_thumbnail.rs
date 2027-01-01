@@ -138,10 +138,6 @@ impl Env<'_> {
         if !(1..=1024).contains(&width) || !(1..=1024).contains(&height) {
             return Err(VisualMediaThumbnailError::InvalidTargetSize);
         }
-        let api = self.android_api_level()?;
-        if api < 29 {
-            return Err(VisualMediaThumbnailError::UnsupportedApi(api));
-        }
         let context_class = self.find_class(c"android/content/Context")?;
         // SAFETY: the context reference is live on this thread.
         if !unsafe { context_class.is_instance(context) }? {

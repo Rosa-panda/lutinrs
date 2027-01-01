@@ -216,15 +216,13 @@ impl Env<'_> {
             c"(Landroid/text/Layout$Alignment;)Landroid/text/StaticLayout$Builder;",
             &[obj(center.ptr)],
         )?;
-        if self.android_api_level()? >= 28 {
-            j.call(
-                builder.ptr,
-                BUILDER,
-                c"setUseLineSpacingFromFallbacks",
-                c"(Z)Landroid/text/StaticLayout$Builder;",
-                &[flag(true)],
-            )?;
-        }
+        j.call(
+            builder.ptr,
+            BUILDER,
+            c"setUseLineSpacingFromFallbacks",
+            c"(Z)Landroid/text/StaticLayout$Builder;",
+            &[flag(true)],
+        )?;
         let layout = j.object(
             builder.ptr,
             BUILDER,

@@ -59,9 +59,6 @@ impl Env<'_> {
         &self,
         context: NonNull<c_void>,
     ) -> Result<Option<Vec<String>>, Error> {
-        if self.android_api_level()? < 33 {
-            return Ok(None);
-        }
         let manager = unsafe { locale_manager(self, context) }?;
         let class = self.find_class(c"android/app/LocaleManager")?;
         // SAFETY: documented exact app locale getter on live manager.
@@ -97,8 +94,8 @@ impl Env<'_> {
 impl MainThread<'_, '_> {
     /// Set only this application's preferred BCP47 locales as chosen by
     /// the app user, in preference order. Empty restores system defaults.
-    /// Android may recreate the Activity. Returns false below API 33;
-    /// no system-wide locale or other-app settings are modified.
+    /// Android may recreate the Activity. No system-wide locale or
+    /// other-app settings are modified.
     /// # Safety
     /// context is a live Context owned by this application in this frame.
     pub unsafe fn set_app_selected_locales(
@@ -107,9 +104,6 @@ impl MainThread<'_, '_> {
         tags: &[&str],
     ) -> Result<bool, Error> {
         let env = self.env();
-        if env.android_api_level()? < 33 {
-            return Ok(false);
-        }
         if tags.iter().any(|tag| {
             tag.is_empty()
                 || tag.contains(',')

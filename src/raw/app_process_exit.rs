@@ -110,9 +110,6 @@ impl Env<'_> {
         pid: NonZeroU32,
     ) -> Result<AppProcessExitQuery, AppProcessExitError> {
         let pid = i32::try_from(pid.get()).map_err(|_| AppProcessExitError::InvalidPid)?;
-        if self.android_api_level()? < 30 {
-            return Ok(AppProcessExitQuery::UnsupportedApi);
-        }
         let cls = self.find_class(c"android/content/Context")?;
         let activity_service = new_key(self, "activity")?;
         let service = method_id(self, &cls, c"getSystemService", c"(Ljava/lang/String;)Ljava/lang/Object;",

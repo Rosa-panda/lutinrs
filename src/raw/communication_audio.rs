@@ -765,16 +765,13 @@ impl CommunicationAudioSession<'_, '_> {
         Ok(out)
     }
     /// List ephemeral choices for this app's own voice communication session.
-    /// None below API31. The app presents an ordinary user-controlled choice.
+    /// The app presents an ordinary user-controlled choice.
     pub fn available_routes(
         &self,
         main: &MainThread<'_, '_>,
     ) -> Result<Option<Vec<CommunicationRoute>>, Error> {
         let env = main.env();
         self.check(env)?;
-        if env.android_api_level()? < 31 {
-            return Ok(None);
-        }
         Ok(Some(
             self.route_objects(env)?
                 .into_iter()
@@ -785,7 +782,7 @@ impl CommunicationAudioSession<'_, '_> {
     /// Read the profiles of one route from this same app audio session's
     /// current communication list. It matches the generation, ephemeral
     /// Android ID and category, not merely another device of the same kind.
-    /// None means unavailable or below API 31. This neither selects the
+    /// None means unavailable. This neither selects the
     /// route nor requests focus, changes audio mode, or starts a call.
     pub fn route_output_profiles(
         &self,
@@ -796,9 +793,6 @@ impl CommunicationAudioSession<'_, '_> {
         self.check(env)?;
         if self.lease.as_ref().map(|lease| lease.generation) != Some(route.generation) {
             return Err(Error::CommunicationRouteUnavailable);
-        }
-        if env.android_api_level()? < 31 {
-            return Ok(None);
         }
         let Some((_, device)) = self.route_objects(env)?.into_iter().find(|(choice, _)| *choice == route) else {
             return Ok(None);
@@ -822,9 +816,6 @@ impl CommunicationAudioSession<'_, '_> {
         }
         if !self.focus_granted || !self.mode_request_accepted {
             return Err(Error::CommunicationRouteUnavailable);
-        }
-        if env.android_api_level()? < 31 {
-            return Ok(false);
         }
         if self.lease.as_ref().map(|l| l.generation) != Some(route.generation) {
             return Err(Error::CommunicationRouteUnavailable);
@@ -891,9 +882,6 @@ impl CommunicationAudioSession<'_, '_> {
         }
         if !self.focus_granted || !self.mode_request_accepted {
             return Err(Error::CommunicationRouteUnavailable);
-        }
-        if env.android_api_level()? < 31 {
-            return Ok(None);
         }
         Ok(Some(self.route_status(self.read_current_route(env)?)))
     }
@@ -1042,7 +1030,7 @@ impl CommunicationAudioSession<'_, '_> {
     }
     /// Register exactly one app-owned route change listener on Android's
     /// normal main executor. It is explicitly removed on session close.
-    /// Returns false below API31. No device addresses or identifiers are
+    /// No device addresses or identifiers are
     /// emitted by the bridge; app may decode the notified route category.
     /// # Safety
     /// context is a live app-owned Context, listener is a live matching
@@ -1061,9 +1049,6 @@ impl CommunicationAudioSession<'_, '_> {
         }
         if listener.0.env.ptr != env.ptr {
             return Err(Error::WrongVm);
-        }
-        if env.android_api_level()? < 31 {
-            return Ok(false);
         }
         if self.route_listener.is_some() {
             return Err(Error::CommunicationAudioBusy);

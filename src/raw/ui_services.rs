@@ -192,7 +192,7 @@ impl Ui<'_> {
     /// answers something here that the other app is waiting for. Works when they
     /// came straight from that app: a notification or recent apps, not the
     /// launcher. Call it in `App::resume`; it lasts until turned off. False
-    /// below API 30, which has no such limit.
+    /// only when the platform call fails.
     pub fn keep_behind_visible(&self, on: bool) -> bool {
         // SAFETY: as above.
         self.service(|_, main, activity| unsafe { main.set_activity_translucent(activity, on) })
@@ -200,7 +200,7 @@ impl Ui<'_> {
     }
     /// Post a notification that opens the app when tapped and goes away once
     /// tapped. The same `id` replaces the earlier one without sounding again.
-    /// Build with `cargo lutinrs apk` (API 26+). On Android 13+, add
+    /// Build with `cargo lutinrs apk`. Add
     /// `name = "android.permission.POST_NOTIFICATIONS"` under
     /// `[[package.metadata.android.uses_permission]]` in Cargo.toml and request
     /// [`NOTIFICATIONS`](crate::ui::NOTIFICATIONS) at run time. Returns false if the user has

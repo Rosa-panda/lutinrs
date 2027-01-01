@@ -111,8 +111,8 @@ pub struct AppAudioFocusRequest<'owner, 'vm> {
 }
 
 impl MainThread<'_, '_> {
-    /// Construct one focus-only request. None means Android is below API
-    /// 26. This does not request focus, set mode, route, or play audio.
+    /// Construct one focus-only request. Always `Some` on supported devices.
+    /// This does not request focus, set mode, route, or play audio.
     ///
     /// # Safety
     /// Context is app-owned and live in this frame. The listener must be
@@ -130,9 +130,6 @@ impl MainThread<'_, '_> {
         vm.check_env(env)?;
         if listener.0.env.ptr != env.ptr {
             return Err(Error::WrongVm.into());
-        }
-        if env.android_api_level()? < 26 {
-            return Ok(None);
         }
         let listener_class = env.find_class(c"android/media/AudioManager$OnAudioFocusChangeListener")?;
         let actual = NonNull::new(listener.as_raw()).ok_or(Error::NullResult("app audio focus listener"))?;

@@ -74,14 +74,14 @@ another crate.
 | Highlight part of a text label | `ui::Node::rich` `ui::Span::background` `ui::Span::color` | style each run separately |
 | Click a button inside a recycled row | `ui::Node::row_action` `ui::App::row_click` | use a fixed action ID; the index is resolved on tap |
 | Back key, pages inside the app | `ui::App::back` `ui::Node::key` `ui::Ui::forget_page` | a different root `key` per page; scroll positions and drafts come back with it |
-| Choose a photo or video from the gallery, Android Photo Picker | `ui::Ui::pick_images` `ui::VisualMediaType` `ui::App::document` | API 33+, single selection, no storage permission; handle `ui::UiError` before waiting for a result |
-| Pick multiple photos or videos in order, batch import | `ui::Ui::pick_multiple_images` `ui::App::media_picked` `ui::PickedMedia::open` | API 35+, no storage permission; open each item on a worker, even if only one was selected |
+| Choose a photo or video from the gallery, Android Photo Picker | `ui::Ui::pick_images` `ui::VisualMediaType` `ui::App::document` | single selection, no storage permission; handle `ui::UiError` before waiting for a result |
+| Pick multiple photos or videos in order, batch import | `ui::Ui::pick_multiple_images` `ui::App::media_picked` `ui::PickedMedia::open` | no storage permission; open each item on a worker, even if only one was selected |
 | Pick a file, choose and read a document with the system file picker | `ui::Ui::open_document` `ui::App::document` `native::DocumentImport` | no storage permission; may be a pipe, read it on a worker |
 | Export, save a file where the user wants | `ui::Ui::create_document_from_file` `ui::App::document` | concrete MIME and file name, not a path; `Ok(())` starts the picker, notifies via `document`; outside `files_dir()` needs space for a private copy |
 | Save app data, private directory | `ui::Ui::files_dir` `native::AtomicAppFile` | |
 | Request a runtime permission, e.g. for notifications | `ui::Ui::request_permission` `ui::App::permission` | declare it in Cargo.toml too |
 | Show an image | `ui::Picture` `ui::Node::image` | |
-| Decode an image, thumbnail | `native::NativeImageDecoder` | API 30+ |
+| Decode an image, thumbnail | `native::NativeImageDecoder` | |
 | Copy, paste, share text with another app | `ui::Ui::try_copy` `ui::Ui::paste` `ui::Ui::share_text` | for user actions; `ui::Ui::copy` ignores write errors |
 | Today's date, local time of a file, time zone offset | `native::LocalTime` | std only has UTC seconds |
 | Remember a small setting | `ui::Ui::preference` `ui::Ui::set_preference` | |
@@ -89,7 +89,7 @@ another crate.
 | Stop Android 15 from cutting off the previous app's connections, keep the app behind visible | `ui::Ui::keep_behind_visible` | in `App::resume`, while the other app waits for an answer here |
 | Vibrate on touch, keep the screen on, own version | `ui::Ui::haptic` `ui::Ui::keep_screen_on` `ui::Ui::app_info` | |
 | Keep working off screen, foreground service, notification | `ui::Ui::start_foreground` `ui::foreground::Session` | `foreground_services = [..]` |
-| Record audio, microphone | `audio::VoiceInput` | API 28+, `RECORD_AUDIO` |
+| Record audio, microphone | `audio::VoiceInput` | `RECORD_AUDIO` |
 | Play sound | `audio::open_output` | you produce the PCM |
 | Preview an audio selection | `audio::play_pcm16` | worker thread; pass only the selected interleaved frames; stop on pause |
 | Read or write PCM16 WAV | `audio::WavPcm16::read` `audio::write_wav_pcm16` | worker thread; set a byte budget including metadata; no seek required |
@@ -99,19 +99,19 @@ another crate.
 | Stream a long mix to playback, WAV or AAC | `audio::play_pcm16_stream` `audio::write_wav_pcm16_stream` `native::encode_aac_m4a_stream` | render consecutive zeroed blocks on the caller thread; pass the frame index plus selection start to `audio::mix_stereo_pcm16` |
 | Import AAC from MP4 or M4A | `native::decode_aac_pcm16` | feature `media-codec`; regular file, independent output byte budget, worker thread |
 | Export PCM16 to M4A | `native::encode_aac_m4a` | feature `media-codec`; empty read/write file on a worker |
-| Inspect MP4 video or put H.264 / H.265 on a timeline | `native::video_clip_window` `native::VideoCodec` | feature `media-codec`, API 28+, first video track, coded duration, rotation and absolute visible interval; does not test decoder availability |
-| Find an H.264 sync sample for an AVC-only copy | `native::avc_clip_window` `native::avc_sync_before` | feature `media-codec`, API 28+, first AVC track; use absolute timestamps |
-| Preview, scrub or get a thumbnail from AVC or HEVC video | `native::VideoPreview` `native::VideoPreviewFrame` | feature `media-codec`, API 28+, reuse one worker and decoder; SDR, CPU-readable 8-bit YUV required |
+| Inspect MP4 video or put H.264 / H.265 on a timeline | `native::video_clip_window` `native::VideoCodec` | feature `media-codec`, first video track, coded duration, rotation and absolute visible interval; does not test decoder availability |
+| Find an H.264 sync sample for an AVC-only copy | `native::avc_clip_window` `native::avc_sync_before` | feature `media-codec`, first AVC track; use absolute timestamps |
+| Preview, scrub or get a thumbnail from AVC or HEVC video | `native::VideoPreview` `native::VideoPreviewFrame` | feature `media-codec`, reuse one worker and decoder; SDR, CPU-readable 8-bit YUV required |
 | Fit or crossfade video frames | `native::fit_rgba` `native::blend_rgba` | tightly packed premultiplied RGBA8; use a worker |
 | Import, trim or export SRT subtitles | `native::parse_srt` `native::SubtitleCue::clipped` `native::write_srt` | UTF-8, half-open microsecond ranges; clip before exporting a selection |
-| Burn subtitles into video or preview frames | `ui::SubtitleOverlay` `ui::SubtitleOverlay::draw` | API 26+, one per `ui_app!` worker, draw after the image at the same timeline timestamp |
-| Render Unicode text to a transparent bitmap | `raw::Env::caption_rgba` `raw::android::CaptionStyle` | API 26+, Android font shaping and line wrapping, premultiplied RGBA8 |
+| Burn subtitles into video or preview frames | `ui::SubtitleOverlay` `ui::SubtitleOverlay::draw` | one per `ui_app!` worker, draw after the image at the same timeline timestamp |
+| Render Unicode text to a transparent bitmap | `raw::Env::caption_rgba` `raw::android::CaptionStyle` | Android font shaping and line wrapping, premultiplied RGBA8 |
 | Overlay a caption or watermark | `native::overlay_rgba` | premultiplied packed RGBA8; signed top-left in destination pixels |
 | Call platform APIs on a UI app worker | `raw::android::with_ui_env` | after `ui_app!` startup; no Activity or main-thread dispatch |
-| Join H.264 and H.265 clips at arbitrary cuts | `native::VideoSequence` `native::VideoSegment` | feature `media-codec`, API 28+, draw a common timeline to a fixed-size RGBA canvas |
-| Join H.264 clips from the first AVC track, skipping other video codecs | `native::AvcSequence` `native::AvcPreview` | feature `media-codec`, API 28+, AVC-only selection; `VideoSequence` uses the first video track and errors if unsupported |
-| Render RGBA frames to silent MP4 | `native::encode_rgba_avc` `native::RgbaAvcConfig` | feature `media-codec`, API 30+, worker without a current EGL context |
-| Cut MP4 and replace the audio track | `native::remux_avc_with_aac` | feature `media-codec`, API 30+, strictly ordered AVC starting at a sync frame and AAC covering the cut from zero, including decoder preroll |
+| Join H.264 and H.265 clips at arbitrary cuts | `native::VideoSequence` `native::VideoSegment` | feature `media-codec`, draw a common timeline to a fixed-size RGBA canvas |
+| Join H.264 clips from the first AVC track, skipping other video codecs | `native::AvcSequence` `native::AvcPreview` | feature `media-codec`, AVC-only selection; `VideoSequence` uses the first video track and errors if unsupported |
+| Render RGBA frames to silent MP4 | `native::encode_rgba_avc` `native::RgbaAvcConfig` | feature `media-codec`, worker without a current EGL context |
+| Cut MP4 and replace the audio track | `native::remux_avc_with_aac` | feature `media-codec`, strictly ordered AVC starting at a sync frame and AAC covering the cut from zero, including decoder preroll |
 | Pan or zoom a time axis | `ui::TimelineViewport` `ui::Node::pointer` | use frame boundaries and the same units for pointer coordinates and width |
 | Undo and redo | `history::EditHistory` | commit small immutable snapshots; share large assets separately |
 | Record video, camera | `native::CameraRecording` | feature `media-codec`, `CAMERA` |
@@ -122,7 +122,7 @@ another crate.
 | Installed apps and icons | `ui::Ui::installed_apps` `ui::Node::app_icon` | `query_all_packages = true` |
 | Current network and Wi-Fi changes | `network::current` `network::watch` | `ACCESS_NETWORK_STATE`, optionally `ACCESS_WIFI_STATE` |
 | Which interface is the hotspot, USB or Bluetooth tethering | `network::shared_interfaces` | no permission; empty when off |
-| List local interfaces, IP prefixes and MTU | `native::network_interfaces` `native::NetworkInterface` | feature `socket-io`, Android API 26+, worker thread |
+| List local interfaces, IP prefixes and MTU | `native::network_interfaces` `native::NetworkInterface` | feature `socket-io`, worker thread |
 | Device, mobile and own-app traffic counters and rates | `network::traffic` `network::TrafficSnapshot::delta_since` | `None` is not zero; compare consecutive readings |
 | Send an HTTPS POST, JSON, form or text | `network::post_https` `network::PostResponse` | any media type, on a worker, `INTERNET`; no custom headers yet |
 | Review and edit request and response bodies between two local apps | `native::body_review::ReviewDesk` `native::body_review::review` | Android/Linux, pairing code, client calls on a worker |
@@ -195,8 +195,8 @@ another crate.
   ("not supported", "loopback only"); state real technical limits with the reason.
 - A signature should explain itself: named structs or enums for options, errors
   that say what is missing and how to fix it.
-- The first doc sentence states the purpose. Mention the API level (`API 29+`),
-  permissions and Cargo.toml keys; `cargo api` picks them up. Add everyday words
+- The first doc sentence states the purpose. Mention the API level only when
+  it is above the API 35 minimum (`API 36+`), plus permissions and Cargo.toml keys; `cargo api` picks them up. Add everyday words
   with `#[doc(alias = "...")]`.
 - Add a row to the table above for a new capability; the search uses it, and a
   test checks that the paths exist exactly. Add it to `llms.txt` and

@@ -301,7 +301,7 @@ impl<'a, 't> Jni<'a, 't> {
                 self.void(p.ptr, PARAMETERS, c"setServerNames", c"(Ljava/util/List;)V", &[obj(names.ptr)])?;
             }
         }
-        if !alpn.is_empty() && self.0.android_api_level()? >= 29 {
+        if !alpn.is_empty() {
             // String.split builds the String[] without a loop of JNI stores.
             let (list, comma) = (new_key(self.0, &alpn.join(","))?, new_key(self.0, ",")?);
             let list = self.call(
@@ -503,14 +503,10 @@ impl Engine {
             let class = c"javax/net/ssl/SSLSession";
             let session = j.object(engine, ENGINE, c"getSession", c"()Ljavax/net/ssl/SSLSession;")?;
             let text = |name: &CStr| string(j.object(session.ptr, class, name, c"()Ljava/lang/String;")?);
-            let alpn = if j.0.android_api_level()? >= 29 {
-                optional(j.object(engine, ENGINE, c"getApplicationProtocol", c"()Ljava/lang/String;"))?
-                    .map(string)
-                    .transpose()?
-                    .filter(|s| !s.is_empty())
-            } else {
-                None
-            };
+            let alpn = optional(j.object(engine, ENGINE, c"getApplicationProtocol", c"()Ljava/lang/String;"))?
+                .map(string)
+                .transpose()?
+                .filter(|s| !s.is_empty());
             Ok((text(c"getProtocol")?, text(c"getCipherSuite")?, alpn))
         })
         .unwrap_or_default()

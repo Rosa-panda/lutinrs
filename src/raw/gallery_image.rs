@@ -212,9 +212,6 @@ impl Env<'_> {
         &self, context: NonNull<c_void>, target: GalleryImageTarget<'_>, format: GalleryImageFormat,
         write: impl FnOnce(File) -> Result<(), GalleryImageError>,
     ) -> Result<PublishedGalleryImage, GalleryImageError> {
-        let api = self.android_api_level()?;
-        if api < 29 { return Err(GalleryImageError::UnsupportedApi(api)); }
-
         // SAFETY: the publication Context belongs to this app, by the caller contract.
         let publishing_package = unsafe { self.app_package_name(context) }?;
         let context_class = self.find_class(c"android/content/Context")?;

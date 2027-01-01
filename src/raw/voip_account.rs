@@ -133,9 +133,6 @@ impl<'thread> Env<'thread> {
         if !valid_id(id) || !valid_label(label) {
             return Err(VoipAccountError::InvalidAccount);
         }
-        if self.android_api_level()? < 34 {
-            return Err(VoipAccountError::UnsupportedApi);
-        }
         let package = unsafe { self.app_package_name(context) }?;
         let package_key = new_key(self, &package)?;
         let class = self.find_class(c"android/content/ComponentName")?;
@@ -629,9 +626,6 @@ impl Env<'_> {
         &self,
         endpoint: NonNull<c_void>,
     ) -> Result<VoipEndpointKind, VoipAccountError> {
-        if self.android_api_level()? < 34 {
-            return Err(VoipAccountError::UnsupportedApi);
-        }
         let class = self.find_class(c"android/telecom/CallEndpoint")?;
         if !unsafe { class.is_instance(endpoint)? } {
             return Err(VoipAccountError::InvalidPlatformResult);
@@ -682,9 +676,6 @@ impl<'thread> Env<'thread> {
         list: NonNull<c_void>,
     ) -> Result<VoipEndpointList<'_, 'thread>, VoipAccountError> {
         const MAX_ENDPOINTS: i32 = 64;
-        if self.android_api_level()? < 34 {
-            return Err(VoipAccountError::UnsupportedApi);
-        }
         let list_class = self.find_class(c"java/util/List")?;
         if !unsafe { list_class.is_instance(list)? } {
             return Err(VoipAccountError::InvalidPlatformResult);

@@ -154,9 +154,6 @@ impl<'thread> Env<'thread> {
         if readiness != super::PrivateServiceResolution::Ready {
             return Err(PrivateServiceSessionError::Resolution(readiness).into());
         }
-        if self.android_api_level()? < 29 {
-            return Err(PrivateNdkBinderError::NativeInterfaceUnavailable);
-        }
         let api = api().ok_or(PrivateNdkBinderError::NativeInterfaceUnavailable)?;
         // SAFETY: genuine local Rust-owned Binder and the same JNI frame.
         // The Rust strong owner stays live while we normalize the platform
@@ -178,9 +175,6 @@ impl PrivateServiceSession<'_, '_> {
     ) -> Result<Option<T>, PrivateNdkBinderError> {
         let env = main.env();
         self.with_connected_binder(main, |java| {
-            if env.android_api_level()? < 29 {
-                return Err(PrivateNdkBinderError::NativeInterfaceUnavailable);
-            }
             let api = api().ok_or(PrivateNdkBinderError::NativeInterfaceUnavailable)?;
             // SAFETY: the exact Java Binder was validated in the session's
             // callback and remains live in this frame; converter adds one ref.

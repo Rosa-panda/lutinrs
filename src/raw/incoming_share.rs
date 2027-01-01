@@ -180,9 +180,8 @@ pub(super) fn inspect_image_share(
         Err(Error::StringTooLong) => return Ok(OverBudget),
         Err(error) => return Err(error),
     };
-    // Follow AndroidX's SDK 34 floor for the reliable typed behavior. Do
-    // not silently use the old untyped Parcelable getter on sender data.
-    if env.android_api_level()? < 34 { return Ok(UnsupportedPlatform); }
+    // Always use the typed getter; never the old untyped Parcelable getter
+    // on sender data.
     if !has_stream()? { return Ok(MissingStream); }
     let uri_class = env.find_class(c"android/net/Uri")?;
     let Some(uri) = typed_stream(env, intent, &class, &uri_class, false)? else {
@@ -216,7 +215,6 @@ pub(super) fn inspect_image_shares(
         Err(Error::StringTooLong) => return Ok(OverBudget),
         Err(error) => return Err(error),
     };
-    if env.android_api_level()? < 34 { return Ok(UnsupportedPlatform); }
     if !has_stream()? { return Ok(MissingStream); }
     let uri_class = env.find_class(c"android/net/Uri")?;
     let Some(list) = typed_stream(env, intent, &class, &uri_class, true)? else {

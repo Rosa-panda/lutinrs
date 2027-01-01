@@ -56,9 +56,6 @@ impl MainThread<'_, '_> {
         animation: NonNull<c_void>,
     ) -> Result<Option<AppWindowInsetsAnimation>, Error> {
         let env = self.env();
-        if env.android_api_level()? < 30 {
-            return Ok(None);
-        }
         let class = env.find_class(c"android/view/WindowInsetsAnimation")?;
         if !unsafe { class.is_instance(animation) }? {
             return Err(Error::UnexpectedJavaType("WindowInsetsAnimation"));

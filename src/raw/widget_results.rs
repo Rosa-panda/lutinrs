@@ -94,15 +94,6 @@ impl Frame<'_, '_> {
             UiError::Jni(err)
         };
         let main = env.android_main_thread().map_err(fail)?.ok_or(UiError::WrongThread)?;
-        if photo {
-            let api = env.android_api_level().map_err(fail)?;
-            if limit.is_some() && api < 35 {
-                return Err(UiError::DeviceUnsupported { requires: "Android 15 (API 35+) ordered Photo Picker" });
-            }
-            if api < 33 {
-                return Err(UiError::DeviceUnsupported { requires: "Android 13 (API 33+) Photo Picker" });
-            }
-        }
         let code = screen.next_code.get();
         // Start again after the last code instead of refusing every later request.
         // Only one request is pending at a time, and a result must also match the
@@ -175,9 +166,6 @@ impl Frame<'_, '_> {
         Ok(())
     }
     pub(super) fn granted(&self, name: &str) -> bool {
-        if name == crate::ui::NOTIFICATIONS && self.j.0.android_api_level().is_ok_and(|v| v < 33) {
-            return true;
-        }
         match unsafe { self.j.0.self_permission(self.activity, name) } {
             Ok(PermissionState::Granted) => true,
             Err(e) => {

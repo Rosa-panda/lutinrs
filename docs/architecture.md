@@ -231,7 +231,7 @@ Migration order (one PR per step; CI builds `--no-default-features`, each featur
 4. `camera`, `graphics` (`vulkan` moves under `graphics`).
 5. `audio`, `network`.
 6. `ui` last (first move `src/raw/widget*.rs` into `src/ui/android/`, see section 1).
-7. Change `min_sdk_version` / `--min-api` in the generated template, examples and CI from 26 to 35, and delete the API < 35 branches.
+7. Change `min_sdk_version` / `--min-api` in the generated template, examples and CI from 26 to 35, and delete the API < 35 branches. Done for the template, examples, validation scripts and library code; the CI workflow change is listed for the local maintainer.
 
 ## 6. Steps for adding a capability
 

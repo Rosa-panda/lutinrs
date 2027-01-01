@@ -346,14 +346,12 @@ fn check_peer(env: &Env<'_>, chain: Obj, auth: Obj) -> Result<()> {
         let socket = check.socket.local(env)?;
         let verifier = check.verifier.local(env)?;
         check.chain = Some(j.keep(chain)?);
-        if env.android_api_level()? >= 29 {
-            // Some providers have no session metadata until the handshake
-            // completes. Never let this optional read replace the trust check.
-            match j.session_fields(socket.0.ptr, c"getHandshakeSession") {
-                Ok(fields) => check.fields = fields,
-                Err(_) => {
-                    env.discard_pending_exception()?;
-                }
+        // Some providers have no session metadata until the handshake
+        // completes. Never let this optional read replace the trust check.
+        match j.session_fields(socket.0.ptr, c"getHandshakeSession") {
+            Ok(fields) => check.fields = fields,
+            Err(_) => {
+                env.discard_pending_exception()?;
             }
         }
         // The real Android manager receives the original chain and authType,

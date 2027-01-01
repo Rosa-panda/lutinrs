@@ -116,7 +116,6 @@ impl MainThread<'_, '_> {
     ) -> Result<Option<AppBackEventReader<'owner, 'vm>>, AppBackEventError> {
         let env = self.env();
         vm.check_env(env)?;
-        if env.android_api_level()? < 34 { return Ok(None); }
         let class = env.find_class(BACK_EVENT)?;
         let getters = BackEventGetters::resolve(env, &class)?;
         Ok(Some(AppBackEventReader { getters, class: vm.keep_class(&class)? }))
@@ -134,7 +133,6 @@ impl MainThread<'_, '_> {
         &self, event: NonNull<c_void>,
     ) -> Result<Option<AppBackEventSnapshot>, AppBackEventError> {
         let env = self.env();
-        if env.android_api_level()? < 34 { return Ok(None); }
         let class = env.find_class(BACK_EVENT)?;
         let getters = BackEventGetters::resolve(env, &class)?;
         unsafe { getters.read(env, &class, event) }.map(Some)

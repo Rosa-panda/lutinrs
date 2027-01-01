@@ -125,7 +125,7 @@ direct JNI instead of a plugin dispatch layer.
 
 The additional directory getters call `Context.getNoBackupFilesDir` (API
 21), `getCodeCacheDir` (API 21) and `getDataDir` (API 24). All are within
-our API 26 minimum. `app_package_name` returns the supplied Context's
+our API 35 minimum. `app_package_name` returns the supplied Context's
 package rather than inferring it from a process or path. No external
 storage permission is necessary. Use no-backup storage for app data that
 must not participate in Android's automatic backup; generated code cache
@@ -143,7 +143,7 @@ all four distinct subdirectories against the actual data root.
 
 [AndroidX ContextCompat, ce4a69f](https://github.com/androidx/androidx/blob/ce4a69f26b7a715e92d02c4e8885f6d55a3e77fd/core/core/src/main/java/androidx/core/content/ContextCompat.java)
 also delegates no-backup/code-cache paths to Context and gates getDataDir
-at API 24; the LutinRS API 26 floor makes a legacy fallback unnecessary.
+at API 24; the LutinRS API 35 floor makes a legacy fallback unnecessary.
 
 ### Intent action, data and explicit MIME type
 
@@ -258,7 +258,7 @@ configuration guesses; invalid resource exceptions remain pending. The
 implementation follows [AOSP Android 15 Context.getString/getColor](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/content/Context.java),
 which resolves the resource and theme, and [Resources.getDimensionPixelSize](https://developer.android.com/reference/android/content/res/Resources#getDimensionPixelSize(int)).
 [AndroidX ContextCompat](https://github.com/androidx/androidx/blob/ce4a69f26b7a715e92d02c4e8885f6d55a3e77fd/core/core/src/main/java/androidx/core/content/ContextCompat.java)
-also delegates color lookup to the Context; the API 26 floor avoids legacy
+also delegates color lookup to the Context; the API 35 floor avoids legacy
 fallbacks. The host fixture checks exact Unicode, empty string, ARGB bits,
 signed pixel sizes and exceptions. The Android smoke uses actual public
 android.R resource IDs and checks nonempty text, transparent color and
@@ -296,8 +296,7 @@ is opened.
 `Env::app_info` retrieves only the supplied Context's package metadata
 with zero flags. It returns an owned package name, nullable version name,
 signed 64-bit version code and target SDK, distinct from the device SDK.
-The wrapper uses the legacy versionCode field on API 26/27 and
-getLongVersionCode (API 28+) otherwise. It does not enumerate packages,
+The wrapper uses getLongVersionCode (API 28, below the API 35 minimum). It does not enumerate packages,
 request package visibility permissions, or resolve signatures.
 The three exact instance-field ABI slots are checked on all four NDK ABIs.
 
@@ -335,7 +334,7 @@ The night-mode mask excludes unrelated UI-mode bits. Unknown enum values
 are preserved; SP conversion still uses TypedValue rather than this
 font-scale value. Refresh when the app receives a configuration change.
 [AndroidX ConfigurationCompat](https://github.com/androidx/androidx/blob/ce4a69f26b7a715e92d02c4e8885f6d55a3e77fd/core/core/src/main/java/androidx/core/os/ConfigurationCompat.java)
-uses the Android LocaleList API at API 24+, already below our API 26
+uses the Android LocaleList API at API 24+, already below our API 35
 minimum; see also [Configuration](https://developer.android.com/reference/android/content/res/Configuration).
 Host ABI checks verify tag ordering and masked modes; the Android smoke
 checks a valid actual resource configuration without logging locale values.

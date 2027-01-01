@@ -193,9 +193,6 @@ impl Env<'_> {
         service_name: &str,
     ) -> Result<VoipBindingReadiness, VoipBindingCheckError> {
         const MAX_RESULTS: i32 = 64;
-        if self.android_api_level()? < 34 {
-            return Err(VoipBindingCheckError::UnsupportedApi);
-        }
         let ctx = self.find_class(c"android/content/Context")?;
         if !unsafe { ctx.is_instance(context)? } {
             return Err(VoipBindingCheckError::UnexpectedResolution);

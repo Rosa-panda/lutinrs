@@ -8,7 +8,7 @@ storage is unavailable. No file opens, migration, listener, credentials,
 or device/profile setting are involved. A missing service is reported
 as unknown rather than locked; JNI exceptions are preserved.
 
-The APIs were added at API 24, below this library's API 26 minimum.
+The APIs were added at API 24, below this library's API 35 minimum.
 The API 35 acceptance uses real default and device-protected Contexts
 in the same disposable app and checks the SDK results. Wrapped Contexts
 verify null service and a thrown exception. It does not reboot the

@@ -95,7 +95,7 @@ impl From<Error> for HapticSupportError {
 
 impl Env<'_> {
     /// Query up to eight entries from the exact supplied Vibrator (API 30+).
-    /// Returns None on older Android. Results preserve order and duplicates.
+    /// Results preserve order and duplicates.
     /// No vibration, permission request, or device selection is performed.
     /// Caller output is updated only after complete JNI validation.
     ///
@@ -113,7 +113,7 @@ impl Env<'_> {
             *value = effect.raw();
         }
         let Some(values) = (unsafe { self.haptic_int_query(
-            vibrator, 30, c"areEffectsSupported", values, count,
+            vibrator, c"areEffectsSupported", values, count,
         ) })? else { return Ok(None) };
         for (slot, &raw) in output.iter_mut().zip(&values[..count]) {
             *slot = HapticEffectSupport::from_raw(raw);
@@ -139,7 +139,7 @@ impl Env<'_> {
             *value = primitive.raw();
         }
         let Some(values) = (unsafe { self.haptic_int_query(
-            vibrator, 31, c"getPrimitiveDurations", values, count,
+            vibrator, c"getPrimitiveDurations", values, count,
         ) })? else { return Ok(None) };
         copy_haptic_durations(&values[..count], output)?;
         Ok(Some(count))
@@ -147,12 +147,9 @@ impl Env<'_> {
 
     // Caller bounds count and supplies one of the SDK's ([I)[I queries.
     unsafe fn haptic_int_query(
-        &self, vibrator: NonNull<c_void>, min_api: i32, name: &CStr,
+        &self, vibrator: NonNull<c_void>, name: &CStr,
         mut values: [i32; EFFECT_LIMIT], count: usize,
     ) -> Result<Option<[i32; EFFECT_LIMIT]>, HapticSupportError> {
-        if self.android_api_level()? < min_api {
-            return Ok(None);
-        }
         let class = self.find_class(c"android/os/Vibrator")?;
         if !unsafe { class.is_instance(vibrator) }? {
             return Err(Error::UnexpectedJavaType("Vibrator").into());
@@ -264,14 +261,15 @@ pub enum ViewHapticFeedback {
 }
 
 impl ViewHapticFeedback {
-    const fn platform(self) -> (i32, i32) {
+    /// The HapticFeedbackConstants value (all exist on API 35).
+    const fn platform(self) -> i32 {
         match self {
-            Self::LongPress => (0, 3),
-            Self::ContextClick => (6, 23),
-            Self::Confirm => (16, 30),
-            Self::Reject => (17, 30),
-            Self::SegmentTick => (26, 34),
-            Self::SegmentFrequentTick => (27, 34),
+            Self::LongPress => 0,
+            Self::ContextClick => 6,
+            Self::Confirm => 16,
+            Self::Reject => 17,
+            Self::SegmentTick => 26,
+            Self::SegmentFrequentTick => 27,
         }
     }
 }
@@ -287,7 +285,7 @@ pub enum ViewHapticOutcome {
 impl MainThread<'_, '_> {
     /// Request semantic feedback for an explicit app UI interaction. Android
     /// decides how to render it. No flag overrides user or View settings.
-    /// Returns UnsupportedApi without substituting a different effect.
+    /// Never substitutes a different effect.
     /// # Safety
     /// Object is a live JNI reference in this main-thread frame; a View
     /// must belong to the app and be usable for the user interaction.
@@ -297,10 +295,7 @@ impl MainThread<'_, '_> {
         effect: ViewHapticFeedback,
     ) -> Result<ViewHapticOutcome, Error> {
         let env = self.env();
-        let (value, since) = effect.platform();
-        if since > 26 && env.android_api_level()? < since {
-            return Ok(ViewHapticOutcome::UnsupportedApi);
-        }
+        let value = effect.platform();
         let class = env.find_class(c"android/view/View")?;
         // SAFETY: caller provides a live same-frame object; type is checked.
         if !unsafe { class.is_instance(view) }? {

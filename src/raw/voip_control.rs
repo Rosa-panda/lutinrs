@@ -253,9 +253,6 @@ impl Env<'_> {
         &self,
         exception: NonNull<c_void>,
     ) -> Result<VoipFailureCode, VoipControlError> {
-        if self.android_api_level()? < 34 {
-            return Err(VoipControlError::UnsupportedApi);
-        }
         let class = self.find_class(CALL_EXCEPTION)?;
         if !unsafe { class.is_instance(exception)? } {
             return Err(VoipControlError::WrongObject);
@@ -293,9 +290,6 @@ impl Env<'_> {
     ) -> Result<AppVoipControl<'owner, 'vm>, VoipControlError> {
         if session.phase() != CallPhase::AwaitingPlatform {
             return Err(VoipControlError::WrongTransaction);
-        }
-        if self.android_api_level()? < 34 {
-            return Err(VoipControlError::UnsupportedApi);
         }
         let class = self.find_class(CONTROL)?;
         if !unsafe { class.is_instance(control)? } {

@@ -279,36 +279,17 @@ fn radio(f: u32) -> (Option<WifiBand>, Option<u32>) {
     )
 }
 impl Frame<'_, '_> {
-    fn wifi_metrics(&self, caps: Obj, api: i32) -> Result<WifiState> {
+    fn wifi_metrics(&self, caps: Obj) -> Result<WifiState> {
         if !self.granted("android.permission.ACCESS_WIFI_STATE") {
             return Ok(WifiState::PermissionDenied);
         }
         let j = &self.j;
-        let info = if api >= 31 {
-            optional(j.object(
-                caps,
-                CAPS,
-                c"getTransportInfo",
-                c"()Landroid/net/TransportInfo;",
-            ))?
-        } else {
-            let class = j.0.find_class(c"android/net/wifi/WifiManager")?;
-            let Some(wm) = optional(j.activity_object(
-                self.activity,
-                c"getSystemService",
-                c"(Ljava/lang/Class;)Ljava/lang/Object;",
-                obj(class.0.ptr),
-            ))?
-            else {
-                return Ok(WifiState::Unavailable);
-            };
-            optional(j.object(
-                wm.ptr,
-                c"android/net/wifi/WifiManager",
-                c"getConnectionInfo",
-                c"()Landroid/net/wifi/WifiInfo;",
-            ))?
-        };
+        let info = optional(j.object(
+            caps,
+            CAPS,
+            c"getTransportInfo",
+            c"()Landroid/net/TransportInfo;",
+        ))?;
         let Some(info) = info else {
             return Ok(WifiState::Unavailable);
         };
@@ -319,9 +300,6 @@ impl Frame<'_, '_> {
         let int = |name: &CStr| j.number(info.ptr, WIFI, name, c"()I", &[]);
         let positive = |name: &CStr| int(name).map(|n| (n > 0).then_some(n as u32));
         let rssi = int(c"getRssi")?;
-        if rssi == -127 && api < 31 {
-            return Ok(WifiState::Unavailable);
-        }
         let frequency_mhz = positive(c"getFrequency")?;
         let (band, channel) = radio(frequency_mhz.unwrap_or_default());
         Ok(WifiState::Connected(WifiInfo {
@@ -330,16 +308,8 @@ impl Frame<'_, '_> {
             band,
             channel,
             link_mbps: positive(c"getLinkSpeed")?,
-            tx_mbps: if api >= 29 {
-                positive(c"getTxLinkSpeedMbps")?
-            } else {
-                None
-            },
-            rx_mbps: if api >= 29 {
-                positive(c"getRxLinkSpeedMbps")?
-            } else {
-                None
-            },
+            tx_mbps: positive(c"getTxLinkSpeedMbps")?,
+            rx_mbps: positive(c"getRxLinkSpeedMbps")?,
         }))
     }
     /// The tethering state is a sticky broadcast: registering no receiver returns it.
@@ -378,7 +348,6 @@ impl Frame<'_, '_> {
     }
     fn snapshot(&self) -> Result<Option<NetworkInfo>> {
         let j = &self.j;
-        let api = j.0.android_api_level()?;
         let cm = j.0.find_class(CM)?;
         let manager = j.activity_object(
             self.activity,
@@ -418,16 +387,16 @@ impl Frame<'_, '_> {
         let flags = unsafe { j.0.network_availability_from_callback(caps.ptr) }?;
         use Transport::*;
         let mut transports = Vec::new();
-        for (code, kind, min) in [
-            (0, Cellular, 26),
-            (1, Wifi, 26),
-            (2, Bluetooth, 26),
-            (3, Ethernet, 26),
-            (4, Vpn, 26),
-            (8, Usb, 31),
-            (10, Satellite, 35),
+        for (code, kind) in [
+            (0, Cellular),
+            (1, Wifi),
+            (2, Bluetooth),
+            (3, Ethernet),
+            (4, Vpn),
+            (8, Usb),
+            (10, Satellite),
         ] {
-            if api >= min && j.number(caps.ptr, CAPS, c"hasTransport", c"(I)Z", &[int(code)])? != 0
+            if j.number(caps.ptr, CAPS, c"hasTransport", c"(I)Z", &[int(code)])? != 0
             {
                 transports.push(kind);
             }
@@ -436,7 +405,7 @@ impl Frame<'_, '_> {
             transports.push(Other);
         }
         let wifi = if transports.contains(&Wifi) {
-            self.wifi_metrics(caps.ptr, api)?
+            self.wifi_metrics(caps.ptr)?
         } else {
             WifiState::NotConnected
         };
@@ -449,11 +418,9 @@ impl Frame<'_, '_> {
         ))?
         .map(string)
         .transpose()?;
-        let mtu = if api >= 30 {
+        let mtu = {
             let n = j.number(props.ptr, PROPS, c"getMtu", c"()I", &[])?;
             (n > 0).then_some(n as u32)
-        } else {
-            None
         };
         let mut addresses = vec![];
         let mut dns = vec![];

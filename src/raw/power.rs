@@ -105,7 +105,7 @@ impl Env<'_> {
         if self.exception_pending()? {
             return Err(Error::PendingException);
         }
-        let thermal_status = if self.android_api_level()? >= 29 {
+        let thermal_status = {
             let id = method_id(
                 self,
                 &class,
@@ -129,8 +129,6 @@ impl Env<'_> {
                 return Err(Error::PendingException);
             }
             Some(status.into())
-        } else {
-            None
         };
         Ok(AppPowerInfo {
             power_save_mode,

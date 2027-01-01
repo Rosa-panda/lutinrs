@@ -54,5 +54,4 @@ extent. Existing API 35 ART fixtures exercise null metadata, bounded
 unknown-length regular files, declared subranges, reliable imports,
 exact-limit EOF, cancellation and no-replace publication as separate
 cases. This is not evidence that every provider implementation supports
-both paths. The API 26 compatibility selector does not rerun the API
-35-only cross-app document fixture.
+both paths.

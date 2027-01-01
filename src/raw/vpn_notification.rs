@@ -80,9 +80,7 @@ impl<'a, 't> Jni<'a, 't> {
             c"(Z)Landroid/app/Notification$Builder;",
             &[flag(true)],
         )?;
-        if self.0.android_api_level()? >= 31 {
-            set(c"setForegroundServiceBehavior", number, &[int(1)])?;
-        }
+        set(c"setForegroundServiceBehavior", number, &[int(1)])?;
         let pm = self.object(
             service,
             CONTEXT,
@@ -232,24 +230,19 @@ impl<'a, 't> Jni<'a, 't> {
         // The manifest can declare several types but each start must select
         // only the active one (e.g. playback must not require microphone).
         if let Some(kind) = kind {
-            let api = self.0.android_api_level()?;
-            if api >= 29 {
-                let mask = match kind {
-                    ServiceType::DataSync => 1,
-                    ServiceType::MediaPlayback => 2,
-                    ServiceType::Microphone if api >= 30 => 128,
-                    ServiceType::Microphone => 0,
-                    ServiceType::SpecialUse if api >= 34 => 1 << 30,
-                    ServiceType::SpecialUse => 0,
-                };
-                return self.void(
-                    service,
-                    SERVICE,
-                    c"startForeground",
-                    c"(ILandroid/app/Notification;I)V",
-                    &[int(lane.notification), obj(note), int(mask)],
-                );
-            }
+            let mask = match kind {
+                ServiceType::DataSync => 1,
+                ServiceType::MediaPlayback => 2,
+                ServiceType::Microphone => 128,
+                ServiceType::SpecialUse => 1 << 30,
+            };
+            return self.void(
+                service,
+                SERVICE,
+                c"startForeground",
+                c"(ILandroid/app/Notification;I)V",
+                &[int(lane.notification), obj(note), int(mask)],
+            );
         }
         self.void(
             service,

@@ -34,9 +34,6 @@ impl Env<'_> {
         if !unsafe { class.is_instance(context) }? {
             return Err(Error::UnexpectedJavaType("Context"));
         }
-        if self.android_api_level()? < 29 {
-            return Ok(AppDialerRoleState::UnsupportedApi);
-        }
         let manager_class = self.find_class(c"android/app/role/RoleManager")?;
         let get = method_id(
             self,

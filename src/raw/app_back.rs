@@ -91,9 +91,6 @@ impl MainThread<'_, '_> {
     ) -> Result<Option<AppBackRegistration<'owner, 'vm>>, AppBackError> {
         let env = self.env();
         vm.check_env(env)?;
-        if env.android_api_level()? < 33 {
-            return Ok(None);
-        }
         if listener_class.0.env.ptr != env.ptr {
             return Err(Error::WrongVm.into());
         }

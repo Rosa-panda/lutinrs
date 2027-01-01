@@ -60,9 +60,6 @@ impl Env<'_> {
         if first == second || !valid_id(first) || !valid_id(second) {
             return Err(CameraPairQueryError::InvalidPair);
         }
-        if self.android_api_level()? < 30 {
-            return Ok(Status::UnsupportedApi);
-        }
 
         let context_class = self.find_class(c"android/content/Context")?;
         let manager = self.find_class(c"android/hardware/camera2/CameraManager")?;

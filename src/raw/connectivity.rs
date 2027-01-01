@@ -82,10 +82,6 @@ impl Env<'_> {
         context: NonNull<c_void>,
     ) -> Result<AppDefaultNetworkLinkMtu, AppLinkMtuError> {
         use AppDefaultNetworkLinkMtu as State;
-        let api = self.android_api_level()?;
-        if api < 30 {
-            return Err(AppLinkMtuError::UnsupportedApi(api));
-        }
         // SAFETY: caller supplies a live Context for the calling app.
         let permission = unsafe { self.self_permission(context, "android.permission.ACCESS_NETWORK_STATE") }?;
         if permission != PermissionState::Granted {
@@ -138,10 +134,6 @@ impl Env<'_> {
         &self,
         properties: NonNull<c_void>,
     ) -> Result<AppLinkMtu, AppLinkMtuError> {
-        let api = self.android_api_level()?;
-        if api < 30 {
-            return Err(AppLinkMtuError::UnsupportedApi(api));
-        }
         // SAFETY: caller guarantees reference validity; helper checks its Java type.
         unsafe { read_link_mtu(self, properties) }
     }

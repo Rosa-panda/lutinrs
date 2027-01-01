@@ -48,9 +48,6 @@ impl Env<'_> {
     pub unsafe fn app_job_pending_reason(
         &self, scheduler: NonNull<c_void>, id: i32,
     ) -> Result<Option<AppJobPendingReason>, Error> {
-        if self.android_api_level()? < 34 {
-            return Ok(None);
-        }
         let class = self.find_class(c"android/app/job/JobScheduler")?;
         if !unsafe { class.is_instance(scheduler) }? {
             return Err(Error::UnexpectedJavaType("JobScheduler"));

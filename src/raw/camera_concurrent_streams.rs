@@ -176,9 +176,6 @@ impl<'thread> Env<'thread> {
         if camera_id.is_empty() || camera_id.len() > 256 || camera_id.chars().any(char::is_control) {
             return Err(QError::InvalidCameraId);
         }
-        if self.android_api_level()? < 30 {
-            return Ok(ResultState::UnsupportedApi);
-        }
         let context_class = self.find_class(c"android/content/Context")?;
         let manager_class = self.find_class(c"android/hardware/camera2/CameraManager")?;
         let characteristics_class = self.find_class(c"android/hardware/camera2/CameraCharacteristics")?;

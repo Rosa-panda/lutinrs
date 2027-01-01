@@ -248,10 +248,6 @@ impl Env<'_> {
         if continuation.is_some_and(|cursor| cursor.collection != collection) {
             return Err(VisibleVisualMediaError::WrongCollection);
         }
-        let api = self.android_api_level()?;
-        if api < 29 {
-            return Err(VisibleVisualMediaError::UnsupportedApi(api));
-        }
         // SAFETY: same live Context; the cursor is bound to the collection.
         unsafe { self.query_live_media_ids(context, collection, continuation, page_size, None) }
     }
@@ -285,10 +281,6 @@ impl Env<'_> {
             if cursor.cursor.collection != collection {
                 return Err(VisibleVisualMediaError::WrongCollection);
             }
-        }
-        let api = self.android_api_level()?;
-        if api < 30 {
-            return Err(VisibleVisualMediaError::UnsupportedApi(api));
         }
         // SAFETY: the caller supplied a live reference; the helper checks its type.
         let check = unsafe { self.primary_media_epoch_reader(context)? };

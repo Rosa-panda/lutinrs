@@ -63,9 +63,6 @@ impl MainThread<'_, '_> {
         mode: AppNightPreference,
     ) -> Result<bool, Error> {
         let env = self.env();
-        if env.android_api_level()? < 31 {
-            return Ok(false);
-        }
         let manager = unsafe { ui_mode_manager(env, context) }?;
         let class = env.find_class(c"android/app/UiModeManager")?;
         let id = method_id(
@@ -106,9 +103,6 @@ impl Env<'_> {
         &self,
         context: NonNull<c_void>,
     ) -> Result<Option<f32>, Error> {
-        if self.android_api_level()? < 34 {
-            return Ok(None);
-        }
         let manager = unsafe { ui_mode_manager(self, context) }?;
         let class = self.find_class(c"android/app/UiModeManager")?;
         let id = method_id(

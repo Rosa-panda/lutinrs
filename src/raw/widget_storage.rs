@@ -49,9 +49,6 @@ impl<'a, 't> Jni<'a, 't> {
         }
     }
     fn storage_allowed(&self) -> Result<bool> {
-        if self.0.android_api_level()? < 30 {
-            return Ok(false);
-        }
         let class = self.0.find_class(ENVIRONMENT)?;
         let table = self.0.ready_table()?;
         // SAFETY: public API30 boolean getter, no arguments.
@@ -158,9 +155,6 @@ impl Frame<'_, '_> {
         )
     }
     pub(super) fn storage_settings(&self) -> Result<()> {
-        if self.j.0.android_api_level()? < 30 {
-            return Err(Error::InvalidDocumentRequest);
-        }
         let package = unsafe { self.j.0.app_package_name(self.activity) }?;
         self.launch(
             "android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION",

@@ -44,9 +44,6 @@ impl Env<'_> {
     pub unsafe fn app_background_policy(
         &self, context: NonNull<c_void>,
     ) -> Result<Option<AppBackgroundPolicy>, Error> {
-        if self.android_api_level()? < 28 {
-            return Ok(None);
-        }
         let context_class = self.find_class(c"android/content/Context")?;
         if !unsafe { context_class.is_instance(context) }? {
             return Err(Error::UnexpectedJavaType("Context"));

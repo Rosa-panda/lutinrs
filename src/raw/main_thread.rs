@@ -316,9 +316,6 @@ impl MainThread<'_, '_> {
         activity: NonNull<c_void>,
         translucent: bool,
     ) -> Result<bool, Error> {
-        if self.env.android_api_level()? < 30 {
-            return Ok(false);
-        }
         let args = [JValue {
             boolean: u8::from(translucent),
         }];

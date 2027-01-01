@@ -3,15 +3,9 @@ use super::*;
 use crate::ui::{FontWeight, Span};
 const FACE: &CStr = c"android/graphics/Typeface";
 const SPANNABLE: &CStr = c"android/text/SpannableString";
-fn family(mono: bool, weight: FontWeight) -> &'static str {
-    if mono {
-        return "monospace";
-    }
-    match weight {
-        FontWeight::Light => "sans-serif-light",
-        FontWeight::Medium => "sans-serif-medium",
-        _ => "sans-serif",
-    }
+// The base family; weights derive from it with Typeface.create(base, weight, italic).
+fn family(mono: bool) -> &'static str {
+    if mono { "monospace" } else { "sans-serif" }
 }
 // Plain trailing runs are still in the complete SpannableString, but
 // no setSpan call can refer to their end offset. Stop measuring at the
@@ -51,23 +45,11 @@ fn styled_prefix_keeps_all_visible_ranges_and_ignores_only_unused_tail() {
         let spans: Vec<_> = (0..8).map(|at| build((code >> (at % 4 * 3)) & 7, at + code)).collect();
         let prefix = styled_span_prefix(&spans);
         assert_eq!(offsets(prefix), offsets(&spans));
-        assert_eq!(rich_numeric_typeface(prefix, || Ok::<_, ()>(35)), rich_numeric_typeface(&spans, || Ok::<_, ()>(35)));
     }
     let spans = [Span::new("prefix"), Span::new("中😀").color(0), Span::new("长".repeat(200_000)), Span::new("").bold()];
     assert_eq!(styled_span_prefix(&spans).len(), 2);
     assert_eq!(offsets(styled_span_prefix(&spans)), offsets(&spans));
     assert!(styled_span_prefix(&spans[2..]).is_empty());
-}
-
-// SDK_INT is stable while Android is booted. Rich text only needs the API
-// distinction for nonempty weighted spans; keep the required read before
-// applying any spans, and reuse it for every typeface in this content call.
-fn rich_numeric_typeface<E>(spans: &[Span], read_sdk: impl FnOnce() -> std::result::Result<i32, E>) -> std::result::Result<bool, E> {
-    if spans.iter().any(|span| !span.text.is_empty() && span.weight.is_some()) {
-        read_sdk().map(|sdk| sdk >= 28)
-    } else {
-        Ok(false)
-    }
 }
 
 // One rich content call uses one normal base family. The numeric weight
@@ -104,30 +86,6 @@ impl<T> RichFaces<T> {
     }
 }
 
-// API 26/27 use TypefaceSpan(String). Family names are immutable; keep
-// at most three exact names in this content call. Mono/family selection
-// is fixed per Node. Bold still gets its own StyleSpan.
-struct RichFamilies<T> {
-    mono: bool,
-    slots: [Option<T>; 3],
-}
-impl<T> RichFamilies<T> {
-    fn new(mono: bool) -> Self { Self { mono, slots: [None, None, None] } }
-    fn get<E>(&mut self, weight: FontWeight, create: impl FnOnce(&str) -> std::result::Result<T, E>)
-        -> std::result::Result<&T, E> {
-        let index = if self.mono { 0 } else {
-            match weight {
-                FontWeight::Light => 0,
-                FontWeight::Medium => 1,
-                FontWeight::Regular | FontWeight::Bold => 2,
-            }
-        };
-        let slot = &mut self.slots[index];
-        if slot.is_none() { *slot = Some(create(family(self.mono, weight))?); }
-        Ok(slot.as_ref().expect("successful family name creation"))
-    }
-}
-
 // Keep the exact SpannableString class and successful setSpan method ID
 // together for one content build; all local references die in that frame.
 // Each individual span object and actual call remain independent.
@@ -161,8 +119,6 @@ enum RichCtor {
     Foreground,
     Background,
     TypefaceObject,
-    TypefaceFamily,
-    Style,
 }
 impl RichCtor {
     fn descriptor(self) -> (&'static CStr, &'static CStr) {
@@ -170,17 +126,15 @@ impl RichCtor {
             Self::Foreground => (c"android/text/style/ForegroundColorSpan", c"(I)V"),
             Self::Background => (c"android/text/style/BackgroundColorSpan", c"(I)V"),
             Self::TypefaceObject => (c"android/text/style/TypefaceSpan", c"(Landroid/graphics/Typeface;)V"),
-            Self::TypefaceFamily => (c"android/text/style/TypefaceSpan", c"(Ljava/lang/String;)V"),
-            Self::Style => (c"android/text/style/StyleSpan", c"(I)V"),
         }
     }
 }
 struct RichConstructors<C, M> {
-    slots: [Option<(C, M)>; 5],
+    slots: [Option<(C, M)>; 3],
 }
 impl<C, M: Copy> RichConstructors<C, M> {
     fn new() -> Self {
-        Self { slots: [None, None, None, None, None] }
+        Self { slots: [None, None, None] }
     }
 
     fn resolve<E>(
@@ -213,24 +167,14 @@ fn line_height_extra<E>(
 
 impl<'a, 't> Jni<'a, 't> {
     fn face(&self, mono: bool, weight: FontWeight) -> Result<OwnedRef<'a, 't>> {
-        let numeric = self.0.android_api_level()? >= 28;
-        self.face_with_numeric(mono, weight, numeric)
-    }
-    fn face_with_numeric(&self, mono: bool, weight: FontWeight, numeric: bool) -> Result<OwnedRef<'a, 't>> {
-        let family = new_key(
-            self.0,
-            family(mono, if numeric { FontWeight::Regular } else { weight }),
-        )?;
+        let family = new_key(self.0, family(mono))?;
         let base = self.static_object(
             FACE,
             c"create",
             c"(Ljava/lang/String;I)Landroid/graphics/Typeface;",
-            &[
-                obj(family.ptr),
-                int((!numeric && weight == FontWeight::Bold) as i32),
-            ],
+            &[obj(family.ptr), int(0)],
         )?;
-        if numeric && weight != FontWeight::Regular {
+        if weight != FontWeight::Regular {
             self.static_object(
                 FACE,
                 c"create",
@@ -333,9 +277,7 @@ impl<'a, 't> Jni<'a, 't> {
         let rich = self.construct(SPANNABLE, c"(Ljava/lang/CharSequence;)V", &[obj(s.ptr)])?;
         let mut start = 0;
         let spans = styled_span_prefix(&n.spans);
-        let numeric = rich_numeric_typeface(spans, || self.0.android_api_level())?;
         let mut faces = RichFaces::new();
-        let mut families = RichFamilies::new(n.mono);
         let mut setter = RichSpanSetter::new();
         let mut constructors = RichConstructors::new();
         for span in spans {
@@ -363,27 +305,17 @@ impl<'a, 't> Jni<'a, 't> {
                 }
             }
             if let Some(weight) = span.weight {
-                if numeric {
-                    let face = faces.numeric(
-                        weight,
-                        || self.face_with_numeric(n.mono, FontWeight::Regular, true),
-                        |base, weight| self.static_object(
-                            FACE, c"create", c"(Landroid/graphics/Typeface;IZ)Landroid/graphics/Typeface;",
-                            &[obj(base.ptr), int(weight as i32), flag(false)],
-                        ),
-                    )?;
-                    apply(self.construct_rich_span(
-                        &mut constructors, RichCtor::TypefaceObject, &[obj(face.ptr)],
-                    )?)?;
-                } else {
-                    let name = families.get(weight, |name| new_key(self.0, name))?;
-                    apply(self.construct_rich_span(&mut constructors, RichCtor::TypefaceFamily, &[obj(name.ptr)])?)?;
-                    if weight == FontWeight::Bold {
-                        apply(self.construct_rich_span(
-                            &mut constructors, RichCtor::Style, &[int(1)],
-                        )?)?;
-                    }
-                }
+                let face = faces.numeric(
+                    weight,
+                    || self.face(n.mono, FontWeight::Regular),
+                    |base, weight| self.static_object(
+                        FACE, c"create", c"(Landroid/graphics/Typeface;IZ)Landroid/graphics/Typeface;",
+                        &[obj(base.ptr), int(weight as i32), flag(false)],
+                    ),
+                )?;
+                apply(self.construct_rich_span(
+                    &mut constructors, RichCtor::TypefaceObject, &[obj(face.ptr)],
+                )?)?;
             }
             start = end;
         }
@@ -438,51 +370,6 @@ fn rich_span_setter_retains_class_and_resolves_once_per_content() {
 
 #[cfg(test)]
 #[test]
-fn rich_weight_api_read_is_only_needed_once_for_visible_weighted_spans() {
-    use core::cell::Cell;
-    let calls=Cell::new(0);
-    let colors:Vec<_>=(0..100).map(|_|Span::new("字").color(0xff000000)).collect();
-    let empty_weights=[Span::new("").bold(),Span::new("literal").background(0xffffffff)];
-    for spans in [&[][..], colors.as_slice(), &empty_weights[..]] {
-        let numeric=rich_numeric_typeface(spans,|| {
-            calls.set(calls.get()+1);
-            Err::<i32,_>("unneeded SDK lookup")
-        });
-        assert_eq!(numeric,Ok(false));
-    }
-    assert_eq!(calls.get(),0);
-    let weights=[FontWeight::Light,FontWeight::Regular,FontWeight::Medium,FontWeight::Bold];
-    let weighted:Vec<_>=(0..100).map(|i|Span::new("A").font_weight(weights[i%4])).collect();
-    for sdk in [26,27,28,35] {
-        calls.set(0);
-        assert_eq!(rich_numeric_typeface(&weighted,|| {
-            calls.set(calls.get()+1);
-            Ok::<_,()>(sdk)
-        }),Ok(sdk>=28));
-        assert_eq!(calls.get(),1);
-        for mono in [false,true] {
-            for weight in weights {
-                let old_family=if mono {"monospace"} else {
-                    match if sdk>=28 {FontWeight::Regular} else {weight} {
-                        FontWeight::Light=>"sans-serif-light",
-                        FontWeight::Medium=>"sans-serif-medium",
-                        _=>"sans-serif",
-                    }
-                };
-                assert_eq!(family(mono,if sdk>=28 {FontWeight::Regular}else{weight}),old_family);
-            }
-        }
-    }
-    calls.set(0);
-    assert_eq!(rich_numeric_typeface(&weighted,||{
-        calls.set(calls.get()+1);
-        Err::<i32,_>("required SDK lookup")
-    }),Err("required SDK lookup"));
-    assert_eq!(calls.get(),1);
-}
-
-#[cfg(test)]
-#[test]
 fn rich_faces_share_one_base_and_only_successful_numeric_derivations() {
     use core::cell::Cell;
     let base_calls = Cell::new(0);
@@ -511,29 +398,6 @@ fn rich_faces_share_one_base_and_only_successful_numeric_derivations() {
         assert_eq!(*base,400);
         Ok::<_, ()>(weight as i32)
     }), Ok(&700));
-}
-
-#[cfg(test)]
-#[test]
-fn rich_legacy_families_share_immutable_names_without_merging_span_styles() {
-    use core::cell::Cell;
-    let weights = [FontWeight::Regular,FontWeight::Bold,FontWeight::Medium,FontWeight::Light];
-    for mono in [false,true] {
-        let calls = Cell::new(0);
-        let mut cache = RichFamilies::new(mono);
-        for weight in weights.into_iter().cycle().take(1000) {
-            let name = cache.get(weight,|value| {
-                calls.set(calls.get()+1);
-                Ok::<_, ()>(value.to_owned())
-            }).unwrap();
-            assert_eq!(name,family(mono,weight));
-        }
-        assert_eq!(calls.get(),if mono {1}else{3});
-    }
-    let mut cache = RichFamilies::new(false);
-    assert_eq!(cache.get(FontWeight::Bold,|_|Err::<String,_>("new string failed")),Err("new string failed"));
-    assert_eq!(cache.get(FontWeight::Regular,|name|Ok::<_,()>(name.to_owned())).unwrap(),"sans-serif");
-    assert_eq!(cache.get(FontWeight::Bold,|_| -> std::result::Result<String,()> {panic!("same family cached")}).unwrap(),"sans-serif");
 }
 
 #[cfg(test)]
@@ -576,8 +440,6 @@ fn rich_span_constructor_cache_retains_exact_classes_and_signatures_per_content(
         (RichCtor::Foreground, c"android/text/style/ForegroundColorSpan", c"(I)V"),
         (RichCtor::Background, c"android/text/style/BackgroundColorSpan", c"(I)V"),
         (RichCtor::TypefaceObject, c"android/text/style/TypefaceSpan", c"(Landroid/graphics/Typeface;)V"),
-        (RichCtor::TypefaceFamily, c"android/text/style/TypefaceSpan", c"(Ljava/lang/String;)V"),
-        (RichCtor::Style, c"android/text/style/StyleSpan", c"(I)V"),
     ] {
         assert_eq!(kind.descriptor(), (expected_name, expected_sig));
         let find = |name: &CStr| {
@@ -597,7 +459,7 @@ fn rich_span_constructor_cache_retains_exact_classes_and_signatures_per_content(
             assert_eq!((class.name, ctor), (expected_name, kind as usize));
         }
     }
-    assert_eq!((finds.get(), lookups.get(), drops.get()), (10, 5, 5));
+    assert_eq!((finds.get(), lookups.get(), drops.get()), (6, 3, 3));
     drop(cache);
     assert_eq!(drops.get(), 10);
 }
