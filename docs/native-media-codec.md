@@ -74,7 +74,7 @@ and [AOSP extractor API implementation](https://android.googlesource.com/platfor
 
 ### Decode a stored APK asset
 
-For an uncompressed media asset, call `AppAsset::try_region` then pass the
+For an uncompressed media asset, call `Asset::try_region` then pass the
 owned extent to `AacMediaExtractor::from_asset_region`. This opens the
 asset's start and length in the installed APK without exposing the APK
 descriptor or copying the asset to a temporary file. A prior Rust reader
@@ -397,7 +397,7 @@ end of stream. The immutable stored length is used to reject empty,
 overflowing, or out-of-range extents before duplicating the descriptor. This does not validate recording, playback to a display or
 arbitrary externally provided media.
 
-For compressed APK assets, `AppAsset::seal_range` streams the bounded
+For compressed APK assets, `Asset::seal_range` streams the bounded
 extent directly into the temporary writable mapping before sealing it.
 It avoids asking Android for a whole-asset view and restores the original
 asset cursor before publishing the descriptor. The fixture checks the cursor

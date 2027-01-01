@@ -132,7 +132,7 @@ or motion properties. Motion action/index decoding, multiple pointers,
 coordinates, pressure and historical event batches use the NDK accessors
 without allocation. The view is lifetime-bound and does not log input,
 inject events, or inspect other apps. Native Activity queue registration
-can attach to a dedicated NativeLooper using a fresh token; the guard
+can attach to a dedicated Looper using a fresh token; the guard
 detaches on drop. Queue ownership stays with the app lifecycle. For every
 successfully acquired event, Android gets exactly one finish result,
 unless the OS pre-dispatches it and takes responsibility back. The
@@ -204,7 +204,7 @@ defines callback delivery and removal.
 
 `NativeEventCounter` creates one app-owned nonblocking
 [Bionic eventfd](https://android.googlesource.com/platform/bionic/+/e0848bbf/libc/include/sys/eventfd.h).
-Register its duplicate with a `NativeLooper`. Worker-owned
+Register its duplicate with a `Looper`. Worker-owned
 `NativeEventSender` values add positive counts; the owner drains their
 total in one read. There is no payload queue or Java callback. A full
 counter returns explicit backpressure without dropping any previously
@@ -335,7 +335,7 @@ Commit remains explicit, with the existing sync and rename semantics.
 
 ### Rearm readiness without losing descriptor ownership
 
-A dedicated `NativeLooper` can switch an owned descriptor's interest
+A dedicated `Looper` can switch an owned descriptor's interest
 between read, write and both. `rearm` retires the previous token and
 registers the same descriptor under a new token; the transition is not
 atomic. On remove failure Rust retains ownership for recovery without
@@ -425,7 +425,7 @@ and [AOSP Choreographer contract](https://android.googlesource.com/platform/fram
 
 ### Wait on an owned graphics fence without guessing its terminal status
 
-`NativeSyncFence::wait_for_signal` waits on one app-owned native fence
+`SyncFence::wait_for_signal` waits on one app-owned native fence
 descriptor with a monotonic CPU-side time bound. A zero duration checks
 without sleeping; a nonzero budget belongs on a worker, never on the
 Android UI or audio callback. Interrupted syscalls recalculate the time
@@ -581,7 +581,7 @@ and [Linux v6.12 native accounting](https://github.com/torvalds/linux/blob/v6.12
 
 ### Cancel waiting without cancelling GPU work
 
-`NativeSyncFence::wait_cancellable` polls an app-owned sync file alongside
+`SyncFence::wait_cancellable` polls an app-owned sync file alongside
 a dedicated `NativeEventCounter`. It returns timeout, cancellation, or the
 observed native status independently. If both descriptors are ready in
 one poll, cancellation wins without draining the event counter. The fence
@@ -693,7 +693,7 @@ is another reason not to treat success as measured timing.
 
 ### Wait for any app-owned native completion fence
 
-`NativeSyncFence::wait_any_cancellable` waits on at most eight original
+`SyncFence::wait_any_cancellable` waits on at most eight original
 descriptors and returns the lowest ready index in the observed poll,
 not the fence that completed earliest in absolute time. Use it when an
 app can reclaim one ready resource without waiting for the entire group.
@@ -709,7 +709,7 @@ actual app EGL fences; the host mask test checks non-first readiness.
 
 ### Validate imported app sync files without duplicating them
 
-`NativeSyncFence::adopt` consumes a caller-owned close-on-exec descriptor
+`SyncFence::adopt` consumes a caller-owned close-on-exec descriptor
 and returns the same owner plus one native status snapshot. An error
 returns the unchanged owner through `SyncFenceAdoptionError::into_parts`.
 This is useful at Android graphics interop boundaries where another app
@@ -723,7 +723,7 @@ and [Bionic fcntl](https://android.googlesource.com/platform/bionic/+/3623d80675
 
 ### Hide or show the app's existing child layer without re-uploading it
 
-`AppSurfaceLayer::request_visibility` submits a property-only transaction
+`SurfaceControl::request_visibility` submits a property-only transaction
 on the same owner thread. It does not create a buffer, transfer a fence,
 or consume a previous release receipt. It rejects showing an empty
 layer and refuses changes while a buffer transaction is pending. A
@@ -736,7 +736,7 @@ and reuse route.
 See Android's [SurfaceControl NDK transaction contracts](https://developer.android.com/ndk/reference/group/native-activity)
 and the [Android SurfaceComposerClient layer visibility implementation](https://github.com/LineageOS/android_frameworks_native/blob/lineage-22.1/libs/gui/SurfaceComposerClient.cpp).
 
-When a Looper owns the descriptor, `NativeSyncFence::status_of` can check
+When a Looper owns the descriptor, `SyncFence::status_of` can check
 its `BorrowedFd` without cloning, waiting, or claiming ownership. This
 uses the same [Linux sync-file status path](https://github.com/torvalds/linux/blob/v6.6/drivers/dma-buf/sync_file.c)
 as the owned wrapper. The API 35 fixture moves the original EGL merge

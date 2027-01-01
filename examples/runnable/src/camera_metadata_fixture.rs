@@ -5,14 +5,14 @@ use lutin_android_bridge::native::{
 };
 
 fn check_readiness_fd(id: std::ffi::CString) -> Result<(), i32> {
-    use lutin_android_bridge::native::{CameraAvailabilityStatus, FdInterest, NativeLooper, PollEvent};
+    use lutin_android_bridge::native::{CameraAvailabilityStatus, FdInterest, Looper, PollEvent};
     use std::time::Duration;
 
     // Never poll an existing Android or instrumentation thread's Looper.
     std::thread::spawn(move || -> Result<(), i32> {
         let source = CameraCharacteristicsSource::new().map_err(|_| 66)?;
         let mut availability = source.subscribe_availability_with_events(id.as_c_str()).map_err(|_| 67)?;
-        let mut looper = NativeLooper::prepare().map_err(|_| 68)?;
+        let mut looper = Looper::prepare().map_err(|_| 68)?;
         let fd = availability.try_clone_poll_fd().map_err(|_| 69)?.ok_or(69)?;
         let token = looper.register(fd, FdInterest::Read).map_err(|_| 70)?;
         let mut delivered = false;
@@ -32,11 +32,11 @@ fn check_readiness_fd(id: std::ffi::CString) -> Result<(), i32> {
 }
 
 fn check_extended_readiness(id: std::ffi::CString) -> Result<(), i32> {
-    use lutin_android_bridge::native::{CameraAvailabilityStatus, FdInterest, NativeLooper, PollEvent};
+    use lutin_android_bridge::native::{CameraAvailabilityStatus, FdInterest, Looper, PollEvent};
     use std::time::Duration;
     std::thread::spawn(move || -> Result<(), i32> {
         let source = CameraCharacteristicsSource::new().map_err(|_| 101)?;
-        let mut looper = NativeLooper::prepare().map_err(|_| 102)?;
+        let mut looper = Looper::prepare().map_err(|_| 102)?;
         for _ in 0..2 {
             let mut availability = source.subscribe_availability_with_priority_events(id.as_c_str())
                 .map_err(|_| 103)?.ok_or(104)?;

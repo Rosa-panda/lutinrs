@@ -1,6 +1,6 @@
 //! Zero-copy public GPU import of an app-allocated AHardwareBuffer.
 //! Does not obtain any display, camera, other-app, or externally owned buffer.
-use super::{CurrentEgl, HardwareBuffer, NativeSyncFence};
+use super::{CurrentEgl, HardwareBuffer, SyncFence};
 use core::{
     cell::OnceCell,
     ffi::{c_char, c_void, CStr},
@@ -153,7 +153,7 @@ impl Drop for SyncGuard {
 fn enqueue_sync_wait(
     display: Handle,
     context: Handle,
-    fence: &NativeSyncFence,
+    fence: &SyncFence,
     cache: &OnceCell<WaitFenceApi>,
 ) -> Result<(), EglImageError> {
     if context.is_null() || unsafe { eglGetCurrentContext() } != context {
@@ -317,7 +317,7 @@ impl CurrentEgl<'_, '_, '_> {
     /// Enqueue a GPU-side dependency on the current app GLES context.
     /// The caller's typed fence is retained. No client-side wait is issued;
     /// the app still coordinates the actual resources that the fence guards.
-    pub fn enqueue_sync_wait(&mut self, fence: &NativeSyncFence) -> Result<(), EglImageError> {
+    pub fn enqueue_sync_wait(&mut self, fence: &SyncFence) -> Result<(), EglImageError> {
         let (display, context, _) = self.raw_handles();
         enqueue_sync_wait(display, context, fence, self.sync_wait_api_cache())
     }
@@ -499,14 +499,14 @@ impl EglHardwareTexture<'_, '_> {
     }
     /// Create a typed, app-owned native GPU completion fence that can be
     /// queried for successful signal independently of readiness.
-    pub fn completion_sync_fence(&mut self) -> Result<super::NativeSyncFence, EglImageError> {
+    pub fn completion_sync_fence(&mut self) -> Result<super::SyncFence, EglImageError> {
         self.completion_fence()
-            .map(super::NativeSyncFence::from_native_owned)
+            .map(super::SyncFence::from_native_owned)
     }
 
     /// Enqueue an app-owned fence dependency on this texture's bound GLES
     /// context. Later GPU commands observe it without a CPU fence wait.
-    pub fn enqueue_sync_wait(&mut self, fence: &NativeSyncFence) -> Result<(), EglImageError> {
+    pub fn enqueue_sync_wait(&mut self, fence: &SyncFence) -> Result<(), EglImageError> {
         let owner = self.owner();
         enqueue_sync_wait(owner.image.display, owner.context, fence, &owner.wait_api)
     }

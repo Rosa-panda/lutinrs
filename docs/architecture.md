@@ -92,6 +92,27 @@ Rename plan. "Done" means the new name is in place and the old name is a `#[depr
 | `native::AppMotionSensors`, `raw::Env::app_motion_sensors` | `native::SensorManager` (keeps one typed `open_*` per sensor, each with its own sample type), `raw::Env::sensor_manager` | `ASensorManager` | Done |
 | `native::AtomicAppFile` (11 `begin*`) | `native::AtomicFile`: `begin` (empty) or `begin_with(dir, name, StageSource, cancellation)` | `android.util.AtomicFile` | Done |
 | `network::current` / `network::watch` | `network::active_network` / `network::register_default_network_callback` | `ConnectivityManager` | Done |
+| `native::NativeLooper` | `native::Looper` | `ALooper` | Done |
+| `raw::android::NativeConfiguration` | `raw::android::Configuration` | `AConfiguration` | Done |
+| `native::NativeSyncFence` | `native::SyncFence` | `android.hardware.SyncFence` | Done |
+| `native::AppPerformanceHintSession` | `native::PerformanceHintSession` | `APerformanceHintSession` | Done |
+| `native::AppSurfaceLayer` | `native::SurfaceControl` | `ASurfaceControl` | Done |
+| `native::AppInputQueue` | `native::InputQueue` | `AInputQueue` | Done |
+| `raw::android::AppMemoryInfo` | `raw::android::MemoryInfo` | `ActivityManager.MemoryInfo` | Done |
+| `raw::android::AppIntent` | `raw::android::Intent` | `android.content.Intent` | Done |
+| `raw::android::AppMainHandler` | `raw::android::Handler` | `android.os.Handler` | Done |
+| `raw::android::AppAssets` | `raw::android::AssetManager` | `AAssetManager` | Done |
+| `raw::android::AppAsset` | `raw::android::Asset` | `AAsset` | Done |
+| `raw::android::AppAssetDir` | `raw::android::AssetDir` | `AAssetDir` | Done |
+| `raw::android::AppWindowInsets` | `raw::android::WindowInsets` | `android.view.WindowInsets` | Done |
+| `raw::android::AppWindowInsetsAnimation` | `raw::android::WindowInsetsAnimation` | `android.view.WindowInsetsAnimation` | Done |
+| `raw::android::AppDisplayMode` | `raw::android::DisplayMode` | `android.view.Display.Mode` | Done |
+| `raw::android::AppProcessExit` | `raw::android::ApplicationExitInfo` | `android.app.ApplicationExitInfo` | Done |
+| `raw::android::AppStandbyBucket` | `raw::android::StandbyBucket` | `UsageStatsManager.getAppStandbyBucket` | Done |
+| `raw::android::AppAudioFocusRequest` | `raw::android::AudioFocusRequest` | `android.media.AudioFocusRequest` | Done |
+| `raw::android::AppBackEventSnapshot` | `raw::android::BackEvent` | `android.window.BackEvent` | Done |
+| `raw::android::AppSurfaceTextureProducer` | `raw::android::SurfaceTexture` | `android.graphics.SurfaceTexture` | Done |
+| `native::NativeActivityContext` | `native::NativeActivity` | `ANativeActivity` | Done |
 
 `click` and `export_document` need more than a rename:
 
@@ -105,6 +126,12 @@ Rename plan. "Done" means the new name is in place and the old name is a `#[depr
 - `create_document_from_file` (implemented, compatibility period): Android's `ACTION_CREATE_DOCUMENT` returns a URI.
   This method also copies the supplied file and reports completion in `App::document`. Its `Result<(), UiError>`
   covers dispatch only. `export_document` remains a deprecated boolean forwarder for one release.
+
+About 160 other `App*` / `Native*` types keep their names for now: most have no single Android class (`AppFdSender`,
+`NativeTimer`, `AppHintWorkerGroup`), some are function-pointer types for generated callbacks, and the media types
+(`NativeAvcSurfaceDecoder`, `NativeAudioCodec` and others) are renamed together with the media work. New code follows
+rule 1 directly. The direct NativeActivity starter templates (`tools/lutinrs/templates/host_direct_*.rs`) still say
+`NativeActivityContext`, because `lutinrs new` pins them to a library revision that may predate the rename.
 
 Features with several entry points are consolidated too: the document-reading functions `raw::Env::stage_selected_document_import`,
 `stage_selected_document_pipe_import`, `stage_selected_document_slice`, `read_selected_document_slice`

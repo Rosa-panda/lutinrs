@@ -8,7 +8,7 @@ use super::{
         AImageReader_delete, AImageReader_getWindow, AImageReader_newWithUsage, AImage_delete,
         AImage_deleteAsync, AImage_getHardwareBuffer, AImage_getTimestamp, Image, Reader,
     },
-    positive_fd, AndroidDataSpace, CancellableSyncFenceWait, NativeEventCounter, NativeSyncFence, NativeWindow, SyncFenceStatus, Yuv420View, YuvPlaneError,
+    positive_fd, AndroidDataSpace, CancellableSyncFenceWait, NativeEventCounter, SyncFence, NativeWindow, SyncFenceStatus, Yuv420View, YuvPlaneError,
 };
 use core::{ffi::c_void, marker::PhantomData, mem::ManuallyDrop, ptr::NonNull};
 use std::{
@@ -267,7 +267,7 @@ impl YuvConsumer<'_> {
         let image = NonNull::new(image).ok_or(YuvReaderError::MissingOutput)?;
         let fence = match fd {
             Some(fd) => match positive_fd::normalize(fd, &mut self.owner.reserve) {
-                Ok(fd) => Some(NativeSyncFence::from_native_owned(fd)),
+                Ok(fd) => Some(SyncFence::from_native_owned(fd)),
                 Err(error) => {
                     // Fail closed: do not return a slot whose acquire fence
                     // cannot be attached. Android tracks the outstanding slot
@@ -331,7 +331,7 @@ impl YuvConsumer<'_> {
 /// Dropping it gives back the untouched slot with its own acquire fence.
 pub struct PendingYuvFrame<'reader> {
     frame: Option<AppYuvFrame<'reader>>,
-    fence: Option<NativeSyncFence>,
+    fence: Option<SyncFence>,
 }
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 #[non_exhaustive]
@@ -531,8 +531,8 @@ impl AppYuvFrame<'_> {
     /// validate that the fence is paired with the resource.
     pub unsafe fn release_after(
         self,
-        fence: NativeSyncFence,
-    ) -> Result<(), (Self, NativeSyncFence)> {
+        fence: SyncFence,
+    ) -> Result<(), (Self, SyncFence)> {
         if fence.as_fd().as_raw_fd() == 0 {
             return Err((self, fence));
         }

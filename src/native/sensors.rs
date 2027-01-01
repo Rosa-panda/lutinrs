@@ -7,7 +7,7 @@ pub use proximity::{AmbientLightSensorQueue, AmbientTemperatureSensorQueue, Humi
 use super::sensor_types::{motion_metadata_source, SensorEpoch};
 use super::{
     FdToken, LatestMotionBatch, LoopError, MotionAccuracy, MotionSample, MotionSampleWithAccuracy, MotionSampling,
-    MotionSensor, MotionSensorCapabilities, MotionSensorProperties, NativeLooper, PollOutcome, SensorBatch, SensorError,
+    MotionSensor, MotionSensorCapabilities, MotionSensorProperties, Looper, PollOutcome, SensorBatch, SensorError,
     SharedMemory, SharedMemoryError, TimerClock,
 };
 use core::{
@@ -333,7 +333,7 @@ impl SensorManager {
     /// Open an empty motion queue; explicit enable remains separate.
     pub fn open<'owner>(
         &self,
-        owner: &'owner mut NativeLooper,
+        owner: &'owner mut Looper,
     ) -> Result<MotionSensorQueue<'owner>, SensorError> {
         let (manager, queue, token) = self.open_raw_queue(owner)?;
         Ok(MotionSensorQueue {
@@ -354,7 +354,7 @@ impl SensorManager {
 
     fn open_raw_queue(
         &self,
-        owner: &mut NativeLooper,
+        owner: &mut Looper,
     ) -> Result<(NonNull<Manager>, NonNull<Queue>, FdToken), SensorError> {
         let manager = self.app_manager()?;
         let token = owner.add_sensor_token().map_err(|_| SensorError::TokenExhausted)?;
@@ -374,7 +374,7 @@ impl SensorManager {
 pub struct MotionSensorQueue<'owner> {
     manager: NonNull<Manager>,
     queue: Option<NonNull<Queue>>,
-    owner: &'owner mut NativeLooper,
+    owner: &'owner mut Looper,
     token: FdToken,
     enabled: [Option<EnabledSensor>; 2],
 }

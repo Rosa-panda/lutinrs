@@ -101,9 +101,12 @@ mod sensors;
 #[cfg(target_os = "android")]
 pub use activity::{
     install_native_activity, ActivityEvent, ActivityInputQueue, ActivityWindow, ContentRect,
-    InputQueueEvent, NativeActivityContext, NativeActivityError, NativeActivityHandler,
+    InputQueueEvent, NativeActivity, NativeActivityError, NativeActivityHandler,
     SurfaceEvent,
 };
+#[cfg(target_os = "android")]
+#[allow(deprecated)]
+pub use activity::NativeActivityContext;
 #[cfg(target_os = "android")]
 #[allow(deprecated)]
 pub use sensors::AppMotionSensors;
@@ -118,9 +121,12 @@ pub use input_types::{AppKeySnapshot, NativeMotionMetadata, InputError, KeyDetai
 mod input;
 #[cfg(target_os = "android")]
 pub use input::{
-    AppInputQueue, BorrowedInputEvent, InputEventGuard, InputRegistration, MotionEvent, NextInput,
+    InputQueue, BorrowedInputEvent, InputEventGuard, InputRegistration, MotionEvent, NextInput,
     AppMotionSnapshot,
 };
+#[cfg(target_os = "android")]
+#[allow(deprecated)]
+pub use input::AppInputQueue;
 #[cfg(target_os = "android")]
 pub(crate) use input::OwnedInputCopy;
 #[cfg(target_os = "android")]
@@ -144,7 +150,10 @@ pub use window::{NativeWindow, NativeWindowPreallocation, WindowBuffer, WindowEr
 #[cfg(target_os = "android")]
 mod looper;
 #[cfg(target_os = "android")]
-pub use looper::{NativeLooper, RearmError, RegisterError, WakeHandle};
+pub use looper::{Looper, RearmError, RegisterError, WakeHandle};
+#[cfg(target_os = "android")]
+#[allow(deprecated)]
+pub use looper::NativeLooper;
 #[cfg(target_os = "android")]
 mod egl;
 #[cfg(any(target_os = "android", test))]
@@ -395,7 +404,10 @@ pub use work_breakdown::{NativeWorkBreakdown, WorkBreakdownError};
 #[cfg(target_os = "android")]
 mod performance_hint;
 #[cfg(target_os = "android")]
-pub use performance_hint::{with_current_hint_worker, AppHintWorker, AppHintWorkerGroup, AppPerformanceHintSession, HintPowerPreference, PerformanceHintError};
+pub use performance_hint::{with_current_hint_worker, AppHintWorker, AppHintWorkerGroup, PerformanceHintSession, HintPowerPreference, PerformanceHintError};
+#[cfg(target_os = "android")]
+#[allow(deprecated)]
+pub use performance_hint::AppPerformanceHintSession;
 #[cfg(feature = "socket-io")]
 #[cfg(any(target_os = "android", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64", target_arch = "x86"))))]
 mod datagram_timestamp;
@@ -481,7 +493,10 @@ pub use vulkan::{NativeVulkanF16Transfer, VulkanF16TransferError, NativeVulkanIm
 #[cfg(target_os = "android")]
 mod surface_control;
 #[cfg(target_os = "android")]
-pub use surface_control::{AppSurfaceLayer, RetiredSurfaceBuffer, SurfaceCommit, SurfaceLayerError, SurfaceLayerVisibility, SurfacePresentationReport, SurfaceReclaim, SurfaceSubmitError};
+pub use surface_control::{SurfaceControl, RetiredSurfaceBuffer, SurfaceCommit, SurfaceLayerError, SurfaceLayerVisibility, SurfacePresentationReport, SurfaceReclaim, SurfaceSubmitError};
+#[cfg(target_os = "android")]
+#[allow(deprecated)]
+pub use surface_control::AppSurfaceLayer;
 #[cfg(any(target_os = "android", test))]
 mod surface_commit_state;
 #[cfg(any(target_os = "android", test))]
@@ -492,10 +507,13 @@ mod fence_wait;
 mod sync_fence;
 #[cfg(target_os = "android")]
 pub use sync_fence::{
-    CancellableSyncFenceWait, NativeSyncFence, NativeSyncFenceSummary, SyncFenceAdoptionError,
+    CancellableSyncFenceWait, SyncFence, NativeSyncFenceSummary, SyncFenceAdoptionError,
     SyncFenceAnyWait, SyncFenceGroupWait,
     MAX_NATIVE_SYNC_FENCE_GROUP,
 };
+#[cfg(target_os = "android")]
+#[allow(deprecated)]
+pub use sync_fence::NativeSyncFence;
 
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_pointer_width = "64")))]
 mod timer;

@@ -1927,7 +1927,7 @@ fn verify_virtual_motion_sensor(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
         MotionSample, MotionSampleWithAccuracy, MotionSampling, MotionSensor, MotionSensorSelection,
-        NativeLooper, PollEvent, SensorError, TimerClock,
+        Looper, PollEvent, SensorError, TimerClock,
     };
     use std::time::{Duration, Instant};
     // SAFETY: own app Context. No sensor sampling on a real device by
@@ -1956,7 +1956,7 @@ fn verify_virtual_motion_sensor(
             }
             Err(error) => return Err(error.to_string()),
         }
-        let mut owner = NativeLooper::prepare().map_err(|e| e.to_string())?;
+        let mut owner = Looper::prepare().map_err(|e| e.to_string())?;
         let mut queue = sensors.open(&mut owner).map_err(|e| e.to_string())?;
         let capability = queue
             .capabilities(MotionSensor::Accelerometer)
@@ -2513,7 +2513,7 @@ fn verify_native_adpf_workers(api_level: i32) -> Result<(), String> {
 fn verify_native_adpf(api_level: i32) -> Result<(), Box<dyn std::error::Error>> {
     std::thread::spawn(move || -> Result<(), String> {
         use lutin_android_bridge::native::{
-            AppPerformanceHintSession, NativeThermalError, NativeThermalMonitor,
+            PerformanceHintSession, NativeThermalError, NativeThermalMonitor,
             PerformanceHintError,
         };
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
@@ -2540,8 +2540,8 @@ fn verify_native_adpf(api_level: i32) -> Result<(), Box<dyn std::error::Error>> 
                         // process listener, but owns its own close state.
                         let (second, mut notifications) = NativeThermalMonitor::open_with_notifications()?;
                         let second_observer = second.observer();
-                        use lutin_android_bridge::native::{FdInterest, NativeLooper, PollEvent};
-                        let mut looper = NativeLooper::prepare()?;
+                        use lutin_android_bridge::native::{FdInterest, Looper, PollEvent};
+                        let mut looper = Looper::prepare()?;
                         let token = looper.register(notifications.try_clone_poll_fd()?, FdInterest::Read)?;
                         if let Some(initial) = notifications.try_take_latest()? {
                             if initial.closed || initial.status.is_none() {
@@ -2621,12 +2621,12 @@ fn verify_native_adpf(api_level: i32) -> Result<(), Box<dyn std::error::Error>> 
             }
             if api_level >= 33 {
                 if !matches!(
-                    AppPerformanceHintSession::for_current_thread(std::time::Duration::ZERO),
+                    PerformanceHintSession::for_current_thread(std::time::Duration::ZERO),
                     Err(PerformanceHintError::InvalidDuration)
                 ) {
                     return Err("invalid performance duration accepted".into());
                 }
-                match AppPerformanceHintSession::for_current_thread(
+                match PerformanceHintSession::for_current_thread(
                     std::time::Duration::from_millis(16),
                 ) {
                     Ok(mut session) => {
@@ -4211,10 +4211,10 @@ fn verify_native_latest_queue() -> Result<(), Box<dyn std::error::Error>> {
 fn verify_native_rgba_queue() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
         AppRgbaImage, AppRgbaQueue, FdInterest, FdToken, ImageQueueError, ImageReadiness,
-        ImageReadinessEvent, NativeLooper, PixelRect, PollEvent, WindowError,
+        ImageReadinessEvent, Looper, PixelRect, PollEvent, WindowError,
     };
     fn wait_ready(
-        looper: &mut NativeLooper,
+        looper: &mut Looper,
         token: FdToken,
         readiness: &mut ImageReadiness,
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -4277,7 +4277,7 @@ fn verify_native_rgba_queue() -> Result<(), Box<dyn std::error::Error>> {
     std::thread::spawn(|| -> Result<(), String> {
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
             let mut queue = AppRgbaQueue::new(7, 5, 2)?;
-            let mut looper = NativeLooper::prepare()?;
+            let mut looper = Looper::prepare()?;
             let mut readiness = queue.attach_readiness()?;
             let mut token = looper.register(readiness.try_clone_poll_fd()?, FdInterest::Read)?;
             if readiness.drain()? != ImageReadinessEvent::Idle
@@ -4452,9 +4452,9 @@ fn verify_native_rgba_queue() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-type GpuImportProbe = (bool, Option<lutin_android_bridge::native::NativeSyncFence>);
+type GpuImportProbe = (bool, Option<lutin_android_bridge::native::SyncFence>);
 
-fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSyncFence>, Box<dyn std::error::Error>> {
+fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::SyncFence>, Box<dyn std::error::Error>> {
     // Own buffer filled on CPU and read via an EGLImage texture FBO.
     // This is not a screen readback, camera frame or external buffer.
     let (supported, completed_fence) = std::thread::spawn(|| -> Result<GpuImportProbe, String> {
@@ -4559,11 +4559,11 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
                     // A fresh worker moves the original merged descriptor
                     // into its direct native Looper, with no second owner.
                     let combined = early.merge(c"lutinrs-frame-ready", &fence)?;
-                    let completed = std::thread::spawn(move || -> Result<lutin_android_bridge::native::NativeSyncFence, String> {
-                        use lutin_android_bridge::native::{FdInterest, NativeLooper, PollEvent, SyncFenceStatus};
-                        let result = (|| -> Result<lutin_android_bridge::native::NativeSyncFence, Box<dyn std::error::Error>> {
+                    let completed = std::thread::spawn(move || -> Result<lutin_android_bridge::native::SyncFence, String> {
+                        use lutin_android_bridge::native::{FdInterest, Looper, PollEvent, SyncFenceStatus};
+                        let result = (|| -> Result<lutin_android_bridge::native::SyncFence, Box<dyn std::error::Error>> {
                             use std::os::fd::{AsFd, AsRawFd, OwnedFd};
-                            let mut looper = NativeLooper::prepare()?;
+                            let mut looper = Looper::prepare()?;
                             let original = combined.into_fd();
                             let number = original.as_raw_fd();
                             let token = looper.register(original, FdInterest::Read)?;
@@ -4578,12 +4578,12 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
                                     if found == token && events.readable() && !events.error() {
                                         let borrowed = looper.descriptor(token).ok_or("native fence registration missing")?;
                                         if borrowed.as_raw_fd() != number
-                                            || lutin_android_bridge::native::NativeSyncFence::status_of(borrowed)? != SyncFenceStatus::Signaled
+                                            || lutin_android_bridge::native::SyncFence::status_of(borrowed)? != SyncFenceStatus::Signaled
                                         {
                                             return Err("borrowed native fence status lost descriptor ownership or completion".into());
                                         }
                                         let original = looper.remove(token)?.ok_or("native fence owner not returned by Looper")?;
-                                        let (combined, status) = lutin_android_bridge::native::NativeSyncFence::adopt(original)?;
+                                        let (combined, status) = lutin_android_bridge::native::SyncFence::adopt(original)?;
                                         if combined.as_fd().as_raw_fd() != number || status != SyncFenceStatus::Signaled
                                             || early.wait_for_signal(std::time::Duration::from_millis(80))? != SyncFenceStatus::Signaled
                                             || fence.status()? != SyncFenceStatus::Signaled
@@ -4591,29 +4591,29 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
                                             return Err("merged GPU sync-file did not preserve both dependencies".into());
                                         }
                                         log::info!("LutinRS verified original GPU fence status borrowed from its Looper registration");
-                                        use lutin_android_bridge::native::{NativeEventCounter, NativeSyncFence, SyncFenceAnyWait, SyncFenceGroupWait};
+                                        use lutin_android_bridge::native::{NativeEventCounter, SyncFence, SyncFenceAnyWait, SyncFenceGroupWait};
                                         let mut cancel = NativeEventCounter::new()?;
                                         let one = std::num::NonZeroU64::MIN;
                                         cancel.sender()?.notify(one)?;
                                         let inputs = [&early, &fence];
-                                        if NativeSyncFence::wait_any_cancellable(&inputs, std::time::Duration::ZERO, &cancel)?
+                                        if SyncFence::wait_any_cancellable(&inputs, std::time::Duration::ZERO, &cancel)?
                                             != SyncFenceAnyWait::Cancelled
                                         {
                                             return Err("first native fence readiness did not honor cancellation".into());
                                         }
-                                        if NativeSyncFence::wait_all_cancellable(&inputs, std::time::Duration::ZERO, &cancel)?
+                                        if SyncFence::wait_all_cancellable(&inputs, std::time::Duration::ZERO, &cancel)?
                                             != SyncFenceGroupWait::Cancelled || cancel.try_take()? != Some(one)
                                         {
                                             return Err("native sync group did not preserve cancellation priority".into());
                                         }
-                                        if NativeSyncFence::wait_all_cancellable(&inputs, std::time::Duration::from_millis(100), &cancel)?
+                                        if SyncFence::wait_all_cancellable(&inputs, std::time::Duration::from_millis(100), &cancel)?
                                             != SyncFenceGroupWait::AllSignaled
                                         {
                                             return Err("native sync group did not observe both original fences".into());
                                         }
-                                        if NativeSyncFence::wait_any_cancellable(&inputs, std::time::Duration::ZERO, &cancel)?
+                                        if SyncFence::wait_any_cancellable(&inputs, std::time::Duration::ZERO, &cancel)?
                                             != (SyncFenceAnyWait::Observed { index: 0, status: SyncFenceStatus::Signaled })
-                                            || NativeSyncFence::wait_any_cancellable(&[], std::time::Duration::ZERO, &cancel)
+                                            || SyncFence::wait_any_cancellable(&[], std::time::Duration::ZERO, &cancel)
                                                 .err().map(|error| error.kind()) != Some(std::io::ErrorKind::InvalidInput)
                                         {
                                             return Err("first native fence readiness did not honor the bounded group".into());
@@ -4621,16 +4621,16 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
                                         log::info!("LutinRS verified waiting for one original EGL fence with cancellation priority");
                                         let external = early.try_clone()?.into_fd();
                                         let number = external.as_raw_fd();
-                                        let (adopted, status) = NativeSyncFence::adopt(external)?;
+                                        let (adopted, status) = SyncFence::adopt(external)?;
                                         if adopted.as_fd().as_raw_fd() != number || status != SyncFenceStatus::Signaled {
                                             return Err("valid sync file adoption replaced the supplied descriptor or lost status".into());
                                         }
                                         let ordinary: OwnedFd = std::fs::File::open("/dev/null")?.into();
-                                        if NativeSyncFence::status_of(ordinary.as_fd()).is_ok() {
+                                        if SyncFence::status_of(ordinary.as_fd()).is_ok() {
                                             return Err("borrowed fence query accepted an ordinary device file".into());
                                         }
                                         let number = ordinary.as_raw_fd();
-                                        let rejected = match NativeSyncFence::adopt(ordinary) {
+                                        let rejected = match SyncFence::adopt(ordinary) {
                                             Ok(_) => return Err("sync-file adoption accepted an ordinary device file".into()),
                                             Err(error) => error,
                                         };
@@ -4841,10 +4841,10 @@ fn verify_native_frame_ticket(
 ) -> Result<(), Box<dyn std::error::Error>> {
     std::thread::spawn(move || -> Result<(), String> {
         use lutin_android_bridge::native::{
-            FrameError, NativeDelayedFrameTicket, NativeFrameTicket, NativeLooper,
+            FrameError, NativeDelayedFrameTicket, NativeFrameTicket, Looper,
         };
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-            let mut looper = NativeLooper::prepare()?;
+            let mut looper = Looper::prepare()?;
             // Abandon one request: the OS must deliver it before allowing
             // reuse, rather than accumulating unsent callback pointers.
             let mut ticket = NativeFrameTicket::request()?;
@@ -4977,13 +4977,13 @@ fn verify_native_frame_ticket(
 fn verify_native_refresh_subscription(
     vm: lutin_android_bridge::raw::Vm<'_>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use lutin_android_bridge::native::{FrameError, NativeLooper, NativeRefreshSubscription};
+    use lutin_android_bridge::native::{FrameError, Looper, NativeRefreshSubscription};
     std::thread::scope(|scope| {
         scope
             .spawn(move || -> Result<(), String> {
                 vm.with_attached_env(|env| {
                     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-                        let mut looper = NativeLooper::prepare()?;
+                        let mut looper = Looper::prepare()?;
                         // Android supplies the initial value; the fixture does not
                         // request any display mode change to generate this event.
                         for _ in 0..2 {
@@ -5313,7 +5313,7 @@ fn drain_aac_extractor(
 }
 
 fn verify_bundled_png(
-    manager: &lutin_android_bridge::raw::android::AppAssets<'_, '_>,
+    manager: &lutin_android_bridge::raw::android::AssetManager<'_, '_>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{ImageDecoder, ImageDecodeOptions, SampledImageDecode};
     use std::io::{Read, Seek, SeekFrom};
@@ -5367,7 +5367,7 @@ fn verify_bundled_png(
 
 fn verify_bundled_aac(
     sealed_supported: bool,
-    manager: &lutin_android_bridge::raw::android::AppAssets<'_, '_>,
+    manager: &lutin_android_bridge::raw::android::AssetManager<'_, '_>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{AacAudioConfig, AacMediaExtractor, NativeAudioCodec};
     use std::io::{Seek, SeekFrom};
@@ -6361,7 +6361,7 @@ fn verify_hardware_buffer() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn verify_owned_hardware_read(
-    completed: Option<&lutin_android_bridge::native::NativeSyncFence>,
+    completed: Option<&lutin_android_bridge::native::SyncFence>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
         HardwareBuffer, HardwareBufferUsage, HardwareRead, PixelFormat,
@@ -6470,7 +6470,7 @@ fn verify_native_directory_watch(
     std::thread::spawn(move || -> Result<(), String> {
         use lutin_android_bridge::native::{
             AtomicFile, DirectoryChange, DirectoryChangeFlags, FdInterest, NativeDirectoryWatch,
-            NativeLooper, PollEvent, StageSource, Staged,
+            Looper, PollEvent, StageSource, Staged,
         };
         use std::{
             ffi::OsStr,
@@ -6535,7 +6535,7 @@ fn verify_native_directory_watch(
             let _cleanup = Cleanup(path.clone());
             let root = fs::File::open(&path)?;
             let mut watch = NativeDirectoryWatch::new(&root)?;
-            let mut looper = NativeLooper::prepare()?;
+            let mut looper = Looper::prepare()?;
             let token = looper.register(watch.try_clone_poll_fd()?, FdInterest::Read)?;
             let mut scratch = [0; 4096];
             if watch.read_batch(&mut scratch)?.next().is_some() {
@@ -6648,7 +6648,7 @@ fn verify_native_directory_watch(
                     }
                     use std::os::fd::AsFd;
                     let pipe_token = looper.register(pipe_in.as_fd().try_clone_to_owned()?, FdInterest::Read)?;
-                    let await_pipe = |looper: &mut NativeLooper, hangup| -> Result<(), Box<dyn std::error::Error>> {
+                    let await_pipe = |looper: &mut Looper, hangup| -> Result<(), Box<dyn std::error::Error>> {
                         for _ in 0..10 {
                             let event = looper.poll_once(Duration::from_millis(100))?;
                             if matches!(event.event, PollEvent::Ready { token: ready, events }
@@ -7092,7 +7092,7 @@ fn verify_native_descriptor_count() -> Result<(), Box<dyn std::error::Error>> {
 
 fn verify_app_fd_channel() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
-        app_fd_channel, AppFdSendWait, AppFdWait, FdInterest, NativeEventCounter, NativeLooper, PollEvent,
+        app_fd_channel, AppFdSendWait, AppFdWait, FdInterest, NativeEventCounter, Looper, PollEvent,
         ReceivedAppFd,
     };
     use std::{
@@ -7106,7 +7106,7 @@ fn verify_app_fd_channel() -> Result<(), Box<dyn std::error::Error>> {
         if !matches!(receiver.receive_with_timeout(Duration::ZERO).map_err(|e| e.to_string())?, ReceivedAppFd::WouldBlock) {
             return Err("private fd channel unexpectedly had a record".into());
         }
-        let mut looper = NativeLooper::prepare().map_err(|e| e.to_string())?;
+        let mut looper = Looper::prepare().map_err(|e| e.to_string())?;
         let registered = receiver.try_clone_poll_fd().map_err(|e| e.to_string())?;
         let token = looper.register(registered, FdInterest::Read).map_err(|e| e.to_string())?;
         let (offered, mut peer) = UnixStream::pair().map_err(|e| e.to_string())?;
@@ -7223,7 +7223,7 @@ fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
     // Dedicated Rust native thread: never poll NativeActivity/main Looper.
     let result = std::thread::spawn(|| -> Result<(), String> {
         use lutin_android_bridge::native::{
-            EventNotify, FdInterest, NativeEventCounter, NativeLooper, NativeTimer, PollEvent,
+            EventNotify, FdInterest, NativeEventCounter, Looper, NativeTimer, PollEvent,
             TimerClock, TimerDeadline,
         };
         use std::{
@@ -7232,7 +7232,7 @@ fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
             os::unix::net::UnixStream,
             time::Duration,
         };
-        let mut owner = NativeLooper::prepare().map_err(|e| e.to_string())?;
+        let mut owner = Looper::prepare().map_err(|e| e.to_string())?;
         let nonblocking = owner.poll_once(Duration::ZERO).map_err(|e| e.to_string())?;
         if nonblocking.event != PollEvent::Timeout || nonblocking.wake_observed {
             return Err("fresh idle Looper did not report an immediate timeout".into());
@@ -8621,7 +8621,7 @@ fn verify_asset_publication(
 
 fn verify_cancelled_asset_publication(
     cache: &std::path::Path,
-    asset: &mut lutin_android_bridge::raw::android::AppAsset<'_>,
+    asset: &mut lutin_android_bridge::raw::android::Asset<'_>,
     expected: &[u8],
 ) -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{AtomicFile, NativeEventCounter, StageSource};

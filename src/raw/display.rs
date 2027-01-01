@@ -139,10 +139,16 @@ impl Env<'_> {
 const MAX_DISPLAY_MODES: usize = 256;
 const MAX_ALTERNATIVE_RATES: usize = 256;
 
+/// Old name of [`DisplayMode`].
+#[deprecated(note = "renamed to DisplayMode")]
+pub type AppDisplayMode = DisplayMode;
+
 /// One mode advertised for the Activity's display. IDs only have meaning
 /// for that display and the current platform configuration.
 #[derive(Debug, Clone, PartialEq)]
-pub struct AppDisplayMode {
+#[doc(alias = "android.view.Display.Mode")]
+#[doc(alias = "AppDisplayMode")]
+pub struct DisplayMode {
     pub id: i32,
     pub width_pixels: i32,
     pub height_pixels: i32,
@@ -186,7 +192,7 @@ impl Env<'_> {
     pub unsafe fn app_display_modes(
         &self,
         activity: NonNull<c_void>,
-    ) -> Result<Option<Vec<AppDisplayMode>>, AppDisplayModesError> {
+    ) -> Result<Option<Vec<DisplayMode>>, AppDisplayModesError> {
         let context = self.find_class(c"android/content/Context")?;
         let display = match unsafe {
             object_no_args(
@@ -289,7 +295,7 @@ impl Env<'_> {
             } else {
                 None
             };
-            result.push(AppDisplayMode {
+            result.push(DisplayMode {
                 id, width_pixels, height_pixels, refresh_hz, seamless_refresh_hz,
             });
         }

@@ -233,7 +233,7 @@ pub fn with_current_hint_worker<R>(
 /// outlast this handle. This owner is not exported as a mutable single-thread
 /// session, which would lose that lifetime guarantee.
 pub struct AppHintWorkerGroup<'workers> {
-    session: AppPerformanceHintSession,
+    session: PerformanceHintSession,
     count: usize,
     _workers: PhantomData<&'workers ()>,
 }
@@ -262,7 +262,7 @@ impl<'workers> AppHintWorkerGroup<'workers> {
     ) -> Result<Self, PerformanceHintError> {
         let ids = distinct_worker_ids(workers)?;
         Ok(Self {
-            session: AppPerformanceHintSession::create_for_owned_workers(
+            session: PerformanceHintSession::create_for_owned_workers(
                 &ids[..workers.len()],
                 target,
             )?,
@@ -323,10 +323,16 @@ impl<'workers> AppHintWorkerGroup<'workers> {
     }
 }
 
+/// Old name of [`PerformanceHintSession`].
+#[deprecated(note = "renamed to PerformanceHintSession")]
+pub type AppPerformanceHintSession = PerformanceHintSession;
+
 /// Explicit scoped hints for the current application rendering/work thread.
 /// No foreign thread IDs are accepted. No automatic update loop or claim
 /// of actual CPU/GPU performance. The caller supplies measured durations.
-pub struct AppPerformanceHintSession {
+#[doc(alias = "APerformanceHintSession")]
+#[doc(alias = "AppPerformanceHintSession")]
+pub struct PerformanceHintSession {
     api: &'static Api,
     raw: NonNull<Session>,
     target_ns: i64,
@@ -335,7 +341,7 @@ pub struct AppPerformanceHintSession {
     power_preference: Option<HintPowerPreference>,
     _thread: PhantomData<Rc<()>>,
 }
-impl AppPerformanceHintSession {
+impl PerformanceHintSession {
     pub fn for_current_thread(target: Duration) -> Result<Self, PerformanceHintError> {
         let thread = unsafe { gettid() };
         if thread <= 0 {
@@ -458,7 +464,7 @@ impl AppPerformanceHintSession {
         Duration::from_nanos(self.target_ns as u64)
     }
 }
-impl Drop for AppPerformanceHintSession {
+impl Drop for PerformanceHintSession {
     fn drop(&mut self) {
         unsafe {
             (self.api.close)(self.raw.as_ptr());

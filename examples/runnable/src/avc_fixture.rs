@@ -3,7 +3,7 @@ use core::{ffi::c_void, marker::PhantomData, ptr::NonNull};
 use lutin_android_bridge::audio::{AudioMediaClock, PlaybackTimestamp};
 use lutin_android_bridge::native::{
     AppYuvReader, HardwareBuffer, HardwareBufferUsage, PixelFormat, AvcDecodeInput, AvcMediaExtractor, AvcSurfaceConfig, AvcSyncSeek, InputResult, MediaCodecError,
-    NativeAvcSurfaceDecoder, NativeSyncFence, NativeWindow, SurfaceVideoOutput, SyncFenceStatus, TimerClock, TimerDeadline, Yuv420View, YuvCrop, YuvRgbaMatrix,
+    NativeAvcSurfaceDecoder, SyncFence, NativeWindow, SurfaceVideoOutput, SyncFenceStatus, TimerClock, TimerDeadline, Yuv420View, YuvCrop, YuvRgbaMatrix,
 };
 use std::time::{Duration, Instant};
 
@@ -199,7 +199,7 @@ pub(super) struct FixtureDecoders {
     pub(super) pixels: Option<&'static core::ffi::CStr>,
 }
 
-pub fn verify(completed_release_fence: Option<NativeSyncFence>, decoders: FixtureDecoders) -> Result<(), String> {
+pub fn verify(completed_release_fence: Option<SyncFence>, decoders: FixtureDecoders) -> Result<(), String> {
     std::thread::spawn(move || fixture(completed_release_fence, decoders))
         .join()
         .map_err(|_| "AVC fixture worker panicked".to_owned())?
@@ -231,7 +231,7 @@ fn offscreen_with_format(width: i32, height: i32, format: i32) -> Result<(Fixtur
     Ok((reader, window))
 }
 
-fn fixture(completed_release_fence: Option<NativeSyncFence>, decoders: FixtureDecoders) -> Result<(), String> {
+fn fixture(completed_release_fence: Option<SyncFence>, decoders: FixtureDecoders) -> Result<(), String> {
     let mut reader = AppYuvReader::new(AVC_SIDE, AVC_SIDE, 2).map_err(|e| format!("owned YUV reader: {e:?}"))?;
     let (window, mut consumer) = reader.split();
     let mut removals = consumer.attach_buffer_removals().map_err(|e| format!("YUV removals: {e:?}"))?;
@@ -445,8 +445,8 @@ fn fixture(completed_release_fence: Option<NativeSyncFence>, decoders: FixtureDe
         log::info!("LutinRS verified native codec render-time report and observer retirement");
     }
     decoder.close().map_err(|e| e.to_string())?;
-    use lutin_android_bridge::native::{FdInterest, NativeLooper, PollEvent};
-    let mut looper = NativeLooper::prepare().map_err(|e| e.to_string())?;
+    use lutin_android_bridge::native::{FdInterest, Looper, PollEvent};
+    let mut looper = Looper::prepare().map_err(|e| e.to_string())?;
     let token = looper
         .register(removals.try_clone_poll_fd().map_err(|e| e.to_string())?, FdInterest::Read)
         .map_err(|e| format!("YUV removal descriptor: {e:?}"))?;

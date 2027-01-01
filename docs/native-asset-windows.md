@@ -55,7 +55,7 @@ and [the Android asset descriptor ABI](https://developer.android.com/ndk/referen
 
 ### Scatter a compressed asset range into caller slices
 
-`AppAsset::read_exact_vectored_at` treats up to eight mutable slices as
+`Asset::read_exact_vectored_at` treats up to eight mutable slices as
 one contiguous range, skipping empties. It validates the full extent
 before modifying a slice and uses one positioning seek and one restore
 for the batch. There is no Rust join buffer or request for a whole APK

@@ -65,13 +65,13 @@ The independent fixture records a distinct instance identity for each create. An
 
 ### Direct asset manager
 
-The callback-scoped `NativeActivityContext::assets` borrows the platform's
+The callback-scoped `NativeActivity::assets` borrows the platform's
 public `ANativeActivity.assetManager` field. The Rust asset and directory
 guards are identical to the JNI-based adapter, but this path performs no JVM
 lookup. Children cannot outlive the live Activity callback. The independent
 fixture reads its APK's fixed asset before the first JNI query.
 
-`AppAsset::borrow_buffer(max_bytes)` asks the public NDK for a read-only
+`Asset::borrow_buffer(max_bytes)` asks the public NDK for a read-only
 whole-asset slice. The length limit is checked before Android materializes
 the buffer. Rust adds no payload copy; Android may still allocate or inflate
 data, as reported by `is_allocated()`. The slice cannot outlive the asset
@@ -94,7 +94,7 @@ independent of the borrowed manager, and have deterministic native teardown.
 This is the NDK resource configuration, not a window-size measurement or a
 substitute for a toolkit's layout engine. Rust-owned resource catalogs can
 pass candidates for one logical resource to
-`NativeConfiguration::best_resource_match`. It filters using
+`Configuration::best_resource_match`. It filters using
 `AConfiguration_match` before comparing candidates with
 `AConfiguration_isBetterThan`. Equal candidates retain order; incompatible
 candidates never take part in ranking. The public symbol takes the candidate
@@ -366,7 +366,7 @@ It uses an Android-supplied Activity pointer with a synthetic null
 restore buffer and positive size, expects typed rejection without entering
 the application, then checks that Android retires the Activity.
 
-For positional reads of compressed APK assets, `AppAsset::read_exact_at`
+For positional reads of compressed APK assets, `Asset::read_exact_at`
 fills an exact caller-owned slice without opening another descriptor or
 asking Android for the entire uncompressed buffer. It restores the
 original streaming position, including after a short read. If restoration

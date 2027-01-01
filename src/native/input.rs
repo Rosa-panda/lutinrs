@@ -2,7 +2,7 @@
 //! event injection, key logging or other-window access.
 use super::{
     AppKeySnapshot, NativeMotionMetadata, FdToken, InputError, KeyDetails, LoopError, MotionAction, MotionAxesSample, MotionAxis,
-    MotionBatchPointer, MotionButtonRead, MotionClassification, MotionContactChange, MotionCoordinateSpaces, MotionSampleTime, NativeLooper, PointerSample,
+    MotionBatchPointer, MotionButtonRead, MotionClassification, MotionContactChange, MotionCoordinateSpaces, MotionSampleTime, Looper, PointerSample,
     PointerTool, PollOutcome,
 };
 use core::{
@@ -588,9 +588,15 @@ impl MotionEvent<'_> {
         })
     }
 }
+/// Old name of [`InputQueue`].
+#[deprecated(note = "renamed to InputQueue")]
+pub type AppInputQueue<'lifecycle> = InputQueue<'lifecycle>;
+
 /// Borrow the app's own NativeActivity input queue. No queue ownership is
 /// transferred by Android; its lifecycle owner must keep it alive.
-pub struct AppInputQueue<'lifecycle> {
+#[doc(alias = "AInputQueue")]
+#[doc(alias = "AppInputQueue")]
+pub struct InputQueue<'lifecycle> {
     ptr: NonNull<Queue>,
     _scope: PhantomData<&'lifecycle mut ()>,
     _thread: PhantomData<Rc<()>>,
@@ -607,7 +613,7 @@ pub struct InputEventGuard<'queue> {
     _scope: PhantomData<&'queue mut ()>,
     _thread: PhantomData<Rc<()>>,
 }
-impl<'lifecycle> AppInputQueue<'lifecycle> {
+impl<'lifecycle> InputQueue<'lifecycle> {
     /// Construct only from the app's own NativeActivity input-queue lifecycle.
     /// # Safety
     /// pointer must be live and app-owned for the complete scope; no other
@@ -646,12 +652,12 @@ impl<'lifecycle> AppInputQueue<'lifecycle> {
         }))
     }
 
-    /// Attach the app's exclusive queue to a dedicated NativeLooper with
+    /// Attach the app's exclusive queue to a dedicated Looper with
     /// a lifetime-bound token. Poll via the registration and drop it before
     /// queue destruction. No native callback pointer or injection.
     pub fn attach<'a>(
         &'a mut self,
-        owner: &'a mut NativeLooper,
+        owner: &'a mut Looper,
     ) -> Result<InputRegistration<'a, 'lifecycle>, InputError> {
         let token = owner
             .add_input_token()
@@ -703,8 +709,8 @@ impl Drop for InputEventGuard<'_> {
     }
 }
 pub struct InputRegistration<'owner, 'lifecycle> {
-    queue: &'owner mut AppInputQueue<'lifecycle>,
-    owner: &'owner mut NativeLooper,
+    queue: &'owner mut InputQueue<'lifecycle>,
+    owner: &'owner mut Looper,
     token: FdToken,
 }
 impl InputRegistration<'_, '_> {

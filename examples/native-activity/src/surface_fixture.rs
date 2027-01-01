@@ -7,9 +7,9 @@ use core::{
     ptr::{self, NonNull},
 };
 use lutin_android_bridge::native::{
-    AppSurfaceLayer, BufferRotation, HardwareBuffer, HardwareBufferUsage, LayerColorSpace,
+    SurfaceControl, BufferRotation, HardwareBuffer, HardwareBufferUsage, LayerColorSpace,
     LayerOpacity, LayerPlacement, NativeFrameBudgetResult, NativeFrameBudgetTicket,
-    NativePresentationTarget, NativeSyncFence, NativeWindow, PixelFormat, PixelRect,
+    NativePresentationTarget, SyncFence, NativeWindow, PixelFormat, PixelRect,
     RetiredSurfaceBuffer, SurfaceBufferStyle, SurfaceCommit, SurfaceCommitStatus,
     SurfaceComposition, SurfaceLayerError, SurfaceLayerVisibility, SurfaceReclaim, SurfaceReleaseStatus, SyncFenceStatus,
     TimerClock,
@@ -42,13 +42,13 @@ thread_local! {
 const FIRST_COLOR: [u8; 4] = [0x20, 0x40, 0x60, 0xff];
 struct Probe {
     instance: usize,
-    layer: AppSurfaceLayer<'static>,
+    layer: SurfaceControl<'static>,
     phase: Phase,
     frames: u16,
     first_allocation: usize,
     attach_timeline: bool,
     report_checked: bool,
-    pending_present: Option<NativeSyncFence>,
+    pending_present: Option<SyncFence>,
 }
 enum Phase {
     First(SurfaceCommit),
@@ -678,7 +678,7 @@ fn fresh_buffer() -> Result<HardwareBuffer, ()> {
         .map_err(|_| ())
 }
 fn submit_full(
-    child: &mut AppSurfaceLayer<'_>,
+    child: &mut SurfaceControl<'_>,
     mut buffer: HardwareBuffer,
 ) -> Result<SurfaceCommit, ()> {
     let mut pixels = vec![0; buffer.layout().packed_bytes()];
@@ -702,7 +702,7 @@ pub(crate) fn start(
     let token = NEXT
         .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
         .map_err(|_| ())?;
-    let mut layer = AppSurfaceLayer::from_owned_window(window).map_err(|_| ())?;
+    let mut layer = SurfaceControl::from_owned_window(window).map_err(|_| ())?;
     if layer.request_visibility(SurfaceLayerVisibility::Shown)
         != Err(SurfaceLayerError::NoCurrentBuffer)
     {

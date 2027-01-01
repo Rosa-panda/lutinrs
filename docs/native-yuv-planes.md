@@ -83,7 +83,7 @@ Failure returns both the image and the fence unchanged, so the caller
 can obtain a fresh descriptor or otherwise establish completion.
 
 
-`NativeSyncFence::merge` composes two caller-owned native dependencies
+`SyncFence::merge` composes two caller-owned native dependencies
 into a newly owned sync descriptor via
 [libsync](https://developer.android.com/ndk/reference/group/sync).
 Neither input is consumed and Rust does not wait in the merge call.

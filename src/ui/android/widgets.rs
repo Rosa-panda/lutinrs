@@ -9,7 +9,7 @@ use super::{
     AppBackRegistration, RetainedMainHandler, ToastLength,
 };
 use crate::{
-    native::{ActivityEvent, NativeActivityContext, NativeActivityError, NativeActivityHandler},
+    native::{ActivityEvent, NativeActivity, NativeActivityError, NativeActivityHandler},
     ui::{Align, App, Kind, Node, Platform, Ui, UiError, Update},
 };
 use core::{
@@ -758,7 +758,7 @@ impl Screen {
 }
 impl<A: App + Default> NativeActivityHandler for UiHost<A> {
     fn create(
-        ctx: &NativeActivityContext<'_>,
+        ctx: &NativeActivity<'_>,
         saved: &[u8],
     ) -> std::result::Result<Self, NativeActivityError> {
         let env = ctx.env()?;
@@ -779,7 +779,7 @@ impl<A: App + Default> NativeActivityHandler for UiHost<A> {
         }
         Ok(Self(state, PhantomData))
     }
-    fn save_state(&mut self, _: &NativeActivityContext<'_>) -> Option<Vec<u8>> {
+    fn save_state(&mut self, _: &NativeActivity<'_>) -> Option<Vec<u8>> {
         let [lo, hi] = self.0.next_code.get().to_le_bytes();
         Some(vec![
             b'U',
@@ -790,7 +790,7 @@ impl<A: App + Default> NativeActivityHandler for UiHost<A> {
             u8::from(self.0.pending.borrow().is_some()),
         ])
     }
-    fn event(&mut self, ctx: &NativeActivityContext<'_>, event: ActivityEvent<'_>) {
+    fn event(&mut self, ctx: &NativeActivity<'_>, event: ActivityEvent<'_>) {
         let Ok(env) = ctx.env() else { return };
         let result = match event {
             ActivityEvent::Resume if !self.0.resumed.replace(true) => {

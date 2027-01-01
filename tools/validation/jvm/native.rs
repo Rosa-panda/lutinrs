@@ -711,7 +711,7 @@ extern "system" fn Java_JniSmoke_appIntents(
     let receiver = NonNull::new(activity).unwrap();
     let main = env.android_main_thread().unwrap().unwrap();
     // SAFETY: fixture is a live app-owned Context with matching signatures.
-    let mut intent: raw::android::AppIntent<'_, '_> =
+    let mut intent: raw::android::Intent<'_, '_> =
         unsafe { env.app_intent(receiver, "dev.lutinrs.fixture.Receiver") }.unwrap();
     intent.set_action("dev.lutinrs.fixture.ACTION").unwrap();
     intent.put_string("text", "收件🦀").unwrap();
@@ -1397,7 +1397,7 @@ extern "system" fn Java_JniSmoke_handlerRequests(ptr: *mut c_void, _: *mut c_voi
     let class = env.find_class(c"JniSmoke$HandlerFixture").unwrap();
     let first = unsafe { class.alloc_instance() }.unwrap();
     let second = unsafe { class.alloc_instance() }.unwrap();
-    let handler: raw::android::AppMainHandler<'_, '_> = env.app_main_handler().unwrap();
+    let handler: raw::android::Handler<'_, '_> = env.app_main_handler().unwrap();
     let retained: raw::android::RetainedMainHandler<'_, '_> = handler.retain(&vm).unwrap();
     let callback = vm.keep_instance(&first).unwrap();
     assert_eq!(unsafe { handler.post(&first) }, Ok(true));
@@ -1580,7 +1580,7 @@ extern "system" fn Java_JniSmoke_activityThread(
         assert_eq!(main.activity_is_destroyed(receiver), Ok(false));
         assert_eq!(main.move_activity_task_to_back(receiver, true), Ok(true));
         assert_eq!(main.move_activity_task_to_back(receiver, false), Ok(false));
-        let insets: raw::android::AppWindowInsets =
+        let insets: raw::android::WindowInsets =
             main.app_window_insets(receiver).unwrap().unwrap();
         assert_eq!(
             insets.system_bars,
@@ -2119,7 +2119,7 @@ extern "system" fn Java_JniSmoke_memoryInfo(
     let actual = unsafe { env.app_memory_info(NonNull::new(context).unwrap()) }.unwrap();
     assert_eq!(
         actual,
-        raw::android::AppMemoryInfo {
+        raw::android::MemoryInfo {
             memory_class_mb: 128,
             large_memory_class_mb: 256,
             low_ram_device: true,

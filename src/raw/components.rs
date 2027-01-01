@@ -69,7 +69,7 @@ impl<'thread> Env<'thread> {
         &self,
         context: NonNull<c_void>,
         receiver_class: &str,
-    ) -> Result<AppIntent<'_, 'thread>, Error> {
+    ) -> Result<Intent<'_, 'thread>, Error> {
         // SAFETY: caller promises a live app Context.
         let package = unsafe { self.app_package_name(context) }?;
         if !app_class_name(&package, receiver_class) {
@@ -126,7 +126,7 @@ impl<'thread> Env<'thread> {
             )
         };
         let explicit = self.owned_ref(explicit, delete, "Intent.setClassName")?;
-        Ok(AppIntent {
+        Ok(Intent {
             value: explicit,
             class: intent_class,
             package,
@@ -149,15 +149,21 @@ impl<'thread> Env<'thread> {
     }
 }
 
+/// Old name of [`Intent`].
+#[deprecated(note = "renamed to Intent")]
+pub type AppIntent<'env, 'thread> = Intent<'env, 'thread>;
+
 /// Explicit app-owned Intent with a local reference. No URI resolution,
 /// permission flags, other-package targeting or implicit dispatch.
-pub struct AppIntent<'env, 'thread> {
+#[doc(alias = "android.content.Intent")]
+#[doc(alias = "AppIntent")]
+pub struct Intent<'env, 'thread> {
     value: OwnedRef<'env, 'thread>,
     class: LocalClass<'env, 'thread>,
     package: String,
 }
 
-impl<'env, 'thread> AppIntent<'env, 'thread> {
+impl<'env, 'thread> Intent<'env, 'thread> {
     pub(super) fn intent_ptr(&self) -> NonNull<c_void> {
         self.value.ptr
     }
@@ -553,7 +559,7 @@ impl MainThread<'_, '_> {
     pub unsafe fn start_app_activity(
         &self,
         activity: NonNull<c_void>,
-        intent: &AppIntent<'_, '_>,
+        intent: &Intent<'_, '_>,
     ) -> Result<(), Error> {
         if intent.value.env.ptr != self.env().ptr {
             return Err(Error::WrongVm);
@@ -629,7 +635,7 @@ impl MainThread<'_, '_> {
     pub unsafe fn start_app_activity_for_result(
         &self,
         activity: NonNull<c_void>,
-        intent: &AppIntent<'_, '_>,
+        intent: &Intent<'_, '_>,
         request_code: u16,
     ) -> Result<(), Error> {
         let env = self.env();
@@ -686,7 +692,7 @@ impl MainThread<'_, '_> {
         &self,
         activity: NonNull<c_void>,
         result: AppActivityResultCode,
-        data: Option<&AppIntent<'_, '_>>,
+        data: Option<&Intent<'_, '_>>,
     ) -> Result<bool, Error> {
         let result = result.as_raw()?;
         let env = self.env();

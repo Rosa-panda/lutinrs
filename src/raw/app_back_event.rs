@@ -6,8 +6,14 @@ use core::{ffi::c_void, ptr::{self, addr_of, NonNull}};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackSwipeEdge { Left, Right, NonEdge, Unrecognized(i32) }
 
+/// Old name of [`BackEvent`].
+#[deprecated(note = "renamed to BackEvent")]
+pub type AppBackEventSnapshot = BackEvent;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct AppBackEventSnapshot {
+#[doc(alias = "android.window.BackEvent")]
+#[doc(alias = "AppBackEventSnapshot")]
+pub struct BackEvent {
     /// Framework coordinates in absolute pixels; None for absent touch.
     pub touch: Option<[f32; 2]>,
     pub progress: f32,
@@ -32,12 +38,12 @@ impl core::fmt::Display for AppBackEventError {
 }
 impl std::error::Error for AppBackEventError {}
 
-fn snapshot(x: f32, y: f32, progress: f32, edge: i32) -> Result<AppBackEventSnapshot, AppBackEventError> {
+fn snapshot(x: f32, y: f32, progress: f32, edge: i32) -> Result<BackEvent, AppBackEventError> {
     if !(0.0..=1.0).contains(&progress) { return Err(AppBackEventError::InvalidProgress); }
     let touch = if x.is_finite() && y.is_finite() { Some([x, y]) }
         else if x.is_nan() && y.is_nan() { None }
         else { return Err(AppBackEventError::InvalidCoordinates); };
-    Ok(AppBackEventSnapshot {
+    Ok(BackEvent {
         touch, progress,
         edge: match edge {
             0 => BackSwipeEdge::Left,
@@ -70,7 +76,7 @@ impl BackEventGetters {
     // SAFETY: event must be a live strong reference in the JNI frame.
     unsafe fn read(
         &self, env: &Env<'_>, class: &LocalClass<'_, '_>, event: NonNull<c_void>,
-    ) -> Result<AppBackEventSnapshot, AppBackEventError> {
+    ) -> Result<BackEvent, AppBackEventError> {
         if !unsafe { class.is_instance(event) }? {
             return Err(Error::UnexpectedJavaType("BackEvent").into());
         }
@@ -108,7 +114,7 @@ impl AppBackEventReader<'_, '_> {
     /// through the owning window registration before reading real callbacks.
     pub unsafe fn read(
         &self, main: &MainThread<'_, '_>, event: NonNull<c_void>,
-    ) -> Result<AppBackEventSnapshot, AppBackEventError> {
+    ) -> Result<BackEvent, AppBackEventError> {
         let env = main.env();
         let class = self.class.local(env)?;
         // SAFETY: the class belongs to the same live VM and the caller owns the event.
@@ -137,7 +143,7 @@ impl MainThread<'_, '_> {
     /// before reading this payload.
     pub unsafe fn back_event_snapshot(
         &self, event: NonNull<c_void>,
-    ) -> Result<Option<AppBackEventSnapshot>, AppBackEventError> {
+    ) -> Result<Option<BackEvent>, AppBackEventError> {
         let env = self.env();
         let class = env.find_class(BACK_EVENT)?;
         let getters = BackEventGetters::resolve(env, &class)?;

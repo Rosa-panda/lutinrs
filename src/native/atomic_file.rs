@@ -717,7 +717,7 @@ pub enum StageSource<'source, 'asset> {
     /// not, within `max_bytes`. The asset cursor is restored afterwards.
     #[cfg(target_os = "android")]
     AssetStream {
-        asset: &'source mut crate::raw::android::AppAsset<'asset>,
+        asset: &'source mut crate::raw::android::Asset<'asset>,
         offset: u64,
         length: u64,
         max_bytes: u64,
@@ -1407,7 +1407,7 @@ impl<'directory> AtomicFile<'directory> {
     pub(crate) fn stage_asset_stream(
         directory: &'directory File,
         target: &OsStr,
-        asset: &mut crate::raw::android::AppAsset<'_>,
+        asset: &mut crate::raw::android::Asset<'_>,
         offset: u64,
         length: u64,
         max_bytes: u64,
@@ -1427,7 +1427,7 @@ impl<'directory> AtomicFile<'directory> {
     pub(crate) fn stage_asset_stream_cancellable(
         directory: &'directory File,
         target: &OsStr,
-        asset: &mut crate::raw::android::AppAsset<'_>,
+        asset: &mut crate::raw::android::Asset<'_>,
         offset: u64,
         length: u64,
         max_bytes: u64,
@@ -1446,7 +1446,7 @@ impl<'directory> AtomicFile<'directory> {
 
     #[cfg(target_os = "android")]
     fn validate_asset_stage(
-        asset: &crate::raw::android::AppAsset<'_>,
+        asset: &crate::raw::android::Asset<'_>,
         offset: u64,
         length: u64,
         max_bytes: u64,
@@ -1830,7 +1830,7 @@ impl<'directory> AtomicFile<'directory> {
     #[cfg(target_os = "android")]
     #[deprecated(note = "use AtomicFile::begin_with with StageSource::AssetStream")]
     pub fn begin_from_asset_stream(
-        directory: &'directory File, target: &OsStr, asset: &mut crate::raw::android::AppAsset<'_>,
+        directory: &'directory File, target: &OsStr, asset: &mut crate::raw::android::Asset<'_>,
         offset: u64, length: u64, max_bytes: u64,
     ) -> io::Result<Self> {
         Self::stage_asset_stream(directory, target, asset, offset, length, max_bytes)
@@ -1840,7 +1840,7 @@ impl<'directory> AtomicFile<'directory> {
     #[cfg(target_os = "android")]
     #[deprecated(note = "use AtomicFile::begin_with with StageSource::AssetStream and a cancellation counter")]
     pub fn begin_from_asset_stream_cancellable(
-        directory: &'directory File, target: &OsStr, asset: &mut crate::raw::android::AppAsset<'_>,
+        directory: &'directory File, target: &OsStr, asset: &mut crate::raw::android::Asset<'_>,
         offset: u64, length: u64, max_bytes: u64, cancellation: &super::NativeEventCounter,
     ) -> io::Result<Option<Self>> {
         Self::stage_asset_stream_cancellable(directory, target, asset, offset, length, max_bytes, cancellation)

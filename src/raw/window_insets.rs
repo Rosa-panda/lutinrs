@@ -18,8 +18,14 @@ pub struct Insets {
     pub right: i32,
     pub bottom: i32,
 }
+/// Old name of [`WindowInsets`].
+#[deprecated(note = "renamed to WindowInsets")]
+pub type AppWindowInsets = WindowInsets;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AppWindowInsets {
+#[doc(alias = "android.view.WindowInsets")]
+#[doc(alias = "AppWindowInsets")]
+pub struct WindowInsets {
     pub system_bars: Insets,
     pub display_cutout: Insets,
     pub keyboard: Insets,
@@ -259,7 +265,7 @@ impl MainThread<'_, '_> {
     pub unsafe fn app_window_insets(
         &self,
         activity: NonNull<c_void>,
-    ) -> Result<Option<AppWindowInsets>, Error> {
+    ) -> Result<Option<WindowInsets>, Error> {
         let env = self.env();
         let activity_class = env.find_class(c"android/app/Activity")?;
         // SAFETY: caller owns live Activity; exact framework getters.
@@ -316,7 +322,7 @@ impl MainThread<'_, '_> {
     pub unsafe fn app_window_insets_from_event(
         &self,
         event: NonNull<c_void>,
-    ) -> Result<Option<AppWindowInsets>, Error> {
+    ) -> Result<Option<WindowInsets>, Error> {
         let class = unsafe { self.checked_window_insets_event(event) }?;
         unsafe { self.decode_window_insets(event, &class) }.map(Some)
     }
@@ -398,7 +404,7 @@ impl MainThread<'_, '_> {
 
     unsafe fn decode_window_insets(
         &self, event: NonNull<c_void>, class: &LocalClass<'_, '_>,
-    ) -> Result<AppWindowInsets, Error> {
+    ) -> Result<WindowInsets, Error> {
         let env = self.env();
         let ime = self.inset_type(c"ime")?;
         let [system_bars, display_cutout, keyboard] = unsafe {
@@ -418,7 +424,7 @@ impl MainThread<'_, '_> {
         if env.exception_pending()? {
             return Err(Error::PendingException);
         }
-        Ok(AppWindowInsets { system_bars, display_cutout, keyboard, keyboard_visible })
+        Ok(WindowInsets { system_bars, display_cutout, keyboard, keyboard_visible })
     }
 
     /// Request normal IME show/hide for this Activity's own window, e.g.

@@ -635,7 +635,7 @@ mod android {
         SampledImageDecode, ImageHeaderAlpha, NativeImageSourceHeader, header_size_within_limit, pack_half_bulk, dense_rgb_layout, pack_dense_prefix, f16_channel_words,
     };
     use crate::native::{HardwareWrite, PixelFormat};
-    use crate::raw::android::AppAsset;
+    use crate::raw::android::Asset;
     use core::{
         ffi::{c_char, c_void, CStr},
         marker::PhantomData,
@@ -1009,7 +1009,7 @@ mod android {
     }
 
     /// Where [`ImageDecoder::new`] reads the encoded image. Each form stays
-    /// borrowed until the decoder drops. `&[u8]`, `&mut AppAsset` and
+    /// borrowed until the decoder drops. `&[u8]`, `&mut Asset` and
     /// `&mut File` convert into it, so pass them directly.
     pub enum ImageSource<'encoded, 'asset> {
         /// Encoded bytes in memory.
@@ -1017,7 +1017,7 @@ mod android {
         /// An open APK asset, read as a seekable stream without copying it
         /// into Rust. It is rewound first; its cursor is unspecified after
         /// the decoder drops.
-        Asset(&'encoded mut AppAsset<'asset>),
+        Asset(&'encoded mut Asset<'asset>),
         /// An open, readable regular file, rewound first. Its final offset
         /// is unspecified. Do not seek or write through cloned handles while
         /// the decoder lives; the platform may share the file offset.
@@ -1038,8 +1038,8 @@ mod android {
             Self::Bytes(bytes)
         }
     }
-    impl<'encoded, 'asset> From<&'encoded mut AppAsset<'asset>> for ImageSource<'encoded, 'asset> {
-        fn from(asset: &'encoded mut AppAsset<'asset>) -> Self {
+    impl<'encoded, 'asset> From<&'encoded mut Asset<'asset>> for ImageSource<'encoded, 'asset> {
+        fn from(asset: &'encoded mut Asset<'asset>) -> Self {
             Self::Asset(asset)
         }
     }
@@ -1154,7 +1154,7 @@ mod android {
         /// Same as [`ImageDecoder::new`] over an asset with [`ImageDecodeOptions::full`].
         #[deprecated(note = "use ImageDecoder::new(asset, ImageDecodeOptions::full(max_output_bytes))")]
         pub fn from_asset(
-            asset: &'encoded mut AppAsset<'_>,
+            asset: &'encoded mut Asset<'_>,
             max_output_bytes: usize,
         ) -> Result<Self, ImageDecodeError> {
             Self::new(asset, ImageDecodeOptions::full(max_output_bytes))
@@ -1163,7 +1163,7 @@ mod android {
         /// Same as [`ImageDecoder::new`] over an asset with [`ImageDecodeOptions::Sampled`].
         #[deprecated(note = "use ImageDecoder::new(asset, ImageDecodeOptions::Sampled(options))")]
         pub fn sampled_from_asset(
-            asset: &'encoded mut AppAsset<'_>,
+            asset: &'encoded mut Asset<'_>,
             options: SampledImageDecode,
         ) -> Result<Self, ImageDecodeError> {
             Self::new(asset, ImageDecodeOptions::Sampled(options))
@@ -1172,7 +1172,7 @@ mod android {
         /// Same as [`ImageDecoder::new`] over an asset with [`ImageDecodeOptions::Cropped`].
         #[deprecated(note = "use ImageDecoder::new(asset, ImageDecodeOptions::Cropped(options, crop))")]
         pub fn cropped_from_asset(
-            asset: &'encoded mut AppAsset<'_>,
+            asset: &'encoded mut Asset<'_>,
             options: SampledImageDecode,
             crop: ImageCrop,
         ) -> Result<Self, ImageDecodeError> {
@@ -1180,7 +1180,7 @@ mod android {
         }
 
         fn open_asset(
-            asset: &'encoded mut AppAsset<'_>,
+            asset: &'encoded mut Asset<'_>,
             max_output_bytes: usize,
             sampled: Option<DecodePlan>,
         ) -> Result<Self, ImageDecodeError> {

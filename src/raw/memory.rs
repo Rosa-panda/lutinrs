@@ -6,11 +6,17 @@ use core::{
     ptr::{addr_of, NonNull},
 };
 
+/// Old name of [`MemoryInfo`].
+#[deprecated(note = "renamed to MemoryInfo")]
+pub type AppMemoryInfo = MemoryInfo;
+
 /// A snapshot of Android's approximate app heap size classes and coarse
 /// system memory pressure. These are hints, not guarantees of allocatable
 /// Rust/native memory. No process list or other app's memory usage is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AppMemoryInfo {
+#[doc(alias = "ActivityManager.MemoryInfo")]
+#[doc(alias = "AppMemoryInfo")]
+pub struct MemoryInfo {
     pub memory_class_mb: u32,
     pub large_memory_class_mb: u32,
     pub low_ram_device: bool,
@@ -25,7 +31,7 @@ impl Env<'_> {
     /// # Safety
     /// Context must be a live, app-owned android.content.Context in this
     /// VM and usable on the current thread throughout this call.
-    pub unsafe fn app_memory_info(&self, context: NonNull<c_void>) -> Result<AppMemoryInfo, Error> {
+    pub unsafe fn app_memory_info(&self, context: NonNull<c_void>) -> Result<MemoryInfo, Error> {
         let context_class = self.find_class(c"android/content/Context")?;
         let service = method_id(
             self,
@@ -202,7 +208,7 @@ impl Env<'_> {
         if self.exception_pending()? {
             return Err(Error::PendingException);
         }
-        Ok(AppMemoryInfo {
+        Ok(MemoryInfo {
             memory_class_mb,
             large_memory_class_mb,
             low_ram_device,

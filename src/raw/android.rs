@@ -11,7 +11,16 @@ mod positioned_io;
 #[path = "assets.rs"]
 mod assets;
 #[cfg(target_os = "android")]
-pub use assets::{AppAsset, AppAssetBuffer, AppAssetDir, AppAssets, AssetMode, NativeAssets};
+pub use assets::{Asset, AppAssetBuffer, AssetDir, AssetManager, AssetMode, NativeAssets};
+#[cfg(target_os = "android")]
+#[allow(deprecated)]
+pub use assets::AppAsset;
+#[cfg(target_os = "android")]
+#[allow(deprecated)]
+pub use assets::AppAssetDir;
+#[cfg(target_os = "android")]
+#[allow(deprecated)]
+pub use assets::AppAssets;
 #[cfg(target_os = "android")]
 pub use asset_region::AssetRegion;
 #[cfg(target_os = "android")]
@@ -21,9 +30,12 @@ pub use asset_region::AssetReadMapping;
 mod native_configuration;
 #[cfg(target_os = "android")]
 pub use native_configuration::{
-    ConfigurationChanges, NativeConfiguration, NativeConfigurationTracker, NativeLayoutMetrics,
+    ConfigurationChanges, Configuration, NativeConfigurationTracker, NativeLayoutMetrics,
     ResourceDensity, ResourceLayoutDirection, ResourceNightMode, ResourceOrientation,
 };
+#[cfg(target_os = "android")]
+#[allow(deprecated)]
+pub use native_configuration::NativeConfiguration;
 #[path = "app_info.rs"]
 mod app_info;
 #[path = "android_calls.rs"]
@@ -39,7 +51,9 @@ mod private_service_ndk_binder;
 #[cfg(target_os = "android")]
 pub use private_service_ndk_binder::{PrivateNdkBinderError, ScopedLocalServiceBinder};
 pub use app_info::AppInfo;
-pub use components::{AppActivityResultCode, AppIntent, ReceivedActivityResult};
+pub use components::{AppActivityResultCode, Intent, ReceivedActivityResult};
+#[allow(deprecated)]
+pub use components::AppIntent;
 #[path = "intent.rs"]
 pub(crate) mod intent;
 #[path = "incoming_share.rs"]
@@ -74,10 +88,14 @@ mod clock;
 pub use clock::AndroidClockSnapshot;
 #[path = "app_process_exit.rs"]
 mod app_process_exit;
-pub use app_process_exit::{AppProcessExit, AppProcessExitError, AppProcessExitQuery, AppProcessExitReason, AppProcessExitStatus};
+pub use app_process_exit::{ApplicationExitInfo, AppProcessExitError, AppProcessExitQuery, AppProcessExitReason, AppProcessExitStatus};
+#[allow(deprecated)]
+pub use app_process_exit::AppProcessExit;
 
 #[path = "memory.rs"]
 mod memory;
+pub use memory::MemoryInfo;
+#[allow(deprecated)]
 pub use memory::AppMemoryInfo;
 mod memory_callbacks;
 mod audio_output_inventory;
@@ -103,7 +121,9 @@ pub use connectivity::{
 };
 #[path = "background_policy.rs"]
 mod background_policy;
-pub use background_policy::{AppBackgroundPolicy, AppStandbyBucket};
+pub use background_policy::{AppBackgroundPolicy, StandbyBucket};
+#[allow(deprecated)]
+pub use background_policy::AppStandbyBucket;
 #[path = "battery.rs"]
 mod battery;
 pub use battery::{AppBatteryChargeStatus, AppBatteryLevel, AppBatterySnapshot};
@@ -121,7 +141,9 @@ mod power;
 pub use power::{AppPowerInfo, ThermalStatus};
 #[path = "display.rs"]
 mod display;
-pub use display::{AppDisplayInfo, AppDisplayMode, AppDisplayModesError, DisplayRotation};
+pub use display::{AppDisplayInfo, DisplayMode, AppDisplayModesError, DisplayRotation};
+#[allow(deprecated)]
+pub use display::AppDisplayMode;
 #[path = "metrics.rs"]
 mod metrics;
 pub use metrics::ResourceMetrics;
@@ -167,14 +189,18 @@ pub use voice_effects::{ProcessedVoiceInput, VoiceEffect, VoiceEffectStatus};
 mod app_back;
 pub use app_back::{AppBackError, AppBackRegistration};
 mod app_back_event;
-pub use app_back_event::{AppBackEventError, AppBackEventReader, AppBackEventSnapshot, BackSwipeEdge};
+pub use app_back_event::{AppBackEventError, AppBackEventReader, BackEvent, BackSwipeEdge};
+#[allow(deprecated)]
+pub use app_back_event::AppBackEventSnapshot;
 
 #[path = "app_audio_focus.rs"]
 mod app_audio_focus;
 pub use app_audio_focus::{
-    AppAudioFocusRequest, AppFocusCallbackToken, AppFocusContent, AppFocusError, AppFocusGain,
+    AudioFocusRequest, AppFocusCallbackToken, AppFocusContent, AppFocusError, AppFocusGain,
     AppFocusOptions, AppFocusState, AppFocusUsage,
 };
+#[allow(deprecated)]
+pub use app_audio_focus::AppAudioFocusRequest;
 #[path = "dialer.rs"]
 mod dialer;
 pub use dialer::{
@@ -211,7 +237,9 @@ pub use communication_audio::{
 };
 #[path = "handler.rs"]
 mod handler;
-pub use handler::{AppMainHandler, RetainedMainHandler};
+pub use handler::{Handler, RetainedMainHandler};
+#[allow(deprecated)]
+pub use handler::AppMainHandler;
 #[path = "frame.rs"]
 mod frame;
 #[path = "notifications.rs"]
@@ -259,8 +287,12 @@ mod window_insets;
 mod window_screen_policy;
 #[path = "window_insets_animation.rs"]
 mod window_insets_animation;
+pub use window_insets_animation::WindowInsetsAnimation;
+#[allow(deprecated)]
 pub use window_insets_animation::AppWindowInsetsAnimation;
-pub use window_insets::{AppWindowGestureInsets, AppSystemBarIcons, AppWindowBounds, AppWindowBoundsKind, AppWindowInsets, AppWindowLayout, Insets};
+pub use window_insets::{AppWindowGestureInsets, AppSystemBarIcons, AppWindowBounds, AppWindowBoundsKind, WindowInsets, AppWindowLayout, Insets};
+#[allow(deprecated)]
+pub use window_insets::AppWindowInsets;
 #[path = "ui.rs"]
 mod ui;
 pub use ui::{HapticFeedback, ToastLength};
@@ -575,6 +607,9 @@ mod java_motion_event;
 #[cfg(target_os = "android")]
 mod java_surface_texture;
 #[cfg(target_os = "android")]
+pub use java_surface_texture::SurfaceTexture;
+#[cfg(target_os = "android")]
+#[allow(deprecated)]
 pub use java_surface_texture::AppSurfaceTextureProducer;
 
 #[cfg(any(target_os = "android", test))]

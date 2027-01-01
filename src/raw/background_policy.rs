@@ -3,8 +3,14 @@ use super::super::{Env, Error, JValue};
 use super::{calls::method_id, intent::new_key};
 use core::{ffi::c_void, ptr::{self, addr_of, NonNull}};
 
+/// Old name of [`StandbyBucket`].
+#[deprecated(note = "renamed to StandbyBucket")]
+pub type AppStandbyBucket = StandbyBucket;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AppStandbyBucket {
+#[doc(alias = "UsageStatsManager.getAppStandbyBucket")]
+#[doc(alias = "AppStandbyBucket")]
+pub enum StandbyBucket {
     Active,
     WorkingSet,
     Frequent,
@@ -12,7 +18,7 @@ pub enum AppStandbyBucket {
     Restricted,
     Unrecognized(i32),
 }
-impl From<i32> for AppStandbyBucket {
+impl From<i32> for StandbyBucket {
     fn from(raw: i32) -> Self {
         match raw {
             10 => Self::Active,
@@ -30,7 +36,7 @@ pub struct AppBackgroundPolicy {
     pub background_restricted: bool,
     /// Android's own-app standby result, or None if no service exists.
     /// A bucket does not determine all network or job constraints.
-    pub standby_bucket: Option<AppStandbyBucket>,
+    pub standby_bucket: Option<StandbyBucket>,
 }
 
 impl Env<'_> {
@@ -117,7 +123,7 @@ impl Env<'_> {
 #[cfg(test)]
 #[test]
 fn public_standby_values_do_not_guess_unknown_bucket() {
-    use AppStandbyBucket::*;
-    assert_eq!([10, 20, 30, 40, 45, 50, -1].map(AppStandbyBucket::from),
+    use StandbyBucket::*;
+    assert_eq!([10, 20, 30, 40, 45, 50, -1].map(StandbyBucket::from),
         [Active, WorkingSet, Frequent, Rare, Restricted, Unrecognized(50), Unrecognized(-1)]);
 }

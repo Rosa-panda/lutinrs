@@ -86,7 +86,7 @@ CI runs `examples/runnable` and lower-level fixtures, not the generated `ui_app!
 | Audio playback (PCM) | Done, tested | `audio::open_output` `audio::play_pcm16` | Emulator: runnable AAudio receipt; host: `src/audio` | P1 |
 | Play ordinary media files (MP3, MP4, etc.) | Missing: no all-in-one player; AAC, AVC and HEVC Main SDR decoding exist (rows below) | — | — | P1 |
 | Audio recording | Done, not on a device | `audio::AudioInputStream` | None | P1 |
-| Audio focus, call routing | Done, tested | `raw::android::AppAudioFocusRequest` | Emulator: `art/check-live-audio-focus.sh` | P1 |
+| Audio focus, call routing | Done, tested | `raw::android::AudioFocusRequest` | Emulator: `art/check-live-audio-focus.sh` | P1 |
 | Video input: inspect, preview, scrub, join AVC and HEVC clips | Done, tested (local, not CI) | `native::video_clip_window` `native::VideoPreview` `native::VideoSequence` | Emulator (local API 35, by the local AI): HEVC Main 8-bit with B-frames, seeks, HEVC+AVC+HEVC timeline exported to AVC; Main10/PQ refused. SDR, CPU-readable 8-bit YUV, at most 4096 per side; no HDR mapping | P1 |
 | Audio decoding, MP4 assembly and remuxing | Done, tested (AAC; output and remuxing AVC only) | `native::decode_aac_pcm16` `native::AvcMp4Muxer` `native::remux_avc_with_aac` | Emulator: runnable receipt | P2 |
 | Subtitles: SRT read/write, cue timing, RGBA overlay | Done, tested | `native::parse_srt` `native::write_srt` `native::SubtitleCue` `native::overlay_rgba` | Host: `src/native/subtitles.rs` tests; emulator (local API 35, external app): burned-in cues across segments | P2 |
@@ -100,7 +100,7 @@ CI runs `examples/runnable` and lower-level fixtures, not the generated `ui_app!
 | Bluetooth, NFC, USB | Missing | — | — | P2 |
 | Telephony, VoIP | Done, tested | `telecom` `raw::android::VoipEndpointList` | Emulator: `art/check-voip-endpoints.sh`, `art/check-binding-probe.sh` | P2 |
 | EGL, Vulkan, full-window custom drawing | Done, tested | `native::NativeActivityHandler` `native::NativeVulkanInstance` | Emulator: runnable receipt | P2 |
-| Thermal, performance hints | Done, tested | `native::NativeThermalMonitor` `native::AppPerformanceHintSession` | Emulator: `art/check-thermal-callback.sh`, ADPF receipt | P2 |
+| Thermal, performance hints | Done, tested | `native::NativeThermalMonitor` `native::PerformanceHintSession` | Emulator: `art/check-thermal-callback.sh`, ADPF receipt | P2 |
 
 ## Build and release
 

@@ -1,5 +1,5 @@
 use lutin_android_bridge::native::{
-    FdInterest, NativeLooper, PhaseAlignedTimer, PollEvent, TimerClock, TimerDeadline,
+    FdInterest, Looper, PhaseAlignedTimer, PollEvent, TimerClock, TimerDeadline,
 };
 use std::{ffi::c_void, time::Duration};
 
@@ -26,7 +26,7 @@ fn check_phase() -> Result<(), i32> {
         .ok_or(2)?;
     let anchor = TimerDeadline::at(clock, when).map_err(|_| 2)?;
     let mut timer = PhaseAlignedTimer::new(anchor, interval).map_err(|_| 3)?;
-    let mut looper = NativeLooper::prepare().map_err(|_| 4)?;
+    let mut looper = Looper::prepare().map_err(|_| 4)?;
     let token = looper
         .register(timer.try_clone_poll_fd().map_err(|_| 4)?, FdInterest::Read)
         .map_err(|_| 4)?;
@@ -78,7 +78,7 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkPhaseTimer
             .ok_or(2)?;
         let first = TimerDeadline::at(clock, when).map_err(|_| 3)?;
         let mut timer = PhaseAlignedTimer::new(first, interval).map_err(|_| 3)?;
-        let mut looper = NativeLooper::prepare().map_err(|_| 4)?;
+        let mut looper = Looper::prepare().map_err(|_| 4)?;
         let token = looper
             .register(timer.try_clone_poll_fd().map_err(|_| 4)?, FdInterest::Read)
             .map_err(|_| 4)?;
@@ -156,7 +156,7 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkWallClockT
         }
         let mut past = WallClockTimer::at(UNIX_EPOCH + Duration::from_secs(1))
             .map_err(|_| 4)?;
-        let mut looper = NativeLooper::prepare().map_err(|_| 5)?;
+        let mut looper = Looper::prepare().map_err(|_| 5)?;
         let token = looper
             .register(past.try_clone_poll_fd().map_err(|_| 5)?, FdInterest::Read)
             .map_err(|_| 5)?;

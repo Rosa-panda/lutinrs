@@ -81,7 +81,7 @@ another crate.
 | Save app data, private directory | `ui::Ui::files_dir` `native::AtomicFile` | `begin_with` + `StageSource` copies a file, range or asset |
 | Request runtime permissions, e.g. for notifications | `ui::Ui::request_permissions` `ui::App::request_permissions_result` | declare them in Cargo.toml too |
 | Show an image | `ui::Bitmap` `ui::Node::image` | |
-| Decode an image, thumbnail | `native::ImageDecoder::new` `native::ImageDecodeOptions` | bytes, `&mut AppAsset` or `&mut File` |
+| Decode an image, thumbnail | `native::ImageDecoder::new` `native::ImageDecodeOptions` | bytes, `&mut Asset` or `&mut File` |
 | Copy, paste, share text with another app | `ui::Ui::set_primary_clip` `ui::Ui::primary_clip_text` `ui::Ui::send_text` | for user actions; check the `Result` of `set_primary_clip` |
 | Today's date, local time of a file, time zone offset | `native::LocalTime` | std only has UTC seconds |
 | Remember a small setting | `ui::Ui::shared_preferences` `raw::android::SharedPreferences` | `edit()`, `put_*`, then `apply()` |

@@ -5,11 +5,11 @@ mod input_fixture;
 mod surface_fixture;
 use lutin_android_bridge::native::{
     ActivityEvent, BorrowedInputEvent, FrameRateCompatibility, FrameRateHint, FrameRateSwitch,
-    InputError, InputQueueEvent, MotionAction, NativeActivityContext, NativeActivityError,
+    InputError, InputQueueEvent, MotionAction, NativeActivity, NativeActivityError,
     NativeActivityHandler, NativeSavedState, NativeWindow, PixelFormat, SurfaceEvent,
 };
 use lutin_android_bridge::raw::android::{
-    ConfigurationChanges, NativeConfiguration, NativeConfigurationTracker, ResourceDensity,
+    ConfigurationChanges, Configuration, NativeConfigurationTracker, ResourceDensity,
     ResourceNightMode, ResourceOrientation,
 };
 #[cfg(not(feature = "invalid-bootstrap-fixture"))]
@@ -38,7 +38,7 @@ static EXIT_FIXTURE_VM: std::sync::OnceLock<lutin_android_bridge::raw::Vm<'stati
     std::sync::OnceLock::new();
 
 fn start_exit_history_fixture(
-    context: &NativeActivityContext<'_>,
+    context: &NativeActivity<'_>,
     env: &lutin_android_bridge::raw::Env<'_>,
     activity: core::ptr::NonNull<core::ffi::c_void>,
     source_pid: u32, instance: usize,
@@ -108,17 +108,17 @@ fn log_instance(id: usize, event: &str) {
         log(&message);
     }
 }
-fn verify_resource_matching(configuration: &NativeConfiguration) -> std::io::Result<bool> {
+fn verify_resource_matching(configuration: &Configuration) -> std::io::Result<bool> {
     use ResourceNightMode::{Day, Night};
     use ResourceOrientation::{Landscape, Portrait};
 
     let mut requested = configuration.try_clone()?;
     requested.set_orientation(Landscape)?;
     requested.set_night_mode(Night)?;
-    let default = NativeConfiguration::unqualified()?;
-    let mut portrait = NativeConfiguration::unqualified()?;
+    let default = Configuration::unqualified()?;
+    let mut portrait = Configuration::unqualified()?;
     portrait.set_orientation(Portrait)?;
-    let mut landscape = NativeConfiguration::unqualified()?;
+    let mut landscape = Configuration::unqualified()?;
     landscape.set_orientation(Landscape)?;
     let mut landscape_day = landscape.try_clone()?;
     landscape_day.set_night_mode(Day)?;
@@ -128,7 +128,7 @@ fn verify_resource_matching(configuration: &NativeConfiguration) -> std::io::Res
     let invalid = landscape_night
         .set_orientation(ResourceOrientation::Unrecognized(-1))
         .is_err();
-    let selected = |value: Option<&NativeConfiguration>, expected: &NativeConfiguration| {
+    let selected = |value: Option<&Configuration>, expected: &Configuration| {
         value.is_some_and(|value| core::ptr::eq(value, expected))
     };
     let cases = [
@@ -178,7 +178,7 @@ fn verify_resource_matching(configuration: &NativeConfiguration) -> std::io::Res
 }
 
 fn verify_resource_size_qualifiers() -> std::io::Result<bool> {
-    let mut requested = NativeConfiguration::unqualified()?;
+    let mut requested = Configuration::unqualified()?;
     requested.set_orientation(ResourceOrientation::Landscape)?;
     requested.set_size_qualifiers(Some(760), Some(800), Some(600))?;
     let before = requested.layout_metrics();
@@ -194,8 +194,8 @@ fn verify_resource_size_qualifiers() -> std::io::Result<bool> {
     {
         return Ok(false);
     }
-    let candidate = |width, height, smallest| -> std::io::Result<NativeConfiguration> {
-        let mut config = NativeConfiguration::unqualified()?;
+    let candidate = |width, height, smallest| -> std::io::Result<Configuration> {
+        let mut config = Configuration::unqualified()?;
         config.set_size_qualifiers(width, height, smallest)?;
         Ok(config)
     };
@@ -220,7 +220,7 @@ fn verify_resource_size_qualifiers() -> std::io::Result<bool> {
 
 fn verify_resource_render_qualifiers() -> std::io::Result<bool> {
     use lutin_android_bridge::raw::android::{ResourceDensity as D, ResourceLayoutDirection as L};
-    let mut requested = NativeConfiguration::unqualified()?;
+    let mut requested = Configuration::unqualified()?;
     requested.set_size_qualifiers(Some(760), Some(800), Some(600))?;
     requested.set_density(D::Dpi(320))?;
     requested.set_layout_direction(L::RightToLeft)?;
@@ -240,8 +240,8 @@ fn verify_resource_render_qualifiers() -> std::io::Result<bool> {
     {
         return Ok(false);
     }
-    let candidate = |density, direction| -> std::io::Result<NativeConfiguration> {
-        let mut config = NativeConfiguration::unqualified()?;
+    let candidate = |density, direction| -> std::io::Result<Configuration> {
+        let mut config = Configuration::unqualified()?;
         config.set_density(density)?;
         config.set_layout_direction(direction)?;
         Ok(config)
@@ -265,22 +265,22 @@ fn verify_resource_render_qualifiers() -> std::io::Result<bool> {
 }
 
 fn verify_legacy_locale_candidates() -> std::io::Result<bool> {
-    let request = NativeConfiguration::legacy_locale_candidate("EN", Some("us"))?;
-    let french = NativeConfiguration::legacy_locale_candidate("fr", Some("FR"))?;
-    let english = NativeConfiguration::legacy_locale_candidate("en", None)?;
-    let american = NativeConfiguration::legacy_locale_candidate("en", Some("US"))?;
-    let generic = NativeConfiguration::unqualified()?;
-    if NativeConfiguration::legacy_locale_candidate("en-US", None).is_ok()
-        || NativeConfiguration::legacy_locale_candidate("é", None).is_ok()
-        || NativeConfiguration::legacy_locale_candidate("en", Some("001")).is_ok()
-        || NativeConfiguration::legacy_locale_candidate("en", Some("U0")).is_ok()
+    let request = Configuration::legacy_locale_candidate("EN", Some("us"))?;
+    let french = Configuration::legacy_locale_candidate("fr", Some("FR"))?;
+    let english = Configuration::legacy_locale_candidate("en", None)?;
+    let american = Configuration::legacy_locale_candidate("en", Some("US"))?;
+    let generic = Configuration::unqualified()?;
+    if Configuration::legacy_locale_candidate("en-US", None).is_ok()
+        || Configuration::legacy_locale_candidate("é", None).is_ok()
+        || Configuration::legacy_locale_candidate("en", Some("001")).is_ok()
+        || Configuration::legacy_locale_candidate("en", Some("U0")).is_ok()
     {
         return Ok(false);
     }
     if request.best_resource_match([&french]).is_some() {
         return Ok(false);
     }
-    let uses = |value: Option<&NativeConfiguration>, expected: &NativeConfiguration| {
+    let uses = |value: Option<&Configuration>, expected: &Configuration| {
         value.is_some_and(|value| core::ptr::eq(value, expected))
     };
     Ok(uses(request.best_resource_match([&generic, &french, &english]), &english)
@@ -324,7 +324,7 @@ struct Demo {
 impl NativeActivityHandler for Demo {
     const MANAGE_INPUT: bool = !cfg!(feature = "unmanaged-lifecycle-fixture");
     fn create(
-        context: &NativeActivityContext<'_>,
+        context: &NativeActivity<'_>,
         saved: &[u8],
     ) -> Result<Self, NativeActivityError> {
         // Before any JNI query: direct ANativeActivity asset manager must
@@ -455,7 +455,7 @@ impl NativeActivityHandler for Demo {
             surface_fixture: None,
         })
     }
-    fn event(&mut self, ctx: &NativeActivityContext<'_>, event: ActivityEvent<'_>) {
+    fn event(&mut self, ctx: &NativeActivity<'_>, event: ActivityEvent<'_>) {
         match event {
             ActivityEvent::Start => log_instance(self.id, "start"),
             ActivityEvent::Resume => {
@@ -564,7 +564,7 @@ impl NativeActivityHandler for Demo {
             _ => {}
         }
     }
-    fn input(&mut self, ctx: &NativeActivityContext<'_>, event: BorrowedInputEvent<'_>) -> bool {
+    fn input(&mut self, ctx: &NativeActivity<'_>, event: BorrowedInputEvent<'_>) -> bool {
         if self.panic_on_input && event.motion().is_some_and(|motion| motion.action() == MotionAction::Down) {
             log_input_fault(self.id, "entered");
             panic!("disposable input fixture panic");
@@ -583,16 +583,16 @@ impl NativeActivityHandler for Demo {
         handled
     }
 
-    fn input_error(&mut self, _: &NativeActivityContext<'_>, _: InputError) {
+    fn input_error(&mut self, _: &NativeActivity<'_>, _: InputError) {
         log(c"LutinRS native input queue read error");
     }
 
-    fn save_state(&mut self, _: &NativeActivityContext<'_>) -> Option<Vec<u8>> {
+    fn save_state(&mut self, _: &NativeActivity<'_>) -> Option<Vec<u8>> {
         log_instance(self.id, "save");
         Some(b"lutinrs-native-state".to_vec())
     }
 
-    fn save_native_state(&mut self, ctx: &NativeActivityContext<'_>) -> Option<NativeSavedState> {
+    fn save_native_state(&mut self, ctx: &NativeActivity<'_>) -> Option<NativeSavedState> {
         if self.panic_on_save {
             log_lifecycle_fault(self.id, "save", "entered");
             panic!("disposable Activity save callback fixture panic");

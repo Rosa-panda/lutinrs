@@ -3,7 +3,7 @@
 //! no display capture, external layers, or access to system compositor state.
 use super::surface_commit_state::State;
 use super::{
-    BufferRotation, HardwareBuffer, LayerColorSpace, NativePresentationTarget, NativeSyncFence,
+    BufferRotation, HardwareBuffer, LayerColorSpace, NativePresentationTarget, SyncFence,
     NativeWindow, PixelRect, SurfaceBufferStyle, SurfaceCommitStatus, SurfaceReleaseStatus,
 };
 use super::{LayerPlacement, SurfaceComposition};
@@ -321,7 +321,7 @@ type PresentationSlot = Mutex<Option<SurfacePresentationReport>>;
 /// proof of presentation and never permits reusing a displayed buffer.
 pub struct SurfacePresentationReport {
     pub latch_time_ns: Option<u64>,
-    pub present_fence: Option<NativeSyncFence>,
+    pub present_fence: Option<SyncFence>,
 }
 
 fn record_presentation(stats: *mut Stats, slot: &PresentationSlot) {
@@ -337,7 +337,7 @@ fn record_presentation(stats: *mut Stats, slot: &PresentationSlot) {
     let fd = unsafe { fence(stats) };
     let latch_time_ns = u64::try_from(timestamp).ok().filter(|time| *time != 0);
     let present_fence =
-        (fd >= 0).then(|| NativeSyncFence::from_native_owned(unsafe { OwnedFd::from_raw_fd(fd) }));
+        (fd >= 0).then(|| SyncFence::from_native_owned(unsafe { OwnedFd::from_raw_fd(fd) }));
     if let Ok(mut slot) = slot.lock() {
         *slot = Some(SurfacePresentationReport {
             latch_time_ns,
@@ -411,7 +411,7 @@ impl std::error::Error for SurfaceSubmitError {}
 /// release fence. It is not the buffer displayed by the current transaction.
 pub struct RetiredSurfaceBuffer {
     buffer: HardwareBuffer,
-    release_fence: NativeSyncFence,
+    release_fence: SyncFence,
 }
 /// Result of checking a retired buffer without waiting. A non-successful
 /// result preserves the exact old buffer and fence together.
@@ -470,10 +470,16 @@ pub enum SurfaceLayerVisibility {
     Shown,
 }
 
+/// Old name of [`SurfaceControl`].
+#[deprecated(note = "renamed to SurfaceControl")]
+pub type AppSurfaceLayer<'window> = SurfaceControl<'window>;
+
 /// A child layer of this app's own live producer window. Holds the parent
 /// exclusively, and owns one pending transaction and its current immutable
 /// buffer. An optional previous release token never exposes the current buffer.
-pub struct AppSurfaceLayer<'window> {
+#[doc(alias = "ASurfaceControl")]
+#[doc(alias = "AppSurfaceLayer")]
+pub struct SurfaceControl<'window> {
     api: &'static Api,
     control: Option<NonNull<Control>>,
     pending: Option<Pending>,
@@ -483,7 +489,7 @@ pub struct AppSurfaceLayer<'window> {
     _parent: PhantomData<&'window mut NativeWindow>,
     _owned_parent: Option<NativeWindow>,
 }
-impl<'window> AppSurfaceLayer<'window> {
+impl<'window> SurfaceControl<'window> {
     pub fn new(parent: &'window mut NativeWindow) -> Result<Self, SurfaceLayerError> {
         Self::create(parent)
     }
@@ -1041,7 +1047,7 @@ impl<'window> AppSurfaceLayer<'window> {
         let (buffer, _) = pending.previous.take()?;
         Some(RetiredSurfaceBuffer {
             buffer,
-            release_fence: NativeSyncFence::from_native_owned(release_fence),
+            release_fence: SyncFence::from_native_owned(release_fence),
         })
     }
 
@@ -1073,7 +1079,7 @@ impl<'window> AppSurfaceLayer<'window> {
         Ok(())
     }
 }
-impl AppSurfaceLayer<'static> {
+impl SurfaceControl<'static> {
     /// Retain the supplied producer across Activity callbacks by moving its
     /// existing owned reference into the layer. This does not extend the
     /// Android surface lifecycle: close/drop before returning from the
@@ -1090,7 +1096,7 @@ impl AppSurfaceLayer<'static> {
         }
     }
 }
-impl Drop for AppSurfaceLayer<'_> {
+impl Drop for SurfaceControl<'_> {
     fn drop(&mut self) {
         if self.close().is_err() {
             // Best effort: no dangling callback storage even if native
