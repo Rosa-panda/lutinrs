@@ -17,11 +17,12 @@ pub const HTTP_RESPONSE_LIMIT: u64 = 8 << 20;
 
 const HEAD_LIMIT: usize = 64 << 10;
 
-/// One HTTPS request. Build it, then call [`send`](Self::send) (body in
-/// memory) or [`send_to`](Self::send_to) (body streamed to a writer, e.g. a
-/// file) on a worker thread. Needs `android.permission.INTERNET`.
+/// One HTTPS request over a fresh, direct HTTP/1.1 connection per hop.
+/// Call [`send`](Self::send), [`send_from`](Self::send_from) (stream an upload),
+/// [`send_to`](Self::send_to) (stream to a writer) or [`download_to_file`](Self::download_to_file)
+/// on a worker thread. Needs `android.permission.INTERNET`.
 ///
-/// Defaults: 15 s for the whole exchange including redirects
+/// Defaults: 15 s of network time including redirects
 /// ([`timeout`](Self::timeout)), up to 5 HTTPS redirects
 /// ([`redirects`](Self::redirects)), `Accept-Encoding: identity` unless you
 /// set it, no cookies kept between requests, no proxy. Every status,
@@ -67,6 +68,66 @@ impl std::fmt::Debug for HttpRequest {
             .field("header_names", &names)
             .field("body_len", &self.body.len())
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+enum Destination<'a> {
+    Memory,
+    Writer(&'a mut dyn std::io::Write),
+    File(&'a std::fs::File, &'a str),
+}
+
+#[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
+pub(crate) enum Upload<'a> {
+    Bytes(&'a [u8]),
+    Stream(&'a mut dyn std::io::Read, Option<u64>),
+}
+
+impl Upload<'_> {
+    fn length(&self) -> Option<u64> {
+        match self {
+            Self::Bytes(bytes) => Some(bytes.len() as u64),
+            Self::Stream(_, length) => *length,
+        }
+    }
+
+    #[cfg(any(target_os = "android", test))]
+    pub(crate) fn send(&mut self, budget: &super::response::Budget<'_>, mut send: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
+        use std::io::{Error as IoError, ErrorKind};
+        use super::response::BLOCK;
+        let (input, mut left) = match self {
+            Self::Bytes(bytes) => return send(bytes),
+            Self::Stream(input, length) => (input, *length),
+        };
+        // Reserve room for a chunk line and CRLF in the same socket write.
+        let mut buf = [0; BLOCK];
+        while left != Some(0) {
+            let want = left.unwrap_or(u64::MAX).min((BLOCK - 8) as u64) as usize;
+            let n = match budget.local_io(|| input.read(&mut buf[6..6 + want]).map_err(Error::Input)) {
+                Err(Error::Input(e)) if e.kind() == ErrorKind::Interrupted => continue,
+                result => result?,
+            };
+            if n > want {
+                return Err(Error::Input(IoError::new(ErrorKind::InvalidData, "invalid upload read count")));
+            }
+            if let Some(remaining) = &mut left {
+                if n == 0 {
+                    return Err(Error::Input(IoError::new(ErrorKind::UnexpectedEof, "short upload")));
+                }
+                send(&buf[6..6 + n])?;
+                *remaining -= n as u64;
+            } else if n == 0 {
+                return send(b"0\r\n\r\n");
+            } else {
+                let line = format!("{n:x}\r\n");
+                let start = 6 - line.len();
+                buf[start..6].copy_from_slice(line.as_bytes());
+                buf[6 + n..8 + n].copy_from_slice(b"\r\n");
+                send(&buf[start..8 + n])?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -146,24 +207,27 @@ impl HttpRequest {
         self.body("application/x-www-form-urlencoded", encoded)
     }
 
-    /// Deadline for the whole exchange, redirects included (default 15 s).
-    /// Raise it for large downloads; a slow peer cannot stretch it.
+    /// One time budget across all hops (default 15 s), not reset by progress.
+    /// Paused for local upload reads, writer calls and file staging; file commit
+    /// is outside it. A blocking local call or platform DNS lookup cannot be
+    /// interrupted: timeout and cancellation are checked when it returns.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
     }
 
     /// Most body bytes to accept. A larger body is an `Error::Limit`, never
-    /// cut short silently. Default [`HTTP_RESPONSE_LIMIT`] for `send`, no
-    /// limit for `send_to`.
+    /// cut short silently. Default [`HTTP_RESPONSE_LIMIT`] for `send` and
+    /// `send_from`, no limit for `send_to` or `download_to_file`.
     pub fn max_response_bytes(mut self, bytes: u64) -> Self {
         self.max_response_bytes = Some(bytes);
         self
     }
 
     /// Follow at most `count` HTTPS redirects (default 5). `0` returns the
-    /// 3xx response itself. A redirect to a non-HTTPS URL is not followed:
-    /// its response comes back with an empty body.
+    /// 3xx response itself. A redirect to a non-HTTPS URL is not followed;
+    /// its response is read normally. A 303 (except HEAD) or POST 301/302
+    /// switches to GET. See [`send_from`](Self::send_from) for one-shot uploads.
     pub fn redirects(mut self, count: u8) -> Self {
         self.redirects = count;
         self
@@ -174,22 +238,59 @@ impl HttpRequest {
     /// server may already have acted on a cancelled or timed-out request,
     /// so a retry may repeat it.
     pub fn send(&self, cancel: &AtomicBool) -> Result<HttpResponse> {
-        let limit = self.max_response_bytes.unwrap_or(HTTP_RESPONSE_LIMIT);
-        self.exchange(cancel, limit, None)
+        self.exchange(cancel, Upload::Bytes(&self.body), Destination::Memory)
+    }
+
+    /// Upload from a reader on a worker thread and collect the reply as in `send`.
+    /// Requires `INTERNET`. Replaces any buffered body, retaining the headers.
+    /// `Some(n)` sends exactly the next n bytes (early EOF is `Error::Input`);
+    /// `None` sends HTTP/1.1 chunks until EOF. Never rewinds or replays the
+    /// reader: a redirect requiring that body is returned instead of followed.
+    /// ```no_run
+    /// use lutin_android_bridge::network::HttpRequest;
+    /// # fn run(file: &mut std::fs::File, cancel: &std::sync::atomic::AtomicBool) -> lutin_android_bridge::network::Result<()> {
+    /// let reply = HttpRequest::put("https://example.com/data")
+    ///     .header("Content-Type", "application/octet-stream")
+    ///     .send_from(file, None, cancel)?;
+    /// # Ok(()) }
+    /// ```
+    #[doc(alias = "upload")]
+    pub fn send_from(&self, input: &mut dyn std::io::Read, length: Option<u64>, cancel: &AtomicBool) -> Result<HttpResponse> {
+        self.exchange(cancel, Upload::Stream(input, length), Destination::Memory)
     }
 
     /// Like `send`, but write the body to `out` as it arrives (a file, a
     /// hasher, a decoder). The returned response has an empty `body`;
     /// `body_bytes` counts what was written. On an error `out` may hold a
-    /// partial body, so write to a temporary file and keep it only on `Ok`
-    /// (for example with `native::AtomicFile`).
+    /// partial body. Every final status can write data, including 4xx/5xx;
+    /// `out` is not flushed or rolled back. For atomic replacement use
+    /// [`download_to_file`](Self::download_to_file).
     #[doc(alias = "download")]
     pub fn send_to(&self, out: &mut dyn std::io::Write, cancel: &AtomicBool) -> Result<HttpResponse> {
-        let limit = self.max_response_bytes.unwrap_or(u64::MAX);
-        self.exchange(cancel, limit, Some(out))
+        self.exchange(cancel, Upload::Bytes(&self.body), Destination::Writer(out))
     }
 
-    fn exchange(&self, cancel: &AtomicBool, limit: u64, out: Option<&mut dyn std::io::Write>) -> Result<HttpResponse> {
+    /// Atomically replace one app file with a complete HTTP 200 body on a
+    /// worker thread (`INTERNET`). Pass an open app directory and a single
+    /// file name. HEAD and all other statuses (including 206) leave it alone.
+    /// The response has an empty `body`. Cancellation is checked before
+    /// committing with `native::AtomicFile`; once commit starts it runs to
+    /// completion. Only `Error::PublishedButUnsynced` means an error after rename.
+    /// ```no_run
+    /// use lutin_android_bridge::network::HttpRequest;
+    /// # fn run(dir: &std::fs::File, cancel: &std::sync::atomic::AtomicBool) -> lutin_android_bridge::network::Result<()> {
+    /// let reply = HttpRequest::get("https://example.com/data")
+    ///     .max_response_bytes(64 << 20)
+    ///     .download_to_file(dir, "data.bin", cancel)?;
+    /// if reply.status == 200 { println!("Saved {} bytes", reply.body_bytes); }
+    /// # Ok(()) }
+    /// ```
+    #[doc(alias = "AtomicFile")]
+    pub fn download_to_file(&self, directory: &std::fs::File, name: &str, cancel: &AtomicBool) -> Result<HttpResponse> {
+        self.exchange(cancel, Upload::Bytes(&self.body), Destination::File(directory, name))
+    }
+
+    fn exchange(&self, cancel: &AtomicBool, body: Upload<'_>, out: Destination<'_>) -> Result<HttpResponse> {
         if cancel.load(Ordering::Acquire) {
             return Err(Error::Canceled);
         }
@@ -198,61 +299,72 @@ impl HttpRequest {
         }
         let (_, _, authority, resource) = https_parts(&self.url)?;
         // Check everything the first hop sends before any connection.
-        request_head(&self.method, authority, resource, &self.headers, &self.body)?;
+        request_head(&self.method, authority, resource, &self.headers, body.length())?;
         #[cfg(target_os = "android")]
         {
-            self.run(cancel, limit, out)
+            self.run(cancel, body, out)
         }
         #[cfg(not(target_os = "android"))]
         {
-            let _ = (limit, out);
+            let _ = out;
             Err(Error::NoActivity)
         }
     }
 
     #[cfg(target_os = "android")]
-    fn run(&self, cancel: &AtomicBool, limit: u64, out: Option<&mut dyn std::io::Write>) -> Result<HttpResponse> {
-        use super::{response::Sink, WebMethod, WebRequest};
-        let start = std::time::Instant::now();
+    fn run(&self, cancel: &AtomicBool, mut body: Upload<'_>, out: Destination<'_>) -> Result<HttpResponse> {
+        use super::{response::{Budget, Sink}, WebMethod, WebRequest};
+        use crate::native::AtomicFileCommitError;
+        let budget = Budget::new(self.timeout, cancel);
+        let limit = self.max_response_bytes.unwrap_or(match out {
+            Destination::Memory => HTTP_RESPONSE_LIMIT,
+            _ => u64::MAX,
+        });
         let mut sink = match out {
-            Some(out) => Sink::Write(out),
-            None => Sink::Collect(Vec::new()),
+            Destination::Memory => Sink::Collect(Vec::new()),
+            Destination::Writer(out) => Sink::Write(out, &budget),
+            Destination::File(dir, name) => Sink::File(dir, name, &budget),
         };
         let mut url = self.url.clone();
         let mut method = self.method.clone();
         let mut headers = self.headers.clone();
-        let mut body: &[u8] = &self.body;
+        let mut replay: &[u8] = match &body {
+            Upload::Bytes(bytes) => bytes,
+            Upload::Stream(..) => &[],
+        };
         let mut hop = 0;
         loop {
-            let time_limit = self.timeout.saturating_sub(start.elapsed());
-            if time_limit.is_zero() {
-                return Err(Error::Timeout);
-            }
+            budget.check()?;
             let (host, port, authority, resource) = https_parts(&url)?;
-            let head = request_head(&method, authority, resource, &headers, body)?;
-            let follow = hop < self.redirects;
+            let head = request_head(&method, authority, resource, &headers, body.length())?;
             let request = WebRequest {
                 url: &url,
                 host,
                 port,
                 headers: head,
-                method: WebMethod::Send { body, head: method.eq_ignore_ascii_case("HEAD"), limit, follow },
-                time_limit,
+                method: WebMethod::Send { body, method: &method, limit, follow: hop < self.redirects },
             };
-            let exchange = request.run(cancel, sink)?;
+            let exchange = request.run(&budget, sink)?;
             let status = exchange.report.status;
-            let next = exchange.report.location.as_deref()
-                .filter(|_| follow && super::is_redirect(status))
-                .and_then(|location| redirect_target(&url, location));
-            let Some(next) = next else {
-                let (body, body_bytes) = match exchange.sink {
-                    Sink::Collect(bytes) => {
-                        let n = bytes.len() as u64;
-                        (bytes, n)
+            let Some(next) = exchange.redirect else {
+                let body = match exchange.sink {
+                    Sink::Collect(bytes) => bytes,
+                    Sink::Staged(file, _) => {
+                        if cancel.load(Ordering::Acquire) {
+                            return Err(Error::Canceled);
+                        }
+                        file.commit().map_err(|e| match e {
+                            AtomicFileCommitError::BeforePublish(e) => Error::Output(e),
+                            AtomicFileCommitError::PublishedButUnsynced(e) => Error::PublishedButUnsynced(e),
+                        })?;
+                        Vec::new()
                     }
-                    Sink::Write(_) | Sink::Discard => (Vec::new(), exchange.body_bytes),
+                    _ => Vec::new(),
                 };
-                return Ok(HttpResponse { status, url, headers: exchange.fields, body, body_bytes });
+                return Ok(HttpResponse {
+                    status, url, headers: exchange.fields, trailers: exchange.trailers,
+                    body, body_bytes: exchange.body_bytes,
+                });
             };
             // The redirect's own body was never read, so the sink is unused.
             sink = exchange.sink;
@@ -262,13 +374,12 @@ impl HttpRequest {
                         .iter().any(|secret| name.eq_ignore_ascii_case(secret))
                 });
             }
-            let to_get = (status == 303 && !method.eq_ignore_ascii_case("HEAD"))
-                || (matches!(status, 301 | 302) && method.eq_ignore_ascii_case("POST"));
-            if to_get {
+            if redirects_to_get(status, &method) {
                 method = "GET".into();
-                body = &[];
+                replay = &[];
                 headers.retain(|(name, _)| !name.eq_ignore_ascii_case("Content-Type"));
             }
+            body = Upload::Bytes(replay);
             url = next;
             hop += 1;
         }
@@ -282,16 +393,21 @@ impl HttpRequest {
 /// fn etag(r: &HttpResponse) -> Option<&str> { r.header("ETag") }
 /// ```
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct HttpResponse {
     pub status: u16,
     /// The URL that answered, after any redirects.
     pub url: String,
-    /// Every header field of the final response, in order, as sent.
+    /// Final header fields in order, including repeats. Values here and in
+    /// `trailers` are trimmed of outer spaces/tabs and decoded as lossy UTF-8.
     pub headers: Vec<(String, String)>,
-    /// The body exactly as received (still compressed if you asked for a
-    /// `Content-Encoding`). Empty for `send_to`, HEAD, 204 and 304.
+    /// Chunked trailer fields in order, never merged into `headers` or used
+    /// for framing, redirects or content metadata.
+    pub trailers: Vec<(String, String)>,
+    /// Payload after removing transfer framing, without content decompression.
+    /// Empty for `send_to`, `download_to_file`, HEAD, 204, 205 and 304.
     pub body: Vec<u8>,
-    /// Body bytes received, also for `send_to`.
+    /// Body bytes received, including streamed or discarded data.
     pub body_bytes: u64,
 }
 
@@ -343,7 +459,7 @@ fn request_head(
     authority: &str,
     resource: &str,
     headers: &[(String, String)],
-    body: &[u8],
+    length: Option<u64>,
 ) -> Result<String> {
     let slash = if resource.starts_with('/') { "" } else { "/" };
     let mut head = format!("{method} {slash}{resource} HTTP/1.1\r\n");
@@ -365,8 +481,10 @@ fn request_head(
         head.push_str(&format!("{name}: {}\r\n", value.trim_matches([' ', '\t'])));
     }
     let expects_body = ["POST", "PUT", "PATCH"].iter().any(|m| method.eq_ignore_ascii_case(m));
-    if !body.is_empty() || expects_body {
-        head.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    match length {
+        Some(0) if !expects_body => {}
+        Some(n) => head.push_str(&format!("Content-Length: {n}\r\n")),
+        None => head.push_str("Transfer-Encoding: chunked\r\n"),
     }
     if !has("Accept-Encoding") {
         head.push_str("Accept-Encoding: identity\r\n");
@@ -376,6 +494,25 @@ fn request_head(
         return Err(Error::Limit("HTTP request headers (64 KiB)"));
     }
     Ok(head)
+}
+
+#[cfg(any(target_os = "android", test))]
+fn redirects_to_get(status: u16, method: &str) -> bool {
+    (status == 303 && !method.eq_ignore_ascii_case("HEAD"))
+        || (matches!(status, 301 | 302) && method.eq_ignore_ascii_case("POST"))
+}
+
+#[cfg(any(target_os = "android", test))]
+impl Upload<'_> {
+    /// Decide before skipping a response body. A stream cannot be replayed.
+    pub(crate) fn redirect(&self, current: &str, method: &str, status: u16, location: &str) -> Option<String> {
+        if !matches!(status, 301 | 302 | 303 | 307 | 308)
+            || (matches!(self, Self::Stream(..)) && !redirects_to_get(status, method))
+        {
+            return None;
+        }
+        redirect_target(current, location)
+    }
 }
 
 #[cfg(any(target_os = "android", test))]
@@ -469,7 +606,7 @@ mod tests {
 
     fn head_of(request: &HttpRequest) -> Result<String> {
         let (_, _, authority, resource) = https_parts(&request.url)?;
-        request_head(&request.method, authority, resource, &request.headers, &request.body)
+        request_head(&request.method, authority, resource, &request.headers, Some(request.body.len() as u64))
     }
 
     #[test]
@@ -506,6 +643,38 @@ mod tests {
         assert!(matches!(HttpRequest::new("PROPFIND", "https://example.com/").send(&cancel), Err(Error::NoActivity)));
         cancel.store(true, Ordering::Release);
         assert!(matches!(HttpRequest::get("https://example.com/").send(&cancel), Err(Error::Canceled)));
+    }
+
+    #[test]
+    fn streams_exact_or_chunked_without_replaying_a_reader() {
+        use super::super::response::{Budget, BLOCK};
+        let cancel = AtomicBool::new(false);
+        let budget = Budget::new(WEB_TIME_LIMIT, &cancel);
+        let mut wire = Vec::new();
+        let source = vec![b'a'; BLOCK + 2];
+        let mut input = source.as_slice();
+        let mut upload = Upload::Stream(&mut input, Some(BLOCK as u64));
+        upload.send(&budget, |chunk| { wire.extend_from_slice(chunk); Ok(()) }).unwrap();
+        assert_eq!(wire, &source[..BLOCK]);
+        assert_eq!(input, b"aa");
+        assert!(matches!(Upload::Stream(&mut input, Some(3)).send(&budget, |_| Ok(())),
+            Err(Error::Input(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof));
+
+        wire.clear();
+        let mut input = &b"abc"[..];
+        let mut upload = Upload::Stream(&mut input, None);
+        let head = request_head("PUT", "example.com", "/", &[], upload.length()).unwrap();
+        assert!(head.contains("Transfer-Encoding: chunked\r\n") && !head.contains("Content-Length"));
+        upload.send(&budget, |chunk| { wire.extend_from_slice(chunk); Ok(()) }).unwrap();
+        assert_eq!(wire, b"3\r\nabc\r\n0\r\n\r\n");
+        let url = "https://example.com/";
+        for code in [301, 302, 307, 308] {
+            assert_eq!(upload.redirect(url, "PUT", code, "/next"), None);
+        }
+        assert!(upload.redirect(url, "PUT", 303, "/next").is_some());
+        assert!(upload.redirect(url, "POST", 302, "/next").is_some());
+        assert!(Upload::Bytes(b"a").redirect(url, "PUT", 307, "/next").is_some());
+        assert!(upload.redirect(url, "POST", 302, "http://example.com").is_none());
     }
 
     #[test]

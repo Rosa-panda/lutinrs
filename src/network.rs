@@ -7,6 +7,8 @@
 //! [`traffic`] reads byte counters without these permissions or a packet capture.
 //! HTTPS and traffic counters work from `rust_native_activity!` without `ui`.
 //! Activity-bound queries and subscriptions also need the `ui` feature.
+//! [`check_https`] samples a GET; [`post_https`] sends a buffered POST.
+//! [`HttpRequest`] supports custom methods, streaming uploads and atomic downloads.
 //!
 //! ```
 //! # #[cfg(feature = "ui")]
@@ -73,8 +75,12 @@ pub enum Error {
     InvalidHeader(String),
     /// [`HttpRequest::new`] got a method that is not an HTTP token.
     InvalidMethod,
-    /// Writing a streamed response body ([`HttpRequest::send_to`]) failed.
+    /// Reading an upload failed, including EOF before its declared length.
+    Input(std::io::Error),
+    /// Streaming the response or preparing a file for publication failed.
     Output(std::io::Error),
+    /// The download replaced its destination, but directory sync failed.
+    PublishedButUnsynced(std::io::Error),
 }
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -111,7 +117,9 @@ impl std::fmt::Display for Error {
                 "Header {name:?}: use a token name like X-Api-Key and a value without line breaks or control characters; Content-Length, Transfer-Encoding and Connection are set by the library",
             ),
             Self::InvalidMethod => f.write_str("Supply an HTTP method token like GET, POST, PUT, PATCH or DELETE"),
-            Self::Output(error) => write!(f, "Writing the response body failed: {error}"),
+            Self::Input(error) => write!(f, "Check the upload reader and its declared byte count: {error}"),
+            Self::Output(error) => write!(f, "Check the response destination and available space: {error}"),
+            Self::PublishedButUnsynced(error) => write!(f, "Download already published; check storage before retrying directory sync: {error}"),
         }
     }
 }
@@ -711,22 +719,20 @@ impl std::fmt::Debug for PostResponse {
 pub(crate) const POST_BODY_LIMIT: usize = 1 << 20;
 
 #[cfg(target_os = "android")]
-#[derive(Clone, Copy)]
-pub(crate) enum WebMethod<'a> {
+pub(crate) enum WebMethod<'a, 'input> {
     Get(WebMode),
     Post(&'a [u8]),
     /// An [`HttpRequest`]: any method, whole body read strictly.
-    Send { body: &'a [u8], head: bool, limit: u64, follow: bool },
+    Send { body: http::Upload<'input>, method: &'a str, limit: u64, follow: bool },
 }
 
 #[cfg(target_os = "android")]
-pub(crate) struct WebRequest<'a> {
+pub(crate) struct WebRequest<'a, 'input> {
     pub url: &'a str,
     pub host: &'a str,
     pub port: u16,
     pub headers: String,
-    pub method: WebMethod<'a>,
-    pub time_limit: Duration,
+    pub method: WebMethod<'a, 'input>,
 }
 
 /// What one connection produced: the final response's report, the sink
@@ -736,19 +742,15 @@ pub(crate) struct Exchange<'w> {
     pub report: WebReport,
     pub sink: response::Sink<'w>,
     pub fields: Vec<(String, String)>,
+    pub trailers: Vec<(String, String)>,
+    pub redirect: Option<String>,
     /// Payload bytes read, whatever the sink.
     pub body_bytes: u64,
 }
 
-/// The redirect statuses `HttpRequest` can follow.
-#[cfg(target_os = "android")]
-pub(crate) fn is_redirect(status: u16) -> bool {
-    matches!(status, 301 | 302 | 303 | 307 | 308)
-}
-
 #[cfg(any(target_os = "android", test))]
 pub(crate) mod response;
-mod http;
+pub(crate) mod http;
 pub use http::{HttpRequest, HttpResponse, HTTP_RESPONSE_LIMIT};
 
 fn web_origin(authority: &str) -> Result<(&str, u16)> {
@@ -877,8 +879,8 @@ pub fn check_https(url: &str, mode: WebMode, cancel: &AtomicBool) -> Result<WebR
         let headers = format!(
             "GET {slash}{resource} HTTP/1.1\r\nHost: {authority}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
         );
-        WebRequest { url, host, port, headers, method: WebMethod::Get(mode), time_limit: WEB_TIME_LIMIT }
-            .run(cancel, response::Sink::Discard)
+        WebRequest { url, host, port, headers, method: WebMethod::Get(mode) }
+            .run(&response::Budget::new(WEB_TIME_LIMIT, cancel), response::Sink::Discard)
             .map(|exchange| exchange.report)
     }
     #[cfg(not(target_os = "android"))]
@@ -937,8 +939,8 @@ pub fn post_https(
             "POST {slash}{resource} HTTP/1.1\r\nHost: {authority}\r\nContent-Type: {media}\r\nContent-Length: {}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
             body.len(),
         );
-        let exchange = WebRequest { url, host, port, headers, method: WebMethod::Post(body), time_limit: WEB_TIME_LIMIT }
-            .run(cancel, response::Sink::Collect(Vec::with_capacity(16 << 10)))?;
+        let exchange = WebRequest { url, host, port, headers, method: WebMethod::Post(body) }
+            .run(&response::Budget::new(WEB_TIME_LIMIT, cancel), response::Sink::Collect(Vec::with_capacity(16 << 10)))?;
         let response::Sink::Collect(body) = exchange.sink else { unreachable!("POST collects its body") };
         Ok(PostResponse { status: exchange.report.status, content_type: exchange.report.content_type, body })
     }

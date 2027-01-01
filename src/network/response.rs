@@ -3,7 +3,58 @@
 //! from Content-Length or a chunk size. Payload and non-payload work are
 //! bounded independently.
 use super::{DownloadStop, Error as WebError, Result as WebResult, WebReport};
-use std::time::Instant;
+use std::{
+    sync::{atomic::{AtomicBool, Ordering}, Mutex},
+    time::{Duration, Instant},
+};
+
+/// One clock across all hops. The socket watcher sees the same paused clock
+/// as the worker, but can still close the socket on cancellation during I/O.
+pub(crate) struct Budget<'a> {
+    pub(crate) cancel: &'a AtomicBool,
+    #[cfg(target_os = "android")]
+    pub(crate) start: Instant,
+    clock: Mutex<(Duration, Option<Instant>)>,
+}
+
+impl<'a> Budget<'a> {
+    pub(crate) fn new(limit: Duration, cancel: &'a AtomicBool) -> Self {
+        let start = Instant::now();
+        Self {
+            cancel,
+            #[cfg(target_os = "android")]
+            start,
+            clock: Mutex::new((limit, Some(start))),
+        }
+    }
+
+    pub(crate) fn remaining(&self) -> Duration {
+        let clock = self.clock.lock().unwrap();
+        clock.0.saturating_sub(clock.1.map_or(Duration::ZERO, |t| t.elapsed()))
+    }
+
+    pub(crate) fn check(&self) -> WebResult<()> {
+        if self.cancel.load(Ordering::Acquire) {
+            Err(WebError::Canceled)
+        } else if self.remaining().is_zero() {
+            Err(WebError::Timeout)
+        } else {
+            Ok(())
+        }
+    }
+
+    // Only the worker pauses the clock. Never hold the lock over user code.
+    pub(crate) fn local_io<T>(&self, run: impl FnOnce() -> WebResult<T>) -> WebResult<T> {
+        {
+            let mut clock = self.clock.lock().unwrap();
+            clock.0 = clock.0.saturating_sub(clock.1.take().unwrap().elapsed());
+        }
+        let result = self.check().and_then(|()| run());
+        self.clock.lock().unwrap().1 = Some(Instant::now());
+        self.check()?;
+        result
+    }
+}
 
 /// Read block and the longest request or response line piece handled at once.
 pub(crate) const BLOCK: usize = 16 << 10;
@@ -15,8 +66,15 @@ pub(crate) enum Sink<'w> {
     /// Keep them in memory.
     Collect(Vec<u8>),
     /// Stream them to the caller, block by block.
-    Write(&'w mut dyn std::io::Write),
+    Write(&'w mut dyn std::io::Write, &'w Budget<'w>),
+    /// Wait for a final 200 before creating a stage, even for empty files.
+    #[cfg(target_os = "android")]
+    File(&'w std::fs::File, &'w str, &'w Budget<'w>),
+    #[cfg(target_os = "android")]
+    Staged(crate::native::AtomicFile<'w>, &'w Budget<'w>),
 }
+
+type Fields = Vec<(String, String)>;
 
 /// How strictly to read the message.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -41,7 +99,8 @@ pub(crate) struct Response<'w, F> {
     limit_name: &'static str,
     framing: Framing,
     sink: Sink<'w>,
-    fields: Vec<(String, String)>,
+    fields: Fields,
+    trailers: Fields,
 }
 
 impl<'w, F: FnMut(&mut [u8]) -> WebResult<usize>> Response<'w, F> {
@@ -58,12 +117,13 @@ impl<'w, F: FnMut(&mut [u8]) -> WebResult<usize>> Response<'w, F> {
             framing,
             sink,
             fields: Vec::new(),
+            trailers: Vec::new(),
         }
     }
 
-    /// The sink (with any collected bytes) and the final response's fields.
-    pub(crate) fn finish(self) -> (Sink<'w>, Vec<(String, String)>) {
-        (self.sink, self.fields)
+    /// Keep trailer fields separate: they cannot redefine the response head.
+    pub(crate) fn finish(self) -> (Sink<'w>, Fields, Fields) {
+        (self.sink, self.fields, self.trailers)
     }
 
     fn strict(&self) -> bool {
@@ -221,6 +281,17 @@ impl<'w, F: FnMut(&mut [u8]) -> WebResult<usize>> Response<'w, F> {
         {
             return Err(WebError::InvalidResponse("body declared for a no-content status"));
         }
+        #[cfg(target_os = "android")]
+        if let Sink::File(directory, name, budget) = self.sink {
+            self.sink = if status == 200 && !head {
+                let file = budget.local_io(|| {
+                    crate::native::AtomicFile::begin(directory, name.as_ref()).map_err(WebError::Output)
+                })?;
+                Sink::Staged(file, budget)
+            } else {
+                Sink::Discard
+            };
+        }
         let framed = !head && (!matches!(status, 204 | 205 | 304) || (status == 205 && chunked));
         if framed && self.body(report.content_length, chunked)? != DownloadStop::Complete {
             return Err(WebError::Limit(self.limit_name));
@@ -251,11 +322,14 @@ impl<'w, F: FnMut(&mut [u8]) -> WebResult<usize>> Response<'w, F> {
                         return Ok(DownloadStop::Complete);
                     }
                     if self.strict() {
-                        let (name, _) = Self::field(&trailer)?;
+                        let (name, value) = Self::field(&trailer)?;
                         if ["Content-Length", "Transfer-Encoding", "Content-Encoding", "Content-Type"]
                             .iter().any(|field| name.eq_ignore_ascii_case(field))
                         {
                             return Err(WebError::InvalidResponse("framing or content metadata in trailer"));
+                        }
+                        if self.framing == Framing::General {
+                            self.trailers.push((name.to_owned(), value.to_owned()));
                         }
                     }
                 }
@@ -301,7 +375,14 @@ impl<'w, F: FnMut(&mut [u8]) -> WebResult<usize>> Response<'w, F> {
             match &mut self.sink {
                 Sink::Discard => {}
                 Sink::Collect(body) => body.extend_from_slice(bytes),
-                Sink::Write(out) => out.write_all(bytes).map_err(WebError::Output)?,
+                Sink::Write(out, budget) => budget.local_io(|| out.write_all(bytes).map_err(WebError::Output))?,
+                #[cfg(target_os = "android")]
+                Sink::Staged(file, budget) => {
+                    use std::io::Write;
+                    budget.local_io(|| file.write_all(bytes).map_err(WebError::Output))?;
+                }
+                #[cfg(target_os = "android")]
+                Sink::File(..) => unreachable!("file destination prepared before payload"),
             }
             self.pos += n;
             self.bytes += n as u64;
@@ -334,7 +415,7 @@ mod tests {
             let mut response = Response::new(reader(wire, piece), Sink::Collect(Vec::new()), limit, "test body", Framing::General);
             let (report, chunked) = response.headers("https://example.com/", Instant::now())?;
             response.complete(&report, chunked, head)?;
-            let (Sink::Collect(body), fields) = response.finish() else { unreachable!() };
+            let (Sink::Collect(body), fields, _) = response.finish() else { unreachable!() };
             if piece == BLOCK {
                 return Ok((report.status, body, fields));
             }
@@ -394,13 +475,60 @@ mod tests {
     }
 
     #[test]
+    fn local_io_pauses_the_shared_clock_but_not_cancellation() {
+        let cancel = AtomicBool::new(false);
+        let budget = Budget::new(Duration::from_secs(10), &cancel);
+        let result = budget.local_io(|| {
+            let paused = budget.remaining();
+            std::thread::scope(|scope| {
+                scope.spawn(|| assert_eq!(budget.remaining(), paused));
+            });
+            cancel.store(true, Ordering::Release);
+            Ok(())
+        });
+        assert!(matches!(result, Err(WebError::Canceled)));
+        cancel.store(false, Ordering::Release);
+        let expired = Budget::new(Duration::ZERO, &cancel);
+        assert!(matches!(expired.local_io::<()>(|| panic!()), Err(WebError::Timeout)));
+    }
+
+    #[test]
+    fn streams_past_eight_mib_and_requires_the_final_short_read() {
+        let cancel = AtomicBool::new(false);
+        let budget = Budget::new(Duration::from_secs(15), &cancel);
+        let mut wire = b"HTTP/1.1 200 OK\r\nContent-Length: 8500000\r\n\r\n".to_vec();
+        let start = wire.len();
+        wire.extend((0..8_500_000).map(|i| (i % 251) as u8));
+        for end in [8_404_992, 8_500_000] {
+            let mut out = Vec::new();
+            let mut response = Response::new(
+                reader(&wire[..start + end], BLOCK - 3), Sink::Write(&mut out, &budget),
+                u64::MAX, "download", Framing::General,
+            );
+            let (report, chunked) = response.headers("u", Instant::now()).unwrap();
+            let result = response.complete(&report, chunked, false);
+            if end == 8_500_000 {
+                result.unwrap();
+            } else {
+                assert!(matches!(result, Err(WebError::InvalidResponse(_))));
+            }
+            assert_eq!(response.bytes, end as u64);
+            assert!(out == wire[start..start + end]);
+        }
+    }
+
+    #[test]
     fn streams_the_body_to_a_writer_and_reports_its_failure() {
-        let wire = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nwxyz\r\n0\r\n\r\n";
+        let cancel = AtomicBool::new(false);
+        let budget = Budget::new(Duration::from_secs(10), &cancel);
+        let wire = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nwxyz\r\n0\r\nX-End: a\r\nx-end: b\r\n\r\n";
         let mut out = Vec::new();
-        let mut response = Response::new(reader(wire, 5), Sink::Write(&mut out), u64::MAX, "download", Framing::General);
+        let mut response = Response::new(reader(wire, 5), Sink::Write(&mut out, &budget), u64::MAX, "download", Framing::General);
         let (report, chunked) = response.headers("u", Instant::now()).unwrap();
         response.complete(&report, chunked, false).unwrap();
-        drop(response);
+        let (_, headers, trailers) = response.finish();
+        assert_eq!(headers.len(), 1);
+        assert_eq!(trailers, [("X-End".into(), "a".into()), ("x-end".into(), "b".into())]);
         assert_eq!(out, b"wxyz");
         struct Full;
         impl std::io::Write for Full {
@@ -408,7 +536,7 @@ mod tests {
             fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
         }
         let mut full = Full;
-        let mut response = Response::new(reader(wire, 5), Sink::Write(&mut full), u64::MAX, "download", Framing::General);
+        let mut response = Response::new(reader(wire, 5), Sink::Write(&mut full, &budget), u64::MAX, "download", Framing::General);
         let (report, chunked) = response.headers("u", Instant::now()).unwrap();
         assert!(matches!(response.complete(&report, chunked, false), Err(WebError::Output(_))));
     }
