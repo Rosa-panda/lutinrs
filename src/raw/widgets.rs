@@ -1041,11 +1041,11 @@ fn deliver(env: &Env<'_>, receiver: Obj, event: Event) -> Result<()> {
                         app.long_click(id, &ui)
                     } else if let Event::Search(_) = event {
                         let Some(button) = screen.layout.search_button(id) else { return Ok(()); };
-                        app.click(button, &ui)
+                        app.dispatch_click(button, &ui)
                     } else if let Event::Drag(_, dx, dy) = event {
                         app.drag(id, dx, dy, &ui)
                     } else {
-                        app.click(id, &ui)
+                        app.dispatch_click(id, &ui)
                     }
                 }
             }

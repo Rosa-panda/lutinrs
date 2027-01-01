@@ -46,10 +46,10 @@ whatever is missing and the command that installs it (`cargo lutinrs doctor`
 checks without building). Add `--target x86_64-linux-android` for an emulator.
 
 ```rust
-use lutin_android_bridge::ui::{App, Node, Ui, Update};
+use lutin_android_bridge::ui::{App, Id, Node, Ui, Update};
 
-const COUNT: i32 = 1;
-const ADD: i32 = 2;
+const COUNT: Id = Id::new("count");
+const ADD: Id = Id::new("add");
 
 #[derive(Default)]
 struct Counter(u64);
@@ -62,13 +62,17 @@ impl App for Counter {
         ])
         .padding(20, 12)
     }
-    fn click(&mut self, id: i32, _ui: &Ui<'_>) -> Update {
+    fn clicked(&mut self, id: Id, _ui: &Ui<'_>) -> Update {
         if id == ADD { self.0 += 1; }
         Update::Rebuild
     }
 }
 lutin_android_bridge::ui_app!(Counter);
 ```
+
+`cargo lutinrs ui tap add` and a tap on the button both call `clicked(ADD, ui)`.
+Existing `click(i32, ..)` implementations still work. A starter generated with
+`--rev` uses integer IDs because the pinned library may predate `clicked`.
 
 ## Find an API
 

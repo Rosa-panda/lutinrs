@@ -20,6 +20,10 @@ pub fn create(
     if !library.join("src/lib.rs").is_file() {
         return Err(format!("no LutinRS source in {}; pass its directory with --library", library.display()).into());
     }
+    // A pinned dependency can predate both App::clicked and Id. The generator
+    // does not fetch it. Keep that shape usable without a second copy of the app.
+    let legacy = rev.is_some() || !fs::read_to_string(library.join("src/ui.rs"))
+        .is_ok_and(|ui| ui.lines().any(|line| line.trim_start().starts_with("fn clicked(&mut self, id: Id,")));
     let library = plain(&fs::canonicalize(library)?);
     // Cargo reads every `.cargo/config.toml` from the app up to `/` and merges
     // them. It refuses a string and a list under the same key, and joins two
@@ -64,9 +68,17 @@ pub fn create(
     };
     let aliases = if strings { string_aliases(&library) } else { aliases(&library) };
     for (file, text) in FILES.into_iter().chain([(".cargo/config.toml", aliases.as_str())]) {
+        let mut contents = fill(text);
+        if legacy && file == "src/lib.rs" {
+            contents = contents.replace("App, Id, Node", "App, Node")
+                .replace("Id = Id::new(\"status\")", "i32 = 1")
+                .replace("Id = Id::new(\"start\")", "i32 = 2")
+                .replace("Id = Id::new(\"cancel\")", "i32 = 3")
+                .replace("fn clicked(&mut self, id: Id,", "fn click(&mut self, id: i32,");
+        }
         let file = path.join(file);
         if let Some(parent) = file.parent() { fs::create_dir_all(parent)?; }
-        write_new(&file, fill(text).as_bytes())?;
+        write_new(&file, contents.as_bytes())?;
     }
     Ok(())
 }

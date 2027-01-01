@@ -114,9 +114,21 @@ fn starter_compiles_against_this_checkout() {
         let text = fs::read_to_string(app.join(file)).unwrap();
         assert!(["@NAME@", "@PACKAGE@", "@SOURCE@", "@LIBRARY@"].iter().all(|p| !text.contains(p)), "{file}");
     }
+    let source = fs::read_to_string(app.join("src/lib.rs")).unwrap();
+    assert!(source.contains("fn clicked(&mut self, id: Id,"));
+    assert!(!source.contains("fn click("));
     failing(invoke(tmp.path(), &["new", "first-app"]));
     let check = Command::new(env!("CARGO")).current_dir(&app).args(["check", "--quiet"]).output().unwrap();
     passing(check);
+
+    // Pinned code may predate Id and clicked. Generation must work offline.
+    passing(invoke(tmp.path(), &["new", "pinned-app", "--rev", PIN]));
+    let pinned = fs::read_to_string(tmp.path().join("pinned-app/src/lib.rs")).unwrap();
+    assert!(pinned.contains("fn click(&mut self, id: i32,"));
+    assert!(!pinned.contains("Id") && !pinned.contains("fn clicked("));
+    for (name, value) in [("STATUS", 1), ("START", 2), ("CANCEL", 3)] {
+        assert!(pinned.contains(&format!("const {name}: i32 = {value};")));
+    }
 }
 
 #[test]

@@ -69,7 +69,6 @@ Rename plan (**planned, not done**):
 | `ui::Ui::request_permission` | `ui::Ui::request_permissions(&[&str])` | `Activity.requestPermissions` |
 | `ui::App::permission` | `ui::App::request_permissions_result` | `onRequestPermissionsResult` |
 | `ui::App::init` | `ui::App::create` | `onCreate` |
-| `ui::App::click(id: i32, ..)` | `ui::App::clicked(id: ui::Id, ..)` | `OnClickListener.onClick` |
 | `ui::Ui::preference` / `ui::Ui::set_preference` | `get_string` / `edit().put_string` on `ui::Ui::shared_preferences()` | `SharedPreferences` |
 | `raw::android::AppPreferences` | `raw::android::SharedPreferences` | Same as above |
 | `ui::Ui::copy` + `ui::Ui::try_copy` | Merged into `ui::Ui::set_primary_clip` (returns `Result`) | `ClipboardManager.setPrimaryClip` |
@@ -93,18 +92,13 @@ Rename plan (**planned, not done**):
 
 `click` and `export_document` need more than a rename:
 
-- `click`: changing `click`'s parameter type under the same name cannot be bridged with a `#[deprecated]` forwarder
-  (same name, different signature), and today any positive integer can be passed as the id. So the migration adds a new,
-  differently named typed callback `clicked(id: ui::Id, ui)` whose default implementation calls the old `click(id.raw(), ui)`.
-  During the migration the bridge decides per raw id: a value that `ui::Id::from_raw` maps back to a name
-  (`raw >= 0x4000_0000`) dispatches only `clicked(id)`, whose default forwards `click(id.raw())`; an old plain positive
-  integer (for example the README counter's `1`/`2` or bare row integers), for which `Id::from_raw` returns `None`,
-  dispatches only `click(raw)`. The bridge never mints a new `Id` for such a value and passes its `.raw()`, because that
-  would change the number an existing `match` sees. While both exist, the old `click(i32)` also gets a default
-  implementation (`Update::None`); today it is required, so an app that implements only `clicked` would fail with
-  E0046. The old `click(i32)` entry is removed only after the examples, the README and the starter template
-  (`tools/lutinrs/starter/app.rs`, whose `STATUS`/`START`/`CANCEL` are the plain integers 1/2/3) have moved to `ui::Id`.
-  This is a deliberate exception to naming rule 4 (callback = Android callback without `on`), because `click` is taken during the migration.
+- `clicked` (implemented, compatibility period): Android taps, editor submissions and debug `tap` / `submit` use the same
+  dispatch function. If `ui::Id::from_raw` resolves the value, the bridge calls only `ui::App::clicked(id, ui)`.
+  Its default forwards to `click(id.raw(), ui)` for existing apps. Otherwise only `click(raw, ui)` runs, with the
+  original integer; the bridge never invents a name. `click` now defaults to `Update::None`. List actions, long
+  presses and drags retain separate callbacks. The README and default starter use named IDs; a pinned `--rev`
+  starter uses the original integer interface so it can target older libraries. Do not remove `click` while
+  plain integer controls still depend on it. This is an exception to naming rule 4: `click` was already taken.
 - `export_document`: Android's `ACTION_CREATE_DOCUMENT` only returns a URI that the app then writes. This method also copies
   the given private file into the picked document and reports `DocumentEvent::Exported`, so the name says "from_file".
   `export_document` stays as a `#[deprecated]` forwarder for one release. Downstream apps use it as:

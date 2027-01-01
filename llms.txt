@@ -40,7 +40,7 @@ with the developer's keystore from `CARGO_APK_RELEASE_KEYSTORE` and
 
 | Capability | Items | Typical call |
 |---|---|---|
-| App, screen, clicks | `ui::App` `ui::Node` `ui::Ui` `ui_app!` | `impl App for S { fn view(&self) -> Node {..} fn click(&mut self, id: i32, ui: &Ui) -> Update {..} }` then `ui_app!(S);` (`view` and `click` are required) |
+| App, screen, clicks | `ui::App` `ui::Node` `ui::Id` `ui::App::clicked` `ui_app!` | `impl App for S { fn view(&self) -> Node {..} fn clicked(&mut self, id: Id, ui: &Ui) -> Update {..} }` then `ui_app!(S);`. Use `Id::new("save")` for named controls. Only `view` is required; bare integers use `click(i32)` |
 | Background task, progress, cancel | `task::Task::spawn` `task::TaskContext::canceled` `ui::App::wake` | `Task::spawn(ui.waker(), move \|ctx\| work(ctx))` |
 | Pick a file | `ui::Ui::open_document` `ui::App::document` `native::DocumentImport` | `ui.open_document("*/*")`; only `true` gets a callback. No storage permission; read the file on a worker. The name is not a path |
 | Pick a photo or video (Photo Picker) | `ui::Ui::pick_images` `ui::VisualMediaType` `ui::App::document` | `ui.pick_images(VisualMediaType::ImageOnly)?`; `Ok` means sent, result in `App::document` (`Opened`, `Canceled`, `Failed`); an `Err` gets no callback. API 33+, single selection, no storage permission |

@@ -3,13 +3,13 @@
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 use lutin_android_bridge::{
     task::Task,
-    ui::{Align, App, Node, Ui, Update},
+    ui::{Align, App, Id, Node, Ui, Update},
 };
 
-// Widget IDs: positive and unique on a screen.
-const STATUS: i32 = 1;
-const START: i32 = 2;
-const CANCEL: i32 = 3;
+// Give each control a distinct ID on this screen.
+const STATUS: Id = Id::new("status");
+const START: Id = Id::new("start");
+const CANCEL: Id = Id::new("cancel");
 
 const LIMIT: u32 = 10_000_000;
 
@@ -37,7 +37,7 @@ impl App for Starter {
         .background(0xfff4f7fb)
     }
 
-    fn click(&mut self, id: i32, ui: &Ui<'_>) -> Update {
+    fn clicked(&mut self, id: Id, ui: &Ui<'_>) -> Update {
         match (id, &self.task) {
             (START, None) => {
                 let spawned = Task::spawn(ui.waker(), |ctx| {

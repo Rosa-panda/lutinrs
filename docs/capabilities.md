@@ -24,6 +24,7 @@ CI runs `examples/runnable` and lower-level fixtures, not the generated `ui_app!
 | Capability | Status | Entry points | Evidence | Priority |
 |---|---|---|---|---|
 | Declarative UI, buttons, lists, canvas | Done, tested in part | `ui::App` `ui::Node` `ui_app!` | Local emulator: unmodified starter buttons, progress, cancellation, restart and result text in Android's view tree. This run did not exercise lists or canvas | P0 |
+| Named clicks and editor submission | Done, tested | `ui::App::clicked` `ui::Id` `ui::App::click` `ui::Node::search_action` | Generated app: API 26+, no permission or extra feature. Host: original integers and callback results. Local emulator: 14 actions via touch, Enter, debug tap and submit, including a switch, indexed names and integer IDs up to 2147483647; one callback per action | P0 |
 | Text input, keyboard types | Done, tested in part | `ui::Node::edit` `ui::Node::input_type` | Local emulator: plain editor, submit action, Chinese and emoji retained across redraws and both pickers; not the IME layout | P0 |
 | Lifecycle, configuration changes (rotation, locale) | Done, tested (native entry point) | `ui::App::pause` `ui::App::configuration_changed` `native::NativeActivityHandler` | Emulator: `check-native-core-emulator.sh` (launch, exit code, saved state), `check-emulator-callback.sh` (Activity replacement) | P0 |
 | Back key, predictive back | Done, tested (lower layer) | `ui::App::back` `raw::android::AppBackRegistration` | Emulator: `art/check-predictive-gesture.sh` | P0 |
