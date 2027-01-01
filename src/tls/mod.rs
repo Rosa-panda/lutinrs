@@ -225,6 +225,10 @@ impl ServerProof<'_> {
     #[doc(alias = "X509TrustManager")]
     pub fn verify(&self, host: &str, trust_user_certificates: bool) -> io::Result<()> {
         let wrong = |why: &str| Err(io::Error::new(ErrorKind::InvalidData, why));
+        if host.is_empty() || host.contains('*') {
+            // A literal "*" would match a wildcard name in the certificate.
+            return Err(io::Error::new(ErrorKind::InvalidInput, "Pass the server's own host name, not a pattern"));
+        }
         let Some(own) = self.chain.first() else { return wrong("The server sent no certificate") };
         if !x509::matches(own, host) {
             return wrong("The certificate is for another host");
