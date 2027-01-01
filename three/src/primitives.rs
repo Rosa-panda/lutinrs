@@ -470,3 +470,138 @@ impl RoundedBoxGeometry{
     }
 }
 impl Default for RoundedBoxGeometry{fn default()->Self{Self::new(1.0,1.0,1.0,2,0.1)}}
+
+
+geometry_type!(LatheGeometry);
+impl LatheGeometry{
+    /// Revolve a non-self-intersecting radial-height profile around Y. Profile
+    /// orientation should run from bottom outward/upward then inward/downward
+    /// for hollow vessels. Partial sweeps are open; endpoints with zero radius
+    /// close a full sweep at its axis. No automatic end or angle caps.
+    pub fn new(points:&[Vector2],segments:usize,phi_start:f32,phi_length:f32)->Self{
+        Self::try_new(points,segments,phi_start,phi_length).expect("valid lathe geometry")
+    }
+    pub fn try_new(points:&[Vector2],segments:usize,phi_start:f32,phi_length:f32)->Result<Self,GeometryError>{
+        if points.len()<2||!phi_start.is_finite()||!phi_length.is_finite()||phi_length<=0.0||phi_length>TAU||points.iter().any(|p|!p.is_finite()||p.x<0.0){return Err(GeometryError::InvalidParameter);}
+        grid(segments,points.len()-1,3,1)?;
+        if points[1..points.len()-1].iter().any(|p|p.x==0.0)||points.windows(2).any(|w|w[0]==w[1]){return Err(GeometryError::InvalidParameter);}
+        let mut g=BufferGeometry::new();let stride=segments+1;
+        let full=phi_length==TAU;
+        for (j,&p) in points.iter().enumerate(){
+            let before=if j==0{p}else{points[j-1]};let after=if j+1==points.len(){p}else{points[j+1]};
+            let n=Vector3::new(after.y-before.y,before.x-after.x,0.0).normalized();
+            if n==Vector3::ZERO{return Err(GeometryError::InvalidParameter);}
+            for i in 0..=segments{
+                let u=i as f32/segments as f32;
+                let phi=if full&&i==segments{phi_start}else{phi_start+phi_length*u};
+                let (s,c)=phi.sin_cos();
+                vertex(&mut g,Vector3::new(p.x*s,p.y,p.x*c),Vector3::new(n.x*s,n.y,n.x*c),Vector2::new(u,j as f32/(points.len()-1)as f32));
+            }
+        }
+        for j in 0..points.len()-1{for i in 0..segments{
+            let a=(j*stride+i)as u32;let b=a+1;let d=a+stride as u32;let c=d+1;
+            if points[j].x!=0.0{g.indices.extend([a,b,d]);}
+            if points[j+1].x!=0.0{g.indices.extend([b,c,d]);}
+        }}
+        g.validate()?;Ok(Self(g))
+    }
+}
+
+/// Centripetal Catmull–Rom curve (alpha=0.5), with extrapolated endpoints for
+/// an open curve. Adjacent duplicate control points are rejected.
+#[derive(Clone,Debug,PartialEq)]
+pub struct CatmullRomCurve3{points:Vec<Vector3>,pub closed:bool}
+impl CatmullRomCurve3{
+    pub fn new(points:Vec<Vector3>,closed:bool)->Self{Self::try_new(points,closed).expect("valid curve points")}
+    pub fn try_new(points:Vec<Vector3>,closed:bool)->Result<Self,GeometryError>{
+        if points.len()<if closed{3}else{2}||points.len()>4096||points.iter().any(|p|!p.is_finite())||points.windows(2).any(|p|p[0]==p[1])||closed&&points.first()==points.last(){return Err(GeometryError::InvalidParameter);}
+        Ok(Self{points,closed})
+    }
+    pub fn points(&self)->&[Vector3]{&self.points}
+    #[doc(alias="getPoint")]
+    pub fn get_point(&self,t:f32)->Result<Vector3,GeometryError>{
+        if !t.is_finite()||!(0.0..=1.0).contains(&t){return Err(GeometryError::InvalidParameter);}
+        let n=self.points.len();
+        if t==0.0||self.closed&&t==1.0{return Ok(self.points[0]);}
+        if t==1.0{return Ok(self.points[n-1]);}
+        let count=if self.closed{n}else{n-1};
+        let k=t*count as f32;
+        let i=(k.floor()as usize).min(count-1);
+        let u=k-i as f32;
+        let p1=self.points[i];let p2=self.points[(i+1)%n];
+        let p0=if i>0{self.points[i-1]}else if self.closed{self.points[n-1]}else{p1*2.0-p2};
+        let p3=if i+2<n{self.points[i+2]}else if self.closed{self.points[(i+2)%n]}else{p2*2.0-p1};
+        let t0=0.0;
+        // Nonuniform parameter spacing: square root of chord length.
+        let t1=(p1-p0).length().sqrt();
+        let t2=t1+(p2-p1).length().sqrt();
+        let t3=t2+(p3-p2).length().sqrt();
+        if !(t1>t0&&t2>t1&&t3>t2&&t3.is_finite()){return Err(GeometryError::InvalidParameter);}
+        let t=t1+(t2-t1)*u;
+        let mix=|a:Vector3,b:Vector3,ta:f32,tb:f32|a+(b-a)*((t-ta)/(tb-ta));
+        let a1=mix(p0,p1,t0,t1);let a2=mix(p1,p2,t1,t2);let a3=mix(p2,p3,t2,t3);
+        let b1=mix(a1,a2,t0,t2);let b2=mix(a2,a3,t1,t3);
+        let p=mix(b1,b2,t1,t2);
+        if p.is_finite(){Ok(p)}else{Err(GeometryError::NonFinite)}
+    }
+}
+fn rotate_axis(v:Vector3,axis:Vector3,s:f32,c:f32)->Vector3{
+    v*c+axis.cross(v)*s+axis*(axis.dot(v)*(1.0-c))
+}
+geometry_type!(TubeGeometry);
+impl TubeGeometry{
+    /// Tube around a Catmull–Rom curve, using parallel-transport frames and
+    /// distributed seam twist on closed loops. Open ends are not capped.
+    /// Self-intersections from excessive radius or tight turns are not checked.
+    pub fn new(path:&CatmullRomCurve3,tubular_segments:usize,radius:f32,radial_segments:usize,closed:bool)->Self{
+        Self::try_new(path,tubular_segments,radius,radial_segments,closed).expect("valid tube")
+    }
+    pub fn try_new(path:&CatmullRomCurve3,tubular_segments:usize,radius:f32,radial_segments:usize,closed:bool)->Result<Self,GeometryError>{
+        positive(&[radius])?;grid(tubular_segments,radial_segments,if closed{3}else{1},3)?;
+        if closed!=path.closed{return Err(GeometryError::InvalidParameter);}
+        let segments=tubular_segments;
+        let points=(0..=segments).map(|i|path.get_point(i as f32/segments as f32)).collect::<Result<Vec<_>,_>>()?;
+        let mut tangents=Vec::with_capacity(segments+1);
+        for i in 0..=segments{
+            let before=if i==0{if closed{points[segments-1]}else{points[0]}}else{points[i-1]};
+            let after=if i==segments{if closed{points[1]}else{points[i]}}else{points[i+1]};
+            let t=(after-before).normalized();
+            if t==Vector3::ZERO{return Err(GeometryError::InvalidParameter);}tangents.push(t);
+        }
+        let tangent=tangents[0];
+        let reference=[Vector3::X,Vector3::Y,Vector3::Z].into_iter().min_by(|a,b|a.dot(tangent).abs().total_cmp(&b.dot(tangent).abs())).expect("axes");
+        let mut normals=vec![tangent.cross(reference).normalized()];
+        for i in 1..=segments{
+            let a=tangents[i-1];let b=tangents[i];
+            let cross=a.cross(b);let s=cross.length();let c=a.dot(b).clamp(-1.0,1.0);
+            if c< -0.99999{return Err(GeometryError::InvalidParameter);}
+            let old=normals[i-1];
+            let transported=if s>1e-6{rotate_axis(old,cross.normalized(),s,c)}else{old};
+            let n=(transported-b*transported.dot(b)).normalized();
+            if n==Vector3::ZERO{return Err(GeometryError::InvalidParameter);}normals.push(n);
+        }
+        if closed{
+            let first=normals[0];let last=normals[segments];
+            let angle=tangent.dot(last.cross(first)).atan2(last.dot(first));
+            for i in 1..segments{
+                let (s,c)=(angle*i as f32/segments as f32).sin_cos();
+                normals[i]=rotate_axis(normals[i],tangents[i],s,c).normalized();
+            }
+            normals[segments]=first;tangents[segments]=tangent;
+        }
+        let mut g=BufferGeometry::new();let stride=radial_segments+1;
+        for i in 0..=segments{
+            let normal=normals[i];let binormal=tangents[i].cross(normal).normalized();
+            for j in 0..=radial_segments{
+                let v=j as f32/radial_segments as f32;
+                let (s,c)=if j==radial_segments{(0.0,1.0)}else{(TAU*v).sin_cos()};
+                let n=normal*c+binormal*s;
+                vertex(&mut g,points[i]+n*radius,n,Vector2::new(i as f32/segments as f32,v));
+            }
+        }
+        for i in 0..segments{for j in 0..radial_segments{
+            let a=(i*stride+j)as u32;let b=a+stride as u32;quad(&mut g,a,a+1,b+1,b);
+        }}
+        g.validate()?;Ok(Self(g))
+    }
+}

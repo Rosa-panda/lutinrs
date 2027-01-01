@@ -46,6 +46,13 @@ let glb = export_glb(&scene)?;
   index streams, names, TRS, and metallic-roughness materials. Unsupported textures,
   animation, transforms with arbitrary matrices, sparse attributes, and external
   data return errors. The sample exports, imports, and then renders both models.
+- `LatheGeometry` revolves radial-height profiles; `TubeGeometry` extrudes a
+  centripetal `CatmullRomCurve3` using parallel-transport frames. Open sweep ends
+  are intentionally uncapped; self-intersections are not checked.
+- `Path` and `Shape` sample line, quadratic/cubic Bézier and circular arc
+  contours; `ExtrudeGeometry` supports non-touching holes and an inset rounded
+  bevel for convex, hole-free shapes. Self-intersecting or unsupported contours
+  fail explicitly. Bevel defaults off, unlike Three.js.
 - `Sdf` implicit spheres, capsules, ellipsoids and cuboids support union,
   intersection, difference (cut color) and smooth union (blend color). Meshes
   are sampled with consistent marching tetrahedra and checked for closure; they
@@ -60,7 +67,8 @@ let glb = export_glb(&scene)?;
 - Consumer example: `cargo run -p lutinrs-three --example model -- model-output`.
   Writes original procedural fox and seeded tree GLBs using smooth implicit
   geometry for body/roots/canopy and four actual PNG views each;
-  includes a named 3×3 roughness/metalness reference grid for local renderer comparisons and prints reduced silhouettes to stdout. `render_four_views`
+  includes a desk modeling exercise (lathed hollow vase, curved holed pendant,
+  beveled stand and transported tube) and named 3×3 roughness/metalness reference grid for local renderer comparisons and prints reduced silhouettes to stdout. `render_four_views`
   also produces a deterministic 2×2 contact sheet using scoped CPU threads.
   The Linux release benchmark uses 96,768 triangles and four 512² views
   (run `cargo run --release -p lutinrs-three --example studio_benchmark`).
@@ -79,7 +87,7 @@ original Rust, not a translation of third-party source.
 ## Not implemented yet
 
 Additional primitive options (partial arcs, box/plane subdivisions),
-shapes/paths/extrusion/lathe/tube, instancing, perspective cameras/lights,
+arbitrary holed/concave bevel, instancing, perspective cameras/lights,
 clearcoat/transparency, exact arbitrary mesh booleans remain subsequent milestones; they are not exposed as
 placeholder APIs. No platform runtime support is claimed by this source alone.
 

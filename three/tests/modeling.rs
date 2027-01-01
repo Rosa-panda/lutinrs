@@ -279,3 +279,50 @@ fn studio_contact_shadow_can_be_disabled(){
     assert_ne!(grounded,flat);
     assert_eq!(render_studio(&scene,StudioView::Top,96,96).unwrap(),render_studio_with_settings(&scene,StudioView::Top,96,96,StudioSettings{contact_shadow:false}).unwrap());
 }
+
+#[test]
+fn path_extrusion_holes_and_bevel(){
+    let mut shape=Shape::new();
+    shape.move_to(-1.0,-1.0).line_to(1.0,-1.0).line_to(1.0,1.0).line_to(-1.0,1.0).close_path();
+    let plain=ExtrudeGeometry::try_new(&shape,ExtrudeOptions::default()).unwrap();
+    assert!(plain.topology_report().unwrap().is_closed());
+    let bevel=ExtrudeGeometry::try_new(&shape,ExtrudeOptions{bevel_enabled:true,..Default::default()}).unwrap();
+    assert!(bevel.topology_report().unwrap().is_closed());
+    assert_eq!(bevel.compute_bounding_box().unwrap().size(),Vector3::new(2.0,2.0,1.0));
+    let mut hole=Path::new();
+    hole.move_to(-0.4,-0.4).line_to(-0.4,0.4).line_to(0.4,0.4).line_to(0.4,-0.4).close_path();
+    shape.holes.push(hole);
+    let ring=ExtrudeGeometry::try_new(&shape,ExtrudeOptions::default()).unwrap();
+    assert!(ring.topology_report().unwrap().is_closed());
+    // The +Z cap covers the square minus its hole, not the full square.
+    let mut area=0.0;
+    for &[a,b,c] in ring.indices.as_chunks::<3>().0{
+        let [a,b,c]=[a,b,c].map(|i|ring.positions[i as usize]);
+        if a.z==1.0&&b.z==1.0&&c.z==1.0{area+=(b-a).cross(c-a).z*0.5;}
+    }
+    assert!((area-3.36).abs()<1e-5);
+    assert!(ExtrudeGeometry::try_new(&shape,ExtrudeOptions{bevel_enabled:true,..Default::default()}).is_err());
+}
+#[test]
+fn sampled_curves_preserve_endpoints(){
+    let mut path=Path::new();
+    path.move_to(0.0,0.0).quadratic_curve_to(1.0,1.0,2.0,0.0).bezier_curve_to(2.5,-1.0,3.0,-1.0,4.0,0.0);
+    let points=path.get_points(8).unwrap();assert_eq!(points.len(),17);assert_eq!(points[8],Vector2::new(2.0,0.0));assert_eq!(points[16],Vector2::new(4.0,0.0));
+    let mut circle=Path::new();circle.absarc(0.0,0.0,1.0,0.0,std::f32::consts::TAU,false);
+    let points=circle.get_points(16).unwrap();assert_eq!(points.first(),points.last());
+}
+
+#[test]
+fn lathe_and_closed_tube_topology(){
+    let profile=[Vector2::new(0.0,-1.0),Vector2::new(0.6,-0.8),Vector2::new(0.7,0.0),Vector2::new(0.6,0.8),Vector2::new(0.0,1.0)];
+    let lathe=LatheGeometry::new(&profile,32,0.0,std::f32::consts::TAU);
+    assert!(lathe.topology_report().unwrap().is_closed());
+    let curve=CatmullRomCurve3::new(vec![Vector3::X,Vector3::Z,Vector3::X*(-1.0),Vector3::Z*(-1.0)],true);
+    assert_eq!(curve.get_point(0.0).unwrap(),curve.get_point(1.0).unwrap());
+    let tube=TubeGeometry::new(&curve,48,0.1,12,true);
+    assert!(tube.topology_report().unwrap().is_closed());outward(&tube);
+    let line=CatmullRomCurve3::new(vec![Vector3::ZERO,Vector3::Y],false);
+    assert_eq!(line.get_point(0.5).unwrap(),Vector3::new(0.0,0.5,0.0));
+    let tube=TubeGeometry::new(&line,8,0.1,12,false);
+    assert_eq!(tube.topology_report().unwrap().boundary_edges,24);
+}

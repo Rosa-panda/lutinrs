@@ -16,14 +16,16 @@ mod png;
 mod import;
 mod json;
 mod sdf;
+mod shape;
 
 pub use geometry::{Bounds, BufferGeometry, GeometryError, GeometryReport};
 pub use math::{Color, Euler, Quaternion, Vector2, Vector3};
-pub use primitives::{BoxGeometry, CapsuleGeometry, CircleGeometry, ConeGeometry, CylinderGeometry, DodecahedronGeometry, IcosahedronGeometry, OctahedronGeometry, PlaneGeometry, RingGeometry, RoundedBoxGeometry, SphereGeometry, TetrahedronGeometry, TorusGeometry, TorusKnotGeometry};
+pub use primitives::{BoxGeometry, CapsuleGeometry, CatmullRomCurve3, CircleGeometry, ConeGeometry, CylinderGeometry, DodecahedronGeometry, IcosahedronGeometry, LatheGeometry, OctahedronGeometry, PlaneGeometry, RingGeometry, RoundedBoxGeometry, SphereGeometry, TetrahedronGeometry, TorusGeometry, TorusKnotGeometry, TubeGeometry};
 pub use scene::{Group, Mesh, MeshStandardMaterial, Node, Object3D, Scene};
 pub use glb::{export_glb, ExportError};
 pub use import::{import_glb, ImportError};
 pub use sdf::{Sdf, SdfError, FieldSample};
+pub use shape::{ExtrudeGeometry,ExtrudeOptions,Path,Shape};
 pub use studio::{inspect_studio, render_four_views, render_studio, render_studio_with_settings, StudioError, StudioImage, StudioReport, StudioSettings, StudioView};
 
 /// Reproducible integer-based random sequence (SplitMix64).

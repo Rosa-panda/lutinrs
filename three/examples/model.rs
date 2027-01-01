@@ -73,6 +73,28 @@ fn material_reference()->Scene {
     }
     scene
 }
+fn desk_study()->Result<Scene,Box<dyn Error>>{
+    let mut scene=Scene::new();
+    let jade=tinted("ceramic",0x3f8a84);
+    let brass=MeshStandardMaterial{name:"brass".into(),color:Color::hex(0xc99845),metalness:0.8,roughness:0.38,..Default::default()};
+    let profile=[Vector2::new(0.0,0.0),Vector2::new(0.44,0.0),Vector2::new(0.56,0.20),Vector2::new(0.47,0.8),Vector2::new(0.33,1.45),Vector2::new(0.40,1.55),Vector2::new(0.32,1.55),Vector2::new(0.26,1.45),Vector2::new(0.37,0.8),Vector2::new(0.43,0.20),Vector2::new(0.0,0.20)];
+    let mut vase=Mesh::new(LatheGeometry::try_new(&profile,48,0.0,std::f32::consts::TAU)?,jade);
+    vase.name="vase".into();vase.position.x = -1.25;scene.add(vase);
+    let mut tag=Shape::new();
+    tag.move_to(-0.52,-0.50).line_to(0.52,-0.50).line_to(0.52,0.18)
+        .quadratic_curve_to(0.50,0.58,0.0,0.60).quadratic_curve_to(-0.50,0.58,-0.52,0.18).close_path();
+    let mut hole=lutinrs_three::Path::new();hole.absarc(0.0,0.20,0.20,0.0,std::f32::consts::TAU,false);
+    tag.holes.push(hole);
+    let mut pendant=Mesh::new(ExtrudeGeometry::try_new(&tag,ExtrudeOptions{depth:0.12,curve_segments:16,..Default::default()})?,brass.clone());
+    pendant.name="pendant".into();pendant.position.y=0.5;pendant.position.z=0.10;scene.add(pendant);
+    let mut stand=Shape::new();stand.move_to(-0.58,-0.36).line_to(0.58,-0.36).line_to(0.58,0.36).line_to(-0.58,0.36).close_path();
+    let mut base=Mesh::new(ExtrudeGeometry::try_new(&stand,ExtrudeOptions{depth:0.18,bevel_enabled:true,bevel_size:0.06,bevel_thickness:0.06,..Default::default()})?,tinted("wood",0x8c5535));
+    base.name="wire_stand".into();base.rotation.x = -std::f32::consts::FRAC_PI_2;base.position.x=1.25;scene.add(base);
+    let curve=CatmullRomCurve3::try_new(vec![Vector3::new(0.0,0.25,0.0),Vector3::new(-0.4,0.75,0.12),Vector3::new(0.0,1.45,0.0),Vector3::new(0.4,0.75,-0.12)],true)?;
+    let mut wire=Mesh::new(TubeGeometry::try_new(&curve,64,0.055,12,true)?,brass);
+    wire.name="wire_sculpture".into();wire.position.x=1.25;scene.add(wire);
+    Ok(scene)
+}
 fn write_model(folder:&Path,name:&str,scene:&Scene)->Result<(),Box<dyn Error>> {
     let glb=export_glb(scene)?;
     let restored=import_glb(&glb)?;
@@ -106,5 +128,6 @@ fn main()->Result<(),Box<dyn Error>> {
     write_model(folder,"fox",&fox()?)?;
     write_model(folder,"tree",&tree()?)?;
     write_model(folder,"material_reference",&material_reference())?;
+    write_model(folder,"desk_study",&desk_study()?)?;
     Ok(())
 }
