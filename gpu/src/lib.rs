@@ -2,9 +2,9 @@
 //!
 //! This initial milestone provides validated resource descriptors and a Vulkan
 //! loader-version check, transient logical-device/graphics-queue probe and
-//! host-visible transfer-buffer roundtrip. It does not yet allocate images,
-//! create pipelines or surfaces, submit commands or render. Metal remains
-//! explicitly unimplemented.
+//! host-visible transfer-buffer roundtrip, and fixed offscreen color clear
+//! with transfer readback. It does not yet create draw pipelines, shaders,
+//! persistent resources or window surfaces. Metal remains explicitly unimplemented.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -61,6 +61,9 @@ pub enum GpuError {
     NoGraphicsQueue,
     NoCoherentHostMemory,
     BufferRoundtripMismatch,
+    OffscreenReadbackMismatch,
+    OffscreenQuarantined,
+    SubmissionCompletionUnknown(i32),
     UnexpectedApiVersion(u32),
     NativeError(i32),
     InvalidDescriptor(&'static str),
@@ -80,6 +83,9 @@ impl std::fmt::Display for GpuError {
             Self::NoGraphicsQueue => f.write_str("no physical device with a graphics queue was found"),
             Self::NoCoherentHostMemory => f.write_str("no compatible host-visible coherent buffer memory type"),
             Self::BufferRoundtripMismatch => f.write_str("mapped buffer bytes differ from the uploaded bytes"),
+            Self::OffscreenReadbackMismatch => f.write_str("GPU clear readback differs from the expected RGBA pixels"),
+            Self::OffscreenQuarantined => f.write_str("offscreen probe disabled after ambiguous driver completion"),
+            Self::SubmissionCompletionUnknown(code) => write!(f, "submitted work completion unknown ({code}); native resources quarantined"),
             Self::UnexpectedApiVersion(v) => write!(f, "unexpected graphics API version {v:#x}"),
             Self::NativeError(code) => write!(f, "native graphics API returned {code}"),
             Self::InvalidDescriptor(reason) => write!(f, "invalid graphics descriptor: {reason}"),
@@ -164,4 +170,34 @@ mod probe_tests {
         let too_large = vec![0; MAX_BUFFER_PROBE_BYTES + 1];
         assert!(matches!(probe_buffer_roundtrip(Backend::Metal, &too_large), Err(GpuError::InvalidDescriptor(_))));
     }
+}
+
+/// Actual byte-for-byte validated RGBA readback from the fixed offscreen clear.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OffscreenClearImage {
+    pub extent: Extent2d,
+    pub rgba: Vec<u8>,
+}
+
+/// Allocate a native 8×8 RGBA8 image, clear to opaque magenta, transfer into
+/// a coherent host-visible buffer, wait for completion and return the actual
+/// pixel data. No window, shader or draw pipeline is used. The temporary
+/// device and resources are destroyed before return on ordinary paths.
+///
+/// If native queue and device waits both fail without establishing completion
+/// or device loss, the possibly in-use objects are deliberately not destroyed
+/// and further offscreen probes are disabled for the process. This is a
+/// bounded safety quarantine, not a normal cleanup path.
+pub fn probe_offscreen_clear(backend: Backend) -> Result<OffscreenClearImage, GpuError> {
+    let extent = Extent2d::new(8, 8)?;
+    let mut rgba = Vec::with_capacity(8 * 8 * 4);
+    match backend {
+        Backend::Vulkan => { loader::offscreen_clear(&mut rgba)?; }
+        Backend::Metal => return Err(if cfg!(any(target_os = "macos", target_os = "ios")) {
+            GpuError::NotImplemented(backend)
+        } else {
+            GpuError::UnsupportedPlatform(backend)
+        }),
+    }
+    Ok(OffscreenClearImage { extent, rgba })
 }

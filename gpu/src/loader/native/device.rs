@@ -1,4 +1,4 @@
-//! Minimal Vulkan core graphics-device probe. No resource allocation or queue submission.
+//! Minimal Vulkan core graphics-device lifetime and private probe operations.
 use super::{Library, VkVoidFunction};
 use crate::{Backend, GpuError, GraphicsDeviceInfo};
 use std::ffi::{c_char, c_void};
@@ -87,8 +87,9 @@ impl<'a> OwnedHandle<'a> {
 
 impl Drop for OwnedHandle<'_> {
     fn drop(&mut self) {
-        // SAFETY: uniquely owned instance/device; no work has been submitted,
-        // children drop first, and the corresponding loader remains alive.
+        // SAFETY: uniquely owned instance/device; submitted probe work must
+        // be completed or device-lost. Ambiguous completion quarantines
+        // handles instead of dropping them. Children drop first.
         unsafe { (self.destroy)(self.as_ptr(), ptr::null()) };
     }
 }
@@ -122,8 +123,15 @@ macro_rules! instance_command {
 }
 
 mod buffer;
+mod offscreen;
 
-pub(super) fn probe(bytes: Option<&[u8]>) -> Result<GraphicsDeviceInfo, GpuError> {
+pub(super) enum Operation<'a> {
+    Device,
+    Buffer(&'a [u8]),
+    Offscreen(&'a mut Vec<u8>),
+}
+
+pub(super) fn probe(operation: Operation<'_>) -> Result<GraphicsDeviceInfo, GpuError> {
     let library = Library::open()?;
     let get = library.entry()?;
     // Load destruction functions before any resource creation so every later
@@ -136,14 +144,19 @@ pub(super) fn probe(bytes: Option<&[u8]>) -> Result<GraphicsDeviceInfo, GpuError
         s_type: 0, p_next: ptr::null(), application_name: c"lutinrs-gpu".as_ptr(),
         application_version: 0, engine_name: ptr::null(), engine_version: 0, api_version: 1 << 22,
     };
+    // CI may explicitly require the fixed Khronos validation layer. No
+    // arbitrary layer name is accepted by the public API.
+    let validation = std::env::var_os("LUTINRS_GPU_REQUIRE_VALIDATION").is_some();
+    let layer = c"VK_LAYER_KHRONOS_validation".as_ptr();
     let instance_info = InstanceCreateInfo {
         s_type: 1, p_next: ptr::null(), flags: 0, application_info: &application,
-        enabled_layer_count: 0, enabled_layer_names: ptr::null(),
+        enabled_layer_count: u32::from(validation), enabled_layer_names: if validation { &layer } else { ptr::null() },
         enabled_extension_count: 0, enabled_extension_names: ptr::null(),
     };
     let mut instance = ptr::null_mut();
     // SAFETY: all borrowed structures and output storage remain valid; no
-    // extensions, layers, custom allocator or optional features requested.
+    // extensions, custom allocator or optional features requested; optional
+    // fixed validation layer name remains live.
     result(unsafe { create_instance(&instance_info, ptr::null(), &mut instance) })?;
     let instance = OwnedHandle::new(instance, destroy_instance, &library, "vkCreateInstance")?;
     let enumerate = instance_command!(get, instance.as_ptr(), c"vkEnumeratePhysicalDevices", "vkEnumeratePhysicalDevices", EnumeratePhysicalDevices);
@@ -194,9 +207,21 @@ pub(super) fn probe(bytes: Option<&[u8]>) -> Result<GraphicsDeviceInfo, GpuError
         // SAFETY: device requested exactly one queue in this family.
         unsafe { get_queue(device.as_ptr(), family, 0, &mut queue) };
         if queue.is_null() { return Err(GpuError::InvalidNativeHandle("vkGetDeviceQueue")); }
-        if let Some(bytes) = bytes {
-            buffer::roundtrip(&library, physical, &device, bytes)?;
+        let checked = match operation {
+            Operation::Device => Ok(()),
+            Operation::Buffer(bytes) => buffer::roundtrip(&library, physical, &device, bytes),
+            Operation::Offscreen(output) => offscreen::clear(&library, physical, &device, queue, family, output),
+        };
+        if let Err(GpuError::SubmissionCompletionUnknown(code)) = checked {
+            // The offscreen module quarantined all native resources. Retain
+            // their parent handles and loader so they cannot be destroyed
+            // while uncertain work may still reference them.
+            std::mem::forget(device);
+            std::mem::forget(instance);
+            std::mem::forget(library);
+            return Err(GpuError::SubmissionCompletionUnknown(code));
         }
+        checked?;
         // Queue is owned by the device and must not be separately destroyed.
         // The device drops here before its enclosing instance.
         return Ok(GraphicsDeviceInfo { backend: Backend::Vulkan, graphics_queue_family: family });

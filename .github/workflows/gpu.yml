@@ -7,6 +7,7 @@ permissions:
 jobs:
   host:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -20,7 +21,7 @@ jobs:
       - run: cargo +1.100.1 clippy -p lutinrs-gpu --locked --all-targets -- -D warnings
       - run: cargo +1.100.1 doc -p lutinrs-gpu --locked --no-deps
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install --yes libvulkan1 mesa-vulkan-drivers
+        run: sudo apt-get update && sudo apt-get install --yes libvulkan1 mesa-vulkan-drivers vulkan-validationlayers
       - if: runner.os == 'Linux'
         env:
           LUTINRS_GPU_REQUIRE_VULKAN: '1'
@@ -38,7 +39,19 @@ jobs:
           if test -z "${LUTINRS_GPU_REQUIRE_DEVICE:-}"; then
             echo "Software Vulkan ICD absent; graphics-device probe not required"
           fi
-          cargo +1.100.1 run -p lutinrs-gpu --locked --example offscreen_plan
+          if test -f /usr/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json; then
+            export LUTINRS_GPU_REQUIRE_VALIDATION=1
+            export VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
+            echo "Khronos validation and synchronization checks requested"
+          else
+            echo "Khronos validation layer absent; validation layer checks not available"
+          fi
+          set -o pipefail
+          cargo +1.100.1 run -p lutinrs-gpu --locked --example offscreen_plan 2>&1 | tee gpu-native.log
+          if grep -E 'Validation Error|VUID-|SYNC-HAZARD' gpu-native.log; then
+            echo "Vulkan validation error reported"
+            exit 1
+          fi
       - if: runner.os != 'Linux'
         run: cargo +1.100.1 run -p lutinrs-gpu --locked --example offscreen_plan
       - if: runner.os == 'Linux'

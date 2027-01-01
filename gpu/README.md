@@ -18,8 +18,11 @@ ordinary Rust values instead of Vulkan handles or Objective-C pointers.
 - Bounded native transfer-buffer allocation, coherent host mapping, byte
   copy/compare and ordered destruction. Nothing is submitted to the GPU;
   this validates mapped storage, not GPU readback or computation.
-- Metal explicitly returns NotImplemented on Apple. No rendering path,
-  persistent device, image, shader, window or surface exists yet.
+- Fixed native 8×8 RGBA8 clear to opaque magenta, image-to-buffer transfer,
+  transfer-to-host synchronization and exact pixel verification. This is an
+  offscreen transfer probe, not a shader/draw pipeline.
+- Metal explicitly returns NotImplemented on Apple. No persistent device,
+  draw pipeline, shader, window or presentation surface exists yet.
 
 Try the public API:
 
@@ -30,10 +33,13 @@ cargo test -p lutinrs-gpu --locked
 
 The example checks a 640×360 RGBA offscreen/readback plan and probes the
 native loader and creates/destroys a transient graphics device. It also
-checks 4096 synthetic bytes through native mapped buffer storage. It does not
-render or submit anything to a GPU. Set LUTINRS_GPU_REQUIRE_VULKAN=1 on a Vulkan host to treat loader
+checks 4096 synthetic bytes through native mapped buffer storage, then submits
+one actual native offscreen image clear/transfer and checks all 256 bytes.
+It does not exercise a graphics pipeline or shader. Set LUTINRS_GPU_REQUIRE_VULKAN=1 on a Vulkan host to treat loader
 absence as an error; LUTINRS_GPU_REQUIRE_DEVICE=1 requires actual device
-creation and coherent buffer mapping. Linux CI selects lavapipe when its ICD is present.
+creation, coherent buffer mapping and offscreen readback. Linux CI selects
+lavapipe when its ICD is present; the fixed Khronos validation layer is
+required when installed.
 
 ## Planned layers
 
@@ -43,6 +49,13 @@ creation and coherent buffer mapping. Linux CI selects lavapipe when its ICD is 
 3. Render pipelines, triangle draw and independently checked image output.
 4. Window surfaces and swapchain lifecycle, after offscreen validation.
 5. Explicit Metal implementation and Apple platform validation.
+
+Resource retirement: the clear probe uses one temporary queue. It establishes
+queue completion before mapping or destroying the resources. If queue and
+device waits both fail without confirming completion or device loss, it
+quarantines the possibly in-use buffer, image, command pool, device, instance
+and loader rather than freeing them. Further offscreen probes are disabled
+for that process. This bounded failure-path leak is intentional.
 
 Each step must have a real consumer and report which native checks ran.
 Unsupported backends stay explicit. Do not infer GPU output from host
@@ -63,3 +76,10 @@ descriptor unit tests or compile-only cross-target checks.
 - [Vulkan memory type flags](https://docs.vulkan.org/refpages/latest/refpages/source/VkMemoryPropertyFlagBits.html)
   and [vkMapMemory](https://docs.vulkan.org/refpages/latest/refpages/source/vkMapMemory.html):
   the mapped probe requires host visibility and coherence, and submits no GPU work.
+
+- [Vulkan synchronization examples](https://docs.vulkan.org/guide/latest/synchronization_examples.html)
+  and [vkQueueWaitIdle](https://docs.vulkan.org/refpages/latest/refpages/source/vkQueueWaitIdle.html):
+  layout transitions and transfer-to-host visibility are explicit; queue completion
+  precedes any CPU read or normal resource retirement.
+
+- [Vulkan lost-device rules](https://docs.vulkan.org/spec/latest/chapters/devsandqueues.html#devsandqueues-lost-device): device-lost status establishes retirement eligibility for pending resources, but not valid image contents.

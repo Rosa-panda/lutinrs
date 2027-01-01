@@ -8,15 +8,15 @@ use std::ptr::{self, NonNull};
 // On 64-bit systems the corresponding opaque C pointer has the same ABI;
 // on 32-bit systems the Vulkan C header defines a uint64_t handle.
 #[cfg(target_pointer_width = "64")]
-type Resource = *mut c_void;
+pub(super) type Resource = *mut c_void;
 #[cfg(not(target_pointer_width = "64"))]
-type Resource = u64;
+pub(super) type Resource = u64;
 #[cfg(target_pointer_width = "64")]
-const NULL_RESOURCE: Resource = ptr::null_mut();
+pub(super) const NULL_RESOURCE: Resource = ptr::null_mut();
 #[cfg(not(target_pointer_width = "64"))]
-const NULL_RESOURCE: Resource = 0;
+pub(super) const NULL_RESOURCE: Resource = 0;
 
-type DestroyResource = unsafe extern "system" fn(Handle, Resource, Allocator);
+pub(super) type DestroyResource = unsafe extern "system" fn(Handle, Resource, Allocator);
 type CreateBuffer = unsafe extern "system" fn(Handle, *const BufferCreateInfo, Allocator, *mut Resource) -> i32;
 type GetRequirements = unsafe extern "system" fn(Handle, Resource, *mut MemoryRequirements);
 type GetMemoryProperties = unsafe extern "system" fn(Handle, *mut MemoryProperties);
@@ -39,10 +39,10 @@ struct BufferCreateInfo {
 
 #[repr(C)]
 #[derive(Default)]
-struct MemoryRequirements {
-    size: u64,
-    alignment: u64,
-    memory_type_bits: u32,
+pub(super) struct MemoryRequirements {
+    pub(super) size: u64,
+    pub(super) alignment: u64,
+    pub(super) memory_type_bits: u32,
 }
 
 #[repr(C)]
@@ -61,7 +61,7 @@ struct MemoryHeap {
 
 #[repr(C)]
 #[derive(Default)]
-struct MemoryProperties {
+pub(super) struct MemoryProperties {
     memory_type_count: u32,
     memory_types: [MemoryType; 32],
     memory_heap_count: u32,
@@ -69,22 +69,22 @@ struct MemoryProperties {
 }
 
 #[repr(C)]
-struct MemoryAllocateInfo {
-    s_type: i32,
-    p_next: *const c_void,
-    allocation_size: u64,
-    memory_type_index: u32,
+pub(super) struct MemoryAllocateInfo {
+    pub(super) s_type: i32,
+    pub(super) p_next: *const c_void,
+    pub(super) allocation_size: u64,
+    pub(super) memory_type_index: u32,
 }
 
 // The temporary native resource never outlives its borrowed device.
-struct OwnedResource<'a, 'b> {
-    handle: Resource,
+pub(super) struct OwnedResource<'a, 'b> {
+    pub(super) handle: Resource,
     destroy: DestroyResource,
     device: &'a OwnedHandle<'b>,
 }
 
 impl<'a, 'b> OwnedResource<'a, 'b> {
-    fn new(handle: Resource, destroy: DestroyResource, device: &'a OwnedHandle<'b>, command: &'static str) -> Result<Self, GpuError> {
+    pub(super) fn new(handle: Resource, destroy: DestroyResource, device: &'a OwnedHandle<'b>, command: &'static str) -> Result<Self, GpuError> {
         if handle == NULL_RESOURCE { return Err(GpuError::InvalidNativeHandle(command)); }
         Ok(Self { handle, destroy, device })
     }
@@ -92,53 +92,60 @@ impl<'a, 'b> OwnedResource<'a, 'b> {
 
 impl Drop for OwnedResource<'_, '_> {
     fn drop(&mut self) {
-        // SAFETY: resource is uniquely owned and no GPU commands have used it;
+        // SAFETY: resource is uniquely owned and never submitted, or completed;
         // borrowed device remains live and uses the default allocator.
         unsafe { (self.destroy)(self.device.as_ptr(), self.handle, ptr::null()) };
     }
 }
 
-struct BufferAllocation<'a, 'b> {
+pub(super) struct BufferAllocation<'a, 'b> {
     // Rust drops fields in declaration order, so the bound buffer is destroyed
     // before freeing its backing memory.
-    _buffer: OwnedResource<'a, 'b>,
-    memory: OwnedResource<'a, 'b>,
+    pub(super) buffer: OwnedResource<'a, 'b>,
+    pub(super) memory: OwnedResource<'a, 'b>,
+    size: u64,
 }
 
-struct Mapping<'a, 'b, 'c> {
+pub(super) struct Mapping<'a, 'b, 'c> {
     memory: &'a OwnedResource<'b, 'c>,
     unmap: UnmapMemory,
-    ptr: NonNull<u8>,
+    pub(super) ptr: NonNull<u8>,
 }
 
 impl Drop for Mapping<'_, '_, '_> {
     fn drop(&mut self) {
         // SAFETY: this guard represents an active mapping of the borrowed
-        // memory, and no device commands have used the memory.
+        // memory, and no GPU work is pending on it.
         unsafe { (self.unmap)(self.memory.device.as_ptr(), self.memory.handle) };
     }
 }
 
 const HOST_VISIBLE_COHERENT: u32 = 0x2 | 0x4;
-const MAX_ALLOCATION: u64 = 16 * 1024 * 1024;
+pub(super) const MAX_ALLOCATION: u64 = 16 * 1024 * 1024;
 
 fn choose_memory_type(properties: &MemoryProperties, bits: u32, size: u64) -> Result<u32, GpuError> {
+    if properties.memory_type_count > 32 || properties.memory_heap_count > 16 { return Err(GpuError::EnumerationLimit); }
+    choose_type(properties, bits, size, HOST_VISIBLE_COHERENT).ok_or(GpuError::NoCoherentHostMemory)
+}
+
+fn choose_type(properties: &MemoryProperties, bits: u32, size: u64, required_flags: u32) -> Option<u32> {
     if properties.memory_type_count > 32 || properties.memory_heap_count > 16 {
-        return Err(GpuError::EnumerationLimit);
+        return None;
     }
     for index in 0..properties.memory_type_count {
         if bits & (1 << index) == 0 { continue; }
         let ty = properties.memory_types[index as usize];
-        if ty.heap_index >= properties.memory_heap_count { return Err(GpuError::EnumerationLimit); }
+        if ty.property_flags & !0xf != 0 { continue; } // avoid lazy, protected, and optional memory features
+        if ty.heap_index >= properties.memory_heap_count { return None; }
         let heap = properties.memory_heaps[ty.heap_index as usize];
-        if ty.property_flags & HOST_VISIBLE_COHERENT == HOST_VISIBLE_COHERENT && heap.size >= size {
-            return Ok(index);
+        if ty.property_flags & required_flags == required_flags && heap.size >= size {
+            return Some(index);
         }
     }
-    Err(GpuError::NoCoherentHostMemory)
+    None
 }
 
-pub(super) fn roundtrip(library: &Library, physical: Handle, device: &OwnedHandle<'_>, bytes: &[u8]) -> Result<(), GpuError> {
+pub(super) fn allocate_buffer<'a, 'b>(library: &Library, physical: Handle, device: &'a OwnedHandle<'b>, size: u64) -> Result<BufferAllocation<'a, 'b>, GpuError> {
     let create = direct_command!(library, c"vkCreateBuffer", "vkCreateBuffer", CreateBuffer);
     let destroy = direct_command!(library, c"vkDestroyBuffer", "vkDestroyBuffer", DestroyResource);
     let requirements = direct_command!(library, c"vkGetBufferMemoryRequirements", "vkGetBufferMemoryRequirements", GetRequirements);
@@ -146,10 +153,6 @@ pub(super) fn roundtrip(library: &Library, physical: Handle, device: &OwnedHandl
     let allocate = direct_command!(library, c"vkAllocateMemory", "vkAllocateMemory", AllocateMemory);
     let free = direct_command!(library, c"vkFreeMemory", "vkFreeMemory", DestroyResource);
     let bind = direct_command!(library, c"vkBindBufferMemory", "vkBindBufferMemory", BindBufferMemory);
-    let map = direct_command!(library, c"vkMapMemory", "vkMapMemory", MapMemory);
-    let unmap = direct_command!(library, c"vkUnmapMemory", "vkUnmapMemory", UnmapMemory);
-
-    let size = bytes.len() as u64;
     let buffer_info = BufferCreateInfo {
         s_type: 12, p_next: ptr::null(), flags: 0, size, usage: 1 | 2,
         sharing_mode: 0, queue_family_index_count: 0, queue_family_indices: ptr::null(),
@@ -181,11 +184,17 @@ pub(super) fn roundtrip(library: &Library, physical: Handle, device: &OwnedHandl
     // SAFETY: allocation meets selected buffer requirements; zero offset is
     // aligned, no external/dedicated extensions used, and binding is once-only.
     result(unsafe { bind(device.as_ptr(), buffer.handle, memory.handle, 0) })?;
-    let allocation = BufferAllocation { _buffer: buffer, memory };
+    Ok(BufferAllocation { buffer, memory, size })
+}
 
+pub(super) fn map_buffer<'a, 'b, 'c>(library: &Library, allocation: &'a BufferAllocation<'b, 'c>, size: u64) -> Result<Mapping<'a, 'b, 'c>, GpuError> {
+    if size == 0 || size > allocation.size { return Err(GpuError::InvalidDescriptor("mapped buffer range outside allocation")); }
+    let map = direct_command!(library, c"vkMapMemory", "vkMapMemory", MapMemory);
+    let unmap = direct_command!(library, c"vkUnmapMemory", "vkUnmapMemory", UnmapMemory);
+    let device = allocation.memory.device;
     let mut mapped = ptr::null_mut();
     // SAFETY: selected host-visible memory, mapped range in bounds, never
-    // mapped previously and no GPU work submitted.
+    // mapped previously, no GPU work is pending.
     result(unsafe { map(device.as_ptr(), allocation.memory.handle, 0, size, 0, &mut mapped) })?;
     // A successful native map must return a valid pointer; unmap even if a
     // nonconforming loader reports success with a null pointer.
@@ -194,7 +203,12 @@ pub(super) fn roundtrip(library: &Library, physical: Handle, device: &OwnedHandl
         unsafe { unmap(device.as_ptr(), allocation.memory.handle) };
         return Err(GpuError::InvalidNativeHandle("vkMapMemory"));
     };
-    let mapping = Mapping { memory: &allocation.memory, unmap, ptr: mapped };
+    Ok(Mapping { memory: &allocation.memory, unmap, ptr: mapped })
+}
+
+pub(super) fn roundtrip(library: &Library, physical: Handle, device: &OwnedHandle<'_>, bytes: &[u8]) -> Result<(), GpuError> {
+    let allocation = allocate_buffer(library, physical, device, bytes.len() as u64)?;
+    let mapping = map_buffer(library, &allocation, bytes.len() as u64)?;
     // SAFETY: nonoverlapping, ordinary RAM mapping of at least bytes.len()
     // writable bytes; caller data is borrowed and not mutated.
     unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), mapping.ptr.as_ptr(), bytes.len()) };
@@ -203,6 +217,13 @@ pub(super) fn roundtrip(library: &Library, physical: Handle, device: &OwnedHandl
     let copied = unsafe { std::slice::from_raw_parts(mapping.ptr.as_ptr(), bytes.len()) };
     if copied != bytes { return Err(GpuError::BufferRoundtripMismatch); }
     Ok(())
+}
+
+pub(super) fn image_memory_type(properties: &MemoryProperties, bits: u32, size: u64) -> Result<u32, GpuError> {
+    if properties.memory_type_count > 32 || properties.memory_heap_count > 16 { return Err(GpuError::EnumerationLimit); }
+    choose_type(properties, bits, size, 1 /* DEVICE_LOCAL */)
+        .or_else(|| choose_type(properties, bits, size, 0))
+        .ok_or(GpuError::InvalidDescriptor("image has no compatible memory type"))
 }
 
 #[cfg(test)]

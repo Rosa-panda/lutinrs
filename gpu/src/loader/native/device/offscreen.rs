@@ -1,0 +1,357 @@
+//! Fixed RGBA clear and transfer readback. No display surface or shader pipeline.
+use super::{buffer, result, Allocator, Handle, Library, OwnedHandle, VkVoidFunction};
+use buffer::{DestroyResource, MemoryAllocateInfo, MemoryProperties, MemoryRequirements, OwnedResource, Resource, NULL_RESOURCE};
+use crate::GpuError;
+use std::ffi::c_void;
+use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+
+pub(super) const WIDTH: u32 = 8;
+pub(super) const HEIGHT: u32 = 8;
+const BYTE_COUNT: usize = WIDTH as usize * HEIGHT as usize * 4;
+const COLOR: [u8; 4] = [255, 0, 255, 255];
+const FORMAT_RGBA8_UNORM: i32 = 37;
+const IMAGE_USAGE_TRANSFER: u32 = 1 | 2;
+const ASPECT_COLOR: u32 = 1;
+const LAYOUT_UNDEFINED: i32 = 0;
+const LAYOUT_TRANSFER_SOURCE: i32 = 6;
+const LAYOUT_TRANSFER_DESTINATION: i32 = 7;
+const QUEUE_FAMILY_IGNORED: u32 = u32::MAX;
+const STAGE_TOP: u32 = 0x1;
+const STAGE_TRANSFER: u32 = 0x1000;
+const STAGE_HOST: u32 = 0x4000;
+const ACCESS_TRANSFER_READ: u32 = 0x800;
+const ACCESS_TRANSFER_WRITE: u32 = 0x1000;
+const ACCESS_HOST_READ: u32 = 0x2000;
+const DEVICE_LOST: i32 = -4;
+
+// Serialize offscreen probes and disable the path after an ambiguous native
+// completion failure. Resources are quarantined rather than destroyed while
+// the driver could still be executing commands.
+static LOCK: Mutex<()> = Mutex::new(());
+static QUARANTINED: AtomicBool = AtomicBool::new(false);
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Extent3d { width: u32, height: u32, depth: u32 }
+
+#[repr(C)]
+#[derive(Default)]
+struct ImageFormatProperties {
+    max_extent: Extent3d,
+    max_mip_levels: u32,
+    max_array_layers: u32,
+    sample_counts: u32,
+    max_resource_size: u64,
+}
+
+#[repr(C)]
+struct ImageCreateInfo {
+    s_type: i32,
+    p_next: *const c_void,
+    flags: u32,
+    image_type: i32,
+    format: i32,
+    extent: Extent3d,
+    mip_levels: u32,
+    array_layers: u32,
+    samples: u32,
+    tiling: i32,
+    usage: u32,
+    sharing_mode: i32,
+    queue_family_index_count: u32,
+    queue_family_indices: *const u32,
+    initial_layout: i32,
+}
+
+#[repr(C)]
+struct CommandPoolCreateInfo {
+    s_type: i32, p_next: *const c_void, flags: u32, queue_family_index: u32,
+}
+
+#[repr(C)]
+struct CommandBufferAllocateInfo {
+    s_type: i32, p_next: *const c_void, command_pool: Resource, level: i32, command_buffer_count: u32,
+}
+
+#[repr(C)]
+struct CommandBufferBeginInfo {
+    s_type: i32, p_next: *const c_void, flags: u32, inheritance_info: *const c_void,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ImageSubresourceRange {
+    aspect_mask: u32, base_mip_level: u32, level_count: u32,
+    base_array_layer: u32, layer_count: u32,
+}
+
+const COLOR_RANGE: ImageSubresourceRange = ImageSubresourceRange {
+    aspect_mask: ASPECT_COLOR, base_mip_level: 0, level_count: 1,
+    base_array_layer: 0, layer_count: 1,
+};
+
+#[repr(C)]
+struct ImageMemoryBarrier {
+    s_type: i32,
+    p_next: *const c_void,
+    src_access_mask: u32,
+    dst_access_mask: u32,
+    old_layout: i32,
+    new_layout: i32,
+    src_queue_family_index: u32,
+    dst_queue_family_index: u32,
+    image: Resource,
+    subresource_range: ImageSubresourceRange,
+}
+
+#[repr(C)]
+struct BufferMemoryBarrier {
+    s_type: i32,
+    p_next: *const c_void,
+    src_access_mask: u32,
+    dst_access_mask: u32,
+    src_queue_family_index: u32,
+    dst_queue_family_index: u32,
+    buffer: Resource,
+    offset: u64,
+    size: u64,
+}
+
+#[repr(C)]
+struct ImageSubresourceLayers {
+    aspect_mask: u32, mip_level: u32, base_array_layer: u32, layer_count: u32,
+}
+
+#[repr(C)]
+struct Offset3d { x: i32, y: i32, z: i32 }
+
+#[repr(C)]
+struct BufferImageCopy {
+    buffer_offset: u64,
+    buffer_row_length: u32,
+    buffer_image_height: u32,
+    image_subresource: ImageSubresourceLayers,
+    image_offset: Offset3d,
+    image_extent: Extent3d,
+}
+
+#[repr(C)]
+struct SubmitInfo {
+    s_type: i32,
+    p_next: *const c_void,
+    wait_semaphore_count: u32,
+    wait_semaphores: *const Resource,
+    wait_dst_stage_mask: *const u32,
+    command_buffer_count: u32,
+    command_buffers: *const Handle,
+    signal_semaphore_count: u32,
+    signal_semaphores: *const Resource,
+}
+
+type GetImageFormatProperties = unsafe extern "system" fn(Handle, i32, i32, i32, u32, u32, *mut ImageFormatProperties) -> i32;
+type CreateImage = unsafe extern "system" fn(Handle, *const ImageCreateInfo, Allocator, *mut Resource) -> i32;
+type GetRequirements = unsafe extern "system" fn(Handle, Resource, *mut MemoryRequirements);
+type GetMemoryProperties = unsafe extern "system" fn(Handle, *mut MemoryProperties);
+type AllocateMemory = unsafe extern "system" fn(Handle, *const MemoryAllocateInfo, Allocator, *mut Resource) -> i32;
+type BindImageMemory = unsafe extern "system" fn(Handle, Resource, Resource, u64) -> i32;
+type CreateCommandPool = unsafe extern "system" fn(Handle, *const CommandPoolCreateInfo, Allocator, *mut Resource) -> i32;
+type AllocateCommandBuffers = unsafe extern "system" fn(Handle, *const CommandBufferAllocateInfo, *mut Handle) -> i32;
+type BeginCommandBuffer = unsafe extern "system" fn(Handle, *const CommandBufferBeginInfo) -> i32;
+type EndCommandBuffer = unsafe extern "system" fn(Handle) -> i32;
+type PipelineBarrier = unsafe extern "system" fn(Handle, u32, u32, u32, u32, *const c_void, u32, *const BufferMemoryBarrier, u32, *const ImageMemoryBarrier);
+type ClearColor = unsafe extern "system" fn(Handle, Resource, i32, *const [f32; 4], u32, *const ImageSubresourceRange);
+type CopyImageToBuffer = unsafe extern "system" fn(Handle, Resource, i32, Resource, u32, *const BufferImageCopy);
+type QueueSubmit = unsafe extern "system" fn(Handle, u32, *const SubmitInfo, Resource) -> i32;
+type WaitIdle = unsafe extern "system" fn(Handle) -> i32;
+
+struct ImageAllocation<'a, 'b> {
+    image: OwnedResource<'a, 'b>,
+    _memory: OwnedResource<'a, 'b>,
+}
+
+fn allocate_image<'a, 'b>(library: &Library, physical: Handle, device: &'a OwnedHandle<'b>) -> Result<ImageAllocation<'a, 'b>, GpuError> {
+    let get_format = direct_command!(library, c"vkGetPhysicalDeviceImageFormatProperties", "vkGetPhysicalDeviceImageFormatProperties", GetImageFormatProperties);
+    let create = direct_command!(library, c"vkCreateImage", "vkCreateImage", CreateImage);
+    let destroy = direct_command!(library, c"vkDestroyImage", "vkDestroyImage", DestroyResource);
+    let requirements = direct_command!(library, c"vkGetImageMemoryRequirements", "vkGetImageMemoryRequirements", GetRequirements);
+    let memory_properties = direct_command!(library, c"vkGetPhysicalDeviceMemoryProperties", "vkGetPhysicalDeviceMemoryProperties", GetMemoryProperties);
+    let allocate = direct_command!(library, c"vkAllocateMemory", "vkAllocateMemory", AllocateMemory);
+    let free = direct_command!(library, c"vkFreeMemory", "vkFreeMemory", DestroyResource);
+    let bind = direct_command!(library, c"vkBindImageMemory", "vkBindImageMemory", BindImageMemory);
+
+    let mut format = ImageFormatProperties::default();
+    // SAFETY: physical handle is valid; query the exact ordinary 2D image configuration.
+    result(unsafe { get_format(physical, FORMAT_RGBA8_UNORM, 1, 0, IMAGE_USAGE_TRANSFER, 0, &mut format) })?;
+    if format.max_extent.width < WIDTH || format.max_extent.height < HEIGHT
+        || format.max_extent.depth < 1 || format.max_mip_levels < 1
+        || format.max_array_layers < 1 || format.sample_counts & 1 == 0
+        || format.max_resource_size < BYTE_COUNT as u64 {
+        return Err(GpuError::InvalidDescriptor("native device lacks fixed offscreen image configuration"));
+    }
+
+    let info = ImageCreateInfo {
+        s_type: 14, p_next: ptr::null(), flags: 0, image_type: 1, format: FORMAT_RGBA8_UNORM,
+        extent: Extent3d { width: WIDTH, height: HEIGHT, depth: 1 },
+        mip_levels: 1, array_layers: 1, samples: 1, tiling: 0,
+        usage: IMAGE_USAGE_TRANSFER, sharing_mode: 0, queue_family_index_count: 0,
+        queue_family_indices: ptr::null(), initial_layout: LAYOUT_UNDEFINED,
+    };
+    let mut image = NULL_RESOURCE;
+    // SAFETY: queried format and checked bounded image creation configuration.
+    result(unsafe { create(device.as_ptr(), &info, ptr::null(), &mut image) })?;
+    let image = OwnedResource::new(image, destroy, device, "vkCreateImage")?;
+    let mut required = MemoryRequirements::default();
+    // SAFETY: live image, exact writable requirements structure.
+    unsafe { requirements(device.as_ptr(), image.handle, &mut required) };
+    if required.size == 0 || required.size > buffer::MAX_ALLOCATION || required.alignment == 0 {
+        return Err(GpuError::InvalidDescriptor("native image allocation requirements outside probe bounds"));
+    }
+    let mut props = MemoryProperties::default();
+    // SAFETY: live physical device and exact output storage.
+    unsafe { memory_properties(physical, &mut props) };
+    let ty = buffer::image_memory_type(&props, required.memory_type_bits, required.size)?;
+    let info = MemoryAllocateInfo {
+        s_type: 5, p_next: ptr::null(), allocation_size: required.size, memory_type_index: ty,
+    };
+    let mut memory = NULL_RESOURCE;
+    // SAFETY: size and type derived from native requirements; allocator may reject.
+    result(unsafe { allocate(device.as_ptr(), &info, ptr::null(), &mut memory) })?;
+    let memory = OwnedResource::new(memory, free, device, "vkAllocateMemory")?;
+    // SAFETY: compatible allocation and zero aligned offset, never bound previously.
+    result(unsafe { bind(device.as_ptr(), image.handle, memory.handle, 0) })?;
+    Ok(ImageAllocation { image, _memory: memory })
+}
+
+fn transition(image: Resource, old_layout: i32, new_layout: i32, src_access: u32, dst_access: u32) -> ImageMemoryBarrier {
+    ImageMemoryBarrier {
+        s_type: 45, p_next: ptr::null(), src_access_mask: src_access, dst_access_mask: dst_access,
+        old_layout, new_layout, src_queue_family_index: QUEUE_FAMILY_IGNORED,
+        dst_queue_family_index: QUEUE_FAMILY_IGNORED, image, subresource_range: COLOR_RANGE,
+    }
+}
+
+fn completion_known(code: i32) -> bool { code == 0 || code == DEVICE_LOST }
+
+pub(super) fn clear(library: &Library, physical: Handle, device: &OwnedHandle<'_>, queue: Handle, family: u32, output: &mut Vec<u8>) -> Result<(), GpuError> {
+    let _lock = LOCK.lock().map_err(|_| GpuError::OffscreenQuarantined)?;
+    if QUARANTINED.load(Ordering::Acquire) { return Err(GpuError::OffscreenQuarantined); }
+    let image = allocate_image(library, physical, device)?;
+    let readback = buffer::allocate_buffer(library, physical, device, BYTE_COUNT as u64)?;
+
+    let create_pool = direct_command!(library, c"vkCreateCommandPool", "vkCreateCommandPool", CreateCommandPool);
+    let destroy_pool = direct_command!(library, c"vkDestroyCommandPool", "vkDestroyCommandPool", DestroyResource);
+    let allocate_commands = direct_command!(library, c"vkAllocateCommandBuffers", "vkAllocateCommandBuffers", AllocateCommandBuffers);
+    let begin = direct_command!(library, c"vkBeginCommandBuffer", "vkBeginCommandBuffer", BeginCommandBuffer);
+    let end = direct_command!(library, c"vkEndCommandBuffer", "vkEndCommandBuffer", EndCommandBuffer);
+    let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
+    let clear = direct_command!(library, c"vkCmdClearColorImage", "vkCmdClearColorImage", ClearColor);
+    let copy = direct_command!(library, c"vkCmdCopyImageToBuffer", "vkCmdCopyImageToBuffer", CopyImageToBuffer);
+    let submit = direct_command!(library, c"vkQueueSubmit", "vkQueueSubmit", QueueSubmit);
+    let queue_idle = direct_command!(library, c"vkQueueWaitIdle", "vkQueueWaitIdle", WaitIdle);
+    let device_idle = direct_command!(library, c"vkDeviceWaitIdle", "vkDeviceWaitIdle", WaitIdle);
+
+    let pool_info = CommandPoolCreateInfo { s_type: 39, p_next: ptr::null(), flags: 1, queue_family_index: family };
+    let mut pool = NULL_RESOURCE;
+    // SAFETY: queue family was selected from the live device; transient pool.
+    result(unsafe { create_pool(device.as_ptr(), &pool_info, ptr::null(), &mut pool) })?;
+    let pool = OwnedResource::new(pool, destroy_pool, device, "vkCreateCommandPool")?;
+    let alloc = CommandBufferAllocateInfo { s_type: 40, p_next: ptr::null(), command_pool: pool.handle, level: 0, command_buffer_count: 1 };
+    let mut command = ptr::null_mut();
+    // SAFETY: allocate one primary command buffer from the live pool.
+    result(unsafe { allocate_commands(device.as_ptr(), &alloc, &mut command) })?;
+    if command.is_null() { return Err(GpuError::InvalidNativeHandle("vkAllocateCommandBuffers")); }
+    let begin_info = CommandBufferBeginInfo { s_type: 42, p_next: ptr::null(), flags: 1, inheritance_info: ptr::null() };
+    // SAFETY: initial primary command buffer, one-time submission.
+    result(unsafe { begin(command, &begin_info) })?;
+
+    let to_destination = transition(image.image.handle, LAYOUT_UNDEFINED, LAYOUT_TRANSFER_DESTINATION, 0, ACCESS_TRANSFER_WRITE);
+    let to_source = transition(image.image.handle, LAYOUT_TRANSFER_DESTINATION, LAYOUT_TRANSFER_SOURCE, ACCESS_TRANSFER_WRITE, ACCESS_TRANSFER_READ);
+    let to_host = BufferMemoryBarrier {
+        s_type: 44, p_next: ptr::null(), src_access_mask: ACCESS_TRANSFER_WRITE,
+        dst_access_mask: ACCESS_HOST_READ, src_queue_family_index: QUEUE_FAMILY_IGNORED,
+        dst_queue_family_index: QUEUE_FAMILY_IGNORED, buffer: readback.buffer.handle, offset: 0, size: BYTE_COUNT as u64,
+    };
+    let color = [1.0f32, 0.0, 1.0, 1.0];
+    let region = BufferImageCopy {
+        buffer_offset: 0, buffer_row_length: 0, buffer_image_height: 0,
+        image_subresource: ImageSubresourceLayers { aspect_mask: ASPECT_COLOR, mip_level: 0, base_array_layer: 0, layer_count: 1 },
+        image_offset: Offset3d { x: 0, y: 0, z: 0 }, image_extent: Extent3d { width: WIDTH, height: HEIGHT, depth: 1 },
+    };
+    // SAFETY: fixed owned resources and complete image subresource. Barriers
+    // order transition, clear, transfer read/write and host visibility.
+    unsafe {
+        barrier(command, STAGE_TOP, STAGE_TRANSFER, 0, 0, ptr::null(), 0, ptr::null(), 1, &to_destination);
+        clear(command, image.image.handle, LAYOUT_TRANSFER_DESTINATION, &color, 1, &COLOR_RANGE);
+        barrier(command, STAGE_TRANSFER, STAGE_TRANSFER, 0, 0, ptr::null(), 0, ptr::null(), 1, &to_source);
+        copy(command, image.image.handle, LAYOUT_TRANSFER_SOURCE, readback.buffer.handle, 1, &region);
+        barrier(command, STAGE_TRANSFER, STAGE_HOST, 0, 0, ptr::null(), 1, &to_host, 0, ptr::null());
+    }
+    // SAFETY: recording complete.
+    result(unsafe { end(command) })?;
+
+    let submission = SubmitInfo {
+        s_type: 4, p_next: ptr::null(), wait_semaphore_count: 0, wait_semaphores: ptr::null(),
+        wait_dst_stage_mask: ptr::null(), command_buffer_count: 1, command_buffers: &command,
+        signal_semaphore_count: 0, signal_semaphores: ptr::null(),
+    };
+    // SAFETY: all resources live, one executable primary command buffer, the
+    // queue is exclusively owned by this temporary device and this thread.
+    let submitted = unsafe { submit(queue, 1, &submission, NULL_RESOURCE) };
+    // Even on a failed submit, conservatively establish quiescence before
+    // releasing resources. No allocations, panicking code or mapping between
+    // submit and wait.
+    // SAFETY: exclusive queue access, valid queue handle.
+    let waited = unsafe { queue_idle(queue) };
+    if !completion_known(waited) {
+        // SAFETY: device is exclusively used here and remains live.
+        let fallback = unsafe { device_idle(device.as_ptr()) };
+        if !completion_known(fallback) {
+            QUARANTINED.store(true, Ordering::Release);
+            // The caller also quarantines the device, instance and loader.
+            // A bounded leak on a broken driver is preferable to destroying
+            // objects while still referenced by submitted commands.
+            std::mem::forget(pool);
+            std::mem::forget(readback);
+            std::mem::forget(image);
+            return Err(GpuError::SubmissionCompletionUnknown(fallback));
+        }
+        return Err(GpuError::NativeError(if fallback == DEVICE_LOST { fallback } else { waited }));
+    }
+    result(submitted)?;
+    result(waited)?;
+
+    let mapping = buffer::map_buffer(library, &readback, BYTE_COUNT as u64)?;
+    // SAFETY: copy initialized every byte of the tightly packed readback
+    // range; transfer-to-host barrier, queue completion and coherent memory
+    // establish availability/visibility, guard keeps the mapping live.
+    let bytes = unsafe { std::slice::from_raw_parts(mapping.ptr.as_ptr(), BYTE_COUNT) };
+    if !bytes.chunks_exact(4).all(|pixel| pixel == COLOR) {
+        return Err(GpuError::OffscreenReadbackMismatch);
+    }
+    output.extend_from_slice(bytes);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transfer_layout_and_completion_contract() {
+        let to_destination = transition(NULL_RESOURCE, LAYOUT_UNDEFINED, LAYOUT_TRANSFER_DESTINATION, 0, ACCESS_TRANSFER_WRITE);
+        assert_eq!(to_destination.dst_access_mask, ACCESS_TRANSFER_WRITE);
+        assert_eq!(to_destination.src_queue_family_index, QUEUE_FAMILY_IGNORED);
+        assert_eq!(to_destination.subresource_range.level_count, 1);
+        let to_source = transition(NULL_RESOURCE, LAYOUT_TRANSFER_DESTINATION, LAYOUT_TRANSFER_SOURCE, ACCESS_TRANSFER_WRITE, ACCESS_TRANSFER_READ);
+        assert_eq!((to_source.src_access_mask, to_source.dst_access_mask), (ACCESS_TRANSFER_WRITE, ACCESS_TRANSFER_READ));
+        assert!(completion_known(0));
+        assert!(completion_known(DEVICE_LOST));
+        assert!(!completion_known(-1));
+        assert!(!completion_known(-2));
+        assert!(!completion_known(-13));
+        assert_eq!(std::mem::size_of::<BufferImageCopy>(), 56);
+        assert_eq!(BYTE_COUNT, 256);
+    }
+}

@@ -102,11 +102,15 @@ mod native {
     }
 
     pub(super) fn graphics_device() -> Result<crate::GraphicsDeviceInfo, GpuError> {
-        device::probe(None)
+        device::probe(device::Operation::Device)
     }
 
     pub(super) fn buffer_roundtrip(bytes: &[u8]) -> Result<crate::GraphicsDeviceInfo, GpuError> {
-        device::probe(Some(bytes))
+        device::probe(device::Operation::Buffer(bytes))
+    }
+
+    pub(super) fn offscreen_clear(output: &mut Vec<u8>) -> Result<crate::GraphicsDeviceInfo, GpuError> {
+        device::probe(device::Operation::Offscreen(output))
     }
 
     fn decode_version(raw: u32) -> Result<ApiVersion, GpuError> {
@@ -173,4 +177,11 @@ pub(crate) fn buffer_roundtrip(bytes: &[u8]) -> Result<GraphicsDeviceInfo, GpuEr
     { native::buffer_roundtrip(bytes) }
     #[cfg(not(any(target_os = "android", target_os = "linux", target_os = "windows")))]
     { let _ = bytes; Err(GpuError::UnsupportedPlatform(Backend::Vulkan)) }
+}
+
+pub(crate) fn offscreen_clear(output: &mut Vec<u8>) -> Result<GraphicsDeviceInfo, GpuError> {
+    #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+    { native::offscreen_clear(output) }
+    #[cfg(not(any(target_os = "android", target_os = "linux", target_os = "windows")))]
+    { let _ = output; Err(GpuError::UnsupportedPlatform(Backend::Vulkan)) }
 }
