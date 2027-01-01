@@ -59,15 +59,24 @@ fn material(j:&Json)->Result<MeshStandardMaterial,ImportError>{
     let rough=pbr.map_or(Ok(1.0),|p|float(p,"roughnessFactor",1.0))?;
     let emission=vector(j,"emissiveFactor",[0.0;3])?;
     let mut intensity=1.0;
+    let(mut clearcoat,mut clearcoat_roughness)=(0.0,0.0);
     if let Some(e)=j.get("extensions"){
         for (k,v) in e.object()?{
-            if k!="KHR_materials_emissive_strength"{return Err(ImportError::Unsupported);}
-            intensity=float(v,"emissiveStrength",1.0)?;
+            v.object()?;
+            match k.as_str(){
+                "KHR_materials_emissive_strength"=>intensity=float(v,"emissiveStrength",1.0)?,
+                "KHR_materials_clearcoat"=>{
+                    require_absent(v,&["clearcoatTexture","clearcoatRoughnessTexture","clearcoatNormalTexture"])?;
+                    clearcoat=float(v,"clearcoatFactor",0.0)?;
+                    clearcoat_roughness=float(v,"clearcoatRoughnessFactor",0.0)?;
+                }
+                _=>return Err(ImportError::Unsupported),
+            }
         }
     }
-    if !base.into_iter().all(unit)||!emission.into_iter().all(unit)||!unit(metal)||!unit(rough)||intensity<0.0{return Err(ImportError::InvalidAttribute);}
+    if !base.into_iter().all(unit)||!emission.into_iter().all(unit)||!unit(metal)||!unit(rough)||intensity<0.0||!unit(clearcoat)||!unit(clearcoat_roughness){return Err(ImportError::InvalidAttribute);}
     let transparent=match j.get("alphaMode").map_or(Ok("OPAQUE"),Json::string)?{"OPAQUE"=>false,"BLEND"=>true,_=>return Err(ImportError::Unsupported)};
-    Ok(MeshStandardMaterial{name:name(j)?,color:color([base[0],base[1],base[2]]),roughness:rough,metalness:metal,emissive:color(emission),emissive_intensity:intensity,opacity:base[3],transparent,double_sided:j.get("doubleSided").map_or(Ok(false),Json::boolean)?,vertex_colors:false})
+    Ok(MeshStandardMaterial{name:name(j)?,color:color([base[0],base[1],base[2]]),roughness:rough,metalness:metal,emissive:color(emission),emissive_intensity:intensity,opacity:base[3],transparent,double_sided:j.get("doubleSided").map_or(Ok(false),Json::boolean)?,vertex_colors:false,clearcoat,clearcoat_roughness,flat_shading:false})
 }
 struct Accessor<'a>{data:&'a [u8],count:usize,stride:usize,component:usize,components:usize}
 impl Accessor<'_>{
@@ -187,7 +196,7 @@ pub fn import_glb(bytes:&[u8])->Result<Scene,ImportError>{
     if required(required(&doc,"asset")?,"version")?.string()? != "2.0"{return Err(ImportError::Unsupported);}
     require_absent(&doc,&["animations","skins","textures","images","cameras","extensions"])?;
     for e in array(&doc,"extensionsRequired")?.iter().chain(array(&doc,"extensionsUsed")?){
-        if e.string()?!="KHR_materials_emissive_strength"{return Err(ImportError::Unsupported);}
+        if !matches!(e.string()?,"KHR_materials_emissive_strength"|"KHR_materials_clearcoat"){return Err(ImportError::Unsupported);}
     }
     let bin=if json_end==bytes.len(){&[][..]}else{
         let n=u32at(bytes,json_end)? as usize;

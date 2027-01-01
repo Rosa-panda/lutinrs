@@ -489,7 +489,12 @@ impl LatheGeometry{
         let full=phi_length==TAU;
         for (j,&p) in points.iter().enumerate(){
             let before=if j==0{p}else{points[j-1]};let after=if j+1==points.len(){p}else{points[j+1]};
-            let n=Vector3::new(after.y-before.y,before.x-after.x,0.0).normalized();
+            // Average unit section normals, not the length-weighted chord.
+            // A long horizontal cap beside short curved wall segments must not
+            // overwhelm the wall normal and invert its lighting near the join.
+            let prev=Vector3::new(p.y-before.y,before.x-p.x,0.0).normalized();
+            let next=Vector3::new(after.y-p.y,p.x-after.x,0.0).normalized();
+            let n=(prev+next).normalized();
             if n==Vector3::ZERO{return Err(GeometryError::InvalidParameter);}
             for i in 0..=segments{
                 let u=i as f32/segments as f32;

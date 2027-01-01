@@ -75,7 +75,7 @@ fn material_reference()->Scene {
 }
 fn desk_study()->Result<Scene,Box<dyn Error>>{
     let mut scene=Scene::new();
-    let jade=tinted("ceramic",0x3f8a84);
+    let jade=MeshPhysicalMaterial{base:tinted("ceramic",0x3f8a84),clearcoat:0.7,clearcoat_roughness:0.18};
     let brass=MeshStandardMaterial{name:"brass".into(),color:Color::hex(0xc99845),metalness:0.8,roughness:0.38,..Default::default()};
     let mut profile=lutinrs_three::Path::new();
     profile.move_to(0.0,0.0).line_to(0.44,0.0)
@@ -104,6 +104,12 @@ fn desk_study()->Result<Scene,Box<dyn Error>>{
         instance.name=format!("bead_{i}");instance.position.set(-0.38+i as f32*0.19,0.10,0.35);
     }
     scene.add(beads);
+    // A small tinted translucent orb shows the sorted alpha path.
+    let mut orb=Mesh::new(SphereGeometry::new(0.17,32,16),MeshPhysicalMaterial{
+        base:MeshStandardMaterial{name:"tinted_glass".into(),color:Color::hex(0x54a8cf),transparent:true,opacity:0.42,roughness:0.15,double_sided:true,..Default::default()},
+        clearcoat:0.8,clearcoat_roughness:0.08
+    });
+    orb.name="glass_orb".into();orb.position.set(0.52,0.17,-0.2);scene.add(orb);
     let curve=CatmullRomCurve3::try_new(vec![Vector3::new(0.0,0.25,0.0),Vector3::new(-0.4,0.75,0.12),Vector3::new(0.0,1.45,0.0),Vector3::new(0.4,0.75,-0.12)],true)?;
     let mut wire=Mesh::new(TubeGeometry::try_new(&curve,64,0.055,12,true)?,brass);
     wire.name="wire_sculpture".into();wire.position.set(1.25,0.0,0.65);scene.add(wire);
@@ -115,7 +121,10 @@ fn write_model(folder:&Path,name:&str,scene:&Scene)->Result<(),Box<dyn Error>> {
     assert_eq!(&glb[..4],b"glTF");
     std::fs::write(folder.join(format!("{name}.glb")),&glb)?;
     println!("{name}.glb: {} bytes",glb.len());
-    println!("{name} topology: {:?}",inspect_studio(&restored)?);
+    let report=inspect_studio(&restored)?;
+    println!("{name} topology: {report:?}");
+    assert_eq!(report.closed_meshes,report.meshes);
+    assert_eq!(report.topology.inverted_normal_triangles,0);
     for (label,view) in [("front",StudioView::Front),("side",StudioView::Right),("back",StudioView::Back),("isometric",StudioView::Isometric)] {
         let image=render_studio(&restored,view,256,256)?;
         assert!(image.rgb.as_chunks::<3>().0.iter().any(|p|*p != [235,235,235]));
@@ -132,7 +141,7 @@ fn write_model(folder:&Path,name:&str,scene:&Scene)->Result<(),Box<dyn Error>> {
             println!("|{line}|");
         }
     }
-    let sheet=render_four_views(&restored,512,512)?;
+    let sheet=render_four_views_with_settings(&restored,512,512,StudioSettings{antialias:true,..Default::default()})?;
     std::fs::write(folder.join(format!("{name}_studio.png")),sheet.to_png()?)?;
     Ok(())
 }

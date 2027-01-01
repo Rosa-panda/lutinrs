@@ -161,3 +161,28 @@ impl BufferGeometry {
         Ok(report)
     }
 }
+
+
+impl BufferGeometry{
+    /// Duplicate indexed corners and assign their geometric face normal.
+    /// Preserves positions, winding, UV and color values; useful for glTF flat
+    /// shading, which has no separate flat-shading material flag.
+    pub fn to_flat_shaded(&self)->Result<Self,GeometryError>{
+        self.validate()?;
+        if self.indices.len()>3_000_000{return Err(GeometryError::TooManyVertices);}
+        let mut output=Self::new();
+        for &tri in self.indices.as_chunks::<3>().0{
+            let [a,b,c]=tri.map(|i|self.positions[i as usize]);
+            let n=(b-a).cross(c-a).normalized();
+            if n==Vector3::ZERO{return Err(GeometryError::InvalidParameter);}
+            for i in tri{
+                let i=i as usize;
+                output.indices.push(output.positions.len()as u32);
+                output.positions.push(self.positions[i]);output.normals.push(n);
+                if !self.uvs.is_empty(){output.uvs.push(self.uvs[i]);}
+                if !self.colors.is_empty(){output.colors.push(self.colors[i]);}
+            }
+        }
+        Ok(output)
+    }
+}

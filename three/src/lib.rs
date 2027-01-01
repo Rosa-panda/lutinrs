@@ -21,12 +21,12 @@ mod shape;
 pub use geometry::{Bounds, BufferGeometry, GeometryError, GeometryReport};
 pub use math::{Color, Euler, Quaternion, Vector2, Vector3};
 pub use primitives::{BoxGeometry, CapsuleGeometry, CatmullRomCurve3, CircleGeometry, ConeGeometry, CylinderGeometry, DodecahedronGeometry, IcosahedronGeometry, LatheGeometry, OctahedronGeometry, PlaneGeometry, RingGeometry, RoundedBoxGeometry, SphereGeometry, TetrahedronGeometry, TorusGeometry, TorusKnotGeometry, TubeGeometry};
-pub use scene::{Group, InstancedMesh, Mesh, MeshStandardMaterial, Node, Object3D, Scene};
+pub use scene::{Group, InstancedMesh, Mesh, MeshPhysicalMaterial, MeshStandardMaterial, Node, Object3D, Scene};
 pub use glb::{export_glb, ExportError};
 pub use import::{import_glb, ImportError};
 pub use sdf::{Sdf, SdfError, FieldSample};
 pub use shape::{ExtrudeGeometry,ExtrudeOptions,Path,Shape};
-pub use studio::{inspect_studio, render_four_views, render_studio, render_studio_with_settings, StudioError, StudioImage, StudioReport, StudioSettings, StudioView};
+pub use studio::{inspect_studio, render_four_views, render_four_views_with_settings, render_studio, render_studio_with_settings, StudioError, StudioImage, StudioReport, StudioSettings, StudioView};
 
 /// Reproducible integer-based random sequence (SplitMix64).
 #[derive(Clone, Debug)]

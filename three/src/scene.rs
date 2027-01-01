@@ -16,6 +16,19 @@ impl Object3D { pub fn new() -> Self { Self::default() } }
 
 /// Metallic-roughness material data. The name is retained verbatim on GLB export.
 /// Colors are linear; `opacity` is encoded as BLEND only when transparent is true.
+/// Metallic-roughness material plus clearcoat. Uses the same underlying
+/// scene material storage so GPU and GLB consumers have one data model.
+#[derive(Clone,Debug,Default,PartialEq)]
+pub struct MeshPhysicalMaterial{
+    pub base:MeshStandardMaterial,
+    pub clearcoat:f32,
+    pub clearcoat_roughness:f32,
+}
+impl From<MeshPhysicalMaterial> for MeshStandardMaterial{
+    fn from(value:MeshPhysicalMaterial)->Self{
+        Self{clearcoat:value.clearcoat,clearcoat_roughness:value.clearcoat_roughness,..value.base}
+    }
+}
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshStandardMaterial {
     pub name: String,
@@ -28,11 +41,17 @@ pub struct MeshStandardMaterial {
     pub transparent: bool,
     pub double_sided: bool,
     pub vertex_colors: bool,
+    /// Optional clearcoat layer; the physical-material wrapper sets these.
+    pub clearcoat:f32,
+    pub clearcoat_roughness:f32,
+    /// Use geometric face normals instead of interpolated vertex normals.
+    pub flat_shading:bool,
 }
 impl Default for MeshStandardMaterial {
     fn default() -> Self {
         Self { name: String::new(), color: Color::WHITE, roughness: 1.0, metalness: 0.0,
-            emissive: Color::BLACK, emissive_intensity: 1.0, opacity: 1.0, transparent: false, double_sided: false, vertex_colors: false }
+            emissive: Color::BLACK, emissive_intensity: 1.0, opacity: 1.0, transparent: false, double_sided: false, vertex_colors: false,
+            clearcoat:0.0,clearcoat_roughness:0.0,flat_shading:false }
     }
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -42,8 +61,8 @@ pub struct Mesh {
     pub material: MeshStandardMaterial,
 }
 impl Mesh {
-    pub fn new(geometry: impl Into<BufferGeometry>, material: MeshStandardMaterial) -> Self {
-        Self { object: Object3D::new(), geometry: geometry.into(), material }
+    pub fn new(geometry: impl Into<BufferGeometry>, material: impl Into<MeshStandardMaterial>) -> Self {
+        Self { object: Object3D::new(), geometry: geometry.into(), material:material.into() }
     }
 }
 impl Deref for Mesh { type Target = Object3D; fn deref(&self)->&Object3D { &self.object } }
@@ -59,13 +78,13 @@ pub struct InstancedMesh {
     pub instances:Vec<Object3D>,
 }
 impl InstancedMesh {
-    pub fn new(geometry:impl Into<BufferGeometry>,material:MeshStandardMaterial,count:usize)->Self{
+    pub fn new(geometry:impl Into<BufferGeometry>,material:impl Into<MeshStandardMaterial>,count:usize)->Self{
         Self::try_new(geometry,material,count).expect("valid instanced mesh")
     }
     pub fn try_new(geometry:impl Into<BufferGeometry>,material:MeshStandardMaterial,count:usize)->Result<Self,GeometryError>{
         if count>100_000{return Err(GeometryError::TooManyVertices);}
         let geometry=geometry.into();geometry.validate()?;
-        Ok(Self{object:Object3D::new(),geometry,material,instances:vec![Object3D::new();count]})
+        Ok(Self{object:Object3D::new(),geometry,material:material.into(),instances:vec![Object3D::new();count]})
     }
     /// Edit local TRS directly instead of supplying a JavaScript Matrix4.
     pub fn instance_mut(&mut self,index:usize)->Option<&mut Object3D>{self.instances.get_mut(index)}

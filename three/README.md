@@ -41,7 +41,8 @@ let glb = export_glb(&scene)?;
 - `MeshStandardMaterial` linear colors, roughness, metalness, emissive,
   transparency, vertex-color and double-sided flags. GLB exporter retains names,
   hierarchy, TRS, normal, UV and enabled linear vertex colors, deduplicates
-  equal materials and writes aligned little-endian typed accessors. No external
+  equal materials and writes aligned little-endian typed accessors. Clearcoat
+  uses KHR_materials_clearcoat; flat shading exports duplicated face normals. No external
   URLs or file access. For unusual non-unit custom normals, export rejects the
   invalid attribute; normalize first. Only `export_glb` returns bytes; write to a
   path using std yourself.
@@ -66,7 +67,8 @@ let glb = export_glb(&scene)?;
 - Studio: `render_studio(&scene, StudioView::Isometric, 256, 256)` returns
   an sRGB RGB image with depth testing, hierarchical TRS, metallic-roughness
   direct lighting (GGX/Smith/Schlick) with key/fill plus hemispheric ambience,
-  and PNG/PPM encoding (PNG uses stored DEFLATE blocks). Transparent materials are rejected; no IBL, physical shadow casting or full Bevy parity. A soft screen-space contact footprint is on by default, and can be disabled with StudioSettings.
+  and PNG/PPM encoding (PNG uses stored DEFLATE blocks). Clearcoat, flat shading and sorted alpha layers are supported; alpha is display-linear compositing, not physical refraction. No IBL, physical shadow casting or full Bevy parity. A soft screen-space contact footprint is on by default, and can be disabled with StudioSettings; optional 2×2 supersampling resolves into
+  linear-display color and is enabled for the examples' contact sheets.
 - Consumer example: `cargo run -p lutinrs-three --example model -- model-output`.
   Writes original procedural fox and seeded tree GLBs using smooth implicit
   geometry for body/roots/canopy and four actual PNG views each;
@@ -91,7 +93,7 @@ original Rust, not a translation of third-party source.
 
 Additional primitive options (partial arcs, box/plane subdivisions),
 arbitrary holed/concave bevel, perspective cameras/lights,
-clearcoat/transparency, exact arbitrary mesh booleans remain subsequent milestones; they are not exposed as
+physical transmission, exact arbitrary mesh booleans remain subsequent milestones; they are not exposed as
 placeholder APIs. No platform runtime support is claimed by this source alone.
 
 PNG container conventions follow https://www.w3.org/TR/png/ and zlib stored

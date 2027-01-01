@@ -128,9 +128,9 @@ fn studio_errors_and_empty_scene() {
     assert_eq!(render_studio(&scene,StudioView::Front,0,10),Err(StudioError::InvalidSize));
     assert_eq!(render_studio(&scene,StudioView::Front,8,8).unwrap().rgb,vec![235;8*8*3]);
     let mut scene=Scene::new();
-    let transparent=MeshStandardMaterial {transparent:true,..Default::default()};
+    let transparent=MeshStandardMaterial {transparent:true,opacity:0.0,..Default::default()};
     scene.add(Mesh::new(BoxGeometry::default(),transparent));
-    assert_eq!(render_studio(&scene,StudioView::Front,8,8),Err(StudioError::UnsupportedMaterial));
+    assert_eq!(render_studio(&scene,StudioView::Front,8,8).unwrap().rgb,vec![235;8*8*3]);
 }
 
 #[test]
@@ -275,7 +275,7 @@ fn studio_roughness_and_metalness_affect_pixels(){
 fn studio_contact_shadow_can_be_disabled(){
     let mut scene=Scene::new();scene.add(Mesh::new(SphereGeometry::new(1.0,16,8),MeshStandardMaterial::default()));
     let grounded=render_studio(&scene,StudioView::Front,96,96).unwrap();
-    let flat=render_studio_with_settings(&scene,StudioView::Front,96,96,StudioSettings{contact_shadow:false}).unwrap();
+    let flat=render_studio_with_settings(&scene,StudioView::Front,96,96,StudioSettings{contact_shadow:false,..Default::default()}).unwrap();
     assert_ne!(grounded,flat);
     assert_eq!(render_studio(&scene,StudioView::Top,96,96).unwrap(),render_studio_with_settings(&scene,StudioView::Top,96,96,StudioSettings{contact_shadow:false}).unwrap());
 }
@@ -348,4 +348,49 @@ fn shared_instances_export_once_and_render_like_expanded_meshes(){
     let imported=import_glb(&bytes).unwrap();
     assert_eq!(render_four_views(&scene,64,64).unwrap(),render_four_views(&imported,64,64).unwrap());
     assert!(scene.find_named_mut("seeds").unwrap().as_instanced_mut().is_some());
+}
+
+#[test]
+fn transparent_layers_depth_sort_and_opaque_occlusion(){
+    let mut scene=Scene::new();
+    let mut red=Mesh::new(PlaneGeometry::default(),MeshStandardMaterial{color:Color::hex(0xff0000),transparent:true,opacity:0.5,..Default::default()});
+    red.position.z=1.0;
+    let mut blue=Mesh::new(PlaneGeometry::default(),MeshStandardMaterial{color:Color::hex(0x0000ff),transparent:true,opacity:0.5,..Default::default()});
+    blue.position.z=0.5;
+    scene.add(red);scene.add(blue);
+    let first=render_studio(&scene,StudioView::Front,64,64).unwrap();
+    scene.children.reverse();
+    assert_eq!(first,render_studio(&scene,StudioView::Front,64,64).unwrap());
+    let mut blocker=Mesh::new(PlaneGeometry::default(),MeshStandardMaterial{color:Color::hex(0x00ff00),..Default::default()});
+    blocker.position.z=2.0;
+    scene.add(blocker);
+    let blocked=render_studio(&scene,StudioView::Front,64,64).unwrap();
+    let center=(32*64+32)*3;
+    assert!(blocked.rgb[center+1]>blocked.rgb[center]&&blocked.rgb[center+1]>blocked.rgb[center+2]);
+    assert_ne!(first.rgb[center..center+3],blocked.rgb[center..center+3]);
+}
+#[test]
+fn clearcoat_and_flat_shading_survive_glb(){
+    let mut scene=Scene::new();
+    let mat=MeshPhysicalMaterial{base:MeshStandardMaterial{color:Color::hex(0xa44819),flat_shading:true,..Default::default()},clearcoat:0.8,clearcoat_roughness:0.12};
+    scene.add(Mesh::new(SphereGeometry::new(1.0,16,8),mat));
+    let exported=export_glb(&scene).unwrap();
+    let restored=import_glb(&exported).unwrap();
+    let Node::Mesh(m)=&restored.children[0]else{panic!("mesh expected")};
+    assert_eq!(m.material.clearcoat,0.8);assert_eq!(m.material.clearcoat_roughness,0.12);
+    assert_eq!(m.geometry.positions.len(),m.geometry.indices.len());
+    for n in m.geometry.normals.as_chunks::<3>().0{assert_eq!(n[0],n[1]);assert_eq!(n[1],n[2]);}
+    assert!(m.geometry.topology_report().unwrap().is_closed());
+    assert!(render_studio(&restored,StudioView::Front,32,32).is_ok());
+}
+
+#[test]
+fn optional_supersampling_preserves_output_dimensions(){
+    let mut scene=Scene::new();
+    let mut mesh=Mesh::new(BoxGeometry::default(),MeshStandardMaterial::default());
+    mesh.rotation.set(0.21,0.34,0.41);scene.add(mesh);
+    let plain=render_studio(&scene,StudioView::Front,64,64).unwrap();
+    let aa=render_studio_with_settings(&scene,StudioView::Front,64,64,StudioSettings{antialias:true,..Default::default()}).unwrap();
+    assert_eq!((aa.width,aa.height),(64,64));assert_ne!(aa,plain);
+    assert_eq!(render_four_views_with_settings(&scene,32,32,StudioSettings{antialias:true,..Default::default()}).unwrap().rgb.len(),64*64*3);
 }

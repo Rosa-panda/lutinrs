@@ -48,6 +48,7 @@ struct Writer {
     material_ids:HashMap<String,usize>,
     json_bytes:usize,
     emissive_strength:bool,
+    clearcoat:bool,
 }
 impl Writer {
     fn check_bytes(&self, add:usize)->Result<(),ExportError> {
@@ -92,16 +93,21 @@ impl Writer {
     }
     fn material(&mut self,m:&MeshStandardMaterial)->Result<usize,ExportError> {
         if !m.color.to_array().into_iter().all(unit) || !m.emissive.to_array().into_iter().all(unit)
-            || !unit(m.roughness) || !unit(m.metalness) || !unit(m.opacity) || !m.emissive_intensity.is_finite() || m.emissive_intensity<0.0 {
+            || !unit(m.roughness) || !unit(m.metalness) || !unit(m.opacity) || !unit(m.clearcoat) || !unit(m.clearcoat_roughness) || !m.emissive_intensity.is_finite() || m.emissive_intensity<0.0 {
             return Err(ExportError::InvalidMaterial);
         }
         if m.name.len()>1024*1024 {return Err(ExportError::TooLarge);}
         let mut emissive=m.emissive.to_array();
-        let mut ext=String::new();
+        let mut extensions=Vec::new();
         if m.emissive_intensity>1.0 {
-            ext=format!(",\"extensions\":{{\"KHR_materials_emissive_strength\":{{\"emissiveStrength\":{}}}}}",m.emissive_intensity);
+            extensions.push(format!("\"KHR_materials_emissive_strength\":{{\"emissiveStrength\":{}}}",m.emissive_intensity));
             self.emissive_strength=true;
         } else {for c in &mut emissive {*c*=m.emissive_intensity;}}
+        if m.clearcoat>0.0||m.clearcoat_roughness>0.0{
+            extensions.push(format!("\"KHR_materials_clearcoat\":{{\"clearcoatFactor\":{},\"clearcoatRoughnessFactor\":{}}}",m.clearcoat,m.clearcoat_roughness));
+            self.clearcoat=true;
+        }
+        let ext=if extensions.is_empty(){String::new()}else{format!(",\"extensions\":{{{}}}",extensions.join(","))};
         let mode=if m.transparent {"BLEND"} else {"OPAQUE"};
         let c=m.color;
         let json=format!("{{\"name\":{},\"pbrMetallicRoughness\":{{\"baseColorFactor\":{},\"metallicFactor\":{},\"roughnessFactor\":{}}},\"emissiveFactor\":{},\"alphaMode\":\"{mode}\",\"doubleSided\":{}{ext}}}",quote(&m.name),nums(&[c.r,c.g,c.b,m.opacity]),m.metalness,m.roughness,nums(&emissive),m.double_sided);
@@ -136,6 +142,8 @@ impl Writer {
     fn mesh(&mut self,name:&str,geometry:&BufferGeometry,mat:&MeshStandardMaterial)->Result<usize,ExportError> {
         if name.len()>1024*1024{return Err(ExportError::TooLarge);}
         let material=self.material(mat)?;
+        let flat;
+        let geometry=if mat.flat_shading{flat=geometry.to_flat_shaded()?;&flat}else{geometry};
         let (attrs,indices)=self.geometry(geometry,mat)?;
         let i=self.meshes.len();
         let json=format!("{{\"name\":{},\"primitives\":[{{\"attributes\":{{{attrs}}},\"indices\":{indices},\"material\":{material},\"mode\":4}}]}}",quote(name));
@@ -198,7 +206,10 @@ pub fn export_glb(scene:&Scene)->Result<Vec<u8>,ExportError> {
         json.push_str(&format!(",\"materials\":[{}]",w.materials.join(",")));
     }
     if !w.bin.is_empty(){json.push_str(&format!(",\"buffers\":[{{\"byteLength\":{}}}]",w.bin.len()));}
-    if w.emissive_strength{json.push_str(",\"extensionsUsed\":[\"KHR_materials_emissive_strength\"]");}
+    let mut extensions=Vec::new();
+    if w.emissive_strength{extensions.push("\"KHR_materials_emissive_strength\"");}
+    if w.clearcoat{extensions.push("\"KHR_materials_clearcoat\"");}
+    if !extensions.is_empty(){json.push_str(&format!(",\"extensionsUsed\":[{}]",extensions.join(",")));}
     json.push('}');
     let mut j=json.into_bytes();
     while !j.len().is_multiple_of(4){j.push(b' ');}
