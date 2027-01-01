@@ -10,10 +10,10 @@ build = "build.rs"
 crate-type = ["cdylib"]
 
 [build-dependencies]
-lutin-android-bridge = { path = "../.." }
+lutin-android-bridge = { path = "../..", default-features = false }
 
 [target.'cfg(target_os = "android")'.dependencies]
-lutin-android-bridge = { path = "../.." }
+lutin-android-bridge = { path = "../..", default-features = false, features = ["media-codec", "camera", "vulkan", "telecom", "net-tools"] }
 android-activity = { version = "0.6.2", features = ["native-activity"] }
 android_logger = "0.15"
 log = "0.4"

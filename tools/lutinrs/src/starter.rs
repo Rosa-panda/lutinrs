@@ -63,14 +63,16 @@ pub fn create(
             }
         }
     };
-    // A checkout with per-capability features gets the ones a starter app had
-    // before they were split out. A pinned commit may predate the names.
-    let features = if rev.is_none() && fs::read_to_string(format!("{library}/Cargo.toml"))
-        .is_ok_and(|toml| toml.lines().any(|line| line.starts_with("body-review = ")))
-    {
-        r#", features = ["ui", "network", "audio", "camera", "graphics", "telecom", "body-review"]"#
-    } else {
+    // The starter uses only ui. An offline pin can predate the feature split;
+    // use that revision's defaults rather than guessing its available names.
+    let features = if rev.is_some() {
         ""
+    } else if fs::read_to_string(format!("{library}/Cargo.toml"))
+        .is_ok_and(|toml| toml.lines().any(|line| line.starts_with("ui = ")))
+    {
+        r#", default-features = false, features = ["ui"]"#
+    } else {
+        ", default-features = false"
     };
     let fill = |text: &str| {
         text.replace("@NAME@", name).replace("@PACKAGE@", &id).replace("@SOURCE@", &source).replace("@LIBRARY@", &library)

@@ -8,10 +8,7 @@ type Raw = *mut c_void;
 use std::{
     cell::RefCell,
     net::IpAddr,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Mutex,
-    },
+    sync::{atomic::Ordering, Mutex},
 };
 #[path = "android_tls.rs"]
 mod tls;

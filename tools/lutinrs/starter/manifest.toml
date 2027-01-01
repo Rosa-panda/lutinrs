@@ -8,9 +8,8 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-# Capabilities are Cargo features; list only what the app uses. Also available:
-# "media-codec", "vulkan", "net-tools", "vpn", "root" (docs/capabilities.md says what each needs).
-lutin-android-bridge = { @SOURCE@, default-features = false@FEATURES@ }
+# Add capabilities to features as needed (see `cargo api <name>`).
+lutin-android-bridge = { @SOURCE@@FEATURES@ }
 
 # The APK is a debug build; without optimization, computation is over ten times slower.
 [profile.dev]

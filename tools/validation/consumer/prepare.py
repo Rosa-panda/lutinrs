@@ -66,4 +66,13 @@ for module in ("device.rs", "media.rs"):
     shutil.copyfile(Path(__file__).with_name(module), app.with_name(module))
 shutil.copyfile(root / "examples/runnable/src/avc_bt709_container.inc",
                 app.with_name("avc_bt709_container.inc"))
+# Only this fixture adds media; the generated callback app stays core-only.
+manifest = app.parents[1] / "Cargo.toml"
+toml = manifest.read_text(encoding="utf-8")
+target = "[target.'cfg(target_os = \"android\")'.dependencies]"
+before, section = toml.split(target)
+if section.count("default-features = false") != 1:
+    raise ValueError("expected one Android bridge dependency")
+section = section.replace("default-features = false", 'default-features = false, features = ["media-codec"]')
+manifest.write_text(before + target + section, encoding="utf-8")
 app.write_text(source, encoding="utf-8")

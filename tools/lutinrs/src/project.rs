@@ -86,11 +86,18 @@ pub fn create(
         return Err("starter template layout changed; update the generator".into());
     }
     let pin = format!("git = \"https://github.com/Rosa-panda/lutinrs.git\", rev = \"{rev}\"");
-    let manifest = MANIFEST
+    // The callback starter uses only the core. Do not propagate the runnable
+    // fixture's optional capabilities into either role of a pinned dependency.
+    let dependency = format!("lutin-android-bridge = {{ {pin}, default-features = false }}");
+    let mut manifest = String::new();
+    for line in MANIFEST.lines() {
+        manifest.push_str(if line.starts_with("lutin-android-bridge = ") { &dependency } else { line });
+        manifest.push('\n');
+    }
+    let manifest = manifest
         .replace("lutinrs-runnable-demo", name)
         .replace("LutinRS callback demo", name)
-        .replace(OLD_ID, id)
-        .replace("path = \"../..\"", &pin);
+        .replace(OLD_ID, id);
     let (manifest, host_source, host_name) = match host {
         ActivityHost::AndroidActivity => (manifest, EXISTING_HOST, "android-activity host"),
         ActivityHost::DirectNative => (

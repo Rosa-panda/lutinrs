@@ -8,10 +8,8 @@ license = "MIT"
 description = "Rust bridge for Android framework callbacks"
 
 [features]
-# Features by capability (docs/architecture.md section 5). During the move every
-# capability stays in the default set, so existing builds keep everything; the
-# default shrinks to ui, network and audio once every feature gates its code.
-default = ["ui", "network", "audio", "media-codec", "camera", "graphics", "vulkan", "net-tools", "vpn", "root", "telecom", "body-review"]
+# Each optional capability is independently selectable (docs/architecture.md §5).
+default = ["ui", "network", "audio"]
 ui = []
 network = []
 audio = []

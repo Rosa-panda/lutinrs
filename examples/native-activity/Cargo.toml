@@ -14,7 +14,7 @@ unmanaged-lifecycle-fixture = []
 invalid-bootstrap-fixture = []
 
 [target.'cfg(target_os = "android")'.dependencies]
-lutin-android-bridge = { path = "../.." }
+lutin-android-bridge = { path = "../..", default-features = false, features = ["graphics"] }
 
 [package.metadata.android]
 package = "dev.lutinrs.nativecore"

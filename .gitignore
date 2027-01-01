@@ -1,3 +1,4 @@
 /target/
 /examples/runnable/target/
+/examples/native-activity/target/
 *.apk
