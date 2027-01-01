@@ -15,7 +15,7 @@ pub struct AppInfo {
     pub version_name: Option<String>,
     pub version_code: i64,
     pub target_sdk: i32,
-    /// Built for debugging, like every package from `cargo lutinrs apk`.
+    /// Built for debugging, like a package from `cargo lutinrs apk` without `--release`.
     pub debuggable: bool,
 }
 
