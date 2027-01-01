@@ -38,7 +38,17 @@ Everything above `android_client.rs` runs on the host in
 - TLS verification is the platform's, with HTTPS host name checks. It is
   never relaxed.
 
+- A TLS read that fails with `BAD_DECRYPT` or `BAD_RECORD_MAC` means the
+  encrypted bytes changed on the way to the device (a proxy, a tunnel, the
+  link). Flipping one bit in a relay reproduces it. The damaged record is
+  never delivered; the client reconnects and resumes like any other break.
+
 ## Device checks (Android 15)
+
+All seven passed on the API 35 x86_64 emulator on 2027-01-01, with local and
+public servers; no physical device yet. For a repeatable run, serve a file
+from the computer (`10.0.2.2` on the emulator, `adb reverse` on a phone) and
+cut the connection in the server instead of depending on a distant host.
 
 Use an app with `INTERNET`. Run each on a worker thread and print the
 `Display` of any error.

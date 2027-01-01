@@ -597,8 +597,8 @@ pub(crate) fn redirect_target(current: &str, location: &str) -> Option<String> {
         location.to_owned()
     } else if let Some(rest) = location.strip_prefix("//") {
         format!("{scheme}://{rest}")
-    } else if location.contains("://") || location.split(['/', '?']).next().is_some_and(|first| first.contains(':')) {
-        return None; // another scheme, such as intent: or javascript:
+    } else if location.split(['/', '?']).next().is_some_and(|first| first.contains(':')) {
+        return None; // another scheme, such as intent: or javascript:, not a URL in the query
     } else if location.starts_with('?') {
         format!("{origin}{path}{location}")
     } else {
@@ -772,6 +772,7 @@ mod tests {
         assert_eq!(redirect_target(base, "/a/./b/../c/..").as_deref(), Some("https://example.com:8443/a/"));
         assert_eq!(redirect_target(base, "../../../../x").as_deref(), Some("https://example.com:8443/x"));
         assert_eq!(redirect_target(base, "/p?next=../q").as_deref(), Some("https://example.com:8443/p?next=../q"));
+        assert_eq!(redirect_target(base, "/p?next=https://a.example/").as_deref(), Some("https://example.com:8443/p?next=https://a.example/"));
         // A non-ASCII Location must not panic; it is not a valid URL here.
         assert_eq!(redirect_target(base, "hé://x"), None);
         assert_eq!(redirect_target(base, "é"), None);
