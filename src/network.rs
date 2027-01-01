@@ -5,16 +5,21 @@
 //! `android.permission.ACCESS_WIFI_STATE` for Wi-Fi metrics, and
 //! `android.permission.INTERNET` for TLS and HTTPS. No location permission is requested.
 //! [`traffic`] reads byte counters without these permissions or a packet capture.
-//! [`check_https`] uses GET; only [`post_https`] sends an app-supplied body.
+//! HTTPS and traffic counters work from `rust_native_activity!` without `ui`.
+//! Activity-bound queries and subscriptions also need the `ui` feature.
 //!
 //! ```
+//! # #[cfg(feature = "ui")]
+//! # mod example {
 //! use lutin_android_bridge::{network, ui::Ui};
 //! fn start(ui: &Ui) -> network::Result<network::NetworkWatch> {
 //!     let watch = network::register_default_network_callback(ui)?;
 //!     if let Some(link) = network::active_network(ui)? { println!("{:?}", link.dns); }
 //!     Ok(watch)
 //! }
+//! # }
 //! ```
+#[cfg(feature = "ui")]
 use crate::ui::Ui;
 use std::{
     net::IpAddr,
@@ -75,7 +80,7 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NoActivity => {
-                f.write_str("Use an Android ui_app! after Activity initialization")
+                f.write_str("Use rust_native_activity! or ui_app! after Activity initialization")
             }
             #[allow(deprecated)]
             Self::Unsupported => f.write_str("Old name of NoActivity; match network::Error::NoActivity"),
@@ -209,11 +214,13 @@ pub struct NetworkInfo {
 /// ```
 #[doc(alias = "current")]
 #[doc(alias = "getActiveNetwork")]
+#[cfg(feature = "ui")]
 pub fn active_network(ui: &Ui<'_>) -> Result<Option<NetworkInfo>> {
     ui.0.network_current()
 }
 /// Renamed to [`active_network`].
 #[deprecated(note = "renamed to network::active_network")]
+#[cfg(feature = "ui")]
 pub fn current(ui: &Ui<'_>) -> Result<Option<NetworkInfo>> {
     active_network(ui)
 }
@@ -233,6 +240,7 @@ pub fn current(ui: &Ui<'_>) -> Result<Option<NetworkInfo>> {
 /// ```
 #[doc(alias = "tethering")]
 #[doc(alias = "hotspot")]
+#[cfg(feature = "ui")]
 pub fn shared_interfaces(ui: &Ui<'_>) -> Result<Vec<String>> {
     ui.0.network_shared()
 }
@@ -268,11 +276,13 @@ impl NetworkWatch {
 /// ```
 #[doc(alias = "watch")]
 #[doc(alias = "registerDefaultNetworkCallback")]
+#[cfg(feature = "ui")]
 pub fn register_default_network_callback(ui: &Ui<'_>) -> Result<NetworkWatch> {
     ui.0.network_watch()
 }
 /// Renamed to [`register_default_network_callback`].
 #[deprecated(note = "renamed to network::register_default_network_callback")]
+#[cfg(feature = "ui")]
 pub fn watch(ui: &Ui<'_>) -> Result<NetworkWatch> {
     register_default_network_callback(ui)
 }

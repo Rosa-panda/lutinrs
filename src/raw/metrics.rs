@@ -72,6 +72,7 @@ impl<'thread> Env<'thread> {
     // The same metrics object supplies both Android's nonlinear SP
     // conversion and the logical DIP density. No cached configuration or
     // independent resource lookup is used for the ratio.
+    #[cfg(all(feature = "ui", target_os = "android"))]
     pub(crate) unsafe fn app_sp_to_dp(
         &self, context: NonNull<c_void>, sp: f32,
     ) -> Result<Option<f32>, Error> {
@@ -138,10 +139,12 @@ impl<'thread> Env<'thread> {
     }
 }
 
+#[cfg(any(test, all(feature = "ui", target_os = "android")))]
 fn valid_text_dimension(value: f32) -> bool {
     value.is_finite() && value >= 0.0
 }
 
+#[cfg(any(test, all(feature = "ui", target_os = "android")))]
 fn text_pixels_to_dp(pixels: f32, density: f32) -> Option<f32> {
     if !valid_text_dimension(pixels) || !density.is_finite() || density <= 0.0 {
         return None;

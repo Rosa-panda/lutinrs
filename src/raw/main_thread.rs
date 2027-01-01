@@ -183,6 +183,7 @@ impl<'thread> Env<'thread> {
 impl<'env, 'thread> MainThread<'env, 'thread> {
     /// Without the Looper proof, only for services Android documents as usable
     /// from any thread, such as NotificationManager. Never pass it a View.
+    #[cfg(feature = "ui")]
     pub(crate) fn unchecked(env: &'env Env<'thread>) -> Self {
         Self { env }
     }

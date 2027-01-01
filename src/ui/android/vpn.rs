@@ -25,8 +25,6 @@ use std::{
 mod apps;
 #[path = "vpn_builder.rs"]
 mod builder;
-#[path = "vpn_jni.rs"]
-mod jni;
 #[path = "vpn_notification.rs"]
 mod notification;
 const VPN: &CStr = c"android/net/VpnService";

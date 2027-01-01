@@ -4,6 +4,7 @@ use super::super::{
     Env, Error, JValue, LocalClass, LocalInstance, NativeMethod, OwnedRef, Vm, VmGlobalInstance,
 };
 use super::{
+    framework::{flag, int, null, obj, Global, Jni, Obj, VM},
     calls::{copy_string, method_id, object_no_args},
     intent::new_key,
     AppBackRegistration, RetainedMainHandler, ToastLength,
@@ -21,12 +22,9 @@ use std::{
     cell::{Cell, RefCell},
     path::{Path, PathBuf},
     rc::{Rc, Weak},
-    sync::OnceLock,
     time::Duration,
 };
 
-type Obj = NonNull<c_void>;
-type Global = VmGlobalInstance<'static, 'static>;
 type Result<T> = std::result::Result<T, Error>;
 const VIEW: &CStr = c"android/view/View";
 const TEXT: &CStr = c"android/widget/TextView";
@@ -35,22 +33,6 @@ const WINDOW: &CStr = c"android/view/Window";
 const LINEAR: &CStr = c"android/widget/LinearLayout";
 const FRAME: &CStr = c"android/widget/FrameLayout";
 const DRAWABLE: &CStr = c"android/graphics/drawable/GradientDrawable";
-fn int(int: i32) -> JValue {
-    JValue { int }
-}
-fn obj(p: Obj) -> JValue {
-    JValue { object: p.as_ptr() }
-}
-fn null() -> JValue {
-    JValue {
-        object: ptr::null_mut(),
-    }
-}
-fn flag(v: bool) -> JValue {
-    JValue {
-        boolean: u8::from(v),
-    }
-}
 fn float(float: f32) -> JValue {
     JValue { float }
 }
@@ -68,64 +50,7 @@ fn report(env: &Env<'_>, error: &dyn core::fmt::Debug) {
     }
 }
 
-// Only fixed descriptors and corresponding argument arrays from this module
-// are passed to these private JNI call sites. Each returned local is scoped.
-struct Jni<'a, 't>(&'a Env<'t>);
 impl<'a, 't> Jni<'a, 't> {
-    fn construct(&self, name: &CStr, sig: &CStr, args: &[JValue]) -> Result<OwnedRef<'a, 't>> {
-        let env = self.0;
-        let class = env.find_class(name)?;
-        let ctor = method_id(env, &class, c"<init>", sig, "UI constructor")?;
-        self.construct_resolved(&class, ctor, args)
-    }
-    // The caller retains the matching class and fixed constructor descriptor.
-    fn construct_resolved(&self, class: &LocalClass<'a, 't>, ctor: Obj, args: &[JValue]) -> Result<OwnedRef<'a, 't>> {
-        let env = self.0;
-        let table = env.ready_table()?;
-        // SAFETY: exact constructor resolved on this local class, packed JNI args.
-        unsafe {
-            let call = addr_of!((*table).new_object_a)
-                .read()
-                .ok_or(Error::MissingFunction("NewObjectA"))?;
-            let delete = addr_of!((*table).delete_local_ref)
-                .read()
-                .ok_or(Error::MissingFunction("DeleteLocalRef"))?;
-            let p = call(
-                env.ptr.as_ptr(),
-                class.0.ptr.as_ptr(),
-                ctor.as_ptr(),
-                args.as_ptr(),
-            );
-            env.owned_ref(p, delete, "UI constructor")
-        }
-    }
-    fn void(&self, p: Obj, class: &CStr, name: &CStr, sig: &CStr, args: &[JValue]) -> Result<()> {
-        let env = self.0;
-        let class = env.find_class(class)?;
-        let method = method_id(env, &class, name, sig, "UI method")?;
-        self.call_resolved_void(p, method, args)
-    }
-    // Only used with live class references and fixed SDK method signatures.
-    // The caller supplies a matching receiver and argument array.
-    fn call_resolved_void(&self, p: Obj, method: Obj, args: &[JValue]) -> Result<()> {
-        let env = self.0;
-        let table = env.ready_table()?;
-        // SAFETY: all receivers are live instances of the named framework type.
-        unsafe {
-            let call = addr_of!((*table).call_void_method_a)
-                .read()
-                .ok_or(Error::MissingFunction("CallVoidMethodA"))?;
-            call(env.ptr.as_ptr(), p.as_ptr(), method.as_ptr(), args.as_ptr());
-        }
-        if env.exception_pending()? {
-            return Err(Error::PendingException);
-        }
-        Ok(())
-    }
-    fn object(&self, p: Obj, class: &CStr, name: &CStr, sig: &CStr) -> Result<OwnedRef<'a, 't>> {
-        let ty = self.0.find_class(class)?;
-        unsafe { object_no_args(self.0, p, &ty, name, sig, "UI object getter") }
-    }
     fn string(&self, p: Obj, name: &CStr, text: &str) -> Result<()> {
         let value = new_key(self.0, text)?;
         self.void(
@@ -473,8 +398,8 @@ mod remote;
 #[path = "results.rs"]
 mod results;
 #[cfg(feature = "network")]
-#[path = "../../network/android.rs"]
-pub(super) mod network;
+#[path = "connectivity.rs"]
+mod connectivity;
 #[path = "vpn.rs"]
 mod vpn;
 #[path = "storage.rs"]
@@ -510,7 +435,6 @@ struct Screen {
 thread_local! {
     static SCREENS: RefCell<Vec<Weak<Screen>>> = const { RefCell::new(Vec::new()) };
 }
-static VM: OnceLock<Vm<'static>> = OnceLock::new();
 
 /// Run a short JNI operation on the calling thread of a `ui_app!` application.
 ///
@@ -766,11 +690,7 @@ impl<A: App + Default> NativeActivityHandler for UiHost<A> {
         saved: &[u8],
     ) -> std::result::Result<Self, NativeActivityError> {
         let env = ctx.env()?;
-        let raw = ctx.vm()?.as_raw();
-        // SAFETY: Android's one process JavaVM lives through native library use.
-        if VM.get().is_none() {
-            let _ = VM.set(unsafe { Vm::from_raw(raw) }?);
-        }
+        // The NativeActivity bootstrap installs the process VM before create.
         let vm = VM.get().ok_or(NativeActivityError::AppRejected)?;
         let state =
             Screen::create::<A>(&env, ctx.activity()?, vm).inspect_err(|e| report(&env, e))?;

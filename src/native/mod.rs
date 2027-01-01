@@ -11,7 +11,7 @@ pub use saved_state::NativeSavedState;
 mod atomic_file;
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
 pub use atomic_file::{rename_noreplace, open_directory_beneath, open_regular, open_regular_beneath, AnchoredDirectory};
-#[cfg(target_os = "android")]
+#[cfg(all(feature = "ui", target_os = "android"))]
 pub(crate) use atomic_file::private_snapshot;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 #[allow(deprecated)]
@@ -37,9 +37,12 @@ pub use file_volume::{AppFileAllocation, AppFileAllocationLimitExceeded, AppFile
 mod pipe_occupancy;
 #[cfg(any(target_os = "android", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64", target_arch = "x86"))))]
 pub use pipe_occupancy::{request_pipe_capacity, PipeOccupancy, MAX_APP_PIPE_CAPACITY_REQUEST};
-#[cfg(any(target_os = "android", target_os = "linux"))]
+#[cfg(any(
+    all(target_os = "android", feature = "ui"),
+    all(feature = "body-review", any(target_os = "android", target_os = "linux")),
+))]
 mod peer_credentials;
-#[cfg(target_os = "android")]
+#[cfg(all(target_os = "android", feature = "ui"))]
 pub(crate) use peer_credentials::peer_uid;
 #[cfg(all(feature = "body-review", any(target_os = "android", target_os = "linux")))]
 pub mod body_review;

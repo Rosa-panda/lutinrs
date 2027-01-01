@@ -243,6 +243,7 @@ pub use camera_concurrency::{CameraPairAdvertisement, CameraPairQueryError};
 pub use telecom_features::{DeviceTelecomFeatures, TelecomFeatureState};
 #[path = "documents.rs"]
 mod documents;
+#[cfg(feature = "ui")]
 pub(crate) use documents::{valid_create_document_mime, valid_document_name};
 mod document_tree;
 mod document_tree_children;
@@ -604,10 +605,10 @@ pub use java_shared_memory::JavaSharedMemoryError;
 mod java_bitmap;
 #[cfg(target_os = "android")]
 pub use java_bitmap::{AppBitmapError, AppBitmapRgbaRows, AppBitmapRgbaRowsMut};
-#[cfg(target_os = "android")]
+#[cfg(all(feature = "ui", target_os = "android"))]
 pub use widgets::caption_bitmap::{CaptionBitmap, CaptionError, CaptionStyle};
 // Exercise the size limits on the host without the Android JNI adapter.
-#[cfg(all(test, not(target_os = "android")))]
+#[cfg(all(feature = "ui", test, not(target_os = "android")))]
 #[path = "../ui/android/caption_bitmap.rs"]
 mod caption_bitmap;
 #[cfg(target_os = "android")]
@@ -635,19 +636,28 @@ pub use java_surface_texture::SurfaceTexture;
 #[allow(deprecated)]
 pub use java_surface_texture::AppSurfaceTextureProducer;
 
-#[cfg(any(target_os = "android", test))]
+#[cfg(all(target_os = "android", any(feature = "ui", feature = "network")))]
+#[path = "framework.rs"]
+mod framework;
+#[cfg(all(target_os = "android", any(feature = "ui", feature = "network")))]
+pub(crate) use framework::VM as PROCESS_VM;
+#[cfg(all(target_os = "android", feature = "network"))]
+#[path = "../network/android.rs"]
+mod network;
+#[cfg(all(target_os = "android", feature = "network"))]
+pub(crate) use network::{inspect_tls, tls_engine};
+
+#[cfg(all(feature = "ui", any(target_os = "android", test)))]
 #[path = "../ui/android/row_layout.rs"]
 mod widget_row_layout;
-#[cfg(any(target_os = "android", test))]
+#[cfg(all(feature = "ui", any(target_os = "android", test)))]
 #[path = "../ui/android/list_count.rs"]
 mod widget_list_count;
-#[cfg(target_os = "android")]
+#[cfg(all(feature = "ui", target_os = "android"))]
 #[path = "../ui/android/widgets.rs"]
 mod widgets;
-#[cfg(all(target_os = "android", feature = "network"))]
-pub(crate) use widgets::network::{inspect_tls, tls_engine};
-#[cfg(target_os = "android")]
+#[cfg(all(feature = "ui", target_os = "android"))]
 pub use widgets::with_ui_env;
-#[cfg(target_os = "android")]
+#[cfg(all(feature = "ui", target_os = "android"))]
 #[doc(hidden)]
 pub use widgets::UiHost;

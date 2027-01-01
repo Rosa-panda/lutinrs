@@ -2,7 +2,7 @@
 //! called by AI assistants, for new devices (floor: devices shipping Android
 //! 15 with kernel 6.6+, see the README).
 //!
-//! Start with [`ui::App`] and [`ui_app!`]; background work is [`task::Task`].
+//! Start with `ui::App` and `ui_app!` (feature `ui`); background work is [`task::Task`].
 //! `cargo api <purpose>` finds an item, and `llms.txt` / `AGENTS.md` in the
 //! repository map tasks to items.
 //!
@@ -15,6 +15,7 @@
 pub mod audio;
 pub mod history;
 pub mod task;
+#[cfg(feature = "ui")]
 pub mod ui;
 pub mod binding;
 pub mod native;

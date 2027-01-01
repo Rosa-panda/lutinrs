@@ -794,7 +794,18 @@ pub unsafe fn install_native_activity<A: NativeActivityHandler>(
     } else {
         unsafe { core::slice::from_raw_parts(saved_state.cast::<u8>(), size) }
     };
-    let result = catch_unwind(AssertUnwindSafe(|| A::create(&state.context(raw), saved)))
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        #[cfg(any(feature = "ui", feature = "network"))]
+        {
+            use crate::raw::android::PROCESS_VM;
+            // SAFETY: ANativeActivity supplies the process JavaVM. Unlike its
+            // Activity and JNIEnv, it outlives every callback and worker.
+            if PROCESS_VM.get().is_none() {
+                let _ = PROCESS_VM.set(unsafe { Vm::from_raw(raw.as_ref().vm) }?);
+            }
+        }
+        A::create(&state.context(raw), saved)
+    }))
         .map_err(|_| NativeActivityError::Panicked)
         .and_then(|value| value);
     match result {

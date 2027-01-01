@@ -34,10 +34,10 @@ pub struct Waker(Arc<Shared>);
 
 /// Process-scoped work may finish after its service or original UI has gone.
 /// Keep only a weak reference to the most recently resumed UI's dispatcher.
-#[cfg(any(target_os = "android", test))]
+#[cfg(any(all(feature = "ui", target_os = "android"), test))]
 pub(crate) struct UiWatch(Mutex<std::sync::Weak<Shared>>);
 
-#[cfg(any(target_os = "android", test))]
+#[cfg(any(all(feature = "ui", target_os = "android"), test))]
 impl UiWatch {
     pub(crate) const fn new() -> Self {
         Self(Mutex::new(std::sync::Weak::new()))
@@ -89,7 +89,7 @@ impl Waker {
     }
     /// Called on the UI thread before `App::wake`, so that anything published
     /// from here on schedules another delivery.
-    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    #[cfg(any(all(feature = "ui", target_os = "android"), test))]
     pub(crate) fn begin_delivery(&self) {
         *self.0.delivered.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
         // Acquire publications from workers whose wakes were merged.

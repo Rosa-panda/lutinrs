@@ -304,7 +304,7 @@ pub fn open_regular(source: &std::path::Path) -> io::Result<File> {
 
 /// Copy `input` from its start into a new file in `directory` that has no
 /// name: it is created owner-only, unlinked at once, and read back from 0.
-#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+#[cfg(any(all(feature = "ui", target_os = "android"), all(test, target_os = "linux", target_env = "gnu")))]
 pub(crate) fn private_snapshot(input: &File, directory: &std::path::Path) -> io::Result<File> {
     use std::{io::{Seek, SeekFrom}, os::unix::fs::{FileExt, OpenOptionsExt}, sync::atomic::{AtomicU64, Ordering}};
     static NEXT: AtomicU64 = AtomicU64::new(0);
