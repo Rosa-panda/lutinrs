@@ -52,7 +52,26 @@ fn digits(s: &str) -> bool {
 }
 
 fn time_us(value: &str) -> Option<u64> {
-    let (clock, fraction) = value.trim().split_once([',', '.'])?;
+    let value = value.trim();
+    // Standard SRT timestamps have fixed-width ASCII fields. Parse those
+    // directly; longer hour fields and short fractions retain the general path.
+    if let [
+        h0 @ b'0'..=b'9', h1 @ b'0'..=b'9', b':',
+        m0 @ b'0'..=b'9', m1 @ b'0'..=b'9', b':',
+        s0 @ b'0'..=b'9', s1 @ b'0'..=b'9', b',' | b'.',
+        f0 @ b'0'..=b'9', f1 @ b'0'..=b'9', f2 @ b'0'..=b'9'
+    ] = value.as_bytes() {
+        let pair = |a: u8, b: u8| u64::from(a - b'0') * 10 + u64::from(b - b'0');
+        let minutes = pair(*m0, *m1);
+        let seconds = pair(*s0, *s1);
+        if minutes >= 60 || seconds >= 60 {
+            return None;
+        }
+        let hours = pair(*h0, *h1);
+        let millis = pair(*f0, *f1) * 10 + u64::from(*f2 - b'0');
+        return Some(hours * 3_600_000_000 + (minutes * 60 + seconds) * 1_000_000 + millis * 1000);
+    }
+    let (clock, fraction) = value.split_once([',', '.'])?;
     let (prefix, seconds) = clock.rsplit_once(':')?;
     let (hours, minutes) = prefix.split_once(':').unwrap_or(("0", prefix));
     if minutes.len() != 2
@@ -255,6 +274,29 @@ mod tests {
                 cue(2_004_000, 4_500_000, "  <i>雨</i> \n🌧"),
             ]
         );
+    }
+
+    #[test]
+    fn fixed_width_timestamp_matches_general_fields_and_rejects_invalid_digits() {
+        for h in [0, 1, 98, 99] {
+            for m in [0, 1, 58, 59, 60, 99] {
+                for s in [0, 1, 58, 59, 60, 99] {
+                    for f in [0, 1, 9, 10, 99, 100, 999] {
+                        for sep in [',', '.'] {
+                            let fixed = format!("{h:02}:{m:02}:{s:02}{sep}{f:03}");
+                            let general = format!("0{h:02}:{m:02}:{s:02}{sep}{f:03}");
+                            assert_eq!(time_us(&fixed), time_us(&general), "{fixed}");
+                            assert_eq!(time_us(&format!("　{fixed}　")), time_us(&general));
+                        }
+                    }
+                }
+            }
+        }
+        for i in 0..12 {
+            let mut bad = *b"01:02:03,004";
+            bad[i] = b'x';
+            assert_eq!(time_us(std::str::from_utf8(&bad).unwrap()), None);
+        }
     }
 
     #[test]
