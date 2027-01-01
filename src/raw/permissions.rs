@@ -35,8 +35,8 @@ fn permission_name(name: &str) -> bool {
 pub struct VisualMediaPermissions {
     pub images: PermissionState,
     pub video: PermissionState,
-    /// Always `Some` on supported devices (the permission exists from API 34).
-    pub user_selected: Option<PermissionState>,
+    /// READ_MEDIA_VISUAL_USER_SELECTED, independent of full image/video access.
+    pub user_selected: PermissionState,
 }
 
 const VISUAL_IMAGES: &str = "android.permission.READ_MEDIA_IMAGES";
@@ -61,8 +61,7 @@ impl Env<'_> {
     }
 
     /// Query the app's image and video permissions independently, plus
-    /// the shared selected-visual-media permission. Always `Some` on
-    /// supported devices.
+    /// the shared selected-visual-media permission.
     ///
     /// These sequential observations are not atomic and do not enumerate
     /// or guarantee access to any item. In Android's legacy compatibility
@@ -76,11 +75,11 @@ impl Env<'_> {
     pub unsafe fn self_visual_media_permissions(
         &self,
         context: NonNull<c_void>,
-    ) -> Result<Option<VisualMediaPermissions>, Error> {
+    ) -> Result<VisualMediaPermissions, Error> {
         let [images, video, user_selected] = unsafe {
             self.check_self_permissions(context, [VISUAL_IMAGES, VISUAL_VIDEO, VISUAL_SELECTED])
         }?;
-        Ok(Some(VisualMediaPermissions { images, video, user_selected: Some(user_selected) }))
+        Ok(VisualMediaPermissions { images, video, user_selected })
     }
 
     // The caller supplies a live Context and already validated names. All

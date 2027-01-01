@@ -187,11 +187,11 @@ extern "system" fn Java_dev_lutinrs_runnable_PhotoReselectionFixture_readVisualS
     let (Ok(env), Some(context)) = (unsafe { Env::from_raw(raw) }, NonNull::new(context))
         else { return -1; };
     match unsafe { env.self_visual_media_permissions(context) } {
-        Ok(Some(VisualMediaPermissions { images, video, user_selected }))
+        Ok(VisualMediaPermissions { images, video, user_selected })
             if images == PermissionState::Denied && video == PermissionState::Denied => {
                 match user_selected {
-                    Some(PermissionState::Denied) => 0,
-                    Some(PermissionState::Granted) => 1,
+                    PermissionState::Denied => 0,
+                    PermissionState::Granted => 1,
                     _ => -2,
                 }
             }
@@ -218,9 +218,9 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
             let expected = VisualMediaPermissions {
                 images: PermissionState::Granted,
                 video: PermissionState::Denied,
-                user_selected: Some(PermissionState::Other(7)),
+                user_selected: PermissionState::Other(7),
             };
-            if unsafe { env.self_visual_media_permissions(context) } == Ok(Some(expected)) { 0 } else { 2 }
+            if unsafe { env.self_visual_media_permissions(context) } == Ok(expected) { 0 } else { 2 }
         }
         1 => {
             VISUAL_PERMISSION_EXCEPTION_RECEIPT.store(0, Ordering::Release);

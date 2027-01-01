@@ -145,7 +145,9 @@ impl ImageHeaderAlpha {
 /// Native decoder output defaults, before a target size, crop or color
 /// conversion is selected. This describes the header, not decoded pixels.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NativeImageSourceHeader {
+#[doc(alias = "NativeImageSourceHeader")]
+#[doc(alias = "AImageDecoderHeaderInfo")]
+pub struct ImageDecoderHeaderInfo {
     pub width: u32,
     pub height: u32,
     pub mime: Box<str>,
@@ -632,7 +634,7 @@ mod android {
         AnimatedFrameMetadata, AnimatedSourceDamage, AnimatedImageRepeat, DecodedAlphaMode, DecodedColorSpace, DecodedHardwareRgba, ImageCrop,
         EncodedAnimationFrameRect, validate_animation_metadata,
         ImageDecodeError, ImageDecodeOptions, ImageDecodeTargetSpace, PackedRgba10, RgbaDecodeLayout,
-        SampledImageDecode, ImageHeaderAlpha, NativeImageSourceHeader, header_size_within_limit, pack_half_bulk, dense_rgb_layout, pack_dense_prefix, f16_channel_words,
+        SampledImageDecode, ImageHeaderAlpha, ImageDecoderHeaderInfo, header_size_within_limit, pack_half_bulk, dense_rgb_layout, pack_dense_prefix, f16_channel_words,
     };
     use crate::native::{HardwareWrite, PixelFormat};
     use crate::raw::android::Asset;
@@ -854,12 +856,12 @@ mod android {
     pub fn probe_native_image_source_header(
         encoded: &[u8],
         max_source_pixels: u64,
-    ) -> Result<NativeImageSourceHeader, ImageDecodeError> {
-        NativeImageSource::open(encoded, max_source_pixels).map(|source| source.header)
+    ) -> Result<ImageDecoderHeaderInfo, ImageDecodeError> {
+        EncodedImageSource::open(encoded, max_source_pixels).map(|source| source.header)
     }
 
     impl DecoderHandle {
-        fn source_header(&self, max_source_pixels: u64) -> Result<NativeImageSourceHeader, ImageDecodeError> {
+        fn source_header(&self, max_source_pixels: u64) -> Result<ImageDecoderHeaderInfo, ImageDecodeError> {
             let api = self.api;
             let (mime, alpha, bitmap_format, data_space) = (
                 api.header_mime.ok_or(ImageDecodeError::DeviceUnsupported { requires: "AImageDecoderHeaderInfo_getMimeType" })?,
@@ -888,7 +890,7 @@ mod android {
                 .ok()
                 .filter(|mime| !mime.is_empty() && mime.len() <= 127 && mime.is_ascii())
                 .ok_or(ImageDecodeError::InvalidSourceMime)?;
-            Ok(NativeImageSourceHeader {
+            Ok(ImageDecoderHeaderInfo {
                 width,
                 height,
                 mime: mime.into(),
@@ -933,7 +935,7 @@ mod android {
     /// work the Android codec may do while reading a header.
     pub fn probe_native_image_source_header_from_file(
         file: &mut File, max_encoded_bytes: u64, max_source_pixels: u64,
-    ) -> Result<NativeImageSourceHeader, ImageDecodeError> {
+    ) -> Result<ImageDecoderHeaderInfo, ImageDecodeError> {
         if max_encoded_bytes == 0 || max_source_pixels == 0 {
             return Err(ImageDecodeError::InvalidInput);
         }
@@ -944,14 +946,16 @@ mod android {
     /// An Android decoder not yet configured for output, whose bytes stay
     /// borrowed. Inspect its source header, then consume the same handle
     /// to configure output without creating a second native decoder.
-    pub struct NativeImageSource<'encoded> {
+    #[doc(alias = "NativeImageSource")]
+    #[doc(alias = "AImageDecoder")]
+    pub struct EncodedImageSource<'encoded> {
         decoder: DecoderHandle,
-        header: NativeImageSourceHeader,
+        header: ImageDecoderHeaderInfo,
         _input: PhantomData<&'encoded [u8]>,
         _thread: PhantomData<Rc<()>>,
     }
 
-    impl<'encoded> NativeImageSource<'encoded> {
+    impl<'encoded> EncodedImageSource<'encoded> {
         /// Read the header and reject source geometry over the caller's limit.
         pub fn open(
             encoded: &'encoded [u8],
@@ -980,7 +984,7 @@ mod android {
             })
         }
 
-        pub fn header(&self) -> &NativeImageSourceHeader {
+        pub fn header(&self) -> &ImageDecoderHeaderInfo {
             &self.header
         }
 
@@ -1401,7 +1405,7 @@ mod android {
         /// Require the native eight-byte RGBA_F16 output format. This keeps
         /// the existing source borrow, crop, target size and output budget
         /// but returns a separate type so bytes cannot be mistaken for RGBA8.
-        pub fn into_f16(self) -> Result<NativeF16ImageDecoder<'encoded>, ImageDecodeError> {
+        pub fn into_f16(self) -> Result<F16ImageDecoder<'encoded>, ImageDecodeError> {
             let layout = RgbaDecodeLayout::with_pixel_bytes(
                 self.layout.width as i32,
                 self.layout.height as i32,
@@ -1414,7 +1418,7 @@ mod android {
                 "AImageDecoder_setAndroidBitmapFormat RGBA_F16",
                 layout,
             )?;
-            Ok(NativeF16ImageDecoder {
+            Ok(F16ImageDecoder {
                 inner: self,
                 layout,
             })
@@ -1422,14 +1426,14 @@ mod android {
 
         /// Select Android's packed 10-bit RGB + 2-bit alpha format. Native
         /// decoder refusal is propagated; there is no conversion through RGBA8.
-        pub fn into_rgba10(self) -> Result<NativePackedImageDecoder<'encoded>, ImageDecodeError> {
+        pub fn into_rgba10(self) -> Result<PackedImageDecoder<'encoded>, ImageDecodeError> {
             const RGBA_1010102: i32 = 10;
             self.apply_output_format(
                 RGBA_1010102,
                 "AImageDecoder_setAndroidBitmapFormat RGBA_1010102",
                 self.layout,
             )?;
-            Ok(NativePackedImageDecoder { inner: self })
+            Ok(PackedImageDecoder { inner: self })
         }
 
         fn apply_output_format(
@@ -1467,7 +1471,7 @@ mod android {
             self,
             destination: &'output mut [u8],
             stride: usize,
-        ) -> Result<NativeImageAnimation<'encoded, 'output>, ImageDecodeError> {
+        ) -> Result<ImageAnimation<'encoded, 'output>, ImageDecodeError> {
             if self.alpha_mode != DecodedAlphaMode::Premultiplied {
                 return Err(ImageDecodeError::AnimationRequiresPremultipliedAlpha);
             }
@@ -1501,7 +1505,7 @@ mod android {
                     .ok_or(ImageDecodeError::FrameInfoAllocationFailed)?,
                 delete: api.delete_info,
             };
-            Ok(NativeImageAnimation {
+            Ok(ImageAnimation {
                 info,
                 decoder: self,
                 api,
@@ -1603,7 +1607,9 @@ mod android {
 
     /// Sequential native animation cursor. A returned frame borrows the
     /// cursor so the next decode cannot overwrite pixels still in use.
-    pub struct NativeImageAnimation<'encoded, 'output> {
+    #[doc(alias = "NativeImageAnimation")]
+    #[doc(alias = "AImageDecoder_advanceFrame")]
+    pub struct ImageAnimation<'encoded, 'output> {
         info: AnimationFrameInfo,
         decoder: ImageDecoder<'encoded>,
         api: &'static AnimationApi,
@@ -1615,18 +1621,24 @@ mod android {
         previous_damage_frame: Option<AnimatedFrameMetadata>,
     }
 
-    pub struct NativeAnimatedImageFrame<'frame> {
+    /// Composited pixels and display duration for one frame.
+    #[doc(alias = "NativeAnimatedImageFrame")]
+    #[doc(alias = "AImageDecoderFrameInfo")]
+    pub struct AnimatedImageFrame<'frame> {
         pub duration: Duration,
         pub pixels: DecodedRgba<'frame>,
     }
 
-    pub struct NativeAnimatedFrameUpdate<'frame> {
-        pub frame: NativeAnimatedImageFrame<'frame>,
+    /// One animation frame with its metadata and source damage.
+    #[doc(alias = "NativeAnimatedFrameUpdate")]
+    #[doc(alias = "AImageDecoderFrameInfo")]
+    pub struct AnimatedFrameUpdate<'frame> {
+        pub frame: AnimatedImageFrame<'frame>,
         pub metadata: AnimatedFrameMetadata,
         pub source_damage: AnimatedSourceDamage,
     }
 
-    impl NativeImageAnimation<'_, '_> {
+    impl ImageAnimation<'_, '_> {
         pub fn repeat(&self) -> AnimatedImageRepeat {
             self.repeat
         }
@@ -1647,7 +1659,7 @@ mod android {
         /// composited pixels or advancing across a broken frame dependency.
         pub fn next_frame(
             &mut self,
-        ) -> Result<Option<NativeAnimatedImageFrame<'_>>, ImageDecodeError> {
+        ) -> Result<Option<AnimatedImageFrame<'_>>, ImageDecodeError> {
             Ok(self.next_with(|animation| {
                 animation.previous_damage_frame = None;
                 Ok(())
@@ -1659,7 +1671,7 @@ mod android {
         /// not advance the cursor or affect the ordinary decode path.
         pub fn next_frame_with_metadata(
             &mut self,
-        ) -> Result<Option<(NativeAnimatedImageFrame<'_>, AnimatedFrameMetadata)>, ImageDecodeError> {
+        ) -> Result<Option<(AnimatedImageFrame<'_>, AnimatedFrameMetadata)>, ImageDecodeError> {
             let metadata = self.api.metadata.ok_or(ImageDecodeError::DeviceUnsupported { requires: "AImageDecoder frame info calls (Android 12, API 31)" })?;
             self.next_with(|animation| {
                 animation.previous_damage_frame = None;
@@ -1673,14 +1685,14 @@ mod android {
         /// read modes, or unknown policy uses the full encoded canvas.
         pub fn next_frame_with_source_damage(
             &mut self,
-        ) -> Result<Option<NativeAnimatedFrameUpdate<'_>>, ImageDecodeError> {
+        ) -> Result<Option<AnimatedFrameUpdate<'_>>, ImageDecodeError> {
             let metadata = self.api.metadata.ok_or(ImageDecodeError::DeviceUnsupported { requires: "AImageDecoder frame info calls (Android 12, API 31)" })?;
             let update = self.next_with(|animation| {
                 let frame = animation.frame_metadata(metadata)?;
                 let damage = AnimatedSourceDamage::after(frame, animation.previous_damage_frame.replace(frame));
                 Ok((frame, damage))
             })?;
-            Ok(update.map(|(frame, (metadata, source_damage))| NativeAnimatedFrameUpdate {
+            Ok(update.map(|(frame, (metadata, source_damage))| AnimatedFrameUpdate {
                 frame, metadata, source_damage,
             }))
         }
@@ -1710,7 +1722,7 @@ mod android {
 
         fn next_with<T>(
             &mut self, inspect: impl FnOnce(&mut Self) -> Result<T, ImageDecodeError>,
-        ) -> Result<Option<(NativeAnimatedImageFrame<'_>, T)>, ImageDecodeError> {
+        ) -> Result<Option<(AnimatedImageFrame<'_>, T)>, ImageDecodeError> {
             let decoder = self.decoder.handle.raw.as_ptr();
             match self.state {
                 AnimationState::Ended => return Ok(None),
@@ -1737,17 +1749,19 @@ mod android {
             let metadata = inspect(self)?;
             let pixels = self.decoder.decode_into(self.output, self.stride)?;
             self.state = AnimationState::Advance;
-            Ok(Some((NativeAnimatedImageFrame { duration, pixels }, metadata)))
+            Ok(Some((AnimatedImageFrame { duration, pixels }, metadata)))
         }
     }
 
     /// First-frame packed 10-bit decoder, separate from the byte RGBA and
     /// F16 decoder types. One aligned output word holds a native pixel.
-    pub struct NativePackedImageDecoder<'encoded> {
+    #[doc(alias = "NativePackedImageDecoder")]
+    #[doc(alias = "AImageDecoder")]
+    pub struct PackedImageDecoder<'encoded> {
         inner: ImageDecoder<'encoded>,
     }
 
-    impl NativePackedImageDecoder<'_> {
+    impl PackedImageDecoder<'_> {
         pub fn layout(&self) -> RgbaDecodeLayout {
             self.inner.layout
         }
@@ -1823,12 +1837,14 @@ mod android {
     }
 
     /// First-frame half-float RGBA output into aligned caller storage.
-    pub struct NativeF16ImageDecoder<'encoded> {
+    #[doc(alias = "NativeF16ImageDecoder")]
+    #[doc(alias = "AImageDecoder")]
+    pub struct F16ImageDecoder<'encoded> {
         inner: ImageDecoder<'encoded>,
         layout: RgbaDecodeLayout,
     }
 
-    impl NativeF16ImageDecoder<'_> {
+    impl F16ImageDecoder<'_> {
         /// Select a native F16 color target, including extended linear
         /// sRGB. Android performs the transform, without a Rust pixel pass.
         pub fn into_target_space(
@@ -2039,8 +2055,8 @@ mod android {
 pub type NativeImageDecoder<'encoded> = ImageDecoder<'encoded>;
 #[cfg(target_os = "android")]
 pub use android::{
-    DecodedPackedRgba, DecodedRgba, DecodedRgbaF16, NativeAnimatedFrameUpdate, NativeAnimatedImageFrame,
-    NativeF16ImageDecoder, NativeImageAnimation, ImageDecoder, ImageSource, NativeImageSource, NativePackedImageDecoder,
+    DecodedPackedRgba, DecodedRgba, DecodedRgbaF16, AnimatedFrameUpdate, AnimatedImageFrame,
+    F16ImageDecoder, ImageAnimation, ImageDecoder, ImageSource, EncodedImageSource, PackedImageDecoder,
     probe_native_image_source_header, probe_native_image_source_header_from_file,
 };
 

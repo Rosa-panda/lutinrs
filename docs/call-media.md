@@ -71,11 +71,11 @@ rate. `None` means this conservative check cannot approve the mode. A positive
 answer is not a session guarantee. Handle native errors and try a lower mode.
 
 ```rust
-use lutin_android_bridge::native::{CameraRecording, CodecOutput, NativeAvcSurfaceEncoder, VideoMode};
+use lutin_android_bridge::native::{CameraRecording, CodecOutput, AvcSurfaceEncoder, VideoMode};
 use std::time::Duration;
 let mode = VideoMode::P720x30;
 let rate = mode.camera_rate(&mut metadata.view())?.ok_or("no suitable camera rate")?;
-let mut encoder = NativeAvcSurfaceEncoder::new(mode.encoder(mode.settings().3))?;
+let mut encoder = AvcSurfaceEncoder::new(mode.encoder(mode.settings().3))?;
 {
     let (surface, mut drain) = encoder.split()?;
     let camera = CameraRecording::start(camera_id, surface, rate)?;
@@ -102,7 +102,7 @@ The snippets use application-defined sinks and lifecycle hooks. Do not block
 the controller on packet transmission. Drop/stop capture before releasing the
 encoder window. Changing cameras closes the first session and starts another;
 recheck the new camera's modes. Renegotiate parameter sets when rebuilding.
-`NativeAvcSurfaceEncoder::new_by_name` selects a component explicitly.
+`AvcSurfaceEncoder::new_by_name` selects a component explicitly.
 
 ## Adaptation
 

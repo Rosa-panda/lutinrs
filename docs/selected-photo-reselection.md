@@ -37,9 +37,10 @@ overall job alone does not claim that reselection passed.
 
 ## Rust permission observations
 
-`Env::self_visual_media_permissions` reads the platform's image and
-video states independently, plus the selected-media state. The checks reuse one JNI
-method lookup; they are sequential, not atomic. The caller still
+`Env::self_visual_media_permissions` returns `Result<VisualMediaPermissions, Error>`.
+On success `images`, `video` and `user_selected` are independent `PermissionState`
+values, not `Option`s. The checks reuse one JNI method lookup; they are
+sequential, not atomic. The caller still
 needs a fresh MediaStore query to know which items are readable and
 must handle permission revocation. In Android compatibility mode,
 an apparent full grant can be scoped to only the selected items.

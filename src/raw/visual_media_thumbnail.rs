@@ -12,12 +12,12 @@ use core::{
 };
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum VisualMediaThumbnailError {
     Bridge(Error),
     Bitmap(AppBitmapError),
     InvalidTargetSize,
     SignalAlreadyUsed,
-    UnsupportedApi(i32),
 }
 
 impl From<Error> for VisualMediaThumbnailError {
@@ -34,7 +34,12 @@ impl From<AppBitmapError> for VisualMediaThumbnailError {
 
 impl core::fmt::Display for VisualMediaThumbnailError {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(formatter, "{self:?}")
+        match self {
+            Self::Bridge(error) => write!(formatter, "Check item access and handle any pending Java exception, including cancellation: {error}"),
+            Self::Bitmap(error) => write!(formatter, "Check the thumbnail bitmap and pixel budget: {error}"),
+            Self::InvalidTargetSize => formatter.write_str("Request a thumbnail width and height of 1–1024 pixels each"),
+            Self::SignalAlreadyUsed => formatter.write_str("Create a fresh VisualMediaThumbnailCancellation for each load"),
+        }
     }
 }
 

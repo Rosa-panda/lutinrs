@@ -1094,7 +1094,7 @@ impl StagedDocumentImport<'_> {
     /// remains owned by the caller even if probing fails.
     pub fn probe_image_header(
         &mut self, max_source_pixels: u64,
-    ) -> Result<crate::native::NativeImageSourceHeader, crate::native::ImageDecodeError> {
+    ) -> Result<crate::native::ImageDecoderHeaderInfo, crate::native::ImageDecodeError> {
         self.file.probe_staged_image_header(self.bytes, max_source_pixels)
     }
 

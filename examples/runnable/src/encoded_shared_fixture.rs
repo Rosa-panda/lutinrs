@@ -56,7 +56,7 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkImageSourc
 fn check_image_source_header() -> Result<(), i32> {
     use lutin_android_bridge::native::{
         encode_native_image, encode_native_png, probe_native_image_source_header,
-        ImageCompressionLevel, ImageDecodeError, ImageHeaderAlpha, NativeImageEncoding,
+        ImageCompressionLevel, ImageDecodeError, ImageHeaderAlpha, ImageEncoding,
     };
     const LIMIT: usize = 4096;
     // Two premultiplied red pixels, one with alpha.
@@ -80,7 +80,7 @@ fn check_image_source_header() -> Result<(), i32> {
     }
     let mut jpeg = Vec::new();
     encode_native_image(
-        NativeImageEncoding::Jpeg(ImageCompressionLevel::new(90).ok_or(5)?),
+        ImageEncoding::Jpeg(ImageCompressionLevel::new(90).ok_or(5)?),
         &[0, 0, 255, 255, 0, 0, 255, 255],
         1,
         2,
@@ -110,12 +110,12 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkImageSourc
 fn check_image_source_reuse() -> Result<(), i32> {
     use lutin_android_bridge::native::{
         encode_native_image, encode_native_png, ImageCompressionLevel, ImageCrop, ImageDecodeError,
-        NativeImageEncoding, NativeImageSource, SampledImageDecode,
+        ImageEncoding, EncodedImageSource, SampledImageDecode,
     };
     let mut png = Vec::new();
     encode_native_png(&[255, 0, 0, 255, 0, 0, 255, 255], 2, 1, 8, 4096, &mut png)
         .map_err(|_| 1)?;
-    let source = NativeImageSource::open(&png, 2).map_err(|_| 2)?;
+    let source = EncodedImageSource::open(&png, 2).map_err(|_| 2)?;
     if source.header().width != 2 || source.header().height != 1 {
         return Err(2);
     }
@@ -138,11 +138,11 @@ fn check_image_source_reuse() -> Result<(), i32> {
     }
     drop(decoder);
 
-    let full = NativeImageSource::open(&png, 2).map_err(|_| 5)?;
+    let full = EncodedImageSource::open(&png, 2).map_err(|_| 5)?;
     if !matches!(full.into_rgba(4), Err(ImageDecodeError::ExceedsOutputBudget)) {
         return Err(5);
     }
-    let source = NativeImageSource::open(&png, 2).map_err(|_| 6)?;
+    let source = EncodedImageSource::open(&png, 2).map_err(|_| 6)?;
     let strict = SampledImageDecode { max_source_pixels: 1, ..plan };
     if !matches!(
         source.into_sampled_rgba(strict, Some(crop)),
@@ -154,7 +154,7 @@ fn check_image_source_reuse() -> Result<(), i32> {
     // exposes logical output dimensions, which swap for orientation 6.
     let mut jpeg = Vec::new();
     encode_native_image(
-        NativeImageEncoding::Jpeg(ImageCompressionLevel::new(90).ok_or(7)?),
+        ImageEncoding::Jpeg(ImageCompressionLevel::new(90).ok_or(7)?),
         &[255; 24],
         3,
         2,
@@ -177,7 +177,7 @@ fn check_image_source_reuse() -> Result<(), i32> {
         tagged.extend_from_slice(&jpeg[..2]);
         tagged.extend_from_slice(&app1);
         tagged.extend_from_slice(&jpeg[2..]);
-        let source = NativeImageSource::open(&tagged, 6).map_err(|_| 8)?;
+        let source = EncodedImageSource::open(&tagged, 6).map_err(|_| 8)?;
         if (source.header().width, source.header().height) != expected {
             return Err(8);
         }

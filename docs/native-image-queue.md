@@ -447,7 +447,7 @@ The Android fixture checks a disposable transparent PNG and opaque JPEG
 with different output geometry, plus budget rejection without pixel output.
 
 
-When the next step is decoding, use `NativeImageSource::open`, consult
+When the next step is decoding, use `EncodedImageSource::open`, consult
 `header()`, then move it into `into_rgba` or `into_sampled_rgba`. This
 avoids creating a second decoder just to inspect the first. The same
 thread-affine handle retains its input borrow until it is dropped; any
@@ -461,7 +461,7 @@ A successful header read does not guarantee a complete pixel decode.
 
 ### Opt in to encoded animation-frame metadata
 
-`NativeImageAnimation::next_frame_with_metadata` yields the same composited
+`ImageAnimation::next_frame_with_metadata` yields the same composited
 frame together with its source canvas dimensions, encoded update rectangle,
 disposal mode, blend mode and potential alpha in the new rectangle.
 Rectangles use half-open original encoded coordinates, even if the decoder
@@ -476,7 +476,7 @@ define the struct and policy values. Four installed NDK ABIs are compiled
 against those getters. A synthetic API 35 GIF checks the full source canvas,
 two exact subrectangles and prior-frame disposal against known composite pixels.
 
-`NativeImageAnimation::next_frame_with_source_damage` also returns up to
+`ImageAnimation::next_frame_with_source_damage` also returns up to
 two conservative source-coordinate regions. It reports the previous frame
 rectangle if Android restores it to background or previous state, plus the
 new frame rectangle. Two distant regions stay separate, so the consumer

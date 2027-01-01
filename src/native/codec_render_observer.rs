@@ -30,7 +30,9 @@ fn api() -> Result<SetCallback, MediaCodecError> {
             unsafe { core::mem::transmute::<*mut c_void, SetCallback>(symbol.as_ptr()) }
         })
     })
-    .ok_or(MediaCodecError::RenderObservationUnsupported)
+    .ok_or(MediaCodecError::DeviceUnsupported {
+        requires: "AMediaCodec_setOnFrameRenderedCallback (libmediandk.so)",
+    })
 }
 
 struct State {

@@ -87,8 +87,8 @@ impl PublishedGalleryImage {
 }
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum GalleryImageError {
-    UnsupportedApi(i32),
     InvalidDisplayName,
     InvalidAlbumName,
     EmptyImage,
@@ -108,17 +108,16 @@ impl From<Error> for GalleryImageError {
 impl core::fmt::Display for GalleryImageError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::UnsupportedApi(api) => write!(f, "MediaStore pending publication requires API 29; device API is {api}"),
-            Self::InvalidDisplayName => f.write_str("expected a bounded image filename with its encoding's extension"),
-            Self::InvalidAlbumName => f.write_str("expected one non-hidden Pictures album name, not a path"),
-            Self::EmptyImage => f.write_str("image bytes are empty"),
-            Self::ByteLimitExceeded => f.write_str("image exceeds caller's publication limit"),
-            Self::InvalidSourceRange => f.write_str("source must be a regular file and contain the complete signed-offset range"),
-            Self::EmptyScratch => f.write_str("image publication requires nonempty scratch storage"),
-            Self::Source(error) => write!(f, "reading app gallery image source: {error}"),
-            Self::Bridge(error) => write!(f, "Android MediaStore: {error}"),
-            Self::Write(error) => write!(f, "writing pending MediaStore image: {error}"),
-            Self::UnexpectedUpdateCount(count) => write!(f, "publishing one MediaStore image updated {count} rows"),
+            Self::InvalidDisplayName => f.write_str("Use a non-hidden filename of at most 200 bytes with the image encoding's extension, not a path"),
+            Self::InvalidAlbumName => f.write_str("Use one non-hidden Pictures album name of 1–80 bytes, without path separators or a trailing dot"),
+            Self::EmptyImage => f.write_str("Supply a nonempty encoded image"),
+            Self::ByteLimitExceeded => f.write_str("Reduce the encoded image size or raise byte_limit"),
+            Self::InvalidSourceRange => f.write_str("Pass a regular file containing the full image range within signed 64-bit offsets"),
+            Self::EmptyScratch => f.write_str("Pass a nonempty scratch buffer for the image copy"),
+            Self::Source(error) => write!(f, "Keep the source readable and unchanged throughout the copy: {error}"),
+            Self::Bridge(error) => write!(f, "Check the app Context and handle any pending MediaStore exception: {error}"),
+            Self::Write(error) => write!(f, "Check available space and write access to the pending image: {error}"),
+            Self::UnexpectedUpdateCount(count) => write!(f, "Verify the gallery before retrying; MediaStore updated {count} rows instead of one"),
         }
     }
 }
@@ -127,7 +126,7 @@ impl std::error::Error for GalleryImageError {}
 
 impl Env<'_> {
     /// Publish bytes unchanged to one newly inserted row in primary shared
-    /// Pictures storage (Android 10+). This blocks: use an attached worker.
+    /// Pictures storage. This blocks: use an attached worker.
     /// The caller selects the bytes and the export action. No existing row is
     /// accepted as input. The OS decides the final filename on collision.
     /// Pending items are closed before publish; failure triggers best-effort

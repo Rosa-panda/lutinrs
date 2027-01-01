@@ -4,7 +4,7 @@ use std::io::{self, ErrorKind};
 #[cfg(target_os = "android")]
 use super::{
     AacAudioConfig, AacDecodeInput, AacMediaExtractor, CodecFormat, CodecOutput, InputResult,
-    NativeAudioCodec,
+    MediaCodec,
 };
 
 fn invalid(message: &'static str) -> io::Error {
@@ -13,7 +13,7 @@ fn invalid(message: &'static str) -> io::Error {
 
 /// Decode the first AAC track of a local M4A or MP4 file to interleaved PCM16.
 ///
-/// Android API 28+, Cargo feature `media-codec`. Run on a worker. The entire
+/// Requires `media-codec`. Run on a worker. The entire
 /// regular file is read from offset zero, regardless of its cursor. `None`
 /// means Android found tracks but no audio. Unsupported audio, missing data,
 /// decoder errors and changes in the negotiated PCM format are errors.
@@ -45,7 +45,10 @@ pub fn decode_aac_pcm16(
     };
     check()?;
     let length = file.metadata()?.len();
-    let mut extractor = AacMediaExtractor::new(file, 0, length).map_err(io::Error::other)?;
+    let mut extractor = AacMediaExtractor::new(file, 0, length).map_err(|error| match error {
+        super::MediaContainerError::DeviceUnsupported { .. } => io::Error::new(ErrorKind::Unsupported, error),
+        _ => io::Error::other(error),
+    })?;
     let mut aac = None;
     let mut other_audio = false;
     let mut video = None;
@@ -98,7 +101,7 @@ pub fn decode_aac_pcm16(
         bitrate: 64_000, // Validated by AacAudioConfig, used only for encoding.
     };
     check()?;
-    let mut decoder = NativeAudioCodec::aac_decoder(config, &csd).map_err(io::Error::other)?;
+    let mut decoder = MediaCodec::aac_decoder(config, &csd).map_err(io::Error::other)?;
     let mut pcm = None;
     let mut last_us = None;
     let mut sent_eos = false;

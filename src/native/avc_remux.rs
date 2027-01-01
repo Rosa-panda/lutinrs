@@ -4,7 +4,7 @@ use super::CodecColorTransfer;
 use std::{io, ops::Range};
 
 /// Compression format of the video track selected by [`video_clip_window`].
-/// Android API 28+, feature `media-codec`. This does not imply decoder availability.
+/// Requires `media-codec`. This does not imply decoder availability.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum VideoCodec {
@@ -170,14 +170,14 @@ impl Timeline {
 mod android {
     use super::{check_video_format, invalid, reordered, unsupported, Timeline, Track, VideoCodec};
     use crate::native::{
-        mp4_explicit_track_end_supported, AacMediaExtractor, AtomicAvcAacMp4Muxer,
+        AacMediaExtractor, AtomicAvcAacMp4Muxer,
         AvcMediaExtractor, AvcSyncSeek, CodecFormat, ExtractedSample, MediaContainerError,
         Mp4VideoOrientation,
     };
     use std::{ffi::OsStr, fs::File, io, ops::Range, time::Duration};
 
     /// Coded dimensions, reported duration and clockwise playback rotation of an AVC track.
-    /// Android API 28+, feature `media-codec`. Width and height are not swapped for rotation.
+    /// Requires `media-codec`. Width and height are not swapped for rotation.
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     pub struct AvcClipInfo {
         pub width: u32,
@@ -190,7 +190,7 @@ mod android {
     }
 
     /// Coded dimensions, duration, rotation and codec of the first video track.
-    /// Android API 28+, feature `media-codec`. Width and height are not swapped for rotation.
+    /// Requires `media-codec`. Width and height are not swapped for rotation.
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     pub struct VideoClipInfo {
         pub width: u32,
@@ -206,10 +206,9 @@ mod android {
     fn container(error: MediaContainerError) -> io::Error {
         match error {
             MediaContainerError::Io(error) => error,
-            MediaContainerError::Unsupported => io::Error::new(
-                io::ErrorKind::Unsupported,
-                "Android media extractor (API 28+) or MP4 muxer unavailable",
-            ),
+            MediaContainerError::DeviceUnsupported { .. } => {
+                io::Error::new(io::ErrorKind::Unsupported, error)
+            }
             MediaContainerError::InvalidFile => invalid("expected a nonempty regular media file"),
             MediaContainerError::InvalidTimestamp => io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -254,7 +253,7 @@ mod android {
         avc_only: bool,
     ) -> io::Result<(AvcMediaExtractor, CodecFormat, VideoCodec)> {
         let len = file.metadata()?.len();
-        let mut source = AvcMediaExtractor::new(file, 0, len).map_err(io::Error::other)?;
+        let mut source = AvcMediaExtractor::new(file, 0, len).map_err(container)?;
         if avc_only {
             let format = select_first_avc(&mut source).map_err(io::Error::other)?
                 .ok_or_else(|| unsupported("file has no H.264 video track"))?;
@@ -311,7 +310,7 @@ mod android {
     }
 
     /// Read the first AVC track's size, coded duration and rotation from a regular MP4 file.
-    /// Android API 28+, feature `media-codec`; no permission needed for an open file.
+    /// Requires `media-codec`; no permission needed for an open file.
     /// Reads metadata only. Use [`avc_clip_window`] to place the clip on a timeline.
     #[doc(alias = "video info")]
     pub fn avc_clip_info(file: File) -> io::Result<AvcClipInfo> {
@@ -320,7 +319,7 @@ mod android {
     }
 
     /// Read AVC metadata and the visible source interval in absolute microseconds.
-    /// Android API 28+, feature `media-codec`; no permission needed for an open file.
+    /// Requires `media-codec`; no permission needed for an open file.
     /// On a worker, pass a regular MP4 file with an unencrypted first video sample.
     /// The interval assumes one continuous edit at normal speed: Android's coded
     /// duration shifted by the first PTS, with any pre-zero part excluded. It
@@ -344,7 +343,7 @@ mod android {
     }
 
     /// Read AVC (H.264) or HEVC (H.265) metadata and the visible range in absolute microseconds.
-    /// Android API 28+, feature `media-codec`; no permission needed for an open file.
+    /// Requires `media-codec`; no permission needed for an open file.
     /// On a worker, pass a regular MP4 file with an unencrypted first video sample.
     /// Uses the first `video/*` track, as in [`crate::native::decode_aac_pcm16`];
     /// an unsupported first video track is an error, not a reason to try the next.
@@ -409,7 +408,7 @@ mod android {
     }
 
     /// Find the actual keyframe time at or before `time_us` on the first AVC track.
-    /// Android API 28+, feature `media-codec`; use a regular file on a worker thread.
+    /// Requires `media-codec`; use a regular file on a worker thread.
     /// Returns an error if no nonnegative sync time qualifies. A delayed first
     /// keyframe does not imply a keyframe at zero.
     #[doc(alias = "keyframe")]
@@ -490,7 +489,7 @@ mod android {
     }
 
     /// Trim AVC video and replace its soundtrack with premixed AAC in an atomic MP4 export.
-    /// Android API 30+ for explicit track ends, feature `media-codec`. No permission
+    /// Requires `media-codec`. No permission
     /// is needed for app-owned files. Run on a worker with two stable regular files.
     ///
     /// `range_us` is a nonempty, half-open range on the first AVC track. Use
@@ -535,12 +534,6 @@ mod android {
             }
         };
         check_cancel()?;
-        if !mp4_explicit_track_end_supported() {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "precise MP4 trimming requires Android API 30+",
-            ));
-        }
         let (mut video, video_format) = open_video(video)?;
         let video_duration = duration(&video_format)?;
         let first = video.peek_sample().map_err(container)?

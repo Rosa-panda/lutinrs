@@ -47,9 +47,9 @@ pub enum PrimaryMediaStoreChange {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PrimaryMediaStoreRevisionError {
     Bridge(Error),
-    UnsupportedApi(i32),
     InvalidVersion,
     InvalidGeneration,
     VersionChangedDuringRead,
@@ -63,15 +63,20 @@ impl From<Error> for PrimaryMediaStoreRevisionError {
 
 impl core::fmt::Display for PrimaryMediaStoreRevisionError {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(formatter, "{self:?}")
+        match self {
+            Self::Bridge(error) => write!(formatter, "Check the app Context and handle any pending MediaStore exception: {error}"),
+            Self::InvalidVersion => formatter.write_str("Do not cache this revision; retry when MediaStore returns a nonempty version"),
+            Self::InvalidGeneration => formatter.write_str("Discard the negative MediaStore generation and refresh the catalogue"),
+            Self::VersionChangedDuringRead => formatter.write_str("Read the revision again; MediaStore changed versions during the query"),
+        }
     }
 }
 
 impl std::error::Error for PrimaryMediaStoreRevisionError {}
 
 impl Env<'_> {
-    /// Observe the primary external MediaStore epoch and generation on
-    /// Android 11+. Uses version, generation, version; if the versions differ,
+    /// Observe the primary external MediaStore epoch and generation.
+    /// Uses version, generation, version; if the versions differ,
     /// no generation is returned. The calls are not a transaction and carry
     /// no permission or row-visibility information. Restart paging after
     /// selection, a permission change, or foreground return regardless of

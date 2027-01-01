@@ -2,7 +2,7 @@
 use super::*;
 use crate::native::{
     DecodedHardwareRgba, HardwareAllocationSupport, HardwareBufferError, HardwareBufferUsage,
-    ImageDecodeError, NativeF16ImageDecoder, PixelRect,
+    ImageDecodeError, F16ImageDecoder, PixelRect,
 };
 
 #[derive(Debug)]
@@ -156,7 +156,7 @@ impl NativeVulkanF16Transfer {
     /// becomes eligible for a subsequent Vulkan copy.
     pub fn decode(
         &mut self,
-        decoder: &mut NativeF16ImageDecoder<'_>,
+        decoder: &mut F16ImageDecoder<'_>,
     ) -> Result<DecodedHardwareRgba, VulkanF16TransferError> {
         if !matches!(self.phase, Phase::Android | Phase::Readback) {
             return Err(VulkanF16TransferError::WrongPhase);

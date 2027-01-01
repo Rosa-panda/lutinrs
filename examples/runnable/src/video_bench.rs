@@ -1,5 +1,5 @@
 //! Opt-in, offscreen debug measurement. No camera, files or network.
-use lutin_android_bridge::native::{CodecOutput, EglDisplay, NativeAvcSurfaceEncoder, VideoMode};
+use lutin_android_bridge::native::{CodecOutput, EglDisplay, AvcSurfaceEncoder, VideoMode};
 use std::{
     collections::BTreeMap,
     error::Error,
@@ -77,7 +77,7 @@ impl Measurements {
 
 fn measure(mode: VideoMode) -> Result<(), Box<dyn Error>> {
     let (w, h, fps, bitrate) = mode.settings();
-    let mut encoder = NativeAvcSurfaceEncoder::new(mode.encoder(bitrate))?;
+    let mut encoder = AvcSurfaceEncoder::new(mode.encoder(bitrate))?;
     let count = fps * 10;
     let mut stats = Measurements::default();
     let start;

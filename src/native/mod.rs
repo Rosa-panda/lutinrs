@@ -205,9 +205,18 @@ mod media_codec;
 #[cfg(target_os = "android")]
 pub use media_codec::{
     AacAudioConfig, AvcEncoderControls, AvcSurfaceConfig, AvcSurfaceEncodeConfig, AvcSurfaceEncoderOutput, CodecComponentName, CodecFormat, CodecOutput, CodecPacket, CodecPacketInfo, CodecRenderReports,
-    InputResult, MediaCodecError, NativeAudioCodec, NativeAvcSurfaceDecoder, NativeAvcSurfaceEncoder,
+    AvcSurfaceDecoder, AvcSurfaceEncoder, InputResult, MediaCodec, MediaCodecError,
     SurfaceVideoFrame, SurfaceVideoOutput,
 };
+#[cfg(all(feature = "media-codec", target_os = "android"))]
+#[deprecated(note = "renamed to native::MediaCodec")]
+pub type NativeAudioCodec = MediaCodec;
+#[cfg(all(feature = "media-codec", target_os = "android"))]
+#[deprecated(note = "renamed to native::AvcSurfaceDecoder")]
+pub type NativeAvcSurfaceDecoder<'window> = AvcSurfaceDecoder<'window>;
+#[cfg(all(feature = "media-codec", target_os = "android"))]
+#[deprecated(note = "renamed to native::AvcSurfaceEncoder")]
+pub type NativeAvcSurfaceEncoder = AvcSurfaceEncoder;
 #[cfg(all(feature = "media-codec", any(target_os = "android", test)))]
 mod avc_preview;
 #[cfg(all(feature = "media-codec", target_os = "android"))]
@@ -268,7 +277,10 @@ mod image_encode;
 #[cfg(target_os = "android")]
 pub use image_encode::{encode_native_image, encode_native_linear_png16, encode_native_png};
 #[cfg(any(target_os = "android", test))]
-pub use image_encode::{ImageCompressionLevel, ImageEncodeError, NativeImageEncoding};
+pub use image_encode::{ImageCompressionLevel, ImageEncodeError, ImageEncoding};
+#[cfg(any(target_os = "android", test))]
+#[deprecated(note = "renamed to native::ImageEncoding")]
+pub type NativeImageEncoding = ImageEncoding;
 mod data_space;
 pub use data_space::{AndroidDataSpace, ColorRange, ColorStandard, ColorTransfer, DataSpaceDescription, ProducerDataSpace};
 mod yuv_planes;
@@ -374,9 +386,34 @@ pub use camera_metadata::{CameraCharacteristicsSource, CameraMetadataRef, Camera
 #[cfg(any(target_os = "android", test))]
 mod image_decode;
 #[cfg(any(target_os = "android", test))]
-pub use image_decode::{AnimatedFrameBlend, AnimatedFrameDisposal, AnimatedFrameMetadata, AnimatedSourceDamage, AnimatedImageRepeat, DecodedAlphaMode, DecodedColorSpace, DecodedHardwareRgba, EncodedAnimationFrameRect, ImageCrop, ImageDecodeError, ImageDecodeOptions, ImageDecodeTargetSpace, ImageHeaderAlpha, NativeImageSourceHeader, PackedRgba10, RgbaDecodeLayout, SampledImageDecode};
+pub use image_decode::{AnimatedFrameBlend, AnimatedFrameDisposal, AnimatedFrameMetadata, AnimatedSourceDamage, AnimatedImageRepeat, DecodedAlphaMode, DecodedColorSpace, DecodedHardwareRgba, EncodedAnimationFrameRect, ImageCrop, ImageDecodeError, ImageDecodeOptions, ImageDecodeTargetSpace, ImageHeaderAlpha, ImageDecoderHeaderInfo, PackedRgba10, RgbaDecodeLayout, SampledImageDecode};
 #[cfg(target_os = "android")]
-pub use image_decode::{DecodedPackedRgba, DecodedRgba, DecodedRgbaF16, NativeAnimatedFrameUpdate, NativeAnimatedImageFrame, NativeF16ImageDecoder, NativeImageAnimation, ImageDecoder, ImageSource, NativeImageSource, NativePackedImageDecoder, probe_native_image_source_header, probe_native_image_source_header_from_file};
+pub use image_decode::{
+    AnimatedFrameUpdate, AnimatedImageFrame, DecodedPackedRgba, DecodedRgba, DecodedRgbaF16,
+    EncodedImageSource, F16ImageDecoder, ImageAnimation, ImageDecoder, ImageSource, PackedImageDecoder,
+    probe_native_image_source_header, probe_native_image_source_header_from_file,
+};
+#[cfg(any(target_os = "android", test))]
+#[deprecated(note = "renamed to native::ImageDecoderHeaderInfo")]
+pub type NativeImageSourceHeader = ImageDecoderHeaderInfo;
+#[cfg(target_os = "android")]
+#[deprecated(note = "renamed to native::EncodedImageSource")]
+pub type NativeImageSource<'encoded> = EncodedImageSource<'encoded>;
+#[cfg(target_os = "android")]
+#[deprecated(note = "renamed to native::F16ImageDecoder")]
+pub type NativeF16ImageDecoder<'encoded> = F16ImageDecoder<'encoded>;
+#[cfg(target_os = "android")]
+#[deprecated(note = "renamed to native::PackedImageDecoder")]
+pub type NativePackedImageDecoder<'encoded> = PackedImageDecoder<'encoded>;
+#[cfg(target_os = "android")]
+#[deprecated(note = "renamed to native::ImageAnimation")]
+pub type NativeImageAnimation<'encoded, 'output> = ImageAnimation<'encoded, 'output>;
+#[cfg(target_os = "android")]
+#[deprecated(note = "renamed to native::AnimatedFrameUpdate")]
+pub type NativeAnimatedFrameUpdate<'frame> = AnimatedFrameUpdate<'frame>;
+#[cfg(target_os = "android")]
+#[deprecated(note = "renamed to native::AnimatedImageFrame")]
+pub type NativeAnimatedImageFrame<'frame> = AnimatedImageFrame<'frame>;
 #[cfg(target_os = "android")]
 #[allow(deprecated)]
 pub use image_decode::NativeImageDecoder;

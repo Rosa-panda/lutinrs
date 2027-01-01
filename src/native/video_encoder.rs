@@ -1,5 +1,5 @@
 //! App-owned EGL/MediaCodec Surface encoder, without camera or raw pixel staging.
-use super::{CodecFormat, CodecOutput, MediaCodecError, NativeAudioCodec, check};
+use super::{CodecFormat, CodecOutput, MediaCodecError, MediaCodec, check};
 use crate::native::NativeWindow;
 use core::{ffi::c_void, ptr::NonNull};
 use std::time::Duration;
@@ -83,14 +83,16 @@ impl AvcSurfaceEncodeConfig {
 
 /// Synchronous app-owned AVC encoder with a separate native producer.
 /// Works with a recordable EGL config; no camera or external surface import.
-pub struct NativeAvcSurfaceEncoder {
-    core: NativeAudioCodec,
+#[doc(alias = "NativeAvcSurfaceEncoder")]
+#[doc(alias = "AMediaCodec")]
+pub struct AvcSurfaceEncoder {
+    core: MediaCodec,
     input: NativeWindow,
 }
 
 /// Exclusive output side of an encoder while its input window is borrowed.
 pub struct AvcSurfaceEncoderOutput<'a> {
-    core: &'a mut NativeAudioCodec,
+    core: &'a mut MediaCodec,
 }
 impl AvcSurfaceEncoderOutput<'_> {
     /// Request a sync frame on the same app-owned encoder while its input
@@ -119,7 +121,7 @@ impl AvcSurfaceEncoderOutput<'_> {
     }
 }
 
-impl NativeAvcSurfaceEncoder {
+impl AvcSurfaceEncoder {
     pub fn new(config: AvcSurfaceEncodeConfig) -> Result<Self, MediaCodecError> {
         Self::open(config, None)
     }
@@ -130,7 +132,7 @@ impl NativeAvcSurfaceEncoder {
     }
 
     fn open(config: AvcSurfaceEncodeConfig, name: Option<&core::ffi::CStr>) -> Result<Self, MediaCodecError> {
-        let mut core = NativeAudioCodec::configure(
+        let mut core = MediaCodec::configure(
             config.format()?,
             c"video/avc",
             super::CodecRole::Encoder(name),
@@ -179,7 +181,7 @@ impl NativeAvcSurfaceEncoder {
         ))
     }
 
-    /// Ask the codec to produce a sync frame soon (API 26+).
+    /// Ask the codec to produce a sync frame soon.
     /// No automatic retries and no synthetic output flags. If the codec
     /// ignores the hint, output packets remain the only authority.
     pub fn request_sync_frame(&mut self) -> Result<(), MediaCodecError> {
@@ -205,7 +207,7 @@ impl NativeAvcSurfaceEncoder {
     }
 }
 
-fn finish_input(core: &mut NativeAudioCodec) -> Result<(), MediaCodecError> {
+fn finish_input(core: &mut MediaCodec) -> Result<(), MediaCodecError> {
     core.ready()?;
     if core.input_eos {
         return Err(MediaCodecError::InputEnded);
@@ -222,7 +224,7 @@ fn finish_input(core: &mut NativeAudioCodec) -> Result<(), MediaCodecError> {
 }
 
 fn set_controls(
-    core: &mut NativeAudioCodec,
+    core: &mut MediaCodec,
     controls: AvcEncoderControls,
 ) -> Result<(), MediaCodecError> {
     core.ready()?;

@@ -1593,7 +1593,7 @@ impl<'directory> AtomicFile<'directory> {
     #[cfg(target_os = "android")]
     pub(crate) fn probe_staged_image_header(
         &mut self, max_encoded_bytes: u64, max_source_pixels: u64,
-    ) -> Result<super::NativeImageSourceHeader, super::ImageDecodeError> {
+    ) -> Result<super::ImageDecoderHeaderInfo, super::ImageDecodeError> {
         super::probe_native_image_source_header_from_file(
             &mut self.file, max_encoded_bytes, max_source_pixels,
         )

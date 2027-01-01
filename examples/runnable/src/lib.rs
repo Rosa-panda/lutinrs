@@ -3518,7 +3518,7 @@ fn verify_vulkan_f16_roundtrip(pngs: [&[u8]; 2], mismatch: &[u8]) -> Result<(), 
 fn verify_native_jpeg_webp_encode() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
         encode_native_image, ImageCompressionLevel, ImageEncodeError, ImageDecoder, ImageDecodeOptions,
-        NativeImageEncoding,
+        ImageEncoding,
     };
     // A platform encoder may prepend a VP8X/ICC chunk, so walk bounded RIFF
     // chunks instead of requiring the codec fourcc to be the first chunk.
@@ -3544,7 +3544,7 @@ fn verify_native_jpeg_webp_encode() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let quality = ImageCompressionLevel::new(100).unwrap();
-    let jpeg = NativeImageEncoding::Jpeg(quality);
+    let jpeg = ImageEncoding::Jpeg(quality);
     let mut output = Vec::new();
     let transparent = [128, 0, 0, 128, 0, 0, 0, 0];
     if !matches!(
@@ -3559,7 +3559,7 @@ fn verify_native_jpeg_webp_encode() -> Result<(), Box<dyn std::error::Error>> {
     let mut row = pixel.repeat(16);
     row.extend_from_slice(&[0; 4]); // Not an alpha channel: this is stride padding.
     let padded_source = row.repeat(16);
-    for encoding in [jpeg, NativeImageEncoding::WebpLossy(quality)] {
+    for encoding in [jpeg, ImageEncoding::WebpLossy(quality)] {
         output.clear();
         let count = encode_native_image(encoding, &padded_source, 16, 16, 68, 4096, &mut output)?;
         let signature = if encoding == jpeg {
@@ -3588,7 +3588,7 @@ fn verify_native_jpeg_webp_encode() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let lossless = NativeImageEncoding::WebpLossless {
+    let lossless = ImageEncoding::WebpLossless {
         effort: ImageCompressionLevel::new(65).unwrap(),
     };
     output.clear();
@@ -5023,7 +5023,7 @@ fn verify_aac_container(
     packets: &[(Vec<u8>, u64)],
 ) -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
-        AacAudioConfig, AacMediaExtractor, AacMp4Muxer, MediaContainerError, MediaSyncSeek, NativeAudioCodec,
+        AacAudioConfig, AacMediaExtractor, AacMp4Muxer, MediaContainerError, MediaSyncSeek, MediaCodec,
     };
     static NEXT_FILE: AtomicUsize = AtomicUsize::new(0);
     let sequence = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
@@ -5116,7 +5116,7 @@ fn verify_aac_container(
         bitrate: 64_000,
     };
     {
-        let mut encoder = NativeAudioCodec::aac_encoder(config)?;
+        let mut encoder = MediaCodec::aac_encoder(config)?;
         if !matches!(
             extractor.queue_sample(&mut encoder, std::time::Duration::ZERO),
             Err(MediaContainerError::DecoderRequired)
@@ -5125,7 +5125,7 @@ fn verify_aac_container(
         }
         encoder.close()?;
     }
-    let mut decoder = NativeAudioCodec::aac_decoder(config, &csd)?;
+    let mut decoder = MediaCodec::aac_decoder(config, &csd)?;
     let decoded_samples = drain_aac_extractor(&mut extractor, &mut decoder)?;
     if decoded_samples != expected_samples {
         return Err("direct MP4 feed changed sample order or metadata".into());
@@ -5257,7 +5257,7 @@ fn verify_atomic_aac_container(
 
 fn drain_aac_extractor(
     extractor: &mut lutin_android_bridge::native::AacMediaExtractor,
-    decoder: &mut lutin_android_bridge::native::NativeAudioCodec,
+    decoder: &mut lutin_android_bridge::native::MediaCodec,
 ) -> Result<Vec<lutin_android_bridge::native::ExtractedSample>, Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{AacDecodeInput, CodecOutput, InputResult};
     let wait = std::time::Duration::from_millis(20);
@@ -5358,7 +5358,7 @@ fn verify_bundled_aac(
     sealed_supported: bool,
     manager: &lutin_android_bridge::raw::android::AssetManager<'_, '_>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use lutin_android_bridge::native::{AacAudioConfig, AacMediaExtractor, NativeAudioCodec};
+    use lutin_android_bridge::native::{AacAudioConfig, AacMediaExtractor, MediaCodec};
     use std::io::{Seek, SeekFrom};
     if manager
         .open("lutinrs-silent-deflated.mp4")?
@@ -5389,7 +5389,7 @@ fn verify_bundled_aac(
     let csd = track
         .buffer(c"csd-0", 1024)?
         .ok_or("APK AAC configuration missing")?;
-    let decoder = NativeAudioCodec::aac_decoder(
+    let decoder = MediaCodec::aac_decoder(
         AacAudioConfig {
             sample_rate: 48_000,
             channels: 1,
@@ -5514,7 +5514,7 @@ fn verify_native_codec(
     // No microphone, media device, playback, network or personal media.
     std::thread::spawn(move || -> Result<(), String> {
         use lutin_android_bridge::native::{
-            AacAudioConfig, CodecOutput, InputResult, MediaCodecError, NativeAudioCodec,
+            AacAudioConfig, CodecOutput, InputResult, MediaCodecError, MediaCodec,
         };
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
             let config = AacAudioConfig {
@@ -5523,7 +5523,7 @@ fn verify_native_codec(
                 bitrate: 64_000,
             };
             let wait = std::time::Duration::from_millis(20);
-            let mut encoder = NativeAudioCodec::aac_encoder(config)?;
+            let mut encoder = MediaCodec::aac_encoder(config)?;
             const PCM_BYTES: usize = 2048;
             let mut produced_bytes = 0;
             let overflow = encoder.queue_generated(PCM_BYTES, u64::MAX, false, wait, |_| {
@@ -5610,7 +5610,7 @@ fn verify_native_codec(
                 &packets,
             )?;
             let csd = csd.ok_or("AAC configuration missing")?;
-            let mut decoder = NativeAudioCodec::aac_decoder(config, &csd)?;
+            let mut decoder = MediaCodec::aac_decoder(config, &csd)?;
             if !matches!(decoder.restart_drained_aac(), Err(MediaCodecError::FlushNotReady)) {
                 return Err("AAC decoder accepted restart before its first drain".into());
             }

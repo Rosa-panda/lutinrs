@@ -63,9 +63,11 @@ impl ImageCompressionLevel {
     }
 }
 
-/// API 30 Android bitmap encoding formats, with no implicit WebP mode switch.
+/// Android bitmap encoding formats, with no implicit WebP mode switch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NativeImageEncoding {
+#[doc(alias = "NativeImageEncoding")]
+#[doc(alias = "AndroidBitmapCompressFormat")]
+pub enum ImageEncoding {
     Png,
     /// Visual quality. Input pixels must be opaque; no implicit alpha drop.
     Jpeg(ImageCompressionLevel),
@@ -288,7 +290,7 @@ impl EncodeStream<'_> {
 mod android {
     use super::{
         input_len, input_len_for, jpeg_is_opaque, normalized_premul_f16, EncodeStream,
-        ImageEncodeError, NativeImageEncoding, Png16Header,
+        ImageEncodeError, ImageEncoding, Png16Header,
     };
     use core::{
         ffi::{c_char, c_void},
@@ -385,7 +387,7 @@ mod android {
         output: &mut dyn Write,
     ) -> Result<usize, ImageEncodeError> {
         encode_native_image(
-            NativeImageEncoding::Png,
+            ImageEncoding::Png,
             pixels,
             width,
             height,
@@ -403,7 +405,7 @@ mod android {
     /// The byte cap bounds encoded bytes given to the writer, not platform
     /// memory or time. A writer panic resumes only after C has returned.
     pub fn encode_native_image(
-        encoding: NativeImageEncoding,
+        encoding: ImageEncoding,
         pixels: &[u8],
         width: u32,
         height: u32,
@@ -419,17 +421,17 @@ mod android {
             return Err(ImageEncodeError::OutputLimit);
         }
         let (format, level, flags) = match encoding {
-            NativeImageEncoding::Png => (PNG, 100, PREMULTIPLIED),
-            NativeImageEncoding::Jpeg(quality) => {
+            ImageEncoding::Png => (PNG, 100, PREMULTIPLIED),
+            ImageEncoding::Jpeg(quality) => {
                 if !jpeg_is_opaque(pixels, width, stride) {
                     return Err(ImageEncodeError::JpegRequiresOpaquePixels);
                 }
                 (JPEG, i32::from(quality.get()), OPAQUE)
             }
-            NativeImageEncoding::WebpLossy(quality) => {
+            ImageEncoding::WebpLossy(quality) => {
                 (WEBP_LOSSY, i32::from(quality.get()), PREMULTIPLIED)
             }
-            NativeImageEncoding::WebpLossless { effort } => {
+            ImageEncoding::WebpLossless { effort } => {
                 (WEBP_LOSSLESS, i32::from(effort.get()), PREMULTIPLIED)
             }
         };

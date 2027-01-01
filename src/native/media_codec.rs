@@ -94,13 +94,14 @@ unsafe extern "C" {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum MediaCodecError {
+    DeviceUnsupported { requires: &'static str },
     InvalidConfig,
     /// The selected component explicitly rejected this size (API 36+).
     UnsupportedVideoSize { width: u32, height: u32 },
     InvalidTimeout,
     FlushNotReady,
-    RenderObservationUnsupported,
     RenderObservationUnavailable,
     RenderObservationActive,
     RenderObservationAlreadyStarted,
@@ -123,7 +124,27 @@ pub enum MediaCodecError {
 }
 impl core::fmt::Display for MediaCodecError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::DeviceUnsupported { requires } => write!(f, "Use a device that provides {requires}"),
+            Self::InvalidConfig => f.write_str("Check the codec name, bitrate and format; match decoder configuration bytes to the input track"),
+            Self::UnsupportedVideoSize { width, height } => write!(f, "Choose a codec that supports {width}x{height} or resize the video"),
+            Self::InvalidTimeout => f.write_str("Shorten the timeout to fit in signed 64-bit microseconds"),
+            Self::FlushNotReady => f.write_str("Wait for video output before seeking, or drain the AAC decoder through output EOS before restarting"),
+            Self::RenderObservationUnavailable => f.write_str("Release unused render observers and file descriptors before retrying"),
+            Self::RenderObservationActive => f.write_str("Call stop_render_observation before flushing or changing the output surface"),
+            Self::RenderObservationAlreadyStarted => f.write_str("Register render observation only once, before polling output"),
+            Self::InvalidTimestamp => f.write_str("Use nonnegative i64 microseconds for input or a monotonic deadline that fits in i64 nanoseconds for rendering"),
+            Self::InvalidDuration => f.write_str("Skip the track or repair its negative duration"),
+            Self::Unavailable => f.write_str("Release unused codec resources and check that the requested component is available"),
+            Self::InputEnded => f.write_str("Stop queuing after input EOS and drain the remaining output"),
+            Self::OutputEnded => f.write_str("Stop polling after output EOS; restart or close the codec"),
+            Self::Poisoned => f.write_str("Release outstanding output and reopen the codec before continuing"),
+            Self::InvalidBuffer => f.write_str("Check the buffer size limit and packet bounds; discard invalid codec output"),
+            Self::PcmFormatMismatch => f.write_str("Match the PCM16 destination sample rate and channels to the decoder output"),
+            Self::PcmDestinationClosed => f.write_str("Use a PCM producer whose input is still open"),
+            Self::InputTooLarge { capacity } => write!(f, "Queue at most {capacity} bytes per input buffer; keep encoded access units intact"),
+            Self::Native { operation, code } => write!(f, "{operation} returned {code}; check the track format and reopen the codec"),
+        }
     }
 }
 impl std::error::Error for MediaCodecError {}
@@ -340,7 +361,9 @@ pub enum CodecOutput<'a> {
 /// Synchronous audio codec on one application worker thread. Input can be
 /// copied or generated into the NDK buffer; output is borrowed until release.
 /// All timeouts are bounded by the caller, never an implicit infinite wait.
-pub struct NativeAudioCodec {
+#[doc(alias = "NativeAudioCodec")]
+#[doc(alias = "AMediaCodec")]
+pub struct MediaCodec {
     raw: NonNull<Codec>,
     started: bool,
     poisoned: bool,
@@ -358,7 +381,7 @@ enum CodecRole<'a> {
     Decoder(Option<&'a CStr>),
 }
 
-impl NativeAudioCodec {
+impl MediaCodec {
     pub fn aac_encoder(config: AacAudioConfig) -> Result<Self, MediaCodecError> {
         Self::open(config.format(None)?, true)
     }
@@ -708,7 +731,7 @@ impl NativeAudioCodec {
         result
     }
 }
-impl Drop for NativeAudioCodec {
+impl Drop for MediaCodec {
     fn drop(&mut self) {
         let _ = self.stop();
         unsafe {
@@ -717,7 +740,7 @@ impl Drop for NativeAudioCodec {
     }
 }
 pub struct CodecPacket<'a> {
-    owner: &'a mut NativeAudioCodec,
+    owner: &'a mut MediaCodec,
     index: usize,
     data: NonNull<u8>,
     size: usize,
@@ -806,9 +829,9 @@ pub use codec_render_observer::CodecRenderReports;
 #[path = "video_surface.rs"]
 mod video_surface;
 pub use video_surface::{
-    AvcSurfaceConfig, NativeAvcSurfaceDecoder, SurfaceVideoFrame, SurfaceVideoOutput,
+    AvcSurfaceConfig, AvcSurfaceDecoder, SurfaceVideoFrame, SurfaceVideoOutput,
 };
 
 #[path = "video_encoder.rs"]
 mod video_encoder;
-pub use video_encoder::{AvcEncoderControls, AvcSurfaceEncodeConfig, AvcSurfaceEncoderOutput, NativeAvcSurfaceEncoder};
+pub use video_encoder::{AvcEncoderControls, AvcSurfaceEncodeConfig, AvcSurfaceEncoderOutput, AvcSurfaceEncoder};

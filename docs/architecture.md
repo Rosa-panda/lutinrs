@@ -89,6 +89,12 @@ Rename plan. "Done" means the new name is in place and the old name is a `#[depr
 | `ui::Picture` | `ui::Bitmap` | `android.graphics.Bitmap` | Done |
 | `audio::VoiceInput` | `audio::AudioInputStream` (paired with `audio::AudioOutputStream`) | AAudio input stream | Done |
 | `native::NativeImageDecoder` (9 constructors) | `native::ImageDecoder::new(source, options)` | `AImageDecoder` | Done |
+| `native::NativeImageSource`, `NativeImageSourceHeader` | `native::EncodedImageSource`, `ImageDecoderHeaderInfo` (the opened decoder and its header; `ImageSource` is the input to `ImageDecoder::new`) | `AImageDecoder`, `AImageDecoderHeaderInfo` | Done |
+| `native::NativeF16ImageDecoder`, `NativePackedImageDecoder` | `native::F16ImageDecoder`, `PackedImageDecoder` | `AImageDecoder` output formats | Done |
+| `native::NativeImageAnimation`, `NativeAnimatedImageFrame`, `NativeAnimatedFrameUpdate` | `native::ImageAnimation`, `AnimatedImageFrame`, `AnimatedFrameUpdate` | `AImageDecoder_advanceFrame`, `AImageDecoderFrameInfo` | Done |
+| `native::NativeImageEncoding` | `native::ImageEncoding` | `AndroidBitmapCompressFormat` | Done |
+| `native::NativeAudioCodec` | `native::MediaCodec` | `AMediaCodec` | Done |
+| `native::NativeAvcSurfaceDecoder`, `NativeAvcSurfaceEncoder` | `native::AvcSurfaceDecoder`, `AvcSurfaceEncoder` | `AMediaCodec` with an output or input Surface | Done |
 | `native::AppMotionSensors`, `raw::Env::app_motion_sensors` | `native::SensorManager` (keeps one typed `open_*` per sensor, each with its own sample type), `raw::Env::sensor_manager` | `ASensorManager` | Done |
 | `native::AtomicAppFile` (11 `begin*`) | `native::AtomicFile`: `begin` (empty) or `begin_with(dir, name, StageSource, cancellation)` | `android.util.AtomicFile` | Done |
 | `network::current` / `network::watch` | `network::active_network` / `network::register_default_network_callback` | `ConnectivityManager` | Done |
@@ -127,9 +133,8 @@ Rename plan. "Done" means the new name is in place and the old name is a `#[depr
   This method also copies the supplied file and reports completion in `App::document`. Its `Result<(), UiError>`
   covers dispatch only. `export_document` remains a deprecated boolean forwarder for one release.
 
-About 160 other `App*` / `Native*` types keep their names for now: most have no single Android class (`AppFdSender`,
-`NativeTimer`, `AppHintWorkerGroup`), some are function-pointer types for generated callbacks, and the media types
-(`NativeAvcSurfaceDecoder`, `NativeAudioCodec` and others) are renamed together with the media work. New code follows
+Other `App*` / `Native*` types keep their names for now: most have no single Android class (`AppFdSender`,
+`NativeTimer`, `AppHintWorkerGroup`), and some are function-pointer types for generated callbacks. New code follows
 rule 1 directly. The direct NativeActivity starter templates (`tools/lutinrs/templates/host_direct_*.rs`) still say
 `NativeActivityContext`, because `lutinrs new` pins them to a library revision that may predate the rename.
 
@@ -144,16 +149,12 @@ Current state (survey):
 
 - Crate-root `Error`: argument errors from DEX generation (`src/lib.rs`).
 - `raw::Error`: a flat enum with 49 variants in the JNI layer (`src/raw.rs`).
-- 104 per-capability error enums: `network::Error`, `native::ImageDecodeError`, `native::MediaCodecError`,
-  `audio::AudioError`, `native::root::RootError`, `native::NativeActivityError` and others, most wrapping
-  `Jni(raw::Error)`. The 92 outside the media files are `#[non_exhaustive]` and their `Display` says how to fix the
-  problem (none prints `{self:?}` any more). 20 of them have `DeviceUnsupported { requires }`, where `requires`
-  names the NDK call, extension or Vulkan feature and its API level, e.g.
-  `"AImage_getDataSpace (Android 14, API 34)"`. Runtime failures (a HAL with no sessions, a camera that reports no
-  value) keep their own variants. The 12 media enums (`MediaCodecError`, `MediaContainerError`, `AtomicAacError`,
-  `AtomicAvcError`, `GalleryImageError`, `DocumentImportError`, `CreatedDocumentWriteError`, `SharedImageStageError`,
-  `VisibleVisualMediaError`, `VisualMediaThumbnailError`, `VisualMediaIndexedSizeError`,
-  `PrimaryMediaStoreRevisionError`) still need the same pass.
+- Per-capability errors such as `network::Error`, `native::ImageDecodeError`, `native::MediaCodecError`,
+  `audio::AudioError`, `native::root::RootError` and `native::NativeActivityError` are `#[non_exhaustive]`;
+  match the cases you handle and display the rest. `Display` says what to change. JNI failures wrap `raw::Error`
+  (some existing APIs call the variant `Bridge`). `DeviceUnsupported { requires }` names the missing NDK call,
+  extension or Vulkan feature, e.g. `AMediaExtractor_getSampleSize (libmediandk.so)`. Runtime failures such as
+  a null muxer handle or a camera that reports no value keep their own variants.
 - About 250 public functions return `io::Result` (files, sockets, memfd). Device-unsupported is expressed as
   `io::ErrorKind::Unsupported` + a typed payload: `native::StrictMemfdUnavailable`, extracted with
   `native::StrictMemfdUnavailable::find` (`src/native/sealed_memory.rs`).

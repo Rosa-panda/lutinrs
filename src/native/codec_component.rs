@@ -1,5 +1,5 @@
 //! Scoped diagnostic name for one app-owned NDK codec, not system enumeration.
-use super::{Codec, MediaCodecError, NativeAudioCodec, check};
+use super::{Codec, MediaCodecError, MediaCodec, check};
 use core::{
     ffi::{CStr, c_char, c_void},
     ptr::{self, NonNull},
@@ -30,7 +30,7 @@ fn api() -> Option<&'static NameApi> {
 /// A component name reported by the active codec, with matching NDK release.
 /// Its contents alone do not certify hardware acceleration or performance.
 pub struct CodecComponentName<'owner> {
-    owner: &'owner NativeAudioCodec,
+    owner: &'owner MediaCodec,
     name: NonNull<c_char>,
     release: ReleaseName,
 }
@@ -47,9 +47,9 @@ impl Drop for CodecComponentName<'_> {
         unsafe { (self.release)(self.owner.raw.as_ptr(), self.name.as_ptr()) }
     }
 }
-impl NativeAudioCodec {
-    /// Read only this codec's implementation name. API 26–27 (or a missing
-    /// get/release pair) returns None without calling either function.
+impl MediaCodec {
+    /// Read only this codec's implementation name. If either symbol in the
+    /// get/release pair is missing, return None without calling either function.
     pub fn component_name(&self) -> Result<Option<CodecComponentName<'_>>, MediaCodecError> {
         self.ready()?;
         self.allocated_name()

@@ -205,7 +205,7 @@ impl<'window> CameraRecording<'window> {
     /// Starts live capture immediately. Needs the CAMERA permission granted
     /// (Android checks it while the app is in the foreground or runs a camera
     /// foreground service), a camera id and the input window from
-    /// `NativeAvcSurfaceEncoder::split`. Use a worker thread. Does not request
+    /// `AvcSurfaceEncoder::split`. Use a worker thread. Does not request
     /// permissions, write a file, record audio or start a service.
     pub fn start(
         camera_id: &CStr,
