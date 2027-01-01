@@ -15,6 +15,7 @@ pub enum CameraPairAdvertisement {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum CameraPairQueryError {
     InvalidPair,
     TooManyGroups,

@@ -228,7 +228,7 @@ fn api() -> Result<&'static Api, LocalBinderError> {
         Some(api)
     })
     .as_ref()
-    .ok_or(LocalBinderError::Unsupported)
+    .ok_or(LocalBinderError::DeviceUnsupported { requires: "AIBinder and AParcel (Android 10, API 29)" })
 }
 fn class(api: &Api) -> Result<*const Class, LocalBinderError> {
     let result = CLASS.get_or_init(|| {
@@ -245,7 +245,7 @@ fn class(api: &Api) -> Result<*const Class, LocalBinderError> {
     result
         .as_ref()
         .map(|class| class.0.as_ptr().cast_const())
-        .ok_or(LocalBinderError::Unsupported)
+        .ok_or(LocalBinderError::DeviceUnsupported { requires: "AIBinder_Class_define (Android 10, API 29)" })
 }
 unsafe extern "C" fn on_create(args: *mut c_void) -> *mut c_void {
     if args.is_null() {
@@ -559,9 +559,10 @@ unsafe extern "C" fn on_transact(
     }
 }
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum LocalBinderError {
     UnexpectedEndpointClass,
-    Unsupported,
+    DeviceUnsupported { requires: &'static str },
     NullResult,
     HandlerPanicked,
     DescriptorHandlerNotConfigured,
@@ -581,7 +582,26 @@ pub enum LocalBinderError {
 }
 impl core::fmt::Display for LocalBinderError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::UnexpectedEndpointClass => f.write_str("The binder is not a lutinrs local endpoint from this process; pass a binder this library created"),
+            Self::DeviceUnsupported { requires } => write!(f, "This device lacks {requires}; every Android 15 device has it, so report this device as unsupported"),
+            Self::NullResult => f.write_str("Android returned a null binder or parcel; retry, and recreate the endpoint if it keeps happening"),
+            Self::HandlerPanicked => f.write_str("The endpoint's handler panicked; fix the handler, the panic was caught at the binder boundary"),
+            Self::DescriptorHandlerNotConfigured => f.write_str("Configure a file descriptor handler on the endpoint before sending descriptors"),
+            Self::BytesHandlerNotConfigured => f.write_str("Configure a bytes handler on the endpoint before sending bytes"),
+            Self::ByteReplyHandlerNotConfigured => f.write_str("Configure a byte reply handler on the endpoint before calling it"),
+            Self::ByteReplyTooLarge { maximum } => write!(f, "The handler replied with more than {maximum} bytes; return a shorter reply"),
+            Self::SealedReplyHandlerNotConfigured => f.write_str("Configure a sealed reply handler on the endpoint before calling it"),
+            Self::InvalidSealedLimit => f.write_str("Pass a sealed payload limit from 1 byte to 16 MiB"),
+            Self::SealedPayloadTooLarge { maximum } => write!(f, "Pass sealed memory of at most {maximum} bytes"),
+            Self::InvalidSealedReply => f.write_str("The endpoint replied with sealed memory that is not valid; drop the reply"),
+            Self::ByteReplyDestinationTooSmall { required } => write!(f, "Pass a reply buffer of at least {required} bytes"),
+            Self::InvalidByteReply => f.write_str("The endpoint replied with malformed bytes; drop the reply"),
+            Self::InvalidByteLimit => f.write_str("Pass a byte limit from 1 byte to 64 KiB"),
+            Self::BytePayloadTooLarge { maximum } => write!(f, "Pass at most {maximum} bytes"),
+            Self::Rejected(code) => write!(f, "The endpoint's handler rejected the call with code {code}"),
+            Self::Native { operation, code } => write!(f, "{operation} failed with binder status {code}; the endpoint was probably dropped, so create a new one"),
+        }
     }
 }
 impl std::error::Error for LocalBinderError {}
@@ -778,7 +798,9 @@ impl AppLocalBinder {
             || ((state.bytes_handler.is_some() || state.byte_reply_handler.is_some())
                 && api.bytes.is_none())
         {
-            return Err(LocalBinderError::Unsupported);
+            return Err(LocalBinderError::DeviceUnsupported {
+                requires: "AParcel_writeParcelFileDescriptor and AParcel_writeByteArray (Android 10, API 29)",
+            });
         }
         let class = class(api)?;
         let state = Arc::new(state);
@@ -824,7 +846,9 @@ impl AppLocalBinder {
         if self.state.fd_handler.is_none() {
             return Err(LocalBinderError::DescriptorHandlerNotConfigured);
         }
-        let (write_fd, _) = self.api.fd.ok_or(LocalBinderError::Unsupported)?;
+        let (write_fd, _) = self.api.fd.ok_or(LocalBinderError::DeviceUnsupported {
+            requires: "AParcel_writeParcelFileDescriptor (Android 10, API 29)",
+        })?;
         let transport = self.transport();
         let input = transport.prepare(operation)?;
         check("AParcel_writeParcelFileDescriptor", unsafe {
@@ -847,7 +871,9 @@ impl AppLocalBinder {
             });
         }
         let size = bytes.len() as i32; // checked against the configured 64 KiB maximum.
-        let (write, _) = self.api.bytes.ok_or(LocalBinderError::Unsupported)?;
+        let (write, _) = self.api.bytes.ok_or(LocalBinderError::DeviceUnsupported {
+            requires: "AParcel_writeByteArray (Android 10, API 29)",
+        })?;
         let transport = self.transport();
         let input = transport.prepare(operation)?;
         check("AParcel_writeByteArray", unsafe {
@@ -905,7 +931,9 @@ impl AppLocalBinder {
                 maximum: handler.request_maximum,
             });
         }
-        let (write, read) = self.api.bytes.ok_or(LocalBinderError::Unsupported)?;
+        let (write, read) = self.api.bytes.ok_or(LocalBinderError::DeviceUnsupported {
+            requires: "AParcel_writeByteArray (Android 10, API 29)",
+        })?;
         let transport = self.transport();
         let input = transport.prepare(operation)?;
         check("AParcel_writeByteArray", unsafe {
@@ -981,7 +1009,9 @@ impl LocalParcelTransport {
         if memory.len() > maximum {
             return Err(LocalBinderError::SealedPayloadTooLarge { maximum });
         }
-        let (write, read) = self.api.fd.ok_or(LocalBinderError::Unsupported)?;
+        let (write, read) = self.api.fd.ok_or(LocalBinderError::DeviceUnsupported {
+            requires: "AParcel_writeParcelFileDescriptor (Android 10, API 29)",
+        })?;
         let input = self.prepare(operation)?;
         check("AParcel_writeParcelFileDescriptor sealed request", unsafe {
             write(input.raw, memory.as_fd().as_raw_fd())

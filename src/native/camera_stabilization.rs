@@ -64,13 +64,20 @@ pub struct CameraStabilizationRequest {
 pub enum StabilizationAxis { Video, Optical }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum CameraStabilizationPlanError {
     NotReported(StabilizationAxis),
     Unadvertised(StabilizationAxis),
     PreviewControlsOptical,
 }
 impl core::fmt::Display for CameraStabilizationPlanError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { write!(f, "{self:?}") }
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::NotReported(axis) => write!(f, "This camera reports no {axis:?} stabilization modes; leave {axis:?} stabilization unset"),
+            Self::Unadvertised(axis) => write!(f, "This camera does not offer that {axis:?} stabilization mode; pick one from its advertised modes or choose another camera"),
+            Self::PreviewControlsOptical => f.write_str("Preview video stabilization controls optical stabilization itself; leave optical unset"),
+        }
+    }
 }
 impl std::error::Error for CameraStabilizationPlanError {}
 

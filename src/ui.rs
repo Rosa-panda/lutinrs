@@ -882,13 +882,13 @@ pub(crate) trait Platform {
     }
     fn notifier(&self) -> NotificationManager { NotificationManager::default() }
     fn network_current(&self) -> crate::network::Result<Option<crate::network::NetworkInfo>> {
-        Err(crate::network::Error::Unsupported)
+        Err(crate::network::Error::NoActivity)
     }
     fn network_watch(&self) -> crate::network::Result<crate::network::NetworkWatch> {
-        Err(crate::network::Error::Unsupported)
+        Err(crate::network::Error::NoActivity)
     }
     fn network_shared(&self) -> crate::network::Result<Vec<String>> {
-        Err(crate::network::Error::Unsupported)
+        Err(crate::network::Error::NoActivity)
     }
     fn request_vpn(&self) -> Result<(), UiError>;
     fn start_vpn(&self, options: VpnOptions, worker: vpn::Worker) -> Result<(), UiError>;

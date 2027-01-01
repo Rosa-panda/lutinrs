@@ -596,6 +596,6 @@ fn inspect(j: &Jni<'_, '_>, host: &str, port: u16, ip_literal: bool) -> net::Res
     result
 }
 pub(crate) fn inspect_tls(host: &str, port: u16, ip_literal: bool) -> net::Result<TlsReport> {
-    let vm = VM.get().ok_or(net::Error::Unsupported)?;
+    let vm = VM.get().ok_or(net::Error::NoActivity)?;
     vm.with_attached_env(|env| checked(env, inspect(&Jni(env), host, port, ip_literal)))?
 }

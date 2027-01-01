@@ -27,6 +27,7 @@ fn new_generation() -> Result<NonZeroU64, VoipRouteError> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum VoipRouteError {
     WrongSession,
     InactiveSession,
@@ -51,7 +52,18 @@ impl From<Error> for VoipRouteError {
 }
 impl core::fmt::Display for VoipRouteError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::WrongSession => f.write_str("This route list belongs to another call; read the routes from the current call"),
+            Self::InactiveSession => f.write_str("The call is waiting on Telecom or has ended; change routes only on an active call"),
+            Self::StaleChoice => f.write_str("The route list changed since this choice was read; read the routes again and choose again"),
+            Self::Exhausted => f.write_str("The process used up its route list IDs; restart the process"),
+            Self::AllocationFailed => f.write_str("Allocating the route list failed; free memory and retry"),
+            Self::InvalidList => f.write_str("Telecom returned a route list with an empty entry; read the routes again"),
+            Self::InvalidEndpointIdentity => f.write_str("Telecom reported an object that is not a CallEndpoint; read the routes again"),
+            Self::AmbiguousEndpointIdentity => f.write_str("Telecom reported two routes with the same identity; read the routes again"),
+            Self::Platform(error) => core::fmt::Display::fmt(error, f),
+            Self::Jni(error) => core::fmt::Display::fmt(error, f),
+        }
     }
 }
 impl std::error::Error for VoipRouteError {}

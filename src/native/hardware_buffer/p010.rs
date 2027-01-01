@@ -42,11 +42,12 @@ fn lock_planes_api() -> Option<LockPlanes> {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum P010HardwareError {
     InvalidDimensions,
     InvalidSamples,
     NotInitialized,
-    Unavailable,
+    DeviceUnsupported { requires: &'static str },
     InvalidNativeLayout,
     LockOutstanding,
     UnlockFailed,
@@ -55,7 +56,16 @@ pub enum P010HardwareError {
 
 impl core::fmt::Display for P010HardwareError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::InvalidDimensions => f.write_str("Pass an even width and height greater than zero for a P010 buffer"),
+            Self::InvalidSamples => f.write_str("Pass P010 samples whose low 6 bits are zero (10-bit values stored in the high bits)"),
+            Self::NotInitialized => f.write_str("Write the buffer's contents before reading or submitting it"),
+            Self::DeviceUnsupported { requires } => write!(f, "This device lacks {requires}; every Android 15 device has it, so report this device as unsupported"),
+            Self::InvalidNativeLayout => f.write_str("Android mapped the P010 planes in an unexpected layout; treat P010 as unsupported for this size"),
+            Self::LockOutstanding => f.write_str("Drop the current plane lock before locking this buffer again"),
+            Self::UnlockFailed => f.write_str("Unlocking the buffer failed; drop it and allocate a new one"),
+            Self::Native { call, status } => write!(f, "{call} failed with status {status}; this size or usage is not supported on this device"),
+        }
     }
 }
 impl std::error::Error for P010HardwareError {}
@@ -111,9 +121,13 @@ impl P010HardwareBuffer {
     /// A positive probe does not promise allocation under resource pressure.
     pub fn is_supported(width: u32, height: u32) -> Result<bool, P010HardwareError> {
         let desc = p010_description(width, height)?;
-        let probe = is_supported_api().ok_or(P010HardwareError::Unavailable)?;
+        let probe = is_supported_api().ok_or(P010HardwareError::DeviceUnsupported {
+            requires: "AHardwareBuffer_isSupported (Android 10, API 29)",
+        })?;
         if lock_planes_api().is_none() {
-            return Err(P010HardwareError::Unavailable);
+            return Err(P010HardwareError::DeviceUnsupported {
+                requires: "AHardwareBuffer_lockPlanes (Android 10, API 29)",
+            });
         }
         // SAFETY: exact public API and valid initialized descriptor.
         match unsafe { probe(&desc) } {
@@ -129,7 +143,9 @@ impl P010HardwareBuffer {
     pub fn allocate(width: u32, height: u32) -> Result<Self, P010HardwareError> {
         let desc = p010_description(width, height)?;
         if lock_planes_api().is_none() {
-            return Err(P010HardwareError::Unavailable);
+            return Err(P010HardwareError::DeviceUnsupported {
+                requires: "AHardwareBuffer_lockPlanes (Android 10, API 29)",
+            });
         }
         let mut raw = ptr::null_mut();
         // SAFETY: valid initialized descriptor and writable pointer output.
@@ -219,7 +235,9 @@ impl P010HardwareBuffer {
         if self.locked {
             return Err(P010HardwareError::LockOutstanding);
         }
-        let api = lock_planes_api().ok_or(P010HardwareError::Unavailable)?;
+        let api = lock_planes_api().ok_or(P010HardwareError::DeviceUnsupported {
+            requires: "AHardwareBuffer_lockPlanes (Android 10, API 29)",
+        })?;
         let mut native = MaybeUninit::<RawPlanes>::zeroed();
         // SAFETY: our live allocation has no external aliases. Whole image,
         // no fence dependency, valid usage, and writable output structure.

@@ -528,6 +528,7 @@ pub struct MotionSensorCapabilities {
     pub fifo_reserved: u32,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SensorError {
     InvalidPackage,
     Unavailable,
@@ -542,12 +543,29 @@ pub enum SensorError {
     InvalidBatch,
     EpochClockUnavailable(Option<i32>),
     EpochTimestampOverflow,
-    ExactIdentityUnavailable,
+    DeviceUnsupported { requires: &'static str },
     Native { operation: &'static str, code: i32 },
 }
 impl core::fmt::Display for SensorError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::InvalidPackage => f.write_str("The app package name contains a NUL byte; pass the package name from the app's own Context"),
+            Self::Unavailable => f.write_str("This device has no such sensor, or Android refused a sensor queue; run without this sensor"),
+            Self::InvalidPeriod => f.write_str("Pass a sampling period of at least 5 ms that fits in i32 microseconds"),
+            Self::InvalidLatency => f.write_str("Pass a max report latency that fits in i64 microseconds"),
+            Self::InvalidFifo => f.write_str("The sensor reported a malformed FIFO size; treat batching as unsupported for this sensor"),
+            Self::AlreadyEnabled => f.write_str("This sensor is already enabled on this queue; disable it before enabling it again"),
+            Self::InactiveSensor => f.write_str("Enable the sensor before reading from it"),
+            Self::StreamingOnly => f.write_str("This call needs a continuous sensor with zero report latency; enable it without batching"),
+            Self::Closed => f.write_str("This sensor queue was closed; open a new one"),
+            Self::TokenExhausted => f.write_str("The looper used up its fd tokens; remove unused registrations or use a new looper"),
+            Self::InvalidBatch => f.write_str("Android returned more sensor events than the buffer holds; drop this batch and read again"),
+            Self::EpochClockUnavailable(Some(code)) => write!(f, "Reading CLOCK_BOOTTIME failed (errno {code}); retry enabling the sensor"),
+            Self::EpochClockUnavailable(None) => f.write_str("Reading CLOCK_BOOTTIME failed; retry enabling the sensor"),
+            Self::EpochTimestampOverflow => f.write_str("The boot clock does not fit in i64 nanoseconds; restart the device"),
+            Self::DeviceUnsupported { requires } => write!(f, "This device lacks {requires}; every Android 15 device has it, so report this device as unsupported"),
+            Self::Native { operation, code } => write!(f, "{operation} failed with code {code}; disable and re-enable the sensor"),
+        }
     }
 }
 impl std::error::Error for SensorError {}

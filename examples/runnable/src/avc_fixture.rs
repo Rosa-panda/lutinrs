@@ -1392,7 +1392,7 @@ fn verify_p010_reader_preflight() -> Result<(), String> {
     }
     let mut reader = match AppYuvReader::new_p010(32, 32, 2, color) {
         Ok(reader) => reader,
-        Err(YuvReaderError::FormatApiUnavailable) => {
+        Err(YuvReaderError::DeviceUnsupported { .. }) => {
             log::info!("LutinRS P010 image-reader format API is not exposed by this runtime");
             return Ok(());
         }

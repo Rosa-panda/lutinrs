@@ -34,6 +34,7 @@ pub enum CallOrigin {
     Platform,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum TransactionError {
     Exhausted,
     NotReady,
@@ -43,7 +44,13 @@ pub enum TransactionError {
 }
 impl core::fmt::Display for TransactionError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::Exhausted => f.write_str("The process used up its call session IDs; restart the process"),
+            Self::NotReady => f.write_str("The call is not waiting on Telecom; report readiness only once, after submitting the call"),
+            Self::Busy => f.write_str("Another call step is still pending; wait for it to finish"),
+            Self::InvalidTransition => f.write_str("The call cannot make this change from its current state; check the call phase first"),
+            Self::StaleTransaction => f.write_str("This call step already finished or expired; start a new step"),
+        }
     }
 }
 impl std::error::Error for TransactionError {}

@@ -167,6 +167,7 @@ fn allocation_description(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum HardwareBufferError {
     InvalidGeometry,
     NullBuffer,
@@ -183,7 +184,21 @@ pub enum HardwareBufferError {
 }
 impl core::fmt::Display for HardwareBufferError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::InvalidGeometry => f.write_str("Pass a width, height and layer count greater than zero that fit the chosen format"),
+            Self::NullBuffer => f.write_str("Android returned a null HardwareBuffer; lower the size or usage flags and retry"),
+            Self::Layout(error) => core::fmt::Display::fmt(error, f),
+            Self::Poisoned => f.write_str("A previous lock or unlock on this buffer failed and left it unusable; drop it and allocate a new one"),
+            Self::LockOutstanding => f.write_str("Drop the current CPU lock guard before locking this buffer again"),
+            Self::InvalidRow => f.write_str("Pass a row index below the buffer height"),
+            Self::InvalidRegion => f.write_str("Pass a lock region inside the buffer with positive width and height"),
+            Self::ReadUsageNotDeclared => f.write_str("Allocate the buffer with CPU_READ usage before locking it for reading"),
+            Self::UnexpectedMappedLayout => f.write_str("Android mapped the buffer with a layout this format does not allow; allocate a new buffer"),
+            Self::FenceQuery(Some(code)) => write!(f, "Reading the buffer's sync fence failed (errno {code}); retry the lock"),
+            Self::FenceQuery(None) => f.write_str("Reading the buffer's sync fence failed; retry the lock"),
+            Self::FenceStatus(status) => write!(f, "The buffer's sync fence reported {status:?}; wait for the producer to finish and retry"),
+            Self::Native { operation, code } => write!(f, "{operation} failed with status {code}; check the buffer's usage flags and size"),
+        }
     }
 }
 impl std::error::Error for HardwareBufferError {}

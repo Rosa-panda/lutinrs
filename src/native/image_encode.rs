@@ -6,8 +6,9 @@ use std::{
 };
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum ImageEncodeError {
-    Unavailable,
+    DeviceUnsupported { requires: &'static str },
     InvalidGeometry,
     InputTooSmall { required: usize },
     JpegRequiresOpaquePixels,
@@ -20,7 +21,18 @@ pub enum ImageEncodeError {
 }
 impl core::fmt::Display for ImageEncodeError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::DeviceUnsupported { requires } => write!(f, "This device lacks {requires}; every Android 15 device has it, so report this device as unsupported"),
+            Self::InvalidGeometry => f.write_str("Pass a width and height greater than zero and a stride of at least width times bytes per pixel"),
+            Self::InputTooSmall { required } => write!(f, "Pass at least {required} bytes of pixels"),
+            Self::JpegRequiresOpaquePixels => f.write_str("JPEG has no alpha; make every pixel opaque or encode PNG or WebP"),
+            Self::NonNormalizedF16Pixel => f.write_str("Keep every F16 channel between 0.0 and 1.0 and finite before encoding"),
+            Self::UnexpectedPngDepth => f.write_str("Android wrote a PNG with an unexpected bit depth; encode again as 8-bit RGBA"),
+            Self::OutputLimit => f.write_str("The encoded image is larger than the output limit; lower the quality or size, or raise the limit"),
+            Self::Writer(error) => write!(f, "Writing the encoded image failed: {error}"),
+            Self::InvalidCallback => f.write_str("Android called the encoder's write callback with invalid data; stop and discard the output"),
+            Self::Native(code) => write!(f, "AndroidBitmap_compress failed with status {code}; check the pixel format and quality"),
+        }
     }
 }
 impl std::error::Error for ImageEncodeError {
@@ -488,7 +500,9 @@ mod android {
         output_limit: usize,
         output: &mut dyn Write,
     ) -> Result<usize, ImageEncodeError> {
-        let compress = compress_api().ok_or(ImageEncodeError::Unavailable)?;
+        let compress = compress_api().ok_or(ImageEncodeError::DeviceUnsupported {
+            requires: "AndroidBitmap_compress (Android 11, API 30)",
+        })?;
         let mut stream = EncodeStream {
             writer: output,
             maximum: output_limit,

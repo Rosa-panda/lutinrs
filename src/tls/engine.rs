@@ -19,14 +19,14 @@ const CAPACITY: usize = 32 * 1024;
 
 fn failed(e: net::Error) -> io::Error {
     match e {
-        net::Error::Unsupported => io::Error::new(io::ErrorKind::Unsupported, e.to_string()),
+        net::Error::NoActivity => io::Error::new(io::ErrorKind::Unsupported, e.to_string()),
         // Provider errors: a broken handshake, an alert, an untrusted chain.
         net::Error::Platform(text) => io::Error::new(io::ErrorKind::InvalidData, text),
         e => io::Error::other(e.to_string()),
     }
 }
 fn run<T>(work: impl FnOnce(&Jni<'_, '_>) -> net::Result<T>) -> io::Result<T> {
-    let vm = VM.get().ok_or(net::Error::Unsupported).map_err(failed)?;
+    let vm = VM.get().ok_or(net::Error::NoActivity).map_err(failed)?;
     vm.with_attached_env(|env| checked(env, work(&Jni(env))))
         .map_err(|e| io::Error::other(e.to_string()))?
         .map_err(failed)

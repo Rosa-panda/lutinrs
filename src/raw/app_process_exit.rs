@@ -74,6 +74,7 @@ pub enum AppProcessExitQuery {
     Recorded(AppProcessExit),
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum AppProcessExitError {
     Bridge(Error),
     InvalidPid,

@@ -4,6 +4,7 @@ use super::super::{Env, Error};
 use core::{ffi::c_void, ops::Range, ptr::{addr_of, NonNull}};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DirectBytesError {
     Jni(Error),
     /// The VM reports this byte buffer has no supported JNI direct backing.

@@ -39,6 +39,12 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Error {
+    /// Called off Android, or before the Android Activity initialized the
+    /// library (use an Android `ui_app!`). Not a device limit.
+    #[doc(alias = "Unsupported")]
+    NoActivity,
+    /// Old name of [`Error::NoActivity`]; never returned. Match `NoActivity`.
+    #[deprecated(note = "never returned; match network::Error::NoActivity")]
     Unsupported,
     WrongThread,
     Permission(&'static str),
@@ -68,9 +74,11 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Unsupported => {
+            Self::NoActivity => {
                 f.write_str("Use an Android ui_app! after Activity initialization")
             }
+            #[allow(deprecated)]
+            Self::Unsupported => f.write_str("Old name of NoActivity; match network::Error::NoActivity"),
             Self::WrongThread => {
                 f.write_str("Run inspect_tls, check_https, post_https or HttpRequest::send on a worker thread, not the Android UI thread")
             }
@@ -400,7 +408,7 @@ pub fn traffic() -> Result<TrafficSnapshot> {
     }
     #[cfg(not(target_os = "android"))]
     {
-        Err(Error::Unsupported)
+        Err(Error::NoActivity)
     }
 }
 
@@ -536,7 +544,7 @@ pub fn ascii_host(host: &str) -> Result<String> {
         }
         #[cfg(not(target_os = "android"))]
         {
-            return Err(Error::Unsupported);
+            return Err(Error::NoActivity);
         }
     };
     if !dns_name(&ascii) || numeric_alias(&ascii) {
@@ -569,7 +577,7 @@ pub fn inspect_tls(host: &str, port: u16) -> Result<TlsReport> {
     }
     #[cfg(not(target_os = "android"))]
     {
-        Err(Error::Unsupported)
+        Err(Error::NoActivity)
     }
 }
 
@@ -866,7 +874,7 @@ pub fn check_https(url: &str, mode: WebMode, cancel: &AtomicBool) -> Result<WebR
     #[cfg(not(target_os = "android"))]
     {
         let _ = (host, port, authority, resource, mode);
-        Err(Error::Unsupported)
+        Err(Error::NoActivity)
     }
 }
 
@@ -927,7 +935,7 @@ pub fn post_https(
     #[cfg(not(target_os = "android"))]
     {
         let _ = (host, port, authority, resource, media);
-        Err(Error::Unsupported)
+        Err(Error::NoActivity)
     }
 }
 
@@ -964,7 +972,7 @@ mod tests {
         }
         // Real addresses and names still reach the platform (absent on the host).
         for host in ["127.0.0.1", "::1", "example.com", "1.example"] {
-            assert!(matches!(inspect_tls(host, 443), Err(Error::Unsupported)), "{host}");
+            assert!(matches!(inspect_tls(host, 443), Err(Error::NoActivity)), "{host}");
         }
     }
 }

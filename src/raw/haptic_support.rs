@@ -78,6 +78,7 @@ impl HapticEffectSupport {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum HapticSupportError {
     EffectLimit,
     OutputTooShort,
@@ -86,7 +87,15 @@ pub enum HapticSupportError {
     Jni(Error),
 }
 impl core::fmt::Display for HapticSupportError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { write!(f, "{self:?}") }
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::EffectLimit => f.write_str("Query at most 8 haptic effects or primitives per call"),
+            Self::OutputTooShort => f.write_str("Pass an output slice with one slot per queried effect"),
+            Self::InvalidReplyLength => f.write_str("Android returned a different number of answers than effects asked; treat support as unknown"),
+            Self::InvalidDuration => f.write_str("Android returned a negative primitive duration; treat that primitive as unsupported"),
+            Self::Jni(error) => core::fmt::Display::fmt(error, f),
+        }
+    }
 }
 impl std::error::Error for HapticSupportError {}
 impl From<Error> for HapticSupportError {

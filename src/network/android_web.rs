@@ -172,7 +172,7 @@ fn handshake(j: &Jni<'_, '_>, ssl: Obj, timeout_ms: i32) -> Result<Duration> {
 impl WebRequest<'_> {
     pub(crate) fn run<'w>(self, cancel: &AtomicBool, sink: Sink<'w>) -> WebResult<Exchange<'w>> {
         let budget = Budget { start: Instant::now(), limit: self.time_limit, cancel };
-        let vm = VM.get().ok_or(WebError::Unsupported)?;
+        let vm = VM.get().ok_or(WebError::NoActivity)?;
         vm.with_attached_env(|env| {
             let result = checked(env, self.connect(&Jni(env), budget, sink));
             // A cancel arriving during close must not obscure an already

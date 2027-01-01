@@ -1,7 +1,8 @@
 //! Bounded first-frame RGBA decoding into application-owned storage.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum ImageDecodeError {
-    Unavailable,
+    DeviceUnsupported { requires: &'static str },
     InvalidInput,
     AssetSeekFailed,
     FileMetadataFailed(std::io::ErrorKind),
@@ -31,7 +32,30 @@ pub enum ImageDecodeError {
 }
 impl core::fmt::Display for ImageDecodeError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::DeviceUnsupported { requires } => write!(f, "This device lacks {requires}; every Android 15 device has it, so report this device as unsupported"),
+            Self::InvalidInput => f.write_str("Android could not open the input as an image; pass complete PNG, JPEG, WebP, GIF, HEIF or AVIF bytes, and a sample size of 1 or more"),
+            Self::AssetSeekFailed => f.write_str("The asset could not be rewound to its start; reopen the asset and retry"),
+            Self::FileMetadataFailed(kind) => write!(f, "Reading the image file's size failed ({kind:?}); check the file is open and readable"),
+            Self::FileSeekFailed(kind) => write!(f, "Rewinding the image file failed ({kind:?}); pass a seekable regular file"),
+            Self::InvalidGeometry => f.write_str("The image reported a zero or oversized width or height; skip this image"),
+            Self::InvalidSourceMime => f.write_str("The image reported an empty or non-ASCII MIME type; skip this image"),
+            Self::InvalidCrop => f.write_str("Pass a crop rectangle inside the (scaled) image with positive width and height"),
+            Self::IncompatibleHardwareDestination => f.write_str("Pass a HardwareBuffer with CPU write usage whose format and size match the decode target"),
+            Self::NotAnimated => f.write_str("This image has one frame; decode it with the still-image call"),
+            Self::FrameInfoAllocationFailed => f.write_str("Android could not allocate frame info; free memory and retry"),
+            Self::InvalidFrameDuration(value) => write!(f, "The image reported a negative frame duration ({value} ns); skip this frame's timing"),
+            Self::InvalidSourceFrameRect { rect, width, height } => write!(f, "The image reported frame rect {rect:?} outside its {width}x{height} canvas; stop decoding this animation"),
+            Self::TargetSpaceRequiresF16 => f.write_str("Decode to RGBA_F16 when asking for this wide-gamut target color space"),
+            Self::AnimationFaulted => f.write_str("An earlier frame failed to decode; rewind the animation or open the image again"),
+            Self::AnimationRequiresPremultipliedAlpha => f.write_str("Decode animations with premultiplied alpha"),
+            Self::InvalidStride => f.write_str("Pass a row stride of at least the decoder's minimum stride"),
+            Self::ExceedsOutputBudget => f.write_str("The decoded pixels exceed the output size limit; decode at a smaller target size or raise the limit"),
+            Self::ExceedsSourcePixelBudget => f.write_str("The image has more pixels than the source pixel limit; raise the limit or skip this image"),
+            Self::ExceedsEncodedByteBudget => f.write_str("The encoded file is larger than the encoded byte limit; raise the limit or skip this file"),
+            Self::DestinationTooSmall { required } => write!(f, "Pass a destination buffer of at least {required} bytes"),
+            Self::Native { operation, status } => write!(f, "{operation} failed with AImageDecoder status {status}; the image data is corrupt or uses an unsupported feature"),
+        }
     }
 }
 impl std::error::Error for ImageDecodeError {}
@@ -783,7 +807,7 @@ mod android {
             Some(result)
         })
         .as_ref()
-        .ok_or(ImageDecodeError::Unavailable)
+        .ok_or(ImageDecodeError::DeviceUnsupported { requires: "AImageDecoder (Android 11, API 30)" })
     }
 
     fn check(operation: &'static str, status: i32) -> Result<(), ImageDecodeError> {
@@ -838,10 +862,10 @@ mod android {
         fn source_header(&self, max_source_pixels: u64) -> Result<NativeImageSourceHeader, ImageDecodeError> {
             let api = self.api;
             let (mime, alpha, bitmap_format, data_space) = (
-                api.header_mime.ok_or(ImageDecodeError::Unavailable)?,
-                api.header_alpha.ok_or(ImageDecodeError::Unavailable)?,
-                api.header_bitmap_format.ok_or(ImageDecodeError::Unavailable)?,
-                api.header_data_space.ok_or(ImageDecodeError::Unavailable)?,
+                api.header_mime.ok_or(ImageDecodeError::DeviceUnsupported { requires: "AImageDecoderHeaderInfo_getMimeType" })?,
+                api.header_alpha.ok_or(ImageDecodeError::DeviceUnsupported { requires: "AImageDecoderHeaderInfo_getAlphaFlags" })?,
+                api.header_bitmap_format.ok_or(ImageDecodeError::DeviceUnsupported { requires: "AImageDecoderHeaderInfo_getAndroidBitmapFormat" })?,
+                api.header_data_space.ok_or(ImageDecodeError::DeviceUnsupported { requires: "AImageDecoderHeaderInfo_getDataSpace" })?,
             );
             // SAFETY: the native header is borrowed from this live decoder.
             let header = unsafe { (api.header)(self.raw.as_ptr()) };
@@ -889,7 +913,7 @@ mod android {
             return Err(ImageDecodeError::ExceedsEncodedByteBudget);
         }
         let api = api()?;
-        let open = api.open_fd.ok_or(ImageDecodeError::Unavailable)?;
+        let open = api.open_fd.ok_or(ImageDecodeError::DeviceUnsupported { requires: "AImageDecoder_createFromFd" })?;
         file.seek(SeekFrom::Start(0))
             .map_err(|error| ImageDecodeError::FileSeekFailed(error.kind()))?;
         let mut raw = core::ptr::null_mut();
@@ -1164,7 +1188,7 @@ mod android {
                 return Err(ImageDecodeError::InvalidInput);
             }
             let api = api()?;
-            let open = api.open_asset.ok_or(ImageDecodeError::Unavailable)?;
+            let open = api.open_asset.ok_or(ImageDecodeError::DeviceUnsupported { requires: "AImageDecoder_createFromAAsset" })?;
             asset
                 .seek(SeekFrom::Start(0))
                 .map_err(|_| ImageDecodeError::AssetSeekFailed)?;
@@ -1250,8 +1274,8 @@ mod android {
             }) = sampled
             {
                 options.check_source(width, height)?;
-                let compute = api.compute_sample.ok_or(ImageDecodeError::Unavailable)?;
-                let target = api.set_target.ok_or(ImageDecodeError::Unavailable)?;
+                let compute = api.compute_sample.ok_or(ImageDecodeError::DeviceUnsupported { requires: "AImageDecoder_computeSampledSize" })?;
+                let target = api.set_target.ok_or(ImageDecodeError::DeviceUnsupported { requires: "AImageDecoder_setTargetSize" })?;
                 let (mut out_width, mut out_height) = (0, 0);
                 check("AImageDecoder_computeSampledSize", unsafe {
                     compute(decoder, sample, &mut out_width, &mut out_height)
@@ -1272,7 +1296,7 @@ mod android {
                     })?;
                 }
                 if let Some(crop) = crop {
-                    let set = api.set_crop.ok_or(ImageDecodeError::Unavailable)?;
+                    let set = api.set_crop.ok_or(ImageDecodeError::DeviceUnsupported { requires: "AImageDecoder_setCrop" })?;
                     // SAFETY: exact by-value ARect ABI and an in-bounds rectangle
                     // in the Android decoder's current target dimensions.
                     check("AImageDecoder_setCrop", unsafe { set(decoder, crop) })?;
@@ -1347,7 +1371,7 @@ mod android {
                 .handle
                 .api
                 .set_dataspace
-                .ok_or(ImageDecodeError::Unavailable)?;
+                .ok_or(ImageDecodeError::DeviceUnsupported { requires: "AImageDecoder_setDataSpace" })?;
             // SAFETY: sole decoder owner and one of the fixed public data spaces.
             check("AImageDecoder_setDataSpace", unsafe {
                 set(self.handle.raw.as_ptr(), dataspace)
@@ -1365,7 +1389,7 @@ mod android {
                 .handle
                 .api
                 .set_alpha
-                .ok_or(ImageDecodeError::Unavailable)?;
+                .ok_or(ImageDecodeError::DeviceUnsupported { requires: "AImageDecoder_setUnpremultipliedRequired" })?;
             // SAFETY: sole owner of an API30+ first-frame decoder.
             check("AImageDecoder_setUnpremultipliedRequired", unsafe {
                 set(self.handle.raw.as_ptr(), true)
@@ -1423,7 +1447,7 @@ mod android {
                 self.apply_native_dataspace(dataspace)?;
             }
             if self.alpha_mode == DecodedAlphaMode::Straight {
-                let set = api.set_alpha.ok_or(ImageDecodeError::Unavailable)?;
+                let set = api.set_alpha.ok_or(ImageDecodeError::DeviceUnsupported { requires: "AImageDecoder_setUnpremultipliedRequired" })?;
                 check("AImageDecoder_setUnpremultipliedRequired", unsafe {
                     set(decoder, true)
                 })?;
@@ -1456,7 +1480,7 @@ mod android {
                 .api
                 .animation
                 .as_ref()
-                .ok_or(ImageDecodeError::Unavailable)?;
+                .ok_or(ImageDecodeError::DeviceUnsupported { requires: "AImageDecoder animation calls (Android 12, API 31)" })?;
             let decoder = self.handle.raw.as_ptr();
             if !unsafe { (api.animated)(decoder) } {
                 return Err(ImageDecodeError::NotAnimated);
@@ -1636,7 +1660,7 @@ mod android {
         pub fn next_frame_with_metadata(
             &mut self,
         ) -> Result<Option<(NativeAnimatedImageFrame<'_>, AnimatedFrameMetadata)>, ImageDecodeError> {
-            let metadata = self.api.metadata.ok_or(ImageDecodeError::Unavailable)?;
+            let metadata = self.api.metadata.ok_or(ImageDecodeError::DeviceUnsupported { requires: "AImageDecoder frame info calls (Android 12, API 31)" })?;
             self.next_with(|animation| {
                 animation.previous_damage_frame = None;
                 animation.frame_metadata(metadata)
@@ -1650,7 +1674,7 @@ mod android {
         pub fn next_frame_with_source_damage(
             &mut self,
         ) -> Result<Option<NativeAnimatedFrameUpdate<'_>>, ImageDecodeError> {
-            let metadata = self.api.metadata.ok_or(ImageDecodeError::Unavailable)?;
+            let metadata = self.api.metadata.ok_or(ImageDecodeError::DeviceUnsupported { requires: "AImageDecoder frame info calls (Android 12, API 31)" })?;
             let update = self.next_with(|animation| {
                 let frame = animation.frame_metadata(metadata)?;
                 let damage = AnimatedSourceDamage::after(frame, animation.previous_damage_frame.replace(frame));

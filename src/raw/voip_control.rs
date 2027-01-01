@@ -14,6 +14,7 @@ use core::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum VoipControlError {
     WrongObject,
     WrongTransaction,
@@ -45,7 +46,20 @@ impl From<VoipRouteError> for VoipControlError {
 }
 impl core::fmt::Display for VoipControlError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::WrongObject => f.write_str("Pass an android.os.OutcomeReceiver from this call session"),
+            Self::WrongTransaction => f.write_str("This call is waiting on Telecom, disconnected or uncertain; wait for the current transaction to finish"),
+            Self::AdmissionAlreadySubmitted => f.write_str("Set call options before submitting the call to Telecom"),
+            Self::BindingCheck(error) => core::fmt::Display::fmt(error, f),
+            Self::BindingNotReady(readiness) => write!(f, "The call service binding is not ready ({readiness:?}); declare the service in the manifest and wait for it to bind"),
+            Self::UnsupportedTransition => f.write_str("This pending step only allows activate or hold; call the matching method"),
+            Self::Jni(error) => core::fmt::Display::fmt(error, f),
+            Self::SubmissionUncertain(error) => write!(f, "Telecom may or may not have accepted the call ({error}); treat the call as ended and start a new one"),
+            Self::State(error) => core::fmt::Display::fmt(error, f),
+            Self::Route(error) => core::fmt::Display::fmt(error, f),
+            Self::UnsupportedRoute => f.write_str("Pick an earpiece, speaker, wired headset or Bluetooth route; streaming and unknown routes cannot be chosen"),
+            Self::InvalidMuteValue => f.write_str("Telecom reported a mute state that is not true or false; treat mute as unknown"),
+        }
     }
 }
 impl std::error::Error for VoipControlError {}

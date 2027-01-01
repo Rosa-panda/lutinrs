@@ -154,7 +154,7 @@ impl CurrentEgl<'_, '_, '_> {
             .surface
             .timestamps
             .as_ref()
-            .ok_or(EglError::UnsupportedExtension)?;
+            .ok_or(EglError::FrameTimestampsDisabled)?;
         let mut frame_id = 0;
         check("eglGetNextFrameIdANDROID", unsafe {
             (state.api.next)(self.context.display.raw, self.surface.raw, &mut frame_id)

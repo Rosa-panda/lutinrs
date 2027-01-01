@@ -256,6 +256,7 @@ pub struct MotionBatchPointer {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum InputError {
     NullEvent,
     Native { operation: &'static str, code: i32 },
@@ -268,7 +269,16 @@ pub enum InputError {
 }
 impl core::fmt::Display for InputError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::NullEvent => f.write_str("Android returned no input event; poll again"),
+            Self::Native { operation, code } => write!(f, "{operation} failed with code {code}; keep polling, and drop the input queue if it keeps failing"),
+            Self::TokenExhausted => f.write_str("The looper used up its fd tokens; remove unused registrations or use a new looper"),
+            Self::PointerOutOfRange => f.write_str("Pass a pointer index below the event's pointer count"),
+            Self::HistoryOutOfRange => f.write_str("Pass a history index below the event's history size"),
+            Self::AxisOutputLength => f.write_str("Pass an axis output slice with one slot per pointer"),
+            Self::MotionTimeOutputLength => f.write_str("Pass a time output slice with one slot per history entry plus one"),
+            Self::MotionPointerOutputLength => f.write_str("Pass a pointer output slice with one slot per pointer"),
+        }
     }
 }
 impl std::error::Error for InputError {}

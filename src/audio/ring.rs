@@ -35,6 +35,7 @@ impl PcmSample for f32 {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PcmRingError {
     InvalidCapacity,
     Allocation,
@@ -57,6 +58,7 @@ impl std::error::Error for PcmRingError {}
 
 /// A direct generation batch did not become visible to the consumer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PcmGenerateError<E> {
     Ring(PcmRingError),
     Generate(E),
@@ -131,6 +133,7 @@ pub enum PcmDiscardObservation {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PcmDiscardRequestError {
     Busy,
     InputClosed,

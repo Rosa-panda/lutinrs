@@ -40,6 +40,7 @@ pub enum PrivateServiceBindingState {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PrivateServiceStateError {
     IdentifierExhausted,
     AlreadySubmitted,
@@ -48,7 +49,11 @@ pub enum PrivateServiceStateError {
 
 impl core::fmt::Display for PrivateServiceStateError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::IdentifierExhausted => f.write_str("The process used up its service binding IDs; restart the process"),
+            Self::AlreadySubmitted => f.write_str("This binding was already submitted; wait for its connection callback"),
+            Self::WrongUnbindAttempt => f.write_str("This unbind ticket belongs to another binding or a finished unbind; use the ticket from this binding's unbind"),
+        }
     }
 }
 impl std::error::Error for PrivateServiceStateError {}

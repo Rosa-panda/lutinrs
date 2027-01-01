@@ -138,6 +138,7 @@ pub struct BufferLayout {
     total_bytes: usize,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LayoutError {
     InvalidDimensions,
     InvalidDataLength,
@@ -146,7 +147,12 @@ pub enum LayoutError {
 }
 impl core::fmt::Display for LayoutError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::InvalidDimensions => f.write_str("Pass a width and height greater than zero"),
+            Self::InvalidDataLength => f.write_str("Pass pixel data whose length is exactly stride times height for this format"),
+            Self::UnsupportedFormat => f.write_str("Use RGBA_8888, RGBX_8888, RGB_565 or RGBA_F16 for CPU pixel access"),
+            Self::Overflow => f.write_str("The size does not fit in memory; use a smaller width or height"),
+        }
     }
 }
 impl std::error::Error for LayoutError {}

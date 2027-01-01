@@ -147,7 +147,7 @@ impl ImageTransfer {
         let mut image = null_non_dispatch();
         let code = unsafe { vkCreateImage(device, &create, ptr::null(), &mut image) };
         if code == -11 {
-            return Err(VulkanError::Unavailable);
+            return Err(VulkanError::DeviceUnsupported { requires: "a Vulkan image of this format and size" });
         }
         check("vkCreateImage private RGBA8", code)?;
         if image == null_non_dispatch() {
@@ -174,7 +174,7 @@ impl ImageTransfer {
             })
             .max_by_key(|(_, props)| props.flags & 1)
             .map(|(i, _)| i as u32)
-            .ok_or(VulkanError::Unavailable)?;
+            .ok_or(VulkanError::DeviceUnsupported { requires: "device-local Vulkan memory for this image" })?;
         let allocate = Allocate {
             stype: 5,
             next: ptr::null(),

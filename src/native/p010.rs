@@ -24,6 +24,7 @@ pub struct P010Rows<'a> {
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum P010Error {
     InvalidDimensions,
     InvalidCrop,
@@ -36,7 +37,15 @@ pub enum P010Error {
 
 impl core::fmt::Display for P010Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::InvalidDimensions => f.write_str("Pass an even width and height greater than zero"),
+            Self::InvalidCrop => f.write_str("Pass a crop inside the frame with even offsets and positive even size"),
+            Self::InvalidStride => f.write_str("Pass a stride of at least the width in 16-bit samples"),
+            Self::LayoutOverflow => f.write_str("The P010 size does not fit in memory; use a smaller frame"),
+            Self::TruncatedInput => f.write_str("Pass input planes at least stride times height long"),
+            Self::IncompatibleDestination => f.write_str("Pass a destination whose size and format match the P010 frame"),
+            Self::DestinationTooSmall { required_words } => write!(f, "Pass a destination of at least {required_words} words"),
+        }
     }
 }
 

@@ -6,6 +6,7 @@ use crate::native::{
 };
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum VulkanF16TransferError {
     Vulkan(VulkanError),
     Hardware(HardwareBufferError),
@@ -16,7 +17,13 @@ pub enum VulkanF16TransferError {
 
 impl core::fmt::Display for VulkanF16TransferError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::Vulkan(error) => core::fmt::Display::fmt(error, f),
+            Self::Hardware(error) => core::fmt::Display::fmt(error, f),
+            Self::Decode(error) => core::fmt::Display::fmt(error, f),
+            Self::WrongPhase => f.write_str("Call the transfer steps in order: upload, then submit, then read back"),
+            Self::InvalidRegion => f.write_str("Pass a region inside the image with positive width and height"),
+        }
     }
 }
 impl std::error::Error for VulkanF16TransferError {}
@@ -77,7 +84,7 @@ impl NativeVulkanInstance {
         if HardwareBuffer::allocation_support(width as i32, height as i32, format, usage)?
             != HardwareAllocationSupport::Supported
         {
-            return Err(VulkanError::Unavailable.into());
+            return Err(VulkanError::DeviceUnsupported { requires: "RGBA_F16 HardwareBuffers with CPU read/write and GPU sampling" }.into());
         }
         let buffer = HardwareBuffer::allocate(width as i32, height as i32, format, usage)?;
         let mut bridge = self.hardware_image_device()?;

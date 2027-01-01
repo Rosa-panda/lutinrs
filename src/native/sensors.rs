@@ -169,6 +169,7 @@ const DIRECT_HARDWARE_BUFFER: i32 = 2;
 const MAX_DIRECT_RECORDS: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DirectMotionChannelError {
     InvalidCapacity,
     ManagerUnavailable,
@@ -179,7 +180,14 @@ pub enum DirectMotionChannelError {
 }
 impl core::fmt::Display for DirectMotionChannelError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::InvalidCapacity => f.write_str("Pass a direct channel record capacity from 1 to 4096"),
+            Self::ManagerUnavailable => f.write_str("Android returned no sensor manager for this app; call from the app's own process"),
+            Self::SensorUnavailable => f.write_str("This device has no default sensor of this kind; run without it"),
+            Self::Memory(error) => core::fmt::Display::fmt(error, f),
+            Self::Native(code) => write!(f, "Creating the direct sensor channel failed with code {code}; this sensor does not support direct channels, so use a sensor queue"),
+            Self::InvalidNativeChannel => f.write_str("Android returned channel ID 0; use a sensor queue instead"),
+        }
     }
 }
 impl std::error::Error for DirectMotionChannelError {}
@@ -452,7 +460,7 @@ impl MotionSensorQueue<'_> {
         let (period, latency) = requested.native()?;
         let handle_api = get_handle_api();
         if selection != MotionSensorSelection::PlatformDefault && handle_api.is_none() {
-            return Err(SensorError::ExactIdentityUnavailable);
+            return Err(SensorError::DeviceUnsupported { requires: "ASensor_getHandle (Android 9, API 28)" });
         }
         let sensor = select_motion_sensor(self.manager, kind, selection)
             .ok_or(SensorError::Unavailable)?;

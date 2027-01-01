@@ -88,6 +88,7 @@ unsafe extern "C" {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum EglError {
     InvalidSize,
     InvalidDamage,
@@ -96,7 +97,9 @@ pub enum EglError {
     InvalidTimestamp,
     WrongTimestampSession,
     TimestampSessionExhausted,
-    UnsupportedExtension,
+    /// `swap_with_timestamps` before a successful `enable_frame_timestamps`.
+    FrameTimestampsDisabled,
+    DeviceUnsupported { requires: &'static str },
     NoConfiguration,
     ContextAlreadyCurrent,
     SurfaceMismatch,
@@ -109,7 +112,26 @@ pub enum EglError {
 }
 impl core::fmt::Display for EglError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::InvalidSize => f.write_str("Pass a pbuffer width and height greater than zero"),
+            Self::InvalidDamage => f.write_str("Pass damage rectangles that lie inside the surface and have positive width and height"),
+            Self::InvalidBufferAge => f.write_str("EGL reported a negative buffer age; redraw the whole surface this frame"),
+            Self::RedrawHintAlreadyDeclared => f.write_str("This frame already declared its redraw region; declare it once per frame, before drawing"),
+            Self::InvalidTimestamp => f.write_str("Pass a presentation time that fits in i64 nanoseconds"),
+            Self::WrongTimestampSession => f.write_str("This frame ticket came from another surface or an older timestamp session; read it from the surface that issued it"),
+            Self::TimestampSessionExhausted => f.write_str("The process used up its frame timestamp session IDs; restart the process"),
+            Self::FrameTimestampsDisabled => f.write_str("Call enable_frame_timestamps on this surface first and use swap_with_timestamps only when it returned true"),
+            Self::DeviceUnsupported { requires } => write!(f, "This device's EGL lacks {requires}; every Android 15 device is expected to have it, so report this device as unsupported"),
+            Self::NoConfiguration => f.write_str("EGL found no config for the requested surface kind; use the default RGBA8888 window or pbuffer config"),
+            Self::ContextAlreadyCurrent => f.write_str("Another EGL context is current on this thread; release it before making this context current"),
+            Self::SurfaceMismatch => f.write_str("Use a surface of the right kind (window or pbuffer) created from this context's display and config"),
+            Self::WindowSurfaceRequired => f.write_str("Swap intervals apply only to window surfaces; make a window surface current first"),
+            Self::CurrentSurfaceChanged => f.write_str("Something else changed the current EGL draw surface; make this surface current again before the call"),
+            Self::MalformedSwapIntervalBounds { minimum, maximum } => write!(f, "EGL reported swap interval bounds {minimum}..={maximum}, which are not valid; use an interval of 1"),
+            Self::SwapIntervalOutOfRange { interval, bounds } => write!(f, "Swap interval {interval} is outside this surface's supported range {bounds:?}; pick a value inside it"),
+            Self::ContextPoisoned => f.write_str("A previous EGL call on this context failed in a way that left it unusable; drop it and create a new context"),
+            Self::Native { operation, code } => write!(f, "{operation} failed with EGL error 0x{code:04x}; check that the display, context and surface are still valid"),
+        }
     }
 }
 impl std::error::Error for EglError {}
@@ -235,11 +257,12 @@ impl EglDisplay {
 
     fn presentation_time_api(&self) -> Result<PresentationTime, EglError> {
         presentation_time_cached(&self.presentation_time, || {
+            let missing = EglError::DeviceUnsupported { requires: "EGL_ANDROID_presentation_time" };
             if !has_extension(self.raw, b"EGL_ANDROID_presentation_time") {
-                return Err(EglError::UnsupportedExtension);
+                return Err(missing);
             }
             let func = unsafe { eglGetProcAddress(c"eglPresentationTimeANDROID".as_ptr()) }
-                .ok_or(EglError::UnsupportedExtension)?;
+                .ok_or(missing)?;
             // SAFETY: fixed Khronos extension signature on this initialized
             // display; the entry point is retained for this display token.
             Ok(unsafe { core::mem::transmute::<EglProc, PresentationTime>(func) })
@@ -261,7 +284,7 @@ impl EglDisplay {
     /// Select a video-encoder compatible ES2 window configuration.
     pub fn recordable_window_config(&self) -> Result<EglConfig<'_>, EglError> {
         if !has_extension(self.raw, b"EGL_ANDROID_recordable") {
-            return Err(EglError::UnsupportedExtension);
+            return Err(EglError::DeviceUnsupported { requires: "EGL_ANDROID_recordable" });
         }
         self.choose_rgba_config(EglSurfaceKind::Window, true)
     }

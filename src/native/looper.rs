@@ -89,6 +89,7 @@ impl core::fmt::Display for RegisterError {
 impl std::error::Error for RegisterError {}
 /// Failure of an interest change, with explicit FD ownership.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum RearmError {
     /// Rust still owns the old descriptor and token. If Android returned
     /// a removal error, this is not a guarantee of native membership.

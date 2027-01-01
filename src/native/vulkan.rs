@@ -192,8 +192,9 @@ unsafe extern "C" {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum VulkanError {
-    Unavailable,
+    DeviceUnsupported { requires: &'static str },
     ResourceLimit,
     HardwareImageOutstanding,
     ReadbackNotPrepared,
@@ -205,7 +206,17 @@ pub enum VulkanError {
 }
 impl core::fmt::Display for VulkanError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::DeviceUnsupported { requires } => write!(f, "This device's GPU does not support {requires}; use another format or skip this Vulkan path"),
+            Self::ResourceLimit => f.write_str("The driver reported more devices, extensions or memory types than this library accepts; report this device"),
+            Self::HardwareImageOutstanding => f.write_str("Drop the current imported hardware image before importing another on this device"),
+            Self::ReadbackNotPrepared => f.write_str("Prepare the readback before submitting or reading it"),
+            Self::Pending => f.write_str("The previous GPU submission has not finished; wait for it before submitting again"),
+            Self::Poisoned => f.write_str("A previous Vulkan call failed and left this queue unusable; drop it and create a new one"),
+            Self::InvalidTimeout => f.write_str("Pass a wait timeout shorter than u64::MAX nanoseconds"),
+            Self::NullResult => f.write_str("The driver returned a null Vulkan handle; retry, and drop the device if it keeps happening"),
+            Self::Native { operation, code } => write!(f, "{operation} failed with VkResult {code}; if it is -4 (device lost), drop the device and create a new one"),
+        }
     }
 }
 impl std::error::Error for VulkanError {}
@@ -261,7 +272,7 @@ impl NativeVulkanInstance {
         let mut raw = ptr::null_mut();
         let status = unsafe { vkCreateInstance(&info, ptr::null(), &mut raw) };
         if status == INCOMPATIBLE_DRIVER {
-            return Err(VulkanError::Unavailable);
+            return Err(VulkanError::DeviceUnsupported { requires: "a Vulkan driver" });
         }
         check("vkCreateInstance", status)?;
         Ok(Self(Rc::new(InstanceInner {
@@ -279,7 +290,7 @@ impl NativeVulkanInstance {
                 vkEnumeratePhysicalDevices(self.0.raw.as_ptr(), &mut count, ptr::null_mut())
             })?;
             if count == 0 {
-                return Err(VulkanError::Unavailable);
+                return Err(VulkanError::DeviceUnsupported { requires: "a Vulkan physical device" });
             }
             if count > 16 {
                 return Err(VulkanError::ResourceLimit);
@@ -298,7 +309,7 @@ impl NativeVulkanInstance {
             devices.truncate(count as usize);
             devices.retain(|device| !device.is_null());
             return if devices.is_empty() {
-                Err(VulkanError::Unavailable)
+                Err(VulkanError::DeviceUnsupported { requires: "a Vulkan physical device" })
             } else {
                 Ok(devices)
             };
@@ -311,7 +322,7 @@ impl NativeVulkanInstance {
                 return NativeVulkanQueue::create(self.0.clone(), physical, family, properties);
             }
         }
-        Err(VulkanError::Unavailable)
+        Err(VulkanError::DeviceUnsupported { requires: "a Vulkan graphics queue" })
     }
 }
 fn graphics_family(physical: Handle) -> Result<Option<u32>, VulkanError> {
@@ -580,7 +591,7 @@ impl NativeVulkanQueue {
     pub fn submit_timestamp_probe(&mut self) -> Result<(), VulkanError> {
         self.ensure_idle()?;
         if self.properties.elapsed_timestamp_ticks(0, 0).is_none() {
-            return Err(VulkanError::Unavailable);
+            return Err(VulkanError::DeviceUnsupported { requires: "Vulkan timestamp queries on the graphics queue" });
         }
         if self.timestamps.is_none() {
             self.timestamps = Some(timestamp::TimestampPool::new(self.device.as_ptr())?);

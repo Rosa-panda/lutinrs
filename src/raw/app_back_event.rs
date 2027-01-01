@@ -15,13 +15,20 @@ pub struct AppBackEventSnapshot {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AppBackEventError { Bridge(Error), InvalidProgress, InvalidCoordinates }
 
 impl From<Error> for AppBackEventError {
     fn from(value: Error) -> Self { Self::Bridge(value) }
 }
 impl core::fmt::Display for AppBackEventError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { write!(f, "{self:?}") }
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Bridge(error) => core::fmt::Display::fmt(error, f),
+            Self::InvalidProgress => f.write_str("Android reported back progress outside 0.0..=1.0; ignore this back event"),
+            Self::InvalidCoordinates => f.write_str("Android reported a back touch point with one coordinate missing; ignore this back event"),
+        }
+    }
 }
 impl std::error::Error for AppBackEventError {}
 

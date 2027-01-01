@@ -639,6 +639,7 @@ pub fn try_app_file_lease(directory: &File, name: &OsStr) -> io::Result<Option<A
 /// A failure either prevented publication or occurred while syncing the
 /// directory after the new name was already made visible.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum AtomicFileCommitError {
     BeforePublish(io::Error),
     PublishedButUnsynced(io::Error),

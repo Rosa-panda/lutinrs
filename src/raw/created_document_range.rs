@@ -14,6 +14,7 @@ pub struct DocumentFileExportRange<'file> {
 }
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum CreatedDocumentRangeError {
     InvalidSourceRange,
     ByteLimitExceeded,

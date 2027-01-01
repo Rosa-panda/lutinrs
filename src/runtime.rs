@@ -15,6 +15,7 @@ pub struct NativeBinding<'a> {
 }
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum BindError {
     Spec(crate::Error),
     BindingCount,

@@ -33,6 +33,7 @@ impl<'env, 'thread> DeviceProtectedAppContext<'env, 'thread> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DeviceProtectedContextError { Bridge(Error), UnexpectedStorageScope }
 
 impl From<Error> for DeviceProtectedContextError {

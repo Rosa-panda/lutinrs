@@ -71,7 +71,7 @@ fn catalog_api() -> Result<&'static CatalogApi, FontMatchError> {
         open: symbol!(lookup, c"ASystemFontIterator_open", unsafe extern "C" fn() -> *mut CatalogCursor),
         next: symbol!(lookup, c"ASystemFontIterator_next", unsafe extern "C" fn(*mut CatalogCursor) -> *mut Font),
         close: symbol!(lookup, c"ASystemFontIterator_close", unsafe extern "C" fn(*mut CatalogCursor)),
-    }))).as_ref().ok_or(FontMatchError::Unsupported)
+    }))).as_ref().ok_or(FontMatchError::DeviceUnsupported { requires: "ASystemFontIterator (Android 10, API 29)" })
 }
 
 fn api() -> Result<&'static Api, FontMatchError> {
@@ -106,7 +106,7 @@ fn api() -> Result<&'static Api, FontMatchError> {
                 ) -> *mut Font
             ),
         })
-    })).as_ref().ok_or(FontMatchError::Unsupported)
+    })).as_ref().ok_or(FontMatchError::DeviceUnsupported { requires: "AFontMatcher (Android 10, API 29)" })
 }
 
 fn face_api() -> Result<&'static FaceApi, FontMatchError> {
@@ -141,7 +141,7 @@ fn face_api() -> Result<&'static FaceApi, FontMatchError> {
         })
     }))
     .as_ref()
-    .ok_or(FontMatchError::Unsupported)
+    .ok_or(FontMatchError::DeviceUnsupported { requires: "AFont (Android 10, API 29)" })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,8 +169,9 @@ pub enum FontFamilyVariant {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FontMatchError {
-    Unsupported,
+    DeviceUnsupported { requires: &'static str },
     InvalidStyle,
     InvalidLocales,
     NullNativeObject,
@@ -179,7 +180,14 @@ pub enum FontMatchError {
 }
 impl core::fmt::Display for FontMatchError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::DeviceUnsupported { requires } => write!(f, "This device's libandroid.so lacks {requires}; every Android 15 device has it, so report this device as unsupported"),
+            Self::InvalidStyle => f.write_str("Pass a font weight from 1 to 1000"),
+            Self::InvalidLocales => f.write_str("Pass BCP 47 locale tags made of ASCII letters, digits and '-', separated by commas"),
+            Self::NullNativeObject => f.write_str("Android returned a null font object; retry, and treat this text run as having no system font"),
+            Self::InvalidFontPath => f.write_str("Android returned a font without an absolute file path; skip this face"),
+            Self::Text(error) => core::fmt::Display::fmt(error, f),
+        }
     }
 }
 impl std::error::Error for FontMatchError {}

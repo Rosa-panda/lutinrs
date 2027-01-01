@@ -18,6 +18,7 @@ unsafe extern "C" {
 }
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum DocumentSliceError {
     Bridge(Error),
     UnknownLength,

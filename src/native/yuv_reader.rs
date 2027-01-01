@@ -46,9 +46,10 @@ unsafe extern "C" {
 
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum YuvReaderError {
     InvalidConfiguration,
-    FormatApiUnavailable,
+    DeviceUnsupported { requires: &'static str },
     NotificationUnavailable,
     NotificationIo(Option<i32>),
     RemovalListenerAlreadyAttached,
@@ -63,7 +64,22 @@ pub enum YuvReaderError {
 
 impl core::fmt::Display for YuvReaderError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "YUV reader: {self:?}")
+        match self {
+            Self::InvalidConfiguration => f.write_str("Pass a width and height greater than zero and from 2 to 4 image slots, with width times height within the buffer limit"),
+            Self::DeviceUnsupported { requires } => write!(f, "This device lacks {requires}; every Android 15 device has it, so report this device as unsupported"),
+            Self::NotificationUnavailable => f.write_str("The buffer-removal registry is unusable (a thread panicked while holding it, or IDs ran out); restart the process"),
+            Self::NotificationIo(Some(code)) => write!(f, "Creating the notification fd failed (errno {code}); close unused fds and retry"),
+            Self::NotificationIo(None) => f.write_str("Creating the notification fd failed; close unused fds and retry"),
+            Self::RemovalListenerAlreadyAttached => f.write_str("This reader already has a buffer-removal listener; keep using the first one"),
+            Self::AcquireFenceIo(Some(code)) => write!(f, "Duplicating the image acquire fence failed (errno {code}); drop this reader and create a new one"),
+            Self::AcquireFenceIo(None) => f.write_str("Duplicating the image acquire fence failed; drop this reader and create a new one"),
+            Self::AcquireFenceContract => f.write_str("Android returned an invalid acquire fence fd; drop this reader and create a new one"),
+            Self::Poisoned => f.write_str("A previous call on this reader failed and left it unusable; drop it and create a new reader"),
+            Self::MissingOutput => f.write_str("Android returned no reader, window or image; retry, and recreate the reader if it keeps happening"),
+            Self::Platform { function, status } => write!(f, "{function} failed with media status {status}; recreate the reader"),
+            Self::Planes(error) => core::fmt::Display::fmt(error, f),
+            Self::P010Planes(error) => core::fmt::Display::fmt(error, f),
+        }
     }
 }
 impl std::error::Error for YuvReaderError {}
@@ -131,7 +147,7 @@ impl AppYuvReader {
         }
         let mut reader = core::ptr::null_mut();
         if let Some(space) = p010 {
-            let open = new_with_data_space_api().ok_or(YuvReaderError::FormatApiUnavailable)?;
+            let open = new_with_data_space_api().ok_or(YuvReaderError::DeviceUnsupported { requires: "AImageReader_newWithDataSpace (Android 14, API 34)" })?;
             // SAFETY: checked dimensions, public P010 hardware format, CPU
             // usage and initialized call arguments with a writable output.
             check("AImageReader_newWithDataSpace", unsafe {
@@ -318,12 +334,25 @@ pub struct PendingYuvFrame<'reader> {
     fence: Option<NativeSyncFence>,
 }
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum YuvFrameWaitError {
     Pending,
     Cancelled,
     Fence(SyncFenceStatus),
     Io(Option<i32>),
 }
+impl core::fmt::Display for YuvFrameWaitError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Pending => f.write_str("The frame's fence has not signaled yet; poll again later"),
+            Self::Cancelled => f.write_str("The wait was cancelled because the reader or frame was dropped"),
+            Self::Fence(status) => write!(f, "The frame's fence reported {status:?}; drop this frame"),
+            Self::Io(Some(code)) => write!(f, "Polling the frame's fence failed (errno {code}); drop this frame"),
+            Self::Io(None) => f.write_str("Polling the frame's fence failed; drop this frame"),
+        }
+    }
+}
+impl std::error::Error for YuvFrameWaitError {}
 impl<'reader> PendingYuvFrame<'reader> {
     /// Give this untouched slot back to Android with its producer dependency.
     /// Does not wait on the CPU or imply successful producer completion.

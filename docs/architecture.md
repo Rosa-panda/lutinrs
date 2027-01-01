@@ -116,9 +116,16 @@ Current state (survey):
 
 - Crate-root `Error`: argument errors from DEX generation (`src/lib.rs`).
 - `raw::Error`: a flat enum with 49 variants in the JNI layer (`src/raw.rs`).
-- About 100 per-capability enums: `network::Error`, `native::ImageDecodeError`, `native::MediaCodecError`,
+- 104 per-capability error enums: `network::Error`, `native::ImageDecodeError`, `native::MediaCodecError`,
   `audio::AudioError`, `native::root::RootError`, `native::NativeActivityError` and others, most wrapping
-  `Jni(raw::Error)`.
+  `Jni(raw::Error)`. The 92 outside the media files are `#[non_exhaustive]` and their `Display` says how to fix the
+  problem (none prints `{self:?}` any more). 20 of them have `DeviceUnsupported { requires }`, where `requires`
+  names the NDK call, extension or Vulkan feature and its API level, e.g.
+  `"AImage_getDataSpace (Android 14, API 34)"`. Runtime failures (a HAL with no sessions, a camera that reports no
+  value) keep their own variants. The 12 media enums (`MediaCodecError`, `MediaContainerError`, `AtomicAacError`,
+  `AtomicAvcError`, `GalleryImageError`, `DocumentImportError`, `CreatedDocumentWriteError`, `SharedImageStageError`,
+  `VisibleVisualMediaError`, `VisualMediaThumbnailError`, `VisualMediaIndexedSizeError`,
+  `PrimaryMediaStoreRevisionError`) still need the same pass.
 - About 250 public functions return `io::Result` (files, sockets, memfd). Device-unsupported is expressed as
   `io::ErrorKind::Unsupported` + a typed payload: `native::StrictMemfdUnavailable`, extracted with
   `native::StrictMemfdUnavailable::find` (`src/native/sealed_memory.rs`).
@@ -127,7 +134,9 @@ Current state (survey):
   change (`open_document`, `edit_text_in`, `start_vpn`, `request_microphone`, `ui::foreground::Session::start`)
   changed their return type in place; the compiler points at each call.
 - `ui::Ui::set_primary_clip` returns `Result<(), UiError>` (it replaced `try_copy`, which returned `Result<(), String>`); `task::TaskLost` means the worker thread panicked.
-- Problems: `network::Error::Unsupported` actually means "not inside an Android Activity", not device-unsupported.
+- `network::Error::NoActivity` means "off Android, or before the Activity initialized the library". Its old name
+  `Unsupported` stays as a deprecated variant that is never returned.
+- `raw::Error` messages still describe what happened rather than how to fix it; it is the JNI layer that other errors wrap.
 
 Rules (new code follows them):
 

@@ -10,6 +10,7 @@ use core::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum VoipAccountError {
     InvalidAccount,
     InvalidCall,
@@ -25,7 +26,14 @@ impl From<Error> for VoipAccountError {
 }
 impl core::fmt::Display for VoipAccountError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::InvalidAccount => f.write_str("Pass an account ID and label that are nonempty, short and free of control characters"),
+            Self::InvalidCall => f.write_str("Pass a peer key and display name that are nonempty, short and free of control characters"),
+            Self::TooManyEndpoints => f.write_str("Android reported more audio endpoints than this library accepts; use the default route"),
+            Self::InvalidPlatformResult => f.write_str("Telecom returned an unexpected object; treat the account list as empty"),
+            Self::PermissionUnavailable => f.write_str("Declare android.permission.MANAGE_OWN_CALLS in the app manifest"),
+            Self::Jni(error) => core::fmt::Display::fmt(error, f),
+        }
     }
 }
 impl std::error::Error for VoipAccountError {}

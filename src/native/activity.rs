@@ -68,6 +68,7 @@ unsafe extern "C" {
     fn ANativeActivity_finish(activity: *mut RawActivity);
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum NativeActivityError {
     NullActivity,
     NullCallbacks,
@@ -81,7 +82,17 @@ pub enum NativeActivityError {
 }
 impl core::fmt::Display for NativeActivityError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::NullActivity => f.write_str("Android passed no ANativeActivity; call this only from the generated ANativeActivity_onCreate entry"),
+            Self::NullCallbacks => f.write_str("Android passed no callback table; the Activity was finished, so declare it as android.app.NativeActivity in the manifest and start it again"),
+            Self::NullAssetManager => f.write_str("This Activity has no AssetManager; use it only while the Activity is alive"),
+            Self::AlreadyInstalled => f.write_str("This Activity already has a handler; export only one rust_native_activity! per library"),
+            Self::InvalidSavedState => f.write_str("Android passed a saved-state length with no data; the Activity was finished, so start it again"),
+            Self::AppRejected => f.write_str("The app's create callback refused to start; see the reason the app logged"),
+            Self::Panicked => f.write_str("The app callback panicked and the Activity was finished; fix the panic shown in the log"),
+            Self::Destroyed => f.write_str("The Activity was destroyed during this call; wait for the next create"),
+            Self::Jni(error) => core::fmt::Display::fmt(error, f),
+        }
     }
 }
 impl std::error::Error for NativeActivityError {}

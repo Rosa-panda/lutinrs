@@ -30,6 +30,7 @@ pub enum VoipBindingReadiness {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum VoipBindingCheckError {
     InvalidOwnServiceName,
     UnexpectedResolution,
@@ -42,7 +43,11 @@ impl From<Error> for VoipBindingCheckError {
 }
 impl core::fmt::Display for VoipBindingCheckError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::InvalidOwnServiceName => f.write_str("Pass the full class name of a service in this app's own package, at most 256 bytes"),
+            Self::UnexpectedResolution => f.write_str("Pass the app's own android.content.Context"),
+            Self::Jni(error) => core::fmt::Display::fmt(error, f),
+        }
     }
 }
 impl std::error::Error for VoipBindingCheckError {}

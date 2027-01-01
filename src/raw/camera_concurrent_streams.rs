@@ -137,6 +137,7 @@ pub enum ConcurrentStreamCatalogQuery {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ConcurrentStreamQueryError {
     InvalidCameraId,
     InvalidCatalog,

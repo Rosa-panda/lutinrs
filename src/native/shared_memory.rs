@@ -36,6 +36,7 @@ const PROT_READ: i32 = 1;
 const PROT_WRITE: i32 = 2;
 const MAP_SHARED: i32 = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SharedMemoryError {
     InvalidSize,
     InvalidRange,
@@ -47,7 +48,13 @@ pub enum SharedMemoryError {
 }
 impl core::fmt::Display for SharedMemoryError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::InvalidSize => f.write_str("Pass a shared memory size greater than zero"),
+            Self::InvalidRange => f.write_str("Pass an offset and length inside the shared memory region"),
+            Self::ReadOnly => f.write_str("This shared memory was opened read-only; write through a writable mapping instead"),
+            Self::Native { operation, errno: Some(code) } => write!(f, "{operation} failed (errno {code}); close unused fds or lower the size and retry"),
+            Self::Native { operation, errno: None } => write!(f, "{operation} failed; close unused fds or lower the size and retry"),
+        }
     }
 }
 impl std::error::Error for SharedMemoryError {}
@@ -314,6 +321,7 @@ pub struct SharedSnapshotRead<'memory> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SharedSnapshotError<E> {
     Native(SharedMemoryError),
     Generate(E),

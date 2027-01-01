@@ -10,6 +10,7 @@ pub struct NativeBinding<'decl> {
 }
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
     Spec(crate::Error),
     BindingCount,

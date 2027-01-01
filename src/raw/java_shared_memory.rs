@@ -20,8 +20,9 @@ fn api() -> Option<Duplicate> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum JavaSharedMemoryError {
-    Unsupported,
+    DeviceUnsupported { requires: &'static str },
     Jni(Error),
     Memory(SharedMemoryError),
 }
@@ -37,7 +38,11 @@ impl From<SharedMemoryError> for JavaSharedMemoryError {
 }
 impl core::fmt::Display for JavaSharedMemoryError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::DeviceUnsupported { requires } => write!(f, "This device lacks {requires}; every Android 15 device has it, so report this device as unsupported"),
+            Self::Jni(error) => core::fmt::Display::fmt(error, f),
+            Self::Memory(error) => core::fmt::Display::fmt(error, f),
+        }
     }
 }
 impl std::error::Error for JavaSharedMemoryError {}
@@ -59,7 +64,7 @@ impl Env<'_> {
         if max_bytes == 0 {
             return Err(SharedMemoryError::InvalidSize.into());
         }
-        let duplicate = api().ok_or(JavaSharedMemoryError::Unsupported)?;
+        let duplicate = api().ok_or(JavaSharedMemoryError::DeviceUnsupported { requires: "ASharedMemory_dupFromJava (Android 10, API 29)" })?;
         self.ready_table()?;
         let class = self.find_class(c"android/os/SharedMemory")?;
         // SAFETY: caller supplies a live local/global JNI reference.

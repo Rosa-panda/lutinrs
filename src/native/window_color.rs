@@ -40,7 +40,9 @@ impl NativeWindow {
         if self.poisoned {
             return Err(WindowError::Poisoned);
         }
-        let set = set_api().ok_or(WindowError::DataSpaceUnsupported)?;
+        let set = set_api().ok_or(WindowError::DeviceUnsupported {
+            requires: "ANativeWindow_setBuffersDataSpace (Android 9, API 28)",
+        })?;
         status("ANativeWindow_setBuffersDataSpace", unsafe {
             set(self.ptr.as_ptr(), tag.as_android().raw())
         })
@@ -62,7 +64,13 @@ impl NativeWindow {
         if self.poisoned {
             return Err(WindowError::Poisoned);
         }
-        let get = get_api(default).ok_or(WindowError::DataSpaceUnsupported)?;
+        let get = get_api(default).ok_or(WindowError::DeviceUnsupported {
+            requires: if default {
+                "ANativeWindow_getBuffersDefaultDataSpace (Android 14, API 34)"
+            } else {
+                "ANativeWindow_getBuffersDataSpace (Android 9, API 28)"
+            },
+        })?;
         // SAFETY: exact public NDK function and live app-owned window.
         let value = unsafe { get(self.ptr.as_ptr()) };
         if value < 0 {

@@ -41,6 +41,7 @@ pub enum AppDefaultNetworkLinkMtu {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AppLinkMtuError {
     Bridge(Error),
     InvalidMtu(i32),
@@ -53,8 +54,11 @@ impl From<Error> for AppLinkMtuError {
 }
 
 impl core::fmt::Display for AppLinkMtuError {
-    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(formatter, "{self:?}")
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Bridge(error) => core::fmt::Display::fmt(error, f),
+            Self::InvalidMtu(raw) => write!(f, "Android reported link MTU {raw}, which is not valid; treat the MTU as unknown"),
+        }
     }
 }
 

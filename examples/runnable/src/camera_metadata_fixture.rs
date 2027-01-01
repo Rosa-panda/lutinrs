@@ -455,6 +455,8 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         Err(CameraMetadataError::MalformedRawStaticLevels) => 184,
         Err(CameraMetadataError::MalformedTestPatternModes) => 191,
         Err(CameraMetadataError::MalformedLensPose) => 808,
+        // A variant added after this fixture was written.
+        Err(_) => 809,
     }
 }
 

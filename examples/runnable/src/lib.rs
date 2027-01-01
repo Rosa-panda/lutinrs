@@ -2145,12 +2145,12 @@ fn verify_native_vulkan_hardware_image() -> Result<(), Box<dyn std::error::Error
         let result = (|| -> Result<bool, Box<dyn std::error::Error>> {
             let instance = match NativeVulkanInstance::for_hardware_images() {
                 Ok(instance) => instance,
-                Err(VulkanError::Unavailable) => return Ok(false),
+                Err(VulkanError::DeviceUnsupported { .. }) => return Ok(false),
                 Err(error) => return Err(error.into()),
             };
             let mut device = match instance.hardware_image_device() {
                 Ok(device) => device,
-                Err(VulkanError::Unavailable) => return Ok(false),
+                Err(VulkanError::DeviceUnsupported { .. }) => return Ok(false),
                 Err(error) => return Err(error.into()),
             };
             let mut buffer = HardwareBuffer::allocate(
@@ -2165,12 +2165,12 @@ fn verify_native_vulkan_hardware_image() -> Result<(), Box<dyn std::error::Error
             writer.write_packed(&bytes)?;
             writer.unlock_sync()?;
             // SAFETY: synchronized CPU completion and no other producer.
-            if !matches!(unsafe { device.bind_rgba10_buffer(&mut buffer) }, Err(VulkanError::Unavailable)) {
+            if !matches!(unsafe { device.bind_rgba10_buffer(&mut buffer) }, Err(VulkanError::DeviceUnsupported { .. })) {
                 return Err("Vulkan accepted RGBA8888 as packed RGB10".into());
             }
             let imported = match unsafe { device.bind_rgba_buffer(&mut buffer) } {
                 Ok(image) => image,
-                Err(VulkanError::Unavailable) => return Ok(false),
+                Err(VulkanError::DeviceUnsupported { .. }) => return Ok(false),
                 Err(error) => return Err(error.into()),
             };
             if imported.dimensions() != (16, 8) || imported.allocation_size() == 0
@@ -2198,7 +2198,7 @@ fn verify_native_vulkan_hardware_image() -> Result<(), Box<dyn std::error::Error
                         drop(image);
                         log::info!("LutinRS verified Vulkan packed RGB10 hardware image binding");
                     }
-                    Err(VulkanError::Unavailable) => log::info!("LutinRS Vulkan packed RGB10 hardware import unavailable"),
+                    Err(VulkanError::DeviceUnsupported { .. }) => log::info!("LutinRS Vulkan packed RGB10 hardware import unavailable"),
                     Err(error) => return Err(error.into()),
                 };
             } else {
@@ -2221,7 +2221,7 @@ fn verify_native_vulkan_hardware_image() -> Result<(), Box<dyn std::error::Error
                         drop(image);
                         log::info!("LutinRS verified Vulkan F16 hardware image binding");
                     }
-                    Err(VulkanError::Unavailable) => log::info!("LutinRS Vulkan F16 hardware import unavailable"),
+                    Err(VulkanError::DeviceUnsupported { .. }) => log::info!("LutinRS Vulkan F16 hardware import unavailable"),
                     Err(error) => return Err(error.into()),
                 };
             } else {
@@ -2264,7 +2264,7 @@ fn verify_native_vulkan_queue() -> Result<(), Box<dyn std::error::Error>> {
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
             let instance = match NativeVulkanInstance::new() {
                 Ok(instance) => instance,
-                Err(VulkanError::Unavailable) => {
+                Err(VulkanError::DeviceUnsupported { .. }) => {
                     log::info!("LutinRS native Vulkan graphics queue unavailable");
                     return Ok(());
                 }
@@ -2272,7 +2272,7 @@ fn verify_native_vulkan_queue() -> Result<(), Box<dyn std::error::Error>> {
             };
             let mut queue = match instance.graphics_queue() {
                 Ok(queue) => queue,
-                Err(VulkanError::Unavailable) => {
+                Err(VulkanError::DeviceUnsupported { .. }) => {
                     log::info!("LutinRS native Vulkan graphics queue unavailable");
                     return Ok(());
                 }
@@ -2294,7 +2294,7 @@ fn verify_native_vulkan_queue() -> Result<(), Box<dyn std::error::Error>> {
                 return Err("Vulkan exposed a timestamp before submission".into());
             }
             if bits == 0 {
-                if !matches!(queue.submit_timestamp_probe(), Err(VulkanError::Unavailable)) {
+                if !matches!(queue.submit_timestamp_probe(), Err(VulkanError::DeviceUnsupported { .. })) {
                     return Err("Vulkan submitted timestamp with no valid bits".into());
                 }
                 log::info!("LutinRS native Vulkan timestamp not supported on selected queue");
@@ -2380,7 +2380,7 @@ fn verify_native_vulkan_queue() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     log::info!("LutinRS verified Vulkan GPU transfer to own coherent readback");
                 }
-                Err(VulkanError::Unavailable) => log::info!("LutinRS Vulkan coherent readback unavailable"),
+                Err(VulkanError::DeviceUnsupported { .. }) => log::info!("LutinRS Vulkan coherent readback unavailable"),
                 Err(error) => return Err(error.into()),
             }
             match queue.prepare_portable_readback(65) {
@@ -2413,7 +2413,7 @@ fn verify_native_vulkan_queue() -> Result<(), Box<dyn std::error::Error>> {
                         log::info!("LutinRS verified portable Vulkan readback with coherent memory");
                     }
                 }
-                Err(VulkanError::Unavailable) => {
+                Err(VulkanError::DeviceUnsupported { .. }) => {
                     log::info!("LutinRS portable Vulkan host-visible readback unavailable");
                 }
                 Err(error) => return Err(error.into()),
@@ -2440,7 +2440,7 @@ fn verify_native_vulkan_queue() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     log::info!("LutinRS verified Vulkan private RGBA8 image clear and host copy");
                 }
-                Err(VulkanError::Unavailable) => log::info!("LutinRS Vulkan private RGBA8 image copy unavailable"),
+                Err(VulkanError::DeviceUnsupported { .. }) => log::info!("LutinRS Vulkan private RGBA8 image copy unavailable"),
                 Err(error) => return Err(error.into()),
             }
             drop(queue);
@@ -2491,7 +2491,7 @@ fn verify_native_adpf_workers(api_level: i32) -> Result<(), String> {
                                         log::info!("LutinRS verified native ADPF worker replacement on one retained session");
                                     }
                                     Ok(_) => return Err("native ADPF replacement lost the original target".into()),
-                                    Err(PerformanceHintError::WorkerRetargetUnavailable) |
+                                    Err(PerformanceHintError::DeviceUnsupported { .. }) |
                                     Err(PerformanceHintError::Native { operation: "APerformanceHint_setThreads", code: 38 | -38 }) =>
                                         log::info!("LutinRS native ADPF worker replacement unavailable"),
                                     Err(error) => return Err(error.to_string()),
@@ -2666,7 +2666,7 @@ fn verify_native_adpf(api_level: i32) -> Result<(), Box<dyn std::error::Error>> 
                             let report = report.ok_or("native clock did not resolve a measured ADPF work cycle")?;
                             match session.report_breakdown(report) {
                                 Ok(()) => log::info!("LutinRS verified structured native ADPF report of measured app work"),
-                                Err(PerformanceHintError::StructuredReportUnavailable)
+                                Err(PerformanceHintError::DeviceUnsupported { .. })
                                 | Err(PerformanceHintError::Native {
                                     operation: "APerformanceHint_reportActualWorkDuration2",
                                     code: 38 | -38,
@@ -2695,7 +2695,7 @@ fn verify_native_adpf(api_level: i32) -> Result<(), Box<dyn std::error::Error>> 
                                     }
                                     log::info!("LutinRS verified native ADPF efficiency preference and default restore");
                                 }
-                                Err(PerformanceHintError::PowerPreferenceUnavailable)
+                                Err(PerformanceHintError::DeviceUnsupported { .. })
                                 | Err(PerformanceHintError::Native {
                                     operation: "APerformanceHint_setPreferPowerEfficiency",
                                     code: 38 | -38,
@@ -3411,7 +3411,7 @@ fn verify_native_png16_encode() -> Result<(), Box<dyn std::error::Error>> {
                     match binding {
                         Ok(true) => log::info!("LutinRS verified Vulkan binds the same Android-decoded F16 buffer"),
                         Ok(false) => return Err("decoder-to-Vulkan F16 binding metadata mismatch".into()),
-                        Err(VulkanError::Unavailable) => log::info!("LutinRS Android-decoded F16 Vulkan binding unavailable"),
+                        Err(VulkanError::DeviceUnsupported { .. }) => log::info!("LutinRS Android-decoded F16 Vulkan binding unavailable"),
                         Err(error) => return Err(error.into()),
                     }
                 } else {
@@ -3438,7 +3438,7 @@ fn verify_vulkan_f16_roundtrip(pngs: [&[u8]; 2], mismatch: &[u8]) -> Result<(), 
     use std::time::Duration;
     let instance = match NativeVulkanInstance::for_hardware_images() {
         Ok(x) => x,
-        Err(VulkanError::Unavailable) => {
+        Err(VulkanError::DeviceUnsupported { .. }) => {
             log::info!("LutinRS Vulkan decoder-backed F16 round trip unavailable");
             return Ok(());
         }
@@ -3446,7 +3446,7 @@ fn verify_vulkan_f16_roundtrip(pngs: [&[u8]; 2], mismatch: &[u8]) -> Result<(), 
     };
     let mut transfer = match instance.prepare_f16_transfer(2, 1) {
         Ok(x) => x,
-        Err(VulkanF16TransferError::Vulkan(VulkanError::Unavailable)) => {
+        Err(VulkanF16TransferError::Vulkan(VulkanError::DeviceUnsupported { .. })) => {
             log::info!("LutinRS Vulkan decoder-backed F16 round trip unavailable");
             return Ok(());
         }
@@ -4515,7 +4515,7 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
             // SAFETY: synchronous CPU unlock; no external producer/consumer.
             let mut texture = match unsafe { current.import_hardware_texture(&mut buffer) } {
                 Ok(texture) => texture,
-                Err(EglImageError::Unsupported) => return Ok((false, None)),
+                Err(EglImageError::DeviceUnsupported { .. }) => return Ok((false, None)),
                 Err(error) => return Err(error.into()),
             };
             let sample_rgba = |texture_name: u32, x: i32, y: i32| -> Result<[u8; 4], Box<dyn std::error::Error>> {
@@ -4547,7 +4547,7 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
                 Ok(early) => {
                     match texture.enqueue_sync_wait(&early) {
                         Ok(()) => log::info!("LutinRS verified own GPU server fence wait"),
-                        Err(EglImageError::Unsupported) => {
+                        Err(EglImageError::DeviceUnsupported { .. }) => {
                             log::info!("LutinRS GPU server fence wait extensions unavailable");
                         }
                         Err(error) => return Err(error.into()),
@@ -4665,7 +4665,7 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
                     log::info!("LutinRS verified merged native GPU sync files and original ownership");
                     Some(completed)
                 }
-                Err(EglImageError::Unsupported) => {
+                Err(EglImageError::DeviceUnsupported { .. }) => {
                     texture.finish_gpu()?;
                     log::info!("LutinRS native GPU fence extension unavailable");
                     None

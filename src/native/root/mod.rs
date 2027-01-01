@@ -56,6 +56,7 @@ use std::{fmt, io, net::IpAddr, ops::RangeInclusive, time::Duration};
 
 /// Why the channel or one of its abilities is unavailable.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum RootError {
     /// There is no `su`: the device is not rooted.
     NotRooted,

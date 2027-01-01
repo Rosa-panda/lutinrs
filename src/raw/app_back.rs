@@ -5,6 +5,7 @@ use core::{ffi::c_void, marker::PhantomData, ptr::{addr_of, NonNull}};
 use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum AppBackError {
     Bridge(Error),
     WindowRetired,

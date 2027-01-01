@@ -139,6 +139,7 @@ fn classify_probe_create_error(error: io::Error) -> io::Result<SealedMemorySuppo
 /// as APK asset `seal_range`. Use [`StrictMemfdUnavailable::find`] to tell
 /// it apart from other `Unsupported` errors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StrictMemfdUnavailable {
     /// The runtime libc does not expose `memfd_create`.
     LibcUnavailable,
@@ -182,6 +183,7 @@ impl std::error::Error for StrictMemfdUnavailable {}
 
 /// Failure before publishing an immutable generated region.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum SealedMemoryGenerationError<E> {
     Generate(E),
     LengthOutOfBounds,

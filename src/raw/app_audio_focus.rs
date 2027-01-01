@@ -72,6 +72,7 @@ impl AppFocusState {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum AppFocusError {
     Bridge(Error),
     GenerationExhausted,

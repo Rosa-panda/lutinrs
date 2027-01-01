@@ -206,7 +206,7 @@ impl HttpRequest {
         #[cfg(not(target_os = "android"))]
         {
             let _ = (limit, out);
-            Err(Error::Unsupported)
+            Err(Error::NoActivity)
         }
     }
 
@@ -503,7 +503,7 @@ mod tests {
         let big = "x".repeat(HEAD_LIMIT);
         assert!(matches!(HttpRequest::get("https://example.com/").header("X-Big", big).send(&cancel), Err(Error::Limit(_))));
         // Valid requests reach the platform, which the host does not have.
-        assert!(matches!(HttpRequest::new("PROPFIND", "https://example.com/").send(&cancel), Err(Error::Unsupported)));
+        assert!(matches!(HttpRequest::new("PROPFIND", "https://example.com/").send(&cancel), Err(Error::NoActivity)));
         cancel.store(true, Ordering::Release);
         assert!(matches!(HttpRequest::get("https://example.com/").send(&cancel), Err(Error::Canceled)));
     }

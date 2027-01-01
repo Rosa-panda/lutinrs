@@ -72,7 +72,7 @@ fn checked<T>(env: &Env<'_>, result: net::Result<T>) -> net::Result<T> {
 }
 impl net::TrafficSnapshot {
     pub(crate) fn read_android() -> net::Result<Self> {
-        let vm = VM.get().ok_or(net::Error::Unsupported)?;
+        let vm = VM.get().ok_or(net::Error::NoActivity)?;
         vm.with_attached_env(|env| checked(env, read_traffic(env)))?
     }
 }
@@ -159,7 +159,7 @@ fn same_idn_label(input: &str, decoded: &str) -> bool {
 
 impl net::IdnName<'_> {
     pub(crate) fn encode(self) -> net::Result<String> {
-        let vm = VM.get().ok_or(net::Error::Unsupported)?;
+        let vm = VM.get().ok_or(net::Error::NoActivity)?;
         vm.with_attached_env(|env| checked(env, self.labels(&Jni(env))))?
     }
 
@@ -501,7 +501,7 @@ impl Frame<'_, '_> {
             ],
         );
         let env = self.j.0;
-        let vm = VM.get().ok_or(net::Error::Unsupported)?;
+        let vm = VM.get().ok_or(net::Error::NoActivity)?;
         let method = |name: &'static CStr, sig: &'static CStr, f: *mut c_void| {
             NativeMethod::new(name, sig, NonNull::new(f).unwrap()).ok_or(Error::InvalidClassName)
         };
