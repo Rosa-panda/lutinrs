@@ -271,7 +271,9 @@ impl<'a> Reader<'a> {
             .ok_or(ImportError::InvalidReference)?;
         require_absent(a, &["sparse", "extensions"])?;
         if a.get("normalized").map_or(Ok(false), Json::boolean)? {
-            return Err(ImportError::UnsupportedFeature("normalized accessor".into()));
+            return Err(ImportError::UnsupportedFeature(
+                "normalized accessor".into(),
+            ));
         }
         let component = required(a, "componentType")?.uint()?;
         let size = match component {
