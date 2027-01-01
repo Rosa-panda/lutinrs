@@ -28,6 +28,14 @@ pub struct DocumentTreeChildren<'tree> {
     entries: Vec<DocumentTreeChild>,
     /// One extra cursor row existed. No metadata was read from that row.
     pub has_more: bool,
+    /// Rows the provider returned with unusable metadata (missing or
+    /// non-String values, empty document ID, MIME type without '/'). They
+    /// are left out of `entries` but still count toward `max_entries`, so
+    /// one call does bounded work however many bad rows a provider sends.
+    pub skipped_rows: usize,
+    /// The listing was read completely but `Cursor.close()` then threw.
+    /// That Java exception was cleared; the entries are still valid.
+    pub close_failed: bool,
 }
 
 impl DocumentTreeChildren<'_> {
@@ -144,7 +152,9 @@ impl Env<'_> {
     /// total UTF-16 units as requested; preserve provider order. No file
     /// opens, recursion, row-ID interpretation or persistent grant changes.
     /// Use a worker: Android's provider may block or do more work than Rust
-    /// consumes. A malformed or over-budget row returns no partial result.
+    /// consumes. A row with unusable metadata is skipped and counted in
+    /// `skipped_rows`; a missing column or an over-budget row returns no
+    /// partial result.
     ///
     /// # Safety
     /// Context must be the app's live Context in this attached JNI frame.
@@ -265,16 +275,22 @@ impl Env<'_> {
                 if *slot < 0 { return Err(DocumentTreeChildrenError::InvalidProviderRow); }
             }
             let mut entries = Vec::new();
+            let mut skipped = 0;
             let mut remaining = limits.max_total_utf16_units;
             // One bounded temporary region for all strings in this cursor.
             let mut scratch = Vec::new();
             loop {
                 let has_next = unsafe { boolean(env, rows.ptr.as_ptr(), next.as_ptr(), ptr::null()) } != 0;
                 pending()?;
-                if !has_next { return Ok(DocumentTreeChildren { tree, entries, has_more: false }); }
-                if entries.len() == limits.max_entries {
-                    return Ok(DocumentTreeChildren { tree, entries, has_more: true });
+                let done = |entries, skipped_rows, has_more| Ok(DocumentTreeChildren {
+                    tree, entries, has_more, skipped_rows, close_failed: false,
+                });
+                if !has_next { return done(entries, skipped, false); }
+                if entries.len() + skipped == limits.max_entries {
+                    return done(entries, skipped, true);
                 }
+                // Refund this row's budget if it turns out to be unusable.
+                let row_budget = remaining;
                 let mut read = |column: i32| -> Result<String, DocumentTreeChildrenError> {
                     let args = [JValue { int: column }];
                     let field = unsafe { int(env, rows.ptr.as_ptr(), kind.as_ptr(), args.as_ptr()) };
@@ -291,21 +307,37 @@ impl Env<'_> {
                     }
                 };
                 let [id, name, mime] = indices;
-                let entry = DocumentTreeChild {
+                let entry = (|| Ok::<_, DocumentTreeChildrenError>(DocumentTreeChild {
                     document_id: read(id)?,
                     display_name: read(name)?,
                     mime_type: read(mime)?,
-                };
-                if entry.document_id.is_empty() || !entry.mime_type.contains('/') {
-                    return Err(DocumentTreeChildrenError::InvalidProviderRow);
+                }))();
+                match entry {
+                    Ok(entry) if !entry.document_id.is_empty() && entry.mime_type.contains('/') => {
+                        entries.push(entry);
+                    }
+                    // One provider's bad row must not hide its other children.
+                    Ok(_) | Err(DocumentTreeChildrenError::InvalidProviderRow) => {
+                        remaining = row_budget;
+                        skipped += 1;
+                    }
+                    Err(error) => return Err(error),
                 }
-                entries.push(entry);
             }
         })();
         // SAFETY: same live cursor; preserve any primary Java throwable.
         let cleanup = unsafe { self.finish_void_preserving_exception(rows.ptr, close) };
-        cleanup?;
-        outcome
+        match (outcome, cleanup) {
+            (outcome, Ok(())) => outcome,
+            // The rows were fully read with no exception pending, so this
+            // exception came from close() alone: keep the finished listing.
+            (Ok(mut listing), Err(Error::PendingException)) => {
+                self.discard_pending_exception()?;
+                listing.close_failed = true;
+                Ok(listing)
+            }
+            (_, Err(error)) => Err(error.into()),
+        }
     }
 }
 

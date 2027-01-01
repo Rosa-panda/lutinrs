@@ -32,20 +32,26 @@ struct Effect<'env, 'thread> {
 impl Drop for Effect<'_, '_> {
     fn drop(&mut self) {
         let env = self.object.env;
-        // Never clear an application exception or make a Java call over it.
-        // The local ref still drops; the framework retains finalizer ownership.
-        let Ok(table) = env.ready_table() else { return };
-        // SAFETY: release()V was resolved on this exact live AudioEffect class.
-        if let Some(call) = unsafe { addr_of!((*table).call_void_method_a).read() } {
-            unsafe {
-                call(
-                    env.ptr.as_ptr(),
-                    self.object.ptr.as_ptr(),
-                    self.release.as_ptr(),
-                    ptr::null(),
-                )
-            };
-        }
+        // Release even when an application exception is pending: AudioEffect
+        // instances are a limited platform resource, and waiting for the
+        // finalizer can make later `create` calls return null. The helper
+        // saves and clears the pending exception, runs release(), clears
+        // anything release() threw, then rethrows the original exception.
+        let _ = env.with_preserved_drop_exception(|| {
+            let Ok(table) = env.ready_table() else { return };
+            // SAFETY: release()V was resolved on this exact live AudioEffect
+            // class, and no exception is pending inside this closure.
+            if let Some(call) = unsafe { addr_of!((*table).call_void_method_a).read() } {
+                unsafe {
+                    call(
+                        env.ptr.as_ptr(),
+                        self.object.ptr.as_ptr(),
+                        self.release.as_ptr(),
+                        ptr::null(),
+                    )
+                };
+            }
+        });
     }
 }
 

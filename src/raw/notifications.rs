@@ -8,13 +8,15 @@ use core::{
 };
 
 const ACTIVITY_NEW_TASK: i32 = 0x1000_0000;
-const TAP_FLAGS: i32 = 0x4000_0000 | 0x0800_0000 | 0x0400_0000; // ONE_SHOT | UPDATE_CURRENT | IMMUTABLE
+const PENDING_ONE_SHOT: i32 = 0x4000_0000;
+const TAP_FLAGS: i32 = 0x0800_0000 | 0x0400_0000; // UPDATE_CURRENT | IMMUTABLE
 
 unsafe fn activity_tap<'env, 'thread>(
     env: &'env Env<'thread>,
     context: NonNull<c_void>,
     request_code: NonZeroI32,
     intent: &AppIntent<'_, '_>,
+    one_shot: bool,
 ) -> Result<OwnedRef<'env, 'thread>, Error> {
     // SAFETY: the caller supplies a live app Context. Reject other JNI frames
     // and packages before dereferencing the Intent or creating the token.
@@ -50,7 +52,7 @@ unsafe fn activity_tap<'env, 'thread>(
         JValue { object: context.as_ptr() },
         JValue { int: request_code.get() },
         JValue { object: copy.ptr.as_ptr() },
-        JValue { int: TAP_FLAGS },
+        JValue { int: TAP_FLAGS | if one_shot { PENDING_ONE_SHOT } else { 0 } },
     ];
     // SAFETY: known own Activity Intent, exact fixed flags, and live Context.
     let token = unsafe { call(env.ptr.as_ptr(), class.0.ptr.as_ptr(), get.as_ptr(), args.as_ptr()) };
@@ -148,10 +150,22 @@ pub struct TextNotificationPresentation<'a> {
     pub update_alert: NotificationUpdateAlert,
     /// Optional longer text, separate from the ordinary collapsed body.
     pub expanded_text: Option<&'a str>,
+    /// Only meaningful with an Activity tap. By default (false) Android
+    /// removes the notification when the user taps it (`setAutoCancel`)
+    /// and the launch token is one-shot. Set true to keep the notification
+    /// after a tap; its token is then reusable so later taps still work.
+    pub keep_after_tap: bool,
 }
 impl<'a> TextNotificationPresentation<'a> {
     pub const fn new(update_alert: NotificationUpdateAlert, expanded_text: Option<&'a str>) -> Self {
-        Self { update_alert, expanded_text }
+        Self { update_alert, expanded_text, keep_after_tap: false }
+    }
+    /// Keep the notification visible after the user taps it, with a tap
+    /// token that stays valid for repeated taps.
+    #[must_use]
+    pub const fn keep_after_tap(mut self) -> Self {
+        self.keep_after_tap = true;
+        self
     }
 }
 
@@ -546,8 +560,10 @@ impl MainThread<'_, '_> {
     }
 
     /// Like `post_text_notification`, with an explicit same-app Activity
-    /// target for the user's notification tap. The launch token is immutable
-    /// and one-shot. Assign different stable request codes to independent
+    /// target for the user's notification tap. Android removes the
+    /// notification when it is tapped, and the launch token is immutable
+    /// and one-shot (see `TextNotificationPresentation::keep_after_tap` to
+    /// keep it instead). Assign different stable request codes to independent
     /// notifications; changing only Intent extras does not split identities.
     /// Reusing a code for the same component updates that token's extras,
     /// including tokens already held by the system. Do not put secrets in it.
@@ -592,7 +608,10 @@ impl MainThread<'_, '_> {
     }
 
     /// Combine optional expanded text and alert policy with the same-app
-    /// immutable one-shot tap. The tap is not sent by this method.
+    /// immutable tap. The notification is removed on tap and the token is
+    /// one-shot unless `presentation.keep_after_tap` is set, in which case
+    /// the notification stays and the token remains reusable. The tap is
+    /// not sent by this method.
     ///
     /// # Safety
     /// The Context and explicit Activity Intent belong to this app and
@@ -717,7 +736,9 @@ impl MainThread<'_, '_> {
         }
         if let Some((request_code, intent)) = tap {
             // SAFETY: the current app Context is valid and the helper checks package/thread ownership.
-            let token = unsafe { activity_tap(env, context, request_code, intent) }?;
+            let token = unsafe {
+                activity_tap(env, context, request_code, intent, !presentation.keep_after_tap)
+            }?;
             let setter = method_id(
                 env, &class, c"setContentIntent",
                 c"(Landroid/app/PendingIntent;)Landroid/app/Notification$Builder;",
@@ -726,6 +747,15 @@ impl MainThread<'_, '_> {
             let args = [JValue { object: token.ptr.as_ptr() }];
             // SAFETY: this is an exact live PendingIntent argument for the configured builder.
             builder = unsafe { object_call(env, builder.ptr, setter, &args, "Notification.Builder.setContentIntent") }?;
+            // A tapped notification otherwise stays in the shade with a spent
+            // one-shot token, so a second tap does nothing.
+            let auto_cancel = method_id(
+                env, &class, c"setAutoCancel", c"(Z)Landroid/app/Notification$Builder;",
+                "Notification.Builder.setAutoCancel",
+            )?;
+            let args = [JValue { boolean: u8::from(!presentation.keep_after_tap) }];
+            // SAFETY: exact Boolean setter on the same live builder.
+            builder = unsafe { object_call(env, builder.ptr, auto_cancel, &args, "Notification.Builder.setAutoCancel") }?;
         }
         let build = method_id(
             env,

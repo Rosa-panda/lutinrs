@@ -92,3 +92,81 @@ fn tcp_reassembly_across_wrap_and_half_close() {
     assert!(tcp.tick(now, &mut out));
     assert!(!tcp.tick(now + Duration::from_secs(61), &mut out));
 }
+
+/// A panicking `RelayHost` callback fails only its own flow: the policy and
+/// protection workers survive, and observer panics end up in the report.
+#[test]
+fn panicking_callbacks_fail_only_their_flow() {
+    use std::sync::atomic::AtomicUsize;
+    struct Crashy {
+        protects: AtomicUsize,
+    }
+    impl RelayHost for Crashy {
+        fn protect(&self, _: BorrowedFd<'_>) -> bool {
+            if self.protects.fetch_add(1, Ordering::AcqRel) < 3 {
+                panic!("protect boom");
+            }
+            true
+        }
+        fn route(&self, flow: FlowInfo) -> Route {
+            if flow.remote.port() == 1 {
+                panic!("route boom");
+            }
+            Route::Forward
+        }
+        fn packet(&self, _: bool, _: &[u8], _: FlowInfo) {
+            panic!("packet boom");
+        }
+    }
+    let (phone, relay) = UnixDatagram::pair().unwrap();
+    phone
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let stop = Arc::new(StopSignal::new().unwrap());
+    let host = Arc::new(Crashy {
+        protects: AtomicUsize::new(0),
+    });
+    let running = {
+        let stop = stop.clone();
+        thread::spawn(move || TunRelay::run(OwnedFd::from(relay), 1500, host, stop))
+    };
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let local: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+    let syn = |from: u16, to: u16| {
+        let mut b = vec![0; 20];
+        b[0..2].copy_from_slice(&from.to_be_bytes());
+        b[2..4].copy_from_slice(&to.to_be_bytes());
+        b[4..8].copy_from_slice(&1000u32.to_be_bytes());
+        b[12] = 0x50;
+        b[13] = 2;
+        b[14..16].copy_from_slice(&8192u16.to_be_bytes());
+        let k = Key {
+            protocol: 6,
+            local: SocketAddr::new(local, from),
+            remote: SocketAddr::new(local, to),
+        };
+        ip::seal(k, &mut b);
+        ip::wrap(local, local, 6, &b, u32::from(from), None)
+    };
+    let answer = |from: u16, to: u16| {
+        phone.send(&syn(from, to)).unwrap();
+        let mut buf = [0; 1500];
+        let n = phone.recv(&mut buf).unwrap();
+        Ip::parse(&buf[..n]).unwrap().body[13]
+    };
+    let port = server.local_addr().unwrap().port();
+    // More panics than policy workers (4), then more than protectors (2).
+    for i in 0..6 {
+        assert_ne!(answer(40000 + i, 1) & 4, 0, "RST for a panicking route");
+    }
+    for i in 0..3 {
+        assert_ne!(answer(41000 + i, port) & 4, 0, "RST for a panicking protect");
+    }
+    // Both pools still work.
+    assert_eq!(answer(42000, port), 0x12, "SYN-ACK once the host behaves");
+    stop.stop();
+    let report = running.join().unwrap().unwrap();
+    assert_eq!(report.rejected, 9);
+    let why = report.last_error.unwrap();
+    assert!(why.contains("RelayHost::packet 回调 panic：packet boom"), "{why}");
+}

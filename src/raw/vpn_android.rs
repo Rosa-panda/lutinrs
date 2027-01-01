@@ -221,13 +221,30 @@ impl Lane {
     }
     fn command(&self, j: &Jni<'_, '_>, this: Obj, intent: Option<Obj>, start: i32) -> Result<()> {
         let action = intent.and_then(|it| {
-            j.object(it, INTENT, c"getAction", c"()Ljava/lang/String;")
-                .and_then(copy_string)
-                .ok()
+            match j.object(it, INTENT, c"getAction", c"()Ljava/lang/String;").and_then(copy_string) {
+                Ok(action) => Some(action),
+                Err(_) => {
+                    // Never go on calling into Java with its exception pending.
+                    let _ = j.0.discard_pending_exception();
+                    None
+                }
+            }
         });
+        // Only startForegroundService sends `start:`. Android ends the app if
+        // such a start stops before startForeground, so acknowledge it first.
+        let starting = action.as_deref().is_some_and(|a| a.starts_with("start:"));
+        let acknowledge = |kind: Option<ServiceType>| {
+            if let Err(e) = j.acknowledge(this, self, kind) {
+                report(j.0, &e);
+            }
+        };
         let mut slot = lock(&self.active);
         let Some(s) = slot.as_mut() else {
             drop(slot);
+            // A start delivered after its session ended, or to a new process.
+            if starting {
+                acknowledge(None);
+            }
             return j.void(this, SERVICE, c"stopSelf", c"(I)V", &[int(start)]);
         };
         let ticket = s.ticket;
@@ -247,6 +264,13 @@ impl Lane {
             return Ok(());
         }
         if action.as_deref() != Some(&format!("start:{id}")) {
+            // A stale start while this session's own one is still on its way:
+            // its real notification replaces this one moments later.
+            let early = starting && s.java.is_none();
+            drop(slot);
+            if early {
+                acknowledge(None);
+            }
             return Ok(());
         }
         // startForegroundService must be acknowledged even when the UI
@@ -255,10 +279,16 @@ impl Lane {
             return Ok(());
         }
         let job = s.pending.take();
+        let kind = match &job {
+            Some(Job::Other(kind, _)) => Some(*kind),
+            _ => None,
+        };
+        let mut shown = false;
         let launch = (|| {
             let java = Arc::new(j.keep(this)?);
             s.java = Some(java.clone());
             j.foreground(this, ticket, &s.note, job.as_ref())?;
+            shown = true;
             Ok::<_, Error>(java)
         })();
         drop(slot);
@@ -275,6 +305,9 @@ impl Lane {
         });
         if let Err(e) = result {
             report(j.0, &e);
+            if !shown {
+                acknowledge(kind);
+            }
             ticket.finish(Some("前台服务启动失败"), false);
             j.void(this, SERVICE, c"stopSelf", c"(I)V", &[int(start)])?;
         }
@@ -337,8 +370,27 @@ impl Ticket {
                 return;
             }
             if !matches!(s.cleanup, VpnCleanup::Armed) {
+                if s.wake.is_some() {
+                    // The worker's wakeup promises to release the TUN now.
+                    drop(slot);
+                    self.finish(Some(reason), false);
+                    return;
+                }
+                // Only the worker (or its setup) can close the TUN, and the VPN
+                // lasts while it is open. Keep the service and its notification
+                // until the worker returns, so nothing claims a stop that has
+                // not happened. It sees `stopped()`; `protect` fails from now.
+                let java = s.java.clone();
+                let title = s.note.title.clone();
                 drop(slot);
-                self.finish(Some(reason), false);
+                if let Some(java) = java {
+                    let _ = attached(|j| {
+                        let service = java.local(j.0)?;
+                        j.status_notification(service.0.ptr, self, title, "正在停止，等待隧道关闭", None)
+                            .inspect_err(|e| report(j.0, e))
+                    });
+                }
+                UI.wake();
                 return;
             }
             let deadline = Instant::now() + Duration::from_secs(5);
@@ -510,8 +562,22 @@ impl Ticket {
             drop(slot);
             drop(old);
         } else {
+            // A tunnel whose stop was requested before this wakeup existed
+            // waited for its worker (see `request_stop`). This wakeup now
+            // promises the TUN, so end it as if it had been registered first;
+            // a running cleanup window keeps its own deadline.
+            let late = std::ptr::eq(self.lane, &TUNNEL)
+                && slot.as_ref().is_some_and(|s| {
+                    s.ticket.id == self.id
+                        && s.stopping.is_some()
+                        && s.java.is_some()
+                        && !matches!(s.cleanup, VpnCleanup::Closing { .. })
+                });
             drop(slot);
             wake();
+            if late {
+                self.finish(None, false);
+            }
         }
     }
 }
@@ -545,6 +611,9 @@ impl Network for Service {
             .ok()
             .flatten()
     }
+    fn stopped(&self) -> bool {
+        Control::stopped(&self.ticket)
+    }
     fn stop(&self) {
         // A worker-initiated abort isn't a user request for a cleanup window.
         self.ticket.finish(Some("已停止"), false);
@@ -574,7 +643,7 @@ impl Network for Service {
         // allows us to tell the user forwarding has ended. Never re-start FGS.
         let _ = attached(|j| {
             let service = self.java.local(j.0)?;
-            j.cleanup_notification(service.0.ptr, self.ticket, title, deadline)
+            j.status_notification(service.0.ptr, self.ticket, title, "VPN 隧道已关闭，正在收尾", Some(deadline))
                 .inspect_err(|e| report(j.0, e))
         });
         let slot = lock(&TUNNEL.active);

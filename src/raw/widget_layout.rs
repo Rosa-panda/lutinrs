@@ -26,6 +26,8 @@ pub(super) struct State {
     icons: RefCell<VecDeque<(String, Option<Picture>)>>,
     pages: pages::History,
     themed: RefCell<Option<(bool, Global)>>,
+    /// Click and checked-change listeners for Switches; see `toggle_changed`.
+    toggle: std::cell::OnceCell<(Global, Global)>,
 }
 const SCROLL: &CStr = c"android/widget/ScrollView";
 const SCROLL_X: &CStr = c"android/widget/HorizontalScrollView";
@@ -714,7 +716,10 @@ impl<'a, 't> Layout<'a, 't> {
                     || (a.mono != b.mono && !b.spans.is_empty()))
                     && !(self.config && editor)
                 {
-                    j.content(p, b)?;
+                    let written = j.content_written(p, b)?;
+                    if written && editor {
+                        self.screen.actions.overwritten(b.id);
+                    }
                 }
                 // Refresh the active IME only after both its hint and action are final.
                 if (mode_changed || search_changed) && j.focus_method(p, c"hasFocus")? {
@@ -795,7 +800,10 @@ impl<'a, 't> Layout<'a, 't> {
                 j.void(p,switch,c"setSwitchMinWidth",c"(I)V",&[int(self.px(52))])?;
                 j.void(p,TEXT,c"setGravity",c"(I)V",&[int(17)])?;
             }
+            // Our own setChecked must not look like a user toggle to `toggle_changed`.
+            let _own = OwnToggle::begin();
             j.void(p,switch,c"setChecked",c"(Z)V",&[flag(checked)])?;
+            drop(_own);
             let color=if checked{n.color}else{n.background.unwrap_or(0xff888888)};
             // The thumb fills the track's height; its own inset leaves the rim.
             let (track, thumb) = switch_drawable_updates(a, color);
@@ -921,13 +929,28 @@ impl<'a, 't> Layout<'a, 't> {
         }
         self.j
             .void(p, VIEW, c"setPadding", c"(IIII)V", &self.sides(n.padding))?;
+        let toggle = match n.kind {
+            Kind::Switch(_) => Some(self.screen.toggle_listeners(&self.j, self.activity)?),
+            _ => None,
+        };
+        if let Some((_, changed)) = &toggle {
+            // Every user toggle (tap, thumb drag, accessibility) goes through
+            // setChecked, so this one listener sees all of them.
+            self.j.void(
+                p,
+                c"android/widget/CompoundButton",
+                c"setOnCheckedChangeListener",
+                c"(Landroid/widget/CompoundButton$OnCheckedChangeListener;)V",
+                &[obj(changed.0.ptr)],
+            )?;
+        }
         if clickable {
             self.j.void(
                 p,
                 VIEW,
                 c"setOnClickListener",
                 c"(Landroid/view/View$OnClickListener;)V",
-                &[obj(self.listener)],
+                &[obj(toggle.as_ref().map_or(self.listener, |(tap, _)| tap.0.ptr))],
             )?;
         }
         if clickable
@@ -960,6 +983,142 @@ impl<'a, 't> Layout<'a, 't> {
         }
         Ok(v)
     }
+}
+
+impl Screen {
+    /// The two listeners every Switch gets: a click listener that does
+    /// nothing (the click is delivered from the checked change), and the
+    /// checked-change listener `toggle_changed`.
+    fn toggle_listeners<'a, 't>(
+        &self,
+        j: &Jni<'a, 't>,
+        activity: Obj,
+    ) -> Result<(LocalInstance<'a, 't>, LocalInstance<'a, 't>)> {
+        if self.layout.toggle.get().is_none() {
+            let vm = VM.get().ok_or(Error::NullVm)?;
+            let tap = j.listener(
+                activity,
+                c"dev.lutinrs.ui.Toggle",
+                "Landroid/view/View$OnClickListener;",
+                crate::Method { name: "onClick", params: &["Landroid/view/View;"], ret: "V" },
+                NativeMethod::new(
+                    c"onClick",
+                    c"(Landroid/view/View;)V",
+                    NonNull::new(toggle_tap as *mut c_void).unwrap(),
+                )
+                .ok_or(Error::InvalidClassName)?,
+            )?;
+            let changed = j.listener(
+                activity,
+                c"dev.lutinrs.ui.ToggleChange",
+                "Landroid/widget/CompoundButton$OnCheckedChangeListener;",
+                crate::Method {
+                    name: "onCheckedChanged",
+                    params: &["Landroid/widget/CompoundButton;", "Z"],
+                    ret: "V",
+                },
+                NativeMethod::new(
+                    c"onCheckedChanged",
+                    c"(Landroid/widget/CompoundButton;Z)V",
+                    NonNull::new(toggle_changed as *mut c_void).unwrap(),
+                )
+                .ok_or(Error::InvalidClassName)?,
+            )?;
+            // SAFETY: generated stateless native listeners with no constructor.
+            let (tap, changed) = unsafe { (tap.alloc_instance()?, changed.alloc_instance()?) };
+            let _ = self.layout.toggle.set((vm.keep_instance(&tap)?, vm.keep_instance(&changed)?));
+        }
+        let (tap, changed) = self.layout.toggle.get().ok_or(Error::InvalidClassName)?;
+        Ok((tap.local(j.0)?, changed.local(j.0)?))
+    }
+}
+
+thread_local! {
+    /// Depth of setChecked calls made by the bridge itself on this thread.
+    static OWN_TOGGLE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Marks a setChecked made by the bridge (a render or a revert) for as long
+/// as it lives, so `toggle_changed` does not treat it as a user toggle.
+struct OwnToggle;
+impl OwnToggle {
+    fn begin() -> Self {
+        OWN_TOGGLE.with(|depth| depth.set(depth.get() + 1));
+        OwnToggle
+    }
+    fn active() -> bool {
+        OWN_TOGGLE.with(|depth| depth.get() > 0)
+    }
+}
+impl Drop for OwnToggle {
+    fn drop(&mut self) {
+        OWN_TOGGLE.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
+}
+
+/// A Switch's click listener. `CompoundButton.performClick` has already
+/// toggled the view, and `toggle_changed` has already reverted it and
+/// delivered the click, so there is nothing left to do here. It exists so
+/// the view keeps the click sound and its accessibility click action.
+extern "system" fn toggle_tap(_: *mut c_void, _: *mut c_void, _: *mut c_void) {}
+
+/// Every user toggle of a Switch reaches `setChecked` (a tap through
+/// `performClick`, a thumb drag through `Switch.stopDrag`, an accessibility
+/// click), and so this listener, but only a tap ever reached a click
+/// listener. Flip the view back first, then deliver the ordinary click: the
+/// declaration alone decides `checked`, and the render the click causes (or a
+/// list row rebuilt later) calls `setChecked` when the App changed it. The
+/// App sees the same `App::click(id)` for a tap and for a drag. Changes the
+/// bridge makes itself (`OwnToggle`) are ignored.
+extern "system" fn toggle_changed(
+    raw: *mut c_void,
+    receiver: *mut c_void,
+    view: *mut c_void,
+    checked: u8,
+) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if OwnToggle::active() {
+            return;
+        }
+        // SAFETY: these arguments come only from the registered JNI native.
+        let (Ok(env), Some(receiver), Some(view)) =
+            (unsafe { Env::from_raw(raw) }, NonNull::new(receiver), NonNull::new(view))
+        else {
+            return;
+        };
+        {
+            let _own = OwnToggle::begin();
+            let back = [flag(checked == 0)];
+            if let Err(e) = Jni(&env).void(view, c"android/widget/CompoundButton", c"setChecked", c"(Z)V", &back) {
+                report(&env, &e);
+            }
+        }
+        // Only a clickable Switch (it got the tap listener) reports to the App;
+        // any other Switch just keeps its declared state.
+        match Jni(&env).focus_method(view, c"hasOnClickListeners") {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(e) => return report(&env, &e),
+        }
+        let screens = SCREENS.with(|s| s.borrow().iter().filter_map(Weak::upgrade).collect::<Vec<_>>());
+        for screen in screens {
+            let click = (|| -> Result<_> {
+                let Some((_, own)) = screen.layout.toggle.get() else { return Ok(None) };
+                // SAFETY: both are live references on this thread.
+                if !unsafe { env.is_same_object(own.local(&env)?.0.ptr, receiver) }? {
+                    return Ok(None);
+                }
+                screen.click.local(&env).map(Some)
+            })();
+            match click {
+                Ok(None) => continue,
+                // The shared click path checks the Activity state and the view's ID.
+                Ok(Some(click)) => super::click(raw, click.0.ptr.as_ptr(), view.as_ptr()),
+                Err(e) => report(&env, &e),
+            }
+            return;
+        }
+    }));
 }
 
 impl<'a, 't> Frame<'a, 't> {

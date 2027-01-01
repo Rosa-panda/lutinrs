@@ -9,7 +9,7 @@ pub(super) fn first_ready_in_mask(mask: u16) -> Option<usize> {
     (mask != 0).then_some(mask.trailing_zeros() as usize)
 }
 
-fn poll_millis(remaining: Duration) -> i32 {
+pub(super) fn poll_millis(remaining: Duration) -> i32 {
     // poll's signed millisecond ceiling can be checked in seconds
     // first. The remaining whole seconds and ceil fractional millisecond
     // fit u32, including at the exact i32 boundary.
@@ -153,6 +153,18 @@ mod owned_read_poll {
         ready_or_cancel_once(fd, POLLIN, cancellation, timeout_ms).map(|(ready, _)| ready)
     }
 
+    /// Like `read_or_cancel_once`, but also reports whether a ready
+    /// descriptor carried POLLERR or POLLHUP. A socket whose extended-error
+    /// queue is non-empty keeps reporting POLLERR while ordinary receives
+    /// return EAGAIN, so callers that loop on readiness must not treat that
+    /// state as "keep waiting".
+    #[cfg(feature = "socket-io")]
+    pub(in crate::native) fn read_or_cancel_flagged_once(
+        fd: BorrowedFd<'_>, cancellation: BorrowedFd<'_>, timeout_ms: i32,
+    ) -> io::Result<(CancellableReadiness, bool)> {
+        ready_or_cancel_once(fd, POLLIN, cancellation, timeout_ms)
+    }
+
     pub(in crate::native) fn write_or_cancel_once(
         fd: BorrowedFd<'_>, cancellation: BorrowedFd<'_>, timeout_ms: i32,
     ) -> io::Result<(CancellableReadiness, bool)> {
@@ -179,6 +191,34 @@ mod owned_read_poll {
         }
     }
     pub(in crate::native) const MAX_POLL_READ_GROUP: usize = 8;
+
+    /// Wait up to `timeout_ms` for any live slot to become readable or
+    /// report an error/hang-up. Returns the ready mask (bit per slot); an
+    /// empty mask is a timeout. `None` slots are ignored.
+    #[cfg(feature = "socket-io")]
+    pub(in crate::native) fn read_many_once(
+        inputs: &[Option<BorrowedFd<'_>>],
+        timeout_ms: i32,
+    ) -> io::Result<u16> {
+        if !(1..=MAX_POLL_READ_GROUP).contains(&inputs.len()) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "native poll group size out of bounds"));
+        }
+        let ignore = PollFd { fd: -1, events: 0, revents: 0 };
+        let mut descriptors = [ignore; MAX_POLL_READ_GROUP];
+        for (entry, fd) in descriptors.iter_mut().zip(inputs) {
+            if let Some(fd) = fd {
+                *entry = readable(*fd);
+            }
+        }
+        poll_live(&mut descriptors[..inputs.len()], timeout_ms)?;
+        let mut mask = 0_u16;
+        for (index, descriptor) in descriptors[..inputs.len()].iter().enumerate() {
+            if read_or_terminal(descriptor.revents)? {
+                mask |= 1 << index;
+            }
+        }
+        Ok(mask)
+    }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(in crate::native) enum CancellableGroupReadiness {
@@ -219,9 +259,12 @@ mod owned_read_poll {
 
 }
 
+#[cfg(all(feature = "socket-io", any(target_os = "android", all(test, target_os = "linux"))))]
+pub(super) use owned_read_poll::{read_many_once, read_or_cancel_flagged_once};
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 pub(super) use owned_read_poll::{
-    counter_pending_once, read_many_or_cancel_once, read_or_cancel_once, read_or_terminal_once, CancellableGroupReadiness,
+    counter_pending_once, read_many_or_cancel_once, read_or_cancel_once,
+    read_or_terminal_once, CancellableGroupReadiness,
     write_or_cancel_once, CancellableReadiness,
 };
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]

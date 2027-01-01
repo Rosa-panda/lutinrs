@@ -105,6 +105,7 @@ unsafe extern "C" {
     ) -> i32;
     fn ASensorEventQueue_getEvents(queue: *mut Queue, events: *mut RawEvent, count: usize)
         -> isize;
+    fn ASensorEventQueue_hasEvents(queue: *mut Queue) -> i32;
 }
 type GetSensorHandle = unsafe extern "C" fn(*const Sensor) -> i32;
 fn get_handle_api() -> Option<GetSensorHandle> {

@@ -20,6 +20,9 @@ struct Classes {
 pub(super) struct Lists {
     classes: std::cell::OnceCell<Classes>,
     current: RefCell<Vec<Rc<List>>>,
+    /// Lists removed from the page, so that a late getCount/getView on their
+    /// adapter still gets the count its ListView last saw. Bounded; rows dropped.
+    retired: RefCell<Vec<Rc<List>>>,
 }
 struct List {
     id: i32,
@@ -33,8 +36,11 @@ struct List {
     density: f32,
     // Only accept convertView after matching its identity and layout. The
     // bound also handles a ListView discarding scrap on repeated resizes.
-    rows: RefCell<std::collections::VecDeque<(Global, Node)>>,
+    rows: RefCell<std::collections::VecDeque<Row>>,
 }
+/// A row view this adapter built, the node it shows, and the nested lists
+/// that building it installed (retired with the row).
+type Row = (Global, Node, Vec<Rc<List>>);
 fn vm() -> Result<&'static Vm<'static>> {
     VM.get().ok_or(Error::InvalidClassName)
 }
@@ -199,9 +205,13 @@ impl Classes {
 impl Lists {
     pub(super) fn remove(&self, node: &Node) {
         if matches!(node.kind, Kind::List { .. }) {
-            let mut lists = self.current.borrow_mut();
-            if let Some(i) = lists.iter().position(|l| l.id == node.id) {
-                lists.remove(i);
+            // Release the borrow first: retiring also retires nested lists.
+            let removed = {
+                let mut lists = self.current.borrow_mut();
+                lists.iter().position(|l| l.id == node.id).map(|i| lists.remove(i))
+            };
+            if let Some(list) = removed {
+                self.retire(list);
             }
         }
         for child in &node.children {
@@ -215,7 +225,36 @@ impl Lists {
         })
     }
     pub(super) fn reset(&self) {
-        self.current.borrow_mut().clear();
+        let removed = std::mem::take(&mut *self.current.borrow_mut());
+        for list in removed {
+            self.retire(list);
+        }
+    }
+    fn retire(&self, list: Rc<List>) {
+        // Its row views belong to the removed ListView; release them now,
+        // with the lists nested in those rows.
+        let rows = std::mem::take(&mut *list.rows.borrow_mut());
+        for (_, _, nested) in rows {
+            self.retire_nested(nested);
+        }
+        let mut retired = self.retired.borrow_mut();
+        if retired.len() >= 4 {
+            retired.remove(0);
+        }
+        retired.push(list);
+    }
+    /// Retire lists that a replaced or released row had installed. Only these
+    /// exact instances leave `current`; another live row may use the same id.
+    fn retire_nested(&self, nested: Vec<Rc<List>>) {
+        for inner in nested {
+            let removed = {
+                let mut lists = self.current.borrow_mut();
+                lists.iter().position(|l| Rc::ptr_eq(l, &inner)).map(|i| lists.remove(i))
+            };
+            if let Some(inner) = removed {
+                self.retire(inner);
+            }
+        }
     }
     pub(super) fn accepts(&self, env: &Env<'_>, receiver: Obj, long: bool) -> Result<bool> {
         let Some(c) = self.classes.get() else {
@@ -241,7 +280,13 @@ impl Lists {
         let ty = env.find_class(ITEMS)?;
         let mid = method_id(env, &ty, c"getPositionForView", c"(Landroid/view/View;)I", "item position")?;
         let table = env.ready_table()?;
-        for list in self.current.borrow().iter() {
+        // getPositionForView also answers for any descendant, so an outer
+        // ListView reports its own row for a control inside a nested list's
+        // row. Only the nearest ListView above the control owns its action.
+        let Some(owner) = self.nearest_list(j, child)? else {
+            return Ok(None);
+        };
+        for list in self.current.borrow().iter().filter(|list| Rc::ptr_eq(list, &owner)) {
             // Positions describe the last layout. Do not act on stale rows
             // between notifyDataSetChanged and the next layout pass.
             if list.row_layout.dirty() { continue; }
@@ -260,6 +305,27 @@ impl Lists {
             if !unsafe { env.find_class(integer)?.is_instance(tag.ptr) }? { return Ok(None); }
             let action = j.integer(tag.ptr, integer, c"intValue")?;
             return Ok((action > 0).then_some((action, index as u32)));
+        }
+        Ok(None)
+    }
+    /// The installed list whose ListView is the closest ancestor of `view`.
+    /// The window's root parent is not a View, which ends the walk.
+    fn nearest_list(&self, j: &Jni<'_, '_>, view: Obj) -> Result<Option<Rc<List>>> {
+        let env = j.0;
+        let view_type = env.find_class(VIEW)?;
+        let mut parent = j.object(view, VIEW, c"getParent", c"()Landroid/view/ViewParent;")?;
+        // Deeper than any real hierarchy (Android warns past a few dozen levels).
+        for _ in 0..256 {
+            // SAFETY: a live local reference returned by getParent.
+            if !unsafe { view_type.is_instance(parent.ptr) }? {
+                return Ok(None);
+            }
+            for list in self.current.borrow().iter() {
+                if same(env, &list.view, parent.ptr)? {
+                    return Ok(Some(list.clone()));
+                }
+            }
+            parent = j.object(parent.ptr, VIEW, c"getParent", c"()Landroid/view/ViewParent;")?;
         }
         Ok(None)
     }
@@ -494,92 +560,214 @@ extern "system" fn item(_: *mut c_void, _: *mut c_void, _: i32) -> *mut c_void {
 extern "system" fn item_id(_: *mut c_void, _: *mut c_void, index: i32) -> i64 {
     index.into()
 }
-fn with_adapter<T: Default>(
-    raw: *mut c_void,
-    receiver: *mut c_void,
-    run: impl FnOnce(&Env<'_>, &Screen, &List) -> Result<T>,
-) -> T {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let (Ok(env), Some(receiver)) = (unsafe { Env::from_raw(raw) }, NonNull::new(receiver))
-        else {
-            return T::default();
-        };
-        let result = SCREENS.with(|s| -> Result<T> {
-            for screen in s.borrow().iter().filter_map(Weak::upgrade) {
-                for list in screen.lists.current.borrow().iter() {
-                    if same(&env, &list.adapter, receiver)? {
-                        return run(&env, &screen, list);
+/// The owning screen, the list, and whether it is still mounted.
+type Adapted = (Rc<Screen>, Rc<List>, bool);
+/// The list an adapter callback is for, cloned out of every RefCell so that
+/// building a row may install a nested ListView (which borrows `current`
+/// mutably) without a BorrowMutError. A comparison that fails is returned
+/// only if no other list matches.
+fn find_adapter(env: &Env<'_>, receiver: Obj) -> Result<Option<Adapted>> {
+    let Ok(screens) = SCREENS
+        .with(|s| s.try_borrow().map(|s| s.iter().filter_map(Weak::upgrade).collect::<Vec<_>>()))
+    else {
+        report(env, &"adapter callback while the screen list is being changed");
+        return Ok(None);
+    };
+    let mut failure = None;
+    for screen in screens {
+        for (lists, live) in [(&screen.lists.current, true), (&screen.lists.retired, false)] {
+            let Ok(candidates) = lists.try_borrow().map(|l| l.clone()) else {
+                report(env, &"adapter callback while its lists are being changed");
+                continue;
+            };
+            for list in candidates {
+                match same(env, &list.adapter, receiver) {
+                    Ok(true) => return Ok(Some((Rc::clone(&screen), list, live))),
+                    Ok(false) => {}
+                    Err(e) => {
+                        failure.get_or_insert(e);
                     }
                 }
             }
-            Ok(T::default())
-        });
-        result.unwrap_or_else(|e| {
-            report(&env, &e);
-            T::default()
-        })
-    }))
-    .unwrap_or_default()
+        }
+    }
+    failure.map_or(Ok(None), Err)
 }
 extern "system" fn count(raw: *mut c_void, receiver: *mut c_void) -> i32 {
-    with_adapter(raw, receiver, |_, _, list| Ok(list.count.get()))
+    std::panic::catch_unwind(|| {
+        let (Ok(env), Some(receiver)) = (unsafe { Env::from_raw(raw) }, NonNull::new(receiver))
+        else {
+            return 0;
+        };
+        // A removed list keeps answering with the count its ListView last saw.
+        find_adapter(&env, receiver).map_or_else(
+            |e| {
+                report(&env, &e);
+                0
+            },
+            |found| found.map_or(0, |(_, list, _)| list.count.get()),
+        )
+    })
+    .unwrap_or(0)
 }
+// ListView throws (in framework code Rust cannot catch) when getView returns
+// null, so every failure below still answers with a View.
 extern "system" fn row(
     raw: *mut c_void,
     receiver: *mut c_void,
     index: i32,
     convert: *mut c_void,
-    _parent: *mut c_void,
+    parent: *mut c_void,
 ) -> *mut c_void {
-    with_adapter(raw, receiver, |env, screen, list| {
-        let activity = screen.activity.local(env)?;
-        let frame = Frame {
-            j: Jni(env),
-            activity: activity.0.ptr,
-            screen,
+    // SAFETY: these arguments come only from the registered JNI native.
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else {
+        return convert;
+    };
+    let mut height = -2;
+    let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(receiver) = NonNull::new(receiver) else {
+            return Ok(None);
         };
-        let node = screen
-            .app
-            .try_borrow()
-            .ok()
-            .filter(|_| (0..list.count.get()).contains(&index))
-            .map_or_else(Node::space, |app| app.row(list.id, index as u32));
-        let mut rows = list.rows.borrow_mut();
-        if let Some(view) = NonNull::new(convert) {
-            for (global, prev) in rows.iter_mut() {
-                if same(env, global, view)? {
-                    if compatible(prev, &node) {
-                        // A click posted by the old item must not reach its successor.
+        let Some((screen, list, live)) = find_adapter(&env, receiver)? else {
+            return Ok(None);
+        };
+        height = list.height;
+        if !live {
+            return Ok(None);
+        }
+        build_list_row(&env, &screen, &list, index, convert).map(Some)
+    }));
+    match built {
+        Ok(Ok(Some(view))) => return view,
+        Ok(Ok(None)) => {}
+        Ok(Err(e)) => report(&env, &e),
+        Err(_) => report(&env, &"getView panicked"),
+    }
+    std::panic::catch_unwind(|| {
+        let Some(parent) = NonNull::new(parent) else {
+            return convert;
+        };
+        empty_row(&Jni(&env), parent, height).map_or_else(
+            |e| {
+                report(&env, &e);
+                convert
+            },
+            |view| LocalInstance(view).into_raw(),
+        )
+    })
+    .unwrap_or(convert)
+}
+fn empty_row<'a, 't>(j: &Jni<'a, 't>, parent: Obj, height: i32) -> Result<OwnedRef<'a, 't>> {
+    let context = j.object(parent, VIEW, c"getContext", c"()Landroid/content/Context;")?;
+    let view = j.construct(VIEW, c"(Landroid/content/Context;)V", &[obj(context.ptr)])?;
+    row_params(j, view.ptr, height)?;
+    Ok(view)
+}
+fn row_params(j: &Jni<'_, '_>, view: Obj, height: i32) -> Result<()> {
+    let params = j.construct(
+        c"android/widget/AbsListView$LayoutParams",
+        c"(II)V",
+        &[int(-1), int(height)],
+    )?;
+    j.void(
+        view,
+        VIEW,
+        c"setLayoutParams",
+        c"(Landroid/view/ViewGroup$LayoutParams;)V",
+        &[obj(params.ptr)],
+    )
+}
+fn build_list_row(
+    env: &Env<'_>,
+    screen: &Screen,
+    list: &List,
+    index: i32,
+    convert: *mut c_void,
+) -> Result<*mut c_void> {
+    let activity = screen.activity.local(env)?;
+    let frame = Frame {
+        j: Jni(env),
+        activity: activity.0.ptr,
+        screen,
+    };
+    let node = screen
+        .app
+        .try_borrow()
+        .ok()
+        .filter(|_| (0..list.count.get()).contains(&index))
+        .map_or_else(Node::space, |app| app.row(list.id, index as u32));
+    let mut rows = list.rows.borrow_mut();
+    if let Some(view) = NonNull::new(convert) {
+        let mut replaced = None;
+        for (i, (global, prev, _)) in rows.iter_mut().enumerate() {
+            if same(env, global, view)? {
+                if compatible(prev, &node) {
+                    // A click posted by the old item must not reach its successor.
+                    let bound = (|| {
                         if has_action(prev) {
                             frame.j.void(view, VIEW, c"cancelPendingInputEvents", c"()V", &[])?;
                         }
-                        bind(&frame, view, prev, &node,list.density)?;
-                        *prev = node;
-                        return Ok(convert);
+                        bind(&frame, view, prev, &node, list.density)
+                    })();
+                    if let Err(e) = bound {
+                        // Half bound: never offer this view as a match again.
+                        if let Some((_, _, nested)) = rows.remove(i) {
+                            screen.lists.retire_nested(nested);
+                        }
+                        return Err(e);
                     }
-                    break;
+                    *prev = node;
+                    return Ok(convert);
                 }
+                replaced = Some(i);
+                break;
             }
         }
-        let view = frame.build_row(&node, list.density)?;
-        let params = frame.j.construct(
-            c"android/widget/AbsListView$LayoutParams",
-            c"(II)V",
-            &[int(-1), int(list.height)],
-        )?;
-        frame.j.void(
-            view.ptr,
-            VIEW,
-            c"setLayoutParams",
-            c"(Landroid/view/ViewGroup$LayoutParams;)V",
-            &[obj(params.ptr)],
-        )?;
-        if rows.len() >= 96 {
-            rows.pop_front();
+        // ListView drops this convertView for the new row returned below. A
+        // row that is never compatible (one holding a nested list) would
+        // otherwise leave its stale entry and nested lists behind every time.
+        if let Some((_, _, nested)) = replaced.and_then(|i| rows.remove(i)) {
+            screen.lists.retire_nested(nested);
         }
-        rows.push_back((keep(&view)?, node));
-        Ok(LocalInstance(view).into_raw())
-    })
+    }
+    let installed = screen.lists.current.borrow().len();
+    let built = (|| {
+        let view = frame.build_row(&node, list.density)?;
+        row_params(&frame.j, view.ptr, list.height)?;
+        let global = keep(&view)?;
+        Ok((view, global))
+    })();
+    let nested = screen.lists.current.borrow().get(installed..).map(<[_]>::to_vec).unwrap_or_default();
+    let (view, global) = match built {
+        Ok(built) => built,
+        Err(e) => {
+            // The row is never returned: nothing can reach the lists it installed.
+            screen.lists.retire_nested(nested);
+            return Err(e);
+        }
+    };
+    if rows.len() >= 96 {
+        evict_row(&frame.j, screen, &mut rows)?;
+    }
+    rows.push_back((global, node, nested));
+    Ok(LocalInstance(view).into_raw())
+}
+/// Frees room in a full row cache. A row whose view is off the window is
+/// dropped with its nested lists, which nothing on screen uses; a convertView
+/// that comes back later is simply rebuilt. Only when every kept row is still
+/// attached is the oldest dropped with its nested lists left installed.
+fn evict_row(j: &Jni<'_, '_>, screen: &Screen, rows: &mut std::collections::VecDeque<Row>) -> Result<()> {
+    for i in 0..rows.len() {
+        let view = rows[i].0.local(j.0)?;
+        if !j.focus_method(view.0.ptr, c"isAttachedToWindow")? {
+            if let Some((_, _, nested)) = rows.remove(i) {
+                screen.lists.retire_nested(nested);
+            }
+            return Ok(());
+        }
+    }
+    rows.pop_front();
+    Ok(())
 }
 fn has_action(n: &Node) -> bool {
     n.row_action > 0 || n.children.iter().any(has_action)
@@ -816,7 +1004,10 @@ fn bind_with_changes<'a, 't>(frame: &Frame<'a, 't>, p: Obj, a: &Node, b: &Node, 
 }
 impl Frame<'_, '_> {
     fn list_for_id(&self, id: i32) -> Option<Rc<List>> {
-        self.screen.lists.current.borrow().iter().find(|l| l.id == id).cloned()
+        // Rows retire their nested lists when replaced, but an id can still be
+        // installed twice (two rows, or a row past the 96 kept); the newest
+        // instance is the one the latest build showed.
+        self.screen.lists.current.borrow().iter().rev().find(|l| l.id == id).cloned()
     }
 
     fn on_list<T: Default>(&self, id: i32, run: impl FnOnce(&List, Obj) -> Result<T>) -> T {

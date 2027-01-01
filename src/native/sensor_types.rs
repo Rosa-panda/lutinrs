@@ -393,6 +393,8 @@ pub(crate) struct SensorEpoch {
     handle: Option<i32>,
     started_nanos: i64,
     previous: Option<i64>,
+    /// On-change sensors may begin with the platform's cached last reading.
+    initial_cached: bool,
 }
 
 #[cfg(any(target_os = "android", test))]
@@ -402,12 +404,32 @@ impl SensorEpoch {
             handle,
             started_nanos,
             previous: None,
+            initial_cached: false,
+        }
+    }
+
+    /// Epoch for an on-change sensor (light, proximity, humidity, ambient
+    /// temperature). When another client already has such a sensor active,
+    /// SensorService delivers its cached last event to a new connection
+    /// with the original, pre-enable timestamp, and the HAL sends nothing
+    /// new until the value changes. Rejecting that event would leave the
+    /// app without any current value. Events before the start are accepted
+    /// only until the first event at or after the start; ordering is still
+    /// enforced, so later stale events are dropped. The owning queue drains
+    /// its own leftovers before enabling, so a pre-start event can only be
+    /// the platform's cached reading.
+    pub(crate) const fn on_change(handle: Option<i32>, started_nanos: i64) -> Self {
+        Self {
+            handle,
+            started_nanos,
+            previous: None,
+            initial_cached: true,
         }
     }
 
     pub(crate) fn accept(&mut self, handle: i32, timestamp: i64, xyz: [f32; 3]) -> bool {
         if self.handle.is_some_and(|expected| expected != handle)
-            || timestamp < self.started_nanos
+            || (timestamp < self.started_nanos && !self.initial_cached)
             || self.previous.is_some_and(|previous| timestamp < previous)
             || !xyz.into_iter().all(f32::is_finite)
         {
@@ -530,6 +552,44 @@ impl core::fmt::Display for SensorError {
 }
 impl std::error::Error for SensorError {}
 #[cfg(any(target_os = "android", test))]
+/// Reads stale events until the queue is empty. In Android 15 a read takes
+/// what is left of the last socket packet, or reads one new packet, and drops
+/// SENSOR_TYPE_ADDITIONAL_INFO events afterwards. So a positive read, even a
+/// short one, says nothing about what is left, and 0 means either "socket
+/// empty" or "a packet of only additional info". Callers read with room for
+/// a whole packet ([`DRAIN_BATCH`] events) so nothing stays buffered, and only
+/// a 0 read with nothing on the socket counts as empty. `has_events` is
+/// `ASensorEventQueue_hasEvents`: 1 means data is waiting. Android 15 returns
+/// -1, not 0, for an idle socket (it returns -1 whenever `revents` is not
+/// exactly POLLIN, including 0), so both 0 and -1 mean nothing to read; a
+/// hung-up socket also reads -1 and cannot deliver stale events either. Any
+/// other negative value is `-errno` from poll. Reaching the bound is an
+/// error, never taken as empty.
+pub(crate) fn drain_until_empty(
+    mut read: impl FnMut() -> isize, mut has_events: impl FnMut() -> i32,
+) -> Result<(), SensorError> {
+    const DRAIN_READS: usize = 64;
+    for _ in 0..DRAIN_READS {
+        match read() {
+            0 => match has_events() {
+                0 | -1 => return Ok(()),
+                1 => {}
+                code => return Err(SensorError::Native { operation: "ASensorEventQueue_hasEvents", code }),
+            },
+            n if n < 0 => {
+                return Err(SensorError::Native { operation: "ASensorEventQueue_getEvents", code: n as i32 })
+            }
+            _ => {}
+        }
+    }
+    // EBUSY: the disabled queue kept delivering.
+    Err(SensorError::Native { operation: "drain stale ASensorEventQueue events", code: -16 })
+}
+/// Android's SensorEventQueue receive buffer, MAX_RECEIVE_BUFFER_EVENT_COUNT:
+/// one read of this many events takes everything a packet left buffered.
+#[cfg(target_os = "android")]
+pub(crate) const DRAIN_BATCH: usize = 256;
+#[cfg(any(target_os = "android", test))]
 pub(super) fn motion_metadata_source<T>(
     active: Option<T>, platform_default: impl FnOnce() -> Option<T>,
 ) -> Option<T> {
@@ -538,6 +598,33 @@ pub(super) fn motion_metadata_source<T>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn draining_stops_only_at_an_empty_read() {
+        use super::drain_until_empty;
+        // Two short packets, then an empty socket: all three reads happen.
+        let mut reads = vec![0, 1, 1].into_iter().rev();
+        let mut calls = 0;
+        assert!(drain_until_empty(|| { calls += 1; reads.next().unwrap() }, || -1).is_ok());
+        assert_eq!(calls, 3, "a short read is not an empty queue");
+        // Android 15 reports an idle socket as -1; 0 is accepted too.
+        assert!(drain_until_empty(|| 0, || 0).is_ok());
+        // A packet of only additional info reads as 0 while more packets wait.
+        let mut reads = vec![0, 2, 0].into_iter().rev();
+        let mut socket = vec![-1, 1].into_iter().rev();
+        let mut calls = 0;
+        assert!(drain_until_empty(|| { calls += 1; reads.next().unwrap() }, || socket.next().unwrap()).is_ok());
+        assert_eq!(calls, 3, "a filtered packet is not an empty queue");
+        // Errors from either call are reported.
+        assert!(matches!(drain_until_empty(|| -22, || 0), Err(SensorError::Native { code: -22, .. })));
+        assert!(matches!(
+            drain_until_empty(|| 0, || -4),
+            Err(SensorError::Native { operation: "ASensorEventQueue_hasEvents", code: -4 })
+        ));
+        // A queue that never empties is an error, not success.
+        assert!(matches!(drain_until_empty(|| 32, || 1), Err(SensorError::Native { code: -16, .. })));
+        assert!(matches!(drain_until_empty(|| 0, || 1), Err(SensorError::Native { code: -16, .. })));
+    }
+
     use super::*;
 
     #[test]
@@ -621,6 +708,24 @@ mod tests {
         assert!(restarted.accept(42, 2_000, value));
         let mut old_api = SensorEpoch::new(None, 1_000);
         assert!(old_api.accept(77, 1_001, value));
+    }
+
+    #[test]
+    fn on_change_epoch_keeps_the_cached_initial_reading_only() {
+        let value = [3.0, 0., 0.];
+        let mut epoch = SensorEpoch::on_change(Some(5), 1_000);
+        assert!(!epoch.accept(6, 400, value));
+        assert!(!epoch.accept(5, 400, [f32::INFINITY, 0., 0.]));
+        // Cached last reading, stamped before this enable.
+        assert!(epoch.accept(5, 400, value));
+        assert!(!epoch.accept(5, 300, value));
+        assert!(epoch.accept(5, 1_200, value));
+        // Once a live event arrived, older ones are stale again.
+        assert!(!epoch.accept(5, 900, value));
+        assert!(epoch.accept(5, 1_200, value));
+        let mut live_first = SensorEpoch::on_change(Some(5), 1_000);
+        assert!(live_first.accept(5, 1_000, value));
+        assert!(!live_first.accept(5, 999, value));
     }
 
     #[test]

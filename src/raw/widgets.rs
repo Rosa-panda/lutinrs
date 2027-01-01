@@ -428,6 +428,7 @@ impl Platform for Frame<'_, '_> {
             report(self.j.0, &e)
         } else {
             self.screen.layout.text_written(id, text);
+            self.screen.actions.overwritten(id);
         }
     }
     fn set_image(&self, id: i32, picture: crate::ui::Picture) {
@@ -724,6 +725,20 @@ impl Screen {
         }
         Ok(())
     }
+    /// Post the tick again with a known delay, without consulting the app
+    /// (which may be borrowed). No-op when a tick is already pending.
+    fn post_tick(&self, env: &Env<'_>, ms: u32) -> Result<()> {
+        if self.scheduled_ms.get() != 0 {
+            return Ok(());
+        }
+        let handler = self.handler.local(env)?;
+        let task = self.ticker.local(env)?;
+        // SAFETY: this is the same Activity's retained Handler and Runnable.
+        if unsafe { handler.post_delayed(&task, Duration::from_millis(ms.into())) }? {
+            self.scheduled_ms.set(ms);
+        }
+        Ok(())
+    }
     fn pause(&self, env: &Env<'_>) -> Result<()> {
         if let Err(e) = self.cancel_pointer(env) {
             report(env, &e);
@@ -970,9 +985,9 @@ fn deliver(env: &Env<'_>, receiver: Obj, event: Event) -> Result<()> {
         if !matches {
             continue;
         }
-        if matches!(event, Event::Tick) {
-            screen.scheduled_ms.set(0);
-        }
+        // The Handler has already run this tick; remember its delay in case
+        // the app is busy and the tick has to be posted again.
+        let fired_ms = if matches!(event, Event::Tick) { screen.scheduled_ms.replace(0) } else { 0 };
         let activity = screen.activity.local(env)?;
         let frame = Frame {
             j: Jni(env),
@@ -984,6 +999,12 @@ fn deliver(env: &Env<'_>, receiver: Obj, event: Event) -> Result<()> {
             if matches!(event, Event::Wake) {
                 screen.wake.waker.begin_delivery();
                 screen.wake.waker.wake();
+            }
+            // A reentrant tick (nested loop or synchronous callback while the
+            // app is borrowed) must not end the chain: `schedule` only runs
+            // after a handled event, so nothing else would post it again.
+            if fired_ms > 0 {
+                screen.post_tick(env, fired_ms)?;
             }
             return Ok(());
         };

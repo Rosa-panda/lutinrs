@@ -307,6 +307,11 @@ impl<'a, 't> Jni<'a, 't> {
         self.construct_resolved(class, ctor, args)
     }
     pub(super) fn content(&self, p: Obj, n: &Node) -> Result<()> {
+        self.content_written(p, n).map(drop)
+    }
+    /// Like `content`, and reports whether the view's text was replaced
+    /// (`false` when an editor already shows exactly this text).
+    pub(super) fn content_written(&self, p: Obj, n: &Node) -> Result<bool> {
         let s = new_key(self.0, &n.text)?;
         if n.spans.is_empty() {
             if n.on_edit && matches!(n.kind, Kind::Edit) {
@@ -320,10 +325,10 @@ impl<'a, 't> Jni<'a, 't> {
                     c"(Ljava/lang/CharSequence;)Z",
                     obj(live.ptr),
                 )? {
-                    return Ok(());
+                    return Ok(false);
                 }
             }
-            return self.void(p, TEXT, c"setText", c"(Ljava/lang/CharSequence;)V", &[obj(s.ptr)]);
+            return self.void(p, TEXT, c"setText", c"(Ljava/lang/CharSequence;)V", &[obj(s.ptr)]).map(|()| true);
         }
         let rich = self.construct(SPANNABLE, c"(Ljava/lang/CharSequence;)V", &[obj(s.ptr)])?;
         let mut start = 0;
@@ -389,6 +394,7 @@ impl<'a, 't> Jni<'a, 't> {
             c"(Ljava/lang/CharSequence;)V",
             &[obj(rich.ptr)],
         )
+        .map(|()| true)
     }
 }
 
@@ -546,13 +552,13 @@ fn line_height_converts_the_requested_sp_not_the_text_size_ratio() {
     assert_eq!(extra,14.0);
     assert_ne!(extra,(height*20.0/12.0).round()-18.0);
     assert_eq!(line_height_extra(12.25, |sp|Ok::<_,()>(2.0*sp),||Ok(19)),Ok(6.0));
-    assert_eq!(line_height_extra(8.0, |sp|Ok::<_,()>(sp),||Ok(20)),Ok(-12.0));
+    assert_eq!(line_height_extra(8.0, Ok::<_,()>,||Ok(20)),Ok(-12.0));
     let measured=Cell::new(false);
     assert_eq!(line_height_extra(18.0, |_|Err("convert"),||{
         measured.set(true);Ok(12)
     }),Err("convert"));
     assert!(!measured.get());
-    assert_eq!(line_height_extra(18.0,|sp|Ok(sp),||Err("measure")),Err("measure"));
+    assert_eq!(line_height_extra(18.0,Ok,||Err("measure")),Err("measure"));
 }
 
 

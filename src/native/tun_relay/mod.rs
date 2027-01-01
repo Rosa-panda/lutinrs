@@ -82,7 +82,7 @@ use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{sync_channel, SyncSender},
-        Arc,
+        Arc, Mutex,
     },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -106,6 +106,11 @@ pub struct FlowInfo {
     /// Unix time at TUN I/O, not the time the observer consumer caught up.
     pub time_ns: i64,
 }
+/// A panic in a callback fails only that call, never the worker thread:
+/// `route` refuses the flow, `protect` fails its socket, `intercept` drops its
+/// reply while unwinding, which disconnects the flow unless it was already
+/// answered, and `packet` or `modified` skip the event and are counted in
+/// [`RelayReport::last_error`]. (Not with `panic = "abort"`.)
 pub trait RelayHost: Send + Sync + 'static {
     /// Called once per socket before connect. Must not defer protection.
     fn protect(&self, fd: BorrowedFd<'_>) -> bool;
@@ -186,6 +191,20 @@ impl StopSignal {
     pub fn stopped(&self) -> bool {
         self.stopped.load(Ordering::Acquire)
     }
+}
+/// Run one `RelayHost` callback. A panic in it becomes an error for that one
+/// call, instead of silently ending the worker thread that made it (which,
+/// for the policy and protection pools, ends up refusing every new flow).
+/// Has no effect if the app is built with `panic = "abort"`.
+fn guarded<T>(callback: &str, f: impl FnOnce() -> T) -> io::Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|payload| {
+        let why = payload
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("");
+        io::Error::other(format!("RelayHost::{callback} 回调 panic：{why}"))
+    })
 }
 const TUN: u64 = 1;
 const STOP: u64 = 2;
@@ -1090,12 +1109,25 @@ impl TunRelay {
         let poll = Poll::new()?;
         let (tx, rx) = sync_channel::<Event>((12 * 1024 * 1024 / usize::from(mtu)).min(8192));
         let sink = host.clone();
+        // A panicking observer callback skips that one event; the first
+        // message and the count go into the report.
+        let panics = Arc::new(Mutex::new((0u64, None::<io::Error>)));
+        let seen = panics.clone();
         let observer = thread::Builder::new()
             .name("tun-observer".into())
             .spawn(move || {
-                let handle = |event| match event {
-                    Event::Packet { out, info, raw } => sink.packet(out, &raw, info),
-                    Event::Modified(m) => sink.modified(m),
+                let handle = |event| {
+                    let result = match event {
+                        Event::Packet { out, info, raw } => {
+                            guarded("packet", || sink.packet(out, &raw, info))
+                        }
+                        Event::Modified(m) => guarded("modified", || sink.modified(m)),
+                    };
+                    if let Err(e) = result {
+                        let mut p = seen.lock().unwrap_or_else(|e| e.into_inner());
+                        p.0 += 1;
+                        p.1.get_or_insert(e);
+                    }
                 };
                 while let Ok(event) = rx.recv() {
                     handle(event);
@@ -1134,7 +1166,7 @@ impl TunRelay {
         };
         let result = relay.run(&stop);
         stop.stop();
-        let report = std::mem::take(&mut relay.out.report);
+        let mut report = std::mem::take(&mut relay.out.report);
         drop(relay); // release TUN and all upstream sockets before draining observer
         let deadline = Instant::now() + Duration::from_millis(250);
         while !observer.is_finished() && Instant::now() < deadline {
@@ -1142,6 +1174,15 @@ impl TunRelay {
         }
         if observer.is_finished() && observer.join().is_err() {
             return Err(io::Error::other("转发观察回调异常退出"));
+        }
+        let mut panics = panics.lock().unwrap_or_else(|e| e.into_inner());
+        let (count, first) = std::mem::take(&mut *panics);
+        if let Some(first) = first {
+            let mut text = format!("{first}（共 {count} 次，已跳过对应事件）");
+            if let Some(earlier) = report.last_error.take() {
+                text = format!("{earlier}；{text}");
+            }
+            report.last_error = Some(text);
         }
         result.map(|()| report)
     }

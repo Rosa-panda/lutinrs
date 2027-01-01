@@ -15,6 +15,8 @@
 //!     tls.write_all(b"GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n")?;
 //!     let (mut page, mut part) = (Vec::new(), [0; 8192]);
 //!     loop {
+//!         // A server that hangs up without TLS's closing record makes this an
+//!         // `UnexpectedEof` error, since the page may be cut short.
 //!         match tls.read(&mut part)? { 0 => return Ok(page), n => page.extend(&part[..n]) }
 //!     }
 //! }
@@ -299,6 +301,19 @@ where
     TlsStream::new(socket, platform::Engine::server(&identity.0, alpn)?)
 }
 
+/// The transport ended before the peer's closing record; `partial` bytes of a
+/// record were left undecrypted. Never the clean end of the data.
+fn truncated(partial: usize) -> io::Error {
+    io::Error::new(
+        ErrorKind::UnexpectedEof,
+        if partial > 0 {
+            "TLS connection ended in the middle of a record"
+        } else {
+            "TLS connection ended without close_notify; the data may be cut short"
+        },
+    )
+}
+
 /// One TLS record holds at most this much.
 const RECORD: usize = 16 * 1024;
 impl<S> TlsStream<S>
@@ -383,8 +398,13 @@ where
             }
         }
     }
-    /// Decrypted bytes; 0 at the end. A read timeout set on the socket surfaces as
-    /// `WouldBlock` or `TimedOut`, after which reading can go on.
+    /// Decrypted bytes; 0 only after the peer's closing record (`close_notify`).
+    /// A connection that ends without one, or in the middle of a record, is an
+    /// `UnexpectedEof` error: anyone on the path can cut a connection, so the
+    /// data may be incomplete. A protocol that frames its own messages, such as
+    /// HTTP with `Content-Length` or chunks, may still accept a complete message.
+    /// A read timeout set on the socket surfaces as `WouldBlock` or `TimedOut`,
+    /// after which reading can go on.
     pub fn read(&self, out: &mut [u8]) -> io::Result<usize> {
         let mut input = lock(&self.input);
         loop {
@@ -399,11 +419,7 @@ where
                 return Ok(0);
             }
             let step = match self.unwrap(&mut input) {
-                // Many servers close without the closing record.
-                Err(e) if e.kind() == ErrorKind::UnexpectedEof => {
-                    input.closed = true;
-                    continue;
-                }
+                Err(e) if e.kind() == ErrorKind::UnexpectedEof => return Err(truncated(input.filled)),
                 other => other?,
             };
             input.closed |= step.status == Status::Closed;
@@ -460,5 +476,19 @@ impl<S> TlsStream<S> {
     /// The negotiated protocol, if both sides use ALPN.
     pub fn alpn(&self) -> Option<&str> {
         self.alpn.as_deref()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_end_without_close_notify_is_an_error() {
+        for partial in [0, 1, 5000] {
+            let e = truncated(partial);
+            assert_eq!(e.kind(), ErrorKind::UnexpectedEof);
+            assert_eq!(e.to_string().contains("middle of a record"), partial > 0);
+        }
     }
 }

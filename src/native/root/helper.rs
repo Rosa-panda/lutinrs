@@ -14,7 +14,7 @@ use std::{
     },
     process::{Command, Stdio},
     sync::{
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
         mpsc::{sync_channel, Receiver, SyncSender},
         Arc,
     },
@@ -69,6 +69,7 @@ unsafe extern "C" {
     fn getsockopt(fd: i32, level: i32, name: i32, value: *mut c_void, size: *mut u32) -> i32;
     fn if_nametoindex(name: *const std::ffi::c_char) -> u32;
     fn getppid() -> i32;
+    fn getpid() -> i32;
     fn signal(number: i32, handler: usize) -> usize;
 }
 pub fn check(rc: i32) -> io::Result<i32> {
@@ -127,16 +128,27 @@ pub fn helper_main() -> io::Result<()> {
     }
     let mut args = std::env::args().skip(1);
     let owner: u32 = args.next().and_then(|a| a.parse().ok()).unwrap_or(0);
-    let rules = Rules { owner };
     if args.next().as_deref() == Some("worker") {
+        // The supervisor's pid names this instance's chains.
+        // SAFETY: getppid has no preconditions.
+        let instance = (args.next().and_then(|a| a.parse().ok()))
+            .unwrap_or_else(|| unsafe { getppid() } as u32);
+        let rules = Rules { owner, instance };
         let result = worker(&rules);
         rules.clear();
         return result;
     }
-    rules.clear(); // left behind by a reboot-less double kill
+    // SAFETY: getpid has no preconditions.
+    let instance = unsafe { getpid() } as u32;
+    let rules = Rules { owner, instance };
+    // Chains of this app whose helper died with its supervisor (double kill).
+    // Live helpers of the same app, from another process of it or a second
+    // `Root::open`, keep theirs: every instance has its own chains.
+    Rules::sweep(owner);
     let status = Command::new(std::env::current_exe()?)
         .arg(owner.to_string())
         .arg("worker")
+        .arg(instance.to_string())
         .process_group(0)
         .status()?;
     if !status.success() {
@@ -145,8 +157,12 @@ pub fn helper_main() -> io::Result<()> {
     Ok(())
 }
 
+/// One helper instance's chains: `lutinrs{owner}_{instance}_{tag}{side}`,
+/// where `instance` is the supervisor's pid. At most 7 + 10 + 1 + 7 + 1 + 2
+/// = 28 characters, the iptables limit (pids stay below 2^22).
 struct Rules {
     owner: u32,
+    instance: u32,
 }
 #[derive(Clone, Copy)]
 struct Table {
@@ -167,7 +183,13 @@ impl Rules {
             Direction::Outbound => ("OUTPUT", 'o'),
             Direction::Inbound => ("INPUT", 'i'),
         };
-        (parent, format!("lutinrs{}_{}{side}", self.owner, table.tag))
+        (
+            parent,
+            format!(
+                "lutinrs{}_{}_{}{side}",
+                self.owner, self.instance, table.tag
+            ),
+        )
     }
     fn run(tool: &str, args: &[&str]) -> bool {
         Command::new(tool)
@@ -178,14 +200,41 @@ impl Rules {
             .status()
             .is_ok_and(|s| s.success())
     }
+    fn unhook(tool: &str, table: Table, parent: &str, chain: &str) {
+        let base = ["-w", "-t", table.name];
+        while Self::run(tool, &[&base[..], &["-D", parent, "-j", chain]].concat()) {}
+        if Self::run(tool, &[&base[..], &["-F", chain]].concat()) {
+            Self::run(tool, &[&base[..], &["-X", chain]].concat());
+        }
+    }
     fn remove(&self, table: Table) {
         for tool in TOOLS {
             for direction in [Direction::Outbound, Direction::Inbound] {
                 let (parent, chain) = self.chain(table, direction);
-                let base = ["-w", "-t", table.name];
-                while Self::run(tool, &[&base[..], &["-D", parent, "-j", &chain]].concat()) {}
-                if Self::run(tool, &[&base[..], &["-F", &chain]].concat()) {
-                    Self::run(tool, &[&base[..], &["-X", &chain]].concat());
+                Self::unhook(tool, table, parent, &chain);
+            }
+        }
+    }
+    /// Remove the chains of `owner` whose helper is gone.
+    fn sweep(owner: u32) {
+        for tool in TOOLS {
+            for table in [FILTER, MANGLE] {
+                let Ok(listing) = Command::new(tool)
+                    .args(["-w", "-t", table.name, "-S"])
+                    .stdin(Stdio::null())
+                    .stderr(Stdio::null())
+                    .output()
+                else {
+                    continue;
+                };
+                let listing = String::from_utf8_lossy(&listing.stdout);
+                for chain in listing.lines().filter_map(|l| l.strip_prefix("-N ")) {
+                    let chain = chain.trim();
+                    if let Some((parent, instance)) = ours(owner, table, chain) {
+                        if instance.is_none_or(|pid| !supervising(pid, owner)) {
+                            Self::unhook(tool, table, parent, chain);
+                        }
+                    }
                 }
             }
         }
@@ -272,6 +321,43 @@ impl Rules {
         )
     }
 }
+/// If `chain` is one of `owner`'s in `table`: its parent chain, and the
+/// instance that made it (None for the names used before instances).
+fn ours(owner: u32, table: Table, chain: &str) -> Option<(&'static str, Option<u32>)> {
+    let rest = chain.strip_prefix(&format!("lutinrs{owner}_"))?;
+    let (instance, suffix) = match rest.split_once('_') {
+        Some((pid, suffix)) => (Some(pid.parse().ok()?), suffix),
+        None => (None, rest),
+    };
+    let parent = match suffix.strip_prefix(table.tag)? {
+        "o" => "OUTPUT",
+        "i" => "INPUT",
+        _ => return None,
+    };
+    Some((parent, instance))
+}
+/// True while `pid` is a supervisor of this helper binary for `owner`, that
+/// is, a process started as `<this exe> <owner>`. A reused pid fails this.
+fn supervising(pid: u32, owner: u32) -> bool {
+    let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+        return false;
+    };
+    let args: Vec<&[u8]> = cmdline
+        .split(|b| *b == 0)
+        .filter(|a| !a.is_empty())
+        .collect();
+    if args.len() != 2 || args[1] != owner.to_string().as_bytes() {
+        return false;
+    }
+    match (
+        std::fs::read_link(format!("/proc/{pid}/exe")),
+        std::env::current_exe(),
+    ) {
+        (Ok(theirs), Ok(mine)) => theirs == mine,
+        // Unreadable here: trust the command line rather than cut a live one.
+        _ => true,
+    }
+}
 /// Append the iptables lines for one match; false if none concerns this family.
 fn rule(text: &mut String, chain: &str, m: &PacketMatch, target: &str, v6: bool) -> bool {
     if m.remote.is_some_and(|(a, _)| a.is_ipv6() != v6) {
@@ -332,6 +418,9 @@ struct Shared {
     capturing: AtomicU32,
     lost: AtomicU32,
     done: AtomicBool,
+    /// Bytes waiting for the writer thread. Events stop at `QUEUE_BYTES`:
+    /// frames of up to 64 KiB (GRO) would let 4096 entries reach 256 MiB.
+    queued: AtomicUsize,
 }
 fn writer(rx: Receiver<Vec<u8>>, shared: Arc<Shared>) {
     let mut out = io::BufWriter::with_capacity(256 * 1024, io::stdout());
@@ -339,8 +428,10 @@ fn writer(rx: Receiver<Vec<u8>>, shared: Arc<Shared>) {
         out.write_all(HELLO)?;
         out.flush()?;
         while let Ok(m) = rx.recv() {
+            shared.queued.fetch_sub(m.len(), Ordering::AcqRel);
             out.write_all(&m)?;
             while let Ok(m) = rx.try_recv() {
+                shared.queued.fetch_sub(m.len(), Ordering::AcqRel);
                 out.write_all(&m)?;
             }
             out.flush()?;
@@ -366,17 +457,17 @@ fn worker(rules: &Rules) -> io::Result<()> {
         raw: [None, None],
         link: None,
     };
-    let mut buffer = Vec::new();
+    let mut inbox = Inbox::default();
     let mut chunk = vec![0; 256 * 1024];
     // SAFETY: as above.
     while !shared.done.load(Ordering::Acquire) && unsafe { getppid() } == parent {
         match read_some(0, &mut chunk, 250)? {
             None => continue,
             Some(0) => break,
-            Some(n) => buffer.extend_from_slice(&chunk[..n]),
+            Some(n) => inbox.extend(&chunk[..n]),
         }
-        while let Some(m) = split(&mut buffer)? {
-            state.handle(&m)?;
+        while let Some(m) = inbox.take()? {
+            state.handle(m)?;
         }
     }
     shared.done.store(true, Ordering::Release);
@@ -444,8 +535,11 @@ impl Worker<'_> {
                     .bytes(e.to_string().as_bytes())
             }
         };
+        // Replies are small and never dropped; they only count toward the budget.
+        let reply = reply.done();
+        self.shared.queued.fetch_add(reply.len(), Ordering::AcqRel);
         self.tx
-            .send(reply.done())
+            .send(reply)
             .map_err(|_| io::ErrorKind::BrokenPipe.into())
     }
     fn firewall(&mut self, r: &mut Reader<'_>) -> io::Result<()> {
@@ -517,7 +611,8 @@ impl Worker<'_> {
                             .u32(p.uid.unwrap_or(0))
                             .u32(p.interface)
                             .bytes(p.bytes);
-                        tx.try_send(m.done()).is_ok()
+                        let m = m.done();
+                        offer(&tx, &shared.queued, m.len(), m)
                     });
                     if result.is_err() {
                         thread::sleep(Duration::from_millis(20));
@@ -722,11 +817,76 @@ impl Worker<'_> {
                         .u64(time)
                         .u32(shared.lost.load(Ordering::Acquire))
                         .bytes(&data[..held]);
-                    if tx.try_send(m.done()).is_err() {
+                    let m = m.done();
+                    if !offer(&tx, &shared.queued, m.len(), m) {
                         shared.lost.fetch_add(1, Ordering::AcqRel);
                     }
                 }
             })?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chains_are_per_instance_and_fit_iptables() {
+        let a = Rules {
+            owner: 4_294_967_295,
+            instance: 4_194_304,
+        };
+        let b = Rules {
+            owner: 4_294_967_295,
+            instance: 4_194_303,
+        };
+        for table in [FILTER, MANGLE] {
+            for d in [Direction::Outbound, Direction::Inbound] {
+                let (parent, chain) = a.chain(table, d);
+                assert!(chain.len() <= 28, "{chain}");
+                assert_ne!(chain, b.chain(table, d).1);
+                assert_eq!(
+                    ours(a.owner, table, &chain),
+                    Some((parent, Some(a.instance)))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sweep_recognises_only_this_owners_chains() {
+        assert_eq!(
+            ours(10123, FILTER, "lutinrs10123_77_fo"),
+            Some(("OUTPUT", Some(77)))
+        );
+        assert_eq!(
+            ours(10123, MANGLE, "lutinrs10123_77_qi"),
+            Some(("INPUT", Some(77)))
+        );
+        // Names from before instances existed are always stale.
+        assert_eq!(
+            ours(10123, FILTER, "lutinrs10123_fo"),
+            Some(("OUTPUT", None))
+        );
+        // Another app, another table, or something else entirely.
+        assert_eq!(ours(1012, FILTER, "lutinrs10123_77_fo"), None);
+        assert_eq!(ours(10123, MANGLE, "lutinrs10123_77_fo"), None);
+        assert_eq!(ours(10123, FILTER, "lutinrs10123_x_fo"), None);
+        assert_eq!(ours(10123, FILTER, "lutinrs10123_77_fx"), None);
+        assert_eq!(ours(10123, FILTER, "bw_OUTPUT"), None);
+    }
+
+    #[test]
+    fn a_dead_or_foreign_pid_is_not_a_supervisor() {
+        // This test process runs as `<test binary> [args]`, never `<exe> 10123`.
+        assert!(!supervising(std::process::id(), 10123));
+        assert!(!supervising(u32::MAX, 10123));
+        // Right arguments, other program: a reused pid.
+        let mut other = Command::new("sleep").arg("10123").spawn().unwrap();
+        thread::sleep(Duration::from_millis(50));
+        assert!(!supervising(other.id(), 10123));
+        let _ = other.kill();
+        let _ = other.wait();
     }
 }

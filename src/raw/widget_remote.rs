@@ -19,7 +19,11 @@ use std::{
         android::net::SocketAddrExt,
         unix::net::{SocketAddr, UnixListener, UnixStream},
     },
-    sync::{mpsc, Mutex, Once},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc::{self, RecvTimeoutError},
+        Mutex, Once,
+    },
     thread,
     time::Instant,
 };
@@ -29,9 +33,16 @@ const ROWS: u32 = 30;
 /// How far to look for a row by its text.
 const SEARCHED: u32 = 5000;
 const PATIENCE: Duration = Duration::from_secs(5);
+/// How much longer to wait for a request the UI thread has already taken.
+const BUSY: Duration = Duration::from_secs(60);
 const AWAY: &str = "The app is not on screen. A system screen may cover it, or start the app first";
+/// The request left the queue, so it may have had its effect: repeating it could do it twice.
+const UNKNOWN: &str = "Outcome unknown: the app took the request but did not answer, so it may have run or may still be running. \
+Do not repeat it; read the screen first to see whether it happened";
+const SLOW: &str = "The app is busy and did not answer in time. Ask again shortly";
 
 struct Job {
+    id: u64,
     request: String,
     reply: mpsc::Sender<std::result::Result<String, String>>,
 }
@@ -102,14 +113,31 @@ fn serve(mut stream: UnixStream) {
     let _ = stream.write_all(answer.as_bytes());
 }
 fn ask(request: &str) -> std::result::Result<String, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let (reply, answer) = mpsc::channel();
-    JOBS.lock().unwrap_or_else(|e| e.into_inner()).push(Job { request: request.into(), reply });
+    JOBS.lock().unwrap_or_else(|e| e.into_inner()).push(Job { id, request: request.into(), reply });
     SCREEN.wake();
-    answer.recv_timeout(PATIENCE).unwrap_or_else(|_| {
-        // Nobody waits for it any more: do not run it when the app comes back.
-        JOBS.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        Err(AWAY.into())
-    })
+    // Reading twice does no harm; anything else might act twice.
+    let reads = matches!(request.lines().next(), Some("screen" | "rows" | "read"));
+    let unknown = || Err(if reads { SLOW } else { UNKNOWN }.into());
+    match answer.recv_timeout(PATIENCE) {
+        Ok(result) => return result,
+        // Taken and dropped without an answer, for example by a panic in the app.
+        Err(RecvTimeoutError::Disconnected) => return unknown(),
+        Err(RecvTimeoutError::Timeout) => {}
+    }
+    {
+        // Still queued: take back this request only, so it never runs late.
+        // Other connections' requests stay; they wait for their own answers.
+        let mut jobs = JOBS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(at) = jobs.iter().position(|job| job.id == id) {
+            jobs.remove(at);
+            return Err(if reads { AWAY.into() } else { format!("{AWAY}. Nothing was done") });
+        }
+    }
+    // The UI thread has it: it runs now, or has just answered.
+    answer.recv_timeout(BUSY).unwrap_or_else(|_| unknown())
 }
 fn answer(request: &str) -> std::result::Result<String, String> {
     let verb = request.lines().next().unwrap_or("");
@@ -140,24 +168,41 @@ fn answer(request: &str) -> std::result::Result<String, String> {
 }
 
 /// Run what the clients asked for. Called on the UI thread with the app borrowed.
+///
+/// Never fails: the jobs have left the queue, so each must get its answer, and
+/// the caller must go on to deliver the app's own wake in the same event.
 pub(super) fn deliver(frame: &Frame<'_, '_>, app: &mut dyn App) -> Result<()> {
     let jobs = std::mem::take(&mut *JOBS.lock().unwrap_or_else(|e| e.into_inner()));
     for job in jobs {
         let result = run(frame, app, &job.request);
         let answer = match result {
-            Ok((update, text)) => {
-                match update {
-                    Update::None => {}
-                    Update::Finish => frame.finish(),
-                    Update::Rebuild => frame.render(app.view())?,
+            Ok((update, text)) => match update {
+                Update::None => Ok(text),
+                Update::Finish => {
+                    frame.finish();
+                    Ok(text)
                 }
-                Ok(text)
-            }
+                Update::Rebuild => match frame.render(app.view()) {
+                    Ok(()) => Ok(text),
+                    Err(e) => {
+                        // Logged like any other redraw failure; it also clears a pending exception.
+                        report(frame.j.0, &e);
+                        Err(format!("It was done, but the page could not be redrawn: {e:?}"))
+                    }
+                },
+            },
             Err(e) => Err(e),
         };
         let _ = job.reply.send(answer);
     }
     Ok(())
+}
+/// A row number or count. Clients may send `3.0`; f64 holds every u32 exactly.
+fn whole_number(text: &str) -> Option<u32> {
+    text.parse().ok().or_else(|| {
+        let n: f64 = text.parse().ok()?;
+        (n.fract() == 0.0 && (0.0..=u32::MAX as f64).contains(&n)).then_some(n as u32)
+    })
 }
 fn count(n: &Node) -> u32 {
     if let Kind::List { count, .. } = n.kind { count } else { 0 }
@@ -174,7 +219,14 @@ fn run(frame: &Frame<'_, '_>, app: &mut dyn App, request: &str) -> std::result::
     let number = |text: Option<&str>, what: &str| -> std::result::Result<f32, String> {
         text.and_then(|t| t.trim().parse().ok()).ok_or(format!("{verb} needs {what}"))
     };
+    // Rows go past 2^24, where f32 skips whole numbers.
+    let whole = |text: Option<&str>, what: &str| -> std::result::Result<u32, String> {
+        text.and_then(|t| whole_number(t.trim())).ok_or(format!("{verb} needs {what}"))
+    };
     let control = |wanted: &str, accept: &dyn Fn(&Node) -> bool| {
+        if wanted.is_empty() {
+            return Err(format!("{verb} needs the name of a control, or the text it shows"));
+        }
         let found = outline::find(&page, wanted, accept)?.ok_or(format!("Nothing on this page is called {wanted:?} or says so"))?;
         if found.enabled { Ok(found) } else { Err(format!("{wanted:?} is disabled")) }
     };
@@ -214,8 +266,8 @@ fn run(frame: &Frame<'_, '_>, app: &mut dyn App, request: &str) -> std::result::
         // list, first row, how many, only those containing this text
         "rows" => {
             let (id, count) = list(lines.next().unwrap_or(""))?;
-            let from = number(lines.next(), "a first row")? as u32;
-            let most = number(lines.next(), "a count")? as usize;
+            let from = whole(lines.next(), "a first row")?;
+            let most = whole(lines.next(), "a count")? as usize;
             let wanted = lines.next().unwrap_or("");
             let mut out = format!("list {} with {count} rows\n", outline::name(id));
             let rows = (from..count).map(|i| (i, outline::row(&app.row(id, i))));
@@ -227,6 +279,9 @@ fn run(frame: &Frame<'_, '_>, app: &mut dyn App, request: &str) -> std::result::
         "tap" | "hold" => {
             let hold = verb == "hold";
             let accept = |n: &Node| outline::clickable(n) && (!hold || n.long_click);
+            if rest.is_empty() {
+                return Err(format!("{verb} needs the name of a control, or the text it shows"));
+            }
             if let Some(found) = outline::find(&page, rest, &accept)? {
                 if !found.enabled {
                     return Err(format!("{rest:?} is disabled"));
@@ -236,7 +291,7 @@ fn run(frame: &Frame<'_, '_>, app: &mut dyn App, request: &str) -> std::result::
             // Not a control: a list row that says so.
             let rows = outline::controls(&page).into_iter().filter(|n| is_list(n));
             let hit = rows.flat_map(|n| (0..count(n).min(SEARCHED)).map(|i| (n.id, i)))
-                .find(|(id, i)| !rest.is_empty() && outline::row(&app.row(*id, *i)).contains(rest));
+                .find(|(id, i)| outline::row(&app.row(*id, *i)).contains(rest));
             let Some((id, i)) = hit else {
                 return Err(format!("Nothing on this page is called {rest:?} or says so"));
             };
@@ -245,7 +300,7 @@ fn run(frame: &Frame<'_, '_>, app: &mut dyn App, request: &str) -> std::result::
         // list, row, then nothing, "hold" or the name of one of its actions
         "row" => {
             let (id, count) = list(lines.next().unwrap_or(""))?;
-            let index = number(lines.next(), "a row number")? as u32;
+            let index = whole(lines.next(), "a row number")?;
             if index >= count {
                 return Err(format!("There are only {count} rows"));
             }
@@ -280,7 +335,7 @@ fn run(frame: &Frame<'_, '_>, app: &mut dyn App, request: &str) -> std::result::
         }
         "scroll" => {
             let (id, _) = list(lines.next().unwrap_or(""))?;
-            ui.list_scroll_to(id, number(lines.next(), "a row number")? as u32);
+            ui.list_scroll_to(id, whole(lines.next(), "a row number")?);
             quiet(Update::None)
         }
         "drag" => {

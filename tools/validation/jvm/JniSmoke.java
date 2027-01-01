@@ -407,7 +407,8 @@ public final class JniSmoke {
             throw new AssertionError("first Activity tap not attached");
         android.app.PendingIntent firstTap = tapContext.notifications.last.contentIntent;
         if (firstTap == null || firstTap.code != 41
-                || !Integer.valueOf(11).equals(firstTap.intent.fixtureExtra("session")))
+                || !Integer.valueOf(11).equals(firstTap.intent.fixtureExtra("session"))
+                || !tapContext.notifications.last.autoCancel)
             throw new AssertionError("wrong first tap identity");
         if (notificationTap(tapContext, 42, 12, true) != 0)
             throw new AssertionError("second Activity tap not attached");

@@ -428,13 +428,36 @@ fn example(index: &Index, item: &Item, out: &mut String) {
     }
 }
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+    walk_once(dir, out, &mut std::collections::HashSet::new());
+}
+/// Linked folders are still searched, but each real folder only once, so a
+/// link that points back up cannot recurse forever.
+fn walk_once(dir: &Path, out: &mut Vec<PathBuf>, seen: &mut std::collections::HashSet<PathBuf>) {
+    if !fs::canonicalize(dir).is_ok_and(|real| seen.insert(real)) { return }
     let mut entries: Vec<_> = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
     entries.sort();
     for path in entries {
         if path.is_dir() {
-            if !path.ends_with("target") { walk(&path, out); }
+            if !path.ends_with("target") { walk_once(&path, out, seen); }
         } else if path.extension().is_some_and(|e| e == "rs") {
             out.push(path);
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod walk_tests {
+    #[test]
+    fn a_link_back_up_does_not_loop() {
+        let root = std::env::temp_dir().join(format!("lutinrs-api-walk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        std::fs::write(root.join("a/b/one.rs"), "").unwrap();
+        std::os::unix::fs::symlink(&root, root.join("a/b/up")).unwrap();
+        std::os::unix::fs::symlink(root.join("a/b"), root.join("same")).unwrap();
+        let mut found = Vec::new();
+        super::walk(&root, &mut found);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
     }
 }

@@ -1,6 +1,6 @@
 //! App-private nonblocking readiness channel. Bytes are hints, never a frame count.
 use std::{
-    io::{self, Read, Write},
+    io::{self, Read},
     net::Shutdown,
     sync::{Arc, atomic::{AtomicUsize, Ordering}},
     os::{
@@ -21,6 +21,36 @@ const PUBLISHING: usize = 1;
 const ARMED: usize = 2;
 const DRAINING: usize = 3;
 const DISABLED: usize = usize::MAX;
+
+// The image callback thread writes after the app may have dropped the
+// receiver. Never let that raise SIGPIPE, whatever the thread's signal mask.
+#[cfg(any(target_os = "android", target_os = "linux"))]
+fn send_wake(stream: &UnixStream) -> io::Result<usize> {
+    use std::os::fd::AsRawFd;
+    const MSG_DONTWAIT: i32 = 0x40;
+    const MSG_NOSIGNAL: i32 = 0x4000;
+    unsafe extern "C" {
+        // Same signature as the other declarations in this crate.
+        fn send(fd: i32, data: *const core::ffi::c_void, size: usize, flags: i32) -> isize;
+    }
+    let byte = 1u8;
+    // SAFETY: the descriptor is owned by `stream` for the whole call and the
+    // buffer is one readable byte.
+    let sent = unsafe { send(stream.as_raw_fd(), (&raw const byte).cast(), 1, MSG_NOSIGNAL | MSG_DONTWAIT) };
+    if sent < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(sent as usize)
+    }
+}
+
+// Host unit tests on other Unix systems only (the module is Android-only
+// otherwise); Rust test binaries already ignore SIGPIPE.
+#[cfg(not(any(target_os = "android", target_os = "linux")))]
+fn send_wake(mut stream: &UnixStream) -> io::Result<usize> {
+    use std::io::Write;
+    stream.write(&[1])
+}
 
 /// Read side of the app-owned image-reader readiness channel. A ready event
 /// advises the app to try acquiring; it is not a transfer of image ownership.
@@ -43,8 +73,7 @@ pub(super) fn channel() -> io::Result<(ImageReadyPublisher, ImageReadiness)> {
 }
 impl ImageReadyPublisher {
     pub(super) fn notify(&self) {
-        let mut stream = &self.stream;
-        self.notify_with(|| stream.write(&[1]));
+        self.notify_with(|| send_wake(&self.stream));
     }
 
     fn notify_with(&self, mut send: impl FnMut() -> io::Result<usize>) {
@@ -129,6 +158,7 @@ impl AsFd for ImageReadiness {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     #[test]
     fn wake_bytes_coalesce_and_shutdown_remains_closed() {
@@ -241,6 +271,17 @@ mod tests {
     }
 
     #[test]
+    fn wake_after_receiver_drop_reports_broken_pipe_without_a_signal() {
+        let (sender, ready) = channel().unwrap();
+        drop(ready);
+        let error = send_wake(&sender.stream).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+        // A failed wake leaves the publisher usable and idle.
+        sender.notify();
+        assert_eq!(sender.pending.load(Ordering::Acquire) & MODE_MASK, IDLE);
+    }
+
+    #[test]
     fn publishing_is_bounded_with_no_consumer() {
         let (sender, mut ready) = channel().unwrap();
         for _ in 0..10_000 {
@@ -256,6 +297,7 @@ mod tests {
 #[cfg(test)]
 mod interleaving_tests {
     use super::*;
+    use std::io::Write;
     use std::{sync::mpsc, time::Duration};
     #[test]
     fn concurrent_publisher_is_not_suppressed_before_first_send_succeeds() {

@@ -113,7 +113,7 @@ unsafe extern "C" {
     fn renameat2(old: i32, from: *const c_char, new: i32, to: *const c_char, flags: u32) -> i32;
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
 const DIR_FLAG: i32 = if cfg!(any(target_arch = "arm", target_arch = "aarch64")) {
     0x4000
 } else {
@@ -123,12 +123,12 @@ const DIR_FLAG: i32 = if cfg!(any(target_arch = "arm", target_arch = "aarch64"))
 /// A verified directory handle with an Android path for std::fs operations.
 /// Never retain its path after dropping the guard. Append only a validated
 /// single component: this anchors the parent, not any further symlinks.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
 pub struct AnchoredDirectory {
     directory: File,
     path: std::path::PathBuf,
 }
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
 impl AnchoredDirectory {
     pub fn open(root: &std::path::Path, source: &std::path::Path) -> io::Result<Self> {
         let directory = open_directory_beneath(root, source)?;
@@ -147,7 +147,7 @@ impl AnchoredDirectory {
 /// arriving at the original name after the claim is never unlinked. Linux has
 /// no conditional unlink-by-inode: the caller still needs a cooperative volume
 /// (this does not protect against a writer tampering inside the recovery dir).
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
 impl AnchoredDirectory {
     /// Remove only a regular file or an empty directory. `validate` must
     /// compare the pinned metadata against the user's selected snapshot.
@@ -233,16 +233,20 @@ impl AnchoredDirectory {
             // SAFETY: verified successful openat, ownership transferred exactly once.
             let held = Self::from_directory(unsafe { File::from_raw_fd(raw) });
             let claimed = held.path.join(name);
+            if before.is_dir() && !same_claimed_entry(&before, &pinned.metadata()?, true)? {
+                // Directories get their full check here, before the claim,
+                // because the claim itself may change their mtime (below).
+                return Err(io::Error::other("entry changed during operation"));
+            }
             rename_noreplace(&source, &claimed)?;
             let apply = (|| {
                 let observed = claimed.symlink_metadata()?;
-                if (
-                    observed.dev(),
-                    observed.ino(),
-                    observed.len(),
-                    observed.modified()?,
-                ) != (before.dev(), before.ino(), before.len(), before.modified()?)
-                {
+                // A cross-directory rename of a directory rewrites its ".."
+                // entry; f2fs (f2fs_set_link, the usual Android /data
+                // filesystem) then bumps the moved directory's own mtime.
+                // dev+ino of the still-pinned inode prove it is the same
+                // directory; its times were checked just before the claim.
+                if !same_claimed_entry(&before, &observed, !before.is_dir())? {
                     return Err(io::Error::other("entry changed during operation"));
                 }
                 match destination {
@@ -264,15 +268,26 @@ impl AnchoredDirectory {
     }
 }
 
+/// Whether `observed` is still the entry pinned as `before`. Identity is
+/// dev+ino (the caller holds an O_PATH descriptor, so the inode cannot be
+/// reused); `compare_times` also requires the same length and mtime.
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+fn same_claimed_entry(before: &Metadata, observed: &Metadata, compare_times: bool) -> io::Result<bool> {
+    if (observed.dev(), observed.ino()) != (before.dev(), before.ino()) {
+        return Ok(false);
+    }
+    Ok(!compare_times || (observed.len(), observed.modified()?) == (before.len(), before.modified()?))
+}
+
 /// Open a regular file below a trusted absolute root. Reject parent
 /// components, symlinks and special files, even in intermediate directories.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
 pub fn open_regular_beneath(root: &std::path::Path, source: &std::path::Path) -> io::Result<File> {
     open_beneath(root, source, false)
 }
 
 /// As `open_regular_beneath`, but return a directory descriptor (including root).
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
 pub fn open_directory_beneath(
     root: &std::path::Path,
     source: &std::path::Path,
@@ -280,7 +295,7 @@ pub fn open_directory_beneath(
     open_beneath(root, source, true)
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
 fn open_beneath(
     root: &std::path::Path,
     source: &std::path::Path,
@@ -331,13 +346,17 @@ fn open_beneath(
 /// Atomically publish a file or directory without replacing an existing entry.
 /// Both parent paths must already be trusted by the app. Cross-volume moves
 /// and unsupported filesystems fail; never fall back to an overwriting rename.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
 pub fn rename_noreplace(from: &std::path::Path, to: &std::path::Path) -> io::Result<()> {
     const CWD: i32 = -100;
     let from = CString::new(from.as_os_str().as_bytes())?;
     let to = CString::new(to.as_os_str().as_bytes())?;
     // SAFETY: CString names remain live through the call.
+    #[cfg(target_os = "android")]
     unsafe { rename_new_at(CWD, from.as_ptr(), to.as_ptr()) }
+    // Host tests only: the glibc wrapper of the same no-replace operation.
+    #[cfg(not(target_os = "android"))]
+    rename_result(unsafe { renameat2(CWD, from.as_ptr(), CWD, to.as_ptr(), RENAME_NOREPLACE) })
 }
 
 // SAFETY: both names must be live, NUL-terminated strings.
@@ -1539,6 +1558,106 @@ impl Drop for AtomicAppFile<'_> {
 mod tests {
     use super::*;
     use std::{fs, io::Read, path::PathBuf};
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    fn anchored_fixture(label: &str) -> (PathBuf, impl Drop) {
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        let root = std::env::temp_dir().join(format!("lutinrs-anchored-{label}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir(&root).unwrap();
+        (root.clone(), Cleanup(root))
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    fn no_recovery_left(directory: &std::path::Path) -> bool {
+        fs::read_dir(directory).unwrap().all(|entry| {
+            !entry.unwrap().file_name().to_string_lossy().starts_with("LutinRS-recovery-")
+        })
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn anchored_directory_removes_and_moves_files_and_directories() {
+        let (root, _cleanup) = anchored_fixture("flow");
+        fs::create_dir_all(root.join("a/tree/inner")).unwrap();
+        fs::write(root.join("a/tree/inner/leaf"), b"leaf").unwrap();
+        fs::create_dir(root.join("a/empty")).unwrap();
+        fs::write(root.join("a/file"), b"bytes").unwrap();
+        fs::create_dir(root.join("b")).unwrap();
+        let a = AnchoredDirectory::open(&root, &root.join("a")).unwrap();
+        let b = AnchoredDirectory::open(&root, &root.join("b")).unwrap();
+        // A non-empty directory moves across parents with its contents.
+        a.move_checked(OsStr::new("tree"), &b, OsStr::new("moved"), |_| Ok(())).unwrap();
+        assert_eq!(fs::read(root.join("b/moved/inner/leaf")).unwrap(), b"leaf");
+        assert!(!root.join("a/tree").exists());
+        a.remove_checked(OsStr::new("empty"), |m| {
+            assert!(m.is_dir());
+            Ok(())
+        }).unwrap();
+        assert!(!root.join("a/empty").exists());
+        // Never replaces an existing destination; the source stays put.
+        fs::write(root.join("b/taken"), b"keep").unwrap();
+        assert!(a.move_checked(OsStr::new("file"), &b, OsStr::new("taken"), |_| Ok(())).is_err());
+        assert_eq!(fs::read(root.join("a/file")).unwrap(), b"bytes");
+        assert_eq!(fs::read(root.join("b/taken")).unwrap(), b"keep");
+        // A rejected validation changes nothing.
+        let refused = a.remove_checked(OsStr::new("file"), |_| Err(io::ErrorKind::PermissionDenied.into()));
+        assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        a.remove_checked(OsStr::new("file"), |m| {
+            assert_eq!(m.len(), 5);
+            Ok(())
+        }).unwrap();
+        assert!(!root.join("a/file").exists());
+        // Non-empty directories are never removed.
+        assert_eq!(
+            b.remove_checked(OsStr::new("moved"), |_| Ok(())).unwrap_err().kind(),
+            io::ErrorKind::DirectoryNotEmpty
+        );
+        assert!(no_recovery_left(&root.join("a")) && no_recovery_left(&root.join("b")));
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn anchored_directory_refuses_a_directory_changed_after_validation() {
+        let (root, _cleanup) = anchored_fixture("changed");
+        fs::create_dir_all(root.join("a/tree")).unwrap();
+        fs::create_dir(root.join("b")).unwrap();
+        let a = AnchoredDirectory::open(&root, &root.join("a")).unwrap();
+        let b = AnchoredDirectory::open(&root, &root.join("b")).unwrap();
+        let changed = a.move_checked(OsStr::new("tree"), &b, OsStr::new("tree"), |_| {
+            // Make the mtime change observable on coarse-timestamp filesystems.
+            let past = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+            File::open(root.join("a/tree"))?.set_modified(past)
+        });
+        assert_eq!(changed.unwrap_err().to_string(), "entry changed during operation");
+        assert!(root.join("a/tree").is_dir());
+        assert!(!root.join("b/tree").exists());
+        assert!(no_recovery_left(&root.join("a")));
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn claimed_entry_identity_ignores_directory_times_only_when_asked() {
+        let (root, _cleanup) = anchored_fixture("identity");
+        fs::create_dir(root.join("dir")).unwrap();
+        fs::write(root.join("file"), b"x").unwrap();
+        let past = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(2_000_000);
+        for name in ["dir", "file"] {
+            let path = root.join(name);
+            let before = path.symlink_metadata().unwrap();
+            // Stands in for f2fs bumping a moved directory's mtime.
+            File::open(&path).unwrap().set_modified(past).unwrap();
+            let after = path.symlink_metadata().unwrap();
+            assert!(same_claimed_entry(&before, &after, false).unwrap());
+            assert!(!same_claimed_entry(&before, &after, true).unwrap());
+        }
+        let dir = root.join("dir").symlink_metadata().unwrap();
+        let file = root.join("file").symlink_metadata().unwrap();
+        assert!(!same_claimed_entry(&dir, &file, false).unwrap());
+    }
 
     #[test]
     fn staged_vectored_write_delegates_to_regular_file() -> io::Result<()> {

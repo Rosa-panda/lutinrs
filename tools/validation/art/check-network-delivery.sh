@@ -49,65 +49,28 @@ udp_mtu='INSTRUMENTATION_RESULT: lutinrs_udp_path_mtu=verified connected IPv4 an
 udp_mapped_mtu='INSTRUMENTATION_RESULT: lutinrs_udp_mapped_mtu=verified IPv4-mapped UDP uses IPv4 path MTU on private loopback only'
 ipv4_error_queue='INSTRUMENTATION_RESULT: lutinrs_udp_ipv4_error_queue=verified a private loopback ICMP error dequeues separately from ordinary data'
 same_socket='INSTRUMENTATION_RESULT: lutinrs_udp_same_socket=verified timestamped receive and scatter-gather reply on the same app socket'
+# Every socket-only receipt must appear exactly once in socket mode and never
+# in observer mode. Every mismatch exits explicitly, because a bare `! grep`
+# does not trigger errexit under `set -e`.
+socket_only=(
+    "$binding" "$timestamp" "$overflow" "$batch" "$batch_wait" "$clock_bracket"
+    "$send_batch" "$send_wait" "$segmented" "$scatter" "$segment_wait"
+    "$gro_admission" "$ipv4_ingress" "$ipv6_ingress" "$hop_limit" "$ip_batch"
+    "$ip_batch_wait" "$udp_buffer" "$udp_class" "$same_socket" "$tcp" "$tcp_wait"
+    "$tcp_timeout" "$tcp_lowat" "$tcp_keepalive" "$tcp_memory" "$tcp_queue_depth"
+    "$udp_size" "$udp_mtu" "$udp_mapped_mtu" "$ipv4_error_queue"
+)
+test "${#socket_only[@]}" = 31
 if [[ "$mode" == socket ]]; then
-    test "$(grep -Fxc "$binding" <<< "$result")" = 1
-    test "$(grep -Fxc "$timestamp" <<< "$result")" = 1
-    test "$(grep -Fxc "$overflow" <<< "$result")" = 1
-    test "$(grep -Fxc "$batch" <<< "$result")" = 1
-    test "$(grep -Fxc "$batch_wait" <<< "$result")" = 1
-    test "$(grep -Fxc "$clock_bracket" <<< "$result")" = 1
-    test "$(grep -Fxc "$send_batch" <<< "$result")" = 1
-    test "$(grep -Fxc "$send_wait" <<< "$result")" = 1
-    test "$(grep -Fxc "$segmented" <<< "$result")" = 1
-    test "$(grep -Fxc "$scatter" <<< "$result")" = 1
-    test "$(grep -Fxc "$segment_wait" <<< "$result")" = 1
-    test "$(grep -Fxc "$gro_admission" <<< "$result")" = 1
-    test "$(grep -Fxc "$ipv4_ingress" <<< "$result")" = 1
-    test "$(grep -Fxc "$ipv6_ingress" <<< "$result")" = 1
-    test "$(grep -Fxc "$hop_limit" <<< "$result")" = 1
-    test "$(grep -Fxc "$ip_batch" <<< "$result")" = 1
-    test "$(grep -Fxc "$ip_batch_wait" <<< "$result")" = 1
-    test "$(grep -Fxc "$udp_buffer" <<< "$result")" = 1
-    test "$(grep -Fxc "$udp_class" <<< "$result")" = 1
-    test "$(grep -Fxc "$same_socket" <<< "$result")" = 1
-    test "$(grep -Fxc "$tcp" <<< "$result")" = 1
-    test "$(grep -Fxc "$tcp_wait" <<< "$result")" = 1
-    test "$(grep -Fxc "$tcp_timeout" <<< "$result")" = 1
-    test "$(grep -Fxc "$tcp_lowat" <<< "$result")" = 1
-    test "$(grep -Fxc "$tcp_keepalive" <<< "$result")" = 1
-    test "$(grep -Fxc "$tcp_memory" <<< "$result")" = 1
-    test "$(grep -Fxc "$tcp_queue_depth" <<< "$result")" = 1
-    test "$(grep -Fxc "$udp_size" <<< "$result")" = 1
-    test "$(grep -Fxc "$udp_mtu" <<< "$result")" = 1
-    test "$(grep -Fxc "$udp_mapped_mtu" <<< "$result")" = 1
-    test "$(grep -Fxc "$ipv4_error_queue" <<< "$result")" = 1
+    expected=1
 else
-    ! grep -Fxq "$ipv4_error_queue" <<< "$result"
-    ! grep -Fxq "$binding" <<< "$result"
-    ! grep -Fxq "$timestamp" <<< "$result"
-    ! grep -Fxq "$overflow" <<< "$result"
-    ! grep -Fxq "$batch" <<< "$result"
-    ! grep -Fxq "$send_batch" <<< "$result"
-    ! grep -Fxq "$send_wait" <<< "$result"
-    ! grep -Fxq "$segmented" <<< "$result"
-    ! grep -Fxq "$scatter" <<< "$result"
-    ! grep -Fxq "$segment_wait" <<< "$result"
-    ! grep -Fxq "$gro_admission" <<< "$result"
-    ! grep -Fxq "$ipv4_ingress" <<< "$result"
-    ! grep -Fxq "$ipv6_ingress" <<< "$result"
-    ! grep -Fxq "$hop_limit" <<< "$result"
-    ! grep -Fxq "$ip_batch" <<< "$result"
-    ! grep -Fxq "$ip_batch_wait" <<< "$result"
-    ! grep -Fxq "$udp_buffer" <<< "$result"
-    ! grep -Fxq "$udp_class" <<< "$result"
-    ! grep -Fxq "$same_socket" <<< "$result"
-    ! grep -Fxq "$tcp" <<< "$result"
-    ! grep -Fxq "$tcp_timeout" <<< "$result"
-    ! grep -Fxq "$tcp_lowat" <<< "$result"
-    ! grep -Fxq "$tcp_keepalive" <<< "$result"
-    ! grep -Fxq "$tcp_memory" <<< "$result"
-    ! grep -Fxq "$tcp_queue_depth" <<< "$result"
-    ! grep -Fxq "$udp_size" <<< "$result"
-    ! grep -Fxq "$udp_mtu" <<< "$result"
-    ! grep -Fxq "$udp_mapped_mtu" <<< "$result"
+    expected=0
 fi
+for receipt in "${socket_only[@]}"; do
+    count=$(grep -Fxc -- "$receipt" <<< "$result" || true)
+    if [[ "$count" != "$expected" ]]; then
+        printf '%s mode expected %s copies of receipt, saw %s: %s\n' \
+            "$mode" "$expected" "$count" "$receipt" >&2
+        exit 1
+    fi
+done

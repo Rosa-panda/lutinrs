@@ -2,7 +2,7 @@
 //! subscription so that a slow callback cannot hold up anything else.
 use super::{
     helper::read_some, packet::seal_packet, wire::*, FirewallRule, Frame, Layer, PacketVerdict,
-    QueueOptions, QueuedPacket, RootError,
+    QueueOptions, QueuedPacket, RootError, MAX_REPLACEMENT,
 };
 use std::{
     collections::HashMap,
@@ -10,9 +10,9 @@ use std::{
     io::{self, Read, Write},
     os::fd::AsRawFd,
     path::Path,
-    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio},
     sync::{
-        atomic::{AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering},
         mpsc::{channel, sync_channel, Sender, SyncSender},
         Arc, Mutex, MutexGuard, Weak,
     },
@@ -32,6 +32,30 @@ struct DlInfo {
 unsafe extern "C" {
     fn dladdr(address: *const c_void, info: *mut DlInfo) -> c_int;
     fn getuid() -> u32;
+}
+/// What `su` wrote to stderr before closing stdout, at most 4 KiB. Bounded in
+/// time too: a su daemon or a grandchild may keep stderr open after stdout
+/// closed, and a blocking read would then never return.
+fn refusal(errors: Option<ChildStderr>) -> String {
+    let Some(errors) = errors else {
+        return String::new();
+    };
+    let until = Instant::now() + Duration::from_secs(1);
+    let mut text = Vec::new();
+    let mut chunk = [0u8; 1024];
+    while text.len() < 4096 {
+        let left = until.saturating_duration_since(Instant::now()).as_millis() as i32;
+        if left <= 0 {
+            break;
+        }
+        match read_some(errors.as_raw_fd(), &mut chunk, left) {
+            Ok(None) => continue,
+            Ok(Some(n)) if n > 0 => text.extend_from_slice(&chunk[..n]),
+            _ => break,
+        }
+    }
+    text.truncate(4096);
+    String::from_utf8_lossy(&text).trim().to_owned()
 }
 /// The helper lies next to the library this code was loaded from.
 fn helper() -> Result<String, RootError> {
@@ -73,11 +97,17 @@ fn helper() -> Result<String, RootError> {
 }
 type Answer = Sender<Result<(), RootError>>;
 type Captured = (Layer, bool, u32, u32, i64, Vec<u8>);
-type QueueRoute = (u32, Duration, SyncSender<(QueuedPacket, u32, Instant)>);
+type QueueRoute = (
+    u32,
+    Duration,
+    SyncSender<(QueuedPacket, u32, Instant)>,
+    Arc<AtomicUsize>,
+);
+type CaptureRoute = (SyncSender<Captured>, Arc<AtomicU64>, Arc<AtomicUsize>);
 #[derive(Default)]
 struct Routes {
     answers: HashMap<u32, Answer>,
-    capture: Option<(SyncSender<Captured>, Arc<AtomicU64>)>,
+    capture: Option<CaptureRoute>,
     queue: Option<QueueRoute>,
     closed: bool,
 }
@@ -149,18 +179,18 @@ impl Drop for Channel {
 fn receive(mut out: ChildStdout, channel: Weak<Channel>) {
     let mut run = || -> io::Result<()> {
         let mut chunk = vec![0; 256 * 1024];
-        let mut buffer = Vec::new();
+        let mut inbox = Inbox::default();
         loop {
             let n = out.read(&mut chunk)?;
             if n == 0 {
                 return Ok(());
             }
-            buffer.extend_from_slice(&chunk[..n]);
-            while let Some(message) = split(&mut buffer)? {
+            inbox.extend(&chunk[..n]);
+            while let Some(message) = inbox.take()? {
                 let Some(channel) = channel.upgrade() else {
                     return Ok(());
                 };
-                dispatch(&channel, &message)?;
+                dispatch(&channel, message)?;
             }
         }
     };
@@ -200,11 +230,12 @@ fn dispatch(channel: &Channel, message: &[u8]) -> io::Result<()> {
             let outbound = r.u8()? != 0;
             let (interface, original, time, lost) = (r.u32()?, r.u32()?, r.u64()?, r.u32()?);
             let data = r.bytes()?.to_vec();
-            if let Some((tx, dropped)) = &lock(&channel.routes).capture {
+            if let Some((tx, dropped, queued)) = &lock(&channel.routes).capture {
                 // The high half counts losses here, the low half the helper's.
                 let here = dropped.load(Ordering::Relaxed) >> 32;
+                let n = data.len();
                 let frame = (layer, outbound, interface, original, time as i64, data);
-                let here = here + u64::from(tx.try_send(frame).is_err());
+                let here = here + u64::from(!offer(tx, queued, n, frame));
                 dropped.store(here << 32 | u64::from(lost), Ordering::Relaxed);
             }
         }
@@ -219,10 +250,11 @@ fn dispatch(channel: &Channel, message: &[u8]) -> io::Result<()> {
                 interface: r.u32()?,
                 bytes: r.bytes()?.to_vec(),
             };
-            if let Some((g, timeout, tx)) = &lock(&channel.routes).queue {
+            if let Some((g, timeout, tx, queued)) = &lock(&channel.routes).queue {
                 if *g == generation {
                     // If this is full, the helper's timeout settles the packet.
-                    let _ = tx.try_send((packet, id, Instant::now() + *timeout));
+                    let n = packet.bytes.len();
+                    let _ = offer(tx, queued, n, (packet, id, Instant::now() + *timeout));
                 }
             }
         }
@@ -240,6 +272,11 @@ impl Root {
     /// Ask `su` for root and start the helper. Blocks until the user answers,
     /// for at most a minute: call it on a worker thread, after the user chose
     /// a root feature. `cancel` is polled ten times a second.
+    ///
+    /// Every call starts its own helper with its own iptables chains, so two
+    /// channels of one app (two calls, or two processes of the app) never
+    /// remove each other's rules; the rules of all open channels apply. Use
+    /// [`Self::shared`] to ask `su` only once per process.
     pub fn open(cancel: impl Fn() -> bool) -> Result<Self, RootError> {
         let path = helper()?;
         // SAFETY: getuid has no preconditions.
@@ -287,7 +324,43 @@ impl Root {
                 io::ErrorKind::PermissionDenied => RootError::Denied(e.to_string()),
                 _ => e.into(),
             })?;
-        let (input, output, mut errors) =
+        let (input, output, errors) = match Self::handshake(&mut child, cancel) {
+            Ok(pipes) => pipes,
+            Err(e) => {
+                // Every way out of the handshake ends here: the pipes are
+                // already closed, so kill and reap instead of leaving a zombie.
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e);
+            }
+        };
+        // Keep draining: a full stderr pipe would block the helper.
+        if let Some(mut e) = errors {
+            thread::spawn(move || io::copy(&mut e, &mut io::sink()));
+        }
+        let channel = Arc::new(Channel {
+            input: Mutex::new(Some(input)),
+            child: Mutex::new(Some(child)),
+            routes: Mutex::default(),
+            sequence: AtomicU32::new(1),
+        });
+        let weak = Arc::downgrade(&channel);
+        if let Err(e) = thread::Builder::new()
+            .name("root-channel".into())
+            .spawn(move || receive(output, weak))
+        {
+            channel.close(); // closes stdin and reaps the helper
+            return Err(e.into());
+        }
+        Ok(Self(channel))
+    }
+    /// Wait for the helper's greeting. On error the pipes are dropped and the
+    /// caller kills and reaps the child.
+    fn handshake(
+        child: &mut Child,
+        cancel: &impl Fn() -> bool,
+    ) -> Result<(ChildStdin, ChildStdout, Option<ChildStderr>), RootError> {
+        let (input, output, errors) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take());
         let (Some(input), Some(output)) = (input, output) else {
             return Err(io::Error::other("无法打开助手管道").into());
@@ -295,54 +368,32 @@ impl Root {
         let mut hello = [0; HELLO.len()];
         let mut have = 0;
         let until = Instant::now() + Duration::from_secs(60);
-        let failed = loop {
+        loop {
             if cancel() {
-                break RootError::Canceled;
+                return Err(RootError::Canceled);
             }
             if Instant::now() > until {
-                break RootError::Denied("一分钟内没有答复".into());
+                return Err(RootError::Denied("一分钟内没有答复".into()));
             }
             match read_some(output.as_raw_fd(), &mut hello[have..], 100)? {
                 None => continue,
                 Some(0) => {
-                    let mut text = String::new();
-                    if let Some(e) = &mut errors {
-                        let _ = e.take(4096).read_to_string(&mut text);
-                    }
-                    let text = text.trim();
-                    break RootError::Denied(if text.is_empty() {
+                    let text = refusal(errors);
+                    return Err(RootError::Denied(if text.is_empty() {
                         "请求被拒绝".into()
                     } else {
-                        text.into()
-                    });
+                        text
+                    }));
                 }
                 Some(n) => have += n,
             }
             if have == hello.len() {
                 if &hello == HELLO {
-                    // Keep draining: a full stderr pipe would block the helper.
-                    if let Some(mut e) = errors {
-                        thread::spawn(move || io::copy(&mut e, &mut io::sink()));
-                    }
-                    let channel = Arc::new(Channel {
-                        input: Mutex::new(Some(input)),
-                        child: Mutex::new(Some(child)),
-                        routes: Mutex::default(),
-                        sequence: AtomicU32::new(1),
-                    });
-                    let weak = Arc::downgrade(&channel);
-                    thread::Builder::new()
-                        .name("root-channel".into())
-                        .spawn(move || receive(output, weak))?;
-                    return Ok(Self(channel));
+                    return Ok((input, output, errors));
                 }
-                break RootError::Denied("su 返回了无法识别的内容".into());
+                return Err(RootError::Denied("su 返回了无法识别的内容".into()));
             }
-        };
-        drop(input);
-        let _ = child.kill();
-        let _ = child.wait();
-        Err(failed)
+        }
     }
     /// False once the helper is gone; open a new channel then.
     pub fn is_open(&self) -> bool {
@@ -356,10 +407,13 @@ impl Root {
     ) -> Result<Capture, RootError> {
         let (tx, rx) = sync_channel::<Captured>(8192);
         let dropped = Arc::new(AtomicU64::new(0));
+        let queued = Arc::new(AtomicUsize::new(0));
+        let taken = queued.clone();
         thread::Builder::new()
             .name("root-capture".into())
             .spawn(move || {
                 for (layer, outbound, interface, original, time_ns, data) in rx {
+                    taken.fetch_sub(data.len(), Ordering::AcqRel);
                     on_frame(Frame {
                         layer,
                         outbound,
@@ -370,7 +424,7 @@ impl Root {
                     });
                 }
             })?;
-        lock(&self.0.routes).capture = Some((tx, dropped.clone()));
+        lock(&self.0.routes).capture = Some((tx, dropped.clone(), queued));
         if let Err(e) = self.0.request(CAPTURE, |w| w) {
             lock(&self.0.routes).capture = None;
             return Err(e);
@@ -426,18 +480,21 @@ impl Root {
         }
         let generation = self.0.sequence.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = sync_channel::<(QueuedPacket, u32, Instant)>(4096);
+        let queued = Arc::new(AtomicUsize::new(0));
+        let taken = queued.clone();
         {
             let mut routes = lock(&self.0.routes);
             if routes.queue.is_some() {
                 return bad("已有一组逐包拦截在运行，请先停止");
             }
-            routes.queue = Some((generation, options.timeout, tx));
+            routes.queue = Some((generation, options.timeout, tx, queued));
         }
         let (weak, accept) = (Arc::downgrade(&self.0), options.accept_on_timeout);
         let started = thread::Builder::new()
             .name("root-packets".into())
             .spawn(move || {
                 for (packet, id, until) in rx {
+                    taken.fetch_sub(packet.bytes.len(), Ordering::AcqRel);
                     let reply = PacketReply {
                         channel: weak.clone(),
                         generation,
@@ -481,6 +538,8 @@ pub struct Capture {
 }
 impl Capture {
     /// Frames that existed but were not delivered, in the kernel or on the way.
+    /// Each queue on the way holds at most 32 MiB; a callback slower than the
+    /// traffic loses frames here instead of growing memory.
     pub fn dropped(&self) -> u64 {
         let n = self.dropped.load(Ordering::Relaxed);
         (n >> 32) + (n & 0xffff_ffff)
@@ -535,15 +594,15 @@ impl PacketReply {
                 seal_packet(&mut b)?;
                 (2, b)
             }
-            PacketVerdict::ReplaceRaw(b) if (1..=65535).contains(&b.len()) => (2, b),
-            PacketVerdict::ReplaceRaw(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "数据包须为 1 到 65535 字节",
-                )
-                .into())
-            }
+            PacketVerdict::ReplaceRaw(b) => (2, b),
         };
+        if kind == 2 && !(1..=MAX_REPLACEMENT).contains(&bytes.len()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "替换的数据包须为 1 到 65531 字节（内核 netlink 属性长度上限）",
+            )
+            .into());
+        }
         let mut open = lock(&self.open);
         if !*open {
             return Err(io::Error::new(io::ErrorKind::AlreadyExists, "这个包已答复").into());
@@ -571,5 +630,65 @@ impl Drop for PacketReply {
         } else {
             PacketVerdict::Drop
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn start(script: &str) -> (Result<Root, RootError>, Duration) {
+        let begun = Instant::now();
+        let result = Root::start(Command::new("sh").arg("-c").arg(script), &|| false);
+        (result, begun.elapsed())
+    }
+
+    #[test]
+    fn offer_respects_the_byte_budget_and_the_count() {
+        let (tx, rx) = sync_channel::<Vec<u8>>(3);
+        let queued = AtomicUsize::new(0);
+        let big = QUEUE_BYTES / 2;
+        assert!(offer(&tx, &queued, big, vec![]));
+        assert!(offer(&tx, &queued, big, vec![]));
+        // Over the byte budget although the channel has room.
+        assert!(!offer(&tx, &queued, 1, vec![]));
+        assert_eq!(queued.load(Ordering::Acquire), QUEUE_BYTES);
+        // The consumer gives the bytes back.
+        rx.recv().unwrap();
+        queued.fetch_sub(big, Ordering::AcqRel);
+        assert!(offer(&tx, &queued, 1, vec![]));
+        assert!(offer(&tx, &queued, 1, vec![]));
+        // Over the entry count although bytes remain.
+        assert!(!offer(&tx, &queued, 1, vec![]));
+        assert_eq!(queued.load(Ordering::Acquire), big + 2);
+    }
+
+    #[test]
+    fn refusal_is_read_even_if_stderr_stays_open() {
+        // stdout closes when sh exits; a background process keeps stderr open.
+        let (result, took) = start("echo denied >&2; sleep 4 >/dev/null </dev/null & exit 1");
+        match result {
+            Err(RootError::Denied(text)) => assert_eq!(text, "denied"),
+            Err(e) => panic!("unexpected error {e}"),
+            Ok(_) => panic!("unexpected success"),
+        }
+        assert!(took < Duration::from_secs(3), "took {took:?}");
+    }
+
+    #[test]
+    fn unrecognised_greeting_kills_the_child() {
+        let (result, took) = start("printf XXXXXXXX; exec sleep 5");
+        assert!(matches!(result, Err(RootError::Denied(_))));
+        assert!(took < Duration::from_secs(3), "took {took:?}");
+    }
+
+    #[test]
+    fn cancel_kills_the_child() {
+        let begun = Instant::now();
+        let result = Root::start(Command::new("sleep").arg("5"), &|| {
+            begun.elapsed() > Duration::from_millis(200)
+        });
+        assert!(matches!(result, Err(RootError::Canceled)));
+        assert!(begun.elapsed() < Duration::from_secs(3));
     }
 }

@@ -1531,7 +1531,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_postOw
     let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return 31 };
     let Some(surface) = NonNull::new(surface) else { return 32 };
     let Ok(mut window) = (unsafe { env.native_window_from_surface(surface) }) else { return 33 };
-    let requested = PixelRect::new(2, 1, 5, 3).expect("fixture rectangle");
+    let Some(requested) = PixelRect::new(2, 1, 5, 3) else { return 70 };
     let Ok(mut locked) = window.lock_dirty(requested) else { return 34 };
     let layout = locked.layout();
     if (layout.width(), layout.height(), layout.format()) != (8, 6, PixelFormat::Rgba8888) {
@@ -1560,7 +1560,10 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_postOw
     } else {
         let row = actual.x().len() * 4;
         let stride = row + 4;
-        let mut pixels = vec![0xee; (actual.y().len() - 1) * stride + row];
+        // `covers(requested)` already implies a non-empty rectangle; checking
+        // again keeps this `extern "system"` frame free of an underflow panic.
+        let Some(last_row) = actual.y().len().checked_sub(1) else { return 71 };
+        let mut pixels = vec![0xee; last_row * stride + row];
         for (iy, y) in actual.y().enumerate() {
             for (ix, x) in actual.x().enumerate() {
                 let at = iy * stride + ix * 4;
@@ -1573,7 +1576,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_postOw
                 );
             }
         }
-        let other = PixelRect::new(0, 0, 1, 1).expect("different fixture rectangle");
+        let Some(other) = PixelRect::new(0, 0, 1, 1) else { return 70 };
         if locked.write_redraw_from_tile(other, &pixels, stride).is_ok()
             || locked.write_redraw_from_tile(actual, &pixels[..pixels.len() - 1], stride).is_ok()
             || locked.write_redraw_from_tile(actual, &pixels, stride).is_err()
@@ -1595,7 +1598,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_postOw
     let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return -1 };
     let Some(surface) = NonNull::new(surface) else { return -2 };
     let Ok(mut window) = (unsafe { env.native_window_from_surface(surface) }) else { return -3 };
-    let requested = PixelRect::new(5, 2, 8, 5).expect("fixture dirty rect");
+    let Some(requested) = PixelRect::new(5, 2, 8, 5) else { return -11 };
     let Ok(mut locked) = window.lock_dirty(requested) else { return -4 };
     let layout = locked.layout();
     let Some(actual) = locked.redraw_rect() else { return -5 };
@@ -1604,13 +1607,16 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_postOw
     {
         return -6;
     }
-    let outside_layout = PixelRect::new(7, 3, 9, 5).expect("fixture invalid destination");
-    let overlay = PixelRect::new(6, 3, 8, 5).expect("fixture redraw subregion");
+    let (Some(outside_layout), Some(overlay)) =
+        (PixelRect::new(7, 3, 9, 5), PixelRect::new(6, 3, 8, 5))
+    else {
+        return -11;
+    };
     if locked.fill_rgba8888_region(outside_layout, [210, 220, 230, 255]).is_ok() {
         return -8;
     }
     if !actual.x().contains(&0) || !actual.y().contains(&0) {
-        let outside_redraw = PixelRect::new(0, 0, 1, 1).expect("fixture pixel");
+        let Some(outside_redraw) = PixelRect::new(0, 0, 1, 1) else { return -11 };
         if locked.fill_rgba8888_region(outside_redraw, [210, 220, 230, 255]).is_ok() {
             return -9;
         }
@@ -1620,7 +1626,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_postOw
     }
     if locked.post().is_err() { return -7; }
     let (x, y) = (actual.x(), actual.y());
-    i32::try_from(x.start | (y.start << 4) | (x.end << 8) | (y.end << 12)).unwrap()
+    i32::try_from(x.start | (y.start << 4) | (x.end << 8) | (y.end << 12)).unwrap_or(-11)
 }
 
 #[no_mangle]
@@ -8546,7 +8552,7 @@ fn verify_packaged_asset_stage(
     use lutin_android_bridge::native::{AtomicAppFile, NativeEventCounter};
     use std::{io, num::NonZeroU64};
     let mut cancellation = NativeEventCounter::new()?;
-    let signal = NonZeroU64::new(5).expect("fixed cancellation count");
+    let signal = NonZeroU64::new(5).ok_or("fixed cancellation count")?;
     let sender = cancellation.sender()?;
     verify_asset_publication(cache, expected, |root, name, budget| {
         if budget < window.len() {
@@ -8643,7 +8649,7 @@ fn verify_cancelled_asset_publication(
     if cancellation.is_pending()? {
         return Err("fresh APK staging cancellation counter was already ready".into());
     }
-    let signal = NonZeroU64::new(5).expect("fixed cancellation count");
+    let signal = NonZeroU64::new(5).ok_or("fixed cancellation count")?;
     cancellation.sender()?.notify(signal)?;
     let length = u64::try_from(expected.len())?;
     if AtomicAppFile::begin_from_asset_stream_cancellable(&directory, target, asset, 1, length, length, &cancellation)?.is_some()
@@ -8821,8 +8827,10 @@ fn verify_app_preferences(
 }
 
 fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std::error::Error>> {
-    // SAFETY: NativeActivity owns the VM and the Activity; app remains live
-    // throughout this call. with_attached_env supplies only this thread's env.
+    // SAFETY: NativeActivity owns the VM and the Activity. android_main joins
+    // this self-check thread before it returns, and NativeActivity's onDestroy
+    // waits for that return, so both stay live throughout this call.
+    // with_attached_env supplies only this thread's env.
     let vm = unsafe { Vm::from_raw(app.vm_as_ptr()) }?;
     let activity = NonNull::new(app.activity_as_ptr()).ok_or("null NativeActivity reference")?;
     vm.with_attached_env(|env| {
@@ -9312,6 +9320,11 @@ fn android_main(app: AndroidApp) {
     let mut submitted = false;
     let mut receiver_sent = false;
     let mut window_verified = false;
+    // The self-check takes seconds (GPU fences, codecs, sensor batches). The
+    // NativeActivity glue blocks Java's UI thread in onPause, onStop and
+    // window teardown until this loop handles the command, so the check runs
+    // on its own thread and this loop stays free for lifecycle events.
+    let mut check: Option<SelfCheck> = None;
     while !done {
         app.poll_events(None, |event| match event {
             PollEvent::Main(MainEvent::InitWindow { .. }) if !window_verified => {
@@ -9321,13 +9334,19 @@ fn android_main(app: AndroidApp) {
                 }
             }
             PollEvent::Main(MainEvent::Resume { .. }) => {
+                if let Some(running) = check.take() {
+                    if running.is_finished() {
+                        running.finish(&mut submitted, &mut receiver_sent);
+                    } else {
+                        check = Some(running);
+                    }
+                }
                 if submitted {
                     log::info!("LutinRS activity instance {instance} resumed without resubmission");
+                } else if check.is_some() {
+                    log::info!("LutinRS activity instance {instance} resumed while its self-check runs");
                 } else {
-                    match submit(&app, &mut receiver_sent) {
-                        Ok(()) => submitted = true,
-                        Err(error) => log::error!("Could not submit bridge callback: {error:?}"),
-                    }
+                    check = SelfCheck::start(&app, receiver_sent);
                 }
             }
             PollEvent::Main(MainEvent::Pause) => {
@@ -9339,6 +9358,74 @@ fn android_main(app: AndroidApp) {
             }
             _ => {}
         });
+        // The worker wakes this loop when it ends; collect its result.
+        if check.as_ref().is_some_and(SelfCheck::is_finished) {
+            if let Some(finished) = check.take() {
+                finished.finish(&mut submitted, &mut receiver_sent);
+            }
+        }
+    }
+    // The Activity global reference used by the worker belongs to
+    // NativeActivity, whose onDestroy waits for android_main to return.
+    // Joining here keeps that reference live until the check has ended.
+    if let Some(running) = check.take() {
+        running.finish(&mut submitted, &mut receiver_sent);
+    }
+}
+
+/// One `submit` run on a dedicated thread. It reports whether the callback
+/// was submitted and whether the one-shot receiver Intent was already sent.
+struct SelfCheck {
+    worker: std::thread::JoinHandle<(bool, bool)>,
+    /// Set just before the worker wakes the loop, so the wake-up is never
+    /// missed while the thread is still exiting; join then waits only for that.
+    ended: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl SelfCheck {
+    fn start(app: &AndroidApp, receiver_sent: bool) -> Option<Self> {
+        let worker_app = app.clone();
+        let waker = app.create_waker();
+        let ended = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_ended = ended.clone();
+        let spawned = std::thread::Builder::new()
+            .name("lutin-self-check".into())
+            .spawn(move || {
+                let mut sent = receiver_sent;
+                let submitted = match submit(&worker_app, &mut sent) {
+                    Ok(()) => true,
+                    Err(error) => {
+                        log::error!("Could not submit bridge callback: {error:?}");
+                        false
+                    }
+                };
+                worker_ended.store(true, Ordering::Release);
+                waker.wake();
+                (submitted, sent)
+            });
+        match spawned {
+            Ok(worker) => Some(Self { worker, ended }),
+            Err(error) => {
+                log::error!("Could not submit bridge callback: self-check thread: {error}");
+                None
+            }
+        }
+    }
+
+    fn is_finished(&self) -> bool {
+        self.ended.load(Ordering::Acquire) || self.worker.is_finished()
+    }
+
+    /// Wait for the worker. A failed run leaves `submitted` false so that
+    /// a later Resume retries, exactly as the synchronous check did.
+    fn finish(self, submitted: &mut bool, receiver_sent: &mut bool) {
+        match self.worker.join() {
+            Ok((done, sent)) => {
+                *submitted |= done;
+                *receiver_sent |= sent;
+            }
+            Err(_) => log::error!("Could not submit bridge callback: self-check thread panicked"),
+        }
     }
 }
 
@@ -9520,7 +9607,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_notifi
             id, channel_id: CHANNEL, small_icon, title: "LutinRS CI tap",
             text: "synthetic warm route",
         };
-        let request = core::num::NonZeroI32::new(id).expect("fixed nonzero fixture ID");
+        let Some(request) = core::num::NonZeroI32::new(id) else { return 8 };
         return if unsafe {
             main.post_text_notification_with_activity_tap(context, spec, request, &target)
         } == Ok(true) { 0 } else { 8 };
@@ -9537,7 +9624,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_notifi
         };
         if target.put_int("lutinrs.ci.synthetic", stage).is_err() { return -6; }
         let spec = TextNotification { id, channel_id: CHANNEL, small_icon, title: "LutinRS CI tap", text };
-        let request = core::num::NonZeroI32::new(id).expect("fixed nonzero fixture IDs");
+        let Some(request) = core::num::NonZeroI32::new(id) else { return 6 };
         let posted = if stage == 6 {
             unsafe { main.post_text_notification_with_activity_tap_and_presentation(
                 context, spec, request, &target,
@@ -9706,7 +9793,9 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_checkB
     let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return -1 };
     let Some(intent) = NonNull::new(intent) else { return -2 };
     let Ok(intent) = (unsafe { env.borrow_intent(intent) }) else { return -3 };
-    match intent.string_extra_bounded("android.intent.extra.TEXT", units as usize) {
+    // A negative Java bound must not wrap into a huge limit.
+    let Ok(units) = usize::try_from(units) else { return -5 };
+    match intent.string_extra_bounded("android.intent.extra.TEXT", units) {
         Ok(None) => 0,
         Ok(Some(value)) if value.is_empty() => 1,
         Err(Error::StringTooLong) => 2,

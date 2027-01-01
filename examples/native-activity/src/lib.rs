@@ -685,6 +685,17 @@ fn paint_own_parent(window: &mut NativeWindow) -> Result<(), Box<dyn std::error:
 rust_native_activity!(Demo);
 
 #[cfg(feature = "invalid-bootstrap-fixture")]
+/// Test-only Activity entry that replaces `rust_native_activity!` and passes
+/// a deliberately invalid restore envelope (null buffer, positive size) so
+/// the bridge's rejection path can be observed on a device.
+///
+/// # Safety
+///
+/// Only Android may call this, once, on the main thread, as the
+/// `ANativeActivity_onCreate` entry with the live NDK `ANativeActivity`
+/// pointer that no other bootstrap has claimed. The caller's saved-state
+/// arguments are ignored; the null buffer passed on is rejected before any
+/// read.
 #[no_mangle]
 pub unsafe extern "C" fn ANativeActivity_onCreate(
     activity: *mut core::ffi::c_void,

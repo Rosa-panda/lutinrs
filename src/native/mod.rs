@@ -9,7 +9,7 @@ mod saved_state;
 pub use saved_state::NativeSavedState;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 mod atomic_file;
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
 pub use atomic_file::{rename_noreplace, open_directory_beneath, open_regular_beneath, AnchoredDirectory};
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 pub use atomic_file::{
@@ -77,6 +77,7 @@ mod sealed_memory;
 #[cfg(any(target_os = "android", all(target_os = "linux", test)))]
 pub use sealed_memory::{
     SealedAppMemory, SealedAppMemoryView, SealedMemoryGenerationError, SealedMemorySupport,
+    StrictMemfdUnavailable,
 };
 #[cfg(target_os = "android")]
 mod shared_memory;

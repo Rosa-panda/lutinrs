@@ -1156,7 +1156,7 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateU
         {
             return Err(10);
         }
-        let request = NonZeroU32::new(8192).unwrap();
+        let request = NonZeroU32::new(8192).ok_or(11)?;
         receiver.request_receive_buffer(request).map_err(|_| 11)?;
         // API 35 emulator's default rmem_max is above this fixture request.
         // The production API never assumes that a given device has this capacity.

@@ -2,6 +2,8 @@ name: Android emulator smoke
 on:
   pull_request:
     paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
       - 'src/**'
       - 'examples/runnable/**'
       - 'examples/native-activity/**'
@@ -85,8 +87,10 @@ jobs:
     timeout-minutes: 25
     env:
       ANDROID_TEST_API: ${{ inputs.api || '35' }}
-      PICKER_EVENT: ${{ github.event_name }}
-      PICKER_PR_NUMBER: ${{ github.event.number || 0 }}
+      # Optional exploratory fixtures: run on workflow_dispatch inputs, or on a
+      # pull request carrying the matching label (like android-16k-smoke).
+      PICKER_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'android-document-picker-smoke') }}
+      PHOTO_RESELECTION_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'android-photo-reselection-smoke') }}
       TEST_PHOTO_RESELECTION: ${{ inputs.test_photo_reselection || false }}
       TEST_SYSTEM_DOCUMENT_PICKER: ${{ inputs.test_system_document_picker || false }}
       TEST_PREDICTIVE_SWIPE: ${{ inputs.test_predictive_swipe || false }}
@@ -200,7 +204,7 @@ jobs:
       - name: Package the isolated photo-permission receiver
         if: >-
           env.ANDROID_TEST_API == '35' &&
-          (inputs.test_photo_reselection || (github.event_name == 'pull_request' && github.event.number == 2))
+          (inputs.test_photo_reselection || contains(github.event.pull_request.labels.*.name, 'android-photo-reselection-smoke'))
         run: |
           mapfile -t dex_files < <(find examples/runnable/target/x86_64-linux-android/debug/build -type f -path '*/out/callback.dex')
           test "${#dex_files[@]}" = 1
@@ -408,75 +412,97 @@ jobs:
           "$emulator" -avd lutinrs-smoke -port 5554 -camera-back emulated -camera-front none \
             -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on > emulator.log 2>&1 &
           emulator_pid=$!
-          trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
+          # On any failing exit, keep the full emulator log, logcat and driver
+          # logs for the diagnostics artifact before stopping the emulator.
+          collect_and_stop() {
+            local rc=$?
+            if (( rc != 0 )); then
+              diagnostics="$RUNNER_TEMP/emulator-diagnostics"
+              mkdir -p "$diagnostics"
+              cp emulator.log "$diagnostics/" 2>/dev/null || true
+              cp "$RUNNER_TEMP"/lutinrs-*-driver.log "$diagnostics/" 2>/dev/null || true
+              timeout 30 adb -s emulator-5554 logcat -d -v threadtime > "$diagnostics/logcat.txt" 2>&1 || true
+              timeout 30 adb -s emulator-5554 logcat -b crash -d -v threadtime > "$diagnostics/logcat-crash.txt" 2>&1 || true
+            fi
+            kill "$emulator_pid" 2>/dev/null || true
+          }
+          trap collect_and_stop EXIT
           # Independent fixtures should all report evidence even when one
           # fails. Keep the final job failed if any required check fails.
           failed=0
-          if ! bash tools/validation/check-emulator-callback.sh "$RUNNER_TEMP/cloud-smoke.apk" cloud "$ANDROID_TEST_API"; then
+          failed_checks=()
+          # Name each failed fixture: the emulator log tail below is shared by all of them
+          # and on its own points at whatever ran last (often NativeActivity or GLES).
+          note_failure() {
             failed=1
+            failed_checks+=("$1")
+            printf '::error::Emulator check failed: %s\n' "$1"
+          }
+          if ! bash tools/validation/check-emulator-callback.sh "$RUNNER_TEMP/cloud-smoke.apk" cloud "$ANDROID_TEST_API"; then
+            note_failure 'check-emulator-callback.sh cloud'
           fi
           if (( ANDROID_TEST_API >= 34 )); then
             if ! bash tools/validation/art/check-voip-endpoints.sh; then
-              failed=1
+              note_failure 'art/check-voip-endpoints.sh'
             fi
             if ! bash tools/validation/art/check-binding-probe.sh "$RUNNER_TEMP/binding-probe.apk"; then
-              failed=1
+              note_failure 'art/check-binding-probe.sh'
             fi
           fi
           if (( ANDROID_TEST_API >= 35 )); then
             if ! bash tools/validation/art/check-thermal-callback.sh; then
-              failed=1
+              note_failure 'art/check-thermal-callback.sh'
             fi
             if ! bash tools/validation/art/check-proximity.sh; then
-              failed=1
+              note_failure 'art/check-proximity.sh'
             fi
             if ! bash tools/validation/art/check-live-audio-focus.sh; then
-              failed=1
+              note_failure 'art/check-live-audio-focus.sh'
             fi
             if [[ "$TEST_PREDICTIVE_SWIPE" == true ]] && ! bash tools/validation/art/check-predictive-gesture.sh; then
-              failed=1
+              note_failure 'art/check-predictive-gesture.sh'
             fi
             if ! bash tools/validation/art/check-notification-ledger.sh; then
-              failed=1
+              note_failure 'art/check-notification-ledger.sh'
             fi
             if ! bash tools/validation/art/check-persisted-document.sh "$RUNNER_TEMP/document-grant-provider.apk"; then
-              failed=1
+              note_failure 'art/check-persisted-document.sh'
             fi
             if [[ "$TEST_SYSTEM_DOCUMENT_PICKER" == true ||
-                  ( "$PICKER_EVENT" == pull_request && "$PICKER_PR_NUMBER" == 2 ) ]]; then
+                    "$PICKER_LABEL" == true ]]; then
               # Separate the strict opt-in result from the exploratory draft verdict.
               if bash tools/validation/art/check-system-document-tree.sh "$RUNNER_TEMP/document-picker-provider.apk"; then
                 echo 'picker_outcome=passed' >> "$GITHUB_OUTPUT"
               else
                 echo 'picker_outcome=failed' >> "$GITHUB_OUTPUT"
                 if [[ "$TEST_SYSTEM_DOCUMENT_PICKER" == true ]]; then
-                  failed=1
+                  note_failure 'art/check-system-document-tree.sh'
                 else
                   echo '::warning::Experimental DocumentsUI check did not pass; see the separate instrumentation receipt.'
                 fi
               fi
             fi
             if ! bash tools/validation/art/check-photo-owner.sh "$RUNNER_TEMP/photo-reselection-owner.apk"; then
-              failed=1
+              note_failure 'art/check-photo-owner.sh'
             fi
             if ! bash tools/validation/art/check-gallery-sharesheet.sh "$RUNNER_TEMP/document-grant-provider.apk"; then
-              failed=1
+              note_failure 'art/check-gallery-sharesheet.sh'
             fi
             if ! bash tools/validation/art/check-network-delivery.sh "$RUNNER_TEMP/network-probe.apk"; then
-              failed=1
+              note_failure 'art/check-network-delivery.sh'
             fi
             if ! bash tools/validation/art/check-network-delivery.sh "$RUNNER_TEMP/socket-probe.apk" socket; then
-              failed=1
+              note_failure 'art/check-network-delivery.sh socket'
             fi
           fi
           if ! bash tools/validation/check-consumer-emulator.sh \
             "$RUNNER_TEMP/consumer-smoke/target/debug/apk/consumer-smoke.apk" "$ANDROID_TEST_API"; then
-            failed=1
+            note_failure 'check-consumer-emulator.sh'
           fi
           if (( ANDROID_TEST_API >= 35 )); then
             if ! bash tools/validation/check-consumer-emulator.sh \
               "$RUNNER_TEMP/direct-consumer/target/debug/apk/consumer-smoke.apk" "$ANDROID_TEST_API" dev.example.consumer.direct; then
-              failed=1
+              note_failure 'check-consumer-emulator.sh dev.example.consumer.direct'
             fi
             if ! (
               set -o pipefail
@@ -496,7 +522,7 @@ jobs:
                 exit 1
               fi
             ); then
-              failed=1
+              note_failure 'consumer launch driver'
             fi
             if ! (
               set -o pipefail
@@ -515,36 +541,42 @@ jobs:
                 exit 1
               fi
             ); then
-              failed=1
+              note_failure 'visible-frame consumer driver'
             fi
           fi
           if ! bash tools/validation/check-native-core-emulator.sh \
             "$GITHUB_WORKSPACE/examples/native-activity/target/debug/apk/lutinrs-native-core.apk"; then
-            failed=1
+            note_failure 'check-native-core-emulator.sh'
           fi
           if ! bash tools/validation/check-native-core-emulator.sh \
             "$RUNNER_TEMP/lutinrs-native-core-unmanaged.apk" unmanaged; then
-            failed=1
+            note_failure 'check-native-core-emulator.sh unmanaged'
           fi
           if ! bash tools/validation/check-native-core-emulator.sh \
             "$RUNNER_TEMP/lutinrs-native-core-invalid-bootstrap.apk" invalid-bootstrap; then
-            failed=1
+            note_failure 'check-native-core-emulator.sh invalid-bootstrap'
           fi
           if [[ "$ANDROID_TEST_API" == 35 &&
-                ( "$TEST_PHOTO_RESELECTION" == true || ( "$PICKER_EVENT" == pull_request && "$PICKER_PR_NUMBER" == 2 ) ) ]]; then
+                ( "$TEST_PHOTO_RESELECTION" == true || "$PHOTO_RESELECTION_LABEL" == true ) ]]; then
             if bash tools/validation/art/check-photo-reselection.sh \
                 "$RUNNER_TEMP/photo-reselection-owner.apk" "$RUNNER_TEMP/photo-reselection-receiver.apk"; then
               echo 'photo_reselection_outcome=passed' >> "$GITHUB_OUTPUT"
             else
               echo 'photo_reselection_outcome=failed' >> "$GITHUB_OUTPUT"
               if [[ "$TEST_PHOTO_RESELECTION" == true ]]; then
-                failed=1
+                note_failure 'art/check-photo-reselection.sh'
               else
                 echo '::warning::Optional photo reselection did not pass; see its instrumentation receipt.'
               fi
             fi
           fi
           if (( failed )); then
+            printf 'Failed emulator checks:\n' >&2
+            printf '  - %s\n' "${failed_checks[@]}" >&2
+            {
+              echo '### Failed emulator checks'
+              printf -- '- `%s`\n' "${failed_checks[@]}"
+            } >> "$GITHUB_STEP_SUMMARY"
             tail -60 emulator.log
             exit 1
           fi
@@ -584,7 +616,7 @@ jobs:
               if [[ "$ANDROID_TEST_API" != 35 ]]; then
                 verdict='Not run: this fixture targets API 35.'
               elif [[ "$TEST_SYSTEM_DOCUMENT_PICKER" == true ||
-                      ( "$PICKER_EVENT" == pull_request && "$PICKER_PR_NUMBER" == 2 ) ]]; then
+                        "$PICKER_LABEL" == true ]]; then
                 verdict='Not reached: an earlier setup, packaging or runtime step stopped the job.'
               else
                 verdict='Not requested.'
@@ -637,6 +669,10 @@ jobs:
             if (( rc != 0 )); then
               tail -150 emulator-16k.log >&2 || true
               timeout 10 adb devices -l >&2 || true
+              diagnostics="$RUNNER_TEMP/emulator-diagnostics/16k"
+              mkdir -p "$diagnostics"
+              cp emulator-16k.log "$diagnostics/" 2>/dev/null || true
+              timeout 30 adb -s "${LUTINRS_TEST_EMULATOR:-emulator-5556}" logcat -d -v threadtime > "$diagnostics/logcat.txt" 2>&1 || true
             fi
             kill "$emulator_pid" 2>/dev/null || true
           }
@@ -661,3 +697,11 @@ jobs:
           bash tools/validation/check-consumer-emulator.sh \
             "$RUNNER_TEMP/direct-consumer/target/debug/apk/consumer-smoke.apk" \
             35 dev.example.consumer.direct 16384
+      - name: Retain emulator diagnostics after a failure
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lutinrs-emulator-diagnostics-api${{ env.ANDROID_TEST_API }}
+          path: ${{ runner.temp }}/emulator-diagnostics/
+          if-no-files-found: ignore
+          retention-days: 7

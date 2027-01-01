@@ -292,7 +292,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         let neutral = if zoom.zoom_ratio_range().is_some() {
             CameraZoomPlan::ZoomRatio(1.0)
         } else {
-            CameraZoomPlan::CenteredDigitalCrop([left, top, active_width, active_height])
+            CameraZoomPlan::CenteredDigitalCrop([0, 0, active_width, active_height])
         };
         if zoom.plan_centered(1.0, active) != Ok(neutral)
             || zoom.plan_centered(0.0, active) != Err(CameraZoomPlanError::InvalidRatio)
