@@ -1,0 +1,163 @@
+//! Deterministic CPU orthographic preview of opaque triangle scenes.
+//! World-space transforms, depth testing and simple diffuse lighting; not a PBR renderer.
+use crate::{Color, GeometryError, MeshStandardMaterial, Node, Object3D, Quaternion, Scene, Vector3};
+use std::{error::Error, fmt};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StudioError { InvalidSize, InvalidScene, UnsupportedMaterial, Geometry(GeometryError), TooLarge }
+impl From<GeometryError> for StudioError { fn from(e: GeometryError) -> Self { Self::Geometry(e) } }
+impl fmt::Display for StudioError { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "Studio render failed: {self:?}") } }
+impl Error for StudioError {}
+
+/// Which side to look at the object from (front looks from +Z towards -Z).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StudioView { Front, Back, Left, Right, Top, Isometric }
+
+/// A row-major sRGB RGB image (top-left origin).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StudioImage { pub width: u32, pub height: u32, pub rgb: Vec<u8> }
+impl StudioImage {
+    /// Encode the Netpbm binary P6 format, with no external codec.
+    pub fn to_ppm(&self) -> Vec<u8> {
+        let mut out = format!("P6\n{} {}\n255\n", self.width, self.height).into_bytes();
+        out.extend_from_slice(&self.rgb);
+        out
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Affine { columns: [Vector3; 3], offset: Vector3 }
+impl Affine {
+    const IDENTITY: Self = Self { columns: [Vector3::X, Vector3::Y, Vector3::Z], offset: Vector3::ZERO };
+    fn vector(self, v: Vector3) -> Vector3 { self.columns[0]*v.x + self.columns[1]*v.y + self.columns[2]*v.z }
+    fn point(self, v: Vector3) -> Vector3 { self.vector(v) + self.offset }
+    fn child(self, o: &Object3D) -> Result<Self, StudioError> {
+        if !o.position.is_finite() || !o.rotation.is_finite() || !o.scale.is_finite() { return Err(StudioError::InvalidScene); }
+        let q = Quaternion::from_euler(o.rotation);
+        let world = Self { columns: [self.vector(q.rotate(Vector3::X * o.scale.x)), self.vector(q.rotate(Vector3::Y * o.scale.y)), self.vector(q.rotate(Vector3::Z * o.scale.z))], offset: self.point(o.position) };
+        if !world.offset.is_finite() || world.columns.iter().any(|c| !c.is_finite()) { return Err(StudioError::InvalidScene); }
+        Ok(world)
+    }
+    fn normal(self, n: Vector3) -> Vector3 {
+        let [a, b, c] = self.columns;
+        let cof = b.cross(c)*n.x + c.cross(a)*n.y + a.cross(b)*n.z;
+        let determinant = a.dot(b.cross(c));
+        // Cofactor matrix divided by determinant; its normalization needs only sign.
+        if determinant < 0.0 { (cof * -1.0).normalized() } else { cof.normalized() }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Vertex { position: Vector3, normal: Vector3, color: Color }
+#[derive(Clone, Copy)]
+struct Triangle { vertices: [Vertex; 3], emissive: Color, double_sided: bool }
+const MAX_TRIANGLES: usize = 1_000_000;
+const MAX_PIXELS: usize = 4_194_304;
+const MAX_SAMPLES: u64 = 200_000_000;
+fn material_color(m: &MeshStandardMaterial, c: Color) -> Color {
+    Color::linear(m.color.r*c.r, m.color.g*c.g, m.color.b*c.b)
+}
+fn collect(node: &Node, parent: Affine, depth: u8, triangles: &mut Vec<Triangle>) -> Result<(), StudioError> {
+    if depth >= 128 { return Err(StudioError::TooLarge); }
+    let world = parent.child(node.object())?;
+    match node {
+        Node::Group(g) => { for child in &g.children { collect(child, world, depth+1, triangles)?; } }
+        Node::Mesh(m) => {
+            let g = &m.geometry;
+            g.validate()?;
+            let mat = &m.material;
+            if mat.transparent { return Err(StudioError::UnsupportedMaterial); }
+            if !mat.color.is_finite() || !mat.emissive.is_finite() || !mat.emissive_intensity.is_finite() || mat.emissive_intensity < 0.0 { return Err(StudioError::InvalidScene); }
+            if triangles.len().checked_add(g.indices.len()/3).is_none_or(|n| n > MAX_TRIANGLES) { return Err(StudioError::TooLarge); }
+            let emissive = Color::linear(mat.emissive.r*mat.emissive_intensity, mat.emissive.g*mat.emissive_intensity, mat.emissive.b*mat.emissive_intensity);
+            if !emissive.is_finite() { return Err(StudioError::InvalidScene); }
+            let mirrored = world.columns[0].dot(world.columns[1].cross(world.columns[2])) < 0.0;
+            for &idx in g.indices.as_chunks::<3>().0 {
+                let idx = if mirrored { [idx[0],idx[2],idx[1]] } else { idx };
+                let mut vertices = idx.map(|i| {
+                    let i = i as usize;
+                    Vertex { position: world.point(g.positions[i]), normal: g.normals.get(i).map_or(Vector3::ZERO, |&n| world.normal(n)), color: material_color(mat, if mat.vertex_colors { g.colors.get(i).copied().unwrap_or(Color::WHITE) } else { Color::WHITE }) }
+                });
+                if vertices.iter().any(|v| !v.position.is_finite() || !v.color.is_finite()) { return Err(StudioError::InvalidScene); }
+                let face = (vertices[1].position - vertices[0].position).cross(vertices[2].position - vertices[0].position).normalized();
+                if face == Vector3::ZERO { continue; }
+                for v in &mut vertices { if v.normal == Vector3::ZERO { v.normal = face; } }
+                triangles.push(Triangle { vertices, emissive, double_sided: mat.double_sided });
+            }
+        }
+    }
+    Ok(())
+}
+fn axes(view: StudioView) -> [Vector3; 3] {
+    let camera = match view { StudioView::Front => Vector3::Z, StudioView::Back => Vector3::Z * -1.0, StudioView::Left => Vector3::X * -1.0, StudioView::Right => Vector3::X, StudioView::Top => Vector3::Y, StudioView::Isometric => Vector3::new(1.0,0.65,1.0).normalized() };
+    let up = if view == StudioView::Top { Vector3::Z * -1.0 } else { Vector3::Y };
+    let right = up.cross(camera).normalized();
+    [right, camera.cross(right).normalized(), camera]
+}
+fn encode(x: f32) -> u8 {
+    let v = x.clamp(0.0,1.0);
+    let s = if v <= 0.0031308 { 12.92*v } else { 1.055*v.powf(1.0/2.4)-0.055 };
+    (s*255.0 + 0.5) as u8
+}
+fn edge(a: Vector3, b: Vector3, x: f32, y: f32) -> f32 { (b.x-a.x)*(y-a.y)-(b.y-a.y)*(x-a.x) }
+
+/// Render a fitted orthographic image with an 8% margin using a camera-relative
+/// key light and ambient illumination. Opaque triangle meshes only. Transparent
+/// materials are rejected rather than incorrectly rendered as opaque. This is a
+/// modeling preview, not a physically based renderer. Hard limits bound the
+/// image, triangle count, recursive hierarchy and pixel samples.
+pub fn render_studio(scene: &Scene, view: StudioView, width: u32, height: u32) -> Result<StudioImage, StudioError> {
+    let pixels = (width as usize).checked_mul(height as usize).filter(|&n| n>0 && n<=MAX_PIXELS).ok_or(StudioError::InvalidSize)?;
+    if width > 4096 || height > 4096 { return Err(StudioError::InvalidSize); }
+    let mut triangles = Vec::new();
+    for node in &scene.children { collect(node, Affine::IDENTITY, 0, &mut triangles)?; }
+    let [right, up, camera] = axes(view);
+    let project = |p: Vector3| Vector3::new(p.dot(right),p.dot(up),p.dot(camera));
+    let mut lo = Vector3::new(f32::INFINITY,f32::INFINITY,0.0);
+    let mut hi = Vector3::new(f32::NEG_INFINITY,f32::NEG_INFINITY,0.0);
+    for tri in &triangles { for v in tri.vertices {
+        let p = project(v.position);
+        if !p.is_finite() { return Err(StudioError::InvalidScene); }
+        lo.x=lo.x.min(p.x); lo.y=lo.y.min(p.y); hi.x=hi.x.max(p.x); hi.y=hi.y.max(p.y);
+    }}
+    let mut image = StudioImage { width,height,rgb: vec![235;pixels*3] };
+    if triangles.is_empty() { return Ok(image); }
+    let extent = hi-lo;
+    let center = lo*0.5+hi*0.5;
+    let scale = (width as f32*0.84/extent.x.max(1e-10)).min(height as f32*0.84/extent.y.max(1e-10));
+    if !scale.is_finite() || scale <= 0.0 || !extent.is_finite() { return Err(StudioError::InvalidScene); }
+    let mut zbuffer = vec![f32::NEG_INFINITY;pixels];
+    let light = (camera*0.8+up*0.6-right*0.35).normalized();
+    let mut samples = 0u64;
+    for tri in &triangles {
+        let p = tri.vertices.map(|v| { let q = project(v.position); Vector3::new((q.x-center.x)*scale+width as f32*0.5,(center.y-q.y)*scale+height as f32*0.5,q.z) });
+        let area = edge(p[0],p[1],p[2].x,p[2].y);
+        if !area.is_finite() || area.abs()<1e-10 || (!tri.double_sided && area>0.0) { continue; }
+        let min_x = p.iter().map(|p|p.x).fold(f32::INFINITY,f32::min).floor().clamp(0.0,width as f32) as u32;
+        let min_y = p.iter().map(|p|p.y).fold(f32::INFINITY,f32::min).floor().clamp(0.0,height as f32) as u32;
+        let max_x = p.iter().map(|p|p.x).fold(f32::NEG_INFINITY,f32::max).ceil().clamp(0.0,width as f32) as u32;
+        let max_y = p.iter().map(|p|p.y).fold(f32::NEG_INFINITY,f32::max).ceil().clamp(0.0,height as f32) as u32;
+        samples += u64::from(max_x-min_x)*u64::from(max_y-min_y);
+        if samples > MAX_SAMPLES { return Err(StudioError::TooLarge); }
+        let inv = 1.0/area;
+        for y in min_y..max_y { for x in min_x..max_x {
+            let xx=x as f32+0.5; let yy=y as f32+0.5;
+            let a=edge(p[1],p[2],xx,yy)*inv;
+            let b=edge(p[2],p[0],xx,yy)*inv;
+            let c=edge(p[0],p[1],xx,yy)*inv;
+            if a < -1e-6 || b < -1e-6 || c < -1e-6 {continue;}
+            let z=p[0].z*a+p[1].z*b+p[2].z*c;
+            let i=y as usize*width as usize+x as usize;
+            if z<=zbuffer[i] || !z.is_finite() {continue;}
+            zbuffer[i]=z;
+            let [v0,v1,v2]=tri.vertices;
+            let sign=if area>0.0 {-1.0}else{1.0};
+            let normal=(v0.normal*a+v1.normal*b+v2.normal*c).normalized()*sign;
+            let brightness=0.32+0.68*normal.dot(light).max(0.0);
+            let blend=|a0:f32,a1:f32,a2:f32,emissive:f32| encode((a0*a+a1*b+a2*c)*brightness+emissive);
+            let color=[blend(v0.color.r,v1.color.r,v2.color.r,tri.emissive.r),blend(v0.color.g,v1.color.g,v2.color.g,tri.emissive.g),blend(v0.color.b,v1.color.b,v2.color.b,tri.emissive.b)];
+            image.rgb[i*3..i*3+3].copy_from_slice(&color);
+        }}
+    }
+    Ok(image)
+}

@@ -30,6 +30,12 @@ jobs:
       - run: rustup toolchain install 1.99.0 --profile minimal --component clippy
       - run: cargo +1.99.0 test --locked -p lutinrs-three
       - run: cargo +1.99.0 clippy --locked -p lutinrs-three --all-targets -- -D warnings
+      - run: cargo +1.99.0 run --locked -p lutinrs-three --example model -- model-output
+      - uses: actions/upload-artifact@v4
+        with:
+          name: three-models-${{ matrix.os }}
+          path: model-output/
+          retention-days: 5
       - run: cargo +1.99.0 doc --locked -p lutinrs-three --no-deps
         env:
           RUSTDOCFLAGS: -D warnings

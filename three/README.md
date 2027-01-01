@@ -1,9 +1,8 @@
 # lutinrs-three
 
 A std-only, platform-independent procedural modeling crate. Phase 1a provides an
-owned scene tree, geometry and static GLB export. It has no browser, GPU, or
-Android bridge dependency. The API is designed to be reusable by a future
-headless renderer.
+owned scene tree, geometry and static GLB export. It has no browser, GPU, or Android bridge dependency. A deterministic CPU
+orthographic preview is also available.
 
 ```rust
 use lutinrs_three::*;
@@ -42,7 +41,12 @@ let glb = export_glb(&scene)?;
   path using std yourself.
 - `SeededRandom` deterministic integer generator. Primitive topology is derived
   from integer segment counts, not floating-point branching.
-- Example: `cargo run -p lutinrs-three --example model -- model.glb`.
+- Studio: `render_studio(&scene, StudioView::Isometric, 256, 256)` returns
+  an sRGB RGB image with depth testing, hierarchical TRS, diffuse lighting and
+  PPM encoding. Transparent materials are rejected; no PBR simulation.
+- Consumer example: `cargo run -p lutinrs-three --example model -- model-output`.
+  Writes original procedural fox and tree GLBs and four actual PPM views each;
+  prints a reduced silhouette from each render to stdout.
 
 ## Reference conventions
 
@@ -56,6 +60,6 @@ original Rust, not a translation of third-party source.
 ## Not implemented yet
 
 Other listed primitives, shapes/paths/extrusion/lathe/tube, instancing, GLB
-import, cameras/lights, CPU preview and PNG encoding, smooth unions and closed
+import, perspective cameras/lights, PNG encoding, smooth unions and closed
 mesh boolean operations remain subsequent milestones; they are not exposed as
 placeholder APIs. No platform runtime support is claimed by this source alone.

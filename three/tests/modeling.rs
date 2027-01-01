@@ -100,3 +100,35 @@ fn repeatable_rng_and_color() {
     assert!((0.0..1.0).contains(&a.next_f32()));
     assert!((Color::hex(0x808080).r-0.21586).abs()<0.0001);
 }
+
+#[test]
+fn studio_depth_and_view() {
+    let red=MeshStandardMaterial { color:Color::hex(0xff0000),..Default::default() };
+    let blue=MeshStandardMaterial { color:Color::hex(0x0000ff),..Default::default() };
+    let mut scene=Scene::new();
+    let mut near=Mesh::new(BoxGeometry::default(),red);
+    near.position.z=2.0;
+    let mut far=Mesh::new(BoxGeometry::default(),blue);
+    far.position.z=-2.0;
+    scene.add(near);scene.add(far);
+    let front=render_studio(&scene,StudioView::Front,64,64).unwrap();
+    let center=(32*64+32)*3;
+    assert!(front.rgb[center] > 100 && front.rgb[center+2]==0);
+    let back=render_studio(&scene,StudioView::Back,64,64).unwrap();
+    assert!(back.rgb[center+2] > 100 && back.rgb[center]==0);
+    scene.children.reverse();
+    assert_eq!(render_studio(&scene,StudioView::Front,64,64).unwrap(),front);
+    let ppm=front.to_ppm();
+    assert!(ppm.starts_with(b"P6\n64 64\n255\n"));
+    assert_eq!(ppm.len(),front.rgb.len()+b"P6\n64 64\n255\n".len());
+}
+#[test]
+fn studio_errors_and_empty_scene() {
+    let scene=Scene::new();
+    assert_eq!(render_studio(&scene,StudioView::Front,0,10),Err(StudioError::InvalidSize));
+    assert_eq!(render_studio(&scene,StudioView::Front,8,8).unwrap().rgb,vec![235;8*8*3]);
+    let mut scene=Scene::new();
+    let transparent=MeshStandardMaterial {transparent:true,..Default::default()};
+    scene.add(Mesh::new(BoxGeometry::default(),transparent));
+    assert_eq!(render_studio(&scene,StudioView::Front,8,8),Err(StudioError::UnsupportedMaterial));
+}
