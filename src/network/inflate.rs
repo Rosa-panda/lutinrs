@@ -367,7 +367,7 @@ impl Decoder {
                 }
                 let cmf = (self.bits & 0xff) as u32;
                 let flg = ((self.bits >> 8) & 0xff) as u32;
-                self.zlib = cmf & 0x0f == 8 && cmf >> 4 <= 7 && (cmf << 8 | flg) % 31 == 0;
+                self.zlib = cmf & 0x0f == 8 && cmf >> 4 <= 7 && (cmf << 8 | flg).is_multiple_of(31);
                 if self.zlib {
                     if flg & 0x20 != 0 {
                         return Err(WebError::InvalidResponse("zlib body needs a preset dictionary"));
