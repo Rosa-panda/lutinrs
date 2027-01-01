@@ -15,7 +15,6 @@ use core::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VoipControlError {
-    UnsupportedApi,
     WrongObject,
     WrongTransaction,
     AdmissionAlreadySubmitted,

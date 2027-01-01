@@ -22,9 +22,9 @@ and [AOSP Android 14 Vibrator](https://android.googlesource.com/platform/framewo
 ## Primitive duration estimates
 
 `Env::app_haptic_primitive_durations` uses the same bounded, typed
-int-array bridge from API 31. The entries are positive millisecond
+int-array bridge. The entries are positive millisecond
 estimates; Android reports zero for unsupported primitives. The Rust
-API keeps those as None per entry, distinct from API unavailability.
+API keeps those as None per entry.
 Malformed negative replies are rejected before any output is updated.
 These numbers do not estimate app scheduling costs or prove completion.
 

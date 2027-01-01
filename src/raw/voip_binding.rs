@@ -31,7 +31,6 @@ pub enum VoipBindingReadiness {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VoipBindingCheckError {
-    UnsupportedApi,
     InvalidOwnServiceName,
     UnexpectedResolution,
     Jni(Error),

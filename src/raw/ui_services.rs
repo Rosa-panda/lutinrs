@@ -3,7 +3,7 @@ use super::Ui;
 use crate::raw::{
     android::{
         AppInfo, HapticFeedback, MainThread, NotificationImportance, NotificationUpdateAlert,
-        ReportedChannelImportance, TextNotification, TextNotificationPresentation,
+        ReportedChannelImportance, SharedPreferences, TextNotification, TextNotificationPresentation,
     },
     Env, Error,
 };
@@ -38,7 +38,7 @@ fn tap_request_code(id: i32) -> NonZeroI32 {
 }
 
 pub(crate) trait Post: Send + Sync {
-    fn notify(&self, id: i32, channel: &str, title: &str, text: &str) -> bool;
+    fn notify(&self, id: i32, channel: &str, title: &str, text: &str) -> Result<(), super::UiError>;
     fn cancel(&self, id: i32);
 }
 /// Posts and cancels notifications from any thread, from
@@ -51,8 +51,11 @@ pub struct NotificationManager(pub(crate) Option<Arc<dyn Post>>);
 pub type Notifier = NotificationManager;
 impl NotificationManager {
     /// Same as [`Ui::notify`].
-    pub fn notify(&self, id: i32, channel: &str, title: &str, text: &str) -> bool {
-        self.0.as_ref().is_some_and(|p| p.notify(id, channel, title, text))
+    pub fn notify(&self, id: i32, channel: &str, title: &str, text: &str) -> Result<(), super::UiError> {
+        match &self.0 {
+            Some(p) => p.notify(id, channel, title, text),
+            None => Err(super::UiError::DeviceUnsupported { requires: "an Android app" }),
+        }
     }
     /// Remove this app's notification with the same ID as [`Self::notify`].
     pub fn cancel(&self, id: i32) {
@@ -71,39 +74,49 @@ pub(crate) unsafe fn post(
     channel: &str,
     title: &str,
     text: &str,
-) -> Result<bool, Error> {
+) -> Result<(), super::UiError> {
+    use super::UiError;
+    if channel.is_empty() || channel.contains('\0') {
+        return Err(UiError::InvalidChannel);
+    }
     // SAFETY: caller supplies the Context; the class is this library's Activity.
-    unsafe {
+    let posted = unsafe {
         let channel_id = channel_id(channel);
-        if channel_id != DEFAULT_CHANNEL {
+        (|| -> Result<Result<(), UiError>, Error> {
             let own = main.app_notification_channel_policy(context, channel_id)?.channel_importance;
-            if own.is_none() {
+            if own == Some(ReportedChannelImportance::None) {
+                // Android would accept the post and show nothing.
+                return Ok(Err(UiError::ChannelOff { channel: channel.into() }));
+            }
+            if channel_id != DEFAULT_CHANNEL && own.is_none() {
                 let legacy = main.app_notification_channel_policy(context, DEFAULT_CHANNEL)?.channel_importance;
                 if inherits_block(own, legacy) {
-                    return Ok(false);
+                    return Ok(Err(UiError::ChannelOff { channel: DEFAULT_CHANNEL.into() }));
                 }
             }
-        }
-        main.ensure_notification_channel(context, channel_id, channel, NotificationImportance::Default)?;
-        let mut open = env.app_intent(context, "dev.lutinrs.ui.ResultActivity")?;
-        open.reuse_activity()?;
-        let note = TextNotification {
-            id,
-            channel_id,
-            small_icon: env
-                .find_class(c"android/R$drawable")?
-                .static_int(c"stat_notify_chat")?,
-            title,
-            text,
-        };
-        main.post_text_notification_with_activity_tap_and_presentation(
-            context,
-            note,
-            tap_request_code(id),
-            &open,
-            TextNotificationPresentation::new(NotificationUpdateAlert::OnlyAlertOnce, Some(text)),
-        )
-    }
+            main.ensure_notification_channel(context, channel_id, channel, NotificationImportance::Default)?;
+            let mut open = env.app_intent(context, "dev.lutinrs.ui.ResultActivity")?;
+            open.reuse_activity()?;
+            let note = TextNotification {
+                id,
+                channel_id,
+                small_icon: env
+                    .find_class(c"android/R$drawable")?
+                    .static_int(c"stat_notify_chat")?,
+                title,
+                text,
+            };
+            let shown = main.post_text_notification_with_activity_tap_and_presentation(
+                context,
+                note,
+                tap_request_code(id),
+                &open,
+                TextNotificationPresentation::new(NotificationUpdateAlert::OnlyAlertOnce, Some(text)),
+            )?;
+            Ok(if shown { Ok(()) } else { Err(UiError::NotificationsOff) })
+        })()
+    };
+    posted.unwrap_or_else(|e| Err(UiError::from_android(env, e)))
 }
 
 impl Ui<'_> {
@@ -173,102 +186,127 @@ impl Ui<'_> {
     pub fn paste(&self) -> Option<String> {
         self.primary_clip_text()
     }
-    /// A small setting saved by `set_preference`, kept until the app is
-    /// uninstalled. Use a file under `files_dir` for anything large.
-    pub fn preference(&self, key: &str) -> Option<String> {
-        // SAFETY: as above.
-        self.service(|env, _, activity| unsafe {
-            env.app_preferences(activity, STORE)?.string(key, None)
-        })?
+    /// This app's own settings file, private to the app and kept until it is
+    /// uninstalled. Read with `string`, `int`, `long`, `float`, `boolean` or
+    /// `contains`; write with `edit()`, then `put_string`, `put_int`, `remove`
+    /// and so on, then `apply()` (written in the background) or `commit()`.
+    /// Those calls return [`raw::Error`](crate::raw::Error). Keep values small
+    /// and use a file under `files_dir` for anything large. Do not end a string
+    /// with a line break: Android reads it back with spaces added after the
+    /// next start. Use the handle inside the callback that got it.
+    /// ```
+    /// # use lutin_android_bridge::ui::{Ui, UiError};
+    /// fn remember(ui: &Ui, sort: &str) -> Result<(), UiError> {
+    ///     let mut edit = ui.shared_preferences()?.edit().map_err(UiError::Jni)?;
+    ///     edit.put_string("sort", sort).map_err(UiError::Jni)?;
+    ///     edit.apply().map_err(UiError::Jni)
+    /// }
+    /// fn restore(ui: &Ui) -> String {
+    ///     let store = ui.shared_preferences().ok();
+    ///     store.and_then(|s| s.string("sort", None).ok().flatten()).unwrap_or_default()
+    /// }
+    /// ```
+    #[doc(alias = "getSharedPreferences")]
+    #[doc(alias = "preference")]
+    #[doc(alias = "set_preference")]
+    pub fn shared_preferences(&self) -> Result<SharedPreferences<'_, '_>, super::UiError> {
+        use super::UiError;
+        let (env, activity) = self.android().ok_or(UiError::DeviceUnsupported { requires: "an Android Activity" })?;
+        env.android_main_thread()
+            .map_err(|e| UiError::from_android(env, e))?
+            .ok_or(UiError::WrongThread)?;
+        // SAFETY: the live Activity of this callback, on the main thread.
+        unsafe { env.app_preferences(activity, STORE) }.map_err(|e| UiError::from_android(env, e))
     }
-    /// Save a setting, or remove it with `None`. Written in the background.
-    /// Do not end the value with a line break: Android reads it back with
-    /// spaces added after the next start.
-    /// ```
-    /// # use lutin_android_bridge::ui::Ui;
-    /// fn remember(ui: &Ui, sort: &str) { ui.set_preference("sort", Some(sort)); }
-    /// fn restore(ui: &Ui) -> String { ui.preference("sort").unwrap_or_default() }
-    /// ```
+    /// One string from [`Ui::shared_preferences`].
+    #[deprecated(note = "use Ui::shared_preferences()?.string(key, None)")]
+    pub fn preference(&self, key: &str) -> Option<String> {
+        self.shared_preferences().ok()?.string(key, None).ok()?
+    }
+    /// Save or remove (`None`) one string in [`Ui::shared_preferences`].
+    #[deprecated(note = "use Ui::shared_preferences()?.edit(), then put_string or remove, then apply")]
     pub fn set_preference(&self, key: &str, value: Option<&str>) -> bool {
-        // SAFETY: as above.
-        self.service(|env, _, activity| unsafe {
-            let store = env.app_preferences(activity, STORE)?;
+        let Ok(store) = self.shared_preferences() else { return false };
+        let write = || {
             let mut edit = store.edit()?;
             match value {
                 Some(value) => edit.put_string(key, value)?,
                 None => edit.remove(key)?,
             }
             edit.apply()
-        })
-        .is_some()
+        };
+        write().is_ok()
     }
     /// A short vibration, following the user's touch feedback setting.
+    /// `Ok(false)` is Android's answer that it did not vibrate, for example
+    /// because the user turned touch feedback off; nothing to fix.
     #[doc(alias = "haptic")]
     #[doc(alias = "performHapticFeedback")]
-    pub fn perform_haptic_feedback(&self, feedback: HapticFeedback) -> bool {
+    pub fn perform_haptic_feedback(&self, feedback: HapticFeedback) -> Result<bool, super::UiError> {
         // SAFETY: as above.
-        self.service(|_, main, activity| unsafe {
+        self.try_service(|_, main, activity| unsafe {
             main.activity_haptic_feedback(activity, feedback)
         })
-        .unwrap_or(false)
     }
-    /// Renamed to [`Ui::perform_haptic_feedback`].
-    #[deprecated(note = "renamed to Ui::perform_haptic_feedback")]
+    /// Renamed to [`Ui::perform_haptic_feedback`], which returns the reason.
+    #[deprecated(note = "use Ui::perform_haptic_feedback and handle its Result<bool, UiError>")]
     pub fn haptic(&self, feedback: HapticFeedback) -> bool {
-        self.perform_haptic_feedback(feedback)
+        self.perform_haptic_feedback(feedback) == Ok(true)
     }
     /// Keep the display on while this window is visible.
     #[doc(alias = "keep_screen_on")]
     #[doc(alias = "setKeepScreenOn")]
-    pub fn set_keep_screen_on(&self, on: bool) -> bool {
+    pub fn set_keep_screen_on(&self, on: bool) -> Result<(), super::UiError> {
         // SAFETY: as above.
-        self.service(|_, main, activity| unsafe { main.set_keep_screen_on(activity, on) })
-            .is_some()
+        self.try_service(|_, main, activity| unsafe { main.set_keep_screen_on(activity, on) })
     }
-    /// Renamed to [`Ui::set_keep_screen_on`].
-    #[deprecated(note = "renamed to Ui::set_keep_screen_on")]
+    /// Renamed to [`Ui::set_keep_screen_on`], which returns the reason.
+    #[deprecated(note = "use Ui::set_keep_screen_on and handle its Result<(), UiError>")]
     pub fn keep_screen_on(&self, on: bool) -> bool {
-        self.set_keep_screen_on(on)
+        self.set_keep_screen_on(on).is_ok()
     }
     /// Keep the app behind this window running as if still on screen, although
     /// this window covers it. Android 15 closes every connection of an app
     /// about five seconds after it leaves the screen; use this while the user
     /// answers something here that the other app is waiting for. Works when they
     /// came straight from that app: a notification or recent apps, not the
-    /// launcher. Call it in `App::resume`; it lasts until turned off. False
-    /// only when the platform call fails.
+    /// launcher. Call it in `App::resume`; it lasts until turned off.
+    /// `Ok(false)` is Android's own `setTranslucent` answer that the window
+    /// did not change.
     #[doc(alias = "keep_behind_visible")]
     #[doc(alias = "setTranslucent")]
-    pub fn set_translucent(&self, on: bool) -> bool {
+    pub fn set_translucent(&self, on: bool) -> Result<bool, super::UiError> {
         // SAFETY: as above.
-        self.service(|_, main, activity| unsafe { main.set_activity_translucent(activity, on) })
-            .unwrap_or(false)
+        self.try_service(|_, main, activity| unsafe { main.set_activity_translucent(activity, on) })
     }
-    /// Renamed to [`Ui::set_translucent`].
-    #[deprecated(note = "renamed to Ui::set_translucent")]
+    /// Renamed to [`Ui::set_translucent`], which returns the reason.
+    #[deprecated(note = "use Ui::set_translucent and handle its Result<bool, UiError>")]
     pub fn keep_behind_visible(&self, on: bool) -> bool {
-        self.set_translucent(on)
+        self.set_translucent(on) == Ok(true)
     }
     /// Post a notification that opens the app when tapped and goes away once
     /// tapped. The same `id` replaces the earlier one without sounding again.
     /// Build with `cargo lutinrs apk`. Add
     /// `name = "android.permission.POST_NOTIFICATIONS"` under
     /// `[[package.metadata.android.uses_permission]]` in Cargo.toml and request
-    /// [`NOTIFICATIONS`](crate::ui::NOTIFICATIONS) at run time. Returns false if the user has
-    /// turned notifications off. `channel` is both the name shown in system
+    /// [`NOTIFICATIONS`](crate::ui::NOTIFICATIONS) at run time. Returns
+    /// [`UiError::NotificationsOff`](super::UiError::NotificationsOff) if the app may not post
+    /// notifications now. `channel` is both the name shown in system
     /// settings and the channel's identity: each distinct name is its own
     /// channel the user can turn off separately, so keep names stable.
     /// "messages" (any case) maps to the original "messages" channel.
     /// Upgrading from a version where every name shared "messages": while the
     /// user has that channel switched off, a name without its own channel yet
-    /// stays off too (returns false); it gets one once "messages" is back on.
+    /// stays off too ([`UiError::ChannelOff`](super::UiError::ChannelOff)); it gets
+    /// one once "messages" is back on. A channel the user switched off also
+    /// returns `ChannelOff` and posts nothing.
     ///
     /// ```no_run
     /// use lutin_android_bridge::ui::{App, Id, Node, PermissionResult, Ui, Update, NOTIFICATIONS};
     /// #[derive(Default)]
     /// struct Alerts;
     /// fn post(ui: &Ui<'_>) {
-    ///     if !ui.notify(1, "Reports", "Report ready", "Tap to open") { ui.toast("Not posted"); }
+    ///     if let Err(e) = ui.notify(1, "Reports", "Report ready", "Tap to open") { ui.toast(&e.to_string()); }
     /// }
     /// impl App for Alerts {
     ///     fn view(&self) -> Node { Node::button(Id::new("post"), "Send notification") }
@@ -284,10 +322,9 @@ impl Ui<'_> {
     /// }
     /// lutin_android_bridge::ui_app!(Alerts);
     /// ```
-    pub fn notify(&self, id: i32, channel: &str, title: &str, text: &str) -> bool {
+    pub fn notify(&self, id: i32, channel: &str, title: &str, text: &str) -> Result<(), super::UiError> {
         // SAFETY: as above.
-        self.service(|env, main, activity| unsafe { post(env, main, activity, id, channel, title, text) })
-            .unwrap_or(false)
+        self.try_service(|env, main, activity| Ok(unsafe { post(env, main, activity, id, channel, title, text) }))?
     }
     /// The same from any thread, also while the app is off screen. Callbacks
     /// such as `App::wake` wait until the app is back, so a service that needs

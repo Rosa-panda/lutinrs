@@ -10,7 +10,6 @@ use core::{
 /// permission status, or the identity of any other role holder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppDialerRoleState {
-    UnsupportedApi,
     ServiceUnavailable,
     RoleUnavailable,
     NotHeld,

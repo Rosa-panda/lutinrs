@@ -52,13 +52,13 @@ unsafe fn locale_manager<'env, 'thread>(
 impl Env<'_> {
     /// Read this app's selected locales, ordered by the platform. Empty
     /// means no app-specific override, not an empty system language list.
-    /// API below 33 returns None; no other apps' locale settings are queried.
+    /// No other apps' locale settings are queried.
     /// # Safety
     /// context is a live app-owned Context in this JNI frame.
     pub unsafe fn app_selected_locales(
         &self,
         context: NonNull<c_void>,
-    ) -> Result<Option<Vec<String>>, Error> {
+    ) -> Result<Vec<String>, Error> {
         let manager = unsafe { locale_manager(self, context) }?;
         let class = self.find_class(c"android/app/LocaleManager")?;
         // SAFETY: documented exact app locale getter on live manager.
@@ -84,11 +84,11 @@ impl Env<'_> {
             )
         }?;
         let tags = copy_string(tags)?;
-        Ok(Some(if tags.is_empty() {
+        Ok(if tags.is_empty() {
             Vec::new()
         } else {
             tags.split(',').map(str::to_owned).collect()
-        }))
+        })
     }
 }
 impl MainThread<'_, '_> {
@@ -102,7 +102,7 @@ impl MainThread<'_, '_> {
         &self,
         context: NonNull<c_void>,
         tags: &[&str],
-    ) -> Result<bool, Error> {
+    ) -> Result<(), Error> {
         let env = self.env();
         if tags.iter().any(|tag| {
             tag.is_empty()
@@ -227,7 +227,7 @@ impl MainThread<'_, '_> {
         if env.exception_pending()? {
             Err(Error::PendingException)
         } else {
-            Ok(true)
+            Ok(())
         }
     }
 }

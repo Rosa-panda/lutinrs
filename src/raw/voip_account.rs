@@ -11,7 +11,6 @@ use core::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VoipAccountError {
-    UnsupportedApi,
     InvalidAccount,
     InvalidCall,
     TooManyEndpoints,

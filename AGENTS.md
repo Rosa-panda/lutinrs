@@ -84,7 +84,7 @@ another crate.
 | Decode an image, thumbnail | `native::NativeImageDecoder` | |
 | Copy, paste, share text with another app | `ui::Ui::set_primary_clip` `ui::Ui::primary_clip_text` `ui::Ui::send_text` | for user actions; check the `Result` of `set_primary_clip` |
 | Today's date, local time of a file, time zone offset | `native::LocalTime` | std only has UTC seconds |
-| Remember a small setting | `ui::Ui::preference` `ui::Ui::set_preference` | |
+| Remember a small setting | `ui::Ui::shared_preferences` `raw::android::SharedPreferences` | `edit()`, `put_*`, then `apply()` |
 | Post a notification, from a worker or while off screen | `ui::Ui::notify` `ui::Ui::notification_manager` | `POST_NOTIFICATIONS`, declared and requested |
 | Stop Android 15 from cutting off the previous app's connections, keep the app behind visible | `ui::Ui::set_translucent` | in `App::resume`, while the other app waits for an answer here |
 | Vibrate on touch, keep the screen on, own version | `ui::Ui::perform_haptic_feedback` `ui::Ui::set_keep_screen_on` `ui::Ui::app_info` | |

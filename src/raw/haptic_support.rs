@@ -105,25 +105,25 @@ impl Env<'_> {
     pub unsafe fn app_haptic_effect_support(
         &self, vibrator: NonNull<c_void>, effects: &[PredefinedHapticEffect],
         output: &mut [HapticEffectSupport],
-    ) -> Result<Option<usize>, HapticSupportError> {
+    ) -> Result<usize, HapticSupportError> {
         let count = effects.len();
         check_haptic_bounds(count, output.len())?;
         let mut values = [0_i32; EFFECT_LIMIT];
         for (value, effect) in values.iter_mut().zip(effects) {
             *value = effect.raw();
         }
-        let Some(values) = (unsafe { self.haptic_int_query(
+        let values = unsafe { self.haptic_int_query(
             vibrator, c"areEffectsSupported", values, count,
-        ) })? else { return Ok(None) };
+        ) }?;
         for (slot, &raw) in output.iter_mut().zip(&values[..count]) {
             *slot = HapticEffectSupport::from_raw(raw);
         }
-        Ok(Some(count))
+        Ok(count)
     }
 
     /// Estimates of the selected native primitives in whole milliseconds.
-    /// None per entry means Android reported zero (unsupported);
-    /// outer None means the API is unavailable. Not a playback duration,
+    /// None per entry means Android reported zero (unsupported).
+    /// Not a playback duration,
     /// completion notification or guarantee. No vibration occurs.
     ///
     /// # Safety
@@ -131,31 +131,31 @@ impl Env<'_> {
     pub unsafe fn app_haptic_primitive_durations(
         &self, vibrator: NonNull<c_void>, primitives: &[PredefinedHapticPrimitive],
         output: &mut [Option<NonZeroU32>],
-    ) -> Result<Option<usize>, HapticSupportError> {
+    ) -> Result<usize, HapticSupportError> {
         let count = primitives.len();
         check_haptic_bounds(count, output.len())?;
         let mut values = [0_i32; EFFECT_LIMIT];
         for (value, primitive) in values.iter_mut().zip(primitives) {
             *value = primitive.raw();
         }
-        let Some(values) = (unsafe { self.haptic_int_query(
+        let values = unsafe { self.haptic_int_query(
             vibrator, c"getPrimitiveDurations", values, count,
-        ) })? else { return Ok(None) };
+        ) }?;
         copy_haptic_durations(&values[..count], output)?;
-        Ok(Some(count))
+        Ok(count)
     }
 
     // Caller bounds count and supplies one of the SDK's ([I)[I queries.
     unsafe fn haptic_int_query(
         &self, vibrator: NonNull<c_void>, name: &CStr,
         mut values: [i32; EFFECT_LIMIT], count: usize,
-    ) -> Result<Option<[i32; EFFECT_LIMIT]>, HapticSupportError> {
+    ) -> Result<[i32; EFFECT_LIMIT], HapticSupportError> {
         let class = self.find_class(c"android/os/Vibrator")?;
         if !unsafe { class.is_instance(vibrator) }? {
             return Err(Error::UnexpectedJavaType("Vibrator").into());
         }
         if count == 0 {
-            return Ok(Some(values));
+            return Ok(values);
         }
         let method = method_id(self, &class, name, c"([I)[I", "Vibrator int-array query")?;
         let table = self.ready_table()?;
@@ -200,7 +200,7 @@ impl Env<'_> {
         if self.exception_pending()? {
             return Err(Error::PendingException.into());
         }
-        Ok(Some(values))
+        Ok(values)
     }
 }
 
@@ -279,7 +279,6 @@ impl ViewHapticFeedback {
 pub enum ViewHapticOutcome {
     Accepted,
     NotPerformed,
-    UnsupportedApi,
 }
 
 impl MainThread<'_, '_> {

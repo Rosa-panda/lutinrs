@@ -379,6 +379,12 @@ pub enum UiError {
     InvalidVpnOptions,
     /// The user has not allowed this app's VPN yet.
     VpnNotPrepared,
+    /// Notifications are off for this app: not granted, or switched off.
+    NotificationsOff,
+    /// The user switched off this notification channel.
+    ChannelOff { channel: String },
+    /// A notification channel name is empty or contains NUL.
+    InvalidChannel,
     MissingResultActivity,
     NotResumed,
     RequestPending,
@@ -406,6 +412,9 @@ impl std::fmt::Display for UiError {
             Self::ServiceRunning => f.write_str("Stop the running service (stop_foreground_service or stop_vpn) before starting another"),
             Self::InvalidVpnOptions => f.write_str("Enable ipv4 or ipv6, use an mtu of at least 576 (1280 with ipv6), set only_apps or except_apps but not both, and keep addresses, routes and dns in enabled families with valid prefixes; if you list addresses, give each enabled family one"),
             Self::VpnNotPrepared => f.write_str("Call Ui::prepare_vpn and wait for App::vpn_permission(true) before start_vpn"),
+            Self::NotificationsOff => f.write_str("Request ui::NOTIFICATIONS, or ask the user to turn notifications on for this app in system settings"),
+            Self::ChannelOff { channel } => write!(f, "Ask the user to turn the {channel} notification channel back on in system settings"),
+            Self::InvalidChannel => f.write_str("Name the notification channel, such as Reports; no NUL"),
             Self::MissingResultActivity => f.write_str("Build with cargo lutinrs apk to receive Activity results"),
             Self::NotResumed => f.write_str("Wait for the Activity to resume before opening system UI"),
             Self::RequestPending => f.write_str("Wait for the pending Activity result before starting another request"),

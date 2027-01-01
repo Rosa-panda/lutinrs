@@ -130,7 +130,6 @@ fn assign(
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConcurrentStreamCatalogQuery {
-    UnsupportedApi,
     ServiceUnavailable,
     /// Android returned null for this characteristic; not a support verdict.
     NotListed,

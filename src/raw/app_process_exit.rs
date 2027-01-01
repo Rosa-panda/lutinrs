@@ -70,7 +70,6 @@ impl AppProcessExit {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AppProcessExitQuery {
-    UnsupportedApi,
     NotRecorded,
     Recorded(AppProcessExit),
 }

@@ -21,7 +21,6 @@ pub struct IncomingImageShare {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IncomingImageShareResult {
     NotImageSend,
-    UnsupportedPlatform,
     MissingStream,
     MalformedStream,
     OverBudget,
@@ -39,7 +38,6 @@ pub struct IncomingImageShares {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IncomingImageSharesResult {
     NotImageSendMultiple,
-    UnsupportedPlatform,
     MissingStream,
     MalformedStream,
     OverBudget,

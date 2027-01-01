@@ -698,9 +698,8 @@ For an App workflow from delivery through private quarantine, see the
 
 `ActivityIntent::incoming_image_share` inspects only an already-delivered
 single ACTION_SEND with an image MIME hint and explicit EXTRA_STREAM.
-It follows AndroidX's API 34 typed-getter floor and independently checks
-the returned Uri class. Older Android returns `UnsupportedPlatform`
-without reading extras. Missing, present-invalid and over-budget streams
+It uses the typed getter, present on every supported device, and
+independently checks the returned Uri class. Missing, present-invalid and over-budget streams
 are separate results. URI text is capped at 4096 UTF-16 units and only
 content URI shape is accepted. Sources:
 [Android receive guide](https://developer.android.com/training/sharing/receive)

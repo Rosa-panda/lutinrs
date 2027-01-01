@@ -61,7 +61,7 @@ CI runs `examples/runnable` and lower-level fixtures, not the generated `ui_app!
 | Ordered multiple selection (Photo Picker) | Done, tested | `ui::Ui::pick_multiple_images` `ui::App::media_picked` `ui::MediaPickerEvent` `ui::PickedMedia::open` | Emulator (local API 35 x86_64, new app without default features, not a CI receipt): device limit 100; 1 and 101 rejected at once with `InvalidMediaLimit` without taking the request; cancel and reopen; one item still arrives in `media_picked`; three mixed items read in selection order; `open` on the main thread refused with `WouldBlock` | P1 |
 | Gallery reading, partial access, thumbnails, save to gallery | Done, tested | `raw::Env::visible_visual_media_page` `raw::Env::publish_gallery_image` | Emulator: `art/check-photo-reselection.sh`, `art/check-photo-owner.sh`, `art/check-gallery-sharesheet.sh` | P1 |
 | Private files, atomic save | Done, tested | `ui::Ui::files_dir` `native::AtomicAppFile` | Emulator: runnable atomic publish receipt | P0 |
-| Key-value preferences | Done, tested (lower layer) | `ui::Ui::preference` `raw::android::SharedPreferences` | Emulator: runnable "app-private preferences" | P0 |
+| Key-value preferences | Done, tested (lower layer) | `ui::Ui::shared_preferences` `raw::android::SharedPreferences` | Emulator: runnable "app-private preferences" | P0 |
 | Database | Missing (crates such as rusqlite can be used directly) | — | — | P1 |
 | Clipboard | Done, tested (lower layer) | `ui::Ui::set_primary_clip` `ui::Ui::primary_clip_text` | Emulator: `lutinrs_clipboard_*` | P0 |
 | Share out | Done, tested (images); text not tested | `ui::Ui::send_text` `raw::Env::publish_gallery_image` | Emulator: `art/check-gallery-sharesheet.sh` | P0 |

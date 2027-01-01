@@ -72,7 +72,7 @@ Rename plan. "Done" means the new name is in place and the old name is a `#[depr
 | `ui::App::permission` | `ui::App::request_permissions_result` | `onRequestPermissionsResult` | Done |
 | `ui::Ui::open_settings` | `ui::Ui::start_activity` | `Context.startActivity` | Done |
 | `ui::App::init` | `ui::App::create` | `onCreate` | Done |
-| `ui::Ui::preference` / `ui::Ui::set_preference` | `get_string` / `edit().put_string` on `ui::Ui::shared_preferences()` | `SharedPreferences` | Planned |
+| `ui::Ui::preference` / `ui::Ui::set_preference` | `get_string` / `edit().put_string` on `ui::Ui::shared_preferences()` | `SharedPreferences` | Done |
 | `raw::android::AppPreferences` / `AppPreferenceEditor` | `raw::android::SharedPreferences` / `SharedPreferencesEditor` | Same as above | Done |
 | `ui::Ui::copy` + `ui::Ui::try_copy` | Merged into `ui::Ui::set_primary_clip` (returns `Result`) | `ClipboardManager.setPrimaryClip` | Done |
 | `ui::Ui::paste` | `ui::Ui::primary_clip_text` | `ClipboardManager.getPrimaryClip` | Done |

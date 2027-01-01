@@ -23,7 +23,6 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkOwnDialerR
         return 2;
     }
     let observed = match unsafe { env.app_dialer_role_state(context) } {
-        Ok(AppDialerRoleState::UnsupportedApi) => 0,
         Ok(AppDialerRoleState::ServiceUnavailable) => 1,
         Ok(AppDialerRoleState::RoleUnavailable) => 2,
         Ok(AppDialerRoleState::NotHeld) => 3,
@@ -63,7 +62,6 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkDeviceTele
         return 3;
     };
     let state = |flag| match flag {
-        TelecomFeatureState::NotDefinedOnApi => 0,
         TelecomFeatureState::NotAdvertised => 1,
         TelecomFeatureState::Advertised => 2,
     };

@@ -61,7 +61,7 @@ impl MainThread<'_, '_> {
         &self,
         context: NonNull<c_void>,
         mode: AppNightPreference,
-    ) -> Result<bool, Error> {
+    ) -> Result<(), Error> {
         let env = self.env();
         let manager = unsafe { ui_mode_manager(env, context) }?;
         let class = env.find_class(c"android/app/UiModeManager")?;
@@ -89,7 +89,7 @@ impl MainThread<'_, '_> {
         if env.exception_pending()? {
             Err(Error::PendingException)
         } else {
-            Ok(true)
+            Ok(())
         }
     }
 }
@@ -102,7 +102,7 @@ impl Env<'_> {
     pub unsafe fn app_color_contrast(
         &self,
         context: NonNull<c_void>,
-    ) -> Result<Option<f32>, Error> {
+    ) -> Result<f32, Error> {
         let manager = unsafe { ui_mode_manager(self, context) }?;
         let class = self.find_class(c"android/app/UiModeManager")?;
         let id = method_id(
@@ -127,7 +127,7 @@ impl Env<'_> {
         if self.exception_pending()? {
             Err(Error::PendingException)
         } else {
-            Ok(Some(result))
+            Ok(result)
         }
     }
 }

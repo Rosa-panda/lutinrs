@@ -13,7 +13,7 @@ public final class JniSmoke {
     private static native int vmGlobalClass(boolean throwing);
     private static native int parentIdentity(ClassLoader parent, ClassLoader different, ClassLoader platformParent);
     private static native int readInt(boolean wrongType);
-    private static native int powerInfo(android.content.Context context, boolean modern);
+    private static native int powerInfo(android.content.Context context);
     private static native void networkRegistration(android.content.Context context, Object callback, int mode);
     private static native boolean networkPayload(Object caps);
     private static native void networkTracker(android.net.Network first, android.net.Network equal,
@@ -23,10 +23,10 @@ public final class JniSmoke {
     private static native int clockInfo();
     private static native int memoryInfo(android.content.Context context);
     private static native int preferences(android.content.Context context, boolean wrongType);
-    private static native int appDisplay(android.content.Context context, boolean modern);
-    private static native int appTheme(android.content.Context context, boolean modern);
-    private static native int appLocales(android.content.Context context, boolean modern);
-    private static native int appInfo(android.content.Context context, boolean legacy);
+    private static native int appDisplay(android.content.Context context);
+    private static native int appTheme(android.content.Context context);
+    private static native int appLocales(android.content.Context context);
+    private static native int appInfo(android.content.Context context);
     private static native int externalPaths(android.content.Context context);
     private static native int metrics(android.content.Context context);
     private static native int configuration(android.content.Context context);
@@ -291,18 +291,11 @@ public final class JniSmoke {
             // Host stub exercise: the direct JNI bridge must preserve the exception.
         }
 
-        android.os.Build.VERSION.SDK_INT = 26;
-        if (powerInfo(prefsContext, false) != 0) throw new AssertionError("legacy power info mismatch");
-        if (appDisplay(prefsContext, false) != 0) throw new AssertionError("legacy display availability");
-        if (appTheme(prefsContext, false) != 0 || prefsContext.uiMode.appNightMode != 0) throw new AssertionError("legacy theme request");
-        if (appLocales(prefsContext, false) != 0) throw new AssertionError("legacy locale availability");
-        if (appInfo(prefsContext, true) != 0) throw new AssertionError("legacy package version mismatch");
-        android.os.Build.VERSION.SDK_INT = 35;
-        if (powerInfo(prefsContext, true) != 0) throw new AssertionError("modern power info mismatch");
-        if (appDisplay(prefsContext, true) != 0) throw new AssertionError("app display ABI mismatch");
-        if (appTheme(prefsContext, true) != 0 || prefsContext.uiMode.appNightMode != 2) throw new AssertionError("modern theme request");
-        if (appLocales(prefsContext, true) != 0) throw new AssertionError("app locale ABI mismatch");
-        if (appInfo(prefsContext, false) != 0) throw new AssertionError("modern package version mismatch");
+        if (powerInfo(prefsContext) != 0) throw new AssertionError("modern power info mismatch");
+        if (appDisplay(prefsContext) != 0) throw new AssertionError("app display ABI mismatch");
+        if (appTheme(prefsContext) != 0 || prefsContext.uiMode.appNightMode != 2) throw new AssertionError("modern theme request");
+        if (appLocales(prefsContext) != 0) throw new AssertionError("app locale ABI mismatch");
+        if (appInfo(prefsContext) != 0) throw new AssertionError("modern package version mismatch");
 
         if (connectivity(prefsContext, 0) != 0) throw new AssertionError("permission unavailable");
         prefsContext.allowNetworkState = true;
@@ -549,13 +542,6 @@ public final class JniSmoke {
         incoming.putExtra(streamKey, android.net.Uri.parse("content://fixture.shared/%F0%9F%A6%80"));
         if (incomingImageShare(incoming) != 5 || incoming.fixtureTypedReads != 1)
             throw new AssertionError("typed content URI not returned");
-        android.os.Build.VERSION.SDK_INT = 33;
-        try {
-            if (incomingImageShare(incoming) != 1 || incoming.fixtureTypedReads != 1)
-                throw new AssertionError("legacy Android attempted typed read");
-        } finally {
-            android.os.Build.VERSION.SDK_INT = 35;
-        }
         if (incomingImageShare(new android.content.Intent(sendImage).setType("text/plain")) != 0
                 || incomingImageShare(new android.content.Intent("android.intent.action.SEND_MULTIPLE").setType("image/png")) != 0)
             throw new AssertionError("non-image/single contract accepted");
@@ -667,21 +653,9 @@ public final class JniSmoke {
         if (audioOutputProfiles(audioProfiles, 0) != 0) throw new AssertionError("output profile projection");
         audioProfiles.audio.oversizeOutputProfile = true;
         if (audioOutputProfiles(audioProfiles, 1) != 0) throw new AssertionError("output profile bound");
-        int savedSdk = android.os.Build.VERSION.SDK_INT;
-        try {
-            android.os.Build.VERSION.SDK_INT = 30;
-            if (audioOutputProfiles(audioProfiles, 2) != 0) throw new AssertionError("output profile API gate");
-        } finally {
-            android.os.Build.VERSION.SDK_INT = savedSdk;
-        }
         android.content.Context pairFixture = new android.content.Context();
         if (cameraPair(pairFixture, 0) != 0 || pairFixture.camera.reads != 4)
             throw new AssertionError("camera membership crossed group boundaries");
-        int originalSdkForPair = android.os.Build.VERSION.SDK_INT;
-        android.os.Build.VERSION.SDK_INT = 29;
-        if (cameraPair(pairFixture, 1) != 0 || pairFixture.camera.reads != 4)
-            throw new AssertionError("pre-30 pair queried service");
-        android.os.Build.VERSION.SDK_INT = originalSdkForPair;
         pairFixture.provideCamera = false;
         if (cameraPair(pairFixture, 2) != 0 || pairFixture.camera.reads != 4)
             throw new AssertionError("missing camera service read");
@@ -696,33 +670,22 @@ public final class JniSmoke {
                 throw new AssertionError("invalid concurrent stream catalog resolution " + scenario);
         }
         catalogFixture.camera.catalogMode = 0;
-        int originalCatalogSdk = android.os.Build.VERSION.SDK_INT;
-        android.os.Build.VERSION.SDK_INT = 29;
-        if (cameraConcurrentStreams(catalogFixture, 9) != 0 || catalogFixture.camera.catalogReads != 9)
-            throw new AssertionError("unexpected pre-30 catalog lookup");
-        android.os.Build.VERSION.SDK_INT = originalCatalogSdk;
         catalogFixture.provideCamera = false;
         if (cameraConcurrentStreams(catalogFixture, 10) != 0 || catalogFixture.camera.catalogReads != 9)
             throw new AssertionError("unexpected missing camera service access");
         catalogFixture.provideCamera = true;
         if (cameraConcurrentStreams(catalogFixture, 11) != 0)
             throw new AssertionError("catalog query did not preserve the platform error");
-        for (int scenario = 0; scenario <= 4; ++scenario) {
+        for (int scenario : new int[] { 0, 1, 2, 4 }) {
             var focusContext = new android.content.Context();
             focusContext.audio.focusOnlyFixture = true;
             focusContext.audio.focusResult = scenario == 1 ? 0 : scenario == 2 ? 2 : 1;
             focusContext.audio.failFirstAbandon = scenario == 2;
             focusContext.audio.throwOnFocusOnlyRequest = scenario == 4;
-            int prior = android.os.Build.VERSION.SDK_INT;
-            if (scenario == 3) android.os.Build.VERSION.SDK_INT = 25;
-            try {
-                if (appAudioFocusFixture(focusContext, scenario) != 0)
-                    throw new AssertionError("focus-only request state mismatch " + scenario);
-            } finally {
-                android.os.Build.VERSION.SDK_INT = prior;
-            }
-            if (focusContext.audio.requests != (scenario == 3 ? 0 : 1)
-                    || focusContext.audio.abandons != (scenario == 3 ? 0 : scenario == 2 ? 2 : 1)
+            if (appAudioFocusFixture(focusContext, scenario) != 0)
+                throw new AssertionError("focus-only request state mismatch " + scenario);
+            if (focusContext.audio.requests != 1
+                    || focusContext.audio.abandons != (scenario == 2 ? 2 : 1)
                     || focusContext.audio.mode != 0 || focusContext.audio.selected != -1
                     || focusContext.audio.active != null)
                 throw new AssertionError("focus-only request touched route/mode or leaked request");

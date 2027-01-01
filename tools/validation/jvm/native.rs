@@ -873,7 +873,6 @@ extern "system" fn Java_JniSmoke_incomingImageShares(
     let intent = unsafe { env.borrow_intent(NonNull::new(intent).unwrap()) }.unwrap();
     match intent.incoming_image_shares() {
         Ok(NotImageSendMultiple) => 0,
-        Ok(UnsupportedPlatform) => 1,
         Ok(MissingStream) => 2,
         Ok(MalformedStream) => 3,
         Ok(OverBudget) => 4,
@@ -915,7 +914,6 @@ extern "system" fn Java_JniSmoke_incomingImageShare(
     let intent = unsafe { env.borrow_intent(NonNull::new(intent).unwrap()) }.unwrap();
     match intent.incoming_image_share() {
         Ok(NotImageSend) => 0,
-        Ok(UnsupportedPlatform) => 1,
         Ok(MissingStream) => 2,
         Ok(MalformedStream) => 3,
         Ok(OverBudget) => 4,
@@ -1722,7 +1720,6 @@ extern "system" fn Java_JniSmoke_appDisplay(
     ptr: *mut c_void,
     _: *mut c_void,
     context: *mut c_void,
-    modern: u8,
 ) -> i32 {
     // SAFETY: actual JVM frame, synthetic display-associated Context.
     let env = unsafe { Env::from_raw(ptr) }.unwrap();
@@ -1730,7 +1727,7 @@ extern "system" fn Java_JniSmoke_appDisplay(
     use raw::android::{AppDisplayInfo, DisplayRotation};
     assert_eq!(
         actual,
-        (modern != 0).then_some(AppDisplayInfo {
+        Some(AppDisplayInfo {
             refresh_hz: 59.94,
             mode_refresh_hz: 120.,
             mode_width_pixels: 1080,
@@ -1746,7 +1743,6 @@ extern "system" fn Java_JniSmoke_appTheme(
     ptr: *mut c_void,
     _: *mut c_void,
     context: *mut c_void,
-    modern: u8,
 ) -> i32 {
     // SAFETY: actual JVM frame and synthetic app mode service.
     let env = unsafe { Env::from_raw(ptr) }.unwrap();
@@ -1754,17 +1750,14 @@ extern "system" fn Java_JniSmoke_appTheme(
     let context = NonNull::new(context).unwrap();
     use raw::android::AppNightPreference;
     unsafe {
-        assert_eq!(
-            env.app_color_contrast(context),
-            Ok((modern != 0).then_some(0.5))
-        );
+        assert_eq!(env.app_color_contrast(context), Ok(0.5));
         assert_eq!(
             main.set_app_night_preference(context, AppNightPreference::Light),
-            Ok(modern != 0)
+            Ok(())
         );
         assert_eq!(
             main.set_app_night_preference(context, AppNightPreference::Dark),
-            Ok(modern != 0)
+            Ok(())
         );
     }
     0
@@ -1775,46 +1768,37 @@ extern "system" fn Java_JniSmoke_appLocales(
     ptr: *mut c_void,
     _: *mut c_void,
     context: *mut c_void,
-    modern: u8,
 ) -> i32 {
     // SAFETY: real JVM frame, app-only in-memory LocaleManager fixture.
     let env = unsafe { Env::from_raw(ptr) }.unwrap();
     let main = env.android_main_thread().unwrap().unwrap();
     let context = NonNull::new(context).unwrap();
     unsafe {
-        if modern == 0 {
-            assert_eq!(env.app_selected_locales(context), Ok(None));
-            assert_eq!(
-                main.set_app_selected_locales(context, &["ja-JP"]),
-                Ok(false)
-            );
-        } else {
-            assert_eq!(env.app_selected_locales(context), Ok(Some(vec![])));
-            assert_eq!(
-                main.set_app_selected_locales(context, &["ja-JP", "zh-Hant-TW", "ja-JP"]),
-                Ok(true)
-            );
-            assert_eq!(
-                env.app_selected_locales(context),
-                Ok(Some(vec!["ja-JP".into(), "zh-Hant-TW".into()]))
-            );
-            assert_eq!(
-                main.set_app_selected_locales(context, &["ja,JP"]),
-                Err(Error::InvalidLocaleTag)
-            );
-            assert_eq!(
-                main.set_app_selected_locales(context, &["en--US"]),
-                Err(Error::PendingException)
-            );
-            // Test-only clearing after verifying preservation, so we can inspect the unchanged fixture.
-            assert!(env.discard_pending_exception().unwrap());
-            assert_eq!(
-                env.app_selected_locales(context),
-                Ok(Some(vec!["ja-JP".into(), "zh-Hant-TW".into()]))
-            );
-            assert_eq!(main.set_app_selected_locales(context, &[]), Ok(true));
-            assert_eq!(env.app_selected_locales(context), Ok(Some(vec![])));
-        }
+        assert_eq!(env.app_selected_locales(context), Ok(vec![]));
+        assert_eq!(
+            main.set_app_selected_locales(context, &["ja-JP", "zh-Hant-TW", "ja-JP"]),
+            Ok(())
+        );
+        assert_eq!(
+            env.app_selected_locales(context),
+            Ok(vec!["ja-JP".into(), "zh-Hant-TW".into()])
+        );
+        assert_eq!(
+            main.set_app_selected_locales(context, &["ja,JP"]),
+            Err(Error::InvalidLocaleTag)
+        );
+        assert_eq!(
+            main.set_app_selected_locales(context, &["en--US"]),
+            Err(Error::PendingException)
+        );
+        // Test-only clearing after verifying preservation, so we can inspect the unchanged fixture.
+        assert!(env.discard_pending_exception().unwrap());
+        assert_eq!(
+            env.app_selected_locales(context),
+            Ok(vec!["ja-JP".into(), "zh-Hant-TW".into()])
+        );
+        assert_eq!(main.set_app_selected_locales(context, &[]), Ok(()));
+        assert_eq!(env.app_selected_locales(context), Ok(vec![]));
     }
     0
 }
@@ -1824,7 +1808,6 @@ extern "system" fn Java_JniSmoke_appInfo(
     ptr: *mut c_void,
     _: *mut c_void,
     context: *mut c_void,
-    legacy: u8,
 ) -> i32 {
     // SAFETY: the fixture supplies its current JVM frame and a matching Context ABI stub.
     let env = unsafe { Env::from_raw(ptr) }.unwrap();
@@ -1833,11 +1816,8 @@ extern "system" fn Java_JniSmoke_appInfo(
     let ok = actual.package_name == "dev.lutinrs.fixture"
         && actual.target_sdk == 35
         && actual.debuggable
-        && if legacy != 0 {
-            actual.version_name.is_none() && actual.version_code == 7
-        } else {
-            actual.version_name.as_deref() == Some("版本🦀") && actual.version_code == 4_294_967_297
-        };
+        && actual.version_name.as_deref() == Some("版本🦀")
+        && actual.version_code == 4_294_967_297;
     i32::from(!ok)
 }
 
@@ -1872,7 +1852,6 @@ extern "system" fn Java_JniSmoke_powerInfo(
     ptr: *mut c_void,
     _: *mut c_void,
     context: *mut c_void,
-    modern: u8,
 ) -> i32 {
     // SAFETY: actual JVM frame and matching verification-only Context stub.
     let env = unsafe { Env::from_raw(ptr) }.unwrap();
@@ -1881,7 +1860,7 @@ extern "system" fn Java_JniSmoke_powerInfo(
     assert!(actual.power_save_mode);
     assert_eq!(
         actual.thermal_status,
-        (modern != 0).then_some(raw::android::ThermalStatus::Severe)
+        raw::android::ThermalStatus::Severe
     );
     assert_eq!(
         raw::android::ThermalStatus::from(9),
@@ -3013,7 +2992,6 @@ extern "system" fn Java_JniSmoke_cameraPair(
             assert_eq!(check("rear", "control\n"), Err(Q::InvalidPair));
             assert_eq!(check("rear", &"x".repeat(257)), Err(Q::InvalidPair));
         }
-        1 => assert_eq!(check("front", "rear"), Ok(A::UnsupportedApi)),
         2 => assert_eq!(check("front", "rear"), Ok(A::ServiceUnavailable)),
         3 => assert_eq!(check("front", "rear"), Err(Q::TooManyGroups)),
         _ => return 1,
@@ -3055,7 +3033,6 @@ extern "system" fn Java_JniSmoke_cameraConcurrentStreams(
             assert!(catalog.rows().is_empty());
         }
         6 => assert_eq!(result, Err(E::Bridge(Error::NullResult("concurrent stream row")))),
-        9 => assert_eq!(result, Ok(Q::UnsupportedApi)),
         10 => assert_eq!(result, Ok(Q::ServiceUnavailable)),
         11 => {
             assert!(matches!(unsafe { env.mandatory_concurrent_camera_streams(context, "missing") },

@@ -43,7 +43,6 @@ pub enum AppDefaultNetworkLinkMtu {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppLinkMtuError {
     Bridge(Error),
-    UnsupportedApi(i32),
     InvalidMtu(i32),
 }
 
@@ -118,7 +117,7 @@ impl Env<'_> {
             Err(Error::NullResult(_)) => return Ok(State::LinkPropertiesUnavailable),
             Err(error) => return Err(error.into()),
         };
-        // SAFETY: exact SDK result; API level was checked above.
+        // SAFETY: exact SDK result, a live LinkProperties local.
         let value = unsafe { read_link_mtu(self, link.ptr)? };
         Ok(State::Observed(value))
     }

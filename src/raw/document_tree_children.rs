@@ -96,7 +96,6 @@ impl ListedDocumentTreeFile<'_> {
 pub enum DocumentTreeChildrenError {
     Bridge(Error),
     InvalidLimits,
-    UnsupportedApi,
     NoCursor,
     QuerySignalAlreadyUsed,
     InvalidProviderRow,

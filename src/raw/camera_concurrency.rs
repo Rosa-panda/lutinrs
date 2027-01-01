@@ -9,7 +9,6 @@ const MAX_ID_BYTES: usize = 256;
 /// Current public Android advertisement, not stream compatibility or a reservation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CameraPairAdvertisement {
-    UnsupportedApi,
     ServiceUnavailable,
     AdvertisedTogether,
     NotAdvertisedTogether,

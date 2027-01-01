@@ -11,8 +11,6 @@ use core::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TelecomFeatureState {
-    /// This feature name was not public on the current Android API level.
-    NotDefinedOnApi,
     NotAdvertised,
     Advertised,
 }

@@ -239,7 +239,9 @@ stops with an error if the generated manifest already holds a different value.
 
 * `ui.notify(id, channel, title, text)` (or `ui.notification_manager().notify(..)` from a
   worker) posts a notification that opens the app when tapped. Needs
-  `POST_NOTIFICATIONS` declared and granted.
+  `POST_NOTIFICATIONS` declared and granted. `Err` means nothing was posted and
+  says why: `NotificationsOff` (permission missing or notifications turned off for the
+  app), `ChannelOff` (the user turned that channel off), `InvalidChannel`.
 * The same `id` replaces the earlier notification. Each `id` gets its own tap
   token, so tapping one notification never disables another.
 * Android removes a notification when it is tapped (auto-cancel). To keep it,

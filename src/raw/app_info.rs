@@ -232,7 +232,7 @@ unsafe fn version_code(
     // SAFETY: exact CallLongMethodA slot.
     let call = unsafe { addr_of!((*table).call_long_method_a).read() }
         .ok_or(Error::MissingFunction("CallLongMethodA"))?;
-    // SAFETY: exact no-arg PackageInfo method declaration (API 28, below the minimum SDK).
+    // SAFETY: exact no-arg PackageInfo method declaration.
     let result = unsafe {
         call(
             env.ptr.as_ptr(),
