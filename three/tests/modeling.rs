@@ -181,3 +181,30 @@ fn import_rejects_unsupported_or_invalid_scene_metadata() {
     let missing=container(r#"{"asset":{"version":"2.0"},"nodes":[{}],"scenes":[{"nodes":[2]}]}"#);
     assert_eq!(import_glb(&missing),Err(ImportError::InvalidReference));
 }
+
+#[test]
+fn studio_sheet_is_exact_four_independent_views() {
+    let mut scene=Scene::new();scene.add(Mesh::new(BoxGeometry::default(),MeshStandardMaterial::default()));
+    let sheet=render_four_views(&scene,32,24).unwrap();
+    assert_eq!((sheet.width,sheet.height),(64,48));
+    for (i,v) in [StudioView::Front,StudioView::Right,StudioView::Back,StudioView::Isometric].into_iter().enumerate(){
+        let direct=render_studio(&scene,v,32,24).unwrap();
+        for (y,row) in direct.rgb.chunks(96).enumerate(){
+            let start=((i/2)*24+y)*192+(i%2)*96;
+            assert_eq!(&sheet.rgb[start..start+96],row);
+        }
+    }
+}
+
+#[test]
+fn diagnostics_detect_open_and_closed_meshes() {
+    let cube=BoxGeometry::default();
+    let closed=cube.topology_report().unwrap();
+    assert!(closed.is_closed());assert_eq!(closed.triangles,12);assert_eq!(closed.inverted_normal_triangles,0);
+    let open=PlaneGeometry::default().topology_report().unwrap();
+    assert!(!open.is_closed());assert_eq!(open.boundary_edges,4);
+    let mut scene=Scene::new();scene.add(Mesh::new(cube,MeshStandardMaterial::default()));
+    scene.add(Mesh::new(PlaneGeometry::default(),MeshStandardMaterial::default()));
+    let report=inspect_studio(&scene).unwrap();
+    assert_eq!((report.meshes,report.closed_meshes,report.topology.triangles),(2,1,14));
+}

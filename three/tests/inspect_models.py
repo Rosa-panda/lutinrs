@@ -23,7 +23,7 @@ def check_glb(path):
     assert doc["nodes"] and doc["meshes"]
     print(path.name, len(doc["nodes"]), "nodes,",len(doc["meshes"]), "meshes")
 
-def check_png(path):
+def check_png(path, dimensions=(256,256)):
     data = path.read_bytes()
     assert data[:8] == b"\x89PNG\r\n\x1a\n"
     pos = 8
@@ -41,7 +41,7 @@ def check_png(path):
             compressed.extend(content)
         pos += 12+n
     raw = zlib.decompress(compressed)
-    assert (width, height) == (256,256)
+    assert (width, height) == dimensions
     stride = width*3+1
     assert len(raw) == stride*height
     count = 0
@@ -58,3 +58,4 @@ for name in ("fox", "tree"):
     check_glb(folder / f"{name}.glb")
     for view in ("front", "side", "back", "isometric"):
         check_png(folder / f"{name}_{view}.png")
+    check_png(folder / f"{name}_studio.png", (1024,1024))

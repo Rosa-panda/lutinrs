@@ -138,7 +138,7 @@ impl<'a> Reader<'a>{
             let n:usize=positions.len();self.account(n,4)?;(0..n as u32).collect()
         };
         let mut mat=p.get("material").map_or_else(||Ok(MeshStandardMaterial{metalness:1.0,..Default::default()}),|i|material(array(self.doc,"materials")?.get(i.uint()?).ok_or(ImportError::InvalidReference)?))?;
-        mat.vertex_colors=!colors.is_empty();
+        mat.vertex_colors = !colors.is_empty();
         let geometry=BufferGeometry{positions,normals,uvs,colors,indices};
         geometry.validate()?;Ok((geometry,mat))
     }

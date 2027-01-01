@@ -111,3 +111,53 @@ impl BufferGeometry {
         Ok(())
     }
 }
+
+
+/// Exact-position welded topology report. Seams and flat-shading vertices at
+/// identical positions are treated as shared vertices; near duplicates are not
+/// welded. A closed oriented mesh has no boundary, non-manifold or winding
+/// faults and no degenerate triangles. This check does not detect self-intersections.
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub struct GeometryReport {
+    pub triangles:usize,
+    pub boundary_edges:usize,
+    pub non_manifold_edges:usize,
+    pub inconsistent_winding_edges:usize,
+    pub degenerate_triangles:usize,
+    pub inverted_normal_triangles:usize,
+}
+impl GeometryReport {
+    pub fn is_closed(self)->bool{
+        self.triangles>0&&self.boundary_edges==0&&self.non_manifold_edges==0&&self.inconsistent_winding_edges==0&&self.degenerate_triangles==0
+    }
+}
+impl BufferGeometry {
+    pub fn topology_report(&self)->Result<GeometryReport,GeometryError>{
+        use std::collections::HashMap;
+        self.validate()?;
+        if self.indices.len()>3_000_000{return Err(GeometryError::TooManyVertices);}
+        type PositionKey=[u32;3];
+        type Edge=(PositionKey,PositionKey);
+        let key=|p:Vector3|p.to_array().map(|v|if v==0.0{0}else{v.to_bits()});
+        let mut edges:HashMap<Edge,(u32,i32)>=HashMap::new();
+        let mut report=GeometryReport{triangles:self.indices.len()/3,..Default::default()};
+        for &tri in self.indices.as_chunks::<3>().0{
+            let [a,b,c]=tri.map(|i|i as usize);
+            let face=(self.positions[b]-self.positions[a]).cross(self.positions[c]-self.positions[a]);
+            if !face.is_finite(){return Err(GeometryError::NonFinite);}
+            if face==Vector3::ZERO{report.degenerate_triangles+=1;continue;}
+            if !self.normals.is_empty()&&face.dot(self.normals[a]+self.normals[b]+self.normals[c])<0.0{report.inverted_normal_triangles+=1;}
+            let p=tri.map(|i|key(self.positions[i as usize]));
+            for (a,b) in [(p[0],p[1]),(p[1],p[2]),(p[2],p[0])]{
+                let (edge,sign)=if a<b{((a,b),1)}else{((b,a),-1)};
+                let entry=edges.entry(edge).or_default();entry.0+=1;entry.1+=sign;
+            }
+        }
+        for (count,orientation) in edges.into_values(){
+            if count==1{report.boundary_edges+=1;}
+            else if count!=2{report.non_manifold_edges+=1;}
+            else if orientation!=0{report.inconsistent_winding_edges+=1;}
+        }
+        Ok(report)
+    }
+}

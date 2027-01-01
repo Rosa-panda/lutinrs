@@ -50,7 +50,10 @@ let glb = export_glb(&scene)?;
   PNG and PPM encoding (PNG uses stored DEFLATE blocks). Transparent materials are rejected; no PBR simulation.
 - Consumer example: `cargo run -p lutinrs-three --example model -- model-output`.
   Writes original procedural fox and tree GLBs and four actual PNG views each;
-  prints a reduced silhouette from each render to stdout.
+  prints a reduced silhouette from each render to stdout. `render_four_views`
+  also produces a deterministic 2×2 contact sheet using scoped CPU threads.
+  `inspect_studio` supplies transformed bounds and per-mesh closure, winding,
+  degeneracy, and normal diagnostics (not a self-intersection test).
 
 ## Reference conventions
 

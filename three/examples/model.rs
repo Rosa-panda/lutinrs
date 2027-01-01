@@ -63,6 +63,7 @@ fn write_model(folder:&Path,name:&str,scene:&Scene)->Result<(),Box<dyn Error>> {
     assert_eq!(&glb[..4],b"glTF");
     std::fs::write(folder.join(format!("{name}.glb")),&glb)?;
     println!("{name}.glb: {} bytes",glb.len());
+    println!("{name} topology: {:?}",inspect_studio(&restored)?);
     for (label,view) in [("front",StudioView::Front),("side",StudioView::Right),("back",StudioView::Back),("isometric",StudioView::Isometric)] {
         let image=render_studio(&restored,view,256,256)?;
         assert!(image.rgb.as_chunks::<3>().0.iter().any(|p|*p != [235,235,235]));
@@ -79,6 +80,8 @@ fn write_model(folder:&Path,name:&str,scene:&Scene)->Result<(),Box<dyn Error>> {
             println!("|{line}|");
         }
     }
+    let sheet=render_four_views(&restored,512,512)?;
+    std::fs::write(folder.join(format!("{name}_studio.png")),sheet.to_png()?)?;
     Ok(())
 }
 fn main()->Result<(),Box<dyn Error>> {

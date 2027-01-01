@@ -163,3 +163,73 @@ pub fn render_studio(scene: &Scene, view: StudioView, width: u32, height: u32) -
     }
     Ok(image)
 }
+
+
+/// Four-view contact sheet in a 2×2 layout (front, right, back, isometric).
+/// Each view is rendered independently in a scoped thread. Pixel output is
+/// identical to copying four independently rendered views in that order.
+pub fn render_four_views(scene:&Scene,width:u32,height:u32)->Result<StudioImage,StudioError>{
+    let w=width.checked_mul(2).ok_or(StudioError::InvalidSize)?;
+    let h=height.checked_mul(2).ok_or(StudioError::InvalidSize)?;
+    let pixels=(w as usize).checked_mul(h as usize).filter(|&n|n>0&&n<=MAX_PIXELS).ok_or(StudioError::InvalidSize)?;
+    if w>4096||h>4096{return Err(StudioError::InvalidSize);}
+    let images=std::thread::scope(|scope| {
+        let jobs=[StudioView::Front,StudioView::Right,StudioView::Back,StudioView::Isometric].map(|view|scope.spawn(move||render_studio(scene,view,width,height)));
+        jobs.into_iter().map(|j|j.join().map_err(|_|StudioError::InvalidScene)?).collect::<Result<Vec<_>,_>>()
+    })?;
+    let mut rgb=vec![0u8;pixels*3];
+    let row=width as usize*3;
+    let full_row=w as usize*3;
+    for (i,image) in images.iter().enumerate(){
+        let left=(i%2)*row;let top=(i/2)*height as usize;
+        for (y,src) in image.rgb.chunks(row).enumerate(){
+            let pos=(top+y)*full_row+left;
+            rgb[pos..pos+row].copy_from_slice(src);
+        }
+    }
+    Ok(StudioImage{width:w,height:h,rgb})
+}
+
+
+/// Sum of per-mesh topology reports and the transformed scene bounds.
+/// Overlapping meshes are inspected independently, not treated as one union.
+#[derive(Clone,Copy,Debug,Default,PartialEq)]
+pub struct StudioReport{
+    pub meshes:usize,
+    pub closed_meshes:usize,
+    pub topology:crate::GeometryReport,
+    pub bounds:Option<crate::Bounds>,
+}
+pub fn inspect_studio(scene:&Scene)->Result<StudioReport,StudioError>{
+    fn visit(n:&Node,parent:Affine,depth:u8,out:&mut StudioReport)->Result<(),StudioError>{
+        if depth>=128||out.meshes>=100_000{return Err(StudioError::TooLarge);}
+        let world=parent.child(n.object())?;
+        match n{
+            Node::Group(g)=>{for child in &g.children{visit(child,world,depth+1,out)?;}}
+            Node::Mesh(m)=>{
+                let report=m.geometry.topology_report()?;
+                out.meshes+=1;
+                out.closed_meshes+=usize::from(report.is_closed());
+                let t=&mut out.topology;
+                t.triangles+=report.triangles;
+                if t.triangles>MAX_TRIANGLES{return Err(StudioError::TooLarge);}
+                t.boundary_edges+=report.boundary_edges;
+                t.non_manifold_edges+=report.non_manifold_edges;
+                t.inconsistent_winding_edges+=report.inconsistent_winding_edges;
+                t.degenerate_triangles+=report.degenerate_triangles;
+                t.inverted_normal_triangles+=report.inverted_normal_triangles;
+                for &v in &m.geometry.positions{
+                    let p=world.point(v);
+                    if !p.is_finite(){return Err(StudioError::InvalidScene);}
+                    if let Some(b)=&mut out.bounds{
+                        b.min=Vector3::new(b.min.x.min(p.x),b.min.y.min(p.y),b.min.z.min(p.z));
+                        b.max=Vector3::new(b.max.x.max(p.x),b.max.y.max(p.y),b.max.z.max(p.z));
+                    }else{out.bounds=Some(crate::Bounds{min:p,max:p});}
+                }
+            }
+        }
+        Ok(())
+    }
+    let mut out=StudioReport::default();
+    for n in &scene.children{visit(n,Affine::IDENTITY,0,&mut out)?;}Ok(out)
+}
