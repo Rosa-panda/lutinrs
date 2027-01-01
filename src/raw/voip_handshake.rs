@@ -259,7 +259,7 @@ impl Env<'_> {
     }
     /// Retain one app-owned CallControlCallback completion Consumer.
     /// # Safety
-    /// consumer is the live java.util.function.Consumer<Boolean> supplied
+    /// consumer is the live `java.util.function.Consumer<Boolean>` supplied
     /// by Android to this application's own current CallControlCallback,
     /// in this Env and VM (or a private synthetic Consumer in a test).
     /// The matching Rust session and its callback

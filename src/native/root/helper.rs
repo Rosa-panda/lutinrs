@@ -278,11 +278,17 @@ impl Rules {
             for d in [Direction::Outbound, Direction::Inbound] {
                 let (parent, chain) = self.chain(table, d);
                 let base = ["-w", "-t", table.name];
+                // An NFQUEUE accept ends the rest of the parent chain. Appended
+                // last in mangle, netd's own marks (connmark, routectrl, the
+                // netId of replies) are already set when a packet is queued.
+                // Filter rules only RETURN or DROP, so they keep going first.
+                let hook: &[&str] = if table.tag == MANGLE.tag {
+                    &["-A", parent]
+                } else {
+                    &["-I", parent, "1"]
+                };
                 if !Self::run(tool, &[&base[..], &["-C", parent, "-j", &chain]].concat())
-                    && !Self::run(
-                        tool,
-                        &[&base[..], &["-I", parent, "1", "-j", &chain]].concat(),
-                    )
+                    && !Self::run(tool, &[&base[..], hook, &["-j", &chain]].concat())
                 {
                     return Err(io::Error::other(format!("无法挂接 {tool} {parent}")));
                 }

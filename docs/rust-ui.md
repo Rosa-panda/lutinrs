@@ -94,7 +94,7 @@ from the worker. Wakeups coalesce: drain all ready results on each wake.
 
 ## Operate an app from the computer
 
-Debuggable packages, which is what `cargo lutinrs apk` builds, listen on the local
+Debuggable packages, which `cargo lutinrs apk` builds without `--release`, listen on the local
 socket `@<package>.lutinrs`. It is reachable through adb only, and the app answers
 only adb's shell, root and itself. Release packages do not open it.
 
@@ -132,9 +132,32 @@ A bare `android.app.NativeActivity` has no NDK callbacks for picker and
 permission results, so package with `cargo lutinrs apk` from the application
 directory, not with cargo-apk alone. It adds `dev.lutinrs.ui.ResultActivity`
 (emitted by Rust, no Java compiler) and the service and visibility declarations
-requested below, disables app backup, signs with the debug key and prints the
-final path under `target/debug/ui-apk/`. Use `--target x86_64-linux-android` for
-the emulator. It handles one `ui_app!` cdylib with one Activity.
+requested below, signs with the debug key and prints the final path under
+`target/debug/ui-apk/`. Use `--target x86_64-linux-android` for the emulator.
+It handles one `ui_app!` cdylib with one Activity.
+
+`cargo lutinrs apk --release` builds a package that is not debuggable and signs
+it with your own keystore, found as cargo-apk 0.10 finds it: the variables
+`CARGO_APK_RELEASE_KEYSTORE` and `CARGO_APK_RELEASE_KEYSTORE_PASSWORD`, or
+`path` and `keystore_password` under `[package.metadata.android.signing.release]`.
+The variables keep the password out of the repository. Only the final signing
+step reads that keystore, and its password reaches apksigner through the
+environment, never a command line. cargo-apk, which signs its own intermediate
+package on the way, gets the debug keystore in place of the release one, so it
+and the build scripts it runs never see the release password; that package is
+taken apart and its signature is not in the result. The debug keystore must
+exist: a build without `--release` creates it. The release build stops with an
+error if the manifest is debuggable, for example with `debuggable = true` under
+`[package.metadata.android.application]`. The keystore holds one
+key. The path is `target/release/ui-apk/`. Keep the keystore: Android installs
+an update only when it is signed with the same key. It must be outside the
+`assets` and `resources` folders, or the build stops before packaging. Builds
+of one profile (debug or release) for several ABIs run one at a time.
+
+Android's automatic backup applies unless the app says otherwise:
+`allow_backup = false` under `[package.metadata.android]` turns it off, in debug
+and release builds alike. The packager writes it as `android:allowBackup`, and
+stops with an error if the generated manifest already holds a different value.
 `cargo lutinrs doctor` lists what the build environment is missing.
 
 * `ui.open_document("image/*")` or `ui.open_document("*/*")` opens a system
@@ -182,6 +205,14 @@ and type-specific permissions before starting from the visible Activity.
   `ui.request_vpn()` before `start_vpn`. Selection routes by UID; system control
   traffic may have no application owner. `native::tun_relay` requires `socket-io`.
   Its drop counters cover user-space queues, not loss before reading the TUN.
+* With `dns` left empty the VPN announces `VpnOptions::TUNNEL_DNS` (10.111.0.2,
+  fd67:7601::2), so DNS enters the tunnel. A `tun_relay` worker needs no code
+  for it: the default `RelayHost::connect_to` sends those queries to
+  `TunnelNetwork::upstream_dns()`, read from the current network each time, so
+  DNS keeps working after a move from Wi-Fi to mobile data. A host that
+  overrides `connect_to` returns `ui::vpn::tunnel_dns_target(flow.remote)` for
+  flows it leaves alone. A worker that reads the TUN without `tun_relay` must
+  answer these addresses itself, or set `dns` to servers it can reach.
 * Use `tunnel.network.on_stop(...)` for immediate shutdown. If the worker needs
   to flush local output, opt in with `on_stop_with_cleanup(...)` **instead**.
   The callback must promptly signal shutdown, not perform I/O. Release the TUN

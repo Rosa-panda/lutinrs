@@ -81,7 +81,8 @@ impl Admissions {
                         protocol: info.protocol,
                     };
                     let result = if opening {
-                        sys::open(&*host, key.remote, key.protocol, until, &stop)
+                        super::guarded("connect_to", || host.connect_to(info))
+                            .and_then(|to| sys::open(&*host, to, key.protocol, until, &stop))
                             .map(Approval::Socket)
                     } else {
                         match ask::policy(&*host, info, policy) {

@@ -16,6 +16,10 @@ cd ../my-app && cargo check             # edit src/lib.rs; the host check is fas
 cargo lutinrs apk                       # build and sign; the last line is the APK path
 ```
 
+`cargo lutinrs apk --release` signs with the developer's own keystore and is not
+debuggable; docs/rust-ui.md says where the keystore is given. Only the last step
+reads that keystore; cargo-apk and build scripts get the debug key instead.
+
 Missing tools are named together with the command that installs them. For an
 emulator add `--target x86_64-linux-android`. Install with `adb install -r <APK>`.
 
@@ -135,6 +139,7 @@ another crate.
 | Round trip statistics and jitter, reverse DNS names | `native::net_probe::PingStats::from_samples` `native::net_probe::ptr_name` | feature `socket-io`; local calculations |
 | Capture this phone's traffic, VPN | `ui::Ui::request_vpn` `ui::Ui::start_vpn` `native::tun_relay::TunRelay` | `vpn = true`, feature `socket-io` |
 | Intercept, rewrite, answer or slow down that traffic | `native::tun_relay` `native::tun_relay::RelayHost` | same; decided per connection |
+| DNS of the VPN | `ui::VpnOptions::TUNNEL_DNS` `ui::vpn::tunnel_dns_target` `ui::TunnelNetwork::upstream_dns` | with `dns` empty, queries go to `TUNNEL_DNS`; `tun_relay` forwards them by default; an overridden `RelayHost::connect_to` returns `tunnel_dns_target(flow.remote)` for flows it leaves alone |
 | Root: capture every interface, send raw packets, firewall per app, rewrite packets | `native::root` `native::root::Root::shared` | package `root_helper`; steps in the module docs |
 | Motion sensors, gyroscope, accelerometer | `native::AppMotionSensors` | events arrive on your Looper thread |
 | Render the whole window yourself | `native::NativeActivityHandler` `rust_native_activity!` | instead of `ui_app!`, not alongside |

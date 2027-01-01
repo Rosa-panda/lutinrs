@@ -170,3 +170,65 @@ fn panicking_callbacks_fail_only_their_flow() {
     let why = report.last_error.unwrap();
     assert!(why.contains("RelayHost::packet 回调 panic：packet boom"), "{why}");
 }
+
+/// `connect_to` moves only the network socket: a datagram the app sent to
+/// port 53 reaches another server, and the reply still comes from port 53.
+#[test]
+fn connect_to_redirects_the_socket_but_not_the_flow() {
+    struct Redirect {
+        to: SocketAddr,
+    }
+    impl RelayHost for Redirect {
+        fn protect(&self, _: BorrowedFd<'_>) -> bool {
+            true
+        }
+        fn connect_to(&self, flow: FlowInfo) -> SocketAddr {
+            if flow.remote.port() == 53 {
+                self.to
+            } else {
+                flow.remote
+            }
+        }
+    }
+    let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+    server
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let (phone, relay) = UnixDatagram::pair().unwrap();
+    phone
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let stop = Arc::new(StopSignal::new().unwrap());
+    let host = Arc::new(Redirect {
+        to: server.local_addr().unwrap(),
+    });
+    let running = {
+        let stop = stop.clone();
+        thread::spawn(move || TunRelay::run(OwnedFd::from(relay), 1500, host, stop))
+    };
+    let local: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+    let k = Key {
+        protocol: 17,
+        local: SocketAddr::new(local, 40053),
+        remote: SocketAddr::new(local, 53),
+    };
+    let mut b = vec![0; 8];
+    b[0..2].copy_from_slice(&40053u16.to_be_bytes());
+    b[2..4].copy_from_slice(&53u16.to_be_bytes());
+    b.extend_from_slice(b"query");
+    let len = b.len() as u16;
+    b[4..6].copy_from_slice(&len.to_be_bytes());
+    ip::seal(k, &mut b);
+    phone.send(&ip::wrap(local, local, 17, &b, 1, None)).unwrap();
+    let mut buf = [0; 1500];
+    let (n, from) = server.recv_from(&mut buf).unwrap();
+    assert_eq!(&buf[..n], b"query");
+    server.send_to(b"answer", from).unwrap();
+    let n = phone.recv(&mut buf).unwrap();
+    let reply = Ip::parse(&buf[..n]).unwrap();
+    assert_eq!(u16_at(reply.body, 0), 53, "the app sees the address it asked");
+    assert_eq!(u16_at(reply.body, 2), 40053);
+    assert_eq!(&reply.body[8..], b"answer");
+    stop.stop();
+    running.join().unwrap().unwrap();
+}

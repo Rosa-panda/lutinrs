@@ -1,4 +1,5 @@
-//! Package the result-aware NativeActivity for a standalone cargo-apk debug app.
+//! Package the result-aware NativeActivity for a standalone cargo-apk app,
+//! debug-signed by default or release-signed with the developer's own key.
 //! No Java compilation. The DEX and .so share a single native method contract.
 use std::{
     env, fs,
@@ -55,7 +56,7 @@ fn target_dir(root: &Path) -> Result<PathBuf> {
     Ok(PathBuf::from(dir))
 }
 
-pub fn build(target: &str) -> Result<()> {
+pub fn build(target: &str, release: bool) -> Result<()> {
     let abi = match target {
         "aarch64-linux-android" => "arm64-v8a",
         "x86_64-linux-android" => "x86_64",
@@ -97,6 +98,11 @@ pub fn build(target: &str) -> Result<()> {
         }
         Ok(out)
     };
+    // Absent: Android's default. A value is written as android:allowBackup.
+    let backup = match android.get("allow_backup") {
+        None => None,
+        Some(v) => Some(v.as_bool().ok_or("allow_backup must be a boolean")?),
+    };
     let services = list("foreground_services")?;
     let helpers = list("helpers")?;
     for name in &helpers {
@@ -117,25 +123,61 @@ pub fn build(target: &str) -> Result<()> {
         .and_then(|s| s.as_integer())
         .ok_or("set target_sdk_version")?;
     let jar = sdk.join(format!("platforms/android-{level}/android.jar"));
-    let store = env::var_os("USERPROFILE")
-        .or_else(|| env::var_os("HOME"))
-        .map(PathBuf::from)
-        .ok_or("no home directory")?
-        .join(".android/debug.keystore");
+    let profile = if release { "release" } else { "debug" };
+    let debug_key = debug_keystore(
+        env::var_os("ANDROID_SDK_HOME").map(PathBuf::from),
+        env::var_os("ANDROID_USER_HOME").map(PathBuf::from),
+        env::var_os("USERPROFILE")
+            .or_else(|| env::var_os("HOME"))
+            .map(PathBuf::from),
+    )
+    .ok_or("no home directory")?;
+    let key = if release {
+        // cargo-apk signs its own intermediate APK before this tool repackages
+        // it, and ndk-build passes that password on apksigner's command line.
+        // It gets the debug key instead; the real key signs only the final APK.
+        if !debug_key.is_file() {
+            return Err(format!(
+                "debug keystore not found at {}: run `cargo lutinrs apk` once without --release to create it",
+                debug_key.display()
+            )
+            .into());
+        }
+        release_key(&root, android)?
+    } else {
+        (debug_key.clone(), DEBUG_PASSWORD.to_owned())
+    };
+    for key_dir in ["assets", "resources"] {
+        if let Some(folder) = android.get(key_dir).and_then(|v| v.as_str()) {
+            outside_package(&key.0, &root.join(folder))?;
+        }
+    }
     let tool = |name: &str| Command::new(tools.join(format!("{name}{}", env::consts::EXE_SUFFIX)));
     // Read cargo-apk's output where it really is: with CARGO_TARGET_DIR set, an
     // old ./target would otherwise be packaged without any error.
     let output_dir = target_dir(&root)?;
-    let mut build = Command::new("cargo");
-    build
-        .env("CARGO_BUILD_BUILD_DIR", "target")
-        .args(["apk", "build", "--target", target]);
+    // cargo-apk's apk/ and the ui-apk/ intermediates are shared by every ABI of
+    // a profile, so builds of one profile run one at a time.
+    fs::create_dir_all(output_dir.join(profile))?;
+    let lock = fs::File::create(output_dir.join(profile).join(".lutinrs-apk.lock"))?;
+    lock.lock()?;
+    let mut build = cargo_apk(&debug_key);
+    build.args(["apk", "build", "--target", target]);
+    if release {
+        // cargo-apk then also sets android:debuggable="false". It signs its
+        // intermediate APK with the debug key from cargo_apk(); only the
+        // manifest and the .so are taken from it.
+        build.arg("--release");
+    }
     if !helpers.is_empty() {
         build.arg("--lib");
     }
     run(&mut build)?;
-    let apk = output_dir.join("debug/apk");
+    let apk = output_dir.join(profile).join("apk");
     let manifest = fs::read_to_string(apk.join("AndroidManifest.xml"))?;
+    if release {
+        not_debuggable(&manifest)?;
+    }
     const BASE: &str = "android:name=\"android.app.NativeActivity\"";
     const NO_CODE: &str = "android:hasCode=\"false\"";
     if manifest.matches(BASE).count() != 1 || manifest.matches(NO_CODE).count() != 1 {
@@ -151,20 +193,12 @@ pub fn build(target: &str) -> Result<()> {
     if !apk.join(&lib_path).is_file() {
         return Err("expected the cargo-apk native library for this ABI".into());
     }
-    let dir = output_dir.join("debug/ui-apk");
+    let dir = output_dir.join(profile).join("ui-apk");
     fs::create_dir_all(&dir)?;
     let xml = manifest
         .replace(BASE, "android:name=\"dev.lutinrs.ui.ResultActivity\"")
         .replace(NO_CODE, "android:hasCode=\"true\"");
-    let xml = if xml.contains("android:allowBackup=") {
-        xml
-    } else {
-        xml.replacen(
-            "<application ",
-            "<application android:allowBackup=\"false\" ",
-            1,
-        )
-    };
+    let xml = with_backup(xml, backup)?;
     // The library redraws through App::configuration_changed. A change missing
     // here makes Android recreate the Activity and lose the application state.
     let mut handled = String::from(
@@ -340,12 +374,15 @@ pub fn build(target: &str) -> Result<()> {
         }
         // cargo-apk's passthrough supplies the same NDK linker, target and
         // minimum SDK, but leaves the bin target as a PIE executable.
-        run(Command::new("cargo")
-            .env("CARGO_BUILD_BUILD_DIR", "target")
-            .args(["apk", "--", "build", "--target", target, "--bin", name]))?;
+        let mut helper = cargo_apk(&debug_key);
+        helper.args(["apk", "--", "build", "--target", target, "--bin", name]);
+        if release {
+            helper.arg("--release");
+        }
+        run(&mut helper)?;
         fs::create_dir_all(dir.join("lib").join(abi))?;
         fs::copy(
-            output_dir.join(target).join("debug").join(name),
+            output_dir.join(target).join(profile).join(name),
             dir.join(&entry),
         )?;
         run(tool("aapt")
@@ -373,12 +410,14 @@ pub fn build(target: &str) -> Result<()> {
         })
         .unwrap_or_else(|| PathBuf::from("java"));
     let output = dir.join(format!("{library}-{abi}.apk"));
+    // The password goes through the environment, not the command line.
     run(Command::new(&java)
+        .env(PASSWORD_ENV, &key.1)
         .arg("-jar")
         .arg(&signer)
         .args(["sign", "--ks"])
-        .arg(store)
-        .args(["--ks-pass", "pass:android", "--out"])
+        .arg(&key.0)
+        .args(["--ks-pass", &format!("env:{PASSWORD_ENV}"), "--out"])
         .arg(&output)
         .arg(aligned))?;
     run(Command::new(&java)
@@ -386,8 +425,134 @@ pub fn build(target: &str) -> Result<()> {
         .arg(signer)
         .arg("verify")
         .arg(&output))?;
-    println!("Result-aware debug APK: {}", output.display());
+    println!("Result-aware {profile} APK: {}", output.display());
     Ok(())
+}
+
+const PASSWORD_ENV: &str = "LUTINRS_APKSIGNER_PASSWORD";
+const DEBUG_PASSWORD: &str = "android";
+
+/// The debug keystore where cargo-apk 0.10 keeps it: `ANDROID_SDK_HOME/.android`,
+/// else `ANDROID_USER_HOME`, else `.android` in the home directory.
+fn debug_keystore(
+    sdk_home: Option<PathBuf>,
+    user_home: Option<PathBuf>,
+    home: Option<PathBuf>,
+) -> Option<PathBuf> {
+    sdk_home
+        .map(|h| h.join(".android"))
+        .or(user_home)
+        .or_else(|| home.map(|h| h.join(".android")))
+        .map(|dir| dir.join("debug.keystore"))
+}
+
+/// A cargo command for cargo-apk. It never sees the real release keystore or
+/// its password: they are replaced with the debug key, which cargo-apk uses
+/// for the intermediate APK that this tool takes apart. Build scripts of
+/// dependencies run in this environment too.
+fn cargo_apk(debug_key: &Path) -> Command {
+    let mut cmd = Command::new("cargo");
+    for (name, value) in upstream_signing(debug_key) {
+        cmd.env(name, value);
+    }
+    cmd.env("CARGO_BUILD_BUILD_DIR", "target");
+    cmd
+}
+
+fn upstream_signing(debug_key: &Path) -> [(&'static str, std::ffi::OsString); 2] {
+    [
+        ("CARGO_APK_RELEASE_KEYSTORE", debug_key.as_os_str().to_owned()),
+        ("CARGO_APK_RELEASE_KEYSTORE_PASSWORD", DEBUG_PASSWORD.into()),
+    ]
+}
+
+/// cargo-apk writes android:debuggable="false" for the release profile unless
+/// the app's own manifest table sets it. A release package must not be debuggable.
+fn not_debuggable(manifest: &str) -> Result<()> {
+    if manifest.contains("android:debuggable=\"false\"")
+        && !manifest.contains("android:debuggable=\"true\"")
+    {
+        Ok(())
+    } else {
+        Err("a --release package must not be debuggable: remove debuggable = true from [package.metadata.android.application]".into())
+    }
+}
+
+/// The keystore must not sit in a folder that is packaged into the APK.
+fn outside_package(keystore: &Path, folder: &Path) -> Result<()> {
+    let (Ok(key), Ok(folder)) = (keystore.canonicalize(), folder.canonicalize()) else {
+        return Ok(()); // a missing folder packages nothing
+    };
+    if key.starts_with(&folder) {
+        return Err(format!(
+            "the signing keystore is inside {}, which is packaged into the APK; move it out",
+            folder.display()
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// Writes `allow_backup` as android:allowBackup. None leaves Android's default.
+/// A value that differs from one already in the manifest is an error.
+fn with_backup(xml: String, backup: Option<bool>) -> Result<String> {
+    let Some(on) = backup else { return Ok(xml) };
+    let attr = format!("android:allowBackup=\"{on}\"");
+    if xml.contains("android:allowBackup=") {
+        return if xml.contains(&attr) {
+            Ok(xml)
+        } else {
+            Err("allow_backup differs from android:allowBackup already in the manifest".into())
+        };
+    }
+    if !xml.contains("<application ") {
+        return Err("expected <application in the cargo-apk manifest".into());
+    }
+    Ok(xml.replacen("<application ", &format!("<application {attr} "), 1))
+}
+
+/// The developer's release keystore, found the way cargo-apk 0.10 finds it:
+/// `CARGO_APK_RELEASE_KEYSTORE` with `CARGO_APK_RELEASE_KEYSTORE_PASSWORD`,
+/// else `[package.metadata.android.signing.release]` `path` (relative to the
+/// app directory) with `keystore_password`. The keystore holds one key.
+fn release_key(root: &Path, android: &toml::Value) -> Result<(PathBuf, String)> {
+    resolve_release_key(
+        root,
+        android,
+        env::var_os("CARGO_APK_RELEASE_KEYSTORE").map(PathBuf::from),
+        env::var("CARGO_APK_RELEASE_KEYSTORE_PASSWORD").ok(),
+    )
+}
+
+fn resolve_release_key(
+    root: &Path,
+    android: &toml::Value,
+    path: Option<PathBuf>,
+    password: Option<String>,
+) -> Result<(PathBuf, String)> {
+    const MISSING: &str = "--release signs with your own keystore: set CARGO_APK_RELEASE_KEYSTORE \
+         and CARGO_APK_RELEASE_KEYSTORE_PASSWORD, or path and keystore_password under \
+         [package.metadata.android.signing.release]";
+    let (path, password) = match (path, password) {
+        (Some(path), Some(password)) => (path, password),
+        (Some(_), None) => return Err(MISSING.into()),
+        (None, _) => {
+            let table = android
+                .get("signing")
+                .and_then(|s| s.get("release"))
+                .ok_or(MISSING)?;
+            let path = table.get("path").and_then(|v| v.as_str()).ok_or(MISSING)?;
+            let password = table
+                .get("keystore_password")
+                .and_then(|v| v.as_str())
+                .ok_or(MISSING)?;
+            (root.join(path), password.to_owned())
+        }
+    };
+    if !path.is_file() {
+        return Err(format!("release keystore not found: {}", path.display()).into());
+    }
+    Ok((path, password))
 }
 
 fn service_dex(library: &str, vpn: bool) -> Result<Vec<u8>> {
@@ -497,5 +662,93 @@ mod tests {
             .unwrap_or_else(|| root.join("elsewhere"));
         let actual = super::target_dir(root).unwrap();
         assert_eq!(actual.canonicalize().unwrap(), expected.canonicalize().unwrap());
+    }
+
+    #[test]
+    fn a_keystore_in_a_packaged_folder_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let assets = tmp.path().join("assets");
+        std::fs::create_dir_all(assets.join("keys")).unwrap();
+        std::fs::write(assets.join("keys/app.jks"), b"").unwrap();
+        std::fs::write(tmp.path().join("app.jks"), b"").unwrap();
+        assert!(super::outside_package(&assets.join("keys/app.jks"), &assets).is_err());
+        // Through a `..` path too.
+        let sneaky = tmp.path().join("assets/keys/../keys/app.jks");
+        assert!(super::outside_package(&sneaky, &assets).is_err());
+        assert!(super::outside_package(&tmp.path().join("app.jks"), &assets).is_ok());
+        assert!(super::outside_package(&tmp.path().join("app.jks"), &tmp.path().join("none")).is_ok());
+    }
+
+    #[test]
+    fn allow_backup_is_written_only_when_set() {
+        let xml = "<manifest><application android:label=\"a\">".to_owned();
+        assert_eq!(super::with_backup(xml.clone(), None).unwrap(), xml);
+        for on in [false, true] {
+            let out = super::with_backup(xml.clone(), Some(on)).unwrap();
+            assert!(out.contains(&format!("<application android:allowBackup=\"{on}\" ")));
+            assert_eq!(super::with_backup(out.clone(), Some(on)).unwrap(), out);
+            assert!(super::with_backup(out, Some(!on)).is_err());
+        }
+    }
+
+    #[test]
+    fn release_key_comes_from_the_environment_or_the_manifest_table() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("app.jks"), b"").unwrap();
+        let table: toml::Value =
+            toml::from_str("[signing.release]\npath = \"app.jks\"\nkeystore_password = \"secret\"\n").unwrap();
+        let empty: toml::Value = toml::from_str("").unwrap();
+        let resolve = super::resolve_release_key;
+        assert_eq!(
+            resolve(root, &table, None, None).unwrap(),
+            (root.join("app.jks"), "secret".to_owned())
+        );
+        let env_path = root.join("app.jks");
+        assert_eq!(
+            resolve(root, &empty, Some(env_path.clone()), Some("env".into())).unwrap(),
+            (env_path.clone(), "env".to_owned())
+        );
+        // A keystore without its password is refused, as cargo-apk refuses it.
+        assert!(resolve(root, &table, Some(env_path), None).is_err());
+        assert!(resolve(root, &empty, None, None).is_err());
+        assert!(resolve(root, &empty, Some(root.join("missing.jks")), Some("x".into())).is_err());
+    }
+
+    #[test]
+    fn cargo_apk_never_sees_the_release_password() {
+        use std::path::PathBuf;
+        let debug = PathBuf::from("/home/me/.android/debug.keystore");
+        let cmd = super::cargo_apk(&debug);
+        let envs: Vec<_> = cmd.get_envs().collect();
+        // Both variables are replaced, so the inherited release ones and the
+        // manifest table (read only when the variable is absent) are not used.
+        assert!(envs.contains(&(
+            std::ffi::OsStr::new("CARGO_APK_RELEASE_KEYSTORE"),
+            Some(debug.as_os_str())
+        )));
+        assert!(envs.contains(&(
+            std::ffi::OsStr::new("CARGO_APK_RELEASE_KEYSTORE_PASSWORD"),
+            Some(std::ffi::OsStr::new("android"))
+        )));
+    }
+
+    #[test]
+    fn the_debug_keystore_is_found_where_cargo_apk_keeps_it() {
+        use std::path::PathBuf;
+        let p = |s: &str| Some(PathBuf::from(s));
+        let find = super::debug_keystore;
+        assert_eq!(find(p("/sdk"), p("/user"), p("/home")), p("/sdk/.android/debug.keystore"));
+        assert_eq!(find(None, p("/user"), p("/home")), p("/user/debug.keystore"));
+        assert_eq!(find(None, None, p("/home")), p("/home/.android/debug.keystore"));
+        assert_eq!(find(None, None, None), None);
+    }
+
+    #[test]
+    fn a_debuggable_release_manifest_is_refused() {
+        let ok = "<application android:debuggable=\"false\" android:label=\"a\">";
+        assert!(super::not_debuggable(ok).is_ok());
+        assert!(super::not_debuggable("<application android:debuggable=\"true\">").is_err());
+        assert!(super::not_debuggable("<application android:label=\"a\">").is_err());
     }
 }
