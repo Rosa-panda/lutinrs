@@ -7,32 +7,45 @@
 #![forbid(unsafe_code)]
 
 mod geometry;
-mod math;
-mod primitives;
-mod scene;
 mod glb;
-mod studio;
-mod png;
 mod import;
 mod json;
+mod math;
+mod png;
+mod primitives;
+mod scene;
 mod sdf;
 mod shape;
+mod studio;
 
 pub use geometry::{Bounds, BufferGeometry, GeometryError, GeometryReport};
-pub use math::{Color, Euler, Quaternion, Vector2, Vector3};
-pub use primitives::{BoxGeometry, CapsuleGeometry, CatmullRomCurve3, CircleGeometry, ConeGeometry, CylinderGeometry, DodecahedronGeometry, IcosahedronGeometry, LatheGeometry, OctahedronGeometry, PlaneGeometry, RingGeometry, RoundedBoxGeometry, SphereGeometry, TetrahedronGeometry, TorusGeometry, TorusKnotGeometry, TubeGeometry};
-pub use scene::{Group, InstancedMesh, Mesh, MeshPhysicalMaterial, MeshStandardMaterial, Node, Object3D, Scene};
 pub use glb::{export_glb, ExportError};
 pub use import::{import_glb, ImportError};
-pub use sdf::{Sdf, SdfError, FieldSample};
-pub use shape::{ExtrudeGeometry,ExtrudeOptions,Path,Shape};
-pub use studio::{inspect_studio, render_four_views, render_four_views_with_settings, render_studio, render_studio_with_settings, StudioError, StudioImage, StudioReport, StudioSettings, StudioView};
+pub use math::{Color, Euler, Quaternion, Vector2, Vector3};
+pub use primitives::{
+    BoxGeometry, CapsuleGeometry, CatmullRomCurve3, CircleGeometry, ConeGeometry, CylinderGeometry,
+    DodecahedronGeometry, IcosahedronGeometry, LatheGeometry, OctahedronGeometry, PlaneGeometry,
+    RingGeometry, RoundedBoxGeometry, SphereGeometry, TetrahedronGeometry, TorusGeometry,
+    TorusKnotGeometry, TubeGeometry,
+};
+pub use scene::{
+    Group, InstancedMesh, Mesh, MeshPhysicalMaterial, MeshStandardMaterial, Node, Object3D, Scene,
+};
+pub use sdf::{FieldSample, Sdf, SdfError};
+pub use shape::{ExtrudeGeometry, ExtrudeOptions, Path, Shape};
+pub use studio::{
+    inspect_studio, render_four_views, render_four_views_with_settings, render_studio,
+    render_studio_with_settings, StudioError, StudioImage, StudioReport, StudioSettings,
+    StudioView,
+};
 
 /// Reproducible integer-based random sequence (SplitMix64).
 #[derive(Clone, Debug)]
 pub struct SeededRandom(u64);
 impl SeededRandom {
-    pub const fn new(seed: u64) -> Self { Self(seed) }
+    pub const fn new(seed: u64) -> Self {
+        Self(seed)
+    }
     pub fn next_u64(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e3779b97f4a7c15);
         let mut z = self.0;

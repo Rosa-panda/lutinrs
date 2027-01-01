@@ -1,252 +1,638 @@
 //! Planar paths and closed linear extrusion, including simple polygon holes.
 //! Convex single contours additionally support an inset rounded bevel.
-use crate::{BufferGeometry,GeometryError,Vector2,Vector3};
-use std::{f32::consts::{FRAC_PI_2,TAU},ops::{Deref,DerefMut}};
+use crate::{BufferGeometry, GeometryError, Vector2, Vector3};
+use std::{
+    f32::consts::{FRAC_PI_2, TAU},
+    ops::{Deref, DerefMut},
+};
 
-#[derive(Clone,Debug,PartialEq)]
-enum Command{
-    Line(Vector2),Quadratic(Vector2,Vector2),Cubic(Vector2,Vector2,Vector2),
-    Arc{center:Vector2,radius:f32,start:f32,end:f32,clockwise:bool},
+#[derive(Clone, Debug, PartialEq)]
+enum Command {
+    Line(Vector2),
+    Quadratic(Vector2, Vector2),
+    Cubic(Vector2, Vector2, Vector2),
+    Arc {
+        center: Vector2,
+        radius: f32,
+        start: f32,
+        end: f32,
+        clockwise: bool,
+    },
 }
 /// One contour. `move_to` starts a new contour and discards the previous one;
 /// use a separate Path for each hole.
-#[derive(Clone,Debug,Default,PartialEq)]
-pub struct Path{start:Option<Vector2>,commands:Vec<Command>}
-fn add(a:Vector2,b:Vector2)->Vector2{Vector2::new(a.x+b.x,a.y+b.y)}
-fn sub(a:Vector2,b:Vector2)->Vector2{Vector2::new(a.x-b.x,a.y-b.y)}
-fn scale(a:Vector2,t:f32)->Vector2{Vector2::new(a.x*t,a.y*t)}
-fn lerp(a:Vector2,b:Vector2,t:f32)->Vector2{add(a,scale(sub(b,a),t))}
-fn cross(a:Vector2,b:Vector2)->f64{f64::from(a.x)*f64::from(b.y)-f64::from(a.y)*f64::from(b.x)}
-fn turn(a:Vector2,b:Vector2,c:Vector2)->f64{cross(sub(b,a),sub(c,a))}
-fn dot(a:Vector2,b:Vector2)->f32{a.x*b.x+a.y*b.y}
-fn normalize(a:Vector2)->Vector2{let n=a.x.hypot(a.y);if n>0.0{Vector2::new(a.x/n,a.y/n)}else{a}}
-impl Path{
-    pub fn new()->Self{Self::default()}
-    #[doc(alias="moveTo")]
-    pub fn move_to(&mut self,x:f32,y:f32)->&mut Self{self.start=Some(Vector2::new(x,y));self.commands.clear();self}
-    #[doc(alias="lineTo")]
-    pub fn line_to(&mut self,x:f32,y:f32)->&mut Self{self.commands.push(Command::Line(Vector2::new(x,y)));self}
-    #[doc(alias="quadraticCurveTo")]
-    pub fn quadratic_curve_to(&mut self,cx:f32,cy:f32,x:f32,y:f32)->&mut Self{
-        self.commands.push(Command::Quadratic(Vector2::new(cx,cy),Vector2::new(x,y)));self
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Path {
+    start: Option<Vector2>,
+    commands: Vec<Command>,
+}
+fn add(a: Vector2, b: Vector2) -> Vector2 {
+    Vector2::new(a.x + b.x, a.y + b.y)
+}
+fn sub(a: Vector2, b: Vector2) -> Vector2 {
+    Vector2::new(a.x - b.x, a.y - b.y)
+}
+fn scale(a: Vector2, t: f32) -> Vector2 {
+    Vector2::new(a.x * t, a.y * t)
+}
+fn lerp(a: Vector2, b: Vector2, t: f32) -> Vector2 {
+    add(a, scale(sub(b, a), t))
+}
+fn cross(a: Vector2, b: Vector2) -> f64 {
+    f64::from(a.x) * f64::from(b.y) - f64::from(a.y) * f64::from(b.x)
+}
+fn turn(a: Vector2, b: Vector2, c: Vector2) -> f64 {
+    cross(sub(b, a), sub(c, a))
+}
+fn dot(a: Vector2, b: Vector2) -> f32 {
+    a.x * b.x + a.y * b.y
+}
+fn normalize(a: Vector2) -> Vector2 {
+    let n = a.x.hypot(a.y);
+    if n > 0.0 {
+        Vector2::new(a.x / n, a.y / n)
+    } else {
+        a
     }
-    #[doc(alias="bezierCurveTo")]
-    pub fn bezier_curve_to(&mut self,cx1:f32,cy1:f32,cx2:f32,cy2:f32,x:f32,y:f32)->&mut Self{
-        self.commands.push(Command::Cubic(Vector2::new(cx1,cy1),Vector2::new(cx2,cy2),Vector2::new(x,y)));self
+}
+impl Path {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    #[doc(alias = "moveTo")]
+    pub fn move_to(&mut self, x: f32, y: f32) -> &mut Self {
+        self.start = Some(Vector2::new(x, y));
+        self.commands.clear();
+        self
+    }
+    #[doc(alias = "lineTo")]
+    pub fn line_to(&mut self, x: f32, y: f32) -> &mut Self {
+        self.commands.push(Command::Line(Vector2::new(x, y)));
+        self
+    }
+    #[doc(alias = "quadraticCurveTo")]
+    pub fn quadratic_curve_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) -> &mut Self {
+        self.commands
+            .push(Command::Quadratic(Vector2::new(cx, cy), Vector2::new(x, y)));
+        self
+    }
+    #[doc(alias = "bezierCurveTo")]
+    pub fn bezier_curve_to(
+        &mut self,
+        cx1: f32,
+        cy1: f32,
+        cx2: f32,
+        cy2: f32,
+        x: f32,
+        y: f32,
+    ) -> &mut Self {
+        self.commands.push(Command::Cubic(
+            Vector2::new(cx1, cy1),
+            Vector2::new(cx2, cy2),
+            Vector2::new(x, y),
+        ));
+        self
     }
     /// Circular path segment with absolute center and angles in radians.
     /// Joins to the preceding endpoint by a line if needed.
-    pub fn absarc(&mut self,x:f32,y:f32,radius:f32,start:f32,end:f32,clockwise:bool)->&mut Self{
-        self.commands.push(Command::Arc{center:Vector2::new(x,y),radius,start,end,clockwise});self
+    pub fn absarc(
+        &mut self,
+        x: f32,
+        y: f32,
+        radius: f32,
+        start: f32,
+        end: f32,
+        clockwise: bool,
+    ) -> &mut Self {
+        self.commands.push(Command::Arc {
+            center: Vector2::new(x, y),
+            radius,
+            start,
+            end,
+            clockwise,
+        });
+        self
     }
     /// Close the contour explicitly; extrusion also closes an open path.
-    #[doc(alias="closePath")]
-    pub fn close_path(&mut self)->&mut Self{
-        if let Some(p)=self.start{self.commands.push(Command::Line(p));}self
+    #[doc(alias = "closePath")]
+    pub fn close_path(&mut self) -> &mut Self {
+        if let Some(p) = self.start {
+            self.commands.push(Command::Line(p));
+        }
+        self
     }
-    #[doc(alias="getPoints")]
-    pub fn get_points(&self,divisions:usize)->Result<Vec<Vector2>,GeometryError>{
-        if !(1..=256).contains(&divisions)||self.commands.len()>4096{return Err(GeometryError::InvalidParameter);}
-        let mut points=Vec::new();let mut p=self.start.unwrap_or_default();
+    #[doc(alias = "getPoints")]
+    pub fn get_points(&self, divisions: usize) -> Result<Vec<Vector2>, GeometryError> {
+        if !(1..=256).contains(&divisions) || self.commands.len() > 4096 {
+            return Err(GeometryError::InvalidParameter);
+        }
+        let mut points = Vec::new();
+        let mut p = self.start.unwrap_or_default();
         points.push(p);
-        for c in &self.commands{
-            match *c{
-                Command::Line(q)=>{points.push(q);p=q;}
-                Command::Quadratic(c,q)=>{
-                    for i in 1..=divisions{let t=i as f32/divisions as f32;points.push(if i==divisions{q}else{lerp(lerp(p,c,t),lerp(c,q,t),t)});}p=q;
+        for c in &self.commands {
+            match *c {
+                Command::Line(q) => {
+                    points.push(q);
+                    p = q;
                 }
-                Command::Cubic(a,b,q)=>{
-                    for i in 1..=divisions{
-                        let t=i as f32/divisions as f32;
-                        points.push(if i==divisions{q}else{lerp(lerp(lerp(p,a,t),lerp(a,b,t),t),lerp(lerp(a,b,t),lerp(b,q,t),t),t)});
-                    }p=q;
+                Command::Quadratic(c, q) => {
+                    for i in 1..=divisions {
+                        let t = i as f32 / divisions as f32;
+                        points.push(if i == divisions {
+                            q
+                        } else {
+                            lerp(lerp(p, c, t), lerp(c, q, t), t)
+                        });
+                    }
+                    p = q;
                 }
-                Command::Arc{center,radius,start,end,clockwise}=>{
-                    if !center.is_finite()||!radius.is_finite()||radius<=0.0||!start.is_finite()||!end.is_finite(){return Err(GeometryError::InvalidParameter);}
-                    let raw=end-start;
-                    if !raw.is_finite(){return Err(GeometryError::NonFinite);}
-                    let full=raw.abs()>=TAU-1e-6;
-                    let delta=if full{if clockwise{-TAU}else{TAU}}else if clockwise{-(-raw).rem_euclid(TAU)}else{raw.rem_euclid(TAU)};
-                    let n=((divisions as f32*2.0*(delta.abs()/TAU)).ceil()as usize).max(1);
-                    let begin=Vector2::new(center.x+radius*start.cos(),center.y+radius*start.sin());
-                    if points.len()==1&&self.start.is_none(){points[0]=begin;}else if p!=begin{points.push(begin);}
-                    for i in 1..=n{
-                        let angle=start+delta*i as f32/n as f32;
-                        p=if full&&i==n{begin}else{Vector2::new(center.x+radius*angle.cos(),center.y+radius*angle.sin())};
+                Command::Cubic(a, b, q) => {
+                    for i in 1..=divisions {
+                        let t = i as f32 / divisions as f32;
+                        points.push(if i == divisions {
+                            q
+                        } else {
+                            lerp(
+                                lerp(lerp(p, a, t), lerp(a, b, t), t),
+                                lerp(lerp(a, b, t), lerp(b, q, t), t),
+                                t,
+                            )
+                        });
+                    }
+                    p = q;
+                }
+                Command::Arc {
+                    center,
+                    radius,
+                    start,
+                    end,
+                    clockwise,
+                } => {
+                    if !center.is_finite()
+                        || !radius.is_finite()
+                        || radius <= 0.0
+                        || !start.is_finite()
+                        || !end.is_finite()
+                    {
+                        return Err(GeometryError::InvalidParameter);
+                    }
+                    let raw = end - start;
+                    if !raw.is_finite() {
+                        return Err(GeometryError::NonFinite);
+                    }
+                    let full = raw.abs() >= TAU - 1e-6;
+                    let delta = if full {
+                        if clockwise {
+                            -TAU
+                        } else {
+                            TAU
+                        }
+                    } else if clockwise {
+                        -(-raw).rem_euclid(TAU)
+                    } else {
+                        raw.rem_euclid(TAU)
+                    };
+                    let n = ((divisions as f32 * 2.0 * (delta.abs() / TAU)).ceil() as usize).max(1);
+                    let begin = Vector2::new(
+                        center.x + radius * start.cos(),
+                        center.y + radius * start.sin(),
+                    );
+                    if points.len() == 1 && self.start.is_none() {
+                        points[0] = begin;
+                    } else if p != begin {
+                        points.push(begin);
+                    }
+                    for i in 1..=n {
+                        let angle = start + delta * i as f32 / n as f32;
+                        p = if full && i == n {
+                            begin
+                        } else {
+                            Vector2::new(
+                                center.x + radius * angle.cos(),
+                                center.y + radius * angle.sin(),
+                            )
+                        };
                         points.push(p);
                     }
                 }
             }
-            if points.len()>4096{return Err(GeometryError::TooManyVertices);}
+            if points.len() > 4096 {
+                return Err(GeometryError::TooManyVertices);
+            }
         }
-        if points.iter().any(|p|!p.is_finite()){return Err(GeometryError::NonFinite);}
+        if points.iter().any(|p| !p.is_finite()) {
+            return Err(GeometryError::NonFinite);
+        }
         Ok(points)
     }
 }
-#[derive(Clone,Debug,Default,PartialEq)]
-pub struct Shape{pub contour:Path,pub holes:Vec<Path>}
-impl Shape{pub fn new()->Self{Self::default()}}
-impl Deref for Shape{type Target=Path;fn deref(&self)->&Path{&self.contour}}
-impl DerefMut for Shape{fn deref_mut(&mut self)->&mut Path{&mut self.contour}}
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Shape {
+    pub contour: Path,
+    pub holes: Vec<Path>,
+}
+impl Shape {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+impl Deref for Shape {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.contour
+    }
+}
+impl DerefMut for Shape {
+    fn deref_mut(&mut self) -> &mut Path {
+        &mut self.contour
+    }
+}
 
-fn area(points:&[Vector2])->f64{points.iter().enumerate().map(|(i,&p)|cross(p,points[(i+1)%points.len()])).sum::<f64>()*0.5}
-fn on_segment(a:Vector2,b:Vector2,p:Vector2)->bool{
-    turn(a,b,p).abs()<=1e-10&&p.x>=a.x.min(b.x)&&p.x<=a.x.max(b.x)&&p.y>=a.y.min(b.y)&&p.y<=a.y.max(b.y)
+fn area(points: &[Vector2]) -> f64 {
+    points
+        .iter()
+        .enumerate()
+        .map(|(i, &p)| cross(p, points[(i + 1) % points.len()]))
+        .sum::<f64>()
+        * 0.5
 }
-fn intersects(a:Vector2,b:Vector2,c:Vector2,d:Vector2)->bool{
-    let (u,v,w,x)=(turn(a,b,c),turn(a,b,d),turn(c,d,a),turn(c,d,b));
-    (u.signum()!=v.signum()&&w.signum()!=x.signum()&&u!=0.0&&v!=0.0&&w!=0.0&&x!=0.0)||on_segment(a,b,c)||on_segment(a,b,d)||on_segment(c,d,a)||on_segment(c,d,b)
+fn on_segment(a: Vector2, b: Vector2, p: Vector2) -> bool {
+    turn(a, b, p).abs() <= 1e-10
+        && p.x >= a.x.min(b.x)
+        && p.x <= a.x.max(b.x)
+        && p.y >= a.y.min(b.y)
+        && p.y <= a.y.max(b.y)
 }
-fn inside(p:Vector2,ring:&[Vector2])->bool{
-    let mut inside=false;
-    for (i,&a) in ring.iter().enumerate(){
-        let b=ring[(i+1)%ring.len()];
-        if on_segment(a,b,p){return false;}
-        if (a.y>p.y)!=(b.y>p.y)&&f64::from(p.x)<(f64::from(b.x)-f64::from(a.x))*(f64::from(p.y)-f64::from(a.y))/(f64::from(b.y)-f64::from(a.y))+f64::from(a.x){inside = !inside;}
-    }inside
+fn intersects(a: Vector2, b: Vector2, c: Vector2, d: Vector2) -> bool {
+    let (u, v, w, x) = (turn(a, b, c), turn(a, b, d), turn(c, d, a), turn(c, d, b));
+    (u.signum() != v.signum()
+        && w.signum() != x.signum()
+        && u != 0.0
+        && v != 0.0
+        && w != 0.0
+        && x != 0.0)
+        || on_segment(a, b, c)
+        || on_segment(a, b, d)
+        || on_segment(c, d, a)
+        || on_segment(c, d, b)
 }
-fn normalize_ring(mut p:Vec<Vector2>,ccw:bool)->Result<Vec<Vector2>,GeometryError>{
-    p.dedup();if p.first()==p.last(){p.pop();}
+fn inside(p: Vector2, ring: &[Vector2]) -> bool {
+    let mut inside = false;
+    for (i, &a) in ring.iter().enumerate() {
+        let b = ring[(i + 1) % ring.len()];
+        if on_segment(a, b, p) {
+            return false;
+        }
+        if (a.y > p.y) != (b.y > p.y)
+            && f64::from(p.x)
+                < (f64::from(b.x) - f64::from(a.x)) * (f64::from(p.y) - f64::from(a.y))
+                    / (f64::from(b.y) - f64::from(a.y))
+                    + f64::from(a.x)
+        {
+            inside = !inside;
+        }
+    }
+    inside
+}
+fn normalize_ring(mut p: Vec<Vector2>, ccw: bool) -> Result<Vec<Vector2>, GeometryError> {
+    p.dedup();
+    if p.first() == p.last() {
+        p.pop();
+    }
     // Remove true collinear intermediate points to stabilize the cap triangulator.
-    loop{
-        if p.len()<3{return Err(GeometryError::InvalidParameter);}
-        let mut remove=None;
-        for i in 0..p.len(){
-            let a=p[(i+p.len()-1)%p.len()];let b=p[i];let c=p[(i+1)%p.len()];
-            if turn(a,b,c).abs()<=1e-10&&on_segment(a,c,b){remove=Some(i);break;}
+    loop {
+        if p.len() < 3 {
+            return Err(GeometryError::InvalidParameter);
         }
-        if let Some(i)=remove{p.remove(i);}else{break;}
+        let mut remove = None;
+        for i in 0..p.len() {
+            let a = p[(i + p.len() - 1) % p.len()];
+            let b = p[i];
+            let c = p[(i + 1) % p.len()];
+            if turn(a, b, c).abs() <= 1e-10 && on_segment(a, c, b) {
+                remove = Some(i);
+                break;
+            }
+        }
+        if let Some(i) = remove {
+            p.remove(i);
+        } else {
+            break;
+        }
     }
-    for i in 0..p.len(){for j in i+1..p.len(){
-        if j==i+1||(i==0&&j==p.len()-1){continue;}
-        if intersects(p[i],p[(i+1)%p.len()],p[j],p[(j+1)%p.len()]){return Err(GeometryError::InvalidParameter);}
-    }}
-    let a=area(&p);if a.abs()<1e-10{return Err(GeometryError::InvalidParameter);}
-    if (a>0.0)!=ccw{p.reverse();}Ok(p)
-}
-fn no_ring_crossing(a:&[Vector2],b:&[Vector2])->bool{
-    !a.iter().enumerate().any(|(i,&p)|b.iter().enumerate().any(|(j,&q)|intersects(p,a[(i+1)%a.len()],q,b[(j+1)%b.len()])))
-}
-fn bridge_holes(rings:&[Vec<Vector2>],points:&[Vector2],starts:&[usize])->Result<Vec<usize>,GeometryError>{
-    let mut polygon:Vec<usize>=(0..rings[0].len()).collect();
-    let mut bridges:Vec<(Vector2,Vector2)>=Vec::new();
-    for (ri,hole) in rings.iter().enumerate().skip(1){
-        let h=hole.iter().enumerate().max_by(|(_,a),(_,b)|a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y))).expect("nonempty").0;
-        let hp=hole[h];
-        let mut best=None;
-        for (pos,&oi) in polygon.iter().enumerate(){
-            let op=points[oi];
-            if op==hp{continue;}
-            let mid=lerp(op,hp,0.5);
-            if !inside(mid,&rings[0])||rings.iter().skip(1).any(|r|inside(mid,r)){continue;}
-            let blocked=rings.iter().any(|r|r.iter().enumerate().any(|(i,&a)|{
-                let b=r[(i+1)%r.len()];
-                if a==op||b==op||a==hp||b==hp{false}else{intersects(op,hp,a,b)}
-            }))||bridges.iter().any(|&(a,b)|a!=op&&b!=op&&intersects(op,hp,a,b));
-            if blocked{continue;}
-            let d=dot(sub(op,hp),sub(op,hp));
-            if best.is_none_or(|(_,old)|d<old){best=Some((pos,d));}
+    for i in 0..p.len() {
+        for j in i + 1..p.len() {
+            if j == i + 1 || (i == 0 && j == p.len() - 1) {
+                continue;
+            }
+            if intersects(p[i], p[(i + 1) % p.len()], p[j], p[(j + 1) % p.len()]) {
+                return Err(GeometryError::InvalidParameter);
+            }
         }
-        let (pos,_)=best.ok_or(GeometryError::InvalidParameter)?;
-        let anchor=polygon[pos];let start=starts[ri];
-        let mut insert=Vec::with_capacity(hole.len()+2);
-        for i in 0..=hole.len(){insert.push(start+(h+i)%hole.len());}
+    }
+    let a = area(&p);
+    if a.abs() < 1e-10 {
+        return Err(GeometryError::InvalidParameter);
+    }
+    if (a > 0.0) != ccw {
+        p.reverse();
+    }
+    Ok(p)
+}
+fn no_ring_crossing(a: &[Vector2], b: &[Vector2]) -> bool {
+    !a.iter().enumerate().any(|(i, &p)| {
+        b.iter()
+            .enumerate()
+            .any(|(j, &q)| intersects(p, a[(i + 1) % a.len()], q, b[(j + 1) % b.len()]))
+    })
+}
+fn bridge_holes(
+    rings: &[Vec<Vector2>],
+    points: &[Vector2],
+    starts: &[usize],
+) -> Result<Vec<usize>, GeometryError> {
+    let mut polygon: Vec<usize> = (0..rings[0].len()).collect();
+    let mut bridges: Vec<(Vector2, Vector2)> = Vec::new();
+    for (ri, hole) in rings.iter().enumerate().skip(1) {
+        let h = hole
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)))
+            .expect("nonempty")
+            .0;
+        let hp = hole[h];
+        let mut best = None;
+        for (pos, &oi) in polygon.iter().enumerate() {
+            let op = points[oi];
+            if op == hp {
+                continue;
+            }
+            let mid = lerp(op, hp, 0.5);
+            if !inside(mid, &rings[0]) || rings.iter().skip(1).any(|r| inside(mid, r)) {
+                continue;
+            }
+            let blocked = rings.iter().any(|r| {
+                r.iter().enumerate().any(|(i, &a)| {
+                    let b = r[(i + 1) % r.len()];
+                    if a == op || b == op || a == hp || b == hp {
+                        false
+                    } else {
+                        intersects(op, hp, a, b)
+                    }
+                })
+            }) || bridges
+                .iter()
+                .any(|&(a, b)| a != op && b != op && intersects(op, hp, a, b));
+            if blocked {
+                continue;
+            }
+            let d = dot(sub(op, hp), sub(op, hp));
+            if best.is_none_or(|(_, old)| d < old) {
+                best = Some((pos, d));
+            }
+        }
+        let (pos, _) = best.ok_or(GeometryError::InvalidParameter)?;
+        let anchor = polygon[pos];
+        let start = starts[ri];
+        let mut insert = Vec::with_capacity(hole.len() + 2);
+        for i in 0..=hole.len() {
+            insert.push(start + (h + i) % hole.len());
+        }
         insert.push(anchor);
-        polygon.splice(pos+1..pos+1,insert);
-        bridges.push((points[anchor],hp));
-    }Ok(polygon)
-}
-fn triangulate(points:&[Vector2],mut polygon:Vec<usize>)->Result<Vec<[usize;3]>,GeometryError>{
-    let mut triangles=Vec::new();
-    while polygon.len()>3{
-        let n=polygon.len();let mut ear=None;
-        for i in 0..n{
-            let ia=polygon[(i+n-1)%n];let ib=polygon[i];let ic=polygon[(i+1)%n];
-            let (a,b,c)=(points[ia],points[ib],points[ic]);
-            if turn(a,b,c)<=1e-10{continue;}
-            let blocked=polygon.iter().any(|&j|{
-                let p=points[j];
-                p!=a&&p!=b&&p!=c&&turn(a,b,p)>=-1e-10&&turn(b,c,p)>=-1e-10&&turn(c,a,p)>=-1e-10
-            });
-            if !blocked{ear=Some((i,[ia,ib,ic]));break;}
-        }
-        let (i,tri)=ear.ok_or(GeometryError::InvalidParameter)?;
-        triangles.push(tri);polygon.remove(i);
+        polygon.splice(pos + 1..pos + 1, insert);
+        bridges.push((points[anchor], hp));
     }
-    let tri=[polygon[0],polygon[1],polygon[2]];
-    if turn(points[tri[0]],points[tri[1]],points[tri[2]])<=1e-10{return Err(GeometryError::InvalidParameter);}
-    triangles.push(tri);Ok(triangles)
+    Ok(polygon)
+}
+fn triangulate(
+    points: &[Vector2],
+    mut polygon: Vec<usize>,
+) -> Result<Vec<[usize; 3]>, GeometryError> {
+    let mut triangles = Vec::new();
+    while polygon.len() > 3 {
+        let n = polygon.len();
+        let mut ear = None;
+        for i in 0..n {
+            let ia = polygon[(i + n - 1) % n];
+            let ib = polygon[i];
+            let ic = polygon[(i + 1) % n];
+            let (a, b, c) = (points[ia], points[ib], points[ic]);
+            if turn(a, b, c) <= 1e-10 {
+                continue;
+            }
+            let blocked = polygon.iter().any(|&j| {
+                let p = points[j];
+                p != a
+                    && p != b
+                    && p != c
+                    && turn(a, b, p) >= -1e-10
+                    && turn(b, c, p) >= -1e-10
+                    && turn(c, a, p) >= -1e-10
+            });
+            if !blocked {
+                ear = Some((i, [ia, ib, ic]));
+                break;
+            }
+        }
+        let (i, tri) = ear.ok_or(GeometryError::InvalidParameter)?;
+        triangles.push(tri);
+        polygon.remove(i);
+    }
+    let tri = [polygon[0], polygon[1], polygon[2]];
+    if turn(points[tri[0]], points[tri[1]], points[tri[2]]) <= 1e-10 {
+        return Err(GeometryError::InvalidParameter);
+    }
+    triangles.push(tri);
+    Ok(triangles)
 }
 
-#[derive(Clone,Copy,Debug,PartialEq)]
-pub struct ExtrudeOptions{
-    pub depth:f32,pub curve_segments:usize,pub bevel_enabled:bool,
-    pub bevel_size:f32,pub bevel_thickness:f32,pub bevel_segments:usize,
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExtrudeOptions {
+    pub depth: f32,
+    pub curve_segments: usize,
+    pub bevel_enabled: bool,
+    pub bevel_size: f32,
+    pub bevel_thickness: f32,
+    pub bevel_segments: usize,
 }
-impl Default for ExtrudeOptions{fn default()->Self{Self{depth:1.0,curve_segments:12,bevel_enabled:false,bevel_size:0.1,bevel_thickness:0.1,bevel_segments:3}}}
-#[derive(Clone,Debug,PartialEq)]
+impl Default for ExtrudeOptions {
+    fn default() -> Self {
+        Self {
+            depth: 1.0,
+            curve_segments: 12,
+            bevel_enabled: false,
+            bevel_size: 0.1,
+            bevel_thickness: 0.1,
+            bevel_segments: 3,
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq)]
 pub struct ExtrudeGeometry(BufferGeometry);
-impl Deref for ExtrudeGeometry{type Target=BufferGeometry;fn deref(&self)->&BufferGeometry{&self.0}}
-impl DerefMut for ExtrudeGeometry{fn deref_mut(&mut self)->&mut BufferGeometry{&mut self.0}}
-impl From<ExtrudeGeometry> for BufferGeometry{fn from(g:ExtrudeGeometry)->Self{g.0}}
-impl ExtrudeGeometry{
+impl Deref for ExtrudeGeometry {
+    type Target = BufferGeometry;
+    fn deref(&self) -> &BufferGeometry {
+        &self.0
+    }
+}
+impl DerefMut for ExtrudeGeometry {
+    fn deref_mut(&mut self) -> &mut BufferGeometry {
+        &mut self.0
+    }
+}
+impl From<ExtrudeGeometry> for BufferGeometry {
+    fn from(g: ExtrudeGeometry) -> Self {
+        g.0
+    }
+}
+impl ExtrudeGeometry {
     /// Straight XY contour extrusion along +Z. Simple non-touching holes are
     /// supported without bevel. Bevel is an inset fillet for a convex single
     /// contour, preserving outer dimensions. Unlike Three.js, bevel defaults off.
-    pub fn new(shape:&Shape,options:ExtrudeOptions)->Self{Self::try_new(shape,options).expect("valid extrusion")}
-    pub fn try_new(shape:&Shape,opt:ExtrudeOptions)->Result<Self,GeometryError>{
-        if !opt.depth.is_finite()||opt.depth<=0.0||shape.holes.len()>32{return Err(GeometryError::InvalidParameter);}
-        let mut rings=vec![normalize_ring(shape.get_points(opt.curve_segments)?,true)?];
-        for hole in &shape.holes{
-            let ring=normalize_ring(hole.get_points(opt.curve_segments)?,false)?;
-            if !inside(ring[0],&rings[0])||!no_ring_crossing(&ring,&rings[0])||rings.iter().skip(1).any(|r|!no_ring_crossing(&ring,r)||inside(ring[0],r)||inside(r[0],&ring)){return Err(GeometryError::InvalidParameter);}
+    pub fn new(shape: &Shape, options: ExtrudeOptions) -> Self {
+        Self::try_new(shape, options).expect("valid extrusion")
+    }
+    pub fn try_new(shape: &Shape, opt: ExtrudeOptions) -> Result<Self, GeometryError> {
+        if !opt.depth.is_finite() || opt.depth <= 0.0 || shape.holes.len() > 32 {
+            return Err(GeometryError::InvalidParameter);
+        }
+        let mut rings = vec![normalize_ring(shape.get_points(opt.curve_segments)?, true)?];
+        for hole in &shape.holes {
+            let ring = normalize_ring(hole.get_points(opt.curve_segments)?, false)?;
+            if !inside(ring[0], &rings[0])
+                || !no_ring_crossing(&ring, &rings[0])
+                || rings.iter().skip(1).any(|r| {
+                    !no_ring_crossing(&ring, r) || inside(ring[0], r) || inside(r[0], &ring)
+                })
+            {
+                return Err(GeometryError::InvalidParameter);
+            }
             rings.push(ring);
         }
-        let mut points=Vec::new();let mut starts=Vec::new();
-        for ring in &rings{starts.push(points.len());points.extend(ring);}
-        if points.len()>4096{return Err(GeometryError::TooManyVertices);}
-        let cap=triangulate(&points,bridge_holes(&rings,&points,&starts)?)?;
-        let mut offsets=vec![Vector2::default();points.len()];
-        let mut layers=vec![(0.0,0.0),(opt.depth,0.0)];
-        if opt.bevel_enabled{
-            if rings.len()!=1||!opt.bevel_size.is_finite()||opt.bevel_size<=0.0||!opt.bevel_thickness.is_finite()||opt.bevel_thickness<=0.0||opt.bevel_thickness*2.0>=opt.depth||!(1..=64).contains(&opt.bevel_segments){return Err(GeometryError::InvalidParameter);}
-            let n=points.len();
-            for i in 0..n{
-                let a=points[(i+n-1)%n];let b=points[i];let c=points[(i+1)%n];
-                if turn(a,b,c)<=1e-10{return Err(GeometryError::InvalidParameter);}
-                let e=normalize(sub(b,a));let f=normalize(sub(c,b));
-                let n0=Vector2::new(-e.y,e.x);let n1=Vector2::new(-f.y,f.x);
-                offsets[i]=scale(add(n0,n1),opt.bevel_size/(1.0+dot(n0,n1)));
+        let mut points = Vec::new();
+        let mut starts = Vec::new();
+        for ring in &rings {
+            starts.push(points.len());
+            points.extend(ring);
+        }
+        if points.len() > 4096 {
+            return Err(GeometryError::TooManyVertices);
+        }
+        let cap = triangulate(&points, bridge_holes(&rings, &points, &starts)?)?;
+        let mut offsets = vec![Vector2::default(); points.len()];
+        let mut layers = vec![(0.0, 0.0), (opt.depth, 0.0)];
+        if opt.bevel_enabled {
+            if rings.len() != 1
+                || !opt.bevel_size.is_finite()
+                || opt.bevel_size <= 0.0
+                || !opt.bevel_thickness.is_finite()
+                || opt.bevel_thickness <= 0.0
+                || opt.bevel_thickness * 2.0 >= opt.depth
+                || !(1..=64).contains(&opt.bevel_segments)
+            {
+                return Err(GeometryError::InvalidParameter);
             }
-            let inset:Vec<_>=points.iter().zip(&offsets).map(|(&p,&o)|add(p,o)).collect();
-            if area(&inset)<=1e-10||inset.iter().any(|&p|!inside(p,&points))||inset.iter().enumerate().any(|(i,&p)|dot(sub(inset[(i+1)%n],p),sub(points[(i+1)%n],points[i]))<=0.0){return Err(GeometryError::InvalidParameter);}
+            let n = points.len();
+            for i in 0..n {
+                let a = points[(i + n - 1) % n];
+                let b = points[i];
+                let c = points[(i + 1) % n];
+                if turn(a, b, c) <= 1e-10 {
+                    return Err(GeometryError::InvalidParameter);
+                }
+                let e = normalize(sub(b, a));
+                let f = normalize(sub(c, b));
+                let n0 = Vector2::new(-e.y, e.x);
+                let n1 = Vector2::new(-f.y, f.x);
+                offsets[i] = scale(add(n0, n1), opt.bevel_size / (1.0 + dot(n0, n1)));
+            }
+            let inset: Vec<_> = points
+                .iter()
+                .zip(&offsets)
+                .map(|(&p, &o)| add(p, o))
+                .collect();
+            if area(&inset) <= 1e-10
+                || inset.iter().any(|&p| !inside(p, &points))
+                || inset.iter().enumerate().any(|(i, &p)| {
+                    dot(
+                        sub(inset[(i + 1) % n], p),
+                        sub(points[(i + 1) % n], points[i]),
+                    ) <= 0.0
+                })
+            {
+                return Err(GeometryError::InvalidParameter);
+            }
             layers.clear();
-            for i in 0..=opt.bevel_segments{
-                let t=i as f32/opt.bevel_segments as f32*FRAC_PI_2;
-                let (z,inset)=if i==0{(0.0,1.0)}else if i==opt.bevel_segments{(opt.bevel_thickness,0.0)}else{(opt.bevel_thickness*(1.0-t.cos()),1.0-t.sin())};
-                layers.push((z,inset));
+            for i in 0..=opt.bevel_segments {
+                let t = i as f32 / opt.bevel_segments as f32 * FRAC_PI_2;
+                let (z, inset) = if i == 0 {
+                    (0.0, 1.0)
+                } else if i == opt.bevel_segments {
+                    (opt.bevel_thickness, 0.0)
+                } else {
+                    (opt.bevel_thickness * (1.0 - t.cos()), 1.0 - t.sin())
+                };
+                layers.push((z, inset));
             }
-            let top:Vec<_>=layers.iter().rev().map(|&(z,inset)|(opt.depth-z,inset)).collect();layers.extend(top);
+            let top: Vec<_> = layers
+                .iter()
+                .rev()
+                .map(|&(z, inset)| (opt.depth - z, inset))
+                .collect();
+            layers.extend(top);
         }
-        let n=points.len();
-        if n*(layers.len()+2)>1_000_000{return Err(GeometryError::TooManyVertices);}
-        let mut g=BufferGeometry::new();
-        let at=|i:usize,layer:(f32,f32)|{let p=add(points[i],scale(offsets[i],layer.1));Vector3::new(p.x,p.y,layer.0)};
+        let n = points.len();
+        if n * (layers.len() + 2) > 1_000_000 {
+            return Err(GeometryError::TooManyVertices);
+        }
+        let mut g = BufferGeometry::new();
+        let at = |i: usize, layer: (f32, f32)| {
+            let p = add(points[i], scale(offsets[i], layer.1));
+            Vector3::new(p.x, p.y, layer.0)
+        };
         // Cap vertices are intentionally separate to keep flat normals.
-        for layer in [layers[0],*layers.last().expect("layers")]{
-            for i in 0..n{let p=at(i,layer);g.positions.push(p);g.uvs.push(Vector2::new(p.x,p.y));}
+        for layer in [layers[0], *layers.last().expect("layers")] {
+            for i in 0..n {
+                let p = at(i, layer);
+                g.positions.push(p);
+                g.uvs.push(Vector2::new(p.x, p.y));
+            }
         }
-        for &[a,b,c] in &cap{g.indices.extend([a as u32,c as u32,b as u32,(a+n)as u32,(b+n)as u32,(c+n)as u32]);}
-        let base=2*n;
-        for (j,&layer) in layers.iter().enumerate(){
-            for i in 0..n{g.positions.push(at(i,layer));g.uvs.push(Vector2::new(i as f32/n as f32,j as f32/(layers.len()-1)as f32));}
+        for &[a, b, c] in &cap {
+            g.indices.extend([
+                a as u32,
+                c as u32,
+                b as u32,
+                (a + n) as u32,
+                (b + n) as u32,
+                (c + n) as u32,
+            ]);
         }
-        for j in 0..layers.len()-1{for (r,&start) in rings.iter().zip(&starts){for i in 0..r.len(){
-            let a=(base+j*n+start+i)as u32;let b=(base+j*n+start+(i+1)%r.len())as u32;
-            let c=b+n as u32;let d=a+n as u32;g.indices.extend([a,b,d,b,c,d]);
-        }}}
+        let base = 2 * n;
+        for (j, &layer) in layers.iter().enumerate() {
+            for i in 0..n {
+                g.positions.push(at(i, layer));
+                g.uvs.push(Vector2::new(
+                    i as f32 / n as f32,
+                    j as f32 / (layers.len() - 1) as f32,
+                ));
+            }
+        }
+        for j in 0..layers.len() - 1 {
+            for (r, &start) in rings.iter().zip(&starts) {
+                for i in 0..r.len() {
+                    let a = (base + j * n + start + i) as u32;
+                    let b = (base + j * n + start + (i + 1) % r.len()) as u32;
+                    let c = b + n as u32;
+                    let d = a + n as u32;
+                    g.indices.extend([a, b, d, b, c, d]);
+                }
+            }
+        }
         g.compute_vertex_normals()?;
-        if !g.topology_report()?.is_closed(){return Err(GeometryError::InvalidParameter);}
+        if !g.topology_report()?.is_closed() {
+            return Err(GeometryError::InvalidParameter);
+        }
         Ok(Self(g))
     }
 }

@@ -10,23 +10,38 @@ pub struct Object3D {
     pub scale: Vector3,
 }
 impl Default for Object3D {
-    fn default() -> Self { Self { name: String::new(), position: Vector3::ZERO, rotation: Euler::default(), scale: Vector3::ONE } }
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            position: Vector3::ZERO,
+            rotation: Euler::default(),
+            scale: Vector3::ONE,
+        }
+    }
 }
-impl Object3D { pub fn new() -> Self { Self::default() } }
+impl Object3D {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
 
 /// Metallic-roughness material data. The name is retained verbatim on GLB export.
 /// Colors are linear; `opacity` is encoded as BLEND only when transparent is true.
 /// Metallic-roughness material plus clearcoat. Uses the same underlying
 /// scene material storage so GPU and GLB consumers have one data model.
-#[derive(Clone,Debug,Default,PartialEq)]
-pub struct MeshPhysicalMaterial{
-    pub base:MeshStandardMaterial,
-    pub clearcoat:f32,
-    pub clearcoat_roughness:f32,
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MeshPhysicalMaterial {
+    pub base: MeshStandardMaterial,
+    pub clearcoat: f32,
+    pub clearcoat_roughness: f32,
 }
-impl From<MeshPhysicalMaterial> for MeshStandardMaterial{
-    fn from(value:MeshPhysicalMaterial)->Self{
-        Self{clearcoat:value.clearcoat,clearcoat_roughness:value.clearcoat_roughness,..value.base}
+impl From<MeshPhysicalMaterial> for MeshStandardMaterial {
+    fn from(value: MeshPhysicalMaterial) -> Self {
+        Self {
+            clearcoat: value.clearcoat,
+            clearcoat_roughness: value.clearcoat_roughness,
+            ..value.base
+        }
     }
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -42,16 +57,28 @@ pub struct MeshStandardMaterial {
     pub double_sided: bool,
     pub vertex_colors: bool,
     /// Optional clearcoat layer; the physical-material wrapper sets these.
-    pub clearcoat:f32,
-    pub clearcoat_roughness:f32,
+    pub clearcoat: f32,
+    pub clearcoat_roughness: f32,
     /// Use geometric face normals instead of interpolated vertex normals.
-    pub flat_shading:bool,
+    pub flat_shading: bool,
 }
 impl Default for MeshStandardMaterial {
     fn default() -> Self {
-        Self { name: String::new(), color: Color::WHITE, roughness: 1.0, metalness: 0.0,
-            emissive: Color::BLACK, emissive_intensity: 1.0, opacity: 1.0, transparent: false, double_sided: false, vertex_colors: false,
-            clearcoat:0.0,clearcoat_roughness:0.0,flat_shading:false }
+        Self {
+            name: String::new(),
+            color: Color::WHITE,
+            roughness: 1.0,
+            metalness: 0.0,
+            emissive: Color::BLACK,
+            emissive_intensity: 1.0,
+            opacity: 1.0,
+            transparent: false,
+            double_sided: false,
+            vertex_colors: false,
+            clearcoat: 0.0,
+            clearcoat_roughness: 0.0,
+            flat_shading: false,
+        }
     }
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -61,41 +88,96 @@ pub struct Mesh {
     pub material: MeshStandardMaterial,
 }
 impl Mesh {
-    pub fn new(geometry: impl Into<BufferGeometry>, material: impl Into<MeshStandardMaterial>) -> Self {
-        Self { object: Object3D::new(), geometry: geometry.into(), material:material.into() }
+    pub fn new(
+        geometry: impl Into<BufferGeometry>,
+        material: impl Into<MeshStandardMaterial>,
+    ) -> Self {
+        Self {
+            object: Object3D::new(),
+            geometry: geometry.into(),
+            material: material.into(),
+        }
     }
 }
-impl Deref for Mesh { type Target = Object3D; fn deref(&self)->&Object3D { &self.object } }
-impl DerefMut for Mesh { fn deref_mut(&mut self)->&mut Object3D { &mut self.object } }
+impl Deref for Mesh {
+    type Target = Object3D;
+    fn deref(&self) -> &Object3D {
+        &self.object
+    }
+}
+impl DerefMut for Mesh {
+    fn deref_mut(&mut self) -> &mut Object3D {
+        &mut self.object
+    }
+}
 
 /// A single shared geometry and material with owned local instance transforms.
 /// Exports as ordinary glTF nodes sharing one mesh (no extension required).
-#[derive(Clone,Debug,PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct InstancedMesh {
-    pub object:Object3D,
-    pub geometry:BufferGeometry,
-    pub material:MeshStandardMaterial,
-    pub instances:Vec<Object3D>,
+    pub object: Object3D,
+    pub geometry: BufferGeometry,
+    pub material: MeshStandardMaterial,
+    pub instances: Vec<Object3D>,
 }
 impl InstancedMesh {
-    pub fn new(geometry:impl Into<BufferGeometry>,material:impl Into<MeshStandardMaterial>,count:usize)->Self{
-        Self::try_new(geometry,material,count).expect("valid instanced mesh")
+    pub fn new(
+        geometry: impl Into<BufferGeometry>,
+        material: impl Into<MeshStandardMaterial>,
+        count: usize,
+    ) -> Self {
+        Self::try_new(geometry, material, count).expect("valid instanced mesh")
     }
-    pub fn try_new(geometry:impl Into<BufferGeometry>,material:impl Into<MeshStandardMaterial>,count:usize)->Result<Self,GeometryError>{
-        if count>100_000{return Err(GeometryError::TooManyVertices);}
-        let geometry=geometry.into();geometry.validate()?;
-        Ok(Self{object:Object3D::new(),geometry,material:material.into(),instances:vec![Object3D::new();count]})
+    pub fn try_new(
+        geometry: impl Into<BufferGeometry>,
+        material: impl Into<MeshStandardMaterial>,
+        count: usize,
+    ) -> Result<Self, GeometryError> {
+        if count > 100_000 {
+            return Err(GeometryError::TooManyVertices);
+        }
+        let geometry = geometry.into();
+        geometry.validate()?;
+        Ok(Self {
+            object: Object3D::new(),
+            geometry,
+            material: material.into(),
+            instances: vec![Object3D::new(); count],
+        })
     }
     /// Edit local TRS directly instead of supplying a JavaScript Matrix4.
-    pub fn instance_mut(&mut self,index:usize)->Option<&mut Object3D>{self.instances.get_mut(index)}
-    pub fn set_transform_at(&mut self,index:usize,transform:Object3D)->Result<(),GeometryError>{
-        let dst=self.instance_mut(index).ok_or(GeometryError::IndexOutOfRange)?;
-        if !transform.position.is_finite()||!transform.rotation.is_finite()||!transform.scale.is_finite(){return Err(GeometryError::NonFinite);}
-        *dst=transform;Ok(())
+    pub fn instance_mut(&mut self, index: usize) -> Option<&mut Object3D> {
+        self.instances.get_mut(index)
+    }
+    pub fn set_transform_at(
+        &mut self,
+        index: usize,
+        transform: Object3D,
+    ) -> Result<(), GeometryError> {
+        let dst = self
+            .instance_mut(index)
+            .ok_or(GeometryError::IndexOutOfRange)?;
+        if !transform.position.is_finite()
+            || !transform.rotation.is_finite()
+            || !transform.scale.is_finite()
+        {
+            return Err(GeometryError::NonFinite);
+        }
+        *dst = transform;
+        Ok(())
     }
 }
-impl Deref for InstancedMesh{type Target=Object3D;fn deref(&self)->&Object3D{&self.object}}
-impl DerefMut for InstancedMesh{fn deref_mut(&mut self)->&mut Object3D{&mut self.object}}
+impl Deref for InstancedMesh {
+    type Target = Object3D;
+    fn deref(&self) -> &Object3D {
+        &self.object
+    }
+}
+impl DerefMut for InstancedMesh {
+    fn deref_mut(&mut self) -> &mut Object3D {
+        &mut self.object
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Group {
@@ -103,43 +185,120 @@ pub struct Group {
     pub children: Vec<Node>,
 }
 impl Group {
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
     /// Takes ownership; returns an editable reference rather than a shared mutable handle.
     pub fn add(&mut self, node: impl Into<Node>) -> &mut Node {
-        self.children.push(node.into()); self.children.last_mut().expect("just inserted")
+        self.children.push(node.into());
+        self.children.last_mut().expect("just inserted")
     }
 }
-impl Deref for Group { type Target = Object3D; fn deref(&self)->&Object3D { &self.object } }
-impl DerefMut for Group { fn deref_mut(&mut self)->&mut Object3D { &mut self.object } }
+impl Deref for Group {
+    type Target = Object3D;
+    fn deref(&self) -> &Object3D {
+        &self.object
+    }
+}
+impl DerefMut for Group {
+    fn deref_mut(&mut self) -> &mut Object3D {
+        &mut self.object
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Node { Mesh(Mesh), Group(Group), Instanced(InstancedMesh) }
-impl From<Mesh> for Node { fn from(node:Mesh)->Self { Self::Mesh(node) } }
-impl From<Group> for Node { fn from(node:Group)->Self { Self::Group(node) } }
-impl From<InstancedMesh> for Node{fn from(node:InstancedMesh)->Self{Self::Instanced(node)}}
+pub enum Node {
+    Mesh(Mesh),
+    Group(Group),
+    Instanced(InstancedMesh),
+}
+impl From<Mesh> for Node {
+    fn from(node: Mesh) -> Self {
+        Self::Mesh(node)
+    }
+}
+impl From<Group> for Node {
+    fn from(node: Group) -> Self {
+        Self::Group(node)
+    }
+}
+impl From<InstancedMesh> for Node {
+    fn from(node: InstancedMesh) -> Self {
+        Self::Instanced(node)
+    }
+}
 impl Node {
-    pub fn object(&self)->&Object3D {match self { Self::Mesh(n)=>&n.object,Self::Group(n)=>&n.object,Self::Instanced(n)=>&n.object }}
-    pub fn object_mut(&mut self)->&mut Object3D {match self { Self::Mesh(n)=>&mut n.object,Self::Group(n)=>&mut n.object,Self::Instanced(n)=>&mut n.object }}
-    pub fn as_mesh_mut(&mut self)->Option<&mut Mesh> {if let Self::Mesh(n)=self {Some(n)}else{None}}
-    pub fn as_group_mut(&mut self)->Option<&mut Group> {if let Self::Group(n)=self {Some(n)}else{None}}
-    pub fn as_instanced_mut(&mut self)->Option<&mut InstancedMesh>{if let Self::Instanced(n)=self{Some(n)}else{None}}
+    pub fn object(&self) -> &Object3D {
+        match self {
+            Self::Mesh(n) => &n.object,
+            Self::Group(n) => &n.object,
+            Self::Instanced(n) => &n.object,
+        }
+    }
+    pub fn object_mut(&mut self) -> &mut Object3D {
+        match self {
+            Self::Mesh(n) => &mut n.object,
+            Self::Group(n) => &mut n.object,
+            Self::Instanced(n) => &mut n.object,
+        }
+    }
+    pub fn as_mesh_mut(&mut self) -> Option<&mut Mesh> {
+        if let Self::Mesh(n) = self {
+            Some(n)
+        } else {
+            None
+        }
+    }
+    pub fn as_group_mut(&mut self) -> Option<&mut Group> {
+        if let Self::Group(n) = self {
+            Some(n)
+        } else {
+            None
+        }
+    }
+    pub fn as_instanced_mut(&mut self) -> Option<&mut InstancedMesh> {
+        if let Self::Instanced(n) = self {
+            Some(n)
+        } else {
+            None
+        }
+    }
     /// First matching authored node name in depth-first order, to depth 128.
     /// Individual instance transforms are accessed through instance_mut.
-    pub fn find_named_mut(&mut self,name:&str)->Option<&mut Self>{
-        self.find_named_depth(name,0)
+    pub fn find_named_mut(&mut self, name: &str) -> Option<&mut Self> {
+        self.find_named_depth(name, 0)
     }
-    fn find_named_depth(&mut self,name:&str,depth:u8)->Option<&mut Self>{
-        if depth>=128{return None;}
-        if self.object().name==name{return Some(self);}
-        if let Self::Group(g)=self{g.children.iter_mut().find_map(|n|n.find_named_depth(name,depth+1))}else{None}
+    fn find_named_depth(&mut self, name: &str, depth: u8) -> Option<&mut Self> {
+        if depth >= 128 {
+            return None;
+        }
+        if self.object().name == name {
+            return Some(self);
+        }
+        if let Self::Group(g) = self {
+            g.children
+                .iter_mut()
+                .find_map(|n| n.find_named_depth(name, depth + 1))
+        } else {
+            None
+        }
     }
 }
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Scene { pub children: Vec<Node> }
+pub struct Scene {
+    pub children: Vec<Node>,
+}
 impl Scene {
-    pub fn new()->Self {Self::default()}
-    pub fn find_named_mut(&mut self,name:&str)->Option<&mut Node>{self.children.iter_mut().find_map(|n|n.find_named_mut(name))}
-    pub fn add(&mut self, node:impl Into<Node>)->&mut Node {
-        self.children.push(node.into()); self.children.last_mut().expect("just inserted")
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn find_named_mut(&mut self, name: &str) -> Option<&mut Node> {
+        self.children
+            .iter_mut()
+            .find_map(|n| n.find_named_mut(name))
+    }
+    pub fn add(&mut self, node: impl Into<Node>) -> &mut Node {
+        self.children.push(node.into());
+        self.children.last_mut().expect("just inserted")
     }
 }
