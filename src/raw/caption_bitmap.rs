@@ -152,7 +152,7 @@ fn desired_width(
 
 #[cfg(target_os = "android")]
 impl Env<'_> {
-    /// Rasterize a centered Unicode caption for preview or video compositing (API 26+).
+    /// Rasterize a centered Unicode caption for preview or video compositing.
     /// Run on a VM-attached worker. No Activity, permissions or features are needed.
     /// Android's system fonts and StaticLayout wrap the text inside `max_width`;
     /// explicit line breaks are preserved. Short lines use only the measured width.

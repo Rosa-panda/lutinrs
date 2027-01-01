@@ -581,7 +581,7 @@ impl Screen {
             )
             .ok_or(Error::InvalidClassName)?,
         )?;
-        // Legacy dispatch is still used on API 33+ when the APK manifest
+        // Key dispatch is still used when the APK manifest
         // does not opt in to OnBackInvokedCallback (including cargo-apk 0.10).
         let keys = j.listener(
             activity,

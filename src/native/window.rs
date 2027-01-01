@@ -230,7 +230,7 @@ impl NativeWindow {
         Ok((w, h, format.into()))
     }
     /// Ahead of first render and after choosing geometry, optionally send
-    /// Android's API 30+ preallocation hint for this exclusive producer.
+    /// Android's preallocation hint for this exclusive producer.
     /// The caller bounds visible pixels per buffer, not stride, queue
     /// length or total native memory. The platform may do nothing. This
     /// call may block; it neither dequeues nor posts a user frame.
@@ -270,8 +270,8 @@ impl NativeWindow {
             ANativeWindow_setBuffersGeometry(self.ptr.as_ptr(), width, height, format)
         })
     }
-    /// Tag subsequently queued window buffers with a clockwise rotation
-    /// (API 26+). Identity clears it. The native compositor/consumer applies
+    /// Tag subsequently queued window buffers with a clockwise rotation.
+    /// Identity clears it. The native compositor/consumer applies
     /// the transform; this does not rotate CPU memory or the physical display.
     pub fn set_buffer_rotation(&mut self, rotation: super::BufferRotation) -> Result<(), WindowError> {
         if self.poisoned {

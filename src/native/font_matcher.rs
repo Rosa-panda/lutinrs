@@ -319,7 +319,7 @@ pub struct SystemFontFace {
     _thread: PhantomData<Rc<()>>,
 }
 
-/// A bounded cursor over Android's installed system font faces (API 29+).
+/// A bounded cursor over Android's installed system font faces.
 /// The OS controls ordering; neither filenames nor TTC faces are deduped.
 /// The bridge never opens a font file or eagerly collects the catalog.
 pub struct SystemFontCatalog {

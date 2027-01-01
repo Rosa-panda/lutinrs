@@ -33,7 +33,7 @@ fn get_api(default: bool) -> Option<GetTag> {
 }
 
 impl NativeWindow {
-    /// Tag future queued buffers (API 28+); the app supplies matching
+    /// Tag future queued buffers; the app supplies matching
     /// initialized pixel data. This does not change pixels, consumer
     /// defaults, or metadata of buffers already queued.
     pub fn set_producer_data_space(&mut self, tag: ProducerDataSpace) -> Result<(), WindowError> {
@@ -46,13 +46,13 @@ impl NativeWindow {
         })
     }
 
-    /// Read this window's producer tag (API 28+), separate from defaults.
+    /// Read this window's producer tag, separate from defaults.
     /// Future native tags are returned as-is.
     pub fn producer_data_space(&self) -> Result<AndroidDataSpace, WindowError> {
         self.query_data_space(false)
     }
 
-    /// Read the consumer's advertised default (API 34+), which is neither
+    /// Read the consumer's advertised default, which is neither
     /// the producer override nor confirmation about a delivered image.
     pub fn consumer_default_data_space(&self) -> Result<AndroidDataSpace, WindowError> {
         self.query_data_space(true)

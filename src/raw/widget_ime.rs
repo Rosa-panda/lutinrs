@@ -85,7 +85,7 @@ impl<'a, 't> Frame<'a, 't> {
         if unsafe { main.request_ime_visibility(self.activity, false) }? {
             return Ok(());
         }
-        // Before API 30 there is no WindowInsetsController. Use the window
+        // The window has no insets controller yet. Use the window
         // token, not getCurrentFocus(): a submit button may have taken focus.
         let window = self.j.object(
             self.activity,

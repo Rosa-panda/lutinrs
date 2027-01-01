@@ -28,8 +28,8 @@ const METHODS: [Method<'static>; 4] = [
 ];
 
 /// Emit the exact build-time declaration for a stateless implementation of
-/// Android ServiceConnection. Android dispatches binding death from API 26
-/// and null binding from API 28. The caller owns the receiving Rust state.
+/// Android ServiceConnection, including binding death and null binding.
+/// The caller owns the receiving Rust state.
 pub const fn private_service_connection_spec(class: &str) -> InterfaceSpec<'_> {
     InterfaceSpec::new(class, "Landroid/content/ServiceConnection;", &METHODS)
 }

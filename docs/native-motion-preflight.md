@@ -22,7 +22,7 @@ and [AOSP sensor wrapper](https://android.googlesource.com/platform/frameworks/b
 
 `MotionSensorQueue::enable_with_selection` lets an app select the
 matching wake or non-wake sensor. A missing variant never falls back.
-Explicit variants require the API 29+ public sensor identity getter
+Explicit variants use the public sensor identity getter
 so events are filtered by the exact handle and boot-time epoch. The
 legacy default is unchanged. Only one variant of each motion type can
 be active at a time; retiming and unregistering use the exact registered
@@ -49,7 +49,7 @@ button press or release. It returns the action button separately from the
 platform's complete held-buttons mask after the event. It never calls the
 [NDK action-button getter](https://developer.android.com/ndk/reference/group/input#amotionevent_getactionbutton)
 on move, scroll, or any other non-button action where the value is undefined.
-This is opt-in, API 33+ via native symbol resolution; an unavailable symbol
+This is opt-in, via native symbol resolution; an unavailable symbol
 is distinct from zero or multiple changed bits. Known and future one-bit
 values survive unchanged. There is no input dispatch, injection, or
 system-wide listening here.

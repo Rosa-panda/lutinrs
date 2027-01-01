@@ -94,7 +94,7 @@ impl From<Error> for HapticSupportError {
 }
 
 impl Env<'_> {
-    /// Query up to eight entries from the exact supplied Vibrator (API 30+).
+    /// Query up to eight entries from the exact supplied Vibrator.
     /// Results preserve order and duplicates.
     /// No vibration, permission request, or device selection is performed.
     /// Caller output is updated only after complete JNI validation.
@@ -121,8 +121,8 @@ impl Env<'_> {
         Ok(Some(count))
     }
 
-    /// Estimates of the selected native primitives in whole milliseconds
-    /// (API 31+). None per entry means Android reported zero (unsupported);
+    /// Estimates of the selected native primitives in whole milliseconds.
+    /// None per entry means Android reported zero (unsupported);
     /// outer None means the API is unavailable. Not a playback duration,
     /// completion notification or guarantee. No vibration occurs.
     ///

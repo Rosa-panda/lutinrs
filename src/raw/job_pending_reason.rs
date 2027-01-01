@@ -38,7 +38,6 @@ impl AppJobPendingReason {
 
 impl Env<'_> {
     /// Query one existing app job in the exact supplied JobScheduler namespace.
-    /// Below API 34 returns None, without resolving JobScheduler methods.
     /// No enumeration, scheduling, cancellation, or policy change occurs.
     /// The platform result is a snapshot, not a prediction of when work runs.
     ///

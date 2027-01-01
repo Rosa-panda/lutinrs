@@ -8,7 +8,7 @@ storage is unavailable. No file opens, migration, listener, credentials,
 or device/profile setting are involved. A missing service is reported
 as unknown rather than locked; JNI exceptions are preserved.
 
-The APIs were added at API 24, below this library's API 35 minimum.
+These APIs exist on every supported device (API 35 minimum).
 The API 35 acceptance uses real default and device-protected Contexts
 in the same disposable app and checks the SDK results. Wrapped Contexts
 verify null service and a thrown exception. It does not reboot the
@@ -20,10 +20,9 @@ and [AOSP ContextImpl](https://android.googlesource.com/platform/frameworks/base
 
 ## Explicit app-owned device-protected Context
 
-On API 24+, `Env::app_device_protected_context` calls the public Android
+`Env::app_device_protected_context` calls the public Android
 factory and verifies the resulting Context advertises the correct storage
-scope. Its app and user remain the caller's. Prior to API 24 it reports
-unavailable before resolving the new method. Use the returned local
+scope. Its app and user remain the caller's. Use the returned local
 Context only when the app deliberately stores data meant to be available
 before first unlock. This is not access to credential-protected storage,
 does not move any files or preferences, and never unlocks the user.

@@ -267,7 +267,7 @@ impl<'workers> AppHintWorkerGroup<'workers> {
     }
 
     /// Move an existing app-owned native session to a new scoped worker
-    /// set (API34+). On success its target, report record and preference
+    /// set. On success its target, report record and preference
     /// stay with the same native owner. Any error closes this consumed
     /// group rather than exposing a session with uncertain worker identity.
     pub fn replace_workers<'replacement>(

@@ -44,7 +44,7 @@ fn valid_id(id: &str) -> bool {
 
 impl Env<'_> {
     /// Check whether both app-selected cameras appear in the same advertised
-    /// set on API 30+. Does not return other camera IDs or infer that either
+    /// set. Does not return other camera IDs or infer that either
     /// can currently be opened. Specific stream configurations still require
     /// a separate platform check.
     ///

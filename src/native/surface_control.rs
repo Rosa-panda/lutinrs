@@ -600,7 +600,7 @@ impl<'window> AppSurfaceLayer<'window> {
         }
     }
 
-    /// Submit a replacement with an explicit compositor damage hint on API 29+.
+    /// Submit a replacement with an explicit compositor damage hint.
     /// Rectangles use incoming buffer coordinates (right/bottom exclusive).
     /// Requires 1–8 in-bounds rectangles and a completed previous buffer with
     /// the same dimensions and pixel format. Use ordinary submit for the first
@@ -637,7 +637,7 @@ impl<'window> AppSurfaceLayer<'window> {
         self.api.transform.is_some()
     }
 
-    /// Submit a complete app buffer with a SurfaceControl rotation (API 31+).
+    /// Submit a complete app buffer with a SurfaceControl rotation.
     /// The transform is set in the same transaction as the buffer. A later
     /// ordinary full submit restores identity, not the old transform.
     /// Rotate a layer, not CPU memory, other apps, or the physical display.
@@ -738,7 +738,7 @@ impl<'window> AppSurfaceLayer<'window> {
     }
 
     /// Atomically submit an app buffer and its public composition metadata,
-    /// including optional layer-wide alpha (API 29+). Alpha scales the
+    /// including optional layer-wide alpha. Alpha scales the
     /// premultiplied contribution; it is not a CPU pixel operation.
     ///
     /// # Safety

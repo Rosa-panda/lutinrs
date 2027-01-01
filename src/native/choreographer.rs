@@ -102,7 +102,7 @@ unsafe extern "C" fn deliver_delayed(nanos: i64, data: *mut c_void) {
     });
 }
 
-/// An API 29+ one-shot frame notification following an explicit millisecond
+/// A one-shot frame notification following an explicit millisecond
 /// delay. This does not schedule rendering work or guarantee presentation.
 /// Each Looper thread may have only one outstanding delayed notification,
 /// independently of immediate frame or timeline requests.
@@ -371,7 +371,7 @@ pub enum NativeFrameBudgetResult {
 pub struct NativeFrameBudgetTicket(NativeFrameTicket);
 
 impl NativeFrameBudgetTicket {
-    /// API 33+. Choose the earliest predicted presentation whose native
+    /// Choose the earliest predicted presentation whose native
     /// deadline is at or after the given CLOCK_MONOTONIC nanosecond value.
     /// Prefer Android's own preferred timeline when predictions tie. This
     /// does not move a deadline or guarantee Android will present on time.

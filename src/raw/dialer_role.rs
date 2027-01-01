@@ -18,7 +18,7 @@ pub enum AppDialerRoleState {
 }
 
 impl Env<'_> {
-    /// Query the public API 29+ RoleManager for this app only. Does not
+    /// Query the public RoleManager for this app only. Does not
     /// request or change a role, start an Activity or initiate a call.
     /// The returned state is a momentary platform observation.
     ///

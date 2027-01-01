@@ -68,8 +68,7 @@ lutin_android_bridge::ui_app!(Counter);
   worker results. Reserve `tick` for time-driven display changes such as
   playback position (`tick_ms` minimum 32 ms, 0 disables it). Timers pause
   with the Activity. Never retain JNI arguments or `Ui` in a worker.
-* Use `back` for in-app navigation; default is `Finish`. On Android 13+
-  opt into `android:enableOnBackInvokedCallback` in a custom manifest if
+* Use `back` for in-app navigation; default is `Finish`. Opt into `android:enableOnBackInvokedCallback` in a custom manifest if
   available. APKs without that option also handle legacy BACK key events.
   Always expose in-app navigation as well.
 
@@ -239,7 +238,7 @@ stops with an error if the generated manifest already holds a different value.
 
 * `ui.notify(id, channel, title, text)` (or `ui.notifier().notify(..)` from a
   worker) posts a notification that opens the app when tapped. Needs
-  `POST_NOTIFICATIONS` declared and granted on Android 13+.
+  `POST_NOTIFICATIONS` declared and granted.
 * The same `id` replaces the earlier notification. Each `id` gets its own tap
   token, so tapping one notification never disables another.
 * Android removes a notification when it is tapped (auto-cancel). To keep it,
@@ -290,7 +289,7 @@ and type-specific permissions before starting from the visible Activity.
   Revocation or service destruction ends foreground protection immediately.
   Persist long-running work incrementally; Android may still kill the process.
 * `query_all_packages = true` adds `QUERY_ALL_PACKAGES`, so `installed_apps`
-  sees every package (Android 11+ hides most without it). `helpers = ["name"]` packages a matching Rust
+  sees every package (Android hides most without it). `helpers = ["name"]` packages a matching Rust
   binary for the APK's ABI; it grants no additional privileges.
 
 ## Display a decoded picture
@@ -318,8 +317,8 @@ right and down). Android touch slop separates it from an ordinary click;
 multitouch and cancellation invalidate the current gesture. Refresh the preview
 when a new image is ready, not in response to every input event.
 
-All-files access needs `MANAGE_EXTERNAL_STORAGE` declared. On
-Android 11+ `Ui::request_shared_storage()` opens the package-specific system
+All-files access needs `MANAGE_EXTERNAL_STORAGE` declared.
+`Ui::request_shared_storage()` opens the package-specific system
 settings; there is no automatic grant. Check `Ui::shared_storage()` in
 `App::resume` and again before operations. This returns the primary shared
 root only when currently permitted. Android itself keeps other apps' private

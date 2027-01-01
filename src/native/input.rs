@@ -207,7 +207,7 @@ impl MotionEvent<'_> {
     pub fn action(&self) -> MotionAction {
         MotionAction::from_raw(unsafe { AMotionEvent_getAction(self.ptr.as_ptr()) })
     }
-    /// Android's current classification for this app event (API 33+).
+    /// Android's current classification for this app event.
     /// `None` means the public function is unavailable; an event with
     /// no recognized gesture is `Some(MotionClassification::Unclassified)`.
     /// A later event in the same gesture can carry a different classification.
@@ -225,7 +225,7 @@ impl MotionEvent<'_> {
     }
 
     /// Read the button changed by ACTION_BUTTON_PRESS or ACTION_BUTTON_RELEASE.
-    /// The public getter is optional (API 33+) and is never invoked for
+    /// The public getter is optional and is never invoked for
     /// other actions, where Android leaves its result undefined.
     pub fn button_edge(&self) -> MotionButtonRead {
         super::input_types::decode_button_edge(self.action(), || {

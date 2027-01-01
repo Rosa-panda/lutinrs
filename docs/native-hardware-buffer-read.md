@@ -43,7 +43,7 @@ combinations can be requested explicitly; their synchronization still belongs
 to the caller. The fixture only queries and then allocates its own common
 CPU-readable RGBA combination.
 
-### Own Java hardware-buffer descriptor handoff (API 26+)
+### Own Java hardware-buffer descriptor handoff
 
 `Env::retain_app_hardware_buffer` accepts only the app-supplied JNI
 HardwareBuffer type. The public NDK conversion returns a **borrowed**
@@ -62,7 +62,7 @@ not map the buffer or capture anything.
 
 ### Compare allocation identity without mapping pixels
 
-On API 31+, `AHardwareBuffer_getId` gives comparable identity for the
+`AHardwareBuffer_getId` gives comparable identity for the
 Rust allocation, a retained app Java HardwareBuffer, and a borrowed native
 reader buffer while its frame stays live. `allocation_id()` returns `None`
 when the symbol is unavailable. The typed ID is an equality token, not an
@@ -100,7 +100,7 @@ and [AOSP NDK ImageReader](https://android.googlesource.com/platform/frameworks/
 
 ### Acquire a YUV slot without waiting inside ImageReader
 
-On API 26+, `YuvConsumer::try_next_async` returns an optional
+`YuvConsumer::try_next_async` returns an optional
 `PendingYuvFrame`. It exposes the producer sync-file as a borrow for
 polling, not the image, hardware-buffer handle, or pixel planes. Only
 `try_into_ready` can return an `AppYuvFrame`, and then only if no fence

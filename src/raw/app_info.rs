@@ -51,8 +51,8 @@ impl<'thread> Env<'thread> {
 
 
     /// Query the supplied app Context's own package, version and target SDK.
-    /// No package enumeration or visibility permission is used. API 26/27
-    /// read the legacy int version code; API 28+ reads the full long value.
+    /// No package enumeration or visibility permission is used. The version
+    /// code is the full long value.
     ///
     /// # Safety
     /// Context must be a live android.content.Context for this app, in the
@@ -96,8 +96,8 @@ impl<'thread> Env<'thread> {
             )
         }?;
         let manager_class = self.find_class(c"android/content/pm/PackageManager")?;
-        // The stable int flags overload works with flags=0 on the API 26+
-        // floor, including API 33+. Only query the Context's own package.
+        // The stable int flags overload works with flags=0 on every supported
+        // release. Only query the Context's own package.
         let id = method_id(
             self,
             &manager_class,

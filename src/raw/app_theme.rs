@@ -53,7 +53,7 @@ unsafe fn ui_mode_manager<'env, 'thread>(
 }
 impl MainThread<'_, '_> {
     /// Persist a normal app-only light/dark choice in response to explicit
-    /// user preference (API31+). Android may recreate Activity. This is
+    /// user preference. Android may recreate Activity. This is
     /// not a global night mode change, nor a "follow system" reset.
     /// # Safety
     /// context is a live app-owned Context in this JNI frame.
@@ -95,7 +95,7 @@ impl MainThread<'_, '_> {
 }
 impl Env<'_> {
     /// Read Android's color-contrast preference for accessible app design.
-    /// API34+ reports a platform value between -1 and 1. No observation,
+    /// Android reports a platform value between -1 and 1. No observation,
     /// listener, telemetry, or modification of the user preference.
     /// # Safety
     /// context is a live app-owned Context in this JNI frame.

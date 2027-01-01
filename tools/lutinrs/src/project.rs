@@ -107,7 +107,7 @@ pub fn create(
     let class = format!("L{}/Callback;", id.replace('.', "/"));
     let callback = CALLBACK.replace(OLD_CLASS, &class);
     let app = format!("{}\n{host_source}", APP.replace(OLD_ID, id));
-    let mut readme = format!("# {name}\n\nStandalone ARM64 Android Runnable smoke app ({host_name}). Bridge revision: `{rev}`.\n\nWith Android SDK/NDK and cargo-apk installed, run `cargo apk build`. On an API 26+ device start package `{id}` and check `adb logcat -s lutinrs-demo:I` for the callback line.\n");
+    let mut readme = format!("# {name}\n\nStandalone ARM64 Android Runnable smoke app ({host_name}). Bridge revision: `{rev}`.\n\nWith Android SDK/NDK and cargo-apk installed, run `cargo apk build`. On an Android 15+ device start package `{id}` and check `adb logcat -s lutinrs-demo:I` for the callback line.\n");
     if host == ActivityHost::DirectNativeVisible {
         readme.push_str("\nThe starter draws an amber vertical stripe on a dark window at create, resize or redraw. Each buffer and window ref stays inside its native callback; there is no display loop or Java glue. A successful native post is not by itself proof of screen presentation.\n");
     }

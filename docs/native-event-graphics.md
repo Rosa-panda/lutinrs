@@ -92,7 +92,7 @@ separates the supported array from the active mode. The foreground
 emulator Activity compares the Rust catalog with the same SDK query
 without requesting a mode or changing the refresh rate.
 
-On API 31+, each mode separately exposes the
+Each mode separately exposes the
 [advertised seamless refresh alternatives](https://developer.android.com/reference/android/view/Display.Mode#getAlternativeRefreshRates()).
 An empty array is distinct from an unavailable API, and listing a
 rate does not mean Android will switch to it. Rust copies the JNI
@@ -181,7 +181,7 @@ axes against the standard pointer view, checks an invalid index leaves
 output untouched, and requires synthetic down/up in the same instance. It
 does not record coordinates or install an input service.
 
-### Observe native display cadence (API 30+)
+### Observe native display cadence
 
 Use `NativeRefreshSubscription` on an ART-attached thread with an Android Looper to
 receive the current native vsync period and later changes. After the app
@@ -349,7 +349,7 @@ inform the split. The emulator uses a disposable app socketpair with
 readable bytes already queued, switches to write-only readiness, switches
 back, and verifies the original bytes and absence of retired token lookup.
 
-### Independently owned app MotionEvent copies (API 31+)
+### Independently owned app MotionEvent copies
 
 `Env::copy_app_motion_event` accepts only a Java MotionEvent already
 held by this app and copies it through the public NDK. Its Rust view is
@@ -379,7 +379,7 @@ and [pinned AOSP implementation](https://android.googlesource.com/platform/frame
 The ART test round-trips an app-private reader's producer, rejects a wrong
 JNI type, and checks the original Rust owner after Java releases its Surface.
 
-### Keep the Java SurfaceTexture consumer alive (API 28+)
+### Keep the Java SurfaceTexture consumer alive
 
 `Env::open_app_surface_texture` obtains a strong Java local reference
 before opening the native ASurfaceTexture and acquiring its producer.
@@ -405,7 +405,7 @@ These compile checks complement rather than replace the real ART fixture.
 
 ### Select a platform timeline against an app rendering budget
 
-On API 33+, `NativeFrameBudgetTicket::request` accepts an absolute
+`NativeFrameBudgetTicket::request` accepts an absolute
 `CLOCK_MONOTONIC` deadline floor, such as the app's estimated completion
 time. In the native callback Rust picks the earliest predicted
 presentation among Android's candidates that meet that floor, using the
@@ -520,7 +520,7 @@ two-thread session. If the emulator refuses to create one, that is
 reported explicitly rather than counted as a working device hint.
 
 
-On API 34, `replace_workers` can move the *same* native session to
+`replace_workers` can move the *same* native session to
 a new set of scoped app workers. The new lifetime is assigned only
 after `APerformanceHint_setThreads` succeeds. An error closes the
 consumed group so a caller cannot keep reporting against uncertain
@@ -655,7 +655,7 @@ and [Linux 6.12 timekeeping](https://www.kernel.org/doc/html/v6.12/core-api/time
 ### Delayed frame notification
 
 `NativeDelayedFrameTicket::request(delay_millis)` posts one timestamp-only
-notification on the current native Looper's Choreographer (Android API 29+).
+notification on the current native Looper's Choreographer.
 It does not reserve the immediate frame or timeline lane. There is no
 public NDK cancellation call: dropping the ticket discards its Rust
 observation, but the delayed lane cannot be reused until the OS delivers

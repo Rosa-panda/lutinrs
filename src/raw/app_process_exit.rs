@@ -96,7 +96,7 @@ impl std::error::Error for AppProcessExitError {}
 
 impl Env<'_> {
     /// Read at most one platform record for a specific prior PID of the
-    /// supplied app Context (API 30+). An absent, aged-out, or out-of-package
+    /// supplied app Context. An absent, aged-out, or out-of-package
     /// result is NotRecorded. No enumeration, traces, or free-text data.
     /// Call off the main thread outside of a disposable test. PIDs can be
     /// reused; use the wall-clock timestamp to qualify a stored PID.

@@ -2163,7 +2163,7 @@ impl<'thread> Env<'thread> {
     }
 
     /// Load an app-owned class from a trusted, build-time DEX image using
-    /// Android's InMemoryDexClassLoader (API 26+). The returned class is
+    /// Android's InMemoryDexClassLoader. The returned class is
     /// frame-local; this call does not register native methods or cache it.
     /// If Android cannot load the class, any Java exception is preserved.
     ///

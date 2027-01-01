@@ -808,7 +808,7 @@ impl<T: PcmSample> AudioOutputStream<T> {
         Ok(())
     }
 
-    /// Report how this app-owned native stream is tagged (API 28+).
+    /// Report how this app-owned native stream is tagged.
     /// `None` means the getter is unavailable, not an untagged stream;
     /// Android's explicit unspecified value is returned separately.
     /// This is a control-thread observation; it does not change policy or start playback.
@@ -818,7 +818,7 @@ impl<T: PcmSample> AudioOutputStream<T> {
             .map(|value| value.map(ReportedOutputUsage::from_ndk))
     }
 
-    /// Read the exact content type reported by AAudio (API 28+), including
+    /// Read the exact content type reported by AAudio, including
     /// default or implicit voice attributes when no explicit application
     /// override was supplied. This does not start or reroute playback.
     /// None means the symbol is unavailable, not that Android returned zero.
@@ -865,7 +865,7 @@ impl<T: PcmSample> AudioOutputStream<T> {
         })
     }
 
-    /// Query native hardware geometry (API 34+) separately from app PCM.
+    /// Query native hardware geometry separately from app PCM.
     ///
     /// `None` means the required public symbols are not available together.
     /// Values describe what AAudio reports for this stream, not latency,
@@ -1085,7 +1085,7 @@ impl<T: PcmSample> AudioOutputStream<T> {
             }
         })
     }
-    /// Begin API 30+ native resource release without destroying the
+    /// Begin native resource release without destroying the
     /// stream object. The returned owner is query/close-only, on the same
     /// control thread. This may block and is never a callback operation.
     ///
@@ -1152,7 +1152,7 @@ pub fn open_output<T: PcmSample>(
     open_output_inner(config, OpenExtensions::default())
 }
 
-/// Open an output with a newly allocated app audio effect session (API 28+).
+/// Open an output with a newly allocated app audio effect session.
 /// This is explicit because Android can change the stream's performance
 /// mode or latency when a session is allocated. It never starts playback
 /// or attaches an effect, and does not accept an arbitrary session ID.

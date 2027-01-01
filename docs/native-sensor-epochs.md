@@ -8,7 +8,7 @@ events whose sensor timestamp predates its new registration boundary.
 Samples that move backwards in a sensor's own time order or contain a
 nonfinite axis are skipped. Equal timestamps are permitted.
 
-On API 29+ the public
+The public
 [NDK sensor handle](https://developer.android.com/ndk/reference/group/sensor)
 is used only to check that a same-type event belongs to the selected
 sensor. On older versions the check falls back to type and timestamp.

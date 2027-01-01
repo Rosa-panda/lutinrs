@@ -523,7 +523,7 @@ pub trait App: 'static {
     /// receives the name and index directly. Its default calls [`App::click`] with
     /// the original integer. Overriding it replaces that forwarding, so a named
     /// click runs only your `clicked` handler. List actions use [`App::row_click`].
-    /// Available in `ui_app!` (generated app: API 26+), no permissions or features.
+    /// Available in `ui_app!`, no permissions or features.
     ///
     /// ```no_run
     /// use lutin_android_bridge::ui::{App, Id, Node, Ui, Update};
@@ -817,7 +817,7 @@ impl Ui<'_> {
     }
     /// Open the system file picker to choose a document (`ACTION_OPEN_DOCUMENT`).
     ///
-    /// Build with `cargo lutinrs apk` (generated app: API 26+). No storage
+    /// Build with `cargo lutinrs apk`. No storage
     /// permission or Cargo feature is needed. `false` means no request was
     /// sent; `true` means wait for [`App::document`], including cancellation.
     /// [`DocumentEvent::Opened`] gives a display name, not a path. To read
@@ -853,7 +853,7 @@ impl Ui<'_> {
     }
     /// Save a copy of a regular file where the user chooses (`ACTION_CREATE_DOCUMENT`).
     ///
-    /// Build with `cargo lutinrs apk` (generated app: API 26+). No extra feature
+    /// Build with `cargo lutinrs apk`. No extra feature
     /// or storage permission is needed for the destination. Supply one concrete
     /// MIME type without parameters and a nonempty file name (no path separators,
     /// NUL, `.` or `..`). The user can change the name in the system dialog.
@@ -935,7 +935,7 @@ impl Ui<'_> {
     pub fn permission_granted(&self, name: &str) -> bool {
         self.0.permission_granted(name)
     }
-    /// Request one Android runtime permission with `Activity.requestPermissions` (API 23+).
+    /// Request one Android runtime permission with `Activity.requestPermissions`.
     /// Declare its full `name` under `[[package.metadata.android.uses_permission]]`
     /// in Cargo.toml and build with `cargo lutinrs apk`. Check [`Ui::permission_granted`]
     /// first. `false` means no request was sent; `true` means wait for
@@ -960,7 +960,7 @@ impl Ui<'_> {
         self.0.request_shared_storage()
     }
     /// Open a shared file in another app's viewer (`ACTION_VIEW`), read-only.
-    /// Requires API 30+, `MANAGE_EXTERNAL_STORAGE` declared and granted, and a
+    /// Requires `MANAGE_EXTERNAL_STORAGE` declared and granted, and a
     /// regular file under [`Ui::shared_storage`]. Build with `cargo lutinrs apk`.
     /// `true` means launched; there is no result callback. To let the user
     /// choose a file for this app instead, use [`Ui::open_document`].
@@ -968,7 +968,7 @@ impl Ui<'_> {
     pub fn open_shared_file(&self, path: &FilePath) -> bool {
         self.0.open_shared_file(path)
     }
-    /// Open the system Photo Picker for one image or video (API 33+).
+    /// Open the system Photo Picker for one image or video.
     ///
     /// Uses `MediaStore.ACTION_PICK_IMAGES`. No media or storage permissions,
     /// Cargo features or manifest changes are needed. Build with `cargo lutinrs apk`.
@@ -1057,7 +1057,7 @@ impl Ui<'_> {
         self.0.set_text(id.into(), text)
     }
     /// Replace the picture of one mounted [`Node::image`] without rebuilding the screen.
-    /// API 26+, no permission required.
+    /// No permission required.
     ///
     /// Keep the new [`Picture`] in your state, pass a cheap clone here and return
     /// [`Update::None`]. The next [`Update::Rebuild`] uses [`App::view`] again.

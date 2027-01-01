@@ -175,7 +175,7 @@ impl CueLookup {
     }
 }
 
-/// Burn timed subtitles into video frames on a `ui_app!` worker (API 26+).
+/// Burn timed subtitles into video frames on a `ui_app!` worker.
 ///
 /// Call [`Self::draw`] after drawing each new frame, for both preview and export.
 /// Android shapes and wraps Unicode text. Overlapping cues appear in slice order,

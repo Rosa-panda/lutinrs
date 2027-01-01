@@ -451,7 +451,7 @@ acceptance remains separate.
 
 ### Image paste offer without reading clipboard content
 
-On API 26+, `MainThread::clipboard_image_offer` is a foreground UI
+`MainThread::clipboard_image_offer` is a foreground UI
 query, not a paste. It requests only
 [`getPrimaryClipDescription`](https://developer.android.com/reference/android/content/ClipboardManager#getPrimaryClipDescription()),
 asks the platform to match `image/*`, and returns the
@@ -552,8 +552,8 @@ without logging actual memory values.
 ### Power and thermal workload hints
 
 `Env::app_power_info` reads normal Android battery saver mode and the
-coarse thermal throttling status (API 29 and up). Unknown future status
-values remain explicit; absence on an older API is distinct from no
+coarse thermal throttling status. Unknown future status
+values remain explicit; absence is distinct from no
 throttling. It never requests an exemption, wakelock, device control or
 background monitoring. An application can reduce its workload using these
 hints rather than overriding Android's policies.
@@ -584,7 +584,7 @@ The Android app-local receiver checks fixed synthetic payloads.
 ### Window insets and keyboard requests
 
 MainThread reads its own Activity root window's system bar, display cutout
-and IME insets in physical pixels, plus IME visibility. On API 30+ it can
+and IME insets in physical pixels, plus IME visibility. It can
 submit an explicit show/hide IME request for that same app window. Missing
 root insets or controller are distinct from a visible keyboard. A successful
 request does not imply actual visibility; the app remains responsible for
@@ -640,7 +640,7 @@ only its isolated preference file.
 The main-thread guard can query the app's ordinary notification policy,
 ensure a named channel with a normal initial importance, submit a simple
 text notification with an app-owned resource icon, and cancel that app's
-individual ID. Android checks POST_NOTIFICATIONS (API 33+) and the user's
+individual ID. Android checks POST_NOTIFICATIONS and the user's
 app notification setting. Content uses private lockscreen visibility; actual
 display remains Android's decision. Not implemented yet: full-screen
 notifications, reading other apps' notifications and notification listeners.
@@ -714,7 +714,7 @@ does not prove access. The isolated JVM and API 35 fixtures construct
 synthetic Intents without dispatch or provider resolution.
 
 `ActivityIntent::incoming_image_shares` separately handles explicit
-ACTION_SEND_MULTIPLE typed ArrayLists on API 34+. It rejects an empty,
+ACTION_SEND_MULTIPLE typed ArrayLists. It rejects an empty,
 oversized or partially invalid batch, checks every item type,
 returns at most eight URI strings in their original order (including
 duplicates), and enforces 4096 UTF-16 units per URI and 16,384 total.
@@ -937,7 +937,7 @@ also followed by the [AndroidX compatibility implementation](https://github.com/
 Host tests exercise partial updates and preservation of unrelated bits;
 real device rendering is not asserted.
 
-For API 33+, LocaleManager exposes only the application's own selected
+LocaleManager exposes only the application's own selected
 locale list and explicit change request. An empty list restores following the system
 rather than changing global device language. Input tags are checked
 individually using Java's strict Locale.Builder, then LocaleList
@@ -951,9 +951,9 @@ reset, and absence without changing host or device language. The Android
 demo only queries its own selected locale availability.
 
 Per-app light/dark theme settings use only UiModeManager's
-setApplicationNightMode on API31+. The preference persists for this app
+setApplicationNightMode. The preference persists for this app
 and may cause Activity recreation; this helper is not a global mode
-setter, follow-system reset or automatic sensor-based mode. API34+ also
+setter, follow-system reset or automatic sensor-based mode. Android also
 offers the normal color-contrast value for accessible app rendering,
 without observing user identity or changing system settings. See
 [UiModeManager](https://developer.android.com/reference/android/app/UiModeManager)
@@ -1023,8 +1023,7 @@ latency or throughput from these smoke readings.
 
 ### App display mode hints
 
-A visual app Activity can query its own associated display (modern
-API30+) for framework refresh rate, current mode refresh rate and mode
+A visual app Activity can query its own associated display for framework refresh rate, current mode refresh rate and mode
 pixel dimensions, plus documented display rotation. The current mode
 dimensions are not app content geometry; refresh settings are not
 measured FPS. No display enumeration, identifiers or mode changes are
@@ -1147,7 +1146,7 @@ and [Android notification channel behavior](https://developer.android.com/develo
 
 The same readback also reports whether the channel has no group,
 its group state is unavailable, or Android explicitly reports the
-group blocked or not blocked. Group state is read on API 28+ and is
+group blocked or not blocked. Group state is
 independent from the app permission and the channel importance. The
 bridge does not read any group identifiers into Rust, change user
 policy or infer that a notification would be delivered. The API 35
@@ -1167,7 +1166,7 @@ CheckJNI and the configured API 35 ART emulator remain separate runtime tests.
 
 ### Decode the insets already delivered by an app view
 
-`MainThread::app_window_insets_from_event` (API 30+) checks the Java type
+`MainThread::app_window_insets_from_event` checks the Java type
 and decodes the borrowed event itself, which may differ from decor-root
 insets after a parent handled them. It leaves dispatch and return policy
 to the existing view listener; it does not install, replace or remove
@@ -1211,7 +1210,7 @@ separate from charge status. No power settings or battery conditions
 are changed. See [Android battery monitoring](https://developer.android.com/training/monitoring-device-state/battery-monitoring)
 and [BatteryManager](https://developer.android.com/reference/android/os/BatteryManager).
 
-`Env::app_background_policy` (API 28+) pairs the calling app's
+`Env::app_background_policy` pairs the calling app's
 `ActivityManager.isBackgroundRestricted` result with its
 `UsageStatsManager.getAppStandbyBucket` result. It does not consult
 other apps, events, global usage, exemptions, or modify restrictions.
@@ -1250,13 +1249,12 @@ Rust operation directly through `libandroid` (`ATrace_*`). It does not start or
 configure recording. Fixed static labels have no allocation; the operation
 always executes even when no trace is requested. Nested operations close on the
 same OS thread on return or unwind. A future's execution is not implicitly
-traced. On API 29+, use a `native::begin_native_async_trace` guard to mark a
+traced. Use a `native::begin_native_async_trace` guard to mark a
 task explicitly from submission to completion: it may move across threads
 and drops with the identical name and unique process-local cookie. Use a
 name owned by the application and not shared with another instrumentation
 producer. `native::native_trace_counter` emits signed 64-bit app observations
-such as queue depth. Newer symbols resolve lazily; API 26–28 retain their
-synchronous path. System categories and private tracing are out of scope.
+such as queue depth. Newer symbols resolve lazily. System categories and private tracing are out of scope.
 Trace activation can change externally while the operation runs; a recorded
 marker or completed pair is therefore not guaranteed by the API.
 

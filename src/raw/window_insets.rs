@@ -138,7 +138,7 @@ impl MainThread<'_, '_> {
     }
 
     /// Read the bounds and stable system-bar/cutout insets from the
-    /// same current metrics object. API 30 or newer. Does not alter
+    /// same current metrics object. Does not alter
     /// system-bar, cutout or IME visibility and does not read other windows.
     ///
     /// # Safety
@@ -322,7 +322,7 @@ impl MainThread<'_, '_> {
     }
 
     /// Read the three distinct Android gesture/tap areas from the supplied
-    /// callback event (API 30+). No consumption, exclusion or layout changes.
+    /// callback event. No consumption, exclusion or layout changes.
     ///
     /// # Safety
     /// `event` is a live strong reference in the current app-owned

@@ -447,8 +447,7 @@ and [Android 15 CameraManager source](https://github.com/aosp-mirror/platform_fr
 
 `Env::mandatory_concurrent_camera_streams` queries only the public API 30
 `SCALER_MANDATORY_CONCURRENT_STREAM_COMBINATIONS` characteristic of one
-selected camera. Null, an empty array, missing service and pre-API 30
-remain distinct. The owned Rust snapshot preserves row boundaries,
+selected camera. Null, an empty array and missing service remain distinct. The owned Rust snapshot preserves row boundaries,
 input/output role, repeated stream slots and each slot's ordered sizes.
 
 `find_listed_output_row` matches the complete output multiset in one

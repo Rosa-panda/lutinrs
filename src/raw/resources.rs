@@ -33,7 +33,7 @@ impl Env<'_> {
         resource: i32,
     ) -> Result<u32, Error> {
         let class = self.find_class(c"android/content/Context")?;
-        // SAFETY: API 23+ getColor(int) on the live Context; API floor is 26.
+        // SAFETY: getColor(int) on the live Context exists on every supported release.
         unsafe { read_int_resource(self, context, &class, c"getColor", resource) }
             .map(|value| value as u32)
     }

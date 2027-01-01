@@ -110,7 +110,7 @@ impl AppBackEventReader<'_, '_> {
 }
 
 impl MainThread<'_, '_> {
-    /// Resolve BackEvent getter IDs once for a series of API 34+ callbacks.
+    /// Resolve BackEvent getter IDs once for a series of callbacks.
     pub fn prepare_back_event_reader<'owner, 'vm>(
         &self, vm: &'owner Vm<'vm>,
     ) -> Result<Option<AppBackEventReader<'owner, 'vm>>, AppBackEventError> {
@@ -121,9 +121,8 @@ impl MainThread<'_, '_> {
         Ok(Some(AppBackEventReader { getters, class: vm.keep_class(&class)? }))
     }
 
-    /// Copy one API 34+ callback payload. No listener is registered and
-    /// no gesture is observed outside the supplied callback. Before API 34
-    /// return None without resolving BackEvent.
+    /// Copy one callback payload. No listener is registered and
+    /// no gesture is observed outside the supplied callback.
     ///
     /// # Safety
     /// The supplied reference must be live in this JNI frame. For actual

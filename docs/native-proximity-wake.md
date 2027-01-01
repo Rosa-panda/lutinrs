@@ -4,7 +4,7 @@ The default query and queue entry points still select Android's default
 proximity sensor. Use `ProximityWakePolicy::WakeUpOnly` or
 `NonWakeUpOnly` with `proximity_properties_for` and
 `enable_with_wake_policy` when a foreground feature needs an exact class.
-Android's public `ASensorManager_getDefaultSensorEx` (API 21+) can return
+Android's public `ASensorManager_getDefaultSensorEx` can return
 no match; the library does not silently substitute the other class.
 The app does not acquire a wake lock or change the display or audio route.
 Keep the queue tied to an explicitly started foreground feature.

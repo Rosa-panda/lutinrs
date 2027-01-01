@@ -51,9 +51,8 @@ impl std::error::Error for DeviceProtectedContextError {}
 impl<'thread> Env<'thread> {
     /// Get a frame-local device-protected Context. This does not mutate the
     /// original Context, copy files or change user unlock state. Only use it
-    /// for this app's data meant to be available before unlock. Android added
-    /// this in API 24 and the library floor is API 26, so the result is always
-    /// `Some` on a supported device (the `Option` is kept for source
+    /// for this app's data meant to be available before unlock. The result is
+    /// always `Some` on a supported device (the `Option` is kept for source
     /// compatibility).
     ///
     /// # Safety

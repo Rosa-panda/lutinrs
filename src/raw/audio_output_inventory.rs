@@ -188,7 +188,7 @@ impl Env<'_> {
         unsafe { decode_output_categories(self, devices.ptr) }
     }
 
-    /// Read Android's correlated output profiles (API 31+). Returns None
+    /// Read Android's correlated output profiles. Returns None
     /// on older SDKs, not a claim that there are no devices. Empty lists
     /// are preserved and no device IDs, names, inputs, routes or audio
     /// samples are read. Actual stream/route participation still requires

@@ -1,6 +1,6 @@
 # Observe an Android link MTU setting
 
-On Android 11 and newer, `Env::app_default_network_link_mtu` queries
+`Env::app_default_network_link_mtu` queries
 the app's active Network and calls
 [ConnectivityManager.getLinkProperties](https://developer.android.com/reference/android/net/ConnectivityManager#getLinkProperties(android.net.Network)).
 The app needs its existing `ACCESS_NETWORK_STATE` permission; the

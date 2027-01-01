@@ -383,7 +383,7 @@ mod android {
         )
     }
 
-    /// Encode app-owned premultiplied sRGB RGBA into a writer on API30+.
+    /// Encode app-owned premultiplied sRGB RGBA into a writer.
     /// The input includes complete stride bytes for every row. It is not
     /// copied by the Rust bridge. JPEG scans visible alpha before writing;
     /// pad bytes are not pixels and are not scanned. The writer may hold partial bytes

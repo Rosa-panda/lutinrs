@@ -803,7 +803,7 @@ mod android {
     }
 
     /// Read Android image-header defaults without decoding a pixel buffer.
-    /// Available on API 30+. The input is borrowed only for this call.
+    /// The input is borrowed only for this call.
     /// `max_source_pixels` limits accepted dimensions, not work Android
     /// may already have done to parse the encoded input.
     pub fn probe_native_image_source_header(
@@ -879,7 +879,7 @@ mod android {
     }
 
     /// Read codec dimensions and output defaults from one completed
-    /// app-private standalone image on API 30+. No pixels are decoded.
+    /// app-private standalone image. No pixels are decoded.
     /// The file is rewound before opening; the returned offset is unspecified.
     /// Use a private exclusive file description, not a clone of an active
     /// reader; Android may duplicate and share the seek position.
@@ -963,7 +963,7 @@ mod android {
         }
     }
 
-    /// First-frame Android NDK image decoder on API30+. The input bytes or
+    /// First-frame Android NDK image decoder. The input bytes or
     /// native asset stay borrowed for its full lifetime. No Java Bitmap or
     /// extra Rust payload buffer.
     pub struct NativeImageDecoder<'encoded> {
@@ -1356,7 +1356,7 @@ mod android {
             Ok(())
         }
 
-        /// Switch to sequential API31+ animation decoding. The exact same
+        /// Switch to sequential animation decoding. The exact same
         /// caller-owned storage is kept exclusively borrowed across dependent
         /// frames. Android handles disposal of previous frames by default.
         /// This can allocate Android-owned scratch memory; the output limit

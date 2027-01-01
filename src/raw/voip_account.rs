@@ -664,7 +664,7 @@ impl VoipEndpointChoice<'_, '_> {
 }
 
 impl<'thread> Env<'thread> {
-    /// Borrow the available route choices from this app's own API 34+
+    /// Borrow the available route choices from this app's own
     /// CallEventCallback. No account, call or route is changed.
     ///
     /// # Safety

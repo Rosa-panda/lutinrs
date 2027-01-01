@@ -290,7 +290,7 @@ pub struct HardwareBuffer {
 }
 impl HardwareBuffer {
     /// Ask Android whether it can allocate this exact app-owned packed
-    /// buffer description (API 29+). The probe does not reserve resources
+    /// buffer description. The probe does not reserve resources
     /// or claim GPU import, format performance, or later success.
     pub fn allocation_support(
         width: i32,
@@ -369,7 +369,7 @@ impl HardwareBuffer {
     pub(super) fn gpu_importable(&self) -> bool {
         !self.poisoned && !self.cpu_locked && self.usage & GPU_SAMPLED != 0
     }
-    /// Native identity of this allocation (API 31+), independent of its
+    /// Native identity of this allocation, independent of its
     /// JNI wrapper or dimensions. This makes no claim about pixel readiness.
     pub fn allocation_id(&self) -> Result<Option<HardwareBufferId>, HardwareBufferError> {
         // SAFETY: self owns its native reference until drop.
@@ -441,7 +441,7 @@ impl HardwareBuffer {
     }
 
     /// Like lock_read, but require Android to independently report the
-    /// CPU mapping's byte stride and pixel size (API 29+). A missing symbol
+    /// CPU mapping's byte stride and pixel size. A missing symbol
     /// returns None, mapper errors are reported, and an inconsistent layout
     /// returns an error after unlocking. It never infers an unknown layout.
     ///

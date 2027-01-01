@@ -26,7 +26,7 @@ pub struct AppDisplayInfo {
 }
 impl Env<'_> {
     /// Read only the display associated with the supplied visual Activity.
-    /// API30+; None if no display is attached. Does not enumerate displays,
+    /// None if no display is attached. Does not enumerate displays,
     /// device identities, or change display mode. Use resources and window
     /// insets for actual app layout dimensions.
     /// # Safety
@@ -176,7 +176,7 @@ impl std::error::Error for AppDisplayModesError {}
 
 impl Env<'_> {
     /// Catalog the modes advertised for one visual Activity's own display,
-    /// in Android's order. API 30+; None when unavailable. The catalog is
+    /// in Android's order. None when unavailable. The catalog is
     /// not a snapshot of the active mode, a switch request, or a promise
     /// Android will switch to any of these modes.
     ///

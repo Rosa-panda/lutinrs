@@ -307,8 +307,7 @@ impl MainThread<'_, '_> {
     }
 
     /// Make this Activity translucent or opaque. Android keeps whatever is
-    /// behind a translucent Activity started and visible. API 30; earlier
-    /// versions return false.
+    /// behind a translucent Activity started and visible.
     /// # Safety
     /// activity must be a currently usable, live, app-owned Activity reference.
     pub unsafe fn set_activity_translucent(

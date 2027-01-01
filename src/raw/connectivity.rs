@@ -331,7 +331,7 @@ const CALLBACK_ARG: &core::ffi::CStr = c"(Landroid/net/ConnectivityManager$Netwo
 const CALLBACK_NAME: &core::ffi::CStr = c"android/net/ConnectivityManager$NetworkCallback";
 
 impl<'vm> Vm<'vm> {
-    /// Subscribe to this app's default network (Android API 24+). Use the
+    /// Subscribe to this app's default network. Use the
     /// supplied `onCapabilitiesChanged` payload; do not query ConnectivityManager
     /// synchronously on the callback thread. Android can deliver events before
     /// this call returns. Give each subscription a fresh callback and give its

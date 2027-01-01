@@ -69,7 +69,7 @@ impl AppSurfaceTextureProducer<'_, '_> {
 
 impl<'thread> Env<'thread> {
     /// Open the producer of a Java SurfaceTexture explicitly owned by this
-    /// app (API28+). Rust creates its own JNI, consumer and producer refs.
+    /// app. Rust creates its own JNI, consumer and producer refs.
     /// Dropping this guard does not call SurfaceTexture.release() on Java.
     ///
     /// # Safety

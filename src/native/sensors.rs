@@ -430,7 +430,7 @@ impl MotionSensorQueue<'_> {
     }
 
     /// Register one exact wake class with no fallback. The explicit modes
-    /// require Android's public sensor identity getter (API 29+); the
+    /// require Android's public sensor identity getter; the
     /// default path and timing/ownership rules are unchanged. This does
     /// not promise hardware wake behavior or delivered frequency.
     pub fn enable_with_selection(

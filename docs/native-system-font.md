@@ -20,7 +20,7 @@ The emulator checks real matching of synthetic mixed-script and
 supplementary-plane text, run coverage, and face lifetime after matcher
 destruction. It does not draw or inspect the user's text.
 
-## Bounded system font catalog (API 29+)
+## Bounded system font catalog
 
 `SystemFontCatalog::open` takes a nonzero entry limit and yields owned
 `SystemFontFace` values on its creation thread. It closes its native cursor

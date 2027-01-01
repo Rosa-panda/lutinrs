@@ -13,8 +13,8 @@ check both object identities and copy the raw key into caller UTF-16
 scratch. Missing key means Android's clear notification; empty is a
 distinct key. An oversized key is reported with its required length
 without modifying output. Android documents a null clear event for
-Android 11 or later with a compatible app target; absence of that
-notification on older targets does not imply a clear failed.
+apps targeting Android 11 or later; its absence does not imply a clear
+failed.
 
 Explicitly close before retiring app callback state. A failed JNI
 unregister leaves local delivery off and is retryable. Drop only releases

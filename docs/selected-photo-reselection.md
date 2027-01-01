@@ -38,8 +38,7 @@ overall job alone does not claim that reselection passed.
 ## Rust permission observations
 
 `Env::self_visual_media_permissions` reads the platform's image and
-video states independently, plus the selected-media state on API
-34+. Below API 33 it returns no snapshot. The checks reuse one JNI
+video states independently, plus the selected-media state. The checks reuse one JNI
 method lookup; they are sequential, not atomic. The caller still
 needs a fresh MediaStore query to know which items are readable and
 must handle permission revocation. In Android compatibility mode,
@@ -58,7 +57,7 @@ or video grant.
 
 ## Query IDs from Rust
 
-On Android 10+, call `Env::visible_visual_media_page` on an attached
+Call `Env::visible_visual_media_page` on an attached
 worker with the app Context, an image or video collection and a page
 size from 1 to 64. Start with no continuation; use the returned token
 in the same collection to continue below the last ID. This uses the
@@ -78,7 +77,7 @@ a separate SDK query before consent and after both partial selections.
 
 ## Detect primary catalogue changes
 
-`Env::primary_media_store_revision` (Android 11+) reads the opaque
+`Env::primary_media_store_revision` reads the opaque
 MediaStore version, the generation, and the version again using the
 [public MediaStore contract](https://developer.android.com/reference/android/provider/MediaStore#getGeneration(android.content.Context,%20java.lang.String)).
 An observed epoch change during reading yields a typed error. A newer
@@ -133,7 +132,7 @@ has returned. A signal is consumed at most once.
 
 ## Query a bounded set of changed visible rows
 
-On Android 11+, capture a lower and upper `PrimaryMediaStoreRevision`
+Capture a lower and upper `PrimaryMediaStoreRevision`
 for the same device and app user profile. Construct a
 `PrimaryVisualMediaChangeWindow` and pass it to
 `Env::primary_visual_media_change_page`. The provider query binds

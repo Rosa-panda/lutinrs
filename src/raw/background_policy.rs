@@ -35,7 +35,7 @@ pub struct AppBackgroundPolicy {
 
 impl Env<'_> {
     /// Read Android's background-restriction and standby hints for the
-    /// calling app, not other packages. Below API 28 returns None.
+    /// calling app, not other packages.
     /// These are sequential reads and are not proof a job can run. No
     /// events, global usage history, exemptions or settings are used.
     ///

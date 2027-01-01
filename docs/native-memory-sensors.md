@@ -96,7 +96,7 @@ span. Only a successful byte count becomes visible, no more than the
 caller requested. This is not a speed benchmark or a claim about what the
 kernel copies internally.
 
-### App Java shared-memory handoff (API 27+)
+### App Java shared-memory handoff
 
 `Env::duplicate_app_shared_memory` checks the app-supplied Java object,
 copies its descriptor through the public Android JNI ABI, bounds the

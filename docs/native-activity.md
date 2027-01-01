@@ -156,7 +156,7 @@ crosses the native ABI. AOSP queues this finish request for normal
 There is no input injection,
 event recording, or other-window access.
 
-### Current app window bounds (API 30+)
+### Current app window bounds
 
 On an app Activity's main thread, call `app_window_bounds` with
 `AppWindowBoundsKind::Current` for the framework window area in the
@@ -165,8 +165,8 @@ configuration. It preserves the Android rectangle origin and does not
 subtract insets. Query `app_window_insets` separately for system bars,
 display cutouts and the keyboard when computing usable space. Neither
 bounds snapshot is a physical display-mode size or a measured child View.
-Below API 30 the query returns `None` rather than substituting display
-metrics. See [Android WindowManager](https://developer.android.com/reference/android/view/WindowManager).
+The query returns `None` rather than substituting display metrics when
+no display is attached. See [Android WindowManager](https://developer.android.com/reference/android/view/WindowManager).
 The API 35 fixture compares current and maximum separately to the
 foreground Activity's SDK values; it does not exercise split screen or
 foldable hardware.
@@ -263,13 +263,13 @@ API 35 fixture copies two synthetic events with opposite pointer ordering
 and validates single-contact versus whole-gesture cancellation separately;
 neither is evidence of physical palm rejection.
 
-### Explicit committed system Back (API 33+)
+### Explicit committed system Back
 
 Build the app-owned callback through `app_back_listener_spec`, bind it
 through the app class loader, then prepare and activate one registration
 through `MainThread`. The Activity must allow Android's
 [system Back callbacks](https://developer.android.com/reference/android/window/OnBackInvokedCallback)
-in its manifest. On API 33 use application-level opt-in; per-Activity
+in its manifest. Use application-level opt-in; per-Activity
 overrides are supported from API 34. A nonthrowing registration is
 not proof that a disabled dispatcher will deliver Back. Registration
 uses default priority and is local to that Activity's dispatcher. It is not a legacy key intercept,

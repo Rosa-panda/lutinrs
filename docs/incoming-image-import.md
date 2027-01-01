@@ -13,7 +13,7 @@ new Intents. Start with a single `ACTION_SEND` and opt into `image/*` only
 if your App can handle it. Follow [Android's receive guide](https://developer.android.com/training/sharing/receive)
 for its manifest and user-confirmation guidance.
 
-- `ActivityIntent::incoming_image_share` reads typed metadata on API 34+.
+- `ActivityIntent::incoming_image_share` reads typed metadata.
   An advertised MIME is a hint, not proof of image format, permission or a readable file.
 - The explicit `incoming_image_clip` fallback accepts metadata only when
   `EXTRA_STREAM` is absent, not if it is present with an invalid or null value.
@@ -76,13 +76,13 @@ a **private quarantine location**; it does not overwrite an existing name.
 Inspect a commit error before retrying: a directory sync error can be
 reported after the file was published.
 
-On API 30+, `StagedDocumentImport::probe_image_header` checks codec MIME
+`StagedDocumentImport::probe_image_header` checks codec MIME
 and dimensions against a pixel limit on the already-completed private
 stage. It does not reopen the provider, expose a file descriptor, or
 publish the name. A failed probe leaves the stage available to drop;
 no pixels are decoded.
 
-On API 30+, `probe_native_image_source_header_from_file` can inspect a
+`probe_native_image_source_header_from_file` can inspect a
 completed private encoded file without decoding pixels. Use an independently
 opened, exclusive file description: the NDK may share its seek offset with
 duplicates. The API admits the encoded length by file metadata and bounds

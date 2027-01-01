@@ -17,7 +17,6 @@ pub type AppBackInvokedCallback = unsafe extern "system" fn(*mut c_void, *mut c_
 
 impl<'thread> raw::Env<'thread> {
     /// Bind a committed Back callback class without changing navigation.
-    /// API 33+; older systems are detected before loading its interface.
     ///
     /// # Safety
     /// The parent, generated DEX and Rust function must satisfy
@@ -75,7 +74,7 @@ pub struct AppBackAnimationCallbacks {
 }
 
 impl<'thread> raw::Env<'thread> {
-    /// Bind the optional predictive listener on API 34+, without registering it.
+    /// Bind the optional predictive listener without registering it.
     ///
     /// # Safety
     /// Parent, DEX and callbacks must meet `binding::bind_embedded`'s

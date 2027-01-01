@@ -1,6 +1,6 @@
 # Publish an app-owned image to Android shared storage
 
-On Android 10 (API 29) or later, an attached worker can call
+An attached worker can call
 `Env::publish_gallery_image(context, name, format, bytes, byte_limit)` with a
 live application Context and bytes that the user explicitly chose to export.
 Accepts already encoded JPEG, PNG, GIF or WebP; it neither decodes nor

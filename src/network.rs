@@ -124,7 +124,7 @@ pub enum WifiBand {
 /// ACCESS_WIFI_STATE. These link metrics do not require location permission.
 /// No SSID, BSSID, scan results or location-bearing identifiers are read.
 /// `None` is an unknown value (including device/API limitations); rates are
-/// link speeds, not measured throughput. Separate TX/RX require API 29+.
+/// link speeds, not measured throughput.
 /// ```
 /// use lutin_android_bridge::network::WifiInfo;
 /// fn signal(w: &WifiInfo) -> Option<i32> { w.rssi_dbm }

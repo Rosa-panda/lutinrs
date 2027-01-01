@@ -1,7 +1,7 @@
 # App-provided text and native font fallback runs
 
-Use `SystemFontMatcher::match_runs` on validated caller-owned UTF-16
-(API 29+). It lazily asks Android for a candidate face for each native
+Use `SystemFontMatcher::match_runs` on validated caller-owned UTF-16.
+It lazily asks Android for a candidate face for each native
 prefix. Each result includes the absolute half-open code-unit range and
 a borrowed slice of the original UTF-16; the returned face owns its
 native reference and may outlive the matcher. Use `remaining` when

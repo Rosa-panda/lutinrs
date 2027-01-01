@@ -44,7 +44,7 @@ impl AppWindowInsetsAnimation {
 }
 
 impl MainThread<'_, '_> {
-    /// Read one app view's incoming animation object, from API 30 onward.
+    /// Read one app view's incoming animation object.
     /// No callback is installed, no IME state is queried or changed, and
     /// no view-tree offset is computed from the global fraction.
     ///

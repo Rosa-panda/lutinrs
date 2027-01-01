@@ -466,8 +466,8 @@ impl ActivityIntent<'_, '_> {
         })
     }
 
-    /// Read an already-delivered image SEND_MULTIPLE typed stream list on
-    /// API 34+. At most eight content URIs, 4096 UTF-16 units each and
+    /// Read an already-delivered image SEND_MULTIPLE typed stream list.
+    /// At most eight content URIs, 4096 UTF-16 units each and
     /// 16,384 total. Rejects all of a malformed list; no partial result,
     /// fallback, provider open, grant or dispatch.
     pub fn incoming_image_shares(

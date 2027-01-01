@@ -93,7 +93,7 @@ mod asynchronous {
         }
     }
 
-    /// Start an app trace span on API 29+, if enabled. Use fixed labels owned
+    /// Start an app trace span, if enabled. Use fixed labels owned
     /// by your application, not names shared with unrelated trace producers.
     /// None leaves the operation untraced. Does not start recording. Dropping
     /// the guard attempts to end once, but recording may stop in the interim.
@@ -111,7 +111,7 @@ mod asynchronous {
         })
     }
 
-    /// Emit an app-local signed 64-bit counter on API 29+. True means the
+    /// Emit an app-local signed 64-bit counter. True means the
     /// native function was called, not that a recorder received the sample.
     pub fn native_trace_counter(name: &'static CStr, value: i64) -> bool {
         if !native_trace_enabled() || !valid_label(name) {
