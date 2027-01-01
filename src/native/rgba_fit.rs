@@ -44,10 +44,14 @@ pub fn fit_rgba(
     let top = (th - height) / 2;
     let step_x = sw as f64 / width as f64;
     let step_y = sh as f64 / height as f64;
+    // An odd integral shrink samples the exact center pixel on both axes.
+    // Bilinear weights are all zero, so copying that pixel is the same
+    // operation without the sample map or the redundant interpolations.
+    let center_steps = odd_center_steps(sw, sh, width, height);
     // Horizontal sample coordinates depend only on x. Keep one bounded
     // map for sufficiently tall resizes, but never require extra memory
     // for the original fit operation to succeed.
-    let x_map = if (width, height) != (sw, sh) {
+    let x_map = if center_steps.is_none() && (width, height) != (sw, sh) {
         horizontal_samples(width, height, step_x, sw)
     } else {
         None
@@ -64,6 +68,14 @@ pub fn fit_rgba(
         let image = &mut row[left..left + width];
         if (width, height) == (sw, sh) {
             image.copy_from_slice(&source[(y - top) * sw..][..sw]);
+            continue;
+        }
+        if let Some((rx, ry)) = center_steps {
+            let sy = (y - top) * ry + ry / 2;
+            let source_row = &source[sy * sw..][..sw];
+            for (pixel, center) in image.iter_mut().zip(source_row[rx / 2..].iter().step_by(rx)) {
+                *pixel = *center;
+            }
             continue;
         }
         let (y0, y1, fy) = sample(y - top, step_y, sh);
@@ -85,6 +97,14 @@ pub fn fit_rgba(
         }
     }
     Ok(())
+}
+
+fn odd_center_steps(sw: usize, sh: usize, width: usize, height: usize) -> Option<(usize, usize)> {
+    if !sw.is_multiple_of(width) || !sh.is_multiple_of(height) {
+        return None;
+    }
+    let (rx, ry) = (sw / width, sh / height);
+    (rx & 1 == 1 && ry & 1 == 1 && (rx, ry) != (1, 1)).then_some((rx, ry))
 }
 
 // A u32 source dimension makes both indices representable in u32.
@@ -295,6 +315,43 @@ mod tests {
         }
         assert_eq!(out, [9; 4]);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn odd_integral_fits_copy_exact_centers_and_preserve_matte() {
+    for (sw, sh, tw, th, rx, ry) in [
+        (9usize, 6usize, 3usize, 2usize, 3usize, 3usize),
+        (15, 10, 3, 2, 5, 5),
+        (9, 3, 3, 4, 3, 3),
+        (3, 9, 4, 3, 3, 3),
+    ] {
+        let source: Vec<_> = (0..sw * sh).flat_map(|i| {
+            [i as u8, (i * 17) as u8, (i * 31) as u8, (i * 47) as u8]
+        }).collect();
+        let matte = [19, 23, 29, 31];
+        let mut dest = vec![0; tw * th * 4];
+        fit_rgba(&source, (sw as u32, sh as u32), &mut dest, (tw as u32, th as u32), matte).unwrap();
+        let (width, height) = (sw / rx, sh / ry);
+        let (left, top) = ((tw - width) / 2, (th - height) / 2);
+        for (y, row) in dest.as_chunks::<4>().0.chunks_exact(tw).enumerate() {
+            for (x, pixel) in row.iter().enumerate() {
+                let expected = if (left..left + width).contains(&x) && (top..top + height).contains(&y) {
+                    let sx = (x - left) * rx + rx / 2;
+                    let sy = (y - top) * ry + ry / 2;
+                    source.as_chunks::<4>().0[sy * sw + sx]
+                } else {
+                    matte
+                };
+                assert_eq!(*pixel, expected);
+            }
+        }
+    }
+    assert_eq!(odd_center_steps(3840,2160,1280,720), Some((3,3)));
+    assert_eq!(odd_center_steps(1920,1080,640,360), Some((3,3)));
+    assert_eq!(odd_center_steps(1920,1080,960,540), None);
+    assert_eq!(odd_center_steps(1920,1080,641,360), None);
+    assert_eq!(odd_center_steps(1920,1080,3840,2160), None);
 }
 
 #[cfg(test)]
