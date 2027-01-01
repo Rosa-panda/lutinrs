@@ -37,7 +37,7 @@ queued callbacks on every version.
 
 ### Read a preference String without an output allocation
 
-Use `AppPreferences::string_utf16_into` with reusable caller storage when
+Use `SharedPreferences::string_utf16_into` with reusable caller storage when
 the application needs raw Java code units or a hard copy bound. Missing and
 oversized values leave all storage unchanged, empty remains a present value,
 and an exact fit performs one JNI region copy. A key still has to be passed

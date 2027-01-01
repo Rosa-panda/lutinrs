@@ -29,11 +29,11 @@ CI runs `examples/runnable` and lower-level fixtures, not the generated `ui_app!
 | Lifecycle, configuration changes (rotation, locale) | Done, tested (native entry point) | `ui::App::pause` `ui::App::configuration_changed` `native::NativeActivityHandler` | Emulator: `check-native-core-emulator.sh` (launch, exit code, saved state), `check-emulator-callback.sh` (Activity replacement) | P0 |
 | Back key, predictive back | Done, tested (lower layer) | `ui::App::back` `raw::android::AppBackRegistration` | Emulator: `art/check-predictive-gesture.sh` | P0 |
 | Edge-to-edge, system bar insets (target 35 enforces edge-to-edge) | Done, tested (reading) | `ui` root node avoids them automatically; `raw` reads WindowInsets | Emulator: `lutinrs_borrowed_window_insets` | P0 |
-| Dark mode | Done, not on a device | `ui::Ui::dark_mode` | None | P1 |
+| Dark mode | Done, not on a device | `ui::Ui::is_night_mode_active` | None | P1 |
 | Font scaling, dp/sp | Done, not on a device | `ui::Ui::font_scale` `ui::Ui::sp_to_dp` | None | P1 |
 | Localization (app language, string resources) | Done, tested (reading) | `raw::Env::app_selected_locales` `raw::Env::app_string_resource` | Emulator: runnable receipt | P1 |
 | Accessibility (content descriptions) | Done, not on a device | `ui::Node::description` | None; TalkBack not tested | P1 |
-| Haptic feedback | Done, tested (capability query) | `ui::Ui::haptic` | Emulator: `lutinrs_haptic_effect_support` | P2 |
+| Haptic feedback | Done, tested (capability query) | `ui::Ui::perform_haptic_feedback` | Emulator: `lutinrs_haptic_effect_support` | P2 |
 | Home screen widgets, shortcuts, Quick Settings tiles | Missing | — | — | P2 |
 | WebView | Missing | — | — | P1 |
 | Maps | Missing (needs a third-party SDK) | — | — | P2 |
@@ -43,9 +43,9 @@ CI runs `examples/runnable` and lower-level fixtures, not the generated `ui_app!
 | Capability | Status | Entry points | Evidence | Priority |
 |---|---|---|---|---|
 | Runtime permissions | Done, tested | `ui::Ui::request_permission` `ui::App::permission` `raw::Env::self_permission` | Local emulator: denied then granted `POST_NOTIFICATIONS` via Android dialogs, one callback per request; lower layer: `lutinrs_permission_full_code`, photo permission receipt | P0 |
-| Notifications (post, replace, cancel, tap) | Done, tested in part | `ui::Ui::notify` `ui::Ui::cancel_notification` `ui::Ui::notifier` | Local emulator: refused while denied; after grant one active system record, same-ID replacement then removal. Tap tested only at the lower layer: `art/check-notification-ledger.sh` | P0 |
+| Notifications (post, replace, cancel, tap) | Done, tested in part | `ui::Ui::notify` `ui::Ui::notification_manager` `ui::NotificationManager::cancel` | Local emulator: refused while denied; after grant one active system record, same-ID replacement then removal. Tap tested only at the lower layer: `art/check-notification-ledger.sh` | P0 |
 | Background thread tasks, progress, cancellation | Done, tested | `task::Task` `ui::App::wake` | Host: `src/task.rs`. Local emulator: canceled, started again, completed with 664579 primes; another run survived Home and return | P0 |
-| Foreground service | Done, not on a device | `ui::Ui::start_foreground` `ui::foreground::Session` | None | P1 |
+| Foreground service | Done, not on a device | `ui::Ui::start_foreground_service` `ui::foreground::Session` | None | P1 |
 | Scheduled jobs (WorkManager / JobScheduler equivalent) | Missing (can only query the pending reason of an existing job) | `raw::Env::app_job_pending_reason` | — | P1 |
 | Alarms, exact timing (AlarmManager) | Missing | — | — | P1 |
 | Start on boot (BOOT_COMPLETED) | Missing (a receiver can be declared yourself with `manifest_class`) | — | — | P2 |
@@ -61,18 +61,18 @@ CI runs `examples/runnable` and lower-level fixtures, not the generated `ui_app!
 | Ordered multiple selection (Photo Picker) | Done, tested | `ui::Ui::pick_multiple_images` `ui::App::media_picked` `ui::MediaPickerEvent` `ui::PickedMedia::open` | Emulator (local API 35 x86_64, new app without default features, not a CI receipt): device limit 100; 1 and 101 rejected at once with `InvalidMediaLimit` without taking the request; cancel and reopen; one item still arrives in `media_picked`; three mixed items read in selection order; `open` on the main thread refused with `WouldBlock` | P1 |
 | Gallery reading, partial access, thumbnails, save to gallery | Done, tested | `raw::Env::visible_visual_media_page` `raw::Env::publish_gallery_image` | Emulator: `art/check-photo-reselection.sh`, `art/check-photo-owner.sh`, `art/check-gallery-sharesheet.sh` | P1 |
 | Private files, atomic save | Done, tested | `ui::Ui::files_dir` `native::AtomicAppFile` | Emulator: runnable atomic publish receipt | P0 |
-| Key-value preferences | Done, tested (lower layer) | `ui::Ui::preference` `raw::android::AppPreferences` | Emulator: runnable "app-private preferences" | P0 |
+| Key-value preferences | Done, tested (lower layer) | `ui::Ui::preference` `raw::android::SharedPreferences` | Emulator: runnable "app-private preferences" | P0 |
 | Database | Missing (crates such as rusqlite can be used directly) | — | — | P1 |
-| Clipboard | Done, tested (lower layer) | `ui::Ui::try_copy` `ui::Ui::paste` | Emulator: `lutinrs_clipboard_*` | P0 |
-| Share out | Done, tested (images); text not tested | `ui::Ui::share_text` `raw::Env::publish_gallery_image` | Emulator: `art/check-gallery-sharesheet.sh` | P0 |
-| Receive shares, text selection menu | Done, tested (images) | `ui::Ui::incoming_text` `raw::android::IncomingImageShare` | Emulator: `lutinrs_incoming_image_result` | P1 |
-| Open other apps, deep links, reading the Intent | Partial: can read the Intent and open files with another app; no https app link declaration | `raw::Env::activity_intent` `ui::Ui::open_shared_file` | Emulator: runnable Intent receipt | P1 |
+| Clipboard | Done, tested (lower layer) | `ui::Ui::set_primary_clip` `ui::Ui::primary_clip_text` | Emulator: `lutinrs_clipboard_*` | P0 |
+| Share out | Done, tested (images); text not tested | `ui::Ui::send_text` `raw::Env::publish_gallery_image` | Emulator: `art/check-gallery-sharesheet.sh` | P0 |
+| Receive shares, text selection menu | Done, tested (images) | `ui::Ui::process_text_intent` `raw::android::IncomingImageShare` | Emulator: `lutinrs_incoming_image_result` | P1 |
+| Open other apps, deep links, reading the Intent | Partial: can read the Intent and open files with another app; no https app link declaration | `raw::Env::activity_intent` `ui::Ui::view_file` | Emulator: runnable Intent receipt | P1 |
 
 ## Network
 
 | Capability | Status | Entry points | Evidence | Priority |
 |---|---|---|---|---|
-| Network state, changes | Done, tested (lower layer) | `network::current` `network::watch` | Emulator: `art/check-network-delivery.sh` | P0 |
+| Network state, changes | Done, tested (lower layer) | `network::active_network` `network::register_default_network_callback` | Emulator: `art/check-network-delivery.sh` | P0 |
 | General HTTP client (any method, request headers, auth, downloads) | **Missing**: only text/JSON POST (no request headers) and a GET check | `network::post_https` `network::check_https` | No runtime evidence | P0 |
 | TLS | Done, not on a device | `tls::connect` `tls::accept` | Host: 3 tests in `src/tls` (including UnexpectedEof when close_notify is missing) | P1 |
 | Network diagnostics, VPN, packet capture, root | Done, not on a device (VPN entry point); UDP part tested | `native::net_probe` `native::tun_relay` `ui::Ui::start_vpn` `native::root` | Emulator: UDP receipt; VPN none | P2 |
@@ -82,10 +82,10 @@ CI runs `examples/runnable` and lower-level fixtures, not the generated `ui_app!
 
 | Capability | Status | Entry points | Evidence | Priority |
 |---|---|---|---|---|
-| Image decoding, encoding, display | Done, tested | `native::NativeImageDecoder` `ui::Picture` | Emulator: runnable PNG/JPEG/WebP/GIF receipt | P0 |
+| Image decoding, encoding, display | Done, tested | `native::NativeImageDecoder` `ui::Bitmap` | Emulator: runnable PNG/JPEG/WebP/GIF receipt | P0 |
 | Audio playback (PCM) | Done, tested | `audio::open_output` `audio::play_pcm16` | Emulator: runnable AAudio receipt; host: `src/audio` | P1 |
 | Play ordinary media files (MP3, MP4, etc.) | Missing: no all-in-one player; AAC, AVC and HEVC Main SDR decoding exist (rows below) | — | — | P1 |
-| Audio recording | Done, not on a device | `audio::VoiceInput` | None | P1 |
+| Audio recording | Done, not on a device | `audio::AudioInputStream` | None | P1 |
 | Audio focus, call routing | Done, tested | `raw::android::AppAudioFocusRequest` | Emulator: `art/check-live-audio-focus.sh` | P1 |
 | Video input: inspect, preview, scrub, join AVC and HEVC clips | Done, tested (local, not CI) | `native::video_clip_window` `native::VideoPreview` `native::VideoSequence` | Emulator (local API 35, by the local AI): HEVC Main 8-bit with B-frames, seeks, HEVC+AVC+HEVC timeline exported to AVC; Main10/PQ refused. SDR, CPU-readable 8-bit YUV, at most 4096 per side; no HDR mapping | P1 |
 | Audio decoding, MP4 assembly and remuxing | Done, tested (AAC; output and remuxing AVC only) | `native::decode_aac_pcm16` `native::AvcMp4Muxer` `native::remux_avc_with_aac` | Emulator: runnable receipt | P2 |

@@ -645,7 +645,7 @@ app notification setting. Content uses private lockscreen visibility; actual
 display remains Android's decision. Not implemented yet: full-screen
 notifications, reading other apps' notifications and notification listeners.
 
-`ui::Ui::notify` / `ui::Notifier::notify` derive the tap token's request code
+`ui::Ui::notify` / `ui::NotificationManager::notify` derive the tap token's request code
 from the notification id, so each id has its own token and the same id
 replaces it. Tapped notifications are auto-cancelled; set
 `TextNotificationPresentation::keep_after_tap` to keep them, which also drops

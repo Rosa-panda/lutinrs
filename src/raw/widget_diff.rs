@@ -1,14 +1,14 @@
 //! Declarative reconciliation. All indices refer to the result of preceding
 //! operations. No references to JNI objects or live editor values belong here.
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
-use super::{Kind, Node, Picture};
+use super::{Kind, Node, Bitmap};
 use std::collections::{HashMap, HashSet};
 
 /// Use the mounted child path so a recycled row with the same ID cannot
 /// intercept the update. Keep the old picture for diffing if upload fails.
 pub(crate) fn update_image<E>(
-    tree: &mut Node, id: i32, picture: Picture,
-    upload: impl FnOnce(&[usize], &Picture) -> Result<(), E>,
+    tree: &mut Node, id: i32, picture: Bitmap,
+    upload: impl FnOnce(&[usize], &Bitmap) -> Result<(), E>,
 ) -> Result<(), E> {
     fn find<'a>(n: &'a mut Node, id: i32, path: &mut Vec<usize>) -> Option<&'a mut Kind> {
         if n.id == id {
@@ -553,8 +553,8 @@ mod tests {
     }
     #[test]
     fn image_update_commits_only_a_successful_upload_to_the_mounted_image() {
-        let first = Picture::from_rgba(1, 1, vec![0; 4]).unwrap();
-        let next = Picture::from_rgba(2, 1, vec![255; 8]).unwrap();
+        let first = Bitmap::from_rgba(1, 1, vec![0; 4]).unwrap();
+        let next = Bitmap::from_rgba(2, 1, vec![255; 8]).unwrap();
         let page = |pic| root(vec![
             Node::app_icon("app").id(1),
             Node::row(vec![Node::image(pic).id(2), Node::text("label").id(3)]),

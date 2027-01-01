@@ -41,16 +41,20 @@ pub(crate) trait Post: Send + Sync {
     fn notify(&self, id: i32, channel: &str, title: &str, text: &str) -> bool;
     fn cancel(&self, id: i32);
 }
-/// Posts notifications from any thread, from [`Ui::notifier`]. It outlives the
-/// Activity. Does nothing outside Android.
+/// Posts and cancels notifications from any thread, from
+/// [`Ui::notification_manager`]. It outlives the Activity. Does nothing outside Android.
+#[doc(alias = "Notifier")]
 #[derive(Clone, Default)]
-pub struct Notifier(pub(crate) Option<Arc<dyn Post>>);
-impl Notifier {
+pub struct NotificationManager(pub(crate) Option<Arc<dyn Post>>);
+/// Renamed to [`NotificationManager`].
+#[deprecated(note = "renamed to ui::NotificationManager")]
+pub type Notifier = NotificationManager;
+impl NotificationManager {
     /// Same as [`Ui::notify`].
     pub fn notify(&self, id: i32, channel: &str, title: &str, text: &str) -> bool {
         self.0.as_ref().is_some_and(|p| p.notify(id, channel, title, text))
     }
-    /// Same as [`Ui::cancel_notification`].
+    /// Remove this app's notification with the same ID as [`Self::notify`].
     pub fn cancel(&self, id: i32) {
         if let Some(p) = &self.0 {
             p.cancel(id)
@@ -132,16 +136,30 @@ impl Ui<'_> {
     }
     /// Open the system share sheet with this text. True means it was opened,
     /// not that the user sent anything. Save files with [`Ui::create_document_from_file`].
-    pub fn share_text(&self, text: &str) -> bool {
+    #[doc(alias = "share_text")]
+    #[doc(alias = "ACTION_SEND")]
+    pub fn send_text(&self, text: &str) -> bool {
         // SAFETY: `service` supplies the live Activity on the main thread.
         self.service(|_, main, activity| unsafe { main.show_text_sharesheet(activity, text) })
             .is_some()
     }
+    /// Renamed to [`Ui::send_text`].
+    #[deprecated(note = "renamed to Ui::send_text")]
+    pub fn share_text(&self, text: &str) -> bool {
+        self.send_text(text)
+    }
     /// The text on the clipboard, for a paste button. Android shows the user
     /// that it was read. `None` if it is empty or not plain text.
-    pub fn paste(&self) -> Option<String> {
+    #[doc(alias = "paste")]
+    #[doc(alias = "getPrimaryClip")]
+    pub fn primary_clip_text(&self) -> Option<String> {
         // SAFETY: as above.
         self.service(|_, main, activity| unsafe { main.paste_plain_text(activity) })?
+    }
+    /// Renamed to [`Ui::primary_clip_text`].
+    #[deprecated(note = "renamed to Ui::primary_clip_text")]
+    pub fn paste(&self) -> Option<String> {
+        self.primary_clip_text()
     }
     /// A small setting saved by `set_preference`, kept until the app is
     /// uninstalled. Use a file under `files_dir` for anything large.
@@ -173,18 +191,32 @@ impl Ui<'_> {
         .is_some()
     }
     /// A short vibration, following the user's touch feedback setting.
-    pub fn haptic(&self, feedback: HapticFeedback) -> bool {
+    #[doc(alias = "haptic")]
+    #[doc(alias = "performHapticFeedback")]
+    pub fn perform_haptic_feedback(&self, feedback: HapticFeedback) -> bool {
         // SAFETY: as above.
         self.service(|_, main, activity| unsafe {
             main.activity_haptic_feedback(activity, feedback)
         })
         .unwrap_or(false)
     }
+    /// Renamed to [`Ui::perform_haptic_feedback`].
+    #[deprecated(note = "renamed to Ui::perform_haptic_feedback")]
+    pub fn haptic(&self, feedback: HapticFeedback) -> bool {
+        self.perform_haptic_feedback(feedback)
+    }
     /// Keep the display on while this window is visible.
-    pub fn keep_screen_on(&self, on: bool) -> bool {
+    #[doc(alias = "keep_screen_on")]
+    #[doc(alias = "setKeepScreenOn")]
+    pub fn set_keep_screen_on(&self, on: bool) -> bool {
         // SAFETY: as above.
         self.service(|_, main, activity| unsafe { main.set_keep_screen_on(activity, on) })
             .is_some()
+    }
+    /// Renamed to [`Ui::set_keep_screen_on`].
+    #[deprecated(note = "renamed to Ui::set_keep_screen_on")]
+    pub fn keep_screen_on(&self, on: bool) -> bool {
+        self.set_keep_screen_on(on)
     }
     /// Keep the app behind this window running as if still on screen, although
     /// this window covers it. Android 15 closes every connection of an app
@@ -193,10 +225,17 @@ impl Ui<'_> {
     /// came straight from that app: a notification or recent apps, not the
     /// launcher. Call it in `App::resume`; it lasts until turned off. False
     /// only when the platform call fails.
-    pub fn keep_behind_visible(&self, on: bool) -> bool {
+    #[doc(alias = "keep_behind_visible")]
+    #[doc(alias = "setTranslucent")]
+    pub fn set_translucent(&self, on: bool) -> bool {
         // SAFETY: as above.
         self.service(|_, main, activity| unsafe { main.set_activity_translucent(activity, on) })
             .unwrap_or(false)
+    }
+    /// Renamed to [`Ui::set_translucent`].
+    #[deprecated(note = "renamed to Ui::set_translucent")]
+    pub fn keep_behind_visible(&self, on: bool) -> bool {
+        self.set_translucent(on)
     }
     /// Post a notification that opens the app when tapped and goes away once
     /// tapped. The same `id` replaces the earlier one without sounding again.
@@ -222,7 +261,7 @@ impl Ui<'_> {
     /// impl App for Alerts {
     ///     fn view(&self) -> Node { Node::button(Id::new("post"), "Send notification") }
     ///     fn clicked(&mut self, _: Id, ui: &Ui<'_>) -> Update {
-    ///         if ui.permission_granted(NOTIFICATIONS) { post(ui); }
+    ///         if ui.check_self_permission(NOTIFICATIONS) { post(ui); }
     ///         else if !ui.request_permission(NOTIFICATIONS) { ui.toast("Request not sent"); }
     ///         Update::None
     ///     }
@@ -244,14 +283,23 @@ impl Ui<'_> {
     /// ```
     /// # use lutin_android_bridge::ui::Ui;
     /// fn watch(ui: &Ui) {
-    ///     let notifier = ui.notifier();
+    ///     let notifier = ui.notification_manager();
     ///     std::thread::spawn(move || notifier.notify(1, "Alerts", "Disk full", "Tap to free space"));
     /// }
     /// ```
-    pub fn notifier(&self) -> Notifier {
+    #[doc(alias = "notifier")]
+    #[doc(alias = "NotificationManager")]
+    pub fn notification_manager(&self) -> NotificationManager {
         self.0.notifier()
     }
-    /// Remove this app's notification with the same ID as [`Ui::notify`].
+    /// Renamed to [`Ui::notification_manager`].
+    #[deprecated(note = "renamed to Ui::notification_manager")]
+    pub fn notifier(&self) -> NotificationManager {
+        self.notification_manager()
+    }
+    /// Renamed: use `ui.notification_manager().cancel(id)`
+    /// ([`NotificationManager::cancel`]).
+    #[deprecated(note = "use Ui::notification_manager().cancel(id)")]
     pub fn cancel_notification(&self, id: i32) {
         // SAFETY: as above.
         self.service(|_, main, activity| unsafe { main.cancel_notification(activity, id) });

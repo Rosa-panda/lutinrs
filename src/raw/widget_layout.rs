@@ -3,7 +3,7 @@ use crate::ui::{
     diff::{self, Op},
     outline::clickable,
     vector::Drawing,
-    Picture,
+    Bitmap,
 };
 use crate::ui::{Edges, InputType, PointerMemo, SystemBars};
 use std::collections::VecDeque;
@@ -23,7 +23,7 @@ pub(super) struct State {
     text_writes: RefCell<diff::TextWriteMemo>,
     insets: std::cell::OnceCell<Global>,
     keyboard: Cell<bool>,
-    icons: RefCell<VecDeque<(String, Option<Picture>)>>,
+    icons: RefCell<VecDeque<(String, Option<Bitmap>)>>,
     pages: pages::History,
     themed: RefCell<Option<(bool, Global)>>,
     /// Click and checked-change listeners for Switches; see `toggle_changed`.
@@ -220,7 +220,7 @@ impl<'a, 't> Jni<'a, 't> {
         let value=new_key(self.0,&n.description)?;
         self.void(p,VIEW,c"setContentDescription",c"(Ljava/lang/CharSequence;)V",&[if n.description.is_empty(){null()}else{obj(value.ptr)}])
     }
-    fn image(&self, view: Obj, picture: &crate::ui::Picture) -> Result<()> {
+    fn image(&self, view: Obj, picture: &crate::ui::Bitmap) -> Result<()> {
         let env = self.0;
         let bitmap = env.find_class(c"android/graphics/Bitmap")?;
         let config = env.find_class(c"android/graphics/Bitmap$Config")?;
@@ -1161,7 +1161,7 @@ impl<'a, 't> Frame<'a, 't> {
         let (_, context) = themed.as_ref().ok_or(Error::NullVm)?;
         context.local(self.j.0)
     }
-    pub(super) fn replace_image(&self, id: i32, picture: Picture) -> Result<()> {
+    pub(super) fn replace_image(&self, id: i32, picture: Bitmap) -> Result<()> {
         let Ok(mut mounted) = self.screen.layout.mounted.try_borrow_mut() else { return Ok(()) };
         let Some((outer, tree, ..)) = mounted.as_mut() else { return Ok(()) };
         diff::update_image(tree, id, picture, |path, picture| {

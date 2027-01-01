@@ -56,38 +56,39 @@ Rules (new code follows them; old names are renamed per the plan in the table be
 7. When renaming, keep the old name for one release: a forwarding function with `#[deprecated(note = "renamed to create_document_from_file")]`,
    and `#[doc(alias = "old name")]` on the new name. The compiler warning tells the AI the new name directly.
 
-Rename plan (**planned, not done**):
+Rename plan. "Done" means the new name is in place and the old name is a `#[deprecated]` forwarder or alias for one release;
+`cargo api` lists only the new name and finds it by the old one:
 
-| Current name | Planned name | Android API |
-|---|---|---|
-| `ui::Ui::open_shared_file` | `ui::Ui::view_file` | `ACTION_VIEW` |
-| `ui::Ui::share_text` | `ui::Ui::send_text` | `ACTION_SEND` |
-| `ui::Ui::request_vpn` | `ui::Ui::prepare_vpn` | `VpnService.prepare` |
-| `ui::Ui::start_foreground` / `ui::Ui::stop_foreground` | `start_foreground_service` / `stop_foreground_service` | `Context.startForegroundService` |
-| `ui::Ui::permission_granted` | `ui::Ui::check_self_permission` | `Context.checkSelfPermission` |
-| `ui::Ui::request_permission` | `ui::Ui::request_permissions(&[&str])` | `Activity.requestPermissions` |
-| `ui::App::permission` | `ui::App::request_permissions_result` | `onRequestPermissionsResult` |
-| `ui::App::init` | `ui::App::create` | `onCreate` |
-| `ui::Ui::preference` / `ui::Ui::set_preference` | `get_string` / `edit().put_string` on `ui::Ui::shared_preferences()` | `SharedPreferences` |
-| `raw::android::AppPreferences` | `raw::android::SharedPreferences` | Same as above |
-| `ui::Ui::copy` + `ui::Ui::try_copy` | Merged into `ui::Ui::set_primary_clip` (returns `Result`) | `ClipboardManager.setPrimaryClip` |
-| `ui::Ui::paste` | `ui::Ui::primary_clip_text` | `ClipboardManager.getPrimaryClip` |
-| `ui::Ui::haptic` | `ui::Ui::perform_haptic_feedback` | `View.performHapticFeedback` |
-| `ui::Ui::keep_screen_on` | `ui::Ui::set_keep_screen_on` | `View.setKeepScreenOn` |
-| `ui::Ui::keep_behind_visible` | `ui::Ui::set_translucent` | `Activity.setTranslucent` |
-| `ui::Ui::dark_mode` | `ui::Ui::is_night_mode_active` | `Configuration.isNightModeActive` |
-| `ui::Ui::width_dp` | `ui::Ui::screen_width_dp` | `Configuration.screenWidthDp` |
-| `ui::Ui::installed_apps` / `ui::InstalledApp` | `ui::Ui::installed_packages` / `ui::PackageInfo` | `PackageManager.getInstalledPackages` |
-| `ui::Ui::app_icon` | `ui::Ui::application_icon` | `PackageManager.getApplicationIcon` |
-| `ui::Ui::shared_storage` / `ui::Ui::request_shared_storage` | `external_storage_directory` / `request_manage_external_storage` | `Environment.getExternalStorageDirectory`, `MANAGE_EXTERNAL_STORAGE` |
-| `ui::Ui::incoming_text` / `ui::Ui::return_text` | `process_text_intent` / `set_process_text_result` | `ACTION_PROCESS_TEXT` |
-| `ui::Notifier` / `ui::Ui::notifier` / `ui::Ui::cancel_notification` | `ui::NotificationManager` / `notification_manager()` / `.cancel(id)` | `NotificationManager` |
-| `ui::Picture` | `ui::Bitmap` | `android.graphics.Bitmap` |
-| `audio::VoiceInput` | `audio::AudioInputStream` (paired with `audio::AudioOutputStream`) | AAudio input stream |
-| `native::NativeImageDecoder` (9 constructors) | `native::ImageDecoder::new(source, options)` | `AImageDecoder` |
-| `native::AppMotionSensors` (one `open_*` per sensor) | `native::SensorManager::open(SensorType)` | `ASensorManager` |
-| `native::AtomicAppFile` (11 `begin*`) | `native::AtomicFile` + an options struct | `android.util.AtomicFile` |
-| `network::current` / `network::watch` | `network::active_network` / `network::register_default_network_callback` | `ConnectivityManager` |
+| Old name | New name | Android API | Status |
+|---|---|---|---|
+| `ui::Ui::open_shared_file` | `ui::Ui::view_file` | `ACTION_VIEW` | Done |
+| `ui::Ui::share_text` | `ui::Ui::send_text` | `ACTION_SEND` | Done |
+| `ui::Ui::request_vpn` | `ui::Ui::prepare_vpn` | `VpnService.prepare` | Done |
+| `ui::Ui::start_foreground` / `ui::Ui::stop_foreground` | `start_foreground_service` / `stop_foreground_service` | `Context.startForegroundService` | Done |
+| `ui::Ui::permission_granted` | `ui::Ui::check_self_permission` | `Context.checkSelfPermission` | Done |
+| `ui::Ui::request_permission` | `ui::Ui::request_permissions(&[&str])` | `Activity.requestPermissions` | Planned |
+| `ui::App::permission` | `ui::App::request_permissions_result` | `onRequestPermissionsResult` | Planned |
+| `ui::App::init` | `ui::App::create` | `onCreate` | Done |
+| `ui::Ui::preference` / `ui::Ui::set_preference` | `get_string` / `edit().put_string` on `ui::Ui::shared_preferences()` | `SharedPreferences` | Planned |
+| `raw::android::AppPreferences` / `AppPreferenceEditor` | `raw::android::SharedPreferences` / `SharedPreferencesEditor` | Same as above | Done |
+| `ui::Ui::copy` + `ui::Ui::try_copy` | Merged into `ui::Ui::set_primary_clip` (returns `Result`) | `ClipboardManager.setPrimaryClip` | Done |
+| `ui::Ui::paste` | `ui::Ui::primary_clip_text` | `ClipboardManager.getPrimaryClip` | Done |
+| `ui::Ui::haptic` | `ui::Ui::perform_haptic_feedback` | `View.performHapticFeedback` | Done |
+| `ui::Ui::keep_screen_on` | `ui::Ui::set_keep_screen_on` | `View.setKeepScreenOn` | Done |
+| `ui::Ui::keep_behind_visible` | `ui::Ui::set_translucent` | `Activity.setTranslucent` | Done |
+| `ui::Ui::dark_mode` | `ui::Ui::is_night_mode_active` | `Configuration.isNightModeActive` | Done |
+| `ui::Ui::width_dp` | `ui::Ui::screen_width_dp` | `Configuration.screenWidthDp` | Done |
+| `ui::Ui::installed_apps` / `ui::InstalledApp` | `ui::Ui::installed_applications` / `ui::ApplicationInfo` | `PackageManager.getInstalledApplications` | Done |
+| `ui::Ui::app_icon` | `ui::Ui::application_icon` | `PackageManager.getApplicationIcon` | Done |
+| `ui::Ui::shared_storage` / `ui::Ui::request_shared_storage` | `external_storage_directory` / `request_manage_external_storage` | `Environment.getExternalStorageDirectory`, `MANAGE_EXTERNAL_STORAGE` | Done |
+| `ui::Ui::incoming_text` / `ui::Ui::return_text` | `process_text_intent` / `set_process_text_result` | `ACTION_PROCESS_TEXT` | Done |
+| `ui::Notifier` / `ui::Ui::notifier` / `ui::Ui::cancel_notification` | `ui::NotificationManager` / `notification_manager()` / `.cancel(id)` | `NotificationManager` | Done |
+| `ui::Picture` | `ui::Bitmap` | `android.graphics.Bitmap` | Done |
+| `audio::VoiceInput` | `audio::AudioInputStream` (paired with `audio::AudioOutputStream`) | AAudio input stream | Done |
+| `native::NativeImageDecoder` (9 constructors) | `native::ImageDecoder::new(source, options)` | `AImageDecoder` | Planned |
+| `native::AppMotionSensors` (one `open_*` per sensor) | `native::SensorManager::open(SensorType)` | `ASensorManager` | Planned |
+| `native::AtomicAppFile` (11 `begin*`) | `native::AtomicFile` + an options struct | `android.util.AtomicFile` | Planned |
+| `network::current` / `network::watch` | `network::active_network` / `network::register_default_network_callback` | `ConnectivityManager` | Done |
 
 `click` and `export_document` need more than a rename:
 
@@ -119,9 +120,9 @@ Current state (survey):
   `io::ErrorKind::Unsupported` + a typed payload: `native::StrictMemfdUnavailable`, extracted with
   `native::StrictMemfdUnavailable::find` (`src/native/sealed_memory.rs`).
 - About 20 `ui::Ui` methods return `bool` ("request dispatched"); the failure reason only goes to the log.
-- `ui::Ui::try_copy` returns `Result<(), String>`; `task::TaskLost` means the worker thread panicked.
+- `ui::Ui::set_primary_clip` returns `Result<(), UiError>` (it replaced `try_copy`, which returned `Result<(), String>`); `task::TaskLost` means the worker thread panicked.
 - Problems: `network::Error::Unsupported` actually means "not inside an Android Activity", not device-unsupported;
-  `bool` and `String` cannot be matched.
+  `bool` cannot be matched.
 
 Rules (new code follows them):
 
@@ -166,8 +167,8 @@ Rules (new code follows them):
 - **Waking**: `task::Waker` is Clone and `Send + Sync`, and holds no Activity; multiple `wake` calls in one round are merged,
   at least 16 ms apart. `App::wake` runs only in the foreground; wakes during a pause are delivered on resume.
   On the host, use `task::Waker::disconnected()` to run app logic.
-- **Can cross threads**: `ui::Notifier` (outlives the Activity), `task::Waker`. **Cannot cross threads**: `ui::Ui`,
-  `raw::Env`, `audio::VoiceInput` (created, read and dropped on the thread that reads the data).
+- **Can cross threads**: `ui::NotificationManager` (outlives the Activity), `task::Waker`. **Cannot cross threads**: `ui::Ui`,
+  `raw::Env`, `audio::AudioInputStream` (created, read and dropped on the thread that reads the data).
 - **JNI attach**: `raw::Vm::with_attached_env` attaches only when needed and detaches only threads it attached itself;
   `raw::Vm::with_current_env` never attaches. Do not cache `raw::Env`; for references kept across calls use
   `raw::VmGlobalInstance`. `raw::android::MainThread` is proof of "currently on the main Looper".
@@ -224,8 +225,8 @@ Migration order (one PR per step; CI builds `--no-default-features`, each featur
 2. Leaf modules get `cfg` first: `root`, `body-review`, `telecom` (nothing depends on them).
 3. `vpn`; rename `socket-io` to `net-tools` (the old name stays as an alias for one release). Before the `cfg`, move out what
    is not VPN: the foreground service (`src/raw/vpn_foreground.rs`, the service intent and notification code in
-   `src/raw/vpn_notification.rs`) and the installed-app list (`InstalledApp` and `AppOwner` in `src/raw/vpn.rs`,
-   `src/raw/vpn_apps.rs`). Today `ui.rs` re-exports them and `Ui::start_foreground` / `Ui::installed_apps` use them,
+   `src/raw/vpn_notification.rs`) and the installed-app list (`ApplicationInfo` and `AppOwner` in `src/raw/vpn.rs`,
+   `src/raw/vpn_apps.rs`). Today `ui.rs` re-exports them and `Ui::start_foreground_service` / `Ui::installed_applications` use them,
    so they stay in `ui`. Acceptance for this step: the starter template with only `ui` enabled still builds and runs a
    plain foreground service and lists installed apps on Android, without turning on `vpn`.
 4. `camera`, `graphics` (`vulkan` moves under `graphics`).

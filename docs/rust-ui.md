@@ -47,7 +47,7 @@ lutin_android_bridge::ui_app!(Counter);
   `App::clicked` with `id.name == "tab"` and `id.index == 2`. For a boundless
   set of data rows use `App::row_click`, not an interned name per record.
   Buttons, rows and columns with an ID are clickable. `Ui::read` returns
-  current native text; `set_text` updates one widget. `copy` is for explicit
+  current native text; `set_text` updates one widget. `set_primary_clip` is for explicit
   user actions only.
 * Older apps implementing `click(i32, ..)` still receive the same numbers.
   For an ID recognized by `Id::from_raw`, `clicked` runs instead and forwards
@@ -165,7 +165,7 @@ all rows or wrap the list in a vertical scroll view. After changing the data,
 call `ui.list_changed(id, count)` even if the count is unchanged. An explicit
 `ui.list_scroll_to(id, index)` can follow in the same callback. Use `list_first`
 and `list_at_end` to preserve browsing position or follow new rows. For adaptive
-layouts consult `width_dp()` and `dark_mode()` in `configuration_changed` when
+layouts consult `screen_width_dp()` and `is_night_mode_active()` in `configuration_changed` when
 the Activity handles the corresponding configuration changes.
 
 ## System document and permission results
@@ -225,7 +225,7 @@ stops with an error if the generated manifest already holds a different value.
   that pause. Results are scoped to the original instance and delivered only
   in the foreground; they are not replayed after process death. Keep drafts
   independently. Always handle cancellation and failed dispatch.
-* For runtime permissions, declare the permission, check `ui.permission_granted(name)`,
+* For runtime permissions, declare the permission, check `ui.check_self_permission(name)`,
   then `ui.request_permission(name)`. Handle `App::permission`
   and recheck before use. For example, `ui::MICROPHONE` is `RECORD_AUDIO`;
   granting it alone never starts recording.
@@ -236,7 +236,7 @@ stops with an error if the generated manifest already holds a different value.
 
 ## Notifications
 
-* `ui.notify(id, channel, title, text)` (or `ui.notifier().notify(..)` from a
+* `ui.notify(id, channel, title, text)` (or `ui.notification_manager().notify(..)` from a
   worker) posts a notification that opens the app when tapped. Needs
   `POST_NOTIFICATIONS` declared and granted.
 * The same `id` replaces the earlier notification. Each `id` gets its own tap
@@ -247,7 +247,7 @@ stops with an error if the generated manifest already holds a different value.
 * `channel` is both the channel id and the name shown in system settings: each
   distinct name is its own channel the user can turn off. `"messages"` (any
   case) maps to the original `messages` channel. Keep names stable.
-* `ui.cancel_notification(id)` removes one.
+* `ui.notification_manager().cancel(id)` removes one.
 
 ## Foreground services and VPN
 
@@ -257,7 +257,7 @@ foreground service and notification declarations, **not** `RECORD_AUDIO`.
 The other supported types are `dataSync`, `mediaPlayback` and `specialUse`. Obtain notification
 and type-specific permissions before starting from the visible Activity.
 
-* `ui.start_foreground(kind, notification, worker)` runs the worker independently
+* `ui.start_foreground_service(kind, notification, worker)` runs the worker independently
   of the page. Register a nonblocking `service.on_stop` callback. A user stop
   requests shutdown: finish writing and return promptly to end the notification.
   System teardown or process death need not wait for cleanup.
@@ -266,7 +266,7 @@ and type-specific permissions before starting from the visible Activity.
   and `poll(&shared)` on resume and wake. Consume the result before restarting.
   Do not store UI references. Recovery after process death requires durable data.
 * `vpn = true` adds a separate VPN service. Request Android consent with
-  `ui.request_vpn()` before `start_vpn`. Selection routes by UID; system control
+  `ui.prepare_vpn()` before `start_vpn`. Selection routes by UID; system control
   traffic may have no application owner. `native::tun_relay` requires `socket-io`.
   Its drop counters cover user-space queues, not loss before reading the TUN.
 * With `dns` left empty the VPN announces `VpnOptions::TUNNEL_DNS` (10.111.0.2,
@@ -288,17 +288,17 @@ and type-specific permissions before starting from the visible Activity.
   releases the TUN and returns.
   Revocation or service destruction ends foreground protection immediately.
   Persist long-running work incrementally; Android may still kill the process.
-* `query_all_packages = true` adds `QUERY_ALL_PACKAGES`, so `installed_apps`
+* `query_all_packages = true` adds `QUERY_ALL_PACKAGES`, so `installed_applications`
   sees every package (Android hides most without it). `helpers = ["name"]` packages a matching Rust
   binary for the APK's ABI; it grants no additional privileges.
 
 ## Display a decoded picture
 
-`Picture::from_rgba(width, height, pixels)` accepts tightly packed,
+`Bitmap::from_rgba(width, height, pixels)` accepts tightly packed,
 premultiplied RGBA8888 with both sides in 1..=4096 and at most 4,194,304
 pixels. Check the `Option`. Decode/sample on a worker before creating the
 picture. `Node::image(picture).height(0).weight(1.)` uses Android's
-aspect-preserving FIT_CENTER in a column. Cloning a `Picture` shares the Rust
+aspect-preserving FIT_CENTER in a column. Cloning a `Bitmap` shares the Rust
 bytes. Each new picture is copied into a fresh Android bitmap; the renderer
 may still be reading the previous one.
 
@@ -318,14 +318,14 @@ multitouch and cancellation invalidate the current gesture. Refresh the preview
 when a new image is ready, not in response to every input event.
 
 All-files access needs `MANAGE_EXTERNAL_STORAGE` declared.
-`Ui::request_shared_storage()` opens the package-specific system
-settings; there is no automatic grant. Check `Ui::shared_storage()` in
+`Ui::request_manage_external_storage()` opens the package-specific system
+settings; there is no automatic grant. Check `Ui::external_storage_directory()` in
 `App::resume` and again before operations. This returns the primary shared
 root only when currently permitted. Android itself keeps other apps' private
 directories, `Android/data` and `Android/obb` out of reach, and the user can
 revoke the grant at any time.
 
-For file managers built via `cargo lutinrs apk`, `Ui::open_shared_file` sends an
+For file managers built via `cargo lutinrs apk`, `Ui::view_file` sends an
 ACTION_VIEW intent with one temporary read-only content URI. The package's
 non-exported provider recognizes only issued tokens, never arbitrary paths.
 It keeps up to 16 open descriptors; tokens expire after five minutes or on

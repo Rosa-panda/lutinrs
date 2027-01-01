@@ -4,7 +4,7 @@ use crate::{
         app_info::{field_id, int_field},
         calls::copy_string_array,
     },
-    ui::{InstalledApp, Picture},
+    ui::{ApplicationInfo, Bitmap},
 };
 const PM: &CStr = c"android/content/pm/PackageManager";
 const INFO: &CStr = c"android/content/pm/ApplicationInfo";
@@ -144,7 +144,7 @@ impl Service {
     }
 }
 impl Frame<'_, '_> {
-    pub(in super::super) fn visible_apps(&self) -> Result<Vec<InstalledApp>> {
+    pub(in super::super) fn visible_apps(&self) -> Result<Vec<ApplicationInfo>> {
         let j = &self.j;
         let pm = j.pm(self.activity)?;
         let list = j.call(
@@ -167,7 +167,7 @@ impl Frame<'_, '_> {
                 let _ = j.0.discard_pending_exception();
                 package.clone()
             });
-            out.push(InstalledApp {
+            out.push(ApplicationInfo {
                 uid: uid as u32,
                 package,
                 label,
@@ -179,7 +179,7 @@ impl Frame<'_, '_> {
         });
         Ok(out)
     }
-    pub(in super::super) fn icon(&self, package: &str) -> Result<Picture> {
+    pub(in super::super) fn icon(&self, package: &str) -> Result<Bitmap> {
         let j = &self.j;
         let pm = j.pm(self.activity)?;
         let package = new_key(j.0, package)?;
@@ -232,7 +232,7 @@ impl Frame<'_, '_> {
                 for y in 0..rows.height() {
                     pixels.extend_from_slice(rows.row(y)?);
                 }
-                Picture::from_rgba(rows.width(), rows.height(), pixels)
+                Bitmap::from_rgba(rows.width(), rows.height(), pixels)
             })
         }
         .map_err(|_| Error::ArrayAllocationFailed)?

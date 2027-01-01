@@ -31,13 +31,17 @@ unsafe extern "C" {
 ///
 /// Not `Send`: open, read and drop it on the same worker thread. Create it
 /// inside that thread rather than opening it on the UI thread and moving it.
-pub struct VoiceInput {
+#[doc(alias = "VoiceInput")]
+pub struct AudioInputStream {
     raw: NonNull<Stream>,
     rate: u32,
     session: Option<NonZeroI32>,
     started: bool,
 }
-impl VoiceInput {
+/// Renamed to [`AudioInputStream`], paired with [`AudioOutputStream`](crate::audio::AudioOutputStream).
+#[deprecated(note = "renamed to audio::AudioInputStream")]
+pub type VoiceInput = AudioInputStream;
+impl AudioInputStream {
     /// Request Android's VOICE_COMMUNICATION input preset. This does not promise
     /// any particular echo canceller or noise suppression implementation.
     /// A separate `start` is required; use `effects` to allocate an app session.
@@ -161,7 +165,7 @@ impl VoiceInput {
         Ok(())
     }
 }
-impl Drop for VoiceInput {
+impl Drop for AudioInputStream {
     fn drop(&mut self) {
         let _ = self.stop();
         // SAFETY: unique owner, no async callbacks, all reads have returned.

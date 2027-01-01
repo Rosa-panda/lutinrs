@@ -3,6 +3,8 @@
 //! and publishes errors without blocking, allocation, JNI or network I/O.
 #[path = "voice_input.rs"]
 mod voice_input;
+pub use voice_input::AudioInputStream;
+#[allow(deprecated)]
 pub use voice_input::VoiceInput;
 
 use super::{ClockedPlaybackTimestamp, PlaybackClock};

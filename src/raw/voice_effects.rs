@@ -3,7 +3,7 @@ use super::{
     super::{Env, Error, JValue, OwnedRef},
     calls::method_id,
 };
-use crate::audio::{AudioError, VoiceInput};
+use crate::audio::{AudioError, AudioInputStream};
 use core::{
     ffi::c_void,
     ptr::{self, addr_of, NonNull},
@@ -59,16 +59,16 @@ impl Drop for Effect<'_, '_> {
 /// the stream closes. Never stack platform effects with an SDK's own DSP.
 pub struct ProcessedVoiceInput<'env, 'thread> {
     effects: [Option<Effect<'env, 'thread>>; 3],
-    input: VoiceInput,
+    input: AudioInputStream,
     env: &'env Env<'thread>,
 }
 impl<'env, 'thread> ProcessedVoiceInput<'env, 'thread> {
     /// Open a voice input with its own Android effect session. Requires the
-    /// same permission/consent as `VoiceInput::open`. This does not start it.
+    /// same permission/consent as `AudioInputStream::open`. This does not start it.
     pub fn open(env: &'env Env<'thread>, rate: u32) -> Result<Self, AudioError> {
         Ok(Self {
             effects: [None, None, None],
-            input: VoiceInput::open(rate, true)?,
+            input: AudioInputStream::open(rate, true)?,
             env,
         })
     }

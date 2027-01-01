@@ -269,7 +269,7 @@ impl Platform for Frame<'_, '_> {
     fn open_settings(&self, action: &str) -> bool {
         !action.is_empty() && self.settings_screen(action).map_err(|e| report(self.j.0, &e)).is_ok()
     }
-    fn notifier(&self) -> crate::ui::Notifier {
+    fn notifier(&self) -> crate::ui::NotificationManager {
         self.poster().map_err(|e| report(self.j.0, &e)).unwrap_or_default()
     }
     fn network_current(&self) -> crate::network::Result<Option<crate::network::NetworkInfo>> {
@@ -295,13 +295,13 @@ impl Platform for Frame<'_, '_> {
     fn stop_vpn(&self) {
         vpn::stop_current();
     }
-    fn installed_apps(&self) -> Vec<crate::ui::InstalledApp> {
+    fn installed_apps(&self) -> Vec<crate::ui::ApplicationInfo> {
         self.visible_apps().unwrap_or_else(|e| {
             report(self.j.0, &e);
             Vec::new()
         })
     }
-    fn app_icon(&self, package: &str) -> Option<crate::ui::Picture> {
+    fn app_icon(&self, package: &str) -> Option<crate::ui::Bitmap> {
         self.icon(package).map_err(|e| report(self.j.0, &e)).ok()
     }
     fn waker(&self) -> crate::task::Waker {
@@ -339,25 +339,23 @@ impl Platform for Frame<'_, '_> {
             }
         }
     }
-    fn try_copy(&self, text: &str) -> std::result::Result<(), String> {
+    fn set_primary_clip(&self, text: &str) -> std::result::Result<(), crate::ui::UiError> {
+        use crate::ui::UiError;
         let env = self.j.0;
         let main = match env.android_main_thread() {
             Ok(Some(main)) => main,
-            Ok(None) => return Err("Clipboard writes require the Android main thread".into()),
+            Ok(None) => return Err(UiError::WrongThread),
             Err(e) => {
                 let _ = env.discard_pending_exception();
-                return Err(format!("Could not check the Android main thread: {e}"));
+                return Err(UiError::Jni(e));
             }
         };
         // SAFETY: this frame holds the live Activity on the verified main thread.
         unsafe { main.copy_plain_text(self.activity, "文本", text) }.map_err(|e| {
-            // Preserve copy's diagnostic and clear the exception before the app
-            // shows an error. Never include the clip or a Java exception message.
+            // Log and clear the exception before the app shows an error. The
+            // error never carries the clip or a Java exception message.
             report(env, &e);
-            match e {
-                Error::PendingException => "Android raised a Java exception during clipboard write".into(),
-                _ => format!("Clipboard write failed: {e}"),
-            }
+            UiError::Jni(e)
         })
     }
     fn finish(&self) {
@@ -439,7 +437,7 @@ impl Platform for Frame<'_, '_> {
             self.screen.actions.overwritten(id);
         }
     }
-    fn set_image(&self, id: i32, picture: crate::ui::Picture) {
+    fn set_image(&self, id: i32, picture: crate::ui::Bitmap) {
         if let Err(e) = self.replace_image(id, picture) {
             report(self.j.0, &e);
         }
@@ -670,7 +668,7 @@ impl Screen {
             s.retain(|w| w.strong_count() > 0);
             s.push(Rc::downgrade(&screen));
         });
-        screen.app.borrow_mut().init(&Ui(&frame));
+        screen.app.borrow_mut().create(&Ui(&frame));
         frame.render(screen.app.borrow().view())?;
         // Scoped: the back callback borrows `frame`, which borrows `screen`.
         {

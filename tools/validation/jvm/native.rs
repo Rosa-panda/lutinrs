@@ -2164,7 +2164,7 @@ extern "system" fn Java_JniSmoke_preferences(
     let env = unsafe { Env::from_raw(ptr) }.unwrap();
     let receiver = NonNull::new(context).unwrap();
     // SAFETY: the stub implements the identical Android Context declaration.
-    let prefs: raw::android::AppPreferences<'_, '_> =
+    let prefs: raw::android::SharedPreferences<'_, '_> =
         unsafe { env.app_preferences(receiver, "fixture") }.unwrap();
     if wrong_type != 0 {
         return i32::from(prefs.int("text", 0) != Err(Error::PendingException));
@@ -2181,7 +2181,7 @@ extern "system" fn Java_JniSmoke_preferences(
     assert_eq!(prefs.string_set("missing", 0, 0), Ok(None));
     assert_eq!(prefs.boolean("missing", true), Ok(true));
     assert_eq!(prefs.contains("missing"), Ok(false));
-    let mut abandoned: raw::android::AppPreferenceEditor<'_, '_> = prefs.edit().unwrap();
+    let mut abandoned: raw::android::SharedPreferencesEditor<'_, '_> = prefs.edit().unwrap();
     abandoned.put_int("unused", 7).unwrap();
     drop(abandoned);
     assert_eq!(prefs.contains("unused"), Ok(false));

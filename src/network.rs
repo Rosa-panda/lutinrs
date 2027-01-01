@@ -10,8 +10,8 @@
 //! ```
 //! use lutin_android_bridge::{network, ui::Ui};
 //! fn start(ui: &Ui) -> network::Result<network::NetworkWatch> {
-//!     let watch = network::watch(ui)?;
-//!     if let Some(link) = network::current(ui)? { println!("{:?}", link.dns); }
+//!     let watch = network::register_default_network_callback(ui)?;
+//!     if let Some(link) = network::active_network(ui)? { println!("{:?}", link.dns); }
 //!     Ok(watch)
 //! }
 //! ```
@@ -181,12 +181,19 @@ pub struct NetworkInfo {
 /// ```
 /// use lutin_android_bridge::{network, ui::Ui};
 /// fn update(ui: &Ui) -> network::Result<()> {
-///     if let Some(n) = network::current(ui)? { println!("{:?}", n.interface); }
+///     if let Some(n) = network::active_network(ui)? { println!("{:?}", n.interface); }
 ///     Ok(())
 /// }
 /// ```
-pub fn current(ui: &Ui<'_>) -> Result<Option<NetworkInfo>> {
+#[doc(alias = "current")]
+#[doc(alias = "getActiveNetwork")]
+pub fn active_network(ui: &Ui<'_>) -> Result<Option<NetworkInfo>> {
     ui.0.network_current()
+}
+/// Renamed to [`active_network`].
+#[deprecated(note = "renamed to network::active_network")]
+pub fn current(ui: &Ui<'_>) -> Result<Option<NetworkInfo>> {
+    active_network(ui)
 }
 
 /// Interfaces on which this device shares its connection right now, as Android
@@ -235,10 +242,17 @@ impl NetworkWatch {
 /// Multiple notifications can coalesce; this does not poll signal strength.
 /// ```
 /// use lutin_android_bridge::{network, ui::Ui};
-/// fn subscribe(ui: &Ui) -> network::Result<network::NetworkWatch> { network::watch(ui) }
+/// fn subscribe(ui: &Ui) -> network::Result<network::NetworkWatch> { network::register_default_network_callback(ui) }
 /// ```
-pub fn watch(ui: &Ui<'_>) -> Result<NetworkWatch> {
+#[doc(alias = "watch")]
+#[doc(alias = "registerDefaultNetworkCallback")]
+pub fn register_default_network_callback(ui: &Ui<'_>) -> Result<NetworkWatch> {
     ui.0.network_watch()
+}
+/// Renamed to [`register_default_network_callback`].
+#[deprecated(note = "renamed to network::register_default_network_callback")]
+pub fn watch(ui: &Ui<'_>) -> Result<NetworkWatch> {
+    register_default_network_callback(ui)
 }
 
 /// Network-layer bytes reported by Android. `None` means the platform does

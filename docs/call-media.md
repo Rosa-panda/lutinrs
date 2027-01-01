@@ -125,7 +125,7 @@ Android applied the change:
 
 ## Voice audio
 
-After explicit RECORD_AUDIO authorization, use `audio::VoiceInput::open(48000,
+After explicit RECORD_AUDIO authorization, use `audio::AudioInputStream::open(48000,
 false)` or, on an attached JNI worker, `raw::android::ProcessedVoiceInput::open(env,
 48000)`. Both require an explicit `start()`. On a worker, allocate `let mut pcm = [0i16; 480];` and call
 `input.read(&mut pcm, timeout)?`. Consume only the returned mono PCM16

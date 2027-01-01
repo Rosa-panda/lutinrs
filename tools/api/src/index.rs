@@ -630,8 +630,14 @@ fn aliases(attrs: &[syn::Attribute]) -> Vec<String> {
     }
     out
 }
+/// `#[doc(hidden)]` and `#[deprecated]` items stay out of the index, so only
+/// current names are suggested. A renamed item carries its old name as
+/// `#[doc(alias)]`, which still finds it.
 fn hidden(attrs: &[syn::Attribute]) -> bool {
-    attrs.iter().any(|a| matches!(&a.meta, Meta::List(l) if a.path().is_ident("doc") && l.tokens.to_string() == "hidden"))
+    attrs.iter().any(|a| {
+        a.path().is_ident("deprecated")
+            || matches!(&a.meta, Meta::List(l) if a.path().is_ident("doc") && l.tokens.to_string() == "hidden")
+    })
 }
 fn path_attribute(attrs: &[syn::Attribute]) -> Option<String> {
     attrs.iter().find_map(|a| match &a.meta {

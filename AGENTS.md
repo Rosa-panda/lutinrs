@@ -80,20 +80,20 @@ another crate.
 | Export, save a file where the user wants | `ui::Ui::create_document_from_file` `ui::App::document` | concrete MIME and file name, not a path; `Ok(())` starts the picker, notifies via `document`; outside `files_dir()` needs space for a private copy |
 | Save app data, private directory | `ui::Ui::files_dir` `native::AtomicAppFile` | |
 | Request a runtime permission, e.g. for notifications | `ui::Ui::request_permission` `ui::App::permission` | declare it in Cargo.toml too |
-| Show an image | `ui::Picture` `ui::Node::image` | |
+| Show an image | `ui::Bitmap` `ui::Node::image` | |
 | Decode an image, thumbnail | `native::NativeImageDecoder` | |
-| Copy, paste, share text with another app | `ui::Ui::try_copy` `ui::Ui::paste` `ui::Ui::share_text` | for user actions; `ui::Ui::copy` ignores write errors |
+| Copy, paste, share text with another app | `ui::Ui::set_primary_clip` `ui::Ui::primary_clip_text` `ui::Ui::send_text` | for user actions; check the `Result` of `set_primary_clip` |
 | Today's date, local time of a file, time zone offset | `native::LocalTime` | std only has UTC seconds |
 | Remember a small setting | `ui::Ui::preference` `ui::Ui::set_preference` | |
-| Post a notification, from a worker or while off screen | `ui::Ui::notify` `ui::Ui::notifier` | `POST_NOTIFICATIONS`, declared and requested |
-| Stop Android 15 from cutting off the previous app's connections, keep the app behind visible | `ui::Ui::keep_behind_visible` | in `App::resume`, while the other app waits for an answer here |
-| Vibrate on touch, keep the screen on, own version | `ui::Ui::haptic` `ui::Ui::keep_screen_on` `ui::Ui::app_info` | |
-| Keep working off screen, foreground service, notification | `ui::Ui::start_foreground` `ui::foreground::Session` | `foreground_services = [..]` |
-| Record audio, microphone | `audio::VoiceInput` | `RECORD_AUDIO` |
+| Post a notification, from a worker or while off screen | `ui::Ui::notify` `ui::Ui::notification_manager` | `POST_NOTIFICATIONS`, declared and requested |
+| Stop Android 15 from cutting off the previous app's connections, keep the app behind visible | `ui::Ui::set_translucent` | in `App::resume`, while the other app waits for an answer here |
+| Vibrate on touch, keep the screen on, own version | `ui::Ui::perform_haptic_feedback` `ui::Ui::set_keep_screen_on` `ui::Ui::app_info` | |
+| Keep working off screen, foreground service, notification | `ui::Ui::start_foreground_service` `ui::foreground::Session` | `foreground_services = [..]` |
+| Record audio, microphone | `audio::AudioInputStream` | `RECORD_AUDIO` |
 | Play sound | `audio::open_output` | you produce the PCM |
 | Preview an audio selection | `audio::play_pcm16` | worker thread; pass only the selected interleaved frames; stop on pause |
 | Read or write PCM16 WAV | `audio::WavPcm16::read` `audio::write_wav_pcm16` | worker thread; set a byte budget including metadata; no seek required |
-| Update a live image or a video preview | `ui::Ui::set_image` `ui::Picture::from_rgba` | keep the current picture in app state; use a mounted image with its own ID |
+| Update a live image or a video preview | `ui::Ui::set_image` `ui::Bitmap::from_rgba` | keep the current picture in app state; use a mounted image with its own ID |
 | Draw a waveform | `audio::WaveformIndex` `ui::Canvas::line` | index once on a worker; query visible peaks with the original full sample buffer |
 | Mix tracks, balance, fade or resample audio | `audio::mix_stereo_pcm16` `audio::PcmLayer` | pass full source slices; start, offset, length and fades are output frames |
 | Stream a long mix to playback, WAV or AAC | `audio::play_pcm16_stream` `audio::write_wav_pcm16_stream` `native::encode_aac_m4a_stream` | render consecutive zeroed blocks on the caller thread; pass the frame index plus selection start to `audio::mix_stereo_pcm16` |
@@ -117,10 +117,10 @@ another crate.
 | Record video, camera | `native::CameraRecording` | feature `media-codec`, `CAMERA` |
 | Encode audio or video, write MP4 | `native::AvcMp4Muxer` `native::AacMp4Muxer` | feature `media-codec` |
 | Scan directories, find duplicate files | `native::inventory_files` `native::analyze_files` | |
-| Manage all shared storage | `ui::Ui::shared_storage` `ui::Ui::request_shared_storage` | `MANAGE_EXTERNAL_STORAGE`; the user allows it in system settings |
-| Open a file in another app | `ui::Ui::open_shared_file` | |
-| Installed apps and icons | `ui::Ui::installed_apps` `ui::Node::app_icon` | `query_all_packages = true` |
-| Current network and Wi-Fi changes | `network::current` `network::watch` | `ACCESS_NETWORK_STATE`, optionally `ACCESS_WIFI_STATE` |
+| Manage all shared storage | `ui::Ui::external_storage_directory` `ui::Ui::request_manage_external_storage` | `MANAGE_EXTERNAL_STORAGE`; the user allows it in system settings |
+| Open a file in another app | `ui::Ui::view_file` | |
+| Installed apps and icons | `ui::Ui::installed_applications` `ui::Node::app_icon` | `query_all_packages = true` |
+| Current network and Wi-Fi changes | `network::active_network` `network::register_default_network_callback` | `ACCESS_NETWORK_STATE`, optionally `ACCESS_WIFI_STATE` |
 | Which interface is the hotspot, USB or Bluetooth tethering | `network::shared_interfaces` | no permission; empty when off |
 | List local interfaces, IP prefixes and MTU | `native::network_interfaces` `native::NetworkInterface` | feature `socket-io`, worker thread |
 | Device, mobile and own-app traffic counters and rates | `network::traffic` `network::TrafficSnapshot::delta_since` | `None` is not zero; compare consecutive readings |
@@ -135,7 +135,7 @@ another crate.
 | Create a debugging CA and sign host certificates, decrypt HTTPS | `tls::Authority` `tls::Identity` | the user installs the CA; apps must trust user certificates |
 | Plain blocking TCP connection that bypasses the VPN | `native::net_probe::Probe::connect_tcp` | feature `socket-io`, `INTERNET` |
 | Send text to another app for editing and get it back | `ui::Ui::edit_text_in` `ui::App::text_edited` | result arrives in `text_edited` |
-| Appear in the text selection menu, edit another app's text | `ui::Ui::incoming_text` `ui::Ui::return_text` | `process_text = "menu label"` |
+| Appear in the text selection menu, edit another app's text | `ui::Ui::process_text_intent` `ui::Ui::set_process_text_result` | `process_text = "menu label"` |
 | Open a system settings page | `ui::Ui::open_settings` | |
 | Server certificate chain, peer IP, resolution, TCP connect and TLS handshake timings | `network::inspect_tls` `network::TlsReport` | one connection on a worker thread, `INTERNET` |
 | HTTPS response status and download rate | `network::check_https` `network::WebMode` `network::WebReport` | one GET on a worker; pass `ctx.cancel_flag()`, `INTERNET` |
@@ -143,7 +143,7 @@ another crate.
 | UTF-8, hex, URL component, Base64 and Base64URL conversion | `native::encoding::Encoding` | decode the source to bytes, then encode for the destination |
 | Ping, traceroute, ports, DNS, LAN discovery, speed test | `native::net_probe` | feature `socket-io`, `INTERNET` |
 | Round trip statistics and jitter, reverse DNS names | `native::net_probe::PingStats::from_samples` `native::net_probe::ptr_name` | feature `socket-io`; local calculations |
-| Capture this phone's traffic, VPN | `ui::Ui::request_vpn` `ui::Ui::start_vpn` `native::tun_relay::TunRelay` | `vpn = true`, feature `socket-io` |
+| Capture this phone's traffic, VPN | `ui::Ui::prepare_vpn` `ui::Ui::start_vpn` `native::tun_relay::TunRelay` | `vpn = true`, feature `socket-io` |
 | Intercept, rewrite, answer or slow down that traffic | `native::tun_relay` `native::tun_relay::RelayHost` | same; decided per connection |
 | DNS of the VPN | `ui::VpnOptions::TUNNEL_DNS` `ui::vpn::tunnel_dns_target` `ui::TunnelNetwork::upstream_dns` | with `dns` empty, queries go to `TUNNEL_DNS`; `tun_relay` forwards them by default; an overridden `RelayHost::connect_to` returns `tunnel_dns_target(flow.remote)` for flows it leaves alone |
 | Root: capture every interface, send raw packets, firewall per app, rewrite packets | `native::root` `native::root::Root::shared` | package `root_helper`; steps in the module docs |
@@ -159,8 +159,8 @@ another crate.
    Only some have an `App` callback (`request_permission` -> `permission`,
    `open_document` -> `document` after `true`, `create_document_from_file` and
    `pick_images` -> `document` after `Ok` (an `Err` gets no callback), `pick_multiple_images` ->
-   `media_picked`, `request_vpn` -> `vpn_permission`). `open_settings` and `request_shared_storage` have none:
-   recheck in `App::resume`. `open_shared_file` and `start_foreground` report only
+   `media_picked`, `prepare_vpn` -> `vpn_permission`). `open_settings` and `request_manage_external_storage` have none:
+   recheck in `App::resume`. `view_file` and `start_foreground_service` report only
    the bool. Tell the user about `false`.
 3. Update your state first. Return `Update::Rebuild` to reconcile `view()`, or
    call `ui.set_text`, `ui.list_changed` or `ui.set_canvas` for a local update

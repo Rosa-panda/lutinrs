@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     raw::android::MainThread,
-    ui::services::{post, Notifier, Post},
+    ui::services::{post, NotificationManager, Post},
 };
 use std::sync::Arc;
 
@@ -48,7 +48,7 @@ impl Post for Poster {
     }
 }
 impl Frame<'_, '_> {
-    pub(super) fn poster(&self) -> Result<Notifier> {
+    pub(super) fn poster(&self) -> Result<NotificationManager> {
         let vm = VM.get().ok_or(Error::NullVm)?;
         let app = self.j.object(
             self.activity,
@@ -56,7 +56,7 @@ impl Frame<'_, '_> {
             c"getApplicationContext",
             c"()Landroid/content/Context;",
         )?;
-        Ok(Notifier(Some(Arc::new(Poster(vm.keep_instance(&LocalInstance(app))?)))))
+        Ok(NotificationManager(Some(Arc::new(Poster(vm.keep_instance(&LocalInstance(app))?)))))
     }
 }
 

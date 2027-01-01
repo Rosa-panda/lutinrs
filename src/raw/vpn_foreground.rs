@@ -153,7 +153,7 @@ impl<S: Send + Sync + 'static, T: Send + 'static> Session<S, T> {
             result,
         });
         drop(slot);
-        if ui.start_foreground(kind, note, move |service| {
+        if ui.start_foreground_service(kind, note, move |service| {
             let _ = tx.send(run(service, worker));
         }) {
             Some(shared)

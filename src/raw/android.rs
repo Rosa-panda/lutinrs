@@ -55,7 +55,9 @@ pub use permissions::{
 mod preferences;
 mod preference_callbacks;
 pub use preference_callbacks::{AppPreferenceChange, AppPreferenceListenerError, AppPreferenceSubscription};
-pub use preferences::{AppPreferenceEditor, AppPreferences, PreferenceStringRead};
+pub use preferences::{PreferenceStringRead, SharedPreferences, SharedPreferencesEditor};
+#[allow(deprecated)]
+pub use preferences::{AppPreferenceEditor, AppPreferences};
 #[path = "app_theme.rs"]
 mod app_theme;
 pub use app_theme::AppNightPreference;

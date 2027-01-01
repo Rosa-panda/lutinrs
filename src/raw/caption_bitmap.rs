@@ -5,7 +5,7 @@ use super::{flag, float, int, new_key, null, obj, Env, Jni, OwnedRef};
 use crate::raw::android::AppBitmapError;
 use crate::raw::Error;
 
-// Match Picture::from_rgba so a caption can also be displayed directly.
+// Match Bitmap::from_rgba so a caption can also be displayed directly.
 const MAX_SIDE: u32 = 4096;
 const MAX_PIXELS: u32 = 4_194_304;
 const MAX_TEXT_BYTES: usize = 8192;

@@ -65,15 +65,19 @@ impl Default for VpnOptions {
         }
     }
 }
-/// From `Ui::installed_apps`, which loads every app's label on the UI thread:
+/// From `Ui::installed_applications`, which loads every app's label on the UI thread:
 /// with hundreds of apps that can take seconds. Call it once and keep the list.
+#[doc(alias = "InstalledApp")]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InstalledApp {
+pub struct ApplicationInfo {
     pub uid: u32,
     pub package: String,
     pub label: String,
     pub system: bool,
 }
+/// Renamed to [`ApplicationInfo`].
+#[deprecated(note = "renamed to ui::ApplicationInfo")]
+pub type InstalledApp = ApplicationInfo;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppOwner {
     pub uid: u32,
