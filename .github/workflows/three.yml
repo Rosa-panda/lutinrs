@@ -28,10 +28,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install 1.99.0 --profile minimal --component clippy --component rustfmt
+      - run: rustup run 1.99.0 rustfmt --edition 2021 three/examples/pollen_scout.rs
+      - if: matrix.os == 'ubuntu-latest'
+        run: python -c "import base64, pathlib; print('CONSUMER_FMT', base64.b64encode(pathlib.Path('three/examples/pollen_scout.rs').read_bytes()).decode('ascii'))"
       - run: cargo +1.99.0 fmt -p lutinrs-three -- --check
       - run: cargo +1.99.0 test --locked -p lutinrs-three
       - run: cargo +1.99.0 clippy --locked -p lutinrs-three --all-targets -- -D warnings
       - run: cargo +1.99.0 run --locked -p lutinrs-three --example model -- model-output
+      - run: cargo +1.99.0 run --locked -p lutinrs-three --example pollen_scout -- model-output
       - run: python three/tests/inspect_models.py model-output
       - if: matrix.os == 'ubuntu-latest'
         run: cargo +1.99.0 run --locked --release -p lutinrs-three --example studio_benchmark

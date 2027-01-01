@@ -1,107 +1,127 @@
 # lutinrs-three
 
-A std-only, platform-independent procedural modeling crate. Phase 1a provides an
-owned scene tree, geometry and static GLB export. It has no browser, GPU, or Android bridge dependency. A deterministic CPU
-orthographic preview is also available.
+Dependency-free Rust procedural modeling and CPU preview. No Android bridge,
+window, browser, GPU or external image codec. Coordinate system: right-handed
++Y up, local angles in radians, colors linear internally (hex input is sRGB).
+
+## Coming from Three.js
+
+In a Cargo project, depend on your checkout:
+
+```toml
+[dependencies]
+lutinrs-three = { path = "../lutinrs/three" }
+```
+
+Complete `src/main.rs`:
 
 ```rust
 use lutinrs_three::*;
-let mut scene = Scene::new();
-let mut head = Mesh::new(SphereGeometry::new(0.5,32,16),
-    MeshStandardMaterial { color: Color::hex(0xbc6133),
-        roughness: 0.8, ..Default::default() });
-head.position.set(0.0,1.2,0.3);
-scene.add(head);
-let glb = export_glb(&scene)?;
-# Ok::<(), ExportError>(())
+use std::{error::Error, fs};
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let mut scene = Scene::new();
+    let mut pose = Group::new();
+    pose.name = "pose_a".into();
+    pose.rotation.y = 0.35;
+    let mut head = Mesh::new(
+        SphereGeometry::new(0.5, 32, 16),
+        MeshStandardMaterial {
+            color: Color::hex(0xbc6133),
+            roughness: 0.8,
+            ..Default::default()
+        },
+    );
+    head.name = "head".into();
+    head.position.set(0.0, 1.2, 0.3); // relative to pose
+    pose.add(head); // owned child; inherits pose transform
+    scene.add(pose);
+    fs::write("model.glb", export_glb(&scene)?)?;
+    fs::write("model.png", render_four_views(&scene, 512, 512)?.to_png()?)?;
+    Ok(())
+}
 ```
 
-## Supported now
+The sheet is 1024×1024 (four independently fitted 512² views): front, right,
+back, isometric in row order. For AA use `render_four_views_with_settings`
+and `StudioSettings { antialias: true, ..Default::default() }`.
 
-- `Vector2`, `Vector3`, intrinsic XYZ Euler rotation (radians), quaternion and
-  encoded hex to linear sRGB color.
-- `Group` and `Scene` own their children; `add` accepts a mesh or group and
-  returns an editable node. Edit before insertion or via the owned node afterward.
-  There are no parent pointers or shared mutable handles, so cyclic scene trees
-  cannot be constructed. `find_named_mut` locates the first named node; use
-  `InstancedMesh` for one geometry/material with independently editable TRS
-  instances. GLB writes one mesh with multiple node references, no extension.
-  Import currently expands shared references into ordinary owned mesh data.
-- Full Box, Sphere, Cylinder, Cone, Torus, Plane, Circle, Capsule, Ring,
-  Tetrahedron, Octahedron, Icosahedron, Dodecahedron, TorusKnot and
-  RoundedBox geometries with indexed
-  triangles, normals, UVs. Default values follow the documented Three.js defaults
-  within this subset. Box/Plane currently one quad per face; no angular slices.
-  Polyhedra use recursive four-way subdivisions (detail 0–5), not Three.js's
-  subdivision count. Rust requires explicit positional arguments or `Default`. Constructors
-  `new` panic on invalid arguments; prefer `try_new` for data-driven input.
-- `BufferGeometry` typed attributes, validation, bounds, area-weighted normal
-  recomputation, local transformation, merge with equal attribute presence.
-  This initial version is indexed-only and does not automatically weld vertices.
-- `MeshStandardMaterial` linear colors, roughness, metalness, emissive,
-  transparency, vertex-color and double-sided flags. GLB exporter retains names,
-  hierarchy, TRS, normal, UV and enabled linear vertex colors, deduplicates
-  equal materials and writes aligned little-endian typed accessors. Clearcoat
-  uses KHR_materials_clearcoat; flat shading exports duplicated face normals. No external
-  URLs or file access. For unusual non-unit custom normals, export rejects the
-  invalid attribute; normalize first. Only `export_glb` returns bytes; write to a
-  path using std yourself.
-- `import_glb` reads static embedded triangle scenes and f32 attributes, unsigned
-  index streams, names, TRS, and metallic-roughness materials. Unsupported textures,
-  animation, transforms with arbitrary matrices, sparse attributes, and external
-  data return errors. The sample exports, imports, and then renders both models.
-- `LatheGeometry` revolves radial-height profiles; `TubeGeometry` extrudes a
-  centripetal `CatmullRomCurve3` using parallel-transport frames. Open sweep ends
-  are intentionally uncapped; self-intersections are not checked.
-- `Path` and `Shape` sample line, quadratic/cubic Bézier and circular arc
-  contours; `ExtrudeGeometry` supports non-touching holes and an inset rounded
-  bevel for convex, hole-free shapes. Self-intersecting or unsupported contours
-  fail explicitly. Bevel defaults off, unlike Three.js.
-- `Sdf` implicit spheres, capsules, ellipsoids and cuboids support union,
-  intersection, difference (cut color) and smooth union (blend color). Meshes
-  are sampled with consistent marching tetrahedra and checked for closure; they
-  approximate fields at user-selected grid resolution, not exact arbitrary mesh
-  booleans. Ellipsoid field gives its exact zero set, approximate distance.
-- `SeededRandom` deterministic integer generator. Primitive topology is derived
-  from integer segment counts, not floating-point branching.
-- Studio: `render_studio(&scene, StudioView::Isometric, 256, 256)` returns
-  an sRGB RGB image with depth testing, hierarchical TRS, metallic-roughness
-  direct lighting (GGX/Smith/Schlick) with key/fill plus hemispheric ambience,
-  and PNG/PPM encoding (PNG uses stored DEFLATE blocks). Clearcoat, flat shading and sorted alpha layers are supported; alpha is display-linear compositing, not physical refraction. No IBL, physical shadow casting or full Bevy parity. A soft screen-space contact footprint is on by default, and can be disabled with StudioSettings; optional 2×2 supersampling resolves into
-  linear-display color and is enabled for the examples' contact sheets.
-- Consumer example: `cargo run -p lutinrs-three --example model -- model-output`.
-  Writes original procedural fox and seeded tree GLBs using smooth implicit
-  geometry for body/roots/canopy and four actual PNG views each;
-  includes a desk modeling exercise (lathed hollow vase, curved holed pendant,
-  beveled stand and transported tube) and named 3×3 roughness/metalness reference grid for local renderer comparisons and prints reduced silhouettes to stdout. `render_four_views`
-  also produces a deterministic 2×2 contact sheet using scoped CPU threads.
-  The Linux release benchmark uses 96,768 triangles and four 512² views
-  (run `cargo run --release -p lutinrs-three --example studio_benchmark`).
-  `inspect_studio` supplies transformed bounds and per-mesh closure, winding,
-  degeneracy, and normal diagnostics (not a self-intersection test).
+Names and constructor order follow Three.js where practical; methods
+snake_case with doc aliases. Ownership is explicit: edit before insertion,
+via `add`'s returned node, or `scene.find_named_mut("head")`.
+No `Rc<RefCell<_>>` or cyclic parent pointers.
 
-## Reference conventions
+| Geometry | Key constructor differences |
+| --- | --- |
+| Box, Plane | Width/height/depth; one quad per face |
+| Cylinder | top radius, bottom radius, height, radial/height segments, open_ended; false caps ends |
+| Capsule | radius, length **excluding caps**, cap/radial segments |
+| Torus | radius, tube, radial/tubular segments; XY plane |
+| RoundedBox | width, height, depth, intervals per curved edge, radius |
+| Polyhedra | radius, detail; recursive 4-way subdivision, not linear detail |
 
-Right-handed +Y up; all angles in radians; mesh-local units are caller-defined
-(meters when used as glTF). Three.js documents the corresponding geometry and
-material constructors at https://threejs.org/docs/ . GLB container, attribute
-accessor, and PBR conventions follow
-https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html . The implementation is
-original Rust, not a translation of third-party source.
+See rustdoc for signatures/defaults; use `try_new` for untrusted parameters
+and `new` for fixed known dimensions.
 
-## Not implemented yet
+## Implemented
 
-Additional primitive options (partial arcs, box/plane subdivisions),
-arbitrary holed/concave bevel, perspective cameras/lights,
-physical transmission, exact arbitrary mesh booleans remain subsequent milestones; they are not exposed as
-placeholder APIs. No platform runtime support is claimed by this source alone.
+- All listed basic shapes: Box, Sphere, Cylinder, Cone, Capsule, Torus,
+  TorusKnot, Plane, Circle, Ring, tetra/octa/icosa/dodecahedron, RoundedBox.
+- `Path`/ `Shape`: lines, quadratic/cubic Bézier, circular arcs;
+  `ExtrudeGeometry` with simple non-touching holes, inset rounded convex
+  single-contour bevel (defaults off). Self-intersections fail.
+  Lathe radial-height profiles and transported centripetal CatmullRom tubes;
+  partial/open sweeps intentionally uncapped.
+- Typed indexed `BufferGeometry` positions/normals/UV/RGB/index, validation,
+  merge, transforms (including mirrored winding), flat/area-weighted normals,
+  bounds and exact-position welded topology reports.
+- Owned scene/group/mesh names and TRS; `InstancedMesh` holds a single
+  geometry/material plus independently editable TRS instances. GLB shares
+  its mesh via standard nodes; import expands into ordinary owned meshes.
+- `Sdf` implicit sphere/capsule/ellipsoid/cuboid; smooth color blending, field
+  union/intersection/difference with cut color. Uniform marching tetrahedra,
+  shared edges, checked closure; approximate at grid resolution, not exact
+  triangle-mesh CSG. Ellipsoid has exact zero set, approximate distance.
+- `MeshStandardMaterial` linear colors, metal/roughness, emissive, alpha,
+  vertex colors, flat/double-sided; `MeshPhysicalMaterial` clearcoat.
+  GLB export retains named hierarchy/materials, deduplicates materials, writes
+  aligned accessors. Import supports embedded static triangle scenes with
+  f32 vector attributes and unsigned indices, checked lengths and offsets.
+  Flat shading duplicates face normals; clearcoat uses a Khronos extension.
+- CPU orthographic studio: GGX/Smith/Schlick direct illumination, key/fill,
+  hemispheric ambient, a monotonic tone shoulder, sRGB, optional soft 2D
+  grounding, clearcoat, per-pixel sorted display-linear alpha (not refraction),
+  optional 2×2 supersampling, PNG (stored DEFLATE) and PPM.
+  `inspect_studio` reports bounds, per-mesh closure, degenerate triangles,
+  winding and normal faults; it **does not** detect self-intersection.
+- `SeededRandom` deterministic SplitMix64; topology of regular shapes is based
+  on integer segment counts. Floating-point geometry may vary across CPUs.
 
-PNG container conventions follow https://www.w3.org/TR/png/ and zlib stored
-blocks follow RFC 1950 and RFC 1951. No external image codec is required.
+## Examples / tests
 
-The preview follows glTF metallic-roughness BRDF conventions and Bevy's
-perceptual roughness/metalness meaning, not exact game-renderer parity. The
+```sh
+cargo run -p lutinrs-three --example model -- model-output
+cargo run -p lutinrs-three --example pollen_scout -- model-output
+cargo run --release -p lutinrs-three --example studio_benchmark
+cargo test -p lutinrs-three
+```
+
+First: procedural fox, seeded rooted tree, desk geometry and material
+reference (GLB export → import → PNG). Pollen Scout is an independently
+authored consumer example with articulated named shoulder/elbow groups.
+Benchmark: 96,768 triangles, four 512² views, render only. CI validates GLB/PNG
+with an independent Python stdlib decoder and produces artifacts.
+
+## Limits / references
+
+No texture images, animation, sparse/normalized import attributes, arbitrary
+node matrices, external URIs, perspective camera, custom light scene, raytraced
+shadows, image-based lighting or exact Bevy parity. No arbitrary concave/holed
+bevel or exact arbitrary triangle-mesh booleans. Unsupported inputs return
+errors rather than pretend support. No GPU/OS runtime claim from cross-checks.
+
+Conventions: [Three.js](https://threejs.org/docs/), [glTF 2.0](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html),
+[PNG](https://www.w3.org/TR/png/), RFC 1950/1951, and
 [Manifold design notes](https://github.com/elalish/manifold/wiki/Manifold-Library)
-explain why exact triangle-mesh CSG needs stronger topology invariants than
-sampling an implicit field. The current SDF API intentionally does not claim
-that capability.
+for the stricter topology invariants required by exact mesh boolean algorithms.
+Original Rust, no copied third-party implementation.

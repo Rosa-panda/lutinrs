@@ -54,7 +54,7 @@ def check_png(path, dimensions=(256,256)):
     assert width*height*0.03 < count < width*height*0.9
     print(path.name, count, "foreground pixels")
     # CI logs carry a compact real rendered thumbnail for headless inspection.
-    if path.stem.endswith("_studio"):
+    if path.stem.endswith("_studio") or path.stem.endswith("-views"):
         step = 4
         tw, th = width // step, height // step
         thumb = bytearray()
@@ -74,3 +74,6 @@ for name in ("fox", "tree", "material_reference", "desk_study"):
     for view in ("front", "side", "back", "isometric"):
         check_png(folder / f"{name}_{view}.png")
     check_png(folder / f"{name}_studio.png", (1024,1024))
+
+check_glb(folder / "pollen-scout.glb")
+check_png(folder / "pollen-scout-views.png", (1024,1024))
