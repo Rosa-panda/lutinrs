@@ -63,6 +63,7 @@ pub use control::{
 };
 use Direction::{Inbound, Outbound};
 mod ip;
+#[cfg(feature = "root")]
 pub(super) use ip::{checksum, pseudo, u16_at};
 mod sys;
 mod tcp;

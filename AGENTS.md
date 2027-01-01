@@ -114,7 +114,7 @@ another crate.
 | Cut MP4 and replace the audio track | `native::remux_avc_with_aac` | feature `media-codec`, strictly ordered AVC starting at a sync frame and AAC covering the cut from zero, including decoder preroll |
 | Pan or zoom a time axis | `ui::TimelineViewport` `ui::Node::pointer` | use frame boundaries and the same units for pointer coordinates and width |
 | Undo and redo | `history::EditHistory` | commit small immutable snapshots; share large assets separately |
-| Record video, camera | `native::CameraRecording` | feature `media-codec`, `CAMERA` |
+| Record video, camera | `native::CameraRecording` | features `media-codec` and `camera`, `CAMERA` |
 | Encode audio or video, write MP4 | `native::AvcMp4Muxer` `native::AacMp4Muxer` | feature `media-codec` |
 | Scan directories, find duplicate files | `native::inventory_files` `native::analyze_files` | |
 | Manage all shared storage | `ui::Ui::external_storage_directory` `ui::Ui::request_manage_external_storage` | `MANAGE_EXTERNAL_STORAGE`; the user allows it in system settings |
@@ -122,7 +122,7 @@ another crate.
 | Installed apps and icons | `ui::Ui::installed_applications` `ui::Node::app_icon` | `query_all_packages = true` |
 | Current network and Wi-Fi changes | `network::active_network` `network::register_default_network_callback` | `ACCESS_NETWORK_STATE`, optionally `ACCESS_WIFI_STATE` |
 | Which interface is the hotspot, USB or Bluetooth tethering | `network::shared_interfaces` | no permission; empty when off |
-| List local interfaces, IP prefixes and MTU | `native::network_interfaces` `native::NetworkInterface` | feature `socket-io`, worker thread |
+| List local interfaces, IP prefixes and MTU | `native::network_interfaces` `native::NetworkInterface` | feature `net-tools`, worker thread |
 | Device, mobile and own-app traffic counters and rates | `network::traffic` `network::TrafficSnapshot::delta_since` | `None` is not zero; compare consecutive readings |
 | Call an HTTPS API: any method, headers, bearer or basic auth, JSON or form body, redirects | `network::HttpRequest` `network::HttpResponse` | on a worker, `INTERNET`; every status is a response; `max_response_bytes`, `timeout`, `redirects` |
 | Download a file over HTTPS | `network::HttpRequest::send_to` `native::AtomicFile` | stream into a staged file, keep it only on `Ok`; raise `timeout` for large files |
@@ -135,7 +135,7 @@ another crate.
 | Run your own TLS 1.3 handshake, QUIC or DTLS: sign as the server, verify the server's certificate and signature | `tls::Identity::sign` `tls::ServerProof::verify` | worker thread; trust and host name as in `tls::connect` |
 | TLS client or server over any socket, SNI, ALPN | `tls::connect` `tls::accept` `tls::TlsStream` | worker thread; platform TLS; `read` gives 0 only after `close_notify`, a bare EOF is `UnexpectedEof` |
 | Create a debugging CA and sign host certificates, decrypt HTTPS | `tls::Authority` `tls::Identity` | the user installs the CA; apps must trust user certificates |
-| Plain blocking TCP connection that bypasses the VPN | `native::net_probe::Probe::connect_tcp` | feature `socket-io`, `INTERNET` |
+| Plain blocking TCP connection that bypasses the VPN | `native::net_probe::Probe::connect_tcp` | feature `net-tools`, `INTERNET` |
 | Send text to another app for editing and get it back | `ui::Ui::edit_text_in` `ui::App::text_edited` | result arrives in `text_edited` |
 | Appear in the text selection menu, edit another app's text | `ui::Ui::process_text_intent` `ui::Ui::set_process_text_result` | `process_text = "menu label"` |
 | Open a system settings page | `ui::Ui::start_activity` | |
@@ -143,9 +143,9 @@ another crate.
 | HTTPS response status and download rate | `network::check_https` `network::WebMode` `network::WebReport` | one GET on a worker; pass `ctx.cancel_flag()`, `INTERNET` |
 | International domain names, IDN, parse HTTPS authority | `network::ascii_host` `network::ascii_https_url` `network::https_endpoint` | local conversion before DNS or TLS |
 | UTF-8, hex, URL component, Base64 and Base64URL conversion | `native::encoding::Encoding` | decode the source to bytes, then encode for the destination |
-| Ping, traceroute, ports, DNS, LAN discovery, speed test | `native::net_probe` | feature `socket-io`, `INTERNET` |
-| Round trip statistics and jitter, reverse DNS names | `native::net_probe::PingStats::from_samples` `native::net_probe::ptr_name` | feature `socket-io`; local calculations |
-| Capture this phone's traffic, VPN | `ui::Ui::prepare_vpn` `ui::Ui::start_vpn` `native::tun_relay::TunRelay` | `vpn = true`, feature `socket-io` |
+| Ping, traceroute, ports, DNS, LAN discovery, speed test | `native::net_probe` | feature `net-tools`, `INTERNET` |
+| Round trip statistics and jitter, reverse DNS names | `native::net_probe::PingStats::from_samples` `native::net_probe::ptr_name` | feature `net-tools`; local calculations |
+| Capture this phone's traffic, VPN | `ui::Ui::prepare_vpn` `ui::Ui::start_vpn` `native::tun_relay::TunRelay` | `vpn = true`, feature `net-tools` |
 | Intercept, rewrite, answer or slow down that traffic | `native::tun_relay` `native::tun_relay::RelayHost` | same; decided per connection |
 | DNS of the VPN | `ui::VpnOptions::TUNNEL_DNS` `ui::vpn::tunnel_dns_target` `ui::TunnelNetwork::upstream_dns` | with `dns` empty, queries go to `TUNNEL_DNS`; `tun_relay` forwards them by default; an overridden `RelayHost::connect_to` returns `tunnel_dns_target(flow.remote)` for flows it leaves alone |
 | Root: capture every interface, send raw packets, firewall per app, rewrite packets | `native::root` `native::root::Root::shared` | package `root_helper`; steps in the module docs |
@@ -181,8 +181,9 @@ another crate.
    at run time.
 7. Only `cargo lutinrs apk` produces a package that receives picker and permission
    results; `cargo apk build` does not.
-8. Generated applications turn default features off. When an item needs one, add
-   it to `features` of the dependency.
+8. Generated applications turn default features off and list the ones they use.
+   When an item needs another, `cargo api <name>` shows which, and it goes in
+   `features` of the dependency. README.md lists every feature.
 
 ## Changing the library itself
 

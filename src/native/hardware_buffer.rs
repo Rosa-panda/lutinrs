@@ -381,6 +381,7 @@ impl HardwareBuffer {
     pub fn layout(&self) -> BufferLayout {
         self.layout
     }
+    #[cfg_attr(not(feature = "graphics"), allow(dead_code))]
     pub(super) fn gpu_importable(&self) -> bool {
         !self.poisoned && !self.cpu_locked && self.usage & GPU_SAMPLED != 0
     }

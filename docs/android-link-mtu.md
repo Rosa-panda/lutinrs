@@ -29,7 +29,7 @@ For a connected, app-owned IPv4 UDP socket,
 For native IPv6 use `Ipv6UdpErrorQueue::enable` (`IPV6_RECVERR`); it
 rejects IPv4-mapped endpoints. The two queues distinguish `Icmp` and
 `Icmp6` respectively, and preserve local and unknown origin values.
-Both are part of the default `socket-io` feature. Enabling either option
+Both are part of the default `net-tools` feature (old name `socket-io`). Enabling either option
 changes error reporting on the socket and all descriptor aliases.
 The wrapper never sends a packet and requires one coordinated consumer.
 `try_take` dequeues one nonblocking `MSG_ERRQUEUE` record. It returns

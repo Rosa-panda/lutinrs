@@ -224,11 +224,33 @@ Rules (new code follows them):
 - **Full-window custom drawing**: `native::NativeActivityHandler` + `rust_native_activity!` instead of `ui_app!`;
   callbacks are also on the main thread, and `save_state` stores only bytes.
 
-## 5. Cargo features (planned)
+## 5. Cargo features
 
-Current state: `default = ["media-codec", "socket-io", "vulkan"]`, plus `runtime` (jni-rs adapter).
-Generated apps use `default-features = false` (`tools/lutinrs/starter/manifest.toml`).
-`cargo api` already shows the features an item needs (`tools/api/src/index.rs`).
+Current state (2027-01-01): every capability below is a feature name in `Cargo.toml`, and the default set turns all of
+them on, so existing builds keep everything while the move finishes. `socket-io` is kept as an alias of `net-tools` for
+one release. `cargo lutinrs new` writes `default-features = false` plus the features a starter app had before the split
+(`ui`, `network`, `audio`, `camera`, `graphics`, `telecom`, `body-review`); with `--rev` it writes no list, because an
+older commit may not have these names. `cargo api` shows the features an item needs (`tools/api/src/index.rs`).
+
+Which features gate their code today:
+
+| Feature | Gates now | Still always compiled |
+|---|---|---|
+| `root` | `native::root` | — |
+| `body-review` | `native::body_review` | `SO_PEERCRED` check moved to `src/native/peer_credentials.rs`, used by the UI remote check |
+| `telecom` | `telecom`, `src/telecom_state.rs`, `src/raw/voip*.rs` and their `raw::android` re-exports | `telecom_binding_class` (build-time DEX for `cargo lutinrs`), `raw::android::DeviceTelecomFeatures`; JNI field helpers moved to `src/raw/jni_fields.rs` |
+| `camera` | `src/native/camera_*.rs` except recording | `native::CameraTimestampSource` (moved to `src/native/camera_timestamp.rs`, used by `NativeClockCorrelation`), `raw::android` camera concurrency queries |
+| `graphics` | EGL (`egl*.rs`), `egl_image`, `surface_control`, Choreographer with `frame_ticket` and `refresh_slot` | `HardwareBuffer`, `SyncFence`, `surface_commit_state`, `surface_layout` (image decode, YUV and bitmaps use them) |
+| `vulkan` | Vulkan files; turns on `graphics` | — |
+| `media-codec` | as before; turns on `audio` and `graphics`; `native::CameraRecording` needs `camera` too | — |
+| `audio` | `audio`, `src/raw/communication_audio.rs`, `app_audio_focus.rs`, `voice_effects.rs` | `raw::android` audio output inventory |
+| `network` | `network`, `tls`, the network part of `Ui` and `src/network/android.rs` | `src/raw/network_*.rs` (socket helpers shared with `net-tools`) |
+| `net-tools` | as `socket-io` did | — |
+| `vpn` | nothing yet (step 3) | `ui::vpn`, `src/ui/android/vpn*.rs` |
+| `ui` | nothing yet (step 6) | `ui`, `src/ui/`, `src/ui/android/` |
+
+Every feature builds alone with `--no-default-features --features <name>` on aarch64 Android and on the Linux host
+with clippy `-D warnings`. Items that only a gated module uses carry `#[cfg_attr(not(feature = "..."), allow(dead_code))]`.
 
 Planned features (grouped by capability; sizes are current line counts):
 
@@ -241,8 +263,8 @@ Planned features (grouped by capability; sizes are current line counts):
 | `media-codec` (exists) | AAC/AVC/MP4, `native::CameraRecording`, YUV | About 6k+ lines |
 | `camera` | Metadata and planning in `src/native/camera_*.rs` | About 4.5k lines |
 | `graphics` | EGL, SurfaceControl, HardwareBuffer, Choreographer; `vulkan` (exists) sits under it | — |
-| `socket-io` (exists, renamed to `net-tools`) | `native::net_probe`, network interfaces, datagram timestamps | About 2k lines |
-| `vpn` | `ui::vpn` (`Tunnel`, `VpnOptions`, `VpnState`), the VpnService parts of `src/ui/vpn.rs` and `src/ui/android/vpn*.rs`, `native::tun_relay`; depends on `net-tools` | About 6k lines |
+| `net-tools` (was `socket-io`) | `native::net_probe`, network interfaces, datagram timestamps | About 2k lines |
+| `vpn` | `ui::vpn` (`Tunnel`, `VpnOptions`, `VpnState`), the VpnService parts of `src/ui/vpn.rs` and `src/ui/android/vpn*.rs`; depends on `net-tools`. `native::tun_relay` stays in `net-tools`, because `native::root` uses its checksum helpers and `Direction` | About 6k lines |
 | `root` | `native::root`; depends on `net-tools` | About 2.7k lines |
 | `telecom` | `telecom`, `src/raw/voip*.rs` | About 3.8k lines |
 | `body-review` | `native::body_review` | About 400 lines |
@@ -261,20 +283,24 @@ Android requirement, so they stay in core (no feature) for batch tools and apps 
 
 Migration order (one PR per step; CI builds `--no-default-features`, each feature on its own, and `--all-features`):
 
-0. Wait for the open feature branches (PR #159 captions and the streaming playback/WAV/AAC branch) to merge, then sync all
-   feature branches onto main before starting; each later step is one PR, leaf modules first.
-1. Add only the feature names, without `cfg` (empty aliases), so docs and `cargo api` can show them first.
-2. Leaf modules get `cfg` first: `root`, `body-review`, `telecom` (nothing depends on them).
-3. `vpn`; rename `socket-io` to `net-tools` (the old name stays as an alias for one release). Before the `cfg`, move out what
-   is not VPN: the foreground service (`src/ui/foreground.rs`, the service intent and notification code in
+0. Done: feature branches merged before the split.
+1. Done: feature names added.
+2. Done: `root`, `body-review`, `telecom` gate their code.
+3. Done: `socket-io` renamed to `net-tools` (alias kept). Left: `vpn` `cfg`. Before it, move out what is not VPN: the
+   foreground service (`src/ui/foreground.rs`, the service intent and notification code in
    `src/ui/android/vpn_notification.rs`) and the installed-app list (`ApplicationInfo` and `AppOwner` in `src/ui/vpn.rs`,
    `src/ui/android/vpn_apps.rs`). Today `ui.rs` re-exports them and `Ui::start_foreground_service` / `Ui::installed_applications` use them,
-   so they stay in `ui`. Acceptance for this step: the starter template with only `ui` enabled still builds and runs a
-   plain foreground service and lists installed apps on Android, without turning on `vpn`.
-4. `camera`, `graphics` (`vulkan` moves under `graphics`).
-5. `audio`, `network`.
-6. `ui` last (its Android files are already in `src/ui/android/`, see section 1).
-7. Change `min_sdk_version` / `--min-api` in the generated template, examples and CI from 26 to 35, and delete the API < 35 branches. Done for the template, examples, validation scripts and library code; the CI workflow change is listed for the local maintainer.
+   so they stay in `ui`. `Ui::prepare_vpn`, `Ui::start_vpn`, `Ui::stop_vpn`, `App::vpn_permission`, `UiError::VpnNotPrepared`
+   and the `TunnelService` DEX that `cargo lutinrs apk` writes for `vpn = true` get the `cfg` too. Acceptance for this step:
+   the starter template with only `ui` enabled still builds and runs a plain foreground service and lists installed apps
+   on Android, without turning on `vpn`.
+4. Done: `camera`, `graphics` (`vulkan` turns on `graphics`).
+5. Done: `audio`, `network`.
+6. Left: `ui` last (its Android files are already in `src/ui/android/`, see section 1). The Activity host
+   (`raw::android::UiHost`, `with_ui_env`) lives under `ui` too; `rust_native_activity!` apps must build without it.
+7. Left: shrink `default` to `ui`, `network`, `audio` once steps 3 and 6 are done, and say so in the release notes,
+   because apps that rely on the default set lose the rest.
+8. Change `min_sdk_version` / `--min-api` in the generated template, examples and CI from 26 to 35, and delete the API < 35 branches. Done for the template, examples, validation scripts and library code; the CI workflow change is listed for the local maintainer.
 
 ## 6. Steps for adding a capability
 

@@ -105,8 +105,8 @@ CI runs `examples/runnable` and lower-level fixtures, not the generated `ui_app!
 | Biometrics | Missing | — | When built: `USE_BIOMETRIC` and enrolled biometrics | — | P1 |
 | Bluetooth, NFC, USB | Missing | — | When built: `BLUETOOTH_SCAN` / `BLUETOOTH_CONNECT` (runtime grant), `NFC`, and the hardware | — | P2 |
 | Telephony, VoIP | Done, tested | `telecom` `raw::android::VoipEndpointList` | `MANAGE_OWN_CALLS`; `cargo lutinrs` declares the connection service with `BIND_TELECOM_CONNECTION_SERVICE` | Emulator: `art/check-voip-endpoints.sh`, `art/check-binding-probe.sh` | P2 |
-| EGL, Vulkan, full-window custom drawing | Done, tested | `native::NativeActivityHandler` `native::NativeVulkanInstance` | A GPU; Vulkan paths need Vulkan 1.1, and some formats depend on the GPU (`VulkanError::DeviceUnsupported` names what is missing) | Emulator: runnable receipt | P2 |
-| Thermal, performance hints | Done, tested | `native::NativeThermalMonitor` `native::PerformanceHintSession` | Thermal: —. Performance hints: a power HAL that offers hint sessions, otherwise `PerformanceHintError::Unavailable` | Emulator: `art/check-thermal-callback.sh`, ADPF receipt | P2 |
+| EGL, Vulkan, full-window custom drawing | Done, tested | `native::NativeActivityHandler` `native::NativeVulkanInstance` | A GPU; Vulkan paths need Vulkan 1.1, and some formats depend on the GPU (`native::VulkanError` says what is missing) | Emulator: runnable receipt | P2 |
+| Thermal, performance hints | Done, tested | `native::NativeThermalMonitor` `native::PerformanceHintSession` | Thermal: —. Performance hints: a power HAL that offers hint sessions, otherwise `native::PerformanceHintError` returns `Unavailable` | Emulator: `art/check-thermal-callback.sh`, ADPF receipt | P2 |
 
 ## Build and release
 

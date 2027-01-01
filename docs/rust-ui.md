@@ -272,7 +272,7 @@ and type-specific permissions before starting from the visible Activity.
 * `vpn = true` adds a separate VPN service. Request Android consent with
   `ui.prepare_vpn()` and wait for `App::vpn_permission(true)` before `start_vpn`
   (`Err(UiError::VpnNotPrepared)` otherwise). Selection routes by UID; system control
-  traffic may have no application owner. `native::tun_relay` requires `socket-io`.
+  traffic may have no application owner. `native::tun_relay` requires `net-tools`.
   Its drop counters cover user-space queues, not loss before reading the TUN.
 * With `dns` left empty the VPN announces `VpnOptions::TUNNEL_DNS` (10.111.0.2,
   fd67:7601::2), so DNS enters the tunnel. A `tun_relay` worker needs no code

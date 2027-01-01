@@ -881,12 +881,15 @@ pub(crate) trait Platform {
         Err(UiError::DeviceUnsupported { requires: "an Android Activity" })
     }
     fn notifier(&self) -> NotificationManager { NotificationManager::default() }
+    #[cfg(feature = "network")]
     fn network_current(&self) -> crate::network::Result<Option<crate::network::NetworkInfo>> {
         Err(crate::network::Error::NoActivity)
     }
+    #[cfg(feature = "network")]
     fn network_watch(&self) -> crate::network::Result<crate::network::NetworkWatch> {
         Err(crate::network::Error::NoActivity)
     }
+    #[cfg(feature = "network")]
     fn network_shared(&self) -> crate::network::Result<Vec<String>> {
         Err(crate::network::Error::NoActivity)
     }

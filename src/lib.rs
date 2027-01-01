@@ -11,13 +11,16 @@
 //! Enable `runtime` for the jni-rs adapter.
 #![deny(unsafe_op_in_unsafe_fn)]
 
+#[cfg(feature = "audio")]
 pub mod audio;
 pub mod history;
 pub mod task;
 pub mod ui;
 pub mod binding;
 pub mod native;
+#[cfg(feature = "network")]
 pub mod network;
+#[cfg(feature = "network")]
 pub mod tls;
 pub mod service_binding;
 mod service_connection_dex;

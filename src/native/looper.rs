@@ -343,6 +343,7 @@ impl Drop for Looper {
 }
 
 /// The thread has a platform Looper; does not acquire or create one.
+#[cfg_attr(not(feature = "graphics"), allow(dead_code))]
 pub(super) fn has_thread_looper() -> bool {
     !unsafe { ALooper_forThread() }.is_null()
 }

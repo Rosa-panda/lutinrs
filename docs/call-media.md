@@ -3,7 +3,7 @@
 These APIs operate on **app-owned** transports, capture devices and codecs.
 They do not take over WebRTC's sockets, restart ICE, provide signalling or
 implement an encrypted media protocol. No device is opened by importing the
-library. `socket-io` and `media-codec` are on by default. Voice input requires
+library. `net-tools` and `media-codec` are on by default. Voice input requires
 API 28+, Camera2 recording uses the Android `media-codec` feature.
 
 ## Wi-Fi and cellular paths

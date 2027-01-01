@@ -91,6 +91,7 @@ const _: () = {
 /// Check before C allocation or acquire-fence ownership transfer. Stride can
 /// differ between buffers; damage is expressed in visible pixels.
 #[cfg(any(target_os = "android", test))]
+#[cfg_attr(not(feature = "graphics"), allow(dead_code))]
 pub(crate) fn damage_count(
     previous: Option<BufferLayout>,
     next: BufferLayout,
@@ -667,6 +668,7 @@ pub struct SurfaceComposition {
 }
 
 #[cfg(any(target_os = "android", test))]
+#[cfg_attr(not(feature = "graphics"), allow(dead_code))]
 pub(crate) fn layer_opacity_update(
     previous: LayerOpacity,
     next: LayerOpacity,
@@ -746,12 +748,14 @@ impl Default for LayerPlacement {
 
 #[cfg(any(target_os = "android", test))]
 #[derive(Debug, PartialEq)]
+#[cfg_attr(not(feature = "graphics"), allow(dead_code))]
 pub(crate) struct LayerPlacementUpdate {
     pub position: Option<[i32; 2]>,
     pub scale: Option<[f32; 2]>,
 }
 
 #[cfg(any(target_os = "android", test))]
+#[cfg_attr(not(feature = "graphics"), allow(dead_code))]
 pub(crate) fn layer_placement_update(
     previous: LayerPlacement,
     next: LayerPlacement,
@@ -827,6 +831,7 @@ impl Default for SurfaceBufferStyle {
 }
 
 #[cfg(any(target_os = "android", test))]
+#[cfg_attr(not(feature = "graphics"), allow(dead_code))]
 pub(crate) fn layer_color_update(
     previous: LayerColorSpace,
     next: LayerColorSpace,
@@ -863,6 +868,7 @@ pub enum BufferRotation {
     Clockwise270,
 }
 #[cfg(any(target_os = "android", test))]
+#[cfg_attr(not(feature = "graphics"), allow(dead_code))]
 pub(crate) fn layer_rotation_update(
     previous: BufferRotation,
     next: BufferRotation,

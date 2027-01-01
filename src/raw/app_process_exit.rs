@@ -1,5 +1,5 @@
 //! Historical exit diagnostics for one known PID in this app's package.
-use super::{calls::{method_id, object_no_args}, communication_audio::object, intent::new_key};
+use super::{calls::{method_id, object_no_args}, intent::new_key, jni_fields::object};
 use super::super::{Env, Error, JValue};
 use core::{ffi::{c_void, CStr}, num::NonZeroU32, ptr::{addr_of, NonNull}};
 

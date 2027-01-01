@@ -158,22 +158,31 @@ pub use looper::{Looper, RearmError, RegisterError, WakeHandle};
 #[cfg(target_os = "android")]
 #[allow(deprecated)]
 pub use looper::NativeLooper;
+#[cfg(feature = "graphics")]
 #[cfg(target_os = "android")]
 mod egl;
+#[cfg(feature = "graphics")]
 #[cfg(any(target_os = "android", test))]
 mod egl_damage;
+#[cfg(feature = "graphics")]
 #[cfg(any(target_os = "android", test))]
 mod egl_redraw;
+#[cfg(feature = "graphics")]
 #[cfg(any(target_os = "android", test))]
 mod egl_swap_interval;
+#[cfg(feature = "graphics")]
 #[cfg(target_os = "android")]
 pub use egl_swap_interval::EglSwapIntervalBounds;
+#[cfg(feature = "graphics")]
 #[cfg(any(target_os = "android", test))]
 pub use egl_redraw::{EglPartialRedraw, EglRedrawPlan, EglRedrawRegion};
+#[cfg(feature = "graphics")]
 #[cfg(any(target_os = "android", test))]
 mod egl_timestamp_value;
+#[cfg(feature = "graphics")]
 #[cfg(any(target_os = "android", test))]
 pub use egl_timestamp_value::EglFrameStageTime;
+#[cfg(feature = "graphics")]
 #[cfg(target_os = "android")]
 pub use egl::{CurrentEgl, EglCompositorTiming, EglConfig, EglContext, EglDisplay, EglError, EglFrameTicket, EglFrameTimeReport, EglFrameTimes, EglSurface, EglSurfaceKind, EglSwapDamage};
 #[cfg(any(target_os = "android", test))]
@@ -220,26 +229,35 @@ mod codec_render_state;
 #[cfg(feature = "media-codec")]
 #[cfg(target_os = "android")]
 pub use codec_render_state::{CodecRenderSample, CodecRenderSnapshot};
+#[cfg(feature = "graphics")]
 #[cfg(any(target_os = "android", test))]
 mod frame_ticket;
+#[cfg(feature = "graphics")]
 #[cfg(target_os = "android")]
 mod choreographer;
+#[cfg(feature = "graphics")]
 #[cfg(any(target_os = "android", test))]
 pub use frame_ticket::{FrameError, FrameTiming, PreferredFrameTimeline};
+#[cfg(feature = "graphics")]
 #[cfg(target_os = "android")]
 pub use choreographer::{
     NativeDelayedFrameTicket, NativeFrameBudgetResult, NativeFrameBudgetTicket, NativeFrameTicket,
     NativeRefreshSubscription,
 };
+#[cfg(feature = "graphics")]
 #[cfg(target_os = "android")]
 pub use frame_ticket::NativePresentationTarget;
+#[cfg(feature = "graphics")]
 #[cfg(any(target_os = "android", test))]
 mod refresh_slot;
+#[cfg(feature = "graphics")]
 #[cfg(any(target_os = "android", test))]
 pub use refresh_slot::NativeRefreshPeriod;
 
+#[cfg(feature = "graphics")]
 #[cfg(target_os = "android")]
 mod egl_image;
+#[cfg(feature = "graphics")]
 #[cfg(target_os = "android")]
 pub use egl_image::{EglHardwareTexture, EglImageError};
 #[cfg(any(target_os = "android", test))]
@@ -516,10 +534,13 @@ mod vulkan;
 #[cfg(feature = "vulkan")]
 #[cfg(target_os = "android")]
 pub use vulkan::{NativeVulkanF16Transfer, VulkanF16TransferError, NativeVulkanImageDevice, NativeVulkanInstance, NativeVulkanQueue, VulkanError, VulkanFenceWait, VulkanHardwareImage, VulkanTimestampSample};
+#[cfg(feature = "graphics")]
 #[cfg(target_os = "android")]
 mod surface_control;
+#[cfg(feature = "graphics")]
 #[cfg(target_os = "android")]
 pub use surface_control::{SurfaceControl, RetiredSurfaceBuffer, SurfaceCommit, SurfaceLayerError, SurfaceLayerVisibility, SurfacePresentationReport, SurfaceReclaim, SurfaceSubmitError};
+#[cfg(feature = "graphics")]
 #[cfg(target_os = "android")]
 #[allow(deprecated)]
 pub use surface_control::AppSurfaceLayer;

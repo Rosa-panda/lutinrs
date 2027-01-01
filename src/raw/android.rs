@@ -195,10 +195,13 @@ pub use voip_account::{
     PreparedVoipAccount, PreparedVoipCallAttributes, VoipAccountError, VoipAttributeSummary,
     VoipEndpointChoice, VoipEndpointKind, VoipEndpointList,
 };
+#[cfg(feature = "audio")]
 #[path = "communication_audio.rs"]
 mod communication_audio;
+#[cfg(feature = "audio")]
 #[cfg(target_os = "android")]
 mod voice_effects;
+#[cfg(feature = "audio")]
 #[cfg(target_os = "android")]
 pub use voice_effects::{ProcessedVoiceInput, VoiceEffect, VoiceEffectStatus};
 #[path = "app_back.rs"]
@@ -209,12 +212,15 @@ pub use app_back_event::{AppBackEventError, AppBackEventReader, BackEvent, BackS
 #[allow(deprecated)]
 pub use app_back_event::AppBackEventSnapshot;
 
+#[cfg(feature = "audio")]
 #[path = "app_audio_focus.rs"]
 mod app_audio_focus;
+#[cfg(feature = "audio")]
 pub use app_audio_focus::{
     AudioFocusRequest, AppFocusCallbackToken, AppFocusContent, AppFocusError, AppFocusGain,
     AppFocusOptions, AppFocusState, AppFocusUsage,
 };
+#[cfg(feature = "audio")]
 #[allow(deprecated)]
 pub use app_audio_focus::AppAudioFocusRequest;
 #[path = "dialer.rs"]
@@ -246,6 +252,7 @@ pub use document_tree_children::{DocumentTreeChild, DocumentTreeChildren, Docume
 pub use document_tree::{DocumentTreeSelection, SelectedDocumentTree};
 #[cfg(unix)]
 mod file_range_export;
+#[cfg(feature = "audio")]
 pub use communication_audio::{
     AudioSessionState, CommunicationAudioSession, CommunicationRoute, CommunicationRouteConfirmation,
     CommunicationRouteKind, CommunicationRouteObservation, CommunicationRouteStatus,
@@ -637,7 +644,7 @@ mod widget_list_count;
 #[cfg(target_os = "android")]
 #[path = "../ui/android/widgets.rs"]
 mod widgets;
-#[cfg(target_os = "android")]
+#[cfg(all(target_os = "android", feature = "network"))]
 pub(crate) use widgets::network::{inspect_tls, tls_engine};
 #[cfg(target_os = "android")]
 pub use widgets::with_ui_env;

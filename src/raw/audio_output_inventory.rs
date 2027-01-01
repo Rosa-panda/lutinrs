@@ -386,6 +386,7 @@ unsafe fn decode_output_devices<T>(
 
 /// Resolve profiles of one fresh communication output already checked by
 /// the owning app session. Never inspect an input or expose a device ID.
+#[cfg_attr(not(feature = "audio"), allow(dead_code))]
 pub(super) unsafe fn communication_output_profiles(
     env: &Env<'_>,
     device: NonNull<c_void>,
@@ -411,6 +412,7 @@ pub(super) unsafe fn communication_output_profiles(
 
 struct OutputProfileReader<'env, 'thread> {
     env: &'env Env<'thread>,
+    #[cfg_attr(not(feature = "audio"), allow(dead_code))]
     device: super::super::LocalClass<'env, 'thread>,
     list: super::super::LocalClass<'env, 'thread>,
     profile: super::super::LocalClass<'env, 'thread>,

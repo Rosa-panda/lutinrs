@@ -84,6 +84,7 @@ impl<'thread> Env<'thread> {
     }
 }
 impl Handler<'_, '_> {
+    #[cfg_attr(not(feature = "audio"), allow(dead_code))]
     pub(super) fn as_raw(&self) -> *mut core::ffi::c_void {
         self.0.as_raw()
     }

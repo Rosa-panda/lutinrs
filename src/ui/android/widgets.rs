@@ -270,12 +270,15 @@ impl Platform for Frame<'_, '_> {
     fn notifier(&self) -> crate::ui::NotificationManager {
         self.poster().map_err(|e| report(self.j.0, &e)).unwrap_or_default()
     }
+    #[cfg(feature = "network")]
     fn network_current(&self) -> crate::network::Result<Option<crate::network::NetworkInfo>> {
         self.read_network()
     }
+    #[cfg(feature = "network")]
     fn network_watch(&self) -> crate::network::Result<crate::network::NetworkWatch> {
         self.watch_network()
     }
+    #[cfg(feature = "network")]
     fn network_shared(&self) -> crate::network::Result<Vec<String>> {
         self.shared_interfaces()
     }
@@ -469,6 +472,7 @@ mod notify;
 mod remote;
 #[path = "results.rs"]
 mod results;
+#[cfg(feature = "network")]
 #[path = "../../network/android.rs"]
 pub(super) mod network;
 #[path = "vpn.rs"]

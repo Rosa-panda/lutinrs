@@ -193,34 +193,7 @@ pub struct CommunicationAudioSession<'owner, 'vm> {
     render_output: crate::audio::SessionRenderGate,
 }
 
-pub(super) unsafe fn object<'env, 'thread>(
-    env: &'env Env<'thread>,
-    receiver: NonNull<c_void>,
-    id: NonNull<c_void>,
-    args: &[JValue],
-    op: &'static str,
-) -> Result<OwnedRef<'env, 'thread>, Error> {
-    let table = env.ready_table()?;
-    let (call, delete) = unsafe {
-        (
-            addr_of!((*table).call_object_method_a).read(),
-            addr_of!((*table).delete_local_ref).read(),
-        )
-    };
-    let call = call.ok_or(Error::MissingFunction("CallObjectMethodA"))?;
-    let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
-    let p = if args.is_empty() {
-        core::ptr::null()
-    } else {
-        args.as_ptr()
-    };
-    // SAFETY: private caller supplies exact method and live objects.
-    env.owned_ref(
-        unsafe { call(env.ptr.as_ptr(), receiver.as_ptr(), id.as_ptr(), p) },
-        delete,
-        op,
-    )
-}
+pub(super) use super::jni_fields::object;
 pub(super) unsafe fn make<'env, 'thread>(
     env: &'env Env<'thread>,
     class: &LocalClass<'_, 'thread>,
