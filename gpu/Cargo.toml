@@ -1,0 +1,10 @@
+[package]
+name = "lutinrs-gpu"
+version = "0.1.0-dev.1"
+rust-version = "1.99"
+edition = "2021"
+publish = false
+license = "MIT"
+description = "Independent Rust native graphics foundation"
+
+[dependencies]

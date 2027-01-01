@@ -1,0 +1,53 @@
+# lutinrs-gpu
+
+A separate, zero-dependency Rust crate for native graphics, independent of
+the Android bridge and the scene/modeling crate. Public descriptors use
+ordinary Rust values instead of Vulkan handles or Objective-C pointers.
+
+## First milestone
+
+- Validated 2D textures, buffers, mip levels, logical byte sizes, copy
+  directions, ranges and linear row layouts. Device limits and actual
+  allocation size are deliberately not inferred from these descriptions.
+- Fixed native Vulkan loader version query: Linux, Android, Windows.
+  The loader handle is private and released after the query. Loader version
+  is not hardware support or a successful device creation.
+- Vulkan 1.1 is the proposed baseline, not a claim about installed devices.
+- Metal explicitly returns NotImplemented on Apple. No rendering path,
+  device, GPU allocation, shader, window or surface exists at this stage.
+
+Try the public API:
+
+```sh
+cargo run -p lutinrs-gpu --example offscreen_plan
+cargo test -p lutinrs-gpu --locked
+```
+
+The example checks a 640×360 RGBA offscreen/readback plan and probes the
+native loader. It does not render. Set LUTINRS_GPU_REQUIRE_VULKAN=1 on a
+Vulkan host to treat loader absence as an error.
+
+## Planned layers
+
+1. Native device/queue lifetime; bounded buffer/texture resource creation,
+   memory requirements, command submission and offscreen readback.
+2. Typed visual shader expression subset, lowering to SPIR-V and MSL.
+3. Render pipelines, triangle draw and independently checked image output.
+4. Window surfaces and swapchain lifecycle, after offscreen validation.
+5. Explicit Metal implementation and Apple platform validation.
+
+Each step must have a real consumer and report which native checks ran.
+Unsupported backends stay explicit. Do not infer GPU output from host
+descriptor unit tests or compile-only cross-target checks.
+
+## ABI and specifications
+
+- [Khronos Vulkan specification](https://registry.khronos.org/vulkan/specs/latest/html/vkspec.html):
+  global instance commands and loader version queries; missing enumeration
+  denotes a Vulkan 1.0 loader.
+- [Android native Vulkan support](https://developer.android.com/games/develop/vulkan/native-engine-support):
+  device baseline/profile requirements are separate from the loader.
+- [Windows LoadLibraryExW](https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-loadlibraryexw):
+  load the fixed Vulkan DLL from the system directory.
+- [Apple Metal default GPU](https://developer.apple.com/documentation/metal/getting-the-default-gpu):
+  future backend; no Apple runtime claim yet.

@@ -1,0 +1,36 @@
+name: Native graphics package
+on:
+  pull_request:
+    paths: ['gpu/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/gpu.yml']
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.1 --profile minimal --component clippy
+      - run: cargo +1.100.1 test -p lutinrs-gpu --locked
+      - run: cargo +1.100.1 clippy -p lutinrs-gpu --locked --all-targets -- -D warnings
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install --yes libvulkan1
+      - if: runner.os == 'Linux'
+        env:
+          LUTINRS_GPU_REQUIRE_VULKAN: '1'
+        run: cargo +1.100.1 run -p lutinrs-gpu --locked --example offscreen_plan
+      - if: runner.os != 'Linux'
+        run: cargo +1.100.1 run -p lutinrs-gpu --locked --example offscreen_plan
+      - if: runner.os == 'Linux'
+        run: |
+          rustup target add --toolchain 1.100.1 aarch64-linux-android
+          cargo +1.100.1 check --locked -p lutinrs-gpu --target aarch64-linux-android
+      - if: runner.os == 'macOS'
+        run: |
+          rustup target add --toolchain 1.100.1 aarch64-apple-ios
+          cargo +1.100.1 check --locked -p lutinrs-gpu --target aarch64-apple-ios
