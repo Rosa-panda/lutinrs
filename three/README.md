@@ -39,6 +39,10 @@ let glb = export_glb(&scene)?;
   URLs or file access. For unusual non-unit custom normals, export rejects the
   invalid attribute; normalize first. Only `export_glb` returns bytes; write to a
   path using std yourself.
+- `import_glb` reads static embedded triangle scenes and f32 attributes, unsigned
+  index streams, names, TRS, and metallic-roughness materials. Unsupported textures,
+  animation, transforms with arbitrary matrices, sparse attributes, and external
+  data return errors. The sample exports, imports, and then renders both models.
 - `SeededRandom` deterministic integer generator. Primitive topology is derived
   from integer segment counts, not floating-point branching.
 - Studio: `render_studio(&scene, StudioView::Isometric, 256, 256)` returns
@@ -59,8 +63,7 @@ original Rust, not a translation of third-party source.
 
 ## Not implemented yet
 
-Other listed primitives, shapes/paths/extrusion/lathe/tube, instancing, GLB
-import, perspective cameras/lights, smooth unions and closed
+Other listed primitives, shapes/paths/extrusion/lathe/tube, instancing, perspective cameras/lights, smooth unions and closed
 mesh boolean operations remain subsequent milestones; they are not exposed as
 placeholder APIs. No platform runtime support is claimed by this source alone.
 

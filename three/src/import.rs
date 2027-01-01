@@ -1,0 +1,215 @@
+//! Bounded GLB 2.0 reader for the crate's static triangle subset.
+use crate::{json::{self,Json}, BufferGeometry, Color, Euler, GeometryError, Group, Mesh, MeshStandardMaterial, Node, Object3D, Quaternion, Scene, Vector2, Vector3};
+use std::{error::Error,fmt};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImportError { InvalidContainer, InvalidJson, InvalidReference, InvalidAttribute, InvalidScene, Unsupported, TooLarge, Geometry(GeometryError) }
+impl From<GeometryError> for ImportError {fn from(e:GeometryError)->Self{Self::Geometry(e)}}
+impl fmt::Display for ImportError {fn fmt(&self,f:&mut fmt::Formatter<'_>)->fmt::Result{write!(f,"GLB import failed: {self:?}")}}
+impl Error for ImportError {}
+const MAX_BYTES:usize=256*1024*1024;
+fn u32at(data:&[u8],offset:usize)->Result<u32,ImportError>{
+    let bytes=data.get(offset..offset.checked_add(4).ok_or(ImportError::TooLarge)?).ok_or(ImportError::InvalidContainer)?;
+    Ok(u32::from_le_bytes(bytes.try_into().map_err(|_|ImportError::InvalidContainer)?))
+}
+fn required<'a>(j:&'a Json,key:&str)->Result<&'a Json,ImportError>{j.get(key).ok_or(ImportError::InvalidJson)}
+fn uint(j:&Json,key:&str,default:usize)->Result<usize,ImportError>{j.get(key).map_or(Ok(default),Json::uint)}
+fn float(j:&Json,key:&str,default:f32)->Result<f32,ImportError>{j.get(key).map_or(Ok(default),number)}
+fn number(j:&Json)->Result<f32,ImportError>{
+    let n=j.number()? as f32;
+    if n.is_finite(){Ok(n)}else{Err(ImportError::InvalidAttribute)}
+}
+fn array<'a>(j:&'a Json,key:&str)->Result<&'a [Json],ImportError>{j.get(key).map_or(Ok(&[]),Json::array)}
+fn name(j:&Json)->Result<String,ImportError>{j.get("name").map_or(Ok(String::new()),|v|v.string().map(str::to_owned))}
+fn vector<const N:usize>(j:&Json,key:&str,default:[f32;N])->Result<[f32;N],ImportError>{
+    let Some(v)=j.get(key)else{return Ok(default);};
+    let a=v.array()?;
+    if a.len()!=N{return Err(ImportError::InvalidAttribute);}
+    let mut out=[0.0;N];
+    for (x,v) in out.iter_mut().zip(a){*x=number(v)?;}Ok(out)
+}
+fn v3(a:[f32;3])->Vector3{Vector3::new(a[0],a[1],a[2])}
+fn color(a:[f32;3])->Color{Color::linear(a[0],a[1],a[2])}
+fn require_absent(j:&Json,keys:&[&str])->Result<(),ImportError>{
+    if keys.iter().any(|k|j.get(k).is_some()){Err(ImportError::Unsupported)}else{Ok(())}
+}
+fn euler(rotation:[f32;4])->Result<Euler,ImportError> {
+    let len=rotation.iter().map(|x|x*x).sum::<f32>().sqrt();
+    if !len.is_finite() || (len-1.0).abs()>0.001{return Err(ImportError::InvalidScene);}
+    let q=Quaternion{x:rotation[0]/len,y:rotation[1]/len,z:rotation[2]/len,w:rotation[3]/len};
+    let x=q.rotate(Vector3::X);let y=q.rotate(Vector3::Y);let z=q.rotate(Vector3::Z);
+    let ry=z.x.clamp(-1.0,1.0).asin();
+    // Intrinsic XYZ. At a singularity absorb both roll terms into X.
+    let (rx,rz)=if z.x.abs()<0.9999999 {((-z.y).atan2(z.z),(-y.x).atan2(x.x))}else{(y.z.atan2(y.y),0.0)};
+    Ok(Euler::new(rx,ry,rz))
+}
+fn object(j:&Json)->Result<Object3D,ImportError>{
+    j.object()?;
+    require_absent(j,&["matrix","camera","skin","weights","extensions"])?;
+    Ok(Object3D{name:name(j)?,position:v3(vector(j,"translation",[0.0;3])?),rotation:euler(vector(j,"rotation",[0.0,0.0,0.0,1.0])?)?,scale:v3(vector(j,"scale",[1.0;3])?)})
+}
+fn unit(v:f32)->bool{(0.0..=1.0).contains(&v)}
+fn material(j:&Json)->Result<MeshStandardMaterial,ImportError>{
+    j.object()?;
+    require_absent(j,&["normalTexture","occlusionTexture","emissiveTexture","alphaCutoff"])?;
+    let pbr=j.get("pbrMetallicRoughness");
+    if let Some(p)=pbr{p.object()?;require_absent(p,&["baseColorTexture","metallicRoughnessTexture","extensions"])?;}
+    let base=pbr.map_or(Ok([1.0;4]),|p|vector(p,"baseColorFactor",[1.0;4]))?;
+    let metal=pbr.map_or(Ok(1.0),|p|float(p,"metallicFactor",1.0))?;
+    let rough=pbr.map_or(Ok(1.0),|p|float(p,"roughnessFactor",1.0))?;
+    let emission=vector(j,"emissiveFactor",[0.0;3])?;
+    let mut intensity=1.0;
+    if let Some(e)=j.get("extensions"){
+        for (k,v) in e.object()?{
+            if k!="KHR_materials_emissive_strength"{return Err(ImportError::Unsupported);}
+            intensity=float(v,"emissiveStrength",1.0)?;
+        }
+    }
+    if !base.into_iter().all(unit)||!emission.into_iter().all(unit)||!unit(metal)||!unit(rough)||intensity<0.0{return Err(ImportError::InvalidAttribute);}
+    let transparent=match j.get("alphaMode").map_or(Ok("OPAQUE"),Json::string)?{"OPAQUE"=>false,"BLEND"=>true,_=>return Err(ImportError::Unsupported)};
+    Ok(MeshStandardMaterial{name:name(j)?,color:color([base[0],base[1],base[2]]),roughness:rough,metalness:metal,emissive:color(emission),emissive_intensity:intensity,opacity:base[3],transparent,double_sided:j.get("doubleSided").map_or(Ok(false),Json::boolean)?,vertex_colors:false})
+}
+struct Accessor<'a>{data:&'a [u8],count:usize,stride:usize,component:usize,components:usize}
+impl Accessor<'_>{
+    fn values<const N:usize>(&self)->Result<Vec<[f32;N]>,ImportError>{
+        if self.component!=5126||self.components!=N{return Err(ImportError::Unsupported);}
+        let mut out=Vec::with_capacity(self.count);
+        for i in 0..self.count{
+            let row=&self.data[i*self.stride..i*self.stride+N*4];
+            let mut v=[0.0;N];
+            for (x,b) in v.iter_mut().zip(row.as_chunks::<4>().0){*x=f32::from_le_bytes(*b);if !x.is_finite(){return Err(ImportError::InvalidAttribute);}}
+            out.push(v);
+        }Ok(out)
+    }
+    fn indices(&self)->Result<Vec<u32>,ImportError>{
+        if self.components!=1{return Err(ImportError::InvalidAttribute);}
+        let mut out=Vec::with_capacity(self.count);
+        for i in 0..self.count {
+            let row=&self.data[i*self.stride..];
+            out.push(match self.component{5121=>u32::from(row[0]),5123=>u32::from(u16::from_le_bytes([row[0],row[1]])),5125=>u32::from_le_bytes([row[0],row[1],row[2],row[3]]),_=>return Err(ImportError::Unsupported)});
+        }Ok(out)
+    }
+}
+struct Reader<'a>{doc:&'a Json,bin:&'a [u8],visited:Vec<bool>,allocated:usize}
+impl<'a> Reader<'a>{
+    fn account(&mut self,count:usize,element:usize)->Result<(),ImportError>{
+        self.allocated=self.allocated.checked_add(count.checked_mul(element).ok_or(ImportError::TooLarge)?).ok_or(ImportError::TooLarge)?;
+        if self.allocated>MAX_BYTES{return Err(ImportError::TooLarge);}Ok(())
+    }
+    fn accessor(&self,index:usize)->Result<Accessor<'a>,ImportError>{
+        let a=array(self.doc,"accessors")?.get(index).ok_or(ImportError::InvalidReference)?;
+        require_absent(a,&["sparse","extensions"])?;
+        if a.get("normalized").map_or(Ok(false),Json::boolean)?{return Err(ImportError::Unsupported);}
+        let component=required(a,"componentType")?.uint()?;
+        let size=match component{5121=>1,5123=>2,5125|5126=>4,_=>return Err(ImportError::Unsupported)};
+        let components=match required(a,"type")?.string()?{"SCALAR"=>1,"VEC2"=>2,"VEC3"=>3,"VEC4"=>4,_=>return Err(ImportError::Unsupported)};
+        let count=required(a,"count")?.uint()?;
+        if count==0||count>16_000_000{return Err(ImportError::TooLarge);}
+        let view=array(self.doc,"bufferViews")?.get(required(a,"bufferView")?.uint()?).ok_or(ImportError::InvalidReference)?;
+        require_absent(view,&["extensions"])?;
+        if required(view,"buffer")?.uint()?!=0{return Err(ImportError::Unsupported);}
+        let offset=uint(view,"byteOffset",0)?;
+        let length=required(view,"byteLength")?.uint()?;
+        let data=self.bin.get(offset..offset.checked_add(length).ok_or(ImportError::TooLarge)?).ok_or(ImportError::InvalidReference)?;
+        let start=uint(a,"byteOffset",0)?;
+        let element=size*components;
+        let stride=uint(view,"byteStride",element)?;
+        if stride<element||!stride.is_multiple_of(size)||!start.is_multiple_of(size)||!offset.checked_add(start).ok_or(ImportError::TooLarge)?.is_multiple_of(size)||view.get("byteStride").is_some()&&(!(4..=252).contains(&stride)||!stride.is_multiple_of(4)) {return Err(ImportError::InvalidAttribute);}
+        let end=(count-1).checked_mul(stride).and_then(|n|n.checked_add(element)).and_then(|n|n.checked_add(start)).ok_or(ImportError::TooLarge)?;
+        let data=data.get(start..end).ok_or(ImportError::InvalidAttribute)?;
+        Ok(Accessor{data,count,stride,components,component})
+    }
+    fn floats<const N:usize>(&mut self,index:usize)->Result<Vec<[f32;N]>,ImportError>{
+        let a=self.accessor(index)?;
+        self.account(a.count,N*4)?;a.values()
+    }
+    fn geometry(&mut self,p:&Json)->Result<(BufferGeometry,MeshStandardMaterial),ImportError>{
+        require_absent(p,&["targets","extensions"])?;
+        if uint(p,"mode",4)?!=4{return Err(ImportError::Unsupported);}
+        let attrs=required(p,"attributes")?;
+        for k in attrs.object()?.keys(){if !matches!(k.as_str(),"POSITION"|"NORMAL"|"TEXCOORD_0"|"COLOR_0"){return Err(ImportError::Unsupported);}}
+        let positions:Vec<Vector3>=self.floats::<3>(required(attrs,"POSITION")?.uint()?)?.into_iter().map(v3).collect();
+        let normals:Vec<Vector3>=if let Some(a)=attrs.get("NORMAL"){self.floats::<3>(a.uint()?)?.into_iter().map(v3).collect()}else{Vec::new()};
+        let uvs:Vec<Vector2>=if let Some(a)=attrs.get("TEXCOORD_0"){self.floats::<2>(a.uint()?)?.into_iter().map(|[x,y]|Vector2::new(x,y)).collect()}else{Vec::new()};
+        let colors:Vec<Color>=if let Some(a)=attrs.get("COLOR_0"){self.floats::<3>(a.uint()?)?.into_iter().map(color).collect()}else{Vec::new()};
+        let indices=if let Some(a)=p.get("indices"){
+            let a=self.accessor(a.uint()?)?;self.account(a.count,4)?;a.indices()?
+        }else{
+            let n:usize=positions.len();self.account(n,4)?;(0..n as u32).collect()
+        };
+        let mut mat=p.get("material").map_or_else(||Ok(MeshStandardMaterial{metalness:1.0,..Default::default()}),|i|material(array(self.doc,"materials")?.get(i.uint()?).ok_or(ImportError::InvalidReference)?))?;
+        mat.vertex_colors=!colors.is_empty();
+        let geometry=BufferGeometry{positions,normals,uvs,colors,indices};
+        geometry.validate()?;Ok((geometry,mat))
+    }
+    fn node(&mut self,index:usize,depth:u8)->Result<Node,ImportError>{
+        if depth>=128{return Err(ImportError::TooLarge);}
+        let visited=self.visited.get_mut(index).ok_or(ImportError::InvalidReference)?;
+        if *visited{return Err(ImportError::InvalidScene);}*visited=true;
+        let doc=self.doc;
+        let node=array(doc,"nodes")?.get(index).ok_or(ImportError::InvalidReference)?;
+        let obj=object(node)?;
+        let children=array(node,"children")?;
+        let mut group=Group::new();
+        if let Some(m)=node.get("mesh"){
+            let mesh=array(doc,"meshes")?.get(m.uint()?).ok_or(ImportError::InvalidReference)?;
+            require_absent(mesh,&["weights","extensions"])?;
+            let primitives=required(mesh,"primitives")?.array()?;
+            if primitives.is_empty(){return Err(ImportError::InvalidScene);}
+            if primitives.len()==1&&children.is_empty(){
+                let (g,m)=self.geometry(&primitives[0])?;let mut mesh=Mesh::new(g,m);mesh.object=obj;return Ok(mesh.into());
+            }
+            let mesh_name=name(mesh)?;
+            for p in primitives {
+                let (g,m)=self.geometry(p)?;let mut mesh=Mesh::new(g,m);mesh.name=mesh_name.clone();group.add(mesh);
+            }
+        }
+        group.object=obj;
+        for c in children{group.add(self.node(c.uint()?,depth+1)?);}
+        Ok(group.into())
+    }
+}
+
+/// Read embedded, static GLB 2.0 scenes. Triangle primitives with f32 positions,
+/// normals, UVs and RGB colors and unsigned indices are supported. A default
+/// scene is selected; meshes shared across nodes become independent owned data.
+/// Textures, external URIs, sparse or normalized attributes, matrices, cameras,
+/// skins, animations and unsupported extensions return an explicit error.
+/// Names, TRS hierarchy and metallic-roughness factors are retained; quaternion
+/// rotations are represented as equivalent intrinsic XYZ Euler angles.
+pub fn import_glb(bytes:&[u8])->Result<Scene,ImportError>{
+    if bytes.len()>MAX_BYTES{return Err(ImportError::TooLarge);}
+    if bytes.get(..4)!=Some(b"glTF")||u32at(bytes,4)?!=2||u32at(bytes,8)? as usize!=bytes.len(){return Err(ImportError::InvalidContainer);}
+    let json_n=u32at(bytes,12)? as usize;
+    let json_end=20usize.checked_add(json_n).ok_or(ImportError::TooLarge)?;
+    if !json_n.is_multiple_of(4)||bytes.get(16..20)!=Some(b"JSON"){return Err(ImportError::InvalidContainer);}
+    let doc=json::parse(bytes.get(20..json_end).ok_or(ImportError::InvalidContainer)?)?;
+    if required(required(&doc,"asset")?,"version")?.string()? != "2.0"{return Err(ImportError::Unsupported);}
+    require_absent(&doc,&["animations","skins","textures","images","cameras","extensions"])?;
+    for e in array(&doc,"extensionsRequired")?.iter().chain(array(&doc,"extensionsUsed")?){
+        if e.string()?!="KHR_materials_emissive_strength"{return Err(ImportError::Unsupported);}
+    }
+    let bin=if json_end==bytes.len(){&[][..]}else{
+        let n=u32at(bytes,json_end)? as usize;
+        let start=json_end.checked_add(8).ok_or(ImportError::TooLarge)?;
+        let end=start.checked_add(n).ok_or(ImportError::TooLarge)?;
+        if end!=bytes.len()||!n.is_multiple_of(4)||bytes.get(json_end+4..start)!=Some(b"BIN\0"){return Err(ImportError::InvalidContainer);}
+        &bytes[start..end]
+    };
+    let buffers=array(&doc,"buffers")?;
+    let bin=if buffers.is_empty(){
+        if !bin.is_empty(){return Err(ImportError::InvalidContainer);}bin
+    }else{
+        if buffers.len()!=1{return Err(ImportError::Unsupported);}
+        require_absent(&buffers[0],&["uri","extensions"])?;
+        let length=required(&buffers[0],"byteLength")?.uint()?;
+        if length>bin.len()||bin.len()-length>3{return Err(ImportError::InvalidContainer);}&bin[..length]
+    };
+    let nodes=array(&doc,"nodes")?;
+    if nodes.len()>100_000{return Err(ImportError::TooLarge);}
+    let root=array(&doc,"scenes")?.get(uint(&doc,"scene",0)?).ok_or(ImportError::InvalidReference)?;
+    let mut reader=Reader{doc:&doc,bin,visited:vec![false;nodes.len()],allocated:0};
+    let mut scene=Scene::new();
+    for n in array(root,"nodes")?{scene.add(reader.node(n.uint()?,0)?);}
+    Ok(scene)
+}

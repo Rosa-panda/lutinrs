@@ -59,11 +59,12 @@ fn tree()->Scene {
 }
 fn write_model(folder:&Path,name:&str,scene:&Scene)->Result<(),Box<dyn Error>> {
     let glb=export_glb(scene)?;
+    let restored=import_glb(&glb)?;
     assert_eq!(&glb[..4],b"glTF");
     std::fs::write(folder.join(format!("{name}.glb")),&glb)?;
     println!("{name}.glb: {} bytes",glb.len());
     for (label,view) in [("front",StudioView::Front),("side",StudioView::Right),("back",StudioView::Back),("isometric",StudioView::Isometric)] {
-        let image=render_studio(scene,view,256,256)?;
+        let image=render_studio(&restored,view,256,256)?;
         assert!(image.rgb.as_chunks::<3>().0.iter().any(|p|*p != [235,235,235]));
         std::fs::write(folder.join(format!("{name}_{label}.png")),image.to_png()?)?;
         // Small monochrome silhouette from actual raster pixels for CI logs.

@@ -13,12 +13,15 @@ mod scene;
 mod glb;
 mod studio;
 mod png;
+mod import;
+mod json;
 
 pub use geometry::{Bounds, BufferGeometry, GeometryError};
 pub use math::{Color, Euler, Quaternion, Vector2, Vector3};
 pub use primitives::{BoxGeometry, CircleGeometry, ConeGeometry, CylinderGeometry, PlaneGeometry, SphereGeometry, TorusGeometry};
 pub use scene::{Group, Mesh, MeshStandardMaterial, Node, Object3D, Scene};
 pub use glb::{export_glb, ExportError};
+pub use import::{import_glb, ImportError};
 pub use studio::{render_studio, StudioError, StudioImage, StudioView};
 
 /// Reproducible integer-based random sequence (SplitMix64).

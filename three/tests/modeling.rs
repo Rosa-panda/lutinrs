@@ -132,3 +132,52 @@ fn studio_errors_and_empty_scene() {
     scene.add(Mesh::new(BoxGeometry::default(),transparent));
     assert_eq!(render_studio(&scene,StudioView::Front,8,8),Err(StudioError::UnsupportedMaterial));
 }
+
+#[test]
+fn import_export_round_trip() {
+    let mut scene=Scene::new();
+    let mut group=Group::new();group.name="root_🐈".into();group.rotation.set(0.17,0.24,-0.33);
+    let mut mesh=Mesh::new(SphereGeometry::new(0.5,16,8),MeshStandardMaterial{name:"物体".into(),color:Color::hex(0xd06241),emissive:Color::hex(0x070503),emissive_intensity:2.0,..Default::default()});
+    mesh.name="body".into();mesh.position.set(0.1,0.3,0.5);
+    group.add(mesh);scene.add(group);
+    let bytes=export_glb(&scene).unwrap();
+    let restored=import_glb(&bytes).unwrap();
+    let Node::Group(imported)=&restored.children[0] else{panic!("group expected")};
+    let Node::Group(original)=&scene.children[0] else{panic!("group expected")};
+    assert_eq!(imported.name,original.name);
+    let Node::Mesh(m)=&imported.children[0] else{panic!("mesh expected")};
+    let Node::Mesh(orig)=&original.children[0] else{panic!("mesh expected")};
+    assert_eq!(m.geometry,orig.geometry);
+    assert_eq!(m.material,orig.material);
+    assert_eq!(m.name,orig.name);
+    for v in [Vector3::X,Vector3::Y,Vector3::Z]{
+        let a=Quaternion::from_euler(imported.rotation).rotate(v);
+        let b=Quaternion::from_euler(original.rotation).rotate(v);
+        assert!((a-b).length()<1e-5);
+    }
+    assert!(export_glb(&restored).is_ok());
+}
+#[test]
+fn import_rejects_malformed_containers() {
+    let scene=Scene::new();
+    let bytes=export_glb(&scene).unwrap();
+    assert_eq!(import_glb(&bytes).unwrap(),scene);
+    for n in 0..bytes.len(){assert!(import_glb(&bytes[..n]).is_err());}
+    let mut wrong=bytes.clone();wrong[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(import_glb(&wrong).is_err());
+}
+
+#[test]
+fn import_rejects_unsupported_or_invalid_scene_metadata() {
+    fn container(json:&str)->Vec<u8> {
+        let mut j=json.as_bytes().to_vec();while !j.len().is_multiple_of(4){j.push(b' ');}
+        let mut glb=b"glTF".to_vec();glb.extend(2u32.to_le_bytes());glb.extend(((20+j.len())as u32).to_le_bytes());
+        glb.extend((j.len()as u32).to_le_bytes());glb.extend(b"JSON");glb.extend(j);glb
+    }
+    let cycle=container(r#"{"asset":{"version":"2.0"},"nodes":[{"children":[0]}],"scenes":[{"nodes":[0]}]}"#);
+    assert_eq!(import_glb(&cycle),Err(ImportError::InvalidScene));
+    let uri=container(r#"{"asset":{"version":"2.0"},"buffers":[{"uri":"external.bin","byteLength":4}],"scenes":[{}]}"#);
+    assert_eq!(import_glb(&uri),Err(ImportError::Unsupported));
+    let missing=container(r#"{"asset":{"version":"2.0"},"nodes":[{}],"scenes":[{"nodes":[2]}]}"#);
+    assert_eq!(import_glb(&missing),Err(ImportError::InvalidReference));
+}
