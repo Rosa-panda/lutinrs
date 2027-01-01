@@ -146,7 +146,7 @@ another crate.
 | UTF-8, hex, URL component, Base64 and Base64URL conversion | `native::encoding::Encoding` | decode the source to bytes, then encode for the destination |
 | Ping, traceroute, ports, DNS, LAN discovery, speed test | `native::net_probe` | feature `net-tools`, `INTERNET` |
 | Round trip statistics and jitter, reverse DNS names | `native::net_probe::PingStats::from_samples` `native::net_probe::ptr_name` | feature `net-tools`; local calculations |
-| Capture this phone's traffic, VPN | `ui::Ui::prepare_vpn` `ui::Ui::start_vpn` `native::tun_relay::TunRelay` | `vpn = true`, feature `net-tools` |
+| Capture this phone's traffic, VPN | `ui::Ui::prepare_vpn` `ui::Ui::start_vpn` `native::tun_relay::TunRelay` | `vpn = true`, feature `vpn` |
 | Intercept, rewrite, answer or slow down that traffic | `native::tun_relay` `native::tun_relay::RelayHost` | same; decided per connection |
 | DNS of the VPN | `ui::VpnOptions::TUNNEL_DNS` `ui::vpn::tunnel_dns_target` `ui::TunnelNetwork::upstream_dns` | with `dns` empty, queries go to `TUNNEL_DNS`; `tun_relay` forwards them by default; an overridden `RelayHost::connect_to` returns `tunnel_dns_target(flow.remote)` for flows it leaves alone |
 | Root: capture every interface, send raw packets, firewall per app, rewrite packets | `native::root` `native::root::Root::shared` | package `root_helper`; steps in the module docs |
@@ -182,7 +182,8 @@ another crate.
    at run time.
 7. Only `cargo lutinrs apk` produces a package that receives picker and permission
    results; `cargo apk build` does not.
-8. Generated applications turn default features off and list the ones they use.
+8. Local starters enable only `ui`. A `--rev` UI starter uses the pinned defaults
+   (now `ui`, `network`, `audio`) to support revisions before the feature split.
    When an item needs another, `cargo api <name>` shows which, and it goes in
    `features` of the dependency. README.md lists every feature.
 

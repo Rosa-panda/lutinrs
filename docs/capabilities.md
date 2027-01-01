@@ -23,7 +23,7 @@ Priority means "how often an AI building an ordinary new app needs it": P0 almos
 
 **Local emulator** below means an x86_64 API 35 run of an external Rust app, not a CI receipt.
 See [Check a generated UI app](rust-ui.md#check-a-generated-ui-app-on-an-emulator) to repeat the starter and file picker checks.
-CI runs `examples/runnable` and lower-level fixtures, not the generated `ui_app!` app.
+CI also builds a UI-only starter with `cargo lutinrs apk`, opens its result Activity, taps the named Start button and verifies the worker result in Android's view tree.
 
 ## UI and interaction
 
@@ -39,7 +39,7 @@ CI runs `examples/runnable` and lower-level fixtures, not the generated `ui_app!
 | Font scaling, dp/sp | Done, not on a device | `ui::Ui::font_scale` `ui::Ui::sp_to_dp` | — | None | P1 |
 | Localization (app language, string resources) | Done, tested (reading) | `raw::Env::app_selected_locales` `raw::Env::app_string_resource` | — | Emulator: runnable receipt | P1 |
 | Accessibility (content descriptions) | Done, not on a device | `ui::Node::description` | — | None; TalkBack not tested | P1 |
-| Haptic feedback | Done, tested (capability query) | `ui::Ui::perform_haptic_feedback` | — | Emulator: `lutinrs_haptic_effect_support` | P2 |
+| Haptic feedback | Done, tested | `ui::Ui::perform_haptic_feedback` | — | Local emulator: LongPress returned true, false, true as the Activity's view was disabled for haptics and restored. No change to system settings | P2 |
 | Home screen widgets, shortcuts, Quick Settings tiles | Missing | — | — | — | P2 |
 | WebView | Missing | — | — | — | P1 |
 | Maps | Missing (needs a third-party SDK) | — | A third-party SDK | — | P2 |
@@ -48,10 +48,10 @@ CI runs `examples/runnable` and lower-level fixtures, not the generated `ui_app!
 
 | Capability | Status | Entry points | Needs beyond the minimum | Evidence | Priority |
 |---|---|---|---|---|---|
-| Runtime permissions | Done, tested | `ui::Ui::request_permissions` `ui::App::request_permissions_result` `raw::Env::self_permission` | The permission itself, listed in `uses_permission` | Local emulator: denied then granted `POST_NOTIFICATIONS` via Android dialogs, one callback per request; lower layer: `lutinrs_permission_full_code`, photo permission receipt | P0 |
-| Notifications (post, replace, cancel, tap) | Done, tested in part | `ui::Ui::notify` `ui::Ui::notification_manager` `ui::NotificationManager::cancel` | `POST_NOTIFICATIONS`, runtime grant | Local emulator: refused while denied; after grant one active system record, same-ID replacement then removal. Tap tested only at the lower layer: `art/check-notification-ledger.sh` | P0 |
+| Runtime permissions | Done, tested | `ui::Ui::request_permissions` `ui::App::request_permissions_result` `raw::Env::self_permission` | The permission itself, listed in `uses_permission` | Local emulator: one request for notifications and camera presented two system pages, then one callback in request order with distinct decisions; lower layer: `lutinrs_permission_full_code`, photo permission receipt | P0 |
+| Notifications (post, replace, cancel, tap) | Done, tested in part | `ui::Ui::notify` `ui::Ui::notification_manager` `ui::NotificationManager::cancel` | `POST_NOTIFICATIONS`, runtime grant | Local emulator: `NotificationsOff` and `ChannelOff` distinguished; after grant one active system record, same-ID replacement then removal. Tap tested only at the lower layer: `art/check-notification-ledger.sh` | P0 |
 | Background thread tasks, progress, cancellation | Done, tested | `task::Task` `ui::App::wake` | — | Host: `src/task.rs`. Local emulator: canceled, started again, completed with 664579 primes; another run survived Home and return | P0 |
-| Foreground service | Done, not on a device | `ui::Ui::start_foreground_service` `ui::foreground::Session` | `foreground_services = [...]` in `[package.metadata.android]`; `cargo lutinrs apk` adds `FOREGROUND_SERVICE`, the per-type permission and `POST_NOTIFICATIONS` (runtime grant to show the notification) | None | P1 |
+| Foreground service | Done, tested | `ui::Ui::start_foreground_service` `ui::foreground::Session` | `foreground_services = [...]` in `[package.metadata.android]`; `cargo lutinrs apk` adds `FOREGROUND_SERVICE`, the per-type permission and `POST_NOTIFICATIONS` (runtime grant to show the notification) | Local emulator: UI-only dataSync worker entered foreground once and stopped. Separate duplicate-start check returned `ServiceRunning` without a second worker | P1 |
 | Scheduled jobs (WorkManager / JobScheduler equivalent) | Missing (can only query the pending reason of an existing job) | `raw::Env::app_job_pending_reason` | — | — | P1 |
 | Alarms, exact timing (AlarmManager) | Missing | — | When built: `SCHEDULE_EXACT_ALARM` (special access) or `USE_EXACT_ALARM` for exact alarms | — | P1 |
 | Start on boot (BOOT_COMPLETED) | Missing (a receiver can be declared yourself with `manifest_class`) | — | `RECEIVE_BOOT_COMPLETED` and your own receiver | — | P2 |
@@ -67,9 +67,9 @@ CI runs `examples/runnable` and lower-level fixtures, not the generated `ui_app!
 | Ordered multiple selection (Photo Picker) | Done, tested | `ui::Ui::pick_multiple_images` `ui::App::media_picked` `ui::MediaPickerEvent` `ui::PickedMedia::open` | — | Emulator (local API 35 x86_64, new app without default features, not a CI receipt): device limit 100; 1 and 101 rejected at once with `InvalidMediaLimit` without taking the request; cancel and reopen; one item still arrives in `media_picked`; three mixed items read in selection order; `open` on the main thread refused with `WouldBlock` | P1 |
 | Gallery reading, partial access, thumbnails, save to gallery | Done, tested | `raw::Env::visible_visual_media_page` `raw::Env::publish_gallery_image` | `READ_MEDIA_IMAGES` / `READ_MEDIA_VIDEO`, or `READ_MEDIA_VISUAL_USER_SELECTED` for partial access, runtime grant; saving to the gallery needs none | Emulator: `art/check-photo-reselection.sh`, `art/check-photo-owner.sh`, `art/check-gallery-sharesheet.sh` | P1 |
 | Private files, atomic save | Done, tested | `ui::Ui::files_dir` `native::AtomicFile` | — | Emulator: runnable atomic publish receipt | P0 |
-| Key-value preferences | Done, tested (lower layer) | `ui::Ui::shared_preferences` `raw::android::SharedPreferences` | — | Emulator: runnable "app-private preferences" | P0 |
+| Key-value preferences | Done, tested | `ui::Ui::shared_preferences` `raw::android::SharedPreferences` | — | Local emulator: edit, apply, force-stop and read back in a fresh process | P0 |
 | Database | Missing (crates such as rusqlite can be used directly) | — | — | — | P1 |
-| Clipboard | Done, tested (lower layer) | `ui::Ui::set_primary_clip` `ui::Ui::primary_clip_text` | —; reading works only while the app has focus | Emulator: `lutinrs_clipboard_*` | P0 |
+| Clipboard | Done, tested | `ui::Ui::set_primary_clip` `ui::Ui::primary_clip_text` | —; reading works only while the app has focus | Local emulator: round-trip, oversized transaction rejected with no pending JNI exception, then successful reuse | P0 |
 | Share out | Done, tested (images); text not tested | `ui::Ui::send_text` `raw::Env::publish_gallery_image` | — | Emulator: `art/check-gallery-sharesheet.sh` | P0 |
 | Receive shares, text selection menu | Done, tested (images) | `ui::Ui::process_text_intent` `raw::android::IncomingImageShare` | An intent filter for `ACTION_SEND` / `ACTION_PROCESS_TEXT` in the manifest | Emulator: `lutinrs_incoming_image_result` | P1 |
 | Open other apps, deep links, reading the Intent | Partial: can read the Intent and open files with another app; no https app link declaration | `raw::Env::activity_intent` `ui::Ui::view_file` | —; `external_storage_directory` needs `MANAGE_EXTERNAL_STORAGE` (special access page) | Emulator: runnable Intent receipt | P1 |
@@ -79,7 +79,7 @@ CI runs `examples/runnable` and lower-level fixtures, not the generated `ui_app!
 | Capability | Status | Entry points | Needs beyond the minimum | Evidence | Priority |
 |---|---|---|---|---|---|
 | Network state, changes | Done, tested (lower layer) | `network::active_network` `network::register_default_network_callback` | `ACCESS_NETWORK_STATE`; Wi-Fi details also `ACCESS_WIFI_STATE` | Emulator: `art/check-network-delivery.sh` | P0 |
-| General HTTP client (any method, request headers, auth, uploads and downloads) | HTTPS only, direct HTTP/1.1 per hop. Bearer/basic auth, JSON/form, fixed or chunked reader uploads without replay, bounded replies, separate trailers, HTTPS redirects (Authorization, Cookie, Proxy-Authorization and Host stripped across origins). One timeout across hops excluding local reader/writer and staging I/O. Atomic app file replacement for complete non-HEAD 200 only; arbitrary writers cannot roll back. No HTTP/2, pooling, cookie store, system proxy or automatic decompression | `network::HttpRequest` `network::HttpResponse` `network::HttpRequest::send_from` `network::HttpRequest::send_to` `network::HttpRequest::download_to_file` | `INTERNET` | Host tests: request and response framing, trailers, upload lengths, redirect decisions, writer failures and paused clock. Android compile check only for file publication and JSSE integration; no emulator or device evidence | P0 |
+| General HTTP client (any method, request headers, auth, uploads and downloads) | HTTPS only, direct HTTP/1.1 per hop. Bearer/basic auth, JSON/form, fixed or chunked reader uploads without replay, bounded replies, separate trailers, HTTPS redirects (Authorization, Cookie, Proxy-Authorization and Host stripped across origins). One timeout across hops excluding local reader/writer and staging I/O. Atomic app file replacement for complete non-HEAD 200 only; arbitrary writers cannot roll back. No HTTP/2, pooling, cookie store, system proxy or automatic decompression | `network::HttpRequest` `network::HttpResponse` `network::HttpRequest::send_from` `network::HttpRequest::send_to` `network::HttpRequest::download_to_file` | `INTERNET` | Host tests: request and response framing, trailers, upload lengths, redirect decisions, writer failures and paused clock. Local emulator: GET, JSON POST, 404, cross-origin Authorization removal, slow response deadline, fixed and chunked uploads, cancellation, small atomic replacement and non-200 preservation. Large downloads failed with a platform TLS read error; no partial file was published | P0 |
 | TLS | Done, not on a device | `tls::connect` `tls::accept` | `INTERNET` | Host: 3 tests in `src/tls` (including UnexpectedEof when close_notify is missing) | P1 |
 | Network diagnostics, VPN, packet capture, root | Done, not on a device (VPN entry point); UDP part tested | `native::net_probe` `native::tun_relay` `ui::Ui::start_vpn` `native::root` | `INTERNET`. VPN: `vpn = true` in `[package.metadata.android]` (`cargo lutinrs apk` declares the service with `BIND_VPN_SERVICE` and `FOREGROUND_SERVICE_SYSTEM_EXEMPTED`) and the user's consent dialog. Root: a rooted device (`su`) and a kernel with NFQUEUE (`CONFIG_NETFILTER_NETLINK_QUEUE`) and `iptables` | Emulator: UDP receipt; VPN none | P2 |
 | VPN DNS through the tunnel | Done, not on a device | `ui::VpnOptions::TUNNEL_DNS` `ui::vpn::tunnel_dns_target` `ui::TunnelNetwork::upstream_dns` | Same as VPN | Host tests only | P2 |
@@ -112,7 +112,7 @@ CI runs `examples/runnable` and lower-level fixtures, not the generated `ui_app!
 
 | Capability | Status | Entry points | Needs beyond the minimum | Evidence | Priority |
 |---|---|---|---|---|---|
-| Debug package with the result-aware Activity | Done, tested | `cargo lutinrs apk` | — | Local emulator: generated app, install and update, permission and document results. CI fixtures use plain `cargo apk` | P0 |
+| Debug package with the result-aware Activity | Done, tested | `cargo lutinrs apk` | — | CI: install and run the UI starter with its result Activity; local emulator: update, permission and document results, API 26 packaging refusal | P0 |
 | Release package, developer's own key, not debuggable | Done, not on a device | `cargo lutinrs apk --release` | The developer's own signing key | Host: two arm64-v8a APKs with isolated test keys; `aapt` checked manifest and `apksigner` verified final signer | P0 |
 | Backup on or off | Done, not on a device | `allow_backup` under `[package.metadata.android]` | — | Host: `allow_backup_is_written_only_when_set`; inspected default and explicit false in packaged manifests, no restore test | P1 |
 
@@ -123,8 +123,8 @@ CI runs `examples/runnable` and lower-level fixtures, not the generated `ui_app!
 
 ## Gaps to fill first (P0)
 
-1. Device evidence for the general HTTP client (`network::HttpRequest`) against a real server.
-2. Automate the local `ui_app!` checks in CI. The generated app, runtime permission, notification records, file picker and Photo Picker have local receipts only.
+1. Verify successful atomic downloads larger than 8 MiB on Android; emulator attempts returned platform TLS read errors.
+2. Extend the generated UI starter CI check to cover runtime permissions, notification records, file picker and Photo Picker. These have local receipts only.
 3. Physical-device evidence: none for any item yet.
 
 ## Community crate comparison

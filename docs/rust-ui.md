@@ -1,6 +1,7 @@
 # Rust UI for NativeActivity applications
 
-`lutin_android_bridge::ui` is available with `default-features = false`.
+`lutin_android_bridge::ui` needs feature `ui` (on by default). For a UI-only app
+use `default-features = false, features = ["ui"]`.
 The application describes the interface in Rust, using the Android framework's
 own TextView, Button, EditText, LinearLayout and ScrollView. There is no Java
 or Kotlin project, XML layout or third-party UI dependency. Target devices
@@ -269,7 +270,7 @@ and type-specific permissions before starting from the visible Activity.
   until the last result is consumed), `attach` on recreation,
   and `poll(&shared)` on resume and wake. Consume the result before restarting.
   Do not store UI references. Recovery after process death requires durable data.
-* `vpn = true` adds a separate VPN service. Request Android consent with
+* Feature `vpn` and `vpn = true` add a separate VPN service. Request Android consent with
   `ui.prepare_vpn()` and wait for `App::vpn_permission(true)` before `start_vpn`
   (`Err(UiError::VpnNotPrepared)` otherwise). Selection routes by UID; system control
   traffic may have no application owner. `native::tun_relay` requires `net-tools`.

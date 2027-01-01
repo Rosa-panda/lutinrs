@@ -4,9 +4,6 @@ LutinRS is a general Android library for AI to call. The target devices **ship w
 This document is the skeleton all new code follows: layering, naming, errors, threads, features, and the steps for adding a capability.
 Current capabilities and priorities are in [capabilities.md](capabilities.md); they are not repeated here.
 
-Parts marked "planned" are not done yet: the local AI is working on large features, and once those merge the changes follow the order given here.
-**Write new code to the "target" now**, so it never needs renaming later.
-
 **Acceptance criterion**: an AI that has never seen LutinRS can find the interface quickly, use it correctly the first time, and reuse it directly in the next app
 without rewriting the lower layers. Every rule below serves this; where a rule conflicts with it, this criterion wins.
 
@@ -228,15 +225,12 @@ Rules (new code follows them):
 
 ## 5. Cargo features
 
-Current state (2027-01-01): every capability below is a feature name in `Cargo.toml`, and the default set turns all of
-them on, so existing builds keep everything while the move finishes. `socket-io` is kept as an alias of `net-tools` for
-one release. `cargo lutinrs new` writes `default-features = false` plus the features a starter app had before the split
-(`ui`, `network`, `audio`, `camera`, `graphics`, `telecom`, `body-review`); with `--rev` it writes no list, because an
-older commit may not have these names. `cargo api` shows the features an item needs (`tools/api/src/index.rs`).
+The defaults are `ui`, `network` and `audio`. For migration see [Cargo features](../README.md#cargo-features).
+`cargo lutinrs new` requests only `ui` for a local starter. A `--rev` UI starter uses the pinned defaults so it
+can still target revisions that predate these names. The callback starter uses core only. `cargo api <name>`
+shows required features. `socket-io` remains an alias of `net-tools` for one release.
 
-Which features gate their code today:
-
-| Feature | Gates now | Still always compiled |
+| Feature | Gated code | Shared or core code |
 |---|---|---|
 | `root` | `native::root` | — |
 | `body-review` | `native::body_review` | `SO_PEERCRED` check moved to `src/native/peer_credentials.rs`, used by the UI remote check |
@@ -247,62 +241,20 @@ Which features gate their code today:
 | `media-codec` | as before; turns on `audio` and `graphics`; `native::CameraRecording` needs `camera` too | — |
 | `audio` | `audio`, `src/raw/communication_audio.rs`, `app_audio_focus.rs`, `voice_effects.rs` | `raw::android` audio output inventory |
 | `network` | `network`, `tls`, the network part of `Ui` and `src/network/android.rs` | `src/raw/network_*.rs` (socket helpers shared with `net-tools`) |
-| `net-tools` | as `socket-io` did | — |
-| `vpn` | nothing yet (step 3) | `ui::vpn`, `src/ui/android/vpn*.rs` |
-| `ui` | nothing yet (step 6) | `ui`, `src/ui/`, `src/ui/android/` |
+| `net-tools` | Socket diagnostics, batching and `native::tun_relay` | Also used by `root` |
+| `vpn` | Android VPN methods, callbacks and service; enables `ui` and `net-tools` | App queries and ordinary foreground services use `ui` alone |
+| `ui` | `ui`, `ui_app!`, `raw::android::UiHost`, `with_ui_env` and widget adapters | `rust_native_activity!` and the DEX emitter work without it |
+| `runtime` | Optional jni-rs adapter | — |
 
-Every feature builds alone with `--no-default-features --features <name>` on aarch64 Android and on the Linux host
-with clippy `-D warnings`. Items that only a gated module uses carry `#[cfg_attr(not(feature = "..."), allow(dead_code))]`.
+The process VM is installed before `NativeActivityHandler::create` when either `ui` or `network` is enabled.
+The shared JNI calls live in `src/raw/framework.rs`; the worker-side HTTPS client does not depend on a screen.
+Queries taking `&Ui` and Activity-bound network callbacks require both features (`src/ui/android/connectivity.rs`).
+The APK tool checks the target app's `vpn` feature, not its own, before packaging a requested TunnelService.
 
-Planned features (grouped by capability; sizes are current line counts):
-
-| Feature | Modules | Size |
-|---|---|---|
-| Always on (no feature) | `task` `history`, the JNI core of `raw`, the generation layer, the file/time/Looper basics of `native` | — |
-| `ui` (default) | `ui`, `src/ui/`, `src/ui/android/`; also the general foreground service (`ui::foreground`) and the installed-app list (`ui::InstalledApp`, `ui::AppOwner`) once they move out of the VPN files (step 3) | About 14k lines |
-| `network` (default) | `network`, `tls`, `src/raw/network_*.rs` | About 2k lines |
-| `audio` (default) | `audio` | About 5k lines |
-| `media-codec` (exists) | AAC/AVC/MP4, `native::CameraRecording`, YUV | About 6k+ lines |
-| `camera` | Metadata and planning in `src/native/camera_*.rs` | About 4.5k lines |
-| `graphics` | EGL, SurfaceControl, HardwareBuffer, Choreographer; `vulkan` (exists) sits under it | — |
-| `net-tools` (was `socket-io`) | `native::net_probe`, network interfaces, datagram timestamps | About 2k lines |
-| `vpn` | `ui::vpn` (`Tunnel`, `VpnOptions`, `VpnState`), the VpnService parts of `src/ui/vpn.rs` and `src/ui/android/vpn*.rs`; depends on `net-tools`. `native::tun_relay` stays in `net-tools`, because `native::root` uses its checksum helpers and `Direction` | About 6k lines |
-| `root` | `native::root`; depends on `net-tools` | About 2.7k lines |
-| `telecom` | `telecom`, `src/raw/voip*.rs` | About 3.8k lines |
-| `body-review` | `native::body_review` | About 400 lines |
-
-Default set = what an ordinary app uses: `ui` `network` `audio`. Generated projects keep `default-features = false`;
-the starter template (`tools/lutinrs/starter/manifest.toml`) lists the features it uses explicitly (at least `ui`, once that feature exists),
-so a new feature never silently grows an app.
-
-Dependency direction: features only depend downward: core (no feature) ← `audio` ← `media-codec`; `ui` depends only on core;
-`ui` and `media-codec` never depend on each other. Code that needs both (for example the UI-side worker that caches codec state
-and JNI so callers never touch JNI) lives behind `#[cfg(all(feature = "ui", feature = "media-codec"))]`.
-When `media-codec` is split out, account for AAC read-back and `audio::WavPcm16`, which `media-codec` uses from `audio`.
-Subtitles split in two. `parse_srt`, `write_srt`, `SubtitleCue` and `overlay_rgba` are plain Rust with no UI and no
-Android requirement, so they stay in core (no feature) for batch tools and apps without a screen. Only
-`ui::SubtitleOverlay` needs `ui`. Neither part is gated on `media-codec`: cues also draw over hand-made frames and still images.
-
-Migration order (one PR per step; CI builds `--no-default-features`, each feature on its own, and `--all-features`):
-
-0. Done: feature branches merged before the split.
-1. Done: feature names added.
-2. Done: `root`, `body-review`, `telecom` gate their code.
-3. Done: `socket-io` renamed to `net-tools` (alias kept). Left: `vpn` `cfg`. Before it, move out what is not VPN: the
-   foreground service (`src/ui/foreground.rs`, the service intent and notification code in
-   `src/ui/android/vpn_notification.rs`) and the installed-app list (`ApplicationInfo` and `AppOwner` in `src/ui/vpn.rs`,
-   `src/ui/android/vpn_apps.rs`). Today `ui.rs` re-exports them and `Ui::start_foreground_service` / `Ui::installed_applications` use them,
-   so they stay in `ui`. `Ui::prepare_vpn`, `Ui::start_vpn`, `Ui::stop_vpn`, `App::vpn_permission`, `UiError::VpnNotPrepared`
-   and the `TunnelService` DEX that `cargo lutinrs apk` writes for `vpn = true` get the `cfg` too. Acceptance for this step:
-   the starter template with only `ui` enabled still builds and runs a plain foreground service and lists installed apps
-   on Android, without turning on `vpn`.
-4. Done: `camera`, `graphics` (`vulkan` turns on `graphics`).
-5. Done: `audio`, `network`.
-6. Left: `ui` last (its Android files are already in `src/ui/android/`, see section 1). The Activity host
-   (`raw::android::UiHost`, `with_ui_env`) lives under `ui` too; `rust_native_activity!` apps must build without it.
-7. Left: shrink `default` to `ui`, `network`, `audio` once steps 3 and 6 are done, and say so in the release notes,
-   because apps that rely on the default set lose the rest.
-8. Change `min_sdk_version` / `--min-api` in the generated template, examples and CI from 26 to 35, and delete the API < 35 branches. Done for the template, examples, validation scripts and library code; the CI workflow change is listed for the local maintainer.
+Keep `ui` and `media-codec` independent. Code needing both must gate on both. `parse_srt`, `write_srt`,
+`SubtitleCue` and `overlay_rgba` stay in core; only `ui::SubtitleOverlay` requires `ui`.
+CI checks the core and each feature in isolation on the Linux host and Android ARM64, as well as the
+full workspace. The native Activity example needs just `graphics`. The emulator and APK minimum are API 35.
 
 ## 6. Steps for adding a capability
 

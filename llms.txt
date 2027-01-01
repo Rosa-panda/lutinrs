@@ -19,6 +19,7 @@ x86_64 API 35 emulator only. Reason for the kernel number:
 
 ## Look up before writing code
 
+- Defaults: `ui`, `network`, `audio`. Local UI starters enable just `ui`; a pinned UI starter uses that revision's defaults. Check `cargo api <name>` for additional features.
 - `cargo api <words>` finds items by purpose or Android name (e.g.
   `Intent.ACTION_CREATE_DOCUMENT`). `cargo api <path>` prints the signature,
   requirements and an example when available.
@@ -66,7 +67,7 @@ with the developer's keystore from `CARGO_APK_RELEASE_KEYSTORE` and
 | Preview or join AVC / HEVC videos | `native::video_clip_window` `native::VideoPreview` `native::VideoSequence` | feature `media-codec`, on a worker with a readable file; SDR 8-bit only; joined output is AVC |
 | Decode an image, show it | `native::ImageDecoder::new` `native::ImageDecodeOptions` `ui::Bitmap::from_rgba` | decode on a worker, then `ui.set_image(id, picture)` |
 | Motion and environment sensors | `raw::Env::sensor_manager` `native::SensorManager` | events arrive on your Looper thread |
-| Local VPN | `ui::Ui::prepare_vpn` `ui::Ui::start_vpn` `native::tun_relay` | feature `net-tools`, `vpn = true`; with `dns` empty, DNS goes through the tunnel to `ui::VpnOptions::TUNNEL_DNS` |
+| Local VPN | `ui::Ui::prepare_vpn` `ui::Ui::start_vpn` `native::tun_relay` | feature `vpn`, `vpn = true`; with `dns` empty, DNS goes through the tunnel to `ui::VpnOptions::TUNNEL_DNS` |
 | Local time, undo | `native::LocalTime::now` `history::EditHistory::new` | `LocalTime::now()` |
 | Draw the whole window | `native::NativeActivityHandler` `rust_native_activity!` | instead of `ui_app!` |
 | Anything else in the framework | `ui::Ui::android` `raw::Env` | `unsafe`; read the item first |
