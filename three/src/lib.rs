@@ -24,7 +24,7 @@ pub use scene::{Group, Mesh, MeshStandardMaterial, Node, Object3D, Scene};
 pub use glb::{export_glb, ExportError};
 pub use import::{import_glb, ImportError};
 pub use sdf::{Sdf, SdfError, FieldSample};
-pub use studio::{inspect_studio, render_four_views, render_studio, StudioError, StudioImage, StudioReport, StudioView};
+pub use studio::{inspect_studio, render_four_views, render_studio, render_studio_with_settings, StudioError, StudioImage, StudioReport, StudioSettings, StudioView};
 
 /// Reproducible integer-based random sequence (SplitMix64).
 #[derive(Clone, Debug)]

@@ -1,5 +1,6 @@
 //! Deterministic CPU orthographic preview of opaque triangle scenes.
-//! World-space transforms, depth testing and simple diffuse lighting; not a PBR renderer.
+//! World-space transforms, depth testing and metallic-roughness direct lighting.
+//! Not a full game renderer: no shadow maps or image-based environment.
 use crate::{Color, GeometryError, MeshStandardMaterial, Node, Object3D, Quaternion, Scene, Vector3};
 use std::{error::Error, fmt};
 
@@ -12,6 +13,12 @@ impl Error for StudioError {}
 /// Which side to look at the object from (front looks from +Z towards -Z).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StudioView { Front, Back, Left, Right, Top, Isometric }
+
+/// Studio-only visual settings. Contact grounding is a soft 2D footprint,
+/// not a physical shadow cast by the lights.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct StudioSettings{pub contact_shadow:bool}
+impl Default for StudioSettings{fn default()->Self{Self{contact_shadow:true}}}
 
 /// A row-major sRGB RGB image (top-left origin).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,7 +59,7 @@ impl Affine {
 #[derive(Clone, Copy)]
 struct Vertex { position: Vector3, normal: Vector3, color: Color }
 #[derive(Clone, Copy)]
-struct Triangle { vertices: [Vertex; 3], emissive: Color, double_sided: bool }
+struct Triangle { vertices: [Vertex; 3], emissive: Color, roughness:f32, metalness:f32, double_sided: bool }
 const MAX_TRIANGLES: usize = 1_000_000;
 const MAX_PIXELS: usize = 4_194_304;
 const MAX_SAMPLES: u64 = 200_000_000;
@@ -69,7 +76,7 @@ fn collect(node: &Node, parent: Affine, depth: u8, triangles: &mut Vec<Triangle>
             g.validate()?;
             let mat = &m.material;
             if mat.transparent { return Err(StudioError::UnsupportedMaterial); }
-            if !mat.color.is_finite() || !mat.emissive.is_finite() || !mat.emissive_intensity.is_finite() || mat.emissive_intensity < 0.0 { return Err(StudioError::InvalidScene); }
+            if !mat.color.is_finite() || !mat.emissive.is_finite() || !mat.emissive_intensity.is_finite() || mat.emissive_intensity < 0.0 || !(0.0..=1.0).contains(&mat.roughness) || !(0.0..=1.0).contains(&mat.metalness) { return Err(StudioError::InvalidScene); }
             if triangles.len().checked_add(g.indices.len()/3).is_none_or(|n| n > MAX_TRIANGLES) { return Err(StudioError::TooLarge); }
             let emissive = Color::linear(mat.emissive.r*mat.emissive_intensity, mat.emissive.g*mat.emissive_intensity, mat.emissive.b*mat.emissive_intensity);
             if !emissive.is_finite() { return Err(StudioError::InvalidScene); }
@@ -84,7 +91,7 @@ fn collect(node: &Node, parent: Affine, depth: u8, triangles: &mut Vec<Triangle>
                 let face = (vertices[1].position - vertices[0].position).cross(vertices[2].position - vertices[0].position).normalized();
                 if face == Vector3::ZERO { continue; }
                 for v in &mut vertices { if v.normal == Vector3::ZERO { v.normal = face; } }
-                triangles.push(Triangle { vertices, emissive, double_sided: mat.double_sided });
+                triangles.push(Triangle { vertices, emissive, roughness:mat.roughness,metalness:mat.metalness,double_sided: mat.double_sided });
             }
         }
     }
@@ -101,14 +108,51 @@ fn encode(x: f32) -> u8 {
     let s = if v <= 0.0031308 { 12.92*v } else { 1.055*v.powf(1.0/2.4)-0.055 };
     (s*255.0 + 0.5) as u8
 }
+
+#[derive(Clone,Copy)]
+struct LightTerms{diffuse:f32,specular:f32,fresnel:f32}
+/// GGX normal distribution, Smith masking-shadowing and Schlick Fresnel
+/// approximation for a directional source. The terms are shared across RGB.
+fn light_terms(n:Vector3,v:Vector3,l:Vector3,roughness:f32,intensity:f32)->LightTerms{
+    let nv=n.dot(v).max(0.0);
+    let nl=n.dot(l).max(0.0);
+    if nl<=0.0||nv<=0.0{return LightTerms{diffuse:0.0,specular:0.0,fresnel:0.0};}
+    let h=(v+l).normalized();
+    let nh=n.dot(h).clamp(0.0,1.0);
+    let vh=v.dot(h).clamp(0.0,1.0);
+    let a=roughness.max(0.045).powi(2);
+    let a2=a*a;
+    let denominator=nh*nh*(a2-1.0)+1.0;
+    let distribution=a2/(std::f32::consts::PI*denominator*denominator);
+    let g1=|cos:f32|2.0*cos/(cos+(a2+(1.0-a2)*cos*cos).sqrt());
+    let gv_over_nv=2.0/(nv+(a2+(1.0-a2)*nv*nv).sqrt());
+    let specular=distribution*gv_over_nv*g1(nl)*0.25*intensity;
+    LightTerms{diffuse:nl*intensity/std::f32::consts::PI,specular,fresnel:(1.0-vh).powi(5)}
+}
+fn shade_channel(base:f32,emissive:f32,metal:f32,ambient:f32,lights:[LightTerms;2])->u8{
+    let base=base.clamp(0.0,1.0);
+    let f0=0.04+(base-0.04)*metal;
+    let mut radiance=base*(1.0-metal)*ambient+f0*0.22+emissive.max(0.0);
+    for l in lights{
+        let f=f0+(1.0-f0)*l.fresnel;
+        radiance+=base*(1.0-metal)*(1.0-f)*l.diffuse+f*l.specular;
+    }
+    // A bounded monotonic shoulder, not Bevy's selected tonemapper.
+    encode(1.0-0.8/(0.8+radiance))
+}
 fn edge(a: Vector3, b: Vector3, x: f32, y: f32) -> f32 { (b.x-a.x)*(y-a.y)-(b.y-a.y)*(x-a.x) }
 
 /// Render a fitted orthographic image with an 8% margin using a camera-relative
-/// key light and ambient illumination. Opaque triangle meshes only. Transparent
+/// key/fill and hemispheric illumination (GGX/Smith/Schlick). Opaque triangle
+/// meshes only. Transparent
 /// materials are rejected rather than incorrectly rendered as opaque. This is a
-/// modeling preview, not a physically based renderer. Hard limits bound the
+/// modeling preview, not complete Bevy rendering parity. Hard limits bound the
 /// image, triangle count, recursive hierarchy and pixel samples.
 pub fn render_studio(scene: &Scene, view: StudioView, width: u32, height: u32) -> Result<StudioImage, StudioError> {
+    render_studio_with_settings(scene,view,width,height,StudioSettings::default())
+}
+/// Custom studio settings; set contact_shadow=false for a flat background.
+pub fn render_studio_with_settings(scene:&Scene,view:StudioView,width:u32,height:u32,settings:StudioSettings)->Result<StudioImage,StudioError>{
     let pixels = (width as usize).checked_mul(height as usize).filter(|&n| n>0 && n<=MAX_PIXELS).ok_or(StudioError::InvalidSize)?;
     if width > 4096 || height > 4096 { return Err(StudioError::InvalidSize); }
     let mut triangles = Vec::new();
@@ -128,8 +172,37 @@ pub fn render_studio(scene: &Scene, view: StudioView, width: u32, height: u32) -
     let center = lo*0.5+hi*0.5;
     let scale = (width as f32*0.84/extent.x.max(1e-10)).min(height as f32*0.84/extent.y.max(1e-10));
     if !scale.is_finite() || scale <= 0.0 || !extent.is_finite() { return Err(StudioError::InvalidScene); }
+    if settings.contact_shadow && view!=StudioView::Top{
+        // Ground footprint from all transformed vertices flattened to the model's
+        // lowest Y. It is a cheap studio compositional aid, not geometric occlusion.
+        let lowest=triangles.iter().flat_map(|t|t.vertices.iter()).map(|v|v.position.y).fold(f32::INFINITY,f32::min);
+        let mut ground_lo=Vector3::new(f32::INFINITY,f32::INFINITY,0.0);
+        let mut ground_hi=Vector3::new(f32::NEG_INFINITY,f32::NEG_INFINITY,0.0);
+        for t in &triangles{for v in t.vertices{
+            let p=project(Vector3::new(v.position.x,lowest,v.position.z));
+            ground_lo.x=ground_lo.x.min(p.x);ground_lo.y=ground_lo.y.min(p.y);
+            ground_hi.x=ground_hi.x.max(p.x);ground_hi.y=ground_hi.y.max(p.y);
+        }}
+        let mid=(ground_lo+ground_hi)*0.5;
+        let gx=(mid.x-center.x)*scale+width as f32*0.5;
+        let gy=(center.y-mid.y)*scale+height as f32*0.5;
+        let rx=((ground_hi.x-ground_lo.x)*scale*0.56).max(3.0);
+        let ry=((ground_hi.y-ground_lo.y)*scale*0.50).max(height as f32*0.017);
+        let x0=(gx-rx).floor().clamp(0.0,width as f32)as u32;
+        let x1=(gx+rx).ceil().clamp(0.0,width as f32)as u32;
+        let y0=(gy-ry).floor().clamp(0.0,height as f32)as u32;
+        let y1=(gy+ry).ceil().clamp(0.0,height as f32)as u32;
+        for y in y0..y1{for x in x0..x1{
+            let dx=(x as f32+0.5-gx)/rx;let dy=(y as f32+0.5-gy)/ry;
+            let d=(1.0-dx*dx-dy*dy).max(0.0);
+            let shade=(235.0-40.0*d*d+0.5)as u8;
+            let i=(y as usize*width as usize+x as usize)*3;
+            image.rgb[i..i+3].fill(shade);
+        }}
+    }
     let mut zbuffer = vec![f32::NEG_INFINITY;pixels];
     let light = (camera*0.8+up*0.6-right*0.35).normalized();
+    let fill = (camera*0.5+up*0.15+right*0.85).normalized();
     let mut samples = 0u64;
     for tri in &triangles {
         let p = tri.vertices.map(|v| { let q = project(v.position); Vector3::new((q.x-center.x)*scale+width as f32*0.5,(center.y-q.y)*scale+height as f32*0.5,q.z) });
@@ -155,8 +228,9 @@ pub fn render_studio(scene: &Scene, view: StudioView, width: u32, height: u32) -
             let [v0,v1,v2]=tri.vertices;
             let sign=if area>0.0 {-1.0}else{1.0};
             let normal=(v0.normal*a+v1.normal*b+v2.normal*c).normalized()*sign;
-            let brightness=0.32+0.68*normal.dot(light).max(0.0);
-            let blend=|a0:f32,a1:f32,a2:f32,emissive:f32| encode((a0*a+a1*b+a2*c)*brightness+emissive);
+            let ambient=0.25+0.18*(normal.dot(Vector3::Y)+1.0)*0.5;
+            let lights=[light_terms(normal,camera,light,tri.roughness,2.7),light_terms(normal,camera,fill,tri.roughness,0.85)];
+            let blend=|a0:f32,a1:f32,a2:f32,emissive:f32| shade_channel(a0*a+a1*b+a2*c,emissive,tri.metalness,ambient,lights);
             let color=[blend(v0.color.r,v1.color.r,v2.color.r,tri.emissive.r),blend(v0.color.g,v1.color.g,v2.color.g,tri.emissive.g),blend(v0.color.b,v1.color.b,v2.color.b,tri.emissive.b)];
             image.rgb[i*3..i*3+3].copy_from_slice(&color);
         }}

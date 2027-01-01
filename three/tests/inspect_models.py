@@ -69,7 +69,7 @@ def check_png(path, dimensions=(256,256)):
         print("PREVIEW_PNG", path.stem, base64.b64encode(preview).decode("ascii"))
 
 folder = pathlib.Path(sys.argv[1])
-for name in ("fox", "tree"):
+for name in ("fox", "tree", "material_reference"):
     check_glb(folder / f"{name}.glb")
     for view in ("front", "side", "back", "isometric"):
         check_png(folder / f"{name}_{view}.png")

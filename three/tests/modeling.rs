@@ -113,9 +113,9 @@ fn studio_depth_and_view() {
     scene.add(near);scene.add(far);
     let front=render_studio(&scene,StudioView::Front,64,64).unwrap();
     let center=(32*64+32)*3;
-    assert!(front.rgb[center] > 100 && front.rgb[center+2]==0);
+    assert!(front.rgb[center] > 100 && u16::from(front.rgb[center]) > u16::from(front.rgb[center+2])+50);
     let back=render_studio(&scene,StudioView::Back,64,64).unwrap();
-    assert!(back.rgb[center+2] > 100 && back.rgb[center]==0);
+    assert!(back.rgb[center+2] > 100 && u16::from(back.rgb[center+2]) > u16::from(back.rgb[center])+50);
     scene.children.reverse();
     assert_eq!(render_studio(&scene,StudioView::Front,64,64).unwrap(),front);
     let ppm=front.to_ppm();
@@ -255,4 +255,27 @@ fn implicit_rejects_clipped_surface_and_preserves_blend(){
     assert_eq!(center.color,Color::linear(0.5,0.0,0.5));assert!(center.distance < -0.5);
     let tiny=Bounds{min:Vector3::new(-0.5,-0.5,-0.5),max:Vector3::new(0.5,0.5,0.5)};
     assert_eq!(f.mesh(tiny,[10,10,10]),Err(SdfError::NotEnclosed));
+}
+
+#[test]
+fn studio_roughness_and_metalness_affect_pixels(){
+    let mut scene=Scene::new();
+    let m=MeshStandardMaterial{color:Color::hex(0xd49a45),roughness:0.9,metalness:0.0,..Default::default()};
+    scene.add(Mesh::new(SphereGeometry::new(1.0,32,16),m));
+    let diffuse=render_studio(&scene,StudioView::Front,64,64).unwrap();
+    let material=&mut scene.children[0].as_mesh_mut().unwrap().material;
+    material.roughness=0.2;material.metalness=1.0;
+    let metal=render_studio(&scene,StudioView::Front,64,64).unwrap();
+    assert_ne!(diffuse,metal);
+    scene.children[0].as_mesh_mut().unwrap().material.roughness=f32::NAN;
+    assert_eq!(render_studio(&scene,StudioView::Front,64,64),Err(StudioError::InvalidScene));
+}
+
+#[test]
+fn studio_contact_shadow_can_be_disabled(){
+    let mut scene=Scene::new();scene.add(Mesh::new(SphereGeometry::new(1.0,16,8),MeshStandardMaterial::default()));
+    let grounded=render_studio(&scene,StudioView::Front,96,96).unwrap();
+    let flat=render_studio_with_settings(&scene,StudioView::Front,96,96,StudioSettings{contact_shadow:false}).unwrap();
+    assert_ne!(grounded,flat);
+    assert_eq!(render_studio(&scene,StudioView::Top,96,96).unwrap(),render_studio_with_settings(&scene,StudioView::Top,96,96,StudioSettings{contact_shadow:false}).unwrap());
 }

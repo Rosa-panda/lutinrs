@@ -61,6 +61,18 @@ fn tree()->Result<Scene,Box<dyn Error>> {
     tree.add(field_mesh("leaf",&canopy,Vector3::new(-1.7,1.6,-1.7),Vector3::new(1.7,4.0,1.7),[54,40,54])?);
     let mut scene=Scene::new();scene.add(tree);Ok(scene)
 }
+fn material_reference()->Scene {
+    let mut scene=Scene::new();
+    for (x,metalness) in [0.0,0.5,1.0].into_iter().enumerate(){
+        for (y,roughness) in [0.1,0.45,0.9].into_iter().enumerate(){
+            let label=format!("metal_{metalness}_rough_{roughness}");
+            let material=MeshStandardMaterial{name:label.clone(),color:Color::hex(0xd79b4c),roughness,metalness,..Default::default()};
+            let mut mesh=Mesh::new(SphereGeometry::new(0.42,32,16),material);
+            mesh.name=label;mesh.position.set(x as f32-1.0,y as f32+0.42,0.0);scene.add(mesh);
+        }
+    }
+    scene
+}
 fn write_model(folder:&Path,name:&str,scene:&Scene)->Result<(),Box<dyn Error>> {
     let glb=export_glb(scene)?;
     let restored=import_glb(&glb)?;
@@ -93,5 +105,6 @@ fn main()->Result<(),Box<dyn Error>> {
     let folder=Path::new(&path);std::fs::create_dir_all(folder)?;
     write_model(folder,"fox",&fox()?)?;
     write_model(folder,"tree",&tree()?)?;
+    write_model(folder,"material_reference",&material_reference())?;
     Ok(())
 }

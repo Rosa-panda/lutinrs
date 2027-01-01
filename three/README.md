@@ -54,13 +54,16 @@ let glb = export_glb(&scene)?;
 - `SeededRandom` deterministic integer generator. Primitive topology is derived
   from integer segment counts, not floating-point branching.
 - Studio: `render_studio(&scene, StudioView::Isometric, 256, 256)` returns
-  an sRGB RGB image with depth testing, hierarchical TRS, diffuse lighting and
-  PNG and PPM encoding (PNG uses stored DEFLATE blocks). Transparent materials are rejected; no PBR simulation.
+  an sRGB RGB image with depth testing, hierarchical TRS, metallic-roughness
+  direct lighting (GGX/Smith/Schlick) with key/fill plus hemispheric ambience,
+  and PNG/PPM encoding (PNG uses stored DEFLATE blocks). Transparent materials are rejected; no IBL, physical shadow casting or full Bevy parity. A soft screen-space contact footprint is on by default, and can be disabled with StudioSettings.
 - Consumer example: `cargo run -p lutinrs-three --example model -- model-output`.
   Writes original procedural fox and seeded tree GLBs using smooth implicit
   geometry for body/roots/canopy and four actual PNG views each;
-  prints a reduced silhouette from each render to stdout. `render_four_views`
+  includes a named 3×3 roughness/metalness reference grid for local renderer comparisons and prints reduced silhouettes to stdout. `render_four_views`
   also produces a deterministic 2×2 contact sheet using scoped CPU threads.
+  The Linux release benchmark uses 96,768 triangles and four 512² views
+  (run `cargo run --release -p lutinrs-three --example studio_benchmark`).
   `inspect_studio` supplies transformed bounds and per-mesh closure, winding,
   degeneracy, and normal diagnostics (not a self-intersection test).
 
@@ -75,8 +78,17 @@ original Rust, not a translation of third-party source.
 
 ## Not implemented yet
 
-Other listed primitives, shapes/paths/extrusion/lathe/tube, instancing, perspective cameras/lights, exact arbitrary mesh booleans remain subsequent milestones; they are not exposed as
+Additional primitive options (partial arcs, box/plane subdivisions),
+shapes/paths/extrusion/lathe/tube, instancing, perspective cameras/lights,
+clearcoat/transparency, exact arbitrary mesh booleans remain subsequent milestones; they are not exposed as
 placeholder APIs. No platform runtime support is claimed by this source alone.
 
 PNG container conventions follow https://www.w3.org/TR/png/ and zlib stored
 blocks follow RFC 1950 and RFC 1951. No external image codec is required.
+
+The preview follows glTF metallic-roughness BRDF conventions and Bevy's
+perceptual roughness/metalness meaning, not exact game-renderer parity. The
+[Manifold design notes](https://github.com/elalish/manifold/wiki/Manifold-Library)
+explain why exact triangle-mesh CSG needs stronger topology invariants than
+sampling an implicit field. The current SDF API intentionally does not claim
+that capability.

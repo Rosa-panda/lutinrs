@@ -32,6 +32,8 @@ jobs:
       - run: cargo +1.99.0 clippy --locked -p lutinrs-three --all-targets -- -D warnings
       - run: cargo +1.99.0 run --locked -p lutinrs-three --example model -- model-output
       - run: python three/tests/inspect_models.py model-output
+      - if: matrix.os == 'ubuntu-latest'
+        run: cargo +1.99.0 run --locked --release -p lutinrs-three --example studio_benchmark
       - uses: actions/upload-artifact@v4
         with:
           name: three-models-${{ matrix.os }}
