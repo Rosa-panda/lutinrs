@@ -15,6 +15,7 @@ mod studio;
 mod png;
 mod import;
 mod json;
+mod sdf;
 
 pub use geometry::{Bounds, BufferGeometry, GeometryError, GeometryReport};
 pub use math::{Color, Euler, Quaternion, Vector2, Vector3};
@@ -22,6 +23,7 @@ pub use primitives::{BoxGeometry, CapsuleGeometry, CircleGeometry, ConeGeometry,
 pub use scene::{Group, Mesh, MeshStandardMaterial, Node, Object3D, Scene};
 pub use glb::{export_glb, ExportError};
 pub use import::{import_glb, ImportError};
+pub use sdf::{Sdf, SdfError, FieldSample};
 pub use studio::{inspect_studio, render_four_views, render_studio, StudioError, StudioImage, StudioReport, StudioView};
 
 /// Reproducible integer-based random sequence (SplitMix64).

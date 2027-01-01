@@ -228,3 +228,29 @@ fn additional_primitives_are_oriented_and_closed() {
     assert_eq!(IcosahedronGeometry::default().indices.len()/3,20);
     assert_eq!(DodecahedronGeometry::default().indices.len()/3,36);
 }
+
+#[test]
+fn implicit_union_difference_and_intersection_are_closed() {
+    let a=Sdf::sphere(Vector3::new(-0.35,0.0,0.0),0.8,Color::hex(0xff3300)).unwrap();
+    let b=Sdf::sphere(Vector3::new(0.35,0.0,0.0),0.8,Color::hex(0x0033ff)).unwrap();
+    let bounds=Bounds{min:Vector3::new(-1.5,-1.5,-1.5),max:Vector3::new(1.5,1.5,1.5)};
+    let smooth=a.clone().smooth_union(b.clone(),0.3).unwrap();
+    let cut=a.clone().difference(b.clone(),Color::hex(0x00ff00)).unwrap();
+    let fields=[a.clone().union(b.clone()).unwrap(),a.intersection(b).unwrap(),cut,smooth];
+    for field in fields{
+        let g=field.mesh(bounds,[28,28,28]).unwrap();
+        let r=g.topology_report().unwrap();
+        assert!(r.is_closed());assert!(!g.colors.is_empty());
+        assert_eq!(field.mesh(bounds,[28,28,28]).unwrap(),g);
+    }
+}
+#[test]
+fn implicit_rejects_clipped_surface_and_preserves_blend(){
+    let a=Sdf::sphere(Vector3::new(-0.5,0.0,0.0),1.0,Color::linear(1.0,0.0,0.0)).unwrap();
+    let b=Sdf::sphere(Vector3::new(0.5,0.0,0.0),1.0,Color::linear(0.0,0.0,1.0)).unwrap();
+    let f=a.smooth_union(b,0.4).unwrap();
+    let center=f.sample(Vector3::ZERO);
+    assert_eq!(center.color,Color::linear(0.5,0.0,0.5));assert!(center.distance < -0.5);
+    let tiny=Bounds{min:Vector3::new(-0.5,-0.5,-0.5),max:Vector3::new(0.5,0.5,0.5)};
+    assert_eq!(f.mesh(tiny,[10,10,10]),Err(SdfError::NotEnclosed));
+}
