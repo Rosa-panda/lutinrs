@@ -19,8 +19,9 @@ x86_64 API 35 emulator only. Reason for the kernel number:
 
 ## Look up before writing code
 
-- `cargo api <words>` finds items by purpose; `cargo api <path>` prints the
-  signature, API level, permission, Cargo.toml keys and an example.
+- `cargo api <words>` finds items by purpose or Android name (e.g.
+  `Intent.ACTION_CREATE_DOCUMENT`). `cargo api <path>` prints the signature,
+  requirements and an example when available.
 - `cargo doc --open` or the source under `src/` for full detail.
 - [AGENTS.md](AGENTS.md): the full task table and the rules that trip people up.
 - [docs/capabilities.md](docs/capabilities.md): what exists, what is tested,
@@ -41,14 +42,14 @@ with the developer's keystore from `CARGO_APK_RELEASE_KEYSTORE` and
 |---|---|---|
 | App, screen, clicks | `ui::App` `ui::Node` `ui::Ui` `ui_app!` | `impl App for S { fn view(&self) -> Node {..} fn click(&mut self, id: i32, ui: &Ui) -> Update {..} }` then `ui_app!(S);` (`view` and `click` are required) |
 | Background task, progress, cancel | `task::Task::spawn` `task::TaskContext::canceled` `ui::App::wake` | `Task::spawn(ui.waker(), move \|ctx\| work(ctx))` |
-| Pick a file | `ui::Ui::open_document` `ui::App::document` | `ui.open_document("*/*")`; result in `App::document` |
+| Pick a file | `ui::Ui::open_document` `ui::App::document` `native::DocumentImport` | `ui.open_document("*/*")`; only `true` gets a callback. No storage permission; read the file on a worker. The name is not a path |
 | Pick a photo or video (Photo Picker) | `ui::Ui::pick_images` `ui::VisualMediaType` `ui::App::document` | `ui.pick_images(VisualMediaType::ImageOnly)?`; `Ok` means sent, result in `App::document` (`Opened`, `Canceled`, `Failed`); an `Err` gets no callback. API 33+, single selection, no storage permission |
 | Pick several photos or videos in order | `ui::Ui::pick_multiple_images` `ui::App::media_picked` `ui::PickedMedia::open` | `ui.pick_multiple_images(VisualMediaType::ImageAndVideo, 10)?`; `max_items` is 2..=device limit; result in `App::media_picked` (`Selected(Vec<PickedMedia>)` in selection order, never empty, even for one item; `Canceled`; `Failed`). Move the items to a worker and `open()` one at a time; an item is not a path and its access is not kept. API 35+, no storage permission |
 | Save a file where the user chooses | `ui::Ui::export_document` `ui::App::document` | `ui.export_document(path, "text/plain", "a.txt")`; result in `App::document` (`Exported`, `Canceled`, `Failed`) |
 | Private files, atomic save | `ui::Ui::files_dir` `native::AtomicAppFile::save` | `AtomicAppFile::save(&dir, "state.json", &bytes)` |
 | Small settings | `ui::Ui::preference` `ui::Ui::set_preference` | `ui.set_preference("theme", Some("dark"))` |
-| Runtime permission | `ui::Ui::request_permission` `ui::App::permission` | `ui.request_permission("android.permission.CAMERA")` |
-| Notification | `ui::Ui::notify` `ui::Ui::notifier` | `ui.notify(1, "updates", "Title", "Text")` |
+| Runtime permission | `ui::Ui::permission_granted` `ui::Ui::request_permission` `ui::App::permission` | Check first, then `ui.request_permission(name)`; `true` means dispatched, not granted |
+| Notification | `ui::Ui::notify` `ui::Ui::notifier` `ui::Ui::cancel_notification` | `ui.notify(1, "updates", "Title", "Text")`; declare and request `POST_NOTIFICATIONS` on API 33+ |
 | Foreground service | `ui::Ui::start_foreground` `ui::foreground::Session` | `ui.start_foreground(ServiceType::DataSync, note, move \|svc\| ..)` |
 | Clipboard, share text | `ui::Ui::try_copy` `ui::Ui::paste` `ui::Ui::share_text` | `ui.share_text("hello")` |
 | Open a settings screen | `ui::Ui::open_settings` `ui::App::resume` | `ui.open_settings("android.settings.SECURITY_SETTINGS")`; no result callback, recheck state in `App::resume` |

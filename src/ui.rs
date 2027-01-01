@@ -479,7 +479,8 @@ pub trait App: 'static {
     fn text_edited(&mut self, _text: Option<String>, _ui: &Ui<'_>) -> Update {
         Update::None
     }
-    /// Result of `Ui::request_permission`, rechecked at delivery time.
+    /// Result of [`Ui::request_permission`], rechecked at delivery time.
+    #[doc(alias = "onRequestPermissionsResult")]
     fn permission(&mut self, name: &str, granted: bool, ui: &Ui<'_>) -> Update {
         match name {
             MICROPHONE => self.microphone_permission(granted, ui),
@@ -663,8 +664,39 @@ impl Ui<'_> {
     pub fn open_settings(&self, action: &str) -> bool {
         self.0.open_settings(action)
     }
-    /// Launch the system picker (`ACTION_OPEN_DOCUMENT`). True means dispatched,
-    /// not completed. The result is delivered to `App::document` on the UI thread.
+    /// Open the system file picker to choose a document (`ACTION_OPEN_DOCUMENT`).
+    ///
+    /// Build with `cargo lutinrs apk` (generated app: API 26+). No storage
+    /// permission or Cargo feature is needed. `false` means no request was
+    /// sent; `true` means wait for [`App::document`], including cancellation.
+    /// [`DocumentEvent::Opened`] gives a display name, not a path. To read
+    /// the file, move it to a worker and use [`native::DocumentImport`](crate::native::DocumentImport);
+    /// the descriptor may be a pipe.
+    ///
+    /// ```no_run
+    /// use lutin_android_bridge::ui::{App, DocumentEvent, Id, Node, Ui, Update};
+    /// #[derive(Default)]
+    /// struct Files(String);
+    /// impl App for Files {
+    ///     fn view(&self) -> Node { Node::column(vec![Node::button(Id::new("pick"), "Choose file"), Node::text(&self.0)]) }
+    ///     fn click(&mut self, _: i32, ui: &Ui<'_>) -> Update {
+    ///         if !ui.open_document("*/*") { self.0 = "Could not open picker".into(); }
+    ///         Update::Rebuild
+    ///     }
+    ///     fn document(&mut self, event: DocumentEvent, _: &Ui<'_>) -> Update {
+    ///         self.0 = match event {
+    ///             DocumentEvent::Opened { name, .. } => name,
+    ///             DocumentEvent::Canceled => "Canceled".into(),
+    ///             DocumentEvent::Failed(e) => e,
+    ///             DocumentEvent::Exported { .. } => return Update::None,
+    ///         };
+    ///         Update::Rebuild
+    ///     }
+    /// }
+    /// lutin_android_bridge::ui_app!(Files);
+    /// ```
+    #[doc(alias = "ACTION_OPEN_DOCUMENT")]
+    #[doc(alias = "file picker")]
     pub fn open_document(&self, mime: &str) -> bool {
         self.0.open_document(mime)
     }
@@ -675,6 +707,23 @@ impl Ui<'_> {
     /// cache, off the UI thread, because the user may pick that same file as
     /// the destination; that needs free space for one more copy, and if the
     /// copy fails the destination is left untouched (`DocumentEvent::Failed`).
+    ///
+    /// Build with `cargo lutinrs apk` (generated app: API 26+). No storage
+    /// permission is needed for the destination. `false` means no request
+    /// was sent. Otherwise keep the source unchanged until [`App::document`]
+    /// receives [`DocumentEvent::Exported`], `Canceled` or `Failed`.
+    ///
+    /// ```no_run
+    /// use lutin_android_bridge::ui::Ui;
+    /// // After a worker has finished writing report.txt in the app's files directory:
+    /// fn save_as(ui: &Ui<'_>) {
+    ///     let source = ui.files_dir().join("report.txt");
+    ///     if !ui.export_document(&source, "text/plain", "report.txt") {
+    ///         ui.toast("Could not start saving the report");
+    ///     }
+    /// }
+    /// ```
+    #[doc(alias = "ACTION_CREATE_DOCUMENT")]
     pub fn export_document(&self, source: &FilePath, mime: &str, suggested_name: &str) -> bool {
         self.0.export_document(source, mime, suggested_name)
     }
@@ -709,11 +758,17 @@ impl Ui<'_> {
     pub fn stop_foreground(&self) {
         self.0.stop_foreground()
     }
+    /// Check whether this app currently holds a permission (`Context.checkSelfPermission`).
+    #[doc(alias = "checkSelfPermission")]
     pub fn permission_granted(&self, name: &str) -> bool {
         self.0.permission_granted(name)
     }
-    /// Request one manifest-declared Android runtime permission. Returns
-    /// dispatch status, not the grant. See `App::permission`.
+    /// Request one Android runtime permission with `Activity.requestPermissions` (API 23+).
+    /// Declare its full `name` under `[[package.metadata.android.uses_permission]]`
+    /// in Cargo.toml and build with `cargo lutinrs apk`. Check [`Ui::permission_granted`]
+    /// first. `false` means no request was sent; `true` means wait for
+    /// [`App::permission`], not that access was granted. See [`Ui::notify`] for an example.
+    #[doc(alias = "requestPermissions")]
     pub fn request_permission(&self, name: &str) -> bool {
         self.0.request_permission(name)
     }
@@ -732,7 +787,12 @@ impl Ui<'_> {
     pub fn request_shared_storage(&self) -> bool {
         self.0.request_shared_storage()
     }
-    /// Offer one selected regular file to another viewer, read-only.
+    /// Open a shared file in another app's viewer (`ACTION_VIEW`), read-only.
+    /// Requires API 30+, `MANAGE_EXTERNAL_STORAGE` declared and granted, and a
+    /// regular file under [`Ui::shared_storage`]. Build with `cargo lutinrs apk`.
+    /// `true` means launched; there is no result callback. To let the user
+    /// choose a file for this app instead, use [`Ui::open_document`].
+    #[doc(alias = "ACTION_VIEW")]
     pub fn open_shared_file(&self, path: &FilePath) -> bool {
         self.0.open_shared_file(path)
     }
@@ -793,6 +853,7 @@ impl Ui<'_> {
     /// }
     /// ```
     #[doc(alias = "PickMultipleVisualMedia")]
+    #[doc(alias = "EXTRA_PICK_IMAGES_MAX")]
     #[doc(alias = "EXTRA_PICK_IMAGES_IN_ORDER")]
     #[doc(alias = "multi-select")]
     pub fn pick_multiple_images(&self, media: VisualMediaType, max_items: u32) -> Result<(), UiError> {

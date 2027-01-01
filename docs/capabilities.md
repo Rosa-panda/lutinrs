@@ -1,7 +1,7 @@
 # Target capability checklist
 
 The Android capabilities an ordinary new app commonly uses: whether LutinRS has them, whether they are tested, and which to add first. This is not a spec,
-only current state and priority; after adding a capability, change one row. Checked against commit 2f89a66.
+only current state and priority; after adding a capability, change one row.
 
 Statuses:
 
@@ -15,15 +15,16 @@ Statuses:
 
 Priority means "how often an AI building an ordinary new app needs it": P0 almost every app needs it, P1 common, P2 specific kinds of app.
 
-Also note: the `ui` layer (`ui_app!`, `ui::Ui::*`) currently has **no emulator run at all**; CI runs only `examples/runnable`
-(which uses `raw` / `native` directly) and some test fixtures. For capabilities in the tables below whose "lower layer is tested", the `ui::Ui` entry point still counts as not on a device.
+**Local emulator** below means an x86_64 API 35 run of an external Rust app, not a CI receipt.
+See [Check a generated UI app](rust-ui.md#check-a-generated-ui-app-on-an-emulator) to repeat the starter and file picker checks.
+CI runs `examples/runnable` and lower-level fixtures, not the generated `ui_app!` app.
 
 ## UI and interaction
 
 | Capability | Status | Entry points | Evidence | Priority |
 |---|---|---|---|---|
-| Declarative UI, buttons, lists, canvas | Done, not on a device | `ui::App` `ui::Node` `ui_app!` | Host: a few tests in `src/ui.rs`; no emulator | P0 |
-| Text input, keyboard types | Done, not on a device | `ui::Node::edit` `ui::Node::input_type` | No runtime evidence | P0 |
+| Declarative UI, buttons, lists, canvas | Done, tested in part | `ui::App` `ui::Node` `ui_app!` | Local emulator: unmodified starter buttons, progress, cancellation, restart and result text in Android's view tree. This run did not exercise lists or canvas | P0 |
+| Text input, keyboard types | Done, tested in part | `ui::Node::edit` `ui::Node::input_type` | Local emulator: plain editor, submit action, Chinese and emoji retained across redraws and both pickers; not the IME layout | P0 |
 | Lifecycle, configuration changes (rotation, locale) | Done, tested (native entry point) | `ui::App::pause` `ui::App::configuration_changed` `native::NativeActivityHandler` | Emulator: `check-native-core-emulator.sh` (launch, exit code, saved state), `check-emulator-callback.sh` (Activity replacement) | P0 |
 | Back key, predictive back | Done, tested (lower layer) | `ui::App::back` `raw::android::AppBackRegistration` | Emulator: `art/check-predictive-gesture.sh` | P0 |
 | Edge-to-edge, system bar insets (target 35 enforces edge-to-edge) | Done, tested (reading) | `ui` root node avoids them automatically; `raw` reads WindowInsets | Emulator: `lutinrs_borrowed_window_insets` | P0 |
@@ -40,9 +41,9 @@ Also note: the `ui` layer (`ui_app!`, `ui::Ui::*`) currently has **no emulator r
 
 | Capability | Status | Entry points | Evidence | Priority |
 |---|---|---|---|---|
-| Runtime permissions | Done, tested (lower layer) | `ui::Ui::request_permission` `ui::App::permission` `raw::Env::self_permission` | Emulator: `lutinrs_permission_full_code`, photo permission receipt | P0 |
-| Notifications (post, replace, cancel, tap) | Done, tested (lower layer) | `ui::Ui::notify` `ui::Ui::notifier` | Emulator: `art/check-notification-ledger.sh` | P0 |
-| Background thread tasks, progress, cancellation | Done, tested | `task::Task` | Host: 7 tests in `src/task.rs` | P0 |
+| Runtime permissions | Done, tested | `ui::Ui::request_permission` `ui::App::permission` `raw::Env::self_permission` | Local emulator: denied then granted `POST_NOTIFICATIONS` via Android dialogs, one callback per request; lower layer: `lutinrs_permission_full_code`, photo permission receipt | P0 |
+| Notifications (post, replace, cancel, tap) | Done, tested in part | `ui::Ui::notify` `ui::Ui::cancel_notification` `ui::Ui::notifier` | Local emulator: refused while denied; after grant one active system record, same-ID replacement then removal. Tap tested only at the lower layer: `art/check-notification-ledger.sh` | P0 |
+| Background thread tasks, progress, cancellation | Done, tested | `task::Task` `ui::App::wake` | Host: `src/task.rs`. Local emulator: canceled, started again, completed with 664579 primes; another run survived Home and return | P0 |
 | Foreground service | Done, not on a device | `ui::Ui::start_foreground` `ui::foreground::Session` | None | P1 |
 | Scheduled jobs (WorkManager / JobScheduler equivalent) | Missing (can only query the pending reason of an existing job) | `raw::Env::app_job_pending_reason` | — | P1 |
 | Alarms, exact timing (AlarmManager) | Missing | — | — | P1 |
@@ -53,8 +54,8 @@ Also note: the `ui` layer (`ui_app!`, `ui::Ui::*`) currently has **no emulator r
 
 | Capability | Status | Entry points | Evidence | Priority |
 |---|---|---|---|---|
-| Pick a file, open a document, document tree | Done, tested (lower layer) | `ui::Ui::open_document` `ui::App::document` `raw::Env::stage_selected_document_import` | Emulator: `art/check-system-document-tree.sh` (real DocumentsUI), `art/check-persisted-document.sh` | P0 |
-| Save as (CREATE_DOCUMENT) | Done, tested (lower layer) | `ui::Ui::export_document` `raw::Env::write_created_document` | Emulator: `lutinrs_document_file_range_save` | P0 |
+| Pick a file, open a document, document tree | Done, tested | `ui::Ui::open_document` `ui::App::document` `raw::Env::stage_selected_document_import` | Local emulator: file picker and Photo Picker, cancel and reopen each, four requests and four callbacks; both workers read a 67,246-byte PNG without storage permissions. Tree: `art/check-system-document-tree.sh`, `art/check-persisted-document.sh` | P0 |
+| Save as (CREATE_DOCUMENT) | Done, tested | `ui::Ui::export_document` `raw::Env::write_created_document` | Local emulator: confirmed overwrite of the source itself in DocumentsUI, 131,129 bytes unchanged. Lower layer: `lutinrs_document_file_range_save` | P0 |
 | System photo picker (Photo Picker) | Done, tested (single selection) | `ui::Ui::pick_images` `ui::VisualMediaType` `ui::App::document` | Emulator (local API 35 x86_64, external app, not a CI receipt): image, video and image-and-video filters; cancel and reopen; a second request while one is pending; restart recovery | P0 |
 | Ordered multiple selection (Photo Picker) | Done, tested | `ui::Ui::pick_multiple_images` `ui::App::media_picked` `ui::MediaPickerEvent` `ui::PickedMedia::open` | Emulator (local API 35 x86_64, new app without default features, not a CI receipt): device limit 100; 1 and 101 rejected at once with `InvalidMediaLimit` without taking the request; cancel and reopen; one item still arrives in `media_picked`; three mixed items read in selection order; `open` on the main thread refused with `WouldBlock` | P1 |
 | Gallery reading, partial access, thumbnails, save to gallery | Done, tested | `raw::Env::visible_visual_media_page` `raw::Env::publish_gallery_image` | Emulator: `art/check-photo-reselection.sh`, `art/check-photo-owner.sh`, `art/check-gallery-sharesheet.sh` | P1 |
@@ -104,9 +105,9 @@ Also note: the `ui` layer (`ui_app!`, `ui::Ui::*`) currently has **no emulator r
 
 | Capability | Status | Entry points | Evidence | Priority |
 |---|---|---|---|---|
-| Debug package with the result-aware Activity | Done, not on a device | `cargo lutinrs apk` | Host: tests in `tools/lutinrs/src/ui_apk.rs`; CI fixtures use plain `cargo apk` | P0 |
-| Release package, developer's own key, not debuggable | Done, not on a device | `cargo lutinrs apk --release` | Host: tests in `tools/lutinrs/src/ui_apk.rs`; not in CI | P0 |
-| Backup on or off | Done, not on a device | `allow_backup` under `[package.metadata.android]` | Host: `allow_backup_is_written_only_when_set` | P1 |
+| Debug package with the result-aware Activity | Done, tested | `cargo lutinrs apk` | Local emulator: generated app, install and update, permission and document results. CI fixtures use plain `cargo apk` | P0 |
+| Release package, developer's own key, not debuggable | Done, not on a device | `cargo lutinrs apk --release` | Host: two arm64-v8a APKs with isolated test keys; `aapt` checked manifest and `apksigner` verified final signer | P0 |
+| Backup on or off | Done, not on a device | `allow_backup` under `[package.metadata.android]` | Host: `allow_backup_is_written_only_when_set`; inspected default and explicit false in packaged manifests, no restore test | P1 |
 
 ## Out of scope
 
@@ -116,7 +117,7 @@ Also note: the `ui` layer (`ui_app!`, `ui::Ui::*`) currently has **no emulator r
 ## Gaps to fill first (P0)
 
 1. General HTTP client (request headers, methods, auth, streaming downloads).
-2. Emulator receipts for the `ui` layer: run an app generated by `cargo lutinrs new` through UI, permissions, notifications, file picking and the photo picker.
+2. Automate the local `ui_app!` checks in CI. The generated app, runtime permission, notification records, file picker and Photo Picker have local receipts only.
 3. Physical-device evidence: none for any item yet.
 
 ## Community crate comparison

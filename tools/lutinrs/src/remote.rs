@@ -187,10 +187,44 @@ impl Item {
         let text = [attribute(" text").or(attribute("text"))?, attribute("content-desc")?].into_iter().find(|t| !t.is_empty())?;
         let numbers: Vec<i32> = attribute("bounds")?.split(['[', ']', ',']).filter_map(|n| n.parse().ok()).collect();
         let [left, top, right, bottom] = numbers[..] else { return None };
-        let mut plain = text.to_owned();
-        for (code, c) in [("&quot;", "\""), ("&apos;", "'"), ("&lt;", "<"), ("&gt;", ">"), ("&#10;", "\n"), ("&amp;", "&")] {
-            plain = plain.replace(code, c);
+        // UIAutomator also emits numeric references for supplementary characters.
+        // Decode once: a literal "&#10;" is serialized as "&amp;#10;".
+        let mut parts = text.split('&');
+        let mut plain = String::with_capacity(text.len());
+        plain.push_str(parts.next().unwrap_or_default());
+        for part in parts {
+            let decoded = part.split_once(';').and_then(|(name, rest)| Some((xml_char(name)?, rest)));
+            if let Some((ch, rest)) = decoded {
+                plain.push(ch);
+                plain.push_str(rest);
+            } else {
+                plain.push('&');
+                plain.push_str(part);
+            }
         }
         Some(Self { text: plain, x: (left + right) / 2, y: (top + bottom) / 2 })
     }
+}
+
+fn xml_char(name: &str) -> Option<char> {
+    match name {
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "amp" => Some('&'),
+        _ => {
+            let number = name.strip_prefix('#')?;
+            let (digits, radix) = number.strip_prefix('x').map_or((number, 10), |hex| (hex, 16));
+            char::from_u32(u32::from_str_radix(digits, radix).ok()?)
+        }
+    }
+}
+
+#[test]
+fn device_labels_decode_numeric_references_once() {
+    let item = Item::parse(r#"text="春日 &#127902;&#x1F3AC;&#10;&amp;#10;" content-desc="" bounds="[0,0][120,80]""#).unwrap();
+    assert_eq!(item.text, "春日 🎞🎬\n&#10;");
+    let item = Item::parse(r#"text="" content-desc="&quot;A&amp;B&quot; &#xD800;" bounds="[0,0][120,80]""#).unwrap();
+    assert_eq!(item.text, "\"A&B\" &#xD800;");
 }
