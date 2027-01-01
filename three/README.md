@@ -43,9 +43,9 @@ let glb = export_glb(&scene)?;
   from integer segment counts, not floating-point branching.
 - Studio: `render_studio(&scene, StudioView::Isometric, 256, 256)` returns
   an sRGB RGB image with depth testing, hierarchical TRS, diffuse lighting and
-  PPM encoding. Transparent materials are rejected; no PBR simulation.
+  PNG and PPM encoding (PNG uses stored DEFLATE blocks). Transparent materials are rejected; no PBR simulation.
 - Consumer example: `cargo run -p lutinrs-three --example model -- model-output`.
-  Writes original procedural fox and tree GLBs and four actual PPM views each;
+  Writes original procedural fox and tree GLBs and four actual PNG views each;
   prints a reduced silhouette from each render to stdout.
 
 ## Reference conventions
@@ -60,6 +60,9 @@ original Rust, not a translation of third-party source.
 ## Not implemented yet
 
 Other listed primitives, shapes/paths/extrusion/lathe/tube, instancing, GLB
-import, perspective cameras/lights, PNG encoding, smooth unions and closed
+import, perspective cameras/lights, smooth unions and closed
 mesh boolean operations remain subsequent milestones; they are not exposed as
 placeholder APIs. No platform runtime support is claimed by this source alone.
+
+PNG container conventions follow https://www.w3.org/TR/png/ and zlib stored
+blocks follow RFC 1950 and RFC 1951. No external image codec is required.

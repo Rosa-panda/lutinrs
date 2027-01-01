@@ -1,6 +1,6 @@
 //! glTF 2.0 binary export of the crate's static triangle scene subset.
 use crate::{BufferGeometry, GeometryError, Mesh, MeshStandardMaterial, Node, Quaternion, Scene};
-use std::{error::Error, fmt};
+use std::{collections::HashMap, error::Error, fmt};
 
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 const MAX_NODES: usize = 100_000;
@@ -44,36 +44,50 @@ struct Writer {
     accessors:Vec<String>,
     nodes:Vec<String>,
     meshes:Vec<String>,
-    materials:Vec<(MeshStandardMaterial,String)>,
+    materials:Vec<String>,
+    material_ids:HashMap<String,usize>,
+    json_bytes:usize,
     emissive_strength:bool,
 }
 impl Writer {
     fn check_bytes(&self, add:usize)->Result<(),ExportError> {
-        if self.bin.len().checked_add(add).is_none_or(|n| n>MAX_BYTES) {Err(ExportError::TooLarge)}else{Ok(())}
+        if self.bin.len().checked_add(self.json_bytes).and_then(|n|n.checked_add(add)).is_none_or(|n| n>MAX_BYTES) {Err(ExportError::TooLarge)}else{Ok(())}
     }
-    fn view(&mut self, start:usize, target:u32)->usize {
+    fn account_json(&mut self, len:usize)->Result<(),ExportError> {
+        let add=len.checked_add(1).ok_or(ExportError::TooLarge)?;
+        self.check_bytes(add)?;
+        self.json_bytes+=add;
+        Ok(())
+    }
+    fn view(&mut self, start:usize, target:u32)->Result<usize,ExportError> {
         let i=self.views.len();
-        self.views.push(format!("{{\"buffer\":0,\"byteOffset\":{start},\"byteLength\":{},\"target\":{target}}}",self.bin.len()-start));
-        i
+        let json=format!("{{\"buffer\":0,\"byteOffset\":{start},\"byteLength\":{},\"target\":{target}}}",self.bin.len()-start);
+        self.account_json(json.len())?;
+        self.views.push(json);
+        Ok(i)
     }
     fn floats<const N:usize>(&mut self, values:impl Iterator<Item=[f32;N]>, count:usize, kind:&str, bounds:Option<([f32;3],[f32;3])>)->Result<usize,ExportError> {
         let bytes=count.checked_mul(N).and_then(|n| n.checked_mul(4)).ok_or(ExportError::TooLarge)?;
         self.check_bytes(bytes)?;
         let start=self.bin.len();
         for v in values {for x in v {self.bin.extend(x.to_le_bytes());}}
-        let view=self.view(start,34962);
+        let view=self.view(start,34962)?;
         let extra=bounds.map_or_else(String::new,|(min,max)|format!(",\"min\":{},\"max\":{}",nums(&min),nums(&max)));
         let i=self.accessors.len();
-        self.accessors.push(format!("{{\"bufferView\":{view},\"componentType\":5126,\"count\":{count},\"type\":\"{kind}\"{extra}}}"));
+        let json=format!("{{\"bufferView\":{view},\"componentType\":5126,\"count\":{count},\"type\":\"{kind}\"{extra}}}");
+        self.account_json(json.len())?;
+        self.accessors.push(json);
         Ok(i)
     }
     fn indices(&mut self, values:&[u32])->Result<usize,ExportError> {
         self.check_bytes(values.len().checked_mul(4).ok_or(ExportError::TooLarge)?)?;
         let start=self.bin.len();
         for x in values { self.bin.extend(x.to_le_bytes());}
-        let view=self.view(start,34963);
+        let view=self.view(start,34963)?;
         let i=self.accessors.len();
-        self.accessors.push(format!("{{\"bufferView\":{view},\"componentType\":5125,\"count\":{},\"type\":\"SCALAR\"}}",values.len()));
+        let json=format!("{{\"bufferView\":{view},\"componentType\":5125,\"count\":{},\"type\":\"SCALAR\"}}",values.len());
+        self.account_json(json.len())?;
+        self.accessors.push(json);
         Ok(i)
     }
     fn material(&mut self,m:&MeshStandardMaterial)->Result<usize,ExportError> {
@@ -81,7 +95,7 @@ impl Writer {
             || !unit(m.roughness) || !unit(m.metalness) || !unit(m.opacity) || !m.emissive_intensity.is_finite() || m.emissive_intensity<0.0 {
             return Err(ExportError::InvalidMaterial);
         }
-        if let Some(i)=self.materials.iter().position(|(old,_)|old==m) {return Ok(i);}
+        if m.name.len()>1024*1024 {return Err(ExportError::TooLarge);}
         let mut emissive=m.emissive.to_array();
         let mut ext=String::new();
         if m.emissive_intensity>1.0 {
@@ -91,7 +105,9 @@ impl Writer {
         let mode=if m.transparent {"BLEND"} else {"OPAQUE"};
         let c=m.color;
         let json=format!("{{\"name\":{},\"pbrMetallicRoughness\":{{\"baseColorFactor\":{},\"metallicFactor\":{},\"roughnessFactor\":{}}},\"emissiveFactor\":{},\"alphaMode\":\"{mode}\",\"doubleSided\":{}{ext}}}",quote(&m.name),nums(&[c.r,c.g,c.b,m.opacity]),m.metalness,m.roughness,nums(&emissive),m.double_sided);
-        let i=self.materials.len();self.materials.push((m.clone(),json));Ok(i)
+        if let Some(&i)=self.material_ids.get(&json) {return Ok(i);}
+        self.account_json(json.len())?;
+        let i=self.materials.len();self.material_ids.insert(json.clone(),i);self.materials.push(json);Ok(i)
     }
     fn geometry(&mut self,g:&BufferGeometry,m:&MeshStandardMaterial)->Result<(String,usize),ExportError> {
         g.validate()?;
@@ -121,7 +137,9 @@ impl Writer {
         let material=self.material(&m.material)?;
         let (attrs,indices)=self.geometry(&m.geometry,&m.material)?;
         let i=self.meshes.len();
-        self.meshes.push(format!("{{\"name\":{},\"primitives\":[{{\"attributes\":{{{attrs}}},\"indices\":{indices},\"material\":{material},\"mode\":4}}]}}",quote(&m.name)));
+        let json=format!("{{\"name\":{},\"primitives\":[{{\"attributes\":{{{attrs}}},\"indices\":{indices},\"material\":{material},\"mode\":4}}]}}",quote(&m.name));
+        self.account_json(json.len())?;
+        self.meshes.push(json);
         Ok(i)
     }
     fn node(&mut self,n:&Node,depth:usize)->Result<usize,ExportError> {
@@ -140,7 +158,9 @@ impl Writer {
                 if children.is_empty(){String::new()}else{format!(",\"children\":{}",ids(&children))}
             }
         };
-        self.nodes[i]=format!("{{\"name\":{},\"translation\":{},\"rotation\":{},\"scale\":{}{extra}}}",quote(&obj.name),nums(&obj.position.to_array()),nums(&rotation),nums(&obj.scale.to_array()));
+        let json=format!("{{\"name\":{},\"translation\":{},\"rotation\":{},\"scale\":{}{extra}}}",quote(&obj.name),nums(&obj.position.to_array()),nums(&rotation),nums(&obj.scale.to_array()));
+        self.account_json(json.len())?;
+        self.nodes[i]=json;
         Ok(i)
     }
 }
@@ -160,7 +180,7 @@ pub fn export_glb(scene:&Scene)->Result<Vec<u8>,ExportError> {
         if !array.is_empty(){json.push_str(&format!(",\"{key}\":[{}]",array.join(",")));}
     }
     if !w.materials.is_empty(){
-        json.push_str(&format!(",\"materials\":[{}]",w.materials.iter().map(|(_,s)|s.as_str()).collect::<Vec<_>>().join(",")));
+        json.push_str(&format!(",\"materials\":[{}]",w.materials.join(",")));
     }
     if !w.bin.is_empty(){json.push_str(&format!(",\"buffers\":[{{\"byteLength\":{}}}]",w.bin.len()));}
     if w.emissive_strength{json.push_str(",\"extensionsUsed\":[\"KHR_materials_emissive_strength\"]");}

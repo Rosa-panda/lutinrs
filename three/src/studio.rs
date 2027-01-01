@@ -17,6 +17,8 @@ pub enum StudioView { Front, Back, Left, Right, Top, Isometric }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StudioImage { pub width: u32, pub height: u32, pub rgb: Vec<u8> }
 impl StudioImage {
+    /// Encode deterministic RGB PNG, using stored DEFLATE blocks (no compression).
+    pub fn to_png(&self) -> Result<Vec<u8>, StudioError> { crate::png::encode_rgb(self) }
     /// Encode the Netpbm binary P6 format, with no external codec.
     pub fn to_ppm(&self) -> Vec<u8> {
         let mut out = format!("P6\n{} {}\n255\n", self.width, self.height).into_bytes();

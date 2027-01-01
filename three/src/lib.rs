@@ -12,6 +12,7 @@ mod primitives;
 mod scene;
 mod glb;
 mod studio;
+mod png;
 
 pub use geometry::{Bounds, BufferGeometry, GeometryError};
 pub use math::{Color, Euler, Quaternion, Vector2, Vector3};

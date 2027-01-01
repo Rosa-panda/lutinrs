@@ -65,7 +65,7 @@ fn write_model(folder:&Path,name:&str,scene:&Scene)->Result<(),Box<dyn Error>> {
     for (label,view) in [("front",StudioView::Front),("side",StudioView::Right),("back",StudioView::Back),("isometric",StudioView::Isometric)] {
         let image=render_studio(scene,view,256,256)?;
         assert!(image.rgb.as_chunks::<3>().0.iter().any(|p|*p != [235,235,235]));
-        std::fs::write(folder.join(format!("{name}_{label}.ppm")),image.to_ppm())?;
+        std::fs::write(folder.join(format!("{name}_{label}.png")),image.to_png()?)?;
         // Small monochrome silhouette from actual raster pixels for CI logs.
         println!("{name}/{label}:");
         for y in 0..24 {

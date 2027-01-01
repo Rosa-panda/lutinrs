@@ -109,7 +109,7 @@ fn studio_depth_and_view() {
     let mut near=Mesh::new(BoxGeometry::default(),red);
     near.position.z=2.0;
     let mut far=Mesh::new(BoxGeometry::default(),blue);
-    far.position.z=-2.0;
+    far.position.z = -2.0;
     scene.add(near);scene.add(far);
     let front=render_studio(&scene,StudioView::Front,64,64).unwrap();
     let center=(32*64+32)*3;
