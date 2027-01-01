@@ -38,17 +38,21 @@ mod pipe_occupancy;
 #[cfg(any(target_os = "android", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64", target_arch = "x86"))))]
 pub use pipe_occupancy::{request_pipe_capacity, PipeOccupancy, MAX_APP_PIPE_CAPACITY_REQUEST};
 #[cfg(any(target_os = "android", target_os = "linux"))]
+mod peer_credentials;
+#[cfg(target_os = "android")]
+pub(crate) use peer_credentials::peer_uid;
+#[cfg(all(feature = "body-review", any(target_os = "android", target_os = "linux")))]
 pub mod body_review;
 pub mod encoding;
-#[cfg(feature = "socket-io")]
+#[cfg(feature = "net-tools")]
 mod interfaces;
-#[cfg(feature = "socket-io")]
+#[cfg(feature = "net-tools")]
 pub use interfaces::{network_interfaces, NetworkInterface};
-#[cfg(feature = "socket-io")]
+#[cfg(feature = "net-tools")]
 pub mod net_probe;
-#[cfg(all(feature = "socket-io", any(target_os = "linux", target_os = "android"), any(target_arch = "arm", target_arch = "aarch64", target_arch = "x86", target_arch = "x86_64")))]
+#[cfg(all(feature = "net-tools", any(target_os = "linux", target_os = "android"), any(target_arch = "arm", target_arch = "aarch64", target_arch = "x86", target_arch = "x86_64")))]
 pub mod tun_relay;
-#[cfg(all(feature = "socket-io", any(target_os = "linux", target_os = "android"), any(target_arch = "arm", target_arch = "aarch64", target_arch = "x86", target_arch = "x86_64")))]
+#[cfg(all(feature = "root", any(target_os = "linux", target_os = "android"), any(target_arch = "arm", target_arch = "aarch64", target_arch = "x86", target_arch = "x86_64")))]
 pub mod root;
 mod local_time;
 pub use local_time::LocalTime;
@@ -273,55 +277,77 @@ mod p010_image;
 pub use p010_image::{P010ImageError, P010ImageView};
 pub use yuv_planes::{ConvertedYuvRgba, Yuv420View, YuvCrop, YuvPlane, YuvPlaneBytes, YuvPlaneError, YuvRgbaError, YuvRgbaMatrix};
 #[cfg(any(target_os = "android", test))]
+mod camera_timestamp;
+#[cfg(any(target_os = "android", test))]
+pub use camera_timestamp::CameraTimestampSource;
+#[cfg(feature = "camera")]
+#[cfg(any(target_os = "android", test))]
 mod camera_dynamic_range;
+#[cfg(feature = "camera")]
 #[cfg(any(target_os = "android", test))]
 pub use camera_dynamic_range::{CameraDynamicRangeCatalog, CameraDynamicRangeCheck, CameraDynamicRangeProfile};
+#[cfg(feature = "camera")]
 #[cfg(any(target_os = "android", test))]
 mod camera_availability;
+#[cfg(feature = "camera")]
 #[cfg(target_os = "android")]
 pub use camera_availability::{
     CameraAvailability, CameraAvailabilityChanges, CameraAvailabilityError, CameraAvailabilityStatus,
 };
+#[cfg(feature = "camera")]
 #[cfg(any(target_os = "android", test))]
 mod camera_metadata;
+#[cfg(feature = "camera")]
 #[cfg(any(target_os = "android", test))]
 mod camera_ae_compensation;
+#[cfg(feature = "camera")]
 #[cfg(any(target_os = "android", test))]
 pub use camera_ae_compensation::CameraAeCompensation;
+#[cfg(feature = "camera")]
 mod camera_stabilization;
+#[cfg(feature = "camera")]
 pub use camera_stabilization::{
     AdvertisedStabilizationModes, CameraOpticalStabilization, CameraStabilization,
     CameraStabilizationEntry, CameraStabilizationPlan, CameraStabilizationPlanError,
     CameraStabilizationRequest, CameraVideoStabilization, StabilizationAxis,
 };
+#[cfg(feature = "camera")]
 #[cfg(any(target_os = "android", test))]
 mod camera_focus;
+#[cfg(feature = "camera")]
 #[cfg(any(target_os = "android", test))]
 pub use camera_focus::{CameraFocusCalibration, CameraFocusLimits};
+#[cfg(feature = "camera")]
 mod camera_auto_lock;
+#[cfg(feature = "camera")]
 pub use camera_auto_lock::{
     CameraAutoLockCapabilities, CameraAutoLockControl, CameraAutoLockEntry,
     CameraAutoLockPlan, CameraAutoLockPlanError, CameraAutoLockRequest,
 };
+#[cfg(feature = "camera")]
 #[cfg(any(target_os = "android", test))]
 mod camera_metering;
+#[cfg(feature = "camera")]
 #[cfg(any(target_os = "android", test))]
 pub use camera_metering::{
     CameraMeteringControl, CameraMeteringError, CameraMeteringLimits, CameraMeteringRegion,
 };
+#[cfg(feature = "camera")]
 #[cfg(any(target_os = "android", test))]
 mod camera_topology;
+#[cfg(feature = "camera")]
 #[cfg(any(target_os = "android", test))]
 pub use camera_topology::{CameraLogicalTopology, PhysicalCameraIds};
+#[cfg(feature = "camera")]
 #[cfg(any(target_os = "android", test))]
 pub use camera_metadata::{
     CameraLensPose, CameraPoseReference, CameraSensorPoseTransform,
     CameraAeRateRange, CameraAeRateRanges, CameraAeTargetAssessment, CameraBayerRangeError, CameraBayerStaticCodeRange, CameraCaptureProgress, CameraCaptureSync, CameraControlSyncLatency, CameraHardwareLevel, CameraLegacyBrownConrady, CameraLensFacing, CameraLensIntrinsics, CameraManualPreflight, CameraManualSensorAssessment, CameraManualSensorLimits, CameraManualSensorTarget, CameraMetadataError, CameraMetadataValues, CameraRawStaticLevels, CameraSensorTestPattern, CameraSensorTestPatterns, CameraSolidColorError, CameraSolidColorTestPixel,
     CameraCroppingType, CameraZoomCapabilities, CameraZoomPlan, CameraZoomPlanError,
     CameraOutputCapacityCheck, CameraOutputCounts, CameraOutputTiming, CameraPlacement, CameraRational, CameraRequestPipeline, CameraSensorArrays, CameraSensorOrientation, CameraSensorRegion, CameraStreamCatalog,
-    CameraTimestampSource,
     CameraStreamDirection, CameraStreamMode,
 };
+#[cfg(feature = "camera")]
 #[cfg(target_os = "android")]
 pub use camera_metadata::{CameraCharacteristicsSource, CameraMetadataRef, CameraMetadataSnapshot, VisibleCameraIds};
 #[cfg(any(target_os = "android", test))]
@@ -408,22 +434,22 @@ pub use performance_hint::{with_current_hint_worker, AppHintWorker, AppHintWorke
 #[cfg(target_os = "android")]
 #[allow(deprecated)]
 pub use performance_hint::AppPerformanceHintSession;
-#[cfg(feature = "socket-io")]
+#[cfg(feature = "net-tools")]
 #[cfg(any(target_os = "android", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64", target_arch = "x86"))))]
 mod datagram_timestamp;
-#[cfg(feature = "socket-io")]
+#[cfg(feature = "net-tools")]
 #[cfg(any(target_os = "android", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64", target_arch = "x86"))))]
 pub use datagram_timestamp::{Ipv4UdpErrorOrigin, Ipv4UdpErrorQueue, Ipv4UdpExtendedError, Ipv6UdpErrorOrigin, Ipv6UdpErrorQueue, Ipv6UdpExtendedError, next_udp_datagram_size, ConnectedUdpBatchSender, DatagramBatchWait, DatagramParts, DatagramSendWait, MAX_CONNECTED_DATAGRAM_SEND_BATCH, DatagramQueueDrops, DatagramRealtime, DatagramStamp, ReceivedDatagram, Ipv4PacketInfo, Ipv4DatagramIngress, ReceivedIpv4Datagram, Ipv6PacketInfo, Ipv6DatagramIngress, ReceivedIpv6Datagram, DatagramHopLimit, ReceivedHopDatagram, DatagramEcn, DatagramTrafficClass, ReceivedTrafficDatagram, DatagramPacketInfo, ReceivedIpDatagram, TimestampedUdp, TcpInqRead, TcpInqReader, TcpInqWait, TcpReceiveQueueHint, MAX_TCP_INQ_READ_VECTORS, MAX_TIMESTAMPED_DATAGRAM_BATCH};
-#[cfg(feature = "socket-io")]
+#[cfg(feature = "net-tools")]
 #[cfg(any(target_os = "android", target_os = "linux"))]
 mod udp_path_mtu;
-#[cfg(feature = "socket-io")]
+#[cfg(feature = "net-tools")]
 #[cfg(any(target_os = "android", target_os = "linux"))]
 pub use udp_path_mtu::{connected_udp_path_mtu, ConnectedUdpPathMtu, UdpPathFamily};
-#[cfg(feature = "socket-io")]
+#[cfg(feature = "net-tools")]
 #[cfg(any(target_os = "android", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64", target_arch = "x86"))))]
 mod tcp_transport_info;
-#[cfg(feature = "socket-io")]
+#[cfg(feature = "net-tools")]
 #[cfg(any(target_os = "android", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64", target_arch = "x86"))))]
 pub use tcp_transport_info::{
     set_tcp_keepalive, set_tcp_notsent_low_watermark, set_tcp_user_timeout, tcp_keepalive,
@@ -459,15 +485,15 @@ mod process_resident;
 pub use process_resident::ProcessResidentEstimate;
 #[cfg(any(target_os = "android", target_os = "linux"))]
 pub use worker_runqueue::{WorkerRunQueueCounters, WorkerRunQueueUsage};
-#[cfg(feature = "socket-io")]
+#[cfg(feature = "net-tools")]
 mod dual_path;
-#[cfg(feature = "socket-io")]
+#[cfg(feature = "net-tools")]
 pub use dual_path::{DualPathSender, DualPathUdp, PathQuality, UdpPath, UdpRoute};
 #[cfg(feature = "media-codec")]
 mod call_video;
-#[cfg(all(target_os = "android", feature = "media-codec"))]
+#[cfg(all(target_os = "android", feature = "media-codec", feature = "camera"))]
 mod camera_record;
-#[cfg(all(target_os = "android", feature = "media-codec"))]
+#[cfg(all(target_os = "android", feature = "media-codec", feature = "camera"))]
 pub use camera_record::{CameraRecording, RecordingError, RecordingState};
 #[cfg(feature = "media-codec")]
 pub use call_video::{VideoAction, VideoAdaptation, VideoFeedback, VideoMode};
@@ -559,7 +585,7 @@ pub use trace::{
 #[cfg(any(
     target_os = "android",
     all(target_os = "linux", test),
-    all(target_os = "linux", feature = "socket-io", any(target_arch = "arm", target_arch = "aarch64", target_arch = "x86", target_arch = "x86_64")),
+    all(target_os = "linux", feature = "net-tools", any(target_arch = "arm", target_arch = "aarch64", target_arch = "x86", target_arch = "x86_64")),
 ))]
 mod packet_pair;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]

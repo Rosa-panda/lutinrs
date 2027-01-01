@@ -158,7 +158,7 @@ mod owned_read_poll {
     /// queue is non-empty keeps reporting POLLERR while ordinary receives
     /// return EAGAIN, so callers that loop on readiness must not treat that
     /// state as "keep waiting".
-    #[cfg(feature = "socket-io")]
+    #[cfg(feature = "net-tools")]
     pub(in crate::native) fn read_or_cancel_flagged_once(
         fd: BorrowedFd<'_>, cancellation: BorrowedFd<'_>, timeout_ms: i32,
     ) -> io::Result<(CancellableReadiness, bool)> {
@@ -195,7 +195,7 @@ mod owned_read_poll {
     /// Wait up to `timeout_ms` for any live slot to become readable or
     /// report an error/hang-up. Returns the ready mask (bit per slot); an
     /// empty mask is a timeout. `None` slots are ignored.
-    #[cfg(feature = "socket-io")]
+    #[cfg(feature = "net-tools")]
     pub(in crate::native) fn read_many_once(
         inputs: &[Option<BorrowedFd<'_>>],
         timeout_ms: i32,
@@ -259,7 +259,7 @@ mod owned_read_poll {
 
 }
 
-#[cfg(all(feature = "socket-io", any(target_os = "android", all(test, target_os = "linux"))))]
+#[cfg(all(feature = "net-tools", any(target_os = "android", all(test, target_os = "linux"))))]
 pub(super) use owned_read_poll::{read_many_once, read_or_cancel_flagged_once};
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 pub(super) use owned_read_poll::{

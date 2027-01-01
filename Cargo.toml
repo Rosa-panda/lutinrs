@@ -8,10 +8,25 @@ license = "MIT"
 description = "Rust bridge for Android framework callbacks"
 
 [features]
-default = ["media-codec", "socket-io", "vulkan"]
-media-codec = []
-socket-io = []
-vulkan = []
+# Features by capability (docs/architecture.md section 5). During the move every
+# capability stays in the default set, so existing builds keep everything; the
+# default shrinks to ui, network and audio once every feature gates its code.
+# Features that gate nothing yet: ui, network, audio, camera, graphics, vpn.
+default = ["ui", "network", "audio", "media-codec", "camera", "graphics", "vulkan", "net-tools", "vpn", "root", "telecom", "body-review"]
+ui = []
+network = []
+audio = []
+media-codec = ["audio"]
+camera = []
+graphics = []
+vulkan = ["graphics"]
+net-tools = []
+vpn = ["net-tools"]
+root = ["net-tools"]
+telecom = []
+body-review = []
+# Old name of net-tools, kept for one release.
+socket-io = ["net-tools"]
 runtime = ["dep:jni"]
 
 [dependencies]

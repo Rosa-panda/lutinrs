@@ -1,4 +1,4 @@
-//! Network diagnostics for a worker thread (`socket-io`, Linux/Android, no root).
+//! Network diagnostics for a worker thread (`net-tools`, Linux/Android, no root).
 //! Android apps need `android.permission.INTERNET`. Use only on endpoints and local
 //! networks you have permission to test. No built-in servers, shell commands or UI.
 //!

@@ -19,7 +19,7 @@ pub struct NetworkInterface {
 }
 
 /// List local network interfaces visible to the caller on Android or Linux.
-/// Enable `socket-io`; declare `android.permission.INTERNET` for socket queries
+/// Enable `net-tools`; declare `android.permission.INTERNET` for socket queries
 /// on Android. Call on a worker thread. No packets are sent to other hosts.
 ///
 /// This non-atomic snapshot can omit interfaces (especially those without IPs)

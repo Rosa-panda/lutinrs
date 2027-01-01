@@ -24,7 +24,9 @@ mod service_connection_dex;
 pub use service_connection_dex::{private_service_connection_spec, PrivateServiceComponentEvent, PrivateServiceConnected, PrivateServiceConnectionCallbacks};
 mod dex;
 pub mod raw;
+#[cfg(feature = "telecom")]
 pub mod telecom;
+#[cfg(feature = "telecom")]
 mod telecom_state;
 #[cfg(feature = "runtime")]
 pub mod runtime;

@@ -48,7 +48,7 @@ impl AppSocketNetwork {
     }
 
     /// Create independent media and echo sockets on this exact Android network.
-    #[cfg(feature = "socket-io")]
+    #[cfg(feature = "net-tools")]
     pub fn udp_path(&self, media: std::net::SocketAddr, echo: std::net::SocketAddr) -> io::Result<crate::native::UdpPath> {
         crate::native::UdpPath::new(self.connect_udp(media)?, self.connect_udp(echo)?)
     }

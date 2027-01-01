@@ -1,14 +1,15 @@
 //! Read-only preflight for Android's own-app transactional Telecom service.
 //! No account registration, role acquisition, service bind, or call.
 
-use super::super::{Env, Error, JValue, LocalClass, OwnedRef};
+use super::super::{Env, Error, JValue, LocalClass};
+use super::jni_fields::{boolean_field, field, object_field};
 use super::calls::{copy_string, method_id, object_no_args};
 use super::components::app_class_name;
 use super::intent::new_key;
 use super::voip_account::{construct, object};
 use super::PermissionState;
 use core::{
-    ffi::{c_void, CStr},
+    ffi::c_void,
     ptr::{self, addr_of, NonNull},
 };
 use std::ffi::CString;
@@ -52,62 +53,8 @@ impl core::fmt::Display for VoipBindingCheckError {
 }
 impl std::error::Error for VoipBindingCheckError {}
 
-pub(super) fn field(
-    env: &Env<'_>,
-    class: &LocalClass<'_, '_>,
-    name: &CStr,
-    sig: &CStr,
-) -> Result<NonNull<c_void>, Error> {
-    let table = env.ready_table()?;
-    let get = unsafe { addr_of!((*table).get_field_id).read() }
-        .ok_or(Error::MissingFunction("GetFieldID"))?;
-    let raw = unsafe {
-        get(
-            env.ptr.as_ptr(),
-            class.0.ptr.as_ptr(),
-            name.as_ptr(),
-            sig.as_ptr(),
-        )
-    };
-    env.checked_pointer(raw, "Android component metadata field")
-}
 
-pub(super) unsafe fn object_field<'env, 'thread>(
-    env: &'env Env<'thread>,
-    receiver: NonNull<c_void>,
-    field: NonNull<c_void>,
-) -> Result<Option<OwnedRef<'env, 'thread>>, Error> {
-    let table = env.ready_table()?;
-    let (get, delete) = unsafe {
-        (
-            addr_of!((*table).get_object_field).read(),
-            addr_of!((*table).delete_local_ref).read(),
-        )
-    };
-    let get = get.ok_or(Error::MissingFunction("GetObjectField"))?;
-    let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
-    let raw = unsafe { get(env.ptr.as_ptr(), receiver.as_ptr(), field.as_ptr()) };
-    if raw.is_null() && !env.exception_pending()? {
-        return Ok(None);
-    }
-    env.owned_ref(raw, delete, "Android component metadata object field")
-        .map(Some)
-}
 
-pub(super) unsafe fn boolean_field(
-    env: &Env<'_>,
-    receiver: NonNull<c_void>,
-    field: NonNull<c_void>,
-) -> Result<bool, Error> {
-    let table = env.ready_table()?;
-    let get = unsafe { addr_of!((*table).get_boolean_field).read() }
-        .ok_or(Error::MissingFunction("GetBooleanField"))?;
-    let value = unsafe { get(env.ptr.as_ptr(), receiver.as_ptr(), field.as_ptr()) };
-    if env.exception_pending()? {
-        return Err(Error::PendingException);
-    }
-    Ok(value != 0)
-}
 
 unsafe fn concrete_service_class(
     env: &Env<'_>,

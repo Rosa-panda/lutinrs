@@ -1,6 +1,7 @@
 //! Exact CallControl identity for an application-owned VoIP session.
 //! No carrier call, account registration, or call creation API.
-use super::super::{Env, Error, JValue, LocalInstance, Vm, VmGlobalInstance};
+use super::super::{Env, Error, JValue, Vm, VmGlobalInstance};
+pub(super) use super::jni_fields::retain_object;
 use super::{
     calls::method_id, voip_account::object, VoipEndpointKind, VoipRouteCatalog, VoipRouteChoice, VoipRouteError,
 };
@@ -114,30 +115,6 @@ fn local_cause<'env, 'thread>(
 const ROUTE: &CStr =
     c"(Landroid/telecom/CallEndpoint;Ljava/util/concurrent/Executor;Landroid/os/OutcomeReceiver;)V";
 
-/// Retain an already verified strong reference from the current frame.
-pub(super) unsafe fn retain_object<'owner, 'vm>(
-    env: &Env<'_>,
-    vm: &'owner Vm<'vm>,
-    object: NonNull<c_void>,
-) -> Result<VmGlobalInstance<'owner, 'vm>, Error> {
-    vm.check_env(env)?;
-    let table = env.ready_table()?;
-    let (duplicate, delete) = unsafe {
-        (
-            addr_of!((*table).new_local_ref).read(),
-            addr_of!((*table).delete_local_ref).read(),
-        )
-    };
-    let duplicate = duplicate.ok_or(Error::MissingFunction("NewLocalRef"))?;
-    let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
-    // SAFETY: called after validating the borrowed object in this JNI frame.
-    let local = LocalInstance(env.owned_ref(
-        unsafe { duplicate(env.ptr.as_ptr(), object.as_ptr()) },
-        delete,
-        "VoIP control object",
-    )?);
-    vm.keep_instance(&local)
-}
 
 /// Identifier Telecom assigned to this app's own delivered CallControl.
 /// This is only for in-app correlation; it is not a phone number, session

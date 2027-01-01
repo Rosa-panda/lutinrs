@@ -196,7 +196,7 @@ impl RealtimeClockSample {
     /// clock change or suspend. The result is conditional, not latency.
     #[cfg(any(target_os = "android", all(target_os = "linux",
         any(target_arch = "x86_64", target_arch = "x86", target_arch = "arm", target_arch = "aarch64"))))]
-    #[cfg(feature = "socket-io")]
+    #[cfg(feature = "net-tools")]
     pub fn datagram_to_monotonic(
         self, later: Self, received: super::DatagramRealtime, maximum_window: Duration,
     ) -> Result<MonotonicTimestampRange, RealtimeProjectionError> {
@@ -208,7 +208,7 @@ impl RealtimeClockSample {
     }
 
     #[cfg(any(target_os = "android", test))]
-    #[cfg(any(test, feature = "socket-io"))]
+    #[cfg(any(test, feature = "net-tools"))]
     fn project_wall_ns(
         self, later: Self, wall_ns: i128, maximum_window: Duration,
     ) -> Result<MonotonicTimestampRange, RealtimeProjectionError> {

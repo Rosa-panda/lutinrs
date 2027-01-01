@@ -2,7 +2,7 @@
 use super::super::{Error, JValue, LocalInstance, Vm, VmGlobalInstance};
 use super::{
     calls::{copy_string, method_id, object_no_args},
-    voip_control::retain_object,
+    jni_fields::retain_object,
     MainThread, PrivateServiceResolution,
 };
 use crate::service_binding::{

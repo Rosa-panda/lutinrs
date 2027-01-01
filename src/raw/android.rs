@@ -40,6 +40,8 @@ pub use native_configuration::NativeConfiguration;
 mod app_info;
 #[path = "android_calls.rs"]
 mod calls;
+#[path = "jni_fields.rs"]
+mod jni_fields;
 #[path = "components.rs"]
 mod components;
 mod private_service;
@@ -150,31 +152,45 @@ pub use metrics::ResourceMetrics;
 #[path = "clipboard.rs"]
 mod clipboard;
 pub use clipboard::{ClipboardImageOffer, ClipboardImagePaste};
+#[cfg(feature = "telecom")]
 #[path = "voip_handshake.rs"]
 mod voip_handshake;
+#[cfg(feature = "telecom")]
 pub use voip_handshake::{VoipDisconnectCause, VoipHandshake, VoipHandshakeError};
-#[cfg(target_os = "android")]
+#[cfg(all(feature = "telecom", target_os = "android"))]
 pub use voip_handshake::{VoipAckBudget, VoipAckBudgetError};
+#[cfg(feature = "telecom")]
 #[path = "voip_control.rs"]
 mod voip_control;
+#[cfg(feature = "telecom")]
 pub use voip_control::{
     AppVoipCallId, AppVoipControl, AppVoipOutcome, AppVoipRouteOutcome, VoipControlError, VoipFailureCode,
     VoipFailureDisposition, VoipFailureReport, VoipRouteOutcomeStatus,
 };
+#[cfg(feature = "telecom")]
 #[path = "voip_admission.rs"]
 mod voip_admission;
+#[cfg(feature = "telecom")]
 pub use voip_admission::AppVoipAdmission;
+#[cfg(feature = "telecom")]
 #[path = "voip_mute.rs"]
 mod voip_mute;
+#[cfg(feature = "telecom")]
 pub use voip_mute::{AppVoipMuteObserver, VoipMuteObservation};
+#[cfg(feature = "telecom")]
 #[path = "voip_binding.rs"]
 mod voip_binding;
+#[cfg(feature = "telecom")]
 pub use voip_binding::{VoipBindingReadiness, VoipBindingCheckError};
+#[cfg(feature = "telecom")]
 #[path = "voip_routes.rs"]
 mod voip_routes;
+#[cfg(feature = "telecom")]
 pub use voip_routes::{RetainedVoipEndpoint, VoipRouteCatalog, VoipRouteChoice, VoipRouteError};
+#[cfg(feature = "telecom")]
 #[path = "voip_account.rs"]
 mod voip_account;
+#[cfg(feature = "telecom")]
 pub use voip_account::{
     PreparedVoipAccount, PreparedVoipCallAttributes, VoipAccountError, VoipAttributeSummary,
     VoipEndpointChoice, VoipEndpointKind, VoipEndpointList,

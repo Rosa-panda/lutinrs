@@ -34,8 +34,6 @@
 
 mod desk;
 mod local;
-#[cfg(target_os = "android")]
-pub(crate) use local::peer_uid;
 
 use super::encoding::Encoding;
 use local::Transfer::{Receive, Send};

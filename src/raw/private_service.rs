@@ -3,7 +3,7 @@ use super::super::{Env, Error, JValue};
 use super::{
     calls::{copy_string, method_id, object_no_args},
     components::app_class_name,
-    voip_binding::{boolean_field, field, object_field},
+    jni_fields::{boolean_field, field, object_field},
 };
 use core::{
     ffi::c_void,

@@ -8,7 +8,7 @@
 //! screen, until the connection closes.
 use super::*;
 use crate::{
-    native::body_review::peer_uid,
+    native::peer_uid,
     task::UiWatch,
     ui::{outline, Kind, Pointer, PointerPhase},
 };

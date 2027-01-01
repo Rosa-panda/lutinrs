@@ -1481,7 +1481,7 @@ unsafe fn received_uri_targets_own_uid(
         app_info::int_field,
         calls::{copy_string_bounded, object_no_args},
         incoming_share::authority_without_user,
-        voip_binding::{field, object_field},
+        jni_fields::{field, object_field},
     };
     // SAFETY: caller supplies the live app Context; Uri.parse does not
     // contact any provider.
