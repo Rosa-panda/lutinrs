@@ -81,7 +81,7 @@ impl InstancedMesh {
     pub fn new(geometry:impl Into<BufferGeometry>,material:impl Into<MeshStandardMaterial>,count:usize)->Self{
         Self::try_new(geometry,material,count).expect("valid instanced mesh")
     }
-    pub fn try_new(geometry:impl Into<BufferGeometry>,material:MeshStandardMaterial,count:usize)->Result<Self,GeometryError>{
+    pub fn try_new(geometry:impl Into<BufferGeometry>,material:impl Into<MeshStandardMaterial>,count:usize)->Result<Self,GeometryError>{
         if count>100_000{return Err(GeometryError::TooManyVertices);}
         let geometry=geometry.into();geometry.validate()?;
         Ok(Self{object:Object3D::new(),geometry,material:material.into(),instances:vec![Object3D::new();count]})
