@@ -459,6 +459,9 @@ const UNDEFINED: i32 = 0;
 const TRANSFER_SRC: i32 = 6;
 const TRANSFER_DST: i32 = 7;
 const COLOR_ATTACHMENT: i32 = 2;
+const DEPTH_ATTACHMENT: i32 = 3;
+const DEPTH_STAGE: u32 = 0x100 | 0x200;
+const DEPTH_ACCESS: u32 = 0x200 | 0x400;
 const SHADER_READ: i32 = 5;
 const SHADER_STAGE: u32 = 0x8 | 0x80;
 const SHADER_READ_ACCESS: u32 = 0x20;
@@ -491,13 +494,14 @@ impl PersistentTexture {
             TRANSFER_DST => (TRANSFER_STAGE, TRANSFER_WRITE),
             TRANSFER_SRC => (TRANSFER_STAGE, TRANSFER_READ),
             COLOR_ATTACHMENT => (COLOR_STAGE, COLOR_WRITE),
+            DEPTH_ATTACHMENT => (DEPTH_STAGE, DEPTH_ACCESS),
             SHADER_READ => (SHADER_STAGE, SHADER_READ_ACCESS),
             _ => return Err(GpuError::InvalidDescriptor("texture layout unknown after failed submission")),
         };
         if matches!(next, TRANSFER_SRC | SHADER_READ) && previous == UNDEFINED {
             return Err(GpuError::InvalidDescriptor("cannot read uninitialized texture mip"));
         }
-        let destination_access = match next { TRANSFER_SRC => TRANSFER_READ, COLOR_ATTACHMENT => COLOR_WRITE, SHADER_READ => SHADER_READ_ACCESS, _ => TRANSFER_WRITE };
+        let destination_access = match next { TRANSFER_SRC => TRANSFER_READ, COLOR_ATTACHMENT => COLOR_WRITE, DEPTH_ATTACHMENT => DEPTH_ACCESS, SHADER_READ => SHADER_READ_ACCESS, _ => TRANSFER_WRITE };
         Ok((index, stage, ImageBarrier {
             s_type: 45, next: ptr::null(), src_access: access, dst_access: destination_access,
             old_layout: previous, new_layout: next, src_family: u32::MAX, dst_family: u32::MAX,
@@ -818,13 +822,16 @@ impl PersistentDevice {
     pub(crate) fn create_graph_pipeline(&self, descriptor: crate::render_plan::GraphRenderDescriptor<'_>,
         plan: &crate::render_plan::RenderPlan) -> Result<Rc<PersistentRenderPipeline>, GpuError> {
         self.0.active()?;
-        if plan.depth().is_some() { return Err(GpuError::NotImplemented(crate::Backend::Vulkan)); }
         let get_format = direct_command!(&self.0.library, c"vkGetPhysicalDeviceFormatProperties", "vkGetPhysicalDeviceFormatProperties", GetFormatProperties);
         let mut props = FormatProperties::default();
         // SAFETY: live physical device and writable exact Vulkan structure.
         unsafe { get_format(self.0.physical, offscreen::native_format(plan.color.format), &mut props) };
         if props.optimal & 0x80 == 0 || (plan.color.blend.is_some() && props.optimal & 0x100 == 0) {
             return Err(GpuError::InvalidDescriptor("native color target lacks required attachment/blend features"));
+        }
+        if let Some(depth) = plan.depth() {
+            unsafe { get_format(self.0.physical, offscreen::native_format(depth.format), &mut props) };
+            if props.optimal & 0x200 == 0 { return Err(GpuError::InvalidDescriptor("native depth attachment format unsupported")); }
         }
         for layout in &plan.vertex_buffers {
             for attribute in &layout.attributes {
@@ -855,7 +862,6 @@ impl PersistentDevice {
             self.texture_owner(depth.texture)?;
             depth.texture.mip_index(depth.mip)?;
             if !depth.clear.is_finite() { return Err(GpuError::InvalidDescriptor("invalid depth clear")); }
-            return Err(GpuError::NotImplemented(crate::Backend::Vulkan));
         }
         if !Rc::ptr_eq(&self.0, &pipeline.context) {
             return Err(GpuError::InvalidDescriptor("pipeline belongs to another Vulkan device owner"));
@@ -880,7 +886,14 @@ impl PersistentDevice {
             base_mip: draw.mip, mip_count: 1, aspect: TextureAspect::Color,
         })?;
         let library = &self.0.library;
-        let framebuffer = Rc::new(offscreen::triangle::graph_framebuffer(library, self.0.reference(), render_pass, view.handle()?, draw.extent)?);
+        let depth_view = if let Some(depth) = &draw.depth {
+            Some(self.create_view(depth.texture, depth.texture.descriptor, TextureViewDescriptor {
+                base_mip: depth.mip, mip_count: 1, aspect: TextureAspect::Depth,
+            })?)
+        } else { None };
+        let depth_transition = draw.depth.as_ref().map(|d| d.texture.transition(d.mip, DEPTH_ATTACHMENT)).transpose()?;
+        let depth_handle = depth_view.as_ref().map(|v| v.handle()).transpose()?;
+        let framebuffer = Rc::new(offscreen::triangle::graph_framebuffer(library, self.0.reference(), render_pass, view.handle()?, depth_handle, draw.extent)?);
         let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
         let session = CommandSession::begin(&self.0)?;
         if let Some(descriptors) = &descriptors {
@@ -894,10 +907,15 @@ impl PersistentDevice {
         // SAFETY: tracked layout transition into the render-pass color attachment.
         unsafe { barrier(session.command, source_stage, COLOR_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1,
             (&image_barrier as *const ImageBarrier).cast()) };
+        if let Some((_, stage, depth_barrier)) = &depth_transition {
+            // SAFETY: validated depth aspect and tracked layout for this mip.
+            unsafe { barrier(session.command, *stage, DEPTH_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1,
+                (depth_barrier as *const ImageBarrier).cast()) };
+        }
         offscreen::triangle::record_graph(library, session.command, offscreen::triangle::GraphDrawCommands {
             pipeline: pipeline_handle, render_pass, framebuffer: framebuffer.handle, layout,
             descriptor_set: descriptors.as_ref().map(|d| d.set), extent: draw.extent,
-            clear: draw.clear, buffers: &vertices, index, range: draw.range, instances: draw.instances,
+            clear: draw.clear, depth_clear: draw.depth.as_ref().map(|d| d.clear), buffers: &vertices, index, range: draw.range, instances: draw.instances,
             base_vertex: draw.base_vertex,
         })?;
         let completed = session.finish(&self.0, || {
@@ -905,6 +923,8 @@ impl PersistentDevice {
             std::mem::forget(Rc::clone(draw.target));
             std::mem::forget(Rc::clone(&framebuffer));
             std::mem::forget(Rc::clone(&view));
+            if let Some(depth) = &draw.depth { std::mem::forget(Rc::clone(depth.texture)); }
+            if let Some(view) = &depth_view { std::mem::forget(Rc::clone(view)); }
             for (buffer, _) in &draw.vertices { std::mem::forget(Rc::clone(buffer)); }
             if let Some((buffer, _, _)) = draw.index { std::mem::forget(Rc::clone(buffer)); }
             if let Some(descriptors) = &descriptors { std::mem::forget(Rc::clone(&descriptors.pool)); }
@@ -921,6 +941,9 @@ impl PersistentDevice {
             std::mem::forget(Rc::clone(&self.0));
         });
         draw.target.set_layout(layout_index, if completed.is_ok() { COLOR_ATTACHMENT } else { UNKNOWN });
+        if let (Some(depth), Some((index, _, _))) = (&draw.depth, &depth_transition) {
+            depth.texture.set_layout(*index, if completed.is_ok() { DEPTH_ATTACHMENT } else { UNKNOWN });
+        }
         if let Some(descriptors) = descriptors {
             for sampled in descriptors.sampled { sampled.texture.set_layout(sampled.index, if completed.is_ok() { SHADER_READ } else { UNKNOWN }); }
         }
@@ -1006,7 +1029,8 @@ impl PersistentDevice {
                 }
                 PreparedResource::Texture { texture, view, descriptor } => {
                     self.texture_owner(texture)?;
-                    if !Rc::ptr_eq(&self.0, &view.context) || Rc::ptr_eq(texture, draw.target) {
+                    if !Rc::ptr_eq(&self.0, &view.context) || Rc::ptr_eq(texture, draw.target)
+                        || draw.depth.as_ref().is_some_and(|d| Rc::ptr_eq(texture, d.texture)) {
                         return Err(GpuError::InvalidDescriptor("foreign Vulkan texture view or feedback loop"));
                     }
                     descriptor.validate(texture.descriptor)?;

@@ -256,3 +256,5 @@ clear value, format, mip and extent. Metal creates a real depth-stencil state
 completion. Sampling from the active depth target is rejected as feedback.
 Vulkan native depth attachment execution follows; depth-only/stencil/MSAA
 render pipeline paths remain explicitly pending.
+
+Both persistent native backends implement optional depth attachment clear/test/write/compare for graph color rendering. Depth-only passes and multisample resolve remain pending. Native execution of this stage is not validated here.
