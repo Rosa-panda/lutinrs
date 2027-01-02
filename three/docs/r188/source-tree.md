@@ -665,7 +665,7 @@
 | `src/renderers/shaders/ShaderLib/sprite.glsl.js` | 后续门控 / 平台特有未审 |
 | `src/renderers/shaders/ShaderLib/vsm.glsl.js` | 后续门控 / 平台特有未审 |
 | `src/renderers/shaders/UniformsLib.js` | 后续门控 / 平台特有未审 |
-| `src/renderers/shaders/UniformsUtils.js` | 后续门控 / 平台特有未审 |
+| `src/renderers/shaders/UniformsUtils.js` | 部分（见 [UniformsUtils 逐符号表](uniforms.md)） |
 | `src/renderers/webgl-fallback/WebGLBackend.js` | 后续门控 / 平台特有未审 |
 | `src/renderers/webgl-fallback/WebGLBufferRenderer.js` | 后续门控 / 平台特有未审 |
 | `src/renderers/webgl-fallback/nodes/GLSLNodeBuilder.js` | 后续门控 / 平台特有未审 |

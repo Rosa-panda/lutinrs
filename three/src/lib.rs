@@ -139,7 +139,7 @@ pub use primitives::{
     RingGeometry, RoundedBoxGeometry, SphereGeometry, TetrahedronGeometry, TorusGeometry,
     TorusKnotGeometry, TubeGeometry,
 };
-pub use runtime::{Clock,Timer,EventDispatcher,ListenerId,RuntimeError,Uniform,UniformUsage,UniformsGroup};
+pub use runtime::{Clock,Timer,EventDispatcher,ListenerId,RuntimeError,Uniform,UniformUsage,UniformsGroup,UniformsUtils};
 pub use scene::{
     AmbientOcclusion, Group, InstancedMesh, Mesh, MeshPhysicalMaterial, MeshStandardMaterial, Node, Object3D, Scene,
 };

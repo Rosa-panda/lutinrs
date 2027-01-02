@@ -104,3 +104,71 @@ impl UniformsGroup{
     }
     pub fn mark_needs_update(&mut self)->Result<(),RuntimeError>{self.version=self.version.checked_add(1).ok_or(RuntimeError::Limit)?;Ok(())}
 }
+
+/// Native typed counterpart to r188 renderers/shaders/UniformsUtils.js.
+/// These helpers clone and merge CPU-side uniform definitions only. Texture
+/// wrappers are independent while their immutable Source stays shared, as in
+/// Three.js Texture.clone. Render-target ownership is not represented in
+/// UniformValue and GPU bindings are outside this helper's supported domain.
+pub struct UniformsUtils;
+impl UniformsUtils{
+    const MAX_DEFINITIONS:usize=4096;
+    const MAX_FLOATS:usize=1_048_576;
+    fn count_value(value:&UniformValue,total:&mut usize)->Result<(),RuntimeError>{
+        if let UniformValue::FloatArray(values)=value{
+            *total=total.checked_add(values.len()).filter(|&n|n<=Self::MAX_FLOATS).ok_or(RuntimeError::Limit)?;
+        }Ok(())
+    }
+    fn clone_value(value:&UniformValue)->UniformValue{
+        match value{
+            UniformValue::Texture(texture)=>UniformValue::Texture(std::sync::Arc::new(texture.as_ref().clone())),
+            value=>value.clone(),
+        }
+    }
+    /// Copy definitions without sharing editable texture descriptors or
+    /// float array storage with the source.
+    #[doc(alias="cloneUniforms")]
+    pub fn clone_uniforms(source:&BTreeMap<String,UniformValue>)->Result<BTreeMap<String,UniformValue>,RuntimeError>{
+        if source.len()>Self::MAX_DEFINITIONS{return Err(RuntimeError::Limit);}
+        let mut total=0usize;
+        for (name,value) in source{
+            if name.len()>4096{return Err(RuntimeError::Limit);}Self::count_value(value,&mut total)?;
+        }
+        Ok(source.iter().map(|(name,value)|(name.clone(),Self::clone_value(value))).collect())
+    }
+    /// Later maps replace complete earlier definitions of the same name.
+    /// Select the final entries before cloning, so overridden arrays do not
+    /// need temporary allocations. Source maps remain unchanged.
+    #[doc(alias="mergeUniforms")]
+    pub fn merge_uniforms(sources:&[&BTreeMap<String,UniformValue>])->Result<BTreeMap<String,UniformValue>,RuntimeError>{
+        if sources.len()>4096{return Err(RuntimeError::Limit);}
+        let mut selected:BTreeMap<&str,&UniformValue>=BTreeMap::new();let mut seen=0usize;
+        for source in sources{
+            seen=seen.checked_add(source.len()).filter(|&n|n<=Self::MAX_DEFINITIONS*4).ok_or(RuntimeError::Limit)?;
+            for (name,value) in *source{
+                if name.len()>4096{return Err(RuntimeError::Limit);}
+                selected.insert(name.as_str(),value);
+                if selected.len()>Self::MAX_DEFINITIONS{return Err(RuntimeError::Limit);}
+            }
+        }
+        let mut total=0usize;
+        for value in selected.values(){Self::count_value(value,&mut total)?;}
+        Ok(selected.into_iter().map(|(name,value)|(name.to_owned(),Self::clone_value(value))).collect())
+    }
+    /// New native groups with independently cloned uniform values; update
+    /// versions reset because they are new unbound groups.
+    #[doc(alias="cloneUniformsGroups")]
+    pub fn clone_uniforms_groups(source:&[UniformsGroup])->Result<Vec<UniformsGroup>,RuntimeError>{
+        if source.len()>Self::MAX_DEFINITIONS{return Err(RuntimeError::Limit);}
+        let(mut total,mut count)=(0usize,0usize);
+        for group in source{
+            if group.name.len()>4096||group.uniforms.len()>Self::MAX_DEFINITIONS{return Err(RuntimeError::Limit);}
+            count=count.checked_add(group.uniforms.len()).filter(|&n|n<=Self::MAX_DEFINITIONS).ok_or(RuntimeError::Limit)?;
+            for uniform in &group.uniforms{Self::count_value(&uniform.value,&mut total)?;}
+        }
+        Ok(source.iter().map(|group|UniformsGroup{
+            name:group.name.clone(),usage:group.usage,version:0,
+            uniforms:group.uniforms.iter().map(|u|Uniform::new(Self::clone_value(&u.value))).collect(),
+        }).collect())
+    }
+}
