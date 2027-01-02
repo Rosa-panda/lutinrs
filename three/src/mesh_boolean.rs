@@ -35,20 +35,33 @@ pub struct MeshBooleanStats{
     pub intersecting_pairs:usize,pub surface_fragments:usize,pub geometric_vertices:usize,
     pub output_triangles:usize,pub work:usize,
 }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum MeshBooleanOperand{Left,Right}
+/// Origin of one emitted vertex/corner, before material or normal reversal.
+/// Barycentric coordinates refer to the three original ordered input indices.
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub struct MeshBooleanCorner{
+    pub operand:MeshBooleanOperand,pub face:usize,pub barycentric:[f64;3],
+    pub flipped:bool,pub cut:bool,
+}
 #[derive(Clone,Debug,PartialEq)]
 pub struct MeshBooleanResult{
     /// None is an actually empty volumetric result, not a failed Boolean.
     pub mesh:Option<MeshCutPart>,pub stats:MeshBooleanStats,
+    /// One provenance record per output vertex. Empty result has no corners.
+    pub corners:Vec<MeshBooleanCorner>,
 }
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub enum MeshBooleanError{
     InvalidParameter,Limit,Precision,NonManifold,SelfIntersection,AmbiguousClassification,
-    Geometry(crate::GeometryError),Topology(crate::MeshCutError),
+    Geometry(crate::GeometryError),Topology(crate::MeshCutError),Attribute(crate::AttributeError),
+    UnsupportedAttribute(String),
 }
 impl fmt::Display for MeshBooleanError{fn fmt(&self,f:&mut fmt::Formatter<'_>)->fmt::Result{write!(f,"mesh surface Boolean: {self:?}")}}
 impl Error for MeshBooleanError{}
 impl From<crate::GeometryError> for MeshBooleanError{fn from(e:crate::GeometryError)->Self{Self::Geometry(e)}}
 impl From<crate::MeshCutError> for MeshBooleanError{fn from(e:crate::MeshCutError)->Self{Self::Topology(e)}}
+impl From<crate::AttributeError> for MeshBooleanError{fn from(e:crate::AttributeError)->Self{Self::Attribute(e)}}
 use MeshBooleanError as E;
 fn p(v:Vector3)->P{[f64::from(v.x),f64::from(v.y),f64::from(v.z)]}
 fn vec3(p:P)->R<Vector3>{
@@ -125,9 +138,11 @@ impl<'a> Source<'a>{
         }
         Ok(())
     }
-    fn corner(&self,face:usize,position:P,flipped:bool,color_override:Option<Color>,t:Tolerance)->R<(Vector3,Vector2,Color)>{
+    fn corner(&self,face:usize,position:P,flipped:bool,color_override:Option<Color>,t:Tolerance)->R<(Vector3,Vector2,Color,[f64;3])>{
         let tri=self.triangles[face];
-        let mut w=tri.weights(position)?;
+        let mut w=if let Some(i)=tri.p.iter().position(|&p|p==position){
+            let mut w=[0.0;3];w[i]=1.0;w
+        }else{tri.weights(position)?};
         // An accepted geometric snap may move the final stored corner by
         // a small amount; check it remains on its original source triangle.
         if tri.plane.distance(position).abs()>t.epsilon||w.iter().any(|v|!v.is_finite()||*v< -1e-5||*v>1.00001){
@@ -156,7 +171,7 @@ impl<'a> Source<'a>{
             Color::linear(v[0],v[1],v[2])
         };
         if !uv.is_finite()||!color.is_finite(){return Err(E::Precision);}
-        Ok((vec3(normal)?,uv,color))
+        Ok((vec3(normal)?,uv,color,w))
     }
 }
 #[derive(Clone,Default)]
@@ -340,7 +355,7 @@ fn repair_ring(ids:&[usize],nodes:&Nodes,sorted:&[Vec<usize>;3],work:&mut Work)-
     Ok(out)
 }
 struct Output{
-    mesh:BufferGeometry,groups:Vec<GeometryGroup>,tris:Vec<Triangle>,
+    mesh:BufferGeometry,groups:Vec<GeometryGroup>,tris:Vec<Triangle>,corners:Vec<MeshBooleanCorner>,
     normals:bool,uvs:bool,colors:bool,
 }
 impl Output{
@@ -354,9 +369,13 @@ impl Output{
         let group_start=self.mesh.indices.len();
         for id in ids{
             let pos=node.stored[id];let local=sub(p(pos),node.origin);
-            let(n,uv,c)=source.corner(fragment.face,local,fragment.flipped,if fragment.cut{options.cut_color}else{None},node.t)?;
+            let(n,uv,c,w)=source.corner(fragment.face,local,fragment.flipped,if fragment.cut{options.cut_color}else{None},node.t)?;
             let vertex=self.mesh.positions.len()as u32;
             self.mesh.positions.push(pos);self.mesh.indices.push(vertex);
+            self.corners.push(MeshBooleanCorner{
+                operand:if fragment.source==0{MeshBooleanOperand::Left}else{MeshBooleanOperand::Right},
+                face:fragment.face,barycentric:w,flipped:fragment.flipped,cut:fragment.cut,
+            });
             if self.normals{self.mesh.normals.push(n);}
             if self.uvs{self.mesh.uvs.push(uv);}
             if self.colors{self.mesh.colors.push(c);}
@@ -401,7 +420,7 @@ pub fn boolean_closed_mesh(
     fragments(&lhs,&rhs,0,&ap,operation,options,t,&mut work,&mut fragments_out,&mut count)?;
     fragments(&rhs,&lhs,1,&bp,operation,options,t,&mut work,&mut fragments_out,&mut count)?;
     if fragments_out.is_empty(){
-        return Ok(MeshBooleanResult{mesh:None,stats:MeshBooleanStats{intersecting_pairs:pairs,surface_fragments:count,work:work.used(),..Default::default()}});
+        return Ok(MeshBooleanResult{mesh:None,corners:Vec::new(),stats:MeshBooleanStats{intersecting_pairs:pairs,surface_fragments:count,work:work.used(),..Default::default()}});
     }
     let mut nodes=Nodes::new(origin,t);
     // Pairwise intersections produced a single set of anchor coordinates
@@ -433,7 +452,7 @@ pub fn boolean_closed_mesh(
     });
     let mut repaired=Vec::with_capacity(rings.len());
     for ids in &rings{repaired.push(repair_ring(ids,&nodes,&sorted,&mut work)?);}
-    let mut output=Output{mesh:BufferGeometry::new(),groups:Vec::new(),tris:Vec::new(),normals:true,
+    let mut output=Output{mesh:BufferGeometry::new(),groups:Vec::new(),tris:Vec::new(),corners:Vec::new(),normals:true,
         uvs:!left.uvs.is_empty()||!right.uvs.is_empty(),
         colors:!left.colors.is_empty()||!right.colors.is_empty()||options.cut_color.is_some()};
     for (frag,ring) in fragments_out.iter().zip(&repaired){
@@ -458,7 +477,7 @@ pub fn boolean_closed_mesh(
     validate_pairs(&output.tris,&geometry_positions,t,&mut work)?;
     let stats=MeshBooleanStats{intersecting_pairs:pairs,surface_fragments:count,geometric_vertices:nodes.points.len(),
         output_triangles:output.tris.len(),work:work.used()};
-    Ok(MeshBooleanResult{mesh:Some(MeshCutPart{geometry:output.mesh,groups:output.groups}),stats})
+    Ok(MeshBooleanResult{mesh:Some(MeshCutPart{geometry:output.mesh,groups:output.groups}),stats,corners:output.corners})
 }
 impl BufferGeometry{
     pub fn boolean_with(&self,other:&BufferGeometry,operation:MeshBooleanOperation,options:MeshBooleanOptions)->R<MeshBooleanResult>{

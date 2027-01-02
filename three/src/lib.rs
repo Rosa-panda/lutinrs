@@ -210,4 +210,7 @@ pub use meshopt_decode::{MeshoptMode,MeshoptFilter,MeshoptError,decode_meshopt,M
 
 mod mesh_boolean_predicates;
 mod mesh_boolean;
-pub use mesh_boolean::{boolean_closed_mesh,MeshBooleanOperation,MeshBooleanOptions,MeshBooleanResult,MeshBooleanStats,MeshBooleanError};
+pub use mesh_boolean::{boolean_closed_mesh,MeshBooleanOperation,MeshBooleanOptions,MeshBooleanResult,MeshBooleanStats,MeshBooleanError,MeshBooleanOperand,MeshBooleanCorner};
+
+mod mesh_boolean_typed;
+pub use mesh_boolean_typed::{boolean_closed_typed_mesh,TypedMeshBooleanResult};
