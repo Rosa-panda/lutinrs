@@ -38,7 +38,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tint = fragment.uniform::<Float4>(3)?;
     let tint = fragment.load_uniform(tint)?;
     let offset_sample = std::env::args().any(|arg| arg == "--sample-offset");
-    let texel = if offset_sample {
+    let texel = if std::env::args().any(|arg|arg=="--gather") {
+        let average=fragment.gather_color_average(texture_input,sampler_input,uv,1)?;
+        let zero=fragment.constant::<Float>(&[0.0])?;let one=fragment.constant::<Float>(&[1.0])?;
+        fragment.vec4(zero,average,zero,one)?
+    } else if offset_sample {
         let origin = fragment.constant::<Float2>(&[0.25,0.25])?;
         let lod = fragment.constant::<Float>(&[0.0])?;
         fragment.sample_offset_lod(texture_input, sampler_input, origin, lod, [1,0])?

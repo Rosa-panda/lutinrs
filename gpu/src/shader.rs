@@ -137,6 +137,7 @@ enum Op {
     DepthSample { texture: u8, sampler: u8, uv: usize, reference: usize, level_zero: bool },
     DepthValue { texture: u8, sampler: u8, uv: usize, level_zero: bool },
     DepthGatherAverage { texture: u8, sampler: u8, uv: usize, reference: usize },
+    ColorGatherAverage {texture:u8,sampler:u8,uv:usize,component:u8},
     Uniform(u8), MatrixTransform { matrix: u8, value: usize },
     PaletteTransform { matrix: u8, index: ArrayLayer, value: usize },
     PaletteLoad { binding: u8, index: ArrayLayer },
@@ -1085,6 +1086,15 @@ impl Graph {
 
     /// Uniform average of the four base-level depth comparisons of the native 2x2 gather.
     /// Order-independent, fragment-only, with no arbitrary offsets or raw image addressing.
+    /// Fragment-only average of the four gathered texels for one checked
+    /// channel of an ordinary sampled 2D texture. Equal weights intentionally
+    /// avoid a dependency on backend-specific gather component ordering.
+    pub fn gather_color_average(&mut self,texture:Texture2d,sampler:Sampler,uv:Expr<Float2>,component:u8) -> Result<Expr<Float>,GpuError> {
+        self.validate_sample2d(texture,sampler)?;
+        if component>=4 {return Err(GpuError::InvalidDescriptor("gather channel must be 0..3"));}
+        self.push(Op::ColorGatherAverage {texture:texture.binding,sampler:sampler.binding,uv:self.get(uv)?,component})
+    }
+
     pub fn gather_depth_comparison_average(&mut self, texture: DepthTexture2d, sampler: ComparisonSampler, uv: Expr<Float2>, reference: Expr<Float>) -> Result<Expr<Float>, GpuError> {
         if texture.graph != self.id || sampler.graph != self.id
             || self.bindings[usize::from(texture.binding)] != Some(BindingKind::DepthTexture2d)
@@ -1405,7 +1415,7 @@ impl Graph {
         if self.input_interpolation.iter().any(|mode| *mode != Interpolation::Perspective) {
             return Err(GpuError::InvalidDescriptor("vertex attributes cannot specify varying interpolation"));
         }
-        if self.nodes.iter().any(|node| matches!(node.op, Op::Sample { lod: None, .. } | Op::SampleOffset2d { lod: None, .. } | Op::SampleGrad { .. } | Op::SampleBias2d { .. } | Op::ArraySample { lod: None, .. } | Op::DepthSample { .. } | Op::DepthValue { level_zero: false, .. } | Op::DepthGatherAverage { .. })) {
+        if self.nodes.iter().any(|node| matches!(node.op, Op::Sample { lod: None, .. } | Op::SampleOffset2d { lod: None, .. } | Op::SampleGrad { .. } | Op::SampleBias2d { .. } | Op::ArraySample { lod: None, .. } | Op::DepthSample { .. } | Op::DepthValue { level_zero: false, .. } | Op::DepthGatherAverage { .. } | Op::ColorGatherAverage { .. })) {
             return Err(GpuError::InvalidDescriptor("vertex shader sampling requires explicit level or bounded fetch"));
         }
         if self.nodes.iter().any(|node| matches!(node.op, Op::Derivative(..))) {
@@ -1677,6 +1687,10 @@ impl Graph {
                     if let Some((dx,dy))=grad { let gradient=if self.bindings[usize::from(texture)]==Some(BindingKind::ColorTextureCubeArray) { "gradientcube" } else {"gradient2d"}; let _=write!(source,", {gradient}(n{dx},n{dy})"); }
                     else if let Some(lod) = lod { let _ = write!(source, ", level(n{lod})"); }
                     source.push(')');
+                }
+                Op::ColorGatherAverage {texture,sampler,uv,component} => {
+                    let channel=["x","y","z","w"][usize::from(component)];
+                    let _=write!(source,"dot(t{texture}.gather(s{sampler}, n{uv}, int2(0), component::{channel}), float4(0.25f))");
                 }
                 Op::DepthGatherAverage { texture, sampler, uv, reference } => {
                     let _ = write!(source, "dot(d{texture}.gather_compare(s{sampler}, n{uv}, n{reference}), float4(0.25f))");
@@ -2173,7 +2187,7 @@ impl Graph {
         } else { None };
         let fetch_coordinate_type = if uint_lanes[1] || self.nodes.iter().any(|node| matches!(node.op, Op::Fetch2d { .. }) || matches!(node.op, Op::TextureExtent { .. }) && node.kind == ValueKind::Vec2) { Some(alloc()) } else { None };
         let fetch_coordinate3_type = if self.nodes.iter().any(|node| matches!(node.op, Op::Fetch3 { .. }) || matches!(node.op, Op::TextureExtent { .. }) && node.kind == ValueKind::Vec3) { Some(alloc()) } else { None };
-        if output.is_vertex() || has_uniform || has_query || fetch_coordinate_type.is_some() || fetch_coordinate3_type.is_some() {
+        if output.is_vertex() || has_uniform || has_query || fetch_coordinate_type.is_some() || fetch_coordinate3_type.is_some() || self.nodes.iter().any(|node|matches!(node.op,Op::ColorGatherAverage{..})) {
             inst(&mut globals, 21, &[UINT, 32, 0]);
             inst(&mut globals, 43, &[UINT, ZERO, 0]);
         }
@@ -2650,6 +2664,17 @@ impl Graph {
                     if let Some((dx,dy))=grad { inst(&mut body,88,&[ty,value,combined,coordinate,4,id(dx),id(dy)]); }
                     else if let Some(lod) = lod { inst(&mut body, 88, &[ty, value, combined, coordinate, 2, id(lod)]); }
                     else { inst(&mut body, 87, &[ty, value, combined, coordinate]); }
+                }
+                Op::ColorGatherAverage {texture,sampler,uv,component} => {
+                    let image=alloc();let sample=alloc();let combined=alloc();let result=alloc();let channel=alloc();let weight=alloc();let weights=alloc();
+                    inst(&mut globals,43,&[UINT,channel,u32::from(component)]);
+                    inst(&mut globals,43,&[1,weight,0.25f32.to_bits()]);
+                    inst(&mut globals,44,&[4,weights,weight,weight,weight,weight]);
+                    inst(&mut body,61,&[image_type,image,resource_vars[usize::from(texture)]]);
+                    inst(&mut body,61,&[sampler_type,sample,resource_vars[usize::from(sampler)]]);
+                    inst(&mut body,86,&[sampled_type,combined,image,sample]);
+                    inst(&mut body,96,&[4,result,combined,id(uv),channel]);
+                    inst(&mut body,148,&[1,value,result,weights]);
                 }
                 Op::DepthGatherAverage { texture, sampler, uv, reference } => {
                     let image = alloc(); let sample = alloc(); let combined = alloc(); let result = alloc();
