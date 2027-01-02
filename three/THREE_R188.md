@@ -161,3 +161,7 @@ Raycaster now exposes intersect_object/intersect_objects recursive choice, mater
 ### Instance matrix and color authoring
 
 `InstancedMesh` exposes bounded count, matrix and linear RGB getters/setters, and local bounds. CPU preview multiplies authored instance RGB by material base color; GLB export shares geometry accessors across colored material variants. It expands instances into ordinary nodes rather than requiring `EXT_mesh_gpu_instancing`; import retains node visuals but does not automatically regroup into an InstancedMesh. This is implementation source awaiting local validation.
+
+### Sheen CPU material path
+
+CPU PBR now admits sheen, sheen color and sheen roughness maps (RGB / alpha respectively), uses a Charlie microfacet distribution with Neubelt visibility for direct lighting, and a bounded hemisphere quadrature for approximate indirect energy compensation. The r188 reference is [`lights_physical_pars_fragment.glsl.js`](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/renderers/shaders/ShaderChunk/lights_physical_pars_fragment.glsl.js). This is not a GPU LUT match; zero-sheen materials do not run the integral. Transmission, anisotropy and iridescence remain explicit CPU gaps. No cloud verification.

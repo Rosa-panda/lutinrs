@@ -147,6 +147,7 @@ struct Triangle {
     physical:crate::PhysicalParameters,
     clearcoat_map:Option<std::sync::Arc<crate::Texture>>,clearcoat_roughness_map:Option<std::sync::Arc<crate::Texture>>,clearcoat_normal_map:Option<std::sync::Arc<crate::Texture>>,
     specular_intensity_map:Option<std::sync::Arc<crate::Texture>>,specular_color_map:Option<std::sync::Arc<crate::Texture>>,
+    sheen_color_map:Option<std::sync::Arc<crate::Texture>>,sheen_roughness_map:Option<std::sync::Arc<crate::Texture>>,
     alpha_test: f32,
     tone_mapped: bool,
     fog: bool,
@@ -168,9 +169,9 @@ fn collect_mesh(
 ) -> Result<(), StudioError> {
     g.validate()?;
     if !mat.options.visible {return Ok(());}
-    let mut unsupported=mat.maps.clone();unsupported.map=None;unsupported.alpha_map=None;unsupported.roughness_map=None;unsupported.metalness_map=None;unsupported.normal_map=None;unsupported.ao_map=None;unsupported.emissive_map=None;unsupported.clearcoat_map=None;unsupported.clearcoat_roughness_map=None;unsupported.clearcoat_normal_map=None;unsupported.specular_intensity_map=None;unsupported.specular_color_map=None;
+    let mut unsupported=mat.maps.clone();unsupported.map=None;unsupported.alpha_map=None;unsupported.roughness_map=None;unsupported.metalness_map=None;unsupported.normal_map=None;unsupported.ao_map=None;unsupported.emissive_map=None;unsupported.clearcoat_map=None;unsupported.clearcoat_roughness_map=None;unsupported.clearcoat_normal_map=None;unsupported.specular_intensity_map=None;unsupported.specular_color_map=None;unsupported.sheen_color_map=None;unsupported.sheen_roughness_map=None;
     mat.physical.validate().map_err(|_|StudioError::InvalidScene)?;
-    let def=crate::PhysicalParameters::default();let mut remaining=mat.physical;remaining.ior=def.ior;remaining.specular_intensity=def.specular_intensity;remaining.specular_color=def.specular_color;
+    let def=crate::PhysicalParameters::default();let mut remaining=mat.physical;remaining.ior=def.ior;remaining.specular_intensity=def.specular_intensity;remaining.specular_color=def.specular_color;remaining.sheen=def.sheen;remaining.sheen_color=def.sheen_color;remaining.sheen_roughness=def.sheen_roughness;
     if unsupported.has_any()||remaining!=def||mat.options.wireframe||mat.options.alpha_hash||mat.options.stencil_write||!mat.options.clipping_planes.is_empty()||mat.options.blending!=crate::Blending::Normal||!mat.options.depth_test||!mat.options.depth_write||!mat.options.color_write||mat.options.depth_func!=crate::DepthFunction::LessEqual||mat.options.polygon_offset||mat.options.premultiplied_alpha{return Err(StudioError::UnsupportedMaterial);}
     if mat.maps.has_any()&&g.uvs.is_empty(){return Err(StudioError::UnsupportedMaterial);}
     if mat.maps.standard_channels().any(|channel|channel!=0){return Err(StudioError::UnsupportedFeature("legacy mesh nonzero UV channel"));}
@@ -292,7 +293,7 @@ fn collect_mesh(
             model, map:mat.maps.map.clone(), alpha_map:mat.maps.alpha_map.clone(),
             roughness_map:mat.maps.roughness_map.clone(),metalness_map:mat.maps.metalness_map.clone(),normal_map:mat.maps.normal_map.clone(),ao_map:mat.maps.ao_map.clone(),emissive_map:mat.maps.emissive_map.clone(),tangent_basis,
             normal_scale:mat.normal_scale,clearcoat_normal_scale:mat.clearcoat_normal_scale,ao_map_intensity:mat.ao_map_intensity,physical:mat.physical,
-            clearcoat_map:mat.maps.clearcoat_map.clone(),clearcoat_roughness_map:mat.maps.clearcoat_roughness_map.clone(),clearcoat_normal_map:mat.maps.clearcoat_normal_map.clone(),specular_intensity_map:mat.maps.specular_intensity_map.clone(),specular_color_map:mat.maps.specular_color_map.clone(),
+            clearcoat_map:mat.maps.clearcoat_map.clone(),clearcoat_roughness_map:mat.maps.clearcoat_roughness_map.clone(),clearcoat_normal_map:mat.maps.clearcoat_normal_map.clone(),specular_intensity_map:mat.maps.specular_intensity_map.clone(),specular_color_map:mat.maps.specular_color_map.clone(),sheen_color_map:mat.maps.sheen_color_map.clone(),sheen_roughness_map:mat.maps.sheen_roughness_map.clone(),
             alpha_test:mat.options.alpha_test, tone_mapped:mat.options.tone_mapped, fog:mat.options.fog, cast_shadow, receive_shadow,
         });
     }
@@ -702,6 +703,7 @@ struct SurfaceLighting {
     direct_grazing: [f32; 3],
     coat_specular: [f32; 3],
     coat_transmit: f32,
+    sheen_direct:[f32;3],sheen_color:[f32;3],sheen_albedo:f32,
     lambert: [f32;3],
     phong: [f32;3],
     toon: [f32;3],
@@ -716,6 +718,7 @@ impl SurfaceLighting {
             direct_grazing: [0.0; 3],
             coat_specular: [0.0; 3],
             coat_transmit,
+            sheen_direct:[0.0;3],sheen_color:[0.0;3],sheen_albedo:0.0,
             lambert:[0.0;3],phong:[0.0;3],toon:[0.0;3],
         }
     }
@@ -799,7 +802,7 @@ fn environment_lobe(texture:&crate::Texture,rotation:crate::Quaternion,direction
     }Ok(sum)
 }
 #[derive(Clone,Copy)]
-struct ShadingMaps{normal:Vector3,geometric_normal:Vector3,roughness:f32,metalness:f32,emissive:Color,ao:f32,coat_normal:Vector3,clearcoat:f32,clearcoat_roughness:f32,dielectric_f0:[f32;3],specular_intensity:f32}
+struct ShadingMaps{normal:Vector3,geometric_normal:Vector3,roughness:f32,metalness:f32,emissive:Color,ao:f32,coat_normal:Vector3,clearcoat:f32,clearcoat_roughness:f32,dielectric_f0:[f32;3],specular_intensity:f32,sheen_color:[f32;3],sheen_roughness:f32}
 fn shading_maps(tri:&Triangle,uv:crate::Vector2,geometric_normal:Vector3)->Result<ShadingMaps,StudioError>{
     let sample=|m:&crate::Texture|m.sample(uv,m.mag_filter).map_err(|_|StudioError::UnsupportedMaterial);
     let roughness=tri.roughness*if let Some(m)=&tri.roughness_map{sample(m)?[1].clamp(0.0,1.0)}else{1.0};
@@ -823,7 +826,35 @@ fn shading_maps(tri:&Triangle,uv:crate::Vector2,geometric_normal:Vector3)->Resul
     let ior=tri.physical.ior;let f0=if ior==1.5{0.04}else{((ior-1.0)/(ior+1.0)).powi(2)};
     let specular=tri.physical.specular_color.to_array();
     let dielectric_f0=std::array::from_fn(|i|(f0*specular[i]*texture[i]).clamp(0.0,1.0)*specular_intensity);
-    Ok(ShadingMaps{normal,geometric_normal,roughness,metalness,emissive,ao,coat_normal,clearcoat,clearcoat_roughness,dielectric_f0,specular_intensity})
+    let sheen_map=if let Some(m)=&tri.sheen_color_map{sample(m)?}else{[1.0;4]};
+    let authored=tri.physical.sheen_color.to_array();
+    let sheen_color=std::array::from_fn(|i|(authored[i]*sheen_map[i]*tri.physical.sheen).clamp(0.0,1.0));
+    let sheen_roughness=(tri.physical.sheen_roughness*if let Some(m)=&tri.sheen_roughness_map{sample(m)?[3]}else{1.0}).clamp(0.07,1.0);
+    Ok(ShadingMaps{normal,geometric_normal,roughness,metalness,emissive,ao,coat_normal,clearcoat,clearcoat_roughness,dielectric_f0,specular_intensity,sheen_color,sheen_roughness})
+}
+// Charlie microfacet distribution and Neubelt visibility (r188 physical
+// material convention). Indirect sheen uses a bounded numerical hemisphere
+// integral rather than a GPU preconvolved LUT/curve fit.
+fn sheen_brdf(normal:Vector3,view:Vector3,light:Vector3,roughness:f32)->f32{
+    let nv=normal.dot(view).clamp(0.0,1.0);let nl=normal.dot(light).clamp(0.0,1.0);
+    if nv<=0.0||nl<=0.0{return 0.0;}
+    let half=(view+light).normalized();if half==Vector3::ZERO{return 0.0;}
+    let nh=normal.dot(half).clamp(0.0,1.0);
+    let alpha=roughness.max(0.07).powi(2);let inv=1.0/alpha;
+    let distribution=(2.0+inv)*(1.0-nh*nh).max(0.0).powf(inv*0.5)/(2.0*std::f32::consts::PI);
+    distribution/(4.0*(nl+nv-nl*nv).max(1e-6))
+}
+fn sheen_hemisphere(normal:Vector3,view:Vector3,roughness:f32)->f32{
+    let tangent=if normal.y.abs()<0.9{normal.cross(Vector3::Y)}else{normal.cross(Vector3::X)}.normalized();
+    let bitangent=normal.cross(tangent);let mut sum=0.0;
+    // Midpoint quadrature in cos(theta) and azimuth.
+    for y in 0..4 {let z=(y as f32+0.5)/4.0;let r=(1.0-z*z).sqrt();
+        for x in 0..8 {let az=(x as f32+0.5)*std::f32::consts::TAU/8.0;
+            let light=normal*z+tangent*(r*az.cos())+bitangent*(r*az.sin());
+            sum+=sheen_brdf(normal,view,light,roughness)*z;
+        }
+    }
+    (sum*std::f32::consts::TAU/32.0).clamp(0.0,1.0)
 }
 fn surface_lighting(
     normal: Vector3,
@@ -858,6 +889,8 @@ fn surface_lighting(
         env.reflected=environment_lobe(texture,rotation,reflection,roughness*roughness*2.0)?;
     }
     let mut out = SurfaceLighting::new(env, coat_transmit);
+    out.sheen_color=maps.sheen_color;
+    if maps.sheen_color.iter().any(|&v|v>0.0){out.sheen_albedo=sheen_hemisphere(normal,view,maps.sheen_roughness);}
     if let Some((texture,rotation))=environment{if maps.clearcoat>0.0{
         let coat=environment_lobe(texture,rotation,coat_reflection,maps.clearcoat_roughness*maps.clearcoat_roughness*2.0)?;
         for (i,r) in coat.into_iter().enumerate(){out.coat_specular[i]+=(0.04+0.96*coat_grazing)*r*maps.clearcoat;}
@@ -870,6 +903,10 @@ fn surface_lighting(
         out.direct(terms, coat, color, maps.clearcoat);
         let nl=normal.dot(direction).max(0.0);
         let diffuse=nl*intensity/std::f32::consts::PI;
+        if maps.sheen_color.iter().any(|&v|v>0.0){
+            let value=sheen_brdf(normal,view,direction,maps.sheen_roughness)*nl*intensity;
+            for (i,c)in color.to_array().into_iter().enumerate(){out.sheen_direct[i]+=value*c*maps.sheen_color[i];}
+        }
         let spec=if let StudioModel::Phong{shininess,..}=tri.model{normal.dot((direction+view).normalized()).max(0.0).powf(shininess)*diffuse}else{0.0};
         let toon=if let StudioModel::Toon{steps}=tri.model{let q=f32::from(steps);(nl*q).floor()/q*intensity/std::f32::consts::PI}else{0.0};
         for (i,c) in color.to_array().into_iter().enumerate(){out.lambert[i]+=diffuse*c;out.phong[i]+=spec*c;out.toon[i]+=toon*c;}
@@ -986,7 +1023,9 @@ fn shade_channel(
     radiance += base * (1.0 - metal) * (1.0 - f0) * lighting.direct_diffuse[channel]
         + f0 * lighting.direct_f0[channel]
         + lighting.direct_grazing[channel]*f90;
-    let radiance = radiance * lighting.coat_transmit
+    let sheen_energy=1.0-lighting.sheen_color.into_iter().fold(0.0,f32::max)*lighting.sheen_albedo;
+    let sheen_indirect=lighting.sheen_color[channel]*lighting.sheen_albedo*env.diffuse[channel];
+    let radiance = (radiance * sheen_energy + sheen_indirect + lighting.sheen_direct[channel]) * lighting.coat_transmit
         + lighting.coat_specular[channel]
         + emissive.max(0.0);
     if tone_mapped {1.0 - 0.8 / (0.8 + radiance)} else {radiance.clamp(0.0,1.0)}
