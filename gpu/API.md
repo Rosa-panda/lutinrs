@@ -483,3 +483,5 @@ RGBA8 SNORM also supports native typed storage-image map/zip and explicit format
 `compute_scalar_image_map` / `compute_scalar_image_zip_map` add actual typed R32Float storage images (SPIR-V format3 Shader baseline). Graph inputs/output are Float, reads explicitly extract only red and stores construct a native vec4 with unused components zero; no undefined missing-channel assumptions. Useful for ordinary height/mask graphics data. Vec4 map APIs reject R32Float and remain separately typed.
 
 `storage_image --scalar` checks dependent signed scalar multiplication from two owned R32Float input images.
+
+- Typed scalar maps can now convert or combine exact R8/R16 UNORM/SNORM, R16Float and R32Float source textures using `compute_scalar_image_map_convert` and `compute_scalar_image_zip_map_formats`. RGBA16 UNORM/SNORM is admitted by the four-channel graph. Vulkan emits StorageImageExtendedFormats only for these exact formats; native format and allocation checks still apply. Writes clamp to the destination range and reject mismatched channel counts before native work. Platform compile/runtime validation for this addition remains pending.

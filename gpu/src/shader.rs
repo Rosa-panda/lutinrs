@@ -1905,7 +1905,7 @@ impl Graph {
     pub fn compute_image_zip_map_formats(&self,output:Expr<Float4>,sources:[crate::TextureFormat;2],destination:crate::TextureFormat) -> Result<ComputeImageMapShader,GpuError> { self.compute_image_map_inner(output,2,sources[0],destination,Some(sources[1])) }
 
     fn compute_image_map_inner(&self,output:Expr<Float4>,source_count:u8,source_format:crate::TextureFormat,format:crate::TextureFormat,second_format:Option<crate::TextureFormat>)->Result<ComputeImageMapShader,GpuError>{
-        if [Some(source_format),Some(format),second_format].into_iter().flatten().any(|format|format==crate::TextureFormat::R32Float){return Err(GpuError::InvalidDescriptor("use scalar image map for R32Float"));}
+        if [Some(source_format),Some(format),second_format].into_iter().flatten().any(|format|format.storage_channels()!=4){return Err(GpuError::InvalidDescriptor("RGBA image maps require four-channel storage formats"));}
         self.compute_image_inner(self.get(output)?,source_count,source_format,format,second_format,false)
     }
 
@@ -1918,17 +1918,27 @@ impl Graph {
         self.compute_image_inner(self.get(output)?,2,crate::TextureFormat::R32Float,crate::TextureFormat::R32Float,Some(crate::TextureFormat::R32Float),true)
     }
 
+    /// Same-coordinate scalar image conversion or two-source combination.
+    pub fn compute_scalar_image_map_convert(&self,output:Expr<Float>,source:crate::TextureFormat,destination:crate::TextureFormat)->Result<ComputeImageMapShader,GpuError>{
+        self.compute_image_inner(self.get(output)?,1,source,destination,None,true)
+    }
+    pub fn compute_scalar_image_zip_map_formats(&self,output:Expr<Float>,sources:[crate::TextureFormat;2],destination:crate::TextureFormat)->Result<ComputeImageMapShader,GpuError>{
+        self.compute_image_inner(self.get(output)?,2,sources[0],destination,Some(sources[1]),true)
+    }
+
     fn compute_image_inner(&self,output:usize,source_count:u8,source_format:crate::TextureFormat,format:crate::TextureFormat,second_format:Option<crate::TextureFormat>,scalar:bool)->Result<ComputeImageMapShader,GpuError>{
-        let image_code=|format| match format { crate::TextureFormat::Rgba8Unorm=>Ok(4),crate::TextureFormat::Rgba8Snorm=>Ok(5),crate::TextureFormat::Rgba16Float=>Ok(2),crate::TextureFormat::Rgba32Float=>Ok(1),crate::TextureFormat::R32Float=>Ok(3),_=>Err(GpuError::InvalidDescriptor("unsupported typed RGBA source format")) };
+        let channels=if scalar {1}else{4};
+        if [Some(source_format),Some(format),second_format].into_iter().flatten().any(|format|format.storage_channels()!=channels){return Err(GpuError::InvalidDescriptor("image format does not match graph channel count"));}
+        let image_code=|format| match format { crate::TextureFormat::Rgba8Unorm=>Ok(4),crate::TextureFormat::Rgba8Snorm=>Ok(5),crate::TextureFormat::Rgba16Float=>Ok(2),crate::TextureFormat::Rgba32Float=>Ok(1),crate::TextureFormat::R32Float=>Ok(3),crate::TextureFormat::R16Float=>Ok(9),crate::TextureFormat::Rgba16Unorm=>Ok(10),crate::TextureFormat::R16Unorm=>Ok(14),crate::TextureFormat::R8Unorm=>Ok(15),crate::TextureFormat::Rgba16Snorm=>Ok(16),crate::TextureFormat::R16Snorm=>Ok(19),crate::TextureFormat::R8Snorm=>Ok(20),_=>Err(GpuError::InvalidDescriptor("unsupported typed source format")) };
         let source_image_format=image_code(source_format)?;
         let second_image_format=second_format.map(image_code).transpose()?;
-        let (image_format,minimum,maximum,min_literal,max_literal)=match format {
-            crate::TextureFormat::Rgba8Unorm => (4,0.0,1.0,"0.0f","1.0f"),
-            crate::TextureFormat::Rgba8Snorm => (5,-1.0,1.0,"-1.0f","1.0f"),
-            crate::TextureFormat::Rgba16Float => (2,-65504.0,65504.0,"-65504.0f","65504.0f"),
-            crate::TextureFormat::Rgba32Float => (1,-f32::MAX,f32::MAX,"-3.402823466e38f","3.402823466e38f"),
-            crate::TextureFormat::R32Float => (3,-f32::MAX,f32::MAX,"-3.402823466e38f","3.402823466e38f"),
-            _ => return Err(GpuError::InvalidDescriptor("unsupported typed RGBA storage image format")),
+        let image_format=image_code(format)?;
+        let (minimum,maximum,min_literal,max_literal)=match format {
+            crate::TextureFormat::Rgba8Unorm | crate::TextureFormat::Rgba16Unorm | crate::TextureFormat::R8Unorm | crate::TextureFormat::R16Unorm => (0.0,1.0,"0.0f","1.0f"),
+            crate::TextureFormat::Rgba8Snorm | crate::TextureFormat::Rgba16Snorm | crate::TextureFormat::R8Snorm | crate::TextureFormat::R16Snorm => (-1.0,1.0,"-1.0f","1.0f"),
+            crate::TextureFormat::Rgba16Float | crate::TextureFormat::R16Float => (-65504.0,65504.0,"-65504.0f","65504.0f"),
+            crate::TextureFormat::Rgba32Float | crate::TextureFormat::R32Float => (-f32::MAX,f32::MAX,"-3.402823466e38f","3.402823466e38f"),
+            _ => return Err(GpuError::InvalidDescriptor("unsupported typed storage image format")),
         };
         self.validate_fragment_inputs()?;
         let expected=if scalar {ValueKind::Scalar}else{ValueKind::Vec4};
@@ -2016,6 +2026,7 @@ impl Graph {
         };
         let mut words = vec![0x0723_0203, 0x0001_0000, 0, next, 0];
         inst(&mut words, 17, &[1]); inst(&mut words, 17, &[50]); // Shader + ImageQuery
+        if image_formats.into_iter().chain(second_format).any(|code|code>=6) { inst(&mut words,17,&[49]); } // StorageImageExtendedFormats (exact device format support checked)
         let mut import = vec![EXT]; import.extend(string_words("GLSL.std.450")); inst(&mut words, 11, &import);
         inst(&mut words, 14, &[0, 1]);
         let mut entry = vec![5, MAIN]; entry.extend(string_words("gpu_compute")); entry.push(GID);
