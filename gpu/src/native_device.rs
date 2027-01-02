@@ -314,6 +314,13 @@ pub struct ImageRead<'a> { pub region: crate::image::ImageRegion, pub output: &'
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ImageCopyRegion { pub source: crate::image::ImageRegion, pub destination: crate::image::ImageRegion }
 
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum TextureImageCopyDirection {TextureToImage,ImageToTexture}
+#[derive(Clone,Copy)]
+pub struct TextureImageCopy<'a> {pub texture:&'a NativeTexture,pub texture_mip:u32,pub image:&'a NativeImage,pub image_mip:u32,pub layer:u32,pub direction:TextureImageCopyDirection}
+#[cfg(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows"))]
+pub(crate) struct PreparedTextureImageCopy<'a,T,I> {pub texture:&'a T,pub texture_mip:u32,pub image:&'a I,pub image_mip:u32,pub layer:u32,pub extent:crate::Extent2d,pub to_image:bool}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BufferCopyRegion { pub source_offset: u64, pub destination_offset: u64, pub size: u64 }
 
@@ -1527,32 +1534,45 @@ impl NativeDevice {
     /// Transfer a complete rendered/processed 2D color mip into an exact-format
     /// array layer or cube face, directly on the GPU with no host staging.
     pub fn copy_texture_to_image(&self,texture:&NativeTexture,texture_mip:u32,image:&NativeImage,image_mip:u32,layer:u32)->Result<(),GpuError>{
-        self.copy_texture_image_inner(texture,texture_mip,image,image_mip,layer,true)
+        self.copy_texture_image_batch(&[TextureImageCopy{texture,texture_mip,image,image_mip,layer,direction:TextureImageCopyDirection::TextureToImage}])
     }
     /// Reverse native transfer: a sampled shaped layer into a 2D target.
     pub fn copy_image_to_texture(&self,image:&NativeImage,image_mip:u32,layer:u32,texture:&NativeTexture,texture_mip:u32)->Result<(),GpuError>{
-        self.copy_texture_image_inner(texture,texture_mip,image,image_mip,layer,false)
+        self.copy_texture_image_batch(&[TextureImageCopy{texture,texture_mip,image,image_mip,layer,direction:TextureImageCopyDirection::ImageToTexture}])
     }
-    fn copy_texture_image_inner(&self,texture:&NativeTexture,texture_mip:u32,image:&NativeImage,image_mip:u32,layer:u32,to_image:bool)->Result<(),GpuError>{
+    /// 1..64 independent 2D target/array layer transfers, one submission.
+    /// Every texture mip and shaped image subresource must be unique.
+    pub fn copy_texture_image_batch(&self,copies:&[TextureImageCopy<'_>])->Result<(),GpuError>{
         use crate::image::{ImageShape,ImageUsage};
-        self.require_backend(texture.backend)?;self.require_backend(image.backend)?;
-        let tex=texture.descriptor;let img=image.descriptor;
-        if !matches!(img.shape(),ImageShape::D2{..}|ImageShape::Cube{..}) || img.format().color_texture_format()!=Some(tex.format()) || tex.samples()!=1 || texture_mip>=tex.mip_levels() || image_mip>=img.mips() {
-            return Err(GpuError::InvalidDescriptor("texture/image copy requires exact color format and single-sample 2D layer"));
+        if copies.is_empty()||copies.len()>64{return Err(GpuError::InvalidDescriptor("texture/image batch requires 1..64 copies"));}
+        let mut accepted_textures:Vec<(&NativeTexture,u32)>=Vec::with_capacity(copies.len());
+        let mut accepted_images:Vec<(&NativeImage,usize)>=Vec::with_capacity(copies.len());
+        let mut extents=Vec::with_capacity(copies.len());
+        for &TextureImageCopy{texture,texture_mip,image,image_mip,layer,direction} in copies {
+            let to_image=direction==TextureImageCopyDirection::TextureToImage;
+            self.require_backend(texture.backend)?;self.require_backend(image.backend)?;
+            let tex=texture.descriptor;let img=image.descriptor;
+            if !matches!(img.shape(),ImageShape::D2{..}|ImageShape::Cube{..}) || img.format().color_texture_format()!=Some(tex.format()) || tex.samples()!=1 || texture_mip>=tex.mip_levels() || image_mip>=img.mips() {
+                return Err(GpuError::InvalidDescriptor("texture/image copy requires exact color format and single-sample 2D layer"));
+            }
+            let tex_usage=if to_image {TextureUsage::COPY_SOURCE}else{TextureUsage::COPY_DESTINATION};
+            let img_usage=if to_image {ImageUsage::COPY_DESTINATION}else{ImageUsage::COPY_SOURCE};
+            if !tex.usage().contains(tex_usage)||!img.usage().contains(img_usage){return Err(GpuError::InvalidDescriptor("texture/image transfer usage missing"));}
+            let index=img.subresource_index(image_mip,layer)?;
+            let extent=tex.extent().mip(texture_mip)?;let other_extent=img.extent().mip(image_mip)?;
+            if extent.width()!=other_extent.width()||extent.height()!=other_extent.height()||other_extent.depth()!=1 || !to_image&&!image.initialized[index].get(){return Err(GpuError::InvalidDescriptor("texture/image transfer requires matching full extents and initialized source"));}
+            if accepted_textures.iter().any(|(prior,mip)|same_native_texture(texture,prior)&&texture_mip==*mip) || accepted_images.iter().any(|(prior,slot)|Rc::ptr_eq(&image.initialized,&prior.initialized)&&index==*slot){return Err(GpuError::InvalidDescriptor("texture/image batch repeats a subresource"));}
+            accepted_textures.push((texture,texture_mip));accepted_images.push((image,index));extents.push(extent);
         }
-        let tex_usage=if to_image {TextureUsage::COPY_SOURCE}else{TextureUsage::COPY_DESTINATION};
-        let img_usage=if to_image {ImageUsage::COPY_DESTINATION}else{ImageUsage::COPY_SOURCE};
-        if !tex.usage().contains(tex_usage)||!img.usage().contains(img_usage){return Err(GpuError::InvalidDescriptor("texture/image transfer usage missing"));}
-        let index=img.subresource_index(image_mip,layer)?;
-        let extent=tex.extent().mip(texture_mip)?;let other_extent=img.extent().mip(image_mip)?;
-        if extent.width()!=other_extent.width()||extent.height()!=other_extent.height()||other_extent.depth()!=1 || !to_image&&!image.initialized[index].get(){return Err(GpuError::InvalidDescriptor("texture/image transfer requires matching full extents and initialized source"));}
         #[cfg(any(target_os="macos",target_os="ios"))]
-        let result=self.metal.copy_texture_shaped(&texture.metal,texture_mip,&image.metal,image_mip,layer,extent,to_image);
+        let result=self.metal.copy_texture_shaped_batch(&copies.iter().zip(extents).map(|(c,extent)|PreparedTextureImageCopy{texture:&c.texture.metal,texture_mip:c.texture_mip,image:&c.image.metal,image_mip:c.image_mip,layer:c.layer,extent,to_image:c.direction==TextureImageCopyDirection::TextureToImage}).collect::<Vec<_>>());
         #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
-        let result=self.vulkan.copy_texture_shaped(&texture.vulkan,texture_mip,&image.vulkan,image_mip,layer,extent,to_image);
+        let result=self.vulkan.copy_texture_shaped_batch(&copies.iter().zip(extents).map(|(c,extent)|PreparedTextureImageCopy{texture:&c.texture.vulkan,texture_mip:c.texture_mip,image:&c.image.vulkan,image_mip:c.image_mip,layer:c.layer,extent,to_image:c.direction==TextureImageCopyDirection::TextureToImage}).collect::<Vec<_>>());
         #[cfg(not(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows")))]
-        let result=Err(GpuError::NotImplemented(self.backend));
-        if to_image || result.is_err(){image.initialized[index].set(result.is_ok());}
+        let result={let _=extents;Err(GpuError::NotImplemented(self.backend))};
+        for (copy,(image,index)) in copies.iter().zip(accepted_images){
+            if copy.direction==TextureImageCopyDirection::TextureToImage || result.is_err(){image.initialized[index].set(result.is_ok());}
+        }
         result
     }
 

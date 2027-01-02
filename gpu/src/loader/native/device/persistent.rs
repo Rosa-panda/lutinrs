@@ -375,28 +375,36 @@ impl PersistentDevice {
         completed
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn copy_texture_shaped(&self,texture:&Rc<PersistentTexture>,texture_mip:u32,image:&Rc<ShapedImage>,image_mip:u32,layer:u32,extent:crate::Extent2d,to_image:bool)->Result<(),GpuError>{
-        self.texture_owner(texture)?;
-        if !Rc::ptr_eq(&self.0,&image.context){return Err(GpuError::InvalidDescriptor("foreign shaped image"));}
-        let (tex_next,img_next)=if to_image {(TRANSFER_SRC,TRANSFER_DST)}else{(TRANSFER_DST,TRANSFER_SRC)};
-        let (tex_index,tex_stage,tex_barrier)=texture.transition(texture_mip,tex_next)?;
-        let (img_index,img_stage,img_barrier,_)=image.transfer_state(image_mip,layer,img_next)?;
-        let (source,destination,src_layers,dst_layers)=if to_image {(tex_barrier.image,img_barrier.image,[1,texture_mip,0,1],[1,image_mip,layer,1])}else{(img_barrier.image,tex_barrier.image,[1,image_mip,layer,1],[1,texture_mip,0,1])};
-        let region=ImageCopy{src_layers,src_offset:[0;3],dst_layers,dst_offset:[0;3],extent:[extent.width(),extent.height(),1]};
+    pub(crate) fn copy_texture_shaped_batch(&self,copies:&[crate::native_device::PreparedTextureImageCopy<'_,Rc<PersistentTexture>,Rc<ShapedImage>>])->Result<(),GpuError>{
+        let mut prepared=Vec::with_capacity(copies.len());
+        for copy in copies {
+            let texture=copy.texture;let image=copy.image;
+            self.texture_owner(texture)?;
+            if !Rc::ptr_eq(&self.0,&image.context){return Err(GpuError::InvalidDescriptor("foreign shaped image"));}
+            let (tex_next,img_next)=if copy.to_image {(TRANSFER_SRC,TRANSFER_DST)}else{(TRANSFER_DST,TRANSFER_SRC)};
+            let (tex_index,tex_stage,tex_barrier)=texture.transition(copy.texture_mip,tex_next)?;
+            let (img_index,img_stage,img_barrier,_)=image.transfer_state(copy.image_mip,copy.layer,img_next)?;
+            let (source,destination,src_layers,dst_layers)=if copy.to_image {(tex_barrier.image,img_barrier.image,[1,copy.texture_mip,0,1],[1,copy.image_mip,copy.layer,1])}else{(img_barrier.image,tex_barrier.image,[1,copy.image_mip,copy.layer,1],[1,copy.texture_mip,0,1])};
+            let region=ImageCopy{src_layers,src_offset:[0;3],dst_layers,dst_offset:[0;3],extent:[copy.extent.width(),copy.extent.height(),1]};
+            prepared.push((tex_index,tex_stage,tex_barrier,tex_next,img_index,img_stage,img_barrier,img_next,source,destination,region));
+        }
         let library=&self.0.library;
         let copy=direct_command!(library,c"vkCmdCopyImage","vkCmdCopyImage",CopyImage);
         let barrier=direct_command!(library,c"vkCmdPipelineBarrier","vkCmdPipelineBarrier",PipelineBarrier);
         let session=CommandSession::begin(&self.0)?;
-        // SAFETY: both native owners live until completion; exact full extents,
-        // matching formats, distinct allocations and directed transfer layouts.
-        unsafe{
-            barrier(session.command,tex_stage,TRANSFER_STAGE,0,0,ptr::null(),0,ptr::null(),1,(&tex_barrier as *const ImageBarrier).cast());
-            barrier(session.command,img_stage,TRANSFER_STAGE,0,0,ptr::null(),0,ptr::null(),1,(&img_barrier as *const ImageBarrier).cast());
-            copy(session.command,source,TRANSFER_SRC,destination,TRANSFER_DST,1,&region);
+        for (_,tex_stage,tex_barrier,_,_,img_stage,img_barrier,_,source,destination,region) in &prepared {
+            // SAFETY: all owner, exact format, full extent, distinct subresource
+            // and directed layout checks completed before native recording.
+            unsafe{
+                barrier(session.command,*tex_stage,TRANSFER_STAGE,0,0,ptr::null(),0,ptr::null(),1,(tex_barrier as *const ImageBarrier).cast());
+                barrier(session.command,*img_stage,TRANSFER_STAGE,0,0,ptr::null(),0,ptr::null(),1,(img_barrier as *const ImageBarrier).cast());
+                copy(session.command,*source,TRANSFER_SRC,*destination,TRANSFER_DST,1,region);
+            }
         }
-        let completed=session.finish(&self.0,||{std::mem::forget(Rc::clone(texture));std::mem::forget(Rc::clone(image));std::mem::forget(Rc::clone(&self.0));});
-        texture.set_layout(tex_index,if completed.is_ok(){tex_next}else{UNKNOWN});image.layouts[img_index].set(if completed.is_ok(){img_next}else{UNKNOWN});
+        let completed=session.finish(&self.0,||{for copy in copies{std::mem::forget(Rc::clone(copy.texture));std::mem::forget(Rc::clone(copy.image));}std::mem::forget(Rc::clone(&self.0));});
+        for (copy,(tex_index,_,_,tex_next,img_index,_,_,img_next,..)) in copies.iter().zip(prepared){
+            copy.texture.set_layout(tex_index,if completed.is_ok(){tex_next}else{UNKNOWN});copy.image.layouts[img_index].set(if completed.is_ok(){img_next}else{UNKNOWN});
+        }
         completed
     }
 
