@@ -43,6 +43,8 @@ mod scene;
 mod sdf;
 mod shape;
 mod studio;
+mod svg;
+mod svg_path_data;
 mod spatial;
 mod textures;
 mod tga;
@@ -96,6 +98,7 @@ pub use tga::{TGALoader,TgaError};
 pub use textures::{CanvasTexture, CompressedArrayTexture, CompressedCubeTexture, CompressedMip, CompressedTexture, CubeDepthTexture, CubeTexture, Data3DTexture, DataArrayTexture, DataTexture, DepthTexture, ExternalTexture, ExternalTextureKind, FramebufferTexture, HTMLTexture, PixelFormat, Source, SourceData, TexelData, Texture, TextureError, TextureFilter, TextureImage, TextureMipChain,TextureMipKind, TextureMapping, TextureSource, VideoFrameTexture, VideoTexture, Wrapping};
 pub use utils::{UtilsError,DataUtils,ShapeUtils,PixelChannels,ImageUtils,TextureFit,TextureLayout,TextureUtils,LoaderUtils};
 pub use spatial::{TriangleBvh,SpatialHit};
+pub use svg::{SVGLoader,SvgError,SvgDocument,SvgPath,SvgFillRule,SvgFilledShape};
 pub use studio::{
     inspect_studio, render_camera, render_four_views, render_four_views_with_settings, render_studio,
     render_studio_with_settings, StudioError, StudioImage, StudioReport, StudioSettings,

@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 344,
+  "count": 350,
   "examples": [
     {
       "name": "model",
@@ -1319,6 +1319,66 @@
       "validation": "local_validation_required"
     },
     {
+      "name": "SvgDocument",
+      "rust_path": "lutinrs_three::SvgDocument",
+      "category": "local SVG modeling",
+      "source_path": "src/svg.rs",
+      "source_line": 20,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "SvgError",
+      "rust_path": "lutinrs_three::SvgError",
+      "category": "local SVG modeling",
+      "source_path": "src/svg.rs",
+      "source_line": 10,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "SvgFilledShape",
+      "rust_path": "lutinrs_three::SvgFilledShape",
+      "category": "local SVG modeling",
+      "source_path": "src/svg.rs",
+      "source_line": 305,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "SvgFillRule",
+      "rust_path": "lutinrs_three::SvgFillRule",
+      "category": "local SVG modeling",
+      "source_path": "src/svg.rs",
+      "source_line": 16,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "SVGLoader",
+      "rust_path": "lutinrs_three::SVGLoader",
+      "category": "local SVG modeling",
+      "source_path": "src/svg.rs",
+      "source_line": 22,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "SvgPath",
+      "rust_path": "lutinrs_three::SvgPath",
+      "category": "local SVG modeling",
+      "source_path": "src/svg.rs",
+      "source_line": 18,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
       "name": "BlendEquation",
       "rust_path": "lutinrs_three::BlendEquation",
       "category": "material data and CPU-supported variants",
@@ -1823,7 +1883,7 @@
       "rust_path": "lutinrs_three::SeededRandom",
       "category": "math",
       "source_path": "src/lib.rs",
-      "source_line": 107,
+      "source_line": 110,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2263,7 +2323,7 @@
       "rust_path": "lutinrs_three::ExtrudeGeometry",
       "category": "planar geometry and extrusion",
       "source_path": "src/shape.rs",
-      "source_line": 494,
+      "source_line": 521,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2273,7 +2333,7 @@
       "rust_path": "lutinrs_three::ExtrudeOptions",
       "category": "planar geometry and extrusion",
       "source_path": "src/shape.rs",
-      "source_line": 469,
+      "source_line": 496,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"

@@ -272,3 +272,5 @@ Core/addons scope distinction: Addons entrypoint is separate from Three.Core/Thr
 `HDRLoader` / `RGBELoader` and `TGALoader` have bounded local Rust codec subsets; see [`hdr.rs`](src/hdr.rs), [`tga.rs`](src/tga.rs) and THREE_R188.md limitations. Other HDR/EXR/DDS/UltraHDR and host-specific loader families remain distinct. No cloud tests invoked.
 
 `DDSLoader` now has bounded unsigned BC1–5 2D/array/six-face cube resource loading and explicit CPU BC decode in `dds.rs` / `bc_decode.rs`; no claim for all DXGI/ETC/BC6/7/volume formats.
+
+`SVGLoader` local ordinary path/filled-shape subset is now implemented in `svg.rs` and `svg_path_data.rs`; full SVG XML/render/style/stroke/text/external resource semantics remain explicitly unsupported.

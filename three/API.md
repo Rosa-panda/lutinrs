@@ -213,7 +213,7 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 `lutinrs_three::Plane` — [src/math_extended.rs](src/math_extended.rs#L269)  
 `lutinrs_three::Quaternion` — [src/math.rs](src/math.rs#L110)  
 `lutinrs_three::Ray` — [src/math_extended.rs](src/math_extended.rs#L289)  
-`lutinrs_three::SeededRandom` — [src/lib.rs](src/lib.rs#L107)  
+`lutinrs_three::SeededRandom` — [src/lib.rs](src/lib.rs#L110)  
 `lutinrs_three::Sphere` — [src/math_extended.rs](src/math_extended.rs#L249)  
 `lutinrs_three::Spherical` — [src/math_extended.rs](src/math_extended.rs#L327)  
 `lutinrs_three::SphericalHarmonics3` — [src/math_extended.rs](src/math_extended.rs#L338)  
@@ -267,8 +267,8 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## planar geometry and extrusion
 
-`lutinrs_three::ExtrudeGeometry` — [src/shape.rs](src/shape.rs#L494)  
-`lutinrs_three::ExtrudeOptions` — [src/shape.rs](src/shape.rs#L469)  
+`lutinrs_three::ExtrudeGeometry` — [src/shape.rs](src/shape.rs#L521)  
+`lutinrs_three::ExtrudeOptions` — [src/shape.rs](src/shape.rs#L496)  
 `lutinrs_three::Path` — [src/shape.rs](src/shape.rs#L27)  
 `lutinrs_three::Shape` — [src/shape.rs](src/shape.rs#L249)
 
@@ -443,3 +443,12 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 `lutinrs_three::DdsAlphaMode` — [src/dds.rs](src/dds.rs#L80)  
 `lutinrs_three::DdsData` — [src/dds.rs](src/dds.rs#L88)  
 `lutinrs_three::DdsTexture` — [src/dds.rs](src/dds.rs#L163)
+
+## local SVG modeling
+
+`lutinrs_three::SVGLoader` — [src/svg.rs](src/svg.rs#L22)  
+`lutinrs_three::SvgError` — [src/svg.rs](src/svg.rs#L10)  
+`lutinrs_three::SvgDocument` — [src/svg.rs](src/svg.rs#L20)  
+`lutinrs_three::SvgPath` — [src/svg.rs](src/svg.rs#L18)  
+`lutinrs_three::SvgFillRule` — [src/svg.rs](src/svg.rs#L16)  
+`lutinrs_three::SvgFilledShape` — [src/svg.rs](src/svg.rs#L305)

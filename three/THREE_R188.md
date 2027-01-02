@@ -285,3 +285,7 @@ ExtrudeGeometry's miter offset now handles simple concave outer contours and clo
 ### Direct planar shape caps and per-shape material groups
 
 ShapeGeometry now shares bounded contour/hole preparation and ear triangulation directly with ExtrudeGeometry instead of constructing and discarding the bottom cap, all side triangles, normals and topology bookkeeping. First-use output vertex/index order retained; per-shape ranges convert to typed material groups. Total sampled contour count capped before quadratic crossing checks. No runtime benchmark or compile/test invoked.
+
+### Static SVG modeling import
+
+`SVGLoader::parse_path_data` accepts all M/L/H/V/C/S/Q/T/A/Z absolute/relative and repeated SVG path groups with checked compact numerics, reflected controls, bounded endpoint-correct elliptical arc conversion to ≤45° cubic segments (not exact analytic ellipse). `SVGLoader::parse` reads a strict local XML-shaped subset of svg/g/path/rect (including rounded), circle/ellipse, line/polygon/polyline with inherited solid fills, inline style, transforms, viewBox metadata and opacity. `SvgPath::to_shapes` samples transformed contours, checks crossing/touching/topology bounds, classifies nonzero/even-odd winding and contained holes; `filled_shapes` retains fill/opacity. Coordinates retain SVG +Y-down convention. No external entities/scripts, CSS engine, text, stroke mesh, gradients/images/use/masks/clip paths or viewport scaling; rejected rather than implying full SVG parity. Source-only, no cloud tests.
