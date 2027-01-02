@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 542,
+  "count": 556,
   "examples": [
     {
       "name": "model",
@@ -5465,6 +5465,146 @@
       "source_path": "src/nurbs.rs",
       "source_line": 10,
       "declared_as": "type",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "GrannyKnot",
+      "rust_path": "lutinrs_three::GrannyKnot",
+      "category": "curves",
+      "source_path": "src/curve_extras.rs",
+      "source_line": 105,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "KnotCurve",
+      "rust_path": "lutinrs_three::KnotCurve",
+      "category": "curves",
+      "source_path": "src/curve_extras.rs",
+      "source_line": 106,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "HelixCurve",
+      "rust_path": "lutinrs_three::HelixCurve",
+      "category": "curves",
+      "source_path": "src/curve_extras.rs",
+      "source_line": 107,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "HeartCurve",
+      "rust_path": "lutinrs_three::HeartCurve",
+      "category": "curves",
+      "source_path": "src/curve_extras.rs",
+      "source_line": 108,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "VivianiCurve",
+      "rust_path": "lutinrs_three::VivianiCurve",
+      "category": "curves",
+      "source_path": "src/curve_extras.rs",
+      "source_line": 109,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TrefoilKnot",
+      "rust_path": "lutinrs_three::TrefoilKnot",
+      "category": "curves",
+      "source_path": "src/curve_extras.rs",
+      "source_line": 110,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TorusKnot",
+      "rust_path": "lutinrs_three::TorusKnot",
+      "category": "curves",
+      "source_path": "src/curve_extras.rs",
+      "source_line": 111,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "CinquefoilKnot",
+      "rust_path": "lutinrs_three::CinquefoilKnot",
+      "category": "curves",
+      "source_path": "src/curve_extras.rs",
+      "source_line": 112,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TrefoilPolynomialKnot",
+      "rust_path": "lutinrs_three::TrefoilPolynomialKnot",
+      "category": "curves",
+      "source_path": "src/curve_extras.rs",
+      "source_line": 113,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "FigureEightPolynomialKnot",
+      "rust_path": "lutinrs_three::FigureEightPolynomialKnot",
+      "category": "curves",
+      "source_path": "src/curve_extras.rs",
+      "source_line": 114,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "DecoratedTorusKnot4a",
+      "rust_path": "lutinrs_three::DecoratedTorusKnot4a",
+      "category": "curves",
+      "source_path": "src/curve_extras.rs",
+      "source_line": 115,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "DecoratedTorusKnot4b",
+      "rust_path": "lutinrs_three::DecoratedTorusKnot4b",
+      "category": "curves",
+      "source_path": "src/curve_extras.rs",
+      "source_line": 116,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "DecoratedTorusKnot5a",
+      "rust_path": "lutinrs_three::DecoratedTorusKnot5a",
+      "category": "curves",
+      "source_path": "src/curve_extras.rs",
+      "source_line": 117,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "DecoratedTorusKnot5c",
+      "rust_path": "lutinrs_three::DecoratedTorusKnot5c",
+      "category": "curves",
+      "source_path": "src/curve_extras.rs",
+      "source_line": 118,
+      "declared_as": "macro_or_alias",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
     }

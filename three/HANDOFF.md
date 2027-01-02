@@ -151,3 +151,5 @@ All these are later source-only code stages. First run exact-head local formatti
 - `nurbs.rs`: evaluate clamped/unclamped knots, repeated interior knots/right-sided derivative, rational quadratic circle, linear tensor surface and identity volume, derivative/normal/jacobian, signed weights near singularity; local exact reference and grid topology checks. Native active knot domain and f64 controls differ from unbounded JS overloads.
 
 - NURBSCurve JSON direct/CurveRecord3 path registration: compare r188 clamped first/last knot indices, explicit trim, knot/control f64 values, generic Tube/Extrude record use, analytic tangent and malformed/arc-length rejection locally.
+
+- `curve_extras.rs`: all 14 r188 authored mathematical curve addons with analytic dual-number tangents. Compare positions/scale, seam/closed nature, cusp fallback and TubeGeometry use locally; no broad JSON auto-registration.

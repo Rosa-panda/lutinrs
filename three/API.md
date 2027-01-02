@@ -689,3 +689,18 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::NurbsPoint` — [src/nurbs.rs](src/nurbs.rs#L9)
 
 - `lutinrs_three::NurbsHomogeneousPoint` — [src/nurbs.rs](src/nurbs.rs#L10)
+
+- `lutinrs_three::GrannyKnot` — [src/curve_extras.rs](src/curve_extras.rs#L105)
+- `lutinrs_three::KnotCurve` — [src/curve_extras.rs](src/curve_extras.rs#L106)
+- `lutinrs_three::HelixCurve` — [src/curve_extras.rs](src/curve_extras.rs#L107)
+- `lutinrs_three::HeartCurve` — [src/curve_extras.rs](src/curve_extras.rs#L108)
+- `lutinrs_three::VivianiCurve` — [src/curve_extras.rs](src/curve_extras.rs#L109)
+- `lutinrs_three::TrefoilKnot` — [src/curve_extras.rs](src/curve_extras.rs#L110)
+- `lutinrs_three::TorusKnot` — [src/curve_extras.rs](src/curve_extras.rs#L111)
+- `lutinrs_three::CinquefoilKnot` — [src/curve_extras.rs](src/curve_extras.rs#L112)
+- `lutinrs_three::TrefoilPolynomialKnot` — [src/curve_extras.rs](src/curve_extras.rs#L113)
+- `lutinrs_three::FigureEightPolynomialKnot` — [src/curve_extras.rs](src/curve_extras.rs#L114)
+- `lutinrs_three::DecoratedTorusKnot4a` — [src/curve_extras.rs](src/curve_extras.rs#L115)
+- `lutinrs_three::DecoratedTorusKnot4b` — [src/curve_extras.rs](src/curve_extras.rs#L116)
+- `lutinrs_three::DecoratedTorusKnot5a` — [src/curve_extras.rs](src/curve_extras.rs#L117)
+- `lutinrs_three::DecoratedTorusKnot5c` — [src/curve_extras.rs](src/curve_extras.rs#L118)

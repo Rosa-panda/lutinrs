@@ -15,6 +15,7 @@ These rows map actual ordinary native source; additional methods/behavior and lo
 | EXRLoader/Exporter, TIFFLoader | exr.rs, exr_export.rs, tiff.rs: bounded typed scanline/tile subsets and explicit codecs; see detailed format limitations. |
 | SVGLoader, PCDLoader, IESLoader, LUTCubeLoader, LUT3dlLoader | svg*.rs, pcd.rs, ies.rs, lut.rs: bounded local ordinary parsing; no host resolution or full conformance. |
 | RoundedBox/Convex/Parametric/Decal geometries and ConvexHull | primitives.rs, hull.rs, parametric.rs, decal.rs: static checked authoring implementations. |
+| CurveExtras (14 named curves) | curve_extras.rs: actual native formula curves and analytic dual-number tangents, all source defaults; no arbitrary runtime constructor lookup. |
 | NURBSCurve/Surface/Volume/Utils | nurbs.rs: f64 B-spline/rational derivatives and tensor products, analytic surface mesh; native domain checks and no exact JSON parity. |
 | BufferGeometryUtils | geometry_utils.rs, mikk_triangles.rs: typed mesh utility methods and independent native Mikkelsen triangle grouping, caller solver; not exact C/Bevy equivalence. |
 | MeshSurfaceSampler | surface_sampler.rs: area-weighted authored sampling and interpolation. |

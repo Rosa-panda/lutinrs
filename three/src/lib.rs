@@ -75,6 +75,7 @@ mod noise;
 mod mikk_triangles;
 mod modifiers;
 mod nurbs;
+mod curve_extras;
 mod simplify;
 mod color_addons;
 mod textures;
@@ -198,3 +199,5 @@ pub use tone_mapping::{ToneMapping,ToneMappingSettings};
 pub use environment_sh::{EnvironmentShOptions,EnvironmentShError,EnvironmentShProjection,project_environment_sh};
 
 pub use nurbs::{NURBSCurve,NURBSSurface,NURBSVolume,NURBSUtils,NurbsAxis,NurbsBasis,NurbsControlPoint,NurbsEvaluation,NurbsError,NurbsPoint,NurbsHomogeneousPoint};
+
+pub use curve_extras::{GrannyKnot,KnotCurve,HelixCurve,HeartCurve,VivianiCurve,TrefoilKnot,TorusKnot,CinquefoilKnot,TrefoilPolynomialKnot,FigureEightPolynomialKnot,DecoratedTorusKnot4a,DecoratedTorusKnot4b,DecoratedTorusKnot5a,DecoratedTorusKnot5c};
