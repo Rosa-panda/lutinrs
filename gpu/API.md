@@ -311,3 +311,7 @@ Sampled/transfer `ImageFormat` now includes `R8Snorm`, `Rg8Snorm`, `Rgba8Snorm`,
 ### Fixed-offset 2D texture sampling
 
 `Graph::sample_offset` and `sample_offset_lod` sample an ordinary typed 2D color view with a small compile-time integer texel offset per axis (-4..4), relative to the selected mip. No dynamic texel-offset instruction or arbitrary memory/address path is provided. Vulkan uses `ConstOffset` (plus `Lod` when explicit); Metal uses the fixed texture sample-offset argument. Implicit LOD is fragment-only, explicit LOD can be used in vertex/fragment. Existing sampler addressing and resource validation apply. `textured_graph --sample-offset` samples the adjacent green texel from an original four-color image rather than the red origin; local execution pending.
+
+### Fixed view-relative mip dimension queries
+
+`texture_extent2d_at`, `texture_extent2d_array_at`, `texture_extent3d_at`, `texture_extent_cube_at`, `texture_extent_cube_array_at`, and `texture_extent_depth2d_at` accept a constant view-relative mip in 0..31. They use native Vulkan ImageQuerySizeLod and Metal size-at-level queries; array/cube counts remain layer metadata. The typed binding records a separate `minimum_query_mips` and validates it against the selected view (merged across shader stages), independent of unfiltered texel fetch requirements. This admits metadata queries for compressed images without permitting compressed texel fetches. Native 1D stays single-level. `textured_graph --extent-mip` locally checks the 1×1 mip of a 2×2 texture; native execution pending.

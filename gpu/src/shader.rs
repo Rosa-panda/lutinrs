@@ -130,7 +130,7 @@ enum Op {
     SampleOffset2d { texture: u8, sampler: u8, uv: usize, lod: Option<usize>, offset: [i8; 2] },
     SampleGrad2d { texture: u8, sampler: u8, uv: usize, dx: usize, dy: usize },
     SampleBias2d { texture: u8, sampler: u8, uv: usize, bias: usize },
-    TextureExtent { texture: u8, levels: bool },
+    TextureExtent { texture: u8, levels: bool, mip: u32 },
     Fetch2d { texture: u8, x: ArrayLayer, y: ArrayLayer, mip: u32 },
     Fetch3 { texture: u8, coordinate: [ArrayLayer; 3], mip: u32 },
     ArraySample { texture: u8, sampler: u8, uv: usize, layer: ArrayLayer, lod: Option<usize> },
@@ -153,6 +153,7 @@ pub struct Graph {
     bindings: [Option<BindingKind>; MAX_INPUTS],
     array_layers: [u32; MAX_INPUTS],
     fetch_requirements: [[u32; 4]; MAX_INPUTS],
+    query_mips: [u32; MAX_INPUTS],
 }
 
 /// Native shader source for one fragment entry named gpu_fragment. SPIR-V
@@ -173,7 +174,7 @@ pub enum BindingKind { ColorTexture1d, ColorTexture1dArray, ColorTexture2d, Colo
 /// Fixed descriptor-set zero binding. Metal texture/sampler indices match the
 /// binding, while uniform buffers reserve indices 0..7 for vertex streams.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ShaderBinding { pub binding: u8, pub kind: BindingKind, pub minimum_layers: u32, pub fetch_minimum: [u32; 4] }
+pub struct ShaderBinding { pub binding: u8, pub kind: BindingKind, pub minimum_layers: u32, pub minimum_query_mips: u32, pub fetch_minimum: [u32; 4] }
 
 impl ShaderBinding {
     pub const fn metal_index(self) -> Option<u8> {
@@ -382,7 +383,7 @@ pub fn validate_link(vertex: &VertexShader, fragment: &FragmentShader) -> Result
 impl Graph {
     pub fn new() -> Result<Self, GpuError> {
         let id = crate::resource::allocate_id(&NEXT_GRAPH)?;
-        Ok(Self { id, nodes: Vec::new(), inputs: [None; MAX_INPUTS], input_interpolation: [Interpolation::Perspective; MAX_INPUTS], bindings: [None; MAX_INPUTS], array_layers: [0; MAX_INPUTS], fetch_requirements: [[0; 4]; MAX_INPUTS] })
+        Ok(Self { id, nodes: Vec::new(), inputs: [None; MAX_INPUTS], input_interpolation: [Interpolation::Perspective; MAX_INPUTS], bindings: [None; MAX_INPUTS], array_layers: [0; MAX_INPUTS], fetch_requirements: [[0; 4]; MAX_INPUTS], query_mips: [0; MAX_INPUTS] })
     }
 
     pub fn len(&self) -> usize { self.nodes.len() }
@@ -798,10 +799,15 @@ impl Graph {
     /// View-relative base-level dimensions, returned as graph float values.
     /// No arbitrary mip or texel address is accessed.
     fn texture_extent<T: Value>(&mut self, graph: u64, binding: u8, kind: BindingKind) -> Result<Expr<T>, GpuError> {
-        if graph != self.id || self.bindings[usize::from(binding)] != Some(kind) {
-            return Err(GpuError::InvalidDescriptor("foreign or incompatible texture extent query"));
+        self.texture_extent_at(graph, binding, kind, 0)
+    }
+    fn texture_extent_at<T: Value>(&mut self, graph: u64, binding: u8, kind: BindingKind, mip: u32) -> Result<Expr<T>, GpuError> {
+        if graph != self.id || self.bindings[usize::from(binding)] != Some(kind) || mip >= 32 {
+            return Err(GpuError::InvalidDescriptor("foreign, incompatible or nonportable texture extent query"));
         }
-        self.push(Op::TextureExtent { texture: binding, levels: false })
+        let result = self.push(Op::TextureExtent { texture: binding, levels: false, mip })?;
+        self.query_mips[usize::from(binding)] = self.query_mips[usize::from(binding)].max(mip + 1);
+        Ok(result)
     }
 
     pub fn texture_extent1d(&mut self, texture: Texture1d) -> Result<Expr<Float>, GpuError> {
@@ -830,9 +836,29 @@ impl Graph {
         self.texture_extent(texture.graph, texture.binding, BindingKind::DepthTexture2d)
     }
 
+    /// Dimensions of one validated view-relative mip; no texel content is accessed.
+    pub fn texture_extent2d_at(&mut self, texture: Texture2d, mip: u32) -> Result<Expr<Float2>, GpuError> {
+        self.texture_extent_at(texture.graph, texture.binding, BindingKind::ColorTexture2d, mip)
+    }
+    pub fn texture_extent2d_array_at(&mut self, texture: Texture2dArray, mip: u32) -> Result<Expr<Float3>, GpuError> {
+        self.texture_extent_at(texture.graph, texture.binding, BindingKind::ColorTexture2dArray, mip)
+    }
+    pub fn texture_extent3d_at(&mut self, texture: SpatialTexture, mip: u32) -> Result<Expr<Float3>, GpuError> {
+        self.texture_extent_at(texture.graph, texture.binding, BindingKind::ColorTexture3d, mip)
+    }
+    pub fn texture_extent_cube_at(&mut self, texture: SpatialTexture, mip: u32) -> Result<Expr<Float2>, GpuError> {
+        self.texture_extent_at(texture.graph, texture.binding, BindingKind::ColorTextureCube, mip)
+    }
+    pub fn texture_extent_cube_array_at(&mut self, texture: TextureCubeArray, mip: u32) -> Result<Expr<Float3>, GpuError> {
+        self.texture_extent_at(texture.graph, texture.binding, BindingKind::ColorTextureCubeArray, mip)
+    }
+    pub fn texture_extent_depth2d_at(&mut self, texture: DepthTexture2d, mip: u32) -> Result<Expr<Float2>, GpuError> {
+        self.texture_extent_at(texture.graph, texture.binding, BindingKind::DepthTexture2d, mip)
+    }
+
     fn texture_levels(&mut self, graph: u64, binding: u8, kind: BindingKind) -> Result<Expr<Float>, GpuError> {
         if graph != self.id || self.bindings[usize::from(binding)] != Some(kind) { return Err(GpuError::InvalidDescriptor("foreign or incompatible texture levels query")); }
-        self.push(Op::TextureExtent { texture: binding, levels: true })
+        self.push(Op::TextureExtent { texture: binding, levels: true, mip: 0 })
     }
 
     /// Actual mip count of the sampled view (not the underlying image).
@@ -1259,7 +1285,7 @@ impl Graph {
 
     fn resource_interface(&self) -> Vec<ShaderBinding> {
         self.bindings.iter().enumerate().filter_map(|(binding, kind)| {
-            kind.map(|kind| ShaderBinding { binding: binding as u8, kind, minimum_layers: self.array_layers[binding], fetch_minimum: self.fetch_requirements[binding] })
+            kind.map(|kind| ShaderBinding { binding: binding as u8, kind, minimum_layers: self.array_layers[binding], minimum_query_mips: self.query_mips[binding], fetch_minimum: self.fetch_requirements[binding] })
         }).collect()
     }
 
@@ -1505,7 +1531,7 @@ impl Graph {
                 Op::SampleBias2d { texture, sampler, uv, bias } => {
                     let _ = write!(source, "t{texture}.sample(s{sampler}, n{uv}, bias(n{bias}))");
                 }
-                Op::TextureExtent { texture, levels } => {
+                Op::TextureExtent { texture, levels, mip } => {
                     let kind = self.bindings[usize::from(texture)];
                     if levels && matches!(kind, Some(BindingKind::ColorTexture1d | BindingKind::ColorTexture1dArray)) {
                         // The admitted native Metal 1D texture/view baseline has one mip.
@@ -1516,12 +1542,12 @@ impl Graph {
                     } else { match kind {
                         Some(BindingKind::ColorTexture1d) => { let _ = write!(source, "float(t{texture}.get_width())"); }
                         Some(BindingKind::ColorTexture1dArray) => { let _ = write!(source, "float2(t{texture}.get_width(), t{texture}.get_array_size())"); }
-                        Some(BindingKind::ColorTexture3d) => { let _ = write!(source, "float3(t{texture}.get_width(), t{texture}.get_height(), t{texture}.get_depth())"); }
-                        Some(BindingKind::ColorTexture2dArray) => { let _ = write!(source, "float3(t{texture}.get_width(), t{texture}.get_height(), t{texture}.get_array_size())"); }
-                        Some(BindingKind::ColorTextureCube) => { let _ = write!(source, "float2(t{texture}.get_width())"); }
-                        Some(BindingKind::ColorTextureCubeArray) => { let _ = write!(source, "float3(t{texture}.get_width(), t{texture}.get_width(), t{texture}.get_array_size())"); }
-                        Some(BindingKind::DepthTexture2d) => { let _ = write!(source, "float2(d{texture}.get_width(), d{texture}.get_height())"); }
-                        _ => { let _ = write!(source, "float2(t{texture}.get_width(), t{texture}.get_height())"); }
+                        Some(BindingKind::ColorTexture3d) => { let _ = write!(source, "float3(t{texture}.get_width({mip}u), t{texture}.get_height({mip}u), t{texture}.get_depth({mip}u))"); }
+                        Some(BindingKind::ColorTexture2dArray) => { let _ = write!(source, "float3(t{texture}.get_width({mip}u), t{texture}.get_height({mip}u), t{texture}.get_array_size())"); }
+                        Some(BindingKind::ColorTextureCube) => { let _ = write!(source, "float2(t{texture}.get_width({mip}u))"); }
+                        Some(BindingKind::ColorTextureCubeArray) => { let _ = write!(source, "float3(t{texture}.get_width({mip}u), t{texture}.get_width({mip}u), t{texture}.get_array_size())"); }
+                        Some(BindingKind::DepthTexture2d) => { let _ = write!(source, "float2(d{texture}.get_width({mip}u), d{texture}.get_height({mip}u))"); }
+                        _ => { let _ = write!(source, "float2(t{texture}.get_width({mip}u), t{texture}.get_height({mip}u))"); }
                     }}
                 }
                 Op::Fetch3 { texture, coordinate: [x,y,z], mip } => {
@@ -2380,7 +2406,7 @@ impl Graph {
                     inst(&mut body, 86, &[sampled_type, combined, image, sample]);
                     inst(&mut body, 87, &[ty, value, combined, id(uv), 1, id(bias)]); // Bias
                 }
-                Op::TextureExtent { texture, levels } => {
+                Op::TextureExtent { texture, levels, mip } => {
                     let image = alloc(); let size = alloc();
                     let image_type = match self.bindings[usize::from(texture)] {
                         Some(BindingKind::ColorTexture1d) => image1_type,
@@ -2400,7 +2426,12 @@ impl Graph {
                     };
                     inst(&mut body, 61, &[image_type, image, resource_vars[usize::from(texture)]]);
                     if levels { inst(&mut body, 106, &[size_type, size, image]); } // OpImageQueryLevels
-                    else { inst(&mut body, 103, &[size_type, size, image, ZERO]); } // OpImageQuerySizeLod
+                    else {
+                        let level = if mip == 0 { ZERO } else {
+                            let level = alloc(); inst(&mut globals, 43, &[UINT, level, mip]); level
+                        };
+                        inst(&mut body, 103, &[size_type, size, image, level]); // OpImageQuerySizeLod
+                    }
                     inst(&mut body, 112, &[ty, value, size]); // OpConvertUToF
                 }
                 Op::Fetch3 { texture, coordinate, mip } => {

@@ -67,6 +67,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let red = fragment.div(red, two)?;
         fragment.vec4(red, zero, zero, one)?
     } else { texel };
+    let extent_mip = std::env::args().any(|arg| arg == "--extent-mip");
+    let texel = if extent_mip {
+        let extent = fragment.texture_extent2d_at(texture_input, 1)?;
+        let width = fragment.extract(extent, 0)?;
+        fragment.scale(texel, width)?
+    } else { texel };
     let output = fragment.mul(texel, tint)?;
     let fragment = fragment.fragment(output)?;
     let mut attributes = vec![
@@ -91,14 +97,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let vertices = device.create_buffer(BufferDescriptor::new(bytes.len() as u64, BufferUsage::VERTEX | BufferUsage::COPY_DESTINATION)?)?;
     device.write_buffer(&vertices, 0, &bytes)?;
     let texture = device.create_texture(TextureDescriptor::new(
-        Extent2d::new(2, 2)?, TextureFormat::Rgba8Unorm, 1, 1,
+        Extent2d::new(2, 2)?, TextureFormat::Rgba8Unorm, if extent_mip { 2 } else { 1 }, 1,
         TextureUsage::SAMPLED | TextureUsage::COPY_DESTINATION,
     )?)?;
     let green = [0,255,0,255].repeat(4);
     let offset_pixels = [255,0,0,255, 0,255,0,255, 0,0,255,255, 0,0,255,255];
     device.upload_texture(&texture, 0, if offset_sample { &offset_pixels } else { &green })?;
+    if extent_mip { device.upload_texture(&texture, 1, &[0,255,0,255])?; }
     let view = device.create_texture_view(&texture, TextureViewDescriptor {
-        base_mip: 0, mip_count: 1, aspect: TextureAspect::Color,
+        base_mip: 0, mip_count: if extent_mip { 2 } else { 1 }, aspect: TextureAspect::Color,
     })?;
     let bc1_srgb = std::env::args().any(|arg| arg == "--bc1-srgb");
     let bc1 = bc1_srgb || std::env::args().any(|arg| arg == "--bc1");

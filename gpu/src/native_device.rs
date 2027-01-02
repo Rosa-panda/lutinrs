@@ -1115,8 +1115,8 @@ impl NativeDevice {
                     view.descriptor.validate(descriptor)?;
                     let required = expected.shader.fetch_minimum;
                     let base_extent = descriptor.extent().mip(view.descriptor.base_mip)?;
-                    if base_extent.width() < required[0] || base_extent.height() < required[1] || view.descriptor.mip_count < required[3] {
-                        return Err(GpuError::InvalidDescriptor("sampled view too small for fixed texel fetch"));
+                    if base_extent.width() < required[0] || base_extent.height() < required[1] || view.descriptor.mip_count < required[3].max(expected.shader.minimum_query_mips) {
+                        return Err(GpuError::InvalidDescriptor("sampled view too small for fixed texel fetch or mip query"));
                     }
                     if descriptor.samples() != 1 || !descriptor.usage().contains(TextureUsage::SAMPLED)
                         || descriptor.format().is_depth() != depth
@@ -1150,8 +1150,8 @@ impl NativeDevice {
                         return Err(GpuError::InvalidDescriptor("compressed texture graph requires sampled access, not unfiltered fetch"));
                     }
                     let extent = view.image.descriptor.extent().mip(view.descriptor.base_mip)?;
-                    if extent.width() < required[0] || extent.height() < required[1] || extent.depth() < required[2] || view.descriptor.mip_count < required[3] {
-                        return Err(GpuError::InvalidDescriptor("shaped view too small for fixed texel fetch"));
+                    if extent.width() < required[0] || extent.height() < required[1] || extent.depth() < required[2] || view.descriptor.mip_count < required[3].max(expected.shader.minimum_query_mips) {
+                        return Err(GpuError::InvalidDescriptor("shaped view too small for fixed texel fetch or mip query"));
                     }
                     for layer in view.descriptor.base_layer..view.descriptor.base_layer + view.descriptor.layer_count {
                         for mip in view.descriptor.base_mip..view.descriptor.base_mip + view.descriptor.mip_count {
