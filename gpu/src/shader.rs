@@ -133,6 +133,7 @@ enum Op {
     DepthSample { texture: u8, sampler: u8, uv: usize, reference: usize },
     Uniform(u8), MatrixTransform { matrix: u8, value: usize },
     PaletteTransform { matrix: u8, index: ArrayLayer, value: usize },
+    PaletteLoad { binding: u8, index: ArrayLayer },
 }
 
 #[derive(Clone, Copy)]
@@ -153,7 +154,7 @@ pub struct Graph {
 pub struct InterfaceVariable { pub location: u8, pub kind: ValueKind, pub unsigned_input: bool }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BindingKind { ColorTexture1d, ColorTexture1dArray, ColorTexture2d, ColorTexture3d, ColorTextureCube, ColorTexture2dArray, ColorTextureCubeArray, DepthTexture2d, Sampler, ComparisonSampler, Uniform(ValueKind), UniformMat3, UniformMat4, UniformMat4Array(u16), UniformMat3Array(u16) }
+pub enum BindingKind { ColorTexture1d, ColorTexture1dArray, ColorTexture2d, ColorTexture3d, ColorTextureCube, ColorTexture2dArray, ColorTextureCubeArray, DepthTexture2d, Sampler, ComparisonSampler, Uniform(ValueKind), UniformMat3, UniformMat4, UniformMat4Array(u16), UniformMat3Array(u16), UniformVec4Array(u16) }
 
 /// Fixed descriptor-set zero binding. Metal texture/sampler indices match the
 /// binding, while uniform buffers reserve indices 0..7 for vertex streams.
@@ -163,7 +164,7 @@ pub struct ShaderBinding { pub binding: u8, pub kind: BindingKind, pub minimum_l
 impl ShaderBinding {
     pub const fn metal_index(self) -> Option<u8> {
         match self.kind {
-            BindingKind::Uniform(_) | BindingKind::UniformMat3 | BindingKind::UniformMat4 | BindingKind::UniformMat4Array(_) | BindingKind::UniformMat3Array(_) if self.binding < 23 => Some(self.binding + 8),
+            BindingKind::Uniform(_) | BindingKind::UniformMat3 | BindingKind::UniformMat4 | BindingKind::UniformMat4Array(_) | BindingKind::UniformMat3Array(_) | BindingKind::UniformVec4Array(_) if self.binding < 23 => Some(self.binding + 8),
             BindingKind::Sampler | BindingKind::ComparisonSampler if self.binding < 16 => Some(self.binding),
             BindingKind::ColorTexture1d | BindingKind::ColorTexture1dArray | BindingKind::ColorTexture2d | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::ColorTexture2dArray | BindingKind::ColorTextureCubeArray | BindingKind::DepthTexture2d if self.binding < 32 => Some(self.binding),
             _ => None,
@@ -172,7 +173,7 @@ impl ShaderBinding {
     /// Conservative std140-compatible descriptor range, with a whole vec4
     /// slot for each scalar/vector and four slots for a column-major mat4.
     pub const fn minimum_uniform_bytes(self) -> Option<u64> {
-        match self.kind { BindingKind::Uniform(_) => Some(16), BindingKind::UniformMat3 => Some(48), BindingKind::UniformMat4 => Some(64), BindingKind::UniformMat4Array(count) => Some(count as u64 * 64), BindingKind::UniformMat3Array(count) => Some(count as u64 * 48), _ => None }
+        match self.kind { BindingKind::Uniform(_) => Some(16), BindingKind::UniformMat3 => Some(48), BindingKind::UniformMat4 => Some(64), BindingKind::UniformMat4Array(count) => Some(count as u64 * 64), BindingKind::UniformMat3Array(count) => Some(count as u64 * 48), BindingKind::UniformVec4Array(count) => Some(count as u64 * 16), _ => None }
     }
 }
 
@@ -202,6 +203,8 @@ pub struct UniformMat4 { graph: u64, binding: u8 }
 pub struct UniformMat4Array { graph: u64, binding: u8, count: u16 }
 #[derive(Clone, Copy, Debug)]
 pub struct UniformMat3Array { graph: u64, binding: u8, count: u16 }
+#[derive(Clone, Copy, Debug)]
+pub struct UniformVec4Array { graph: u64, binding: u8, count: u16 }
 #[derive(Clone, Copy, Debug)]
 pub struct UniformMat3 { graph: u64, binding: u8 }
 
@@ -412,7 +415,7 @@ impl Graph {
         // descriptor-set-zero namespace for Vulkan.
         if index >= MAX_INPUTS
             || (matches!(kind, BindingKind::Sampler | BindingKind::ComparisonSampler) && index >= 16)
-            || (matches!(kind, BindingKind::Uniform(_) | BindingKind::UniformMat3 | BindingKind::UniformMat4 | BindingKind::UniformMat4Array(_) | BindingKind::UniformMat3Array(_)) && index >= 23) {
+            || (matches!(kind, BindingKind::Uniform(_) | BindingKind::UniformMat3 | BindingKind::UniformMat4 | BindingKind::UniformMat4Array(_) | BindingKind::UniformMat3Array(_) | BindingKind::UniformVec4Array(_)) && index >= 23) {
             return Err(GpuError::InvalidDescriptor("shader resource binding limit"));
         }
         if self.bindings[index].is_some_and(|previous| previous != kind) {
@@ -775,6 +778,27 @@ impl Graph {
         self.push(Op::PaletteTransform { matrix: matrix.binding, index: ArrayLayer::Bounded { index: self.get(index)?, count: u32::from(matrix.count) }, value: self.get(value)? })
     }
 
+    /// A bounded vec4 parameter palette (one to 1024 slots, at most 16 KiB).
+    pub fn uniform_vec4_array(&mut self, binding: u8, count: u16) -> Result<UniformVec4Array, GpuError> {
+        if !(1..=1024).contains(&count) { return Err(GpuError::InvalidDescriptor("vec4 palette count must be 1..1024")); }
+        self.bind(binding, BindingKind::UniformVec4Array(count))?;
+        Ok(UniformVec4Array { graph: self.id, binding, count })
+    }
+
+    pub fn load_vec4_at(&mut self, palette: UniformVec4Array, index: u32) -> Result<Expr<Float4>, GpuError> {
+        if palette.graph != self.id || index >= u32::from(palette.count) || self.bindings[usize::from(palette.binding)] != Some(BindingKind::UniformVec4Array(palette.count)) {
+            return Err(GpuError::InvalidDescriptor("foreign or out-of-range vec4 palette index"));
+        }
+        self.push(Op::PaletteLoad { binding: palette.binding, index: ArrayLayer::Fixed(index) })
+    }
+
+    pub fn load_vec4_dynamic(&mut self, palette: UniformVec4Array, index: Expr<Float>) -> Result<Expr<Float4>, GpuError> {
+        if palette.graph != self.id || self.bindings[usize::from(palette.binding)] != Some(BindingKind::UniformVec4Array(palette.count)) {
+            return Err(GpuError::InvalidDescriptor("foreign or incompatible vec4 palette"));
+        }
+        self.push(Op::PaletteLoad { binding: palette.binding, index: ArrayLayer::Bounded { index: self.get(index)?, count: u32::from(palette.count) } })
+    }
+
     /// Fragment-stage depth comparison sampling; the native sampler must use
     /// a comparison function and compatible depth texture.
     pub fn sample_depth(&mut self, texture: DepthTexture2d, sampler: ComparisonSampler, uv: Expr<Float2>, reference: Expr<Float>) -> Result<Expr<Float>, GpuError> {
@@ -1016,6 +1040,7 @@ impl Graph {
             match kind {
                 Some(BindingKind::UniformMat4Array(count)) => { let _ = writeln!(source, "struct GpuPalette{binding} {{ float4x4 matrices[{count}]; }};"); }
                 Some(BindingKind::UniformMat3Array(count)) => { let _ = writeln!(source, "struct GpuPalette{binding} {{ float3x3 matrices[{count}]; }};"); }
+                Some(BindingKind::UniformVec4Array(count)) => { let _ = writeln!(source, "struct GpuPalette{binding} {{ float4 values[{count}]; }};"); }
                 _ => {}
             }
         }
@@ -1072,7 +1097,7 @@ impl Graph {
                     BindingKind::Sampler | BindingKind::ComparisonSampler => { let _ = write!(source, "sampler s{binding} [[sampler({binding})]]"); }
                     BindingKind::Uniform(kind) => { let _ = write!(source, "constant {}& u{binding} [[buffer({})]]", kind.msl(), binding + 8); }
                     BindingKind::UniformMat4 => { let _ = write!(source, "constant float4x4& u{binding} [[buffer({})]]", binding + 8); }
-                    BindingKind::UniformMat4Array(_) | BindingKind::UniformMat3Array(_) => { let _ = write!(source, "constant GpuPalette{binding}& u{binding} [[buffer({})]]", binding + 8); }
+                    BindingKind::UniformMat4Array(_) | BindingKind::UniformMat3Array(_) | BindingKind::UniformVec4Array(_) => { let _ = write!(source, "constant GpuPalette{binding}& u{binding} [[buffer({})]]", binding + 8); }
                     BindingKind::UniformMat3 => { let _ = write!(source, "constant float3x3& u{binding} [[buffer({})]]", binding + 8); }
                 }
             }
@@ -1183,6 +1208,11 @@ impl Graph {
                 Op::DepthSample { texture, sampler, uv, reference } => { let _ = write!(source, "d{texture}.sample_compare(s{sampler}, n{uv}, n{reference})"); }
                 Op::Uniform(binding) => { let _ = write!(source, "u{binding}"); }
                 Op::MatrixTransform { matrix, value } => { let _ = write!(source, "u{matrix} * n{value}"); }
+                Op::PaletteLoad { binding, index } => {
+                    let _ = write!(source, "u{binding}.values[");
+                    metal_bounded_uint(source, index);
+                    source.push(']');
+                }
                 Op::PaletteTransform { matrix, index, value } => {
                     let _ = write!(source, "u{matrix}.matrices[");
                     metal_bounded_uint(source, index);
@@ -1445,7 +1475,7 @@ impl Graph {
         let extra_outputs: Vec<_> = match output { StageOutput::FragmentColors(colors) => (1..colors.len()).map(|_| alloc()).collect(), _ => Vec::new() };
         let point_ids = if matches!(output, StageOutput::Vertex { point_size_one: true, .. }) { Some((alloc(), alloc(), alloc())) } else { None };
         let cutout_ids = if matches!(output, StageOutput::FragmentCutout(..)) { Some((alloc(), alloc(), alloc(), alloc(), alloc())) } else { None };
-        let dynamic_array = self.nodes.iter().any(|node| matches!(node.op, Op::ArraySample { layer: ArrayLayer::Bounded { .. }, .. } | Op::Fetch2d { x: ArrayLayer::Bounded { .. }, .. } | Op::Fetch3 { coordinate: [ArrayLayer::Bounded { .. }, ..], .. } | Op::PaletteTransform { index: ArrayLayer::Bounded { .. }, .. }));
+        let dynamic_array = self.nodes.iter().any(|node| matches!(node.op, Op::ArraySample { layer: ArrayLayer::Bounded { .. }, .. } | Op::Fetch2d { x: ArrayLayer::Bounded { .. }, .. } | Op::Fetch3 { coordinate: [ArrayLayer::Bounded { .. }, ..], .. } | Op::PaletteTransform { index: ArrayLayer::Bounded { .. }, .. } | Op::PaletteLoad { index: ArrayLayer::Bounded { .. }, .. }));
         let selection = self.nodes.iter().any(|node| matches!(node.op, Op::Select(..)));
         let boolean = if dynamic_array || selection { Some(cutout_ids.map_or_else(&mut alloc, |ids| ids.0)) } else { cutout_ids.map(|ids| ids.0) };
         let array_boolean = if dynamic_array { boolean } else { None };
@@ -1494,7 +1524,7 @@ impl Graph {
         let mut block_ptr = [0u32; 6];
         let has_images = self.bindings.iter().flatten().any(|kind| matches!(kind,
             BindingKind::ColorTexture1d | BindingKind::ColorTexture1dArray | BindingKind::ColorTexture2d | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::ColorTexture2dArray | BindingKind::ColorTextureCubeArray | BindingKind::DepthTexture2d | BindingKind::Sampler | BindingKind::ComparisonSampler));
-        let has_uniform = self.bindings.iter().flatten().any(|kind| matches!(kind, BindingKind::Uniform(_) | BindingKind::UniformMat3 | BindingKind::UniformMat4 | BindingKind::UniformMat4Array(_) | BindingKind::UniformMat3Array(_)));
+        let has_uniform = self.bindings.iter().flatten().any(|kind| matches!(kind, BindingKind::Uniform(_) | BindingKind::UniformMat3 | BindingKind::UniformMat4 | BindingKind::UniformMat4Array(_) | BindingKind::UniformMat3Array(_) | BindingKind::UniformVec4Array(_)));
         let mut uint_lanes = [false; 4];
         for node in &self.nodes { if matches!(node.op, Op::UintInput(_)) { uint_lanes[node.kind.lanes() - 1] = true; } }
         let fetch_coordinate_type = if uint_lanes[1] || self.nodes.iter().any(|node| matches!(node.op, Op::Fetch2d { .. })) { Some(alloc()) } else { None };
@@ -1557,6 +1587,11 @@ impl Graph {
             inst(&mut globals, 32, &[uniform_ptr[5], 2, matrix3_type]);
         }
         let mut palette_ptrs = [[0u32; 257]; 2];
+        let mut vec4_palette_ptrs = [0u32; 1025];
+        if self.bindings.iter().flatten().any(|kind| matches!(kind, BindingKind::UniformVec4Array(_))) {
+            uniform_ptr[3] = alloc();
+            inst(&mut globals, 32, &[uniform_ptr[3], 2, 4]);
+        }
         if self.bindings.iter().flatten().any(|kind| matches!(kind, BindingKind::UniformMat4 | BindingKind::UniformMat4Array(_))) {
             inst(&mut globals, 24, &[matrix_type, 4, 4]); // four vec4 columns
             uniform_ptr[4] = alloc();
@@ -1574,6 +1609,21 @@ impl Graph {
                     BindingKind::ColorTextureCubeArray => (image_cube_array_pointer, 0),
                     BindingKind::DepthTexture2d => (depth_pointer, 0),
                     BindingKind::Sampler | BindingKind::ComparisonSampler => (sampler_pointer, 0),
+                    BindingKind::UniformVec4Array(count) => {
+                        let count_index = usize::from(*count);
+                        if vec4_palette_ptrs[count_index] == 0 {
+                            let length = alloc(); let array = alloc(); let block = alloc(); let pointer = alloc();
+                            vec4_palette_ptrs[count_index] = pointer;
+                            inst(&mut globals, 43, &[UINT, length, u32::from(*count)]);
+                            inst(&mut globals, 28, &[array, 4, length]);
+                            inst(&mut annotations, 71, &[array, 6, 16]);
+                            inst(&mut globals, 30, &[block, array]);
+                            inst(&mut annotations, 71, &[block, 2]);
+                            inst(&mut annotations, 72, &[block, 0, 35, 0]);
+                            inst(&mut globals, 32, &[pointer, 2, block]);
+                        }
+                        (vec4_palette_ptrs[count_index], 2)
+                    }
                     BindingKind::UniformMat4Array(count) | BindingKind::UniformMat3Array(count) => {
                         let (kind_index, matrix, stride) = if matches!(kind, BindingKind::UniformMat3Array(_)) { (1, matrix3_type, 48) } else { (0, matrix_type, 64) };
                         let count_index = usize::from(*count);
@@ -1866,6 +1916,18 @@ impl Graph {
                 Op::Uniform(binding) => {
                     let pointer = alloc();
                     inst(&mut body, 65, &[uniform_ptr[node.kind.lanes() - 1], pointer, resource_vars[usize::from(binding)], ZERO]);
+                    inst(&mut body, 61, &[ty, value, pointer]);
+                }
+                Op::PaletteLoad { binding, index } => {
+                    let index = match index {
+                        ArrayLayer::Fixed(index) => { let id = alloc(); inst(&mut globals, 43, &[UINT, id, index]); id }
+                        ArrayLayer::Bounded { index, count } => {
+                            let integral = spirv_bounded_float(&mut body, &mut globals, &mut alloc, array_boolean.expect("palette index boolean allocated"), EXT, id(index), count);
+                            let result = alloc(); inst(&mut body, 109, &[UINT, result, integral]); result
+                        }
+                    };
+                    let pointer = alloc();
+                    inst(&mut body, 65, &[uniform_ptr[3], pointer, resource_vars[usize::from(binding)], ZERO, index]);
                     inst(&mut body, 61, &[ty, value, pointer]);
                 }
                 Op::PaletteTransform { matrix, index, value: input } => {
