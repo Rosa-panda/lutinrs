@@ -185,3 +185,48 @@ impl TextGeometry{
 
 mod ttf;
 pub use ttf::TTFLoader;
+
+impl Font {
+    /// Serialize native design-unit outlines into the local typeface JSON
+    /// interchange subset. No invented glyph bounds or discarded hinting data
+    /// are reconstructed. Floating-point authoring coordinates round-trip
+    /// without the original JS TTF conversion's fixed 1000-unit rounding.
+    pub fn to_typeface_json(&self)->Result<String,FontError>{
+        use std::fmt::Write as _;
+        let quote=crate::three_json::quote;
+        let finite=|v:f64|if v.is_finite(){Ok(v)}else{Err(FontError::InvalidParameter)};
+        if self.family_name.len()>4096||self.glyphs.len()>100_000||
+            finite(self.resolution)?<=0.0||finite(self.y_max)?<finite(self.y_min)?||
+            finite(self.underline_thickness)?<0.0{return Err(FontError::InvalidParameter);}
+        let mut out=String::new();
+        write!(out,"{{\"familyName\":{},\"resolution\":{:e},\"boundingBox\":{{\"yMin\":{:e},\"yMax\":{:e}}},\"underlineThickness\":{:e}",
+            quote(&self.family_name),self.resolution,self.y_min,self.y_max,self.underline_thickness)
+            .map_err(|_|FontError::TooLarge)?;
+        if let Some(v)=self.ascender{write!(out,",\"ascender\":{:e}",finite(v)?).map_err(|_|FontError::TooLarge)?;}
+        out.push_str(",\"glyphs\":{");
+        let mut commands=0usize;
+        for(i,(&c,g))in self.glyphs.iter().enumerate(){
+            commands=commands.checked_add(g.outline.len()).filter(|&n|n<=1_000_000).ok_or(FontError::TooLarge)?;
+            if i!=0{out.push(',');}
+            write!(out,"{}:{{\"ha\":{:e},\"o\":\"",quote(&c.to_string()),finite(g.advance)?).map_err(|_|FontError::TooLarge)?;
+            for (j,command) in g.outline.iter().enumerate(){
+                if j!=0{out.push(' ');}
+                let mut pair=|code:&str,p:[f64;2]|->Result<(),FontError>{
+                    write!(out,"{code} {:e} {:e}",finite(p[0])?,finite(p[1])?).map_err(|_|FontError::TooLarge)
+                };
+                match *command{
+                    Outline::Move(p)=>pair("m",p)?,
+                    Outline::Line(p)=>pair("l",p)?,
+                    Outline::Quadratic{end,control}=>{pair("q",end)?;pair("",control)?;}
+                    Outline::Cubic{end,first,second}=>{pair("b",end)?;pair("",first)?;pair("",second)?;}
+                    Outline::Close=>out.push('z'),
+                }
+                if out.len()>32*1024*1024{return Err(FontError::TooLarge);}
+            }
+            out.push_str("\"}");
+        }
+        out.push_str("}}");
+        if out.len()>32*1024*1024{return Err(FontError::TooLarge);}
+        Ok(out)
+    }
+}
