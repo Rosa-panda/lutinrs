@@ -173,3 +173,5 @@ on it, validate on the local renderer: depth clear/compare conventions (includin
 reversed depth if later implemented), face winding/cull behavior, pick/ray
 unprojection, viewport/scissor coordinate orientation, and image-row orientation
 on both native backends. The #185 window/scene integration remains gated.
+
+`TextureFormat::Depth16Unorm` adds two-byte depth attachments and comparison sampling on native devices supporting D16. Metal uses the documented Apple2/Mac2 capability floor; depth bias on older Apple2 hardware is conservatively rejected as documented by Apple: [Depth16Unorm](https://developer.apple.com/documentation/metal/mtlpixelformat/depth16unorm).

@@ -178,7 +178,7 @@ pub(super) const fn native_format(format: TextureFormat) -> i32 {
         TextureFormat::R32Float => 100, TextureFormat::Rg32Float => 103, TextureFormat::Rgba32Float => 109,
         TextureFormat::Rgba8Unorm => 37, TextureFormat::Rgba8Srgb => 43,
         TextureFormat::Bgra8Unorm => 44, TextureFormat::Bgra8Srgb => 50,
-        TextureFormat::Rgba16Float => 97, TextureFormat::Rgb10a2Unorm => 64, TextureFormat::Rg11b10Float => 122, TextureFormat::Depth32Float => 126, TextureFormat::Depth32FloatStencil8 => 130,
+        TextureFormat::Rgba16Float => 97, TextureFormat::Rgb10a2Unorm => 64, TextureFormat::Rg11b10Float => 122, TextureFormat::Depth16Unorm => 124, TextureFormat::Depth32Float => 126, TextureFormat::Depth32FloatStencil8 => 130,
     }
 }
 

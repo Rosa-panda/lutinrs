@@ -44,6 +44,13 @@ mod native {
         }};
     }
 
+    fn metal_supports_family(device: Object, family: isize) -> bool {
+        // SAFETY: fixed static NUL-terminated Objective-C selector.
+        let selector = unsafe { sel_registerName(c"supportsFamily:".as_ptr()) };
+        send!(device, c"respondsToSelector:", i8, Sel => selector) != 0
+            && send!(device, c"supportsFamily:", i8, isize => family) != 0
+    }
+
     fn object(raw: Object, name: &'static str) -> Result<NonNull<c_void>, GpuError> {
         NonNull::new(raw).ok_or(GpuError::InvalidNativeHandle(name))
     }
@@ -324,6 +331,7 @@ mod native {
             TextureFormat::Rgba16Float => 115,
             TextureFormat::Rgb10a2Unorm => 90,
             TextureFormat::Rg11b10Float => 92,
+            TextureFormat::Depth16Unorm => 250,
             TextureFormat::Depth32Float => 252,
             TextureFormat::Depth32FloatStencil8 => 260,
         }
@@ -423,6 +431,9 @@ mod native {
 
         pub(crate) fn create_texture(&self, descriptor: TextureDescriptor) -> Result<Rc<PersistentResource>, GpuError> {
             self.active()?;
+            if descriptor.format() == TextureFormat::Depth16Unorm && !metal_supports_family(self.0.device.ptr(), 1002) && !metal_supports_family(self.0.device.ptr(), 2002) {
+                return Err(GpuError::NotImplemented(Backend::Metal));
+            }
             let _pool = Pool::new()?;
             let supported = send!(self.0.device.ptr(), c"supportsTextureSampleCount:", i8, usize => descriptor.samples() as usize);
             if supported == 0 { return Err(GpuError::InvalidDescriptor("Metal sample count not supported")); }
@@ -945,6 +956,16 @@ mod native {
             plan: &crate::render_plan::RenderPlan) -> Result<Rc<PersistentGraphPipeline>, GpuError> {
             use crate::api::{VertexFormat, VertexStepMode, BlendFactor, BlendOperation};
             self.active()?;
+            if plan.depth().is_some_and(|depth| depth.format == TextureFormat::Depth16Unorm)
+                && !metal_supports_family(self.0.device.ptr(), 1002) && !metal_supports_family(self.0.device.ptr(), 2002) {
+                return Err(GpuError::NotImplemented(Backend::Metal));
+            }
+            // Apple's Depth16Unorm documentation flags incorrect depth-bias
+            // results on A8 and earlier. Keep bias off that family.
+            if plan.depth_bias().is_some() && plan.depth().is_some_and(|depth| depth.format == TextureFormat::Depth16Unorm)
+                && !metal_supports_family(self.0.device.ptr(), 1003) && !metal_supports_family(self.0.device.ptr(), 2002) {
+                return Err(GpuError::NotImplemented(Backend::Metal));
+            }
             let _pool = Pool::new()?;
             let vertex_library = self.create_shader(descriptor.vertex.metal())?;
             let vertex_name = string(c"gpu_vertex")?;

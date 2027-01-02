@@ -124,6 +124,7 @@ pub enum TextureFormat {
     Rgba16Float,
     Rgb10a2Unorm,
     Rg11b10Float,
+    Depth16Unorm,
     Depth32Float,
     Depth32FloatStencil8,
 }
@@ -132,7 +133,7 @@ impl TextureFormat {
     pub const fn bytes_per_texel(self) -> u64 {
         match self {
             Self::R8Unorm => 1,
-            Self::Rg8Unorm | Self::R16Float => 2,
+            Self::Rg8Unorm | Self::R16Float | Self::Depth16Unorm => 2,
             Self::Rgba16Float | Self::Rg32Float | Self::Depth32FloatStencil8 => 8,
             Self::Rgba32Float => 16,
             _ => 4,
@@ -140,7 +141,7 @@ impl TextureFormat {
     }
 
     pub const fn is_depth(self) -> bool {
-        matches!(self, Self::Depth32Float | Self::Depth32FloatStencil8)
+        matches!(self, Self::Depth16Unorm | Self::Depth32Float | Self::Depth32FloatStencil8)
     }
     pub const fn has_stencil(self) -> bool { matches!(self, Self::Depth32FloatStencil8) }
 }
