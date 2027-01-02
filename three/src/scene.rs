@@ -1,4 +1,4 @@
-use crate::{BufferGeometry, Color, Euler, GeometryError, Vector3};
+use crate::{BufferGeometry, Color, Euler, GeometryError, Layers, MathError, Matrix4, Quaternion, Vector3};
 use std::ops::{Deref, DerefMut};
 
 /// Transform and authored name common to all scene nodes.
@@ -8,6 +8,15 @@ pub struct Object3D {
     pub position: Vector3,
     pub rotation: Euler,
     pub scale: Vector3,
+    pub visible: bool,
+    pub layers: Layers,
+    pub cast_shadow: bool,
+    pub receive_shadow: bool,
+    pub render_order: i32,
+    pub matrix_auto_update: bool,
+    pub matrix: Matrix4,
+    pub up: Vector3,
+    pub user_data: std::collections::BTreeMap<String, String>,
 }
 impl Default for Object3D {
     fn default() -> Self {
@@ -16,12 +25,34 @@ impl Default for Object3D {
             position: Vector3::ZERO,
             rotation: Euler::default(),
             scale: Vector3::ONE,
+            visible: true,
+            layers: Layers::default(),
+            cast_shadow: false,
+            receive_shadow: false,
+            render_order: 0,
+            matrix_auto_update: true,
+            matrix: Matrix4::new(),
+            up: Vector3::Y,
+            user_data: std::collections::BTreeMap::new(),
         }
     }
 }
 impl Object3D {
     pub fn new() -> Self {
         Self::default()
+    }
+    #[doc(alias="updateMatrix")]
+    pub fn update_matrix(&mut self) {
+        self.matrix=Matrix4::from_trs(self.position,Quaternion::from_euler(self.rotation),self.scale);
+    }
+    pub fn local_matrix(&self) -> Result<Matrix4,MathError> {
+        let matrix=if self.matrix_auto_update { Matrix4::from_trs(self.position,Quaternion::from_euler(self.rotation),self.scale) } else { self.matrix };
+        if matrix.elements.iter().all(|v|v.is_finite()) { Ok(matrix) } else { Err(MathError::NonFinite) }
+    }
+    pub fn apply_matrix4(&mut self,matrix:Matrix4)->Result<(),MathError> {
+        let result=matrix.multiplied(self.local_matrix()?);
+        let (p,q,s)=result.decompose()?;
+        self.position=p;self.rotation=Euler::from_quaternion_order(q,crate::EulerOrder::XYZ);self.scale=s;self.matrix=result;Ok(())
     }
 }
 

@@ -33,7 +33,7 @@ impl Default for Camera {
 }
 impl Camera {
     pub fn new()->Self{Self::default()}
-    pub fn world_matrix(&self)->Matrix4{Matrix4::from_trs(self.position,Quaternion::from_euler(self.rotation),self.scale)}
+    pub fn world_matrix(&self)->Matrix4{if self.matrix_auto_update{Matrix4::from_trs(self.position,Quaternion::from_euler(self.rotation),self.scale)}else{self.matrix}}
     pub fn view_matrix(&self)->Result<Matrix4,MathError>{self.world_matrix().inverted()}
     #[doc(alias="lookAt")]
     pub fn look_at(&mut self,target:Vector3)->Result<&mut Self,MathError>{

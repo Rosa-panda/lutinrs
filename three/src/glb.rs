@@ -281,30 +281,34 @@ impl Writer {
         self.nodes.push(String::new());
         Ok(i)
     }
-    fn store_node(&mut self, i: usize, obj: &Object3D, extra: &str) -> Result<(), ExportError> {
-        if obj.name.len() > 1024 * 1024
-            || !obj.position.is_finite()
-            || !obj.rotation.is_finite()
-            || !obj.scale.is_finite()
-        {
-            return Err(ExportError::InvalidTransform);
+    fn store_node(&mut self,i:usize,obj:&Object3D,extra:&str)->Result<(),ExportError>{
+        if obj.name.len()>1024*1024||!obj.up.is_finite(){return Err(ExportError::InvalidTransform);}
+        let transform=if obj.matrix_auto_update {
+            if !obj.position.is_finite()||!obj.rotation.is_finite()||!obj.scale.is_finite(){return Err(ExportError::InvalidTransform);}
+            let rotation=Quaternion::from_euler(obj.rotation).to_array();
+            if !rotation.into_iter().all(f32::is_finite){return Err(ExportError::InvalidTransform);}
+            format!("\"translation\":{},\"rotation\":{},\"scale\":{}",nums(&obj.position.to_array()),nums(&rotation),nums(&obj.scale.to_array()))
+        }else{
+            let e=obj.matrix.elements;
+            if e.iter().any(|v|!v.is_finite())||e[3].abs()>1e-6||e[7].abs()>1e-6||e[11].abs()>1e-6||(e[15]-1.0).abs()>1e-6{return Err(ExportError::InvalidTransform);}
+            format!("\"matrix\":{}",nums(&e))
+        };
+        let mut extra=extra.to_owned();
+        if !obj.visible||obj.layers.mask!=1||obj.cast_shadow||obj.receive_shadow||obj.render_order!=0||obj.up!=crate::Vector3::Y||!obj.user_data.is_empty(){
+            if obj.user_data.len()>128||obj.user_data.iter().any(|(k,v)|k.len()>4096||v.len()>4096){return Err(ExportError::TooLarge);}
+            let data=obj.user_data.iter().map(|(k,v)|format!("{}:{}",quote(k),quote(v))).collect::<Vec<_>>().join(",");
+            let meta=format!("\"lutinrsObject\":{{\"visible\":{},\"layers\":{},\"castShadow\":{},\"receiveShadow\":{},\"renderOrder\":{},\"up\":{},\"userData\":{{{data}}}}}", obj.visible,obj.layers.mask,obj.cast_shadow,obj.receive_shadow,obj.render_order,nums(&obj.up.to_array()));
+            if extra.contains(",\"extras\":{"){
+                extra=extra.replacen(",\"extras\":{",&format!(",\"extras\":{{{meta},"),1);
+            }else{extra.push_str(&format!(",\"extras\":{{{meta}}}"));}
         }
-        let rotation = Quaternion::from_euler(obj.rotation).to_array();
-        if !rotation.into_iter().all(f32::is_finite) {
-            return Err(ExportError::InvalidTransform);
-        }
-        let json = format!(
-            "{{\"name\":{},\"translation\":{},\"rotation\":{},\"scale\":{}{extra}}}",
-            quote(&obj.name),
-            nums(&obj.position.to_array()),
-            nums(&rotation),
-            nums(&obj.scale.to_array())
-        );
-        self.account_json(json.len())?;
-        self.nodes[i] = json;
-        Ok(())
+        let json=format!("{{\"name\":{},{transform}{extra}}}",quote(&obj.name));
+        self.account_json(json.len())?;self.nodes[i]=json;Ok(())
     }
     fn light(&mut self, light: &Light) -> Result<(Object3D, String), ExportError> {
+        if !light.matrix_auto_update {
+            return Err(ExportError::UnsupportedFeature("manual light matrix"));
+        }
         let valid_color = |c: [f32; 3]| c.into_iter().all(unit);
         if !valid_color(light.color.to_array())
             || !valid_color(light.ground_color.to_array())

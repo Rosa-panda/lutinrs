@@ -3,7 +3,7 @@
 //! An analytic studio environment supplies roughness-filtered reflected radiance.
 //! No environment image, raytraced reflections, or renderer parity is implied.
 use crate::{
-    BufferGeometry, Color, GeometryError, Light, LightKind, MeshStandardMaterial, Node, Object3D, Quaternion, Scene,
+    BufferGeometry, Color, GeometryError, Light, LightKind, MeshStandardMaterial, Node, Object3D, Scene,
     Vector3,
 };
 use std::{error::Error, fmt};
@@ -92,19 +92,20 @@ impl Affine {
         self.vector(v) + self.offset
     }
     fn child(self, o: &Object3D) -> Result<Self, StudioError> {
-        if !o.position.is_finite() || !o.rotation.is_finite() || !o.scale.is_finite() {
+        let matrix=o.local_matrix().map_err(|_|StudioError::InvalidScene)?;
+        let e=matrix.elements;
+        if e[3].abs()>1e-6||e[7].abs()>1e-6||e[11].abs()>1e-6||(e[15]-1.0).abs()>1e-6{
             return Err(StudioError::InvalidScene);
         }
-        let q = Quaternion::from_euler(o.rotation);
-        let world = Self {
-            columns: [
-                self.vector(q.rotate(Vector3::X * o.scale.x)),
-                self.vector(q.rotate(Vector3::Y * o.scale.y)),
-                self.vector(q.rotate(Vector3::Z * o.scale.z)),
+        let world=Self{
+            columns:[
+                self.vector(Vector3::new(e[0],e[1],e[2])),
+                self.vector(Vector3::new(e[4],e[5],e[6])),
+                self.vector(Vector3::new(e[8],e[9],e[10])),
             ],
-            offset: self.point(o.position),
+            offset:self.point(Vector3::new(e[12],e[13],e[14])),
         };
-        if !world.offset.is_finite() || world.columns.iter().any(|c| !c.is_finite()) {
+        if !world.offset.is_finite()||world.columns.iter().any(|c|!c.is_finite()){
             return Err(StudioError::InvalidScene);
         }
         Ok(world)
@@ -249,6 +250,7 @@ fn collect(
     if depth >= 128 {
         return Err(StudioError::TooLarge);
     }
+    if !node.object().visible { return Ok(()); }
     let world = parent.child(node.object())?;
     match node {
         Node::Group(g) => {
@@ -256,9 +258,10 @@ fn collect(
                 collect(child, world, depth + 1, triangles)?;
             }
         }
-        Node::Mesh(m) => collect_mesh(&m.geometry, &m.material, world, triangles)?,
+        Node::Mesh(m) => { if m.layers.test(crate::Layers::default()) { collect_mesh(&m.geometry, &m.material, world, triangles)?; } },
         Node::Light(_) | Node::Camera(_) => {},
         Node::Instanced(m) => {
+            if !m.layers.test(crate::Layers::default()) { return Ok(()); }
             if m.instances.len() > 100_000
                 || m.instances
                     .len()
@@ -269,7 +272,7 @@ fn collect(
                 return Err(StudioError::TooLarge);
             }
             for i in &m.instances {
-                collect_mesh(&m.geometry, &m.material, world.child(i)?, triangles)?;
+                if i.visible { collect_mesh(&m.geometry, &m.material, world.child(i)?, triangles)?; }
             }
         }
     }
@@ -299,6 +302,7 @@ fn collect_lights(scene: &Scene) -> Result<Vec<WorldLight>, StudioError> {
         if depth >= 128 {
             return Err(StudioError::TooLarge);
         }
+        if !node.object().visible { return Ok(()); }
         let world = parent.child(node.object())?;
         match node {
             Node::Group(g) => {
@@ -307,6 +311,7 @@ fn collect_lights(scene: &Scene) -> Result<Vec<WorldLight>, StudioError> {
                 }
             }
             Node::Light(l) => {
+                if !l.layers.test(crate::Layers::default()) { return Ok(()); }
                 if out.len() >= 64 {
                     return Err(StudioError::TooLarge);
                 }

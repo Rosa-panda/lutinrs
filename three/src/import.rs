@@ -117,14 +117,48 @@ fn euler(rotation: [f32; 4]) -> Result<Euler, ImportError> {
 }
 fn object(j: &Json) -> Result<Object3D, ImportError> {
     j.object()?;
-    require_absent(j, &["matrix", "skin", "weights"])?;
-    Ok(Object3D {
+    require_absent(j, &["skin", "weights"])?;
+    let mut object = Object3D {
         name: name(j)?,
         position: v3(vector(j, "translation", [0.0; 3])?),
         rotation: euler(vector(j, "rotation", [0.0, 0.0, 0.0, 1.0])?)?,
         scale: v3(vector(j, "scale", [1.0; 3])?),
-    })
+        ..Default::default()
+    };
+    if j.get("matrix").is_some(){
+        if ["translation","rotation","scale"].iter().any(|k|j.get(k).is_some()){
+            return Err(ImportError::InvalidAttribute);
+        }
+        let e=vector::<16>(j,"matrix",[0.0;16])?;
+        if e[3].abs()>1e-6||e[7].abs()>1e-6||e[11].abs()>1e-6||(e[15]-1.0).abs()>1e-6{
+            return Err(ImportError::UnsupportedFeature("projective node matrix".into()));
+        }
+        object.matrix=crate::Matrix4::from_array(e);
+        object.matrix_auto_update=false;
+        if let Ok((p,q,s))=object.matrix.decompose(){
+            object.position=p;object.rotation=Euler::from_quaternion_order(q,crate::EulerOrder::XYZ);object.scale=s;
+        }
+    }
+    if let Some(meta)=j.get("extras").and_then(|v|v.get("lutinrsObject")){
+        object.visible=meta.get("visible").map_or(Ok(true),Json::boolean)?;
+        let mask=uint(meta,"layers",1)?;
+        object.layers.mask=u32::try_from(mask).map_err(|_|ImportError::InvalidAttribute)?;
+        object.cast_shadow=meta.get("castShadow").map_or(Ok(false),Json::boolean)?;
+        object.receive_shadow=meta.get("receiveShadow").map_or(Ok(false),Json::boolean)?;
+        if let Some(order)=meta.get("renderOrder"){let n=order.number()?;if n.fract()!=0.0||n<i32::MIN as f64||n>i32::MAX as f64{return Err(ImportError::InvalidAttribute);}object.render_order=n as i32;}
+        object.up=v3(vector(meta,"up",[0.0,1.0,0.0])?);
+        if let Some(data)=meta.get("userData"){
+            if data.object()?.len()>128{return Err(ImportError::TooLarge);}
+            for (key,value) in data.object()?{
+                let value=value.string()?;
+                if key.len()>4096||value.len()>4096{return Err(ImportError::TooLarge);}
+                object.user_data.insert(key.clone(),value.to_owned());
+            }
+        }
+    }
+    Ok(object)
 }
+
 fn read_light(node: &Json, doc: &Json, mut object: Object3D) -> Result<Option<Light>, ImportError> {
     let extras = node.get("extras").and_then(|j| j.get("lutinrsLight"));
     let extensions = node.get("extensions");
