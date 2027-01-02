@@ -61,16 +61,60 @@ pub enum ImageFormat {
     R16Float, Rg16Float, Rgba16Float, R32Float, Rg32Float, Rgba32Float,
     Rgb10a2Unorm, Rg11b10Float,
     Depth16Unorm, Depth24Stencil8, Depth32Float, Depth32Stencil8, Stencil8,
-    Bc1Unorm, Bc1Srgb, Bc3Unorm, Bc3Srgb, Bc5Unorm, Bc7Unorm, Bc7Srgb,
-    Etc2Rgb8Unorm, Etc2Rgb8Srgb, Etc2Rgba8Unorm, Etc2Rgba8Srgb,
+    /// BC1 RGBA (including one-bit alpha), distinct from opaque BC1 RGB.
+    Bc1Unorm, Bc1Srgb, Bc1RgbUnorm, Bc1RgbSrgb,
+    Bc2Unorm, Bc2Srgb, Bc3Unorm, Bc3Srgb, Bc4Unorm, Bc5Unorm, Bc7Unorm, Bc7Srgb,
+    Etc2Rgb8Unorm, Etc2Rgb8Srgb, Etc2Rgb8A1Unorm, Etc2Rgb8A1Srgb, Etc2Rgba8Unorm, Etc2Rgba8Srgb,
     EacR11Unorm, EacRg11Unorm,
-    Astc4x4Unorm, Astc4x4Srgb, Astc6x6Unorm, Astc6x6Srgb, Astc8x8Unorm, Astc8x8Srgb,
+    Astc4x4Unorm, Astc4x4Srgb,
+    Astc5x4Unorm, Astc5x4Srgb,
+    Astc5x5Unorm, Astc5x5Srgb,
+    Astc6x5Unorm, Astc6x5Srgb,
+    Astc6x6Unorm, Astc6x6Srgb,
+    Astc8x5Unorm, Astc8x5Srgb,
+    Astc8x6Unorm, Astc8x6Srgb,
+    Astc8x8Unorm, Astc8x8Srgb,
+    Astc10x5Unorm, Astc10x5Srgb,
+    Astc10x6Unorm, Astc10x6Srgb,
+    Astc10x8Unorm, Astc10x8Srgb,
+    Astc10x10Unorm, Astc10x10Srgb,
+    Astc12x10Unorm, Astc12x10Srgb,
+    Astc12x12Unorm, Astc12x12Srgb,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlockLayout { pub width: u32, pub height: u32, pub bytes: u32 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompressionFamily { Bc, Etc2Eac, AstcLdr }
+
 impl ImageFormat {
+    pub const BC1_RGBA_UNORM: Self = Self::Bc1Unorm;
+    pub const BC1_RGBA_SRGB: Self = Self::Bc1Srgb;
+
+    pub const fn compression_family(self) -> Option<CompressionFamily> {
+        use ImageFormat::*;
+        match self {
+            Bc1Unorm | Bc1Srgb | Bc1RgbUnorm | Bc1RgbSrgb | Bc2Unorm | Bc2Srgb | Bc3Unorm | Bc3Srgb | Bc4Unorm | Bc5Unorm | Bc7Unorm | Bc7Srgb => Some(CompressionFamily::Bc),
+            Etc2Rgb8Unorm | Etc2Rgb8Srgb | Etc2Rgb8A1Unorm | Etc2Rgb8A1Srgb | Etc2Rgba8Unorm | Etc2Rgba8Srgb | EacR11Unorm | EacRg11Unorm => Some(CompressionFamily::Etc2Eac),
+            Astc4x4Unorm | Astc4x4Srgb
+            | Astc5x4Unorm | Astc5x4Srgb
+            | Astc5x5Unorm | Astc5x5Srgb
+            | Astc6x5Unorm | Astc6x5Srgb
+            | Astc6x6Unorm | Astc6x6Srgb
+            | Astc8x5Unorm | Astc8x5Srgb
+            | Astc8x6Unorm | Astc8x6Srgb
+            | Astc8x8Unorm | Astc8x8Srgb
+            | Astc10x5Unorm | Astc10x5Srgb
+            | Astc10x6Unorm | Astc10x6Srgb
+            | Astc10x8Unorm | Astc10x8Srgb
+            | Astc10x10Unorm | Astc10x10Srgb
+            | Astc12x10Unorm | Astc12x10Srgb
+            | Astc12x12Unorm | Astc12x12Srgb => Some(CompressionFamily::AstcLdr),
+            _ => None,
+        }
+    }
+
     pub const fn block(self) -> BlockLayout {
         use ImageFormat::*;
         let (width, height, bytes) = match self {
@@ -80,11 +124,23 @@ impl ImageFormat {
             | Rgb10a2Unorm | Rg11b10Float | Depth24Stencil8 | Depth32Float => (1, 1, 4),
             Rgba16Float | Rg32Float | Depth32Stencil8 => (1, 1, 8),
             Rgba32Float => (1, 1, 16),
-            Bc1Unorm | Bc1Srgb | Etc2Rgb8Unorm | Etc2Rgb8Srgb | EacR11Unorm => (4, 4, 8),
-            Bc3Unorm | Bc3Srgb | Bc5Unorm | Bc7Unorm | Bc7Srgb | Etc2Rgba8Unorm
-            | Etc2Rgba8Srgb | EacRg11Unorm | Astc4x4Unorm | Astc4x4Srgb => (4, 4, 16),
+            Bc1Unorm | Bc1Srgb | Bc1RgbUnorm | Bc1RgbSrgb | Bc4Unorm | Etc2Rgb8Unorm | Etc2Rgb8Srgb | Etc2Rgb8A1Unorm | Etc2Rgb8A1Srgb | EacR11Unorm => (4, 4, 8),
+            Bc2Unorm | Bc2Srgb | Bc3Unorm | Bc3Srgb | Bc5Unorm | Bc7Unorm | Bc7Srgb | Etc2Rgba8Unorm
+            | Etc2Rgba8Srgb | EacRg11Unorm => (4, 4, 16),
+            Astc4x4Unorm | Astc4x4Srgb => (4, 4, 16),
+            Astc5x4Unorm | Astc5x4Srgb => (5, 4, 16),
+            Astc5x5Unorm | Astc5x5Srgb => (5, 5, 16),
+            Astc6x5Unorm | Astc6x5Srgb => (6, 5, 16),
             Astc6x6Unorm | Astc6x6Srgb => (6, 6, 16),
+            Astc8x5Unorm | Astc8x5Srgb => (8, 5, 16),
+            Astc8x6Unorm | Astc8x6Srgb => (8, 6, 16),
             Astc8x8Unorm | Astc8x8Srgb => (8, 8, 16),
+            Astc10x5Unorm | Astc10x5Srgb => (10, 5, 16),
+            Astc10x6Unorm | Astc10x6Srgb => (10, 6, 16),
+            Astc10x8Unorm | Astc10x8Srgb => (10, 8, 16),
+            Astc10x10Unorm | Astc10x10Srgb => (10, 10, 16),
+            Astc12x10Unorm | Astc12x10Srgb => (12, 10, 16),
+            Astc12x12Unorm | Astc12x12Srgb => (12, 12, 16),
         };
         BlockLayout { width, height, bytes }
     }

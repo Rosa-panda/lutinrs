@@ -402,11 +402,11 @@ impl PersistentDevice {
     pub(crate) fn create_shaped_image(&self, descriptor: crate::image::ImageDescriptor) -> Result<Rc<ShapedImage>, GpuError> {
         self.0.active()?;
         descriptor.validate_native_baseline()?;
-        if descriptor.format().compressed() {
-            let family = match descriptor.format() {
-                crate::image::ImageFormat::Etc2Rgb8Unorm | crate::image::ImageFormat::Etc2Rgb8Srgb | crate::image::ImageFormat::Etc2Rgba8Unorm | crate::image::ImageFormat::Etc2Rgba8Srgb | crate::image::ImageFormat::EacR11Unorm | crate::image::ImageFormat::EacRg11Unorm => 0,
-                crate::image::ImageFormat::Astc4x4Unorm | crate::image::ImageFormat::Astc4x4Srgb | crate::image::ImageFormat::Astc6x6Unorm | crate::image::ImageFormat::Astc6x6Srgb | crate::image::ImageFormat::Astc8x8Unorm | crate::image::ImageFormat::Astc8x8Srgb => 1,
-                _ => 2,
+        if let Some(compression) = descriptor.format().compression_family() {
+            let family = match compression {
+                crate::image::CompressionFamily::Etc2Eac => 0,
+                crate::image::CompressionFamily::AstcLdr => 1,
+                crate::image::CompressionFamily::Bc => 2,
             };
             if !self.0.compressed_textures[family] { return Err(GpuError::NotImplemented(crate::Backend::Vulkan)); }
         }
