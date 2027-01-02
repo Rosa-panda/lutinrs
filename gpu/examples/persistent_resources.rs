@@ -94,6 +94,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut readback = [0u8; 48];
     device.read_buffer(&computed, 0, &mut readback)?;
     assert!(readback.as_chunks::<4>().0.iter().all(|word| f32::from_ne_bytes(*word) == 1.0));
+    if std::env::args().any(|arg| arg == "--compute-sequence") {
+        use lutinrs_gpu::native_device::NativeBufferComputePass;
+        let intermediate=device.create_buffer(BufferDescriptor::new(48,BufferUsage::STORAGE)?)?;
+        let destination=device.create_buffer(BufferDescriptor::new(48,BufferUsage::STORAGE|BufferUsage::COPY_DESTINATION|BufferUsage::COPY_SOURCE)?)?;
+        let baseline:Vec<u8>=[7.0f32;12].into_iter().flat_map(f32::to_ne_bytes).collect();
+        device.write_buffer(&destination,0,&baseline)?;
+        device.execute_buffer_compute_passes(&[
+            NativeBufferComputePass { pipeline:&compute_pipeline,source:&input,second:None,destination:&intermediate,elements:3 },
+            NativeBufferComputePass { pipeline:&compute_pipeline,source:&intermediate,second:None,destination:&destination,elements:2 },
+        ])?;
+        device.read_buffer(&destination,0,&mut readback)?;
+        let values:Vec<_>=readback.as_chunks::<4>().0.iter().map(|word|f32::from_ne_bytes(*word)).collect();
+        assert!(values[..8].iter().all(|value|*value==0.5)&&values[8..].iter().all(|value|*value==7.0));
+    }
     if std::env::args().any(|arg| arg == "--zip") {
         let mut zip_graph = Graph::new()?;
         let a = zip_graph.input::<Float4>(0)?;

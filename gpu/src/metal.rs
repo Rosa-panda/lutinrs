@@ -1307,32 +1307,34 @@ mod native {
             completed
         }
 
-        pub(crate) fn dispatch_compute(&self, pipeline: &Rc<PersistentResource>,
-            source: &Rc<PersistentResource>, second: Option<&Rc<PersistentResource>>, destination: &Rc<PersistentResource>,
-            count: &Rc<PersistentResource>, dispatch: ([u32; 3], u32)) -> Result<(), GpuError> {
-            self.same(pipeline)?;
-            self.same(source)?;
-            if let Some(second) = second { self.same(second)?; }
-            self.same(destination)?;
-            self.same(count)?;
-            let (groups, threads) = dispatch;
-            let threads = threads as usize;
-            let _pool = Pool::new()?;
-            let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
-            let encoder = object(send!(command.as_ptr(), c"computeCommandEncoder", Object), "computeCommandEncoder")?;
-            send!(encoder.as_ptr(), c"setComputePipelineState:", (), Object => pipeline.ptr());
-            send!(encoder.as_ptr(), c"setBuffer:offset:atIndex:", (), Object => source.ptr(), usize => 0, usize => 0);
-            send!(encoder.as_ptr(), c"setBuffer:offset:atIndex:", (), Object => destination.ptr(), usize => 0, usize => 1);
-            send!(encoder.as_ptr(), c"setBuffer:offset:atIndex:", (), Object => count.ptr(), usize => 0, usize => 2);
-            if let Some(second) = second { send!(encoder.as_ptr(), c"setBuffer:offset:atIndex:", (), Object => second.ptr(), usize => 0, usize => 3); }
-            let group_size = Size { width: groups[0] as usize, height: 1, depth: 1 };
-            let threads_per_group = Size { width: threads, height: 1, depth: 1 };
-            send!(encoder.as_ptr(), c"dispatchThreadgroups:threadsPerThreadgroup:", (),
-                Size => group_size, Size => threads_per_group);
-            send!(encoder.as_ptr(), c"endEncoding", ());
-            let mut owners = vec![source, destination, count, pipeline];
-            if let Some(second) = second { owners.push(second); }
-            self.complete(command, &owners)
+        pub(crate) fn dispatch_compute_passes(&self,passes:&[crate::native_device::PreparedBufferComputePass<'_,PersistentResource,PersistentResource>]) -> Result<(),GpuError> {
+            self.active()?;
+            let mut owners=Vec::with_capacity(passes.len()*5);
+            for pass in passes {
+                self.same(pass.pipeline)?;self.same(pass.source)?;self.same(pass.destination)?;self.same(pass.count)?;
+                if let Some(second)=pass.second { self.same(second)?; }
+                let bytes=usize::try_from(u64::from(pass.elements)*16).map_err(|_|GpuError::SizeOverflow)?;
+                if pass.threads==0 || pass.groups[0]!=pass.elements.div_ceil(pass.threads) || [pass.source,pass.destination].into_iter().chain(pass.second).any(|buffer|send!(buffer.ptr(),c"length",usize)<bytes) || send!(pass.count.ptr(),c"length",usize)<16 {
+                    return Err(GpuError::InvalidDescriptor("Metal buffer compute sequence binding range or groups"));
+                }
+                owners.extend([pass.pipeline,pass.source,pass.destination,pass.count]);
+                if let Some(second)=pass.second { owners.push(second); }
+            }
+            let _pool=Pool::new()?;
+            let command=object(send!(self.0.queue.ptr(),c"commandBuffer",Object),"commandBuffer")?;
+            for pass in passes {
+                let encoder=object(send!(command.as_ptr(),c"computeCommandEncoder",Object),"computeCommandEncoder")?;
+                send!(encoder.as_ptr(),c"setComputePipelineState:",(),Object=>pass.pipeline.ptr());
+                send!(encoder.as_ptr(),c"setBuffer:offset:atIndex:",(),Object=>pass.source.ptr(),usize=>0,usize=>0);
+                send!(encoder.as_ptr(),c"setBuffer:offset:atIndex:",(),Object=>pass.destination.ptr(),usize=>0,usize=>1);
+                send!(encoder.as_ptr(),c"setBuffer:offset:atIndex:",(),Object=>pass.count.ptr(),usize=>0,usize=>2);
+                if let Some(second)=pass.second { send!(encoder.as_ptr(),c"setBuffer:offset:atIndex:",(),Object=>second.ptr(),usize=>0,usize=>3); }
+                let group_size=Size { width:pass.groups[0] as usize,height:1,depth:1 };
+                let threads_per_group=Size { width:pass.threads as usize,height:1,depth:1 };
+                send!(encoder.as_ptr(),c"dispatchThreadgroups:threadsPerThreadgroup:",(),Size=>group_size,Size=>threads_per_group);
+                send!(encoder.as_ptr(),c"endEncoding",());
+            }
+            self.complete(command,&owners)
         }
 
         pub(crate) fn create_graph_pipeline(&self, descriptor: crate::render_plan::GraphRenderDescriptor<'_>,

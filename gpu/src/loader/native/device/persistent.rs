@@ -1869,53 +1869,54 @@ impl PersistentDevice {
         completed
     }
 
-    pub(crate) fn dispatch_compute(&self, pipeline: &Rc<PersistentComputePipeline>,
-        source: &Rc<PersistentBuffer>, second: Option<&Rc<PersistentBuffer>>, destination: &Rc<PersistentBuffer>, count: &Rc<PersistentBuffer>, dispatch: (u32, [u32; 3])) -> Result<(), GpuError> {
+    pub(crate) fn dispatch_compute_passes(&self,passes:&[crate::native_device::PreparedBufferComputePass<'_,PersistentComputePipeline,PersistentBuffer>]) -> Result<(),GpuError> {
         self.0.active()?;
-        if !Rc::ptr_eq(&pipeline.context, &self.0) || pipeline.image_format.is_some() || pipeline.source_count != 1 + u8::from(second.is_some()) {
-            return Err(GpuError::InvalidDescriptor("compute pipeline device or input count mismatch"));
+        let library=&self.0.library;
+        let mut prepared=Vec::with_capacity(passes.len());
+        for pass in passes {
+            let pipeline=pass.pipeline;
+            if !Rc::ptr_eq(&pipeline.context,&self.0) || pipeline.image_format.is_some() || pipeline.source_count!=1+u8::from(pass.second.is_some()) || pass.threads==0 || pass.groups[0]!=pass.elements.div_ceil(pass.threads) {
+                return Err(GpuError::InvalidDescriptor("buffer compute sequence pipeline or group mismatch"));
+            }
+            let range=u64::from(pass.elements).checked_mul(16).ok_or(GpuError::SizeOverflow)?;
+            let size=usize::try_from(range).map_err(|_|GpuError::SizeOverflow)?;
+            self.check(pass.source,0,size)?;
+            if let Some(second)=pass.second { self.check(second,0,size)?; }
+            self.check(pass.destination,0,size)?;self.check(pass.count,0,16)?;
+            let destination_handle=pass.destination.buffer.as_ref().map(|r|r.handle).ok_or(GpuError::InvalidNativeHandle("compute storage buffer"))?;
+            let descriptors=self.cached_compute_buffer_descriptors(pipeline,pass.source,pass.second,pass.destination,pass.count,range)?;
+            let handles=(pipeline.pipeline.handle()?,pipeline.layout.handle()?);
+            let transition=BufferBarrier { s_type:44,next:ptr::null(),src_access:0x40,dst_access:0x2000|0x800|0x1000|0x20|0x40,src_family:u32::MAX,dst_family:u32::MAX,buffer:destination_handle,offset:0,size:range };
+            prepared.push((descriptors,handles,transition,pass.groups));
         }
-        let (elements, groups) = dispatch;
-        let range = u64::from(elements).checked_mul(16).ok_or(GpuError::SizeOverflow)?;
-        let size = usize::try_from(range).map_err(|_| GpuError::SizeOverflow)?;
-        self.check(source, 0, size)?;
-        if let Some(second) = second { self.check(second, 0, size)?; }
-        self.check(destination, 0, size)?;
-        self.check(count, 0, 16)?;
-        let buffer = |resource: &PersistentBuffer| resource.buffer.as_ref().map(|r| r.handle).ok_or(GpuError::InvalidNativeHandle("compute storage buffer"));
-        let destination_handle = buffer(destination)?;
-        let descriptors = self.cached_compute_buffer_descriptors(pipeline, source, second, destination, count, range)?;
-        let library = &self.0.library;
-        let bind_pipeline = direct_command!(library, c"vkCmdBindPipeline", "vkCmdBindPipeline", BindPipeline);
-        let bind_sets = direct_command!(library, c"vkCmdBindDescriptorSets", "vkCmdBindDescriptorSets", BindDescriptorSets);
-        let dispatch = direct_command!(library, c"vkCmdDispatch", "vkCmdDispatch", Dispatch);
-        let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
-        let pipeline_handle = pipeline.pipeline.handle()?;
-        let layout = pipeline.layout.handle()?;
-        let session = CommandSession::begin(&self.0)?;
-        let to_host = BufferBarrier {
-            s_type: 44, next: ptr::null(), src_access: 0x40, // shader write
-            dst_access: 0x2000 | 0x800 | 0x1000 | 0x20 | 0x40,
-            src_family: u32::MAX, dst_family: u32::MAX, buffer: destination_handle, offset: 0, size: range,
-        };
-        // SAFETY: matching owned descriptor/pipeline, checked workgroup/range
-        // limits, graph-generated shader guards both runtime array lengths.
-        unsafe {
-            bind_pipeline(session.command, 1, pipeline_handle);
-            bind_sets(session.command, 1, layout, 0, 1, &descriptors.set, 0, ptr::null());
-            dispatch(session.command, groups[0], 1, 1);
-            barrier(session.command, 0x800, 0x800 | 0x1000 | 0x4000, 0, 0, ptr::null(), 1, &to_host, 0, ptr::null());
+        let bind_pipeline=direct_command!(library,c"vkCmdBindPipeline","vkCmdBindPipeline",BindPipeline);
+        let bind_sets=direct_command!(library,c"vkCmdBindDescriptorSets","vkCmdBindDescriptorSets",BindDescriptorSets);
+        let dispatch=direct_command!(library,c"vkCmdDispatch","vkCmdDispatch",Dispatch);
+        let barrier=direct_command!(library,c"vkCmdPipelineBarrier","vkCmdPipelineBarrier",PipelineBarrier);
+        let session=CommandSession::begin(&self.0)?;
+        for (descriptors,(pipeline,layout),transition,groups) in &prepared {
+            // SAFETY: owned checked buffer spans and immutable per-pass uniform.
+            // The compute execution dependency also orders earlier reads before
+            // subsequent writes; destination writes become visible to later
+            // compute/transfer/host consumers.
+            unsafe {
+                bind_pipeline(session.command,1,*pipeline);
+                bind_sets(session.command,1,*layout,0,1,&descriptors.set,0,ptr::null());
+                dispatch(session.command,groups[0],1,1);
+                barrier(session.command,0x800,0x800|0x1000|0x4000,0,0,ptr::null(),1,transition,0,ptr::null());
+            }
         }
-        session.finish(&self.0, || {
-            std::mem::forget(Rc::clone(source));
-            if let Some(second) = second { std::mem::forget(Rc::clone(second)); }
-            std::mem::forget(Rc::clone(destination));
-            std::mem::forget(Rc::clone(count));
-            std::mem::forget(Rc::clone(&descriptors.pool));
-            std::mem::forget(Rc::clone(pipeline));
+        session.finish(&self.0,|| {
+            for pass in passes {
+                std::mem::forget(Rc::clone(pass.source));
+                if let Some(second)=pass.second { std::mem::forget(Rc::clone(second)); }
+                std::mem::forget(Rc::clone(pass.destination));std::mem::forget(Rc::clone(pass.count));std::mem::forget(Rc::clone(pass.pipeline));
+            }
+            for (sets,_,_,_) in &prepared { std::mem::forget(Rc::clone(&sets.pool)); }
             std::mem::forget(Rc::clone(&self.0));
         })
     }
+
 }
 
 #[repr(C)]

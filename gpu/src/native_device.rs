@@ -140,6 +140,22 @@ impl NativeComputePipeline {
     pub fn shader(&self) -> &crate::shader::ComputeMapShader { &self.shader }
 }
 
+/// One bounded typed vec4 buffer transform (e.g. ordinary mesh/color data).
+#[derive(Clone,Copy)]
+pub struct NativeBufferComputePass<'a> {
+    pub pipeline:&'a NativeComputePipeline,
+    pub source:&'a NativeBuffer,
+    pub second:Option<&'a NativeBuffer>,
+    pub destination:&'a NativeBuffer,
+    pub elements:u32,
+}
+
+#[cfg(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows"))]
+pub(crate) struct PreparedBufferComputePass<'a,P,T> {
+    pub pipeline:&'a Rc<P>,pub source:&'a Rc<T>,pub second:Option<&'a Rc<T>>,pub destination:&'a Rc<T>,pub count:&'a Rc<T>,
+    pub elements:u32,pub groups:[u32;3],pub threads:u32,
+}
+
 /// Reusable native same-coordinate typed RGBA storage-image pipeline.
 #[derive(Clone)]
 pub struct NativeImageComputePipeline {
@@ -857,50 +873,68 @@ impl NativeDevice {
         Ok(buffer)
     }
 
-    pub fn dispatch_compute_pipeline_map(&self, pipeline: &NativeComputePipeline,
-        source: &NativeBuffer, destination: &NativeBuffer, elements: u32) -> Result<(), GpuError> {
-        self.require_backend(pipeline.backend)?;
-        let shader = &pipeline.shader;
-        self.require_backend(source.backend)?;
-        self.require_backend(destination.backend)?;
-        let count_descriptor = BufferDescriptor::new(16, BufferUsage::UNIFORM | BufferUsage::COPY_DESTINATION)?;
-        shader.validate_buffers(elements, source.descriptor, destination.descriptor, count_descriptor)?;
-        let count = self.compute_count_buffer(count_descriptor, elements)?;
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
-        { self.metal.dispatch_compute(&pipeline.metal, &source.metal, None, &destination.metal, &count.metal, (shader.dispatch_groups(elements)?, shader.workgroup_size())) }
-        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-        { self.vulkan.dispatch_compute(&pipeline.vulkan, &source.vulkan, None, &destination.vulkan, &count.vulkan, (elements, shader.dispatch_groups(elements)?)) }
-        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
-        { Err(GpuError::NotImplemented(self.backend)) }
+    pub fn dispatch_compute_pipeline_map(&self,pipeline:&NativeComputePipeline,source:&NativeBuffer,destination:&NativeBuffer,elements:u32) -> Result<(),GpuError> {
+        self.execute_buffer_compute_passes(&[NativeBufferComputePass { pipeline,source,second:None,destination,elements }])
     }
 
     /// Combine matching elements from two owned streams into a distinct destination.
-    pub fn dispatch_compute_zip(&self, shader: &crate::shader::ComputeMapShader, sources: [&NativeBuffer; 2], destination: &NativeBuffer, elements: u32) -> Result<(), GpuError> {
-        let pipeline = self.create_compute_pipeline(shader)?;
-        self.dispatch_compute_pipeline_zip(&pipeline, sources, destination, elements)
+    pub fn dispatch_compute_zip(&self,shader:&crate::shader::ComputeMapShader,sources:[&NativeBuffer;2],destination:&NativeBuffer,elements:u32) -> Result<(),GpuError> {
+        let pipeline=self.create_compute_pipeline(shader)?;
+        self.dispatch_compute_pipeline_zip(&pipeline,sources,destination,elements)
     }
 
-    pub fn dispatch_compute_pipeline_zip(&self, pipeline: &NativeComputePipeline, sources: [&NativeBuffer; 2], destination: &NativeBuffer, elements: u32) -> Result<(), GpuError> {
-        self.require_backend(pipeline.backend)?;
-        let shader = &pipeline.shader;
-        for source in sources { self.require_backend(source.backend)?; }
-        self.require_backend(destination.backend)?;
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
-        let aliased = sources.iter().any(|source| Rc::ptr_eq(&source.metal, &destination.metal));
-        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-        let aliased = sources.iter().any(|source| Rc::ptr_eq(&source.vulkan, &destination.vulkan));
-        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
-        let aliased = false;
-        if aliased { return Err(GpuError::InvalidDescriptor("zip map destination must be distinct from inputs")); }
-        let count_descriptor = BufferDescriptor::new(16, BufferUsage::UNIFORM | BufferUsage::COPY_DESTINATION)?;
-        shader.validate_zip_buffers(elements, sources.map(|source| source.descriptor), destination.descriptor, count_descriptor)?;
-        let count = self.compute_count_buffer(count_descriptor, elements)?;
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
-        { self.metal.dispatch_compute(&pipeline.metal, &sources[0].metal, Some(&sources[1].metal), &destination.metal, &count.metal, (shader.dispatch_groups(elements)?, shader.workgroup_size())) }
-        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-        { self.vulkan.dispatch_compute(&pipeline.vulkan, &sources[0].vulkan, Some(&sources[1].vulkan), &destination.vulkan, &count.vulkan, (elements, shader.dispatch_groups(elements)?)) }
-        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
-        { Err(GpuError::NotImplemented(self.backend)) }
+    pub fn dispatch_compute_pipeline_zip(&self,pipeline:&NativeComputePipeline,sources:[&NativeBuffer;2],destination:&NativeBuffer,elements:u32) -> Result<(),GpuError> {
+        self.execute_buffer_compute_passes(&[NativeBufferComputePass { pipeline,source:sources[0],second:Some(sources[1]),destination,elements }])
+    }
+
+    /// Execute up to 64 graph-generated vec4 buffer transforms in order in one
+    /// native command submission. Each pass consumes the caller's initialized
+    /// buffer contents or previous outputs. Per-pass count uniforms are immutable
+    /// for the submission; identical counts reuse one private buffer.
+    pub fn execute_buffer_compute_passes(&self,passes:&[NativeBufferComputePass<'_>]) -> Result<(),GpuError> {
+        if passes.is_empty() || passes.len()>64 { return Err(GpuError::InvalidDescriptor("buffer compute sequence requires 1..64 passes")); }
+        let count_descriptor=BufferDescriptor::new(16,BufferUsage::UNIFORM|BufferUsage::COPY_DESTINATION)?;
+        let mut groups=Vec::with_capacity(passes.len());
+        for pass in passes {
+            let NativeBufferComputePass { pipeline,source,second,destination,elements }=*pass;
+            self.require_backend(pipeline.backend)?;self.require_backend(source.backend)?;self.require_backend(destination.backend)?;
+            if let Some(second)=second {
+                self.require_backend(second.backend)?;
+                #[cfg(any(target_os="macos",target_os="ios"))]
+                let aliased=[source,second].iter().any(|value|Rc::ptr_eq(&value.metal,&destination.metal));
+                #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+                let aliased=[source,second].iter().any(|value|Rc::ptr_eq(&value.vulkan,&destination.vulkan));
+                #[cfg(not(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows")))]
+                let aliased=false;
+                if aliased { return Err(GpuError::InvalidDescriptor("zip map destination must be distinct from inputs")); }
+                pipeline.shader.validate_zip_buffers(elements,[source.descriptor,second.descriptor],destination.descriptor,count_descriptor)?;
+            } else { pipeline.shader.validate_buffers(elements,source.descriptor,destination.descriptor,count_descriptor)?; }
+            groups.push(pipeline.shader.dispatch_groups(elements)?);
+        }
+        let mut counts=std::collections::BTreeMap::new();
+        for pass in passes {
+            if let std::collections::btree_map::Entry::Vacant(entry)=counts.entry(pass.elements) {
+                entry.insert(self.compute_count_buffer(count_descriptor,pass.elements)?);
+            }
+        }
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        {
+            let native:Vec<_>=passes.iter().zip(groups).map(|(pass,groups)|PreparedBufferComputePass {
+                pipeline:&pass.pipeline.metal,source:&pass.source.metal,second:pass.second.map(|buffer|&buffer.metal),
+                destination:&pass.destination.metal,count:&counts[&pass.elements].metal,elements:pass.elements,groups,threads:pass.pipeline.shader.workgroup_size(),
+            }).collect();
+            self.metal.dispatch_compute_passes(&native)
+        }
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        {
+            let native:Vec<_>=passes.iter().zip(groups).map(|(pass,groups)|PreparedBufferComputePass {
+                pipeline:&pass.pipeline.vulkan,source:&pass.source.vulkan,second:pass.second.map(|buffer|&buffer.vulkan),
+                destination:&pass.destination.vulkan,count:&counts[&pass.elements].vulkan,elements:pass.elements,groups,threads:pass.pipeline.shader.workgroup_size(),
+            }).collect();
+            self.vulkan.dispatch_compute_passes(&native)
+        }
+        #[cfg(not(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows")))]
+        { let _=groups;Err(GpuError::NotImplemented(self.backend)) }
     }
 
     /// Create an actual native private-storage 2D texture. Its initial contents
