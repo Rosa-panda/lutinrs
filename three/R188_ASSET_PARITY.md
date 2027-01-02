@@ -1,0 +1,132 @@
+# r188 static asset and texture source comparison
+
+Upstream is [mrdoob/three.js r188, ef8cc6431ec0caea30aa9326dcf5d55d83f77391](https://github.com/mrdoob/three.js/tree/ef8cc6431ec0caea30aa9326dcf5d55d83f77391).
+Each upstream path below is relative to that exact commit; the short blob
+ID identifies the inspected file. This is a **source comparison**, not a
+test report or a percentage of Three.js achieved. "Partial" means there
+is actual relevant Rust code but not all class/property/behavior parity;
+"missing" means no comparable ordinary feature was found; "local
+specialist" means an unfinished deep implementation deliberately left to
+local development; "gated" refers to animation #184 or native realtime
+#185, and "host" is an intentional browser/network/device adapter
+boundary. "Unreviewed" is not a claim of absence. The local crate uses
+explicit bytes, owned values and caller-provided textures; host I/O,
+JS callbacks/identity, arbitrary plugins and GPU work are not inferred
+from matching names. No cloud compile/test was performed in these
+source-only stages.
+
+## Core src/loaders (16 upstream files)
+
+| Pinned upstream source / blob | Concrete upstream public interface | Actual Rust equivalent | Status / remaining |
+| --- | --- | --- | --- |
+| `src/loaders/Loader.js` 9df79c7e | load, loadAsync, parse, setCache, abort, setPath, setResourcePath, setCrossOrigin, setWithCredentials, setRequestHeader, setPriority | `loaders.rs::Loader::{parse,load,load_cached}` with explicit bytes and manager | Partial; URL/fetch/credentials/async cancellation are host, not native file access. |
+| `src/loaders/LoadingManager.js` de0b4876 | itemStart/itemEnd/itemError, onStart/onLoad/onProgress/onError, resolveURL/setURLModifier, addHandler/removeHandler/getHandler, abortController/abort | `LoadingManager::{item_start,item_end,item_error,progress,reset_progress}`, LoadingEvent/Ticket | Partial; bounded lifecycle and caller callback in Loader, URL modifiers/host cancellation intentionally absent; handler registry not implemented. |
+| `src/loaders/Cache.js` 24f19aa5 | enabled, files, add/get/remove/clear | `Cache::{enabled,add,get,remove,clear,with_byte_limit}` | Partial; local owned bounded Arc bytes, no global mutable singleton or JS File. |
+| `src/loaders/FileLoader.js` 329989c1 | load, setResponseType, setMimeType, abort | `FileLoader::parse`, Loader local bytes | Partial local-byte adapter; host response types/network abort not implemented. |
+| `src/loaders/LoaderUtils.js` b14c4869 | extractUrlBase, resolveURL | No native URL resolution in asset library | Host boundary; no implicit resolution or fetch. |
+| `src/loaders/ImageLoader.js` 52d5c25a | load | `ImageLoader::parse` using RawImageLayout; native PNG/JPEG decoders | Partial; no browser image element or URL load. |
+| `src/loaders/ImageBitmapLoader.js` 46e0772a | load, setOptions, abort | `ImageBitmapLoader` local-image adapter | Partial; browser bitmap/cancellation host. |
+| `src/loaders/TextureLoader.js` d39279a1 | load | `TextureLoader::parse` | Partial; explicit image bytes, no browser load. |
+| `src/loaders/CubeTextureLoader.js` 1294c52f | load | `CubeTextureLoader::{parse_faces,parse_png_faces}` | Partial; six supplied faces, no URL fetch. |
+| `src/loaders/DataTextureLoader.js` 78f349a2 | load, createDataTexture, internal _applyTexData | `DataTextureLoader::{parse,parse_png}` and TextureImage | Partial; admitted layouts/format-specific loaders, not JS subclass callback pipeline. |
+| `src/loaders/CompressedTextureLoader.js` e5418920 | load | `CompressedTextureLoader::parse`; DDS/KTX local specifics | Partial; admitted compressed block records, no host or GPU upload. |
+| `src/loaders/BufferGeometryLoader.js` 7fb0d706 | load, parse | `BufferGeometryLoader::{parse,parse_geometry_record}` | Partial; native typed/legacy data subset, no arbitrary browser plugin. |
+| `src/loaders/MaterialLoader.js` ad76b57a | load, parse, setTextures, createMaterialFromType, registerMaterial | `MaterialLoader::{parse,parse_with_textures}` | Partial; native material classes and explicit texture table; custom dynamic material registry missing. |
+| `src/loaders/ObjectLoader.js` 874eecbe | load/loadAsync, parse/parseAsync, registerGeometry, parseShapes/Geometries/Materials/Images/Textures/Object, parseSkeletons/Animations, bindSkeletons/bindLightTargets | `ObjectLoader::parse`, three_json/three_json_records | Partial; native static geometry/material/texture scene subset. Animation/skeleton gated #184; plugin geometry registry/async and all host image contracts not implemented. |
+| `src/loaders/AnimationLoader.js` 04c1fefe | load, parse | No static asset equivalent | Gated #184. |
+| `src/loaders/AudioLoader.js` 326e5f8d | Not inspected; audio host format outside this static geometry/texture comparison | None in this scope | Unreviewed/outside static asset scope. |
+
+## Core src/textures (17 upstream files)
+
+| Pinned upstream source / blob | Concrete upstream public interface | Actual Rust equivalent | Status / remaining |
+| --- | --- | --- | --- |
+| `src/textures/Texture.js` 3a7a2397 | width/height/depth/image, updateMatrix, transformUv, addUpdateRange/clearUpdateRanges, clone/copy/setValues/toJSON, needsUpdate, needsPMREMUpdate, dispose | `Texture::{from_source,replace_source,update_matrix,transform_uv,add_update_range,clear_update_ranges,set_values,mark_needs_update,to_three_json}`, Clone, explicit CPU sampling/mips | Partial. Arc source ownership; no JS uuid/event/dispose callbacks, GPU sampler state/all format flags or PMREM lifecycle (#185). |
+| `src/textures/TextureSource.js` 9bad929d | getSize, needsUpdate, toJSON; data/dataReady/version | `Source` alias `TextureSource::{get_size,mark_needs_update,to_three_json}`, SourceData | Partial; explicit data/version and ownership, no renderer-ready lifecycle or JS identity. |
+| `src/textures/DataTexture.js` b75565c1 | constructor (data,width,height,format/type etc.) | `DataTexture` / TextureImage/PixelFormat/TexelData | Partial; bounded CPU values, native selected formats. |
+| `src/textures/Data3DTexture.js` f6b7322a | constructor, copy, wrapR | `Data3DTexture`, Clone, `Texture::sample_volume` | Partial; owned source, no GPU upload or TS dim-format parity. |
+| `src/textures/DataArrayTexture.js` 44a73c6c | constructor, copy, addLayerUpdate/clearLayerUpdates | `DataArrayTexture`, Clone, `Texture::sample_layer` | Partial; layer-dirty-update contract missing, GPU upload #185. |
+| `src/textures/CubeTexture.js` d6bf5b10 | constructor, images getter/setter | `CubeTexture`, SourceData::Cube, sample_cube/direction | Partial; native six-face source, no exact dynamic JS setter contract. |
+| `src/textures/CubeDepthTexture.js` 2bb0bc05 | constructor, images | `CubeDepthTexture::new` | Partial; six owned CPU depth faces, comparison sampling #185. |
+| `src/textures/DepthTexture.js` 7e516061 | constructor, copy, toJSON, compareFunction | `DepthTexture`, Texture source/JSON subset | Partial; GPU depth compare state #185. |
+| `src/textures/CompressedTexture.js` 4d3cba32 | constructor, mipmaps/image; flipY/generateMipmaps | `CompressedTexture`, CompressedMip, explicit format decode | Partial; admitted block formats only; GPU upload #185. |
+| `src/textures/CompressedArrayTexture.js` 55c93e59 | constructor, copy, addLayerUpdate/clearLayerUpdates | `CompressedArrayTexture`, Clone | Partial; layer-dirty metadata missing, GPU consumption #185. |
+| `src/textures/CompressedCubeTexture.js` ecafe098 | constructor, cube image/mips | `CompressedCubeTexture` | Partial; native compressed cube data, not all GPU formats. |
+| `src/textures/FramebufferTexture.js` 7380dfdb | constructor, copy | `FramebufferTexture` external descriptor | Gated/partial descriptor; no actual framebuffer capture #185. |
+| `src/textures/ExternalTexture.js` 7965e62b | constructor, copy | `ExternalTexture`/ExternalTextureKind | Host/gated descriptor, no native GPU external resource binding. |
+| `src/textures/CanvasTexture.js` 81e9976b | constructor(canvas) | `CanvasTexture` native supplied external/source descriptor | Host/partial; no browser canvas acquisition. |
+| `src/textures/HTMLTexture.js` 864e9f9c | constructor, dispose | `HTMLTexture` external descriptor | Host/gated; no HTML DOM or disposal events. |
+| `src/textures/VideoTexture.js` 43b67926 | constructor, clone, update, dispose | `VideoTexture` external descriptor | Host/gated; no video element acquisition, frame callback or GPU transfer. |
+| `src/textures/VideoFrameTexture.js` be7fc1f9 | constructor, update, clone, setFrame | `VideoFrameTexture` external descriptor | Host/gated; no browser frame acquisition. |
+
+## Reviewed ordinary static addons
+
+| Pinned upstream source / blob | Concrete upstream class / methods | Actual Rust equivalent | Status / remaining |
+| --- | --- | --- | --- |
+| `examples/jsm/loaders/GLTFLoader.js` bff9db13 | load, parse/parseAsync, register/unregister, setDRACOLoader/setKTX2Loader/setMeshoptDecoder; selected/default scene, dependencies, asset, scenes | `GLTFLoader`, import_glb/import_gltf_json, indexed caller resources, GltfSceneCatalog/ImportOptions, parse_glb_with_options/parse_json_with_options, material variants, meshopt | Partial; this stage adds static multi-scene selection, local GLB sidecars/unknown-chunk container handling and zero-filled unbacked accessor rows. Shared live all-scenes result/custom plugins, Draco and BasisU transcoder local specialist; animations/skins #184; no browser I/O. |
+| `examples/jsm/exporters/GLTFExporter.js` 0e39f519 | parse/parseAsync, register/unregister, setTextureUtils | `GLTFExporter::{parse,parse_with_container_options}`, export_glb/export_gltf_json, typed instancing and PBR maps | Partial; native sync static subset; plugin/runtime compressed-texture processing not claimed; animation #184. |
+| `examples/jsm/loaders/OBJLoader.js` 15217d67 | load, setMaterials, parse, material creation of LineSegments/Points/Mesh | `OBJLoader::{parse_authoring,parse_mixed}`, ObjDocument/ObjMixedDocument::into_named_group, MtlDocument local explicit composition | Partial; native mixed scene now assembled in original object/record order. No browser loader, no unsupported freeform OBJ surfaces; explicit material slot API rather than mutable loader registry. |
+| `examples/jsm/loaders/MTLLoader.js` 0f883136 | load, setMaterialOptions, parse; MaterialCreator create/preload/getIndex/getAsArray/getTextureParams/loadTexture | `MTLLoader::{parse,set_material_options}`, MtlDocument::{build_material,materials_for_obj,materials_for_mixed_obj,into_obj_group,into_mixed_obj_group} | Partial; supplied textures and ordered slots, no fetch/preload/cache registry; uncommon Wavefront variants explicitly unsupported. |
+| `examples/jsm/exporters/OBJExporter.js` abcdb394 | parse | `OBJExporter::{parse,parse_mixed_document}` | Partial; source geometry/material label output, no implicit asset I/O; native mixed record serialization. |
+| `examples/jsm/loaders/PLYLoader.js` dc64f50f | load, setPropertyNameMapping/setCustomPropertyNameMapping, parse | `PLYLoader::{parse,parse_typed,set_property_name_mapping,set_custom_property_name_mapping}` | Partial; ASCII/binary endian typed subset; arbitrary nonrepresentable semantic conversion remains explicit. |
+| `examples/jsm/exporters/PLYExporter.js` ebf4dcff | parse | `PLYExporter::{parse,parse_typed,parse_scene,parse_node}` | Partial; explicit native typed/scene export with configured encodings. |
+| `examples/jsm/loaders/STLLoader.js` 757f8d9c | parse (ASCII/binary), load | `STLLoader::{parse,parse_ascii,parse_ascii_grouped,parse_auto}`, STL color path | Partial; native ASCII/binary and admitted colors; no host load. |
+| `examples/jsm/exporters/STLExporter.js` 7408c96e | parse | `STLExporter::{parse,parse_geometry}` | Partial; explicit static transformed scene/geometry subset. |
+| `examples/jsm/loaders/PCDLoader.js` 700382f5 | load, parse | `PCDLoader::parse`, PcdData::to_points, ASCII/binary/compressed encodings | Partial; native admitted field/encoding layouts, no URL load. |
+| `examples/jsm/loaders/DDSLoader.js` 0a533dec | parse | `DDSLoader::{parse,parse_texture}`, DdsTexture::decode_mip | Partial; bounded admitted formats/dimensions/mips, not all vendor compression. |
+| `examples/jsm/loaders/KTXLoader.js` 498f1f69 | parse | `KTXLoader::{parse,parse_with_mipmaps}` | Partial; bounded KTX1 mip/block data and selected CPU decode. |
+| `examples/jsm/loaders/KTX2Loader.js` efe760ee | parse/load, setTranscoderPath/setWorkerLimit, detectSupport/init/dispose | `KTX2Loader::parse`, Ktx2Data, None/Zlib supercompression | Partial; Basis/UASTC/ETC transcoder support is a local specialist gap, renderer support negotiation #185. |
+| `examples/jsm/exporters/KTX2Exporter.js` f3e72e00 | parse | No native KTX2 writer in reviewed symbols | Missing; an ordinary explicit uncompressed/static writer is separable from deep Basis/GPU compression. |
+| `examples/jsm/loaders/DRACOLoader.js` 84a2a813 | parse/load, decodeDracoFile/decodeGeometry, decoder config/path/worker/preload/dispose | No native Draco codec; meshopt is a different implemented format | Local specialist missing; do not claim meshopt substitutes Draco. |
+| `examples/jsm/exporters/DRACOExporter.js` f8a2a86e | parse/parseAsync | No native Draco encoder | Local specialist missing. |
+| `examples/jsm/loaders/HDRLoader.js` 087b4c5c / `RGBELoader.js` 4dc5748d | parse, setDataType; RGBELoader alias | `HDRLoader::{parse,parse_texture,parse_environment}`, RGBELoader alias | Partial; native admitted Radiance formats/representation, not exact dynamic setDataType API. |
+| `examples/jsm/loaders/EXRLoader.js` a71e8821 | parse, setDataType/setOutputFormat/setPart | `EXRLoader::parse`, ExrImage/channel data, decode_exr_texture | Partial; admitted scanline formats, multipart and unsupported compression/feature handling local specialist. |
+| `examples/jsm/exporters/EXRExporter.js` 0027a99a | parse | `EXRExporter::{parse,parse_image}`, encode_exr_texture | Partial; native admitted scanline encoding, no arbitrary render-target readback. |
+| `examples/jsm/loaders/TGALoader.js` 8ce01aca | parse | `TGALoader::{parse,parse_texture,parse_texture_with_color_space}` | Partial; checked native formats, no host load. |
+| `examples/jsm/loaders/FontLoader.js` 3c2e3798 | load, parse; Font.generateShapes | `FontLoader::parse`, Font::{generate_shapes,generate_shapes_sampled}, native outline assets | Partial; native outline/typeface/SFNT subset, shaping/variation/CFF support not inferred as full. |
+| `examples/jsm/loaders/SVGLoader.js` a392995f | parse, createFillMaterial/createStrokeMaterial/createShapes, getStrokeStyle, pointsToStroke/pointsToStrokeWithBuffers | `SVGLoader::{parse,parse_path_data}`, SvgDocument::{to_shapes,filled_shapes} | Partial; native fill/shape path subset; complete stroke-material/geometry APIs missing, SVG browser integration out of scope. |
+| `examples/jsm/loaders/LUTCubeLoader.js` deadbb93 / `LUT3dlLoader.js` 7143e0b9 | parse/load, setType | `LUTCubeLoader,LUT3dlLoader::{parse,set_type}`, Lut3D | Partial; native table data and trilinear sampling, explicit source. |
+| `examples/jsm/loaders/LUTImageLoader.js` b8dd2669 | load, parse; image strip to 3D LUT | No image-strip loader in the reviewed Rust symbols | Missing; ordinary decoded-image CPU adaptor prioritized next. |
+
+Other static addons on the exact upstream tree, **not reviewed at method
+level in this slice**: 3MFLoader, ColladaLoader, FBXLoader, LDrawLoader,
+MaterialXLoader, USDLoader/USDZLoader/USDZExporter, VRMLLoader,
+HDRCubeTextureLoader and GLTFGaussianSplatLoaderExtension. These are not
+represented as complete or automatically claimed absent. Complex codec,
+multi-format scene import, browser/media integration and proprietary or
+native-backend semantics should be assigned deliberately rather than
+silently stubbed. The full addon and node export inventory is maintained
+separately; this asset-specific file does not replace it.
+
+## Next ordinary gaps (not all to be filled by one phase)
+
+1. Decoded image-strip LUT loader (no image element or resource I/O).
+2. Native static SVG stroke geometry/material surface, limited honest
+   joins/caps when practical; deeper triangulation can stay local.
+3. Basic explicit KTX2 static writer if useful, without Basis transcode
+   or GPU readback. Core texture layer-dirty descriptor contract if it
+   can be added without changing existing owned constructor semantics.
+4. More complete static scene/material data contract only where actual
+   source comparison identifies missing behavior; avoid duplicating
+   already-implemented meshopt, sparse, PBR textures or OBJ triangulation.
+5. Draco/Basis, full SVG styles, host/device integrations, animation and
+   realtime remain explicit specialist/gated work, not scope claims.
+
+## Latest source-only additions
+
+- GLB scene catalog/indexed selection, explicit local buffer resources,
+  bounded unknown chunks and minVersion check: see GLTF_STATIC.md.
+- GLTFLoader class exposes the same selected options/catalog. Accessors
+  without a base bufferView now use the existing zero-row path even
+  without sparse data (upstream GLTFLoader.loadAccessor initializes a
+  zero typed array); no extra base allocation.
+- ObjMixedDocument::into_named_group retains authored record order and
+  groups for triangles, LineSegments and Points. Caller-provided material
+  slots are adapted to primitive-specific models with color/opacity/common
+  options; converted line material uses no mesh texture slots as in
+  upstream, converted point material retains diffuse sprite map, size 10
+  for named MTL or 1 for unnamed default. Native existing line/point
+  materials are retained, with vertex-color flag based on actual data.
+  MtlDocument::materials_for_mixed_obj / into_mixed_obj_group bind local
+  texture inputs; no filename resolution. Limits and duplicate/missing
+  record references explicitly checked. Local integration validation
+  remains pending; no claim render parity or cloud execution.

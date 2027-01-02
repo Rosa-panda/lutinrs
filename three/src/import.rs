@@ -445,7 +445,11 @@ impl<'a> Reader<'a> {
             let end=(count-1).checked_mul(stride).and_then(|n|n.checked_add(element)).and_then(|n|n.checked_add(start)).ok_or(ImportError::TooLarge)?;
             (Some(bytes.get(start..end).ok_or(ImportError::InvalidAttribute)?),stride,stride.is_multiple_of(4)&&start.is_multiple_of(4)&&offset.checked_add(start).ok_or(ImportError::TooLarge)?.is_multiple_of(4))
         }else{
-            if start!=0||a.get("sparse").is_none(){return Err(ImportError::InvalidAttribute);}(None,element,true)
+            // glTF accessors without a bufferView have an all-zero
+            // base, whether or not a sparse overlay is present.
+            // Accessor::row supplies bounded zero rows without allocating
+            // an extra base buffer.
+            if start!=0{return Err(ImportError::InvalidAttribute);}(None,element,true)
         };
         let sparse=if let Some(s)=a.get("sparse"){
             let n=required(s,"count")?.uint()?;if n==0||n>count{return Err(ImportError::InvalidAttribute);}
@@ -1717,4 +1721,16 @@ fn import_document<'a>(doc:&'a Json,buffers:Vec<&'a[u8]>,image_inputs:&'a[Option
         scene.add(reader.node(n.uint()?, 0)?);
     }
     Ok(scene)
+}
+
+impl crate::GLTFLoader{
+    /// Scene/index selection using explicit local resource bytes. No URI I/O.
+    pub fn parse_glb_with_options(&self,bytes:&[u8],buffers:&[Option<&[u8]>],images:&[Option<GltfImageInput<'_>>],options:GltfImportOptions)->Result<Scene,crate::LoaderError>{
+        import_glb_with_options(bytes,buffers,images,options).map_err(Into::into)
+    }
+    pub fn parse_json_with_options(&self,bytes:&[u8],buffers:&[Option<&[u8]>],images:&[Option<GltfImageInput<'_>>],options:GltfImportOptions)->Result<Scene,crate::LoaderError>{
+        import_gltf_json_with_options(bytes,buffers,images,options).map_err(Into::into)
+    }
+    pub fn glb_scene_catalog(&self,bytes:&[u8])->Result<GltfSceneCatalog,crate::LoaderError>{glb_scene_catalog(bytes).map_err(Into::into)}
+    pub fn json_scene_catalog(&self,bytes:&[u8])->Result<GltfSceneCatalog,crate::LoaderError>{gltf_json_scene_catalog(bytes).map_err(Into::into)}
 }

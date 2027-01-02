@@ -541,6 +541,119 @@ pub struct ObjMixedDocument{
     pub surfaces:Option<ObjDocument>,pub auxiliary:Vec<ObjAuxPart>,pub sequence:Vec<ObjRecordRef>,
     pub material_names:Vec<Option<String>>,pub material_libraries:Vec<String>,
 }
+// One owned record with its original labels and sequence position. The
+// output group follows OBJ record order, even when triangle parts and
+// line/point parts alternate within one authored object.
+struct OwnedObjRecord{
+    object_index:usize,object_name:String,group_names:Vec<String>,material_index:usize,
+    smoothing_group:Option<u32>,kind:&'static str,node:crate::Node,
+}
+fn obj_aux_material(source:&crate::MeshStandardMaterial,primitive:ObjAuxPrimitive,named:bool,colors:bool)->crate::MeshStandardMaterial{
+    use crate::{MaterialModel,MeshStandardMaterial,MaterialTextures};
+    let already_correct=match primitive{
+        ObjAuxPrimitive::LineSegments=>matches!(&source.model,MaterialModel::LineBasic{..}|MaterialModel::LineDashed{..}),
+        ObjAuxPrimitive::Points=>matches!(&source.model,MaterialModel::Points{..}),
+    };
+    if already_correct{
+        let mut out=source.clone();out.vertex_colors=colors;return out;
+    }
+    // r188 OBJLoader adapts mesh materials to primitive-specific shading;
+    // generic rendering options/color/opacity survive, not mesh-only maps.
+    // Point conversion retains the source diffuse sprite map. The unnamed
+    // default point material has size 1, a converted named one has size 10.
+    let (model,maps)=match primitive{
+        ObjAuxPrimitive::LineSegments=>(MaterialModel::LineBasic{linewidth:1.0},MaterialTextures::default()),
+        ObjAuxPrimitive::Points=>(MaterialModel::Points{size:if named{10.0}else{1.0},size_attenuation:false},MaterialTextures{map:source.maps.map.clone(),..Default::default()}),
+    };
+    MeshStandardMaterial{
+        name:source.name.clone(),color:source.color,opacity:source.opacity,transparent:source.transparent,
+        double_sided:source.double_sided,vertex_colors:colors,options:source.options.clone(),model,maps,..Default::default()
+    }
+}
+impl ObjMixedDocument{
+    /// Instantiate the complete static OBJ (triangles, segments and points)
+    /// with caller-provided materials indexed by material_names. Retain
+    /// authored object/part order and group/smoothing metadata; index/UV/color
+    /// data is handled through the existing native typed-geometry adapters.
+    /// No material-library filename or texture resource is opened here.
+    pub fn into_named_group(self,materials:&[crate::MeshStandardMaterial])->Result<crate::Group,LoaderError>{
+        let Self{surfaces,auxiliary,sequence,material_names,material_libraries}=self;
+        let surface_count=surfaces.as_ref().map_or(0,|s|s.parts.len());
+        let count=surface_count.checked_add(auxiliary.len()).ok_or(LoaderError::Limit)?;
+        if count>MAX_PARTS||material_names.len()>MAX_PARTS||material_libraries.len()>MAX_LIBRARIES{return Err(LoaderError::Limit);}
+        if count==0||sequence.len()!=count||materials.len()!=material_names.len()||material_names.first()!=Some(&None){return Err(LoaderError::Malformed{line:0});}
+        let mut vertices=surfaces.as_ref().map_or(0,|s|s.geometry.positions.len());
+        for p in &auxiliary{
+            vertices=vertices.checked_add(p.geometry.vertex_count().map_err(attrerr)?).filter(|&v|v<=MAX_VERTICES).ok_or(LoaderError::Limit)?;
+        }
+        if vertices>MAX_VERTICES{return Err(LoaderError::Limit);}
+        let mut surface_records=Vec::<Option<OwnedObjRecord>>::with_capacity(surface_count);
+        if let Some(s)=surfaces{
+            if s.parts.is_empty()||s.material_names!=material_names||s.material_libraries!=material_libraries{return Err(LoaderError::Malformed{line:0});}
+            let mut end=0usize;let mut groups=Vec::with_capacity(s.parts.len());
+            for p in &s.parts{
+                if p.start!=end||p.count==0||p.count%3!=0||p.material_index>=materials.len(){return Err(LoaderError::Malformed{line:0});}
+                end=end.checked_add(p.count).ok_or(LoaderError::Limit)?;
+                groups.push(GeometryGroup{start:p.start,count:p.count,material_index:p.material_index});
+            }
+            if end!=s.geometry.indices.len(){return Err(LoaderError::Malformed{line:0});}
+            let colors=!s.geometry.colors.is_empty();
+            let mut material_slots=materials.to_vec();for material in &mut material_slots{material.vertex_colors=colors;}
+            let data=typed(s.geometry,groups)?;
+            let nodes=data.to_material_group(&material_slots).map_err(attrerr)?.children;
+            if nodes.len()!=s.parts.len(){return Err(LoaderError::Malformed{line:0});}
+            for (p,node) in s.parts.into_iter().zip(nodes){
+                surface_records.push(Some(OwnedObjRecord{object_index:p.object_index,object_name:p.object_name,group_names:p.group_names,
+                    material_index:p.material_index,smoothing_group:p.smoothing_group,kind:"triangles",node}));
+            }
+        }
+        let mut aux_records=Vec::<Option<OwnedObjRecord>>::with_capacity(auxiliary.len());
+        for p in auxiliary{
+            let material=materials.get(p.material_index).ok_or(LoaderError::Malformed{line:0})?;
+            let color=p.geometry.get_attribute("color").is_some();
+            let material=obj_aux_material(material,p.primitive,material_names[p.material_index].is_some(),color);
+            let (node,kind)=match p.primitive{
+                ObjAuxPrimitive::LineSegments=>{
+                    let line=crate::TypedLine::new(p.geometry,material,crate::LineTopology::Segments).map_err(|_|LoaderError::Malformed{line:0})?;
+                    (line.to_node().map_err(|_|LoaderError::Malformed{line:0})?,"lines")
+                }
+                ObjAuxPrimitive::Points=>{
+                    let points=crate::TypedPoints::new(p.geometry,material).map_err(|_|LoaderError::Malformed{line:0})?;
+                    (points.to_points().map_err(|_|LoaderError::Malformed{line:0})?.into(),"points")
+                }
+            };
+            aux_records.push(Some(OwnedObjRecord{object_index:p.object_index,object_name:p.object_name,group_names:p.group_names,
+                material_index:p.material_index,smoothing_group:None,kind,node}));
+        }
+        let mut root=crate::Group::new();let mut current=None::<(usize,crate::Group)>;let mut label_bytes=0usize;
+        for record in sequence{
+            let mut record=match record{
+                ObjRecordRef::Surface(i)=>surface_records.get_mut(i),
+                ObjRecordRef::Auxiliary(i)=>aux_records.get_mut(i),
+            }.and_then(Option::take).ok_or(LoaderError::Malformed{line:0})?;
+            if record.object_name.len()>MAX_NAME||record.group_names.len()>MAX_GROUP_NAMES||record.group_names.iter().any(|n|n.len()>MAX_NAME)||
+                record.material_index>=materials.len()||record.smoothing_group==Some(0){return Err(LoaderError::Malformed{line:0});}
+            let names=record.group_names.iter().try_fold(record.object_name.len(),|n,v|n.checked_add(v.len())).ok_or(LoaderError::Limit)?;
+            label_bytes=label_bytes.checked_add(names).filter(|&n|n<=4*1024*1024).ok_or(LoaderError::Limit)?;
+            if current.as_ref().is_some_and(|(i,_)|record.object_index<*i){return Err(LoaderError::Malformed{line:0});}
+            if current.as_ref().is_none_or(|(i,_)|*i!=record.object_index){
+                if let Some((_,group))=current.take(){root.add(group);}
+                let mut group=crate::Group::new();group.name=record.object_name.clone();group.user_data.insert("obj.object_index".to_owned(),record.object_index.to_string());
+                current=Some((record.object_index,group));
+            }
+            let (_,group)=current.as_mut().ok_or(LoaderError::Malformed{line:0})?;
+            if group.name!=record.object_name{return Err(LoaderError::Malformed{line:0});}
+            let object=record.node.object_mut();object.name=record.group_names.first().cloned().unwrap_or(record.object_name);
+            for (i,name) in record.group_names.into_iter().enumerate(){object.user_data.insert(format!("obj.group.{i}"),name);}
+            object.user_data.insert("obj.material_index".to_owned(),record.material_index.to_string());
+            object.user_data.insert("obj.primitive".to_owned(),record.kind.to_owned());
+            if let Some(s)=record.smoothing_group{object.user_data.insert("obj.smoothing_group".to_owned(),s.to_string());}
+            group.add(record.node);
+        }
+        if surface_records.iter().any(Option::is_some)||aux_records.iter().any(Option::is_some){return Err(LoaderError::Malformed{line:0});}
+        if let Some((_,group))=current.take(){root.add(group);}Ok(root)
+    }
+}
 fn aux_geometry(refs:&[Corner],primitive:ObjAuxPrimitive,positions:&[Vector3],uvs:&[Vector2],colors:&[Option<Color>],line:usize)->Result<BufferGeometryData,LoaderError>{
     let any_uv=refs.iter().any(|c|c.uv.is_some());
     if any_uv&&refs.iter().any(|c|c.uv.is_none()){return Err(LoaderError::Unsupported{line});}

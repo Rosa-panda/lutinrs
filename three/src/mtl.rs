@@ -1,6 +1,6 @@
 //! Local material-library authoring and explicit resource binding for OBJ.
 //! Pinned Three.js r188 MTLLoader.js conventions; no implicit file/URL load.
-use crate::{Color,ColorManagement,ColorSpace,Loader,LoaderError,MaterialModel,MeshStandardMaterial,ObjDocument,Texture,TextureError,Vector2,Vector3,Wrapping};
+use crate::{Color,ColorManagement,ColorSpace,Loader,LoaderError,MaterialModel,MeshStandardMaterial,ObjDocument,ObjMixedDocument,Texture,TextureError,Vector2,Vector3,Wrapping};
 use std::{collections::BTreeMap,fmt,sync::Arc};
 const MAX_BYTES:usize=16*1024*1024;
 const MAX_MATERIALS:usize=4096;
@@ -66,6 +66,21 @@ impl MtlDocument{
     pub fn materials_for_obj(&self,obj:&ObjDocument,textures:&BTreeMap<String,Arc<Texture>>)->Result<Vec<MeshStandardMaterial>,MtlError>{
         if obj.material_names.len()>MAX_MATERIALS{return Err(MtlError::TooLarge);}
         obj.material_names.iter().map(|name|{let mut m=match name{Some(name)=>self.build_material(name,textures),None=>MtlMaterial::new(String::new()).build(textures)}?;m.vertex_colors=!obj.geometry.colors.is_empty();Ok(m)}).collect()
+    }
+    /// Bind an ordinary mixed OBJ's original material slots. Primitive-
+    /// specific line/point adaptation occurs in the mixed document builder.
+    pub fn materials_for_mixed_obj(&self,obj:&ObjMixedDocument,textures:&BTreeMap<String,Arc<Texture>>)->Result<Vec<MeshStandardMaterial>,MtlError>{
+        if obj.material_names.len()>MAX_MATERIALS{return Err(MtlError::TooLarge);}
+        obj.material_names.iter().map(|name|match name{
+            Some(name)=>self.build_material(name,textures),
+            None=>MtlMaterial::new(String::new()).build(textures),
+        }).collect()
+    }
+    /// Build faces, line segments and points together in authored record order.
+    /// Caller-supplied local MTL and texture data only; no resource I/O.
+    pub fn into_mixed_obj_group(&self,obj:ObjMixedDocument,textures:&BTreeMap<String,Arc<Texture>>)->Result<crate::Group,MtlError>{
+        let materials=self.materials_for_mixed_obj(&obj,textures)?;
+        obj.into_named_group(&materials).map_err(MtlError::Geometry)
     }
     /// Complete local OBJ/MTL composition. This is an explicit owned group,
     /// retaining authored object/part names and material slots.

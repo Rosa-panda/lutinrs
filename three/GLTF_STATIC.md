@@ -78,3 +78,11 @@ cargo test -p lutinrs-three --test gltf_static_options
 Source-level implementation and static inspection only; this stage did
 not run a cloud compiler, tests, or renderer per the maintainer's
 instruction.
+
+Follow-up: the existing `GLTFLoader` class now also exposes
+`parse_glb_with_options`, `parse_json_with_options`, `glb_scene_catalog`
+and `json_scene_catalog` with the ordinary LoaderError convention.
+The core zero-filled accessor rule is now applied even when both
+bufferView and sparse are omitted, rather than rejecting the legal
+all-zero accessor. Existing bounded zero rows supply the data; no
+separate zero buffer is allocated. Source-only local validation pending.
