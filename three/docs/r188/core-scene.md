@@ -323,7 +323,7 @@
 | `Object3D.visible` | `scene.rs` / `Object3D::visible` | 已实现 | 源码核对；本地运行待验 |
 | `Object3D.castShadow` | `scene.rs` / `Object3D::cast_shadow` | 已实现 | 源码核对；本地运行待验 |
 | `Object3D.receiveShadow` | `scene.rs` / `Object3D::receive_shadow` | 已实现 | 源码核对；本地运行待验 |
-| `Object3D.frustumCulled` | `—` / `—` | 缺失 | Object3D 未提供这些原版独立字段 |
+| `Object3D.frustumCulled` | `arena_culling.rs` / `FrustumCullBounds`, `ArenaWorldSnapshot::plan_frustum / plan_frustum_array` | 部分 | explicit per-entry conservative caller bounds/disabled admission; no stored Object3D flag or renderer coupling |
 | `Object3D.renderOrder` | `scene.rs` / `Object3D::render_order` | 已实现 | 源码核对；本地运行待验 |
 | `Object3D.animations` | `—` / `—` | 后续门控 | 动画阶段 |
 | `Object3D.customDepthMaterial` | `—` / `—` | 后续门控 | 渲染阶段回调、GPU资源；不在静态对象实现 |

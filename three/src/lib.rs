@@ -65,6 +65,8 @@ mod math_ops;
 mod math_foundations;
 mod procedural_paths;
 mod uv_debug;
+mod arena_culling;
+pub use arena_culling::FrustumCullBounds;
 pub use uv_debug::{UVsDebug,UvDebugFace,UvDebugLabel,UvDebugLabelKind,UvDebugLayout};
 pub use procedural_paths::GeometryUtils;
 mod math_adapters;
