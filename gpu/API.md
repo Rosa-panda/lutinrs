@@ -108,3 +108,5 @@ No example is a claim of validation on a physical Android/Windows/iOS device. Th
 Vulkan cube-array image views require the optional `imageCubeArray` feature; native creation enables it only where the selected adapter reports support. `texture_cube_array/sample_cube_array_lod` uses a fixed cube index and checks the minimum six-face layer count.
 
 Two-target independent blend/write-mask states are accepted on Metal and Vulkan adapters reporting `independentBlend`; unsupported Vulkan adapters explicitly reject mismatched attachment states before pipeline creation.
+
+`texture1d_array/sample_line_array` samples a single-mip line array at a checked fixed layer (fragment stage only). Metal 1D-array subset view creation remains pending; use an identity/full view.
