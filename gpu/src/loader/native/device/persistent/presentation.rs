@@ -46,6 +46,7 @@ type AcquireImage = unsafe extern "system" fn(Handle, Resource, u64, Resource, R
 type QueuePresent = unsafe extern "system" fn(Handle, *const PresentInfo) -> i32;
 type CreateFence = unsafe extern "system" fn(Handle, *const FenceInfo, Allocator, *mut Resource) -> i32;
 type WaitFences = unsafe extern "system" fn(Handle, u32, *const Resource, u32, u64) -> i32;
+type ResetFences = unsafe extern "system" fn(Handle, u32, *const Resource) -> i32;
 
 fn native_error(code: i32) -> SurfaceError {
     match code { 1 | 2 => SurfaceError::Timeout, OUT_OF_DATE | SUBOPTIMAL => SurfaceError::Outdated,
@@ -61,7 +62,7 @@ struct Commands {
     create: CreateSwapchain, destroy: DestroyResource, images: SwapchainImages,
     acquire: AcquireImage, present: QueuePresent, capabilities: SurfaceCapabilities,
     formats: SurfaceFormats, modes: SurfaceModes, create_fence: CreateFence,
-    destroy_fence: DestroyResource, wait_fences: WaitFences, queue_idle: WaitIdle, device_idle: WaitIdle,
+    destroy_fence: DestroyResource, wait_fences: WaitFences, reset_fences: ResetFences, queue_idle: WaitIdle, device_idle: WaitIdle,
 }
 impl Commands {
     fn load(context: &Context) -> Result<Self, GpuError> {
@@ -90,6 +91,7 @@ impl Commands {
             create_fence: direct_command!(library, c"vkCreateFence", "vkCreateFence", CreateFence),
             destroy_fence: direct_command!(library, c"vkDestroyFence", "vkDestroyFence", DestroyResource),
             wait_fences: direct_command!(library, c"vkWaitForFences", "vkWaitForFences", WaitFences),
+            reset_fences: direct_command!(library, c"vkResetFences", "vkResetFences", ResetFences),
             queue_idle: direct_command!(library, c"vkQueueWaitIdle", "vkQueueWaitIdle", WaitIdle),
             device_idle: direct_command!(library, c"vkDeviceWaitIdle", "vkDeviceWaitIdle", WaitIdle),
         })
@@ -104,6 +106,7 @@ impl Drop for PresentationLease {
 }
 struct Chain {
     resource: Option<RawResource>,
+    acquire_fence: Option<RawResource>,
     images: Vec<Resource>,
     framebuffers: Vec<RefCell<Option<Rc<CachedColorFramebuffer>>>>,
     configuration: SurfaceConfiguration,
@@ -146,6 +149,12 @@ impl Drop for Chain {
         for slot in &mut self.framebuffers {
             if let Some(cached) = slot.get_mut().take() {
                 if quarantined { std::mem::forget(cached); } else { drop(cached); }
+            }
+        }
+        if let Some(fence) = self.acquire_fence.take() {
+            if !quarantined {
+                // SAFETY: no unproven acquisition remains associated with this fence.
+                unsafe { fence.release(self.context().device.as_ptr()) };
             }
         }
         if let Some(resource) = self.resource.take() {
@@ -358,8 +367,13 @@ impl PersistentWindowSurface {
         if images_count == 0 || images_count as usize > images.len() { return Err(SurfaceError::Unavailable); }
         images.truncate(images_count as usize);
         if images.contains(&NULL_RESOURCE) { return Err(SurfaceError::Unavailable); }
+        let fence_info = FenceInfo { s_type: 8, next: ptr::null(), flags: 0 };
+        let mut fence = NULL_RESOURCE;
+        // SAFETY: live device and zero flags create an unsignaled fence.
+        success(unsafe { (self.commands.create_fence)(context.device.as_ptr(), &fence_info, ptr::null(), &mut fence) })?;
+        let fence = OwnedResource::new(fence, self.commands.destroy_fence, context.reference(), "swapchain acquire fence").map_err(map_error)?;
         let framebuffers = (0..images.len()).map(|_| RefCell::new(None)).collect();
-        Ok(Rc::new(Chain { resource: Some(owned.into_raw()), images, framebuffers, configuration, client_extent, direct_render, commands: self.commands, lease: Rc::clone(&self.lease) }))
+        Ok(Rc::new(Chain { resource: Some(owned.into_raw()), acquire_fence: Some(fence.into_raw()), images, framebuffers, configuration, client_extent, direct_render, commands: self.commands, lease: Rc::clone(&self.lease) }))
     }
 
     fn retire_chain(&mut self) {
@@ -384,13 +398,18 @@ impl PersistentWindowSurface {
         context.active().map_err(map_error)?;
         let client = context.presentation.as_ref().ok_or(SurfaceError::Unavailable)?.extent().map_err(map_error)?.ok_or(SurfaceError::Unavailable)?;
         if client != chain.client_extent { return Err(SurfaceError::Outdated); }
-        let info = FenceInfo { s_type: 8, next: ptr::null(), flags: 0 };
-        let mut fence = NULL_RESOURCE;
-        // SAFETY: live device, unsignaled owned fence for this one acquire.
-        success(unsafe { (self.commands.create_fence)(context.device.as_ptr(), &info, ptr::null(), &mut fence) })?;
-        let owned_fence = OwnedResource::new(fence, self.commands.destroy_fence, context.reference(), "swapchain acquire fence").map_err(map_error)?;
+        let fence = chain.acquire_fence.as_ref().map(|owner| owner.handle).ok_or(SurfaceError::Outdated)?;
+        // SAFETY: no outstanding frame and every previous successful
+        // acquisition fence was host-waited; unsuccessful acquire does not
+        // associate a pending signal. Reset before reusing this owned fence.
+        let reset = unsafe { (self.commands.reset_fences)(context.device.as_ptr(), 1, &fence) };
+        if reset != 0 {
+            if reset == -4 { context.state.set(DeviceState::Lost); }
+            self.retire_chain();
+            return Err(native_error(reset));
+        }
         let mut index = 0;
-        // SAFETY: live chain; no semaphore reused, and this fresh fence is retained until acquisition completion.
+        // SAFETY: live chain; unsignaled known-idle fence is retained by chain until completion.
         let acquired = unsafe { (self.commands.acquire)(context.device.as_ptr(), chain.handle()?, 50_000_000, NULL_RESOURCE, fence, &mut index) };
         if acquired != 0 && acquired != SUBOPTIMAL {
             if acquired == -4 { context.state.set(DeviceState::Lost); }
@@ -404,13 +423,11 @@ impl PersistentWindowSurface {
             else {
                 // Acquisition completion is ambiguous. Never destroy its fence/chain.
                 context.state.set(DeviceState::Quarantined);
-                std::mem::forget(owned_fence);
                 std::mem::forget(Rc::clone(&chain));
             }
             self.retire_chain();
             return Err(if waited == -4 { SurfaceError::Lost } else { SurfaceError::Device(GpuError::SubmissionCompletionUnknown(waited)) });
         }
-        drop(owned_fence);
         if index as usize >= chain.images.len() { self.retire_chain(); return Err(SurfaceError::Outdated); }
         let state = Rc::new(AcquiredFrame { chain, index, status: Cell::new(FrameStatus::Acquired), suboptimal: acquired == SUBOPTIMAL });
         self.outstanding = Some(Rc::clone(&state));
@@ -432,18 +449,22 @@ impl PersistentWindowSurface {
         // No semaphore is recycled: command completion was established synchronously.
         let presented = unsafe { (self.commands.present)(context.queue, &info) };
         if presented == -4 { context.state.set(DeviceState::Lost); }
-        let completion = chain.wait_present();
-        if completion.is_err() && context.state.get() == DeviceState::Quarantined { std::mem::forget(Rc::clone(chain)); }
         let outdated = frame.state.suboptimal || presented == SUBOPTIMAL;
         frame.state.status.set(FrameStatus::Ended);
         drop(self.outstanding.take());
-        if presented != 0 || completion.is_err() || outdated {
-            self.retire_chain();
-            completion?;
-            if outdated { return Err(SurfaceError::Outdated); }
-            return Err(native_error(presented));
+        if presented == 0 && !outdated {
+            // Render command completion is already established. A successful
+            // queue present needs no second queue-wide idle wait; the chain
+            // remains alive and each later image is used only after acquire
+            // fence completion. This is acceptance, not proof of scanout.
+            return Ok(());
         }
-        Ok(())
+        let completion = chain.wait_present();
+        if completion.is_err() && context.state.get() == DeviceState::Quarantined { std::mem::forget(Rc::clone(chain)); }
+        self.retire_chain();
+        completion?;
+        if presented == OUT_OF_DATE || presented == SUBOPTIMAL || presented == 0 && outdated { return Err(SurfaceError::Outdated); }
+        Err(native_error(presented))
     }
 
     pub(crate) fn discard(&mut self, frame: PersistentWindowFrame) {

@@ -93,3 +93,5 @@ https://developer.apple.com/documentation/metal/mtlcommandbuffer/present(_:)
 Windowed Vulkan startup requires the exact platform instance extensions plus VK_KHR_swapchain before selecting an eligible device. Missing extensions are explicit native errors. The scoped Win32 event pump preserves a host thread's `WM_QUIT`. Metal capability reports require actual drawable timeout support and, on macOS, the display-sync selector.
 
 The current example prefers `supports_direct_render()` and `draw_window_graph`, a complete single-color pass on the acquired image. It uses the matching offscreen copy only when native swapchain usage does not admit color attachment. Direct graph rendering on this new code path still needs local window validation; prior offscreen-copy display is a separate result.
+
+Vulkan successful present returns after queue acceptance, not physical scanout. Rendering remains synchronously completed; acquisition fence is reset/reused only after prior wait, next image commands wait on acquisition, and chain retirement waits for queue completion before destruction. No multiple outstanding application frames.
