@@ -440,18 +440,29 @@ impl Graph {
     /// Exact unfiltered color texel read, with integer coordinates and a
     /// view-relative mip. The bound view must contain this texel.
     pub fn fetch_texel2d(&mut self, texture: Texture2d, x: u32, y: u32, mip: u32) -> Result<Expr<Float4>, GpuError> {
-        if texture.graph != self.id || mip >= 32
-            || self.bindings[usize::from(texture.binding)] != Some(BindingKind::ColorTexture2d) {
+        if texture.graph != self.id || mip >= 32 || self.bindings[usize::from(texture.binding)] != Some(BindingKind::ColorTexture2d) {
             return Err(GpuError::InvalidDescriptor("foreign or incompatible texel fetch texture/mip"));
         }
+        self.fetch_2d_fixed(texture.binding, x, y, mip)
+    }
+
+    /// Exact scalar depth texel read, without filtering or comparison sampling.
+    pub fn fetch_depth2d(&mut self, texture: DepthTexture2d, x: u32, y: u32, mip: u32) -> Result<Expr<Float>, GpuError> {
+        if texture.graph != self.id || mip >= 32 || self.bindings[usize::from(texture.binding)] != Some(BindingKind::DepthTexture2d) {
+            return Err(GpuError::InvalidDescriptor("foreign or incompatible depth texel fetch texture/mip"));
+        }
+        self.fetch_2d_fixed(texture.binding, x, y, mip)
+    }
+
+    fn fetch_2d_fixed<T: Value>(&mut self, texture: u8, x: u32, y: u32, mip: u32) -> Result<Expr<T>, GpuError> {
         let minimum = |coordinate: u32| -> Result<u32, GpuError> {
             if coordinate == 0 { return Ok(1); }
             let scaled = (u64::from(coordinate) + 1) << mip;
             u32::try_from(scaled).map_err(|_| GpuError::SizeOverflow)
         };
         let required = [minimum(x)?, minimum(y)?, 1, mip + 1];
-        let output = self.push(Op::Fetch2d { texture: texture.binding, x: ArrayLayer::Fixed(x), y: ArrayLayer::Fixed(y), mip })?;
-        let entry = &mut self.fetch_requirements[usize::from(texture.binding)];
+        let output = self.push(Op::Fetch2d { texture, x: ArrayLayer::Fixed(x), y: ArrayLayer::Fixed(y), mip })?;
+        let entry = &mut self.fetch_requirements[usize::from(texture)];
         for (current, required) in entry.iter_mut().zip(required) { *current = (*current).max(required); }
         Ok(output)
     }
@@ -459,19 +470,33 @@ impl Graph {
     /// Read an unfiltered texel from the declared prefix of a view mip.
     /// Dynamic x/y indices are clamped/floored independently; nonfinite selects zero.
     pub fn fetch_texel2d_dynamic(&mut self, texture: Texture2d, x: Expr<Float>, y: Expr<Float>, width: u32, height: u32, mip: u32) -> Result<Expr<Float4>, GpuError> {
-        if texture.graph != self.id || mip >= 32 || !(1..=32768).contains(&width) || !(1..=32768).contains(&height)
-            || self.bindings[usize::from(texture.binding)] != Some(BindingKind::ColorTexture2d) {
-            return Err(GpuError::InvalidDescriptor("foreign or incompatible dynamic texel fetch texture/mip/extent"));
+        if texture.graph != self.id || self.bindings[usize::from(texture.binding)] != Some(BindingKind::ColorTexture2d) {
+            return Err(GpuError::InvalidDescriptor("foreign or incompatible dynamic texel fetch texture"));
+        }
+        self.fetch_2d_dynamic(texture.binding, x, y, width, height, mip)
+    }
+
+    /// Bounded dynamic scalar depth read with a declared view-relative rectangle.
+    pub fn fetch_depth2d_dynamic(&mut self, texture: DepthTexture2d, x: Expr<Float>, y: Expr<Float>, width: u32, height: u32, mip: u32) -> Result<Expr<Float>, GpuError> {
+        if texture.graph != self.id || self.bindings[usize::from(texture.binding)] != Some(BindingKind::DepthTexture2d) {
+            return Err(GpuError::InvalidDescriptor("foreign or incompatible dynamic depth fetch texture"));
+        }
+        self.fetch_2d_dynamic(texture.binding, x, y, width, height, mip)
+    }
+
+    fn fetch_2d_dynamic<T: Value>(&mut self, texture: u8, x: Expr<Float>, y: Expr<Float>, width: u32, height: u32, mip: u32) -> Result<Expr<T>, GpuError> {
+        if mip >= 32 || !(1..=32768).contains(&width) || !(1..=32768).contains(&height) {
+            return Err(GpuError::InvalidDescriptor("dynamic texel fetch mip or extent is out of bounds"));
         }
         let minimum = |count: u32| -> Result<u32, GpuError> {
             if count == 1 { return Ok(1); }
             u32::try_from(u64::from(count) << mip).map_err(|_| GpuError::SizeOverflow)
         };
         let required = [minimum(width)?, minimum(height)?, 1, mip + 1];
-        let output = self.push(Op::Fetch2d { texture: texture.binding,
+        let output = self.push(Op::Fetch2d { texture,
             x: ArrayLayer::Bounded { index: self.get(x)?, count: width },
             y: ArrayLayer::Bounded { index: self.get(y)?, count: height }, mip })?;
-        let entry = &mut self.fetch_requirements[usize::from(texture.binding)];
+        let entry = &mut self.fetch_requirements[usize::from(texture)];
         for (current, required) in entry.iter_mut().zip(required) { *current = (*current).max(required); }
         Ok(output)
     }
@@ -1025,7 +1050,8 @@ impl Graph {
                     let _ = write!(source, ", {mip}u)");
                 }
                 Op::Fetch2d { texture, x, y, mip } => {
-                    let _ = write!(source, "t{texture}.read(uint2(");
+                    let prefix = if self.bindings[usize::from(texture)] == Some(BindingKind::DepthTexture2d) { 'd' } else { 't' };
+                    let _ = write!(source, "{prefix}{texture}.read(uint2(");
                     metal_bounded_uint(source, x);
                     source.push_str(", ");
                     metal_bounded_uint(source, y);
@@ -1616,8 +1642,14 @@ impl Graph {
                     inst(&mut globals, 43, &[UINT, mip_id, mip]);
                     let operands = [fetch_coordinate_type.expect("fetch coordinate type allocated"), coordinate, coordinates[0], coordinates[1]];
                     if dynamic { inst(&mut body, 80, &operands); } else { inst(&mut globals, 44, &operands); }
+                    let depth = self.bindings[usize::from(texture)] == Some(BindingKind::DepthTexture2d);
+                    let image_type = if depth { depth_image_type } else { image_type };
                     inst(&mut body, 61, &[image_type, image, resource_vars[usize::from(texture)]]);
-                    inst(&mut body, 95, &[ty, value, image, coordinate, 2, mip_id]); // OpImageFetch, Lod
+                    if depth {
+                        let fetched = alloc();
+                        inst(&mut body, 95, &[4, fetched, image, coordinate, 2, mip_id]);
+                        inst(&mut body, 81, &[1, value, fetched, 0]); // depth component
+                    } else { inst(&mut body, 95, &[ty, value, image, coordinate, 2, mip_id]); }
                 }
                 Op::ArraySample { texture, sampler, uv, layer, lod } => {
                     let layer_id = match layer {
