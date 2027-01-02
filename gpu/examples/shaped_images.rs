@@ -66,8 +66,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut output = [0; 32];
     device.read_image(&line_copy, 0, 0, &mut output)?;
     assert_eq!(output, bytes);
-    if backend == Backend::Vulkan && std::env::args().any(|arg| arg == "--bc1") {
-        let compressed = device.create_image(ImageDescriptor::new(ImageShape::D2 { width: 7, height: 5, layers: 2 }, ImageFormat::Bc1Unorm, 1, 1,
+    if std::env::args().any(|arg| arg == "--bc1") {
+        let (width, height) = if backend == Backend::Vulkan { (7, 5) } else { (8, 8) };
+        let compressed = device.create_image(ImageDescriptor::new(ImageShape::D2 { width, height, layers: 2 }, ImageFormat::Bc1Unorm, 1, 1,
             ImageUsage::SAMPLED | ImageUsage::COPY_DESTINATION | ImageUsage::COPY_SOURCE)?)?;
         let block_bytes = compressed.descriptor().subresource_bytes(0, 0)?;
         assert_eq!(block_bytes, 32);

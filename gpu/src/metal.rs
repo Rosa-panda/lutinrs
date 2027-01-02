@@ -164,7 +164,7 @@ mod native {
     #[repr(C)]
     #[derive(Clone, Copy)]
     struct Size { width: usize, height: usize, depth: usize }
-    struct ShapedTransfer { size: Size, row: usize, padded: usize, slice: usize, total: usize }
+    struct ShapedTransfer { size: Size, rows: usize, row: usize, padded: usize, slice: usize, total: usize }
 
     fn class(name: &std::ffi::CStr, label: &'static str) -> Result<Object, GpuError> {
         // SAFETY: fixed class name, Foundation/Metal frameworks linked.
@@ -442,7 +442,21 @@ mod native {
             use crate::image::{ImageFormat::*, ImageShape, ImageUsage};
             self.active()?;
             descriptor.validate_native_baseline()?;
-            if descriptor.format().compressed() { return Err(GpuError::NotImplemented(Backend::Metal)); }
+            if descriptor.format().compressed() {
+                if !matches!(descriptor.format(), Bc1Unorm | Bc1Srgb | Bc3Unorm | Bc3Srgb | Bc5Unorm | Bc7Unorm | Bc7Srgb) {
+                    return Err(GpuError::NotImplemented(Backend::Metal));
+                }
+                // Fixed, documented Metal device property. Guard selector availability
+                // instead of assuming BC compression support across Apple hardware.
+                // https://developer.apple.com/documentation/metal/mtldevice/supportsbctexturecompression
+                // SAFETY: fixed static NUL-terminated Objective-C selector.
+                let selector = unsafe { sel_registerName(c"supportsBCTextureCompression".as_ptr()) };
+                let device = self.0.device.ptr();
+                if send!(device, c"respondsToSelector:", i8, Sel => selector) == 0
+                    || send!(device, c"supportsBCTextureCompression", i8) == 0 {
+                    return Err(GpuError::NotImplemented(Backend::Metal));
+                }
+            }
             let (ty, array_length) = match descriptor.shape() {
                 ImageShape::D1 { layers, .. } => (if layers == 1 { 0 } else { 1 }, layers),
                 ImageShape::D2 { layers, .. } => (if layers == 1 { 2 } else { 3 }, layers),
@@ -455,6 +469,7 @@ mod native {
             let pixel = match descriptor.format() {
                 R8Unorm => 10, Rg8Unorm => 30, Rgba8Unorm => 70, Rgba8Srgb => 71, Bgra8Unorm => 80, Bgra8Srgb => 81,
                 R16Float => 25, Rg16Float => 65, Rgba16Float => 115, R32Float => 55, Rg32Float => 105, Rgba32Float => 125,
+                Bc1Unorm => 130, Bc1Srgb => 131, Bc3Unorm => 134, Bc3Srgb => 135, Bc5Unorm => 142, Bc7Unorm => 152, Bc7Srgb => 153,
                 _ => return Err(GpuError::InvalidDescriptor("unsupported Metal shaped-image format")),
             };
             let _pool = Pool::new()?;
@@ -479,12 +494,19 @@ mod native {
 
         fn shaped_transfer(descriptor: crate::image::ImageDescriptor, extent: crate::image::Extent3d) -> Result<ShapedTransfer, GpuError> {
             let size = Size { width: extent.width() as usize, height: extent.height() as usize, depth: extent.depth() as usize };
-            let row = size.width.checked_mul(descriptor.format().block().bytes as usize).ok_or(GpuError::SizeOverflow)?;
+            let block = descriptor.format().block();
+            // Metal blit documentation requires compressed sourceSize in whole blocks.
+            // Edge mips/regions not matching whole blocks remain explicitly unsupported.
+            if descriptor.format().compressed() && (!extent.width().is_multiple_of(block.width) || !extent.height().is_multiple_of(block.height)) {
+                return Err(GpuError::NotImplemented(Backend::Metal));
+            }
+            let rows = extent.height().div_ceil(block.height) as usize;
+            let row = (extent.width().div_ceil(block.width) as usize).checked_mul(block.bytes as usize).ok_or(GpuError::SizeOverflow)?;
             let padded = row.checked_add(255).ok_or(GpuError::SizeOverflow)? & !255;
-            let slice = padded.checked_mul(size.height).ok_or(GpuError::SizeOverflow)?;
+            let slice = padded.checked_mul(rows).ok_or(GpuError::SizeOverflow)?;
             let total = slice.checked_mul(size.depth).ok_or(GpuError::SizeOverflow)?;
             if total > isize::MAX as usize { return Err(GpuError::SizeOverflow); }
-            Ok(ShapedTransfer { size, row, padded, slice, total })
+            Ok(ShapedTransfer { size, rows, row, padded, slice, total })
         }
 
         pub(crate) fn upload_shaped_image(&self, image: &Rc<PersistentResource>, descriptor: crate::image::ImageDescriptor,
@@ -494,15 +516,15 @@ mod native {
             let layers = region.layer_count as usize;
             let total = layout.total.checked_mul(layers).ok_or(GpuError::SizeOverflow)?;
             if total > isize::MAX as usize { return Err(GpuError::SizeOverflow); }
-            let tight = layout.row.checked_mul(layout.size.height).and_then(|n| n.checked_mul(layout.size.depth)).ok_or(GpuError::SizeOverflow)?;
+            let tight = layout.row.checked_mul(layout.rows).and_then(|n| n.checked_mul(layout.size.depth)).ok_or(GpuError::SizeOverflow)?;
             let _pool = Pool::new()?;
             let staging = self.staging(total)?;
             let contents = object(send!(staging.ptr(), c"contents", Object), "MTLBuffer contents")?.cast::<u8>();
             for layer in 0..layers {
                 for z in 0..layout.size.depth {
-                    for y in 0..layout.size.height {
+                    for y in 0..layout.rows {
                         // SAFETY: exact tight caller size and checked padded staging layers/rows.
-                        unsafe { ptr::copy_nonoverlapping(bytes.as_ptr().add(layer * tight + (z * layout.size.height + y) * layout.row),
+                        unsafe { ptr::copy_nonoverlapping(bytes.as_ptr().add(layer * tight + (z * layout.rows + y) * layout.row),
                             contents.as_ptr().add(layer * layout.total + z * layout.slice + y * layout.padded), layout.row) };
                     }
                 }
@@ -563,7 +585,7 @@ mod native {
             let layers = region.layer_count as usize;
             let total = layout.total.checked_mul(layers).ok_or(GpuError::SizeOverflow)?;
             if total > isize::MAX as usize { return Err(GpuError::SizeOverflow); }
-            let tight = layout.row.checked_mul(layout.size.height).and_then(|n| n.checked_mul(layout.size.depth)).ok_or(GpuError::SizeOverflow)?;
+            let tight = layout.row.checked_mul(layout.rows).and_then(|n| n.checked_mul(layout.size.depth)).ok_or(GpuError::SizeOverflow)?;
             let _pool = Pool::new()?;
             let staging = self.staging(total)?;
             let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
@@ -579,10 +601,10 @@ mod native {
             let contents = object(send!(staging.ptr(), c"contents", Object), "MTLBuffer contents")?.cast::<u8>();
             for layer in 0..layers {
                 for z in 0..layout.size.depth {
-                    for y in 0..layout.size.height {
+                    for y in 0..layout.rows {
                         // SAFETY: native completion, exact tight caller range; padding remains private.
                         unsafe { ptr::copy_nonoverlapping(contents.as_ptr().add(layer * layout.total + z * layout.slice + y * layout.padded),
-                            output.as_mut_ptr().add(layer * tight + (z * layout.size.height + y) * layout.row), layout.row) };
+                            output.as_mut_ptr().add(layer * tight + (z * layout.rows + y) * layout.row), layout.row) };
                     }
                 }
             }
