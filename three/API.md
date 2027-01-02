@@ -29,15 +29,15 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## CPU preview
 
-`lutinrs_three::inspect_studio` — [src/studio.rs](src/studio.rs#L1791)  
-`lutinrs_three::render_camera` — [src/studio.rs](src/studio.rs#L1900)  
-`lutinrs_three::render_four_views` — [src/studio.rs](src/studio.rs#L1717)  
-`lutinrs_three::render_four_views_with_settings` — [src/studio.rs](src/studio.rs#L1726)  
-`lutinrs_three::render_studio` — [src/studio.rs](src/studio.rs#L1337)  
-`lutinrs_three::render_studio_with_settings` — [src/studio.rs](src/studio.rs#L1346)  
+`lutinrs_three::inspect_studio` — [src/studio.rs](src/studio.rs#L1830)  
+`lutinrs_three::render_camera` — [src/studio.rs](src/studio.rs#L1939)  
+`lutinrs_three::render_four_views` — [src/studio.rs](src/studio.rs#L1756)  
+`lutinrs_three::render_four_views_with_settings` — [src/studio.rs](src/studio.rs#L1765)  
+`lutinrs_three::render_studio` — [src/studio.rs](src/studio.rs#L1375)  
+`lutinrs_three::render_studio_with_settings` — [src/studio.rs](src/studio.rs#L1384)  
 `lutinrs_three::StudioError` — [src/studio.rs](src/studio.rs#L12)  
 `lutinrs_three::StudioImage` — [src/studio.rs](src/studio.rs#L61)  
-`lutinrs_three::StudioReport` — [src/studio.rs](src/studio.rs#L1785)  
+`lutinrs_three::StudioReport` — [src/studio.rs](src/studio.rs#L1824)  
 `lutinrs_three::StudioSettings` — [src/studio.rs](src/studio.rs#L46)  
 `lutinrs_three::StudioView` — [src/studio.rs](src/studio.rs#L34)
 

@@ -123,7 +123,7 @@ struct Vertex {
     tangent:Option<crate::Vector4>,
 }
 #[derive(Clone, Copy)]
-enum StudioModel { Pbr, Basic, Lambert, Phong { specular:Color, shininess:f32 }, Toon{steps:u8}, Matcap, Normal, Depth, Distance{reference:Vector3,near:f32,far:f32} }
+enum StudioModel { Pbr, Basic, Shadow, Lambert, Phong { specular:Color, shininess:f32 }, Toon{steps:u8}, Matcap, Normal, Depth, Distance{reference:Vector3,near:f32,far:f32} }
 #[derive(Clone)]
 struct Triangle {
     vertices: [Vertex; 3],
@@ -196,6 +196,7 @@ fn collect_mesh_channels(
     let model=match &mat.model{
         crate::MaterialModel::Standard|crate::MaterialModel::Physical=>StudioModel::Pbr,
         crate::MaterialModel::Basic=>StudioModel::Basic,
+        crate::MaterialModel::Shadow if mat.transparent&&!mat.maps.has_any()=>StudioModel::Shadow,
         crate::MaterialModel::Lambert=>StudioModel::Lambert,
         crate::MaterialModel::Phong{specular,shininess} if specular.is_finite()&&shininess.is_finite()&&*shininess>=0.0=>StudioModel::Phong{specular:*specular,shininess:*shininess},
         crate::MaterialModel::Toon{steps} if *steps>0=>StudioModel::Toon{steps:*steps},
@@ -916,6 +917,43 @@ fn ray_occluded(bvh:Option<&ShadowContext<'_>>,point:Vector3,normal:Vector3,dire
     let remaining=bvh.remaining.get();if remaining==0{return Err(StudioError::TooLarge);}
     let (hit,work)=bvh.bvh.occluded_with_work(crate::Ray::new(point+normal*bias,direction),bias,max-bias,remaining.min(8192)).map_err(|_|StudioError::TooLarge)?;
     bvh.remaining.set(remaining.saturating_sub(work));Ok(hit)
+}
+/// Native shadow-only receiver mask, analogous to the product of light
+/// visibility in r188 ShadowMaterial. The CPU uses its bounded geometric ray
+/// queries rather than shadow maps; area lights use four deterministic taps.
+fn shadow_receiver_alpha(point:Vector3,normal:Vector3,receives:bool,lights:&[WorldLight],bvh:Option<&ShadowContext<'_>>)->Result<f32,StudioError>{
+    if !receives||bvh.is_none(){return Ok(0.0);}
+    let mut visibility=1.0f32;
+    for world in lights{
+        let l=&world.light;if !l.cast_shadow||l.intensity<=0.0{continue;}
+        match l.kind{
+            LightKind::Directional=>{
+                let d=world.direction;
+                if normal.dot(d)>0.0&&ray_occluded(bvh,point,normal,d,f32::INFINITY)?{return Ok(1.0);}
+            }
+            LightKind::Point|LightKind::Spot=>{
+                let offset=world.position-point;let distance=offset.length();if !distance.is_finite()||distance<=1e-6{continue;}
+                if l.distance>0.0&&distance>=l.distance{continue;}
+                let d=offset*(1.0/distance);
+                if normal.dot(d)<=0.0||l.kind==LightKind::Spot&&spot_attenuation(d.dot(world.direction),l.angle,l.penumbra)<=0.0{continue;}
+                if ray_occluded(bvh,point,normal,d,distance)?{return Ok(1.0);}
+            }
+            LightKind::RectArea=>{
+                let [u,v]=world.area_axes;let mut taps=0u32;let mut visible=0u32;
+                for x in [-0.25,0.25]{for y in [-0.25,0.25]{
+                    let target=world.position+u*x+v*y;let direction=target-point;let r=direction.length();
+                    if !r.is_finite()||r<=1e-6{continue;}
+                    let d=direction*(1.0/r);
+                    if normal.dot(d)<=0.0||world.direction.dot(d*(-1.0))<=0.0{continue;}
+                    taps+=1;if !ray_occluded(bvh,point,normal,d,r)?{visible+=1;}
+                }}
+                if taps>0{visibility*=visible as f32/taps as f32;}
+            }
+            _=>{}
+        }
+        if visibility<=0.0{return Ok(1.0);}
+    }
+    Ok((1.0-visibility).clamp(0.0,1.0))
 }
 fn ambient_visibility(bvh:Option<&ShadowContext<'_>>,point:Vector3,normal:Vector3,ao:Option<crate::AmbientOcclusion>)->Result<f32,StudioError>{
     let Some(ao)=ao else{return Ok(1.0);};if bvh.is_none(){return Ok(1.0);}
@@ -1643,7 +1681,8 @@ fn rasterize(
                     let uv=std::array::from_fn(|n|v0.uv[n]*a+v1.uv[n]*b+v2.uv[n]*c);
                     let tex=if let Some(map)=&tri.map{map.sample(uv[map.channel as usize],map.mag_filter).map_err(|_|StudioError::UnsupportedMaterial)?}else{[1.0;4]};
                     let alpha_tex=if let Some(map)=&tri.alpha_map{map.sample(uv[map.channel as usize],map.mag_filter).map_err(|_|StudioError::UnsupportedMaterial)?[1]}else{1.0};
-                    let alpha=(tri.opacity*tex[3]*alpha_tex*(v0.alpha*a+v1.alpha*b+v2.alpha*c)).clamp(0.0,1.0);
+                    let mut alpha=(tri.opacity*tex[3]*alpha_tex*(v0.alpha*a+v1.alpha*b+v2.alpha*c)).clamp(0.0,1.0);
+                    if matches!(tri.model,StudioModel::Shadow){alpha*=shadow_receiver_alpha(point,normal,tri.receive_shadow,lights,shadow)?;}
                     if alpha<tri.alpha_test||(transparent&&alpha==0.0){continue;}
                     if !transparent{zbuffer[i]=z;}
                     let base=[
@@ -1655,7 +1694,7 @@ fn rasterize(
                     let light_values=||{let mut l=surface_lighting(normal,camera,point,light,fill,tri,maps,lights,shadow,style.ambient_occlusion,style.environment)?;let scale=if tri.env_map.is_some(){1.0}else{style.environment_intensity};for v in l.environment.diffuse.iter_mut().chain(l.environment.reflected.iter_mut()){*v*=scale*maps.ao;}for(i,v)in maps.light_map.into_iter().enumerate(){l.environment.diffuse[i]+=v*maps.ao;}Ok::<_,StudioError>(l)};
                     let tone=|v:f32|if tri.tone_mapped{1.0-0.8/(0.8+v.max(0.0))}else{v.clamp(0.0,1.0)};
                     let color=match tri.model{
-                        StudioModel::Basic=>base.map(|v|v.clamp(0.0,1.0)),
+                        StudioModel::Basic|StudioModel::Shadow=>base.map(|v|v.clamp(0.0,1.0)),
                         StudioModel::Matcap=>{let m=matcap_color(tri,normal,camera,up,right)?;std::array::from_fn(|i|tone(base[i]*m[i]))},
                         StudioModel::Normal=>[normal.dot(right)*0.5+0.5,normal.dot(up)*0.5+0.5,normal.dot(camera)*0.5+0.5],
                         StudioModel::Depth=>[(z-lo.z)/(hi.z-lo.z).max(1e-6);3],
@@ -2030,14 +2069,15 @@ pub fn render_camera(scene:&Scene,camera:&crate::CameraNode,width:u32,height:u32
                     let uv=std::array::from_fn(|n|a0.uv[n]*a+b0.uv[n]*b+c0.uv[n]*c);
                     let tex=if let Some(map)=&tri.map{map.sample(uv[map.channel as usize],map.mag_filter).map_err(|_|StudioError::UnsupportedMaterial)?}else{[1.0;4]};
                     let alpha_tex=if let Some(map)=&tri.alpha_map{map.sample(uv[map.channel as usize],map.mag_filter).map_err(|_|StudioError::UnsupportedMaterial)?[1]}else{1.0};
-                    let alpha=(tri.opacity*tex[3]*alpha_tex*(a0.alpha*a+b0.alpha*b+c0.alpha*c)).clamp(0.0,1.0);
+                    let mut alpha=(tri.opacity*tex[3]*alpha_tex*(a0.alpha*a+b0.alpha*b+c0.alpha*c)).clamp(0.0,1.0);
+                    if matches!(tri.model,StudioModel::Shadow){alpha*=shadow_receiver_alpha(point,normal,tri.receive_shadow,&lights,shadow)?;}
                     if alpha<tri.alpha_test||(transparent&&alpha==0.0){continue;}
                     let base=[(a0.color.r*a+b0.color.r*b+c0.color.r*c)*tex[0],(a0.color.g*a+b0.color.g*b+c0.color.g*c)*tex[1],(a0.color.b*a+b0.color.b*b+c0.color.b*c)*tex[2]];
                     let tangent=a0.tangent.zip(b0.tangent).zip(c0.tangent).map(|((x,y),z)|x*a+y*b+z*c);let maps=shading_maps(tri,uv,normal,tangent,if area>0.0{-1.0}else{1.0})?;let normal=maps.normal;
                     let lit=||{let mut l=surface_lighting(normal,viewer,point,key,fill,tri,maps,&lights,shadow,style.ambient_occlusion,style.environment)?;let scale=if tri.env_map.is_some(){1.0}else{style.environment_intensity};for v in l.environment.diffuse.iter_mut().chain(l.environment.reflected.iter_mut()){*v*=scale*maps.ao;}for(i,v)in maps.light_map.into_iter().enumerate(){l.environment.diffuse[i]+=v*maps.ao;}Ok::<_,StudioError>(l)};
                     let tone=|v:f32|if tri.tone_mapped{1.0-0.8/(0.8+v.max(0.0))}else{v.clamp(0.0,1.0)};
                     let mut color=match tri.model{
-                        StudioModel::Basic=>base.map(|v|v.clamp(0.0,1.0)),
+                        StudioModel::Basic|StudioModel::Shadow=>base.map(|v|v.clamp(0.0,1.0)),
                         StudioModel::Matcap=>{let m=matcap_color(tri,normal,viewer,up,right)?;std::array::from_fn(|i|tone(base[i]*m[i]))},
                         StudioModel::Normal=>[normal.dot(right)*0.5+0.5,normal.dot(up)*0.5+0.5,normal.dot(back)*0.5+0.5],
                         StudioModel::Depth=>[if reverse{z.clamp(0.0,1.0)}else if near_gl{(z*0.5+0.5).clamp(0.0,1.0)}else{(1.0+z).clamp(0.0,1.0)};3],
