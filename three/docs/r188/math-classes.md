@@ -1,6 +1,6 @@
 # r188 ordinary math classes: direct symbol source cross-reference
 
-Pinned upstream ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each method row is extracted from the actual class source; native symbols were located in actual implementation bodies. Conservative partial status does not imply exact behavioral parity; unresolved aliases/property and indirect methods remain explicitly unreviewed, and no compilation/runtime test was performed. ColorManagement and animation interpolants remain separate.
+Pinned upstream ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each method row is extracted from the actual class source; native symbols were located in actual implementation bodies. Conservative partial status does not imply exact behavioral parity; direct methods/properties below now have explicit source mappings or local/gated gaps; indirect/inherited behavioral contracts remain unaudited, and no compilation/runtime test was performed. ColorManagement and animation interpolants remain separate.
 
 ## Box2
 
@@ -10,7 +10,7 @@ Pinned upstream ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each method row is ext
 |---|---|---|---|
 | constructor | src/math_extended.rs / Box2::new | 部分 | Native f32/checked; exact JS edges unverified |
 | set | src/math_ops.rs / Box2::set | 部分 | Native f32/checked; exact JS edges unverified |
-| setFromPoints | — | 未审 | No verified adapter; indirect routes not yet resolved |
+| setFromPoints | src/math_ops.rs / Box2::from_points | 部分 | Construct value from all points; no distinct mutable alias |
 | setFromCenterAndSize | src/math_ops.rs / Box2::set_from_center_and_size | 部分 | Native f32/checked; exact JS edges unverified |
 | clone | Box2 native value semantics | 部分 | Rust ownership/trait or explicit assignment adaptation; not JS chaining |
 | copy | Box2 native value semantics | 部分 | Rust ownership/trait or explicit assignment adaptation; not JS chaining |
@@ -85,8 +85,8 @@ Pinned upstream ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each method row is ext
 
 | Direct symbol | Rust path / symbol | Status | Detail |
 |---|---|---|---|
-| constructor | — | 未审 | No verified adapter; indirect routes not yet resolved |
-| set | — | 未审 | No verified adapter; indirect routes not yet resolved |
+| constructor | src/math.rs / Color::linear / Color::hex / Default | 部分 | Explicit native linear and encoded RGB constructors; no JS overloaded constructor |
+| set | src/math_ops.rs / Color::set_rgb / set_hex; src/color_style.rs / Color::set_style | 部分 | Typed color inputs rather than one dynamic JS overload |
 | setScalar | src/color_style.rs / Color::set_scalar | 部分 | Native f32/checked; exact JS edges unverified |
 | setHex | src/math_ops.rs / Color::set_hex | 部分 | Native f32/checked; exact JS edges unverified |
 | setRGB | src/math_ops.rs / Color::set_rgb | 部分 | Native f32/checked; exact JS edges unverified |
@@ -136,7 +136,7 @@ Pinned upstream ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each method row is ext
 | set | src/math_ops.rs / Cylindrical::set | 部分 | Native f32/checked; exact JS edges unverified |
 | copy | Cylindrical native value semantics | 部分 | Rust ownership/trait or explicit assignment adaptation; not JS chaining |
 | setFromVector3 | src/math_ops.rs / Cylindrical::set_from_vector3 | 部分 | Native f32/checked; exact JS edges unverified |
-| setFromCartesianCoords | — | 未审 | No verified adapter; indirect routes not yet resolved |
+| setFromCartesianCoords | src/math_ops.rs / Cylindrical::set_from_vector3 | 部分 | Explicit Vector3 value adapter |
 | clone | Cylindrical native value semantics | 部分 | Rust ownership/trait or explicit assignment adaptation; not JS chaining |
 | radius | src/math_extended.rs / Cylindrical::radius | 已实现 | Native public field |
 | theta | src/math_extended.rs / Cylindrical::theta | 已实现 | Native public field |
@@ -149,15 +149,15 @@ Pinned upstream ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each method row is ext
 | Direct symbol | Rust path / symbol | Status | Detail |
 |---|---|---|---|
 | constructor | src/math.rs / Euler::new | 部分 | Native f32/checked; exact JS edges unverified |
-| x | — | 未审 | No verified adapter; indirect routes not yet resolved |
-| y | — | 未审 | No verified adapter; indirect routes not yet resolved |
-| z | — | 未审 | No verified adapter; indirect routes not yet resolved |
+| x | src/math.rs / Euler::x | 已实现 | Native public component field; no JS on-change callback |
+| y | src/math.rs / Euler::y | 已实现 | Native public component field; no JS on-change callback |
+| z | src/math.rs / Euler::z | 已实现 | Native public component field; no JS on-change callback |
 | order | src/math_ops.rs / OrderedEuler | 部分 | Explicit order wrapper, not JS mutable Euler object |
 | set | src/math.rs / Euler::set | 部分 | Native f32/checked; exact JS edges unverified |
 | clone | Euler native value semantics | 部分 | Rust ownership/trait or explicit assignment adaptation; not JS chaining |
 | copy | Euler native value semantics | 部分 | Rust ownership/trait or explicit assignment adaptation; not JS chaining |
 | setFromRotationMatrix | src/math_ops.rs / OrderedEuler | 部分 | Explicit order wrapper, not JS mutable Euler object |
-| setFromQuaternion | — | 未审 | No verified adapter; indirect routes not yet resolved |
+| setFromQuaternion | src/math_extended.rs / Euler::from_quaternion_order; src/math_ops.rs / OrderedEuler::from_quaternion | 部分 | Explicit order value conversion, no implicit JS mutation |
 | setFromVector3 | src/math_adapters.rs / Euler::set_from_vector3 | 部分 | Native f32/checked; exact JS edges unverified |
 | reorder | src/math_ops.rs / OrderedEuler | 部分 | Explicit order wrapper, not JS mutable Euler object |
 | equals | Euler native value semantics | 部分 | Rust ownership/trait or explicit assignment adaptation; not JS chaining |
@@ -171,12 +171,12 @@ Pinned upstream ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each method row is ext
 
 | Direct symbol | Rust path / symbol | Status | Detail |
 |---|---|---|---|
-| constructor | — | 未审 | No verified adapter; indirect routes not yet resolved |
-| set | — | 未审 | No verified adapter; indirect routes not yet resolved |
+| constructor | src/math_extended.rs / Frustum { planes } / from_projection_matrix | 部分 | Native public six-plane record; no JS default-plane constructor |
+| set | src/math_extended.rs / Frustum::planes | 部分 | Explicit assignment of six plane values; no chained JS setter |
 | copy | Frustum native value semantics | 部分 | Rust ownership/trait or explicit assignment adaptation; not JS chaining |
 | setFromProjectionMatrix | src/math_extended.rs / Frustum::from_projection_matrix | 部分 | Native f32/checked; exact JS edges unverified |
-| intersectsObject | — | 未审 | No verified adapter; indirect routes not yet resolved |
-| intersectsSprite | — | 未审 | No verified adapter; indirect routes not yet resolved |
+| intersectsObject | src/core.rs / Scene::intersects_frustum_at; src/arena_culling.rs / ArenaWorldSnapshot::plan_frustum | 部分 | World bounding box/caller bounds adapter, not runtime object-specific sphere contract |
+| intersectsSprite | — | 后续门控 | Camera/billboard geometry renderer contract |
 | intersectsSphere | src/math_extended.rs / Frustum::intersects_sphere | 部分 | Native f32/checked; exact JS edges unverified |
 | intersectsBox | src/math_extended.rs / Frustum::intersects_box | 部分 | Native f32/checked; exact JS edges unverified |
 | containsPoint | src/math_extended.rs / Frustum::contains_point | 部分 | Native f32/checked; exact JS edges unverified |
@@ -193,13 +193,13 @@ Pinned upstream ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each method row is ext
 | setFromArrayCamera | src/math_foundations.rs / FrustumArray::set_from_array_camera | 部分 | Native camera/bounds adapter; no renderer or sprite path |
 | getFrustum | src/math_foundations.rs / FrustumArray::get_frustum | 部分 | Native camera/bounds adapter; no renderer or sprite path |
 | intersectsObject | src/math_foundations.rs / FrustumArray::intersects_scene_at | 部分 | Native camera/bounds adapter; no renderer or sprite path |
-| intersectsSprite | — | 未审 | No verified adapter; indirect routes not yet resolved |
+| intersectsSprite | — | 后续门控 | Camera-specific billboard test not established; no false mapping to box |
 | intersectsSphere | src/math_foundations.rs / FrustumArray::intersects_sphere | 部分 | Native f32/checked; exact JS edges unverified |
 | intersectsBox | src/math_extended.rs / FrustumArray::intersects_box | 部分 | Native f32/checked; exact JS edges unverified |
 | containsPoint | src/math_extended.rs / FrustumArray::contains_point | 部分 | Native f32/checked; exact JS edges unverified |
 | copy | FrustumArray native value semantics | 部分 | Rust ownership/trait or explicit assignment adaptation; not JS chaining |
 | clone | FrustumArray native value semantics | 部分 | Rust ownership/trait or explicit assignment adaptation; not JS chaining |
-| coordinateSystem | — | 未审 | No verified adapter; indirect routes not yet resolved |
+| coordinateSystem | src/math_foundations.rs / FrustumArray::set_from_array_camera | 部分 | Uses each camera clip_space as source does; native omits explicitly unused aggregate flag |
 
 ## Line3
 
@@ -357,14 +357,14 @@ Pinned upstream ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each method row is ext
 | constructor | src/math_extended.rs / Quaternion::new | 部分 | Native f32/checked; exact JS edges unverified |
 | slerpFlat | src/math_adapters.rs / Quaternion::slerp_flat | 部分 | Native f32/checked; exact JS edges unverified |
 | multiplyQuaternionsFlat | src/math_adapters.rs / Quaternion::multiply_quaternions_flat | 部分 | Native f32/checked; exact JS edges unverified |
-| x | — | 未审 | No verified adapter; indirect routes not yet resolved |
-| y | — | 未审 | No verified adapter; indirect routes not yet resolved |
-| z | — | 未审 | No verified adapter; indirect routes not yet resolved |
-| w | — | 未审 | No verified adapter; indirect routes not yet resolved |
+| x | src/math.rs / Quaternion::x | 已实现 | Native public component field; no JS on-change callback |
+| y | src/math.rs / Quaternion::y | 已实现 | Native public component field; no JS on-change callback |
+| z | src/math.rs / Quaternion::z | 已实现 | Native public component field; no JS on-change callback |
+| w | src/math.rs / Quaternion::w | 已实现 | Native public component field; no JS on-change callback |
 | set | src/math_ops.rs / Quaternion::set | 部分 | Native f32/checked; exact JS edges unverified |
 | clone | Quaternion native value semantics | 部分 | Rust ownership/trait or explicit assignment adaptation; not JS chaining |
 | copy | Quaternion native value semantics | 部分 | Rust ownership/trait or explicit assignment adaptation; not JS chaining |
-| setFromEuler | — | 未审 | No verified adapter; indirect routes not yet resolved |
+| setFromEuler | src/math.rs / Quaternion::from_euler; src/math_extended.rs / Quaternion::from_euler_order | 部分 | Native explicit order value conversion; numeric/default edge parity local |
 | setFromAxisAngle | src/math_extended.rs / Quaternion::from_axis_angle | 部分 | Native f32/checked; exact JS edges unverified |
 | setFromRotationMatrix | src/math_extended.rs / Quaternion::from_rotation_matrix | 部分 | Native f32/checked; exact JS edges unverified |
 | setFromUnitVectors | src/math_extended.rs / Quaternion::from_unit_vectors | 部分 | Native f32/checked; exact JS edges unverified |
@@ -462,7 +462,7 @@ Pinned upstream ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each method row is ext
 | copy | Spherical native value semantics | 部分 | Rust ownership/trait or explicit assignment adaptation; not JS chaining |
 | makeSafe | src/math_ops.rs / Spherical::make_safe | 部分 | Native f32/checked; exact JS edges unverified |
 | setFromVector3 | src/math_ops.rs / Spherical::set_from_vector3 | 部分 | Native f32/checked; exact JS edges unverified |
-| setFromCartesianCoords | — | 未审 | No verified adapter; indirect routes not yet resolved |
+| setFromCartesianCoords | src/math_ops.rs / Spherical::set_from_vector3 | 部分 | Explicit Vector3 value adapter |
 | clone | Spherical native value semantics | 部分 | Rust ownership/trait or explicit assignment adaptation; not JS chaining |
 | radius | src/math_extended.rs / Spherical::radius | 已实现 | Native public field |
 | phi | src/math_extended.rs / Spherical::phi | 已实现 | Native public field |
@@ -506,7 +506,7 @@ Pinned upstream ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each method row is ext
 | getInterpolatedAttribute | src/math_adapters.rs / Triangle::interpolate_attribute | 部分 | Native f32/checked; exact JS edges unverified |
 | isFrontFacing | src/math_ops.rs / Triangle::is_front_facing | 部分 | Native f32/checked; exact JS edges unverified |
 | set | src/math_ops.rs / Triangle::set | 部分 | Native f32/checked; exact JS edges unverified |
-| setFromPointsAndIndices | — | 未审 | No verified adapter; indirect routes not yet resolved |
+| setFromPointsAndIndices | src/math_ops.rs / Triangle::from_points_and_indices | 部分 | Checked value constructor; no chained setter |
 | setFromAttributeAndIndices | src/math_foundations.rs / Triangle::set_from_attribute_and_indices | 部分 | Native f32/checked; exact JS edges unverified |
 | clone | Triangle native value semantics | 部分 | Rust ownership/trait or explicit assignment adaptation; not JS chaining |
 | copy | Triangle native value semantics | 部分 | Rust ownership/trait or explicit assignment adaptation; not JS chaining |

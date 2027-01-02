@@ -69,6 +69,8 @@ mod uv_debug;
 mod arena_culling;
 mod light_probe_grid;
 mod sun_shadow_layout;
+mod curve_records2;
+pub use curve_records2::{CurveRecord2,CurvePathRecord2};
 pub use sun_shadow_layout::{SunShadowCascade,SunShadowCascadeLayout};
 pub use light_probe_grid::LightProbeGrid;
 pub use arena_culling::FrustumCullBounds;
