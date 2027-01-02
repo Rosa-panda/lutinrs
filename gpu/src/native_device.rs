@@ -38,6 +38,18 @@ pub struct VulkanDeviceLimits{
     pub non_coherent_atom_size:u64,pub max_sampler_anisotropy:f32,pub timestamp_period_ns:Option<f32>,
 }
 
+/// Actual optional Apple GPU scalar capability limits. None is a missing
+/// native selector, not a reported zero or inferred hardware capability.
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub struct MetalDeviceLimits{
+    pub max_buffer_length:Option<u64>,
+    pub max_threadgroup_memory_length:Option<u64>,
+    pub recommended_working_set_size:Option<u64>,
+    pub read_write_texture_tier:Option<u32>,
+    pub argument_buffers_tier:Option<u32>,
+    pub has_unified_memory:Option<bool>,
+}
+
 /// Actual native GPU timestamp interval when explicitly requested.
 /// Vulkan values remain raw modular ticks; no nanosecond conversion or
 /// guarantee about multiple counter wraps without a timestamp period.
@@ -1514,6 +1526,14 @@ impl NativeDevice {
     pub fn execute_buffer_commands_profiled_async(&self,commands:&[BufferCommand<'_>])->Result<NativeBufferSubmission,GpuError>{
         self.execute_buffer_commands_async_inner(commands,true)
     }
+    /// Documented native Metal scalar limits; no synthetic Vulkan equivalent.
+    pub fn metal_limits(&self)->Result<Option<MetalDeviceLimits>,GpuError>{
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        {self.metal.native_limits().map(Some)}
+        #[cfg(not(any(target_os="macos",target_os="ios")))]
+        {Ok(None)}
+    }
+
     /// Actual Vulkan core capability query (cached on this physical owner).
     /// None denotes a non-Vulkan backend, not zero feature support.
     pub fn vulkan_limits(&self)->Result<Option<VulkanDeviceLimits>,GpuError>{

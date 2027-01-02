@@ -496,6 +496,25 @@ mod native {
         }
 
         pub(crate) fn check_active(&self)->Result<(),GpuError>{self.active()}
+        pub(crate) fn native_limits(&self)->Result<crate::native_device::MetalDeviceLimits,GpuError>{
+            self.active()?;
+            let device=self.0.device.ptr();
+            let has=|name:&std::ffi::CStr|{
+                // SAFETY: caller below supplies only fixed documented
+                // MTLDevice scalar-property selectors.
+                let selector=unsafe{sel_registerName(name.as_ptr())};
+                send!(device,c"respondsToSelector:",i8,Sel=>selector)!=0
+            };
+            Ok(crate::native_device::MetalDeviceLimits{
+                max_buffer_length:if has(c"maxBufferLength"){Some(send!(device,c"maxBufferLength",usize) as u64)}else{None},
+                max_threadgroup_memory_length:if has(c"maxThreadgroupMemoryLength"){Some(send!(device,c"maxThreadgroupMemoryLength",usize) as u64)}else{None},
+                recommended_working_set_size:if has(c"recommendedMaxWorkingSetSize"){Some(send!(device,c"recommendedMaxWorkingSetSize",u64))}else{None},
+                read_write_texture_tier:if has(c"readWriteTextureSupport"){u32::try_from(send!(device,c"readWriteTextureSupport",usize)).ok()}else{None},
+                argument_buffers_tier:if has(c"argumentBuffersSupport"){u32::try_from(send!(device,c"argumentBuffersSupport",usize)).ok()}else{None},
+                has_unified_memory:if has(c"hasUnifiedMemory"){Some(send!(device,c"hasUnifiedMemory",i8)!=0)}else{None},
+            })
+        }
+
         fn active(&self) -> Result<(), GpuError> {
             if self.0.quarantined.get(){Err(GpuError::DeviceQuarantined)}else if self.0.busy.get(){Err(GpuError::DeviceBusy)}else{Ok(())}
         }
