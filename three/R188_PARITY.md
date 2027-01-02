@@ -26,7 +26,7 @@
 - [普通空间与色温 addon](docs/r188/spatial-addons.md)：ColorUtils Kelvin、OBB、Capsule、MeshSurfaceSampler、ConvexHull、Octree 的直接符号。
 - [普通addon 9目录117文件](docs/r188/ordinary-addons.md)：45部分/11本地/57门控/4未审；Claude独立分工已注明，不重复新增其 math/noise/geometries/modifiers。
 - [Gyroscope 静态继承矩阵](docs/r188/gyroscope.md)：继承世界位置/scale、保留local rotation，不live图或传感器。
-- [根导出直接清单](docs/r188/root-exports.md)：224 Core展开、8 WebGL、36 WebGPU named、19 NodeMaterial门控、211 constants名字；非兼容率。
+- [根导出直接清单](docs/r188/root-exports.md)：224 Core展开、8 WebGL、36 WebGPU named、19 NodeMaterial门控；[全部211常量原值及native映射](docs/r188/root-constants.md) 已分类，附 src/extras 27 文件收口；非兼容率。
 - [UniformsLib 静态16组](docs/r188/uniforms-lib.md)：typed unbound/empty/properties defaults，无shader执行。
 - [SceneOptimizer 保守空group清理](docs/r188/scene-optimizer.md)：明确保留 authored meta/LOD结构，不做自动批处理或资源释放。
 - [核心13 helper直接符号表](docs/r188/helpers.md)：CPU diagnostic update/显式arrow/axes state；非live绑定。

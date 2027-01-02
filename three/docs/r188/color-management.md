@@ -24,7 +24,7 @@ This is a source-only static data/API audit, not numeric or renderer parity.
 | ImageUtils.js getDataURL | asset-worker static export/codec work; DOM canvas contract not applicable | 部分: no browser DOM adapter |
 | TextureUtils.js contain / cover / fill | utils.rs TextureUtils::{contain,cover,fill}, TextureFit | 部分: pure UV fit data returned instead of JS texture mutation |
 | TextureUtils.js getByteLength | utils.rs TextureUtils::get_byte_length | 部分: typed TextureLayout and checked size |
-| extras/core/Interpolations.js CatmullRom / QuadraticBezier / CubicBezier | curves implementation audit separate; do not infer public scalar equivalents from class names | 未审 |
+| extras/core/Interpolations.js CatmullRom / QuadraticBezier / CubicBezier | [curves.md](curves.md) concrete curve evaluators; no standalone scalar exports | 部分: actual exports checked, numerical parity belongs to local geometry work |
 | extras/ShapeUtils.js area / isClockWise / triangulateShape | src/utils.rs ShapeUtils | 部分: finite/bounded native; triangulation local geometry parity |
 | extras/Earcut.js, extras/lib/earcut.js | src/shape_earcut_r188.rs | 本地专项: exact geometry/topology delegated |
 | extras/BackgroundBlurGenerator.js / CubeMapGenerator.js / PMREMGenerator.js | no renderer parity asserted | 本地专项 / 后续门控 |

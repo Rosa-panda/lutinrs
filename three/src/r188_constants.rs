@@ -1,7 +1,7 @@
 //! Exact numeric data-boundary adapters for ordinary native Three.js style enums.
 //! Values match pinned r188 src/constants.js, not Rust discriminant order.
 //! These conversions describe authored data, not backend feature support.
-use crate::{MaterialSide,Blending,BlendEquation,BlendFactor,DepthFunction,StencilOperation,NormalMapType,DepthPacking,Wrapping,TextureFilter,TextureMapping,BufferUsage,ToneMapping,TriangleDrawMode,PixelFormat,ThreeTextureFormat,ThreeTextureType};
+use crate::{MaterialSide,Blending,BlendEquation,BlendFactor,DepthFunction,StencilOperation,NormalMapType,DepthPacking,Wrapping,TextureFilter,TextureMapping,BufferUsage,ToneMapping,TriangleDrawMode,PixelFormat,ThreeTextureFormat,ThreeTextureType,UniformUsage,ShadowMapType,ColorSpace,ColorTransfer};
 
 /// Convert a Three.js r188 numeric constant into a supported native typed enum,
 /// or return its corresponding Three.js number. Unsupported values and purely
@@ -30,6 +30,7 @@ numeric!(Wrapping{Repeat=1000,ClampToEdge=1001,MirroredRepeat=1002});
 numeric!(TextureFilter{Nearest=1003,NearestMipmapNearest=1004,NearestMipmapLinear=1005,Linear=1006,LinearMipmapNearest=1007,LinearMipmapLinear=1008});
 numeric!(TextureMapping{Uv=300,CubeReflection=301,CubeRefraction=302,EquirectangularReflection=303,EquirectangularRefraction=304}; CubeUvReflection);
 numeric!(BufferUsage{Static=35044,Dynamic=35048,Stream=35040});
+numeric!(UniformUsage{Static=35044,Dynamic=35048,Stream=35040});
 numeric!(ToneMapping{NoToneMapping=0,Linear=1,Reinhard=2,Cineon=3,AcesFilmic=4,AgX=6,Neutral=7}; LegacyStudio);
 numeric!(TriangleDrawMode{Triangles=0,Strip=1,Fan=2});
 numeric!(PixelFormat{Red=1028,RedGreen=1030,Rgb=1022,Rgba=1023,Depth=1026});
@@ -54,4 +55,35 @@ impl R188NumericConstant for ThreeTextureFormat{
 impl R188NumericConstant for ThreeTextureType{
     fn from_r188_id(id:u32)->Option<Self>{Self::try_from(id).ok()}
     fn r188_id(self)->Option<u32>{Some(self.into())}
+}
+
+impl R188NumericConstant for ShadowMapType{
+    fn from_r188_id(id:u32)->Option<Self>{Self::from_three_id(id).ok()}
+    fn r188_id(self)->Option<u32>{Some(self.three_id())}
+}
+
+/// Exact r188 string names for ordinary authored native data. Native-only
+/// variants have no upstream r188 constant and return None.
+pub trait R188StringConstant:Sized{
+    fn from_r188_name(name:&str)->Option<Self>;
+    fn r188_name(self)->Option<&'static str>;
+}
+impl R188StringConstant for ColorSpace{
+    fn from_r188_name(name:&str)->Option<Self>{match name{
+        ""=>Some(Self::NoColorSpace),"srgb"=>Some(Self::Srgb),
+        "srgb-linear"=>Some(Self::LinearSrgb),_=>None,
+    }}
+    fn r188_name(self)->Option<&'static str>{match self{
+        Self::NoColorSpace=>Some(""),Self::Srgb=>Some("srgb"),
+        Self::LinearSrgb=>Some("srgb-linear"),
+        Self::LinearDisplayP3|Self::DisplayP3=>None,
+    }}
+}
+impl R188StringConstant for ColorTransfer{
+    fn from_r188_name(name:&str)->Option<Self>{match name{
+        "linear"=>Some(Self::Linear),"srgb"=>Some(Self::Srgb),_=>None,
+    }}
+    fn r188_name(self)->Option<&'static str>{Some(match self{
+        Self::Linear=>"linear",Self::Srgb=>"srgb",
+    })}
 }

@@ -303,7 +303,7 @@ The root has additional namespace, wildcard and constant declarations. They are 
 | Three.js and Three.WebGPU.js → Three.Core.js | Same core rows above; not counted twice |
 | Three.WebGPU → NodeMaterials.js | Direct named node materials listed below, all gated |
 | Three.WebGPU → nodes/Nodes.js; TSL namespace → Three.Nodes.js → nodes/TSL.js; Three.TSL.js → Three.Nodes.js | Recursive node/TSL graph not expanded in this ordinary-static audit; gated #185 |
-| Three.Core → constants.js | Direct names listed below; ordinary numeric typed crosswalk implemented for listed families; remaining values/behavior unreviewed |
+| Three.Core → constants.js | [211 exact source values and native mapping](root-constants.md); typed ordinary subsets, explicit unsupported/renderer/animation scopes |
 
 ### NodeMaterials direct declarations (gated #185)
 
@@ -327,9 +327,9 @@ The root has additional namespace, wildcard and constant declarations. They are 
 - [ShadowNodeMaterial](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/materials/nodes/ShadowNodeMaterial.js) — 后续门控
 - [VolumeNodeMaterial](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/materials/nodes/VolumeNodeMaterial.js) — 后续门控
 
-### constants.js direct names (211), partial typed value crosswalk
+### constants.js direct names (211), all exact values classified in [root-constants.md](root-constants.md)
 
-All names extracted from pinned source. `r188_constants.rs` exposes `R188NumericConstant` for actual typed ordinary data conversion; numeric IDs checked against pinned source, not enum discriminants. Remaining names/host-specific values are unreviewed, not implemented by declaration.
+All names extracted from pinned source. `r188_constants.rs` exposes `R188NumericConstant` and `R188StringConstant` for actual typed ordinary data conversion. The linked full value table covers all 211 direct exports; host and renderer values remain gated or absent, not implemented by declaration.
 
 - `MaterialSide`: `Front=0`, `Back=1`, `Double=2`
 - `Blending`: `None=0`, `Normal=1`, `Additive=2`, `Subtractive=3`, `Multiply=4`, `Custom=5`
@@ -348,7 +348,7 @@ All names extracted from pinned source. `r188_constants.rs` exposes `R188Numeric
 - `PixelFormat`: `Red=1028`, `RedGreen=1030`, `Rgb=1022`, `Rgba=1023`, `Depth=1026`
 - `DepthFunction::from_r188_stencil_id / r188_stencil_id`: exact 512–519 stencil domain independent of depth codes.
 - `ThreeTextureFormat / ThreeTextureType`: delegate existing `TryFrom<u32>`/`Into<u32>`; only already supported byte-layout values. Four legacy `MipMap` spelling aliases share their existing numeric values.
-- Unsupported examples: `MaterialBlending`, `CustomToneMapping`, Read/Copy usage; native `LegacyStudio` and `CubeUvReflection` have no r188 mapping. Color-space strings, coordinate-system enums, animation interpolation, input constants and renderer execution not covered by this numeric adapter.
+- Unsupported examples: `MaterialBlending`, `CustomToneMapping`, Read/Copy usage; native `LegacyStudio` and `CubeUvReflection` have no r188 mapping. Color-space/transfer string names use `R188StringConstant`; coordinate-system IDs, animation interpolation, input constants and renderer execution are not implemented by this adapter.
 
 - `REVISION`, `MOUSE`, `TOUCH`, `CullFaceNone`, `CullFaceBack`, `CullFaceFront`, `CullFaceFrontBack`, `BasicShadowMap`
 - `PCFShadowMap`, `PCFSoftShadowMap`, `VSMShadowMap`, `FrontSide`, `BackSide`, `DoubleSide`, `NoBlending`, `NormalBlending`
