@@ -427,3 +427,7 @@ Pinned r188 addon API comparison. Independent bounded incremental convex hull fr
 ### ParametricGeometry and ordinary surface functions (source-only)
 
 Pinned r188 addon source comparison: regular UV-indexed surface grid with original f64 callback contract, bounded central/endpoint differences or caller analytic derivatives/normals, finite f32 mesh output. Explicit options and analytic plane/curved-plane/Möbius/Klein immersion functions. Singular derivatives reject unless the caller supplies valid normals. No callback serialization, closed-solids/topological guarantee for immersed/nonorientable surfaces, or cloud verification.
+
+### Native static decal projection (source-only)
+
+Pinned r188 DecalGeometry: bounded six-plane polygon clipping of authored triangles in oriented box coordinates, generated projector UV, transformed/interpolated normals and optional linear vertex colors, mirrored world winding correction, world-space native mesh. Explicit composed matrix for parented mesh, empty intersection as None, precision/shape/size failures checked. Distortion around corners/polygon offset remain caller rendering concerns; no cloud compile/visual test.

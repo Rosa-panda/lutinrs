@@ -64,3 +64,14 @@ Static source comparison with the reserved native GPU foundation: this crate's b
 ## Additional source-only material/asset work
 
 The later source stages add explicit EXT_mesh_gpu_instancing import/export, r188 rough diffuse/retroreflectivity and inherited material map descriptors, CPU geometric shadow reception and photometric/spot projection, local Type C IES, KTX1 and explicit-VkFormat non-supercompressed KTX2 mip sources, local 3D LUTs and PCD ordinary point-model data. These are source changes, not current tested builds, full format compliance or renderer parity. Run exact-head local formatting/compile first. Then compare local IES interpolation, texture authored mip levels/orientation/data-format cases, LUT domain and storage/sampling, point attributes and LZF packed fixtures; use only caller-provided original data. Basis/UASTC, additional supercompression, codec families, arbitrary robust exact mesh Boolean and GPU stages remain open. The crate manifest lists source declared names, not compile/test evidence.
+
+## Later ordinary modeling utility source stages
+
+- `mtl.rs` and `mesh_text_import.rs`: explicit local MTL resources and named OBJ/STL group composition; check material slot order, texture transform and preserved authored names/metadata.
+- `geometry_utils.rs`: typed concatenation/group policies, morph-aware vertex welding, strips/fans, shared interleaved record remap, static morph bake, bounded creased normals, and native angle-weighted corner tangents. The MikkTSpace-named function adapts a caller's actual solver only; the built-in solver is explicitly independent and not exact MikkTSpace. Test mirrored tangent seams, morph slot preservation, draw range and normalized scalar precision locally.
+- `surface_sampler.rs`: immutable weighted ordinary triangle surface distribution; locally verify known-area/weight distributions and interpolated attributes, with caller random inputs.
+- `hull.rs`: finite point-set convex hull with independent manifold/support-plane checks and bounded incremental construction; this is not upstream Quickhull parity, exact predicates or arbitrary exact mesh-vs-mesh CSG. Check nearly coplanar and near-tolerance cases locally. The arbitrary mesh Boolean remains unfinished, despite earlier convex and nonconvex plane-cut subsets.
+- `parametric.rs`: explicit f64 surface function/derivatives or normals, regular UV mesh, plane/Möbius/Klein functions; validate derivative singularity rejection and seam orientation locally.
+- `decal.rs`: static six-plane oriented-box clipping, projected UV, world normal/color interpolation and mirrored winding; locally compare transformed and clipped triangles and empty results.
+
+All these are later source-only code stages. First run exact-head local formatting/build and independent fixtures. Animation #184 and real-time renderer #185 remain separate merge-gated responsibilities; no current cloud verification or broad implementation-completeness claim.

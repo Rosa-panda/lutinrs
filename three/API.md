@@ -560,3 +560,6 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::ParametricOptions` — [src/parametric.rs](src/parametric.rs#L11)
 - `lutinrs_three::ParametricFunctions` — [src/parametric.rs](src/parametric.rs#L74)
 - `lutinrs_three::ParametricPoint` — [src/parametric.rs](src/parametric.rs#L6)
+
+- `lutinrs_three::DecalGeometry` — [src/decal.rs](src/decal.rs#L64)
+- `lutinrs_three::DecalError` — [src/decal.rs](src/decal.rs#L10)

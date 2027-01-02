@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 445,
+  "count": 447,
   "examples": [
     {
       "name": "model",
@@ -4495,6 +4495,26 @@
       "source_path": "src/parametric.rs",
       "source_line": 6,
       "declared_as": "type",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "DecalGeometry",
+      "rust_path": "lutinrs_three::DecalGeometry",
+      "category": "geometry",
+      "source_path": "src/decal.rs",
+      "source_line": 64,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "DecalError",
+      "rust_path": "lutinrs_three::DecalError",
+      "category": "geometry",
+      "source_path": "src/decal.rs",
+      "source_line": 10,
+      "declared_as": "enum",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
     }
