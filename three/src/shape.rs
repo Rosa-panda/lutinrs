@@ -1,8 +1,10 @@
 //! Planar paths and closed linear extrusion, including simple polygon holes.
-//! Bounded simple contours/holes support a checked inset/outset bevel when topology survives.
+//! Bounded simple contours/holes support r188 outward bevels when topology survives.
 use crate::{BufferGeometry, GeometryError, Vector2, Vector3};
+#[path = "shape_earcut_r188.rs"]
+mod earcut_r188;
 use std::{
-    f32::consts::{FRAC_PI_2, TAU},
+    f32::consts::TAU,
     ops::{Deref, DerefMut},
 };
 
@@ -49,14 +51,7 @@ fn turn(a: Vector2, b: Vector2, c: Vector2) -> f64 {
 fn dot(a: Vector2, b: Vector2) -> f32 {
     a.x * b.x + a.y * b.y
 }
-fn normalize(a: Vector2) -> Vector2 {
-    let n = a.x.hypot(a.y);
-    if n > 0.0 {
-        Vector2::new(a.x / n, a.y / n)
-    } else {
-        a
-    }
-}
+
 impl Path {
     pub fn new() -> Self {
         Self::default()
@@ -669,9 +664,9 @@ impl Default for ExtrudeOptions {
         Self {
             depth: 1.0,
             curve_segments: 12,
-            bevel_enabled: false,
+            bevel_enabled: true,
             bevel_size: 0.1,
-            bevel_thickness: 0.1,
+            bevel_thickness: 0.2,
             bevel_segments: 3,
             steps:1,
             bevel_offset:0.0,
@@ -696,156 +691,189 @@ impl From<ExtrudeGeometry> for BufferGeometry {
         g.0
     }
 }
+// r188 ExtrudeGeometry.getBevelVec: intersect unit-left-offset edge lines,
+// limiting a sharp miter to sqrt(2). Use f64 until emitting Float32 attributes.
+fn bevel_vector(p: [f64;2], prev: [f64;2], next: [f64;2]) -> [f64;2] {
+    let u=[p[0]-prev[0],p[1]-prev[1]];
+    let v=[next[0]-p[0],next[1]-p[1]];
+    let uu=u[0]*u[0]+u[1]*u[1];
+    let cross=u[0]*v[1]-u[1]*v[0];
+    if cross.abs()>f64::EPSILON {
+        let ul=uu.sqrt();
+        let vl=(v[0]*v[0]+v[1]*v[1]).sqrt();
+        let a=[prev[0]-u[1]/ul,prev[1]+u[0]/ul];
+        let b=[next[0]-v[1]/vl,next[1]+v[0]/vl];
+        let t=((b[0]-a[0])*v[1]-(b[1]-a[1])*v[0])/cross;
+        let m=[a[0]+u[0]*t-p[0],a[1]+u[1]*t-p[1]];
+        let m2=m[0]*m[0]+m[1]*m[1];
+        if m2<=2.0 {m} else {let k=(m2/2.0).sqrt();[m[0]/k,m[1]/k]}
+    } else {
+        let same=if u[0]>f64::EPSILON {v[0]>f64::EPSILON}
+            else if u[0] < -f64::EPSILON {v[0] < -f64::EPSILON}
+            else {u[1].partial_cmp(&0.0)==v[1].partial_cmp(&0.0)};
+        if same {let k=uu.sqrt();[-u[1]/k,u[0]/k]}
+        else {let k=(uu/2.0).sqrt();[u[0]/k,u[1]/k]}
+    }
+}
+
+fn extrusion_r188_rings(shape:&Shape,segments:usize)->Result<(Vec<Vec<Vector2>>,Vec<usize>),GeometryError>{
+    // Reuse the bounded simple-ring validation, but do not replace authored
+    // order with a validation triangulator's collinear-point simplification.
+    let _=prepare_shape(shape,segments)?;
+    let mut rings=vec![shape.get_points(segments)?];
+    for hole in &shape.holes {rings.push(hole.get_points(segments)?);}
+    let mut starts=Vec::with_capacity(rings.len());
+    let mut total=0usize;
+    for (i,ring) in rings.iter_mut().enumerate(){
+        let clockwise=area(ring)<0.0;
+        if clockwise!=(i==0){ring.reverse();}
+        let mut previous=ring[0];
+        let mut at=1usize;
+        while at<=ring.len(){
+            let index=at%ring.len();
+            let current=ring[index];
+            let dx=f64::from(current.x)-f64::from(previous.x);
+            let dy=f64::from(current.y)-f64::from(previous.y);
+            let scale=f64::from(current.x.abs().max(current.y.abs()).max(previous.x.abs()).max(previous.y.abs()));
+            if dx*dx+dy*dy<=1e-20*scale*scale{
+                ring.remove(index);
+                if ring.len()<3{return Err(GeometryError::InvalidParameter);}
+            }else{
+                previous=current;at+=1;
+            }
+        }
+        starts.push(total);
+        total=total.checked_add(ring.len()).filter(|&n|n<=4096).ok_or(GeometryError::TooManyVertices)?;
+    }
+    Ok((rings,starts))
+}
+
 impl ExtrudeGeometry {
-    /// Straight XY contour extrusion along +Z. Simple non-touching holes are
-    /// supported without bevel. Bevel is an inset fillet for a convex single
-    /// contour, preserving outer dimensions. Unlike Three.js, bevel defaults off.
+    /// Straight XY contour extrusion with the r188 world-space UV convention,
+    /// outward bevel and independent face corners. The legacy mesh keeps
+    /// explicit sequential indices; grouped output uses nonindexed attributes.
+    /// Simple non-touching, bounded contours are validated before construction.
+    /// Bevel/path options that collapse a valid closed solid return an error.
     pub fn new(shape: &Shape, options: ExtrudeOptions) -> Self {
         Self::try_new(shape, options).expect("valid extrusion")
     }
+
     pub fn try_new(shape: &Shape, opt: ExtrudeOptions) -> Result<Self, GeometryError> {
-        if !opt.depth.is_finite() || opt.depth <= 0.0 || shape.holes.len() > 32 || !(1..=4096).contains(&opt.steps)||!opt.bevel_offset.is_finite()||!opt.bevel_enabled&&opt.bevel_offset!=0.0 {
-            return Err(GeometryError::InvalidParameter);
-        }
-        let (rings,points,starts)=prepare_shape(shape,opt.curve_segments)?;
-        let mut offsets = vec![Vector2::default(); points.len()];
-        let mut layers:Vec<_>=(0..=opt.steps).map(|i|(opt.depth*i as f32/opt.steps as f32,0.0)).collect();
+        if !opt.depth.is_finite() || opt.depth<=0.0 || shape.holes.len()>32
+            || !(1..=4096).contains(&opt.steps)
+            || (opt.bevel_enabled && (!opt.bevel_size.is_finite()
+                || !opt.bevel_thickness.is_finite() || opt.bevel_thickness<0.0
+                || !opt.bevel_offset.is_finite() || opt.bevel_segments>64))
+        {return Err(GeometryError::InvalidParameter);}
+        // Validate with the existing simple-polygon admission policy, then
+        // choose r188's clockwise contour and counterclockwise hole winding.
+        let (rings,starts)=extrusion_r188_rings(shape,opt.curve_segments)?;
+        let points:Vec<[f64;2]>=rings.iter().flatten().map(|p|[f64::from(p.x),f64::from(p.y)]).collect();
+        let n=points.len();
+        let bevel=if opt.bevel_enabled {opt.bevel_segments}else{0};
+        let size=if opt.bevel_enabled {f64::from(opt.bevel_size)}else{0.0};
+        let thickness=f64::from(opt.bevel_thickness);
+        let offset=if opt.bevel_enabled {f64::from(opt.bevel_offset)}else{0.0};
+        let depth=f64::from(opt.depth);
+        let mut movement=vec![[0.0,0.0];n];
         if opt.bevel_enabled {
-            if !opt.bevel_size.is_finite()
-                || opt.bevel_size <= 0.0
-                || !opt.bevel_thickness.is_finite()
-                || opt.bevel_thickness <= 0.0
-                || opt.bevel_thickness * 2.0 >= opt.depth
-                || !(1..=64).contains(&opt.bevel_segments)
-            {
-                return Err(GeometryError::InvalidParameter);
-            }
-            for (ring,&start) in rings.iter().zip(&starts){
-                let n=ring.len();
-                for i in 0..n{
-                    let a=ring[(i+n-1)%n];let b=ring[i];let c=ring[(i+1)%n];
-                    let e=normalize(sub(b,a));let f=normalize(sub(c,b));
-                    let n0=Vector2::new(-e.y,e.x);let n1=Vector2::new(-f.y,f.x);
-                    let denominator=1.0+dot(n0,n1);
-                    // Both outer CCW and hole CW windings put the material
-                    // on the left. The same miter offset applies at each ring.
-                    if denominator<=1e-6||!denominator.is_finite(){return Err(GeometryError::InvalidParameter);}
-                    let miter=scale(add(n0,n1),opt.bevel_size/denominator);
-                    if !miter.is_finite(){return Err(GeometryError::NonFinite);}
-                    offsets[start+i]=miter;
+            for (ring,&start) in rings.iter().zip(&starts) {
+                for i in 0..ring.len() {
+                    movement[start+i]=bevel_vector(points[start+i],points[start+(i+ring.len()-1)%ring.len()],
+                        points[start+(i+1)%ring.len()]);
                 }
             }
-            layers.clear();
-            for i in 0..=opt.bevel_segments {
-                let t = i as f32 / opt.bevel_segments as f32 * FRAC_PI_2;
-                let (z, inset) = if i == 0 {
-                    (0.0, 1.0)
-                } else if i == opt.bevel_segments {
-                    (opt.bevel_thickness, 0.0)
-                } else {
-                    (opt.bevel_thickness * (1.0 - t.cos()), 1.0 - t.sin())
-                };
-                layers.push((z, inset));
-            }
-            let top: Vec<_> = layers
-                .iter()
-                .rev()
-                .map(|&(z, inset)| (opt.depth - z, inset))
-                .collect();
-            if opt.steps>1{
-                for i in 1..opt.steps{layers.push((opt.bevel_thickness+(opt.depth-2.0*opt.bevel_thickness)*i as f32/opt.steps as f32,0.0));}
-            }
-            layers.extend(top);
-            // Validate each distinct sampled offset, not just the original
-            // polygon. Offset contours must preserve vertex correspondence,
-            // winding, non-crossing edges and disjoint contained holes.
-            // This bounded subset does not solve offset topology changes.
-            let mut checked=std::collections::BTreeSet::new();
-            for &(_,inset)in &layers{checked.insert((inset-opt.bevel_offset/opt.bevel_size).to_bits());}
-            let work=points.len().checked_mul(points.len()).and_then(|n|n.checked_mul(checked.len())).ok_or(GeometryError::TooManyVertices)?;
+        }
+        // Upstream layers: negative-z front bevel, entire authored depth
+        // at constant side offset, then the mirrored positive-z bevel.
+        let mut layers=Vec::with_capacity(opt.steps+1+2*bevel);
+        for b in 0..bevel {
+            let angle=b as f64/bevel as f64*std::f64::consts::FRAC_PI_2;
+            layers.push((-thickness*angle.cos(),size*angle.sin()+offset));
+        }
+        for i in 0..=opt.steps {
+            layers.push((depth/opt.steps as f64*i as f64,size+offset));
+        }
+        for b in (0..bevel).rev() {
+            let angle=b as f64/bevel as f64*std::f64::consts::FRAC_PI_2;
+            layers.push((depth+thickness*angle.cos(),size*angle.sin()+offset));
+        }
+        let at=|i:usize,bs:f64|[points[i][0]+movement[i][0]*bs,points[i][1]+movement[i][1]*bs];
+        // r188 triangulates the first bevel cap (bevelOffset only); with
+        // bevelSegments=0 it triangulates the authored contour.
+        let cap_points:Vec<_>=(0..n).map(|i|if bevel==0 {points[i]}else{at(i,layers[0].1)}).collect();
+        // Keep the earlier bounded validation of topology-preserving offset
+        // rings. No new self-intersecting solids are admitted implicitly.
+        if opt.bevel_enabled {
+            let factors:std::collections::BTreeSet<_>=layers.iter().map(|&(_,bs)|bs.to_bits()).collect();
+            let work=n.checked_mul(n).and_then(|v|v.checked_mul(factors.len())).ok_or(GeometryError::TooManyVertices)?;
             if work>25_000_000{return Err(GeometryError::TooManyVertices);}
-            for factor in checked{let factor=f32::from_bits(factor);
-                let mut offset_rings:Vec<Vec<Vector2>>=Vec::with_capacity(rings.len());
-                for(ring,&start)in rings.iter().zip(&starts){
-                    let moved:Vec<_>=ring.iter().enumerate().map(|(i,&p)|add(p,scale(offsets[start+i],factor))).collect();
-                    if moved.iter().any(|p|!p.is_finite())||area(&moved).abs()<=1e-10||(area(&moved)>0.0)!=(area(ring)>0.0)||moved.iter().enumerate().any(|(i,&p)|dot(sub(moved[(i+1)%ring.len()],p),sub(ring[(i+1)%ring.len()],ring[i]))<=0.0){return Err(GeometryError::InvalidParameter);}
-                    // normalize_ring also checks for self intersections. A
-                    // removed vertex would break side correspondence, so reject.
-                    let normalized=normalize_ring(moved.clone(),area(ring)>0.0)?;
-                    if normalized!=moved{return Err(GeometryError::InvalidParameter);}
-                    if !offset_rings.is_empty(){
-                        if !inside(moved[0],&offset_rings[0])||!no_ring_crossing(&moved,&offset_rings[0])
-                            ||offset_rings.iter().skip(1).any(|r|!no_ring_crossing(&moved,r)||inside(moved[0],r)||inside(r[0],&moved)){
-                            return Err(GeometryError::InvalidParameter);
-                        }
-                    }
-                    offset_rings.push(moved);
+            for factor in factors {
+                let bs=f64::from_bits(factor);
+                let mut moved_rings:Vec<Vec<Vector2>>=Vec::new();
+                for (ring,&start) in rings.iter().zip(&starts) {
+                    let moved:Vec<_>=(0..ring.len()).map(|i| {
+                        let p=at(start+i,bs);Vector2::new(p[0]as f32,p[1]as f32)
+                    }).collect();
+                    if moved.iter().any(|p|!p.is_finite()) || area(&moved).abs()<=1e-10
+                        || (area(&moved)>0.0)!=(area(ring)>0.0) {return Err(GeometryError::InvalidParameter);}
+                    let _=normalize_ring(moved.clone(),area(ring)>0.0)?;
+                    if !moved_rings.is_empty() && (!inside(moved[0],&moved_rings[0])
+                        || !no_ring_crossing(&moved,&moved_rings[0])
+                        || moved_rings.iter().skip(1).any(|r|!no_ring_crossing(&moved,r)||inside(moved[0],r)||inside(r[0],&moved)))
+                    {return Err(GeometryError::InvalidParameter);}
+                    moved_rings.push(moved);
                 }
             }
         }
-        // Retriangulate the actual cap offset: concave contours and holes may
-        // need different internal diagonals than the authored base polygon.
-        let factor=if opt.bevel_enabled{layers[0].1-opt.bevel_offset/opt.bevel_size}else{0.0};
-        let cap_points:Vec<_>=points.iter().zip(&offsets).map(|(&p,&o)|add(p,scale(o,factor))).collect();
-        let cap_rings:Vec<_>=rings.iter().zip(&starts).map(|(r,&i)|cap_points[i..i+r.len()].to_vec()).collect();
-        let cap=triangulate(&cap_points,bridge_holes(&cap_rings,&cap_points,&starts)?)?;
-        let n = points.len();
-        if n * (layers.len() + 2) > 1_000_000 {
-            return Err(GeometryError::TooManyVertices);
+        let cap=earcut_r188::triangulate(&cap_points,&starts)?;
+        let count=cap.len().checked_mul(6).and_then(|v|n.checked_mul(layers.len()-1)
+            .and_then(|s|s.checked_mul(6)).and_then(|s|v.checked_add(s)))
+            .filter(|&v|v<=1_000_000).ok_or(GeometryError::TooManyVertices)?;
+        let mut placeholder=Vec::with_capacity(n*layers.len());
+        for &(z,bs) in &layers {
+            for i in 0..n {
+                let p=at(i,bs);placeholder.push([p[0],p[1],z]);
+            }
         }
-        let mut g = BufferGeometry::new();
-        let at = |i: usize, layer: (f32, f32)| {
-            let factor=if opt.bevel_enabled{layer.1-opt.bevel_offset/opt.bevel_size}else{layer.1};
-            let p = add(points[i], scale(offsets[i], factor));
-            Vector3::new(p.x, p.y, layer.0)
+        let mut g=BufferGeometry::new();
+        g.positions.reserve(count);g.uvs.reserve(count);g.indices.reserve(count);
+        let mut push=|i:usize,uv:[f64;2]|{
+            let p=placeholder[i];
+            g.indices.push(g.positions.len()as u32);
+            g.positions.push(Vector3::new(p[0]as f32,p[1]as f32,p[2]as f32));
+            g.uvs.push(Vector2::new(uv[0]as f32,uv[1]as f32));
         };
-        // Cap vertices are intentionally separate to keep flat normals.
-        for layer in [layers[0], *layers.last().expect("layers")] {
-            for i in 0..n {
-                let p = at(i, layer);
-                g.positions.push(p);
-                g.uvs.push(Vector2::new(p.x, p.y));
-            }
+        // Bottom and top faces are separate contiguous groups, using the
+        // same face order as the pinned upstream cap triangulation.
+        for &[a,b,c] in &cap {
+            for i in [c,b,a] {let p=placeholder[i];push(i,[p[0],p[1]]);}
         }
-        for &[a, b, c] in &cap {
-            g.indices.extend([
-                a as u32,
-                c as u32,
-                b as u32,
-                (a + n) as u32,
-                (b + n) as u32,
-                (c + n) as u32,
-            ]);
+        let top=(layers.len()-1)*n;
+        for &[a,b,c] in &cap {
+            for i in [a+top,b+top,c+top] {let p=placeholder[i];push(i,[p[0],p[1]]);}
         }
-        let base = 2 * n;
-        for (j, &layer) in layers.iter().enumerate() {
-            for i in 0..n {
-                g.positions.push(at(i, layer));
-                g.uvs.push(Vector2::new(
-                    i as f32 / n as f32,
-                    j as f32 / (layers.len() - 1) as f32,
-                ));
-            }
-        }
-        for j in 0..layers.len() - 1 {
-            for (r, &start) in rings.iter().zip(&starts) {
-                for i in 0..r.len() {
-                    let a = (base + j * n + start + i) as u32;
-                    let b = (base + j * n + start + (i + 1) % r.len()) as u32;
-                    let c = b + n as u32;
-                    let d = a + n as u32;
-                    g.indices.extend([a, b, d, b, c, d]);
+        // Edge-major, reverse contour traversal, then each consecutive
+        // layer pair, with r188's f4 diagonal and WorldUVGenerator.
+        for (ring,&start) in rings.iter().zip(&starts) {
+            for j in (0..ring.len()).rev() {
+                let k=(j+ring.len()-1)%ring.len();
+                for layer in 0..layers.len()-1 {
+                    let a=layer*n+start+j;
+                    let b=layer*n+start+k;
+                    let c=b+n;
+                    let d=a+n;
+                    let pa=placeholder[a];let pb=placeholder[b];
+                    let axis=if (pa[1]-pb[1]).abs()<(pa[0]-pb[0]).abs(){0}else{1};
+                    for i in [a,b,d,b,c,d] {let p=placeholder[i];push(i,[p[axis],1.0-p[2]]);}
                 }
             }
         }
         g.compute_vertex_normals()?;
-        if !g.topology_report()?.is_closed() {
-            return Err(GeometryError::InvalidParameter);
-        }
+        if !g.topology_report()?.is_closed(){return Err(GeometryError::InvalidParameter);}
         Ok(Self(g))
     }
 }
-
 impl ExtrudeGeometry{
     /// Multiple disjoint authored shapes. Overlap/self-intersection between
     /// shapes is not interpreted as a solid Boolean; use a field/CSG stage.
@@ -881,7 +909,7 @@ impl ExtrudeGeometry{
             frames.push((normal,tangents[i].cross(normal).normalized()));
         }
         let mut out=Self::try_new(shape,ExtrudeOptions{depth:1.0,steps,curve_segments,bevel_enabled:false,..Default::default()})?.0;
-        let cap=extrusion_cap_indices(&out,1.0).map_err(|_|GeometryError::InvalidParameter)?;
+        let cap=extrusion_cap_indices(&out,0.0,1.0).map_err(|_|GeometryError::InvalidParameter)?;
         for p in &mut out.positions{
             let i=(p.z*steps as f32).round().clamp(0.0,steps as f32)as usize;let (u,v)=frames[i];*p=points[i]+u*p.x+v*p.y;
         }
@@ -891,11 +919,16 @@ impl ExtrudeGeometry{
     }
 }
 
-fn extrusion_cap_indices(g:&BufferGeometry,depth:f32)->Result<usize,crate::AttributeError>{
+fn extrusion_cap_planes(opt:ExtrudeOptions)->(f32,f32){
+    if opt.bevel_enabled && opt.bevel_segments>0 {(-opt.bevel_thickness,(f64::from(opt.depth)+f64::from(opt.bevel_thickness))as f32)}
+    else {(0.0,opt.depth)}
+}
+
+fn extrusion_cap_indices(g:&BufferGeometry,front:f32,back:f32)->Result<usize,crate::AttributeError>{
     let mut count=0usize;
     for triangle in g.indices.chunks_exact(3){
         let z=g.positions[triangle[0]as usize].z;
-        if (z==0.0||z==depth)&&triangle.iter().all(|&i|g.positions[i as usize].z==z){count+=3;}else{break;}
+        if (z==front||z==back)&&triangle.iter().all(|&i|g.positions[i as usize].z==z){count+=3;}else{break;}
     }
     if count==0||count>=g.indices.len(){return Err(crate::AttributeError::InvalidLayout);}Ok(count)
 }
@@ -903,21 +936,21 @@ impl ExtrudeGeometry{
     /// r188-like two-slot material partition: cap triangles (slot 0), then
     /// side/bevel triangles (slot 1). Numeric attributes/index order unchanged.
     pub fn try_new_grouped(shape:&Shape,options:ExtrudeOptions)->Result<crate::BufferGeometryData,crate::AttributeError>{
-        let g=Self::try_new(shape,options)?.0;let cap=extrusion_cap_indices(&g,options.depth)?;
-        let mut out=g.to_typed()?;out.add_group(0,cap,0)?;out.add_group(cap,g.indices.len()-cap,1)?;out.validate()?;Ok(out)
+        let g=Self::try_new(shape,options)?.0;let (front,back)=extrusion_cap_planes(options);let cap=extrusion_cap_indices(&g,front,back)?;
+        let mut out=g.to_typed()?.to_non_indexed()?;out.add_group(0,cap,0)?;out.add_group(cap,g.indices.len()-cap,1)?;out.validate()?;Ok(out)
     }
     pub fn try_from_shapes_grouped(shapes:&[Shape],options:ExtrudeOptions)->Result<crate::BufferGeometryData,crate::AttributeError>{
         if shapes.is_empty()||shapes.len()>512{return Err(crate::AttributeError::Limit);}
         let mut geometry=BufferGeometry::new();let mut groups=Vec::new();
         for shape in shapes{
-            let g=Self::try_new(shape,options)?.0;let cap=extrusion_cap_indices(&g,options.depth)?;
+            let g=Self::try_new(shape,options)?.0;let (front,back)=extrusion_cap_planes(options);let cap=extrusion_cap_indices(&g,front,back)?;
             let start=geometry.indices.len();
             groups.push(crate::GeometryGroup{start,count:cap,material_index:0});
             groups.push(crate::GeometryGroup{start:start+cap,count:g.indices.len()-cap,material_index:1});
             if geometry.positions.len().checked_add(g.positions.len()).is_none_or(|n|n>1_000_000){return Err(crate::AttributeError::Limit);}
             if geometry.positions.is_empty(){geometry=g;}else{geometry.merge(&g)?;}
         }
-        let mut out=geometry.to_typed()?;out.groups=groups;out.validate()?;Ok(out)
+        let mut out=geometry.to_typed()?.to_non_indexed()?;out.groups=groups;out.validate()?;Ok(out)
     }
 }
 

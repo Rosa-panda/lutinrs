@@ -472,7 +472,7 @@ fn path_extrusion_holes_and_bevel() {
         .line_to(1.0, 1.0)
         .line_to(-1.0, 1.0)
         .close_path();
-    let plain = ExtrudeGeometry::try_new(&shape, ExtrudeOptions::default()).unwrap();
+    let plain = ExtrudeGeometry::try_new(&shape, ExtrudeOptions { bevel_enabled: false, ..Default::default() }).unwrap();
     assert!(plain.topology_report().unwrap().is_closed());
     let bevel = ExtrudeGeometry::try_new(
         &shape,
@@ -483,10 +483,8 @@ fn path_extrusion_holes_and_bevel() {
     )
     .unwrap();
     assert!(bevel.topology_report().unwrap().is_closed());
-    assert_eq!(
-        bevel.compute_bounding_box().unwrap().size(),
-        Vector3::new(2.0, 2.0, 1.0)
-    );
+    let size = bevel.compute_bounding_box().unwrap().size();
+    assert!((size - Vector3::new(2.2, 2.2, 1.4)).length() < 1e-5);
     let mut hole = Path::new();
     hole.move_to(-0.4, -0.4)
         .line_to(-0.4, 0.4)
@@ -494,7 +492,7 @@ fn path_extrusion_holes_and_bevel() {
         .line_to(0.4, -0.4)
         .close_path();
     shape.holes.push(hole);
-    let ring = ExtrudeGeometry::try_new(&shape, ExtrudeOptions::default()).unwrap();
+    let ring = ExtrudeGeometry::try_new(&shape, ExtrudeOptions { bevel_enabled: false, ..Default::default() }).unwrap();
     assert!(ring.topology_report().unwrap().is_closed());
     // The +Z cap covers the square minus its hole, not the full square.
     let mut area = 0.0;

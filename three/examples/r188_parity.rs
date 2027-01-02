@@ -66,6 +66,7 @@ fn fixture(line: &str) -> Result<String, Box<dyn std::error::Error>> {
     for ring in rings {
         shape.holes.push(Path::from_points(&points(ring)?)?);
     }
+    let options = if id == "extrude-square-default" { ExtrudeOptions::default() } else { options };
     let geometry = ExtrudeGeometry::try_new_grouped(&shape, options)?;
     encode(id, &geometry)
 }

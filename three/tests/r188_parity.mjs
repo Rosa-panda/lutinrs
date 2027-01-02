@@ -35,6 +35,8 @@ const square = [[0,0],[2,0],[2,2],[0,2]];
 const triangle = [[0,0],[3,0],[0.2,1.4]];
 const hole = [[0.5,0.5],[0.5,1.5],[1.5,1.5],[1.5,0.5]];
 const defaults = { depth: 1, steps: 1, bevelEnabled: true, bevelSize: 0.1, bevelThickness: 0.2, bevelSegments: 3, bevelOffset: 0, curveSegments: 12 };
+const concave = [[0,0],[3,0],[3,1],[1,1],[1,3],[0,3]];
+const collinear = [[0,0],[1,0],[2,0],[2,2],[0,2]];
 const cases = [
   { id:'extrude-square-flat', rings:[square], opt:{...defaults,bevelEnabled:false} },
   { id:'extrude-square-default', rings:[square], opt:{...defaults} },
@@ -42,6 +44,10 @@ const cases = [
   { id:'extrude-triangle-acute', rings:[triangle], opt:{...defaults} },
   { id:'extrude-hole-flat', rings:[square,hole], opt:{...defaults,bevelEnabled:false} },
   { id:'extrude-hole-beveled', rings:[square,hole], opt:{...defaults} },
+  { id:'extrude-reversed-closed',rings:[[...square].reverse().concat([square[3]])],opt:{...defaults} },
+  { id:'extrude-concave',rings:[concave],opt:{...defaults} },
+  { id:'extrude-collinear',rings:[collinear],opt:{...defaults,bevelEnabled:false} },
+  { id:'extrude-zero-bevel-segments',rings:[square],opt:{...defaults,bevelSegments:0} },
 ].filter(c => !arg('--case') || c.id === arg('--case'));
 if (!cases.length) throw new Error('Unknown --case');
 const line = c => [c.id,c.opt.depth,c.opt.steps,c.opt.bevelEnabled,c.opt.bevelSize,c.opt.bevelThickness,c.opt.bevelSegments,c.opt.bevelOffset,
@@ -57,7 +63,7 @@ const actual = new Map(rust.trim().split('\n').filter(Boolean).map(l => {const d
 function reference(c) {
   const shape = new Shape(c.rings[0].map(p=>new Vector2(...p)));
   shape.holes = c.rings.slice(1).map(r=>new Path(r.map(p=>new Vector2(...p))));
-  const g = new ExtrudeGeometry(shape,c.opt);
+  const g = new ExtrudeGeometry(shape,c.id==='extrude-square-default'?{}:c.opt);
   return Object.fromEntries(['position','normal','uv'].map(k=>[k,Array.from(g.getAttribute(k).array)]).concat([['index',g.index?Array.from(g.index.array):null]]));
 }
 function compare(a,b,tolerance=0) {
