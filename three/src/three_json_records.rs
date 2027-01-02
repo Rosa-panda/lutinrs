@@ -242,7 +242,12 @@ pub(crate) fn material_record(uuid:&str,m:&MeshStandardMaterial)->Result<String,
     use crate::{Blending as B,BlendEquation as E};
     w.i("blending",match o.blending{B::None=>0,B::Normal=>1,B::Additive=>2,B::Subtractive=>3,B::Multiply=>4,B::Custom=>5})?;
     w.i("blendSrc",blend_factor(o.blend_src))?;w.i("blendDst",blend_factor(o.blend_dst))?;
-    w.i("blendEquation",match o.blend_equation{E::Add=>100,E::Subtract=>101,E::ReverseSubtract=>102,E::Min=>103,E::Max=>104})?;
+    let blend_equation=|equation|match equation{E::Add=>100,E::Subtract=>101,E::ReverseSubtract=>102,E::Min=>103,E::Max=>104};
+    w.i("blendEquation",blend_equation(o.blend_equation))?;
+    for (key,value) in [("blendSrcAlpha",o.blend_src_alpha.map(blend_factor)),("blendDstAlpha",o.blend_dst_alpha.map(blend_factor)),("blendEquationAlpha",o.blend_equation_alpha.map(blend_equation))]{
+        if let Some(v)=value{w.i(key,v)?;}else{w.field(key)?;w.push("null")?;}
+    }
+    w.color("blendColor",o.blend_color)?;w.f("blendAlpha",o.blend_alpha)?;
     w.i("depthFunc",depth_func(o.depth_func))?;
     for(key,val)in [
         ("depthTest",o.depth_test),("depthWrite",o.depth_write),("colorWrite",o.color_write),("visible",o.visible),

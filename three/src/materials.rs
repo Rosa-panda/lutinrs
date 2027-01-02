@@ -25,6 +25,9 @@ pub enum WireframeJoin{#[default] Round,Bevel,Miter}
 #[derive(Clone,Debug,PartialEq)]
 pub struct MaterialOptions{
     pub side:MaterialSide,pub blending:Blending,pub blend_src:BlendFactor,pub blend_dst:BlendFactor,pub blend_equation:BlendEquation,
+    /// None inherits the corresponding RGB selector, as in r188 Material.
+    pub blend_src_alpha:Option<BlendFactor>,pub blend_dst_alpha:Option<BlendFactor>,pub blend_equation_alpha:Option<BlendEquation>,
+    pub blend_color:Color,pub blend_alpha:f32,
     pub depth_func:DepthFunction,pub depth_test:bool,pub depth_write:bool,pub color_write:bool,pub visible:bool,
     pub alpha_test:f32,pub alpha_hash:bool,pub premultiplied_alpha:bool,pub tone_mapped:bool,pub fog:bool,
     pub wireframe:bool,pub wireframe_linewidth:f32,pub wireframe_linecap:WireframeCap,pub wireframe_linejoin:WireframeJoin,pub dithering:bool,
@@ -34,7 +37,73 @@ pub struct MaterialOptions{
     pub clipping_planes:Vec<Plane>,pub clip_intersection:bool,pub clip_shadows:bool,
 }
 impl Default for MaterialOptions{
-    fn default()->Self{Self{side:MaterialSide::Front,blending:Blending::Normal,blend_src:BlendFactor::SrcAlpha,blend_dst:BlendFactor::OneMinusSrcAlpha,blend_equation:BlendEquation::Add,depth_func:DepthFunction::LessEqual,depth_test:true,depth_write:true,color_write:true,visible:true,alpha_test:0.0,alpha_hash:false,premultiplied_alpha:false,tone_mapped:true,fog:true,wireframe:false,wireframe_linewidth:1.0,wireframe_linecap:WireframeCap::Round,wireframe_linejoin:WireframeJoin::Round,dithering:false,polygon_offset:false,polygon_offset_factor:0.0,polygon_offset_units:0.0,stencil_write:false,stencil_func:DepthFunction::Always,stencil_ref:0,stencil_write_mask:255,stencil_func_mask:255,stencil_fail:StencilOperation::Keep,stencil_z_fail:StencilOperation::Keep,stencil_z_pass:StencilOperation::Keep,clipping_planes:Vec::new(),clip_intersection:false,clip_shadows:false}}
+    fn default()->Self{Self{side:MaterialSide::Front,blending:Blending::Normal,blend_src:BlendFactor::SrcAlpha,blend_dst:BlendFactor::OneMinusSrcAlpha,blend_equation:BlendEquation::Add,blend_src_alpha:None,blend_dst_alpha:None,blend_equation_alpha:None,blend_color:Color::BLACK,blend_alpha:0.0,depth_func:DepthFunction::LessEqual,depth_test:true,depth_write:true,color_write:true,visible:true,alpha_test:0.0,alpha_hash:false,premultiplied_alpha:false,tone_mapped:true,fog:true,wireframe:false,wireframe_linewidth:1.0,wireframe_linecap:WireframeCap::Round,wireframe_linejoin:WireframeJoin::Round,dithering:false,polygon_offset:false,polygon_offset_factor:0.0,polygon_offset_units:0.0,stencil_write:false,stencil_func:DepthFunction::Always,stencil_ref:0,stencil_write_mask:255,stencil_func_mask:255,stencil_fail:StencilOperation::Keep,stencil_z_fail:StencilOperation::Keep,stencil_z_pass:StencilOperation::Keep,clipping_planes:Vec::new(),clip_intersection:false,clip_shadows:false}}
+}
+
+impl MaterialOptions{
+    /// Resolve RGB and alpha equation/factors separately, matching r188
+    /// WebGLState.setBlending and setMaterial. The return value contains
+    /// [RGB, alpha] tuples of (equation, source factor, destination factor);
+    /// None means blending disabled, not a default alpha blend.
+    pub fn blend_components(&self,transparent:bool)->Result<Option<[(BlendEquation,BlendFactor,BlendFactor);2]>,crate::MathError>{
+        use BlendEquation::Add;
+        use BlendFactor::*;
+        let pair=match self.blending{
+            Blending::None=>return Ok(None),
+            Blending::Normal if !transparent=>return Ok(None),
+            Blending::Normal=>[(Add,if self.premultiplied_alpha{One}else{SrcAlpha},OneMinusSrcAlpha),(Add,One,OneMinusSrcAlpha)],
+            Blending::Additive=>[(Add,if self.premultiplied_alpha{One}else{SrcAlpha},One),(Add,One,One)],
+            Blending::Subtractive if self.premultiplied_alpha=>[(Add,Zero,OneMinusSrcColor),(Add,Zero,One)],
+            Blending::Multiply if self.premultiplied_alpha=>[(Add,DstColor,OneMinusSrcAlpha),(Add,Zero,One)],
+            Blending::Subtractive|Blending::Multiply=>return Err(crate::MathError::InvalidParameter),
+            Blending::Custom=>[
+                (self.blend_equation,self.blend_src,self.blend_dst),
+                (self.blend_equation_alpha.unwrap_or(self.blend_equation),self.blend_src_alpha.unwrap_or(self.blend_src),self.blend_dst_alpha.unwrap_or(self.blend_dst)),
+            ],
+        };
+        // Saturate is a source factor only. Native backends can impose
+        // additional format/feature limitations when creating a pipeline.
+        if pair.iter().any(|&(_,_,dst)|dst==SrcAlphaSaturate){return Err(crate::MathError::InvalidParameter);}
+        Ok(Some(pair))
+    }
+    /// CPU reference for ordinary linear RGBA blending; does not apply
+    /// tone mapping, depth/stencil, framebuffer quantization or multisampling.
+    /// When premultiplied_alpha is set, source RGB must already be premultiplied.
+    /// Alpha of source/destination is normalized, RGB and result are unclamped
+    /// (a normalized framebuffer consumer clamps/quantizes after composition).
+    pub fn composite_rgba(&self,source:[f32;4],destination:[f32;4],transparent:bool)->Result<[f32;4],crate::MathError>{
+        if !source.into_iter().chain(destination).all(f32::is_finite){return Err(crate::MathError::NonFinite);}
+        if !(0.0..=1.0).contains(&source[3])||!(0.0..=1.0).contains(&destination[3]){return Err(crate::MathError::InvalidParameter);}
+        if !self.color_write{return Ok(destination);}
+        let Some(components)=self.blend_components(transparent)? else{return Ok(source);};
+        let constant=if self.blending==Blending::Custom{
+            if !self.blend_color.is_finite()||!self.blend_alpha.is_finite(){return Err(crate::MathError::NonFinite);}
+            [self.blend_color.r,self.blend_color.g,self.blend_color.b,self.blend_alpha].map(|v|v.clamp(0.0,1.0))
+        }else{[0.0;4]};
+        let factor=|f:BlendFactor,i:usize|->f32{
+            use BlendFactor::*;
+            match f{
+                Zero=>0.0,One=>1.0,SrcColor=>source[i],OneMinusSrcColor=>1.0-source[i],
+                SrcAlpha=>source[3],OneMinusSrcAlpha=>1.0-source[3],
+                DstColor=>destination[i],OneMinusDstColor=>1.0-destination[i],
+                DstAlpha=>destination[3],OneMinusDstAlpha=>1.0-destination[3],
+                SrcAlphaSaturate=>if i==3{1.0}else{source[3].min(1.0-destination[3])},
+                ConstantColor=>constant[i],OneMinusConstantColor=>1.0-constant[i],
+                ConstantAlpha=>constant[3],OneMinusConstantAlpha=>1.0-constant[3],
+            }
+        };
+        let result=std::array::from_fn(|i|{
+            let (equation,sf,df)=components[usize::from(i==3)];
+            use BlendEquation::*;
+            match equation{
+                Min=>source[i].min(destination[i]),Max=>source[i].max(destination[i]),
+                Add=>source[i]*factor(sf,i)+destination[i]*factor(df,i),
+                Subtract=>source[i]*factor(sf,i)-destination[i]*factor(df,i),
+                ReverseSubtract=>destination[i]*factor(df,i)-source[i]*factor(sf,i),
+            }
+        });
+        if !result.into_iter().all(f32::is_finite){return Err(crate::MathError::NonFinite);}Ok(result)
+    }
 }
 
 #[derive(Clone,Debug,Default,PartialEq)]
@@ -141,7 +210,7 @@ impl MeshStandardMaterial{
         if let Some(v)=patch.options{next.options=v;}
         if let Some(v)=patch.maps{next.maps=v;}
         if let Some(v)=patch.physical{next.physical=v;}
-        if next.name.len()>4096||!next.color.is_finite()||!next.emissive.is_finite()||!next.normal_scale.is_finite()||!next.clearcoat_normal_scale.is_finite(){return Err(crate::MathError::InvalidParameter);}
+        if next.name.len()>4096||!next.color.is_finite()||!next.emissive.is_finite()||!next.normal_scale.is_finite()||!next.clearcoat_normal_scale.is_finite()||!next.options.blend_color.is_finite()||!next.options.blend_alpha.is_finite(){return Err(crate::MathError::InvalidParameter);}
         if [next.roughness,next.metalness,next.opacity,next.clearcoat,next.clearcoat_roughness,next.options.alpha_test].iter().any(|&x|!(0.0..=1.0).contains(&x)){return Err(crate::MathError::InvalidParameter);}
         if [next.emissive_intensity,next.ao_map_intensity,next.light_map_intensity,next.env_map_intensity,next.options.wireframe_linewidth].iter().any(|x|!x.is_finite()||*x<0.0)||![next.options.polygon_offset_factor,next.options.polygon_offset_units,next.bump_scale,next.displacement_scale,next.displacement_bias].into_iter().all(f32::is_finite)||!next.env_map_rotation.angles.is_finite(){return Err(crate::MathError::NonFinite);}
         // Keep backend-specific validation separate: arbitrary shader and
