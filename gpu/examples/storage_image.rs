@@ -6,6 +6,28 @@ use lutinrs_gpu::shader::{Float,Float3,Float4,Graph};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let backend = if cfg!(any(target_os = "macos", target_os = "ios")) { Backend::Metal } else { Backend::Vulkan };
     let device = NativeDevice::open(backend)?;
+    if std::env::args().any(|arg|arg=="--array") {
+        use lutinrs_gpu::image::{ImageDescriptor,ImageShape,ImageFormat,ImageUsage};
+        use lutinrs_gpu::native_device::{NativeMixedImageComputePass,NativeImageComputeTarget as Target};
+        let extent=Extent2d::new(9,7)?;let format=TextureFormat::Rgba8Unorm;
+        let source=device.create_texture(TextureDescriptor::new(extent,format,1,1,TextureUsage::STORAGE|TextureUsage::COPY_DESTINATION)?)?;
+        let array=device.create_image(ImageDescriptor::new(ImageShape::D2{width:9,height:7,layers:2},ImageFormat::Rgba8Unorm,1,1,ImageUsage::STORAGE|ImageUsage::COPY_SOURCE)?)?;
+        let destination=device.create_texture(TextureDescriptor::new(extent,format,1,1,TextureUsage::STORAGE|TextureUsage::COPY_SOURCE)?)?;
+        device.upload_texture(&source,0,&[64,128,192,255].repeat(63))?;
+        let mut graph=Graph::new()?;let value=graph.input::<Float4>(0)?;let factor=graph.constant::<Float4>(&[1.,0.,1.,1.])?;let output=graph.mul(value,factor)?;
+        let pipeline=device.create_image_compute_pipeline(&graph.compute_image_map(output)?)?;
+        let mut copy=Graph::new()?;let value=copy.input::<Float4>(0)?;
+        let copy=device.create_image_compute_pipeline(&copy.compute_image_map(value)?)?;
+        device.execute_mixed_image_compute_passes(&[
+            NativeMixedImageComputePass{pipeline:&pipeline,source:Target::Texture(&source,0),second:None,destination:Target::Shaped(&array,0,0),mapping:None},
+            NativeMixedImageComputePass{pipeline:&copy,source:Target::Shaped(&array,0,0),second:None,destination:Target::Shaped(&array,0,1),mapping:None},
+            NativeMixedImageComputePass{pipeline:&copy,source:Target::Shaped(&array,0,1),second:None,destination:Target::Texture(&destination,0),mapping:None},
+        ])?;
+        let mut array_pixels=[0;63*4];let mut pixels=[0;63*4];
+        device.read_image(&array,0,1,&mut array_pixels)?;device.read_texture(&destination,0,&mut pixels)?;
+        assert_eq!(array_pixels,pixels);assert!(pixels.as_chunks::<4>().0.iter().all(|p|*p==[64,0,192,255]));
+        println!("{backend:?}: ordinary texture → layer 0 → layer 1 → ordinary texture");return Ok(());
+    }
     if std::env::args().any(|arg|arg=="--rect") {
         use lutinrs_gpu::native_device::{ImageComputeRect,NativeImageRegionComputePass};
         let extent=Extent2d::new(9,7)?;let format=TextureFormat::Rgba8Unorm;
