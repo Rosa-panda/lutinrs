@@ -299,13 +299,15 @@ pub struct ColorTarget<'a> { pub texture: &'a NativeTexture, pub mip: u32, pub c
 pub struct ShapedColorTarget<'a>{pub image:&'a NativeImage,pub mip:u32,pub layer:u32,pub clear:[f32;4]}
 #[derive(Clone,Copy)]
 pub struct ShapedDepthTarget<'a>{pub image:&'a NativeImage,pub mip:u32,pub layer:u32,pub clear:f32}
+#[derive(Clone,Copy)]
+pub struct ShapedDepthStencilTarget<'a>{pub image:&'a NativeImage,pub mip:u32,pub layer:u32,pub clear:f32,pub stencil_clear:u8}
 #[derive(Clone, Copy)]
 pub struct DepthTarget<'a> { pub texture: &'a NativeTexture, pub mip: u32, pub clear: f32, pub stencil_clear: u8 }
 /// One regular 2D color target or one selected shaped color layer.
 #[derive(Clone,Copy)]
 pub enum MixedColorTarget<'a>{Texture(ColorTarget<'a>),Shaped(ShapedColorTarget<'a>)}
 #[derive(Clone,Copy)]
-pub enum MixedDepthTarget<'a>{Texture(DepthTarget<'a>),Shaped(ShapedDepthTarget<'a>)}
+pub enum MixedDepthTarget<'a>{Texture(DepthTarget<'a>),Shaped(ShapedDepthTarget<'a>),ShapedStencil(ShapedDepthStencilTarget<'a>)}
 /// Single-sample native resolve destination, either regular mip or shaped face.
 #[derive(Clone,Copy)]
 pub enum ColorResolveTarget<'a>{Texture(&'a NativeTexture,u32),Shaped(&'a NativeImage,u32,u32)}
@@ -1705,6 +1707,7 @@ impl NativeDevice {
     pub fn create_image_view_with_swizzle(&self, image: &NativeImage, descriptor: crate::image::ImageViewDescriptor, format: crate::image::ImageFormat,
         swizzle: crate::image::ViewSwizzle) -> Result<NativeImageView, GpuError> {
         self.require_backend(image.backend)?;
+        if image.descriptor.format().has_stencil(){return Err(GpuError::InvalidDescriptor("combined depth/stencil array views are private attachment-only"));}
         descriptor.validate(image.descriptor)?;
         image.descriptor.validate_view_format(format)?;
         // Both native sampled image-view APIs support component mapping on
@@ -2730,7 +2733,7 @@ impl NativeDevice {
     /// so the adapter can prove all accessed vertices are in range.
     fn shaped_attachment_proxy(&self,image:&NativeImage,mip:u32,layer:u32,depth:bool)->Result<(NativeTexture,usize),GpuError>{
         use crate::image::{ImageShape,ImageUsage};self.require_backend(image.backend)?;let d=image.descriptor;
-        let format=if depth{d.format().depth_texture_format()}else{d.format().color_texture_format()}.ok_or(GpuError::InvalidDescriptor("invalid shaped attachment format"))?;
+        let format=if depth{d.format().depth_attachment_texture_format()}else{d.format().color_texture_format()}.ok_or(GpuError::InvalidDescriptor("invalid shaped attachment format"))?;
         let usage=if depth{ImageUsage::DEPTH_STENCIL_ATTACHMENT}else{ImageUsage::COLOR_ATTACHMENT};
         if !matches!(d.shape(),ImageShape::D2{..}|ImageShape::Cube{..})||d.samples()!=1||!d.usage().contains(usage){return Err(GpuError::InvalidDescriptor("shaped render target needs exact single-sample attachment usage"));}
         let index=d.subresource_index(mip,layer)?;let extent=d.extent().mip(mip)?;let descriptor=TextureDescriptor::new(crate::Extent2d::new(extent.width(),extent.height())?,format,1,1,TextureUsage::RENDER_ATTACHMENT)?;
@@ -2757,6 +2760,29 @@ impl NativeDevice {
     pub fn draw_depth_graph_image_layer(&self,pipeline:&NativeRenderPipeline,image:&NativeImage,mip:u32,layer:u32,request:DrawRequest<'_>,additional:&[DrawSpan<'_>],clear:f32)->Result<(),GpuError>{
         Self::reject_shaped_feedback(image,mip,layer,request,additional)?;let (target,index)=self.shaped_attachment_proxy(image,mip,layer,true)?;
         let result=self.draw_depth_graph(pipeline,DepthTarget{texture:&target,mip:0,clear,stencil_clear:0},request,additional);image.initialized[index].set(result.is_ok());result
+    }
+
+    /// Direct selected attachment-only depth/stencil layer, including explicit
+    /// stencil clear. Combined formats are never exposed as sampled/transfer views.
+    pub fn draw_depth_stencil_image_layer(&self,pipeline:&NativeRenderPipeline,target:ShapedDepthStencilTarget<'_>,request:DrawRequest<'_>,additional:&[DrawSpan<'_>])->Result<(),GpuError>{
+        Self::reject_shaped_feedback(target.image,target.mip,target.layer,request,additional)?;
+        let (texture,index)=self.shaped_attachment_proxy(target.image,target.mip,target.layer,true)?;
+        let result=self.draw_depth_graph(pipeline,DepthTarget{texture:&texture,mip:0,clear:target.clear,stencil_clear:target.stencil_clear},request,additional);target.image.initialized[index].set(result.is_ok());result
+    }
+
+    /// Direct selected owned native depth/stencil clear batch; update actual
+    /// native array layer initialization only after successful completion.
+    pub fn clear_depth_stencil_image_layers(&self,targets:&[ShapedDepthStencilTarget<'_>])->Result<(),GpuError>{
+        if targets.is_empty()||targets.len()>64{return Err(GpuError::InvalidDescriptor("depth/stencil layer clear requires 1..64 targets"));}
+        let mut accepted:Vec<(&NativeImage,usize)>=Vec::with_capacity(targets.len());let mut proxies=Vec::with_capacity(targets.len());
+        for target in targets{
+            let (proxy,index)=self.shaped_attachment_proxy(target.image,target.mip,target.layer,true)?;
+            if accepted.iter().any(|(prior,slot)|Rc::ptr_eq(&prior.initialized,&target.image.initialized)&&*slot==index){return Err(GpuError::InvalidDescriptor("repeated depth/stencil layer clear"));}
+            accepted.push((target.image,index));proxies.push(proxy);
+        }
+        let clears:Vec<_>=targets.iter().zip(&proxies).map(|(target,texture)|DepthTarget{texture,mip:0,clear:target.clear,stencil_clear:target.stencil_clear}).collect();
+        let result=self.clear_depth_textures(&clears);
+        for (image,index) in accepted{image.initialized[index].set(result.is_ok());}result
     }
 
     /// Direct native 1..4 shaped color attachments and optional shaped depth layer.
@@ -2805,11 +2831,12 @@ impl NativeDevice {
                 }
             }
         }
-        let depth_proxy=if let Some(MixedDepthTarget::Shaped(depth))=depth{
-            for draw in draws{Self::reject_shaped_feedback(depth.image,depth.mip,depth.layer,draw.request,additional)?;}
-            let (proxy,index)=self.shaped_attachment_proxy(depth.image,depth.mip,depth.layer,true)?;
-            if accepted.iter().any(|(image,prior)|Rc::ptr_eq(&image.initialized,&depth.image.initialized)&&index==*prior){return Err(GpuError::InvalidDescriptor("shaped attachments repeat a subresource"));}
-            accepted.push((depth.image,index));Some(proxy)
+        let selected_depth=match depth{Some(MixedDepthTarget::Shaped(depth))=>Some((depth.image,depth.mip,depth.layer)),Some(MixedDepthTarget::ShapedStencil(depth))=>Some((depth.image,depth.mip,depth.layer)),_=>None};
+        let depth_proxy=if let Some((image,mip,layer))=selected_depth{
+            for draw in draws{Self::reject_shaped_feedback(image,mip,layer,draw.request,additional)?;}
+            let (proxy,index)=self.shaped_attachment_proxy(image,mip,layer,true)?;
+            if accepted.iter().any(|(prior,slot)|Rc::ptr_eq(&prior.initialized,&image.initialized)&&index==*slot){return Err(GpuError::InvalidDescriptor("shaped attachments repeat a subresource"));}
+            accepted.push((image,index));Some(proxy)
         }else{None};
         let targets:Result<Vec<_>,GpuError>=colors.iter().zip(&proxies).map(|(color,proxy)|{
             match color{
@@ -2821,6 +2848,7 @@ impl NativeDevice {
         let depth_target=match depth {
             Some(MixedDepthTarget::Texture(depth))=>Some(depth),
             Some(MixedDepthTarget::Shaped(depth))=>Some(DepthTarget{texture:depth_proxy.as_ref().ok_or(GpuError::InvalidDescriptor("missing shaped depth proxy"))?,mip:0,clear:depth.clear,stencil_clear:0}),
+            Some(MixedDepthTarget::ShapedStencil(depth))=>Some(DepthTarget{texture:depth_proxy.as_ref().ok_or(GpuError::InvalidDescriptor("missing shaped depth/stencil proxy"))?,mip:0,clear:depth.clear,stencil_clear:depth.stencil_clear}),
             None=>None,
         };
         let prepared:Vec<_>=draws.iter().map(|draw|PipelineDraw{pipeline:draw.pipeline,request:DrawRequest{depth:depth_target.or(draw.request.depth),second_color:targets.get(1).copied(),additional_colors:targets.get(2..).unwrap_or(&[]),..draw.request}}).collect();

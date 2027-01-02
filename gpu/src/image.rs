@@ -92,6 +92,9 @@ pub enum CompressionFamily { Bc, Etc2Eac, AstcLdr }
 impl ImageFormat {
     // Exact same native texel layout as the ordinary 2D texture vocabulary.
     pub(crate) const fn depth_texture_format(self)->Option<crate::TextureFormat>{match self{Self::Depth16Unorm=>Some(crate::TextureFormat::Depth16Unorm),Self::Depth32Float=>Some(crate::TextureFormat::Depth32Float),_=>None}}
+    pub(crate) const fn depth_attachment_texture_format(self)->Option<crate::TextureFormat>{
+        match self{Self::Depth24Stencil8=>Some(crate::TextureFormat::Depth24Stencil8),Self::Depth32Stencil8=>Some(crate::TextureFormat::Depth32FloatStencil8),_=>self.depth_texture_format()}
+    }
     pub(crate) const fn color_texture_format(self)->Option<crate::TextureFormat>{
         match self {
             Self::R8Unorm=>Some(crate::TextureFormat::R8Unorm),
@@ -303,6 +306,10 @@ impl ImageDescriptor {
 
     /// Admitted native shaped-image baseline: ordinary single-sample, uncompressed color resources.
     pub fn validate_native_baseline(self) -> Result<(), GpuError> {
+        if self.format.has_depth()&&self.format.has_stencil(){
+            if !matches!(self.shape,ImageShape::D2{..})||self.samples!=1||self.mips!=1||self.usage!=ImageUsage::DEPTH_STENCIL_ATTACHMENT||self.subresource_count()?>32768{return Err(invalid("combined depth/stencil arrays require single-mip single-sample attachment-only 2D shape"));}
+            return Ok(());
+        }
         if self.format.depth_texture_format().is_some(){
             if self.samples!=1||!matches!(self.shape,ImageShape::D2{..}|ImageShape::Cube{..})||self.usage.contains(ImageUsage::STORAGE)||self.usage.contains(ImageUsage::COLOR_ATTACHMENT)||self.subresource_count()?>32768{return Err(invalid("depth array/cube baseline requires single-sample depth images"));}
             return Ok(());

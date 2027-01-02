@@ -750,7 +750,7 @@ impl PersistentDevice {
         let has=|bit:u32|props.optimal&bit!=0;
         Ok(crate::native_device::NativeFormatFeatures{sampled:has(1),storage:has(2),color_attachment:has(0x80),color_blend:has(0x100),depth_stencil_attachment:has(0x200),blit_source:has(0x400),blit_destination:has(0x800),linear_filter:has(0x1000)})
     }
-    pub(crate) fn query_texture_format_features(&self,format:TextureFormat)->Result<crate::native_device::NativeFormatFeatures,GpuError>{
+    pub(crate) fn query_texture_format_features(&self,format:crate::TextureFormat)->Result<crate::native_device::NativeFormatFeatures,GpuError>{
         self.query_native_format_features(offscreen::native_format(format))
     }
     pub(crate) fn query_image_format_features(&self,format:crate::image::ImageFormat)->Result<crate::native_device::NativeFormatFeatures,GpuError>{
