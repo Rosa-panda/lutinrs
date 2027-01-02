@@ -485,7 +485,8 @@ impl<'a> Reader<'a> {
             let(view,bytes,_)=self.buffer_view(required(image,"bufferView")?.uint()?)?;require_absent(view,&["byteStride"])?;
             crate::decode_png_texture(bytes).map_err(|e|ImportError::UnsupportedFeature(format!("PNG texture: {e}")))?
         };
-        self.account(img.width as usize*img.height as usize,img.format.channels())?;
+        let bytes_per_component=match &img.data{crate::TexelData::U8(_)=>1,crate::TexelData::U16(_)=>2,crate::TexelData::F32(_)=>4};
+        self.account(img.width as usize*img.height as usize,img.format.channels()*bytes_per_component)?;
         let mut t=crate::Texture::new(crate::Source::new(crate::SourceData::Image(img)));
         t.color_space=if srgb{crate::ColorSpace::Srgb}else{crate::ColorSpace::NoColorSpace};t.flip_y=false;t.wrap_s=W::Repeat;t.wrap_t=W::Repeat;
         if let Some(sampler)=texture.get("sampler"){

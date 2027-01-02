@@ -249,3 +249,15 @@ Native MaterialLoader also parses ShaderMaterial/RawShaderMaterial as inert shad
 `export_three_json` / `Scene::to_three_json` serialize ordinary static object records and local BufferGeometry/material records, with deterministic record UUIDs, owned matrices and typed attributes/groups/morph weights and names. Single multi-primitive meshes are combined only for compatible layouts. InstancedMesh expands into ordinary shared-geometry meshes with per-instance color material variants; directional/spot targets become synthetic identity groups with target objects. Cameras, ordinary lights and fog, lines/points and sprites are represented. No advanced scene texture state, arbitrary backend variants or shader execution; unsupported resource semantics error. Native material hex color quantizes values; source-only, not cloud compiled/tested.
 
 Native typed geometry records preserve accepted raw integer/f32/f64 scalar types, normalization, indices, groups, morph and draw range. Float16 and unsupported usage/name mismatches explicitly error. Ordinary material JSON records cover modeled descriptors and scalar physical fields; shader/texture/clipping-plane export is deliberately unsupported (import supports inert caller-owned descriptors). Per-record and whole-document JSON memory/value caps are checked. Native JSON colors are sRGB hex-quantized, not exact linear float round-trip.
+
+### Local Radiance HDR codec
+
+New `HDRLoader` / `RGBELoader` alias parses local Radiance RGBE bytes with header/size checks, modern channel RLE and bounded legacy repeated-pixel encoding. Handles either signed scanline axis order and normalizes to canonical top-left F32 RGBA linear radiance. `parse_environment` configures equirectangular sampling. Does not apply exposure/gamma metadata; only FORMAT=32-bit_rle_rgbe, no XYZE/EXR/JPEG or half-float output. Source-only, no cloud tests.
+
+### Expanded PNG sample types and Adam7
+
+The native PNG decoder accepts legal grayscale/indexed/RGB/gray-alpha/RGBA bit-depth combinations, palette and tRNS, reconstructs Adam7 passes with per-pass scanline filters, expands low-bit grayscale/indexed pixels and retains 16-bit U16 precision. Existing RGBA8 encoder is unchanged. Chunk/CRC/zlib/data/memory bounds remain; unsupported ICC color-profile conversion still errors. Source-only, no cloud tests.
+
+### Local TGA codec
+
+`TGALoader` decodes raw/RLE 24/32-bit truecolor, 8-bit grayscale and indexed 8/16-bit palette entries, converts BGR(A), handles origin directions and declared alpha, validates bounded palette/packets and v2 footer extension/developer metadata. Output top-left RGBA8; caller may choose texture color space. Unsupported interleaving, premultiplied alpha, other bit depths/profiles return explicit errors. No cloud tests.

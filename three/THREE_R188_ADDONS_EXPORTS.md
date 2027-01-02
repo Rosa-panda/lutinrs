@@ -267,3 +267,6 @@ All other leaf names below remain inventory/pending until implementation is expl
 - examples/jsm/webxr/XRPlanes.js [*] — host/platform/out-of-scope path, leaf not fetched/expanded.
 
 Core/addons scope distinction: Addons entrypoint is separate from Three.Core/Three.js/WebGPU/TSL core. Existing RoundedBoxGeometry and GLB import/export cover only a subset of these addon functions; ordinary loaders/exporters, geometry, math, helpers, shaders, postprocessing, tools and effects need explicit Rust API/module status. Namespace members should remain grouped under their facade (e.g. BufferGeometryUtils, Curves and NURBSUtils), not flatten arbitrarily. Do not substitute a CPU preview or unavailable placeholder as full feature. Retain source license notices if adapting source; no protected assets copied. No tests, builds, repo modifications.
+### Later source-stage implementation note
+
+`HDRLoader` / `RGBELoader` and `TGALoader` have bounded local Rust codec subsets; see [`hdr.rs`](src/hdr.rs), [`tga.rs`](src/tga.rs) and THREE_R188.md limitations. Other HDR/EXR/DDS/UltraHDR and host-specific loader families remain distinct. No cloud tests invoked.

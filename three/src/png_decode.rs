@@ -1,4 +1,4 @@
-//! Bounded PNG RGB/RGBA8 texture codec. Original Rust, references W3C PNG
+//! Bounded PNG standard sample-type decoder and RGBA8 encoder. Original Rust, references W3C PNG
 //! and RFC 1950/1951 (zlib/DEFLATE). No OS or filesystem I/O.
 use crate::{PixelFormat,TexelData,TextureError,TextureImage};
 use crate::png::{adler32,crc32,chunk};
@@ -118,9 +118,14 @@ fn paeth(a:u8,b:u8,c:u8)->u8{let(a,b,c)=(i32::from(a),i32::from(b),i32::from(c))
 /// bounded IDAT/zlib length and checksum, DEFLATE, and filters 0–4. Palette,
 /// grayscale, interlaced PNG, ICC transforms and arbitrary ancillary features
 /// are explicitly unsupported or not interpreted as rendering metadata.
+/// Decode standard PNG sample types and Adam7 passes into canonical rows.
+/// Grayscale/indexed images are expanded to RGB(A); 16-bit samples preserve
+/// U16 precision. Color profiles are not applied by this raw pixel decoder.
 pub fn decode_png_texture(bytes:&[u8])->Result<TextureImage,TextureError>{
     if bytes.get(..8)!=Some(b"\x89PNG\r\n\x1a\n")||bytes.len()>MAX_COMPRESSED+1024*1024{return Err(TextureError::InvalidData);}
-    let mut pos=8usize;let mut dims=None;let mut z=Vec::new();let mut ended=false;let mut idat_ended=false;let mut chunks=0;
+    let mut pos=8usize;let mut dims=None;let mut z=Vec::new();let mut ended=false;
+    let mut idat_ended=false;let mut idat_seen=false;let mut chunks=0;
+    let mut palette:Option<Vec<[u8;3]>>=None;let mut transparency:Option<Vec<u8>>=None;
     while pos<bytes.len(){
         chunks+=1;if chunks>4096{return Err(TextureError::TooLarge);}
         let header=bytes.get(pos..pos.checked_add(8).ok_or(TextureError::TooLarge)?).ok_or(TextureError::InvalidData)?;
@@ -130,32 +135,110 @@ pub fn decode_png_texture(bytes:&[u8])->Result<TextureImage,TextureError>{
         let checksum=u32::from_be_bytes(bytes.get(end..next).ok_or(TextureError::InvalidData)?.try_into().map_err(|_|TextureError::InvalidData)?);
         if crc32(&bytes[pos+4..end])!=checksum{return Err(TextureError::InvalidData);}
         if pos==8&&kind!=b"IHDR"{return Err(TextureError::InvalidData);}
-        if kind!=b"IDAT"&&!z.is_empty(){idat_ended=true;}
+        if kind!=b"IDAT"&&idat_seen{idat_ended=true;}
         match kind{
             b"IHDR"=>{
-                if dims.is_some()||data.len()!=13||data[8]!=8||data[10]!=0||data[11]!=0||data[12]!=0{return Err(TextureError::UnsupportedFeature("PNG header/bit depth/interlace"));}
+                if dims.is_some()||data.len()!=13||data[10]!=0||data[11]!=0||data[12]>1{return Err(TextureError::UnsupportedFeature("PNG header methods"));}
                 let w=u32::from_be_bytes(data[..4].try_into().map_err(|_|TextureError::InvalidData)?);let h=u32::from_be_bytes(data[4..8].try_into().map_err(|_|TextureError::InvalidData)?);
-                let c=match data[9]{2=>3,6=>4,_=>return Err(TextureError::UnsupportedFeature("PNG color type"))};
+                let depth=data[8];let color=data[9];
+                let channels=match color{
+                    0 if matches!(depth,1|2|4|8|16)=>1usize,
+                    2 if matches!(depth,8|16)=>3,
+                    3 if matches!(depth,1|2|4|8)=>1,
+                    4 if matches!(depth,8|16)=>2,
+                    6 if matches!(depth,8|16)=>4,
+                    _=>return Err(TextureError::UnsupportedFeature("PNG color/depth combination")),
+                };
                 if w==0||h==0||w>4096||h>4096||(w as usize).checked_mul(h as usize).is_none_or(|n|n>MAX_PIXELS){return Err(TextureError::TooLarge);}
-                dims=Some((w,h,c));
+                dims=Some((w,h,channels,depth,color,data[12]));
             }
-            b"IDAT"=>{if dims.is_none()||idat_ended{return Err(TextureError::InvalidData);}if z.len().checked_add(n).is_none_or(|n|n>MAX_COMPRESSED){return Err(TextureError::TooLarge);}z.extend(data);}
+            b"PLTE"=>{
+                let (_,_,_,depth,color,_)=dims.ok_or(TextureError::InvalidData)?;
+                if idat_seen||palette.is_some()||transparency.is_some()||n==0||n%3!=0||n>768||matches!(color,0|4)||color==3&&n/3>(1usize<<depth){return Err(TextureError::InvalidData);}
+                palette=Some(data.chunks_exact(3).map(|v|[v[0],v[1],v[2]]).collect());
+            }
+            b"tRNS"=>{
+                let (_,_,_,depth,color,_)=dims.ok_or(TextureError::InvalidData)?;
+                if idat_seen||transparency.is_some(){return Err(TextureError::InvalidData);}
+                let max=if depth==16{u16::MAX}else{((1u32<<depth)-1)as u16};
+                let valid=match color{
+                    0=>n==2&&u16::from_be_bytes([data[0],data[1]])<=max,
+                    2=>n==6&&data.chunks_exact(2).all(|v|u16::from_be_bytes([v[0],v[1]])<=max),
+                    3=>palette.as_ref().is_some_and(|p|n>0&&n<=p.len()),
+                    _=>false,
+                };
+                if !valid{return Err(TextureError::InvalidData);}transparency=Some(data.to_vec());
+            }
+            b"IDAT"=>{
+                if dims.is_none()||idat_ended||dims.is_some_and(|d|d.4==3)&&palette.is_none(){return Err(TextureError::InvalidData);}
+                if z.len().checked_add(n).is_none_or(|n|n>MAX_COMPRESSED){return Err(TextureError::TooLarge);}z.extend(data);idat_seen=true;
+            }
             b"IEND"=>{if n!=0||z.is_empty()||next!=bytes.len(){return Err(TextureError::InvalidData);}ended=true;break;}
-            b"tRNS"|b"iCCP"=>return Err(TextureError::UnsupportedFeature("PNG transparency/profile")),
+            b"iCCP"=>return Err(TextureError::UnsupportedFeature("PNG ICC profile conversion")),
             _=>{if kind[0]&32==0{return Err(TextureError::UnsupportedFeature("unknown critical PNG chunk"));}}
         }
         pos=next;
     }
     if !ended{return Err(TextureError::InvalidData);}
-    let(w,h,c)=dims.ok_or(TextureError::InvalidData)?;let row=w as usize*c;
-    let raw=inflate(&z,(row+1)*h as usize)?;
-    let mut pixels=vec![0u8;row*h as usize];
-    for y in 0..h as usize{let start=y*row;let filter=raw[y*(row+1)];if filter>4{return Err(TextureError::InvalidData);}
-        for x in 0..row{
-            let a=if x>=c{pixels[start+x-c]}else{0};let b=if y>0{pixels[start+x-row]}else{0};let d=if y>0&&x>=c{pixels[start+x-row-c]}else{0};
-            let p=match filter{0=>0,1=>a,2=>b,3=>((u16::from(a)+u16::from(b))/2)as u8,_=>paeth(a,b,d)};
-            pixels[start+x]=raw[y*(row+1)+1+x].wrapping_add(p);
+    let(w,h,channels,depth,color,interlace)=dims.ok_or(TextureError::InvalidData)?;
+    let (width,height)=(w as usize,h as usize);
+    if color==3&&palette.is_none(){return Err(TextureError::InvalidData);}
+    let bpp=(channels*depth as usize).div_ceil(8).max(1);
+    let passes:&[(usize,usize,usize,usize)]=if interlace==0{&[(0,0,1,1)]}else{&[(0,0,8,8),(4,0,8,8),(0,4,4,8),(2,0,4,4),(0,2,2,4),(1,0,2,2),(0,1,1,2)]};
+    let dim=|n:usize,start:usize,step:usize|if n>start{(n-start).div_ceil(step)}else{0};
+    let mut expected=0usize;
+    for &(x,y,dx,dy)in passes{
+        let pw=dim(width,x,dx);let ph=dim(height,y,dy);if pw==0||ph==0{continue;}
+        let row=pw.checked_mul(channels*depth as usize).ok_or(TextureError::TooLarge)?.div_ceil(8);
+        expected=expected.checked_add((row+1).checked_mul(ph).ok_or(TextureError::TooLarge)?).filter(|&n|n<=MAX_COMPRESSED).ok_or(TextureError::TooLarge)?;
+    }
+    let raw=inflate(&z,expected)?;
+    let out_channels=if matches!(color,4|6)||transparency.is_some()||color==3{4}else{3};
+    let total=width.checked_mul(height).and_then(|n|n.checked_mul(out_channels)).ok_or(TextureError::TooLarge)?;
+    let mut pixels8=if depth==16{Vec::new()}else{vec![0u8;total]};
+    let mut pixels16=if depth==16{vec![0u16;total]}else{Vec::new()};
+    let maximum=if depth==16{u16::MAX}else{((1u32<<depth)-1)as u16};
+    let read_sample=|row:&[u8],index:usize|->Result<u16,TextureError>{
+        match depth{
+            16=>{let i=index.checked_mul(2).ok_or(TextureError::TooLarge)?;let b=row.get(i..i+2).ok_or(TextureError::InvalidData)?;Ok(u16::from_be_bytes([b[0],b[1]]))}
+            8=>Ok(u16::from(*row.get(index).ok_or(TextureError::InvalidData)?)),
+            d=>{let bit=index.checked_mul(d as usize).ok_or(TextureError::TooLarge)?;let shift=8-d as usize-bit%8;Ok(u16::from((*row.get(bit/8).ok_or(TextureError::InvalidData)?>>shift)&((1u8<<d)-1)))}
+        }
+    };
+    let transparency=transparency.as_deref();
+    let mut cursor=0usize;
+    for &(x0,y0,dx,dy)in passes{
+        let pw=dim(width,x0,dx);let ph=dim(height,y0,dy);if pw==0||ph==0{continue;}
+        let row_bytes=(pw*channels*depth as usize).div_ceil(8);
+        let mut prior=vec![0u8;row_bytes];let mut row=vec![0u8;row_bytes];
+        for y in 0..ph{
+            let filter=*raw.get(cursor).ok_or(TextureError::InvalidData)?;if filter>4{return Err(TextureError::InvalidData);}cursor+=1;
+            let end=cursor.checked_add(row_bytes).ok_or(TextureError::TooLarge)?;let src=raw.get(cursor..end).ok_or(TextureError::InvalidData)?;cursor=end;
+            for x in 0..row_bytes{
+                let a=if x>=bpp{row[x-bpp]}else{0};let b=prior[x];let d=if x>=bpp{prior[x-bpp]}else{0};
+                let predict=match filter{0=>0,1=>a,2=>b,3=>((u16::from(a)+u16::from(b))/2)as u8,_=>paeth(a,b,d)};
+                row[x]=src[x].wrapping_add(predict);
+            }
+            for x in 0..pw{
+                let sample=|c|read_sample(&row,x*channels+c);
+                let rgba=match color{
+                    0|4=>{let gray=sample(0)?;let a=if color==4{sample(1)?}else if transparency.is_some_and(|t|u16::from_be_bytes([t[0],t[1]])==gray){0}else{maximum};[gray,gray,gray,a]}
+                    2|6=>{let r=sample(0)?;let g=sample(1)?;let b=sample(2)?;
+                        let a=if color==6{sample(3)?}else if transparency.is_some_and(|t|[u16::from_be_bytes([t[0],t[1]]),u16::from_be_bytes([t[2],t[3]]),u16::from_be_bytes([t[4],t[5]])]==[r,g,b]){0}else{maximum};[r,g,b,a]}
+                    3=>{let i=sample(0)?as usize;let color=palette.as_ref().and_then(|p|p.get(i)).ok_or(TextureError::InvalidData)?;
+                        [u16::from(color[0]),u16::from(color[1]),u16::from(color[2]),u16::from(transparency.and_then(|t|t.get(i)).copied().unwrap_or(255))]}
+                    _=>return Err(TextureError::InvalidData),
+                };
+                let i=((y0+y*dy)*width+x0+x*dx)*out_channels;
+                if depth==16{pixels16[i..i+out_channels].copy_from_slice(&rgba[..out_channels]);}
+                else{
+                    let max=if color==3{255}else{maximum as u32};
+                    for c in 0..out_channels{pixels8[i+c]=((rgba[c]as u32*255+max/2)/max)as u8;}
+                }
+            }
+            std::mem::swap(&mut prior,&mut row);
         }
     }
-    TextureImage::new(w,h,1,if c==3{PixelFormat::Rgb}else{PixelFormat::Rgba},TexelData::U8(pixels))
+    if cursor!=raw.len(){return Err(TextureError::InvalidData);}
+    TextureImage::new(w,h,1,if out_channels==3{PixelFormat::Rgb}else{PixelFormat::Rgba},if depth==16{TexelData::U16(pixels16)}else{TexelData::U8(pixels8)})
 }

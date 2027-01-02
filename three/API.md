@@ -155,7 +155,7 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## local PNG
 
-`lutinrs_three::decode_png_texture` — [src/png_decode.rs](src/png_decode.rs#L121)  
+`lutinrs_three::decode_png_texture` — [src/png_decode.rs](src/png_decode.rs#L124)  
 `lutinrs_three::encode_png_rgba8` — [src/png_decode.rs](src/png_decode.rs#L8)
 
 ## material data and CPU-supported variants
@@ -213,7 +213,7 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 `lutinrs_three::Plane` — [src/math_extended.rs](src/math_extended.rs#L269)  
 `lutinrs_three::Quaternion` — [src/math.rs](src/math.rs#L110)  
 `lutinrs_three::Ray` — [src/math_extended.rs](src/math_extended.rs#L289)  
-`lutinrs_three::SeededRandom` — [src/lib.rs](src/lib.rs#L100)  
+`lutinrs_three::SeededRandom` — [src/lib.rs](src/lib.rs#L104)  
 `lutinrs_three::Sphere` — [src/math_extended.rs](src/math_extended.rs#L249)  
 `lutinrs_three::Spherical` — [src/math_extended.rs](src/math_extended.rs#L327)  
 `lutinrs_three::SphericalHarmonics3` — [src/math_extended.rs](src/math_extended.rs#L338)  
@@ -340,10 +340,10 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 ## static glTF import
 
 `lutinrs_three::GltfImageInput` — [src/import.rs](src/import.rs#L382)  
-`lutinrs_three::import_glb` — [src/import.rs](src/import.rs#L942)  
-`lutinrs_three::import_glb_with_images` — [src/import.rs](src/import.rs#L945)  
-`lutinrs_three::import_gltf_json` — [src/import.rs](src/import.rs#L995)  
-`lutinrs_three::import_gltf_json_with_resources` — [src/import.rs](src/import.rs#L1001)  
+`lutinrs_three::import_glb` — [src/import.rs](src/import.rs#L943)  
+`lutinrs_three::import_glb_with_images` — [src/import.rs](src/import.rs#L946)  
+`lutinrs_three::import_gltf_json` — [src/import.rs](src/import.rs#L996)  
+`lutinrs_three::import_gltf_json_with_resources` — [src/import.rs](src/import.rs#L1002)  
 `lutinrs_three::ImportError` — [src/import.rs](src/import.rs#L10)
 
 ## texture data/sampling
@@ -424,5 +424,12 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 
 ## native Three JSON assets
 
-`lutinrs_three::export_three_json` — [src/three_json.rs](src/three_json.rs#L191)  
-`lutinrs_three::ThreeJsonError` — [src/three_json.rs](src/three_json.rs#L9)
+`lutinrs_three::export_three_json` — [src/three_json.rs](src/three_json.rs#L192)  
+`lutinrs_three::ThreeJsonError` — [src/three_json.rs](src/three_json.rs#L10)
+
+## local image codecs
+
+`lutinrs_three::HDRLoader` — [src/hdr.rs](src/hdr.rs#L10)  
+`lutinrs_three::RGBELoader` — [src/hdr.rs](src/hdr.rs#L11)  
+`lutinrs_three::TGALoader` — [src/tga.rs](src/tga.rs#L131)  
+`lutinrs_three::TgaError` — [src/tga.rs](src/tga.rs#L18)

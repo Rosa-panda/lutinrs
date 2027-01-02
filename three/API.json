@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 333,
+  "count": 337,
   "examples": [
     {
       "name": "model",
@@ -1139,6 +1139,46 @@
       "validation": "local_validation_required"
     },
     {
+      "name": "HDRLoader",
+      "rust_path": "lutinrs_three::HDRLoader",
+      "category": "local image codecs",
+      "source_path": "src/hdr.rs",
+      "source_line": 10,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "RGBELoader",
+      "rust_path": "lutinrs_three::RGBELoader",
+      "category": "local image codecs",
+      "source_path": "src/hdr.rs",
+      "source_line": 11,
+      "declared_as": "type",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TgaError",
+      "rust_path": "lutinrs_three::TgaError",
+      "category": "local image codecs",
+      "source_path": "src/tga.rs",
+      "source_line": 18,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TGALoader",
+      "rust_path": "lutinrs_three::TGALoader",
+      "category": "local image codecs",
+      "source_path": "src/tga.rs",
+      "source_line": 131,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
       "name": "PLYError",
       "rust_path": "lutinrs_three::PLYError",
       "category": "local PLY assets",
@@ -1193,7 +1233,7 @@
       "rust_path": "lutinrs_three::decode_png_texture",
       "category": "local PNG",
       "source_path": "src/png_decode.rs",
-      "source_line": 121,
+      "source_line": 124,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -1713,7 +1753,7 @@
       "rust_path": "lutinrs_three::SeededRandom",
       "category": "math",
       "source_path": "src/lib.rs",
-      "source_line": 100,
+      "source_line": 104,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2013,7 +2053,7 @@
       "rust_path": "lutinrs_three::export_three_json",
       "category": "native Three JSON assets",
       "source_path": "src/three_json.rs",
-      "source_line": 191,
+      "source_line": 192,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2023,7 +2063,7 @@
       "rust_path": "lutinrs_three::ThreeJsonError",
       "category": "native Three JSON assets",
       "source_path": "src/three_json.rs",
-      "source_line": 9,
+      "source_line": 10,
       "declared_as": "enum",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2703,7 +2743,7 @@
       "rust_path": "lutinrs_three::import_glb",
       "category": "static glTF import",
       "source_path": "src/import.rs",
-      "source_line": 942,
+      "source_line": 943,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2713,7 +2753,7 @@
       "rust_path": "lutinrs_three::import_glb_with_images",
       "category": "static glTF import",
       "source_path": "src/import.rs",
-      "source_line": 945,
+      "source_line": 946,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2723,7 +2763,7 @@
       "rust_path": "lutinrs_three::import_gltf_json",
       "category": "static glTF import",
       "source_path": "src/import.rs",
-      "source_line": 995,
+      "source_line": 996,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2733,7 +2773,7 @@
       "rust_path": "lutinrs_three::import_gltf_json_with_resources",
       "category": "static glTF import",
       "source_path": "src/import.rs",
-      "source_line": 1001,
+      "source_line": 1002,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
