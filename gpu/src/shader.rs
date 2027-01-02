@@ -389,6 +389,20 @@ impl Graph {
         Ok(output)
     }
 
+    /// Fragment sampling with a bounded dynamic layer index and one mip.
+    /// Non-finite indices select zero; finite indices clamp and floor.
+    pub fn sample_line_array_dynamic(&mut self, texture: Texture1dArray, sampler: Sampler, coordinate: Expr<Float>, index: Expr<Float>, count: u32) -> Result<Expr<Float4>, GpuError> {
+        if texture.graph != self.id || sampler.graph != self.id || !(1..=32768).contains(&count)
+            || self.bindings[usize::from(texture.binding)] != Some(BindingKind::ColorTexture1dArray)
+            || self.bindings[usize::from(sampler.binding)] != Some(BindingKind::Sampler) {
+            return Err(GpuError::InvalidDescriptor("foreign or incompatible dynamic line array texture/sampler/count"));
+        }
+        let output = self.push(Op::ArraySample { texture: texture.binding, sampler: sampler.binding, uv: self.get(coordinate)?,
+            layer: ArrayLayer::Bounded { index: self.get(index)?, count }, lod: None })?;
+        self.array_layers[usize::from(texture.binding)] = self.array_layers[usize::from(texture.binding)].max(count);
+        Ok(output)
+    }
+
     pub fn texture2d(&mut self, binding: u8) -> Result<Texture2d, GpuError> {
         self.bind(binding, BindingKind::ColorTexture2d)?;
         Ok(Texture2d { graph: self.id, binding })

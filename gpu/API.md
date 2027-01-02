@@ -112,3 +112,5 @@ Two-target independent blend/write-mask states are accepted on Metal and Vulkan 
 `texture1d_array/sample_line_array` samples a single-mip line array at a checked fixed layer (fragment stage only). Metal 1D-array subset view creation remains pending; use an identity/full view.
 
 `sample_array_dynamic_lod` and `sample_cube_array_dynamic_lod` take a float graph index and a declared view-relative count. Non-finite indices select zero; finite ones clamp and floor before sampling. Binding validation requires the declared layer count (six layers per cube).
+
+`sample_line_array_dynamic` uses the same bounded dynamic index contract for single-mip fragment line arrays.

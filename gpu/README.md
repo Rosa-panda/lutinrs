@@ -340,4 +340,4 @@ Metal's blit documentation explicitly supports one-dimensional regions of height
 
 The single-mip 1D shaped texture can also be consumed by `texture1d` / `sample_line`, with a typed scalar fragment coordinate, explicit Vulkan Sampled1D capability and Metal texture1d. No 1D-array sampling or multi-mip Metal line texture is claimed. `spatial_graph` now includes this resource type.
 
-Single-mip 1D arrays can now be declared with `texture1d_array` and sampled using `sample_line_array` (fixed layer; fragment stage). Native view bindings validate the shape, initialized layer range and one mip. Metal identity/full view only; subset views remain pending.
+Single-mip 1D arrays can now be declared with `texture1d_array` and sampled using `sample_line_array` or `sample_line_array_dynamic` (fixed or bounded dynamic layer; fragment stage). Native view bindings validate the shape, initialized layer range and one mip. Metal identity/full view only; subset views remain pending.
