@@ -205,3 +205,7 @@ The studio now consumes scalar anisotropy strength/rotation and anisotropy-map R
 ### Authored tangents in typed CPU preview
 
 VEC4 tangent streams are now read from typed static/morphed geometry, transformed as directions with mirrored handedness correction, interpolated through clipping/perspective rasterization, and orthonormalized against interpolated normals for UV0 normal/clearcoat/anisotropy. Additional channels retain independent geometric UV derivative basis. Absent tangents fall back to existing derivative behavior; invalid tangent sign/degenerate basis is explicit. Source only.
+
+### Convex B-rep clipping and Boolean subset
+
+In addition to the approximate SDF grid field, `ConvexSolid` now admits exact-position-welded closed outward convex triangulations after adjacency, vertex links, manifold and convex supporting-plane validation. Its bounded f64 half-space clipping caches one crossing per undirected edge and derives the outward cap from the oriented unmatched boundary cycle. `intersection` clips by supporting planes, `difference_pieces` returns separate convex partitions (not fused mesh). `ConvexFaceStyle` specifies cut material index and linear color; `ConvexMesh` emits flat-face normals and typed material groups and checks emitted f32 topology. Precision/degenerate/work limits explicitly error; tolerance-based, not exact arithmetic or arbitrary concave CSG. References Manifold design wiki and VTK closed-surface clipping. No cloud compilation/test.
