@@ -74,6 +74,44 @@ impl ExrImage{
             else if self.channel("Y").is_some(){["Y","Y","Y"]}else{return Err(ExrError::Unsupported("EXR RGB/Y channel selection"));};
         self.to_texture_channels(names,self.channel("A").map(|_|"A"))
     }
+    /// Explicit r188-style ordinary channel format projection to native
+    /// finite F32 data. RGB(A) -> Red/RG selects R/G. Y -> RG duplicates Y.
+    /// Existing RGBA projection is retained for ordinary channels, including
+    /// the native Y+A convention. The r188 luminance/chroma conversion is
+    /// outside this explicit format method (raw named channels remain usable).
+    pub fn to_texture_format(&self,format:PixelFormat)->Result<TextureImage,ExrError>{
+        if ["Y","RY","BY"].iter().all(|n|self.channel(n).is_some()){
+            return Err(ExrError::Unsupported("EXR luminance/chroma conversion"));
+        }
+        if format==PixelFormat::Rgba{return self.to_texture_rgba();}
+        let (r,g)=if ["R","G","B"].iter().all(|n|self.channel(n).is_some()){("R","G")}
+            else if self.channel("Y").is_some(){("Y","Y")}
+            else{return Err(ExrError::Unsupported("EXR RGB/Y channel selection"));};
+        match format{
+            PixelFormat::Red=>self.to_texture_red(r),
+            PixelFormat::RedGreen=>self.to_texture_rg(r,g),
+            _=>Err(ExrError::Unsupported("EXR output texture format")),
+        }
+    }
+    /// Select one actual named channel without color conversion.
+    pub fn to_texture_red(&self,channel:&str)->Result<TextureImage,ExrError>{
+        self.to_scalar_texture(&[channel],PixelFormat::Red)
+    }
+    /// Select two actual named channels (including repeated names), without
+    /// synthesizing missing data or treating the second channel as alpha.
+    pub fn to_texture_rg(&self,red:&str,green:&str)->Result<TextureImage,ExrError>{
+        self.to_scalar_texture(&[red,green],PixelFormat::RedGreen)
+    }
+    fn to_scalar_texture(&self,names:&[&str],format:PixelFormat)->Result<TextureImage,ExrError>{
+        let [w,h]=self.data_window.dimensions()?;
+        let pixels=w.checked_mul(h).filter(|&n|n<=MAX_PIXELS).ok_or(ExrError::Limit)?;
+        let channels=names.iter().map(|n|self.channel(n).map(|c|&c.data).ok_or(ExrError::Invalid)).collect::<Result<Vec<_>,_>>()?;
+        if channels.len()!=format.channels()||channels.iter().any(|v|v.len()!=pixels){return Err(ExrError::Invalid);}
+        let len=pixels.checked_mul(channels.len()).filter(|&n|n<=MAX_SAMPLES).ok_or(ExrError::Limit)?;
+        let mut out=Vec::new();out.try_reserve_exact(len).map_err(|_|ExrError::Limit)?;
+        for i in 0..pixels{for channel in &channels{out.push(channel.sample_f32(i)?);}}
+        Ok(TextureImage::new(u32::try_from(w).map_err(|_|ExrError::Limit)?,u32::try_from(h).map_err(|_|ExrError::Limit)?,1,format,TexelData::F32(out))?)
+    }
     /// Explicit projection of three channels and optional alpha. Output is
     /// finite RGBA F32 sample data, no display-window padding, gamut transform
     /// or alpha unpremultiplication. Original raw channels preserve all bits.
@@ -381,6 +419,11 @@ fn decode_piz(raw:&[u8],channels:&[ExrChannel],width:usize,rows:usize,expected:u
 pub struct EXRLoader;
 impl EXRLoader{
     pub fn new()->Self{Self}
+    /// Decode the existing raw-channel subset, then project its ordinary
+    /// RGB/Y channels to the requested native format without host/GPU data.
+    pub fn parse_texture_format(&self,bytes:&[u8],format:PixelFormat)->Result<TextureImage,ExrError>{
+        self.parse(bytes)?.to_texture_format(format)
+    }
     pub fn parse(&self,bytes:&[u8])->Result<ExrImage,ExrError>{
         if bytes.len()>MAX_BYTES{return Err(ExrError::Limit);}
         let mut reader=Reader{bytes,at:0};if reader.u32()?!=20000630{return Err(ExrError::Invalid);}
