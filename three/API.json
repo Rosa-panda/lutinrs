@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 641,
+  "count": 647,
   "examples": [
     {
       "name": "model",
@@ -6455,6 +6455,66 @@
       "source_path": "src/local_asset_handlers.rs",
       "source_line": 60,
       "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "VOXLoader",
+      "rust_path": "lutinrs_three::VOXLoader",
+      "category": "loaders",
+      "source_path": "src/vox.rs",
+      "source_line": 169,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "VoxDocument",
+      "rust_path": "lutinrs_three::VoxDocument",
+      "category": "loaders",
+      "source_path": "src/vox.rs",
+      "source_line": 141,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "VoxModel",
+      "rust_path": "lutinrs_three::VoxModel",
+      "category": "loaders",
+      "source_path": "src/vox.rs",
+      "source_line": 68,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "VoxVoxel",
+      "rust_path": "lutinrs_three::VoxVoxel",
+      "category": "loaders",
+      "source_path": "src/vox.rs",
+      "source_line": 27,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "VoxPalette",
+      "rust_path": "lutinrs_three::VoxPalette",
+      "category": "loaders",
+      "source_path": "src/vox.rs",
+      "source_line": 35,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "VoxError",
+      "rust_path": "lutinrs_three::VoxError",
+      "category": "loaders",
+      "source_path": "src/vox.rs",
+      "source_line": 19,
+      "declared_as": "enum",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
     }

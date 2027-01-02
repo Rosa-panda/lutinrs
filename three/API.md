@@ -813,3 +813,5 @@ Multi-scene native import: `lutinrs_three::GltfSceneBundle`, `lutinrs_three::imp
 `lutinrs_three::ImageDataUrlEncoding` — [src/image_data_url.rs](src/image_data_url.rs), ImageUtils::get_data_url encodes native U8 gray/RGB/RGBA through existing local PNG/JPEG codecs and returns a bounded inline string.
 
 `lutinrs_three::LocalAssetMatch`, `lutinrs_three::LocalAssetHandlerId`, `lutinrs_three::LocalAssetHandlerRegistry` — [src/local_asset_handlers.rs](src/local_asset_handlers.rs), typed explicit local parser routing and standalone native material/geometry type factories.
+
+`lutinrs_three::VOXLoader`, `VoxDocument`, `VoxModel`, `VoxVoxel`, `VoxPalette`, `VoxError` — [src/vox.rs](src/vox.rs), bounded local MagicaVoxel model records and Red occupancy/RGBA volume data; no scene graph/mesh generation.
