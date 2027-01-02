@@ -944,3 +944,129 @@ impl ExtrudeGeometry{
         let mut data=geometry.to_typed()?;data.groups=groups;data.validate()?;Ok(data)
     }
 }
+
+impl ExtrudeGeometry {
+    /// Sweep a validated planar section around a closed, sampled Curve3. The
+    /// section may have holes. No end caps are emitted; UV seams duplicate
+    /// precisely matching positions and the welded, area-weighted normals.
+    /// Native extension: this does not prove non-self-intersection of the sweep.
+    pub fn try_from_closed_curve(
+        shape: &Shape,
+        path: &impl crate::Curve3,
+        steps: usize,
+        curve_segments: usize,
+    ) -> Result<Self, GeometryError> {
+        if !(3..=4096).contains(&steps) {
+            return Err(GeometryError::InvalidParameter);
+        }
+        let (rings, section, starts) = prepare_shape(shape, curve_segments)?;
+        let n = section.len();
+        let stride = n + rings.len();
+        let count = stride.checked_mul(steps + 1).filter(|&v| v <= 1_000_000)
+            .ok_or(GeometryError::TooManyVertices)?;
+        if n * steps > 500_000 { return Err(GeometryError::TooManyVertices); }
+        let mut points = path.get_spaced_points(steps)
+            .map_err(|_| GeometryError::InvalidParameter)?;
+        if points.len() != steps + 1 || points.iter().any(|p| !p.is_finite()) {
+            return Err(GeometryError::InvalidParameter);
+        }
+        // The closed frame implementation also checks absolute endpoint
+        // agreement. Copy its closing sample exactly for the geometry seam.
+        let frames = crate::curves::frenet_frames_from_points(&points, true)
+            .map_err(|_| GeometryError::InvalidParameter)?;
+        points[steps] = points[0];
+        if points.windows(2).any(|w| w[0] == w[1]) {
+            return Err(GeometryError::InvalidParameter);
+        }
+
+        // Form a canonical welded mesh first; calculate normals there rather
+        // than averaging already-normalized UV seam normals.
+        let mut welded = BufferGeometry::new();
+        welded.positions.reserve(n * steps);
+        welded.indices.reserve(6 * n * steps);
+        for j in 0..steps {
+            let (u, v) = (frames.normals[j], frames.binormals[j]);
+            for p in &section {
+                welded.positions.push(points[j] + u * p.x + v * p.y);
+            }
+            for (ring, &start) in rings.iter().zip(&starts) {
+                for i in 0..ring.len() {
+                    let k = start + i;
+                    let l = start + (i + 1) % ring.len();
+                    let next = (j + 1) % steps;
+                    welded.indices.extend([
+                        (j*n+k) as u32, (j*n+l) as u32, (next*n+k) as u32,
+                        (j*n+l) as u32, (next*n+l) as u32, (next*n+k) as u32,
+                    ]);
+                }
+            }
+        }
+        welded.compute_vertex_normals()?;
+        if !welded.topology_report()?.is_closed() ||
+            welded.normals.iter().any(|&v| v == Vector3::ZERO) {
+            return Err(GeometryError::InvalidParameter);
+        }
+
+        let mut out = BufferGeometry::new();
+        out.positions.reserve(count);
+        out.normals.reserve(count);
+        out.uvs.reserve(count);
+        out.indices.reserve(welded.indices.len());
+        // Arc length around each individual contour, not around the combined
+        // list of all section points and holes.
+        let mut perimeter = Vec::with_capacity(rings.len());
+        for ring in &rings {
+            let mut cumulative = Vec::with_capacity(ring.len()+1);
+            cumulative.push(0.0f64);
+            for i in 0..ring.len() {
+                let (a,b) = (ring[i], ring[(i+1)%ring.len()]);
+                let length = (f64::from(b.x)-f64::from(a.x)).hypot(f64::from(b.y)-f64::from(a.y));
+                cumulative.push(cumulative[i]+length);
+            }
+            let length = cumulative[ring.len()];
+            if !length.is_finite() || length <= 0.0 {
+                return Err(GeometryError::InvalidParameter);
+            }
+            for d in &mut cumulative { *d /= length; }
+            perimeter.push(cumulative);
+        }
+        for j in 0..=steps {
+            let canonical = (j % steps) * n;
+            let mut ring_offset = 0;
+            for ((ring, &start), u) in rings.iter().zip(&starts).zip(&perimeter) {
+                for (i, &u) in u.iter().enumerate() {
+                    let k = canonical + start + i % ring.len();
+                    out.positions.push(welded.positions[k]);
+                    out.normals.push(welded.normals[k]);
+                    out.uvs.push(Vector2::new(u as f32, j as f32 / steps as f32));
+                }
+                if j < steps {
+                    for i in 0..ring.len() {
+                        let a = (j*stride+ring_offset+i) as u32;
+                        let b = a+1;
+                        let d = a+stride as u32;
+                        let c = d+1;
+                        out.indices.extend([a,b,d,b,c,d]);
+                    }
+                }
+                ring_offset += ring.len()+1;
+            }
+        }
+        out.validate()?;
+        Ok(Self(out))
+    }
+
+    /// A closed sweep has only the side-material slot (1).
+    pub fn try_from_closed_curve_grouped(
+        shape: &Shape,
+        path: &impl crate::Curve3,
+        steps: usize,
+        curve_segments: usize,
+    ) -> Result<crate::BufferGeometryData, crate::AttributeError> {
+        let mesh = Self::try_from_closed_curve(shape, path, steps, curve_segments)?.0;
+        let mut out = mesh.to_typed()?;
+        out.add_group(0, mesh.indices.len(), 1)?;
+        out.validate()?;
+        Ok(out)
+    }
+}

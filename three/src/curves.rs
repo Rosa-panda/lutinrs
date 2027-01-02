@@ -269,7 +269,17 @@ pub trait Curve3Ext:Curve3{
     /// curves distribute end-to-start normal twist across the sampled path.
     fn compute_frenet_frames(&self,segments:usize,closed:bool)->Result<FrenetFrames,CurveError>{
         let min=if closed{3}else{1};if !(min..=4096).contains(&segments){return Err(CurveError::InvalidParameter);}
-        let points=self.get_spaced_points(segments)?;if points.len()!=segments+1{return Err(CurveError::InvalidParameter);}
+        let points=self.get_spaced_points(segments)?;
+        if points.len()!=segments+1{return Err(CurveError::InvalidParameter);}
+        frenet_frames_from_points(&points,closed)
+    }
+}
+impl<T:Curve3+?Sized> Curve3Ext for T{}
+
+pub(crate) fn frenet_frames_from_points(points:&[Vector3],closed:bool)->Result<FrenetFrames,CurveError>{
+        let segments=points.len().checked_sub(1).ok_or(CurveError::InvalidParameter)?;
+        let min=if closed{3}else{1};
+        if !(min..=4096).contains(&segments)||points.iter().any(|p|!p.is_finite()){return Err(CurveError::InvalidParameter);}
         let mut tangents=Vec::with_capacity(segments+1);
         for i in 0..=segments{let (a,b)=if closed&&i==0||closed&&i==segments{(points[segments-1],points[1])}else{(points[i.saturating_sub(1)],points[(i+1).min(segments)])};let t=(b-a).normalized();if t==Vector3::ZERO{return Err(CurveError::InvalidParameter);}tangents.push(t);}
         if closed&&points[0].distance_to(points[segments])>1e-5{return Err(CurveError::InvalidParameter);}
@@ -290,9 +300,7 @@ pub trait Curve3Ext:Curve3{
             normals[segments]=normals[0];binormals[segments]=binormals[0];tangents[segments]=tangents[0];
         }
         Ok(FrenetFrames{tangents,normals,binormals})
-    }
 }
-impl<T:Curve3+?Sized> Curve3Ext for T{}
 impl ShapePath{
     pub fn to_shapes_with_options(&self,solids_ccw:bool,no_holes:bool)->Result<Vec<Shape>,CurveError>{
         if no_holes{if self.sub_paths.len()>256{return Err(CurveError::TooLarge);}return Ok(self.sub_paths.iter().cloned().map(|contour|Shape{contour,holes:Vec::new()}).collect());}
