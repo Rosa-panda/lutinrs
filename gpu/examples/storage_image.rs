@@ -6,6 +6,19 @@ use lutinrs_gpu::shader::{Float,Float3,Float4,Graph};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let backend = if cfg!(any(target_os = "macos", target_os = "ios")) { Backend::Metal } else { Backend::Vulkan };
     let device = NativeDevice::open(backend)?;
+    if std::env::args().any(|arg|arg=="--rect") {
+        use lutinrs_gpu::native_device::{ImageComputeRect,NativeImageRegionComputePass};
+        let extent=Extent2d::new(9,7)?;let format=TextureFormat::Rgba8Unorm;
+        let source=device.create_texture(TextureDescriptor::new(extent,format,1,1,TextureUsage::STORAGE|TextureUsage::COPY_DESTINATION)?)?;
+        let dest=device.create_texture(TextureDescriptor::new(extent,format,1,1,TextureUsage::STORAGE|TextureUsage::COPY_DESTINATION|TextureUsage::COPY_SOURCE)?)?;
+        device.upload_texture(&source,0,&[64,128,192,255].repeat(63))?;device.upload_texture(&dest,0,&[10,20,30,255].repeat(63))?;
+        let mut graph=Graph::new()?;let value=graph.input::<Float4>(0)?;let factor=graph.constant::<Float4>(&[1.0,0.0,0.0,1.0])?;let output=graph.mul(value,factor)?;
+        let pipeline=device.create_image_compute_pipeline(&graph.compute_image_map(output)?)?;
+        device.execute_image_compute_regions(&[NativeImageRegionComputePass{pass:NativeImageComputePass{pipeline:&pipeline,source:(&source,0),second:None,destination:(&dest,0)},rect:ImageComputeRect{x:2,y:1,extent:Extent2d::new(3,4)?}}])?;
+        let mut pixels=[0;63*4];device.read_texture(&dest,0,&mut pixels)?;
+        for (i,pixel) in pixels.as_chunks::<4>().0.iter().enumerate(){let expected=if (2..5).contains(&(i%9))&&(1..5).contains(&(i/9)){[64,0,0,255]}else{[10,20,30,255]};assert_eq!(*pixel,expected);}
+        println!("{backend:?}: dirty rectangle preserves surrounding initialized pixels");return Ok(());
+    }
     if std::env::args().any(|arg|arg=="--packed") {
         let extent=Extent2d::new(9,7)?;let source_format=TextureFormat::Rgba32Float;let packed_format=TextureFormat::Rg11b10Float;
         let source=device.create_texture(TextureDescriptor::new(extent,source_format,1,1,TextureUsage::STORAGE|TextureUsage::COPY_DESTINATION)?)?;

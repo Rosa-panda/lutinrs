@@ -94,6 +94,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut readback = [0u8; 48];
     device.read_buffer(&computed, 0, &mut readback)?;
     assert!(readback.as_chunks::<4>().0.iter().all(|word| f32::from_ne_bytes(*word) == 1.0));
+    if std::env::args().any(|arg|arg=="--stream-slice") {
+        use lutinrs_gpu::native_device::NativeBufferComputeSlicePass;
+        use lutinrs_gpu::shader::Float2;
+        let arena=device.create_buffer(BufferDescriptor::new(768,BufferUsage::STORAGE|BufferUsage::COPY_SOURCE|BufferUsage::COPY_DESTINATION)?)?;
+        let heights:Vec<_>=[2.0f32,3.0,4.0].into_iter().flat_map(f32::to_ne_bytes).collect();let uv:Vec<_>=[0.25f32,0.5,0.5,0.75,0.75,1.0].into_iter().flat_map(f32::to_ne_bytes).collect();
+        device.write_buffer(&arena,0,&heights)?;device.write_buffer(&arena,256,&uv)?;
+        let mut graph=Graph::new()?;let height=graph.input::<Float>(0)?;let uv=graph.input::<Float2>(1)?;let x=graph.extract(uv,0)?;let y=graph.extract(uv,1)?;let alpha=graph.constant::<Float>(&[1.0])?;let output=graph.vec4(x,y,height,alpha)?;
+        let pipeline=device.create_compute_pipeline(&graph.compute_stream_zip(output,64)?)?;
+        device.execute_buffer_compute_slice_passes(&[NativeBufferComputeSlicePass{pipeline:&pipeline,source:(&arena,0),second:Some((&arena,256)),destination:(&arena,512),elements:3}])?;
+        let mut result=[0;48];device.read_buffer(&arena,512,&mut result)?;
+        let values:Vec<_>=result.as_chunks::<4>().0.iter().map(|word|f32::from_ne_bytes(*word)).collect();assert_eq!(values,[0.25,0.5,2.0,1.0,0.5,0.75,3.0,1.0,0.75,1.0,4.0,1.0]);
+    }
     if std::env::args().any(|arg| arg == "--compute-sequence") {
         use lutinrs_gpu::native_device::NativeBufferComputePass;
         let intermediate=device.create_buffer(BufferDescriptor::new(48,BufferUsage::STORAGE)?)?;
