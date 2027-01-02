@@ -97,6 +97,16 @@ impl Derivative {
     fn metal(self) -> &'static str { match self { Self::X => "dfdx", Self::Y => "dfdy", Self::Width => "fwidth" } }
 }
 
+/// Scalar comparison used to select an already evaluated shader value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScalarComparison { Less, LessEqual, Equal, NotEqual, Greater, GreaterEqual }
+impl ScalarComparison {
+    const fn spirv(self) -> u16 { match self { Self::Less => 184, Self::LessEqual => 188,
+        Self::Equal => 180, Self::NotEqual => 183, Self::Greater => 186, Self::GreaterEqual => 190 } }
+    const fn metal(self) -> &'static str { match self { Self::Less => "<", Self::LessEqual => "<=",
+        Self::Equal => "==", Self::NotEqual => "!=", Self::Greater => ">", Self::GreaterEqual => ">=" } }
+}
+
 #[derive(Clone, Copy)]
 enum ArrayLayer { Fixed(u32), Bounded { index: usize, count: u32 } }
 
@@ -104,6 +114,7 @@ enum ArrayLayer { Fixed(u32), Bounded { index: usize, count: u32 } }
 enum Op {
     Constant([f32; 4]), Input(u8), Binary(Binary, usize, usize), Scale(usize, usize),
     Dot(usize, usize), Normalize(usize), Cross(usize, usize), Reflect(usize, usize),
+    Select(ScalarComparison, usize, usize, usize, usize),
     Clamp(usize, usize, usize), Mix(usize, usize, usize), Pow(usize, usize),
     MathUnary(MathUnary, usize), MathBinary(MathBinary, usize, usize), SmoothStep(usize, usize, usize),
     Length(usize), Refract(usize, usize, usize), Derivative(Derivative, usize), Compose2(usize, usize), Compose3(usize, usize, usize),
@@ -593,6 +604,12 @@ impl Graph {
     pub fn reflect<T: Vector>(&mut self, incident: Expr<T>, normal: Expr<T>) -> Result<Expr<T>, GpuError> {
         self.push(Op::Reflect(self.get(incident)?, self.get(normal)?))
     }
+    /// Select one already evaluated scalar or vector using two scalar inputs.
+    /// This is value selection, not control flow: both value expressions are evaluated.
+    pub fn select<T: Value>(&mut self, comparison: ScalarComparison, a: Expr<Float>, b: Expr<Float>, when_true: Expr<T>, when_false: Expr<T>) -> Result<Expr<T>, GpuError> {
+        self.push(Op::Select(comparison, self.get(a)?, self.get(b)?, self.get(when_true)?, self.get(when_false)?))
+    }
+
     pub fn clamp<T: Value>(&mut self, value: Expr<T>, low: Expr<T>, high: Expr<T>) -> Result<Expr<T>, GpuError> {
         self.push(Op::Clamp(self.get(value)?, self.get(low)?, self.get(high)?))
     }
@@ -833,6 +850,7 @@ impl Graph {
                 Op::Normalize(a) => { let _ = write!(source, "normalize(n{a})"); }
                 Op::Cross(a, b) => { let _ = write!(source, "cross(n{a}, n{b})"); }
                 Op::Reflect(a, b) => { let _ = write!(source, "reflect(n{a}, n{b})"); }
+                Op::Select(comparison, a, b, yes, no) => { let _ = write!(source, "(n{a} {} n{b}) ? n{yes} : n{no}", comparison.metal()); }
                 Op::Clamp(a, b, c) => { let _ = write!(source, "clamp(n{a}, n{b}, n{c})"); }
                 Op::Mix(a, b, c) => { let _ = write!(source, "mix(n{a}, n{b}, n{c})"); }
                 Op::Pow(a, b) => { let _ = write!(source, "pow(n{a}, n{b})"); }
@@ -956,6 +974,7 @@ impl Graph {
         inst(&mut globals, 21, &[UINT, 32, 0]);
         inst(&mut globals, 23, &[8, UINT, 3]);
         inst(&mut globals, 20, &[BOOL]);
+        let bool_types = selection_types(&self.nodes, &mut globals, BOOL, &mut alloc);
         inst(&mut globals, 32, &[10, 1, 8]);
         inst(&mut globals, 59, &[10, GID, 1]);
         inst(&mut globals, 29, &[12, 4]); // runtime vec4 array
@@ -993,6 +1012,20 @@ impl Graph {
                 Op::Normalize(a) => inst(&mut body, 12, &[ty, value, EXT, 69, id(a)]),
                 Op::Cross(a, b) => inst(&mut body, 12, &[ty, value, EXT, 68, id(a), id(b)]),
                 Op::Reflect(a, b) => inst(&mut body, 12, &[ty, value, EXT, 71, id(a), id(b)]),
+                Op::Select(comparison, a, b, yes, no) => {
+                    let condition = alloc();
+                    inst(&mut body, comparison.spirv(), &[bool_types[0], condition, id(a), id(b)]);
+                    // SPIR-V 1.0 vector OpSelect requires a per-component bool vector.
+                    let condition = if node.kind.lanes() == 1 { condition } else {
+                        let vector = alloc();
+                        let mut operands = [condition; 6];
+                        operands[0] = bool_types[node.kind.lanes() - 1];
+                        operands[1] = vector;
+                        inst(&mut body, 80, &operands[..2 + node.kind.lanes()]);
+                        vector
+                    };
+                    inst(&mut body, 169, &[ty, value, condition, id(yes), id(no)]);
+                }
                 Op::Clamp(a, b, c) => inst(&mut body, 12, &[ty, value, EXT, 43, id(a), id(b), id(c)]),
                 Op::Mix(a, b, c) => inst(&mut body, 12, &[ty, value, EXT, 46, id(a), id(b), id(c)]),
                 Op::Pow(a, b) => inst(&mut body, 12, &[ty, value, EXT, 26, id(a), id(b)]),
@@ -1087,10 +1120,15 @@ impl Graph {
         let point_ids = if matches!(output, StageOutput::Vertex { point_size_one: true, .. }) { Some((alloc(), alloc(), alloc())) } else { None };
         let cutout_ids = if matches!(output, StageOutput::FragmentCutout(..)) { Some((alloc(), alloc(), alloc(), alloc(), alloc())) } else { None };
         let dynamic_array = self.nodes.iter().any(|node| matches!(node.op, Op::ArraySample { layer: ArrayLayer::Bounded { .. }, .. }));
-        let array_boolean = if dynamic_array { Some(cutout_ids.map_or_else(&mut alloc, |ids| ids.0)) } else { None };
+        let selection = self.nodes.iter().any(|node| matches!(node.op, Op::Select(..)));
+        let boolean = if dynamic_array || selection { Some(cutout_ids.map_or_else(&mut alloc, |ids| ids.0)) } else { cutout_ids.map(|ids| ids.0) };
+        let array_boolean = if dynamic_array { boolean } else { None };
         let mut resource_vars = [0u32; MAX_INPUTS];
 
-        if let Some(boolean) = array_boolean.or_else(|| cutout_ids.map(|ids| ids.0)) { inst(&mut globals, 20, &[boolean]); }
+        let bool_types = if let Some(boolean) = boolean {
+            inst(&mut globals, 20, &[boolean]);
+            selection_types(&self.nodes, &mut globals, boolean, &mut alloc)
+        } else { [0; 4] };
         inst(&mut globals, 22, &[1, 32]);
         for lanes in 2..=4 { inst(&mut globals, 23, &[lanes, 1, lanes]); }
         inst(&mut globals, 19, &[5]);
@@ -1286,6 +1324,20 @@ impl Graph {
                 Op::Normalize(a) => inst(&mut body, 12, &[ty, value, EXT, 69, id(a)]),
                 Op::Cross(a, b) => inst(&mut body, 12, &[ty, value, EXT, 68, id(a), id(b)]),
                 Op::Reflect(a, b) => inst(&mut body, 12, &[ty, value, EXT, 71, id(a), id(b)]),
+                Op::Select(comparison, a, b, yes, no) => {
+                    let condition = alloc();
+                    inst(&mut body, comparison.spirv(), &[bool_types[0], condition, id(a), id(b)]);
+                    // SPIR-V 1.0 vector OpSelect requires a per-component bool vector.
+                    let condition = if node.kind.lanes() == 1 { condition } else {
+                        let vector = alloc();
+                        let mut operands = [condition; 6];
+                        operands[0] = bool_types[node.kind.lanes() - 1];
+                        operands[1] = vector;
+                        inst(&mut body, 80, &operands[..2 + node.kind.lanes()]);
+                        vector
+                    };
+                    inst(&mut body, 169, &[ty, value, condition, id(yes), id(no)]);
+                }
                 Op::Clamp(a, b, c) => inst(&mut body, 12, &[ty, value, EXT, 43, id(a), id(b), id(c)]),
                 Op::Mix(a, b, c) => inst(&mut body, 12, &[ty, value, EXT, 46, id(a), id(b), id(c)]),
                 Op::Pow(a, b) => inst(&mut body, 12, &[ty, value, EXT, 26, id(a), id(b)]),
@@ -1447,6 +1499,20 @@ impl Graph {
         inst(&mut words, 56, &[]);
         words
     }
+}
+
+fn selection_types(nodes: &[Node], globals: &mut Vec<u32>, boolean: u32, mut alloc: impl FnMut() -> u32) -> [u32; 4] {
+    let mut types = [boolean, 0, 0, 0];
+    for node in nodes {
+        if matches!(node.op, Op::Select(..)) && node.kind.lanes() > 1 {
+            let index = node.kind.lanes() - 1;
+            if types[index] == 0 {
+                types[index] = alloc();
+                inst(globals, 23, &[types[index], boolean, node.kind.lanes() as u32]);
+            }
+        }
+    }
+    types
 }
 
 fn inst(words: &mut Vec<u32>, opcode: u16, operands: &[u32]) {

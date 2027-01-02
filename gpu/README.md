@@ -343,3 +343,5 @@ The single-mip 1D shaped texture can also be consumed by `texture1d` / `sample_l
 Single-mip 1D arrays can now be declared with `texture1d_array` and sampled using `sample_line_array` or `sample_line_array_dynamic` (fixed or bounded dynamic layer; fragment stage). Native view bindings validate the shape, initialized layer range and one mip. Metal identity/full view only; subset views remain pending.
 
 Run the two-target consumer example with `--msaa` to exercise paired resolves on a supported adapter; the default still exercises the single-sample pass. This new path has not been device-validated in the cloud.
+
+The typed graph also supports scalar comparisons and value selection through `Graph::select`; generated SPIR-V 1.0 explicitly splats a scalar boolean when selecting vectors. Both alternatives are evaluated before selection.
