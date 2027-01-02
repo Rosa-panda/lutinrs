@@ -799,3 +799,5 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 Array-layer texture descriptors: DataArrayTexture and CompressedArrayTexture expose `add_layer_update`, `clear_layer_updates`, and `pending_layer_updates`; uploading them is renderer-stage work.
 
 Encoded image loader: `lutinrs_three::EncodedImageLoader`, `lutinrs_three::EncodedImageFormat` — [src/encoded_image.rs](src/encoded_image.rs). Dimension-inferred native bitmap, image texture, data texture, and six explicit cube faces; PNG/JPEG/TGA/HDR/EXR subset limits remain.
+
+`lutinrs_three::MaterialCreator` — [src/mtl.rs](src/mtl.rs), named lazy immutable material cache, preload, authored indices and ordered-array contracts; MTLLoader::parse_creator supplies it using explicit resources.

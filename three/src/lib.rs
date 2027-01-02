@@ -124,7 +124,7 @@ pub use parametric::{ParametricGeometry,ParametricOptions,ParametricFunctions,Pa
 pub use hull::{ConvexHull,ConvexGeometry,HullFace};
 pub use surface_sampler::{MeshSurfaceSampler,SurfaceSample};
 pub use geometry_utils::{TangentSpaceGenerator,AngleWeightedTangentSpace,compute_tangent_space_with,compute_corner_tangents,compute_mikk_tspace_tangents,InterleavedAttributes,interleave_attributes,deinterleave_attribute,deinterleave_geometry,compute_morphed_attributes,to_creased_normals,GeometryMergeGroups,TriangleDrawMode,merge_attributes,merge_geometries,merge_geometry_data,deep_clone_attribute,remap_attribute,estimate_bytes_used,merge_vertices,merge_groups,to_triangles_draw_mode};
-pub use mtl::{MTLLoader,MtlDocument,MtlMaterial,MtlMap,MtlMapKind,MtlOptions,MtlError};
+pub use mtl::{MTLLoader,MaterialCreator,MtlDocument,MtlMaterial,MtlMap,MtlMapKind,MtlOptions,MtlError};
 pub use pcd::{PCDLoader,PcdData,PcdError,PcdEncoding};
 pub use lut::{LUTCubeLoader,LUT3dlLoader,LUTImageLoader,Lut3D,LutStorage};
 pub use ktx::{KTXLoader,KTX2Loader,KTX2Exporter,Ktx2Data,Ktx2Supercompression,KtxData,KtxError,KtxFormat,KtxKind,KtxLevel};

@@ -160,3 +160,102 @@ impl Loader for MTLLoader{
     type Output=MtlDocument;
     fn parse(&self,bytes:&[u8])->Result<Self::Output,LoaderError>{MTLLoader::parse(self,bytes).map_err(|e|match e{MtlError::TooLarge=>LoaderError::Limit,MtlError::Unsupported{line}=>LoaderError::Unsupported{line},MtlError::Invalid{line}=>LoaderError::Malformed{line},_=>LoaderError::Malformed{line:0}})}
 }
+
+/// Native counterpart of r188 MTLLoader.MaterialCreator, with explicitly
+/// owned authoring records and caller-provided texture resources. Creation
+/// is lazy, stable by name, and returns shared immutable materials. No file
+/// lookup, URL resolution, hidden global cache, or renderer work.
+#[derive(Clone, Debug)]
+pub struct MaterialCreator {
+    document: MtlDocument,
+    textures: BTreeMap<String, Arc<Texture>>,
+    indices: BTreeMap<String, usize>,
+    cache: BTreeMap<String, Arc<MeshStandardMaterial>>,
+}
+impl MaterialCreator {
+    pub fn new(
+        document: MtlDocument,
+        textures: BTreeMap<String, Arc<Texture>>,
+    ) -> Result<Self, MtlError> {
+        if document.materials.len() > MAX_MATERIALS || textures.len() > MAX_MATERIALS {
+            return Err(MtlError::TooLarge);
+        }
+        if document.order.len() != document.materials.len() {
+            return Err(MtlError::Invalid { line: 0 });
+        }
+        let mut indices = BTreeMap::new();
+        for (index, name) in document.order.iter().enumerate() {
+            if name.is_empty() || name.len() > MAX_NAME
+                || !document.materials.contains_key(name)
+                || indices.insert(name.clone(), index).is_some()
+            {
+                return Err(MtlError::Invalid { line: 0 });
+            }
+        }
+        if textures.keys().any(|name| name.is_empty() || name.len() > MAX_NAME) {
+            return Err(MtlError::Invalid { line: 0 });
+        }
+        Ok(Self { document, textures, indices, cache: BTreeMap::new() })
+    }
+
+    pub fn document(&self) -> &MtlDocument {
+        &self.document
+    }
+
+    /// Return the same Arc for repeated queries until cache clearing.
+    pub fn create(&mut self, name: &str) -> Result<Arc<MeshStandardMaterial>, MtlError> {
+        if let Some(material) = self.cache.get(name) {
+            return Ok(Arc::clone(material));
+        }
+        let material = Arc::new(self.document.build_material(name, &self.textures)?);
+        self.cache.insert(name.to_owned(), Arc::clone(&material));
+        Ok(material)
+    }
+
+    /// Build all named materials. Failed builds do not replace the existing
+    /// cache; the temporary map is bounded by the validated document.
+    pub fn preload(&mut self) -> Result<&mut Self, MtlError> {
+        let mut next = self.cache.clone();
+        for name in &self.document.order {
+            if !next.contains_key(name) {
+                let material = Arc::new(self.document.build_material(name, &self.textures)?);
+                next.insert(name.clone(), material);
+            }
+        }
+        self.cache = next;
+        Ok(self)
+    }
+
+    pub fn get_index(&self, name: &str) -> Option<usize> {
+        self.indices.get(name).copied()
+    }
+
+    /// Material array in authored newmtl order, not map key order.
+    pub fn get_as_array(&mut self) -> Result<Vec<Arc<MeshStandardMaterial>>, MtlError> {
+        self.preload()?;
+        self.document.order.iter().map(|name| {
+            self.cache.get(name).cloned()
+                .ok_or_else(|| MtlError::MissingMaterial(name.clone()))
+        }).collect()
+    }
+
+    /// Return the already-parsed map transform and opaque resource name.
+    pub fn get_texture_params(&self, name: &str, kind: MtlMapKind) -> Option<&MtlMap> {
+        self.document.materials.get(name)?.maps.get(&kind)
+    }
+
+    pub fn clear_cache(&mut self) -> &mut Self {
+        self.cache.clear();
+        self
+    }
+}
+
+impl MTLLoader {
+    pub fn parse_creator(
+        &self,
+        bytes: &[u8],
+        textures: BTreeMap<String, Arc<Texture>>,
+    ) -> Result<MaterialCreator, MtlError> {
+        MaterialCreator::new(self.parse(bytes)?, textures)
+    }
+}
