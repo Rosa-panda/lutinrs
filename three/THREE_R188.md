@@ -173,3 +173,7 @@ CPU PBR now admits sheen, sheen color and sheen roughness maps (RGB / alpha resp
 ### Typed CPU mesh UV/color channels
 
 The fitted and explicit-camera CPU paths read typed static material groups/ranges directly. UV0–3 are interpolated independently through triangle clipping and projection; texture sampling selects each map's authored channel; geometric normal-map tangent basis is derived independently per used UV channel. COLOR_0 VEC4 alpha is interpolated when vertex colors are enabled and participates in existing material alpha-test/blending. Original typed vertices/indices remain unchanged; shader/custom attributes, authored tangent interpolation and morph preview are not implemented. This no longer requires the older `to_group` legacy adapter for rasterization. Source-only, awaiting local verification.
+
+### Direct typed ray queries
+
+Raycaster now reads typed static positions, normals, UV0 and UV1 directly with material group/draw range identity; `Intersection` retains original face index and authored primitive group index. It does not clone or sample material textures, so independent UV channel textures no longer break a static geometric pick. Morph target deformation remains unsupported. Source-only, not cloud tested.

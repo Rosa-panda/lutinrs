@@ -117,7 +117,7 @@ impl Scene{
 #[derive(Clone,Debug,PartialEq)]
 pub struct Intersection{
     pub distance_to_ray:Option<f32>,
-    pub distance:f32,pub point:Vector3,pub normal:Vector3,pub uv:Option<Vector2>,
+    pub distance:f32,pub point:Vector3,pub normal:Vector3,pub uv:Option<Vector2>,pub uv1:Option<Vector2>,
     pub face_index:usize,pub object_name:String,pub path:NodePath,pub instance_id:Option<usize>,pub primitive_id:Option<usize>,
 }
 #[derive(Clone,Debug,PartialEq)]
@@ -172,8 +172,7 @@ impl Query<'_>{
             }
             Node::Additional(extra)=>match extra.as_ref(){
                 crate::AdditionalObject::TypedMesh(m) if self.caster.layers.test(o.layers)=>{
-                    let g=m.to_group().map_err(|_|RaycastError::UnsupportedFeature("typed mesh legacy raycast"))?;
-                    for (i,child) in g.children.iter().enumerate(){let start=self.hits.len();if let Node::Mesh(mesh)=child{self.mesh(&mesh.geometry,&mesh.material,world,&m.name,path,None)?;}for hit in &mut self.hits[start..]{hit.primitive_id=Some(i);}}
+                    self.typed_mesh(m,world,path)?;
                 }
                 crate::AdditionalObject::MultiMesh(m) if self.caster.layers.test(o.layers)=>{
                     for (i,p) in m.primitives.iter().enumerate(){let start=self.hits.len();self.mesh(&p.geometry,&p.material,world,&m.name,path,None)?;for hit in &mut self.hits[start..]{hit.primitive_id=Some(i);}}
@@ -209,7 +208,7 @@ impl Query<'_>{
     fn add_primitive_hit(&mut self,p:Vector3,t:f32,d:f32,name:&str,path:&NodePath,index:usize)->Result<(),RaycastError>{
         if t<self.caster.near||t>self.caster.far{return Ok(());}
         if self.hits.len()>=1_000_000{return Err(RaycastError::TooLarge);}
-        self.hits.push(Intersection{distance_to_ray:Some(d),distance:t,point:p,normal:Vector3::ZERO,uv:None,face_index:index,object_name:name.to_owned(),path:path.clone(),instance_id:None,primitive_id:None});Ok(())
+        self.hits.push(Intersection{distance_to_ray:Some(d),distance:t,point:p,normal:Vector3::ZERO,uv:None,uv1:None,face_index:index,object_name:name.to_owned(),path:path.clone(),instance_id:None,primitive_id:None});Ok(())
     }
     fn points(&mut self,points:&crate::Points,world:Matrix4,path:&NodePath)->Result<(),RaycastError>{
         points.geometry.validate().map_err(|_|RaycastError::InvalidRay)?;
@@ -251,6 +250,56 @@ impl Query<'_>{
         if self.hits.len()>start+1{self.hits[start..].sort_by(|a,b|a.distance.total_cmp(&b.distance));self.hits.truncate(start+1);}
         Ok(())
     }
+    fn typed_mesh(&mut self,m:&crate::TypedMesh,world:Matrix4,path:&NodePath)->Result<(),RaycastError>{
+        let data=&m.geometry;data.validate().map_err(|_|RaycastError::UnsupportedFeature("invalid typed attributes"))?;
+        if !data.morph_attributes.is_empty(){return Err(RaycastError::UnsupportedFeature("morph target raycast"));}
+        let n=data.vertex_count().map_err(|_|RaycastError::TooLarge)?;if n>1_000_000{return Err(RaycastError::TooLarge);}
+        let generated;let indices=if let Some(index)=&data.index{index.as_slice()}else{generated=(0..n as u32).collect::<Vec<_>>();generated.as_slice()};
+        let lo=data.draw_range.start;let hi=lo.checked_add(data.draw_range.count.unwrap_or(indices.len().saturating_sub(lo))).ok_or(RaycastError::TooLarge)?;
+        if hi>indices.len()||lo>hi||lo%3!=0||hi%3!=0{return Err(RaycastError::UnsupportedFeature("invalid triangle draw range"));}
+        let inv=world.inverted()?;let ray=Ray::new(inv.transform_point(self.caster.ray.origin)?,inv.transform_direction(self.caster.ray.direction));
+        let bounds=data.compute_bounding_box().map_err(|_|RaycastError::UnsupportedFeature("invalid typed bounds"))?;
+        if ray.intersect_box(bounds).is_none(){return Ok(());}
+        let normal_matrix=Matrix3::normal_matrix(world)?;
+        let default=[crate::GeometryGroup{start:0,count:indices.len(),material_index:0}];
+        let groups=if data.groups.is_empty(){&default[..]}else{data.groups.as_slice()};
+        fn tuple<const N:usize>(a:&crate::AttributeData,i:usize)->Result<[f32;N],RaycastError>{
+            if a.item_size()!=N{return Err(RaycastError::UnsupportedFeature("invalid typed attribute size"));}
+            let mut values=[0.0;N];for(c,v)in values.iter_mut().enumerate(){
+                *v=a.get_component(i,c).map_err(|_|RaycastError::UnsupportedFeature("typed attribute index"))? as f32;
+                if !v.is_finite(){return Err(RaycastError::Math(MathError::NonFinite));}
+            }Ok(values)
+        }
+        let position=data.attributes.get("position").ok_or(RaycastError::UnsupportedFeature("missing position"))?;
+        let normal=data.attributes.get("normal");
+        for (group_id,group) in groups.iter().enumerate(){
+            let start=lo.max(group.start);let end=hi.min(group.start.checked_add(group.count).ok_or(RaycastError::TooLarge)?);
+            if end<=start{continue;}if start%3!=0||end%3!=0{return Err(RaycastError::UnsupportedFeature("invalid triangle group"));}
+            self.triangles=self.triangles.checked_add((end-start)/3).filter(|&n|n<=2_000_000).ok_or(RaycastError::TooLarge)?;
+            let material=m.materials.get(group.material_index).ok_or(RaycastError::UnsupportedFeature("invalid material slot"))?;
+            let side=if material.double_sided{crate::MaterialSide::Double}else{material.options.side};
+            for (offset,tri) in indices[start..end].chunks_exact(3).enumerate(){
+                let [a,b,c]=[tri[0] as usize,tri[1] as usize,tri[2] as usize];
+                let p=|i|->Result<Vector3,RaycastError>{let [x,y,z]=tuple(position,i)?;Ok(Vector3::new(x,y,z))};
+                let triangle=Triangle::new(p(a)?,p(b)?,p(c)?);
+                let tested=if side==crate::MaterialSide::Back{Triangle::new(triangle.a,triangle.c,triangle.b)}else{triangle};
+                let Some(hit)=ray.intersect_triangle(tested,side!=crate::MaterialSide::Double)else{continue;};
+                let point=world.transform_point(hit)?;let distance=point.distance_to(self.caster.ray.origin);
+                if distance<self.caster.near||distance>self.caster.far{continue;}
+                let Some(bary)=triangle.barycentric(hit)else{continue;};
+                let weights=[bary.x,bary.y,bary.z];
+                let n=if let Some(normal)=normal{
+                    let mut n=Vector3::ZERO;for(i,w)in [a,b,c].into_iter().zip(weights){let [x,y,z]=tuple(normal,i)?;n=n+Vector3::new(x,y,z)*w;}n.normalized()
+                }else{triangle.normal()};
+                let interp=|name:&str|->Result<Option<Vector2>,RaycastError>{
+                    let Some(uv)=data.attributes.get(name)else{return Ok(None);};
+                    let mut val=Vector2::default();for(i,w)in [a,b,c].into_iter().zip(weights){let [x,y]=tuple(uv,i)?;val=val+Vector2::new(x,y)*w;}Ok(Some(val))
+                };
+                if self.hits.len()>=1_000_000{return Err(RaycastError::TooLarge);}
+                self.hits.push(Intersection{distance_to_ray:None,distance,point,normal:normal_matrix.transform_vector(n).normalized(),uv:interp("uv")?,uv1:interp("uv1")?,face_index:start/3+offset,object_name:m.name.clone(),path:path.clone(),instance_id:None,primitive_id:Some(group_id)});
+            }
+        }Ok(())
+    }
     fn mesh(&mut self,g:&BufferGeometry,material:&crate::MeshStandardMaterial,world:Matrix4,name:&str,path:&NodePath,instance_id:Option<usize>)->Result<(),RaycastError>{
         g.validate()?;
         let count=g.indices.len()/3;self.triangles=self.triangles.checked_add(count).ok_or(RaycastError::TooLarge)?;
@@ -272,7 +321,7 @@ impl Query<'_>{
                 let normal=normal_matrix.transform_vector(n).normalized();
                 let uv=(!g.uvs.is_empty()).then(||Vector2::new(g.uvs[a].x*bary.x+g.uvs[b].x*bary.y+g.uvs[c].x*bary.z,g.uvs[a].y*bary.x+g.uvs[b].y*bary.y+g.uvs[c].y*bary.z));
                 if self.hits.len()>=1_000_000{return Err(RaycastError::TooLarge);}
-                self.hits.push(Intersection{distance_to_ray:None,distance,point,normal,uv,face_index:face,object_name:name.to_owned(),path:path.clone(),instance_id,primitive_id:None});
+                self.hits.push(Intersection{distance_to_ray:None,distance,point,normal,uv,uv1:None,face_index:face,object_name:name.to_owned(),path:path.clone(),instance_id,primitive_id:None});
             }
         }
         Ok(())
