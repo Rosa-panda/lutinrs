@@ -741,6 +741,15 @@ impl PersistentDevice {
             #[cfg(any(target_os="windows",target_os="android"))] presentation:None,descriptor,layouts:Cell::new(layouts),color_framebuffer:RefCell::new(None),storage_view:RefCell::new(std::collections::BTreeMap::new()),context:Rc::clone(&self.0)}))
     }
 
+    pub(crate) fn owns_shaped_image(&self,image:&ShapedImage)->Result<bool,GpuError>{
+        self.0.active()?;Ok(Rc::ptr_eq(&self.0,&image.context))
+    }
+    pub(crate) fn discard_shaped_image_for_pool(&self,image:&Rc<ShapedImage>)->Result<bool,GpuError>{
+        if !self.owns_shaped_image(image)?{return Err(GpuError::InvalidDescriptor("cannot discard foreign shaped image"));}
+        if Rc::strong_count(image)!=1||image.image.is_none(){return Ok(false);}
+        for layout in &image.layouts{layout.set(UNDEFINED);}Ok(true)
+    }
+
     fn query_native_format_features(&self,format:i32)->Result<crate::native_device::NativeFormatFeatures,GpuError>{
         self.0.active()?;
         let query=direct_command!(&self.0.library,c"vkGetPhysicalDeviceFormatProperties","vkGetPhysicalDeviceFormatProperties",GetFormatProperties);

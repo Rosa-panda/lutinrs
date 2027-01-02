@@ -88,6 +88,19 @@ impl NativeImage {
     pub const fn descriptor(&self) -> crate::image::ImageDescriptor { self.descriptor }
 }
 
+/// Bounded cache of exact app-owned native shaped resources. Contents are
+/// discarded logically on exclusive return; the byte budget is logical.
+pub struct NativeImagePool{entries:Vec<(NativeImage,u64)>,maximum_entries:usize,maximum_logical_bytes:u64,cached_logical_bytes:u64}
+impl NativeImagePool{
+    pub fn new(maximum_entries:usize,maximum_logical_bytes:u64)->Result<Self,GpuError>{
+        if !(1..=128).contains(&maximum_entries)||maximum_logical_bytes==0||maximum_logical_bytes>512*1024*1024{return Err(GpuError::InvalidDescriptor("image pool requires bounded count and logical bytes"));}
+        Ok(Self{entries:Vec::new(),maximum_entries,maximum_logical_bytes,cached_logical_bytes:0})
+    }
+    pub fn cached_count(&self)->usize{self.entries.len()}
+    pub const fn cached_logical_bytes(&self)->u64{self.cached_logical_bytes}
+    pub fn clear(&mut self){self.entries.clear();self.cached_logical_bytes=0;}
+}
+
 /// Native descriptor report; no allocation is performed and free device memory
 /// or successful later creation is not guaranteed by this report.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -1706,6 +1719,46 @@ impl NativeDevice {
 
     /// Native 1D/2D/3D array or cube color allocation. The general Image
     /// descriptor vocabulary includes formats/usages not yet supported here.
+    fn owns_native_image(&self,image:&NativeImage)->Result<bool,GpuError>{
+        if self.backend!=image.backend{return Ok(false);}
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        {self.metal.owns_texture(&image.metal)}
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        {self.vulkan.owns_shaped_image(&image.vulkan)}
+        #[cfg(not(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows")))]
+        {Ok(false)}
+    }
+    /// Reuse an exact-descriptor native array/cube/volume etc. from this owner.
+    /// Every returned mip/layer is logically uninitialized.
+    pub fn acquire_pooled_image(&self,pool:&mut NativeImagePool,descriptor:crate::image::ImageDescriptor)->Result<NativeImage,GpuError>{
+        descriptor.validate_native_baseline()?;
+        for index in (0..pool.entries.len()).rev(){
+            if pool.entries[index].0.descriptor==descriptor&&self.owns_native_image(&pool.entries[index].0)?{
+                let (image,bytes)=pool.entries.remove(index);pool.cached_logical_bytes-=bytes;return Ok(image);
+            }
+        }
+        self.create_image(descriptor)
+    }
+    /// Consume an exclusive shaped resource and cache it; outstanding native
+    /// views/clones prevent reuse. A false result drops just this handle.
+    pub fn recycle_pooled_image(&self,pool:&mut NativeImagePool,image:NativeImage)->Result<bool,GpuError>{
+        if !self.owns_native_image(&image)?{return Err(GpuError::InvalidDescriptor("cannot recycle a foreign image"));}
+        let bytes=image.descriptor.logical_bytes()?;
+        if bytes>pool.maximum_logical_bytes||Rc::strong_count(&image.initialized)!=1{return Ok(false);}
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        let reusable=self.metal.discard_texture_for_pool(&image.metal)?;
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        let reusable=self.vulkan.discard_shaped_image_for_pool(&image.vulkan)?;
+        #[cfg(not(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows")))]
+        let reusable=false;
+        if !reusable{return Ok(false);}
+        for initialized in image.initialized.iter(){initialized.set(false);}
+        while pool.entries.len()>=pool.maximum_entries||pool.cached_logical_bytes+bytes>pool.maximum_logical_bytes{
+            let (_,removed)=pool.entries.remove(0);pool.cached_logical_bytes-=removed;
+        }
+        pool.entries.push((image,bytes));pool.cached_logical_bytes+=bytes;Ok(true)
+    }
+
     /// Report graphics format feature bits for an ordinary native 2D format.
     /// Vulkan reports optimal-tiling properties; Metal returns None rather
     /// than inventing unsupported per-format feature bits.
