@@ -201,15 +201,51 @@ impl Raycaster{
     /// Triangle/line/point/camera-sprite queries through owned transforms.
     pub fn intersect_scene(&self,scene:&Scene)->Result<Vec<Intersection>,RaycastError>{self.intersect_objects(&scene.children,true)}
     pub fn intersect_object(&self,node:&Node,recursive:bool)->Result<Vec<Intersection>,RaycastError>{self.intersect_objects(std::slice::from_ref(node),recursive)}
+    fn validate_ray(&self)->Result<(),RaycastError>{
+        if !self.ray.origin.is_finite()||!self.ray.direction.is_finite()||self.ray.direction==Vector3::ZERO||(self.ray.direction.length()-1.0).abs()>1e-4||!self.near.is_finite()||self.near<0.0||self.far.is_nan()||self.far<self.near{return Err(RaycastError::InvalidRay);}Ok(())
+    }
     pub fn intersect_objects(&self,nodes:&[Node],recursive:bool)->Result<Vec<Intersection>,RaycastError>{
-        if !self.ray.origin.is_finite()||!self.ray.direction.is_finite()||self.ray.direction==Vector3::ZERO||(self.ray.direction.length()-1.0).abs()>1e-4||!self.near.is_finite()||self.near<0.0||self.far.is_nan()||self.far<self.near{return Err(RaycastError::InvalidRay);}
+        self.validate_ray()?;
         let mut q=Query{caster:self,hits:Vec::new(),triangles:0,mesh_checks:0,geometry_work:0,recursive};
         for(i,node)in nodes.iter().enumerate(){q.visit(node,Matrix4::new(),&mut NodePath(vec![i]))?;}
-        q.hits.sort_by(|a,b|a.distance.total_cmp(&b.distance).then(a.path.cmp(&b.path)).then(a.instance_id.cmp(&b.instance_id)).then(a.primitive_id.cmp(&b.primitive_id)).then(a.face_index.cmp(&b.face_index)));Ok(q.hits)
+        Ok(q.into_sorted_hits())
+    }
+    /// Query a native typed instanced mesh directly, without expanding its
+    /// owned group or cloning the shared attribute arrays. Parent matrix is
+    /// the caller's full transform above the batch object. Zero-weight poses
+    /// reuse one prepared index/bounds view; nonzero morphs are baked one at
+    /// a time under the geometry work budget.
+    pub fn intersect_typed_instanced(&self,mesh:&crate::TypedInstancedMesh,parent:Matrix4)->Result<Vec<Intersection>,RaycastError>{
+        self.validate_ray()?;
+        if mesh.instances.len()>100_000||mesh.materials.is_empty()||mesh.materials.len()>4096{return Err(RaycastError::TooLarge);}
+        if self.visible_only&&!mesh.visible||!self.layers.test(mesh.layers){return Ok(Vec::new());}
+        let world=parent.multiplied(mesh.object.local_matrix()?);
+        let mut q=Query{caster:self,hits:Vec::new(),triangles:0,mesh_checks:0,geometry_work:0,recursive:false};
+        let mut rest=None;let targets=mesh.geometry.morph_target_count();let path=NodePath(vec![0]);
+        for (id,instance) in mesh.instances.iter().enumerate(){
+            if self.visible_only&&!instance.visible{continue;}
+            let transform=world.multiplied(instance.local_matrix()?);
+            let weights=mesh.morph_weights.get(&id);
+            if weights.is_some_and(|w|w.len()!=targets||w.iter().any(|v|!v.is_finite())){return Err(RaycastError::UnsupportedFeature("invalid instance morph weights"));}
+            if let Some(weights)=weights.filter(|w|w.iter().any(|v|*v!=0.0)){
+                q.charge_typed_geometry(&mesh.geometry)?;
+                let baked=mesh.geometry.bake_morphs(weights).map_err(|_|RaycastError::UnsupportedFeature("invalid instance morph pose"))?;
+                let prepared=q.prepare_typed_geometry(&baked)?;
+                q.intersect_typed_prepared(&prepared,&mesh.materials,transform,&mesh.name,&path,Some(id))?;
+            }else{
+                if rest.is_none(){rest=Some(q.prepare_typed_geometry(&mesh.geometry)?);}
+                q.intersect_typed_prepared(rest.as_ref().ok_or(RaycastError::InvalidRay)?,&mesh.materials,transform,&mesh.name,&path,Some(id))?;
+            }
+        }
+        Ok(q.into_sorted_hits())
     }
 }
+struct TypedRayGeometry<'a>{data:&'a crate::BufferGeometryData,indices:std::borrow::Cow<'a,[u32]>,lo:usize,hi:usize,bounds:Box3}
 struct Query<'a>{caster:&'a Raycaster,hits:Vec<Intersection>,triangles:usize,mesh_checks:usize,geometry_work:usize,recursive:bool}
 impl Query<'_>{
+    fn into_sorted_hits(mut self)->Vec<Intersection>{
+        self.hits.sort_by(|a,b|a.distance.total_cmp(&b.distance).then(a.path.cmp(&b.path)).then(a.instance_id.cmp(&b.instance_id)).then(a.primitive_id.cmp(&b.primitive_id)).then(a.face_index.cmp(&b.face_index)));self.hits
+    }
     fn visit(&mut self,node:&Node,parent:Matrix4,path:&mut NodePath)->Result<(),RaycastError>{
         if path.0.len()>128{return Err(RaycastError::TooLarge);}
         let o=node.object();if self.caster.visible_only&&!o.visible{return Ok(());}
@@ -313,15 +349,33 @@ impl Query<'_>{
     }
     fn typed_mesh(&mut self,m:&crate::TypedMesh,world:Matrix4,path:&NodePath)->Result<(),RaycastError>{
         let baked;
-        let data=if m.geometry.morph_attributes.is_empty(){&m.geometry}else{baked=m.baked_geometry().map_err(|_|RaycastError::UnsupportedFeature("invalid morph weights"))?;&baked};
+        let data=if m.geometry.morph_attributes.is_empty(){&m.geometry}else{self.charge_typed_geometry(&m.geometry)?;baked=m.baked_geometry().map_err(|_|RaycastError::UnsupportedFeature("invalid morph weights"))?;&baked};
+        let prepared=self.prepare_typed_geometry(data)?;
+        self.intersect_typed_prepared(&prepared,&m.materials,world,&m.name,path,None)
+    }
+    fn charge_typed_geometry(&mut self,data:&crate::BufferGeometryData)->Result<(),RaycastError>{
+        let mut cost=data.index.as_ref().map_or(0,Vec::len);
+        for a in data.attributes.values().chain(data.morph_attributes.values().flatten()){
+            cost=cost.checked_add(a.count().checked_mul(a.item_size()).ok_or(RaycastError::TooLarge)?).ok_or(RaycastError::TooLarge)?;
+        }
+        self.geometry_work=self.geometry_work.checked_add(cost).filter(|&n|n<=32_000_000).ok_or(RaycastError::TooLarge)?;Ok(())
+    }
+    fn prepare_typed_geometry<'g>(&mut self,data:&'g crate::BufferGeometryData)->Result<TypedRayGeometry<'g>,RaycastError>{
+        self.charge_typed_geometry(data)?;
         data.validate().map_err(|_|RaycastError::UnsupportedFeature("invalid typed attributes"))?;
         let n=data.vertex_count().map_err(|_|RaycastError::TooLarge)?;if n>1_000_000{return Err(RaycastError::TooLarge);}
-        let generated;let indices=if let Some(index)=&data.index{index.as_slice()}else{generated=(0..n as u32).collect::<Vec<_>>();generated.as_slice()};
+        let indices=if let Some(index)=&data.index{std::borrow::Cow::Borrowed(index.as_slice())}else{std::borrow::Cow::Owned((0..n as u32).collect::<Vec<_>>())};
         let lo=data.draw_range.start;let hi=lo.checked_add(data.draw_range.count.unwrap_or(indices.len().saturating_sub(lo))).ok_or(RaycastError::TooLarge)?;
         if hi>indices.len()||lo>hi||lo%3!=0||hi%3!=0{return Err(RaycastError::UnsupportedFeature("invalid triangle draw range"));}
-        let inv=world.inverted()?;let ray=Ray::new(inv.transform_point(self.caster.ray.origin)?,inv.transform_direction(self.caster.ray.direction));
         let bounds=data.compute_bounding_box().map_err(|_|RaycastError::UnsupportedFeature("invalid typed bounds"))?;
-        if ray.intersect_box(bounds).is_none(){return Ok(());}
+        Ok(TypedRayGeometry{data,indices,lo,hi,bounds})
+    }
+    fn intersect_typed_prepared(&mut self,prepared:&TypedRayGeometry<'_>,materials:&[crate::MeshStandardMaterial],world:Matrix4,name:&str,path:&NodePath,instance_id:Option<usize>)->Result<(),RaycastError>{
+        self.mesh_checks=self.mesh_checks.checked_add(1).filter(|&n|n<=1_000_000).ok_or(RaycastError::TooLarge)?;
+        let data=prepared.data;let indices=&prepared.indices;let lo=prepared.lo;let hi=prepared.hi;
+        let inv=world.inverted()?;
+        let ray=Ray::new(inv.transform_point(self.caster.ray.origin)?,inv.transform_direction(self.caster.ray.direction));
+        if ray.intersect_box(prepared.bounds).is_none(){return Ok(());}
         let normal_matrix=Matrix3::normal_matrix(world)?;
         let default=[crate::GeometryGroup{start:0,count:indices.len(),material_index:0}];
         let groups=if data.groups.is_empty(){&default[..]}else{data.groups.as_slice()};
@@ -338,7 +392,7 @@ impl Query<'_>{
             let start=lo.max(group.start);let end=hi.min(group.start.checked_add(group.count).ok_or(RaycastError::TooLarge)?);
             if end<=start{continue;}if start%3!=0||end%3!=0{return Err(RaycastError::UnsupportedFeature("invalid triangle group"));}
             self.triangles=self.triangles.checked_add((end-start)/3).filter(|&n|n<=2_000_000).ok_or(RaycastError::TooLarge)?;
-            let material=m.materials.get(group.material_index).ok_or(RaycastError::UnsupportedFeature("invalid material slot"))?;
+            let material=materials.get(group.material_index).ok_or(RaycastError::UnsupportedFeature("invalid material slot"))?;
             let side=if material.double_sided{crate::MaterialSide::Double}else{material.options.side};
             for (offset,tri) in indices[start..end].chunks_exact(3).enumerate(){
                 let [a,b,c]=[tri[0] as usize,tri[1] as usize,tri[2] as usize];
@@ -358,7 +412,7 @@ impl Query<'_>{
                     let mut val=Vector2::default();for(i,w)in [a,b,c].into_iter().zip(weights){let [x,y]=tuple(uv,i)?;val=val+Vector2::new(x,y)*w;}Ok(Some(val))
                 };
                 if self.hits.len()>=1_000_000{return Err(RaycastError::TooLarge);}
-                self.hits.push(Intersection{distance_to_ray:None,distance,point,normal:normal_matrix.transform_vector(n).normalized(),uv:interp("uv")?,uv1:interp("uv1")?,face_index:start/3+offset,object_name:m.name.clone(),path:path.clone(),instance_id:None,primitive_id:Some(group_id)});
+                self.hits.push(Intersection{distance_to_ray:None,distance,point,normal:normal_matrix.transform_vector(n).normalized(),uv:interp("uv")?,uv1:interp("uv1")?,face_index:start/3+offset,object_name:name.to_owned(),path:path.clone(),instance_id,primitive_id:Some(group_id)});
             }
         }Ok(())
     }
