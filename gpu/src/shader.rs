@@ -1665,7 +1665,7 @@ impl Graph {
                     if node.kind.lanes() > 1 { source.push(')'); }
                 }
                 Op::Input(location) => {
-                    if image { if location == 1 { source.push_str("second.read(gid)"); } else { source.push_str("source.read(gid)"); } match node.kind {ValueKind::Scalar=>source.push_str(".x"),ValueKind::Vec2=>source.push_str(".xy"),ValueKind::Vec3=>source.push_str(".xyz"),_=>{}} }
+                    if image { if location == 1 { source.push_str("second.read(second_gid)"); } else { source.push_str("source.read(src_gid)"); } match node.kind {ValueKind::Scalar=>source.push_str(".x"),ValueKind::Vec2=>source.push_str(".xy"),ValueKind::Vec3=>source.push_str(".xyz"),_=>{}} }
                     else if compute { if location == 1 { source.push_str("second[gid]"); } else { source.push_str("source[gid]"); } }
                     else { let _ = write!(source, "input.i{location}"); }
                 }
@@ -2026,10 +2026,10 @@ impl Graph {
             return Err(GpuError::InvalidDescriptor("image map requires specified typed color inputs, no external bindings or derivatives"));
         }
         let mut metal = String::from("#include <metal_stdlib>\nusing namespace metal;\n");
-        metal.push_str("kernel void gpu_compute(texture2d<float, access::read> source [[texture(0)]], texture2d<float, access::write> destination [[texture(1)]], ");
+        metal.push_str("struct Bounds {uint4 origins;uint4 extra;};\nkernel void gpu_compute(texture2d<float, access::read> source [[texture(0)]], texture2d<float, access::write> destination [[texture(1)]], ");
         if source_count == 2 { metal.push_str("texture2d<float, access::read> second [[texture(2)]], "); }
-        metal.push_str("constant uint4& bounds [[buffer(0)]], uint2 local [[thread_position_in_grid]]) {\n  if (local.x >= bounds.z || local.y >= bounds.w) return;\n  uint2 gid = local + bounds.xy;\n  if (gid.x >= source.get_width() || gid.y >= source.get_height() || gid.x >= destination.get_width() || gid.y >= destination.get_height()) return;\n");
-        if source_count == 2 { metal.push_str("  if (gid.x >= second.get_width() || gid.y >= second.get_height()) return;\n"); }
+        metal.push_str("constant Bounds& bounds [[buffer(0)]], uint2 local [[thread_position_in_grid]]) {\n  if (local.x >= bounds.extra.z || local.y >= bounds.extra.w) return;\n  uint2 src_gid = local + bounds.origins.xy;\n  uint2 gid = local + bounds.origins.zw;\n  if (src_gid.x >= source.get_width() || src_gid.y >= source.get_height() || gid.x >= destination.get_width() || gid.y >= destination.get_height()) return;\n");
+        if source_count == 2 { metal.push_str("  uint2 second_gid = local + bounds.extra.xy;\n  if (second_gid.x >= second.get_width() || second_gid.y >= second.get_height()) return;\n"); }
         self.emit_metal_nodes(&mut metal, false, true);
         if channels==1 {let _=writeln!(metal,"  float finite = isnan(n{output}) ? 0.0f : n{output};\n  destination.write(float4(clamp(finite, {min_literal}, {max_literal}), 0.0f, 0.0f, 0.0f), gid);\n}}");}
         else if channels==2 {let _=writeln!(metal,"  float2 finite = select(n{output}, float2(0.0f), isnan(n{output}));\n  destination.write(float4(clamp(finite, float2({min_literal}), float2({max_literal})), 0.0f, 0.0f), gid);\n}}");}
@@ -2052,10 +2052,10 @@ impl Graph {
         let mut alloc = || { let current = next; next += 1; current };
         let mut annotations = Vec::new(); let mut globals = Vec::new(); let mut body = Vec::new();
         let second = if zip { Some((alloc(), alloc(), alloc(), alloc(), alloc(), alloc(), alloc())) } else { None };
-        let region_vec=alloc();let region_block=alloc();let region_ptr=alloc();let region_value_ptr=alloc();let region_var=alloc();let region_zero=alloc();let region_loaded_ptr=alloc();let region=alloc();let local=alloc();let origin=alloc();let region_size=alloc();let local_valid=alloc();let region_valid=alloc();let region_and=alloc();
+        let region_vec=alloc();let region_block=alloc();let region_ptr=alloc();let region_value_ptr=alloc();let region_var=alloc();let region_zero=alloc();let region_one=alloc();let region_loaded_ptr=alloc();let second_loaded_ptr=alloc();let region=alloc();let extra=alloc();let local=alloc();let origin=alloc();let destination_origin=alloc();let second_origin=alloc();let source_coord=alloc();let second_coord=alloc();let region_size=alloc();let local_valid=alloc();let region_valid=alloc();let region_and=alloc();
         let (dest_image_type,dest_image_ptr)=if image_formats[0]==image_formats[1] { (IMAGE,IMAGE_PTR) } else { (alloc(),alloc()) };
         let (second_image_type,second_image_ptr)=match second_format { None=>(IMAGE,IMAGE_PTR),Some(format) if format==image_formats[0]=>(IMAGE,IMAGE_PTR),Some(format) if format==image_formats[1]=>(dest_image_type,dest_image_ptr),Some(_)=>(alloc(),alloc()) };
-        inst(&mut annotations,71,&[region_block,2]);inst(&mut annotations,72,&[region_block,0,35,0]);
+        inst(&mut annotations,71,&[region_block,2]);inst(&mut annotations,72,&[region_block,0,35,0]);inst(&mut annotations,72,&[region_block,1,35,16]);
         inst(&mut annotations,71,&[region_var,34,0]);inst(&mut annotations,71,&[region_var,33,if zip{3}else{2}]);
         inst(&mut annotations, 71, &[GID, 11, 28]);
         for (binding, variable) in [SRC, DST].into_iter().enumerate() {
@@ -2085,7 +2085,7 @@ impl Graph {
         if bool_types[3] == 0 { bool_types[3] = alloc(); inst(&mut globals, 23, &[bool_types[3], BOOL, 4]); }
         if channels==3 && bool_types[2]==0 { bool_types[2]=alloc();inst(&mut globals,23,&[bool_types[2],BOOL,3]); }
         inst(&mut globals, 32, &[10, 1, 8]); inst(&mut globals, 59, &[10, GID, 1]);
-        inst(&mut globals,23,&[region_vec,UINT,4]);inst(&mut globals,30,&[region_block,region_vec]);inst(&mut globals,32,&[region_ptr,2,region_block]);inst(&mut globals,32,&[region_value_ptr,2,region_vec]);inst(&mut globals,59,&[region_ptr,region_var,2]);inst(&mut globals,43,&[UINT,region_zero,0]);
+        inst(&mut globals,23,&[region_vec,UINT,4]);inst(&mut globals,30,&[region_block,region_vec,region_vec]);inst(&mut globals,32,&[region_ptr,2,region_block]);inst(&mut globals,32,&[region_value_ptr,2,region_vec]);inst(&mut globals,59,&[region_ptr,region_var,2]);inst(&mut globals,43,&[UINT,region_zero,0]);inst(&mut globals,43,&[UINT,region_one,1]);
         inst(&mut globals, 23, &[UINT2, UINT, 2]);
         inst(&mut globals, 25, &[IMAGE, 1, 1, 0, 0, 0, 2, image_formats[0]]); // exact source format
         inst(&mut globals, 32, &[IMAGE_PTR, 0, IMAGE]);
@@ -2131,24 +2131,25 @@ impl Graph {
         inst(&mut words, 61, &[8, GID_VALUE, GID]);
         inst(&mut words,79,&[UINT2,local,GID_VALUE,GID_VALUE,0,1]);
         inst(&mut words,65,&[region_value_ptr,region_loaded_ptr,region_var,region_zero]);inst(&mut words,61,&[region_vec,region,region_loaded_ptr]);
-        inst(&mut words,79,&[UINT2,origin,region,region,0,1]);inst(&mut words,79,&[UINT2,region_size,region,region,2,3]);
+        inst(&mut words,65,&[region_value_ptr,second_loaded_ptr,region_var,region_one]);inst(&mut words,61,&[region_vec,extra,second_loaded_ptr]);
+        inst(&mut words,79,&[UINT2,origin,region,region,0,1]);inst(&mut words,79,&[UINT2,destination_origin,region,region,2,3]);inst(&mut words,79,&[UINT2,second_origin,extra,extra,0,1]);inst(&mut words,79,&[UINT2,region_size,extra,extra,2,3]);
         inst(&mut words,176,&[BOOL2,local_valid,local,region_size]);inst(&mut words,155,&[BOOL,region_valid,local_valid]);
-        inst(&mut words,128,&[UINT2,COORD,local,origin]);
+        inst(&mut words,128,&[UINT2,source_coord,local,origin]);inst(&mut words,128,&[UINT2,COORD,local,destination_origin]);inst(&mut words,128,&[UINT2,second_coord,local,second_origin]);
         inst(&mut words, 61, &[IMAGE, SRC_IMAGE, SRC]); inst(&mut words, 61, &[dest_image_type, DST_IMAGE, DST]);
         inst(&mut words, 104, &[UINT2, SRC_SIZE, SRC_IMAGE]); inst(&mut words, 104, &[UINT2, DST_SIZE, DST_IMAGE]);
-        inst(&mut words, 176, &[BOOL2, SRC_WITHIN, COORD, SRC_SIZE]); inst(&mut words, 176, &[BOOL2, DST_WITHIN, COORD, DST_SIZE]);
+        inst(&mut words, 176, &[BOOL2, SRC_WITHIN, source_coord, SRC_SIZE]); inst(&mut words, 176, &[BOOL2, DST_WITHIN, COORD, DST_SIZE]);
         inst(&mut words, 155, &[BOOL, SRC_ALL, SRC_WITHIN]); inst(&mut words, 155, &[BOOL, DST_ALL, DST_WITHIN]);
         inst(&mut words, 167, &[BOOL, VALID, SRC_ALL, DST_ALL]);
         inst(&mut words,167,&[BOOL,region_and,VALID,region_valid]);
         let valid = if let Some((variable, image, size, within, all, combined, _)) = second {
             inst(&mut words, 61, &[second_image_type, image, variable]); inst(&mut words, 104, &[UINT2, size, image]);
-            inst(&mut words, 176, &[BOOL2, within, COORD, size]); inst(&mut words, 155, &[BOOL, all, within]);
+            inst(&mut words, 176, &[BOOL2, within, second_coord, size]); inst(&mut words, 155, &[BOOL, all, within]);
             inst(&mut words, 167, &[BOOL, combined, region_and, all]); combined
         } else { region_and };
         inst(&mut words, 247, &[MERGE, 0]);
         inst(&mut words, 250, &[valid, THEN, MERGE]); inst(&mut words, 248, &[THEN]);
-        inst(&mut words, 98, &[4, INPUT_COLOR, SRC_IMAGE, COORD]);
-        if let Some((_, image, _, _, _, _, color)) = second { inst(&mut words, 98, &[4, color, image, COORD]); }
+        inst(&mut words, 98, &[4, INPUT_COLOR, SRC_IMAGE, source_coord]);
+        if let Some((_, image, _, _, _, _, color)) = second { inst(&mut words, 98, &[4, color, image, second_coord]); }
         words.extend(body); inst(&mut words, 99, &[DST_IMAGE, COORD, written]);
         inst(&mut words, 249, &[MERGE]); inst(&mut words, 248, &[MERGE]);
         inst(&mut words, 253, &[]); inst(&mut words, 56, &[]);

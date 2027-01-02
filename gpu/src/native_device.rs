@@ -192,6 +192,11 @@ pub struct NativeImageComputePass<'a> {
 pub struct ImageComputeRect {pub x:u32,pub y:u32,pub extent:crate::Extent2d}
 #[derive(Clone,Copy)]
 pub struct NativeImageRegionComputePass<'a>{pub pass:NativeImageComputePass<'a>,pub rect:ImageComputeRect}
+/// Checked matching-size rectangle in each bound texture; work remains one local texel per invocation.
+#[derive(Clone,Copy)]
+pub struct ImageComputeMapping {pub source_origin:[u32;2],pub destination_origin:[u32;2],pub second_origin:Option<[u32;2]>,pub extent:crate::Extent2d}
+#[derive(Clone,Copy)]
+pub struct NativeImageMappedComputePass<'a>{pub pass:NativeImageComputePass<'a>,pub mapping:ImageComputeMapping}
 
 #[cfg(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows"))]
 pub(crate) struct PreparedImageComputePass<'a,P,T,B> {
@@ -881,7 +886,7 @@ impl NativeDevice {
         self.execute_image_compute_passes(&[NativeImageComputePass { pipeline,source,second,destination }])
     }
 
-    fn validate_image_compute_pass(&self,pass:NativeImageComputePass<'_>) -> Result<crate::Extent2d,GpuError> {
+    fn validate_image_compute_pass(&self,pass:NativeImageComputePass<'_>) -> Result<[crate::Extent2d;3],GpuError> {
         let NativeImageComputePass { pipeline,source,second,destination }=pass;
         let (source,source_mip)=source; let (destination,destination_mip)=destination;
         self.require_backend(pipeline.backend)?; self.require_backend(source.backend)?; self.require_backend(destination.backend)?;
@@ -889,14 +894,16 @@ impl NativeDevice {
             return Err(GpuError::InvalidDescriptor("image map requires distinct owned textures"));
         }
         let extent=source.descriptor.extent().mip(source_mip)?;
+        let dest_extent=destination.descriptor.extent().mip(destination_mip)?;
+        let second_extent=second.map(|(texture,level)|texture.descriptor.extent().mip(level)).transpose()?.unwrap_or(extent);
         for (texture,level,expected) in [(source,source_mip,pipeline.shader.source_format()),(destination,destination_mip,pipeline.shader.format())].into_iter().chain(second.map(|(texture,level)|(texture,level,pipeline.shader.second_format().unwrap_or(pipeline.shader.source_format())))) {
             self.require_backend(texture.backend)?;
             let descriptor=texture.descriptor;
-            if descriptor.format()!=expected || descriptor.samples()!=1 || level>=descriptor.mip_levels() || descriptor.extent().mip(level)?!=extent || !descriptor.usage().contains(TextureUsage::STORAGE) {
-                return Err(GpuError::InvalidDescriptor("image map requires matched mip extents and exact typed storage formats"));
+            if descriptor.format()!=expected || descriptor.samples()!=1 || level>=descriptor.mip_levels() || !descriptor.usage().contains(TextureUsage::STORAGE) {
+                return Err(GpuError::InvalidDescriptor("image map requires exact typed storage mip formats"));
             }
         }
-        Ok(extent)
+        Ok([extent,dest_extent,second_extent])
     }
 
     /// Execute 1..64 dependent ordinary image-map passes in one native
@@ -912,19 +919,33 @@ impl NativeDevice {
     /// consume earlier outputs. One submission with immutable per-rect uniforms.
     pub fn execute_image_compute_regions(&self,passes:&[NativeImageRegionComputePass<'_>])->Result<(),GpuError>{
         if passes.is_empty()||passes.len()>64{return Err(GpuError::InvalidDescriptor("image compute sequence requires 1..64 passes"));}
+        let mut mapped=Vec::with_capacity(passes.len());
+        for region in passes{
+            let extents=self.validate_image_compute_pass(region.pass)?;if extents[0]!=extents[1]||extents[0]!=extents[2]{return Err(GpuError::InvalidDescriptor("legacy image maps require matched mip extents"));}
+            let origin=[region.rect.x,region.rect.y];mapped.push(NativeImageMappedComputePass{pass:region.pass,mapping:ImageComputeMapping{source_origin:origin,destination_origin:origin,second_origin:region.pass.second.map(|_|origin),extent:region.rect.extent}});
+        }
+        self.execute_image_compute_mapped_regions(&mapped)
+    }
+    /// Same local rectangle with independently checked source/dest origins and
+    /// texture extents. No scaling, random indexing, or read-write aliasing.
+    pub fn execute_image_compute_mapped_regions(&self,passes:&[NativeImageMappedComputePass<'_>])->Result<(),GpuError>{
+        if passes.is_empty()||passes.len()>64{return Err(GpuError::InvalidDescriptor("image compute sequence requires 1..64 passes"));}
         let mut plans=Vec::with_capacity(passes.len());
         for region in passes{
-            let full=self.validate_image_compute_pass(region.pass)?;
-            let rect=region.rect;
-            if rect.x.checked_add(rect.extent.width()).is_none_or(|x|x>full.width()) || rect.y.checked_add(rect.extent.height()).is_none_or(|y|y>full.height()){return Err(GpuError::InvalidDescriptor("image compute rectangle outside mip"));}
-            let key=[rect.x,rect.y,rect.extent.width(),rect.extent.height()];let partial=rect.x!=0||rect.y!=0||rect.extent!=full;
-            plans.push((key,partial,region.pass.pipeline.shader.dispatch_groups(rect.extent)?));
+            let full=self.validate_image_compute_pass(region.pass)?;let mapping=region.mapping;
+            if mapping.second_origin.is_some()!=region.pass.second.is_some(){return Err(GpuError::InvalidDescriptor("mapped rectangle requires origin for each source"));}
+            for (origin,extent) in [mapping.source_origin,mapping.destination_origin,mapping.second_origin.unwrap_or([0;2])].into_iter().zip(full).take(2+usize::from(region.pass.second.is_some())){
+                if origin[0].checked_add(mapping.extent.width()).is_none_or(|x|x>extent.width()) || origin[1].checked_add(mapping.extent.height()).is_none_or(|y|y>extent.height()){return Err(GpuError::InvalidDescriptor("image compute rectangle outside mip"));}
+            }
+            let second=mapping.second_origin.unwrap_or([0;2]);let key=[mapping.source_origin[0],mapping.source_origin[1],mapping.destination_origin[0],mapping.destination_origin[1],second[0],second[1],mapping.extent.width(),mapping.extent.height()];
+            let partial=mapping.destination_origin!=[0;2]||mapping.extent!=full[1];
+            plans.push((key,partial,region.pass.pipeline.shader.dispatch_groups(mapping.extent)?));
         }
-        let descriptor=BufferDescriptor::new(16,BufferUsage::UNIFORM|BufferUsage::COPY_DESTINATION)?;
+        let descriptor=BufferDescriptor::new(32,BufferUsage::UNIFORM|BufferUsage::COPY_DESTINATION)?;
         let mut bounds=std::collections::BTreeMap::new();
         for &(key,_,_) in &plans {
             if let std::collections::btree_map::Entry::Vacant(entry)=bounds.entry(key){
-                let mut bytes=[0;16];for (chunk,value) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(key){chunk.copy_from_slice(&value.to_ne_bytes());}
+                let mut bytes=[0;32];for (chunk,value) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(key){chunk.copy_from_slice(&value.to_ne_bytes());}
                 entry.insert(self.compute_uniform_buffer(descriptor,&bytes)?);
             }
         }
@@ -967,7 +988,7 @@ impl NativeDevice {
     fn compute_uniform_buffer(&self,descriptor:BufferDescriptor,bytes:&[u8])->Result<Rc<NativeBuffer>,GpuError>{
         let mut cache = self.compute_count.borrow_mut();
         if let Some(buffer) = cache.as_ref() {
-            if Rc::strong_count(buffer) == 1 {
+            if Rc::strong_count(buffer)==1&&buffer.descriptor==descriptor {
                 self.write_buffer(buffer,0,bytes)?;
                 return Ok(Rc::clone(buffer));
             }

@@ -1849,7 +1849,7 @@ impl PersistentDevice {
         if let Some(second) = second { images.push(DescriptorImage { sampler: NULL_RESOURCE, view: second, layout: GENERAL }); }
         let mut writes: Vec<_> = (0..images.len()).map(|index| DescriptorWrite { s_type: 35, next: ptr::null(), set, binding: index as u32,
             array_element: 0, count: 1, ty: 3, image_info: (&images[index] as *const DescriptorImage).cast(), buffer_info: ptr::null(), texel_views: ptr::null() }).collect();
-        let region=DescriptorBuffer{buffer:bounds,offset:0,range:16};
+        let region=DescriptorBuffer{buffer:bounds,offset:0,range:32};
         writes.push(DescriptorWrite{s_type:35,next:ptr::null(),set,binding:images.len() as u32,array_element:0,count:1,ty:6,image_info:ptr::null(),buffer_info:&region,texel_views:ptr::null()});
         // SAFETY: exact fixed storage image and bounds uniform bindings with owners retained through completion.
         unsafe { update(device.as_ptr(), writes.len() as u32, writes.as_ptr(), 0, ptr::null()) };
@@ -1917,7 +1917,7 @@ impl PersistentDevice {
                 || pipeline.source_count!=1+u8::from(second.is_some()) || Rc::ptr_eq(source,destination) || second.is_some_and(|(texture,_)|Rc::ptr_eq(source,texture)||Rc::ptr_eq(destination,texture)) {
                 return Err(GpuError::InvalidDescriptor("image compute sequence pipeline/ownership/format mismatch"));
             }
-            self.check(pass.bounds,0,16)?;
+            self.check(pass.bounds,0,32)?;
             let mut barriers=Vec::with_capacity(3);
             barriers.push(transition(source,source_mip,false,true)?);
             if let Some((texture,level))=second {barriers.push(transition(texture,level,false,true)?);}

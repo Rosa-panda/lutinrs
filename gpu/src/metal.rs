@@ -1334,16 +1334,15 @@ mod native {
             let mut prepared=Vec::with_capacity(passes.len());
             for pass in passes {
                 self.same(pass.pipeline)?;self.same(pass.bounds)?;
-                if send!(pass.bounds.ptr(),c"length",usize)<16{return Err(GpuError::InvalidDescriptor("image bounds uniform too short"));}
+                if send!(pass.bounds.ptr(),c"length",usize)<32{return Err(GpuError::InvalidDescriptor("image bounds uniform too short"));}
                 let (source,source_descriptor,source_mip)=pass.source;
                 let (destination,destination_descriptor,destination_mip)=pass.destination;
                 let second=pass.second;
                 self.same(source)?;self.same(destination)?;
                 if let Some((second,_,_))=second { self.same(second)?; }
-                let extent=source_descriptor.extent().mip(source_mip)?;
                 for ((texture,descriptor,level),expected) in [((source,source_descriptor,source_mip),pass.formats[0]),((destination,destination_descriptor,destination_mip),pass.formats[1])].into_iter().chain(second.map(|entry|(entry,pass.formats[2]))) {
                     let expected=expected.ok_or(GpuError::InvalidDescriptor("missing declared storage image format"))?;
-                    if level>=descriptor.mip_levels() || descriptor.extent().mip(level)?!=extent || descriptor.format()!=expected || !descriptor.usage().contains(TextureUsage::STORAGE) || descriptor.samples()!=1 || send!(texture.ptr(),c"pixelFormat",usize)!=format(expected) {
+                    if level>=descriptor.mip_levels() || descriptor.format()!=expected || !descriptor.usage().contains(TextureUsage::STORAGE) || descriptor.samples()!=1 || send!(texture.ptr(),c"pixelFormat",usize)!=format(expected) {
                         return Err(GpuError::InvalidDescriptor("Metal exact storage mip descriptor mismatch"));
                     }
                 }
