@@ -289,3 +289,5 @@ pub use mesh_boolean::{boolean_closed_mesh,MeshBooleanOperation,MeshBooleanOptio
 
 mod mesh_boolean_typed;
 pub use mesh_boolean_typed::{boolean_closed_typed_mesh,TypedMeshBooleanResult};
+
+pub mod claude_assets;

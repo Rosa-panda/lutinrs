@@ -1,0 +1,19 @@
+//! Claude cloud slice of the remaining Three.js r188 static asset loaders
+//! and exporters (reference commit ef8cc6431ec0caea30aa9326dcf5d55d83f77391,
+//! `examples/jsm/loaders` and `examples/jsm/exporters`). Source-level
+//! replication only; testing and value comparison belong to local review.
+//! Ledger: `three/docs/r188/claude-assets.md`.
+pub mod archive;
+pub mod xml;
+pub mod pvr;
+pub mod pdb;
+pub mod gcode;
+pub mod vtk;
+pub mod nrrd;
+pub mod tds;
+pub mod amf;
+pub mod three_mf;
+pub mod lwo;
+pub mod usdz_exporter;
+pub mod ldraw;
+pub mod vrml;
