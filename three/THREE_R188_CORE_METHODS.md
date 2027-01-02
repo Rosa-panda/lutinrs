@@ -651,7 +651,7 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | computeLineDistances | `compute_line_distances` — partial, compare signature and semantics |
 | intersectsFrustum | `Scene::intersects_frustum_at` — partial; explicit native ownership / signature differences |
 | raycast | `Raycaster scene query` — partial; explicit native ownership / signature differences |
-| updateMorphTargets | Pending exact equivalent or additional source review |
+| updateMorphTargets | `TypedLine::update_morph_targets` — typed static authoring; explicit baked legacy view, animation/render later |
 
 ## LineLoop
 
@@ -695,7 +695,7 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | copy | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
 | intersectsFrustum | `Scene::intersects_frustum_at` — partial; explicit native ownership / signature differences |
 | raycast | `Raycaster scene query` — partial; explicit native ownership / signature differences |
-| updateMorphTargets | Pending exact equivalent or additional source review |
+| updateMorphTargets | `TypedPoints::update_morph_targets` — typed static authoring; explicit baked legacy view, animation/render later |
 
 ## Sprite
 

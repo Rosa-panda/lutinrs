@@ -13,7 +13,7 @@ impl Error for ObjectError{}
 #[derive(Clone,Debug,PartialEq)]
 pub struct LineObject{pub object:Object3D,pub geometry:LineGeometry,pub material:MeshStandardMaterial,pub line_distances:Vec<[f32;2]>}
 impl LineObject{
-    fn new(geometry:LineGeometry,material:MeshStandardMaterial,continuous:bool)->Result<Self,ObjectError>{
+    pub(crate) fn new(geometry:LineGeometry,material:MeshStandardMaterial,continuous:bool)->Result<Self,ObjectError>{
         geometry.validate()?;let mut out=Self{object:Object3D::new(),geometry,material,line_distances:Vec::new()};out.compute_line_distances(continuous)?;Ok(out)
     }
     #[doc(alias="computeLineDistances")]

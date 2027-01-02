@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 369,
+  "count": 373,
   "examples": [
     {
       "name": "model",
@@ -1888,7 +1888,7 @@
       "rust_path": "lutinrs_three::SeededRandom",
       "category": "math",
       "source_path": "src/lib.rs",
-      "source_line": 120,
+      "source_line": 122,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -3729,6 +3729,46 @@
       "category": "curve/path geometry",
       "source_path": "src/curve_records.rs",
       "source_line": 65,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "LineTopology",
+      "rust_path": "lutinrs_three::LineTopology",
+      "category": "scene objects",
+      "source_path": "src/morph_objects.rs",
+      "source_line": 7,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "StaticMorphState",
+      "rust_path": "lutinrs_three::StaticMorphState",
+      "category": "scene objects",
+      "source_path": "src/morph_objects.rs",
+      "source_line": 9,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TypedLine",
+      "rust_path": "lutinrs_three::TypedLine",
+      "category": "scene objects",
+      "source_path": "src/morph_objects.rs",
+      "source_line": 54,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TypedPoints",
+      "rust_path": "lutinrs_three::TypedPoints",
+      "category": "scene objects",
+      "source_path": "src/morph_objects.rs",
+      "source_line": 83,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
