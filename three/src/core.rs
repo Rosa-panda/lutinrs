@@ -255,3 +255,78 @@ impl Query<'_>{
         Ok(())
     }
 }
+
+impl Scene{
+    /// Scene-wide world bounds, including all LOD levels unless visible_only
+    /// is chosen. Precise mode transforms actual positions; coarse mode
+    /// transforms local axis-aligned boxes. Cameras/lights have no geometry.
+    pub fn bounding_box(&self,precise:bool,visible_only:bool)->Result<Box3,MathError>{
+        let mut bounds=Box3::default();let mut budget=0usize;
+        for node in &self.children{node_bounds(node,Matrix4::new(),precise,visible_only,0,&mut budget,&mut bounds)?;}
+        Ok(bounds)
+    }
+    pub fn bounding_box_at(&self,path:&NodePath,precise:bool,visible_only:bool)->Result<Box3,MathError>{
+        let node=self.node_at(path).ok_or(MathError::InvalidParameter)?;
+        let (_,parent)=path.0.split_last().ok_or(MathError::InvalidParameter)?;
+        let matrix=if parent.is_empty(){Matrix4::new()}else{self.world_matrix_at(&NodePath(parent.to_vec()))?};
+        let mut bounds=Box3::default();let mut budget=0usize;
+        node_bounds(node,matrix,precise,visible_only,0,&mut budget,&mut bounds)?;Ok(bounds)
+    }
+}
+fn position_bounds(points:&[Vector3],world:Matrix4,precise:bool,budget:&mut usize,out:&mut Box3)->Result<(),MathError>{
+    if points.is_empty(){return Ok(());}
+    if precise{
+        *budget=budget.checked_add(points.len()).filter(|&n|n<=8_000_000).ok_or(MathError::InvalidParameter)?;
+        for &point in points{out.expand_by_point(world.transform_point(point)?);}
+    }else{
+        if points.iter().any(|p|!p.is_finite()){return Err(MathError::NonFinite);}
+        *budget=budget.checked_add(points.len()).filter(|&n|n<=8_000_000).ok_or(MathError::InvalidParameter)?;
+        out.union(Box3::from_points(points).transformed(world)?);
+    }Ok(())
+}
+fn node_bounds(node:&Node,parent:Matrix4,precise:bool,visible:bool,depth:usize,budget:&mut usize,out:&mut Box3)->Result<(),MathError>{
+    if depth>=128{return Err(MathError::InvalidParameter);}
+    let object=node.object();if visible&&!object.visible{return Ok(());}
+    let world=parent.multiplied(object.local_matrix()?);
+    match node{
+        Node::Mesh(m)=>position_bounds(&m.geometry.positions,world,precise,budget,out)?,
+        Node::Instanced(m)=>{
+            let local=if precise{None}else{*budget=budget.checked_add(m.geometry.positions.len()).filter(|&n|n<=8_000_000).ok_or(MathError::InvalidParameter)?;if m.geometry.positions.iter().any(|p|!p.is_finite()){return Err(MathError::NonFinite);}Some(Box3::from_points(&m.geometry.positions))};
+            for i in &m.instances{if visible&&!i.visible{continue;}let transform=world.multiplied(i.local_matrix()?);if let Some(b)=local{out.union(b.transformed(transform)?);}else{position_bounds(&m.geometry.positions,transform,true,budget,out)?;}}
+        },
+        Node::Additional(a)=>match a.as_ref(){
+            crate::AdditionalObject::MultiMesh(m)=>for p in &m.primitives{position_bounds(&p.geometry.positions,world,precise,budget,out)?;},
+            crate::AdditionalObject::TypedMesh(m)=>{
+                let n=m.geometry.vertex_count().map_err(|_|MathError::InvalidParameter)?;let targets=m.geometry.morph_attributes.get("position").map_or(0,Vec::len);
+                let cost=n.checked_mul(targets+1).ok_or(MathError::InvalidParameter)?;*budget=budget.checked_add(cost).filter(|&n|n<=8_000_000).ok_or(MathError::InvalidParameter)?;
+                let b=m.geometry.compute_bounding_box().map_err(|_|MathError::InvalidParameter)?;
+                // Typed data may have morph targets, so use its explicit
+                // conservative authored-target bounds regardless of precise.
+                out.union(b.transformed(world)?);
+            }
+            crate::AdditionalObject::Batched(m)=>{
+                let mut local=std::collections::HashMap::new();
+                for i in m.instances.iter().flatten(){if visible&&!i.object.visible{continue;}let g=m.geometries.get(i.geometry_id).and_then(Option::as_ref).ok_or(MathError::InvalidParameter)?;let transform=world.multiplied(i.object.local_matrix()?);
+                    if precise{position_bounds(&g.positions,transform,true,budget,out)?;}else{
+                        let b=if let Some(&b)=local.get(&i.geometry_id){b}else{*budget=budget.checked_add(g.positions.len()).filter(|&n|n<=8_000_000).ok_or(MathError::InvalidParameter)?;if g.positions.iter().any(|p|!p.is_finite()){return Err(MathError::NonFinite);}let b=Box3::from_points(&g.positions);local.insert(i.geometry_id,b);b};out.union(b.transformed(transform)?);
+                    }
+                }
+            }
+            crate::AdditionalObject::Lod(lod) if visible=>{if let Some(node)=lod.selected(){node_bounds(node,world,precise,visible,depth+1,budget,out)?;}return Ok(());}
+            crate::AdditionalObject::Line(l)|crate::AdditionalObject::LineLoop(l)|crate::AdditionalObject::LineSegments(l)=>position_bounds(&l.geometry.positions,world,precise,budget,out)?,
+            crate::AdditionalObject::Points(p)=>position_bounds(&p.geometry.positions,world,precise,budget,out)?,
+            crate::AdditionalObject::Sprite(s)=>{
+                // Arbitrary camera billboard orientation: conservative sphere
+                // around pivot, using maximum horizontal/vertical extent.
+                let [a,b,_]=world.extract_basis();let x=s.center.x.abs().max((1.0-s.center.x).abs())*a.length();let y=s.center.y.abs().max((1.0-s.center.y).abs())*b.length();
+                let r=x.hypot(y);let center=world.transform_point(Vector3::ZERO)?;
+                if !r.is_finite(){return Err(MathError::InvalidParameter);}
+                out.union(crate::Sphere::new(center,r).bounding_box());
+            }
+            _=>{}
+        },
+        _=>{}
+    }
+    for child in node.children(){node_bounds(child,world,precise,visible,depth+1,budget,out)?;}
+    Ok(())
+}

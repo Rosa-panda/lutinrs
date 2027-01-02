@@ -263,3 +263,50 @@ impl OrderedEuler{
     pub fn reorder(&mut self,order:EulerOrder)->Result<&mut Self,MathError>{*self=Self::from_quaternion(self.quaternion()?,order);Ok(self)}
     pub fn set_from_rotation_matrix(&mut self,m:Matrix4,order:EulerOrder)->Result<&mut Self,MathError>{let (_,q,_)=m.decompose()?;*self=Self::from_quaternion(q,order);Ok(self)}
 }
+
+impl Box3{
+    pub fn set_from_array(&mut self,values:&[f32])->Result<&mut Self,MathError>{
+        if !values.len().is_multiple_of(3)||values.iter().any(|x|!x.is_finite()){return Err(MathError::InvalidParameter);}
+        let mut out=Self::default();for &[x,y,z] in values.as_chunks::<3>().0{out.expand_by_point(Vector3::new(x,y,z));}*self=out;Ok(self)
+    }
+    pub fn set_from_buffer_attribute(&mut self,a:&crate::AttributeData)->Result<&mut Self,MathError>{
+        if a.item_size()!=3||a.count()>8_000_000{return Err(MathError::InvalidParameter);}
+        let mut out=Self::default();
+        for i in 0..a.count(){let get=|c|a.get_component(i,c).map(|x|x as f32).map_err(|_|MathError::InvalidParameter);let p=Vector3::new(get(0)?,get(1)?,get(2)?);if !p.is_finite(){return Err(MathError::InvalidParameter);}out.expand_by_point(p);}*self=out;Ok(self)
+    }
+    pub fn set_from_scene(&mut self,scene:&crate::Scene,precise:bool)->Result<&mut Self,MathError>{*self=scene.bounding_box(precise,false)?;Ok(self)}
+    pub fn expand_by_object(&mut self,scene:&crate::Scene,path:&crate::NodePath,precise:bool)->Result<&mut Self,MathError>{let b=scene.bounding_box_at(path,precise,false)?;self.union(b);Ok(self)}
+}
+impl Line3{
+    /// Closest segment/segment pair. Covers endpoints and parallel lines
+    /// without dividing by a near-zero denominator.
+    pub fn distance_sq_to_line3(self,b:Self)->(f32,Vector3,Vector3){
+        let u=self.delta();let v=b.delta();let w=self.start-b.start;
+        let aa=u.dot(u);let bb=u.dot(v);let cc=v.dot(v);let dd=u.dot(w);let ee=v.dot(w);let den=aa*cc-bb*bb;
+        let mut pairs=[(0.0,0.0);5];
+        pairs[0]=(0.0,if cc>0.0{(ee/cc).clamp(0.0,1.0)}else{0.0});pairs[1]=(1.0,if cc>0.0{((ee+bb)/cc).clamp(0.0,1.0)}else{0.0});
+        pairs[2]=(if aa>0.0{(-dd/aa).clamp(0.0,1.0)}else{0.0},0.0);pairs[3]=(if aa>0.0{((bb-dd)/aa).clamp(0.0,1.0)}else{0.0},1.0);
+        if den>1e-12{let x=(bb*ee-cc*dd)/den;let y=(aa*ee-bb*dd)/den;if (0.0..=1.0).contains(&x)&&(0.0..=1.0).contains(&y){pairs[4]=(x,y);}}
+        let mut best=(f32::INFINITY,self.start,b.start);for (x,y) in pairs{let a=self.at(x);let b=b.at(y);let delta=a-b;let d=delta.dot(delta);if d<best.0{best=(d,a,b);}}best
+    }
+}
+impl Plane{
+    pub fn set_components(&mut self,x:f32,y:f32,z:f32,w:f32)->&mut Self{self.set(Vector3::new(x,y,z),w)}
+    pub fn set_from_normal_and_coplanar_point(&mut self,normal:Vector3,point:Vector3)->&mut Self{*self=Self::from_normal_and_coplanar_point(normal,point);self}
+    pub fn set_from_coplanar_points(&mut self,a:Vector3,b:Vector3,c:Vector3)->Result<&mut Self,MathError>{*self=Self::from_points(a,b,c)?;Ok(self)}
+}
+impl Quaternion{
+    pub fn multiply_quaternions(&mut self,a:Self,b:Self)->&mut Self{*self=a.multiplied(b);self}
+    pub fn slerp_quaternions(&mut self,a:Self,b:Self,t:f32)->&mut Self{*self=a.slerp(b,t);self}
+    pub fn from_array(a:[f32;4])->Self{Self::new(a[0],a[1],a[2],a[3])}
+    pub fn random_with(random:&mut crate::SeededRandom)->Self{
+        // Uniform unit sphere S³ via three independent uniform values.
+        let u=random.next_f32();let a=std::f32::consts::TAU*random.next_f32();let b=std::f32::consts::TAU*random.next_f32();
+        let (sa,ca)=a.sin_cos();let(sb,cb)=b.sin_cos();let x=(1.0-u).sqrt();let y=u.sqrt();Self::new(x*sa,x*ca,y*sb,y*cb)
+    }
+}
+impl SphericalHarmonics3{
+    pub fn basis_at(n:Vector3)->[f32;9]{let[x,y,z]=n.to_array();[0.282095,0.488603*y,0.488603*z,0.488603*x,1.092548*x*y,1.092548*y*z,0.315392*(3.0*z*z-1.0),1.092548*x*z,0.546274*(x*x-y*y)]}
+    pub fn to_array(self)->[f32;27]{std::array::from_fn(|i|self.coefficients[i/3].to_array()[i%3])}
+    pub fn from_array(a:[f32;27])->Self{Self{coefficients:std::array::from_fn(|i|Vector3::new(a[i*3],a[i*3+1],a[i*3+2]))}}
+}

@@ -294,3 +294,48 @@ impl BufferGeometry {
         Ok(output)
     }
 }
+
+impl BufferGeometry{
+    pub fn compute_bounding_sphere(&self)->Option<crate::Sphere>{
+        let center=self.compute_bounding_box()?.center();let radius=self.positions.iter().map(|p|center.distance_to(*p)).fold(0.0,f32::max);
+        (center.is_finite()&&radius.is_finite()).then_some(crate::Sphere::new(center,radius))
+    }
+    pub fn center(&mut self)->Result<&mut Self,GeometryError>{let center=self.compute_bounding_box().ok_or(GeometryError::Empty)?.center();self.translate(-center.x,-center.y,-center.z)}
+    pub fn translate(&mut self,x:f32,y:f32,z:f32)->Result<&mut Self,GeometryError>{self.transform(Vector3::new(x,y,z),Euler::default(),Vector3::ONE)?;Ok(self)}
+    pub fn rotate_x(&mut self,a:f32)->Result<&mut Self,GeometryError>{self.transform(Vector3::ZERO,Euler::new(a,0.0,0.0),Vector3::ONE)?;Ok(self)}
+    pub fn rotate_y(&mut self,a:f32)->Result<&mut Self,GeometryError>{self.transform(Vector3::ZERO,Euler::new(0.0,a,0.0),Vector3::ONE)?;Ok(self)}
+    pub fn rotate_z(&mut self,a:f32)->Result<&mut Self,GeometryError>{self.transform(Vector3::ZERO,Euler::new(0.0,0.0,a),Vector3::ONE)?;Ok(self)}
+    pub fn scale(&mut self,x:f32,y:f32,z:f32)->Result<&mut Self,GeometryError>{self.transform(Vector3::ZERO,Euler::default(),Vector3::new(x,y,z))?;Ok(self)}
+    /// Transactional finite affine transform, including inverse-transpose
+    /// normals and winding correction for reflected coordinates.
+    pub fn apply_matrix4(&mut self,m:crate::Matrix4)->Result<&mut Self,GeometryError>{
+        self.validate()?;let e=m.elements;
+        if !e.into_iter().all(f32::is_finite)||e[3]!=0.0||e[7]!=0.0||e[11]!=0.0||e[15]!=1.0{return Err(GeometryError::InvalidParameter);}
+        let determinant=m.determinant_affine().map_err(|_|GeometryError::InvalidParameter)?;if !determinant.is_finite()||determinant==0.0{return Err(GeometryError::SingularScale);}
+        let normal=crate::Matrix3::normal_matrix(m).map_err(|_|GeometryError::SingularScale)?;
+        let positions=self.positions.iter().map(|&p|m.transform_point(p).map_err(|_|GeometryError::NonFinite)).collect::<Result<Vec<_>,_>>()?;
+        let normals=self.normals.iter().map(|&n|normal.transform_vector(n).normalized()).collect::<Vec<_>>();
+        self.positions=positions;self.normals=normals;if determinant<0.0{for tri in self.indices.chunks_exact_mut(3){tri.swap(1,2);}}Ok(self)
+    }
+    pub fn normalize_normals(&mut self)->Result<&mut Self,GeometryError>{
+        self.validate()?;for n in &mut self.normals{*n=n.normalized();}Ok(self)
+    }
+    /// Expand indexed corners to individual vertices while preserving authored
+    /// normals/colors/UV, unlike to_flat_shaded which recomputes face normals.
+    /// Legacy format retains sequential indices; typed to_non_indexed drops them.
+    pub fn to_non_indexed(&self)->Result<Self,GeometryError>{
+        self.validate()?;if self.indices.len()>1_000_000{return Err(GeometryError::TooManyVertices);}
+        let mut out=Self::new();
+        for &i in &self.indices{let i=i as usize;out.positions.push(self.positions[i]);if !self.normals.is_empty(){out.normals.push(self.normals[i]);}if !self.colors.is_empty(){out.colors.push(self.colors[i]);}if !self.uvs.is_empty(){out.uvs.push(self.uvs[i]);}}
+        out.indices=(0..out.positions.len()as u32).collect();Ok(out)
+    }
+    pub fn to_typed(&self)->Result<crate::BufferGeometryData,crate::AttributeError>{
+        self.validate()?;
+        let mut out=crate::BufferGeometryData::new();
+        out.set_attribute("position",crate::BufferAttribute::<f32>::new(self.positions.iter().flat_map(|v|v.to_array()).collect(),3,false)?)?;
+        if !self.normals.is_empty(){out.set_attribute("normal",crate::BufferAttribute::<f32>::new(self.normals.iter().flat_map(|v|v.to_array()).collect(),3,false)?)?;}
+        if !self.uvs.is_empty(){out.set_attribute("uv",crate::BufferAttribute::<f32>::new(self.uvs.iter().flat_map(|v|[v.x,v.y]).collect(),2,false)?)?;}
+        if !self.colors.is_empty(){out.set_attribute("color",crate::BufferAttribute::<f32>::new(self.colors.iter().flat_map(|v|v.to_array()).collect(),3,false)?)?;}
+        out.set_index(Some(self.indices.clone()))?;out.validate()?;Ok(out)
+    }
+}
