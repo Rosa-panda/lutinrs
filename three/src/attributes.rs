@@ -620,6 +620,34 @@ impl BufferGeometryData{
     /// Normals are normalized after blending; a degenerate normal is left zero
     /// rather than inventing a direction. Tangent handedness is preserved from
     /// the base attribute, and its xyz direction is normalized.
+    /// Evaluate a single local-space authored attribute with static morph
+    /// influences, without allocating or baking the entire geometry. Unlike
+    /// baked normals/tangents, this returns the raw interpolated attribute.
+    pub fn get_vertex_attribute(&self,name:&str,index:usize,weights:&[f32])->Result<Vec<f32>,AttributeError>{
+        let base=self.attributes.get(name).ok_or(AttributeError::MissingPosition)?;
+        if weights.len()!=self.morph_target_count()||weights.iter().any(|w|!w.is_finite()){return Err(AttributeError::CountMismatch);}
+        let targets=self.morph_attributes.get(name);
+        if let Some(targets)=targets{
+            if targets.len()!=weights.len()||targets.iter().any(|t|t.item_size()!=base.item_size()||t.count()!=base.count()){return Err(AttributeError::CountMismatch);}
+        }
+        let mut result=Vec::with_capacity(base.item_size());
+        for component in 0..base.item_size(){
+            let original=base.get_component(index,component)?;let mut value=original;
+            if let Some(targets)=targets{
+                for(target,&weight)in targets.iter().zip(weights){
+                    if weight!=0.0{
+                        let q=target.get_component(index,component)?;value+=f64::from(weight)*if self.morph_targets_relative{q}else{q-original};
+                    }
+                }
+            }
+            let value=value as f32;if !value.is_finite(){return Err(AttributeError::InvalidValue);}result.push(value);
+        }
+        Ok(result)
+    }
+    pub fn get_vertex_position(&self,index:usize,weights:&[f32])->Result<Vector3,AttributeError>{
+        let values=self.get_vertex_attribute("position",index,weights)?;
+        match values.as_slice(){[x,y,z]=>Ok(Vector3::new(*x,*y,*z)),_=>Err(AttributeError::InvalidLayout)}
+    }
     pub fn bake_morphs(&self,weights:&[f32])->Result<Self,AttributeError>{
         self.validate()?;
         if weights.len()!=self.morph_target_count()||weights.iter().any(|v|!v.is_finite()){return Err(AttributeError::CountMismatch);}

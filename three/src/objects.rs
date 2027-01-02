@@ -357,6 +357,21 @@ impl TypedMesh{
         let index=self.morph_target_index(name).ok_or(ObjectError::InvalidReference)?;
         *self.morph_weights.get_mut(index).ok_or(ObjectError::InvalidReference)?=value;Ok(())
     }
+    /// Reinitializes the typed morph dictionary after replacing public geometry.
+    pub fn update_morph_targets(&mut self)->Result<(),ObjectError>{
+        self.geometry.validate().map_err(|_|ObjectError::InvalidParameter)?;
+        let count=self.geometry.morph_target_count();
+        self.morph_weights=vec![0.0;count];self.morph_target_names=(0..count).map(|i|i.to_string()).collect();
+        Ok(())
+    }
+    #[doc(alias = "getVertexPosition")]
+    pub fn get_vertex_position(&self,index:usize)->Result<Vector3,ObjectError>{
+        self.geometry.get_vertex_position(index,&self.morph_weights).map_err(|_|ObjectError::InvalidParameter)
+    }
+    #[doc(alias = "getVertexAttribute")]
+    pub fn get_vertex_attribute(&self,name:&str,index:usize)->Result<Vec<f32>,ObjectError>{
+        self.geometry.get_vertex_attribute(name,index,&self.morph_weights).map_err(|_|ObjectError::InvalidParameter)
+    }
     pub fn baked_geometry(&self)->Result<crate::BufferGeometryData,ObjectError>{
         self.geometry.bake_morphs(&self.morph_weights).map_err(|_|ObjectError::InvalidParameter)
     }

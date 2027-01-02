@@ -315,3 +315,7 @@ Path/Shape local JSON supports r188 LineCurve, QuadraticBezierCurve, CubicBezier
 ### Shape-table geometry reconstruction (source-only)
 
 ObjectLoader resolves local `shapes[]` UUID references for r188 ShapeGeometry and straight ExtrudeGeometry records. Multiple shapes keep their authored material groups, and native extrusion options use r188 defaults (bevel enabled for parsed Three JSON, unlike the older native convenience default). General curve-path extrusion and custom UVGenerator callbacks return unsupported; the crate's tessellation, bevel and UV layout remain native bounded algorithms rather than bit-identical upstream. Missing/duplicate shape UUIDs and unknown option fields fail. No cloud execution.
+
+### Static local vertex and resource queries (source-only)
+
+Mesh and TypedMesh now expose local vertex positions and attributes. Typed BufferGeometryData applies relative/absolute static morph influences to one row without baking a whole geometry; raw normal and tangent values are not implicitly normalized by the query. TypedMesh can reset its dictionary after geometry replacement; animation/skin influence remains #184. Source::get_size provides native checked image/array/volume/cube/compressed/external base dimensions (cube per-face, no device calls). Fog and FogExp2 local r188 hex color record writers take caller-provided names. No cloud tests.

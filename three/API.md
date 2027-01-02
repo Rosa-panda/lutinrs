@@ -253,17 +253,17 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## owned scene hierarchy
 
-`lutinrs_three::AmbientOcclusion` — [src/scene.rs](src/scene.rs#L473)  
+`lutinrs_three::AmbientOcclusion` — [src/scene.rs](src/scene.rs#L490)  
 `lutinrs_three::ArenaError` — [src/arena.rs](src/arena.rs#L13)  
-`lutinrs_three::Group` — [src/scene.rs](src/scene.rs#L311)  
-`lutinrs_three::InstancedMesh` — [src/scene.rs](src/scene.rs#L193)  
+`lutinrs_three::Group` — [src/scene.rs](src/scene.rs#L328)  
+`lutinrs_three::InstancedMesh` — [src/scene.rs](src/scene.rs#L210)  
 `lutinrs_three::Mesh` — [src/scene.rs](src/scene.rs#L161)  
 `lutinrs_three::MeshPhysicalMaterial` — [src/scene.rs](src/scene.rs#L96)  
 `lutinrs_three::MeshStandardMaterial` — [src/scene.rs](src/scene.rs#L112)  
-`lutinrs_three::Node` — [src/scene.rs](src/scene.rs#L338)  
+`lutinrs_three::Node` — [src/scene.rs](src/scene.rs#L355)  
 `lutinrs_three::NodeId` — [src/arena.rs](src/arena.rs#L10)  
 `lutinrs_three::Object3D` — [src/scene.rs](src/scene.rs#L6)  
-`lutinrs_three::Scene` — [src/scene.rs](src/scene.rs#L440)  
+`lutinrs_three::Scene` — [src/scene.rs](src/scene.rs#L457)  
 `lutinrs_three::SceneArena` — [src/arena.rs](src/arena.rs#L22)
 
 ## planar geometry and extrusion
@@ -308,8 +308,8 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 ## scene fog
 
 `lutinrs_three::Fog` — [src/fog.rs](src/fog.rs#L5)  
-`lutinrs_three::FogExp2` — [src/fog.rs](src/fog.rs#L11)  
-`lutinrs_three::FogMode` — [src/fog.rs](src/fog.rs#L17)
+`lutinrs_three::FogExp2` — [src/fog.rs](src/fog.rs#L18)  
+`lutinrs_three::FogMode` — [src/fog.rs](src/fog.rs#L30)
 
 ## scene objects
 
@@ -369,14 +369,14 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 `lutinrs_three::Source` — [src/textures.rs](src/textures.rs#L64)  
 `lutinrs_three::SourceData` — [src/textures.rs](src/textures.rs#L57)  
 `lutinrs_three::TexelData` — [src/textures.rs](src/textures.rs#L21)  
-`lutinrs_three::Texture` — [src/textures.rs](src/textures.rs#L70)  
+`lutinrs_three::Texture` — [src/textures.rs](src/textures.rs#L87)  
 `lutinrs_three::TextureError` — [src/textures.rs](src/textures.rs#L8)  
 `lutinrs_three::TextureFilter` — [src/textures.rs](src/textures.rs#L14)  
 `lutinrs_three::TextureImage` — [src/textures.rs](src/textures.rs#L28)  
 `lutinrs_three::TextureMapping` — [src/textures.rs](src/textures.rs#L16)  
-`lutinrs_three::TextureMipChain` — [src/textures.rs](src/textures.rs#L291)  
-`lutinrs_three::TextureMipKind` — [src/textures.rs](src/textures.rs#L289)  
-`lutinrs_three::TextureSource` — [src/textures.rs](src/textures.rs#L214)  
+`lutinrs_three::TextureMipChain` — [src/textures.rs](src/textures.rs#L308)  
+`lutinrs_three::TextureMipKind` — [src/textures.rs](src/textures.rs#L306)  
+`lutinrs_three::TextureSource` — [src/textures.rs](src/textures.rs#L231)  
 `lutinrs_three::VideoFrameTexture` — [src/textures.rs](src/textures.rs) (data/selected CPU operations; backend not implied)  
 `lutinrs_three::VideoTexture` — [src/textures.rs](src/textures.rs) (data/selected CPU operations; backend not implied)  
 `lutinrs_three::Wrapping` — [src/textures.rs](src/textures.rs#L12)

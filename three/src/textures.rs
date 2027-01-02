@@ -64,6 +64,23 @@ pub enum SourceData{
 pub struct Source{pub data:SourceData,pub version:u64}
 impl Source{
     pub fn new(data:SourceData)->Self{Self{data,version:0}}
+    /// Native base-level dimensions. Cube width/height are per face; six
+    /// independently described faces do not become a volume depth of six.
+    #[doc(alias = "getSize")]
+    pub fn get_size(&self)->Result<[u32;3],TextureError>{
+        let size=match &self.data{
+            SourceData::Image(i)|SourceData::Array(i)|SourceData::Volume(i)=>{i.validate_layout()?;[i.width,i.height,i.depth]},
+            SourceData::Cube(faces)=>{
+                let first=&faces[0];
+                if first.width!=first.height||first.depth!=1||faces.iter().any(|f|f.width!=first.width||f.height!=first.height||f.depth!=1||f.format!=first.format){return Err(TextureError::InvalidSize);}
+                for f in faces.iter(){f.validate_layout()?;}
+                [first.width,first.height,1]
+            }
+            SourceData::Compressed{mips,..}=>{let mip=mips.first().ok_or(TextureError::InvalidSize)?;[mip.width,mip.height,mip.depth]},
+            SourceData::External{width,height,..}=>[*width,*height,1],
+        };
+        if size.contains(&0){return Err(TextureError::InvalidSize);}Ok(size)
+    }
     pub fn mark_needs_update(&mut self)->Result<(),TextureError>{self.version=self.version.checked_add(1).ok_or(TextureError::TooLarge)?;Ok(())}
 }
 #[derive(Clone,Debug,PartialEq)]

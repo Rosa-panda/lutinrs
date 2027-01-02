@@ -2268,7 +2268,7 @@
       "rust_path": "lutinrs_three::AmbientOcclusion",
       "category": "owned scene hierarchy",
       "source_path": "src/scene.rs",
-      "source_line": 473,
+      "source_line": 490,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2288,7 +2288,7 @@
       "rust_path": "lutinrs_three::Group",
       "category": "owned scene hierarchy",
       "source_path": "src/scene.rs",
-      "source_line": 311,
+      "source_line": 328,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2298,7 +2298,7 @@
       "rust_path": "lutinrs_three::InstancedMesh",
       "category": "owned scene hierarchy",
       "source_path": "src/scene.rs",
-      "source_line": 193,
+      "source_line": 210,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2338,7 +2338,7 @@
       "rust_path": "lutinrs_three::Node",
       "category": "owned scene hierarchy",
       "source_path": "src/scene.rs",
-      "source_line": 338,
+      "source_line": 355,
       "declared_as": "enum",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2368,7 +2368,7 @@
       "rust_path": "lutinrs_three::Scene",
       "category": "owned scene hierarchy",
       "source_path": "src/scene.rs",
-      "source_line": 440,
+      "source_line": 457,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2688,7 +2688,7 @@
       "rust_path": "lutinrs_three::FogExp2",
       "category": "scene fog",
       "source_path": "src/fog.rs",
-      "source_line": 11,
+      "source_line": 18,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2698,7 +2698,7 @@
       "rust_path": "lutinrs_three::FogMode",
       "category": "scene fog",
       "source_path": "src/fog.rs",
-      "source_line": 17,
+      "source_line": 30,
       "declared_as": "enum",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -3178,7 +3178,7 @@
       "rust_path": "lutinrs_three::Texture",
       "category": "texture data/sampling",
       "source_path": "src/textures.rs",
-      "source_line": 70,
+      "source_line": 87,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -3228,7 +3228,7 @@
       "rust_path": "lutinrs_three::TextureMipChain",
       "category": "texture data/sampling",
       "source_path": "src/textures.rs",
-      "source_line": 291,
+      "source_line": 308,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -3238,7 +3238,7 @@
       "rust_path": "lutinrs_three::TextureMipKind",
       "category": "texture data/sampling",
       "source_path": "src/textures.rs",
-      "source_line": 289,
+      "source_line": 306,
       "declared_as": "enum",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -3248,7 +3248,7 @@
       "rust_path": "lutinrs_three::TextureSource",
       "category": "texture data/sampling",
       "source_path": "src/textures.rs",
-      "source_line": 214,
+      "source_line": 231,
       "declared_as": "type",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"

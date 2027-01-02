@@ -164,6 +164,23 @@ pub struct Mesh {
     pub material: MeshStandardMaterial,
 }
 impl Mesh {
+    #[doc(alias = "getVertexPosition")]
+    pub fn get_vertex_position(&self,index:usize)->Result<Vector3,GeometryError>{
+        let p=self.geometry.positions.get(index).copied().ok_or(GeometryError::IndexOutOfRange)?;
+        if !p.is_finite(){return Err(GeometryError::NonFinite);}Ok(p)
+    }
+    #[doc(alias = "getVertexAttribute")]
+    pub fn get_vertex_attribute(&self,name:&str,index:usize)->Result<Vec<f32>,GeometryError>{
+        let missing=GeometryError::IndexOutOfRange;
+        let values=match name{
+            "position"=>self.get_vertex_position(index)?.to_array().to_vec(),
+            "normal"=>self.geometry.normals.get(index).ok_or(missing)?.to_array().to_vec(),
+            "uv"=>{let uv=self.geometry.uvs.get(index).ok_or(missing)?;vec![uv.x,uv.y]},
+            "color"=>self.geometry.colors.get(index).ok_or(missing)?.to_array().to_vec(),
+            _=>return Err(GeometryError::InvalidParameter),
+        };
+        if values.iter().any(|v|!v.is_finite()){return Err(GeometryError::NonFinite);}Ok(values)
+    }
     pub fn new(
         geometry: impl Into<BufferGeometry>,
         material: impl Into<MeshStandardMaterial>,

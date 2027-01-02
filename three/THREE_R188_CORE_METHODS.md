@@ -679,8 +679,8 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | constructor | `new` — partial |
 | copy | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
 | updateMorphTargets | `BufferGeometryData::morph_target_count / TypedMesh static weights/names` — partial, native checked API |
-| getVertexPosition | Pending exact equivalent or additional source review |
-| getVertexAttribute | Pending exact equivalent or additional source review |
+| getVertexPosition | `Mesh::get_vertex_position` / `TypedMesh::get_vertex_position` — static morphs on typed geometry; skinning later |
+| getVertexAttribute | `get_vertex_attribute` — raw local attribute and typed static influences |
 | intersectsFrustum | `Scene::intersects_frustum_at` — partial; explicit native ownership / signature differences |
 | raycast | `Raycaster scene query` — partial; explicit native ownership / signature differences |
 | _computeIntersections | Internal JS mechanism; native equivalent or renderer adapter pending |
@@ -717,7 +717,7 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | --- | --- |
 | constructor | `new` — partial |
 | clone | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
-| toJSON | Pending exact equivalent or additional source review |
+| toJSON | `to_three_json` — native caller name |
 
 ## FogExp2
 
@@ -727,7 +727,7 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | --- | --- |
 | constructor | `new` — partial |
 | clone | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
-| toJSON | Pending exact equivalent or additional source review |
+| toJSON | `to_three_json` — native caller name |
 
 ## Scene
 
@@ -780,7 +780,7 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | JS direct method | Rust state / follow-up |
 | --- | --- |
 | constructor | `new` — partial |
-| getSize | Pending exact equivalent or additional source review |
+| getSize | `Source::get_size` — checked native base dimensions |
 | set needsUpdate | Rust field/typed method where available; property behavior pending review |
 | toJSON | Pending exact equivalent or additional source review |
 
