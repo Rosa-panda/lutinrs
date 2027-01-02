@@ -14,7 +14,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let vertex = if large { vertex.vertex_points_size(position, &[], 3)? } else { vertex.vertex_points(position, &[])? };
     let mut fragment = Graph::new()?;
     let sprite = std::env::args().any(|arg| arg == "--sprite");
-    let color = if sprite {
+    let screen = std::env::args().any(|arg| arg == "--screen");
+    let color = if screen {
+        let position = fragment.fragment_position()?;
+        let x = fragment.extract(position, 0)?; let y = fragment.extract(position, 1)?;
+        let scale = fragment.constant::<Float>(&[8.0])?;
+        let x = fragment.div(x, scale)?; let y = fragment.div(y, scale)?;
+        let front = fragment.front_facing()?; let one = fragment.constant::<Float>(&[1.0])?;
+        fragment.vec4(x, y, front, one)?
+    } else if sprite {
         let coordinate = fragment.point_coord()?;
         let x = fragment.extract(coordinate, 0)?; let y = fragment.extract(coordinate, 1)?;
         let zero = fragment.constant::<Float>(&[0.0])?; let one = fragment.constant::<Float>(&[1.0])?;
@@ -41,7 +49,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut pixels = [0;256];
     device.read_texture(&texture, 0, &mut pixels)?;
     let colored = pixels.as_chunks::<4>().0.iter().filter(|pixel| **pixel == [0,255,0,255]).count();
-    if sprite {
+    if sprite || screen {
         let visible = pixels.as_chunks::<4>().0.iter().filter(|pixel| pixel[0] != 0 || pixel[1] != 0).count();
         assert!((1..=64).contains(&visible));
     } else if large { assert!((5..=64).contains(&colored)); } else { assert_eq!(colored, 4); }

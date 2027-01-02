@@ -118,7 +118,7 @@ enum ArrayLayer { Fixed(u32), Bounded { index: usize, count: u32 } }
 
 #[derive(Clone, Copy)]
 enum Op {
-    Constant([f32; 4]), Input(u8), UintInput(u8), PointCoord, Binary(Binary, usize, usize), Scale(usize, usize),
+    Constant([f32; 4]), Input(u8), UintInput(u8), PointCoord, FragmentPosition, FrontFacing, Binary(Binary, usize, usize), Scale(usize, usize),
     Dot(usize, usize), Normalize(usize), Cross(usize, usize), Reflect(usize, usize),
     Select(ScalarComparison, usize, usize, usize, usize),
     Clamp(usize, usize, usize), Mix(usize, usize, usize), Pow(usize, usize),
@@ -447,6 +447,14 @@ impl Graph {
     pub fn point_coord(&mut self) -> Result<Expr<Float2>, GpuError> { self.push(Op::PointCoord) }
 
     fn uses_point_coord(&self) -> bool { self.nodes.iter().any(|node| matches!(node.op, Op::PointCoord)) }
+
+    /// Window-relative fragment x/y, normalized depth and reciprocal clip w.
+    pub fn fragment_position(&mut self) -> Result<Expr<Float4>, GpuError> { self.push(Op::FragmentPosition) }
+    /// Face orientation as a float flag: 1.0 front, 0.0 back.
+    pub fn front_facing(&mut self) -> Result<Expr<Float>, GpuError> { self.push(Op::FrontFacing) }
+    fn uses_fragment_position(&self) -> bool { self.nodes.iter().any(|node| matches!(node.op, Op::FragmentPosition)) }
+    fn uses_front_facing(&self) -> bool { self.nodes.iter().any(|node| matches!(node.op, Op::FrontFacing)) }
+    fn uses_fragment_builtins(&self) -> bool { self.uses_point_coord() || self.uses_fragment_position() || self.uses_front_facing() }
 
     fn validate_fragment_inputs(&self) -> Result<(), GpuError> {
         if self.nodes.iter().any(|node| matches!(node.op, Op::UintInput(_))) {
@@ -1199,7 +1207,7 @@ impl Graph {
 
     fn vertex_inner(&self, position: Expr<Float4>, varyings: &[Varying], point_size: Option<u8>) -> Result<VertexShader, GpuError> {
         let position = self.get(position)?;
-        if self.uses_point_coord() { return Err(GpuError::InvalidDescriptor("point coordinates require fragment stage")); }
+        if self.uses_fragment_builtins() { return Err(GpuError::InvalidDescriptor("fragment built-in inputs require fragment stage")); }
         if self.input_interpolation.iter().any(|mode| *mode != Interpolation::Perspective) {
             return Err(GpuError::InvalidDescriptor("vertex attributes cannot specify varying interpolation"));
         }
@@ -1275,6 +1283,14 @@ impl Graph {
             if comma { source.push_str(", "); }
             source.push_str("float2 spriteCoord [[point_coord]]"); comma = true;
         }
+        if self.uses_fragment_position() {
+            if comma { source.push_str(", "); }
+            source.push_str("float4 windowPosition [[position]]"); comma = true;
+        }
+        if self.uses_front_facing() {
+            if comma { source.push_str(", "); }
+            source.push_str("bool faceIsFront [[front_facing]]"); comma = true;
+        }
         for (binding, kind) in self.bindings.iter().enumerate() {
             if let Some(kind) = kind {
                 if comma { source.push_str(", "); }
@@ -1340,6 +1356,8 @@ impl Graph {
                 }
                 Op::UintInput(location) => { let _ = write!(source, "{}(input.i{location})", node.kind.msl()); }
                 Op::PointCoord => source.push_str("spriteCoord"),
+                Op::FragmentPosition => source.push_str("windowPosition"),
+                Op::FrontFacing => source.push_str("(faceIsFront ? 1.0f : 0.0f)"),
                 Op::Binary(op, a, b) => { let _ = write!(source, "n{a} {} n{b}", op.symbol()); }
                 Op::Scale(a, b) => { let _ = write!(source, "n{a} * n{b}"); }
                 Op::Dot(a, b) => { let _ = write!(source, "dot(n{a}, n{b})"); }
@@ -1466,7 +1484,7 @@ impl Graph {
             || self.inputs[..usize::from(source_count)].iter().any(|input| input.is_none_or(|index| self.nodes[index].kind != ValueKind::Vec4))
             || self.inputs[usize::from(source_count)..].iter().any(Option::is_some)
             || self.input_interpolation.iter().any(|mode| *mode != Interpolation::Perspective)
-            || self.uses_point_coord() || self.bindings.iter().any(Option::is_some) {
+            || self.uses_fragment_builtins() || self.bindings.iter().any(Option::is_some) {
             return Err(GpuError::InvalidDescriptor("compute map requires specified vec4 inputs, no extra resource bindings and workgroup 1..128"));
         }
         if self.nodes.iter().any(|node| matches!(node.op, Op::Derivative(..))) {
@@ -1569,7 +1587,7 @@ impl Graph {
         self.validate_fragment_inputs()?;
         let output = self.get(output)?;
         if self.inputs[..usize::from(source_count)].iter().any(|input| input.is_none_or(|index| self.nodes[index].kind != ValueKind::Vec4))
-            || self.inputs[usize::from(source_count)..].iter().any(Option::is_some) || self.input_interpolation.iter().any(|mode| *mode != Interpolation::Perspective) || self.uses_point_coord() || self.bindings.iter().any(Option::is_some)
+            || self.inputs[usize::from(source_count)..].iter().any(Option::is_some) || self.input_interpolation.iter().any(|mode| *mode != Interpolation::Perspective) || self.uses_fragment_builtins() || self.bindings.iter().any(Option::is_some)
             || self.nodes.iter().any(|node| matches!(node.op, Op::Derivative(..))) {
             return Err(GpuError::InvalidDescriptor("image map requires specified vec4 color inputs, no external bindings or derivatives"));
         }
@@ -1819,10 +1837,12 @@ impl Graph {
         let point_size = match output { StageOutput::Vertex { point_size, .. } => point_size, _ => None };
         let point_ids = point_size.map(|_| (alloc(), alloc(), alloc()));
         let point_coord = self.uses_point_coord().then(&mut alloc);
+        let fragment_position = self.uses_fragment_position().then(&mut alloc);
+        let front_facing = self.uses_front_facing().then(|| (alloc(), alloc(), alloc(), alloc()));
         let cutout_ids = if matches!(output, StageOutput::FragmentCutout(..)) { Some((alloc(), alloc(), alloc(), alloc(), alloc())) } else { None };
         let dynamic_array = self.nodes.iter().any(|node| matches!(node.op, Op::ArraySample { layer: ArrayLayer::Bounded { .. }, .. } | Op::Fetch2d { x: ArrayLayer::Bounded { .. }, .. } | Op::Fetch3 { coordinate: [ArrayLayer::Bounded { .. }, ..], .. } | Op::PaletteTransform { index: ArrayLayer::Bounded { .. }, .. } | Op::PaletteLoad { index: ArrayLayer::Bounded { .. }, .. }));
         let selection = self.nodes.iter().any(|node| matches!(node.op, Op::Select(..)));
-        let boolean = if dynamic_array || selection { Some(cutout_ids.map_or_else(&mut alloc, |ids| ids.0)) } else { cutout_ids.map(|ids| ids.0) };
+        let boolean = if dynamic_array || selection || front_facing.is_some() { Some(cutout_ids.map_or_else(&mut alloc, |ids| ids.0)) } else { cutout_ids.map(|ids| ids.0) };
         let array_boolean = if dynamic_array { boolean } else { None };
         let mut resource_vars = [0u32; MAX_INPUTS];
 
@@ -2029,6 +2049,19 @@ impl Graph {
             inst(&mut annotations, 71, &[variable, 11, 16]); // BuiltIn PointCoord
             inst(&mut globals, 59, &[ValueKind::Vec2.input_pointer(), variable, 1]);
         }
+        if let Some(variable) = fragment_position {
+            interface.push(variable);
+            inst(&mut annotations, 71, &[variable, 11, 15]); // BuiltIn FragCoord
+            inst(&mut globals, 59, &[ValueKind::Vec4.input_pointer(), variable, 1]);
+        }
+        if let Some((variable, pointer, zero, one)) = front_facing {
+            interface.push(variable);
+            inst(&mut annotations, 71, &[variable, 11, 17]); // BuiltIn FrontFacing
+            inst(&mut globals, 32, &[pointer, 1, boolean.expect("front-facing bool declared")]);
+            inst(&mut globals, 59, &[pointer, variable, 1]);
+            inst(&mut globals, 43, &[1, zero, 0]);
+            inst(&mut globals, 43, &[1, one, 1.0f32.to_bits()]);
+        }
         match output {
             StageOutput::Fragment(_) | StageOutput::FragmentPair(..) | StageOutput::FragmentColors(..) | StageOutput::FragmentCutout(..) => {
                 interface.push(OUT);
@@ -2094,6 +2127,12 @@ impl Graph {
                     inst(&mut body, 61, &[ty, value, variable]);
                 }
                 Op::PointCoord => inst(&mut body, 61, &[ty, value, point_coord.expect("point-coordinate input declared")]),
+                Op::FragmentPosition => inst(&mut body, 61, &[ty, value, fragment_position.expect("fragment position declared")]),
+                Op::FrontFacing => {
+                    let (variable, _, zero, one) = front_facing.expect("front-facing input declared");
+                    let loaded = alloc(); inst(&mut body, 61, &[boolean.expect("front-facing bool declared"), loaded, variable]);
+                    inst(&mut body, 169, &[ty, value, loaded, one, zero]);
+                }
                 Op::UintInput(location) => {
                     let lane = node.kind.lanes() - 1;
                     let variable = alloc();
