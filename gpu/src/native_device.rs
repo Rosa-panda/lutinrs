@@ -3174,6 +3174,7 @@ impl NativeDevice {
         if let Some(operation)=options.logic_operation{plan.set_logic_operation(operation)?;}
         plan.set_retain_multisample_color(options.retain_multisample_color)?;
         plan.set_sample_mask(options.sample_mask)?;
+        plan.set_multisample_raster(options.multisample_raster)?;
         self.finish_graph_pipeline(descriptor,plan)
     }
     /// Preserve source multisample color after its ordinary render-pass resolve.
@@ -3190,6 +3191,14 @@ impl NativeDevice {
     }
     /// Vulkan core static sample mask; Metal fixed-function equivalent is not admitted.
     pub fn supports_sample_mask(&self)->bool{self.backend==Backend::Vulkan}
+    pub fn multisample_raster_support(&self)->crate::api::MultisampleRasterSupport{
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        {self.vulkan.multisample_raster_support()}
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        {self.metal.multisample_raster_support()}
+        #[cfg(not(any(target_os="android",target_os="linux",target_os="windows",target_os="macos",target_os="ios")))]
+        {crate::api::MultisampleRasterSupport::default()}
+    }
 
     pub fn depth_raster_support(&self)->crate::api::DepthRasterSupport{
         #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]

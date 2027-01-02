@@ -372,9 +372,15 @@ pub struct DepthBias { pub constant: f32, pub slope: f32 }
 pub struct DepthRasterOptions{pub clamp_depth:bool,pub bounds:Option<[f32;2]>,pub bias_clamp:f32}
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
 pub struct DepthRasterSupport{pub clamp_depth:bool,pub bounds:bool,pub bias_clamp:bool}
+/// Native optional MSAA raster controls. Minimum sample shading is a Vulkan
+/// fraction, not a guaranteed count or a Metal emulated approximation.
+#[derive(Clone,Copy,Debug,Default,PartialEq)]
+pub struct MultisampleRasterOptions{pub alpha_to_one:bool,pub minimum_sample_shading:Option<f32>}
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub struct MultisampleRasterSupport{pub alpha_to_one:bool,pub sample_shading:bool}
 /// Optional ordinary native graph pipeline controls; all combinations are validated.
 #[derive(Clone,Copy,Debug,Default,PartialEq)]
-pub struct GraphPipelineOptions{pub polygon_mode:PolygonMode,pub primitive_restart:bool,pub depth_raster:DepthRasterOptions,pub logic_operation:Option<LogicOperation>,pub retain_multisample_color:bool,pub sample_mask:Option<u32>}
+pub struct GraphPipelineOptions{pub polygon_mode:PolygonMode,pub primitive_restart:bool,pub depth_raster:DepthRasterOptions,pub logic_operation:Option<LogicOperation>,pub retain_multisample_color:bool,pub sample_mask:Option<u32>,pub multisample_raster:MultisampleRasterOptions}
 
 
 impl DepthBias {

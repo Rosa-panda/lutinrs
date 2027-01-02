@@ -30,6 +30,7 @@ struct Context {
     dual_src_blend:bool,
     logic_op:bool,
     depth_raster_support:crate::api::DepthRasterSupport,
+    multisample_raster_support:crate::api::MultisampleRasterSupport,
     multi_draw_indirect: bool,
     draw_indirect_first_instance: bool,
     full_draw_index_uint32: bool,
@@ -151,9 +152,9 @@ impl PersistentDevice {
         Ok(())
     }
 
-    pub(super) fn from_parts(library: Library, instance: RawHandle, device: RawHandle, physical: Handle, queue: Handle, family: u32, graphics_options: (u32, bool, bool, bool, bool, bool, [bool; 3], [bool;8])) -> Self {
-        let (queue_flags, image_cube_array, independent_blend, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, [multi_draw_indirect, draw_indirect_first_instance, full_draw_index_uint32, dual_src_blend, logic_op,depth_clamp,depth_bias_clamp,depth_bounds]) = graphics_options;
-        Self(Rc::new(Context { device, #[cfg(any(target_os = "windows", target_os = "android"))] presentation: None, #[cfg(any(target_os = "windows", target_os = "android"))] presentation_claimed: Cell::new(false), _instance: instance, library, physical, queue, family, queue_flags, image_cube_array, independent_blend, dual_src_blend, logic_op,depth_raster_support:crate::api::DepthRasterSupport{clamp_depth:depth_clamp,bounds:depth_bounds,bias_clamp:depth_bias_clamp}, multi_draw_indirect, draw_indirect_first_instance, full_draw_index_uint32, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, state: Cell::new(DeviceState::Active), idle_command_pool: RefCell::new(None) }), Rc::new(RefCell::new(None)),Rc::new(RefCell::new(None)))
+    pub(super) fn from_parts(library: Library, instance: RawHandle, device: RawHandle, physical: Handle, queue: Handle, family: u32, graphics_options: (u32, bool, bool, bool, bool, bool, [bool; 3], [bool;10])) -> Self {
+        let (queue_flags, image_cube_array, independent_blend, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, [multi_draw_indirect, draw_indirect_first_instance, full_draw_index_uint32, dual_src_blend, logic_op,depth_clamp,depth_bias_clamp,depth_bounds,sample_rate_shading,alpha_to_one]) = graphics_options;
+        Self(Rc::new(Context { device, #[cfg(any(target_os = "windows", target_os = "android"))] presentation: None, #[cfg(any(target_os = "windows", target_os = "android"))] presentation_claimed: Cell::new(false), _instance: instance, library, physical, queue, family, queue_flags, image_cube_array, independent_blend, dual_src_blend, logic_op,depth_raster_support:crate::api::DepthRasterSupport{clamp_depth:depth_clamp,bounds:depth_bounds,bias_clamp:depth_bias_clamp},multisample_raster_support:crate::api::MultisampleRasterSupport{sample_shading:sample_rate_shading,alpha_to_one}, multi_draw_indirect, draw_indirect_first_instance, full_draw_index_uint32, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, state: Cell::new(DeviceState::Active), idle_command_pool: RefCell::new(None) }), Rc::new(RefCell::new(None)),Rc::new(RefCell::new(None)))
     }
 
     #[cfg(any(target_os = "windows", target_os = "android"))]
@@ -241,6 +242,7 @@ impl PersistentDevice {
 
     pub(crate) fn supports_indirect_first_instance(&self) -> bool { self.0.draw_indirect_first_instance }
     pub(crate) fn supports_dual_source_blend(&self)->bool{self.0.dual_src_blend}
+    pub(crate) fn multisample_raster_support(&self)->crate::api::MultisampleRasterSupport{self.0.multisample_raster_support}
     pub(crate) fn supports_logic_operation(&self)->bool{self.0.logic_op}
     pub(crate) fn depth_raster_support(&self)->crate::api::DepthRasterSupport{self.0.depth_raster_support}
     pub(crate) fn supports_full_u32_indices(&self) -> bool { self.0.full_draw_index_uint32 }
@@ -2265,6 +2267,8 @@ impl PersistentDevice {
         if depth_options.clamp_depth&&!support.clamp_depth||depth_options.bounds.is_some()&&!support.bounds||depth_options.bias_clamp!=0.&&!support.bias_clamp{return Err(GpuError::NotImplemented(crate::Backend::Vulkan));}
         if plan.logic_operation().is_some()&&!self.0.logic_op{return Err(GpuError::NotImplemented(crate::Backend::Vulkan));}
         if plan.uses_dual_source_blend()&&!self.0.dual_src_blend{return Err(GpuError::NotImplemented(crate::Backend::Vulkan));}
+        let msaa=plan.multisample_raster();
+        if msaa.alpha_to_one&&!self.0.multisample_raster_support.alpha_to_one||msaa.minimum_sample_shading.is_some()&&!self.0.multisample_raster_support.sample_shading{return Err(GpuError::NotImplemented(crate::Backend::Vulkan));}
         if plan.point_size().is_some_and(|size| size > 1) && !self.0.large_points { return Err(GpuError::NotImplemented(crate::Backend::Vulkan)); }
         if plan.polygon_mode() == crate::api::PolygonMode::Line && !self.0.fill_mode_non_solid {
             return Err(GpuError::NotImplemented(crate::Backend::Vulkan));
