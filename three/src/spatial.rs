@@ -284,6 +284,13 @@ impl Octree{
     pub fn options(&self)->OctreeOptions{self.options}
     pub fn triangle_count(&self)->usize{self.triangles.len()}
     pub fn node_count(&self)->usize{self.nodes.len()}
+    /// Read-only authored build-order child octant boxes (excluding root).
+    /// The debug helper can inspect a built tree without exposing triangle
+    /// ownership or mutating the subdivision.
+    pub fn subtree_boxes(&self)->Result<impl Iterator<Item=Box3>+'_,MathError>{
+        if !self.built{return Err(MathError::InvalidParameter);}
+        Ok(self.nodes.iter().skip(1).map(|node|node.bounds))
+    }
     pub fn triangle(&self,index:usize)->Option<Triangle>{self.triangles.get(index).copied()}
     pub fn add_triangle(&mut self,t:Triangle)->Result<&mut Self,MathError>{
         if self.triangles.len()>=1_000_000||[t.a,t.b,t.c].iter().any(|p|!p.is_finite()){return Err(MathError::InvalidParameter);}

@@ -20,6 +20,7 @@
 - [CameraUtils addon 逐符号清单](docs/r188/camera-utils.md)：off-axis rectangle framing, native clip-space projection / inverse。
 - [SelectionBox addon 逐符号清单](docs/r188/selection-box.md)：普通静态场景中心/instance origin 矩形选择，精确 Three perspective frustum 差异留本地。
 - [SortUtils / Halton / BoxLineGeometry addon 逐符号清单](docs/r188/basic-addons.md)：stable u32 radix sorting、低差异序列、segmented box cage。
+- [OctreeHelper / RectAreaLightHelper addon 逐符号清单](docs/r188/debug-helpers.md)：静态 debug wire geometry 和 area light rectangle，不涉及实际渲染。
 - [r188 几何严格数组对照脚本](tests/r188_parity.mjs)：固定官方源码、相同参数、逐 position/normal/uv/index 严格顺序比较；展开诊断不算严格通过。
 
 ## 本地专项交接

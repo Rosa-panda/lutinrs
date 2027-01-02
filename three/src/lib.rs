@@ -13,6 +13,7 @@ mod bc_decode;
 mod cameras;
 mod camera_utils;
 mod addon_utils;
+mod debug_helpers;
 mod color_style;
 mod core;
 mod convex;
@@ -109,6 +110,7 @@ pub use geometry_compression::{GeometryCompressionUtils,GeometryCompressionError
 pub use scene_utils::SceneUtils;
 pub use camera_utils::CameraUtils;
 pub use addon_utils::{SortUtils,halton,halton_sequence,BoxLineGeometry};
+pub use debug_helpers::{OctreeHelper,RectAreaLightHelper};
 pub use selection_box::{SelectionBox,SelectionHit};
 pub use geometry_extended::{LineGeometry, WireframeGeometry, EdgesGeometry, PolyhedronGeometry, ShapeGeometry};
 pub use glb::{GltfContainerOptions,GltfTextureEncoding,export_glb_with_options,export_gltf_json_with_options,export_glb, export_gltf_json, export_glb_with_gpu_instances, export_gltf_json_with_gpu_instances, export_typed_instanced_glb, export_typed_instanced_gltf_json, GltfDocument, ExportError,export_glb_with_r188_material_extensions,export_gltf_json_with_r188_material_extensions};
