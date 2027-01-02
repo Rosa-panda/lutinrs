@@ -649,3 +649,5 @@ Native dual-source blend baseline: `Graph::fragment_dual_source(primary,secondar
 `supports_dual_source_blend` provides the selected backend's admitted capability check before choosing a pipeline.
 
 Vulkan fixed-function native `LogicOperation` (16 standard framebuffer logic ops) via `create_graph_pipeline_logic` and `supports_logic_operation`. Enabled only when the selected physical device reports `logicOp`; restricted to ordinary single-sample linear UNORM attachments without blending/dual-source. Uses actual native color blend state logicOp, not a shader emulation. Metal explicitly unsupported. Local native validation pending. See Khronos VkLogicOp.
+
+`DepthRasterOptions`/`DepthRasterSupport` and `create_graph_pipeline_depth_options` expose Vulkan native optional depth clamp, depth-bounds test and depth-bias clamp with explicit finite normalized bounds, required depth attachment/bias and exact reported feature gates (VkPhysicalDeviceFeatures ABI slots 11/12/14). Native raster/depth pipeline fields connected; Metal reports no supported optional controls in this baseline and rejects nondefault options instead of emulating. Local native validation pending.

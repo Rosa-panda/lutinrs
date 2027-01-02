@@ -2816,6 +2816,19 @@ impl NativeDevice {
         self.create_graph_pipeline_inner(descriptor, false, crate::api::PolygonMode::Fill, true)
     }
 
+    /// Ordinary color+depth pipeline with explicit optional native depth clamp,
+    /// depth-bounds test and bias clamp. Feature support is checked by backend.
+    pub fn create_graph_pipeline_depth_options(&self,descriptor:GraphRenderDescriptor<'_>,options:crate::api::DepthRasterOptions)->Result<NativeRenderPipeline,GpuError>{
+        let mut plan=descriptor.validate_for_depth(false)?;
+        plan.set_depth_raster_options(options)?;self.finish_graph_pipeline(descriptor,plan)
+    }
+    pub fn depth_raster_support(&self)->crate::api::DepthRasterSupport{
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        {self.vulkan.depth_raster_support()}
+        #[cfg(not(any(target_os="android",target_os="linux",target_os="windows")))]
+        {crate::api::DepthRasterSupport::default()}
+    }
+
     /// Vulkan fixed-function logical framebuffer operation on admitted linear
     /// UNORM targets, not an emulated blend or unrestricted shader memory path.
     pub fn create_graph_pipeline_logic(&self,descriptor:GraphRenderDescriptor<'_>,operation:crate::api::LogicOperation)->Result<NativeRenderPipeline,GpuError>{

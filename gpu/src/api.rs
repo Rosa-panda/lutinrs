@@ -367,6 +367,12 @@ impl StencilState {
 /// Portable raster depth bias with no optional nonzero clamp.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DepthBias { pub constant: f32, pub slope: f32 }
+/// Optional native raster depth controls. Unsupported backend features fail explicitly.
+#[derive(Clone,Copy,Debug,Default,PartialEq)]
+pub struct DepthRasterOptions{pub clamp_depth:bool,pub bounds:Option<[f32;2]>,pub bias_clamp:f32}
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub struct DepthRasterSupport{pub clamp_depth:bool,pub bounds:bool,pub bias_clamp:bool}
+
 impl DepthBias {
     pub fn validate(self) -> Result<(), GpuError> {
         if !self.constant.is_finite() || !self.slope.is_finite() { return Err(invalid("non-finite raster depth bias")); }

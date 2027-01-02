@@ -402,11 +402,11 @@ pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
     if plan.stencil().is_some() { dynamic_states.push(8); } // stencil reference
     let dynamic = DynamicState { s_type: 27, next: ptr::null(), flags: 0, count: dynamic_states.len() as u32, states: dynamic_states.as_ptr() };
     let raster = RasterState {
-        s_type: 23, next: ptr::null(), flags: 0, depth_clamp: 0, discard: 0, polygon_mode: if plan.polygon_mode() == crate::api::PolygonMode::Line { 1 } else { 0 },
+        s_type: 23, next: ptr::null(), flags: 0, depth_clamp: u32::from(plan.depth_raster_options().clamp_depth), discard: 0, polygon_mode: if plan.polygon_mode() == crate::api::PolygonMode::Line { 1 } else { 0 },
         cull_mode: match plan.cull_mode() { CullMode::None => 0, CullMode::Front => 1, CullMode::Back => 2 },
         front_face: if plan.front_face() == FrontFace::Clockwise { 1 } else { 0 },
         depth_bias: u32::from(plan.depth_bias().is_some()), bias_constant: plan.depth_bias().map_or(0.0, |b| b.constant),
-        bias_clamp: 0.0, bias_slope: plan.depth_bias().map_or(0.0, |b| b.slope), line_width: 1.0,
+        bias_clamp: plan.depth_raster_options().bias_clamp, bias_slope: plan.depth_bias().map_or(0.0, |b| b.slope), line_width: 1.0,
     };
     let multisample = MultisampleState { s_type: 24, next: ptr::null(), flags: 0, samples: plan.samples(), sample_shading: 0,
         min_sample_shading: 0.0, sample_mask: ptr::null(), alpha_to_coverage: u32::from(plan.alpha_to_coverage()), alpha_to_one: 0 };
@@ -445,8 +445,8 @@ pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
             (face(state.front, state.front_masks()), face(state.back, state.effective_back_masks()))
         } else { (stencil, stencil) };
         DepthStencilState { s_type: 25, next: ptr::null(), flags: 0, depth_test: 1,
-            depth_write: u32::from(d.write), depth_compare: compare(d.compare), depth_bounds_test: 0,
-            stencil_test: u32::from(plan.stencil().is_some()), front, back, min_depth_bounds: 0.0, max_depth_bounds: 1.0 }
+            depth_write: u32::from(d.write), depth_compare: compare(d.compare), depth_bounds_test: u32::from(plan.depth_raster_options().bounds.is_some()),
+            stencil_test: u32::from(plan.stencil().is_some()), front, back, min_depth_bounds: plan.depth_raster_options().bounds.map_or(0.,|bounds|bounds[0]), max_depth_bounds: plan.depth_raster_options().bounds.map_or(1.,|bounds|bounds[1]) }
     });
     let info = PipelineInfo {
         s_type: 28, next: ptr::null(), flags: 0, stage_count: stages.len() as u32, stages: stages.as_ptr(),

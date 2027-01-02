@@ -67,6 +67,7 @@ pub struct RenderPlan {
     alpha_to_coverage: bool,
     pub(crate) depth: Option<DepthState>,
     depth_bias: Option<DepthBias>,
+    depth_raster_options:crate::api::DepthRasterOptions,
     stencil: Option<StencilState>,
     samples: u32,
     preserve_color: bool,
@@ -186,13 +187,18 @@ impl GraphRenderDescriptor<'_> {
                 return Err(invalid("vertex layout does not provide required typed graph input"));
             }
         }
-        Ok(RenderPlan { vertex_buffers: layouts, color: self.color, second_color: self.second_color, additional_colors: self.additional_colors.to_vec(), blend_constant: self.blend_constant,logic_operation:None, alpha_to_coverage: self.alpha_to_coverage, depth: self.depth, depth_bias: self.depth_bias, stencil: self.stencil, samples: self.samples, preserve_color: self.preserve_color, preserve_depth: self.preserve_depth, depth_only: false, topology: self.topology, polygon_mode: crate::api::PolygonMode::Fill, primitive_restart: false, point_size: self.vertex.point_size(),
+        Ok(RenderPlan { vertex_buffers: layouts, color: self.color, second_color: self.second_color, additional_colors: self.additional_colors.to_vec(), blend_constant: self.blend_constant,logic_operation:None, alpha_to_coverage: self.alpha_to_coverage, depth: self.depth, depth_bias: self.depth_bias,depth_raster_options:crate::api::DepthRasterOptions::default(), stencil: self.stencil, samples: self.samples, preserve_color: self.preserve_color, preserve_depth: self.preserve_depth, depth_only: false, topology: self.topology, polygon_mode: crate::api::PolygonMode::Fill, primitive_restart: false, point_size: self.vertex.point_size(),
             front_face: self.front_face, cull: self.cull, bindings: bindings.into_values().collect() })
     }
 }
 
 impl RenderPlan {
     pub fn vertex_buffer_count(&self) -> usize { self.vertex_buffers.len() }
+    pub const fn depth_raster_options(&self)->crate::api::DepthRasterOptions{self.depth_raster_options}
+    pub(crate) fn set_depth_raster_options(&mut self,options:crate::api::DepthRasterOptions)->Result<(),GpuError>{
+        if !options.bias_clamp.is_finite()||options.bounds.is_some_and(|[min,max]|!min.is_finite()||!max.is_finite()||min<0.||max>1.||min>max)||options.bias_clamp!=0.&&self.depth_bias.is_none()||(options.clamp_depth||options.bounds.is_some()||options.bias_clamp!=0.)&&self.depth.is_none(){return Err(invalid("invalid native depth raster options or missing depth attachment/bias"));}
+        self.depth_raster_options=options;Ok(())
+    }
     pub const fn logic_operation(&self)->Option<crate::api::LogicOperation>{self.logic_operation}
     pub(crate) fn set_logic_operation(&mut self,operation:crate::api::LogicOperation)->Result<(),GpuError>{
         use crate::TextureFormat;
