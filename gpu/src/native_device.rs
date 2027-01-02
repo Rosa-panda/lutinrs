@@ -594,6 +594,24 @@ impl NativeDevice {
         { Err(GpuError::NotImplemented(self.backend)) }
     }
 
+    /// Clear an owned depth attachment (and its stencil aspect, if present)
+    /// without a shader pipeline, geometry or copy-destination usage.
+    pub fn clear_depth_texture(&self, target: DepthTarget<'_>) -> Result<(), GpuError> {
+        self.require_backend(target.texture.backend)?;
+        let descriptor = target.texture.descriptor;
+        if !descriptor.format().is_depth() || !descriptor.usage().contains(TextureUsage::RENDER_ATTACHMENT)
+            || target.mip >= descriptor.mip_levels() || !target.clear.is_finite() || !(0.0..=1.0).contains(&target.clear)
+            || !descriptor.format().has_stencil() && target.stencil_clear != 0 {
+            return Err(GpuError::InvalidDescriptor("invalid depth/stencil clear target or value"));
+        }
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        { self.metal.clear_depth_texture(&target.texture.metal, descriptor, target.mip, target.clear, target.stencil_clear) }
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        { self.vulkan.clear_depth_texture(&target.texture.vulkan, target.mip, target.clear, target.stencil_clear) }
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
+        { Err(GpuError::NotImplemented(self.backend)) }
+    }
+
     /// Copy matching color regions between distinct owned single-sample textures.
     /// Partial writes require initialized destination contents.
     pub fn copy_texture(&self, source: &NativeTexture, source_region: ColorRegion,

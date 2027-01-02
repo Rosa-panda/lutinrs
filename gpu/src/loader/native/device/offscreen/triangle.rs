@@ -466,6 +466,31 @@ pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
     Ok(GraphPipelineResources { pipeline, layout, render_pass })
 }
 
+pub(in crate::loader::native::device) fn depth_clear_pass<'a>(library: &Library, device: DeviceRef<'a>, descriptor: crate::TextureDescriptor) -> Result<OwnedResource<'a>, GpuError> {
+    let stencil = descriptor.format().has_stencil();
+    let attachment = AttachmentDescription { flags: 0, format: super::native_format(descriptor.format()), samples: descriptor.samples(),
+        load_op: 1, store_op: 0, stencil_load_op: if stencil { 1 } else { 2 }, stencil_store_op: if stencil { 0 } else { 1 },
+        initial_layout: 3, final_layout: 3 };
+    let depth = AttachmentReference { attachment: 0, layout: 3 };
+    let subpass = SubpassDescription { flags: 0, bind_point: 0, input_count: 0, inputs: ptr::null(), color_count: 0,
+        colors: ptr::null(), resolves: ptr::null(), depth: &depth, preserve_count: 0, preserves: ptr::null() };
+    let pass = RenderPassInfo { s_type: 38, next: ptr::null(), flags: 0, attachment_count: 1, attachments: &attachment,
+        subpass_count: 1, subpasses: &subpass, dependency_count: 0, dependencies: ptr::null() };
+    Ok(create!(library, device, pass, RenderPassInfo, c"vkCreateRenderPass", "vkCreateRenderPass", c"vkDestroyRenderPass", "vkDestroyRenderPass"))
+}
+
+pub(in crate::loader::native::device) fn record_depth_clear(library: &Library, command: Handle, render_pass: Resource,
+    framebuffer: Resource, extent: crate::Extent2d, depth: f32, stencil: u8) -> Result<(), GpuError> {
+    let begin = direct_command!(library, c"vkCmdBeginRenderPass", "vkCmdBeginRenderPass", BeginRender);
+    let end = direct_command!(library, c"vkCmdEndRenderPass", "vkCmdEndRenderPass", EndRender);
+    let clear = [depth, f32::from_bits(u32::from(stencil)), 0.0, 0.0];
+    let pass = RenderBegin { s_type: 43, next: ptr::null(), render_pass, framebuffer,
+        area: Rect2d { x: 0, y: 0, width: extent.width(), height: extent.height() }, clear_count: 1, clear_values: &clear };
+    // SAFETY: native attachment is in the correct layout; the clear-only pass and view remain owned through completion.
+    unsafe { begin(command, &pass, 0); end(command); }
+    Ok(())
+}
+
 pub(in crate::loader::native::device) fn graph_framebuffer<'a>(library: &Library, device: DeviceRef<'a>,
     pass: Resource, attachments: &[Resource], extent: crate::Extent2d) -> Result<OwnedResource<'a>, GpuError> {
     let info = FramebufferInfo { s_type: 37, next: ptr::null(), flags: 0,

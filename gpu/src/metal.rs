@@ -924,6 +924,33 @@ mod native {
             completed
         }
 
+        pub(crate) fn clear_depth_texture(&self, texture: &Rc<PersistentResource>, descriptor: TextureDescriptor, mip: u32, depth: f32, stencil: u8) -> Result<(), GpuError> {
+            self.same(texture)?;
+            let _pool = Pool::new()?;
+            let class = class(c"MTLRenderPassDescriptor", "MTLRenderPassDescriptor")?;
+            let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
+            let pass = object(send!(class, c"renderPassDescriptor", Object), "renderPassDescriptor")?;
+            let attachment = object(send!(pass.as_ptr(), c"depthAttachment", Object), "depthAttachment")?;
+            send!(attachment.as_ptr(), c"setTexture:", (), Object => texture.ptr());
+            send!(attachment.as_ptr(), c"setLevel:", (), usize => mip as usize);
+            send!(attachment.as_ptr(), c"setLoadAction:", (), usize => LOAD_CLEAR);
+            send!(attachment.as_ptr(), c"setStoreAction:", (), usize => STORE);
+            send!(attachment.as_ptr(), c"setClearDepth:", (), f64 => f64::from(depth));
+            if descriptor.format().has_stencil() {
+                let attachment = object(send!(pass.as_ptr(), c"stencilAttachment", Object), "stencilAttachment")?;
+                send!(attachment.as_ptr(), c"setTexture:", (), Object => texture.ptr());
+                send!(attachment.as_ptr(), c"setLevel:", (), usize => mip as usize);
+                send!(attachment.as_ptr(), c"setLoadAction:", (), usize => LOAD_CLEAR);
+                send!(attachment.as_ptr(), c"setStoreAction:", (), usize => STORE);
+                send!(attachment.as_ptr(), c"setClearStencil:", (), u32 => u32::from(stencil));
+            }
+            let encoder = object(send!(command.as_ptr(), c"renderCommandEncoderWithDescriptor:", Object, Object => pass.as_ptr()), "depth clear encoder")?;
+            send!(encoder.as_ptr(), c"endEncoding", ());
+            let completed = self.complete(command, &[texture]);
+            Self::set_initialized(texture, mip, completed.is_ok());
+            completed
+        }
+
         pub(crate) fn copy_textures(&self, copies: &[crate::render_plan::PreparedColorCopy<'_, PersistentResource>]) -> Result<(), GpuError> {
             let mut owners = Vec::with_capacity(copies.len() * 2);
             for &(source, src, destination, dst, whole_destination) in copies {

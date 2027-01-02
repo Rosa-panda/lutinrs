@@ -26,7 +26,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let vertex_buffers = [VertexBufferBinding { buffer: &buffer, offset: 0 }];
     let request = DrawRequest { vertex_buffers: &vertex_buffers, index: None, range: DrawRange { first: 0, count: 3 },
         instances: DrawRange { first: 0, count: 1 }, base_vertex: 0, stencil_reference: None, blend_constant: None, bindings: &[], depth: None, second_color: None, additional_colors: &[], resolve: None, viewport: None, scissor: None };
-    device.draw_depth_graph(&depth_pipeline, DepthTarget { texture: &depth, mip: 0, clear: 1.0, stencil_clear: 0 }, request, &[])?;
+    if std::env::args().any(|arg| arg == "--clear-only") {
+        device.clear_depth_texture(DepthTarget { texture: &depth, mip: 0, clear: 0.2, stencil_clear: 0 })?;
+    } else {
+        device.draw_depth_graph(&depth_pipeline, DepthTarget { texture: &depth, mip: 0, clear: 1.0, stencil_clear: 0 }, request, &[])?;
+    }
 
     let mut fragment = Graph::new()?;
     let map = fragment.depth_texture2d(0)?;

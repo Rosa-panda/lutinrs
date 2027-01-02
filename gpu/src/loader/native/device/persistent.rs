@@ -967,6 +967,29 @@ impl PersistentDevice {
         self.read_buffer(&staging, 0, output)
     }
 
+    pub(crate) fn clear_depth_texture(&self, texture: &Rc<PersistentTexture>, mip: u32, depth: f32, stencil: u8) -> Result<(), GpuError> {
+        self.texture_owner(texture)?;
+        let descriptor = texture.descriptor;
+        let extent = descriptor.extent().mip(mip)?;
+        let aspect = if descriptor.format().has_stencil() { TextureAspect::DepthStencil } else { TextureAspect::Depth };
+        let view = self.create_view(texture, descriptor, TextureViewDescriptor { base_mip: mip, mip_count: 1, aspect })?;
+        let library = &self.0.library;
+        let pass = Rc::new(offscreen::triangle::depth_clear_pass(library, self.0.reference(), descriptor)?);
+        let framebuffer = Rc::new(offscreen::triangle::graph_framebuffer(library, self.0.reference(), pass.handle, &[view.handle()?], extent)?);
+        let (index, stage, transition) = texture.transition(mip, DEPTH_ATTACHMENT)?;
+        let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
+        let session = CommandSession::begin(&self.0)?;
+        // SAFETY: exact owned depth attachment range transitioned for the clear-only render pass.
+        unsafe { barrier(session.command, stage, DEPTH_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (&transition as *const ImageBarrier).cast()) };
+        offscreen::triangle::record_depth_clear(library, session.command, pass.handle, framebuffer.handle, extent, depth, stencil)?;
+        let completed = session.finish(&self.0, || {
+            std::mem::forget(Rc::clone(texture)); std::mem::forget(Rc::clone(&view));
+            std::mem::forget(Rc::clone(&pass)); std::mem::forget(Rc::clone(&framebuffer)); std::mem::forget(Rc::clone(&self.0));
+        });
+        texture.set_layout(index, if completed.is_ok() { DEPTH_ATTACHMENT } else { UNKNOWN });
+        completed
+    }
+
     pub(crate) fn copy_textures(&self, copies: &[crate::render_plan::PreparedColorCopy<'_, PersistentTexture>]) -> Result<(), GpuError> {
         let library = &self.0.library;
         let copy = direct_command!(library, c"vkCmdCopyImage", "vkCmdCopyImage", CopyImage);
