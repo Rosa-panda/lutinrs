@@ -110,3 +110,5 @@ Vulkan cube-array image views require the optional `imageCubeArray` feature; nat
 Two-target independent blend/write-mask states are accepted on Metal and Vulkan adapters reporting `independentBlend`; unsupported Vulkan adapters explicitly reject mismatched attachment states before pipeline creation.
 
 `texture1d_array/sample_line_array` samples a single-mip line array at a checked fixed layer (fragment stage only). Metal 1D-array subset view creation remains pending; use an identity/full view.
+
+`sample_array_dynamic_lod` and `sample_cube_array_dynamic_lod` take a float graph index and a declared view-relative count. Non-finite indices select zero; finite ones clamp and floor before sampling. Binding validation requires the declared layer count (six layers per cube).

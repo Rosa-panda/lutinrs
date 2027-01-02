@@ -98,6 +98,9 @@ impl Derivative {
 }
 
 #[derive(Clone, Copy)]
+enum ArrayLayer { Fixed(u32), Bounded { index: usize, count: u32 } }
+
+#[derive(Clone, Copy)]
 enum Op {
     Constant([f32; 4]), Input(u8), Binary(Binary, usize, usize), Scale(usize, usize),
     Dot(usize, usize), Normalize(usize), Cross(usize, usize), Reflect(usize, usize),
@@ -107,7 +110,7 @@ enum Op {
     Compose4(usize, usize), Compose4Scalars(usize, usize, usize, usize), Xyz(usize), Extract(usize, u8),
     Swizzle(usize, [u8; 4]), Splat(usize), Negate(usize),
     Sample { texture: u8, sampler: u8, uv: usize, lod: Option<usize> },
-    ArraySample { texture: u8, sampler: u8, uv: usize, layer: u32, lod: Option<usize> },
+    ArraySample { texture: u8, sampler: u8, uv: usize, layer: ArrayLayer, lod: Option<usize> },
     DepthSample { texture: u8, sampler: u8, uv: usize, reference: usize },
     Uniform(u8), MatrixTransform { matrix: u8, value: usize },
 }
@@ -381,7 +384,7 @@ impl Graph {
             || self.bindings[usize::from(sampler.binding)] != Some(BindingKind::Sampler) {
             return Err(GpuError::InvalidDescriptor("foreign or incompatible line array texture/sampler/layer"));
         }
-        let output = self.push(Op::ArraySample { texture: texture.binding, sampler: sampler.binding, uv: self.get(coordinate)?, layer, lod: None })?;
+        let output = self.push(Op::ArraySample { texture: texture.binding, sampler: sampler.binding, uv: self.get(coordinate)?, layer: ArrayLayer::Fixed(layer), lod: None })?;
         self.array_layers[usize::from(texture.binding)] = self.array_layers[usize::from(texture.binding)].max(layer + 1);
         Ok(output)
     }
@@ -404,7 +407,7 @@ impl Graph {
             return Err(GpuError::InvalidDescriptor("foreign or incompatible array texture/sampler/layer"));
         }
         let output = self.push(Op::ArraySample { texture: texture.binding, sampler: sampler.binding, uv: self.get(uv)?,
-            layer, lod: Some(self.get(lod)?) })?;
+            layer: ArrayLayer::Fixed(layer), lod: Some(self.get(lod)?) })?;
         self.array_layers[usize::from(texture.binding)] = self.array_layers[usize::from(texture.binding)].max(layer + 1);
         Ok(output)
     }
@@ -422,8 +425,35 @@ impl Graph {
             return Err(GpuError::InvalidDescriptor("foreign or incompatible cube-array texture/sampler/index"));
         }
         let output = self.push(Op::ArraySample { texture: texture.binding, sampler: sampler.binding, uv: self.get(direction)?,
-            layer: cube, lod: Some(self.get(lod)?) })?;
+            layer: ArrayLayer::Fixed(cube), lod: Some(self.get(lod)?) })?;
         self.array_layers[usize::from(texture.binding)] = self.array_layers[usize::from(texture.binding)].max((cube + 1) * 6);
+        Ok(output)
+    }
+
+    /// Dynamic layer selection is bounded by a declared view-relative count.
+    /// Non-finite indices select zero; finite indices are clamped and floored.
+    pub fn sample_array_dynamic_lod(&mut self, texture: Texture2dArray, sampler: Sampler, uv: Expr<Float2>, index: Expr<Float>, count: u32, lod: Expr<Float>) -> Result<Expr<Float4>, GpuError> {
+        if texture.graph != self.id || sampler.graph != self.id || !(1..=32768).contains(&count)
+            || self.bindings[usize::from(texture.binding)] != Some(BindingKind::ColorTexture2dArray)
+            || self.bindings[usize::from(sampler.binding)] != Some(BindingKind::Sampler) {
+            return Err(GpuError::InvalidDescriptor("foreign or incompatible dynamic array texture/sampler/count"));
+        }
+        let output = self.push(Op::ArraySample { texture: texture.binding, sampler: sampler.binding, uv: self.get(uv)?,
+            layer: ArrayLayer::Bounded { index: self.get(index)?, count }, lod: Some(self.get(lod)?) })?;
+        self.array_layers[usize::from(texture.binding)] = self.array_layers[usize::from(texture.binding)].max(count);
+        Ok(output)
+    }
+
+    /// As above, but the view count is expressed in cubes, each spanning six layers.
+    pub fn sample_cube_array_dynamic_lod(&mut self, texture: TextureCubeArray, sampler: Sampler, direction: Expr<Float3>, index: Expr<Float>, count: u32, lod: Expr<Float>) -> Result<Expr<Float4>, GpuError> {
+        if texture.graph != self.id || sampler.graph != self.id || !(1..=5461).contains(&count)
+            || self.bindings[usize::from(texture.binding)] != Some(BindingKind::ColorTextureCubeArray)
+            || self.bindings[usize::from(sampler.binding)] != Some(BindingKind::Sampler) {
+            return Err(GpuError::InvalidDescriptor("foreign or incompatible dynamic cube-array texture/sampler/count"));
+        }
+        let output = self.push(Op::ArraySample { texture: texture.binding, sampler: sampler.binding, uv: self.get(direction)?,
+            layer: ArrayLayer::Bounded { index: self.get(index)?, count }, lod: Some(self.get(lod)?) })?;
+        self.array_layers[usize::from(texture.binding)] = self.array_layers[usize::from(texture.binding)].max(count * 6);
         Ok(output)
     }
 
@@ -816,8 +846,17 @@ impl Graph {
                     source.push(')');
                 }
                 Op::ArraySample { texture, sampler, uv, layer, lod } => {
-                    if let Some(lod) = lod { let _ = write!(source, "t{texture}.sample(s{sampler}, n{uv}, {layer}u, level(n{lod}))"); }
-                    else { let _ = write!(source, "t{texture}.sample(s{sampler}, n{uv}, {layer}u)"); }
+                    let _ = write!(source, "t{texture}.sample(s{sampler}, n{uv}, ");
+                    match layer {
+                        ArrayLayer::Fixed(layer) => { let _ = write!(source, "{layer}u"); }
+                        ArrayLayer::Bounded { index, count } => {
+                            // Classify the original float bitwise so finite-math optimization
+                            // cannot fold away the non-finite guard before integer conversion.
+                            let _ = write!(source, "uint(clamp((as_type<uint>(n{index}) & 0x7f800000u) == 0x7f800000u ? 0.0f : n{index}, 0.0f, {}.0f))", count - 1);
+                        }
+                    }
+                    if let Some(lod) = lod { let _ = write!(source, ", level(n{lod})"); }
+                    source.push(')');
                 }
                 Op::DepthSample { texture, sampler, uv, reference } => { let _ = write!(source, "d{texture}.sample_compare(s{sampler}, n{uv}, n{reference})"); }
                 Op::Uniform(binding) => { let _ = write!(source, "u{binding}"); }
@@ -1033,8 +1072,11 @@ impl Graph {
         let pair_output = if matches!(output, StageOutput::FragmentPair(..)) { Some(alloc()) } else { None };
         let point_ids = if matches!(output, StageOutput::Vertex { point_size_one: true, .. }) { Some((alloc(), alloc(), alloc())) } else { None };
         let cutout_ids = if matches!(output, StageOutput::FragmentCutout(..)) { Some((alloc(), alloc(), alloc(), alloc(), alloc())) } else { None };
+        let dynamic_array = self.nodes.iter().any(|node| matches!(node.op, Op::ArraySample { layer: ArrayLayer::Bounded { .. }, .. }));
+        let array_boolean = if dynamic_array { Some(cutout_ids.map_or_else(&mut alloc, |ids| ids.0)) } else { None };
         let mut resource_vars = [0u32; MAX_INPUTS];
 
+        if let Some(boolean) = array_boolean.or_else(|| cutout_ids.map(|ids| ids.0)) { inst(&mut globals, 20, &[boolean]); }
         inst(&mut globals, 22, &[1, 32]);
         for lanes in 2..=4 { inst(&mut globals, 23, &[lanes, 1, lanes]); }
         inst(&mut globals, 19, &[5]);
@@ -1170,7 +1212,6 @@ impl Graph {
         match output {
             StageOutput::Fragment(_) | StageOutput::FragmentPair(..) | StageOutput::FragmentCutout(..) => {
                 interface.push(OUT);
-                if let Some((boolean, _, _, _, _)) = cutout_ids { inst(&mut globals, 20, &[boolean]); }
                 inst(&mut annotations, 71, &[OUT, 30, 0]);
                 inst(&mut globals, 59, &[14, OUT, 3]);
                 if let Some(second) = pair_output {
@@ -1276,8 +1317,33 @@ impl Graph {
                     }
                 }
                 Op::ArraySample { texture, sampler, uv, layer, lod } => {
-                    let layer_id = alloc();
-                    inst(&mut globals, 43, &[1, layer_id, (layer as f32).to_bits()]);
+                    let layer_id = match layer {
+                        ArrayLayer::Fixed(layer) => {
+                            let layer_id = alloc();
+                            inst(&mut globals, 43, &[1, layer_id, (layer as f32).to_bits()]);
+                            layer_id
+                        }
+                        ArrayLayer::Bounded { index, count } => {
+                            let boolean = array_boolean.expect("dynamic array boolean allocated");
+                            let zero = alloc();
+                            let maximum = alloc();
+                            inst(&mut globals, 43, &[1, zero, 0]);
+                            inst(&mut globals, 43, &[1, maximum, ((count - 1) as f32).to_bits()]);
+                            let nan = alloc();
+                            let infinite = alloc();
+                            let nonfinite = alloc();
+                            let safe = alloc();
+                            let clamped = alloc();
+                            let integral = alloc();
+                            inst(&mut body, 156, &[boolean, nan, id(index)]); // OpIsNan
+                            inst(&mut body, 157, &[boolean, infinite, id(index)]); // OpIsInf
+                            inst(&mut body, 166, &[boolean, nonfinite, nan, infinite]); // OpLogicalOr
+                            inst(&mut body, 169, &[1, safe, nonfinite, zero, id(index)]); // OpSelect
+                            inst(&mut body, 12, &[1, clamped, EXT, 43, safe, zero, maximum]);
+                            inst(&mut body, 12, &[1, integral, EXT, 8, clamped]);
+                            integral
+                        }
+                    };
                     let coordinate = alloc();
                     let (coordinate_type, image_type, sampled_type) = if self.bindings[usize::from(texture)] == Some(BindingKind::ColorTextureCubeArray) {
                         (4, image_cube_array_type, sampled_cube_array_type)
