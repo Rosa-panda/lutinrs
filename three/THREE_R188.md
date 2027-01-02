@@ -197,3 +197,7 @@ Native typed static morphs now export FLOAT VEC3 POSITION/NORMAL/TANGENT delta a
 ### Generated array, volume and cube mipmaps
 
 Decoded 2D, array, volume and cube textures now produce bounded explicit RGB/alpha linear-domain mip chains. Odd-sized buckets preserve texel coverage; array layers/cubemap faces stay independent while volume depth is downsampled. Explicit LOD sampling supports all six filters with layer or volume coordinates and cube directions. Cube cross-face filtering and GPU derivatives/PMREM remain unsupported. Source-only, not cloud validated.
+
+### Anisotropic direct CPU PBR
+
+The studio now consumes scalar anisotropy strength/rotation and anisotropy-map RG direction/B strength, derives a UV tangent frame, and uses directional anisotropic GGX with correlated Smith visibility following r188 physical conventions (`lights_physical_pars_fragment.glsl.js`, `lights_physical_fragment.glsl.js`). Zero strength retains earlier isotropic path; absent/degenerate required UV basis errors rather than inventing orientation. Indirect environment specular remains the existing isotropic approximation; authored tangent interpolation, GPU parity, transmission and iridescence are separate. Not cloud tested.

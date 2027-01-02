@@ -149,6 +149,7 @@ struct Triangle {
     clearcoat_map:Option<std::sync::Arc<crate::Texture>>,clearcoat_roughness_map:Option<std::sync::Arc<crate::Texture>>,clearcoat_normal_map:Option<std::sync::Arc<crate::Texture>>,
     specular_intensity_map:Option<std::sync::Arc<crate::Texture>>,specular_color_map:Option<std::sync::Arc<crate::Texture>>,
     sheen_color_map:Option<std::sync::Arc<crate::Texture>>,sheen_roughness_map:Option<std::sync::Arc<crate::Texture>>,
+    anisotropy_map:Option<std::sync::Arc<crate::Texture>>,
     alpha_test: f32,
     tone_mapped: bool,
     fog: bool,
@@ -177,9 +178,9 @@ fn collect_mesh_channels(
     g.validate()?;
     if uv.iter().flatten().any(|c|!c.is_empty()&&c.len()!=g.positions.len())||alpha.is_some_and(|a|a.len()!=g.positions.len()){return Err(StudioError::InvalidScene);}
     if !mat.options.visible {return Ok(());}
-    let mut unsupported=mat.maps.clone();unsupported.map=None;unsupported.alpha_map=None;unsupported.roughness_map=None;unsupported.metalness_map=None;unsupported.normal_map=None;unsupported.ao_map=None;unsupported.emissive_map=None;unsupported.clearcoat_map=None;unsupported.clearcoat_roughness_map=None;unsupported.clearcoat_normal_map=None;unsupported.specular_intensity_map=None;unsupported.specular_color_map=None;unsupported.sheen_color_map=None;unsupported.sheen_roughness_map=None;
+    let mut unsupported=mat.maps.clone();unsupported.map=None;unsupported.alpha_map=None;unsupported.roughness_map=None;unsupported.metalness_map=None;unsupported.normal_map=None;unsupported.ao_map=None;unsupported.emissive_map=None;unsupported.clearcoat_map=None;unsupported.clearcoat_roughness_map=None;unsupported.clearcoat_normal_map=None;unsupported.specular_intensity_map=None;unsupported.specular_color_map=None;unsupported.sheen_color_map=None;unsupported.sheen_roughness_map=None;unsupported.anisotropy_map=None;
     mat.physical.validate().map_err(|_|StudioError::InvalidScene)?;
-    let def=crate::PhysicalParameters::default();let mut remaining=mat.physical;remaining.ior=def.ior;remaining.specular_intensity=def.specular_intensity;remaining.specular_color=def.specular_color;remaining.sheen=def.sheen;remaining.sheen_color=def.sheen_color;remaining.sheen_roughness=def.sheen_roughness;
+    let def=crate::PhysicalParameters::default();let mut remaining=mat.physical;remaining.ior=def.ior;remaining.specular_intensity=def.specular_intensity;remaining.specular_color=def.specular_color;remaining.sheen=def.sheen;remaining.sheen_color=def.sheen_color;remaining.sheen_roughness=def.sheen_roughness;remaining.anisotropy=def.anisotropy;remaining.anisotropy_rotation=def.anisotropy_rotation;
     if unsupported.has_any()||remaining!=def||mat.options.wireframe||mat.options.alpha_hash||mat.options.stencil_write||!mat.options.clipping_planes.is_empty()||mat.options.blending!=crate::Blending::Normal||!mat.options.depth_test||!mat.options.depth_write||!mat.options.color_write||mat.options.depth_func!=crate::DepthFunction::LessEqual||mat.options.polygon_offset||mat.options.premultiplied_alpha{return Err(StudioError::UnsupportedMaterial);}
     if mat.maps.standard_channels().any(|channel|uv.get(channel as usize).and_then(|v|*v).is_none_or(|v|v.is_empty())){return Err(StudioError::UnsupportedFeature("material missing UV channel"));}
     if !(0.0..=1.0).contains(&mat.options.alpha_test){return Err(StudioError::InvalidScene);}
@@ -281,8 +282,11 @@ fn collect_mesh_channels(
             }
         }
         let mut tangent_basis=[None;4];
-        for map in [mat.maps.normal_map.as_ref(),mat.maps.clearcoat_normal_map.as_ref()].into_iter().flatten(){
-            let channel=map.channel as usize;
+        let normal_channels=[mat.maps.normal_map.as_ref().map(|m|m.channel),mat.maps.clearcoat_normal_map.as_ref().map(|m|m.channel),
+            (mat.physical.anisotropy>0.0).then(||mat.maps.anisotropy_map.as_ref().map_or(0,|m|m.channel))];
+        for channel in normal_channels.into_iter().flatten(){
+            let channel=channel as usize;
+            if uv.get(channel).and_then(|v|*v).is_none_or(|v|v.is_empty()){return Err(StudioError::UnsupportedFeature("anisotropy requires UV tangent basis"));}
             if tangent_basis[channel].is_some(){continue;}
             let a=v[1].position-v[0].position;let b=v[2].position-v[0].position;
             let u1=v[1].uv[channel].x-v[0].uv[channel].x;let v1=v[1].uv[channel].y-v[0].uv[channel].y;
@@ -306,7 +310,7 @@ fn collect_mesh_channels(
             model, map:mat.maps.map.clone(), alpha_map:mat.maps.alpha_map.clone(),
             roughness_map:mat.maps.roughness_map.clone(),metalness_map:mat.maps.metalness_map.clone(),normal_map:mat.maps.normal_map.clone(),ao_map:mat.maps.ao_map.clone(),emissive_map:mat.maps.emissive_map.clone(),tangent_basis,
             normal_scale:mat.normal_scale,clearcoat_normal_scale:mat.clearcoat_normal_scale,ao_map_intensity:mat.ao_map_intensity,physical:mat.physical,
-            clearcoat_map:mat.maps.clearcoat_map.clone(),clearcoat_roughness_map:mat.maps.clearcoat_roughness_map.clone(),clearcoat_normal_map:mat.maps.clearcoat_normal_map.clone(),specular_intensity_map:mat.maps.specular_intensity_map.clone(),specular_color_map:mat.maps.specular_color_map.clone(),sheen_color_map:mat.maps.sheen_color_map.clone(),sheen_roughness_map:mat.maps.sheen_roughness_map.clone(),
+            clearcoat_map:mat.maps.clearcoat_map.clone(),clearcoat_roughness_map:mat.maps.clearcoat_roughness_map.clone(),clearcoat_normal_map:mat.maps.clearcoat_normal_map.clone(),specular_intensity_map:mat.maps.specular_intensity_map.clone(),specular_color_map:mat.maps.specular_color_map.clone(),sheen_color_map:mat.maps.sheen_color_map.clone(),sheen_roughness_map:mat.maps.sheen_roughness_map.clone(),anisotropy_map:mat.maps.anisotropy_map.clone(),
             alpha_test:mat.options.alpha_test, tone_mapped:mat.options.tone_mapped, fog:mat.options.fog, cast_shadow, receive_shadow,
         });
     }
@@ -711,6 +715,20 @@ fn light_terms(n: Vector3, v: Vector3, l: Vector3, roughness: f32, intensity: f3
         fresnel: (1.0 - vh).powi(5),
     }
 }
+/// The anisotropic GGX distribution and correlated Smith visibility use
+/// independent roughness along the material tangent and bitangent.
+/// The isotropic path remains unchanged for zero anisotropy.
+fn anisotropic_terms(n:Vector3,v:Vector3,l:Vector3,roughness:f32,intensity:f32,basis:(Vector3,Vector3,f32))->LightTerms{
+    let nv=n.dot(v).max(0.0);let nl=n.dot(l).max(0.0);
+    if nv<=0.0||nl<=0.0{return LightTerms{diffuse:0.0,specular:0.0,fresnel:0.0};}
+    let(t,b,strength)=basis;let half=(v+l).normalized();let nh=n.dot(half).clamp(0.0,1.0);
+    let alpha=roughness.max(0.045).powi(2);let along=alpha+(1.0-alpha)*strength*strength;
+    let q=(t.dot(half)/along).powi(2)+(b.dot(half)/alpha).powi(2)+nh*nh;
+    let distribution=1.0/(std::f32::consts::PI*along*alpha*q*q).max(1e-12);
+    let projected=|dir:Vector3,cos:f32|((along*t.dot(dir)).powi(2)+(alpha*b.dot(dir)).powi(2)+cos*cos).sqrt();
+    let visibility=0.5/(nl*projected(v,nv)+nv*projected(l,nl)).max(1e-12);
+    LightTerms{diffuse:nl*intensity/std::f32::consts::PI,specular:distribution*visibility*nl*intensity,fresnel:(1.0-v.dot(half).clamp(0.0,1.0)).powi(5)}
+}
 /// The studio has a broad overhead hemisphere and two emitting panels.
 /// Treat each panel as a spherical Gaussian. Broadening its lobe by roughness
 /// while reducing its peak approximates an energy-preserving prefilter;
@@ -868,7 +886,7 @@ fn environment_lobe(texture:&crate::Texture,rotation:crate::Quaternion,direction
     }Ok(sum)
 }
 #[derive(Clone,Copy)]
-struct ShadingMaps{normal:Vector3,geometric_normal:Vector3,roughness:f32,metalness:f32,emissive:Color,ao:f32,coat_normal:Vector3,clearcoat:f32,clearcoat_roughness:f32,dielectric_f0:[f32;3],specular_intensity:f32,sheen_color:[f32;3],sheen_roughness:f32}
+struct ShadingMaps{normal:Vector3,geometric_normal:Vector3,roughness:f32,metalness:f32,emissive:Color,ao:f32,coat_normal:Vector3,clearcoat:f32,clearcoat_roughness:f32,dielectric_f0:[f32;3],specular_intensity:f32,sheen_color:[f32;3],sheen_roughness:f32,anisotropy:Option<(Vector3,Vector3,f32)>}
 fn shading_maps(tri:&Triangle,uv:[crate::Vector2;4],geometric_normal:Vector3)->Result<ShadingMaps,StudioError>{
     let sample=|m:&crate::Texture|m.sample(uv[m.channel as usize],m.mag_filter).map_err(|_|StudioError::UnsupportedMaterial);
     let roughness=tri.roughness*if let Some(m)=&tri.roughness_map{sample(m)?[1].clamp(0.0,1.0)}else{1.0};
@@ -896,7 +914,22 @@ fn shading_maps(tri:&Triangle,uv:[crate::Vector2;4],geometric_normal:Vector3)->R
     let authored=tri.physical.sheen_color.to_array();
     let sheen_color=std::array::from_fn(|i|(authored[i]*sheen_map[i]*tri.physical.sheen).clamp(0.0,1.0));
     let sheen_roughness=(tri.physical.sheen_roughness*if let Some(m)=&tri.sheen_roughness_map{sample(m)?[3]}else{1.0}).clamp(0.07,1.0);
-    Ok(ShadingMaps{normal,geometric_normal,roughness,metalness,emissive,ao,coat_normal,clearcoat,clearcoat_roughness,dielectric_f0,specular_intensity,sheen_color,sheen_roughness})
+    let anisotropy=if tri.physical.anisotropy>0.0{
+        let channel=tri.anisotropy_map.as_ref().map_or(0,|m|m.channel)as usize;
+        let (t,b)=tri.tangent_basis[channel].ok_or(StudioError::UnsupportedFeature("anisotropy tangent basis"))?;
+        let tangent=(t-normal*normal.dot(t)).normalized();
+        if tangent==Vector3::ZERO{return Err(StudioError::InvalidScene);}
+        let sign=if normal.cross(tangent).dot(b)<0.0{-1.0}else{1.0};let bitangent=normal.cross(tangent)*sign;
+        let (sin,cos)=tri.physical.anisotropy_rotation.sin_cos();
+        let(mut dx,mut dy,mut amount)=(cos,sin,tri.physical.anisotropy);
+        if let Some(m)=&tri.anisotropy_map{
+            let tex=sample(m)?;let x=2.0*tex[0]-1.0;let y=2.0*tex[1]-1.0;let length=x.hypot(y);
+            amount*=tex[2].clamp(0.0,1.0);
+            if length>1e-8{dx=(cos*x-sin*y)/length;dy=(sin*x+cos*y)/length;}else{amount=0.0;}
+        }
+        if amount>0.0{Some((tangent*dx+bitangent*dy,bitangent*dx-tangent*dy,amount.clamp(0.0,1.0)))}else{None}
+    }else{None};
+    Ok(ShadingMaps{normal,geometric_normal,roughness,metalness,emissive,ao,coat_normal,clearcoat,clearcoat_roughness,dielectric_f0,specular_intensity,sheen_color,sheen_roughness,anisotropy})
 }
 // Charlie microfacet distribution and Neubelt visibility (r188 physical
 // material convention). Indirect sheen uses a bounded numerical hemisphere
@@ -962,7 +995,7 @@ fn surface_lighting(
         for (i,r) in coat.into_iter().enumerate(){out.coat_specular[i]+=(0.04+0.96*coat_grazing)*r*maps.clearcoat;}
     }}
     let direct = |out: &mut SurfaceLighting, direction, intensity, color| {
-        let terms = light_terms(normal, view, direction, roughness, intensity);
+        let terms = if let Some(basis)=maps.anisotropy{anisotropic_terms(normal,view,direction,roughness,intensity,basis)}else{light_terms(normal, view, direction, roughness, intensity)};
         let coat = (maps.clearcoat > 0.0).then(|| {
             light_terms(coat_normal, view, direction, maps.clearcoat_roughness, intensity)
         });
