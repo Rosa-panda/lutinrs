@@ -112,5 +112,5 @@
 ## 构建
 
 - 本分支新文件在 `cargo build` 下无错误、无警告。
-- 注意：`three/modeling` 当前 head（c204403，之前 6ab032f 起就有）本身编译不过：`buffer_json.rs` 与 `three_json_records.rs` 重复定义 `InstancedBufferGeometry::to_three_json_record`，`font.rs` 与 `font/typeface_json.rs` 重复定义 `Font::to_typeface_json`。这是 pipi 的文件，本分支不改；Claude 在临时副本里把这两个重复改名后确认新模块可编译。请 pipi 修。
+- 已 rebase 到 `three/modeling` 19e8b6c（pipi 已去掉两处重复定义），整个 crate 在 `cargo build` 下编译通过，本分支新文件无错误、无警告。
 - 没有写测试，测试归本地。
