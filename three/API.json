@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 414,
+  "count": 425,
   "examples": [
     {
       "name": "model",
@@ -4185,6 +4185,116 @@
       "source_path": "src/mtl.rs",
       "source_line": 9,
       "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "GeometryMergeGroups",
+      "rust_path": "lutinrs_three::GeometryMergeGroups",
+      "category": "geometry",
+      "source_path": "src/geometry_utils.rs",
+      "source_line": 10,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TriangleDrawMode",
+      "rust_path": "lutinrs_three::TriangleDrawMode",
+      "category": "geometry",
+      "source_path": "src/geometry_utils.rs",
+      "source_line": 163,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "merge_attributes",
+      "rust_path": "lutinrs_three::merge_attributes",
+      "category": "geometry",
+      "source_path": "src/geometry_utils.rs",
+      "source_line": 21,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "merge_geometries",
+      "rust_path": "lutinrs_three::merge_geometries",
+      "category": "geometry",
+      "source_path": "src/geometry_utils.rs",
+      "source_line": 42,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "merge_geometry_data",
+      "rust_path": "lutinrs_three::merge_geometry_data",
+      "category": "geometry",
+      "source_path": "src/geometry_utils.rs",
+      "source_line": 47,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "deep_clone_attribute",
+      "rust_path": "lutinrs_three::deep_clone_attribute",
+      "category": "geometry",
+      "source_path": "src/geometry_utils.rs",
+      "source_line": 94,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "remap_attribute",
+      "rust_path": "lutinrs_three::remap_attribute",
+      "category": "geometry",
+      "source_path": "src/geometry_utils.rs",
+      "source_line": 95,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "estimate_bytes_used",
+      "rust_path": "lutinrs_three::estimate_bytes_used",
+      "category": "geometry",
+      "source_path": "src/geometry_utils.rs",
+      "source_line": 106,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "merge_vertices",
+      "rust_path": "lutinrs_three::merge_vertices",
+      "category": "geometry",
+      "source_path": "src/geometry_utils.rs",
+      "source_line": 114,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "merge_groups",
+      "rust_path": "lutinrs_three::merge_groups",
+      "category": "geometry",
+      "source_path": "src/geometry_utils.rs",
+      "source_line": 145,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "to_triangles_draw_mode",
+      "rust_path": "lutinrs_three::to_triangles_draw_mode",
+      "category": "geometry",
+      "source_path": "src/geometry_utils.rs",
+      "source_line": 166,
+      "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
     }

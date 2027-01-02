@@ -31,6 +31,7 @@ mod ktx;
 mod lut;
 mod pcd;
 mod mtl;
+mod geometry_utils;
 mod lights;
 mod loaders;
 mod materials;
@@ -82,6 +83,7 @@ pub use glb::{export_glb, export_gltf_json, export_glb_with_gpu_instances, expor
 pub use hdr::{HDRLoader,RGBELoader};
 pub use helpers::{ArrowHelper,AxesHelper,Box3Helper,BoxHelper,CameraHelper,GridHelper,PlaneHelper,PolarGridHelper,SphereHelper,DirectionalLightHelper,HemisphereLightHelper,PointLightHelper,SpotLightHelper};
 pub use ies::{IESLoader,IesError,IesVersion,IesHorizontalSymmetry,IesMetadata,IesProfile,IES_TILT_SAMPLES,IES_TWIST_SAMPLES};
+pub use geometry_utils::{GeometryMergeGroups,TriangleDrawMode,merge_attributes,merge_geometries,merge_geometry_data,deep_clone_attribute,remap_attribute,estimate_bytes_used,merge_vertices,merge_groups,to_triangles_draw_mode};
 pub use mtl::{MTLLoader,MtlDocument,MtlMaterial,MtlMap,MtlMapKind,MtlOptions,MtlError};
 pub use pcd::{PCDLoader,PcdData,PcdError,PcdEncoding};
 pub use lut::{LUTCubeLoader,LUT3dlLoader,Lut3D,LutStorage};
