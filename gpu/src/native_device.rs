@@ -1144,6 +1144,25 @@ impl NativeDevice {
         { Err(GpuError::NotImplemented(self.backend)) }
     }
 
+    /// Copy one complete initialized depth-only mip between distinct, owned
+    /// single-sample textures. No color reinterpretation, resolve or stencil copy.
+    pub fn copy_depth_mip(&self,source:&NativeTexture,source_mip:u32,destination:&NativeTexture,destination_mip:u32)->Result<(),GpuError>{
+        self.require_backend(source.backend)?;self.require_backend(destination.backend)?;
+        let src=source.descriptor;let dst=destination.descriptor;
+        if !matches!(src.format(),crate::TextureFormat::Depth16Unorm|crate::TextureFormat::Depth32Float) || src.format()!=dst.format() || src.samples()!=1 || dst.samples()!=1 || source_mip>=src.mip_levels() || destination_mip>=dst.mip_levels() || same_native_texture(source,destination) || !src.usage().contains(TextureUsage::COPY_SOURCE) || !dst.usage().contains(TextureUsage::COPY_DESTINATION) {
+            return Err(GpuError::InvalidDescriptor("depth copy requires distinct equal-format single-sample depth textures and declared transfer usages"));
+        }
+        let extent=src.extent().mip(source_mip)?;
+        if dst.extent().mip(destination_mip)?!=extent {return Err(GpuError::InvalidDescriptor("depth mip extents must match"));}
+        let src=ColorRegion {mip:source_mip,x:0,y:0,extent};let dst=ColorRegion {mip:destination_mip,x:0,y:0,extent};
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        { self.metal.copy_textures(&[(&source.metal,src,&destination.metal,dst,true)]) }
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        { self.vulkan.copy_textures(&[(&source.vulkan,src,&destination.vulkan,dst,true)]) }
+        #[cfg(not(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows")))]
+        {let _=(src,dst);Err(GpuError::NotImplemented(self.backend))}
+    }
+
     /// Copy matching color regions between distinct owned single-sample textures.
     /// Partial writes require initialized destination contents.
     pub fn copy_texture(&self, source: &NativeTexture, source_region: ColorRegion,

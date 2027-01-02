@@ -1297,8 +1297,9 @@ impl PersistentDevice {
             }
             let source_transition = source.transition(src.mip, TRANSFER_SRC)?;
             let destination_transition = destination.transition(dst.mip, TRANSFER_DST)?;
-            let region = ImageCopy { src_layers: [1, src.mip, 0, 1], src_offset: [src.x as i32, src.y as i32, 0],
-                dst_layers: [1, dst.mip, 0, 1], dst_offset: [dst.x as i32, dst.y as i32, 0],
+            let aspect=if source.descriptor.format().is_depth() {2}else{1};
+            let region = ImageCopy { src_layers: [aspect, src.mip, 0, 1], src_offset: [src.x as i32, src.y as i32, 0],
+                dst_layers: [aspect, dst.mip, 0, 1], dst_offset: [dst.x as i32, dst.y as i32, 0],
                 extent: [src.extent.width(), src.extent.height(), 1] };
             prepared.push((source, source_transition, destination, destination_transition, region));
         }
