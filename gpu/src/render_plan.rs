@@ -25,6 +25,18 @@ pub struct GraphRenderDescriptor<'a> {
     pub cull: CullMode,
 }
 
+/// Single-sample depth-only shadow/depth pass with a typed vertex graph.
+#[derive(Clone, Copy)]
+pub struct GraphDepthDescriptor<'a> {
+    pub vertex: &'a VertexShader,
+    pub vertex_buffers: &'a [VertexBufferLayout<'a>],
+    pub depth: DepthState,
+    pub preserve_depth: bool,
+    pub topology: PrimitiveTopology,
+    pub front_face: FrontFace,
+    pub cull: CullMode,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct OwnedVertexLayout {
     pub stride: u32,
@@ -43,6 +55,7 @@ pub struct RenderPlan {
     samples: u32,
     preserve_color: bool,
     preserve_depth: bool,
+    depth_only: bool,
     pub(crate) topology: PrimitiveTopology,
     pub(crate) front_face: FrontFace,
     pub(crate) cull: CullMode,
@@ -113,18 +126,20 @@ impl GraphRenderDescriptor<'_> {
                 return Err(invalid("vertex layout does not provide required typed graph input"));
             }
         }
-        Ok(RenderPlan { vertex_buffers: layouts, color: self.color, depth: self.depth, samples: self.samples, preserve_color: self.preserve_color, preserve_depth: self.preserve_depth, topology: self.topology,
+        Ok(RenderPlan { vertex_buffers: layouts, color: self.color, depth: self.depth, samples: self.samples, preserve_color: self.preserve_color, preserve_depth: self.preserve_depth, depth_only: false, topology: self.topology,
             front_face: self.front_face, cull: self.cull, bindings: bindings.into_values().collect() })
     }
 }
 
 impl RenderPlan {
     pub fn vertex_buffer_count(&self) -> usize { self.vertex_buffers.len() }
-    pub const fn color(&self) -> ColorTargetState { self.color }
+    pub const fn color(&self) -> Option<ColorTargetState> { if self.depth_only { None } else { Some(self.color) } }
     pub const fn depth(&self) -> Option<DepthState> { self.depth }
     pub const fn samples(&self) -> u32 { self.samples }
     pub const fn preserve_color(&self) -> bool { self.preserve_color }
     pub const fn preserve_depth(&self) -> bool { self.preserve_depth }
+    pub const fn is_depth_only(&self) -> bool { self.depth_only }
+    pub(crate) fn mark_depth_only(&mut self) { self.depth_only = true; }
     pub const fn topology(&self) -> PrimitiveTopology { self.topology }
     pub const fn front_face(&self) -> FrontFace { self.front_face }
     pub const fn cull_mode(&self) -> CullMode { self.cull }
@@ -132,7 +147,7 @@ impl RenderPlan {
     pub fn binding(&self, index: u8) -> Option<RenderBindingPlan> { self.bindings.iter().find(|binding| binding.shader.binding == index).copied() }
 
     pub fn validate_target(&self, target: TextureDescriptor, mip: u32, clear: [f32; 4]) -> Result<Extent2d, GpuError> {
-        if target.format() != self.color.format || target.samples() != self.samples || mip >= target.mip_levels()
+        if self.depth_only || target.format() != self.color.format || target.samples() != self.samples || mip >= target.mip_levels()
             || !target.usage().contains(TextureUsage::RENDER_ATTACHMENT)
             || clear.iter().any(|value| !value.is_finite()) {
             return Err(invalid("render target format/sample/mip/usage/clear mismatch"));

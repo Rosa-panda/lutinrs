@@ -318,12 +318,13 @@ pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
         flags: 0, format, samples: plan.samples(), load_op: i32::from(!plan.preserve_color()), store_op: i32::from(plan.samples() != 1), stencil_load_op: 2, stencil_store_op: 1,
         initial_layout: COLOR_LAYOUT, final_layout: COLOR_LAYOUT,
     };
-    let mut attachments = vec![attachment];
+    let mut attachments = if plan.is_depth_only() { Vec::new() } else { vec![attachment] };
     let depth = plan.depth().map(|d| {
+        let index = attachments.len() as u32;
         attachments.push(AttachmentDescription { flags: 0, format: super::native_format(d.format),
             samples: plan.samples(), load_op: i32::from(!plan.preserve_depth()), store_op: 0, stencil_load_op: 2, stencil_store_op: 1,
             initial_layout: 3, final_layout: 3 });
-        AttachmentReference { attachment: 1, layout: 3 }
+        AttachmentReference { attachment: index, layout: 3 }
     });
     let resolve = if plan.samples() != 1 {
         let index = attachments.len() as u32;
@@ -333,7 +334,7 @@ pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
     } else { None };
     let color = AttachmentReference { attachment: 0, layout: COLOR_LAYOUT };
     let subpass = SubpassDescription { flags: 0, bind_point: 0, input_count: 0, inputs: ptr::null(),
-        color_count: 1, colors: &color, resolves: resolve.as_ref().map_or(ptr::null(), |v| v as *const AttachmentReference), depth: depth.as_ref().map_or(ptr::null(), |v| v as *const AttachmentReference), preserve_count: 0, preserves: ptr::null() };
+        color_count: u32::from(!plan.is_depth_only()), colors: if plan.is_depth_only() { ptr::null() } else { &color }, resolves: resolve.as_ref().map_or(ptr::null(), |v| v as *const AttachmentReference), depth: depth.as_ref().map_or(ptr::null(), |v| v as *const AttachmentReference), preserve_count: 0, preserves: ptr::null() };
     let pass = RenderPassInfo {
         s_type: 38, next: ptr::null(), flags: 0, attachment_count: attachments.len() as u32, attachments: attachments.as_ptr(),
         subpass_count: 1, subpasses: &subpass, dependency_count: 0, dependencies: ptr::null(),
@@ -342,7 +343,9 @@ pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
     let shader = |words: &[u32]| ShaderInfo { s_type: 16, next: ptr::null(), flags: 0,
         code_size: std::mem::size_of_val(words), code: words.as_ptr() };
     let vertex_shader = create!(library, device, shader(descriptor.vertex.spirv()), ShaderInfo, c"vkCreateShaderModule", "vkCreateShaderModule", c"vkDestroyShaderModule", "vkDestroyShaderModule");
-    let fragment_shader = create!(library, device, shader(descriptor.fragment.spirv()), ShaderInfo, c"vkCreateShaderModule", "vkCreateShaderModule", c"vkDestroyShaderModule", "vkDestroyShaderModule");
+    let fragment_shader = if plan.is_depth_only() { None } else {
+        Some(create!(library, device, shader(descriptor.fragment.spirv()), ShaderInfo, c"vkCreateShaderModule", "vkCreateShaderModule", c"vkDestroyShaderModule", "vkDestroyShaderModule"))
+    };
     let layout_info = LayoutInfo { s_type: 30, next: ptr::null(), flags: 0, set_count: u32::from(set_layout.is_some()),
         set_layouts: set_layout.as_ref().map_or(ptr::null(), |handle| handle as *const Resource),
         push_count: 0, push_ranges: ptr::null() };
@@ -350,7 +353,8 @@ pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
     let stage = |stage, module, name| ShaderStage {
         s_type: 18, next: ptr::null(), flags: 0, stage, module, name, specialization: ptr::null(),
     };
-    let stages = [stage(1, vertex_shader.handle, c"gpu_vertex".as_ptr()), stage(0x10, fragment_shader.handle, c"gpu_fragment".as_ptr())];
+    let mut stages = vec![stage(1, vertex_shader.handle, c"gpu_vertex".as_ptr())];
+    if let Some(fragment) = &fragment_shader { stages.push(stage(0x10, fragment.handle, c"gpu_fragment".as_ptr())); }
     let mut bindings = Vec::with_capacity(plan.vertex_buffers.len());
     let mut attributes = Vec::new();
     for (slot, buffer) in plan.vertex_buffers.iter().enumerate() {
@@ -401,7 +405,7 @@ pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
     } else { BlendAttachment { blend: 0, source_color: 1, dest_color: 0, color_op: 0,
         source_alpha: 1, dest_alpha: 0, alpha_op: 0, write_mask: u32::from(plan.color.write_mask) } };
     let blend = BlendState { s_type: 26, next: ptr::null(), flags: 0, logic_enable: 0, logic_op: 0,
-        attachment_count: 1, attachments: &blend_attachment, constants: [0.0; 4] };
+        attachment_count: u32::from(!plan.is_depth_only()), attachments: if plan.is_depth_only() { ptr::null() } else { &blend_attachment }, constants: [0.0; 4] };
     let depth_state = plan.depth().map(|d| {
         use crate::api::CompareFunction::*;
         let compare = match d.compare { Never => 0, Less => 1, Equal => 2, LessEqual => 3,
@@ -413,7 +417,7 @@ pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
             stencil_test: 0, front: stencil, back: stencil, min_depth_bounds: 0.0, max_depth_bounds: 1.0 }
     });
     let info = PipelineInfo {
-        s_type: 28, next: ptr::null(), flags: 0, stage_count: 2, stages: stages.as_ptr(),
+        s_type: 28, next: ptr::null(), flags: 0, stage_count: stages.len() as u32, stages: stages.as_ptr(),
         vertex: &vertex, assembly: &assembly, tessellation: ptr::null(), viewport: &viewport,
         raster: &raster, multisample: &multisample, depth: depth_state.as_ref().map_or(ptr::null(), |v| (v as *const DepthStencilState).cast()), blend: &blend,
         dynamic: (&dynamic as *const DynamicState).cast(), layout: layout.handle, render_pass: render_pass.handle,
@@ -435,8 +439,8 @@ pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
 }
 
 pub(in crate::loader::native::device) fn graph_framebuffer<'a>(library: &Library, device: DeviceRef<'a>,
-    pass: Resource, view: Resource, depth_view: Option<Resource>, resolve_view: Option<Resource>, extent: crate::Extent2d) -> Result<OwnedResource<'a>, GpuError> {
-    let mut attachments = vec![view];
+    pass: Resource, view: Option<Resource>, depth_view: Option<Resource>, resolve_view: Option<Resource>, extent: crate::Extent2d) -> Result<OwnedResource<'a>, GpuError> {
+    let mut attachments: Vec<_> = view.into_iter().collect();
     attachments.extend(depth_view);
     attachments.extend(resolve_view);
     let info = FramebufferInfo { s_type: 37, next: ptr::null(), flags: 0,
@@ -453,6 +457,7 @@ pub(in crate::loader::native::device) struct GraphDrawCommands<'a> {
     pub extent: crate::Extent2d,
     pub clear: [f32; 4],
     pub depth_clear: Option<f32>,
+    pub depth_only: bool,
     pub viewport: crate::api::Viewport,
     pub scissor: crate::api::Scissor,
     pub buffers: &'a [(Resource, u64)],
@@ -482,9 +487,10 @@ pub(in crate::loader::native::device) fn record_graph(library: &Library, command
     let end = direct_command!(library, c"vkCmdEndRenderPass", "vkCmdEndRenderPass", EndRender);
     let width = draw.extent.width();
     let height = draw.extent.height();
-    let clear = [draw.clear, [draw.depth_clear.unwrap_or(1.0), 0.0, 0.0, 0.0]];
+    let depth_clear = [draw.depth_clear.unwrap_or(1.0), 0.0, 0.0, 0.0];
+    let clear = [if draw.depth_only { depth_clear } else { draw.clear }, depth_clear];
     let pass = RenderBegin { s_type: 43, next: ptr::null(), render_pass: draw.render_pass, framebuffer: draw.framebuffer,
-        area: Rect2d { x: 0, y: 0, width, height }, clear_count: 1 + u32::from(draw.depth_clear.is_some()), clear_values: clear.as_ptr() };
+        area: Rect2d { x: 0, y: 0, width, height }, clear_count: 1 + u32::from(!draw.depth_only && draw.depth_clear.is_some()), clear_values: clear.as_ptr() };
     let viewport = Viewport { x: draw.viewport.x, y: draw.viewport.y, width: draw.viewport.width,
         height: draw.viewport.height, min_depth: draw.viewport.min_depth, max_depth: draw.viewport.max_depth };
     let scissor = Rect2d { x: draw.scissor.x as i32, y: draw.scissor.y as i32,

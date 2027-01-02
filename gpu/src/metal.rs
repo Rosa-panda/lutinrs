@@ -838,21 +838,24 @@ mod native {
             self.active()?;
             let _pool = Pool::new()?;
             let vertex_library = self.create_shader(descriptor.vertex.metal())?;
-            let fragment_library = self.create_shader(descriptor.fragment.metal())?;
             let vertex_name = string(c"gpu_vertex")?;
-            let fragment_name = string(c"gpu_fragment")?;
             let vertex = Owned::new(send!(vertex_library.ptr(), c"newFunctionWithName:", Object, Object => vertex_name), "gpu_vertex")?;
-            let fragment = Owned::new(send!(fragment_library.ptr(), c"newFunctionWithName:", Object, Object => fragment_name), "gpu_fragment")?;
+            let fragment = if !plan.is_depth_only() {
+                let library = self.create_shader(descriptor.fragment.metal())?;
+                let name = string(c"gpu_fragment")?;
+                Some(Owned::new(send!(library.ptr(), c"newFunctionWithName:", Object, Object => name), "gpu_fragment")?)
+            } else { None };
             let pipeline_class = class(c"MTLRenderPipelineDescriptor", "MTLRenderPipelineDescriptor")?;
             let raw = object(send!(pipeline_class, c"alloc", Object), "MTLRenderPipelineDescriptor alloc")?;
             let desc = Owned::new(send!(raw.as_ptr(), c"init", Object), "MTLRenderPipelineDescriptor init")?;
             send!(desc.ptr(), c"setVertexFunction:", (), Object => vertex.ptr());
-            send!(desc.ptr(), c"setFragmentFunction:", (), Object => fragment.ptr());
+            if let Some(fragment) = &fragment { send!(desc.ptr(), c"setFragmentFunction:", (), Object => fragment.ptr()); }
             if send!(self.0.device.ptr(), c"supportsTextureSampleCount:", i8, usize => plan.samples() as usize) == 0 {
                 return Err(GpuError::InvalidDescriptor("Metal graph sample count unsupported"));
             }
             send!(desc.ptr(), c"setRasterSampleCount:", (), usize => plan.samples() as usize);
             if let Some(depth) = plan.depth() { send!(desc.ptr(), c"setDepthAttachmentPixelFormat:", (), usize => format(depth.format)); }
+            if !plan.is_depth_only() {
             let color = color_attachment(desc.ptr())?;
             send!(color, c"setPixelFormat:", (), usize => format(plan.color.format));
             // Metal's RGBA write-mask bits are reversed relative to Vulkan.
@@ -875,6 +878,7 @@ mod native {
                 send!(color, c"setSourceAlphaBlendFactor:", (), usize => factor(blend.alpha.source));
                 send!(color, c"setDestinationAlphaBlendFactor:", (), usize => factor(blend.alpha.destination));
                 send!(color, c"setAlphaBlendOperation:", (), usize => operation(blend.alpha.operation));
+            }
             }
             if !plan.vertex_buffers.is_empty() {
                 let class = class(c"MTLVertexDescriptor", "MTLVertexDescriptor")?;
@@ -977,6 +981,7 @@ mod native {
             let _pool = Pool::new()?;
             let class = class(c"MTLRenderPassDescriptor", "MTLRenderPassDescriptor")?;
             let pass = object(send!(class, c"renderPassDescriptor", Object), "renderPassDescriptor")?;
+            if !plan.is_depth_only() {
             let attachment = color_attachment(pass.as_ptr())?;
             send!(attachment, c"setTexture:", (), Object => draw.target.ptr());
             send!(attachment, c"setLevel:", (), usize => draw.mip as usize);
@@ -992,6 +997,7 @@ mod native {
             let color = ClearColor { red: f64::from(draw.clear[0]), green: f64::from(draw.clear[1]),
                 blue: f64::from(draw.clear[2]), alpha: f64::from(draw.clear[3]) };
             send!(attachment, c"setClearColor:", (), ClearColor => color);
+            }
             if let Some(depth) = &draw.depth {
                 let attachment = object(send!(pass.as_ptr(), c"depthAttachment", Object), "depthAttachment")?;
                 send!(attachment.as_ptr(), c"setTexture:", (), Object => depth.texture.ptr());
@@ -1062,7 +1068,7 @@ mod native {
             }
             send!(encoder.as_ptr(), c"endEncoding", ());
             let completed = self.complete(command, &owners);
-            Self::set_initialized(draw.target, draw.mip, completed.is_ok() && draw.resolve.is_none());
+            if !plan.is_depth_only() { Self::set_initialized(draw.target, draw.mip, completed.is_ok() && draw.resolve.is_none()); }
             if let Some((resolve, mip)) = draw.resolve { Self::set_initialized(resolve, mip, completed.is_ok()); }
             if let Some(depth) = &draw.depth { Self::set_initialized(depth.texture, depth.mip, completed.is_ok()); }
             completed

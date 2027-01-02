@@ -1,0 +1,57 @@
+//! Native depth-only pass then sample the resulting depth in a separate color pass.
+use lutinrs_gpu::{Backend, BufferDescriptor, BufferUsage, Extent2d, TextureDescriptor, TextureFormat, TextureUsage};
+use lutinrs_gpu::api::{ColorTargetState, CompareFunction, CullMode, DepthState, FilterMode, DrawRange, FrontFace, PrimitiveTopology, SamplerDescriptor, TextureAspect, TextureViewDescriptor, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode};
+use lutinrs_gpu::native_device::{DepthTarget, DrawRequest, GraphBinding, GraphBindingResource, NativeDevice, VertexBufferBinding};
+use lutinrs_gpu::render_plan::{GraphDepthDescriptor, GraphRenderDescriptor};
+use lutinrs_gpu::shader::{Float, Float2, Float3, Float4, Graph};
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let backend = if cfg!(any(target_os="macos", target_os="ios")) { Backend::Metal } else { Backend::Vulkan };
+    let device = NativeDevice::open(backend)?;
+    let mut vertex = Graph::new()?;
+    let position = vertex.input::<Float4>(0)?;
+    let vertex = vertex.vertex(position, &[])?;
+    let attrs = [VertexAttribute { location: 0, offset: 0, format: VertexFormat::Float32x4 }];
+    let layouts = [VertexBufferLayout { stride: 16, step: VertexStepMode::Vertex, attributes: &attrs }];
+    let depth_pipeline = device.create_depth_graph_pipeline(GraphDepthDescriptor {
+        vertex: &vertex, vertex_buffers: &layouts, depth: DepthState { format: TextureFormat::Depth32Float, write: true, compare: CompareFunction::Less },
+        preserve_depth: false, topology: PrimitiveTopology::TriangleList, cull: CullMode::None, front_face: FrontFace::CounterClockwise,
+    })?;
+    let data = [-0.75f32,-0.75,0.2,1.0, 0.75,-0.75,0.2,1.0, 0.0,0.75,0.2,1.0];
+    let bytes: Vec<_> = data.into_iter().flat_map(f32::to_ne_bytes).collect();
+    let buffer = device.create_buffer(BufferDescriptor::new(bytes.len() as u64, BufferUsage::VERTEX | BufferUsage::COPY_DESTINATION)?)?;
+    device.write_buffer(&buffer, 0, &bytes)?;
+    let extent = Extent2d::new(8,8)?;
+    let depth = device.create_texture(TextureDescriptor::new(extent, TextureFormat::Depth32Float, 1, 1,
+        TextureUsage::RENDER_ATTACHMENT | TextureUsage::SAMPLED)?)?;
+    let vertex_buffers = [VertexBufferBinding { buffer: &buffer, offset: 0 }];
+    let request = DrawRequest { vertex_buffers: &vertex_buffers, index: None, range: DrawRange { first: 0, count: 3 },
+        instances: DrawRange { first: 0, count: 1 }, base_vertex: 0, bindings: &[], depth: None, resolve: None, viewport: None, scissor: None };
+    device.draw_depth_graph(&depth_pipeline, DepthTarget { texture: &depth, mip: 0, clear: 1.0 }, request, &[])?;
+
+    let mut fragment = Graph::new()?;
+    let map = fragment.depth_texture2d(0)?;
+    let sampler = fragment.comparison_sampler(1)?;
+    let uv = fragment.constant::<Float2>(&[0.5,0.5])?;
+    let reference = fragment.constant::<Float>(&[0.5])?;
+    let visible = fragment.sample_depth(map, sampler, uv, reference)?;
+    let one = fragment.constant::<Float>(&[1.0])?;
+    let visible = fragment.sub(one, visible)?;
+    let green = fragment.constant::<Float3>(&[0.0,1.0,0.0])?;
+    let rgb = fragment.scale(green, visible)?;
+    let output = fragment.rgba(rgb, one)?;
+    let fragment = fragment.fragment(output)?;
+    let pipeline = device.create_graph_pipeline(GraphRenderDescriptor { vertex: &vertex, fragment: &fragment, vertex_buffers: &layouts,
+        color: ColorTargetState { format: TextureFormat::Rgba8Unorm, blend: None, write_mask: 0xf }, depth: None,
+        samples: 1, preserve_color: false, preserve_depth: false, topology: PrimitiveTopology::TriangleList,
+        front_face: FrontFace::CounterClockwise, cull: CullMode::None })?;
+    let view = device.create_texture_view(&depth, TextureViewDescriptor { base_mip: 0, mip_count: 1, aspect: TextureAspect::Depth })?;
+    let sampler = device.create_sampler(SamplerDescriptor { compare: Some(CompareFunction::Less), min_filter: FilterMode::Nearest, mag_filter: FilterMode::Nearest, mip_filter: FilterMode::Nearest, ..SamplerDescriptor::default() })?;
+    let bindings = [GraphBinding { binding: 0, resource: GraphBindingResource::Texture(&view) }, GraphBinding { binding: 1, resource: GraphBindingResource::Sampler(&sampler) }];
+    let target = device.create_texture(TextureDescriptor::new(extent, TextureFormat::Rgba8Unorm, 1, 1, TextureUsage::RENDER_ATTACHMENT | TextureUsage::COPY_SOURCE)?)?;
+    device.draw_graph(&pipeline, &target, 0, DrawRequest { bindings: &bindings, ..request }, [0.0,0.0,0.0,1.0])?;
+    let mut pixels = [0;256];
+    device.read_texture(&target,0,&mut pixels)?;
+    assert_eq!(pixels.as_chunks::<4>().0.iter().filter(|p| **p == [0,255,0,255]).count(),18);
+    println!("{backend:?}: native depth-only and depth comparison sample");
+    Ok(())
+}

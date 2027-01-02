@@ -1146,11 +1146,13 @@ impl PersistentDevice {
         let get_format = direct_command!(&self.0.library, c"vkGetPhysicalDeviceFormatProperties", "vkGetPhysicalDeviceFormatProperties", GetFormatProperties);
         let mut props = FormatProperties::default();
         // SAFETY: live physical device and writable exact Vulkan structure.
-        unsafe { get_format(self.0.physical, offscreen::native_format(plan.color.format), &mut props) };
-        if props.optimal & 0x80 == 0 || (plan.color.blend.is_some() && props.optimal & 0x100 == 0) {
-            return Err(GpuError::InvalidDescriptor("native color target lacks required attachment/blend features"));
+        if !plan.is_depth_only() {
+            unsafe { get_format(self.0.physical, offscreen::native_format(plan.color.format), &mut props) };
+            if props.optimal & 0x80 == 0 || (plan.color.blend.is_some() && props.optimal & 0x100 == 0) {
+                return Err(GpuError::InvalidDescriptor("native color target lacks required attachment/blend features"));
+            }
+            offscreen::require_attachment_samples(&self.0.library, self.0.physical, plan.color.format, plan.samples())?;
         }
-        offscreen::require_attachment_samples(&self.0.library, self.0.physical, plan.color.format, plan.samples())?;
         if let Some(depth) = plan.depth() {
             offscreen::require_attachment_samples(&self.0.library, self.0.physical, depth.format, plan.samples())?;
             unsafe { get_format(self.0.physical, offscreen::native_format(depth.format), &mut props) };
@@ -1211,10 +1213,12 @@ impl PersistentDevice {
         let render_pass = pipeline.render_pass.as_ref().ok_or(GpuError::InvalidNativeHandle("graph render pass"))?.handle;
         let layout = pipeline.layout.as_ref().ok_or(GpuError::InvalidNativeHandle("graph pipeline layout"))?.handle;
         let descriptors = self.prepare_graph_descriptors(pipeline, &draw)?;
-        let (layout_index, source_stage, image_barrier) = draw.target.transition(draw.mip, COLOR_ATTACHMENT)?;
-        let view = self.create_view(draw.target, draw.target.descriptor, TextureViewDescriptor {
-            base_mip: draw.mip, mip_count: 1, aspect: TextureAspect::Color,
-        })?;
+        let color_transition = if !plan.is_depth_only() { Some(draw.target.transition(draw.mip, COLOR_ATTACHMENT)?) } else { None };
+        let view = if !plan.is_depth_only() {
+            Some(self.create_view(draw.target, draw.target.descriptor, TextureViewDescriptor {
+                base_mip: draw.mip, mip_count: 1, aspect: TextureAspect::Color,
+            })?)
+        } else { None };
         let library = &self.0.library;
         let depth_view = if let Some(depth) = &draw.depth {
             Some(self.create_view(depth.texture, depth.texture.descriptor, TextureViewDescriptor {
@@ -1230,7 +1234,7 @@ impl PersistentDevice {
         } else { None };
         let resolve_transition = draw.resolve.map(|(texture, mip)| texture.transition(mip, COLOR_ATTACHMENT)).transpose()?;
         let resolve_handle = resolve_view.as_ref().map(|view| view.handle()).transpose()?;
-        let framebuffer = Rc::new(offscreen::triangle::graph_framebuffer(library, self.0.reference(), render_pass, view.handle()?, depth_handle, resolve_handle, draw.extent)?);
+        let framebuffer = Rc::new(offscreen::triangle::graph_framebuffer(library, self.0.reference(), render_pass, view.as_ref().map(|view| view.handle()).transpose()?, depth_handle, resolve_handle, draw.extent)?);
         let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
         let session = CommandSession::begin(&self.0)?;
         if let Some(descriptors) = &descriptors {
@@ -1248,8 +1252,10 @@ impl PersistentDevice {
             }
         }
         // SAFETY: tracked layout transition into the render-pass color attachment.
-        unsafe { barrier(session.command, source_stage, COLOR_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1,
-            (&image_barrier as *const ImageBarrier).cast()) };
+        if let Some((_, source_stage, image_barrier)) = &color_transition {
+            unsafe { barrier(session.command, *source_stage, COLOR_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1,
+                (image_barrier as *const ImageBarrier).cast()) };
+        }
         if let Some((_, stage, depth_barrier)) = &depth_transition {
             // SAFETY: validated depth aspect and tracked layout for this mip.
             unsafe { barrier(session.command, *stage, DEPTH_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1,
@@ -1263,14 +1269,14 @@ impl PersistentDevice {
         offscreen::triangle::record_graph(library, session.command, offscreen::triangle::GraphDrawCommands {
             pipeline: pipeline_handle, render_pass, framebuffer: framebuffer.handle, layout,
             descriptor_set: descriptors.as_ref().map(|d| d.set), extent: draw.extent,
-            clear: draw.clear, depth_clear: draw.depth.as_ref().map(|d| d.clear), viewport: draw.viewport, scissor: draw.scissor, buffers: &vertices, index, range: draw.range, instances: draw.instances,
+            clear: draw.clear, depth_clear: draw.depth.as_ref().map(|d| d.clear), depth_only: plan.is_depth_only(), viewport: draw.viewport, scissor: draw.scissor, buffers: &vertices, index, range: draw.range, instances: draw.instances,
             base_vertex: draw.base_vertex, additional: draw.additional,
         })?;
         let completed = session.finish(&self.0, || {
             std::mem::forget(Rc::clone(pipeline));
             std::mem::forget(Rc::clone(draw.target));
             std::mem::forget(Rc::clone(&framebuffer));
-            std::mem::forget(Rc::clone(&view));
+            if let Some(view) = &view { std::mem::forget(Rc::clone(view)); }
             if let Some(depth) = &draw.depth { std::mem::forget(Rc::clone(depth.texture)); }
             if let Some(view) = &depth_view { std::mem::forget(Rc::clone(view)); }
             if let Some((resolve, _)) = draw.resolve { std::mem::forget(Rc::clone(resolve)); }
@@ -1293,7 +1299,9 @@ impl PersistentDevice {
             }
             std::mem::forget(Rc::clone(&self.0));
         });
-        draw.target.set_layout(layout_index, if completed.is_ok() { COLOR_ATTACHMENT } else { UNKNOWN });
+        if let Some((index, _, _)) = &color_transition {
+            draw.target.set_layout(*index, if completed.is_ok() { COLOR_ATTACHMENT } else { UNKNOWN });
+        }
         if let (Some(depth), Some((index, _, _))) = (&draw.depth, &depth_transition) {
             depth.texture.set_layout(*index, if completed.is_ok() { DEPTH_ATTACHMENT } else { UNKNOWN });
         }

@@ -565,7 +565,25 @@ impl NativeDevice {
     /// Create a reusable color-only pipeline from immutable typed graph stages.
     /// Both native backends support this bounded color-only path.
     pub fn create_graph_pipeline(&self, descriptor: GraphRenderDescriptor<'_>) -> Result<NativeRenderPipeline, GpuError> {
-        let plan = Rc::new(descriptor.validate()?);
+        self.create_graph_pipeline_inner(descriptor, false)
+    }
+
+    pub fn create_depth_graph_pipeline(&self, descriptor: crate::render_plan::GraphDepthDescriptor<'_>) -> Result<NativeRenderPipeline, GpuError> {
+        // The empty fragment is an internal plan-link placeholder only; native
+        // depth-only pipelines omit color attachments and the fragment stage.
+        let mut empty = crate::shader::Graph::new()?;
+        let output = empty.constant::<crate::shader::Float4>(&[0.0; 4])?;
+        let fragment = empty.fragment(output)?;
+        self.create_graph_pipeline_inner(GraphRenderDescriptor { vertex: descriptor.vertex, fragment: &fragment,
+            vertex_buffers: descriptor.vertex_buffers, color: crate::api::ColorTargetState { format: crate::TextureFormat::Rgba8Unorm, blend: None, write_mask: 0 },
+            depth: Some(descriptor.depth), samples: 1, preserve_color: false, preserve_depth: descriptor.preserve_depth,
+            topology: descriptor.topology, front_face: descriptor.front_face, cull: descriptor.cull }, true)
+    }
+
+    fn create_graph_pipeline_inner(&self, descriptor: GraphRenderDescriptor<'_>, depth_only: bool) -> Result<NativeRenderPipeline, GpuError> {
+        let mut plan = descriptor.validate()?;
+        if depth_only { plan.mark_depth_only(); }
+        let plan = Rc::new(plan);
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
             let metal = self.metal.create_graph_pipeline(descriptor, &plan)?;
@@ -656,7 +674,12 @@ impl NativeDevice {
         request: DrawRequest<'_>, clear: [f32; 4]) -> Result<crate::Extent2d, GpuError> {
         self.require_backend(pipeline.backend)?;
         self.require_backend(target.backend)?;
-        let extent = pipeline.plan.validate_target(target.descriptor, mip, clear)?;
+        let extent = if pipeline.plan.is_depth_only() {
+            let extent = target.descriptor.extent().mip(mip)?;
+            pipeline.plan.validate_depth(target.descriptor, mip, clear[0], extent)?;
+            if extent.width() > 4096 || extent.height() > 4096 { return Err(GpuError::InvalidDescriptor("depth target exceeds portable viewport")); }
+            extent
+        } else { pipeline.plan.validate_target(target.descriptor, mip, clear)? };
         match (pipeline.plan.depth(), request.depth) {
             (Some(_), Some(depth)) => {
                 self.require_backend(depth.texture.backend)?;
@@ -723,6 +746,21 @@ impl NativeDevice {
     /// request plus additional spans. They share attachments, pipeline, bound
     /// buffers/resources, viewport and scissor; only draw ranges vary.
     pub fn draw_graph_batch(&self, pipeline: &NativeRenderPipeline, target: &NativeTexture, mip: u32,
+        request: DrawRequest<'_>, additional: &[DrawSpan], clear: [f32; 4]) -> Result<(), GpuError> {
+        if pipeline.plan.is_depth_only() { return Err(GpuError::InvalidDescriptor("use draw_depth_graph for depth-only pipeline")); }
+        self.draw_graph_inner(pipeline, target, mip, request, additional, clear)
+    }
+
+    /// Draw without any color attachment; depth image is reusable for sampling.
+    pub fn draw_depth_graph(&self, pipeline: &NativeRenderPipeline, depth: DepthTarget<'_>, request: DrawRequest<'_>, additional: &[DrawSpan]) -> Result<(), GpuError> {
+        if !pipeline.plan.is_depth_only() || request.depth.is_some() || request.resolve.is_some() {
+            return Err(GpuError::InvalidDescriptor("draw_depth_graph requires depth pipeline and no extra attachments"));
+        }
+        let request = DrawRequest { depth: Some(depth), ..request };
+        self.draw_graph_inner(pipeline, depth.texture, depth.mip, request, additional, [depth.clear, 0.0, 0.0, 0.0])
+    }
+
+    fn draw_graph_inner(&self, pipeline: &NativeRenderPipeline, target: &NativeTexture, mip: u32,
         request: DrawRequest<'_>, additional: &[DrawSpan], clear: [f32; 4]) -> Result<(), GpuError> {
         if additional.len() > 4095 { return Err(GpuError::InvalidDescriptor("graph batch draw count limit")); }
         let extent = self.validate_draw(pipeline, target, mip, request, clear)?;

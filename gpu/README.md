@@ -266,9 +266,9 @@ Graph render descriptors now accept one matching depth attachment with a checked
 clear value, format, mip and extent. Metal creates a real depth-stencil state
 (compare/write), binds the depth target and marks initialized depth mips after
 completion. Sampling from the active depth target is rejected as feedback.
-The corresponding Vulkan native depth attachment and later MSAA resolve extensions follow below. Depth-only/stencil render pipelines remain pending.
+The corresponding Vulkan native depth attachment and later MSAA resolve extensions follow below. Stencil render pipelines remain pending.
 
-Both persistent native backends implement optional depth attachment clear/test/write/compare for graph color rendering. Depth-only passes remain pending; multisample resolve is described below. Native execution of this stage is not validated here.
+Both persistent native backends implement optional depth attachment clear/test/write/compare for graph color rendering. Depth-only passes now use the dedicated vertex-only graph pipeline; multisample resolve is described below. Native execution of this stage is not validated here.
 
 Multisample graph descriptors specify `samples` (1/2/4/8). Metal and Vulkan resolve into a separately supplied `DrawRequest.resolve` single-sample color target. Native format/sample support is required. MSAA attachments are not directly readable.
 
@@ -299,3 +299,5 @@ The typed shader graph adds vector construction, length/refraction, unary math (
 `draw_graph_batch` submits a bounded set of ordinary indexed/nonindexed/instance spans in one native pass using one pipeline, shared attachments, shared bound resources and draw area. All span and index bounds are checked before recording; target clear/load/resolve, descriptor binding and queue completion happen once. Heterogeneous pipelines/bind groups and fully asynchronous encoders remain pending.
 
 `BufferPlacement::DeviceLocal` admits aligned, transfer-destination buffer storage: actual private Metal or device-local unmapped Vulkan allocation, initialized by native fill. Explicit staging copy handles writes and reads (readback aligns only the copied interval and exposes the requested bytes). It works with existing graph/compute resource bindings. Host-visible buffers remain the default; no GPU-only memory is mapped directly.
+
+`GraphDepthDescriptor` and `draw_depth_graph` implement an ordinary single-sample vertex-only pass with no color image or fragment shader on either native backend. Depth sample targets can subsequently use typed depth comparison sampling. `depth_only` example demonstrates this sequence; actual runtime acceptance remains local.
