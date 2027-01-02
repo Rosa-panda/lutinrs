@@ -17,7 +17,7 @@ mod native {
     mod device;
     #[cfg(any(target_os = "windows", target_os = "android"))]
     pub(crate) use device::persistent::{PersistentWindowSurface, PersistentWindowFrame};
-    pub(crate) use device::persistent::{PersistentBuffer, PersistentDevice, PersistentTexture, PersistentResource, PersistentRenderPipeline, PersistentComputePipeline, ShapedImage, ShapedView};
+    pub(crate) use device::persistent::{PersistentBuffer, PersistentBufferCopySubmission, PersistentDevice, PersistentTexture, PersistentResource, PersistentRenderPipeline, PersistentComputePipeline, ShapedImage, ShapedView};
 
     #[cfg(any(target_os = "android", target_os = "linux"))]
     mod system {
@@ -201,7 +201,7 @@ pub(crate) fn offscreen_triangle(output: &mut Vec<u8>) -> Result<GraphicsDeviceI
 }
 
 #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-pub(crate) use native::{PersistentBuffer, PersistentDevice, PersistentTexture, PersistentResource, PersistentRenderPipeline, PersistentComputePipeline, ShapedImage, ShapedView};
+pub(crate) use native::{PersistentBuffer, PersistentBufferCopySubmission, PersistentDevice, PersistentTexture, PersistentResource, PersistentRenderPipeline, PersistentComputePipeline, ShapedImage, ShapedView};
 
 #[cfg(any(target_os = "windows", target_os = "android"))]
 pub(crate) use native::{PersistentWindowSurface, PersistentWindowFrame};

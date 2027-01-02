@@ -122,7 +122,7 @@ impl GraphRenderDescriptor<'_> {
         }
         let required_colors = if depth_only && self.fragment.color_outputs() == 0 {
             if self.depth.is_none_or(|depth| !depth.write) || self.second_color.is_some() || !self.additional_colors.is_empty() || self.stencil.is_some()
-                || self.samples!=1&&self.depth.is_none_or(|depth|!matches!(depth.format,TextureFormat::Depth16Unorm|TextureFormat::Depth32Float)) {
+                || self.samples!=1&&self.depth.is_none_or(|depth|!matches!(depth.format,crate::TextureFormat::Depth16Unorm|crate::TextureFormat::Depth32Float)) {
                 return Err(invalid("depth cutoff requires one writable pure-depth attachment without stencil"));
             }
             0

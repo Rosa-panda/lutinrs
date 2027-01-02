@@ -43,12 +43,13 @@ struct Context {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum DeviceState { Active, Lost, Quarantined }
+enum DeviceState { Active, Busy, Lost, Quarantined }
 
 impl Context {
     fn active(&self) -> Result<(), GpuError> {
         match self.state.get() {
             DeviceState::Active => Ok(()),
+            DeviceState::Busy=>Err(GpuError::DeviceBusy),
             DeviceState::Lost => Err(GpuError::NativeError(-4)),
             DeviceState::Quarantined => Err(GpuError::DeviceQuarantined),
         }
@@ -943,6 +944,65 @@ impl IdleCommandPool {
     }
 }
 
+/// One actual Vulkan submission retaining its command pool, fence, both
+/// resources and device until completion. The owner remains exclusive.
+pub(crate) struct PersistentBufferCopySubmission{
+    context:Rc<Context>,
+    idle:Option<IdleCommandPool>,
+    buffers:Option<[Rc<PersistentBuffer>;2]>,
+    error:Option<GpuError>,
+}
+impl PersistentBufferCopySubmission{
+    fn finish_known(&mut self,lost:bool){
+        self.context.state.set(if lost{DeviceState::Lost}else{DeviceState::Active});
+        if let Some(idle)=self.idle.take(){
+            if lost{
+                // SAFETY: known native device loss.
+                unsafe{idle.release(self.context.device.as_ptr());}
+            }else if let Some(previous)=self.context.idle_command_pool.replace(Some(idle)){
+                // SAFETY: both pools are confirmed idle.
+                unsafe{previous.release(self.context.device.as_ptr());}
+            }
+        }
+        drop(self.buffers.take());
+    }
+    fn lost(&mut self)->Result<bool,GpuError>{
+        self.error=Some(GpuError::NativeError(-4));self.finish_known(true);Err(GpuError::NativeError(-4))
+    }
+    fn finish_by_idle(&mut self)->Result<bool,GpuError>{
+        let idle=self.idle.as_ref().ok_or(GpuError::InvalidNativeHandle("async command lease"))?;
+        // SAFETY: busy owner is exclusive to this submission.
+        let queue=unsafe{(idle.queue_idle)(self.context.queue)};
+        if queue==-4{return self.lost();}
+        if queue!=0{
+            // SAFETY: same live exclusive device; completion fallback.
+            let device=unsafe{(idle.device_idle)(self.context.device.as_ptr())};
+            if device==-4{return self.lost();}
+            if device!=0{
+                self.context.state.set(DeviceState::Quarantined);
+                let _quarantined_lease=self.idle.take(); // raw lease no destructor on uncertain completion
+                if let Some(buffers)=self.buffers.take(){std::mem::forget(buffers);}
+                std::mem::forget(Rc::clone(&self.context));
+                let error=GpuError::SubmissionCompletionUnknown(device);self.error=Some(error);return Err(error);
+            }
+        }
+        self.finish_known(false);Ok(true)
+    }
+    pub(crate) fn wait(&mut self,timeout_ns:u64)->Result<bool,GpuError>{
+        if let Some(error)=self.error{return Err(error);}
+        let Some(idle)=self.idle.as_ref()else{return Ok(true);};
+        let fence=idle.fence.handle;
+        // SAFETY: private fence and retained submit resources.
+        let status=unsafe{(idle.wait_fences)(self.context.device.as_ptr(),1,&fence,1,timeout_ns)};
+        match status{0=>{self.finish_known(false);Ok(true)},2=>Ok(false),-4=>self.lost(),_=>self.finish_by_idle()}
+    }
+}
+impl Drop for PersistentBufferCopySubmission{
+    fn drop(&mut self){
+        if self.idle.is_some()&&matches!(self.wait(5_000_000_000),Ok(false)){let _=self.finish_by_idle();}
+    }
+}
+
 /// One synchronous command batch. Its pool is recycled only after confirmed
 /// completion, or when recording was aborted before submitting any work.
 struct CommandSession<'a> {
@@ -1015,6 +1075,40 @@ impl<'a> CommandSession<'a> {
 
     /// If neither native wait establishes completion, the provided closure must
     /// quarantine every referenced resource owner and the parent context.
+    fn submit_buffer_copy(mut self,context:&Rc<Context>,buffers:[Rc<PersistentBuffer>;2])->Result<PersistentBufferCopySubmission,GpuError>{
+        if !std::ptr::eq(self.context,context.as_ref()){return Err(GpuError::InvalidDescriptor("async session device mismatch"));}
+        let idle=self.retained.as_ref().ok_or(GpuError::InvalidNativeHandle("async command lease"))?;
+        // SAFETY: private recording complete; fence previous use known idle.
+        let ended=unsafe{(idle.end)(self.command)};
+        if ended==-4{context.state.set(DeviceState::Lost);}
+        result(ended)?;
+        let fence=idle.fence.handle;
+        let reset=unsafe{(idle.reset_fences)(context.device.as_ptr(),1,&fence)};
+        if reset==-4{context.state.set(DeviceState::Lost);}
+        result(reset)?;
+        let info=SubmitInfo{s_type:4,next:ptr::null(),wait_count:0,waits:ptr::null(),stage_masks:ptr::null(),command_count:1,commands:&self.command,signal_count:0,signals:ptr::null()};
+        // SAFETY: exclusive queue; resource Rc owners retained in ticket.
+        let status=unsafe{(idle.submit)(context.queue,1,&info,fence)};
+        if status==-4{context.state.set(DeviceState::Lost);return Err(GpuError::NativeError(status));}
+        if status!=0{
+            // Failed submit must not wait on unsignaled fence.
+            let queued=unsafe{(idle.queue_idle)(context.queue)};
+            if queued==-4{context.state.set(DeviceState::Lost);return Err(GpuError::NativeError(queued));}
+            if queued!=0{
+                let fallback=unsafe{(idle.device_idle)(context.device.as_ptr())};
+                if fallback==-4{context.state.set(DeviceState::Lost);return Err(GpuError::NativeError(fallback));}
+                if fallback!=0{
+                    context.state.set(DeviceState::Quarantined);let _quarantined_lease=self.retained.take();
+                    std::mem::forget(buffers);std::mem::forget(Rc::clone(context));
+                    return Err(GpuError::SubmissionCompletionUnknown(fallback));
+                }
+            }
+            return Err(GpuError::NativeError(status));
+        }
+        context.state.set(DeviceState::Busy);
+        Ok(PersistentBufferCopySubmission{context:Rc::clone(context),idle:self.retained.take(),buffers:Some(buffers),error:None})
+    }
+
     fn finish(mut self, context: &Context, quarantine: impl FnOnce()) -> Result<(), GpuError> {
         if !std::ptr::eq(context, self.context) { return Err(GpuError::InvalidDescriptor("command session belongs to another device")); }
         let idle = self.retained.as_ref().ok_or(GpuError::InvalidNativeHandle("command pool lease"))?;
@@ -1084,7 +1178,7 @@ impl Drop for CommandSession<'_> {
                 // SAFETY: known device loss, same native resource destruction policy.
                 unsafe { idle.release(self.context.device.as_ptr()) };
             }
-            DeviceState::Quarantined => {
+            DeviceState::Busy | DeviceState::Quarantined => {
                 // No native call on a quarantined completion path. Raw pool
                 // ownership is intentionally retained by the device.
             }
@@ -1163,6 +1257,27 @@ impl PersistentDevice {
         session.finish(&self.0, || {
             std::mem::forget(Rc::clone(source)); std::mem::forget(Rc::clone(destination)); std::mem::forget(Rc::clone(&self.0));
         })
+    }
+
+    pub(crate) fn copy_buffer_async(&self,source:&Rc<PersistentBuffer>,source_offset:u64,destination:&Rc<PersistentBuffer>,destination_offset:u64,size:u64)->Result<PersistentBufferCopySubmission,GpuError>{
+        #[cfg(any(target_os="windows",target_os="android"))]
+        if self.0.presentation_claimed.get(){return Err(GpuError::DeviceBusy);}
+        let length=usize::try_from(size).map_err(|_|GpuError::SizeOverflow)?;
+        self.check(source,source_offset,length)?;self.check(destination,destination_offset,length)?;
+        let source_handle=source.buffer.as_ref().ok_or(GpuError::InvalidNativeHandle("async source buffer"))?.handle;
+        let destination_handle=destination.buffer.as_ref().ok_or(GpuError::InvalidNativeHandle("async destination buffer"))?.handle;
+        let library=&self.0.library;
+        let copy=direct_command!(library,c"vkCmdCopyBuffer","vkCmdCopyBuffer",CopyBuffer);
+        let barrier=direct_command!(library,c"vkCmdPipelineBarrier","vkCmdPipelineBarrier",PipelineBarrier);
+        let session=CommandSession::begin(&self.0)?;
+        let region=BufferCopy{source:source_offset,destination:destination_offset,size};
+        let dependency=BufferBarrier{s_type:44,next:ptr::null(),src_access:0x1000,dst_access:0x2000|0x800|0x1000|0x1|0x2|0x4|0x8|0x20|0x40,src_family:u32::MAX,dst_family:u32::MAX,buffer:destination_handle,offset:destination_offset,size};
+        // SAFETY: validated ordinary buffer copy and retained owners.
+        unsafe{
+            copy(session.command,source_handle,destination_handle,1,&region);
+            barrier(session.command,0x1000,0x10000|0x4000,0,0,ptr::null(),1,&dependency,0,ptr::null());
+        }
+        session.submit_buffer_copy(&self.0,[Rc::clone(source),Rc::clone(destination)])
     }
 
     pub(crate) fn copy_buffer(&self, source: &Rc<PersistentBuffer>, source_offset: u64,

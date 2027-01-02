@@ -19,6 +19,26 @@ pub struct NativeDevice {
     vulkan: crate::loader::PersistentDevice,
 }
 
+ 
+/// Native fence ticket retaining both resources and owner. Drop establishes
+/// completion or quarantines the device instead of freeing in-use objects.
+#[must_use = "dropping an unfinished submission may wait for completion"]
+pub struct NativeBufferCopySubmission{
+    _private:std::marker::PhantomData<Rc<()>>,
+    #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+    native:crate::loader::PersistentBufferCopySubmission,
+}
+impl NativeBufferCopySubmission{
+    pub fn poll(&mut self)->Result<bool,GpuError>{self.wait(0)}
+    /// Wait up to timeout_ns nanoseconds; false means still busy, not failure.
+    pub fn wait(&mut self,timeout_ns:u64)->Result<bool,GpuError>{
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        {self.native.wait(timeout_ns)}
+        #[cfg(not(any(target_os="android",target_os="linux",target_os="windows")))]
+        {let _=timeout_ns;Err(GpuError::NotImplemented(crate::Backend::Metal))}
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BufferPlacement { #[default] HostVisible, DeviceLocal }
 
@@ -1143,6 +1163,22 @@ impl NativeDevice {
 
     /// Submit one real native buffer copy and wait for completion before
     /// returning. The portable initial path requires 4-byte-aligned regions.
+    /// Submit an ordinary native buffer copy without immediately waiting.
+    /// One outstanding operation per owner; other work returns DeviceBusy.
+    pub fn copy_buffer_async(&self,source:&NativeBuffer,source_offset:u64,destination:&NativeBuffer,destination_offset:u64,size:u64)->Result<NativeBufferCopySubmission,GpuError>{
+        self.require_backend(source.backend)?;self.require_backend(destination.backend)?;
+        if !source_offset.is_multiple_of(4)||!destination_offset.is_multiple_of(4)||!size.is_multiple_of(4){return Err(GpuError::InvalidDescriptor("async buffer copy alignment"));}
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        {
+            crate::command_state::validate_buffer_copy(source.descriptor,source_offset,destination.descriptor,destination_offset,size,Rc::ptr_eq(&source.vulkan,&destination.vulkan))?;
+            Ok(NativeBufferCopySubmission{_private:std::marker::PhantomData,native:self.vulkan.copy_buffer_async(&source.vulkan,source_offset,&destination.vulkan,destination_offset,size)?})
+        }
+        #[cfg(not(any(target_os="android",target_os="linux",target_os="windows")))]
+        {Err(GpuError::NotImplemented(self.backend))}
+    }
+
+    pub fn supports_async_buffer_copy(&self)->bool{self.backend==Backend::Vulkan}
+
     pub fn copy_buffer(&self, source: &NativeBuffer, source_offset: u64,
         destination: &NativeBuffer, destination_offset: u64, size: u64) -> Result<(), GpuError> {
         self.require_backend(source.backend)?;
