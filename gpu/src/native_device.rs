@@ -418,7 +418,7 @@ pub struct DepthRegion {pub mip:u32,pub x:u32,pub y:u32,pub extent:crate::Extent
 pub enum DepthMipReduction{Minimum,Maximum}
 /// Component-wise native color mip reduction in shader-visible color space.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum ColorMipReduction{Minimum,Maximum,Average}
+pub enum ColorMipReduction{Minimum,Maximum,Average,NormalMapRgb,NormalMapRg}
 
 
 /// Pitched byte layout in an application-owned graphics buffer. The portable
@@ -1990,7 +1990,9 @@ impl NativeDevice {
 
     fn color_reduction_pipeline(&self,vertex:&crate::shader::VertexShader,format:crate::TextureFormat,source:crate::Extent2d,target:crate::Extent2d,reduction:ColorMipReduction)->Result<NativeRenderPipeline,GpuError>{
         use crate::api::{ColorTargetState,CullMode,FrontFace,PrimitiveTopology};
-        use crate::shader::{Expr,Float,Float4,Graph,ScalarComparison};
+        use crate::shader::{Expr,Float,Float3,Float4,Graph,ScalarComparison};
+        use crate::TextureFormat;
+        if reduction==ColorMipReduction::NormalMapRgb&&!matches!(format,TextureFormat::Rgba8Unorm|TextureFormat::Bgra8Unorm|TextureFormat::Rgba16Unorm|TextureFormat::Rgb10a2Unorm)||reduction==ColorMipReduction::NormalMapRg&&!matches!(format,TextureFormat::Rg8Unorm|TextureFormat::Rg16Unorm){return Err(GpuError::InvalidDescriptor("normal map reduction requires matching linear UNORM RGB/RG format"));}
         let mut graph=Graph::new()?;
         let input=graph.texture2d(0)?;
         let window=graph.fragment_position()?;
@@ -2012,18 +2014,45 @@ impl NativeDevice {
         };
         let xs=axis(&mut graph,px,base_x,source.width(),target.width())?;
         let ys=axis(&mut graph,py,base_y,source.height(),target.height())?;
-        let mut result=graph.fetch_texel2d_dynamic(input,xs[0].0,ys[0].0,source.width(),source.height(),0)?;
+        let normal_map=matches!(reduction,ColorMipReduction::NormalMapRgb|ColorMipReduction::NormalMapRg);
+        let decode=|g:&mut Graph,sample:Expr<Float4>|->Result<Expr<Float4>,GpuError>{
+            if !normal_map{return Ok(sample);}
+            let alpha=g.extract(sample,3)?;
+            let value=if reduction==ColorMipReduction::NormalMapRg{
+                let x=g.extract(sample,0)?;let y=g.extract(sample,1)?;
+                let x=g.mul(x,two)?;let y=g.mul(y,two)?;
+                let x=g.sub(x,one)?;let y=g.sub(y,one)?;
+                let xx=g.mul(x,x)?;let yy=g.mul(y,y)?;let xy=g.add(xx,yy)?;
+                let zz=g.sub(one,xy)?;let zz=g.max(zz,zero)?;let z=g.sqrt(zz)?;
+                g.vec3(x,y,z)?
+            }else{let rgb=g.xyz(sample)?;let rgb=g.scale(rgb,two)?;let ones=g.splat::<Float3>(one)?;g.sub(rgb,ones)?};
+            g.rgba(value,alpha)
+        };
+        let first=graph.fetch_texel2d_dynamic(input,xs[0].0,ys[0].0,source.width(),source.height(),0)?;
+        let mut result=decode(&mut graph,first)?;
         let mut weight_sum=one;
         for (row,&(y,yweight)) in ys.iter().enumerate(){for (column,&(x,xweight)) in xs.iter().enumerate(){
             if row==0&&column==0{continue;}
             let sample=graph.fetch_texel2d_dynamic(input,x,y,source.width(),source.height(),0)?;
+            let sample=decode(&mut graph,sample)?;
             result=match reduction{
                 ColorMipReduction::Minimum=>graph.min(result,sample)?,
                 ColorMipReduction::Maximum=>graph.max(result,sample)?,
-                ColorMipReduction::Average=>{let weight=graph.mul(xweight,yweight)?;weight_sum=graph.add(weight_sum,weight)?;let contribution=graph.scale(sample,weight)?;graph.add(result,contribution)?}
+                ColorMipReduction::Average|ColorMipReduction::NormalMapRgb|ColorMipReduction::NormalMapRg=>{let weight=graph.mul(xweight,yweight)?;weight_sum=graph.add(weight_sum,weight)?;let contribution=graph.scale(sample,weight)?;graph.add(result,contribution)?}
             };
         }}
-        if reduction==ColorMipReduction::Average{let denominator=graph.splat::<Float4>(weight_sum)?;result=graph.div(result,denominator)?;}
+        if reduction==ColorMipReduction::Average||normal_map{let denominator=graph.splat::<Float4>(weight_sum)?;result=graph.div(result,denominator)?;}
+        if normal_map{
+            let alpha=graph.extract(result,3)?;let normal=graph.xyz(result)?;
+            let len_sq=graph.dot(normal,normal)?;let epsilon=graph.constant::<Float>(&[1e-12])?;
+            let safe_len=graph.max(len_sq,epsilon)?;let safe_len=graph.sqrt(safe_len)?;
+            let reciprocal=graph.div(one,safe_len)?;let normalized=graph.scale(normal,reciprocal)?;
+            let fallback=graph.constant::<Float3>(&[0.,0.,1.])?;
+            let normalized=graph.select(ScalarComparison::Greater,len_sq,epsilon,normalized,fallback)?;
+            let ones=graph.splat::<Float3>(one)?;let biased=graph.add(normalized,ones)?;
+            let half=graph.constant::<Float>(&[0.5])?;let encoded=graph.scale(biased,half)?;
+            result=graph.rgba(encoded,alpha)?;
+        }
         let fragment=graph.fragment(result)?;
         self.create_graph_pipeline(crate::render_plan::GraphRenderDescriptor{vertex,fragment:&fragment,vertex_buffers:&[],color:ColorTargetState{format,blend:None,write_mask:15},second_color:None,additional_colors:&[],blend_constant:[0.;4],alpha_to_coverage:false,depth:None,depth_bias:None,stencil:None,samples:1,preserve_color:false,preserve_depth:false,topology:PrimitiveTopology::TriangleList,front_face:FrontFace::CounterClockwise,cull:CullMode::None})
     }
