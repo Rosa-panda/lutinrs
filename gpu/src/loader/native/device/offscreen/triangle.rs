@@ -391,8 +391,10 @@ pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
     let assembly = AssemblyState { s_type: 20, next: ptr::null(), flags: 0, topology, primitive_restart: 0 };
     let viewport = ViewportState { s_type: 22, next: ptr::null(), flags: 0, viewport_count: 1,
         viewports: ptr::null(), scissor_count: 1, scissors: ptr::null() };
-    let dynamic_states = [0, 1, 8]; // viewport, scissor, stencil reference
-    let dynamic = DynamicState { s_type: 27, next: ptr::null(), flags: 0, count: if plan.stencil().is_some() { 3 } else { 2 }, states: dynamic_states.as_ptr() };
+    let mut dynamic_states = vec![0, 1]; // viewport, scissor
+    if !plan.is_depth_only() { dynamic_states.push(4); } // blend constants
+    if plan.stencil().is_some() { dynamic_states.push(8); } // stencil reference
+    let dynamic = DynamicState { s_type: 27, next: ptr::null(), flags: 0, count: dynamic_states.len() as u32, states: dynamic_states.as_ptr() };
     let raster = RasterState {
         s_type: 23, next: ptr::null(), flags: 0, depth_clamp: 0, discard: 0, polygon_mode: 0,
         cull_mode: match plan.cull_mode() { CullMode::None => 0, CullMode::Front => 1, CullMode::Back => 2 },
@@ -489,11 +491,13 @@ pub(in crate::loader::native::device) struct GraphDrawCommands<'a> {
     pub base_vertex: i32,
     pub stencil_reference: Option<u8>,
     pub default_stencil_reference: Option<u8>,
+    pub blend_constant: Option<[f32; 4]>,
     pub additional: &'a [crate::native_device::DrawSpan],
 }
 
 type SetViewport = unsafe extern "system" fn(Handle, u32, u32, *const Viewport);
 type SetScissor = unsafe extern "system" fn(Handle, u32, u32, *const Rect2d);
+type SetBlendConstants = unsafe extern "system" fn(Handle, *const f32);
 type SetStencilReference = unsafe extern "system" fn(Handle, u32, u32);
 type BindIndex = unsafe extern "system" fn(Handle, Resource, u64, i32);
 type BindGraphDescriptors = unsafe extern "system" fn(Handle, i32, Resource, u32, u32, *const Resource, u32, *const u32);
@@ -507,6 +511,7 @@ pub(in crate::loader::native::device) fn record_graph(library: &Library, command
     let bind_descriptors = direct_command!(library, c"vkCmdBindDescriptorSets", "vkCmdBindDescriptorSets", BindGraphDescriptors);
     let set_viewport = direct_command!(library, c"vkCmdSetViewport", "vkCmdSetViewport", SetViewport);
     let set_scissor = direct_command!(library, c"vkCmdSetScissor", "vkCmdSetScissor", SetScissor);
+    let set_blend_constants = if draw.blend_constant.is_some() { Some(direct_command!(library, c"vkCmdSetBlendConstants", "vkCmdSetBlendConstants", SetBlendConstants)) } else { None };
     let set_stencil_reference = if draw.default_stencil_reference.is_some() {
         Some(direct_command!(library, c"vkCmdSetStencilReference", "vkCmdSetStencilReference", SetStencilReference))
     } else { None };
@@ -539,7 +544,9 @@ pub(in crate::loader::native::device) fn record_graph(library: &Library, command
         if let Some((buffer, offset, format)) = draw.index {
             bind_index(command, buffer, offset, if format == crate::api::IndexFormat::Uint16 { 0 } else { 1 });
         }
-        let first = crate::native_device::DrawSpan { range: draw.range, instances: draw.instances, base_vertex: draw.base_vertex, stencil_reference: draw.stencil_reference, viewport: None, scissor: None };
+        let first = crate::native_device::DrawSpan { range: draw.range, instances: draw.instances, base_vertex: draw.base_vertex, stencil_reference: draw.stencil_reference, blend_constant: None, viewport: None, scissor: None };
+        let mut active_blend = draw.blend_constant;
+        if let (Some(set), Some(constant)) = (set_blend_constants, active_blend) { set(command, constant.as_ptr()); }
         let mut active_viewport = draw.viewport;
         let mut active_scissor = draw.scissor;
         for span in std::iter::once(first).chain(draw.additional.iter().copied()) {
@@ -554,6 +561,11 @@ pub(in crate::loader::native::device) fn record_graph(library: &Library, command
                 let native = Rect2d { x: next_scissor.x as i32, y: next_scissor.y as i32, width: next_scissor.extent.width(), height: next_scissor.extent.height() };
                 set_scissor(command, 0, 1, &native);
                 active_scissor = next_scissor;
+            }
+            let next_blend = span.blend_constant.or(draw.blend_constant);
+            if next_blend != active_blend {
+                if let (Some(set), Some(constant)) = (set_blend_constants, next_blend) { set(command, constant.as_ptr()); }
+                active_blend = next_blend;
             }
             if let (Some(set), Some(reference)) = (set_stencil_reference, span.stencil_reference.or(draw.default_stencil_reference)) { set(command, 3, u32::from(reference)); }
             if draw.index.is_some() {

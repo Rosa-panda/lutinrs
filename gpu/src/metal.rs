@@ -1175,8 +1175,8 @@ mod native {
             let encoder = object(send!(command.as_ptr(), c"renderCommandEncoderWithDescriptor:", Object,
                 Object => pass.as_ptr()), "renderCommandEncoderWithDescriptor:")?;
             send!(encoder.as_ptr(), c"setRenderPipelineState:", (), Object => pipeline.pipeline.ptr());
-            if !plan.is_depth_only() {
-                let [red, green, blue, alpha] = plan.blend_constant();
+            let initial_blend = (!plan.is_depth_only()).then(|| draw.blend_constant.unwrap_or(plan.blend_constant()));
+            if let Some([red, green, blue, alpha]) = initial_blend {
                 send!(encoder.as_ptr(), c"setBlendColorRed:green:blue:alpha:", (), f32 => red, f32 => green, f32 => blue, f32 => alpha);
             }
             if let Some(depth) = &pipeline.depth {
@@ -1223,7 +1223,8 @@ mod native {
                 PrimitiveTopology::PointList => 0, PrimitiveTopology::LineList => 1, PrimitiveTopology::LineStrip => 2,
                 PrimitiveTopology::TriangleList => 3, PrimitiveTopology::TriangleStrip => 4,
             };
-            let first = crate::native_device::DrawSpan { range: draw.range, instances: draw.instances, base_vertex: draw.base_vertex, stencil_reference: draw.stencil_reference, viewport: None, scissor: None };
+            let first = crate::native_device::DrawSpan { range: draw.range, instances: draw.instances, base_vertex: draw.base_vertex, stencil_reference: draw.stencil_reference, blend_constant: None, viewport: None, scissor: None };
+            let mut active_blend = initial_blend;
             let mut active_viewport = draw.viewport;
             let mut active_scissor = draw.scissor;
             for span in std::iter::once(first).chain(draw.additional.iter().copied()) {
@@ -1238,6 +1239,11 @@ mod native {
                     let rect = NativeRect { x: next_scissor.x as usize, y: next_scissor.y as usize, width: next_scissor.extent.width() as usize, height: next_scissor.extent.height() as usize };
                     send!(encoder.as_ptr(), c"setScissorRect:", (), NativeRect => rect);
                     active_scissor = next_scissor;
+                }
+                let next_blend = span.blend_constant.or(initial_blend);
+                if next_blend != active_blend {
+                    if let Some([red, green, blue, alpha]) = next_blend { send!(encoder.as_ptr(), c"setBlendColorRed:green:blue:alpha:", (), f32 => red, f32 => green, f32 => blue, f32 => alpha); }
+                    active_blend = next_blend;
                 }
                 if let Some(reference) = span.stencil_reference.or_else(|| plan.stencil().map(|state| state.reference)) {
                     send!(encoder.as_ptr(), c"setStencilReferenceValue:", (), u32 => u32::from(reference));

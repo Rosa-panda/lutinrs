@@ -150,3 +150,5 @@ Renderable/sampled `TextureFormat` additionally covers R8/RG8 UNORM, R16/RG16 fl
 `DrawRequest.stencil_reference` and `DrawSpan.stencil_reference` override the pipeline stencil reference per draw (None restores the pipeline default). Vulkan sets its dynamic stencil reference on both faces; Metal sets the encoder reference before the draw. The override is rejected without stencil state.
 
 Additional `DrawSpan` values can independently override viewport and scissor (None restores the initial request's area). All areas are prevalidated against the attachment extent, and both native backends emit state updates only when coordinates differ, retaining the single pass/submission.
+
+`DrawRequest.blend_constant` and `DrawSpan.blend_constant` optionally override finite [0,1] constant-color factors without rebuilding a pipeline; per-span None restores the initial draw constant, and state is updated only on changes. Depth-only pipelines reject blend overrides.

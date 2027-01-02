@@ -28,7 +28,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     device.write_buffer(&buffer, 0, &bytes)?;
     let buffers = [VertexBufferBinding { buffer: &buffer, offset: 0 }];
     let request = DrawRequest { vertex_buffers: &buffers, index: None, range: DrawRange { first: 0, count: 3 },
-        instances: DrawRange { first: 0, count: 1 }, base_vertex: 0, stencil_reference: Some(7), bindings: &[], depth: None, second_color: None, additional_colors: &[], resolve: None, viewport: None, scissor: None };
+        instances: DrawRange { first: 0, count: 1 }, base_vertex: 0, stencil_reference: Some(7), blend_constant: None, bindings: &[], depth: None, second_color: None, additional_colors: &[], resolve: None, viewport: None, scissor: None };
     let depth_target = DepthTarget { texture: &depth, mip: 0, clear: 1.0, stencil_clear: 0 };
     device.draw_depth_graph(&mask, depth_target, request, &[])?;
 

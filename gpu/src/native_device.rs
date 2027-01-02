@@ -166,6 +166,7 @@ pub struct DepthTarget<'a> { pub texture: &'a NativeTexture, pub mip: u32, pub c
 pub struct DrawSpan {
     pub range: DrawRange, pub instances: DrawRange, pub base_vertex: i32,
     pub stencil_reference: Option<u8>,
+    pub blend_constant: Option<[f32; 4]>,
     /// Override this span's area; None restores the initial request area.
     pub viewport: Option<crate::api::Viewport>, pub scissor: Option<crate::api::Scissor>,
 }
@@ -180,6 +181,8 @@ pub struct DrawRequest<'a> {
     pub base_vertex: i32,
     /// Override only this draw's stencil reference; None uses the pipeline default.
     pub stencil_reference: Option<u8>,
+    /// Override blend constant for this request; extra spans may override independently.
+    pub blend_constant: Option<[f32; 4]>,
     pub bindings: &'a [GraphBinding<'a>],
     pub depth: Option<DepthTarget<'a>>,
     pub second_color: Option<ColorTarget<'a>>,
@@ -1067,6 +1070,12 @@ impl NativeDevice {
         if pipeline.plan.stencil().is_none() && (request.stencil_reference.is_some() || additional.iter().any(|span| span.stencil_reference.is_some())) {
             return Err(GpuError::InvalidDescriptor("stencil reference requires stencil pipeline"));
         }
+        let constants = request.blend_constant.into_iter().chain(additional.iter().filter_map(|span| span.blend_constant));
+        for constant in constants {
+            if pipeline.plan.is_depth_only() || constant.iter().any(|value| !value.is_finite() || !(0.0..=1.0).contains(value)) {
+                return Err(GpuError::InvalidDescriptor("blend constant override requires color pipeline and values in 0..1"));
+            }
+        }
         let extent = self.validate_draw(pipeline, target, mip, request, clear)?;
         let (viewport, scissor) = crate::render_plan::validate_draw_area(extent, request.viewport, request.scissor)?;
         for span in additional {
@@ -1095,7 +1104,7 @@ impl NativeDevice {
             let additional_colors = request.additional_colors.iter().map(|color| crate::render_plan::PreparedColor { texture: &color.texture.metal, mip: color.mip, clear: color.clear, resolve: color.resolve.map(|(texture, mip)| (&texture.metal, mip)) }).collect();
             let resolve = request.resolve.map(|(texture, mip)| (&texture.metal, mip));
             let draw = crate::render_plan::PreparedDraw { target: &target.metal, mip, extent, clear, depth, second_color, additional_colors, resolve, viewport, scissor,
-                vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex, stencil_reference: request.stencil_reference, bindings, additional };
+                vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex, stencil_reference: request.stencil_reference, blend_constant: request.blend_constant, bindings, additional };
             self.metal.draw_graph(&pipeline.metal, &pipeline.plan, draw)
         }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
@@ -1120,7 +1129,7 @@ impl NativeDevice {
             let additional_colors = request.additional_colors.iter().map(|color| crate::render_plan::PreparedColor { texture: &color.texture.vulkan, mip: color.mip, clear: color.clear, resolve: color.resolve.map(|(texture, mip)| (&texture.vulkan, mip)) }).collect();
             let resolve = request.resolve.map(|(texture, mip)| (&texture.vulkan, mip));
             let draw = crate::render_plan::PreparedDraw { target: &target.vulkan, mip, extent, clear, depth, second_color, additional_colors, resolve, viewport, scissor,
-                vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex, stencil_reference: request.stencil_reference, bindings, additional };
+                vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex, stencil_reference: request.stencil_reference, blend_constant: request.blend_constant, bindings, additional };
             self.vulkan.draw_graph(&pipeline.vulkan, &pipeline.plan, draw)
         }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
