@@ -223,3 +223,188 @@ impl TriangleBvh{
         self.volume_query(|bounds|obb.intersects_box3(bounds),|t|triangle_centered_box(triangle_points(t).map(|p|obb.local(p)),h),work_limit,result_limit)
     }
 }
+
+/// Ordinary scene octree build options. A triangle fitting wholly in one
+/// octant is assigned there; spanning triangles are kept at its parent.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct OctreeOptions{pub triangles_per_leaf:usize,pub max_level:u8}
+impl Default for OctreeOptions{fn default()->Self{Self{triangles_per_leaf:8,max_level:16}}}
+#[derive(Clone,Debug,PartialEq)]
+struct Octant{bounds:Box3,items:Vec<usize>,children:[Option<usize>;8]}
+#[derive(Clone,Debug,PartialEq)]
+pub struct Octree{
+    triangles:Vec<Triangle>,nodes:Vec<Octant>,
+    bounds:Option<Box3>,configured_box:Option<Box3>,built:bool,
+    pub layers:crate::Layers,options:OctreeOptions,
+}
+impl Default for Octree{fn default()->Self{Self{triangles:Vec::new(),nodes:Vec::new(),bounds:None,configured_box:None,built:false,layers:crate::Layers::default(),options:OctreeOptions::default()}}}
+impl Octree{
+    pub fn new(bounds:Option<Box3>)->Result<Self,MathError>{Self::with_options(bounds,OctreeOptions::default())}
+    pub fn with_options(bounds:Option<Box3>,options:OctreeOptions)->Result<Self,MathError>{
+        if bounds.is_some_and(|b|!valid_box(b))||options.triangles_per_leaf==0||options.triangles_per_leaf>1_000_000||options.max_level>20{return Err(MathError::InvalidParameter);}
+        Ok(Self{configured_box:bounds,options,..Self::default()})
+    }
+    pub fn bounds(&self)->Option<Box3>{self.bounds}
+    pub fn root_box(&self)->Option<Box3>{self.configured_box.or(self.bounds)}
+    pub fn options(&self)->OctreeOptions{self.options}
+    pub fn triangle_count(&self)->usize{self.triangles.len()}
+    pub fn node_count(&self)->usize{self.nodes.len()}
+    pub fn triangle(&self,index:usize)->Option<Triangle>{self.triangles.get(index).copied()}
+    pub fn add_triangle(&mut self,t:Triangle)->Result<&mut Self,MathError>{
+        if self.triangles.len()>=1_000_000||[t.a,t.b,t.c].iter().any(|p|!p.is_finite()){return Err(MathError::InvalidParameter);}
+        if self.configured_box.is_some_and(|b|[t.a,t.b,t.c].iter().any(|&p|!b.contains_point(p))){return Err(MathError::InvalidParameter);}
+        let mut b=self.bounds.unwrap_or_default();for p in [t.a,t.b,t.c]{b.expand_by_point(p);}
+        self.bounds=Some(b);self.triangles.push(t);
+        // An edited octree must explicitly rebuild before further queries.
+        if self.built{self.nodes.clear();self.built=false;}Ok(self)
+    }
+    pub fn calc_box(&self)->Option<Box3>{self.root_box()}
+    pub fn clear(&mut self){self.triangles.clear();self.nodes.clear();self.bounds=None;self.configured_box=None;self.built=false;}
+    pub fn build(&mut self)->Result<&mut Self,MathError>{
+        let mut nodes=Vec::new();
+        if !self.triangles.is_empty(){
+            let b=self.root_box().ok_or(MathError::InvalidParameter)?;
+            let tri_bounds:Vec<_>=self.triangles.iter().map(|t|Box3::from_points(&[t.a,t.b,t.c])).collect();
+            let items=(0..self.triangles.len()).collect();Self::split(&mut nodes,&tri_bounds,b,items,0,self.options)?;
+        }
+        self.nodes=nodes;self.built=true;Ok(self)
+    }
+    fn split(nodes:&mut Vec<Octant>,tri_bounds:&[Box3],b:Box3,items:Vec<usize>,depth:u8,options:OctreeOptions)->Result<usize,MathError>{
+        if nodes.len()>=1_000_000{return Err(MathError::InvalidParameter);}
+        let index=nodes.len();nodes.push(Octant{bounds:b,items:Vec::new(),children:[None;8]});
+        if depth>=options.max_level||items.len()<=options.triangles_per_leaf{
+            nodes[index].items=items;return Ok(index);
+        }
+        let lo=b.min.to_array();let hi=b.max.to_array();let mid:[f32;3]=std::array::from_fn(|i|(f64::from(lo[i])*0.5+f64::from(hi[i])*0.5)as f32);
+        // A numerically unsplittable box is a leaf, rather than looping on
+        // the same rounded bounds. Degenerate axes use the low half.
+        let split_axes:[bool;3]=std::array::from_fn(|i|mid[i]>lo[i]&&mid[i]<hi[i]);
+        if !split_axes.contains(&true){nodes[index].items=items;return Ok(index);}
+        let mut children:[Vec<usize>;8]=std::array::from_fn(|_|Vec::new());
+        for i in items{
+            let a=tri_bounds[i].min.to_array();let z=tri_bounds[i].max.to_array();let mut slot=0;let mut fits=true;
+            for k in 0..3{if split_axes[k]{
+                if z[k]<=mid[k]{}else if a[k]>=mid[k]{slot|=1<<k;}else{fits=false;break;}
+            }}
+            if fits{children[slot].push(i);}else{nodes[index].items.push(i);}
+        }
+        for (slot,items) in children.into_iter().enumerate(){
+            if items.is_empty(){continue;}
+            let a:[f32;3]=std::array::from_fn(|k|if split_axes[k]&&slot&(1<<k)!=0{mid[k]}else{lo[k]});
+            let z:[f32;3]=std::array::from_fn(|k|if split_axes[k]&&slot&(1<<k)==0{mid[k]}else{hi[k]});
+            let b=Box3::new(Vector3::new(a[0],a[1],a[2]),Vector3::new(z[0],z[1],z[2]));
+            let child=Self::split(nodes,tri_bounds,b,items,depth+1,options)?;nodes[index].children[slot]=Some(child);
+        }Ok(index)
+    }
+    fn query(&self,mut bounds_test:impl FnMut(Box3)->bool,mut triangle_test:impl FnMut(usize,Triangle)->bool,work_limit:usize,result_limit:usize)->Result<Vec<usize>,MathError>{
+        if !self.built||work_limit==0||result_limit>1_000_000{return Err(MathError::InvalidParameter);}
+        let mut result=Vec::new();if self.nodes.is_empty(){return Ok(result);}
+        let mut stack=vec![0usize];let mut work=0;
+        while let Some(i)=stack.pop(){
+            work+=1;if work>work_limit{return Err(MathError::InvalidParameter);}
+            let node=&self.nodes[i];if !bounds_test(node.bounds){continue;}
+            for &i in &node.items{work+=1;if work>work_limit{return Err(MathError::InvalidParameter);}
+                if triangle_test(i,self.triangles[i]){if result.len()>=result_limit{return Err(MathError::InvalidParameter);}result.push(i);}
+            }
+            stack.extend(node.children.iter().rev().flatten().copied());
+        }
+        result.sort_unstable();Ok(result)
+    }
+    fn valid_ray(ray:Ray)->bool{ray.origin.is_finite()&&ray.direction.is_finite()&&(ray.direction.length()-1.0).abs()<=0.001}
+    /// Conservative candidate triangles, unlike the exact overlap methods.
+    /// Source IDs are unique even for triangles spanning many octants.
+    pub fn get_ray_triangles(&self,ray:Ray,work:usize,limit:usize)->Result<Vec<usize>,MathError>{
+        if !Self::valid_ray(ray){return Err(MathError::InvalidParameter);}
+        self.query(|b|TriangleBvh::slab(b,ray,0.0,f32::INFINITY).is_some(),|_,_|true,work,limit)
+    }
+    pub fn get_box_triangles(&self,b:Box3,work:usize,limit:usize)->Result<Vec<usize>,MathError>{
+        if !valid_box(b){return Err(MathError::InvalidParameter);}self.query(|a|overlap_box(a,b),|_,_|true,work,limit)
+    }
+    pub fn get_sphere_triangles(&self,s:crate::Sphere,work:usize,limit:usize)->Result<Vec<usize>,MathError>{
+        if !s.center.is_finite()||!s.radius.is_finite()||s.radius<0.0{return Err(MathError::InvalidParameter);}
+        let p=d(s.center);let rr=f64::from(s.radius).powi(2);
+        self.query(|b|point_box_sq(p,b)<=rr,|_,_|true,work,limit)
+    }
+    pub fn get_capsule_triangles(&self,c:crate::Capsule,work:usize,limit:usize)->Result<Vec<usize>,MathError>{
+        self.query(|b|c.intersects_box(b),|_,_|true,work,limit)
+    }
+    pub fn overlap_box(&self,b:Box3,work:usize,limit:usize)->Result<Vec<usize>,MathError>{
+        if !valid_box(b){return Err(MathError::InvalidParameter);}self.query(|a|overlap_box(a,b),|_,t|triangle_box(triangle_points(t),b),work,limit)
+    }
+    pub fn overlap_sphere(&self,s:crate::Sphere,work:usize,limit:usize)->Result<Vec<usize>,MathError>{
+        if !s.center.is_finite()||!s.radius.is_finite()||s.radius<0.0{return Err(MathError::InvalidParameter);}
+        let p=d(s.center);let rr=f64::from(s.radius).powi(2);
+        self.query(|b|point_box_sq(p,b)<=rr,|_,t|dist_sq(p,closest_triangle(p,triangle_points(t)))<=rr,work,limit)
+    }
+    pub fn overlap_capsule(&self,c:crate::Capsule,work:usize,limit:usize)->Result<Vec<usize>,MathError>{
+        let a=d(c.start());let b=d(c.end());let rr=f64::from(c.radius()).powi(2);
+        self.query(|bounds|c.intersects_box(bounds),|_,t|segment_triangle_sq(a,b,triangle_points(t))<=rr,work,limit)
+    }
+    /// Nearest ray intersection with explicit winding/backface policy.
+    pub fn ray_intersect(&self,ray:Ray,backface_culling:bool,work_limit:usize)->Result<Option<SpatialHit>,MathError>{
+        if !Self::valid_ray(ray){return Err(MathError::InvalidParameter);}
+        let mut hit:Option<SpatialHit>=None;
+        self.query(|b|TriangleBvh::slab(b,ray,0.0,f32::INFINITY).is_some(),|i,t|{
+            if let Some(point)=ray.intersect_triangle(t,backface_culling){
+                let distance=(point-ray.origin).dot(ray.direction);
+                if distance.is_finite()&&distance>=0.0&&hit.is_none_or(|h|distance<h.distance||distance==h.distance&&i<h.triangle_index){hit=Some(SpatialHit{triangle_index:i,distance,point});}
+            }false
+        },work_limit,0)?;
+        Ok(hit)
+    }
+    /// Build from authored static triangle data under a node. Layers affect
+    /// geometry inclusion, not subtree traversal. Geometry transforms are
+    /// affine; LOD branches and active renderer/animation deformation are
+    /// intentionally outside this static geometry query.
+    pub fn from_graph_node(&mut self,node:&crate::Node)->Result<&mut Self,MathError>{
+        let mut next=Self::with_options(self.configured_box,self.options)?;next.layers=self.layers;
+        let mut visited=0;collect_octree(node,crate::Matrix4::new(),0,&mut next,&mut visited)?;next.build()?;*self=next;Ok(self)
+    }
+}
+fn collect_octree(node:&crate::Node,parent:crate::Matrix4,depth:usize,tree:&mut Octree,visited:&mut usize)->Result<(),MathError>{
+    use crate::{Node,AdditionalObject,BufferGeometry,Matrix4};
+    *visited=visited.checked_add(1).filter(|&n|n<=1_000_000).ok_or(MathError::InvalidParameter)?;
+    if depth>=128{return Err(MathError::InvalidParameter);}
+    let world=parent.multiplied(node.object().local_matrix()?);
+    let e=world.elements;if e[3]!=0.0||e[7]!=0.0||e[11]!=0.0||e[15]!=1.0||e.iter().any(|v|!v.is_finite()){return Err(MathError::UnsupportedFeature("non-affine octree node transform"));}
+    fn append(tree:&mut Octree,g:&BufferGeometry,m:Matrix4)->Result<(),MathError>{
+        let e=m.elements;if e[3]!=0.0||e[7]!=0.0||e[11]!=0.0||e[15]!=1.0||e.iter().any(|v|!v.is_finite()){return Err(MathError::UnsupportedFeature("non-affine octree instance transform"));}
+        g.validate().map_err(|_|MathError::InvalidParameter)?;
+        if tree.triangle_count().checked_add(g.indices.len()/3).is_none_or(|n|n>1_000_000){return Err(MathError::InvalidParameter);}
+        for &[a,b,c] in g.indices.as_chunks::<3>().0{
+            tree.add_triangle(Triangle::new(m.transform_point(g.positions[a as usize])?,m.transform_point(g.positions[b as usize])?,m.transform_point(g.positions[c as usize])?))?;
+        }Ok(())
+    }
+    if tree.layers.test(node.object().layers){
+        match node{
+            Node::Mesh(m)=>append(tree,&m.geometry,world)?,
+            Node::Instanced(m)=>for instance in &m.instances{append(tree,&m.geometry,world.multiplied(instance.local_matrix()?))?;},
+            Node::Additional(a)=>match a.as_ref(){
+                AdditionalObject::MultiMesh(m)=>for p in &m.primitives{append(tree,&p.geometry,world)?;},
+                AdditionalObject::TypedMesh(m)=>{
+                    let g=&m.geometry;g.validate().map_err(|_|MathError::InvalidParameter)?;
+                    // Match source: static authored base positions rather than
+                    // renderer or morph/skin-deformed positions.
+                    let p=g.get_attribute("position").ok_or(MathError::InvalidParameter)?;
+                    let count=g.index.as_ref().map_or(p.count(),Vec::len);
+                    if count%3!=0||tree.triangle_count().checked_add(count/3).is_none_or(|n|n>1_000_000){return Err(MathError::InvalidParameter);}
+                    let point=|i:usize|->Result<Vector3,MathError>{
+                        let i=g.index.as_ref().map_or(i,|v|v[i]as usize);
+                        let v=Vector3::new(p.get_component(i,0).map_err(|_|MathError::InvalidParameter)?as f32,p.get_component(i,1).map_err(|_|MathError::InvalidParameter)?as f32,p.get_component(i,2).map_err(|_|MathError::InvalidParameter)?as f32);
+                        world.transform_point(v)
+                    };
+                    for i in (0..count).step_by(3){tree.add_triangle(Triangle::new(point(i)?,point(i+1)?,point(i+2)?))?;}
+                },
+                AdditionalObject::Batched(b)=>for instance in b.instances.iter().flatten(){
+                    let g=b.geometries.get(instance.geometry_id).and_then(Option::as_ref).ok_or(MathError::InvalidParameter)?;
+                    append(tree,g,world.multiplied(instance.object.local_matrix()?))?;
+                },
+                AdditionalObject::Lod(_)=>return Err(MathError::UnsupportedFeature("octree LOD selection")),
+                _=>{}
+            },_=>{}
+        }
+    }
+    if matches!(node,Node::Additional(a) if matches!(a.as_ref(),AdditionalObject::Lod(_))){return Err(MathError::UnsupportedFeature("octree LOD selection"));}
+    for child in node.children(){collect_octree(child,world,depth+1,tree,visited)?;}
+    Ok(())
+}

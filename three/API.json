@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 492,
+  "count": 494,
   "examples": [
     {
       "name": "model",
@@ -4964,6 +4964,26 @@
       "category": "geometry",
       "source_path": "src/spatial.rs",
       "source_line": 79,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Octree",
+      "rust_path": "lutinrs_three::Octree",
+      "category": "geometry",
+      "source_path": "src/spatial.rs",
+      "source_line": 235,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "OctreeOptions",
+      "rust_path": "lutinrs_three::OctreeOptions",
+      "category": "geometry",
+      "source_path": "src/spatial.rs",
+      "source_line": 230,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"

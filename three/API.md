@@ -624,3 +624,6 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::SimplificationResult` — [src/simplify.rs](src/simplify.rs#L46)
 
 - `lutinrs_three::SpatialClosestPoint` — [src/spatial.rs](src/spatial.rs#L79)
+
+- `lutinrs_three::Octree` — [src/spatial.rs](src/spatial.rs#L235)
+- `lutinrs_three::OctreeOptions` — [src/spatial.rs](src/spatial.rs#L230)
