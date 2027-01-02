@@ -32,6 +32,7 @@ mod shape;
 mod studio;
 mod textures;
 mod targets;
+mod utils;
 
 pub use attributes::{AttributeError, AttributeScalar, BufferUsage, UpdateRange, BufferAttribute, AttributeData, InterleavedBuffer, InterleavedBufferAttribute, InstancedBufferAttribute, InstancedInterleavedBuffer, GeometryAttributes, BufferGeometryData, GeometryGroup, DrawRange, Float16, Uint8Clamped, Float32BufferAttribute, Float16BufferAttribute, Uint32BufferAttribute, Int32BufferAttribute, Uint16BufferAttribute, Int16BufferAttribute, Uint8BufferAttribute, Int8BufferAttribute, Uint8ClampedBufferAttribute, InstancedBufferGeometry};
 pub use cameras::{ArrayCamera, Camera, CameraNode, CubeCamera, OrthographicCamera, PerspectiveCamera, StereoCamera, ViewOffset};
@@ -66,6 +67,7 @@ pub use sdf::{FieldSample, Sdf, SdfError};
 pub use shape::{ExtrudeGeometry, ExtrudeOptions, Path, Shape};
 pub use targets::{RenderTarget,RenderTarget3D,ArrayRenderTarget,CubeRenderTarget,TargetKind,TargetOptions,PixelRect};
 pub use textures::{CanvasTexture, CompressedArrayTexture, CompressedCubeTexture, CompressedMip, CompressedTexture, CubeDepthTexture, CubeTexture, Data3DTexture, DataArrayTexture, DataTexture, DepthTexture, ExternalTexture, ExternalTextureKind, FramebufferTexture, HTMLTexture, PixelFormat, Source, SourceData, TexelData, Texture, TextureError, TextureFilter, TextureImage, TextureMapping, TextureSource, VideoFrameTexture, VideoTexture, Wrapping};
+pub use utils::{UtilsError,DataUtils,ShapeUtils,PixelChannels,ImageUtils,TextureFit,TextureLayout,TextureUtils,LoaderUtils};
 pub use studio::{
     inspect_studio, render_four_views, render_four_views_with_settings, render_studio,
     render_studio_with_settings, StudioError, StudioImage, StudioReport, StudioSettings,

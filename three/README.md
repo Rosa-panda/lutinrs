@@ -53,10 +53,10 @@ No `Rc<RefCell<_>>` or cyclic parent pointers.
 
 | Geometry | Key constructor differences |
 | --- | --- |
-| Box, Plane | Width/height/depth; one quad per face |
+| Box, Plane | `new` simple defaults; checked segmented constructor variants |
 | Cylinder | top radius, bottom radius, height, radial/height segments, open_ended; false caps ends |
 | Capsule | radius, length **excluding caps**, cap/radial segments |
-| Torus | radius, tube, radial/tubular segments; XY plane |
+| Torus | radius, tube, radial/tubular segments; XY plane; checked arc/angular options |
 | RoundedBox | width, height, depth, intervals per curved edge, radius |
 | Polyhedra | radius, detail; recursive 4-way subdivision, not linear detail |
 
@@ -102,6 +102,39 @@ and `new` for fixed known dimensions.
 - `SeededRandom` deterministic SplitMix64; topology of regular shapes is based
   on integer segment counts. Floating-point geometry may vary across CPUs.
 
+### Expanded foundational API (code-only r188 parity pass)
+
+The current draft has a broader portable Rust surface than the initial preview:
+
+- Six Euler-order operations, vectors/matrices 2–4, boxes/spheres/rays/planes/frusta,
+  triangle/line/coordinate helpers, color-space conversion and SH evaluation.
+- Generic typed/normed attribute storage, interleaved/instanced storage, ranges,
+  groups and morph data; strict conversion to triangle geometry. All 21 r188
+  core geometry constructor families have named Rust entry points, with
+  advanced constructor/options tracked separately. Curve families and paths
+  provide reusable sampled curve operations.
+- Perspective/orthographic/stereo/array/cube camera math and ray construction;
+  scene node layers, visibility, traversal, local matrices and mesh/line/point
+  ray queries. LOD, batch geometry registry, clipping group, sprite, lines and
+  points use owned data.
+- All 18 conventional material names; basic/normal/depth/distance/Lambert/
+  Phong/Toon CPU shading, texture maps and explicit unsupported for advanced
+  state/shader operations. CPU-oriented 2D/cube/array/volume/depth texture
+  data, sampler/wrapping state, and external texture descriptors.
+- Helper line geometry, event/timer/clock/uniform data, bounded render-target
+  storage, local byte cache/load manager and GLB/triangular OBJ/binary STL
+  parsers. No implicit network/platform access.
+- Auto-fit studio renders triangle meshes, lines/point/sprite and fog/scene
+  color, with depth and basic alpha blending. GLB retains native line and
+  point primitive modes as well as triangles and supported scene metadata.
+
+The expanded implementation is **not yet compiled or cloud-tested** at this
+draft head, at the maintainer's request. The initial verified milestone
+`c9b847c` passed 27 tests on Linux, macOS and Windows with Android/iOS
+cross-target checks and actual model previews. It does not validate the
+subsequent code-only parity pass. Local maintainers should compile and fill
+the explicitly recorded gaps.
+
 ## Examples / tests
 
 ```sh
@@ -119,11 +152,15 @@ with an independent Python stdlib decoder and produces artifacts.
 
 ## Limits / references
 
-No texture images, animation, sparse/normalized import attributes, arbitrary
-node matrices, external URIs, perspective camera, extended light classes, raytraced
-shadows, sampled HDR environment maps or exact Bevy parity. No arbitrary concave/holed
-bevel or exact arbitrary triangle-mesh booleans. Unsupported inputs return
-errors rather than pretend support. No GPU/OS runtime claim from cross-checks.
+No embedded image codec or complete GLTF texture/animation/skin import,
+external URIs, GPU submission, fully general scene clipping, explicit-camera
+perspective rasterizer, full area/SH light scene integration, geometric shadows,
+sampled HDR environment filtering or exact Three.js/Bevy visual parity. No
+arbitrary concave/holed bevel or robust arbitrary triangle-mesh booleans: SDF
+operations remain approximate. Advanced features either fail explicitly or
+are separately documented data-only contracts. Source-level feature and
+stage inventory is in [THREE_R188.md](THREE_R188.md) and the linked export
+manifests; an API name is not an assertion of one-to-one behavior.
 
 Conventions: [Three.js](https://threejs.org/docs/), [glTF 2.0](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html),
 [PNG](https://www.w3.org/TR/png/), RFC 1950/1951, and

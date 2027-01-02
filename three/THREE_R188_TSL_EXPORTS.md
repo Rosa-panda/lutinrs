@@ -1,0 +1,153 @@
+# r188 TSL / Nodes source export inventory (read-only)
+Official mrdoob/three.js exact commit ef8cc6431ec0caea30aa9326dcf5d55d83f77391. MIT license; preserve notices when adapting. Source-only names/paths, no execution, no tests. This is a static export-symbol manifest, not implementation or behavior parity. All TSL/Nodes backend symbols in this inventory remain pending for the later renderer stage; they are not represented by fake Rust stubs.
+Three.TSL.js aa3eee24 -> Three.Nodes.js 391b7f38 -> src/nodes/TSL.js 1b0c2a5e. Recursively resolved all 131 wildcard directives through 141 ordinary shader-node leaf files, no fetch failures or unresolved wildcard paths. Static parse found 702 unique names (includes constants, functions, node-binding factories, aliases; not class method counts). TSL root explicitly named 25 exports: shadow, BasicShadowFilter, PCFShadowFilter, VSMShadowFilter, BRDF_EON, EON_DirectionalAlbedo, BRDF_GGX, BRDF_Lambert, BRDF_Sheen, D_GGX, D_GGX_Anisotropic, DFGLUT, EnvironmentBRDF, EnvironmentBRDF_MultiScattering, F_Schlick, Schlick_to_F0, V_GGX_SmithCorrelated, V_GGX_SmithCorrelated_Anisotropic, LTC_Evaluate, LTC_Evaluate_Volume, LTC_Uv, getGeometryRoughness, getParallaxCorrectNormal, getRoughness, getShIrradianceAt.
+The manifest is for typed shader graph/fixed native rendering and app-owned GPU resources; no native external resource opening, browser actions, capture/permissions, security/network or actual device operations evaluated. If source has language/backend-specific shader code/effect context, native equivalent or pending internal implementation must be explicit. No unsupported symbol silently reduced or fake output. Namespace members and duplicate names are not counted as independent implementation coverage.
+## TSL direct leaf exports (path and exact blob)
+- src/nodes/accessors/AccessorsUtils.js @ 507767b1e8777d66109eca39ed3918019e1ccf92: TBNViewMatrix, parallaxDirection, parallaxUV, bentNormalView
+- src/nodes/accessors/Arrays.js @ ab5799b3d34c204b190340053ccc3626c7c1be6a: attributeArray, instancedArray
+- src/nodes/accessors/Batch.js @ b233a51283829dc7caf06a04273c817a4f17446c: batchColor, batchIndirectIndex, batch
+- src/nodes/accessors/Bitangent.js @ 0ddf90a980941908d5b3ab218573b04333d619fd: bitangentGeometry, bitangentLocal, bitangentView, bitangentWorld
+- src/nodes/accessors/BufferAttributeNode.js @ f399fd08f891d8b66562c911748cdea0510bbe12: bufferAttribute, dynamicBufferAttribute, instancedBufferAttribute, instancedDynamicBufferAttribute
+- src/nodes/accessors/BufferNode.js @ fcf89459774d724890dd0f896c47878cc7d2dfd8: buffer
+- src/nodes/accessors/BuiltinNode.js @ d65cbc10c9eb603d3f0344458ab6e4f1131bd7d9: builtin
+- src/nodes/accessors/Camera.js @ 847c10b0f6b57a83f70c5319a9337194c7c88bd7: cameraIndex, cameraNear, cameraFar, cameraProjectionMatrix, cameraProjectionMatrixInverse, cameraViewMatrix, cameraWorldMatrix, cameraNormalMatrix, cameraPosition, cameraViewport
+- src/nodes/accessors/ClippingNode.js @ 8d0eaf851ade9e27450c358842ae2b84551487ef: clipping, clippingAlpha, hardwareClipping
+- src/nodes/accessors/CubeTextureNode.js @ aa301fb2a47c23720fc7b8cbbdc97958bc8fbecc: cubeTextureBase, cubeTexture, uniformCubeTexture
+- src/nodes/accessors/Instance.js @ 25797455ecb0c990d7cbdb01e41bd9adaafcda54: instanceColor, instance, instancedMesh
+- src/nodes/accessors/Lights.js @ 3aab727166d49a1b56e475d092c7ff5dd48f8d83: lightShadowMatrix, lightProjectionUV, lightPosition, lightTargetPosition, lightViewPosition, lightTargetDirection
+- src/nodes/accessors/LODTransition.js @ 4edd8d1d6713ef0412fb1a2c92a440260086eb86: lodTransitionState, lodTransition, lodDither
+- src/nodes/accessors/MaterialNode.js @ 525a531dcee35796127039542155a5b503482738: materialAlphaTest, materialColor, materialShininess, materialEmissive, materialOpacity, materialSpecular, materialSpecularIntensity, materialSpecularColor, materialSpecularStrength, materialReflectivity, materialRoughness, materialDiffuseRoughness, materialMetalness, materialNormal, materialClearcoat, materialClearcoatRoughness, materialClearcoatNormal, materialRotation, materialSheen, materialSheenRoughness, materialAnisotropy, materialIridescence, materialIridescenceIOR, materialIridescenceThickness, materialTransmission, materialThickness, materialIOR, materialAttenuationDistance, materialAttenuationColor, materialLineScale, materialLineDashSize, materialLineGapSize, materialLineWidth, materialLineDashOffset, materialPointSize, materialDispersion, materialRetroreflectivity, materialLightMap, materialAO, materialAnisotropyVector
+- src/nodes/accessors/MaterialProperties.js @ 2f02e862258beff63e7a5320ae60e885b92acde0: materialRefractionRatio, materialEnvIntensity, materialEnvRotation
+- src/nodes/accessors/MaterialReferenceNode.js @ 3d1e521b988feddd4f1159d6c16f35493ba6d57d: materialReference
+- src/nodes/accessors/ModelNode.js @ d3c83bd6b5dff4fa63dedf61380c0f1ab34cf256: modelDirection, modelWorldMatrix, modelPosition, modelScale, modelViewPosition, modelRadius, modelNormalMatrix, modelWorldMatrixInverse, modelViewMatrix, mediumpModelViewMatrix, highpModelViewMatrix, highpModelNormalViewMatrix
+- src/nodes/accessors/ModelViewProjectionNode.js @ c238fa5c90e6fcc782accfbba6350c7f97165d09: modelViewProjection
+- src/nodes/accessors/Morph.js @ c1bceaee51c6e08a43997b3991e117d6da1fd7bb: morphColor, morphReference
+- src/nodes/accessors/Normal.js @ b7f3dd5c9ba18d9c60cc84849304d52ba5cb0548: normalGeometry, normalLocal, normalFlat, normalViewGeometry, normalWorldGeometry, normalView, normalWorld, clearcoatNormalView, transformNormal, transformNormalToView
+- src/nodes/accessors/Object3DNode.js @ 68ed0c39a238386d23c9e8ebb1d47f35ee81a99b: objectDirection, objectWorldMatrix, objectPosition, objectScale, objectViewPosition, objectRadius
+- src/nodes/accessors/PointUVNode.js @ 96ea66027429c74f82d613d212b8325f9771873d: pointUV
+- src/nodes/accessors/Position.js @ e327485f1d64dc470b896d059554f99e5403fc39: clipSpace, positionGeometry, positionLocal, positionPrevious, positionWorld, positionWorldDirection, positionView, positionViewDirection
+- src/nodes/accessors/ReferenceAttributeNode.js @ 6639b556c5aae679be9832afc5e3874470559c9a: referenceAttribute
+- src/nodes/accessors/ReferenceNode.js @ 715cba774ba504802c981527e2ecffb70bb1bdd4: reference, referenceBuffer
+- src/nodes/accessors/ReflectVector.js @ cc9ff03849419f035463a38b0ee232c58d0f57e3: reflectView, refractView, reflectVector, refractVector
+- src/nodes/accessors/RendererReferenceNode.js @ 7cce3901218a43aae8d359dc190341c9b962e737: rendererReference
+- src/nodes/accessors/SceneProperties.js @ 14e977921d8bafa99704ad73d26284446e9fa15b: backgroundBlurriness, backgroundIntensity, backgroundRotation
+- src/nodes/accessors/Skinning.js @ 0852b0c3f9e0be6c6dd5bf05d7cae595cce5be61: skinning, computeSkinning
+- src/nodes/accessors/StorageBufferNode.js @ 49849025c133def525813ba795027cdb1606ade0: storage
+- src/nodes/accessors/StorageStructNode.js @ 3a197e22089d603c688604b256b85775292c4a1b: storageStruct
+- src/nodes/accessors/StorageTexture3DNode.js @ 63cbfc1c980d0c2cc0de54ac43f75074fc221707: storageTexture3D
+- src/nodes/accessors/StorageTextureNode.js @ d6e95d5d361bcad1a3305e279659a9879d794afb: storageTexture, textureStore
+- src/nodes/accessors/Tangent.js @ 4e0ea57933c31abe03fc47f6c46d4c1c9da64278: tangentGeometry, tangentLocal, tangentView, tangentWorld
+- src/nodes/accessors/TangentUtils.js @ a2bb5b766c8835ee2f2a749895dc7903c8f0ead2: tangentViewFrame, bitangentViewFrame
+- src/nodes/accessors/Texture3DNode.js @ 2308b2818e8320642c5b2bec1b8aadc58468f5bf: texture3D, texture3DLoad, texture3DLevel
+- src/nodes/accessors/TextureBicubic.js @ 2bd1914015860b3c809aacb751acbb6085580dc9: textureBicubicLevel, textureBicubic
+- src/nodes/accessors/TextureNode.js @ bf7d9a49a1cc8e859eb385d015b1547f7420f7f8: texture, textureMatrix, uniformTexture, textureLoad, textureLevel, sampler, samplerComparison
+- src/nodes/accessors/TextureSizeNode.js @ 71795bf9dd1f62d142ad20d06a657ee46cd25884: textureSize
+- src/nodes/accessors/UniformArrayNode.js @ 6b059114fd6d988d0e2ccbd807c996c1c11addb8: uniformArray
+- src/nodes/accessors/UserDataNode.js @ e3668034406348ecb537679f4b6e2bb0c36b3204: userData
+- src/nodes/accessors/UV.js @ aefe5ec67eeb189de073535df4d63b8d4e9eb3b4: uv
+- src/nodes/accessors/VelocityNode.js @ 22a187ee4994af80c03f3711d1d6a312c1ff0402: velocity, velocityViewZ
+- src/nodes/accessors/VertexColorNode.js @ a8ca1a82fcd96769bc1e59fde0b966151b6606da: vertexColor
+- src/nodes/code/CodeNode.js @ 6d6ea76ce4cef520562471ff500ec50e832fd71d: code, js, wgsl, glsl
+- src/nodes/code/ExpressionNode.js @ 44620ff4c94f2897e9dc4b842d4c6f0b126c3608: expression
+- src/nodes/code/FunctionCallNode.js @ 85419265ee02cb2a1e7539692254761a545362c3: call
+- src/nodes/code/FunctionNode.js @ 472f01617322ada50ef70780f06c778e32b7f42b: glslFn, wgslFn
+- src/nodes/core/ArrayNode.js @ 53de1d320e2647ae3728e78173c2af8d9bf294ba: array
+- src/nodes/core/AssignNode.js @ 0846c8b9c01d5e875dc8d30230077a7d2122e228: assign
+- src/nodes/core/AttributeNode.js @ f8f6672f972c2dd3ca1ee7b066ed646dbd02522f: attribute
+- src/nodes/core/BypassNode.js @ 666b1deab885e5a956163751a19f92324ac3e51b: bypass
+- src/nodes/core/constants.js @ 5c3706d6dfbda02920319a611e187ad021f0e33a: NodeShaderStage, NodeUpdateType, NodeType, NodeAccess, defaultShaderStages, defaultBuildStages, shaderStages, vectorComponents
+- src/nodes/core/ContextNode.js @ a26c92613a20be17954cbc186118e257000a2a62: context, uniformFlow, setName, builtinShadowContext, builtinAOContext, builtinIndirectDiffuseContext, builtinIndirectSpecularContext, label
+- src/nodes/core/IndexNode.js @ 152c0166e0c9413edbbb0c2b891b8628ae7b6835: vertexIndex, instanceIndex, subgroupIndex, invocationSubgroupIndex, invocationLocalIndex, drawIndex
+- src/nodes/core/InspectorNode.js @ c092504d05e0ced64051b835d5e3e4b7e6565ae1: inspect
+- src/nodes/core/IsolateNode.js @ 5a0a16e48e753357af7be0d651ce6b093cff8eb9: isolate, cache
+- src/nodes/core/MRTNode.js @ 5b60c58c8aa9b88aab1e9754273da7c3ef5d4390: mrt
+- src/nodes/core/OutputStructNode.js @ 5533df53bc5839788f422c071f096a66f7fc4dea: outputStruct
+- src/nodes/core/OverrideContextNode.js @ 80af7426f02d4be17405e21d086bc8853269df5f: overrideNode, overrideNodes
+- src/nodes/core/ParameterNode.js @ 6f13e955cc1241f43a0484ecfd8295b3a3347aca: parameter
+- src/nodes/core/PropertyNode.js @ 002de459f88f2a42029a7b24712068ef177219af: property, varyingProperty, diffuseColor, diffuseContribution, diffuseRoughness, emissive, roughness, metalness, clearcoat, clearcoatRoughness, sheen, sheenRoughness, iridescence, iridescenceIOR, iridescenceThickness, alphaT, anisotropy, anisotropyT, anisotropyB, specularColor, specularColorBlended, specularF90, shininess, output, dashSize, gapSize, pointWidth, ior, transmission, thickness, attenuationDistance, attenuationColor, dispersion, retroreflectivity, ambientOcclusion
+- src/nodes/core/StackNode.js @ 66f2aa0d7dfae843e6de307f3ecdfc3d7e04db90: stack
+- src/nodes/core/StructNode.js @ 97796f833cc6b1720fc40946f123b4d1d7686741: struct
+- src/nodes/core/SubBuildNode.js @ 21928fa8012c8cc96fa69a14d9cef99e90fbd688: subBuild
+- src/nodes/core/UniformGroupNode.js @ 4bc7cd452e8d26188ac4297225db3c88a7f08501: uniformGroup, sharedUniformGroup, frameGroup, renderGroup, objectGroup
+- src/nodes/core/UniformNode.js @ 75c6dad8f586c8a244dcb5d98efbc606dabcc73a: uniform
+- src/nodes/core/VarNode.js @ 3a0e81a5f24f0f8e78fcebef40ba5a6fdc2bf14e: Var, Const
+- src/nodes/core/VaryingNode.js @ 9255f9fe33b8c49591d2be445f8dd400e2bd39f9: varying, vertexStage
+- src/nodes/display/BlendModes.js @ 28cfde8f5b0db5a08b6b15cbcadcece0f28e8fc4: blendBurn, blendDodge, blendScreen, blendOverlay, blendColor
+- src/nodes/display/BumpMapNode.js @ 15e0fcc08598eda7c05bc3f144f62373e16cd24d: bumpMap
+- src/nodes/display/ColorAdjustment.js @ 1cc19d44410a187ba117b6c6d8e41fe38fd676dc: workingLuminanceCoefficients, grayscale, saturation, vibrance, hue, luminance, cdl, posterize
+- src/nodes/display/ColorSpaceFunctions.js @ 879d950c5a007a28f67a59402beb975bda2f323d: sRGBTransferEOTF, sRGBTransferOETF
+- src/nodes/display/ColorSpaceNode.js @ a8f2bc80f9b06d15981a82310935ef5336b43ece: workingToColorSpace, colorSpaceToWorking, convertColorSpace
+- src/nodes/display/DitherFunctions.js @ 9d824e1e47df90ada8bf660b3378b32507066cd2: dither
+- src/nodes/display/FrontFacingNode.js @ 34317bc6ed70f04657b0b43c3cf6b43aad92875a: frontFacing, faceDirection, negateOnBackSide, directionToFaceDirection
+- src/nodes/display/NormalMapNode.js @ 93813ea95fc78b2dc0a1ee3194b31215611c02e6: normalMap
+- src/nodes/display/PassNode.js @ c134a172e6d2ff8f22bece0ed90715e8a55c0434: pass, passTexture, depthPass
+- src/nodes/display/PremultiplyAlphaFunctions.js @ 1f502f749bdfcfc77df45434390caeac17068d04: premultiplyAlpha, unpremultiplyAlpha
+- src/nodes/display/RenderOutputNode.js @ d664f17408378909ff0fb0aad9cfaaf5281c3c65: renderOutput
+- src/nodes/display/ScreenNode.js @ ea518c3d164bd52921bc026e4c7f94106f09bcf7: screenDPR, screenSize, screenCoordinate, screenUV, viewport, viewportSize, viewportCoordinate, viewportUV
+- src/nodes/display/ToneMappingFunctions.js @ 254c8f2346ec76da246706483e0e356a38be7cce: linearToneMapping, reinhardToneMapping, cineonToneMapping, acesFilmicToneMapping, agxToneMapping, neutralToneMapping
+- src/nodes/display/ToneMappingNode.js @ d659a6ae11ea2ca143ee858484029e94a1143cde: toneMapping, toneMappingExposure
+- src/nodes/display/ToonOutlinePassNode.js @ 6888ec709ad5c864c451810cf191b4519f31e70c: toonOutlinePass
+- src/nodes/display/ViewportDepthNode.js @ 8e1f49a9157dd1fbcca2d635484f7d5b5234228b: viewZToOrthographicDepth, viewZToReversedOrthographicDepth, orthographicDepthToViewZ, viewZToPerspectiveDepth, viewZToReversedPerspectiveDepth, perspectiveDepthToViewZ, viewZToLogarithmicDepth, logarithmicDepthToViewZ, projectionDepth, depthToViewZ, depth, linearDepth, viewportLinearDepth
+- src/nodes/display/ViewportDepthTextureNode.js @ c849b59eeef58ec61d1625672ff6bb3a35db8b46: viewportDepthTexture
+- src/nodes/display/ViewportSharedTextureNode.js @ 4fa0d2fa7627831706479490c207f061fb6488ee: viewportSharedTexture
+- src/nodes/display/ViewportTextureNode.js @ 6f349802b7ef76d4fe6def9da4a18c0e579b61fb: viewportTexture, viewportMipTexture, viewportOpaqueMipTexture
+- src/nodes/fog/Fog.js @ 2b202d04c681ae1f91b33fca50961fc5d3438044: rangeFogFactor, densityFogFactor, exponentialHeightFogFactor, fog
+- src/nodes/geometry/RangeNode.js @ f3c1a2c6980766f11a6bcc942d4ed0e253ad9b64: range
+- src/nodes/gpgpu/AtomicFunctionNode.js @ 5dac788a3bc938c3cf6e6dba9d4e5e1303731762: atomicFunc, atomicLoad, atomicStore, atomicAdd, atomicSub, atomicMax, atomicMin, atomicAnd, atomicOr, atomicXor, atomicExchange
+- src/nodes/gpgpu/BarrierNode.js @ cea9e159f7f436be62a9b4a6f829f87950b281b4: workgroupBarrier, storageBarrier, textureBarrier
+- src/nodes/gpgpu/ComputeBuiltinNode.js @ cfe78cf6725ad45a70b3d103e8985819fad2f36e: numWorkgroups, workgroupId, globalId, localId, subgroupSize
+- src/nodes/gpgpu/ComputeNode.js @ 6d9718f80b4268c337eec9e03333b751fff13cc4: computeKernel, compute
+- src/nodes/gpgpu/SubgroupFunctionNode.js @ 44fe5696fdd93d51032467381bdc8c51b48a21d3: subgroupAdd, subgroupExclusiveAdd, subgroupInclusiveAdd, subgroupAll, subgroupAnd, subgroupAny, subgroupBallot, subgroupBroadcast, subgroupBroadcastFirst, subgroupElect, subgroupMax, subgroupMin, subgroupMul, subgroupExclusiveMul, subgroupInclusiveMul, subgroupOr, subgroupShuffle, subgroupShuffleDown, subgroupShuffleUp, subgroupShuffleXor, subgroupXor, quadBroadcast, quadSwapDiagonal, quadSwapX, quadSwapY
+- src/nodes/gpgpu/WorkgroupInfoNode.js @ 9679c207100c7817946f04cb9298114228ab7272: workgroupArray
+- src/nodes/lighting/LightingContextNode.js @ 6ad40aa89ba632a75256c08435b2370ba7c56c13: lightingContext
+- src/nodes/lighting/LightsNode.js @ d00818d06c7bac67e2bb44c5dda9cd60396abd0d: lights
+- src/nodes/lighting/LightUtils.js @ b701cde3c113e000cdd7f251c1ec5df018bc552b: getDistanceAttenuation
+- src/nodes/lighting/PointLightNode.js @ b410319c0fe07124afba43c74360ea9ab28fb09e: directPointLight
+- src/nodes/lighting/PointShadowNode.js @ 86b23b92826ed8671ef0fde4c5a8da7a30ead379: BasicPointShadowFilter, PointShadowFilter, pointShadow
+- src/nodes/lighting/ShadowBaseNode.js @ 7dc3a6b05316c25990963f170277d24e3204b411: shadowPositionWorld
+- src/nodes/materialx/MaterialXNodes.js @ de8932cd21addc496eb9c83b35213db912e2896f: mx_rotate2d, mx_rotate3d, mx_hsvtorgb, mx_rgbtohsv, mx_srgb_texture_to_lin_rec709, mx_aastep, mx_ramplr, mx_ramptb, mx_ramp4, mx_splitlr, mx_splittb, mx_transform_uv, mx_safepower, mx_contrast, mx_noise_float, mx_noise_vec3, mx_noise_vec4, mx_smoothstep, mx_cell_noise_vec3, mx_worley_noise_float_2d, mx_worley_noise_float_3d, mx_unifiednoise2d, mx_unifiednoise3d, mx_worley_noise_float, mx_worley_noise_vec2, mx_worley_noise_vec3, mx_worley_noise_vec3_style, mx_cell_noise_float, mx_fractal_noise_float_2d, mx_fractal_noise_float, mx_fractal_noise_vec2, mx_fractal_noise_vec3, mx_fractal_noise_vec4, mx_add, mx_subtract, mx_multiply, mx_divide, mx_modulo, mx_power, mx_atan2, mx_timer, mx_frame, mx_invert, mx_ifgreater, mx_ifgreatereq, mx_ifequal, mx_separate, mx_place2d, mx_heighttonormal
+- src/nodes/math/BitcastNode.js @ b1a489a63684423861960e25bfbbc8a004f67e18: bitcast, floatBitsToInt, floatBitsToUint, intBitsToFloat, uintBitsToFloat
+- src/nodes/math/BitcountNode.js @ 8e5da060da53938c6b6d628e93416b9f64a30dae: countTrailingZeros, countLeadingZeros, countOneBits
+- src/nodes/math/ConditionalNode.js @ 3fa5a8c74d46439368df1013df852af0067d4194: select
+- src/nodes/math/Hash.js @ 3eee620f3f5c80293451f9c1b40dfffed2eb5949: hash
+- src/nodes/math/MathNode.js @ e4e6ddcfc2d6fe68030661070330c6a4f41a411c: EPSILON, INFINITY, PI, PI2, TWO_PI, HALF_PI, all, any, radians, degrees, exp, exp2, log, log2, sqrt, inverseSqrt, floor, ceil, normalize, fract, sin, sinh, cos, cosh, tan, tanh, asin, asinh, acos, acosh, atan, atanh, abs, sign, length, negate, oneMinus, dFdx, dFdy, round, reciprocal, trunc, fwidth, transpose, determinant, inverse, min, max, step, reflect, distance, difference, dot, cross, pow, pow2, pow3, pow4, transformDirection, transformNormalByViewMatrix, transformNormalByInverseViewMatrix, cbrt, lengthSq, mix, clamp, saturate, refract, smoothstep, faceForward, rand, mixElement, smoothstepElement, stepElement, faceforward, inversesqrt
+- src/nodes/math/MathUtils.js @ 2ac9a2657555fee035793e22bcfe9b14aae8f9fd: parabola, gain, pcurve, sinc, orthonormalBasis
+- src/nodes/math/OperatorNode.js @ 21bae7f2576077e84aeee2cfe279a7af73432645: add, sub, mul, div, mod, equal, notEqual, lessThan, greaterThan, lessThanEqual, greaterThanEqual, and, or, not, xor, bitAnd, bitNot, bitOr, bitXor, shiftLeft, shiftRight, incrementBefore, decrementBefore, increment, decrement
+- src/nodes/math/Packed4x8IntegerNode.js @ 18ae160c9a0e6d4f407d38a4fe9b79379b440079: dot4U8Packed, dot4I8Packed, pack4xI8, pack4xU8, pack4xI8Clamp, pack4xU8Clamp, unpack4xI8, unpack4xU8
+- src/nodes/math/PackFloatNode.js @ 7572d89f906fb2aa04e53c3da9a53c9b6e0d8fd8: packSnorm2x16, packUnorm2x16, packHalf2x16, packSnorm4x8, packUnorm4x8
+- src/nodes/math/TriNoise3D.js @ 68edf24d5846644e132362fcb02271bd1d9516e6: triNoise3D
+- src/nodes/math/UnpackFloatNode.js @ cdd454d700e2bdfbbf7206ddef312e30b0780c1b: unpackSnorm2x16, unpackUnorm2x16, unpackHalf2x16, unpackSnorm4x8, unpackUnorm4x8
+- src/nodes/pmrem/PMREMNode.js @ b76e68a4621ce678fdfe3f1f2f34645cf1b6012c: pmremTexture
+- src/nodes/procedural/Checker.js @ 294ecf5b2e0b39e2be19bd724fc5cb4beb58023e: checker
+- src/nodes/shapes/Shapes.js @ 23345bddcb0eed923c778544cd9703462c0ba308: shapeCircle
+- src/nodes/tsl/TSLBase.js @ 2aa121051921087804a3a6e8fbabd4d85850b74a: addNodeElement; wildcard -> ./TSLCore.js, ../core/ArrayNode.js, ../core/UniformNode.js, ../core/PropertyNode.js, ../core/AssignNode.js, ../code/FunctionCallNode.js, ../math/OperatorNode.js, ../math/MathNode.js, ../math/ConditionalNode.js, ../core/ContextNode.js, ../core/VarNode.js, ../core/VaryingNode.js, ../display/ColorSpaceNode.js, ../display/ToneMappingNode.js, ../accessors/BufferAttributeNode.js, ../gpgpu/ComputeNode.js, ../core/IsolateNode.js, ../core/BypassNode.js, ../utils/Remap.js, ../code/ExpressionNode.js, ../utils/Discard.js, ../display/RenderOutputNode.js, ../utils/DebugNode.js, ../core/SubBuildNode.js, ../core/InspectorNode.js
+- src/nodes/tsl/TSLCore.js @ 76ff1f038fea57c926d1494d2631a2e4f3671f24: addMethodChaining, defined, getConstNodeType, ShaderNode, nodeObject, nodeObjectAssignable, nodeObjects, nodeArray, nodeProxy, nodeImmutable, nodeProxyAssignable, nodeProxyConstructor, Fn, setCurrentStack, getCurrentStack, If, Switch, Stack, color, float, int, uint, bool, vec2, ivec2, uvec2, bvec2, vec3, ivec3, uvec3, bvec3, vec4, ivec4, uvec4, bvec4, mat2, mat3, mat4, element, convert, split
+- src/nodes/utils/DebugNode.js @ df3594f27359c3ebc7b55e7d8d302fc34ea40f54: debug
+- src/nodes/utils/Discard.js @ eec90d72aba95ba5405fb7489e5b4f66132a3392: Discard, Return
+- src/nodes/utils/EquirectUV.js @ 266c952d930258c4b5cd620515f67f61dfd96861: equirectUV, equirectDirection
+- src/nodes/utils/EventNode.js @ 6e097442ba3092f3b27d50865cc735ccc19e157d: OnObjectUpdate, OnMaterialUpdate, OnFrameUpdate, OnAfterObjectUpdate, OnBeforeObjectUpdate, OnBeforeMaterialUpdate, OnBeforeFrameUpdate, OnBeforeRenderPipeline, OnAfterRenderPipeline
+- src/nodes/utils/FunctionOverloadingNode.js @ 331912df07ba1dc53603b649b52524a49058e658: overloadingFn
+- src/nodes/utils/LoopNode.js @ 879bdc0a7a7a3568483cb6e698fbec3be938023b: Loop, Continue, Break
+- src/nodes/utils/MatcapUV.js @ e2811a1ad812f93988a93b8264796ca56b7f759d: matcapUV
+- src/nodes/utils/MaxMipLevelNode.js @ 61886c5e10e0ef5feb2162f7d9d8ed5f113e7c4d: maxMipLevel
+- src/nodes/utils/Oscillators.js @ 9ff3ecfd6385d81a7c0a029a20c38aae5e355487: oscSine, oscSquare, oscTriangle, oscSawtooth
+- src/nodes/utils/Packing.js @ ff338bc72a1827599f16977b451e666666b8052c: packNormalToRGB, unpackRGBToNormal, packNormalToOctahedral, unpackOctahedralToNormal, unpackNormal, directionToColor, colorToDirection
+- src/nodes/utils/PostProcessingUtils.js @ 3a8b0dcd8a30e67eddaff65e9078de84bbfbbeef: isBackgroundDepth, isDepthInFront, getViewPosition, getScreenPosition, getScreenPositionFromClip, getScreenPositionAndDepth, getNormalFromDepth, interleavedGradientNoise, safeHalfFloat, vogelDiskSample
+- src/nodes/utils/ReflectorNode.js @ f90d68f654d95b855b09b0b66ec855b61c10c243: reflector
+- src/nodes/utils/Remap.js @ 2ce85997739b2daa8e897d231efffc63a24767ed: remap, remapClamp
+- src/nodes/utils/RotateNode.js @ a257457702dfd3f44c883c2590b148b6c1d2b4d5: rotate
+- src/nodes/utils/RTTNode.js @ 98fea2d60a2376bddf7d233650999fddc3e25989: rtt, convertToTexture
+- src/nodes/utils/SampleNode.js @ 290b24778bc0fd2166e8c3a0b5b083da4a503982: sample
+- src/nodes/utils/SpriteSheetUV.js @ 82a978e0f56a9fa48a7406ea803feb75031bba36: spritesheetUV
+- src/nodes/utils/SpriteUtils.js @ 2708a8a97b0e4ca2955efeb096a61e7e46aedb16: billboarding
+- src/nodes/utils/Timer.js @ d1cbb445c3c9087cf65e3a0f8eea646b57cb90dd: time, deltaTime, frameId
+- src/nodes/utils/TriplanarTextures.js @ 4808a458549344667bfccacc8a22f7243c87c375: triplanarTextures, triplanarTexture
+- src/nodes/utils/UVUtils.js @ fb63eb5ebd43aa150853af5f0c9b2a20b01875b9: replaceDefaultUV, rotateUV, spherizeUV
+- src/nodes/utils/ViewportUtils.js @ 060fc9d36dd357dde039e2ae9a8ee65e1afedeb2: viewportSafeUV
+
+## Nodes.js class facade
+Exact src/nodes/Nodes.js d16835ccf9833ca9fbe72b0de9a0eb898cb0a429: static parse 136 named reexports, 1 wildcard core/constants.js (resolved above), NodeUtils namespace.
+ArrayNode, AssignNode, AttributeNode, BypassNode, ConstNode, ContextNode, DeferredNode, IndexNode, InputNode, InspectorNode, IsolateNode, LightingModel, MRTNode, Node, NodeAttribute, NodeBuilder, NodeCache, NodeCode, NodeError, NodeFrame, NodeFunctionInput, NodeUniform, NodeVar, NodeVarying, OutputStructNode, OverrideContextNode, ParameterNode, PropertyNode, StackNode, StackTrace, StructNode, StructTypeNode, SubBuildNode, TempNode, UniformGroupNode, UniformNode, VarNode, VaryingNode, BufferAttributeNode, BufferNode, BuiltinNode, ClippingNode, CubeTextureNode, MaterialNode, MaterialReferenceNode, ModelNode, Object3DNode, PointUVNode, ReferenceAttributeNode, ReferenceBaseNode, ReferenceNode, RendererReferenceNode, StorageBufferNode, StorageStructNode, StorageTexture3DNode, StorageTextureNode, Texture3DNode, TextureNode, TextureSizeNode, UniformArrayNode, UserDataNode, VelocityNode, VertexColorNode, CodeNode, ExpressionNode, FunctionCallNode, FunctionNode, BumpMapNode, ColorSpaceNode, FrontFacingNode, NormalMapNode, PassNode, RenderOutputNode, ToneMappingNode, ToonOutlinePassNode, ViewportDepthNode, ViewportDepthTextureNode, ViewportSharedTextureNode, ViewportTextureNode, RangeNode, AtomicFunctionNode, BarrierNode, ComputeBuiltinNode, ComputeNode, SubgroupFunctionNode, WorkgroupInfoNode, AmbientLightNode, AnalyticLightNode, AONode, BasicEnvironmentNode, BasicLightMapNode, DirectionalLightNode, EnvironmentNode, HemisphereLightNode, IESSpotLightNode, IrradianceNode, LightingContextNode, LightingNode, LightProbeNode, LightsNode, PointLightNode, PointShadowNode, ProjectorLightNode, RectAreaLightNode, ShadowBaseNode, ShadowNode, SpotLightNode, BitcastNode, BitcountNode, ConditionalNode, MathNode, OperatorNode, PackFloatNode, Packed4x8IntegerNode, UnpackFloatNode, GLSLNodeParser, PMREMNode, ArrayElementNode, ConvertNode, CubeMapNode, DebugNode, EventNode, FlipNode, FunctionOverloadingNode, JoinNode, LoopNode, MaxMipLevelNode, MemberNode, ReflectorNode, RotateNode, RTTNode, SampleNode, SetNode, SplitNode, PhongLightingModel, PhysicalLightingModel
+NodeUtils namespace path src/nodes/core/NodeUtils.js @ a5e742c752d9dcab81be89cc1b39cda3d597c9bf: hashString, hashArray, hash, getTypeFromLength, getTypedArrayFromType, getLengthFromType, getMemoryLengthFromType, getAlignmentFromType, getValueType, getTextureType, getValueFromType, getValueFromParameter, getDataFromObject, arrayBufferToBase64, mergeContext, base64ToArrayBuffer, isArrayAsParameter.
+See source: https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/nodes/TSL.js and https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/nodes/Nodes.js
+All symbol names need per-type signatures/options and local acceptance; no claim that Rust #182/#184/#185 implements them. This is source-level inventory only.
