@@ -106,7 +106,7 @@ impl Texture{
                 SourceData::Cube(faces)
             }
         };
-        let mut out=self.clone();out.source=Arc::new(Source::new(source));
+        let mut out=self.clone();out.source=Arc::new(Source::new(source));out.update_ranges.clear();
         if srgb{out.color_space=ColorSpace::Srgb;}
         if kind==TextureMipKind::Cube&&!matches!(out.mapping,TextureMapping::CubeReflection|TextureMapping::CubeRefraction){out.mapping=TextureMapping::CubeReflection;}
         out.generate_mipmaps=false;Ok(out)

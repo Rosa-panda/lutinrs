@@ -75,12 +75,13 @@ pub struct Texture{
     pub channel:u8,pub matrix:crate::Matrix3,pub matrix_auto_update:bool,
     pub color_space:ColorSpace,pub flip_y:bool,pub generate_mipmaps:bool,pub premultiply_alpha:bool,
     pub version:u64,
+    pub update_ranges:Vec<crate::UpdateRange>,
 }
 impl Texture{
     pub fn new(source:Source)->Self{
-        Self{name:String::new(),source:Arc::new(source),mapping:TextureMapping::Uv,wrap_s:Wrapping::ClampToEdge,wrap_t:Wrapping::ClampToEdge,wrap_r:Wrapping::ClampToEdge,mag_filter:TextureFilter::Linear,min_filter:TextureFilter::LinearMipmapLinear,anisotropy:1,offset:Vector2::default(),repeat:Vector2::new(1.0,1.0),center:Vector2::default(),rotation:0.0,channel:0,matrix:crate::Matrix3::new(),matrix_auto_update:true,color_space:ColorSpace::LinearSrgb,flip_y:true,generate_mipmaps:true,premultiply_alpha:false,version:0}
+        Self{name:String::new(),source:Arc::new(source),mapping:TextureMapping::Uv,wrap_s:Wrapping::ClampToEdge,wrap_t:Wrapping::ClampToEdge,wrap_r:Wrapping::ClampToEdge,mag_filter:TextureFilter::Linear,min_filter:TextureFilter::LinearMipmapLinear,anisotropy:1,offset:Vector2::default(),repeat:Vector2::new(1.0,1.0),center:Vector2::default(),rotation:0.0,channel:0,matrix:crate::Matrix3::new(),matrix_auto_update:true,color_space:ColorSpace::LinearSrgb,flip_y:true,generate_mipmaps:true,premultiply_alpha:false,version:0,update_ranges:Vec::new()}
     }
-    pub fn replace_source(&mut self,source:Source){self.source=Arc::new(source);}
+    pub fn replace_source(&mut self,source:Source){self.source=Arc::new(source);self.update_ranges.clear();}
     pub fn mark_needs_update(&mut self)->Result<(),TextureError>{self.version=self.version.checked_add(1).ok_or(TextureError::TooLarge)?;Ok(())}
     #[doc(alias="transformUv")]
     pub fn transform_uv(&self,uv:Vector2)->Result<Vector2,TextureError>{
@@ -280,7 +281,7 @@ impl Texture{
         }
         let mut sampler=self.clone();
         sampler.source=Arc::new(Source::new(SourceData::Image(TextureImage::new(1,1,1,PixelFormat::Rgba,TexelData::U8(vec![0;4]))?)));
-        sampler.color_space=ColorSpace::LinearSrgb;sampler.premultiply_alpha=false;
+        sampler.color_space=ColorSpace::LinearSrgb;sampler.premultiply_alpha=false;sampler.update_ranges.clear();
         Ok(TextureMipChain{levels,sampler,kind})
     }
 }
@@ -348,4 +349,16 @@ impl Texture{
     pub fn transform_uv_wrapped(&self,uv:Vector2)->Result<Vector2,TextureError>{
         let p=self.transform_uv(uv)?;Ok(Vector2::new(wrapped(p.x,self.wrap_s)?,wrapped(p.y,self.wrap_t)?))
     }
+}
+
+impl Texture{
+    /// Record caller-authored decoded source scalar ranges; no GPU upload is
+    /// performed. Cube/mip/opaque backend resources need their own descriptors.
+    pub fn add_update_range(&mut self,start:usize,count:usize)->Result<(),TextureError>{
+        let len=match &self.source.data{SourceData::Image(img)|SourceData::Array(img)|SourceData::Volume(img)=>{img.validate_layout()?;img.data.len()},_=>return Err(TextureError::UnsupportedFeature("texture update range source"))};
+        if start.checked_add(count).filter(|&n|n<=len).is_none(){return Err(TextureError::OutOfRange);}
+        if self.update_ranges.len()>=1024{return Err(TextureError::TooLarge);}
+        self.update_ranges.push(crate::UpdateRange{start,count});Ok(())
+    }
+    pub fn clear_update_ranges(&mut self){self.update_ranges.clear();}
 }

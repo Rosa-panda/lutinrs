@@ -296,12 +296,12 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## scene and raycasting
 
-`lutinrs_three::Intersection` — [src/core.rs](src/core.rs#L118)  
+`lutinrs_three::Intersection` — [src/core.rs](src/core.rs#L122)  
 `lutinrs_three::Layers` — [src/core.rs](src/core.rs#L6)  
 `lutinrs_three::NodePath` — [src/core.rs](src/core.rs#L23)  
-`lutinrs_three::RayCameraFrame` — [src/core.rs](src/core.rs#L132)  
-`lutinrs_three::Raycaster` — [src/core.rs](src/core.rs#L134)  
-`lutinrs_three::RaycastError` — [src/core.rs](src/core.rs#L124)
+`lutinrs_three::RayCameraFrame` — [src/core.rs](src/core.rs#L136)  
+`lutinrs_three::Raycaster` — [src/core.rs](src/core.rs#L138)  
+`lutinrs_three::RaycastError` — [src/core.rs](src/core.rs#L128)
 
 ## scene fog
 
@@ -372,9 +372,9 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 `lutinrs_three::TextureFilter` — [src/textures.rs](src/textures.rs#L14)  
 `lutinrs_three::TextureImage` — [src/textures.rs](src/textures.rs#L28)  
 `lutinrs_three::TextureMapping` — [src/textures.rs](src/textures.rs#L16)  
-`lutinrs_three::TextureMipChain` — [src/textures.rs](src/textures.rs#L290)  
-`lutinrs_three::TextureMipKind` — [src/textures.rs](src/textures.rs#L288)  
-`lutinrs_three::TextureSource` — [src/textures.rs](src/textures.rs#L213)  
+`lutinrs_three::TextureMipChain` — [src/textures.rs](src/textures.rs#L291)  
+`lutinrs_three::TextureMipKind` — [src/textures.rs](src/textures.rs#L289)  
+`lutinrs_three::TextureSource` — [src/textures.rs](src/textures.rs#L214)  
 `lutinrs_three::VideoFrameTexture` — [src/textures.rs](src/textures.rs) (data/selected CPU operations; backend not implied)  
 `lutinrs_three::VideoTexture` — [src/textures.rs](src/textures.rs) (data/selected CPU operations; backend not implied)  
 `lutinrs_three::Wrapping` — [src/textures.rs](src/textures.rs#L12)

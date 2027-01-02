@@ -80,8 +80,12 @@ impl Scene{
     pub fn world_position(&self,path:&NodePath)->Result<Vector3,MathError>{self.local_to_world(path,Vector3::ZERO)}
     pub fn world_quaternion(&self,path:&NodePath)->Result<crate::Quaternion,MathError>{let(_,q,_)=self.world_matrix_at(path)?.decompose()?;Ok(q)}
     pub fn world_scale(&self,path:&NodePath)->Result<Vector3,MathError>{let(_,_,s)=self.world_matrix_at(path)?.decompose()?;Ok(s)}
-    /// Object-local +Z, matching ordinary Three.js object direction.
-    pub fn world_direction(&self,path:&NodePath)->Result<Vector3,MathError>{Ok(self.world_matrix_at(path)?.transform_direction(Vector3::Z).normalized())}
+    /// +Z for ordinary objects; -Z for the camera subclass.
+    pub fn world_direction(&self,path:&NodePath)->Result<Vector3,MathError>{
+        let node=self.node_at(path).ok_or(MathError::InvalidParameter)?;
+        let forward=if matches!(node,Node::Camera(_)){Vector3::Z*(-1.0)}else{Vector3::Z};
+        Ok(self.world_matrix_at(path)?.transform_direction(forward).normalized())
+    }
     /// Remove an ordinary group/scene child via its current path. LOD levels
     /// require their own object-specific mutation to maintain paired metadata.
     pub fn detach(&mut self,path:&NodePath)->Result<Node,MathError>{

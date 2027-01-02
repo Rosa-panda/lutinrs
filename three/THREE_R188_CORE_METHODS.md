@@ -20,8 +20,8 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | get reversedDepth | Rust field/typed method where available; property behavior pending review |
 | copy | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
 | getWorldDirection | `get_world_direction / get_world_direction_with_parent` — partial, native checked API |
-| updateMatrixWorld | Pending exact equivalent or additional source review |
-| updateWorldMatrix | Pending exact equivalent or additional source review |
+| updateMatrixWorld | `world_matrix / Scene::world_matrix_at (on demand)` — partial; explicit native ownership / signature differences |
+| updateWorldMatrix | `world_matrix / Scene::world_matrix_at (on demand)` — partial; explicit native ownership / signature differences |
 | clone | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
 
 ## CubeCamera
@@ -45,7 +45,7 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | setViewOffset | `set_view_offset` — partial, compare signature and semantics |
 | clearViewOffset | `clear_view_offset` — partial, compare signature and semantics |
 | updateProjectionMatrix | `update_projection_matrix` — partial, compare signature and semantics |
-| toJSON | Pending exact equivalent or additional source review |
+| toJSON | `export_three_json camera node` — partial; explicit native ownership / signature differences |
 
 ## PerspectiveCamera
 
@@ -65,7 +65,7 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | setViewOffset | `set_view_offset` — partial, compare signature and semantics |
 | clearViewOffset | `clear_view_offset` — partial, compare signature and semantics |
 | updateProjectionMatrix | `update_projection_matrix` — partial, compare signature and semantics |
-| toJSON | Pending exact equivalent or additional source review |
+| toJSON | `export_three_json camera node` — partial; explicit native ownership / signature differences |
 
 ## StereoCamera
 
@@ -83,14 +83,14 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | JS direct method | Rust state / follow-up |
 | --- | --- |
 | constructor | `new` — partial |
-| onUploadCallback | Pending exact equivalent or additional source review |
+| onUploadCallback | Later real-time renderer/platform contract; not executed in #182 |
 | set needsUpdate | Rust field/typed method where available; property behavior pending review |
-| setUsage | Pending exact equivalent or additional source review |
-| addUpdateRange | Pending exact equivalent or additional source review |
-| clearUpdateRanges | Pending exact equivalent or additional source review |
+| setUsage | `set_usage` — partial; explicit native ownership / signature differences |
+| addUpdateRange | `add_update_range` — partial; explicit native ownership / signature differences |
+| clearUpdateRanges | `clear_update_ranges` — partial; explicit native ownership / signature differences |
 | copy | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
 | copyAt | `copy_at` — partial, compare signature and semantics |
-| copyArray | Pending exact equivalent or additional source review |
+| copyArray | `copy_array` — partial; explicit native ownership / signature differences |
 | applyMatrix3 | `apply_matrix3` — partial, compare signature and semantics |
 | applyMatrix4 | `apply_matrix4` — partial, compare signature and semantics |
 | applyNormalMatrix | `apply_normal_matrix` — partial, compare signature and semantics |
@@ -106,13 +106,13 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | setZ | `set_z` — partial, compare signature and semantics |
 | getW | `get_w` — partial, compare signature and semantics |
 | setW | `set_w` — partial, compare signature and semantics |
-| setXY | Pending exact equivalent or additional source review |
-| setXYZ | Pending exact equivalent or additional source review |
-| setXYZW | Pending exact equivalent or additional source review |
-| onUpload | Pending exact equivalent or additional source review |
+| setXY | `set_xy` — partial; explicit native ownership / signature differences |
+| setXYZ | `set_xyz` — partial; explicit native ownership / signature differences |
+| setXYZW | `set_xyzw` — partial; explicit native ownership / signature differences |
+| onUpload | Later real-time renderer/platform contract; not executed in #182 |
 | clone | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
-| toJSON | Pending exact equivalent or additional source review |
-| dispose | Pending exact equivalent or additional source review |
+| toJSON | `BufferGeometryData::to_three_json_record attribute records` — partial; explicit native ownership / signature differences |
+| dispose | Native ownership/Drop, GPU resource disposal later renderer stage |
 | _denormalize | Internal JS mechanism; native equivalent or renderer adapter pending |
 | _normalize | Internal JS mechanism; native equivalent or renderer adapter pending |
 
@@ -123,10 +123,10 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | JS direct method | Rust state / follow-up |
 | --- | --- |
 | constructor | `new` — partial |
-| getIndex | Pending exact equivalent or additional source review |
+| getIndex | `get_index` — partial; explicit native ownership / signature differences |
 | setIndex | `set_index` — partial, compare signature and semantics |
-| setIndirect | Pending exact equivalent or additional source review |
-| getIndirect | Pending exact equivalent or additional source review |
+| setIndirect | Later real-time renderer/platform contract; not executed in #182 |
+| getIndirect | Later real-time renderer/platform contract; not executed in #182 |
 | getAttribute | `get_attribute` — partial, compare signature and semantics |
 | setAttribute | `set_attribute` — partial, compare signature and semantics |
 | deleteAttribute | `delete_attribute` — partial, compare signature and semantics |
@@ -135,25 +135,25 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | clearGroups | `clear_groups` — partial, compare signature and semantics |
 | setDrawRange | `set_draw_range` — partial, compare signature and semantics |
 | applyMatrix4 | `apply_matrix4` — partial, compare signature and semantics |
-| applyQuaternion | Pending exact equivalent or additional source review |
+| applyQuaternion | `apply_quaternion` — partial; explicit native ownership / signature differences |
 | rotateX | `rotate_x` — partial, compare signature and semantics |
 | rotateY | `rotate_y` — partial, compare signature and semantics |
 | rotateZ | `rotate_z` — partial, compare signature and semantics |
 | translate | `translate` — partial, compare signature and semantics |
 | scale | `scale` — partial, compare signature and semantics |
-| lookAt | Pending exact equivalent or additional source review |
+| lookAt | `look_at` — partial; explicit native ownership / signature differences |
 | center | `center` — partial, compare signature and semantics |
-| setFromPoints | Pending exact equivalent or additional source review |
+| setFromPoints | `set_from_points` — partial; explicit native ownership / signature differences |
 | computeBoundingBox | `compute_bounding_box` — partial, compare signature and semantics |
 | computeBoundingSphere | `compute_bounding_sphere` — partial, compare signature and semantics |
 | computeTangents | `compute_tangents` — partial, compare signature and semantics |
 | computeVertexNormals | `compute_vertex_normals` — partial, compare signature and semantics |
 | normalizeNormals | `normalize_normals` — partial, compare signature and semantics |
 | toNonIndexed | `to_non_indexed` — partial, compare signature and semantics |
-| toJSON | Pending exact equivalent or additional source review |
+| toJSON | `to_three_json_record` — partial; explicit native ownership / signature differences |
 | clone | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
 | copy | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
-| dispose | Pending exact equivalent or additional source review |
+| dispose | Native ownership/Drop, GPU resource disposal later renderer stage |
 
 ## Clock
 
@@ -216,16 +216,16 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | JS direct method | Rust state / follow-up |
 | --- | --- |
 | constructor | `new` — partial |
-| onUploadCallback | Pending exact equivalent or additional source review |
+| onUploadCallback | Later real-time renderer/platform contract; not executed in #182 |
 | set needsUpdate | Rust field/typed method where available; property behavior pending review |
-| setUsage | Pending exact equivalent or additional source review |
-| addUpdateRange | Pending exact equivalent or additional source review |
-| clearUpdateRanges | Pending exact equivalent or additional source review |
+| setUsage | `set_usage` — partial; explicit native ownership / signature differences |
+| addUpdateRange | `add_update_range` — partial; explicit native ownership / signature differences |
+| clearUpdateRanges | `clear_update_ranges` — partial; explicit native ownership / signature differences |
 | copy | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
-| copyAt | Pending exact equivalent or additional source review |
-| set | Pending exact equivalent or additional source review |
+| copyAt | `copy_at` — partial; explicit native ownership / signature differences |
+| set | `set` — partial; explicit native ownership / signature differences |
 | clone | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
-| onUpload | Pending exact equivalent or additional source review |
+| onUpload | Later real-time renderer/platform contract; not executed in #182 |
 | toJSON | Pending exact equivalent or additional source review |
 
 ## InterleavedBufferAttribute
@@ -251,9 +251,9 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | getY | `get_y` — partial, compare signature and semantics |
 | getZ | `get_z` — partial, compare signature and semantics |
 | getW | `get_w` — partial, compare signature and semantics |
-| setXY | Pending exact equivalent or additional source review |
-| setXYZ | Pending exact equivalent or additional source review |
-| setXYZW | Pending exact equivalent or additional source review |
+| setXY | `set_xy` — partial; explicit native ownership / signature differences |
+| setXYZ | `set_xyz` — partial; explicit native ownership / signature differences |
+| setXYZW | `set_xyzw` — partial; explicit native ownership / signature differences |
 | clone | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
 | toJSON | Pending exact equivalent or additional source review |
 | _denormalize | Internal JS mechanism; native equivalent or renderer adapter pending |
@@ -282,18 +282,18 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | JS direct method | Rust state / follow-up |
 | --- | --- |
 | constructor | `new` — partial |
-| onBeforeShadow | Pending exact equivalent or additional source review |
-| onAfterShadow | Pending exact equivalent or additional source review |
-| onBeforeRender | Pending exact equivalent or additional source review |
-| onAfterRender | Pending exact equivalent or additional source review |
+| onBeforeShadow | Later real-time renderer/platform contract; not executed in #182 |
+| onAfterShadow | Later real-time renderer/platform contract; not executed in #182 |
+| onBeforeRender | Later real-time renderer/platform contract; not executed in #182 |
+| onAfterRender | Later real-time renderer/platform contract; not executed in #182 |
 | applyMatrix4 | `apply_matrix4` — partial, compare signature and semantics |
-| applyQuaternion | Pending exact equivalent or additional source review |
+| applyQuaternion | `apply_quaternion` — partial; explicit native ownership / signature differences |
 | setRotationFromAxisAngle | `set_rotation_from_axis_angle` — partial, compare signature and semantics |
-| setRotationFromEuler | Pending exact equivalent or additional source review |
-| setRotationFromMatrix | Pending exact equivalent or additional source review |
+| setRotationFromEuler | `set_rotation_from_euler / set_rotation_from_ordered_euler` — partial; explicit native ownership / signature differences |
+| setRotationFromMatrix | `set_rotation_from_matrix` — partial; explicit native ownership / signature differences |
 | setRotationFromQuaternion | `set_rotation_from_quaternion` — partial, compare signature and semantics |
 | rotateOnAxis | `rotate_on_axis` — partial, compare signature and semantics |
-| rotateOnWorldAxis | Pending exact equivalent or additional source review |
+| rotateOnWorldAxis | `rotate_on_world_axis / Scene::rotate_on_world_axis_at` — partial; explicit native ownership / signature differences |
 | rotateX | `rotate_x` — partial, compare signature and semantics |
 | rotateY | `rotate_y` — partial, compare signature and semantics |
 | rotateZ | `rotate_z` — partial, compare signature and semantics |
@@ -306,29 +306,29 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | lookAt | `look_at` — partial, compare signature and semantics |
 | add | `add` — partial, compare signature and semantics |
 | remove | `detach` — partial, compare signature and semantics |
-| removeFromParent | Pending exact equivalent or additional source review |
-| clear | Pending exact equivalent or additional source review |
+| removeFromParent | `Scene::detach / SceneArena::remove_subtree` — partial; explicit native ownership / signature differences |
+| clear | `Group::clear / Scene::clear_children` — partial; explicit native ownership / signature differences |
 | attach | `attach_preserving_world` — partial, compare signature and semantics |
-| getObjectById | Pending exact equivalent or additional source review |
+| getObjectById | `SceneArena::get(NodeId)` — partial; explicit native ownership / signature differences |
 | getObjectByName | `find_named_mut` — partial, compare signature and semantics |
-| getObjectByProperty | Pending exact equivalent or additional source review |
-| getObjectsByProperty | Pending exact equivalent or additional source review |
+| getObjectByProperty | `Scene::find_path_by` — partial; explicit native ownership / signature differences |
+| getObjectsByProperty | `Scene::find_paths_by` — partial; explicit native ownership / signature differences |
 | getWorldPosition | `world_position` — partial, compare signature and semantics |
 | getWorldQuaternion | `world_quaternion` — partial, compare signature and semantics |
 | getWorldScale | `world_scale` — partial, compare signature and semantics |
 | getWorldDirection | `world_direction` — partial, compare signature and semantics |
-| raycast | Pending exact equivalent or additional source review |
-| intersectsFrustum | Pending exact equivalent or additional source review |
+| raycast | `Raycaster::intersect_object` — partial; explicit native ownership / signature differences |
+| intersectsFrustum | `Scene::intersects_frustum_at` — partial; explicit native ownership / signature differences |
 | traverse | `traverse` — partial, compare signature and semantics |
 | traverseVisible | `traverse_visible` — partial, compare signature and semantics |
-| traverseAncestors | Pending exact equivalent or additional source review |
+| traverseAncestors | `Scene::traverse_ancestors` — partial; explicit native ownership / signature differences |
 | updateMatrix | `update_matrix` — partial, compare signature and semantics |
-| updateMatrixWorld | Pending exact equivalent or additional source review |
-| updateWorldMatrix | Pending exact equivalent or additional source review |
-| toJSON | Pending exact equivalent or additional source review |
+| updateMatrixWorld | `Scene::world_matrix_at (on demand)` — partial; explicit native ownership / signature differences |
+| updateWorldMatrix | `Scene::world_matrix_at (on demand)` — partial; explicit native ownership / signature differences |
+| toJSON | `export_three_json scene graph` — partial; explicit native ownership / signature differences |
 | clone | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
 | copy | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
-| dispose | Pending exact equivalent or additional source review |
+| dispose | Native ownership/Drop, GPU resource disposal later renderer stage |
 | static get DEFAULT_MATRIX_AUTO_UPDATE | Pending exact equivalent or additional source review |
 | static set DEFAULT_MATRIX_AUTO_UPDATE | Pending exact equivalent or additional source review |
 | static get DEFAULT_MATRIX_WORLD_AUTO_UPDATE | Pending exact equivalent or additional source review |
@@ -343,7 +343,7 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | constructor | `new` — partial |
 | set | `set` — partial, compare signature and semantics |
 | setFromCamera | `set_from_camera` — partial, compare signature and semantics |
-| setFromXRController | Pending exact equivalent or additional source review |
+| setFromXRController | Later real-time renderer/platform contract; not executed in #182 |
 | intersectObject | `intersect_scene` — partial, compare signature and semantics |
 | intersectObjects | `intersect_scene` — partial, compare signature and semantics |
 
@@ -361,7 +361,7 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | getTimescale | `get_timescale` — partial, compare signature and semantics |
 | setTimescale | `set_timescale` — partial, compare signature and semantics |
 | reset | `reset` — partial, compare signature and semantics |
-| dispose | Pending exact equivalent or additional source review |
+| dispose | Native ownership/Drop, GPU resource disposal later renderer stage |
 | update | `update` — partial, compare signature and semantics |
 
 ## Uniform
@@ -382,9 +382,9 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | constructor | `new` — partial |
 | add | `add` — partial, compare signature and semantics |
 | remove | `remove` — partial, compare signature and semantics |
-| setName | Pending exact equivalent or additional source review |
-| setUsage | Pending exact equivalent or additional source review |
-| dispose | Pending exact equivalent or additional source review |
+| setName | `set_name` — partial; explicit native ownership / signature differences |
+| setUsage | `set_usage` — partial; explicit native ownership / signature differences |
+| dispose | `clear + Rust Drop` — partial; explicit native ownership / signature differences |
 | copy | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
 | clone | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
 
@@ -487,15 +487,15 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | constructor | `new` — partial |
 | get alphaTest | Rust field/typed method where available; property behavior pending review |
 | set alphaTest | Rust field/typed method where available; property behavior pending review |
-| onBeforeRender | Pending exact equivalent or additional source review |
-| onBeforeCompile | Pending exact equivalent or additional source review |
-| customProgramCacheKey | Pending exact equivalent or additional source review |
+| onBeforeRender | Later real-time renderer/platform contract; not executed in #182 |
+| onBeforeCompile | Later real-time renderer/platform contract; not executed in #182 |
+| customProgramCacheKey | Later real-time renderer/platform contract; not executed in #182 |
 | setValues | Pending exact equivalent or additional source review |
-| toJSON | Pending exact equivalent or additional source review |
-| fromJSON | Pending exact equivalent or additional source review |
+| toJSON | `MeshStandardMaterial::to_three_json_record` — partial; explicit native ownership / signature differences |
+| fromJSON | `MaterialLoader::parse_with_textures` — partial; explicit native ownership / signature differences |
 | clone | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
 | copy | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
-| dispose | Pending exact equivalent or additional source review |
+| dispose | Native ownership/Drop, GPU resource disposal later renderer stage |
 | set needsUpdate | Rust field/typed method where available; property behavior pending review |
 
 ## MeshPhysicalMaterial
@@ -544,7 +544,7 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | --- | --- |
 | constructor | `new` — partial |
 | push | Pending exact equivalent or additional source review |
-| reset | Pending exact equivalent or additional source review |
+| reset | `reset` — partial; explicit native ownership / signature differences |
 | get maxInstanceCount | Rust field/typed method where available; property behavior pending review |
 | get instanceCount | Rust field/typed method where available; property behavior pending review |
 | get unusedVertexCount | Rust field/typed method where available; property behavior pending review |
@@ -555,37 +555,37 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | _initColorsTexture | Internal JS mechanism; native equivalent or renderer adapter pending |
 | _initializeGeometry | Internal JS mechanism; native equivalent or renderer adapter pending |
 | _validateGeometry | Internal JS mechanism; native equivalent or renderer adapter pending |
-| validateInstanceId | Pending exact equivalent or additional source review |
-| validateGeometryId | Pending exact equivalent or additional source review |
-| setCustomSort | Pending exact equivalent or additional source review |
-| computeBoundingBox | Pending exact equivalent or additional source review |
-| computeBoundingSphere | Pending exact equivalent or additional source review |
+| validateInstanceId | `validate_instance_id` — partial; explicit native ownership / signature differences |
+| validateGeometryId | `validate_geometry_id` — partial; explicit native ownership / signature differences |
+| setCustomSort | Later real-time renderer/platform contract; not executed in #182 |
+| computeBoundingBox | `compute_bounding_box` — partial; explicit native ownership / signature differences |
+| computeBoundingSphere | `compute_bounding_sphere` — partial; explicit native ownership / signature differences |
 | addInstance | `add_instance` — partial, compare signature and semantics |
 | addGeometry | `add_geometry` — partial, compare signature and semantics |
-| setGeometryAt | Pending exact equivalent or additional source review |
+| setGeometryAt | `set_geometry_at` — partial; explicit native ownership / signature differences |
 | deleteGeometry | `delete_geometry` — partial, compare signature and semantics |
 | deleteInstance | `delete_instance` — partial, compare signature and semantics |
-| optimize | Pending exact equivalent or additional source review |
-| getBoundingBoxAt | Pending exact equivalent or additional source review |
-| getBoundingSphereAt | Pending exact equivalent or additional source review |
+| optimize | `optimize_slots (no GPU packing)` — partial; explicit native ownership / signature differences |
+| getBoundingBoxAt | `get_bounding_box_at` — partial; explicit native ownership / signature differences |
+| getBoundingSphereAt | `get_bounding_sphere_at` — partial; explicit native ownership / signature differences |
 | setMatrixAt | `set_matrix_at` — partial, compare signature and semantics |
-| getMatrixAt | Pending exact equivalent or additional source review |
-| setColorAt | Pending exact equivalent or additional source review |
-| getColorAt | Pending exact equivalent or additional source review |
+| getMatrixAt | `get_matrix_at` — partial; explicit native ownership / signature differences |
+| setColorAt | `set_color_at` — partial; explicit native ownership / signature differences |
+| getColorAt | `get_color_at` — partial; explicit native ownership / signature differences |
 | setVisibleAt | `set_visible_at` — partial, compare signature and semantics |
-| getVisibleAt | Pending exact equivalent or additional source review |
+| getVisibleAt | `get_visible_at` — partial; explicit native ownership / signature differences |
 | setGeometryIdAt | `set_geometry_id_at` — partial, compare signature and semantics |
-| getGeometryIdAt | Pending exact equivalent or additional source review |
-| getGeometryRangeAt | Pending exact equivalent or additional source review |
-| setInstanceCount | Pending exact equivalent or additional source review |
-| setGeometrySize | Pending exact equivalent or additional source review |
-| raycast | Pending exact equivalent or additional source review |
+| getGeometryIdAt | `get_geometry_id_at` — partial; explicit native ownership / signature differences |
+| getGeometryRangeAt | Later real-time renderer/platform contract; not executed in #182 |
+| setInstanceCount | `set_instance_count` — partial; explicit native ownership / signature differences |
+| setGeometrySize | `set_geometry_size` — partial; explicit native ownership / signature differences |
+| raycast | `Raycaster scene query` — partial; explicit native ownership / signature differences |
 | copy | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
-| dispose | Pending exact equivalent or additional source review |
+| dispose | Native ownership/Drop, GPU resource disposal later renderer stage |
 | _disposeIndirectTextures | Internal JS mechanism; native equivalent or renderer adapter pending |
 | _updateDrawParameters | Internal JS mechanism; native equivalent or renderer adapter pending |
-| onBeforeRender | Pending exact equivalent or additional source review |
-| onBeforeShadow | Pending exact equivalent or additional source review |
+| onBeforeRender | Later real-time renderer/platform contract; not executed in #182 |
+| onBeforeShadow | Later real-time renderer/platform contract; not executed in #182 |
 
 ## ClippingGroup
 
@@ -611,17 +611,17 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | --- | --- |
 | constructor | `new` — partial |
 | computeBoundingBox | `compute_bounding_box` — partial, native checked API |
-| computeBoundingSphere | Pending exact equivalent or additional source review |
+| computeBoundingSphere | `compute_bounding_sphere` — partial; explicit native ownership / signature differences |
 | copy | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
 | getColorAt | `get_color_at` — partial, native checked API |
 | getMatrixAt | `instance_mut` — partial, compare signature and semantics |
 | getMorphAt | Pending exact equivalent or additional source review |
-| raycast | Pending exact equivalent or additional source review |
+| raycast | `Raycaster scene query` — partial; explicit native ownership / signature differences |
 | setColorAt | `set_color_at` — partial, native checked API |
 | setMatrixAt | `set_matrix_at` — partial, native checked API |
 | setMorphAt | Pending exact equivalent or additional source review |
 | updateMorphTargets | Pending exact equivalent or additional source review |
-| dispose | Pending exact equivalent or additional source review |
+| dispose | Native ownership/Drop, GPU resource disposal later renderer stage |
 
 ## LOD
 
@@ -632,11 +632,11 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | constructor | `new` — partial |
 | copy | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
 | addLevel | `add_level` — partial, compare signature and semantics |
-| removeLevel | Pending exact equivalent or additional source review |
-| getCurrentLevel | Pending exact equivalent or additional source review |
+| removeLevel | `remove_level` — partial; explicit native ownership / signature differences |
+| getCurrentLevel | `get_current_level` — partial; explicit native ownership / signature differences |
 | getTransitionProgress | Pending exact equivalent or additional source review |
 | getObjectForDistance | `get_object_for_distance` — partial, compare signature and semantics |
-| raycast | Pending exact equivalent or additional source review |
+| raycast | `Raycaster scene query` — partial; explicit native ownership / signature differences |
 | update | `update` — partial, compare signature and semantics |
 | toJSON | Pending exact equivalent or additional source review |
 
@@ -649,8 +649,8 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | constructor | `new` — partial |
 | copy | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
 | computeLineDistances | `compute_line_distances` — partial, compare signature and semantics |
-| intersectsFrustum | Pending exact equivalent or additional source review |
-| raycast | Pending exact equivalent or additional source review |
+| intersectsFrustum | `Scene::intersects_frustum_at` — partial; explicit native ownership / signature differences |
+| raycast | `Raycaster scene query` — partial; explicit native ownership / signature differences |
 | updateMorphTargets | Pending exact equivalent or additional source review |
 
 ## LineLoop
@@ -681,8 +681,8 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | updateMorphTargets | `BufferGeometryData::morph_target_count / TypedMesh static weights/names` — partial, native checked API |
 | getVertexPosition | Pending exact equivalent or additional source review |
 | getVertexAttribute | Pending exact equivalent or additional source review |
-| intersectsFrustum | Pending exact equivalent or additional source review |
-| raycast | Pending exact equivalent or additional source review |
+| intersectsFrustum | `Scene::intersects_frustum_at` — partial; explicit native ownership / signature differences |
+| raycast | `Raycaster scene query` — partial; explicit native ownership / signature differences |
 | _computeIntersections | Internal JS mechanism; native equivalent or renderer adapter pending |
 
 ## Points
@@ -693,8 +693,8 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | --- | --- |
 | constructor | `new` — partial |
 | copy | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
-| intersectsFrustum | Pending exact equivalent or additional source review |
-| raycast | Pending exact equivalent or additional source review |
+| intersectsFrustum | `Scene::intersects_frustum_at` — partial; explicit native ownership / signature differences |
+| raycast | `Raycaster scene query` — partial; explicit native ownership / signature differences |
 | updateMorphTargets | Pending exact equivalent or additional source review |
 
 ## Sprite
@@ -704,10 +704,10 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | JS direct method | Rust state / follow-up |
 | --- | --- |
 | constructor | `new` — partial |
-| intersectsFrustum | Pending exact equivalent or additional source review |
-| raycast | Pending exact equivalent or additional source review |
+| intersectsFrustum | `Scene::intersects_frustum_at` — partial; explicit native ownership / signature differences |
+| raycast | `Raycaster scene query` — partial; explicit native ownership / signature differences |
 | copy | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
-| toJSON | Pending exact equivalent or additional source review |
+| toJSON | `export_three_json` — partial; explicit native ownership / signature differences |
 
 ## Fog
 
@@ -737,7 +737,7 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | --- | --- |
 | constructor | `new` — partial |
 | copy | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
-| toJSON | Pending exact equivalent or additional source review |
+| toJSON | `to_three_json` — partial; explicit native ownership / signature differences |
 
 ## CubeDepthTexture
 
@@ -762,13 +762,13 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | get image | Rust field/typed method where available; property behavior pending review |
 | set image | Rust field/typed method where available; property behavior pending review |
 | updateMatrix | `update_matrix` — partial, compare signature and semantics |
-| addUpdateRange | Pending exact equivalent or additional source review |
-| clearUpdateRanges | Pending exact equivalent or additional source review |
+| addUpdateRange | `add_update_range` — partial; explicit native ownership / signature differences |
+| clearUpdateRanges | `clear_update_ranges` — partial; explicit native ownership / signature differences |
 | clone | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
 | copy | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
 | setValues | Pending exact equivalent or additional source review |
 | toJSON | Pending exact equivalent or additional source review |
-| dispose | Pending exact equivalent or additional source review |
+| dispose | Native ownership/Drop, GPU resource disposal later renderer stage |
 | transformUv | `transform_uv` — partial, compare signature and semantics |
 | set needsUpdate | Rust field/typed method where available; property behavior pending review |
 | set needsPMREMUpdate | Rust field/typed method where available; property behavior pending review |
