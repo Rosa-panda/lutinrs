@@ -1,0 +1,200 @@
+//! CPU texture data and sampler contracts. GPU/browser resources remain typed
+//! external descriptors, never silently sampled as black or empty textures.
+use crate::{Color,ColorManagement,ColorSpace,Vector2,Vector3};
+use std::{error::Error,fmt,sync::Arc,ops::{Deref,DerefMut}};
+const MAX_TEXELS:usize=16_777_216;
+
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub enum TextureError{InvalidSize,InvalidData,OutOfRange,TooLarge,UnsupportedFeature(&'static str)}
+impl fmt::Display for TextureError{fn fmt(&self,f:&mut fmt::Formatter<'_>)->fmt::Result{write!(f,"texture error: {self:?}")}}
+impl Error for TextureError{}
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub enum Wrapping{#[default] ClampToEdge,Repeat,MirroredRepeat}
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub enum TextureFilter{Nearest,#[default] Linear,NearestMipmapNearest,NearestMipmapLinear,LinearMipmapNearest,LinearMipmapLinear}
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub enum TextureMapping{#[default] Uv,CubeReflection,CubeRefraction,EquirectangularReflection,EquirectangularRefraction,CubeUvReflection}
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub enum PixelFormat{Red,RedGreen,Rgb,#[default] Rgba,Depth}
+impl PixelFormat{pub fn channels(self)->usize{match self{Self::Red|Self::Depth=>1,Self::RedGreen=>2,Self::Rgb=>3,Self::Rgba=>4}}}
+#[derive(Clone,Debug,PartialEq)]
+pub enum TexelData{U8(Vec<u8>),U16(Vec<u16>),F32(Vec<f32>)}
+impl TexelData{
+    fn len(&self)->usize{match self{Self::U8(v)=>v.len(),Self::U16(v)=>v.len(),Self::F32(v)=>v.len()}}
+    fn component(&self,i:usize)->f32{match self{Self::U8(v)=>f32::from(v[i])/255.0,Self::U16(v)=>f32::from(v[i])/65535.0,Self::F32(v)=>v[i]}}
+    fn finite(&self)->bool{match self{Self::F32(v)=>v.iter().all(|x|x.is_finite()),_=>true}}
+}
+#[derive(Clone,Debug,PartialEq)]
+pub struct TextureImage{pub width:u32,pub height:u32,pub depth:u32,pub format:PixelFormat,pub data:TexelData}
+impl TextureImage{
+    pub fn new(width:u32,height:u32,depth:u32,format:PixelFormat,data:TexelData)->Result<Self,TextureError>{let image=Self{width,height,depth,format,data};image.validate()?;Ok(image)}
+    pub fn validate(&self)->Result<(),TextureError>{
+        self.validate_layout()?;
+        if !self.data.finite(){return Err(TextureError::InvalidData);}Ok(())
+    }
+    fn validate_layout(&self)->Result<(),TextureError>{
+        if self.width==0||self.height==0||self.depth==0{return Err(TextureError::InvalidSize);}
+        let count=(self.width as usize).checked_mul(self.height as usize).and_then(|n|n.checked_mul(self.depth as usize)).filter(|&n|n<=MAX_TEXELS).ok_or(TextureError::TooLarge)?;
+        if count.checked_mul(self.format.channels()).ok_or(TextureError::TooLarge)?!=self.data.len(){return Err(TextureError::InvalidData);}Ok(())
+    }
+    pub fn texel(&self,x:u32,y:u32,z:u32)->Result<[f32;4],TextureError>{
+        // Image fields are public; validate layout before direct indexing.
+        if x>=self.width||y>=self.height||z>=self.depth{return Err(TextureError::OutOfRange);}
+        let n=self.format.channels();
+        let start=(z as usize).checked_mul(self.height as usize).and_then(|v|v.checked_add(y as usize)).and_then(|v|v.checked_mul(self.width as usize)).and_then(|v|v.checked_add(x as usize)).and_then(|v|v.checked_mul(n)).ok_or(TextureError::TooLarge)?;
+        if start.checked_add(n).is_none_or(|end|end>self.data.len()){return Err(TextureError::InvalidData);}
+        let mut rgba=[0.0,0.0,0.0,1.0];
+        for (i,v) in rgba.iter_mut().enumerate().take(n){*v=self.data.component(start+i);}
+        if self.format==PixelFormat::Depth{rgba[1]=rgba[0];rgba[2]=rgba[0];}
+        if rgba.iter().any(|x|!x.is_finite()){return Err(TextureError::InvalidData);}Ok(rgba)
+    }
+}
+#[derive(Clone,Debug,PartialEq)]
+pub struct CompressedMip{pub width:u32,pub height:u32,pub depth:u32,pub data:Vec<u8>}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum ExternalTextureKind{Canvas,Html,Video,VideoFrame,Framebuffer,GpuExternal}
+#[derive(Clone,Debug,PartialEq)]
+pub enum SourceData{
+    Image(TextureImage), Array(TextureImage), Volume(TextureImage),
+    Cube(Box<[TextureImage;6]>),
+    Compressed{format:String,mips:Vec<CompressedMip>},
+    External{kind:ExternalTextureKind,width:u32,height:u32},
+}
+#[derive(Clone,Debug,PartialEq)]
+pub struct Source{pub data:SourceData,pub version:u64}
+impl Source{
+    pub fn new(data:SourceData)->Self{Self{data,version:0}}
+    pub fn mark_needs_update(&mut self)->Result<(),TextureError>{self.version=self.version.checked_add(1).ok_or(TextureError::TooLarge)?;Ok(())}
+}
+#[derive(Clone,Debug,PartialEq)]
+pub struct Texture{
+    pub name:String,pub source:Arc<Source>,pub mapping:TextureMapping,
+    pub wrap_s:Wrapping,pub wrap_t:Wrapping,pub wrap_r:Wrapping,
+    pub mag_filter:TextureFilter,pub min_filter:TextureFilter,pub anisotropy:u8,
+    pub offset:Vector2,pub repeat:Vector2,pub center:Vector2,pub rotation:f32,
+    pub color_space:ColorSpace,pub flip_y:bool,pub generate_mipmaps:bool,pub premultiply_alpha:bool,
+    pub version:u64,
+}
+impl Texture{
+    pub fn new(source:Source)->Self{
+        Self{name:String::new(),source:Arc::new(source),mapping:TextureMapping::Uv,wrap_s:Wrapping::ClampToEdge,wrap_t:Wrapping::ClampToEdge,wrap_r:Wrapping::ClampToEdge,mag_filter:TextureFilter::Linear,min_filter:TextureFilter::LinearMipmapLinear,anisotropy:1,offset:Vector2::default(),repeat:Vector2::new(1.0,1.0),center:Vector2::default(),rotation:0.0,color_space:ColorSpace::LinearSrgb,flip_y:true,generate_mipmaps:true,premultiply_alpha:false,version:0}
+    }
+    pub fn replace_source(&mut self,source:Source){self.source=Arc::new(source);}
+    pub fn mark_needs_update(&mut self)->Result<(),TextureError>{self.version=self.version.checked_add(1).ok_or(TextureError::TooLarge)?;Ok(())}
+    #[doc(alias="transformUv")]
+    pub fn transform_uv(&self,uv:Vector2)->Result<Vector2,TextureError>{
+        if !uv.is_finite()||!self.offset.is_finite()||!self.repeat.is_finite()||!self.center.is_finite()||!self.rotation.is_finite(){return Err(TextureError::InvalidData);}
+        let (s,c)=self.rotation.sin_cos();
+        let x=uv.x-self.center.x;let y=uv.y-self.center.y;
+        let u=self.repeat.x*(c*x+s*y)+self.center.x+self.offset.x;
+        let v=self.repeat.y*(-s*x+c*y)+self.center.y+self.offset.y;
+        let p=Vector2::new(u,if self.flip_y{1.0-v}else{v});
+        if !p.is_finite(){return Err(TextureError::InvalidData);}Ok(p)
+    }
+    fn color(&self,rgba:[f32;4])->[f32;4]{
+        let c=ColorManagement::convert(Color::linear(rgba[0],rgba[1],rgba[2]),self.color_space,ColorSpace::LinearSrgb);
+        let a=rgba[3];if self.premultiply_alpha{[c.r*a,c.g*a,c.b*a,a]}else{[c.r,c.g,c.b,a]}
+    }
+    fn sample_image(&self,img:&TextureImage,uv:Vector2,layer:u32,filter:TextureFilter)->Result<[f32;4],TextureError>{
+        img.validate_layout()?;
+        // Explicit mip levels are not synthesized by this CPU sampler.
+        match filter{
+            TextureFilter::Nearest|TextureFilter::Linear=>{},
+            _=>return Err(TextureError::UnsupportedFeature("mipmap sampling")),
+        }
+        if layer>=img.depth{return Err(TextureError::OutOfRange);}
+        if filter==TextureFilter::Nearest{
+            let x=coordinate(uv.x,img.width,self.wrap_s)?;let y=coordinate(uv.y,img.height,self.wrap_t)?;
+            return Ok(self.color(img.texel(x,y,layer)?));
+        }
+        let (x0,x1,tx)=linear_coordinates(uv.x,img.width,self.wrap_s)?;
+        let (y0,y1,ty)=linear_coordinates(uv.y,img.height,self.wrap_t)?;
+        let a=self.color(img.texel(x0,y0,layer)?);let b=self.color(img.texel(x1,y0,layer)?);
+        let c=self.color(img.texel(x0,y1,layer)?);let d=self.color(img.texel(x1,y1,layer)?);
+        Ok(std::array::from_fn(|i|{let top=a[i]+(b[i]-a[i])*tx;let bottom=c[i]+(d[i]-c[i])*tx;top+(bottom-top)*ty}))
+    }
+    /// Sample the base image with the requested nearest/linear filter. Color
+    /// samples are converted to linear sRGB before interpolation.
+    pub fn sample(&self,uv:Vector2,filter:TextureFilter)->Result<[f32;4],TextureError>{
+        let uv=self.transform_uv(uv)?;
+        match &self.source.data{SourceData::Image(img)=>self.sample_image(img,uv,0,filter),_=>Err(TextureError::UnsupportedFeature("non-2D texture sampling"))}
+    }
+    pub fn sample_layer(&self,uv:Vector2,layer:u32,filter:TextureFilter)->Result<[f32;4],TextureError>{
+        let uv=self.transform_uv(uv)?;
+        match &self.source.data{SourceData::Array(img)=>self.sample_image(img,uv,layer,filter),_=>Err(TextureError::UnsupportedFeature("not a texture array"))}
+    }
+    pub fn sample_volume(&self,p:Vector3,filter:TextureFilter)->Result<[f32;4],TextureError>{
+        let SourceData::Volume(img)=&self.source.data else{return Err(TextureError::UnsupportedFeature("not a volume texture"));};
+        let uv=self.transform_uv(Vector2::new(p.x,p.y))?;
+        if filter==TextureFilter::Nearest{return self.sample_image(img,uv,coordinate(p.z,img.depth,self.wrap_r)?,filter);}
+        if filter!=TextureFilter::Linear{return Err(TextureError::UnsupportedFeature("volume mipmap sampling"));}
+        let (z0,z1,t)=linear_coordinates(p.z,img.depth,self.wrap_r)?;
+        let a=self.sample_image(img,uv,z0,filter)?;let b=self.sample_image(img,uv,z1,filter)?;
+        Ok(std::array::from_fn(|i|a[i]+(b[i]-a[i])*t))
+    }
+    /// +X,-X,+Y,-Y,+Z,-Z cube face convention. Base-level sampling only.
+    pub fn sample_cube(&self,direction:Vector3,filter:TextureFilter)->Result<[f32;4],TextureError>{
+        let SourceData::Cube(faces)=&self.source.data else{return Err(TextureError::UnsupportedFeature("not a cube texture"));};
+        if !direction.is_finite()||direction==Vector3::ZERO{return Err(TextureError::InvalidData);}
+        let (x,y,z)=(direction.x,direction.y,direction.z);
+        let (i,u,v,d)=if x.abs()>=y.abs()&&x.abs()>=z.abs(){if x>0.0{(0,-z,-y,x)}else{(1,z,-y,-x)}}else if y.abs()>=z.abs(){if y>0.0{(2,x,z,y)}else{(3,x,-z,-y)}}else if z>0.0{(4,x,-y,z)}else{(5,-x,-y,-z)};
+        self.sample_image(&faces[i],Vector2::new(u/d*0.5+0.5,v/d*0.5+0.5),0,filter)
+    }
+}
+fn wrapped(value:f32,wrap:Wrapping)->Result<f32,TextureError>{
+    if !value.is_finite(){return Err(TextureError::InvalidData);}
+    Ok(match wrap{Wrapping::ClampToEdge=>value.clamp(0.0,1.0),Wrapping::Repeat=>value.rem_euclid(1.0),Wrapping::MirroredRepeat=>{let v=value.rem_euclid(2.0);if v<=1.0{v}else{2.0-v}}})
+}
+fn coordinate(value:f32,size:u32,wrap:Wrapping)->Result<u32,TextureError>{
+    if size==0{return Err(TextureError::InvalidSize);}Ok(((wrapped(value,wrap)?*size as f32).floor()as u32).min(size-1))
+}
+fn linear_coordinates(value:f32,size:u32,wrap:Wrapping)->Result<(u32,u32,f32),TextureError>{
+    if size==0{return Err(TextureError::InvalidSize);}
+    let p=wrapped(value,wrap)?*size as f32-0.5;let lo=p.floor()as i64;let n=i64::from(size);
+    let index=|i:i64|->u32{(match wrap{Wrapping::ClampToEdge=>i.clamp(0,n-1),Wrapping::Repeat=>i.rem_euclid(n),Wrapping::MirroredRepeat=>{let i=i.rem_euclid(2*n);if i<n{i}else{2*n-1-i}}})as u32};
+    Ok((index(lo),index(lo+1),p-p.floor()))
+}
+macro_rules! texture_type{
+    ($name:ident)=>{
+        #[derive(Clone,Debug,PartialEq)] pub struct $name(pub Texture);
+        impl Deref for $name{type Target=Texture;fn deref(&self)->&Texture{&self.0}}
+        impl DerefMut for $name{fn deref_mut(&mut self)->&mut Texture{&mut self.0}}
+        impl From<$name> for Texture{fn from(v:$name)->Self{v.0}}
+    };
+}
+texture_type!(DataTexture);
+impl DataTexture{pub fn new(image:TextureImage)->Result<Self,TextureError>{image.validate()?;if image.depth!=1{return Err(TextureError::InvalidSize);}let mut t=Texture::new(Source::new(SourceData::Image(image)));t.flip_y=false;t.min_filter=TextureFilter::Nearest;t.mag_filter=TextureFilter::Nearest;t.generate_mipmaps=false;Ok(Self(t))}}
+texture_type!(DataArrayTexture);
+impl DataArrayTexture{pub fn new(image:TextureImage)->Result<Self,TextureError>{image.validate()?;let mut t=Texture::new(Source::new(SourceData::Array(image)));t.flip_y=false;t.generate_mipmaps=false;Ok(Self(t))}}
+texture_type!(Data3DTexture);
+impl Data3DTexture{pub fn new(image:TextureImage)->Result<Self,TextureError>{image.validate()?;let mut t=Texture::new(Source::new(SourceData::Volume(image)));t.flip_y=false;t.generate_mipmaps=false;Ok(Self(t))}}
+texture_type!(CubeTexture);
+impl CubeTexture{pub fn new(faces:[TextureImage;6])->Result<Self,TextureError>{let size=faces[0].width;for f in &faces{f.validate()?;if f.width!=size||f.height!=size||f.depth!=1{return Err(TextureError::InvalidSize);}}let mut t=Texture::new(Source::new(SourceData::Cube(Box::new(faces))));t.flip_y=false;t.mapping=TextureMapping::CubeReflection;Ok(Self(t))}}
+texture_type!(DepthTexture);
+impl DepthTexture{pub fn new(width:u32,height:u32)->Result<Self,TextureError>{let count=(width as usize).checked_mul(height as usize).filter(|&n|n<=MAX_TEXELS).ok_or(TextureError::TooLarge)?;let image=TextureImage::new(width,height,1,PixelFormat::Depth,TexelData::F32(vec![1.0;count]))?;let mut t=Texture::new(Source::new(SourceData::Image(image)));t.flip_y=false;t.generate_mipmaps=false;Ok(Self(t))}}
+texture_type!(CompressedTexture);
+impl CompressedTexture{pub fn new(format:impl Into<String>,mips:Vec<CompressedMip>)->Result<Self,TextureError>{if mips.is_empty()||mips.len()>32||mips.iter().any(|m|m.width==0||m.height==0||m.depth==0){return Err(TextureError::InvalidSize);}let total=mips.iter().try_fold(0usize,|n,m|n.checked_add(m.data.len())).ok_or(TextureError::TooLarge)?;if total>256*1024*1024{return Err(TextureError::TooLarge);}Ok(Self(Texture::new(Source::new(SourceData::Compressed{format:format.into(),mips}))))}}
+texture_type!(CompressedArrayTexture);
+impl CompressedArrayTexture{pub fn new(format:impl Into<String>,mips:Vec<CompressedMip>)->Result<Self,TextureError>{Ok(Self(CompressedTexture::new(format,mips)?.0))}}
+texture_type!(CompressedCubeTexture);
+impl CompressedCubeTexture{pub fn new(format:impl Into<String>,mips:Vec<CompressedMip>)->Result<Self,TextureError>{if mips.iter().any(|m|m.depth!=6){return Err(TextureError::InvalidSize);}Ok(Self(CompressedTexture::new(format,mips)?.0))}}
+macro_rules! external_texture{
+    ($name:ident,$kind:ident)=>{
+        texture_type!($name);
+        impl $name{
+            /// A portable descriptor for a caller-provided external source.
+            /// CPU sampling is unsupported until the caller replaces it with
+            /// an owned image source. No browser or GPU handles are accessed.
+            pub fn new(width:u32,height:u32)->Result<Self,TextureError>{
+                if width==0||height==0{return Err(TextureError::InvalidSize);}
+                Ok(Self(Texture::new(Source::new(SourceData::External{kind:ExternalTextureKind::$kind,width,height}))))
+            }
+        }
+    };
+}
+external_texture!(CanvasTexture,Canvas);
+external_texture!(HTMLTexture,Html);
+external_texture!(VideoTexture,Video);
+external_texture!(VideoFrameTexture,VideoFrame);
+external_texture!(FramebufferTexture,Framebuffer);
+external_texture!(ExternalTexture,GpuExternal);

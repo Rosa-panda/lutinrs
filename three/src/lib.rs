@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+mod attributes;
 mod cameras;
 mod core;
 mod geometry;
@@ -21,7 +22,9 @@ mod scene;
 mod sdf;
 mod shape;
 mod studio;
+mod textures;
 
+pub use attributes::{AttributeError, AttributeScalar, BufferUsage, UpdateRange, BufferAttribute, AttributeData, InterleavedBuffer, InterleavedBufferAttribute, InstancedBufferAttribute, InstancedInterleavedBuffer, GeometryAttributes, BufferGeometryData, GeometryGroup, DrawRange};
 pub use cameras::{ArrayCamera, Camera, CameraNode, CubeCamera, OrthographicCamera, PerspectiveCamera, StereoCamera, ViewOffset};
 pub use core::{Intersection, Layers, NodePath, RaycastError, Raycaster};
 pub use geometry::{Bounds, BufferGeometry, GeometryError, GeometryReport};
@@ -44,6 +47,7 @@ pub use scene::{
 };
 pub use sdf::{FieldSample, Sdf, SdfError};
 pub use shape::{ExtrudeGeometry, ExtrudeOptions, Path, Shape};
+pub use textures::{CanvasTexture, CompressedArrayTexture, CompressedCubeTexture, CompressedMip, CompressedTexture, CubeTexture, Data3DTexture, DataArrayTexture, DataTexture, DepthTexture, ExternalTexture, ExternalTextureKind, FramebufferTexture, HTMLTexture, PixelFormat, Source, SourceData, TexelData, Texture, TextureError, TextureFilter, TextureImage, TextureMapping, VideoFrameTexture, VideoTexture, Wrapping};
 pub use studio::{
     inspect_studio, render_four_views, render_four_views_with_settings, render_studio,
     render_studio_with_settings, StudioError, StudioImage, StudioReport, StudioSettings,
