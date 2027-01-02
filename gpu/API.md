@@ -126,3 +126,5 @@ Two-target multisample draws use one multisampled attachment and one distinct si
 `Graph::compute_zip_map` takes two corresponding vec4 input streams and produces one output stream. `NativeDevice::dispatch_compute_zip` validates both owned STORAGE ranges and distinct destination; Vulkan also checks both source arrays and output length inside the shader. No arbitrary element indexing.
 
 `NativeDevice::create_compute_pipeline` returns a reusable `NativeComputePipeline`; `dispatch_compute_pipeline_map` and `dispatch_compute_pipeline_zip` reuse the compiled native pipeline and descriptor layout. Convenience dispatch methods still create one per call. Per-dispatch count buffers and Vulkan descriptor pools remain transient.
+
+`copy_image_region` accepts matching consecutive layer ranges in a single submission after checking every source and partial destination subresource, in addition to one-layer rectangles and 3D boxes.

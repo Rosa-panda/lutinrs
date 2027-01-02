@@ -530,9 +530,11 @@ mod native {
             let _pool = Pool::new()?;
             let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
             let blit = object(send!(command.as_ptr(), c"blitCommandEncoder", Object), "blitCommandEncoder")?;
-            send!(blit.as_ptr(), c"copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:", (),
-                Object => source.ptr(), usize => source_region.base_layer as usize, usize => source_region.mip as usize, Origin => origin(source_region), Size => size,
-                Object => destination.ptr(), usize => destination_region.base_layer as usize, usize => destination_region.mip as usize, Origin => origin(destination_region));
+            for layer in 0..source_region.layer_count as usize {
+                send!(blit.as_ptr(), c"copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:", (),
+                    Object => source.ptr(), usize => source_region.base_layer as usize + layer, usize => source_region.mip as usize, Origin => origin(source_region), Size => size,
+                    Object => destination.ptr(), usize => destination_region.base_layer as usize + layer, usize => destination_region.mip as usize, Origin => origin(destination_region));
+            }
             send!(blit.as_ptr(), c"endEncoding", ());
             self.complete(command, &[source, destination])
         }

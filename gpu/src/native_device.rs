@@ -706,21 +706,31 @@ impl NativeDevice {
             destination, crate::image::ImageRegion::full(destination.descriptor, destination_mip, destination_layer, 1)?)
     }
 
-    /// Direct native copy of a matching one-layer rectangle or 3D box.
+    /// Direct native copy of matching rectangles in consecutive layers or a 3D box.
     /// A partial destination update requires initialized surrounding texels.
     pub fn copy_image_region(&self, source: &NativeImage, source_region: crate::image::ImageRegion,
         destination: &NativeImage, destination_region: crate::image::ImageRegion) -> Result<(), GpuError> {
         use crate::image::{ImageShape, ImageUsage};
         self.require_backend(source.backend)?; self.require_backend(destination.backend)?;
-        let src_index = source.descriptor.subresource_index(source_region.mip, source_region.base_layer)?;
-        let dst_index = destination.descriptor.subresource_index(destination_region.mip, destination_region.base_layer)?;
-        source_region.native_packed_bytes(source.descriptor)?;
-        destination_region.native_packed_bytes(destination.descriptor)?;
-        if !destination_region.is_full_subresource(destination.descriptor)? && !destination.initialized[dst_index].get() {
-            return Err(GpuError::InvalidDescriptor("partial copy requires initialized destination"));
+        source_region.validate(source.descriptor)?;
+        destination_region.validate(destination.descriptor)?;
+        let source_single = crate::image::ImageRegion { layer_count: 1, ..source_region };
+        let destination_single = crate::image::ImageRegion { layer_count: 1, ..destination_region };
+        source_single.native_packed_bytes(source.descriptor)?;
+        destination_single.native_packed_bytes(destination.descriptor)?;
+        let full = destination_single.is_full_subresource(destination.descriptor)?;
+        if source_region.layer_count != destination_region.layer_count {
+            return Err(GpuError::InvalidDescriptor("image copy layer counts must match"));
+        }
+        for offset in 0..source_region.layer_count {
+            let src_index = source.descriptor.subresource_index(source_region.mip, source_region.base_layer + offset)?;
+            let dst_index = destination.descriptor.subresource_index(destination_region.mip, destination_region.base_layer + offset)?;
+            if !source.initialized[src_index].get() || !full && !destination.initialized[dst_index].get() {
+                return Err(GpuError::InvalidDescriptor("copy requires initialized source and partial destination layers"));
+            }
         }
         let shape_kind = |shape| match shape { ImageShape::D1 { .. } => 0, ImageShape::D2 { .. } | ImageShape::Cube { .. } => 1, ImageShape::D3(_) => 2 };
-        if Rc::ptr_eq(&source.initialized, &destination.initialized) || !source.initialized[src_index].get()
+        if Rc::ptr_eq(&source.initialized, &destination.initialized)
             || source.descriptor.format() != destination.descriptor.format()
             || shape_kind(source.descriptor.shape()) != shape_kind(destination.descriptor.shape())
             || source_region.extent != destination_region.extent
@@ -733,7 +743,9 @@ impl NativeDevice {
         let result = self.vulkan.copy_shaped_image(&source.vulkan, source_region, &destination.vulkan, destination_region);
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         let result = Err(GpuError::NotImplemented(self.backend));
-        destination.initialized[dst_index].set(result.is_ok());
+        for layer in destination_region.base_layer..destination_region.base_layer + destination_region.layer_count {
+            destination.initialized[destination.descriptor.subresource_index(destination_region.mip, layer)?].set(result.is_ok());
+        }
         result
     }
 

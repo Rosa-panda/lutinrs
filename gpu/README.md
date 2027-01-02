@@ -352,7 +352,7 @@ The bounded element-compute graph can now zip two owned vec4 streams and write a
 
 Create a retained `NativeComputePipeline` for repeated ordinary vec4 map/zip dispatches: both backends reuse their native compiled pipeline (Vulkan also retains pipeline/descriptor layouts), while binding ranges and transient descriptors remain checked per dispatch.
 
-`copy_image_region` directly copies a matching single-layer rectangle or one 3D box between distinct native shaped images. Validated origins and extents are passed to Metal and Vulkan; source and partial destination must be initialized. Full `copy_image` delegates to this path.
+`copy_image_region` directly copies matching rectangles across one or more consecutive layers or one 3D box between distinct native shaped images. Validated origins and extents are passed to Metal and Vulkan; source and partial destination must be initialized. Full `copy_image` delegates to this path.
 
 `upload_image_layers` submits consecutive tightly packed full layers of one mip in a single native command. Vulkan binds one multi-layer copy after per-layer transitions; Metal reuses one padded staging allocation and blit encoder for all slices. Volumes still use their single 3D subresource.
 

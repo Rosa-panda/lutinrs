@@ -46,6 +46,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut batch_read = vec![0; bytes.len()];
         device.read_image_layers(&image, 0, 0, layers, &mut batch_read)?;
         assert_eq!(batch_read, bytes);
+        let full_layers = ImageRegion::full(image.descriptor(), 0, 0, layers)?;
+        device.copy_image_region(&image, full_layers, &copy, full_layers)?;
+        device.read_image_layers(&copy, 0, 0, layers, &mut batch_read)?;
+        assert_eq!(batch_read, bytes);
         device.generate_image_mips(&image)?;
         let mut last = vec![0; image.descriptor().subresource_bytes(2, layers - 1)?];
         device.read_image(&image, 2, layers - 1, &mut last)?;
