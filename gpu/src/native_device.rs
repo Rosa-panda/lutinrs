@@ -1390,11 +1390,12 @@ impl NativeDevice {
         self.require_backend(image.backend)?;
         descriptor.validate(image.descriptor)?;
         image.descriptor.validate_view_format(format)?;
+        // Both native sampled image-view APIs support component mapping on
+        // descriptor-compatible array/volume/cube shapes as well as 2D.
+        // No depth, storage or attachment interpretation is admitted.
         if !swizzle.is_identity() && (descriptor.aspect != crate::image::ImageAspect::Color
-            || descriptor.dimension != crate::image::ViewDimension::D2
-            || !matches!(image.descriptor.shape(), crate::image::ImageShape::D2 { layers: 1, .. })
             || !image.descriptor.usage().contains(crate::image::ImageUsage::SAMPLED)) {
-            return Err(GpuError::InvalidDescriptor("swizzled views require a sampled single-layer 2D color image"));
+            return Err(GpuError::InvalidDescriptor("swizzled views require sampled color images"));
         }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         { Ok(NativeImageView { _metal: self.metal.create_shaped_view(&image.metal, image.descriptor, descriptor, format, swizzle)?, image: image.clone(), descriptor, format, swizzle }) }
