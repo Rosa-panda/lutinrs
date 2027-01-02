@@ -49,6 +49,7 @@ mod exr_export;
 mod zlib_encode;
 mod lights;
 mod loaders;
+mod local_file_response;
 mod local_asset_handlers;
 mod encoded_image;
 mod bitmap_image;
@@ -148,6 +149,7 @@ pub use lights::{
 pub use bitmap_image::{BitmapAlphaMode,BitmapRegion,BitmapOptions,EncodedBitmapLoader};
 pub use encoded_image::{EncodedImageFormat,EncodedImageLoader,HDRCubeTextureLoader,HdrCubeDataType};
 pub use local_asset_handlers::{LocalAssetMatch,LocalAssetHandlerId,LocalAssetHandlerRegistry};
+pub use local_file_response::{FileResponseType,FileResponseLoader,LocalFileResponse,LocalJsonDocument,LocalJsonView,LocalJsonKind};
 pub use loaders::{Cache,Loader,LoaderError,LoadingManager,LoadingTicket,LoadingProgress,LoadingEvent,LoadingEventKind,FileLoader,GLTFLoader,OBJLoader,STLLoader,BufferGeometryLoader,MaterialLoader,ObjectLoader,RawImageLayout,ImageLoader,ImageBitmapLoader,PngImageLoader,TextureLoader,DataTextureLoader,CubeTextureLoader,CompressedTextureLoader};
 pub use materials::{ShaderPrecision,MaterialUserValue,NormalMapType,WireframeCap,WireframeJoin,MaterialPatch, Material, MaterialModel, MaterialOptions, MaterialTextures, MaterialSide, Blending, BlendEquation, BlendFactor, DepthFunction, StencilOperation, PhysicalParameters, DepthPacking, UniformValue, ShaderParameters, MeshBasicMaterial, MeshLambertMaterial, MeshPhongMaterial, MeshToonMaterial, MeshNormalMaterial, MeshDepthMaterial, MeshDistanceMaterial, MeshMatcapMaterial, LineBasicMaterial, LineDashedMaterial, PointsMaterial, SpriteMaterial, ShadowMaterial, ShaderMaterial, RawShaderMaterial};
 pub use math_ops::OrderedEuler;
