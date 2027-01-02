@@ -2,7 +2,7 @@
 //! Separates hierarchy from payload (no Rc/RefCell, raw pointers or cyclic
 //! shared ownership). The simpler Scene/Group value tree remains available.
 use crate::{Group,MathError,Matrix4,Node,Scene};
-use std::fmt;
+use std::{collections::BTreeMap,fmt};
 
 const MAX_NODES:usize=100_000;
 const MAX_DEPTH:usize=128;
@@ -93,6 +93,22 @@ impl SceneArena{
     /// parent-child transform once instead of walking its ancestry per query.
     /// Visibility is inherited; layers remain per object (Three.js contract).
     pub fn snapshot_world_transforms(&self)->Result<ArenaWorldSnapshot,ArenaError>{
+        self.snapshot_world_transforms_with(|_|None)
+    }
+    /// Resolve a historical snapshot with caller-supplied world transforms.
+    /// Each supplied matrix replaces that object's calculated world matrix;
+    /// descendants inherit it unless they also have an explicit override.
+    /// This is the static counterpart of Three.js `matrixWorldAutoUpdate = false`,
+    /// not a persistent dirty flag, live transform cache or mutation of the arena.
+    /// All handles must still be live and every supplied matrix must be finite.
+    pub fn snapshot_world_transforms_with_overrides(&self,overrides:&BTreeMap<NodeId,Matrix4>)->Result<ArenaWorldSnapshot,ArenaError>{
+        for (&id,matrix) in overrides{
+            self.record(id)?;
+            if matrix.elements.iter().any(|v|!v.is_finite()){return Err(ArenaError::Math(MathError::NonFinite));}
+        }
+        self.snapshot_world_transforms_with(|id|overrides.get(&id).copied())
+    }
+    fn snapshot_world_transforms_with(&self,mut override_matrix:impl FnMut(NodeId)->Option<Matrix4>)->Result<ArenaWorldSnapshot,ArenaError>{
         if self.len>MAX_NODES||self.slots.len()>MAX_NODES{return Err(ArenaError::TooLarge);}
         let mut result=ArenaWorldSnapshot{entries:Vec::with_capacity(self.len),by_slot:vec![None;self.slots.len()]};
         let mut pending:Vec<_>=self.roots.iter().rev().map(|&id|(id,None,Matrix4::new(),0usize,true)).collect();
@@ -100,7 +116,7 @@ impl SceneArena{
             if depth>=MAX_DEPTH||result.entries.len()>=self.len{return Err(ArenaError::TooLarge);}
             let record=self.record(id)?;
             if record.parent!=parent||result.by_slot[id.slot as usize].is_some(){return Err(ArenaError::InvalidHandle);}
-            let object=record.node.object();let matrix=parent_matrix.multiplied(object.local_matrix()?);
+            let object=record.node.object();let matrix=match override_matrix(id){Some(matrix)=>matrix,None=>parent_matrix.multiplied(object.local_matrix()?)};
             if matrix.elements.iter().any(|v|!v.is_finite()){return Err(ArenaError::Math(MathError::NonFinite));}
             let visible=parent_visible&&object.visible;let index=result.entries.len();
             result.by_slot[id.slot as usize]=Some((id.generation,index));

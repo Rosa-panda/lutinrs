@@ -317,7 +317,7 @@
 | `Object3D.matrix` | `scene.rs` / `Object3D::matrix` | 已实现 | 源码核对；本地运行待验 |
 | `Object3D.matrixWorld` | `arena.rs` / `SceneArena::world_matrix` | 部分 | 按需解析，不是可变缓存字段 |
 | `Object3D.matrixAutoUpdate` | `scene.rs` / `Object3D::matrix_auto_update` | 已实现 | 源码核对；本地运行待验 |
-| `Object3D.matrixWorldAutoUpdate` | `—` / `—` | 缺失 | Object3D 未提供这些原版独立字段 |
+| `Object3D.matrixWorldAutoUpdate` | `arena.rs` / `SceneArena::snapshot_world_transforms_with_overrides` | 部分 | caller-owned explicit world transform snapshot; descendants inherit it; no persistent auto-update flag |
 | `Object3D.matrixWorldNeedsUpdate` | `—` / `—` | 缺失 | Object3D 未提供这些原版独立字段 |
 | `Object3D.layers` | `scene.rs` / `Object3D::layers` | 已实现 | 源码核对；本地运行待验 |
 | `Object3D.visible` | `scene.rs` / `Object3D::visible` | 已实现 | 源码核对；本地运行待验 |
