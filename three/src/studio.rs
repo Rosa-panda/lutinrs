@@ -1950,7 +1950,7 @@ fn render_studio_internal(
 /// project once even across a four-view contact sheet.
 struct PreparedEnvironment{
     probes:std::collections::BTreeMap<usize,crate::SphericalHarmonics3>,
-    mips:std::collections::BTreeMap<usize,std::sync::OnceLock<Result<crate::TextureMipChain,StudioError>>>,
+    mips:std::collections::BTreeMap<usize,std::sync::OnceLock<Result<crate::textures::MinifiedTextureChain,StudioError>>>,
     mip_budget:std::sync::atomic::AtomicUsize,
     legacy:bool,
 }
@@ -2013,16 +2013,15 @@ impl PreparedEnvironment{
         let Some(entry)=self.mips.get(&Self::key(texture))else{
             return Err(StudioError::UnsupportedFeature("UV minification requires authored or generated mip levels"));
         };
-        // The chain allocates linear RGBA data; reserve a conservative
-        // bound (including base level and the extreme 1D mip tail) before
-        // any allocation. Shared views never generate the same map twice.
+        // Reserve exactly the lower-level linear RGBA texels before
+        // allocation. Level 0 remains the original shared source texture.
+        // Shared views never generate the same map twice.
         let chain=entry.get_or_init(||{
-            let crate::SourceData::Image(img)=&texture.source.data else{return Err(StudioError::UnsupportedMaterial);};
-            let reserve=(img.width as usize).checked_mul(img.height as usize).and_then(|n|n.checked_mul(2)).ok_or(StudioError::TooLarge)?;
+            let reserve=texture.minified_texels().map_err(sample_error)?;
             use std::sync::atomic::Ordering;
             self.mip_budget.fetch_update(Ordering::Relaxed,Ordering::Relaxed,|used|used.checked_add(reserve).filter(|&v|v<=16_777_216))
                 .map_err(|_|StudioError::TooLarge)?;
-            let result=texture.generate_mip_chain().map_err(sample_error);
+            let result=texture.generate_minified_chain().map_err(sample_error);
             if result.is_err(){self.mip_budget.fetch_sub(reserve,Ordering::Relaxed);}
             result
         }).as_ref().map_err(|&e|e)?;

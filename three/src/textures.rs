@@ -402,6 +402,83 @@ impl Texture{
         Ok(TextureMipChain{levels,sampler,kind})
     }
 }
+/// CPU preview pyramid containing *only* levels 1..n; level 0 remains
+/// in the caller's original decoded texture. This avoids a full-resolution
+/// RGBA-f32 duplicate while retaining linear-color filtering of lower levels.
+pub(crate) struct MinifiedTextureChain{
+    base:Texture,sampler:Texture,levels:Vec<TextureImage>,
+}
+impl Texture{
+    pub(crate) fn minified_texels(&self)->Result<usize,TextureError>{
+        let SourceData::Image(img)=&self.source.data else{return Err(TextureError::UnsupportedFeature("2D minification requires decoded image"));};
+        if img.width==0||img.height==0||img.depth!=1{return Err(TextureError::InvalidSize);}
+        let(mut width,mut height)=(img.width,img.height);
+        let mut total=0usize;
+        while width>1||height>1{
+            width=(width/2).max(1);height=(height/2).max(1);
+            let count=(width as usize).checked_mul(height as usize).ok_or(TextureError::TooLarge)?;
+            total=total.checked_add(count).filter(|&n|n<=MAX_TEXELS).ok_or(TextureError::TooLarge)?;
+        }
+        Ok(total)
+    }
+    pub(crate) fn generate_minified_chain(&self)->Result<MinifiedTextureChain,TextureError>{
+        self.minified_texels()?;
+        let SourceData::Image(base)=&self.source.data else{return Err(TextureError::UnsupportedFeature("2D minification requires decoded image"));};
+        base.validate()?;
+        let mut levels:Vec<TextureImage>=Vec::new();
+        while levels.last().unwrap_or(base).width>1||levels.last().unwrap_or(base).height>1{
+            let from_base=levels.is_empty();
+            let prev=levels.last().unwrap_or(base);
+            let width=(prev.width/2).max(1);let height=(prev.height/2).max(1);
+            let count=(width as usize).checked_mul(height as usize).ok_or(TextureError::TooLarge)?;
+            let mut pixels=Vec::with_capacity(count.checked_mul(4).ok_or(TextureError::TooLarge)?);
+            let range=|i:u32,old:u32,new:u32|->(u32,u32){
+                ((u64::from(i)*u64::from(old)/u64::from(new))as u32,
+                (u64::from(i+1)*u64::from(old)/u64::from(new))as u32)
+            };
+            // First lower level reads source texels directly, converting
+            // color/premultiplication exactly once before accumulation.
+            // Later levels already hold linear RGBA and need no conversion.
+            for y in 0..height{for x in 0..width{
+                let(x0,x1)=range(x,prev.width,width);let(y0,y1)=range(y,prev.height,height);
+                let mut sum=[0.0f64;4];
+                for py in y0..y1{for px in x0..x1{
+                    let raw=prev.texel(px,py,0)?;
+                    let rgba=if from_base{self.color(raw)}else{raw};
+                    for(i,v)in rgba.into_iter().enumerate(){sum[i]+=f64::from(v);}
+                }}
+                let n=f64::from(x1-x0)*f64::from(y1-y0);
+                pixels.extend(sum.map(|v|(v/n)as f32));
+            }}
+            levels.push(TextureImage::new(width,height,1,PixelFormat::Rgba,TexelData::F32(pixels))?);
+        }
+        let mut sampler=self.clone();sampler.color_space=ColorSpace::LinearSrgb;
+        sampler.premultiply_alpha=false;sampler.update_ranges.clear();
+        Ok(MinifiedTextureChain{base:self.clone(),sampler,levels})
+    }
+}
+impl MinifiedTextureChain{
+    pub(crate) fn sample(&self,uv:Vector2,lod:f32,filter:TextureFilter)->Result<[f32;4],TextureError>{
+        if !lod.is_finite(){return Err(TextureError::InvalidData);}
+        let SourceData::Image(base)=&self.base.source.data else{return Err(TextureError::InvalidData);};
+        let uv=self.base.transform_uv_unwrapped(uv)?;
+        let lod=lod.clamp(0.0,self.levels.len()as f32);
+        let (within,lo,hi,t)=match filter{
+            TextureFilter::Nearest=>(TextureFilter::Nearest,0,0,0.0),
+            TextureFilter::Linear=>(TextureFilter::Linear,0,0,0.0),
+            TextureFilter::NearestMipmapNearest=>(TextureFilter::Nearest,lod.round()as usize,lod.round()as usize,0.0),
+            TextureFilter::LinearMipmapNearest=>(TextureFilter::Linear,lod.round()as usize,lod.round()as usize,0.0),
+            TextureFilter::NearestMipmapLinear=>(TextureFilter::Nearest,lod.floor()as usize,lod.ceil()as usize,lod.fract()),
+            TextureFilter::LinearMipmapLinear=>(TextureFilter::Linear,lod.floor()as usize,lod.ceil()as usize,lod.fract()),
+        };
+        let sample=|level:usize|->Result<[f32;4],TextureError>{
+            if level==0{self.base.sample_image(base,uv,0,within)}
+            else{self.sampler.sample_image(self.levels.get(level-1).ok_or(TextureError::OutOfRange)?,uv,0,within)}
+        };
+        let a=sample(lo)?;if lo==hi{return Ok(a);}let b=sample(hi)?;
+        Ok(std::array::from_fn(|i|a[i]+(b[i]-a[i])*t))
+    }
+}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum TextureMipKind{Image,Array,Volume,Cube}
 #[derive(Clone,Debug,PartialEq)]
