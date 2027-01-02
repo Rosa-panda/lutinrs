@@ -121,3 +121,5 @@ All these are later source-only code stages. First run exact-head local formatti
 - `tiff.rs` local TIFF texture decoder: test endian/IFD chains, palette, packed grayscale, RGBA and alpha association, orientations, planar strips, PackBits, early-change LZW and predictor/Deflate against an independent TIFF reader. Explicit higher precision page selection; unsupported layouts reject.
 
 - TIFF tiled `TiffStorage` and planar/full padded tiles now admitted; compare partial right/bottom edges, compressed tiles, palette/predictor and multi-plane order locally.
+
+- `TiffContainer::BigTiff`: bounded version43 metadata/offset reader; test little/big-endian LONG8 strip/tile arrays and page offsets, no >128 MiB streaming claim.

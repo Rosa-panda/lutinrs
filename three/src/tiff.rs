@@ -22,7 +22,13 @@ impl TiffByteOrder{
         let v:[u8;4]=b.get(at..at.checked_add(4).ok_or(TiffError::Limit)?).ok_or(TiffError::Truncated)?.try_into().map_err(|_|TiffError::Truncated)?;
         Ok(match self{Self::Little=>u32::from_le_bytes(v),Self::Big=>u32::from_be_bytes(v)})
     }
+    fn u64(self,b:&[u8],at:usize)->Result<u64,TiffError>{
+        let v:[u8;8]=b.get(at..at.checked_add(8).ok_or(TiffError::Limit)?).ok_or(TiffError::Truncated)?.try_into().map_err(|_|TiffError::Truncated)?;
+        Ok(match self{Self::Little=>u64::from_le_bytes(v),Self::Big=>u64::from_be_bytes(v)})
+    }
 }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum TiffContainer{Classic,BigTiff}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum TiffCompression{None,PackBits,Lzw,Deflate}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -31,7 +37,7 @@ pub enum TiffPhotometric{WhiteIsZero,BlackIsZero,Rgb,Palette}
 pub enum TiffStorage{Strips{rows_per_strip:u32},Tiles{tile_width:u32,tile_height:u32}}
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct TiffMetadata{
-    pub byte_order:TiffByteOrder,pub page:usize,pub stored_width:u32,pub stored_height:u32,
+    pub byte_order:TiffByteOrder,pub container:TiffContainer,pub page:usize,pub stored_width:u32,pub stored_height:u32,
     pub orientation:u16,pub bits_per_sample:u16,pub samples_per_pixel:u16,
     pub planar_separate:bool,pub compression:TiffCompression,pub photometric:TiffPhotometric,
     pub predictor:u16,pub storage:TiffStorage,pub next_ifd_offset:Option<u32>,
@@ -40,25 +46,39 @@ pub struct TiffMetadata{
 pub struct TiffImage{pub image:TextureImage,pub metadata:TiffMetadata}
 
 #[derive(Clone,Copy)]
-struct Entry{kind:u16,count:usize,offset:usize,value_field:usize}
-struct Directory{fields:BTreeMap<u16,Entry>,next:u32}
-fn directory(b:&[u8],order:TiffByteOrder,at:usize)->Result<Directory,TiffError>{
-    if at<8{return Err(TiffError::Malformed);}
-    let count=order.u16(b,at)? as usize;if count>4096{return Err(TiffError::Limit);}
-    let start=at+2;let end=start.checked_add(count*12).ok_or(TiffError::Limit)?;
-    let next=order.u32(b,end)?;let mut fields=BTreeMap::new();
-    for i in 0..count{let p=start+12*i;let tag=order.u16(b,p)?;let kind=order.u16(b,p+2)?;let count=order.u32(b,p+4)? as usize;let offset=order.u32(b,p+8)? as usize;
-        if fields.insert(tag,Entry{kind,count,offset,value_field:p+8}).is_some(){return Err(TiffError::Malformed);}
-    }Ok(Directory{fields,next})
+struct Entry{kind:u16,count:u64,offset:u64,value_field:usize}
+struct Directory{fields:BTreeMap<u16,Entry>,next:u64,container:TiffContainer}
+fn directory(b:&[u8],order:TiffByteOrder,container:TiffContainer,offset:u64)->Result<Directory,TiffError>{
+    let at=usize::try_from(offset).map_err(|_|TiffError::Limit)?;
+    let big=container==TiffContainer::BigTiff;
+    if at<(if big{16}else{8})||big&&at%8!=0{return Err(TiffError::Malformed);}
+    let count=if big{order.u64(b,at)?}else{u64::from(order.u16(b,at)?)};
+    if count>4096{return Err(TiffError::Limit);}let count=count as usize;
+    let start=at.checked_add(if big{8}else{2}).ok_or(TiffError::Limit)?;let stride=if big{20}else{12};
+    let end=start.checked_add(count*stride).ok_or(TiffError::Limit)?;
+    let next=if big{order.u64(b,end)?}else{u64::from(order.u32(b,end)?)};
+    let mut fields=BTreeMap::new();
+    for i in 0..count{
+        let p=start+stride*i;let tag=order.u16(b,p)?;let kind=order.u16(b,p+2)?;
+        let count=if big{order.u64(b,p+4)?}else{u64::from(order.u32(b,p+4)?)};
+        let value_field=p+(if big{12}else{8});
+        let offset=if big{order.u64(b,value_field)?}else{u64::from(order.u32(b,value_field)?)};
+        if fields.insert(tag,Entry{kind,count,offset,value_field}).is_some(){return Err(TiffError::Malformed);}
+    }Ok(Directory{fields,next,container})
 }
 impl Directory{
     fn values(&self,b:&[u8],order:TiffByteOrder,tag:u16,max:usize)->Result<Option<Vec<u32>>,TiffError>{
         let Some(e)=self.fields.get(&tag)else{return Ok(None);};
-        let width=match e.kind{1=>1,3=>2,4=>4,_=>return Err(TiffError::Unsupported("TIFF numeric field type"))};
-        if e.count==0||e.count>max{return Err(TiffError::Malformed);}
-        let size=e.count.checked_mul(width).ok_or(TiffError::Limit)?;let offset=if size<=4{e.value_field}else{e.offset};
+        let big=self.container==TiffContainer::BigTiff;
+        let width=match e.kind{1=>1,3=>2,4=>4,16|18 if big=>8,_=>return Err(TiffError::Unsupported("TIFF numeric field type"))};
+        if e.count==0||e.count>max as u64{return Err(TiffError::Malformed);}let count=e.count as usize;
+        let size=count.checked_mul(width).ok_or(TiffError::Limit)?;
+        let offset=if size<=(if big{8}else{4}){e.value_field}else{
+            let offset=usize::try_from(e.offset).map_err(|_|TiffError::Limit)?;
+            if big&&offset%8!=0{return Err(TiffError::Malformed);}offset
+        };
         let data=b.get(offset..offset.checked_add(size).ok_or(TiffError::Limit)?).ok_or(TiffError::Truncated)?;
-        let values=(0..e.count).map(|i|match width{1=>Ok(u32::from(data[i])),2=>Ok(u32::from(order.u16(data,i*2)?)),_=>order.u32(data,i*4)}).collect::<Result<Vec<_>,TiffError>>()?;
+        let values=(0..count).map(|i|match width{1=>Ok(u32::from(data[i])),2=>Ok(u32::from(order.u16(data,i*2)?)),4=>order.u32(data,i*4),_=>u32::try_from(order.u64(data,i*8)?).map_err(|_|TiffError::Limit)}).collect::<Result<Vec<_>,TiffError>>()?;
         Ok(Some(values))
     }
     fn scalar(&self,b:&[u8],order:TiffByteOrder,tag:u16,default:Option<u32>)->Result<u32,TiffError>{
@@ -132,9 +152,13 @@ impl TIFFLoader{
     pub fn parse_page(&self,b:&[u8],page:usize)->Result<TiffImage,TiffError>{
         if b.len()>MAX_INPUT||page>=64{return Err(TiffError::Limit);}
         let order=match b.get(..2){Some(b"II")=>TiffByteOrder::Little,Some(b"MM")=>TiffByteOrder::Big,_=>return Err(TiffError::Malformed)};
-        if order.u16(b,2)?!=42{return Err(TiffError::Unsupported("not classic TIFF"));}
-        let mut at=order.u32(b,4)?;let mut visited=HashSet::new();
-        let mut selected=None;for i in 0..=page{if at==0||!visited.insert(at){return Err(TiffError::Malformed);}let dir=directory(b,order,at as usize)?;at=dir.next;if i==page{selected=Some(dir);break;}}
+        let (container,mut at)=match order.u16(b,2)?{
+            42=>(TiffContainer::Classic,u64::from(order.u32(b,4)?)),
+            43=>{if order.u16(b,4)?!=8||order.u16(b,6)?!=0{return Err(TiffError::Unsupported("BigTIFF offset format"));}(TiffContainer::BigTiff,order.u64(b,8)?)},
+            _=>return Err(TiffError::Unsupported("TIFF version")),
+        };
+        let mut visited=HashSet::new();
+        let mut selected=None;for i in 0..=page{if at==0||!visited.insert(at){return Err(TiffError::Malformed);}let dir=directory(b,order,container,at)?;at=dir.next;if i==page{selected=Some(dir);break;}}
         let dir=selected.ok_or(TiffError::Malformed)?;
         let tiled=[322,323,324,325].into_iter().any(|tag|dir.fields.contains_key(&tag));
         if tiled&&[273,279].into_iter().any(|tag|dir.fields.contains_key(&tag)){return Err(TiffError::Malformed);}
@@ -225,7 +249,7 @@ impl TIFFLoader{
             if precision16{rgba16[at..at+4].copy_from_slice(&value);}else{rgba8[at..at+4].copy_from_slice(&value.map(|v|((u32::from(v)*255+32767)/65535)as u8));}
         }}
         let image=TextureImage::new(ow as u32,oh as u32,1,PixelFormat::Rgba,if precision16{TexelData::U16(rgba16)}else{TexelData::U8(rgba8)})?;
-        Ok(TiffImage{image,metadata:TiffMetadata{byte_order:order,page,stored_width:width,stored_height:height,orientation:orientation as u16,bits_per_sample:bits as u16,samples_per_pixel:samples as u16,planar_separate:planar,compression,photometric:photo,predictor:predictor as u16,storage,next_ifd_offset:(dir.next!=0).then_some(dir.next)}})
+        Ok(TiffImage{image,metadata:TiffMetadata{byte_order:order,container,page,stored_width:width,stored_height:height,orientation:orientation as u16,bits_per_sample:bits as u16,samples_per_pixel:samples as u16,planar_separate:planar,compression,photometric:photo,predictor:predictor as u16,storage,next_ifd_offset:if dir.next==0{None}else{Some(u32::try_from(dir.next).map_err(|_|TiffError::Limit)?)}}})
     }
     pub fn parse_texture(&self,b:&[u8],space:ColorSpace)->Result<Texture,TiffError>{
         let mut t=Texture::new(Source::new(SourceData::Image(self.parse(b)?)));t.color_space=space;t.flip_y=true;t.mag_filter=TextureFilter::Linear;t.min_filter=TextureFilter::LinearMipmapLinear;Ok(t)
