@@ -1508,6 +1508,8 @@ type BindDescriptorSets = unsafe extern "system" fn(Handle, i32, Resource, u32, 
 type Dispatch = unsafe extern "system" fn(Handle, u32, u32, u32);
 
 pub(crate) struct PersistentComputePipeline {
+    // Descriptor pools drop before pipeline/layout owners.
+    buffer_descriptor_cache: RefCell<std::collections::VecDeque<CachedComputeBufferDescriptor>>,
     // Pipeline is destroyed before its layout, which retains the set layout.
     pipeline: Rc<PersistentResource>,
     layout: Rc<PersistentResource>,
@@ -1516,7 +1518,26 @@ pub(crate) struct PersistentComputePipeline {
     image: bool,
     context: Rc<Context>,
 }
+#[derive(Clone)]
 struct ComputeDescriptors { pool: Rc<PersistentResource>, set: Resource }
+struct ComputeBufferKey {
+    source: Weak<PersistentBuffer>,
+    second: Option<Weak<PersistentBuffer>>,
+    destination: Weak<PersistentBuffer>,
+    count: Weak<PersistentBuffer>,
+    range: u64,
+}
+impl ComputeBufferKey {
+    fn matches(&self, other: &Self) -> bool {
+        Weak::ptr_eq(&self.source, &other.source) && Weak::ptr_eq(&self.destination, &other.destination)
+            && Weak::ptr_eq(&self.count, &other.count) && self.range == other.range
+            && match (&self.second, &other.second) {
+                (Some(a), Some(b)) => Weak::ptr_eq(a, b), (None, None) => true, _ => false,
+            }
+    }
+}
+struct CachedComputeBufferDescriptor { key: ComputeBufferKey, descriptors: ComputeDescriptors }
+const COMPUTE_DESCRIPTOR_CACHE_CAPACITY: usize = 4;
 
 impl PersistentResource {
     fn handle(&self) -> Result<Resource, GpuError> {
@@ -1579,7 +1600,7 @@ impl PersistentDevice {
             return Err(GpuError::NativeError(code));
         }
         let pipeline = self.own_raw(OwnedResource::new(pipeline, destroy_pipeline, device, "vkCreateComputePipelines")?.into_raw());
-        Ok(Rc::new(PersistentComputePipeline { pipeline, layout, set_layout, source_count, image, context: Rc::clone(&self.0) }))
+        Ok(Rc::new(PersistentComputePipeline { buffer_descriptor_cache: RefCell::new(std::collections::VecDeque::new()), pipeline, layout, set_layout, source_count, image, context: Rc::clone(&self.0) }))
     }
 
     fn compute_descriptors(&self, pipeline: &PersistentComputePipeline, source: Resource, second: Option<Resource>, destination: Resource,
@@ -1614,6 +1635,26 @@ impl PersistentDevice {
         // map dispatch, all buffer owners outlive the submission.
         unsafe { update(device.as_ptr(), writes.len() as u32, writes.as_ptr(), 0, ptr::null()) };
         Ok(ComputeDescriptors { pool, set })
+    }
+
+    fn cached_compute_buffer_descriptors(&self, pipeline: &PersistentComputePipeline, source: &Rc<PersistentBuffer>,
+        second: Option<&Rc<PersistentBuffer>>, destination: &Rc<PersistentBuffer>, count: &Rc<PersistentBuffer>, range: u64) -> Result<ComputeDescriptors, GpuError> {
+        let key = ComputeBufferKey { source: Rc::downgrade(source), second: second.map(Rc::downgrade), destination: Rc::downgrade(destination), count: Rc::downgrade(count), range };
+        {
+            let mut cache = pipeline.buffer_descriptor_cache.borrow_mut();
+            if let Some(index) = cache.iter().position(|entry| entry.key.matches(&key)) {
+                let entry = cache.remove(index).ok_or(GpuError::InvalidDescriptor("compute descriptor cache index"))?;
+                let descriptors = entry.descriptors.clone();
+                cache.push_front(entry);
+                return Ok(descriptors);
+            }
+        }
+        let handle = |resource: &PersistentBuffer| resource.buffer.as_ref().map(|r| r.handle).ok_or(GpuError::InvalidNativeHandle("compute storage buffer"));
+        let descriptors = self.compute_descriptors(pipeline, handle(source)?, second.map(|buffer| handle(buffer)).transpose()?, handle(destination)?, handle(count)?, range)?;
+        let mut cache = pipeline.buffer_descriptor_cache.borrow_mut();
+        cache.push_front(CachedComputeBufferDescriptor { key, descriptors: descriptors.clone() });
+        if cache.len() > COMPUTE_DESCRIPTOR_CACHE_CAPACITY { drop(cache.pop_back()); }
+        Ok(descriptors)
     }
 
     fn compute_image_descriptors(&self, pipeline: &PersistentComputePipeline, source: Resource, second: Option<Resource>, destination: Resource) -> Result<ComputeDescriptors, GpuError> {
@@ -1712,10 +1753,8 @@ impl PersistentDevice {
         self.check(destination, 0, size)?;
         self.check(count, 0, 16)?;
         let buffer = |resource: &PersistentBuffer| resource.buffer.as_ref().map(|r| r.handle).ok_or(GpuError::InvalidNativeHandle("compute storage buffer"));
-        let source_handle = buffer(source)?;
         let destination_handle = buffer(destination)?;
-        let count_handle = buffer(count)?;
-        let descriptors = self.compute_descriptors(pipeline, source_handle, second.map(|resource| buffer(resource)).transpose()?, destination_handle, count_handle, range)?;
+        let descriptors = self.cached_compute_buffer_descriptors(pipeline, source, second, destination, count, range)?;
         let library = &self.0.library;
         let bind_pipeline = direct_command!(library, c"vkCmdBindPipeline", "vkCmdBindPipeline", BindPipeline);
         let bind_sets = direct_command!(library, c"vkCmdBindDescriptorSets", "vkCmdBindDescriptorSets", BindDescriptorSets);
