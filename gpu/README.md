@@ -258,3 +258,5 @@ Vulkan native depth attachment execution follows; depth-only/stencil/MSAA
 render pipeline paths remain explicitly pending.
 
 Both persistent native backends implement optional depth attachment clear/test/write/compare for graph color rendering. Depth-only passes and multisample resolve remain pending. Native execution of this stage is not validated here.
+
+Multisample graph descriptors specify `samples` (1/2/4/8). Metal resolves into a separately supplied `DrawRequest.resolve` single-sample color target; Vulkan multisample graph creation is pending. MSAA attachments are not directly readable.

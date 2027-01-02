@@ -611,7 +611,10 @@ mod native {
             let desc = Owned::new(send!(raw.as_ptr(), c"init", Object), "MTLRenderPipelineDescriptor init")?;
             send!(desc.ptr(), c"setVertexFunction:", (), Object => vertex.ptr());
             send!(desc.ptr(), c"setFragmentFunction:", (), Object => fragment.ptr());
-            send!(desc.ptr(), c"setRasterSampleCount:", (), usize => 1);
+            if send!(self.0.device.ptr(), c"supportsTextureSampleCount:", i8, usize => plan.samples() as usize) == 0 {
+                return Err(GpuError::InvalidDescriptor("Metal graph sample count unsupported"));
+            }
+            send!(desc.ptr(), c"setRasterSampleCount:", (), usize => plan.samples() as usize);
             if let Some(depth) = plan.depth() { send!(desc.ptr(), c"setDepthAttachmentPixelFormat:", (), usize => format(depth.format)); }
             let color = color_attachment(desc.ptr())?;
             send!(color, c"setPixelFormat:", (), usize => format(plan.color.format));
@@ -690,6 +693,7 @@ mod native {
             self.same(&pipeline.pipeline)?;
             self.same(draw.target)?;
             let mut owners = vec![&pipeline.pipeline, draw.target];
+            if let Some((resolve, _)) = draw.resolve { self.same(resolve)?; owners.push(resolve); }
             match (&pipeline.depth, &draw.depth) {
                 (Some(state), Some(depth)) => {
                     self.same(state)?;
@@ -709,7 +713,7 @@ mod native {
                     PreparedResource::Texture { texture, view, descriptor } => {
                         self.same(texture)?;
                         self.same(view)?;
-                        if Rc::ptr_eq(texture, draw.target) || draw.depth.as_ref().is_some_and(|depth| Rc::ptr_eq(texture, depth.texture)) {
+                        if Rc::ptr_eq(texture, draw.target) || draw.depth.as_ref().is_some_and(|depth| Rc::ptr_eq(texture, depth.texture)) || draw.resolve.is_some_and(|(resolve, _)| Rc::ptr_eq(texture, resolve)) {
                             return Err(GpuError::InvalidDescriptor("graph texture feedback loop"));
                         }
                         let mask = if descriptor.mip_count == 32 { u32::MAX }
@@ -729,7 +733,14 @@ mod native {
             send!(attachment, c"setTexture:", (), Object => draw.target.ptr());
             send!(attachment, c"setLevel:", (), usize => draw.mip as usize);
             send!(attachment, c"setLoadAction:", (), usize => LOAD_CLEAR);
-            send!(attachment, c"setStoreAction:", (), usize => STORE);
+            if let Some((resolve, mip)) = draw.resolve {
+                send!(attachment, c"setResolveTexture:", (), Object => resolve.ptr());
+                send!(attachment, c"setResolveLevel:", (), usize => mip as usize);
+                // MTLStoreActionMultisampleResolve; multisample data is not preserved.
+                send!(attachment, c"setStoreAction:", (), usize => 2);
+            } else {
+                send!(attachment, c"setStoreAction:", (), usize => STORE);
+            }
             let color = ClearColor { red: f64::from(draw.clear[0]), green: f64::from(draw.clear[1]),
                 blue: f64::from(draw.clear[2]), alpha: f64::from(draw.clear[3]) };
             send!(attachment, c"setClearColor:", (), ClearColor => color);
@@ -796,7 +807,8 @@ mod native {
             }
             send!(encoder.as_ptr(), c"endEncoding", ());
             let completed = self.complete(command, &owners);
-            Self::set_initialized(draw.target, draw.mip, completed.is_ok());
+            Self::set_initialized(draw.target, draw.mip, completed.is_ok() && draw.resolve.is_none());
+            if let Some((resolve, mip)) = draw.resolve { Self::set_initialized(resolve, mip, completed.is_ok()); }
             if let Some(depth) = &draw.depth { Self::set_initialized(depth.texture, depth.mip, completed.is_ok()); }
             completed
         }

@@ -15,6 +15,7 @@ pub struct GraphRenderDescriptor<'a> {
     pub vertex_buffers: &'a [VertexBufferLayout<'a>],
     pub color: ColorTargetState,
     pub depth: Option<DepthState>,
+    pub samples: u32,
     pub topology: PrimitiveTopology,
     pub front_face: FrontFace,
     pub cull: CullMode,
@@ -35,6 +36,7 @@ pub struct RenderPlan {
     pub(crate) vertex_buffers: Vec<OwnedVertexLayout>,
     pub(crate) color: ColorTargetState,
     pub(crate) depth: Option<DepthState>,
+    samples: u32,
     pub(crate) topology: PrimitiveTopology,
     pub(crate) front_face: FrontFace,
     pub(crate) cull: CullMode,
@@ -75,6 +77,7 @@ impl GraphRenderDescriptor<'_> {
         if self.topology == PrimitiveTopology::PointList {
             return Err(invalid("graph point-size output is not yet implemented"));
         }
+        if !matches!(self.samples, 1 | 2 | 4 | 8) { return Err(invalid("unsupported graph sample count")); }
         if self.color.format.is_depth() || self.color.write_mask & !0xf != 0
             || self.depth.is_some_and(|depth| !depth.format.is_depth()) {
             return Err(invalid("invalid graph color target"));
@@ -100,7 +103,7 @@ impl GraphRenderDescriptor<'_> {
                 return Err(invalid("vertex layout does not provide required typed graph input"));
             }
         }
-        Ok(RenderPlan { vertex_buffers: layouts, color: self.color, depth: self.depth, topology: self.topology,
+        Ok(RenderPlan { vertex_buffers: layouts, color: self.color, depth: self.depth, samples: self.samples, topology: self.topology,
             front_face: self.front_face, cull: self.cull, bindings: bindings.into_values().collect() })
     }
 }
@@ -109,6 +112,7 @@ impl RenderPlan {
     pub fn vertex_buffer_count(&self) -> usize { self.vertex_buffers.len() }
     pub const fn color(&self) -> ColorTargetState { self.color }
     pub const fn depth(&self) -> Option<DepthState> { self.depth }
+    pub const fn samples(&self) -> u32 { self.samples }
     pub const fn topology(&self) -> PrimitiveTopology { self.topology }
     pub const fn front_face(&self) -> FrontFace { self.front_face }
     pub const fn cull_mode(&self) -> CullMode { self.cull }
@@ -116,7 +120,7 @@ impl RenderPlan {
     pub fn binding(&self, index: u8) -> Option<RenderBindingPlan> { self.bindings.iter().find(|binding| binding.shader.binding == index).copied() }
 
     pub fn validate_target(&self, target: TextureDescriptor, mip: u32, clear: [f32; 4]) -> Result<Extent2d, GpuError> {
-        if target.format() != self.color.format || target.samples() != 1 || mip >= target.mip_levels()
+        if target.format() != self.color.format || target.samples() != self.samples || mip >= target.mip_levels()
             || !target.usage().contains(TextureUsage::RENDER_ATTACHMENT)
             || clear.iter().any(|value| !value.is_finite()) {
             return Err(invalid("render target format/sample/mip/usage/clear mismatch"));
@@ -128,9 +132,17 @@ impl RenderPlan {
         Ok(extent)
     }
 
+    pub fn validate_resolve(&self, target: TextureDescriptor, mip: u32, extent: Extent2d) -> Result<(), GpuError> {
+        if self.samples == 1 || target.samples() != 1 || target.format() != self.color.format || mip >= target.mip_levels()
+            || target.extent().mip(mip)? != extent || !target.usage().contains(TextureUsage::RENDER_ATTACHMENT) {
+            return Err(invalid("resolve target extent/format/sample/usage mismatch"));
+        }
+        Ok(())
+    }
+
     pub fn validate_depth(&self, target: TextureDescriptor, mip: u32, clear: f32, extent: Extent2d) -> Result<(), GpuError> {
         let depth = self.depth.ok_or(invalid("pipeline has no depth attachment"))?;
-        if target.format() != depth.format || target.samples() != 1 || mip >= target.mip_levels()
+        if target.format() != depth.format || target.samples() != self.samples || mip >= target.mip_levels()
             || !target.usage().contains(TextureUsage::RENDER_ATTACHMENT)
             || target.extent().mip(mip)? != extent || !clear.is_finite() || !(0.0..=1.0).contains(&clear) {
             return Err(invalid("depth target extent, format, sample, usage or clear mismatch"));
@@ -219,6 +231,7 @@ pub(crate) struct PreparedDraw<'a, T, B, V, S> {
     pub extent: Extent2d,
     pub clear: [f32; 4],
     pub depth: Option<PreparedDepth<'a, T>>,
+    pub resolve: Option<(&'a Rc<T>, u32)>,
     pub vertices: Vec<(&'a Rc<B>, u64)>,
     pub index: Option<(&'a Rc<B>, u64, IndexFormat)>,
     pub range: DrawRange,
