@@ -479,7 +479,7 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 
 ## native Three JSON assets
 
-`lutinrs_three::export_three_json` — [src/three_json.rs](src/three_json.rs#L282)  
+`lutinrs_three::export_three_json` — [src/three_json.rs](src/three_json.rs#L299)  
 `lutinrs_three::ThreeJsonError` — [src/three_json.rs](src/three_json.rs#L10)
 
 ## local image codecs
@@ -845,3 +845,5 @@ TextureFit::apply_to_texture and TextureUtils::contain_texture/cover_texture/fil
 MeshStandardMaterial::to_three_json_record_with_textures — [src/material_texture_record.rs](src/material_texture_record.rs), ordinary material descriptor plus all 27 explicit registered texture UUID map fields, preserving scalar and user metadata.
 
 `lutinrs_three::LocalAssetExportOptions` — [src/local_asset_library.rs](src/local_asset_library.rs) and LocalAssetLibrary::export_native, construct a bounded resource-only JSON collection from explicit native Source/Texture/Material UUID and Arc tables.
+
+`lutinrs_three::export_three_json_with_resources` / Scene::to_three_json_with_resources — [src/three_json.rs](src/three_json.rs), actual static native Scene document with explicitly provided texture/source resource records and material UUID references.

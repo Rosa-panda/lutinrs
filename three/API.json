@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 665,
+  "count": 666,
   "examples": [
     {
       "name": "model",
@@ -2193,7 +2193,7 @@
       "rust_path": "lutinrs_three::export_three_json",
       "category": "native Three JSON assets",
       "source_path": "src/three_json.rs",
-      "source_line": 282,
+      "source_line": 299,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -6695,6 +6695,16 @@
       "source_path": "src/local_asset_library.rs",
       "source_line": 224,
       "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "export_three_json_with_resources",
+      "rust_path": "lutinrs_three::export_three_json_with_resources",
+      "category": "native Three JSON assets",
+      "source_path": "src/three_json.rs",
+      "source_line": 312,
+      "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
     }

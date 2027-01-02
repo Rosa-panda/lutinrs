@@ -1,7 +1,7 @@
 //! Native Three.js-compatible static object JSON export, bounded local data.
 //! See pinned r188 Object3D.toJSON and BufferGeometry/Material serializers.
 use crate::{AttributeError,BufferAttribute,BufferGeometryData,Color,GeometryError,MeshStandardMaterial,Node,Object3D,Scene,Vector3};
-use std::{collections::BTreeMap,fmt};
+use std::{collections::{BTreeMap,BTreeSet,HashMap},fmt,sync::Arc};
 
 const MAX_BYTES:usize=64*1024*1024;
 const MAX_JSON_VALUES:usize=1_000_000;
@@ -38,11 +38,15 @@ fn object_json(id:&str,kind:&str,o:&Object3D,extra:&str,children:&[String])->Res
         quote(id),quote(kind),quote(&o.name),nums(&matrix)?,nums(&o.up.to_array())?,o.visible,o.layers.mask,o.cast_shadow,o.receive_shadow,o.render_order))
 }
 #[derive(Default)]
-struct Writer{ids:usize,geometry:Vec<String>,materials:Vec<String>,json_bytes:usize}
-impl Writer{
+struct Writer<'a>{ids:usize,geometry:Vec<String>,materials:Vec<String>,json_bytes:usize,
+    texture_ids:Option<&'a HashMap<usize,&'a str>>,reserved_ids:Option<&'a BTreeSet<String>>,
+}
+impl Writer<'_>{
     fn id(&mut self)->Result<String,ThreeJsonError>{
         self.ids=self.ids.checked_add(1).filter(|&n|n<=MAX_RECORDS).ok_or(ThreeJsonError::TooLarge)?;
-        Ok(format!("00000000-0000-4000-8000-{:012x}",self.ids))
+        let id=format!("00000000-0000-4000-8000-{:012x}",self.ids);
+        if self.reserved_ids.is_some_and(|ids|ids.contains(&id)){return Err(ThreeJsonError::Invalid);}
+        Ok(id)
     }
     fn account(&mut self,n:usize)->Result<(),ThreeJsonError>{
         self.json_bytes=self.json_bytes.checked_add(n).filter(|&n|n<=MAX_BYTES).ok_or(ThreeJsonError::TooLarge)?;Ok(())
@@ -51,7 +55,10 @@ impl Writer{
         let id=self.id()?;let record=crate::three_json_records::geometry_record(&id,g)?;self.account(record.len()+1)?;self.geometry.push(record);Ok(id)
     }
     fn material(&mut self,m:&MeshStandardMaterial)->Result<String,ThreeJsonError>{
-        let id=self.id()?;let record=crate::three_json_records::material_record(&id,m)?;self.account(record.len()+1)?;self.materials.push(record);Ok(id)
+        let id=self.id()?;
+        let record=if let Some(ids)=self.texture_ids{m.to_three_json_record_with_texture_ids(&id,ids)?}
+            else{crate::three_json_records::material_record(&id,m)?};
+        self.account(record.len()+1)?;self.materials.push(record);Ok(id)
     }
     fn finish_object(&mut self,id:&str,kind:&str,o:&Object3D,extra:&str,children:&[String])->Result<String,ThreeJsonError>{
         // Descendants have already been counted. Account only this node's own
@@ -290,12 +297,49 @@ impl Writer{
 /// No implicit filesystem/network, no animation, shader execution or camera
 /// capture. Unsupported texture/graph/precision semantics return errors.
 pub fn export_three_json(scene:&Scene)->Result<String,ThreeJsonError>{
+    export_three_json_internal(scene,None,None,None)
+}
+
+/// Export a supported static Scene and explicit local texture/source resource
+/// tables as a single ordinary Three JSON document. This extends only static
+/// material map references; existing advanced scene/graph restrictions stay
+/// in place. Resource IDs must be distinct from each other and generated
+/// object/geometry/material UUIDs. No URL resolution or renderer evaluation.
+///
+/// TextureAssetRecord's passive userData remains available in the standalone
+/// asset library; the existing ObjectLoader scene entry does not accept it,
+/// so this compatible scene output rejects nonempty texture metadata options.
+pub fn export_three_json_with_resources(
+    scene:&Scene,sources:&BTreeMap<String,Arc<crate::Source>>,
+    textures:&BTreeMap<String,Arc<crate::Texture>>,options:&crate::LocalAssetExportOptions<'_>,
+)->Result<String,ThreeJsonError>{
+    if options.metadata.is_some()||!options.texture_user_data.is_empty(){
+        return Err(ThreeJsonError::UnsupportedFeature("standalone resource metadata in scene JSON"));
+    }
+    let mut reserved=BTreeSet::new();
+    for id in sources.keys().chain(textures.keys()){
+        if !reserved.insert(id.clone()){return Err(ThreeJsonError::Invalid);}
+    }
+    let texture_ids=crate::material_texture_record::registered_texture_ids(textures)?;
+    // The existing native library serializer's explicit source/texture
+    // tables are reused with no material records; the Scene writer creates
+    // its own material UUIDs below. Its deterministic resource-only object
+    // has exactly these images/textures fields and an empty materials tail.
+    let empty_materials=BTreeMap::<String,Arc<MeshStandardMaterial>>::new();
+    let assets=crate::LocalAssetLibrary::export_native(sources,textures,&empty_materials,options)?;
+    let fields=assets.strip_prefix('{').and_then(|s|s.strip_suffix(",\"materials\":[]}")).ok_or(ThreeJsonError::Invalid)?;
+    export_three_json_internal(scene,Some(&texture_ids),Some(&reserved),Some(fields))
+}
+fn export_three_json_internal<'a>(
+    scene:&Scene,texture_ids:Option<&'a HashMap<usize,&'a str>>,reserved_ids:Option<&'a BTreeSet<String>>,resource_fields:Option<&str>,
+)->Result<String,ThreeJsonError>{
     if scene.ambient_occlusion.is_some()||scene.environment.is_some()||scene.background_texture.is_some()||scene.override_material.is_some()
         ||scene.background_rotation!=crate::Euler::default()||scene.environment_rotation!=crate::Euler::default()
         ||scene.background_intensity!=1.0||scene.environment_intensity!=1.0||scene.background_blurriness!=0.0{
         return Err(ThreeJsonError::UnsupportedFeature("native JSON advanced scene state"));
     }
-    let mut writer=Writer::default();
+    let mut writer=Writer{texture_ids,reserved_ids,..Default::default()};
+    if let Some(fields)=resource_fields{writer.account(fields.len().checked_add(1).ok_or(ThreeJsonError::TooLarge)?)?;}
     let root=writer.id()?;let mut extra=String::new();
     if let Some(c)=scene.background{extra.push_str(&format!(",\"background\":{}",color(c)?));}
     if let Some(fog)=scene.fog{
@@ -307,7 +351,9 @@ pub fn export_three_json(scene:&Scene)->Result<String,ThreeJsonError>{
     }
     let children=scene.children.iter().map(|c|writer.node(c,0)).collect::<Result<Vec<_>,_>>()?;
     let object=writer.finish_object(&root,"Scene",&Object3D::new(),&extra,&children)?;
-    let json=format!("{{\"metadata\":{{\"version\":4.7,\"type\":\"Object\",\"generator\":\"lutinrs-three\"}},\"geometries\":[{}],\"materials\":[{}],\"object\":{object}}}",writer.geometry.join(","),writer.materials.join(","));
+    let mut json=format!("{{\"metadata\":{{\"version\":4.7,\"type\":\"Object\",\"generator\":\"lutinrs-three\"}},\"geometries\":[{}],\"materials\":[{}]",writer.geometry.join(","),writer.materials.join(","));
+    if let Some(fields)=resource_fields{json.push(',');json.push_str(fields);}
+    json.push_str(&format!(",\"object\":{object}}}"));
     // Delimiters inside strings may overcount, which is deliberately safe.
     // Keep emitted whole documents within the native JSON reader's value cap.
     if json.len()>MAX_BYTES||json.bytes().filter(|&b|matches!(b,b','|b'['|b'{')).count()>=MAX_JSON_VALUES{return Err(ThreeJsonError::TooLarge);}Ok(json)
@@ -316,6 +362,12 @@ pub fn export_three_json(scene:&Scene)->Result<String,ThreeJsonError>{
 impl Scene{
     #[doc(alias="toJSON")]
     pub fn to_three_json(&self)->Result<String,ThreeJsonError>{export_three_json(self)}
+    pub fn to_three_json_with_resources(
+        &self,sources:&BTreeMap<String,Arc<crate::Source>>,
+        textures:&BTreeMap<String,Arc<crate::Texture>>,options:&crate::LocalAssetExportOptions<'_>,
+    )->Result<String,ThreeJsonError>{
+        export_three_json_with_resources(self,sources,textures,options)
+    }
 }
 impl BufferGeometryData{
     /// Standalone BufferGeometry JSON record; caller owns the UUID namespace.
