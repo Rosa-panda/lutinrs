@@ -14,6 +14,7 @@ pub mod command_state;
 pub mod resource;
 pub mod image;
 pub mod native_device;
+pub mod render_plan;
 pub mod shader;
 mod descriptor;
 mod loader;

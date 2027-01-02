@@ -1,0 +1,170 @@
+//! Validated ordinary color graph rendering plan shared by native backends.
+//! The initial native path is one single-sample color attachment and no external
+//! shader bindings; dynamic bind groups and depth are separate extensions.
+use crate::{BufferDescriptor, BufferUsage, Extent2d, GpuError, TextureDescriptor, TextureUsage};
+use crate::api::{ColorTargetState, CullMode, DrawRange, FrontFace, IndexFormat, PrimitiveTopology, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode};
+use crate::shader::{FragmentShader, ValueKind, VertexShader, validate_link};
+use std::collections::BTreeMap;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+use std::rc::Rc;
+
+#[derive(Clone, Copy)]
+pub struct GraphRenderDescriptor<'a> {
+    pub vertex: &'a VertexShader,
+    pub fragment: &'a FragmentShader,
+    pub vertex_buffers: &'a [VertexBufferLayout<'a>],
+    pub color: ColorTargetState,
+    pub topology: PrimitiveTopology,
+    pub front_face: FrontFace,
+    pub cull: CullMode,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct OwnedVertexLayout {
+    pub stride: u32,
+    pub step: VertexStepMode,
+    pub attributes: Vec<VertexAttribute>,
+}
+
+#[derive(Clone, Debug)]
+pub struct RenderPlan {
+    pub(crate) vertex_buffers: Vec<OwnedVertexLayout>,
+    pub(crate) color: ColorTargetState,
+    pub(crate) topology: PrimitiveTopology,
+    pub(crate) front_face: FrontFace,
+    pub(crate) cull: CullMode,
+}
+
+fn invalid(reason: &'static str) -> GpuError { GpuError::InvalidDescriptor(reason) }
+
+fn attribute_kind(format: VertexFormat) -> Option<ValueKind> {
+    match format {
+        VertexFormat::Float32 => Some(ValueKind::Scalar),
+        VertexFormat::Float32x2 => Some(ValueKind::Vec2),
+        VertexFormat::Float32x3 => Some(ValueKind::Vec3),
+        VertexFormat::Float32x4 | VertexFormat::Unorm8x4 | VertexFormat::Snorm8x4 => Some(ValueKind::Vec4),
+        VertexFormat::Uint32 | VertexFormat::Uint32x2 | VertexFormat::Uint32x4 => None,
+    }
+}
+
+impl GraphRenderDescriptor<'_> {
+    pub fn validate(self) -> Result<RenderPlan, GpuError> {
+        validate_link(self.vertex, self.fragment)?;
+        if !self.vertex.bindings().is_empty() || !self.fragment.bindings().is_empty() {
+            return Err(invalid("color-only native graph pipeline does not yet bind shader resources"));
+        }
+        if self.color.format.is_depth() || self.color.write_mask & !0xf != 0 {
+            return Err(invalid("invalid graph color target"));
+        }
+        // Metal graph uniforms reserve buffer slots >=8; preserve that portable
+        // convention even before uniform descriptor execution is connected.
+        if self.vertex_buffers.len() > 8 { return Err(invalid("graph vertex buffer slot limit")); }
+        let mut attributes = BTreeMap::new();
+        let mut layouts = Vec::with_capacity(self.vertex_buffers.len());
+        for layout in self.vertex_buffers {
+            layout.validate()?;
+            if layout.stride > 2048 { return Err(invalid("vertex stride exceeds portable limit")); }
+            for attribute in layout.attributes {
+                let kind = attribute_kind(attribute.format).ok_or(invalid("integer vertex input not supported by float graph"))?;
+                if attribute.location >= 16 || attributes.insert(attribute.location, kind).is_some() {
+                    return Err(invalid("duplicate or out-of-range graph vertex attribute"));
+                }
+            }
+            layouts.push(OwnedVertexLayout { stride: layout.stride, step: layout.step, attributes: layout.attributes.to_vec() });
+        }
+        for input in self.vertex.inputs() {
+            if attributes.get(&u32::from(input.location)) != Some(&input.kind) {
+                return Err(invalid("vertex layout does not provide required typed graph input"));
+            }
+        }
+        Ok(RenderPlan { vertex_buffers: layouts, color: self.color, topology: self.topology,
+            front_face: self.front_face, cull: self.cull })
+    }
+}
+
+impl RenderPlan {
+    pub fn vertex_buffer_count(&self) -> usize { self.vertex_buffers.len() }
+    pub const fn color(&self) -> ColorTargetState { self.color }
+    pub const fn topology(&self) -> PrimitiveTopology { self.topology }
+    pub const fn front_face(&self) -> FrontFace { self.front_face }
+    pub const fn cull_mode(&self) -> CullMode { self.cull }
+
+    pub fn validate_target(&self, target: TextureDescriptor, mip: u32, clear: [f32; 4]) -> Result<Extent2d, GpuError> {
+        if target.format() != self.color.format || target.samples() != 1 || mip >= target.mip_levels()
+            || !target.usage().contains(TextureUsage::RENDER_ATTACHMENT)
+            || clear.iter().any(|value| !value.is_finite()) {
+            return Err(invalid("render target format/sample/mip/usage/clear mismatch"));
+        }
+        target.extent().mip(mip)
+    }
+
+    pub(crate) fn validate_vertex_range(&self, slot: usize, buffer: BufferDescriptor, offset: u64,
+        maximum_vertex: u32, instances: DrawRange) -> Result<(), GpuError> {
+        let layout = self.vertex_buffers.get(slot).ok_or(invalid("vertex buffer slot outside pipeline"))?;
+        if !buffer.usage().contains(BufferUsage::VERTEX) || !offset.is_multiple_of(4) {
+            return Err(invalid("vertex buffer usage or offset mismatch"));
+        }
+        instances.validate()?;
+        let last = match layout.step {
+            VertexStepMode::Vertex => maximum_vertex,
+            VertexStepMode::Instance => instances.first.checked_add(instances.count - 1).ok_or(GpuError::SizeOverflow)?,
+        };
+        let last_attribute = layout.attributes.iter().map(|a| u64::from(a.offset) + u64::from(a.format.bytes()))
+            .max().ok_or(invalid("empty vertex attributes"))?;
+        let length = u64::from(last).checked_mul(u64::from(layout.stride))
+            .and_then(|base| base.checked_add(last_attribute)).ok_or(GpuError::SizeOverflow)?;
+        buffer.validate_range(offset, length)
+    }
+}
+
+/// Validate the exact index byte range; native adapters must additionally
+/// inspect index values or use a robust bounds-enforced drawing implementation.
+pub fn index_byte_range(buffer: BufferDescriptor, offset: u64, format: IndexFormat, indices: DrawRange) -> Result<(u64, u64), GpuError> {
+    indices.validate()?;
+    let index_bytes = format.bytes();
+    if !buffer.usage().contains(BufferUsage::INDEX) || !offset.is_multiple_of(index_bytes) {
+        return Err(invalid("index buffer usage or alignment mismatch"));
+    }
+    let start = u64::from(indices.first).checked_mul(index_bytes)
+        .and_then(|value| offset.checked_add(value)).ok_or(GpuError::SizeOverflow)?;
+    let length = u64::from(indices.count).checked_mul(index_bytes).ok_or(GpuError::SizeOverflow)?;
+    buffer.validate_range(start, length)?;
+    Ok((start, length))
+}
+
+/// Checked maximum referenced vertex over a chunk of native-endian index bytes.
+pub fn scan_index_chunk(bytes: &[u8], format: IndexFormat, base_vertex: i32) -> Result<u32, GpuError> {
+    fn apply(index: u32, base: i32) -> Result<u32, GpuError> {
+        u32::try_from(i64::from(index) + i64::from(base)).map_err(|_| invalid("index plus base vertex outside nonnegative range"))
+    }
+    if bytes.is_empty() { return Err(invalid("empty index chunk")); }
+    let mut max = 0;
+    match format {
+        IndexFormat::Uint16 => {
+            let (indices, remainder) = bytes.as_chunks::<2>();
+            if !remainder.is_empty() { return Err(invalid("partial u16 index")); }
+            for word in indices { max = max.max(apply(u32::from(u16::from_ne_bytes(*word)), base_vertex)?); }
+        }
+        IndexFormat::Uint32 => {
+            let (indices, remainder) = bytes.as_chunks::<4>();
+            if !remainder.is_empty() { return Err(invalid("partial u32 index")); }
+            for word in indices { max = max.max(apply(u32::from_ne_bytes(*word), base_vertex)?); }
+        }
+    }
+    Ok(max)
+}
+
+/// Fully checked draw inputs, keeping concrete native owners borrowed through
+/// synchronous submission. Backend adapters still check device identity.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub(crate) struct PreparedDraw<'a, T, B> {
+    pub target: &'a Rc<T>,
+    pub mip: u32,
+    pub extent: Extent2d,
+    pub clear: [f32; 4],
+    pub vertices: Vec<(&'a Rc<B>, u64)>,
+    pub index: Option<(&'a Rc<B>, u64, IndexFormat)>,
+    pub range: DrawRange,
+    pub instances: DrawRange,
+    pub base_vertex: i32,
+}

@@ -202,3 +202,12 @@ The shader source fields are private, dispatch/buffer counts are checked, and
 native completion precedes mapped readback. This is a specialized ordinary
 vec4 element map, not arbitrary unvalidated shader execution or a general
 asynchronous compute adapter.
+
+The `render_plan` module validates immutable graph-generated vertex/fragment
+interfaces, native vertex attribute formats and ranges, draw/index/instance
+ranges, and color attachment compatibility. The persistent Metal adapter now
+creates real reusable color-only pipelines from these graphs, issues synchronous
+indexed/non-indexed instanced draws to owned texture mips, and keeps resources
+through command completion. Actual index bytes are scanned in bounded scratch
+before non-robust draw submission (index buffer requires copy-source usage).
+Persistent Vulkan graph pipelines, shader bind groups and depth remain pending.

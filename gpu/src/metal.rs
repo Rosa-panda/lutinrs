@@ -589,6 +589,139 @@ mod native {
             send!(encoder.as_ptr(), c"endEncoding", ());
             self.complete(command, &[source, destination, count, &pipeline, &library])
         }
+
+        pub(crate) fn create_graph_pipeline(&self, descriptor: crate::render_plan::GraphRenderDescriptor<'_>,
+            plan: &crate::render_plan::RenderPlan) -> Result<Rc<PersistentResource>, GpuError> {
+            use crate::api::{VertexFormat, VertexStepMode, BlendFactor, BlendOperation};
+            self.active()?;
+            let _pool = Pool::new()?;
+            let vertex_library = self.create_shader(descriptor.vertex.metal())?;
+            let fragment_library = self.create_shader(descriptor.fragment.metal())?;
+            let vertex_name = string(c"gpu_vertex")?;
+            let fragment_name = string(c"gpu_fragment")?;
+            let vertex = Owned::new(send!(vertex_library.ptr(), c"newFunctionWithName:", Object, Object => vertex_name), "gpu_vertex")?;
+            let fragment = Owned::new(send!(fragment_library.ptr(), c"newFunctionWithName:", Object, Object => fragment_name), "gpu_fragment")?;
+            let pipeline_class = class(c"MTLRenderPipelineDescriptor", "MTLRenderPipelineDescriptor")?;
+            let raw = object(send!(pipeline_class, c"alloc", Object), "MTLRenderPipelineDescriptor alloc")?;
+            let desc = Owned::new(send!(raw.as_ptr(), c"init", Object), "MTLRenderPipelineDescriptor init")?;
+            send!(desc.ptr(), c"setVertexFunction:", (), Object => vertex.ptr());
+            send!(desc.ptr(), c"setFragmentFunction:", (), Object => fragment.ptr());
+            send!(desc.ptr(), c"setRasterSampleCount:", (), usize => 1);
+            let color = color_attachment(desc.ptr())?;
+            send!(color, c"setPixelFormat:", (), usize => format(plan.color.format));
+            // Metal's RGBA write-mask bits are reversed relative to Vulkan.
+            send!(color, c"setWriteMask:", (), usize => usize::from(plan.color.write_mask.reverse_bits() >> 4));
+            if let Some(blend) = plan.color.blend {
+                let factor = |f| match f {
+                    BlendFactor::Zero => 0, BlendFactor::One => 1, BlendFactor::SrcColor => 2,
+                    BlendFactor::OneMinusSrcColor => 3, BlendFactor::SrcAlpha => 4, BlendFactor::OneMinusSrcAlpha => 5,
+                    BlendFactor::DstColor => 6, BlendFactor::OneMinusDstColor => 7, BlendFactor::DstAlpha => 8,
+                    BlendFactor::OneMinusDstAlpha => 9,
+                };
+                let operation = |op| match op {
+                    BlendOperation::Add => 0, BlendOperation::Subtract => 1, BlendOperation::ReverseSubtract => 2,
+                    BlendOperation::Min => 3, BlendOperation::Max => 4,
+                };
+                send!(color, c"setBlendingEnabled:", (), i8 => 1);
+                send!(color, c"setSourceRGBBlendFactor:", (), usize => factor(blend.color.source));
+                send!(color, c"setDestinationRGBBlendFactor:", (), usize => factor(blend.color.destination));
+                send!(color, c"setRgbBlendOperation:", (), usize => operation(blend.color.operation));
+                send!(color, c"setSourceAlphaBlendFactor:", (), usize => factor(blend.alpha.source));
+                send!(color, c"setDestinationAlphaBlendFactor:", (), usize => factor(blend.alpha.destination));
+                send!(color, c"setAlphaBlendOperation:", (), usize => operation(blend.alpha.operation));
+            }
+            if !plan.vertex_buffers.is_empty() {
+                let class = class(c"MTLVertexDescriptor", "MTLVertexDescriptor")?;
+                let vert = object(send!(class, c"vertexDescriptor", Object), "vertexDescriptor")?;
+                let attributes = object(send!(vert.as_ptr(), c"attributes", Object), "vertex attributes")?;
+                let layouts = object(send!(vert.as_ptr(), c"layouts", Object), "vertex layouts")?;
+                for (slot, layout) in plan.vertex_buffers.iter().enumerate() {
+                    let native_layout = object(send!(layouts.as_ptr(), c"objectAtIndexedSubscript:", Object, usize => slot), "vertex layout slot")?;
+                    send!(native_layout.as_ptr(), c"setStride:", (), usize => layout.stride as usize);
+                    send!(native_layout.as_ptr(), c"setStepFunction:", (), usize => if layout.step == VertexStepMode::Vertex { 1 } else { 2 });
+                    send!(native_layout.as_ptr(), c"setStepRate:", (), usize => 1);
+                    for attribute in &layout.attributes {
+                        let native_attr = object(send!(attributes.as_ptr(), c"objectAtIndexedSubscript:", Object,
+                            usize => attribute.location as usize), "vertex attribute location")?;
+                        let format = match attribute.format {
+                            VertexFormat::Float32 => 28, VertexFormat::Float32x2 => 29,
+                            VertexFormat::Float32x3 => 30, VertexFormat::Float32x4 => 31,
+                            VertexFormat::Unorm8x4 => 9, VertexFormat::Snorm8x4 => 12,
+                            _ => return Err(GpuError::InvalidDescriptor("unsupported native Metal graph vertex format")),
+                        };
+                        send!(native_attr.as_ptr(), c"setFormat:", (), usize => format);
+                        send!(native_attr.as_ptr(), c"setOffset:", (), usize => attribute.offset as usize);
+                        send!(native_attr.as_ptr(), c"setBufferIndex:", (), usize => slot);
+                    }
+                }
+                send!(desc.ptr(), c"setVertexDescriptor:", (), Object => vert.as_ptr());
+            }
+            let mut error: Object = ptr::null_mut();
+            Owned::new(send!(self.0.device.ptr(), c"newRenderPipelineStateWithDescriptor:error:", Object,
+                Object => desc.ptr(), *mut Object => &mut error), "native graph render pipeline").map(|object| self.own(object))
+        }
+
+        pub(crate) fn draw_graph(&self, pipeline: &Rc<PersistentResource>, plan: &crate::render_plan::RenderPlan,
+            draw: crate::render_plan::PreparedDraw<'_, PersistentResource, PersistentResource>) -> Result<(), GpuError> {
+            use crate::api::{CullMode, FrontFace, IndexFormat, PrimitiveTopology};
+            #[repr(C)]
+            #[derive(Clone, Copy)]
+            struct NativeViewport { x: f64, y: f64, width: f64, height: f64, near: f64, far: f64 }
+            #[repr(C)]
+            #[derive(Clone, Copy)]
+            struct NativeRect { x: usize, y: usize, width: usize, height: usize }
+            self.same(pipeline)?;
+            self.same(draw.target)?;
+            let mut owners = vec![pipeline, draw.target];
+            for (buffer, _) in &draw.vertices { self.same(buffer)?; owners.push(*buffer); }
+            if let Some((buffer, _, _)) = draw.index { self.same(buffer)?; owners.push(buffer); }
+            let _pool = Pool::new()?;
+            let class = class(c"MTLRenderPassDescriptor", "MTLRenderPassDescriptor")?;
+            let pass = object(send!(class, c"renderPassDescriptor", Object), "renderPassDescriptor")?;
+            let attachment = color_attachment(pass.as_ptr())?;
+            send!(attachment, c"setTexture:", (), Object => draw.target.ptr());
+            send!(attachment, c"setLevel:", (), usize => draw.mip as usize);
+            send!(attachment, c"setLoadAction:", (), usize => LOAD_CLEAR);
+            send!(attachment, c"setStoreAction:", (), usize => STORE);
+            let color = ClearColor { red: f64::from(draw.clear[0]), green: f64::from(draw.clear[1]),
+                blue: f64::from(draw.clear[2]), alpha: f64::from(draw.clear[3]) };
+            send!(attachment, c"setClearColor:", (), ClearColor => color);
+            let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
+            let encoder = object(send!(command.as_ptr(), c"renderCommandEncoderWithDescriptor:", Object,
+                Object => pass.as_ptr()), "renderCommandEncoderWithDescriptor:")?;
+            send!(encoder.as_ptr(), c"setRenderPipelineState:", (), Object => pipeline.ptr());
+            let viewport = NativeViewport { x: 0.0, y: 0.0, width: f64::from(draw.extent.width()), height: f64::from(draw.extent.height()), near: 0.0, far: 1.0 };
+            let rect = NativeRect { x: 0, y: 0, width: draw.extent.width() as usize, height: draw.extent.height() as usize };
+            send!(encoder.as_ptr(), c"setViewport:", (), NativeViewport => viewport);
+            send!(encoder.as_ptr(), c"setScissorRect:", (), NativeRect => rect);
+            send!(encoder.as_ptr(), c"setCullMode:", (), usize => match plan.cull_mode() { CullMode::None => 0, CullMode::Front => 1, CullMode::Back => 2 });
+            send!(encoder.as_ptr(), c"setFrontFacingWinding:", (), usize => if plan.front_face() == FrontFace::Clockwise { 0 } else { 1 });
+            for (slot, (buffer, offset)) in draw.vertices.iter().enumerate() {
+                let offset = usize::try_from(*offset).map_err(|_| GpuError::SizeOverflow)?;
+                send!(encoder.as_ptr(), c"setVertexBuffer:offset:atIndex:", (), Object => buffer.ptr(), usize => offset, usize => slot);
+            }
+            let primitive = match plan.topology() {
+                PrimitiveTopology::PointList => 0, PrimitiveTopology::LineList => 1, PrimitiveTopology::LineStrip => 2,
+                PrimitiveTopology::TriangleList => 3, PrimitiveTopology::TriangleStrip => 4,
+            };
+            if let Some((buffer, offset, format)) = draw.index {
+                let offset = u64::from(draw.range.first).checked_mul(format.bytes())
+                    .and_then(|start| start.checked_add(offset)).ok_or(GpuError::SizeOverflow)?;
+                let offset = usize::try_from(offset).map_err(|_| GpuError::SizeOverflow)?;
+                send!(encoder.as_ptr(), c"drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:", (),
+                    usize => primitive, usize => draw.range.count as usize, usize => if format == IndexFormat::Uint16 { 0 } else { 1 },
+                    Object => buffer.ptr(), usize => offset, usize => draw.instances.count as usize,
+                    isize => draw.base_vertex as isize, usize => draw.instances.first as usize);
+            } else {
+                send!(encoder.as_ptr(), c"drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:", (),
+                    usize => primitive, usize => draw.range.first as usize, usize => draw.range.count as usize,
+                    usize => draw.instances.count as usize, usize => draw.instances.first as usize);
+            }
+            send!(encoder.as_ptr(), c"endEncoding", ());
+            let completed = self.complete(command, &owners);
+            Self::set_initialized(draw.target, draw.mip, completed.is_ok());
+            completed
+        }
         pub(crate) fn create_shader(&self, source: &str) -> Result<Rc<PersistentResource>, GpuError> {
             self.active()?;
             let _pool = Pool::new()?;

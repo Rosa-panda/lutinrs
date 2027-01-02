@@ -133,19 +133,36 @@ pub struct UniformMat4 { graph: u64, binding: u8 }
 
 #[derive(Clone, Debug)]
 pub struct FragmentShader {
-    pub spirv: Vec<u32>,
-    pub metal: String,
-    pub inputs: Vec<InterfaceVariable>,
-    pub bindings: Vec<ShaderBinding>,
+    spirv: Vec<u32>,
+    metal: String,
+    inputs: Vec<InterfaceVariable>,
+    bindings: Vec<ShaderBinding>,
+}
+
+impl FragmentShader {
+    pub fn spirv(&self) -> &[u32] { &self.spirv }
+    pub fn metal(&self) -> &str { &self.metal }
+    pub fn inputs(&self) -> &[InterfaceVariable] { &self.inputs }
+    pub fn bindings(&self) -> &[ShaderBinding] { &self.bindings }
+    pub fn into_sources(self) -> (Vec<u32>, String) { (self.spirv, self.metal) }
 }
 
 #[derive(Clone, Debug)]
 pub struct VertexShader {
-    pub spirv: Vec<u32>,
-    pub metal: String,
-    pub inputs: Vec<InterfaceVariable>,
-    pub varyings: Vec<InterfaceVariable>,
-    pub bindings: Vec<ShaderBinding>,
+    spirv: Vec<u32>,
+    metal: String,
+    inputs: Vec<InterfaceVariable>,
+    varyings: Vec<InterfaceVariable>,
+    bindings: Vec<ShaderBinding>,
+}
+
+impl VertexShader {
+    pub fn spirv(&self) -> &[u32] { &self.spirv }
+    pub fn metal(&self) -> &str { &self.metal }
+    pub fn inputs(&self) -> &[InterfaceVariable] { &self.inputs }
+    pub fn varyings(&self) -> &[InterfaceVariable] { &self.varyings }
+    pub fn bindings(&self) -> &[ShaderBinding] { &self.bindings }
+    pub fn into_sources(self) -> (Vec<u32>, String) { (self.spirv, self.metal) }
 }
 
 /// A bounded one-dimensional compute map over owned vec4 storage buffers.

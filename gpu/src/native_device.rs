@@ -4,8 +4,8 @@
 //! coherent mapped buffers, textures/views, samplers and SPIR-V modules.
 //! A synchronous copy path submits real native commands; general retained encoder/pipeline submission remains pending.
 use crate::{Backend, BufferDescriptor, BufferUsage, GpuError, TextureDescriptor, TextureUsage};
-use crate::api::{SamplerDescriptor, ShaderSource, TextureViewDescriptor};
-#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows"))]
+use crate::api::{SamplerDescriptor, ShaderSource, TextureViewDescriptor, DrawRange, IndexFormat};
+use crate::render_plan::{GraphRenderDescriptor, RenderPlan};
 use std::rc::Rc;
 
 #[derive(Clone)]
@@ -66,6 +66,35 @@ pub struct NativeShader {
     _metal: Rc<crate::metal::PersistentResource>,
     #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
     _vulkan: Rc<crate::loader::PersistentResource>,
+}
+
+#[derive(Clone)]
+pub struct NativeRenderPipeline {
+    backend: Backend,
+    plan: Rc<RenderPlan>,
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    metal: Rc<crate::metal::PersistentResource>,
+}
+
+impl NativeRenderPipeline {
+    pub const fn backend(&self) -> Backend { self.backend }
+    pub fn plan(&self) -> &RenderPlan { &self.plan }
+}
+
+#[derive(Clone, Copy)]
+pub struct VertexBufferBinding<'a> { pub buffer: &'a NativeBuffer, pub offset: u64 }
+
+#[derive(Clone, Copy)]
+pub struct IndexBufferBinding<'a> { pub buffer: &'a NativeBuffer, pub offset: u64, pub format: IndexFormat }
+
+#[derive(Clone, Copy)]
+pub struct DrawRequest<'a> {
+    pub vertex_buffers: &'a [VertexBufferBinding<'a>],
+    pub index: Option<IndexBufferBinding<'a>>,
+    /// Vertex range for non-indexed draw, index range for indexed draw.
+    pub range: DrawRange,
+    pub instances: DrawRange,
+    pub base_vertex: i32,
 }
 
 impl NativeBuffer {
@@ -288,6 +317,75 @@ impl NativeDevice {
         }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { Err(GpuError::NotImplemented(self.backend)) }
+    }
+
+    /// Create a reusable color-only pipeline from immutable typed graph stages.
+    /// Currently the persistent Metal implementation is connected; Vulkan
+    /// general pipeline creation is the next backend stage.
+    pub fn create_graph_pipeline(&self, descriptor: GraphRenderDescriptor<'_>) -> Result<NativeRenderPipeline, GpuError> {
+        let plan = Rc::new(descriptor.validate()?);
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        {
+            let metal = self.metal.create_graph_pipeline(descriptor, &plan)?;
+            Ok(NativeRenderPipeline { backend: self.backend, plan, metal })
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        { let _ = plan; Err(GpuError::NotImplemented(self.backend)) }
+    }
+
+    fn validate_draw(&self, pipeline: &NativeRenderPipeline, target: &NativeTexture, mip: u32,
+        request: DrawRequest<'_>, clear: [f32; 4]) -> Result<crate::Extent2d, GpuError> {
+        self.require_backend(pipeline.backend)?;
+        self.require_backend(target.backend)?;
+        request.range.validate()?;
+        request.instances.validate()?;
+        let extent = pipeline.plan.validate_target(target.descriptor, mip, clear)?;
+        if request.vertex_buffers.len() != pipeline.plan.vertex_buffer_count() {
+            return Err(GpuError::InvalidDescriptor("draw vertex buffer count does not match pipeline"));
+        }
+        let maximum_vertex = if let Some(index) = request.index {
+            self.require_backend(index.buffer.backend)?;
+            let (mut start, mut length) = crate::render_plan::index_byte_range(index.buffer.descriptor, index.offset, index.format, request.range)?;
+            // The initial non-robust native devices inspect actual index bytes
+            // before submission; caller claims about maximum indices are not trusted.
+            // Bounded scratch avoids a full index-buffer clone.
+            let mut scratch = [0u8; 4096];
+            let mut maximum = 0u32;
+            while length != 0 {
+                let take = length.min(scratch.len() as u64) as usize;
+                self.read_buffer(index.buffer, start, &mut scratch[..take])?;
+                maximum = maximum.max(crate::render_plan::scan_index_chunk(&scratch[..take], index.format, request.base_vertex)?);
+                start += take as u64;
+                length -= take as u64;
+            }
+            maximum
+        } else {
+            if request.base_vertex != 0 { return Err(GpuError::InvalidDescriptor("base vertex only valid for indexed draw")); }
+            request.range.first.checked_add(request.range.count - 1).ok_or(GpuError::SizeOverflow)?
+        };
+        for (slot, binding) in request.vertex_buffers.iter().enumerate() {
+            self.require_backend(binding.buffer.backend)?;
+            pipeline.plan.validate_vertex_range(slot, binding.buffer.descriptor, binding.offset, maximum_vertex, request.instances)?;
+        }
+        Ok(extent)
+    }
+
+    /// Clear and draw a typed graph pipeline into one persistent color mip,
+    /// then wait for completion. Indexed draws require a readable index buffer
+    /// so the adapter can prove all accessed vertices are in range.
+    pub fn draw_graph(&self, pipeline: &NativeRenderPipeline, target: &NativeTexture, mip: u32,
+        request: DrawRequest<'_>, clear: [f32; 4]) -> Result<(), GpuError> {
+        let extent = self.validate_draw(pipeline, target, mip, request, clear)?;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        {
+            let vertices = request.vertex_buffers.iter().map(|binding| (&binding.buffer.metal, binding.offset)).collect();
+            let index = request.index.map(|binding| (&binding.buffer.metal, binding.offset, binding.format));
+            let draw = crate::render_plan::PreparedDraw { target: &target.metal, mip, extent, clear,
+                vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex };
+            self.metal.draw_graph(&pipeline.metal, &pipeline.plan, draw)
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        { let _ = extent; Err(GpuError::NotImplemented(self.backend)) }
     }
 
     pub fn create_sampler(&self, descriptor: SamplerDescriptor) -> Result<NativeSampler, GpuError> {
