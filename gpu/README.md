@@ -194,3 +194,11 @@ tracks each mip layout and rejects unknown/uninitialized reads; Metal tracks
 initialized mips and uses padded-row shared blit buffers. The same completion
 quarantine protects staging and texture owners. These concrete operations do
 not yet include depth/stencil copies or arbitrary render-pass drawing.
+
+The graph-generated bounded compute map now has concrete synchronous native
+execution: Vulkan uses a matching storage/uniform descriptor set and compute
+pipeline, Metal compiles the graph MSL and dispatches a native compute encoder.
+The shader source fields are private, dispatch/buffer counts are checked, and
+native completion precedes mapped readback. This is a specialized ordinary
+vec4 element map, not arbitrary unvalidated shader execution or a general
+asynchronous compute adapter.

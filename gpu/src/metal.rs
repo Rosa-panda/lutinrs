@@ -558,6 +558,37 @@ mod native {
             Self::set_initialized(texture, mip, completed.is_ok());
             completed
         }
+
+        pub(crate) fn dispatch_compute(&self, shader: &crate::shader::ComputeMapShader,
+            source: &Rc<PersistentResource>, destination: &Rc<PersistentResource>,
+            count: &Rc<PersistentResource>, elements: u32) -> Result<(), GpuError> {
+            self.same(source)?;
+            self.same(destination)?;
+            self.same(count)?;
+            let groups = shader.dispatch_groups(elements)?;
+            let _pool = Pool::new()?;
+            let library = self.create_shader(shader.metal())?;
+            let name = string(c"gpu_compute")?;
+            let function = Owned::new(send!(library.ptr(), c"newFunctionWithName:", Object, Object => name), "gpu_compute")?;
+            let mut error: Object = ptr::null_mut();
+            let pipeline = self.own(Owned::new(send!(self.0.device.ptr(), c"newComputePipelineStateWithFunction:error:", Object,
+                Object => function.ptr(), *mut Object => &mut error), "newComputePipelineStateWithFunction:error:")?);
+            let limit = send!(pipeline.ptr(), c"maxTotalThreadsPerThreadgroup", usize);
+            let threads = shader.workgroup_size() as usize;
+            if threads > limit { return Err(GpuError::InvalidDescriptor("Metal compute workgroup exceeds native pipeline limit")); }
+            let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
+            let encoder = object(send!(command.as_ptr(), c"computeCommandEncoder", Object), "computeCommandEncoder")?;
+            send!(encoder.as_ptr(), c"setComputePipelineState:", (), Object => pipeline.ptr());
+            send!(encoder.as_ptr(), c"setBuffer:offset:atIndex:", (), Object => source.ptr(), usize => 0, usize => 0);
+            send!(encoder.as_ptr(), c"setBuffer:offset:atIndex:", (), Object => destination.ptr(), usize => 0, usize => 1);
+            send!(encoder.as_ptr(), c"setBuffer:offset:atIndex:", (), Object => count.ptr(), usize => 0, usize => 2);
+            let group_size = Size { width: groups[0] as usize, height: 1, depth: 1 };
+            let threads_per_group = Size { width: threads, height: 1, depth: 1 };
+            send!(encoder.as_ptr(), c"dispatchThreadgroups:threadsPerThreadgroup:", (),
+                Size => group_size, Size => threads_per_group);
+            send!(encoder.as_ptr(), c"endEncoding", ());
+            self.complete(command, &[source, destination, count, &pipeline, &library])
+        }
         pub(crate) fn create_shader(&self, source: &str) -> Result<Rc<PersistentResource>, GpuError> {
             self.active()?;
             let _pool = Pool::new()?;

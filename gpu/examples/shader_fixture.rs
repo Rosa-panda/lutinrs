@@ -64,8 +64,9 @@ fn main() -> io::Result<()> {
     let half = compute.constant::<Float>(&[0.5]).map_err(io::Error::other)?;
     let output = compute.scale(input, half).map_err(io::Error::other)?;
     let compute = compute.compute_map(output, 64).map_err(io::Error::other)?;
-    let bytes: Vec<u8> = compute.spirv.into_iter().flat_map(u32::to_le_bytes).collect();
+    let (spirv, metal) = compute.into_sources();
+    let bytes: Vec<u8> = spirv.into_iter().flat_map(u32::to_le_bytes).collect();
     std::fs::write(directory.join("map.comp.spv"), bytes)?;
-    std::fs::write(directory.join("map.comp.metal"), compute.metal)?;
+    std::fs::write(directory.join("map.comp.metal"), metal)?;
     Ok(())
 }

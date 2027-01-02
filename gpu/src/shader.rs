@@ -153,17 +153,23 @@ pub struct VertexShader {
 /// Native submission is the responsibility of the general device adapter.
 #[derive(Clone, Debug)]
 pub struct ComputeMapShader {
-    pub spirv: Vec<u32>,
-    pub metal: String,
-    pub workgroup_size: u32,
+    spirv: Vec<u32>,
+    metal: String,
+    workgroup_size: u32,
 }
 
 impl ComputeMapShader {
+    pub fn spirv(&self) -> &[u32] { &self.spirv }
+    pub fn metal(&self) -> &str { &self.metal }
+    pub const fn workgroup_size(&self) -> u32 { self.workgroup_size }
+    pub fn into_sources(self) -> (Vec<u32>, String) { (self.spirv, self.metal) }
     pub fn dispatch_groups(&self, elements: u32) -> Result<[u32; 3], GpuError> {
         if elements == 0 || !(1..=128).contains(&self.workgroup_size) {
             return Err(GpuError::InvalidDescriptor("invalid compute element/workgroup count"));
         }
-        Ok([elements.div_ceil(self.workgroup_size), 1, 1])
+        let groups = elements.div_ceil(self.workgroup_size);
+        if groups > 65_535 { return Err(GpuError::InvalidDescriptor("compute dispatch exceeds portable group count")); }
+        Ok([groups, 1, 1])
     }
 
     /// Check descriptor bounds before a native adapter binds its buffers.

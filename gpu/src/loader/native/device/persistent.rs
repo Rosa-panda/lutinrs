@@ -16,6 +16,7 @@ struct Context {
     physical: Handle,
     queue: Handle,
     family: u32,
+    queue_flags: u32,
     state: Cell<DeviceState>,
 }
 
@@ -80,8 +81,8 @@ fn buffer_usage(usage: BufferUsage) -> u32 {
 }
 
 impl PersistentDevice {
-    pub(super) fn from_parts(library: Library, instance: RawHandle, device: RawHandle, physical: Handle, queue: Handle, family: u32) -> Self {
-        Self(Rc::new(Context { device, _instance: instance, library, physical, queue, family, state: Cell::new(DeviceState::Active) }))
+    pub(super) fn from_parts(library: Library, instance: RawHandle, device: RawHandle, physical: Handle, queue: Handle, family: u32, queue_flags: u32) -> Self {
+        Self(Rc::new(Context { device, _instance: instance, library, physical, queue, family, queue_flags, state: Cell::new(DeviceState::Active) }))
     }
 
     pub(crate) fn open() -> Result<Self, GpuError> {
@@ -598,5 +599,185 @@ impl PersistentDevice {
         });
         texture.set_layout(index, if completed.is_ok() { TRANSFER_DST } else { UNKNOWN });
         completed
+    }
+}
+
+#[repr(C)]
+struct DescriptorBinding {
+    binding: u32, ty: i32, count: u32, stages: u32, immutable_samplers: *const Resource,
+}
+#[repr(C)]
+struct SetLayoutInfo {
+    s_type: i32, next: *const c_void, flags: u32, count: u32, bindings: *const DescriptorBinding,
+}
+#[repr(C)]
+struct PipelineLayoutInfo {
+    s_type: i32, next: *const c_void, flags: u32, set_count: u32,
+    sets: *const Resource, push_count: u32, push_ranges: *const c_void,
+}
+#[repr(C)]
+struct PoolSize { ty: i32, count: u32 }
+#[repr(C)]
+struct DescriptorPoolInfo {
+    s_type: i32, next: *const c_void, flags: u32, max_sets: u32, count: u32, sizes: *const PoolSize,
+}
+#[repr(C)]
+struct DescriptorAllocate {
+    s_type: i32, next: *const c_void, pool: Resource, count: u32, layouts: *const Resource,
+}
+#[repr(C)]
+struct DescriptorBuffer { buffer: Resource, offset: u64, range: u64 }
+#[repr(C)]
+struct DescriptorWrite {
+    s_type: i32, next: *const c_void, set: Resource, binding: u32, array_element: u32,
+    count: u32, ty: i32, image_info: *const c_void, buffer_info: *const DescriptorBuffer, texel_views: *const Resource,
+}
+#[repr(C)]
+struct ComputeStage {
+    s_type: i32, next: *const c_void, flags: u32, stage: u32, module: Resource,
+    name: *const std::ffi::c_char, specialization: *const c_void,
+}
+#[repr(C)]
+struct ComputePipelineInfo {
+    s_type: i32, next: *const c_void, flags: u32, stage: ComputeStage,
+    layout: Resource, base: Resource, base_index: i32,
+}
+type AllocateDescriptors = unsafe extern "system" fn(Handle, *const DescriptorAllocate, *mut Resource) -> i32;
+type UpdateDescriptors = unsafe extern "system" fn(Handle, u32, *const DescriptorWrite, u32, *const c_void);
+type CreateComputePipelines = unsafe extern "system" fn(Handle, Resource, u32, *const ComputePipelineInfo, Allocator, *mut Resource) -> i32;
+type BindPipeline = unsafe extern "system" fn(Handle, i32, Resource);
+type BindDescriptorSets = unsafe extern "system" fn(Handle, i32, Resource, u32, u32, *const Resource, u32, *const u32);
+type Dispatch = unsafe extern "system" fn(Handle, u32, u32, u32);
+
+struct ComputeObjects {
+    // Destroy pipeline and pool (including set) before their layouts.
+    pipeline: Rc<PersistentResource>,
+    _pool: Rc<PersistentResource>,
+    layout: Rc<PersistentResource>,
+    _set_layout: Rc<PersistentResource>,
+    _shader: Rc<PersistentResource>,
+    set: Resource,
+}
+
+impl PersistentResource {
+    fn handle(&self) -> Result<Resource, GpuError> {
+        self.resource.as_ref().map(|r| r.handle).ok_or(GpuError::InvalidNativeHandle("persistent native resource"))
+    }
+}
+
+impl PersistentDevice {
+    fn own_raw(&self, resource: RawResource) -> Rc<PersistentResource> {
+        Rc::new(PersistentResource { resource: Some(resource), _parent: None, context: Rc::clone(&self.0) })
+    }
+
+    fn compute_objects(&self, shader: &crate::shader::ComputeMapShader, source: Resource, destination: Resource,
+        count: Resource, range: u64) -> Result<ComputeObjects, GpuError> {
+        let library = &self.0.library;
+        let device = self.0.reference();
+        let shader = self.create_shader(shader.spirv())?;
+        let bindings = [7, 7, 6].map(|ty| DescriptorBinding {
+            binding: 0, ty, count: 1, stages: 0x20, immutable_samplers: ptr::null(),
+        });
+        let mut bindings = bindings;
+        for (index, binding) in bindings.iter_mut().enumerate() { binding.binding = index as u32; }
+        let set_info = SetLayoutInfo { s_type: 32, next: ptr::null(), flags: 0, count: 3, bindings: bindings.as_ptr() };
+        let set_layout = self.own_raw(create!(library, device, set_info, SetLayoutInfo,
+            c"vkCreateDescriptorSetLayout", "vkCreateDescriptorSetLayout", c"vkDestroyDescriptorSetLayout", "vkDestroyDescriptorSetLayout"));
+        let set_layout_handle = set_layout.handle()?;
+        let layout_info = PipelineLayoutInfo { s_type: 30, next: ptr::null(), flags: 0,
+            set_count: 1, sets: &set_layout_handle, push_count: 0, push_ranges: ptr::null() };
+        let layout = self.own_raw(create!(library, device, layout_info, PipelineLayoutInfo,
+            c"vkCreatePipelineLayout", "vkCreatePipelineLayout", c"vkDestroyPipelineLayout", "vkDestroyPipelineLayout"));
+        let pool_sizes = [PoolSize { ty: 7, count: 2 }, PoolSize { ty: 6, count: 1 }];
+        let pool_info = DescriptorPoolInfo { s_type: 33, next: ptr::null(), flags: 0,
+            max_sets: 1, count: 2, sizes: pool_sizes.as_ptr() };
+        let pool = self.own_raw(create!(library, device, pool_info, DescriptorPoolInfo,
+            c"vkCreateDescriptorPool", "vkCreateDescriptorPool", c"vkDestroyDescriptorPool", "vkDestroyDescriptorPool"));
+        let allocate = direct_command!(library, c"vkAllocateDescriptorSets", "vkAllocateDescriptorSets", AllocateDescriptors);
+        let update = direct_command!(library, c"vkUpdateDescriptorSets", "vkUpdateDescriptorSets", UpdateDescriptors);
+        let info = DescriptorAllocate { s_type: 34, next: ptr::null(), pool: pool.handle()?,
+            count: 1, layouts: &set_layout_handle };
+        let mut set = NULL_RESOURCE;
+        // SAFETY: fixed pool capacity/layout and live device; pool owns the set.
+        result(unsafe { allocate(device.as_ptr(), &info, &mut set) })?;
+        if set == NULL_RESOURCE { return Err(GpuError::InvalidNativeHandle("vkAllocateDescriptorSets")); }
+        let buffers = [
+            DescriptorBuffer { buffer: source, offset: 0, range },
+            DescriptorBuffer { buffer: destination, offset: 0, range },
+            DescriptorBuffer { buffer: count, offset: 0, range: 16 },
+        ];
+        let writes = std::array::from_fn::<_, 3, _>(|index| DescriptorWrite { s_type: 35, next: ptr::null(),
+            set, binding: index as u32, array_element: 0, count: 1, ty: if index == 2 { 6 } else { 7 },
+            image_info: ptr::null(), buffer_info: &buffers[index], texel_views: ptr::null(),
+        });
+        // SAFETY: exact binding types and descriptor ranges validated by public
+        // map dispatch, all buffer owners outlive the submission.
+        unsafe { update(device.as_ptr(), 3, writes.as_ptr(), 0, ptr::null()) };
+        let create_pipeline = direct_command!(library, c"vkCreateComputePipelines", "vkCreateComputePipelines", CreateComputePipelines);
+        let destroy_pipeline = direct_command!(library, c"vkDestroyPipeline", "vkDestroyPipeline", DestroyResource);
+        let info = ComputePipelineInfo {
+            s_type: 29, next: ptr::null(), flags: 0,
+            stage: ComputeStage { s_type: 18, next: ptr::null(), flags: 0, stage: 0x20,
+                module: shader.handle()?, name: c"gpu_compute".as_ptr(), specialization: ptr::null() },
+            layout: layout.handle()?, base: NULL_RESOURCE, base_index: -1,
+        };
+        let mut pipeline = NULL_RESOURCE;
+        // SAFETY: complete fixed compute pipeline with graph-generated bounded
+        // shader and matching descriptor layout.
+        let code = unsafe { create_pipeline(device.as_ptr(), NULL_RESOURCE, 1, &info, ptr::null(), &mut pipeline) };
+        if code != 0 {
+            if pipeline != NULL_RESOURCE {
+                // SAFETY: a partial success handle may be returned even on error.
+                unsafe { destroy_pipeline(device.as_ptr(), pipeline, ptr::null()) };
+            }
+            return Err(GpuError::NativeError(code));
+        }
+        let pipeline = self.own_raw(OwnedResource::new(pipeline, destroy_pipeline, device, "vkCreateComputePipelines")?.into_raw());
+        Ok(ComputeObjects { pipeline, _pool: pool, layout, _set_layout: set_layout, _shader: shader, set })
+    }
+
+    pub(crate) fn dispatch_compute(&self, shader: &crate::shader::ComputeMapShader,
+        source: &Rc<PersistentBuffer>, destination: &Rc<PersistentBuffer>, count: &Rc<PersistentBuffer>, elements: u32) -> Result<(), GpuError> {
+        self.0.active()?;
+        if self.0.queue_flags & 2 == 0 { return Err(GpuError::InvalidDescriptor("Vulkan graphics queue does not support compute")); }
+        let groups = shader.dispatch_groups(elements)?;
+        let range = u64::from(elements).checked_mul(16).ok_or(GpuError::SizeOverflow)?;
+        let size = usize::try_from(range).map_err(|_| GpuError::SizeOverflow)?;
+        self.check(source, 0, size)?;
+        self.check(destination, 0, size)?;
+        self.check(count, 0, 16)?;
+        let buffer = |resource: &PersistentBuffer| resource.buffer.as_ref().map(|r| r.handle).ok_or(GpuError::InvalidNativeHandle("compute storage buffer"));
+        let source_handle = buffer(source)?;
+        let destination_handle = buffer(destination)?;
+        let count_handle = buffer(count)?;
+        let objects = Rc::new(self.compute_objects(shader, source_handle, destination_handle, count_handle, range)?);
+        let library = &self.0.library;
+        let bind_pipeline = direct_command!(library, c"vkCmdBindPipeline", "vkCmdBindPipeline", BindPipeline);
+        let bind_sets = direct_command!(library, c"vkCmdBindDescriptorSets", "vkCmdBindDescriptorSets", BindDescriptorSets);
+        let dispatch = direct_command!(library, c"vkCmdDispatch", "vkCmdDispatch", Dispatch);
+        let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
+        let pipeline = objects.pipeline.handle()?;
+        let layout = objects.layout.handle()?;
+        let session = CommandSession::begin(&self.0)?;
+        let to_host = BufferBarrier {
+            s_type: 44, next: ptr::null(), src_access: 0x40, // shader write
+            dst_access: 0x2000 | 0x800 | 0x1000 | 0x20 | 0x40,
+            src_family: u32::MAX, dst_family: u32::MAX, buffer: destination_handle, offset: 0, size: range,
+        };
+        // SAFETY: matching owned descriptor/pipeline, checked workgroup/range
+        // limits, graph-generated shader guards both runtime array lengths.
+        unsafe {
+            bind_pipeline(session.command, 1, pipeline);
+            bind_sets(session.command, 1, layout, 0, 1, &objects.set, 0, ptr::null());
+            dispatch(session.command, groups[0], 1, 1);
+            barrier(session.command, 0x800, 0x800 | 0x1000 | 0x4000, 0, 0, ptr::null(), 1, &to_host, 0, ptr::null());
+        }
+        session.finish(&self.0, || {
+            std::mem::forget(Rc::clone(source));
+            std::mem::forget(Rc::clone(destination));
+            std::mem::forget(Rc::clone(count));
+            std::mem::forget(Rc::clone(&objects));
+            std::mem::forget(Rc::clone(&self.0));
+        })
     }
 }

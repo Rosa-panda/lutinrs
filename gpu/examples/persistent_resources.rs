@@ -38,6 +38,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let shader = if backend == Backend::Vulkan { ShaderSource::SpirV(&vertex) }
         else { ShaderSource::Metal(lutinrs_gpu::TRIANGLE_METAL_SOURCE) };
     let _shader = device.create_shader(shader)?;
-    println!("Persistent {:?} buffer, view, sampler and shader owners created, native buffer and texture transfers matched", device.backend());
+    // A non-divisible dispatch: three vec4s, one partial workgroup.
+    use lutinrs_gpu::shader::{Float, Float4, Graph};
+    let mut graph = Graph::new()?;
+    let value = graph.input::<Float4>(0)?;
+    let factor = graph.constant::<Float>(&[0.5])?;
+    let output = graph.scale(value, factor)?;
+    let compute = graph.compute_map(output, 64)?;
+    let input = device.create_buffer(BufferDescriptor::new(48, BufferUsage::STORAGE | BufferUsage::COPY_DESTINATION)?)?;
+    let computed = device.create_buffer(BufferDescriptor::new(48, BufferUsage::STORAGE | BufferUsage::COPY_SOURCE)?)?;
+    let values = [2.0f32; 12];
+    let bytes: Vec<u8> = values.into_iter().flat_map(f32::to_ne_bytes).collect();
+    device.write_buffer(&input, 0, &bytes)?;
+    device.dispatch_compute_map(&compute, &input, &computed, 3)?;
+    let mut readback = [0u8; 48];
+    device.read_buffer(&computed, 0, &mut readback)?;
+    assert!(readback.as_chunks::<4>().0.iter().all(|word| f32::from_ne_bytes(*word) == 1.0));
+    println!("Persistent {:?} buffer, view, sampler and shader owners created, native buffer/texture transfers and bounded compute matched", device.backend());
     Ok(())
 }

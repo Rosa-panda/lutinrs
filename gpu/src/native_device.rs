@@ -185,6 +185,25 @@ impl NativeDevice {
         { Err(GpuError::NotImplemented(self.backend)) }
     }
 
+    /// Dispatch a graph-generated bounded vec4 compute map through the native
+    /// pipeline. The map source is immutable and created only by the typed
+    /// graph; arbitrary unvalidated shader execution is not accepted here.
+    pub fn dispatch_compute_map(&self, shader: &crate::shader::ComputeMapShader,
+        source: &NativeBuffer, destination: &NativeBuffer, elements: u32) -> Result<(), GpuError> {
+        self.require_backend(source.backend)?;
+        self.require_backend(destination.backend)?;
+        let count_descriptor = BufferDescriptor::new(16, BufferUsage::UNIFORM | BufferUsage::COPY_DESTINATION)?;
+        shader.validate_buffers(elements, source.descriptor, destination.descriptor, count_descriptor)?;
+        let count = self.create_buffer(count_descriptor)?;
+        self.write_buffer(&count, 0, &elements.to_ne_bytes())?;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        { self.metal.dispatch_compute(shader, &source.metal, &destination.metal, &count.metal, elements) }
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        { self.vulkan.dispatch_compute(shader, &source.vulkan, &destination.vulkan, &count.vulkan, elements) }
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
+        { Err(GpuError::NotImplemented(self.backend)) }
+    }
+
     /// Create an actual native private-storage 2D texture. Its initial contents
     /// are not defined; upload/clear or future render commands must initialize it.
     pub fn create_texture(&self, descriptor: TextureDescriptor) -> Result<NativeTexture, GpuError> {

@@ -237,7 +237,8 @@ pub(super) fn probe(operation: Operation<'_>) -> Result<GraphicsDeviceInfo, GpuE
             Operation::Open(output) => {
                 let device = device.into_raw();
                 let instance = instance.into_raw();
-                *output = Some(persistent::PersistentDevice::from_parts(library, instance, device, physical, queue, family));
+                *output = Some(persistent::PersistentDevice::from_parts(library, instance, device, physical, queue, family,
+                    properties[family as usize].queue_flags));
                 return Ok(GraphicsDeviceInfo { backend: Backend::Vulkan, graphics_queue_family: Some(family) });
             }
         };
