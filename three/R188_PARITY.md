@@ -1,0 +1,35 @@
+# Three.js r188 源码逐项对照台账
+
+固定参照：[mrdoob/three.js r188](https://github.com/mrdoob/three.js/tree/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src)，commit `ef8cc6431ec0caea30aa9326dcf5d55d83f77391`（MIT）。Rust 当前源码核验基点 `fe356d4715537a0c7be70597b570f608bcab09d2`，仅 three/modeling 开发分支。**这是持续查漏台账，不是完成度百分比。**
+
+状态定义：
+- 已实现：核对了具体 Rust 实现的功能，非声称通过所有兼容性或运行测试。
+- 部分：有实质实现，但原版契约、表现或平台/序列化/生命周期/所有权不同；列明限制。
+- 缺失：当前已核对范围没有对应实现。
+- 本地专项：由本地维护者负责修订、专项对照或视觉验收，云端不重复。
+- 后续门控：动画/骨骼、实时渲染/GPU 或平台特有接口；当前不启动该阶段。
+- 未审：只完成源码名录或符号提取，尚未核验 Rust 对应实现，**不能计为实现或缺失**。
+
+## 文件与符号台账
+
+- [完整 src 文件索引](docs/r188/source-tree.md)：来自固定 Git tree 的实际 767 个文件（其中 766 个 JavaScript），不是兼容性计数。每个文件均保留，不从文件名推断功能。
+- [Core / Scene / Objects / Camera / Light / Material 逐符号清单](docs/r188/core-scene.md)：依据对应官方 class 源码的方法和字段；已核的映射列出具体文件和 Rust 符号。其他条目保持未审。该表不展开后端节点图、浏览器权限或平台设备交互的内部代码。
+- [r188 几何严格数组对照脚本](tests/r188_parity.mjs)：固定官方源码、相同参数、逐 position/normal/uv/index 严格顺序比较；展开诊断不算严格通过。
+
+## 本地专项交接
+
+| r188 能力 | Rust 路径 | 状态 / 证据 |
+|---|---|---|
+| ExtrudeGeometry bevel 外扩、厚度、形状 cap/side UV/normal/index | src/shape.rs, src/shape_earcut_r188.rs | 已实现（有效简单轮廓范围；10/10 实际专项样本，位置和 UV 精确，法线最大绝对误差 1.19e-7，无索引一致；complex self-intersection recovery/split 尚未移植） |
+| Curve.computeFrenetFrames / TubeGeometry / TorusKnotGeometry | src/curves.rs, src/primitives.rs | 本地专项 |
+| PolyhedronGeometry(radius,detail) 线性细分 | src/primitives.rs | 本地专项 |
+| Sphere/Cylinder/Cone/Capsule/Polyhedron/RoundedBox UV | src/primitives.rs | 本地专项 |
+| LatheGeometry normals weighting | src/primitives.rs | 本地专项 |
+| Box/Plane/Sphere triangle index order | src/primitives.rs | 本地专项 |
+| Matrix4.lookAt 仅朝向；显式 view matrix 及迁移 | src/math_extended.rs, src/cameras.rs | 本地专项 |
+| PMREM 粗糙度环境预滤 / render_camera AA | src/studio.rs, src/environment_sh.rs 等 | 本地专项，勿将 CPU 近似表述为原版实测 |
+| 空 BufferGeometry.merge | src/geometry.rs | 本地专项 |
+
+本阶段新增 SceneArena 稳定 ID 子树遍历、克隆与世界转换（1814f8c）；分离 RGB/alpha 混合与 JSON（14f6d2e）；ArrayCamera viewport/culling plan（175319c）；LightShadow atlas 投影及状态（fe356d4）；本台账提交同时增加 BatchedMesh::prepare_draws_by 对应 setCustomSort（每个 draw plan 传 typed comparator，保留深度与稳定排序）。除之前用户授权的 Extrude 专项，不主动云端编译/测试；本地运行验证待完成。
+
+后续修改必须增加相应具体符号行或更新其状态；不以类名存在、导出数量或文件数量替代功能验证。

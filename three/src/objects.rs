@@ -349,6 +349,17 @@ impl BatchedMesh{
     /// local bounds are calculated at most once. Stable source IDs break
     /// equal-depth ties. No packed GPU offsets or indirect uploads.
     pub fn prepare_draws(&self,batch_world:Matrix4,camera_view:Matrix4,frusta:&[crate::Frustum],order:BatchDrawOrder)->Result<BatchDrawList,ObjectError>{
+        self.prepare_draws_impl(batch_world,camera_view,frusta,order,None)
+    }
+    /// Native equivalent of BatchedMesh.setCustomSort. Supply a comparator
+    /// for this draw plan (rather than persist an uncloneable callback on the
+    /// value object). All selected items carry camera-space depth, and equal
+    /// keys retain source instance order. The caller can capture camera state.
+    #[doc(alias="setCustomSort")]
+    pub fn prepare_draws_by(&self,batch_world:Matrix4,camera_view:Matrix4,frusta:&[crate::Frustum],mut compare:impl FnMut(&BatchDraw,&BatchDraw)->std::cmp::Ordering)->Result<BatchDrawList,ObjectError>{
+        self.prepare_draws_impl(batch_world,camera_view,frusta,BatchDrawOrder::Source,Some(&mut compare))
+    }
+    fn prepare_draws_impl(&self,batch_world:Matrix4,camera_view:Matrix4,frusta:&[crate::Frustum],order:BatchDrawOrder,custom_sort:Option<&mut dyn FnMut(&BatchDraw,&BatchDraw)->std::cmp::Ordering>)->Result<BatchDrawList,ObjectError>{
         let affine=|m:Matrix4|m.elements.iter().all(|v|v.is_finite())&&m.elements[3]==0.0&&m.elements[7]==0.0&&m.elements[11]==0.0&&m.elements[15]==1.0;
         if !affine(batch_world)||!affine(camera_view)||frusta.len()>256||
             frusta.iter().flat_map(|f|f.planes).any(|p|!p.normal.is_finite()||p.normal==Vector3::ZERO||!p.constant.is_finite()){
@@ -357,7 +368,7 @@ impl BatchedMesh{
         if self.instances.len()>100_000||self.geometries.len()>100_000{return Err(ObjectError::TooLarge);}
         if !self.visible{return Ok(BatchDrawList::default());}
         let order=match order{BatchDrawOrder::Material=>if self.material.transparent{BatchDrawOrder::BackToFront}else{BatchDrawOrder::FrontToBack},v=>v};
-        let sort=order!=BatchDrawOrder::Source;
+        let sort=order!=BatchDrawOrder::Source||custom_sort.is_some();
         let needs_bounds=sort||!frusta.is_empty();
         let mut local_bounds=if needs_bounds{vec![None;self.geometries.len()]}else{Vec::new()};
         let mut draws=Vec::new();
@@ -379,7 +390,10 @@ impl BatchedMesh{
             }
             draws.push(BatchDraw{instance_id,geometry_id,world_matrix:world,color:instance.color,depth,index_count:g.indices.len()});
         }
-        if sort{
+        if let Some(compare)=custom_sort{
+            // Source traversal is already increasing stable instance ID.
+            draws.sort_by(compare);
+        }else if sort{
             draws.sort_unstable_by(|a,b|{
                 let az=a.depth.unwrap_or(0.0);let bz=b.depth.unwrap_or(0.0);
                 let d=if order==BatchDrawOrder::BackToFront{bz.total_cmp(&az)}else{az.total_cmp(&bz)};
