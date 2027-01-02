@@ -2643,7 +2643,7 @@
       "rust_path": "lutinrs_three::Intersection",
       "category": "scene and raycasting",
       "source_path": "src/core.rs",
-      "source_line": 154,
+      "source_line": 160,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2673,7 +2673,7 @@
       "rust_path": "lutinrs_three::RayCameraFrame",
       "category": "scene and raycasting",
       "source_path": "src/core.rs",
-      "source_line": 168,
+      "source_line": 174,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2683,7 +2683,7 @@
       "rust_path": "lutinrs_three::Raycaster",
       "category": "scene and raycasting",
       "source_path": "src/core.rs",
-      "source_line": 170,
+      "source_line": 176,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2693,7 +2693,7 @@
       "rust_path": "lutinrs_three::RaycastError",
       "category": "scene and raycasting",
       "source_path": "src/core.rs",
-      "source_line": 160,
+      "source_line": 166,
       "declared_as": "enum",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"

@@ -72,11 +72,17 @@ impl Scene{
             _=>Err(MathError::UnsupportedFeature("structured child editing; use object-specific API")),
         }
     }
-    pub fn find_path(&self,name:&str)->Option<NodePath>{
-        let mut found=None;self.traverse(|node,path|{if found.is_none()&&node.object().name==name{found=Some(path.clone());}});found
-    }
+    pub fn find_path(&self,name:&str)->Option<NodePath>{self.find_path_by(|node|node.object().name==name)}
     pub fn find_path_by(&self,mut predicate:impl FnMut(&Node)->bool)->Option<NodePath>{
-        let mut found=None;self.traverse(|node,path|{if found.is_none()&&predicate(node){found=Some(path.clone());}});found
+        fn one(node:&Node,path:&mut NodePath,predicate:&mut impl FnMut(&Node)->bool)->bool{
+            if predicate(node){return true;}if path.0.len()>=128{return false;}
+            for (i,child) in node.children().iter().enumerate(){
+                path.0.push(i);if one(child,path,predicate){return true;}let _=path.0.pop();
+            }false
+        }
+        let mut path=NodePath(Vec::new());
+        for(i,node)in self.children.iter().enumerate(){path.0.push(i);if one(node,&mut path,&mut predicate){return Some(path);}let _=path.0.pop();}
+        None
     }
     pub fn find_paths_by(&self,mut predicate:impl FnMut(&Node)->bool)->Vec<NodePath>{
         let mut found=Vec::new();self.traverse(|node,path|{if predicate(node){found.push(path.clone());}});found
@@ -197,12 +203,12 @@ impl Raycaster{
     pub fn intersect_object(&self,node:&Node,recursive:bool)->Result<Vec<Intersection>,RaycastError>{self.intersect_objects(std::slice::from_ref(node),recursive)}
     pub fn intersect_objects(&self,nodes:&[Node],recursive:bool)->Result<Vec<Intersection>,RaycastError>{
         if !self.ray.origin.is_finite()||!self.ray.direction.is_finite()||self.ray.direction==Vector3::ZERO||(self.ray.direction.length()-1.0).abs()>1e-4||!self.near.is_finite()||self.near<0.0||self.far.is_nan()||self.far<self.near{return Err(RaycastError::InvalidRay);}
-        let mut q=Query{caster:self,hits:Vec::new(),triangles:0,recursive};
+        let mut q=Query{caster:self,hits:Vec::new(),triangles:0,mesh_checks:0,geometry_work:0,recursive};
         for(i,node)in nodes.iter().enumerate(){q.visit(node,Matrix4::new(),&mut NodePath(vec![i]))?;}
         q.hits.sort_by(|a,b|a.distance.total_cmp(&b.distance).then(a.path.cmp(&b.path)).then(a.instance_id.cmp(&b.instance_id)).then(a.primitive_id.cmp(&b.primitive_id)).then(a.face_index.cmp(&b.face_index)));Ok(q.hits)
     }
 }
-struct Query<'a>{caster:&'a Raycaster,hits:Vec<Intersection>,triangles:usize,recursive:bool}
+struct Query<'a>{caster:&'a Raycaster,hits:Vec<Intersection>,triangles:usize,mesh_checks:usize,geometry_work:usize,recursive:bool}
 impl Query<'_>{
     fn visit(&mut self,node:&Node,parent:Matrix4,path:&mut NodePath)->Result<(),RaycastError>{
         if path.0.len()>128{return Err(RaycastError::TooLarge);}
@@ -212,7 +218,13 @@ impl Query<'_>{
             Node::Group(g) if self.recursive=>{for(i,c)in g.children.iter().enumerate(){path.0.push(i);self.visit(c,world,path)?;let _=path.0.pop();}},
             Node::Mesh(m) if self.caster.layers.test(o.layers)=>self.mesh(&m.geometry,&m.material,world,&m.name,path,None)?,
             Node::Instanced(m) if self.caster.layers.test(o.layers)=>{
-                for (i,instance) in m.instances.iter().enumerate(){if self.caster.visible_only&&!instance.visible{continue;}self.mesh(&m.geometry,&m.material,world.multiplied(instance.local_matrix()?),&m.name,path,Some(i))?;}
+                if m.instances.len()>100_000{return Err(RaycastError::TooLarge);}
+                let mut bounds=None;
+                for (i,instance) in m.instances.iter().enumerate(){
+                    if self.caster.visible_only&&!instance.visible{continue;}
+                    let bounds=if let Some(b)=bounds{b}else{let b=self.prepare_mesh(&m.geometry)?;bounds=Some(b);b};
+                    self.mesh_with_bounds(&m.geometry,&m.material,bounds,world.multiplied(instance.local_matrix()?),&m.name,path,Some(i))?;
+                }
             }
             Node::Additional(extra)=>match extra.as_ref(){
                 crate::AdditionalObject::TypedMesh(m) if self.caster.layers.test(o.layers)=>{
@@ -222,7 +234,9 @@ impl Query<'_>{
                     for (i,p) in m.primitives.iter().enumerate(){let start=self.hits.len();self.mesh(&p.geometry,&p.material,world,&m.name,path,None)?;for hit in &mut self.hits[start..]{hit.primitive_id=Some(i);}}
                 }
                 crate::AdditionalObject::Lod(lod)=>{
-                    let index=if lod.auto_update{let p=world.transform_point(Vector3::ZERO)?;lod.levels.partition_point(|l|self.caster.ray.origin.distance_to(p)>=l.distance).saturating_sub(1)}else{lod.current_level};
+                    if lod.levels.is_empty()&&lod.children.is_empty(){return Ok(());}
+                    let p=world.transform_point(Vector3::ZERO)?;
+                    let (index,_)=lod.selection_for_distance(self.caster.ray.origin.distance_to(p)).map_err(|_|RaycastError::InvalidRay)?;
                     if let Some(c)=lod.children.get(index){path.0.push(index);self.visit(c,world,path)?;let _=path.0.pop();}
                 }
                 crate::AdditionalObject::Clipping(group) if self.recursive=>{
@@ -234,10 +248,13 @@ impl Query<'_>{
                     }
                 }
                 crate::AdditionalObject::Batched(batch) if self.caster.layers.test(o.layers)=>{
+                    if batch.instances.len()>100_000||batch.geometries.len()>100_000{return Err(RaycastError::TooLarge);}
+                    let mut cached=vec![None;batch.geometries.len()];
                     for (i,instance) in batch.instances.iter().enumerate(){if let Some(instance)=instance{
                         if self.caster.visible_only&&!instance.object.visible{continue;}
                         let g=batch.geometries.get(instance.geometry_id).and_then(Option::as_ref).ok_or(RaycastError::InvalidRay)?;
-                        self.mesh(g,&batch.material,world.multiplied(instance.object.local_matrix()?),&batch.name,path,Some(i))?;
+                        let bounds=if let Some(b)=cached[instance.geometry_id]{b}else{let b=self.prepare_mesh(g)?;cached[instance.geometry_id]=Some(b);b};
+                        self.mesh_with_bounds(g,&batch.material,bounds,world.multiplied(instance.object.local_matrix()?),&batch.name,path,Some(i))?;
                     }}
                 }
                 crate::AdditionalObject::Line(line)|crate::AdditionalObject::LineLoop(line)|crate::AdditionalObject::LineSegments(line) if self.caster.layers.test(o.layers)=>self.line(line,world,path)?,
@@ -346,12 +363,23 @@ impl Query<'_>{
         }Ok(())
     }
     fn mesh(&mut self,g:&BufferGeometry,material:&crate::MeshStandardMaterial,world:Matrix4,name:&str,path:&NodePath,instance_id:Option<usize>)->Result<(),RaycastError>{
+        let bounds=self.prepare_mesh(g)?;
+        self.mesh_with_bounds(g,material,bounds,world,name,path,instance_id)
+    }
+    fn prepare_mesh(&mut self,g:&BufferGeometry)->Result<Option<Box3>,RaycastError>{
+        // Separate geometry validation/position-bounds budget from actual
+        // candidate triangle intersection work; shared instances reuse this.
+        let cost=[g.positions.len(),g.normals.len(),g.uvs.len(),g.colors.len(),g.indices.len()].into_iter().try_fold(0usize,usize::checked_add).ok_or(RaycastError::TooLarge)?;
+        self.geometry_work=self.geometry_work.checked_add(cost).filter(|&n|n<=32_000_000).ok_or(RaycastError::TooLarge)?;
         g.validate()?;
-        let count=g.indices.len()/3;self.triangles=self.triangles.checked_add(count).ok_or(RaycastError::TooLarge)?;
-        if self.triangles>2_000_000{return Err(RaycastError::TooLarge);}
+        Ok(g.compute_bounding_box().map(|b|Box3::new(b.min,b.max)))
+    }
+    fn mesh_with_bounds(&mut self,g:&BufferGeometry,material:&crate::MeshStandardMaterial,bounds:Option<Box3>,world:Matrix4,name:&str,path:&NodePath,instance_id:Option<usize>)->Result<(),RaycastError>{
+        self.mesh_checks=self.mesh_checks.checked_add(1).filter(|&n|n<=1_000_000).ok_or(RaycastError::TooLarge)?;
         let inv=world.inverted()?;
         let ray=Ray::new(inv.transform_point(self.caster.ray.origin)?,inv.transform_direction(self.caster.ray.direction));
-        if let Some(b)=g.compute_bounding_box(){if ray.intersect_box(Box3::new(b.min,b.max)).is_none(){return Ok(());}}
+        if let Some(b)=bounds{if ray.intersect_box(b).is_none(){return Ok(());}}
+        let count=g.indices.len()/3;self.triangles=self.triangles.checked_add(count).filter(|&n|n<=2_000_000).ok_or(RaycastError::TooLarge)?;
         let normal_matrix=Matrix3::normal_matrix(world)?;
         for (face,&tri) in g.indices.as_chunks::<3>().0.iter().enumerate(){
             let [a,b,c]=tri.map(|i|i as usize);

@@ -323,12 +323,12 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## scene and raycasting
 
-`lutinrs_three::Intersection` — [src/core.rs](src/core.rs#L154)  
+`lutinrs_three::Intersection` — [src/core.rs](src/core.rs#L160)  
 `lutinrs_three::Layers` — [src/core.rs](src/core.rs#L6)  
 `lutinrs_three::NodePath` — [src/core.rs](src/core.rs#L23)  
-`lutinrs_three::RayCameraFrame` — [src/core.rs](src/core.rs#L168)  
-`lutinrs_three::Raycaster` — [src/core.rs](src/core.rs#L170)  
-`lutinrs_three::RaycastError` — [src/core.rs](src/core.rs#L160)
+`lutinrs_three::RayCameraFrame` — [src/core.rs](src/core.rs#L174)  
+`lutinrs_three::Raycaster` — [src/core.rs](src/core.rs#L176)  
+`lutinrs_three::RaycastError` — [src/core.rs](src/core.rs#L166)
 
 ## scene fog
 
