@@ -134,6 +134,7 @@ enum Op {
     Fetch3 { texture: u8, coordinate: [ArrayLayer; 3], mip: u32 },
     ArraySample { texture: u8, sampler: u8, uv: usize, layer: ArrayLayer, lod: Option<usize> },
     DepthSample { texture: u8, sampler: u8, uv: usize, reference: usize, level_zero: bool },
+    DepthValue { texture: u8, sampler: u8, uv: usize, level_zero: bool },
     Uniform(u8), MatrixTransform { matrix: u8, value: usize },
     PaletteTransform { matrix: u8, index: ArrayLayer, value: usize },
     PaletteLoad { binding: u8, index: ArrayLayer },
@@ -984,6 +985,24 @@ impl Graph {
         self.sample_depth_inner(texture, sampler, uv, reference, true)
     }
 
+    /// Sample a regular initialized depth view as a scalar, without comparison.
+    /// Implicit derivatives require the fragment stage.
+    pub fn sample_depth_value(&mut self, texture: DepthTexture2d, sampler: Sampler, uv: Expr<Float2>) -> Result<Expr<Float>, GpuError> {
+        self.sample_depth_value_inner(texture, sampler, uv, false)
+    }
+    /// Explicit base-level depth sample; may also be used in a vertex graph.
+    pub fn sample_depth_value_level_zero(&mut self, texture: DepthTexture2d, sampler: Sampler, uv: Expr<Float2>) -> Result<Expr<Float>, GpuError> {
+        self.sample_depth_value_inner(texture, sampler, uv, true)
+    }
+    fn sample_depth_value_inner(&mut self, texture: DepthTexture2d, sampler: Sampler, uv: Expr<Float2>, level_zero: bool) -> Result<Expr<Float>, GpuError> {
+        if texture.graph != self.id || sampler.graph != self.id
+            || self.bindings[usize::from(texture.binding)] != Some(BindingKind::DepthTexture2d)
+            || self.bindings[usize::from(sampler.binding)] != Some(BindingKind::Sampler) {
+            return Err(GpuError::InvalidDescriptor("foreign or incompatible raw depth/sampler binding"));
+        }
+        self.push(Op::DepthValue { texture: texture.binding, sampler: sampler.binding, uv: self.get(uv)?, level_zero })
+    }
+
     fn sample_depth_inner(&mut self, texture: DepthTexture2d, sampler: ComparisonSampler, uv: Expr<Float2>, reference: Expr<Float>, level_zero: bool) -> Result<Expr<Float>, GpuError> {
         if texture.graph != self.id || sampler.graph != self.id
             || self.bindings[usize::from(texture.binding)] != Some(BindingKind::DepthTexture2d)
@@ -1249,7 +1268,7 @@ impl Graph {
         if self.input_interpolation.iter().any(|mode| *mode != Interpolation::Perspective) {
             return Err(GpuError::InvalidDescriptor("vertex attributes cannot specify varying interpolation"));
         }
-        if self.nodes.iter().any(|node| matches!(node.op, Op::Sample { lod: None, .. } | Op::SampleGrad2d { .. } | Op::SampleBias2d { .. } | Op::ArraySample { lod: None, .. } | Op::DepthSample { .. })) {
+        if self.nodes.iter().any(|node| matches!(node.op, Op::Sample { lod: None, .. } | Op::SampleGrad2d { .. } | Op::SampleBias2d { .. } | Op::ArraySample { lod: None, .. } | Op::DepthSample { .. } | Op::DepthValue { level_zero: false, .. })) {
             return Err(GpuError::InvalidDescriptor("vertex shader sampling requires explicit level or bounded fetch"));
         }
         if self.nodes.iter().any(|node| matches!(node.op, Op::Derivative(..))) {
@@ -1496,6 +1515,11 @@ impl Graph {
                     let _ = write!(source, "t{texture}.sample(s{sampler}, n{uv}, ");
                     metal_bounded_uint(source, layer);
                     if let Some(lod) = lod { let _ = write!(source, ", level(n{lod})"); }
+                    source.push(')');
+                }
+                Op::DepthValue { texture, sampler, uv, level_zero } => {
+                    let _ = write!(source, "d{texture}.sample(s{sampler}, n{uv}");
+                    if level_zero { source.push_str(", level(0.0f)"); }
                     source.push(')');
                 }
                 Op::DepthSample { texture, sampler, uv, reference, level_zero } => {
@@ -2411,6 +2435,17 @@ impl Graph {
                     inst(&mut body, 86, &[sampled_type, combined, image, sample]);
                     if let Some(lod) = lod { inst(&mut body, 88, &[ty, value, combined, coordinate, 2, id(lod)]); }
                     else { inst(&mut body, 87, &[ty, value, combined, coordinate]); }
+                }
+                Op::DepthValue { texture, sampler, uv, level_zero } => {
+                    let image = alloc(); let sample = alloc(); let combined = alloc(); let texel = alloc();
+                    inst(&mut body, 61, &[depth_image_type, image, resource_vars[usize::from(texture)]]);
+                    inst(&mut body, 61, &[sampler_type, sample, resource_vars[usize::from(sampler)]]);
+                    inst(&mut body, 86, &[depth_sampled_type, combined, image, sample]);
+                    if level_zero {
+                        let zero = alloc(); inst(&mut globals, 43, &[1, zero, 0]);
+                        inst(&mut body, 88, &[4, texel, combined, id(uv), 2, zero]);
+                    } else { inst(&mut body, 87, &[4, texel, combined, id(uv)]); }
+                    inst(&mut body, 81, &[ty, value, texel, 0]);
                 }
                 Op::DepthSample { texture, sampler, uv, reference, level_zero } => {
                     let image = alloc();

@@ -59,13 +59,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut fragment = Graph::new()?;
     let map = fragment.depth_texture2d(0)?;
-    let sampler = fragment.comparison_sampler(1)?;
+    let raw = std::env::args().any(|arg| arg == "--raw-depth");
     let uv = fragment.constant::<Float2>(&[0.5,0.5])?;
     let reference = fragment.constant::<Float>(&[0.5])?;
-    let visible = if std::env::args().any(|arg| arg == "--level-zero") { fragment.sample_depth_level_zero(map, sampler, uv, reference)? }
-        else { fragment.sample_depth(map, sampler, uv, reference)? };
     let one = fragment.constant::<Float>(&[1.0])?;
-    let visible = fragment.sub(one, visible)?;
+    let visible = if raw {
+        let sampler = fragment.sampler(1)?;
+        let value = fragment.sample_depth_value_level_zero(map, sampler, uv)?;
+        let zero = fragment.constant::<Float>(&[0.0])?;
+        fragment.select(lutinrs_gpu::shader::ScalarComparison::Less, value, reference, one, zero)?
+    } else {
+        let sampler = fragment.comparison_sampler(1)?;
+        let comparison = if std::env::args().any(|arg| arg == "--level-zero") { fragment.sample_depth_level_zero(map, sampler, uv, reference)? }
+            else { fragment.sample_depth(map, sampler, uv, reference)? };
+        fragment.sub(one, comparison)?
+    };
     let green = fragment.constant::<Float3>(&[0.0,1.0,0.0])?;
     let rgb = fragment.scale(green, visible)?;
     let output = fragment.rgba(rgb, one)?;
@@ -75,7 +83,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         samples: 1, preserve_color: false, preserve_depth: false, topology: PrimitiveTopology::TriangleList,
         front_face: FrontFace::CounterClockwise, cull: CullMode::None })?;
     let view = device.create_texture_view(&depth, TextureViewDescriptor { base_mip: 0, mip_count: 1, aspect: TextureAspect::Depth })?;
-    let sampler = device.create_sampler(SamplerDescriptor { compare: Some(CompareFunction::Less), min_filter: FilterMode::Nearest, mag_filter: FilterMode::Nearest, mip_filter: FilterMode::Nearest, ..SamplerDescriptor::default() })?;
+    let sampler = device.create_sampler(SamplerDescriptor { compare: if raw { None } else { Some(CompareFunction::Less) }, min_filter: FilterMode::Nearest, mag_filter: FilterMode::Nearest, mip_filter: FilterMode::Nearest, ..SamplerDescriptor::default() })?;
     let bindings = [GraphBinding { binding: 0, resource: GraphBindingResource::Texture(&view) }, GraphBinding { binding: 1, resource: GraphBindingResource::Sampler(&sampler) }];
     let target = device.create_texture(TextureDescriptor::new(extent, TextureFormat::Rgba8Unorm, 1, 1, TextureUsage::RENDER_ATTACHMENT | TextureUsage::COPY_SOURCE)?)?;
     device.draw_graph(&pipeline, &target, 0, DrawRequest { bindings: &bindings, ..request }, [0.0,0.0,0.0,1.0])?;
