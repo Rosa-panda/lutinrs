@@ -547,3 +547,5 @@ RGBA8 SNORM also supports native typed storage-image map/zip and explicit format
 - `gather_depth_array_taps[_dynamic]` supplies four native comparison taps from a bounded selected layer of a depth-array view for portable symmetric reductions, with fixed or finite-clamped layer selection. Base level, fragment-only; native lane order not promised portable. Vulkan OpImageDrefGather and MSL gather_compare; no extended offsets or arbitrary access. New source without manual validation.
 
 - `copy_depth_texture_image_batch` batches 1–64 independent complete exact depth mip ↔ array-layer transfers in one native submission. The single-depth transfer APIs share this validation. No repeated subresource, partial depth write, CPU staging, stencil or aliasing. No manual test.
+
+- Local `depth_array` consumer uses two cleared exact depth32 maps, one native batched copy to 2D array, then samples each bounded dynamic layer through the typed graph and checks color. Supplied for local platform validation; not manually executed.
