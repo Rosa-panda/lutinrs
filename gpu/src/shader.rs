@@ -262,6 +262,7 @@ pub struct Varying {
 enum StageOutput<'a> {
     Fragment(usize),
     FragmentPair(usize, usize),
+    FragmentCutout(usize, usize),
     Vertex { position: usize, varyings: &'a [Varying], point_size_one: bool },
 }
 
@@ -577,6 +578,12 @@ impl Graph {
         Ok(FragmentShader { color_outputs: 1, spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
     }
 
+    /// Fragment alpha cutout: discard when output alpha is below a typed threshold.
+    pub fn fragment_cutout(&self, output: Expr<Float4>, threshold: Expr<Float>) -> Result<FragmentShader, GpuError> {
+        let stage = StageOutput::FragmentCutout(self.get(output)?, self.get(threshold)?);
+        Ok(FragmentShader { color_outputs: 1, spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
+    }
+
     /// Compile two independently typed color outputs at locations zero and one.
     pub fn fragment_pair(&self, first: Expr<Float4>, second: Expr<Float4>) -> Result<FragmentShader, GpuError> {
         let stage = StageOutput::FragmentPair(self.get(first)?, self.get(second)?);
@@ -650,7 +657,7 @@ impl Graph {
             source.push_str("};\n");
         }
         match output {
-            StageOutput::Fragment(_) => source.push_str("fragment float4 gpu_fragment("),
+            StageOutput::Fragment(_) | StageOutput::FragmentCutout(..) => source.push_str("fragment float4 gpu_fragment("),
             StageOutput::FragmentPair(..) => source.push_str("struct GpuColorPair { float4 first [[color(0)]]; float4 second [[color(1)]]; };\nfragment GpuColorPair gpu_fragment("),
             StageOutput::Vertex { varyings, point_size_one, .. } => {
                 source.push_str("struct GpuOutput {\n  float4 position [[position]];\n");
@@ -687,6 +694,7 @@ impl Graph {
         self.emit_metal_nodes(&mut source, false);
         match output {
             StageOutput::Fragment(index) => { let _ = writeln!(source, "  return n{index};\n}}"); }
+            StageOutput::FragmentCutout(index, threshold) => { let _ = writeln!(source, "  if (n{index}.a < n{threshold}) discard_fragment();\n  return n{index};\n}}"); }
             StageOutput::FragmentPair(first, second) => { let _ = writeln!(source, "  GpuColorPair output;\n  output.first = n{first};\n  output.second = n{second};\n  return output;\n}}"); }
             StageOutput::Vertex { position, varyings, point_size_one } => {
                 source.push_str("  GpuOutput output;\n");
@@ -965,6 +973,7 @@ impl Graph {
         let mut vertex_outputs = Vec::new();
         let pair_output = if matches!(output, StageOutput::FragmentPair(..)) { Some(alloc()) } else { None };
         let point_ids = if matches!(output, StageOutput::Vertex { point_size_one: true, .. }) { Some((alloc(), alloc(), alloc())) } else { None };
+        let cutout_ids = if matches!(output, StageOutput::FragmentCutout(..)) { Some((alloc(), alloc(), alloc(), alloc(), alloc())) } else { None };
         let mut resource_vars = [0u32; MAX_INPUTS];
 
         inst(&mut globals, 22, &[1, 32]);
@@ -1073,8 +1082,9 @@ impl Graph {
             }
         }
         match output {
-            StageOutput::Fragment(_) | StageOutput::FragmentPair(..) => {
+            StageOutput::Fragment(_) | StageOutput::FragmentPair(..) | StageOutput::FragmentCutout(..) => {
                 interface.push(OUT);
+                if let Some((boolean, _, _, _, _)) = cutout_ids { inst(&mut globals, 20, &[boolean]); }
                 inst(&mut annotations, 71, &[OUT, 30, 0]);
                 inst(&mut globals, 59, &[14, OUT, 3]);
                 if let Some(second) = pair_output {
@@ -1233,6 +1243,17 @@ impl Graph {
         words.extend(body);
         match output {
             StageOutput::Fragment(index) => inst(&mut words, 62, &[OUT, id(index)]),
+            StageOutput::FragmentCutout(index, threshold) => {
+                let (boolean, alpha, condition, discard, merge) = cutout_ids.expect("cutout IDs allocated");
+                inst(&mut words, 81, &[1, alpha, id(index), 3]); // alpha component
+                inst(&mut words, 184, &[boolean, condition, alpha, id(threshold)]); // FOrdLessThan
+                inst(&mut words, 247, &[merge, 0]); // SelectionMerge
+                inst(&mut words, 250, &[condition, discard, merge]);
+                inst(&mut words, 248, &[discard]);
+                inst(&mut words, 252, &[]); // Kill
+                inst(&mut words, 248, &[merge]);
+                inst(&mut words, 62, &[OUT, id(index)]);
+            }
             StageOutput::FragmentPair(first, second) => {
                 inst(&mut words, 62, &[OUT, id(first)]);
                 inst(&mut words, 62, &[pair_output.expect("pair output allocated"), id(second)]);

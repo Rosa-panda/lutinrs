@@ -323,3 +323,5 @@ The native two-color attachment baseline uses `fragment_pair`, `GraphRenderDescr
 Graph fixed-function blending includes constant color/alpha factors and finite normalized blend constants (Vulkan pipeline blend constants / Metal encoder blend color). Optional alpha-to-coverage is enabled only for multisampled color pipelines; single-sample requests are rejected.
 
 `Graph::vertex_points` emits a fixed 1.0 point-size builtin on SPIR-V and Metal. PointList pipelines require this typed stage; wide point size is deliberately not claimed without optional native features. Line/triangle interfaces remain unchanged.
+
+`Graph::fragment_cutout` adds typed scalar-threshold alpha discard, using SPIR-V structured selection/kill and Metal discard_fragment. This is a normal single-color fragment stage, not arbitrary branch injection; derivative nodes are computed before the discard.

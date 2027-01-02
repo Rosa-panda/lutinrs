@@ -26,7 +26,7 @@ fn main() -> io::Result<()> {
     let intensity = graph.clamp(intensity, zero, one).map_err(io::Error::other)?;
     let rgb = graph.scale(light, intensity).map_err(io::Error::other)?;
     let color = graph.rgba(rgb, one).map_err(io::Error::other)?;
-    let compiled = graph.fragment(color).map_err(io::Error::other)?;
+    let compiled = graph.fragment_cutout(color, zero).map_err(io::Error::other)?;
     let mut vertex = Graph::new().map_err(io::Error::other)?;
     let position = vertex.input::<Float4>(0).map_err(io::Error::other)?;
     let matrix = vertex.uniform_mat4(2).map_err(io::Error::other)?;
