@@ -448,8 +448,8 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | ellipse | `ellipse` — partial, compare signature and semantics |
 | absellipse | `absellipse` — partial, compare signature and semantics |
 | copy | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
-| toJSON | Pending exact equivalent or additional source review |
-| fromJSON | Pending exact equivalent or additional source review |
+| toJSON | `to_three_json` — supported r188 static 2D curve record subset |
+| fromJSON | `from_three_json` — bounded known 2D curves; caller UUID for Shape |
 
 ## Shape
 
@@ -461,8 +461,8 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | getPointsHoles | `get_points_holes` — bounded sample lists |
 | extractPoints | `extract_points` — typed ShapePoints |
 | copy | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
-| toJSON | Pending exact equivalent or additional source review |
-| fromJSON | Pending exact equivalent or additional source review |
+| toJSON | `to_three_json` — supported r188 static 2D curve record subset |
+| fromJSON | `from_three_json` — bounded known 2D curves; caller UUID for Shape |
 
 ## ShapePath
 

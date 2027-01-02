@@ -307,3 +307,7 @@ Additional base methods: LOD remove exact level distance retaining owned result/
 ### Curve and planar shape sampling (source-only)
 
 `ArcLengthTable` is a borrowed reusable cumulative-length snapshot, with explicit absolute-distance and normalized-length lookup, tangent and spaced samples. Stock curves cannot be mutated while borrowed; custom interior-mutating curves must explicitly rebuild their snapshot. `Path::set_from_points` / `from_points`, `Shape::from_points` / `get_points_holes` / `extract_points`, and `ShapePath::spline_thru` complete ordinary authoring helpers. Generic trait-object curve serialization and shape UUID records remain incomplete. No test/compiler execution for this stage.
+
+### Native planar path/shape record I/O (source-only)
+
+Path/Shape local JSON supports r188 LineCurve, QuadraticBezierCurve, CubicBezierCurve, SplineCurve, EllipseCurve and ArcCurve control-point records, explicit closure, caller-supplied shape UUID and nested holes. Upstream exact leaf definitions at pinned r188 `src/extras/curves/` and `src/extras/core/`. Unsupported custom curve kinds, disconnected contour segments, nondefault arcLengthDivisions, and invalid sizes are explicit errors. Native f32 endpoint tolerance and Shape UUID ownership differ; this is not generic CurvePath trait-object serialization, nor full ObjectLoader shape-table handling. No cloud build/test.

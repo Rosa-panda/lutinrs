@@ -2388,7 +2388,7 @@
       "rust_path": "lutinrs_three::ExtrudeGeometry",
       "category": "planar geometry and extrusion",
       "source_path": "src/shape.rs",
-      "source_line": 557,
+      "source_line": 680,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2398,7 +2398,7 @@
       "rust_path": "lutinrs_three::ExtrudeOptions",
       "category": "planar geometry and extrusion",
       "source_path": "src/shape.rs",
-      "source_line": 532,
+      "source_line": 655,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"

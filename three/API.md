@@ -269,8 +269,8 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 ## planar geometry and extrusion
 
 `lutinrs_three::ShapePoints` — [src/shape.rs](src/shape.rs#L268)  
-`lutinrs_three::ExtrudeGeometry` — [src/shape.rs](src/shape.rs#L557)  
-`lutinrs_three::ExtrudeOptions` — [src/shape.rs](src/shape.rs#L532)  
+`lutinrs_three::ExtrudeGeometry` — [src/shape.rs](src/shape.rs#L680)  
+`lutinrs_three::ExtrudeOptions` — [src/shape.rs](src/shape.rs#L655)  
 `lutinrs_three::Path` — [src/shape.rs](src/shape.rs#L27)  
 `lutinrs_three::Shape` — [src/shape.rs](src/shape.rs#L262)
 

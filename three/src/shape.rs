@@ -303,6 +303,129 @@ impl DerefMut for Shape {
     }
 }
 
+mod path_json {
+    //! Static local 2D curve records. Unsupported custom curves, discontinuous
+    //! subpaths, nondefault arc-length sampling and invalid metadata are errors.
+    use super::*;
+    use crate::{json::{self,Json},ThreeJsonError as E};
+    const MAX_RECORDS:usize=4096;
+    const MAX_BYTES:usize=4*1024*1024;
+    const META:&str=r#""metadata":{"version":4.7,"type":"Curve","generator":"Curve.toJSON"},"arcLengthDivisions":200"#;
+    fn required<'a>(v:&'a Json,k:&str)->Result<&'a Json,E>{v.get(k).ok_or(E::Invalid)}
+    fn kind(v:&Json)->Result<&str,E>{required(v,"type")?.string().map_err(|_|E::Invalid)}
+    fn number(v:&Json)->Result<f32,E>{let n=v.number().map_err(|_|E::Invalid)? as f32;if n.is_finite(){Ok(n)}else{Err(E::Invalid)}}
+    fn point(v:&Json)->Result<Vector2,E>{let v=v.array().map_err(|_|E::Invalid)?;if v.len()!=2{return Err(E::Invalid);}Ok(Vector2::new(number(&v[0])?,number(&v[1])?))}
+    fn p(v:Vector2)->Result<String,E>{if !v.is_finite(){return Err(E::Invalid);}Ok(format!("[{},{}]",v.x,v.y))}
+    fn record(kind:&str,body:&str)->String{format!("{{{META},\"type\":\"{kind}\"{body}}}")}
+    fn line(a:Vector2,b:Vector2)->Result<String,E>{Ok(record("LineCurve",&format!(",\"v1\":{},\"v2\":{}",p(a)?,p(b)?)))}
+    fn sample(e:&crate::EllipseCurve,t:f32)->Result<Vector2,E>{crate::Curve::get_point(e,t).map_err(|_|E::Invalid)}
+    fn check_divisions(j:&Json)->Result<(),E>{
+        if let Some(v)=j.get("arcLengthDivisions"){if v.uint().map_err(|_|E::Invalid)?!=200{return Err(E::UnsupportedFeature("nondefault curve arcLengthDivisions"));}}Ok(())
+    }
+    fn append_ellipse(out:&mut Vec<String>,current:&mut Vector2,explicit:bool,e:crate::EllipseCurve,is_arc:bool)->Result<(),E>{
+        let begin=sample(&e,0.0)?;let end=sample(&e,1.0)?;
+        if explicit&&*current!=begin{out.push(line(*current,begin)?);}
+        let body=format!(",\"aX\":{},\"aY\":{},\"xRadius\":{},\"yRadius\":{},\"aStartAngle\":{},\"aEndAngle\":{},\"aClockwise\":{},\"aRotation\":{}",e.center.x,e.center.y,e.x_radius,e.y_radius,e.start_angle,e.end_angle,e.clockwise,e.rotation);
+        out.push(record(if is_arc{"ArcCurve"}else{"EllipseCurve"},&body));*current=end;Ok(())
+    }
+    pub(super) fn encode(path:&Path,shape:Option<(&str,&[Path])>)->Result<String,E>{
+        if path.commands.len()>MAX_RECORDS{return Err(E::TooLarge);}
+        let mut current=path.start.unwrap_or_default();
+        let mut records=Vec::with_capacity(path.commands.len());let mut explicit=path.start.is_some();let mut bytes=0usize;let mut total_controls=0usize;
+        for c in &path.commands{
+            let previous_count=records.len();
+            match c{
+                Command::Line(b)=>{records.push(line(current,*b)?);current=*b;}
+                Command::Quadratic(a,b)=>{records.push(record("QuadraticBezierCurve",&format!(",\"v0\":{},\"v1\":{},\"v2\":{}",p(current)?,p(*a)?,p(*b)?)));current=*b;}
+                Command::Cubic(a,b,d)=>{records.push(record("CubicBezierCurve",&format!(",\"v0\":{},\"v1\":{},\"v2\":{},\"v3\":{}",p(current)?,p(*a)?,p(*b)?,p(*d)?)));current=*d;}
+                Command::Ellipse(e)=>append_ellipse(&mut records,&mut current,explicit,*e,false)?,
+                Command::Arc{center,radius,start,end,clockwise}=>{
+                    if *radius<=0.0{return Err(E::Invalid);}
+                    append_ellipse(&mut records,&mut current,explicit,crate::EllipseCurve::new(center.x,center.y,*radius,*radius,*start,*end,*clockwise,0.0),true)?;
+                }
+                Command::Spline(controls)=>{
+                    if controls.is_empty()||controls.len()>=MAX_RECORDS{return Err(E::TooLarge);}
+                    total_controls=total_controls.checked_add(controls.len()+1).filter(|&n|n<=65_536).ok_or(E::TooLarge)?;
+                    let points=std::iter::once(current).chain(controls.iter().copied()).map(p).collect::<Result<Vec<_>,_>>()?;
+                    records.push(record("SplineCurve",&format!(",\"points\":[{}]",points.join(","))));current=*controls.last().ok_or(E::Invalid)?;
+                }
+            }
+            for r in &records[previous_count..]{bytes=bytes.checked_add(r.len()+1).filter(|&n|n<=MAX_BYTES).ok_or(E::TooLarge)?;}
+            explicit=true;if records.len()>MAX_RECORDS{return Err(E::TooLarge);}
+        }
+        let extra=if let Some((uuid,holes))=shape{
+            if uuid.is_empty()||uuid.len()>4096||holes.len()>256{return Err(E::Invalid);}
+            let mut hs=Vec::new();let mut size=0usize;
+            for hole in holes{let j=encode(hole,None)?;size=size.checked_add(j.len()).filter(|&n|n<=MAX_BYTES).ok_or(E::TooLarge)?;hs.push(j);}
+            format!(",\"uuid\":{},\"holes\":[{}]",crate::three_json::quote(uuid),hs.join(","))
+        }else{String::new()};
+        let result=record(if shape.is_some(){"Shape"}else{"Path"},&format!(",\"autoClose\":false,\"curves\":[{}],\"currentPoint\":{}{}",records.join(","),p(current)?,extra));
+        if result.len()>MAX_BYTES{return Err(E::TooLarge);}
+        Ok(result)
+    }
+    fn connect(path:&mut Path,current:&mut Option<Vector2>,a:Vector2)->Result<(),E>{
+        if let Some(previous)=*current{if previous!=a{return Err(E::UnsupportedFeature("disconnected curves in one planar path"));}}else{path.move_to(a.x,a.y);*current=Some(a);}Ok(())
+    }
+    pub(super) fn decode(j:&Json,expected:&str)->Result<Path,E>{
+        if kind(j)?!=expected{return Err(E::Invalid);}check_divisions(j)?;
+        let records=required(j,"curves")?.array().map_err(|_|E::Invalid)?;
+        if records.len()>MAX_RECORDS{return Err(E::TooLarge);}
+        let mut path=Path::new();let mut current=None;
+        let mut total_controls=0usize;
+        for c in records{
+            check_divisions(c)?;let v=|key|point(required(c,key)?);let n=|key|number(required(c,key)?);
+            match kind(c)?{
+                "LineCurve"=>{let(a,b)=(v("v1")?,v("v2")?);connect(&mut path,&mut current,a)?;path.line_to(b.x,b.y);current=Some(b);}
+                "QuadraticBezierCurve"=>{let(a,b,d)=(v("v0")?,v("v1")?,v("v2")?);connect(&mut path,&mut current,a)?;path.quadratic_curve_to(b.x,b.y,d.x,d.y);current=Some(d);}
+                "CubicBezierCurve"=>{let(a,b,d,e)=(v("v0")?,v("v1")?,v("v2")?,v("v3")?);connect(&mut path,&mut current,a)?;path.bezier_curve_to(b.x,b.y,d.x,d.y,e.x,e.y);current=Some(e);}
+                "SplineCurve"=>{
+                    let pts=required(c,"points")?.array().map_err(|_|E::Invalid)?;
+                    if pts.len()<2||pts.len()>4096{return Err(E::Invalid);}
+                    total_controls=total_controls.checked_add(pts.len()).filter(|&n|n<=65_536).ok_or(E::TooLarge)?;
+                    let points=pts.iter().map(point).collect::<Result<Vec<_>,_>>()?;
+                    connect(&mut path,&mut current,points[0])?;path.spline_thru(&points[1..])?;current=points.last().copied();
+                }
+                "EllipseCurve"|"ArcCurve"=>{
+                    let clockwise=required(c,"aClockwise")?.boolean().map_err(|_|E::Invalid)?;
+                    let e=crate::EllipseCurve::new(n("aX")?,n("aY")?,n("xRadius")?,n("yRadius")?,n("aStartAngle")?,n("aEndAngle")?,clockwise,n("aRotation")?);
+                    let a=sample(&e,0.0)?;let b=sample(&e,1.0)?;connect(&mut path,&mut current,a)?;
+                    if kind(c)?=="ArcCurve"&&e.x_radius==e.y_radius&&e.rotation==0.0&&e.x_radius>0.0{path.absarc(e.center.x,e.center.y,e.x_radius,e.start_angle,e.end_angle,e.clockwise);}else{path.commands.push(Command::Ellipse(e));}current=Some(b);
+                }
+                _=>return Err(E::UnsupportedFeature("2D curve type in local Path record")),
+            }
+        }
+        let declared=point(required(j,"currentPoint")?)?;
+        if current.is_none(){path.move_to(declared.x,declared.y);}else{
+            // Three.js serialized doubles become native f32 before evaluation.
+            // A tiny endpoint rounding difference must not invent a new segment.
+            let actual=current.ok_or(E::Invalid)?;let scale=1.0f32.max(actual.x.abs()).max(actual.y.abs()).max(declared.x.abs()).max(declared.y.abs());
+            if actual.distance_to(declared)>scale*8.0*f32::EPSILON{return Err(E::Invalid);}
+        }
+        if j.get("autoClose").map(|v|v.boolean().map_err(|_|E::Invalid)).transpose()?.unwrap_or(false){path.close_path();}
+        Ok(path)
+    }
+    pub(super) fn parse(bytes:&[u8])->Result<Json,E>{if bytes.len()>MAX_BYTES{return Err(E::TooLarge);}json::parse(bytes).map_err(|_|E::Invalid)}
+}
+impl Path{
+    /// Static r188-compatible local curve record (bounded known 2D curve types).
+    pub fn to_three_json(&self)->Result<String,crate::ThreeJsonError>{path_json::encode(self,None)}
+    pub fn from_three_json(bytes:&[u8])->Result<Self,crate::ThreeJsonError>{let j=path_json::parse(bytes)?;path_json::decode(&j,"Path")}
+}
+impl Shape{
+    /// Caller supplies the stable UUID; native Shape has no implicit global UUID.
+    pub fn to_three_json(&self,uuid:&str)->Result<String,crate::ThreeJsonError>{path_json::encode(&self.contour,Some((uuid,&self.holes)))}
+    pub fn from_three_json(bytes:&[u8])->Result<(Self,String),crate::ThreeJsonError>{
+        use crate::ThreeJsonError as E;
+        let j=path_json::parse(bytes)?;let contour=path_json::decode(&j,"Shape")?;
+        let uuid=j.get("uuid").ok_or(E::Invalid)?.string().map_err(|_|E::Invalid)?;
+        if uuid.is_empty()||uuid.len()>4096{return Err(E::Invalid);}
+        let values=j.get("holes").ok_or(E::Invalid)?.array().map_err(|_|E::Invalid)?;
+        if values.len()>256{return Err(E::TooLarge);}
+        let holes=values.iter().map(|v|path_json::decode(v,"Path")).collect::<Result<Vec<_>,_>>()?;
+        Ok((Self{contour,holes},uuid.to_owned()))
+    }
+}
+
 fn area(points: &[Vector2]) -> f64 {
     points
         .iter()
