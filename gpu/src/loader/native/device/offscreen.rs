@@ -208,6 +208,17 @@ pub(super) fn allocate_texture<'a>(library: &Library, physical: Handle, device: 
     })
 }
 
+/// Check the exact attachment format/sample-count combination before pipeline creation.
+pub(super) fn require_attachment_samples(library: &Library, physical: Handle, format: TextureFormat, samples: u32) -> Result<(), GpuError> {
+    let query = direct_command!(library, c"vkGetPhysicalDeviceImageFormatProperties", "vkGetPhysicalDeviceImageFormatProperties", GetImageFormatProperties);
+    let mut props = ImageFormatProperties::default();
+    let usage = if format.is_depth() { 0x20 } else { 0x10 };
+    // SAFETY: owned physical device and writable native image format properties.
+    result(unsafe { query(physical, native_format(format), 1, 0, usage, 0, &mut props) })?;
+    if props.sample_counts & samples == 0 { return Err(GpuError::InvalidDescriptor("native attachment sample count unsupported")); }
+    Ok(())
+}
+
 fn allocate_image_config<'a>(library: &Library, physical: Handle, device: DeviceRef<'a>, params: ImageParameters) -> Result<ImageAllocation<'a>, GpuError> {
     let get_format = direct_command!(library, c"vkGetPhysicalDeviceImageFormatProperties", "vkGetPhysicalDeviceImageFormatProperties", GetImageFormatProperties);
     let create = direct_command!(library, c"vkCreateImage", "vkCreateImage", CreateImage);

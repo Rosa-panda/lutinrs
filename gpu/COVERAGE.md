@@ -27,4 +27,4 @@ backends separately. The general traits must not be presented as a usable
 persistent native adapter until resources, submission completion, format
 features and presentation are wired through the appropriate backend.
 
-Metal graph multisample color resolve implemented; Vulkan graph MSAA returns NotImplemented pending native support. Both share validated sample count and resolve destination contracts.
+Metal and Vulkan graph multisample color resolve implemented, with native format/sample support queries and validated resolve destination.

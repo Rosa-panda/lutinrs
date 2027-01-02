@@ -822,7 +822,6 @@ impl PersistentDevice {
     pub(crate) fn create_graph_pipeline(&self, descriptor: crate::render_plan::GraphRenderDescriptor<'_>,
         plan: &crate::render_plan::RenderPlan) -> Result<Rc<PersistentRenderPipeline>, GpuError> {
         self.0.active()?;
-        if plan.samples() != 1 { return Err(GpuError::NotImplemented(crate::Backend::Vulkan)); }
         let get_format = direct_command!(&self.0.library, c"vkGetPhysicalDeviceFormatProperties", "vkGetPhysicalDeviceFormatProperties", GetFormatProperties);
         let mut props = FormatProperties::default();
         // SAFETY: live physical device and writable exact Vulkan structure.
@@ -830,7 +829,9 @@ impl PersistentDevice {
         if props.optimal & 0x80 == 0 || (plan.color.blend.is_some() && props.optimal & 0x100 == 0) {
             return Err(GpuError::InvalidDescriptor("native color target lacks required attachment/blend features"));
         }
+        offscreen::require_attachment_samples(&self.0.library, self.0.physical, plan.color.format, plan.samples())?;
         if let Some(depth) = plan.depth() {
+            offscreen::require_attachment_samples(&self.0.library, self.0.physical, depth.format, plan.samples())?;
             unsafe { get_format(self.0.physical, offscreen::native_format(depth.format), &mut props) };
             if props.optimal & 0x200 == 0 { return Err(GpuError::InvalidDescriptor("native depth attachment format unsupported")); }
         }
@@ -859,7 +860,7 @@ impl PersistentDevice {
     pub(crate) fn draw_graph(&self, pipeline: &Rc<PersistentRenderPipeline>, _plan: &crate::render_plan::RenderPlan,
         draw: crate::render_plan::PreparedDraw<'_, PersistentTexture, PersistentBuffer, PersistentResource, PersistentResource>) -> Result<(), GpuError> {
         self.texture_owner(draw.target)?;
-        if draw.resolve.is_some() { return Err(GpuError::NotImplemented(crate::Backend::Vulkan)); }
+        if let Some((resolve, _)) = draw.resolve { self.texture_owner(resolve)?; }
         if let Some(depth) = &draw.depth {
             self.texture_owner(depth.texture)?;
             depth.texture.mip_index(depth.mip)?;
@@ -895,7 +896,14 @@ impl PersistentDevice {
         } else { None };
         let depth_transition = draw.depth.as_ref().map(|d| d.texture.transition(d.mip, DEPTH_ATTACHMENT)).transpose()?;
         let depth_handle = depth_view.as_ref().map(|v| v.handle()).transpose()?;
-        let framebuffer = Rc::new(offscreen::triangle::graph_framebuffer(library, self.0.reference(), render_pass, view.handle()?, depth_handle, draw.extent)?);
+        let resolve_view = if let Some((resolve, mip)) = draw.resolve {
+            Some(self.create_view(resolve, resolve.descriptor, TextureViewDescriptor {
+                base_mip: mip, mip_count: 1, aspect: TextureAspect::Color,
+            })?)
+        } else { None };
+        let resolve_transition = draw.resolve.map(|(texture, mip)| texture.transition(mip, COLOR_ATTACHMENT)).transpose()?;
+        let resolve_handle = resolve_view.as_ref().map(|view| view.handle()).transpose()?;
+        let framebuffer = Rc::new(offscreen::triangle::graph_framebuffer(library, self.0.reference(), render_pass, view.handle()?, depth_handle, resolve_handle, draw.extent)?);
         let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
         let session = CommandSession::begin(&self.0)?;
         if let Some(descriptors) = &descriptors {
@@ -914,6 +922,11 @@ impl PersistentDevice {
             unsafe { barrier(session.command, *stage, DEPTH_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1,
                 (depth_barrier as *const ImageBarrier).cast()) };
         }
+        if let Some((_, stage, resolve_barrier)) = &resolve_transition {
+            // SAFETY: owned matching single-sample resolve attachment.
+            unsafe { barrier(session.command, *stage, COLOR_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1,
+                (resolve_barrier as *const ImageBarrier).cast()) };
+        }
         offscreen::triangle::record_graph(library, session.command, offscreen::triangle::GraphDrawCommands {
             pipeline: pipeline_handle, render_pass, framebuffer: framebuffer.handle, layout,
             descriptor_set: descriptors.as_ref().map(|d| d.set), extent: draw.extent,
@@ -927,6 +940,8 @@ impl PersistentDevice {
             std::mem::forget(Rc::clone(&view));
             if let Some(depth) = &draw.depth { std::mem::forget(Rc::clone(depth.texture)); }
             if let Some(view) = &depth_view { std::mem::forget(Rc::clone(view)); }
+            if let Some((resolve, _)) = draw.resolve { std::mem::forget(Rc::clone(resolve)); }
+            if let Some(view) = &resolve_view { std::mem::forget(Rc::clone(view)); }
             for (buffer, _) in &draw.vertices { std::mem::forget(Rc::clone(buffer)); }
             if let Some((buffer, _, _)) = draw.index { std::mem::forget(Rc::clone(buffer)); }
             if let Some(descriptors) = &descriptors { std::mem::forget(Rc::clone(&descriptors.pool)); }
@@ -945,6 +960,9 @@ impl PersistentDevice {
         draw.target.set_layout(layout_index, if completed.is_ok() { COLOR_ATTACHMENT } else { UNKNOWN });
         if let (Some(depth), Some((index, _, _))) = (&draw.depth, &depth_transition) {
             depth.texture.set_layout(*index, if completed.is_ok() { DEPTH_ATTACHMENT } else { UNKNOWN });
+        }
+        if let (Some((resolve, _)), Some((index, _, _))) = (draw.resolve, &resolve_transition) {
+            resolve.set_layout(*index, if completed.is_ok() { COLOR_ATTACHMENT } else { UNKNOWN });
         }
         if let Some(descriptors) = descriptors {
             for sampled in descriptors.sampled { sampled.texture.set_layout(sampled.index, if completed.is_ok() { SHADER_READ } else { UNKNOWN }); }
@@ -1032,7 +1050,8 @@ impl PersistentDevice {
                 PreparedResource::Texture { texture, view, descriptor } => {
                     self.texture_owner(texture)?;
                     if !Rc::ptr_eq(&self.0, &view.context) || Rc::ptr_eq(texture, draw.target)
-                        || draw.depth.as_ref().is_some_and(|d| Rc::ptr_eq(texture, d.texture)) {
+                        || draw.depth.as_ref().is_some_and(|d| Rc::ptr_eq(texture, d.texture))
+                        || draw.resolve.is_some_and(|(resolve, _)| Rc::ptr_eq(texture, resolve)) {
                         return Err(GpuError::InvalidDescriptor("foreign Vulkan texture view or feedback loop"));
                     }
                     descriptor.validate(texture.descriptor)?;

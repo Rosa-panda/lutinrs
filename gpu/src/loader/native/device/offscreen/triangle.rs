@@ -315,19 +315,25 @@ pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
     use crate::api::{BlendFactor, BlendOperation, CullMode, FrontFace, PrimitiveTopology, VertexFormat, VertexStepMode};
     let format = super::native_format(plan.color.format);
     let attachment = AttachmentDescription {
-        flags: 0, format, samples: 1, load_op: 1, store_op: 0, stencil_load_op: 2, stencil_store_op: 1,
+        flags: 0, format, samples: plan.samples(), load_op: 1, store_op: i32::from(plan.samples() != 1), stencil_load_op: 2, stencil_store_op: 1,
         initial_layout: COLOR_LAYOUT, final_layout: COLOR_LAYOUT,
     };
     let mut attachments = vec![attachment];
     let depth = plan.depth().map(|d| {
         attachments.push(AttachmentDescription { flags: 0, format: super::native_format(d.format),
-            samples: 1, load_op: 1, store_op: 0, stencil_load_op: 2, stencil_store_op: 1,
+            samples: plan.samples(), load_op: 1, store_op: 0, stencil_load_op: 2, stencil_store_op: 1,
             initial_layout: 3, final_layout: 3 });
         AttachmentReference { attachment: 1, layout: 3 }
     });
+    let resolve = if plan.samples() != 1 {
+        let index = attachments.len() as u32;
+        attachments.push(AttachmentDescription { flags: 0, format, samples: 1, load_op: 2, store_op: 0,
+            stencil_load_op: 2, stencil_store_op: 1, initial_layout: COLOR_LAYOUT, final_layout: COLOR_LAYOUT });
+        Some(AttachmentReference { attachment: index, layout: COLOR_LAYOUT })
+    } else { None };
     let color = AttachmentReference { attachment: 0, layout: COLOR_LAYOUT };
     let subpass = SubpassDescription { flags: 0, bind_point: 0, input_count: 0, inputs: ptr::null(),
-        color_count: 1, colors: &color, resolves: ptr::null(), depth: depth.as_ref().map_or(ptr::null(), |v| v as *const AttachmentReference), preserve_count: 0, preserves: ptr::null() };
+        color_count: 1, colors: &color, resolves: resolve.as_ref().map_or(ptr::null(), |v| v as *const AttachmentReference), depth: depth.as_ref().map_or(ptr::null(), |v| v as *const AttachmentReference), preserve_count: 0, preserves: ptr::null() };
     let pass = RenderPassInfo {
         s_type: 38, next: ptr::null(), flags: 0, attachment_count: attachments.len() as u32, attachments: attachments.as_ptr(),
         subpass_count: 1, subpasses: &subpass, dependency_count: 0, dependencies: ptr::null(),
@@ -377,7 +383,7 @@ pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
         front_face: if plan.front_face() == FrontFace::Clockwise { 1 } else { 0 },
         depth_bias: 0, bias_constant: 0.0, bias_clamp: 0.0, bias_slope: 0.0, line_width: 1.0,
     };
-    let multisample = MultisampleState { s_type: 24, next: ptr::null(), flags: 0, samples: 1, sample_shading: 0,
+    let multisample = MultisampleState { s_type: 24, next: ptr::null(), flags: 0, samples: plan.samples(), sample_shading: 0,
         min_sample_shading: 0.0, sample_mask: ptr::null(), alpha_to_coverage: 0, alpha_to_one: 0 };
     let factor = |f| match f {
         BlendFactor::Zero => 0, BlendFactor::One => 1, BlendFactor::SrcColor => 2, BlendFactor::OneMinusSrcColor => 3,
@@ -429,9 +435,10 @@ pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
 }
 
 pub(in crate::loader::native::device) fn graph_framebuffer<'a>(library: &Library, device: DeviceRef<'a>,
-    pass: Resource, view: Resource, depth_view: Option<Resource>, extent: crate::Extent2d) -> Result<OwnedResource<'a>, GpuError> {
+    pass: Resource, view: Resource, depth_view: Option<Resource>, resolve_view: Option<Resource>, extent: crate::Extent2d) -> Result<OwnedResource<'a>, GpuError> {
     let mut attachments = vec![view];
     attachments.extend(depth_view);
+    attachments.extend(resolve_view);
     let info = FramebufferInfo { s_type: 37, next: ptr::null(), flags: 0,
         render_pass: pass, attachment_count: attachments.len() as u32, attachments: attachments.as_ptr(), width: extent.width(), height: extent.height(), layers: 1 };
     Ok(create!(library, device, info, FramebufferInfo, c"vkCreateFramebuffer", "vkCreateFramebuffer", c"vkDestroyFramebuffer", "vkDestroyFramebuffer"))
