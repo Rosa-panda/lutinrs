@@ -305,7 +305,16 @@ impl Sdf {
     /// strictly outside; closure is verified before returning. Features smaller
     /// than a cell may be missed. Exact arbitrary-mesh booleans are not implied.
     pub fn mesh(&self, bounds: Bounds, cells: [usize; 3]) -> Result<BufferGeometry, SdfError> {
-        mesh_field(self, bounds, cells)
+        mesh_field(self, bounds, cells,0)
+    }
+    /// Same regular-grid topology as `mesh`, with a bounded bracketed
+    /// refinement of each shared edge root. A tighter surface placement
+    /// does not add triangles or recover features missed by the grid.
+    /// Iterations must be 1..=12. The source budget counts edge evaluations
+    /// in addition to lattice samples. Undefined/degenerate results reject.
+    pub fn mesh_refined(&self,bounds:Bounds,cells:[usize;3],iterations:u8)->Result<BufferGeometry,SdfError>{
+        if !(1..=12).contains(&iterations){return Err(SdfError::InvalidParameter);}
+        mesh_field(self,bounds,cells,iterations)
     }
 }
 type D3=[f64;3];
@@ -369,6 +378,9 @@ struct Mesher<'a> {
     edges: HashMap<(usize, usize), u32>,
     geometry: BufferGeometry,
     gradients:Vec<Option<Vector3>>,
+    refinement:u8,
+    sample_cost:usize,
+    sample_work:usize,
 }
 impl Mesher<'_> {
     fn edge(&mut self, a: usize, b: usize) -> Result<u32, SdfError> {
@@ -379,7 +391,45 @@ impl Mesher<'_> {
         let (p, dp) = self.samples[key.0];
         let (q, dq) = self.samples[key.1];
         // f64 interpolation preserves precision around very small distances.
-        let t = (f64::from(dp) / (f64::from(dp) - f64::from(dq))) as f32;
+        let linear_t = (f64::from(dp) / (f64::from(dp) - f64::from(dq))) as f32;
+        let mut t=linear_t;
+        if self.refinement>0{
+            // Keep the old lattice-zero perturbation and avoid introducing
+            // coincident nodes by solving extremely close to a grid
+            // endpoint. Real roots on other shared edges are found only
+            // once, in canonical edge orientation.
+            let delta=q-p;let low=1e-4_f32;let high=1.0-low;
+            let iterations=self.refinement;
+            let mut sample_at=|r:f32|->Result<f64,SdfError>{
+                self.sample_work=self.sample_work.checked_add(self.sample_cost).ok_or(SdfError::TooLarge)?;
+                if self.sample_work>120_000_000{return Err(SdfError::TooLarge);}
+                let d=f64::from(self.field.sample(p+delta*r).distance);
+                if !d.is_finite(){return Err(SdfError::InvalidParameter);}Ok(d)
+            };
+            if linear_t>low&&linear_t<high{
+                let (mut lo,mut hi)=(low,high);let (mut dlo,mut dhi)=(sample_at(lo)?,sample_at(hi)?);
+                if dlo!=0.0&&dhi!=0.0&&dlo.is_sign_negative()!=dhi.is_sign_negative(){
+                    let mut best=t;let mut residual=sample_at(t)?.abs();
+                    // Safeguarded secant: use a midpoint if the secant
+                    // would shrink the enclosing interval insufficiently.
+                    // Never move outside the shared edge's bracket.
+                    for _ in 0..iterations{
+                        if residual==0.0{break;}
+                        let span=hi-lo;
+                        if span<=2.0*f32::EPSILON{break;}
+                        let frac=(dlo/(dlo-dhi)) as f32;
+                        let candidate=if (0.125..=0.875).contains(&frac){lo+span*frac}else{lo+span*0.5};
+                        let d=sample_at(candidate)?;
+                        if d.abs()<residual{best=candidate;residual=d.abs();}
+                        if d==0.0{break;}
+                        if d.is_sign_negative()==dlo.is_sign_negative(){lo=candidate;dlo=d;}else{hi=candidate;dhi=d;}
+                    }
+                    t=best;
+                }
+            }
+        }
+        self.sample_work=self.sample_work.checked_add(self.sample_cost).ok_or(SdfError::TooLarge)?;
+        if self.refinement>0&&self.sample_work>120_000_000{return Err(SdfError::TooLarge);}
         let point = p + (q - p) * t;
         let (sample,gradient)=self.field.differential(point);
         let c=sample.color;
@@ -456,7 +506,7 @@ impl Mesher<'_> {
         Ok(())
     }
 }
-fn mesh_field(field: &Sdf, bounds: Bounds, cells: [usize; 3]) -> Result<BufferGeometry, SdfError> {
+fn mesh_field(field: &Sdf, bounds: Bounds, cells: [usize; 3],refinement:u8) -> Result<BufferGeometry, SdfError> {
     let [nx, ny, nz] = cells;
     if cells.into_iter().any(|n| !(2..=192).contains(&n))
         || !bounds.min.is_finite()
@@ -469,9 +519,10 @@ fn mesh_field(field: &Sdf, bounds: Bounds, cells: [usize; 3]) -> Result<BufferGe
         return Err(SdfError::InvalidParameter);
     }
     let count = (nx + 1) * (ny + 1) * (nz + 1);
+    let sample_cost=field.sample_cost();
     if count > 1_000_000
         || count
-            .checked_mul(field.sample_cost())
+            .checked_mul(sample_cost)
             .is_none_or(|n| n > 30_000_000)
     {
         return Err(SdfError::TooLarge);
@@ -509,6 +560,7 @@ fn mesh_field(field: &Sdf, bounds: Bounds, cells: [usize; 3]) -> Result<BufferGe
         edges: HashMap::new(),
         geometry: BufferGeometry::new(),
         gradients:Vec::new(),
+        refinement,sample_cost,sample_work:count*sample_cost,
     };
     let index = |x, y, z| (z * (ny + 1) + y) * (nx + 1) + x;
     // The same body diagonal and face diagonals are used in every translated
