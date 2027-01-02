@@ -495,3 +495,5 @@ RGBA8 SNORM also supports native typed storage-image map/zip and explicit format
 - `NativeDevice::copy_depth_mip` copies a complete initialized Depth16Unorm/Depth32Float mip into a distinct, equal-format and equal-extent owned single-sample texture with explicit transfer usage. No stencil, multisample resolve, aspect reinterpretation or CPU readback. Vulkan copies the depth aspect with existing tracked transitions; Metal uses native equal-format texture blit and completion tracking. Actual new platform verification pending.
 
 - `copy_depth_mips(&[DepthCopy])` batches up to 64 independent complete depth-only mip copies in one native command submission and exact completion, with no repeated subresource in a batch. The single-copy wrapper uses the same full validation.
+
+- Local consumers: `depth_only --copy-depth` samples and renders the copied depth rather than the initial render target; `storage_image --packed` exercises two dependent native passes through R11G11B10 and back into RGBA32Float for exactly representable RGB. These are source examples for local execution, not claims of execution on new hardware.

@@ -21,8 +21,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let buffer = device.create_buffer(BufferDescriptor::new(bytes.len() as u64, BufferUsage::VERTEX | BufferUsage::COPY_DESTINATION)?)?;
     device.write_buffer(&buffer, 0, &bytes)?;
     let extent = Extent2d::new(8,8)?;
-    let depth = device.create_texture(TextureDescriptor::new(extent, TextureFormat::Depth32Float, 1, 1,
-        TextureUsage::RENDER_ATTACHMENT | TextureUsage::SAMPLED)?)?;
+    let copy_depth=std::env::args().any(|arg|arg=="--copy-depth");
+    let depth_usage=if copy_depth {TextureUsage::RENDER_ATTACHMENT|TextureUsage::SAMPLED|TextureUsage::COPY_SOURCE} else {TextureUsage::RENDER_ATTACHMENT|TextureUsage::SAMPLED};
+    let depth = device.create_texture(TextureDescriptor::new(extent, TextureFormat::Depth32Float, 1, 1,depth_usage)?)?;
     let vertex_buffers = [VertexBufferBinding { buffer: &buffer, offset: 0 }];
     let request = DrawRequest { vertex_buffers: &vertex_buffers, index: None, range: DrawRange { first: 0, count: 3 },
         instances: DrawRange { first: 0, count: 1 }, base_vertex: 0, stencil_reference: None, blend_constant: None, bindings: &[], depth: None, second_color: None, additional_colors: &[], resolve: None, viewport: None, scissor: None };
@@ -100,7 +101,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         color: ColorTargetState { format: TextureFormat::Rgba8Unorm, blend: None, write_mask: 0xf }, second_color: None, additional_colors: &[], blend_constant: [0.0; 4], alpha_to_coverage: false, depth: None, depth_bias: None, stencil: None,
         samples: 1, preserve_color: false, preserve_depth: false, topology: PrimitiveTopology::TriangleList,
         front_face: FrontFace::CounterClockwise, cull: CullMode::None })?;
-    let view = device.create_texture_view(&depth, TextureViewDescriptor { base_mip: 0, mip_count: 1, aspect: TextureAspect::Depth })?;
+    let copied=if copy_depth {
+        let copied=device.create_texture(TextureDescriptor::new(extent,TextureFormat::Depth32Float,1,1,TextureUsage::SAMPLED|TextureUsage::COPY_DESTINATION)?)?;
+        device.copy_depth_mip(&depth,0,&copied,0)?;Some(copied)
+    } else {None};
+    let view = device.create_texture_view(copied.as_ref().unwrap_or(&depth), TextureViewDescriptor { base_mip: 0, mip_count: 1, aspect: TextureAspect::Depth })?;
     let sampler = device.create_sampler(SamplerDescriptor { compare: if raw { None } else { Some(CompareFunction::Less) }, min_filter: FilterMode::Nearest, mag_filter: FilterMode::Nearest, mip_filter: FilterMode::Nearest, ..SamplerDescriptor::default() })?;
     let bindings = [GraphBinding { binding: 0, resource: GraphBindingResource::Texture(&view) }, GraphBinding { binding: 1, resource: GraphBindingResource::Sampler(&sampler) }];
     let target = device.create_texture(TextureDescriptor::new(extent, TextureFormat::Rgba8Unorm, 1, 1, TextureUsage::RENDER_ATTACHMENT | TextureUsage::COPY_SOURCE)?)?;

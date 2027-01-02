@@ -1,11 +1,31 @@
 //! Local graphics consumer: premultiply a tiny caller-owned RGBA8 image.
 use lutinrs_gpu::{Backend, Extent2d, TextureDescriptor, TextureFormat, TextureUsage};
 use lutinrs_gpu::native_device::{NativeDevice,NativeImageComputePass};
-use lutinrs_gpu::shader::{Float,Float4,Graph};
+use lutinrs_gpu::shader::{Float,Float3,Float4,Graph};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let backend = if cfg!(any(target_os = "macos", target_os = "ios")) { Backend::Metal } else { Backend::Vulkan };
     let device = NativeDevice::open(backend)?;
+    if std::env::args().any(|arg|arg=="--packed") {
+        let extent=Extent2d::new(9,7)?;let source_format=TextureFormat::Rgba32Float;let packed_format=TextureFormat::Rg11b10Float;
+        let source=device.create_texture(TextureDescriptor::new(extent,source_format,1,1,TextureUsage::STORAGE|TextureUsage::COPY_DESTINATION)?)?;
+        let packed=device.create_texture(TextureDescriptor::new(extent,packed_format,1,1,TextureUsage::STORAGE)?)?;
+        let destination=device.create_texture(TextureDescriptor::new(extent,source_format,1,1,TextureUsage::STORAGE|TextureUsage::COPY_SOURCE)?)?;
+        let source_value=[1.0f32,2.0,0.5,0.25];let input:Vec<_>=source_value.repeat(63).into_iter().flat_map(f32::to_ne_bytes).collect();
+        device.upload_texture(&source,0,&input)?;
+        let mut encode=Graph::new()?;let value=encode.input::<Float4>(0)?;let rgb=encode.xyz(value)?;
+        let encode=device.create_image_compute_pipeline(&encode.compute_image_channel_map(rgb,source_format,packed_format)?)?;
+        let mut decode=Graph::new()?;let rgb=decode.input::<Float3>(0)?;let alpha=decode.constant::<Float>(&[1.0])?;let value=decode.rgba(rgb,alpha)?;
+        let decode=device.create_image_compute_pipeline(&decode.compute_image_channel_map(value,packed_format,source_format)?)?;
+        device.execute_image_compute_passes(&[
+            NativeImageComputePass{pipeline:&encode,source:(&source,0),second:None,destination:(&packed,0)},
+            NativeImageComputePass{pipeline:&decode,source:(&packed,0),second:None,destination:(&destination,0)},
+        ])?;
+        let mut output=vec![0;input.len()];device.read_texture(&destination,0,&mut output)?;
+        let expected=[1.0f32,2.0,0.5,1.0];
+        assert!(output.as_chunks::<16>().0.iter().all(|pixel|pixel.as_chunks::<4>().0.iter().map(|word|f32::from_ne_bytes(*word)).zip(expected).all(|(actual,wanted)|(actual-wanted).abs()<1e-6)));
+        println!("{backend:?}: exact packed R11G11B10 ordinary HDR round-trip");return Ok(());
+    }
     if std::env::args().any(|arg|arg=="--channels") {
         let extent=Extent2d::new(9,7)?;let color_format=TextureFormat::Rgba8Unorm;let mask_format=TextureFormat::R8Unorm;
         let source=device.create_texture(TextureDescriptor::new(extent,color_format,1,1,TextureUsage::STORAGE|TextureUsage::COPY_DESTINATION)?)?;
