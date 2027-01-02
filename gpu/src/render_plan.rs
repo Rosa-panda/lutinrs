@@ -82,12 +82,12 @@ fn invalid(reason: &'static str) -> GpuError { GpuError::InvalidDescriptor(reaso
 fn attribute_kind(format: VertexFormat) -> (ValueKind, bool) {
     match format {
         VertexFormat::Float32 => (ValueKind::Scalar, false),
-        VertexFormat::Float32x2 => (ValueKind::Vec2, false),
+        VertexFormat::Float32x2 | VertexFormat::Float16x2 => (ValueKind::Vec2, false),
         VertexFormat::Float32x3 => (ValueKind::Vec3, false),
-        VertexFormat::Float32x4 | VertexFormat::Unorm8x4 | VertexFormat::Snorm8x4 => (ValueKind::Vec4, false),
+        VertexFormat::Float32x4 | VertexFormat::Float16x4 | VertexFormat::Unorm8x4 | VertexFormat::Snorm8x4 | VertexFormat::Unorm16x4 | VertexFormat::Snorm16x4 => (ValueKind::Vec4, false),
         VertexFormat::Uint32 => (ValueKind::Scalar, true),
         VertexFormat::Uint32x2 => (ValueKind::Vec2, true),
-        VertexFormat::Uint32x4 => (ValueKind::Vec4, true),
+        VertexFormat::Uint32x4 | VertexFormat::Uint8x4 | VertexFormat::Uint16x4 => (ValueKind::Vec4, true),
     }
 }
 

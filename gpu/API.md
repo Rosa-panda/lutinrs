@@ -192,3 +192,5 @@ The mat4 palette limit is 256 (16 KiB, Vulkan's guaranteed minimum maxUniformBuf
  See [Vulkan required limits](https://docs.vulkan.org/refpages/latest/refpages/source/Required_Limits.html) for the guaranteed uniform range.
 
 `clear_textures(&[ColorClear { texture, mip, color }])` clears up to 64 distinct initialized-or-new subresources after full owner/usage/finite-color validation, in a single native submission. Repeated subresource is rejected; each completed mip initialization is tracked. `clear_texture` uses the same implementation.
+
+Packed vertex attributes `Uint8x4`, `Uint16x4`, `Unorm16x4`, `Snorm16x4`, `Float16x2`, `Float16x4` use the native Vulkan/Metal vertex descriptors; unsigned input is widened to uint before explicit graph float conversion, and normalized/half attributes are fetched as float vectors. Existing Uint32 variants now have native vertex format mappings as well. Stride/offset are deliberately still four-byte aligned. Source contracts: [VkFormat](https://docs.vulkan.org/refpages/latest/refpages/source/VkFormat.html), [MTLVertexFormat](https://developer.apple.com/documentation/metal/mtlvertexformat). Local rendering checks pending.

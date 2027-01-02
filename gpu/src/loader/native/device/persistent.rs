@@ -1304,7 +1304,10 @@ impl PersistentDevice {
                 let format = match attribute.format {
                     VertexFormat::Float32 => 100, VertexFormat::Float32x2 => 103, VertexFormat::Float32x3 => 106,
                     VertexFormat::Float32x4 => 109, VertexFormat::Unorm8x4 => 37, VertexFormat::Snorm8x4 => 38,
-                    _ => return Err(GpuError::InvalidDescriptor("unsupported native graph vertex attribute")),
+                    VertexFormat::Uint32 => 98, VertexFormat::Uint32x2 => 101, VertexFormat::Uint32x4 => 107,
+                    VertexFormat::Uint8x4 => 41, VertexFormat::Uint16x4 => 95,
+                    VertexFormat::Unorm16x4 => 91, VertexFormat::Snorm16x4 => 92,
+                    VertexFormat::Float16x2 => 83, VertexFormat::Float16x4 => 97,
                 };
                 let mut props = FormatProperties::default();
                 unsafe { get_format(self.0.physical, format, &mut props) };

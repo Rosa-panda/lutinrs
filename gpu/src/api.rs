@@ -86,14 +86,15 @@ impl TextureViewDescriptor {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VertexFormat {
     Float32, Float32x2, Float32x3, Float32x4,
-    Uint32, Uint32x2, Uint32x4, Unorm8x4, Snorm8x4,
+    Uint32, Uint32x2, Uint32x4, Uint8x4, Uint16x4,
+    Unorm8x4, Snorm8x4, Unorm16x4, Snorm16x4, Float16x2, Float16x4,
 }
 
 impl VertexFormat {
     pub const fn bytes(self) -> u32 {
         match self {
-            Self::Float32 | Self::Uint32 | Self::Unorm8x4 | Self::Snorm8x4 => 4,
-            Self::Float32x2 | Self::Uint32x2 => 8,
+            Self::Float32 | Self::Uint32 | Self::Uint8x4 | Self::Unorm8x4 | Self::Snorm8x4 | Self::Float16x2 => 4,
+            Self::Float32x2 | Self::Uint32x2 | Self::Uint16x4 | Self::Unorm16x4 | Self::Snorm16x4 | Self::Float16x4 => 8,
             Self::Float32x3 => 12,
             Self::Float32x4 | Self::Uint32x4 => 16,
         }

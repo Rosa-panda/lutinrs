@@ -1058,7 +1058,10 @@ mod native {
                             VertexFormat::Float32 => 28, VertexFormat::Float32x2 => 29,
                             VertexFormat::Float32x3 => 30, VertexFormat::Float32x4 => 31,
                             VertexFormat::Unorm8x4 => 9, VertexFormat::Snorm8x4 => 12,
-                            _ => return Err(GpuError::InvalidDescriptor("unsupported native Metal graph vertex format")),
+                            VertexFormat::Uint32 => 36, VertexFormat::Uint32x2 => 37, VertexFormat::Uint32x4 => 39,
+                            VertexFormat::Uint8x4 => 3, VertexFormat::Uint16x4 => 15,
+                            VertexFormat::Unorm16x4 => 21, VertexFormat::Snorm16x4 => 24,
+                            VertexFormat::Float16x2 => 25, VertexFormat::Float16x4 => 27,
                         };
                         send!(native_attr.as_ptr(), c"setFormat:", (), usize => format);
                         send!(native_attr.as_ptr(), c"setOffset:", (), usize => attribute.offset as usize);
