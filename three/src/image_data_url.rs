@@ -3,7 +3,7 @@
 //! there are no browser canvas, file, URL resolution, or network operations.
 use crate::{
     encode_jpeg_gray8, encode_jpeg_rgb8, encode_jpeg_rgba8,
-    encode_png_rgba8_compressed, ImageUtils, JpegEncodeOptions, PixelFormat,
+    encode_png_rgba8_compressed, decode_png_texture, decode_jpeg_texture, ImportError, ImageUtils, JpegEncodeOptions, PixelFormat,
     TexelData, TextureError, TextureImage,
 };
 
@@ -25,6 +25,20 @@ impl Default for ImageDataUrlEncoding {
 }
 
 impl ImageUtils {
+    /// Decode only explicitly inline canonical base64 PNG/JPEG image data.
+    /// This method never resolves or fetches an external URL; native decoders
+    /// retain their own profile/size limits and raw sample semantics.
+    pub fn decode_data_url(uri:&str)->Result<TextureImage,TextureError>{
+        if uri.len()>MAX_DATA_URL{return Err(TextureError::TooLarge);}
+        let (prefix,png)=if uri.starts_with("data:image/png;base64,"){("data:image/png;base64,",true)}
+            else if uri.starts_with("data:image/jpeg;base64,"){("data:image/jpeg;base64,",false)}
+            else{return Err(TextureError::UnsupportedFeature("only inline PNG/JPEG data URL"));};
+        let bytes=crate::import::decode_embedded(uri,prefix).map_err(|e|match e{
+            ImportError::TooLarge=>TextureError::TooLarge,_=>TextureError::InvalidData,
+        })?;
+        if png{decode_png_texture(&bytes)}else{decode_jpeg_texture(&bytes)}
+    }
+
     /// Generate an inline image data URL from native 2D red(grayscale), RGB
     /// or RGBA U8 pixels. No implicit HDR quantization, color-space conversion,
     /// image orientation changes or JPEG alpha compositing.

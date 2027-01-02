@@ -1682,7 +1682,7 @@ fn decode_local_image(mime:&str,bytes:&[u8])->Result<crate::TextureImage,ImportE
         _=>Err(ImportError::UnsupportedFeature("non-PNG/JPEG embedded texture".into())),
     }
 }
-fn decode_embedded(uri:&str,prefix:&str)->Result<Vec<u8>,ImportError>{
+pub(crate) fn decode_embedded(uri:&str,prefix:&str)->Result<Vec<u8>,ImportError>{
     let text=uri.strip_prefix(prefix).ok_or_else(||ImportError::UnsupportedFeature("external resource URI".into()))?;
     if !text.len().is_multiple_of(4)||text.len()>MAX_BYTES/3*4+4{return Err(ImportError::TooLarge);}
     let mut out=Vec::with_capacity(text.len()/4*3);let chunks=text.as_bytes().chunks_exact(4);

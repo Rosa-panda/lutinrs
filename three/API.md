@@ -823,3 +823,5 @@ Multi-scene native import: `lutinrs_three::GltfSceneBundle`, `lutinrs_three::imp
 `lutinrs_three::FileResponseType`, `FileResponseLoader`, `LocalFileResponse`, `LocalJsonDocument`, `LocalJsonView`, `LocalJsonKind` — [src/local_file_response.rs](src/local_file_response.rs), strict local binary/text/JSON response data views.
 
 `lutinrs_three::GeometryAssetRecord` — [src/geometry_asset_record.rs](src/geometry_asset_record.rs), passive geometry record name/UUID/userData/authored sphere and finite legacy groups via BufferGeometryLoader::parse_asset_record; runtime bounds separately recomputed.
+
+Source::to_three_json_encoded and ImageUtils::decode_data_url support explicit native 2D/cube PNG/JPEG inline image records; Source::from_three_json accepts those plus existing typed raw arrays, no external URL resolution.

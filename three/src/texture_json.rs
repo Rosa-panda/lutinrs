@@ -1,7 +1,7 @@
 //! Bounded native static r188 TextureSource and Texture local records.
 //! Ref: pinned src/textures/{TextureSource,Texture}.js and src/constants.js.
 //! Never resolves URLs, platform resources, GPU state, or unsupported formats.
-use crate::{json::{self,Json},three_json::quote,ColorSpace,PixelFormat,Source,SourceData,TexelData,Texture,TextureFilter,TextureImage,TextureMapping,ThreeJsonError as E,Vector2,Wrapping};
+use crate::{json::{self,Json},three_json::quote,ColorSpace,ImageDataUrlEncoding,ImageUtils,PixelFormat,Source,SourceData,TexelData,Texture,TextureError,TextureFilter,TextureImage,TextureMapping,ThreeJsonError as E,Vector2,Wrapping};
 use std::{fmt::Write as _,sync::Arc};
 const MAX_SCALARS:usize=200_000;
 const MAX_BYTES:usize=8*1024*1024;
@@ -42,7 +42,87 @@ fn decode_image(j:&Json,format:PixelFormat,budget:&mut usize)->Result<TextureIma
     };
     TextureImage::new(w,h,1,format,data).map_err(|_|E::Invalid)
 }
+// Inline encoded images remain raw samples. Only add opaque alpha, remove
+// alpha if fully opaque, or extract Red from an actual grayscale image.
+const MAX_INLINE_DECODED_BYTES:usize=64*1024*1024;
+fn conform_components<T:Copy+PartialEq>(
+    values:Vec<T>,from:PixelFormat,to:PixelFormat,opaque:T,
+)->Result<Vec<T>,E>{
+    if from==to{return Ok(values);}
+    if !matches!(from,PixelFormat::Rgb|PixelFormat::Rgba)
+        ||!matches!(to,PixelFormat::Red|PixelFormat::Rgb|PixelFormat::Rgba){
+        return Err(E::UnsupportedFeature("inline image component layout"));
+    }
+    let src=from.channels();let dst=to.channels();
+    let count=values.len().checked_div(src).and_then(|n|n.checked_mul(dst)).ok_or(E::TooLarge)?;
+    let mut out=Vec::new();out.try_reserve_exact(count).map_err(|_|E::TooLarge)?;
+    for p in values.chunks_exact(src){
+        let alpha=if src==4{p[3]}else{opaque};
+        if dst<4&&alpha!=opaque{return Err(E::UnsupportedFeature("inline image has nonopaque alpha"));}
+        match to{
+            PixelFormat::Red=>{
+                if p[0]!=p[1]||p[0]!=p[2]{return Err(E::UnsupportedFeature("inline image is not grayscale"));}
+                out.push(p[0]);
+            }
+            PixelFormat::Rgb=>out.extend_from_slice(&p[..3]),
+            PixelFormat::Rgba=>out.extend_from_slice(&[p[0],p[1],p[2],alpha]),
+            _=>return Err(E::Invalid),
+        }
+    }
+    Ok(out)
+}
+fn texture_error(e:TextureError)->E{match e{
+    TextureError::TooLarge=>E::TooLarge,
+    TextureError::UnsupportedFeature(feature)=>E::UnsupportedFeature(feature),
+    _=>E::Invalid,
+}}
+fn decode_source_image(j:&Json,format:PixelFormat,raw_budget:&mut usize,decoded_budget:&mut usize)->Result<TextureImage,E>{
+    let image=if let Json::String(uri)=j{
+        let decoded=ImageUtils::decode_data_url(uri).map_err(texture_error)?;
+        let sample_bytes=match &decoded.data{TexelData::U8(_)=>1,TexelData::U16(_)=>2,TexelData::F32(_)=>return Err(E::UnsupportedFeature("floating inline image samples"))};
+        let output=(decoded.width as usize).checked_mul(decoded.height as usize)
+            .and_then(|v|v.checked_mul(format.channels())).and_then(|v|v.checked_mul(sample_bytes)).ok_or(E::TooLarge)?;
+        *decoded_budget=decoded_budget.checked_add(output).filter(|&n|n<=MAX_INLINE_DECODED_BYTES).ok_or(E::TooLarge)?;
+        let data=match decoded.data{
+            TexelData::U8(v)=>TexelData::U8(conform_components(v,decoded.format,format,255)?),
+            TexelData::U16(v)=>TexelData::U16(conform_components(v,decoded.format,format,65535)?),
+            TexelData::F32(_)=>return Err(E::UnsupportedFeature("floating inline image samples")),
+        };
+        TextureImage::new(decoded.width,decoded.height,1,format,data).map_err(texture_error)?
+    }else{
+        let image=decode_image(j,format,raw_budget)?;
+        let bytes=match &image.data{TexelData::U8(v)=>Some(v.len()),TexelData::U16(v)=>v.len().checked_mul(2),TexelData::F32(v)=>v.len().checked_mul(4)}.ok_or(E::TooLarge)?;
+        *decoded_budget=decoded_budget.checked_add(bytes).filter(|&n|n<=MAX_INLINE_DECODED_BYTES).ok_or(E::TooLarge)?;
+        image
+    };
+    Ok(image)
+}
 impl Source{
+    /// Explicit inline PNG/JPEG counterpart to r188 serializeImage for an
+    /// owned native 2D image or six cube faces. The ordinary raw-array JSON
+    /// method remains the default. JPEG is caller-chosen lossy encoding;
+    /// nonopaque alpha and non-U8 source require explicit prior conversion.
+    pub fn to_three_json_encoded(&self,uuid:&str,encoding:ImageDataUrlEncoding)->Result<String,E>{
+        id(uuid)?;let mut budget=0usize;
+        let mut encoded=|image:&TextureImage|->Result<String,E>{
+            let uri=ImageUtils::get_data_url(image,encoding).map_err(texture_error)?;
+            budget=budget.checked_add(uri.len()).and_then(|n|n.checked_add(2)).filter(|&n|n<=MAX_BYTES).ok_or(E::TooLarge)?;
+            Ok(quote(&uri))
+        };
+        let url=match &self.data{
+            SourceData::Image(image)=>encoded(image)?,
+            SourceData::Cube(faces)=>{
+                self.get_size().map_err(texture_error)?;
+                let values=faces.iter().map(&mut encoded).collect::<Result<Vec<_>,_>>()?;
+                format!("[{}]",values.join(","))
+            },
+            _=>return Err(E::UnsupportedFeature("inline native array/volume/compressed/external source")),
+        };
+        let result=format!("{{\"uuid\":{},\"url\":{}}}",quote(uuid),url);
+        if result.len()>MAX_BYTES{return Err(E::TooLarge);}
+        Ok(result)
+    }
+
     /// Static raw 2D image/cube record; format is carried by each Texture.
     pub fn to_three_json(&self,uuid:&str)->Result<String,E>{
         id(uuid)?;let mut budget=0usize;
@@ -55,13 +135,13 @@ impl Source{
     }
     pub fn from_three_json(bytes:&[u8],format:PixelFormat)->Result<(Self,String),E>{let j=parse(bytes)?;Self::from_three_json_value(&j,format)}
     pub(crate) fn from_three_json_value(j:&Json,format:PixelFormat)->Result<(Self,String),E>{
-        let uuid=string(j,"uuid")?;id(uuid)?;let url=field(j,"url")?;let mut budget=0usize;
+        let uuid=string(j,"uuid")?;id(uuid)?;let url=field(j,"url")?;let(mut raw_budget,mut decoded_budget)=(0usize,0usize);
         let data=if let Json::Array(faces)=url{
             if faces.len()!=6{return Err(E::Invalid);}
-            let images=faces.iter().map(|j|decode_image(j,format,&mut budget)).collect::<Result<Vec<_>,_>>()?;
+            let images=faces.iter().map(|j|decode_source_image(j,format,&mut raw_budget,&mut decoded_budget)).collect::<Result<Vec<_>,_>>()?;
             let faces:Box<[TextureImage;6]>=images.into_boxed_slice().try_into().map_err(|_|E::Invalid)?;
             SourceData::Cube(faces)
-        }else{SourceData::Image(decode_image(url,format,&mut budget)?)};
+        }else{SourceData::Image(decode_source_image(url,format,&mut raw_budget,&mut decoded_budget)?)};
         let source=Self::new(data);source.get_size().map_err(|_|E::Invalid)?;Ok((source,uuid.to_owned()))
     }
 }
