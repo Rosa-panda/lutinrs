@@ -539,8 +539,22 @@ pub(in crate::loader::native::device) fn record_graph(library: &Library, command
         if let Some((buffer, offset, format)) = draw.index {
             bind_index(command, buffer, offset, if format == crate::api::IndexFormat::Uint16 { 0 } else { 1 });
         }
-        let first = crate::native_device::DrawSpan { range: draw.range, instances: draw.instances, base_vertex: draw.base_vertex, stencil_reference: draw.stencil_reference };
+        let first = crate::native_device::DrawSpan { range: draw.range, instances: draw.instances, base_vertex: draw.base_vertex, stencil_reference: draw.stencil_reference, viewport: None, scissor: None };
+        let mut active_viewport = draw.viewport;
+        let mut active_scissor = draw.scissor;
         for span in std::iter::once(first).chain(draw.additional.iter().copied()) {
+            let next_viewport = span.viewport.unwrap_or(draw.viewport);
+            let next_scissor = span.scissor.unwrap_or(draw.scissor);
+            if next_viewport != active_viewport {
+                let native = Viewport { x: next_viewport.x, y: next_viewport.y, width: next_viewport.width, height: next_viewport.height, min_depth: next_viewport.min_depth, max_depth: next_viewport.max_depth };
+                set_viewport(command, 0, 1, &native);
+                active_viewport = next_viewport;
+            }
+            if next_scissor != active_scissor {
+                let native = Rect2d { x: next_scissor.x as i32, y: next_scissor.y as i32, width: next_scissor.extent.width(), height: next_scissor.extent.height() };
+                set_scissor(command, 0, 1, &native);
+                active_scissor = next_scissor;
+            }
             if let (Some(set), Some(reference)) = (set_stencil_reference, span.stencil_reference.or(draw.default_stencil_reference)) { set(command, 3, u32::from(reference)); }
             if draw.index.is_some() {
                 draw_indexed(command, span.range.count, span.instances.count, span.range.first, span.base_vertex, span.instances.first);

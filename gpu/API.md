@@ -148,3 +148,5 @@ Packed format references: [Metal RGB10A2](https://developer.apple.com/documentat
 Renderable/sampled `TextureFormat` additionally covers R8/RG8 UNORM, R16/RG16 float and R32/RG32/RGBA32 float, matching their native formats and byte sizes. Metal conservatively rejects 32-bit float linear mip generation/filtering (unfiltered and nearest operations remain possible); Vulkan queries native format features.
 
 `DrawRequest.stencil_reference` and `DrawSpan.stencil_reference` override the pipeline stencil reference per draw (None restores the pipeline default). Vulkan sets its dynamic stencil reference on both faces; Metal sets the encoder reference before the draw. The override is rejected without stencil state.
+
+Additional `DrawSpan` values can independently override viewport and scissor (None restores the initial request's area). All areas are prevalidated against the attachment extent, and both native backends emit state updates only when coordinates differ, retaining the single pass/submission.

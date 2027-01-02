@@ -162,8 +162,13 @@ pub struct ColorTarget<'a> { pub texture: &'a NativeTexture, pub mip: u32, pub c
 #[derive(Clone, Copy)]
 pub struct DepthTarget<'a> { pub texture: &'a NativeTexture, pub mip: u32, pub clear: f32, pub stencil_clear: u8 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DrawSpan { pub range: DrawRange, pub instances: DrawRange, pub base_vertex: i32, pub stencil_reference: Option<u8> }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DrawSpan {
+    pub range: DrawRange, pub instances: DrawRange, pub base_vertex: i32,
+    pub stencil_reference: Option<u8>,
+    /// Override this span's area; None restores the initial request area.
+    pub viewport: Option<crate::api::Viewport>, pub scissor: Option<crate::api::Scissor>,
+}
 
 #[derive(Clone, Copy)]
 pub struct DrawRequest<'a> {
@@ -1063,10 +1068,11 @@ impl NativeDevice {
             return Err(GpuError::InvalidDescriptor("stencil reference requires stencil pipeline"));
         }
         let extent = self.validate_draw(pipeline, target, mip, request, clear)?;
+        let (viewport, scissor) = crate::render_plan::validate_draw_area(extent, request.viewport, request.scissor)?;
         for span in additional {
             self.validate_geometry(pipeline, DrawRequest { range: span.range, instances: span.instances, base_vertex: span.base_vertex, ..request })?;
+            crate::render_plan::validate_draw_area(extent, span.viewport.or(Some(viewport)), span.scissor.or(Some(scissor)))?;
         }
-        let (viewport, scissor) = crate::render_plan::validate_draw_area(extent, request.viewport, request.scissor)?;
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
             let vertices = request.vertex_buffers.iter().map(|binding| (&binding.buffer.metal, binding.offset)).collect();

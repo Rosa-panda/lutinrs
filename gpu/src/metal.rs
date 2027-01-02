@@ -1223,8 +1223,22 @@ mod native {
                 PrimitiveTopology::PointList => 0, PrimitiveTopology::LineList => 1, PrimitiveTopology::LineStrip => 2,
                 PrimitiveTopology::TriangleList => 3, PrimitiveTopology::TriangleStrip => 4,
             };
-            let first = crate::native_device::DrawSpan { range: draw.range, instances: draw.instances, base_vertex: draw.base_vertex, stencil_reference: draw.stencil_reference };
+            let first = crate::native_device::DrawSpan { range: draw.range, instances: draw.instances, base_vertex: draw.base_vertex, stencil_reference: draw.stencil_reference, viewport: None, scissor: None };
+            let mut active_viewport = draw.viewport;
+            let mut active_scissor = draw.scissor;
             for span in std::iter::once(first).chain(draw.additional.iter().copied()) {
+                let next_viewport = span.viewport.unwrap_or(draw.viewport);
+                let next_scissor = span.scissor.unwrap_or(draw.scissor);
+                if next_viewport != active_viewport {
+                    let viewport = NativeViewport { x: f64::from(next_viewport.x), y: f64::from(next_viewport.y), width: f64::from(next_viewport.width), height: f64::from(next_viewport.height), near: f64::from(next_viewport.min_depth), far: f64::from(next_viewport.max_depth) };
+                    send!(encoder.as_ptr(), c"setViewport:", (), NativeViewport => viewport);
+                    active_viewport = next_viewport;
+                }
+                if next_scissor != active_scissor {
+                    let rect = NativeRect { x: next_scissor.x as usize, y: next_scissor.y as usize, width: next_scissor.extent.width() as usize, height: next_scissor.extent.height() as usize };
+                    send!(encoder.as_ptr(), c"setScissorRect:", (), NativeRect => rect);
+                    active_scissor = next_scissor;
+                }
                 if let Some(reference) = span.stencil_reference.or_else(|| plan.stencil().map(|state| state.reference)) {
                     send!(encoder.as_ptr(), c"setStencilReferenceValue:", (), u32 => u32::from(reference));
                 }
