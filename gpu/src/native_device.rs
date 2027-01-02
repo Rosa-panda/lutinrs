@@ -97,6 +97,15 @@ pub enum NativePipelineCacheStatus{Unsupported,NotCreated,Available,Unavailable}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BufferPlacement { #[default] HostVisible, DeviceLocal }
 
+/// Explicit host-visible allocation preference. Default preserves existing
+/// behavior; preferred caching is advisory on Vulkan and native cache mode
+/// is selected at creation on Metal.
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub enum HostBufferPreference{#[default]Default,PreferReadCached,PreferUpload}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum HostBufferCacheMode{VulkanCoherentCached,VulkanCoherentUncached,MetalDefaultCache,MetalWriteCombined,Unknown}
+pub struct HostBufferAllocation{pub buffer:NativeBuffer,pub cache_mode:HostBufferCacheMode}
+
 #[derive(Clone)]
 pub struct NativeBuffer {
     backend: Backend,
@@ -1169,6 +1178,26 @@ impl NativeDevice {
         { Ok(NativeBuffer { backend: self.backend, descriptor, placement: BufferPlacement::HostVisible, immutable_indices: None, vulkan: self.vulkan.create_buffer(descriptor)? }) }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { let _ = descriptor; Err(GpuError::NotImplemented(self.backend)) }
+    }
+
+    /// Create an ordinary zero-initialized host-visible graphics buffer with
+    /// explicit CPU usage preference and actual selected cache-mode report.
+    /// Coherent Vulkan memory remains mandatory; no noncoherent alias mapping.
+    pub fn create_host_buffer_with_preference(&self,descriptor:BufferDescriptor,preference:HostBufferPreference)->Result<HostBufferAllocation,GpuError>{
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        {
+            let (vulkan,flags)=self.vulkan.create_host_buffer_with_preference(descriptor,preference)?;
+            let cache_mode=if flags&0x8!=0{HostBufferCacheMode::VulkanCoherentCached}else{HostBufferCacheMode::VulkanCoherentUncached};
+            Ok(HostBufferAllocation{buffer:NativeBuffer{backend:self.backend,descriptor,placement:BufferPlacement::HostVisible,immutable_indices:None,vulkan},cache_mode})
+        }
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        {
+            let (metal,cache_mode)=self.metal.create_host_buffer_with_preference(descriptor,preference)?;
+            self.metal.initialize_buffer(&metal,descriptor.size())?;
+            Ok(HostBufferAllocation{buffer:NativeBuffer{backend:self.backend,descriptor,placement:BufferPlacement::HostVisible,immutable_indices:None,metal},cache_mode})
+        }
+        #[cfg(not(any(target_os="android",target_os="linux",target_os="windows",target_os="macos",target_os="ios")))]
+        {let _=(descriptor,preference);Err(GpuError::NotImplemented(self.backend))}
     }
 
     /// Device-local graphics storage, initialized to zero on the native GPU.

@@ -118,6 +118,7 @@ pub(super) struct BufferAllocation<'a> {
     // before freeing its backing memory.
     pub(super) buffer: OwnedResource<'a>,
     pub(super) memory: OwnedResource<'a>,
+    pub(super) memory_flags:u32,
     size: u64,
 }
 
@@ -153,6 +154,9 @@ fn choose_memory_type(properties: &MemoryProperties, bits: u32, size: u64) -> Re
 }
 
 fn choose_type(properties: &MemoryProperties, bits: u32, size: u64, required_flags: u32) -> Option<u32> {
+    choose_type_without(properties,bits,size,required_flags,0)
+}
+fn choose_type_without(properties:&MemoryProperties,bits:u32,size:u64,required_flags:u32,forbidden_flags:u32)->Option<u32>{
     if properties.memory_type_count > 32 || properties.memory_heap_count > 16 {
         return None;
     }
@@ -162,7 +166,7 @@ fn choose_type(properties: &MemoryProperties, bits: u32, size: u64, required_fla
         if ty.property_flags & !0xf != 0 { continue; } // avoid lazy, protected, and optional memory features
         if ty.heap_index >= properties.memory_heap_count { return None; }
         let heap = properties.memory_heaps[ty.heap_index as usize];
-        if ty.property_flags & required_flags == required_flags && heap.size >= size {
+        if ty.property_flags & required_flags == required_flags && ty.property_flags&forbidden_flags==0 && heap.size >= size {
             return Some(index);
         }
     }
@@ -178,12 +182,15 @@ pub(super) fn allocate_buffer_with_usage<'a>(library: &Library, physical: Handle
 }
 
 pub(super) fn allocate_buffer_with_limit<'a>(library: &Library, physical: Handle, device: DeviceRef<'a>, size: u64, usage: u32, limit: u64) -> Result<BufferAllocation<'a>, GpuError> {
-    allocate_buffer_config(library, physical, device, size, usage, limit, false)
+    allocate_buffer_config(library, physical, device, size, usage, limit, false,crate::native_device::HostBufferPreference::Default)
 }
 pub(super) fn allocate_device_buffer<'a>(library: &Library, physical: Handle, device: DeviceRef<'a>, size: u64, usage: u32) -> Result<BufferAllocation<'a>, GpuError> {
-    allocate_buffer_config(library, physical, device, size, usage, u64::MAX, true)
+    allocate_buffer_config(library, physical, device, size, usage, u64::MAX, true,crate::native_device::HostBufferPreference::Default)
 }
-fn allocate_buffer_config<'a>(library: &Library, physical: Handle, device: DeviceRef<'a>, size: u64, usage: u32, limit: u64, local: bool) -> Result<BufferAllocation<'a>, GpuError> {
+pub(super) fn allocate_host_buffer_preferred<'a>(library:&Library,physical:Handle,device:DeviceRef<'a>,size:u64,usage:u32,limit:u64,preference:crate::native_device::HostBufferPreference)->Result<BufferAllocation<'a>,GpuError>{
+    allocate_buffer_config(library,physical,device,size,usage,limit,false,preference)
+}
+fn allocate_buffer_config<'a>(library: &Library, physical: Handle, device: DeviceRef<'a>, size: u64, usage: u32, limit: u64, local: bool,preference:crate::native_device::HostBufferPreference) -> Result<BufferAllocation<'a>, GpuError> {
     let create = direct_command!(library, c"vkCreateBuffer", "vkCreateBuffer", CreateBuffer);
     let destroy = direct_command!(library, c"vkDestroyBuffer", "vkDestroyBuffer", DestroyResource);
     let requirements = direct_command!(library, c"vkGetBufferMemoryRequirements", "vkGetBufferMemoryRequirements", GetRequirements);
@@ -212,7 +219,15 @@ fn allocate_buffer_config<'a>(library: &Library, physical: Handle, device: Devic
     unsafe { memory_properties(physical, &mut properties) };
     let ty = if local {
         choose_type(&properties, required.memory_type_bits, required.size, 1).ok_or(GpuError::InvalidDescriptor("no compatible device-local buffer memory"))?
-    } else { choose_memory_type(&properties, required.memory_type_bits, required.size)? };
+    } else {
+        use crate::native_device::HostBufferPreference;
+        let preferred=match preference{
+            HostBufferPreference::Default=>None,
+            HostBufferPreference::PreferReadCached=>choose_type(&properties,required.memory_type_bits,required.size,HOST_VISIBLE_COHERENT|0x8),
+            HostBufferPreference::PreferUpload=>choose_type_without(&properties,required.memory_type_bits,required.size,HOST_VISIBLE_COHERENT,0x8),
+        };
+        match preferred{Some(index)=>index,None=>choose_memory_type(&properties,required.memory_type_bits,required.size)?}
+    };
     let allocation = MemoryAllocateInfo {
         s_type: 5, p_next: ptr::null(), allocation_size: required.size, memory_type_index: ty,
     };
@@ -224,7 +239,7 @@ fn allocate_buffer_config<'a>(library: &Library, physical: Handle, device: Devic
     // SAFETY: allocation meets selected buffer requirements; zero offset is
     // aligned, no external/dedicated extensions used, and binding is once-only.
     result(unsafe { bind(device.as_ptr(), buffer.handle, memory.handle, 0) })?;
-    Ok(BufferAllocation { buffer, memory, size })
+    Ok(BufferAllocation { buffer, memory, memory_flags:properties.memory_types[ty as usize].property_flags,size })
 }
 
 pub(super) fn map_buffer<'a, 'b>(library: &Library, allocation: &'a BufferAllocation<'b>, size: u64) -> Result<Mapping<'a, 'b>, GpuError> {

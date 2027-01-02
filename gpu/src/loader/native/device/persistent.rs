@@ -197,20 +197,23 @@ impl PersistentDevice {
     }
 
     pub(crate) fn create_buffer(&self, descriptor: BufferDescriptor) -> Result<Rc<PersistentBuffer>, GpuError> {
+        self.create_host_buffer_with_preference(descriptor,crate::native_device::HostBufferPreference::Default).map(|(buffer,_)|buffer)
+    }
+    pub(crate) fn create_host_buffer_with_preference(&self,descriptor:BufferDescriptor,preference:crate::native_device::HostBufferPreference)->Result<(Rc<PersistentBuffer>,u32),GpuError>{
         self.0.active()?;
         let size = usize::try_from(descriptor.size()).map_err(|_| GpuError::SizeOverflow)?;
         if size > isize::MAX as usize { return Err(GpuError::SizeOverflow); }
         let library = &self.0.library;
-        let allocation = buffer::allocate_buffer_with_limit(library, self.0.physical, self.0.reference(),
-            descriptor.size(), buffer_usage(descriptor.usage()), isize::MAX as u64)?;
+        let allocation = buffer::allocate_host_buffer_preferred(library,self.0.physical,self.0.reference(),descriptor.size(),buffer_usage(descriptor.usage()),isize::MAX as u64,preference)?;
+        let flags=allocation.memory_flags;
         let mapping = buffer::map_buffer(library, &allocation, descriptor.size())?;
         // SAFETY: fresh coherent host mapping, valid bounded extent, no GPU work.
         unsafe { ptr::write_bytes(mapping.ptr.as_ptr(), 0, size) };
         let (mapped, unmap) = mapping.into_raw();
         let buffer = allocation.buffer.into_raw();
         let memory = allocation.memory.into_raw();
-        Ok(Rc::new(PersistentBuffer { mapping: Some((mapped, unmap)), buffer: Some(buffer), memory: Some(memory),
-            size, context: Rc::clone(&self.0) }))
+        Ok((Rc::new(PersistentBuffer { mapping: Some((mapped, unmap)), buffer: Some(buffer), memory: Some(memory),
+            size, context: Rc::clone(&self.0) }),flags))
     }
 
     pub(crate) fn create_device_buffer(&self, descriptor: BufferDescriptor) -> Result<Rc<PersistentBuffer>, GpuError> {

@@ -550,6 +550,22 @@ mod native {
             new_buffer(&self.0.device, size).map(|object| self.own(object))
         }
 
+        pub(crate) fn create_host_buffer_with_preference(&self,descriptor:BufferDescriptor,preference:crate::native_device::HostBufferPreference)->Result<(Rc<PersistentResource>,crate::native_device::HostBufferCacheMode),GpuError>{
+            use crate::native_device::{HostBufferPreference as Preference,HostBufferCacheMode as Cache};
+            self.active()?;
+            let _pool=Pool::new()?;
+            let size=usize::try_from(descriptor.size()).map_err(|_|GpuError::SizeOverflow)?;
+            if size>isize::MAX as usize{return Err(GpuError::SizeOverflow);}
+            let options=if preference==Preference::PreferUpload{STORAGE_SHARED|1}else{STORAGE_SHARED};
+            let buffer=Owned::new(send!(self.0.device.ptr(),c"newBufferWithLength:options:",Object,usize=>size,usize=>options),"preferred host MTLBuffer")?;
+            // SAFETY: fixed documented native resource CPU cache mode selector.
+            let selector=unsafe{sel_registerName(c"cpuCacheMode".as_ptr())};
+            let mode=if send!(buffer.ptr(),c"respondsToSelector:",i8,Sel=>selector)==0{Cache::Unknown}else{
+                match send!(buffer.ptr(),c"cpuCacheMode",usize){0=>Cache::MetalDefaultCache,1=>Cache::MetalWriteCombined,_=>Cache::Unknown}
+            };
+            Ok((self.own(buffer),mode))
+        }
+
         pub(crate) fn create_device_buffer(&self, descriptor: BufferDescriptor) -> Result<Rc<PersistentResource>, GpuError> {
             self.active()?;
             let size = usize::try_from(descriptor.size()).map_err(|_| GpuError::SizeOverflow)?;
