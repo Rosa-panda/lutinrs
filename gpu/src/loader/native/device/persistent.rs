@@ -377,9 +377,11 @@ impl PersistentDevice {
 
     pub(crate) fn copy_shaped_images(&self, source: &Rc<ShapedImage>, destination: &Rc<ShapedImage>, copies: &[crate::native_device::ImageCopyRegion]) -> Result<(), GpuError> {
         self.0.active()?;
-        if !Rc::ptr_eq(&self.0, &source.context) || !Rc::ptr_eq(&self.0, &destination.context) || Rc::ptr_eq(source, destination) {
-            return Err(GpuError::InvalidDescriptor("foreign or aliased shaped image copy"));
+        if !Rc::ptr_eq(&self.0, &source.context) || !Rc::ptr_eq(&self.0, &destination.context) {
+            return Err(GpuError::InvalidDescriptor("foreign shaped image copy"));
         }
+        // Caller validates the entire batch: same-image source and destination
+        // subresource sets are disjoint, so their layouts and memory never overlap.
         let mut sources = Vec::new();
         let mut destinations = Vec::new();
         let mut regions = Vec::with_capacity(copies.len());

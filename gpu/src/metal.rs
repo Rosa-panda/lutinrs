@@ -677,7 +677,8 @@ mod native {
         pub(crate) fn copy_shaped_images(&self, source: &Rc<PersistentResource>, destination: &Rc<PersistentResource>,
             copies: &[crate::native_device::ImageCopyRegion]) -> Result<(), GpuError> {
             self.same(source)?; self.same(destination)?;
-            if Rc::ptr_eq(source, destination) { return Err(GpuError::InvalidDescriptor("aliased shaped image copy")); }
+            // Same texture is admitted only for the disjoint mip/layer sets
+            // validated by NativeDevice; overlapping Metal blits are forbidden.
             let origin = |region: crate::image::ImageRegion| Origin { x: region.origin.x as usize, y: region.origin.y as usize, z: region.origin.z as usize };
             let _pool = Pool::new()?;
             let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;

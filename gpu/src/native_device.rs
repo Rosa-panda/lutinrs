@@ -1523,17 +1523,19 @@ impl NativeDevice {
         self.copy_image_regions(source, destination, &[ImageCopyRegion { source: source_region, destination: destination_region }])
     }
 
-    /// Copy 1..64 independent matching regions between two owned images in one native submission.
-    /// A source or destination subresource cannot repeat within its image.
+    /// Copy 1..64 independent matching regions between owned images in one native submission.
+    /// For a same-image copy, source and destination mip/layer sets must be disjoint.
+    /// No source or destination subresource may repeat within its image.
     pub fn copy_image_regions(&self, source: &NativeImage, destination: &NativeImage, copies: &[ImageCopyRegion]) -> Result<(), GpuError> {
         use crate::image::{ImageShape, ImageUsage};
         self.require_backend(source.backend)?; self.require_backend(destination.backend)?;
         let shape_kind = |shape| match shape { ImageShape::D1 { .. } => 0, ImageShape::D2 { .. } | ImageShape::Cube { .. } => 1, ImageShape::D3(_) => 2 };
-        if copies.is_empty() || copies.len() > 64 || Rc::ptr_eq(&source.initialized, &destination.initialized)
+        let same_image=Rc::ptr_eq(&source.initialized,&destination.initialized);
+        if copies.is_empty() || copies.len() > 64
             || source.descriptor.format() != destination.descriptor.format()
             || shape_kind(source.descriptor.shape()) != shape_kind(destination.descriptor.shape())
             || !source.descriptor.usage().contains(ImageUsage::COPY_SOURCE) || !destination.descriptor.usage().contains(ImageUsage::COPY_DESTINATION) {
-            return Err(GpuError::InvalidDescriptor("image copy batch requires 1..64 regions, distinct resources and matching format/shape/usage"));
+            return Err(GpuError::InvalidDescriptor("image copy batch requires 1..64 regions, matching format/shape/usage"));
         }
         let mut sources = std::collections::BTreeSet::new();
         let mut destinations = std::collections::BTreeSet::new();
@@ -1556,6 +1558,7 @@ impl NativeDevice {
                 }
             }
         }
+        if same_image && !sources.is_disjoint(&destinations) {return Err(GpuError::InvalidDescriptor("same-image copy source and destination subresources overlap"));}
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         let result = self.metal.copy_shaped_images(&source.metal, &destination.metal, copies);
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
