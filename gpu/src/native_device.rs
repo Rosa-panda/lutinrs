@@ -198,6 +198,10 @@ pub struct NativeImageRegionComputePass<'a>{pub pass:NativeImageComputePass<'a>,
 pub struct ImageComputeMapping {pub source_origin:[u32;2],pub destination_origin:[u32;2],pub second_origin:Option<[u32;2]>,pub extent:crate::Extent2d}
 #[derive(Clone,Copy)]
 pub struct NativeImageMappedComputePass<'a>{pub pass:NativeImageComputePass<'a>,pub mapping:ImageComputeMapping}
+/// A selected app-owned 2D array layer or cube face per input/output.
+#[derive(Clone,Copy)]
+pub struct NativeShapedImageComputePass<'a>{pub pipeline:&'a NativeImageComputePipeline,pub source:(&'a NativeImage,u32,u32),pub second:Option<(&'a NativeImage,u32,u32)>,pub destination:(&'a NativeImage,u32,u32),pub mapping:Option<ImageComputeMapping>}
+struct ShapedStorageProxy<'a>{image:&'a NativeImage,mip:u32,layer:u32,index:usize,texture:NativeTexture}
 
 #[cfg(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows"))]
 pub(crate) struct PreparedImageComputePass<'a,P,T,B> {
@@ -977,6 +981,45 @@ impl NativeDevice {
         }}).collect();self.vulkan.dispatch_image_compute_passes(&native)}
         #[cfg(not(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows")))]
         {let _=(plans,bounds);Err(GpuError::NotImplemented(self.backend))}
+    }
+
+    fn shaped_storage_proxy<'a>(&self,proxies:&mut Vec<ShapedStorageProxy<'a>>,reference:(&'a NativeImage,u32,u32))->Result<usize,GpuError>{
+        use crate::image::{ImageShape,ImageUsage};let (image,mip,layer)=reference;
+        if let Some(index)=proxies.iter().position(|prior|Rc::ptr_eq(&prior.image.initialized,&image.initialized)&&prior.mip==mip&&prior.layer==layer){return Ok(index);}
+        self.require_backend(image.backend)?;let d=image.descriptor;
+        let format=d.format().color_texture_format().filter(|format|format.supports_graph_storage()).ok_or(GpuError::InvalidDescriptor("unsupported shaped storage format"))?;
+        if d.samples()!=1||!matches!(d.shape(),ImageShape::D2{..}|ImageShape::Cube{..})||!d.usage().contains(ImageUsage::STORAGE){return Err(GpuError::InvalidDescriptor("shaped compute requires typed single-sample owned 2D storage layer"));}
+        let index=d.subresource_index(mip,layer)?;let e=d.extent().mip(mip)?;let descriptor=TextureDescriptor::new(crate::Extent2d::new(e.width(),e.height())?,format,1,1,TextureUsage::STORAGE)?;
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        let texture=NativeTexture{backend:self.backend,descriptor,metal:self.metal.shaped_subresource_proxy(&image.metal,mip,layer,descriptor,image.initialized[index].get())?};
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        let texture=NativeTexture{backend:self.backend,descriptor,vulkan:self.vulkan.shaped_subresource_proxy(&image.vulkan,mip,layer,descriptor)?};
+        #[cfg(not(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows")))]
+        let texture={let _=descriptor;return Err(GpuError::NotImplemented(self.backend));};
+        let slot=proxies.len();proxies.push(ShapedStorageProxy{image,mip,layer,index,texture});Ok(slot)
+    }
+    /// Native typed storage transforms on selected shaped mip/layers, no copy.
+    /// Distinct subresources per pass; ordered passes may consume prior outputs.
+    pub fn execute_shaped_image_compute_passes(&self,passes:&[NativeShapedImageComputePass<'_>])->Result<(),GpuError>{
+        if passes.is_empty()||passes.len()>64{return Err(GpuError::InvalidDescriptor("shaped image compute requires 1..64 passes"));}
+        let mut proxies=Vec::with_capacity(passes.len()*3);let mut indices=Vec::with_capacity(passes.len());
+        for pass in passes{
+            let source=self.shaped_storage_proxy(&mut proxies,pass.source)?;let destination=self.shaped_storage_proxy(&mut proxies,pass.destination)?;let second=pass.second.map(|texture|self.shaped_storage_proxy(&mut proxies,texture)).transpose()?;
+            if source==destination||second.is_some_and(|second|second==source||second==destination){return Err(GpuError::InvalidDescriptor("shaped image compute requires distinct mip/layers within a pass"));}
+            indices.push((source,destination,second));
+        }
+        let mut native=Vec::with_capacity(passes.len());
+        for (pass,&(source,destination,second)) in passes.iter().zip(&indices){
+            let source=&proxies[source].texture;let destination=&proxies[destination].texture;let second=second.map(|slot|&proxies[slot].texture);
+            let region=if let Some(mapping)=pass.mapping{mapping}else{
+                let extent=source.descriptor.extent();if destination.descriptor.extent()!=extent||second.is_some_and(|s|s.descriptor.extent()!=extent){return Err(GpuError::InvalidDescriptor("whole shaped image compute requires matching extents"));}
+                ImageComputeMapping{source_origin:[0;2],destination_origin:[0;2],second_origin:second.map(|_|[0;2]),extent}
+            };
+            native.push(NativeImageMappedComputePass{pass:NativeImageComputePass{pipeline:pass.pipeline,source:(source,0),destination:(destination,0),second:second.map(|t|(t,0))},mapping:region});
+        }
+        let result=self.execute_image_compute_mapped_regions(&native);
+        if result.is_ok(){for (_,destination,_) in indices{let proxy=&proxies[destination];proxy.image.initialized[proxy.index].set(true);}}
+        else{for proxy in proxies{proxy.image.initialized[proxy.index].set(false);}}result
     }
 
     pub fn create_compute_pipeline(&self, shader: &crate::shader::ComputeMapShader) -> Result<NativeComputePipeline, GpuError> {
@@ -2164,9 +2207,9 @@ impl NativeDevice {
         if !matches!(d.shape(),ImageShape::D2{..}|ImageShape::Cube{..})||d.samples()!=1||!d.usage().contains(usage){return Err(GpuError::InvalidDescriptor("shaped render target needs exact single-sample attachment usage"));}
         let index=d.subresource_index(mip,layer)?;let extent=d.extent().mip(mip)?;let descriptor=TextureDescriptor::new(crate::Extent2d::new(extent.width(),extent.height())?,format,1,1,TextureUsage::RENDER_ATTACHMENT)?;
         #[cfg(any(target_os="macos",target_os="ios"))]
-        {Ok((NativeTexture{backend:self.backend,descriptor,metal:self.metal.shaped_attachment_proxy(&image.metal,mip,layer,descriptor,image.initialized[index].get())?},index))}
+        {Ok((NativeTexture{backend:self.backend,descriptor,metal:self.metal.shaped_subresource_proxy(&image.metal,mip,layer,descriptor,image.initialized[index].get())?},index))}
         #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
-        {Ok((NativeTexture{backend:self.backend,descriptor,vulkan:self.vulkan.shaped_attachment_proxy(&image.vulkan,mip,layer,descriptor)?},index))}
+        {Ok((NativeTexture{backend:self.backend,descriptor,vulkan:self.vulkan.shaped_subresource_proxy(&image.vulkan,mip,layer,descriptor)?},index))}
         #[cfg(not(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows")))]
         {let _=(index,descriptor);Err(GpuError::NotImplemented(self.backend))}
     }

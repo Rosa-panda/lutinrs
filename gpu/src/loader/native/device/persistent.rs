@@ -317,6 +317,7 @@ impl ShapedImage {
             TRANSFER_SRC => (TRANSFER_STAGE, TRANSFER_READ),
             DEPTH_ATTACHMENT=>(DEPTH_STAGE,DEPTH_ACCESS),
             COLOR_ATTACHMENT=>(COLOR_STAGE,COLOR_ACCESS),
+            GENERAL=>(COMPUTE_STAGE,COMPUTE_ACCESS),
             SHADER_READ => (SHADER_STAGE, SHADER_READ_ACCESS),
             _ => return Err(GpuError::InvalidDescriptor("uninitialized or unknown shaped image subresource")),
         };
@@ -733,7 +734,7 @@ fn compare(mode: CompareFunction) -> i32 {
 impl PersistentDevice {
     /// A short-lived private one-subresource render adapter retaining the
     /// shaped parent; never owns or frees the parent allocation itself.
-    pub(crate) fn shaped_attachment_proxy(&self,image:&Rc<ShapedImage>,mip:u32,layer:u32,descriptor:TextureDescriptor)->Result<Rc<PersistentTexture>,GpuError>{
+    pub(crate) fn shaped_subresource_proxy(&self,image:&Rc<ShapedImage>,mip:u32,layer:u32,descriptor:TextureDescriptor)->Result<Rc<PersistentTexture>,GpuError>{
         self.0.active()?;if !Rc::ptr_eq(&self.0,&image.context){return Err(GpuError::InvalidDescriptor("foreign shaped attachment"));}
         let index=image.descriptor.subresource_index(mip,layer)?;let mut layouts=[UNDEFINED;32];layouts[0]=image.layouts[index].get();
         Ok(Rc::new(PersistentTexture{image:None,shaped_attachment:Some(ShapedAttachmentAlias{image:Rc::clone(image),mip,layer,index}),memory:None,

@@ -550,6 +550,11 @@ mod native {
             use crate::image::{CompressionFamily, ImageFormat::*, ImageShape, ImageUsage};
             self.active()?;
             descriptor.validate_native_baseline()?;
+            if descriptor.usage().contains(ImageUsage::STORAGE){
+                let device=self.0.device.ptr();
+                if !metal_supports_family(device,1002)&&!metal_supports_family(device,2002){return Err(GpuError::NotImplemented(Backend::Metal));}
+                if matches!(descriptor.format(),Rgb10a2Unorm|Rg11b10Float)&&!metal_supports_family(device,1003)&&!metal_supports_family(device,2002){return Err(GpuError::NotImplemented(Backend::Metal));}
+            }
             if descriptor.format()==Depth16Unorm&&!metal_supports_family(self.0.device.ptr(),1002)&&!metal_supports_family(self.0.device.ptr(),2002){return Err(GpuError::NotImplemented(Backend::Metal));}
             // Metal BC1 is RGBA; do not reinterpret opaque RGB blocks. Plain RGB8
             // availability is not proven across the admitted Metal families.
@@ -611,7 +616,7 @@ mod native {
             send!(desc.ptr(), c"setStorageMode:", (), usize => STORAGE_PRIVATE);
             // No channel layout change is exposed. Apple does not require (and
             // advises against) PixelFormatView usage for linear/sRGB pairs.
-            let usage=(if descriptor.usage().contains(ImageUsage::SAMPLED){1}else{0}) | (if descriptor.usage().contains(ImageUsage::DEPTH_STENCIL_ATTACHMENT)||descriptor.usage().contains(ImageUsage::COLOR_ATTACHMENT){4}else{0});
+            let usage=(if descriptor.usage().contains(ImageUsage::STORAGE){3}else if descriptor.usage().contains(ImageUsage::SAMPLED){1}else{0}) | (if descriptor.usage().contains(ImageUsage::DEPTH_STENCIL_ATTACHMENT)||descriptor.usage().contains(ImageUsage::COLOR_ATTACHMENT){4}else{0});
             send!(desc.ptr(), c"setUsage:", (), usize => usage);
             Owned::new(send!(self.0.device.ptr(), c"newTextureWithDescriptor:", Object, Object => desc.ptr()),
                 "newTextureWithDescriptor shaped image").map(|object| self.own(object))
@@ -864,7 +869,7 @@ mod native {
             Owned::new(view, "native shaped image view").map(|object| self.own(object))
         }
 
-        pub(crate) fn shaped_attachment_proxy(&self,image:&Rc<PersistentResource>,mip:u32,layer:u32,descriptor:TextureDescriptor,initialized:bool)->Result<Rc<PersistentResource>,GpuError>{
+        pub(crate) fn shaped_subresource_proxy(&self,image:&Rc<PersistentResource>,mip:u32,layer:u32,descriptor:TextureDescriptor,initialized:bool)->Result<Rc<PersistentResource>,GpuError>{
             self.same(image)?;let _pool=Pool::new()?;
             let levels=Range{location:mip as usize,length:1};let slices=Range{location:layer as usize,length:1};
             let proxy=self.own(Owned::new(send!(image.ptr(),c"newTextureViewWithPixelFormat:textureType:levels:slices:",Object,usize=>format(descriptor.format()),usize=>2,Range=>levels,Range=>slices),"shaped attachment 2D view")?);
