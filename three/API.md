@@ -674,4 +674,4 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::EnvironmentShOptions` — [src/environment_sh.rs](src/environment_sh.rs#L9)
 - `lutinrs_three::EnvironmentShError` — [src/environment_sh.rs](src/environment_sh.rs#L17)
 - `lutinrs_three::EnvironmentShProjection` — [src/environment_sh.rs](src/environment_sh.rs#L23)
-- `lutinrs_three::project_environment_sh` — [src/environment_sh.rs](src/environment_sh.rs#L81)
+- `lutinrs_three::project_environment_sh` — [src/environment_sh.rs](src/environment_sh.rs#L86)

@@ -5353,7 +5353,7 @@
       "rust_path": "lutinrs_three::project_environment_sh",
       "category": "lighting",
       "source_path": "src/environment_sh.rs",
-      "source_line": 81,
+      "source_line": 86,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"

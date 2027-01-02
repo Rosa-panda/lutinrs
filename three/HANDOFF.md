@@ -145,3 +145,5 @@ All these are later source-only code stages. First run exact-head local formatti
 - Advanced CPU display tone curves: Cineon, ACESFilmic, AgX, Neutral, explicit custom callable. Validate gray steps, saturated HDR RGB and exposure against pinned r188 shader numeric reference; check displayed sRGB only once and legacy preview samples separately. AgX optional Look not implemented, GPU integration #185 remains gated.
 
 - `environment_sh.rs`: local compare constant environment (only l=0), axis-signed face lobes, solid-angle sum4π, rotations, equirectangular flip/orientation and HDR coefficient energy; `LightProbe::from_environment` returns authored independent probe (avoid adding twice atop same environment if not desired). No specular PMREM/renderer or cloud validation.
+
+- Analytic SH band rotation: compare `rotated(q).get_at(n)` with original at `q.conjugate().rotate(n)`, identity and quarter turns, and direct environment quadrature. Native approximation limited by stored f32/r188 rounded basis.

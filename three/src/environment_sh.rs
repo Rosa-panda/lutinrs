@@ -30,6 +30,11 @@ type D=[f64;3];
 fn cross(a:D,b:D)->D{[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]}
 fn unit(v:D)->D{let n=v[0].hypot(v[1]).hypot(v[2]);v.map(|x|x/n)}
 fn rotate(q:[f64;4],v:D)->D{let u=[q[0],q[1],q[2]];let t=cross(u,v).map(|x|2.0*x);let w=cross(u,t);std::array::from_fn(|i|v[i]+q[3]*t[i]+w[i])}
+fn normalized_rotation(rotation:Quaternion)->Result<[f64;4],MathError>{
+    let q=rotation.to_array().map(f64::from);
+    let len=q.iter().map(|v|v*v).sum::<f64>().sqrt();
+    if !len.is_finite()||len==0.0{return Err(MathError::InvalidParameter);}Ok(q.map(|v|v/len))
+}
 fn basis([x,y,z]:D)->[f64;9]{[0.282095,0.488603*y,0.488603*z,0.488603*x,1.092548*x*y,1.092548*y*z,0.315392*(3.0*z*z-1.0),1.092548*x*z,0.546274*(x*x-y*y)]}
 #[derive(Clone,Copy,Default)]
 struct Sum{value:f64,correction:f64}
@@ -80,8 +85,7 @@ fn cube_color(texture:&Texture,texel:[f32;4])->[f32;4]{
 /// Does not generate specular PMREM or read render targets.
 pub fn project_environment_sh(texture:&Texture,options:EnvironmentShOptions)->Result<EnvironmentShProjection,EnvironmentShError>{
     if options.max_texels==0||options.max_texels>8_388_608{return Err(EnvironmentShError::InvalidOptions);}
-    let q=options.rotation.to_array().map(f64::from);let len=q.iter().map(|x|x*x).sum::<f64>().sqrt();
-    if !len.is_finite()||len==0.0{return Err(EnvironmentShError::InvalidOptions);}let q=q.map(|x|x/len);
+    let q=normalized_rotation(options.rotation).map_err(|_|EnvironmentShError::InvalidOptions)?;
     let mut out=Accumulator::default();
     match (&texture.source.data,texture.mapping){
         (SourceData::Cube(faces),TextureMapping::CubeReflection|TextureMapping::CubeRefraction)=>{
@@ -128,5 +132,57 @@ impl LightProbe{
     pub fn from_environment(texture:&Texture,options:EnvironmentShOptions,intensity:f32)->Result<Self,EnvironmentShError>{
         if !intensity.is_finite()||intensity<0.0{return Err(EnvironmentShError::InvalidOptions);}
         Ok(Self::new(project_environment_sh(texture,options)?.coefficients,intensity))
+    }
+}
+
+impl SphericalHarmonics3{
+    /// Rotate order-2 real spherical harmonics as f'(world)=f(R^-1 world).
+    /// Uses analytic band transforms: l=0 scalar, l=1 vector, l=2 symmetric
+    /// traceless quadratic tensor. No sampling, texture access or mixing
+    /// across bands. Basis constants match the crate/r188 convention.
+    pub fn rotated(self,rotation:Quaternion)->Result<Self,MathError>{
+        if self.coefficients.iter().any(|v|!v.is_finite()){return Err(MathError::NonFinite);}
+        let q=normalized_rotation(rotation)?;
+        let r=[rotate(q,[1.0,0.0,0.0]),rotate(q,[0.0,1.0,0.0]),rotate(q,[0.0,0.0,1.0])]; // columns
+        let mut output=[[0.0f64;3];9];
+        const XY:f64=1.092548;const Z2:f64=0.315392;const X2Y2:f64=0.546274;
+        for channel in 0..3{
+            let c=self.coefficients.map(|v|f64::from(v.to_array()[channel]));
+            output[0][channel]=c[0];
+            let [x,y,z]=rotate(q,[c[3],c[1],c[2]]);
+            output[1][channel]=y;output[2][channel]=z;output[3][channel]=x;
+            // Q encodes n^T Q n for band two. Its trace vanishes because
+            // the constant in Y20 is -1 on the unit sphere.
+            let q2=[
+                [-Z2*c[6]+X2Y2*c[8],0.5*XY*c[4],0.5*XY*c[7]],
+                [0.5*XY*c[4],-Z2*c[6]-X2Y2*c[8],0.5*XY*c[5]],
+                [0.5*XY*c[7],0.5*XY*c[5],2.0*Z2*c[6]],
+            ];
+            let mut next:[[f64;3];3]=std::array::from_fn(|i|std::array::from_fn(|j|{
+                let mut value=0.0;
+                for a in 0..3{for b in 0..3{value+=r[a][i]*q2[a][b]*r[b][j];}}
+                value
+            }));
+            // Remove only numerical trace leakage instead of shifting the
+            // radiance constant term (bands remain independent).
+            let trace=(next[0][0]+next[1][1]+next[2][2])/3.0;
+            for (i,row) in next.iter_mut().enumerate(){row[i]-=trace;}
+            output[4][channel]=(next[0][1]+next[1][0])/XY;
+            output[5][channel]=(next[1][2]+next[2][1])/XY;
+            output[6][channel]=next[2][2]/(2.0*Z2);
+            output[7][channel]=(next[0][2]+next[2][0])/XY;
+            output[8][channel]=(next[0][0]-next[1][1])/(2.0*X2Y2);
+        }
+        let coefficients=output.map(|a|Vector3::new(a[0]as f32,a[1]as f32,a[2]as f32));
+        if coefficients.iter().any(|v|!v.is_finite()){return Err(MathError::NonFinite);}
+        Ok(Self{coefficients})
+    }
+    /// Mutating value-space rotation, keeps the original unchanged on error.
+    pub fn rotate(&mut self,rotation:Quaternion)->Result<&mut Self,MathError>{*self=self.rotated(rotation)?;Ok(self)}
+}
+impl EnvironmentShProjection{
+    /// Reorient a projected radiance probe without re-reading its texture.
+    pub fn rotated(self,rotation:Quaternion)->Result<Self,EnvironmentShError>{
+        Ok(Self{coefficients:self.coefficients.rotated(rotation)?,..self})
     }
 }
