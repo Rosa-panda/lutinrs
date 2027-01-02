@@ -266,3 +266,5 @@ Graph pipelines may preserve prior initialized color and/or depth contents for s
 Each graph draw may set a checked target-bounded viewport (including depth range) and scissor; omitted values cover the full target. Both native backends bind these dynamically.
 
 `NativeDevice::generate_mips` generates all admitted color mip levels from level zero using native Metal blit generation or Vulkan per-level linear blits. It requires initialized base content and sampled/transfer usage. Exact native filtering and rounding are backend-specific; initialized levels are tracked only after completion.
+
+`copy_texture` accepts two validated `ColorRegion` rectangles on distinct native 2D color textures with identical formats and matching copy usage. Partial destinations must already be initialized, preventing exposure of unwritten texels; a full destination write initializes its mip after native completion.

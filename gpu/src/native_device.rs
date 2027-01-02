@@ -114,6 +114,25 @@ pub struct DrawRequest<'a> {
     pub scissor: Option<crate::api::Scissor>,
 }
 
+/// A bounded rectangle of one single-sample 2D color mip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ColorRegion { pub mip: u32, pub x: u32, pub y: u32, pub extent: crate::Extent2d }
+
+impl ColorRegion {
+    pub fn validate(self, descriptor: TextureDescriptor) -> Result<bool, GpuError> {
+        if self.mip >= descriptor.mip_levels() || descriptor.samples() != 1 || descriptor.format().is_depth() {
+            return Err(GpuError::InvalidDescriptor("invalid color region mip/sample/format"));
+        }
+        let mip_extent = descriptor.extent().mip(self.mip)?;
+        let right = self.x.checked_add(self.extent.width()).ok_or(GpuError::SizeOverflow)?;
+        let bottom = self.y.checked_add(self.extent.height()).ok_or(GpuError::SizeOverflow)?;
+        if right > mip_extent.width() || bottom > mip_extent.height() || right > i32::MAX as u32 || bottom > i32::MAX as u32 {
+            return Err(GpuError::InvalidDescriptor("color region outside mip extent"));
+        }
+        Ok(self.x == 0 && self.y == 0 && self.extent == mip_extent)
+    }
+}
+
 impl NativeBuffer {
     pub const fn backend(&self) -> Backend { self.backend }
     pub const fn descriptor(&self) -> BufferDescriptor { self.descriptor }
@@ -317,6 +336,27 @@ impl NativeDevice {
         { self.vulkan.clear_texture(&texture.vulkan, mip, color) }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { Err(GpuError::NotImplemented(self.backend)) }
+    }
+
+    /// Copy matching color regions between distinct owned single-sample textures.
+    /// Partial writes require initialized destination contents.
+    pub fn copy_texture(&self, source: &NativeTexture, source_region: ColorRegion,
+        destination: &NativeTexture, destination_region: ColorRegion) -> Result<(), GpuError> {
+        self.require_backend(source.backend)?;
+        self.require_backend(destination.backend)?;
+        source_region.validate(source.descriptor)?;
+        let whole_destination = destination_region.validate(destination.descriptor)?;
+        if source.descriptor.format() != destination.descriptor.format() || source_region.extent != destination_region.extent
+            || !source.descriptor.usage().contains(TextureUsage::COPY_SOURCE)
+            || !destination.descriptor.usage().contains(TextureUsage::COPY_DESTINATION) {
+            return Err(GpuError::InvalidDescriptor("texture copy format, extent or usage mismatch"));
+        }
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        { self.metal.copy_texture(&source.metal, source_region, &destination.metal, destination_region, whole_destination) }
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        { self.vulkan.copy_texture(&source.vulkan, source_region, &destination.vulkan, destination_region, whole_destination) }
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
+        { let _ = whole_destination; Err(GpuError::NotImplemented(self.backend)) }
     }
 
     /// Generate the complete color mip chain from initialized level zero.
