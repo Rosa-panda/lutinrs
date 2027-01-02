@@ -572,6 +572,21 @@ pub enum ColorMipReduction{Minimum,Maximum,Average,NormalMapRgb,NormalMapRg}
 /// Explicit component-wise reduction in shader-visible color space.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum ColorSampleReduction{SampleZero,Minimum,Maximum,Average}
+ 
+/// Retained native graph pipeline for repeated exact-format, exact-extent
+/// programmable multisample resolves. Constructed by the owning device.
+pub struct NativeProgrammableResolve{
+    pipeline:NativeRenderPipeline,
+    format:crate::TextureFormat,
+    samples:u32,
+    extent:crate::Extent2d,
+}
+impl NativeProgrammableResolve{
+    pub fn format(&self)->crate::TextureFormat{self.format}
+    pub fn samples(&self)->u32{self.samples}
+    pub fn extent(&self)->crate::Extent2d{self.extent}
+}
+
 /// Small separable 1D kernel for native image filtering (e.g. blur/sharpen).
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum FilterAxis{Horizontal,Vertical}
@@ -2791,41 +2806,41 @@ impl NativeDevice {
     /// zero, component min/max or the arithmetic average. Unlike attachment
     /// resolve, the source must also have sampled usage.
     pub fn resolve_color_texture_programmable(&self,source:&NativeTexture,destination:&NativeTexture,destination_mip:u32,mode:ColorSampleReduction)->Result<(),GpuError>{
-        use crate::api::{ColorTargetState,CullMode,FrontFace,PrimitiveTopology,TextureAspect,TextureViewDescriptor};
+        self.validate_programmable_resolve_pair(source,destination,destination_mip)?;
+        let d=source.descriptor;
+        let program=self.create_color_resolve_program(d.format(),d.samples(),d.extent(),mode)?;
+        self.resolve_with_program(&program,source,destination,destination_mip)
+    }
+
+    /// Compile once and retain the native color per-sample resolve graph for
+    /// repeated attachments of exactly the same format, extent and sample count.
+    pub fn create_color_resolve_program(&self,format:crate::TextureFormat,samples:u32,extent:crate::Extent2d,mode:ColorSampleReduction)->Result<NativeProgrammableResolve,GpuError>{
+        use crate::api::{ColorTargetState,CullMode,FrontFace,PrimitiveTopology};
         use crate::shader::{Float4,Graph};
-        self.require_backend(source.backend)?;self.require_backend(destination.backend)?;
-        let src=source.descriptor;let dst=destination.descriptor;let extent=src.extent();
-        if src.format().is_depth()||!matches!(src.samples(),2|4|8)||dst.samples()!=1||src.format()!=dst.format()
-            ||!src.usage().contains(TextureUsage::SAMPLED|TextureUsage::RENDER_ATTACHMENT)
-            ||!dst.usage().contains(TextureUsage::RENDER_ATTACHMENT)
-            ||destination_mip>=dst.mip_levels()||extent!=dst.extent().mip(destination_mip)?
-            ||extent.width()>4096||extent.height()>4096{
-            return Err(GpuError::InvalidDescriptor("programmable color resolve requires equal-extent sampled MS color source and single sample attachment destination"));
+        if format.is_depth()||!matches!(samples,2|4|8)||extent.width()>4096||extent.height()>4096{
+            return Err(GpuError::InvalidDescriptor("invalid programmable color resolve format, extent or samples"));
         }
         let vertex=Self::depth_reduction_vertex()?;
         let mut graph=Graph::new()?;
-        let input=graph.multisample_color_texture2d(0,src.samples() as u8)?;
+        let input=graph.multisample_color_texture2d(0,samples as u8)?;
         let pos=graph.fragment_position()?;
         let x=graph.extract(pos,0)?;let y=graph.extract(pos,1)?;
-        let coordinates=[graph.floor(x)?,graph.floor(y)?];let extent=[extent.width(),extent.height()];
-        let mut value=graph.fetch_color_ms2d_dynamic(input,coordinates,extent,0)?;
+        let coordinates=[graph.floor(x)?,graph.floor(y)?];let extent_words=[extent.width(),extent.height()];
+        let mut value=graph.fetch_color_ms2d_dynamic(input,coordinates,extent_words,0)?;
         if mode!=ColorSampleReduction::SampleZero{
-            for sample in 1..src.samples() as u8{
-                let next=graph.fetch_color_ms2d_dynamic(input,coordinates,extent,sample)?;
+            for sample in 1..samples as u8{
+                let next=graph.fetch_color_ms2d_dynamic(input,coordinates,extent_words,sample)?;
                 value=match mode{ColorSampleReduction::Minimum=>graph.min(value,next)?,ColorSampleReduction::Maximum=>graph.max(value,next)?,ColorSampleReduction::Average=>graph.add(value,next)?,ColorSampleReduction::SampleZero=>value};
             }
             if mode==ColorSampleReduction::Average{
-                let reciprocal=graph.constant::<Float4>(&[1.0/src.samples() as f32;4])?;
+                let reciprocal=graph.constant::<Float4>(&[1.0/samples as f32;4])?;
                 value=graph.mul(value,reciprocal)?;
             }
         }
         let fragment=graph.fragment(value)?;
-        let pipeline=self.create_graph_pipeline(crate::render_plan::GraphRenderDescriptor{vertex:&vertex,fragment:&fragment,vertex_buffers:&[],color:ColorTargetState{format:src.format(),blend:None,write_mask:15},second_color:None,additional_colors:&[],blend_constant:[0.;4],alpha_to_coverage:false,depth:None,depth_bias:None,stencil:None,samples:1,preserve_color:false,preserve_depth:false,topology:PrimitiveTopology::TriangleList,front_face:FrontFace::CounterClockwise,cull:CullMode::None})?;
-        let view=self.create_texture_view(source,TextureViewDescriptor{base_mip:0,mip_count:1,aspect:TextureAspect::Color})?;
-        let bindings=[GraphBinding{binding:0,resource:GraphBindingResource::Texture(&view)}];
-        self.draw_graph(&pipeline,destination,destination_mip,DrawRequest{bindings:&bindings,..Self::depth_reduction_request()},[0.;4])
+        let pipeline=self.create_graph_pipeline(crate::render_plan::GraphRenderDescriptor{vertex:&vertex,fragment:&fragment,vertex_buffers:&[],color:ColorTargetState{format,blend:None,write_mask:15},second_color:None,additional_colors:&[],blend_constant:[0.;4],alpha_to_coverage:false,depth:None,depth_bias:None,stencil:None,samples:1,preserve_color:false,preserve_depth:false,topology:PrimitiveTopology::TriangleList,front_face:FrontFace::CounterClockwise,cull:CullMode::None})?;
+        Ok(NativeProgrammableResolve{pipeline,format,samples,extent})
     }
-
     /// Same shader resolve directly to an admitted native single-sample
     /// color image layer/cube face.
     pub fn resolve_color_image_layer_programmable(&self,source:&NativeTexture,image:&NativeImage,mip:u32,layer:u32,mode:ColorSampleReduction)->Result<(),GpuError>{
@@ -2881,40 +2896,72 @@ impl NativeDevice {
     /// texture by explicitly selecting sample zero or reducing all samples.
     /// This is a native depth-output draw, not a fixed-function resolve.
     pub fn resolve_depth_texture_programmable(&self,source:&NativeTexture,destination:&NativeTexture,destination_mip:u32,mode:DepthResolveMode)->Result<(),GpuError>{
-        use crate::api::{CompareFunction,CullMode,DepthState,FrontFace,PrimitiveTopology,TextureAspect,TextureViewDescriptor};
+        self.validate_programmable_resolve_pair(source,destination,destination_mip)?;
+        let d=source.descriptor;
+        let program=self.create_depth_resolve_program(d.format(),d.samples(),d.extent(),mode)?;
+        self.resolve_with_program(&program,source,destination,destination_mip)
+    }
+
+    /// Compile once and retain the native depth per-sample resolve graph for
+    /// repeated attachments of exactly the same format, extent and sample count.
+    pub fn create_depth_resolve_program(&self,format:crate::TextureFormat,samples:u32,extent:crate::Extent2d,mode:DepthResolveMode)->Result<NativeProgrammableResolve,GpuError>{
+        use crate::api::{CompareFunction,CullMode,DepthState,FrontFace,PrimitiveTopology};
         use crate::shader::Graph;
-        self.require_backend(source.backend)?;
-        self.require_backend(destination.backend)?;
-        let src=source.descriptor;
-        let dst=destination.descriptor;
-        let extent=src.extent();
-        if !matches!(src.format(),crate::TextureFormat::Depth16Unorm|crate::TextureFormat::Depth32Float)
-            ||!matches!(src.samples(),2|4|8)||dst.samples()!=1||src.format()!=dst.format()
-            ||!src.usage().contains(TextureUsage::SAMPLED|TextureUsage::RENDER_ATTACHMENT)
-            ||!dst.usage().contains(TextureUsage::RENDER_ATTACHMENT)
-            ||destination_mip>=dst.mip_levels()||extent!=dst.extent().mip(destination_mip)?
-            ||extent.width()>4096||extent.height()>4096{
-            return Err(GpuError::InvalidDescriptor("programmable depth resolve requires equal-extent pure depth sampled MS source and single sample attachment destination"));
+        if !matches!(format,crate::TextureFormat::Depth16Unorm|crate::TextureFormat::Depth32Float)||!matches!(samples,2|4|8)||extent.width()>4096||extent.height()>4096{
+            return Err(GpuError::InvalidDescriptor("invalid programmable depth resolve format, extent or samples"));
         }
         let vertex=Self::depth_reduction_vertex()?;
         let mut graph=Graph::new()?;
-        let input=graph.multisample_depth_texture2d(0,src.samples() as u8)?;
+        let input=graph.multisample_depth_texture2d(0,samples as u8)?;
         let pos=graph.fragment_position()?;
         let x=graph.extract(pos,0)?;let y=graph.extract(pos,1)?;
         let coordinates=[graph.floor(x)?,graph.floor(y)?];
-        let extent=[extent.width(),extent.height()];
-        let mut value=graph.fetch_depth_ms2d_dynamic(input,coordinates,extent,0)?;
+        let extent_words=[extent.width(),extent.height()];
+        let mut value=graph.fetch_depth_ms2d_dynamic(input,coordinates,extent_words,0)?;
         if mode!=DepthResolveMode::SampleZero{
-            for sample in 1..src.samples() as u8{
-                let next=graph.fetch_depth_ms2d_dynamic(input,coordinates,extent,sample)?;
+            for sample in 1..samples as u8{
+                let next=graph.fetch_depth_ms2d_dynamic(input,coordinates,extent_words,sample)?;
                 value=match mode{DepthResolveMode::Minimum=>graph.min(value,next)?,DepthResolveMode::Maximum=>graph.max(value,next)?,DepthResolveMode::SampleZero=>value};
             }
         }
         let fragment=graph.depth_output(value,None)?;
-        let pipeline=self.create_depth_output_graph_pipeline(crate::render_plan::GraphDepthDescriptor{vertex:&vertex,vertex_buffers:&[],depth:DepthState{format:src.format(),write:true,compare:CompareFunction::Always},depth_bias:None,stencil:None,preserve_depth:false,topology:PrimitiveTopology::TriangleList,front_face:FrontFace::CounterClockwise,cull:CullMode::None},&fragment)?;
-        let view=self.create_texture_view(source,TextureViewDescriptor{base_mip:0,mip_count:1,aspect:TextureAspect::Depth})?;
+        let pipeline=self.create_depth_output_graph_pipeline(crate::render_plan::GraphDepthDescriptor{vertex:&vertex,vertex_buffers:&[],depth:DepthState{format,write:true,compare:CompareFunction::Always},depth_bias:None,stencil:None,preserve_depth:false,topology:PrimitiveTopology::TriangleList,front_face:FrontFace::CounterClockwise,cull:CullMode::None},&fragment)?;
+        Ok(NativeProgrammableResolve{pipeline,format,samples,extent})
+    }
+    fn validate_programmable_resolve_pair(&self,source:&NativeTexture,destination:&NativeTexture,destination_mip:u32)->Result<(),GpuError>{
+        self.require_backend(source.backend)?;
+        self.require_backend(destination.backend)?;
+        let src=source.descriptor;let dst=destination.descriptor;let extent=src.extent();
+        if !matches!(src.samples(),2|4|8)||dst.samples()!=1||src.format()!=dst.format()
+            ||!src.usage().contains(TextureUsage::SAMPLED|TextureUsage::RENDER_ATTACHMENT)
+            ||!dst.usage().contains(TextureUsage::RENDER_ATTACHMENT)
+            ||destination_mip>=dst.mip_levels()||extent!=dst.extent().mip(destination_mip)?
+            ||extent.width()>4096||extent.height()>4096{
+            return Err(GpuError::InvalidDescriptor("programmable resolve requires equal-extent exact-format sampled MS source and single sample attachment destination"));
+        }
+        Ok(())
+    }
+
+    /// Reuse a retained native resolve pipeline. The source is checked for
+    /// initialization/ownership by the ordinary graph binding path; sample
+    /// and shape metadata cannot differ from compiled intent.
+    pub fn resolve_with_program(&self,program:&NativeProgrammableResolve,source:&NativeTexture,destination:&NativeTexture,destination_mip:u32)->Result<(),GpuError>{
+        use crate::api::{TextureAspect,TextureViewDescriptor};
+        self.require_backend(program.pipeline.backend)?;
+        self.validate_programmable_resolve_pair(source,destination,destination_mip)?;
+        let src=source.descriptor;
+        if src.format()!=program.format||src.samples()!=program.samples||src.extent()!=program.extent{
+            return Err(GpuError::InvalidDescriptor("resolve program resource mismatch"));
+        }
+        let depth=program.format.is_depth();
+        let view=self.create_texture_view(source,TextureViewDescriptor{base_mip:0,mip_count:1,aspect:if depth{TextureAspect::Depth}else{TextureAspect::Color}})?;
         let bindings=[GraphBinding{binding:0,resource:GraphBindingResource::Texture(&view)}];
-        self.draw_depth_graph(&pipeline,DepthTarget{texture:destination,mip:destination_mip,clear:1.,stencil_clear:0},DrawRequest{bindings:&bindings,..Self::depth_reduction_request()},&[])
+        let request=DrawRequest{bindings:&bindings,..Self::depth_reduction_request()};
+        if depth{
+            self.draw_depth_graph(&program.pipeline,DepthTarget{texture:destination,mip:destination_mip,clear:1.,stencil_clear:0},request,&[])
+        }else{
+            self.draw_graph(&program.pipeline,destination,destination_mip,request,[0.;4])
+        }
     }
 
     /// Programmable pure-depth per-sample resolve to a selected native single

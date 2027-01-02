@@ -677,3 +677,5 @@ Native graph `multisample_color_texture2d` / `multisample_depth_texture2d` bindi
 - `Graph::texture_extent_color_ms2d` / `texture_extent_depth_ms2d`: native MSAA two-dimensional extent query without mip operand (SPIR-V OpImageQuerySize; MSL get_width/get_height). Sample count is explicit in typed resource declarations. No MSAA mip chain or driver guarantee.
 
 - `Graph::fetch_color_ms2d_indexed` / `fetch_depth_ms2d_indexed`: bounded dynamic sample index driven by the typed texture count, same ordinary owned source restrictions as fixed-sample reads. NaN/inf/negative behavior follows existing bounded graph index contract; no unbounded sampling or arbitrary shader code.
+
+- `NativeProgrammableResolve`, `create_depth_resolve_program`, `create_color_resolve_program`, `resolve_with_program`: retained native shader pipeline for repeated full-extent per-sample resolve. Exact format/sample count/extent and native graph ownership validated for each call. Convenience one-shot resolve methods delegate; keep a program for recurring use instead of recompiling each frame.
