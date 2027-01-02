@@ -1613,6 +1613,26 @@ impl NativeDevice {
         self.copy_image_regions(source, destination, &[ImageCopyRegion { source: source_region, destination: destination_region }])
     }
 
+    /// Copy a rendered depth-only 2D mip into a selected shadow-map array layer.
+    pub fn copy_depth_texture_to_image(&self,texture:&NativeTexture,texture_mip:u32,image:&NativeImage,image_mip:u32,layer:u32)->Result<(),GpuError>{self.copy_depth_texture_image(texture,texture_mip,image,image_mip,layer,true)}
+    pub fn copy_depth_image_to_texture(&self,image:&NativeImage,image_mip:u32,layer:u32,texture:&NativeTexture,texture_mip:u32)->Result<(),GpuError>{self.copy_depth_texture_image(texture,texture_mip,image,image_mip,layer,false)}
+    fn copy_depth_texture_image(&self,texture:&NativeTexture,texture_mip:u32,image:&NativeImage,image_mip:u32,layer:u32,to_image:bool)->Result<(),GpuError>{
+        use crate::image::{ImageShape,ImageUsage};self.require_backend(texture.backend)?;self.require_backend(image.backend)?;
+        let tex=texture.descriptor;let img=image.descriptor;
+        if !matches!(img.shape(),ImageShape::D2{..})||img.format().depth_texture_format()!=Some(tex.format())||tex.samples()!=1||texture_mip>=tex.mip_levels()||image_mip>=img.mips(){return Err(GpuError::InvalidDescriptor("depth texture/array requires exact single-sample depth formats"));}
+        let tex_usage=if to_image{TextureUsage::COPY_SOURCE}else{TextureUsage::COPY_DESTINATION};let img_usage=if to_image{ImageUsage::COPY_DESTINATION}else{ImageUsage::COPY_SOURCE};
+        if !tex.usage().contains(tex_usage)||!img.usage().contains(img_usage){return Err(GpuError::InvalidDescriptor("depth texture/array copy usage missing"));}
+        let index=img.subresource_index(image_mip,layer)?;let extent=tex.extent().mip(texture_mip)?;let other=img.extent().mip(image_mip)?;
+        if extent.width()!=other.width()||extent.height()!=other.height()||!to_image&&!image.initialized[index].get(){return Err(GpuError::InvalidDescriptor("depth texture/array copy requires equal extents and initialized source"));}
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        let result=self.metal.copy_texture_shaped_batch(&[PreparedTextureImageCopy{texture:&texture.metal,texture_mip,image:&image.metal,image_mip,layer,extent,to_image,texture_origin:[0;2],image_origin:[0;2],full_texture:true}]);
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        let result=self.vulkan.copy_texture_shaped_batch(&[PreparedTextureImageCopy{texture:&texture.vulkan,texture_mip,image:&image.vulkan,image_mip,layer,extent,to_image,texture_origin:[0;2],image_origin:[0;2],full_texture:true}]);
+        #[cfg(not(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows")))]
+        let result=Err(GpuError::NotImplemented(self.backend));
+        if to_image||result.is_err(){image.initialized[index].set(result.is_ok());}result
+    }
+
     /// Transfer a complete rendered/processed 2D color mip into an exact-format
     /// array layer or cube face, directly on the GPU with no host staging.
     pub fn copy_texture_to_image(&self,texture:&NativeTexture,texture_mip:u32,image:&NativeImage,image_mip:u32,layer:u32)->Result<(),GpuError>{
@@ -1722,6 +1742,7 @@ impl NativeDevice {
     /// Generate all layer/face mip chains (including full 3D volumes) from
     /// initialized base levels. Exact filtering/rounding is backend-specific.
     pub fn generate_image_mips(&self, image: &NativeImage) -> Result<(), GpuError> {
+        if image.descriptor.format().has_depth(){return Err(GpuError::InvalidDescriptor("depth image mip generation is not implemented"));}
         use crate::image::ImageUsage;
         self.require_backend(image.backend)?;
         let descriptor = image.descriptor;
@@ -1889,13 +1910,13 @@ impl NativeDevice {
                     let same=attachments.iter().any(|(texture,mip)|same_native_texture(&view.texture,texture)&&view.descriptor.contains_mip(*mip));
                     if same { return Err(GpuError::InvalidDescriptor("graph sampling from the attached mip is unsupported")); }
                 }
-                (BindingKind::ColorTexture1d | BindingKind::ColorTexture1dArray | BindingKind::ColorTexture2d | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::ColorTexture2dArray | BindingKind::ColorTextureCubeArray, GraphBindingResource::ShapedTexture(view)) => {
+                (BindingKind::ColorTexture1d | BindingKind::ColorTexture1dArray | BindingKind::ColorTexture2d | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::ColorTexture2dArray | BindingKind::ColorTextureCubeArray | BindingKind::DepthTexture2d, GraphBindingResource::ShapedTexture(view)) => {
                     use crate::image::{ViewDimension, ImageUsage, ImageAspect};
                     self.require_backend(view.image.backend)?;
                     let dimension = match expected.shader.kind { BindingKind::ColorTexture1d => ViewDimension::D1, BindingKind::ColorTexture1dArray => ViewDimension::D1Array, BindingKind::ColorTexture3d => ViewDimension::D3,
-                        BindingKind::ColorTexture2d => ViewDimension::D2, BindingKind::ColorTextureCube => ViewDimension::Cube, BindingKind::ColorTextureCubeArray => ViewDimension::CubeArray, _ => ViewDimension::D2Array };
+                        BindingKind::ColorTexture2d | BindingKind::DepthTexture2d => ViewDimension::D2, BindingKind::ColorTextureCube => ViewDimension::Cube, BindingKind::ColorTextureCubeArray => ViewDimension::CubeArray, _ => ViewDimension::D2Array };
                     if view.descriptor.dimension != dimension || matches!(dimension, ViewDimension::D1 | ViewDimension::D1Array) && view.descriptor.mip_count != 1
-                        || view.descriptor.layer_count < expected.shader.minimum_layers || view.descriptor.aspect != ImageAspect::Color
+                        || view.descriptor.layer_count < expected.shader.minimum_layers || view.descriptor.aspect != if expected.shader.kind==BindingKind::DepthTexture2d{ImageAspect::Depth}else{ImageAspect::Color}
                         || !view.image.descriptor.usage().contains(ImageUsage::SAMPLED) {
                         return Err(GpuError::InvalidDescriptor("shaped graph view dimension/usage mismatch"));
                     }

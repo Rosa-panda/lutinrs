@@ -334,7 +334,7 @@ mod native {
         use crate::image::ImageFormat::*;
         Ok(match format {
                 R8Unorm => 10, R8Snorm => 12, Rg8Unorm => 30, Rg8Snorm => 32, Rgba8Unorm => 70, Rgba8Srgb => 71, Rgba8Snorm => 72, Bgra8Unorm => 80, Bgra8Srgb => 81,
-                R16Unorm => 20, R16Snorm => 22, R16Float => 25, Rg16Unorm => 60, Rg16Snorm => 62, Rg16Float => 65, Rgba16Unorm => 110, Rgba16Snorm => 112, Rgba16Float => 115, R32Float => 55, Rg32Float => 105, Rgba32Float => 125, Rgb10a2Unorm => 90, Rg11b10Float => 92,
+                R16Unorm => 20, R16Snorm => 22, R16Float => 25, Rg16Unorm => 60, Rg16Snorm => 62, Rg16Float => 65, Rgba16Unorm => 110, Rgba16Snorm => 112, Rgba16Float => 115, R32Float => 55, Rg32Float => 105, Rgba32Float => 125, Rgb10a2Unorm => 90, Rg11b10Float => 92,Depth16Unorm=>250,Depth32Float=>252,
                 Bc1Unorm => 130, Bc1Srgb => 131, Bc2Unorm => 132, Bc2Srgb => 133, Bc3Unorm => 134, Bc3Srgb => 135, Bc4Unorm => 140, Bc4Snorm => 141, Bc5Unorm => 142, Bc5Snorm => 143, Bc6hSfloat => 150, Bc6hUfloat => 151, Bc7Unorm => 152, Bc7Srgb => 153,
                 EacR11Unorm => 170, EacR11Snorm => 172, EacRg11Unorm => 174, EacRg11Snorm => 176, Etc2Rgba8Unorm => 178, Etc2Rgba8Srgb => 179, Etc2Rgb8Unorm => 180, Etc2Rgb8Srgb => 181, Etc2Rgb8A1Unorm => 182, Etc2Rgb8A1Srgb => 183,
                 Astc4x4Unorm => 204, Astc4x4Srgb => 186,
@@ -550,6 +550,7 @@ mod native {
             use crate::image::{CompressionFamily, ImageFormat::*, ImageShape, ImageUsage};
             self.active()?;
             descriptor.validate_native_baseline()?;
+            if descriptor.format()==Depth16Unorm&&!metal_supports_family(self.0.device.ptr(),1002)&&!metal_supports_family(self.0.device.ptr(),2002){return Err(GpuError::NotImplemented(Backend::Metal));}
             // Metal BC1 is RGBA; do not reinterpret opaque RGB blocks. Plain RGB8
             // availability is not proven across the admitted Metal families.
             if matches!(descriptor.format(), Bc1RgbUnorm | Bc1RgbSrgb | Rgb8Unorm | Rgb8Srgb) { return Err(GpuError::NotImplemented(Backend::Metal)); }
@@ -783,9 +784,8 @@ mod native {
             self.same(image)?;
             descriptor.validate(source)?;
             source.validate_view_format(format)?;
-            if descriptor.aspect != ImageAspect::Color || !source.usage().contains(ImageUsage::SAMPLED) {
-                return Err(GpuError::InvalidDescriptor("native shaped views require sampled color image"));
-            }
+            let depth=source.format().depth_texture_format().is_some();
+            if descriptor.aspect!=if depth{ImageAspect::Depth}else{ImageAspect::Color} || !source.usage().contains(ImageUsage::SAMPLED)||depth&&!swizzle.is_identity(){return Err(GpuError::InvalidDescriptor("native shaped view requires sampled color/depth aspect"));}
             let natural = match source.shape() {
                 ImageShape::D1 { layers: 1, .. } => ViewDimension::D1,
                 ImageShape::D1 { .. } => ViewDimension::D1Array,
@@ -1631,7 +1631,7 @@ mod native {
                         PreparedResource::Sampler { sampler, descriptor } => { descriptor.validate()?; self.same(sampler)?; owners.push(*sampler); }
                         PreparedResource::ShapedTexture { image, view, descriptor, format } => {
                             self.same(image)?; self.same(view)?;
-                            if descriptor.aspect != crate::image::ImageAspect::Color || format.has_depth() || format.has_stencil() {
+                            if descriptor.aspect!=if format.depth_texture_format().is_some(){crate::image::ImageAspect::Depth}else{crate::image::ImageAspect::Color} || format.has_stencil() {
                                 return Err(GpuError::InvalidDescriptor("invalid shaped sample aspect"));
                             }
                             owners.push(*image); owners.push(*view);
@@ -1850,7 +1850,7 @@ mod native {
                     PreparedResource::Sampler { sampler, descriptor } => { descriptor.validate()?; self.same(sampler)?; owners.push(*sampler); }
                     PreparedResource::ShapedTexture { image, view, descriptor, format } => {
                         self.same(image)?; self.same(view)?;
-                        if descriptor.aspect != crate::image::ImageAspect::Color || format.has_depth() || format.has_stencil() { return Err(GpuError::InvalidDescriptor("invalid shaped sample aspect")); }
+                        if descriptor.aspect!=if format.depth_texture_format().is_some(){crate::image::ImageAspect::Depth}else{crate::image::ImageAspect::Color} || format.has_stencil() { return Err(GpuError::InvalidDescriptor("invalid shaped sample aspect")); }
                         owners.push(*image); owners.push(*view);
                     }
                     PreparedResource::Texture { texture, view, descriptor,format:sampled_format } => {

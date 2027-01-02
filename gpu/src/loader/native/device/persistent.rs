@@ -320,7 +320,7 @@ impl ShapedImage {
         let barrier = ImageBarrier { s_type: 45, next: ptr::null(), src_access: access,
             dst_access: match next { TRANSFER_SRC => TRANSFER_READ, SHADER_READ => SHADER_READ_ACCESS, _ => TRANSFER_WRITE },
             old_layout: previous, new_layout: next, src_family: u32::MAX, dst_family: u32::MAX, image,
-            range: ImageRange { aspect_mask: 1, base_mip: mip, mip_count: 1, base_layer: layer, layer_count: 1 } };
+            range: ImageRange { aspect_mask: if self.descriptor.format().has_depth(){2}else{1}, base_mip: mip, mip_count: 1, base_layer: layer, layer_count: 1 } };
         let region = BufferImageCopy { buffer_offset: 0, row_length: 0, image_height: 0,
             layers: [1, mip, layer, 1], offset: [0; 3], extent: [extent.width(), extent.height(), extent.depth()] };
         Ok((index, stage, barrier, region))
@@ -385,7 +385,8 @@ impl PersistentDevice {
             if !copy.to_image&&!copy.full_texture&&texture.layouts.get()[texture.mip_index(copy.texture_mip)?]==UNDEFINED{return Err(GpuError::InvalidDescriptor("partial texture destination requires initialized mip"));}
             let (tex_index,tex_stage,tex_barrier)=texture.transition(copy.texture_mip,tex_next)?;
             let (img_index,img_stage,img_barrier,_)=image.transfer_state(copy.image_mip,copy.layer,img_next)?;
-            let (source,destination,src_layers,dst_layers)=if copy.to_image {(tex_barrier.image,img_barrier.image,[1,copy.texture_mip,0,1],[1,copy.image_mip,copy.layer,1])}else{(img_barrier.image,tex_barrier.image,[1,copy.image_mip,copy.layer,1],[1,copy.texture_mip,0,1])};
+            let aspect=if texture.descriptor.format().is_depth(){2}else{1};
+            let (source,destination,src_layers,dst_layers)=if copy.to_image {(tex_barrier.image,img_barrier.image,[aspect,copy.texture_mip,0,1],[aspect,copy.image_mip,copy.layer,1])}else{(img_barrier.image,tex_barrier.image,[aspect,copy.image_mip,copy.layer,1],[aspect,copy.texture_mip,0,1])};
             let tex_offset=[copy.texture_origin[0] as i32,copy.texture_origin[1] as i32,0];let img_offset=[copy.image_origin[0] as i32,copy.image_origin[1] as i32,0];
             let (src_offset,dst_offset)=if copy.to_image{(tex_offset,img_offset)}else{(img_offset,tex_offset)};
             let region=ImageCopy{src_layers,src_offset,dst_layers,dst_offset,extent:[copy.extent.width(),copy.extent.height(),1]};
@@ -590,9 +591,8 @@ impl PersistentDevice {
         if !Rc::ptr_eq(&self.0, &image.context) { return Err(GpuError::InvalidDescriptor("foreign native image")); }
         descriptor.validate(image.descriptor)?;
         image.descriptor.validate_view_format(format)?;
-        if descriptor.aspect != ImageAspect::Color || !image.descriptor.usage().contains(ImageUsage::SAMPLED) {
-            return Err(GpuError::InvalidDescriptor("native shaped views require sampled color image"));
-        }
+        let depth=image.descriptor.format().depth_texture_format().is_some();
+        if descriptor.aspect!=if depth{ImageAspect::Depth}else{ImageAspect::Color} || !image.descriptor.usage().contains(ImageUsage::SAMPLED) || depth&&!swizzle.is_identity(){return Err(GpuError::InvalidDescriptor("native shaped view requires compatible sampled color/depth aspect"));}
         let view_type = match descriptor.dimension {
             ViewDimension::D1 => 0, ViewDimension::D2 => 1, ViewDimension::D3 => 2, ViewDimension::Cube => 3,
             ViewDimension::D1Array => 4, ViewDimension::D2Array => 5,
@@ -612,7 +612,7 @@ impl PersistentDevice {
         }) };
         let info = ViewInfo { s_type: 15, next: ptr::null(), flags: 0, image: handle, view_type,
             format: native_format, components,
-            range: ViewRange { aspect_mask: 1, base_mip_level: descriptor.base_mip, level_count: descriptor.mip_count,
+            range: ViewRange { aspect_mask: if depth{2}else{1}, base_mip_level: descriptor.base_mip, level_count: descriptor.mip_count,
                 base_array_layer: descriptor.base_layer, layer_count: descriptor.layer_count } };
         let resource = create!(&self.0.library, self.0.reference(), info, ViewInfo,
             c"vkCreateImageView", "vkCreateImageView", c"vkDestroyImageView", "vkDestroyImageView");
