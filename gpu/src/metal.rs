@@ -809,6 +809,22 @@ mod native {
                 "newSamplerStateWithDescriptor:").map(|object| self.own(object))
         }
 
+        pub(crate) fn fill_buffer_regions(&self, buffer: &Rc<PersistentResource>, regions: &[crate::native_device::BufferFillRegion]) -> Result<(), GpuError> {
+            self.same(buffer)?;
+            let native: Vec<_> = regions.iter().map(|region| Ok((Range {
+                location: usize::try_from(region.offset).map_err(|_| GpuError::SizeOverflow)?,
+                length: usize::try_from(region.size).map_err(|_| GpuError::SizeOverflow)?,
+            }, region.value))).collect::<Result<_, GpuError>>()?;
+            let _pool = Pool::new()?;
+            let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
+            let blit = object(send!(command.as_ptr(), c"blitCommandEncoder", Object), "blitCommandEncoder")?;
+            for (range, value) in native {
+                send!(blit.as_ptr(), c"fillBuffer:range:value:", (), Object => buffer.ptr(), Range => range, u8 => value);
+            }
+            send!(blit.as_ptr(), c"endEncoding", ());
+            self.complete(command, &[buffer])
+        }
+
         pub(crate) fn copy_buffer_batch(&self, source: &Rc<PersistentResource>, destination: &Rc<PersistentResource>,
             regions: &[crate::native_device::BufferCopyRegion]) -> Result<(), GpuError> {
             self.same(source)?; self.same(destination)?;

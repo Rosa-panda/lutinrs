@@ -737,6 +737,28 @@ impl PersistentDevice {
         session.finish(&self.0, || { std::mem::forget(Rc::clone(resource)); std::mem::forget(Rc::clone(&self.0)); })
     }
 
+    pub(crate) fn fill_buffer_regions(&self, buffer: &Rc<PersistentBuffer>, regions: &[crate::native_device::BufferFillRegion]) -> Result<(), GpuError> {
+        let mut first = u64::MAX; let mut last = 0;
+        for region in regions {
+            self.check(buffer, region.offset, usize::try_from(region.size).map_err(|_| GpuError::SizeOverflow)?)?;
+            first = first.min(region.offset); last = last.max(region.offset + region.size);
+        }
+        let handle = buffer.buffer.as_ref().ok_or(GpuError::InvalidNativeHandle("fill destination buffer"))?.handle;
+        let library = &self.0.library;
+        let fill = direct_command!(library, c"vkCmdFillBuffer", "vkCmdFillBuffer", FillBuffer);
+        let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
+        let session = CommandSession::begin(&self.0)?;
+        let dependency = BufferBarrier { s_type: 44, next: ptr::null(), src_access: 0x1000,
+            dst_access: 0x2000 | 0x800 | 0x1000 | 0x2 | 0x4 | 0x8 | 0x20 | 0x40,
+            src_family: u32::MAX, dst_family: u32::MAX, buffer: handle, offset: first, size: last - first };
+        // SAFETY: owned destination and validated independent bounded aligned ranges; fill uses a repeated byte pattern only.
+        unsafe {
+            for region in regions { fill(session.command, handle, region.offset, region.size, u32::from_ne_bytes([region.value; 4])); }
+            barrier(session.command, TRANSFER_STAGE, 0x10000 | 0x4000, 0, 0, ptr::null(), 1, &dependency, 0, ptr::null());
+        }
+        session.finish(&self.0, || { std::mem::forget(Rc::clone(buffer)); std::mem::forget(Rc::clone(&self.0)); })
+    }
+
     pub(crate) fn copy_buffer_batch(&self, source: &Rc<PersistentBuffer>, destination: &Rc<PersistentBuffer>,
         regions: &[crate::native_device::BufferCopyRegion]) -> Result<(), GpuError> {
         if Rc::ptr_eq(source, destination) { return Err(GpuError::InvalidDescriptor("aliased batch buffers")); }

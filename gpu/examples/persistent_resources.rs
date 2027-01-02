@@ -1,6 +1,6 @@
 //! Independent public API usage; synchronous native buffer copy, no draw pipeline.
 use lutinrs_gpu::api::{SamplerDescriptor, ShaderSource, TextureAspect, TextureViewDescriptor};
-use lutinrs_gpu::native_device::{BufferCopyRegion, ColorRegion, NativeDevice};
+use lutinrs_gpu::native_device::{BufferCopyRegion, BufferFillRegion, BufferPlacement, ColorRegion, NativeDevice};
 use lutinrs_gpu::{Backend, BufferDescriptor, BufferUsage, Extent2d, TextureDescriptor, TextureFormat, TextureUsage};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -23,6 +23,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ])?;
     device.read_buffer(&destination, 20, &mut read)?;
     assert_eq!(read, bytes);
+
+    if std::env::args().any(|arg| arg == "--fill") {
+        let local = device.create_buffer_with_placement(BufferDescriptor::new(32, BufferUsage::COPY_SOURCE | BufferUsage::COPY_DESTINATION)?, BufferPlacement::DeviceLocal)?;
+        device.fill_buffer_regions(&local, &[BufferFillRegion { offset: 4, size: 8, value: 0xa5 }, BufferFillRegion { offset: 20, size: 4, value: 0x3c }])?;
+        device.fill_buffer(&local, 12, 4, 0xff)?;
+        let mut output = [0u8; 32];
+        device.read_buffer(&local, 0, &mut output)?;
+        assert_eq!(&output[0..4], &[0;4]);
+        assert_eq!(&output[4..12], &[0xa5;8]);
+        assert_eq!(&output[12..16], &[0xff;4]);
+        assert_eq!(&output[16..20], &[0;4]);
+        assert_eq!(&output[20..24], &[0x3c;4]);
+        assert_eq!(&output[24..32], &[0;8]);
+    }
 
     let texture = device.create_texture(TextureDescriptor::new(
         Extent2d::new(16, 16)?, TextureFormat::Rgba8Unorm, 2, 1,

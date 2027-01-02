@@ -243,6 +243,9 @@ pub struct ImageCopyRegion { pub source: crate::image::ImageRegion, pub destinat
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BufferCopyRegion { pub source_offset: u64, pub destination_offset: u64, pub size: u64 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BufferFillRegion { pub offset: u64, pub size: u64, pub value: u8 }
+
 /// A bounded rectangle of one single-sample 2D color mip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ColorRegion { pub mip: u32, pub x: u32, pub y: u32, pub extent: crate::Extent2d }
@@ -457,6 +460,38 @@ impl NativeDevice {
         { self.metal.copy_buffer_batch(&source.metal, &destination.metal, regions) }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
         { self.vulkan.copy_buffer_batch(&source.vulkan, &destination.vulkan, regions) }
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
+        { Err(GpuError::NotImplemented(self.backend)) }
+    }
+
+    /// Fill one checked owned buffer range with a repeated byte, without staging.
+    pub fn fill_buffer(&self, buffer: &NativeBuffer, offset: u64, size: u64, value: u8) -> Result<(), GpuError> {
+        self.fill_buffer_regions(buffer, &[BufferFillRegion { offset, size, value }])
+    }
+
+    /// Fill up to 4096 independent aligned buffer ranges in one native submission.
+    /// Overlap is rejected; bytes outside the submitted ranges are preserved.
+    pub fn fill_buffer_regions(&self, buffer: &NativeBuffer, regions: &[BufferFillRegion]) -> Result<(), GpuError> {
+        self.require_backend(buffer.backend)?;
+        if regions.is_empty() || regions.len() > 4096 || !buffer.descriptor.usage().contains(BufferUsage::COPY_DESTINATION) {
+            return Err(GpuError::InvalidDescriptor("buffer fill requires 1..4096 ranges and destination usage"));
+        }
+        let mut spans = Vec::with_capacity(regions.len());
+        for region in regions {
+            if region.size == 0 || !region.offset.is_multiple_of(4) || !region.size.is_multiple_of(4) {
+                return Err(GpuError::InvalidDescriptor("buffer fill requires nonempty four-byte-aligned ranges"));
+            }
+            buffer.descriptor.validate_range(region.offset, region.size)?;
+            spans.push((region.offset, region.offset + region.size));
+        }
+        spans.sort_unstable();
+        if spans.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+            return Err(GpuError::InvalidDescriptor("buffer fill ranges overlap"));
+        }
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        { self.metal.fill_buffer_regions(&buffer.metal, regions) }
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        { self.vulkan.fill_buffer_regions(&buffer.vulkan, regions) }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { Err(GpuError::NotImplemented(self.backend)) }
     }
