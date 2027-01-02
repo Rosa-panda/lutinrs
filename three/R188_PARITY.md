@@ -23,6 +23,7 @@
 - [OctreeHelper / RectAreaLightHelper addon 逐符号清单](docs/r188/debug-helpers.md)：静态 debug wire geometry 和 area light rectangle，不涉及实际渲染。
 - [普通数学类逐符号源码索引](docs/r188/math-classes.md)：21 类的直接符号、native 路径和未解决项；不代表数值兼容。
 - [普通空间与色温 addon](docs/r188/spatial-addons.md)：ColorUtils Kelvin、OBB、Capsule、MeshSurfaceSampler、ConvexHull、Octree 的直接符号。
+- [LightProbeGrid authored SH](docs/r188/light-probe-grid.md)：静态数据/采样，不含GPU bake、渲染。
 - [Arena 快照 frustum planning](docs/r188/arena-culling.md)：显式caller bounds/disabled 策略，非renderer原flag。
 - [UVsDebug 展示数据](docs/r188/uv-debug.md)：indexed/nonindexed 轮廓和结构化标注，不含DOM/栅格。
 - [GeometryUtils 程序路径](docs/r188/procedural-paths.md)：Hilbert 2D/3D、Gosper 静态点列表。
