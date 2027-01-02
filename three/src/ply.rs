@@ -327,3 +327,184 @@ impl PLYExporter{
         }
     }
 }
+
+/// Explicit property mapping for the native typed PLY path. Maps file names
+/// to canonical names before resolving standard aliases; custom attributes
+/// select scalar vertex properties in caller-chosen component order.
+#[derive(Clone,Debug,Default,PartialEq,Eq)]
+pub struct PlyReadOptions{
+    pub property_name_mapping:std::collections::BTreeMap<String,String>,
+    pub custom_property_mapping:std::collections::BTreeMap<String,Vec<String>>,
+}
+impl PlyReadOptions{
+    pub fn set_property_name_mapping(&mut self,map:std::collections::BTreeMap<String,String>)->&mut Self{self.property_name_mapping=map;self}
+    pub fn set_custom_property_name_mapping(&mut self,map:std::collections::BTreeMap<String,Vec<String>>)->&mut Self{self.custom_property_mapping=map;self}
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum PlyPrimitive{Triangles,Points}
+#[derive(Clone,Debug,PartialEq)]
+pub struct PlyTypedData{
+    pub geometry:crate::BufferGeometryData,pub primitive:PlyPrimitive,
+    pub format:PLYFormat,pub comments:Vec<String>,pub object_info:Vec<String>,
+}
+#[derive(Clone,Copy)]
+enum PropType{Scalar(Scalar),List(Scalar,Scalar)}
+struct NamedProp{name:String,kind:PropType}
+struct NamedElement{name:String,count:usize,props:Vec<NamedProp>}
+struct TypedHeader{format:PLYFormat,elements:Vec<NamedElement>,comments:Vec<String>,object_info:Vec<String>,offset:usize}
+fn typed_header(bytes:&[u8],opt:&PlyReadOptions)->Result<TypedHeader,PLYError>{
+    let mut offset=0;if header_line(bytes,&mut offset)?!="ply"{return Err(PLYError::Header);}
+    let valid_name=|n:&str|!n.is_empty()&&n.len()<=128&&n.bytes().all(|b|b.is_ascii_graphic());
+    if opt.property_name_mapping.len()>256||opt.custom_property_mapping.len()>64||opt.property_name_mapping.iter().any(|(a,b)|!valid_name(a)||!valid_name(b)){return Err(PLYError::Limit);}
+    let mut format=None;let mut elements=Vec::<NamedElement>::new();let mut comments=Vec::new();let mut object_info=Vec::new();
+    let mut records=0usize;
+    loop{
+        let line=header_line(bytes,&mut offset)?;let mut w=line.split_ascii_whitespace();
+        match w.next().ok_or(PLYError::Header)?{
+            "comment"=>comments.push(line.trim_start()["comment".len()..].trim().to_owned()),
+            "obj_info"=>object_info.push(line.trim_start()["obj_info".len()..].trim().to_owned()),
+            "format"=>{
+                if format.is_some()||!elements.is_empty(){return Err(PLYError::Header);}
+                format=Some(match w.next(){Some("ascii")=>PLYFormat::Ascii,Some("binary_little_endian")=>PLYFormat::BinaryLittleEndian,Some("binary_big_endian")=>PLYFormat::BinaryBigEndian,_=>return Err(PLYError::Unsupported)});
+                if w.next()!=Some("1.0")||w.next().is_some(){return Err(PLYError::Header);}
+            },
+            "element"=>{
+                if format.is_none()||elements.len()>=32{return Err(PLYError::Header);}
+                let name=w.next().ok_or(PLYError::Header)?;
+                let count=w.next().ok_or(PLYError::Header)?.parse::<usize>().map_err(|_|PLYError::Header)?;
+                records=records.checked_add(count).filter(|&n|n<=2_000_000).ok_or(PLYError::Limit)?;
+                if w.next().is_some()||!valid_name(name)||elements.iter().any(|e|e.name==name){return Err(PLYError::Header);}
+                if name=="vertex"&&count>MAX_VERTICES||name=="face"&&count>MAX_TRIANGLES{return Err(PLYError::Limit);}
+                elements.push(NamedElement{name:name.to_owned(),count,props:Vec::new()});
+            },
+            "property"=>{
+                let e=elements.last_mut().ok_or(PLYError::Header)?;if e.props.len()>=64{return Err(PLYError::Limit);}
+                let ty=w.next().ok_or(PLYError::Header)?;
+                let kind=if ty=="list"{let n=Scalar::parse(w.next().ok_or(PLYError::Header)?)?;let v=Scalar::parse(w.next().ok_or(PLYError::Header)?)?;if !n.is_integer(){return Err(PLYError::Header);}PropType::List(n,v)}else{PropType::Scalar(Scalar::parse(ty)?)};
+                let raw=w.next().ok_or(PLYError::Header)?;let name=opt.property_name_mapping.get(raw).map_or(raw,String::as_str);
+                if !valid_name(name)||w.next().is_some()||e.props.iter().any(|p|p.name==name){return Err(PLYError::Header);}
+                e.props.push(NamedProp{name:name.to_owned(),kind});
+            },
+            "end_header"=>{if w.next().is_some(){return Err(PLYError::Header);}break;},
+            _=>return Err(PLYError::Unsupported),
+        }
+    }
+    if elements.iter().any(|e|e.count>0&&e.props.is_empty()){return Err(PLYError::Header);}
+    Ok(TypedHeader{format:format.ok_or(PLYError::Header)?,elements,comments,object_info,offset})
+}
+struct VertexField{indices:Vec<usize>,types:Vec<Scalar>}
+fn scalar_kind(p:&NamedProp)->Result<Scalar,PLYError>{match p.kind{PropType::Scalar(s)=>Ok(s),_=>Err(PLYError::Unsupported)}}
+fn find(e:&NamedElement,names:&[&str])->Option<usize>{names.iter().find_map(|n|e.props.iter().position(|p|p.name==*n))}
+fn field(e:&NamedElement,names:&[&[&str]])->Result<Option<VertexField>,PLYError>{
+    let found:Vec<_>=names.iter().map(|name|find(e,name)).collect();
+    if found.iter().all(Option::is_none){return Ok(None);}
+    let indices=found.into_iter().collect::<Option<Vec<_>>>().ok_or(PLYError::IncompleteAttribute)?;
+    let types=indices.iter().map(|&i|scalar_kind(&e.props[i])).collect::<Result<Vec<_>,_>>()?;Ok(Some(VertexField{indices,types}))
+}
+fn color_field(e:&NamedElement)->Result<Option<VertexField>,PLYError>{
+    let base=field(e,&[&["red","diffuse_red","r","diffuse_r"],&["green","diffuse_green","g","diffuse_g"],&["blue","diffuse_blue","b","diffuse_b"]])?;
+    let Some(mut rgb)=base else{if find(e,&["alpha","a","diffuse_alpha"]).is_some(){return Err(PLYError::IncompleteAttribute);}return Ok(None);};
+    if let Some(i)=find(e,&["alpha","a","diffuse_alpha"]){rgb.indices.push(i);rgb.types.push(scalar_kind(&e.props[i])?);}
+    for &s in &rgb.types{s.color_scale()?;}Ok(Some(rgb))
+}
+fn typed_error(e:crate::AttributeError)->PLYError{match e{crate::AttributeError::Limit=>PLYError::Limit,_=>PLYError::InvalidValue}}
+fn raw_attribute(values:Vec<f64>,types:&[Scalar])->Result<crate::AttributeData,PLYError>{
+    use crate::{AttributeData,AttributeScalar,BufferAttribute};
+    let len=types.len();let first=*types.first().ok_or(PLYError::IncompleteAttribute)?;
+    let kind=if types.iter().all(|&x|x==first){first}else{Scalar::F64};
+    macro_rules! make{($ty:ty,$variant:ident)=>{{
+        let data=values.into_iter().map(|x|<$ty as AttributeScalar>::encode(x,false).map_err(typed_error)).collect::<Result<Vec<_>,_>>()?;
+        AttributeData::$variant(BufferAttribute::new(data,len,false).map_err(typed_error)?)
+    }}}
+    Ok(match kind{Scalar::I8=>make!(i8,I8),Scalar::U8=>make!(u8,U8),Scalar::I16=>make!(i16,I16),Scalar::U16=>make!(u16,U16),Scalar::I32=>make!(i32,I32),Scalar::U32=>make!(u32,U32),Scalar::F32=>make!(f32,F32),Scalar::F64=>make!(f64,F64)})
+}
+fn read_color(values:&[f64],f:&VertexField)->Result<[f32;4],PLYError>{
+    let a=std::array::from_fn::<_,3,_>(|i|color_component(values[f.indices[i]],f.types[i]));
+    let [r,g,b]=a;let c=ColorManagement::convert(Color::linear(r?,g?,b?),ColorSpace::Srgb,ColorSpace::LinearSrgb);
+    let a=if f.indices.len()==4{color_component(values[f.indices[3]],f.types[3])?}else{1.0};
+    Ok([c.r,c.g,c.b,a])
+}
+impl PLYLoader{
+    /// Additional r188-style typed reader. Legacy parse remains the
+    /// stricter triangle-only BufferGeometry adapter.
+    pub fn parse_typed(&self,bytes:&[u8],opt:&PlyReadOptions)->Result<PlyTypedData,PLYError>{
+        if bytes.len()>MAX_BYTES{return Err(PLYError::Limit);}
+        let h=typed_header(bytes,opt)?;
+        let vertex=h.elements.iter().find(|e|e.name=="vertex").ok_or(PLYError::MissingPosition)?;
+        if vertex.count==0{return Err(PLYError::MissingPosition);}
+        let position=field(vertex,&[&["x","px","posx"],&["y","py","posy"],&["z","pz","posz"]])?.ok_or(PLYError::MissingPosition)?;
+        let normal=field(vertex,&[&["nx","normalx"],&["ny","normaly"],&["nz","normalz"]])?;
+        let uv=field(vertex,&[&["s","u","texture_u","tx"],&["t","v","texture_v","ty"]])?;
+        let color=color_field(vertex)?;
+        let mut fields=Vec::<(String,VertexField)>::new();fields.push(("position".into(),position));
+        if let Some(n)=normal{fields.push(("normal".into(),n));}if let Some(uv)=uv{fields.push(("uv".into(),uv));}
+        for (name,props) in &opt.custom_property_mapping{
+            if name.is_empty()||name.len()>128||!name.bytes().all(|b|b.is_ascii_graphic())||matches!(name.as_str(),"position"|"normal"|"uv"|"color")||props.is_empty()||props.len()>64{return Err(PLYError::Unsupported);}
+            let indices=props.iter().map(|n|find(vertex,&[n.as_str()]).ok_or(PLYError::IncompleteAttribute)).collect::<Result<Vec<_>,_>>()?;
+            let types=indices.iter().map(|&i|scalar_kind(&vertex.props[i])).collect::<Result<Vec<_>,_>>()?;
+            fields.push((name.clone(),VertexField{indices,types}));
+        }
+        let stride=fields.iter().map(|(_,f)|f.indices.len()).sum::<usize>()+color.as_ref().map_or(0,|f|f.indices.len());
+        if vertex.count.checked_mul(stride).is_none_or(|n|n>16_777_216){return Err(PLYError::Limit);}
+        let mut collected:Vec<Vec<f64>>=fields.iter().map(|(_,f)|Vec::with_capacity(vertex.count*f.indices.len())).collect();
+        let mut colors=Vec::<f32>::new();let mut face_colors=Vec::<f32>::new();let mut face_uv=Vec::<f32>::new();let mut indices=Vec::<u32>::new();
+        let mut face_color_size=None;let mut body=Body::new(&bytes[h.offset..],h.format)?;let mut work=0usize;
+        for e in &h.elements{
+            let face=e.name=="face"&&e.count>0;
+            let face_index=if face{Some(find(e,&["vertex_indices","vertex_index"]).ok_or(PLYError::IncompleteAttribute)?)}else{None};
+            if let Some(i)=face_index{if !matches!(e.props[i].kind,PropType::List(_,t) if t.is_integer()){return Err(PLYError::Unsupported);}}
+            let face_tex=if face{find(e,&["texcoord"])}else{None};
+            if let Some(i)=face_tex{if !matches!(e.props[i].kind,PropType::List(_, _)){return Err(PLYError::Unsupported);}}
+            let face_color=if face{color_field(e)?}else{None};
+            if let Some(f)=&face_color{face_color_size=Some(f.indices.len());}
+            let mut row=vec![0.0;e.props.len()];let mut corners=Vec::new();let mut tex=Vec::new();
+            for _ in 0..e.count{
+                corners.clear();tex.clear();
+                for (i,p) in e.props.iter().enumerate(){
+                    work=work.checked_add(1).filter(|&n|n<=32_000_000).ok_or(PLYError::Limit)?;
+                    match p.kind{
+                        PropType::Scalar(s)=>row[i]=body.read(s)?,
+                        PropType::List(n,s)=>{
+                            let count=body.read(n)?;if count<0.0||count>4096.0||count.fract()!=0.0{return Err(PLYError::Limit);}
+                            let count=count as usize;work=work.checked_add(count).filter(|&n|n<=32_000_000).ok_or(PLYError::Limit)?;
+                            if Some(i)==face_index&&!matches!(count,3|4){return Err(PLYError::Unsupported);}
+                            if Some(i)==face_tex&&count>8{return Err(PLYError::Unsupported);}
+                            for _ in 0..count{
+                                let x=body.read(s)?;
+                                if Some(i)==face_index{if x<0.0||x.fract()!=0.0||x>=vertex.count as f64{return Err(PLYError::IndexOutOfRange);}corners.push(x as u32);}
+                                else if Some(i)==face_tex{tex.push(f32_checked(x)?);}
+                            }
+                        }
+                    }
+                }
+                if e.name=="vertex"{
+                    for ((_,f),dst) in fields.iter().zip(&mut collected){dst.extend(f.indices.iter().map(|&i|row[i]));}
+                    if let Some(f)=&color{colors.extend_from_slice(&read_color(&row,f)?[..f.indices.len()]);}
+                }else if face{
+                    let order:&[usize]=match corners.len(){3=>&[0,1,2],4=>&[0,1,2,0,2,3],_=>return Err(PLYError::Unsupported)};
+                    if face_tex.is_some()&&tex.len()!=corners.len()*2{return Err(PLYError::IncompleteAttribute);}
+                    let fc=face_color.as_ref().map(|f|read_color(&row,f)).transpose()?;
+                    if indices.len().checked_add(order.len()).is_none_or(|n|n>MAX_TRIANGLES*3){return Err(PLYError::Limit);}
+                    for &i in order{
+                        indices.push(corners[i]);
+                        if face_tex.is_some(){face_uv.extend_from_slice(&tex[i*2..i*2+2]);}
+                        if let (Some(fc),Some(size))=(&fc,face_color_size){face_colors.extend_from_slice(&fc[..size]);}
+                    }
+                }
+            }
+        }
+        if !body.exhausted(){return Err(PLYError::TrailingData);}
+        let mut g=crate::BufferGeometryData::new();
+        for ((name,f),data) in fields.into_iter().zip(collected){g.set_attribute(name,raw_attribute(data,&f.types)?).map_err(typed_error)?;}
+        if let Some(f)=color{g.set_attribute("color",crate::BufferAttribute::new(colors,f.indices.len(),false).map_err(typed_error)?).map_err(typed_error)?;}
+        let primitive=if indices.is_empty(){PlyPrimitive::Points}else{g.set_index(Some(indices)).map_err(typed_error)?;PlyPrimitive::Triangles};
+        if !face_uv.is_empty()||!face_colors.is_empty(){
+            // Per-face data takes precedence, and requires corner expansion.
+            g=g.to_non_indexed().map_err(typed_error)?;
+            if !face_uv.is_empty(){g.set_attribute("uv",crate::BufferAttribute::new(face_uv,2,false).map_err(typed_error)?).map_err(typed_error)?;}
+            if !face_colors.is_empty(){g.set_attribute("color",crate::BufferAttribute::new(face_colors,face_color_size.ok_or(PLYError::IncompleteAttribute)?,false).map_err(typed_error)?).map_err(typed_error)?;}
+        }
+        g.validate().map_err(typed_error)?;
+        Ok(PlyTypedData{geometry:g,primitive,format:h.format,comments:h.comments,object_info:h.object_info})
+    }
+}

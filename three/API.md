@@ -641,3 +641,7 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::TiffContainer` — [src/tiff.rs](src/tiff.rs#L31)
 
 - `lutinrs_three::TiffSampleFormat` — [src/tiff.rs](src/tiff.rs#L37)
+
+- `lutinrs_three::PlyReadOptions` — [src/ply.rs](src/ply.rs#L335)
+- `lutinrs_three::PlyPrimitive` — [src/ply.rs](src/ply.rs#L344)
+- `lutinrs_three::PlyTypedData` — [src/ply.rs](src/ply.rs#L346)

@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 504,
+  "count": 507,
   "examples": [
     {
       "name": "model",
@@ -5085,6 +5085,36 @@
       "source_path": "src/tiff.rs",
       "source_line": 37,
       "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "PlyReadOptions",
+      "rust_path": "lutinrs_three::PlyReadOptions",
+      "category": "loader",
+      "source_path": "src/ply.rs",
+      "source_line": 335,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "PlyPrimitive",
+      "rust_path": "lutinrs_three::PlyPrimitive",
+      "category": "loader",
+      "source_path": "src/ply.rs",
+      "source_line": 344,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "PlyTypedData",
+      "rust_path": "lutinrs_three::PlyTypedData",
+      "category": "loader",
+      "source_path": "src/ply.rs",
+      "source_line": 346,
+      "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
     }
