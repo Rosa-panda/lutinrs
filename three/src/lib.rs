@@ -188,4 +188,4 @@ pub use simplify::{SimplifyModifier,SimplificationResult};
 
 pub use tiff::{TIFFLoader,TiffImage,TiffMetadata,TiffByteOrder,TiffContainer,TiffCompression,TiffPhotometric,TiffSampleFormat,TiffStorage,TiffError};
 
-pub use stl_color::{StlNormalPolicy,StlColorMode,StlFormat,StlReadOptions,StlTypedData};
+pub use stl_color::{StlNormalPolicy,StlColorMode,StlFormat,StlReadOptions,StlTypedData,StlMagicsOptions};

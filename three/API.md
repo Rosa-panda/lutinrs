@@ -657,3 +657,5 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::StlFormat` — [src/stl_color.rs](src/stl_color.rs#L10)
 - `lutinrs_three::StlReadOptions` — [src/stl_color.rs](src/stl_color.rs#L12)
 - `lutinrs_three::StlTypedData` — [src/stl_color.rs](src/stl_color.rs#L15)
+
+- `lutinrs_three::StlMagicsOptions` — [src/stl_color.rs](src/stl_color.rs#L102)

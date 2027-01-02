@@ -94,3 +94,66 @@ fn binary(bytes:&[u8],count:usize,options:StlReadOptions)->Result<StlTypedData,L
     geometry.validate().map_err(|_|malformed())?;
     Ok(StlTypedData{geometry,format:StlFormat::Binary,solids:Vec::new(),binary_header:Some(header),alpha,has_colors})
 }
+
+/// Binary STL Magics extension has one global alpha, optional 8-bit header
+/// fallback color and a per-facet 5:5:5 color. It cannot preserve UVs,
+/// per-corner color gradients, material groups or morph data.
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub struct StlMagicsOptions{
+    pub default_color:Color,pub alpha:f32,pub allow_drop_groups:bool,pub allow_unmapped_attributes:bool,
+}
+impl Default for StlMagicsOptions{fn default()->Self{Self{default_color:Color::WHITE,alpha:1.0,allow_drop_groups:false,allow_unmapped_attributes:false}}}
+impl crate::STLExporter{
+    /// Explicit native Magics binary writer. Legacy STL export still writes
+    /// plain STL and never silently chooses a nonstandard color convention.
+    pub fn parse_magics(&self,g:&BufferGeometryData,opt:StlMagicsOptions)->Result<Vec<u8>,crate::AssetExportError>{
+        use crate::AssetExportError as E;
+        g.validate().map_err(|_|E::InvalidValue)?;
+        if !g.morph_attributes.is_empty()||!opt.allow_drop_groups&&!g.groups.is_empty(){return Err(E::Unsupported("STL cannot store morphs or material groups"));}
+        if !opt.allow_unmapped_attributes&&g.attributes.keys().any(|x|!matches!(x.as_str(),"position"|"normal"|"color")){return Err(E::Unsupported("STL cannot store other vertex attributes"));}
+        fn color(c:Color)->Result<[f32;3],E>{
+            if c.to_array().iter().any(|v|!(0.0..=1.0).contains(v)){return Err(E::InvalidValue);}
+            Ok(ColorManagement::convert(c,ColorSpace::LinearSrgb,ColorSpace::Srgb).to_array().map(|x|x.clamp(0.0,1.0)))
+        }
+        if !(0.0..=1.0).contains(&opt.alpha){return Err(E::InvalidValue);}
+        let alpha=(opt.alpha*255.0).round()as u8;
+        let default=color(opt.default_color)?.map(|x|(x*255.0).round()as u8);
+        let p=g.get_attribute("position").ok_or(E::InvalidValue)?;
+        let colors=g.get_attribute("color");if colors.is_some_and(|x|!matches!(x.item_size(),3|4)){return Err(E::InvalidValue);}
+        let count=g.index.as_ref().map_or(p.count(),Vec::len);
+        if count==0||count%3!=0||count>MAX_VERTICES||g.draw_range.start!=0||g.draw_range.count.is_some_and(|n|n!=count){return Err(E::Unsupported("STL requires full triangle draw range"));}
+        let size=(count/3).checked_mul(50).and_then(|n|n.checked_add(84)).filter(|&n|n<=MAX_BYTES).ok_or(E::Limit)?;
+        let mut out=Vec::new();out.try_reserve_exact(size).map_err(|_|E::Limit)?;
+        let mut header=[0u8;80];header[..6].copy_from_slice(b"COLOR=");header[6..9].copy_from_slice(&default);header[9]=alpha;
+        out.extend_from_slice(&header);out.extend_from_slice(&((count/3)as u32).to_le_bytes());
+        for i in (0..count).step_by(3){
+            let ids:[usize;3]=std::array::from_fn(|j|g.index.as_ref().map_or(i+j,|v|v[i+j]as usize));
+            let mut points=[Vector3::ZERO;3];
+            for (k,&id) in ids.iter().enumerate(){
+                let read=|j|->Result<f32,E>{let x=p.get_component(id,j).map_err(|_|E::InvalidValue)? as f32;if !x.is_finite(){return Err(E::InvalidValue);}Ok(x)};
+                points[k]=Vector3::new(read(0)?,read(1)?,read(2)?);
+            }
+            let n=normal(points).map_err(|_|E::InvalidValue)?;
+            for v in [n,points[0],points[1],points[2]]{for x in v.to_array(){out.extend_from_slice(&x.to_le_bytes());}}
+            let mut word=0x8000u16;
+            if let Some(c)=colors{
+                let mut authored=None::<[u16;3]>;let mut header_match=true;
+                for id in ids{
+                    let get=|j|c.get_component(id,j).map_err(|_|E::InvalidValue);
+                    let r=get(0)?;let g=get(1)?;let b=get(2)?;
+                    if [r,g,b].iter().any(|v|!(0.0..=1.0).contains(v)){return Err(E::InvalidValue);}
+                    if c.item_size()==4{
+                        let a=get(3)?;if !(0.0..=1.0).contains(&a)||(a*255.0).round()as u8!=alpha{return Err(E::Unsupported("STL Magics only supports one global alpha"));}
+                    }
+                    let rgb=color(Color::linear(r as f32,g as f32,b as f32))?;
+                    let encoded=rgb.map(|x|(x*31.0).round()as u16);
+                    if authored.is_some_and(|v|v!=encoded){return Err(E::Unsupported("STL Magics cannot preserve per-corner color gradients"));}
+                    authored=Some(encoded);header_match&=rgb.map(|x|(x*255.0).round()as u8)==default;
+                }
+                if !header_match{let [r,g,b]=authored.ok_or(E::InvalidValue)?;word=r|(g<<5)|(b<<10);}
+            }
+            out.extend_from_slice(&word.to_le_bytes());
+        }
+        Ok(out)
+    }
+}
