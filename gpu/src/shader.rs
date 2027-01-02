@@ -269,11 +269,12 @@ impl VertexShader {
 /// A bounded RGBA8 image map: one input color, one output color at the same coordinate.
 /// Native storage-image dispatch is separate from the source contract.
 #[derive(Clone, Debug)]
-pub struct ComputeImageMapShader { spirv: Vec<u32>, metal: String, source_count: u8, format:crate::TextureFormat, source_format:crate::TextureFormat }
+pub struct ComputeImageMapShader { spirv: Vec<u32>, metal: String, source_count: u8, format:crate::TextureFormat, source_format:crate::TextureFormat,second_format:Option<crate::TextureFormat> }
 impl ComputeImageMapShader {
     /// Destination storage-image format.
     pub const fn format(&self) -> crate::TextureFormat { self.format }
     pub const fn source_format(&self) -> crate::TextureFormat { self.source_format }
+    pub const fn second_format(&self) -> Option<crate::TextureFormat> { self.second_format }
     pub fn spirv(&self) -> &[u32] { &self.spirv }
     pub fn metal(&self) -> &str { &self.metal }
     pub const fn workgroup_size(&self) -> [u32; 3] { [8, 8, 1] }
@@ -1723,21 +1724,26 @@ impl Graph {
     /// Compile an ordinary color-image transformation. Each invocation reads and
     /// writes its own coordinate only; no resource indexing, extra bindings or
     /// externally supplied shader source.
-    pub fn compute_image_map(&self, output: Expr<Float4>) -> Result<ComputeImageMapShader, GpuError> { self.compute_image_map_inner(output, 1, crate::TextureFormat::Rgba8Unorm,crate::TextureFormat::Rgba8Unorm) }
+    pub fn compute_image_map(&self, output: Expr<Float4>) -> Result<ComputeImageMapShader, GpuError> { self.compute_image_map_inner(output, 1, crate::TextureFormat::Rgba8Unorm,crate::TextureFormat::Rgba8Unorm,None) }
 
     /// Combine two same-coordinate RGBA8 colors, for ordinary material compositing.
-    pub fn compute_image_zip_map(&self, output: Expr<Float4>) -> Result<ComputeImageMapShader, GpuError> { self.compute_image_map_inner(output, 2, crate::TextureFormat::Rgba8Unorm,crate::TextureFormat::Rgba8Unorm) }
+    pub fn compute_image_zip_map(&self, output: Expr<Float4>) -> Result<ComputeImageMapShader, GpuError> { self.compute_image_map_inner(output, 2, crate::TextureFormat::Rgba8Unorm,crate::TextureFormat::Rgba8Unorm,Some(crate::TextureFormat::Rgba8Unorm)) }
 
     /// Bounded same-coordinate HDR and normalized RGBA image map.
-    pub fn compute_image_map_with_format(&self,output:Expr<Float4>,format:crate::TextureFormat) -> Result<ComputeImageMapShader,GpuError> { self.compute_image_map_inner(output,1,format,format) }
-    pub fn compute_image_zip_map_with_format(&self,output:Expr<Float4>,format:crate::TextureFormat) -> Result<ComputeImageMapShader,GpuError> { self.compute_image_map_inner(output,2,format,format) }
+    pub fn compute_image_map_with_format(&self,output:Expr<Float4>,format:crate::TextureFormat) -> Result<ComputeImageMapShader,GpuError> { self.compute_image_map_inner(output,1,format,format,None) }
+    pub fn compute_image_zip_map_with_format(&self,output:Expr<Float4>,format:crate::TextureFormat) -> Result<ComputeImageMapShader,GpuError> { self.compute_image_map_inner(output,2,format,format,Some(format)) }
 
     /// Explicit owned same-coordinate conversion, e.g. HDR tone map into RGBA8.
-    pub fn compute_image_map_convert(&self,output:Expr<Float4>,source:crate::TextureFormat,destination:crate::TextureFormat) -> Result<ComputeImageMapShader,GpuError> { self.compute_image_map_inner(output,1,source,destination) }
-    pub fn compute_image_zip_map_convert(&self,output:Expr<Float4>,source:crate::TextureFormat,destination:crate::TextureFormat) -> Result<ComputeImageMapShader,GpuError> { self.compute_image_map_inner(output,2,source,destination) }
+    pub fn compute_image_map_convert(&self,output:Expr<Float4>,source:crate::TextureFormat,destination:crate::TextureFormat) -> Result<ComputeImageMapShader,GpuError> { self.compute_image_map_inner(output,1,source,destination,None) }
+    pub fn compute_image_zip_map_convert(&self,output:Expr<Float4>,source:crate::TextureFormat,destination:crate::TextureFormat) -> Result<ComputeImageMapShader,GpuError> { self.compute_image_map_inner(output,2,source,destination,Some(source)) }
 
-    fn compute_image_map_inner(&self, output: Expr<Float4>, source_count: u8,source_format:crate::TextureFormat,format:crate::TextureFormat) -> Result<ComputeImageMapShader, GpuError> {
-        let source_image_format=match source_format { crate::TextureFormat::Rgba8Unorm=>4,crate::TextureFormat::Rgba16Float=>2,crate::TextureFormat::Rgba32Float=>1,_=>return Err(GpuError::InvalidDescriptor("unsupported typed RGBA source format")) };
+    /// Two independent exact source color formats, e.g. an HDR image and UNORM mask.
+    pub fn compute_image_zip_map_formats(&self,output:Expr<Float4>,sources:[crate::TextureFormat;2],destination:crate::TextureFormat) -> Result<ComputeImageMapShader,GpuError> { self.compute_image_map_inner(output,2,sources[0],destination,Some(sources[1])) }
+
+    fn compute_image_map_inner(&self, output: Expr<Float4>, source_count: u8,source_format:crate::TextureFormat,format:crate::TextureFormat,second_format:Option<crate::TextureFormat>) -> Result<ComputeImageMapShader, GpuError> {
+        let image_code=|format| match format { crate::TextureFormat::Rgba8Unorm=>Ok(4),crate::TextureFormat::Rgba16Float=>Ok(2),crate::TextureFormat::Rgba32Float=>Ok(1),_=>Err(GpuError::InvalidDescriptor("unsupported typed RGBA source format")) };
+        let source_image_format=image_code(source_format)?;
+        let second_image_format=second_format.map(image_code).transpose()?;
         let (image_format,minimum,maximum,min_literal,max_literal)=match format {
             crate::TextureFormat::Rgba8Unorm => (4,0.0,1.0,"0.0f","1.0f"),
             crate::TextureFormat::Rgba16Float => (2,-65504.0,65504.0,"-65504.0f","65504.0f"),
@@ -1758,10 +1764,10 @@ impl Graph {
         if source_count == 2 { metal.push_str("  if (gid.x >= second.get_width() || gid.y >= second.get_height()) return;\n"); }
         self.emit_metal_nodes(&mut metal, false, true);
         let _ = writeln!(metal, "  float4 finite = select(n{output}, float4(0.0f), isnan(n{output}));\n  destination.write(clamp(finite, float4({min_literal}), float4({max_literal})), gid);\n}}");
-        Ok(ComputeImageMapShader { spirv: self.emit_compute_image_spirv(output, source_count == 2,[source_image_format,image_format],minimum,maximum)?, metal, source_count,format,source_format })
+        Ok(ComputeImageMapShader { spirv: self.emit_compute_image_spirv(output, source_count == 2,[source_image_format,image_format],second_image_format,minimum,maximum)?, metal, source_count,format,source_format,second_format })
     }
 
-    fn emit_compute_image_spirv(&self, output: usize, zip: bool,image_formats:[u32;2],minimum:f32,maximum:f32) -> Result<Vec<u32>, GpuError> {
+    fn emit_compute_image_spirv(&self, output: usize, zip: bool,image_formats:[u32;2],second_format:Option<u32>,minimum:f32,maximum:f32) -> Result<Vec<u32>, GpuError> {
         const UINT: u32 = 7; const BOOL: u32 = 9; const GID: u32 = 11; const UINT2: u32 = 12;
         const IMAGE: u32 = 13; const IMAGE_PTR: u32 = 14; const SRC: u32 = 15; const DST: u32 = 16;
         const SRC_IMAGE: u32 = 17; const DST_IMAGE: u32 = 18; const EXT: u32 = 19; const MAIN: u32 = 20;
@@ -1775,6 +1781,7 @@ impl Graph {
         let mut annotations = Vec::new(); let mut globals = Vec::new(); let mut body = Vec::new();
         let second = if zip { Some((alloc(), alloc(), alloc(), alloc(), alloc(), alloc(), alloc())) } else { None };
         let (dest_image_type,dest_image_ptr)=if image_formats[0]==image_formats[1] { (IMAGE,IMAGE_PTR) } else { (alloc(),alloc()) };
+        let (second_image_type,second_image_ptr)=match second_format { None=>(IMAGE,IMAGE_PTR),Some(format) if format==image_formats[0]=>(IMAGE,IMAGE_PTR),Some(format) if format==image_formats[1]=>(dest_image_type,dest_image_ptr),Some(_)=>(alloc(),alloc()) };
         inst(&mut annotations, 71, &[GID, 11, 28]);
         for (binding, variable) in [SRC, DST].into_iter().enumerate() {
             inst(&mut annotations, 71, &[variable, 34, 0]);
@@ -1806,8 +1813,9 @@ impl Graph {
         inst(&mut globals, 25, &[IMAGE, 1, 1, 0, 0, 0, 2, image_formats[0]]); // exact source format
         inst(&mut globals, 32, &[IMAGE_PTR, 0, IMAGE]);
         if dest_image_type!=IMAGE { inst(&mut globals,25,&[dest_image_type,1,1,0,0,0,2,image_formats[1]]);inst(&mut globals,32,&[dest_image_ptr,0,dest_image_type]); }
+        if second_image_type!=IMAGE && second_image_type!=dest_image_type { inst(&mut globals,25,&[second_image_type,1,1,0,0,0,2,second_format.ok_or(GpuError::InvalidDescriptor("missing second source image format"))?]);inst(&mut globals,32,&[second_image_ptr,0,second_image_type]); }
         inst(&mut globals, 59, &[IMAGE_PTR, SRC, 0]); inst(&mut globals, 59, &[dest_image_ptr, DST, 0]);
-        if let Some((variable, _, _, _, _, _, _)) = second { inst(&mut globals, 59, &[IMAGE_PTR, variable, 0]); }
+        if let Some((variable, _, _, _, _, _, _)) = second { inst(&mut globals, 59, &[second_image_ptr, variable, 0]); }
         self.emit_compute_nodes(&mut globals, &mut body, &mut alloc, ComputeNodeContext { id_base: 35, ext: EXT, bool_types,
             inputs: [ComputeInput::Color(INPUT_COLOR), second.map_or(ComputeInput::Absent, |s| ComputeInput::Color(s.6))] })?;
         let zero = alloc(); let lo = alloc(); let hi = alloc(); let zeros = alloc(); let lows=alloc(); let highs=alloc();
@@ -1833,7 +1841,7 @@ impl Graph {
         inst(&mut words, 155, &[BOOL, SRC_ALL, SRC_WITHIN]); inst(&mut words, 155, &[BOOL, DST_ALL, DST_WITHIN]);
         inst(&mut words, 167, &[BOOL, VALID, SRC_ALL, DST_ALL]);
         let valid = if let Some((variable, image, size, within, all, combined, _)) = second {
-            inst(&mut words, 61, &[IMAGE, image, variable]); inst(&mut words, 104, &[UINT2, size, image]);
+            inst(&mut words, 61, &[second_image_type, image, variable]); inst(&mut words, 104, &[UINT2, size, image]);
             inst(&mut words, 176, &[BOOL2, within, COORD, size]); inst(&mut words, 155, &[BOOL, all, within]);
             inst(&mut words, 167, &[BOOL, combined, VALID, all]); combined
         } else { VALID };

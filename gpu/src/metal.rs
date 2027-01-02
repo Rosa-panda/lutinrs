@@ -1243,14 +1243,15 @@ mod native {
             Ok(pipeline)
         }
 
-        pub(crate) fn dispatch_image_compute(&self,pipeline:&Rc<PersistentResource>,source:(&Rc<PersistentResource>,TextureDescriptor,u32),second:Option<(&Rc<PersistentResource>,TextureDescriptor,u32)>,destination:(&Rc<PersistentResource>,TextureDescriptor,u32),image_formats:[TextureFormat;2],groups:[u32;3]) -> Result<(),GpuError> {
+        pub(crate) fn dispatch_image_compute(&self,pipeline:&Rc<PersistentResource>,source:(&Rc<PersistentResource>,TextureDescriptor,u32),second:Option<(&Rc<PersistentResource>,TextureDescriptor,u32)>,destination:(&Rc<PersistentResource>,TextureDescriptor,u32),image_formats:[Option<TextureFormat>;3],groups:[u32;3]) -> Result<(),GpuError> {
             self.same(pipeline)?;
             let (source,source_descriptor,source_mip)=source;
             let (destination,destination_descriptor,destination_mip)=destination;
             self.same(source)?;self.same(destination)?;
             if let Some((second,_,_))=second { self.same(second)?; }
             let extent=source_descriptor.extent().mip(source_mip)?;
-            for ((texture,descriptor,level),expected) in [((source,source_descriptor,source_mip),image_formats[0]),((destination,destination_descriptor,destination_mip),image_formats[1])].into_iter().chain(second.map(|entry|(entry,image_formats[0]))) {
+            for ((texture,descriptor,level),expected) in [((source,source_descriptor,source_mip),image_formats[0]),((destination,destination_descriptor,destination_mip),image_formats[1])].into_iter().chain(second.map(|entry|(entry,image_formats[2]))) {
+                let expected=expected.ok_or(GpuError::InvalidDescriptor("missing declared storage image format"))?;
                 if level>=descriptor.mip_levels() || descriptor.extent().mip(level)?!=extent || descriptor.format()!=expected || !descriptor.usage().contains(TextureUsage::STORAGE) || descriptor.samples()!=1 || send!(texture.ptr(),c"pixelFormat",usize)!=format(expected) {
                     return Err(GpuError::InvalidDescriptor("Metal exact storage mip descriptor mismatch"));
                 }

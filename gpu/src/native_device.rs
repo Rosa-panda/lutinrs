@@ -761,7 +761,7 @@ impl NativeDevice {
             return Err(GpuError::InvalidDescriptor("image map requires distinct owned textures"));
         }
         let extent=source.descriptor.extent().mip(source_mip)?;
-        for (texture,level,expected) in [(source,source_mip,pipeline.shader.source_format()),(destination,destination_mip,pipeline.shader.format())].into_iter().chain(second.map(|(texture,level)|(texture,level,pipeline.shader.source_format()))) {
+        for (texture,level,expected) in [(source,source_mip,pipeline.shader.source_format()),(destination,destination_mip,pipeline.shader.format())].into_iter().chain(second.map(|(texture,level)|(texture,level,pipeline.shader.second_format().unwrap_or(pipeline.shader.source_format())))) {
             self.require_backend(texture.backend)?;
             let descriptor=texture.descriptor;
             if descriptor.format()!=expected || descriptor.samples()!=1 || level>=descriptor.mip_levels() || descriptor.extent().mip(level)?!=extent || !descriptor.usage().contains(TextureUsage::STORAGE) {
@@ -770,7 +770,7 @@ impl NativeDevice {
         }
         let groups=pipeline.shader.dispatch_groups(extent)?;
         #[cfg(any(target_os="macos",target_os="ios"))]
-        { self.metal.dispatch_image_compute(&pipeline.metal,(&source.metal,source.descriptor,source_mip),second.map(|(texture,level)|(&texture.metal,texture.descriptor,level)),(&destination.metal,destination.descriptor,destination_mip),[pipeline.shader.source_format(),pipeline.shader.format()],groups) }
+        { self.metal.dispatch_image_compute(&pipeline.metal,(&source.metal,source.descriptor,source_mip),second.map(|(texture,level)|(&texture.metal,texture.descriptor,level)),(&destination.metal,destination.descriptor,destination_mip),[Some(pipeline.shader.source_format()),Some(pipeline.shader.format()),pipeline.shader.second_format()],groups) }
         #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
         { self.vulkan.dispatch_image_compute(&pipeline.vulkan,(&source.vulkan,source_mip),second.map(|(texture,level)|(&texture.vulkan,level)),(&destination.vulkan,destination_mip),groups) }
         #[cfg(not(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows")))]

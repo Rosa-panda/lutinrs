@@ -50,7 +50,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut ldr_output=vec![0;63*4];
         device.read_texture(&ldr,0,&mut ldr_output)?;
         assert!(ldr_output.as_chunks::<4>().0.iter().all(|pixel| *pixel==[255,0,255,255]));
-        println!("{backend:?}: HDR 63 owned RGBA32Float texels and explicit HDR-to-RGBA8 conversion");
+        let mask=device.create_texture(TextureDescriptor::new(extent,TextureFormat::Rgba8Unorm,1,1,TextureUsage::STORAGE|TextureUsage::COPY_DESTINATION)?)?;
+        device.upload_texture(&mask,0,&[255,0,255,255].repeat(63))?;
+        let mut mixed=Graph::new()?;
+        let first=mixed.input::<Float4>(0)?;let second=mixed.input::<Float4>(1)?;
+        let multiplied=mixed.mul(first,second)?;
+        let shader=mixed.compute_image_zip_map_formats(multiplied,[format,TextureFormat::Rgba8Unorm],format)?;
+        device.dispatch_image_compute_zip(&shader,[&source,&mask],&destination)?;
+        device.read_texture(&destination,0,&mut output)?;
+        assert!(output.as_chunks::<16>().0.iter().all(|pixel| pixel.as_chunks::<4>().0.iter().map(|word|f32::from_ne_bytes(*word)).eq([4.0f32,0.0,1.5,0.5])));
+        println!("{backend:?}: HDR RGB data, explicit conversion and mixed-format mask");
         return Ok(());
     }
     // Not a multiple of 8 in either direction: the shader must guard edge threads.
