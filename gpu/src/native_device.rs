@@ -576,7 +576,7 @@ impl NativeDevice {
         let fragment = empty.fragment(output)?;
         self.create_graph_pipeline_inner(GraphRenderDescriptor { vertex: descriptor.vertex, fragment: &fragment,
             vertex_buffers: descriptor.vertex_buffers, color: crate::api::ColorTargetState { format: crate::TextureFormat::Rgba8Unorm, blend: None, write_mask: 0 },
-            depth: Some(descriptor.depth), samples: 1, preserve_color: false, preserve_depth: descriptor.preserve_depth,
+            depth: Some(descriptor.depth), depth_bias: descriptor.depth_bias, samples: 1, preserve_color: false, preserve_depth: descriptor.preserve_depth,
             topology: descriptor.topology, front_face: descriptor.front_face, cull: descriptor.cull }, true)
     }
 

@@ -385,7 +385,8 @@ pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
         s_type: 23, next: ptr::null(), flags: 0, depth_clamp: 0, discard: 0, polygon_mode: 0,
         cull_mode: match plan.cull_mode() { CullMode::None => 0, CullMode::Front => 1, CullMode::Back => 2 },
         front_face: if plan.front_face() == FrontFace::Clockwise { 1 } else { 0 },
-        depth_bias: 0, bias_constant: 0.0, bias_clamp: 0.0, bias_slope: 0.0, line_width: 1.0,
+        depth_bias: u32::from(plan.depth_bias().is_some()), bias_constant: plan.depth_bias().map_or(0.0, |b| b.constant),
+        bias_clamp: 0.0, bias_slope: plan.depth_bias().map_or(0.0, |b| b.slope), line_width: 1.0,
     };
     let multisample = MultisampleState { s_type: 24, next: ptr::null(), flags: 0, samples: plan.samples(), sample_shading: 0,
         min_sample_shading: 0.0, sample_mask: ptr::null(), alpha_to_coverage: 0, alpha_to_one: 0 };

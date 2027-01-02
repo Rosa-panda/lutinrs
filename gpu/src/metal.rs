@@ -1023,6 +1023,9 @@ mod native {
             send!(encoder.as_ptr(), c"setScissorRect:", (), NativeRect => rect);
             send!(encoder.as_ptr(), c"setCullMode:", (), usize => match plan.cull_mode() { CullMode::None => 0, CullMode::Front => 1, CullMode::Back => 2 });
             send!(encoder.as_ptr(), c"setFrontFacingWinding:", (), usize => if plan.front_face() == FrontFace::Clockwise { 0 } else { 1 });
+            if let Some(bias) = plan.depth_bias() {
+                send!(encoder.as_ptr(), c"setDepthBias:slopeScale:clamp:", (), f32 => bias.constant, f32 => bias.slope, f32 => 0.0);
+            }
             for (slot, (buffer, offset)) in draw.vertices.iter().enumerate() {
                 let offset = usize::try_from(*offset).map_err(|_| GpuError::SizeOverflow)?;
                 send!(encoder.as_ptr(), c"setVertexBuffer:offset:atIndex:", (), Object => buffer.ptr(), usize => offset, usize => slot);

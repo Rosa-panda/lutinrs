@@ -13,7 +13,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let attrs = [VertexAttribute { location: 0, offset: 0, format: VertexFormat::Float32x4 }];
     let layouts = [VertexBufferLayout { stride: 16, step: VertexStepMode::Vertex, attributes: &attrs }];
     let depth_pipeline = device.create_depth_graph_pipeline(GraphDepthDescriptor {
-        vertex: &vertex, vertex_buffers: &layouts, depth: DepthState { format: TextureFormat::Depth32Float, write: true, compare: CompareFunction::Less },
+        vertex: &vertex, vertex_buffers: &layouts, depth: DepthState { format: TextureFormat::Depth32Float, write: true, compare: CompareFunction::Less }, depth_bias: None,
         preserve_depth: false, topology: PrimitiveTopology::TriangleList, cull: CullMode::None, front_face: FrontFace::CounterClockwise,
     })?;
     let data = [-0.75f32,-0.75,0.2,1.0, 0.75,-0.75,0.2,1.0, 0.0,0.75,0.2,1.0];
@@ -41,7 +41,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let output = fragment.rgba(rgb, one)?;
     let fragment = fragment.fragment(output)?;
     let pipeline = device.create_graph_pipeline(GraphRenderDescriptor { vertex: &vertex, fragment: &fragment, vertex_buffers: &layouts,
-        color: ColorTargetState { format: TextureFormat::Rgba8Unorm, blend: None, write_mask: 0xf }, depth: None,
+        color: ColorTargetState { format: TextureFormat::Rgba8Unorm, blend: None, write_mask: 0xf }, depth: None, depth_bias: None,
         samples: 1, preserve_color: false, preserve_depth: false, topology: PrimitiveTopology::TriangleList,
         front_face: FrontFace::CounterClockwise, cull: CullMode::None })?;
     let view = device.create_texture_view(&depth, TextureViewDescriptor { base_mip: 0, mip_count: 1, aspect: TextureAspect::Depth })?;

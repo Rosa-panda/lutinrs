@@ -316,6 +316,16 @@ pub struct ColorTargetState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DepthState { pub format: TextureFormat, pub write: bool, pub compare: CompareFunction }
 
+/// Portable raster depth bias with no optional nonzero clamp.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DepthBias { pub constant: f32, pub slope: f32 }
+impl DepthBias {
+    pub fn validate(self) -> Result<(), GpuError> {
+        if !self.constant.is_finite() || !self.slope.is_finite() { return Err(invalid("non-finite raster depth bias")); }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct ShaderEntry<'a, S> { pub module: &'a S, pub entry: &'a str }
 

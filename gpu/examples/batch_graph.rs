@@ -27,7 +27,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let descriptor = GraphRenderDescriptor {
         vertex: &vertex, fragment: &fragment, vertex_buffers: &layouts,
         color: ColorTargetState { format: TextureFormat::Rgba8Unorm, blend: None, write_mask: 0xf },
-        depth: Some(DepthState { format: TextureFormat::Depth32Float, write: true, compare: CompareFunction::Less }), samples: 1, preserve_color: false, preserve_depth: false, topology: PrimitiveTopology::TriangleList, front_face: FrontFace::CounterClockwise, cull: CullMode::None,
+        depth: Some(DepthState { format: TextureFormat::Depth32Float, write: true, compare: CompareFunction::Less }), depth_bias: None, samples: 1, preserve_color: false, preserve_depth: false, topology: PrimitiveTopology::TriangleList, front_face: FrontFace::CounterClockwise, cull: CullMode::None,
     };
     let pipeline = device.create_graph_pipeline(descriptor)?;
     let values = [

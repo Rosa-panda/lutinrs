@@ -2,7 +2,7 @@
 //! Initial paths use one single-sample color attachment with typed uniform,
 //! sampled image and sampler bindings. Depth targets are a separate extension.
 use crate::{BufferDescriptor, BufferUsage, Extent2d, GpuError, TextureDescriptor, TextureUsage};
-use crate::api::{ColorTargetState, CullMode, DrawRange, FrontFace, IndexFormat, PrimitiveTopology, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode, ShaderStages, TextureViewDescriptor, DepthState};
+use crate::api::{ColorTargetState, CullMode, DrawRange, FrontFace, IndexFormat, PrimitiveTopology, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode, ShaderStages, TextureViewDescriptor, DepthState, DepthBias};
 use crate::shader::{FragmentShader, ShaderBinding, ValueKind, VertexShader, validate_link};
 use std::collections::BTreeMap;
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows"))]
@@ -15,6 +15,7 @@ pub struct GraphRenderDescriptor<'a> {
     pub vertex_buffers: &'a [VertexBufferLayout<'a>],
     pub color: ColorTargetState,
     pub depth: Option<DepthState>,
+    pub depth_bias: Option<DepthBias>,
     pub samples: u32,
     /// Load the previous initialized color mip rather than clearing it.
     pub preserve_color: bool,
@@ -31,6 +32,7 @@ pub struct GraphDepthDescriptor<'a> {
     pub vertex: &'a VertexShader,
     pub vertex_buffers: &'a [VertexBufferLayout<'a>],
     pub depth: DepthState,
+    pub depth_bias: Option<DepthBias>,
     pub preserve_depth: bool,
     pub topology: PrimitiveTopology,
     pub front_face: FrontFace,
@@ -52,6 +54,7 @@ pub struct RenderPlan {
     pub(crate) vertex_buffers: Vec<OwnedVertexLayout>,
     pub(crate) color: ColorTargetState,
     pub(crate) depth: Option<DepthState>,
+    depth_bias: Option<DepthBias>,
     samples: u32,
     preserve_color: bool,
     preserve_depth: bool,
@@ -101,6 +104,10 @@ impl GraphRenderDescriptor<'_> {
             return Err(invalid("unsupported graph attachment load policy"));
         }
         if !matches!(self.samples, 1 | 2 | 4 | 8) { return Err(invalid("unsupported graph sample count")); }
+        if let Some(bias) = self.depth_bias {
+            bias.validate()?;
+            if self.depth.is_none() { return Err(invalid("depth bias requires a depth attachment")); }
+        }
         if self.color.format.is_depth() || self.color.write_mask & !0xf != 0
             || self.depth.is_some_and(|depth| !depth.format.is_depth()) {
             return Err(invalid("invalid graph color target"));
@@ -126,7 +133,7 @@ impl GraphRenderDescriptor<'_> {
                 return Err(invalid("vertex layout does not provide required typed graph input"));
             }
         }
-        Ok(RenderPlan { vertex_buffers: layouts, color: self.color, depth: self.depth, samples: self.samples, preserve_color: self.preserve_color, preserve_depth: self.preserve_depth, depth_only: false, topology: self.topology,
+        Ok(RenderPlan { vertex_buffers: layouts, color: self.color, depth: self.depth, depth_bias: self.depth_bias, samples: self.samples, preserve_color: self.preserve_color, preserve_depth: self.preserve_depth, depth_only: false, topology: self.topology,
             front_face: self.front_face, cull: self.cull, bindings: bindings.into_values().collect() })
     }
 }
@@ -135,6 +142,7 @@ impl RenderPlan {
     pub fn vertex_buffer_count(&self) -> usize { self.vertex_buffers.len() }
     pub const fn color(&self) -> Option<ColorTargetState> { if self.depth_only { None } else { Some(self.color) } }
     pub const fn depth(&self) -> Option<DepthState> { self.depth }
+    pub const fn depth_bias(&self) -> Option<DepthBias> { self.depth_bias }
     pub const fn samples(&self) -> u32 { self.samples }
     pub const fn preserve_color(&self) -> bool { self.preserve_color }
     pub const fn preserve_depth(&self) -> bool { self.preserve_depth }
