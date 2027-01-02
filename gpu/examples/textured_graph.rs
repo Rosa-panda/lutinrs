@@ -43,7 +43,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let texel = if std::env::args().any(|arg| arg == "--extent") {
         let size = fragment.texture_extent2d(texture_input)?;
         let width = fragment.extract(size, 0)?;
-        let expected = if std::env::args().any(|arg| arg == "--bc1") { 4.0 } else { 2.0 };
+        let expected = if std::env::args().any(|arg| arg == "--bc1" || arg == "--bc1-srgb") { 4.0 } else { 2.0 };
         let expected = fragment.constant::<Float>(&[expected])?;
         let factor = fragment.div(width, expected)?;
         let levels = fragment.texture_levels2d(texture_input)?;
@@ -81,16 +81,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let view = device.create_texture_view(&texture, TextureViewDescriptor {
         base_mip: 0, mip_count: 1, aspect: TextureAspect::Color,
     })?;
-    let bc1 = std::env::args().any(|arg| arg == "--bc1");
+    let bc1_srgb = std::env::args().any(|arg| arg == "--bc1-srgb");
+    let bc1 = bc1_srgb || std::env::args().any(|arg| arg == "--bc1");
     let srgb_view = !bc1 && std::env::args().any(|arg| arg == "--srgb-view");
     let shaped_view = if bc1 {
         use lutinrs_gpu::image::{ImageDescriptor, ImageFormat, ImageShape, ImageUsage, ImageViewDescriptor, ImageAspect, ViewDimension};
-        let image = device.create_image(ImageDescriptor::new(ImageShape::D2 { width: 4, height: 4, layers: 1 }, ImageFormat::Bc1Unorm, 1, 1,
-            ImageUsage::SAMPLED | ImageUsage::COPY_DESTINATION)?)?;
-        // One original solid-green RGB565 BC1 block with all selectors zero.
-        device.upload_image(&image, 0, 0, &[0xe0, 0x07, 0xe0, 0x07, 0, 0, 0, 0])?;
-        Some(device.create_image_view(&image, ImageViewDescriptor { dimension: ViewDimension::D2, aspect: ImageAspect::Color,
-            base_mip: 0, mip_count: 1, base_layer: 0, layer_count: 1 })?)
+        let descriptor = ImageDescriptor::new(ImageShape::D2 { width: 4, height: 4, layers: 1 }, ImageFormat::Bc1Unorm, 1, 1,
+            ImageUsage::SAMPLED | ImageUsage::COPY_DESTINATION)?;
+        let image = device.create_image(if bc1_srgb { descriptor.with_srgb_views()? } else { descriptor })?;
+        // Original constant mid-gray or green RGB565 block with all selectors zero.
+        let block = if bc1_srgb { [0x10, 0x84, 0x10, 0x84, 0, 0, 0, 0] } else { [0xe0, 0x07, 0xe0, 0x07, 0, 0, 0, 0] };
+        device.upload_image(&image, 0, 0, &block)?;
+        Some(device.create_image_view_with_format(&image, ImageViewDescriptor { dimension: ViewDimension::D2, aspect: ImageAspect::Color,
+            base_mip: 0, mip_count: 1, base_layer: 0, layer_count: 1 }, if bc1_srgb { ImageFormat::Bc1Srgb } else { ImageFormat::Bc1Unorm })?)
     } else if srgb_view {
         use lutinrs_gpu::image::{ImageDescriptor, ImageFormat, ImageShape, ImageUsage, ImageViewDescriptor, ImageAspect, ViewDimension};
         let image = device.create_image(ImageDescriptor::new(ImageShape::D2 { width: 2, height: 2, layers: 1 }, ImageFormat::Rgba8Unorm, 1, 1,
@@ -129,7 +132,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         vertex_buffers: &buffers, bindings: &bindings, index: None,
         range: DrawRange { first: 0, count: 3 }, instances: DrawRange { first: 0, count: 1 }, base_vertex: 0, stencil_reference: None, blend_constant: None, depth: None, second_color: None, additional_colors: &[], resolve: None, viewport: None, scissor: None,
     };
-    let span_material = std::env::args().any(|arg| arg == "--span-material") && !srgb_view && !border;
+    let span_material = std::env::args().any(|arg| arg == "--span-material") && !srgb_view && !bc1_srgb && !border;
     if span_material {
         let dark = device.create_buffer(BufferDescriptor::new(16, BufferUsage::UNIFORM | BufferUsage::COPY_DESTINATION)?)?;
         let dark_bytes: Vec<_> = [0.0f32, 0.0, 0.0, 1.0].into_iter().flat_map(f32::to_ne_bytes).collect();
@@ -148,6 +151,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert!((1..64).contains(&drawn));
     } else if border {
         assert_eq!(pixels.as_chunks::<4>().0.iter().filter(|pixel| **pixel == [255; 4]).count(), 18);
+    } else if bc1_srgb {
+        assert_eq!(pixels.as_chunks::<4>().0.iter().filter(|pixel| pixel[3] == 255 && pixel[..3].iter().all(|value| (56..=61).contains(value))).count(), 18);
     } else if srgb_view {
         let decoded = pixels.as_chunks::<4>().0.iter().filter(|pixel| pixel[3] == 255 && (54..=56).contains(&pixel[0]) && pixel[0] == pixel[1] && pixel[1] == pixel[2]).count();
         assert_eq!(decoded, 18);

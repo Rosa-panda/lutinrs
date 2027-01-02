@@ -322,6 +322,31 @@ mod native {
     #[derive(Clone, Copy)]
     struct Range { location: usize, length: usize }
 
+    fn shaped_format(format: crate::image::ImageFormat) -> Result<usize, GpuError> {
+        use crate::image::ImageFormat::*;
+        Ok(match format {
+                R8Unorm => 10, Rg8Unorm => 30, Rgba8Unorm => 70, Rgba8Srgb => 71, Bgra8Unorm => 80, Bgra8Srgb => 81,
+                R16Float => 25, Rg16Float => 65, Rgba16Float => 115, R32Float => 55, Rg32Float => 105, Rgba32Float => 125, Rgb10a2Unorm => 90, Rg11b10Float => 92,
+                Bc1Unorm => 130, Bc1Srgb => 131, Bc2Unorm => 132, Bc2Srgb => 133, Bc3Unorm => 134, Bc3Srgb => 135, Bc4Unorm => 140, Bc5Unorm => 142, Bc7Unorm => 152, Bc7Srgb => 153,
+                EacR11Unorm => 170, EacRg11Unorm => 174, Etc2Rgba8Unorm => 178, Etc2Rgba8Srgb => 179, Etc2Rgb8Unorm => 180, Etc2Rgb8Srgb => 181, Etc2Rgb8A1Unorm => 182, Etc2Rgb8A1Srgb => 183,
+                Astc4x4Unorm => 204, Astc4x4Srgb => 186,
+                Astc5x4Unorm => 205, Astc5x4Srgb => 187,
+                Astc5x5Unorm => 206, Astc5x5Srgb => 188,
+                Astc6x5Unorm => 207, Astc6x5Srgb => 189,
+                Astc6x6Unorm => 208, Astc6x6Srgb => 190,
+                Astc8x5Unorm => 210, Astc8x5Srgb => 192,
+                Astc8x6Unorm => 211, Astc8x6Srgb => 193,
+                Astc8x8Unorm => 212, Astc8x8Srgb => 194,
+                Astc10x5Unorm => 213, Astc10x5Srgb => 195,
+                Astc10x6Unorm => 214, Astc10x6Srgb => 196,
+                Astc10x8Unorm => 215, Astc10x8Srgb => 197,
+                Astc10x10Unorm => 216, Astc10x10Srgb => 198,
+                Astc12x10Unorm => 217, Astc12x10Srgb => 199,
+                Astc12x12Unorm => 218, Astc12x12Srgb => 200,
+                _ => return Err(GpuError::InvalidDescriptor("unsupported Metal shaped-image format")),
+        })
+    }
+
     fn format(format: TextureFormat) -> usize {
         match format {
             TextureFormat::R8Unorm => 10,
@@ -515,27 +540,7 @@ mod native {
             if matches!(descriptor.shape(), ImageShape::D1 { .. }) && descriptor.mips() != 1 {
                 return Err(GpuError::NotImplemented(Backend::Metal));
             }
-            let pixel = match descriptor.format() {
-                R8Unorm => 10, Rg8Unorm => 30, Rgba8Unorm => 70, Rgba8Srgb => 71, Bgra8Unorm => 80, Bgra8Srgb => 81,
-                R16Float => 25, Rg16Float => 65, Rgba16Float => 115, R32Float => 55, Rg32Float => 105, Rgba32Float => 125, Rgb10a2Unorm => 90, Rg11b10Float => 92,
-                Bc1Unorm => 130, Bc1Srgb => 131, Bc2Unorm => 132, Bc2Srgb => 133, Bc3Unorm => 134, Bc3Srgb => 135, Bc4Unorm => 140, Bc5Unorm => 142, Bc7Unorm => 152, Bc7Srgb => 153,
-                EacR11Unorm => 170, EacRg11Unorm => 174, Etc2Rgba8Unorm => 178, Etc2Rgba8Srgb => 179, Etc2Rgb8Unorm => 180, Etc2Rgb8Srgb => 181, Etc2Rgb8A1Unorm => 182, Etc2Rgb8A1Srgb => 183,
-                Astc4x4Unorm => 204, Astc4x4Srgb => 186,
-                Astc5x4Unorm => 205, Astc5x4Srgb => 187,
-                Astc5x5Unorm => 206, Astc5x5Srgb => 188,
-                Astc6x5Unorm => 207, Astc6x5Srgb => 189,
-                Astc6x6Unorm => 208, Astc6x6Srgb => 190,
-                Astc8x5Unorm => 210, Astc8x5Srgb => 192,
-                Astc8x6Unorm => 211, Astc8x6Srgb => 193,
-                Astc8x8Unorm => 212, Astc8x8Srgb => 194,
-                Astc10x5Unorm => 213, Astc10x5Srgb => 195,
-                Astc10x6Unorm => 214, Astc10x6Srgb => 196,
-                Astc10x8Unorm => 215, Astc10x8Srgb => 197,
-                Astc10x10Unorm => 216, Astc10x10Srgb => 198,
-                Astc12x10Unorm => 217, Astc12x10Srgb => 199,
-                Astc12x12Unorm => 218, Astc12x12Srgb => 200,
-                _ => return Err(GpuError::InvalidDescriptor("unsupported Metal shaped-image format")),
-            };
+            let pixel = shaped_format(descriptor.format())?;
             let _pool = Pool::new()?;
             let class = class(c"MTLTextureDescriptor", "MTLTextureDescriptor")?;
             let raw = object(send!(class, c"alloc", Object), "MTLTextureDescriptor alloc")?;
@@ -699,7 +704,7 @@ mod native {
 
         pub(crate) fn create_shaped_view(&self, image: &Rc<PersistentResource>, source: crate::image::ImageDescriptor,
             descriptor: crate::image::ImageViewDescriptor, format: crate::image::ImageFormat) -> Result<Rc<PersistentResource>, GpuError> {
-            use crate::image::{ImageAspect, ImageFormat, ImageShape, ImageUsage, ViewDimension};
+            use crate::image::{ImageAspect, ImageShape, ImageUsage, ViewDimension};
             self.same(image)?;
             descriptor.validate(source)?;
             source.validate_view_format(format)?;
@@ -729,10 +734,9 @@ mod native {
                 ViewDimension::D1Array => return Err(GpuError::NotImplemented(Backend::Metal)),
             };
             let _pool = Pool::new()?;
-            let pixel = if format == source.format() { send!(image.ptr(), c"pixelFormat", usize) } else { match format {
-                ImageFormat::Rgba8Unorm => 70, ImageFormat::Rgba8Srgb => 71, ImageFormat::Bgra8Unorm => 80, ImageFormat::Bgra8Srgb => 81,
-                _ => return Err(GpuError::InvalidDescriptor("unsupported paired Metal view format")),
-            }};
+            // The base allocation already checks the native compression family; the
+            // descriptor admits only exact linear/sRGB partners with equal storage layout.
+            let pixel = if format == source.format() { send!(image.ptr(), c"pixelFormat", usize) } else { shaped_format(format)? };
             let levels = Range { location: descriptor.base_mip as usize, length: descriptor.mip_count as usize };
             let slices = Range { location: descriptor.base_layer as usize, length: descriptor.layer_count as usize };
             Owned::new(send!(image.ptr(), c"newTextureViewWithPixelFormat:textureType:levels:slices:", Object,

@@ -118,7 +118,34 @@ impl ImageFormat {
     /// Explicit paired color interpretation; same storage bytes, no conversion.
     pub const fn srgb_pair(self) -> Option<Self> {
         use ImageFormat::*;
-        match self { Rgba8Unorm => Some(Rgba8Srgb), Rgba8Srgb => Some(Rgba8Unorm), Bgra8Unorm => Some(Bgra8Srgb), Bgra8Srgb => Some(Bgra8Unorm), _ => None }
+        match self {
+            Rgb8Unorm => Some(Rgb8Srgb), Rgb8Srgb => Some(Rgb8Unorm),
+            Rgba8Unorm => Some(Rgba8Srgb), Rgba8Srgb => Some(Rgba8Unorm),
+            Bgra8Unorm => Some(Bgra8Srgb), Bgra8Srgb => Some(Bgra8Unorm),
+            Bc1Unorm => Some(Bc1Srgb), Bc1Srgb => Some(Bc1Unorm),
+            Bc1RgbUnorm => Some(Bc1RgbSrgb), Bc1RgbSrgb => Some(Bc1RgbUnorm),
+            Bc2Unorm => Some(Bc2Srgb), Bc2Srgb => Some(Bc2Unorm),
+            Bc3Unorm => Some(Bc3Srgb), Bc3Srgb => Some(Bc3Unorm),
+            Bc7Unorm => Some(Bc7Srgb), Bc7Srgb => Some(Bc7Unorm),
+            Etc2Rgb8Unorm => Some(Etc2Rgb8Srgb), Etc2Rgb8Srgb => Some(Etc2Rgb8Unorm),
+            Etc2Rgb8A1Unorm => Some(Etc2Rgb8A1Srgb), Etc2Rgb8A1Srgb => Some(Etc2Rgb8A1Unorm),
+            Etc2Rgba8Unorm => Some(Etc2Rgba8Srgb), Etc2Rgba8Srgb => Some(Etc2Rgba8Unorm),
+            Astc4x4Unorm => Some(Astc4x4Srgb), Astc4x4Srgb => Some(Astc4x4Unorm),
+            Astc5x4Unorm => Some(Astc5x4Srgb), Astc5x4Srgb => Some(Astc5x4Unorm),
+            Astc5x5Unorm => Some(Astc5x5Srgb), Astc5x5Srgb => Some(Astc5x5Unorm),
+            Astc6x5Unorm => Some(Astc6x5Srgb), Astc6x5Srgb => Some(Astc6x5Unorm),
+            Astc6x6Unorm => Some(Astc6x6Srgb), Astc6x6Srgb => Some(Astc6x6Unorm),
+            Astc8x5Unorm => Some(Astc8x5Srgb), Astc8x5Srgb => Some(Astc8x5Unorm),
+            Astc8x6Unorm => Some(Astc8x6Srgb), Astc8x6Srgb => Some(Astc8x6Unorm),
+            Astc8x8Unorm => Some(Astc8x8Srgb), Astc8x8Srgb => Some(Astc8x8Unorm),
+            Astc10x5Unorm => Some(Astc10x5Srgb), Astc10x5Srgb => Some(Astc10x5Unorm),
+            Astc10x6Unorm => Some(Astc10x6Srgb), Astc10x6Srgb => Some(Astc10x6Unorm),
+            Astc10x8Unorm => Some(Astc10x8Srgb), Astc10x8Srgb => Some(Astc10x8Unorm),
+            Astc10x10Unorm => Some(Astc10x10Srgb), Astc10x10Srgb => Some(Astc10x10Unorm),
+            Astc12x10Unorm => Some(Astc12x10Srgb), Astc12x10Srgb => Some(Astc12x10Unorm),
+            Astc12x12Unorm => Some(Astc12x12Srgb), Astc12x12Srgb => Some(Astc12x12Unorm),
+            _ => None,
+        }
     }
 
     pub const fn block(self) -> BlockLayout {
@@ -226,11 +253,11 @@ impl ImageDescriptor {
     pub const fn usage(self) -> ImageUsage { self.usage }
     pub const fn srgb_views(self) -> bool { self.srgb_views }
 
-    /// Opt in to native compatible linear/sRGB RGBA8 or BGRA8 views.
+    /// Opt in to native compatible linear/sRGB pairs, including supported compression families.
     /// The default keeps format-specific native storage optimizations enabled.
     pub fn with_srgb_views(mut self) -> Result<Self, GpuError> {
         if self.samples != 1 || !self.usage.contains(ImageUsage::SAMPLED) || self.format.srgb_pair().is_none() {
-            return Err(invalid("paired sRGB views require sampled single-sample RGBA8/BGRA8"));
+            return Err(invalid("paired sRGB views require a sampled single-sample exact format pair"));
         }
         self.srgb_views = true;
         Ok(self)
