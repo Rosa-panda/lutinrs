@@ -22,14 +22,14 @@
 | modifiers/CurveModifierGPU.js | Flow, InstancedFlow（TSL/WebGPU 节点版） | — | 门控（#183 / 渲染阶段） |
 | geometries/BoxLineGeometry.js | BoxLineGeometry | src/addon_utils.rs | 已有 |
 | geometries/ConvexGeometry.js | ConvexGeometry | src/hull.rs | 已有 |
-| geometries/DecalGeometry.js | DecalGeometry, DecalVertex | src/decal.rs | 已有（DecalVertex 无独立类型） |
+| geometries/DecalGeometry.js | DecalGeometry, DecalVertex | src/decal.rs；src/decal_vertex.rs | 已有；DecalVertex 由 Claude 补（第二批） |
 | geometries/ParametricFunctions.js | klein, plane, mobius, mobius3d | src/parametric.rs | 已有（另多一个 curved_plane） |
 | geometries/ParametricGeometry.js | ParametricGeometry | src/parametric.rs | 已有 |
 | geometries/RoundedBoxGeometry.js | RoundedBoxGeometry | src/primitives.rs | 已有（UV 属本地专项） |
 | geometries/TextGeometry.js | TextGeometry | src/font.rs | 已有 |
 | math/Capsule.js | Capsule | src/spatial_shapes.rs | 已有 |
 | math/ColorConverter.js | ColorConverter | src/color_addons.rs | 已有 |
-| math/ColorSpaces.js | DisplayP3 / LinearDisplayP3 / LinearRec2020 / ExtendedSRGB 及 Impl | src/math_foundations.rs（静态 P3 元数据） | 已有，Rec2020 / ExtendedSRGB / 动态注册缺，见「下一批」 |
+| math/ColorSpaces.js | DisplayP3 / LinearDisplayP3 / LinearRec2020 / ExtendedSRGB 及 Impl | src/math_foundations.rs（静态 P3 元数据）；src/color_spaces.rs | 已补（第二批）：四个 Impl、色彩空间名、按名字注册的 ColorSpaceRegistry |
 | math/ConvexHull.js | ConvexHull, Face, HalfEdge, VertexNode, VertexList | src/hull.rs | 已有（可变图结构未导出） |
 | math/Halton.js | Halton | src/addon_utils.rs | 已有 |
 | math/ImprovedNoise.js | ImprovedNoise | src/noise.rs | 已有 |
@@ -74,14 +74,30 @@
 - 门控：真正的 GPU 变形（材质 patch 后渲染）和 CurveModifierGPU.js 留给渲染 / GPU 阶段。
 - 待本地：纹理逐 texel 与 r188 对照；`deform_vertex` 与 WebGL 输出对照；闭合 / 非闭合曲线、多曲线、实例化。
 
-## 下一批（本分支可继续做的缺项，未动手）
+## 第二批（已补）
 
-- math/ColorSpaces.js 的 LinearRec2020 / ExtendedSRGB 及各 `*Impl` 定义（需要新文件，不改 math_foundations.rs）。
+### math/ColorSpaces.js → src/color_spaces.rs
+
+- 导出：`DISPLAY_P3_COLOR_SPACE` 等色彩空间名（与 r188 字符串一致，另含 core 的 `srgb`、`srgb-linear`），`DISPLAY_P3_COLOR_SPACE_IMPL`、`LINEAR_DISPLAY_P3_COLOR_SPACE_IMPL`、`LINEAR_REC2020_COLOR_SPACE_IMPL`、`EXTENDED_SRGB_COLOR_SPACE_IMPL`，类型 `ColorSpaceImpl`、`WorkingColorSpaceConfig`、`OutputColorSpaceConfig`、`ToneMappingMode`。
+- 因为 crate 现有 `ColorSpace` 是封闭枚举（pipi 的 core 文件），没有改它；另给一个按字符串注册的 `ColorSpaceRegistry`，对应 r188 ColorManagement 的 `enabled`、`workingColorSpace`、`define`、`convert`、`workingToColorSpace`、`colorSpaceToWorking`、`getPrimaries`、`getTransfer`、`getToneMappingMode`、`getLuminanceCoefficients`、`_getMatrix`、`_getDrawingBufferColorSpace`、`_getUnpackColorSpace`。`new()` 只含 core 两个 sRGB 空间，`with_addon_spaces()` 再 define 四个 addon 空间。
+- 已知差异：
+  - 数值用 f64 计算，写回 f32 的 `Color`。
+  - r188 比较 `primaries` 用数组引用；这里比较数值。内置空间共享数组时两者一致；用户自己 define 的「数值相同、数组不同」的空间，r188 会多乘一次矩阵，这里不会。
+  - JS 读到未定义空间会抛 TypeError，这里返回 `ColorSpaceError::Unknown`；Rec2020-Linear 没有 outputColorSpaceConfig，`getToneMappingMode` 在 r188 会抛错，这里返回 `ColorSpaceError::MissingConfig`。
+  - 传输函数用 r188 core 原式（`0.0773993808`、指数 `0.41666`），不夹紧；与 pipi 的 `ColorManagement::convert`（1/12.92、1/2.4）在末位可能不同，两者并存，未合并。
+  - 没有接进渲染器、纹理解码或 `Color` 的 API；要不要让 core 的 `ColorSpace` 改用这个注册表，由 pipi 决定。
+- 自查（非测试）：线性 sRGB 纯红转 Rec2020 线性得 (0.6274, 0.0691, 0.0164)，sRGB 纯红转 Display P3 得 (0.9175, 0.2003, 0.1386)，与我记得的常见参考值相符（未联网核对）。待本地逐值对照 r188。
+
+### geometries/DecalGeometry.js 的 DecalVertex → src/decal_vertex.rs
+
+- `DecalVertex{position,normal:Option<Vector3>}`，`clone()` 用 `Clone`。现有 `DecalGeometry` 内部裁剪顶点没有改用它。
+
+## 下一批（未动手）
+
 - ConvexHull.js 的 Face / HalfEdge / VertexNode / VertexList 可变图导出（需与 pipi 确认是否允许在新文件里包一层）。
-- DecalGeometry.js 的 DecalVertex 独立类型。
 
 ## 构建
 
 - 本分支新文件在 `cargo build` 下无错误、无警告。
-- 注意：`three/modeling` 当前 head（6ab032f）本身编译不过：`buffer_json.rs` 与 `three_json_records.rs` 重复定义 `InstancedBufferGeometry::to_three_json_record`，`font.rs` 与 `font/typeface_json.rs` 重复定义 `Font::to_typeface_json`。这是 pipi 的文件，本分支不改；Claude 在临时副本里把这两个重复改名后确认新模块可编译。请 pipi 修。
+- 注意：`three/modeling` 当前 head（c204403，之前 6ab032f 起就有）本身编译不过：`buffer_json.rs` 与 `three_json_records.rs` 重复定义 `InstancedBufferGeometry::to_three_json_record`，`font.rs` 与 `font/typeface_json.rs` 重复定义 `Font::to_typeface_json`。这是 pipi 的文件，本分支不改；Claude 在临时副本里把这两个重复改名后确认新模块可编译。请 pipi 修。
 - 没有写测试，测试归本地。
