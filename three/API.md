@@ -161,6 +161,7 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## material data and CPU-supported variants
 
+`lutinrs_three::MaterialPatch` — [src/materials.rs](src/materials.rs#L78)  
 `lutinrs_three::BlendEquation` — [src/materials.rs](src/materials.rs#L14)  
 `lutinrs_three::BlendFactor` — [src/materials.rs](src/materials.rs#L16)  
 `lutinrs_three::Blending` — [src/materials.rs](src/materials.rs#L10)  
@@ -168,7 +169,7 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 `lutinrs_three::DepthPacking` — [src/materials.rs](src/materials.rs#L63)  
 `lutinrs_three::LineBasicMaterial` — [src/materials.rs](src/materials.rs)  
 `lutinrs_three::LineDashedMaterial` — [src/materials.rs](src/materials.rs)  
-`lutinrs_three::Material` — [src/materials.rs](src/materials.rs#L75)  
+`lutinrs_three::Material` — [src/materials.rs](src/materials.rs#L133)  
 `lutinrs_three::MaterialModel` — [src/materials.rs](src/materials.rs#L69)  
 `lutinrs_three::MaterialOptions` — [src/materials.rs](src/materials.rs#L20)  
 `lutinrs_three::MaterialSide` — [src/materials.rs](src/materials.rs#L8)  
@@ -350,6 +351,7 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## texture data/sampling
 
+`lutinrs_three::TexturePatch` — [src/textures.rs](src/textures.rs#L100)  
 `lutinrs_three::CanvasTexture` — [src/textures.rs](src/textures.rs) (data/selected CPU operations; backend not implied)  
 `lutinrs_three::CompressedArrayTexture` — [src/textures.rs](src/textures.rs) (data/selected CPU operations; backend not implied)  
 `lutinrs_three::CompressedCubeTexture` — [src/textures.rs](src/textures.rs) (data/selected CPU operations; backend not implied)  
@@ -374,9 +376,9 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 `lutinrs_three::TextureFilter` — [src/textures.rs](src/textures.rs#L14)  
 `lutinrs_three::TextureImage` — [src/textures.rs](src/textures.rs#L28)  
 `lutinrs_three::TextureMapping` — [src/textures.rs](src/textures.rs#L16)  
-`lutinrs_three::TextureMipChain` — [src/textures.rs](src/textures.rs#L308)  
-`lutinrs_three::TextureMipKind` — [src/textures.rs](src/textures.rs#L306)  
-`lutinrs_three::TextureSource` — [src/textures.rs](src/textures.rs#L231)  
+`lutinrs_three::TextureMipChain` — [src/textures.rs](src/textures.rs#L361)  
+`lutinrs_three::TextureMipKind` — [src/textures.rs](src/textures.rs#L359)  
+`lutinrs_three::TextureSource` — [src/textures.rs](src/textures.rs#L284)  
 `lutinrs_three::VideoFrameTexture` — [src/textures.rs](src/textures.rs) (data/selected CPU operations; backend not implied)  
 `lutinrs_three::VideoTexture` — [src/textures.rs](src/textures.rs) (data/selected CPU operations; backend not implied)  
 `lutinrs_three::Wrapping` — [src/textures.rs](src/textures.rs#L12)

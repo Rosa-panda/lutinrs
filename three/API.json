@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 358,
+  "count": 360,
   "examples": [
     {
       "name": "model",
@@ -1458,7 +1458,7 @@
       "rust_path": "lutinrs_three::Material",
       "category": "material data and CPU-supported variants",
       "source_path": "src/materials.rs",
-      "source_line": 75,
+      "source_line": 133,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -3228,7 +3228,7 @@
       "rust_path": "lutinrs_three::TextureMipChain",
       "category": "texture data/sampling",
       "source_path": "src/textures.rs",
-      "source_line": 308,
+      "source_line": 361,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -3238,7 +3238,7 @@
       "rust_path": "lutinrs_three::TextureMipKind",
       "category": "texture data/sampling",
       "source_path": "src/textures.rs",
-      "source_line": 306,
+      "source_line": 359,
       "declared_as": "enum",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -3248,7 +3248,7 @@
       "rust_path": "lutinrs_three::TextureSource",
       "category": "texture data/sampling",
       "source_path": "src/textures.rs",
-      "source_line": 231,
+      "source_line": 284,
       "declared_as": "type",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -3619,6 +3619,26 @@
       "category": "planar geometry and extrusion",
       "source_path": "src/shape.rs",
       "source_line": 268,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MaterialPatch",
+      "rust_path": "lutinrs_three::MaterialPatch",
+      "category": "material data and CPU-supported variants",
+      "source_path": "src/materials.rs",
+      "source_line": 78,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TexturePatch",
+      "rust_path": "lutinrs_three::TexturePatch",
+      "category": "texture data/sampling",
+      "source_path": "src/textures.rs",
+      "source_line": 100,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"

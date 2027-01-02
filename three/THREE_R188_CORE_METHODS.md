@@ -490,7 +490,7 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | onBeforeRender | Later real-time renderer/platform contract; not executed in #182 |
 | onBeforeCompile | Later real-time renderer/platform contract; not executed in #182 |
 | customProgramCacheKey | Later real-time renderer/platform contract; not executed in #182 |
-| setValues | Pending exact equivalent or additional source review |
+| setValues | `set_values` with `MaterialPatch` — native typed partial updates; no arbitrary JavaScript property assignment |
 | toJSON | `MeshStandardMaterial::to_three_json_record` — partial; explicit native ownership / signature differences |
 | fromJSON | `MaterialLoader::parse_with_textures` — partial; explicit native ownership / signature differences |
 | clone | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
@@ -766,7 +766,7 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | clearUpdateRanges | `clear_update_ranges` — partial; explicit native ownership / signature differences |
 | clone | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
 | copy | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
-| setValues | Pending exact equivalent or additional source review |
+| setValues | `set_values` with `TexturePatch` — native typed partial updates; no arbitrary JavaScript property assignment |
 | toJSON | Pending exact equivalent or additional source review |
 | dispose | Native ownership/Drop, GPU resource disposal later renderer stage |
 | transformUv | `transform_uv` — partial, compare signature and semantics |

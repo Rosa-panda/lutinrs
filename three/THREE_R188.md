@@ -319,3 +319,7 @@ ObjectLoader resolves local `shapes[]` UUID references for r188 ShapeGeometry an
 ### Static local vertex and resource queries (source-only)
 
 Mesh and TypedMesh now expose local vertex positions and attributes. Typed BufferGeometryData applies relative/absolute static morph influences to one row without baking a whole geometry; raw normal and tangent values are not implicitly normalized by the query. TypedMesh can reset its dictionary after geometry replacement; animation/skin influence remains #184. Source::get_size provides native checked image/array/volume/cube/compressed/external base dimensions (cube per-face, no device calls). Fog and FogExp2 local r188 hex color record writers take caller-provided names. No cloud tests.
+
+### Native typed descriptor patches (source-only)
+
+MaterialPatch and TexturePatch expose optional typed field replacement rather than arbitrary JS property writes. Missing fields preserve the old value; rejected scalar/shape validation leaves the previous descriptor intact. Compound material model, map and physical-state groups remain typed whole-group replacements; backend-specific validation and renderer upload remain separate. Replacement texture sources clear existing upload-range metadata. No cloud compile/test.

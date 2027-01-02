@@ -71,6 +71,64 @@ pub enum MaterialModel{
     LineBasic{linewidth:f32},LineDashed{linewidth:f32,scale:f32,dash_size:f32,gap_size:f32},Points{size:f32,size_attenuation:bool},Sprite{rotation:f32,size_attenuation:bool},Shadow,
     Shader(Box<ShaderParameters>),RawShader(Box<ShaderParameters>),
 }
+/// Rust counterpart to Material.setValues. Missing options leave the value
+/// unchanged; whole typed model/options/map groups are explicitly replaced.
+/// A renderer still validates whether its backend supports the resulting state.
+#[derive(Clone,Debug,Default,PartialEq)]
+pub struct MaterialPatch {
+    pub name:Option<String>,
+    pub color:Option<Color>,
+    pub roughness:Option<f32>,
+    pub metalness:Option<f32>,
+    pub emissive:Option<Color>,
+    pub emissive_intensity:Option<f32>,
+    pub opacity:Option<f32>,
+    pub transparent:Option<bool>,
+    pub double_sided:Option<bool>,
+    pub vertex_colors:Option<bool>,
+    pub clearcoat:Option<f32>,
+    pub clearcoat_roughness:Option<f32>,
+    pub normal_scale:Option<Vector2>,
+    pub clearcoat_normal_scale:Option<Vector2>,
+    pub ao_map_intensity:Option<f32>,
+    pub flat_shading:Option<bool>,
+    pub model:Option<MaterialModel>,
+    pub options:Option<MaterialOptions>,
+    pub maps:Option<MaterialTextures>,
+    pub physical:Option<PhysicalParameters>,
+}
+impl MeshStandardMaterial{
+    #[doc(alias="setValues")]
+    pub fn set_values(&mut self,patch:MaterialPatch)->Result<&mut Self,crate::MathError>{
+        let mut next=self.clone();
+        if let Some(v)=patch.name{next.name=v;}
+        if let Some(v)=patch.color{next.color=v;}
+        if let Some(v)=patch.roughness{next.roughness=v;}
+        if let Some(v)=patch.metalness{next.metalness=v;}
+        if let Some(v)=patch.emissive{next.emissive=v;}
+        if let Some(v)=patch.emissive_intensity{next.emissive_intensity=v;}
+        if let Some(v)=patch.opacity{next.opacity=v;}
+        if let Some(v)=patch.transparent{next.transparent=v;}
+        if let Some(v)=patch.double_sided{next.double_sided=v;}
+        if let Some(v)=patch.vertex_colors{next.vertex_colors=v;}
+        if let Some(v)=patch.clearcoat{next.clearcoat=v;}
+        if let Some(v)=patch.clearcoat_roughness{next.clearcoat_roughness=v;}
+        if let Some(v)=patch.normal_scale{next.normal_scale=v;}
+        if let Some(v)=patch.clearcoat_normal_scale{next.clearcoat_normal_scale=v;}
+        if let Some(v)=patch.ao_map_intensity{next.ao_map_intensity=v;}
+        if let Some(v)=patch.flat_shading{next.flat_shading=v;}
+        if let Some(v)=patch.model{next.model=v;}
+        if let Some(v)=patch.options{next.options=v;}
+        if let Some(v)=patch.maps{next.maps=v;}
+        if let Some(v)=patch.physical{next.physical=v;}
+        if next.name.len()>4096||!next.color.is_finite()||!next.emissive.is_finite()||!next.normal_scale.is_finite()||!next.clearcoat_normal_scale.is_finite(){return Err(crate::MathError::InvalidParameter);}
+        if [next.roughness,next.metalness,next.opacity,next.clearcoat,next.clearcoat_roughness,next.options.alpha_test].iter().any(|&x|!(0.0..=1.0).contains(&x)){return Err(crate::MathError::InvalidParameter);}
+        if [next.emissive_intensity,next.ao_map_intensity,next.options.wireframe_linewidth].iter().any(|x|!x.is_finite()||*x<0.0)||![next.options.polygon_offset_factor,next.options.polygon_offset_units].into_iter().all(f32::is_finite){return Err(crate::MathError::NonFinite);}
+        // Keep backend-specific validation separate: arbitrary shader and
+        // physical parameters remain descriptions, not execution promises.
+        *self=next;Ok(self)
+    }
+}
 #[derive(Clone,Debug,Default,PartialEq)]
 pub struct Material{pub base:MeshStandardMaterial}
 impl Material{pub fn new()->Self{Self::default()}}

@@ -94,7 +94,60 @@ pub struct Texture{
     pub version:u64,
     pub update_ranges:Vec<crate::UpdateRange>,
 }
+/// Typed partial texture descriptor update. New source clears stale upload
+/// ranges; GPU allocation and upload remain separate renderer concerns.
+#[derive(Clone,Debug,Default,PartialEq)]
+pub struct TexturePatch{
+    pub name:Option<String>,
+    pub source:Option<Arc<Source>>,
+    pub mapping:Option<TextureMapping>,
+    pub wrap_s:Option<Wrapping>,
+    pub wrap_t:Option<Wrapping>,
+    pub wrap_r:Option<Wrapping>,
+    pub mag_filter:Option<TextureFilter>,
+    pub min_filter:Option<TextureFilter>,
+    pub anisotropy:Option<u8>,
+    pub offset:Option<Vector2>,
+    pub repeat:Option<Vector2>,
+    pub center:Option<Vector2>,
+    pub rotation:Option<f32>,
+    pub channel:Option<u8>,
+    pub matrix:Option<crate::Matrix3>,
+    pub matrix_auto_update:Option<bool>,
+    pub color_space:Option<ColorSpace>,
+    pub flip_y:Option<bool>,
+    pub generate_mipmaps:Option<bool>,
+    pub premultiply_alpha:Option<bool>,
+}
 impl Texture{
+    #[doc(alias="setValues")]
+    pub fn set_values(&mut self,patch:TexturePatch)->Result<&mut Self,TextureError>{
+        let mut next=self.clone();
+        if let Some(v)=patch.name{next.name=v;}
+        if let Some(v)=patch.source{next.source=v;next.update_ranges.clear();}
+        if let Some(v)=patch.mapping{next.mapping=v;}
+        if let Some(v)=patch.wrap_s{next.wrap_s=v;}
+        if let Some(v)=patch.wrap_t{next.wrap_t=v;}
+        if let Some(v)=patch.wrap_r{next.wrap_r=v;}
+        if let Some(v)=patch.mag_filter{next.mag_filter=v;}
+        if let Some(v)=patch.min_filter{next.min_filter=v;}
+        if let Some(v)=patch.anisotropy{next.anisotropy=v;}
+        if let Some(v)=patch.offset{next.offset=v;}
+        if let Some(v)=patch.repeat{next.repeat=v;}
+        if let Some(v)=patch.center{next.center=v;}
+        if let Some(v)=patch.rotation{next.rotation=v;}
+        if let Some(v)=patch.channel{next.channel=v;}
+        if let Some(v)=patch.matrix{next.matrix=v;}
+        if let Some(v)=patch.matrix_auto_update{next.matrix_auto_update=v;}
+        if let Some(v)=patch.color_space{next.color_space=v;}
+        if let Some(v)=patch.flip_y{next.flip_y=v;}
+        if let Some(v)=patch.generate_mipmaps{next.generate_mipmaps=v;}
+        if let Some(v)=patch.premultiply_alpha{next.premultiply_alpha=v;}
+        if next.name.len()>4096||next.channel>3||next.anisotropy==0||!next.offset.is_finite()||!next.repeat.is_finite()||!next.center.is_finite()||!next.rotation.is_finite()||next.matrix.elements.iter().any(|v|!v.is_finite()){return Err(TextureError::InvalidData);}
+        if !matches!(next.mag_filter,TextureFilter::Nearest|TextureFilter::Linear){return Err(TextureError::InvalidData);}
+        next.source.get_size()?;
+        *self=next;Ok(self)
+    }
     pub fn new(source:Source)->Self{
         Self{name:String::new(),source:Arc::new(source),mapping:TextureMapping::Uv,wrap_s:Wrapping::ClampToEdge,wrap_t:Wrapping::ClampToEdge,wrap_r:Wrapping::ClampToEdge,mag_filter:TextureFilter::Linear,min_filter:TextureFilter::LinearMipmapLinear,anisotropy:1,offset:Vector2::default(),repeat:Vector2::new(1.0,1.0),center:Vector2::default(),rotation:0.0,channel:0,matrix:crate::Matrix3::new(),matrix_auto_update:true,color_space:ColorSpace::LinearSrgb,flip_y:true,generate_mipmaps:true,premultiply_alpha:false,version:0,update_ranges:Vec::new()}
     }
