@@ -847,3 +847,5 @@ MeshStandardMaterial::to_three_json_record_with_textures — [src/material_textu
 `lutinrs_three::LocalAssetExportOptions` — [src/local_asset_library.rs](src/local_asset_library.rs) and LocalAssetLibrary::export_native, construct a bounded resource-only JSON collection from explicit native Source/Texture/Material UUID and Arc tables.
 
 `lutinrs_three::export_three_json_with_resources` / Scene::to_three_json_with_resources — [src/three_json.rs](src/three_json.rs), actual static native Scene document with explicitly provided texture/source resource records and material UUID references.
+
+Explicit Scene JSON resource export also preserves registered background/environment texture UUIDs supported by the existing importer; advanced nondefault scene state remains outside this static contract.

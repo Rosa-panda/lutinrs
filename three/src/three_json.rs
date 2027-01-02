@@ -302,8 +302,8 @@ pub fn export_three_json(scene:&Scene)->Result<String,ThreeJsonError>{
 
 /// Export a supported static Scene and explicit local texture/source resource
 /// tables as a single ordinary Three JSON document. This extends only static
-/// material map references; existing advanced scene/graph restrictions stay
-/// in place. Resource IDs must be distinct from each other and generated
+/// material map references plus ordinary background/environment texture
+/// UUIDs; existing nondefault advanced scene/graph restrictions stay in place. Resource IDs must be distinct from each other and generated
 /// object/geometry/material UUIDs. No URL resolution or renderer evaluation.
 ///
 /// TextureAssetRecord's passive userData remains available in the standalone
@@ -333,7 +333,9 @@ pub fn export_three_json_with_resources(
 fn export_three_json_internal<'a>(
     scene:&Scene,texture_ids:Option<&'a HashMap<usize,&'a str>>,reserved_ids:Option<&'a BTreeSet<String>>,resource_fields:Option<&str>,
 )->Result<String,ThreeJsonError>{
-    if scene.ambient_occlusion.is_some()||scene.environment.is_some()||scene.background_texture.is_some()||scene.override_material.is_some()
+    if scene.ambient_occlusion.is_some()||scene.override_material.is_some()
+        ||(texture_ids.is_none()&&(scene.environment.is_some()||scene.background_texture.is_some()))
+        ||(scene.background.is_some()&&scene.background_texture.is_some())
         ||scene.background_rotation!=crate::Euler::default()||scene.environment_rotation!=crate::Euler::default()
         ||scene.background_intensity!=1.0||scene.environment_intensity!=1.0||scene.background_blurriness!=0.0{
         return Err(ThreeJsonError::UnsupportedFeature("native JSON advanced scene state"));
@@ -342,6 +344,16 @@ fn export_three_json_internal<'a>(
     if let Some(fields)=resource_fields{writer.account(fields.len().checked_add(1).ok_or(ThreeJsonError::TooLarge)?)?;}
     let root=writer.id()?;let mut extra=String::new();
     if let Some(c)=scene.background{extra.push_str(&format!(",\"background\":{}",color(c)?));}
+    else if let Some(background)=&scene.background_texture{
+        let ids=texture_ids.ok_or(ThreeJsonError::UnsupportedFeature("scene background texture not registered"))?;
+        let id=ids.get(&(Arc::as_ptr(background)as usize)).ok_or(ThreeJsonError::UnsupportedFeature("scene background texture not registered"))?;
+        extra.push_str(&format!(",\"background\":{}",quote(id)));
+    }
+    if let Some(environment)=&scene.environment{
+        let ids=texture_ids.ok_or(ThreeJsonError::UnsupportedFeature("scene environment texture not registered"))?;
+        let id=ids.get(&(Arc::as_ptr(environment)as usize)).ok_or(ThreeJsonError::UnsupportedFeature("scene environment texture not registered"))?;
+        extra.push_str(&format!(",\"environment\":{}",quote(id)));
+    }
     if let Some(fog)=scene.fog{
         fog.factor(0.0).map_err(|_|ThreeJsonError::Invalid)?;
         extra.push_str(&match fog{
