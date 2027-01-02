@@ -1838,7 +1838,35 @@ impl NativeDevice {
             }
             self.vulkan.draw_graph_sequence(&prepared)
         }
-        #[cfg(not(any(target_os = "android", target_os = "linux", target_os = "windows")))]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        {
+            let mut prepared = Vec::with_capacity(draws.len());
+            for (draw, (extent, viewport, scissor)) in draws.iter().zip(areas) {
+                use crate::render_plan::{PreparedBinding, PreparedResource, PreparedDraw};
+                let pipeline = draw.pipeline;
+                let request = draw.request;
+                let mut bindings = Vec::with_capacity(request.bindings.len());
+                for binding in request.bindings {
+                    let plan = pipeline.plan.binding(binding.binding).ok_or(GpuError::InvalidDescriptor("unknown graph sequence binding"))?;
+                    let resource = match binding.resource {
+                        GraphBindingResource::Uniform(buffer) => PreparedResource::Uniform { buffer: &buffer.metal, offset: 0 },
+                        GraphBindingResource::UniformAt { buffer, offset } => PreparedResource::Uniform { buffer: &buffer.metal, offset },
+                        GraphBindingResource::Texture(view) => PreparedResource::Texture { texture: &view.texture.metal, view: &view.metal, descriptor: view.descriptor },
+                        GraphBindingResource::Sampler(sampler) => PreparedResource::Sampler { sampler: &sampler.metal, descriptor: sampler.descriptor },
+                        GraphBindingResource::ShapedTexture(view) => PreparedResource::ShapedTexture { image: &view.image.metal, view: &view._metal, descriptor: view.descriptor, format: view.format },
+                    };
+                    bindings.push(PreparedBinding { plan, resource });
+                }
+                let draw = PreparedDraw { target: &target.metal, mip, extent, clear, depth: None, second_color: None, additional_colors: Vec::new(), resolve: None, viewport, scissor,
+                    vertices: request.vertex_buffers.iter().map(|binding| (&binding.buffer.metal, binding.offset)).collect(),
+                    index: request.index.map(|binding| (&binding.buffer.metal, binding.offset, binding.format)), range: request.range, instances: request.instances,
+                    base_vertex: request.base_vertex, stencil_reference: None, blend_constant: request.blend_constant, bindings, additional: &[],
+                    span_geometry: Vec::new(), span_bindings: Vec::new(), indirect: None };
+                prepared.push((&pipeline.metal, pipeline.plan.as_ref(), draw));
+            }
+            self.metal.draw_graph_sequence(&prepared)
+        }
+        #[cfg(not(any(target_os = "android", target_os = "linux", target_os = "windows", target_os = "macos", target_os = "ios")))]
         { let _ = areas; Err(GpuError::NotImplemented(self.backend)) }
     }
 

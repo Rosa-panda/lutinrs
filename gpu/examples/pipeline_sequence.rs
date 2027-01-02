@@ -4,8 +4,8 @@ use lutinrs_gpu::{Backend, Extent2d, BufferDescriptor, BufferUsage, TextureDescr
     native_device::{NativeDevice, DrawRequest, PipelineDraw, VertexBufferBinding},
     render_plan::GraphRenderDescriptor, shader::{Float4, Graph}};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    if cfg!(any(target_os = "macos", target_os = "ios")) { println!("Metal multi-pipeline native sequence is pending"); return Ok(()); }
-    let device = NativeDevice::open(Backend::Vulkan)?;
+    let backend = if cfg!(any(target_os = "macos", target_os = "ios")) { Backend::Metal } else { Backend::Vulkan };
+    let device = NativeDevice::open(backend)?;
     let mut vertex = Graph::new()?;
     let position = vertex.input::<Float4>(0)?;
     let vertex = vertex.vertex(position, &[])?;

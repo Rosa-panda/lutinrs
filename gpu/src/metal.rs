@@ -306,6 +306,8 @@ mod native {
     #[derive(Clone)]
     pub(crate) struct PersistentDevice(Rc<Context>, StagingCache);
 
+    pub(crate) type MetalSequenceDraw<'a> = crate::render_plan::PreparedDraw<'a, PersistentResource, PersistentResource, PersistentResource, PersistentResource, PersistentResource, PersistentResource>;
+    pub(crate) type MetalPipelineDraw<'a> = (&'a Rc<PersistentGraphPipeline>, &'a crate::render_plan::RenderPlan, MetalSequenceDraw<'a>);
     pub(crate) struct PersistentGraphPipeline {
         pipeline: Rc<PersistentResource>,
         depth: Option<Rc<PersistentResource>>,
@@ -1427,6 +1429,131 @@ mod native {
                     Object => desc.ptr()), "newDepthStencilStateWithDescriptor:")?))
             } else { None };
             Ok(Rc::new(PersistentGraphPipeline { pipeline, depth }))
+        }
+
+        /// Compatible single-color pipeline switches in one Metal render encoder.
+        pub(crate) fn draw_graph_sequence(&self, draws: &[MetalPipelineDraw<'_>]) -> Result<(), GpuError> {
+            use crate::api::{CullMode, FrontFace, IndexFormat, PrimitiveTopology, ShaderStages, PolygonMode};
+            use crate::render_plan::PreparedResource;
+            #[repr(C)]
+            #[derive(Clone, Copy)]
+            struct NativeViewport { x: f64, y: f64, width: f64, height: f64, near: f64, far: f64 }
+            #[repr(C)]
+            #[derive(Clone, Copy)]
+            struct NativeRect { x: usize, y: usize, width: usize, height: usize }
+            let (_, _, first) = draws.first().ok_or(GpuError::InvalidDescriptor("empty graph sequence"))?;
+            self.same(first.target)?;
+            let mut owners = vec![first.target];
+            for (pipeline, plan, draw) in draws {
+                self.same(&pipeline.pipeline)?;
+                if !Rc::ptr_eq(draw.target, first.target) || draw.mip != first.mip || draw.extent != first.extent
+                    || plan.depth().is_some() || pipeline.depth.is_some() || plan.second_color().is_some()
+                    || !plan.additional_colors().is_empty() || plan.samples() != 1 || plan.is_depth_only() || plan.preserve_color()
+                    || !draw.additional.is_empty() || draw.indirect.is_some() {
+                    return Err(GpuError::InvalidDescriptor("incompatible Metal color graph sequence"));
+                }
+                owners.push(&pipeline.pipeline);
+                for (buffer, _) in &draw.vertices { self.same(buffer)?; owners.push(*buffer); }
+                if let Some((buffer, _, _)) = draw.index { self.same(buffer)?; owners.push(buffer); }
+                for binding in &draw.bindings {
+                    match &binding.resource {
+                        PreparedResource::Uniform { buffer, .. } => { self.same(buffer)?; owners.push(*buffer); }
+                        PreparedResource::Sampler { sampler, descriptor } => { descriptor.validate()?; self.same(sampler)?; owners.push(*sampler); }
+                        PreparedResource::ShapedTexture { image, view, descriptor, format } => {
+                            self.same(image)?; self.same(view)?;
+                            if descriptor.aspect != crate::image::ImageAspect::Color || format.has_depth() || format.has_stencil() {
+                                return Err(GpuError::InvalidDescriptor("invalid shaped sample aspect"));
+                            }
+                            owners.push(*image); owners.push(*view);
+                        }
+                        PreparedResource::Texture { texture, view, descriptor } => {
+                            self.same(texture)?; self.same(view)?;
+                            if Rc::ptr_eq(texture, first.target) { return Err(GpuError::InvalidDescriptor("graph sequence feedback loop")); }
+                            let mask = if descriptor.mip_count == 32 { u32::MAX }
+                                else { ((1u32 << descriptor.mip_count) - 1) << descriptor.base_mip };
+                            if texture.initialized_mips.get() & mask != mask { return Err(GpuError::InvalidDescriptor("sampling uninitialized Metal texture mip range")); }
+                            owners.push(*texture); owners.push(*view);
+                        }
+                    }
+                }
+            }
+            let _pool = Pool::new()?;
+            let class = class(c"MTLRenderPassDescriptor", "MTLRenderPassDescriptor")?;
+            let pass = object(send!(class, c"renderPassDescriptor", Object), "renderPassDescriptor")?;
+            let attachment = color_attachment(pass.as_ptr())?;
+            send!(attachment, c"setTexture:", (), Object => first.target.ptr());
+            send!(attachment, c"setLevel:", (), usize => first.mip as usize);
+            send!(attachment, c"setLoadAction:", (), usize => LOAD_CLEAR);
+            send!(attachment, c"setStoreAction:", (), usize => STORE);
+            let clear = ClearColor { red: f64::from(first.clear[0]), green: f64::from(first.clear[1]), blue: f64::from(first.clear[2]), alpha: f64::from(first.clear[3]) };
+            send!(attachment, c"setClearColor:", (), ClearColor => clear);
+            let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
+            let encoder = object(send!(command.as_ptr(), c"renderCommandEncoderWithDescriptor:", Object, Object => pass.as_ptr()), "renderCommandEncoderWithDescriptor")?;
+            let mut active_polygon = PolygonMode::Fill;
+            let mut had_bias = false;
+            for (pipeline, plan, draw) in draws {
+                send!(encoder.as_ptr(), c"setRenderPipelineState:", (), Object => pipeline.pipeline.ptr());
+                let [red, green, blue, alpha] = draw.blend_constant.unwrap_or(plan.blend_constant());
+                send!(encoder.as_ptr(), c"setBlendColorRed:green:blue:alpha:", (), f32 => red, f32 => green, f32 => blue, f32 => alpha);
+                let viewport = NativeViewport { x: f64::from(draw.viewport.x), y: f64::from(draw.viewport.y),
+                    width: f64::from(draw.viewport.width), height: f64::from(draw.viewport.height), near: f64::from(draw.viewport.min_depth), far: f64::from(draw.viewport.max_depth) };
+                let rect = NativeRect { x: draw.scissor.x as usize, y: draw.scissor.y as usize, width: draw.scissor.extent.width() as usize, height: draw.scissor.extent.height() as usize };
+                send!(encoder.as_ptr(), c"setViewport:", (), NativeViewport => viewport);
+                send!(encoder.as_ptr(), c"setScissorRect:", (), NativeRect => rect);
+                if active_polygon != plan.polygon_mode() {
+                    send!(encoder.as_ptr(), c"setTriangleFillMode:", (), usize => usize::from(plan.polygon_mode() == PolygonMode::Line));
+                    active_polygon = plan.polygon_mode();
+                }
+                send!(encoder.as_ptr(), c"setCullMode:", (), usize => match plan.cull_mode() { CullMode::None => 0, CullMode::Front => 1, CullMode::Back => 2 });
+                send!(encoder.as_ptr(), c"setFrontFacingWinding:", (), usize => if plan.front_face() == FrontFace::Clockwise { 0 } else { 1 });
+                if let Some(bias) = plan.depth_bias() {
+                    send!(encoder.as_ptr(), c"setDepthBias:slopeScale:clamp:", (), f32 => bias.constant, f32 => bias.slope, f32 => 0.0);
+                    had_bias = true;
+                } else if had_bias {
+                    send!(encoder.as_ptr(), c"setDepthBias:slopeScale:clamp:", (), f32 => 0.0, f32 => 0.0, f32 => 0.0);
+                    had_bias = false;
+                }
+                for (slot, (buffer, offset)) in draw.vertices.iter().enumerate() {
+                    let offset = usize::try_from(*offset).map_err(|_| GpuError::SizeOverflow)?;
+                    send!(encoder.as_ptr(), c"setVertexBuffer:offset:atIndex:", (), Object => buffer.ptr(), usize => offset, usize => slot);
+                }
+                for binding in &draw.bindings {
+                    let index = usize::from(binding.plan.shader.metal_index().ok_or(GpuError::InvalidDescriptor("invalid Metal graph binding index"))?);
+                    let vertex = binding.plan.visibility.contains(ShaderStages::VERTEX);
+                    let fragment = binding.plan.visibility.contains(ShaderStages::FRAGMENT);
+                    match &binding.resource {
+                        PreparedResource::Uniform { buffer, offset } => {
+                            let offset = usize::try_from(*offset).map_err(|_| GpuError::SizeOverflow)?;
+                            if vertex { send!(encoder.as_ptr(), c"setVertexBuffer:offset:atIndex:", (), Object => buffer.ptr(), usize => offset, usize => index); }
+                            if fragment { send!(encoder.as_ptr(), c"setFragmentBuffer:offset:atIndex:", (), Object => buffer.ptr(), usize => offset, usize => index); }
+                        }
+                        PreparedResource::Texture { view, .. } | PreparedResource::ShapedTexture { view, .. } => {
+                            if vertex { send!(encoder.as_ptr(), c"setVertexTexture:atIndex:", (), Object => view.ptr(), usize => index); }
+                            if fragment { send!(encoder.as_ptr(), c"setFragmentTexture:atIndex:", (), Object => view.ptr(), usize => index); }
+                        }
+                        PreparedResource::Sampler { sampler, .. } => {
+                            if vertex { send!(encoder.as_ptr(), c"setVertexSamplerState:atIndex:", (), Object => sampler.ptr(), usize => index); }
+                            if fragment { send!(encoder.as_ptr(), c"setFragmentSamplerState:atIndex:", (), Object => sampler.ptr(), usize => index); }
+                        }
+                    }
+                }
+                let primitive = match plan.topology() { PrimitiveTopology::PointList => 0, PrimitiveTopology::LineList => 1, PrimitiveTopology::LineStrip => 2, PrimitiveTopology::TriangleList => 3, PrimitiveTopology::TriangleStrip => 4 };
+                if let Some((buffer, offset, format)) = draw.index {
+                    let offset = u64::from(draw.range.first).checked_mul(format.bytes()).and_then(|start| start.checked_add(offset)).ok_or(GpuError::SizeOverflow)?;
+                    let offset = usize::try_from(offset).map_err(|_| GpuError::SizeOverflow)?;
+                    send!(encoder.as_ptr(), c"drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:", (),
+                        usize => primitive, usize => draw.range.count as usize, usize => if format == IndexFormat::Uint16 { 0 } else { 1 },
+                        Object => buffer.ptr(), usize => offset, usize => draw.instances.count as usize, isize => draw.base_vertex as isize, usize => draw.instances.first as usize);
+                } else {
+                    send!(encoder.as_ptr(), c"drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:", (),
+                        usize => primitive, usize => draw.range.first as usize, usize => draw.range.count as usize,
+                        usize => draw.instances.count as usize, usize => draw.instances.first as usize);
+                }
+            }
+            send!(encoder.as_ptr(), c"endEncoding", ());
+            let completed = self.complete(command, &owners);
+            Self::set_initialized(first.target, first.mip, completed.is_ok());
+            completed
         }
 
         pub(crate) fn draw_graph(&self, pipeline: &Rc<PersistentGraphPipeline>, plan: &crate::render_plan::RenderPlan,
