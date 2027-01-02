@@ -53,9 +53,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     device.write_buffer(&indices, 0, &[0, 0, 1, 0, 2, 0, 0, 0])?;
     let far_buffers = [VertexBufferBinding { buffer: &vertices, offset: 84 }];
     let additional = [
-        DrawSpan { geometry: Some(DrawGeometry { vertex_buffers: &far_buffers, index: Some(IndexBufferBinding { buffer: &indices, offset: 0, format: IndexFormat::Uint16 }) }),
+        DrawSpan { bindings: None, geometry: Some(DrawGeometry { vertex_buffers: &far_buffers, index: Some(IndexBufferBinding { buffer: &indices, offset: 0, format: IndexFormat::Uint16 }) }),
             range: DrawRange { first: 0, count: 3 }, instances: DrawRange { first: 0, count: 1 }, base_vertex: 0, stencil_reference: None, blend_constant: None, viewport: None, scissor: None },
-        DrawSpan { geometry: None, range: DrawRange { first: 0, count: 3 }, instances: DrawRange { first: 0, count: 1 }, base_vertex: 0, stencil_reference: None, blend_constant: None, viewport: None, scissor: None },
+        DrawSpan { bindings: None, geometry: None, range: DrawRange { first: 0, count: 3 }, instances: DrawRange { first: 0, count: 1 }, base_vertex: 0, stencil_reference: None, blend_constant: None, viewport: None, scissor: None },
     ];
     device.draw_graph_batch(&pipeline, &target, 0, draw, &additional, [0.0, 0.0, 0.0, 1.0])?;
     let mut pixels = vec![0; 8 * 8 * 4];

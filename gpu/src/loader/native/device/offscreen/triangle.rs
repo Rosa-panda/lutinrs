@@ -527,6 +527,7 @@ pub(in crate::loader::native::device) struct GraphDrawCommands<'a> {
     pub blend_constant: Option<[f32; 4]>,
     pub additional: &'a [crate::native_device::DrawSpan<'a>],
     pub span_geometry: &'a [Option<SpanGeometry>],
+    pub span_sets: &'a [Option<Resource>],
 }
 
 type SetViewport = unsafe extern "system" fn(Handle, u32, u32, *const Viewport);
@@ -578,14 +579,20 @@ pub(in crate::loader::native::device) fn record_graph(library: &Library, command
         if let Some((buffer, offset, format)) = draw.index {
             bind_index(command, buffer, offset, if format == crate::api::IndexFormat::Uint16 { 0 } else { 1 });
         }
-        let first = crate::native_device::DrawSpan { geometry: None, range: draw.range, instances: draw.instances, base_vertex: draw.base_vertex, stencil_reference: draw.stencil_reference, blend_constant: None, viewport: None, scissor: None };
+        let first = crate::native_device::DrawSpan { geometry: None, bindings: None, range: draw.range, instances: draw.instances, base_vertex: draw.base_vertex, stencil_reference: draw.stencil_reference, blend_constant: None, viewport: None, scissor: None };
         let mut active_blend = draw.blend_constant;
         if let (Some(set), Some(constant)) = (set_blend_constants, active_blend) { set(command, constant.as_ptr()); }
         let mut active_viewport = draw.viewport;
         let mut active_scissor = draw.scissor;
         let mut previous_override = false;
+        let mut active_set = draw.descriptor_set;
         for (number, span) in std::iter::once(first).chain(draw.additional.iter().copied()).enumerate() {
             let geometry = number.checked_sub(1).and_then(|slot| draw.span_geometry[slot].as_ref());
+            let set = number.checked_sub(1).and_then(|slot| draw.span_sets[slot]).or(draw.descriptor_set);
+            if set != active_set {
+                if let Some(set) = set { bind_descriptors(command, 0, draw.layout, 0, 1, &set, 0, ptr::null()); }
+                active_set = set;
+            }
             let span_index = geometry.map_or(draw.index, |g| g.index);
             if geometry.is_some() || previous_override {
                 let (buffers, offsets) = geometry.map_or((&buffers, &offsets), |g| (&g.buffers, &g.offsets));

@@ -177,6 +177,8 @@ pub struct DepthTarget<'a> { pub texture: &'a NativeTexture, pub mip: u32, pub c
 pub struct DrawSpan<'a> {
     /// None restores the initial geometry; Some can choose indexed or non-indexed geometry.
     pub geometry: Option<DrawGeometry<'a>>,
+    /// Replace the full typed material binding set; None restores initial bindings.
+    pub bindings: Option<&'a [GraphBinding<'a>]>,
     pub range: DrawRange, pub instances: DrawRange, pub base_vertex: i32,
     pub stencil_reference: Option<u8>,
     pub blend_constant: Option<[f32; 4]>,
@@ -1036,7 +1038,7 @@ impl NativeDevice {
     }
 
     fn validate_draw(&self, pipeline: &NativeRenderPipeline, target: &NativeTexture, mip: u32,
-        request: DrawRequest<'_>, clear: [f32; 4]) -> Result<crate::Extent2d, GpuError> {
+        request: DrawRequest<'_>, additional: &[DrawSpan<'_>], clear: [f32; 4]) -> Result<crate::Extent2d, GpuError> {
         self.require_backend(pipeline.backend)?;
         self.require_backend(target.backend)?;
         let extent = if pipeline.plan.is_depth_only() {
@@ -1091,6 +1093,9 @@ impl NativeDevice {
             }
         }
         self.validate_graph_bindings(&pipeline.plan, &attachments, request.bindings)?;
+        for entries in additional.iter().filter_map(|span| span.bindings) {
+            self.validate_graph_bindings(&pipeline.plan, &attachments, entries)?;
+        }
         self.validate_geometry(pipeline, request)?;
         Ok(extent)
     }
@@ -1156,7 +1161,7 @@ impl NativeDevice {
 
     fn draw_graph_inner(&self, pipeline: &NativeRenderPipeline, target: &NativeTexture, mip: u32,
         request: DrawRequest<'_>, additional: &[DrawSpan<'_>], clear: [f32; 4]) -> Result<(), GpuError> {
-        if additional.len() > 4095 { return Err(GpuError::InvalidDescriptor("graph batch draw count limit")); }
+        if additional.len() > 4095 || additional.iter().filter(|span| span.bindings.is_some()).count() > 64 { return Err(GpuError::InvalidDescriptor("graph batch draw/material override count limit")); }
         if pipeline.plan.stencil().is_none() && (request.stencil_reference.is_some() || additional.iter().any(|span| span.stencil_reference.is_some())) {
             return Err(GpuError::InvalidDescriptor("stencil reference requires stencil pipeline"));
         }
@@ -1166,7 +1171,7 @@ impl NativeDevice {
                 return Err(GpuError::InvalidDescriptor("blend constant override requires color pipeline and values in 0..1"));
             }
         }
-        let extent = self.validate_draw(pipeline, target, mip, request, clear)?;
+        let extent = self.validate_draw(pipeline, target, mip, request, additional, clear)?;
         let (viewport, scissor) = crate::render_plan::validate_draw_area(extent, request.viewport, request.scissor)?;
         for span in additional {
             let geometry = span.geometry.unwrap_or(DrawGeometry { vertex_buffers: request.vertex_buffers, index: request.index });
@@ -1181,25 +1186,33 @@ impl NativeDevice {
                 vertices: geometry.vertex_buffers.iter().map(|binding| (&binding.buffer.metal, binding.offset)).collect(),
                 index: geometry.index.map(|binding| (&binding.buffer.metal, binding.offset, binding.format)),
             })).collect();
-            let mut bindings = Vec::with_capacity(request.bindings.len());
-            for binding in request.bindings {
-                use crate::render_plan::{PreparedBinding, PreparedResource};
-                let plan = pipeline.plan.binding(binding.binding).ok_or(GpuError::InvalidDescriptor("unknown graph binding"))?;
-                let resource = match binding.resource {
-                    GraphBindingResource::Uniform(buffer) => PreparedResource::Uniform { buffer: &buffer.metal, offset: 0 },
-                    GraphBindingResource::UniformAt { buffer, offset } => PreparedResource::Uniform { buffer: &buffer.metal, offset },
-                    GraphBindingResource::Texture(view) => PreparedResource::Texture { texture: &view.texture.metal, view: &view.metal, descriptor: view.descriptor },
-                    GraphBindingResource::Sampler(sampler) => PreparedResource::Sampler { sampler: &sampler.metal, descriptor: sampler.descriptor },
-                    GraphBindingResource::ShapedTexture(view) => PreparedResource::ShapedTexture { image: &view.image.metal, view: &view._metal, descriptor: view.descriptor, format: view.format },
-                };
-                bindings.push(PreparedBinding { plan, resource });
+            let mut all_bindings = Vec::with_capacity(additional.len() + 1);
+            for entries in std::iter::once(Some(request.bindings)).chain(additional.iter().map(|span| span.bindings)) {
+                let Some(entries) = entries else { all_bindings.push(None); continue; };
+                let mut bindings = Vec::with_capacity(entries.len());
+                for binding in entries {
+                    use crate::render_plan::{PreparedBinding, PreparedResource};
+                    let plan = pipeline.plan.binding(binding.binding).ok_or(GpuError::InvalidDescriptor("unknown graph binding"))?;
+                    let resource = match binding.resource {
+                        GraphBindingResource::Uniform(buffer) => PreparedResource::Uniform { buffer: &buffer.metal, offset: 0 },
+                        GraphBindingResource::UniformAt { buffer, offset } => PreparedResource::Uniform { buffer: &buffer.metal, offset },
+                        GraphBindingResource::Texture(view) => PreparedResource::Texture { texture: &view.texture.metal, view: &view.metal, descriptor: view.descriptor },
+                        GraphBindingResource::Sampler(sampler) => PreparedResource::Sampler { sampler: &sampler.metal, descriptor: sampler.descriptor },
+                        GraphBindingResource::ShapedTexture(view) => PreparedResource::ShapedTexture { image: &view.image.metal, view: &view._metal, descriptor: view.descriptor, format: view.format },
+                    };
+                    bindings.push(PreparedBinding { plan, resource });
+                }
+                all_bindings.push(Some(bindings));
             }
+            let mut all_bindings = all_bindings.into_iter();
+            let bindings = all_bindings.next().flatten().ok_or(GpuError::InvalidDescriptor("missing initial bindings"))?;
+            let span_bindings = all_bindings.collect();
             let depth = request.depth.map(|depth| crate::render_plan::PreparedDepth { texture: &depth.texture.metal, mip: depth.mip, clear: depth.clear, stencil_clear: depth.stencil_clear });
             let second_color = request.second_color.map(|color| crate::render_plan::PreparedColor { texture: &color.texture.metal, mip: color.mip, clear: color.clear, resolve: color.resolve.map(|(texture, mip)| (&texture.metal, mip)) });
             let additional_colors = request.additional_colors.iter().map(|color| crate::render_plan::PreparedColor { texture: &color.texture.metal, mip: color.mip, clear: color.clear, resolve: color.resolve.map(|(texture, mip)| (&texture.metal, mip)) }).collect();
             let resolve = request.resolve.map(|(texture, mip)| (&texture.metal, mip));
             let draw = crate::render_plan::PreparedDraw { target: &target.metal, mip, extent, clear, depth, second_color, additional_colors, resolve, viewport, scissor,
-                vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex, stencil_reference: request.stencil_reference, blend_constant: request.blend_constant, bindings, additional, span_geometry };
+                vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex, stencil_reference: request.stencil_reference, blend_constant: request.blend_constant, bindings, additional, span_geometry, span_bindings };
             self.metal.draw_graph(&pipeline.metal, &pipeline.plan, draw)
         }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
@@ -1210,25 +1223,33 @@ impl NativeDevice {
                 vertices: geometry.vertex_buffers.iter().map(|binding| (&binding.buffer.vulkan, binding.offset)).collect(),
                 index: geometry.index.map(|binding| (&binding.buffer.vulkan, binding.offset, binding.format)),
             })).collect();
-            let mut bindings = Vec::with_capacity(request.bindings.len());
-            for binding in request.bindings {
-                use crate::render_plan::{PreparedBinding, PreparedResource};
-                let plan = pipeline.plan.binding(binding.binding).ok_or(GpuError::InvalidDescriptor("unknown graph binding"))?;
-                let resource = match binding.resource {
-                    GraphBindingResource::Uniform(buffer) => PreparedResource::Uniform { buffer: &buffer.vulkan, offset: 0 },
-                    GraphBindingResource::UniformAt { buffer, offset } => PreparedResource::Uniform { buffer: &buffer.vulkan, offset },
-                    GraphBindingResource::Texture(view) => PreparedResource::Texture { texture: &view.texture.vulkan, view: &view.vulkan, descriptor: view.descriptor },
-                    GraphBindingResource::Sampler(sampler) => PreparedResource::Sampler { sampler: &sampler.vulkan, descriptor: sampler.descriptor },
-                    GraphBindingResource::ShapedTexture(view) => PreparedResource::ShapedTexture { image: &view.image.vulkan, view: &view._vulkan, descriptor: view.descriptor, format: view.format },
-                };
-                bindings.push(PreparedBinding { plan, resource });
+            let mut all_bindings = Vec::with_capacity(additional.len() + 1);
+            for entries in std::iter::once(Some(request.bindings)).chain(additional.iter().map(|span| span.bindings)) {
+                let Some(entries) = entries else { all_bindings.push(None); continue; };
+                let mut bindings = Vec::with_capacity(entries.len());
+                for binding in entries {
+                    use crate::render_plan::{PreparedBinding, PreparedResource};
+                    let plan = pipeline.plan.binding(binding.binding).ok_or(GpuError::InvalidDescriptor("unknown graph binding"))?;
+                    let resource = match binding.resource {
+                        GraphBindingResource::Uniform(buffer) => PreparedResource::Uniform { buffer: &buffer.vulkan, offset: 0 },
+                        GraphBindingResource::UniformAt { buffer, offset } => PreparedResource::Uniform { buffer: &buffer.vulkan, offset },
+                        GraphBindingResource::Texture(view) => PreparedResource::Texture { texture: &view.texture.vulkan, view: &view.vulkan, descriptor: view.descriptor },
+                        GraphBindingResource::Sampler(sampler) => PreparedResource::Sampler { sampler: &sampler.vulkan, descriptor: sampler.descriptor },
+                        GraphBindingResource::ShapedTexture(view) => PreparedResource::ShapedTexture { image: &view.image.vulkan, view: &view._vulkan, descriptor: view.descriptor, format: view.format },
+                    };
+                    bindings.push(PreparedBinding { plan, resource });
+                }
+                all_bindings.push(Some(bindings));
             }
+            let mut all_bindings = all_bindings.into_iter();
+            let bindings = all_bindings.next().flatten().ok_or(GpuError::InvalidDescriptor("missing initial bindings"))?;
+            let span_bindings = all_bindings.collect();
             let depth = request.depth.map(|depth| crate::render_plan::PreparedDepth { texture: &depth.texture.vulkan, mip: depth.mip, clear: depth.clear, stencil_clear: depth.stencil_clear });
             let second_color = request.second_color.map(|color| crate::render_plan::PreparedColor { texture: &color.texture.vulkan, mip: color.mip, clear: color.clear, resolve: color.resolve.map(|(texture, mip)| (&texture.vulkan, mip)) });
             let additional_colors = request.additional_colors.iter().map(|color| crate::render_plan::PreparedColor { texture: &color.texture.vulkan, mip: color.mip, clear: color.clear, resolve: color.resolve.map(|(texture, mip)| (&texture.vulkan, mip)) }).collect();
             let resolve = request.resolve.map(|(texture, mip)| (&texture.vulkan, mip));
             let draw = crate::render_plan::PreparedDraw { target: &target.vulkan, mip, extent, clear, depth, second_color, additional_colors, resolve, viewport, scissor,
-                vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex, stencil_reference: request.stencil_reference, blend_constant: request.blend_constant, bindings, additional, span_geometry };
+                vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex, stencil_reference: request.stencil_reference, blend_constant: request.blend_constant, bindings, additional, span_geometry, span_bindings };
             self.vulkan.draw_graph(&pipeline.vulkan, &pipeline.plan, draw)
         }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]

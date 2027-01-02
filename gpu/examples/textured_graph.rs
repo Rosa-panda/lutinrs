@@ -1,7 +1,7 @@
 //! Local consumer: typed matrix uniform, sampled 2D texture and sampler.
 use lutinrs_gpu::{Backend, BufferDescriptor, BufferUsage, Extent2d, TextureDescriptor, TextureFormat, TextureUsage};
-use lutinrs_gpu::api::{ColorTargetState, CullMode, DrawRange, FilterMode, FrontFace, PrimitiveTopology, SamplerDescriptor, TextureAspect, TextureViewDescriptor, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode};
-use lutinrs_gpu::native_device::{DrawRequest, GraphBinding, GraphBindingResource, NativeDevice, VertexBufferBinding};
+use lutinrs_gpu::api::{ColorTargetState, CullMode, DrawRange, FilterMode, FrontFace, PrimitiveTopology, SamplerDescriptor, Scissor, TextureAspect, TextureViewDescriptor, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode};
+use lutinrs_gpu::native_device::{DrawRequest, DrawSpan, GraphBinding, GraphBindingResource, NativeDevice, VertexBufferBinding};
 use lutinrs_gpu::render_plan::GraphRenderDescriptor;
 use lutinrs_gpu::shader::{Float, Float2, Float4, Graph};
 
@@ -106,15 +106,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         GraphBinding { binding: 2, resource: GraphBindingResource::Uniform(&matrix) },
         GraphBinding { binding: 3, resource: GraphBindingResource::UniformAt { buffer: &tint, offset: 256 } },
     ];
-    device.draw_graph(&pipeline, &target, 0, DrawRequest {
+    let draw = DrawRequest {
         vertex_buffers: &buffers, bindings: &bindings, index: None,
         range: DrawRange { first: 0, count: 3 }, instances: DrawRange { first: 0, count: 1 }, base_vertex: 0, stencil_reference: None, blend_constant: None, depth: None, second_color: None, additional_colors: &[], resolve: None, viewport: None, scissor: None,
-    }, [0.0, 0.0, 0.0, 1.0])?;
+    };
+    let span_material = std::env::args().any(|arg| arg == "--span-material") && !srgb_view;
+    if span_material {
+        let dark = device.create_buffer(BufferDescriptor::new(16, BufferUsage::UNIFORM | BufferUsage::COPY_DESTINATION)?)?;
+        let dark_bytes: Vec<_> = [0.0f32, 0.0, 0.0, 1.0].into_iter().flat_map(f32::to_ne_bytes).collect();
+        device.write_buffer(&dark, 0, &dark_bytes)?;
+        let mut override_material = bindings;
+        override_material[3].resource = GraphBindingResource::Uniform(&dark);
+        let span = DrawSpan { geometry: None, bindings: Some(&override_material), range: draw.range, instances: draw.instances,
+            base_vertex: 0, stencil_reference: None, blend_constant: None, viewport: None, scissor: Some(Scissor { x: 0, y: 0, extent: Extent2d::new(4, 8)? }) };
+        let restore = DrawSpan { bindings: None, scissor: Some(Scissor { x: 4, y: 0, extent: Extent2d::new(4, 8)? }), ..span };
+        device.draw_graph_batch(&pipeline, &target, 0, draw, &[span, restore], [0.0, 0.0, 0.0, 1.0])?;
+    } else { device.draw_graph(&pipeline, &target, 0, draw, [0.0, 0.0, 0.0, 1.0])?; }
     let mut pixels = vec![0; 256];
     device.read_texture(&target, 0, &mut pixels)?;
     if srgb_view {
         let decoded = pixels.as_chunks::<4>().0.iter().filter(|pixel| pixel[3] == 255 && (54..=56).contains(&pixel[0]) && pixel[0] == pixel[1] && pixel[1] == pixel[2]).count();
         assert_eq!(decoded, 18);
+    } else if span_material {
+        let green = pixels.as_chunks::<4>().0.iter().filter(|pixel| **pixel == [0, 255, 0, 255]).count();
+        assert!((1..18).contains(&green));
     } else { assert_eq!(pixels.as_chunks::<4>().0.iter().filter(|pixel| **pixel == [0, 255, 0, 255]).count(), 18); }
     println!("Persistent {backend:?} textured/uniform graph draw");
     Ok(())

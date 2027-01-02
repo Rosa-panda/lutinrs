@@ -1224,7 +1224,7 @@ mod native {
                 for (buffer, _) in &geometry.vertices { self.same(buffer)?; owners.push(*buffer); }
                 if let Some((buffer, _, _)) = geometry.index { self.same(buffer)?; owners.push(buffer); }
             }
-            for binding in &draw.bindings {
+            for binding in draw.bindings.iter().chain(draw.span_bindings.iter().flatten().flatten()) {
                 match &binding.resource {
                     PreparedResource::Uniform { buffer, .. } => { self.same(buffer)?; owners.push(*buffer); }
                     PreparedResource::Sampler { sampler, descriptor } => { descriptor.validate()?; self.same(sampler)?; owners.push(*sampler); }
@@ -1326,37 +1326,42 @@ mod native {
                 let offset = usize::try_from(*offset).map_err(|_| GpuError::SizeOverflow)?;
                 send!(encoder.as_ptr(), c"setVertexBuffer:offset:atIndex:", (), Object => buffer.ptr(), usize => offset, usize => slot);
             }
-            for binding in &draw.bindings {
-                let index = usize::from(binding.plan.shader.metal_index().ok_or(GpuError::InvalidDescriptor("invalid Metal graph binding index"))?);
-                let vertex = binding.plan.visibility.contains(ShaderStages::VERTEX);
-                let fragment = binding.plan.visibility.contains(ShaderStages::FRAGMENT);
-                match &binding.resource {
-                    PreparedResource::Uniform { buffer, offset } => {
-                        let offset = usize::try_from(*offset).map_err(|_| GpuError::SizeOverflow)?;
-                        if vertex { send!(encoder.as_ptr(), c"setVertexBuffer:offset:atIndex:", (), Object => buffer.ptr(), usize => offset, usize => index); }
-                        if fragment { send!(encoder.as_ptr(), c"setFragmentBuffer:offset:atIndex:", (), Object => buffer.ptr(), usize => offset, usize => index); }
-                    }
-                    PreparedResource::Texture { view, .. } | PreparedResource::ShapedTexture { view, .. } => {
-                        if vertex { send!(encoder.as_ptr(), c"setVertexTexture:atIndex:", (), Object => view.ptr(), usize => index); }
-                        if fragment { send!(encoder.as_ptr(), c"setFragmentTexture:atIndex:", (), Object => view.ptr(), usize => index); }
-                    }
-                    PreparedResource::Sampler { sampler, .. } => {
-                        if vertex { send!(encoder.as_ptr(), c"setVertexSamplerState:atIndex:", (), Object => sampler.ptr(), usize => index); }
-                        if fragment { send!(encoder.as_ptr(), c"setFragmentSamplerState:atIndex:", (), Object => sampler.ptr(), usize => index); }
-                    }
-                }
-            }
             let primitive = match plan.topology() {
                 PrimitiveTopology::PointList => 0, PrimitiveTopology::LineList => 1, PrimitiveTopology::LineStrip => 2,
                 PrimitiveTopology::TriangleList => 3, PrimitiveTopology::TriangleStrip => 4,
             };
-            let first = crate::native_device::DrawSpan { geometry: None, range: draw.range, instances: draw.instances, base_vertex: draw.base_vertex, stencil_reference: draw.stencil_reference, blend_constant: None, viewport: None, scissor: None };
+            let first = crate::native_device::DrawSpan { geometry: None, bindings: None, range: draw.range, instances: draw.instances, base_vertex: draw.base_vertex, stencil_reference: draw.stencil_reference, blend_constant: None, viewport: None, scissor: None };
             let mut active_blend = initial_blend;
             let mut active_viewport = draw.viewport;
             let mut active_scissor = draw.scissor;
             let mut previous_override = false;
+            let mut previous_material = false;
             for (number, span) in std::iter::once(first).chain(draw.additional.iter().copied()).enumerate() {
                 let geometry = number.checked_sub(1).and_then(|slot| draw.span_geometry[slot].as_ref());
+                let material = number.checked_sub(1).and_then(|slot| draw.span_bindings[slot].as_ref());
+                if number == 0 || material.is_some() || previous_material {
+                    for binding in material.unwrap_or(&draw.bindings) {
+                        let index = usize::from(binding.plan.shader.metal_index().ok_or(GpuError::InvalidDescriptor("invalid Metal graph binding index"))?);
+                        let vertex = binding.plan.visibility.contains(ShaderStages::VERTEX);
+                        let fragment = binding.plan.visibility.contains(ShaderStages::FRAGMENT);
+                        match &binding.resource {
+                            PreparedResource::Uniform { buffer, offset } => {
+                                let offset = usize::try_from(*offset).map_err(|_| GpuError::SizeOverflow)?;
+                                if vertex { send!(encoder.as_ptr(), c"setVertexBuffer:offset:atIndex:", (), Object => buffer.ptr(), usize => offset, usize => index); }
+                                if fragment { send!(encoder.as_ptr(), c"setFragmentBuffer:offset:atIndex:", (), Object => buffer.ptr(), usize => offset, usize => index); }
+                            }
+                            PreparedResource::Texture { view, .. } | PreparedResource::ShapedTexture { view, .. } => {
+                                if vertex { send!(encoder.as_ptr(), c"setVertexTexture:atIndex:", (), Object => view.ptr(), usize => index); }
+                                if fragment { send!(encoder.as_ptr(), c"setFragmentTexture:atIndex:", (), Object => view.ptr(), usize => index); }
+                            }
+                            PreparedResource::Sampler { sampler, .. } => {
+                                if vertex { send!(encoder.as_ptr(), c"setVertexSamplerState:atIndex:", (), Object => sampler.ptr(), usize => index); }
+                                if fragment { send!(encoder.as_ptr(), c"setFragmentSamplerState:atIndex:", (), Object => sampler.ptr(), usize => index); }
+                            }
+                        }
+                    }
+                }
+                previous_material = material.is_some();
                 if geometry.is_some() || previous_override {
                     for (slot, (buffer, offset)) in geometry.map_or(&draw.vertices, |g| &g.vertices).iter().enumerate() {
                         let offset = usize::try_from(*offset).map_err(|_| GpuError::SizeOverflow)?;

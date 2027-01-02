@@ -1444,7 +1444,11 @@ impl PersistentDevice {
         let pipeline_handle = pipeline.pipeline.as_ref().ok_or(GpuError::InvalidNativeHandle("graph pipeline"))?.handle;
         let render_pass = pipeline.render_pass.as_ref().ok_or(GpuError::InvalidNativeHandle("graph render pass"))?.handle;
         let layout = pipeline.layout.as_ref().ok_or(GpuError::InvalidNativeHandle("graph pipeline layout"))?.handle;
-        let descriptors = self.prepare_graph_descriptors(pipeline, &draw)?;
+        let descriptors = self.prepare_graph_descriptors(pipeline, &draw, &draw.bindings)?;
+        let span_descriptors = draw.span_bindings.iter().map(|material| match material {
+            Some(bindings) => self.prepare_graph_descriptors(pipeline, &draw, bindings), None => Ok(None),
+        }).collect::<Result<Vec<_>, GpuError>>()?;
+        let span_sets: Vec<_> = span_descriptors.iter().map(|set| set.as_ref().map(|d| d.set)).collect();
         let color_transition = if !plan.is_depth_only() { Some(draw.target.transition(draw.mip, COLOR_ATTACHMENT)?) } else { None };
         let view = if !plan.is_depth_only() {
             Some(self.create_view(draw.target, draw.target.descriptor, TextureViewDescriptor {
@@ -1487,18 +1491,21 @@ impl PersistentDevice {
         let framebuffer = Rc::new(offscreen::triangle::graph_framebuffer(library, self.0.reference(), render_pass, &views, draw.extent)?);
         let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
         let session = CommandSession::begin(&self.0)?;
-        if let Some(descriptors) = &descriptors {
+        let mut sampled_seen = std::collections::BTreeSet::new();
+        let mut shaped_seen = std::collections::BTreeSet::new();
+        for descriptors in descriptors.iter().chain(span_descriptors.iter().flatten()) {
             for sampled in &descriptors.sampled {
-                // SAFETY: deduplicated owned sampled mip with tracked initialized
-                // layout; publish its prior writes to both graphics shader stages.
-                unsafe { barrier(session.command, sampled.source_stage, SHADER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1,
-                    (&sampled.barrier as *const ImageBarrier).cast()) };
+                if sampled_seen.insert((Rc::as_ptr(sampled.texture), sampled.index)) {
+                    // SAFETY: transition each owned subresource only once across all material sets.
+                    unsafe { barrier(session.command, sampled.source_stage, SHADER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1,
+                        (&sampled.barrier as *const ImageBarrier).cast()) };
+                }
             }
-        }
-        if let Some(descriptors) = &descriptors {
             for sampled in &descriptors.shaped {
-                unsafe { barrier(session.command, sampled.source_stage, SHADER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1,
-                    (&sampled.barrier as *const ImageBarrier).cast()) };
+                if shaped_seen.insert((Rc::as_ptr(sampled.image), sampled.index)) {
+                    unsafe { barrier(session.command, sampled.source_stage, SHADER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1,
+                        (&sampled.barrier as *const ImageBarrier).cast()) };
+                }
             }
         }
         // SAFETY: tracked layout transition into the render-pass color attachment.
@@ -1529,7 +1536,7 @@ impl PersistentDevice {
             pipeline: pipeline_handle, render_pass, framebuffer: framebuffer.handle, layout,
             descriptor_set: descriptors.as_ref().map(|d| d.set), extent: draw.extent,
             clear: draw.clear, depth_clear: draw.depth.as_ref().map(|d| d.clear), extra_clears: &extra_clears, stencil_clear: draw.depth.as_ref().map_or(0, |d| d.stencil_clear), depth_only: plan.is_depth_only(), viewport: draw.viewport, scissor: draw.scissor, buffers: &vertices, index, range: draw.range, instances: draw.instances,
-            base_vertex: draw.base_vertex, stencil_reference: draw.stencil_reference, default_stencil_reference: plan.stencil().map(|state| state.reference), blend_constant: (!plan.is_depth_only()).then(|| draw.blend_constant.unwrap_or(plan.blend_constant())), additional: draw.additional, span_geometry: &span_geometry,
+            base_vertex: draw.base_vertex, stencil_reference: draw.stencil_reference, default_stencil_reference: plan.stencil().map(|state| state.reference), blend_constant: (!plan.is_depth_only()).then(|| draw.blend_constant.unwrap_or(plan.blend_constant())), additional: draw.additional, span_geometry: &span_geometry, span_sets: &span_sets,
         })?;
         let completed = session.finish(&self.0, || {
             std::mem::forget(Rc::clone(pipeline));
@@ -1550,8 +1557,8 @@ impl PersistentDevice {
                 for (buffer, _) in &geometry.vertices { std::mem::forget(Rc::clone(buffer)); }
                 if let Some((buffer, _, _)) = geometry.index { std::mem::forget(Rc::clone(buffer)); }
             }
-            if let Some(descriptors) = &descriptors { std::mem::forget(Rc::clone(&descriptors.pool)); }
-            for binding in &draw.bindings {
+            for descriptors in descriptors.iter().chain(span_descriptors.iter().flatten()) { std::mem::forget(Rc::clone(&descriptors.pool)); }
+            for binding in draw.bindings.iter().chain(draw.span_bindings.iter().flatten().flatten()) {
                 use crate::render_plan::PreparedResource;
                 match &binding.resource {
                     PreparedResource::Uniform { buffer, .. } => std::mem::forget(Rc::clone(buffer)),
@@ -1581,7 +1588,7 @@ impl PersistentDevice {
         for ((resolve, _), (index, _, _)) in draw.second_color.iter().chain(&draw.additional_colors).filter_map(|color| color.resolve).zip(&extra_resolve_transitions) {
             resolve.set_layout(*index, if completed.is_ok() { COLOR_ATTACHMENT } else { UNKNOWN });
         }
-        if let Some(descriptors) = descriptors {
+        for descriptors in descriptors.into_iter().chain(span_descriptors.into_iter().flatten()) {
             for sampled in descriptors.sampled { sampled.texture.set_layout(sampled.index, if completed.is_ok() { SHADER_READ } else { UNKNOWN }); }
             for sampled in descriptors.shaped { sampled.image.layouts[sampled.index].set(if completed.is_ok() { SHADER_READ } else { UNKNOWN }); }
         }
@@ -1636,9 +1643,10 @@ impl PersistentDevice {
     }
 
     fn prepare_graph_descriptors<'a>(&self, pipeline: &PersistentRenderPipeline,
-        draw: &crate::render_plan::PreparedDraw<'a, PersistentTexture, PersistentBuffer, PersistentResource, PersistentResource, ShapedImage, ShapedView>) -> Result<Option<GraphDescriptors<'a>>, GpuError> {
+        draw: &crate::render_plan::PreparedDraw<'a, PersistentTexture, PersistentBuffer, PersistentResource, PersistentResource, ShapedImage, ShapedView>,
+        bindings: &[crate::render_plan::PreparedBinding<'a, PersistentTexture, PersistentBuffer, PersistentResource, PersistentResource, ShapedImage, ShapedView>]) -> Result<Option<GraphDescriptors<'a>>, GpuError> {
         use crate::render_plan::PreparedResource;
-        if draw.bindings.is_empty() { return Ok(None); }
+        if bindings.is_empty() { return Ok(None); }
         let set_layout = pipeline.set_layout.as_ref().ok_or(GpuError::InvalidDescriptor("graph pipeline has no native binding layout"))?.handle()?;
         let device = self.0.reference();
         let library = &self.0.library;
@@ -1648,12 +1656,12 @@ impl PersistentDevice {
         let mut buffer_infos = Vec::new();
         let mut image_infos = Vec::new();
         enum WriteIndex { Buffer(usize), Image(usize) }
-        let mut indices = Vec::with_capacity(draw.bindings.len());
-        let needs_linear = draw.bindings.iter().any(|binding| matches!(&binding.resource,
+        let mut indices = Vec::with_capacity(bindings.len());
+        let needs_linear = bindings.iter().any(|binding| matches!(&binding.resource,
             PreparedResource::Sampler { descriptor, .. } if descriptor.min_filter == FilterMode::Linear
                 || descriptor.mag_filter == FilterMode::Linear || descriptor.mip_filter == FilterMode::Linear));
         let get_format = direct_command!(library, c"vkGetPhysicalDeviceFormatProperties", "vkGetPhysicalDeviceFormatProperties", GetFormatProperties);
-        for binding in &draw.bindings {
+        for binding in bindings {
             match &binding.resource {
                 PreparedResource::Uniform { buffer, offset } => {
                     let range = binding.plan.shader.minimum_uniform_bytes().ok_or(GpuError::InvalidDescriptor("graph uniform range"))?;
@@ -1734,7 +1742,7 @@ impl PersistentDevice {
         // SAFETY: pool capacity exactly covers typed graph binding layout.
         result(unsafe { allocate(device.as_ptr(), &info, &mut set) })?;
         if set == NULL_RESOURCE { return Err(GpuError::InvalidNativeHandle("vkAllocateDescriptorSets")); }
-        let writes: Vec<_> = draw.bindings.iter().zip(indices).map(|(binding, index)| {
+        let writes: Vec<_> = bindings.iter().zip(indices).map(|(binding, index)| {
             let (image_info, buffer_info) = match index {
                 WriteIndex::Buffer(i) => (ptr::null(), &buffer_infos[i] as *const DescriptorBuffer),
                 WriteIndex::Image(i) => ((&image_infos[i] as *const DescriptorImage).cast(), ptr::null()),
