@@ -291,4 +291,5 @@ mod mesh_boolean_typed;
 pub use mesh_boolean_typed::{boolean_closed_typed_mesh,TypedMeshBooleanResult};
 
 pub mod claude_assets;
+pub mod claude_misc;
 pub use claude_assets::{pvr::PVRLoader,pdb::PDBLoader,gcode::GCodeLoader,vtk::VTKLoader,nrrd::NRRDLoader,tds::TDSLoader,amf::AMFLoader,three_mf::ThreeMFLoader,lwo::LWOLoader,vrml::VRMLLoader,ldraw::LDrawLoader,usdz_exporter::USDZExporter,collada::ColladaLoader,kmz::KMZLoader,usd::{USDLoader,USDZLoader},ultrahdr::UltraHDRLoader};
