@@ -63,6 +63,7 @@ mod primitives;
 mod primitive_groups;
 mod runtime;
 mod scene;
+mod scene_utils;
 mod sdf;
 mod shape;
 mod studio;
@@ -101,6 +102,7 @@ pub use exporters::{AssetExportError,GLTFExporter,GltfExportOptions,GltfOutput,O
 pub use fog::{Fog, FogExp2, FogMode};
 pub use geometry::{Bounds, BufferGeometry, GeometryError, GeometryReport};
 pub use geometry_compression::{GeometryCompressionUtils,GeometryCompressionError,QuantizedVertexAttribute,NormalEncoding,CompressedNormals};
+pub use scene_utils::SceneUtils;
 pub use geometry_extended::{LineGeometry, WireframeGeometry, EdgesGeometry, PolyhedronGeometry, ShapeGeometry};
 pub use glb::{GltfContainerOptions,GltfTextureEncoding,export_glb_with_options,export_gltf_json_with_options,export_glb, export_gltf_json, export_glb_with_gpu_instances, export_gltf_json_with_gpu_instances, export_typed_instanced_glb, export_typed_instanced_gltf_json, GltfDocument, ExportError,export_glb_with_r188_material_extensions,export_gltf_json_with_r188_material_extensions};
 pub use hdr::{HDRLoader,RGBELoader};
