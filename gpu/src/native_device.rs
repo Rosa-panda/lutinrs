@@ -3350,6 +3350,16 @@ impl NativeDevice {
         { false }
     }
 
+    /// Selected backend's admitted ordinary dual-source blend capability.
+    pub fn supports_dual_source_blend(&self)->bool{
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        {self.vulkan.supports_dual_source_blend()}
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        {self.metal.supports_dual_source_blend()}
+        #[cfg(not(any(target_os="android",target_os="linux",target_os="windows",target_os="macos",target_os="ios")))]
+        {false}
+    }
+
     /// Create immutable native-endian ordinary draw arguments. Nonzero
     /// firstInstance requires the backend-reported capability.
     /// The argument buffer is private and no writable alias is returned.

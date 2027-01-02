@@ -1458,10 +1458,15 @@ mod native {
             self.complete(command,&owners)
         }
 
+        pub(crate) fn supports_dual_source_blend(&self)->bool{
+            metal_supports_family(self.0.device.ptr(),1002)||metal_supports_family(self.0.device.ptr(),2002)
+        }
+
         pub(crate) fn create_graph_pipeline(&self, descriptor: crate::render_plan::GraphRenderDescriptor<'_>,
             plan: &crate::render_plan::RenderPlan) -> Result<Rc<PersistentGraphPipeline>, GpuError> {
             use crate::api::{VertexFormat, VertexStepMode, BlendFactor, BlendOperation};
             self.active()?;
+            if plan.uses_dual_source_blend()&&!self.supports_dual_source_blend(){return Err(GpuError::NotImplemented(Backend::Metal));}
             for color in plan.color().into_iter().chain(plan.second_color()).chain(plan.additional_colors().iter().copied()) { require_normalized_format(self.0.device.ptr(),color.format,plan.samples())?; }
             if (plan.polygon_mode() == crate::api::PolygonMode::Line || plan.point_size().is_some_and(|size| size > 1)) && !metal_supports_family(self.0.device.ptr(), 1002) && !metal_supports_family(self.0.device.ptr(), 2002) {
                 return Err(GpuError::NotImplemented(Backend::Metal));
@@ -1515,6 +1520,7 @@ mod native {
                     BlendFactor::OneMinusDstAlpha => 9,
                     BlendFactor::ConstantColor => 11, BlendFactor::OneMinusConstantColor => 12,
                     BlendFactor::ConstantAlpha => 13, BlendFactor::OneMinusConstantAlpha => 14,
+                    BlendFactor::SrcAlphaSaturated=>10,BlendFactor::Src1Color=>15,BlendFactor::OneMinusSrc1Color=>16,BlendFactor::Src1Alpha=>17,BlendFactor::OneMinusSrc1Alpha=>18,
                 };
                 let operation = |op| match op {
                     BlendOperation::Add => 0, BlendOperation::Subtract => 1, BlendOperation::ReverseSubtract => 2,

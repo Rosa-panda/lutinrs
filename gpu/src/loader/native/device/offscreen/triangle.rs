@@ -416,6 +416,7 @@ pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
         BlendFactor::OneMinusSrcAlpha => 7, BlendFactor::DstAlpha => 8, BlendFactor::OneMinusDstAlpha => 9,
         BlendFactor::ConstantColor => 10, BlendFactor::OneMinusConstantColor => 11,
         BlendFactor::ConstantAlpha => 12, BlendFactor::OneMinusConstantAlpha => 13,
+        BlendFactor::SrcAlphaSaturated=>14,BlendFactor::Src1Color=>15,BlendFactor::OneMinusSrc1Color=>16,BlendFactor::Src1Alpha=>17,BlendFactor::OneMinusSrc1Alpha=>18,
     };
     let operation = |op| match op {
         BlendOperation::Add => 0, BlendOperation::Subtract => 1, BlendOperation::ReverseSubtract => 2,

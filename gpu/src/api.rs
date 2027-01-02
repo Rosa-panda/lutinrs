@@ -319,14 +319,16 @@ impl IndexFormat {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BlendFactor { Zero, One, SrcColor, OneMinusSrcColor, DstColor, OneMinusDstColor, SrcAlpha, OneMinusSrcAlpha, DstAlpha, OneMinusDstAlpha, ConstantColor, OneMinusConstantColor, ConstantAlpha, OneMinusConstantAlpha }
+pub enum BlendFactor { Zero, One, SrcColor, OneMinusSrcColor, DstColor, OneMinusDstColor, SrcAlpha, OneMinusSrcAlpha, DstAlpha, OneMinusDstAlpha, ConstantColor, OneMinusConstantColor, ConstantAlpha, OneMinusConstantAlpha, SrcAlphaSaturated, Src1Color, OneMinusSrc1Color, Src1Alpha, OneMinusSrc1Alpha }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlendOperation { Add, Subtract, ReverseSubtract, Min, Max }
+impl BlendFactor{pub const fn uses_secondary(self)->bool{matches!(self,Self::Src1Color|Self::OneMinusSrc1Color|Self::Src1Alpha|Self::OneMinusSrc1Alpha)}}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlendComponent { pub source: BlendFactor, pub destination: BlendFactor, pub operation: BlendOperation }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlendState { pub color: BlendComponent, pub alpha: BlendComponent }
+impl BlendState{pub const fn uses_dual_source(self)->bool{self.color.source.uses_secondary()||self.color.destination.uses_secondary()||self.alpha.source.uses_secondary()||self.alpha.destination.uses_secondary()}}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ColorTargetState {

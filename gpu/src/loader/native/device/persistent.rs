@@ -27,6 +27,7 @@ struct Context {
     queue_flags: u32,
     image_cube_array: bool,
     independent_blend: bool,
+    dual_src_blend:bool,
     multi_draw_indirect: bool,
     draw_indirect_first_instance: bool,
     full_draw_index_uint32: bool,
@@ -148,9 +149,9 @@ impl PersistentDevice {
         Ok(())
     }
 
-    pub(super) fn from_parts(library: Library, instance: RawHandle, device: RawHandle, physical: Handle, queue: Handle, family: u32, graphics_options: (u32, bool, bool, bool, bool, bool, [bool; 3], [bool;3])) -> Self {
-        let (queue_flags, image_cube_array, independent_blend, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, [multi_draw_indirect, draw_indirect_first_instance, full_draw_index_uint32]) = graphics_options;
-        Self(Rc::new(Context { device, #[cfg(any(target_os = "windows", target_os = "android"))] presentation: None, #[cfg(any(target_os = "windows", target_os = "android"))] presentation_claimed: Cell::new(false), _instance: instance, library, physical, queue, family, queue_flags, image_cube_array, independent_blend, multi_draw_indirect, draw_indirect_first_instance, full_draw_index_uint32, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, state: Cell::new(DeviceState::Active), idle_command_pool: RefCell::new(None) }), Rc::new(RefCell::new(None)),Rc::new(RefCell::new(None)))
+    pub(super) fn from_parts(library: Library, instance: RawHandle, device: RawHandle, physical: Handle, queue: Handle, family: u32, graphics_options: (u32, bool, bool, bool, bool, bool, [bool; 3], [bool;4])) -> Self {
+        let (queue_flags, image_cube_array, independent_blend, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, [multi_draw_indirect, draw_indirect_first_instance, full_draw_index_uint32, dual_src_blend]) = graphics_options;
+        Self(Rc::new(Context { device, #[cfg(any(target_os = "windows", target_os = "android"))] presentation: None, #[cfg(any(target_os = "windows", target_os = "android"))] presentation_claimed: Cell::new(false), _instance: instance, library, physical, queue, family, queue_flags, image_cube_array, independent_blend, dual_src_blend, multi_draw_indirect, draw_indirect_first_instance, full_draw_index_uint32, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, state: Cell::new(DeviceState::Active), idle_command_pool: RefCell::new(None) }), Rc::new(RefCell::new(None)),Rc::new(RefCell::new(None)))
     }
 
     #[cfg(any(target_os = "windows", target_os = "android"))]
@@ -237,6 +238,7 @@ impl PersistentDevice {
     }
 
     pub(crate) fn supports_indirect_first_instance(&self) -> bool { self.0.draw_indirect_first_instance }
+    pub(crate) fn supports_dual_source_blend(&self)->bool{self.0.dual_src_blend}
     pub(crate) fn supports_full_u32_indices(&self) -> bool { self.0.full_draw_index_uint32 }
 
     pub(crate) fn validate_index_buffer_owner(&self, buffer: &PersistentBuffer) -> Result<(), GpuError> { self.check(buffer, 0, 0).map(|_| ()) }
@@ -2202,6 +2204,7 @@ impl PersistentDevice {
     pub(crate) fn create_graph_pipeline(&self, descriptor: crate::render_plan::GraphRenderDescriptor<'_>,
         plan: &crate::render_plan::RenderPlan) -> Result<Rc<PersistentRenderPipeline>, GpuError> {
         self.0.active()?;
+        if plan.uses_dual_source_blend()&&!self.0.dual_src_blend{return Err(GpuError::NotImplemented(crate::Backend::Vulkan));}
         if plan.point_size().is_some_and(|size| size > 1) && !self.0.large_points { return Err(GpuError::NotImplemented(crate::Backend::Vulkan)); }
         if plan.polygon_mode() == crate::api::PolygonMode::Line && !self.0.fill_mode_non_solid {
             return Err(GpuError::NotImplemented(crate::Backend::Vulkan));

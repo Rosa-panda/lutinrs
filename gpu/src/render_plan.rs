@@ -121,9 +121,12 @@ impl GraphRenderDescriptor<'_> {
             || usize::from(self.fragment.color_outputs()) != required_colors {
             return Err(invalid("fragment outputs and contiguous color attachment count mismatch"));
         }
+        let dual_source=self.color.blend.is_some_and(crate::api::BlendState::uses_dual_source)||self.second_color.iter().chain(self.additional_colors).any(|state|state.blend.is_some_and(crate::api::BlendState::uses_dual_source));
+        if dual_source!=self.fragment.dual_source()||dual_source&&(depth_only||required_colors!=1||self.samples!=1){return Err(invalid("dual-source fragment and secondary blend factors require one matching single-sample color attachment"));}
         if self.second_color.iter().chain(self.additional_colors).any(|state| state.format.is_depth() || state.write_mask & !0xf != 0) {
             return Err(invalid("multiple color attachments require valid formats and write masks"));
         }
+        if std::iter::once(&self.color).chain(self.second_color.iter()).chain(self.additional_colors).filter_map(|state|state.blend).any(|blend|blend.color.destination==crate::api::BlendFactor::SrcAlphaSaturated||blend.alpha.source==crate::api::BlendFactor::SrcAlphaSaturated||blend.alpha.destination==crate::api::BlendFactor::SrcAlphaSaturated){return Err(invalid("source alpha saturation is admitted as RGB source factor only"));}
         let mut bindings = BTreeMap::<u8, RenderBindingPlan>::new();
         for (visibility, source) in [(ShaderStages::VERTEX, self.vertex.bindings()), (ShaderStages::FRAGMENT, self.fragment.bindings())] {
             for shader in source {
@@ -189,6 +192,7 @@ impl GraphRenderDescriptor<'_> {
 
 impl RenderPlan {
     pub fn vertex_buffer_count(&self) -> usize { self.vertex_buffers.len() }
+    pub fn uses_dual_source_blend(&self)->bool{!self.depth_only&&self.color.blend.is_some_and(crate::api::BlendState::uses_dual_source)}
     pub const fn color(&self) -> Option<ColorTargetState> { if self.depth_only { None } else { Some(self.color) } }
     pub const fn second_color(&self) -> Option<ColorTargetState> { self.second_color }
     pub fn additional_colors(&self) -> &[ColorTargetState] { &self.additional_colors }
