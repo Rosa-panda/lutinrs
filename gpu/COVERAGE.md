@@ -13,11 +13,11 @@ A written operation is not a platform-runtime validation result.
 | Image creation, RGBA clear/readback | Native fixed offscreen probe, Vulkan & Metal |
 | Vertex/fragment pipeline, triangle | Native fixed vertex/fragment shader and color render target; indexed/instanced drawing contract |
 | Shader graph | Actual bounded vertex/fragment SPIR-V/MSL: arithmetic, varyings, sampled color/depth, uniforms, mat4 transform; bounded vec4 element-map compute source |
-| Texture views, sampling, mip and resolve | Persistent native Metal 2D texture/view/sampler creation; descriptor/metadata for 1D/2D/3D/array/cube shapes, uncompressed + BC/ETC/EAC/ASTC formats, block-bound copies/views; generic Vulkan texture/view/sampler and native resolve pending |
-| Uniform/storage binding & pipeline layouts | Persistent native Metal MSL library owner; contract and metadata validation; typed shader scalar/vector/mat4 uniforms actual source lowering; native dynamic descriptor updates pending |
+| Texture views, sampling, mip and resolve | Persistent native Vulkan/Metal 2D texture/view/sampler creation; descriptor/metadata for 1D/2D/3D/array/cube shapes, uncompressed + BC/ETC/EAC/ASTC formats, block-bound copies/views; native multidimensional textures and resolve pending |
+| Uniform/storage binding & pipeline layouts | Persistent native Metal MSL library and Vulkan SPIR-V module owners; contract and metadata validation; typed shader scalar/vector/mat4 uniforms actual source lowering; native dynamic descriptor updates pending |
 | Depth, blend, raster, viewport, scissor | Contract and validation; generic native depth/blend/raster configuration pending |
 | Command/compute | Record-state and draw/dispatch/copy validation, opaque command traits; generic native encoders and compute pipelines pending |
-| Resource lifetime | Native fixed probe owner order and queue completion; typed generation-scoped resource tables and retirement helper; persistent Metal resources and Vulkan buffer owner; generic submission adapter pending |
+| Resource lifetime | Native fixed probe owner order and queue completion; typed generation-scoped resource tables and retirement helper; persistent Metal/Vulkan resource owners; generic submission adapter pending |
 | Offscreen targets | Actual fixed 8x8 probes; arbitrary target sizes/pipelines and render pass commands pending |
 | Window presentation | Surface configuration/lease/provider/frame contract; Win32, Android, CAMetalLayer native swapchain/presentation pending; Linux offscreen-first |
 | Advanced | Native texture arrays/cubes/3D, storage textures, general matrix/control flow, general compute shader lowering, asynchronous transfers and full PBR integration pending |

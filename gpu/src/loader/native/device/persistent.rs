@@ -1,7 +1,9 @@
 //! Persistent Vulkan device/queue and coherent mapped buffer resources.
-use super::{buffer, probe, DeviceRef, Handle, Library, Operation, RawHandle};
-use buffer::{RawResource, UnmapMemory};
-use crate::{BufferDescriptor, BufferUsage, GpuError};
+use super::{buffer, offscreen, probe, result, Allocator, DeviceRef, Handle, Library, Operation, RawHandle, VkVoidFunction};
+use buffer::{DestroyResource, OwnedResource, RawResource, Resource, UnmapMemory, NULL_RESOURCE};
+use crate::{BufferDescriptor, BufferUsage, GpuError, TextureDescriptor};
+use crate::api::{AddressMode, CompareFunction, FilterMode, SamplerDescriptor, TextureAspect, TextureViewDescriptor};
+use std::ffi::c_void;
 use std::ptr::{self, NonNull};
 use std::rc::Rc;
 
@@ -116,5 +118,154 @@ impl PersistentDevice {
         // SAFETY: checked and initialized range, no pending native commands.
         unsafe { ptr::copy_nonoverlapping(buffer.mapped.as_ptr().add(offset), bytes.as_mut_ptr(), bytes.len()) };
         Ok(())
+    }
+}
+
+pub(crate) struct PersistentTexture {
+    image: Option<RawResource>,
+    memory: Option<RawResource>,
+    context: Rc<Context>,
+}
+
+impl Drop for PersistentTexture {
+    fn drop(&mut self) {
+        let device = self.context.device.as_ptr();
+        if let Some(image) = self.image.take() {
+            // SAFETY: unique owner, no pending native command, live context.
+            unsafe { image.release(device) };
+        }
+        if let Some(memory) = self.memory.take() {
+            // SAFETY: image destroyed before its allocation.
+            unsafe { memory.release(device) };
+        }
+    }
+}
+
+pub(crate) struct PersistentResource {
+    resource: Option<RawResource>,
+    // If this is an image view, keep its source image alive.
+    _parent: Option<Rc<PersistentTexture>>,
+    context: Rc<Context>,
+}
+
+impl Drop for PersistentResource {
+    fn drop(&mut self) {
+        if let Some(resource) = self.resource.take() {
+            // SAFETY: uniquely owned and unused by any persistent native command.
+            unsafe { resource.release(self.context.device.as_ptr()) };
+        }
+    }
+}
+
+#[repr(C)]
+struct ViewRange {
+    aspect_mask: u32, base_mip_level: u32, level_count: u32,
+    base_array_layer: u32, layer_count: u32,
+}
+
+#[repr(C)]
+struct ViewInfo {
+    s_type: i32, next: *const c_void, flags: u32, image: Resource,
+    view_type: i32, format: i32, components: [i32; 4], range: ViewRange,
+}
+
+#[repr(C)]
+struct SamplerInfo {
+    s_type: i32, next: *const c_void, flags: u32,
+    mag_filter: i32, min_filter: i32, mip_mode: i32,
+    address_u: i32, address_v: i32, address_w: i32,
+    mip_bias: f32, anisotropy_enable: u32, max_anisotropy: f32,
+    compare_enable: u32, compare_op: i32, min_lod: f32, max_lod: f32,
+    border_color: i32, unnormalized: u32,
+}
+
+#[repr(C)]
+struct ShaderInfo {
+    s_type: i32, next: *const c_void, flags: u32, code_size: usize, code: *const u32,
+}
+
+macro_rules! create {
+    ($library:expr, $device:expr, $info:expr, $ty:ty, $create:literal, $create_name:literal, $destroy:literal, $destroy_name:literal) => {{
+        type Create = unsafe extern "system" fn(Handle, *const $ty, Allocator, *mut Resource) -> i32;
+        let create = direct_command!($library, $create, $create_name, Create);
+        let destroy = direct_command!($library, $destroy, $destroy_name, DestroyResource);
+        let mut handle = NULL_RESOURCE;
+        // SAFETY: exact fixed command/structure ABI and live checked descriptor.
+        result(unsafe { create($device.as_ptr(), &$info, ptr::null(), &mut handle) })?;
+        OwnedResource::new(handle, destroy, $device, $create_name)?.into_raw()
+    }};
+}
+
+fn address(mode: AddressMode) -> i32 {
+    match mode { AddressMode::ClampToEdge => 2, AddressMode::Repeat => 0, AddressMode::MirrorRepeat => 1 }
+}
+fn compare(mode: CompareFunction) -> i32 {
+    match mode {
+        CompareFunction::Never => 0, CompareFunction::Less => 1, CompareFunction::Equal => 2,
+        CompareFunction::LessEqual => 3, CompareFunction::Greater => 4, CompareFunction::NotEqual => 5,
+        CompareFunction::GreaterEqual => 6, CompareFunction::Always => 7,
+    }
+}
+
+impl PersistentDevice {
+    pub(crate) fn create_texture(&self, descriptor: TextureDescriptor) -> Result<Rc<PersistentTexture>, GpuError> {
+        let allocation = offscreen::allocate_texture(&self.0.library, self.0.physical, self.0.reference(), descriptor)?;
+        let image = allocation.image.into_raw();
+        let memory = allocation.memory.into_raw();
+        Ok(Rc::new(PersistentTexture { image: Some(image), memory: Some(memory), context: Rc::clone(&self.0) }))
+    }
+
+    pub(crate) fn create_view(&self, texture: &Rc<PersistentTexture>, source: TextureDescriptor, view: TextureViewDescriptor) -> Result<Rc<PersistentResource>, GpuError> {
+        if !Rc::ptr_eq(&self.0, &texture.context) {
+            return Err(GpuError::InvalidDescriptor("resource belongs to another Vulkan device owner"));
+        }
+        view.validate(source)?;
+        let image = texture.image.as_ref().ok_or(GpuError::InvalidNativeHandle("persistent texture"))?;
+        let info = ViewInfo {
+            s_type: 15, next: ptr::null(), flags: 0, image: image.handle, view_type: 1,
+            format: offscreen::native_format(source.format()), components: [0; 4],
+            range: ViewRange {
+                aspect_mask: if view.aspect == TextureAspect::Color { 1 } else { 2 },
+                base_mip_level: view.base_mip, level_count: view.mip_count, base_array_layer: 0, layer_count: 1,
+            },
+        };
+        let resource = create!(&self.0.library, self.0.reference(), info, ViewInfo,
+            c"vkCreateImageView", "vkCreateImageView", c"vkDestroyImageView", "vkDestroyImageView");
+        Ok(Rc::new(PersistentResource { resource: Some(resource), _parent: Some(Rc::clone(texture)), context: Rc::clone(&self.0) }))
+    }
+
+    pub(crate) fn create_sampler(&self, descriptor: SamplerDescriptor) -> Result<Rc<PersistentResource>, GpuError> {
+        descriptor.validate()?;
+        // Persistent core device currently enables no optional Vulkan features.
+        // Do not silently degrade an explicitly requested anisotropic sampler.
+        if descriptor.anisotropy > 1 {
+            return Err(GpuError::InvalidDescriptor("Vulkan sampler anisotropy feature not enabled"));
+        }
+        let info = SamplerInfo {
+            s_type: 31, next: ptr::null(), flags: 0,
+            mag_filter: if descriptor.mag_filter == FilterMode::Linear { 1 } else { 0 },
+            min_filter: if descriptor.min_filter == FilterMode::Linear { 1 } else { 0 },
+            mip_mode: if descriptor.mip_filter == FilterMode::Linear { 1 } else { 0 },
+            address_u: address(descriptor.address_u), address_v: address(descriptor.address_v), address_w: 2,
+            mip_bias: 0.0, anisotropy_enable: 0, max_anisotropy: 1.0,
+            compare_enable: u32::from(descriptor.compare.is_some()), compare_op: descriptor.compare.map_or(0, compare),
+            min_lod: descriptor.min_lod, max_lod: descriptor.max_lod, border_color: 0, unnormalized: 0,
+        };
+        let resource = create!(&self.0.library, self.0.reference(), info, SamplerInfo,
+            c"vkCreateSampler", "vkCreateSampler", c"vkDestroySampler", "vkDestroySampler");
+        Ok(Rc::new(PersistentResource { resource: Some(resource), _parent: None, context: Rc::clone(&self.0) }))
+    }
+
+    pub(crate) fn create_shader(&self, words: &[u32]) -> Result<Rc<PersistentResource>, GpuError> {
+        if words.get(1) != Some(&0x0001_0000) {
+            return Err(GpuError::InvalidDescriptor("persistent Vulkan core device requires SPIR-V 1.0"));
+        }
+        let info = ShaderInfo {
+            s_type: 16, next: ptr::null(), flags: 0,
+            code_size: std::mem::size_of_val(words), code: words.as_ptr(),
+        };
+        let resource = create!(&self.0.library, self.0.reference(), info, ShaderInfo,
+            c"vkCreateShaderModule", "vkCreateShaderModule", c"vkDestroyShaderModule", "vkDestroyShaderModule");
+        Ok(Rc::new(PersistentResource { resource: Some(resource), _parent: None, context: Rc::clone(&self.0) }))
     }
 }

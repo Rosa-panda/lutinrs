@@ -1,7 +1,8 @@
 //! Concrete persistent native resource foundation.
 //! Currently Metal owns device/queue, shared buffers, private 2D textures,
-//! views, samplers and MSL libraries; Vulkan owns a persistent device/queue
-//! and coherent mapped buffers. General command submission remains pending.
+//! views, samplers and MSL libraries; Vulkan owns a persistent device/queue,
+//! coherent mapped buffers, textures/views, samplers and SPIR-V modules.
+//! General command submission remains pending.
 use crate::{Backend, BufferDescriptor, BufferUsage, GpuError, TextureDescriptor};
 use crate::api::{SamplerDescriptor, ShaderSource, TextureViewDescriptor};
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows"))]
@@ -32,6 +33,8 @@ pub struct NativeTexture {
     descriptor: TextureDescriptor,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     metal: Rc<crate::metal::PersistentResource>,
+    #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+    vulkan: Rc<crate::loader::PersistentTexture>,
 }
 
 #[derive(Clone)]
@@ -40,6 +43,8 @@ pub struct NativeTextureView {
     descriptor: TextureViewDescriptor,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     _metal: Rc<crate::metal::PersistentResource>,
+    #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+    _vulkan: Rc<crate::loader::PersistentResource>,
     // Drop the native view before releasing its parent texture owner.
     texture: NativeTexture,
 }
@@ -50,6 +55,8 @@ pub struct NativeSampler {
     descriptor: SamplerDescriptor,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     _metal: Rc<crate::metal::PersistentResource>,
+    #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+    _vulkan: Rc<crate::loader::PersistentResource>,
 }
 
 #[derive(Clone)]
@@ -57,6 +64,8 @@ pub struct NativeShader {
     backend: Backend,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     _metal: Rc<crate::metal::PersistentResource>,
+    #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+    _vulkan: Rc<crate::loader::PersistentResource>,
 }
 
 impl NativeBuffer {
@@ -156,7 +165,9 @@ impl NativeDevice {
     pub fn create_texture(&self, descriptor: TextureDescriptor) -> Result<NativeTexture, GpuError> {
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         { Ok(NativeTexture { backend: self.backend, descriptor, metal: self.metal.create_texture(descriptor)? }) }
-        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        { Ok(NativeTexture { backend: self.backend, descriptor, vulkan: self.vulkan.create_texture(descriptor)? }) }
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { let _ = descriptor; Err(GpuError::NotImplemented(self.backend)) }
     }
 
@@ -168,7 +179,12 @@ impl NativeDevice {
             let metal = self.metal.create_view(&texture.metal, texture.descriptor, descriptor)?;
             Ok(NativeTextureView { backend: self.backend, descriptor, texture: texture.clone(), _metal: metal })
         }
-        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        {
+            let vulkan = self.vulkan.create_view(&texture.vulkan, texture.descriptor, descriptor)?;
+            Ok(NativeTextureView { backend: self.backend, descriptor, texture: texture.clone(), _vulkan: vulkan })
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { Err(GpuError::NotImplemented(self.backend)) }
     }
 
@@ -176,7 +192,9 @@ impl NativeDevice {
         descriptor.validate()?;
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         { Ok(NativeSampler { backend: self.backend, descriptor, _metal: self.metal.create_sampler(descriptor)? }) }
-        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        { Ok(NativeSampler { backend: self.backend, descriptor, _vulkan: self.vulkan.create_sampler(descriptor)? }) }
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { Err(GpuError::NotImplemented(self.backend)) }
     }
 
@@ -190,7 +208,14 @@ impl NativeDevice {
             }
             Err(GpuError::InvalidDescriptor("Metal device requires MSL source"))
         }
-        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        {
+            if let ShaderSource::SpirV(words) = source {
+                return Ok(NativeShader { backend: self.backend, _vulkan: self.vulkan.create_shader(words)? });
+            }
+            Err(GpuError::InvalidDescriptor("Vulkan device requires SPIR-V source"))
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { Err(GpuError::NotImplemented(self.backend)) }
     }
 }

@@ -169,5 +169,13 @@ Persistent Vulkan device/instance/queue now shares the same fixed loader and
 native initialization as the probes. Coherent host-visible buffer owners
 keep the mapping for their lifetime, initialize its bytes once, verify device
 identity and range on each access, and unmap/destroy/free before releasing the
-parent device/instance/loader. Generic Vulkan textures, samplers, shader
-modules and command submission remain pending in this stage.
+parent device/instance/loader. Persistent Vulkan 2D image/view/sampler/SPIR-V module owners now share the
+same context and checked allocation lifetime. Vulkan optional anisotropy is
+rejected until feature negotiation enables it. General native command,
+descriptor, pipeline, submission and presentation wiring remain pending.
+
+The `persistent_resources` public example exercises reusable resource owners
+rather than the temporary fixed probes. Run it locally on an available native
+backend; it creates a buffer, checks a small CPU write/read, and creates a
+texture view, sampler and shader owner. It does not submit GPU work or imply
+full native rendering support.

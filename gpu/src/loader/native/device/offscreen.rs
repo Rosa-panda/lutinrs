@@ -1,7 +1,7 @@
 //! Fixed RGBA clear and transfer readback. No display surface or shader pipeline.
 use super::{buffer, result, Allocator, Handle, Library, DeviceRef, VkVoidFunction};
 use buffer::{DestroyResource, MemoryAllocateInfo, MemoryProperties, MemoryRequirements, OwnedResource, Resource, NULL_RESOURCE};
-use crate::GpuError;
+use crate::{GpuError, TextureDescriptor, TextureFormat, TextureUsage};
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -167,12 +167,48 @@ type CopyImageToBuffer = unsafe extern "system" fn(Handle, Resource, i32, Resour
 type QueueSubmit = unsafe extern "system" fn(Handle, u32, *const SubmitInfo, Resource) -> i32;
 type WaitIdle = unsafe extern "system" fn(Handle) -> i32;
 
-struct ImageAllocation<'a> {
-    image: OwnedResource<'a>,
-    _memory: OwnedResource<'a>,
+pub(super) struct ImageAllocation<'a> {
+    pub(super) image: OwnedResource<'a>,
+    pub(super) memory: OwnedResource<'a>,
+}
+
+pub(super) const fn native_format(format: TextureFormat) -> i32 {
+    match format {
+        TextureFormat::Rgba8Unorm => 37, TextureFormat::Rgba8Srgb => 43,
+        TextureFormat::Bgra8Unorm => 44, TextureFormat::Bgra8Srgb => 50,
+        TextureFormat::Rgba16Float => 97, TextureFormat::Depth32Float => 126,
+    }
+}
+
+struct ImageParameters {
+    format: i32, width: u32, height: u32, mips: u32, samples: u32,
+    usage: u32, logical_bytes: u64, allocation_limit: u64,
 }
 
 fn allocate_image<'a>(library: &Library, physical: Handle, device: DeviceRef<'a>, usage: u32) -> Result<ImageAllocation<'a>, GpuError> {
+    allocate_image_config(library, physical, device, ImageParameters {
+        format: FORMAT_RGBA8_UNORM, width: WIDTH, height: HEIGHT, mips: 1, samples: 1,
+        usage, logical_bytes: BYTE_COUNT as u64, allocation_limit: buffer::MAX_ALLOCATION,
+    })
+}
+
+pub(super) fn allocate_texture<'a>(library: &Library, physical: Handle, device: DeviceRef<'a>, descriptor: TextureDescriptor) -> Result<ImageAllocation<'a>, GpuError> {
+    let mut usage = 0u32;
+    if descriptor.usage().contains(TextureUsage::COPY_SOURCE) { usage |= 1; }
+    if descriptor.usage().contains(TextureUsage::COPY_DESTINATION) { usage |= 2; }
+    if descriptor.usage().contains(TextureUsage::SAMPLED) { usage |= 4; }
+    if descriptor.usage().contains(TextureUsage::RENDER_ATTACHMENT) {
+        usage |= if descriptor.format().is_depth() { 0x20 } else { 0x10 };
+    }
+    allocate_image_config(library, physical, device, ImageParameters {
+        format: native_format(descriptor.format()), width: descriptor.extent().width(),
+        height: descriptor.extent().height(), mips: descriptor.mip_levels(),
+        samples: descriptor.samples(), usage, logical_bytes: descriptor.logical_texel_bytes()?,
+        allocation_limit: u64::MAX,
+    })
+}
+
+fn allocate_image_config<'a>(library: &Library, physical: Handle, device: DeviceRef<'a>, params: ImageParameters) -> Result<ImageAllocation<'a>, GpuError> {
     let get_format = direct_command!(library, c"vkGetPhysicalDeviceImageFormatProperties", "vkGetPhysicalDeviceImageFormatProperties", GetImageFormatProperties);
     let create = direct_command!(library, c"vkCreateImage", "vkCreateImage", CreateImage);
     let destroy = direct_command!(library, c"vkDestroyImage", "vkDestroyImage", DestroyResource);
@@ -184,19 +220,19 @@ fn allocate_image<'a>(library: &Library, physical: Handle, device: DeviceRef<'a>
 
     let mut format = ImageFormatProperties::default();
     // SAFETY: physical handle is valid; query the exact ordinary 2D image configuration.
-    result(unsafe { get_format(physical, FORMAT_RGBA8_UNORM, 1, 0, usage, 0, &mut format) })?;
-    if format.max_extent.width < WIDTH || format.max_extent.height < HEIGHT
-        || format.max_extent.depth < 1 || format.max_mip_levels < 1
-        || format.max_array_layers < 1 || format.sample_counts & 1 == 0
-        || format.max_resource_size < BYTE_COUNT as u64 {
-        return Err(GpuError::InvalidDescriptor("native device lacks fixed offscreen image configuration"));
+    result(unsafe { get_format(physical, params.format, 1, 0, params.usage, 0, &mut format) })?;
+    if format.max_extent.width < params.width || format.max_extent.height < params.height
+        || format.max_extent.depth < 1 || format.max_mip_levels < params.mips
+        || format.max_array_layers < 1 || format.sample_counts & params.samples == 0
+        || format.max_resource_size < params.logical_bytes {
+        return Err(GpuError::InvalidDescriptor("native device lacks requested image configuration"));
     }
 
     let info = ImageCreateInfo {
-        s_type: 14, p_next: ptr::null(), flags: 0, image_type: 1, format: FORMAT_RGBA8_UNORM,
-        extent: Extent3d { width: WIDTH, height: HEIGHT, depth: 1 },
-        mip_levels: 1, array_layers: 1, samples: 1, tiling: 0,
-        usage, sharing_mode: 0, queue_family_index_count: 0,
+        s_type: 14, p_next: ptr::null(), flags: 0, image_type: 1, format: params.format,
+        extent: Extent3d { width: params.width, height: params.height, depth: 1 },
+        mip_levels: params.mips, array_layers: 1, samples: params.samples, tiling: 0,
+        usage: params.usage, sharing_mode: 0, queue_family_index_count: 0,
         queue_family_indices: ptr::null(), initial_layout: LAYOUT_UNDEFINED,
     };
     let mut image = NULL_RESOURCE;
@@ -206,8 +242,8 @@ fn allocate_image<'a>(library: &Library, physical: Handle, device: DeviceRef<'a>
     let mut required = MemoryRequirements::default();
     // SAFETY: live image, exact writable requirements structure.
     unsafe { requirements(device.as_ptr(), image.handle, &mut required) };
-    if required.size == 0 || required.size > buffer::MAX_ALLOCATION || required.alignment == 0 {
-        return Err(GpuError::InvalidDescriptor("native image allocation requirements outside probe bounds"));
+    if required.size == 0 || required.size > params.allocation_limit || required.alignment == 0 {
+        return Err(GpuError::InvalidDescriptor("native image allocation requirements outside requested bounds"));
     }
     let mut props = MemoryProperties::default();
     // SAFETY: live physical device and exact output storage.
@@ -222,7 +258,7 @@ fn allocate_image<'a>(library: &Library, physical: Handle, device: DeviceRef<'a>
     let memory = OwnedResource::new(memory, free, device, "vkAllocateMemory")?;
     // SAFETY: compatible allocation and zero aligned offset, never bound previously.
     result(unsafe { bind(device.as_ptr(), image.handle, memory.handle, 0) })?;
-    Ok(ImageAllocation { image, _memory: memory })
+    Ok(ImageAllocation { image, memory })
 }
 
 fn transition(image: Resource, old_layout: i32, new_layout: i32, src_access: u32, dst_access: u32) -> ImageMemoryBarrier {
