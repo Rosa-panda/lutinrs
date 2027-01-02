@@ -795,6 +795,46 @@ impl<'a> Reader<'a> {
         for channel in m.maps.standard_channels(){let name=match channel{0=>"uv",1=>"uv1",2=>"uv2",_=>"uv3"};if !out.has_attribute(name){return Err(ImportError::InvalidAttribute);}}
         Ok((out,m))
     }
+    /// Compact static mesh sharing an identical accessor layout across all
+    /// primitives. COLOR_0 may be omitted per material, as in our exporter.
+    /// Distinct vertex layouts require ordinary bounded expansion.
+    fn shared_typed_batch_geometry(&mut self,primitives:&[Json])->Result<(crate::BufferGeometryData,Vec<MeshStandardMaterial>),ImportError>{
+        if primitives.is_empty()||primitives.len()>256{return Err(ImportError::InvalidAttribute);}
+        let mut common=None;let mut color_accessor=None;let mut base_index=0;
+        for (i,p) in primitives.iter().enumerate(){
+            require_absent(p,&["targets","extensions"])?;
+            if uint(p,"mode",4)?!=4{return Err(ImportError::UnsupportedFeature("compact typed instance non-triangle-list primitive".into()));}
+            let attrs=required(p,"attributes")?.object()?;
+            let mut layout=std::collections::BTreeMap::new();
+            for (name,value) in attrs{let accessor=value.uint()?;
+                if name=="COLOR_0"{
+                    if color_accessor.is_some_and(|old|old!=accessor){return Err(ImportError::UnsupportedFeature("compact typed instance different color accessors".into()));}
+                    color_accessor=Some(accessor);base_index=i;
+                }else{layout.insert(name.clone(),accessor);}
+            }
+            if let Some(previous)=&common{if previous!=&layout{return Err(ImportError::UnsupportedFeature("compact typed instance distinct vertex layouts".into()));}}else{common=Some(layout);}
+        }
+        let (mut geometry,base_material)=self.typed_geometry(&primitives[base_index])?;
+        let mut base_indices=geometry.index.take().ok_or(ImportError::InvalidAttribute)?;
+        let count=geometry.vertex_count().map_err(|_|ImportError::InvalidAttribute)?;
+        let mut indices=Vec::new();let mut materials=Vec::with_capacity(primitives.len());
+        for(i,p)in primitives.iter().enumerate(){
+            let ids=if i==base_index{std::mem::take(&mut base_indices)}else if let Some(a)=p.get("indices"){
+                let accessor=self.accessor(a.uint()?)?;self.account(accessor.count,4)?;accessor.indices()?
+            }else{self.account(count,4)?;(0..u32::try_from(count).map_err(|_|ImportError::TooLarge)?).collect()};
+            if ids.is_empty()||!ids.len().is_multiple_of(3)||ids.iter().any(|&v|v as usize>=count){return Err(ImportError::InvalidAttribute);}
+            let mut material=if i==base_index{base_material.clone()}else{p.get("material").map_or_else(||Ok(MeshStandardMaterial{metalness:1.0,..Default::default()}),|v|self.material_at(v.uint()?))?};
+            material.vertex_colors=required(p,"attributes")?.get("COLOR_0").is_some();
+            for channel in material.maps.standard_channels(){let field=match channel{0=>"uv",1=>"uv1",2=>"uv2",_=>"uv3"};if !geometry.has_attribute(field){return Err(ImportError::InvalidAttribute);}}
+            let start=indices.len();let len=ids.len();
+            if start.checked_add(len).is_none_or(|v|v>16_777_216){return Err(ImportError::TooLarge);}
+            self.account(len,4)?;indices.extend(ids);
+            geometry.groups.push(crate::GeometryGroup{start,count:len,material_index:materials.len()});materials.push(material);
+        }
+        geometry.set_index(Some(indices)).map_err(|_|ImportError::InvalidAttribute)?;
+        geometry.validate().map_err(|_|ImportError::InvalidAttribute)?;
+        Ok((geometry,materials))
+    }
     fn combine_typed(&mut self,parts:Vec<(crate::BufferGeometryData,MeshStandardMaterial)>)->Result<Option<crate::TypedMesh>,ImportError>{
         if parts.is_empty(){return Err(ImportError::InvalidAttribute);}
         let layout:Vec<_>=parts[0].0.attributes.iter().map(|(k,a)|(k.clone(),a.item_size())).collect();
@@ -1341,6 +1381,48 @@ pub fn glb_material_variant_names(bytes:&[u8])->Result<Vec<String>,ImportError>{
 pub fn gltf_json_material_variant_names(bytes:&[u8])->Result<Vec<String>,ImportError>{
     if bytes.len()>MAX_BYTES{return Err(ImportError::TooLarge);}variant_names(&json::parse(bytes)?)
 }
+/// Read one standalone compact typed instanced GLB without duplicating
+/// vertex arrays per instance or primitive. Only the standard one-buffer
+/// static subset is admitted; arbitrary scenes use import_glb as before.
+pub fn import_typed_instanced_glb(bytes:&[u8])->Result<crate::TypedInstancedMesh,ImportError>{
+    let (doc,bin)=split_glb(bytes)?;
+    let definitions=array(&doc,"buffers")?;
+    if definitions.len()!=1{return Err(ImportError::UnsupportedFeature("compact typed instancing requires one embedded buffer".into()));}
+    require_absent(&definitions[0],&["uri","extensions"])?;
+    let n=required(&definitions[0],"byteLength")?.uint()?;
+    if n>bin.len()||bin.len()-n>3{return Err(ImportError::InvalidContainer);}
+    compact_typed_document(&doc,vec![&bin[..n]])
+}
+/// One caller-supplied binary buffer, never resolves the JSON URI.
+pub fn import_typed_instanced_gltf_json(bytes:&[u8],buffer:&[u8])->Result<crate::TypedInstancedMesh,ImportError>{
+    if bytes.len()>MAX_BYTES||buffer.len()>MAX_BYTES{return Err(ImportError::TooLarge);}
+    let doc=json::parse(bytes)?;let definitions=array(&doc,"buffers")?;
+    if definitions.len()!=1{return Err(ImportError::UnsupportedFeature("compact typed instancing requires one supplied buffer".into()));}
+    require_absent(&definitions[0],&["extensions"])?;
+    if required(&definitions[0],"byteLength")?.uint()?!=buffer.len(){return Err(ImportError::InvalidContainer);}
+    compact_typed_document(&doc,vec![buffer])
+}
+fn compact_typed_document<'a>(doc:&'a Json,buffers:Vec<&'a[u8]>)->Result<crate::TypedInstancedMesh,ImportError>{
+    if array(doc,"images")?.len()>4096{return Err(ImportError::TooLarge);}
+    let (mut reader,root)=static_document_reader(doc,buffers,&[],false)?;
+    if root.get("extras").is_some(){return Err(ImportError::UnsupportedFeature("compact typed batch scene extras".into()));}
+    let roots=array(root,"nodes")?;if roots.len()!=1{return Err(ImportError::UnsupportedFeature("compact typed batch requires one scene root".into()));}
+    let node=array(doc,"nodes")?.get(roots[0].uint()?).ok_or(ImportError::InvalidReference)?;
+    require_absent(node,&["camera","skin","weights"])?;
+    if !array(node,"children")?.is_empty()||node.get("extras").and_then(|v|v.get("lutinrsLight")).is_some(){return Err(ImportError::UnsupportedFeature("compact typed batch children/light".into()));}
+    let extensions=required(node,"extensions")?;
+    if extensions.object()?.len()!=1{return Err(ImportError::UnsupportedFeature("compact typed batch combined node extensions".into()));}
+    let matrices=reader.instance_matrices(required(extensions,"EXT_mesh_gpu_instancing")?)?;
+    let mesh=array(doc,"meshes")?.get(required(node,"mesh")?.uint()?).ok_or(ImportError::InvalidReference)?;
+    require_absent(mesh,&["extensions","weights"])?;
+    if mesh.get("extras").and_then(|v|v.get("targetNames")).is_some(){return Err(ImportError::UnsupportedFeature("compact typed batch morph targets".into()));}
+    let (geometry,materials)=reader.shared_typed_batch_geometry(required(mesh,"primitives")?.array()?)?;
+    reader.account(matrices.len(),std::mem::size_of::<Object3D>())?;
+    let mut batch=crate::TypedInstancedMesh::new(std::sync::Arc::new(geometry),materials,matrices.len()).map_err(|_|ImportError::InvalidAttribute)?;
+    batch.object=object(node)?;
+    for(i,matrix)in matrices.into_iter().enumerate(){batch.set_matrix_at(i,matrix).map_err(|_|ImportError::InvalidAttribute)?;}
+    Ok(batch)
+}
 pub fn import_glb(bytes: &[u8]) -> Result<Scene, ImportError> {
     import_glb_with_images(bytes,&[])
 }
@@ -1458,7 +1540,7 @@ fn decode_embedded(uri:&str,prefix:&str)->Result<Vec<u8>,ImportError>{
     }
     if out.len()>MAX_BYTES{return Err(ImportError::TooLarge);}Ok(out)
 }
-fn import_document<'a>(doc:&'a Json,buffers:Vec<&'a[u8]>,image_inputs:&'a[Option<GltfImageInput<'a>>],r188_material_extensions:bool)->Result<Scene,ImportError>{
+fn static_document_reader<'a>(doc:&'a Json,buffers:Vec<&'a[u8]>,image_inputs:&'a[Option<GltfImageInput<'a>>],r188_material_extensions:bool)->Result<(Reader<'a>,&'a Json),ImportError>{
     if required(required(doc, "asset")?, "version")?.string()? != "2.0" {
         return Err(ImportError::Unsupported);
     }
@@ -1496,7 +1578,7 @@ fn import_document<'a>(doc:&'a Json,buffers:Vec<&'a[u8]>,image_inputs:&'a[Option
         .get(uint(doc, "scene", 0)?)
         .ok_or(ImportError::InvalidReference)?;
     let quantized_mesh=array(doc,"extensionsRequired")?.iter().any(|e|e.string().ok()==Some("KHR_mesh_quantization"));
-    let mut reader = Reader {
+    let reader = Reader {
         doc,
         buffers,
         image_inputs,
@@ -1505,6 +1587,10 @@ fn import_document<'a>(doc:&'a Json,buffers:Vec<&'a[u8]>,image_inputs:&'a[Option
         allocated: 0,
         texture_cache:std::collections::HashMap::new(),
     };
+    Ok((reader,root))
+}
+fn import_document<'a>(doc:&'a Json,buffers:Vec<&'a[u8]>,image_inputs:&'a[Option<GltfImageInput<'a>>],r188_material_extensions:bool)->Result<Scene,ImportError>{
+    let (mut reader,root)=static_document_reader(doc,buffers,image_inputs,r188_material_extensions)?;
     let mut scene = Scene::new();
     if let Some(meta)=root.get("extras").and_then(|e|e.get("lutinrsScene")){
         if meta.get("background").is_some(){scene.background=Some(color(vector(meta,"background",[0.0;3])?));}
