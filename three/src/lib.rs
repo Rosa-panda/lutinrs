@@ -289,3 +289,11 @@ pub use mesh_boolean::{boolean_closed_mesh,MeshBooleanOperation,MeshBooleanOptio
 
 mod mesh_boolean_typed;
 pub use mesh_boolean_typed::{boolean_closed_typed_mesh,TypedMeshBooleanResult};
+
+mod loft_geometry; pub use loft_geometry::{LoftGeometry,LoftOptions};
+mod teapot_geometry; pub use teapot_geometry::{TeapotGeometry,TeapotOptions};
+mod curve_modifier; pub use curve_modifier::{Flow,InstancedFlow,FlowError,FlowSplineTexture,FlowUniforms,modify_vertex_shader as flow_modify_vertex_shader,CURVE_FLOW_CHANNELS,CURVE_FLOW_TEXTURE_WIDTH,CURVE_FLOW_TEXTURE_HEIGHT};
+mod color_spaces; pub use color_spaces::{ColorSpaceImpl,ColorSpaceRegistry,ColorSpaceError,ToneMappingMode,WorkingColorSpaceConfig,OutputColorSpaceConfig,srgb_to_linear_r188,linear_to_srgb_r188,NO_COLOR_SPACE,SRGB_COLOR_SPACE,LINEAR_SRGB_COLOR_SPACE,DISPLAY_P3_COLOR_SPACE,LINEAR_DISPLAY_P3_COLOR_SPACE,LINEAR_REC2020_COLOR_SPACE,EXTENDED_SRGB_COLOR_SPACE,SRGB_COLOR_SPACE_IMPL,LINEAR_SRGB_COLOR_SPACE_IMPL,DISPLAY_P3_COLOR_SPACE_IMPL,LINEAR_DISPLAY_P3_COLOR_SPACE_IMPL,LINEAR_REC2020_COLOR_SPACE_IMPL,EXTENDED_SRGB_COLOR_SPACE_IMPL};
+mod decal_vertex; pub use decal_vertex::DecalVertex;
+mod convex_hull_graph; pub use convex_hull_graph::{ConvexHullGraph,ConvexHullFace,ConvexHullHalfEdge};
+mod octree_collision; pub use octree_collision::{OctreeTriangleHit,OctreeCollision};
