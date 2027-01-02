@@ -443,18 +443,29 @@ mod native {
             self.active()?;
             descriptor.validate_native_baseline()?;
             if descriptor.format().compressed() {
-                if !matches!(descriptor.format(), Bc1Unorm | Bc1Srgb | Bc3Unorm | Bc3Srgb | Bc5Unorm | Bc7Unorm | Bc7Srgb) {
-                    return Err(GpuError::NotImplemented(Backend::Metal));
-                }
-                // Fixed, documented Metal device property. Guard selector availability
-                // instead of assuming BC compression support across Apple hardware.
-                // https://developer.apple.com/documentation/metal/mtldevice/supportsbctexturecompression
-                // SAFETY: fixed static NUL-terminated Objective-C selector.
-                let selector = unsafe { sel_registerName(c"supportsBCTextureCompression".as_ptr()) };
                 let device = self.0.device.ptr();
-                if send!(device, c"respondsToSelector:", i8, Sel => selector) == 0
-                    || send!(device, c"supportsBCTextureCompression", i8) == 0 {
-                    return Err(GpuError::NotImplemented(Backend::Metal));
+                if matches!(descriptor.format(), Bc1Unorm | Bc1Srgb | Bc3Unorm | Bc3Srgb | Bc5Unorm | Bc7Unorm | Bc7Srgb) {
+                    // Fixed documented property, guarded for older Metal runtimes.
+                    // https://developer.apple.com/documentation/metal/mtldevice/supportsbctexturecompression
+                    // SAFETY: fixed static NUL-terminated Objective-C selector.
+                    let selector = unsafe { sel_registerName(c"supportsBCTextureCompression".as_ptr()) };
+                    if send!(device, c"respondsToSelector:", i8, Sel => selector) == 0
+                        || send!(device, c"supportsBCTextureCompression", i8) == 0 {
+                        return Err(GpuError::NotImplemented(Backend::Metal));
+                    }
+                } else {
+                    // Keep compressed cube-array combinations conservative pending
+                    // format-specific validation. 2D arrays and single cubes are supported.
+                    if matches!(descriptor.shape(), ImageShape::Cube { cubes, .. } if cubes > 1) { return Err(GpuError::NotImplemented(Backend::Metal)); }
+                    // Apple's Metal Feature Set Tables list ETC2/EAC and ASTC LDR from Apple family 2.
+                    // https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf
+                    // SAFETY: fixed static NUL-terminated Objective-C selector.
+                    let selector = unsafe { sel_registerName(c"supportsFamily:".as_ptr()) };
+                    let family = 1002; // MTLGPUFamilyApple2
+                    if send!(device, c"respondsToSelector:", i8, Sel => selector) == 0
+                        || send!(device, c"supportsFamily:", i8, isize => family) == 0 {
+                        return Err(GpuError::NotImplemented(Backend::Metal));
+                    }
                 }
             }
             let (ty, array_length) = match descriptor.shape() {
@@ -470,6 +481,8 @@ mod native {
                 R8Unorm => 10, Rg8Unorm => 30, Rgba8Unorm => 70, Rgba8Srgb => 71, Bgra8Unorm => 80, Bgra8Srgb => 81,
                 R16Float => 25, Rg16Float => 65, Rgba16Float => 115, R32Float => 55, Rg32Float => 105, Rgba32Float => 125,
                 Bc1Unorm => 130, Bc1Srgb => 131, Bc3Unorm => 134, Bc3Srgb => 135, Bc5Unorm => 142, Bc7Unorm => 152, Bc7Srgb => 153,
+                EacR11Unorm => 170, EacRg11Unorm => 174, Etc2Rgba8Unorm => 178, Etc2Rgba8Srgb => 179, Etc2Rgb8Unorm => 180, Etc2Rgb8Srgb => 181,
+                Astc4x4Unorm => 204, Astc4x4Srgb => 186, Astc6x6Unorm => 208, Astc6x6Srgb => 190, Astc8x8Unorm => 212, Astc8x8Srgb => 194,
                 _ => return Err(GpuError::InvalidDescriptor("unsupported Metal shaped-image format")),
             };
             let _pool = Pool::new()?;
