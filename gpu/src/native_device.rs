@@ -2925,6 +2925,17 @@ impl NativeDevice {
             topology: descriptor.topology, front_face: descriptor.front_face, cull: descriptor.cull }, true, crate::api::PolygonMode::Fill, false)
     }
 
+    /// Opaque native depth-only MSAA pipeline without a color attachment or
+    /// forced color resolve. Produces stored multisample pure-depth content.
+    /// Existing sample-format checks and optional native depth controls apply.
+    pub fn create_depth_multisample_graph_pipeline(&self,descriptor:crate::render_plan::GraphDepthDescriptor<'_>,samples:u32,options:crate::api::DepthRasterOptions)->Result<NativeRenderPipeline,GpuError>{
+        if !matches!(samples,2|4|8)||!matches!(descriptor.depth.format,crate::TextureFormat::Depth16Unorm|crate::TextureFormat::Depth32Float)||descriptor.stencil.is_some(){return Err(GpuError::InvalidDescriptor("opaque depth MSAA requires pure depth16/32 and 2/4/8 samples"));}
+        let mut empty=crate::shader::Graph::new()?;let output=empty.constant::<crate::shader::Float4>(&[0.;4])?;let fragment=empty.fragment(output)?;
+        let graph=GraphRenderDescriptor{vertex:descriptor.vertex,fragment:&fragment,vertex_buffers:descriptor.vertex_buffers,color:crate::api::ColorTargetState{format:crate::TextureFormat::Rgba8Unorm,blend:None,write_mask:0},second_color:None,additional_colors:&[],blend_constant:[0.;4],alpha_to_coverage:false,depth:Some(descriptor.depth),depth_bias:descriptor.depth_bias,stencil:None,samples,preserve_color:false,preserve_depth:descriptor.preserve_depth,topology:descriptor.topology,front_face:descriptor.front_face,cull:descriptor.cull};
+        let mut plan=graph.validate_for_depth(true)?;plan.mark_depth_only();plan.set_depth_raster_options(options)?;
+        self.finish_graph_pipeline(graph,plan)
+    }
+
     /// Depth-only alpha-tested geometry with a typed no-color fragment graph.
     /// The opaque depth-only path stays fragment-free.
     pub fn create_depth_cutout_graph_pipeline(&self, descriptor: crate::render_plan::GraphDepthDescriptor<'_>,
@@ -3158,7 +3169,7 @@ impl NativeDevice {
                 pipeline.plan.validate_resolve(texture.descriptor, mip, extent)?;
                 attachments.push((texture,mip));
             }
-            None if pipeline.plan.samples() != 1 => return Err(GpuError::InvalidDescriptor("multisample draw needs resolve destination")),
+            None if !pipeline.plan.is_depth_only()&&pipeline.plan.samples() != 1 => return Err(GpuError::InvalidDescriptor("multisample color draw needs resolve destination")),
             None => {}
         }
         for (index,(texture,_)) in attachments.iter().enumerate(){
