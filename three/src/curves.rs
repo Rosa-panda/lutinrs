@@ -56,6 +56,7 @@ pub trait Curve{
             out.push(self.get_point(t)?);
         }Ok(out)
     }
+    fn get_tangent_at(&self,u:f32)->Result<Self::Point,CurveError>{self.get_tangent(self.get_u_to_t_mapping(u,200)?)}
     fn get_tangent(&self,t:f32)->Result<Self::Point,CurveError>{
         parameter(t)?;let a=self.get_point((t-0.0001).max(0.0))?;let b=self.get_point((t+0.0001).min(1.0))?;Ok(a.direction(b))
     }
@@ -173,6 +174,7 @@ impl<P:CurvePoint+'static> Curve for CurvePath<P>{
     }
     fn get_length(&self)->Result<f32,CurveError>{self.curve_lengths()?.last().copied().ok_or(CurveError::Empty)}
     fn get_point_at(&self,u:f32)->Result<P,CurveError>{self.get_point(u)}
+    fn get_tangent_at(&self,u:f32)->Result<P,CurveError>{self.get_tangent(u)}
     fn get_points(&self,divisions:usize)->Result<Vec<P>,CurveError>{
         subdivisions(divisions)?;
         let lengths=self.curve_lengths()?;
@@ -185,6 +187,7 @@ impl<P:CurvePoint+'static> Curve for CurvePath<P>{
             let start=if i==0{0.0}else{lengths[i-1]};let len=lengths[i]-start;
             out.push(self.curves[i].get_point_at(if len>0.0{((d-start)/len).clamp(0.0,1.0)}else{0.0})?);
         }
+        if self.auto_close&&out.first()!=out.last(){if let Some(&first)=out.first(){out.push(first);}}
         Ok(out)
     }
     fn get_spaced_points(&self,divisions:usize)->Result<Vec<P>,CurveError>{self.get_points(divisions)}
@@ -219,5 +222,43 @@ impl ShapePath{
             solids[i].0.holes.push(hole);
         }
         Ok(solids.into_iter().map(|(s,_,_)|s).collect())
+    }
+}
+
+#[derive(Clone,Debug,PartialEq)]
+pub struct FrenetFrames{pub tangents:Vec<Vector3>,pub normals:Vec<Vector3>,pub binormals:Vec<Vector3>}
+pub trait Curve3Ext:Curve3{
+    /// Arc-length tangent samples and transported orthonormal frames. Closed
+    /// curves distribute end-to-start normal twist across the sampled path.
+    fn compute_frenet_frames(&self,segments:usize,closed:bool)->Result<FrenetFrames,CurveError>{
+        let min=if closed{3}else{1};if !(min..=4096).contains(&segments){return Err(CurveError::InvalidParameter);}
+        let points=self.get_spaced_points(segments)?;if points.len()!=segments+1{return Err(CurveError::InvalidParameter);}
+        let mut tangents=Vec::with_capacity(segments+1);
+        for i in 0..=segments{let (a,b)=if closed&&i==0||closed&&i==segments{(points[segments-1],points[1])}else{(points[i.saturating_sub(1)],points[(i+1).min(segments)])};let t=(b-a).normalized();if t==Vector3::ZERO{return Err(CurveError::InvalidParameter);}tangents.push(t);}
+        if closed&&points[0].distance_to(points[segments])>1e-5{return Err(CurveError::InvalidParameter);}
+        let mut normals=Vec::with_capacity(segments+1);let mut binormals=Vec::with_capacity(segments+1);
+        let t=tangents[0];let axis=if t.x.abs()<=t.y.abs()&&t.x.abs()<=t.z.abs(){Vector3::X}else if t.y.abs()<=t.z.abs(){Vector3::Y}else{Vector3::Z};
+        let mut n=(axis-t*t.dot(axis)).normalized();normals.push(n);binormals.push(t.cross(n).normalized());
+        for i in 1..=segments{
+            let a=tangents[i-1];let b=tangents[i];if a.dot(b)<=-0.999999{return Err(CurveError::InvalidParameter);}
+            let q=crate::Quaternion::from_unit_vectors(a,b).map_err(|_|CurveError::InvalidParameter)?;
+            n=q.rotate(n);n=(n-b*b.dot(n)).normalized();if n==Vector3::ZERO{return Err(CurveError::InvalidParameter);}
+            normals.push(n);binormals.push(b.cross(n).normalized());
+        }
+        if closed{
+            let first=normals[0];let last=normals[segments];let t=tangents[0];
+            let twist=t.dot(last.cross(first)).atan2(last.dot(first));
+            for i in 1..=segments{let q=crate::Quaternion::from_axis_angle(tangents[i],twist*i as f32/segments as f32).map_err(|_|CurveError::InvalidParameter)?;
+                normals[i]=q.rotate(normals[i]).normalized();binormals[i]=tangents[i].cross(normals[i]).normalized();}
+            normals[segments]=normals[0];binormals[segments]=binormals[0];tangents[segments]=tangents[0];
+        }
+        Ok(FrenetFrames{tangents,normals,binormals})
+    }
+}
+impl<T:Curve3+?Sized> Curve3Ext for T{}
+impl ShapePath{
+    pub fn to_shapes_with_options(&self,solids_ccw:bool,no_holes:bool)->Result<Vec<Shape>,CurveError>{
+        if no_holes{if self.sub_paths.len()>256{return Err(CurveError::TooLarge);}return Ok(self.sub_paths.iter().cloned().map(|contour|Shape{contour,holes:Vec::new()}).collect());}
+        self.to_shapes(solids_ccw)
     }
 }

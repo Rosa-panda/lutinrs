@@ -11,6 +11,8 @@ enum Command {
     Line(Vector2),
     Quadratic(Vector2, Vector2),
     Cubic(Vector2, Vector2, Vector2),
+    Ellipse(crate::EllipseCurve),
+    Spline(Vec<Vector2>),
     Arc {
         center: Vector2,
         radius: f32,
@@ -113,6 +115,13 @@ impl Path {
         });
         self
     }
+    pub fn absellipse(&mut self,x:f32,y:f32,x_radius:f32,y_radius:f32,start:f32,end:f32,clockwise:bool,rotation:f32)->&mut Self{
+        self.commands.push(Command::Ellipse(crate::EllipseCurve::new(x,y,x_radius,y_radius,start,end,clockwise,rotation)));self
+    }
+    pub fn current_point(&self)->Result<Vector2,GeometryError>{self.get_points(1)?.last().copied().ok_or(GeometryError::InvalidParameter)}
+    pub fn arc(&mut self,x:f32,y:f32,radius:f32,start:f32,end:f32,clockwise:bool)->Result<&mut Self,GeometryError>{let p=self.current_point()?;Ok(self.absarc(p.x+x,p.y+y,radius,start,end,clockwise))}
+    pub fn ellipse(&mut self,x:f32,y:f32,x_radius:f32,y_radius:f32,start:f32,end:f32,clockwise:bool,rotation:f32)->Result<&mut Self,GeometryError>{let p=self.current_point()?;Ok(self.absellipse(p.x+x,p.y+y,x_radius,y_radius,start,end,clockwise,rotation))}
+    pub fn spline_thru(&mut self,points:&[Vector2])->Result<&mut Self,GeometryError>{if points.is_empty()||points.len()>4096||points.iter().any(|p|!p.is_finite()){return Err(GeometryError::InvalidParameter);}self.commands.push(Command::Spline(points.to_vec()));Ok(self)}
     /// Close the contour explicitly; extrusion also closes an open path.
     #[doc(alias = "closePath")]
     pub fn close_path(&mut self) -> &mut Self {
@@ -160,6 +169,16 @@ impl Path {
                         });
                     }
                     p = q;
+                }
+                Command::Ellipse(curve)=>{
+                    let begin=crate::Curve::get_point(&curve,0.0).map_err(|_|GeometryError::InvalidParameter)?;
+                    if points.len()==1&&self.start.is_none(){points[0]=begin;}else if p!=begin{points.push(begin);}
+                    for i in 1..=divisions*2{p=crate::Curve::get_point(&curve,i as f32/(divisions*2)as f32).map_err(|_|GeometryError::InvalidParameter)?;points.push(p);}
+                }
+                Command::Spline(ref controls)=>{
+                    let n=controls.len().checked_mul(divisions).filter(|&n|n<=4096).ok_or(GeometryError::TooManyVertices)?;
+                    let mut cp=Vec::with_capacity(controls.len()+1);cp.push(p);cp.extend_from_slice(controls);let curve=crate::SplineCurve::new(cp);
+                    for i in 1..=n{p=crate::Curve::get_point(&curve,i as f32/n as f32).map_err(|_|GeometryError::InvalidParameter)?;points.push(p);}
                 }
                 Command::Arc {
                     center,

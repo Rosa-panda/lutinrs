@@ -41,7 +41,7 @@ mod utils;
 
 pub use attributes::{AttributeError, AttributeScalar, BufferUsage, UpdateRange, BufferAttribute, AttributeData, InterleavedBuffer, InterleavedBufferAttribute, InstancedBufferAttribute, InstancedInterleavedBuffer, GeometryAttributes, BufferGeometryData, GeometryGroup, DrawRange, Float16, Uint8Clamped, Float32BufferAttribute, Float16BufferAttribute, Uint32BufferAttribute, Int32BufferAttribute, Uint16BufferAttribute, Int16BufferAttribute, Uint8BufferAttribute, Int8BufferAttribute, Uint8ClampedBufferAttribute, InstancedBufferGeometry};
 pub use cameras::{ArrayCamera, Camera, CameraNode, CubeCamera, OrthographicCamera, PerspectiveCamera, StereoCamera, ViewOffset};
-pub use curves::{Curve, Curve2, Curve3, CurveError, CurvePoint, CurvePath, CurvePath2, CurvePath3, LineCurve, LineCurve3, QuadraticBezierCurve, QuadraticBezierCurve3, CubicBezierCurve, CubicBezierCurve3, EllipseCurve, ArcCurve, SplineCurve, ShapePath};
+pub use curves::{Curve, Curve2, Curve3, Curve3Ext, FrenetFrames, CurveError, CurvePoint, CurvePath, CurvePath2, CurvePath3, LineCurve, LineCurve3, QuadraticBezierCurve, QuadraticBezierCurve3, CubicBezierCurve, CubicBezierCurve3, EllipseCurve, ArcCurve, SplineCurve, ShapePath};
 pub use core::{Intersection, Layers, NodePath, RaycastError, Raycaster};
 pub use fog::{Fog, FogExp2, FogMode};
 pub use geometry::{Bounds, BufferGeometry, GeometryError, GeometryReport};
@@ -61,7 +61,7 @@ pub use objects::{AdditionalObject, MeshPrimitive, MultiMesh, TypedMesh, Batched
 pub use math_extended::{Box2, Box3, ClipSpace, ColorManagement, ColorSpace, Cylindrical, EulerOrder, Frustum, FrustumArray, Line3, MathError, MathUtils, Matrix2, Matrix3, Matrix4, Plane, Ray, Sphere, Spherical, SphericalHarmonics3, Triangle, Vector4};
 pub use png_decode::{encode_png_rgba8,decode_png_texture};
 pub use primitives::{
-    BoxGeometry, CapsuleGeometry, CatmullRomCurve3, CircleGeometry, ConeGeometry, CylinderGeometry,
+    BoxGeometry, CapsuleGeometry, CatmullRomCurve3, CatmullRomType, CircleGeometry, ConeGeometry, CylinderGeometry,
     DodecahedronGeometry, IcosahedronGeometry, LatheGeometry, OctahedronGeometry, PlaneGeometry,
     RingGeometry, RoundedBoxGeometry, SphereGeometry, TetrahedronGeometry, TorusGeometry,
     TorusKnotGeometry, TubeGeometry,

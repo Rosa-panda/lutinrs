@@ -1108,7 +1108,11 @@ impl LatheGeometry {
 pub struct CatmullRomCurve3 {
     points: Vec<Vector3>,
     pub closed: bool,
+    pub curve_type:CatmullRomType,
+    pub tension:f32,
 }
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub enum CatmullRomType{#[default] Centripetal,Chordal,CatmullRom}
 impl CatmullRomCurve3 {
     pub fn new(points: Vec<Vector3>, closed: bool) -> Self {
         Self::try_new(points, closed).expect("valid curve points")
@@ -1122,7 +1126,11 @@ impl CatmullRomCurve3 {
         {
             return Err(GeometryError::InvalidParameter);
         }
-        Ok(Self { points, closed })
+        Ok(Self { points, closed,curve_type:CatmullRomType::Centripetal,tension:0.5 })
+    }
+    pub fn try_with_type(points:Vec<Vector3>,closed:bool,curve_type:CatmullRomType,tension:f32)->Result<Self,GeometryError>{
+        if !tension.is_finite()||tension<0.0{return Err(GeometryError::InvalidParameter);}
+        let mut curve=Self::try_new(points,closed)?;curve.curve_type=curve_type;curve.tension=tension;Ok(curve)
     }
     pub fn points(&self) -> &[Vector3] {
         &self.points
@@ -1159,11 +1167,18 @@ impl CatmullRomCurve3 {
         } else {
             p2 * 2.0 - p1
         };
+        if self.curve_type==CatmullRomType::CatmullRom{
+            if !self.tension.is_finite()||self.tension<0.0{return Err(GeometryError::InvalidParameter);}
+            let m1=(p2-p0)*self.tension;let m2=(p3-p1)*self.tension;let u2=u*u;let u3=u2*u;
+            let p=p1*(2.0*u3-3.0*u2+1.0)+m1*(u3-2.0*u2+u)+p2*(-2.0*u3+3.0*u2)+m2*(u3-u2);
+            return if p.is_finite(){Ok(p)}else{Err(GeometryError::NonFinite)};
+        }
         let t0 = 0.0;
-        // Nonuniform parameter spacing: square root of chord length.
-        let t1 = (p1 - p0).length().sqrt();
-        let t2 = t1 + (p2 - p1).length().sqrt();
-        let t3 = t2 + (p3 - p2).length().sqrt();
+        // Chordal spacing uses distance; centripetal uses its square root.
+        let parameter=|d:f32|if self.curve_type==CatmullRomType::Chordal{d}else{d.sqrt()};
+        let t1 = parameter((p1-p0).length());
+        let t2 = t1 + parameter((p2-p1).length());
+        let t3 = t2 + parameter((p3-p2).length());
         if !(t1 > t0 && t2 > t1 && t3 > t2 && t3.is_finite()) {
             return Err(GeometryError::InvalidParameter);
         }
