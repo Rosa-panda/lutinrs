@@ -195,7 +195,7 @@ fn allocate_image<'a>(library: &Library, physical: Handle, device: DeviceRef<'a>
     })
 }
 
-pub(super) fn allocate_texture<'a>(library: &Library, physical: Handle, device: DeviceRef<'a>, descriptor: TextureDescriptor) -> Result<ImageAllocation<'a>, GpuError> {
+fn texture_parameters(descriptor:TextureDescriptor)->Result<ImageParameters,GpuError>{
     let mut usage = 0u32;
     if descriptor.usage().contains(TextureUsage::COPY_SOURCE) { usage |= 1; }
     if descriptor.usage().contains(TextureUsage::COPY_DESTINATION) { usage |= 2; }
@@ -204,12 +204,20 @@ pub(super) fn allocate_texture<'a>(library: &Library, physical: Handle, device: 
     if descriptor.usage().contains(TextureUsage::RENDER_ATTACHMENT) {
         usage |= if descriptor.format().is_depth() { 0x20 } else { 0x10 };
     }
-    allocate_image_config(library, physical, device, ImageParameters {
+    Ok(ImageParameters {
         format: native_format(descriptor.format()), width: descriptor.extent().width(),
         height: descriptor.extent().height(), depth: 1, layers: 1, mips: descriptor.mip_levels(), image_type: 1, flags: if descriptor.allows_srgb_views(){8}else{0},
         samples: descriptor.samples(), usage, logical_bytes: descriptor.logical_texel_bytes()?,
         allocation_limit: u64::MAX,
     })
+}
+
+pub(super) fn allocate_texture<'a>(library:&Library,physical:Handle,device:DeviceRef<'a>,descriptor:TextureDescriptor)->Result<ImageAllocation<'a>,GpuError>{
+    allocate_image_config(library,physical,device,texture_parameters(descriptor)?)
+}
+
+pub(super) fn query_texture_configuration(library:&Library,physical:Handle,descriptor:TextureDescriptor)->Result<crate::native_device::NativeImageConfigurationSupport,GpuError>{
+    query_image_parameters(library,physical,&texture_parameters(descriptor)?)
 }
 
 pub(super) fn shaped_format(format: crate::image::ImageFormat) -> Result<i32, GpuError> {
@@ -240,8 +248,7 @@ pub(super) fn shaped_format(format: crate::image::ImageFormat) -> Result<i32, Gp
     })
 }
 
-pub(super) fn allocate_shaped_image<'a>(library: &Library, physical: Handle, device: DeviceRef<'a>,
-    descriptor: crate::image::ImageDescriptor) -> Result<ImageAllocation<'a>, GpuError> {
+fn shaped_parameters(descriptor:crate::image::ImageDescriptor)->Result<ImageParameters,GpuError>{
     use crate::image::{ImageShape, ImageUsage};
     descriptor.validate_native_baseline()?;
     let mut usage = 0;
@@ -257,11 +264,41 @@ pub(super) fn allocate_shaped_image<'a>(library: &Library, physical: Handle, dev
     };
     if descriptor.srgb_views() { flags |= 0x8; } // VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT
     let extent = descriptor.extent();
-    allocate_image_config(library, physical, device, ImageParameters {
+    Ok(ImageParameters {
         format: shaped_format(descriptor.format())?, width: extent.width(), height: extent.height(), depth: extent.depth(),
         layers: descriptor.layers(), mips: descriptor.mips(), samples: descriptor.samples(), image_type, flags, usage,
         logical_bytes: descriptor.logical_bytes()?, allocation_limit: u64::MAX,
     })
+}
+
+pub(super) fn allocate_shaped_image<'a>(library:&Library,physical:Handle,device:DeviceRef<'a>,descriptor:crate::image::ImageDescriptor)->Result<ImageAllocation<'a>,GpuError>{
+    allocate_image_config(library,physical,device,shaped_parameters(descriptor)?)
+}
+
+pub(super) fn query_shaped_configuration(library:&Library,physical:Handle,descriptor:crate::image::ImageDescriptor)->Result<crate::native_device::NativeImageConfigurationSupport,GpuError>{
+    query_image_parameters(library,physical,&shaped_parameters(descriptor)?)
+}
+
+fn query_native_image_parameters(library:&Library,physical:Handle,params:&ImageParameters)->Result<ImageFormatProperties,GpuError>{
+    let get_format=direct_command!(library,c"vkGetPhysicalDeviceImageFormatProperties","vkGetPhysicalDeviceImageFormatProperties",GetImageFormatProperties);
+    let mut format=ImageFormatProperties::default();
+    // SAFETY: live owned physical device; exact descriptor-derived ABI query.
+    result(unsafe{get_format(physical,params.format,params.image_type,0,params.usage,params.flags,&mut format)})?;
+    Ok(format)
+}
+
+fn fits_image_parameters(params:&ImageParameters,format:&ImageFormatProperties)->bool{
+    format.max_extent.width>=params.width&&format.max_extent.height>=params.height&&format.max_extent.depth>=params.depth&&format.max_mip_levels>=params.mips&&format.max_array_layers>=params.layers&&format.sample_counts&params.samples!=0&&format.max_resource_size>=params.logical_bytes
+}
+
+fn query_image_parameters(library:&Library,physical:Handle,params:&ImageParameters)->Result<crate::native_device::NativeImageConfigurationSupport,GpuError>{
+    use crate::native_device::{NativeImageConfigurationSupport as Support,NativeImageLimits};
+    let format=match query_native_image_parameters(library,physical,params){
+        Err(GpuError::NativeError(-11))=>return Ok(Support::Unsupported), // VK_ERROR_FORMAT_NOT_SUPPORTED
+        value=>value?,
+    };
+    if !fits_image_parameters(params,&format){return Ok(Support::Unsupported);}
+    Ok(Support::Reported(NativeImageLimits{maximum_extent:[format.max_extent.width,format.max_extent.height,format.max_extent.depth],maximum_mips:format.max_mip_levels,maximum_layers:format.max_array_layers,sample_count_mask:format.sample_counts,maximum_resource_bytes:format.max_resource_size}))
 }
 
 /// Check the exact attachment format/sample-count combination before pipeline creation.
@@ -276,7 +313,6 @@ pub(super) fn require_attachment_samples(library: &Library, physical: Handle, fo
 }
 
 fn allocate_image_config<'a>(library: &Library, physical: Handle, device: DeviceRef<'a>, params: ImageParameters) -> Result<ImageAllocation<'a>, GpuError> {
-    let get_format = direct_command!(library, c"vkGetPhysicalDeviceImageFormatProperties", "vkGetPhysicalDeviceImageFormatProperties", GetImageFormatProperties);
     let create = direct_command!(library, c"vkCreateImage", "vkCreateImage", CreateImage);
     let destroy = direct_command!(library, c"vkDestroyImage", "vkDestroyImage", DestroyResource);
     let requirements = direct_command!(library, c"vkGetImageMemoryRequirements", "vkGetImageMemoryRequirements", GetRequirements);
@@ -285,15 +321,8 @@ fn allocate_image_config<'a>(library: &Library, physical: Handle, device: Device
     let free = direct_command!(library, c"vkFreeMemory", "vkFreeMemory", DestroyResource);
     let bind = direct_command!(library, c"vkBindImageMemory", "vkBindImageMemory", BindImageMemory);
 
-    let mut format = ImageFormatProperties::default();
-    // SAFETY: physical handle is valid; query the exact ordinary native image configuration.
-    result(unsafe { get_format(physical, params.format, params.image_type, 0, params.usage, params.flags, &mut format) })?;
-    if format.max_extent.width < params.width || format.max_extent.height < params.height
-        || format.max_extent.depth < params.depth || format.max_mip_levels < params.mips
-        || format.max_array_layers < params.layers || format.sample_counts & params.samples == 0
-        || format.max_resource_size < params.logical_bytes {
-        return Err(GpuError::InvalidDescriptor("native device lacks requested image configuration"));
-    }
+    let format=query_native_image_parameters(library,physical,&params)?;
+    if !fits_image_parameters(&params,&format){return Err(GpuError::InvalidDescriptor("native device lacks requested image configuration"));}
 
     let info = ImageCreateInfo {
         s_type: 14, p_next: ptr::null(), flags: params.flags, image_type: params.image_type, format: params.format,

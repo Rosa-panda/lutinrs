@@ -741,6 +741,13 @@ impl PersistentDevice {
             #[cfg(any(target_os="windows",target_os="android"))] presentation:None,descriptor,layouts:Cell::new(layouts),color_framebuffer:RefCell::new(None),storage_view:RefCell::new(std::collections::BTreeMap::new()),context:Rc::clone(&self.0)}))
     }
 
+    pub(crate) fn query_texture_configuration(&self,descriptor:TextureDescriptor)->Result<crate::native_device::NativeImageConfigurationSupport,GpuError>{
+        self.0.active()?;offscreen::query_texture_configuration(&self.0.library,self.0.physical,descriptor)
+    }
+    pub(crate) fn query_image_configuration(&self,descriptor:crate::image::ImageDescriptor)->Result<crate::native_device::NativeImageConfigurationSupport,GpuError>{
+        self.0.active()?;offscreen::query_shaped_configuration(&self.0.library,self.0.physical,descriptor)
+    }
+
     pub(crate) fn create_texture(&self, descriptor: TextureDescriptor) -> Result<Rc<PersistentTexture>, GpuError> {
         self.0.active()?;
         let allocation = offscreen::allocate_texture(&self.0.library, self.0.physical, self.0.reference(), descriptor)?;

@@ -74,6 +74,13 @@ impl NativeImage {
     pub const fn descriptor(&self) -> crate::image::ImageDescriptor { self.descriptor }
 }
 
+/// Native descriptor report; no allocation is performed and free device memory
+/// or successful later creation is not guaranteed by this report.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct NativeImageLimits{pub maximum_extent:[u32;3],pub maximum_mips:u32,pub maximum_layers:u32,pub sample_count_mask:u32,pub maximum_resource_bytes:u64}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum NativeImageConfigurationSupport{Reported(NativeImageLimits),Unsupported,Unconfirmed}
+
 #[derive(Clone)]
 pub struct NativeImageView {
     // Native view drops before its retained parent image.
@@ -1626,6 +1633,24 @@ impl NativeDevice {
 
     /// Native 1D/2D/3D array or cube color allocation. The general Image
     /// descriptor vocabulary includes formats/usages not yet supported here.
+    /// Exact Vulkan image configuration query for the selected native backend.
+    /// Metal has no matching stateless query; it returns Unconfirmed rather
+    /// than allocating an image or falsely promising format support.
+    pub fn query_texture_configuration(&self,descriptor:TextureDescriptor)->Result<NativeImageConfigurationSupport,GpuError>{
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        {self.vulkan.query_texture_configuration(descriptor)}
+        #[cfg(not(any(target_os="android",target_os="linux",target_os="windows")))]
+        {let _=descriptor;Ok(NativeImageConfigurationSupport::Unconfirmed)}
+    }
+    /// Exact shape, format, samples, usage and mutable-format flags are checked.
+    pub fn query_image_configuration(&self,descriptor:crate::image::ImageDescriptor)->Result<NativeImageConfigurationSupport,GpuError>{
+        descriptor.validate_native_baseline()?;
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        {self.vulkan.query_image_configuration(descriptor)}
+        #[cfg(not(any(target_os="android",target_os="linux",target_os="windows")))]
+        {Ok(NativeImageConfigurationSupport::Unconfirmed)}
+    }
+
     pub fn create_image(&self, descriptor: crate::image::ImageDescriptor) -> Result<NativeImage, GpuError> {
         descriptor.validate_native_baseline()?;
         let initialized = Rc::new((0..descriptor.subresource_count()?).map(|_| std::cell::Cell::new(false)).collect());
