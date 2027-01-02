@@ -189,3 +189,5 @@ Original Rust, no copied third-party implementation. See [r188 source comparison
 - `cargo run --release -p lutinrs-three --example studio_benchmark`: local preview measurement.
 
 These are suggested local commands; no current exact-head cloud test is asserted.
+
+- `cargo run -p lutinrs-three --example mesh_cut -- output`: local original nonconvex torus plane-cut example with annular cap hole, separate source and cut material groups. Added as source, not executed in cloud.

@@ -213,7 +213,7 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 `lutinrs_three::Plane` — [src/math_extended.rs](src/math_extended.rs#L269)  
 `lutinrs_three::Quaternion` — [src/math.rs](src/math.rs#L110)  
 `lutinrs_three::Ray` — [src/math_extended.rs](src/math_extended.rs#L289)  
-`lutinrs_three::SeededRandom` — [src/lib.rs](src/lib.rs#L110)  
+`lutinrs_three::SeededRandom` — [src/lib.rs](src/lib.rs#L113)  
 `lutinrs_three::Sphere` — [src/math_extended.rs](src/math_extended.rs#L249)  
 `lutinrs_three::Spherical` — [src/math_extended.rs](src/math_extended.rs#L327)  
 `lutinrs_three::SphericalHarmonics3` — [src/math_extended.rs](src/math_extended.rs#L338)  
@@ -452,3 +452,12 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 `lutinrs_three::SvgPath` — [src/svg.rs](src/svg.rs#L18)  
 `lutinrs_three::SvgFillRule` — [src/svg.rs](src/svg.rs#L16)  
 `lutinrs_three::SvgFilledShape` — [src/svg.rs](src/svg.rs#L305)
+
+## nonconvex planar mesh cut
+
+`lutinrs_three::split_closed_mesh` — [src/mesh_cut.rs](src/mesh_cut.rs#L263)  
+`lutinrs_three::MeshCutError` — [src/mesh_cut.rs](src/mesh_cut.rs#L34)  
+`lutinrs_three::MeshCutPlane` — [src/mesh_cut.rs](src/mesh_cut.rs#L41)  
+`lutinrs_three::MeshCutOptions` — [src/mesh_cut.rs](src/mesh_cut.rs#L53)  
+`lutinrs_three::MeshCutPart` — [src/mesh_cut.rs](src/mesh_cut.rs#L59)  
+`lutinrs_three::MeshCutResult` — [src/mesh_cut.rs](src/mesh_cut.rs#L66)

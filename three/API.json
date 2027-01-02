@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 350,
+  "count": 356,
   "examples": [
     {
       "name": "model",
@@ -35,6 +35,11 @@
       "name": "studio_benchmark",
       "source": "examples/studio_benchmark.rs",
       "purpose": "local CPU performance sample; run locally only"
+    },
+    {
+      "name": "mesh_cut",
+      "source": "examples/mesh_cut.rs",
+      "purpose": "local nonconvex torus plane cut with annular cap hole and source/cut materials"
     }
   ],
   "entries": [
@@ -1883,7 +1888,7 @@
       "rust_path": "lutinrs_three::SeededRandom",
       "category": "math",
       "source_path": "src/lib.rs",
-      "source_line": 110,
+      "source_line": 113,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2195,6 +2200,66 @@
       "source_path": "src/three_json.rs",
       "source_line": 10,
       "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MeshCutError",
+      "rust_path": "lutinrs_three::MeshCutError",
+      "category": "nonconvex planar mesh cut",
+      "source_path": "src/mesh_cut.rs",
+      "source_line": 34,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MeshCutOptions",
+      "rust_path": "lutinrs_three::MeshCutOptions",
+      "category": "nonconvex planar mesh cut",
+      "source_path": "src/mesh_cut.rs",
+      "source_line": 53,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MeshCutPart",
+      "rust_path": "lutinrs_three::MeshCutPart",
+      "category": "nonconvex planar mesh cut",
+      "source_path": "src/mesh_cut.rs",
+      "source_line": 59,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MeshCutPlane",
+      "rust_path": "lutinrs_three::MeshCutPlane",
+      "category": "nonconvex planar mesh cut",
+      "source_path": "src/mesh_cut.rs",
+      "source_line": 41,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MeshCutResult",
+      "rust_path": "lutinrs_three::MeshCutResult",
+      "category": "nonconvex planar mesh cut",
+      "source_path": "src/mesh_cut.rs",
+      "source_line": 66,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "split_closed_mesh",
+      "rust_path": "lutinrs_three::split_closed_mesh",
+      "category": "nonconvex planar mesh cut",
+      "source_path": "src/mesh_cut.rs",
+      "source_line": 263,
+      "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
     },
