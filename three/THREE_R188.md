@@ -165,3 +165,7 @@ Raycaster now exposes intersect_object/intersect_objects recursive choice, mater
 ### Sheen CPU material path
 
 CPU PBR now admits sheen, sheen color and sheen roughness maps (RGB / alpha respectively), uses a Charlie microfacet distribution with Neubelt visibility for direct lighting, and a bounded hemisphere quadrature for approximate indirect energy compensation. The r188 reference is [`lights_physical_pars_fragment.glsl.js`](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/renderers/shaders/ShaderChunk/lights_physical_pars_fragment.glsl.js). This is not a GPU LUT match; zero-sheen materials do not run the integral. Transmission, anisotropy and iridescence remain explicit CPU gaps. No cloud verification.
+
+### Primitive material groups
+
+`BoxGeometry::try_new_grouped` exposes the six r188 face material slots in source order; `CylinderGeometry::try_new_grouped` provides side/top/bottom slots and retains missing-cap slot identity. The adapters preserve existing f32 vertex/index values and validate contiguous geometry partition. The one-quad box and prior cylinder constructor retain their existing limitations. No compilation/testing in this stage. The crate-specific workflow now triggers only via PR (rather than duplicate PR and draft-branch pushes), leaving root workflows unchanged.

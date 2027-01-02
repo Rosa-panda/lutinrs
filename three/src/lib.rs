@@ -32,6 +32,7 @@ mod png;
 mod png_decode;
 mod ply;
 mod primitives;
+mod primitive_groups;
 mod runtime;
 mod scene;
 mod sdf;
