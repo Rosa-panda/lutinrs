@@ -113,3 +113,5 @@ All these are later source-only code stages. First run exact-head local formatti
 - `simplify.rs`: endpoint QEM SimplifyModifier with topology, seam, material and normal-flip guards; compare smooth sphere, open boundary, seam-heavy model, nonmanifold and tetrahedron cases, group-preservation/attribute loss, reported error and real LOD appearance locally. No meshopt/Hausdorff or arbitrary intersection guarantee.
 
 - `spatial.rs` nearest point, `intersect_box`, `intersect_sphere`: local checks for tangency, empty BVH, equal distance tie, limit handling, nearest reference triangles and oriented input. Not an octree response solver.
+
+- BVH `intersect_capsule` and `intersect_obb` add native exact-within-precision overlap for finite swept-sphere and oriented box. Local cases: tangent triangle, parallel segment over a face, degenerate axis segment, reflected OBB and edge contact. No collision response claim.

@@ -108,7 +108,10 @@ fn overlap_box(a:Box3,b:Box3)->bool{
 }
 fn triangle_box(t:[D;3],b:Box3)->bool{
     let lo=d(b.min);let hi=d(b.max);let c=mul(add(lo,hi),0.5);let h=mul(sub(hi,lo),0.5);
-    let p=t.map(|v|sub(v,c));let edges=[sub(p[1],p[0]),sub(p[2],p[1]),sub(p[0],p[2])];
+    triangle_centered_box(t.map(|v|sub(v,c)),h)
+}
+fn triangle_centered_box(p:[D;3],h:D)->bool{
+    let edges=[sub(p[1],p[0]),sub(p[2],p[1]),sub(p[0],p[2])];
     let axis_sep=|axis:D|{
         let r=(0..3).map(|i|h[i]*axis[i].abs()).sum::<f64>();
         let a=p.map(|x|dot(axis,x));let min=a.into_iter().fold(f64::INFINITY,f64::min);let max=a.into_iter().fold(f64::NEG_INFINITY,f64::max);
@@ -174,5 +177,49 @@ impl TriangleBvh{
         if !sphere.center.is_finite()||!sphere.radius.is_finite()||sphere.radius<0.0{return Err(MathError::InvalidParameter);}
         let p=d(sphere.center);let rr=f64::from(sphere.radius).powi(2);
         self.volume_query(|b|point_box_sq(p,b)<=rr,|t|dist_sq(p,closest_triangle(p,triangle_points(t)))<=rr,work_limit,result_limit)
+    }
+}
+
+// Exact (within floating precision) segment/segment minimum: unconstrained
+// interior stationary point, plus all four boundary minima.
+fn segment_segment_sq(a:D,b:D,c:D,d:D)->f64{
+    let u=sub(b,a);let v=sub(d,c);let w=sub(a,c);
+    let mut best=dist_sq(a,closest_segment(a,c,d)).min(dist_sq(b,closest_segment(b,c,d))).min(dist_sq(c,closest_segment(c,a,b))).min(dist_sq(d,closest_segment(d,a,b)));
+    let uv=cross(u,v);let det=dot(uv,uv);
+    if det>0.0{
+        // Stable cross-product expression for the unconstrained parameters
+        // avoids subtracting two nearly equal squared dot products.
+        let s=dot(cross(v,w),uv)/det;let t=dot(cross(u,w),uv)/det;
+        if (0.0..=1.0).contains(&s)&&(0.0..=1.0).contains(&t){
+            best=best.min(dist_sq(add(a,mul(u,s)),add(c,mul(v,t))));
+        }
+    }best
+}
+fn segment_triangle_sq(a:D,b:D,t:[D;3])->f64{
+    let [x,y,z]=t;let n=cross(sub(y,x),sub(z,x));let d=sub(b,a);let denominator=dot(n,d);
+    if denominator!=0.0{
+        let f=dot(n,sub(x,a))/denominator;
+        if (0.0..=1.0).contains(&f){
+            let p=add(a,mul(d,f));
+            if [(x,y),(y,z),(z,x)].into_iter().all(|(a,b)|dot(cross(sub(b,a),sub(p,a)),n)>=0.0){return 0.0;}
+        }
+    }
+    let mut best=dist_sq(a,closest_triangle(a,t)).min(dist_sq(b,closest_triangle(b,t)));
+    for (u,v) in [(x,y),(y,z),(z,x)]{best=best.min(segment_segment_sq(a,b,u,v));}best
+}
+impl TriangleBvh{
+    pub fn triangle(&self,index:usize)->Option<Triangle>{self.triangles.get(index).copied()}
+    /// Swept-sphere/triangle overlap using exact finite segment-to-triangle
+    /// distance (including face intersection and closest edge pairs). Does not
+    /// compute a penetration response or mutate the input capsule.
+    pub fn intersect_capsule(&self,capsule:crate::Capsule,work_limit:usize,result_limit:usize)->Result<Vec<usize>,MathError>{
+        let a=d(capsule.start());let b=d(capsule.end());let rr=f64::from(capsule.radius()).powi(2);
+        self.volume_query(|bounds|capsule.intersects_box(bounds),|t|segment_triangle_sq(a,b,triangle_points(t))<=rr,work_limit,result_limit)
+    }
+    /// Oriented box overlap: OBB/AABB broad phase followed by triangle SAT in
+    /// the box-local coordinate frame, no intermediate f32 projection.
+    pub fn intersect_obb(&self,obb:crate::OBB,work_limit:usize,result_limit:usize)->Result<Vec<usize>,MathError>{
+        let h=d(obb.half_size());
+        self.volume_query(|bounds|obb.intersects_box3(bounds),|t|triangle_centered_box(triangle_points(t).map(|p|obb.local(p)),h),work_limit,result_limit)
     }
 }

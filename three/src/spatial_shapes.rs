@@ -53,7 +53,7 @@ impl OBB{
         // Reconstruct an orthonormal frame in f64 from (rounded) stored f32 columns.
         let [a,b,_]=axes(self.rotation);let a=mul(a,1.0/norm(a));let b=sub(b,mul(a,dot(a,b)));let b=mul(b,1.0/norm(b));[a,b,cross(a,b)]
     }
-    fn local(self,p:V)->V{let d=sub(p,v(self.center));self.basis().map(|a|dot(d,a))}
+    pub(crate) fn local(self,p:[f64;3])->[f64;3]{let d=sub(p,v(self.center));self.basis().map(|a|dot(d,a))}
     fn project_radius(self,axis:V)->f64{let h=v(self.half_size);self.basis().into_iter().zip(h).map(|(a,h)|h*dot(a,axis).abs()).sum()}
     fn to_world(self,p:V)->V{let mut q=v(self.center);for (a,t) in self.basis().into_iter().zip(p){q=add(q,mul(a,t));}q}
     pub fn clamp_point(self,p:Vector3)->Result<Vector3,MathError>{

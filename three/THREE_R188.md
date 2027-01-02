@@ -495,3 +495,5 @@ Compared r188 `SimplifyModifier` (meshoptimizer-powered) and pinned meshoptimize
 ### Native triangle BVH volume queries
 
 r188 Octree ordinary `getBoxTriangles`/`getSphereTriangles` and closest-point geometry compared. Existing median `TriangleBvh` gains a bounded f64 nearest surface query (point/box lower bound, child ordering, stable tie by original triangle), exact triangle/AABB 13-axis SAT and sphere/triangle closest-point overlap, sorted source indices with explicit work/result limits. This is BVH native geometry, not a claim of upstream octree contact response semantics. No change to SDF generalized winding path; no cloud benchmark or test.
+
+- BVH capsule and OBB volume overlap: segment/triangle face crossing, endpoint-to-face and edge-pair minima; exact local-frame triangle/OBB SAT, original source triangle accessor. No deformation, penetration response or moving physics integration. Work/result bounds unchanged, sorted original indices, local geometry checks required.
