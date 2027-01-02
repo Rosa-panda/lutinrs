@@ -53,8 +53,8 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## curve/path geometry
 
-`lutinrs_three::CurvePathRecord3` — [src/curve_records.rs](src/curve_records.rs#L65)  
-`lutinrs_three::CurveRecord3` — [src/curve_records.rs](src/curve_records.rs#L19)  
+`lutinrs_three::CurvePathRecord3` — [src/curve_records.rs](src/curve_records.rs#L73)  
+`lutinrs_three::CurveRecord3` — [src/curve_records.rs](src/curve_records.rs#L20)  
 `lutinrs_three::ArcLengthTable` — [src/curves.rs](src/curves.rs#L71)  
 `lutinrs_three::ArcCurve` — [src/curves.rs](src/curves.rs#L157)  
 `lutinrs_three::CubicBezierCurve` — [src/curves.rs](src/curves.rs#L132)  

@@ -149,3 +149,5 @@ All these are later source-only code stages. First run exact-head local formatti
 - Analytic SH band rotation: compare `rotated(q).get_at(n)` with original at `q.conjugate().rotate(n)`, identity and quarter turns, and direct environment quadrature. Native approximation limited by stored f32/r188 rounded basis.
 
 - `nurbs.rs`: evaluate clamped/unclamped knots, repeated interior knots/right-sided derivative, rational quadratic circle, linear tensor surface and identity volume, derivative/normal/jacobian, signed weights near singularity; local exact reference and grid topology checks. Native active knot domain and f64 controls differ from unbounded JS overloads.
+
+- NURBSCurve JSON direct/CurveRecord3 path registration: compare r188 clamped first/last knot indices, explicit trim, knot/control f64 values, generic Tube/Extrude record use, analytic tangent and malformed/arc-length rejection locally.

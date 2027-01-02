@@ -131,9 +131,12 @@ impl NURBSCurve{
         let knot_range=[axis.degree,axis.count];Ok(Self{axis,control_points,knot_range})
     }
     /// Default normalized range is the active knot domain, even for
-    /// unclamped knots. Explicit subrange indices must lie inside it.
+    /// unclamped knots. Explicit indices may use equivalent repeated endpoint
+    /// knots (including the source's first/last indices for clamped knots),
+    /// but their parameter values must lie within the active domain.
     pub fn with_knot_range(mut self,start:usize,end:usize)->Result<Self,NurbsError>{
-        if start<self.axis.degree||end>self.axis.count||start>=end||self.axis.knots[start]>=self.axis.knots[end]{return Err(NurbsError::InvalidParameter);}
+        let [lo,hi]=self.axis.domain();
+        if start>=end||end>=self.axis.knots.len()||self.axis.knots[start]<lo||self.axis.knots[end]>hi||self.axis.knots[start]>=self.axis.knots[end]{return Err(NurbsError::InvalidParameter);}
         self.knot_range=[start,end];Ok(self)
     }
     pub fn axis(&self)->&NurbsAxis{&self.axis}
