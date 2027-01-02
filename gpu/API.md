@@ -619,3 +619,5 @@ Vulkan shaped native baseline now admits one-mip multisampled 2D array attachmen
 
 `draw_graph_layered_multisample_sequence` and `draw_graph_layered_multisample_indirect_sequence` share actual selected Vulkan multisampled array color/depth targets and ordinary/shaped resolves across compatible pipeline/material groups in one native pass; all source/resolve/attachment subresources are checked independently, existing indirect packet limits retained. Metal shaped MSAA remains explicitly unsupported. Local validation pending.
 Existing selected shaped color/depth clear passes now use actual multisample descriptor sample count rather than a single-sample render pass.
+
+Selected native combined depth/stencil layers also support compatible shared depth-only material pipeline and sealed indirect group sequences with explicit stencil clear (`draw_depth_stencil_image_layer_sequence`, `draw_depth_stencil_image_layer_indirect_sequence`), ordinary native pipeline validation and no intermediate attachment. Local validation pending.

@@ -2775,6 +2775,22 @@ impl NativeDevice {
         let result=self.draw_depth_graph(pipeline,DepthTarget{texture:&texture,mip:0,clear:target.clear,stencil_clear:target.stencil_clear},request,additional);target.image.initialized[index].set(result.is_ok());result
     }
 
+    /// Shared native depth/stencil attachment-only pass with explicit stencil
+    /// clear and up to 64 compatible pipelines, no intermediate target.
+    pub fn draw_depth_stencil_image_layer_sequence(&self,target:ShapedDepthStencilTarget<'_>,draws:&[PipelineDraw<'_>])->Result<(),GpuError>{
+        if draws.is_empty()||draws.len()>64{return Err(GpuError::InvalidDescriptor("depth/stencil layer sequence requires 1..64 draws"));}
+        for draw in draws{Self::reject_shaped_feedback(target.image,target.mip,target.layer,draw.request,&[])?;}
+        let (texture,index)=self.shaped_attachment_proxy(target.image,target.mip,target.layer,true)?;
+        let result=self.draw_depth_graph_sequence(DepthTarget{texture:&texture,mip:0,clear:target.clear,stencil_clear:target.stencil_clear},draws);target.image.initialized[index].set(result.is_ok());result
+    }
+    /// Shared selected native depth/stencil attachment for sealed indirect material groups.
+    pub fn draw_depth_stencil_image_layer_indirect_sequence(&self,target:ShapedDepthStencilTarget<'_>,draws:&[PipelineIndirectDraw<'_>])->Result<(),GpuError>{
+        if draws.is_empty()||draws.len()>64{return Err(GpuError::InvalidDescriptor("depth/stencil indirect sequence requires 1..64 groups"));}
+        for draw in draws{Self::reject_shaped_feedback(target.image,target.mip,target.layer,draw.request,&[])?;}
+        let (texture,index)=self.shaped_attachment_proxy(target.image,target.mip,target.layer,true)?;
+        let result=self.draw_depth_graph_indirect_sequence(DepthTarget{texture:&texture,mip:0,clear:target.clear,stencil_clear:target.stencil_clear},draws);target.image.initialized[index].set(result.is_ok());result
+    }
+
     /// Direct selected owned native depth/stencil clear batch; update actual
     /// native array layer initialization only after successful completion.
     pub fn clear_depth_stencil_image_layers(&self,targets:&[ShapedDepthStencilTarget<'_>])->Result<(),GpuError>{
