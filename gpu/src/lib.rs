@@ -17,6 +17,8 @@ pub mod shader;
 pub mod uniform;
 #[cfg(target_os = "windows")]
 pub mod win32_window;
+#[cfg(target_os = "android")]
+pub mod android_window;
 pub mod surface_session;
 mod descriptor;
 mod loader;

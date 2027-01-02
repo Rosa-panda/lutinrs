@@ -1,14 +1,28 @@
-//! Ordinary application-owned Win32 Vulkan surface and presentation capability queries.
+//! Ordinary application-owned Win32/Android Vulkan surface and presentation capability queries.
 use super::{Allocator, Handle, VkVoidFunction, result};
 use super::super::GetInstanceProcAddr;
 use super::buffer::{Resource, NULL_RESOURCE, DestroyResource};
 use crate::{Extent2d, GpuError};
-use crate::win32_window::{Win32Window, Win32SurfaceLease};
+#[cfg(target_os = "windows")]
+pub(super) use crate::win32_window::Win32Window as PlatformWindow;
+#[cfg(target_os = "windows")]
+use crate::win32_window::Win32SurfaceLease as WindowLease;
+#[cfg(target_os = "android")]
+pub(super) use crate::android_window::AndroidWindow as PlatformWindow;
+#[cfg(target_os = "android")]
+use crate::android_window::AndroidSurfaceLease as WindowLease;
 use std::{ffi::{c_char, c_void}, ptr};
 
+#[cfg(target_os = "windows")]
 #[repr(C)]
 struct Win32SurfaceInfo { s_type: i32, next: *const c_void, flags: u32, instance: Handle, window: Handle }
+#[cfg(target_os = "windows")]
 type CreateWin32Surface = unsafe extern "system" fn(Handle, *const Win32SurfaceInfo, Allocator, *mut Resource) -> i32;
+#[cfg(target_os = "android")]
+#[repr(C)]
+struct AndroidSurfaceInfo { s_type: i32, next: *const c_void, flags: u32, window: Handle }
+#[cfg(target_os = "android")]
+type CreateAndroidSurface = unsafe extern "system" fn(Handle, *const AndroidSurfaceInfo, Allocator, *mut Resource) -> i32;
 type SurfaceSupport = unsafe extern "system" fn(Handle, u32, Resource, *mut u32) -> i32;
 #[repr(C)]
 #[derive(Clone)]
@@ -21,22 +35,29 @@ pub(super) struct SurfaceOwner {
     destroy: DestroyResource,
     support: SurfaceSupport,
     // Window must outlive the Vulkan surface and all associated swapchains.
-    lease: Win32SurfaceLease,
+    lease: WindowLease,
 }
 
 impl SurfaceOwner {
-    pub(super) fn create(get: GetInstanceProcAddr, instance: Handle, window: &Win32Window) -> Result<Self, GpuError> {
+    pub(super) fn create(get: GetInstanceProcAddr, instance: Handle, window: &PlatformWindow) -> Result<Self, GpuError> {
         let lease = window.claim_surface()?;
         let destroy = instance_command!(get, instance, c"vkDestroySurfaceKHR", "vkDestroySurfaceKHR", DestroyResource);
+        #[cfg(target_os = "windows")]
         let create = instance_command!(get, instance, c"vkCreateWin32SurfaceKHR", "vkCreateWin32SurfaceKHR", CreateWin32Surface);
         let support = instance_command!(get, instance, c"vkGetPhysicalDeviceSurfaceSupportKHR", "vkGetPhysicalDeviceSurfaceSupportKHR", SurfaceSupport);
+        #[cfg(target_os = "android")]
+        let create = instance_command!(get, instance, c"vkCreateAndroidSurfaceKHR", "vkCreateAndroidSurfaceKHR", CreateAndroidSurface);
+        #[cfg(target_os = "windows")]
         let (hinstance, hwnd) = lease.handles();
+        #[cfg(target_os = "windows")]
         let info = Win32SurfaceInfo { s_type: 1000009000, next: ptr::null(), flags: 0, instance: hinstance, window: hwnd };
+        #[cfg(target_os = "android")]
+        let info = AndroidSurfaceInfo { s_type: 1000008000, next: ptr::null(), flags: 0, window: lease.window() };
         let mut handle = NULL_RESOURCE;
-        // SAFETY: live instance with the fixed extensions enabled, retained own HWND,
+        // SAFETY: live instance with the fixed extensions enabled, retained app native window,
         // exact ABI, and writable output. No foreign surface or custom allocator.
         result(unsafe { create(instance, &info, ptr::null(), &mut handle) })?;
-        if handle == NULL_RESOURCE { return Err(GpuError::InvalidNativeHandle("vkCreateWin32SurfaceKHR")); }
+        if handle == NULL_RESOURCE { return Err(GpuError::InvalidNativeHandle("vkCreatePlatformSurfaceKHR")); }
         Ok(Self { handle, instance, destroy, support, lease })
     }
 

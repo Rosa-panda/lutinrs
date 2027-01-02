@@ -1,4 +1,4 @@
-//! Synchronous ordinary Vulkan WSI baseline. All windows and swapchains are
+//! Synchronous ordinary Vulkan WSI baseline. All Win32/Android windows and swapchains are
 //! application-owned. No external window enumeration or surface handles.
 use super::*;
 use crate::api::{AlphaMode, PresentMode, SurfaceConfiguration, SurfaceError};

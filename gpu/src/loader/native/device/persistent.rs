@@ -7,17 +7,17 @@ use std::ffi::c_void;
 use std::cell::Cell;
 use std::ptr::{self, NonNull};
 use std::rc::Rc;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "android"))]
 mod presentation;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "android"))]
 pub(crate) use presentation::{PersistentWindowSurface, PersistentWindowFrame};
 
 struct Context {
     // Destruction order is device -> instance -> loader.
     device: RawHandle,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "android"))]
     presentation: Option<super::wsi::SurfaceOwner>,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "android"))]
     presentation_claimed: Cell<bool>,
     _instance: RawHandle,
     library: Library,
@@ -96,29 +96,29 @@ fn buffer_usage(usage: BufferUsage) -> u32 {
 impl PersistentDevice {
     pub(super) fn from_parts(library: Library, instance: RawHandle, device: RawHandle, physical: Handle, queue: Handle, family: u32, graphics_options: (u32, bool, bool, bool, bool, bool, [bool; 3])) -> Self {
         let (queue_flags, image_cube_array, independent_blend, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures) = graphics_options;
-        Self(Rc::new(Context { device, #[cfg(target_os = "windows")] presentation: None, #[cfg(target_os = "windows")] presentation_claimed: Cell::new(false), _instance: instance, library, physical, queue, family, queue_flags, image_cube_array, independent_blend, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, state: Cell::new(DeviceState::Active) }))
+        Self(Rc::new(Context { device, #[cfg(any(target_os = "windows", target_os = "android"))] presentation: None, #[cfg(any(target_os = "windows", target_os = "android"))] presentation_claimed: Cell::new(false), _instance: instance, library, physical, queue, family, queue_flags, image_cube_array, independent_blend, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, state: Cell::new(DeviceState::Active) }))
     }
 
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "android"))]
     pub(super) fn with_window(mut self, surface: super::wsi::SurfaceOwner) -> Self {
         Rc::get_mut(&mut self.0).expect("new persistent context is unique").presentation = Some(surface);
         self
     }
 
-    #[cfg(target_os = "windows")]
-    pub(crate) fn open_win32(window: &crate::win32_window::Win32Window, choice: crate::native_device::AdapterChoice) -> Result<Self, GpuError> {
+    #[cfg(any(target_os = "windows", target_os = "android"))]
+    pub(crate) fn open_window(window: &super::wsi::PlatformWindow, choice: crate::native_device::AdapterChoice) -> Result<Self, GpuError> {
         let mut output = None;
-        probe(Operation::OpenWin32(choice, window, &mut output))?;
-        output.ok_or(GpuError::InvalidNativeHandle("persistent Vulkan Win32 device"))
+        probe(Operation::OpenWindow(choice, window, &mut output))?;
+        output.ok_or(GpuError::InvalidNativeHandle("persistent Vulkan presentation device"))
     }
 
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "android"))]
     pub(crate) fn window_extent(&self) -> Result<Option<crate::Extent2d>, GpuError> {
         self.0.active()?;
         match &self.0.presentation { Some(surface) => surface.extent(), None => Ok(None) }
     }
 
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "android"))]
     pub(crate) fn create_window_surface(&self) -> Result<PersistentWindowSurface, crate::api::SurfaceError> {
         PersistentWindowSurface::new(Rc::clone(&self.0))
     }

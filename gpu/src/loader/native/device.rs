@@ -167,7 +167,7 @@ macro_rules! instance_command {
 
 mod buffer;
 mod offscreen;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "android"))]
 mod wsi;
 pub(crate) mod persistent;
 
@@ -177,8 +177,8 @@ pub(super) enum Operation<'a> {
     Offscreen(&'a mut Vec<u8>),
     Triangle(&'a mut Vec<u8>),
     Open(crate::native_device::AdapterChoice, &'a mut Option<persistent::PersistentDevice>),
-    #[cfg(target_os = "windows")]
-    OpenWin32(crate::native_device::AdapterChoice, &'a crate::win32_window::Win32Window, &'a mut Option<persistent::PersistentDevice>),
+    #[cfg(any(target_os = "windows", target_os = "android"))]
+    OpenWindow(crate::native_device::AdapterChoice, &'a wsi::PlatformWindow, &'a mut Option<persistent::PersistentDevice>),
 }
 
 pub(super) fn probe(operation: Operation<'_>) -> Result<GraphicsDeviceInfo, GpuError> {
@@ -198,13 +198,16 @@ pub(super) fn probe(operation: Operation<'_>) -> Result<GraphicsDeviceInfo, GpuE
     // arbitrary layer name is accepted by the public API.
     let validation = std::env::var_os("LUTINRS_GPU_REQUIRE_VALIDATION").is_some();
     let layer = c"VK_LAYER_KHRONOS_validation".as_ptr();
-    #[cfg(target_os = "windows")]
-    let window = match &operation { Operation::OpenWin32(_, window, _) => Some(*window), _ => None };
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "android"))]
+    let window = match &operation { Operation::OpenWindow(_, window, _) => Some(*window), _ => None };
+    #[cfg(any(target_os = "windows", target_os = "android"))]
     let windowed = window.is_some();
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "android")))]
     let windowed = false;
+    #[cfg(not(target_os = "android"))]
     let surface_extensions = [c"VK_KHR_surface".as_ptr(), c"VK_KHR_win32_surface".as_ptr()];
+    #[cfg(target_os = "android")]
+    let surface_extensions = [c"VK_KHR_surface".as_ptr(), c"VK_KHR_android_surface".as_ptr()];
     let instance_info = InstanceCreateInfo {
         s_type: 1, p_next: ptr::null(), flags: 0, application_info: &application,
         enabled_layer_count: u32::from(validation), enabled_layer_names: if validation { &layer } else { ptr::null() },
@@ -216,7 +219,7 @@ pub(super) fn probe(operation: Operation<'_>) -> Result<GraphicsDeviceInfo, GpuE
     // custom allocator; the optional fixed validation layer name remains live.
     result(unsafe { create_instance(&instance_info, ptr::null(), &mut instance) })?;
     let instance = OwnedHandle::new(instance, destroy_instance, &library, "vkCreateInstance")?;
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "android"))]
     let mut presentation = window.map(|window| wsi::SurfaceOwner::create(get, instance.as_ptr(), window)).transpose()?;
     let enumerate = instance_command!(get, instance.as_ptr(), c"vkEnumeratePhysicalDevices", "vkEnumeratePhysicalDevices", EnumeratePhysicalDevices);
     let queue_properties = instance_command!(get, instance.as_ptr(), c"vkGetPhysicalDeviceQueueFamilyProperties", "vkGetPhysicalDeviceQueueFamilyProperties", GetQueueFamilyProperties);
@@ -234,8 +237,8 @@ pub(super) fn probe(operation: Operation<'_>) -> Result<GraphicsDeviceInfo, GpuE
 
     let selected = match &operation {
         Operation::Open(crate::native_device::AdapterChoice::Ordinal(index), _) => Some(*index as usize),
-        #[cfg(target_os = "windows")]
-        Operation::OpenWin32(crate::native_device::AdapterChoice::Ordinal(index), _, _) => Some(*index as usize),
+        #[cfg(any(target_os = "windows", target_os = "android"))]
+        Operation::OpenWindow(crate::native_device::AdapterChoice::Ordinal(index), _, _) => Some(*index as usize),
         _ => None,
     };
     if selected.is_some_and(|index| index >= physical_devices.len()) { return Err(GpuError::InvalidDescriptor("Vulkan adapter ordinal outside enumeration")); }
@@ -252,7 +255,7 @@ pub(super) fn probe(operation: Operation<'_>) -> Result<GraphicsDeviceInfo, GpuE
         unsafe { queue_properties(physical, &mut families, properties.as_mut_ptr()) };
         if families as usize > properties.len() { return Err(GpuError::EnumerationLimit); }
         properties.truncate(families as usize);
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "android"))]
         let family = if let Some(surface) = &presentation {
             if !wsi::supports_swapchain(get, instance.as_ptr(), physical)? { continue; }
             let mut family = None;
@@ -263,7 +266,7 @@ pub(super) fn probe(operation: Operation<'_>) -> Result<GraphicsDeviceInfo, GpuE
             }
             family
         } else { pick_graphics_family(&properties) };
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "windows", target_os = "android")))]
         let family = pick_graphics_family(&properties);
         let Some(family) = family else { continue; };
 
@@ -309,8 +312,8 @@ pub(super) fn probe(operation: Operation<'_>) -> Result<GraphicsDeviceInfo, GpuE
             Operation::Buffer(bytes) => buffer::roundtrip(&library, physical, device.reference(), bytes),
             Operation::Offscreen(output) => offscreen::render(&library, physical, device.reference(), queue, family, output, false),
             Operation::Triangle(output) => offscreen::render(&library, physical, device.reference(), queue, family, output, true),
-            #[cfg(target_os = "windows")]
-            Operation::OpenWin32(_, _, output) => {
+            #[cfg(any(target_os = "windows", target_os = "android"))]
+            Operation::OpenWindow(_, _, output) => {
                 let surface = presentation.take().ok_or(GpuError::InvalidNativeHandle("owned presentation surface"))?;
                 let device = device.into_raw();
                 let instance = instance.into_raw();

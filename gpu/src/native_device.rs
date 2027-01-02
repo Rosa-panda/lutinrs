@@ -314,11 +314,25 @@ impl NativeDevice {
     /// Requires one queue family supporting both graphics and presentation.
     #[cfg(target_os = "windows")]
     pub fn open_win32(window: &crate::win32_window::Win32Window, choice: AdapterChoice) -> Result<Self, GpuError> {
-        Ok(Self { backend: Backend::Vulkan, vulkan: crate::loader::PersistentDevice::open_win32(window, choice)? })
+        Ok(Self { backend: Backend::Vulkan, vulkan: crate::loader::PersistentDevice::open_window(window, choice)? })
     }
 
     #[cfg(target_os = "windows")]
     pub fn window_extent(&self) -> Result<Option<crate::Extent2d>, GpuError> { self.vulkan.window_extent() }
+
+    /// Open Vulkan for a retained application-owned Android native window.
+    #[cfg(target_os = "android")]
+    pub fn open_android(window: &crate::android_window::AndroidWindow, choice: AdapterChoice) -> Result<Self, GpuError> {
+        Ok(Self { backend: Backend::Vulkan, vulkan: crate::loader::PersistentDevice::open_window(window, choice)? })
+    }
+    #[cfg(target_os = "android")]
+    pub fn window_extent(&self) -> Result<Option<crate::Extent2d>, GpuError> { self.vulkan.window_extent() }
+
+    /// Create a Vulkan swapchain session for an application-owned Android surface.
+    #[cfg(target_os = "android")]
+    pub fn create_android_surface(&self) -> Result<NativeAndroidSurface, crate::api::SurfaceError> {
+        Ok(NativeAndroidSurface { inner: self.vulkan.create_window_surface()? })
+    }
 
     /// Create the exclusive synchronous presentation session for this owned window.
     #[cfg(target_os = "windows")]
@@ -1585,6 +1599,31 @@ impl crate::api::Surface for NativeWin32Surface {
     type View = NativeWin32Frame;
     fn configure(&mut self, configuration: crate::api::SurfaceConfiguration) -> Result<(), crate::api::SurfaceError> { self.inner.configure(configuration) }
     fn acquire(&mut self) -> Result<Self::Frame, crate::api::SurfaceError> { Ok(NativeWin32Frame { inner: self.inner.acquire()? }) }
+    fn view<'a>(&self, frame: &'a Self::Frame) -> &'a Self::View { frame }
+    fn present(&mut self, frame: Self::Frame) -> Result<(), crate::api::SurfaceError> { self.inner.present(frame.inner) }
+    fn discard(&mut self, frame: Self::Frame) { self.inner.discard(frame.inner); }
+}
+#[cfg(target_os = "android")]
+pub struct NativeAndroidSurface { inner: crate::loader::PersistentWindowSurface }
+
+/// A single acquired application-owned swapchain image. Write exactly once before presenting.
+#[cfg(target_os = "android")]
+pub struct NativeAndroidFrame { inner: crate::loader::PersistentWindowFrame }
+
+#[cfg(target_os = "android")]
+impl NativeAndroidFrame {
+    pub fn configuration(&self) -> crate::api::SurfaceConfiguration { self.inner.configuration() }
+    pub fn clear(&self, color: [f32;4]) -> Result<(), crate::api::SurfaceError> { self.inner.clear(color) }
+    /// Transfer a same-device offscreen render target's complete mip to the acquired image.
+    pub fn copy_from(&self, source: &NativeTexture, mip: u32) -> Result<(), crate::api::SurfaceError> { self.inner.copy_from(&source.vulkan, mip) }
+}
+
+#[cfg(target_os = "android")]
+impl crate::api::Surface for NativeAndroidSurface {
+    type Frame = NativeAndroidFrame;
+    type View = NativeAndroidFrame;
+    fn configure(&mut self, configuration: crate::api::SurfaceConfiguration) -> Result<(), crate::api::SurfaceError> { self.inner.configure(configuration) }
+    fn acquire(&mut self) -> Result<Self::Frame, crate::api::SurfaceError> { Ok(NativeAndroidFrame { inner: self.inner.acquire()? }) }
     fn view<'a>(&self, frame: &'a Self::Frame) -> &'a Self::View { frame }
     fn present(&mut self, frame: Self::Frame) -> Result<(), crate::api::SurfaceError> { self.inner.present(frame.inner) }
     fn discard(&mut self, frame: Self::Frame) { self.inner.discard(frame.inner); }
