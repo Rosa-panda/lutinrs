@@ -105,3 +105,5 @@ All these are later source-only code stages. First run exact-head local formatti
 - `mikk_triangles.rs`: native triangle-only Mikkelsen grouping/projected weighting rules; `compute_mikk_triangle_tangents` takes the normal-map UV attribute name and sign option. Compare with canonical C and bevy_mikktspace 1.0.0 default, no parity claim. Quad triangulation origin, legacy edge sorting, zero fallback and exact f32 rounding remain deliberate gaps/strict behavior.
 
 - `compute_material_mikk_triangle_tangents`: use explicit fallback UV channel and sign for typed multiple-material models. Check group order, same/different selected UV charts, incompatible clearcoat normal maps, authored normal scalar precision and unchanged GLB behavior when not invoked.
+
+- `modifiers.rs`: native conforming-on-matching-edges tessellation, explicit residual length report, nonindexed output. Local check shared seam coordinates, winding, length cap, material groups, typed color and UV interpolation; tangent/morph recompute required.

@@ -614,3 +614,6 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::compute_mikk_triangle_tangents` — [src/geometry_utils.rs](src/geometry_utils.rs#L403)
 
 - `lutinrs_three::compute_material_mikk_triangle_tangents` — [src/geometry_utils.rs](src/geometry_utils.rs#L417)
+
+- `lutinrs_three::TessellateModifier` — [src/modifiers.rs](src/modifiers.rs#L6)
+- `lutinrs_three::TessellationResult` — [src/modifiers.rs](src/modifiers.rs#L9)
