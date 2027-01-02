@@ -208,6 +208,8 @@ pub struct NativeIndirectDraws {
     commands: Rc<[IndirectDrawArguments]>,
     indexed: bool,
     stride: u32,
+    maximum_range_last: u32,
+    maximum_instance_last: u32,
 }
 impl NativeIndirectDraws {
     pub fn count(&self) -> u32 { self.commands.len() as u32 }
@@ -1562,7 +1564,7 @@ impl NativeDevice {
     }
 
     fn validate_draw(&self, pipeline: &NativeRenderPipeline, target: &NativeTexture, mip: u32,
-        request: DrawRequest<'_>, additional: &[DrawSpan<'_>], clear: [f32; 4]) -> Result<crate::Extent2d, GpuError> {
+        request: DrawRequest<'_>, additional: &[DrawSpan<'_>], clear: [f32; 4]) -> Result<(crate::Extent2d, u32), GpuError> {
         self.require_backend(pipeline.backend)?;
         self.require_backend(target.backend)?;
         let extent = if pipeline.plan.is_depth_only() {
@@ -1620,11 +1622,11 @@ impl NativeDevice {
         for entries in additional.iter().filter_map(|span| span.bindings) {
             self.validate_graph_bindings(&pipeline.plan, &attachments, entries)?;
         }
-        self.validate_geometry(pipeline, request)?;
-        Ok(extent)
+        let maximum_vertex = self.validate_geometry(pipeline, request)?;
+        Ok((extent, maximum_vertex))
     }
 
-    fn validate_geometry(&self, pipeline: &NativeRenderPipeline, request: DrawRequest<'_>) -> Result<(), GpuError> {
+    fn geometry_maximum_vertex(&self, pipeline: &NativeRenderPipeline, request: DrawRequest<'_>) -> Result<u32, GpuError> {
         request.range.validate()?;
         request.instances.validate()?;
         if request.vertex_buffers.len() != pipeline.plan.vertex_buffer_count() {
@@ -1676,11 +1678,21 @@ impl NativeDevice {
                 return Err(GpuError::InvalidDescriptor("u32 index exceeds conservative Vulkan limit without fullDrawIndexUint32"));
             }
         }
+        Ok(maximum_vertex)
+    }
+
+    fn validate_vertex_buffers(&self, pipeline: &NativeRenderPipeline, request: DrawRequest<'_>, maximum_vertex: u32) -> Result<(), GpuError> {
         for (slot, binding) in request.vertex_buffers.iter().enumerate() {
             self.require_backend(binding.buffer.backend)?;
             pipeline.plan.validate_vertex_range(slot, binding.buffer.descriptor, binding.offset, maximum_vertex, request.instances)?;
         }
         Ok(())
+    }
+
+    fn validate_geometry(&self, pipeline: &NativeRenderPipeline, request: DrawRequest<'_>) -> Result<u32, GpuError> {
+        let maximum_vertex = self.geometry_maximum_vertex(pipeline, request)?;
+        self.validate_vertex_buffers(pipeline, request, maximum_vertex)?;
+        Ok(maximum_vertex)
     }
 
     /// Clear and draw a typed graph pipeline into one persistent color mip,
@@ -1711,12 +1723,16 @@ impl NativeDevice {
         let stride = if indexed { 20u32 } else { 16 };
         let first_instance_supported = self.supports_indirect_first_instance();
         let mut bytes = Vec::with_capacity(commands.len() * stride as usize);
+        let mut maximum_range_last = 0;
+        let mut maximum_instance_last = 0;
         for command in commands {
-            if command.range.count == 0 || command.instances.count == 0 || command.instances.first != 0 && !first_instance_supported
-                || command.range.first.checked_add(command.range.count - 1).is_none() || command.instances.first.checked_add(command.instances.count - 1).is_none()
-                || !indexed && command.base_vertex != 0 {
+            command.range.validate()?;
+            command.instances.validate()?;
+            if command.instances.first != 0 && !first_instance_supported || !indexed && command.base_vertex != 0 {
                 return Err(GpuError::InvalidDescriptor("invalid indirect range, base vertex or nonzero first instance"));
             }
+            maximum_range_last = maximum_range_last.max(command.range.first + command.range.count - 1);
+            maximum_instance_last = maximum_instance_last.max(command.instances.first + command.instances.count - 1);
             bytes.extend_from_slice(&command.range.count.to_ne_bytes());
             bytes.extend_from_slice(&command.instances.count.to_ne_bytes());
             bytes.extend_from_slice(&command.range.first.to_ne_bytes());
@@ -1726,7 +1742,7 @@ impl NativeDevice {
         let mut buffer = self.create_buffer_with_placement(BufferDescriptor::new(bytes.len() as u64, BufferUsage::INDIRECT | BufferUsage::COPY_DESTINATION)?, BufferPlacement::DeviceLocal)?;
         self.write_buffer(&buffer, 0, &bytes)?;
         buffer.descriptor = BufferDescriptor::new(bytes.len() as u64, BufferUsage::INDIRECT)?;
-        Ok(NativeIndirectDraws { buffer, commands: Rc::from(commands), indexed, stride })
+        Ok(NativeIndirectDraws { buffer, commands: Rc::from(commands), indexed, stride, maximum_range_last, maximum_instance_last })
     }
 
     fn indirect_request<'a>(&self, request: DrawRequest<'a>, indirect: &NativeIndirectDraws) -> Result<(DrawRequest<'a>, Vec<DrawSpan<'a>>), GpuError> {
@@ -1791,12 +1807,40 @@ impl NativeDevice {
                 return Err(GpuError::InvalidDescriptor("blend constant override requires color pipeline and values in 0..1"));
             }
         }
-        let extent = self.validate_draw(pipeline, target, mip, request, additional, clear)?;
+        let (extent, first_maximum) = self.validate_draw(pipeline, target, mip, request, additional, clear)?;
         let (viewport, scissor) = crate::render_plan::validate_draw_area(extent, request.viewport, request.scissor)?;
-        for span in additional {
-            let geometry = span.geometry.unwrap_or(DrawGeometry { vertex_buffers: request.vertex_buffers, index: request.index });
-            self.validate_geometry(pipeline, DrawRequest { vertex_buffers: geometry.vertex_buffers, index: geometry.index, range: span.range, instances: span.instances, base_vertex: span.base_vertex, ..request })?;
-            crate::render_plan::validate_draw_area(extent, span.viewport.or(Some(viewport)), span.scissor.or(Some(scissor)))?;
+        if let Some(arguments) = indirect {
+            // Sealed packets are immutable, and every range/instance count was
+            // proved at creation. Geometry/material/area are shared by all.
+            // Per-vertex/instance bounds are monotone: one aggregate check
+            // suffices after exact index maxima have been established.
+            let mut maximum = first_maximum;
+            if arguments.indexed {
+                let mutable = request.index.is_some_and(|index| index.buffer.immutable_indices.is_none());
+                let mut proven = std::collections::BTreeMap::new();
+                if mutable { proven.insert((request.range.first, request.range.count, request.base_vertex), first_maximum); }
+                for span in additional {
+                    let key = (span.range.first, span.range.count, span.base_vertex);
+                    let bound = match proven.get(&key) {
+                        Some(&bound) => bound,
+                        None => {
+                            let bound = self.geometry_maximum_vertex(pipeline, DrawRequest { range: span.range, instances: span.instances, base_vertex: span.base_vertex, ..request })?;
+                            if mutable { proven.insert(key, bound); }
+                            bound
+                        }
+                    };
+                    maximum = maximum.max(bound);
+                }
+            } else {
+                maximum = maximum.max(arguments.maximum_range_last);
+            }
+            self.validate_vertex_buffers(pipeline, DrawRequest { instances: DrawRange { first: arguments.maximum_instance_last, count: 1 }, ..request }, maximum)?;
+        } else {
+            for span in additional {
+                let geometry = span.geometry.unwrap_or(DrawGeometry { vertex_buffers: request.vertex_buffers, index: request.index });
+                self.validate_geometry(pipeline, DrawRequest { vertex_buffers: geometry.vertex_buffers, index: geometry.index, range: span.range, instances: span.instances, base_vertex: span.base_vertex, ..request })?;
+                crate::render_plan::validate_draw_area(extent, span.viewport.or(Some(viewport)), span.scissor.or(Some(scissor)))?;
+            }
         }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
