@@ -3,7 +3,7 @@
 //! An analytic studio environment supplies roughness-filtered reflected radiance.
 //! No environment image, raytraced reflections, or renderer parity is implied.
 use crate::{
-    BufferGeometry, Color, GeometryError, MeshStandardMaterial, Node, Object3D, Quaternion, Scene,
+    BufferGeometry, Color, GeometryError, Light, LightKind, MeshStandardMaterial, Node, Object3D, Quaternion, Scene,
     Vector3,
 };
 use std::{error::Error, fmt};
@@ -257,6 +257,7 @@ fn collect(
             }
         }
         Node::Mesh(m) => collect_mesh(&m.geometry, &m.material, world, triangles)?,
+        Node::Light(_) => {},
         Node::Instanced(m) => {
             if m.instances.len() > 100_000
                 || m.instances
@@ -281,6 +282,79 @@ fn collect_scene(scene: &Scene) -> Result<Vec<Triangle>, StudioError> {
     }
     Ok(triangles)
 }
+#[derive(Clone)]
+struct WorldLight {
+    light: Light,
+    position: Vector3,
+    direction: Vector3,
+}
+
+fn collect_lights(scene: &Scene) -> Result<Vec<WorldLight>, StudioError> {
+    fn visit(
+        node: &Node,
+        parent: Affine,
+        depth: u8,
+        out: &mut Vec<WorldLight>,
+    ) -> Result<(), StudioError> {
+        if depth >= 128 {
+            return Err(StudioError::TooLarge);
+        }
+        let world = parent.child(node.object())?;
+        match node {
+            Node::Group(g) => {
+                for child in &g.children {
+                    visit(child, world, depth + 1, out)?;
+                }
+            }
+            Node::Light(l) => {
+                if out.len() >= 64 {
+                    return Err(StudioError::TooLarge);
+                }
+                let valid_color = |color: Color| {
+                    color.to_array().into_iter().all(|c| c.is_finite() && c >= 0.0)
+                };
+                if !valid_color(l.color)
+                    || !valid_color(l.ground_color)
+                    || !l.intensity.is_finite()
+                    || l.intensity < 0.0
+                    || !l.target.is_finite()
+                    || !l.distance.is_finite()
+                    || l.distance < 0.0
+                    || !l.decay.is_finite()
+                    || l.decay < 0.0
+                    || !l.angle.is_finite()
+                    || !(0.0..=std::f32::consts::FRAC_PI_2).contains(&l.angle)
+                    || !(0.0..=1.0).contains(&l.penumbra)
+                {
+                    return Err(StudioError::InvalidScene);
+                }
+                let direction = match l.kind {
+                    LightKind::Directional | LightKind::Spot => {
+                        (world.offset - parent.point(l.target)).normalized()
+                    }
+                    LightKind::Hemisphere => world.offset.normalized(),
+                    _ => Vector3::Y,
+                };
+                if direction == Vector3::ZERO {
+                    return Err(StudioError::InvalidScene);
+                }
+                out.push(WorldLight {
+                    light: l.clone(),
+                    position: world.offset,
+                    direction,
+                });
+            }
+            Node::Mesh(_) | Node::Instanced(_) => {}
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    for node in &scene.children {
+        visit(node, Affine::IDENTITY, 0, &mut out)?;
+    }
+    Ok(out)
+}
+
 fn axes(view: StudioView) -> [Vector3; 3] {
     let camera = match view {
         StudioView::Front => Vector3::Z,
@@ -392,27 +466,176 @@ fn environment_terms(
         roughness,
     }
 }
+#[derive(Clone, Copy)]
+struct SurfaceLighting {
+    environment: EnvironmentTerms,
+    direct_diffuse: [f32; 3],
+    direct_f0: [f32; 3],
+    direct_grazing: [f32; 3],
+    coat_specular: [f32; 3],
+    coat_transmit: f32,
+}
+
+impl SurfaceLighting {
+    fn new(environment: EnvironmentTerms, coat_transmit: f32) -> Self {
+        Self {
+            environment,
+            direct_diffuse: [0.0; 3],
+            direct_f0: [0.0; 3],
+            direct_grazing: [0.0; 3],
+            coat_specular: [0.0; 3],
+            coat_transmit,
+        }
+    }
+
+    fn direct(&mut self, terms: LightTerms, coat: Option<LightTerms>, color: Color, clearcoat: f32) {
+        for (i, c) in color.to_array().into_iter().enumerate() {
+            self.direct_diffuse[i] += terms.diffuse * (1.0 - terms.fresnel) * c;
+            self.direct_f0[i] += terms.specular * (1.0 - terms.fresnel) * c;
+            self.direct_grazing[i] += terms.specular * terms.fresnel * c;
+            if let Some(coat) = coat {
+                self.coat_specular[i] +=
+                    (0.04 + 0.96 * coat.fresnel) * coat.specular * clearcoat * c;
+            }
+        }
+    }
+}
+
+fn distance_attenuation(distance: f32, cutoff: f32, decay: f32) -> f32 {
+    let falloff = 1.0 / distance.powf(decay).max(0.01);
+    if cutoff > 0.0 {
+        let remain = (1.0 - (distance / cutoff).powi(4)).clamp(0.0, 1.0);
+        falloff * remain * remain
+    } else {
+        falloff
+    }
+}
+
+fn spot_attenuation(cosine: f32, angle: f32, penumbra: f32) -> f32 {
+    let outer = angle.cos();
+    let inner = (angle * (1.0 - penumbra)).cos();
+    if inner <= outer {
+        return if cosine >= outer { 1.0 } else { 0.0 };
+    }
+    let t = ((cosine - outer) / (inner - outer)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn surface_lighting(
+    normal: Vector3,
+    view: Vector3,
+    point: Vector3,
+    key: Vector3,
+    fill: Vector3,
+    tri: &Triangle,
+    scene_lights: &[WorldLight],
+) -> SurfaceLighting {
+    let nv = normal.dot(view).clamp(0.0, 1.0);
+    let grazing = (1.0 - nv).powi(5);
+    let coat_transmit = 1.0 - tri.clearcoat * (0.04 + 0.96 * grazing);
+    let env = if scene_lights.is_empty() {
+        environment_terms(normal, view, key, fill, tri.roughness)
+    } else {
+        EnvironmentTerms {
+            diffuse: [0.0; 3],
+            reflected: [0.0; 3],
+            grazing,
+            roughness: tri.roughness,
+        }
+    };
+    let mut out = SurfaceLighting::new(env, coat_transmit);
+    let direct = |out: &mut SurfaceLighting, direction, intensity, color| {
+        let terms = light_terms(normal, view, direction, tri.roughness, intensity);
+        let coat = (tri.clearcoat > 0.0).then(|| {
+            light_terms(normal, view, direction, tri.clearcoat_roughness, intensity)
+        });
+        out.direct(terms, coat, color, tri.clearcoat);
+    };
+    if scene_lights.is_empty() {
+        direct(&mut out, key, 2.7, Color::WHITE);
+        direct(&mut out, fill, 0.85, Color::WHITE);
+        if tri.clearcoat > 0.0 {
+            let coat = environment_terms(normal, view, key, fill, tri.clearcoat_roughness);
+            for (i, radiance) in coat.reflected.into_iter().enumerate() {
+                out.coat_specular[i] += (0.04 + 0.96 * grazing) * radiance * tri.clearcoat;
+            }
+        }
+        return out;
+    }
+
+    let reflection = normal * (2.0 * nv) - view;
+    for world in scene_lights {
+        let l = &world.light;
+        match l.kind {
+            LightKind::Ambient => {
+                for (i, c) in l.color.to_array().into_iter().enumerate() {
+                    out.environment.diffuse[i] += c * l.intensity;
+                }
+            }
+            LightKind::Hemisphere | LightKind::Environment => {
+                let direction = if l.kind == LightKind::Hemisphere {
+                    world.direction
+                } else {
+                    Vector3::Y
+                };
+                let h = (normal.dot(direction) * 0.5 + 0.5).clamp(0.0, 1.0);
+                let r = (reflection.dot(direction) * 0.5 + 0.5).clamp(0.0, 1.0);
+                for (i, (sky, ground)) in l.color.to_array().into_iter()
+                    .zip(l.ground_color.to_array()).enumerate()
+                {
+                    out.environment.diffuse[i] += (ground + (sky - ground) * h) * l.intensity;
+                    if l.kind == LightKind::Environment {
+                        let radiance = (ground + (sky - ground) * r) * l.intensity;
+                        out.environment.reflected[i] += radiance;
+                        out.coat_specular[i] +=
+                            radiance * (0.04 + 0.96 * grazing) * tri.clearcoat;
+                    }
+                }
+            }
+            LightKind::Directional => direct(&mut out, world.direction, l.intensity, l.color),
+            LightKind::Point | LightKind::Spot => {
+                let to_light = world.position - point;
+                let length = to_light.length();
+                if length <= 0.0 || !length.is_finite() {
+                    continue;
+                }
+                let direction = to_light * (1.0 / length);
+                let mut intensity = l.intensity * distance_attenuation(length, l.distance, l.decay);
+                if l.kind == LightKind::Spot {
+                    intensity *= spot_attenuation(
+                        direction.dot(world.direction),
+                        l.angle,
+                        l.penumbra,
+                    );
+                }
+                if intensity.is_finite() && intensity > 0.0 {
+                    direct(&mut out, direction, intensity, l.color);
+                }
+            }
+        }
+    }
+    out
+}
+
 fn shade_channel(
     base: f32,
     emissive: f32,
     metal: f32,
-    environment: (f32, f32, f32, f32),
-    lights: [LightTerms; 2],
-    coat_specular: f32,
-    coat_transmit: f32,
+    channel: usize,
+    lighting: SurfaceLighting,
 ) -> f32 {
     let base = base.clamp(0.0, 1.0);
     let f0 = 0.04 + (base - 0.04) * metal;
-    let (diffuse, reflected, grazing, roughness) = environment;
-    let env_fresnel = f0 + ((1.0 - roughness).max(f0) - f0) * grazing;
-    let mut radiance = base * (1.0 - metal) * diffuse * (1.0 - env_fresnel)
-        + env_fresnel * reflected;
-    for l in lights {
-        let f = f0 + (1.0 - f0) * l.fresnel;
-        radiance += base * (1.0 - metal) * (1.0 - f) * l.diffuse + f * l.specular;
-    }
-    // A bounded monotonic shoulder, not Bevy's selected tonemapper.
-    let radiance = radiance * coat_transmit + coat_specular + emissive.max(0.0);
+    let env = lighting.environment;
+    let env_fresnel = f0 + ((1.0 - env.roughness).max(f0) - f0) * env.grazing;
+    let mut radiance = base * (1.0 - metal) * env.diffuse[channel] * (1.0 - env_fresnel)
+        + env_fresnel * env.reflected[channel];
+    radiance += base * (1.0 - metal) * (1.0 - f0) * lighting.direct_diffuse[channel]
+        + f0 * lighting.direct_f0[channel]
+        + lighting.direct_grazing[channel];
+    let radiance = radiance * lighting.coat_transmit
+        + lighting.coat_specular[channel]
+        + emissive.max(0.0);
     1.0 - 0.8 / (0.8 + radiance)
 }
 fn edge(a: Vector3, b: Vector3, x: f32, y: f32) -> f32 {
@@ -469,7 +692,8 @@ pub fn render_studio_with_settings(
 ) -> Result<StudioImage, StudioError> {
     let pixels = checked_pixels(width, height)?;
     let triangles = collect_scene(scene)?;
-    rasterize_with_settings(&triangles, view, width, height, pixels, settings)
+    let lights = collect_lights(scene)?;
+    rasterize_with_settings(&triangles, &lights, view, width, height, pixels, settings)
 }
 fn checked_pixels(width: u32, height: u32) -> Result<usize, StudioError> {
     if width > 4096 || height > 4096 {
@@ -482,6 +706,7 @@ fn checked_pixels(width: u32, height: u32) -> Result<usize, StudioError> {
 }
 fn rasterize_with_settings(
     triangles: &[Triangle],
+    lights: &[WorldLight],
     view: StudioView,
     width: u32,
     height: u32,
@@ -489,12 +714,12 @@ fn rasterize_with_settings(
     settings: StudioSettings,
 ) -> Result<StudioImage, StudioError> {
     if !settings.antialias {
-        return rasterize(triangles, view, width, height, pixels, settings);
+        return rasterize(triangles, lights, view, width, height, pixels, settings);
     }
     let w = width.checked_mul(2).ok_or(StudioError::InvalidSize)?;
     let h = height.checked_mul(2).ok_or(StudioError::InvalidSize)?;
     let big = checked_pixels(w, h)?;
-    let source = rasterize(triangles, view, w, h, big, settings)?;
+    let source = rasterize(triangles, lights, view, w, h, big, settings)?;
     let mut rgb = vec![0u8; pixels * 3];
     for y in 0..height as usize {
         for x in 0..width as usize {
@@ -515,6 +740,7 @@ fn rasterize_with_settings(
 }
 fn rasterize(
     triangles: &[Triangle],
+    lights: &[WorldLight],
     view: StudioView,
     width: u32,
     height: u32,
@@ -674,54 +900,10 @@ fn rasterize(
                     let sign = if area > 0.0 { -1.0 } else { 1.0 };
                     let normal =
                         (v0.normal * a + v1.normal * b + v2.normal * c).normalized() * sign;
-                    let environment = environment_terms(normal, camera, light, fill, tri.roughness);
-                    let lights = [
-                        light_terms(normal, camera, light, tri.roughness, 2.7),
-                        light_terms(normal, camera, fill, tri.roughness, 0.85),
-                    ];
-                    let (coat_specular, coat_transmit) = if tri.clearcoat > 0.0 {
-                        let terms = [
-                            light_terms(normal, camera, light, tri.clearcoat_roughness, 2.7),
-                            light_terms(normal, camera, fill, tri.clearcoat_roughness, 0.85),
-                        ];
-                        let coat_environment = environment_terms(
-                            normal,
-                            camera,
-                            light,
-                            fill,
-                            tri.clearcoat_roughness,
-                        );
-                        let environment_spec = (0.04 + 0.96 * coat_environment.grazing)
-                            * (coat_environment.reflected.iter().sum::<f32>() / 3.0);
-                        let spec = (terms
-                            .into_iter()
-                            .map(|l| (0.04 + 0.96 * l.fresnel) * l.specular)
-                            .sum::<f32>()
-                            + environment_spec)
-                            * tri.clearcoat;
-                        let transmit = 1.0
-                            - tri.clearcoat
-                                * (0.04
-                                    + 0.96 * (1.0 - normal.dot(camera).clamp(0.0, 1.0)).powi(5));
-                        (spec, transmit)
-                    } else {
-                        (0.0, 1.0)
-                    };
+                    let point = v0.position * a + v1.position * b + v2.position * c;
+                    let lighting = surface_lighting(normal, camera, point, light, fill, tri, lights);
                     let blend = |channel: usize, a0: f32, a1: f32, a2: f32, emissive: f32| {
-                        shade_channel(
-                            a0 * a + a1 * b + a2 * c,
-                            emissive,
-                            tri.metalness,
-                            (
-                                environment.diffuse[channel],
-                                environment.reflected[channel],
-                                environment.grazing,
-                                environment.roughness,
-                            ),
-                            lights,
-                            coat_specular,
-                            coat_transmit,
-                        )
+                        shade_channel(a0 * a + a1 * b + a2 * c, emissive, tri.metalness, channel, lighting)
                     };
                     let color = [
                         blend(0, v0.color.r, v1.color.r, v2.color.r, tri.emissive.r),
@@ -791,7 +973,9 @@ pub fn render_four_views_with_settings(
         return Err(StudioError::InvalidSize);
     }
     let triangles = collect_scene(scene)?;
+    let lights = collect_lights(scene)?;
     let shared = &triangles;
+    let shared_lights = &lights;
     let view_pixels = checked_pixels(width, height)?;
     let images = std::thread::scope(|scope| {
         let jobs = [
@@ -802,7 +986,7 @@ pub fn render_four_views_with_settings(
         ]
         .map(|view| {
             scope.spawn(move || {
-                rasterize_with_settings(shared, view, width, height, view_pixels, settings)
+                rasterize_with_settings(shared, shared_lights, view, width, height, view_pixels, settings)
             })
         });
         jobs.into_iter()
@@ -889,6 +1073,7 @@ pub fn inspect_studio(scene: &Scene) -> Result<StudioReport, StudioError> {
                 }
             }
             Node::Mesh(m) => mesh(&m.geometry, m.geometry.topology_report()?, world, out)?,
+            Node::Light(_) => {},
             Node::Instanced(m) => {
                 let report = m.geometry.topology_report()?;
                 for i in &m.instances {

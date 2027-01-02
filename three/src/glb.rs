@@ -1,6 +1,6 @@
 //! glTF 2.0 binary export of the crate's static triangle scene subset.
 use crate::{
-    BufferGeometry, GeometryError, MeshStandardMaterial, Node, Object3D, Quaternion, Scene,
+    BufferGeometry, Euler, GeometryError, Light, LightKind, MeshStandardMaterial, Node, Object3D, Quaternion, Scene,
 };
 use std::{collections::HashMap, error::Error, fmt};
 
@@ -14,6 +14,7 @@ pub enum ExportError {
     InvalidTransform,
     InvalidMaterial,
     InvalidAttribute,
+    InvalidLight,
     TooLarge,
 }
 impl From<GeometryError> for ExportError {
@@ -80,6 +81,7 @@ struct Writer {
     json_bytes: usize,
     emissive_strength: bool,
     clearcoat: bool,
+    lights: Vec<String>,
 }
 impl Writer {
     fn check_bytes(&self, add: usize) -> Result<(), ExportError> {
@@ -299,9 +301,81 @@ impl Writer {
         self.nodes[i] = json;
         Ok(())
     }
+    fn light(&mut self, light: &Light) -> Result<(Object3D, String), ExportError> {
+        let valid_color = |c: [f32; 3]| c.into_iter().all(unit);
+        if !valid_color(light.color.to_array())
+            || !valid_color(light.ground_color.to_array())
+            || !light.intensity.is_finite() || light.intensity < 0.0
+            || !light.target.is_finite()
+            || !light.distance.is_finite() || light.distance < 0.0
+            || !light.decay.is_finite() || light.decay < 0.0
+            || !light.angle.is_finite()
+            || !(0.0..=std::f32::consts::FRAC_PI_2).contains(&light.angle)
+            || !(0.0..=1.0).contains(&light.penumbra)
+        {
+            return Err(ExportError::InvalidLight);
+        }
+        let kind = match light.kind {
+            LightKind::Ambient => "ambient",
+            LightKind::Hemisphere => "hemisphere",
+            LightKind::Directional => "directional",
+            LightKind::Point => "point",
+            LightKind::Spot => "spot",
+            LightKind::Environment => "environment",
+        };
+        let mut object = light.object.clone();
+        // Our local target-based orientation is represented by the glTF
+        // convention that a punctual directional source points along -Z.
+        if matches!(light.kind, LightKind::Directional | LightKind::Spot) {
+            let d = (light.target - light.position).normalized();
+            if d == crate::Vector3::ZERO {
+                return Err(ExportError::InvalidLight);
+            }
+            object.rotation = Euler::new(d.y.atan2(-d.z), (-d.x).clamp(-1.0, 1.0).asin(), 0.0);
+        }
+        let mut extension = String::new();
+        if matches!(light.kind, LightKind::Directional | LightKind::Point | LightKind::Spot) {
+            let mut json = format!(
+                "{{\"name\":{},\"type\":\"{kind}\",\"color\":{},\"intensity\":{}",
+                quote(&light.name), nums(&light.color.to_array()), light.intensity
+            );
+            if light.distance > 0.0 && light.kind != LightKind::Directional {
+                json.push_str(&format!(",\"range\":{}", light.distance));
+            }
+            if light.kind == LightKind::Spot {
+                if light.angle <= 0.0 {
+                    return Err(ExportError::InvalidLight);
+                }
+                json.push_str(&format!(",\"spot\":{{\"innerConeAngle\":{},\"outerConeAngle\":{}}}",
+                    (light.angle * (1.0 - light.penumbra)).min(light.angle * (1.0 - 1.0e-6)), light.angle));
+            }
+            json.push('}');
+            let index = self.lights.len();
+            self.account_json(json.len())?;
+            self.lights.push(json);
+            extension = format!(",\"extensions\":{{\"KHR_lights_punctual\":{{\"light\":{index}}}}}");
+        }
+        // glTF has no ambient/hemisphere/environment light type. Preserve all
+        // authored parameters in namespaced extras for our own round trip;
+        // an external glTF renderer only consumes its standard punctual data.
+        let r = light.rotation;
+        let extra = format!(
+            "{extension},\"extras\":{{\"lutinrsLight\":{{\"kind\":\"{kind}\",\"color\":{},\"intensity\":{},\"groundColor\":{},\"target\":{},\"distance\":{},\"decay\":{},\"angle\":{},\"penumbra\":{},\"castShadow\":{},\"rotation\":{}}}}}",
+            nums(&light.color.to_array()), light.intensity,
+            nums(&light.ground_color.to_array()), nums(&light.target.to_array()), light.distance,
+            light.decay, light.angle, light.penumbra, light.cast_shadow, nums(&[r.x,r.y,r.z])
+        );
+        Ok((object, extra))
+    }
     fn node(&mut self, n: &Node, depth: usize) -> Result<usize, ExportError> {
         let i = self.reserve_node(depth)?;
+        if let Node::Light(light) = n {
+            let (object, extra) = self.light(light)?;
+            self.store_node(i, &object, &extra)?;
+            return Ok(i);
+        }
         let extra = match n {
+            Node::Light(_) => unreachable!("handled above"),
             Node::Mesh(m) => format!(
                 ",\"mesh\":{}",
                 self.mesh(&m.name, &m.geometry, &m.material)?
@@ -384,6 +458,10 @@ pub fn export_glb(scene: &Scene) -> Result<Vec<u8>, ExportError> {
     }
     if w.clearcoat {
         extensions.push("\"KHR_materials_clearcoat\"");
+    }
+    if !w.lights.is_empty() {
+        extensions.push("\"KHR_lights_punctual\"");
+        json.push_str(&format!(",\"extensions\":{{\"KHR_lights_punctual\":{{\"lights\":[{}]}}}}", w.lights.join(",")));
     }
     if !extensions.is_empty() {
         json.push_str(&format!(",\"extensionsUsed\":[{}]", extensions.join(",")));

@@ -1,7 +1,7 @@
 //! Bounded GLB 2.0 reader for the crate's static triangle subset.
 use crate::{
     json::{self, Json},
-    BufferGeometry, Color, Euler, GeometryError, Group, Mesh, MeshStandardMaterial, Node, Object3D,
+    BufferGeometry, Color, Euler, GeometryError, Group, Light, LightKind, Mesh, MeshStandardMaterial, Node, Object3D,
     Quaternion, Scene, Vector2, Vector3,
 };
 use std::{error::Error, fmt};
@@ -117,13 +117,88 @@ fn euler(rotation: [f32; 4]) -> Result<Euler, ImportError> {
 }
 fn object(j: &Json) -> Result<Object3D, ImportError> {
     j.object()?;
-    require_absent(j, &["matrix", "camera", "skin", "weights", "extensions"])?;
+    require_absent(j, &["matrix", "camera", "skin", "weights"])?;
     Ok(Object3D {
         name: name(j)?,
         position: v3(vector(j, "translation", [0.0; 3])?),
         rotation: euler(vector(j, "rotation", [0.0, 0.0, 0.0, 1.0])?)?,
         scale: v3(vector(j, "scale", [1.0; 3])?),
     })
+}
+fn read_light(node: &Json, doc: &Json, mut object: Object3D) -> Result<Option<Light>, ImportError> {
+    let extras = node.get("extras").and_then(|j| j.get("lutinrsLight"));
+    let extensions = node.get("extensions");
+    let mut punctual = None;
+    if let Some(extensions) = extensions {
+        for (key, value) in extensions.object()? {
+            if key != "KHR_lights_punctual" {
+                return Err(ImportError::UnsupportedFeature(key.clone()));
+            }
+            let index = required(value, "light")?.uint()?;
+            let root = required(required(doc, "extensions")?, "KHR_lights_punctual")?;
+            punctual = Some(array(root, "lights")?.get(index).ok_or(ImportError::InvalidReference)?);
+        }
+    }
+    let light = if let Some(j) = extras {
+        let kind = match required(j, "kind")?.string()? {
+            "ambient" => LightKind::Ambient,
+            "hemisphere" => LightKind::Hemisphere,
+            "directional" => LightKind::Directional,
+            "point" => LightKind::Point,
+            "spot" => LightKind::Spot,
+            "environment" => LightKind::Environment,
+            kind => return Err(ImportError::UnsupportedFeature(kind.to_owned())),
+        };
+        let rgb = vector(j, "color", [1.0; 3])?;
+        let mut l = Light::new(kind, color(rgb), float(j, "intensity", 1.0)?);
+        l.ground_color = color(vector(j, "groundColor", [0.0; 3])?);
+        l.target = v3(vector(j, "target", [0.0; 3])?);
+        l.distance = float(j, "distance", 0.0)?;
+        l.decay = float(j, "decay", 2.0)?;
+        l.angle = float(j, "angle", std::f32::consts::FRAC_PI_3)?;
+        l.penumbra = float(j, "penumbra", 0.0)?;
+        l.cast_shadow = j.get("castShadow").map_or(Ok(false), Json::boolean)?;
+        let [x, y, z] = vector(j, "rotation", [object.rotation.x, object.rotation.y, object.rotation.z])?;
+        object.rotation = Euler::new(x, y, z);
+        l
+    } else if let Some(j) = punctual {
+        let kind = match required(j, "type")?.string()? {
+            "directional" => LightKind::Directional,
+            "point" => LightKind::Point,
+            "spot" => LightKind::Spot,
+            kind => return Err(ImportError::UnsupportedFeature(kind.to_owned())),
+        };
+        let mut l = Light::new(kind, color(vector(j, "color", [1.0; 3])?), float(j, "intensity", 1.0)?);
+        l.distance = float(j, "range", 0.0)?;
+        l.target = object.position + Quaternion::from_euler(object.rotation).rotate(Vector3::Z * -1.0);
+        if kind == LightKind::Spot {
+            if let Some(spot) = j.get("spot") {
+                l.angle = float(spot, "outerConeAngle", std::f32::consts::FRAC_PI_4)?;
+                let inner = float(spot, "innerConeAngle", 0.0)?;
+                if l.angle <= 0.0 || inner < 0.0 || inner > l.angle {
+                    return Err(ImportError::InvalidAttribute);
+                }
+                l.penumbra = 1.0 - inner / l.angle;
+            } else {
+                l.angle = std::f32::consts::FRAC_PI_4;
+                l.penumbra = 1.0;
+            }
+        }
+        l
+    } else {
+        return Ok(None);
+    };
+    let mut light = light;
+    if !light.color.to_array().into_iter().all(unit)
+        || !light.ground_color.to_array().into_iter().all(unit)
+        || light.intensity < 0.0 || light.distance < 0.0 || light.decay < 0.0
+        || !(0.0..=std::f32::consts::FRAC_PI_2).contains(&light.angle)
+        || !(0.0..=1.0).contains(&light.penumbra)
+    {
+        return Err(ImportError::InvalidAttribute);
+    }
+    light.object = object;
+    Ok(Some(light))
 }
 fn unit(v: f32) -> bool {
     (0.0..=1.0).contains(&v)
@@ -433,6 +508,12 @@ impl<'a> Reader<'a> {
             .ok_or(ImportError::InvalidReference)?;
         let obj = object(node)?;
         let children = array(node, "children")?;
+        if let Some(light) = read_light(node, doc, obj.clone())? {
+            if !children.is_empty() || node.get("mesh").is_some() {
+                return Err(ImportError::UnsupportedFeature("light with children or mesh".into()));
+            }
+            return Ok(Node::Light(light));
+        }
         let mut group = Group::new();
         if let Some(m) = node.get("mesh") {
             let mesh = array(doc, "meshes")?
@@ -503,16 +584,22 @@ pub fn import_glb(bytes: &[u8]) -> Result<Scene, ImportError> {
             "textures",
             "images",
             "cameras",
-            "extensions",
         ],
     )?;
+    if let Some(extensions) = doc.get("extensions") {
+        for key in extensions.object()?.keys() {
+            if key != "KHR_lights_punctual" {
+                return Err(ImportError::UnsupportedFeature(key.clone()));
+            }
+        }
+    }
     for e in array(&doc, "extensionsRequired")?
         .iter()
         .chain(array(&doc, "extensionsUsed")?)
     {
         if !matches!(
             e.string()?,
-            "KHR_materials_emissive_strength" | "KHR_materials_clearcoat"
+            "KHR_materials_emissive_strength" | "KHR_materials_clearcoat" | "KHR_lights_punctual"
         ) {
             return Err(ImportError::UnsupportedFeature(e.string()?.to_owned()));
         }

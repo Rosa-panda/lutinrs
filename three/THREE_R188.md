@@ -1,0 +1,31 @@
+# Three.js r188 source comparison
+
+Upstream pin: **r188**, commit `ef8cc6431ec0caea30aa9326dcf5d55d83f77391`,
+[official source](https://github.com/mrdoob/three.js/tree/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src)
+and [MIT license](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/LICENSE),
+copyright © 2010–2026 three.js authors. Rust implementation is independently
+written, not a bundled JavaScript port. The upstream constructor contracts and
+mathematical formulas guide this work. This is a gap ledger, not a claim of
+complete parity; Rust f32 precision and owned nodes differ from JS doubles and
+shared Object3D references.
+
+| Upstream source family at pin | Rust status / next |
+| --- | --- |
+| src/lights/{Ambient,Hemisphere,Directional,Point,Spot}Light.js | Owned light nodes; constructor argument order, local target point, color/intensity, range/decay/penumbra, hemisphere direction implemented. Direct CPU illumination consumes them. Additional EnvironmentLight is a procedural Rust extension. |
+| src/renderers/shaders/ShaderChunk/lights_pars_begin.glsl.js | Source contracts for distance falloff, smooth range cutoff and spot cone interpolation referenced. Actual Rust shading uses aggregate metallic-roughness terms; no parity claim. |
+| src/lights/*LightShadow.js, RectAreaLight, LightProbe, IESLight, ProjectorLight | Open. cast_shadow stored explicitly; geometric implementation pending. |
+| src/cameras | Perspective/orthographic, stereo/array/cube pending at this milestone. |
+| src/math | Vector2/3, Euler XYZ, Quaternion and Color partial; matrix/vector4, bounds, ray/plane/frustum, fuller operations pending. |
+| src/core | Typed triangle BufferGeometry and owned scene partial; generic buffer attributes/interleaving, groups/ranges/morph, scene visibility/world matrices/layers/raycast pending. |
+| src/geometries | 17 named core shapes plus RoundedBox addon implemented in subsets; missing Edges/Wireframe/Polyhedron/ShapeGeometry and full subdivisions/angular options. |
+| src/extras | Path, extrusion, CatmullRom/tube partial; generic curves, curve paths/shape path, full bevel pending. |
+| src/objects | Group/Mesh/Instanced partial; Line/Points/LOD/Sprite/Batched and clipping pending; skeleton/animation in later gated stage. |
+| src/materials | Standard/Physical partial; other lighting/display materials and textures contracts pending. |
+| src/scenes and src/loaders | Static named scene and bounded GLB subset including punctual lights, camera/texture/animation/full scene formats pending. Ambient/hemisphere/environment are retained in namespaced extras, not silently mapped to a standard glTF light. |
+| renderer, animation, GPU | Separate gated planned work; not in current branch scope. |
+
+Prior fixed-head `c9b847c` acceptance: 27 tests on Linux/Windows/macOS,
+Android and iOS target checks, verified procedural models and first-use
+Pollen Scout runtime output (0 semantic compile corrections), CI run
+[53174799556](https://github.com/Rosa-panda/lutinrs/actions/runs/53174799556).
+Subsequent code-only stages are for local validation per maintainer request.

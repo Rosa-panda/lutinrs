@@ -10,6 +10,7 @@ mod geometry;
 mod glb;
 mod import;
 mod json;
+mod lights;
 mod math;
 mod png;
 mod primitives;
@@ -21,6 +22,10 @@ mod studio;
 pub use geometry::{Bounds, BufferGeometry, GeometryError, GeometryReport};
 pub use glb::{export_glb, ExportError};
 pub use import::{import_glb, ImportError};
+pub use lights::{
+    AmbientLight, DirectionalLight, EnvironmentLight, HemisphereLight, Light, LightKind, PointLight,
+    SpotLight,
+};
 pub use math::{Color, Euler, Quaternion, Vector2, Vector3};
 pub use primitives::{
     BoxGeometry, CapsuleGeometry, CatmullRomCurve3, CircleGeometry, ConeGeometry, CylinderGeometry,

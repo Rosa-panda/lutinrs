@@ -182,3 +182,9 @@ impl Default for Color {
         Self::WHITE
     }
 }
+
+impl From<u32> for Color {
+    fn from(rgb: u32) -> Self {
+        Self::hex(rgb)
+    }
+}

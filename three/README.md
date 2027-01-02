@@ -89,6 +89,9 @@ and `new` for fixed known dimensions.
   f32 vector attributes and unsigned indices, checked lengths and offsets.
   Unsupported named fields, extensions and attributes identify their names.
   Flat shading duplicates face normals; clearcoat uses a Khronos extension.
+- Owned Ambient/Hemisphere/Directional/Point/Spot light nodes; procedural
+  EnvironmentLight extension; explicit targets, range, decay, cone/penumbra;
+  standard GLB punctual lights and namespaced extras for local round-trip.
 - CPU orthographic studio: GGX/Smith/Schlick direct illumination, key/fill,
   hemispheric ambient and a roughness-filtered analytic studio reflection environment,
   a monotonic tone shoulder, sRGB, optional soft 2D
@@ -117,7 +120,7 @@ with an independent Python stdlib decoder and produces artifacts.
 ## Limits / references
 
 No texture images, animation, sparse/normalized import attributes, arbitrary
-node matrices, external URIs, perspective camera, custom light scene, raytraced
+node matrices, external URIs, perspective camera, extended light classes, raytraced
 shadows, sampled HDR environment maps or exact Bevy parity. No arbitrary concave/holed
 bevel or exact arbitrary triangle-mesh booleans. Unsupported inputs return
 errors rather than pretend support. No GPU/OS runtime claim from cross-checks.
@@ -126,4 +129,4 @@ Conventions: [Three.js](https://threejs.org/docs/), [glTF 2.0](https://registry.
 [PNG](https://www.w3.org/TR/png/), RFC 1950/1951, and
 [Manifold design notes](https://github.com/elalish/manifold/wiki/Manifold-Library)
 for the stricter topology invariants required by exact mesh boolean algorithms.
-Original Rust, no copied third-party implementation.
+Original Rust, no copied third-party implementation. See [r188 source comparison](THREE_R188.md).

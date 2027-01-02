@@ -211,6 +211,7 @@ pub enum Node {
     Mesh(Mesh),
     Group(Group),
     Instanced(InstancedMesh),
+    Light(crate::Light),
 }
 impl From<Mesh> for Node {
     fn from(node: Mesh) -> Self {
@@ -227,12 +228,18 @@ impl From<InstancedMesh> for Node {
         Self::Instanced(node)
     }
 }
+impl From<crate::Light> for Node {
+    fn from(node: crate::Light) -> Self {
+        Self::Light(node)
+    }
+}
 impl Node {
     pub fn object(&self) -> &Object3D {
         match self {
             Self::Mesh(n) => &n.object,
             Self::Group(n) => &n.object,
             Self::Instanced(n) => &n.object,
+            Self::Light(n) => &n.object,
         }
     }
     pub fn object_mut(&mut self) -> &mut Object3D {
@@ -240,6 +247,7 @@ impl Node {
             Self::Mesh(n) => &mut n.object,
             Self::Group(n) => &mut n.object,
             Self::Instanced(n) => &mut n.object,
+            Self::Light(n) => &mut n.object,
         }
     }
     pub fn as_mesh_mut(&mut self) -> Option<&mut Mesh> {
@@ -259,6 +267,13 @@ impl Node {
     pub fn as_instanced_mut(&mut self) -> Option<&mut InstancedMesh> {
         if let Self::Instanced(n) = self {
             Some(n)
+        } else {
+            None
+        }
+    }
+    pub fn as_light_mut(&mut self) -> Option<&mut crate::Light> {
+        if let Self::Light(light) = self {
+            Some(light)
         } else {
             None
         }
