@@ -6,6 +6,21 @@ use lutinrs_gpu::shader::{Float,Float4,Graph};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let backend = if cfg!(any(target_os = "macos", target_os = "ios")) { Backend::Metal } else { Backend::Vulkan };
     let device = NativeDevice::open(backend)?;
+    if std::env::args().any(|arg|arg=="--channels") {
+        let extent=Extent2d::new(9,7)?;let color_format=TextureFormat::Rgba8Unorm;let mask_format=TextureFormat::R8Unorm;
+        let source=device.create_texture(TextureDescriptor::new(extent,color_format,1,1,TextureUsage::STORAGE|TextureUsage::COPY_DESTINATION)?)?;
+        let mask=device.create_texture(TextureDescriptor::new(extent,mask_format,1,1,TextureUsage::STORAGE|TextureUsage::COPY_DESTINATION)?)?;
+        let dest=device.create_texture(TextureDescriptor::new(extent,color_format,1,1,TextureUsage::STORAGE|TextureUsage::COPY_SOURCE)?)?;
+        device.upload_texture(&source,0,&[64,128,192,255].repeat(63))?;
+        device.upload_texture(&mask,0,&[100u8;63])?;
+        let mut graph=Graph::new()?;let color=graph.input::<Float4>(0)?;let opacity=graph.input::<Float>(1)?;let rgb=graph.xyz(color)?;let output=graph.rgba(rgb,opacity)?;
+        let shader=graph.compute_image_channel_zip(output,[color_format,mask_format],color_format)?;
+        device.dispatch_image_compute_zip(&shader,[&source,&mask],&dest)?;
+        let mut bytes=[0u8;63*4];device.read_texture(&dest,0,&mut bytes)?;
+        assert!(bytes.as_chunks::<4>().0.iter().all(|pixel|pixel.iter().zip([64,128,192,100]).all(|(a,b)|a.abs_diff(b)<=1)));
+        println!("{backend:?}: independent scalar mask and RGBA material channels");
+        return Ok(());
+    }
     if std::env::args().any(|arg|arg=="--scalar") {
         let extent=Extent2d::new(9,7)?;let format=TextureFormat::R32Float;
         let source=device.create_texture(TextureDescriptor::new(extent,format,1,1,TextureUsage::STORAGE|TextureUsage::COPY_DESTINATION)?)?;

@@ -1906,36 +1906,51 @@ impl Graph {
 
     fn compute_image_map_inner(&self,output:Expr<Float4>,source_count:u8,source_format:crate::TextureFormat,format:crate::TextureFormat,second_format:Option<crate::TextureFormat>)->Result<ComputeImageMapShader,GpuError>{
         if [Some(source_format),Some(format),second_format].into_iter().flatten().any(|format|format.storage_channels()!=4){return Err(GpuError::InvalidDescriptor("RGBA image maps require four-channel storage formats"));}
-        self.compute_image_inner(self.get(output)?,source_count,source_format,format,second_format,4)
+        self.compute_image_preserve_channels(self.get(output)?,source_count,source_format,format,second_format,4)
     }
 
     /// Same-coordinate scalar R32Float image transform for ordinary height,
     /// mask and related graphics channels. Only the red component is read.
     pub fn compute_scalar_image_map(&self,output:Expr<Float>)->Result<ComputeImageMapShader,GpuError>{
-        self.compute_image_inner(self.get(output)?,1,crate::TextureFormat::R32Float,crate::TextureFormat::R32Float,None,1)
+        self.compute_image_preserve_channels(self.get(output)?,1,crate::TextureFormat::R32Float,crate::TextureFormat::R32Float,None,1)
     }
     pub fn compute_scalar_image_zip_map(&self,output:Expr<Float>)->Result<ComputeImageMapShader,GpuError>{
-        self.compute_image_inner(self.get(output)?,2,crate::TextureFormat::R32Float,crate::TextureFormat::R32Float,Some(crate::TextureFormat::R32Float),1)
+        self.compute_image_preserve_channels(self.get(output)?,2,crate::TextureFormat::R32Float,crate::TextureFormat::R32Float,Some(crate::TextureFormat::R32Float),1)
     }
 
     /// Same-coordinate scalar image conversion or two-source combination.
     pub fn compute_scalar_image_map_convert(&self,output:Expr<Float>,source:crate::TextureFormat,destination:crate::TextureFormat)->Result<ComputeImageMapShader,GpuError>{
-        self.compute_image_inner(self.get(output)?,1,source,destination,None,1)
+        self.compute_image_preserve_channels(self.get(output)?,1,source,destination,None,1)
     }
     pub fn compute_scalar_image_zip_map_formats(&self,output:Expr<Float>,sources:[crate::TextureFormat;2],destination:crate::TextureFormat)->Result<ComputeImageMapShader,GpuError>{
-        self.compute_image_inner(self.get(output)?,2,sources[0],destination,Some(sources[1]),1)
+        self.compute_image_preserve_channels(self.get(output)?,2,sources[0],destination,Some(sources[1]),1)
     }
 
     /// Same-coordinate two-channel image maps, e.g. normal-map XY and UV fields.
     pub fn compute_vec2_image_map_convert(&self,output:Expr<Float2>,source:crate::TextureFormat,destination:crate::TextureFormat)->Result<ComputeImageMapShader,GpuError>{
-        self.compute_image_inner(self.get(output)?,1,source,destination,None,2)
+        self.compute_image_preserve_channels(self.get(output)?,1,source,destination,None,2)
     }
     pub fn compute_vec2_image_zip_map_formats(&self,output:Expr<Float2>,sources:[crate::TextureFormat;2],destination:crate::TextureFormat)->Result<ComputeImageMapShader,GpuError>{
-        self.compute_image_inner(self.get(output)?,2,sources[0],destination,Some(sources[1]),2)
+        self.compute_image_preserve_channels(self.get(output)?,2,sources[0],destination,Some(sources[1]),2)
     }
 
-    fn compute_image_inner(&self,output:usize,source_count:u8,source_format:crate::TextureFormat,format:crate::TextureFormat,second_format:Option<crate::TextureFormat>,channels:u8)->Result<ComputeImageMapShader,GpuError>{
+    /// Explicit channel composition: source and destination channel counts may differ.
+    /// Graph input 0 must match the source format, and output must match destination.
+    pub fn compute_image_channel_map<T:Value>(&self,output:Expr<T>,source:crate::TextureFormat,destination:crate::TextureFormat)->Result<ComputeImageMapShader,GpuError>{
+        self.compute_image_inner(self.get(output)?,1,source,destination,None,T::KIND as u8)
+    }
+    /// Independently typed source images, e.g. an RGB material with a scalar mask.
+    /// Both sources and destination are separately validated and use exact formats.
+    pub fn compute_image_channel_zip<T:Value>(&self,output:Expr<T>,sources:[crate::TextureFormat;2],destination:crate::TextureFormat)->Result<ComputeImageMapShader,GpuError>{
+        self.compute_image_inner(self.get(output)?,2,sources[0],destination,Some(sources[1]),T::KIND as u8)
+    }
+
+    fn compute_image_preserve_channels(&self,output:usize,source_count:u8,source_format:crate::TextureFormat,format:crate::TextureFormat,second_format:Option<crate::TextureFormat>,channels:u8)->Result<ComputeImageMapShader,GpuError>{
         if [Some(source_format),Some(format),second_format].into_iter().flatten().any(|format|format.storage_channels()!=channels){return Err(GpuError::InvalidDescriptor("image format does not match graph channel count"));}
+        self.compute_image_inner(output,source_count,source_format,format,second_format,channels)
+    }
+    fn compute_image_inner(&self,output:usize,source_count:u8,source_format:crate::TextureFormat,format:crate::TextureFormat,second_format:Option<crate::TextureFormat>,channels:u8)->Result<ComputeImageMapShader,GpuError>{
+        if !format.supports_graph_storage() || format.storage_channels()!=channels || !source_format.supports_graph_storage() || second_format.is_some_and(|f| !f.supports_graph_storage()) {return Err(GpuError::InvalidDescriptor("image format does not match graph output or is unsupported"));}
         let image_code=|format| match format { crate::TextureFormat::Rgba8Unorm=>Ok(4),crate::TextureFormat::Rgba8Snorm=>Ok(5),crate::TextureFormat::Rgba16Float=>Ok(2),crate::TextureFormat::Rgba32Float=>Ok(1),crate::TextureFormat::R32Float=>Ok(3),crate::TextureFormat::R16Float=>Ok(9),crate::TextureFormat::Rgba16Unorm=>Ok(10),crate::TextureFormat::R16Unorm=>Ok(14),crate::TextureFormat::R8Unorm=>Ok(15),crate::TextureFormat::Rgba16Snorm=>Ok(16),crate::TextureFormat::R16Snorm=>Ok(19),crate::TextureFormat::R8Snorm=>Ok(20),crate::TextureFormat::Rg32Float=>Ok(6),crate::TextureFormat::Rg16Float=>Ok(7),crate::TextureFormat::Rg16Unorm=>Ok(12),crate::TextureFormat::Rg8Unorm=>Ok(13),crate::TextureFormat::Rg16Snorm=>Ok(17),crate::TextureFormat::Rg8Snorm=>Ok(18),_=>Err(GpuError::InvalidDescriptor("unsupported typed source format")) };
         let source_image_format=image_code(source_format)?;
         let second_image_format=second_format.map(image_code).transpose()?;
@@ -1948,8 +1963,8 @@ impl Graph {
             _ => return Err(GpuError::InvalidDescriptor("unsupported typed storage image format")),
         };
         self.validate_fragment_inputs()?;
-        let expected=match channels {1=>ValueKind::Scalar,2=>ValueKind::Vec2,_=>ValueKind::Vec4};
-        if self.inputs[..usize::from(source_count)].iter().any(|input| input.is_none_or(|index| self.nodes[index].kind != expected))
+        let source_channels=[source_format.storage_channels(),second_format.map_or(0,crate::TextureFormat::storage_channels)];
+        if self.inputs[..usize::from(source_count)].iter().enumerate().any(|(i,input)| input.is_none_or(|index| self.nodes[index].kind as u8 != source_channels[i]))
             || self.inputs[usize::from(source_count)..].iter().any(Option::is_some) || self.input_interpolation.iter().any(|mode| *mode != Interpolation::Perspective) || self.uses_fragment_builtins() || self.bindings.iter().any(Option::is_some)
             || self.nodes.iter().any(|node| matches!(node.op, Op::Derivative(..))) {
             return Err(GpuError::InvalidDescriptor("image map requires specified typed color inputs, no external bindings or derivatives"));
