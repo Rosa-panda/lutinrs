@@ -159,14 +159,25 @@ impl<'a> Source<'a>{
         Ok((vec3(normal)?,uv,color))
     }
 }
-fn add_plane(planes:&mut Vec<Plane>,p:Plane,t:Tolerance)->R<()>{
+#[derive(Clone,Default)]
+struct Constraints { planes:Vec<Plane>, anchors:Vec<P> }
+impl Constraints {
+    fn anchor(&mut self,p:P,t:Tolerance,work:&mut Work)->R<()>{
+        work.take(self.anchors.len())?;
+        if self.anchors.iter().any(|&q|distance(p,q)<=t.weld()){return Ok(());}
+        if self.anchors.len()>=MAX_FACE_FRAGMENTS{return Err(E::Limit);}
+        self.anchors.push(p);Ok(())
+    }
+}
+fn add_plane(planes:&mut Vec<Plane>,p:Plane,t:Tolerance,work:&mut Work)->R<()>{
+    work.take(planes.len())?;
     if planes.iter().any(|&q|len(cross(p.normal,q.normal))<=1e-12&&q.distance(p.point).abs()<=t.round){return Ok(());}
     if planes.len()>=MAX_FACE_FRAGMENTS{return Err(E::Limit);}
     planes.push(p);Ok(())
 }
 fn intersection_constraints(a:&Source<'_>,b:&Source<'_>,t:Tolerance,work:&mut Work)
-    ->R<(Vec<Vec<Plane>>,Vec<Vec<Plane>>,usize)>{
-    let mut ap=vec![Vec::new();a.triangles.len()];let mut bp=vec![Vec::new();b.triangles.len()];
+    ->R<(Vec<Constraints>,Vec<Constraints>,usize)>{
+    let mut ap=vec![Constraints::default();a.triangles.len()];let mut bp=vec![Constraints::default();b.triangles.len()];
     if !a.bounds.overlaps(b.bounds,t.epsilon){return Ok((ap,bp,0));}
     let mut order=(0..b.triangles.len()).collect::<Vec<_>>();
     order.sort_unstable_by(|&i,&j|b.triangles[i].bounds.min[0].total_cmp(&b.triangles[j].bounds.min[0]));
@@ -181,8 +192,9 @@ fn intersection_constraints(a:&Source<'_>,b:&Source<'_>,t:Tolerance,work:&mut Wo
                 Relation::Disjoint=>{},
                 Relation::Contact(points)=>{
                     if points.len()==2{
-                        add_plane(&mut ap[i],y.plane,t)?;add_plane(&mut bp[j],x.plane,t)?;
+                        add_plane(&mut ap[i].planes,y.plane,t,work)?;add_plane(&mut bp[j].planes,x.plane,t,work)?;
                     }
+                    for p in points{ap[i].anchor(p,t,work)?;bp[j].anchor(p,t,work)?;}
                     n+=1;
                 }
                 Relation::Coplanar{poly,area}=>{
@@ -190,10 +202,11 @@ fn intersection_constraints(a:&Source<'_>,b:&Source<'_>,t:Tolerance,work:&mut Wo
                         // Coplanar coverage changes at the opposite triangle
                         // perimeter, not at its (coincident) supporting plane.
                         for k in 0..3{
-                            add_plane(&mut ap[i],Plane::curtain(y.p[k],y.p[(k+1)%3],x.normal)?,t)?;
-                            add_plane(&mut bp[j],Plane::curtain(x.p[k],x.p[(k+1)%3],y.normal)?,t)?;
+                            add_plane(&mut ap[i].planes,Plane::curtain(y.p[k],y.p[(k+1)%3],x.normal)?,t,work)?;
+                            add_plane(&mut bp[j].planes,Plane::curtain(x.p[k],x.p[(k+1)%3],y.normal)?,t,work)?;
                         }
                     }
+                    for p in poly{ap[i].anchor(p,t,work)?;bp[j].anchor(p,t,work)?;}
                     n+=1;
                 }
             }
@@ -206,12 +219,12 @@ fn occupancy(op:MeshBooleanOperation,a:bool,b:bool)->bool{
 }
 struct Fragment{points:Vec<P>,source:usize,face:usize,flipped:bool,material:usize,cut:bool}
 fn fragments(
-    source:&Source<'_>,other:&Source<'_>,which:usize,planes:&[Vec<Plane>],op:MeshBooleanOperation,
+    source:&Source<'_>,other:&Source<'_>,which:usize,planes:&[Constraints],op:MeshBooleanOperation,
     options:MeshBooleanOptions,t:Tolerance,work:&mut Work,out:&mut Vec<Fragment>,total_fragments:&mut usize,
 )->R<()>{
     for (i,tri) in source.triangles.iter().copied().enumerate(){
         let mut polygons=vec![tri.p.to_vec()];
-        for &plane in &planes[i]{
+        for &plane in &planes[i].planes{
             let mut next=Vec::new();
             for poly in polygons{
                 work.take(poly.len())?;
@@ -391,6 +404,18 @@ pub fn boolean_closed_mesh(
         return Ok(MeshBooleanResult{mesh:None,stats:MeshBooleanStats{intersecting_pairs:pairs,surface_fragments:count,work:work.used(),..Default::default()}});
     }
     let mut nodes=Nodes::new(origin,t);
+    // Pairwise intersections produced a single set of anchor coordinates
+    // handed to both source faces. Register retained boundary anchors before
+    // independently clipped polygon corners, then conform all boundary edges.
+    for frag in &fragments_out{
+        let anchors=if frag.source==0{&ap[frag.face].anchors}else{&bp[frag.face].anchors};
+        for &q in anchors{
+            work.take(frag.points.len())?;
+            if frag.points.iter().enumerate().any(|(i,&p)|on_segment(q,p,frag.points[(i+1)%frag.points.len()],t)){
+                nodes.register(q,&mut work)?;
+            }
+        }
+    }
     let mut rings=Vec::with_capacity(fragments_out.len());
     for frag in &fragments_out{
         let mut ring=Vec::with_capacity(frag.points.len());

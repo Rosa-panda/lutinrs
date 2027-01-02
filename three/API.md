@@ -743,4 +743,4 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::MeshBooleanStats` — [src/mesh_boolean.rs](src/mesh_boolean.rs#L34)
 - `lutinrs_three::MeshBooleanResult` — [src/mesh_boolean.rs](src/mesh_boolean.rs#L39)
 - `lutinrs_three::MeshBooleanError` — [src/mesh_boolean.rs](src/mesh_boolean.rs#L44)
-- `lutinrs_three::boolean_closed_mesh` — [src/mesh_boolean.rs](src/mesh_boolean.rs#L364)
+- `lutinrs_three::boolean_closed_mesh` — [src/mesh_boolean.rs](src/mesh_boolean.rs#L377)

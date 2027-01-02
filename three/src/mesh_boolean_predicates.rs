@@ -82,8 +82,70 @@ fn push_unique(p:&mut Vec<P>,v:P,round:f64){
     if p.last().is_none_or(|&q|distance(q,v)>round){p.push(v);}
 }
 fn close_unique(p:&mut Vec<P>,round:f64){if p.len()>1&&distance(p[0],p[p.len()-1])<=round{p.pop();}}
+// Adaptive sign for source-triangle sidedness. The fallback operates on
+// the actually represented f64 points using error-free sums/products. This
+// is not an exact construction of the intersection coordinates.
+fn two_sum(a:f64,b:f64)->(f64,f64){
+    let s=a+b;let bv=s-a;let av=s-bv;(s,(a-av)+(b-bv))
+}
+fn two_diff(a:f64,b:f64)->[f64;2]{
+    let x=a-b;let bvirt=a-x;let avirt=x+bvirt;[ (a-avirt)+(bvirt-b), x ]
+}
+fn grow(values:&mut Vec<f64>,value:f64){
+    let mut q=value;let mut out=Vec::with_capacity(values.len()+1);
+    for &v in values.iter(){let(s,e)=two_sum(q,v);if e!=0.0{out.push(e);}q=s;}
+    if q!=0.0||out.is_empty(){out.push(q);}
+    *values=out;
+}
+fn product(a:&[f64],b:&[f64])->R<Vec<f64>>{
+    let mut out=Vec::new();
+    for &x in a{for &y in b{
+        let value=x*y;
+        if !value.is_finite(){return Err(E::Precision);}
+        let error=x.mul_add(y,-value);
+        if error!=0.0{grow(&mut out,error);}if value!=0.0{grow(&mut out,value);}
+    }}
+    if out.len()>64{return Err(E::Precision);}
+    Ok(out)
+}
+fn determinant_sign(a:P,b:P,c:P,d:P)->R<i8>{
+    let x=sub(b,a);let y=sub(c,a);let z=sub(d,a);
+    let terms=[x[0]*y[1]*z[2],x[1]*y[2]*z[0],x[2]*y[0]*z[1],
+        -x[2]*y[1]*z[0],-x[1]*y[0]*z[2],-x[0]*y[2]*z[1]];
+    let det=terms.iter().sum::<f64>();
+    let bound=terms.iter().map(|v|v.abs()).sum::<f64>()*64.0*f64::EPSILON;
+    if det>bound{return Ok(1);}if det< -bound{return Ok(-1);}
+    let x:[[f64;2];3]=std::array::from_fn(|i|two_diff(b[i],a[i]));
+    let y:[[f64;2];3]=std::array::from_fn(|i|two_diff(c[i],a[i]));
+    let z:[[f64;2];3]=std::array::from_fn(|i|two_diff(d[i],a[i]));
+    let mut expansion=Vec::new();
+    for (i,j,k,sign) in [(0,1,2,1.0),(1,2,0,1.0),(2,0,1,1.0),(2,1,0,-1.0),(1,0,2,-1.0),(0,2,1,-1.0)]{
+        let xy=product(&x[i],&y[j])?;
+        for v in product(&xy,&z[k])?{grow(&mut expansion,sign*v);}
+        if expansion.len()>192{return Err(E::Precision);}
+    }
+    let v=expansion.last().copied().unwrap_or(0.0);
+    Ok(if v>0.0{1}else if v<0.0{-1}else{0})
+}
+fn checked_distances(source:Triangle,opposite:Triangle,t:Tolerance)->R<P>{
+    let mut distances=[0.0;3];
+    for(i,&point)in source.p.iter().enumerate(){
+        let d=opposite.plane.distance(point);
+        if d.abs()>t.round{distances[i]=d;continue;}
+        // A represented exact-zero source point is coplanar. A nonzero
+        // determinant with insufficient numeric separation is ambiguous; do
+        // not move it onto the plane merely because it lies in epsilon.
+        let q=opposite.p;
+        if determinant_sign(q[0],q[1],q[2],point)?!=0{return Err(E::Precision);}
+    }
+    Ok(distances)
+}
 fn edge_cross(a:P,b:P,da:f64,db:f64)->R<P>{
     if da==0.0{return Ok(a);}if db==0.0{return Ok(b);}
+    // Choose the same interpolation direction for both uses of a shared
+    // geometric edge, regardless of the source face's corner winding.
+    let reverse=a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])).then(a[2].total_cmp(&b[2])).is_gt();
+    let (a,b,da,db)=if reverse{(b,a,db,da)}else{(a,b,da,db)};
     let f=da/(da-db);
     if !(0.0..=1.0).contains(&f)||!f.is_finite(){return Err(E::Precision);}
     Ok(add(a,mul(sub(b,a),f)))
@@ -104,9 +166,8 @@ pub(crate) fn clip(p:&[P],plane:Plane,positive:bool,t:Tolerance)->R<Vec<P>>{
     }
     close_unique(&mut out,t.weld());Ok(out)
 }
-fn plane_slice(tri:Triangle,plane:Plane,t:Tolerance)->R<Vec<P>>{
+fn plane_slice(tri:Triangle,ds:P,t:Tolerance)->R<Vec<P>>{
     let mut hits=Vec::with_capacity(3);
-    let ds=tri.p.map(|p|side(plane.distance(p),t.round));
     for i in 0..3{
         let a=tri.p[i];let b=tri.p[(i+1)%3];
         let da=ds[i];let db=ds[(i+1)%3];
@@ -126,28 +187,26 @@ pub(crate) enum Relation{
 }
 pub(crate) fn relation(a:Triangle,b:Triangle,t:Tolerance)->R<Relation>{
     if !a.bounds.overlaps(b.bounds,t.epsilon){return Ok(Relation::Disjoint);}
-    let da=a.p.map(|v|b.plane.distance(v));
-    let db=b.p.map(|v|a.plane.distance(v));
+    let da=checked_distances(a,b,t)?;
+    let db=checked_distances(b,a,t)?;
     let separated=|d:P|d.into_iter().all(|x|x>t.round)||d.into_iter().all(|x|x< -t.round);
     let line=cross(a.normal,b.normal);let length=len(line);
-    if length<=1e-10{
-        let max=da.into_iter().chain(db).map(f64::abs).fold(0.0,f64::max);
-        if max>t.round {
-            // Coherent parallel planes separated by more than the caller's
-            // tolerance do not meet. Sub-tolerance near-coincidence is not
-            // guessed to be either an overlap or a gap.
-            if max<=t.epsilon{return Err(E::Precision);}
-            if separated(da)||separated(db){return Ok(Relation::Disjoint);}
-            return Err(E::Precision);
-        }
+    if da==[0.0;3]&&db==[0.0;3]{
         let mut polygon=b.p.to_vec();
         for p in a.perimeter(){polygon=clip(&polygon,p,true,t)?;if polygon.is_empty(){return Ok(Relation::Disjoint);}}
         let mut area=0.0;
         for i in 1..polygon.len().saturating_sub(1){area+=dot(cross(sub(polygon[i],polygon[0]),sub(polygon[i+1],polygon[0])),a.normal)*0.5;}
         return Ok(Relation::Coplanar{poly:polygon,area:area.abs()});
     }
+    if length<=1e-10{
+        // Coherent parallel planes separated by more than the caller's
+        // tolerance do not meet. Sub-tolerance near-coincidence is not guessed.
+        let max=da.into_iter().chain(db).map(f64::abs).fold(0.0,f64::max);
+        if max>t.epsilon&&(separated(da)||separated(db)){return Ok(Relation::Disjoint);}
+        return Err(E::Precision);
+    }
     if separated(da)||separated(db){return Ok(Relation::Disjoint);}
-    let p=plane_slice(a,b.plane,t)?;let q=plane_slice(b,a.plane,t)?;
+    let p=plane_slice(a,da,t)?;let q=plane_slice(b,db,t)?;
     if p.is_empty()||q.is_empty(){return Ok(Relation::Disjoint);}
     let axis=mul(line,length.recip());let origin=a.p[0];
     let coord=|v:P|dot(sub(v,origin),axis);
