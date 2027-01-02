@@ -797,3 +797,5 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - SVGLoader::get_stroke_style, create_fill_material, create_stroke_material, points_to_stroke, points_to_stroke_with_buffers; SvgPath/SvgDocument::stroked_geometries. See SVG_STATIC.md.
 
 Array-layer texture descriptors: DataArrayTexture and CompressedArrayTexture expose `add_layer_update`, `clear_layer_updates`, and `pending_layer_updates`; uploading them is renderer-stage work.
+
+Encoded image loader: `lutinrs_three::EncodedImageLoader`, `lutinrs_three::EncodedImageFormat` — [src/encoded_image.rs](src/encoded_image.rs). Dimension-inferred native bitmap, image texture, data texture, and six explicit cube faces; PNG/JPEG/TGA/HDR/EXR subset limits remain.

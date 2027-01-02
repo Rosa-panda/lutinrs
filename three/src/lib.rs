@@ -46,6 +46,7 @@ mod exr_export;
 mod zlib_encode;
 mod lights;
 mod loaders;
+mod encoded_image;
 mod materials;
 mod math;
 mod mesh_cut;
@@ -132,6 +133,7 @@ pub use lights::{
     AmbientLight, DirectionalLight, EnvironmentLight, HemisphereLight, Light, LightKind, PointLight,IESSpotLight,ProjectorLight,ShadowParameters,ShadowMapType,SpotProjection,
     SpotLight, RectAreaLight, LightProbe, LightShadow, DirectionalLightShadow, PointLightShadow, SpotLightShadow,
 };
+pub use encoded_image::{EncodedImageFormat,EncodedImageLoader};
 pub use loaders::{Cache,Loader,LoaderError,LoadingManager,LoadingTicket,LoadingProgress,LoadingEvent,LoadingEventKind,FileLoader,GLTFLoader,OBJLoader,STLLoader,BufferGeometryLoader,MaterialLoader,ObjectLoader,RawImageLayout,ImageLoader,ImageBitmapLoader,PngImageLoader,TextureLoader,DataTextureLoader,CubeTextureLoader,CompressedTextureLoader};
 pub use materials::{NormalMapType,WireframeCap,WireframeJoin,MaterialPatch, Material, MaterialModel, MaterialOptions, MaterialTextures, MaterialSide, Blending, BlendEquation, BlendFactor, DepthFunction, StencilOperation, PhysicalParameters, DepthPacking, UniformValue, ShaderParameters, MeshBasicMaterial, MeshLambertMaterial, MeshPhongMaterial, MeshToonMaterial, MeshNormalMaterial, MeshDepthMaterial, MeshDistanceMaterial, MeshMatcapMaterial, LineBasicMaterial, LineDashedMaterial, PointsMaterial, SpriteMaterial, ShadowMaterial, ShaderMaterial, RawShaderMaterial};
 pub use math_ops::OrderedEuler;
