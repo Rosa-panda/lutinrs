@@ -118,7 +118,7 @@ pub use geometry_compression::{GeometryCompressionUtils,GeometryCompressionError
 pub use scene_utils::SceneUtils;
 pub use camera_utils::CameraUtils;
 pub use addon_utils::{SortUtils,halton,halton_sequence,BoxLineGeometry};
-pub use math_foundations::{ProperEulerOrder,R188SeededRandom};
+pub use math_foundations::{ColorSpaceInfo,ColorTransfer,ProperEulerOrder,R188SeededRandom};
 pub use debug_helpers::{OctreeHelper,RectAreaLightHelper};
 pub use selection_box::{SelectionBox,SelectionHit};
 pub use geometry_extended::{LineGeometry, WireframeGeometry, EdgesGeometry, PolyhedronGeometry, ShapeGeometry};

@@ -205,3 +205,41 @@ impl Color{
         Ok(self.to_hex().to_string())
     }
 }
+
+/// Static transfer metadata, not a renderer tone-mapping or surface setting.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum ColorTransfer{Linear,Srgb}
+/// Chromaticities in red/green/blue xy order and coefficients for linear RGB.
+/// r188 core Rec709; Display P3 follows examples/jsm/math/ColorSpaces.js.
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub struct ColorSpaceInfo{
+    pub primaries:[f32;6],
+    pub white_point:[f32;2],
+    pub transfer:ColorTransfer,
+    pub luminance_coefficients:[f32;3],
+}
+impl crate::ColorManagement{
+    pub const fn get_transfer(space:crate::ColorSpace)->ColorTransfer{
+        match space{
+            crate::ColorSpace::Srgb|crate::ColorSpace::DisplayP3=>ColorTransfer::Srgb,
+            _=>ColorTransfer::Linear,
+        }
+    }
+    /// NoColorSpace has no chromaticity or luminance definition.
+    /// This does not change the native working-space conversion policy.
+    pub const fn space_info(space:crate::ColorSpace)->Option<ColorSpaceInfo>{
+        use crate::ColorSpace::*;
+        let (primaries,luminance_coefficients)=match space{
+            Srgb|LinearSrgb=>([0.640,0.330,0.300,0.600,0.150,0.060],[0.2126,0.7152,0.0722]),
+            DisplayP3|LinearDisplayP3=>([0.680,0.320,0.265,0.690,0.150,0.060],[0.2289,0.6917,0.0793]),
+            NoColorSpace=>return None,
+        };
+        Some(ColorSpaceInfo{primaries,white_point:[0.3127,0.3290],transfer:Self::get_transfer(space),luminance_coefficients})
+    }
+    pub fn get_primaries(space:crate::ColorSpace)->Option<[f32;6]>{
+        Self::space_info(space).map(|info|info.primaries)
+    }
+    pub fn get_luminance_coefficients(space:crate::ColorSpace)->Option<Vector3>{
+        Self::space_info(space).map(|info|Vector3::from_array(info.luminance_coefficients))
+    }
+}
