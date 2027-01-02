@@ -23,6 +23,7 @@
 - [OctreeHelper / RectAreaLightHelper addon 逐符号清单](docs/r188/debug-helpers.md)：静态 debug wire geometry 和 area light rectangle，不涉及实际渲染。
 - [普通数学类逐符号源码索引](docs/r188/math-classes.md)：21 类的直接符号、native 路径和未解决项；不代表数值兼容。
 - [普通空间与色温 addon](docs/r188/spatial-addons.md)：ColorUtils Kelvin、OBB、Capsule、MeshSurfaceSampler、ConvexHull、Octree 的直接符号。
+- [ImpostorAtlas 静态多视角布局](docs/r188/impostor-atlas.md)：原view/atlas/orthographic extents数据，实际bake与渲染门控。
 - [Volume 标量体数据](docs/r188/volume.md)：typed grid、索引/map/minmax、本地轴切片，不含loader/RAS/renderer。
 - [核心 Geometry 22文件构造与数据直接符号](docs/r188/geometries.md)：21构造类+导出barrel，精度/拓扑本地。
 - [Wide line 静态数据](docs/r188/wide-lines.md)：原模板、endpoint/color/distance instances，不含shader/画线宽度。
