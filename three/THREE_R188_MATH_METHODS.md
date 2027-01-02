@@ -172,7 +172,7 @@ Pin ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Public JS class methods identified
 | divideScalar | `divide_scalar` — partial |
 | setAxisAngleFromQuaternion | `set_axis_angle_from_quaternion` — partial |
 | setAxisAngleFromRotationMatrix | `set_axis_angle_from_rotation_matrix` — partial |
-| setFromMatrixPosition | Pending exact native equivalent or additional review |
+| setFromMatrixPosition | `set_from_matrix_position` — partial; native checked convention |
 | min | `min` — partial |
 | max | `max` — partial |
 | clamp | `clamp` — partial |
@@ -303,8 +303,8 @@ Pin ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Public JS class methods identified
 | equals | Rust Clone/Copy/PartialEq traits, value semantics |
 | fromArray | `from_array / OrderedEuler::from_array` — partial; native checked API |
 | toArray | `to_array / OrderedEuler::to_array` — partial; native checked API |
-| _onChange | Pending exact native equivalent or additional source review |
-| _onChangeCallback | Pending exact native equivalent or additional source review |
+| _onChange | JS mutation callback hook intentionally not provided by owned native value type |
+| _onChangeCallback | JS mutation callback hook intentionally not provided by owned native value type |
 
 ## Quaternion
 
@@ -341,9 +341,9 @@ Pin ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Public JS class methods identified
 | fromArray | `from_array` — partial; native checked API |
 | toArray | `to_array` — partial |
 | fromBufferAttribute | `from_buffer_attribute` — partial; native checked API |
-| toJSON | Pending exact native equivalent or additional source review |
-| _onChange | Pending exact native equivalent or additional source review |
-| _onChangeCallback | Pending exact native equivalent or additional source review |
+| toJSON | `to_json` — partial; native checked convention |
+| _onChange | JS mutation callback hook intentionally not provided by owned native value type |
+| _onChangeCallback | JS mutation callback hook intentionally not provided by owned native value type |
 
 ## Color
 
@@ -352,7 +352,7 @@ Pin ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Public JS class methods identified
 | JS method | Rust equivalent or remaining gap |
 | --- | --- |
 | constructor | `function Object() { [native code] }` — partial; native checked API |
-| set | Pending exact native equivalent or additional source review |
+| set | `set` — partial; native checked convention |
 | setScalar | `set_scalar` — partial |
 | setHex | `set_hex` — partial |
 | setRGB | `set_rgb` — partial; native checked API |
@@ -386,7 +386,7 @@ Pin ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Public JS class methods identified
 | fromArray | `from_array` — partial; native checked API |
 | toArray | `to_array` — partial |
 | fromBufferAttribute | `from_buffer_attribute` — partial; native checked API |
-| toJSON | Pending exact native equivalent or additional source review |
+| toJSON | `to_json` — partial; native checked convention |
 
 ## Box2
 
@@ -396,7 +396,7 @@ Pin ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Public JS class methods identified
 | --- | --- |
 | constructor | `new` — partial |
 | set | `set` — partial |
-| setFromPoints | Pending exact native equivalent or additional source review |
+| setFromPoints | `set_from_points` — partial; native checked convention |
 | setFromCenterAndSize | `set_from_center_and_size` — partial |
 | clone | Rust Clone/Copy/PartialEq traits, value semantics |
 | copy | Rust Clone/Copy/PartialEq traits, value semantics |
@@ -456,8 +456,8 @@ Pin ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Public JS class methods identified
 | applyMatrix4 | `apply_matrix4` — partial |
 | translate | `translate` — partial |
 | equals | Rust Clone/Copy/PartialEq traits, value semantics |
-| toJSON | Pending exact native equivalent or additional source review |
-| fromJSON | Pending exact native equivalent or additional source review |
+| toJSON | `to_json` — partial; native checked convention |
+| fromJSON | `from_json / set_from_json` — partial; native checked convention |
 
 ## Sphere
 
@@ -484,8 +484,8 @@ Pin ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Public JS class methods identified
 | union | `union` — partial |
 | equals | Rust Clone/Copy/PartialEq traits, value semantics |
 | clone | Rust Clone/Copy/PartialEq traits, value semantics |
-| toJSON | Pending exact native equivalent or additional source review |
-| fromJSON | Pending exact native equivalent or additional source review |
+| toJSON | `to_json` — partial; native checked convention |
+| fromJSON | `from_json / set_from_json` — partial; native checked convention |
 
 ## Plane
 
@@ -513,8 +513,8 @@ Pin ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Public JS class methods identified
 | translate | `translate` — partial |
 | equals | Rust Clone/Copy/PartialEq traits, value semantics |
 | clone | Rust Clone/Copy/PartialEq traits, value semantics |
-| toJSON | Pending exact native equivalent or additional source review |
-| fromJSON | Pending exact native equivalent or additional source review |
+| toJSON | `to_json` — partial; native checked convention |
+| fromJSON | `from_json / set_from_json` — partial; native checked convention |
 
 ## Ray
 
@@ -559,7 +559,7 @@ Pin ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Public JS class methods identified
 | static isFrontFacing | `is_front_facing` — partial |
 | set | `set` — partial |
 | setFromPointsAndIndices | `from_points_and_indices` — partial |
-| setFromAttributeAndIndices | Pending exact native equivalent or additional source review |
+| setFromAttributeAndIndices | `set_from_attribute_and_indices` — partial; native checked convention |
 | clone | Rust Clone/Copy/PartialEq traits, value semantics |
 | copy | Rust Clone/Copy/PartialEq traits, value semantics |
 | getArea | `area` — partial |
@@ -606,7 +606,7 @@ Pin ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Public JS class methods identified
 | copy | Rust Clone/Copy/PartialEq traits, value semantics |
 | makeSafe | `make_safe` — partial |
 | setFromVector3 | `set_from_vector3` — partial |
-| setFromCartesianCoords | Pending exact native equivalent or additional source review |
+| setFromCartesianCoords | `set_from_cartesian_coords` — partial; native checked convention |
 | clone | Rust Clone/Copy/PartialEq traits, value semantics |
 
 ## Cylindrical
@@ -619,7 +619,7 @@ Pin ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Public JS class methods identified
 | set | `set` — partial |
 | copy | Rust Clone/Copy/PartialEq traits, value semantics |
 | setFromVector3 | `set_from_vector3` — partial |
-| setFromCartesianCoords | Pending exact native equivalent or additional source review |
+| setFromCartesianCoords | `set_from_cartesian_coords` — partial; native checked convention |
 | clone | Rust Clone/Copy/PartialEq traits, value semantics |
 
 ## SphericalHarmonics3
