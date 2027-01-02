@@ -59,7 +59,7 @@ Import `lutinrs_gpu::shader::{Graph, Expr, Float, Float2, Float3, Float4}`. A gr
 - Uniforms: `uniform/load_uniform`, `uniform_mat3/transform3`, `uniform_mat4/transform`. Scalar/vector uniform slot is 16 bytes; mat3 is 48 bytes and mat4 64 bytes, column-major padded columns.
 - Sampling: `texture2d/sampler/sample/sample_lod`; `depth_texture2d/comparison_sampler/sample_depth`; `texture3d/texture_cube/sample_spatial_lod`; `texture2d_array/sample_array_lod` (fixed checked layer).
 - Fragment derivatives: `derivative_x/derivative_y/fwidth` (fragment stage only).
-- Stage outputs: `varying`, `vertex`, `fragment`, `fragment_pair`, `compute_map`, `validate_link`.
+- Stage outputs: `varying`, `vertex`, `vertex_points`, `fragment`, `fragment_pair`, `compute_map`, `validate_link`.
 - Produced stage types expose `spirv()` and `metal()` plus input/binding metadata. The graph path validates resource types and compiled stage linkage before native use.
 
 Construct color/depth graph state in `lutinrs_gpu::render_plan::{GraphRenderDescriptor, GraphDepthDescriptor, RenderPlan}` and fixed-function descriptors in `lutinrs_gpu::api`. These include sampler, view, vertex/instance layouts, draw ranges, blend, color/depth, attachment-only stencil state, depth bias, viewport and scissor. Depth-only creates no actual color attachment; MSAA resolves to an explicit separate single-sample color texture.
@@ -91,6 +91,7 @@ Run the following from the workspace root on a compatible native graphics host:
 | `stencil_graph` | Write and preserve a stencil mask for a fullscreen color draw |
 | `dual_color` | Two typed output colors to two native attachments |
 | `blend_graph` | Native constant-alpha blending |
+| `point_graph` | One-pixel typed vertex point primitives |
 | `batch_graph` | One pass for shared-binding draw spans; device-local vertex input |
 | `msaa_graph` | Separate single-sample resolve target |
 | `mip_chain` | Native color mip generation and regional copy |

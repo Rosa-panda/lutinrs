@@ -238,7 +238,7 @@ multisample attachments and point-list point-size output; those are not claimed.
 Initial graph rendering limits remain conservative: at most 8 vertex buffers,
 16 attribute/varying locations, 2048-byte stride, and 4096×4096 viewport.
 Vulkan queries actual color-attachment/blend and vertex format support before
-building pipelines; point-size output remains explicitly unsupported.
+building pipelines; point-list rendering requires the explicit one-pixel vertex point-size path.
 
 For local acceptance, `cargo run -p lutinrs-gpu --example graph_render`
 creates typed vertex/fragment graphs, native persistent vertex/index buffers and
@@ -321,3 +321,5 @@ Ordinary stencil masking supports a single-sample attachment-only `Depth32FloatS
 The native two-color attachment baseline uses `fragment_pair`, `GraphRenderDescriptor.second_color` and `DrawRequest.second_color`. Both color textures are distinct and single-sample with matching extents; shared blend/write-mask avoids requiring Vulkan independentBlend. Each has an independent clear color/format, and preservation applies to both. Dual MSAA/heterogeneous blending and more than two color outputs remain pending. `dual_color` reads both attachments independently.
 
 Graph fixed-function blending includes constant color/alpha factors and finite normalized blend constants (Vulkan pipeline blend constants / Metal encoder blend color). Optional alpha-to-coverage is enabled only for multisampled color pipelines; single-sample requests are rejected.
+
+`Graph::vertex_points` emits a fixed 1.0 point-size builtin on SPIR-V and Metal. PointList pipelines require this typed stage; wide point size is deliberately not claimed without optional native features. Line/triangle interfaces remain unchanged.

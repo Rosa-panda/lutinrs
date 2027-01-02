@@ -116,8 +116,8 @@ impl GraphRenderDescriptor<'_> {
             || self.fragment.inputs().iter().any(|v| v.location >= 16) {
             return Err(invalid("graph varying locations exceed portable 16-slot baseline"));
         }
-        if self.topology == PrimitiveTopology::PointList {
-            return Err(invalid("graph point-size output is not yet implemented"));
+        if self.topology == PrimitiveTopology::PointList && !self.vertex.point_size_one() {
+            return Err(invalid("point topology requires vertex_points one-pixel point size"));
         }
         if self.preserve_color && self.samples != 1 || self.preserve_depth && self.depth.is_none() {
             return Err(invalid("unsupported graph attachment load policy"));

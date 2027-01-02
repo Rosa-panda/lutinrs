@@ -191,6 +191,7 @@ impl FragmentShader {
 
 #[derive(Clone, Debug)]
 pub struct VertexShader {
+    point_size_one: bool,
     spirv: Vec<u32>,
     metal: String,
     inputs: Vec<InterfaceVariable>,
@@ -199,6 +200,7 @@ pub struct VertexShader {
 }
 
 impl VertexShader {
+    pub const fn point_size_one(&self) -> bool { self.point_size_one }
     pub fn spirv(&self) -> &[u32] { &self.spirv }
     pub fn metal(&self) -> &str { &self.metal }
     pub fn inputs(&self) -> &[InterfaceVariable] { &self.inputs }
@@ -260,7 +262,7 @@ pub struct Varying {
 enum StageOutput<'a> {
     Fragment(usize),
     FragmentPair(usize, usize),
-    Vertex { position: usize, varyings: &'a [Varying] },
+    Vertex { position: usize, varyings: &'a [Varying], point_size_one: bool },
 }
 
 impl StageOutput<'_> {
@@ -601,6 +603,15 @@ impl Graph {
     /// Lower clip-space position and typed vertex outputs. Metal flips clip
     /// Y to preserve the Vulkan-positive-height viewport convention.
     pub fn vertex(&self, position: Expr<Float4>, varyings: &[Varying]) -> Result<VertexShader, GpuError> {
+        self.vertex_inner(position, varyings, false)
+    }
+
+    /// Vertex stage for one-pixel point primitives. Larger sizes require optional native features.
+    pub fn vertex_points(&self, position: Expr<Float4>, varyings: &[Varying]) -> Result<VertexShader, GpuError> {
+        self.vertex_inner(position, varyings, true)
+    }
+
+    fn vertex_inner(&self, position: Expr<Float4>, varyings: &[Varying], point_size_one: bool) -> Result<VertexShader, GpuError> {
         let position = self.get(position)?;
         if self.nodes.iter().any(|node| matches!(node.op, Op::Sample { lod: None, .. } | Op::DepthSample { .. })) {
             return Err(GpuError::InvalidDescriptor("vertex shader sampling requires explicit LOD"));
@@ -617,8 +628,8 @@ impl Graph {
             }
             used[slot] = true;
         }
-        let stage = StageOutput::Vertex { position, varyings };
-        Ok(VertexShader { spirv: self.emit_spirv(stage), metal: self.emit_metal(stage),
+        let stage = StageOutput::Vertex { position, varyings, point_size_one };
+        Ok(VertexShader { point_size_one, spirv: self.emit_spirv(stage), metal: self.emit_metal(stage),
             inputs: self.interface(), varyings: varyings.iter().map(|v| v.variable).collect(), bindings: self.resource_interface() })
     }
 
@@ -641,8 +652,9 @@ impl Graph {
         match output {
             StageOutput::Fragment(_) => source.push_str("fragment float4 gpu_fragment("),
             StageOutput::FragmentPair(..) => source.push_str("struct GpuColorPair { float4 first [[color(0)]]; float4 second [[color(1)]]; };\nfragment GpuColorPair gpu_fragment("),
-            StageOutput::Vertex { varyings, .. } => {
+            StageOutput::Vertex { varyings, point_size_one, .. } => {
                 source.push_str("struct GpuOutput {\n  float4 position [[position]];\n");
+                if point_size_one { source.push_str("  float pointSize [[point_size]];\n"); }
                 for v in varyings {
                     let kind = v.variable.kind.msl();
                     let location = v.variable.location;
@@ -676,9 +688,10 @@ impl Graph {
         match output {
             StageOutput::Fragment(index) => { let _ = writeln!(source, "  return n{index};\n}}"); }
             StageOutput::FragmentPair(first, second) => { let _ = writeln!(source, "  GpuColorPair output;\n  output.first = n{first};\n  output.second = n{second};\n  return output;\n}}"); }
-            StageOutput::Vertex { position, varyings } => {
+            StageOutput::Vertex { position, varyings, point_size_one } => {
                 source.push_str("  GpuOutput output;\n");
                 let _ = writeln!(source, "  output.position = float4(n{position}.x, -n{position}.y, n{position}.z, n{position}.w);");
+                if point_size_one { source.push_str("  output.pointSize = 1.0f;\n"); }
                 for v in varyings {
                     let _ = writeln!(source, "  output.o{} = n{};", v.variable.location, v.index);
                 }
@@ -951,6 +964,7 @@ impl Graph {
         let mut body = Vec::new();
         let mut vertex_outputs = Vec::new();
         let pair_output = if matches!(output, StageOutput::FragmentPair(..)) { Some(alloc()) } else { None };
+        let point_ids = if matches!(output, StageOutput::Vertex { point_size_one: true, .. }) { Some((alloc(), alloc(), alloc())) } else { None };
         let mut resource_vars = [0u32; MAX_INPUTS];
 
         inst(&mut globals, 22, &[1, 32]);
@@ -1073,7 +1087,12 @@ impl Graph {
                 interface.push(OUT_BLOCK);
                 inst(&mut annotations, 72, &[PER_VERTEX, 0, 11, 0]); // Position member
                 inst(&mut annotations, 71, &[PER_VERTEX, 2]); // Block
-                inst(&mut globals, 30, &[PER_VERTEX, 4]);
+                if let Some((one, point_value, _)) = point_ids {
+                    inst(&mut annotations, 72, &[PER_VERTEX, 1, 11, 1]); // PointSize member
+                    inst(&mut globals, 43, &[UINT, one, 1]);
+                    inst(&mut globals, 43, &[1, point_value, 1.0f32.to_bits()]);
+                    inst(&mut globals, 30, &[PER_VERTEX, 4, 1]);
+                } else { inst(&mut globals, 30, &[PER_VERTEX, 4]); }
                 inst(&mut globals, 32, &[OUT_BLOCK_POINTER, 3, PER_VERTEX]);
                 inst(&mut globals, 59, &[OUT_BLOCK_POINTER, OUT_BLOCK, 3]);
                 for varying in varyings {
@@ -1221,6 +1240,10 @@ impl Graph {
             StageOutput::Vertex { position, .. } => {
                 inst(&mut words, 65, &[14, POSITION_POINTER, OUT_BLOCK, ZERO]);
                 inst(&mut words, 62, &[POSITION_POINTER, id(position)]);
+                if let Some((one, point_value, pointer)) = point_ids {
+                    inst(&mut words, 65, &[11, pointer, OUT_BLOCK, one]);
+                    inst(&mut words, 62, &[pointer, point_value]);
+                }
                 for (variable, index) in vertex_outputs { inst(&mut words, 62, &[variable, id(index)]); }
             }
         }
