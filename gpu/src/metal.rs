@@ -512,21 +512,19 @@ mod native {
             self.complete(command, &[image, &staging])
         }
 
-        pub(crate) fn copy_shaped_image(&self, source: &Rc<PersistentResource>, source_descriptor: crate::image::ImageDescriptor,
-            source_subresource: (u32,u32), destination: &Rc<PersistentResource>, destination_subresource: (u32,u32)) -> Result<(), GpuError> {
-            let (source_mip, source_layer) = source_subresource;
-            let (destination_mip, destination_layer) = destination_subresource;
+        pub(crate) fn copy_shaped_image(&self, source: &Rc<PersistentResource>, source_region: crate::image::ImageRegion,
+            destination: &Rc<PersistentResource>, destination_region: crate::image::ImageRegion) -> Result<(), GpuError> {
             self.same(source)?; self.same(destination)?;
             if Rc::ptr_eq(source, destination) { return Err(GpuError::InvalidDescriptor("aliased shaped image copy")); }
-            let extent = source_descriptor.extent().mip(source_mip)?;
+            let extent = source_region.extent;
             let size = Size { width: extent.width() as usize, height: extent.height() as usize, depth: extent.depth() as usize };
-            let origin = Origin { x: 0, y: 0, z: 0 };
+            let origin = |region: crate::image::ImageRegion| Origin { x: region.origin.x as usize, y: region.origin.y as usize, z: region.origin.z as usize };
             let _pool = Pool::new()?;
             let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
             let blit = object(send!(command.as_ptr(), c"blitCommandEncoder", Object), "blitCommandEncoder")?;
             send!(blit.as_ptr(), c"copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:", (),
-                Object => source.ptr(), usize => source_layer as usize, usize => source_mip as usize, Origin => origin, Size => size,
-                Object => destination.ptr(), usize => destination_layer as usize, usize => destination_mip as usize, Origin => origin);
+                Object => source.ptr(), usize => source_region.base_layer as usize, usize => source_region.mip as usize, Origin => origin(source_region), Size => size,
+                Object => destination.ptr(), usize => destination_region.base_layer as usize, usize => destination_region.mip as usize, Origin => origin(destination_region));
             send!(blit.as_ptr(), c"endEncoding", ());
             self.complete(command, &[source, destination])
         }

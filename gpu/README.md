@@ -351,3 +351,5 @@ Fixed ordinary 2D color texel reads (`Graph::fetch_texel2d`) lower to Vulkan `Op
 The bounded element-compute graph can now zip two owned vec4 streams and write a distinct output. Both native backends bind the second stream; Vulkan guards its runtime array length, and Metal uses validated ranges and the guarded invocation count. `persistent_resources --zip` is a local consumer example, not yet separately native-validated.
 
 Create a retained `NativeComputePipeline` for repeated ordinary vec4 map/zip dispatches: both backends reuse their native compiled pipeline (Vulkan also retains pipeline/descriptor layouts), while binding ranges and transient descriptors remain checked per dispatch.
+
+`copy_image_region` directly copies a matching single-layer rectangle or one 3D box between distinct native shaped images. Validated origins and extents are passed to Metal and Vulkan; source and partial destination must be initialized. Full `copy_image` delegates to this path.

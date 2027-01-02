@@ -250,17 +250,18 @@ impl PersistentDevice {
         completed
     }
 
-    pub(crate) fn copy_shaped_image(&self, source: &Rc<ShapedImage>, source_mip: u32, source_layer: u32,
-        destination: &Rc<ShapedImage>, destination_mip: u32, destination_layer: u32) -> Result<(), GpuError> {
+    pub(crate) fn copy_shaped_image(&self, source: &Rc<ShapedImage>, source_region: crate::image::ImageRegion,
+        destination: &Rc<ShapedImage>, destination_region: crate::image::ImageRegion) -> Result<(), GpuError> {
         self.0.active()?;
         if !Rc::ptr_eq(&self.0, &source.context) || !Rc::ptr_eq(&self.0, &destination.context) || Rc::ptr_eq(source, destination) {
             return Err(GpuError::InvalidDescriptor("foreign or aliased shaped image copy"));
         }
-        let (si, src_stage, src, _) = source.transfer_state(source_mip, source_layer, TRANSFER_SRC)?;
-        let (di, dst_stage, dst, _) = destination.transfer_state(destination_mip, destination_layer, TRANSFER_DST)?;
-        let extent = source.descriptor.extent().mip(source_mip)?;
-        let region = ImageCopy { src_layers: [1, source_mip, source_layer, 1], src_offset: [0; 3],
-            dst_layers: [1, destination_mip, destination_layer, 1], dst_offset: [0; 3],
+        let (si, src_stage, src, _) = source.transfer_state(source_region.mip, source_region.base_layer, TRANSFER_SRC)?;
+        let (di, dst_stage, dst, _) = destination.transfer_state(destination_region.mip, destination_region.base_layer, TRANSFER_DST)?;
+        let extent = source_region.extent;
+        let offset = |region: crate::image::ImageRegion| [region.origin.x as i32, region.origin.y as i32, region.origin.z as i32];
+        let region = ImageCopy { src_layers: [1, source_region.mip, source_region.base_layer, 1], src_offset: offset(source_region),
+            dst_layers: [1, destination_region.mip, destination_region.base_layer, 1], dst_offset: offset(destination_region),
             extent: [extent.width(), extent.height(), extent.depth()] };
         let library = &self.0.library;
         let copy = direct_command!(library, c"vkCmdCopyImage", "vkCmdCopyImage", CopyImage);

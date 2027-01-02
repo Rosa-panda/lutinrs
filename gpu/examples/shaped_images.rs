@@ -35,6 +35,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         device.copy_image(&image, 1, layer, &copy, 1, layer)?;
         device.read_image(&copy, 1, layer, &mut output)?;
         assert_eq!(output, source);
+        let destination_region = ImageRegion { origin: Origin3d::default(), ..region };
+        device.copy_image_region(&image, region, &copy, destination_region)?;
+        source[..4].copy_from_slice(&patch);
+        device.read_image(&copy, 1, layer, &mut output)?;
+        assert_eq!(output, source);
         for layer in 0..layers {
             let bytes = [16, 32, 64, 255].repeat(image.descriptor().subresource_bytes(0, layer)? / 4);
             device.upload_image(&image, 0, layer, &bytes)?;

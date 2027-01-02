@@ -653,22 +653,35 @@ impl NativeDevice {
     /// Copy one full initialized mip/layer or depth volume between distinct shaped images.
     pub fn copy_image(&self, source: &NativeImage, source_mip: u32, source_layer: u32,
         destination: &NativeImage, destination_mip: u32, destination_layer: u32) -> Result<(), GpuError> {
+        self.copy_image_region(source, crate::image::ImageRegion::full(source.descriptor, source_mip, source_layer, 1)?,
+            destination, crate::image::ImageRegion::full(destination.descriptor, destination_mip, destination_layer, 1)?)
+    }
+
+    /// Direct native copy of a matching one-layer rectangle or 3D box.
+    /// A partial destination update requires initialized surrounding texels.
+    pub fn copy_image_region(&self, source: &NativeImage, source_region: crate::image::ImageRegion,
+        destination: &NativeImage, destination_region: crate::image::ImageRegion) -> Result<(), GpuError> {
         use crate::image::{ImageShape, ImageUsage};
         self.require_backend(source.backend)?; self.require_backend(destination.backend)?;
-        let src_index = source.descriptor.subresource_index(source_mip, source_layer)?;
-        let dst_index = destination.descriptor.subresource_index(destination_mip, destination_layer)?;
+        let src_index = source.descriptor.subresource_index(source_region.mip, source_region.base_layer)?;
+        let dst_index = destination.descriptor.subresource_index(destination_region.mip, destination_region.base_layer)?;
+        source_region.native_packed_bytes(source.descriptor)?;
+        destination_region.native_packed_bytes(destination.descriptor)?;
+        if !destination_region.is_full_subresource(destination.descriptor)? && !destination.initialized[dst_index].get() {
+            return Err(GpuError::InvalidDescriptor("partial copy requires initialized destination"));
+        }
         let shape_kind = |shape| match shape { ImageShape::D1 { .. } => 0, ImageShape::D2 { .. } | ImageShape::Cube { .. } => 1, ImageShape::D3(_) => 2 };
         if Rc::ptr_eq(&source.initialized, &destination.initialized) || !source.initialized[src_index].get()
             || source.descriptor.format() != destination.descriptor.format()
             || shape_kind(source.descriptor.shape()) != shape_kind(destination.descriptor.shape())
-            || source.descriptor.extent().mip(source_mip)? != destination.descriptor.extent().mip(destination_mip)?
+            || source_region.extent != destination_region.extent
             || !source.descriptor.usage().contains(ImageUsage::COPY_SOURCE) || !destination.descriptor.usage().contains(ImageUsage::COPY_DESTINATION) {
             return Err(GpuError::InvalidDescriptor("shaped image copy requires distinct initialized source and matching format/extent/shape/usage"));
         }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
-        let result = self.metal.copy_shaped_image(&source.metal, source.descriptor, (source_mip, source_layer), &destination.metal, (destination_mip, destination_layer));
+        let result = self.metal.copy_shaped_image(&source.metal, source_region, &destination.metal, destination_region);
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-        let result = self.vulkan.copy_shaped_image(&source.vulkan, source_mip, source_layer, &destination.vulkan, destination_mip, destination_layer);
+        let result = self.vulkan.copy_shaped_image(&source.vulkan, source_region, &destination.vulkan, destination_region);
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         let result = Err(GpuError::NotImplemented(self.backend));
         destination.initialized[dst_index].set(result.is_ok());
