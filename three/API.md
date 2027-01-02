@@ -839,3 +839,5 @@ GLTFExporter::parse_scenes and parse_scenes_with_container_options reuse single-
 `lutinrs_three::XYZLoader` — [src/xyz.rs](src/xyz.rs), bounded local XYZ/XYZRGB point cloud parse, native typed geometry or Points output. [All direct r188 asset addon inventory](R188_ASSET_DIRECT_INVENTORY.md) tracks actual native correspondence and specialist/gated gaps.
 
 TextureFit::apply_to_texture and TextureUtils::contain_texture/cover_texture/fill_texture apply actual repeat/offset to an existing native 2D UV descriptor; explicit matrix overrides and other fields are retained.
+
+`lutinrs_three::LocalAssetLibrary` — [src/local_asset_library.rs](src/local_asset_library.rs), immutable local texture/material resource table with stable shared native handles, source ID/format cache and passive authoring metadata.

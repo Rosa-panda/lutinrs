@@ -27,7 +27,13 @@ impl TextureAssetRecord{
         bytes:&[u8],source:Arc<Source>,source_uuid:&str,
     )->Result<Self,ThreeJsonError>{
         if bytes.len()>MAX_BYTES{return Err(ThreeJsonError::TooLarge);}
-        let mut root=json::parse(bytes).map_err(|_|ThreeJsonError::Invalid)?;
+        let root=json::parse(bytes).map_err(|_|ThreeJsonError::Invalid)?;
+        Self::from_three_json_value(root,source,source_uuid)
+    }
+
+    pub(crate) fn from_three_json_value(
+        mut root:Json,source:Arc<Source>,source_uuid:&str,
+    )->Result<Self,ThreeJsonError>{
         let Json::Object(fields)=&mut root else{return Err(ThreeJsonError::Invalid);};
         let user_data=match fields.remove("userData"){
             None=>None,
