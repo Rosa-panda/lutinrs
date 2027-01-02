@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 604,
+  "count": 606,
   "examples": [
     {
       "name": "model",
@@ -2289,6 +2289,26 @@
       "validation": "local_validation_required"
     },
     {
+      "name": "ArenaWorldSnapshot",
+      "rust_path": "lutinrs_three::ArenaWorldSnapshot",
+      "category": "owned scene hierarchy",
+      "source_path": "src/arena.rs",
+      "source_line": 30,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ArenaWorldTransform",
+      "rust_path": "lutinrs_three::ArenaWorldTransform",
+      "category": "owned scene hierarchy",
+      "source_path": "src/arena.rs",
+      "source_line": 23,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
       "name": "Group",
       "rust_path": "lutinrs_three::Group",
       "category": "owned scene hierarchy",
@@ -2383,7 +2403,7 @@
       "rust_path": "lutinrs_three::SceneArena",
       "category": "owned scene hierarchy",
       "source_path": "src/arena.rs",
-      "source_line": 22,
+      "source_line": 44,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"

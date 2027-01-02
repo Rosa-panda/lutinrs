@@ -18,6 +18,28 @@ impl From<MathError> for ArenaError{fn from(e:MathError)->Self{Self::Math(e)}}
 struct Record{node:Node,parent:Option<NodeId>,children:Vec<NodeId>}
 #[derive(Clone,Debug)]
 struct Slot{generation:u32,record:Option<Record>}
+/// Immutable world-space result for one generational scene arena entry.
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub struct ArenaWorldTransform{
+    pub id:NodeId,pub parent:Option<NodeId>,pub matrix:Matrix4,
+    pub depth:usize,pub visible:bool,pub layers:crate::Layers,
+}
+/// One traversal snapshot. Handles resolve in O(1) by slot and generation;
+/// after scene edits this remains a historical value snapshot, not a live cache.
+#[derive(Clone,Debug,Default)]
+pub struct ArenaWorldSnapshot{
+    entries:Vec<ArenaWorldTransform>,by_slot:Vec<Option<(u32,usize)>>,
+}
+impl ArenaWorldSnapshot{
+    pub fn entries(&self)->&[ArenaWorldTransform]{&self.entries}
+    pub fn get(&self,id:NodeId)->Option<&ArenaWorldTransform>{
+        let (generation,index)=self.by_slot.get(id.slot as usize).copied().flatten()?;
+        if generation!=id.generation{return None;}self.entries.get(index)
+    }
+    pub fn visible_on(&self,layers:crate::Layers)->impl Iterator<Item=&ArenaWorldTransform>+'_{
+        self.entries.iter().filter(move |entry|entry.visible&&entry.layers.test(layers))
+    }
+}
 #[derive(Clone,Debug,Default)]
 pub struct SceneArena{slots:Vec<Slot>,free:Vec<u32>,roots:Vec<NodeId>,len:usize,settings:Scene}
 impl SceneArena{
@@ -66,6 +88,26 @@ impl SceneArena{
     pub fn world_matrix(&self,id:NodeId)->Result<Matrix4,ArenaError>{
         let path=self.ancestry(id)?;let mut m=Matrix4::new();
         for id in path.into_iter().rev(){m.multiply(self.record(id)?.node.object().local_matrix()?);}Ok(m)
+    }
+    /// Resolve every world matrix in authored child order, multiplying each
+    /// parent-child transform once instead of walking its ancestry per query.
+    /// Visibility is inherited; layers remain per object (Three.js contract).
+    pub fn snapshot_world_transforms(&self)->Result<ArenaWorldSnapshot,ArenaError>{
+        if self.len>MAX_NODES||self.slots.len()>MAX_NODES{return Err(ArenaError::TooLarge);}
+        let mut result=ArenaWorldSnapshot{entries:Vec::with_capacity(self.len),by_slot:vec![None;self.slots.len()]};
+        let mut pending:Vec<_>=self.roots.iter().rev().map(|&id|(id,None,Matrix4::new(),0usize,true)).collect();
+        while let Some((id,parent,parent_matrix,depth,parent_visible))=pending.pop(){
+            if depth>=MAX_DEPTH||result.entries.len()>=self.len{return Err(ArenaError::TooLarge);}
+            let record=self.record(id)?;
+            if record.parent!=parent||result.by_slot[id.slot as usize].is_some(){return Err(ArenaError::InvalidHandle);}
+            let object=record.node.object();let matrix=parent_matrix.multiplied(object.local_matrix()?);
+            if matrix.elements.iter().any(|v|!v.is_finite()){return Err(ArenaError::Math(MathError::NonFinite));}
+            let visible=parent_visible&&object.visible;let index=result.entries.len();
+            result.by_slot[id.slot as usize]=Some((id.generation,index));
+            result.entries.push(ArenaWorldTransform{id,parent,matrix,depth,visible,layers:object.layers});
+            pending.extend(record.children.iter().rev().map(|&child|(child,Some(id),matrix,depth+1,visible)));
+        }
+        if result.entries.len()!=self.len{return Err(ArenaError::InvalidHandle);}Ok(result)
     }
     pub fn find_name(&self,name:&str)->Option<NodeId>{
         let mut pending:Vec<_>=self.roots.iter().rev().copied().collect();

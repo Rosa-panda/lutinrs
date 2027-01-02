@@ -278,6 +278,8 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 `lutinrs_three::AmbientOcclusion` — [src/scene.rs](src/scene.rs#L526)  
 `lutinrs_three::ArenaError` — [src/arena.rs](src/arena.rs#L13)  
+`lutinrs_three::ArenaWorldSnapshot` — [src/arena.rs](src/arena.rs#L30)  
+`lutinrs_three::ArenaWorldTransform` — [src/arena.rs](src/arena.rs#L23)  
 `lutinrs_three::Group` — [src/scene.rs](src/scene.rs#L362)  
 `lutinrs_three::InstancedMesh` — [src/scene.rs](src/scene.rs#L237)  
 `lutinrs_three::Mesh` — [src/scene.rs](src/scene.rs#L188)  
@@ -287,7 +289,7 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 `lutinrs_three::NodeId` — [src/arena.rs](src/arena.rs#L10)  
 `lutinrs_three::Object3D` — [src/scene.rs](src/scene.rs#L6)  
 `lutinrs_three::Scene` — [src/scene.rs](src/scene.rs#L493)  
-`lutinrs_three::SceneArena` — [src/arena.rs](src/arena.rs#L22)
+`lutinrs_three::SceneArena` — [src/arena.rs](src/arena.rs#L44)
 
 ## planar geometry and extrusion
 
