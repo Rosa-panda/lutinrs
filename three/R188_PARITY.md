@@ -14,6 +14,7 @@
 
 - [完整 src 文件索引](docs/r188/source-tree.md)：来自固定 Git tree 的实际 767 个文件（其中 766 个 JavaScript），不是兼容性计数。每个文件均保留，不从文件名推断功能。
 - [Core / Scene / Objects / Camera / Light / Material 逐符号清单](docs/r188/core-scene.md)：首轮直接源码方法/字段 1071 行均已分类，含 native 等价、部分、缺失、本地及门控；并非所有间接定义、构造器动态属性、继承细节或行为都完成审核。该表不展开后端节点图、浏览器权限或平台设备交互的内部代码。
+- [Core 第二轮间接定义 / 同文件子类 / 跨类声明](docs/r188/core-indirect.md)：72 个原始文件（含 Materials.js barrel），明确 9 个 typed constructor、66 条继承边、静态字段/事件差异及实际 model-view/normal matrix 查询；不重计直接表。
 - [UniformsUtils 逐符号清单](docs/r188/uniforms.md)：纯内存 typed uniform map clone/merge/group clone；运行验证待本地。
 - [GeometryCompressionUtils addon 逐符号清单](docs/r188/geometry-compression.md)：native standalone CPU encoding/decoding payload；非原版字节兼容，GPU 阶段未启动。
 - [SceneUtils addon 逐符号清单](docs/r188/scene-utils.md)：静态 instance 重排/展开、multi-material object、lazy traversal。

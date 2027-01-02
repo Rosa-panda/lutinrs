@@ -36,6 +36,23 @@ impl ArenaWorldSnapshot{
         let (generation,index)=self.by_slot.get(id.slot as usize).copied().flatten()?;
         if generation!=id.generation{return None;}self.entries.get(index)
     }
+    /// Calculate the Three.js Object3D model-view matrix for a snapshot entry
+    /// using an explicit world-to-view matrix. No camera/renderer state changes.
+    /// The handle resolves against this historical snapshot, not the live arena.
+    pub fn model_view_matrix(&self,id:NodeId,view:Matrix4)->Result<Matrix4,ArenaError>{
+        let entry=self.get(id).ok_or(ArenaError::InvalidHandle)?;
+        if view.elements.iter().any(|v|!v.is_finite()){return Err(ArenaError::Math(MathError::NonFinite));}
+        let matrix=view.multiplied(entry.matrix);
+        if matrix.elements.iter().any(|v|!v.is_finite()){return Err(ArenaError::Math(MathError::NonFinite));}
+        Ok(matrix)
+    }
+    /// Inverse transpose of the model-view upper 3x3. Singular transforms
+    /// return the existing checked math error; no render cache is created.
+    pub fn normal_matrix(&self,id:NodeId,view:Matrix4)->Result<crate::Matrix3,ArenaError>{
+        let matrix=crate::Matrix3::normal_matrix(self.model_view_matrix(id,view)?)?;
+        if matrix.elements.iter().any(|v|!v.is_finite()){return Err(ArenaError::Math(MathError::NonFinite));}
+        Ok(matrix)
+    }
     pub fn visible_on(&self,layers:crate::Layers)->impl Iterator<Item=&ArenaWorldTransform>+'_{
         self.entries.iter().filter(move |entry|entry.visible&&entry.layers.test(layers))
     }
