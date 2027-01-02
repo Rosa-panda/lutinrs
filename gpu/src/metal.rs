@@ -314,6 +314,9 @@ mod native {
     }
 
     pub(crate) struct PersistentResource {
+        // Lazily populated only by storage-image mip dispatch. Child view
+        // owners drop before the parent native texture; one-level aliases never enter this cache.
+        storage_views:RefCell<std::collections::BTreeMap<u32,Rc<PersistentResource>>>,
         object: Owned,
         context: Rc<Context>,
         initialized_mips: Cell<u32>,
@@ -400,7 +403,7 @@ mod native {
         }
 
         fn own(&self, object: Owned) -> Rc<PersistentResource> {
-            Rc::new(PersistentResource { object, context: Rc::clone(&self.0), initialized_mips: Cell::new(0) })
+            Rc::new(PersistentResource { storage_views:RefCell::new(std::collections::BTreeMap::new()), object, context: Rc::clone(&self.0), initialized_mips: Cell::new(0) })
         }
 
         pub(crate) fn validate_index_buffer_owner(&self, buffer: &PersistentResource) -> Result<(), GpuError> { self.same(buffer) }
@@ -1243,6 +1246,15 @@ mod native {
             Ok(pipeline)
         }
 
+        fn cached_storage_view(&self,texture:&Rc<PersistentResource>,descriptor:TextureDescriptor,level:u32) -> Result<Rc<PersistentResource>,GpuError> {
+            if descriptor.mip_levels()==1 && level==0 { return Ok(Rc::clone(texture)); }
+            if let Some(view)=texture.storage_views.borrow().get(&level) { return Ok(Rc::clone(view)); }
+            let view=self.create_view(texture,descriptor,TextureViewDescriptor { base_mip:level,mip_count:1,aspect:crate::api::TextureAspect::Color })?;
+            if Rc::ptr_eq(texture,&view) { return Err(GpuError::InvalidDescriptor("Metal cached storage view must not alias its owner")); }
+            texture.storage_views.borrow_mut().insert(level,Rc::clone(&view));
+            Ok(view)
+        }
+
         pub(crate) fn dispatch_image_compute(&self,pipeline:&Rc<PersistentResource>,source:(&Rc<PersistentResource>,TextureDescriptor,u32),second:Option<(&Rc<PersistentResource>,TextureDescriptor,u32)>,destination:(&Rc<PersistentResource>,TextureDescriptor,u32),image_formats:[Option<TextureFormat>;3],groups:[u32;3]) -> Result<(),GpuError> {
             self.same(pipeline)?;
             let (source,source_descriptor,source_mip)=source;
@@ -1260,7 +1272,7 @@ mod native {
                 return Err(GpuError::InvalidDescriptor("image map source mip must be initialized and distinct"));
             }
             let _pool=Pool::new()?;
-            let view=|texture:&Rc<PersistentResource>,descriptor:TextureDescriptor,level:u32| self.create_view(texture,descriptor,TextureViewDescriptor { base_mip:level,mip_count:1,aspect:crate::api::TextureAspect::Color });
+            let view=|texture:&Rc<PersistentResource>,descriptor:TextureDescriptor,level:u32| self.cached_storage_view(texture,descriptor,level);
             let source_view=view(source,source_descriptor,source_mip)?;
             let destination_view=view(destination,destination_descriptor,destination_mip)?;
             let second_view=second.map(|(texture,descriptor,level)|view(texture,descriptor,level)).transpose()?;

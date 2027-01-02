@@ -1630,6 +1630,17 @@ impl PersistentDevice {
     }
 
     pub(crate) fn create_image_compute_pipeline(&self, description: &crate::shader::ComputeImageMapShader) -> Result<Rc<PersistentComputePipeline>, GpuError> {
+        self.0.active()?;
+        let library=&self.0.library;
+        let get_format=direct_command!(library,c"vkGetPhysicalDeviceFormatProperties","vkGetPhysicalDeviceFormatProperties",GetFormatProperties);
+        let formats=[Some(description.source_format()),Some(description.format()),description.second_format()];
+        for (index,format) in formats.iter().flatten().enumerate() {
+            if formats.iter().flatten().take(index).any(|previous| previous==format) { continue; }
+            let mut properties=FormatProperties::default();
+            // SAFETY: exact declared ordinary RGBA storage formats on owned physical device.
+            unsafe { get_format(self.0.physical,offscreen::native_format(*format),&mut properties) };
+            if properties.optimal & 2 == 0 { return Err(GpuError::NotImplemented(crate::Backend::Vulkan)); }
+        }
         let source_count = description.source_count();
         let types = if source_count == 2 { &[3, 3, 3][..] } else { &[3, 3][..] };
         self.create_compute_pipeline_source(description.spirv(), source_count, types, Some([Some(description.source_format()),Some(description.format()),description.second_format()]))
@@ -1802,13 +1813,10 @@ impl PersistentDevice {
             return Err(GpuError::InvalidDescriptor("image compute pipeline/owner/initialized distinct source required"));
         }
         let library = &self.0.library;
-        let get_format = direct_command!(library, c"vkGetPhysicalDeviceFormatProperties", "vkGetPhysicalDeviceFormatProperties", GetFormatProperties);
-        for format in [Some(source.descriptor.format()),Some(destination.descriptor.format()),second.map(|(texture,_)|texture.descriptor.format())].into_iter().flatten() {
-            let mut properties = FormatProperties::default();
-            // SAFETY: owned physical device and exact admitted shader formats.
-            unsafe { get_format(self.0.physical,offscreen::native_format(format),&mut properties) };
-            if properties.optimal & 2 == 0 { return Err(GpuError::NotImplemented(crate::Backend::Vulkan)); }
-        }
+        // Format features were admitted when the immutable native pipeline
+        // was created. Every actual owned texture also passed the exact image
+        // configuration query at allocation; private format identity above
+        // prevents reusing the proof for another format or device.
         let source_view = self.cached_storage_view(source,source_mip)?;
         let destination_view = self.cached_storage_view(destination,destination_mip)?;
         let second_view = second.map(|(texture,level)| self.cached_storage_view(texture,level)).transpose()?;
