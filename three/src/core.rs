@@ -129,54 +129,60 @@ impl From<MathError> for RaycastError{fn from(e:MathError)->Self{Self::Math(e)}}
 impl fmt::Display for RaycastError{fn fmt(&self,f:&mut fmt::Formatter<'_>)->fmt::Result{write!(f,"raycast failed: {self:?}")}}
 impl Error for RaycastError{}
 #[derive(Clone,Copy,Debug,PartialEq)]
+pub struct RayCameraFrame{pub world:Matrix4,pub view:Matrix4,pub perspective:bool}
+#[derive(Clone,Copy,Debug,PartialEq)]
 pub struct Raycaster{
     pub ray:Ray,pub near:f32,pub far:f32,pub layers:Layers,
     /// Three's ray queries are independent from visibility; opt into visible-only.
     pub visible_only:bool,
     pub line_threshold:f32,
     pub point_threshold:f32,
+    pub camera_frame:Option<RayCameraFrame>,
 }
 impl Default for Raycaster{fn default()->Self{Self::new(Vector3::ZERO,Vector3::Z*(-1.0),0.0,f32::INFINITY)}}
 impl Raycaster{
-    pub fn new(origin:Vector3,direction:Vector3,near:f32,far:f32)->Self{Self{ray:Ray::new(origin,direction),near,far,layers:Layers::default(),visible_only:false,line_threshold:1.0,point_threshold:1.0}}
-    pub fn set(&mut self,origin:Vector3,direction:Vector3){self.ray=Ray::new(origin,direction);}
+    pub fn new(origin:Vector3,direction:Vector3,near:f32,far:f32)->Self{Self{ray:Ray::new(origin,direction),near,far,layers:Layers::default(),visible_only:false,line_threshold:1.0,point_threshold:1.0,camera_frame:None}}
+    pub fn set(&mut self,origin:Vector3,direction:Vector3){self.ray=Ray::new(origin,direction);self.camera_frame=None;}
     #[doc(alias="setFromCamera")]
-    pub fn set_from_camera(&mut self,ndc:Vector2,camera:&CameraNode)->Result<(),MathError>{self.ray=camera.ray_from_ndc(ndc)?;Ok(())}
-    /// Triangle-level queries through nested transforms, using local AABB
-    /// broad phase. Results sort by distance; no skin/line/point raycasting yet.
-    pub fn intersect_scene(&self,scene:&Scene)->Result<Vec<Intersection>,RaycastError>{
-        if !self.ray.origin.is_finite()||!self.ray.direction.is_finite()||self.ray.direction==Vector3::ZERO||!self.near.is_finite()||self.near<0.0||self.far.is_nan()||self.far<self.near{return Err(RaycastError::InvalidRay);}
-        let mut q=Query{caster:self,hits:Vec::new(),triangles:0};
-        for (i,node) in scene.children.iter().enumerate(){q.visit(node,Matrix4::new(),&mut NodePath(vec![i]))?;}
-        q.hits.sort_by(|a,b|a.distance.total_cmp(&b.distance).then(a.path.cmp(&b.path)).then(a.instance_id.cmp(&b.instance_id)).then(a.primitive_id.cmp(&b.primitive_id)).then(a.face_index.cmp(&b.face_index)));
-        Ok(q.hits)
+    pub fn set_from_camera(&mut self,ndc:Vector2,camera:&CameraNode)->Result<(),MathError>{
+        let ray=camera.ray_from_ndc(ndc)?;let world=camera.camera().world_matrix();let view=camera.camera().view_matrix()?;
+        self.ray=ray;self.camera_frame=Some(RayCameraFrame{world,view,perspective:matches!(camera,CameraNode::Perspective(_))});Ok(())
+    }
+    /// Triangle/line/point/camera-sprite queries through owned transforms.
+    pub fn intersect_scene(&self,scene:&Scene)->Result<Vec<Intersection>,RaycastError>{self.intersect_objects(&scene.children,true)}
+    pub fn intersect_object(&self,node:&Node,recursive:bool)->Result<Vec<Intersection>,RaycastError>{self.intersect_objects(std::slice::from_ref(node),recursive)}
+    pub fn intersect_objects(&self,nodes:&[Node],recursive:bool)->Result<Vec<Intersection>,RaycastError>{
+        if !self.ray.origin.is_finite()||!self.ray.direction.is_finite()||self.ray.direction==Vector3::ZERO||(self.ray.direction.length()-1.0).abs()>1e-4||!self.near.is_finite()||self.near<0.0||self.far.is_nan()||self.far<self.near{return Err(RaycastError::InvalidRay);}
+        let mut q=Query{caster:self,hits:Vec::new(),triangles:0,recursive};
+        for(i,node)in nodes.iter().enumerate(){q.visit(node,Matrix4::new(),&mut NodePath(vec![i]))?;}
+        q.hits.sort_by(|a,b|a.distance.total_cmp(&b.distance).then(a.path.cmp(&b.path)).then(a.instance_id.cmp(&b.instance_id)).then(a.primitive_id.cmp(&b.primitive_id)).then(a.face_index.cmp(&b.face_index)));Ok(q.hits)
     }
 }
-struct Query<'a>{caster:&'a Raycaster,hits:Vec<Intersection>,triangles:usize}
+struct Query<'a>{caster:&'a Raycaster,hits:Vec<Intersection>,triangles:usize,recursive:bool}
 impl Query<'_>{
     fn visit(&mut self,node:&Node,parent:Matrix4,path:&mut NodePath)->Result<(),RaycastError>{
         if path.0.len()>128{return Err(RaycastError::TooLarge);}
         let o=node.object();if self.caster.visible_only&&!o.visible{return Ok(());}
         let world=parent.multiplied(o.local_matrix()?);
         match node{
-            Node::Group(g)=>{for(i,c)in g.children.iter().enumerate(){path.0.push(i);self.visit(c,world,path)?;let _=path.0.pop();}},
-            Node::Mesh(m) if self.caster.layers.test(o.layers)=>self.mesh(&m.geometry,m.material.double_sided,world,&m.name,path,None)?,
+            Node::Group(g) if self.recursive=>{for(i,c)in g.children.iter().enumerate(){path.0.push(i);self.visit(c,world,path)?;let _=path.0.pop();}},
+            Node::Mesh(m) if self.caster.layers.test(o.layers)=>self.mesh(&m.geometry,&m.material,world,&m.name,path,None)?,
             Node::Instanced(m) if self.caster.layers.test(o.layers)=>{
-                for (i,instance) in m.instances.iter().enumerate(){if self.caster.visible_only&&!instance.visible{continue;}self.mesh(&m.geometry,m.material.double_sided,world.multiplied(instance.local_matrix()?),&m.name,path,Some(i))?;}
+                for (i,instance) in m.instances.iter().enumerate(){if self.caster.visible_only&&!instance.visible{continue;}self.mesh(&m.geometry,&m.material,world.multiplied(instance.local_matrix()?),&m.name,path,Some(i))?;}
             }
             Node::Additional(extra)=>match extra.as_ref(){
                 crate::AdditionalObject::TypedMesh(m) if self.caster.layers.test(o.layers)=>{
                     let g=m.to_group().map_err(|_|RaycastError::UnsupportedFeature("typed mesh legacy raycast"))?;
-                    for (i,child) in g.children.iter().enumerate(){let start=self.hits.len();if let Node::Mesh(mesh)=child{self.mesh(&mesh.geometry,mesh.material.double_sided,world,&m.name,path,None)?;}for hit in &mut self.hits[start..]{hit.primitive_id=Some(i);}}
+                    for (i,child) in g.children.iter().enumerate(){let start=self.hits.len();if let Node::Mesh(mesh)=child{self.mesh(&mesh.geometry,&mesh.material,world,&m.name,path,None)?;}for hit in &mut self.hits[start..]{hit.primitive_id=Some(i);}}
                 }
                 crate::AdditionalObject::MultiMesh(m) if self.caster.layers.test(o.layers)=>{
-                    for (i,p) in m.primitives.iter().enumerate(){let start=self.hits.len();self.mesh(&p.geometry,p.material.double_sided,world,&m.name,path,None)?;for hit in &mut self.hits[start..]{hit.primitive_id=Some(i);}}
+                    for (i,p) in m.primitives.iter().enumerate(){let start=self.hits.len();self.mesh(&p.geometry,&p.material,world,&m.name,path,None)?;for hit in &mut self.hits[start..]{hit.primitive_id=Some(i);}}
                 }
                 crate::AdditionalObject::Lod(lod)=>{
                     let index=if lod.auto_update{let p=world.transform_point(Vector3::ZERO)?;lod.levels.partition_point(|l|self.caster.ray.origin.distance_to(p)>=l.distance).saturating_sub(1)}else{lod.current_level};
                     if let Some(c)=lod.children.get(index){path.0.push(index);self.visit(c,world,path)?;let _=path.0.pop();}
                 }
-                crate::AdditionalObject::Clipping(group)=>{
+                crate::AdditionalObject::Clipping(group) if self.recursive=>{
                     let before=self.hits.len();
                     for (i,c) in group.children.iter().enumerate(){path.0.push(i);self.visit(c,world,path)?;let _=path.0.pop();}
                     if group.enabled&&!group.clipping_planes.is_empty(){
@@ -188,12 +194,12 @@ impl Query<'_>{
                     for (i,instance) in batch.instances.iter().enumerate(){if let Some(instance)=instance{
                         if self.caster.visible_only&&!instance.object.visible{continue;}
                         let g=batch.geometries.get(instance.geometry_id).and_then(Option::as_ref).ok_or(RaycastError::InvalidRay)?;
-                        self.mesh(g,batch.material.double_sided,world.multiplied(instance.object.local_matrix()?),&batch.name,path,Some(i))?;
+                        self.mesh(g,&batch.material,world.multiplied(instance.object.local_matrix()?),&batch.name,path,Some(i))?;
                     }}
                 }
                 crate::AdditionalObject::Line(line)|crate::AdditionalObject::LineLoop(line)|crate::AdditionalObject::LineSegments(line) if self.caster.layers.test(o.layers)=>self.line(line,world,path)?,
                 crate::AdditionalObject::Points(points) if self.caster.layers.test(o.layers)=>self.points(points,world,path)?,
-                crate::AdditionalObject::Sprite(_) if self.caster.layers.test(o.layers)=>return Err(RaycastError::UnsupportedFeature("sprite raycast requires camera-facing plane")),
+                crate::AdditionalObject::Sprite(sprite) if self.caster.layers.test(o.layers)=>self.sprite(sprite,world,path)?,
                 _=>{}
             }
             _=>{}
@@ -230,7 +236,22 @@ impl Query<'_>{
             if best.0<=threshold{self.add_primitive_hit(best.2,best.1,best.0,&line.name,path,i)?;}
         }Ok(())
     }
-    fn mesh(&mut self,g:&BufferGeometry,double_sided:bool,world:Matrix4,name:&str,path:&NodePath,instance_id:Option<usize>)->Result<(),RaycastError>{
+    fn sprite(&mut self,sprite:&crate::Sprite,world:Matrix4,path:&NodePath)->Result<(),RaycastError>{
+        let frame=self.caster.camera_frame.ok_or(RaycastError::UnsupportedFeature("sprite raycast requires camera frame"))?;
+        let position=world.transform_point(Vector3::ZERO)?;let[a,b,_]=world.extract_basis();
+        let attenuation=match sprite.material.model{crate::MaterialModel::Sprite{size_attenuation,..}=>size_attenuation,_=>return Err(RaycastError::InvalidRay)};
+        let scale=if frame.perspective&&!attenuation{(-frame.view.transform_point(position)?.z).max(0.0)}else{1.0};
+        if scale==0.0{return Ok(());}
+        let right=frame.world.transform_direction(Vector3::X).normalized();let up=frame.world.transform_direction(Vector3::Y).normalized();
+        let g=sprite.billboard_geometry(position,right,up,Vector2::new(a.length()*scale,b.length()*scale)).map_err(|_|RaycastError::InvalidRay)?;
+        // A billboard has two triangles but one logical sprite hit; exact
+        // shared diagonal points should not generate duplicate intersections.
+        let mut mat=sprite.material.clone();mat.double_sided=true;
+        let start=self.hits.len();self.mesh(&g,&mat,Matrix4::new(),&sprite.name,path,None)?;
+        if self.hits.len()>start+1{self.hits[start..].sort_by(|a,b|a.distance.total_cmp(&b.distance));self.hits.truncate(start+1);}
+        Ok(())
+    }
+    fn mesh(&mut self,g:&BufferGeometry,material:&crate::MeshStandardMaterial,world:Matrix4,name:&str,path:&NodePath,instance_id:Option<usize>)->Result<(),RaycastError>{
         g.validate()?;
         let count=g.indices.len()/3;self.triangles=self.triangles.checked_add(count).ok_or(RaycastError::TooLarge)?;
         if self.triangles>2_000_000{return Err(RaycastError::TooLarge);}
@@ -241,7 +262,9 @@ impl Query<'_>{
         for (face,&tri) in g.indices.as_chunks::<3>().0.iter().enumerate(){
             let [a,b,c]=tri.map(|i|i as usize);
             let triangle=Triangle::new(g.positions[a],g.positions[b],g.positions[c]);
-            if let Some(hit)=ray.intersect_triangle(triangle,!double_sided){
+            let side=if material.double_sided{crate::MaterialSide::Double}else{material.options.side};
+            let tested=if side==crate::MaterialSide::Back{Triangle::new(triangle.a,triangle.c,triangle.b)}else{triangle};
+            if let Some(hit)=ray.intersect_triangle(tested,side!=crate::MaterialSide::Double){
                 let point=world.transform_point(hit)?;let distance=point.distance_to(self.caster.ray.origin);
                 if distance<self.caster.near||distance>self.caster.far{continue;}
                 let Some(bary)=triangle.barycentric(hit)else{continue;};
