@@ -167,6 +167,8 @@ macro_rules! instance_command {
 
 mod buffer;
 mod offscreen;
+#[cfg(target_os = "windows")]
+mod wsi;
 pub(crate) mod persistent;
 
 pub(super) enum Operation<'a> {
@@ -175,6 +177,8 @@ pub(super) enum Operation<'a> {
     Offscreen(&'a mut Vec<u8>),
     Triangle(&'a mut Vec<u8>),
     Open(crate::native_device::AdapterChoice, &'a mut Option<persistent::PersistentDevice>),
+    #[cfg(target_os = "windows")]
+    OpenWin32(crate::native_device::AdapterChoice, &'a crate::win32_window::Win32Window, &'a mut Option<persistent::PersistentDevice>),
 }
 
 pub(super) fn probe(operation: Operation<'_>) -> Result<GraphicsDeviceInfo, GpuError> {
@@ -194,17 +198,26 @@ pub(super) fn probe(operation: Operation<'_>) -> Result<GraphicsDeviceInfo, GpuE
     // arbitrary layer name is accepted by the public API.
     let validation = std::env::var_os("LUTINRS_GPU_REQUIRE_VALIDATION").is_some();
     let layer = c"VK_LAYER_KHRONOS_validation".as_ptr();
+    #[cfg(target_os = "windows")]
+    let window = match &operation { Operation::OpenWin32(_, window, _) => Some(*window), _ => None };
+    #[cfg(target_os = "windows")]
+    let windowed = window.is_some();
+    #[cfg(not(target_os = "windows"))]
+    let windowed = false;
+    let surface_extensions = [c"VK_KHR_surface".as_ptr(), c"VK_KHR_win32_surface".as_ptr()];
     let instance_info = InstanceCreateInfo {
         s_type: 1, p_next: ptr::null(), flags: 0, application_info: &application,
         enabled_layer_count: u32::from(validation), enabled_layer_names: if validation { &layer } else { ptr::null() },
-        enabled_extension_count: 0, enabled_extension_names: ptr::null(),
+        enabled_extension_count: if windowed { 2 } else { 0 }, enabled_extension_names: if windowed { surface_extensions.as_ptr() } else { ptr::null() },
     };
     let mut instance = ptr::null_mut();
     // SAFETY: all borrowed structures and output storage remain valid; no
-    // extensions, custom allocator or optional features requested; optional
-    // fixed validation layer name remains live.
+    // fixed platform extensions are enabled only for an owned window; no
+    // custom allocator; the optional fixed validation layer name remains live.
     result(unsafe { create_instance(&instance_info, ptr::null(), &mut instance) })?;
     let instance = OwnedHandle::new(instance, destroy_instance, &library, "vkCreateInstance")?;
+    #[cfg(target_os = "windows")]
+    let mut presentation = window.map(|window| wsi::SurfaceOwner::create(get, instance.as_ptr(), window)).transpose()?;
     let enumerate = instance_command!(get, instance.as_ptr(), c"vkEnumeratePhysicalDevices", "vkEnumeratePhysicalDevices", EnumeratePhysicalDevices);
     let queue_properties = instance_command!(get, instance.as_ptr(), c"vkGetPhysicalDeviceQueueFamilyProperties", "vkGetPhysicalDeviceQueueFamilyProperties", GetQueueFamilyProperties);
     let create_device = instance_command!(get, instance.as_ptr(), c"vkCreateDevice", "vkCreateDevice", CreateDevice);
@@ -221,6 +234,8 @@ pub(super) fn probe(operation: Operation<'_>) -> Result<GraphicsDeviceInfo, GpuE
 
     let selected = match &operation {
         Operation::Open(crate::native_device::AdapterChoice::Ordinal(index), _) => Some(*index as usize),
+        #[cfg(target_os = "windows")]
+        Operation::OpenWin32(crate::native_device::AdapterChoice::Ordinal(index), _, _) => Some(*index as usize),
         _ => None,
     };
     if selected.is_some_and(|index| index >= physical_devices.len()) { return Err(GpuError::InvalidDescriptor("Vulkan adapter ordinal outside enumeration")); }
@@ -237,7 +252,20 @@ pub(super) fn probe(operation: Operation<'_>) -> Result<GraphicsDeviceInfo, GpuE
         unsafe { queue_properties(physical, &mut families, properties.as_mut_ptr()) };
         if families as usize > properties.len() { return Err(GpuError::EnumerationLimit); }
         properties.truncate(families as usize);
-        let Some(family) = pick_graphics_family(&properties) else { continue; };
+        #[cfg(target_os = "windows")]
+        let family = if let Some(surface) = &presentation {
+            if !wsi::supports_swapchain(get, instance.as_ptr(), physical)? { continue; }
+            let mut family = None;
+            for (index, props) in properties.iter().enumerate() {
+                if props.queue_count != 0 && props.queue_flags & VK_QUEUE_GRAPHICS_BIT != 0 && surface.supports(physical, index as u32)? {
+                    family = Some(index as u32); break;
+                }
+            }
+            family
+        } else { pick_graphics_family(&properties) };
+        #[cfg(not(target_os = "windows"))]
+        let family = pick_graphics_family(&properties);
+        let Some(family) = family else { continue; };
 
         let priority = 1.0f32;
         let queue_info = DeviceQueueCreateInfo {
@@ -245,7 +273,7 @@ pub(super) fn probe(operation: Operation<'_>) -> Result<GraphicsDeviceInfo, GpuE
             queue_count: 1, queue_priorities: &priority,
         };
         let mut enabled = PhysicalDeviceFeatures::empty();
-        let persistent = matches!(&operation, Operation::Open(..));
+        let persistent = matches!(&operation, Operation::Open(..)) || windowed;
         if persistent {
             let features = instance_command!(get, instance.as_ptr(), c"vkGetPhysicalDeviceFeatures", "vkGetPhysicalDeviceFeatures", GetPhysicalDeviceFeatures);
             let mut supported = PhysicalDeviceFeatures::empty();
@@ -260,11 +288,12 @@ pub(super) fn probe(operation: Operation<'_>) -> Result<GraphicsDeviceInfo, GpuE
             enabled.compression_astc = u32::from(supported.compression_astc != 0);
             enabled.compression_bc = u32::from(supported.compression_bc != 0);
         }
+        let swapchain_extension = c"VK_KHR_swapchain".as_ptr();
         let device_info = DeviceCreateInfo {
             s_type: 3, p_next: ptr::null(), flags: 0, queue_create_info_count: 1,
             queue_create_infos: &queue_info, enabled_layer_count: 0,
-            enabled_layer_names: ptr::null(), enabled_extension_count: 0,
-            enabled_extension_names: ptr::null(), enabled_features: if persistent { (&enabled as *const PhysicalDeviceFeatures).cast() } else { ptr::null() },
+            enabled_layer_names: ptr::null(), enabled_extension_count: u32::from(windowed),
+            enabled_extension_names: if windowed { &swapchain_extension } else { ptr::null() }, enabled_features: if persistent { (&enabled as *const PhysicalDeviceFeatures).cast() } else { ptr::null() },
         };
         let mut device = ptr::null_mut();
         // SAFETY: queue index/count were verified; borrowed structures and
@@ -280,6 +309,15 @@ pub(super) fn probe(operation: Operation<'_>) -> Result<GraphicsDeviceInfo, GpuE
             Operation::Buffer(bytes) => buffer::roundtrip(&library, physical, device.reference(), bytes),
             Operation::Offscreen(output) => offscreen::render(&library, physical, device.reference(), queue, family, output, false),
             Operation::Triangle(output) => offscreen::render(&library, physical, device.reference(), queue, family, output, true),
+            #[cfg(target_os = "windows")]
+            Operation::OpenWin32(_, _, output) => {
+                let surface = presentation.take().ok_or(GpuError::InvalidNativeHandle("owned presentation surface"))?;
+                let device = device.into_raw();
+                let instance = instance.into_raw();
+                *output = Some(persistent::PersistentDevice::from_parts(library, instance, device, physical, queue, family,
+                    (properties[family as usize].queue_flags, enabled.image_cube_array != 0, enabled.independent_blend != 0, enabled.fill_mode_non_solid != 0, enabled.large_points != 0, enabled.sampler_anisotropy != 0, [enabled.compression_etc2 != 0, enabled.compression_astc != 0, enabled.compression_bc != 0])).with_window(surface));
+                return Ok(GraphicsDeviceInfo { backend: Backend::Vulkan, graphics_queue_family: Some(family) });
+            }
             Operation::Open(_, output) => {
                 let device = device.into_raw();
                 let instance = instance.into_raw();

@@ -310,6 +310,16 @@ impl NativeDevice {
     /// Vulkan backend. No mock device is returned when native graphics is absent.
     pub fn open(backend: Backend) -> Result<Self, GpuError> { Self::open_adapter(backend, AdapterChoice::Default) }
 
+    /// Create a Vulkan device with a real retained surface for one application-owned Win32 window.
+    /// Requires one queue family supporting both graphics and presentation.
+    #[cfg(target_os = "windows")]
+    pub fn open_win32(window: &crate::win32_window::Win32Window, choice: AdapterChoice) -> Result<Self, GpuError> {
+        Ok(Self { backend: Backend::Vulkan, vulkan: crate::loader::PersistentDevice::open_win32(window, choice)? })
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn window_extent(&self) -> Result<Option<crate::Extent2d>, GpuError> { self.vulkan.window_extent() }
+
     pub fn open_adapter(backend: Backend, choice: AdapterChoice) -> Result<Self, GpuError> {
         match backend {
             Backend::Metal => {

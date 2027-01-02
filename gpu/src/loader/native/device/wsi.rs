@@ -1,0 +1,73 @@
+//! Ordinary application-owned Win32 Vulkan surface and presentation capability queries.
+use super::{Allocator, Handle, VkVoidFunction, result};
+use super::super::GetInstanceProcAddr;
+use super::buffer::{Resource, NULL_RESOURCE, DestroyResource};
+use crate::{Extent2d, GpuError};
+use crate::win32_window::{Win32Window, Win32SurfaceLease};
+use std::{ffi::{c_char, c_void}, ptr};
+
+#[repr(C)]
+struct Win32SurfaceInfo { s_type: i32, next: *const c_void, flags: u32, instance: Handle, window: Handle }
+type CreateWin32Surface = unsafe extern "system" fn(Handle, *const Win32SurfaceInfo, Allocator, *mut Resource) -> i32;
+type SurfaceSupport = unsafe extern "system" fn(Handle, u32, Resource, *mut u32) -> i32;
+#[repr(C)]
+#[derive(Clone)]
+struct ExtensionProperty { name: [u8; 256], _version: u32 }
+type EnumerateDeviceExtensions = unsafe extern "system" fn(Handle, *const c_char, *mut u32, *mut ExtensionProperty) -> i32;
+
+pub(super) struct SurfaceOwner {
+    pub(super) handle: Resource,
+    instance: Handle,
+    destroy: DestroyResource,
+    support: SurfaceSupport,
+    // Window must outlive the Vulkan surface and all associated swapchains.
+    lease: Win32SurfaceLease,
+}
+
+impl SurfaceOwner {
+    pub(super) fn create(get: GetInstanceProcAddr, instance: Handle, window: &Win32Window) -> Result<Self, GpuError> {
+        let lease = window.claim_surface()?;
+        let destroy = instance_command!(get, instance, c"vkDestroySurfaceKHR", "vkDestroySurfaceKHR", DestroyResource);
+        let create = instance_command!(get, instance, c"vkCreateWin32SurfaceKHR", "vkCreateWin32SurfaceKHR", CreateWin32Surface);
+        let support = instance_command!(get, instance, c"vkGetPhysicalDeviceSurfaceSupportKHR", "vkGetPhysicalDeviceSurfaceSupportKHR", SurfaceSupport);
+        let (hinstance, hwnd) = lease.handles();
+        let info = Win32SurfaceInfo { s_type: 1000009000, next: ptr::null(), flags: 0, instance: hinstance, window: hwnd };
+        let mut handle = NULL_RESOURCE;
+        // SAFETY: live instance with the fixed extensions enabled, retained own HWND,
+        // exact ABI, and writable output. No foreign surface or custom allocator.
+        result(unsafe { create(instance, &info, ptr::null(), &mut handle) })?;
+        if handle == NULL_RESOURCE { return Err(GpuError::InvalidNativeHandle("vkCreateWin32SurfaceKHR")); }
+        Ok(Self { handle, instance, destroy, support, lease })
+    }
+
+    pub(super) fn supports(&self, physical: Handle, family: u32) -> Result<bool, GpuError> {
+        let mut supported = 0;
+        // SAFETY: physical and surface share the live instance; family was enumerated.
+        result(unsafe { (self.support)(physical, family, self.handle, &mut supported) })?;
+        Ok(supported != 0)
+    }
+    pub(super) fn extent(&self) -> Result<Option<Extent2d>, GpuError> { self.lease.extent() }
+}
+impl Drop for SurfaceOwner {
+    fn drop(&mut self) {
+        // SAFETY: parent instance retained and all swapchains must drop before this owner.
+        unsafe { (self.destroy)(self.instance, self.handle, ptr::null()) };
+    }
+}
+
+/// Check only the fixed swapchain extension before choosing a presentation adapter.
+pub(super) fn supports_swapchain(get: GetInstanceProcAddr, instance: Handle, physical: Handle) -> Result<bool, GpuError> {
+    let enumerate = instance_command!(get, instance, c"vkEnumerateDeviceExtensionProperties", "vkEnumerateDeviceExtensionProperties", EnumerateDeviceExtensions);
+    let mut count = 0u32;
+    // SAFETY: valid physical device; null layer/array requests the extension count.
+    result(unsafe { enumerate(physical, ptr::null(), &mut count, ptr::null_mut()) })?;
+    if count > 4096 { return Err(GpuError::EnumerationLimit); }
+    let mut properties = vec![ExtensionProperty { name: [0; 256], _version: 0 }; count as usize];
+    // SAFETY: bounded initialized backing array with the exact property layout.
+    result(unsafe { enumerate(physical, ptr::null(), &mut count, properties.as_mut_ptr()) })?;
+    if count as usize > properties.len() { return Err(GpuError::EnumerationLimit); }
+    Ok(properties[..count as usize].iter().any(|property| {
+        let end = property.name.iter().position(|&byte| byte == 0).unwrap_or(property.name.len());
+        &property.name[..end] == b"VK_KHR_swapchain"
+    }))
+}

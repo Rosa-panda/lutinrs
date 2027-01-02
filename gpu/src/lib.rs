@@ -15,6 +15,8 @@ pub mod native_device;
 pub mod render_plan;
 pub mod shader;
 pub mod uniform;
+#[cfg(target_os = "windows")]
+pub mod win32_window;
 pub mod surface_session;
 mod descriptor;
 mod loader;

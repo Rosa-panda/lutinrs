@@ -11,6 +11,8 @@ use std::rc::Rc;
 struct Context {
     // Destruction order is device -> instance -> loader.
     device: RawHandle,
+    #[cfg(target_os = "windows")]
+    presentation: Option<super::wsi::SurfaceOwner>,
     _instance: RawHandle,
     library: Library,
     physical: Handle,
@@ -88,7 +90,26 @@ fn buffer_usage(usage: BufferUsage) -> u32 {
 impl PersistentDevice {
     pub(super) fn from_parts(library: Library, instance: RawHandle, device: RawHandle, physical: Handle, queue: Handle, family: u32, graphics_options: (u32, bool, bool, bool, bool, bool, [bool; 3])) -> Self {
         let (queue_flags, image_cube_array, independent_blend, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures) = graphics_options;
-        Self(Rc::new(Context { device, _instance: instance, library, physical, queue, family, queue_flags, image_cube_array, independent_blend, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, state: Cell::new(DeviceState::Active) }))
+        Self(Rc::new(Context { device, #[cfg(target_os = "windows")] presentation: None, _instance: instance, library, physical, queue, family, queue_flags, image_cube_array, independent_blend, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, state: Cell::new(DeviceState::Active) }))
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(super) fn with_window(mut self, surface: super::wsi::SurfaceOwner) -> Self {
+        Rc::get_mut(&mut self.0).expect("new persistent context is unique").presentation = Some(surface);
+        self
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(crate) fn open_win32(window: &crate::win32_window::Win32Window, choice: crate::native_device::AdapterChoice) -> Result<Self, GpuError> {
+        let mut output = None;
+        probe(Operation::OpenWin32(choice, window, &mut output))?;
+        output.ok_or(GpuError::InvalidNativeHandle("persistent Vulkan Win32 device"))
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(crate) fn window_extent(&self) -> Result<Option<crate::Extent2d>, GpuError> {
+        self.0.active()?;
+        match &self.0.presentation { Some(surface) => surface.extent(), None => Ok(None) }
     }
 
     pub(crate) fn open(choice: crate::native_device::AdapterChoice) -> Result<Self, GpuError> {
