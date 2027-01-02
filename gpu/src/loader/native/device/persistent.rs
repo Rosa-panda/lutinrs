@@ -157,6 +157,18 @@ impl Drop for PersistentTexture {
     }
 }
 
+macro_rules! create {
+    ($library:expr, $device:expr, $info:expr, $ty:ty, $create:literal, $create_name:literal, $destroy:literal, $destroy_name:literal) => {{
+        type Create = unsafe extern "system" fn(Handle, *const $ty, Allocator, *mut Resource) -> i32;
+        let create = direct_command!($library, $create, $create_name, Create);
+        let destroy = direct_command!($library, $destroy, $destroy_name, DestroyResource);
+        let mut handle = NULL_RESOURCE;
+        // SAFETY: exact fixed command/structure ABI and live checked descriptor.
+        result(unsafe { create($device.as_ptr(), &$info, ptr::null(), &mut handle) })?;
+        OwnedResource::new(handle, destroy, $device, $create_name)?.into_raw()
+    }};
+}
+
 pub(crate) struct ShapedImage {
     image: Option<RawResource>, memory: Option<RawResource>,
     descriptor: crate::image::ImageDescriptor,
@@ -388,17 +400,6 @@ struct ShaderInfo {
     s_type: i32, next: *const c_void, flags: u32, code_size: usize, code: *const u32,
 }
 
-macro_rules! create {
-    ($library:expr, $device:expr, $info:expr, $ty:ty, $create:literal, $create_name:literal, $destroy:literal, $destroy_name:literal) => {{
-        type Create = unsafe extern "system" fn(Handle, *const $ty, Allocator, *mut Resource) -> i32;
-        let create = direct_command!($library, $create, $create_name, Create);
-        let destroy = direct_command!($library, $destroy, $destroy_name, DestroyResource);
-        let mut handle = NULL_RESOURCE;
-        // SAFETY: exact fixed command/structure ABI and live checked descriptor.
-        result(unsafe { create($device.as_ptr(), &$info, ptr::null(), &mut handle) })?;
-        OwnedResource::new(handle, destroy, $device, $create_name)?.into_raw()
-    }};
-}
 
 fn address(mode: AddressMode) -> i32 {
     match mode { AddressMode::ClampToEdge => 2, AddressMode::Repeat => 0, AddressMode::MirrorRepeat => 1 }
