@@ -65,8 +65,9 @@ impl Drop for Context {
 }
 
 type StagingCache = Rc<RefCell<Option<Rc<PersistentBuffer>>>>;
+type PassFramebufferCache=Rc<RefCell<Option<Rc<CachedPassFramebuffer>>>>;
 #[derive(Clone)]
-pub(crate) struct PersistentDevice(Rc<Context>, StagingCache);
+pub(crate) struct PersistentDevice(Rc<Context>, StagingCache, PassFramebufferCache);
 
 pub(crate) struct PersistentBuffer {
     // Active coherent map survives the creation call and is unmapped before
@@ -111,7 +112,7 @@ fn buffer_usage(usage: BufferUsage) -> u32 {
 impl PersistentDevice {
     pub(super) fn from_parts(library: Library, instance: RawHandle, device: RawHandle, physical: Handle, queue: Handle, family: u32, graphics_options: (u32, bool, bool, bool, bool, bool, [bool; 3], [bool;3])) -> Self {
         let (queue_flags, image_cube_array, independent_blend, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, [multi_draw_indirect, draw_indirect_first_instance, full_draw_index_uint32]) = graphics_options;
-        Self(Rc::new(Context { device, #[cfg(any(target_os = "windows", target_os = "android"))] presentation: None, #[cfg(any(target_os = "windows", target_os = "android"))] presentation_claimed: Cell::new(false), _instance: instance, library, physical, queue, family, queue_flags, image_cube_array, independent_blend, multi_draw_indirect, draw_indirect_first_instance, full_draw_index_uint32, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, state: Cell::new(DeviceState::Active), idle_command_pool: RefCell::new(None) }), Rc::new(RefCell::new(None)))
+        Self(Rc::new(Context { device, #[cfg(any(target_os = "windows", target_os = "android"))] presentation: None, #[cfg(any(target_os = "windows", target_os = "android"))] presentation_claimed: Cell::new(false), _instance: instance, library, physical, queue, family, queue_flags, image_cube_array, independent_blend, multi_draw_indirect, draw_indirect_first_instance, full_draw_index_uint32, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, state: Cell::new(DeviceState::Active), idle_command_pool: RefCell::new(None) }), Rc::new(RefCell::new(None)),Rc::new(RefCell::new(None)))
     }
 
     #[cfg(any(target_os = "windows", target_os = "android"))]
@@ -1924,6 +1925,17 @@ impl PersistentDevice {
 struct FormatProperties { linear: u32, optimal: u32, buffer: u32 }
 type GetFormatProperties = unsafe extern "system" fn(Handle, i32, *mut FormatProperties);
 
+/// One device-wrapper-rooted multi-attachment framebuffer. The wrapper
+/// owns the cache, never the native Context or a member texture. Its views
+/// keep the original images alive without forming texture-to-texture cycles.
+struct CachedPassFramebuffer {
+    framebuffer:Rc<PersistentResource>,
+    _views:Vec<Rc<PersistentResource>>,
+    pipeline:Rc<PersistentRenderPipeline>,
+    attachments:Vec<(Weak<PersistentTexture>,u32,TextureAspect)>,
+    extent:crate::Extent2d,
+}
+
 /// One retained full-color framebuffer per texture. It owns the pipeline
 /// (and render pass) rather than retaining the texture through a reference
 /// cycle. The image owner's explicit Drop retires this cache first.
@@ -2082,8 +2094,32 @@ impl PersistentDevice {
 
     /// Record several compatible color pipeline draws within one native render
     /// pass. The current subset has one shared attachment and read-only inputs.
+    fn cached_pass_framebuffer(&self,pipeline:&Rc<PersistentRenderPipeline>,render_pass:Resource,extent:crate::Extent2d,attachments:&[(&Rc<PersistentTexture>,u32,TextureAspect)]) -> Result<Rc<CachedPassFramebuffer>,GpuError> {
+        if !Rc::ptr_eq(&pipeline.context,&self.0) {return Err(GpuError::InvalidDescriptor("framebuffer pipeline belongs to another Vulkan device owner"));}
+        for (texture,mip,_) in attachments {self.texture_owner(texture)?;texture.mip_index(*mip)?;}
+        // At most one entry with a conservative 64 MiB total logical
+        // attachment footprint. Larger ordinary targets still use transient
+        // framebuffers, and no member texture retains an unrelated texture.
+        let eligible=attachments.iter().try_fold(0u64,|size,(texture,_,_)| size.checked_add(texture.descriptor.logical_texel_bytes().ok()?)).is_some_and(|size|size<=64*1024*1024);
+        let keys:Vec<_>=attachments.iter().map(|(texture,mip,aspect)|(Rc::downgrade(texture),*mip,*aspect)).collect();
+        if eligible {
+            if let Some(cache)=self.2.borrow().as_ref() {
+                if Rc::ptr_eq(&cache.pipeline,pipeline)&&cache.extent==extent&&cache.attachments.len()==keys.len()&&cache.attachments.iter().zip(&keys).all(|((a,am,aa),(b,bm,ba))|Weak::ptr_eq(a,b)&&am==bm&&aa==ba) {
+                    return Ok(Rc::clone(cache));
+                }
+            }
+        }
+        let views=attachments.iter().map(|(texture,mip,aspect)|self.create_view(texture,texture.descriptor,TextureViewDescriptor {base_mip:*mip,mip_count:1,aspect:*aspect})).collect::<Result<Vec<_>,_>>()?;
+        let handles=views.iter().map(|view|view.handle()).collect::<Result<Vec<_>,_>>()?;
+        let framebuffer=self.own_raw(offscreen::triangle::graph_framebuffer(&self.0.library,self.0.reference(),render_pass,&handles,extent)?.into_raw());
+        let result=Rc::new(CachedPassFramebuffer {framebuffer,_views:views,pipeline:Rc::clone(pipeline),attachments:keys,extent});
+        if eligible { *self.2.borrow_mut()=Some(Rc::clone(&result)); }
+        Ok(result)
+    }
+
     pub(crate) fn draw_graph_sequence(&self, draws: &[VulkanPipelineDraw<'_>]) -> Result<(), GpuError> {
         let (first_pipeline, first_plan, first) = draws.first().ok_or(GpuError::InvalidDescriptor("empty graph sequence"))?;
+        if !Rc::ptr_eq(&first_pipeline.context,&self.0) {return Err(GpuError::InvalidDescriptor("sequence pipeline belongs to another Vulkan device owner"));}
         self.texture_owner(first.target)?;
         let depth_only = first_plan.is_depth_only();
         let samples = first_plan.samples();
@@ -2103,29 +2139,29 @@ impl PersistentDevice {
         let first_render_pass = first_pipeline.render_pass.as_ref().ok_or(GpuError::InvalidNativeHandle("graph sequence render pass"))?.handle;
         let library = &self.0.library;
         let extras: Vec<_> = first.second_color.iter().chain(&first.additional_colors).collect();
-        let mut transient_views = Vec::new();
+        let mut attachments = Vec::new();
         let mut extra_transitions = Vec::new();
         let mut extra_resolve_transitions = Vec::new();
         let cache = if !depth_only && extras.is_empty() { Some(self.cached_color_framebuffer(first_pipeline, first, first_render_pass)?) } else { None };
-        let framebuffer = if let Some(cache) = &cache { Rc::clone(&cache.framebuffer) } else {
-            if !depth_only { transient_views.push(self.create_view(first.target,first.target.descriptor,TextureViewDescriptor { base_mip:first.mip,mip_count:1,aspect:TextureAspect::Color })?); }
+        let shared = if cache.is_some() { None } else {
+            if !depth_only { attachments.push((first.target,first.mip,TextureAspect::Color)); }
             for color in &extras {
                 self.texture_owner(color.texture)?;
                 if preserve_color && color.texture.layouts.get()[color.texture.mip_index(color.mip)?] == UNDEFINED { return Err(GpuError::InvalidDescriptor("cannot preserve uninitialized sequence extra color")); }
-                transient_views.push(self.create_view(color.texture,color.texture.descriptor,TextureViewDescriptor { base_mip:color.mip,mip_count:1,aspect:TextureAspect::Color })?);
+                attachments.push((color.texture,color.mip,TextureAspect::Color));
                 extra_transitions.push(color.texture.transition(color.mip,COLOR_ATTACHMENT)?);
             }
-            if let Some(depth) = &first.depth { transient_views.push(self.create_view(depth.texture,depth.texture.descriptor,TextureViewDescriptor { base_mip:depth.mip,mip_count:1,aspect:if uses_stencil { TextureAspect::DepthStencil } else { TextureAspect::Depth } })?); }
-            if let Some((resolve,mip)) = first.resolve { transient_views.push(self.create_view(resolve,resolve.descriptor,TextureViewDescriptor { base_mip:mip,mip_count:1,aspect:TextureAspect::Color })?); }
+            if let Some(depth) = &first.depth { attachments.push((depth.texture,depth.mip,if uses_stencil {TextureAspect::DepthStencil}else{TextureAspect::Depth})); }
+            if let Some((resolve,mip)) = first.resolve { attachments.push((resolve,mip,TextureAspect::Color)); }
             for (resolve,mip) in extras.iter().filter_map(|color| color.resolve) {
                 self.texture_owner(resolve)?;
-                transient_views.push(self.create_view(resolve,resolve.descriptor,TextureViewDescriptor { base_mip:mip,mip_count:1,aspect:TextureAspect::Color })?);
+                attachments.push((resolve,mip,TextureAspect::Color));
                 extra_resolve_transitions.push(resolve.transition(mip,COLOR_ATTACHMENT)?);
             }
-            let views = transient_views.iter().map(|view| view.handle()).collect::<Result<Vec<_>,GpuError>>()?;
-            self.own_raw(offscreen::triangle::graph_framebuffer(library,self.0.reference(),first_render_pass,&views,first.extent)?.into_raw())
+            Some(self.cached_pass_framebuffer(first_pipeline,first_render_pass,first.extent,&attachments)?)
         };
-        let framebuffer_handle = framebuffer.handle()?;
+        let framebuffer=cache.as_ref().map(|cache| &cache.framebuffer).or_else(||shared.as_ref().map(|cache|&cache.framebuffer)).ok_or(GpuError::InvalidNativeHandle("sequence framebuffer"))?;
+        let framebuffer_handle=framebuffer.handle()?;
         let extra_clears: Vec<_> = extras.iter().map(|color| color.clear).collect();
         let mut prepared = Vec::with_capacity(draws.len());
         for (pipeline, plan, draw) in draws {
@@ -2244,8 +2280,7 @@ impl PersistentDevice {
             if let Some((resolve, _)) = first.resolve { std::mem::forget(Rc::clone(resolve)); }
             if let Some(depth) = &first.depth { std::mem::forget(Rc::clone(depth.texture)); }
             if let Some(cache) = &cache { std::mem::forget(Rc::clone(cache)); }
-            std::mem::forget(Rc::clone(&framebuffer));
-            for view in &transient_views { std::mem::forget(Rc::clone(view)); }
+            if let Some(shared)=&shared {std::mem::forget(Rc::clone(shared));}
             for (pipeline, _, draw) in draws {
                 std::mem::forget(Rc::clone(pipeline));
                 for (buffer, _) in &draw.vertices { std::mem::forget(Rc::clone(buffer)); }
