@@ -73,3 +73,49 @@ impl R188SeededRandom{
         Ok(range*(0.5-self.next_f64()))
     }
 }
+
+impl crate::FrustumArray{
+    pub fn new()->Self{Self::default()}
+    /// Construct one world-space frustum from each subcamera's current
+    /// projection and view matrix. Both ordinary clip intervals remain
+    /// explicit in each camera. Existing cached frusta stay unchanged on
+    /// failure; no renderer update or camera pose mutation.
+    #[doc(alias="setFromArrayCamera")]
+    pub fn set_from_array_camera(&mut self,camera_array:&crate::ArrayCamera)->Result<&mut Self,MathError>{
+        if camera_array.cameras.len()>1024{return Err(MathError::InvalidParameter);}
+        let mut next=Vec::with_capacity(camera_array.cameras.len());
+        for camera in &camera_array.cameras{
+            let view_projection=camera.projection_matrix.multiplied(camera.view_matrix()?);
+            if view_projection.elements.iter().any(|v|!v.is_finite()){return Err(MathError::NonFinite);}
+            next.push(crate::Frustum::from_projection_matrix(view_projection,camera.clip_space)?);
+        }
+        self.frustums=next;Ok(self)
+    }
+    #[doc(alias="getFrustum")]
+    pub fn get_frustum(&self,index:usize)->Option<&crate::Frustum>{self.frustums.get(index)}
+    pub fn intersects_sphere(&self,sphere:crate::Sphere)->bool{self.frustums.iter().any(|f|f.intersects_sphere(sphere))}
+    /// Native object query via the scene's current world-space bounds.
+    /// This is a bounding-box cull, not a renderer-specific sprite test.
+    pub fn intersects_scene_at(&self,scene:&crate::Scene,path:&crate::NodePath,precise:bool)->Result<bool,MathError>{
+        Ok(self.intersects_box(scene.bounding_box_at(path,precise,false)?))
+    }
+}
+impl crate::Triangle{
+    /// r188 constructor adapter for three indexed rows of a typed attribute.
+    /// The original native attribute decoder handles normalized integers and
+    /// rejects invalid or nonfinite components before constructing the face.
+    #[doc(alias="setFromAttributeAndIndices")]
+    pub fn from_attribute_and_indices(attribute:&crate::AttributeData,a:usize,b:usize,c:usize)->Result<Self,MathError>{
+        Ok(Self::new(crate::Vector3::from_buffer_attribute(attribute,a)?,crate::Vector3::from_buffer_attribute(attribute,b)?,crate::Vector3::from_buffer_attribute(attribute,c)?))
+    }
+    pub fn set_from_attribute_and_indices(&mut self,attribute:&crate::AttributeData,a:usize,b:usize,c:usize)->Result<&mut Self,MathError>{
+        *self=Self::from_attribute_and_indices(attribute,a,b,c)?;Ok(self)
+    }
+}
+impl crate::Vector4{
+    /// Copy all four values of the matrix's translation column, including w.
+    #[doc(alias="setFromMatrixPosition")]
+    pub fn set_from_matrix_position(&mut self,m:crate::Matrix4)->&mut Self{
+        let e=m.elements;self.set(e[12],e[13],e[14],e[15])
+    }
+}

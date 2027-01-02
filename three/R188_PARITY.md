@@ -21,6 +21,7 @@
 - [SelectionBox addon 逐符号清单](docs/r188/selection-box.md)：普通静态场景中心/instance origin 矩形选择，精确 Three perspective frustum 差异留本地。
 - [SortUtils / Halton / BoxLineGeometry addon 逐符号清单](docs/r188/basic-addons.md)：stable u32 radix sorting、低差异序列、segmented box cage。
 - [OctreeHelper / RectAreaLightHelper addon 逐符号清单](docs/r188/debug-helpers.md)：静态 debug wire geometry 和 area light rectangle，不涉及实际渲染。
+- [普通数学类逐符号源码索引](docs/r188/math-classes.md)：21 类的直接符号、native 路径和未解决项；不代表数值兼容。
 - [MathUtils 逐符号清单](docs/r188/math-utils.md)：核对标量函数、重复轴 proper Euler 和 native r188 Mulberry32。
 - [r188 几何严格数组对照脚本](tests/r188_parity.mjs)：固定官方源码、相同参数、逐 position/normal/uv/index 严格顺序比较；展开诊断不算严格通过。
 
