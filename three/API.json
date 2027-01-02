@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 558,
+  "count": 566,
   "examples": [
     {
       "name": "model",
@@ -5624,6 +5624,86 @@
       "category": "geometry",
       "source_path": "src/helpers.rs",
       "source_line": 253,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ShapeFillRule",
+      "rust_path": "lutinrs_three::ShapeFillRule",
+      "category": "geometry",
+      "source_path": "src/shape.rs",
+      "source_line": 1077,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Font",
+      "rust_path": "lutinrs_three::Font",
+      "category": "geometry",
+      "source_path": "src/font.rs",
+      "source_line": 30,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "FontLoader",
+      "rust_path": "lutinrs_three::FontLoader",
+      "category": "geometry",
+      "source_path": "src/font.rs",
+      "source_line": 39,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "FontError",
+      "rust_path": "lutinrs_three::FontError",
+      "category": "geometry",
+      "source_path": "src/font.rs",
+      "source_line": 9,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "FontDirection",
+      "rust_path": "lutinrs_three::FontDirection",
+      "category": "geometry",
+      "source_path": "src/font.rs",
+      "source_line": 19,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TypefaceGlyph",
+      "rust_path": "lutinrs_three::TypefaceGlyph",
+      "category": "geometry",
+      "source_path": "src/font.rs",
+      "source_line": 24,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TextGeometry",
+      "rust_path": "lutinrs_three::TextGeometry",
+      "category": "geometry",
+      "source_path": "src/font.rs",
+      "source_line": 167,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TextGeometryOptions",
+      "rust_path": "lutinrs_three::TextGeometryOptions",
+      "category": "geometry",
+      "source_path": "src/font.rs",
+      "source_line": 160,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"

@@ -707,3 +707,12 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 
 - `lutinrs_three::VertexNormalsHelper` — [src/helpers.rs](src/helpers.rs#L234)
 - `lutinrs_three::VertexTangentsHelper` — [src/helpers.rs](src/helpers.rs#L253)
+
+- `lutinrs_three::ShapeFillRule` — [src/shape.rs](src/shape.rs#L1077)
+- `lutinrs_three::Font` — [src/font.rs](src/font.rs#L30)
+- `lutinrs_three::FontLoader` — [src/font.rs](src/font.rs#L39)
+- `lutinrs_three::FontError` — [src/font.rs](src/font.rs#L9)
+- `lutinrs_three::FontDirection` — [src/font.rs](src/font.rs#L19)
+- `lutinrs_three::TypefaceGlyph` — [src/font.rs](src/font.rs#L24)
+- `lutinrs_three::TextGeometry` — [src/font.rs](src/font.rs#L167)
+- `lutinrs_three::TextGeometryOptions` — [src/font.rs](src/font.rs#L160)

@@ -291,3 +291,5 @@ Core/addons scope distinction: Addons entrypoint is separate from Three.Core/Thr
 `SVGLoader` local ordinary path/filled-shape subset is now implemented in `svg.rs` and `svg_path_data.rs`; full SVG XML/render/style/stroke/text/external resource semantics remain explicitly unsupported.
 
 - VertexNormalsHelper and VertexTangentsHelper now have native typed world-space line snapshot implementations and explicit update; LightProbeHelper remains deprecated/non-rendering upstream, not mapped to a fake implementation.
+
+- FontLoader/Font and TextGeometry now have native local typeface JSON and outline extrusion subsets (not TTF or shaping). No font assets bundled; see ShapeFillRule and TextGeometryOptions.

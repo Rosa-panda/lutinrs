@@ -144,7 +144,7 @@ pub use scene::{
     AmbientOcclusion, Group, InstancedMesh, Mesh, MeshPhysicalMaterial, MeshStandardMaterial, Node, Object3D, Scene,
 };
 pub use sdf::{FieldSample, Sdf, SdfError};
-pub use shape::{ExtrudeGeometry, ExtrudeOptions, Path, Shape, ShapePoints};
+pub use shape::{ExtrudeGeometry, ExtrudeOptions, Path, Shape, ShapePoints, ShapeFillRule};
 pub use three_json::{export_three_json,ThreeJsonError};
 pub use targets::{RenderTarget,RenderTarget3D,ArrayRenderTarget,CubeRenderTarget,TargetKind,TargetOptions,PixelRect};
 pub use tga::{TGALoader,TgaError};
@@ -201,3 +201,6 @@ pub use environment_sh::{EnvironmentShOptions,EnvironmentShError,EnvironmentShPr
 pub use nurbs::{NURBSCurve,NURBSSurface,NURBSVolume,NURBSUtils,NurbsAxis,NurbsBasis,NurbsControlPoint,NurbsEvaluation,NurbsError,NurbsPoint,NurbsHomogeneousPoint};
 
 pub use curve_extras::{GrannyKnot,KnotCurve,HelixCurve,HeartCurve,VivianiCurve,TrefoilKnot,TorusKnot,CinquefoilKnot,TrefoilPolynomialKnot,FigureEightPolynomialKnot,DecoratedTorusKnot4a,DecoratedTorusKnot4b,DecoratedTorusKnot5a,DecoratedTorusKnot5c};
+
+mod font;
+pub use font::{Font,FontLoader,FontError,FontDirection,TypefaceGlyph,TextGeometry,TextGeometryOptions};

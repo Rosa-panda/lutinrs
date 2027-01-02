@@ -1,0 +1,182 @@
+//! Original native outline font geometry, following r188 FontLoader and
+//! TextGeometry typeface JSON contracts. No font assets or font shaping engine
+//! are bundled. The caller owns the local JSON bytes.
+use crate::{BufferGeometry,BufferGeometryData,CurveError,ExtrudeGeometry,ExtrudeOptions,GeometryError,Shape,ShapeFillRule,ShapePath};
+use crate::json::{Json,parse};
+use std::{collections::BTreeMap,error::Error,fmt,ops::{Deref,DerefMut}};
+
+#[derive(Debug)]
+pub enum FontError {
+    InvalidJson, InvalidOutline, InvalidParameter, MissingGlyph(char), TooLarge,
+    Geometry(GeometryError), Curve(CurveError), Attribute(crate::AttributeError),
+}
+impl fmt::Display for FontError {fn fmt(&self,f:&mut fmt::Formatter<'_>)->fmt::Result{write!(f,"font geometry error: {self:?}")}}
+impl Error for FontError{}
+impl From<GeometryError> for FontError{fn from(v:GeometryError)->Self{Self::Geometry(v)}}
+impl From<CurveError> for FontError{fn from(v:CurveError)->Self{Self::Curve(v)}}
+impl From<crate::AttributeError> for FontError{fn from(v:crate::AttributeError)->Self{Self::Attribute(v)}}
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub enum FontDirection { #[default] LeftToRight, RightToLeft, TopToBottom }
+
+#[derive(Clone,Copy,Debug,PartialEq)]
+enum Outline { Move([f64;2]), Line([f64;2]), Quadratic{end:[f64;2],control:[f64;2]}, Cubic{end:[f64;2],first:[f64;2],second:[f64;2]} }
+#[derive(Clone,Debug,PartialEq)]
+pub struct TypefaceGlyph { pub advance:f64, outline:Vec<Outline> }
+impl TypefaceGlyph {
+    pub fn outline_commands(&self)->usize{self.outline.len()}
+    pub fn has_outline(&self)->bool{!self.outline.is_empty()}
+}
+#[derive(Clone,Debug,PartialEq)]
+pub struct Font {
+    pub family_name:String,
+    pub resolution:f64,
+    pub ascender:Option<f64>,
+    pub y_min:f64,
+    pub y_max:f64,
+    pub underline_thickness:f64,
+    glyphs:BTreeMap<char,TypefaceGlyph>,
+}
+pub struct FontLoader;
+fn field<'a>(object:&'a Json,key:&str)->Result<&'a Json,FontError>{object.get(key).ok_or(FontError::InvalidJson)}
+fn number(object:&Json,key:&str)->Result<f64,FontError>{
+    let x=field(object,key)?.number().map_err(|_|FontError::InvalidJson)?;
+    if x.is_finite(){Ok(x)}else{Err(FontError::InvalidJson)}
+}
+fn outline(s:&str)->Result<Vec<Outline>,FontError>{
+    let mut tokens=s.split_ascii_whitespace();
+    fn pair<'a>(iter:&mut impl Iterator<Item=&'a str>)->Result<[f64;2],FontError>{
+        let mut out=[0.0;2];
+        for x in &mut out {
+            *x=iter.next().ok_or(FontError::InvalidOutline)?.parse::<f64>().map_err(|_|FontError::InvalidOutline)?;
+            if !x.is_finite(){return Err(FontError::InvalidOutline);}
+        }
+        Ok(out)
+    }
+    let mut commands=Vec::new();
+    let mut active=false;
+    while let Some(action)=tokens.next(){
+        if commands.len()>=4096{return Err(FontError::TooLarge);}
+        let c=match action {
+            "m"=>{active=true;Outline::Move(pair(&mut tokens)?)},
+            "l" if active=>Outline::Line(pair(&mut tokens)?),
+            "q" if active=>Outline::Quadratic{end:pair(&mut tokens)?,control:pair(&mut tokens)?},
+            "b" if active=>Outline::Cubic{end:pair(&mut tokens)?,first:pair(&mut tokens)?,second:pair(&mut tokens)?},
+            _=>return Err(FontError::InvalidOutline),
+        };
+        commands.push(c);
+    }
+    Ok(commands)
+}
+impl FontLoader {
+    /// Parse a local typeface.json, including Unicode scalar glyph IDs and
+    /// original endpoint-first q/b command order. Unknown metadata ignored.
+    pub fn parse(bytes:&[u8])->Result<Font,FontError>{
+        if bytes.len()>64*1024*1024{return Err(FontError::TooLarge);}
+        let j=parse(bytes).map_err(|_|FontError::InvalidJson)?;
+        let name=field(&j,"familyName")?.string().map_err(|_|FontError::InvalidJson)?;
+        if name.len()>4096{return Err(FontError::TooLarge);}
+        let resolution=number(&j,"resolution")?;
+        let box_=field(&j,"boundingBox")?;
+        let (y_min,y_max)=(number(box_,"yMin")?,number(box_,"yMax")?);
+        let thickness=number(&j,"underlineThickness")?;
+        let ascender=j.get("ascender").map(|_|number(&j,"ascender")).transpose()?;
+        if resolution<=0.0||y_max<y_min||thickness<0.0{return Err(FontError::InvalidParameter);}
+        let source=field(&j,"glyphs")?.object().map_err(|_|FontError::InvalidJson)?;
+        if source.len()>100_000{return Err(FontError::TooLarge);}
+        let mut glyphs=BTreeMap::new();
+        let mut count=0usize;
+        for(key,value) in source{
+            let mut key=key.chars();
+            let c=key.next().ok_or(FontError::InvalidJson)?;
+            if key.next().is_some(){return Err(FontError::InvalidJson);}
+            let advance=number(value,"ha")?;
+            let commands=match value.get("o"){
+                None|Some(Json::Null)=>Vec::new(),
+                Some(v)=>outline(v.string().map_err(|_|FontError::InvalidOutline)?)?,
+            };
+            count=count.checked_add(commands.len()).filter(|&n|n<=1_000_000).ok_or(FontError::TooLarge)?;
+            glyphs.insert(c,TypefaceGlyph{advance,outline:commands});
+        }
+        Ok(Font{family_name:name.to_owned(),resolution,ascender,y_min,y_max,underline_thickness:thickness,glyphs})
+    }
+}
+impl Font {
+    pub fn glyph(&self,c:char)->Option<&TypefaceGlyph>{self.glyphs.get(&c)}
+    pub fn glyph_count(&self)->usize{self.glyphs.len()}
+    #[doc(alias="generateShapes")]
+    pub fn generate_shapes(&self,text:&str,size:f32,direction:FontDirection)->Result<Vec<Shape>,FontError>{
+        self.generate_shapes_sampled(text,size,direction,12)
+    }
+    /// Maintains r188 scalar ordering, newline and '?' fallback behavior.
+    /// No bidi/script shaping, ligature, kerning or fallback font resolution.
+    pub fn generate_shapes_sampled(&self,text:&str,size:f32,direction:FontDirection,divisions:usize)->Result<Vec<Shape>,FontError>{
+        if !size.is_finite()||size<=0.0||!(1..=256).contains(&divisions)||
+            !self.resolution.is_finite()||self.resolution<=0.0||
+            !self.y_min.is_finite()||!self.y_max.is_finite()||self.y_max<self.y_min||
+            !self.underline_thickness.is_finite()||self.underline_thickness<0.0 {
+            return Err(FontError::InvalidParameter);
+        }
+        let mut chars=text.chars().take(4097).collect::<Vec<_>>();
+        if chars.len()>4096{return Err(FontError::TooLarge);}
+        if direction!=FontDirection::LeftToRight{chars.reverse();}
+        let scale=f64::from(size)/self.resolution;
+        let line_height=(self.y_max-self.y_min+self.underline_thickness)*scale;
+        let vertical=if direction==FontDirection::TopToBottom {
+            self.ascender.filter(|v|v.is_finite()).ok_or(FontError::InvalidParameter)?*scale
+        }else{0.0};
+        if !line_height.is_finite()||!vertical.is_finite()||!scale.is_finite(){return Err(FontError::InvalidParameter);}
+        let (mut x,mut y)=(0.0,0.0);let mut result=Vec::new();let mut work=0usize;
+        for c in chars{
+            if c=='\n'{ x=0.0;y-=line_height;if !y.is_finite(){return Err(FontError::InvalidParameter);}continue; }
+            let glyph=self.glyph(c).or_else(||self.glyph('?')).ok_or(FontError::MissingGlyph(c))?;
+            let mut samples=0usize;
+            for command in &glyph.outline{
+                samples=samples.checked_add(match command{Outline::Move(_)|Outline::Line(_)=>1,_=>divisions}).ok_or(FontError::TooLarge)?;
+            }
+            if samples>4096{return Err(FontError::TooLarge);}
+            work=work.checked_add(samples*samples).filter(|&n|n<=64_000_000).ok_or(FontError::TooLarge)?;
+            let mut p=ShapePath::new();
+            let point=|v:[f64;2]|->Result<[f32;2],FontError>{
+                let q=[(v[0]*scale+x)as f32,(v[1]*scale+y)as f32];
+                if q.iter().all(|v|v.is_finite()){Ok(q)}else{Err(FontError::InvalidParameter)}
+            };
+            for &command in &glyph.outline{match command{
+                Outline::Move(v)=>{let[a,b]=point(v)?;p.move_to(a,b);}
+                Outline::Line(v)=>{let[a,b]=point(v)?;p.line_to(a,b)?;}
+                Outline::Quadratic{end,control}=>{let[a,b]=point(end)?;let[c,d]=point(control)?;p.quadratic_curve_to(c,d,a,b)?;}
+                Outline::Cubic{end,first,second}=>{let[a,b]=point(end)?;let[c,d]=point(first)?;let[e,f]=point(second)?;p.bezier_curve_to(c,d,e,f,a,b)?;}
+            }}
+            let shapes=p.to_shapes_with_fill_rule(ShapeFillRule::NonZero,divisions)?;
+            if result.len().checked_add(shapes.len()).is_none_or(|n|n>512){return Err(FontError::TooLarge);}
+            result.extend(shapes);
+            if direction==FontDirection::TopToBottom{x=0.0;y+=vertical;}else{x+=glyph.advance*scale;}
+            if !x.is_finite()||!y.is_finite(){return Err(FontError::InvalidParameter);}
+        }
+        Ok(result)
+    }
+}
+
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub struct TextGeometryOptions{pub size:f32,pub direction:FontDirection,pub extrusion:ExtrudeOptions}
+impl Default for TextGeometryOptions{
+    fn default()->Self{Self{size:100.0,direction:FontDirection::LeftToRight,extrusion:ExtrudeOptions{
+        depth:50.0,bevel_thickness:10.0,bevel_size:8.0,bevel_enabled:false,..ExtrudeOptions::default()
+    }}}
+}
+#[derive(Clone,Debug,PartialEq)]
+pub struct TextGeometry(BufferGeometry);
+impl Deref for TextGeometry{type Target=BufferGeometry;fn deref(&self)->&BufferGeometry{&self.0}}
+impl DerefMut for TextGeometry{fn deref_mut(&mut self)->&mut BufferGeometry{&mut self.0}}
+impl From<TextGeometry> for BufferGeometry{fn from(v:TextGeometry)->Self{v.0}}
+impl TextGeometry{
+    pub fn new(text:&str,font:&Font,options:TextGeometryOptions)->Result<Self,FontError>{
+        let shapes=font.generate_shapes_sampled(text,options.size,options.direction,options.extrusion.curve_segments)?;
+        Ok(Self(ExtrudeGeometry::try_from_shapes(&shapes,options.extrusion)?.into()))
+    }
+    /// Retains cap/side material groups. Font with only empty outlines, like
+    /// ordinary empty geometry, returns an explicit error.
+    pub fn new_grouped(text:&str,font:&Font,options:TextGeometryOptions)->Result<BufferGeometryData,FontError>{
+        let shapes=font.generate_shapes_sampled(text,options.size,options.direction,options.extrusion.curve_segments)?;
+        Ok(ExtrudeGeometry::try_from_shapes_grouped(&shapes,options.extrusion)?)
+    }
+}

@@ -1070,3 +1070,73 @@ impl ExtrudeGeometry {
         Ok(out)
     }
 }
+
+/// SVG/Typeface fill rule for nested, simple, non-touching authored contours.
+/// Both outer winding orientations are admitted.
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub enum ShapeFillRule { #[default] NonZero, EvenOdd }
+
+impl crate::ShapePath {
+    /// r188-style nested contour fill classification. Curved Path objects are
+    /// retained on the output shapes; only the containment predicates sample
+    /// them. Crossing/touching contour Boolean arrangements are not solved.
+    /// The previous explicit winding-only to_shapes method is unchanged.
+    pub fn to_shapes_with_fill_rule(&self, rule:ShapeFillRule, divisions:usize)
+        ->Result<Vec<Shape>,GeometryError> {
+        if !(1..=256).contains(&divisions) || self.sub_paths.len()>256 {
+            return Err(GeometryError::InvalidParameter);
+        }
+        struct Entry<'a> {
+            path:&'a Path, points:Vec<Vector2>, area:f64,
+        }
+        let mut entries:Vec<Entry<'_>>=Vec::with_capacity(self.sub_paths.len());
+        let mut budget=0usize;
+        for path in &self.sub_paths {
+            if path.start.is_none() { continue; }
+            let mut points=path.get_points(divisions)?;
+            budget=budget.checked_add(points.len()).filter(|&n|n<=4096)
+                .ok_or(GeometryError::TooManyVertices)?;
+            if points.iter().any(|p|!p.is_finite()) { return Err(GeometryError::NonFinite); }
+            points.dedup();
+            if points.first()==points.last() { points.pop(); }
+            if points.len()<3 {continue;}
+            let a=area(&points);
+            if a==0.0 && points.iter().all(|&p|turn(points[0],points[1],p)==0.0) {continue;}
+            // Includes validation of nonadjacent segment intersections and
+            // removes samples collinear at the polygon predicate tolerance.
+            let points=normalize_ring(points,a>0.0)?;
+            if entries.iter().any(|e|!no_ring_crossing(&points,&e.points)) {
+                return Err(GeometryError::InvalidParameter);
+            }
+            entries.push(Entry{path,points,area:a});
+        }
+        entries.sort_by(|a,b|b.area.abs().total_cmp(&a.area.abs()));
+        let mut result:Vec<Shape>=Vec::new();
+        let mut winding:Vec<i32>=Vec::with_capacity(entries.len());
+        let mut owner:Vec<Option<usize>>=Vec::with_capacity(entries.len());
+        let filled=|w:i32|match rule{ShapeFillRule::NonZero=>w!=0,ShapeFillRule::EvenOdd=>w%2!=0};
+        for (i,entry) in entries.iter().enumerate() {
+            // With validated disjoint/nested boundaries, one boundary point
+            // determines strict containment; the closest container is last.
+            let parent=(0..i).rev().find(|&j|inside(entry.points[0],&entries[j].points));
+            let old=parent.map_or(0,|j|winding[j]);
+            let new=old+if entry.area>0.0{1}else{-1};
+            winding.push(new);
+            let parent_owner=parent.and_then(|j|owner[j]);
+            owner.push(match (filled(old),filled(new)) {
+                (false,true)=>{
+                    let id=result.len();
+                    result.push(Shape{contour:entry.path.clone(),holes:Vec::new()});
+                    Some(id)
+                },
+                (true,false)=>{
+                    let id=parent_owner.ok_or(GeometryError::InvalidParameter)?;
+                    result[id].holes.push(entry.path.clone());None
+                },
+                (true,true)=>parent_owner,
+                (false,false)=>None,
+            });
+        }
+        Ok(result)
+    }
+}
