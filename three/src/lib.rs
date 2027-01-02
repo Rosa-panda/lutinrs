@@ -292,4 +292,5 @@ pub use mesh_boolean_typed::{boolean_closed_typed_mesh,TypedMeshBooleanResult};
 
 pub mod claude_assets;
 pub mod claude_misc;
+pub use claude_misc::{marching_cubes::MarchingCubes,roller_coaster::{RollerCoasterGeometry,RollerCoasterLiftersGeometry,RollerCoasterShadowGeometry,SkyGeometry,TreesGeometry},tube_painter::TubePainter,grounded_skybox::GroundedSkybox,convex_object_breaker::ConvexObjectBreaker,tile_creased_normals::TileCreasedNormalsPlugin,ldraw_utils::LDrawUtils,unwrap_uvs::unwrap_uvs,sculptor::Sculptor};
 pub use claude_assets::{pvr::PVRLoader,pdb::PDBLoader,gcode::GCodeLoader,vtk::VTKLoader,nrrd::NRRDLoader,tds::TDSLoader,amf::AMFLoader,three_mf::ThreeMFLoader,lwo::LWOLoader,vrml::VRMLLoader,ldraw::LDrawLoader,usdz_exporter::USDZExporter,collada::ColladaLoader,kmz::KMZLoader,usd::{USDLoader,USDZLoader},ultrahdr::UltraHDRLoader};
