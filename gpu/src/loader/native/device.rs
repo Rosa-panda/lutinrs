@@ -57,7 +57,7 @@ struct DeviceQueueCreateInfo {
 }
 
 // Vulkan 1.0 VkPhysicalDeviceFeatures contains exactly 55 VkBool32 members.
- // Only ordinary cube-array, independent blend and sampler anisotropy features are enabled here.
+ // Enable only reported ordinary array, blend, sampler and compressed-texture features.
  // https://docs.vulkan.org/refpages/latest/refpages/source/VkPhysicalDeviceFeatures.html
 #[repr(C)]
 struct PhysicalDeviceFeatures {
@@ -66,10 +66,13 @@ struct PhysicalDeviceFeatures {
     independent_blend: u32,
     between: [u32; 15],
     sampler_anisotropy: u32,
-    remaining: [u32; 35],
+    compression_etc2: u32,
+    compression_astc: u32,
+    compression_bc: u32,
+    remaining: [u32; 32],
 }
 impl PhysicalDeviceFeatures {
-    const fn empty() -> Self { Self { preceding: [0; 2], image_cube_array: 0, independent_blend: 0, between: [0; 15], sampler_anisotropy: 0, remaining: [0; 35] } }
+    const fn empty() -> Self { Self { preceding: [0; 2], image_cube_array: 0, independent_blend: 0, between: [0; 15], sampler_anisotropy: 0, compression_etc2: 0, compression_astc: 0, compression_bc: 0, remaining: [0; 32] } }
 }
 
 #[repr(C)]
@@ -247,6 +250,9 @@ pub(super) fn probe(operation: Operation<'_>) -> Result<GraphicsDeviceInfo, GpuE
             enabled.image_cube_array = u32::from(supported.image_cube_array != 0);
             enabled.independent_blend = u32::from(supported.independent_blend != 0);
             enabled.sampler_anisotropy = u32::from(supported.sampler_anisotropy != 0);
+            enabled.compression_etc2 = u32::from(supported.compression_etc2 != 0);
+            enabled.compression_astc = u32::from(supported.compression_astc != 0);
+            enabled.compression_bc = u32::from(supported.compression_bc != 0);
         }
         let device_info = DeviceCreateInfo {
             s_type: 3, p_next: ptr::null(), flags: 0, queue_create_info_count: 1,
@@ -272,7 +278,7 @@ pub(super) fn probe(operation: Operation<'_>) -> Result<GraphicsDeviceInfo, GpuE
                 let device = device.into_raw();
                 let instance = instance.into_raw();
                 *output = Some(persistent::PersistentDevice::from_parts(library, instance, device, physical, queue, family,
-                    (properties[family as usize].queue_flags, enabled.image_cube_array != 0, enabled.independent_blend != 0, enabled.sampler_anisotropy != 0)));
+                    (properties[family as usize].queue_flags, enabled.image_cube_array != 0, enabled.independent_blend != 0, enabled.sampler_anisotropy != 0, [enabled.compression_etc2 != 0, enabled.compression_astc != 0, enabled.compression_bc != 0])));
                 return Ok(GraphicsDeviceInfo { backend: Backend::Vulkan, graphics_queue_family: Some(family) });
             }
         };

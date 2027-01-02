@@ -164,12 +164,15 @@ impl ImageDescriptor {
 
     /// Admitted native shaped-image baseline: ordinary single-sample, uncompressed color resources.
     pub fn validate_native_baseline(self) -> Result<(), GpuError> {
-        if self.samples != 1 || self.format.compressed() || self.format.has_depth() || self.format.has_stencil()
+        if self.samples != 1 || self.format.has_depth() || self.format.has_stencil()
             || self.usage.contains(ImageUsage::STORAGE) || self.usage.contains(ImageUsage::COLOR_ATTACHMENT)
-            || !matches!(self.format, ImageFormat::R8Unorm | ImageFormat::Rg8Unorm | ImageFormat::Rgba8Unorm | ImageFormat::Rgba8Srgb
+            || !self.format.compressed() && !matches!(self.format, ImageFormat::R8Unorm | ImageFormat::Rg8Unorm | ImageFormat::Rgba8Unorm | ImageFormat::Rgba8Srgb
                 | ImageFormat::Bgra8Unorm | ImageFormat::Bgra8Srgb | ImageFormat::R16Float | ImageFormat::Rg16Float
                 | ImageFormat::Rgba16Float | ImageFormat::R32Float | ImageFormat::Rg32Float | ImageFormat::Rgba32Float) {
-            return Err(crate::GpuError::InvalidDescriptor("native shaped-image baseline supports sampled and transfer uncompressed color resources only"));
+            return Err(crate::GpuError::InvalidDescriptor("native shaped-image baseline supports sampled and transfer color resources only"));
+        }
+        if self.format.compressed() && !matches!(self.shape, ImageShape::D2 { .. } | ImageShape::Cube { .. }) {
+            return Err(invalid("native compressed images are limited to 2D arrays and cube faces"));
         }
         if self.subresource_count()? > 32768 { return Err(GpuError::InvalidDescriptor("native image state tracking limit exceeded")); }
         Ok(())
@@ -187,7 +190,8 @@ impl ImageDescriptor {
         self.subresource_index(mip, layer)?;
         self.validate_native_baseline()?;
         let extent = self.extent.mip(mip)?;
-        let size = u64::from(extent.width).checked_mul(u64::from(extent.height))
+        let block = self.format.block();
+        let size = u64::from(extent.width.div_ceil(block.width)).checked_mul(u64::from(extent.height.div_ceil(block.height)))
             .and_then(|n| n.checked_mul(u64::from(extent.depth)))
             .and_then(|n| n.checked_mul(u64::from(self.format.block().bytes))).ok_or(GpuError::SizeOverflow)?;
         let size = usize::try_from(size).map_err(|_| GpuError::SizeOverflow)?;
@@ -280,7 +284,8 @@ impl ImageRegion {
         if self.layer_count != 1 || [self.origin.x,self.origin.y,self.origin.z,self.extent.width,self.extent.height,self.extent.depth].into_iter().any(|n| n > i32::MAX as u32) {
             return Err(invalid("native shaped region requires one layer and bounded offsets/extent"));
         }
-        let bytes = u64::from(self.extent.width).checked_mul(u64::from(self.extent.height))
+        let block = image.format.block();
+        let bytes = u64::from(self.extent.width.div_ceil(block.width)).checked_mul(u64::from(self.extent.height.div_ceil(block.height)))
             .and_then(|n| n.checked_mul(u64::from(self.extent.depth))).and_then(|n| n.checked_mul(u64::from(image.format.block().bytes))).ok_or(GpuError::SizeOverflow)?;
         let bytes = usize::try_from(bytes).map_err(|_| GpuError::SizeOverflow)?;
         if bytes > isize::MAX as usize { return Err(GpuError::SizeOverflow); }

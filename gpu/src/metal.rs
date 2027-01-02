@@ -442,6 +442,7 @@ mod native {
             use crate::image::{ImageFormat::*, ImageShape, ImageUsage};
             self.active()?;
             descriptor.validate_native_baseline()?;
+            if descriptor.format().compressed() { return Err(GpuError::NotImplemented(Backend::Metal)); }
             let (ty, array_length) = match descriptor.shape() {
                 ImageShape::D1 { layers, .. } => (if layers == 1 { 0 } else { 1 }, layers),
                 ImageShape::D2 { layers, .. } => (if layers == 1 { 2 } else { 3 }, layers),

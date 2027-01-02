@@ -68,7 +68,7 @@ Construct color/depth graph state in `lutinrs_gpu::render_plan::{GraphRenderDesc
 
 | Module | Responsibility |
 |---|---|
-| `image` | Shape, format, block layout, image/view/region/copy descriptors and generic image contracts. Native shaped allocation is a restricted uncompressed color subset. |
+| `image` | Shape, format, block layout, image/view/region/copy descriptors and generic image contracts. Native shaped allocation covers uncompressed color and selected Vulkan feature-gated compressed formats. |
 | `api` | Portable descriptor types, general device/encoder/surface traits. Generic implementation contracts are not all connected. |
 | `command_state` | Render/compute/copy recording-state and range validation, retirement bookkeeping contracts. |
 | `resource` | Typed generation-scoped resource identifiers and tables. |
@@ -138,3 +138,5 @@ Color locations 2 and 3 use `GraphRenderDescriptor.additional_colors` and `DrawR
 `fetch_texel3d_dynamic` and `fetch_texel2d_array_dynamic` extend the same clamp-floor/nonfinite-to-zero bounded fetch contract to volume boxes and array rectangles/declared layers.
 
 `SamplerDescriptor` now exposes all three address axes (`address_u/v/w`) and supports anisotropy 1..16 on Metal and Vulkan devices reporting `samplerAnisotropy`. Unsupported Vulkan adapters reject explicit >1 requests. The 1.0 spec guarantees at least 16 for the enabled feature; no broader device-property query is needed. Linear filtering remains required for anisotropy.
+
+Vulkan compressed sampled/transfer 2D arrays and cube faces can use declared BC1/3/5/7, ETC2/EAC and ASTC LDR formats when the selected device reports the matching family feature. Block-ceiling texel byte counts and aligned regions are checked; compressed mip generation is intentionally unavailable (upload precompressed mips). Metal compressed allocation remains pending and explicitly unsupported.

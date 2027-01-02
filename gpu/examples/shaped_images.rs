@@ -66,6 +66,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut output = [0; 32];
     device.read_image(&line_copy, 0, 0, &mut output)?;
     assert_eq!(output, bytes);
+    if backend == Backend::Vulkan && std::env::args().any(|arg| arg == "--bc1") {
+        let compressed = device.create_image(ImageDescriptor::new(ImageShape::D2 { width: 7, height: 5, layers: 2 }, ImageFormat::Bc1Unorm, 1, 1,
+            ImageUsage::SAMPLED | ImageUsage::COPY_DESTINATION | ImageUsage::COPY_SOURCE)?)?;
+        let block_bytes = compressed.descriptor().subresource_bytes(0, 0)?;
+        assert_eq!(block_bytes, 32);
+        // All-zero BC1 encodes valid black blocks, not external texture data.
+        let compressed_bytes = vec![0; block_bytes * 2];
+        device.upload_image_layers(&compressed, 0, 0, 2, &compressed_bytes)?;
+        let mut compressed_read = vec![0; compressed_bytes.len()];
+        device.read_image_layers(&compressed, 0, 0, 2, &mut compressed_read)?;
+        assert_eq!(compressed_read, compressed_bytes);
+    }
     println!("{backend:?}: owned 1D, 3D, array and cube resources/views and subresource transfer");
     Ok(())
 }

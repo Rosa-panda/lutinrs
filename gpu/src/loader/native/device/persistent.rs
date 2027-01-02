@@ -20,6 +20,7 @@ struct Context {
     image_cube_array: bool,
     independent_blend: bool,
     sampler_anisotropy: bool,
+    compressed_textures: [bool; 3],
     state: Cell<DeviceState>,
 }
 
@@ -83,9 +84,9 @@ fn buffer_usage(usage: BufferUsage) -> u32 {
 }
 
 impl PersistentDevice {
-    pub(super) fn from_parts(library: Library, instance: RawHandle, device: RawHandle, physical: Handle, queue: Handle, family: u32, graphics_options: (u32, bool, bool, bool)) -> Self {
-        let (queue_flags, image_cube_array, independent_blend, sampler_anisotropy) = graphics_options;
-        Self(Rc::new(Context { device, _instance: instance, library, physical, queue, family, queue_flags, image_cube_array, independent_blend, sampler_anisotropy, state: Cell::new(DeviceState::Active) }))
+    pub(super) fn from_parts(library: Library, instance: RawHandle, device: RawHandle, physical: Handle, queue: Handle, family: u32, graphics_options: (u32, bool, bool, bool, [bool; 3])) -> Self {
+        let (queue_flags, image_cube_array, independent_blend, sampler_anisotropy, compressed_textures) = graphics_options;
+        Self(Rc::new(Context { device, _instance: instance, library, physical, queue, family, queue_flags, image_cube_array, independent_blend, sampler_anisotropy, compressed_textures, state: Cell::new(DeviceState::Active) }))
     }
 
     pub(crate) fn open(choice: crate::native_device::AdapterChoice) -> Result<Self, GpuError> {
@@ -401,6 +402,14 @@ impl PersistentDevice {
     pub(crate) fn create_shaped_image(&self, descriptor: crate::image::ImageDescriptor) -> Result<Rc<ShapedImage>, GpuError> {
         self.0.active()?;
         descriptor.validate_native_baseline()?;
+        if descriptor.format().compressed() {
+            let family = match descriptor.format() {
+                crate::image::ImageFormat::Etc2Rgb8Unorm | crate::image::ImageFormat::Etc2Rgb8Srgb | crate::image::ImageFormat::Etc2Rgba8Unorm | crate::image::ImageFormat::Etc2Rgba8Srgb | crate::image::ImageFormat::EacR11Unorm | crate::image::ImageFormat::EacRg11Unorm => 0,
+                crate::image::ImageFormat::Astc4x4Unorm | crate::image::ImageFormat::Astc4x4Srgb | crate::image::ImageFormat::Astc6x6Unorm | crate::image::ImageFormat::Astc6x6Srgb | crate::image::ImageFormat::Astc8x8Unorm | crate::image::ImageFormat::Astc8x8Srgb => 1,
+                _ => 2,
+            };
+            if !self.0.compressed_textures[family] { return Err(GpuError::NotImplemented(crate::Backend::Vulkan)); }
+        }
         let layouts = (0..descriptor.subresource_count()?).map(|_| Cell::new(UNDEFINED)).collect();
         let allocation = offscreen::allocate_shaped_image(&self.0.library, self.0.physical, self.0.reference(), descriptor)?;
         Ok(Rc::new(ShapedImage { image: Some(allocation.image.into_raw()), memory: Some(allocation.memory.into_raw()),

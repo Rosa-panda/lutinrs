@@ -765,7 +765,7 @@ impl NativeDevice {
         use crate::image::ImageUsage;
         self.require_backend(image.backend)?;
         let descriptor = image.descriptor;
-        if descriptor.mips() < 2 || !descriptor.usage().contains(ImageUsage::SAMPLED | ImageUsage::COPY_SOURCE | ImageUsage::COPY_DESTINATION)
+        if descriptor.format().compressed() || descriptor.mips() < 2 || !descriptor.usage().contains(ImageUsage::SAMPLED | ImageUsage::COPY_SOURCE | ImageUsage::COPY_DESTINATION)
             || [descriptor.extent().width(), descriptor.extent().height(), descriptor.extent().depth()].into_iter().any(|n| n > i32::MAX as u32) {
             return Err(GpuError::InvalidDescriptor("shaped mip generation requires a bounded sampled transfer chain"));
         }
