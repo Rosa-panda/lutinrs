@@ -976,7 +976,12 @@ impl NativeDevice {
     /// Create a reusable color-only pipeline from immutable typed graph stages.
     /// Both native backends support this bounded color-only path.
     pub fn create_graph_pipeline(&self, descriptor: GraphRenderDescriptor<'_>) -> Result<NativeRenderPipeline, GpuError> {
-        self.create_graph_pipeline_inner(descriptor, false)
+        self.create_graph_pipeline_mode(descriptor, crate::api::PolygonMode::Fill)
+    }
+
+    /// Ordinary triangle fill or one-pixel wireframe, feature-gated natively.
+    pub fn create_graph_pipeline_mode(&self, descriptor: GraphRenderDescriptor<'_>, polygon_mode: crate::api::PolygonMode) -> Result<NativeRenderPipeline, GpuError> {
+        self.create_graph_pipeline_inner(descriptor, false, polygon_mode)
     }
 
     pub fn create_depth_graph_pipeline(&self, descriptor: crate::render_plan::GraphDepthDescriptor<'_>) -> Result<NativeRenderPipeline, GpuError> {
@@ -988,11 +993,12 @@ impl NativeDevice {
         self.create_graph_pipeline_inner(GraphRenderDescriptor { vertex: descriptor.vertex, fragment: &fragment,
             vertex_buffers: descriptor.vertex_buffers, color: crate::api::ColorTargetState { format: crate::TextureFormat::Rgba8Unorm, blend: None, write_mask: 0 },
             second_color: None, additional_colors: &[], blend_constant: [0.0; 4], alpha_to_coverage: false, depth: Some(descriptor.depth), depth_bias: descriptor.depth_bias, stencil: descriptor.stencil, samples: 1, preserve_color: false, preserve_depth: descriptor.preserve_depth,
-            topology: descriptor.topology, front_face: descriptor.front_face, cull: descriptor.cull }, true)
+            topology: descriptor.topology, front_face: descriptor.front_face, cull: descriptor.cull }, true, crate::api::PolygonMode::Fill)
     }
 
-    fn create_graph_pipeline_inner(&self, descriptor: GraphRenderDescriptor<'_>, depth_only: bool) -> Result<NativeRenderPipeline, GpuError> {
+    fn create_graph_pipeline_inner(&self, descriptor: GraphRenderDescriptor<'_>, depth_only: bool, polygon_mode: crate::api::PolygonMode) -> Result<NativeRenderPipeline, GpuError> {
         let mut plan = descriptor.validate()?;
+        plan.set_polygon_mode(polygon_mode)?;
         if depth_only { plan.mark_depth_only(); }
         let plan = Rc::new(plan);
         #[cfg(any(target_os = "macos", target_os = "ios"))]

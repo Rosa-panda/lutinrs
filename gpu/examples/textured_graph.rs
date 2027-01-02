@@ -1,6 +1,6 @@
 //! Local consumer: typed matrix uniform, sampled 2D texture and sampler.
 use lutinrs_gpu::{Backend, BufferDescriptor, BufferUsage, Extent2d, TextureDescriptor, TextureFormat, TextureUsage};
-use lutinrs_gpu::api::{AddressMode, BorderColor, ColorTargetState, CullMode, DrawRange, FilterMode, FrontFace, PrimitiveTopology, SamplerDescriptor, Scissor, TextureAspect, TextureViewDescriptor, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode};
+use lutinrs_gpu::api::{AddressMode, BorderColor, ColorTargetState, PolygonMode, CullMode, DrawRange, FilterMode, FrontFace, PrimitiveTopology, SamplerDescriptor, Scissor, TextureAspect, TextureViewDescriptor, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode};
 use lutinrs_gpu::native_device::{DrawRequest, DrawSpan, GraphBinding, GraphBindingResource, NativeDevice, VertexBufferBinding};
 use lutinrs_gpu::render_plan::GraphRenderDescriptor;
 use lutinrs_gpu::shader::{Float, Float2, Float4, Graph, Interpolation};
@@ -58,11 +58,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ];
     if palette { attributes.push(VertexAttribute { location: 2, offset: 24, format: VertexFormat::Uint32 }); }
     let layouts = [VertexBufferLayout { stride: if palette { 28 } else { 24 }, step: VertexStepMode::Vertex, attributes: &attributes }];
-    let pipeline = device.create_graph_pipeline(GraphRenderDescriptor {
+    let wireframe = std::env::args().any(|arg| arg == "--wireframe");
+    let pipeline = device.create_graph_pipeline_mode(GraphRenderDescriptor {
         vertex: &vertex, fragment: &fragment, vertex_buffers: &layouts,
         color: ColorTargetState { format: TextureFormat::Rgba8Unorm, blend: None, write_mask: 0xf }, second_color: None, additional_colors: &[], blend_constant: [0.0; 4], alpha_to_coverage: false,
         depth: None, depth_bias: None, stencil: None, samples: 1, preserve_color: false, preserve_depth: false, topology: PrimitiveTopology::TriangleList, front_face: FrontFace::CounterClockwise, cull: CullMode::None,
-    })?;
+    }, if wireframe { PolygonMode::Line } else { PolygonMode::Fill })?;
     let values = [-0.75f32, -0.75, 0.0, 1.0, 0.0, 0.0,
         0.75, -0.75, 0.0, 1.0, 1.0, 0.0, 0.0, 0.75, 0.0, 1.0, 0.5, 1.0];
     let mut bytes = Vec::new();
@@ -142,7 +143,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else { device.draw_graph(&pipeline, &target, 0, draw, [0.0, 0.0, 0.0, 1.0])?; }
     let mut pixels = vec![0; 256];
     device.read_texture(&target, 0, &mut pixels)?;
-    if border {
+    if wireframe {
+        let drawn = pixels.as_chunks::<4>().0.iter().filter(|pixel| pixel[..3] != [0; 3]).count();
+        assert!((1..64).contains(&drawn));
+    } else if border {
         assert_eq!(pixels.as_chunks::<4>().0.iter().filter(|pixel| **pixel == [255; 4]).count(), 18);
     } else if srgb_view {
         let decoded = pixels.as_chunks::<4>().0.iter().filter(|pixel| pixel[3] == 255 && (54..=56).contains(&pixel[0]) && pixel[0] == pixel[1] && pixel[1] == pixel[2]).count();

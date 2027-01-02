@@ -298,6 +298,9 @@ pub struct BindGroupEntry<'a, B, T, S> { pub binding: u32, pub resource: Binding
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrimitiveTopology { PointList, LineList, LineStrip, TriangleList, TriangleStrip }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PolygonMode { #[default] Fill, Line }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrontFace { Clockwise, CounterClockwise }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

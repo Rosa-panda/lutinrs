@@ -64,7 +64,9 @@ struct PhysicalDeviceFeatures {
     preceding: [u32; 2],
     image_cube_array: u32,
     independent_blend: u32,
-    between: [u32; 15],
+    before_fill_mode: [u32; 9],
+    fill_mode_non_solid: u32,
+    after_fill_mode: [u32; 5],
     sampler_anisotropy: u32,
     compression_etc2: u32,
     compression_astc: u32,
@@ -72,7 +74,7 @@ struct PhysicalDeviceFeatures {
     remaining: [u32; 32],
 }
 impl PhysicalDeviceFeatures {
-    const fn empty() -> Self { Self { preceding: [0; 2], image_cube_array: 0, independent_blend: 0, between: [0; 15], sampler_anisotropy: 0, compression_etc2: 0, compression_astc: 0, compression_bc: 0, remaining: [0; 32] } }
+    const fn empty() -> Self { Self { preceding: [0; 2], image_cube_array: 0, independent_blend: 0, before_fill_mode: [0; 9], fill_mode_non_solid: 0, after_fill_mode: [0; 5], sampler_anisotropy: 0, compression_etc2: 0, compression_astc: 0, compression_bc: 0, remaining: [0; 32] } }
 }
 
 #[repr(C)]
@@ -249,6 +251,7 @@ pub(super) fn probe(operation: Operation<'_>) -> Result<GraphicsDeviceInfo, GpuE
             unsafe { features(physical, &mut supported) };
             enabled.image_cube_array = u32::from(supported.image_cube_array != 0);
             enabled.independent_blend = u32::from(supported.independent_blend != 0);
+            enabled.fill_mode_non_solid = u32::from(supported.fill_mode_non_solid != 0);
             enabled.sampler_anisotropy = u32::from(supported.sampler_anisotropy != 0);
             enabled.compression_etc2 = u32::from(supported.compression_etc2 != 0);
             enabled.compression_astc = u32::from(supported.compression_astc != 0);
@@ -278,7 +281,7 @@ pub(super) fn probe(operation: Operation<'_>) -> Result<GraphicsDeviceInfo, GpuE
                 let device = device.into_raw();
                 let instance = instance.into_raw();
                 *output = Some(persistent::PersistentDevice::from_parts(library, instance, device, physical, queue, family,
-                    (properties[family as usize].queue_flags, enabled.image_cube_array != 0, enabled.independent_blend != 0, enabled.sampler_anisotropy != 0, [enabled.compression_etc2 != 0, enabled.compression_astc != 0, enabled.compression_bc != 0])));
+                    (properties[family as usize].queue_flags, enabled.image_cube_array != 0, enabled.independent_blend != 0, enabled.fill_mode_non_solid != 0, enabled.sampler_anisotropy != 0, [enabled.compression_etc2 != 0, enabled.compression_astc != 0, enabled.compression_bc != 0])));
                 return Ok(GraphicsDeviceInfo { backend: Backend::Vulkan, graphics_queue_family: Some(family) });
             }
         };

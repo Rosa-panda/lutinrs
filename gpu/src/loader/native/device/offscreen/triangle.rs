@@ -399,7 +399,7 @@ pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
     if plan.stencil().is_some() { dynamic_states.push(8); } // stencil reference
     let dynamic = DynamicState { s_type: 27, next: ptr::null(), flags: 0, count: dynamic_states.len() as u32, states: dynamic_states.as_ptr() };
     let raster = RasterState {
-        s_type: 23, next: ptr::null(), flags: 0, depth_clamp: 0, discard: 0, polygon_mode: 0,
+        s_type: 23, next: ptr::null(), flags: 0, depth_clamp: 0, discard: 0, polygon_mode: if plan.polygon_mode() == crate::api::PolygonMode::Line { 1 } else { 0 },
         cull_mode: match plan.cull_mode() { CullMode::None => 0, CullMode::Front => 1, CullMode::Back => 2 },
         front_face: if plan.front_face() == FrontFace::Clockwise { 1 } else { 0 },
         depth_bias: u32::from(plan.depth_bias().is_some()), bias_constant: plan.depth_bias().map_or(0.0, |b| b.constant),

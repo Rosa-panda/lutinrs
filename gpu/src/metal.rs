@@ -1095,6 +1095,9 @@ mod native {
             plan: &crate::render_plan::RenderPlan) -> Result<Rc<PersistentGraphPipeline>, GpuError> {
             use crate::api::{VertexFormat, VertexStepMode, BlendFactor, BlendOperation};
             self.active()?;
+            if plan.polygon_mode() == crate::api::PolygonMode::Line && !metal_supports_family(self.0.device.ptr(), 1002) && !metal_supports_family(self.0.device.ptr(), 2002) {
+                return Err(GpuError::NotImplemented(Backend::Metal));
+            }
             if plan.depth().is_some_and(|depth| depth.format == TextureFormat::Depth24Stencil8) && !metal_supports_depth24_stencil8(self.0.device.ptr()) {
                 return Err(GpuError::NotImplemented(Backend::Metal));
             }
@@ -1360,6 +1363,7 @@ mod native {
                 width: draw.scissor.extent.width() as usize, height: draw.scissor.extent.height() as usize };
             send!(encoder.as_ptr(), c"setViewport:", (), NativeViewport => viewport);
             send!(encoder.as_ptr(), c"setScissorRect:", (), NativeRect => rect);
+            if plan.polygon_mode() == crate::api::PolygonMode::Line { send!(encoder.as_ptr(), c"setTriangleFillMode:", (), usize => 1); }
             send!(encoder.as_ptr(), c"setCullMode:", (), usize => match plan.cull_mode() { CullMode::None => 0, CullMode::Front => 1, CullMode::Back => 2 });
             send!(encoder.as_ptr(), c"setFrontFacingWinding:", (), usize => if plan.front_face() == FrontFace::Clockwise { 0 } else { 1 });
             if let Some(bias) = plan.depth_bias() {

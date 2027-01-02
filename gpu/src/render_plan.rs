@@ -72,6 +72,7 @@ pub struct RenderPlan {
     preserve_depth: bool,
     depth_only: bool,
     pub(crate) topology: PrimitiveTopology,
+    polygon_mode: crate::api::PolygonMode,
     pub(crate) front_face: FrontFace,
     pub(crate) cull: CullMode,
     pub(crate) bindings: Vec<RenderBindingPlan>,
@@ -162,7 +163,7 @@ impl GraphRenderDescriptor<'_> {
                 return Err(invalid("vertex layout does not provide required typed graph input"));
             }
         }
-        Ok(RenderPlan { vertex_buffers: layouts, color: self.color, second_color: self.second_color, additional_colors: self.additional_colors.to_vec(), blend_constant: self.blend_constant, alpha_to_coverage: self.alpha_to_coverage, depth: self.depth, depth_bias: self.depth_bias, stencil: self.stencil, samples: self.samples, preserve_color: self.preserve_color, preserve_depth: self.preserve_depth, depth_only: false, topology: self.topology,
+        Ok(RenderPlan { vertex_buffers: layouts, color: self.color, second_color: self.second_color, additional_colors: self.additional_colors.to_vec(), blend_constant: self.blend_constant, alpha_to_coverage: self.alpha_to_coverage, depth: self.depth, depth_bias: self.depth_bias, stencil: self.stencil, samples: self.samples, preserve_color: self.preserve_color, preserve_depth: self.preserve_depth, depth_only: false, topology: self.topology, polygon_mode: crate::api::PolygonMode::Fill,
             front_face: self.front_face, cull: self.cull, bindings: bindings.into_values().collect() })
     }
 }
@@ -184,6 +185,14 @@ impl RenderPlan {
     pub const fn is_depth_only(&self) -> bool { self.depth_only }
     pub(crate) fn mark_depth_only(&mut self) { self.depth_only = true; }
     pub const fn topology(&self) -> PrimitiveTopology { self.topology }
+    pub const fn polygon_mode(&self) -> crate::api::PolygonMode { self.polygon_mode }
+    pub(crate) fn set_polygon_mode(&mut self, mode: crate::api::PolygonMode) -> Result<(), GpuError> {
+        if mode == crate::api::PolygonMode::Line && !matches!(self.topology, PrimitiveTopology::TriangleList | PrimitiveTopology::TriangleStrip) {
+            return Err(invalid("wireframe polygon mode requires triangle topology"));
+        }
+        self.polygon_mode = mode;
+        Ok(())
+    }
     pub const fn front_face(&self) -> FrontFace { self.front_face }
     pub const fn cull_mode(&self) -> CullMode { self.cull }
     pub fn bindings(&self) -> &[RenderBindingPlan] { &self.bindings }
