@@ -215,7 +215,7 @@ pub(crate) struct PersistentTexture {
     descriptor: TextureDescriptor,
     layouts: Cell<[i32; 32]>,
     color_framebuffer: RefCell<Option<Rc<CachedColorFramebuffer>>>,
-    storage_view: RefCell<Option<Rc<PersistentResource>>>,
+    storage_view: RefCell<std::collections::BTreeMap<u32,Rc<PersistentResource>>>,
     context: Rc<Context>,
 }
 
@@ -224,7 +224,7 @@ impl Drop for PersistentTexture {
         // Cached view has no parent Rc to avoid a cycle. Retire the framebuffer
         // and its view before releasing this image and allocation.
         drop(self.color_framebuffer.get_mut().take());
-        drop(self.storage_view.get_mut().take());
+        self.storage_view.get_mut().clear();
         let device = self.context.device.as_ptr();
         if let Some(image) = self.image.take() {
             // SAFETY: unique owner, no pending native command, live context.
@@ -606,7 +606,7 @@ impl PersistentDevice {
         let memory = allocation.memory.into_raw();
         Ok(Rc::new(PersistentTexture { image: Some(image), memory: Some(memory),
             #[cfg(any(target_os = "windows", target_os = "android"))] presentation: None, descriptor,
-            layouts: Cell::new([0; 32]), color_framebuffer: RefCell::new(None), storage_view: RefCell::new(None), context: Rc::clone(&self.0) }))
+            layouts: Cell::new([0; 32]), color_framebuffer: RefCell::new(None), storage_view: RefCell::new(std::collections::BTreeMap::new()), context: Rc::clone(&self.0) }))
     }
 
     pub(crate) fn create_view(&self, texture: &Rc<PersistentTexture>, source: TextureDescriptor, view: TextureViewDescriptor) -> Result<Rc<PersistentResource>, GpuError> {
@@ -1757,18 +1757,18 @@ impl PersistentDevice {
 
     /// The fixed RGBA8 storage view belongs to its texture. It has no parent Rc
     /// (which would form a cycle) and is retired before that native image.
-    fn cached_storage_view(&self, texture: &Rc<PersistentTexture>) -> Result<Rc<PersistentResource>, GpuError> {
+    fn cached_storage_view(&self, texture: &Rc<PersistentTexture>,mip:u32) -> Result<Rc<PersistentResource>, GpuError> {
         self.texture_owner(texture)?;
         if !texture.descriptor.format().supports_graph_storage()
-            || texture.descriptor.samples() != 1 || texture.descriptor.mip_levels() != 1
+            || texture.descriptor.samples() != 1 || mip>=texture.descriptor.mip_levels()
             || !texture.descriptor.usage().contains(crate::TextureUsage::STORAGE) {
-            return Err(GpuError::InvalidDescriptor("storage compute requires owned single-mip graph storage texture"));
+            return Err(GpuError::InvalidDescriptor("storage compute requires owned graph storage texture and valid mip"));
         }
-        if let Some(view) = texture.storage_view.borrow().as_ref() { return Ok(Rc::clone(view)); }
-        let mut view = self.create_view(texture, texture.descriptor, TextureViewDescriptor { base_mip: 0, mip_count: 1, aspect: TextureAspect::Color })?;
+        if let Some(view) = texture.storage_view.borrow().get(&mip) { return Ok(Rc::clone(view)); }
+        let mut view = self.create_view(texture, texture.descriptor, TextureViewDescriptor { base_mip:mip, mip_count:1, aspect:TextureAspect::Color })?;
         let owner = Rc::get_mut(&mut view).ok_or(GpuError::InvalidDescriptor("fresh storage view was shared"))?;
         drop(owner._parent.take());
-        *texture.storage_view.borrow_mut() = Some(Rc::clone(&view));
+        texture.storage_view.borrow_mut().insert(mip,Rc::clone(&view));
         Ok(view)
     }
 
@@ -1791,12 +1791,14 @@ impl PersistentDevice {
         Ok(descriptors)
     }
 
-    pub(crate) fn dispatch_image_compute(&self, pipeline: &Rc<PersistentComputePipeline>, source: &Rc<PersistentTexture>,
-        second: Option<&Rc<PersistentTexture>>, destination: &Rc<PersistentTexture>, groups: [u32; 3]) -> Result<(), GpuError> {
+    pub(crate) fn dispatch_image_compute(&self, pipeline: &Rc<PersistentComputePipeline>, source: (&Rc<PersistentTexture>,u32),
+        second: Option<(&Rc<PersistentTexture>,u32)>, destination: (&Rc<PersistentTexture>,u32), groups: [u32; 3]) -> Result<(), GpuError> {
+        let (source,source_mip)=source;let (destination,destination_mip)=destination;
         self.texture_owner(source)?; self.texture_owner(destination)?;
-        if let Some(second) = second { self.texture_owner(second)?; }
+        let source_index=source.mip_index(source_mip)?;
+        if let Some((second,level)) = second { self.texture_owner(second)?; second.mip_index(level)?; }
         if !Rc::ptr_eq(&pipeline.context, &self.0) || pipeline.image_format != Some([source.descriptor.format(),destination.descriptor.format()]) || pipeline.source_count != 1 + u8::from(second.is_some()) || Rc::ptr_eq(source, destination)
-            || second.is_some_and(|texture| texture.descriptor.format() != source.descriptor.format()) || source.layouts.get()[0] == UNDEFINED || second.is_some_and(|second| Rc::ptr_eq(second, source) || Rc::ptr_eq(second, destination) || second.layouts.get()[0] == UNDEFINED) {
+            || second.is_some_and(|(texture,_)| texture.descriptor.format() != source.descriptor.format()) || source.layouts.get()[source_index] == UNDEFINED || second.is_some_and(|(second,level)| Rc::ptr_eq(second, source) || Rc::ptr_eq(second, destination) || second.layouts.get()[level as usize] == UNDEFINED) {
             return Err(GpuError::InvalidDescriptor("image compute pipeline/owner/initialized distinct source required"));
         }
         let library = &self.0.library;
@@ -1807,23 +1809,23 @@ impl PersistentDevice {
             unsafe { get_format(self.0.physical,offscreen::native_format(format),&mut properties) };
             if properties.optimal & 2 == 0 { return Err(GpuError::NotImplemented(crate::Backend::Vulkan)); }
         }
-        let source_view = self.cached_storage_view(source)?;
-        let destination_view = self.cached_storage_view(destination)?;
-        let second_view = second.map(|texture| self.cached_storage_view(texture)).transpose()?;
+        let source_view = self.cached_storage_view(source,source_mip)?;
+        let destination_view = self.cached_storage_view(destination,destination_mip)?;
+        let second_view = second.map(|(texture,level)| self.cached_storage_view(texture,level)).transpose()?;
         let descriptors = self.cached_compute_image_descriptors(pipeline, &source_view, second_view.as_ref(), &destination_view)?;
         let bind_pipeline = direct_command!(library, c"vkCmdBindPipeline", "vkCmdBindPipeline", BindPipeline);
         let bind_sets = direct_command!(library, c"vkCmdBindDescriptorSets", "vkCmdBindDescriptorSets", BindDescriptorSets);
         let dispatch = direct_command!(library, c"vkCmdDispatch", "vkCmdDispatch", Dispatch);
         let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
         let pipeline_handle = pipeline.pipeline.handle()?; let layout = pipeline.layout.handle()?;
-        let (src_index, src_stage, mut src_barrier) = source.transition(0, GENERAL)?;
-        let (dst_index, dst_stage, mut dst_barrier) = destination.transition(0, GENERAL)?;
+        let (src_index, src_stage, mut src_barrier) = source.transition(source_mip,GENERAL)?;
+        let (dst_index, dst_stage, mut dst_barrier) = destination.transition(destination_mip,GENERAL)?;
         src_barrier.dst_access = 0x20; dst_barrier.dst_access = 0x40;
-        let second_transition = second.map(|texture| texture.transition(0, GENERAL).map(|(index, stage, mut barrier)| {
+        let second_transition = second.map(|(texture,level)| texture.transition(level,GENERAL).map(|(index, stage, mut barrier)| {
             barrier.dst_access = 0x20; (index, stage, barrier)
         })).transpose()?;
         let session = CommandSession::begin(&self.0)?;
-        // SAFETY: owned distinct RGBA8 images, initialized source, matching views,
+        // SAFETY: owned distinct typed image mip views, initialized source, matching views,
         // fixed 8x8 kernel guards both native sizes, and tracked layout transitions.
         unsafe {
             barrier(session.command, src_stage, COMPUTE_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (&src_barrier as *const ImageBarrier).cast());
@@ -1838,14 +1840,14 @@ impl PersistentDevice {
         let completed = session.finish(&self.0, || {
             std::mem::forget(Rc::clone(source)); std::mem::forget(Rc::clone(destination));
             std::mem::forget(Rc::clone(&source_view)); std::mem::forget(Rc::clone(&destination_view));
-            if let Some(second) = second { std::mem::forget(Rc::clone(second)); }
+            if let Some((second,_)) = second { std::mem::forget(Rc::clone(second)); }
             if let Some(view) = &second_view { std::mem::forget(Rc::clone(view)); }
             std::mem::forget(Rc::clone(&descriptors.pool)); std::mem::forget(Rc::clone(pipeline));
             std::mem::forget(Rc::clone(&self.0));
         });
         source.set_layout(src_index, if completed.is_ok() { GENERAL } else { UNKNOWN });
         destination.set_layout(dst_index, if completed.is_ok() { GENERAL } else { UNKNOWN });
-        if let (Some(second), Some((index, _, _))) = (second, second_transition) { second.set_layout(index, if completed.is_ok() { GENERAL } else { UNKNOWN }); }
+        if let (Some((second,_)), Some((index, _, _))) = (second, second_transition) { second.set_layout(index, if completed.is_ok() { GENERAL } else { UNKNOWN }); }
         completed
     }
 

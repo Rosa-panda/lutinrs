@@ -731,9 +731,9 @@ impl NativeDevice {
     }
 
     /// Transform every pixel through the bounded typed storage-image shader.
-    /// All textures must be distinct owned single-mip storage resources matching their declared source/destination format.
+    /// All textures must be distinct owned storage resources with matching declared formats; this entry selects base mip.
     pub fn dispatch_image_compute_pipeline(&self, pipeline: &NativeImageComputePipeline, source: &NativeTexture, destination: &NativeTexture) -> Result<(), GpuError> {
-        self.dispatch_image_compute_inner(pipeline, source, None, destination)
+        self.dispatch_image_compute_inner(pipeline, (source,0), None, (destination,0))
     }
 
     pub fn dispatch_image_compute_zip(&self, shader: &crate::shader::ComputeImageMapShader, sources: [&NativeTexture; 2], destination: &NativeTexture) -> Result<(), GpuError> {
@@ -742,29 +742,39 @@ impl NativeDevice {
     }
 
     pub fn dispatch_image_compute_pipeline_zip(&self, pipeline: &NativeImageComputePipeline, sources: [&NativeTexture; 2], destination: &NativeTexture) -> Result<(), GpuError> {
-        self.dispatch_image_compute_inner(pipeline, sources[0], Some(sources[1]), destination)
+        self.dispatch_image_compute_inner(pipeline, (sources[0],0), Some((sources[1],0)), (destination,0))
     }
 
-    fn dispatch_image_compute_inner(&self, pipeline: &NativeImageComputePipeline, source: &NativeTexture, second: Option<&NativeTexture>, destination: &NativeTexture) -> Result<(), GpuError> {
+    /// Same-coordinate storage map over explicitly selected mip levels of owned textures.
+    pub fn dispatch_image_compute_pipeline_level(&self,pipeline:&NativeImageComputePipeline,source:(&NativeTexture,u32),destination:(&NativeTexture,u32)) -> Result<(),GpuError> {
+        self.dispatch_image_compute_inner(pipeline,source,None,destination)
+    }
+
+    pub fn dispatch_image_compute_pipeline_zip_levels(&self,pipeline:&NativeImageComputePipeline,sources:[(&NativeTexture,u32);2],destination:(&NativeTexture,u32)) -> Result<(),GpuError> {
+        self.dispatch_image_compute_inner(pipeline,sources[0],Some(sources[1]),destination)
+    }
+
+    fn dispatch_image_compute_inner(&self,pipeline:&NativeImageComputePipeline,source:(&NativeTexture,u32),second:Option<(&NativeTexture,u32)>,destination:(&NativeTexture,u32)) -> Result<(),GpuError> {
+        let (source,source_mip)=source; let (destination,destination_mip)=destination;
         self.require_backend(pipeline.backend)?; self.require_backend(source.backend)?; self.require_backend(destination.backend)?;
-        if pipeline.shader.source_count() != 1 + u8::from(second.is_some()) || same_native_texture(source, destination) || source.descriptor.extent() != destination.descriptor.extent()
-            || second.is_some_and(|second| same_native_texture(source, second) || same_native_texture(second, destination) || second.descriptor.extent() != source.descriptor.extent()) {
-            return Err(GpuError::InvalidDescriptor("image map requires distinct textures of matching extent"));
+        if pipeline.shader.source_count()!=1+u8::from(second.is_some()) || same_native_texture(source,destination) || second.is_some_and(|(texture,_)| same_native_texture(source,texture)||same_native_texture(texture,destination)) {
+            return Err(GpuError::InvalidDescriptor("image map requires distinct owned textures"));
         }
-        for (texture,expected) in [(source,pipeline.shader.source_format()),(destination,pipeline.shader.format())].into_iter().chain(second.map(|texture| (texture,pipeline.shader.source_format()))) {
+        let extent=source.descriptor.extent().mip(source_mip)?;
+        for (texture,level,expected) in [(source,source_mip,pipeline.shader.source_format()),(destination,destination_mip,pipeline.shader.format())].into_iter().chain(second.map(|(texture,level)|(texture,level,pipeline.shader.source_format()))) {
             self.require_backend(texture.backend)?;
-            let descriptor = texture.descriptor;
-            if descriptor.format() != expected || descriptor.samples() != 1 || descriptor.mip_levels() != 1 || !descriptor.usage().contains(TextureUsage::STORAGE) {
-                return Err(GpuError::InvalidDescriptor("image map requires single-mip storage textures of exact source/destination format"));
+            let descriptor=texture.descriptor;
+            if descriptor.format()!=expected || descriptor.samples()!=1 || level>=descriptor.mip_levels() || descriptor.extent().mip(level)?!=extent || !descriptor.usage().contains(TextureUsage::STORAGE) {
+                return Err(GpuError::InvalidDescriptor("image map requires matched mip extents and exact typed storage formats"));
             }
         }
-        let groups = pipeline.shader.dispatch_groups(source.descriptor.extent())?;
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
-        { self.metal.dispatch_image_compute(&pipeline.metal, &source.metal, second.map(|texture| &texture.metal), &destination.metal, [pipeline.shader.source_format(),pipeline.shader.format()], groups) }
-        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-        { self.vulkan.dispatch_image_compute(&pipeline.vulkan, &source.vulkan, second.map(|texture| &texture.vulkan), &destination.vulkan, groups) }
-        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
-        { let _ = groups; Err(GpuError::NotImplemented(self.backend)) }
+        let groups=pipeline.shader.dispatch_groups(extent)?;
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        { self.metal.dispatch_image_compute(&pipeline.metal,(&source.metal,source.descriptor,source_mip),second.map(|(texture,level)|(&texture.metal,texture.descriptor,level)),(&destination.metal,destination.descriptor,destination_mip),[pipeline.shader.source_format(),pipeline.shader.format()],groups) }
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        { self.vulkan.dispatch_image_compute(&pipeline.vulkan,(&source.vulkan,source_mip),second.map(|(texture,level)|(&texture.vulkan,level)),(&destination.vulkan,destination_mip),groups) }
+        #[cfg(not(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows")))]
+        { let _=groups;Err(GpuError::NotImplemented(self.backend)) }
     }
 
     pub fn create_compute_pipeline(&self, shader: &crate::shader::ComputeMapShader) -> Result<NativeComputePipeline, GpuError> {

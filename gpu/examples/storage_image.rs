@@ -6,6 +6,27 @@ use lutinrs_gpu::shader::{Float4, Graph};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let backend = if cfg!(any(target_os = "macos", target_os = "ios")) { Backend::Metal } else { Backend::Vulkan };
     let device = NativeDevice::open(backend)?;
+    if std::env::args().any(|arg| arg == "--mip") {
+        let extent=Extent2d::new(18,14)?;
+        let source=device.create_texture(TextureDescriptor::new(extent,TextureFormat::Rgba8Unorm,2,1,TextureUsage::STORAGE|TextureUsage::COPY_DESTINATION)?)?;
+        let destination=device.create_texture(TextureDescriptor::new(extent,TextureFormat::Rgba8Unorm,2,1,TextureUsage::STORAGE|TextureUsage::COPY_DESTINATION|TextureUsage::COPY_SOURCE)?)?;
+        let pixels=[64u8,128,255,255].repeat(63);
+        let base=[19u8,23,29,255].repeat(18*14);
+        device.upload_texture(&source,1,&pixels)?;
+        device.upload_texture(&destination,0,&base)?;
+        let mut graph=Graph::new()?;
+        let input=graph.input::<Float4>(0)?;
+        let pipeline=device.create_image_compute_pipeline(&graph.compute_image_map(input)?)?;
+        device.dispatch_image_compute_pipeline_level(&pipeline,(&source,1),(&destination,1))?;
+        let mut output=vec![0;pixels.len()];
+        device.read_texture(&destination,1,&mut output)?;
+        assert_eq!(output,pixels);
+        let mut base_output=vec![0;base.len()];
+        device.read_texture(&destination,0,&mut base_output)?;
+        assert_eq!(base_output,base);
+        println!("{backend:?}: selected mip storage map preserved other level");
+        return Ok(());
+    }
     if std::env::args().any(|arg| arg == "--hdr") {
         let extent=Extent2d::new(9,7)?;
         let format=TextureFormat::Rgba32Float;
