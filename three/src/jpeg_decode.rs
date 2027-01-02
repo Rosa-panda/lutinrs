@@ -1,7 +1,7 @@
 //! Original bounded baseline JPEG decoder for local texture bytes.
 //! ITU-T T.81 Annex B/F (https://www.w3.org/Graphics/JPEG/itu-t81.pdf),
 //! ITU-T T.871/JFIF 1.02, and glTF 2.0 texture encoding conventions.
-//! Single baseline sequential Huffman scan, 8-bit grayscale or YCbCr.
+//! Baseline sequential Huffman scans, 8-bit grayscale or YCbCr.
 //! No progressive, arithmetic, lossless, CMYK, orientation or ICC transforms.
 use crate::{PixelFormat,TexelData,TextureError,TextureImage};
 const MAX_PIXELS:usize=4_194_304;
@@ -81,7 +81,7 @@ impl Entropy<'_>{
 #[derive(Clone)]
 struct Component{
     id:u8,h:usize,v:usize,quant:usize,predictor:i32,
-    stride:usize,width:usize,height:usize,data:Vec<u8>,
+    stride:usize,width:usize,height:usize,data:Vec<u8>,scanned:bool,
 }
 struct Frame{width:usize,height:usize,components:Vec<Component>,hmax:usize,vmax:usize}
 impl Frame{
@@ -97,7 +97,7 @@ impl Frame{
             let h=(f[1]>>4)as usize;let v=(f[1]&15)as usize;let quant=f[2]as usize;
             if h==0||v==0||h>4||v>4||quant>=4||components.iter().any(|c:&Component|c.id==f[0]){return Err(E::InvalidData);}
             hmax=hmax.max(h);vmax=vmax.max(v);blocks+=h*v;
-            components.push(Component{id:f[0],h,v,quant,predictor:0,stride:0,width:0,height:0,data:Vec::new()});
+            components.push(Component{id:f[0],h,v,quant,predictor:0,stride:0,width:0,height:0,data:Vec::new(),scanned:false});
         }
         if blocks>10||count==1&&(hmax!=1||vmax!=1)||components.iter().any(|c|hmax%c.h!=0||vmax%c.v!=0){return Err(E::UnsupportedFeature("JPEG sampling factors"));}
         Ok(Self{width,height,components,hmax,vmax})
@@ -181,17 +181,22 @@ fn block(bits:&mut Entropy<'_>,dc:&Huffman,ac:&Huffman,quant:&[u16;64],predictor
 fn scan(frame:&mut Frame,header:&[u8],bits:&mut Entropy<'_>,quant:&[Option<[u16;64]>;4],dc:&[Option<Huffman>;4],ac:&[Option<Huffman>;4],restart:usize)->Result<(),E>{
     if header.is_empty(){return Err(E::InvalidData);}
     let n=header[0]as usize;
-    if n!=frame.components.len(){return Err(E::UnsupportedFeature("JPEG multiscan baseline"));}
+    if n==0||n>frame.components.len(){return Err(E::InvalidData);}
     if header.len()!=1+2*n+3||header[1+2*n..]!=[0,63,0]{return Err(E::UnsupportedFeature("JPEG scan mode"));}
     let mut selectors=Vec::with_capacity(n);
     for s in header[1..1+2*n].chunks_exact(2){
         let index=frame.components.iter().position(|c|c.id==s[0]).ok_or(E::InvalidData)?;
-        if selectors.iter().any(|&(i,_,_)|i==index){return Err(E::InvalidData);}
+        if frame.components[index].scanned||selectors.iter().any(|&(i,_,_)|i==index){return Err(E::InvalidData);}
         let td=(s[1]>>4)as usize;let ta=(s[1]&15)as usize;
         if td>=4||ta>=4||dc[td].is_none()||ac[ta].is_none()||quant[frame.components[index].quant].is_none(){return Err(E::InvalidData);}
         selectors.push((index,td,ta));
     }
-    let(cols,rows)=frame.allocate()?;let basis=basis();let mut sequence=0u8;let mut mcu=0usize;
+    if frame.components[0].data.is_empty(){frame.allocate()?;}
+    let (cols,rows)=if n==1{
+        let c=&frame.components[selectors[0].0];(c.width.div_ceil(8),c.height.div_ceil(8))
+    }else{(frame.width.div_ceil(frame.hmax*8),frame.height.div_ceil(frame.vmax*8))};
+    let basis=basis();let mut sequence=0u8;let mut mcu=0usize;
+    for &(i,_,_) in &selectors{frame.components[i].predictor=0;}
     for row in 0..rows{for col in 0..cols{
         if restart!=0&&mcu!=0&&mcu%restart==0{
             bits.expect_marker(0xd0+sequence)?;sequence=(sequence+1)%8;
@@ -200,14 +205,16 @@ fn scan(frame:&mut Frame,header:&[u8],bits:&mut Entropy<'_>,quant:&[Option<[u16;
         for &(index,td,ta) in &selectors{
             let c=&mut frame.components[index];
             let q=quant[c.quant].as_ref().ok_or(E::InvalidData)?;let d=dc[td].as_ref().ok_or(E::InvalidData)?;let a=ac[ta].as_ref().ok_or(E::InvalidData)?;
-            for by in 0..c.v{for bx in 0..c.h{
+            let (bh,bv)=if n==1{(1,1)}else{(c.h,c.v)};
+            for by in 0..bv{for bx in 0..bh{
                 let out=block(bits,d,a,q,&mut c.predictor,&basis)?;
-                let y=(row*c.v+by)*8;let x=(col*c.h+bx)*8;
+                let y=(row*bv+by)*8;let x=(col*bh+bx)*8;
                 for i in 0..8{let start=(y+i)*c.stride+x;c.data[start..start+8].copy_from_slice(&out[i*8..i*8+8]);}
             }}
         }
         mcu+=1;
     }}
+    for &(i,_,_) in &selectors{frame.components[i].scanned=true;}
     Ok(())
 }
 /// Decode one bounded local baseline JPEG into opaque-alpha RGBA8.
@@ -219,9 +226,15 @@ pub fn decode_jpeg_texture(bytes:&[u8])->Result<TextureImage,TextureError>{
     let mut at=2;let mut frame=None;let mut quant:[Option<[u16;64]>;4]=[None;4];
     let mut dc:[Option<Huffman>;4]=std::array::from_fn(|_|None);let mut ac:[Option<Huffman>;4]=std::array::from_fn(|_|None);
     let mut restart=0;let mut jfif=false;let mut adobe=None;
+    let mut already_read_marker=None;
     loop{
-        let kind=marker(bytes,&mut at)?;
-        if kind==0xd9||kind==0xd8||(0xd0..=0xd7).contains(&kind)||kind==0x01{return Err(E::InvalidData);}
+        let kind=if let Some(v)=already_read_marker.take(){v}else{marker(bytes,&mut at)?};
+        if kind==0xd9{
+            let frame=frame.ok_or(E::InvalidData)?;
+            if at!=bytes.len()||frame.components.iter().any(|c|!c.scanned){return Err(E::InvalidData);}
+            return frame.output(adobe,jfif);
+        }
+        if kind==0xd8||(0xd0..=0xd7).contains(&kind)||kind==0x01{return Err(E::InvalidData);}
         let data=segment(bytes,&mut at)?;
         match kind{
             0xc0=>{if frame.is_some(){return Err(E::InvalidData);}frame=Some(Frame::parse(data)?);}
@@ -250,14 +263,11 @@ pub fn decode_jpeg_texture(bytes:&[u8])->Result<TextureImage,TextureError>{
             0xee=>{if data.starts_with(b"Adobe"){if data.len()<12{return Err(E::InvalidData);}let transform=data[11];if adobe.is_some_and(|v|v!=transform){return Err(E::InvalidData);}adobe=Some(transform);}}
             0xe1..=0xed|0xef|0xfe=>{} // Metadata only, no interpretation or external resolution.
             0xda=>{
-                let mut frame=frame.ok_or(E::InvalidData)?;
+                let frame=frame.as_mut().ok_or(E::InvalidData)?;
                 if frame.components.len()==3&&adobe.is_some_and(|v|v!=1){return Err(E::UnsupportedFeature("JPEG color interpretation"));}
-                let mut bits=Entropy{bytes,at,current:0,remaining:0};scan(&mut frame,data,&mut bits,&quant,&dc,&ac,restart)?;
+                let mut bits=Entropy{bytes,at,current:0,remaining:0};scan(frame,data,&mut bits,&quant,&dc,&ac,restart)?;
                 bits.align()?;
-                let end=marker(bytes,&mut bits.at)?;
-                if end!=0xd9{return Err(E::UnsupportedFeature("JPEG additional scan or marker after scan"));}
-                if bits.at!=bytes.len(){return Err(E::InvalidData);}
-                return frame.output(adobe,jfif);
+                already_read_marker=Some(marker(bytes,&mut bits.at)?);at=bits.at;
             }
             _=>return Err(E::UnsupportedFeature("JPEG marker")),
         }
