@@ -28,7 +28,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sampler_input = fragment.sampler(1)?;
     let tint = fragment.uniform::<Float4>(3)?;
     let tint = fragment.load_uniform(tint)?;
-    let texel = fragment.sample(texture_input, sampler_input, uv)?;
+    let texel = if std::env::args().any(|arg| arg == "--gradient") {
+        let dx = fragment.derivative_x(uv)?; let dy = fragment.derivative_y(uv)?;
+        fragment.sample_grad(texture_input, sampler_input, uv, dx, dy)?
+    } else if std::env::args().any(|arg| arg == "--bias") {
+        let bias = fragment.constant::<Float>(&[0.5])?;
+        fragment.sample_bias(texture_input, sampler_input, uv, bias)?
+    } else { fragment.sample(texture_input, sampler_input, uv)? };
     let output = fragment.mul(texel, tint)?;
     let fragment = fragment.fragment(output)?;
     let mut attributes = vec![

@@ -127,6 +127,8 @@ enum Op {
     Compose4(usize, usize), Compose4Scalars(usize, usize, usize, usize), Xyz(usize), Extract(usize, u8),
     Swizzle(usize, [u8; 4]), Splat(usize), Negate(usize),
     Sample { texture: u8, sampler: u8, uv: usize, lod: Option<usize> },
+    SampleGrad2d { texture: u8, sampler: u8, uv: usize, dx: usize, dy: usize },
+    SampleBias2d { texture: u8, sampler: u8, uv: usize, bias: usize },
     Fetch2d { texture: u8, x: ArrayLayer, y: ArrayLayer, mip: u32 },
     Fetch3 { texture: u8, coordinate: [ArrayLayer; 3], mip: u32 },
     ArraySample { texture: u8, sampler: u8, uv: usize, layer: ArrayLayer, lod: Option<usize> },
@@ -811,11 +813,7 @@ impl Graph {
     }
 
     fn sample_node(&mut self, texture: Texture2d, sampler: Sampler, uv: Expr<Float2>, lod: Option<Expr<Float>>) -> Result<Expr<Float4>, GpuError> {
-        if texture.graph != self.id || sampler.graph != self.id
-            || self.bindings[usize::from(texture.binding)] != Some(BindingKind::ColorTexture2d)
-            || self.bindings[usize::from(sampler.binding)] != Some(BindingKind::Sampler) {
-            return Err(GpuError::InvalidDescriptor("foreign or incompatible texture/sampler binding"));
-        }
+        self.validate_sample2d(texture, sampler)?;
         self.push(Op::Sample { texture: texture.binding, sampler: sampler.binding, uv: self.get(uv)?,
             lod: lod.map(|value| self.get(value)).transpose()? })
     }
@@ -828,6 +826,27 @@ impl Graph {
     /// Explicit level-of-detail color sampling works in vertex and fragment graphs.
     pub fn sample_lod(&mut self, texture: Texture2d, sampler: Sampler, uv: Expr<Float2>, lod: Expr<Float>) -> Result<Expr<Float4>, GpuError> {
         self.sample_node(texture, sampler, uv, Some(lod))
+    }
+
+    /// Fragment-only explicit texture-space gradients (for custom UV transforms/LOD).
+    pub fn sample_grad(&mut self, texture: Texture2d, sampler: Sampler, uv: Expr<Float2>, dx: Expr<Float2>, dy: Expr<Float2>) -> Result<Expr<Float4>, GpuError> {
+        self.validate_sample2d(texture, sampler)?;
+        self.push(Op::SampleGrad2d { texture: texture.binding, sampler: sampler.binding, uv: self.get(uv)?, dx: self.get(dx)?, dy: self.get(dy)? })
+    }
+
+    /// Fragment-only offset to the implicitly selected texture LOD.
+    pub fn sample_bias(&mut self, texture: Texture2d, sampler: Sampler, uv: Expr<Float2>, bias: Expr<Float>) -> Result<Expr<Float4>, GpuError> {
+        self.validate_sample2d(texture, sampler)?;
+        self.push(Op::SampleBias2d { texture: texture.binding, sampler: sampler.binding, uv: self.get(uv)?, bias: self.get(bias)? })
+    }
+
+    fn validate_sample2d(&self, texture: Texture2d, sampler: Sampler) -> Result<(), GpuError> {
+        if texture.graph != self.id || sampler.graph != self.id
+            || self.bindings[usize::from(texture.binding)] != Some(BindingKind::ColorTexture2d)
+            || self.bindings[usize::from(sampler.binding)] != Some(BindingKind::Sampler) {
+            return Err(GpuError::InvalidDescriptor("foreign or incompatible texture/sampler binding"));
+        }
+        Ok(())
     }
 
     fn binary<T: Value>(&mut self, op: Binary, a: Expr<T>, b: Expr<T>) -> Result<Expr<T>, GpuError> {
@@ -1014,8 +1033,8 @@ impl Graph {
 
     fn vertex_inner(&self, position: Expr<Float4>, varyings: &[Varying], point_size_one: bool) -> Result<VertexShader, GpuError> {
         let position = self.get(position)?;
-        if self.nodes.iter().any(|node| matches!(node.op, Op::Sample { lod: None, .. } | Op::ArraySample { lod: None, .. } | Op::DepthSample { .. })) {
-            return Err(GpuError::InvalidDescriptor("vertex shader sampling requires explicit LOD"));
+        if self.nodes.iter().any(|node| matches!(node.op, Op::Sample { lod: None, .. } | Op::SampleGrad2d { .. } | Op::SampleBias2d { .. } | Op::ArraySample { lod: None, .. } | Op::DepthSample { .. })) {
+            return Err(GpuError::InvalidDescriptor("vertex shader sampling requires explicit level or bounded fetch"));
         }
         if self.nodes.iter().any(|node| matches!(node.op, Op::Derivative(..))) {
             return Err(GpuError::InvalidDescriptor("screen-space derivatives require fragment stage"));
@@ -1179,6 +1198,12 @@ impl Graph {
                     let _ = write!(source, "t{texture}.sample(s{sampler}, n{uv}");
                     if let Some(lod) = lod { let _ = write!(source, ", level(n{lod})"); }
                     source.push(')');
+                }
+                Op::SampleGrad2d { texture, sampler, uv, dx, dy } => {
+                    let _ = write!(source, "t{texture}.sample(s{sampler}, n{uv}, gradient2d(n{dx}, n{dy}))");
+                }
+                Op::SampleBias2d { texture, sampler, uv, bias } => {
+                    let _ = write!(source, "t{texture}.sample(s{sampler}, n{uv}, bias(n{bias}))");
                 }
                 Op::Fetch3 { texture, coordinate: [x,y,z], mip } => {
                     let volume = self.bindings[usize::from(texture)] == Some(BindingKind::ColorTexture3d);
@@ -1816,6 +1841,20 @@ impl Graph {
                     } else {
                         inst(&mut body, 87, &[ty, value, combined, id(uv)]);
                     }
+                }
+                Op::SampleGrad2d { texture, sampler, uv, dx, dy } => {
+                    let image = alloc(); let sample = alloc(); let combined = alloc();
+                    inst(&mut body, 61, &[image_type, image, resource_vars[usize::from(texture)]]);
+                    inst(&mut body, 61, &[sampler_type, sample, resource_vars[usize::from(sampler)]]);
+                    inst(&mut body, 86, &[sampled_type, combined, image, sample]);
+                    inst(&mut body, 88, &[ty, value, combined, id(uv), 4, id(dx), id(dy)]); // Grad
+                }
+                Op::SampleBias2d { texture, sampler, uv, bias } => {
+                    let image = alloc(); let sample = alloc(); let combined = alloc();
+                    inst(&mut body, 61, &[image_type, image, resource_vars[usize::from(texture)]]);
+                    inst(&mut body, 61, &[sampler_type, sample, resource_vars[usize::from(sampler)]]);
+                    inst(&mut body, 86, &[sampled_type, combined, image, sample]);
+                    inst(&mut body, 87, &[ty, value, combined, id(uv), 1, id(bias)]); // Bias
                 }
                 Op::Fetch3 { texture, coordinate, mip } => {
                     let mut dynamic = false;
