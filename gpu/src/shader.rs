@@ -57,14 +57,14 @@ pub struct Expr<T: Value> {
 }
 
 #[derive(Clone, Copy)]
-enum Binary { Add, Sub, Mul, Div }
+enum Binary { Add, Sub, Mul, Div, ModFloor, RemTrunc }
 
 impl Binary {
     const fn symbol(self) -> &'static str {
-        match self { Self::Add => "+", Self::Sub => "-", Self::Mul => "*", Self::Div => "/" }
+        match self { Self::Add => "+", Self::Sub => "-", Self::Mul => "*", Self::Div => "/", Self::ModFloor | Self::RemTrunc => unreachable!() }
     }
     const fn opcode(self) -> u16 {
-        match self { Self::Add => 129, Self::Sub => 131, Self::Mul => 133, Self::Div => 136 }
+        match self { Self::Add => 129, Self::Sub => 131, Self::Mul => 133, Self::Div => 136, Self::ModFloor => 141, Self::RemTrunc => 140 }
     }
 }
 
@@ -832,6 +832,12 @@ impl Graph {
     }
 
     /// Actual mip count of the sampled view (not the underlying image).
+    pub fn texture_levels1d(&mut self, texture: Texture1d) -> Result<Expr<Float>, GpuError> {
+        self.texture_levels(texture.graph, texture.binding, BindingKind::ColorTexture1d)
+    }
+    pub fn texture_levels1d_array(&mut self, texture: Texture1dArray) -> Result<Expr<Float>, GpuError> {
+        self.texture_levels(texture.graph, texture.binding, BindingKind::ColorTexture1dArray)
+    }
     pub fn texture_levels2d(&mut self, texture: Texture2d) -> Result<Expr<Float>, GpuError> {
         self.texture_levels(texture.graph, texture.binding, BindingKind::ColorTexture2d)
     }
@@ -1031,6 +1037,12 @@ impl Graph {
     pub fn sub<T: Value>(&mut self, a: Expr<T>, b: Expr<T>) -> Result<Expr<T>, GpuError> { self.binary(Binary::Sub, a, b) }
     pub fn mul<T: Value>(&mut self, a: Expr<T>, b: Expr<T>) -> Result<Expr<T>, GpuError> { self.binary(Binary::Mul, a, b) }
     pub fn div<T: Value>(&mut self, a: Expr<T>, b: Expr<T>) -> Result<Expr<T>, GpuError> { self.binary(Binary::Div, a, b) }
+
+    /// Componentwise a - b*floor(a/b); divisor sign determines mathematical remainder sign.
+    /// Zero/nonfinite divisors are outside this operation's portable domain.
+    pub fn mod_floor<T: Value>(&mut self, a: Expr<T>, b: Expr<T>) -> Result<Expr<T>, GpuError> { self.binary(Binary::ModFloor, a, b) }
+    /// Componentwise a - b*trunc(a/b); distinct from floor modulo for negative coordinates.
+    pub fn rem_trunc<T: Value>(&mut self, a: Expr<T>, b: Expr<T>) -> Result<Expr<T>, GpuError> { self.binary(Binary::RemTrunc, a, b) }
 
     pub fn scale<T: Value>(&mut self, value: Expr<T>, scalar: Expr<Float>) -> Result<Expr<T>, GpuError> {
         self.push(Op::Scale(self.get(value)?, self.get(scalar)?))
@@ -1387,6 +1399,8 @@ impl Graph {
                 Op::PointCoord => source.push_str("spriteCoord"),
                 Op::FragmentPosition => source.push_str("windowPosition"),
                 Op::FrontFacing => source.push_str("(faceIsFront ? 1.0f : 0.0f)"),
+                Op::Binary(Binary::ModFloor, a, b) => { let _ = write!(source, "(n{a} - n{b} * floor(n{a} / n{b}))"); }
+                Op::Binary(Binary::RemTrunc, a, b) => { let _ = write!(source, "(n{a} - n{b} * trunc(n{a} / n{b}))"); }
                 Op::Binary(op, a, b) => { let _ = write!(source, "n{a} {} n{b}", op.symbol()); }
                 Op::Scale(a, b) => { let _ = write!(source, "n{a} * n{b}"); }
                 Op::Dot(a, b) => { let _ = write!(source, "dot(n{a}, n{b})"); }
@@ -1431,7 +1445,10 @@ impl Graph {
                 }
                 Op::TextureExtent { texture, levels } => {
                     let kind = self.bindings[usize::from(texture)];
-                    if levels {
+                    if levels && matches!(kind, Some(BindingKind::ColorTexture1d | BindingKind::ColorTexture1dArray)) {
+                        // The admitted native Metal 1D texture/view baseline has one mip.
+                        source.push_str("1.0f");
+                    } else if levels {
                         let prefix = if kind == Some(BindingKind::DepthTexture2d) { 'd' } else { 't' };
                         let _ = write!(source, "float({prefix}{texture}.get_num_mip_levels())");
                     } else { match kind {

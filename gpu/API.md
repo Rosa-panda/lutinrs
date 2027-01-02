@@ -271,3 +271,7 @@ Ordinary color samplers can choose `AddressMode::ClampToBorder` per axis and `Bo
 ### Batched independent depth/stencil clears
 
 `NativeDevice::clear_depth_textures(&[DepthTarget])` validates 1–64 independently addressed owned depth/stencil subresources before recording and uses a single native submission containing per-subresource clear-only render passes. Depth values must be finite in [0,1], and a non-zero stencil clear requires a stencil aspect. No copy usage or shader is required. Duplicate image/mip aliases are rejected, and completion retains all resource owners and updates initialization state only for the actual completion result. Existing single-target clear delegates here. `depth_only --clear-batch` locally checks separate 0.2/0.8 attachment values with the same depth comparison shader; source-only here.
+
+### Shader periodic arithmetic and 1D view levels
+
+`Graph::mod_floor` and `rem_trunc` are componentwise SPIR-V FMod/FRem and equivalent MSL floor/trunc expressions. They differ for negative inputs (e.g. -1.5 and divisor 1 return 0.5 and -0.5). Normal finite operands and nonzero finite divisors are the portable domain; GPU floating-point approximation near integer boundaries is not bitwise guaranteed. `texture_levels1d` and `texture_levels1d_array` complete sampled-image view mip queries: Vulkan uses the actual image query; the admitted Metal 1D and 1D-array allocations are restricted to one mip, so that lowering is a constant one. `spatial_graph --line-levels` is an optional local check; not run here.

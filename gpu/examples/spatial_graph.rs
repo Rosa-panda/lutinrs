@@ -31,6 +31,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let u = fragment.constant::<Float>(&[0.5])?;
     let d = fragment.sample_line(line, sampler, u)?;
     let output = fragment.mul(output, d)?;
+    let output = if std::env::args().any(|arg| arg == "--line-levels") {
+        let levels = fragment.texture_levels1d(line)?;
+        let minus = fragment.constant::<Float>(&[-1.5])?;
+        let one = fragment.constant::<Float>(&[1.0])?;
+        let positive = fragment.mod_floor(minus, one)?;
+        let negative = fragment.rem_trunc(minus, one)?;
+        let parity = fragment.sub(positive, negative)?;
+        let scale = fragment.mul(levels, parity)?;
+        fragment.scale(output, scale)?
+    } else { output };
     let fragment = fragment.fragment(output)?;
 
     let attributes = [
