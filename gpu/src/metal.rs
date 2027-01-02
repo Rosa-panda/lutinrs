@@ -678,7 +678,7 @@ mod native {
             let mut owners=Vec::with_capacity(copies.len()*2);
             for c in copies {
                 self.same(c.texture)?;self.same(c.image)?;
-                if Rc::ptr_eq(c.texture,c.image) || c.to_image&&c.texture.initialized_mips.get()&(1<<c.texture_mip)==0 {return Err(GpuError::InvalidDescriptor("texture/image transfer requires distinct resources and initialized source"));}
+                if Rc::ptr_eq(c.texture,c.image) || (c.to_image||!c.full_texture)&&c.texture.initialized_mips.get()&(1<<c.texture_mip)==0 {return Err(GpuError::InvalidDescriptor("texture/image transfer requires distinct resources and initialized source"));}
                 owners.push(c.texture);owners.push(c.image);
             }
             let _pool=Pool::new()?;
@@ -686,8 +686,9 @@ mod native {
             let blit=object(send!(command.as_ptr(),c"blitCommandEncoder",Object),"blitCommandEncoder")?;
             for c in copies {
                 let (source,destination,src_level,dst_level,src_slice,dst_slice)=if c.to_image {(c.texture,c.image,c.texture_mip,c.image_mip,0,c.layer)}else{(c.image,c.texture,c.image_mip,c.texture_mip,c.layer,0)};
-                let origin=Origin{x:0,y:0,z:0};let size=Size{width:c.extent.width() as usize,height:c.extent.height() as usize,depth:1};
-                send!(blit.as_ptr(),c"copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:",(),Object=>source.ptr(),usize=>src_slice as usize,usize=>src_level as usize,Origin=>origin,Size=>size,Object=>destination.ptr(),usize=>dst_slice as usize,usize=>dst_level as usize,Origin=>origin);
+                let tex_origin=Origin{x:c.texture_origin[0] as usize,y:c.texture_origin[1] as usize,z:0};let img_origin=Origin{x:c.image_origin[0] as usize,y:c.image_origin[1] as usize,z:0};let (src_origin,dst_origin)=if c.to_image{(tex_origin,img_origin)}else{(img_origin,tex_origin)};
+                let size=Size{width:c.extent.width() as usize,height:c.extent.height() as usize,depth:1};
+                send!(blit.as_ptr(),c"copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:",(),Object=>source.ptr(),usize=>src_slice as usize,usize=>src_level as usize,Origin=>src_origin,Size=>size,Object=>destination.ptr(),usize=>dst_slice as usize,usize=>dst_level as usize,Origin=>dst_origin);
             }
             send!(blit.as_ptr(),c"endEncoding",());let completed=self.complete(command,&owners);
             for c in copies {if !c.to_image{Self::set_initialized(c.texture,c.texture_mip,completed.is_ok());}}

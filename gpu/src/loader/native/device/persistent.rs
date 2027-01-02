@@ -382,10 +382,13 @@ impl PersistentDevice {
             self.texture_owner(texture)?;
             if !Rc::ptr_eq(&self.0,&image.context){return Err(GpuError::InvalidDescriptor("foreign shaped image"));}
             let (tex_next,img_next)=if copy.to_image {(TRANSFER_SRC,TRANSFER_DST)}else{(TRANSFER_DST,TRANSFER_SRC)};
+            if !copy.to_image&&!copy.full_texture&&texture.layouts.get()[texture.mip_index(copy.texture_mip)?]==UNDEFINED{return Err(GpuError::InvalidDescriptor("partial texture destination requires initialized mip"));}
             let (tex_index,tex_stage,tex_barrier)=texture.transition(copy.texture_mip,tex_next)?;
             let (img_index,img_stage,img_barrier,_)=image.transfer_state(copy.image_mip,copy.layer,img_next)?;
             let (source,destination,src_layers,dst_layers)=if copy.to_image {(tex_barrier.image,img_barrier.image,[1,copy.texture_mip,0,1],[1,copy.image_mip,copy.layer,1])}else{(img_barrier.image,tex_barrier.image,[1,copy.image_mip,copy.layer,1],[1,copy.texture_mip,0,1])};
-            let region=ImageCopy{src_layers,src_offset:[0;3],dst_layers,dst_offset:[0;3],extent:[copy.extent.width(),copy.extent.height(),1]};
+            let tex_offset=[copy.texture_origin[0] as i32,copy.texture_origin[1] as i32,0];let img_offset=[copy.image_origin[0] as i32,copy.image_origin[1] as i32,0];
+            let (src_offset,dst_offset)=if copy.to_image{(tex_offset,img_offset)}else{(img_offset,tex_offset)};
+            let region=ImageCopy{src_layers,src_offset,dst_layers,dst_offset,extent:[copy.extent.width(),copy.extent.height(),1]};
             prepared.push((tex_index,tex_stage,tex_barrier,tex_next,img_index,img_stage,img_barrier,img_next,source,destination,region));
         }
         let library=&self.0.library;
