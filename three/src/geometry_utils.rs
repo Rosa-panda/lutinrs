@@ -355,12 +355,16 @@ impl TangentSpaceGenerator for AngleWeightedTangentSpace{
 /// preserving geometry groups and authored normal scalar precision. No
 /// built-in external solver is loaded. The caller selects the sign convention.
 pub fn compute_tangent_space_with(g:&BufferGeometryData,solver:&impl TangentSpaceGenerator,negate_sign:bool)->Result<BufferGeometryData,AttributeError>{
+    compute_tangent_space_for_uv(g,solver,"uv",negate_sign)
+}
+/// Compute corner tangents for an explicitly selected texture coordinate attribute.
+pub fn compute_tangent_space_for_uv(g:&BufferGeometryData,solver:&impl TangentSpaceGenerator,uv_attribute:&str,negate_sign:bool)->Result<BufferGeometryData,AttributeError>{
     g.validate()?;let count=full_range(g)?;
-    if count==0||count%3!=0||count>1_000_000||["position","normal","uv","tangent"].iter().any(|k|g.morph_attributes.contains_key(*k)){return Err(AttributeError::UnsupportedLegacy);}
+    if count==0||count%3!=0||count>1_000_000||["position","normal",uv_attribute,"tangent"].iter().any(|k|g.morph_attributes.contains_key(*k)){return Err(AttributeError::UnsupportedLegacy);}
     let mut out=g.to_non_indexed()?;
     let p=out.get_attribute("position").ok_or(AttributeError::MissingPosition)?;
     let n=out.get_attribute("normal").ok_or(AttributeError::InvalidLayout)?;
-    let uv=out.get_attribute("uv").ok_or(AttributeError::InvalidLayout)?;
+    let uv=out.get_attribute(uv_attribute).ok_or(AttributeError::InvalidLayout)?;
     if p.item_size()!=3||n.item_size()!=3||uv.item_size()!=2{return Err(AttributeError::InvalidLayout);}
     fn tuples<const N:usize>(a:&AttributeData)->Result<Vec<[f32;N]>,AttributeError>{
         let mut out=Vec::with_capacity(a.count());for i in 0..a.count(){let mut v=[0.0;N];
@@ -391,3 +395,11 @@ pub fn compute_corner_tangents(g:&BufferGeometryData)->Result<BufferGeometryData
 /// signature does not certify any supplied solver as MikkTSpace, and the
 /// native built-in angle-weighted solver remains a distinct algorithm.
 pub fn compute_mikk_tspace_tangents(g:&BufferGeometryData,mikk:&impl TangentSpaceGenerator,negate_sign:bool)->Result<BufferGeometryData,AttributeError>{compute_tangent_space_with(g,mikk,negate_sign)}
+
+/// Native triangle-only Mikkelsen rule implementation. No opaque GPU or external
+/// solver is used. Sign handling remains explicit and the selected UV attribute
+/// must correspond to the material normal texture. Strictly rejects singular
+/// tangent bases rather than claiming compatibility on every degenerate input.
+pub fn compute_mikk_triangle_tangents(g:&BufferGeometryData,uv_attribute:&str,negate_sign:bool,options:crate::MikkTriangleTangentSpace)->Result<BufferGeometryData,AttributeError>{
+    compute_tangent_space_for_uv(g,&options,uv_attribute,negate_sign)
+}

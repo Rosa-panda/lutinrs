@@ -546,8 +546,8 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::TangentSpaceGenerator` — [src/geometry_utils.rs](src/geometry_utils.rs#L301)
 - `lutinrs_three::AngleWeightedTangentSpace` — [src/geometry_utils.rs](src/geometry_utils.rs#L305)
 - `lutinrs_three::compute_tangent_space_with` — [src/geometry_utils.rs](src/geometry_utils.rs#L357)
-- `lutinrs_three::compute_corner_tangents` — [src/geometry_utils.rs](src/geometry_utils.rs#L389)
-- `lutinrs_three::compute_mikk_tspace_tangents` — [src/geometry_utils.rs](src/geometry_utils.rs#L393)
+- `lutinrs_three::compute_corner_tangents` — [src/geometry_utils.rs](src/geometry_utils.rs#L393)
+- `lutinrs_three::compute_mikk_tspace_tangents` — [src/geometry_utils.rs](src/geometry_utils.rs#L397)
 
 - `lutinrs_three::MeshSurfaceSampler` — [src/surface_sampler.rs](src/surface_sampler.rs#L16)
 - `lutinrs_three::SurfaceSample` — [src/surface_sampler.rs](src/surface_sampler.rs#L8)
@@ -608,3 +608,7 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::ColorMapStop` — [src/color_addons.rs](src/color_addons.rs#L22)
 - `lutinrs_three::ColorMapKeyword` — [src/color_addons.rs](src/color_addons.rs#L28)
 - `lutinrs_three::Lut` — [src/color_addons.rs](src/color_addons.rs#L36)
+
+- `lutinrs_three::MikkTriangleTangentSpace` — [src/mikk_triangles.rs](src/mikk_triangles.rs#L23)
+- `lutinrs_three::compute_tangent_space_for_uv` — [src/geometry_utils.rs](src/geometry_utils.rs#L361)
+- `lutinrs_three::compute_mikk_triangle_tangents` — [src/geometry_utils.rs](src/geometry_utils.rs#L403)
