@@ -15,7 +15,7 @@ shared Object3D references.
 | src/renderers/shaders/ShaderChunk/lights_pars_begin.glsl.js | Source contracts for distance falloff, smooth range cutoff and spot cone interpolation referenced. Actual Rust shading uses aggregate metallic-roughness terms; no parity claim. |
 | src/lights/*LightShadow.js, RectAreaLight, LightProbe, IESLight, ProjectorLight | Open. cast_shadow stored explicitly; geometric implementation pending. |
 | src/cameras | Perspective/orthographic, stereo/array/cube pending at this milestone. |
-| src/math | Vector2/3, Euler XYZ, Quaternion and Color partial; matrix/vector4, bounds, ray/plane/frustum, fuller operations pending. |
+| src/math | Vector2/3/4, Matrix2/3/4 column-major, checked inverses, TRS/projection, explicit Euler orders, quaternion interpolation, Box2/3, Sphere, Line3, Plane, Triangle, Ray, Frustum/Array, spherical/cylindrical, SH3 and MathUtils/ColorManagement foundations. Further overloads/decompose/full predicates/interpolants pending. |
 | src/core | Typed triangle BufferGeometry and owned scene partial; generic buffer attributes/interleaving, groups/ranges/morph, scene visibility/world matrices/layers/raycast pending. |
 | src/geometries | 17 named core shapes plus RoundedBox addon implemented in subsets; missing Edges/Wireframe/Polyhedron/ShapeGeometry and full subdivisions/angular options. |
 | src/extras | Path, extrusion, CatmullRom/tube partial; generic curves, curve paths/shape path, full bevel pending. |

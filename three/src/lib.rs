@@ -12,6 +12,7 @@ mod import;
 mod json;
 mod lights;
 mod math;
+mod math_extended;
 mod png;
 mod primitives;
 mod scene;
@@ -27,6 +28,7 @@ pub use lights::{
     SpotLight,
 };
 pub use math::{Color, Euler, Quaternion, Vector2, Vector3};
+pub use math_extended::{Box2, Box3, ClipSpace, ColorManagement, ColorSpace, Cylindrical, EulerOrder, Frustum, FrustumArray, Line3, MathError, MathUtils, Matrix2, Matrix3, Matrix4, Plane, Ray, Sphere, Spherical, SphericalHarmonics3, Triangle, Vector4};
 pub use primitives::{
     BoxGeometry, CapsuleGeometry, CatmullRomCurve3, CircleGeometry, ConeGeometry, CylinderGeometry,
     DodecahedronGeometry, IcosahedronGeometry, LatheGeometry, OctahedronGeometry, PlaneGeometry,
