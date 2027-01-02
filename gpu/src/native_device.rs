@@ -419,6 +419,22 @@ pub enum DepthMipReduction{Minimum,Maximum}
 /// Component-wise native color mip reduction in shader-visible color space.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum ColorMipReduction{Minimum,Maximum,Average,NormalMapRgb,NormalMapRg}
+/// Small separable 1D kernel for native image filtering (e.g. blur/sharpen).
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum FilterAxis{Horizontal,Vertical}
+#[derive(Clone,Debug)]
+pub struct ColorFilterKernel{axis:FilterAxis,weights:Vec<f32>}
+impl ColorFilterKernel{
+    /// Odd, finite weights with an explicit center sample. The caller chooses
+    /// normalization; signed kernels are admitted for ordinary sharpening.
+    pub fn new(axis:FilterAxis,weights:&[f32])->Result<Self,GpuError>{
+        if weights.is_empty()||weights.len()>15||weights.len().is_multiple_of(2)||weights.iter().all(|weight|*weight==0.)||weights.iter().any(|weight|!weight.is_finite()||weight.abs()>64.0){return Err(GpuError::InvalidDescriptor("color filter requires 1..15 odd finite bounded coefficients"));}
+        Ok(Self{axis,weights:weights.to_vec()})
+    }
+    pub const fn axis(&self)->FilterAxis{self.axis}
+    pub fn weights(&self)->&[f32]{&self.weights}
+}
+
 
 
 /// Pitched byte layout in an application-owned graphics buffer. The portable
@@ -1986,6 +2002,44 @@ impl NativeDevice {
             let fragment=graph.depth_output(result,None)?;
             self.create_depth_output_graph_pipeline(crate::render_plan::GraphDepthDescriptor{vertex,vertex_buffers:&[],depth:DepthState{format,write:true,compare:CompareFunction::Always},depth_bias:None,stencil:None,preserve_depth:false,topology:PrimitiveTopology::TriangleList,front_face:FrontFace::CounterClockwise,cull:CullMode::None},&fragment)
 
+    }
+
+    fn color_filter_pipeline(&self,vertex:&crate::shader::VertexShader,format:crate::TextureFormat,extent:crate::Extent2d,kernel:&ColorFilterKernel)->Result<NativeRenderPipeline,GpuError>{
+        use crate::api::{ColorTargetState,CullMode,FrontFace,PrimitiveTopology};
+        use crate::shader::{Float,Float4,Graph};
+        let mut graph=Graph::new()?;
+        let input=graph.texture2d(0)?;let window=graph.fragment_position()?;
+        let x=graph.extract(window,0)?;let y=graph.extract(window,1)?;
+        let x=graph.floor(x)?;let y=graph.floor(y)?;
+        let mut sum=graph.constant::<Float4>(&[0.;4])?;
+        let half=kernel.weights.len() as i32/2;
+        for (tap,&weight) in kernel.weights.iter().enumerate(){
+            if weight==0.{continue;}
+            let offset=graph.constant::<Float>(&[(tap as i32-half) as f32])?;
+            let (sx,sy)=match kernel.axis{FilterAxis::Horizontal=>(graph.add(x,offset)?,y),FilterAxis::Vertical=>(x,graph.add(y,offset)?)};
+            let pixel=graph.fetch_texel2d_dynamic(input,sx,sy,extent.width(),extent.height(),0)?;
+            let coefficient=graph.constant::<Float>(&[weight])?;
+            let contribution=graph.scale(pixel,coefficient)?;sum=graph.add(sum,contribution)?;
+        }
+        let fragment=graph.fragment(sum)?;
+        self.create_graph_pipeline(crate::render_plan::GraphRenderDescriptor{vertex,fragment:&fragment,vertex_buffers:&[],color:ColorTargetState{format,blend:None,write_mask:15},second_color:None,additional_colors:&[],blend_constant:[0.;4],alpha_to_coverage:false,depth:None,depth_bias:None,stencil:None,samples:1,preserve_color:false,preserve_depth:false,topology:PrimitiveTopology::TriangleList,front_face:FrontFace::CounterClockwise,cull:CullMode::None})
+    }
+
+    /// Native clamp-edge separable convolution of an owned sampled 2D mip
+    /// into a distinct owned single-sample color attachment mip. Source and
+    /// destination extent match; no intermediate mip copy or host pixels.
+    /// Format conversion follows ordinary sample and target-write semantics.
+    pub fn filter_color_texture(&self,source:&NativeTexture,source_mip:u32,destination:&NativeTexture,destination_mip:u32,kernel:&ColorFilterKernel)->Result<(),GpuError>{
+        use crate::api::{TextureAspect,TextureViewDescriptor};
+        self.require_backend(source.backend)?;self.require_backend(destination.backend)?;
+        let src=source.descriptor;let dst=destination.descriptor;
+        let extent=src.extent().mip(source_mip)?;
+        if src.format().is_depth()||dst.format().is_depth()||source_mip>=src.mip_levels()||destination_mip>=dst.mip_levels()||src.samples()!=1||dst.samples()!=1||!src.usage().contains(TextureUsage::SAMPLED)||!dst.usage().contains(TextureUsage::RENDER_ATTACHMENT)||same_native_texture(source,destination)&&source_mip==destination_mip||extent!=dst.extent().mip(destination_mip)?||extent.width()>4096||extent.height()>4096{return Err(GpuError::InvalidDescriptor("color filter needs equal bounded source/target extent and distinct color mip resources"));}
+        let vertex=Self::depth_reduction_vertex()?;
+        let pipeline=self.color_filter_pipeline(&vertex,dst.format(),extent,kernel)?;
+        let view=self.create_texture_view(source,TextureViewDescriptor{base_mip:source_mip,mip_count:1,aspect:TextureAspect::Color})?;
+        let bindings=[GraphBinding{binding:0,resource:GraphBindingResource::Texture(&view)}];
+        self.draw_graph(&pipeline,destination,destination_mip,DrawRequest{bindings:&bindings,..Self::depth_reduction_request()},[0.;4])
     }
 
     fn color_reduction_pipeline(&self,vertex:&crate::shader::VertexShader,format:crate::TextureFormat,source:crate::Extent2d,target:crate::Extent2d,reduction:ColorMipReduction)->Result<NativeRenderPipeline,GpuError>{
