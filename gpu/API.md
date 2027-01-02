@@ -1,0 +1,102 @@
+# Local public API guide
+
+The package is `lutinrs-gpu`, imported as `lutinrs_gpu`. It is independent of the Android bridge, has no third-party Rust dependencies, and is not published on crates.io. For a local checkout add:
+
+```toml
+[dependencies]
+lutinrs-gpu = { path = "../lutinrs/gpu" } # adjust to your checkout
+```
+
+In this workspace the relative path is `gpu/`. Generate exact current Rust signatures locally with `cargo doc -p lutinrs-gpu --no-deps --locked`. This crate-local guide and rustdoc are the discovery entry points; repository-wide `cargo api` integration is not yet wired by this branch.
+
+## Platform selection
+
+| Target | Native backend | Current boundary |
+|---|---|---|
+| Linux, Windows, Android | `Backend::Vulkan` | Runtime loader; resource and offscreen operations depend on actual driver/features. Linux offscreen-first. |
+| macOS, iOS | `Backend::Metal` | System Metal framework; macOS has indexed adapter choice, iOS default. |
+| Other platforms | none | explicit unsupported errors, no mock native device. |
+
+```rust
+use lutinrs_gpu::{Backend, GpuError};
+use lutinrs_gpu::native_device::{AdapterChoice, NativeDevice};
+fn open_native() -> Result<NativeDevice, GpuError> {
+    let backend = if cfg!(any(target_os = "macos", target_os = "ios")) {
+        Backend::Metal
+    } else {
+        Backend::Vulkan
+    };
+    NativeDevice::open_adapter(backend, AdapterChoice::Default)
+}
+```
+
+A Vulkan loader version, physical device selection, successful compile, and native rendering execution are separate evidence. See [COVERAGE.md](COVERAGE.md) for concrete implementation versus contract boundaries.
+
+## Main implementation API
+
+The concrete facade is `lutinrs_gpu::native_device::NativeDevice`. Public owners are cloneable inside their owning thread; their native handles are private. Normal operations are synchronous and wait before returning or retaining uncertain work.
+
+| Task | Entry points |
+|---|---|
+| Device | `open`, `open_adapter`, `backend` |
+| Buffer | `create_buffer`, `create_buffer_with_placement`, `write_buffer`, `read_buffer`, `copy_buffer` |
+| 2D color/depth textures | `create_texture`, `create_texture_view`, `upload_texture`, `read_texture`, `clear_texture`, `copy_texture`, `generate_mips` |
+| Shaped color images | `create_image`, `create_image_view`, `upload_image`, `read_image`, `generate_image_mips` |
+| Sampling | `create_sampler` |
+| Shader module owner | `create_shader` (does not attach arbitrary raw shaders to graph pipelines) |
+| Graphics pipeline | `create_graph_pipeline`, `create_depth_graph_pipeline` |
+| Draw | `draw_graph`, `draw_graph_batch`, `draw_depth_graph` |
+| Compute | `dispatch_compute_map` (bounded vec4 element map only) |
+
+Use `native_device::{BufferPlacement, ColorRegion, DrawRequest, DrawSpan, DepthTarget, GraphBinding, GraphBindingResource, VertexBufferBinding, IndexBufferBinding}` for binding, draw and copy arguments. The owners expose descriptors, and graph pipelines expose the checked `RenderPlan`. Root exports include `BufferDescriptor`, `BufferUsage`, `Extent2d`, `TextureDescriptor`, `TextureFormat`, `TextureUsage`, `TextureCopyLayout`, `Backend` and `GpuError`.
+
+## Typed shader creation
+
+Import `lutinrs_gpu::shader::{Graph, Expr, Float, Float2, Float3, Float4}`. A graph owns all expressions; foreign graph handles are rejected.
+
+- Input/constants: `input`, `constant`, `vec2`, `vec3`, `vec4`, `rgba`, `xyz`, `extract`, `swizzle`, `splat`.
+- Math: `add/sub/mul/div/scale/negate`, `dot`, `cross`, `length`, `normalize`, `reflect`, `refract`, `clamp/mix/pow`, `min/max/step/smoothstep`, `abs/sign/floor/ceil/fract/sin/cos/exp2/log2/sqrt/inverse_sqrt`.
+- Uniforms: `uniform/load_uniform`, `uniform_mat3/transform3`, `uniform_mat4/transform`. Scalar/vector uniform slot is 16 bytes; mat3 is 48 bytes and mat4 64 bytes, column-major padded columns.
+- Sampling: `texture2d/sampler/sample/sample_lod`; `depth_texture2d/comparison_sampler/sample_depth`; `texture3d/texture_cube/sample_spatial_lod`; `texture2d_array/sample_array_lod` (fixed checked layer).
+- Fragment derivatives: `derivative_x/derivative_y/fwidth` (fragment stage only).
+- Stage outputs: `varying`, `vertex`, `fragment`, `compute_map`, `validate_link`.
+- Produced stage types expose `spirv()` and `metal()` plus input/binding metadata. The graph path validates resource types and compiled stage linkage before native use.
+
+Construct color/depth graph state in `lutinrs_gpu::render_plan::{GraphRenderDescriptor, GraphDepthDescriptor, RenderPlan}` and fixed-function descriptors in `lutinrs_gpu::api`. These include sampler, view, vertex/instance layouts, draw ranges, blend, color/depth, depth bias, viewport and scissor. Depth-only creates no actual color attachment; MSAA resolves to an explicit separate single-sample color texture.
+
+## Additional crate modules
+
+| Module | Responsibility |
+|---|---|
+| `image` | Shape, format, block layout, image/view/region/copy descriptors and generic image contracts. Native shaped allocation is a restricted uncompressed color subset. |
+| `api` | Portable descriptor types, general device/encoder/surface traits. Generic implementation contracts are not all connected. |
+| `command_state` | Render/compute/copy recording-state and range validation, retirement bookkeeping contracts. |
+| `resource` | Typed generation-scoped resource identifiers and tables. |
+| `surface_session` | Safe surface-generation and frame lease lifecycle; concrete native window/swapchain adapter remains pending. |
+| `native_device` | Actual synchronous ordinary native graphics facade. |
+| `shader` / `render_plan` | Typed graph lowering and validation. |
+
+## Local ordinary examples
+
+Run the following from the workspace root on a compatible native graphics host:
+
+| Example | Demonstrates |
+|---|---|
+| `offscreen_plan` | Fixed device, buffer, clear and triangle probes |
+| `persistent_resources` | Persistent owners and transfer operations |
+| `graph_render` | Indexed/instanced draw, scissor |
+| `textured_graph` | Uniform/mat4 and 2D color sampling |
+| `depth_graph` | Consecutive depth+color draw with preserved initialized contents |
+| `depth_only` | Vertex-only depth pass and later comparison sampling |
+| `batch_graph` | One pass for shared-binding draw spans; device-local vertex input |
+| `msaa_graph` | Separate single-sample resolve target |
+| `mip_chain` | Native color mip generation and regional copy |
+| `shaped_images` | Owned volume/array/cube subresource transfer and mip generation |
+| `spatial_graph` | Volume/cube/fixed-layer array sampling |
+| `shader_fixture` | Local generated SPIR-V/MSL fixture files |
+
+```sh
+cargo run -p lutinrs-gpu --example batch_graph
+```
+
+No example is a claim of validation on a physical Android/Windows/iOS device. The remaining native presentation, advanced texture/binding/compute formats, full asynchronous and heterogeneous encoder paths are explicit implementation gaps; refer to [COVERAGE.md](COVERAGE.md).

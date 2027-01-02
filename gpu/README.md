@@ -4,6 +4,8 @@ A separate, zero-dependency Rust crate for native graphics, independent of
 the Android bridge and the scene/modeling crate. Public descriptors use
 ordinary Rust values instead of Vulkan handles or Objective-C pointers.
 
+Start at [API.md](API.md) for the crate-local dependency/import, native platform mapping, public API entry points and ordinary consumer examples; [COVERAGE.md](COVERAGE.md) distinguishes implementation from contract. Global repository cargo API indexing is a separate local integration task.
+
 ## Current handoff
 
 `native_device::NativeDevice` is the implemented synchronous safe facade over the native Vulkan/Metal paths. It uses persistent device-owned resources, CPU-visible buffers, 2D texture uploads/readbacks/copies/mip generation, sampled texture/sampler/uniform graph bindings, depth testing, MSAA resolve, indexed/instanced draw, custom viewport/scissor and bounded vec4 compute dispatch. See [COVERAGE.md](COVERAGE.md) for implementation versus contract status. The generic Device/Encoder and Surface interfaces are still separate contracts; full native presentation, retained multi-draw encoders and async submissions are not complete.
