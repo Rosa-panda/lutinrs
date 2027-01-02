@@ -120,12 +120,12 @@ fn line_to_line_closest_points(s1: P, e1: P, s2: P, e2: P) -> (P, P) {
     } else {
         (e * c - d * a) / divisor
     };
-    t1 = t1.min(1.0).max(0.0);
+    t1 = t1.clamp(0.0, 1.0);
     let mut t2 = (t1 * a - d) / c;
     if !(0.0..=1.0).contains(&t2) {
-        t2 = t2.min(1.0).max(0.0);
+        t2 = t2.clamp(0.0, 1.0);
         if b > EPS {
-            t1 = ((t2 * a + e) / b).min(1.0).max(0.0);
+            t1 = ((t2 * a + e) / b).clamp(0.0, 1.0);
         }
     }
     (add(mul(r, t1), s1), add(mul(s, t2), s2))
@@ -142,8 +142,8 @@ fn closest_point_on_segment(a: P, b: P, q: P) -> P {
     add(mul(se, t), a)
 }
 fn sat_for_axes(axes: &[f64], v: [P; 3], ext: P) -> bool {
-    for ax in axes.chunks_exact(3) {
-        let ax = [ax[0], ax[1], ax[2]];
+    for ax in axes.as_chunks::<3>().0 {
+        let ax = *ax;
         let r = ext[0] * ax[0].abs() + ext[1] * ax[1].abs() + ext[2] * ax[2].abs();
         let p0 = dot(v[0], ax);
         let p1 = dot(v[1], ax);

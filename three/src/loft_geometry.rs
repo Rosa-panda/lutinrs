@@ -215,7 +215,7 @@ fn build(sections: &[Vec<Vector3>], options: LoftOptions) -> Result<BufferGeomet
 /// `setXYZ`), then `normalizeNormals()`.
 pub(crate) fn compute_vertex_normals(positions: &[Vector3], indices: &[u32]) -> Vec<Vector3> {
     let mut acc = vec![Vector3::ZERO; positions.len()];
-    for t in indices.chunks_exact(3) {
+    for t in indices.as_chunks::<3>().0 {
         let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
         let (pa, pb, pc) = (d3(positions[a]), d3(positions[b]), d3(positions[c]));
         let n = cross(sub(pc, pb), sub(pa, pb));

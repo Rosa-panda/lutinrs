@@ -495,7 +495,7 @@ fn build(o: TeapotOptions) -> Result<BufferGeometry, GeometryError> {
     let mut surf_count = 0usize;
 
     for surf in min_patches..max_patches {
-        if !(lid || surf < 20 || surf >= 28) {
+        if !(lid || !(20..28).contains(&surf)) {
             continue;
         }
         for i in 0..3 {

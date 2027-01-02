@@ -49,9 +49,9 @@ impl ConvexHullGraph {
         let mut directed: BTreeMap<(usize, usize), Option<usize>> = BTreeMap::new();
         for (fi, f) in hull.faces().iter().enumerate() {
             let base = edges.len();
-            for i in 0..3 {
+            for (i, &vertex) in f.indices.iter().enumerate() {
                 edges.push(ConvexHullHalfEdge {
-                    vertex: f.indices[i],
+                    vertex,
                     prev: base + (i + 2) % 3,
                     next: base + (i + 1) % 3,
                     twin: None,
