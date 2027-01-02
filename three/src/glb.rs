@@ -962,18 +962,46 @@ fn export_glb_internal(scene:&Scene,options:GltfContainerOptions,r188_material_e
     export_glb_roots(scene,options,r188_material_extensions,None)
 }
 fn export_glb_roots(scene:&Scene,options:GltfContainerOptions,r188_material_extensions:bool,typed_batch:Option<&crate::TypedInstancedMesh>)->Result<Vec<u8>,ExportError>{
+    export_glb_scene_roots(&[GltfSceneInput{scene,name:None}],Some(0),options,r188_material_extensions,typed_batch)
+}
+
+/// A named owned-value scene reference for a multi-scene glTF document.
+/// The borrowed name is independent of object/node names.
+#[derive(Clone,Copy,Debug)]
+pub struct GltfSceneInput<'a>{
+    pub scene:&'a Scene,
+    pub name:Option<&'a str>,
+}
+
+/// Static multi-scene GLB export with a single shared writer for all resource
+/// tables and independent root lists. None omits the default-scene property;
+/// Some(index) selects a valid scene by authored order. Unlike JavaScript
+/// Object3D identity, independently owned Rust nodes are not shared across
+/// scenes. The existing single-scene entry retains its default index zero.
+pub fn export_glb_scenes(scenes:&[GltfSceneInput<'_>],default_scene:Option<usize>,options:GltfContainerOptions)->Result<Vec<u8>,ExportError>{
+    export_glb_scene_roots(scenes,default_scene,options,false,None)
+}
+fn export_glb_scene_roots(scenes:&[GltfSceneInput<'_>],default_scene:Option<usize>,options:GltfContainerOptions,r188_material_extensions:bool,typed_batch:Option<&crate::TypedInstancedMesh>)->Result<Vec<u8>,ExportError>{
     if matches!(options.texture_encoding,GltfTextureEncoding::OpaqueSrgbJpeg(o) if !(1..=100).contains(&o.quality)){return Err(ExportError::InvalidAttribute);}
+    if scenes.is_empty()||scenes.len()>1024||default_scene.is_some_and(|i|i>=scenes.len())||typed_batch.is_some()&&scenes.len()!=1{return Err(ExportError::InvalidAttribute);}
+    if scenes.iter().filter_map(|s|s.name).any(|n|n.len()>4096){return Err(ExportError::InvalidAttribute);}
+    let mut w = Writer{gpu_instances:options.gpu_instances,texture_encoding:options.texture_encoding,r188_material_extensions,..Default::default()};
+    let mut json=String::from("{\"asset\":{\"version\":\"2.0\",\"generator\":\"lutinrs-three\"}");
+    if let Some(index)=default_scene{json.push_str(&format!(",\"scene\":{index}"));}
+    json.push_str(",\"scenes\":[");
+    for (i,input) in scenes.iter().enumerate(){
+    if i!=0{json.push(',');}
+    let scene=input.scene;
     if scene.ambient_occlusion.is_some(){return Err(ExportError::UnsupportedFeature("studio ambient occlusion"));}
     if scene.environment.is_some()||scene.background_texture.is_some()||scene.override_material.is_some(){return Err(ExportError::UnsupportedFeature("scene texture/override material"));}
     if !scene.background_intensity.is_finite()||scene.background_intensity<0.0||!scene.environment_intensity.is_finite()||scene.environment_intensity<0.0||!scene.background_blurriness.is_finite()||!(0.0..=1.0).contains(&scene.background_blurriness)||!scene.background_rotation.is_finite()||!scene.environment_rotation.is_finite(){return Err(ExportError::InvalidTransform);}
-    let mut w = Writer{gpu_instances:options.gpu_instances,texture_encoding:options.texture_encoding,r188_material_extensions,..Default::default()};
     let mut roots = scene
         .children
         .iter()
         .map(|n| w.node(n, 0))
         .collect::<Result<Vec<_>, _>>()?;
     if let Some(m)=typed_batch{roots.push(w.typed_instanced_node(m)?);}
-    let mut json=String::from("{\"asset\":{\"version\":\"2.0\",\"generator\":\"lutinrs-three\"},\"scene\":0,\"scenes\":[{");
+    json.push('{');
     if !roots.is_empty() {
         json.push_str(&format!("\"nodes\":{}", ids(&roots)));
     }
@@ -999,7 +1027,13 @@ fn export_glb_roots(scene:&Scene,options:GltfContainerOptions,r188_material_exte
         if !roots.is_empty(){json.push(',');}
         json.push_str(&format!("\"extras\":{{\"lutinrsScene\":{{{}}}}}",extras.join(",")));
     }
-    json.push_str("}]");
+    if let Some(name)=input.name{
+        if !roots.is_empty()||!extras.is_empty(){json.push(',');}
+        json.push_str(&format!("\"name\":{}",quote(name)));
+    }
+    json.push('}');
+    }
+    json.push(']');
     // Empty optional top-level arrays are not valid glTF, so omit them.
     for (key, array) in [
         ("nodes", &w.nodes),
@@ -1076,6 +1110,11 @@ pub fn export_gltf_json(scene:&Scene,uri:&str)->Result<GltfDocument,ExportError>
 pub fn export_gltf_json_with_gpu_instances(scene:&Scene,uri:&str)->Result<GltfDocument,ExportError>{export_gltf_json_with_options(scene,uri,GltfContainerOptions{gpu_instances:true,..Default::default()})}
 pub fn export_gltf_json_with_options(scene:&Scene,uri:&str,options:GltfContainerOptions)->Result<GltfDocument,ExportError>{
     export_gltf_json_internal(scene,uri,options,false)
+}
+/// JSON counterpart of export_glb_scenes, with a caller-supplied opaque BIN URI.
+pub fn export_gltf_json_scenes(scenes:&[GltfSceneInput<'_>],default_scene:Option<usize>,uri:&str,options:GltfContainerOptions)->Result<GltfDocument,ExportError>{
+    validate_buffer_uri(uri)?;
+    glb_to_gltf_document(export_glb_scenes(scenes,default_scene,options)?,uri)
 }
 pub fn export_gltf_json_with_r188_material_extensions(scene:&Scene,uri:&str,options:GltfContainerOptions)->Result<GltfDocument,ExportError>{
     export_gltf_json_internal(scene,uri,options,true)

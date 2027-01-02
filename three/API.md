@@ -368,14 +368,14 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## static glTF export
 
-`lutinrs_three::export_gltf_json_with_gpu_instances` — [src/glb.rs](src/glb.rs#L1076)  
+`lutinrs_three::export_gltf_json_with_gpu_instances` — [src/glb.rs](src/glb.rs#L1110)  
 `lutinrs_three::export_typed_instanced_glb` — [src/glb.rs](src/glb.rs#L957)  
-`lutinrs_three::export_typed_instanced_gltf_json` — [src/glb.rs](src/glb.rs#L1083)  
+`lutinrs_three::export_typed_instanced_gltf_json` — [src/glb.rs](src/glb.rs#L1122)  
 `lutinrs_three::export_glb_with_gpu_instances` — [src/glb.rs](src/glb.rs#L945)  
 `lutinrs_three::export_glb` — [src/glb.rs](src/glb.rs#L942)  
-`lutinrs_three::export_gltf_json` — [src/glb.rs](src/glb.rs#L1075)  
+`lutinrs_three::export_gltf_json` — [src/glb.rs](src/glb.rs#L1109)  
 `lutinrs_three::ExportError` — [src/glb.rs](src/glb.rs#L12)  
-`lutinrs_three::GltfDocument` — [src/glb.rs](src/glb.rs#L1074)
+`lutinrs_three::GltfDocument` — [src/glb.rs](src/glb.rs#L1108)
 
 ## static glTF import
 
@@ -595,7 +595,7 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::GltfContainerOptions` — [src/glb.rs](src/glb.rs#L79)
 - `lutinrs_three::GltfTextureEncoding` — [src/glb.rs](src/glb.rs#L77)
 - `lutinrs_three::export_glb_with_options` — [src/glb.rs](src/glb.rs#L946)
-- `lutinrs_three::export_gltf_json_with_options` — [src/glb.rs](src/glb.rs#L1077)
+- `lutinrs_three::export_gltf_json_with_options` — [src/glb.rs](src/glb.rs#L1111)
 
 - `lutinrs_three::Ktx2Supercompression` — [src/ktx.rs](src/ktx.rs#L321)
 
@@ -748,7 +748,7 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::import_glb_with_r188_material_extensions` — [src/import.rs](src/import.rs#L1527)
 - `lutinrs_three::import_gltf_json_with_r188_material_extensions` — [src/import.rs](src/import.rs#L1594)
 - `lutinrs_three::export_glb_with_r188_material_extensions` — [src/glb.rs](src/glb.rs#L951)
-- `lutinrs_three::export_gltf_json_with_r188_material_extensions` — [src/glb.rs](src/glb.rs#L1080)
+- `lutinrs_three::export_gltf_json_with_r188_material_extensions` — [src/glb.rs](src/glb.rs#L1119)
 
 - `lutinrs_three::MeshoptMode` — [src/meshopt_decode.rs](src/meshopt_decode.rs#L8)
 - `lutinrs_three::MeshoptFilter` — [src/meshopt_decode.rs](src/meshopt_decode.rs#L10)
@@ -803,3 +803,5 @@ Encoded image loader: `lutinrs_three::EncodedImageLoader`, `lutinrs_three::Encod
 `lutinrs_three::MaterialCreator` — [src/mtl.rs](src/mtl.rs), named lazy immutable material cache, preload, authored indices and ordered-array contracts; MTLLoader::parse_creator supplies it using explicit resources.
 
 `lutinrs_three::HDRCubeTextureLoader`, `lutinrs_three::HdrCubeDataType` — [src/encoded_image.rs](src/encoded_image.rs): six native linear HDR input faces, F32 default and no implicit mip generation; half-float is explicit unsupported.
+
+Multi-scene static glTF: `lutinrs_three::GltfSceneInput`, `lutinrs_three::export_glb_scenes`, `lutinrs_three::export_gltf_json_scenes` — [src/glb.rs](src/glb.rs). Named scenes, shared resource tables, optional default index; statically borrowed independent scene values.

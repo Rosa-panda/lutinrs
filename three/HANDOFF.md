@@ -277,3 +277,5 @@ All these are later source-only code stages. First run exact-head local formatti
 - MTL MaterialCreator: source-level r188 create/preload/getIndex/getAsArray/getTextureParams now implemented through explicit owned document and texture resources, stable shared material arcs and authored order. MTLLoader::parse_creator is the convenience entry. No URL/host loader behavior or cloud functional test.
 
 - HDR cube asset entry: named HDRCubeTextureLoader with explicit six caller-provided Radiance HDR faces, native linear f32 radiance/filtering and no mips. HdrCubeDataType half-float explicitly unsupported; native default differs from r188 HalfFloatType. No PMREM/renderer or cloud test.
+
+- Static multi-scene glTF/GLB export: GltfSceneInput and export_glb_scenes/export_gltf_json_scenes share one bounded Writer across named scene root lists. Optional checked default scene index corresponds to the existing scene catalog importer. Old single-scene path still delegates with scene 0 and no name. Scene-count/name bounds and existing resource constraints remain; no JS graph identity sharing or animation/plugin implementation; no active cloud tests.
