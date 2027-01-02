@@ -6,11 +6,13 @@
 use crate::{Backend, BufferDescriptor, BufferUsage, GpuError, TextureDescriptor, TextureUsage};
 use crate::api::{SamplerDescriptor, ShaderSource, TextureViewDescriptor, DrawRange, IndexFormat};
 use crate::render_plan::{GraphRenderDescriptor, RenderPlan};
-use std::rc::Rc;
+use std::{rc::Rc, cell::RefCell};
+type ComputeCountCache = Rc<RefCell<Option<Rc<NativeBuffer>>>>;
 
 #[derive(Clone)]
 pub struct NativeDevice {
     backend: Backend,
+    compute_count: ComputeCountCache,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     metal: crate::metal::PersistentDevice,
     #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
@@ -353,7 +355,7 @@ impl NativeDevice {
     /// Requires one queue family supporting both graphics and presentation.
     #[cfg(target_os = "windows")]
     pub fn open_win32(window: &crate::win32_window::Win32Window, choice: AdapterChoice) -> Result<Self, GpuError> {
-        Ok(Self { backend: Backend::Vulkan, vulkan: crate::loader::PersistentDevice::open_window(window, choice)? })
+        Ok(Self { backend: Backend::Vulkan, compute_count: Rc::new(RefCell::new(None)), vulkan: crate::loader::PersistentDevice::open_window(window, choice)? })
     }
 
     #[cfg(target_os = "windows")]
@@ -362,7 +364,7 @@ impl NativeDevice {
     /// Open Vulkan for a retained application-owned Android native window.
     #[cfg(target_os = "android")]
     pub fn open_android(window: &crate::android_window::AndroidWindow, choice: AdapterChoice) -> Result<Self, GpuError> {
-        Ok(Self { backend: Backend::Vulkan, vulkan: crate::loader::PersistentDevice::open_window(window, choice)? })
+        Ok(Self { backend: Backend::Vulkan, compute_count: Rc::new(RefCell::new(None)), vulkan: crate::loader::PersistentDevice::open_window(window, choice)? })
     }
     #[cfg(target_os = "android")]
     pub fn window_extent(&self) -> Result<Option<crate::Extent2d>, GpuError> { self.vulkan.window_extent() }
@@ -388,13 +390,13 @@ impl NativeDevice {
         match backend {
             Backend::Metal => {
                 #[cfg(any(target_os = "macos", target_os = "ios"))]
-                { Ok(Self { backend, metal: crate::metal::PersistentDevice::open(choice)? }) }
+                { Ok(Self { backend, compute_count: Rc::new(RefCell::new(None)), metal: crate::metal::PersistentDevice::open(choice)? }) }
                 #[cfg(not(any(target_os = "macos", target_os = "ios")))]
                 { let _ = choice; Err(GpuError::UnsupportedPlatform(backend)) }
             }
             Backend::Vulkan => {
                 #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-                { Ok(Self { backend, vulkan: crate::loader::PersistentDevice::open(choice)? }) }
+                { Ok(Self { backend, compute_count: Rc::new(RefCell::new(None)), vulkan: crate::loader::PersistentDevice::open(choice)? }) }
                 #[cfg(not(any(target_os = "android", target_os = "linux", target_os = "windows")))]
                 { let _ = choice; Err(GpuError::UnsupportedPlatform(backend)) }
             }
@@ -753,6 +755,22 @@ impl NativeDevice {
         self.dispatch_compute_pipeline_map(&pipeline, source, destination, elements)
     }
 
+    /// Private host-visible element-count uniform. Only the cache's own
+    /// strong reference may remain before its bytes can be rewritten.
+    fn compute_count_buffer(&self, descriptor: BufferDescriptor, elements: u32) -> Result<Rc<NativeBuffer>, GpuError> {
+        let mut cache = self.compute_count.borrow_mut();
+        if let Some(buffer) = cache.as_ref() {
+            if Rc::strong_count(buffer) == 1 {
+                self.write_buffer(buffer, 0, &elements.to_ne_bytes())?;
+                return Ok(Rc::clone(buffer));
+            }
+        }
+        let buffer = Rc::new(self.create_buffer(descriptor)?);
+        self.write_buffer(&buffer, 0, &elements.to_ne_bytes())?;
+        if cache.as_ref().is_none_or(|prior| Rc::strong_count(prior) == 1) { *cache = Some(Rc::clone(&buffer)); }
+        Ok(buffer)
+    }
+
     pub fn dispatch_compute_pipeline_map(&self, pipeline: &NativeComputePipeline,
         source: &NativeBuffer, destination: &NativeBuffer, elements: u32) -> Result<(), GpuError> {
         self.require_backend(pipeline.backend)?;
@@ -761,8 +779,7 @@ impl NativeDevice {
         self.require_backend(destination.backend)?;
         let count_descriptor = BufferDescriptor::new(16, BufferUsage::UNIFORM | BufferUsage::COPY_DESTINATION)?;
         shader.validate_buffers(elements, source.descriptor, destination.descriptor, count_descriptor)?;
-        let count = self.create_buffer(count_descriptor)?;
-        self.write_buffer(&count, 0, &elements.to_ne_bytes())?;
+        let count = self.compute_count_buffer(count_descriptor, elements)?;
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         { self.metal.dispatch_compute(&pipeline.metal, &source.metal, None, &destination.metal, &count.metal, (shader.dispatch_groups(elements)?, shader.workgroup_size())) }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
@@ -791,8 +808,7 @@ impl NativeDevice {
         if aliased { return Err(GpuError::InvalidDescriptor("zip map destination must be distinct from inputs")); }
         let count_descriptor = BufferDescriptor::new(16, BufferUsage::UNIFORM | BufferUsage::COPY_DESTINATION)?;
         shader.validate_zip_buffers(elements, sources.map(|source| source.descriptor), destination.descriptor, count_descriptor)?;
-        let count = self.create_buffer(count_descriptor)?;
-        self.write_buffer(&count, 0, &elements.to_ne_bytes())?;
+        let count = self.compute_count_buffer(count_descriptor, elements)?;
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         { self.metal.dispatch_compute(&pipeline.metal, &sources[0].metal, Some(&sources[1].metal), &destination.metal, &count.metal, (shader.dispatch_groups(elements)?, shader.workgroup_size())) }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
