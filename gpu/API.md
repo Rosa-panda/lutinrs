@@ -128,3 +128,5 @@ Two-target multisample draws use one multisampled attachment and one distinct si
 `NativeDevice::create_compute_pipeline` returns a reusable `NativeComputePipeline`; `dispatch_compute_pipeline_map` and `dispatch_compute_pipeline_zip` reuse the compiled native pipeline and descriptor layout. Convenience dispatch methods still create one per call. Per-dispatch count buffers and Vulkan descriptor pools remain transient.
 
 `copy_image_region` accepts matching consecutive layer ranges in a single submission after checking every source and partial destination subresource, in addition to one-layer rectangles and 3D boxes.
+
+`fragment_colors` compiles 1–4 typed color locations in SPIR-V/MSL. Native render-plan acceptance remains limited to at most two outputs until the corresponding attachment expansion lands; mismatches are rejected.
