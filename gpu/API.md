@@ -479,3 +479,7 @@ Additional native persistent 2D sampled/renderable/transfer formats: R8/RG8/RGBA
 `normalized_target` / `normalized_target --16` draw a signed RGB triangle into actual RGBA8/RGBA16 SNORM native targets and check signed readback codes within one quantization step. Their local execution remains unverified in this revision.
 
 RGBA8 SNORM also supports native typed storage-image map/zip and explicit format conversion. SPIR-V image format 5 is Shader-capability baseline, with exact device format admission; output clamps to [-1,1] instead of UNORM [0,1]. `storage_image --snorm` exercises signed saturation and quantization. Extended 16-bit normalized storage formats remain pending.
+
+`compute_scalar_image_map` / `compute_scalar_image_zip_map` add actual typed R32Float storage images (SPIR-V format3 Shader baseline). Graph inputs/output are Float, reads explicitly extract only red and stores construct a native vec4 with unused components zero; no undefined missing-channel assumptions. Useful for ordinary height/mask graphics data. Vec4 map APIs reject R32Float and remain separately typed.
+
+`storage_image --scalar` checks dependent signed scalar multiplication from two owned R32Float input images.

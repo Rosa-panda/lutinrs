@@ -1,11 +1,26 @@
 //! Local graphics consumer: premultiply a tiny caller-owned RGBA8 image.
 use lutinrs_gpu::{Backend, Extent2d, TextureDescriptor, TextureFormat, TextureUsage};
 use lutinrs_gpu::native_device::{NativeDevice,NativeImageComputePass};
-use lutinrs_gpu::shader::{Float4, Graph};
+use lutinrs_gpu::shader::{Float,Float4,Graph};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let backend = if cfg!(any(target_os = "macos", target_os = "ios")) { Backend::Metal } else { Backend::Vulkan };
     let device = NativeDevice::open(backend)?;
+    if std::env::args().any(|arg|arg=="--scalar") {
+        let extent=Extent2d::new(9,7)?;let format=TextureFormat::R32Float;
+        let source=device.create_texture(TextureDescriptor::new(extent,format,1,1,TextureUsage::STORAGE|TextureUsage::COPY_DESTINATION)?)?;
+        let mask=device.create_texture(TextureDescriptor::new(extent,format,1,1,TextureUsage::STORAGE|TextureUsage::COPY_DESTINATION)?)?;
+        let dest=device.create_texture(TextureDescriptor::new(extent,format,1,1,TextureUsage::STORAGE|TextureUsage::COPY_SOURCE)?)?;
+        device.upload_texture(&source,0,&3.0f32.to_ne_bytes().repeat(63))?;
+        device.upload_texture(&mask,0,&(-0.5f32).to_ne_bytes().repeat(63))?;
+        let mut graph=Graph::new()?;let first=graph.input::<Float>(0)?;let second=graph.input::<Float>(1)?;let output=graph.mul(first,second)?;
+        let shader=graph.compute_scalar_image_zip_map(output)?;
+        device.dispatch_image_compute_zip(&shader,[&source,&mask],&dest)?;
+        let mut bytes=[0u8;63*4];device.read_texture(&dest,0,&mut bytes)?;
+        assert!(bytes.as_chunks::<4>().0.iter().all(|word|f32::from_ne_bytes(*word)==-1.5));
+        println!("{backend:?}: scalar R32Float graphics map");
+        return Ok(());
+    }
     if std::env::args().any(|arg|arg=="--snorm") {
         let extent=Extent2d::new(9,7)?;let format=TextureFormat::Rgba8Snorm;
         let source=device.create_texture(TextureDescriptor::new(extent,format,1,1,TextureUsage::STORAGE|TextureUsage::COPY_DESTINATION)?)?;

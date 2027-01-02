@@ -1628,7 +1628,7 @@ impl Graph {
                     if node.kind.lanes() > 1 { source.push(')'); }
                 }
                 Op::Input(location) => {
-                    if image { if location == 1 { source.push_str("second.read(gid)"); } else { source.push_str("source.read(gid)"); } }
+                    if image { if location == 1 { source.push_str("second.read(gid)"); } else { source.push_str("source.read(gid)"); } if node.kind==ValueKind::Scalar {source.push_str(".x");} }
                     else if compute { if location == 1 { source.push_str("second[gid]"); } else { source.push_str("source[gid]"); } }
                     else { let _ = write!(source, "input.i{location}"); }
                 }
@@ -1824,7 +1824,7 @@ impl Graph {
                 }
                 Op::Input(location) if usize::from(location) < context.inputs.len() => match context.inputs[usize::from(location)] {
                     ComputeInput::Buffer(pointer) => inst(body, 61, &[ty, value, pointer]),
-                    ComputeInput::Color(color) => inst(body, 83, &[ty, value, color]),
+                    ComputeInput::Color(color) => { if node.kind==ValueKind::Scalar {inst(body,81,&[ty,value,color,0]);}else{inst(body,83,&[ty,value,color]);} },
                     ComputeInput::Absent => return Err(GpuError::InvalidDescriptor("unavailable compute input")),
                 },
                 Op::Binary(op, a, b) => inst(body, op.opcode(), &[ty, value, id(a), id(b)]),
@@ -1904,8 +1904,22 @@ impl Graph {
     /// Two independent exact source color formats, e.g. an HDR image and UNORM mask.
     pub fn compute_image_zip_map_formats(&self,output:Expr<Float4>,sources:[crate::TextureFormat;2],destination:crate::TextureFormat) -> Result<ComputeImageMapShader,GpuError> { self.compute_image_map_inner(output,2,sources[0],destination,Some(sources[1])) }
 
-    fn compute_image_map_inner(&self, output: Expr<Float4>, source_count: u8,source_format:crate::TextureFormat,format:crate::TextureFormat,second_format:Option<crate::TextureFormat>) -> Result<ComputeImageMapShader, GpuError> {
-        let image_code=|format| match format { crate::TextureFormat::Rgba8Unorm=>Ok(4),crate::TextureFormat::Rgba8Snorm=>Ok(5),crate::TextureFormat::Rgba16Float=>Ok(2),crate::TextureFormat::Rgba32Float=>Ok(1),_=>Err(GpuError::InvalidDescriptor("unsupported typed RGBA source format")) };
+    fn compute_image_map_inner(&self,output:Expr<Float4>,source_count:u8,source_format:crate::TextureFormat,format:crate::TextureFormat,second_format:Option<crate::TextureFormat>)->Result<ComputeImageMapShader,GpuError>{
+        if [Some(source_format),Some(format),second_format].into_iter().flatten().any(|format|format==crate::TextureFormat::R32Float){return Err(GpuError::InvalidDescriptor("use scalar image map for R32Float"));}
+        self.compute_image_inner(self.get(output)?,source_count,source_format,format,second_format,false)
+    }
+
+    /// Same-coordinate scalar R32Float image transform for ordinary height,
+    /// mask and related graphics channels. Only the red component is read.
+    pub fn compute_scalar_image_map(&self,output:Expr<Float>)->Result<ComputeImageMapShader,GpuError>{
+        self.compute_image_inner(self.get(output)?,1,crate::TextureFormat::R32Float,crate::TextureFormat::R32Float,None,true)
+    }
+    pub fn compute_scalar_image_zip_map(&self,output:Expr<Float>)->Result<ComputeImageMapShader,GpuError>{
+        self.compute_image_inner(self.get(output)?,2,crate::TextureFormat::R32Float,crate::TextureFormat::R32Float,Some(crate::TextureFormat::R32Float),true)
+    }
+
+    fn compute_image_inner(&self,output:usize,source_count:u8,source_format:crate::TextureFormat,format:crate::TextureFormat,second_format:Option<crate::TextureFormat>,scalar:bool)->Result<ComputeImageMapShader,GpuError>{
+        let image_code=|format| match format { crate::TextureFormat::Rgba8Unorm=>Ok(4),crate::TextureFormat::Rgba8Snorm=>Ok(5),crate::TextureFormat::Rgba16Float=>Ok(2),crate::TextureFormat::Rgba32Float=>Ok(1),crate::TextureFormat::R32Float=>Ok(3),_=>Err(GpuError::InvalidDescriptor("unsupported typed RGBA source format")) };
         let source_image_format=image_code(source_format)?;
         let second_image_format=second_format.map(image_code).transpose()?;
         let (image_format,minimum,maximum,min_literal,max_literal)=match format {
@@ -1913,14 +1927,15 @@ impl Graph {
             crate::TextureFormat::Rgba8Snorm => (5,-1.0,1.0,"-1.0f","1.0f"),
             crate::TextureFormat::Rgba16Float => (2,-65504.0,65504.0,"-65504.0f","65504.0f"),
             crate::TextureFormat::Rgba32Float => (1,-f32::MAX,f32::MAX,"-3.402823466e38f","3.402823466e38f"),
+            crate::TextureFormat::R32Float => (3,-f32::MAX,f32::MAX,"-3.402823466e38f","3.402823466e38f"),
             _ => return Err(GpuError::InvalidDescriptor("unsupported typed RGBA storage image format")),
         };
         self.validate_fragment_inputs()?;
-        let output = self.get(output)?;
-        if self.inputs[..usize::from(source_count)].iter().any(|input| input.is_none_or(|index| self.nodes[index].kind != ValueKind::Vec4))
+        let expected=if scalar {ValueKind::Scalar}else{ValueKind::Vec4};
+        if self.inputs[..usize::from(source_count)].iter().any(|input| input.is_none_or(|index| self.nodes[index].kind != expected))
             || self.inputs[usize::from(source_count)..].iter().any(Option::is_some) || self.input_interpolation.iter().any(|mode| *mode != Interpolation::Perspective) || self.uses_fragment_builtins() || self.bindings.iter().any(Option::is_some)
             || self.nodes.iter().any(|node| matches!(node.op, Op::Derivative(..))) {
-            return Err(GpuError::InvalidDescriptor("image map requires specified vec4 color inputs, no external bindings or derivatives"));
+            return Err(GpuError::InvalidDescriptor("image map requires specified typed color inputs, no external bindings or derivatives"));
         }
         let mut metal = String::from("#include <metal_stdlib>\nusing namespace metal;\n");
         metal.push_str("kernel void gpu_compute(texture2d<float, access::read> source [[texture(0)]], texture2d<float, access::write> destination [[texture(1)]], ");
@@ -1928,11 +1943,13 @@ impl Graph {
         metal.push_str("uint2 gid [[thread_position_in_grid]]) {\n  if (gid.x >= source.get_width() || gid.y >= source.get_height() || gid.x >= destination.get_width() || gid.y >= destination.get_height()) return;\n");
         if source_count == 2 { metal.push_str("  if (gid.x >= second.get_width() || gid.y >= second.get_height()) return;\n"); }
         self.emit_metal_nodes(&mut metal, false, true);
-        let _ = writeln!(metal, "  float4 finite = select(n{output}, float4(0.0f), isnan(n{output}));\n  destination.write(clamp(finite, float4({min_literal}), float4({max_literal})), gid);\n}}");
-        Ok(ComputeImageMapShader { spirv: self.emit_compute_image_spirv(output, source_count == 2,[source_image_format,image_format],second_image_format,minimum,maximum)?, metal, source_count,format,source_format,second_format })
+        if scalar {let _=writeln!(metal,"  float finite = isnan(n{output}) ? 0.0f : n{output};\n  destination.write(float4(clamp(finite, {min_literal}, {max_literal}), 0.0f, 0.0f, 0.0f), gid);\n}}");}
+        else {let _ = writeln!(metal, "  float4 finite = select(n{output}, float4(0.0f), isnan(n{output}));\n  destination.write(clamp(finite, float4({min_literal}), float4({max_literal})), gid);\n}}");}
+        Ok(ComputeImageMapShader { spirv: self.emit_compute_image_spirv(output, source_count == 2,[source_image_format,image_format],second_image_format,minimum,maximum,scalar)?, metal, source_count,format,source_format,second_format })
     }
 
-    fn emit_compute_image_spirv(&self, output: usize, zip: bool,image_formats:[u32;2],second_format:Option<u32>,minimum:f32,maximum:f32) -> Result<Vec<u32>, GpuError> {
+    #[allow(clippy::too_many_arguments)]
+    fn emit_compute_image_spirv(&self, output: usize, zip: bool,image_formats:[u32;2],second_format:Option<u32>,minimum:f32,maximum:f32,scalar:bool) -> Result<Vec<u32>, GpuError> {
         const UINT: u32 = 7; const BOOL: u32 = 9; const GID: u32 = 11; const UINT2: u32 = 12;
         const IMAGE: u32 = 13; const IMAGE_PTR: u32 = 14; const SRC: u32 = 15; const DST: u32 = 16;
         const SRC_IMAGE: u32 = 17; const DST_IMAGE: u32 = 18; const EXT: u32 = 19; const MAIN: u32 = 20;
@@ -1986,10 +2003,17 @@ impl Graph {
         let zero = alloc(); let lo = alloc(); let hi = alloc(); let zeros = alloc(); let lows=alloc(); let highs=alloc();
         inst(&mut globals,43,&[1,zero,0]); inst(&mut globals,43,&[1,lo,minimum.to_bits()]); inst(&mut globals,43,&[1,hi,maximum.to_bits()]);
         inst(&mut globals,44,&[4,zeros,zero,zero,zero,zero]); inst(&mut globals,44,&[4,lows,lo,lo,lo,lo]); inst(&mut globals,44,&[4,highs,hi,hi,hi,hi]);
-        let nan = alloc(); let finite = alloc(); let clamped = alloc();
-        inst(&mut body, 156, &[bool_types[3], nan, id(output)]); // OpIsNan
-        inst(&mut body, 169, &[4, finite, nan, zeros, id(output)]);
-        inst(&mut body, 12, &[4, clamped, EXT, 43, finite, lows, highs]); // clamp to representable color range
+        let nan=alloc();let finite=alloc();let clamped=alloc();
+        let written=if scalar {
+            inst(&mut body,156,&[BOOL,nan,id(output)]);
+            inst(&mut body,169,&[1,finite,nan,zero,id(output)]);
+            inst(&mut body,12,&[1,clamped,EXT,43,finite,lo,hi]);
+            let rgba=alloc();inst(&mut body,80,&[4,rgba,clamped,zero,zero,zero]);rgba
+        }else{
+            inst(&mut body,156,&[bool_types[3],nan,id(output)]);
+            inst(&mut body,169,&[4,finite,nan,zeros,id(output)]);
+            inst(&mut body,12,&[4,clamped,EXT,43,finite,lows,highs]);clamped
+        };
         let mut words = vec![0x0723_0203, 0x0001_0000, 0, next, 0];
         inst(&mut words, 17, &[1]); inst(&mut words, 17, &[50]); // Shader + ImageQuery
         let mut import = vec![EXT]; import.extend(string_words("GLSL.std.450")); inst(&mut words, 11, &import);
@@ -2014,7 +2038,7 @@ impl Graph {
         inst(&mut words, 250, &[valid, THEN, MERGE]); inst(&mut words, 248, &[THEN]);
         inst(&mut words, 98, &[4, INPUT_COLOR, SRC_IMAGE, COORD]);
         if let Some((_, image, _, _, _, _, color)) = second { inst(&mut words, 98, &[4, color, image, COORD]); }
-        words.extend(body); inst(&mut words, 99, &[DST_IMAGE, COORD, clamped]);
+        words.extend(body); inst(&mut words, 99, &[DST_IMAGE, COORD, written]);
         inst(&mut words, 249, &[MERGE]); inst(&mut words, 248, &[MERGE]);
         inst(&mut words, 253, &[]); inst(&mut words, 56, &[]);
         Ok(words)
