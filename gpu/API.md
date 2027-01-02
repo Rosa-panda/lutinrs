@@ -134,3 +134,5 @@ Two-target multisample draws use one multisampled attachment and one distinct si
 Color locations 2 and 3 use `GraphRenderDescriptor.additional_colors` and `DrawRequest.additional_colors` (empty slices for the original one/two-output APIs). Each color has its own validated state and optional multisample resolve; no aliased render/resolve targets. Use `dual_color --four` or `dual_color --four --msaa` locally on supported hardware.
 
 `fetch_texel2d_array` and `fetch_texel3d` read fixed integer texels without sampler filtering, checked against view-relative mip, dimensions and array layer counts. Cube texel fetch is not exposed because cube sampling uses a direction, not integer image coordinates.
+
+`fetch_texel3d_dynamic` and `fetch_texel2d_array_dynamic` extend the same clamp-floor/nonfinite-to-zero bounded fetch contract to volume boxes and array rectangles/declared layers.
