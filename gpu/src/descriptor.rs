@@ -39,6 +39,7 @@ usage!(TextureUsage {
     RENDER_ATTACHMENT = 2,
     COPY_SOURCE = 4,
     COPY_DESTINATION = 8,
+    STORAGE = 16,
 });
 
 /// Validated, nonempty graphics buffer descriptor.
@@ -176,6 +177,9 @@ impl TextureDescriptor {
         }
         if usage.is_empty() {
             return Err(GpuError::InvalidDescriptor("texture usage must be nonempty"));
+        }
+        if usage.contains(TextureUsage::STORAGE) && (format != TextureFormat::Rgba8Unorm || samples != 1 || mip_levels != 1) {
+            return Err(GpuError::InvalidDescriptor("storage textures initially require single-sample one-mip RGBA8Unorm"));
         }
         if format.has_stencil() && (usage != TextureUsage::RENDER_ATTACHMENT || samples != 1 || mip_levels != 1) {
             return Err(GpuError::InvalidDescriptor("initial depth-stencil texture supports one-mip single-sample attachment usage only"));

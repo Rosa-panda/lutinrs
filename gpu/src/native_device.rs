@@ -135,6 +135,21 @@ impl NativeComputePipeline {
     pub fn shader(&self) -> &crate::shader::ComputeMapShader { &self.shader }
 }
 
+/// Reusable native same-coordinate RGBA8 storage-image pipeline.
+#[derive(Clone)]
+pub struct NativeImageComputePipeline {
+    backend: Backend,
+    shader: Rc<crate::shader::ComputeImageMapShader>,
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    metal: Rc<crate::metal::PersistentResource>,
+    #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+    vulkan: Rc<crate::loader::PersistentComputePipeline>,
+}
+impl NativeImageComputePipeline {
+    pub const fn backend(&self) -> Backend { self.backend }
+    pub fn shader(&self) -> &crate::shader::ComputeImageMapShader { &self.shader }
+}
+
 #[derive(Clone, Copy)]
 pub struct VertexBufferBinding<'a> { pub buffer: &'a NativeBuffer, pub offset: u64 }
 
@@ -444,6 +459,42 @@ impl NativeDevice {
     /// Dispatch a graph-generated bounded vec4 compute map through the native
     /// pipeline. The map source is immutable and created only by the typed
     /// graph; arbitrary unvalidated shader execution is not accepted here.
+    pub fn create_image_compute_pipeline(&self, shader: &crate::shader::ComputeImageMapShader) -> Result<NativeImageComputePipeline, GpuError> {
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        { Ok(NativeImageComputePipeline { backend: self.backend, shader: Rc::new(shader.clone()), metal: self.metal.create_image_compute_pipeline(shader)? }) }
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        { Ok(NativeImageComputePipeline { backend: self.backend, shader: Rc::new(shader.clone()), vulkan: self.vulkan.create_image_compute_pipeline(shader)? }) }
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
+        { let _ = shader; Err(GpuError::NotImplemented(self.backend)) }
+    }
+
+    pub fn dispatch_image_compute(&self, shader: &crate::shader::ComputeImageMapShader, source: &NativeTexture, destination: &NativeTexture) -> Result<(), GpuError> {
+        let pipeline = self.create_image_compute_pipeline(shader)?;
+        self.dispatch_image_compute_pipeline(&pipeline, source, destination)
+    }
+
+    /// Transform every pixel through the bounded typed storage-image shader.
+    /// Both textures must be distinct, owned RGBA8 single-mip storage resources.
+    pub fn dispatch_image_compute_pipeline(&self, pipeline: &NativeImageComputePipeline, source: &NativeTexture, destination: &NativeTexture) -> Result<(), GpuError> {
+        self.require_backend(pipeline.backend)?; self.require_backend(source.backend)?; self.require_backend(destination.backend)?;
+        if same_native_texture(source, destination) || source.descriptor.extent() != destination.descriptor.extent() {
+            return Err(GpuError::InvalidDescriptor("image map requires distinct textures of matching extent"));
+        }
+        for texture in [source, destination] {
+            let descriptor = texture.descriptor;
+            if descriptor.format() != crate::TextureFormat::Rgba8Unorm || descriptor.samples() != 1 || descriptor.mip_levels() != 1 || !descriptor.usage().contains(TextureUsage::STORAGE) {
+                return Err(GpuError::InvalidDescriptor("image map requires RGBA8Unorm single-mip storage textures"));
+            }
+        }
+        let groups = pipeline.shader.dispatch_groups(source.descriptor.extent())?;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        { self.metal.dispatch_image_compute(&pipeline.metal, &source.metal, &destination.metal, groups) }
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        { self.vulkan.dispatch_image_compute(&pipeline.vulkan, &source.vulkan, &destination.vulkan, groups) }
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
+        { let _ = groups; Err(GpuError::NotImplemented(self.backend)) }
+    }
+
     pub fn create_compute_pipeline(&self, shader: &crate::shader::ComputeMapShader) -> Result<NativeComputePipeline, GpuError> {
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         { Ok(NativeComputePipeline { backend: self.backend, shader: Rc::new(shader.clone()), metal: self.metal.create_compute_pipeline(shader)? }) }

@@ -199,6 +199,7 @@ pub(super) fn allocate_texture<'a>(library: &Library, physical: Handle, device: 
     if descriptor.usage().contains(TextureUsage::COPY_SOURCE) { usage |= 1; }
     if descriptor.usage().contains(TextureUsage::COPY_DESTINATION) { usage |= 2; }
     if descriptor.usage().contains(TextureUsage::SAMPLED) { usage |= 4; }
+    if descriptor.usage().contains(TextureUsage::STORAGE) { usage |= 8; }
     if descriptor.usage().contains(TextureUsage::RENDER_ATTACHMENT) {
         usage |= if descriptor.format().is_depth() { 0x20 } else { 0x10 };
     }

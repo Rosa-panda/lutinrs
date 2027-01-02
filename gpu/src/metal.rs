@@ -442,6 +442,9 @@ mod native {
             if descriptor.format() == TextureFormat::Depth24Stencil8 && !metal_supports_depth24_stencil8(self.0.device.ptr()) {
                 return Err(GpuError::NotImplemented(Backend::Metal));
             }
+            if descriptor.usage().contains(TextureUsage::STORAGE) && !metal_supports_family(self.0.device.ptr(), 1002) && !metal_supports_family(self.0.device.ptr(), 2002) {
+                return Err(GpuError::NotImplemented(Backend::Metal));
+            }
             if descriptor.format() == TextureFormat::Depth16Unorm && !metal_supports_family(self.0.device.ptr(), 1002) && !metal_supports_family(self.0.device.ptr(), 2002) {
                 return Err(GpuError::NotImplemented(Backend::Metal));
             }
@@ -463,6 +466,7 @@ mod native {
             send!(desc.ptr(), c"setStorageMode:", (), usize => STORAGE_PRIVATE);
             let mut usage = 0usize;
             if descriptor.usage().contains(TextureUsage::SAMPLED) { usage |= 1; }
+            if descriptor.usage().contains(TextureUsage::STORAGE) { usage |= 1 | 2; } // independent shaderRead/shaderWrite
             if descriptor.usage().contains(TextureUsage::RENDER_ATTACHMENT) { usage |= RENDER_TARGET; }
             send!(desc.ptr(), c"setUsage:", (), usize => usage);
             Owned::new(send!(self.0.device.ptr(), c"newTextureWithDescriptor:", Object, Object => desc.ptr()),
@@ -1006,18 +1010,45 @@ mod native {
         }
 
         pub(crate) fn create_compute_pipeline(&self, shader: &crate::shader::ComputeMapShader) -> Result<Rc<PersistentResource>, GpuError> {
+            self.create_compute_pipeline_source(shader.metal(), shader.workgroup_size() as usize)
+        }
+
+        pub(crate) fn create_image_compute_pipeline(&self, shader: &crate::shader::ComputeImageMapShader) -> Result<Rc<PersistentResource>, GpuError> {
+            self.create_compute_pipeline_source(shader.metal(), 64)
+        }
+
+        fn create_compute_pipeline_source(&self, source: &str, threads: usize) -> Result<Rc<PersistentResource>, GpuError> {
             self.active()?;
             let _pool = Pool::new()?;
-            let library = self.create_shader(shader.metal())?;
+            let library = self.create_shader(source)?;
             let name = string(c"gpu_compute")?;
             let function = Owned::new(send!(library.ptr(), c"newFunctionWithName:", Object, Object => name), "gpu_compute")?;
             let mut error: Object = ptr::null_mut();
             let pipeline = self.own(Owned::new(send!(self.0.device.ptr(), c"newComputePipelineStateWithFunction:error:", Object,
                 Object => function.ptr(), *mut Object => &mut error), "newComputePipelineStateWithFunction:error:")?);
             let limit = send!(pipeline.ptr(), c"maxTotalThreadsPerThreadgroup", usize);
-            let threads = shader.workgroup_size() as usize;
             if threads > limit { return Err(GpuError::InvalidDescriptor("Metal compute workgroup exceeds native pipeline limit")); }
             Ok(pipeline)
+        }
+
+        pub(crate) fn dispatch_image_compute(&self, pipeline: &Rc<PersistentResource>, source: &Rc<PersistentResource>, destination: &Rc<PersistentResource>, groups: [u32; 3]) -> Result<(), GpuError> {
+            self.same(pipeline)?; self.same(source)?; self.same(destination)?;
+            if Rc::ptr_eq(source, destination) || source.initialized_mips.get() & 1 == 0 {
+                return Err(GpuError::InvalidDescriptor("image map source must be initialized and distinct"));
+            }
+            let _pool = Pool::new()?;
+            let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
+            let encoder = object(send!(command.as_ptr(), c"computeCommandEncoder", Object), "compute image encoder")?;
+            send!(encoder.as_ptr(), c"setComputePipelineState:", (), Object => pipeline.ptr());
+            send!(encoder.as_ptr(), c"setTexture:atIndex:", (), Object => source.ptr(), usize => 0);
+            send!(encoder.as_ptr(), c"setTexture:atIndex:", (), Object => destination.ptr(), usize => 1);
+            let group_size = Size { width: groups[0] as usize, height: groups[1] as usize, depth: 1 };
+            let threads = Size { width: 8, height: 8, depth: 1 };
+            send!(encoder.as_ptr(), c"dispatchThreadgroups:threadsPerThreadgroup:", (), Size => group_size, Size => threads);
+            send!(encoder.as_ptr(), c"endEncoding", ());
+            let completed = self.complete(command, &[pipeline, source, destination]);
+            Self::set_initialized(destination, 0, completed.is_ok());
+            completed
         }
 
         pub(crate) fn dispatch_compute(&self, pipeline: &Rc<PersistentResource>,
