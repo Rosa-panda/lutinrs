@@ -104,7 +104,8 @@ enum Op {
     Clamp(usize, usize, usize), Mix(usize, usize, usize), Pow(usize, usize),
     MathUnary(MathUnary, usize), MathBinary(MathBinary, usize, usize), SmoothStep(usize, usize, usize),
     Length(usize), Refract(usize, usize, usize), Derivative(Derivative, usize), Compose2(usize, usize), Compose3(usize, usize, usize),
-    Compose4(usize, usize), Xyz(usize), Extract(usize, u8),
+    Compose4(usize, usize), Compose4Scalars(usize, usize, usize, usize), Xyz(usize), Extract(usize, u8),
+    Swizzle(usize, [u8; 4]), Splat(usize), Negate(usize),
     Sample { texture: u8, sampler: u8, uv: usize, lod: Option<usize> },
     ArraySample { texture: u8, sampler: u8, uv: usize, layer: u32, lod: usize },
     DepthSample { texture: u8, sampler: u8, uv: usize, reference: usize },
@@ -524,6 +525,20 @@ impl Graph {
     pub fn vec3(&mut self, x: Expr<Float>, y: Expr<Float>, z: Expr<Float>) -> Result<Expr<Float3>, GpuError> {
         self.push(Op::Compose3(self.get(x)?, self.get(y)?, self.get(z)?))
     }
+    pub fn vec4(&mut self, x: Expr<Float>, y: Expr<Float>, z: Expr<Float>, w: Expr<Float>) -> Result<Expr<Float4>, GpuError> {
+        self.push(Op::Compose4Scalars(self.get(x)?, self.get(y)?, self.get(z)?, self.get(w)?))
+    }
+    pub fn splat<T: Vector>(&mut self, value: Expr<Float>) -> Result<Expr<T>, GpuError> { self.push(Op::Splat(self.get(value)?)) }
+    pub fn negate<T: Value>(&mut self, value: Expr<T>) -> Result<Expr<T>, GpuError> { self.push(Op::Negate(self.get(value)?)) }
+    /// Checked channel permutation; result vector width is selected by its Rust type.
+    pub fn swizzle<T: Vector, U: Vector>(&mut self, value: Expr<T>, channels: &[u8]) -> Result<Expr<U>, GpuError> {
+        if channels.len() != U::KIND.lanes() || channels.iter().any(|channel| usize::from(*channel) >= T::KIND.lanes()) {
+            return Err(GpuError::InvalidDescriptor("invalid typed shader swizzle"));
+        }
+        let mut indices = [0; 4];
+        indices[..channels.len()].copy_from_slice(channels);
+        self.push(Op::Swizzle(self.get(value)?, indices))
+    }
     pub fn rgba(&mut self, rgb: Expr<Float3>, alpha: Expr<Float>) -> Result<Expr<Float4>, GpuError> {
         self.push(Op::Compose4(self.get(rgb)?, self.get(alpha)?))
     }
@@ -680,6 +695,13 @@ impl Graph {
                 Op::Compose2(a, b) => { let _ = write!(source, "float2(n{a}, n{b})"); }
                 Op::Compose3(a, b, c) => { let _ = write!(source, "float3(n{a}, n{b}, n{c})"); }
                 Op::Compose4(a, b) => { let _ = write!(source, "float4(n{a}, n{b})"); }
+                Op::Compose4Scalars(a,b,c,d) => { let _ = write!(source, "float4(n{a}, n{b}, n{c}, n{d})"); }
+                Op::Splat(a) => { let _ = write!(source, "{}(n{a})", node.kind.msl()); }
+                Op::Negate(a) => { let _ = write!(source, "-n{a}"); }
+                Op::Swizzle(a, channels) => {
+                    let _ = write!(source, "n{a}.");
+                    for channel in &channels[..node.kind.lanes()] { source.push(char::from(b"xyzw"[usize::from(*channel)])); }
+                }
                 Op::Xyz(a) => { let _ = write!(source, "n{a}.xyz"); }
                 Op::Extract(a, component) => { let _ = write!(source, "n{a}[{component}]"); }
                 Op::Sample { texture, sampler, uv, lod } => {
@@ -822,6 +844,17 @@ impl Graph {
                 Op::Compose2(a, b) => inst(&mut body, 80, &[ty, value, id(a), id(b)]),
                 Op::Compose3(a, b, c) => inst(&mut body, 80, &[ty, value, id(a), id(b), id(c)]),
                 Op::Compose4(a, b) => inst(&mut body, 80, &[ty, value, id(a), id(b)]),
+                Op::Compose4Scalars(a,b,c,d) => inst(&mut body, 80, &[ty, value, id(a), id(b), id(c), id(d)]),
+                Op::Splat(a) => {
+                    let mut operands = [id(a); 6]; operands[0] = ty; operands[1] = value;
+                    inst(&mut body, 80, &operands[..2 + node.kind.lanes()]);
+                }
+                Op::Negate(a) => inst(&mut body, 127, &[ty, value, id(a)]),
+                Op::Swizzle(a, channels) => {
+                    let mut operands = [0u32; 8]; operands[..4].copy_from_slice(&[ty, value, id(a), id(a)]);
+                    for (slot, channel) in channels[..node.kind.lanes()].iter().enumerate() { operands[4 + slot] = u32::from(*channel); }
+                    inst(&mut body, 79, &operands[..4 + node.kind.lanes()]);
+                }
                 Op::Xyz(a) => inst(&mut body, 79, &[ty, value, id(a), id(a), 0, 1, 2]),
                 Op::Extract(a, component) => inst(&mut body, 81, &[ty, value, id(a), u32::from(component)]),
                 _ => return Err(GpuError::InvalidDescriptor("unsupported node in compute element map")),
@@ -1059,6 +1092,17 @@ impl Graph {
                 Op::Compose2(a, b) => inst(&mut body, 80, &[ty, value, id(a), id(b)]),
                 Op::Compose3(a, b, c) => inst(&mut body, 80, &[ty, value, id(a), id(b), id(c)]),
                 Op::Compose4(a, b) => inst(&mut body, 80, &[ty, value, id(a), id(b)]),
+                Op::Compose4Scalars(a,b,c,d) => inst(&mut body, 80, &[ty, value, id(a), id(b), id(c), id(d)]),
+                Op::Splat(a) => {
+                    let mut operands = [id(a); 6]; operands[0] = ty; operands[1] = value;
+                    inst(&mut body, 80, &operands[..2 + node.kind.lanes()]);
+                }
+                Op::Negate(a) => inst(&mut body, 127, &[ty, value, id(a)]),
+                Op::Swizzle(a, channels) => {
+                    let mut operands = [0u32; 8]; operands[..4].copy_from_slice(&[ty, value, id(a), id(a)]);
+                    for (slot, channel) in channels[..node.kind.lanes()].iter().enumerate() { operands[4 + slot] = u32::from(*channel); }
+                    inst(&mut body, 79, &operands[..4 + node.kind.lanes()]);
+                }
                 Op::Xyz(a) => inst(&mut body, 79, &[ty, value, id(a), id(a), 0, 1, 2]),
                 Op::Extract(a, component) => inst(&mut body, 81, &[ty, value, id(a), u32::from(component)]),
                 Op::Sample { texture, sampler, uv, lod } => {

@@ -305,3 +305,5 @@ The typed shader graph adds vector construction, length/refraction, unary math (
 Graph depth attachments also accept finite optional `DepthBias { constant, slope }`: Vulkan raster depth-bias state and Metal encoder depth bias, with zero clamp (optional Vulkan clamp feature is not enabled). Exact native bias units/rounding are implementation-dependent.
 
 Typed fragment graphs additionally expose `derivative_x`, `derivative_y`, and `fwidth` using core SPIR-V 207–209 / Metal derivative builtins. Vertex and compute graphs explicitly reject derivative nodes; no optional derivative-control capability is claimed.
+
+Typed vector operations now include checked channel swizzles, scalar splats, four-scalar vector construction and arithmetic negation in both graphics/compute SPIR-V and MSL lowering. These are ordinary graph nodes, not string-injected shaders.

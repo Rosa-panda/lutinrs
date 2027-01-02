@@ -13,6 +13,7 @@ fn main() -> io::Result<()> {
     let mut graph = Graph::new().map_err(io::Error::other)?;
     let normal = graph.input::<Float3>(0).map_err(io::Error::other)?;
     let normal = graph.normalize(normal).map_err(io::Error::other)?;
+    let normal = graph.swizzle::<Float3, Float3>(normal, &[0, 1, 2]).map_err(io::Error::other)?;
     let light = graph.constant::<Float3>(&[0.0, 0.0, 1.0]).map_err(io::Error::other)?;
     let intensity = graph.dot(normal, light).map_err(io::Error::other)?;
     let zero = graph.constant::<Float>(&[0.0]).map_err(io::Error::other)?;
