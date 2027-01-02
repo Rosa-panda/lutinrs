@@ -578,3 +578,14 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::export_gltf_json_with_options` — [src/glb.rs](src/glb.rs#L960)
 
 - `lutinrs_three::Ktx2Supercompression` — [src/ktx.rs](src/ktx.rs#L321)
+
+- `lutinrs_three::EXRLoader` — [src/exr.rs](src/exr.rs#L146)
+- `lutinrs_three::ExrError` — [src/exr.rs](src/exr.rs#L14)
+- `lutinrs_three::ExrCompression` — [src/exr.rs](src/exr.rs#L19)
+- `lutinrs_three::ExrLineOrder` — [src/exr.rs](src/exr.rs#L24)
+- `lutinrs_three::ExrWindow` — [src/exr.rs](src/exr.rs#L26)
+- `lutinrs_three::ExrAttribute` — [src/exr.rs](src/exr.rs#L35)
+- `lutinrs_three::ExrChannelData` — [src/exr.rs](src/exr.rs#L37)
+- `lutinrs_three::ExrChannel` — [src/exr.rs](src/exr.rs#L59)
+- `lutinrs_three::ExrImage` — [src/exr.rs](src/exr.rs#L61)
+- `lutinrs_three::decode_exr_texture` — [src/exr.rs](src/exr.rs#L216)

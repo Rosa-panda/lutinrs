@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 458,
+  "count": 468,
   "examples": [
     {
       "name": "model",
@@ -4625,6 +4625,106 @@
       "source_path": "src/ktx.rs",
       "source_line": 321,
       "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "EXRLoader",
+      "rust_path": "lutinrs_three::EXRLoader",
+      "category": "textures",
+      "source_path": "src/exr.rs",
+      "source_line": 146,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ExrError",
+      "rust_path": "lutinrs_three::ExrError",
+      "category": "textures",
+      "source_path": "src/exr.rs",
+      "source_line": 14,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ExrCompression",
+      "rust_path": "lutinrs_three::ExrCompression",
+      "category": "textures",
+      "source_path": "src/exr.rs",
+      "source_line": 19,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ExrLineOrder",
+      "rust_path": "lutinrs_three::ExrLineOrder",
+      "category": "textures",
+      "source_path": "src/exr.rs",
+      "source_line": 24,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ExrWindow",
+      "rust_path": "lutinrs_three::ExrWindow",
+      "category": "textures",
+      "source_path": "src/exr.rs",
+      "source_line": 26,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ExrAttribute",
+      "rust_path": "lutinrs_three::ExrAttribute",
+      "category": "textures",
+      "source_path": "src/exr.rs",
+      "source_line": 35,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ExrChannelData",
+      "rust_path": "lutinrs_three::ExrChannelData",
+      "category": "textures",
+      "source_path": "src/exr.rs",
+      "source_line": 37,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ExrChannel",
+      "rust_path": "lutinrs_three::ExrChannel",
+      "category": "textures",
+      "source_path": "src/exr.rs",
+      "source_line": 59,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ExrImage",
+      "rust_path": "lutinrs_three::ExrImage",
+      "category": "textures",
+      "source_path": "src/exr.rs",
+      "source_line": 61,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "decode_exr_texture",
+      "rust_path": "lutinrs_three::decode_exr_texture",
+      "category": "textures",
+      "source_path": "src/exr.rs",
+      "source_line": 216,
+      "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
     }
