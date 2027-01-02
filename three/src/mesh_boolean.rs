@@ -233,7 +233,10 @@ impl Nodes{
         let key=bit_key(stored);
         if let Some(ids)=self.bits.get(&key){
             work.take(ids.len())?;
-            for &id in ids{if distance(self.points[id],q)<=self.t.weld()*8.0{return Ok(id);}}
+            // Use the same endpoint separation as plane_slice/relation. A
+            // wider test can fuse both ends of a real finite segment on
+            // different source edges before the strict link check runs.
+            for &id in ids{if distance(self.points[id],q)<=self.t.weld(){return Ok(id);}}
             // Distinct f64 intersections may round to the same public f32
             // position. Keep their topology separate in the arrangement;
             // only an actual contractible output edge can merge them later.
