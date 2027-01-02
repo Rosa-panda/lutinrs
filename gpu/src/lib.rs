@@ -9,6 +9,7 @@
 
 pub mod api;
 pub mod command_state;
+pub mod frame_graph;
 pub mod resource;
 pub mod image;
 pub mod native_device;
