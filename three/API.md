@@ -783,3 +783,5 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `GLTFLoader::parse_glb_with_options`, `parse_json_with_options`, `glb_scene_catalog`, `json_scene_catalog` ([import.rs](src/import.rs)); zero-initialized unbacked accessors supported.
 - `ObjMixedDocument::into_named_group` ([mesh_text_import.rs](src/mesh_text_import.rs)); `MtlDocument::materials_for_mixed_obj` and `into_mixed_obj_group` ([mtl.rs](src/mtl.rs)).
 - [Pinned r188 static asset comparison](R188_ASSET_PARITY.md) lists actual counterparts, remaining unsupported boundaries and local validation status.
+
+- `lutinrs_three::LUTImageLoader` — [src/lut.rs](src/lut.rs#L184), local RGBA volume/image strip; r188 source-only, no host I/O.

@@ -15,7 +15,7 @@ JS callbacks/identity, arbitrary plugins and GPU work are not inferred
 from matching names. No cloud compile/test was performed in these
 source-only stages.
 
-## Core src/loaders (16 upstream files)
+## Core src/loaders (16 direct files, 3 nested node loaders)
 
 | Pinned upstream source / blob | Concrete upstream public interface | Actual Rust equivalent | Status / remaining |
 | --- | --- | --- | --- |
@@ -35,6 +35,9 @@ source-only stages.
 | `src/loaders/ObjectLoader.js` 874eecbe | load/loadAsync, parse/parseAsync, registerGeometry, parseShapes/Geometries/Materials/Images/Textures/Object, parseSkeletons/Animations, bindSkeletons/bindLightTargets | `ObjectLoader::parse`, three_json/three_json_records | Partial; native static geometry/material/texture scene subset. Animation/skeleton gated #184; plugin geometry registry/async and all host image contracts not implemented. |
 | `src/loaders/AnimationLoader.js` 04c1fefe | load, parse | No static asset equivalent | Gated #184. |
 | `src/loaders/AudioLoader.js` 326e5f8d | Not inspected; audio host format outside this static geometry/texture comparison | None in this scope | Unreviewed/outside static asset scope. |
+| `src/loaders/nodes/NodeLoader.js` 371319aa | Not reviewed at method level | No declared static asset equivalence in this slice | Unreviewed; node graph/realtime #185. |
+| `src/loaders/nodes/NodeMaterialLoader.js` abb78d65 | Not reviewed at method level | No declared static asset equivalence in this slice | Unreviewed; node material graph/realtime #185. |
+| `src/loaders/nodes/NodeObjectLoader.js` 3a92b2d7 | Not reviewed at method level | No declared static asset equivalence in this slice | Unreviewed; node object graph/realtime #185. |
 
 ## Core src/textures (17 upstream files)
 
@@ -85,7 +88,7 @@ source-only stages.
 | `examples/jsm/loaders/FontLoader.js` 3c2e3798 | load, parse; Font.generateShapes | `FontLoader::parse`, Font::{generate_shapes,generate_shapes_sampled}, native outline assets | Partial; native outline/typeface/SFNT subset, shaping/variation/CFF support not inferred as full. |
 | `examples/jsm/loaders/SVGLoader.js` a392995f | parse, createFillMaterial/createStrokeMaterial/createShapes, getStrokeStyle, pointsToStroke/pointsToStrokeWithBuffers | `SVGLoader::{parse,parse_path_data}`, SvgDocument::{to_shapes,filled_shapes} | Partial; native fill/shape path subset; complete stroke-material/geometry APIs missing, SVG browser integration out of scope. |
 | `examples/jsm/loaders/LUTCubeLoader.js` deadbb93 / `LUT3dlLoader.js` 7143e0b9 | parse/load, setType | `LUTCubeLoader,LUT3dlLoader::{parse,set_type}`, Lut3D | Partial; native table data and trilinear sampling, explicit source. |
-| `examples/jsm/loaders/LUTImageLoader.js` b8dd2669 | load, parse; image strip to 3D LUT | No image-strip loader in the reviewed Rust symbols | Missing; ordinary decoded-image CPU adaptor prioritized next. |
+| `examples/jsm/loaders/LUTImageLoader.js` b8dd2669 | load, parse; image strip to 3D LUT | `LUTImageLoader::{parse,parse_image,parse_texture_3d,parse_png,parse_jpeg,set_flip}`, Lut3D | Partial; new local RGBA8 volume and horizontal/vertical RGB(A)8 strip packing, no canvas/browser color conversion; explicit native source-row flip, exact browser canvas flip quirks not claimed. |
 
 Other static addons on the exact upstream tree, **not reviewed at method
 level in this slice**: 3MFLoader, ColladaLoader, FBXLoader, LDrawLoader,
@@ -99,7 +102,7 @@ separately; this asset-specific file does not replace it.
 
 ## Next ordinary gaps (not all to be filled by one phase)
 
-1. Decoded image-strip LUT loader (no image element or resource I/O).
+1. Decoded image-strip LUT loader now present (see latest additions); local orientation/format validation pending.
 2. Native static SVG stroke geometry/material surface, limited honest
    joins/caps when practical; deeper triangulation can stay local.
 3. Basic explicit KTX2 static writer if useful, without Basis transcode
@@ -130,3 +133,5 @@ separately; this asset-specific file does not replace it.
   texture inputs; no filename resolution. Limits and duplicate/missing
   record references explicitly checked. Local integration validation
   remains pending; no claim render parity or cloud execution.
+
+- LUTImageLoader.js (b8dd2669): native direct red-fastest packed RGBA8, horizontal N²×N and vertical N×N² RGB(A)8 strips, byte-exact RGBA/opaque RGB and explicit source-row flip. Outputs uniform-domain Lut3D or owned Data3DTexture with no-color-space sampling, clamp axes, linear filters, no mips. PNG/JPEG decode via admitted native bytes, no implicit canvas/I/O. No arbitrary square grids, higher bit depths, browser color conversion or canvas transform quirks claimed.

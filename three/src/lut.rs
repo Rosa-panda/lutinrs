@@ -176,3 +176,85 @@ impl Loader for LUT3dlLoader{
     type Output=Lut3D;
     fn parse(&self,bytes:&[u8])->Result<Self::Output,LoaderError>{LUT3dlLoader::parse(self,bytes)}
 }
+
+/// A static image-strip LUT loader. The caller supplies decoded local image
+/// data, raw red-fastest RGBA volume bytes, or supported PNG/JPEG bytes.
+/// No browser canvas, path, URL, image element, or renderer access.
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub struct LUTImageLoader{
+    /// Reverse the supplied strip's actual source rows before packing it.
+    /// Direct raw volume parsing does not apply this image-only option.
+    pub flip:bool,
+}
+impl LUTImageLoader{
+    pub fn new()->Self{Self::default()}
+    pub fn set_flip(&mut self,flip:bool)->&mut Self{self.flip=flip;self}
+    fn from_rgba(size:usize,rgba:Vec<u8>)->Result<Lut3D,LoaderError>{
+        let count=limit_size(size)?;
+        if rgba.len()!=count.checked_mul(4).ok_or(LoaderError::Limit)?{return Err(LoaderError::Malformed{line:0});}
+        let image=TextureImage::new(size as u32,size as u32,size as u32,PixelFormat::Rgba,TexelData::U8(rgba)).map_err(|_|LoaderError::Malformed{line:0})?;
+        Ok(Lut3D{title:None,size:size as u32,domain_min:Vector3::ZERO,domain_max:Vector3::ONE,grid:None,image})
+    }
+    /// r188-style already-packed RGBA bytes. Preserve every channel,
+    /// including alpha, without color conversion or image-strip flipping.
+    pub fn parse(&self,data:&[u8],size:u32)->Result<Lut3D,LoaderError>{
+        let count=limit_size(size as usize)?;
+        if data.len()!=count.checked_mul(4).ok_or(LoaderError::Limit)?{return Err(LoaderError::Malformed{line:0});}
+        Self::from_rgba(size as usize,data.to_vec())
+    }
+    /// Vertical (N × N²) or horizontal (N² × N) strips. Each N×N square
+    /// is a blue slice. Red is the fastest coordinate; then green rows;
+    /// then blue slices. RGB8 gains opaque alpha and RGBA8 is byte-exact.
+    /// Reject layout/bit-depth ambiguity instead of silently requantizing.
+    pub fn parse_image(&self,image:&TextureImage)->Result<Lut3D,LoaderError>{
+        image.validate().map_err(|_|LoaderError::Malformed{line:0})?;
+        if image.depth!=1{return Err(LoaderError::Unsupported{line:0});}
+        let channels=match image.format{PixelFormat::Rgb=>3,PixelFormat::Rgba=>4,_=>return Err(LoaderError::Unsupported{line:0})};
+        let TexelData::U8(bytes)=&image.data else{return Err(LoaderError::Unsupported{line:0});};
+        let width=image.width as usize;let height=image.height as usize;
+        let size=width.min(height);let count=limit_size(size)?;
+        let long=size.checked_mul(size).ok_or(LoaderError::Limit)?;
+        let horizontal=width==long&&height==size;
+        if !horizontal&&!(width==size&&height==long){return Err(LoaderError::Malformed{line:0});}
+        if bytes.len()!=count.checked_mul(channels).ok_or(LoaderError::Limit)?{return Err(LoaderError::Malformed{line:0});}
+        let mut rgba=Vec::with_capacity(count.checked_mul(4).ok_or(LoaderError::Limit)?);
+        for b in 0..size{for g in 0..size{
+            let (x,y)=if horizontal{(b*size,g)}else{(0,b*size+g)};
+            let source_y=if self.flip{height-1-y}else{y};
+            let start=(source_y*width+x)*channels;
+            let row=&bytes[start..start+size*channels];
+            if channels==4{rgba.extend_from_slice(row);}
+            else{for rgb in row.chunks_exact(3){rgba.extend_from_slice(rgb);rgba.push(255);}}
+        }}
+        Self::from_rgba(size,rgba)
+    }
+    /// Owned volume texture, with r188 LUT sampler configuration. Numeric
+    /// LUT samples are not sRGB-decoded. No mipmaps or GPU allocation.
+    pub fn parse_texture_3d(&self,image:&TextureImage)->Result<crate::Data3DTexture,LoaderError>{
+        let lut=self.parse_image(image)?;
+        let mut texture=crate::Data3DTexture::new(lut.image).map_err(|_|LoaderError::Malformed{line:0})?;
+        texture.color_space=ColorSpace::NoColorSpace;
+        texture.mag_filter=TextureFilter::Linear;texture.min_filter=TextureFilter::Linear;
+        texture.wrap_s=crate::Wrapping::ClampToEdge;texture.wrap_t=crate::Wrapping::ClampToEdge;texture.wrap_r=crate::Wrapping::ClampToEdge;
+        texture.flip_y=false;texture.generate_mipmaps=false;
+        texture.mark_needs_update().map_err(|_|LoaderError::Limit)?;
+        Ok(texture)
+    }
+    pub fn parse_png(&self,bytes:&[u8])->Result<Lut3D,LoaderError>{
+        if bytes.len()>MAX_INPUT{return Err(LoaderError::Limit);}
+        self.parse_image(&crate::decode_png_texture(bytes).map_err(|_|LoaderError::Malformed{line:0})?)
+    }
+    pub fn parse_jpeg(&self,bytes:&[u8])->Result<Lut3D,LoaderError>{
+        if bytes.len()>MAX_INPUT{return Err(LoaderError::Limit);}
+        self.parse_image(&crate::decode_jpeg_texture(bytes).map_err(|_|LoaderError::Malformed{line:0})?)
+    }
+}
+impl Loader for LUTImageLoader{
+    type Output=Lut3D;
+    fn parse(&self,bytes:&[u8])->Result<Lut3D,LoaderError>{
+        if bytes.len()>MAX_INPUT{return Err(LoaderError::Limit);}
+        if bytes.starts_with(b"\x89PNG\r\n\x1a\n"){self.parse_png(bytes)}
+        else if bytes.starts_with(&[0xff,0xd8]){self.parse_jpeg(bytes)}
+        else{Err(LoaderError::Unsupported{line:0})}
+    }
+}

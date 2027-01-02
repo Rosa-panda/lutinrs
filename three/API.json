@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 618,
+  "count": 619,
   "examples": [
     {
       "name": "model",
@@ -6225,6 +6225,16 @@
       "source_path": "src/import.rs",
       "source_line": 1598,
       "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "LUTImageLoader",
+      "rust_path": "lutinrs_three::LUTImageLoader",
+      "category": "static texture data",
+      "source_path": "src/lut.rs",
+      "source_line": 184,
+      "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
     }

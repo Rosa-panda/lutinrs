@@ -115,7 +115,7 @@ pub use surface_sampler::{MeshSurfaceSampler,SurfaceSample};
 pub use geometry_utils::{TangentSpaceGenerator,AngleWeightedTangentSpace,compute_tangent_space_with,compute_corner_tangents,compute_mikk_tspace_tangents,InterleavedAttributes,interleave_attributes,deinterleave_attribute,deinterleave_geometry,compute_morphed_attributes,to_creased_normals,GeometryMergeGroups,TriangleDrawMode,merge_attributes,merge_geometries,merge_geometry_data,deep_clone_attribute,remap_attribute,estimate_bytes_used,merge_vertices,merge_groups,to_triangles_draw_mode};
 pub use mtl::{MTLLoader,MtlDocument,MtlMaterial,MtlMap,MtlMapKind,MtlOptions,MtlError};
 pub use pcd::{PCDLoader,PcdData,PcdError,PcdEncoding};
-pub use lut::{LUTCubeLoader,LUT3dlLoader,Lut3D,LutStorage};
+pub use lut::{LUTCubeLoader,LUT3dlLoader,LUTImageLoader,Lut3D,LutStorage};
 pub use ktx::{KTXLoader,KTX2Loader,Ktx2Data,Ktx2Supercompression,KtxData,KtxError,KtxFormat,KtxKind,KtxLevel};
 pub use import::{import_glb, import_glb_with_images, import_gltf_json,import_gltf_json_with_resources,import_typed_instanced_glb,import_typed_instanced_gltf_json,GltfImageInput, ImportError,glb_material_variant_names,gltf_json_material_variant_names,import_glb_with_material_variant,import_glb_with_material_variant_and_images,import_gltf_json_with_material_variant,import_glb_with_r188_material_extensions,import_gltf_json_with_r188_material_extensions,import_glb_with_options,import_gltf_json_with_options,GltfImportOptions,GltfAssetInfo,GltfSceneInfo,GltfSceneCatalog,glb_scene_catalog,gltf_json_scene_catalog};
 pub use lights::{
