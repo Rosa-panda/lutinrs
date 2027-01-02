@@ -121,8 +121,9 @@ impl GraphRenderDescriptor<'_> {
             return Err(invalid("invalid blend constant or alpha-to-coverage sample count"));
         }
         let required_colors = if depth_only && self.fragment.color_outputs() == 0 {
-            if self.depth.is_none_or(|depth| !depth.write) || self.second_color.is_some() || !self.additional_colors.is_empty() || self.samples != 1 || self.stencil.is_some() {
-                return Err(invalid("depth cutoff requires one writable single-sample depth attachment without stencil"));
+            if self.depth.is_none_or(|depth| !depth.write) || self.second_color.is_some() || !self.additional_colors.is_empty() || self.stencil.is_some()
+                || self.samples!=1&&self.depth.is_none_or(|depth|!matches!(depth.format,TextureFormat::Depth16Unorm|TextureFormat::Depth32Float)) {
+                return Err(invalid("depth cutoff requires one writable pure-depth attachment without stencil"));
             }
             0
         } else { 1 + usize::from(self.second_color.is_some()) + self.additional_colors.len() };
@@ -213,7 +214,7 @@ impl RenderPlan {
     }
     pub const fn sample_mask(&self)->Option<u32>{self.sample_mask}
     pub(crate) fn set_multisample_raster(&mut self,options:crate::api::MultisampleRasterOptions)->Result<(),GpuError>{
-        if (options.alpha_to_one||options.minimum_sample_shading.is_some())&&(self.depth_only||!matches!(self.samples,2|4|8)||self.uses_dual_source_blend()){return Err(invalid("additional MSAA raster options require ordinary multisample color pipeline"));}
+        if (options.alpha_to_one||options.minimum_sample_shading.is_some())&&(!matches!(self.samples,2|4|8)||self.uses_dual_source_blend()||options.alpha_to_one&&self.depth_only){return Err(invalid("additional MSAA options require ordinary multisample rasterization; alpha-to-one needs color"));}
         if options.minimum_sample_shading.is_some_and(|value|!value.is_finite()||!(0.0..=1.0).contains(&value)){return Err(invalid("minimum sample shading outside finite 0..1"));}
         self.multisample_raster=options;Ok(())
     }

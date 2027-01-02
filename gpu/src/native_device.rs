@@ -3149,6 +3149,25 @@ impl NativeDevice {
             topology: descriptor.topology, front_face: descriptor.front_face, cull: descriptor.cull }, true, crate::api::PolygonMode::Fill, false)
     }
 
+    /// Native multisample depth-only alpha-tested graph. Keeps the ordinary
+    /// fragment discard/sampling stage active without allocating a color
+    /// attachment; stores pure depth samples for later depth resolve.
+    pub fn create_depth_cutout_multisample_graph_pipeline(&self,descriptor:crate::render_plan::GraphDepthDescriptor<'_>,fragment:&crate::shader::FragmentShader,samples:u32,options:crate::api::GraphPipelineOptions)->Result<NativeRenderPipeline,GpuError>{
+        if fragment.color_outputs()!=0||fragment.writes_depth()||!matches!(samples,2|4|8)||!matches!(descriptor.depth.format,crate::TextureFormat::Depth16Unorm|crate::TextureFormat::Depth32Float)||descriptor.stencil.is_some()
+            ||options.logic_operation.is_some()||options.retain_multisample_color||options.multisample_raster.alpha_to_one{
+            return Err(GpuError::InvalidDescriptor("depth MSAA cutout needs pure depth fragment without custom depth, color or stencil options"));
+        }
+        let graph=GraphRenderDescriptor{vertex:descriptor.vertex,fragment,vertex_buffers:descriptor.vertex_buffers,color:crate::api::ColorTargetState{format:crate::TextureFormat::Rgba8Unorm,blend:None,write_mask:0},second_color:None,additional_colors:&[],blend_constant:[0.;4],alpha_to_coverage:false,depth:Some(descriptor.depth),depth_bias:descriptor.depth_bias,stencil:None,samples,preserve_color:false,preserve_depth:descriptor.preserve_depth,topology:descriptor.topology,front_face:descriptor.front_face,cull:descriptor.cull};
+        let mut plan=graph.validate_for_depth(true)?;
+        plan.mark_depth_only();
+        plan.set_polygon_mode(options.polygon_mode)?;
+        plan.set_primitive_restart(options.primitive_restart)?;
+        plan.set_depth_raster_options(options.depth_raster)?;
+        plan.set_sample_mask(options.sample_mask)?;
+        plan.set_multisample_raster(options.multisample_raster)?;
+        self.finish_graph_pipeline(graph,plan)
+    }
+
     /// Native depth-only pass with typed custom normalized fragment depth and
     /// optional fragment coverage. There are no color attachments or output.
     pub fn create_depth_output_graph_pipeline(&self,descriptor:crate::render_plan::GraphDepthDescriptor<'_>,fragment:&crate::shader::FragmentShader) -> Result<NativeRenderPipeline,GpuError> {
