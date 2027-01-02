@@ -205,7 +205,7 @@
 | `InterleavedBuffer.usage` | `attributes.rs` / `InterleavedBuffer::usage` | 已实现 | 具体源码已核；本地运行待验 |
 | `InterleavedBuffer.updateRanges` | `attributes.rs` / `InterleavedBuffer::update_ranges` | 已实现 | 具体源码已核；本地运行待验 |
 | `InterleavedBuffer.version` | `attributes.rs` / `InterleavedBuffer::version` | 已实现 | 具体源码已核；本地运行待验 |
-| `InterleavedBuffer.uuid` | `—` / `—` | 缺失 | native borrowed buffer identity, no persistent UUID property |
+| `InterleavedBuffer.uuid` | `interleaved_asset_record.rs` / `InterleavedAssetRecord::uuid` | 部分 | caller-authored UUID remains attached to one actual shared owner; no auto-generated runtime ID or shared JSON graph |
 
 ### [InterleavedBufferAttribute](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/core/InterleavedBufferAttribute.js)
 
@@ -234,7 +234,7 @@
 | `InterleavedBufferAttribute.clone` | `attributes.rs` / `InterleavedBufferAttribute::deinterleave` | 部分 | native descriptor Copy/deinterleave; original interleaved reference topology not cloned as JS |
 | `InterleavedBufferAttribute.toJSON` | `loaders.rs / buffer_json.rs` / `BufferGeometryLoader::parse / decode_interleaved` | 部分 | shared input reference decoding, no shared-buffer table writer |
 | `InterleavedBufferAttribute.isInterleavedBufferAttribute` | `attributes.rs` / `InterleavedBufferAttribute` | 部分 | native typed struct/enum identity; no JS type flag/string field |
-| `InterleavedBufferAttribute.name` | `—` / `—` | 缺失 | native descriptor has no separate name |
+| `InterleavedBufferAttribute.name` | `interleaved_asset_record.rs` / `InterleavedAssetRecord::display_name`, `set_display_name` | 部分 | display name independent of geometry attribute key, actual shared get/set and named packed extraction |
 | `InterleavedBufferAttribute.data` | `attributes.rs` / `explicit InterleavedBuffer argument` | 部分 | native borrowed descriptor; explicit parent storage instead of JS object reference |
 | `InterleavedBufferAttribute.itemSize` | `attributes.rs` / `InterleavedBufferAttribute::item_size` | 已实现 | 具体源码已核；本地运行待验 |
 | `InterleavedBufferAttribute.offset` | `attributes.rs` / `InterleavedBufferAttribute::offset` | 已实现 | 具体源码已核；本地运行待验 |
