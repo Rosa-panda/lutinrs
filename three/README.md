@@ -159,7 +159,7 @@ with an independent Python stdlib decoder and produces artifacts.
 
 ## Limits / references
 
-No complete GLTF texture/animation/skin import (embedded RGB/RGBA8 PNG standard PBR maps only),
+No complete GLTF texture/animation/skin import (embedded RGB/RGBA8 PNG standard PBR maps and scalar KHR physical data only),
 external URIs, GPU submission, fully general scene clipping, explicit-camera
 nontriangle rasterization, exact area-light/LTC integration and filtered soft shadows,
 physically prefiltered HDR environment/PMREM or exact Three.js/Bevy visual parity. No

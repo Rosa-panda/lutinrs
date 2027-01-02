@@ -115,3 +115,14 @@ impl RawShaderMaterial {
         let mut m=Self::default();if let Some(p)=m.parameters_mut(){p.vertex_shader=vertex_shader.into();p.fragment_shader=fragment_shader.into();}m
     }
 }
+
+impl PhysicalParameters{
+    /// Validate the conventional scalar glTF/Three.js physical ranges.
+    pub fn validate(self)->Result<(),crate::MathError>{
+        let unit=|v:f32|v.is_finite()&&(0.0..=1.0).contains(&v);
+        let rgb=|c:Color|c.to_array().into_iter().all(unit);
+        if !self.ior.is_finite()||self.ior<1.0||!self.iridescence_ior.is_finite()||self.iridescence_ior<1.0||!self.thickness.is_finite()||self.thickness<0.0||self.attenuation_distance.is_nan()||self.attenuation_distance<=0.0||!self.anisotropy_rotation.is_finite()||!self.dispersion.is_finite()||self.dispersion<0.0||!self.iridescence_thickness_range.into_iter().all(|v|v.is_finite()&&v>=0.0)||self.iridescence_thickness_range[0]>self.iridescence_thickness_range[1]||![self.transmission,self.sheen,self.sheen_roughness,self.iridescence,self.anisotropy,self.specular_intensity].into_iter().all(unit)||!rgb(self.attenuation_color)||!rgb(self.sheen_color)||!rgb(self.specular_color){
+            return Err(crate::MathError::InvalidParameter);
+        }Ok(())
+    }
+}

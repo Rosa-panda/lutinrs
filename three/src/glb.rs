@@ -84,6 +84,7 @@ struct Writer {
     emissive_strength: bool,
     clearcoat: bool,
     unlit: bool,
+    physical_extensions:std::collections::BTreeSet<&'static str>,
     lights: Vec<String>,
     cameras: Vec<String>,
     images:Vec<String>, textures:Vec<String>, samplers:Vec<String>, texture_ids:HashMap<(usize,bool),usize>,
@@ -224,7 +225,8 @@ impl Writer {
         for (name,map,srgb) in [("normalTexture",m.maps.normal_map.as_ref(),false),("occlusionTexture",m.maps.ao_map.as_ref(),false),("emissiveTexture",m.maps.emissive_map.as_ref(),true)]{
             if let Some(map)=map{let index=self.map_texture(map,srgb,true)?;additional_textures.push_str(&format!(",\"{name}\":{{\"index\":{index}}}"));}
         }
-        if m.physical!=crate::PhysicalParameters::default(){return Err(ExportError::UnsupportedFeature("advanced physical glTF extensions"));}
+        m.physical.validate().map_err(|_|ExportError::InvalidMaterial)?;
+        if matches!(&m.model,crate::MaterialModel::Basic)&&(m.physical!=crate::PhysicalParameters::default()||m.clearcoat!=0.0||m.clearcoat_roughness!=0.0){return Err(ExportError::UnsupportedFeature("unlit physical extension"));}
         if !matches!(&m.model,crate::MaterialModel::Standard|crate::MaterialModel::Physical|crate::MaterialModel::Basic){return Err(ExportError::UnsupportedFeature("non-glTF material model"));}
         if m.options.side==crate::MaterialSide::Back||m.options.wireframe||m.options.alpha_hash||m.options.stencil_write||!m.options.clipping_planes.is_empty()||m.options.blending!=crate::Blending::Normal{return Err(ExportError::UnsupportedFeature("renderer-specific glTF material state"));}
         if !m.color.to_array().into_iter().all(unit)
@@ -261,6 +263,22 @@ impl Writer {
             extensions.push(format!("\"KHR_materials_clearcoat\":{{\"clearcoatFactor\":{},\"clearcoatRoughnessFactor\":{}}}",m.clearcoat,m.clearcoat_roughness));
             self.clearcoat = true;
         }
+        let p=m.physical;let def=crate::PhysicalParameters::default();
+        let mut physical=|name:&'static str,value:String|{self.physical_extensions.insert(name);extensions.push(format!("\"{name}\":{value}"));};
+        if p.ior!=def.ior{physical("KHR_materials_ior",format!("{{\"ior\":{}}}",p.ior));}
+        let volume=p.thickness!=def.thickness||p.attenuation_distance!=def.attenuation_distance||p.attenuation_color!=def.attenuation_color;
+        if p.transmission!=def.transmission||volume||p.dispersion!=0.0{physical("KHR_materials_transmission",format!("{{\"transmissionFactor\":{}}}",p.transmission));}
+        if volume {
+            let distance=if p.attenuation_distance.is_finite(){format!(",\"attenuationDistance\":{}",p.attenuation_distance)}else{String::new()};
+            physical("KHR_materials_volume",format!("{{\"thicknessFactor\":{},\"attenuationColor\":{}{distance}}}",p.thickness,nums(&p.attenuation_color.to_array())));
+        }
+        let sheen=p.sheen!=def.sheen||p.sheen_color!=def.sheen_color||p.sheen_roughness!=def.sheen_roughness;
+        if sheen{let c=p.sheen_color.to_array().map(|v|v*p.sheen);physical("KHR_materials_sheen",format!("{{\"sheenColorFactor\":{},\"sheenRoughnessFactor\":{}}}",nums(&c),p.sheen_roughness));}
+        if p.specular_intensity!=def.specular_intensity||p.specular_color!=def.specular_color{physical("KHR_materials_specular",format!("{{\"specularFactor\":{},\"specularColorFactor\":{}}}",p.specular_intensity,nums(&p.specular_color.to_array())));}
+        if p.iridescence!=def.iridescence||p.iridescence_ior!=def.iridescence_ior||p.iridescence_thickness_range!=def.iridescence_thickness_range{physical("KHR_materials_iridescence",format!("{{\"iridescenceFactor\":{},\"iridescenceIor\":{},\"iridescenceThicknessMinimum\":{},\"iridescenceThicknessMaximum\":{}}}",p.iridescence,p.iridescence_ior,p.iridescence_thickness_range[0],p.iridescence_thickness_range[1]));}
+        if p.anisotropy!=def.anisotropy||p.anisotropy_rotation!=def.anisotropy_rotation{physical("KHR_materials_anisotropy",format!("{{\"anisotropyStrength\":{},\"anisotropyRotation\":{}}}",p.anisotropy,p.anisotropy_rotation));}
+        if p.dispersion!=0.0{physical("KHR_materials_dispersion",format!("{{\"dispersion\":{}}}",p.dispersion));}
+        let physical_extra=if sheen{format!(",\"extras\":{{\"lutinrsPhysical\":{{\"sheen\":{},\"sheenColor\":{}}}}}",p.sheen,nums(&p.sheen_color.to_array()))}else{String::new()};
         let ext = if extensions.is_empty() {
             String::new()
         } else {
@@ -269,7 +287,7 @@ impl Writer {
         let mode = if m.transparent { "BLEND" } else if m.options.alpha_test>0.0 {"MASK"} else { "OPAQUE" };
         let alpha_cutoff=if mode=="MASK"{format!(",\"alphaCutoff\":{}",m.options.alpha_test)}else{String::new()};
         let c = m.color;
-        let json=format!("{{\"name\":{},\"pbrMetallicRoughness\":{{\"baseColorFactor\":{},\"metallicFactor\":{},\"roughnessFactor\":{}{base_texture}{metal_rough_texture}}}{additional_textures},\"emissiveFactor\":{},\"alphaMode\":\"{mode}\"{alpha_cutoff},\"doubleSided\":{}{ext}}}",quote(&m.name),nums(&[c.r,c.g,c.b,m.opacity]),m.metalness,m.roughness,nums(&emissive),(m.double_sided||m.options.side==crate::MaterialSide::Double));
+        let json=format!("{{\"name\":{},\"pbrMetallicRoughness\":{{\"baseColorFactor\":{},\"metallicFactor\":{},\"roughnessFactor\":{}{base_texture}{metal_rough_texture}}}{additional_textures},\"emissiveFactor\":{},\"alphaMode\":\"{mode}\"{alpha_cutoff},\"doubleSided\":{}{ext}{physical_extra}}}",quote(&m.name),nums(&[c.r,c.g,c.b,m.opacity]),m.metalness,m.roughness,nums(&emissive),(m.double_sided||m.options.side==crate::MaterialSide::Double));
         if let Some(&i) = self.material_ids.get(&json) {
             return Ok(i);
         }
@@ -662,6 +680,7 @@ pub fn export_glb(scene: &Scene) -> Result<Vec<u8>, ExportError> {
         extensions.push("\"KHR_materials_clearcoat\"");
     }
     if w.unlit { extensions.push("\"KHR_materials_unlit\""); }
+    let physical_names:Vec<String>=w.physical_extensions.iter().map(|n|quote(n)).collect();extensions.extend(physical_names.iter().map(String::as_str));
     if !w.lights.is_empty() {
         extensions.push("\"KHR_lights_punctual\"");
         json.push_str(&format!(",\"extensions\":{{\"KHR_lights_punctual\":{{\"lights\":[{}]}}}}", w.lights.join(",")));

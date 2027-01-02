@@ -259,6 +259,7 @@ fn material(j: &Json) -> Result<MeshStandardMaterial, ImportError> {
     let mut intensity = 1.0;
     let mut unlit = false;
     let (mut clearcoat, mut clearcoat_roughness) = (0.0, 0.0);
+    let mut physical=crate::PhysicalParameters::default();
     if let Some(e) = j.get("extensions") {
         for (k, v) in e.object()? {
             v.object()?;
@@ -277,10 +278,24 @@ fn material(j: &Json) -> Result<MeshStandardMaterial, ImportError> {
                     clearcoat = float(v, "clearcoatFactor", 0.0)?;
                     clearcoat_roughness = float(v, "clearcoatRoughnessFactor", 0.0)?;
                 }
+                "KHR_materials_ior"=>physical.ior=float(v,"ior",1.5)?,
+                "KHR_materials_transmission"=>{require_absent(v,&["transmissionTexture"])?;physical.transmission=float(v,"transmissionFactor",0.0)?;}
+                "KHR_materials_volume"=>{require_absent(v,&["thicknessTexture"])?;physical.thickness=float(v,"thicknessFactor",0.0)?;physical.attenuation_distance=float(v,"attenuationDistance",f32::INFINITY)?;physical.attenuation_color=color(vector(v,"attenuationColor",[1.0;3])?);}
+                "KHR_materials_sheen"=>{require_absent(v,&["sheenColorTexture","sheenRoughnessTexture"])?;physical.sheen_color=color(vector(v,"sheenColorFactor",[0.0;3])?);physical.sheen=if physical.sheen_color==Color::BLACK{0.0}else{1.0};physical.sheen_roughness=float(v,"sheenRoughnessFactor",0.0)?;}
+                "KHR_materials_specular"=>{require_absent(v,&["specularTexture","specularColorTexture"])?;physical.specular_intensity=float(v,"specularFactor",1.0)?;physical.specular_color=color(vector(v,"specularColorFactor",[1.0;3])?);}
+                "KHR_materials_iridescence"=>{require_absent(v,&["iridescenceTexture","iridescenceThicknessTexture"])?;physical.iridescence=float(v,"iridescenceFactor",0.0)?;physical.iridescence_ior=float(v,"iridescenceIor",1.3)?;physical.iridescence_thickness_range=[float(v,"iridescenceThicknessMinimum",100.0)?,float(v,"iridescenceThicknessMaximum",400.0)?];}
+                "KHR_materials_anisotropy"=>{require_absent(v,&["anisotropyTexture"])?;physical.anisotropy=float(v,"anisotropyStrength",0.0)?;physical.anisotropy_rotation=float(v,"anisotropyRotation",0.0)?;}
+                "KHR_materials_dispersion"=>physical.dispersion=float(v,"dispersion",0.0)?,
                 _ => return Err(ImportError::UnsupportedFeature(k.clone())),
             }
         }
     }
+    if let Some(meta)=j.get("extras").and_then(|x|x.get("lutinrsPhysical")){
+        let sheen=float(meta,"sheen",physical.sheen)?;let color=color(vector(meta,"sheenColor",physical.sheen_color.to_array())?);
+        let encoded=color.to_array().map(|c|c*sheen);let original=physical.sheen_color.to_array();if encoded.into_iter().zip(original).any(|(a,b)|(a-b).abs()>1e-5){return Err(ImportError::InvalidAttribute);}physical.sheen=sheen;physical.sheen_color=color;
+    }
+    physical.validate().map_err(|_|ImportError::InvalidAttribute)?;
+    if unlit&&(physical!=crate::PhysicalParameters::default()||clearcoat!=0.0||clearcoat_roughness!=0.0){return Err(ImportError::UnsupportedFeature("unlit physical extensions".into()));}
     if !base.into_iter().all(unit)
         || !emission.into_iter().all(unit)
         || !unit(metal)
@@ -314,52 +329,58 @@ fn material(j: &Json) -> Result<MeshStandardMaterial, ImportError> {
         clearcoat,
         clearcoat_roughness,
         flat_shading: false,
-        model: if unlit { crate::MaterialModel::Basic } else if clearcoat>0.0 || clearcoat_roughness>0.0 { crate::MaterialModel::Physical } else { crate::MaterialModel::Standard },
+        physical,
+        model: if unlit { crate::MaterialModel::Basic } else if clearcoat>0.0 || clearcoat_roughness>0.0 || physical!=crate::PhysicalParameters::default() { crate::MaterialModel::Physical } else { crate::MaterialModel::Standard },
         options: crate::MaterialOptions { alpha_test: alpha_cutoff,..Default::default() },
         ..Default::default()
     })
 }
+struct SparseAccessor<'a>{indices:&'a[u8],index_size:usize,values:&'a[u8],count:usize}
+impl SparseAccessor<'_>{
+    fn index_at(&self,i:usize)->usize{
+        let a=&self.indices[i*self.index_size..(i+1)*self.index_size];
+        match self.index_size{1=>a[0]as usize,2=>u16::from_le_bytes([a[0],a[1]])as usize,_=>u32::from_le_bytes([a[0],a[1],a[2],a[3]])as usize}
+    }
+}
 struct Accessor<'a> {
-    data: &'a [u8],
-    count: usize,
-    stride: usize,
-    component: usize,
-    components: usize,
+    data: Option<&'a [u8]>,
+    count: usize, stride: usize, component: usize, components: usize,
+    size:usize,normalized:bool,sparse:Option<SparseAccessor<'a>>,
 }
 impl Accessor<'_> {
+    fn row(&self,i:usize,cursor:&mut usize)->&[u8]{
+        let n=self.size*self.components;
+        if let Some(s)=&self.sparse {if *cursor<s.count&&s.index_at(*cursor)==i{
+            let offset=*cursor*n;*cursor+=1;return &s.values[offset..offset+n];
+        }}
+        static ZERO:[u8;16]=[0;16];if let Some(data)=self.data{&data[i*self.stride..i*self.stride+n]}else{&ZERO[..n]}
+    }
     fn values<const N: usize>(&self) -> Result<Vec<[f32; N]>, ImportError> {
-        if self.component != 5126 || self.components != N {
-            return Err(ImportError::Unsupported);
-        }
-        let mut out = Vec::with_capacity(self.count);
-        for i in 0..self.count {
-            let row = &self.data[i * self.stride..i * self.stride + N * 4];
-            let mut v = [0.0; N];
-            for (x, b) in v.iter_mut().zip(row.as_chunks::<4>().0) {
-                *x = f32::from_le_bytes(*b);
-                if !x.is_finite() {
-                    return Err(ImportError::InvalidAttribute);
-                }
+        if self.components != N || self.component!=5126&&!self.normalized{return Err(ImportError::Unsupported);}
+        let mut out=Vec::with_capacity(self.count);let mut cursor=0;
+        for i in 0..self.count{
+            let row=self.row(i,&mut cursor);let mut v=[0.0;N];
+            for (x,b) in v.iter_mut().zip(row.chunks_exact(self.size)){
+                *x=match self.component{
+                    5120=>(f32::from(b[0] as i8)/127.0).max(-1.0),
+                    5121=>f32::from(b[0])/255.0,
+                    5122=>(f32::from(i16::from_le_bytes([b[0],b[1]]))/32767.0).max(-1.0),
+                    5123=>f32::from(u16::from_le_bytes([b[0],b[1]]))/65535.0,
+                    5126=>f32::from_le_bytes([b[0],b[1],b[2],b[3]]),
+                    _=>return Err(ImportError::Unsupported),
+                };
+                if !x.is_finite(){return Err(ImportError::InvalidAttribute);}
             }
             out.push(v);
-        }
-        Ok(out)
+        }Ok(out)
     }
     fn indices(&self) -> Result<Vec<u32>, ImportError> {
-        if self.components != 1 {
-            return Err(ImportError::InvalidAttribute);
-        }
-        let mut out = Vec::with_capacity(self.count);
-        for i in 0..self.count {
-            let row = &self.data[i * self.stride..];
-            out.push(match self.component {
-                5121 => u32::from(row[0]),
-                5123 => u32::from(u16::from_le_bytes([row[0], row[1]])),
-                5125 => u32::from_le_bytes([row[0], row[1], row[2], row[3]]),
-                _ => return Err(ImportError::Unsupported),
-            });
-        }
-        Ok(out)
+        if self.components!=1||self.normalized{return Err(ImportError::InvalidAttribute);}
+        let mut out=Vec::with_capacity(self.count);let mut cursor=0;
+        for i in 0..self.count{
+            let row=self.row(i,&mut cursor);
+            out.push(match self.component{5121=>u32::from(row[0]),5123=>u32::from(u16::from_le_bytes([row[0],row[1]])),5125=>u32::from_le_bytes([row[0],row[1],row[2],row[3]]),_=>return Err(ImportError::Unsupported)});
+        }Ok(out)
     }
 }
 struct Reader<'a> {
@@ -380,75 +401,51 @@ impl<'a> Reader<'a> {
         }
         Ok(())
     }
-    fn accessor(&self, index: usize) -> Result<Accessor<'a>, ImportError> {
-        let a = array(self.doc, "accessors")?
-            .get(index)
-            .ok_or(ImportError::InvalidReference)?;
-        require_absent(a, &["sparse", "extensions"])?;
-        if a.get("normalized").map_or(Ok(false), Json::boolean)? {
-            return Err(ImportError::UnsupportedFeature(
-                "normalized accessor".into(),
-            ));
-        }
-        let component = required(a, "componentType")?.uint()?;
-        let size = match component {
-            5121 => 1,
-            5123 => 2,
-            5125 | 5126 => 4,
-            _ => return Err(ImportError::Unsupported),
+    fn buffer_view(&self,index:usize)->Result<(&'a Json,&'a[u8],usize),ImportError>{
+        let view=array(self.doc,"bufferViews")?.get(index).ok_or(ImportError::InvalidReference)?;
+        require_absent(view,&["extensions"])?;
+        if required(view,"buffer")?.uint()?!=0{return Err(ImportError::Unsupported);}
+        let offset=uint(view,"byteOffset",0)?;let length=required(view,"byteLength")?.uint()?;
+        let data=self.bin.get(offset..offset.checked_add(length).ok_or(ImportError::TooLarge)?).ok_or(ImportError::InvalidReference)?;
+        Ok((view,data,offset))
+    }
+    fn accessor(&self,index:usize)->Result<Accessor<'a>,ImportError>{
+        let a=array(self.doc,"accessors")?.get(index).ok_or(ImportError::InvalidReference)?;
+        require_absent(a,&["extensions"])?;
+        let normalized=a.get("normalized").map_or(Ok(false),Json::boolean)?;
+        let component=required(a,"componentType")?.uint()?;
+        let size=match component{5120|5121=>1,5122|5123=>2,5125|5126=>4,_=>return Err(ImportError::Unsupported)};
+        if normalized&&!matches!(component,5120|5121|5122|5123){return Err(ImportError::InvalidAttribute);}
+        let components=match required(a,"type")?.string()?{"SCALAR"=>1,"VEC2"=>2,"VEC3"=>3,"VEC4"=>4,_=>return Err(ImportError::Unsupported)};
+        let count=required(a,"count")?.uint()?;if count==0||count>16_000_000{return Err(ImportError::TooLarge);}
+        let element=size*components;let start=uint(a,"byteOffset",0)?;
+        let (data,stride)=if let Some(view)=a.get("bufferView"){
+            let (view,bytes,offset)=self.buffer_view(view.uint()?)?;
+            let stride=uint(view,"byteStride",element)?;
+            if stride<element||!stride.is_multiple_of(size)||!start.is_multiple_of(size)||!offset.checked_add(start).ok_or(ImportError::TooLarge)?.is_multiple_of(size)||view.get("byteStride").is_some()&&(!(4..=252).contains(&stride)||!stride.is_multiple_of(4)){return Err(ImportError::InvalidAttribute);}
+            let end=(count-1).checked_mul(stride).and_then(|n|n.checked_add(element)).and_then(|n|n.checked_add(start)).ok_or(ImportError::TooLarge)?;
+            (Some(bytes.get(start..end).ok_or(ImportError::InvalidAttribute)?),stride)
+        }else{
+            if start!=0||a.get("sparse").is_none(){return Err(ImportError::InvalidAttribute);}(None,element)
         };
-        let components = match required(a, "type")?.string()? {
-            "SCALAR" => 1,
-            "VEC2" => 2,
-            "VEC3" => 3,
-            "VEC4" => 4,
-            _ => return Err(ImportError::Unsupported),
-        };
-        let count = required(a, "count")?.uint()?;
-        if count == 0 || count > 16_000_000 {
-            return Err(ImportError::TooLarge);
-        }
-        let view = array(self.doc, "bufferViews")?
-            .get(required(a, "bufferView")?.uint()?)
-            .ok_or(ImportError::InvalidReference)?;
-        require_absent(view, &["extensions"])?;
-        if required(view, "buffer")?.uint()? != 0 {
-            return Err(ImportError::Unsupported);
-        }
-        let offset = uint(view, "byteOffset", 0)?;
-        let length = required(view, "byteLength")?.uint()?;
-        let data = self
-            .bin
-            .get(offset..offset.checked_add(length).ok_or(ImportError::TooLarge)?)
-            .ok_or(ImportError::InvalidReference)?;
-        let start = uint(a, "byteOffset", 0)?;
-        let element = size * components;
-        let stride = uint(view, "byteStride", element)?;
-        if stride < element
-            || !stride.is_multiple_of(size)
-            || !start.is_multiple_of(size)
-            || !offset
-                .checked_add(start)
-                .ok_or(ImportError::TooLarge)?
-                .is_multiple_of(size)
-            || view.get("byteStride").is_some()
-                && (!(4..=252).contains(&stride) || !stride.is_multiple_of(4))
-        {
-            return Err(ImportError::InvalidAttribute);
-        }
-        let end = (count - 1)
-            .checked_mul(stride)
-            .and_then(|n| n.checked_add(element))
-            .and_then(|n| n.checked_add(start))
-            .ok_or(ImportError::TooLarge)?;
-        let data = data.get(start..end).ok_or(ImportError::InvalidAttribute)?;
-        Ok(Accessor {
-            data,
-            count,
-            stride,
-            components,
-            component,
-        })
+        let sparse=if let Some(s)=a.get("sparse"){
+            let n=required(s,"count")?.uint()?;if n==0||n>count{return Err(ImportError::InvalidAttribute);}
+            let indices=required(s,"indices")?;let values=required(s,"values")?;
+            let index_size=match required(indices,"componentType")?.uint()?{5121=>1,5123=>2,5125=>4,_=>return Err(ImportError::InvalidAttribute)};
+            let get=|j:&Json,len:usize,align:usize|->Result<&'a[u8],ImportError>{
+                let(view,data,offset)=self.buffer_view(required(j,"bufferView")?.uint()?)?;
+                require_absent(view,&["byteStride","target"])?;
+                let start=uint(j,"byteOffset",0)?;
+                if !start.is_multiple_of(align)||!offset.checked_add(start).ok_or(ImportError::TooLarge)?.is_multiple_of(align){return Err(ImportError::InvalidAttribute);}
+                data.get(start..start.checked_add(len).ok_or(ImportError::TooLarge)?).ok_or(ImportError::InvalidAttribute)
+            };
+            let indices=get(indices,n.checked_mul(index_size).ok_or(ImportError::TooLarge)?,index_size)?;
+            let values=get(values,n.checked_mul(element).ok_or(ImportError::TooLarge)?,size)?;
+            let s=SparseAccessor{indices,index_size,values,count:n};let mut previous=None;
+            for i in 0..n{let index=s.index_at(i);if index>=count||previous.is_some_and(|p|index<=p){return Err(ImportError::InvalidAttribute);}previous=Some(index);}
+            Some(s)
+        }else{None};
+        Ok(Accessor{data,count,stride,component,components,size,normalized,sparse})
     }
     fn floats<const N: usize>(&mut self, index: usize) -> Result<Vec<[f32; N]>, ImportError> {
         let a = self.accessor(index)?;
@@ -501,31 +498,44 @@ impl<'a> Reader<'a> {
         if let Some(info)=j.get("emissiveTexture"){m.maps.emissive_map=Some(resolve(info,true)?);}
         Ok(m)
     }
+    fn colors(&mut self,index:usize)->Result<Vec<Color>,ImportError>{
+        let a=self.accessor(index)?;
+        if !matches!(a.component,5126|5121|5123)||a.component!=5126&&!a.normalized{return Err(ImportError::InvalidAttribute);}
+        let components=a.components;self.account(a.count,components*4)?;
+        match components{
+            3=>Ok(a.values::<3>()?.into_iter().map(color).collect()),
+            4=>a.values::<4>()?.into_iter().map(|[r,g,b,a]|{if a!=1.0{return Err(ImportError::UnsupportedFeature("vertex alpha".into()));}Ok(color([r,g,b]))}).collect(),
+            _=>Err(ImportError::InvalidAttribute),
+        }
+    }
     fn geometry(
         &mut self,
         p: &Json,
     ) -> Result<(BufferGeometry, MeshStandardMaterial), ImportError> {
         require_absent(p, &["targets", "extensions"])?;
-        if uint(p, "mode", 4)? != 4 {
-            return Err(ImportError::Unsupported);
-        }
+        let mode=uint(p,"mode",4)?;if !matches!(mode,4|5|6){return Err(ImportError::Unsupported);}
         let attrs = required(p, "attributes")?;
         for k in attrs.object()?.keys() {
             if !matches!(k.as_str(), "POSITION" | "NORMAL" | "TEXCOORD_0" | "COLOR_0") {
                 return Err(ImportError::UnsupportedFeature(format!("attribute {k}")));
             }
         }
+        let position_index=required(attrs,"POSITION")?.uint()?;
+        if self.accessor(position_index)?.component!=5126{return Err(ImportError::UnsupportedFeature("quantized POSITION".into()));}
         let positions: Vec<Vector3> = self
-            .floats::<3>(required(attrs, "POSITION")?.uint()?)?
+            .floats::<3>(position_index)?
             .into_iter()
             .map(v3)
             .collect();
         let normals: Vec<Vector3> = if let Some(a) = attrs.get("NORMAL") {
+            if self.accessor(a.uint()?)?.component!=5126{return Err(ImportError::UnsupportedFeature("quantized NORMAL".into()));}
             self.floats::<3>(a.uint()?)?.into_iter().map(v3).collect()
         } else {
             Vec::new()
         };
         let uvs: Vec<Vector2> = if let Some(a) = attrs.get("TEXCOORD_0") {
+            let accessor=self.accessor(a.uint()?)?;
+            if !matches!(accessor.component,5126|5121|5123)||accessor.component!=5126&&!accessor.normalized{return Err(ImportError::InvalidAttribute);}
             self.floats::<2>(a.uint()?)?
                 .into_iter()
                 .map(|[x, y]| Vector2::new(x, y))
@@ -534,10 +544,7 @@ impl<'a> Reader<'a> {
             Vec::new()
         };
         let colors: Vec<Color> = if let Some(a) = attrs.get("COLOR_0") {
-            self.floats::<3>(a.uint()?)?
-                .into_iter()
-                .map(color)
-                .collect()
+            self.colors(a.uint()?)?
         } else {
             Vec::new()
         };
@@ -549,6 +556,12 @@ impl<'a> Reader<'a> {
             let n: usize = positions.len();
             self.account(n, 4)?;
             (0..n as u32).collect()
+        };
+        let indices=if mode==4{indices}else{
+            if indices.len()<3{return Err(ImportError::InvalidAttribute);}
+            self.account(indices.len()-2,12)?;let mut triangles=Vec::with_capacity((indices.len()-2)*3);
+            for i in 2..indices.len(){let [a,b,c]=if mode==6{[indices[0],indices[i-1],indices[i]]}else if i%2==0{[indices[i-2],indices[i-1],indices[i]]}else{[indices[i-1],indices[i-2],indices[i]]};if a!=b&&b!=c&&a!=c{triangles.extend([a,b,c]);}}
+            triangles
         };
         let mut mat = p.get("material").map_or_else(
             || {
@@ -575,13 +588,15 @@ impl<'a> Reader<'a> {
     }
     fn primitive(&mut self,p:&Json)->Result<Node,ImportError>{
         let mode=uint(p,"mode",4)?;
-        if mode==4{let(g,m)=self.geometry(p)?;return Ok(Mesh::new(g,m).into());}
+        if matches!(mode,4|5|6){let(g,m)=self.geometry(p)?;return Ok(Mesh::new(g,m).into());}
         if mode>3{return Err(ImportError::UnsupportedFeature(format!("primitive mode {mode}")));}
         require_absent(p,&["targets","extensions"])?;
         let attrs=required(p,"attributes")?;
         for k in attrs.object()?.keys(){if k!="POSITION"&&!(mode==0&&k=="COLOR_0"){return Err(ImportError::UnsupportedFeature(format!("attribute {k}")));}}
-        let positions:Vec<_>=self.floats::<3>(required(attrs,"POSITION")?.uint()?)?.into_iter().map(v3).collect();
-        let colors:Vec<_>=if let Some(c)=attrs.get("COLOR_0"){self.floats::<3>(c.uint()?)?.into_iter().map(color).collect()}else{Vec::new()};
+        let position_index=required(attrs,"POSITION")?.uint()?;
+        if self.accessor(position_index)?.component!=5126{return Err(ImportError::UnsupportedFeature("quantized POSITION".into()));}
+        let positions:Vec<_>=self.floats::<3>(position_index)?.into_iter().map(v3).collect();
+        let colors:Vec<_>=if let Some(c)=attrs.get("COLOR_0"){self.colors(c.uint()?)?}else{Vec::new()};
         if !colors.is_empty()&&colors.len()!=positions.len(){return Err(ImportError::InvalidAttribute);}
         let indices=if let Some(a)=p.get("indices"){let a=self.accessor(a.uint()?)?;self.account(a.count,4)?;a.indices()?}else{self.account(positions.len(),4)?;(0..positions.len() as u32).collect()};
         if indices.is_empty()||indices.iter().any(|&i|i as usize>=positions.len()){return Err(ImportError::InvalidAttribute);}
@@ -685,8 +700,9 @@ impl<'a> Reader<'a> {
 /// point modes, f32 vertex data, checked affine transforms, cameras/punctual
 /// lights, and embedded RGB/RGBA8 PNG PBR resources are supported. Shared
 /// nodes become independent owned meshes; textures share immutable Arc data.
-/// Sparse/normalized accessors, external URIs, skins, animation, unsupported
-/// primitive modes/maps/extensions return explicit errors. Rotations use XYZ Euler.
+/// Sparse overlays and normalized UV/color are supported; quantized positions,
+/// nonopaque vertex alpha, external URIs, skins/animation and unsupported
+/// material modes/resources return explicit errors. Rotations use XYZ Euler.
 pub fn import_glb(bytes: &[u8]) -> Result<Scene, ImportError> {
     if bytes.len() > MAX_BYTES {
         return Err(ImportError::TooLarge);
@@ -730,7 +746,7 @@ pub fn import_glb(bytes: &[u8]) -> Result<Scene, ImportError> {
     {
         if !matches!(
             e.string()?,
-            "KHR_materials_emissive_strength" | "KHR_materials_clearcoat" | "KHR_materials_unlit" | "KHR_lights_punctual"
+            "KHR_materials_emissive_strength" | "KHR_materials_clearcoat" | "KHR_materials_unlit" | "KHR_lights_punctual" | "KHR_materials_ior" | "KHR_materials_transmission" | "KHR_materials_volume" | "KHR_materials_sheen" | "KHR_materials_specular" | "KHR_materials_iridescence" | "KHR_materials_anisotropy" | "KHR_materials_dispersion"
         ) {
             return Err(ImportError::UnsupportedFeature(e.string()?.to_owned()));
         }
