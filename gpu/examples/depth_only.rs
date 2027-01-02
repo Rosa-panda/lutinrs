@@ -25,7 +25,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         TextureUsage::RENDER_ATTACHMENT | TextureUsage::SAMPLED)?)?;
     let vertex_buffers = [VertexBufferBinding { buffer: &buffer, offset: 0 }];
     let request = DrawRequest { vertex_buffers: &vertex_buffers, index: None, range: DrawRange { first: 0, count: 3 },
-        instances: DrawRange { first: 0, count: 1 }, base_vertex: 0, bindings: &[], depth: None, resolve: None, viewport: None, scissor: None };
+        instances: DrawRange { first: 0, count: 1 }, base_vertex: 0, bindings: &[], depth: None, second_color: None, resolve: None, viewport: None, scissor: None };
     device.draw_depth_graph(&depth_pipeline, DepthTarget { texture: &depth, mip: 0, clear: 1.0, stencil_clear: 0 }, request, &[])?;
 
     let mut fragment = Graph::new()?;
@@ -41,7 +41,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let output = fragment.rgba(rgb, one)?;
     let fragment = fragment.fragment(output)?;
     let pipeline = device.create_graph_pipeline(GraphRenderDescriptor { vertex: &vertex, fragment: &fragment, vertex_buffers: &layouts,
-        color: ColorTargetState { format: TextureFormat::Rgba8Unorm, blend: None, write_mask: 0xf }, depth: None, depth_bias: None, stencil: None,
+        color: ColorTargetState { format: TextureFormat::Rgba8Unorm, blend: None, write_mask: 0xf }, second_color: None, depth: None, depth_bias: None, stencil: None,
         samples: 1, preserve_color: false, preserve_depth: false, topology: PrimitiveTopology::TriangleList,
         front_face: FrontFace::CounterClockwise, cull: CullMode::None })?;
     let view = device.create_texture_view(&depth, TextureViewDescriptor { base_mip: 0, mip_count: 1, aspect: TextureAspect::Depth })?;

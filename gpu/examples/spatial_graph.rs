@@ -36,7 +36,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let layouts = [VertexBufferLayout { stride: 28, step: VertexStepMode::Vertex, attributes: &attributes }];
     let pipeline = device.create_graph_pipeline(GraphRenderDescriptor {
         vertex: &vertex, fragment: &fragment, vertex_buffers: &layouts,
-        color: ColorTargetState { format: TextureFormat::Rgba8Unorm, blend: None, write_mask: 0xf },
+        color: ColorTargetState { format: TextureFormat::Rgba8Unorm, blend: None, write_mask: 0xf }, second_color: None,
         depth: None, depth_bias: None, stencil: None, samples: 1, preserve_color: false, preserve_depth: false, topology: PrimitiveTopology::TriangleList, front_face: FrontFace::CounterClockwise, cull: CullMode::None,
     })?;
     let values = [
@@ -70,7 +70,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bindings = [GraphBinding { binding: 0, resource: GraphBindingResource::ShapedTexture(&volume_view) }, GraphBinding { binding: 1, resource: GraphBindingResource::ShapedTexture(&cube_view) }, GraphBinding { binding: 2, resource: GraphBindingResource::Sampler(&sampler) }, GraphBinding { binding: 3, resource: GraphBindingResource::ShapedTexture(&array_view) }];
     let buffers = [VertexBufferBinding { buffer: &vertices, offset: 0 }];
     let draw = DrawRequest { vertex_buffers: &buffers, index: Some(IndexBufferBinding { buffer: &indices, offset: 0, format: IndexFormat::Uint16 }),
-        range: DrawRange { first: 0, count: 3 }, instances: DrawRange { first: 0, count: 2 }, base_vertex: 0, bindings: &bindings, depth: None, resolve: None, viewport: None, scissor: Some(Scissor { x: 0, y: 0, extent: Extent2d::new(4, 8)? }) };
+        range: DrawRange { first: 0, count: 3 }, instances: DrawRange { first: 0, count: 2 }, base_vertex: 0, bindings: &bindings, depth: None, second_color: None, resolve: None, viewport: None, scissor: Some(Scissor { x: 0, y: 0, extent: Extent2d::new(4, 8)? }) };
     device.draw_graph(&pipeline, &target, 0, draw, [0.0, 0.0, 0.0, 1.0])?;
     let mut pixels = vec![0; 8 * 8 * 4];
     device.read_texture(&target, 0, &mut pixels)?;

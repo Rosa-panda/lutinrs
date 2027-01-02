@@ -26,7 +26,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let layouts = [VertexBufferLayout { stride: 28, step: VertexStepMode::Vertex, attributes: &attributes }];
     let descriptor = GraphRenderDescriptor {
         vertex: &vertex, fragment: &fragment, vertex_buffers: &layouts,
-        color: ColorTargetState { format: TextureFormat::Rgba8Unorm, blend: None, write_mask: 0xf },
+        color: ColorTargetState { format: TextureFormat::Rgba8Unorm, blend: None, write_mask: 0xf }, second_color: None,
         depth: Some(DepthState { format: TextureFormat::Depth32Float, write: true, compare: CompareFunction::Less }), depth_bias: None, stencil: None, samples: 1, preserve_color: false, preserve_depth: false, topology: PrimitiveTopology::TriangleList, front_face: FrontFace::CounterClockwise, cull: CullMode::None,
     };
     let pipeline = device.create_graph_pipeline(descriptor)?;
@@ -48,7 +48,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let depth = device.create_texture(TextureDescriptor::new(Extent2d::new(8, 8)?, TextureFormat::Depth32Float, 1, 1, TextureUsage::RENDER_ATTACHMENT)?)?;
     let buffers = [VertexBufferBinding { buffer: &vertices, offset: 0 }];
     let draw = DrawRequest { vertex_buffers: &buffers, index: None,
-        range: DrawRange { first: 0, count: 3 }, instances: DrawRange { first: 0, count: 1 }, base_vertex: 0, bindings: &[], depth: Some(DepthTarget { texture: &depth, mip: 0, clear: 1.0, stencil_clear: 0 }), resolve: None, viewport: None, scissor: None };
+        range: DrawRange { first: 0, count: 3 }, instances: DrawRange { first: 0, count: 1 }, base_vertex: 0, bindings: &[], depth: Some(DepthTarget { texture: &depth, mip: 0, clear: 1.0, stencil_clear: 0 }), second_color: None, resolve: None, viewport: None, scissor: None };
     let additional = [DrawSpan { range: DrawRange { first: 3, count: 3 }, instances: DrawRange { first: 0, count: 1 }, base_vertex: 0 }];
     device.draw_graph_batch(&pipeline, &target, 0, draw, &additional, [0.0, 0.0, 0.0, 1.0])?;
     let mut pixels = vec![0; 8 * 8 * 4];

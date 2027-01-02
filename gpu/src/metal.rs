@@ -187,10 +187,10 @@ mod native {
             "newTextureWithDescriptor:")
     }
 
-    fn color_attachment(descriptor: Object) -> Result<Object, GpuError> {
+    fn color_attachment(descriptor: Object) -> Result<Object, GpuError> { color_attachment_at(descriptor, 0) }
+    fn color_attachment_at(descriptor: Object, index: usize) -> Result<Object, GpuError> {
         let array = object(send!(descriptor, c"colorAttachments", Object), "colorAttachments")?;
-        object(send!(array.as_ptr(), c"objectAtIndexedSubscript:", Object, usize => 0),
-            "colorAttachments[0]").map(NonNull::as_ptr)
+        object(send!(array.as_ptr(), c"objectAtIndexedSubscript:", Object, usize => index), "color attachment slot").map(NonNull::as_ptr)
     }
 
     fn render_pass(texture: &Owned, triangle: bool) -> Result<Object, GpuError> {
@@ -859,12 +859,13 @@ mod native {
                 send!(desc.ptr(), c"setDepthAttachmentPixelFormat:", (), usize => format(depth.format));
                 if depth.format.has_stencil() { send!(desc.ptr(), c"setStencilAttachmentPixelFormat:", (), usize => format(depth.format)); }
             }
-            if !plan.is_depth_only() {
-            let color = color_attachment(desc.ptr())?;
-            send!(color, c"setPixelFormat:", (), usize => format(plan.color.format));
+            for (slot, state) in [plan.color(), plan.second_color()].into_iter().enumerate() {
+            let Some(state) = state else { continue; };
+            let color = color_attachment_at(desc.ptr(), slot)?;
+            send!(color, c"setPixelFormat:", (), usize => format(state.format));
             // Metal's RGBA write-mask bits are reversed relative to Vulkan.
-            send!(color, c"setWriteMask:", (), usize => usize::from(plan.color.write_mask.reverse_bits() >> 4));
-            if let Some(blend) = plan.color.blend {
+            send!(color, c"setWriteMask:", (), usize => usize::from(state.write_mask.reverse_bits() >> 4));
+            if let Some(blend) = state.blend {
                 let factor = |f| match f {
                     BlendFactor::Zero => 0, BlendFactor::One => 1, BlendFactor::SrcColor => 2,
                     BlendFactor::OneMinusSrcColor => 3, BlendFactor::SrcAlpha => 4, BlendFactor::OneMinusSrcAlpha => 5,
@@ -962,6 +963,13 @@ mod native {
                 return Err(GpuError::InvalidDescriptor("cannot load uninitialized Metal color attachment"));
             }
             let mut owners = vec![&pipeline.pipeline, draw.target];
+            if let Some(color) = &draw.second_color {
+                self.same(color.texture)?;
+                if plan.preserve_color() && color.texture.initialized_mips.get() & (1 << color.mip) == 0 {
+                    return Err(GpuError::InvalidDescriptor("cannot preserve uninitialized second Metal color"));
+                }
+                owners.push(color.texture);
+            }
             if let Some((resolve, _)) = draw.resolve { self.same(resolve)?; owners.push(resolve); }
             match (&pipeline.depth, &draw.depth) {
                 (Some(state), Some(depth)) => {
@@ -990,7 +998,7 @@ mod native {
                     PreparedResource::Texture { texture, view, descriptor } => {
                         self.same(texture)?;
                         self.same(view)?;
-                        if Rc::ptr_eq(texture, draw.target) || draw.depth.as_ref().is_some_and(|depth| Rc::ptr_eq(texture, depth.texture)) || draw.resolve.is_some_and(|(resolve, _)| Rc::ptr_eq(texture, resolve)) {
+                        if Rc::ptr_eq(texture, draw.target) || draw.second_color.as_ref().is_some_and(|c| Rc::ptr_eq(texture, c.texture)) || draw.depth.as_ref().is_some_and(|depth| Rc::ptr_eq(texture, depth.texture)) || draw.resolve.is_some_and(|(resolve, _)| Rc::ptr_eq(texture, resolve)) {
                             return Err(GpuError::InvalidDescriptor("graph texture feedback loop"));
                         }
                         let mask = if descriptor.mip_count == 32 { u32::MAX }
@@ -1022,6 +1030,15 @@ mod native {
             let color = ClearColor { red: f64::from(draw.clear[0]), green: f64::from(draw.clear[1]),
                 blue: f64::from(draw.clear[2]), alpha: f64::from(draw.clear[3]) };
             send!(attachment, c"setClearColor:", (), ClearColor => color);
+            }
+            if let Some(color) = &draw.second_color {
+                let attachment = color_attachment_at(pass.as_ptr(), 1)?;
+                send!(attachment, c"setTexture:", (), Object => color.texture.ptr());
+                send!(attachment, c"setLevel:", (), usize => color.mip as usize);
+                send!(attachment, c"setLoadAction:", (), usize => if plan.preserve_color() { 1 } else { LOAD_CLEAR });
+                send!(attachment, c"setStoreAction:", (), usize => STORE);
+                let clear = ClearColor { red: f64::from(color.clear[0]), green: f64::from(color.clear[1]), blue: f64::from(color.clear[2]), alpha: f64::from(color.clear[3]) };
+                send!(attachment, c"setClearColor:", (), ClearColor => clear);
             }
             if let Some(depth) = &draw.depth {
                 let attachment = object(send!(pass.as_ptr(), c"depthAttachment", Object), "depthAttachment")?;
@@ -1107,6 +1124,7 @@ mod native {
             send!(encoder.as_ptr(), c"endEncoding", ());
             let completed = self.complete(command, &owners);
             if !plan.is_depth_only() { Self::set_initialized(draw.target, draw.mip, completed.is_ok() && draw.resolve.is_none()); }
+            if let Some(color) = &draw.second_color { Self::set_initialized(color.texture, color.mip, completed.is_ok()); }
             if let Some((resolve, mip)) = draw.resolve { Self::set_initialized(resolve, mip, completed.is_ok()); }
             if let Some(depth) = &draw.depth { Self::set_initialized(depth.texture, depth.mip, completed.is_ok()); }
             completed

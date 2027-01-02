@@ -316,4 +316,6 @@ Ordinary stencil masking supports a single-sample attachment-only `Depth32FloatS
 
 `GraphBindingResource::UniformAt { buffer, offset }` binds a fixed 256-byte-aligned uniform subrange, validated against the graph scalar/vector/matrix byte range. Native Vulkan descriptor offset and Metal buffer offset are populated directly; no dynamic descriptor feature is used. Existing `Uniform` remains offset zero.
 
-`Graph::fragment_pair` emits two typed color outputs (SPIR-V location 0/1 and MSL color(0)/color(1)); native ordinary graph pipeline currently rejects the pair until the two-attachment state is connected.
+`Graph::fragment_pair` emits two typed color outputs (SPIR-V location 0/1 and MSL color(0)/color(1)); native graph pipelines accept a matching second color target for the pair.
+
+The native two-color attachment baseline uses `fragment_pair`, `GraphRenderDescriptor.second_color` and `DrawRequest.second_color`. Both color textures are distinct and single-sample with matching extents; shared blend/write-mask avoids requiring Vulkan independentBlend. Each has an independent clear color/format, and preservation applies to both. Dual MSAA/heterogeneous blending and more than two color outputs remain pending. `dual_color` reads both attachments independently.
