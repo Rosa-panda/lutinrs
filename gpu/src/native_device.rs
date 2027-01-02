@@ -412,6 +412,10 @@ pub struct ColorRegion { pub mip: u32, pub x: u32, pub y: u32, pub extent: crate
 /// A checked rectangle within a single-sample pure depth mip; no host byte API.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct DepthRegion {pub mip:u32,pub x:u32,pub y:u32,pub extent:crate::Extent2d}
+/// Conservative programmable reduction for native depth mip generation.
+/// Choose minimum or maximum according to the caller's depth convention.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum DepthMipReduction{Minimum,Maximum}
 
 
 /// Pitched byte layout in an application-owned graphics buffer. The portable
@@ -1925,6 +1929,66 @@ impl NativeDevice {
         for index in destinations { destination.initialized[index].set(result.is_ok()); }
         if result.is_err() { for index in sources { source.initialized[index].set(false); } }
         result
+    }
+
+    /// Build an ordinary pure depth texture's mip chain by rendering a
+    /// full-screen triangle into each next mip; no CPU pixel access. Odd
+    /// source dimensions include the trailing texels in the final output bin.
+    /// The caller selects minimum/maximum according to its depth convention.
+    pub fn generate_depth_texture_mips(&self,texture:&NativeTexture,reduction:DepthMipReduction)->Result<(),GpuError>{
+        use crate::api::{CompareFunction,CullMode,DepthState,DrawRange,FrontFace,PrimitiveTopology,TextureAspect,TextureViewDescriptor};
+        use crate::shader::{Float,Graph,ScalarComparison};
+        self.require_backend(texture.backend)?;
+        let desc=texture.descriptor;
+        if !matches!(desc.format(),crate::TextureFormat::Depth16Unorm|crate::TextureFormat::Depth32Float)||desc.samples()!=1||desc.mip_levels()<2||!desc.usage().contains(TextureUsage::SAMPLED|TextureUsage::RENDER_ATTACHMENT)||desc.extent().width()>4096||desc.extent().height()>4096{return Err(GpuError::InvalidDescriptor("depth mip reduction requires sampled/attachment pure single-sample depth with bounded mip chain"));}
+        let mut g=Graph::new()?;
+        let index=g.vertex_index_as_float()?;
+        let zero=g.constant::<Float>(&[0.])?;let one=g.constant::<Float>(&[1.])?;let two=g.constant::<Float>(&[2.])?;
+        let low=g.constant::<Float>(&[-1.])?;let high=g.constant::<Float>(&[3.])?;
+        let x=g.select(ScalarComparison::Equal,index,one,high,low)?;
+        let y=g.select(ScalarComparison::Equal,index,two,high,low)?;
+        let position=g.vec4(x,y,zero,one)?;let vertex=g.vertex(position,&[])?;
+        let request=DrawRequest{vertex_buffers:&[],index:None,range:DrawRange{first:0,count:3},instances:DrawRange{first:0,count:1},base_vertex:0,stencil_reference:None,blend_constant:None,bindings:&[],depth:None,second_color:None,additional_colors:&[],resolve:None,viewport:None,scissor:None};
+        for mip in 1..desc.mip_levels(){
+            let source=desc.extent().mip(mip-1)?;let target=desc.extent().mip(mip)?;
+            let mut graph=Graph::new()?;
+            let input=graph.depth_texture2d(0)?;
+            let window=graph.fragment_position()?;
+            let px=graph.extract(window,0)?;let py=graph.extract(window,1)?;
+            let px=graph.floor(px)?;let py=graph.floor(py)?;
+            let two=graph.constant::<Float>(&[2.])?;
+            let base_x=graph.mul(px,two)?;let base_y=graph.mul(py,two)?;
+            // For 1/2/3-wide source bins, always cover every source pixel exactly
+            // in a destination bin. The odd final bin receives its third pixel.
+            let coord_axis=|graph:&mut Graph,coord,base,source_size:u32,target_size:u32|->Result<Vec<_>,GpuError>{
+                let mut coords=vec![base];
+                if source_size>1{
+                    let one=graph.constant::<Float>(&[1.])?;
+                    coords.push(graph.add(base,one)?);
+                    if !source_size.is_multiple_of(2){
+                        let two=graph.constant::<Float>(&[2.])?;
+                        let third=graph.add(base,two)?;
+                        let last=graph.constant::<Float>(&[(target_size-1) as f32])?;
+                        coords.push(graph.select(ScalarComparison::Equal,coord,last,third,coords[1])?);
+                    }
+                }
+                Ok(coords)
+            };
+            let xs=coord_axis(&mut graph,px,base_x,source.width(),target.width())?;
+            let ys=coord_axis(&mut graph,py,base_y,source.height(),target.height())?;
+            let mut result=graph.fetch_depth2d_dynamic(input,xs[0],ys[0],source.width(),source.height(),0)?;
+            for (row,&y) in ys.iter().enumerate(){for (column,&x) in xs.iter().enumerate(){
+                if row==0&&column==0{continue;}
+                let sample=graph.fetch_depth2d_dynamic(input,x,y,source.width(),source.height(),0)?;
+                result=match reduction{DepthMipReduction::Minimum=>graph.min(result,sample)?,DepthMipReduction::Maximum=>graph.max(result,sample)?};
+            }}
+            let fragment=graph.depth_output(result,None)?;
+            let pipeline=self.create_depth_output_graph_pipeline(crate::render_plan::GraphDepthDescriptor{vertex:&vertex,vertex_buffers:&[],depth:DepthState{format:desc.format(),write:true,compare:CompareFunction::Always},depth_bias:None,stencil:None,preserve_depth:false,topology:PrimitiveTopology::TriangleList,front_face:FrontFace::CounterClockwise,cull:CullMode::None},&fragment)?;
+            let view=self.create_texture_view(texture,TextureViewDescriptor{base_mip:mip-1,mip_count:1,aspect:TextureAspect::Depth})?;
+            let bindings=[GraphBinding{binding:0,resource:GraphBindingResource::Texture(&view)}];
+            self.draw_depth_graph(&pipeline,DepthTarget{texture,mip,clear:1.,stencil_clear:0},DrawRequest{bindings:&bindings,..request},&[])?;
+        }
+        Ok(())
     }
 
     /// Generate all layer/face mip chains (including full 3D volumes) from
