@@ -416,6 +416,9 @@ pub struct DepthRegion {pub mip:u32,pub x:u32,pub y:u32,pub extent:crate::Extent
 /// Choose minimum or maximum according to the caller's depth convention.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum DepthMipReduction{Minimum,Maximum}
+/// Component-wise native color mip reduction in shader-visible color space.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum ColorMipReduction{Minimum,Maximum,Average}
 
 
 /// Pitched byte layout in an application-owned graphics buffer. The portable
@@ -1983,6 +1986,85 @@ impl NativeDevice {
             let fragment=graph.depth_output(result,None)?;
             self.create_depth_output_graph_pipeline(crate::render_plan::GraphDepthDescriptor{vertex,vertex_buffers:&[],depth:DepthState{format,write:true,compare:CompareFunction::Always},depth_bias:None,stencil:None,preserve_depth:false,topology:PrimitiveTopology::TriangleList,front_face:FrontFace::CounterClockwise,cull:CullMode::None},&fragment)
 
+    }
+
+    fn color_reduction_pipeline(&self,vertex:&crate::shader::VertexShader,format:crate::TextureFormat,source:crate::Extent2d,target:crate::Extent2d,reduction:ColorMipReduction)->Result<NativeRenderPipeline,GpuError>{
+        use crate::api::{ColorTargetState,CullMode,FrontFace,PrimitiveTopology};
+        use crate::shader::{Expr,Float,Float4,Graph,ScalarComparison};
+        let mut graph=Graph::new()?;
+        let input=graph.texture2d(0)?;
+        let window=graph.fragment_position()?;
+        let px=graph.extract(window,0)?;let py=graph.extract(window,1)?;
+        let px=graph.floor(px)?;let py=graph.floor(py)?;
+        let zero=graph.constant::<Float>(&[0.])?;let one=graph.constant::<Float>(&[1.])?;let two=graph.constant::<Float>(&[2.])?;
+        let base_x=graph.mul(px,two)?;let base_y=graph.mul(py,two)?;
+        let axis=|g:&mut Graph,coord:Expr<Float>,base:Expr<Float>,source_size:u32,target_size:u32|->Result<Vec<(Expr<Float>,Expr<Float>)>,GpuError>{
+            let mut values=vec![(base,one)];
+            if source_size>1{
+                values.push((g.add(base,one)?,one));
+                if !source_size.is_multiple_of(2){
+                    let third=g.add(base,two)?;
+                    let last=g.constant::<Float>(&[(target_size-1) as f32])?;
+                    values.push((g.select(ScalarComparison::Equal,coord,last,third,values[1].0)?,g.select(ScalarComparison::Equal,coord,last,one,zero)?));
+                }
+            }
+            Ok(values)
+        };
+        let xs=axis(&mut graph,px,base_x,source.width(),target.width())?;
+        let ys=axis(&mut graph,py,base_y,source.height(),target.height())?;
+        let mut result=graph.fetch_texel2d_dynamic(input,xs[0].0,ys[0].0,source.width(),source.height(),0)?;
+        let mut weight_sum=one;
+        for (row,&(y,yweight)) in ys.iter().enumerate(){for (column,&(x,xweight)) in xs.iter().enumerate(){
+            if row==0&&column==0{continue;}
+            let sample=graph.fetch_texel2d_dynamic(input,x,y,source.width(),source.height(),0)?;
+            result=match reduction{
+                ColorMipReduction::Minimum=>graph.min(result,sample)?,
+                ColorMipReduction::Maximum=>graph.max(result,sample)?,
+                ColorMipReduction::Average=>{let weight=graph.mul(xweight,yweight)?;weight_sum=graph.add(weight_sum,weight)?;let contribution=graph.scale(sample,weight)?;graph.add(result,contribution)?}
+            };
+        }}
+        if reduction==ColorMipReduction::Average{let denominator=graph.splat::<Float4>(weight_sum)?;result=graph.div(result,denominator)?;}
+        let fragment=graph.fragment(result)?;
+        self.create_graph_pipeline(crate::render_plan::GraphRenderDescriptor{vertex,fragment:&fragment,vertex_buffers:&[],color:ColorTargetState{format,blend:None,write_mask:15},second_color:None,additional_colors:&[],blend_constant:[0.;4],alpha_to_coverage:false,depth:None,depth_bias:None,stencil:None,samples:1,preserve_color:false,preserve_depth:false,topology:PrimitiveTopology::TriangleList,front_face:FrontFace::CounterClockwise,cull:CullMode::None})
+    }
+
+    /// Programmable native color mip min/max/box-average, including odd tail
+    /// pixels, for one ordinary owned single-sample sampled/render texture.
+    /// Operates in shader-visible color space, not compressed storage bytes.
+    pub fn reduce_color_texture_mips(&self,texture:&NativeTexture,reduction:ColorMipReduction)->Result<(),GpuError>{
+        use crate::api::{TextureAspect,TextureViewDescriptor};
+        self.require_backend(texture.backend)?;let d=texture.descriptor;
+        if d.format().is_depth()||d.samples()!=1||d.mip_levels()<2||!d.usage().contains(TextureUsage::SAMPLED|TextureUsage::RENDER_ATTACHMENT)||d.extent().width()>4096||d.extent().height()>4096{return Err(GpuError::InvalidDescriptor("color reduction requires sampled/render color mip chain"));}
+        let vertex=Self::depth_reduction_vertex()?;
+        for mip in 1..d.mip_levels(){
+            let pipeline=self.color_reduction_pipeline(&vertex,d.format(),d.extent().mip(mip-1)?,d.extent().mip(mip)?,reduction)?;
+            let view=self.create_texture_view(texture,TextureViewDescriptor{base_mip:mip-1,mip_count:1,aspect:TextureAspect::Color})?;
+            let bindings=[GraphBinding{binding:0,resource:GraphBindingResource::Texture(&view)}];
+            self.draw_graph(&pipeline,texture,mip,DrawRequest{bindings:&bindings,..Self::depth_reduction_request()},[0.;4])?;
+        }
+        Ok(())
+    }
+
+    /// Native color reduction directly within selected array layers/cube faces.
+    /// Every level reuses its graph pipeline across the selected layers.
+    pub fn reduce_color_image_layer_mips(&self,image:&NativeImage,base_layer:u32,layer_count:u32,reduction:ColorMipReduction)->Result<(),GpuError>{
+        use crate::image::{ImageAspect,ImageShape,ImageUsage,ImageViewDescriptor,ViewDimension};
+        self.require_backend(image.backend)?;let d=image.descriptor;
+        let format=d.format().color_texture_format().ok_or(GpuError::InvalidDescriptor("renderable exact color image required"))?;
+        let end=base_layer.checked_add(layer_count).ok_or(GpuError::SizeOverflow)?;
+        if !matches!(d.shape(),ImageShape::D2{..}|ImageShape::Cube{..})||d.samples()!=1||layer_count==0||end>d.layers()||d.mips()<2||layer_count.checked_mul(d.mips()-1).is_none_or(|n|n>256)||!d.usage().contains(ImageUsage::SAMPLED|ImageUsage::COLOR_ATTACHMENT)||d.extent().width()>4096||d.extent().height()>4096{return Err(GpuError::InvalidDescriptor("color reduction requires sampled/render 2D/cube color and 1..256 selected mip draws"));}
+        for layer in base_layer..end{if !image.initialized[d.subresource_index(0,layer)?].get(){return Err(GpuError::InvalidDescriptor("every selected base color layer must be initialized"));}}
+        let vertex=Self::depth_reduction_vertex()?;
+        for mip in 1..d.mips(){
+            let source=d.extent().mip(mip-1)?;let target=d.extent().mip(mip)?;
+            let pipeline=self.color_reduction_pipeline(&vertex,format,crate::Extent2d::new(source.width(),source.height())?,crate::Extent2d::new(target.width(),target.height())?,reduction)?;
+            for layer in base_layer..end{
+                let view=self.create_image_view(image,ImageViewDescriptor{dimension:ViewDimension::D2,aspect:ImageAspect::Color,base_mip:mip-1,mip_count:1,base_layer:layer,layer_count:1})?;
+                let bindings=[GraphBinding{binding:0,resource:GraphBindingResource::ShapedTexture(&view)}];
+                self.draw_graph_image_layer(&pipeline,image,mip,layer,DrawRequest{bindings:&bindings,..Self::depth_reduction_request()},&[],[0.;4])?;
+            }
+        }
+        Ok(())
     }
 
     /// Build an ordinary pure depth texture's mip chain by rendering a
