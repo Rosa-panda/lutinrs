@@ -237,7 +237,7 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 `lutinrs_three::Plane` — [src/math_extended.rs](src/math_extended.rs#L269)  
 `lutinrs_three::Quaternion` — [src/math.rs](src/math.rs#L110)  
 `lutinrs_three::Ray` — [src/math_extended.rs](src/math_extended.rs#L289)  
-`lutinrs_three::SeededRandom` — [src/lib.rs](src/lib.rs#L146)  
+`lutinrs_three::SeededRandom` — [src/lib.rs](src/lib.rs#L148)  
 `lutinrs_three::Sphere` — [src/math_extended.rs](src/math_extended.rs#L249)  
 `lutinrs_three::Spherical` — [src/math_extended.rs](src/math_extended.rs#L327)  
 `lutinrs_three::SphericalHarmonics3` — [src/math_extended.rs](src/math_extended.rs#L338)  
@@ -579,7 +579,7 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 
 - `lutinrs_three::Ktx2Supercompression` — [src/ktx.rs](src/ktx.rs#L321)
 
-- `lutinrs_three::EXRLoader` — [src/exr.rs](src/exr.rs#L146)
+- `lutinrs_three::EXRLoader` — [src/exr.rs](src/exr.rs#L172)
 - `lutinrs_three::ExrError` — [src/exr.rs](src/exr.rs#L14)
 - `lutinrs_three::ExrCompression` — [src/exr.rs](src/exr.rs#L19)
 - `lutinrs_three::ExrLineOrder` — [src/exr.rs](src/exr.rs#L24)
@@ -588,4 +588,4 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::ExrChannelData` — [src/exr.rs](src/exr.rs#L37)
 - `lutinrs_three::ExrChannel` — [src/exr.rs](src/exr.rs#L59)
 - `lutinrs_three::ExrImage` — [src/exr.rs](src/exr.rs#L61)
-- `lutinrs_three::decode_exr_texture` — [src/exr.rs](src/exr.rs#L216)
+- `lutinrs_three::decode_exr_texture` — [src/exr.rs](src/exr.rs#L247)

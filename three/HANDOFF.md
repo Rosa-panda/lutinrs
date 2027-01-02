@@ -85,3 +85,5 @@ All these are later source-only code stages. First run exact-head local formatti
 - KTX2 explicit VkFormat outer Zlib now supported as a bounded local mip inflate (one-byte alignment; per-level <=64 MiB, total <=256 MiB). Verify exact level data against independent KTX tools; Basis/UASTC/Zstd still unsupported.
 
 - `exr.rs` local HDR source: bounded single-part scanline NONE/RLE/ZIPS/ZIP, original UINT/HALF/FLOAT channel values/windows/header. Explicit finite RGB/Y or chosen channels into F32 TextureImage. Verify increasing/decreasing chunk ordering, negative data-window origin, raw fallback, odd byte predictors, mixed channel types and unsupported codecs against independent local OpenEXR fixtures. No cloud testing.
+
+- EXR PXR24 additional admitted scanline mode preserves UINT/HALF and restores FLOAT upper24 bits; verify precision and raw fallback with mixed-channel local fixtures. PIZ/B44/DWA still unsupported.

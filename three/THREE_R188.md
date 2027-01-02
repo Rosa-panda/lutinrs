@@ -451,3 +451,5 @@ Original JFIF writer using T.81 Annex K quant tables, quality 1–100, grayscale
 ### Native local OpenEXR scanline foundation (source-only)
 
 Pinned r188 EXRLoader and official OpenEXR FileLayout: single-part scanline NONE/RLE/ZIPS/ZIP, offset table/top-down within chunk, increasing/decreasing file order, exact typed UINT/HALF/FLOAT raw channels including arbitrary named channels and original header attributes/data/display windows. Bounded pixels/channel samples/chunks, exact RLE/Zlib plus byte predictor/deinterleave. Explicit RGB/Y(A) or caller-selected finite RGBA F32 projection, original nonfinite/channel bits retained in ExrImage, no gamut transform/padding/unpremultiplication. Subsampled channels, tiled/deep/multipart, PIZ/PXR24/B44/DWA and other modes reject. No cloud verification.
+
+- EXR PXR24 scanline mode 5 (16-line blocks) source path: compare r188 EXRLoader and official OpenEXR v3.2.4 ImfPxr24Compressor, exact bounded zlib length and per-row/channel big-endian differential byte plane reconstruction. UINT/HALF words retained, compressed FLOAT reconstructs rounded upper 24 bits as specified; raw fallback remains raw. No cloud verification.
