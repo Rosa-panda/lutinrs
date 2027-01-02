@@ -97,6 +97,7 @@ mod three_json;
 mod three_json_records;
 mod targets;
 mod utils;
+mod texture_format_size;
 mod image_data_url;
 
 pub use arena::{SceneArena,NodeId,ArenaError,ArenaWorldSnapshot,ArenaWorldTransform};
@@ -173,6 +174,7 @@ pub use targets::{RenderTarget,RenderTarget3D,ArrayRenderTarget,CubeRenderTarget
 pub use tga::{TGALoader,TgaError};
 pub use textures::{TexturePatch,CanvasTexture, CompressedArrayTexture, CompressedCubeTexture, CompressedMip, CompressedTexture, CubeDepthTexture, CubeTexture, Data3DTexture, DataArrayTexture, DataTexture, DepthTexture, ExternalTexture, ExternalTextureKind, FramebufferTexture, HTMLTexture, PixelFormat, Source, SourceData, TexelData, Texture, TextureError, TextureFilter, TextureImage, TextureMipChain,TextureMipKind, TextureMapping, TextureSource, VideoFrameTexture, VideoTexture, Wrapping};
 pub use image_data_url::ImageDataUrlEncoding;
+pub use texture_format_size::{ThreeTextureFormat,ThreeTextureType};
 pub use utils::{UtilsError,DataUtils,ShapeUtils,PixelChannels,ImageUtils,TextureFit,TextureLayout,TextureUtils,LoaderUtils};
 pub use spatial::{TriangleBvh,SpatialHit,SpatialClosestPoint,Octree,OctreeOptions};
 pub use svg::{SVGLoader,SvgError,SvgDocument,SvgPath,SvgFillRule,SvgFilledShape,SvgLineJoin,SvgLineCap,SvgStrokeStyle,SvgStrokedGeometry};

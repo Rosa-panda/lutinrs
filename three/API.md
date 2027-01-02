@@ -815,3 +815,5 @@ Multi-scene native import: `lutinrs_three::GltfSceneBundle`, `lutinrs_three::imp
 `lutinrs_three::LocalAssetMatch`, `lutinrs_three::LocalAssetHandlerId`, `lutinrs_three::LocalAssetHandlerRegistry` — [src/local_asset_handlers.rs](src/local_asset_handlers.rs), typed explicit local parser routing and standalone native material/geometry type factories.
 
 `lutinrs_three::VOXLoader`, `VoxDocument`, `VoxModel`, `VoxVoxel`, `VoxPalette`, `VoxError` — [src/vox.rs](src/vox.rs), bounded local MagicaVoxel model records and Red occupancy/RGBA volume data; no scene graph/mesh generation.
+
+`lutinrs_three::ThreeTextureFormat`, `lutinrs_three::ThreeTextureType` — [src/texture_format_size.rs](src/texture_format_size.rs). TextureUtils checked one-level byte length from pinned r188 typed/numeric constants; no GPU support/format decoding implied.

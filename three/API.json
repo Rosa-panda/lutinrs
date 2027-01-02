@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 647,
+  "count": 649,
   "examples": [
     {
       "name": "model",
@@ -6515,6 +6515,26 @@
       "source_path": "src/vox.rs",
       "source_line": 19,
       "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ThreeTextureType",
+      "rust_path": "lutinrs_three::ThreeTextureType",
+      "category": "modeling helpers",
+      "source_path": "src/texture_format_size.rs",
+      "source_line": 23,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ThreeTextureFormat",
+      "rust_path": "lutinrs_three::ThreeTextureFormat",
+      "category": "modeling helpers",
+      "source_path": "src/texture_format_size.rs",
+      "source_line": 29,
+      "declared_as": "macro_or_alias",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
     }
