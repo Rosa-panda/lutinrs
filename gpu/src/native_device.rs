@@ -2962,15 +2962,62 @@ impl NativeDevice {
         }
         let depth=program.format.is_depth();
         let view=self.create_texture_view(source,TextureViewDescriptor{base_mip:0,mip_count:1,aspect:if depth{TextureAspect::Depth}else{TextureAspect::Color}})?;
-        let bindings=[GraphBinding{binding:0,resource:GraphBindingResource::Texture(&view)}];
+        self.resolve_program_binding(program,GraphBindingResource::Texture(&view),destination,destination_mip)
+    }
+
+    fn resolve_program_binding(&self,program:&NativeProgrammableResolve,resource:GraphBindingResource<'_>,destination:&NativeTexture,destination_mip:u32)->Result<(),GpuError>{
+        self.require_backend(program.pipeline.backend)?;
+        self.require_backend(destination.backend)?;
+        let dst=destination.descriptor;
+        if dst.samples()!=1||dst.format()!=program.format||!dst.usage().contains(TextureUsage::RENDER_ATTACHMENT)
+            ||destination_mip>=dst.mip_levels()||dst.extent().mip(destination_mip)?!=program.extent{
+            return Err(GpuError::InvalidDescriptor("resolve program destination mismatch"));
+        }
+        let bindings=[GraphBinding{binding:0,resource}];
         let request=DrawRequest{bindings:&bindings,..Self::depth_reduction_request()};
-        if depth{
+        if program.format.is_depth(){
             self.draw_depth_graph(&program.pipeline,DepthTarget{texture:destination,mip:destination_mip,clear:1.,stencil_clear:0},request,&[])
         }else{
             self.draw_graph(&program.pipeline,destination,destination_mip,request,[0.;4])
         }
     }
 
+    /// Resolve a selected sampled multisample 2D view of a native Vulkan
+    /// array layer using the same retained program as ordinary textures.
+    pub fn resolve_image_view_with_program(&self,program:&NativeProgrammableResolve,source:&NativeImageView,destination:&NativeTexture,destination_mip:u32)->Result<(),GpuError>{
+        use crate::image::{ImageAspect,ImageUsage,ViewDimension};
+        self.require_backend(source.image.backend)?;
+        if self.backend!=Backend::Vulkan{return Err(GpuError::NotImplemented(self.backend));}
+        let d=source.image.descriptor;
+        let depth=program.format.is_depth();
+        let format=if depth{source.format.depth_texture_format()}else{source.format.color_texture_format()};
+        let extent=d.extent();
+        source.descriptor.validate(d)?;
+        if d.samples()!=program.samples||format!=Some(program.format)||extent.width()!=program.extent.width()||extent.height()!=program.extent.height()
+            ||source.descriptor.dimension!=ViewDimension::D2||source.descriptor.base_mip!=0||source.descriptor.mip_count!=1||source.descriptor.layer_count!=1
+            ||source.descriptor.aspect!=if depth{ImageAspect::Depth}else{ImageAspect::Color}
+            ||!source.swizzle.is_identity()||!d.usage().contains(ImageUsage::SAMPLED){
+            return Err(GpuError::InvalidDescriptor("multisample image view does not match retained resolve program"));
+        }
+        self.resolve_program_binding(program,GraphBindingResource::ShapedTexture(source),destination,destination_mip)
+    }
+
+    /// Reuse a retained resolve program for a regular sampled source and
+    /// selected native shaped single-sample attachment destination.
+    pub fn resolve_image_layer_with_program(&self,program:&NativeProgrammableResolve,source:&NativeTexture,destination:&NativeImage,mip:u32,layer:u32)->Result<(),GpuError>{
+        let (target,index)=self.shaped_attachment_proxy(destination,mip,layer,program.format.is_depth())?;
+        let result=self.resolve_with_program(program,source,&target,0);
+        destination.initialized[index].set(result.is_ok());result
+    }
+
+    /// Both source and destination are direct native selected layers. Source
+    /// must be sampled MSAA, destination a single-sample attachment; never
+    /// read or write another layer implicitly.
+    pub fn resolve_image_view_to_layer_with_program(&self,program:&NativeProgrammableResolve,source:&NativeImageView,destination:&NativeImage,mip:u32,layer:u32)->Result<(),GpuError>{
+        let (target,index)=self.shaped_attachment_proxy(destination,mip,layer,program.format.is_depth())?;
+        let result=self.resolve_image_view_with_program(program,source,&target,0);
+        destination.initialized[index].set(result.is_ok());result
+    }
     /// Programmable pure-depth per-sample resolve to a selected native single
     /// sample array layer or cube face; no intermediate attachment or readback.
     pub fn resolve_depth_image_layer_programmable(&self,source:&NativeTexture,image:&NativeImage,mip:u32,layer:u32,mode:DepthResolveMode)->Result<(),GpuError>{
