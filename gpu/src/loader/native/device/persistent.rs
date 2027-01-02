@@ -1431,6 +1431,31 @@ impl PersistentDevice {
         Ok(())
     }
 
+    pub(crate) fn clear_color_attachments(&self,clears:&[(&Rc<PersistentTexture>,u32,[f32;4])])->Result<(),GpuError>{
+        let library=&self.0.library;
+        let barrier=direct_command!(library,c"vkCmdPipelineBarrier","vkCmdPipelineBarrier",PipelineBarrier);
+        let mut prepared=Vec::with_capacity(clears.len());
+        for &(texture,mip,color) in clears{
+            self.texture_owner(texture)?;let descriptor=texture.descriptor;let extent=descriptor.extent().mip(mip)?;
+            let view=self.create_view(texture,descriptor,TextureViewDescriptor{base_mip:mip,mip_count:1,aspect:TextureAspect::Color})?;
+            let pass=Rc::new(offscreen::triangle::color_clear_pass(library,self.0.reference(),descriptor)?);
+            let framebuffer=Rc::new(offscreen::triangle::graph_framebuffer(library,self.0.reference(),pass.handle,&[view.handle()?],extent)?);
+            let transition=texture.transition(mip,COLOR_ATTACHMENT)?;
+            prepared.push((framebuffer,pass,view,texture,transition,extent,color));
+        }
+        let session=CommandSession::begin(&self.0)?;
+        for (framebuffer,pass,_,_,(_,stage,transition),extent,color) in &prepared{
+            // SAFETY: complete validated attachment layouts and native owners.
+            unsafe{barrier(session.command,*stage,COLOR_STAGE,0,0,ptr::null(),0,ptr::null(),1,(transition as *const ImageBarrier).cast())};
+            offscreen::triangle::record_color_clear(library,session.command,pass.handle,framebuffer.handle,*extent,*color)?;
+        }
+        let completed=session.finish(&self.0,||{
+            for (framebuffer,pass,view,texture,..) in &prepared{std::mem::forget(Rc::clone(framebuffer));std::mem::forget(Rc::clone(pass));std::mem::forget(Rc::clone(view));std::mem::forget(Rc::clone(texture));}
+            std::mem::forget(Rc::clone(&self.0));
+        });
+        for (_,_,_,texture,(index,_,_),..) in prepared{texture.set_layout(index,if completed.is_ok(){COLOR_ATTACHMENT}else{UNKNOWN});}completed
+    }
+
     pub(crate) fn clear_depth_textures(&self, targets: &[crate::render_plan::PreparedDepthClear<'_, PersistentTexture>]) -> Result<(), GpuError> {
         let library = &self.0.library;
         let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);

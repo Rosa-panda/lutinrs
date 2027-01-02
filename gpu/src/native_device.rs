@@ -1698,6 +1698,22 @@ impl NativeDevice {
         { Err(GpuError::NotImplemented(self.backend)) }
     }
 
+    /// Native clear-only ordinary color attachment pass, including multisample
+    /// render targets. No transfer usage or graphics pipeline is needed.
+    pub fn clear_color_attachments(&self,clears:&[ColorClear<'_>])->Result<(),GpuError>{
+        if clears.is_empty()||clears.len()>64{return Err(GpuError::InvalidDescriptor("color attachment clear requires 1..64 entries"));}
+        for (index,clear) in clears.iter().enumerate(){
+            self.require_backend(clear.texture.backend)?;let d=clear.texture.descriptor;
+            if d.format().is_depth()||!d.usage().contains(TextureUsage::RENDER_ATTACHMENT)||clear.mip>=d.mip_levels()||clear.color.iter().any(|value|!value.is_finite())||clears[..index].iter().any(|prior|prior.mip==clear.mip&&same_native_texture(prior.texture,clear.texture)){return Err(GpuError::InvalidDescriptor("invalid or repeated color attachment clear"));}
+        }
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        {self.metal.clear_textures(&clears.iter().map(|c|(&c.texture.metal,c.mip,c.color)).collect::<Vec<_>>())}
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        {self.vulkan.clear_color_attachments(&clears.iter().map(|c|(&c.texture.vulkan,c.mip,c.color)).collect::<Vec<_>>())}
+        #[cfg(not(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows")))]
+        {Err(GpuError::NotImplemented(self.backend))}
+    }
+
     /// Clear an owned depth attachment (and its stencil aspect, if present)
     /// without a shader pipeline, geometry or copy-destination usage.
     pub fn clear_depth_texture(&self, target: DepthTarget<'_>) -> Result<(), GpuError> {
