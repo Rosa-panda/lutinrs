@@ -460,6 +460,7 @@ pub(in crate::loader::native::device) struct GraphDrawCommands<'a> {
     pub range: crate::api::DrawRange,
     pub instances: crate::api::DrawRange,
     pub base_vertex: i32,
+    pub additional: &'a [crate::native_device::DrawSpan],
 }
 
 type SetViewport = unsafe extern "system" fn(Handle, u32, u32, *const Viewport);
@@ -500,9 +501,14 @@ pub(in crate::loader::native::device) fn record_graph(library: &Library, command
         if !buffers.is_empty() { bind_vertices(command, 0, buffers.len() as u32, buffers.as_ptr(), offsets.as_ptr()); }
         if let Some((buffer, offset, format)) = draw.index {
             bind_index(command, buffer, offset, if format == crate::api::IndexFormat::Uint16 { 0 } else { 1 });
-            draw_indexed(command, draw.range.count, draw.instances.count, draw.range.first, draw.base_vertex, draw.instances.first);
-        } else {
-            draw_vertices(command, draw.range.count, draw.instances.count, draw.range.first, draw.instances.first);
+        }
+        let first = crate::native_device::DrawSpan { range: draw.range, instances: draw.instances, base_vertex: draw.base_vertex };
+        for span in std::iter::once(first).chain(draw.additional.iter().copied()) {
+            if draw.index.is_some() {
+                draw_indexed(command, span.range.count, span.instances.count, span.range.first, span.base_vertex, span.instances.first);
+            } else {
+                draw_vertices(command, span.range.count, span.instances.count, span.range.first, span.instances.first);
+            }
         }
         end(command);
     }

@@ -129,6 +129,9 @@ pub struct GraphBinding<'a> { pub binding: u8, pub resource: GraphBindingResourc
 #[derive(Clone, Copy)]
 pub struct DepthTarget<'a> { pub texture: &'a NativeTexture, pub mip: u32, pub clear: f32 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DrawSpan { pub range: DrawRange, pub instances: DrawRange, pub base_vertex: i32 }
+
 #[derive(Clone, Copy)]
 pub struct DrawRequest<'a> {
     pub vertex_buffers: &'a [VertexBufferBinding<'a>],
@@ -613,8 +616,6 @@ impl NativeDevice {
         request: DrawRequest<'_>, clear: [f32; 4]) -> Result<crate::Extent2d, GpuError> {
         self.require_backend(pipeline.backend)?;
         self.require_backend(target.backend)?;
-        request.range.validate()?;
-        request.instances.validate()?;
         let extent = pipeline.plan.validate_target(target.descriptor, mip, clear)?;
         match (pipeline.plan.depth(), request.depth) {
             (Some(_), Some(depth)) => {
@@ -633,6 +634,13 @@ impl NativeDevice {
             None => {}
         }
         self.validate_graph_bindings(&pipeline.plan, target, request.depth, request.resolve, request.bindings)?;
+        self.validate_geometry(pipeline, request)?;
+        Ok(extent)
+    }
+
+    fn validate_geometry(&self, pipeline: &NativeRenderPipeline, request: DrawRequest<'_>) -> Result<(), GpuError> {
+        request.range.validate()?;
+        request.instances.validate()?;
         if request.vertex_buffers.len() != pipeline.plan.vertex_buffer_count() {
             return Err(GpuError::InvalidDescriptor("draw vertex buffer count does not match pipeline"));
         }
@@ -660,7 +668,7 @@ impl NativeDevice {
             self.require_backend(binding.buffer.backend)?;
             pipeline.plan.validate_vertex_range(slot, binding.buffer.descriptor, binding.offset, maximum_vertex, request.instances)?;
         }
-        Ok(extent)
+        Ok(())
     }
 
     /// Clear and draw a typed graph pipeline into one persistent color mip,
@@ -668,7 +676,19 @@ impl NativeDevice {
     /// so the adapter can prove all accessed vertices are in range.
     pub fn draw_graph(&self, pipeline: &NativeRenderPipeline, target: &NativeTexture, mip: u32,
         request: DrawRequest<'_>, clear: [f32; 4]) -> Result<(), GpuError> {
+        self.draw_graph_batch(pipeline, target, mip, request, &[], clear)
+    }
+
+    /// Encode one render pass and one native submission containing the first
+    /// request plus additional spans. They share attachments, pipeline, bound
+    /// buffers/resources, viewport and scissor; only draw ranges vary.
+    pub fn draw_graph_batch(&self, pipeline: &NativeRenderPipeline, target: &NativeTexture, mip: u32,
+        request: DrawRequest<'_>, additional: &[DrawSpan], clear: [f32; 4]) -> Result<(), GpuError> {
+        if additional.len() > 4095 { return Err(GpuError::InvalidDescriptor("graph batch draw count limit")); }
         let extent = self.validate_draw(pipeline, target, mip, request, clear)?;
+        for span in additional {
+            self.validate_geometry(pipeline, DrawRequest { range: span.range, instances: span.instances, base_vertex: span.base_vertex, ..request })?;
+        }
         let (viewport, scissor) = crate::render_plan::validate_draw_area(extent, request.viewport, request.scissor)?;
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
@@ -689,7 +709,7 @@ impl NativeDevice {
             let depth = request.depth.map(|depth| crate::render_plan::PreparedDepth { texture: &depth.texture.metal, mip: depth.mip, clear: depth.clear });
             let resolve = request.resolve.map(|(texture, mip)| (&texture.metal, mip));
             let draw = crate::render_plan::PreparedDraw { target: &target.metal, mip, extent, clear, depth, resolve, viewport, scissor,
-                vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex, bindings };
+                vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex, bindings, additional };
             self.metal.draw_graph(&pipeline.metal, &pipeline.plan, draw)
         }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
@@ -711,7 +731,7 @@ impl NativeDevice {
             let depth = request.depth.map(|depth| crate::render_plan::PreparedDepth { texture: &depth.texture.vulkan, mip: depth.mip, clear: depth.clear });
             let resolve = request.resolve.map(|(texture, mip)| (&texture.vulkan, mip));
             let draw = crate::render_plan::PreparedDraw { target: &target.vulkan, mip, extent, clear, depth, resolve, viewport, scissor,
-                vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex, bindings };
+                vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex, bindings, additional };
             self.vulkan.draw_graph(&pipeline.vulkan, &pipeline.plan, draw)
         }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]

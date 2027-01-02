@@ -1029,18 +1029,21 @@ mod native {
                 PrimitiveTopology::PointList => 0, PrimitiveTopology::LineList => 1, PrimitiveTopology::LineStrip => 2,
                 PrimitiveTopology::TriangleList => 3, PrimitiveTopology::TriangleStrip => 4,
             };
-            if let Some((buffer, offset, format)) = draw.index {
-                let offset = u64::from(draw.range.first).checked_mul(format.bytes())
-                    .and_then(|start| start.checked_add(offset)).ok_or(GpuError::SizeOverflow)?;
-                let offset = usize::try_from(offset).map_err(|_| GpuError::SizeOverflow)?;
-                send!(encoder.as_ptr(), c"drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:", (),
-                    usize => primitive, usize => draw.range.count as usize, usize => if format == IndexFormat::Uint16 { 0 } else { 1 },
-                    Object => buffer.ptr(), usize => offset, usize => draw.instances.count as usize,
-                    isize => draw.base_vertex as isize, usize => draw.instances.first as usize);
-            } else {
-                send!(encoder.as_ptr(), c"drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:", (),
-                    usize => primitive, usize => draw.range.first as usize, usize => draw.range.count as usize,
-                    usize => draw.instances.count as usize, usize => draw.instances.first as usize);
+            let first = crate::native_device::DrawSpan { range: draw.range, instances: draw.instances, base_vertex: draw.base_vertex };
+            for span in std::iter::once(first).chain(draw.additional.iter().copied()) {
+                if let Some((buffer, offset, format)) = draw.index {
+                    let offset = u64::from(span.range.first).checked_mul(format.bytes())
+                        .and_then(|start| start.checked_add(offset)).ok_or(GpuError::SizeOverflow)?;
+                    let offset = usize::try_from(offset).map_err(|_| GpuError::SizeOverflow)?;
+                    send!(encoder.as_ptr(), c"drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:", (),
+                        usize => primitive, usize => span.range.count as usize, usize => if format == IndexFormat::Uint16 { 0 } else { 1 },
+                        Object => buffer.ptr(), usize => offset, usize => span.instances.count as usize,
+                        isize => span.base_vertex as isize, usize => span.instances.first as usize);
+                } else {
+                    send!(encoder.as_ptr(), c"drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:", (),
+                        usize => primitive, usize => span.range.first as usize, usize => span.range.count as usize,
+                        usize => span.instances.count as usize, usize => span.instances.first as usize);
+                }
             }
             send!(encoder.as_ptr(), c"endEncoding", ());
             let completed = self.complete(command, &owners);

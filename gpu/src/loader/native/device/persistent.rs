@@ -1232,7 +1232,7 @@ impl PersistentDevice {
             pipeline: pipeline_handle, render_pass, framebuffer: framebuffer.handle, layout,
             descriptor_set: descriptors.as_ref().map(|d| d.set), extent: draw.extent,
             clear: draw.clear, depth_clear: draw.depth.as_ref().map(|d| d.clear), viewport: draw.viewport, scissor: draw.scissor, buffers: &vertices, index, range: draw.range, instances: draw.instances,
-            base_vertex: draw.base_vertex,
+            base_vertex: draw.base_vertex, additional: draw.additional,
         })?;
         let completed = session.finish(&self.0, || {
             std::mem::forget(Rc::clone(pipeline));
