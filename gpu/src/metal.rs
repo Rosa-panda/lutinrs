@@ -490,14 +490,20 @@ mod native {
             region: crate::image::ImageRegion, bytes: &[u8]) -> Result<(), GpuError> {
             self.same(image)?;
             let layout = Self::shaped_transfer(descriptor, region.extent)?;
+            let layers = region.layer_count as usize;
+            let total = layout.total.checked_mul(layers).ok_or(GpuError::SizeOverflow)?;
+            if total > isize::MAX as usize { return Err(GpuError::SizeOverflow); }
+            let tight = layout.row.checked_mul(layout.size.height).and_then(|n| n.checked_mul(layout.size.depth)).ok_or(GpuError::SizeOverflow)?;
             let _pool = Pool::new()?;
-            let staging = self.staging(layout.total)?;
+            let staging = self.staging(total)?;
             let contents = object(send!(staging.ptr(), c"contents", Object), "MTLBuffer contents")?.cast::<u8>();
-            for z in 0..layout.size.depth {
-                for y in 0..layout.size.height {
-                    // SAFETY: exact tight caller size and checked padded staging rows.
-                    unsafe { ptr::copy_nonoverlapping(bytes.as_ptr().add((z * layout.size.height + y) * layout.row),
-                        contents.as_ptr().add(z * layout.slice + y * layout.padded), layout.row) };
+            for layer in 0..layers {
+                for z in 0..layout.size.depth {
+                    for y in 0..layout.size.height {
+                        // SAFETY: exact tight caller size and checked padded staging layers/rows.
+                        unsafe { ptr::copy_nonoverlapping(bytes.as_ptr().add(layer * tight + (z * layout.size.height + y) * layout.row),
+                            contents.as_ptr().add(layer * layout.total + z * layout.slice + y * layout.padded), layout.row) };
+                    }
                 }
             }
             let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
@@ -505,9 +511,11 @@ mod native {
             let origin = Origin { x: region.origin.x as usize, y: region.origin.y as usize, z: region.origin.z as usize };
             // Metal array/cube layers use slice index; a 3D volume is slice zero
             // and has its depth in sourceSize / bytesPerImage.
-            send!(blit.as_ptr(), c"copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:", (),
-                Object => staging.ptr(), usize => 0, usize => layout.padded, usize => if matches!(descriptor.shape(), crate::image::ImageShape::D3(_)) { layout.slice } else { 0 }, Size => layout.size,
-                Object => image.ptr(), usize => region.base_layer as usize, usize => region.mip as usize, Origin => origin);
+            for layer in 0..layers {
+                send!(blit.as_ptr(), c"copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:", (),
+                    Object => staging.ptr(), usize => layer * layout.total, usize => layout.padded, usize => if matches!(descriptor.shape(), crate::image::ImageShape::D3(_)) { layout.slice } else { 0 }, Size => layout.size,
+                    Object => image.ptr(), usize => region.base_layer as usize + layer, usize => region.mip as usize, Origin => origin);
+            }
             send!(blit.as_ptr(), c"endEncoding", ());
             self.complete(command, &[image, &staging])
         }

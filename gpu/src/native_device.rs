@@ -628,6 +628,27 @@ impl NativeDevice {
         result
     }
 
+    /// Upload consecutive full layers of one mip from a tightly packed byte stream.
+    /// Uses one native command submission; a 3D volume has one layer, not slices.
+    pub fn upload_image_layers(&self, image: &NativeImage, mip: u32, base_layer: u32, layer_count: u32, bytes: &[u8]) -> Result<(), GpuError> {
+        self.require_backend(image.backend)?;
+        let descriptor = image.descriptor;
+        let region = crate::image::ImageRegion::full(descriptor, mip, base_layer, layer_count)?;
+        let one = crate::image::ImageRegion { layer_count: 1, ..region }.native_packed_bytes(descriptor)?;
+        let size = one.checked_mul(layer_count as usize).ok_or(GpuError::SizeOverflow)?;
+        if size > isize::MAX as usize || bytes.len() != size || !descriptor.usage().contains(crate::image::ImageUsage::COPY_DESTINATION) {
+            return Err(GpuError::InvalidDescriptor("image layer batch requires exact tightly packed bytes and destination usage"));
+        }
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        let result = self.metal.upload_shaped_image(&image.metal, descriptor, region, bytes);
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        let result = self.vulkan.upload_shaped_image(&image.vulkan, region, bytes);
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
+        let result = Err(GpuError::NotImplemented(self.backend));
+        for layer in base_layer..base_layer + layer_count { image.initialized[descriptor.subresource_index(mip, layer)?].set(result.is_ok()); }
+        result
+    }
+
     /// Read a complete initialized mip/layer (or 3D volume) without row padding.
     pub fn read_image(&self, image: &NativeImage, mip: u32, layer: u32, output: &mut [u8]) -> Result<(), GpuError> {
         self.read_image_region(image, crate::image::ImageRegion::full(image.descriptor, mip, layer, 1)?, output)

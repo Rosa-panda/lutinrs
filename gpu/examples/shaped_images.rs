@@ -40,10 +40,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         source[..4].copy_from_slice(&patch);
         device.read_image(&copy, 1, layer, &mut output)?;
         assert_eq!(output, source);
-        for layer in 0..layers {
-            let bytes = [16, 32, 64, 255].repeat(image.descriptor().subresource_bytes(0, layer)? / 4);
-            device.upload_image(&image, 0, layer, &bytes)?;
-        }
+        let layer_bytes = image.descriptor().subresource_bytes(0, 0)?;
+        let bytes = [16, 32, 64, 255].repeat(layer_bytes / 4 * layers as usize);
+        device.upload_image_layers(&image, 0, 0, layers, &bytes)?;
         device.generate_image_mips(&image)?;
         let mut last = vec![0; image.descriptor().subresource_bytes(2, layers - 1)?];
         device.read_image(&image, 2, layers - 1, &mut last)?;
