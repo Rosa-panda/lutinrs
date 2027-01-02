@@ -267,24 +267,16 @@ fn material(j: &Json) -> Result<MeshStandardMaterial, ImportError> {
                 "KHR_materials_emissive_strength" => intensity = float(v, "emissiveStrength", 1.0)?,
                 "KHR_materials_unlit" => unlit = true,
                 "KHR_materials_clearcoat" => {
-                    require_absent(
-                        v,
-                        &[
-                            "clearcoatTexture",
-                            "clearcoatRoughnessTexture",
-                            "clearcoatNormalTexture",
-                        ],
-                    )?;
                     clearcoat = float(v, "clearcoatFactor", 0.0)?;
                     clearcoat_roughness = float(v, "clearcoatRoughnessFactor", 0.0)?;
                 }
                 "KHR_materials_ior"=>physical.ior=float(v,"ior",1.5)?,
-                "KHR_materials_transmission"=>{require_absent(v,&["transmissionTexture"])?;physical.transmission=float(v,"transmissionFactor",0.0)?;}
-                "KHR_materials_volume"=>{require_absent(v,&["thicknessTexture"])?;physical.thickness=float(v,"thicknessFactor",0.0)?;physical.attenuation_distance=float(v,"attenuationDistance",f32::INFINITY)?;physical.attenuation_color=color(vector(v,"attenuationColor",[1.0;3])?);}
-                "KHR_materials_sheen"=>{require_absent(v,&["sheenColorTexture","sheenRoughnessTexture"])?;physical.sheen_color=color(vector(v,"sheenColorFactor",[0.0;3])?);physical.sheen=if physical.sheen_color==Color::BLACK{0.0}else{1.0};physical.sheen_roughness=float(v,"sheenRoughnessFactor",0.0)?;}
-                "KHR_materials_specular"=>{require_absent(v,&["specularTexture","specularColorTexture"])?;physical.specular_intensity=float(v,"specularFactor",1.0)?;physical.specular_color=color(vector(v,"specularColorFactor",[1.0;3])?);}
-                "KHR_materials_iridescence"=>{require_absent(v,&["iridescenceTexture","iridescenceThicknessTexture"])?;physical.iridescence=float(v,"iridescenceFactor",0.0)?;physical.iridescence_ior=float(v,"iridescenceIor",1.3)?;physical.iridescence_thickness_range=[float(v,"iridescenceThicknessMinimum",100.0)?,float(v,"iridescenceThicknessMaximum",400.0)?];}
-                "KHR_materials_anisotropy"=>{require_absent(v,&["anisotropyTexture"])?;physical.anisotropy=float(v,"anisotropyStrength",0.0)?;physical.anisotropy_rotation=float(v,"anisotropyRotation",0.0)?;}
+                "KHR_materials_transmission"=>{physical.transmission=float(v,"transmissionFactor",0.0)?;}
+                "KHR_materials_volume"=>{physical.thickness=float(v,"thicknessFactor",0.0)?;physical.attenuation_distance=float(v,"attenuationDistance",f32::INFINITY)?;physical.attenuation_color=color(vector(v,"attenuationColor",[1.0;3])?);}
+                "KHR_materials_sheen"=>{physical.sheen_color=color(vector(v,"sheenColorFactor",[0.0;3])?);physical.sheen=if physical.sheen_color==Color::BLACK{0.0}else{1.0};physical.sheen_roughness=float(v,"sheenRoughnessFactor",0.0)?;}
+                "KHR_materials_specular"=>{physical.specular_intensity=float(v,"specularFactor",1.0)?;physical.specular_color=color(vector(v,"specularColorFactor",[1.0;3])?);}
+                "KHR_materials_iridescence"=>{physical.iridescence=float(v,"iridescenceFactor",0.0)?;physical.iridescence_ior=float(v,"iridescenceIor",1.3)?;physical.iridescence_thickness_range=[float(v,"iridescenceThicknessMinimum",100.0)?,float(v,"iridescenceThicknessMaximum",400.0)?];}
+                "KHR_materials_anisotropy"=>{physical.anisotropy=float(v,"anisotropyStrength",0.0)?;physical.anisotropy_rotation=float(v,"anisotropyRotation",0.0)?;}
                 "KHR_materials_dispersion"=>physical.dispersion=float(v,"dispersion",0.0)?,
                 _ => return Err(ImportError::UnsupportedFeature(k.clone())),
             }
@@ -504,6 +496,30 @@ impl<'a> Reader<'a> {
         if let Some(info)=j.get("normalTexture"){if float(info,"scale",1.0)?!=1.0{return Err(ImportError::UnsupportedFeature("non-unit normal map scale".into()));}m.maps.normal_map=Some(resolve(info,false)?);}
         if let Some(info)=j.get("occlusionTexture"){if float(info,"strength",1.0)?!=1.0{return Err(ImportError::UnsupportedFeature("non-unit AO map strength".into()));}m.maps.ao_map=Some(resolve(info,false)?);}
         if let Some(info)=j.get("emissiveTexture"){m.maps.emissive_map=Some(resolve(info,true)?);}
+        if let Some(extensions)=j.get("extensions"){
+            let find=|ext:&str,name:&str|extensions.get(ext).and_then(|e|e.get(name));
+            for (ext,name,srgb,slot) in [
+                ("KHR_materials_clearcoat","clearcoatTexture",false,&mut m.maps.clearcoat_map),
+                ("KHR_materials_clearcoat","clearcoatRoughnessTexture",false,&mut m.maps.clearcoat_roughness_map),
+                ("KHR_materials_clearcoat","clearcoatNormalTexture",false,&mut m.maps.clearcoat_normal_map),
+                ("KHR_materials_transmission","transmissionTexture",false,&mut m.maps.transmission_map),
+                ("KHR_materials_volume","thicknessTexture",false,&mut m.maps.thickness_map),
+                ("KHR_materials_sheen","sheenColorTexture",true,&mut m.maps.sheen_color_map),
+                ("KHR_materials_sheen","sheenRoughnessTexture",false,&mut m.maps.sheen_roughness_map),
+                ("KHR_materials_specular","specularTexture",false,&mut m.maps.specular_intensity_map),
+                ("KHR_materials_specular","specularColorTexture",true,&mut m.maps.specular_color_map),
+                ("KHR_materials_iridescence","iridescenceTexture",false,&mut m.maps.iridescence_map),
+                ("KHR_materials_iridescence","iridescenceThicknessTexture",false,&mut m.maps.iridescence_thickness_map),
+                ("KHR_materials_anisotropy","anisotropyTexture",false,&mut m.maps.anisotropy_map),
+            ]{
+                if let Some(info)=find(ext,name){
+                    if name=="clearcoatNormalTexture"&&float(info,"scale",1.0)?!=1.0{return Err(ImportError::UnsupportedFeature("non-unit clearcoat normal scale".into()));}
+                    *slot=Some(resolve(info,srgb)?);
+                }
+            }
+        }
+        if matches!(m.model,crate::MaterialModel::Basic)&&m.maps.has_advanced(){return Err(ImportError::UnsupportedFeature("unlit physical maps".into()));}
+        if m.maps.clearcoat_map.is_some()||m.maps.clearcoat_roughness_map.is_some()||m.maps.clearcoat_normal_map.is_some()||m.maps.transmission_map.is_some()||m.maps.thickness_map.is_some()||m.maps.sheen_color_map.is_some()||m.maps.sheen_roughness_map.is_some()||m.maps.specular_intensity_map.is_some()||m.maps.specular_color_map.is_some()||m.maps.iridescence_map.is_some()||m.maps.iridescence_thickness_map.is_some()||m.maps.anisotropy_map.is_some(){m.model=crate::MaterialModel::Physical;}
         Ok(m)
     }
     fn colors(&mut self,index:usize)->Result<Vec<Color>,ImportError>{
@@ -605,6 +621,7 @@ impl<'a> Reader<'a> {
             for info in [pbr.and_then(|p|p.get("baseColorTexture")),pbr.and_then(|p|p.get("metallicRoughnessTexture")),m.get("normalTexture"),m.get("occlusionTexture"),m.get("emissiveTexture")].into_iter().flatten(){
                 let channel=uint(info,"texCoord",0)?;let channel=if let Some(transform)=info.get("extensions").and_then(|e|e.get("KHR_texture_transform")){uint(transform,"texCoord",channel)?}else{channel};if channel!=0{return Ok(true);}
             }
+            if let Some(extensions)=m.get("extensions"){for(_,v)in extensions.object()?{for(k,info)in v.object()?{if !k.ends_with("Texture"){continue;}let channel=uint(info,"texCoord",0)?;let channel=if let Some(transform)=info.get("extensions").and_then(|e|e.get("KHR_texture_transform")){uint(transform,"texCoord",channel)?}else{channel};if channel!=0{return Ok(true);}}}}
         }Ok(false)
     }
     /// Preserve additional static vertex semantics through BufferGeometryData.

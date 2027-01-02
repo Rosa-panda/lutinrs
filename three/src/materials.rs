@@ -45,7 +45,7 @@ pub struct MaterialTextures{
 }
 impl MaterialTextures{
     pub fn standard_channels(&self)->impl Iterator<Item=u8>+'_ {
-        [self.map.as_ref(),self.alpha_map.as_ref(),self.normal_map.as_ref(),self.ao_map.as_ref(),self.roughness_map.as_ref(),self.metalness_map.as_ref(),self.emissive_map.as_ref()].into_iter().flatten().map(|t|t.channel)
+        [self.map.as_ref(),self.alpha_map.as_ref(),self.normal_map.as_ref(),self.ao_map.as_ref(),self.roughness_map.as_ref(),self.metalness_map.as_ref(),self.emissive_map.as_ref(),self.clearcoat_map.as_ref(),self.clearcoat_roughness_map.as_ref(),self.clearcoat_normal_map.as_ref(),self.transmission_map.as_ref(),self.thickness_map.as_ref(),self.sheen_color_map.as_ref(),self.sheen_roughness_map.as_ref(),self.iridescence_map.as_ref(),self.iridescence_thickness_map.as_ref(),self.anisotropy_map.as_ref(),self.specular_intensity_map.as_ref(),self.specular_color_map.as_ref()].into_iter().flatten().map(|t|t.channel)
     }
     pub fn has_any(&self)->bool{self.map.is_some()||self.alpha_map.is_some()||self.has_advanced()}
     pub fn has_advanced(&self)->bool{

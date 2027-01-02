@@ -234,6 +234,7 @@ impl Writer {
     fn material(&mut self, m: &MeshStandardMaterial) -> Result<usize, ExportError> {
         let mut other_maps=m.maps.clone();
         other_maps.map=None;other_maps.normal_map=None;other_maps.ao_map=None;other_maps.emissive_map=None;other_maps.roughness_map=None;other_maps.metalness_map=None;
+        other_maps.clearcoat_map=None;other_maps.clearcoat_roughness_map=None;other_maps.clearcoat_normal_map=None;other_maps.transmission_map=None;other_maps.thickness_map=None;other_maps.sheen_color_map=None;other_maps.sheen_roughness_map=None;other_maps.iridescence_map=None;other_maps.iridescence_thickness_map=None;other_maps.anisotropy_map=None;other_maps.specular_intensity_map=None;other_maps.specular_color_map=None;
         if other_maps.has_any(){return Err(ExportError::UnsupportedFeature("glTF advanced material textures"));}
         let base_texture=if let Some(map)=&m.maps.map{let index=self.map_texture(map,true,true)?;format!(",\"baseColorTexture\":{}",self.texture_info(index,map)?)}else{String::new()};
         let metal_rough_texture=if let Some(info)=self.metallic_roughness_texture(m.maps.roughness_map.as_ref(),m.maps.metalness_map.as_ref())?{format!(",\"metallicRoughnessTexture\":{info}")}else{String::new()};
@@ -242,7 +243,7 @@ impl Writer {
             if let Some(map)=map{let index=self.map_texture(map,srgb,true)?;additional_textures.push_str(&format!(",\"{name}\":{}",self.texture_info(index,map)?));}
         }
         m.physical.validate().map_err(|_|ExportError::InvalidMaterial)?;
-        if matches!(&m.model,crate::MaterialModel::Basic)&&(m.physical!=crate::PhysicalParameters::default()||m.clearcoat!=0.0||m.clearcoat_roughness!=0.0){return Err(ExportError::UnsupportedFeature("unlit physical extension"));}
+        if matches!(&m.model,crate::MaterialModel::Basic)&&(m.physical!=crate::PhysicalParameters::default()||m.clearcoat!=0.0||m.clearcoat_roughness!=0.0||m.maps.has_advanced()){return Err(ExportError::UnsupportedFeature("unlit physical extension"));}
         if !matches!(&m.model,crate::MaterialModel::Standard|crate::MaterialModel::Physical|crate::MaterialModel::Basic){return Err(ExportError::UnsupportedFeature("non-glTF material model"));}
         if m.options.side==crate::MaterialSide::Back||m.options.wireframe||m.options.alpha_hash||m.options.stencil_write||!m.options.clipping_planes.is_empty()||m.options.blending!=crate::Blending::Normal{return Err(ExportError::UnsupportedFeature("renderer-specific glTF material state"));}
         if !m.color.to_array().into_iter().all(unit)
@@ -261,6 +262,18 @@ impl Writer {
         if m.name.len() > 1024 * 1024 {
             return Err(ExportError::TooLarge);
         }
+        // Extension-specific texture info is generated before temporarily
+        // borrowing the extension-name set for the scalar JSON construction.
+        let mut slot=|name:&str,map:Option<&std::sync::Arc<crate::Texture>>,srgb:bool|->Result<String,ExportError>{
+            if let Some(map)=map{let index=self.map_texture(map,srgb,true)?;Ok(format!(",\"{name}\":{}",self.texture_info(index,map)?))}else{Ok(String::new())}
+        };
+        let clearcoat_maps=format!("{}{}{}",slot("clearcoatTexture",m.maps.clearcoat_map.as_ref(),false)?,slot("clearcoatRoughnessTexture",m.maps.clearcoat_roughness_map.as_ref(),false)?,slot("clearcoatNormalTexture",m.maps.clearcoat_normal_map.as_ref(),false)?);
+        let transmission_map=slot("transmissionTexture",m.maps.transmission_map.as_ref(),false)?;
+        let thickness_map=slot("thicknessTexture",m.maps.thickness_map.as_ref(),false)?;
+        let sheen_maps=format!("{}{}",slot("sheenColorTexture",m.maps.sheen_color_map.as_ref(),true)?,slot("sheenRoughnessTexture",m.maps.sheen_roughness_map.as_ref(),false)?);
+        let specular_maps=format!("{}{}",slot("specularTexture",m.maps.specular_intensity_map.as_ref(),false)?,slot("specularColorTexture",m.maps.specular_color_map.as_ref(),true)?);
+        let iridescence_maps=format!("{}{}",slot("iridescenceTexture",m.maps.iridescence_map.as_ref(),false)?,slot("iridescenceThicknessTexture",m.maps.iridescence_thickness_map.as_ref(),false)?);
+        let anisotropy_map=slot("anisotropyTexture",m.maps.anisotropy_map.as_ref(),false)?;
         let mut emissive = m.emissive.to_array();
         let mut extensions = Vec::new();
         if matches!(&m.model,crate::MaterialModel::Basic){extensions.push("\"KHR_materials_unlit\":{}".into());self.unlit=true;}
@@ -275,24 +288,24 @@ impl Writer {
                 *c *= m.emissive_intensity;
             }
         }
-        if m.clearcoat > 0.0 || m.clearcoat_roughness > 0.0 {
-            extensions.push(format!("\"KHR_materials_clearcoat\":{{\"clearcoatFactor\":{},\"clearcoatRoughnessFactor\":{}}}",m.clearcoat,m.clearcoat_roughness));
+        if m.clearcoat > 0.0 || m.clearcoat_roughness > 0.0 || !clearcoat_maps.is_empty() {
+            extensions.push(format!("\"KHR_materials_clearcoat\":{{\"clearcoatFactor\":{},\"clearcoatRoughnessFactor\":{}{clearcoat_maps}}}",m.clearcoat,m.clearcoat_roughness));
             self.clearcoat = true;
         }
         let p=m.physical;let def=crate::PhysicalParameters::default();
         let mut physical=|name:&'static str,value:String|{self.physical_extensions.insert(name);extensions.push(format!("\"{name}\":{value}"));};
         if p.ior!=def.ior{physical("KHR_materials_ior",format!("{{\"ior\":{}}}",p.ior));}
-        let volume=p.thickness!=def.thickness||p.attenuation_distance!=def.attenuation_distance||p.attenuation_color!=def.attenuation_color;
-        if p.transmission!=def.transmission||volume||p.dispersion!=0.0{physical("KHR_materials_transmission",format!("{{\"transmissionFactor\":{}}}",p.transmission));}
+        let volume=p.thickness!=def.thickness||p.attenuation_distance!=def.attenuation_distance||p.attenuation_color!=def.attenuation_color||!thickness_map.is_empty();
+        if p.transmission!=def.transmission||volume||p.dispersion!=0.0||!transmission_map.is_empty(){physical("KHR_materials_transmission",format!("{{\"transmissionFactor\":{}{transmission_map}}}",p.transmission));}
         if volume {
             let distance=if p.attenuation_distance.is_finite(){format!(",\"attenuationDistance\":{}",p.attenuation_distance)}else{String::new()};
-            physical("KHR_materials_volume",format!("{{\"thicknessFactor\":{},\"attenuationColor\":{}{distance}}}",p.thickness,nums(&p.attenuation_color.to_array())));
+            physical("KHR_materials_volume",format!("{{\"thicknessFactor\":{},\"attenuationColor\":{}{distance}{thickness_map}}}",p.thickness,nums(&p.attenuation_color.to_array())));
         }
-        let sheen=p.sheen!=def.sheen||p.sheen_color!=def.sheen_color||p.sheen_roughness!=def.sheen_roughness;
-        if sheen{let c=p.sheen_color.to_array().map(|v|v*p.sheen);physical("KHR_materials_sheen",format!("{{\"sheenColorFactor\":{},\"sheenRoughnessFactor\":{}}}",nums(&c),p.sheen_roughness));}
-        if p.specular_intensity!=def.specular_intensity||p.specular_color!=def.specular_color{physical("KHR_materials_specular",format!("{{\"specularFactor\":{},\"specularColorFactor\":{}}}",p.specular_intensity,nums(&p.specular_color.to_array())));}
-        if p.iridescence!=def.iridescence||p.iridescence_ior!=def.iridescence_ior||p.iridescence_thickness_range!=def.iridescence_thickness_range{physical("KHR_materials_iridescence",format!("{{\"iridescenceFactor\":{},\"iridescenceIor\":{},\"iridescenceThicknessMinimum\":{},\"iridescenceThicknessMaximum\":{}}}",p.iridescence,p.iridescence_ior,p.iridescence_thickness_range[0],p.iridescence_thickness_range[1]));}
-        if p.anisotropy!=def.anisotropy||p.anisotropy_rotation!=def.anisotropy_rotation{physical("KHR_materials_anisotropy",format!("{{\"anisotropyStrength\":{},\"anisotropyRotation\":{}}}",p.anisotropy,p.anisotropy_rotation));}
+        let sheen=p.sheen!=def.sheen||p.sheen_color!=def.sheen_color||p.sheen_roughness!=def.sheen_roughness||!sheen_maps.is_empty();
+        if sheen{let c=p.sheen_color.to_array().map(|v|v*p.sheen);physical("KHR_materials_sheen",format!("{{\"sheenColorFactor\":{},\"sheenRoughnessFactor\":{}{sheen_maps}}}",nums(&c),p.sheen_roughness));}
+        if p.specular_intensity!=def.specular_intensity||p.specular_color!=def.specular_color||!specular_maps.is_empty(){physical("KHR_materials_specular",format!("{{\"specularFactor\":{},\"specularColorFactor\":{}{specular_maps}}}",p.specular_intensity,nums(&p.specular_color.to_array())));}
+        if p.iridescence!=def.iridescence||p.iridescence_ior!=def.iridescence_ior||p.iridescence_thickness_range!=def.iridescence_thickness_range||!iridescence_maps.is_empty(){physical("KHR_materials_iridescence",format!("{{\"iridescenceFactor\":{},\"iridescenceIor\":{},\"iridescenceThicknessMinimum\":{},\"iridescenceThicknessMaximum\":{}{iridescence_maps}}}",p.iridescence,p.iridescence_ior,p.iridescence_thickness_range[0],p.iridescence_thickness_range[1]));}
+        if p.anisotropy!=def.anisotropy||p.anisotropy_rotation!=def.anisotropy_rotation||!anisotropy_map.is_empty(){physical("KHR_materials_anisotropy",format!("{{\"anisotropyStrength\":{},\"anisotropyRotation\":{}{anisotropy_map}}}",p.anisotropy,p.anisotropy_rotation));}
         if p.dispersion!=0.0{physical("KHR_materials_dispersion",format!("{{\"dispersion\":{}}}",p.dispersion));}
         let physical_extra=if sheen{format!(",\"extras\":{{\"lutinrsPhysical\":{{\"sheen\":{},\"sheenColor\":{}}}}}",p.sheen,nums(&p.sheen_color.to_array()))}else{String::new()};
         let ext = if extensions.is_empty() {
