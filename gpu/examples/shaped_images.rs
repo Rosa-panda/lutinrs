@@ -13,6 +13,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let view = device.create_image_view(&image, ImageViewDescriptor {
             dimension, aspect: ImageAspect::Color, base_mip: 0, mip_count: 3, base_layer: 0, layer_count: layers,
         })?;
+        let subset = match dimension {
+            ViewDimension::D3 => ImageViewDescriptor { dimension: ViewDimension::D3, aspect: ImageAspect::Color, base_mip: 1, mip_count: 1, base_layer: 0, layer_count: 1 },
+            _ => ImageViewDescriptor { dimension: ViewDimension::D2, aspect: ImageAspect::Color, base_mip: 1, mip_count: 1, base_layer: layers - 1, layer_count: 1 },
+        };
+        let subset_view = device.create_image_view(&image, subset)?;
+        assert_eq!(subset_view.descriptor(), subset);
         let layer = layers - 1;
         let size = image.descriptor().subresource_bytes(1, layer)?;
         let mut source: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();

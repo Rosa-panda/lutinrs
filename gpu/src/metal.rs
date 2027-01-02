@@ -595,14 +595,16 @@ mod native {
             };
             if descriptor.dimension == natural && descriptor.base_mip == 0 && descriptor.mip_count == source.mips()
                 && descriptor.base_layer == 0 && descriptor.layer_count == source.layers() { return Ok(Rc::clone(image)); }
-            // Cube faces and 3D mip-slice views have additional Metal restrictions;
-            // retain the full native identity view and do not invent subset semantics.
-            if matches!(source.shape(), ImageShape::D3(_) | ImageShape::Cube { .. }) {
+            // Metal's documented texture-view casts include 3D->3D and
+            // cube/cube-array/2D-array compatible faces, with six slices per cube.
+            // https://developer.apple.com/documentation/metal/mtltexture/newtextureviewwithpixelformat:texturetype:levels:slices:
+            if matches!(source.shape(), ImageShape::D1 { layers, .. } if layers > 1) {
                 return Err(GpuError::NotImplemented(Backend::Metal));
             }
             let ty = match descriptor.dimension {
-                ViewDimension::D1 => 0, ViewDimension::D1Array => 1, ViewDimension::D2 => 2, ViewDimension::D2Array => 3,
-                _ => return Err(GpuError::NotImplemented(Backend::Metal)),
+                ViewDimension::D1 => 0, ViewDimension::D2 => 2, ViewDimension::D2Array => 3,
+                ViewDimension::D3 => 7, ViewDimension::Cube => 5, ViewDimension::CubeArray => 6,
+                ViewDimension::D1Array => return Err(GpuError::NotImplemented(Backend::Metal)),
             };
             let _pool = Pool::new()?;
             let pixel = send!(image.ptr(), c"pixelFormat", usize);
