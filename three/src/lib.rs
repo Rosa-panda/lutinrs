@@ -100,6 +100,7 @@ mod simplify;
 mod color_addons;
 mod textures;
 mod texture_json;
+mod texture_asset_record;
 mod tga;
 mod tiff;
 mod three_json;
@@ -184,6 +185,7 @@ pub use shape::{ExtrudeGeometry, ExtrudeOptions, Path, Shape, ShapePoints, Shape
 pub use three_json::{export_three_json,ThreeJsonError};
 pub use targets::{RenderTarget,RenderTarget3D,ArrayRenderTarget,CubeRenderTarget,TargetKind,TargetOptions,PixelRect};
 pub use tga::{TGALoader,TgaError};
+pub use texture_asset_record::TextureAssetRecord;
 pub use textures::{TexturePatch,CanvasTexture, CompressedArrayTexture, CompressedCubeTexture, CompressedMip, CompressedTexture, CubeDepthTexture, CubeTexture, Data3DTexture, DataArrayTexture, DataTexture, DepthTexture, ExternalTexture, ExternalTextureKind, FramebufferTexture, HTMLTexture, PixelFormat, Source, SourceData, TexelData, Texture, TextureError, TextureFilter, TextureImage, TextureMipChain,TextureMipKind, TextureMapping, TextureSource, VideoFrameTexture, VideoTexture, Wrapping};
 pub use image_data_url::ImageDataUrlEncoding;
 pub use texture_format_size::{ThreeTextureFormat,ThreeTextureType};

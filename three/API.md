@@ -827,3 +827,5 @@ Multi-scene native import: `lutinrs_three::GltfSceneBundle`, `lutinrs_three::imp
 Source::to_three_json_encoded and ImageUtils::decode_data_url support explicit native 2D/cube PNG/JPEG inline image records; Source::from_three_json accepts those plus existing typed raw arrays, no external URL resolution.
 
 Font::to_typeface_json and TTFLoader::parse_typeface_json export represented native outline/advance metrics to bounded typeface JSON, with no fabricated source font metadata.
+
+`lutinrs_three::TextureAssetRecord` — [src/texture_asset_record.rs](src/texture_asset_record.rs), standalone authored texture/source IDs and read-only userData metadata roundtrip. Native Texture runtime remains unchanged.
