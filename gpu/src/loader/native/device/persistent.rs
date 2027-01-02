@@ -1172,6 +1172,7 @@ pub(crate) struct PersistentComputePipeline {
     layout: Rc<PersistentResource>,
     set_layout: Rc<PersistentResource>,
     source_count: u8,
+    image: bool,
     context: Rc<Context>,
 }
 struct ComputeDescriptors { pool: Rc<PersistentResource>, set: Resource }
@@ -1190,14 +1191,16 @@ impl PersistentDevice {
     pub(crate) fn create_compute_pipeline(&self, description: &crate::shader::ComputeMapShader) -> Result<Rc<PersistentComputePipeline>, GpuError> {
         let source_count = description.source_count();
         let types = if source_count == 2 { &[7, 7, 6, 7][..] } else { &[7, 7, 6][..] };
-        self.create_compute_pipeline_source(description.spirv(), source_count, types)
+        self.create_compute_pipeline_source(description.spirv(), source_count, types, false)
     }
 
     pub(crate) fn create_image_compute_pipeline(&self, description: &crate::shader::ComputeImageMapShader) -> Result<Rc<PersistentComputePipeline>, GpuError> {
-        self.create_compute_pipeline_source(description.spirv(), 0, &[3, 3])
+        let source_count = description.source_count();
+        let types = if source_count == 2 { &[3, 3, 3][..] } else { &[3, 3][..] };
+        self.create_compute_pipeline_source(description.spirv(), source_count, types, true)
     }
 
-    fn create_compute_pipeline_source(&self, words: &[u32], source_count: u8, types: &[i32]) -> Result<Rc<PersistentComputePipeline>, GpuError> {
+    fn create_compute_pipeline_source(&self, words: &[u32], source_count: u8, types: &[i32], image: bool) -> Result<Rc<PersistentComputePipeline>, GpuError> {
         self.0.active()?;
         if self.0.queue_flags & 2 == 0 { return Err(GpuError::InvalidDescriptor("Vulkan graphics queue does not support compute")); }
         let library = &self.0.library;
@@ -1235,7 +1238,7 @@ impl PersistentDevice {
             return Err(GpuError::NativeError(code));
         }
         let pipeline = self.own_raw(OwnedResource::new(pipeline, destroy_pipeline, device, "vkCreateComputePipelines")?.into_raw());
-        Ok(Rc::new(PersistentComputePipeline { pipeline, layout, set_layout, source_count, context: Rc::clone(&self.0) }))
+        Ok(Rc::new(PersistentComputePipeline { pipeline, layout, set_layout, source_count, image, context: Rc::clone(&self.0) }))
     }
 
     fn compute_descriptors(&self, pipeline: &PersistentComputePipeline, source: Resource, second: Option<Resource>, destination: Resource,
@@ -1272,11 +1275,11 @@ impl PersistentDevice {
         Ok(ComputeDescriptors { pool, set })
     }
 
-    fn compute_image_descriptors(&self, pipeline: &PersistentComputePipeline, source: Resource, destination: Resource) -> Result<ComputeDescriptors, GpuError> {
+    fn compute_image_descriptors(&self, pipeline: &PersistentComputePipeline, source: Resource, second: Option<Resource>, destination: Resource) -> Result<ComputeDescriptors, GpuError> {
         let library = &self.0.library;
         let device = self.0.reference();
         let set_layout_handle = pipeline.set_layout.handle()?;
-        let sizes = [PoolSize { ty: 3, count: 2 }];
+        let sizes = [PoolSize { ty: 3, count: 2 + u32::from(second.is_some()) }];
         let info = DescriptorPoolInfo { s_type: 33, next: ptr::null(), flags: 0, max_sets: 1, count: 1, sizes: sizes.as_ptr() };
         let pool = self.own_raw(create!(library, device, info, DescriptorPoolInfo,
             c"vkCreateDescriptorPool", "vkCreateDescriptorPool", c"vkDestroyDescriptorPool", "vkDestroyDescriptorPool"));
@@ -1287,20 +1290,22 @@ impl PersistentDevice {
         // SAFETY: fixed layout, capacity and pool lifetime.
         result(unsafe { allocate(device.as_ptr(), &allocation, &mut set) })?;
         if set == NULL_RESOURCE { return Err(GpuError::InvalidNativeHandle("image compute descriptor set")); }
-        let images = [DescriptorImage { sampler: NULL_RESOURCE, view: source, layout: GENERAL },
+        let mut images = vec![DescriptorImage { sampler: NULL_RESOURCE, view: source, layout: GENERAL },
             DescriptorImage { sampler: NULL_RESOURCE, view: destination, layout: GENERAL }];
-        let writes = [0usize, 1].map(|index| DescriptorWrite { s_type: 35, next: ptr::null(), set, binding: index as u32,
-            array_element: 0, count: 1, ty: 3, image_info: &images[index], buffer_info: ptr::null(), texel_views: ptr::null() });
+        if let Some(second) = second { images.push(DescriptorImage { sampler: NULL_RESOURCE, view: second, layout: GENERAL }); }
+        let writes: Vec<_> = (0..images.len()).map(|index| DescriptorWrite { s_type: 35, next: ptr::null(), set, binding: index as u32,
+            array_element: 0, count: 1, ty: 3, image_info: (&images[index] as *const DescriptorImage).cast(), buffer_info: ptr::null(), texel_views: ptr::null() }).collect();
         // SAFETY: exact fixed storage image bindings with owned views retained through completion.
         unsafe { update(device.as_ptr(), writes.len() as u32, writes.as_ptr(), 0, ptr::null()) };
         Ok(ComputeDescriptors { pool, set })
     }
 
     pub(crate) fn dispatch_image_compute(&self, pipeline: &Rc<PersistentComputePipeline>, source: &Rc<PersistentTexture>,
-        destination: &Rc<PersistentTexture>, groups: [u32; 3]) -> Result<(), GpuError> {
+        second: Option<&Rc<PersistentTexture>>, destination: &Rc<PersistentTexture>, groups: [u32; 3]) -> Result<(), GpuError> {
         self.texture_owner(source)?; self.texture_owner(destination)?;
-        if !Rc::ptr_eq(&pipeline.context, &self.0) || pipeline.source_count != 0 || Rc::ptr_eq(source, destination)
-            || source.layouts.get()[0] == UNDEFINED {
+        if let Some(second) = second { self.texture_owner(second)?; }
+        if !Rc::ptr_eq(&pipeline.context, &self.0) || !pipeline.image || pipeline.source_count != 1 + u8::from(second.is_some()) || Rc::ptr_eq(source, destination)
+            || source.layouts.get()[0] == UNDEFINED || second.is_some_and(|second| Rc::ptr_eq(second, source) || Rc::ptr_eq(second, destination) || second.layouts.get()[0] == UNDEFINED) {
             return Err(GpuError::InvalidDescriptor("image compute pipeline/owner/initialized distinct source required"));
         }
         let library = &self.0.library;
@@ -1312,7 +1317,8 @@ impl PersistentDevice {
         let view = TextureViewDescriptor { base_mip: 0, mip_count: 1, aspect: TextureAspect::Color };
         let source_view = self.create_view(source, source.descriptor, view)?;
         let destination_view = self.create_view(destination, destination.descriptor, view)?;
-        let descriptors = self.compute_image_descriptors(pipeline, source_view.handle()?, destination_view.handle()?)?;
+        let second_view = second.map(|texture| self.create_view(texture, texture.descriptor, view)).transpose()?;
+        let descriptors = self.compute_image_descriptors(pipeline, source_view.handle()?, second_view.as_ref().map(|view| view.handle()).transpose()?, destination_view.handle()?)?;
         let bind_pipeline = direct_command!(library, c"vkCmdBindPipeline", "vkCmdBindPipeline", BindPipeline);
         let bind_sets = direct_command!(library, c"vkCmdBindDescriptorSets", "vkCmdBindDescriptorSets", BindDescriptorSets);
         let dispatch = direct_command!(library, c"vkCmdDispatch", "vkCmdDispatch", Dispatch);
@@ -1321,12 +1327,18 @@ impl PersistentDevice {
         let (src_index, src_stage, mut src_barrier) = source.transition(0, GENERAL)?;
         let (dst_index, dst_stage, mut dst_barrier) = destination.transition(0, GENERAL)?;
         src_barrier.dst_access = 0x20; dst_barrier.dst_access = 0x40;
+        let second_transition = second.map(|texture| texture.transition(0, GENERAL).map(|(index, stage, mut barrier)| {
+            barrier.dst_access = 0x20; (index, stage, barrier)
+        })).transpose()?;
         let session = CommandSession::begin(&self.0)?;
         // SAFETY: owned distinct RGBA8 images, initialized source, matching views,
         // fixed 8x8 kernel guards both native sizes, and tracked layout transitions.
         unsafe {
             barrier(session.command, src_stage, COMPUTE_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (&src_barrier as *const ImageBarrier).cast());
             barrier(session.command, dst_stage, COMPUTE_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (&dst_barrier as *const ImageBarrier).cast());
+            if let Some((_, stage, transition)) = &second_transition {
+                barrier(session.command, *stage, COMPUTE_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (transition as *const ImageBarrier).cast());
+            }
             bind_pipeline(session.command, 1, pipeline_handle);
             bind_sets(session.command, 1, layout, 0, 1, &descriptors.set, 0, ptr::null());
             dispatch(session.command, groups[0], groups[1], 1);
@@ -1334,18 +1346,21 @@ impl PersistentDevice {
         let completed = session.finish(&self.0, || {
             std::mem::forget(Rc::clone(source)); std::mem::forget(Rc::clone(destination));
             std::mem::forget(Rc::clone(&source_view)); std::mem::forget(Rc::clone(&destination_view));
+            if let Some(second) = second { std::mem::forget(Rc::clone(second)); }
+            if let Some(view) = &second_view { std::mem::forget(Rc::clone(view)); }
             std::mem::forget(Rc::clone(&descriptors.pool)); std::mem::forget(Rc::clone(pipeline));
             std::mem::forget(Rc::clone(&self.0));
         });
         source.set_layout(src_index, if completed.is_ok() { GENERAL } else { UNKNOWN });
         destination.set_layout(dst_index, if completed.is_ok() { GENERAL } else { UNKNOWN });
+        if let (Some(second), Some((index, _, _))) = (second, second_transition) { second.set_layout(index, if completed.is_ok() { GENERAL } else { UNKNOWN }); }
         completed
     }
 
     pub(crate) fn dispatch_compute(&self, pipeline: &Rc<PersistentComputePipeline>,
         source: &Rc<PersistentBuffer>, second: Option<&Rc<PersistentBuffer>>, destination: &Rc<PersistentBuffer>, count: &Rc<PersistentBuffer>, dispatch: (u32, [u32; 3])) -> Result<(), GpuError> {
         self.0.active()?;
-        if !Rc::ptr_eq(&pipeline.context, &self.0) || pipeline.source_count != 1 + u8::from(second.is_some()) {
+        if !Rc::ptr_eq(&pipeline.context, &self.0) || pipeline.image || pipeline.source_count != 1 + u8::from(second.is_some()) {
             return Err(GpuError::InvalidDescriptor("compute pipeline device or input count mismatch"));
         }
         let (elements, groups) = dispatch;

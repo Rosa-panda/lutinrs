@@ -251,11 +251,12 @@ impl VertexShader {
 /// A bounded RGBA8 image map: one input color, one output color at the same coordinate.
 /// Native storage-image dispatch is separate from the source contract.
 #[derive(Clone, Debug)]
-pub struct ComputeImageMapShader { spirv: Vec<u32>, metal: String }
+pub struct ComputeImageMapShader { spirv: Vec<u32>, metal: String, source_count: u8 }
 impl ComputeImageMapShader {
     pub fn spirv(&self) -> &[u32] { &self.spirv }
     pub fn metal(&self) -> &str { &self.metal }
     pub const fn workgroup_size(&self) -> [u32; 3] { [8, 8, 1] }
+    pub const fn source_count(&self) -> u8 { self.source_count }
     pub fn dispatch_groups(&self, extent: crate::Extent2d) -> Result<[u32; 3], GpuError> {
         let groups = [extent.width().div_ceil(8), extent.height().div_ceil(8), 1];
         if groups[0] > 65_535 || groups[1] > 65_535 { return Err(GpuError::InvalidDescriptor("image map exceeds portable workgroup count")); }
@@ -1178,7 +1179,7 @@ impl Graph {
                     if node.kind.lanes() > 1 { source.push(')'); }
                 }
                 Op::Input(location) => {
-                    if image { source.push_str("source.read(gid)"); }
+                    if image { if location == 1 { source.push_str("second.read(gid)"); } else { source.push_str("source.read(gid)"); } }
                     else if compute { if location == 1 { source.push_str("second[gid]"); } else { source.push_str("source[gid]"); } }
                     else { let _ = write!(source, "input.i{location}"); }
                 }
@@ -1382,22 +1383,30 @@ impl Graph {
     /// Compile an ordinary color-image transformation. Each invocation reads and
     /// writes its own coordinate only; no resource indexing, extra bindings or
     /// externally supplied shader source.
-    pub fn compute_image_map(&self, output: Expr<Float4>) -> Result<ComputeImageMapShader, GpuError> {
+    pub fn compute_image_map(&self, output: Expr<Float4>) -> Result<ComputeImageMapShader, GpuError> { self.compute_image_map_inner(output, 1) }
+
+    /// Combine two same-coordinate RGBA8 colors, for ordinary material compositing.
+    pub fn compute_image_zip_map(&self, output: Expr<Float4>) -> Result<ComputeImageMapShader, GpuError> { self.compute_image_map_inner(output, 2) }
+
+    fn compute_image_map_inner(&self, output: Expr<Float4>, source_count: u8) -> Result<ComputeImageMapShader, GpuError> {
         self.validate_fragment_inputs()?;
         let output = self.get(output)?;
-        if self.inputs[0].is_none_or(|index| self.nodes[index].kind != ValueKind::Vec4)
-            || self.inputs[1..].iter().any(Option::is_some) || self.bindings.iter().any(Option::is_some)
+        if self.inputs[..usize::from(source_count)].iter().any(|input| input.is_none_or(|index| self.nodes[index].kind != ValueKind::Vec4))
+            || self.inputs[usize::from(source_count)..].iter().any(Option::is_some) || self.bindings.iter().any(Option::is_some)
             || self.nodes.iter().any(|node| matches!(node.op, Op::Derivative(..))) {
-            return Err(GpuError::InvalidDescriptor("image map requires one vec4 color input, no external bindings or derivatives"));
+            return Err(GpuError::InvalidDescriptor("image map requires specified vec4 color inputs, no external bindings or derivatives"));
         }
         let mut metal = String::from("#include <metal_stdlib>\nusing namespace metal;\n");
-        metal.push_str("kernel void gpu_compute(texture2d<float, access::read> source [[texture(0)]], texture2d<float, access::write> destination [[texture(1)]], uint2 gid [[thread_position_in_grid]]) {\n  if (gid.x >= source.get_width() || gid.y >= source.get_height() || gid.x >= destination.get_width() || gid.y >= destination.get_height()) return;\n");
+        metal.push_str("kernel void gpu_compute(texture2d<float, access::read> source [[texture(0)]], texture2d<float, access::write> destination [[texture(1)]], ");
+        if source_count == 2 { metal.push_str("texture2d<float, access::read> second [[texture(2)]], "); }
+        metal.push_str("uint2 gid [[thread_position_in_grid]]) {\n  if (gid.x >= source.get_width() || gid.y >= source.get_height() || gid.x >= destination.get_width() || gid.y >= destination.get_height()) return;\n");
+        if source_count == 2 { metal.push_str("  if (gid.x >= second.get_width() || gid.y >= second.get_height()) return;\n"); }
         self.emit_metal_nodes(&mut metal, false, true);
         let _ = writeln!(metal, "  float4 finite = select(n{output}, float4(0.0f), isnan(n{output}));\n  destination.write(clamp(finite, float4(0.0f), float4(1.0f)), gid);\n}}");
-        Ok(ComputeImageMapShader { spirv: self.emit_compute_image_spirv(output)?, metal })
+        Ok(ComputeImageMapShader { spirv: self.emit_compute_image_spirv(output, source_count == 2)?, metal, source_count })
     }
 
-    fn emit_compute_image_spirv(&self, output: usize) -> Result<Vec<u32>, GpuError> {
+    fn emit_compute_image_spirv(&self, output: usize, zip: bool) -> Result<Vec<u32>, GpuError> {
         const UINT: u32 = 7; const BOOL: u32 = 9; const GID: u32 = 11; const UINT2: u32 = 12;
         const IMAGE: u32 = 13; const IMAGE_PTR: u32 = 14; const SRC: u32 = 15; const DST: u32 = 16;
         const SRC_IMAGE: u32 = 17; const DST_IMAGE: u32 = 18; const EXT: u32 = 19; const MAIN: u32 = 20;
@@ -1409,6 +1418,7 @@ impl Graph {
         let mut next = id(self.nodes.len());
         let mut alloc = || { let current = next; next += 1; current };
         let mut annotations = Vec::new(); let mut globals = Vec::new(); let mut body = Vec::new();
+        let second = if zip { Some((alloc(), alloc(), alloc(), alloc(), alloc(), alloc(), alloc())) } else { None };
         inst(&mut annotations, 71, &[GID, 11, 28]);
         for (binding, variable) in [SRC, DST].into_iter().enumerate() {
             inst(&mut annotations, 71, &[variable, 34, 0]);
@@ -1416,6 +1426,10 @@ impl Graph {
         }
         inst(&mut annotations, 71, &[SRC, 24]); // NonWritable
         inst(&mut annotations, 71, &[DST, 25]); // NonReadable
+        if let Some((variable, _, _, _, _, _, _)) = second {
+            inst(&mut annotations, 71, &[variable, 34, 0]); inst(&mut annotations, 71, &[variable, 33, 2]);
+            inst(&mut annotations, 71, &[variable, 24]);
+        }
         inst(&mut globals, 22, &[1, 32]);
         for lanes in 2..=4 { inst(&mut globals, 23, &[lanes, 1, lanes]); }
         inst(&mut globals, 19, &[5]); inst(&mut globals, 33, &[6, 5]);
@@ -1436,8 +1450,9 @@ impl Graph {
         inst(&mut globals, 25, &[IMAGE, 1, 1, 0, 0, 0, 2, 4]); // 2D Rgba8 storage image
         inst(&mut globals, 32, &[IMAGE_PTR, 0, IMAGE]);
         inst(&mut globals, 59, &[IMAGE_PTR, SRC, 0]); inst(&mut globals, 59, &[IMAGE_PTR, DST, 0]);
+        if let Some((variable, _, _, _, _, _, _)) = second { inst(&mut globals, 59, &[IMAGE_PTR, variable, 0]); }
         self.emit_compute_nodes(&mut globals, &mut body, &mut alloc, ComputeNodeContext { id_base: 35, ext: EXT, bool_types,
-            inputs: [ComputeInput::Color(INPUT_COLOR), ComputeInput::Absent] })?;
+            inputs: [ComputeInput::Color(INPUT_COLOR), second.map_or(ComputeInput::Absent, |s| ComputeInput::Color(s.6))] })?;
         let zero = alloc(); let one = alloc(); let zeros = alloc(); let ones = alloc();
         inst(&mut globals, 43, &[1, zero, 0]); inst(&mut globals, 43, &[1, one, 1.0f32.to_bits()]);
         inst(&mut globals, 44, &[4, zeros, zero, zero, zero, zero]); inst(&mut globals, 44, &[4, ones, one, one, one, one]);
@@ -1459,9 +1474,16 @@ impl Graph {
         inst(&mut words, 104, &[UINT2, SRC_SIZE, SRC_IMAGE]); inst(&mut words, 104, &[UINT2, DST_SIZE, DST_IMAGE]);
         inst(&mut words, 176, &[BOOL2, SRC_WITHIN, COORD, SRC_SIZE]); inst(&mut words, 176, &[BOOL2, DST_WITHIN, COORD, DST_SIZE]);
         inst(&mut words, 155, &[BOOL, SRC_ALL, SRC_WITHIN]); inst(&mut words, 155, &[BOOL, DST_ALL, DST_WITHIN]);
-        inst(&mut words, 167, &[BOOL, VALID, SRC_ALL, DST_ALL]); inst(&mut words, 247, &[MERGE, 0]);
-        inst(&mut words, 250, &[VALID, THEN, MERGE]); inst(&mut words, 248, &[THEN]);
+        inst(&mut words, 167, &[BOOL, VALID, SRC_ALL, DST_ALL]);
+        let valid = if let Some((variable, image, size, within, all, combined, _)) = second {
+            inst(&mut words, 61, &[IMAGE, image, variable]); inst(&mut words, 104, &[UINT2, size, image]);
+            inst(&mut words, 176, &[BOOL2, within, COORD, size]); inst(&mut words, 155, &[BOOL, all, within]);
+            inst(&mut words, 167, &[BOOL, combined, VALID, all]); combined
+        } else { VALID };
+        inst(&mut words, 247, &[MERGE, 0]);
+        inst(&mut words, 250, &[valid, THEN, MERGE]); inst(&mut words, 248, &[THEN]);
         inst(&mut words, 98, &[4, INPUT_COLOR, SRC_IMAGE, COORD]);
+        if let Some((_, image, _, _, _, _, color)) = second { inst(&mut words, 98, &[4, color, image, COORD]); }
         words.extend(body); inst(&mut words, 99, &[DST_IMAGE, COORD, clamped]);
         inst(&mut words, 249, &[MERGE]); inst(&mut words, 248, &[MERGE]);
         inst(&mut words, 253, &[]); inst(&mut words, 56, &[]);

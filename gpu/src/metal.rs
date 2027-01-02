@@ -1031,9 +1031,11 @@ mod native {
             Ok(pipeline)
         }
 
-        pub(crate) fn dispatch_image_compute(&self, pipeline: &Rc<PersistentResource>, source: &Rc<PersistentResource>, destination: &Rc<PersistentResource>, groups: [u32; 3]) -> Result<(), GpuError> {
+        pub(crate) fn dispatch_image_compute(&self, pipeline: &Rc<PersistentResource>, source: &Rc<PersistentResource>, second: Option<&Rc<PersistentResource>>, destination: &Rc<PersistentResource>, groups: [u32; 3]) -> Result<(), GpuError> {
             self.same(pipeline)?; self.same(source)?; self.same(destination)?;
-            if Rc::ptr_eq(source, destination) || source.initialized_mips.get() & 1 == 0 {
+            if let Some(second) = second { self.same(second)?; }
+            if Rc::ptr_eq(source, destination) || source.initialized_mips.get() & 1 == 0
+                || second.is_some_and(|second| Rc::ptr_eq(second, source) || Rc::ptr_eq(second, destination) || second.initialized_mips.get() & 1 == 0) {
                 return Err(GpuError::InvalidDescriptor("image map source must be initialized and distinct"));
             }
             let _pool = Pool::new()?;
@@ -1042,11 +1044,14 @@ mod native {
             send!(encoder.as_ptr(), c"setComputePipelineState:", (), Object => pipeline.ptr());
             send!(encoder.as_ptr(), c"setTexture:atIndex:", (), Object => source.ptr(), usize => 0);
             send!(encoder.as_ptr(), c"setTexture:atIndex:", (), Object => destination.ptr(), usize => 1);
+            if let Some(second) = second { send!(encoder.as_ptr(), c"setTexture:atIndex:", (), Object => second.ptr(), usize => 2); }
             let group_size = Size { width: groups[0] as usize, height: groups[1] as usize, depth: 1 };
             let threads = Size { width: 8, height: 8, depth: 1 };
             send!(encoder.as_ptr(), c"dispatchThreadgroups:threadsPerThreadgroup:", (), Size => group_size, Size => threads);
             send!(encoder.as_ptr(), c"endEncoding", ());
-            let completed = self.complete(command, &[pipeline, source, destination]);
+            let mut owners = vec![pipeline, source, destination];
+            if let Some(second) = second { owners.push(second); }
+            let completed = self.complete(command, &owners);
             Self::set_initialized(destination, 0, completed.is_ok());
             completed
         }

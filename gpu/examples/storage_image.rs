@@ -27,6 +27,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     device.read_texture(&destination, 0, &mut output)?;
     assert!(output.as_chunks::<4>().0.iter().all(|pixel|
         pixel[0].abs_diff(64) <= 1 && pixel[1].abs_diff(32) <= 1 && pixel[2].abs_diff(16) <= 1 && pixel[3] == 128));
+    if std::env::args().any(|arg| arg == "--zip") {
+        let mask = device.create_texture(TextureDescriptor::new(extent, TextureFormat::Rgba8Unorm,
+            1, 1, TextureUsage::STORAGE | TextureUsage::COPY_DESTINATION)?)?;
+        device.upload_texture(&mask, 0, &[255, 128, 0, 255].repeat(63))?;
+        let mut graph = Graph::new()?;
+        let color = graph.input::<Float4>(0)?; let mask_color = graph.input::<Float4>(1)?;
+        let combined = graph.mul(color, mask_color)?;
+        let shader = graph.compute_image_zip_map(combined)?;
+        let pipeline = device.create_image_compute_pipeline(&shader)?;
+        device.dispatch_image_compute_pipeline_zip(&pipeline, [&source, &mask], &destination)?;
+        device.read_texture(&destination, 0, &mut output)?;
+        assert!(output.as_chunks::<4>().0.iter().all(|pixel| pixel[0] == 128 && pixel[1].abs_diff(32) <= 1 && pixel[2] == 0 && pixel[3] == 128));
+    }
     println!("{backend:?}: premultiplied 63 owned RGBA8 texels");
     Ok(())
 }
