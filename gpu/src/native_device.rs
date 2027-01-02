@@ -224,6 +224,10 @@ pub struct ColorCopy<'a> {
     pub destination: &'a NativeTexture, pub destination_region: ColorRegion,
 }
 
+/// Complete equal-extent depth-only transfer between distinct owned textures.
+#[derive(Clone,Copy)]
+pub struct DepthCopy<'a> {pub source:&'a NativeTexture,pub source_mip:u32,pub destination:&'a NativeTexture,pub destination_mip:u32}
+
 /// Ordered color commands may depend on earlier writes in the same submission.
 #[derive(Clone, Copy)]
 pub enum ColorCommand<'a> { Clear(ColorClear<'a>), Copy(ColorCopy<'a>) }
@@ -1147,20 +1151,38 @@ impl NativeDevice {
     /// Copy one complete initialized depth-only mip between distinct, owned
     /// single-sample textures. No color reinterpretation, resolve or stencil copy.
     pub fn copy_depth_mip(&self,source:&NativeTexture,source_mip:u32,destination:&NativeTexture,destination_mip:u32)->Result<(),GpuError>{
-        self.require_backend(source.backend)?;self.require_backend(destination.backend)?;
-        let src=source.descriptor;let dst=destination.descriptor;
-        if !matches!(src.format(),crate::TextureFormat::Depth16Unorm|crate::TextureFormat::Depth32Float) || src.format()!=dst.format() || src.samples()!=1 || dst.samples()!=1 || source_mip>=src.mip_levels() || destination_mip>=dst.mip_levels() || same_native_texture(source,destination) || !src.usage().contains(TextureUsage::COPY_SOURCE) || !dst.usage().contains(TextureUsage::COPY_DESTINATION) {
-            return Err(GpuError::InvalidDescriptor("depth copy requires distinct equal-format single-sample depth textures and declared transfer usages"));
+        self.copy_depth_mips(&[DepthCopy {source,source_mip,destination,destination_mip}])
+    }
+
+    /// Independent depth copies in one submission; suitable for copying
+    /// several shadow-map snapshots without one CPU completion wait each.
+    /// No repeated subresource, aliasing, or dependency within this batch.
+    pub fn copy_depth_mips(&self,copies:&[DepthCopy<'_>])->Result<(),GpuError>{
+        if copies.is_empty() || copies.len()>64 { return Err(GpuError::InvalidDescriptor("depth copy batch count must be 1..64")); }
+        let mut accepted:Vec<(&NativeTexture,u32)>=Vec::with_capacity(copies.len()*2);
+        let mut regions=Vec::with_capacity(copies.len());
+        for &DepthCopy {source,source_mip,destination,destination_mip} in copies {
+            self.require_backend(source.backend)?;self.require_backend(destination.backend)?;
+            let src=source.descriptor;let dst=destination.descriptor;
+            if !matches!(src.format(),crate::TextureFormat::Depth16Unorm|crate::TextureFormat::Depth32Float) || src.format()!=dst.format() || src.samples()!=1 || dst.samples()!=1 || source_mip>=src.mip_levels() || destination_mip>=dst.mip_levels() || same_native_texture(source,destination) || !src.usage().contains(TextureUsage::COPY_SOURCE) || !dst.usage().contains(TextureUsage::COPY_DESTINATION) {
+                return Err(GpuError::InvalidDescriptor("depth copy requires distinct equal-format single-sample depth textures and declared transfer usages"));
+            }
+            let extent=src.extent().mip(source_mip)?;
+            if dst.extent().mip(destination_mip)?!=extent {return Err(GpuError::InvalidDescriptor("depth mip extents must match"));}
+            for (texture,mip) in [(source,source_mip),(destination,destination_mip)] {
+                if accepted.iter().any(|(prior,level)|same_native_texture(texture,prior)&&mip==*level) {
+                    return Err(GpuError::InvalidDescriptor("depth copy batch repeats a subresource"));
+                }
+                accepted.push((texture,mip));
+            }
+            regions.push((ColorRegion {mip:source_mip,x:0,y:0,extent},ColorRegion {mip:destination_mip,x:0,y:0,extent}));
         }
-        let extent=src.extent().mip(source_mip)?;
-        if dst.extent().mip(destination_mip)?!=extent {return Err(GpuError::InvalidDescriptor("depth mip extents must match"));}
-        let src=ColorRegion {mip:source_mip,x:0,y:0,extent};let dst=ColorRegion {mip:destination_mip,x:0,y:0,extent};
         #[cfg(any(target_os="macos",target_os="ios"))]
-        { self.metal.copy_textures(&[(&source.metal,src,&destination.metal,dst,true)]) }
+        { self.metal.copy_textures(&copies.iter().zip(regions).map(|(copy,(src,dst))|(&copy.source.metal,src,&copy.destination.metal,dst,true)).collect::<Vec<_>>()) }
         #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
-        { self.vulkan.copy_textures(&[(&source.vulkan,src,&destination.vulkan,dst,true)]) }
+        { self.vulkan.copy_textures(&copies.iter().zip(regions).map(|(copy,(src,dst))|(&copy.source.vulkan,src,&copy.destination.vulkan,dst,true)).collect::<Vec<_>>()) }
         #[cfg(not(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows")))]
-        {let _=(src,dst);Err(GpuError::NotImplemented(self.backend))}
+        {let _=regions;Err(GpuError::NotImplemented(self.backend))}
     }
 
     /// Copy matching color regions between distinct owned single-sample textures.
