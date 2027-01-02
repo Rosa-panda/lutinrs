@@ -38,3 +38,5 @@ ZeroToOne depth camera. The GPU graph uses a Vulkan positive-height viewport,
 scene conversion. Depth clear/comparison, winding/culling, picking, and image
 row/readback orientation require local integration validation. This branch does
 not access or modify #182/#185 and supplies only the contract.
+
+- Win32 stage 2 (source): native surface capabilities, exact-format swapchain, bounded acquisition/fence, full-color clear, queue present, resize/discard retirement and uncertain-completion quarantine. Synchronous single-frame baseline; rendered-texture copy and actual local Windows validation pending. Android/Apple presentation still pending.

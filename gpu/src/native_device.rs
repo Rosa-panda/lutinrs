@@ -320,6 +320,12 @@ impl NativeDevice {
     #[cfg(target_os = "windows")]
     pub fn window_extent(&self) -> Result<Option<crate::Extent2d>, GpuError> { self.vulkan.window_extent() }
 
+    /// Create the exclusive synchronous presentation session for this owned window.
+    #[cfg(target_os = "windows")]
+    pub fn create_win32_surface(&self) -> Result<NativeWin32Surface, crate::api::SurfaceError> {
+        Ok(NativeWin32Surface { inner: self.vulkan.create_window_surface()? })
+    }
+
     pub fn open_adapter(backend: Backend, choice: AdapterChoice) -> Result<Self, GpuError> {
         match backend {
             Backend::Metal => {
@@ -1556,4 +1562,28 @@ impl NativeDevice {
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { Err(GpuError::NotImplemented(self.backend)) }
     }
+}
+
+#[cfg(target_os = "windows")]
+pub struct NativeWin32Surface { inner: crate::loader::PersistentWindowSurface }
+
+/// A single acquired application-owned swapchain image. Write exactly once before presenting.
+#[cfg(target_os = "windows")]
+pub struct NativeWin32Frame { inner: crate::loader::PersistentWindowFrame }
+
+#[cfg(target_os = "windows")]
+impl NativeWin32Frame {
+    pub fn configuration(&self) -> crate::api::SurfaceConfiguration { self.inner.configuration() }
+    pub fn clear(&self, color: [f32;4]) -> Result<(), crate::api::SurfaceError> { self.inner.clear(color) }
+}
+
+#[cfg(target_os = "windows")]
+impl crate::api::Surface for NativeWin32Surface {
+    type Frame = NativeWin32Frame;
+    type View = NativeWin32Frame;
+    fn configure(&mut self, configuration: crate::api::SurfaceConfiguration) -> Result<(), crate::api::SurfaceError> { self.inner.configure(configuration) }
+    fn acquire(&mut self) -> Result<Self::Frame, crate::api::SurfaceError> { Ok(NativeWin32Frame { inner: self.inner.acquire()? }) }
+    fn view<'a>(&self, frame: &'a Self::Frame) -> &'a Self::View { frame }
+    fn present(&mut self, frame: Self::Frame) -> Result<(), crate::api::SurfaceError> { self.inner.present(frame.inner) }
+    fn discard(&mut self, frame: Self::Frame) { self.inner.discard(frame.inner); }
 }
