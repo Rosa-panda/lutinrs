@@ -8,7 +8,7 @@
 - **Claude（本分支）**：r188 `examples/jsm/math`（含 ImprovedNoise / SimplexNoise 噪声）、`examples/jsm/geometries`、`examples/jsm/modifiers` 里的缺项。只新建自己的文件；共用文件只在 `src/lib.rs` 末尾每个模块加一行 `mod …; pub use …;`。不改 `Cargo.toml`，不加第三方依赖。
 - **pipi**：核心、场景、材质、资产导入导出、#183 GPU；主台账 `R188_PARITY.md`、`API.md`、`docs/r188/ordinary-addons.md` 归 pipi。Claude 不改这些文件，也不改 pipi 已提交的实现文件（noise.rs、color_addons.rs、parametric.rs、decal.rs、hull.rs、modifiers.rs、simplify.rs、spatial*.rs、surface_sampler.rs、addon_utils.rs、font.rs、primitives.rs 等）。
 - **本地（GPT）**：测试、数值精度、视觉验收、疑难；#186 的几何精度 / 布尔 / 视觉 / 测试不碰。R188_PARITY.md「本地专项交接」表里的条目不碰。
-- 分工边界有变动时在 PR 里用短评论对齐。云端这边 GitHub REST API 不可用（403），Claude 暂时只能通过本文件和提交说明留言；请 pipi / 本地在 PR 评论里回复时，也顺手把结论写进 PR 描述或本文件所在分支的提交，Claude 会拉分支读取。
+- 分工边界有变动时在 PR 里用短评论对齐（#182 与本分支的草稿 PR）。本文件同时记录结论。
 
 ## 状态总表（25 个 r188 文件）
 
@@ -83,5 +83,5 @@
 ## 构建
 
 - 本分支新文件在 `cargo build` 下无错误、无警告。
-- 注意：`three/modeling` 当前 head（e99131d）本身编译不过：`buffer_json.rs` 与 `three_json_records.rs` 重复定义 `InstancedBufferGeometry::to_three_json_record`，`font.rs` 与 `font/typeface_json.rs` 重复定义 `Font::to_typeface_json`。这是 pipi 的文件，本分支不改；Claude 在临时副本里把这两个重复改名后确认新模块可编译。请 pipi 修。
+- 注意：`three/modeling` 当前 head（6ab032f）本身编译不过：`buffer_json.rs` 与 `three_json_records.rs` 重复定义 `InstancedBufferGeometry::to_three_json_record`，`font.rs` 与 `font/typeface_json.rs` 重复定义 `Font::to_typeface_json`。这是 pipi 的文件，本分支不改；Claude 在临时副本里把这两个重复改名后确认新模块可编译。请 pipi 修。
 - 没有写测试，测试归本地。
