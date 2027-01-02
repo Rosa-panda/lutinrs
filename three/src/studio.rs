@@ -638,10 +638,17 @@ fn clip_linear(input:Vec<LinearPrimitive>,planes:&[crate::Plane],intersection:bo
         if !intersection{if let Some(r)=residual{if out.len()>=1_000_000{return Err(StudioError::TooLarge);}out.push(r);}}
     }Ok(())
 }
-fn lod_level(lod:&crate::Lod,world:Affine,eye:Option<Vector3>)->Option<&Node>{
-    if !lod.auto_update||eye.is_none(){return lod.selected();}
-    let distance=eye?.distance_to(world.offset);let current=lod.current_level.min(lod.levels.len().saturating_sub(1));
-    let mut selected=0usize;for(i,l)in lod.levels.iter().enumerate().skip(1){let threshold=if i<=current{l.distance*(1.0-l.hysteresis)}else{l.distance};if distance>=threshold{selected=i;}else{break;}}lod.children.get(selected)
+fn lod_level(lod:&crate::Lod,world:Affine,eye:Option<(Vector3,f32)>)->Result<Option<&Node>,StudioError>{
+    if lod.levels.is_empty()&&lod.children.is_empty(){return Ok(None);}
+    if !lod.auto_update||eye.is_none(){
+        if lod.levels.len()!=lod.children.len()||lod.current_level>=lod.children.len()||!(0.0..=1.0).contains(&lod.transition_progress){return Err(StudioError::InvalidScene);}
+        if lod.transition&&lod.transition_progress>0.0{return Err(StudioError::UnsupportedFeature("active LOD transition blending"));}
+        return Ok(lod.selected());
+    }
+    let (eye,zoom)=eye.ok_or(StudioError::InvalidScene)?;
+    let (selected,progress)=lod.selection_for_distance(eye.distance_to(world.offset)/zoom).map_err(|_|StudioError::InvalidScene)?;
+    if progress>0.0{return Err(StudioError::UnsupportedFeature("active LOD transition blending"));}
+    Ok(lod.children.get(selected))
 }
 /// Derived CPU mesh view, retaining all sampled UV channels and alpha.
 /// Material groups remap only referenced vertices; source typed data is unchanged.
@@ -706,7 +713,7 @@ fn collect(
     override_material: Option<&MeshStandardMaterial>,
     extras:&mut StudioExtras,
     camera_layers:crate::Layers,
-    eye:Option<Vector3>,
+    eye:Option<(Vector3,f32)>,
 ) -> Result<(), StudioError> {
     if depth >= 128 {
         return Err(StudioError::TooLarge);
@@ -750,10 +757,10 @@ fn collect(
             }},
             crate::AdditionalObject::MultiMesh(m)=>{if m.layers.test(camera_layers){for p in &m.primitives{collect_mesh(&p.geometry,override_material.unwrap_or(&p.material),world,triangles,m.cast_shadow,m.receive_shadow)?;}}},
             crate::AdditionalObject::Lod(lod) => {
-                if lod.transition{return Err(StudioError::UnsupportedFeature("LOD transition blending"));}
+                
                 // Auto-fit studio has no fixed world camera distance; use the
                 // selected authored level. Explicit camera renderer will update LOD.
-                if let Some(child)=lod_level(lod,world,eye){collect(child,world,depth+1,triangles,override_material,extras,camera_layers,eye)?;}
+                if let Some(child)=lod_level(lod,world,eye)?{collect(child,world,depth+1,triangles,override_material,extras,camera_layers,eye)?;}
             }
             crate::AdditionalObject::Batched(batch) => {
                 if !batch.layers.test(camera_layers){return Ok(());}
@@ -794,7 +801,7 @@ fn collect(
     }
     Ok(())
 }
-fn collect_scene(scene: &Scene,camera_layers:crate::Layers,eye:Option<Vector3>) -> Result<(Vec<Triangle>,StudioExtras), StudioError> {
+fn collect_scene(scene: &Scene,camera_layers:crate::Layers,eye:Option<(Vector3,f32)>) -> Result<(Vec<Triangle>,StudioExtras), StudioError> {
     let mut triangles = Vec::new();let mut extras=StudioExtras::default();
     for node in &scene.children {
         collect(node, Affine::IDENTITY, 0, &mut triangles, scene.override_material.as_ref(),&mut extras,camera_layers,eye)?;
@@ -869,13 +876,13 @@ struct WorldLight {
     shadow_kernel:ShadowKernel,
 }
 
-fn collect_lights(scene: &Scene,camera_layers:crate::Layers,eye:Option<Vector3>) -> Result<Vec<WorldLight>, StudioError> {
+fn collect_lights(scene: &Scene,camera_layers:crate::Layers,eye:Option<(Vector3,f32)>) -> Result<Vec<WorldLight>, StudioError> {
     fn visit(
         node: &Node,
         parent: Affine,
         depth: u8,
         out: &mut Vec<WorldLight>,
-        camera_layers:crate::Layers,eye:Option<Vector3>,
+        camera_layers:crate::Layers,eye:Option<(Vector3,f32)>,
     ) -> Result<(), StudioError> {
         if depth >= 128 {
             return Err(StudioError::TooLarge);
@@ -937,7 +944,7 @@ fn collect_lights(scene: &Scene,camera_layers:crate::Layers,eye:Option<Vector3>)
                 });
             }
             Node::Additional(extra) => match extra.as_ref(){
-                crate::AdditionalObject::Lod(lod)=>{if lod.transition{return Err(StudioError::UnsupportedFeature("LOD transition blending"));}if let Some(child)=lod_level(lod,world,eye){visit(child,world,depth+1,out,camera_layers,eye)?;}}
+                crate::AdditionalObject::Lod(lod)=>{if let Some(child)=lod_level(lod,world,eye)?{visit(child,world,depth+1,out,camera_layers,eye)?;}}
                 crate::AdditionalObject::Clipping(group)=>{for child in &group.children{visit(child,world,depth+1,out,camera_layers,eye)?;}}
                 _=>{}
             },
@@ -2707,7 +2714,7 @@ pub fn inspect_studio(scene: &Scene) -> Result<StudioReport, StudioError> {
             Node::Additional(extra)=>match extra.as_ref(){
                 crate::AdditionalObject::TypedMesh(m)=>{let group=m.to_group().map_err(|_|StudioError::UnsupportedFeature("typed mesh legacy topology"))?;for child in &group.children{visit(child,world,depth+1,out)?;}}
                 crate::AdditionalObject::MultiMesh(m)=>{for p in &m.primitives{mesh(&p.geometry,p.geometry.topology_report()?,world,out)?;}}
-                crate::AdditionalObject::Lod(lod)=>{if lod.transition{return Err(StudioError::UnsupportedFeature("LOD transition blending"));}if let Some(child)=lod.selected(){visit(child,world,depth+1,out)?;}}
+                crate::AdditionalObject::Lod(lod)=>{if let Some(child)=lod.selected(){visit(child,world,depth+1,out)?;}}
                 crate::AdditionalObject::Clipping(g)=>{for child in &g.children{visit(child,world,depth+1,out)?;}}
                 crate::AdditionalObject::Batched(batch)=>{
                     for instance in batch.instances.iter().flatten(){
@@ -2775,8 +2782,10 @@ fn render_camera_internal(scene:&Scene,camera:&crate::CameraNode,width:u32,heigh
     let eye=world.transform_point(Vector3::ZERO).map_err(|_|StudioError::InvalidScene)?;
     let perspective=matches!(camera,crate::CameraNode::Perspective(_));
     let camera_layers=camera.camera().layers;
-    let (mut triangles,extras)=collect_scene(scene,camera_layers,Some(eye))?;
-    let lights=collect_lights(scene,camera_layers,Some(eye))?;
+    let zoom=match camera{crate::CameraNode::Perspective(c)=>c.zoom,crate::CameraNode::Orthographic(c)=>c.zoom};
+    if !zoom.is_finite()||zoom<=0.0{return Err(StudioError::InvalidScene);}
+    let (mut triangles,extras)=collect_scene(scene,camera_layers,Some((eye,zoom)))?;
+    let lights=collect_lights(scene,camera_layers,Some((eye,zoom)))?;
     for (sprite,world) in &extras.sprites{
         let mut mat=sprite.material.clone();let attenuation=match mat.model{crate::MaterialModel::Sprite{size_attenuation,..}=>size_attenuation,_=>return Err(StudioError::UnsupportedMaterial)};
         let scale=if perspective&&!attenuation{(-view.transform_point(world.offset).map_err(|_|StudioError::InvalidScene)?.z).max(0.0)}else{1.0};

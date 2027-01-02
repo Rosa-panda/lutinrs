@@ -152,27 +152,34 @@ impl Lod{
     }
     pub fn get_current_level(&self)->usize{self.current_level}
     pub fn get_object_for_distance(&self,distance:f32)->Option<&Node>{
-        if !distance.is_finite()||distance<0.0||self.levels.len()!=self.children.len(){return None;}
-        let current=self.current_level.min(self.levels.len().saturating_sub(1));
-        let mut selected=0;
-        for(i,l)in self.levels.iter().enumerate().skip(1){
-            let threshold=if !self.transition&&i<=current{l.distance*(1.0-l.hysteresis)}else{l.distance};
-            if distance>=threshold{selected=i;}else{break;}
-        }self.children.get(selected)
+        let (index,_)=self.selection_for_distance(distance).ok()?;
+        self.children.get(index)
     }
-    pub fn update(&mut self,distance:f32)->Result<usize,ObjectError>{
+    /// Pure selection at an effective distance (world camera distance / zoom),
+    /// retaining the previously selected level for hysteresis. Progress is
+    /// the fade-in weight of the following level, without mutating the scene.
+    pub fn selection_for_distance(&self,distance:f32)->Result<(usize,f32),ObjectError>{
         if !distance.is_finite()||distance<0.0||self.levels.len()!=self.children.len()||self.levels.is_empty()||
             self.levels.iter().any(|l|!l.distance.is_finite()||l.distance<0.0||!(0.0..=1.0).contains(&l.hysteresis))||
             self.levels.windows(2).any(|l|l[0].distance>l[1].distance){return Err(ObjectError::InvalidParameter);}
         let current=self.current_level.min(self.levels.len()-1);
         let mut selected=0;
         for (i,l) in self.levels.iter().enumerate().skip(1){let threshold=if !self.transition&&i<=current{l.distance*(1.0-l.hysteresis)}else{l.distance};if distance>=threshold{selected=i;}else{break;}}
-        self.current_level=selected;self.transition_progress=0.0;
+        let mut progress=0.0;
         if self.transition{if let Some(next)=self.levels.get(selected+1){
             let end=next.distance;let start=end*(1.0-next.hysteresis);
-            if end>start&&distance>start{self.transition_progress=((distance-start)/(end-start)).clamp(0.0,1.0);}
+            if end>start&&distance>start{progress=((distance-start)/(end-start)).clamp(0.0,1.0);}
         }}
-        Ok(selected)
+        Ok((selected,progress))
+    }
+    pub fn update(&mut self,distance:f32)->Result<usize,ObjectError>{
+        let (selected,progress)=self.selection_for_distance(distance)?;
+        self.current_level=selected;self.transition_progress=progress;Ok(selected)
+    }
+    /// Source-aligned camera distance, with caller-supplied world positions.
+    pub fn update_for_camera(&mut self,camera_position:Vector3,lod_position:Vector3,zoom:f32)->Result<usize,ObjectError>{
+        if !camera_position.is_finite()||!lod_position.is_finite()||!zoom.is_finite()||zoom<=0.0{return Err(ObjectError::InvalidParameter);}
+        self.update(camera_position.distance_to(lod_position)/zoom)
     }
     pub fn selected(&self)->Option<&Node>{self.children.get(self.current_level)}
     /// Crossfade authoring weight. Rendering this second level requires a
