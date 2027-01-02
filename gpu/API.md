@@ -307,3 +307,7 @@ Sampled/transfer `ImageFormat` now includes `R8Snorm`, `Rg8Snorm`, `Rgba8Snorm`,
 ### Four-tap depth comparison gather for ordinary shadow filtering
 
 `Graph::gather_depth_comparison_average` uses the native base-level 2×2 compare gather (SPIR-V `OpImageDrefGather`, MSL `gather_compare`) followed by an equal-weight dot. The scalar result is the average of four comparisons, independent of the native lane ordering. Fragment-only; no offsets, arbitrary indexing or generalized compute sampling. Existing comparison sampler/depth view capability and ownership checks remain. `depth_only --clear-batch --depth-gather` locally checks two constant depth values (0.2/0.8); not run here.
+
+### Fixed-offset 2D texture sampling
+
+`Graph::sample_offset` and `sample_offset_lod` sample an ordinary typed 2D color view with a small compile-time integer texel offset per axis (-4..4), relative to the selected mip. No dynamic texel-offset instruction or arbitrary memory/address path is provided. Vulkan uses `ConstOffset` (plus `Lod` when explicit); Metal uses the fixed texture sample-offset argument. Implicit LOD is fragment-only, explicit LOD can be used in vertex/fragment. Existing sampler addressing and resource validation apply. `textured_graph --sample-offset` samples the adjacent green texel from an original four-color image rather than the red origin; local execution pending.

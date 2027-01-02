@@ -36,7 +36,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sampler_input = fragment.sampler(1)?;
     let tint = fragment.uniform::<Float4>(3)?;
     let tint = fragment.load_uniform(tint)?;
-    let texel = if std::env::args().any(|arg| arg == "--gradient") {
+    let offset_sample = std::env::args().any(|arg| arg == "--sample-offset");
+    let texel = if offset_sample {
+        let origin = fragment.constant::<Float2>(&[0.25,0.25])?;
+        let lod = fragment.constant::<Float>(&[0.0])?;
+        fragment.sample_offset_lod(texture_input, sampler_input, origin, lod, [1,0])?
+    } else if std::env::args().any(|arg| arg == "--gradient") {
         let dx = fragment.derivative_x(uv)?; let dy = fragment.derivative_y(uv)?;
         fragment.sample_grad(texture_input, sampler_input, uv, dx, dy)?
     } else if std::env::args().any(|arg| arg == "--bias") {
@@ -89,7 +94,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Extent2d::new(2, 2)?, TextureFormat::Rgba8Unorm, 1, 1,
         TextureUsage::SAMPLED | TextureUsage::COPY_DESTINATION,
     )?)?;
-    device.upload_texture(&texture, 0, &[0, 255, 0, 255].repeat(4))?;
+    let green = [0,255,0,255].repeat(4);
+    let offset_pixels = [255,0,0,255, 0,255,0,255, 0,0,255,255, 0,0,255,255];
+    device.upload_texture(&texture, 0, if offset_sample { &offset_pixels } else { &green })?;
     let view = device.create_texture_view(&texture, TextureViewDescriptor {
         base_mip: 0, mip_count: 1, aspect: TextureAspect::Color,
     })?;

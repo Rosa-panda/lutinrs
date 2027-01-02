@@ -127,6 +127,7 @@ enum Op {
     Compose4(usize, usize), Compose4Scalars(usize, usize, usize, usize), Xyz(usize), Extract(usize, u8),
     Swizzle(usize, [u8; 4]), Splat(usize), Negate(usize),
     Sample { texture: u8, sampler: u8, uv: usize, lod: Option<usize> },
+    SampleOffset2d { texture: u8, sampler: u8, uv: usize, lod: Option<usize>, offset: [i8; 2] },
     SampleGrad2d { texture: u8, sampler: u8, uv: usize, dx: usize, dy: usize },
     SampleBias2d { texture: u8, sampler: u8, uv: usize, bias: usize },
     TextureExtent { texture: u8, levels: bool },
@@ -1040,6 +1041,20 @@ impl Graph {
         self.sample_node(texture, sampler, uv, Some(lod))
     }
 
+    /// Ordinary 2D sampling with a small compile-time texel offset relative to the
+    /// selected mip. Implicit derivatives are available only in fragment graphs.
+    pub fn sample_offset(&mut self, texture: Texture2d, sampler: Sampler, uv: Expr<Float2>, offset: [i8; 2]) -> Result<Expr<Float4>, GpuError> {
+        self.sample_offset_inner(texture, sampler, uv, None, offset)
+    }
+    pub fn sample_offset_lod(&mut self, texture: Texture2d, sampler: Sampler, uv: Expr<Float2>, lod: Expr<Float>, offset: [i8; 2]) -> Result<Expr<Float4>, GpuError> {
+        self.sample_offset_inner(texture, sampler, uv, Some(lod), offset)
+    }
+    fn sample_offset_inner(&mut self, texture: Texture2d, sampler: Sampler, uv: Expr<Float2>, lod: Option<Expr<Float>>, offset: [i8; 2]) -> Result<Expr<Float4>, GpuError> {
+        self.validate_sample2d(texture, sampler)?;
+        if offset.iter().any(|value| !(-4..=4).contains(value)) { return Err(GpuError::InvalidDescriptor("sample offset must be in -4..4")); }
+        self.push(Op::SampleOffset2d { texture: texture.binding, sampler: sampler.binding, uv: self.get(uv)?, lod: lod.map(|value| self.get(value)).transpose()?, offset })
+    }
+
     /// Fragment-only explicit texture-space gradients (for custom UV transforms/LOD).
     pub fn sample_grad(&mut self, texture: Texture2d, sampler: Sampler, uv: Expr<Float2>, dx: Expr<Float2>, dy: Expr<Float2>) -> Result<Expr<Float4>, GpuError> {
         self.validate_sample2d(texture, sampler)?;
@@ -1280,7 +1295,7 @@ impl Graph {
         if self.input_interpolation.iter().any(|mode| *mode != Interpolation::Perspective) {
             return Err(GpuError::InvalidDescriptor("vertex attributes cannot specify varying interpolation"));
         }
-        if self.nodes.iter().any(|node| matches!(node.op, Op::Sample { lod: None, .. } | Op::SampleGrad2d { .. } | Op::SampleBias2d { .. } | Op::ArraySample { lod: None, .. } | Op::DepthSample { .. } | Op::DepthValue { level_zero: false, .. } | Op::DepthGatherAverage { .. })) {
+        if self.nodes.iter().any(|node| matches!(node.op, Op::Sample { lod: None, .. } | Op::SampleOffset2d { lod: None, .. } | Op::SampleGrad2d { .. } | Op::SampleBias2d { .. } | Op::ArraySample { lod: None, .. } | Op::DepthSample { .. } | Op::DepthValue { level_zero: false, .. } | Op::DepthGatherAverage { .. })) {
             return Err(GpuError::InvalidDescriptor("vertex shader sampling requires explicit level or bounded fetch"));
         }
         if self.nodes.iter().any(|node| matches!(node.op, Op::Derivative(..))) {
@@ -1478,6 +1493,11 @@ impl Graph {
                     let _ = write!(source, "t{texture}.sample(s{sampler}, n{uv}");
                     if let Some(lod) = lod { let _ = write!(source, ", level(n{lod})"); }
                     source.push(')');
+                }
+                Op::SampleOffset2d { texture, sampler, uv, lod, offset: [x, y] } => {
+                    let _ = write!(source, "t{texture}.sample(s{sampler}, n{uv}");
+                    if let Some(lod) = lod { let _ = write!(source, ", level(n{lod})"); }
+                    let _ = write!(source, ", int2({x}, {y}))");
                 }
                 Op::SampleGrad2d { texture, sampler, uv, dx, dy } => {
                     let _ = write!(source, "t{texture}.sample(s{sampler}, n{uv}, gradient2d(n{dx}, n{dy}))");
@@ -1992,6 +2012,12 @@ impl Graph {
         let mut uint_lanes = [vertex_index.is_some() || instance_index.is_some(), false, false, false];
         for node in &self.nodes { if matches!(node.op, Op::UintInput(_)) { uint_lanes[node.kind.lanes() - 1] = true; } }
         let has_query = self.nodes.iter().any(|node| matches!(node.op, Op::TextureExtent { .. }));
+        let sample_offset_types = if self.nodes.iter().any(|node| matches!(node.op, Op::SampleOffset2d { .. })) {
+            let scalar = alloc(); let vector = alloc();
+            inst(&mut globals, 21, &[scalar, 32, 1]);
+            inst(&mut globals, 23, &[vector, scalar, 2]);
+            Some((scalar, vector))
+        } else { None };
         let fetch_coordinate_type = if uint_lanes[1] || self.nodes.iter().any(|node| matches!(node.op, Op::Fetch2d { .. }) || matches!(node.op, Op::TextureExtent { .. }) && node.kind == ValueKind::Vec2) { Some(alloc()) } else { None };
         let fetch_coordinate3_type = if self.nodes.iter().any(|node| matches!(node.op, Op::Fetch3 { .. }) || matches!(node.op, Op::TextureExtent { .. }) && node.kind == ValueKind::Vec3) { Some(alloc()) } else { None };
         if output.is_vertex() || has_uniform || has_query || fetch_coordinate_type.is_some() || fetch_coordinate3_type.is_some() {
@@ -2326,6 +2352,19 @@ impl Graph {
                     } else {
                         inst(&mut body, 87, &[ty, value, combined, id(uv)]);
                     }
+                }
+                Op::SampleOffset2d { texture, sampler, uv, lod, offset: [x, y] } => {
+                    let (scalar, vector) = sample_offset_types.expect("sample offset types declared");
+                    let ix = alloc(); let iy = alloc(); let offset = alloc();
+                    inst(&mut globals, 43, &[scalar, ix, i32::from(x) as u32]);
+                    inst(&mut globals, 43, &[scalar, iy, i32::from(y) as u32]);
+                    inst(&mut globals, 44, &[vector, offset, ix, iy]);
+                    let image = alloc(); let sample = alloc(); let combined = alloc();
+                    inst(&mut body, 61, &[image_type, image, resource_vars[usize::from(texture)]]);
+                    inst(&mut body, 61, &[sampler_type, sample, resource_vars[usize::from(sampler)]]);
+                    inst(&mut body, 86, &[sampled_type, combined, image, sample]);
+                    if let Some(lod) = lod { inst(&mut body, 88, &[ty, value, combined, id(uv), 0x0a, id(lod), offset]); }
+                    else { inst(&mut body, 87, &[ty, value, combined, id(uv), 8, offset]); }
                 }
                 Op::SampleGrad2d { texture, sampler, uv, dx, dy } => {
                     let image = alloc(); let sample = alloc(); let combined = alloc();
