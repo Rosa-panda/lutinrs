@@ -618,6 +618,19 @@ impl ObjectLoader{
     /// Unprovided UUIDs may resolve bounded local typed image/cube arrays;
     /// no image URI is opened.
     pub fn parse_with_textures(&self,bytes:&[u8],textures:&BTreeMap<String,Arc<crate::Texture>>)->Result<Scene,LoaderError>{
+        self.parse_with_resource_tables(bytes,textures,&BTreeMap::new())
+    }
+    /// Reuse an explicitly supplied, already parsed immutable resource
+    /// library across independent static scene documents. Texture Arcs are
+    /// shared; material values remain independently owned by scene nodes.
+    /// The supplied typed UUID tables are authoritative (same-type embedded
+    /// records with these IDs are not decoded again). Duplicate declarations
+    /// in one document are still rejected. No external resources are opened.
+    pub fn parse_with_asset_library(&self,bytes:&[u8],library:&crate::LocalAssetLibrary)->Result<Scene,LoaderError>{
+        self.parse_with_resource_tables(bytes,library.texture_table(),library.material_table())
+    }
+    fn parse_with_resource_tables(&self,bytes:&[u8],textures:&BTreeMap<String,Arc<crate::Texture>>,
+        materials:&BTreeMap<String,Arc<crate::MeshStandardMaterial>>)->Result<Scene,LoaderError>{
         check_bytes(bytes)?;let doc=crate::json::parse(bytes)?;
         for name in ["animations","skeletons"]{if doc.get(name).is_some_and(|a|a.array().is_err()||a.array().is_ok_and(|v|!v.is_empty())){return Err(LoaderError::Unsupported{line:0});}}
         let mut images=BTreeMap::new();
@@ -657,7 +670,7 @@ impl ObjectLoader{
                 check_key(&id)?;if shapes.insert(id,shape).is_some(){return Err(LoaderError::Malformed{line:0});}
             }
         }
-        let mut geometry=BTreeMap::new();let mut mats=BTreeMap::new();
+        let mut geometry=BTreeMap::new();let mut mats=materials.clone();
         if let Some(geometries)=doc.get("geometries"){for g in geometries.array()?{
             let id=required_json(g,"uuid")?.string()?.to_owned();check_key(&id)?;
             let value=match required_json(g,"type")?.string()? {
@@ -666,9 +679,13 @@ impl ObjectLoader{
             };
             if geometry.insert(id,value).is_some(){return Err(LoaderError::Malformed{line:0});}
         }}
+        let mut seen_materials=std::collections::BTreeSet::new();
         if let Some(materials)=doc.get("materials"){for m in materials.array()?{
             let id=required_json(m,"uuid")?.string()?.to_owned();check_key(&id)?;
-            if mats.insert(id,MaterialLoader::parse_value_with_textures(m,textures)?).is_some(){return Err(LoaderError::Malformed{line:0});}
+            if !seen_materials.insert(id.clone()){return Err(LoaderError::Malformed{line:0});}
+            if mats.contains_key(&id){continue;}
+            let value=Arc::new(MaterialLoader::parse_value_with_textures(m,textures)?);
+            mats.insert(id,value);
         }}
         fn floats<const N:usize>(j:&crate::json::Json)->Result<[f32;N],LoaderError>{
             let a=j.array()?;if a.len()!=N{return Err(LoaderError::Malformed{line:0});}
@@ -738,9 +755,9 @@ impl ObjectLoader{
             let out=crate::ViewOffset{full_width:read("fullWidth")?,full_height:read("fullHeight")?,offset_x:read("offsetX")?,offset_y:read("offsetY")?,width:read("width")?,height:read("height")?};
             out.validate().map_err(|_|LoaderError::Malformed{line:0})?;Ok(Some(out))
         }
-        fn material_list(j:&crate::json::Json,mats:&BTreeMap<String,crate::MeshStandardMaterial>)->Result<(Vec<crate::MeshStandardMaterial>,bool),LoaderError>{
+        fn material_list(j:&crate::json::Json,mats:&BTreeMap<String,Arc<crate::MeshStandardMaterial>>)->Result<(Vec<crate::MeshStandardMaterial>,bool),LoaderError>{
             let value=required_json(j,"material")?;
-            let find=|id:&str|mats.get(id).cloned().ok_or(LoaderError::Malformed{line:0});
+            let find=|id:&str|mats.get(id).map(|value|(**value).clone()).ok_or(LoaderError::Malformed{line:0});
             if let Ok(id)=value.string(){return Ok((vec![find(id)?],false));}
             let ids=value.array()?;if ids.is_empty()||ids.len()>4096{return Err(LoaderError::Malformed{line:0});}
             Ok((ids.iter().map(|id|find(id.string()?)).collect::<Result<_,_>>()?,true))
@@ -762,7 +779,7 @@ impl ObjectLoader{
             if let Some(children)=j.get("children"){for child in children.array()?{targets(child,world,depth+1,map)?;}}
             Ok(())
         }
-        fn walk(j:&crate::json::Json,geometry:&BTreeMap<String,crate::BufferGeometryData>,mats:&BTreeMap<String,crate::MeshStandardMaterial>,depth:usize,budget:&mut usize,parent:crate::Matrix4,target_positions:&BTreeMap<String,Vector3>)->Result<crate::Node,LoaderError>{
+        fn walk(j:&crate::json::Json,geometry:&BTreeMap<String,crate::BufferGeometryData>,mats:&BTreeMap<String,Arc<crate::MeshStandardMaterial>>,depth:usize,budget:&mut usize,parent:crate::Matrix4,target_positions:&BTreeMap<String,Vector3>)->Result<crate::Node,LoaderError>{
             if depth>=128{return Err(LoaderError::Limit);}*budget=budget.checked_add(1).filter(|&n|n<=16_777_216).ok_or(LoaderError::Limit)?;
             let kind=required_json(j,"type")?.string()?;
             if (depth!=0||kind!="Scene")&&["backgroundBlurriness","backgroundIntensity","backgroundRotation","environmentIntensity","environmentRotation"].iter().any(|key|j.get(key).is_some()){return Err(LoaderError::Unsupported{line:0});}
