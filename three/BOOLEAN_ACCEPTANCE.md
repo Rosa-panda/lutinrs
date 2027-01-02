@@ -137,3 +137,16 @@ tangent results or tiny unrepresentable facets can still reject explicitly.
 The output checks are not weakened to meet a success-rate target. Continue
 the user-side asset regressions, especially the exact production cutter
 scenes and high-poly fox.
+
+## Normal optimized release recheck
+
+The exact algorithm/example/test source blobs in commit `16cd4a8253852afef4631cd5e9ad2a36071f6f37` were recompiled and run with **normal release optimization** (no opt-level override). The source blob IDs were checked against `git hash-object` of the actually built local files when publishing. Rust 1.101.0, isolated native Linux host; compile 55.42 s, executable whole suite exit status 0. Focused normal-release test: **4/4 passed**, 0.05 s. Normal release repeated the same 399/400 complete groups and 1198/1200 individual operations, same one torus case and two explicit Precision errors, and identical output counts/work/volume identities to the first profile. Observed elapsed times:
+
+| Workload | Normal release wall time |
+| --- | ---: |
+| 400 fixed-seed pairs, three operations per pair | 23.9367 s |
+| 40 sequential separate sphere pits | 35.2791 s |
+| 40 sequential partly overlapping rotated sphere pits | 28.1661 s |
+| 51,600-triangle input / 288-triangle cutter | 1.8719 s |
+
+Complete normal-release suite stdout SHA256: `a65acd94b9eea4f85261c6682e8a37260444adfbd53a5bcb333d19da3f52ad24`. Iteration profile stdout SHA256: `06e4eaf357c5d1d631558a68a3d56dffba2f855064a2d42120fd2a88f4a19d91`. Timings are host wall time, not controlled benchmarking. No other features or platform tests were run.
