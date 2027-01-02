@@ -1791,12 +1791,13 @@ impl NativeDevice {
 
     /// Draw 1..64 distinct compatible ordinary color pipelines in one native
     /// render pass/command submission, without intermediate target copies.
-    /// One color attachment with optional common MSAA resolve and depth/stencil.
+    /// One to four color attachments with optional common MSAA resolves and depth/stencil.
     /// All pipelines agree on load-versus-clear; preserved attachments must
-    /// be initialized. No additional colors. Each material and geometry
+    /// be initialized; every attachment and mip must match. Each material and geometry
     /// may differ; all are validated before beginning the native pass.
     pub fn draw_graph_sequence(&self, target: &NativeTexture, mip: u32, draws: &[PipelineDraw<'_>], clear: [f32;4]) -> Result<(), GpuError> {
         if draws.is_empty() || draws.len() > 64 { return Err(GpuError::InvalidDescriptor("graph sequence requires 1..64 draws")); }
+        let first_request = draws[0].request;
         let first_resolve = draws[0].request.resolve;
         let samples = draws[0].pipeline.plan.samples();
         let preserve_color = draws[0].pipeline.plan.preserve_color();
@@ -1808,11 +1809,16 @@ impl NativeDevice {
             let plan = &draw.pipeline.plan;
             let request = draw.request;
             if plan.is_depth_only() || plan.preserve_color() != preserve_color || plan.preserve_depth() != preserve_depth || plan.samples() != samples || plan.stencil().is_some() != uses_stencil
-                || plan.second_color().is_some() || !plan.additional_colors().is_empty()
-                || request.second_color.is_some() || !request.additional_colors.is_empty()
                 || request.stencil_reference.is_some() && !uses_stencil || request.blend_constant.is_some_and(|constant| constant.iter().any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))) {
-                return Err(GpuError::InvalidDescriptor("graph sequence requires compatible single-color pipelines with matching attachment load actions"));
+                return Err(GpuError::InvalidDescriptor("graph sequence requires compatible color pipelines with matching attachment load actions"));
             }
+            let first_colors = first_request.second_color.iter().chain(first_request.additional_colors);
+            let next_colors = request.second_color.iter().chain(request.additional_colors);
+            let same_extra = first_colors.clone().count() == next_colors.clone().count() && first_colors.zip(next_colors).all(|(a,b)| {
+                same_native_texture(a.texture,b.texture) && a.mip == b.mip && a.clear.map(f32::to_bits) == b.clear.map(f32::to_bits)
+                    && match (a.resolve,b.resolve) { (None,None) => true, (Some((a,am)),Some((b,bm))) => same_native_texture(a,b) && am == bm, _ => false }
+            });
+            if !same_extra { return Err(GpuError::InvalidDescriptor("graph sequence requires identical extra color attachments")); }
             let shared_resolve = match (first_resolve, request.resolve) {
                 (None, None) => samples == 1,
                 (Some((first, first_mip)), Some((resolve, resolve_mip))) => samples > 1 && same_native_texture(first, resolve) && first_mip == resolve_mip,
@@ -1850,7 +1856,9 @@ impl NativeDevice {
                     bindings.push(PreparedBinding { plan, resource });
                 }
                 let depth = request.depth.map(|depth| crate::render_plan::PreparedDepth { texture: &depth.texture.vulkan, mip: depth.mip, clear: depth.clear, stencil_clear: depth.stencil_clear });
-                let draw = PreparedDraw { target: &target.vulkan, mip, extent, clear, depth, second_color: None, additional_colors: Vec::new(), resolve: request.resolve.map(|(resolve, level)| (&resolve.vulkan, level)), viewport, scissor,
+                let second_color = request.second_color.map(|color| crate::render_plan::PreparedColor { texture: &color.texture.vulkan, mip: color.mip, clear: color.clear, resolve: color.resolve.map(|(texture,mip)| (&texture.vulkan,mip)) });
+                let additional_colors = request.additional_colors.iter().map(|color| crate::render_plan::PreparedColor { texture: &color.texture.vulkan, mip: color.mip, clear: color.clear, resolve: color.resolve.map(|(texture,mip)| (&texture.vulkan,mip)) }).collect();
+                let draw = PreparedDraw { target: &target.vulkan, mip, extent, clear, depth, second_color, additional_colors, resolve: request.resolve.map(|(resolve, level)| (&resolve.vulkan, level)), viewport, scissor,
                     vertices: request.vertex_buffers.iter().map(|binding| (&binding.buffer.vulkan, binding.offset)).collect(),
                     index: request.index.map(|binding| (&binding.buffer.vulkan, binding.offset, binding.format)), range: request.range, instances: request.instances,
                     base_vertex: request.base_vertex, stencil_reference: request.stencil_reference, blend_constant: request.blend_constant, bindings, additional: &[],
@@ -1879,7 +1887,9 @@ impl NativeDevice {
                     bindings.push(PreparedBinding { plan, resource });
                 }
                 let depth = request.depth.map(|depth| crate::render_plan::PreparedDepth { texture: &depth.texture.metal, mip: depth.mip, clear: depth.clear, stencil_clear: depth.stencil_clear });
-                let draw = PreparedDraw { target: &target.metal, mip, extent, clear, depth, second_color: None, additional_colors: Vec::new(), resolve: request.resolve.map(|(resolve, level)| (&resolve.metal, level)), viewport, scissor,
+                let second_color = request.second_color.map(|color| crate::render_plan::PreparedColor { texture: &color.texture.metal, mip: color.mip, clear: color.clear, resolve: color.resolve.map(|(texture,mip)| (&texture.metal,mip)) });
+                let additional_colors = request.additional_colors.iter().map(|color| crate::render_plan::PreparedColor { texture: &color.texture.metal, mip: color.mip, clear: color.clear, resolve: color.resolve.map(|(texture,mip)| (&texture.metal,mip)) }).collect();
+                let draw = PreparedDraw { target: &target.metal, mip, extent, clear, depth, second_color, additional_colors, resolve: request.resolve.map(|(resolve, level)| (&resolve.metal, level)), viewport, scissor,
                     vertices: request.vertex_buffers.iter().map(|binding| (&binding.buffer.metal, binding.offset)).collect(),
                     index: request.index.map(|binding| (&binding.buffer.metal, binding.offset, binding.format)), range: request.range, instances: request.instances,
                     base_vertex: request.base_vertex, stencil_reference: request.stencil_reference, blend_constant: request.blend_constant, bindings, additional: &[],
@@ -2210,8 +2220,8 @@ impl NativeDevice {
     /// acquired native window image in one pass, with no offscreen copy.
     pub fn draw_window_graph_sequence(&self, frame: &NativeWindowFrame, draws: &[PipelineDraw<'_>], clear: [f32;4]) -> Result<(), crate::api::SurfaceError> {
         use crate::api::SurfaceError;
-        if draws.iter().any(|draw| draw.pipeline.plan.preserve_color()) {
-            return Err(SurfaceError::Device(GpuError::InvalidDescriptor("direct window graph sequence requires color clear")));
+        if draws.iter().any(|draw| draw.pipeline.plan.preserve_color() || draw.request.second_color.is_some() || !draw.request.additional_colors.is_empty()) {
+            return Err(SurfaceError::Device(GpuError::InvalidDescriptor("direct window graph sequence requires single color clear")));
         }
         let config = frame.configuration();
         let descriptor = TextureDescriptor::new(config.extent, config.format, 1, 1, TextureUsage::RENDER_ATTACHMENT).map_err(SurfaceError::Device)?;

@@ -1451,6 +1451,12 @@ mod native {
             }
             let uses_stencil = first_plan.stencil().is_some();
             let mut owners = vec![first.target];
+            for color in first.second_color.iter().chain(&first.additional_colors) {
+                self.same(color.texture)?;
+                if preserve_color && color.texture.initialized_mips.get() & (1 << color.mip) == 0 { return Err(GpuError::InvalidDescriptor("cannot preserve uninitialized Metal sequence extra color")); }
+                owners.push(color.texture);
+                if let Some((resolve,_)) = color.resolve { self.same(resolve)?; owners.push(resolve); }
+            }
             if let Some((resolve, _)) = first.resolve { self.same(resolve)?; owners.push(resolve); }
             if let Some(depth) = &first.depth {
                 self.same(depth.texture)?;
@@ -1462,11 +1468,17 @@ mod native {
             for (pipeline, plan, draw) in draws {
                 self.same(&pipeline.pipeline)?;
                 if !Rc::ptr_eq(draw.target, first.target) || draw.mip != first.mip || draw.extent != first.extent
-                    || plan.preserve_depth() != preserve_depth || plan.stencil().is_some() != uses_stencil || plan.second_color().is_some()
-                    || !plan.additional_colors().is_empty() || plan.samples() != samples || plan.is_depth_only() || plan.preserve_color() != preserve_color
+                    || plan.preserve_depth() != preserve_depth || plan.stencil().is_some() != uses_stencil || plan.samples() != samples || plan.is_depth_only() || plan.preserve_color() != preserve_color
                     || !draw.additional.is_empty() || draw.indirect.is_some() {
                     return Err(GpuError::InvalidDescriptor("incompatible Metal color graph sequence"));
                 }
+                let first_colors = first.second_color.iter().chain(&first.additional_colors);
+                let next_colors = draw.second_color.iter().chain(&draw.additional_colors);
+                let same_extra = first_colors.clone().count() == next_colors.clone().count() && first_colors.zip(next_colors).all(|(a,b)| {
+                    Rc::ptr_eq(a.texture,b.texture) && a.mip == b.mip && a.clear.map(f32::to_bits) == b.clear.map(f32::to_bits)
+                        && match (a.resolve,b.resolve) { (None,None) => true, (Some((a,am)),Some((b,bm))) => Rc::ptr_eq(a,b) && am == bm, _ => false }
+                });
+                if !same_extra { return Err(GpuError::InvalidDescriptor("incompatible extra sequence color attachments")); }
                 let shared_resolve = match (first.resolve, draw.resolve) {
                     (None, None) => samples == 1,
                     (Some((first, first_mip)), Some((resolve, level))) => samples > 1 && Rc::ptr_eq(first, resolve) && first_mip == level,
@@ -1501,7 +1513,7 @@ mod native {
                         }
                         PreparedResource::Texture { texture, view, descriptor } => {
                             self.same(texture)?; self.same(view)?;
-                            if Rc::ptr_eq(texture, first.target) || first.resolve.is_some_and(|(resolve, _)| Rc::ptr_eq(texture, resolve)) || first.depth.as_ref().is_some_and(|depth| Rc::ptr_eq(texture, depth.texture)) { return Err(GpuError::InvalidDescriptor("graph sequence feedback loop")); }
+                            if Rc::ptr_eq(texture, first.target) || first.resolve.is_some_and(|(resolve, _)| Rc::ptr_eq(texture, resolve)) || first.depth.as_ref().is_some_and(|depth| Rc::ptr_eq(texture, depth.texture)) || first.second_color.iter().chain(&first.additional_colors).any(|color| Rc::ptr_eq(texture,color.texture) || color.resolve.is_some_and(|(resolve,_)| Rc::ptr_eq(texture,resolve))) { return Err(GpuError::InvalidDescriptor("graph sequence feedback loop")); }
                             let mask = if descriptor.mip_count == 32 { u32::MAX }
                                 else { ((1u32 << descriptor.mip_count) - 1) << descriptor.base_mip };
                             if texture.initialized_mips.get() & mask != mask { return Err(GpuError::InvalidDescriptor("sampling uninitialized Metal texture mip range")); }
@@ -1524,6 +1536,19 @@ mod native {
             } else { send!(attachment, c"setStoreAction:", (), usize => STORE); }
             let clear = ClearColor { red: f64::from(first.clear[0]), green: f64::from(first.clear[1]), blue: f64::from(first.clear[2]), alpha: f64::from(first.clear[3]) };
             send!(attachment, c"setClearColor:", (), ClearColor => clear);
+            for (slot,color) in first.second_color.iter().chain(&first.additional_colors).enumerate() {
+                let attachment = color_attachment_at(pass.as_ptr(),slot+1)?;
+                send!(attachment, c"setTexture:", (), Object => color.texture.ptr());
+                send!(attachment, c"setLevel:", (), usize => color.mip as usize);
+                send!(attachment, c"setLoadAction:", (), usize => if preserve_color { 1 } else { LOAD_CLEAR });
+                if let Some((resolve,mip)) = color.resolve {
+                    send!(attachment, c"setResolveTexture:", (), Object => resolve.ptr());
+                    send!(attachment, c"setResolveLevel:", (), usize => mip as usize);
+                    send!(attachment, c"setStoreAction:", (), usize => 2);
+                } else { send!(attachment,c"setStoreAction:", (), usize => STORE); }
+                let clear=ClearColor { red:f64::from(color.clear[0]),green:f64::from(color.clear[1]),blue:f64::from(color.clear[2]),alpha:f64::from(color.clear[3]) };
+                send!(attachment,c"setClearColor:", (), ClearColor => clear);
+            }
             if let Some(depth) = &first.depth {
                 let attachment = object(send!(pass.as_ptr(), c"depthAttachment", Object), "sequence depth attachment")?;
                 send!(attachment.as_ptr(), c"setTexture:", (), Object => depth.texture.ptr());
@@ -1620,6 +1645,10 @@ mod native {
             let completed = self.complete(command, &owners);
             Self::set_initialized(first.target, first.mip, completed.is_ok() && first.resolve.is_none());
             if let Some((resolve, level)) = first.resolve { Self::set_initialized(resolve, level, completed.is_ok()); }
+            for color in first.second_color.iter().chain(&first.additional_colors) {
+                Self::set_initialized(color.texture,color.mip,completed.is_ok() && color.resolve.is_none());
+                if let Some((resolve,mip)) = color.resolve { Self::set_initialized(resolve,mip,completed.is_ok()); }
+            }
             if let Some(depth) = &first.depth { Self::set_initialized(depth.texture, depth.mip, completed.is_ok()); }
             completed
         }

@@ -2077,16 +2077,47 @@ impl PersistentDevice {
             }
         }
         let first_render_pass = first_pipeline.render_pass.as_ref().ok_or(GpuError::InvalidNativeHandle("graph sequence render pass"))?.handle;
-        let cache = self.cached_color_framebuffer(first_pipeline, first, first_render_pass)?;
-        let framebuffer = cache.framebuffer.handle()?;
+        let library = &self.0.library;
+        let extras: Vec<_> = first.second_color.iter().chain(&first.additional_colors).collect();
+        let mut transient_views = Vec::new();
+        let mut extra_transitions = Vec::new();
+        let mut extra_resolve_transitions = Vec::new();
+        let cache = if extras.is_empty() { Some(self.cached_color_framebuffer(first_pipeline, first, first_render_pass)?) } else { None };
+        let framebuffer = if let Some(cache) = &cache { Rc::clone(&cache.framebuffer) } else {
+            transient_views.push(self.create_view(first.target,first.target.descriptor,TextureViewDescriptor { base_mip:first.mip,mip_count:1,aspect:TextureAspect::Color })?);
+            for color in &extras {
+                self.texture_owner(color.texture)?;
+                if preserve_color && color.texture.layouts.get()[color.texture.mip_index(color.mip)?] == UNDEFINED { return Err(GpuError::InvalidDescriptor("cannot preserve uninitialized sequence extra color")); }
+                transient_views.push(self.create_view(color.texture,color.texture.descriptor,TextureViewDescriptor { base_mip:color.mip,mip_count:1,aspect:TextureAspect::Color })?);
+                extra_transitions.push(color.texture.transition(color.mip,COLOR_ATTACHMENT)?);
+            }
+            if let Some(depth) = &first.depth { transient_views.push(self.create_view(depth.texture,depth.texture.descriptor,TextureViewDescriptor { base_mip:depth.mip,mip_count:1,aspect:if uses_stencil { TextureAspect::DepthStencil } else { TextureAspect::Depth } })?); }
+            if let Some((resolve,mip)) = first.resolve { transient_views.push(self.create_view(resolve,resolve.descriptor,TextureViewDescriptor { base_mip:mip,mip_count:1,aspect:TextureAspect::Color })?); }
+            for (resolve,mip) in extras.iter().filter_map(|color| color.resolve) {
+                self.texture_owner(resolve)?;
+                transient_views.push(self.create_view(resolve,resolve.descriptor,TextureViewDescriptor { base_mip:mip,mip_count:1,aspect:TextureAspect::Color })?);
+                extra_resolve_transitions.push(resolve.transition(mip,COLOR_ATTACHMENT)?);
+            }
+            let views = transient_views.iter().map(|view| view.handle()).collect::<Result<Vec<_>,GpuError>>()?;
+            self.own_raw(offscreen::triangle::graph_framebuffer(library,self.0.reference(),first_render_pass,&views,first.extent)?.into_raw())
+        };
+        let framebuffer_handle = framebuffer.handle()?;
+        let extra_clears: Vec<_> = extras.iter().map(|color| color.clear).collect();
         let mut prepared = Vec::with_capacity(draws.len());
         for (pipeline, plan, draw) in draws {
             if !Rc::ptr_eq(&pipeline.context, &self.0) || !Rc::ptr_eq(draw.target, first.target) || draw.mip != first.mip || draw.extent != first.extent
-                || plan.preserve_depth() != preserve_depth || plan.stencil().is_some() != uses_stencil || plan.second_color().is_some() || !plan.additional_colors().is_empty() || plan.samples() != samples
+                || plan.preserve_depth() != preserve_depth || plan.stencil().is_some() != uses_stencil || plan.samples() != samples
                 || plan.is_depth_only() || plan.preserve_color() != preserve_color || !draw.additional.is_empty() || draw.indirect.is_some() {
                 return Err(GpuError::InvalidDescriptor("incompatible graph sequence pass"));
             }
-            let shared_resolve = match (first.resolve, draw.resolve) {
+            let first_colors = first.second_color.iter().chain(&first.additional_colors);
+                let next_colors = draw.second_color.iter().chain(&draw.additional_colors);
+                let same_extra = first_colors.clone().count() == next_colors.clone().count() && first_colors.zip(next_colors).all(|(a,b)| {
+                    Rc::ptr_eq(a.texture,b.texture) && a.mip == b.mip && a.clear.map(f32::to_bits) == b.clear.map(f32::to_bits)
+                        && match (a.resolve,b.resolve) { (None,None) => true, (Some((a,am)),Some((b,bm))) => Rc::ptr_eq(a,b) && am == bm, _ => false }
+                });
+                if !same_extra { return Err(GpuError::InvalidDescriptor("incompatible extra sequence color attachments")); }
+                let shared_resolve = match (first.resolve, draw.resolve) {
                 (None, None) => samples == 1,
                 (Some((first, first_mip)), Some((resolve, level))) => samples > 1 && Rc::ptr_eq(first, resolve) && first_mip == level,
                 _ => false,
@@ -2113,7 +2144,6 @@ impl PersistentDevice {
             let descriptors = self.prepare_graph_descriptors(pipeline, draw, &draw.bindings)?;
             prepared.push((pipe, layout, vertices, index, descriptors));
         }
-        let library = &self.0.library;
         let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
         let color = first.target.transition(first.mip, COLOR_ATTACHMENT)?;
         let resolve_transition = first.resolve.map(|(resolve, level)| resolve.transition(level, COLOR_ATTACHMENT)).transpose()?;
@@ -2141,6 +2171,10 @@ impl PersistentDevice {
         }
         // SAFETY: shared color attachment transitioned once for this entire pass.
         unsafe { barrier(session.command, color.1, COLOR_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (&color.2 as *const ImageBarrier).cast()) };
+        for (_,stage,transition) in extra_transitions.iter().chain(&extra_resolve_transitions) {
+            // SAFETY: matching owned extra color and resolve subresources.
+            unsafe { barrier(session.command,*stage,COLOR_STAGE,0,0,ptr::null(),0,ptr::null(),1,(transition as *const ImageBarrier).cast()) };
+        }
         if let Some((_, stage, transition)) = &resolve_transition {
             // SAFETY: the shared owned resolve image is written at the end of this pass.
             unsafe { barrier(session.command, *stage, COLOR_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (transition as *const ImageBarrier).cast()) };
@@ -2150,13 +2184,13 @@ impl PersistentDevice {
             unsafe { barrier(session.command, *stage, DEPTH_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (transition as *const ImageBarrier).cast()) };
         }
         for (number, ((_, plan, draw), (pipeline, layout, buffers, index, descriptors))) in draws.iter().zip(&prepared).enumerate() {
-            // All admitted render passes have the same sole color format and
+            // All admitted render passes have the same ordered color formats and
             // sample count and optional common depth/resolve formats; render-pass compatibility
             // permits switching the graphics pipeline within the first pass.
             offscreen::triangle::record_graph(library, session.command, offscreen::triangle::GraphDrawCommands {
-                pipeline: *pipeline, render_pass: first_render_pass, framebuffer, layout: *layout,
+                pipeline: *pipeline, render_pass: first_render_pass, framebuffer: framebuffer_handle, layout: *layout,
                 descriptor_set: descriptors.as_ref().map(|d| d.set), extent: draw.extent, clear: draw.clear,
-                depth_clear: draw.depth.as_ref().map(|depth| depth.clear), extra_clears: &[], stencil_clear: draw.depth.as_ref().map_or(0, |depth| depth.stencil_clear), depth_only: false, viewport: draw.viewport, scissor: draw.scissor,
+                depth_clear: draw.depth.as_ref().map(|depth| depth.clear), extra_clears: &extra_clears, stencil_clear: draw.depth.as_ref().map_or(0, |depth| depth.stencil_clear), depth_only: false, viewport: draw.viewport, scissor: draw.scissor,
                 buffers, index: *index, range: draw.range, instances: draw.instances, base_vertex: draw.base_vertex,
                 stencil_reference: draw.stencil_reference, default_stencil_reference: plan.stencil().map(|state| state.references()), blend_constant: Some(draw.blend_constant.unwrap_or(plan.blend_constant())),
                 additional: &[], span_geometry: &[], span_sets: &[], indirect: None, begin_pass: number == 0, end_pass: number + 1 == draws.len(),
@@ -2177,7 +2211,9 @@ impl PersistentDevice {
             std::mem::forget(Rc::clone(first.target));
             if let Some((resolve, _)) = first.resolve { std::mem::forget(Rc::clone(resolve)); }
             if let Some(depth) = &first.depth { std::mem::forget(Rc::clone(depth.texture)); }
-            std::mem::forget(Rc::clone(&cache));
+            if let Some(cache) = &cache { std::mem::forget(Rc::clone(cache)); }
+            std::mem::forget(Rc::clone(&framebuffer));
+            for view in &transient_views { std::mem::forget(Rc::clone(view)); }
             for (pipeline, _, draw) in draws {
                 std::mem::forget(Rc::clone(pipeline));
                 for (buffer, _) in &draw.vertices { std::mem::forget(Rc::clone(buffer)); }
@@ -2200,6 +2236,8 @@ impl PersistentDevice {
         first.target.set_layout(color.0, if completed.is_ok() { final_layout } else { UNKNOWN });
         if let (Some((resolve, _)), Some((index, _, _))) = (first.resolve, &resolve_transition) { resolve.set_layout(*index, if completed.is_ok() { COLOR_ATTACHMENT } else { UNKNOWN }); }
         if let (Some(depth), Some((index, _, _))) = (&first.depth, depth_transition) { depth.texture.set_layout(index, if completed.is_ok() { DEPTH_ATTACHMENT } else { UNKNOWN }); }
+        for (color,(index,_,_)) in extras.iter().zip(&extra_transitions) { color.texture.set_layout(*index,if completed.is_ok() { COLOR_ATTACHMENT } else { UNKNOWN }); }
+        for ((resolve,_),(index,_,_)) in extras.iter().filter_map(|color| color.resolve).zip(&extra_resolve_transitions) { resolve.set_layout(*index,if completed.is_ok() { COLOR_ATTACHMENT } else { UNKNOWN }); }
         for (_, _, _, _, descriptors) in prepared {
             if let Some(descriptors) = descriptors {
                 for sampled in descriptors.sampled { sampled.texture.set_layout(sampled.index, if completed.is_ok() { SHADER_READ } else { UNKNOWN }); }
