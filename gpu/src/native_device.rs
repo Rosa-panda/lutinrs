@@ -126,6 +126,17 @@ impl NativeRenderPipeline {
     pub const fn backend(&self) -> Backend { self.backend }
     pub fn plan(&self) -> &RenderPlan { &self.plan }
 }
+/// Retained ordinary color-filter graph pipeline for repeated image/effect passes.
+#[derive(Clone)]
+pub struct NativeColorFilter{pipeline:NativeRenderPipeline,extent:crate::Extent2d,format:crate::TextureFormat}
+impl NativeColorFilter{
+    pub const fn extent(&self)->crate::Extent2d{self.extent}
+    pub const fn format(&self)->crate::TextureFormat{self.format}
+}
+/// One app-owned regular or shaped color mip used by an ordinary image filter.
+#[derive(Clone,Copy)]
+pub enum ColorFilterMip<'a>{Texture(&'a NativeTexture,u32),Shaped(&'a NativeImage,u32,u32)}
+
 
 /// Reusable native element-compute pipeline, compiled once and owned by its device.
 #[derive(Clone)]
@@ -2025,21 +2036,61 @@ impl NativeDevice {
         self.create_graph_pipeline(crate::render_plan::GraphRenderDescriptor{vertex,fragment:&fragment,vertex_buffers:&[],color:ColorTargetState{format,blend:None,write_mask:15},second_color:None,additional_colors:&[],blend_constant:[0.;4],alpha_to_coverage:false,depth:None,depth_bias:None,stencil:None,samples:1,preserve_color:false,preserve_depth:false,topology:PrimitiveTopology::TriangleList,front_face:FrontFace::CounterClockwise,cull:CullMode::None})
     }
 
-    /// Native clamp-edge separable convolution of an owned sampled 2D mip
-    /// into a distinct owned single-sample color attachment mip. Source and
-    /// destination extent match; no intermediate mip copy or host pixels.
-    /// Format conversion follows ordinary sample and target-write semantics.
-    pub fn filter_color_texture(&self,source:&NativeTexture,source_mip:u32,destination:&NativeTexture,destination_mip:u32,kernel:&ColorFilterKernel)->Result<(),GpuError>{
-        use crate::api::{TextureAspect,TextureViewDescriptor};
-        self.require_backend(source.backend)?;self.require_backend(destination.backend)?;
-        let src=source.descriptor;let dst=destination.descriptor;
-        let extent=src.extent().mip(source_mip)?;
-        if src.format().is_depth()||dst.format().is_depth()||source_mip>=src.mip_levels()||destination_mip>=dst.mip_levels()||src.samples()!=1||dst.samples()!=1||!src.usage().contains(TextureUsage::SAMPLED)||!dst.usage().contains(TextureUsage::RENDER_ATTACHMENT)||same_native_texture(source,destination)&&source_mip==destination_mip||extent!=dst.extent().mip(destination_mip)?||extent.width()>4096||extent.height()>4096{return Err(GpuError::InvalidDescriptor("color filter needs equal bounded source/target extent and distinct color mip resources"));}
+    /// Compile a filter once for repeated ordinary frame/material effect passes.
+    pub fn create_color_filter(&self,format:crate::TextureFormat,extent:crate::Extent2d,kernel:&ColorFilterKernel)->Result<NativeColorFilter,GpuError>{
+        if format.is_depth()||extent.width()>4096||extent.height()>4096{return Err(GpuError::InvalidDescriptor("color filter requires bounded color target extent"));}
         let vertex=Self::depth_reduction_vertex()?;
-        let pipeline=self.color_filter_pipeline(&vertex,dst.format(),extent,kernel)?;
-        let view=self.create_texture_view(source,TextureViewDescriptor{base_mip:source_mip,mip_count:1,aspect:TextureAspect::Color})?;
-        let bindings=[GraphBinding{binding:0,resource:GraphBindingResource::Texture(&view)}];
-        self.draw_graph(&pipeline,destination,destination_mip,DrawRequest{bindings:&bindings,..Self::depth_reduction_request()},[0.;4])
+        let pipeline=self.color_filter_pipeline(&vertex,format,extent,kernel)?;
+        Ok(NativeColorFilter{pipeline,extent,format})
+    }
+
+    /// Native clamp-edge separable convolution between owned regular 2D mips.
+    /// For repeated work prefer retaining the compiled filter and using
+    /// filter_color_mip rather than compiling on each call.
+    pub fn filter_color_texture(&self,source:&NativeTexture,source_mip:u32,destination:&NativeTexture,destination_mip:u32,kernel:&ColorFilterKernel)->Result<(),GpuError>{
+        let filter=self.create_color_filter(destination.descriptor.format(),destination.descriptor.extent().mip(destination_mip)?,kernel)?;
+        self.filter_color_mip(&filter,ColorFilterMip::Texture(source,source_mip),ColorFilterMip::Texture(destination,destination_mip))
+    }
+
+    /// Execute a reusable native graph filter with ordinary or array/cube
+    /// source and destination mip/face selections. Same native subresource
+    /// feedback is forbidden. There is no hidden intermediate image.
+    pub fn filter_color_mip(&self,filter:&NativeColorFilter,source:ColorFilterMip<'_>,destination:ColorFilterMip<'_>)->Result<(),GpuError>{
+        use crate::api::{TextureAspect,TextureViewDescriptor};
+        use crate::image::{ImageAspect,ImageShape,ImageUsage,ImageViewDescriptor,ViewDimension};
+        self.require_backend(filter.pipeline.backend)?;
+        let texture_view;let image_view;
+        let resource=match source{
+            ColorFilterMip::Texture(texture,mip)=>{
+                self.require_backend(texture.backend)?;let d=texture.descriptor;
+                if d.format().is_depth()||mip>=d.mip_levels()||d.samples()!=1||!d.usage().contains(TextureUsage::SAMPLED)||d.extent().mip(mip)?!=filter.extent{return Err(GpuError::InvalidDescriptor("filter source requires matching single-sample sampled color extent"));}
+                texture_view=self.create_texture_view(texture,TextureViewDescriptor{base_mip:mip,mip_count:1,aspect:TextureAspect::Color})?;
+                GraphBindingResource::Texture(&texture_view)
+            }
+            ColorFilterMip::Shaped(image,mip,layer)=>{
+                self.require_backend(image.backend)?;let d=image.descriptor;
+                if d.format().has_depth()||d.format().has_stencil()||!matches!(d.shape(),ImageShape::D2{..}|ImageShape::Cube{..})||d.samples()!=1||!d.usage().contains(ImageUsage::SAMPLED){return Err(GpuError::InvalidDescriptor("filter source requires sampled shaped color layer"));}
+                d.subresource_index(mip,layer)?;let extent=d.extent().mip(mip)?;
+                if extent.width()!=filter.extent.width()||extent.height()!=filter.extent.height(){return Err(GpuError::InvalidDescriptor("filter source extent mismatch"));}
+                image_view=self.create_image_view(image,ImageViewDescriptor{dimension:ViewDimension::D2,aspect:ImageAspect::Color,base_mip:mip,mip_count:1,base_layer:layer,layer_count:1})?;
+                GraphBindingResource::ShapedTexture(&image_view)
+            }
+        };
+        let bindings=[GraphBinding{binding:0,resource}];let request=DrawRequest{bindings:&bindings,..Self::depth_reduction_request()};
+        match destination{
+            ColorFilterMip::Texture(texture,mip)=>{
+                self.require_backend(texture.backend)?;let d=texture.descriptor;
+                if d.format()!=filter.format||mip>=d.mip_levels()||d.samples()!=1||!d.usage().contains(TextureUsage::RENDER_ATTACHMENT)||d.extent().mip(mip)?!=filter.extent{return Err(GpuError::InvalidDescriptor("filter target format/extent/usage mismatch"));}
+                self.draw_graph(&filter.pipeline,texture,mip,request,[0.;4])
+            }
+            ColorFilterMip::Shaped(image,mip,layer)=>{
+                self.require_backend(image.backend)?;let d=image.descriptor;
+                if d.format().color_texture_format()!=Some(filter.format)||!matches!(d.shape(),ImageShape::D2{..}|ImageShape::Cube{..})||d.samples()!=1||!d.usage().contains(ImageUsage::COLOR_ATTACHMENT){return Err(GpuError::InvalidDescriptor("filter target requires matching shaped renderable color layer"));}
+                d.subresource_index(mip,layer)?;let extent=d.extent().mip(mip)?;
+                if extent.width()!=filter.extent.width()||extent.height()!=filter.extent.height(){return Err(GpuError::InvalidDescriptor("filter target extent mismatch"));}
+                self.draw_graph_image_layer(&filter.pipeline,image,mip,layer,request,&[],[0.;4])
+            }
+        }
     }
 
     fn color_reduction_pipeline(&self,vertex:&crate::shader::VertexShader,format:crate::TextureFormat,source:crate::Extent2d,target:crate::Extent2d,reduction:ColorMipReduction)->Result<NativeRenderPipeline,GpuError>{
