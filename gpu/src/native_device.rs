@@ -530,6 +530,14 @@ pub enum TransferCommand<'a> {
 #[derive(Clone, Copy)]
 pub struct BufferWrite<'a> { pub offset: u64, pub bytes: &'a [u8] }
 pub struct BufferRead<'a> { pub offset: u64, pub output: &'a mut [u8] }
+#[derive(Clone,Copy)]
+pub struct ArenaBufferWrite<'a>{pub slice:ArenaBufferSlice,pub offset:u64,pub bytes:&'a [u8]}
+pub struct ArenaBufferRead<'a>{pub slice:ArenaBufferSlice,pub offset:u64,pub output:&'a mut [u8]}
+#[derive(Clone,Copy)]
+pub struct ArenaBufferCopy{pub source:ArenaBufferSlice,pub source_offset:u64,pub destination:ArenaBufferSlice,pub destination_offset:u64,pub size:u64}
+#[derive(Clone,Copy)]
+pub struct ArenaBufferFill{pub slice:ArenaBufferSlice,pub offset:u64,pub size:u64,pub value:u8}
+
 
 /// A bounded rectangle of one single-sample 2D color mip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -808,6 +816,43 @@ impl NativeDevice {
         self.read_buffer(&arena.buffer,slice.offset+offset,bytes)
     }
 
+    fn checked_arena_range(arena:&NativeBufferArena,slice:ArenaBufferSlice,offset:u64,size:u64)->Result<u64,GpuError>{
+        arena.validate_slice(slice)?;
+        if size==0||offset.checked_add(size).is_none_or(|end|end>slice.size){return Err(GpuError::InvalidDescriptor("range outside live arena slice"));}
+        slice.offset.checked_add(offset).ok_or(GpuError::SizeOverflow)
+    }
+
+    /// Validate all token/ranges before the existing native batched upload.
+    pub fn write_arena_slices(&self,arena:&NativeBufferArena,writes:&[ArenaBufferWrite<'_>])->Result<(),GpuError>{
+        if writes.is_empty()||writes.len()>4096{return Err(GpuError::InvalidDescriptor("arena write count limit"));}
+        let regions:Result<Vec<_>,GpuError>=writes.iter().map(|write|Ok(BufferWrite{offset:Self::checked_arena_range(arena,write.slice,write.offset,u64::try_from(write.bytes.len()).map_err(|_|GpuError::SizeOverflow)?)?,bytes:write.bytes})).collect();
+        self.write_buffer_regions(&arena.buffer,&regions?)
+    }
+
+    /// Native batched readback; device-local alignment expansion stays inside
+    /// the arena's four-byte aligned slices.
+    pub fn read_arena_slices(&self,arena:&NativeBufferArena,reads:&mut [ArenaBufferRead<'_>])->Result<(),GpuError>{
+        if reads.is_empty()||reads.len()>4096{return Err(GpuError::InvalidDescriptor("arena read count limit"));}
+        let mut regions=Vec::with_capacity(reads.len());
+        for read in reads.iter_mut(){let offset=Self::checked_arena_range(arena,read.slice,read.offset,u64::try_from(read.output.len()).map_err(|_|GpuError::SizeOverflow)?)?;regions.push(BufferRead{offset,output:&mut *read.output});}
+        self.read_buffer_regions(&arena.buffer,&mut regions)
+    }
+
+    /// Independent native fills within checked live arena spans.
+    pub fn fill_arena_slices(&self,arena:&NativeBufferArena,fills:&[ArenaBufferFill])->Result<(),GpuError>{
+        if fills.is_empty()||fills.len()>4096{return Err(GpuError::InvalidDescriptor("arena fill count limit"));}
+        let regions:Result<Vec<_>,GpuError>=fills.iter().map(|fill|Ok(BufferFillRegion{offset:Self::checked_arena_range(arena,fill.slice,fill.offset,fill.size)?,size:fill.size,value:fill.value})).collect();
+        self.fill_buffer_regions(&arena.buffer,&regions?)
+    }
+
+    /// Independent checked native copies between arena subranges, including
+    /// same-arena copies only when all source/destination ranges are disjoint.
+    pub fn copy_arena_slices(&self,source:&NativeBufferArena,destination:&NativeBufferArena,copies:&[ArenaBufferCopy])->Result<(),GpuError>{
+        if copies.is_empty()||copies.len()>4096{return Err(GpuError::InvalidDescriptor("arena copy count limit"));}
+        let regions:Result<Vec<_>,GpuError>=copies.iter().map(|copy|Ok(BufferCopyRegion{source_offset:Self::checked_arena_range(source,copy.source,copy.source_offset,copy.size)?,destination_offset:Self::checked_arena_range(destination,copy.destination,copy.destination_offset,copy.size)?,size:copy.size})).collect();
+        self.copy_buffer_batch(&source.buffer,&destination.buffer,&regions?)
+    }
+
     fn owns_native_buffer(&self,buffer:&NativeBuffer)->Result<bool,GpuError>{
         if self.backend!=buffer.backend{return Ok(false);}
         #[cfg(any(target_os="macos",target_os="ios"))]
@@ -1073,18 +1118,33 @@ impl NativeDevice {
         let same = Rc::ptr_eq(&source.vulkan, &destination.vulkan);
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         let same = false;
-        if same { return Err(GpuError::InvalidDescriptor("copy batch requires distinct buffers")); }
         let mut destinations = Vec::with_capacity(regions.len());
+        let mut sources = Vec::new();
         for region in regions {
             if !region.source_offset.is_multiple_of(4) || !region.destination_offset.is_multiple_of(4) || !region.size.is_multiple_of(4) {
                 return Err(GpuError::InvalidDescriptor("buffer copy batch alignment"));
             }
             crate::command_state::validate_buffer_copy(source.descriptor, region.source_offset, destination.descriptor,
-                region.destination_offset, region.size, false)?;
+                region.destination_offset, region.size, same)?;
+            if same{
+                // Metal's native same-buffer copy documentation requires a gap
+                // at least as large as the region; keep exact adjacency conservative.
+                if self.backend==Backend::Metal&&region.source_offset.abs_diff(region.destination_offset)<=region.size{return Err(GpuError::InvalidDescriptor("Metal same-buffer batch requires nonadjacent copy spans"));}
+                sources.push((region.source_offset,region.source_offset+region.size));
+            }
             destinations.push((region.destination_offset, region.destination_offset + region.size));
         }
         destinations.sort_unstable();
         if destinations.windows(2).any(|pair| pair[0].1 > pair[1].0) { return Err(GpuError::InvalidDescriptor("overlapping buffer copy destinations")); }
+        if same{
+            // Each source interval must be disjoint from every destination
+            // interval in a same-resource native batch (not just its own).
+            sources.sort_unstable();let mut j=0;
+            for (start,end) in sources{
+                while j<destinations.len()&&destinations[j].1<=start{j+=1;}
+                if j<destinations.len()&&destinations[j].0<end{return Err(GpuError::InvalidDescriptor("same-buffer copy source and destination sets overlap"));}
+            }
+        }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         { self.metal.copy_buffer_batch(&source.metal, &destination.metal, regions) }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]

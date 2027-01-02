@@ -1126,7 +1126,6 @@ impl PersistentDevice {
 
     pub(crate) fn copy_buffer_batch(&self, source: &Rc<PersistentBuffer>, destination: &Rc<PersistentBuffer>,
         regions: &[crate::native_device::BufferCopyRegion]) -> Result<(), GpuError> {
-        if Rc::ptr_eq(source, destination) { return Err(GpuError::InvalidDescriptor("aliased batch buffers")); }
         let mut copies = Vec::with_capacity(regions.len());
         let mut first = u64::MAX;
         let mut last = 0;
@@ -1147,7 +1146,7 @@ impl PersistentDevice {
         let dependency = BufferBarrier { s_type: 44, next: ptr::null(), src_access: 0x1000,
             dst_access: 0x2000 | 0x800 | 0x1000 | 0x1 | 0x2 | 0x4 | 0x8 | 0x20 | 0x40,
             src_family: u32::MAX, dst_family: u32::MAX, buffer: dst, offset: first, size: last - first };
-        // SAFETY: validated disjoint destinations, distinct resources and bounded native copy array.
+        // SAFETY: validated disjoint destinations and for same-resource batches disjoint source/destination interval sets.
         unsafe {
             copy(session.command, src, dst, copies.len() as u32, copies.as_ptr());
             barrier(session.command, 0x1000, 0x10000 | 0x4000, 0, 0, ptr::null(), 1, &dependency, 0, ptr::null());

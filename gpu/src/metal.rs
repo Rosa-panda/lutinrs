@@ -959,8 +959,7 @@ mod native {
         pub(crate) fn copy_buffer_batch(&self, source: &Rc<PersistentResource>, destination: &Rc<PersistentResource>,
             regions: &[crate::native_device::BufferCopyRegion]) -> Result<(), GpuError> {
             self.same(source)?; self.same(destination)?;
-            if Rc::ptr_eq(source, destination) { return Err(GpuError::InvalidDescriptor("aliased batch buffers")); }
-            let _pool = Pool::new()?;
+                let _pool = Pool::new()?;
             let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
             let blit = object(send!(command.as_ptr(), c"blitCommandEncoder", Object), "blitCommandEncoder")?;
             for region in regions {
