@@ -75,6 +75,38 @@ impl Scene{
     pub fn find_path(&self,name:&str)->Option<NodePath>{
         let mut found=None;self.traverse(|node,path|{if found.is_none()&&node.object().name==name{found=Some(path.clone());}});found
     }
+    pub fn find_path_by(&self,mut predicate:impl FnMut(&Node)->bool)->Option<NodePath>{
+        let mut found=None;self.traverse(|node,path|{if found.is_none()&&predicate(node){found=Some(path.clone());}});found
+    }
+    pub fn find_paths_by(&self,mut predicate:impl FnMut(&Node)->bool)->Vec<NodePath>{
+        let mut found=Vec::new();self.traverse(|node,path|{if predicate(node){found.push(path.clone());}});found
+    }
+    /// Visit immediate parent first, then its ancestors; report invalid path.
+    pub fn traverse_ancestors(&self,path:&NodePath,mut visit:impl FnMut(&Node,&NodePath))->Result<(),MathError>{
+        if self.node_at(path).is_none(){return Err(MathError::InvalidParameter);}
+        let mut p=path.clone();while p.0.len()>1{p.0.pop();let node=self.node_at(&p).ok_or(MathError::InvalidParameter)?;visit(node,&p);}Ok(())
+    }
+    pub fn clear_children(&mut self,parent:&NodePath)->Result<Vec<Node>,MathError>{
+        Ok(std::mem::take(self.children_for_edit(parent)?))
+    }
+    pub fn intersects_frustum_at(&self,path:&NodePath,frustum:crate::Frustum,precise:bool)->Result<bool,MathError>{
+        Ok(frustum.intersects_box(self.bounding_box_at(path,precise,false)?))
+    }
+    /// Rotate a node about its world-space origin under an arbitrary affine
+    /// parent. Preserve shear exactly in native manual matrix mode.
+    pub fn rotate_on_world_axis_at(&mut self,path:&NodePath,axis:Vector3,angle:f32)->Result<(),MathError>{
+        let (_,parent)=path.0.split_last().ok_or(MathError::InvalidParameter)?;
+        let parent_matrix=if parent.is_empty(){Matrix4::new()}else{self.world_matrix_at(&NodePath(parent.to_vec()))?};
+        let world=self.world_matrix_at(path)?;let origin=world.transform_point(Vector3::ZERO)?;
+        let rotation=Matrix4::rotation(crate::Quaternion::from_axis_angle(axis,angle)?);
+        let around=Matrix4::translation(origin).multiplied(rotation).multiplied(Matrix4::translation(origin*(-1.0)));
+        let mut local=parent_matrix.inverted()?.multiplied(around.multiplied(world));let e=&mut local.elements;
+        if e.iter().any(|v|!v.is_finite())||e[3].abs()>1e-5||e[7].abs()>1e-5||e[11].abs()>1e-5||(e[15]-1.0).abs()>1e-5{return Err(MathError::InvalidParameter);}
+        e[3]=0.0;e[7]=0.0;e[11]=0.0;e[15]=1.0;
+        let node=self.node_at_mut(path).ok_or(MathError::InvalidParameter)?.object_mut();
+        if let Ok((p,q,s))=local.decompose(){node.position=p;node.rotation=crate::Euler::from_quaternion_order(q,crate::EulerOrder::XYZ);node.scale=s;}
+        node.matrix=local;node.matrix_auto_update=false;Ok(())
+    }
     pub fn local_to_world(&self,path:&NodePath,p:Vector3)->Result<Vector3,MathError>{self.world_matrix_at(path)?.transform_point(p)}
     pub fn world_to_local(&self,path:&NodePath,p:Vector3)->Result<Vector3,MathError>{self.world_matrix_at(path)?.inverted()?.transform_point(p)}
     pub fn world_position(&self,path:&NodePath)->Result<Vector3,MathError>{self.local_to_world(path,Vector3::ZERO)}

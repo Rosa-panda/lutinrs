@@ -681,3 +681,53 @@ impl BufferGeometryData{
         out.validate()?;Ok(out)
     }
 }
+
+impl<T:AttributeScalar> BufferAttribute<T>{
+    /// Copy raw scalar storage from offset zero; no normalized conversion.
+    #[doc(alias="copyArray")]
+    pub fn copy_array(&mut self,values:&[T])->Result<(),AttributeError>{self.set(0,values)}
+}
+impl<T:AttributeScalar> InterleavedBuffer<T>{
+    pub fn set(&mut self,offset:usize,values:&[T])->Result<(),AttributeError>{
+        let end=offset.checked_add(values.len()).filter(|&n|n<=self.array.len()).ok_or(AttributeError::OutOfBounds)?;
+        self.array[offset..end].copy_from_slice(values);Ok(())
+    }
+    pub fn copy_at(&mut self,dst:usize,source:&Self,src:usize)->Result<(),AttributeError>{
+        if self.stride!=source.stride{return Err(AttributeError::CountMismatch);}
+        if dst>=self.count()||src>=source.count(){return Err(AttributeError::OutOfBounds);}
+        let a=dst*self.stride;let b=src*self.stride;
+        self.array[a..a+self.stride].copy_from_slice(&source.array[b..b+self.stride]);Ok(())
+    }
+}
+impl InterleavedBufferAttribute{
+    fn write_prefix<T:AttributeScalar>(&self,b:&mut InterleavedBuffer<T>,item:usize,values:&[f64])->Result<(),AttributeError>{
+        if values.len()>self.item_size||values.is_empty(){return Err(AttributeError::InvalidLayout);}
+        let offset=self.component_offset(b,item,0)?;
+        let encoded=values.iter().map(|&v|T::encode(v,self.normalized)).collect::<Result<Vec<_>,_>>()?;
+        b.array[offset..offset+encoded.len()].copy_from_slice(&encoded);Ok(())
+    }
+    pub fn set_xy<T:AttributeScalar>(&self,b:&mut InterleavedBuffer<T>,i:usize,x:f64,y:f64)->Result<(),AttributeError>{self.write_prefix(b,i,&[x,y])}
+    pub fn set_xyz<T:AttributeScalar>(&self,b:&mut InterleavedBuffer<T>,i:usize,x:f64,y:f64,z:f64)->Result<(),AttributeError>{self.write_prefix(b,i,&[x,y,z])}
+    pub fn set_xyzw<T:AttributeScalar>(&self,b:&mut InterleavedBuffer<T>,i:usize,x:f64,y:f64,z:f64,w:f64)->Result<(),AttributeError>{self.write_prefix(b,i,&[x,y,z,w])}
+}
+impl BufferGeometryData{
+    pub fn get_index(&self)->Option<&[u32]>{self.index.as_deref()}
+    #[doc(alias="setFromPoints")]
+    pub fn set_from_points(&mut self,points:&[Vector3])->Result<&mut Self,AttributeError>{
+        let len=points.len().checked_mul(3).filter(|&n|n<=MAX_SCALARS).ok_or(AttributeError::Limit)?;
+        if points.iter().any(|v|!v.is_finite()){return Err(AttributeError::InvalidValue);}
+        let mut values=Vec::with_capacity(len);for p in points{values.extend_from_slice(&p.to_array());}
+        let mut next=self.clone();next.set_attribute("position",BufferAttribute::new(values,3,false)?)?;next.validate()?;
+        *self=next;Ok(self)
+    }
+    #[doc(alias="applyQuaternion")]
+    pub fn apply_quaternion(&mut self,q:crate::Quaternion)->Result<&mut Self,AttributeError>{self.rotate_quaternion(q)}
+    pub fn rotate_quaternion(&mut self,q:crate::Quaternion)->Result<&mut Self,AttributeError>{
+        if !q.to_array().iter().all(|v|v.is_finite())||q.dot(q)<=0.0{return Err(AttributeError::InvalidValue);}
+        self.apply_matrix4(crate::Matrix4::rotation(q.normalized()))
+    }
+    pub fn look_at(&mut self,target:Vector3)->Result<&mut Self,AttributeError>{
+        let mut object=crate::Object3D::new();object.look_at(target).map_err(|_|AttributeError::InvalidValue)?;
+        let matrix=object.local_matrix().map_err(|_|AttributeError::InvalidValue)?;self.apply_matrix4(matrix)
+    }
+}

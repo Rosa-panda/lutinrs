@@ -58,6 +58,28 @@ impl Object3D {
 
 impl Object3D{
     pub fn quaternion(&self)->Quaternion{Quaternion::from_euler(self.rotation)}
+    #[doc(alias="applyQuaternion")]
+    pub fn apply_quaternion(&mut self,q:Quaternion)->Result<&mut Self,MathError>{
+        let next=q.multiplied(self.quaternion());self.set_rotation_from_quaternion(next)
+    }
+    #[doc(alias="setRotationFromEuler")]
+    pub fn set_rotation_from_euler(&mut self,euler:Euler)->Result<&mut Self,MathError>{
+        if !self.matrix_auto_update{return Err(MathError::UnsupportedFeature("manual matrix rotation"));}
+        if !euler.is_finite(){return Err(MathError::NonFinite);}self.rotation=euler;Ok(self)
+    }
+    pub fn set_rotation_from_ordered_euler(&mut self,euler:crate::OrderedEuler)->Result<&mut Self,MathError>{
+        self.set_rotation_from_quaternion(euler.quaternion()?)
+    }
+    #[doc(alias="setRotationFromMatrix")]
+    pub fn set_rotation_from_matrix(&mut self,matrix:Matrix4)->Result<&mut Self,MathError>{
+        let (_,q,_)=matrix.decompose()?;self.set_rotation_from_quaternion(q)
+    }
+    /// Parentless object world axis. For a nested object use Scene's
+    /// rotate_on_world_axis_at, which accounts for the actual affine parent.
+    #[doc(alias="rotateOnWorldAxis")]
+    pub fn rotate_on_world_axis(&mut self,axis:Vector3,angle:f32)->Result<&mut Self,MathError>{
+        self.rotate_on_parent_axis(axis,angle)
+    }
     pub fn set_rotation_from_quaternion(&mut self,q:Quaternion)->Result<&mut Self,MathError>{
         if !self.matrix_auto_update{return Err(MathError::UnsupportedFeature("manual matrix rotation"));}
         if !q.to_array().into_iter().all(f32::is_finite)||q.dot(q)<=0.0{return Err(MathError::InvalidParameter);}
@@ -290,6 +312,13 @@ impl InstancedMesh {
         }
         Ok(Some(out))
     }
+    /// Conservative bound of all transformed instance vertices.
+    pub fn compute_bounding_sphere(&self)->Result<Option<crate::Sphere>,MathError>{
+        let Some(bounds)=self.compute_bounding_box()? else{return Ok(None);};
+        let c=bounds.center();let r=bounds.size().length()*0.5;
+        if !c.is_finite()||!r.is_finite(){return Err(MathError::NonFinite);}
+        Ok(Some(crate::Sphere::new(c,r)))
+    }
     /// Edit local TRS directly instead of supplying a JavaScript Matrix4.
     pub fn instance_mut(&mut self, index: usize) -> Option<&mut Object3D> {
         self.instances.get_mut(index)
@@ -333,6 +362,8 @@ impl Group {
     pub fn new() -> Self {
         Self::default()
     }
+    pub fn remove(&mut self,index:usize)->Option<Node>{if index<self.children.len(){Some(self.children.remove(index))}else{None}}
+    pub fn clear(&mut self)->Vec<Node>{std::mem::take(&mut self.children)}
     /// Takes ownership; returns an editable reference rather than a shared mutable handle.
     pub fn add(&mut self, node: impl Into<Node>) -> &mut Node {
         self.children.push(node.into());

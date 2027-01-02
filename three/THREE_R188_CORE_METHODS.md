@@ -329,10 +329,10 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | clone | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
 | copy | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
 | dispose | Native ownership/Drop, GPU resource disposal later renderer stage |
-| static get DEFAULT_MATRIX_AUTO_UPDATE | Pending exact equivalent or additional source review |
-| static set DEFAULT_MATRIX_AUTO_UPDATE | Pending exact equivalent or additional source review |
-| static get DEFAULT_MATRIX_WORLD_AUTO_UPDATE | Pending exact equivalent or additional source review |
-| static set DEFAULT_MATRIX_WORLD_AUTO_UPDATE | Pending exact equivalent or additional source review |
+| static get DEFAULT_MATRIX_AUTO_UPDATE | Explicit native per-object matrix_auto_update / on-demand scene world matrices, no process-global mutable defaults |
+| static set DEFAULT_MATRIX_AUTO_UPDATE | Explicit native per-object matrix_auto_update / on-demand scene world matrices, no process-global mutable defaults |
+| static get DEFAULT_MATRIX_WORLD_AUTO_UPDATE | Explicit native per-object matrix_auto_update / on-demand scene world matrices, no process-global mutable defaults |
+| static set DEFAULT_MATRIX_WORLD_AUTO_UPDATE | Explicit native per-object matrix_auto_update / on-demand scene world matrices, no process-global mutable defaults |
 
 ## Raycaster
 
@@ -354,8 +354,8 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | JS direct method | Rust state / follow-up |
 | --- | --- |
 | constructor | `new` — partial |
-| connect | Host document visibility adapter; native Timer has explicit pause/resume |
-| disconnect | Host document visibility adapter; native Timer has explicit pause/resume |
+| connect | Host document visibility adapter; native Timer has explicit set_visible / reset |
+| disconnect | Host document visibility adapter; native Timer has explicit set_visible / reset |
 | getDelta | `get_delta` — partial, compare signature and semantics |
 | getElapsed | `get_elapsed` — partial, compare signature and semantics |
 | getTimescale | `get_timescale` — partial, compare signature and semantics |
@@ -544,7 +544,7 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | --- | --- |
 | constructor | `new` — partial |
 | push | Internal MultiDrawRenderList helper in upstream file, not public BatchedMesh API; GPU stage |
-| reset | `reset` — partial; explicit native ownership / signature differences |
+| reset | Internal MultiDrawRenderList reset, not a public BatchedMesh method; GPU stage |
 | get maxInstanceCount | Rust field/typed method where available; property behavior pending review |
 | get instanceCount | Rust field/typed method where available; property behavior pending review |
 | get unusedVertexCount | Rust field/typed method where available; property behavior pending review |
@@ -565,7 +565,7 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | setGeometryAt | `set_geometry_at` — partial; explicit native ownership / signature differences |
 | deleteGeometry | `delete_geometry` — partial, compare signature and semantics |
 | deleteInstance | `delete_instance` — partial, compare signature and semantics |
-| optimize | `optimize_slots (no GPU packing)` — partial; explicit native ownership / signature differences |
+| optimize | `optimize` (trims empty native slot tails; no GPU packing) — partial; explicit native ownership / signature differences |
 | getBoundingBoxAt | `get_bounding_box_at` — partial; explicit native ownership / signature differences |
 | getBoundingSphereAt | `get_bounding_sphere_at` — partial; explicit native ownership / signature differences |
 | setMatrixAt | `set_matrix_at` — partial, compare signature and semantics |
@@ -634,7 +634,7 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | addLevel | `add_level` — partial, compare signature and semantics |
 | removeLevel | `remove_level` — partial; explicit native ownership / signature differences |
 | getCurrentLevel | `get_current_level` — partial; explicit native ownership / signature differences |
-| getTransitionProgress | Pending exact equivalent or additional source review |
+| getTransitionProgress | `get_transition_progress / selected_pair` — CPU authoring weights; real-time blend pending; studio rejects transition mode |
 | getObjectForDistance | `get_object_for_distance` — partial, compare signature and semantics |
 | raycast | `Raycaster scene query` — partial; explicit native ownership / signature differences |
 | update | `update` — partial, compare signature and semantics |

@@ -29,15 +29,15 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## CPU preview
 
-`lutinrs_three::inspect_studio` — [src/studio.rs](src/studio.rs#L1684)  
-`lutinrs_three::render_camera` — [src/studio.rs](src/studio.rs#L1793)  
-`lutinrs_three::render_four_views` — [src/studio.rs](src/studio.rs#L1610)  
-`lutinrs_three::render_four_views_with_settings` — [src/studio.rs](src/studio.rs#L1619)  
-`lutinrs_three::render_studio` — [src/studio.rs](src/studio.rs#L1230)  
-`lutinrs_three::render_studio_with_settings` — [src/studio.rs](src/studio.rs#L1239)  
+`lutinrs_three::inspect_studio` — [src/studio.rs](src/studio.rs#L1685)  
+`lutinrs_three::render_camera` — [src/studio.rs](src/studio.rs#L1794)  
+`lutinrs_three::render_four_views` — [src/studio.rs](src/studio.rs#L1611)  
+`lutinrs_three::render_four_views_with_settings` — [src/studio.rs](src/studio.rs#L1620)  
+`lutinrs_three::render_studio` — [src/studio.rs](src/studio.rs#L1231)  
+`lutinrs_three::render_studio_with_settings` — [src/studio.rs](src/studio.rs#L1240)  
 `lutinrs_three::StudioError` — [src/studio.rs](src/studio.rs#L12)  
 `lutinrs_three::StudioImage` — [src/studio.rs](src/studio.rs#L61)  
-`lutinrs_three::StudioReport` — [src/studio.rs](src/studio.rs#L1678)  
+`lutinrs_three::StudioReport` — [src/studio.rs](src/studio.rs#L1679)  
 `lutinrs_three::StudioSettings` — [src/studio.rs](src/studio.rs#L46)  
 `lutinrs_three::StudioView` — [src/studio.rs](src/studio.rs#L34)
 
@@ -260,17 +260,17 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## owned scene hierarchy
 
-`lutinrs_three::AmbientOcclusion` — [src/scene.rs](src/scene.rs#L490)  
+`lutinrs_three::AmbientOcclusion` — [src/scene.rs](src/scene.rs#L521)  
 `lutinrs_three::ArenaError` — [src/arena.rs](src/arena.rs#L13)  
-`lutinrs_three::Group` — [src/scene.rs](src/scene.rs#L328)  
-`lutinrs_three::InstancedMesh` — [src/scene.rs](src/scene.rs#L210)  
-`lutinrs_three::Mesh` — [src/scene.rs](src/scene.rs#L161)  
-`lutinrs_three::MeshPhysicalMaterial` — [src/scene.rs](src/scene.rs#L96)  
-`lutinrs_three::MeshStandardMaterial` — [src/scene.rs](src/scene.rs#L112)  
-`lutinrs_three::Node` — [src/scene.rs](src/scene.rs#L355)  
+`lutinrs_three::Group` — [src/scene.rs](src/scene.rs#L357)  
+`lutinrs_three::InstancedMesh` — [src/scene.rs](src/scene.rs#L232)  
+`lutinrs_three::Mesh` — [src/scene.rs](src/scene.rs#L183)  
+`lutinrs_three::MeshPhysicalMaterial` — [src/scene.rs](src/scene.rs#L118)  
+`lutinrs_three::MeshStandardMaterial` — [src/scene.rs](src/scene.rs#L134)  
+`lutinrs_three::Node` — [src/scene.rs](src/scene.rs#L386)  
 `lutinrs_three::NodeId` — [src/arena.rs](src/arena.rs#L10)  
 `lutinrs_three::Object3D` — [src/scene.rs](src/scene.rs#L6)  
-`lutinrs_three::Scene` — [src/scene.rs](src/scene.rs#L457)  
+`lutinrs_three::Scene` — [src/scene.rs](src/scene.rs#L488)  
 `lutinrs_three::SceneArena` — [src/arena.rs](src/arena.rs#L22)
 
 ## planar geometry and extrusion
@@ -305,12 +305,12 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## scene and raycasting
 
-`lutinrs_three::Intersection` — [src/core.rs](src/core.rs#L122)  
+`lutinrs_three::Intersection` — [src/core.rs](src/core.rs#L154)  
 `lutinrs_three::Layers` — [src/core.rs](src/core.rs#L6)  
 `lutinrs_three::NodePath` — [src/core.rs](src/core.rs#L23)  
-`lutinrs_three::RayCameraFrame` — [src/core.rs](src/core.rs#L136)  
-`lutinrs_three::Raycaster` — [src/core.rs](src/core.rs#L138)  
-`lutinrs_three::RaycastError` — [src/core.rs](src/core.rs#L128)
+`lutinrs_three::RayCameraFrame` — [src/core.rs](src/core.rs#L168)  
+`lutinrs_three::Raycaster` — [src/core.rs](src/core.rs#L170)  
+`lutinrs_three::RaycastError` — [src/core.rs](src/core.rs#L160)
 
 ## scene fog
 
@@ -320,11 +320,11 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## scene objects
 
-`lutinrs_three::TypedInstancedMesh` — [src/objects.rs](src/objects.rs#L423)  
-`lutinrs_three::AdditionalObject` — [src/objects.rs](src/objects.rs#L239)  
-`lutinrs_three::BatchedMesh` — [src/objects.rs](src/objects.rs#L136)  
-`lutinrs_three::BatchInstance` — [src/objects.rs](src/objects.rs#L134)  
-`lutinrs_three::ClippingGroup` — [src/objects.rs](src/objects.rs#L227)  
+`lutinrs_three::TypedInstancedMesh` — [src/objects.rs](src/objects.rs#L490)  
+`lutinrs_three::AdditionalObject` — [src/objects.rs](src/objects.rs#L306)  
+`lutinrs_three::BatchedMesh` — [src/objects.rs](src/objects.rs#L166)  
+`lutinrs_three::BatchInstance` — [src/objects.rs](src/objects.rs#L164)  
+`lutinrs_three::ClippingGroup` — [src/objects.rs](src/objects.rs#L294)  
 `lutinrs_three::Line` — [src/objects.rs](src/objects.rs)  
 `lutinrs_three::LineLoop` — [src/objects.rs](src/objects.rs)  
 `lutinrs_three::LineObject` — [src/objects.rs](src/objects.rs#L14)  
@@ -332,13 +332,13 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 `lutinrs_three::Lod` — [src/objects.rs](src/objects.rs#L105)  
 `lutinrs_three::LOD` — [src/objects.rs](src/objects.rs#L107)  
 `lutinrs_three::LodLevel` — [src/objects.rs](src/objects.rs#L103)  
-`lutinrs_three::MeshPrimitive` — [src/objects.rs](src/objects.rs#L249)  
-`lutinrs_three::MultiMesh` — [src/objects.rs](src/objects.rs#L252)  
+`lutinrs_three::MeshPrimitive` — [src/objects.rs](src/objects.rs#L316)  
+`lutinrs_three::MultiMesh` — [src/objects.rs](src/objects.rs#L319)  
 `lutinrs_three::ObjectError` — [src/objects.rs](src/objects.rs#L7)  
 `lutinrs_three::Points` — [src/objects.rs](src/objects.rs#L68)  
 `lutinrs_three::PointsGeometry` — [src/objects.rs](src/objects.rs#L58)  
 `lutinrs_three::Sprite` — [src/objects.rs](src/objects.rs#L78)  
-`lutinrs_three::TypedMesh` — [src/objects.rs](src/objects.rs#L326)
+`lutinrs_three::TypedMesh` — [src/objects.rs](src/objects.rs#L393)
 
 ## static glTF export
 

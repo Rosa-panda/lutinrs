@@ -533,6 +533,7 @@ fn collect(
             }},
             crate::AdditionalObject::MultiMesh(m)=>{if m.layers.test(camera_layers){for p in &m.primitives{collect_mesh(&p.geometry,override_material.unwrap_or(&p.material),world,triangles,m.cast_shadow,m.receive_shadow)?;}}},
             crate::AdditionalObject::Lod(lod) => {
+                if lod.transition{return Err(StudioError::UnsupportedFeature("LOD transition blending"));}
                 // Auto-fit studio has no fixed world camera distance; use the
                 // selected authored level. Explicit camera renderer will update LOD.
                 if let Some(child)=lod_level(lod,world,eye){collect(child,world,depth+1,triangles,override_material,extras,camera_layers,eye)?;}
@@ -655,7 +656,7 @@ fn collect_lights(scene: &Scene,camera_layers:crate::Layers,eye:Option<Vector3>)
                 });
             }
             Node::Additional(extra) => match extra.as_ref(){
-                crate::AdditionalObject::Lod(lod)=>{if let Some(child)=lod_level(lod,world,eye){visit(child,world,depth+1,out,camera_layers,eye)?;}}
+                crate::AdditionalObject::Lod(lod)=>{if lod.transition{return Err(StudioError::UnsupportedFeature("LOD transition blending"));}if let Some(child)=lod_level(lod,world,eye){visit(child,world,depth+1,out,camera_layers,eye)?;}}
                 crate::AdditionalObject::Clipping(group)=>{for child in &group.children{visit(child,world,depth+1,out,camera_layers,eye)?;}}
                 _=>{}
             },
@@ -1744,7 +1745,7 @@ pub fn inspect_studio(scene: &Scene) -> Result<StudioReport, StudioError> {
             Node::Additional(extra)=>match extra.as_ref(){
                 crate::AdditionalObject::TypedMesh(m)=>{let group=m.to_group().map_err(|_|StudioError::UnsupportedFeature("typed mesh legacy topology"))?;for child in &group.children{visit(child,world,depth+1,out)?;}}
                 crate::AdditionalObject::MultiMesh(m)=>{for p in &m.primitives{mesh(&p.geometry,p.geometry.topology_report()?,world,out)?;}}
-                crate::AdditionalObject::Lod(lod)=>{if let Some(child)=lod.selected(){visit(child,world,depth+1,out)?;}}
+                crate::AdditionalObject::Lod(lod)=>{if lod.transition{return Err(StudioError::UnsupportedFeature("LOD transition blending"));}if let Some(child)=lod.selected(){visit(child,world,depth+1,out)?;}}
                 crate::AdditionalObject::Clipping(g)=>{for child in &g.children{visit(child,world,depth+1,out)?;}}
                 crate::AdditionalObject::Batched(batch)=>{
                     for instance in batch.instances.iter().flatten(){

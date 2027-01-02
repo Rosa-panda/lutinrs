@@ -83,6 +83,17 @@ pub enum UniformUsage{#[default] Static,Dynamic,Stream}
 pub struct UniformsGroup{pub name:String,pub usage:UniformUsage,pub uniforms:Vec<Uniform>,pub version:u64}
 impl UniformsGroup{
     pub fn new()->Self{Self::default()}
+    pub fn set_name(&mut self,name:impl Into<String>)->Result<&mut Self,RuntimeError>{
+        let name=name.into();if name.len()>4096{return Err(RuntimeError::Limit);}
+        let next=self.version.checked_add(1).ok_or(RuntimeError::Limit)?;self.name=name;self.version=next;Ok(self)
+    }
+    pub fn set_usage(&mut self,usage:UniformUsage)->Result<&mut Self,RuntimeError>{
+        let next=self.version.checked_add(1).ok_or(RuntimeError::Limit)?;self.usage=usage;self.version=next;Ok(self)
+    }
+    pub fn clear(&mut self)->Result<Vec<Uniform>,RuntimeError>{
+        let next=self.version.checked_add(1).ok_or(RuntimeError::Limit)?;let old=std::mem::take(&mut self.uniforms);self.version=next;Ok(old)
+    }
+
     pub fn add(&mut self,uniform:Uniform)->Result<&mut Self,RuntimeError>{
         if self.uniforms.len()>=4096{return Err(RuntimeError::Limit);}
         let next=self.version.checked_add(1).ok_or(RuntimeError::Limit)?;self.uniforms.push(uniform);self.version=next;Ok(self)

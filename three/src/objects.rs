@@ -102,29 +102,59 @@ impl From<Sprite> for Node{fn from(v:Sprite)->Node{Node::Additional(Box::new(Add
 #[derive(Clone,Copy,Debug,PartialEq)]
 pub struct LodLevel{pub distance:f32,pub hysteresis:f32}
 #[derive(Clone,Debug,PartialEq)]
-pub struct Lod{pub object:Object3D,pub levels:Vec<LodLevel>,pub children:Vec<Node>,pub current_level:usize,pub auto_update:bool}
+pub struct Lod{pub object:Object3D,pub levels:Vec<LodLevel>,pub children:Vec<Node>,pub current_level:usize,pub auto_update:bool,pub transition:bool,pub transition_progress:f32}
 #[allow(clippy::upper_case_acronyms)]
 pub type LOD=Lod;
-impl Default for Lod{fn default()->Self{Self{object:Object3D::new(),levels:Vec::new(),children:Vec::new(),current_level:0,auto_update:true}}}
+impl Default for Lod{fn default()->Self{Self{object:Object3D::new(),levels:Vec::new(),children:Vec::new(),current_level:0,auto_update:true,transition:false,transition_progress:0.0}}}
 impl Lod{
     pub fn new()->Self{Self::default()}
     pub fn add_level(&mut self,node:impl Into<Node>,distance:f32,hysteresis:f32)->Result<&mut Self,ObjectError>{
         if !distance.is_finite()||distance<0.0||!(0.0..=1.0).contains(&hysteresis)||self.levels.len()>=4096{return Err(ObjectError::InvalidParameter);}
         let i=self.levels.partition_point(|l|l.distance<=distance);
-        self.levels.insert(i,LodLevel{distance,hysteresis});self.children.insert(i,node.into());Ok(self)
+        let had_levels=!self.levels.is_empty();self.levels.insert(i,LodLevel{distance,hysteresis});self.children.insert(i,node.into());
+        if had_levels&&i<=self.current_level{self.current_level=self.current_level.saturating_add(1);}self.transition_progress=0.0;Ok(self)
     }
+    pub fn remove_level(&mut self,distance:f32)->Option<Node>{
+        if !distance.is_finite()||distance<0.0||self.children.len()!=self.levels.len(){return None;}
+        let index=self.levels.iter().position(|l|l.distance==distance)?;
+        self.levels.remove(index);let child=self.children.remove(index);
+        if index<self.current_level{self.current_level-=1;}self.current_level=self.current_level.min(self.levels.len().saturating_sub(1));self.transition_progress=0.0;Some(child)
+    }
+    pub fn get_current_level(&self)->usize{self.current_level}
     pub fn get_object_for_distance(&self,distance:f32)->Option<&Node>{
-        let i=self.levels.partition_point(|l|distance>=l.distance).saturating_sub(1);
-        self.children.get(i)
+        if !distance.is_finite()||distance<0.0||self.levels.len()!=self.children.len(){return None;}
+        let current=self.current_level.min(self.levels.len().saturating_sub(1));
+        let mut selected=0;
+        for(i,l)in self.levels.iter().enumerate().skip(1){
+            let threshold=if !self.transition&&i<=current{l.distance*(1.0-l.hysteresis)}else{l.distance};
+            if distance>=threshold{selected=i;}else{break;}
+        }self.children.get(selected)
     }
     pub fn update(&mut self,distance:f32)->Result<usize,ObjectError>{
-        if !distance.is_finite()||distance<0.0||self.levels.len()!=self.children.len()||self.levels.is_empty(){return Err(ObjectError::InvalidParameter);}
+        if !distance.is_finite()||distance<0.0||self.levels.len()!=self.children.len()||self.levels.is_empty()||
+            self.levels.iter().any(|l|!l.distance.is_finite()||l.distance<0.0||!(0.0..=1.0).contains(&l.hysteresis))||
+            self.levels.windows(2).any(|l|l[0].distance>l[1].distance){return Err(ObjectError::InvalidParameter);}
         let current=self.current_level.min(self.levels.len()-1);
         let mut selected=0;
-        for (i,l) in self.levels.iter().enumerate().skip(1){let threshold=if i<=current{l.distance*(1.0-l.hysteresis)}else{l.distance};if distance>=threshold{selected=i;}else{break;}}
-        self.current_level=selected;Ok(selected)
+        for (i,l) in self.levels.iter().enumerate().skip(1){let threshold=if !self.transition&&i<=current{l.distance*(1.0-l.hysteresis)}else{l.distance};if distance>=threshold{selected=i;}else{break;}}
+        self.current_level=selected;self.transition_progress=0.0;
+        if self.transition{if let Some(next)=self.levels.get(selected+1){
+            let end=next.distance;let start=end*(1.0-next.hysteresis);
+            if end>start&&distance>start{self.transition_progress=((distance-start)/(end-start)).clamp(0.0,1.0);}
+        }}
+        Ok(selected)
     }
     pub fn selected(&self)->Option<&Node>{self.children.get(self.current_level)}
+    /// Crossfade authoring weight. Rendering this second level requires a
+    /// renderer with LOD transition support; CPU preview rejects that mode.
+    #[doc(alias="getTransitionProgress")]
+    pub fn get_transition_progress(&self)->f32{self.transition_progress}
+    pub fn selected_pair(&self)->Option<(&Node,Option<&Node>,f32)>{
+        let current=self.selected()?;
+        let weight=if self.transition{self.transition_progress.clamp(0.0,1.0)}else{0.0};
+        let next=if weight>0.0{self.children.get(self.current_level+1)}else{None};
+        Some((current,next,if next.is_some(){weight}else{0.0}))
+    }
 }
 impl Deref for Lod{type Target=Object3D;fn deref(&self)->&Object3D{&self.object}}
 impl DerefMut for Lod{fn deref_mut(&mut self)->&mut Object3D{&mut self.object}}
@@ -209,6 +239,43 @@ impl BatchedMesh{
     }
     pub fn delete_instance(&mut self,id:usize)->Result<(),ObjectError>{let v=self.instances.get_mut(id).ok_or(ObjectError::InvalidReference)?;if v.take().is_none(){return Err(ObjectError::InvalidReference);}Ok(())}
     pub fn delete_geometry(&mut self,id:usize)->Result<(),ObjectError>{if self.instances.iter().flatten().any(|i|i.geometry_id==id){return Err(ObjectError::InvalidParameter);}let v=self.geometries.get_mut(id).ok_or(ObjectError::InvalidReference)?;if v.take().is_none(){return Err(ObjectError::InvalidReference);}Ok(())}
+    pub fn validate_instance_id(&self,id:usize)->Result<(),ObjectError>{
+        let instance=self.instances.get(id).and_then(Option::as_ref).ok_or(ObjectError::InvalidReference)?;
+        self.validate_geometry_id(instance.geometry_id)
+    }
+    pub fn validate_geometry_id(&self,id:usize)->Result<(),ObjectError>{
+        self.geometries.get(id).and_then(Option::as_ref).map(|_|()).ok_or(ObjectError::InvalidReference)
+    }
+    pub fn get_bounding_box_at(&self,geometry_id:usize)->Result<crate::Box3,ObjectError>{
+        let g=self.geometries.get(geometry_id).and_then(Option::as_ref).ok_or(ObjectError::InvalidReference)?;
+        let b=g.compute_bounding_box().ok_or(ObjectError::InvalidParameter)?;Ok(crate::Box3::new(b.min,b.max))
+    }
+    pub fn get_bounding_sphere_at(&self,geometry_id:usize)->Result<crate::Sphere,ObjectError>{
+        let b=self.get_bounding_box_at(geometry_id)?;let r=b.size().length()*0.5;if !r.is_finite(){return Err(ObjectError::InvalidParameter);}Ok(crate::Sphere::new(b.center(),r))
+    }
+    pub fn compute_bounding_sphere(&self)->Result<Option<crate::Sphere>,ObjectError>{
+        let Some(b)=self.compute_bounding_box()? else{return Ok(None);};let r=b.size().length()*0.5;
+        if !r.is_finite(){return Err(ObjectError::InvalidParameter);}Ok(Some(crate::Sphere::new(b.center(),r)))
+    }
+    /// Resize native slot capacity without renumbering or dropping live IDs.
+    pub fn set_instance_count(&mut self,max_instances:usize)->Result<(),ObjectError>{
+        if max_instances==0||max_instances>100_000{return Err(ObjectError::TooLarge);}
+        if self.instances.get(max_instances..).is_some_and(|slots|slots.iter().any(Option::is_some)){return Err(ObjectError::InvalidParameter);}
+        self.instances.truncate(max_instances);self.max_instances=max_instances;Ok(())
+    }
+    pub fn set_geometry_size(&mut self,max_vertices:usize,max_indices:usize)->Result<(),ObjectError>{
+        if max_vertices==0||max_vertices>4_000_000||max_indices==0||max_indices>12_000_000{return Err(ObjectError::TooLarge);}
+        let used_vertices=self.geometries.iter().flatten().try_fold(0usize,|n,g|n.checked_add(g.positions.len())).ok_or(ObjectError::TooLarge)?;
+        let used_indices=self.geometries.iter().flatten().try_fold(0usize,|n,g|n.checked_add(g.indices.len())).ok_or(ObjectError::TooLarge)?;
+        if used_vertices>max_vertices||used_indices>max_indices{return Err(ObjectError::TooLarge);}
+        self.max_vertices=max_vertices;self.max_indices=max_indices;Ok(())
+    }
+    /// Trim only empty tail slots, retaining stable live IDs.
+    pub fn optimize(&mut self){
+        while self.instances.last().is_some_and(Option::is_none){self.instances.pop();}
+        while self.geometries.last().is_some_and(Option::is_none){self.geometries.pop();}
+    }
+    pub fn clear(&mut self){self.instances.clear();self.geometries.clear();}
     /// Explicit expansion for legacy consumers; the core batch itself retains
     /// shared geometry. Budget expanded geometry before cloning any data.
     pub fn to_group(&self)->Result<Group,ObjectError>{
