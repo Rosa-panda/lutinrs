@@ -1010,6 +1010,14 @@ impl NativeDevice {
 
     pub const fn backend(&self) -> Backend { self.backend }
 
+    fn check_host_borrow_allowed(&self)->Result<(),GpuError>{
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        {self.vulkan.check_host_borrow_allowed()}
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        {self.metal.check_host_borrow_allowed()}
+        #[cfg(not(any(target_os="android",target_os="linux",target_os="windows",target_os="macos",target_os="ios")))]
+        {Err(GpuError::NotImplemented(self.backend))}
+    }
     fn check_native_active(&self)->Result<(),GpuError>{
         #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
         {self.vulkan.check_active()}
@@ -1263,6 +1271,42 @@ impl NativeDevice {
         {self.metal.with_host_buffer_bytes_mut(&buffer.metal,offset,length,callback)}
         #[cfg(not(any(target_os="android",target_os="linux",target_os="windows",target_os="macos",target_os="ios")))]
         {let _=callback;Err(GpuError::NotImplemented(self.backend))}
+    }
+
+    /// Fill a zero-initialized pooled transfer buffer directly, then native
+    /// copy into an ordinary owned destination. No intermediate CPU Vec or
+    /// write-buffer copy; callback completes before GPU submission.
+    pub fn upload_buffer_from_staged_bytes<R,F>(&self,pool:&mut NativeBufferPool,destination:&NativeBuffer,destination_offset:u64,length:usize,callback:F)->Result<R,GpuError>
+    where F:for<'a> FnOnce(&'a mut [u8])->R{
+        self.check_host_borrow_allowed()?;
+        if !self.owns_native_buffer(destination)?||destination.immutable_indices.is_some(){return Err(GpuError::InvalidDescriptor("staged upload requires owned mutable destination"));}
+        let length64=u64::try_from(length).map_err(|_|GpuError::SizeOverflow)?;
+        if length64>pool.maximum_bytes||!length64.is_multiple_of(4)||!destination_offset.is_multiple_of(4){return Err(GpuError::InvalidDescriptor("staged upload exceeds pool byte budget or alignment"));}
+        let descriptor=BufferDescriptor::new(length64,BufferUsage::COPY_SOURCE)?;
+        crate::command_state::validate_buffer_copy(descriptor,0,destination.descriptor,destination_offset,length64,false)?;
+        let staging=self.acquire_pooled_host_buffer_with_preference(pool,descriptor,HostBufferPreference::PreferUpload)?;
+        let result=self.with_host_buffer_bytes_mut(&staging.buffer,0,length,callback)?;
+        self.copy_buffer(&staging.buffer,0,destination,destination_offset,length64)?;
+        // Completed operation is not invalidated by optional cache admission.
+        let _=self.recycle_pooled_buffer(pool,staging.buffer);
+        Ok(result)
+    }
+
+    /// Native copy from an app-owned source to cached host-visible staging;
+    /// callback reads the exact initialized range without a second host copy.
+    pub fn read_buffer_with_staged_bytes<R,F>(&self,pool:&mut NativeBufferPool,source:&NativeBuffer,source_offset:u64,length:usize,callback:F)->Result<R,GpuError>
+    where F:for<'a> FnOnce(&'a [u8])->R{
+        self.check_host_borrow_allowed()?;
+        if !self.owns_native_buffer(source)?{return Err(GpuError::InvalidDescriptor("staged readback requires owned source"));}
+        let length64=u64::try_from(length).map_err(|_|GpuError::SizeOverflow)?;
+        if length64>pool.maximum_bytes||!length64.is_multiple_of(4)||!source_offset.is_multiple_of(4){return Err(GpuError::InvalidDescriptor("staged readback exceeds pool byte budget or alignment"));}
+        let descriptor=BufferDescriptor::new(length64,BufferUsage::COPY_DESTINATION)?;
+        crate::command_state::validate_buffer_copy(source.descriptor,source_offset,descriptor,0,length64,false)?;
+        let staging=self.acquire_pooled_host_buffer_with_preference(pool,descriptor,HostBufferPreference::PreferReadCached)?;
+        self.copy_buffer(source,source_offset,&staging.buffer,0,length64)?;
+        let result=self.with_host_buffer_bytes(&staging.buffer,0,length,callback)?;
+        let _=self.recycle_pooled_buffer(pool,staging.buffer);
+        Ok(result)
     }
 
     /// Device-local graphics storage, initialized to zero on the native GPU.

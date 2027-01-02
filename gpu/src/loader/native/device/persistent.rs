@@ -279,10 +279,15 @@ impl PersistentDevice {
         Ok(())
     }
 
-    pub(crate) fn with_host_buffer_bytes<R,F>(&self,buffer:&PersistentBuffer,offset:u64,length:usize,callback:F)->Result<R,GpuError>
-    where F:for<'a> FnOnce(&'a [u8])->R{
+    pub(crate) fn check_host_borrow_allowed(&self)->Result<(),GpuError>{
+        self.0.active()?;
         #[cfg(any(target_os="windows",target_os="android"))]
         if self.0.presentation_claimed.get(){return Err(GpuError::DeviceBusy);}
+        Ok(())
+    }
+    pub(crate) fn with_host_buffer_bytes<R,F>(&self,buffer:&PersistentBuffer,offset:u64,length:usize,callback:F)->Result<R,GpuError>
+    where F:for<'a> FnOnce(&'a [u8])->R{
+        self.check_host_borrow_allowed()?;
         let offset=self.check(buffer,offset,length)?;
         let (mapped,_)=buffer.mapping.ok_or(GpuError::InvalidDescriptor("host buffer is not mapped"))?;
         self.0.state.set(DeviceState::Busy);
@@ -294,8 +299,7 @@ impl PersistentDevice {
     }
     pub(crate) fn with_host_buffer_bytes_mut<R,F>(&self,buffer:&PersistentBuffer,offset:u64,length:usize,callback:F)->Result<R,GpuError>
     where F:for<'a> FnOnce(&'a mut [u8])->R{
-        #[cfg(any(target_os="windows",target_os="android"))]
-        if self.0.presentation_claimed.get(){return Err(GpuError::DeviceBusy);}
+        self.check_host_borrow_allowed()?;
         let offset=self.check(buffer,offset,length)?;
         let (mapped,_)=buffer.mapping.ok_or(GpuError::InvalidDescriptor("host buffer is not mapped"))?;
         self.0.state.set(DeviceState::Busy);

@@ -601,9 +601,13 @@ mod native {
             Ok(())
         }
 
-        fn host_buffer_contents(&self,buffer:&PersistentResource,offset:u64,length:usize)->Result<(NonNull<u8>,usize),GpuError>{
-            self.same(buffer)?;
+        pub(crate) fn check_host_borrow_allowed(&self)->Result<(),GpuError>{
+            self.active()?;
             if self.0.presentation_leases.get()!=0{return Err(GpuError::DeviceBusy);}
+            Ok(())
+        }
+        fn host_buffer_contents(&self,buffer:&PersistentResource,offset:u64,length:usize)->Result<(NonNull<u8>,usize),GpuError>{
+            self.check_host_borrow_allowed()?;self.same(buffer)?;
             let offset=usize::try_from(offset).map_err(|_|GpuError::SizeOverflow)?;
             let size=send!(buffer.ptr(),c"length",usize);
             if offset.checked_add(length).is_none_or(|end|end>size||end>isize::MAX as usize){return Err(GpuError::InvalidDescriptor("Metal host buffer borrow outside native range"));}
