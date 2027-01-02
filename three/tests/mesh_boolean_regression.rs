@@ -12,7 +12,7 @@ fn volume_identities(a:&BufferGeometry,b:&BufferGeometry){
     let union=closed_volume(a,b,MeshBooleanOperation::Union);
     let intersection=closed_volume(a,b,MeshBooleanOperation::Intersection);
     let difference=closed_volume(a,b,MeshBooleanOperation::Difference);
-    let tol=1e-5*(volume(a)+volume(b)).max(1.0);
+    let tol=1e-5*(volume(a)+volume(b)).max(f64::MIN_POSITIVE);
     assert!((union+intersection-volume(a)-volume(b)).abs()<tol);
     assert!((difference+intersection-volume(a)).abs()<tol);
 }
@@ -45,4 +45,25 @@ fn common_overlap_coincidence_and_containment(){
 fn isolated_point_tangent_does_not_return_pinch(){
     let a:BufferGeometry=BoxGeometry::new(2.,2.,2.).into();let mut b:BufferGeometry=SphereGeometry::new(0.75,24,12).into();b.translate(0.75,0.25,0.1).unwrap();
     assert!(a.boolean_with(&b,MeshBooleanOperation::Difference,MeshBooleanOptions::default()).is_err());
+}
+
+#[test]
+fn ground_equator_and_coplanar_holes(){
+    let ground:BufferGeometry=BoxGeometry::new(4.,1.,4.).into();
+    for (r,x,z) in [(0.4,0.,0.),(0.4,0.7,-0.5),(0.35,1.25,0.4)]{
+        for y in [0.5,0.53]{
+            let mut b:BufferGeometry=SphereGeometry::new(r,16,8).into();b.translate(x,y,z).unwrap();
+            let v=closed_volume(&ground,&b,MeshBooleanOperation::Difference);assert!(v<volume(&ground));
+        }
+    }
+    let a:BufferGeometry=BoxGeometry::new(1.,1.,1.).into();
+    for n in 3..=64{
+        let b:BufferGeometry=CylinderGeometry::new(0.3,0.3,1.,n,1,false).into();
+        let v=closed_volume(&a,&b,MeshBooleanOperation::Difference);assert!((v-(volume(&a)-volume(&b))).abs()<1e-5,"sides {n}");
+    }
+}
+#[test]
+fn tiny_axis_aligned_box_rounding(){
+    let a:BufferGeometry=BoxGeometry::new(0.005,0.005,0.005).into();let mut b=a.clone();b.translate(0.002,0.001,0.001).unwrap();
+    volume_identities(&a,&b);
 }

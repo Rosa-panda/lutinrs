@@ -40,6 +40,8 @@ pub struct MeshBooleanStats{
     pub intersecting_pairs:usize,pub surface_fragments:usize,pub geometric_vertices:usize,
     pub output_triangles:usize,pub work:usize,
     pub quantized_edge_collapses:usize,
+    /// Local rounding sliver contractions, separately from exact-bit collisions.
+    pub rounding_near_edge_collapses:usize,
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum MeshBooleanOperand{Left,Right}
@@ -381,12 +383,14 @@ fn fragments(
 /// contractions. The triangle-link condition prevents merging disconnected
 /// shells or pinching a noncontractible edge. Corner provenance stays tied
 /// to the precontraction f64 node, not a neighboring face's attributes.
-fn quantized_faces(fragments:&[Fragment],nodes:&Nodes,work:&mut Work)->R<(Vec<Option<[usize;3]>>,usize)>{
+fn quantized_faces(fragments:&[Fragment],nodes:&Nodes,sources:[&Source;2],work:&mut Work)->R<(Vec<Option<[usize;3]>>,usize,usize)>{
     let mut faces=fragments.iter().map(|f|Some(f.ids)).collect::<Vec<_>>();
     work.take(fragments.len().checked_mul(3).ok_or(E::Limit)?)?;
     let used=fragments.iter().flat_map(|f|f.ids).collect::<BTreeSet<_>>();
     let groups=nodes.bits.values().filter(|ids|ids.iter().filter(|id|used.contains(id)).count()>1).collect::<Vec<_>>();
-    if groups.is_empty(){return Ok((faces,0));}
+    let originals=nodes.originals.values().copied().collect::<BTreeSet<_>>();
+    let near=near_edges(&faces,nodes,&originals,work)?;
+    if groups.is_empty()&&near.is_empty(){return Ok((faces,0,0));}
     let raw=fragments.iter().map(|f|if f.flipped{[f.ids[0],f.ids[2],f.ids[1]]}else{f.ids}).collect::<Vec<_>>();
     work.take(raw.len().checked_mul(3).ok_or(E::Limit)?)?;
     crate::mesh_cut::validate_input(&raw,&nodes.points)?;
@@ -424,8 +428,81 @@ fn quantized_faces(fragments:&[Fragment],nodes:&Nodes,work:&mut Work)->R<(Vec<Op
             if collapsed>MAX_NODES{return Err(E::Limit);}
         }
     }
+    let near_collapsed=contract_short_edges(&mut faces,fragments,nodes,sources,&originals,work)?;
     if faces.iter().all(Option::is_none){return Err(E::Precision);}
-    Ok((faces,collapsed))
+    Ok((faces,collapsed,near_collapsed))
+}
+// Public float-coordinate ULP distance, not an absolute weld radius.
+fn ulp_key(v:f32)->u32{let b=if v==0.0{0}else{v.to_bits()};if b&0x8000_0000!=0{!b}else{b|0x8000_0000}}
+fn near_ulp(a:Vector3,b:Vector3)->bool{
+    bit_key(a)!=bit_key(b)&&a.to_array().into_iter().zip(b.to_array()).all(|(a,b)|ulp_key(a).abs_diff(ulp_key(b))<=4)
+}
+fn near_edges(faces:&[Option<[usize;3]>],nodes:&Nodes,originals:&BTreeSet<usize>,work:&mut Work)->R<BTreeSet<(usize,usize)>>{
+    work.take(faces.len().checked_mul(3).ok_or(E::Limit)?)?;
+    let mut result=BTreeSet::new();
+    for face in faces.iter().flatten(){for k in 0..3{let (a,b)=(face[k],face[(k+1)%3]);
+        if !(originals.contains(&a)&&originals.contains(&b))&&near_ulp(nodes.stored[a],nodes.stored[b]){result.insert((a.min(b),a.max(b)));}
+    }}Ok(result)
+}
+fn represented_face_ok(ids:[usize;3],frag:&Fragment,nodes:&Nodes,sources:[&Source;2])->bool{
+    let [a,b,c]=ids.map(|id|nodes.stored[id]);if (b-a).cross(c-a)==Vector3::ZERO{return false;}
+    let points=ids.map(|id|sub(p(nodes.stored[id]),nodes.origin));
+    let source=sources[frag.source].triangles[frag.face];
+    if points.iter().any(|&p|source.plane.distance(p).abs()>nodes.t.epsilon){return false;}
+    let Ok(tri)=Triangle::new(ids,points,nodes.t)else{return false;};dot(tri.normal,source.normal)>0.0
+}
+// Only actual adjacent constructed vertices within four public-f32 ULPs,
+// with a very short edge relative to at least one incident face, may be contracted.
+// No global distance welding or merging authored original-original features.
+// Each replacement must preserve every previously valid incident face;
+// all output topology, orientation and pair checks still run afterward.
+fn contract_short_edges(faces:&mut[Option<[usize;3]>],fragments:&[Fragment],nodes:&Nodes,sources:[&Source;2],originals:&BTreeSet<usize>,work:&mut Work)->R<usize>{
+    let mut count=0;let mut clusters=BTreeMap::<usize,([u32;3],[u32;3])>::new();
+    loop{
+        let edges=near_edges(faces,nodes,originals,work)?;if edges.is_empty(){break;}
+        let members=edges.iter().flat_map(|&(a,b)|[a,b]).collect::<BTreeSet<_>>();
+        let mut neighbors=BTreeMap::<usize,BTreeSet<usize>>::new();
+        let mut incidents=BTreeMap::<usize,Vec<usize>>::new();let mut opposite=BTreeMap::<(usize,usize),Vec<usize>>::new();
+        work.take(faces.len().checked_mul(3).ok_or(E::Limit)?)?;
+        for (i,entry) in faces.iter().enumerate(){if let Some(f)=entry{for k in 0..3{
+            let u=f[k];if !members.contains(&u){continue;}
+            let(v,w)=(f[(k+1)%3],f[(k+2)%3]);neighbors.entry(u).or_default().extend([v,w]);incidents.entry(u).or_default().push(i);
+            let edge=(u.min(v),u.max(v));if edges.contains(&edge){opposite.entry(edge).or_default().push(w);}
+        }}}
+        let mut chosen=None;
+        for (&(u,v),opps) in &opposite{
+            work.take(1)?;
+            if opps.len()!=2||opps[0]==opps[1]{continue;}
+            let link=neighbors.get(&u).ok_or(E::NonManifold)?.intersection(neighbors.get(&v).ok_or(E::NonManifold)?).copied().collect::<BTreeSet<_>>();
+            if link!=opps.iter().copied().collect(){continue;}
+            let length=distance(p(nodes.stored[u]),p(nodes.stored[v]));
+            if opps.iter().all(|&w|length>distance(p(nodes.stored[u]),p(nodes.stored[w])).max(distance(p(nodes.stored[v]),p(nodes.stored[w])))*1e-5){continue;}
+            let directions=if originals.contains(&v){[(v,u),(u,v)]}else{[(u,v),(v,u)]};
+            for (keep,drop) in directions{
+                if originals.contains(&drop){continue;}
+                let keys=|id:usize|nodes.stored[id].to_array().map(ulp_key);
+                let k=keys(keep);let d=keys(drop);
+                let (kl,kh)=clusters.get(&keep).copied().unwrap_or((k,k));let (dl,dh)=clusters.get(&drop).copied().unwrap_or((d,d));
+                let lo=std::array::from_fn(|i|kl[i].min(dl[i]));let hi=std::array::from_fn(|i|kh[i].max(dh[i]));
+                if (0..3).any(|i|hi[i]-lo[i]>8){continue;}
+                let affected=incidents.get(&drop).ok_or(E::NonManifold)?;work.take(affected.len())?;
+                let mut admissible=true;
+                for &i in affected{let f=faces[i].ok_or(E::NonManifold)?;
+                    if f.contains(&keep){continue;}
+                    let next=f.map(|id|if id==drop{keep}else{id});
+                    if represented_face_ok(f,&fragments[i],nodes,sources)&&!represented_face_ok(next,&fragments[i],nodes,sources){admissible=false;break;}
+                }
+                if admissible{chosen=Some((keep,drop,lo,hi));break;}
+            }
+            if chosen.is_some(){break;}
+        }
+        let Some((keep,drop,lo,hi))=chosen else{break;};
+        clusters.insert(keep,(lo,hi));clusters.remove(&drop);
+        let affected=incidents.get(&drop).ok_or(E::NonManifold)?;work.take(affected.len())?;
+        for &i in affected{if let Some(f)=&mut faces[i]{for id in f.iter_mut(){if *id==drop{*id=keep;}}if f[0]==f[1]||f[1]==f[2]||f[2]==f[0]{faces[i]=None;}}}
+        count+=1;if count>MAX_NODES{return Err(E::Limit);}
+    }
+    Ok(count)
 }
 struct Output{
     mesh:BufferGeometry,groups:Vec<GeometryGroup>,tris:Vec<Triangle>,corners:Vec<MeshBooleanCorner>,
@@ -502,7 +579,7 @@ pub fn boolean_closed_mesh(
     let mut output=Output{mesh:BufferGeometry::new(),groups:Vec::new(),tris:Vec::new(),corners:Vec::new(),normals:true,
         uvs:!left.uvs.is_empty()||!right.uvs.is_empty(),
         colors:!left.colors.is_empty()||!right.colors.is_empty()||options.cut_color.is_some()};
-    let (mapped,quantized_edge_collapses)=quantized_faces(&fragments_out,&nodes,&mut work)?;
+    let (mapped,quantized_edge_collapses,rounding_near_edge_collapses)=quantized_faces(&fragments_out,&nodes,[&lhs,&rhs],&mut work)?;
     for (frag,ids) in fragments_out.iter().zip(mapped){
         let Some(ids)=ids else{continue;};
         let source=if frag.source==0{&lhs}else{&rhs};
@@ -517,7 +594,7 @@ pub fn boolean_closed_mesh(
     validate_pairs(&output.tris,&output_index,&geometry_positions,t,&mut work)?;
     let unique=output.tris.iter().flat_map(|t|t.ids).collect::<BTreeSet<_>>().len();
     let stats=MeshBooleanStats{intersecting_pairs:pairs,surface_fragments:count,geometric_vertices:unique,
-        output_triangles:output.tris.len(),work:work.used(),quantized_edge_collapses};
+        output_triangles:output.tris.len(),work:work.used(),quantized_edge_collapses,rounding_near_edge_collapses};
     Ok(MeshBooleanResult{mesh:Some(MeshCutPart{geometry:output.mesh,groups:output.groups}),stats,corners:output.corners})
 }
 impl BufferGeometry{

@@ -36,7 +36,7 @@ fn run_case(a:&BufferGeometry,b:&BufferGeometry)->Case{
     }
     if let [Some(u),Some(i),Some(d)]=out.volumes{
         let error=(u+i-va-vb).abs().max((d+i-va).abs());
-        let tolerance=1e-5*(va+vb).max(1.0);
+        let tolerance=1e-5*(va+vb).max(f64::MIN_POSITIVE);
         if error<=tolerance{out.identity=Some(error);}else{out.errors[0]=Some(format!("volume identity {error:e} > {tolerance:e}"));}
     }
     out
@@ -95,4 +95,54 @@ fn fixtures()->bool{
         let mut b:BufferGeometry=BoxGeometry::new(size,size,size).into();b.translate(offset[0],offset[1],offset[2]).unwrap();let r=run_case(&a,&b);println!("fixture {name}: volumes={:?} identity={:?} errors={:?}",r.volumes,r.identity,r.errors);ok&=r.identity.is_some();
     }ok
 }
-fn main(){let mut args=std::env::args().skip(1);let mode=args.next().unwrap_or_else(||"all".into());let n=args.next().and_then(|s|s.parse().ok());let valid=match mode.as_str(){"minimal"=>minimal(),"fixtures"=>fixtures(),"random"=>random_cases(n.unwrap_or(100)),"cascade"=>cascade(n.unwrap_or(40),true),"cascade-disjoint"=>cascade(n.unwrap_or(40),false),"dense"=>dense(),_=>{let a=minimal();let b=fixtures();let c=random_cases(100);let d=cascade(40,false);let e=cascade(40,true);let f=dense();a&&b&&c&&d&&e&&f}};if !valid{std::process::exit(1);}}
+fn ground_cascade(elevated:bool)->bool{
+    let mut total=0;
+    for seed in 0..8u64{
+        let start=Instant::now();let mut rng=Random(0x91e10da5c79e7b1du64.wrapping_add(seed.wrapping_mul(0x9e3779b97f4a7c15)));
+        let mut current:BufferGeometry=BoxGeometry::new(4.,1.,4.).into();
+        let mut last=volume(&current);let mut ok=0;let mut noops=0;let mut errors=BTreeMap::new();
+        for step in 0..40{
+            let radius=rng.range(0.25,0.5);let x=rng.range(-1.5,1.5);let z=rng.range(-1.5,1.5);
+            let y=if elevated{0.53}else{0.5};let mut cutter:BufferGeometry=SphereGeometry::new(radius,16,8).into();cutter.translate(x,y,z).unwrap();
+            let t=Instant::now();
+            match current.boolean_with(&cutter,MeshBooleanOperation::Difference,MeshBooleanOptions::default()){
+                Ok(r)=>{
+                    if let Some(m)=r.mesh{
+                        if let Ok(v)=check(&m.geometry){
+                            if v<=last+1e-6{
+                                if (last-v).abs()<=1e-8{noops+=1;}
+                                last=v;current=m.geometry;ok+=1;
+                                println!("ground elevated={elevated} seed={seed} step={step} OK r={radius:.8} x={x:.8} z={z:.8} triangles={} volume={v:.10} work={} exact={} near={} elapsed={:?}",current.indices.len()/3,r.stats.work,r.stats.quantized_edge_collapses,r.stats.rounding_near_edge_collapses,t.elapsed());
+                                continue;
+                            }
+                        }
+                    }
+                    *errors.entry("invalid output".to_owned()).or_insert(0)+=1;
+                    println!("ground elevated={elevated} seed={seed} step={step} INVALID r={radius:.8} x={x:.8} z={z:.8}");
+                }
+                Err(e)=>{*errors.entry(format!("{e:?}")).or_insert(0)+=1;println!("ground elevated={elevated} seed={seed} step={step} ERR {e:?} r={radius:.8} x={x:.8} z={z:.8} triangles={} volume={last:.10} elapsed={:?}",current.indices.len()/3,t.elapsed());}
+            }
+            // Keep the last validated public f32 mesh, never replace it with
+            // rejected output, and count this exact attempted cut as failed.
+        }
+        total+=ok;println!("GROUND seed={seed} elevated={elevated} pass={ok}/40 noops={noops} errors={errors:?} elapsed={:?}",start.elapsed());
+    }
+    println!("GROUND total={total}/320 elevated={elevated}");
+    total*100>=320*99
+}
+fn coplanar_holes()->bool{
+    let a:BufferGeometry=BoxGeometry::new(1.,1.,1.).into();let mut passed=0;
+    for n in 3..=64{
+        let b:BufferGeometry=CylinderGeometry::new(0.3,0.3,1.,n,1,false).into();
+        match a.boolean_with(&b,MeshBooleanOperation::Difference,MeshBooleanOptions::default()){
+            Ok(r) if r.mesh.as_ref().is_some_and(|m|check(&m.geometry).is_ok_and(|v|(v-(volume(&a)-volume(&b))).abs()<1e-5))=>{passed+=1;println!("hole sides={n} OK {:?}",r.stats);}
+            other=>println!("hole sides={n} ERR {:?}",other.map(|r|r.stats)),
+        }
+    }println!("coplanar holes {passed}/62");passed==62
+}
+fn small_boxes()->bool{
+    let a:BufferGeometry=BoxGeometry::new(0.005,0.005,0.005).into();let mut b=a.clone();b.translate(0.002,0.001,0.001).unwrap();let r=run_case(&a,&b);println!("small boxes volumes={:?} identity={:?} errors={:?}",r.volumes,r.identity,r.errors);
+    r.identity.is_some()
+}
+
+fn main(){let mut args=std::env::args().skip(1);let mode=args.next().unwrap_or_else(||"all".into());let n=args.next().and_then(|s|s.parse().ok());let valid=match mode.as_str(){"ground-cascade"=>ground_cascade(false),"ground-elevated"=>ground_cascade(true),"coplanar-holes"=>coplanar_holes(),"small-boxes"=>small_boxes(),"minimal"=>minimal(),"fixtures"=>fixtures(),"random"=>random_cases(n.unwrap_or(100)),"cascade"=>cascade(n.unwrap_or(40),true),"cascade-disjoint"=>cascade(n.unwrap_or(40),false),"dense"=>dense(),_=>{let a=minimal();let b=fixtures();let c=random_cases(100);let d=cascade(40,false);let e=cascade(40,true);let f=dense();a&&b&&c&&d&&e&&f}};if !valid{std::process::exit(1);}}

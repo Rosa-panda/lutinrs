@@ -143,13 +143,24 @@ impl SphereGeometry {
                 (0.0, 1.0)
             } else if j == height_segments {
                 (0.0, -1.0)
+            } else if j * 2 == height_segments {
+                // The analytic equator is exactly zero in Y. A floating
+                // approximation of PI/2 otherwise creates a false near-plane
+                // band after translating the sphere.
+                (1.0, 0.0)
             } else {
                 (PI * v).sin_cos()
             };
             for i in 0..=width_segments {
                 let u = i as f32 / width_segments as f32;
-                let (s, c) = if i == width_segments {
+                let (s, c) = if i == 0 || i == width_segments {
                     (0.0, 1.0)
+                } else if i * 4 == width_segments {
+                    (1.0, 0.0)
+                } else if i * 2 == width_segments {
+                    (0.0, -1.0)
+                } else if i * 4 == width_segments * 3 {
+                    (-1.0, 0.0)
                 } else {
                     (TAU * u).sin_cos()
                 };

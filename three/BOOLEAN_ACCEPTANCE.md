@@ -150,3 +150,67 @@ The exact algorithm/example/test source blobs in commit `16cd4a8253852afef4631cd
 | 51,600-triangle input / 288-triangle cutter | 1.8719 s |
 
 Complete normal-release suite stdout SHA256: `a65acd94b9eea4f85261c6682e8a37260444adfbd53a5bcb333d19da3f52ad24`. Iteration profile stdout SHA256: `06e4eaf357c5d1d631558a68a3d56dffba2f855064a2d42120fd2a88f4a19d91`. Timings are host wall time, not controlled benchmarking. No other features or platform tests were run.
+
+## Game ground-plane regressions (iteration profile, after 7877311)
+
+Native Linux, official Rust 1.101.0, actual public BufferGeometry API.
+Only the Boolean regression target/examples were run. No other features,
+Android/iOS runtime, or user-hardware results are claimed.
+
+Two independent failure mechanisms were demonstrated with the unmodified
+7877311 crate: constraint cavity replacement discarded interior vertices
+(e.g. a later 32-sided coplanar cylindrical hole constraint had no target
+endpoint in the triangulation); and public f32 rounding of adjacent
+constructed vertices produced one/two-ULP sliver edges on ground-plane
+cuts and tiny boxes. Interior points are now reinserted with original
+identity. Adjacent small rounding edges can be contracted only within
+bounded ULP distance, with a two-face manifold link, no merging two
+authored vertices, bounded cumulative cluster extent, and unchanged
+source-face validity/ultimate output geometry verification. Separate
+statistics report same-bit and near-ULP contractions; corner provenance
+remains the precontraction source face and barycentrics. No global weld.
+The analytic full-sphere equator and cardinal longitudes now use exact
+integer subdivision identities instead of f32 trigonometric residuals;
+other angles and public partial-arc behavior are unchanged. This is a
+primitive sampling correction, not a claim of a general near-coplanar
+Boolean solution.
+
+Actual iteration build (release profile opt-level 1, not normal release):
+focused tests **6/6** including all six fixed ground-plane/elevated fixtures
+and tiny boxes; coplanar cylinder holes **62/62**, sides 3–64 (closed and
+difference volume within 1e-5). Tiny 0.005³ boxes gave union
+2.0199999036639916e-7, intersection 4.799999286979472e-8, difference
+7.699999874830232e-8; maximum volume identity error 7.940933880509066e-23,
+with a scale-relative check.
+
+The new ground-cascade suite uses eight fixed seeds, 40 attempts each,
+uniform radius [0.25,0.5), x/z [-1.5,1.5), exactly y=0.5, 16×8 full sphere
+and a 4×1×4 box. Random overlapping and non-overlapping cuts both occur;
+every accepted public f32 output is the next input. Each rejected cut
+counts as failed and the last validated output is retained. **318/320
+(99.375%)**; per seed 40,39,40,39,40,40,40,40, with 14 no-op cuts,
+maximum output 6258 triangles, two near-ULP contractions and zero same-bit
+contractions. All accepted meshes returned positive nonincreasing volume
+and closed topology; final pair-intersection checks remained enabled.
+The failures are explicitly retained:
+- seed 1 step 15, radius .31959730, x -.79498583, z .06562018, Precision.
+- seed 3 step 30, radius .48229989, x -1.19749713, z -.07566833, Precision.
+
+Both remaining failures are constrained triangulation's protected-edge
+recovery (under investigation), not reported as successful cuts. These are
+this suite's seeds, not the user's original random dataset. Before the
+analytic cardinal correction, the original procedural sphere on the
+candidate Boolean kernel showed only 114/320 in a separate diagnostic
+harness; it generated the mathematically equatorial ring slightly below
+the top plane as a consequence of f32 cos(PI/2). The exact same seed
+distribution was retained for all reported runs. More arbitrary
+near-coplanar mesh arrangements remain unresolved.
+
+Run the new modes with the same example entry point:
+`ground-cascade`, `ground-elevated`, `coplanar-holes`, `small-boxes`.
+Normal release and other workloads are separate subsequent checks.
+
+Ground-cascade stdout SHA256: `cc53c7508a2456c0de2b008d361b5c8885544bdaac7a337f7601f09bb0f581c1`.
+Focused test stdout SHA256: `b6cb34ab9e6f21b84f79433818e449f5bc2492943bfb35f031c044ddee78e02f`.
+Holes stdout SHA256: `0944dbd2286354c8480f0e24163a04903854116aacdb1858395bbf8e2c407921`.
+Tiny stdout SHA256: `4fd4e4a2a32514996ad9fd16f2bf4024303dc8e2f636a422722b3690f7a13307`.

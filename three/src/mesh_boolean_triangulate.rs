@@ -136,6 +136,9 @@ impl Planar{
         }
         if cur!=u||ring.len()!=next.len(){return Err(E::NonManifold);}
         let cut=ring.iter().position(|&id|id==v).ok_or(E::Precision)?;
+        // Retain nodes enclosed by the removed cavity, not just its ring.
+        let ring_nodes=ring.iter().copied().collect::<BTreeSet<_>>();
+        let interior=removed.iter().flat_map(|&i|self.faces[i]).filter(|id|!ring_nodes.contains(id)).collect::<BTreeSet<_>>();
         let first=ring[..=cut].to_vec();let mut second=ring[cut..].to_vec();second.push(u);
         let mut replacement=self.ears(first,work)?;replacement.extend(self.ears(second,work)?);
         let removed=removed.into_iter().collect::<BTreeSet<_>>();
@@ -143,6 +146,7 @@ impl Planar{
         for (i,&face) in self.faces.iter().enumerate(){if !removed.contains(&i){faces.push(face);}}
         faces.extend(replacement);if faces.len()>MAX_FACE_FRAGMENTS{return Err(E::Limit);}
         self.faces=faces;
+        for id in interior{self.insert(id,work)?;}
         if !self.has_edge(target){return Err(E::Precision);}
         self.protected.insert(target);Ok(())
     }
