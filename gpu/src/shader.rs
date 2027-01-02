@@ -55,6 +55,7 @@ pub struct Expr<T: Value> {
     index: usize,
     marker: PhantomData<fn() -> T>,
 }
+type InverseColumns3=([Expr<Float3>;3],Expr<Float>,Expr<Float>);
 
 #[derive(Clone, Copy)]
 enum Binary { Add, Sub, Mul, Div, ModFloor, RemTrunc }
@@ -1542,6 +1543,56 @@ impl Graph {
         indices[..channels.len()].copy_from_slice(channels);
         self.push(Op::Swizzle(self.get(value)?, indices))
     }
+    /// Matrix-vector product with caller-supplied dynamic column expressions.
+    /// Unlike uniforms, columns may themselves be arbitrary typed graph values.
+    pub fn transform_columns2(&mut self,columns:[Expr<Float2>;2],value:Expr<Float2>)->Result<Expr<Float2>,GpuError>{
+        let x=self.extract(value,0)?;let y=self.extract(value,1)?;
+        let a=self.scale(columns[0],x)?;let b=self.scale(columns[1],y)?;self.add(a,b)
+    }
+    pub fn transform_columns3(&mut self,columns:[Expr<Float3>;3],value:Expr<Float3>)->Result<Expr<Float3>,GpuError>{
+        let x=self.extract(value,0)?;let y=self.extract(value,1)?;let z=self.extract(value,2)?;
+        let a=self.scale(columns[0],x)?;let b=self.scale(columns[1],y)?;let c=self.scale(columns[2],z)?;
+        let sum=self.add(a,b)?;self.add(sum,c)
+    }
+    pub fn transform_columns4(&mut self,columns:[Expr<Float4>;4],value:Expr<Float4>)->Result<Expr<Float4>,GpuError>{
+        let x=self.extract(value,0)?;let mut sum=self.scale(columns[0],x)?;
+        for (lane,column) in columns.into_iter().enumerate().skip(1){let x=self.extract(value,lane as u8)?;let term=self.scale(column,x)?;sum=self.add(sum,term)?;}
+        Ok(sum)
+    }
+    pub fn transpose_transform_columns3(&mut self,columns:[Expr<Float3>;3],value:Expr<Float3>)->Result<Expr<Float3>,GpuError>{
+        let x=self.dot(columns[0],value)?;let y=self.dot(columns[1],value)?;let z=self.dot(columns[2],value)?;self.vec3(x,y,z)
+    }
+    pub fn determinant_columns3(&mut self,columns:[Expr<Float3>;3])->Result<Expr<Float>,GpuError>{
+        let cross=self.cross(columns[1],columns[2])?;self.dot(columns[0],cross)
+    }
+    fn inverse_columns3_parts(&mut self,columns:[Expr<Float3>;3],epsilon:f32)->Result<InverseColumns3,GpuError>{
+        if !epsilon.is_finite()||epsilon<=0.{return Err(GpuError::InvalidDescriptor("matrix inverse epsilon must be positive finite"));}
+        let a=self.cross(columns[1],columns[2])?;let b=self.cross(columns[2],columns[0])?;let c=self.cross(columns[0],columns[1])?;
+        let determinant=self.dot(columns[0],a)?;let magnitude=self.abs(determinant)?;
+        let eps=self.constant::<Float>(&[epsilon])?;let maximum=self.constant::<Float>(&[f32::MAX])?;
+        let zero=self.constant::<Float>(&[0.])?;let one=self.constant::<Float>(&[1.])?;
+        let nonzero=self.select(ScalarComparison::Greater,magnitude,eps,one,zero)?;
+        let valid=self.select(ScalarComparison::LessEqual,magnitude,maximum,nonzero,zero)?;
+        // Keep even the inactive inverse calculation away from divide-by-zero.
+        let safe=self.select(ScalarComparison::Greater,valid,zero,determinant,one)?;
+        let reciprocal=self.div(one,safe)?;
+        Ok(([a,b,c],reciprocal,valid))
+    }
+    /// Dynamic 3x3 inverse transform, choosing an explicit fallback for
+    /// non-finite or near-singular determinant. No unsafe inverse instruction.
+    pub fn inverse_transform_columns3(&mut self,columns:[Expr<Float3>;3],value:Expr<Float3>,epsilon:f32,fallback:Expr<Float3>)->Result<Expr<Float3>,GpuError>{
+        let (cofactors,reciprocal,valid)=self.inverse_columns3_parts(columns,epsilon)?;
+        let transformed=self.transpose_transform_columns3(cofactors,value)?;let transformed=self.scale(transformed,reciprocal)?;
+        let zero=self.constant::<Float>(&[0.])?;self.select(ScalarComparison::Greater,valid,zero,transformed,fallback)
+    }
+    /// Dynamic inverse-transpose 3x3 for ordinary normal vectors. Result is
+    /// not implicitly normalized; the caller controls that separately.
+    pub fn inverse_transpose_transform_columns3(&mut self,columns:[Expr<Float3>;3],value:Expr<Float3>,epsilon:f32,fallback:Expr<Float3>)->Result<Expr<Float3>,GpuError>{
+        let (cofactors,reciprocal,valid)=self.inverse_columns3_parts(columns,epsilon)?;
+        let transformed=self.transform_columns3(cofactors,value)?;let transformed=self.scale(transformed,reciprocal)?;
+        let zero=self.constant::<Float>(&[0.])?;self.select(ScalarComparison::Greater,valid,zero,transformed,fallback)
+    }
+
     pub fn rgba(&mut self, rgb: Expr<Float3>, alpha: Expr<Float>) -> Result<Expr<Float4>, GpuError> {
         self.push(Op::Compose4(self.get(rgb)?, self.get(alpha)?))
     }
