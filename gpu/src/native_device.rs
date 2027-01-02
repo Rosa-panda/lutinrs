@@ -1185,7 +1185,8 @@ impl NativeDevice {
         {let _=regions;Err(GpuError::NotImplemented(self.backend))}
     }
 
-    /// Copy matching color regions between distinct owned single-sample textures.
+    /// Copy matching color regions between owned single-sample textures.
+    /// Same-texture copies only between distinct mip subresources.
     /// Partial writes require initialized destination contents.
     pub fn copy_texture(&self, source: &NativeTexture, source_region: ColorRegion,
         destination: &NativeTexture, destination_region: ColorRegion) -> Result<(), GpuError> {
@@ -1204,7 +1205,7 @@ impl NativeDevice {
             self.require_backend(destination.backend)?;
             src.validate(source.descriptor)?;
             whole.push(dst.validate(destination.descriptor)?);
-            if same_native_texture(source, destination) || source.descriptor.format() != destination.descriptor.format() || src.extent != dst.extent
+            if (same_native_texture(source, destination) && src.mip==dst.mip) || source.descriptor.format() != destination.descriptor.format() || src.extent != dst.extent
                 || !source.descriptor.usage().contains(TextureUsage::COPY_SOURCE)
                 || !destination.descriptor.usage().contains(TextureUsage::COPY_DESTINATION) {
                 return Err(GpuError::InvalidDescriptor("texture copy format, extent, owner or usage mismatch"));
@@ -1226,7 +1227,7 @@ impl NativeDevice {
 
     /// Submit 1..64 ordered color commands in one native command buffer. Earlier
     /// full clears/copies initialize later reads, unlike independent batches.
-    /// Distinct source and destination images are required for each copy.
+    /// Each copy requires distinct source and destination mip subresources.
     pub fn execute_color_commands(&self, commands: &[ColorCommand<'_>]) -> Result<(), GpuError> {
         if commands.is_empty() || commands.len() > 64 { return Err(GpuError::InvalidDescriptor("ordered color command count must be 1..64")); }
         self.execute_transfer_commands(&commands.iter().copied().map(TransferCommand::Color).collect::<Vec<_>>())
@@ -1282,7 +1283,7 @@ impl NativeDevice {
                     self.require_backend(destination.backend)?;
                     src.validate(source.descriptor)?;
                     dst.validate(destination.descriptor)?;
-                    if same_native_texture(source, destination) || source.descriptor.format() != destination.descriptor.format() || src.extent != dst.extent
+                    if (same_native_texture(source, destination) && src.mip==dst.mip) || source.descriptor.format() != destination.descriptor.format() || src.extent != dst.extent
                         || !source.descriptor.usage().contains(TextureUsage::COPY_SOURCE)
                         || !destination.descriptor.usage().contains(TextureUsage::COPY_DESTINATION) {
                         return Err(GpuError::InvalidDescriptor("ordered color copy format, extent, owner or usage mismatch"));

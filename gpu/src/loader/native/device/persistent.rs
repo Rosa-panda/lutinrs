@@ -1294,8 +1294,8 @@ impl PersistentDevice {
         for &(source, src, destination, dst, whole_destination) in copies {
             self.texture_owner(source)?;
             self.texture_owner(destination)?;
-            if Rc::ptr_eq(source, destination) || !whole_destination && destination.layouts.get()[destination.mip_index(dst.mip)?] == UNDEFINED {
-                return Err(GpuError::InvalidDescriptor("texture copy requires distinct resources and initialized partial destination"));
+            if (Rc::ptr_eq(source, destination) && src.mip==dst.mip) || !whole_destination && destination.layouts.get()[destination.mip_index(dst.mip)?] == UNDEFINED {
+                return Err(GpuError::InvalidDescriptor("texture copy requires distinct subresources and initialized partial destination"));
             }
             let source_transition = source.transition(src.mip, TRANSFER_SRC)?;
             let destination_transition = destination.transition(dst.mip, TRANSFER_DST)?;
@@ -1374,7 +1374,7 @@ impl PersistentDevice {
                 Transfer::Color(Color::Copy((source, src, destination, dst, whole))) => {
                     self.texture_owner(source)?;
                     self.texture_owner(destination)?;
-                    if Rc::ptr_eq(source, destination) { return Err(GpuError::InvalidDescriptor("ordered copy aliases its source")); }
+                    if Rc::ptr_eq(source, destination) && src.mip==dst.mip { return Err(GpuError::InvalidDescriptor("ordered copy aliases its source mip")); }
                     let src_transition = advance(&mut states, source, src.mip, TRANSFER_SRC, true)?;
                     let dst_transition = advance(&mut states, destination, dst.mip, TRANSFER_DST, !whole)?;
                     let region = ImageCopy { src_layers: [1, src.mip, 0, 1], src_offset: [src.x as i32, src.y as i32, 0],

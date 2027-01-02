@@ -1100,9 +1100,9 @@ mod native {
             for &(source, src, destination, dst, whole_destination) in copies {
                 self.same(source)?;
                 self.same(destination)?;
-                if Rc::ptr_eq(source, destination) || source.initialized_mips.get() & (1 << src.mip) == 0
+                if (Rc::ptr_eq(source, destination) && src.mip==dst.mip) || source.initialized_mips.get() & (1 << src.mip) == 0
                     || !whole_destination && destination.initialized_mips.get() & (1 << dst.mip) == 0 {
-                    return Err(GpuError::InvalidDescriptor("texture copy requires distinct resources and initialized read/partial destination"));
+                    return Err(GpuError::InvalidDescriptor("texture copy requires distinct subresources and initialized read/partial destination"));
                 }
                 owners.push(source); owners.push(destination);
             }
@@ -1151,7 +1151,7 @@ mod native {
                     }
                     Transfer::Color(Color::Copy((source, src, destination, dst, whole))) => {
                         self.same(source)?; self.same(destination)?;
-                        if Rc::ptr_eq(source, destination) || !initialized(&writes, source, src.mip)
+                        if (Rc::ptr_eq(source, destination) && src.mip==dst.mip) || !initialized(&writes, source, src.mip)
                             || !whole && !initialized(&writes, destination, dst.mip) {
                             return Err(GpuError::InvalidDescriptor("ordered copy aliases source or requires initialized mip"));
                         }
