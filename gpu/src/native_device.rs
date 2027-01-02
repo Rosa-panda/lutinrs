@@ -405,6 +405,12 @@ pub struct MsaaColorTarget<'a>{pub texture:&'a NativeTexture,pub mip:u32,pub cle
 pub enum LayeredMsaaSource<'a>{Texture(&'a NativeTexture,u32),Shaped(&'a NativeImage,u32)}
 #[derive(Clone,Copy)]
 pub struct LayeredMsaaColorTarget<'a>{pub source:LayeredMsaaSource<'a>,pub clear:[f32;4],pub resolve:ColorResolveTarget<'a>}
+/// Native color resolve-only attachment pair, no geometry/shader required.
+#[derive(Clone,Copy)]
+pub struct NativeColorResolve<'a>{pub source:LayeredMsaaSource<'a>,pub destination:ColorResolveTarget<'a>}
+#[cfg(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows"))]
+pub(crate) type PreparedColorResolve<'a,T>=(&'a Rc<T>,u32,&'a Rc<T>,u32);
+
 
 
 
@@ -1740,6 +1746,50 @@ impl NativeDevice {
         { self.vulkan.clear_depth_textures(&targets.iter().map(|t| (&t.texture.vulkan, t.texture.descriptor, t.mip, t.clear, t.stencil_clear)).collect::<Vec<_>>()) }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { Err(GpuError::NotImplemented(self.backend)) }
+    }
+
+    /// Stored multisample color resolves are native on Vulkan and admitted
+    /// Metal store-and-resolve families.
+    pub fn supports_color_resolve(&self)->bool{
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        {self.metal.supports_color_resolve()}
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        {true}
+        #[cfg(not(any(target_os="android",target_os="linux",target_os="windows",target_os="macos",target_os="ios")))]
+        {false}
+    }
+
+    /// Resolve already initialized owned multisample color attachments to
+    /// regular or selected native single-sample color layers, preserving the
+    /// multisample source. One native submission, no draw or CPU copy.
+    pub fn resolve_color_attachments(&self,resolves:&[NativeColorResolve<'_>])->Result<(),GpuError>{
+        if resolves.is_empty()||resolves.len()>64{return Err(GpuError::InvalidDescriptor("native color resolve requires 1..64 pairs"));}
+        if !self.supports_color_resolve(){return Err(GpuError::NotImplemented(self.backend));}
+        let mut accepted:Vec<(&NativeImage,usize)>=Vec::with_capacity(resolves.len()*2);
+        let mut sources=Vec::with_capacity(resolves.len());let mut destinations=Vec::with_capacity(resolves.len());
+        for r in resolves{
+            sources.push(match r.source{LayeredMsaaSource::Texture(..)=>None,LayeredMsaaSource::Shaped(image,layer)=>Some(self.prepare_layered_attachment(&mut accepted,(image,0,layer,false),&[],&[])?)});
+            destinations.push(match r.destination{ColorResolveTarget::Texture(..)=>None,ColorResolveTarget::Shaped(image,mip,layer)=>Some(self.prepare_layered_attachment(&mut accepted,(image,mip,layer,false),&[],&[])?)});
+        }
+        let mut pairs=Vec::with_capacity(resolves.len());let mut used:Vec<(&NativeTexture,u32)>=Vec::with_capacity(resolves.len()*2);
+        for ((r,source),destination) in resolves.iter().zip(&sources).zip(&destinations){
+            let (source,src_mip)=match r.source{LayeredMsaaSource::Texture(texture,mip)=>(texture,mip),LayeredMsaaSource::Shaped(..)=>(source.as_ref().ok_or(GpuError::InvalidDescriptor("missing shaped color resolve source"))?,0)};
+            let (destination,dst_mip)=match r.destination{ColorResolveTarget::Texture(texture,mip)=>(texture,mip),ColorResolveTarget::Shaped(..)=>(destination.as_ref().ok_or(GpuError::InvalidDescriptor("missing shaped color resolve destination"))?,0)};
+            self.require_backend(source.backend)?;self.require_backend(destination.backend)?;let src=source.descriptor;let dst=destination.descriptor;
+            if src.format().is_depth()||src.format()!=dst.format()||src.samples()<=1||dst.samples()!=1||src_mip>=src.mip_levels()||dst_mip>=dst.mip_levels()||src.extent().mip(src_mip)?!=dst.extent().mip(dst_mip)?||!src.usage().contains(TextureUsage::RENDER_ATTACHMENT)||!dst.usage().contains(TextureUsage::RENDER_ATTACHMENT){return Err(GpuError::InvalidDescriptor("color resolve requires equal format/extent multisample and single-sample attachments"));}
+            for (texture,mip) in [(source,src_mip),(destination,dst_mip)]{
+                if used.iter().any(|(prior,level)|same_native_texture(texture,prior)&&mip==*level){return Err(GpuError::InvalidDescriptor("color resolve repeats a native subresource"));}
+                used.push((texture,mip));
+            }
+            pairs.push((source,src_mip,destination,dst_mip));
+        }
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        let result=self.metal.resolve_color_attachments(&pairs.iter().map(|(s,sm,d,dm)|(&s.metal,*sm,&d.metal,*dm)).collect::<Vec<_>>());
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        let result=self.vulkan.resolve_color_attachments(&pairs.iter().map(|(s,sm,d,dm)|(&s.vulkan,*sm,&d.vulkan,*dm)).collect::<Vec<_>>());
+        #[cfg(not(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows")))]
+        let result=Err(GpuError::NotImplemented(self.backend));
+        for (image,index) in accepted{image.initialized[index].set(result.is_ok());}result
     }
 
     /// Depth resolve is natively connected on admitted Metal families. The

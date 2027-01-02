@@ -477,6 +477,24 @@ pub(in crate::loader::native::device) fn color_clear_pass<'a>(library:&Library,d
     Ok(create!(library,device,pass,RenderPassInfo,c"vkCreateRenderPass","vkCreateRenderPass",c"vkDestroyRenderPass","vkDestroyRenderPass"))
 }
 
+pub(in crate::loader::native::device) fn color_resolve_pass<'a>(library:&Library,device:DeviceRef<'a>,source:crate::TextureDescriptor)->Result<OwnedResource<'a>,GpuError>{
+    let format=super::native_format(source.format());
+    let attachments=[
+        AttachmentDescription{flags:0,format,samples:source.samples(),load_op:0,store_op:0,stencil_load_op:2,stencil_store_op:1,initial_layout:2,final_layout:2},
+        AttachmentDescription{flags:0,format,samples:1,load_op:2,store_op:0,stencil_load_op:2,stencil_store_op:1,initial_layout:2,final_layout:2},
+    ];
+    let color=AttachmentReference{attachment:0,layout:2};let resolve=AttachmentReference{attachment:1,layout:2};
+    let subpass=SubpassDescription{flags:0,bind_point:0,input_count:0,inputs:ptr::null(),color_count:1,colors:&color,resolves:&resolve,depth:ptr::null(),preserve_count:0,preserves:ptr::null()};
+    let pass=RenderPassInfo{s_type:38,next:ptr::null(),flags:0,attachment_count:2,attachments:attachments.as_ptr(),subpass_count:1,subpasses:&subpass,dependency_count:0,dependencies:ptr::null()};
+    Ok(create!(library,device,pass,RenderPassInfo,c"vkCreateRenderPass","vkCreateRenderPass",c"vkDestroyRenderPass","vkDestroyRenderPass"))
+}
+pub(in crate::loader::native::device) fn record_color_resolve(library:&Library,command:Handle,render_pass:Resource,framebuffer:Resource,extent:crate::Extent2d)->Result<(),GpuError>{
+    let begin=direct_command!(library,c"vkCmdBeginRenderPass","vkCmdBeginRenderPass",BeginRender);let end=direct_command!(library,c"vkCmdEndRenderPass","vkCmdEndRenderPass",EndRender);
+    let pass=RenderBegin{s_type:43,next:ptr::null(),render_pass,framebuffer,area:Rect2d{x:0,y:0,width:extent.width(),height:extent.height()},clear_count:0,clear_values:ptr::null()};
+    // SAFETY: native validated source/resolve attachments; final subpass resolve covers render area.
+    unsafe{begin(command,&pass,0);end(command);}Ok(())
+}
+
 pub(in crate::loader::native::device) fn record_color_clear(library:&Library,command:Handle,render_pass:Resource,framebuffer:Resource,extent:crate::Extent2d,clear:[f32;4])->Result<(),GpuError>{
     let begin=direct_command!(library,c"vkCmdBeginRenderPass","vkCmdBeginRenderPass",BeginRender);let end=direct_command!(library,c"vkCmdEndRenderPass","vkCmdEndRenderPass",EndRender);
     let pass=RenderBegin{s_type:43,next:ptr::null(),render_pass,framebuffer,area:Rect2d{x:0,y:0,width:extent.width(),height:extent.height()},clear_count:1,clear_values:&clear};

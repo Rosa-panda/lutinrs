@@ -1431,6 +1431,33 @@ impl PersistentDevice {
         Ok(())
     }
 
+    pub(crate) fn resolve_color_attachments(&self,pairs:&[crate::native_device::PreparedColorResolve<'_,PersistentTexture>])->Result<(),GpuError>{
+        let library=&self.0.library;let barrier=direct_command!(library,c"vkCmdPipelineBarrier","vkCmdPipelineBarrier",PipelineBarrier);
+        let mut prepared=Vec::with_capacity(pairs.len());
+        for &(source,src_mip,destination,dst_mip) in pairs{
+            self.texture_owner(source)?;self.texture_owner(destination)?;
+            if source.layouts.get()[source.mip_index(src_mip)?]==UNDEFINED{return Err(GpuError::InvalidDescriptor("color resolve requires initialized source"));}
+            let extent=source.descriptor.extent().mip(src_mip)?;
+            let src_view=self.create_view(source, source.descriptor,TextureViewDescriptor{base_mip:src_mip,mip_count:1,aspect:TextureAspect::Color})?;
+            let dst_view=self.create_view(destination,destination.descriptor,TextureViewDescriptor{base_mip:dst_mip,mip_count:1,aspect:TextureAspect::Color})?;
+            let pass=Rc::new(offscreen::triangle::color_resolve_pass(library,self.0.reference(),source.descriptor)?);
+            let framebuffer=Rc::new(offscreen::triangle::graph_framebuffer(library,self.0.reference(),pass.handle,&[src_view.handle()?,dst_view.handle()?],extent)?);
+            let a=source.transition(src_mip,COLOR_ATTACHMENT)?;let b=destination.transition(dst_mip,COLOR_ATTACHMENT)?;
+            prepared.push((framebuffer,pass,src_view,dst_view,source,destination,a,b,extent));
+        }
+        let session=CommandSession::begin(&self.0)?;
+        for (framebuffer,pass,_,_,_,_,(_,src_stage,src),(_,dst_stage,dst),extent) in &prepared{
+            // SAFETY: checked native ownership, sample counts and disjoint attachment subresources.
+            unsafe{barrier(session.command,*src_stage,COLOR_STAGE,0,0,ptr::null(),0,ptr::null(),1,(src as *const ImageBarrier).cast());barrier(session.command,*dst_stage,COLOR_STAGE,0,0,ptr::null(),0,ptr::null(),1,(dst as *const ImageBarrier).cast());}
+            offscreen::triangle::record_color_resolve(library,session.command,pass.handle,framebuffer.handle,*extent)?;
+        }
+        let completed=session.finish(&self.0,||{
+            for (framebuffer,pass,src_view,dst_view,source,destination,..) in &prepared{std::mem::forget(Rc::clone(framebuffer));std::mem::forget(Rc::clone(pass));std::mem::forget(Rc::clone(src_view));std::mem::forget(Rc::clone(dst_view));std::mem::forget(Rc::clone(source));std::mem::forget(Rc::clone(destination));}
+            std::mem::forget(Rc::clone(&self.0));
+        });
+        for (_,_,_,_,source,destination,(a,_,_),(b,_,_),_) in prepared{let layout=if completed.is_ok(){COLOR_ATTACHMENT}else{UNKNOWN};source.set_layout(a,layout);destination.set_layout(b,layout);}completed
+    }
+
     pub(crate) fn clear_color_attachments(&self,clears:&[(&Rc<PersistentTexture>,u32,[f32;4])])->Result<(),GpuError>{
         let library=&self.0.library;
         let barrier=direct_command!(library,c"vkCmdPipelineBarrier","vkCmdPipelineBarrier",PipelineBarrier);

@@ -1148,6 +1148,33 @@ mod native {
             completed
         }
 
+        pub(crate) fn supports_color_resolve(&self)->bool{
+            metal_supports_family(self.0.device.ptr(),1003)||metal_supports_family(self.0.device.ptr(),2002)
+        }
+        pub(crate) fn resolve_color_attachments(&self,pairs:&[crate::native_device::PreparedColorResolve<'_,PersistentResource>])->Result<(),GpuError>{
+            if !self.supports_color_resolve(){return Err(GpuError::NotImplemented(Backend::Metal));}
+            let mut owners=Vec::with_capacity(pairs.len()*2);
+            for &(source,src_mip,destination,_) in pairs{
+                self.same(source)?;self.same(destination)?;
+                if Rc::ptr_eq(source,destination)||source.initialized_mips.get()&(1<<src_mip)==0{return Err(GpuError::InvalidDescriptor("native color resolve requires initialized source and distinct destination"));}
+                owners.push(source);owners.push(destination);
+            }
+            let _pool=Pool::new()?;let class=class(c"MTLRenderPassDescriptor","MTLRenderPassDescriptor")?;
+            let command=object(send!(self.0.queue.ptr(),c"commandBuffer",Object),"commandBuffer")?;
+            for &(source,src_mip,destination,dst_mip) in pairs{
+                let pass=object(send!(class,c"renderPassDescriptor",Object),"renderPassDescriptor")?;
+                let attachment=color_attachment(pass.as_ptr())?;
+                send!(attachment,c"setTexture:",(),Object=>source.ptr());send!(attachment,c"setLevel:",(),usize=>src_mip as usize);
+                send!(attachment,c"setLoadAction:",(),usize=>1);send!(attachment,c"setStoreAction:",(),usize=>3);
+                send!(attachment,c"setResolveTexture:",(),Object=>destination.ptr());send!(attachment,c"setResolveLevel:",(),usize=>dst_mip as usize);
+                let encoder=object(send!(command.as_ptr(),c"renderCommandEncoderWithDescriptor:",Object,Object=>pass.as_ptr()),"color resolve encoder")?;
+                send!(encoder.as_ptr(),c"endEncoding",());
+            }
+            let completed=self.complete(command,&owners);
+            for &(source,src_mip,destination,dst_mip) in pairs{Self::set_initialized(destination,dst_mip,completed.is_ok());if completed.is_err(){Self::set_initialized(source,src_mip,false);}}
+            completed
+        }
+
         pub(crate) fn supports_depth_resolve(&self)->bool{
             // Apple's family table guarantees depth resolve and combined store/resolve from Apple3/Mac2.
             metal_supports_family(self.0.device.ptr(),1003)||metal_supports_family(self.0.device.ptr(),2002)
