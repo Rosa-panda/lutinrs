@@ -1312,3 +1312,127 @@ mod environment_tests {
         assert!(rough.reflected.iter().all(|x| x.is_finite() && *x > 0.0));
     }
 }
+
+/// Explicit camera CPU rendering for triangle meshes. Homogeneous clipping
+/// happens before perspective division, and interpolated UV/normal/world
+/// position use reciprocal-W weights. The camera is caller-supplied and its
+/// matrix is in world space (not an unresolved scene-relative child).
+/// Lines/points/sprites currently use the auto-fit studio only.
+pub fn render_camera(scene:&Scene,camera:&crate::CameraNode,width:u32,height:u32)->Result<StudioImage,StudioError>{
+    let pixels=checked_pixels(width,height)?;let style=SceneStyle::from_scene(scene)?;
+    let (triangles,extras)=collect_scene(scene)?;
+    if !extras.linear.is_empty()||!extras.sprites.is_empty(){return Err(StudioError::UnsupportedFeature("explicit-camera nontriangle geometry"));}
+    let lights=collect_lights(scene)?;
+    let view=camera.camera().view_matrix().map_err(|_|StudioError::InvalidScene)?;
+    let projection=camera.camera().projection_matrix;
+    let world=camera.camera().world_matrix();
+    let vp=projection.multiplied(view);
+    let right=world.transform_direction(Vector3::X).normalized();
+    let up=world.transform_direction(Vector3::Y).normalized();
+    let back=world.transform_direction(Vector3::Z).normalized();
+    let eye=world.transform_point(Vector3::ZERO).map_err(|_|StudioError::InvalidScene)?;
+    let perspective=matches!(camera,crate::CameraNode::Perspective(_));
+    let near_gl=camera.camera().clip_space==crate::ClipSpace::OpenGl;
+    let reverse=camera.camera().reversed_depth;
+    let key=(back*0.8+up*0.6-right*0.35).normalized();
+    let fill=(back*0.5+up*0.15+right*0.85).normalized();
+    let mut image=StudioImage{width,height,rgb:style.background.repeat(pixels)};
+    let mut depths=vec![f32::NEG_INFINITY;pixels];
+    let mut fragments=Vec::new();let mut samples=0u64;
+    #[derive(Clone,Copy)]
+    struct ClipVertex{vertex:Vertex,clip:crate::Vector4}
+    impl ClipVertex{
+        fn lerp(self,other:Self,t:f32)->Self{
+            let a=self.vertex;let b=other.vertex;let one=1.0-t;
+            Self{clip:self.clip*one+other.clip*t,vertex:Vertex{
+                position:a.position*one+b.position*t,normal:a.normal*one+b.normal*t,
+                color:Color::linear(a.color.r*one+b.color.r*t,a.color.g*one+b.color.g*t,a.color.b*one+b.color.b*t),
+                uv:crate::Vector2::new(a.uv.x*one+b.uv.x*t,a.uv.y*one+b.uv.y*t),
+            }}
+        }
+    }
+    let distance=|p:crate::Vector4,plane:usize|match plane{
+        0=>p.w+p.x,1=>p.w-p.x,2=>p.w+p.y,3=>p.w-p.y,4=>if near_gl{p.w+p.z}else{p.z},_=>p.w-p.z,
+    };
+    for transparent in [false,true]{
+        for tri in triangles.iter().filter(|t|t.transparent==transparent){
+            let mut poly=Vec::with_capacity(9);
+            for vertex in tri.vertices{
+                let p=vertex.position;let clip=vp.transform_vector4(crate::Vector4::new(p.x,p.y,p.z,1.0));
+                if ![clip.x,clip.y,clip.z,clip.w].into_iter().all(f32::is_finite){return Err(StudioError::InvalidScene);}
+                poly.push(ClipVertex{vertex,clip});
+            }
+            // Sutherland–Hodgman in homogeneous clip space. At most nine
+            // corners from clipping a triangle against six clip planes.
+            for plane in 0..6{
+                if poly.is_empty(){break;}
+                let mut out=Vec::with_capacity(10);let mut prev=poly[poly.len()-1];let mut pd=distance(prev.clip,plane);
+                for &current in &poly{
+                    let cd=distance(current.clip,plane);
+                    if (pd>=0.0)!=(cd>=0.0){let denom=pd-cd;if denom==0.0||!denom.is_finite(){return Err(StudioError::InvalidScene);}out.push(prev.lerp(current,(pd/denom).clamp(0.0,1.0)));}
+                    if cd>=0.0{out.push(current);}
+                    prev=current;pd=cd;
+                }
+                poly=out;
+            }
+            if poly.len()<3{continue;}
+            // Clip polygon triangulation with no new vertices beyond intersections.
+            for i in 1..poly.len()-1{
+                let corners=[poly[0],poly[i],poly[i+1]];
+                if corners.iter().any(|c|c.clip.w<=1e-8){continue;}
+                let invw=corners.map(|v|1.0/v.clip.w);
+                let p=std::array::from_fn::<_,3,_>(|i|{
+                    let q=corners[i].clip;let w=invw[i];
+                    let z=q.z*w;Vector3::new((q.x*w*0.5+0.5)*width as f32,(0.5-q.y*w*0.5)*height as f32,if reverse{z}else{-z})
+                });
+                let area=edge(p[0],p[1],p[2].x,p[2].y);
+                if !area.is_finite()||area.abs()<1e-10||(!tri.double_sided&&((area>0.0)!=tri.back_side)){continue;}
+                let minx=p.iter().map(|p|p.x).fold(f32::INFINITY,f32::min).floor().clamp(0.0,width as f32)as u32;
+                let maxx=p.iter().map(|p|p.x).fold(f32::NEG_INFINITY,f32::max).ceil().clamp(0.0,width as f32)as u32;
+                let miny=p.iter().map(|p|p.y).fold(f32::INFINITY,f32::min).floor().clamp(0.0,height as f32)as u32;
+                let maxy=p.iter().map(|p|p.y).fold(f32::NEG_INFINITY,f32::max).ceil().clamp(0.0,height as f32)as u32;
+                samples+=u64::from(maxx-minx)*u64::from(maxy-miny);if samples>MAX_SAMPLES{return Err(StudioError::TooLarge);}
+                for y in miny..maxy{for x in minx..maxx{
+                    let (xx,yy)=(x as f32+0.5,y as f32+0.5);
+                    let a=edge(p[1],p[2],xx,yy)/area;let b=edge(p[2],p[0],xx,yy)/area;let c=edge(p[0],p[1],xx,yy)/area;
+                    if !half_open(a,p[1],p[2],area)||!half_open(b,p[2],p[0],area)||!half_open(c,p[0],p[1],area){continue;}
+                    let z=a*p[0].z+b*p[1].z+c*p[2].z;let pixel=y as usize*width as usize+x as usize;
+                    if z<depths[pixel]{continue;}
+                    let w=[a*invw[0],b*invw[1],c*invw[2]];let sum=w.iter().sum::<f32>();if sum<=0.0||!sum.is_finite(){continue;}
+                    let [a,b,c]=w.map(|v|v/sum);let [a0,b0,c0]=corners.map(|p|p.vertex);
+                    let point=a0.position*a+b0.position*b+c0.position*c;
+                    let normal=(a0.normal*a+b0.normal*b+c0.normal*c).normalized()*if area>0.0{-1.0}else{1.0};
+                    let viewer=if perspective{(eye-point).normalized()}else{back};
+                    let uv=crate::Vector2::new(a0.uv.x*a+b0.uv.x*b+c0.uv.x*c,a0.uv.y*a+b0.uv.y*b+c0.uv.y*c);
+                    let tex=if let Some(map)=&tri.map{map.sample(uv,map.mag_filter).map_err(|_|StudioError::UnsupportedMaterial)?}else{[1.0;4]};
+                    let alpha_tex=if let Some(map)=&tri.alpha_map{map.sample(uv,map.mag_filter).map_err(|_|StudioError::UnsupportedMaterial)?[1]}else{1.0};
+                    let alpha=(tri.opacity*tex[3]*alpha_tex).clamp(0.0,1.0);
+                    if alpha<tri.alpha_test||(transparent&&alpha==0.0){continue;}
+                    let base=[(a0.color.r*a+b0.color.r*b+c0.color.r*c)*tex[0],(a0.color.g*a+b0.color.g*b+c0.color.g*c)*tex[1],(a0.color.b*a+b0.color.b*b+c0.color.b*c)*tex[2]];
+                    let lit=||{let mut l=surface_lighting(normal,viewer,point,key,fill,tri,&lights);for v in l.environment.diffuse.iter_mut().chain(l.environment.reflected.iter_mut()){*v*=style.environment_intensity;}l};
+                    let tone=|v:f32|if tri.tone_mapped{1.0-0.8/(0.8+v.max(0.0))}else{v.clamp(0.0,1.0)};
+                    let mut color=match tri.model{
+                        StudioModel::Basic=>base.map(|v|v.clamp(0.0,1.0)),
+                        StudioModel::Normal=>[normal.dot(right)*0.5+0.5,normal.dot(up)*0.5+0.5,normal.dot(back)*0.5+0.5],
+                        StudioModel::Depth=>[if reverse{z.clamp(0.0,1.0)}else if near_gl{(z*0.5+0.5).clamp(0.0,1.0)}else{(1.0+z).clamp(0.0,1.0)};3],
+                        StudioModel::Distance{reference,near,far}=>[((point.distance_to(reference)-near)/(far-near)).clamp(0.0,1.0);3],
+                        StudioModel::Pbr=>{let l=lit();let e=tri.emissive.to_array();std::array::from_fn(|i|shade_channel(base[i],e[i],tri.metalness,i,l,tri.tone_mapped))},
+                        StudioModel::Lambert|StudioModel::Phong{..}|StudioModel::Toon{..}=>{
+                            let l=lit();let e=tri.emissive.to_array();std::array::from_fn(|i|{let diffuse=if matches!(tri.model,StudioModel::Toon{..}){l.toon[i]}else{l.lambert[i]};let spec=if let StudioModel::Phong{specular,..}=tri.model{specular.to_array()[i]*l.phong[i]}else{0.0};tone(base[i]*(l.environment.diffuse[i]+diffuse)+spec+e[i])})
+                        }
+                    };
+                    if tri.fog{if let Some(fog)=style.fog{let depth=(-view.transform_point(point).map_err(|_|StudioError::InvalidScene)?.z).max(0.0);let amount=fog.factor(depth).map_err(|_|StudioError::InvalidScene)?;let fc=fog.color().to_array();color=std::array::from_fn(|i|color[i]*(1.0-amount)+fc[i]*amount);}}
+                    if transparent{if fragments.len()>=MAX_FRAGMENTS{return Err(StudioError::TooLarge);}fragments.push(Fragment{pixel,z,color,alpha});}
+                    else{depths[pixel]=z;image.rgb[pixel*3..pixel*3+3].copy_from_slice(&color.map(encode));}
+                }}
+            }
+        }
+    }
+    fragments.sort_by(|a,b|a.pixel.cmp(&b.pixel).then(a.z.total_cmp(&b.z)));
+    for run in fragments.chunk_by(|a,b|a.pixel==b.pixel){
+        let i=run[0].pixel*3;let mut dst=[decode_srgb(image.rgb[i]),decode_srgb(image.rgb[i+1]),decode_srgb(image.rgb[i+2])];
+        for f in run{for(d,c)in dst.iter_mut().zip(f.color){*d=*d*(1.0-f.alpha)+c*f.alpha;}}
+        image.rgb[i..i+3].copy_from_slice(&dst.map(encode));
+    }
+    Ok(image)
+}

@@ -36,6 +36,7 @@ enum Shape {
     Capsule(Vector3, Vector3, f32, Color),
     Ellipsoid(Vector3, Vector3, Color),
     Box(Vector3, Vector3, Color),
+    ClosedMesh(std::sync::Arc<[[Vector3;3]]>, Color),
     Union(Box<Sdf>, Box<Sdf>),
     Intersect(Box<Sdf>, Box<Sdf>),
     Subtract(Box<Sdf>, Box<Sdf>, Color),
@@ -110,6 +111,32 @@ impl Sdf {
                 && checked_color(color),
         )
     }
+    /// Approximate signed field from an explicitly closed, consistently
+    /// oriented triangulated surface. Input topology is verified (exact
+    /// position welding); the caller must also ensure no self-intersections,
+    /// duplicate/nested shells with ambiguous orientation or overlapping faces.
+    /// Sign follows generalized winding number; distance is closest triangle.
+    /// This is a mesh-to-field approximation pipeline, never exact mesh CSG.
+    pub fn closed_mesh(mesh:&BufferGeometry,color:Color)->Result<Self,SdfError>{
+        mesh.validate()?;
+        if !checked_color(color)||!mesh.topology_report()?.is_closed(){return Err(SdfError::InvalidParameter);}
+        if mesh.indices.len()/3>100_000{return Err(SdfError::TooLarge);}
+        let triangles:Vec<_>=mesh.indices.as_chunks::<3>().0.iter().map(|&idx|idx.map(|i|mesh.positions[i as usize])).collect();
+        if triangles.is_empty(){return Err(SdfError::Empty);}
+        // Require nonzero finite signed volume; only winding consistency,
+        // not triangle-intersection validity, is established here.
+        let origin=triangles[0][0];
+        let volume=triangles.iter().map(|t|{let a=dsub(t[0],origin);let b=dsub(t[1],origin);let c=dsub(t[2],origin);ddot(a,dcross(b,c))/6.0}).sum::<f64>();
+        if !volume.is_finite()||volume==0.0{return Err(SdfError::InvalidParameter);}
+        Self::leaf(Shape::ClosedMesh(triangles.into(),color),true)
+    }
+    fn sample_cost(&self)->usize{
+        match &self.shape{
+            Shape::ClosedMesh(t,_)=>t.len().max(1),
+            Shape::Union(a,b)|Shape::Intersect(a,b)|Shape::Subtract(a,b,_)|Shape::Smooth(a,b,_)=>a.sample_cost().saturating_add(b.sample_cost()).saturating_add(1),
+            _=>1,
+        }
+    }
     fn combine(
         self,
         other: Self,
@@ -171,6 +198,7 @@ impl Sdf {
                     *col,
                 )
             }
+            Shape::ClosedMesh(triangles,color)=>sample(mesh_distance(triangles,p),*color),
             Shape::Union(a, b) => {
                 let a = a.sample(p);
                 let b = b.sample(p);
@@ -216,6 +244,52 @@ impl Sdf {
     pub fn mesh(&self, bounds: Bounds, cells: [usize; 3]) -> Result<BufferGeometry, SdfError> {
         mesh_field(self, bounds, cells)
     }
+}
+type D3=[f64;3];
+fn dsub(a:Vector3,b:Vector3)->D3{[f64::from(a.x)-f64::from(b.x),f64::from(a.y)-f64::from(b.y),f64::from(a.z)-f64::from(b.z)]}
+fn dminus(a:D3,b:D3)->D3{std::array::from_fn(|i|a[i]-b[i])}
+fn dscale(a:D3,s:f64)->D3{a.map(|v|v*s)}
+fn ddot(a:D3,b:D3)->f64{a.into_iter().zip(b).map(|(x,y)|x*y).sum()}
+fn dcross(a:D3,b:D3)->D3{[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]}
+fn dlength(a:D3)->f64{ddot(a,a).sqrt()}
+fn segment_distance2(a:D3,b:D3)->f64{
+    let dir=dminus(b,a);let len=ddot(dir,dir);
+    if len==0.0{return ddot(a,a);}
+    let t=(-ddot(a,dir)/len).clamp(0.0,1.0);
+    let p=dminus(a,dscale(dir,-t));ddot(p,p)
+}
+fn triangle_distance2(a:D3,b:D3,c:D3)->f64{
+    // Project origin onto the triangle plane, then test barycentric signs.
+    // If projection lies outside, the closest point belongs to an edge.
+    let u=dminus(b,a);let v=dminus(c,a);let n=dcross(u,v);let nn=ddot(n,n);
+    if nn>0.0{
+        let dot=ddot(n,a);let projected=dscale(n,dot/nn);let q=dminus(projected,a);
+        let uu=ddot(u,u);let vv=ddot(v,v);let uv=ddot(u,v);
+        let qu=ddot(q,u);let qv=ddot(q,v);
+        let det=uu*vv-uv*uv;
+        if det>0.0{
+            let x=(qu*vv-qv*uv)/det;let y=(qv*uu-qu*uv)/det;
+            if x>=0.0&&y>=0.0&&x+y<=1.0{return dot*dot/nn;}
+        }
+    }
+    segment_distance2(a,b).min(segment_distance2(b,c)).min(segment_distance2(c,a))
+}
+fn mesh_distance(triangles:&[[Vector3;3]],point:Vector3)->f32{
+    let mut nearest=f64::INFINITY;let mut winding=0.0;
+    for &[a,b,c] in triangles{
+        let (a,b,c)=(dsub(a,point),dsub(b,point),dsub(c,point));
+        nearest=nearest.min(triangle_distance2(a,b,c));
+        if nearest==0.0{return 0.0;}
+        // Solid angle of a triangle seen from the query point. atan2 keeps the
+        // full signed angle, including points close to a face. Sum is 4π times
+        // the oriented winding number on valid closed surfaces.
+        let (la,lb,lc)=(dlength(a),dlength(b),dlength(c));
+        let numerator=ddot(a,dcross(b,c));
+        let denominator=la*lb*lc+ddot(a,b)*lc+ddot(b,c)*la+ddot(c,a)*lb;
+        winding+=2.0*numerator.atan2(denominator);
+    }
+    let sign=if winding.abs()>2.0*std::f64::consts::PI{-1.0}else{1.0};
+    (nearest.sqrt()*sign) as f32
 }
 struct Mesher<'a> {
     field: &'a Sdf,
@@ -322,7 +396,7 @@ fn mesh_field(field: &Sdf, bounds: Bounds, cells: [usize; 3]) -> Result<BufferGe
     let count = (nx + 1) * (ny + 1) * (nz + 1);
     if count > 1_000_000
         || count
-            .checked_mul(field.nodes)
+            .checked_mul(field.sample_cost())
             .is_none_or(|n| n > 30_000_000)
     {
         return Err(SdfError::TooLarge);
