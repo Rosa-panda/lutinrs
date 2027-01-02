@@ -4,12 +4,12 @@
 
 | r188 文件 | 核验状态 |
 |---|---|
-| `src/Three.Core.js` | 未审 |
-| `src/Three.Legacy.js` | 未审 |
-| `src/Three.Nodes.js` | 未审 |
-| `src/Three.TSL.js` | 未审 |
-| `src/Three.WebGPU.js` | 未审 |
-| `src/Three.js` | 未审 |
+| `src/Three.Core.js` | 部分（[根导出表](root-exports.md)，后端门控） |
+| `src/Three.Legacy.js` | 已实现（固定源文件无导出；[根表](root-exports.md)） |
+| `src/Three.Nodes.js` | 后续门控（[根导出边界](root-exports.md)） |
+| `src/Three.TSL.js` | 后续门控（[根导出边界](root-exports.md)） |
+| `src/Three.WebGPU.js` | 部分（[根导出表](root-exports.md)，后端门控） |
+| `src/Three.js` | 部分（[根导出表](root-exports.md)，后端门控） |
 | `src/animation/AnimationAction.js` | 后续门控 |
 | `src/animation/AnimationClip.js` | 后续门控 |
 | `src/animation/AnimationMixer.js` | 后续门控 |
@@ -35,7 +35,7 @@
 | `src/cameras/OrthographicCamera.js` | 部分（见逐符号表） |
 | `src/cameras/PerspectiveCamera.js` | 部分（见逐符号表） |
 | `src/cameras/StereoCamera.js` | 部分（见逐符号表） |
-| `src/constants.js` | 未审 |
+| `src/constants.js` | 未审（[根表列出211直接名字](root-exports.md)，值/typed enum未比对） |
 | `src/core/BufferAttribute.js` | 部分（见逐符号表） |
 | `src/core/BufferGeometry.js` | 本地专项（指定修订） |
 | `src/core/Clock.js` | 部分（见逐符号表） |
@@ -664,7 +664,7 @@
 | `src/renderers/shaders/ShaderLib/shadow.glsl.js` | 后续门控 / 平台特有未审 |
 | `src/renderers/shaders/ShaderLib/sprite.glsl.js` | 后续门控 / 平台特有未审 |
 | `src/renderers/shaders/ShaderLib/vsm.glsl.js` | 后续门控 / 平台特有未审 |
-| `src/renderers/shaders/UniformsLib.js` | 后续门控 / 平台特有未审 |
+| `src/renderers/shaders/UniformsLib.js` | 部分（[静态16组](uniforms-lib.md)，实际绑定门控） |
 | `src/renderers/shaders/UniformsUtils.js` | 部分（见 [UniformsUtils 逐符号表](uniforms.md)） |
 | `src/renderers/webgl-fallback/WebGLBackend.js` | 后续门控 / 平台特有未审 |
 | `src/renderers/webgl-fallback/WebGLBufferRenderer.js` | 后续门控 / 平台特有未审 |

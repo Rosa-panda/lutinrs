@@ -78,6 +78,8 @@ mod impostor_atlas_layout;
 mod shadow_mesh_projection;
 mod helper_state;
 mod scene_optimizer;
+mod uniforms_lib;
+pub use uniforms_lib::{UniformsLib,UniformPreset,UniformPresetSet,UniformPresetValue};
 pub use scene_optimizer::SceneOptimizer;
 pub use helper_state::ArrowHelperState;
 pub use shadow_mesh_projection::ShadowMeshProjection;
