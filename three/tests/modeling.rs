@@ -505,14 +505,15 @@ fn path_extrusion_holes_and_bevel() {
         }
     }
     assert!((area - 3.36).abs() < 1e-5);
-    assert!(ExtrudeGeometry::try_new(
+    let beveled_ring = ExtrudeGeometry::try_new(
         &shape,
         ExtrudeOptions {
             bevel_enabled: true,
             ..Default::default()
         }
     )
-    .is_err());
+    .unwrap();
+    assert!(beveled_ring.topology_report().unwrap().is_closed());
 }
 #[test]
 fn sampled_curves_preserve_endpoints() {

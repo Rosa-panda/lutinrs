@@ -7,7 +7,7 @@ fn main()->Result<(),Box<dyn Error>>{
     fs::create_dir_all(&output)?;
     // Hollow annular section exercises two cap loops (outer + hole).
     let mut torus:BufferGeometry=TorusGeometry::try_new(1.0,0.32,24,48)?.into();
-    torus.colors=torus.positions.iter().map(|p|Color::linear(0.45+0.18*p.x,0.65,0.85-0.12*p.y)).collect();
+    torus.colors=torus.positions.iter().map(|p|Color::linear(0.45+0.18*p.x,0.65,0.80-0.12*p.y)).collect();
     let plane=MeshCutPlane::new(Vector3::new(0.0,0.0,0.08),Vector3::Z)?;
     let result=torus.cut_by_plane(plane,MeshCutOptions{epsilon:1e-6,source_material:0,cap_material:1,cap_color:Color::hex(0xffc060)})?;
     let materials=vec![

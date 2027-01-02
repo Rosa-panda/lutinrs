@@ -147,7 +147,7 @@ impl SimplifyModifier{
                 // Tetrahedral link has an extra link edge: opposite faces
                 // with identical remaining triangles would become duplicates.
                 if neighbors[x].binary_search(&y).is_ok(){
-                    let has=|v|incident[v].iter().any(|&i|{let t=faces[i].v;t.contains(&x)&&t.contains(&y)});
+                    let has=|v:usize|incident[v].iter().any(|&i|{let t=faces[i].v;t.contains(&x)&&t.contains(&y)});
                     if has(e.a)&&has(e.b){continue;}
                 }
                 let q=quadrics[e.a].add(quadrics[e.b]);

@@ -281,7 +281,7 @@ pub fn split_closed_mesh(mesh:&BufferGeometry,face_materials:Option<&[usize]>,pl
     }
     validate_input(&faces,&positions)?;
     let has_positive=positions.iter().any(|&q|plane.distance(q)>options.epsilon);
-    let has_negative=positions.iter().any(|&q|plane.distance(q)<-options.epsilon);
+    let has_negative=positions.iter().any(|&q|plane.distance(q)< -options.epsilon);
     if !has_positive&&!has_negative{return Err(MeshCutError::Precision);}
     if !has_positive{return Ok(MeshCutResult{negative:Some(original_part(mesh,materials)?),positive:None});}
     if !has_negative{return Ok(MeshCutResult{negative:None,positive:Some(original_part(mesh,materials)?)});}
