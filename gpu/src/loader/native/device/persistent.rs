@@ -27,6 +27,8 @@ struct Context {
     queue_flags: u32,
     image_cube_array: bool,
     independent_blend: bool,
+    multi_draw_indirect: bool,
+    draw_indirect_first_instance: bool,
     fill_mode_non_solid: bool,
     large_points: bool,
     sampler_anisotropy: bool,
@@ -106,9 +108,9 @@ fn buffer_usage(usage: BufferUsage) -> u32 {
 }
 
 impl PersistentDevice {
-    pub(super) fn from_parts(library: Library, instance: RawHandle, device: RawHandle, physical: Handle, queue: Handle, family: u32, graphics_options: (u32, bool, bool, bool, bool, bool, [bool; 3])) -> Self {
-        let (queue_flags, image_cube_array, independent_blend, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures) = graphics_options;
-        Self(Rc::new(Context { device, #[cfg(any(target_os = "windows", target_os = "android"))] presentation: None, #[cfg(any(target_os = "windows", target_os = "android"))] presentation_claimed: Cell::new(false), _instance: instance, library, physical, queue, family, queue_flags, image_cube_array, independent_blend, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, state: Cell::new(DeviceState::Active), idle_command_pool: RefCell::new(None) }), Rc::new(RefCell::new(None)))
+    pub(super) fn from_parts(library: Library, instance: RawHandle, device: RawHandle, physical: Handle, queue: Handle, family: u32, graphics_options: (u32, bool, bool, bool, bool, bool, [bool; 3], [bool;2])) -> Self {
+        let (queue_flags, image_cube_array, independent_blend, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, [multi_draw_indirect, draw_indirect_first_instance]) = graphics_options;
+        Self(Rc::new(Context { device, #[cfg(any(target_os = "windows", target_os = "android"))] presentation: None, #[cfg(any(target_os = "windows", target_os = "android"))] presentation_claimed: Cell::new(false), _instance: instance, library, physical, queue, family, queue_flags, image_cube_array, independent_blend, multi_draw_indirect, draw_indirect_first_instance, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, state: Cell::new(DeviceState::Active), idle_command_pool: RefCell::new(None) }), Rc::new(RefCell::new(None)))
     }
 
     #[cfg(any(target_os = "windows", target_os = "android"))]
@@ -181,6 +183,8 @@ impl PersistentDevice {
         }
         Ok(offset)
     }
+
+    pub(crate) fn supports_indirect_first_instance(&self) -> bool { self.0.draw_indirect_first_instance }
 
     pub(crate) fn validate_index_buffer_owner(&self, buffer: &PersistentBuffer) -> Result<(), GpuError> { self.check(buffer, 0, 0).map(|_| ()) }
 
@@ -2086,13 +2090,16 @@ impl PersistentDevice {
         } else { None };
         let indirect = if let Some((buffer, stride)) = draw.indirect {
             let expected = if index.is_some() { 20 } else { 16 };
-            if stride != expected || draw.span_geometry.iter().any(Option::is_some) || draw.span_bindings.iter().any(Option::is_some) {
+            if stride != expected || draw.span_geometry.iter().any(Option::is_some) || draw.span_bindings.iter().any(Option::is_some)
+                || draw.additional.iter().any(|span| span.viewport.is_some() || span.scissor.is_some() || span.blend_constant.is_some() || span.stencil_reference != draw.stencil_reference) {
                 return Err(GpuError::InvalidDescriptor("indirect draw buffer stride or overrides mismatch"));
             }
             let bytes = (draw.additional.len() + 1).checked_mul(stride as usize).ok_or(GpuError::SizeOverflow)?;
             self.check(buffer, 0, bytes)?;
             let handle = buffer.buffer.as_ref().ok_or(GpuError::InvalidNativeHandle("indirect draw buffer"))?.handle;
-            Some((handle, stride))
+            // Khronos Limit Requirements guarantee at least 65,535 indirect
+            // draws when multiDrawIndirect is supported; our cap is 4,096.
+            Some((handle, stride, self.0.multi_draw_indirect))
         } else { None };
         let span_geometry = draw.span_geometry.iter().map(|geometry| geometry.as_ref().map(|geometry| {
             let mut buffers = Vec::with_capacity(geometry.vertices.len());

@@ -1679,18 +1679,29 @@ impl NativeDevice {
         self.draw_graph_batch(pipeline, target, mip, request, &[], clear)
     }
 
-    /// Create immutable native-endian ordinary draw arguments. Baseline
-    /// firstInstance is zero so all admitted Vulkan devices can execute them.
+    /// Whether this implementation admits nonzero indirect firstInstance.
+    /// Vulkan requires the actual enabled feature; the Metal baseline keeps
+    /// this optional capability conservative until separately verified.
+    pub fn supports_indirect_first_instance(&self) -> bool {
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        { self.vulkan.supports_indirect_first_instance() }
+        #[cfg(not(any(target_os = "android", target_os = "linux", target_os = "windows")))]
+        { false }
+    }
+
+    /// Create immutable native-endian ordinary draw arguments. Nonzero
+    /// firstInstance requires the backend-reported capability.
     /// The argument buffer is private and no writable alias is returned.
     pub fn create_indirect_draws(&self, commands: &[IndirectDrawArguments], indexed: bool) -> Result<NativeIndirectDraws, GpuError> {
         if commands.is_empty() || commands.len() > 4096 {
             return Err(GpuError::InvalidDescriptor("indirect draw command count must be 1..4096"));
         }
         let stride = if indexed { 20u32 } else { 16 };
+        let first_instance_supported = self.supports_indirect_first_instance();
         let mut bytes = Vec::with_capacity(commands.len() * stride as usize);
         for command in commands {
-            if command.range.count == 0 || command.instances.count == 0 || command.instances.first != 0
-                || command.range.first.checked_add(command.range.count - 1).is_none()
+            if command.range.count == 0 || command.instances.count == 0 || command.instances.first != 0 && !first_instance_supported
+                || command.range.first.checked_add(command.range.count - 1).is_none() || command.instances.first.checked_add(command.instances.count - 1).is_none()
                 || !indexed && command.base_vertex != 0 {
                 return Err(GpuError::InvalidDescriptor("invalid indirect range, base vertex or nonzero first instance"));
             }

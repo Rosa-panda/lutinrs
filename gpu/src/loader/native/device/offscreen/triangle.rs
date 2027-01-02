@@ -528,7 +528,7 @@ pub(in crate::loader::native::device) struct GraphDrawCommands<'a> {
     pub additional: &'a [crate::native_device::DrawSpan<'a>],
     pub span_geometry: &'a [Option<SpanGeometry>],
     pub span_sets: &'a [Option<Resource>],
-    pub indirect: Option<(Resource, u32)>,
+    pub indirect: Option<(Resource, u32, bool)>,
 }
 
 type SetViewport = unsafe extern "system" fn(Handle, u32, u32, *const Viewport);
@@ -629,13 +629,15 @@ pub(in crate::loader::native::device) fn record_graph(library: &Library, command
                 if front == back { set(command, 3, u32::from(front)); }
                 else { set(command, 1, u32::from(front)); set(command, 2, u32::from(back)); }
             }
-            if let Some((buffer, stride)) = draw.indirect {
+            if let Some((buffer, stride, multi)) = draw.indirect {
                 let (nonindexed, indexed) = indirect_commands.ok_or(GpuError::InvalidNativeHandle("indirect draw commands"))?;
+                // Native multi-draw is optional. The admitted fixed material,
+                // geometry and dynamic state are identical for every packet.
+                let count = if multi { draw.additional.len() as u32 + 1 } else { 1 };
                 let offset = number as u64 * u64::from(stride);
-                // One native indirect draw per validated packet; multiDrawIndirect
-                // feature and nonzero indirect firstInstance are not required.
-                if span_index.is_some() { indexed(command, buffer, offset, 1, stride); }
-                else { nonindexed(command, buffer, offset, 1, stride); }
+                if span_index.is_some() { indexed(command, buffer, offset, count, stride); }
+                else { nonindexed(command, buffer, offset, count, stride); }
+                if multi { break; }
             } else if span_index.is_some() {
                 draw_indexed(command, span.range.count, span.instances.count, span.range.first, span.base_vertex, span.instances.first);
             } else {
