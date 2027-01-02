@@ -345,7 +345,14 @@ impl PersistentDevice {
     pub(crate) fn read_shaped_image(&self, image: &Rc<ShapedImage>, region: crate::image::ImageRegion, output: &mut [u8]) -> Result<(), GpuError> {
         self.0.active()?;
         if !Rc::ptr_eq(&self.0, &image.context) { return Err(GpuError::InvalidDescriptor("foreign native image")); }
-        let (index, stage, transition, mut copy_region) = image.transfer_state(region.mip, region.base_layer, TRANSFER_SRC)?;
+        let first = image.transfer_state(region.mip, region.base_layer, TRANSFER_SRC)?;
+        let (_, _, _, mut copy_region) = first;
+        let mut transitions = Vec::with_capacity(region.layer_count as usize);
+        transitions.push(first);
+        for layer in region.base_layer + 1..region.base_layer + region.layer_count {
+            transitions.push(image.transfer_state(region.mip, layer, TRANSFER_SRC)?);
+        }
+        copy_region.layers[3] = region.layer_count;
         copy_region.offset = [region.origin.x as i32, region.origin.y as i32, region.origin.z as i32];
         copy_region.extent = [region.extent.width(), region.extent.height(), region.extent.depth()];
         let staging = self.staging(output.len())?;
@@ -358,14 +365,16 @@ impl PersistentDevice {
         let session = CommandSession::begin(&self.0)?;
         // SAFETY: initialized subresource, bounded output and transfer/host synchronization.
         unsafe {
-            barrier(session.command, stage, TRANSFER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (&transition as *const ImageBarrier).cast());
-            copy(session.command, transition.image, TRANSFER_SRC, buffer, 1, &copy_region);
+            for (_, stage, transition, _) in &transitions {
+                barrier(session.command, *stage, TRANSFER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (transition as *const ImageBarrier).cast());
+            }
+            copy(session.command, transitions[0].2.image, TRANSFER_SRC, buffer, 1, &copy_region);
             barrier(session.command, TRANSFER_STAGE, 0x4000, 0, 0, ptr::null(), 1, &host, 0, ptr::null());
         }
         let completed = session.finish(&self.0, || {
             std::mem::forget(Rc::clone(image)); std::mem::forget(Rc::clone(&staging)); std::mem::forget(Rc::clone(&self.0));
         });
-        image.layouts[index].set(if completed.is_ok() { TRANSFER_SRC } else { UNKNOWN });
+        for (index, _, _, _) in transitions { image.layouts[index].set(if completed.is_ok() { TRANSFER_SRC } else { UNKNOWN }); }
         completed?;
         self.read_buffer(&staging, 0, output)
     }

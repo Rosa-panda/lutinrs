@@ -671,6 +671,34 @@ impl NativeDevice {
         result
     }
 
+    /// Read consecutive initialized full layers of one mip with one native submission.
+    /// The output contains only tight texel bytes; private staging padding is never returned.
+    pub fn read_image_layers(&self, image: &NativeImage, mip: u32, base_layer: u32, layer_count: u32, output: &mut [u8]) -> Result<(), GpuError> {
+        self.require_backend(image.backend)?;
+        let descriptor = image.descriptor;
+        let region = crate::image::ImageRegion::full(descriptor, mip, base_layer, layer_count)?;
+        let one = crate::image::ImageRegion { layer_count: 1, ..region }.native_packed_bytes(descriptor)?;
+        let size = one.checked_mul(layer_count as usize).ok_or(GpuError::SizeOverflow)?;
+        if size > isize::MAX as usize || output.len() != size || !descriptor.usage().contains(crate::image::ImageUsage::COPY_SOURCE) {
+            return Err(GpuError::InvalidDescriptor("image layer read requires exact tightly packed bytes and source usage"));
+        }
+        for layer in base_layer..base_layer + layer_count {
+            if !image.initialized[descriptor.subresource_index(mip, layer)?].get() {
+                return Err(GpuError::InvalidDescriptor("all readback layers must be initialized"));
+            }
+        }
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        let result = self.metal.read_shaped_image(&image.metal, descriptor, region, output);
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        let result = self.vulkan.read_shaped_image(&image.vulkan, region, output);
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
+        let result = Err(GpuError::NotImplemented(self.backend));
+        if result.is_err() {
+            for layer in base_layer..base_layer + layer_count { image.initialized[descriptor.subresource_index(mip, layer)?].set(false); }
+        }
+        result
+    }
+
     /// Copy one full initialized mip/layer or depth volume between distinct shaped images.
     pub fn copy_image(&self, source: &NativeImage, source_mip: u32, source_layer: u32,
         destination: &NativeImage, destination_mip: u32, destination_layer: u32) -> Result<(), GpuError> {

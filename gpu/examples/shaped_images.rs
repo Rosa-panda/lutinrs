@@ -43,6 +43,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let layer_bytes = image.descriptor().subresource_bytes(0, 0)?;
         let bytes = [16, 32, 64, 255].repeat(layer_bytes / 4 * layers as usize);
         device.upload_image_layers(&image, 0, 0, layers, &bytes)?;
+        let mut batch_read = vec![0; bytes.len()];
+        device.read_image_layers(&image, 0, 0, layers, &mut batch_read)?;
+        assert_eq!(batch_read, bytes);
         device.generate_image_mips(&image)?;
         let mut last = vec![0; image.descriptor().subresource_bytes(2, layers - 1)?];
         device.read_image(&image, 2, layers - 1, &mut last)?;

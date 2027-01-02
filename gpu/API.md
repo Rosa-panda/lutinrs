@@ -41,7 +41,7 @@ The concrete facade is `lutinrs_gpu::native_device::NativeDevice`. Public owners
 | Device | `open`, `open_adapter`, `backend` |
 | Buffer | `create_buffer`, `create_buffer_with_placement`, `write_buffer`, `read_buffer`, `copy_buffer`, `copy_buffer_batch` |
 | 2D color/depth textures | `create_texture`, `create_texture_view`, `upload_texture`, `read_texture`, `upload_texture_region`, `read_texture_region`, `clear_texture`, `copy_texture`, `generate_mips` |
-| Shaped color images | `create_image`, `create_image_view`, `upload_image`, `upload_image_layers`, `read_image`, `upload_image_region`, `read_image_region`, `copy_image`, `copy_image_region`, `generate_image_mips` |
+| Shaped color images | `create_image`, `create_image_view`, `upload_image`, `upload_image_layers`, `read_image`, `read_image_layers`, `upload_image_region`, `read_image_region`, `copy_image`, `copy_image_region`, `generate_image_mips` |
 | Sampling | `create_sampler` |
 | Shader module owner | `create_shader` (does not attach arbitrary raw shaders to graph pipelines) |
 | Graphics pipeline | `create_graph_pipeline`, `create_depth_graph_pipeline` |

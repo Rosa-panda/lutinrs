@@ -355,3 +355,5 @@ Create a retained `NativeComputePipeline` for repeated ordinary vec4 map/zip dis
 `copy_image_region` directly copies a matching single-layer rectangle or one 3D box between distinct native shaped images. Validated origins and extents are passed to Metal and Vulkan; source and partial destination must be initialized. Full `copy_image` delegates to this path.
 
 `upload_image_layers` submits consecutive tightly packed full layers of one mip in a single native command. Vulkan binds one multi-layer copy after per-layer transitions; Metal reuses one padded staging allocation and blit encoder for all slices. Volumes still use their single 3D subresource.
+
+`read_image_layers` is the matching batched readback path. All requested subresources must be initialized; output receives only tight individual layer bytes after command completion, never padding. Vulkan one multi-layer copy / Metal one padded staging allocation.

@@ -557,22 +557,30 @@ mod native {
             region: crate::image::ImageRegion, output: &mut [u8]) -> Result<(), GpuError> {
             self.same(image)?;
             let layout = Self::shaped_transfer(descriptor, region.extent)?;
+            let layers = region.layer_count as usize;
+            let total = layout.total.checked_mul(layers).ok_or(GpuError::SizeOverflow)?;
+            if total > isize::MAX as usize { return Err(GpuError::SizeOverflow); }
+            let tight = layout.row.checked_mul(layout.size.height).and_then(|n| n.checked_mul(layout.size.depth)).ok_or(GpuError::SizeOverflow)?;
             let _pool = Pool::new()?;
-            let staging = self.staging(layout.total)?;
+            let staging = self.staging(total)?;
             let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
             let blit = object(send!(command.as_ptr(), c"blitCommandEncoder", Object), "blitCommandEncoder")?;
             let origin = Origin { x: region.origin.x as usize, y: region.origin.y as usize, z: region.origin.z as usize };
-            send!(blit.as_ptr(), c"copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:", (),
-                Object => image.ptr(), usize => region.base_layer as usize, usize => region.mip as usize, Origin => origin, Size => layout.size,
-                Object => staging.ptr(), usize => 0, usize => layout.padded, usize => if matches!(descriptor.shape(), crate::image::ImageShape::D3(_)) { layout.slice } else { 0 });
+            for layer in 0..layers {
+                send!(blit.as_ptr(), c"copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:", (),
+                    Object => image.ptr(), usize => region.base_layer as usize + layer, usize => region.mip as usize, Origin => origin, Size => layout.size,
+                    Object => staging.ptr(), usize => layer * layout.total, usize => layout.padded, usize => if matches!(descriptor.shape(), crate::image::ImageShape::D3(_)) { layout.slice } else { 0 });
+            }
             send!(blit.as_ptr(), c"endEncoding", ());
             self.complete(command, &[image, &staging])?;
             let contents = object(send!(staging.ptr(), c"contents", Object), "MTLBuffer contents")?.cast::<u8>();
-            for z in 0..layout.size.depth {
-                for y in 0..layout.size.height {
-                    // SAFETY: native completion, exact tight caller range; padding remains private.
-                    unsafe { ptr::copy_nonoverlapping(contents.as_ptr().add(z * layout.slice + y * layout.padded),
-                        output.as_mut_ptr().add((z * layout.size.height + y) * layout.row), layout.row) };
+            for layer in 0..layers {
+                for z in 0..layout.size.depth {
+                    for y in 0..layout.size.height {
+                        // SAFETY: native completion, exact tight caller range; padding remains private.
+                        unsafe { ptr::copy_nonoverlapping(contents.as_ptr().add(layer * layout.total + z * layout.slice + y * layout.padded),
+                            output.as_mut_ptr().add(layer * tight + (z * layout.size.height + y) * layout.row), layout.row) };
+                    }
                 }
             }
             Ok(())
