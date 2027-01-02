@@ -77,6 +77,8 @@ mod volume_data;
 mod impostor_atlas_layout;
 mod shadow_mesh_projection;
 mod helper_state;
+mod scene_optimizer;
+pub use scene_optimizer::SceneOptimizer;
 pub use helper_state::ArrowHelperState;
 pub use shadow_mesh_projection::ShadowMeshProjection;
 pub use impostor_atlas_layout::{ImpostorAtlasLayout,ImpostorAtlasOptions,ImpostorView};
