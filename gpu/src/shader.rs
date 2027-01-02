@@ -129,7 +129,7 @@ pub struct Graph {
 pub struct InterfaceVariable { pub location: u8, pub kind: ValueKind }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BindingKind { ColorTexture2d, ColorTexture3d, ColorTextureCube, ColorTexture2dArray, DepthTexture2d, Sampler, ComparisonSampler, Uniform(ValueKind), UniformMat4 }
+pub enum BindingKind { ColorTexture2d, ColorTexture3d, ColorTextureCube, ColorTexture2dArray, DepthTexture2d, Sampler, ComparisonSampler, Uniform(ValueKind), UniformMat3, UniformMat4 }
 
 /// Fixed descriptor-set zero binding. Metal texture/sampler indices match the
 /// binding, while uniform buffers reserve indices 0..7 for vertex streams.
@@ -139,7 +139,7 @@ pub struct ShaderBinding { pub binding: u8, pub kind: BindingKind, pub minimum_l
 impl ShaderBinding {
     pub const fn metal_index(self) -> Option<u8> {
         match self.kind {
-            BindingKind::Uniform(_) | BindingKind::UniformMat4 if self.binding < 23 => Some(self.binding + 8),
+            BindingKind::Uniform(_) | BindingKind::UniformMat3 | BindingKind::UniformMat4 if self.binding < 23 => Some(self.binding + 8),
             BindingKind::Sampler | BindingKind::ComparisonSampler if self.binding < 16 => Some(self.binding),
             BindingKind::ColorTexture2d | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::ColorTexture2dArray | BindingKind::DepthTexture2d if self.binding < 32 => Some(self.binding),
             _ => None,
@@ -148,7 +148,7 @@ impl ShaderBinding {
     /// Conservative std140-compatible descriptor range, with a whole vec4
     /// slot for each scalar/vector and four slots for a column-major mat4.
     pub const fn minimum_uniform_bytes(self) -> Option<u64> {
-        match self.kind { BindingKind::Uniform(_) => Some(16), BindingKind::UniformMat4 => Some(64), _ => None }
+        match self.kind { BindingKind::Uniform(_) => Some(16), BindingKind::UniformMat3 => Some(48), BindingKind::UniformMat4 => Some(64), _ => None }
     }
 }
 
@@ -168,6 +168,8 @@ pub struct ComparisonSampler { graph: u64, binding: u8 }
 pub struct Uniform<T: Value> { graph: u64, binding: u8, marker: PhantomData<fn() -> T> }
 #[derive(Clone, Copy, Debug)]
 pub struct UniformMat4 { graph: u64, binding: u8 }
+#[derive(Clone, Copy, Debug)]
+pub struct UniformMat3 { graph: u64, binding: u8 }
 
 #[derive(Clone, Debug)]
 pub struct FragmentShader {
@@ -331,7 +333,7 @@ impl Graph {
         // descriptor-set-zero namespace for Vulkan.
         if index >= MAX_INPUTS
             || (matches!(kind, BindingKind::Sampler | BindingKind::ComparisonSampler) && index >= 16)
-            || (matches!(kind, BindingKind::Uniform(_) | BindingKind::UniformMat4) && index >= 23) {
+            || (matches!(kind, BindingKind::Uniform(_) | BindingKind::UniformMat3 | BindingKind::UniformMat4) && index >= 23) {
             return Err(GpuError::InvalidDescriptor("shader resource binding limit"));
         }
         if self.bindings[index].is_some_and(|previous| previous != kind) {
@@ -409,6 +411,19 @@ impl Graph {
             return Err(GpuError::InvalidDescriptor("foreign or incompatible uniform"));
         }
         self.push(Op::Uniform(uniform.binding))
+    }
+
+    /// Column-major mat3 uniform with 16-byte column stride (48 bytes).
+    /// Suitable for normal transforms, including inverse-transpose matrices.
+    pub fn uniform_mat3(&mut self, binding: u8) -> Result<UniformMat3, GpuError> {
+        self.bind(binding, BindingKind::UniformMat3)?;
+        Ok(UniformMat3 { graph: self.id, binding })
+    }
+    pub fn transform3(&mut self, matrix: UniformMat3, value: Expr<Float3>) -> Result<Expr<Float3>, GpuError> {
+        if matrix.graph != self.id || self.bindings[usize::from(matrix.binding)] != Some(BindingKind::UniformMat3) {
+            return Err(GpuError::InvalidDescriptor("foreign or incompatible mat3 uniform"));
+        }
+        self.push(Op::MatrixTransform { matrix: matrix.binding, value: self.get(value)? })
     }
 
     /// Column-major mat4 uniform (64 bytes), suitable for transforming clip-space positions.
@@ -641,6 +656,7 @@ impl Graph {
                     BindingKind::Sampler | BindingKind::ComparisonSampler => { let _ = write!(source, "sampler s{binding} [[sampler({binding})]]"); }
                     BindingKind::Uniform(kind) => { let _ = write!(source, "constant {}& u{binding} [[buffer({})]]", kind.msl(), binding + 8); }
                     BindingKind::UniformMat4 => { let _ = write!(source, "constant float4x4& u{binding} [[buffer({})]]", binding + 8); }
+                    BindingKind::UniformMat3 => { let _ = write!(source, "constant float3x3& u{binding} [[buffer({})]]", binding + 8); }
                 }
             }
         }
@@ -950,11 +966,12 @@ impl Graph {
         let sampled_array_type = alloc();
         let image_array_pointer = alloc();
         let matrix_type = alloc();
-        let mut uniform_ptr = [0u32; 5];
-        let mut block_ptr = [0u32; 5];
+        let matrix3_type = alloc();
+        let mut uniform_ptr = [0u32; 6];
+        let mut block_ptr = [0u32; 6];
         let has_images = self.bindings.iter().flatten().any(|kind| matches!(kind,
             BindingKind::ColorTexture2d | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::ColorTexture2dArray | BindingKind::DepthTexture2d | BindingKind::Sampler | BindingKind::ComparisonSampler));
-        let has_uniform = self.bindings.iter().flatten().any(|kind| matches!(kind, BindingKind::Uniform(_) | BindingKind::UniformMat4));
+        let has_uniform = self.bindings.iter().flatten().any(|kind| matches!(kind, BindingKind::Uniform(_) | BindingKind::UniformMat3 | BindingKind::UniformMat4));
         if output.is_vertex() || has_uniform {
             inst(&mut globals, 21, &[UINT, 32, 0]);
             inst(&mut globals, 43, &[UINT, ZERO, 0]);
@@ -984,6 +1001,7 @@ impl Graph {
                 inst(&mut globals, 32, &[image_array_pointer, 0, image_array_type]);
             }
         }
+        if self.bindings.contains(&Some(BindingKind::UniformMat3)) { inst(&mut globals, 24, &[matrix3_type, 3, 3]); }
         if self.bindings.contains(&Some(BindingKind::UniformMat4)) {
             inst(&mut globals, 24, &[matrix_type, 4, 4]); // four vec4 columns
         }
@@ -996,9 +1014,10 @@ impl Graph {
                     BindingKind::ColorTexture2dArray => (image_array_pointer, 0),
                     BindingKind::DepthTexture2d => (depth_pointer, 0),
                     BindingKind::Sampler | BindingKind::ComparisonSampler => (sampler_pointer, 0),
-                    BindingKind::Uniform(_) | BindingKind::UniformMat4 => {
+                    BindingKind::Uniform(_) | BindingKind::UniformMat3 | BindingKind::UniformMat4 => {
                         let (index, ty) = match kind {
                             BindingKind::Uniform(kind) => (kind.lanes() - 1, kind.spirv_type()),
+                            BindingKind::UniformMat3 => (5, matrix3_type),
                             _ => (4, matrix_type),
                         };
                         if block_ptr[index] == 0 {
@@ -1009,7 +1028,7 @@ impl Graph {
                             uniform_ptr[index] = value_pointer;
                             inst(&mut annotations, 71, &[block, 2]); // Block
                             inst(&mut annotations, 72, &[block, 0, 35, 0]); // Offset
-                            if index == 4 {
+                            if index >= 4 {
                                 inst(&mut annotations, 72, &[block, 0, 5]); // ColMajor
                                 inst(&mut annotations, 72, &[block, 0, 7, 16]); // MatrixStride
                             }
@@ -1153,7 +1172,8 @@ impl Graph {
                 Op::MatrixTransform { matrix, value: input } => {
                     let pointer = alloc();
                     let loaded = alloc();
-                    inst(&mut body, 65, &[uniform_ptr[4], pointer, resource_vars[usize::from(matrix)], ZERO]);
+                    let (index, matrix_type) = if self.bindings[usize::from(matrix)] == Some(BindingKind::UniformMat3) { (5, matrix3_type) } else { (4, matrix_type) };
+                    inst(&mut body, 65, &[uniform_ptr[index], pointer, resource_vars[usize::from(matrix)], ZERO]);
                     inst(&mut body, 61, &[matrix_type, loaded, pointer]);
                     inst(&mut body, 145, &[ty, value, loaded, id(input)]);
                 }

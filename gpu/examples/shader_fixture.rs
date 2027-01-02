@@ -32,6 +32,8 @@ fn main() -> io::Result<()> {
     let matrix = vertex.uniform_mat4(2).map_err(io::Error::other)?;
     let position = vertex.transform(matrix, position).map_err(io::Error::other)?;
     let normal = vertex.input::<Float3>(1).map_err(io::Error::other)?;
+    let normal_matrix = vertex.uniform_mat3(3).map_err(io::Error::other)?;
+    let normal = vertex.transform3(normal_matrix, normal).map_err(io::Error::other)?;
     let varying = vertex.varying(0, normal).map_err(io::Error::other)?;
     let vertex = vertex.vertex(position, &[varying]).map_err(io::Error::other)?;
     validate_link(&vertex, &compiled).map_err(io::Error::other)?;

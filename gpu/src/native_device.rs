@@ -609,7 +609,7 @@ impl NativeDevice {
             if index >= seen.len() || seen[index] { return Err(GpuError::InvalidDescriptor("duplicate graph binding")); }
             seen[index] = true;
             match (expected.shader.kind, entry.resource) {
-                (BindingKind::Uniform(_) | BindingKind::UniformMat4, GraphBindingResource::Uniform(buffer)) => {
+                (BindingKind::Uniform(_) | BindingKind::UniformMat3 | BindingKind::UniformMat4, GraphBindingResource::Uniform(buffer)) => {
                     self.require_backend(buffer.backend)?;
                     let size = expected.shader.minimum_uniform_bytes().ok_or(GpuError::InvalidDescriptor("uniform size unavailable"))?;
                     if !buffer.descriptor.usage().contains(BufferUsage::UNIFORM) { return Err(GpuError::InvalidDescriptor("graph uniform buffer usage")); }

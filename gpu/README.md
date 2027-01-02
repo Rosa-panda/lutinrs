@@ -307,3 +307,5 @@ Graph depth attachments also accept finite optional `DepthBias { constant, slope
 Typed fragment graphs additionally expose `derivative_x`, `derivative_y`, and `fwidth` using core SPIR-V 207–209 / Metal derivative builtins. Vertex and compute graphs explicitly reject derivative nodes; no optional derivative-control capability is claimed.
 
 Typed vector operations now include checked channel swizzles, scalar splats, four-scalar vector construction and arithmetic negation in both graphics/compute SPIR-V and MSL lowering. These are ordinary graph nodes, not string-injected shaders.
+
+Normal-matrix support uses typed `uniform_mat3` / `transform3`: column-major three vec3 columns padded to 16-byte stride (48 bytes). Both native uniform binding paths validate that range; SPIR-V matrix stride/column-major and Metal float3x3 lower explicitly.
