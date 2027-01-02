@@ -246,8 +246,11 @@ impl PersistentDevice {
     }
 }
 
+struct ShapedAttachmentAlias{image:Rc<ShapedImage>,mip:u32,layer:u32,index:usize}
+
 pub(crate) struct PersistentTexture {
     image: Option<RawResource>,
+    shaped_attachment:Option<ShapedAttachmentAlias>,
     memory: Option<RawResource>,
     #[cfg(any(target_os = "windows", target_os = "android"))]
     presentation: Option<(Resource, Rc<presentation::AcquiredFrame>)>,
@@ -728,12 +731,21 @@ fn compare(mode: CompareFunction) -> i32 {
 }
 
 impl PersistentDevice {
+    /// A short-lived private one-subresource render adapter retaining the
+    /// shaped parent; never owns or frees the parent allocation itself.
+    pub(crate) fn shaped_attachment_proxy(&self,image:&Rc<ShapedImage>,mip:u32,layer:u32,descriptor:TextureDescriptor)->Result<Rc<PersistentTexture>,GpuError>{
+        self.0.active()?;if !Rc::ptr_eq(&self.0,&image.context){return Err(GpuError::InvalidDescriptor("foreign shaped attachment"));}
+        let index=image.descriptor.subresource_index(mip,layer)?;let mut layouts=[UNDEFINED;32];layouts[0]=image.layouts[index].get();
+        Ok(Rc::new(PersistentTexture{image:None,shaped_attachment:Some(ShapedAttachmentAlias{image:Rc::clone(image),mip,layer,index}),memory:None,
+            #[cfg(any(target_os="windows",target_os="android"))] presentation:None,descriptor,layouts:Cell::new(layouts),color_framebuffer:RefCell::new(None),storage_view:RefCell::new(std::collections::BTreeMap::new()),context:Rc::clone(&self.0)}))
+    }
+
     pub(crate) fn create_texture(&self, descriptor: TextureDescriptor) -> Result<Rc<PersistentTexture>, GpuError> {
         self.0.active()?;
         let allocation = offscreen::allocate_texture(&self.0.library, self.0.physical, self.0.reference(), descriptor)?;
         let image = allocation.image.into_raw();
         let memory = allocation.memory.into_raw();
-        Ok(Rc::new(PersistentTexture { image: Some(image), memory: Some(memory),
+        Ok(Rc::new(PersistentTexture { image: Some(image), shaped_attachment:None,memory: Some(memory),
             #[cfg(any(target_os = "windows", target_os = "android"))] presentation: None, descriptor,
             layouts: Cell::new([0; 32]), color_framebuffer: RefCell::new(None), storage_view: RefCell::new(std::collections::BTreeMap::new()), context: Rc::clone(&self.0) }))
     }
@@ -758,12 +770,13 @@ impl PersistentDevice {
             unsafe{get_format(self.0.physical,offscreen::native_format(format),&mut props)};
             if props.optimal&1==0{return Err(GpuError::NotImplemented(crate::Backend::Vulkan));}
         }
+        let (actual_mip,actual_layer)=texture.actual_subresource(view.base_mip);
         let info = ViewInfo {
             s_type: 15, next: ptr::null(), flags: 0, image, view_type: 1,
             format: offscreen::native_format(format), components,
             range: ViewRange {
                 aspect_mask: match view.aspect { TextureAspect::Color => 1, TextureAspect::Depth => 2, TextureAspect::DepthStencil => 6 },
-                base_mip_level: view.base_mip, level_count: view.mip_count, base_array_layer: 0, layer_count: 1,
+                base_mip_level: actual_mip, level_count: view.mip_count, base_array_layer: actual_layer, layer_count: 1,
             },
         };
         let resource = create!(&self.0.library, self.0.reference(), info, ViewInfo,
@@ -1194,12 +1207,15 @@ impl PersistentTexture {
         Ok(mip as usize)
     }
     fn set_layout(&self, mip: usize, layout: i32) {
+        if let Some(alias)=&self.shaped_attachment{alias.image.layouts[alias.index].set(layout);}
         let mut states = self.layouts.get();
         states[mip] = layout;
         self.layouts.set(states);
     }
+    fn actual_subresource(&self,mip:u32)->(u32,u32){self.shaped_attachment.as_ref().map_or((mip,0),|alias|(alias.mip,alias.layer))}
     fn get_image(&self) -> Result<Resource, GpuError> {
         if let Some(image) = &self.image { return Ok(image.handle); }
+        if let Some(alias)=&self.shaped_attachment{return alias.image.image.as_ref().map(|image|image.handle).ok_or(GpuError::InvalidNativeHandle("shaped attachment image"));}
         #[cfg(any(target_os = "windows", target_os = "android"))]
         if let Some((image, _owner)) = &self.presentation { return Ok(*image); }
         Err(GpuError::InvalidNativeHandle("persistent texture image"))
@@ -1224,12 +1240,13 @@ impl PersistentTexture {
         if matches!(next, TRANSFER_SRC | SHADER_READ) && previous == UNDEFINED {
             return Err(GpuError::InvalidDescriptor("cannot read uninitialized texture mip"));
         }
+        let (actual_mip,actual_layer)=self.actual_subresource(mip);
         let destination_access = match next { GENERAL => COMPUTE_ACCESS, TRANSFER_SRC => TRANSFER_READ, COLOR_ATTACHMENT => COLOR_ACCESS, DEPTH_ATTACHMENT => DEPTH_ACCESS, SHADER_READ => SHADER_READ_ACCESS, _ => TRANSFER_WRITE };
         Ok((index, stage, ImageBarrier {
             s_type: 45, next: ptr::null(), src_access: access, dst_access: destination_access,
             old_layout: previous, new_layout: next, src_family: u32::MAX, dst_family: u32::MAX,
-            image: self.get_image()?, range: ImageRange { aspect_mask: if self.descriptor.format().has_stencil() { 6 } else if self.descriptor.format().is_depth() { 2 } else { 1 }, base_mip: mip, mip_count: 1,
-                base_layer: 0, layer_count: 1 },
+            image: self.get_image()?, range: ImageRange { aspect_mask: if self.descriptor.format().has_stencil() { 6 } else if self.descriptor.format().is_depth() { 2 } else { 1 }, base_mip: actual_mip, mip_count: 1,
+                base_layer: actual_layer, layer_count: 1 },
         }))
     }
 
@@ -2793,7 +2810,7 @@ impl PersistentDevice {
                     key.push(GraphDescriptorKey::Sampler { binding: binding.plan.shader.binding, sampler: Rc::downgrade(sampler) });
                 }
                 PreparedResource::ShapedTexture { image, view, descriptor, format } => {
-                    if !Rc::ptr_eq(&self.0, &image.context) || !Rc::ptr_eq(image, &view._parent) {
+                    if !Rc::ptr_eq(&self.0,&image.context)||!Rc::ptr_eq(image,&view._parent)||draw.target.shaped_attachment.as_ref().is_some_and(|alias|Rc::ptr_eq(&alias.image,image)) {
                         return Err(GpuError::InvalidDescriptor("foreign shaped texture view"));
                     }
                     descriptor.validate(image.descriptor)?;

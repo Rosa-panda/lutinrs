@@ -190,7 +190,7 @@ impl PersistentWindowFrame {
         if !chain.direct_render { return Err(SurfaceError::Unavailable); }
         let image = *chain.images.get(self.state.index as usize).ok_or(SurfaceError::Outdated)?;
         let descriptor = TextureDescriptor::new(chain.configuration.extent, chain.configuration.format, 1, 1, crate::TextureUsage::RENDER_ATTACHMENT).map_err(map_error)?;
-        Ok(Rc::new(PersistentTexture { image: None, memory: None, presentation: Some((image, Rc::clone(&self.state))), descriptor,
+        Ok(Rc::new(PersistentTexture { image: None, shaped_attachment:None,memory: None, presentation: Some((image, Rc::clone(&self.state))), descriptor,
             layouts: Cell::new([UNDEFINED;32]), color_framebuffer: RefCell::new(None), storage_view: RefCell::new(std::collections::BTreeMap::new()), context: Rc::clone(&chain.lease.context) }))
     }
     pub(crate) fn complete_render(&self, success: bool) {

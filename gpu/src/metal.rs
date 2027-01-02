@@ -864,6 +864,13 @@ mod native {
             Owned::new(view, "native shaped image view").map(|object| self.own(object))
         }
 
+        pub(crate) fn shaped_attachment_proxy(&self,image:&Rc<PersistentResource>,mip:u32,layer:u32,descriptor:TextureDescriptor,initialized:bool)->Result<Rc<PersistentResource>,GpuError>{
+            self.same(image)?;let _pool=Pool::new()?;
+            let levels=Range{location:mip as usize,length:1};let slices=Range{location:layer as usize,length:1};
+            let proxy=self.own(Owned::new(send!(image.ptr(),c"newTextureViewWithPixelFormat:textureType:levels:slices:",Object,usize=>format(descriptor.format()),usize=>2,Range=>levels,Range=>slices),"shaped attachment 2D view")?);
+            Self::set_initialized(&proxy,0,initialized);Ok(proxy)
+        }
+
         pub(crate) fn create_view(&self, texture: &Rc<PersistentResource>, source: TextureDescriptor, view: TextureViewDescriptor) -> Result<Rc<PersistentResource>, GpuError> {
             self.create_view_format(texture,source,view,source.format(),crate::image::ViewSwizzle::IDENTITY)
         }

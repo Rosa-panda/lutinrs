@@ -2153,6 +2153,37 @@ impl NativeDevice {
     /// Clear and draw a typed graph pipeline into one persistent color mip,
     /// then wait for completion. Indexed draws require a readable index buffer
     /// so the adapter can prove all accessed vertices are in range.
+    fn shaped_attachment_proxy(&self,image:&NativeImage,mip:u32,layer:u32,depth:bool)->Result<(NativeTexture,usize),GpuError>{
+        use crate::image::{ImageShape,ImageUsage};self.require_backend(image.backend)?;let d=image.descriptor;
+        let format=if depth{d.format().depth_texture_format()}else{d.format().color_texture_format()}.ok_or(GpuError::InvalidDescriptor("invalid shaped attachment format"))?;
+        let usage=if depth{ImageUsage::DEPTH_STENCIL_ATTACHMENT}else{ImageUsage::COLOR_ATTACHMENT};
+        if !matches!(d.shape(),ImageShape::D2{..}|ImageShape::Cube{..})||d.samples()!=1||!d.usage().contains(usage){return Err(GpuError::InvalidDescriptor("shaped render target needs exact single-sample attachment usage"));}
+        let index=d.subresource_index(mip,layer)?;let extent=d.extent().mip(mip)?;let descriptor=TextureDescriptor::new(crate::Extent2d::new(extent.width(),extent.height())?,format,1,1,TextureUsage::RENDER_ATTACHMENT)?;
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        {Ok((NativeTexture{backend:self.backend,descriptor,metal:self.metal.shaped_attachment_proxy(&image.metal,mip,layer,descriptor,image.initialized[index].get())?},index))}
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        {Ok((NativeTexture{backend:self.backend,descriptor,vulkan:self.vulkan.shaped_attachment_proxy(&image.vulkan,mip,layer,descriptor)?},index))}
+        #[cfg(not(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows")))]
+        {let _=(index,descriptor);Err(GpuError::NotImplemented(self.backend))}
+    }
+    fn reject_shaped_feedback(image:&NativeImage,request:DrawRequest<'_>,additional:&[DrawSpan<'_>])->Result<(),GpuError>{
+        if request.bindings.iter().chain(additional.iter().filter_map(|span|span.bindings).flatten()).any(|binding|matches!(binding.resource,GraphBindingResource::ShapedTexture(view) if Rc::ptr_eq(&view.image.initialized,&image.initialized))){return Err(GpuError::InvalidDescriptor("direct shaped render cannot sample its own parent image"));}Ok(())
+    }
+    /// Direct geometry rendering to one color array/cube layer, with no
+    /// intermediate copy. Optional ordinary 2D depth attachment, no MRT/MSAA.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_graph_image_layer(&self,pipeline:&NativeRenderPipeline,image:&NativeImage,mip:u32,layer:u32,request:DrawRequest<'_>,additional:&[DrawSpan<'_>],clear:[f32;4])->Result<(),GpuError>{
+        if request.second_color.is_some()||!request.additional_colors.is_empty()||request.resolve.is_some()||pipeline.plan.samples()!=1||pipeline.plan.is_depth_only(){return Err(GpuError::InvalidDescriptor("direct shaped color draw requires single color single-sample pipeline"));}
+        Self::reject_shaped_feedback(image,request,additional)?;let (target,index)=self.shaped_attachment_proxy(image,mip,layer,false)?;
+        let result=self.draw_graph_batch(pipeline,&target,0,request,additional,clear);image.initialized[index].set(result.is_ok());result
+    }
+    /// Direct depth-only geometry to an array layer or cube face.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_depth_graph_image_layer(&self,pipeline:&NativeRenderPipeline,image:&NativeImage,mip:u32,layer:u32,request:DrawRequest<'_>,additional:&[DrawSpan<'_>],clear:f32)->Result<(),GpuError>{
+        Self::reject_shaped_feedback(image,request,additional)?;let (target,index)=self.shaped_attachment_proxy(image,mip,layer,true)?;
+        let result=self.draw_depth_graph(pipeline,DepthTarget{texture:&target,mip:0,clear,stencil_clear:0},request,additional);image.initialized[index].set(result.is_ok());result
+    }
+
     pub fn draw_graph(&self, pipeline: &NativeRenderPipeline, target: &NativeTexture, mip: u32,
         request: DrawRequest<'_>, clear: [f32; 4]) -> Result<(), GpuError> {
         self.draw_graph_batch(pipeline, target, mip, request, &[], clear)
