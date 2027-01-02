@@ -4,7 +4,24 @@ A separate, zero-dependency Rust crate for native graphics, independent of
 the Android bridge and the scene/modeling crate. Public descriptors use
 ordinary Rust values instead of Vulkan handles or Objective-C pointers.
 
-## First milestone
+## Current handoff
+
+`native_device::NativeDevice` is the implemented synchronous safe facade over the native Vulkan/Metal paths. It uses persistent device-owned resources, CPU-visible buffers, 2D texture uploads/readbacks/copies/mip generation, sampled texture/sampler/uniform graph bindings, depth testing, MSAA resolve, indexed/instanced draw, custom viewport/scissor and bounded vec4 compute dispatch. See [COVERAGE.md](COVERAGE.md) for implementation versus contract status. The generic Device/Encoder and Surface interfaces are still separate contracts; full native presentation, retained multi-draw encoders and async submissions are not complete.
+
+Local acceptance entry points (each requires an available native graphics device for its backend):
+
+```sh
+cargo run -p lutinrs-gpu --example persistent_resources
+cargo run -p lutinrs-gpu --example graph_render
+cargo run -p lutinrs-gpu --example textured_graph
+cargo run -p lutinrs-gpu --example depth_graph
+cargo run -p lutinrs-gpu --example msaa_graph
+cargo run -p lutinrs-gpu --example mip_chain
+```
+
+These examples are ordinary synthetic consumer programs, not claims of a completed runtime acceptance on every operating system. The fixed offscreen probes have separate CI receipts; a local maintainer should validate actual generic render examples and native validation-layer messages before release. See following milestone notes for API detail.
+
+## First milestone (historical fixed probes)
 
 - Validated 2D textures, buffers, mip levels, logical byte sizes, copy
   directions, ranges and linear row layouts. Device limits and actual
@@ -26,8 +43,7 @@ ordinary Rust values instead of Vulkan handles or Objective-C pointers.
 - Apple Metal uses system-framework device and command queue, shared buffer,
   private RGBA8 render target, a render-pass clear or MSL triangle pipeline,
   blit to padded shared storage and completion-checked packed readback.
-  Native availability is still platform-dependent; no persistent generic
-  render API, shader language, window or presentation surface exists yet.
+  Native availability is still platform-dependent. The fixed probes predate the persistent APIs described above.
 
 Try the public API:
 
@@ -46,7 +62,7 @@ creation, coherent buffer mapping and offscreen readback. Linux CI selects
 lavapipe when its ICD is present; the fixed Khronos validation layer is
 required when installed.
 
-## Planned layers
+## Original layer plan
 
 1. Persistent native device/queue lifetime; bounded buffer/texture resource creation,
    memory requirements, command submission and offscreen readback.
@@ -118,9 +134,7 @@ resources and matching Metal indices; implicit fragment sampling and explicit
 LOD sampling are implemented. Depth texture comparison sampling is available in fragment graphs; scalar/vector
 uniform blocks and a column-major mat4 transform lower to standard Vulkan
 uniform layouts and Metal constant-buffer arguments. Metal reserves vertex
-stream buffer indices 0..7 and maps shader uniforms to binding+8. Compute
-stages, general matrix expressions, storage shader bindings and control flow
-remain pending.
+stream buffer indices 0..7 and maps shader uniforms to binding+8. Bounded compute element maps are implemented; general matrix expressions, storage shader bindings and control flow remain pending.
 
 The `command_state` module supplies reusable render/compute/copy encoder
 state transitions, checked buffer-copy ranges and monotonic retirement
@@ -154,16 +168,14 @@ The typed graph also provides a bounded 1D compute element map, emitting
 SPIR-V and MSL for an owned vec4 storage-buffer source/destination pair and a
 count uniform. Vulkan checks invocation index against count and actual runtime
 array lengths; the Metal adapter must apply the provided descriptor-range
-validation before dispatch, and the generated kernel guards the count. Native
-general compute pipeline/dispatch execution is still pending.
+validation before dispatch, and the generated kernel guards the count. The bounded native map dispatch is connected; arbitrary compute pipeline execution remains pending.
 
 `native_device::NativeDevice` now provides concrete persistent Metal device/queue
 and opaque owners for zero-initialized shared buffers, checked read/write,
 private 2D textures, scoped views, sampler states and MSL libraries. Resource
 owners retain their creating device; cross-device use is rejected. Initial
 owners are thread-local and clone through internal Rc, never through raw
-Objective-C pointers. Persistent Vulkan resources and general native encoder,
-binding, pipeline, submission and presentation wiring remain pending.
+Objective-C pointers. The corresponding persistent Vulkan resources are described next; general native encoders and presentation remain pending.
 
 Persistent Vulkan device/instance/queue now shares the same fixed loader and
 native initialization as the probes. Coherent host-visible buffer owners
@@ -171,8 +183,7 @@ keep the mapping for their lifetime, initialize its bytes once, verify device
 identity and range on each access, and unmap/destroy/free before releasing the
 parent device/instance/loader. Persistent Vulkan 2D image/view/sampler/SPIR-V module owners now share the
 same context and checked allocation lifetime. Vulkan optional anisotropy is
-rejected until feature negotiation enables it. General native command,
-descriptor, pipeline, submission and presentation wiring remain pending.
+rejected until feature negotiation enables it. General retained encoders, asynchronous submission and presentation remain pending.
 
 The `persistent_resources` public example exercises reusable resource owners
 rather than the temporary fixed probes. Run it locally on an available native
@@ -192,8 +203,7 @@ Persistent 2D color textures now support synchronous full-mip upload, clear
 and tightly packed readback through native staging copies/render clear. Vulkan
 tracks each mip layout and rejects unknown/uninitialized reads; Metal tracks
 initialized mips and uses padded-row shared blit buffers. The same completion
-quarantine protects staging and texture owners. These concrete operations do
-not yet include depth/stencil copies or arbitrary render-pass drawing.
+quarantine protects staging and texture owners. These concrete transfer operations do not yet include depth/stencil copies.
 
 The graph-generated bounded compute map now has concrete synchronous native
 execution: Vulkan uses a matching storage/uniform descriptor set and compute
@@ -210,7 +220,7 @@ creates real reusable color-only pipelines from these graphs, issues synchronous
 indexed/non-indexed instanced draws to owned texture mips, and keeps resources
 through command completion. Actual index bytes are scanned in bounded scratch
 before non-robust draw submission (index buffer requires copy-source usage).
-Persistent Vulkan graph pipelines, shader bind groups and depth remain pending.
+The corresponding Vulkan graph pipeline and later binding/depth extensions are described next.
 
 The corresponding persistent Vulkan graph pipeline reuses the fixed probe's
 native render-pass, shader, image-view/framebuffer and graphics pipeline ABI.
@@ -235,8 +245,7 @@ stages. The initial typed bind path validates resource type, initialized mip
 range, comparison sampler, uniform byte range and device identity, and rejects
 texture feedback from the active render target. Metal now binds actual uniform
 buffers, sampled texture views and samplers to their stage-specific indices.
-Vulkan descriptor-set wiring follows in the next stage; depth sampling still
-requires an initialized depth target (depth pass execution pending).
+The matching Vulkan descriptor-set wiring follows below. Depth sampling requires an initialized depth target.
 
 The matching Vulkan graph binding path now creates a descriptor-set layout,
 pool/set and native descriptor writes from the merged typed shader interface.
@@ -254,10 +263,9 @@ Graph render descriptors now accept one matching depth attachment with a checked
 clear value, format, mip and extent. Metal creates a real depth-stencil state
 (compare/write), binds the depth target and marks initialized depth mips after
 completion. Sampling from the active depth target is rejected as feedback.
-Vulkan native depth attachment execution follows; depth-only/stencil/MSAA
-render pipeline paths remain explicitly pending.
+The corresponding Vulkan native depth attachment and later MSAA resolve extensions follow below. Depth-only/stencil render pipelines remain pending.
 
-Both persistent native backends implement optional depth attachment clear/test/write/compare for graph color rendering. Depth-only passes and multisample resolve remain pending. Native execution of this stage is not validated here.
+Both persistent native backends implement optional depth attachment clear/test/write/compare for graph color rendering. Depth-only passes remain pending; multisample resolve is described below. Native execution of this stage is not validated here.
 
 Multisample graph descriptors specify `samples` (1/2/4/8). Metal and Vulkan resolve into a separately supplied `DrawRequest.resolve` single-sample color target. Native format/sample support is required. MSAA attachments are not directly readable.
 
