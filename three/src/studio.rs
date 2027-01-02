@@ -964,9 +964,20 @@ fn legacy_environment_terms(
 /// reflected radiance avoid bathing the metal in a constant gray field.
 /// Roughness broadens each lobe and lowers its peak (approximate GGX
 /// prefilter, not a numerical PMREM convolution).
+#[cfg(test)]
 fn environment_terms(normal:Vector3,view:Vector3,key:Vector3,fill:Vector3,roughness:f32)->EnvironmentTerms{
     let nv=normal.dot(view).clamp(0.0,1.0);
-    let reflected=normal*(2.0*nv)-view;
+    environment_terms_directed(normal,nv,key,fill,roughness,normal*(2.0*nv)-view)
+}
+fn environment_terms_directed(normal:Vector3,nv:f32,key:Vector3,fill:Vector3,roughness:f32,reflected:Vector3)->EnvironmentTerms{
+    let sky=((normal.y+1.0)*0.5).clamp(0.0,1.0);
+    EnvironmentTerms{
+        diffuse:[0.12+0.31*sky,0.13+0.32*sky,0.145+0.345*sky],
+        reflected:studio_reflection(reflected,key,fill,roughness),
+        grazing:(1.0-nv).powi(5),roughness,
+    }
+}
+fn studio_reflection(reflected:Vector3,key:Vector3,fill:Vector3,roughness:f32)->[f32;3]{
     let blur=roughness*roughness;
     let panel=|direction:Vector3,sharp:[f32;2],radiance:f32|{
         // Orthogonal emitter axes, using an alternate pole near vertical.
@@ -985,18 +996,32 @@ fn environment_terms(normal:Vector3,view:Vector3,key:Vector3,fill:Vector3,roughn
     let fill_r=panel(fill,[16.0,28.0],2.6);
     let rim=((key+fill)*(-0.7)+Vector3::Y*0.8).normalized();
     let rim_r=if rim==Vector3::ZERO{0.0}else{panel(rim,[48.0,8.0],3.3)};
-    let sky=((normal.y+1.0)*0.5).clamp(0.0,1.0);
     let sky_r=((reflected.y+1.0)*0.5).clamp(0.0,1.0);
     let reflected_base=0.055+0.24*sky_r*sky_r+0.12*blur;
-    EnvironmentTerms{
-        diffuse:[0.12+0.31*sky,0.13+0.32*sky,0.145+0.345*sky],
-        reflected:[
-            reflected_base+key_r+fill_r*0.82+rim_r*0.88,
-            reflected_base*1.025+key_r*0.94+fill_r*0.91+rim_r*0.94,
-            reflected_base*1.10+key_r*0.84+fill_r+rim_r,
-        ],
-        grazing:(1.0-nv).powi(5),roughness,
+    [
+        reflected_base+key_r+fill_r*0.82+rim_r*0.88,
+        reflected_base*1.025+key_r*0.94+fill_r*0.91+rim_r*0.94,
+        reflected_base*1.10+key_r*0.84+fill_r+rim_r,
+    ]
+}
+/// r188's roughness-blended environment direction avoids gathering
+/// excess radiance from below the tangent plane on very rough surfaces.
+/// The anisotropic specular lobe uses a bitangent-constrained bent
+/// normal (Filament IBL approximation), not the Lambert diffuse normal.
+fn environment_direction(normal:Vector3,view:Vector3,roughness:f32,anisotropy:Option<(Vector3,Vector3,f32)>,retro:bool)->Vector3{
+    let mut bent=normal;
+    if let Some((_,b,strength))=anisotropy{
+        let plane=(b.cross(view)).cross(b).normalized();
+        if plane!=Vector3::ZERO{
+            let factor=(1.0-strength*(1.0-roughness)).clamp(0.0,1.0).powi(4);
+            let n=(plane*(1.0-factor)+normal*factor).normalized();
+            if n!=Vector3::ZERO{bent=n;}
+        }
     }
+    let direction=if retro{view}else{bent*(2.0*bent.dot(view))-view};
+    let mix=roughness.powi(4);
+    let result=(direction*(1.0-mix)+bent*mix).normalized();
+    if result==Vector3::ZERO{bent}else{result}
 }
 /// Directional GGX split-sum integration, following the physical integral
 /// used by r188's generateDFGLUT.js and Karis's IBL derivation. Generate
@@ -1066,6 +1091,7 @@ struct SurfaceLighting {
     environment: EnvironmentTerms,
     dfg:Option<[f32;2]>,
     direct_diffuse: [f32; 3],
+    direct_diffuse_grazing:[f32;3],direct_eon_multi_grazing:[f32;3],
     direct_eon_multi:[f32;3],eon_average:f32,eon_view:f32,
     direct_f0: [f32; 3],
     direct_grazing: [f32; 3],
@@ -1084,6 +1110,7 @@ impl SurfaceLighting {
             environment,
             dfg:None,
             direct_diffuse: [0.0; 3],
+            direct_diffuse_grazing:[0.0;3],direct_eon_multi_grazing:[0.0;3],
             direct_eon_multi:[0.0;3],eon_average:1.0,eon_view:1.0,
             direct_f0: [0.0; 3],
             direct_grazing: [0.0; 3],
@@ -1106,7 +1133,15 @@ impl SurfaceLighting {
                 let weighted=terms.diffuse*(1.0-fresnel)*c;
                 self.direct_diffuse[i]+=weighted*single;
                 self.direct_eon_multi[i]+=weighted*multiple;
-            }else{self.direct_diffuse[i]+=terms.diffuse*(1.0-fresnel)*c;}
+                if self.dfg.is_some(){
+                    let grazing=terms.diffuse*fresnel*c;
+                    self.direct_diffuse_grazing[i]+=grazing*single;
+                    self.direct_eon_multi_grazing[i]+=grazing*multiple;
+                }
+            }else{
+                self.direct_diffuse[i]+=terms.diffuse*(1.0-fresnel)*c;
+                if self.dfg.is_some(){self.direct_diffuse_grazing[i]+=terms.diffuse*fresnel*c;}
+            }
             self.direct_f0[i]+=f0*c;
             self.direct_grazing[i]+=grazing*c;
             if let Some(coat) = coat {
@@ -1509,9 +1544,18 @@ fn surface_lighting(
     let material_environment_intensity=if material_environment.is_some(){tri.env_map_intensity}else{1.0};
     let coat_transmit = 1.0 - maps.clearcoat * (0.04 + 0.96 * coat_grazing);
     let historical=display.tone_mapping.mode==crate::ToneMapping::LegacyStudio;
-    let environment_profile:fn(Vector3,Vector3,Vector3,Vector3,f32)->EnvironmentTerms=if historical{legacy_environment_terms}else{environment_terms};
+    let reflection=if historical{normal*(2.0*nv)-view}else{environment_direction(normal,view,roughness,maps.anisotropy,false)};
+    let retro=if historical{0.0}else{maps.retroreflectivity};
+    let retro_dir=if retro>0.0{environment_direction(normal,view,roughness,maps.anisotropy,true)}else{reflection};
+    let coat_direction=if historical{coat_reflection}else{environment_direction(coat_normal,view,maps.clearcoat_roughness,None,false)};
+    let blend=|a:[f32;3],b:[f32;3]|-> [f32;3]{std::array::from_fn(|i|a[i]+(b[i]-a[i])*retro)};
     let mut env = if scene_lights.is_empty() && environment.is_none() {
-        environment_profile(normal, view, key, fill, roughness)
+        if historical{legacy_environment_terms(normal,view,key,fill,roughness)}
+        else{
+            let mut e=environment_terms_directed(normal,nv,key,fill,roughness,reflection);
+            if retro>0.0{e.reflected=blend(e.reflected,studio_reflection(retro_dir,key,fill,roughness));}
+            e
+        }
     } else {
         EnvironmentTerms {
             diffuse: [0.0; 3],
@@ -1520,17 +1564,18 @@ fn surface_lighting(
             roughness: roughness,
         }
     };
-    let reflection=normal*(2.0*nv)-view;
     if let Some((texture,rotation))=environment{
         let diffuse=if let Some(value)=prepared_environment.diffuse(texture,rotation,normal)?{value}
             else{environment_lobe(texture,rotation,normal,1.5)?};
         env.diffuse=diffuse.map(|v|v*material_environment_intensity);
-        env.reflected=environment_lobe(texture,rotation,reflection,roughness*roughness*2.0)?.map(|v|v*material_environment_intensity);
+        let mut reflected=environment_lobe(texture,rotation,reflection,roughness*roughness*2.0)?;
+        if retro>0.0{reflected=blend(reflected,environment_lobe(texture,rotation,retro_dir,roughness*roughness*2.0)?);}
+        env.reflected=reflected.map(|v|v*material_environment_intensity);
     }
     let rough_diffuse=RoughDiffuse::new(maps.diffuse_roughness,nv);
     let mut out = SurfaceLighting::new(env, coat_transmit);
     if !historical&&matches!(tri.model,StudioModel::Pbr){out.dfg=Some(dfg_integral(nv,roughness));}
-    let coat_indirect=if !historical&&maps.clearcoat>0.0{
+    let coat_indirect=if !historical&&matches!(tri.model,StudioModel::Pbr)&&maps.clearcoat>0.0{
         let [a,b]=dfg_integral(coat_nv,maps.clearcoat_roughness);
         (0.04*a+b).clamp(0.0,1.0)
     }else{0.04+0.96*coat_grazing};
@@ -1539,7 +1584,7 @@ fn surface_lighting(
     out.film_amount=if maps.film_thickness>0.0{maps.film_amount}else{0.0};out.film_ior=maps.film_ior;out.film_thickness=maps.film_thickness;out.film_cos=nv;
     if maps.sheen_color.iter().any(|&v|v>0.0){out.sheen_albedo=sheen_hemisphere(normal,view,maps.sheen_roughness);}
     if let Some((texture,rotation))=environment{if maps.clearcoat>0.0{
-        let coat=environment_lobe(texture,rotation,coat_reflection,maps.clearcoat_roughness*maps.clearcoat_roughness*2.0)?;
+        let coat=environment_lobe(texture,rotation,coat_direction,maps.clearcoat_roughness*maps.clearcoat_roughness*2.0)?;
         for (i,r) in coat.into_iter().enumerate(){out.coat_specular[i]+=coat_indirect*r*maps.clearcoat*material_environment_intensity;}
     }}
     let direct = |out: &mut SurfaceLighting, direction:Vector3, intensity:f32, color:Color| -> Result<(),StudioError> {
@@ -1572,8 +1617,9 @@ fn surface_lighting(
         direct(&mut out, key, 2.7, key_color)?;
         direct(&mut out, fill, 0.85, fill_color)?;
         if maps.clearcoat > 0.0 && environment.is_none() {
-            let coat = environment_profile(coat_normal, view, key, fill, maps.clearcoat_roughness);
-            for (i, radiance) in coat.reflected.into_iter().enumerate() {
+            let coat=if historical{legacy_environment_terms(coat_normal,view,key,fill,maps.clearcoat_roughness).reflected}
+                else{studio_reflection(coat_direction,key,fill,maps.clearcoat_roughness)};
+            for (i, radiance) in coat.into_iter().enumerate() {
                 out.coat_specular[i] += coat_indirect * radiance * maps.clearcoat;
             }
         }
@@ -1599,8 +1645,9 @@ fn surface_lighting(
                     Vector3::Y
                 };
                 let h = (normal.dot(direction) * 0.5 + 0.5).clamp(0.0, 1.0);
-                let r = (reflection.dot(direction) * 0.5 + 0.5).clamp(0.0, 1.0);
-                let coat_r=(coat_reflection.dot(direction)*0.5+0.5).clamp(0.0,1.0);
+                let mut r = (reflection.dot(direction) * 0.5 + 0.5).clamp(0.0, 1.0);
+                if retro>0.0{let q=(retro_dir.dot(direction)*0.5+0.5).clamp(0.0,1.0);r+=(q-r)*retro;}
+                let coat_r=(coat_direction.dot(direction)*0.5+0.5).clamp(0.0,1.0);
                 for (i, (sky, ground)) in l.color.to_array().into_iter()
                     .zip(l.ground_color.to_array()).enumerate()
                 {
@@ -1722,15 +1769,19 @@ fn shade_radiance_channel(
             let mut r=base*(1.0-metal)*env.diffuse[channel]*(1.0-env_fresnel)+env_fresnel*env.reflected[channel];
             r+=base*(1.0-metal)*(1.0-f0)*lighting.direct_diffuse[channel]+f0*lighting.direct_f0[channel]+lighting.direct_grazing[channel]*f90;r
         }
-    }else if lighting.eon_average<1.0{
-        let multi=base*base*lighting.eon_average/(1.0-base*(1.0-lighting.eon_average)).max(1e-7);
-        let diffuse_albedo=base*lighting.eon_view+multi*(1.0-lighting.eon_view);
-        diffuse_albedo*(1.0-metal)*env.diffuse[channel]*env_diffuse+env_specular*env.reflected[channel]
-            +(base*lighting.direct_diffuse[channel]+multi*lighting.direct_eon_multi[channel])*(1.0-metal)*(1.0-f0)
-            +direct_specular
     }else{
-        let mut r=base*(1.0-metal)*env.diffuse[channel]*env_diffuse+env_specular*env.reflected[channel];
-        r+=base*(1.0-metal)*(1.0-f0)*lighting.direct_diffuse[channel]+direct_specular;r
+        // Integrated direct irradiance retains the two Schlick basis
+        // weights independently. This represents the actual 1-F term for
+        // both authored F0 and non-unit F90, rather than assuming F90=1.
+        let residual=|a:f32,b:f32|(1.0-dielectric_f0)*a+(1.0-f90)*b;
+        let direct=residual(lighting.direct_diffuse[channel],lighting.direct_diffuse_grazing[channel]);
+        let (diffuse_albedo,direct)=if lighting.eon_average<1.0{
+            let multi=base*base*lighting.eon_average/(1.0-base*(1.0-lighting.eon_average)).max(1e-7);
+            (base*lighting.eon_view+multi*(1.0-lighting.eon_view),
+                base*direct+multi*residual(lighting.direct_eon_multi[channel],lighting.direct_eon_multi_grazing[channel]))
+        }else{(base,base*direct)};
+        diffuse_albedo*(1.0-metal)*env.diffuse[channel]*env_diffuse+env_specular*env.reflected[channel]
+            +(1.0-metal)*direct+direct_specular
     };
     if lighting.film_amount>0.0{
         let f=thin_film(f0,lighting.film_cos,lighting.film_ior,lighting.film_thickness,channel);
