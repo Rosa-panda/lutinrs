@@ -83,6 +83,7 @@ struct Writer {
     json_bytes: usize,
     emissive_strength: bool,
     clearcoat: bool,
+    unlit: bool,
     lights: Vec<String>,
     cameras: Vec<String>,
 }
@@ -161,11 +162,16 @@ impl Writer {
         Ok(i)
     }
     fn material(&mut self, m: &MeshStandardMaterial) -> Result<usize, ExportError> {
+        if m.maps.has_any(){return Err(ExportError::UnsupportedFeature("glTF material textures"));}
+        if m.physical!=crate::PhysicalParameters::default(){return Err(ExportError::UnsupportedFeature("advanced physical glTF extensions"));}
+        if !matches!(&m.model,crate::MaterialModel::Standard|crate::MaterialModel::Physical|crate::MaterialModel::Basic){return Err(ExportError::UnsupportedFeature("non-glTF material model"));}
+        if m.options.side==crate::MaterialSide::Back||m.options.wireframe||m.options.alpha_hash||m.options.stencil_write||!m.options.clipping_planes.is_empty()||m.options.blending!=crate::Blending::Normal{return Err(ExportError::UnsupportedFeature("renderer-specific glTF material state"));}
         if !m.color.to_array().into_iter().all(unit)
             || !m.emissive.to_array().into_iter().all(unit)
             || !unit(m.roughness)
             || !unit(m.metalness)
             || !unit(m.opacity)
+            || !unit(m.options.alpha_test)
             || !unit(m.clearcoat)
             || !unit(m.clearcoat_roughness)
             || !m.emissive_intensity.is_finite()
@@ -178,6 +184,7 @@ impl Writer {
         }
         let mut emissive = m.emissive.to_array();
         let mut extensions = Vec::new();
+        if matches!(&m.model,crate::MaterialModel::Basic){extensions.push("\"KHR_materials_unlit\":{}".into());self.unlit=true;}
         if m.emissive_intensity > 1.0 {
             extensions.push(format!(
                 "\"KHR_materials_emissive_strength\":{{\"emissiveStrength\":{}}}",
@@ -198,9 +205,10 @@ impl Writer {
         } else {
             format!(",\"extensions\":{{{}}}", extensions.join(","))
         };
-        let mode = if m.transparent { "BLEND" } else { "OPAQUE" };
+        let mode = if m.transparent { "BLEND" } else if m.options.alpha_test>0.0 {"MASK"} else { "OPAQUE" };
+        let alpha_cutoff=if mode=="MASK"{format!(",\"alphaCutoff\":{}",m.options.alpha_test)}else{String::new()};
         let c = m.color;
-        let json=format!("{{\"name\":{},\"pbrMetallicRoughness\":{{\"baseColorFactor\":{},\"metallicFactor\":{},\"roughnessFactor\":{}}},\"emissiveFactor\":{},\"alphaMode\":\"{mode}\",\"doubleSided\":{}{ext}}}",quote(&m.name),nums(&[c.r,c.g,c.b,m.opacity]),m.metalness,m.roughness,nums(&emissive),m.double_sided);
+        let json=format!("{{\"name\":{},\"pbrMetallicRoughness\":{{\"baseColorFactor\":{},\"metallicFactor\":{},\"roughnessFactor\":{}}},\"emissiveFactor\":{},\"alphaMode\":\"{mode}\"{alpha_cutoff},\"doubleSided\":{}{ext}}}",quote(&m.name),nums(&[c.r,c.g,c.b,m.opacity]),m.metalness,m.roughness,nums(&emissive),(m.double_sided||m.options.side==crate::MaterialSide::Double));
         if let Some(&i) = self.material_ids.get(&json) {
             return Ok(i);
         }
@@ -494,6 +502,7 @@ pub fn export_glb(scene: &Scene) -> Result<Vec<u8>, ExportError> {
     if w.clearcoat {
         extensions.push("\"KHR_materials_clearcoat\"");
     }
+    if w.unlit { extensions.push("\"KHR_materials_unlit\""); }
     if !w.lights.is_empty() {
         extensions.push("\"KHR_lights_punctual\"");
         json.push_str(&format!(",\"extensions\":{{\"KHR_lights_punctual\":{{\"lights\":[{}]}}}}", w.lights.join(",")));

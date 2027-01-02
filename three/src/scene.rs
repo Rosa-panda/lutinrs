@@ -1,4 +1,4 @@
-use crate::{BufferGeometry, Color, Euler, GeometryError, Layers, MathError, Matrix4, Quaternion, Vector3};
+use crate::{BufferGeometry, Color, Euler, GeometryError, Layers, MaterialModel, MaterialOptions, MaterialTextures, MathError, Matrix4, PhysicalParameters, Quaternion, Vector3};
 use std::ops::{Deref, DerefMut};
 
 /// Transform and authored name common to all scene nodes.
@@ -71,6 +71,7 @@ impl From<MeshPhysicalMaterial> for MeshStandardMaterial {
         Self {
             clearcoat: value.clearcoat,
             clearcoat_roughness: value.clearcoat_roughness,
+            model: MaterialModel::Physical,
             ..value.base
         }
     }
@@ -92,6 +93,10 @@ pub struct MeshStandardMaterial {
     pub clearcoat_roughness: f32,
     /// Use geometric face normals instead of interpolated vertex normals.
     pub flat_shading: bool,
+    pub model: MaterialModel,
+    pub options: MaterialOptions,
+    pub maps: MaterialTextures,
+    pub physical: PhysicalParameters,
 }
 impl Default for MeshStandardMaterial {
     fn default() -> Self {
@@ -109,6 +114,10 @@ impl Default for MeshStandardMaterial {
             clearcoat: 0.0,
             clearcoat_roughness: 0.0,
             flat_shading: false,
+            model: MaterialModel::Standard,
+            options: MaterialOptions::default(),
+            maps: MaterialTextures::default(),
+            physical: PhysicalParameters::default(),
         }
     }
 }

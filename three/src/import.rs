@@ -245,7 +245,6 @@ fn material(j: &Json) -> Result<MeshStandardMaterial, ImportError> {
             "normalTexture",
             "occlusionTexture",
             "emissiveTexture",
-            "alphaCutoff",
         ],
     )?;
     let pbr = j.get("pbrMetallicRoughness");
@@ -261,12 +260,14 @@ fn material(j: &Json) -> Result<MeshStandardMaterial, ImportError> {
     let rough = pbr.map_or(Ok(1.0), |p| float(p, "roughnessFactor", 1.0))?;
     let emission = vector(j, "emissiveFactor", [0.0; 3])?;
     let mut intensity = 1.0;
+    let mut unlit = false;
     let (mut clearcoat, mut clearcoat_roughness) = (0.0, 0.0);
     if let Some(e) = j.get("extensions") {
         for (k, v) in e.object()? {
             v.object()?;
             match k.as_str() {
                 "KHR_materials_emissive_strength" => intensity = float(v, "emissiveStrength", 1.0)?,
+                "KHR_materials_unlit" => unlit = true,
                 "KHR_materials_clearcoat" => {
                     require_absent(
                         v,
@@ -293,9 +294,13 @@ fn material(j: &Json) -> Result<MeshStandardMaterial, ImportError> {
     {
         return Err(ImportError::InvalidAttribute);
     }
-    let transparent = match j.get("alphaMode").map_or(Ok("OPAQUE"), Json::string)? {
+    let alpha_mode=j.get("alphaMode").map_or(Ok("OPAQUE"),Json::string)?;
+    let alpha_cutoff=if alpha_mode=="MASK" {float(j,"alphaCutoff",0.5)?} else {0.0};
+    if !unit(alpha_cutoff){return Err(ImportError::InvalidAttribute);}
+    let transparent = match alpha_mode {
         "OPAQUE" => false,
         "BLEND" => true,
+        "MASK" => false,
         mode => return Err(ImportError::UnsupportedFeature(format!("alphaMode {mode}"))),
     };
     Ok(MeshStandardMaterial {
@@ -312,6 +317,9 @@ fn material(j: &Json) -> Result<MeshStandardMaterial, ImportError> {
         clearcoat,
         clearcoat_roughness,
         flat_shading: false,
+        model: if unlit { crate::MaterialModel::Basic } else if clearcoat>0.0 || clearcoat_roughness>0.0 { crate::MaterialModel::Physical } else { crate::MaterialModel::Standard },
+        options: crate::MaterialOptions { alpha_test: alpha_cutoff,..Default::default() },
+        ..Default::default()
     })
 }
 struct Accessor<'a> {
@@ -656,7 +664,7 @@ pub fn import_glb(bytes: &[u8]) -> Result<Scene, ImportError> {
     {
         if !matches!(
             e.string()?,
-            "KHR_materials_emissive_strength" | "KHR_materials_clearcoat" | "KHR_lights_punctual"
+            "KHR_materials_emissive_strength" | "KHR_materials_clearcoat" | "KHR_materials_unlit" | "KHR_lights_punctual"
         ) {
             return Err(ImportError::UnsupportedFeature(e.string()?.to_owned()));
         }

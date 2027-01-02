@@ -1,0 +1,117 @@
+//! CPU-independent material descriptions following Three.js r188 class families.
+//! The portable studio consumes the explicitly supported models; unsupported
+//! shader/renderer-specific states remain typed data rather than silent fallbacks.
+use crate::{Color, Matrix3, Matrix4, MeshStandardMaterial, Plane, Texture, Vector2, Vector3, Vector4};
+use std::{collections::BTreeMap,ops::{Deref,DerefMut},sync::Arc};
+
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub enum MaterialSide{#[default] Front,Back,Double}
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub enum Blending{None,#[default] Normal,Additive,Subtractive,Multiply,Custom}
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub enum DepthFunction{Never,Always,Less,#[default] LessEqual,Equal,GreaterEqual,Greater,NotEqual}
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub enum BlendEquation{#[default] Add,Subtract,ReverseSubtract,Min,Max}
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub enum BlendFactor{Zero,One,SrcColor,OneMinusSrcColor,#[default] SrcAlpha,OneMinusSrcAlpha,DstAlpha,OneMinusDstAlpha,DstColor,OneMinusDstColor,ConstantColor,OneMinusConstantColor,ConstantAlpha,OneMinusConstantAlpha}
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub enum StencilOperation{#[default] Keep,Zero,Replace,Increment,Decrement,IncrementWrap,DecrementWrap,Invert}
+#[derive(Clone,Debug,PartialEq)]
+pub struct MaterialOptions{
+    pub side:MaterialSide,pub blending:Blending,pub blend_src:BlendFactor,pub blend_dst:BlendFactor,pub blend_equation:BlendEquation,
+    pub depth_func:DepthFunction,pub depth_test:bool,pub depth_write:bool,pub color_write:bool,pub visible:bool,
+    pub alpha_test:f32,pub alpha_hash:bool,pub premultiplied_alpha:bool,pub tone_mapped:bool,pub fog:bool,
+    pub wireframe:bool,pub wireframe_linewidth:f32,pub dithering:bool,
+    pub polygon_offset:bool,pub polygon_offset_factor:f32,pub polygon_offset_units:f32,
+    pub stencil_write:bool,pub stencil_ref:u32,pub stencil_write_mask:u32,pub stencil_func_mask:u32,
+    pub stencil_fail:StencilOperation,pub stencil_z_fail:StencilOperation,pub stencil_z_pass:StencilOperation,
+    pub clipping_planes:Vec<Plane>,pub clip_intersection:bool,pub clip_shadows:bool,
+}
+impl Default for MaterialOptions{
+    fn default()->Self{Self{side:MaterialSide::Front,blending:Blending::Normal,blend_src:BlendFactor::SrcAlpha,blend_dst:BlendFactor::OneMinusSrcAlpha,blend_equation:BlendEquation::Add,depth_func:DepthFunction::LessEqual,depth_test:true,depth_write:true,color_write:true,visible:true,alpha_test:0.0,alpha_hash:false,premultiplied_alpha:false,tone_mapped:true,fog:true,wireframe:false,wireframe_linewidth:1.0,dithering:false,polygon_offset:false,polygon_offset_factor:0.0,polygon_offset_units:0.0,stencil_write:false,stencil_ref:0,stencil_write_mask:255,stencil_func_mask:255,stencil_fail:StencilOperation::Keep,stencil_z_fail:StencilOperation::Keep,stencil_z_pass:StencilOperation::Keep,clipping_planes:Vec::new(),clip_intersection:false,clip_shadows:false}}
+}
+
+#[derive(Clone,Debug,Default,PartialEq)]
+pub struct MaterialTextures{
+    pub map:Option<Arc<Texture>>,pub alpha_map:Option<Arc<Texture>>,pub light_map:Option<Arc<Texture>>,
+    pub ao_map:Option<Arc<Texture>>,pub emissive_map:Option<Arc<Texture>>,pub bump_map:Option<Arc<Texture>>,
+    pub normal_map:Option<Arc<Texture>>,pub displacement_map:Option<Arc<Texture>>,pub specular_map:Option<Arc<Texture>>,
+    pub roughness_map:Option<Arc<Texture>>,pub metalness_map:Option<Arc<Texture>>,pub env_map:Option<Arc<Texture>>,
+    pub gradient_map:Option<Arc<Texture>>,pub matcap:Option<Arc<Texture>>,pub clearcoat_map:Option<Arc<Texture>>,
+    pub clearcoat_roughness_map:Option<Arc<Texture>>,pub clearcoat_normal_map:Option<Arc<Texture>>,
+    pub transmission_map:Option<Arc<Texture>>,pub thickness_map:Option<Arc<Texture>>,pub sheen_color_map:Option<Arc<Texture>>,
+    pub sheen_roughness_map:Option<Arc<Texture>>,pub iridescence_map:Option<Arc<Texture>>,pub iridescence_thickness_map:Option<Arc<Texture>>,
+    pub anisotropy_map:Option<Arc<Texture>>,pub specular_intensity_map:Option<Arc<Texture>>,pub specular_color_map:Option<Arc<Texture>>,
+}
+impl MaterialTextures{
+    pub fn has_any(&self)->bool{self.map.is_some()||self.alpha_map.is_some()||self.has_advanced()}
+    pub fn has_advanced(&self)->bool{
+        self.light_map.is_some()||self.ao_map.is_some()||self.emissive_map.is_some()||self.bump_map.is_some()||self.normal_map.is_some()||self.displacement_map.is_some()||self.specular_map.is_some()||self.roughness_map.is_some()||self.metalness_map.is_some()||self.env_map.is_some()||self.gradient_map.is_some()||self.matcap.is_some()||self.clearcoat_map.is_some()||self.clearcoat_roughness_map.is_some()||self.clearcoat_normal_map.is_some()||self.transmission_map.is_some()||self.thickness_map.is_some()||self.sheen_color_map.is_some()||self.sheen_roughness_map.is_some()||self.iridescence_map.is_some()||self.iridescence_thickness_map.is_some()||self.anisotropy_map.is_some()||self.specular_intensity_map.is_some()||self.specular_color_map.is_some()
+    }
+}
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub struct PhysicalParameters{
+    pub ior:f32,pub transmission:f32,pub thickness:f32,pub attenuation_distance:f32,pub attenuation_color:Color,
+    pub sheen:f32,pub sheen_color:Color,pub sheen_roughness:f32,pub iridescence:f32,pub iridescence_ior:f32,pub iridescence_thickness_range:[f32;2],
+    pub anisotropy:f32,pub anisotropy_rotation:f32,pub specular_intensity:f32,pub specular_color:Color,pub dispersion:f32,
+}
+impl Default for PhysicalParameters{fn default()->Self{Self{ior:1.5,transmission:0.0,thickness:0.0,attenuation_distance:f32::INFINITY,attenuation_color:Color::WHITE,sheen:0.0,sheen_color:Color::BLACK,sheen_roughness:1.0,iridescence:0.0,iridescence_ior:1.3,iridescence_thickness_range:[100.0,400.0],anisotropy:0.0,anisotropy_rotation:0.0,specular_intensity:1.0,specular_color:Color::WHITE,dispersion:0.0}}}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum DepthPacking{Basic,Rgba,Rgb,Rg}
+#[derive(Clone,Debug,PartialEq)]
+pub enum UniformValue{Bool(bool),Float(f32),Int(i32),Vector2(Vector2),Vector3(Vector3),Vector4(Vector4),Color(Color),Matrix3(Matrix3),Matrix4(Matrix4),Texture(Arc<Texture>),FloatArray(Vec<f32>)}
+#[derive(Clone,Debug,Default,PartialEq)]
+pub struct ShaderParameters{pub vertex_shader:String,pub fragment_shader:String,pub defines:BTreeMap<String,String>,pub uniforms:BTreeMap<String,UniformValue>,pub glsl_version:Option<String>,pub lights:bool,pub clipping:bool}
+#[derive(Clone,Debug,Default,PartialEq)]
+pub enum MaterialModel{
+    #[default] Standard,Physical,Basic,Lambert,Phong{specular:Color,shininess:f32},Toon{steps:u8},Normal,Depth{packing:DepthPacking},Distance{reference:Vector3,near:f32,far:f32},Matcap,
+    LineBasic{linewidth:f32},LineDashed{linewidth:f32,scale:f32,dash_size:f32,gap_size:f32},Points{size:f32,size_attenuation:bool},Sprite{rotation:f32,size_attenuation:bool},Shadow,
+    Shader(Box<ShaderParameters>),RawShader(Box<ShaderParameters>),
+}
+#[derive(Clone,Debug,Default,PartialEq)]
+pub struct Material{pub base:MeshStandardMaterial}
+impl Material{pub fn new()->Self{Self::default()}}
+impl Deref for Material{type Target=MeshStandardMaterial;fn deref(&self)->&MeshStandardMaterial{&self.base}}
+impl DerefMut for Material{fn deref_mut(&mut self)->&mut MeshStandardMaterial{&mut self.base}}
+impl From<Material> for MeshStandardMaterial{fn from(v:Material)->Self{v.base}}
+
+macro_rules! material_class{
+    ($name:ident,$model:expr)=>{
+        #[derive(Clone,Debug,PartialEq)]pub struct $name{pub base:MeshStandardMaterial}
+        impl Default for $name{fn default()->Self{let model=$model;let color=if matches!(&model,MaterialModel::Shadow){Color::BLACK}else{Color::WHITE};let transparent=matches!(&model,MaterialModel::Shadow|MaterialModel::Sprite{..});Self{base:MeshStandardMaterial{model,color,transparent,..Default::default()}}}}
+        impl $name{pub fn new(color:impl Into<Color>)->Self{let mut m=Self::default();m.base.color=color.into();m}}
+        impl Deref for $name{type Target=MeshStandardMaterial;fn deref(&self)->&MeshStandardMaterial{&self.base}}
+        impl DerefMut for $name{fn deref_mut(&mut self)->&mut MeshStandardMaterial{&mut self.base}}
+        impl From<$name> for MeshStandardMaterial{fn from(v:$name)->Self{v.base}}
+    };
+}
+material_class!(MeshBasicMaterial,MaterialModel::Basic);
+material_class!(MeshLambertMaterial,MaterialModel::Lambert);
+material_class!(MeshPhongMaterial,MaterialModel::Phong{specular:Color::hex(0x111111),shininess:30.0});
+material_class!(MeshToonMaterial,MaterialModel::Toon{steps:3});
+material_class!(MeshNormalMaterial,MaterialModel::Normal);
+material_class!(MeshDepthMaterial,MaterialModel::Depth{packing:DepthPacking::Basic});
+material_class!(MeshDistanceMaterial,MaterialModel::Distance{reference:Vector3::ZERO,near:0.0,far:1.0});
+material_class!(MeshMatcapMaterial,MaterialModel::Matcap);
+material_class!(LineBasicMaterial,MaterialModel::LineBasic{linewidth:1.0});
+material_class!(LineDashedMaterial,MaterialModel::LineDashed{linewidth:1.0,scale:1.0,dash_size:3.0,gap_size:1.0});
+material_class!(PointsMaterial,MaterialModel::Points{size:1.0,size_attenuation:true});
+material_class!(SpriteMaterial,MaterialModel::Sprite{rotation:0.0,size_attenuation:true});
+material_class!(ShadowMaterial,MaterialModel::Shadow);
+material_class!(ShaderMaterial,MaterialModel::Shader(Box::default()));
+material_class!(RawShaderMaterial,MaterialModel::RawShader(Box::default()));
+impl MeshPhongMaterial{pub fn set_shininess(&mut self,shininess:f32){if let MaterialModel::Phong{shininess:s,..}=&mut self.base.model{*s=shininess;}}pub fn set_specular(&mut self,specular:Color){if let MaterialModel::Phong{specular:s,..}=&mut self.base.model{*s=specular;}}}
+impl MeshToonMaterial{pub fn set_steps(&mut self,steps:u8){self.base.model=MaterialModel::Toon{steps};}}
+impl ShaderMaterial{pub fn parameters_mut(&mut self)->Option<&mut ShaderParameters>{if let MaterialModel::Shader(p)=&mut self.base.model{Some(p)}else{None}}}
+impl RawShaderMaterial{pub fn parameters_mut(&mut self)->Option<&mut ShaderParameters>{if let MaterialModel::RawShader(p)=&mut self.base.model{Some(p)}else{None}}}
+
+impl ShaderMaterial {
+    pub fn with_sources(vertex_shader:impl Into<String>,fragment_shader:impl Into<String>)->Self{
+        let mut m=Self::default();if let Some(p)=m.parameters_mut(){p.vertex_shader=vertex_shader.into();p.fragment_shader=fragment_shader.into();}m
+    }
+}
+impl RawShaderMaterial {
+    pub fn with_sources(vertex_shader:impl Into<String>,fragment_shader:impl Into<String>)->Self{
+        let mut m=Self::default();if let Some(p)=m.parameters_mut(){p.vertex_shader=vertex_shader.into();p.fragment_shader=fragment_shader.into();}m
+    }
+}

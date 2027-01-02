@@ -117,8 +117,11 @@ struct Vertex {
     position: Vector3,
     normal: Vector3,
     color: Color,
+    uv: crate::Vector2,
 }
 #[derive(Clone, Copy)]
+enum StudioModel { Pbr, Basic, Lambert, Phong { specular:Color, shininess:f32 }, Toon{steps:u8}, Normal, Depth, Distance{reference:Vector3,near:f32,far:f32} }
+#[derive(Clone)]
 struct Triangle {
     vertices: [Vertex; 3],
     emissive: Color,
@@ -129,6 +132,12 @@ struct Triangle {
     opacity: f32,
     transparent: bool,
     double_sided: bool,
+    back_side: bool,
+    model: StudioModel,
+    map: Option<std::sync::Arc<crate::Texture>>,
+    alpha_map: Option<std::sync::Arc<crate::Texture>>,
+    alpha_test: f32,
+    tone_mapped: bool,
 }
 const MAX_TRIANGLES: usize = 1_000_000;
 const MAX_PIXELS: usize = 4_194_304;
@@ -143,6 +152,21 @@ fn collect_mesh(
     triangles: &mut Vec<Triangle>,
 ) -> Result<(), StudioError> {
     g.validate()?;
+    if !mat.options.visible {return Ok(());}
+    if mat.maps.has_advanced()||mat.physical!=crate::PhysicalParameters::default()||mat.options.wireframe||mat.options.alpha_hash||mat.options.stencil_write||!mat.options.clipping_planes.is_empty()||mat.options.blending!=crate::Blending::Normal||!mat.options.depth_test||!mat.options.depth_write||!mat.options.color_write||mat.options.depth_func!=crate::DepthFunction::LessEqual||mat.options.polygon_offset||mat.options.premultiplied_alpha{return Err(StudioError::UnsupportedMaterial);}
+    if (mat.maps.map.is_some()||mat.maps.alpha_map.is_some())&&g.uvs.is_empty(){return Err(StudioError::UnsupportedMaterial);}
+    if !(0.0..=1.0).contains(&mat.options.alpha_test){return Err(StudioError::InvalidScene);}
+    let model=match &mat.model{
+        crate::MaterialModel::Standard|crate::MaterialModel::Physical=>StudioModel::Pbr,
+        crate::MaterialModel::Basic=>StudioModel::Basic,
+        crate::MaterialModel::Lambert=>StudioModel::Lambert,
+        crate::MaterialModel::Phong{specular,shininess} if specular.is_finite()&&shininess.is_finite()&&*shininess>=0.0=>StudioModel::Phong{specular:*specular,shininess:*shininess},
+        crate::MaterialModel::Toon{steps} if *steps>0=>StudioModel::Toon{steps:*steps},
+        crate::MaterialModel::Normal=>StudioModel::Normal,
+        crate::MaterialModel::Depth{packing:crate::DepthPacking::Basic}=>StudioModel::Depth,
+        crate::MaterialModel::Distance{reference,near,far} if reference.is_finite()&&near.is_finite()&&far.is_finite()&&*near>=0.0&&far>near=>StudioModel::Distance{reference:*reference,near:*near,far:*far},
+        _=>return Err(StudioError::UnsupportedMaterial),
+    };
     if !mat.color.is_finite()
         || !mat.emissive.is_finite()
         || !mat.emissive_intensity.is_finite()
@@ -193,6 +217,7 @@ fn collect_mesh(
         .map(|(i, &p)| Vertex {
             position: world.point(p),
             normal: g.normals.get(i).map_or(Vector3::ZERO, |&n| norm(n)),
+            uv: g.uvs.get(i).copied().unwrap_or_default(),
             color: material_color(
                 mat,
                 if mat.vertex_colors {
@@ -236,7 +261,10 @@ fn collect_mesh(
             clearcoat_roughness: mat.clearcoat_roughness,
             opacity: mat.opacity,
             transparent: mat.transparent,
-            double_sided: mat.double_sided,
+            double_sided: mat.double_sided || mat.options.side==crate::MaterialSide::Double,
+            back_side: mat.options.side==crate::MaterialSide::Back,
+            model, map:mat.maps.map.clone(), alpha_map:mat.maps.alpha_map.clone(),
+            alpha_test:mat.options.alpha_test, tone_mapped:mat.options.tone_mapped,
         });
     }
     Ok(())
@@ -479,6 +507,9 @@ struct SurfaceLighting {
     direct_grazing: [f32; 3],
     coat_specular: [f32; 3],
     coat_transmit: f32,
+    lambert: [f32;3],
+    phong: [f32;3],
+    toon: [f32;3],
 }
 
 impl SurfaceLighting {
@@ -490,6 +521,7 @@ impl SurfaceLighting {
             direct_grazing: [0.0; 3],
             coat_specular: [0.0; 3],
             coat_transmit,
+            lambert:[0.0;3],phong:[0.0;3],toon:[0.0;3],
         }
     }
 
@@ -555,6 +587,11 @@ fn surface_lighting(
             light_terms(normal, view, direction, tri.clearcoat_roughness, intensity)
         });
         out.direct(terms, coat, color, tri.clearcoat);
+        let nl=normal.dot(direction).max(0.0);
+        let diffuse=nl*intensity/std::f32::consts::PI;
+        let spec=if let StudioModel::Phong{shininess,..}=tri.model{normal.dot((direction+view).normalized()).max(0.0).powf(shininess)*diffuse}else{0.0};
+        let toon=if let StudioModel::Toon{steps}=tri.model{let q=f32::from(steps);(nl*q).floor()/q*intensity/std::f32::consts::PI}else{0.0};
+        for (i,c) in color.to_array().into_iter().enumerate(){out.lambert[i]+=diffuse*c;out.phong[i]+=spec*c;out.toon[i]+=toon*c;}
     };
     if scene_lights.is_empty() {
         direct(&mut out, key, 2.7, Color::WHITE);
@@ -628,6 +665,7 @@ fn shade_channel(
     metal: f32,
     channel: usize,
     lighting: SurfaceLighting,
+    tone_mapped: bool,
 ) -> f32 {
     let base = base.clamp(0.0, 1.0);
     let f0 = 0.04 + (base - 0.04) * metal;
@@ -641,7 +679,7 @@ fn shade_channel(
     let radiance = radiance * lighting.coat_transmit
         + lighting.coat_specular[channel]
         + emissive.max(0.0);
-    1.0 - 0.8 / (0.8 + radiance)
+    if tone_mapped {1.0 - 0.8 / (0.8 + radiance)} else {radiance.clamp(0.0,1.0)}
 }
 fn edge(a: Vector3, b: Vector3, x: f32, y: f32) -> f32 {
     (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x)
@@ -754,8 +792,8 @@ fn rasterize(
 ) -> Result<StudioImage, StudioError> {
     let [right, up, camera] = axes(view);
     let project = |p: Vector3| Vector3::new(p.dot(right), p.dot(up), p.dot(camera));
-    let mut lo = Vector3::new(f32::INFINITY, f32::INFINITY, 0.0);
-    let mut hi = Vector3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, 0.0);
+    let mut lo = Vector3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
+    let mut hi = Vector3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
     for tri in triangles {
         for v in tri.vertices {
             let p = project(v.position);
@@ -764,6 +802,8 @@ fn rasterize(
             }
             lo.x = lo.x.min(p.x);
             lo.y = lo.y.min(p.y);
+            lo.z = lo.z.min(p.z);
+            hi.z = hi.z.max(p.z);
             hi.x = hi.x.max(p.x);
             hi.y = hi.y.max(p.y);
         }
@@ -843,7 +883,7 @@ fn rasterize(
                 )
             });
             let area = edge(p[0], p[1], p[2].x, p[2].y);
-            if !area.is_finite() || area.abs() < 1e-10 || (!tri.double_sided && area > 0.0) {
+            if !area.is_finite() || area.abs() < 1e-10 || (!tri.double_sided && ((area > 0.0) != tri.back_side)) {
                 continue;
             }
             let min_x = p
@@ -898,23 +938,39 @@ fn rasterize(
                     if z <= zbuffer[i] || !z.is_finite() {
                         continue;
                     }
-                    if !transparent {
-                        zbuffer[i] = z;
-                    }
                     let [v0, v1, v2] = tri.vertices;
                     let sign = if area > 0.0 { -1.0 } else { 1.0 };
                     let normal =
                         (v0.normal * a + v1.normal * b + v2.normal * c).normalized() * sign;
                     let point = v0.position * a + v1.position * b + v2.position * c;
-                    let lighting = surface_lighting(normal, camera, point, light, fill, tri, lights);
-                    let blend = |channel: usize, a0: f32, a1: f32, a2: f32, emissive: f32| {
-                        shade_channel(a0 * a + a1 * b + a2 * c, emissive, tri.metalness, channel, lighting)
-                    };
-                    let color = [
-                        blend(0, v0.color.r, v1.color.r, v2.color.r, tri.emissive.r),
-                        blend(1, v0.color.g, v1.color.g, v2.color.g, tri.emissive.g),
-                        blend(2, v0.color.b, v1.color.b, v2.color.b, tri.emissive.b),
+                    let uv=crate::Vector2::new(v0.uv.x*a+v1.uv.x*b+v2.uv.x*c,v0.uv.y*a+v1.uv.y*b+v2.uv.y*c);
+                    let tex=if let Some(map)=&tri.map{map.sample(uv,map.mag_filter).map_err(|_|StudioError::UnsupportedMaterial)?}else{[1.0;4]};
+                    let alpha_tex=if let Some(map)=&tri.alpha_map{map.sample(uv,map.mag_filter).map_err(|_|StudioError::UnsupportedMaterial)?[1]}else{1.0};
+                    let alpha=(tri.opacity*tex[3]*alpha_tex).clamp(0.0,1.0);
+                    if alpha<tri.alpha_test||(transparent&&alpha==0.0){continue;}
+                    if !transparent{zbuffer[i]=z;}
+                    let base=[
+                        (v0.color.r*a+v1.color.r*b+v2.color.r*c)*tex[0],
+                        (v0.color.g*a+v1.color.g*b+v2.color.g*c)*tex[1],
+                        (v0.color.b*a+v1.color.b*b+v2.color.b*c)*tex[2],
                     ];
+                    let light_values=||surface_lighting(normal,camera,point,light,fill,tri,lights);
+                    let tone=|v:f32|if tri.tone_mapped{1.0-0.8/(0.8+v.max(0.0))}else{v.clamp(0.0,1.0)};
+                    let color=match tri.model{
+                        StudioModel::Basic=>base.map(|v|v.clamp(0.0,1.0)),
+                        StudioModel::Normal=>[normal.dot(right)*0.5+0.5,normal.dot(up)*0.5+0.5,normal.dot(camera)*0.5+0.5],
+                        StudioModel::Depth=>[(z-lo.z)/(hi.z-lo.z).max(1e-6);3],
+                        StudioModel::Distance{reference,near,far}=>[((point.distance_to(reference)-near)/(far-near)).clamp(0.0,1.0);3],
+                        StudioModel::Pbr=>{let l=light_values();let emissive=tri.emissive.to_array();std::array::from_fn(|i|shade_channel(base[i],emissive[i],tri.metalness,i,l,tri.tone_mapped))},
+                        StudioModel::Lambert|StudioModel::Phong{..}|StudioModel::Toon{..}=>{
+                            let l=light_values();let emissive=tri.emissive.to_array();
+                            std::array::from_fn(|i|{
+                                let diffuse=if matches!(tri.model,StudioModel::Toon{..}){l.toon[i]}else{l.lambert[i]};
+                                let spec=if let StudioModel::Phong{specular,..}=tri.model{specular.to_array()[i]*l.phong[i]}else{0.0};
+                                tone(base[i]*(l.environment.diffuse[i]+diffuse)+spec+emissive[i])
+                            })
+                        }
+                    };
                     if transparent {
                         if fragments.len() >= MAX_FRAGMENTS {
                             return Err(StudioError::TooLarge);
@@ -923,7 +979,7 @@ fn rasterize(
                             pixel: i,
                             z,
                             color,
-                            alpha: tri.opacity,
+                            alpha,
                         });
                     } else {
                         image.rgb[i * 3..i * 3 + 3].copy_from_slice(&color.map(encode));
