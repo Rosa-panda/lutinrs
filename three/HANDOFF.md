@@ -117,3 +117,5 @@ All these are later source-only code stages. First run exact-head local formatti
 - BVH `intersect_capsule` and `intersect_obb` add native exact-within-precision overlap for finite swept-sphere and oriented box. Local cases: tangent triangle, parallel segment over a face, degenerate axis segment, reflected OBB and edge contact. No collision response claim.
 
 - Native `Octree`/`OctreeOptions` in `spatial.rs`: spatial subdivision without duplication, bounded broad/narrow queries, checked build state and static authored graph extraction. Local check spanning/degenerate boxes, layer filters, transformed instances, sorted IDs and source backface policy. Upstream penetration response and LOD/deformed surface absent.
+
+- `tiff.rs` local TIFF texture decoder: test endian/IFD chains, palette, packed grayscale, RGBA and alpha association, orientations, planar strips, PackBits, early-change LZW and predictor/Deflate against an independent TIFF reader. Explicit higher precision page selection; unsupported layouts reject.

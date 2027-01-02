@@ -627,3 +627,11 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 
 - `lutinrs_three::Octree` — [src/spatial.rs](src/spatial.rs#L235)
 - `lutinrs_three::OctreeOptions` — [src/spatial.rs](src/spatial.rs#L230)
+
+- `lutinrs_three::TIFFLoader` — [src/tiff.rs](src/tiff.rs#L124)
+- `lutinrs_three::TiffImage` — [src/tiff.rs](src/tiff.rs#L38)
+- `lutinrs_three::TiffMetadata` — [src/tiff.rs](src/tiff.rs#L31)
+- `lutinrs_three::TiffByteOrder` — [src/tiff.rs](src/tiff.rs#L15)
+- `lutinrs_three::TiffCompression` — [src/tiff.rs](src/tiff.rs#L27)
+- `lutinrs_three::TiffPhotometric` — [src/tiff.rs](src/tiff.rs#L29)
+- `lutinrs_three::TiffError` — [src/tiff.rs](src/tiff.rs#L10)

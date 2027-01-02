@@ -76,6 +76,7 @@ mod color_addons;
 mod textures;
 mod texture_json;
 mod tga;
+mod tiff;
 mod three_json;
 mod three_json_records;
 mod targets;
@@ -183,3 +184,5 @@ pub use geometry_utils::{compute_tangent_space_for_uv,compute_mikk_triangle_tang
 pub use modifiers::{TessellateModifier,TessellationResult,EdgeSplitModifier};
 
 pub use simplify::{SimplifyModifier,SimplificationResult};
+
+pub use tiff::{TIFFLoader,TiffImage,TiffMetadata,TiffByteOrder,TiffCompression,TiffPhotometric,TiffError};

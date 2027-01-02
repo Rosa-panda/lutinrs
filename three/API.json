@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 494,
+  "count": 501,
   "examples": [
     {
       "name": "model",
@@ -4985,6 +4985,76 @@
       "source_path": "src/spatial.rs",
       "source_line": 230,
       "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TIFFLoader",
+      "rust_path": "lutinrs_three::TIFFLoader",
+      "category": "texture",
+      "source_path": "src/tiff.rs",
+      "source_line": 124,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TiffImage",
+      "rust_path": "lutinrs_three::TiffImage",
+      "category": "texture",
+      "source_path": "src/tiff.rs",
+      "source_line": 38,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TiffMetadata",
+      "rust_path": "lutinrs_three::TiffMetadata",
+      "category": "texture",
+      "source_path": "src/tiff.rs",
+      "source_line": 31,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TiffByteOrder",
+      "rust_path": "lutinrs_three::TiffByteOrder",
+      "category": "texture",
+      "source_path": "src/tiff.rs",
+      "source_line": 15,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TiffCompression",
+      "rust_path": "lutinrs_three::TiffCompression",
+      "category": "texture",
+      "source_path": "src/tiff.rs",
+      "source_line": 27,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TiffPhotometric",
+      "rust_path": "lutinrs_three::TiffPhotometric",
+      "category": "texture",
+      "source_path": "src/tiff.rs",
+      "source_line": 29,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TiffError",
+      "rust_path": "lutinrs_three::TiffError",
+      "category": "texture",
+      "source_path": "src/tiff.rs",
+      "source_line": 10,
+      "declared_as": "enum",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
     }
