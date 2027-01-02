@@ -456,7 +456,7 @@ fn collect_mesh_channels(
     Ok(())
 }
 #[derive(Clone,Copy)]
-struct LinearPrimitive { a:Vector3,b:Vector3,color:Color,color_b:Option<Color>,width:f32,alpha:f32,transparent:bool,fog:bool,tone_mapped:bool,screen_point:bool,attenuation:bool,dash:Option<(f32,f32,f32,f32,f32)>,point_material:Option<usize> }
+struct LinearPrimitive { a:Vector3,b:Vector3,color:Color,color_b:Option<Color>,width:f32,alpha:f32,alpha_b:Option<f32>,transparent:bool,fog:bool,tone_mapped:bool,screen_point:bool,attenuation:bool,dash:Option<(f32,f32,f32,f32,f32)>,point_material:Option<usize> }
 #[derive(Default)]
 struct StudioExtras{linear:Vec<LinearPrimitive>,sprites:Vec<(crate::Sprite,Affine)>,point_materials:Vec<PointMaterial>}
 struct PointMaterial{map:Option<std::sync::Arc<crate::Texture>>,alpha_map:Option<std::sync::Arc<crate::Texture>>,alpha_test:f32}
@@ -480,8 +480,9 @@ fn collect_line(line:&crate::LineObject,world:Affine,extra:&mut StudioExtras)->R
     for (i,&[a,b]) in line.geometry.indices.as_chunks::<2>().0.iter().enumerate(){
         let color=|index:u32|material_color(mat,if mat.vertex_colors{line.colors.get(index as usize).copied().unwrap_or(Color::WHITE)}else{Color::WHITE});
         let c=color(a);let color_b=(!line.colors.is_empty()&&mat.vertex_colors).then(||color(b));
+        let alpha=|index:u32|mat.opacity*if mat.vertex_colors{line.vertex_alpha.get(index as usize).copied().unwrap_or(1.0)}else{1.0};let (opacity,alpha_b)=(alpha(a),(!line.vertex_alpha.is_empty()&&mat.vertex_colors).then(||alpha(b)));
         let a=world.point(line.geometry.positions[a as usize]);let b=world.point(line.geometry.positions[b as usize]);
-        extra.linear.push(LinearPrimitive{a,b,color:c,color_b,width,alpha:mat.opacity,transparent:mat.transparent,fog:mat.options.fog,tone_mapped:mat.options.tone_mapped,screen_point:false,attenuation:false,dash:dash.map(|(scale,on,off)|(scale,on,off,line.line_distances[i][0],line.line_distances[i][1])),point_material:None});
+        extra.linear.push(LinearPrimitive{a,b,color:c,color_b,width,alpha:opacity,alpha_b,transparent:mat.transparent,fog:mat.options.fog,tone_mapped:mat.options.tone_mapped,screen_point:false,attenuation:false,dash:dash.map(|(scale,on,off)|(scale,on,off,line.line_distances[i][0],line.line_distances[i][1])),point_material:None});
     }
     if !mat.options.clipping_planes.is_empty(){
         let input=extra.linear.split_off(linear_start);
@@ -491,7 +492,7 @@ fn collect_line(line:&crate::LineObject,world:Affine,extra:&mut StudioExtras)->R
 }
 fn collect_points(points:&crate::Points,world:Affine,extra:&mut StudioExtras)->Result<(),StudioError>{
     let mat=&points.material;validate_linear(mat,true)?;if !mat.options.visible{return Ok(());}
-    points.geometry.validate().map_err(|_|StudioError::InvalidScene)?;
+    points.geometry.validate().map_err(|_|StudioError::InvalidScene)?;points.validate_vertex_alpha().map_err(|_|StudioError::InvalidScene)?;
     let (size,attenuation)=match mat.model{crate::MaterialModel::Points{size,size_attenuation}=>(size,size_attenuation),_=>return Err(StudioError::UnsupportedMaterial)};
     if !size.is_finite()||size<=0.0||size>128.0{return Err(StudioError::InvalidScene);}
     if extra.linear.len().checked_add(points.geometry.positions.len()).is_none_or(|n|n>1_000_000){return Err(StudioError::TooLarge);}
@@ -502,7 +503,7 @@ fn collect_points(points:&crate::Points,world:Affine,extra:&mut StudioExtras)->R
         let i=extra.point_materials.len();extra.point_materials.push(PointMaterial{map:mat.maps.map.clone(),alpha_map:mat.maps.alpha_map.clone(),alpha_test:mat.options.alpha_test});Some(i)
     }else{None};
     for (i,&p) in points.geometry.positions.iter().enumerate(){let p=world.point(p);let color=material_color(mat,if mat.vertex_colors{points.geometry.colors.get(i).copied().unwrap_or(Color::WHITE)}else{Color::WHITE});
-        extra.linear.push(LinearPrimitive{a:p,b:p,color,color_b:None,width:size,alpha:mat.opacity,transparent:mat.transparent,fog:mat.options.fog,tone_mapped:mat.options.tone_mapped,screen_point:true,attenuation,dash:None,point_material});
+        extra.linear.push(LinearPrimitive{a:p,b:p,color,color_b:None,width:size,alpha:mat.opacity*if mat.vertex_colors{points.vertex_alpha.get(i).copied().unwrap_or(1.0)}else{1.0},alpha_b:None,transparent:mat.transparent,fog:mat.options.fog,tone_mapped:mat.options.tone_mapped,screen_point:true,attenuation,dash:None,point_material});
     }
     if !mat.options.clipping_planes.is_empty(){
         let input=extra.linear.split_off(linear_start);
@@ -511,8 +512,9 @@ fn collect_points(points:&crate::Points,world:Affine,extra:&mut StudioExtras)->R
     Ok(())
 }
 fn linear_color(p:&LinearPrimitive,t:f32)->Color{if let Some(b)=p.color_b{let a=p.color;Color::linear(a.r+(b.r-a.r)*t,a.g+(b.g-a.g)*t,a.b+(b.b-a.b)*t)}else{p.color}}
+fn linear_alpha(p:&LinearPrimitive,t:f32)->f32{p.alpha_b.map_or(p.alpha,|b|p.alpha+(b-p.alpha)*t)}
 fn point_fragment(primitive:&LinearPrimitive,extras:&StudioExtras,prepared:&PreparedEnvironment,delta:crate::Vector2,radius:f32,world_t:f32)->Result<Option<([f32;3],f32)>,StudioError>{
-    let mut color=linear_color(primitive,world_t).to_array();let mut alpha=primitive.alpha;
+    let mut color=linear_color(primitive,world_t).to_array();let mut alpha=linear_alpha(primitive,world_t);
     if let Some(index)=primitive.point_material{
         let material=extras.point_materials.get(index).ok_or(StudioError::InvalidScene)?;
         if material.map.is_some()||material.alpha_map.is_some(){
@@ -604,7 +606,7 @@ fn clip_line(p:LinearPrimitive,plane:crate::Plane,positive:bool)->Result<Option<
     let inside=|d:f32|if positive{d>=0.0}else{d>0.0};
     if inside(a)&&inside(b){return Ok(Some(p));}if !inside(a)&&!inside(b){return Ok(None);}
     let t=(a/(a-b)).clamp(0.0,1.0);let q=p.a+(p.b-p.a)*t;let mut out=p;
-    if !inside(a){out.a=q;if p.color_b.is_some(){out.color=linear_color(&p,t);}}else{out.b=q;if p.color_b.is_some(){out.color_b=Some(linear_color(&p,t));}}
+    if !inside(a){out.a=q;if p.color_b.is_some(){out.color=linear_color(&p,t);}if p.alpha_b.is_some(){out.alpha=linear_alpha(&p,t);}}else{out.b=q;if p.color_b.is_some(){out.color_b=Some(linear_color(&p,t));}if p.alpha_b.is_some(){out.alpha_b=Some(linear_alpha(&p,t));}}
     if let Some((s,on,off,start,end))=p.dash{let d=start+(end-start)*t;out.dash=Some((s,on,off,if !inside(a){d}else{start},if !inside(a){end}else{d}));}
     Ok(Some(out))
 }

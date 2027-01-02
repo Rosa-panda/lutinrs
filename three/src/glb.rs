@@ -404,7 +404,7 @@ impl Writer {
         Ok((attrs, self.indices(&g.indices)?))
     }
     /// glTF native POINTS and LINES primitive modes, not thin triangles.
-    fn linear_mesh(&mut self,name:&str,positions:&[crate::Vector3],indices:Option<&[u32]>,colors:&[crate::Color],mat:&MeshStandardMaterial,mode:u32)->Result<usize,ExportError>{
+    fn linear_mesh(&mut self,name:&str,positions:&[crate::Vector3],indices:Option<&[u32]>,colors:&[crate::Color],alpha:&[f32],mat:&MeshStandardMaterial,mode:u32)->Result<usize,ExportError>{
         if positions.is_empty() || positions.iter().any(|p|!p.is_finite()) {return Err(ExportError::InvalidAttribute);}
         if let Some(indices)=indices{if indices.is_empty()||indices.iter().any(|&i|i as usize>=positions.len()){return Err(ExportError::InvalidAttribute);}}
         let mut lo=positions[0];let mut hi=lo;
@@ -421,9 +421,11 @@ impl Writer {
         let m=self.material(&material)?;
         let position=self.floats(positions.iter().map(|v|v.to_array()),positions.len(),"VEC3",Some((lo.to_array(),hi.to_array())))?;
         let mut attrs=format!("\"POSITION\":{position}");
-        if material.vertex_colors&&!colors.is_empty(){
-            if colors.len()!=positions.len()||colors.iter().any(|c|!c.to_array().into_iter().all(unit)){return Err(ExportError::InvalidAttribute);}
-            let col=self.floats(colors.iter().map(|v|v.to_array()),positions.len(),"VEC3",None)?;
+        if material.vertex_colors&&(!colors.is_empty()||!alpha.is_empty()){
+            if !colors.is_empty()&&colors.len()!=positions.len()||colors.iter().any(|c|!c.to_array().into_iter().all(unit))||
+                !alpha.is_empty()&&alpha.len()!=positions.len()||alpha.iter().any(|v|!unit(*v)){return Err(ExportError::InvalidAttribute);}
+            let col=if alpha.is_empty(){self.floats(colors.iter().map(|v|v.to_array()),positions.len(),"VEC3",None)?}
+            else{self.floats(alpha.iter().enumerate().map(|(i,&a)|{let [r,g,b]=colors.get(i).copied().unwrap_or(Color::WHITE).to_array();[r,g,b,a]}),positions.len(),"VEC4",None)?};
             attrs.push_str(&format!(",\"COLOR_0\":{col}"));
         }
         let index=if let Some(indices)=indices{format!(",\"indices\":{}",self.indices(indices)?)}else{String::new()};
@@ -796,11 +798,12 @@ impl Writer {
                 crate::AdditionalObject::Line(l) | crate::AdditionalObject::LineLoop(l) | crate::AdditionalObject::LineSegments(l) => {
                     l.geometry.validate().map_err(|_|ExportError::InvalidAttribute)?;
                     l.validate_colors().map_err(|_|ExportError::InvalidAttribute)?;
-                    format!(",\"mesh\":{}",self.linear_mesh(&l.name,&l.geometry.positions,Some(&l.geometry.indices),&l.colors,&l.material,1)?)
+                    format!(",\"mesh\":{}",self.linear_mesh(&l.name,&l.geometry.positions,Some(&l.geometry.indices),&l.colors,&l.vertex_alpha,&l.material,1)?)
                 }
                 crate::AdditionalObject::Points(p) => {
                     p.geometry.validate().map_err(|_|ExportError::InvalidAttribute)?;
-                    format!(",\"mesh\":{}",self.linear_mesh(&p.name,&p.geometry.positions,None,&p.geometry.colors,&p.material,0)?)
+                    p.validate_vertex_alpha().map_err(|_|ExportError::InvalidAttribute)?;
+                    format!(",\"mesh\":{}",self.linear_mesh(&p.name,&p.geometry.positions,None,&p.geometry.colors,&p.vertex_alpha,&p.material,0)?)
                 }
             },
             Node::Instanced(m) => {

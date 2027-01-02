@@ -588,6 +588,21 @@ impl<'a> Reader<'a> {
             _=>Err(ImportError::InvalidAttribute),
         }
     }
+    fn linear_colors(&mut self,index:usize)->Result<(Vec<Color>,Vec<f32>),ImportError>{
+        let a=self.accessor(index)?;
+        if !matches!(a.component,5126|5121|5123)||a.component!=5126&&!a.normalized{return Err(ImportError::InvalidAttribute);}
+        let components=a.components;self.account(a.count,components*4)?;
+        match components{
+            3=>Ok((a.values::<3>()?.into_iter().map(color).collect(),Vec::new())),
+            4=>{let mut colors=Vec::with_capacity(a.count);let mut alpha=Vec::with_capacity(a.count);
+                for [r,g,b,a] in a.values::<4>()?{
+                    if !(0.0..=1.0).contains(&a){return Err(ImportError::InvalidAttribute);}
+                    colors.push(color([r,g,b]));alpha.push(a);
+                }Ok((colors,alpha))
+            },
+            _=>Err(ImportError::InvalidAttribute),
+        }
+    }
     fn geometry(
         &mut self,
         p: &Json,
@@ -828,17 +843,19 @@ impl<'a> Reader<'a> {
         let position_index=required(attrs,"POSITION")?.uint()?;
         let position_accessor=self.accessor(position_index)?;self.quantized_attribute("POSITION",&position_accessor,false)?;
         let positions:Vec<_>=self.floats::<3>(position_index)?.into_iter().map(v3).collect();
-        let colors:Vec<_>=if let Some(c)=attrs.get("COLOR_0"){self.colors(c.uint()?)?}else{Vec::new()};
+        let (colors,alpha)=if let Some(c)=attrs.get("COLOR_0"){self.linear_colors(c.uint()?)?}else{(Vec::new(),Vec::new())};
         if !colors.is_empty()&&colors.len()!=positions.len(){return Err(ImportError::InvalidAttribute);}
         let indices=if let Some(a)=p.get("indices"){let a=self.accessor(a.uint()?)?;self.account(a.count,4)?;a.indices()?}else{self.account(positions.len(),4)?;(0..positions.len() as u32).collect()};
         if indices.is_empty()||indices.iter().any(|&i|i as usize>=positions.len()){return Err(ImportError::InvalidAttribute);}
         let mut mat=p.get("material").map_or_else(||Ok(MeshStandardMaterial::default()),|i|self.material_at(i.uint()?))?;
         if mat.maps.has_any(){return Err(ImportError::UnsupportedFeature("line/point textures".into()));}
         if mode==0{
-            self.account(indices.len(),24)?;
+            self.account(indices.len(),if alpha.is_empty(){24}else{28})?;
             mat.model=crate::MaterialModel::Points{size:1.0,size_attenuation:false};mat.vertex_colors=!colors.is_empty();
             let geometry=crate::PointsGeometry{positions:indices.iter().map(|&i|positions[i as usize]).collect(),colors:if colors.is_empty(){Vec::new()}else{indices.iter().map(|&i|colors[i as usize]).collect()}};
-            return crate::Points::new(geometry,mat).map(Into::into).map_err(|_|ImportError::InvalidAttribute);
+            let mut points=crate::Points::new(geometry,mat).map_err(|_|ImportError::InvalidAttribute)?;
+            if !alpha.is_empty(){points.set_vertex_alpha(indices.iter().map(|&i|alpha[i as usize]).collect()).map_err(|_|ImportError::InvalidAttribute)?;}
+            return Ok(points.into());
         }
         mat.model=crate::MaterialModel::LineBasic{linewidth:1.0};mat.vertex_colors=!colors.is_empty();
         let pairs=if mode==1{if !indices.len().is_multiple_of(2){return Err(ImportError::InvalidAttribute);}indices}else{
@@ -849,7 +866,7 @@ impl<'a> Reader<'a> {
             if mode==2{pairs.extend([indices[indices.len()-1],indices[0]]);}pairs
         };
         let mut line=crate::LineSegments::new(crate::LineGeometry{positions,indices:pairs},mat).map_err(|_|ImportError::InvalidAttribute)?;
-        line.set_colors(colors).map_err(|_|ImportError::InvalidAttribute)?;Ok(line.into())
+        line.set_colors(colors).map_err(|_|ImportError::InvalidAttribute)?;line.set_vertex_alpha(alpha).map_err(|_|ImportError::InvalidAttribute)?;Ok(line.into())
     }
     /// Static EXT_mesh_gpu_instancing transforms. No GPU submission is
     /// implied; ordinary primitives retain one geometry with matrix instances.

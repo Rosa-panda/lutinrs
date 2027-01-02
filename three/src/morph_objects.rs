@@ -76,13 +76,14 @@ impl TypedLine{
         let mut line=LineObject::new(g,self.material.clone(),self.topology!=LineTopology::Segments)?;line.object=self.object.clone();
         if let Some(color)=data.get_attribute("color"){
             if !matches!(color.item_size(),3|4)||color.count()!=line.geometry.positions.len(){return Err(ObjectError::InvalidParameter);}
-            let mut colors=Vec::with_capacity(color.count());
+            let mut colors=Vec::with_capacity(color.count());let mut alpha=Vec::new();
+            if color.item_size()==4{alpha.reserve(color.count());}
             for i in 0..color.count(){
                 let c=|k|color.get_component(i,k).map(|v|v as f32).map_err(|_|ObjectError::InvalidParameter);
-                if color.item_size()==4&&c(3)?!=1.0{return Err(ObjectError::UnsupportedFeature("nonopaque vertex alpha in native line view"));}
+                if color.item_size()==4{alpha.push(c(3)?);}
                 colors.push(Color::linear(c(0)?,c(1)?,c(2)?));
             }
-            line.set_colors(colors)?;
+            line.set_colors(colors)?;line.set_vertex_alpha(alpha)?;
         }
         Ok(match self.topology{LineTopology::Strip=>Line(line).into(),LineTopology::Loop=>LineLoop(line).into(),LineTopology::Segments=>LineSegments(line).into()})
     }
@@ -102,18 +103,18 @@ impl TypedPoints{
     pub fn to_points(&self)->Result<Points,ObjectError>{
         check(&self.geometry,&["position","color"])?;let data=self.morphs.bake(&self.geometry)?;
         let positions=positions(&data)?;let indices=draw_indices(&data,positions.len())?;
-        let mut g=PointsGeometry{positions:Vec::with_capacity(indices.len()),colors:Vec::new()};
+        let mut g=PointsGeometry{positions:Vec::with_capacity(indices.len()),colors:Vec::new()};let mut alpha=Vec::new();
         if let Some(color)=data.get_attribute("color"){
             if !matches!(color.item_size(),3|4){return Err(ObjectError::InvalidParameter);}
-            g.colors.reserve(indices.len());
+            g.colors.reserve(indices.len());if color.item_size()==4{alpha.reserve(indices.len());}
             for &i in &indices{
                 let c=|k|color.get_component(i as usize,k).map(|v|v as f32).map_err(|_|ObjectError::InvalidParameter);
-                if color.item_size()==4&&c(3)?!=1.0{return Err(ObjectError::UnsupportedFeature("nonopaque vertex alpha in native point view"));}
+                if color.item_size()==4{alpha.push(c(3)?);}
                 let v=Color::linear(c(0)?,c(1)?,c(2)?);if !v.is_finite(){return Err(ObjectError::InvalidParameter);}g.colors.push(v);
             }
         }
         for i in indices{g.positions.push(*positions.get(i as usize).ok_or(GeometryError::IndexOutOfRange)?);}
-        let mut points=Points::new(g,self.material.clone())?;points.object=self.object.clone();Ok(points)
+        let mut points=Points::new(g,self.material.clone())?;points.object=self.object.clone();points.set_vertex_alpha(alpha)?;Ok(points)
     }
 }
 impl Deref for TypedPoints{type Target=Object3D;fn deref(&self)->&Object3D{&self.object}}

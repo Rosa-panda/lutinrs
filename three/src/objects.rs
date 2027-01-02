@@ -11,10 +11,10 @@ impl fmt::Display for ObjectError{fn fmt(&self,f:&mut fmt::Formatter<'_>)->fmt::
 impl Error for ObjectError{}
 
 #[derive(Clone,Debug,PartialEq)]
-pub struct LineObject{pub object:Object3D,pub geometry:LineGeometry,pub material:MeshStandardMaterial,pub line_distances:Vec<[f32;2]>,pub colors:Vec<Color>}
+pub struct LineObject{pub object:Object3D,pub geometry:LineGeometry,pub material:MeshStandardMaterial,pub line_distances:Vec<[f32;2]>,pub colors:Vec<Color>,pub vertex_alpha:Vec<f32>}
 impl LineObject{
     pub(crate) fn new(geometry:LineGeometry,material:MeshStandardMaterial,continuous:bool)->Result<Self,ObjectError>{
-        geometry.validate()?;let mut out=Self{object:Object3D::new(),geometry,material,line_distances:Vec::new(),colors:Vec::new()};out.compute_line_distances(continuous)?;Ok(out)
+        geometry.validate()?;let mut out=Self{object:Object3D::new(),geometry,material,line_distances:Vec::new(),colors:Vec::new(),vertex_alpha:Vec::new()};out.compute_line_distances(continuous)?;Ok(out)
     }
     /// Optional linear RGB per geometry position, multiplied by the material
     /// only with vertex_colors enabled. Empty restores uniform line color.
@@ -24,7 +24,11 @@ impl LineObject{
         }
         self.colors=colors;Ok(self)
     }
+    pub fn set_vertex_alpha(&mut self,alpha:Vec<f32>)->Result<&mut Self,ObjectError>{
+        validate_vertex_alpha(&alpha,self.geometry.positions.len())?;self.vertex_alpha=alpha;Ok(self)
+    }
     pub fn validate_colors(&self)->Result<(),ObjectError>{
+        validate_vertex_alpha(&self.vertex_alpha,self.geometry.positions.len())?;
         if !self.colors.is_empty()&&self.colors.len()!=self.geometry.positions.len()||self.colors.iter().any(|c|!c.is_finite()){return Err(ObjectError::InvalidParameter);}
         Ok(())
     }
@@ -76,10 +80,15 @@ impl PointsGeometry{
         if self.positions.iter().any(|p|!p.is_finite())||self.colors.iter().any(|c|!c.is_finite()){return Err(ObjectError::InvalidParameter);}Ok(())
     }
 }
+fn validate_vertex_alpha(alpha:&[f32],count:usize)->Result<(),ObjectError>{
+    if !alpha.is_empty()&&alpha.len()!=count||alpha.iter().any(|v|!(0.0..=1.0).contains(v)){return Err(ObjectError::InvalidParameter);}Ok(())
+}
 #[derive(Clone,Debug,PartialEq)]
-pub struct Points{pub object:Object3D,pub geometry:PointsGeometry,pub material:MeshStandardMaterial}
+pub struct Points{pub object:Object3D,pub geometry:PointsGeometry,pub material:MeshStandardMaterial,pub vertex_alpha:Vec<f32>}
 impl Points{
-    pub fn new(geometry:PointsGeometry,material:impl Into<MeshStandardMaterial>)->Result<Self,ObjectError>{geometry.validate()?;Ok(Self{object:Object3D::new(),geometry,material:material.into()})}
+    pub fn new(geometry:PointsGeometry,material:impl Into<MeshStandardMaterial>)->Result<Self,ObjectError>{geometry.validate()?;Ok(Self{object:Object3D::new(),geometry,material:material.into(),vertex_alpha:Vec::new()})}
+    pub fn set_vertex_alpha(&mut self,alpha:Vec<f32>)->Result<&mut Self,ObjectError>{validate_vertex_alpha(&alpha,self.geometry.positions.len())?;self.vertex_alpha=alpha;Ok(self)}
+    pub fn validate_vertex_alpha(&self)->Result<(),ObjectError>{validate_vertex_alpha(&self.vertex_alpha,self.geometry.positions.len())}
     pub fn from_positions(positions:Vec<Vector3>)->Result<Self,ObjectError>{Self::new(PointsGeometry::new(positions)?,PointsMaterial::default())}
 }
 impl Deref for Points{type Target=Object3D;fn deref(&self)->&Object3D{&self.object}}
