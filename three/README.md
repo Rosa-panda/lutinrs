@@ -128,7 +128,9 @@ The current draft has a broader portable Rust surface than the initial preview:
   color, with depth and basic alpha blending. GLB retains native line and
   point primitive modes as well as triangles and supported scene metadata.
   Explicit perspective and orthographic camera rendering supports clipped triangle meshes,
-  perspective-correct interpolation and camera-space fog. Explicit shadow-casting and
+  perspective-correct interpolation and camera-space fog. Authored cube/equirectangular
+  environment texture and sampled area/SH lights provide approximate lighting.
+  Explicit shadow-casting and
   receiver flags enable bounded BVH visibility; optional static AO is an extension.
 
 The expanded implementation is **not yet compiled or cloud-tested** at this
@@ -157,7 +159,7 @@ with an independent Python stdlib decoder and produces artifacts.
 
 No embedded image codec or complete GLTF texture/animation/skin import,
 external URIs, GPU submission, fully general scene clipping, explicit-camera
-nontriangle rasterization, full area/SH light scene integration, area-light soft shadows,
+nontriangle rasterization, exact area-light/LTC integration and filtered soft shadows,
 physically prefiltered HDR environment/PMREM or exact Three.js/Bevy visual parity. No
 arbitrary concave/holed bevel or robust arbitrary triangle-mesh booleans: SDF
 operations remain approximate. Advanced features either fail explicitly or

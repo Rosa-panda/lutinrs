@@ -364,7 +364,11 @@ impl Writer {
             LightKind::Point => "point",
             LightKind::Spot => "spot",
             LightKind::Environment => "environment",
+            LightKind::RectArea => "rectArea",
+            LightKind::Probe => "probe",
         };
+        if light.kind==LightKind::RectArea&&(!light.area_size.is_finite()||light.area_size.x<=0.0||light.area_size.y<=0.0){return Err(ExportError::InvalidLight);}
+        if light.kind==LightKind::Probe&&light.harmonics.is_none_or(|h|h.coefficients.iter().any(|v|!v.is_finite())){return Err(ExportError::InvalidLight);}
         let mut object = light.object.clone();
         // Our local target-based orientation is represented by the glTF
         // convention that a punctual directional source points along -Z.
@@ -401,12 +405,18 @@ impl Writer {
         // authored parameters in namespaced extras for our own round trip;
         // an external glTF renderer only consumes its standard punctual data.
         let r = light.rotation;
-        let extra = format!(
+        let mut extra = format!(
             "{extension},\"extras\":{{\"lutinrsLight\":{{\"kind\":\"{kind}\",\"color\":{},\"intensity\":{},\"groundColor\":{},\"target\":{},\"distance\":{},\"decay\":{},\"angle\":{},\"penumbra\":{},\"castShadow\":{},\"rotation\":{}}}}}",
             nums(&light.color.to_array()), light.intensity,
             nums(&light.ground_color.to_array()), nums(&light.target.to_array()), light.distance,
             light.decay, light.angle, light.penumbra, light.cast_shadow, nums(&[r.x,r.y,r.z])
         );
+        if light.kind==LightKind::RectArea||light.kind==LightKind::Probe{
+            extra.truncate(extra.len()-2);
+            if light.kind==LightKind::RectArea{extra.push_str(&format!(",\"areaSize\":{}",nums(&[light.area_size.x,light.area_size.y])));}
+            if let Some(sh)=light.harmonics{let data:Vec<_>=sh.coefficients.into_iter().flat_map(|c|c.to_array()).collect();extra.push_str(&format!(",\"harmonics\":{}",nums(&data)));}
+            extra.push_str("}}");
+        }
         Ok((object, extra))
     }
     fn camera(&mut self, camera: &CameraNode) -> Result<usize, ExportError> {

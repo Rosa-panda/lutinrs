@@ -181,6 +181,8 @@ fn read_light(node: &Json, doc: &Json, mut object: Object3D) -> Result<Option<Li
             "point" => LightKind::Point,
             "spot" => LightKind::Spot,
             "environment" => LightKind::Environment,
+            "rectArea" => LightKind::RectArea,
+            "probe" => LightKind::Probe,
             kind => return Err(ImportError::UnsupportedFeature(kind.to_owned())),
         };
         let rgb = vector(j, "color", [1.0; 3])?;
@@ -192,6 +194,8 @@ fn read_light(node: &Json, doc: &Json, mut object: Object3D) -> Result<Option<Li
         l.angle = float(j, "angle", std::f32::consts::FRAC_PI_3)?;
         l.penumbra = float(j, "penumbra", 0.0)?;
         l.cast_shadow = j.get("castShadow").map_or(Ok(false), Json::boolean)?;
+        if kind==LightKind::RectArea{let [w,h]=vector(j,"areaSize",[1.0;2])?;if w<=0.0||h<=0.0{return Err(ImportError::InvalidAttribute);}l.area_size=Vector2::new(w,h);}
+        if kind==LightKind::Probe{let a=vector(j,"harmonics",[0.0;27])?;l.harmonics=Some(crate::SphericalHarmonics3{coefficients:std::array::from_fn(|i|Vector3::new(a[i*3],a[i*3+1],a[i*3+2]))});}
         let [x, y, z] = vector(j, "rotation", [object.rotation.x, object.rotation.y, object.rotation.z])?;
         object.rotation = Euler::new(x, y, z);
         l

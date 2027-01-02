@@ -385,6 +385,7 @@ struct WorldLight {
     light: Light,
     position: Vector3,
     direction: Vector3,
+    area_axes:[Vector3;2],
 }
 
 fn collect_lights(scene: &Scene) -> Result<Vec<WorldLight>, StudioError> {
@@ -433,8 +434,11 @@ fn collect_lights(scene: &Scene) -> Result<Vec<WorldLight>, StudioError> {
                         (world.offset - parent.point(l.target)).normalized()
                     }
                     LightKind::Hemisphere => world.offset.normalized(),
+                    LightKind::RectArea=>world.columns[0].cross(world.columns[1]).normalized()*(-1.0),
                     _ => Vector3::Y,
                 };
+                if l.kind==LightKind::RectArea&&(!l.area_size.is_finite()||l.area_size.x<=0.0||l.area_size.y<=0.0){return Err(StudioError::InvalidScene);}
+                if l.kind==LightKind::Probe&&l.harmonics.is_none_or(|h|h.coefficients.iter().any(|v|!v.is_finite())){return Err(StudioError::InvalidScene);}
                 if direction == Vector3::ZERO {
                     return Err(StudioError::InvalidScene);
                 }
@@ -442,6 +446,7 @@ fn collect_lights(scene: &Scene) -> Result<Vec<WorldLight>, StudioError> {
                     light: l.clone(),
                     position: world.offset,
                     direction,
+                    area_axes:[world.columns[0]*l.area_size.x,world.columns[1]*l.area_size.y],
                 });
             }
             Node::Additional(extra) => match extra.as_ref(){
@@ -631,7 +636,7 @@ fn spot_attenuation(cosine: f32, angle: f32, penumbra: f32) -> f32 {
 }
 
 fn shadow_bvh(triangles:&[Triangle],lights:&[WorldLight],ambient_occlusion:Option<crate::AmbientOcclusion>)->Result<Option<crate::TriangleBvh>,StudioError>{
-    let shadow=lights.iter().any(|l|l.light.cast_shadow&&matches!(l.light.kind,LightKind::Directional|LightKind::Point|LightKind::Spot));
+    let shadow=lights.iter().any(|l|l.light.cast_shadow&&matches!(l.light.kind,LightKind::Directional|LightKind::Point|LightKind::Spot|LightKind::RectArea));
     if !triangles.iter().any(|t|t.receive_shadow)||!shadow&&ambient_occlusion.is_none(){return Ok(None);}
     if triangles.iter().any(|t|t.cast_shadow&&(t.transparent||t.alpha_test>0.0)){return Err(StudioError::UnsupportedFeature("transparent/alpha masked shadow caster"));}
     let geometry=triangles.iter().filter(|t|t.cast_shadow).filter_map(|t|{
@@ -765,6 +770,21 @@ fn surface_lighting(
                             radiance * (0.04 + 0.96 * grazing) * tri.clearcoat;
                     }
                 }
+            }
+            LightKind::Probe=>{
+                let h=l.harmonics.ok_or(StudioError::InvalidScene)?;
+                let irradiance=h.irradiance_at(normal)*l.intensity;
+                for(i,c)in irradiance.to_array().into_iter().enumerate(){out.environment.diffuse[i]+=c.max(0.0)/std::f32::consts::PI;}
+            }
+            LightKind::RectArea=>{
+                let [u,v]=world.area_axes;let area=u.cross(v).length()/4.0;
+                for x in [-0.25,0.25]{for y in [-0.25,0.25]{
+                    let sample=world.position+u*x+v*y;let d=sample-point;let r=d.length();
+                    if r<=1e-6||!r.is_finite(){continue;}
+                    let dir=d*(1.0/r);let emit=world.direction.dot(dir*(-1.0)).max(0.0);
+                    let intensity=l.intensity*area*emit/(r*r);
+                    if intensity>0.0&&intensity.is_finite()&&(!l.cast_shadow||!tri.receive_shadow||!ray_occluded(bvh,point,normal,dir,r)?){direct(&mut out,dir,intensity,l.color);}
+                }}
             }
             LightKind::Directional => {
                 if !l.cast_shadow||!tri.receive_shadow||!ray_occluded(bvh,point,normal,world.direction,f32::INFINITY)?{
