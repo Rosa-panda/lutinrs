@@ -665,6 +665,16 @@ fn ambient_visibility(bvh:Option<&ShadowContext<'_>>,point:Vector3,normal:Vector
     }
     Ok(1.0-ao.strength*blocked as f32/f32::from(ao.samples))
 }
+/// Approximate roughness lobe quadrature for environment textures. This is
+/// not prefiltered importance-sampled GGX/PMREM; it samples the authored map.
+fn environment_lobe(texture:&crate::Texture,rotation:crate::Quaternion,direction:Vector3,spread:f32)->Result<[f32;3],StudioError>{
+    let direction=direction.normalized();let u=direction.cross(if direction.y.abs()<0.9{Vector3::Y}else{Vector3::X}).normalized();
+    let v=direction.cross(u);let mut sum=[0.0;3];
+    for (offset,weight) in [(Vector3::ZERO,0.4),(u*spread,0.15),(u*(-spread),0.15),(v*spread,0.15),(v*(-spread),0.15)]{
+        let sample=texture.sample_direction(rotation.rotate((direction+offset).normalized()),crate::TextureFilter::Linear).map_err(|_|StudioError::UnsupportedFeature("environment sampling"))?;
+        for i in 0..3{sum[i]+=sample[i]*weight;}
+    }Ok(sum)
+}
 fn surface_lighting(
     normal: Vector3,
     view: Vector3,
@@ -675,11 +685,12 @@ fn surface_lighting(
     scene_lights: &[WorldLight],
     bvh:Option<&ShadowContext<'_>>,
     ao:Option<crate::AmbientOcclusion>,
+    environment:Option<(&crate::Texture,crate::Quaternion)>,
 ) -> Result<SurfaceLighting,StudioError> {
     let nv = normal.dot(view).clamp(0.0, 1.0);
     let grazing = (1.0 - nv).powi(5);
     let coat_transmit = 1.0 - tri.clearcoat * (0.04 + 0.96 * grazing);
-    let env = if scene_lights.is_empty() {
+    let mut env = if scene_lights.is_empty() && environment.is_none() {
         environment_terms(normal, view, key, fill, tri.roughness)
     } else {
         EnvironmentTerms {
@@ -689,7 +700,16 @@ fn surface_lighting(
             roughness: tri.roughness,
         }
     };
+    let reflection=normal*(2.0*nv)-view;
+    if let Some((texture,rotation))=environment{
+        env.diffuse=environment_lobe(texture,rotation,normal,1.5)?;
+        env.reflected=environment_lobe(texture,rotation,reflection,tri.roughness*tri.roughness*2.0)?;
+    }
     let mut out = SurfaceLighting::new(env, coat_transmit);
+    if let Some((texture,rotation))=environment{if tri.clearcoat>0.0{
+        let coat=environment_lobe(texture,rotation,reflection,tri.clearcoat_roughness*tri.clearcoat_roughness*2.0)?;
+        for (i,r) in coat.into_iter().enumerate(){out.coat_specular[i]+=(0.04+0.96*grazing)*r*tri.clearcoat;}
+    }}
     let direct = |out: &mut SurfaceLighting, direction, intensity, color| {
         let terms = light_terms(normal, view, direction, tri.roughness, intensity);
         let coat = (tri.clearcoat > 0.0).then(|| {
@@ -705,7 +725,7 @@ fn surface_lighting(
     if scene_lights.is_empty() {
         direct(&mut out, key, 2.7, Color::WHITE);
         direct(&mut out, fill, 0.85, Color::WHITE);
-        if tri.clearcoat > 0.0 {
+        if tri.clearcoat > 0.0 && environment.is_none() {
             let coat = environment_terms(normal, view, key, fill, tri.clearcoat_roughness);
             for (i, radiance) in coat.reflected.into_iter().enumerate() {
                 out.coat_specular[i] += (0.04 + 0.96 * grazing) * radiance * tri.clearcoat;
@@ -718,7 +738,6 @@ fn surface_lighting(
         return Ok(out);
     }
 
-    let reflection = normal * (2.0 * nv) - view;
     for world in scene_lights {
         let l = &world.light;
         match l.kind {
@@ -860,10 +879,14 @@ pub fn render_studio_with_settings(
     rasterize_with_settings(&triangles, &extras, &lights, view, width, height, pixels, settings, SceneStyle::from_scene(scene)?)
 }
 #[derive(Clone, Copy)]
-struct SceneStyle { background:[u8;3], fog:Option<crate::FogMode>, environment_intensity:f32, ambient_occlusion:Option<crate::AmbientOcclusion> }
-impl SceneStyle {
-    fn from_scene(scene:&Scene)->Result<Self,StudioError>{
-        if scene.environment.is_some(){return Err(StudioError::UnsupportedFeature("environment texture filtering"));}
+struct SceneStyle<'a> { background:[u8;3], fog:Option<crate::FogMode>, environment_intensity:f32, ambient_occlusion:Option<crate::AmbientOcclusion>, environment:Option<(&'a crate::Texture,crate::Quaternion)> }
+impl<'a> SceneStyle<'a> {
+    fn from_scene(scene:&'a Scene)->Result<Self,StudioError>{
+        let environment=if let Some(texture)=scene.environment.as_deref(){
+            if !scene.environment_rotation.is_finite(){return Err(StudioError::InvalidScene);}
+            texture.sample_direction(Vector3::Y,crate::TextureFilter::Linear).map_err(|_|StudioError::UnsupportedFeature("environment texture mapping/format"))?;
+            Some((texture,crate::Quaternion::from_euler(scene.environment_rotation).conjugated()))
+        }else{None};
         if !scene.background_intensity.is_finite()||scene.background_intensity<0.0||!scene.environment_intensity.is_finite()||scene.environment_intensity<0.0{return Err(StudioError::InvalidScene);}
         if let Some(fog)=scene.fog{fog.factor(0.0).map_err(|_|StudioError::InvalidScene)?;}
         let background=if let Some(c)=scene.background{
@@ -871,7 +894,7 @@ impl SceneStyle {
             c.to_array().map(|v|encode((v*scene.background_intensity).clamp(0.0,1.0)))
         }else{[235;3]};
         if let Some(ao)=scene.ambient_occlusion{ao.validate().map_err(|_|StudioError::InvalidScene)?;}
-        Ok(Self{background,fog:scene.fog,environment_intensity:scene.environment_intensity,ambient_occlusion:scene.ambient_occlusion})
+        Ok(Self{background,fog:scene.fog,environment_intensity:scene.environment_intensity,ambient_occlusion:scene.ambient_occlusion,environment})
     }
 }
 fn checked_pixels(width: u32, height: u32) -> Result<usize, StudioError> {
@@ -892,7 +915,7 @@ fn rasterize_with_settings(
     height: u32,
     pixels: usize,
     settings: StudioSettings,
-    style: SceneStyle,
+    style: SceneStyle<'_>,
 ) -> Result<StudioImage, StudioError> {
     if !settings.antialias {
         return rasterize(triangles, extras, lights, view, width, height, pixels, settings, style,1.0);
@@ -928,7 +951,7 @@ fn rasterize(
     height: u32,
     pixels: usize,
     settings: StudioSettings,
-    style: SceneStyle,
+    style: SceneStyle<'_>,
     pixel_scale:f32,
 ) -> Result<StudioImage, StudioError> {
     let [right, up, camera] = axes(view);
@@ -1133,7 +1156,7 @@ fn rasterize(
                         (v0.color.g*a+v1.color.g*b+v2.color.g*c)*tex[1],
                         (v0.color.b*a+v1.color.b*b+v2.color.b*c)*tex[2],
                     ];
-                    let light_values=||{let mut l=surface_lighting(normal,camera,point,light,fill,tri,lights,shadow,style.ambient_occlusion)?;for v in l.environment.diffuse.iter_mut().chain(l.environment.reflected.iter_mut()){*v*=style.environment_intensity;}Ok::<_,StudioError>(l)};
+                    let light_values=||{let mut l=surface_lighting(normal,camera,point,light,fill,tri,lights,shadow,style.ambient_occlusion,style.environment)?;for v in l.environment.diffuse.iter_mut().chain(l.environment.reflected.iter_mut()){*v*=style.environment_intensity;}Ok::<_,StudioError>(l)};
                     let tone=|v:f32|if tri.tone_mapped{1.0-0.8/(0.8+v.max(0.0))}else{v.clamp(0.0,1.0)};
                     let color=match tri.model{
                         StudioModel::Basic=>base.map(|v|v.clamp(0.0,1.0)),
@@ -1468,7 +1491,7 @@ pub fn render_camera(scene:&Scene,camera:&crate::CameraNode,width:u32,height:u32
                     let alpha=(tri.opacity*tex[3]*alpha_tex).clamp(0.0,1.0);
                     if alpha<tri.alpha_test||(transparent&&alpha==0.0){continue;}
                     let base=[(a0.color.r*a+b0.color.r*b+c0.color.r*c)*tex[0],(a0.color.g*a+b0.color.g*b+c0.color.g*c)*tex[1],(a0.color.b*a+b0.color.b*b+c0.color.b*c)*tex[2]];
-                    let lit=||{let mut l=surface_lighting(normal,viewer,point,key,fill,tri,&lights,shadow,style.ambient_occlusion)?;for v in l.environment.diffuse.iter_mut().chain(l.environment.reflected.iter_mut()){*v*=style.environment_intensity;}Ok::<_,StudioError>(l)};
+                    let lit=||{let mut l=surface_lighting(normal,viewer,point,key,fill,tri,&lights,shadow,style.ambient_occlusion,style.environment)?;for v in l.environment.diffuse.iter_mut().chain(l.environment.reflected.iter_mut()){*v*=style.environment_intensity;}Ok::<_,StudioError>(l)};
                     let tone=|v:f32|if tri.tone_mapped{1.0-0.8/(0.8+v.max(0.0))}else{v.clamp(0.0,1.0)};
                     let mut color=match tri.model{
                         StudioModel::Basic=>base.map(|v|v.clamp(0.0,1.0)),

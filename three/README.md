@@ -158,7 +158,7 @@ with an independent Python stdlib decoder and produces artifacts.
 No embedded image codec or complete GLTF texture/animation/skin import,
 external URIs, GPU submission, fully general scene clipping, explicit-camera
 nontriangle rasterization, full area/SH light scene integration, area-light soft shadows,
-sampled HDR environment filtering or exact Three.js/Bevy visual parity. No
+physically prefiltered HDR environment/PMREM or exact Three.js/Bevy visual parity. No
 arbitrary concave/holed bevel or robust arbitrary triangle-mesh booleans: SDF
 operations remain approximate. Advanced features either fail explicitly or
 are separately documented data-only contracts. Source-level feature and

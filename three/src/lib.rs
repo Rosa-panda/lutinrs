@@ -70,7 +70,7 @@ pub use scene::{
 pub use sdf::{FieldSample, Sdf, SdfError};
 pub use shape::{ExtrudeGeometry, ExtrudeOptions, Path, Shape};
 pub use targets::{RenderTarget,RenderTarget3D,ArrayRenderTarget,CubeRenderTarget,TargetKind,TargetOptions,PixelRect};
-pub use textures::{CanvasTexture, CompressedArrayTexture, CompressedCubeTexture, CompressedMip, CompressedTexture, CubeDepthTexture, CubeTexture, Data3DTexture, DataArrayTexture, DataTexture, DepthTexture, ExternalTexture, ExternalTextureKind, FramebufferTexture, HTMLTexture, PixelFormat, Source, SourceData, TexelData, Texture, TextureError, TextureFilter, TextureImage, TextureMapping, TextureSource, VideoFrameTexture, VideoTexture, Wrapping};
+pub use textures::{CanvasTexture, CompressedArrayTexture, CompressedCubeTexture, CompressedMip, CompressedTexture, CubeDepthTexture, CubeTexture, Data3DTexture, DataArrayTexture, DataTexture, DepthTexture, ExternalTexture, ExternalTextureKind, FramebufferTexture, HTMLTexture, PixelFormat, Source, SourceData, TexelData, Texture, TextureError, TextureFilter, TextureImage, TextureMipChain, TextureMapping, TextureSource, VideoFrameTexture, VideoTexture, Wrapping};
 pub use utils::{UtilsError,DataUtils,ShapeUtils,PixelChannels,ImageUtils,TextureFit,TextureLayout,TextureUtils,LoaderUtils};
 pub use spatial::{TriangleBvh,SpatialHit};
 pub use studio::{

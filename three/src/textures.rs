@@ -213,3 +213,71 @@ impl CubeDepthTexture{
 /// Source is the r188 name; explicit alias for consumers who prefer the
 /// qualified Rust name.
 pub type TextureSource=Source;
+
+impl Texture{
+    /// Directional sampling of an authored equirectangular or cube texture.
+    /// Direction is mapped with the r188 +Y convention. Refraction mapping
+    /// changes the incoming direction calculation upstream, not this sampler.
+    pub fn sample_direction(&self,direction:Vector3,filter:TextureFilter)->Result<[f32;4],TextureError>{
+        let d=direction.normalized();if d==Vector3::ZERO||!d.is_finite(){return Err(TextureError::InvalidData);}
+        match self.mapping{
+            TextureMapping::CubeReflection|TextureMapping::CubeRefraction=>self.sample_cube(d,filter),
+            TextureMapping::EquirectangularReflection|TextureMapping::EquirectangularRefraction=>{
+                let u=d.z.atan2(d.x)/std::f32::consts::TAU+0.5;
+                let v=d.y.clamp(-1.0,1.0).asin()/std::f32::consts::PI+0.5;
+                self.sample(Vector2::new(u,v),filter)
+            }
+            _=>Err(TextureError::UnsupportedFeature("directional sampling mapping")),
+        }
+    }
+    /// Generate an explicit linear-sRGB 2D mip chain. Odd input dimensions use
+    /// integer proportional pixel bins so the final row/column is not lost.
+    /// No cube seam filtering, GPU derivative estimation or PMREM claim.
+    pub fn generate_mip_chain(&self)->Result<TextureMipChain,TextureError>{
+        let SourceData::Image(img)=&self.source.data else{return Err(TextureError::UnsupportedFeature("2D mip chain only"));};
+        img.validate()?;if img.depth!=1{return Err(TextureError::InvalidSize);}
+        // Preserve color sampling semantics by decoding once before downsampling.
+        let pixels=(img.width as usize).checked_mul(img.height as usize).filter(|&n|n<=MAX_TEXELS/2).ok_or(TextureError::TooLarge)?;
+        let mut values=Vec::with_capacity(pixels*4);
+        for y in 0..img.height{for x in 0..img.width{values.extend(self.color(img.texel(x,y,0)?));}}
+        let first=TextureImage::new(img.width,img.height,1,PixelFormat::Rgba,TexelData::F32(values))?;
+        let mut levels=vec![first];
+        while levels.last().is_some_and(|v|v.width>1||v.height>1){
+            let prev=levels.last().ok_or(TextureError::InvalidData)?;
+            let width=(prev.width/2).max(1);let height=(prev.height/2).max(1);
+            let mut values=Vec::with_capacity(width as usize*height as usize*4);
+            for y in 0..height{for x in 0..width{
+                let x0=(u64::from(x)*u64::from(prev.width)/u64::from(width))as u32;let x1=(u64::from(x+1)*u64::from(prev.width)/u64::from(width))as u32;
+                let y0=(u64::from(y)*u64::from(prev.height)/u64::from(height))as u32;let y1=(u64::from(y+1)*u64::from(prev.height)/u64::from(height))as u32;
+                let mut sum=[0.0f64;4];
+                for py in y0..y1{for px in x0..x1{for(i,v)in prev.texel(px,py,0)?.into_iter().enumerate(){sum[i]+=f64::from(v);}}}
+                let count=f64::from((x1-x0)*(y1-y0));values.extend(sum.map(|v|(v/count)as f32));
+            }}
+            levels.push(TextureImage::new(width,height,1,PixelFormat::Rgba,TexelData::F32(values))?);
+        }
+        let mut sampler=self.clone();sampler.source=Arc::new(Source::new(SourceData::Image(TextureImage::new(1,1,1,PixelFormat::Rgba,TexelData::U8(vec![0;4]))?)));sampler.color_space=ColorSpace::LinearSrgb;sampler.premultiply_alpha=false;
+        Ok(TextureMipChain{levels,sampler})
+    }
+}
+#[derive(Clone,Debug,PartialEq)]
+pub struct TextureMipChain{pub levels:Vec<TextureImage>,sampler:Texture}
+impl TextureMipChain{
+    /// Explicit LOD sampling. Minification derivatives are the renderer's
+    /// responsibility. Nearest/linear choose base; mipmap filters choose level.
+    pub fn sample(&self,uv:Vector2,lod:f32,filter:TextureFilter)->Result<[f32;4],TextureError>{
+        if self.levels.is_empty()||!lod.is_finite(){return Err(TextureError::InvalidData);}
+        let uv=self.sampler.transform_uv(uv)?;
+        let max=(self.levels.len()-1)as f32;let lod=lod.clamp(0.0,max);
+        let(base,lo,hi,t)=match filter{
+            TextureFilter::Nearest=>(TextureFilter::Nearest,0,0,0.0),TextureFilter::Linear=>(TextureFilter::Linear,0,0,0.0),
+            TextureFilter::NearestMipmapNearest=>(TextureFilter::Nearest,lod.round()as usize,lod.round()as usize,0.0),
+            TextureFilter::LinearMipmapNearest=>(TextureFilter::Linear,lod.round()as usize,lod.round()as usize,0.0),
+            TextureFilter::NearestMipmapLinear=>(TextureFilter::Nearest,lod.floor()as usize,lod.ceil()as usize,lod.fract()),
+            TextureFilter::LinearMipmapLinear=>(TextureFilter::Linear,lod.floor()as usize,lod.ceil()as usize,lod.fract()),
+        };
+        let a=self.sampler.sample_image(&self.levels[lo],uv,0,base)?;
+        if lo==hi{return Ok(a);}
+        let b=self.sampler.sample_image(&self.levels[hi],uv,0,base)?;
+        Ok(std::array::from_fn(|i|a[i]+(b[i]-a[i])*t))
+    }
+}
