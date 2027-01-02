@@ -1670,8 +1670,12 @@ type GetFormatProperties = unsafe extern "system" fn(Handle, i32, *mut FormatPro
 struct CachedColorFramebuffer {
     framebuffer: Rc<PersistentResource>,
     view: Rc<PersistentResource>,
+    depth_view: Option<Rc<PersistentResource>>,
+    resolve_view: Option<Rc<PersistentResource>>,
     pipeline: Rc<PersistentRenderPipeline>,
     mip: u32,
+    depth_mip: Option<u32>,
+    resolve_mip: Option<u32>,
     extent: crate::Extent2d,
 }
 
@@ -1755,19 +1759,51 @@ impl PersistentDevice {
         }))
     }
 
-    fn cached_color_framebuffer(&self, pipeline: &Rc<PersistentRenderPipeline>, target: &Rc<PersistentTexture>,
-        mip: u32, extent: crate::Extent2d, render_pass: Resource) -> Result<Rc<CachedColorFramebuffer>, GpuError> {
+    fn cached_color_framebuffer(&self, pipeline: &Rc<PersistentRenderPipeline>,
+        draw: &crate::render_plan::PreparedDraw<'_, PersistentTexture, PersistentBuffer, PersistentResource, PersistentResource, ShapedImage, ShapedView>,
+        render_pass: Resource) -> Result<Rc<CachedColorFramebuffer>, GpuError> {
+        let (target, mip, extent) = (draw.target, draw.mip, draw.extent);
+        let depth = draw.depth.as_ref().map(|depth| (depth.texture, depth.mip));
+        let resolve = draw.resolve;
+        // This cache is rooted in a color texture. Depth cannot own one,
+        // and a resolve edge strictly decreases the sample count. These
+        // restrictions prevent target -> attachment -> target ownership cycles.
+        if target.descriptor.format().is_depth()
+            || depth.is_some_and(|(texture, _)| !texture.descriptor.format().is_depth())
+            || resolve.is_some_and(|(texture, _)| target.descriptor.samples() == 1 || texture.descriptor.samples() != 1 || Rc::ptr_eq(texture, target)) {
+            return Err(GpuError::InvalidDescriptor("invalid retained color framebuffer attachments"));
+        }
+        let matches_attachment = |cached: &Option<Rc<PersistentResource>>, mip: Option<u32>, requested: Option<(&Rc<PersistentTexture>, u32)>| match (cached, requested) {
+            (Some(view), Some((texture, level))) => mip == Some(level) && view._parent.as_ref().is_some_and(|parent| Rc::ptr_eq(parent, texture)),
+            (None, None) => true,
+            _ => false,
+        };
         if let Some(cached) = target.color_framebuffer.borrow().as_ref() {
-            if Rc::ptr_eq(&cached.pipeline, pipeline) && cached.mip == mip && cached.extent == extent { return Ok(Rc::clone(cached)); }
+            if Rc::ptr_eq(&cached.pipeline, pipeline) && cached.mip == mip && cached.extent == extent
+                && matches_attachment(&cached.depth_view, cached.depth_mip, depth)
+                && matches_attachment(&cached.resolve_view, cached.resolve_mip, resolve) {
+                return Ok(Rc::clone(cached));
+            }
         }
         let mut view = self.create_view(target, target.descriptor, TextureViewDescriptor { base_mip: mip, mip_count: 1, aspect: TextureAspect::Color })?;
-        // The unique fresh view will be held only by this target's cache and
-        // synchronous draws. Retarget its lifetime to the explicit owner Drop.
+        // Unique fresh view is owned by its own target's cache and synchronous
+        // draws; drop its strong parent to avoid a self-reference cycle.
         let owner = Rc::get_mut(&mut view).ok_or(GpuError::InvalidDescriptor("fresh cached framebuffer view was shared"))?;
         drop(owner._parent.take());
+        let depth_view = depth.map(|(texture, mip)| self.create_view(texture, texture.descriptor, TextureViewDescriptor {
+            base_mip: mip, mip_count: 1, aspect: if texture.descriptor.format().has_stencil() { TextureAspect::DepthStencil } else { TextureAspect::Depth }
+        })).transpose()?;
+        let resolve_view = resolve.map(|(texture, mip)| self.create_view(texture, texture.descriptor, TextureViewDescriptor {
+            base_mip: mip, mip_count: 1, aspect: TextureAspect::Color
+        })).transpose()?;
+        let mut views = Vec::with_capacity(3);
+        views.push(view.handle()?);
+        if let Some(depth) = &depth_view { views.push(depth.handle()?); }
+        if let Some(resolve) = &resolve_view { views.push(resolve.handle()?); }
         let framebuffer = self.own_raw(offscreen::triangle::graph_framebuffer(
-            &self.0.library, self.0.reference(), render_pass, &[view.handle()?], extent)?.into_raw());
-        let cached = Rc::new(CachedColorFramebuffer { framebuffer, view, pipeline: Rc::clone(pipeline), mip, extent });
+            &self.0.library, self.0.reference(), render_pass, &views, extent)?.into_raw());
+        let cached = Rc::new(CachedColorFramebuffer { framebuffer, view, depth_view, resolve_view, pipeline: Rc::clone(pipeline), mip, extent,
+            depth_mip: depth.map(|(_, mip)| mip), resolve_mip: resolve.map(|(_, mip)| mip) });
         *target.color_framebuffer.borrow_mut() = Some(Rc::clone(&cached));
         Ok(cached)
     }
@@ -1831,9 +1867,8 @@ impl PersistentDevice {
         }).collect::<Result<Vec<_>, GpuError>>()?;
         let span_sets: Vec<_> = span_descriptors.iter().map(|set| set.as_ref().map(|d| d.set)).collect();
         let color_transition = if !plan.is_depth_only() { Some(draw.target.transition(draw.mip, COLOR_ATTACHMENT)?) } else { None };
-        let cached = if !plan.is_depth_only() && draw.depth.is_none() && draw.second_color.is_none()
-            && draw.additional_colors.is_empty() && draw.resolve.is_none() {
-            Some(self.cached_color_framebuffer(pipeline, draw.target, draw.mip, draw.extent, render_pass)?)
+        let cached = if !plan.is_depth_only() && draw.second_color.is_none() && draw.additional_colors.is_empty() {
+            Some(self.cached_color_framebuffer(pipeline, &draw, render_pass)?)
         } else { None };
         let view = if let Some(cache) = &cached { Some(Rc::clone(&cache.view)) } else if !plan.is_depth_only() {
             Some(self.create_view(draw.target, draw.target.descriptor, TextureViewDescriptor {
@@ -1847,14 +1882,14 @@ impl PersistentDevice {
             extra_views.push(self.create_view(color.texture, color.texture.descriptor, TextureViewDescriptor { base_mip: color.mip, mip_count: 1, aspect: TextureAspect::Color })?);
             extra_transitions.push(color.texture.transition(color.mip, COLOR_ATTACHMENT)?);
         }
-        let depth_view = if let Some(depth) = &draw.depth {
+        let depth_view = if let Some(cache) = &cached { cache.depth_view.clone() } else if let Some(depth) = &draw.depth {
             Some(self.create_view(depth.texture, depth.texture.descriptor, TextureViewDescriptor {
                 base_mip: depth.mip, mip_count: 1, aspect: if depth.texture.descriptor.format().has_stencil() { TextureAspect::DepthStencil } else { TextureAspect::Depth },
             })?)
         } else { None };
         let depth_transition = draw.depth.as_ref().map(|d| d.texture.transition(d.mip, DEPTH_ATTACHMENT)).transpose()?;
         let depth_handle = depth_view.as_ref().map(|v| v.handle()).transpose()?;
-        let resolve_view = if let Some((resolve, mip)) = draw.resolve {
+        let resolve_view = if let Some(cache) = &cached { cache.resolve_view.clone() } else if let Some((resolve, mip)) = draw.resolve {
             Some(self.create_view(resolve, resolve.descriptor, TextureViewDescriptor {
                 base_mip: mip, mip_count: 1, aspect: TextureAspect::Color,
             })?)
