@@ -487,6 +487,7 @@ mod native {
             Ok(Self(Rc::new(Context { queue, device, quarantined: Cell::new(false),busy:Cell::new(false),presentation_leases:Cell::new(0) }), Rc::new(RefCell::new(None))))
         }
 
+        pub(crate) fn check_active(&self)->Result<(),GpuError>{self.active()}
         fn active(&self) -> Result<(), GpuError> {
             if self.0.quarantined.get(){Err(GpuError::DeviceQuarantined)}else if self.0.busy.get(){Err(GpuError::DeviceBusy)}else{Ok(())}
         }

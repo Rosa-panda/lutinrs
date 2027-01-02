@@ -240,6 +240,69 @@ pub struct NativeShader {
     _vulkan: Rc<crate::loader::PersistentResource>,
 }
 
+/// Explicit bounded retained graph pipeline cache for one native owner.
+/// Exact validated plan and backend-native shader source equality, not a
+/// hash-only key; external cloned pipelines remain valid after eviction.
+pub struct NativeRenderPipelineCache{
+    device:NativeDevice,
+    entries:std::collections::VecDeque<RenderCacheEntry>,
+    maximum_entries:usize,maximum_shader_bytes:usize,shader_bytes:usize,
+    hits:u64,misses:u64,evictions:u64,
+}
+struct RenderCacheEntry{pipeline:NativeRenderPipeline,sources:RenderCacheSources,bytes:usize}
+enum RenderCacheSources{Vulkan(Box<[u32]>,Box<[u32]>),Metal(Box<str>,Box<str>)}
+impl RenderCacheSources{
+    fn bytes(descriptor:GraphRenderDescriptor<'_>,backend:Backend)->Option<usize>{
+        match backend{
+            Backend::Vulkan=>descriptor.vertex.spirv().len().checked_add(descriptor.fragment.spirv().len())?.checked_mul(4),
+            Backend::Metal=>descriptor.vertex.metal().len().checked_add(descriptor.fragment.metal().len()),
+        }
+    }
+    fn new(descriptor:GraphRenderDescriptor<'_>,backend:Backend)->Self{
+        match backend{
+            Backend::Vulkan=>Self::Vulkan(descriptor.vertex.spirv().into(),descriptor.fragment.spirv().into()),
+            Backend::Metal=>Self::Metal(descriptor.vertex.metal().into(),descriptor.fragment.metal().into()),
+        }
+    }
+    fn matches(&self,descriptor:GraphRenderDescriptor<'_>)->bool{
+        match self{
+            Self::Vulkan(vertex,fragment)=>vertex.as_ref()==descriptor.vertex.spirv()&&fragment.as_ref()==descriptor.fragment.spirv(),
+            Self::Metal(vertex,fragment)=>vertex.as_ref()==descriptor.vertex.metal()&&fragment.as_ref()==descriptor.fragment.metal(),
+        }
+    }
+}
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub struct RenderPipelineCacheStats{pub entries:usize,pub retained_shader_bytes:usize,pub hits:u64,pub misses:u64,pub evictions:u64}
+impl NativeRenderPipelineCache{
+    /// Validate descriptor/options on every admission. Exact-cache hit
+    /// returns the retained native pipeline without recompiling either stage.
+    /// Over-budget pipelines still compile normally but are not retained.
+    pub fn get_or_create(&mut self,descriptor:GraphRenderDescriptor<'_>,options:crate::api::GraphPipelineOptions)->Result<NativeRenderPipeline,GpuError>{
+        self.device.check_native_active()?;
+        let plan=NativeDevice::graph_plan_with_options(descriptor,options)?;
+        if let Some(index)=self.entries.iter().position(|entry|entry.pipeline.plan.as_ref()==&plan&&entry.sources.matches(descriptor)){
+            let entry=self.entries.remove(index).expect("matched cache entry");
+            let pipeline=entry.pipeline.clone();self.entries.push_back(entry);
+            self.hits=self.hits.saturating_add(1);
+            return Ok(pipeline);
+        }
+        self.misses=self.misses.saturating_add(1);
+        let pipeline=self.device.finish_graph_pipeline(descriptor,plan)?;
+        if let Some(bytes)=RenderCacheSources::bytes(descriptor,self.device.backend).filter(|bytes|*bytes<=self.maximum_shader_bytes){
+            while self.entries.len()>=self.maximum_entries||self.shader_bytes>self.maximum_shader_bytes-bytes{
+                let Some(entry)=self.entries.pop_front()else{break;};
+                self.shader_bytes-=entry.bytes;self.evictions=self.evictions.saturating_add(1);
+            }
+            self.entries.push_back(RenderCacheEntry{pipeline:pipeline.clone(),sources:RenderCacheSources::new(descriptor,self.device.backend),bytes});
+            self.shader_bytes+=bytes;
+        }
+        Ok(pipeline)
+    }
+    pub fn stats(&self)->RenderPipelineCacheStats{RenderPipelineCacheStats{entries:self.entries.len(),retained_shader_bytes:self.shader_bytes,hits:self.hits,misses:self.misses,evictions:self.evictions}}
+    /// Releases cache-held references, preserving observation counters.
+    pub fn clear(&mut self){self.entries.clear();self.shader_bytes=0;}
+}
+
 #[derive(Clone)]
 pub struct NativeRenderPipeline {
     backend: Backend,
@@ -843,6 +906,14 @@ impl NativeDevice {
 
     pub const fn backend(&self) -> Backend { self.backend }
 
+    fn check_native_active(&self)->Result<(),GpuError>{
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        {self.vulkan.check_active()}
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        {self.metal.check_active()}
+        #[cfg(not(any(target_os="android",target_os="linux",target_os="windows",target_os="macos",target_os="ios")))]
+        {Err(GpuError::NotImplemented(self.backend))}
+    }
     fn require_backend(&self, actual: Backend) -> Result<(), GpuError> {
         if self.backend != actual { return Err(GpuError::InvalidDescriptor("native resource backend mismatch")); }
         Ok(())
@@ -1189,6 +1260,14 @@ impl NativeDevice {
         }
         #[cfg(not(any(target_os="android",target_os="linux",target_os="windows",target_os="macos",target_os="ios")))]
         {Err(GpuError::NotImplemented(self.backend))}
+    }
+
+    /// Bounded owner-local native pipeline retention, distinct from the
+    /// Vulkan driver-internal cache. Budget covers retained source bytes;
+    /// driver pipeline object allocation and external clones are not counted.
+    pub fn create_render_pipeline_cache(&self,maximum_entries:usize,maximum_shader_bytes:usize)->Result<NativeRenderPipelineCache,GpuError>{
+        if !(1..=64).contains(&maximum_entries)||maximum_shader_bytes==0||maximum_shader_bytes>64*1024*1024{return Err(GpuError::InvalidDescriptor("render pipeline cache limits"));}
+        Ok(NativeRenderPipelineCache{device:self.clone(),entries:std::collections::VecDeque::with_capacity(maximum_entries),maximum_entries,maximum_shader_bytes,shader_bytes:0,hits:0,misses:0,evictions:0})
     }
 
     pub fn pipeline_cache_status(&self)->NativePipelineCacheStatus{
@@ -3294,6 +3373,10 @@ impl NativeDevice {
     /// Compose ordinary optional raster/logic/primitive-restart/MSAA controls
     /// with one native color pipeline, retaining each backend feature gate.
     pub fn create_graph_pipeline_with_options(&self,descriptor:GraphRenderDescriptor<'_>,options:crate::api::GraphPipelineOptions)->Result<NativeRenderPipeline,GpuError>{
+        let plan=Self::graph_plan_with_options(descriptor,options)?;
+        self.finish_graph_pipeline(descriptor,plan)
+    }
+    fn graph_plan_with_options(descriptor:GraphRenderDescriptor<'_>,options:crate::api::GraphPipelineOptions)->Result<RenderPlan,GpuError>{
         let mut plan=descriptor.validate_for_depth(false)?;
         plan.set_polygon_mode(options.polygon_mode)?;
         plan.set_primitive_restart(options.primitive_restart)?;
@@ -3302,7 +3385,7 @@ impl NativeDevice {
         plan.set_retain_multisample_color(options.retain_multisample_color)?;
         plan.set_sample_mask(options.sample_mask)?;
         plan.set_multisample_raster(options.multisample_raster)?;
-        self.finish_graph_pipeline(descriptor,plan)
+        Ok(plan)
     }
     /// Preserve source multisample color after its ordinary render-pass resolve.
     /// Metal requires admitted combined store/resolve support; Vulkan already stores.

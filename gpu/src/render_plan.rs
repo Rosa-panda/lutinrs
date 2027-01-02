@@ -46,7 +46,7 @@ pub struct GraphDepthDescriptor<'a> {
     pub cull: CullMode,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct OwnedVertexLayout {
     pub stride: u32,
     pub step: VertexStepMode,
@@ -56,7 +56,7 @@ pub(crate) struct OwnedVertexLayout {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RenderBindingPlan { pub shader: ShaderBinding, pub visibility: ShaderStages }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RenderPlan {
     pub(crate) vertex_buffers: Vec<OwnedVertexLayout>,
     pub(crate) color: ColorTargetState,

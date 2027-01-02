@@ -2049,6 +2049,7 @@ impl PersistentDevice {
         Rc::new(PersistentResource { resource: Some(resource), _parent: None, context: Rc::clone(&self.0) })
     }
 
+    pub(crate) fn check_active(&self)->Result<(),GpuError>{self.0.active()}
     pub(crate) fn pipeline_cache_status(&self)->crate::native_device::NativePipelineCacheStatus{
         use crate::native_device::NativePipelineCacheStatus as Status;
         match &*self.0.pipeline_cache.borrow(){PipelineCacheState::NotCreated=>Status::NotCreated,PipelineCacheState::Available(_)=>Status::Available,PipelineCacheState::Unavailable=>Status::Unavailable}
