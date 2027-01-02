@@ -184,6 +184,9 @@ Additional typed scalar/vector material math: `tan/asin/acos/atan/atan2`, `sinh/
 
 `vertex_uint_input_as_float<T>` accepts Uint32 / Uint32x2 / Uint32x4 native attributes and explicitly converts them into float graph values (useful for small bone/material indices). Layout validation checks unsigned source type and lane count; no implicit integer-to-float conversion. Above 2^24, float32 may round; general integer math and dynamic indexing of resources are not supplied by this entry.
 
-`uniform_mat4_array(binding,count)` and `transform_palette_at/transform_palette_dynamic` provide a bounded 1–64 matrix palette (64 bytes each, std140 column-major with 16-byte matrix stride; equivalent MSL inline array). Fixed out-of-range indices are rejected; dynamic index clamps/floors and treats nonfinite as zero. Existing aligned uniform-binding checks require the entire declared palette. This is a generic graphics transform building block, not a scene skinning implementation.
+`uniform_mat4_array(binding,count)` and `transform_palette_at/transform_palette_dynamic` provide a bounded 1–256 matrix palette (64 bytes each, std140 column-major with 16-byte matrix stride; equivalent MSL inline array). Fixed out-of-range indices are rejected; dynamic index clamps/floors and treats nonfinite as zero. Existing aligned uniform-binding checks require the entire declared palette. This is a generic graphics transform building block, not a scene skinning implementation.
 
 `textured_graph --palette` exercises the actual unsigned vertex attribute plus dynamic two-matrix uniform palette with a zero matrix at slot 0 and identity at slot 1. This optional local consumer mode has not been run manually in the cloud.
+
+The mat4 palette limit is 256 (16 KiB, Vulkan's guaranteed minimum maxUniformBufferRange); `uniform_mat3_array` / `transform3_palette_at/dynamic` add 1–256 column-major 48-byte mat3 slots for normal transforms. Both share the checked index/descriptor contract. No arbitrary storage or resource indexing.
+ See [Vulkan required limits](https://docs.vulkan.org/refpages/latest/refpages/source/Required_Limits.html) for the guaranteed uniform range.
