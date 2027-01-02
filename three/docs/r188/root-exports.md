@@ -303,7 +303,7 @@ The root has additional namespace, wildcard and constant declarations. They are 
 | Three.js and Three.WebGPU.js → Three.Core.js | Same core rows above; not counted twice |
 | Three.WebGPU → NodeMaterials.js | Direct named node materials listed below, all gated |
 | Three.WebGPU → nodes/Nodes.js; TSL namespace → Three.Nodes.js → nodes/TSL.js; Three.TSL.js → Three.Nodes.js | Recursive node/TSL graph not expanded in this ordinary-static audit; gated #185 |
-| Three.Core → constants.js | Direct symbol names listed below; numeric ID and enum behavior comparison unreviewed |
+| Three.Core → constants.js | Direct names listed below; ordinary numeric typed crosswalk implemented for listed families; remaining values/behavior unreviewed |
 
 ### NodeMaterials direct declarations (gated #185)
 
@@ -327,9 +327,29 @@ The root has additional namespace, wildcard and constant declarations. They are 
 - [ShadowNodeMaterial](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/materials/nodes/ShadowNodeMaterial.js) — 后续门控
 - [VolumeNodeMaterial](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/materials/nodes/VolumeNodeMaterial.js) — 后续门控
 
-### constants.js direct names (211), unreviewed value crosswalk
+### constants.js direct names (211), partial typed value crosswalk
 
-All names extracted from pinned source. Existing native typed enums are not asserted to match their JavaScript integer/string/map representation; exact values/host constants remain a separate task.
+All names extracted from pinned source. `r188_constants.rs` exposes `R188NumericConstant` for actual typed ordinary data conversion; numeric IDs checked against pinned source, not enum discriminants. Remaining names/host-specific values are unreviewed, not implemented by declaration.
+
+- `MaterialSide`: `Front=0`, `Back=1`, `Double=2`
+- `Blending`: `None=0`, `Normal=1`, `Additive=2`, `Subtractive=3`, `Multiply=4`, `Custom=5`
+- `BlendEquation`: `Add=100`, `Subtract=101`, `ReverseSubtract=102`, `Min=103`, `Max=104`
+- `BlendFactor`: `Zero=200`, `One=201`, `SrcColor=202`, `OneMinusSrcColor=203`, `SrcAlpha=204`, `OneMinusSrcAlpha=205`, `DstAlpha=206`, `OneMinusDstAlpha=207`, `DstColor=208`, `OneMinusDstColor=209`, `SrcAlphaSaturate=210`, `ConstantColor=211`, `OneMinusConstantColor=212`, `ConstantAlpha=213`, `OneMinusConstantAlpha=214`
+- `DepthFunction`: `Never=0`, `Always=1`, `Less=2`, `LessEqual=3`, `Equal=4`, `GreaterEqual=5`, `Greater=6`, `NotEqual=7`
+- `StencilOperation`: `Zero=0`, `Keep=7680`, `Replace=7681`, `Increment=7682`, `Decrement=7683`, `IncrementWrap=34055`, `DecrementWrap=34056`, `Invert=5386`
+- `NormalMapType`: `TangentSpace=0`, `ObjectSpace=1`
+- `DepthPacking`: `Basic=3200`, `Rgba=3201`, `Rgb=3202`, `Rg=3203`
+- `Wrapping`: `Repeat=1000`, `ClampToEdge=1001`, `MirroredRepeat=1002`
+- `TextureFilter`: `Nearest=1003`, `NearestMipmapNearest=1004`, `NearestMipmapLinear=1005`, `Linear=1006`, `LinearMipmapNearest=1007`, `LinearMipmapLinear=1008`
+- `TextureMapping`: `Uv=300`, `CubeReflection=301`, `CubeRefraction=302`, `EquirectangularReflection=303`, `EquirectangularRefraction=304`
+- `BufferUsage`: `Static=35044`, `Dynamic=35048`, `Stream=35040`
+- `ToneMapping`: `NoToneMapping=0`, `Linear=1`, `Reinhard=2`, `Cineon=3`, `AcesFilmic=4`, `AgX=6`, `Neutral=7`
+- `TriangleDrawMode`: `Triangles=0`, `Strip=1`, `Fan=2`
+- `PixelFormat`: `Red=1028`, `RedGreen=1030`, `Rgb=1022`, `Rgba=1023`, `Depth=1026`
+- `DepthFunction::from_r188_stencil_id / r188_stencil_id`: exact 512–519 stencil domain independent of depth codes.
+- `ThreeTextureFormat / ThreeTextureType`: delegate existing `TryFrom<u32>`/`Into<u32>`; only already supported byte-layout values. Four legacy `MipMap` spelling aliases share their existing numeric values.
+- Unsupported examples: `MaterialBlending`, `CustomToneMapping`, Read/Copy usage; native `LegacyStudio` and `CubeUvReflection` have no r188 mapping. Color-space strings, coordinate-system enums, animation interpolation, input constants and renderer execution not covered by this numeric adapter.
+
 - `REVISION`, `MOUSE`, `TOUCH`, `CullFaceNone`, `CullFaceBack`, `CullFaceFront`, `CullFaceFrontBack`, `BasicShadowMap`
 - `PCFShadowMap`, `PCFSoftShadowMap`, `VSMShadowMap`, `FrontSide`, `BackSide`, `DoubleSide`, `NoBlending`, `NormalBlending`
 - `AdditiveBlending`, `SubtractiveBlending`, `MultiplyBlending`, `CustomBlending`, `MaterialBlending`, `AddEquation`, `SubtractEquation`, `ReverseSubtractEquation`
