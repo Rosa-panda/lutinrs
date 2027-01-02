@@ -268,3 +268,5 @@ Each graph draw may set a checked target-bounded viewport (including depth range
 `NativeDevice::generate_mips` generates all admitted color mip levels from level zero using native Metal blit generation or Vulkan per-level linear blits. It requires initialized base content and sampled/transfer usage. Exact native filtering and rounding are backend-specific; initialized levels are tracked only after completion.
 
 `copy_texture` accepts two validated `ColorRegion` rectangles on distinct native 2D color textures with identical formats and matching copy usage. Partial destinations must already be initialized, preventing exposure of unwritten texels; a full destination write initializes its mip after native completion.
+
+The typed shader graph adds vector construction, length/refraction, unary math (abs/sign/floor/ceil/fract/sin/cos/exp2/log2/sqrt/inverse_sqrt) and min/max/step/smoothstep in the graphics and bounded compute lowering paths. These map to GLSL.std.450 and Metal standard-library operations; caller handles math domain restrictions and cross-backend rounding.
