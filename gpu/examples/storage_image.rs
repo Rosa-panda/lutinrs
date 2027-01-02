@@ -23,7 +23,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         device.read_texture(&destination,0,&mut output)?;
         let expected:Vec<_>=[8.0f32,-4.0,3.0,1.0].into_iter().flat_map(f32::to_ne_bytes).collect();
         assert!(output.as_chunks::<16>().0.iter().all(|pixel| pixel.as_slice()==expected.as_slice()));
-        println!("{backend:?}: HDR 63 owned RGBA32Float texels, signed/unclamped normalized range");
+        let ldr=device.create_texture(TextureDescriptor::new(extent,TextureFormat::Rgba8Unorm,1,1,TextureUsage::STORAGE|TextureUsage::COPY_SOURCE)?)?;
+        let tonemap=graph.compute_image_map_convert(result,format,TextureFormat::Rgba8Unorm)?;
+        device.dispatch_image_compute(&tonemap,&source,&ldr)?;
+        let mut ldr_output=vec![0;63*4];
+        device.read_texture(&ldr,0,&mut ldr_output)?;
+        assert!(ldr_output.as_chunks::<4>().0.iter().all(|pixel| *pixel==[255,0,255,255]));
+        println!("{backend:?}: HDR 63 owned RGBA32Float texels and explicit HDR-to-RGBA8 conversion");
         return Ok(());
     }
     // Not a multiple of 8 in either direction: the shader must guard edge threads.

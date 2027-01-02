@@ -731,7 +731,7 @@ impl NativeDevice {
     }
 
     /// Transform every pixel through the bounded typed storage-image shader.
-    /// All textures must be distinct owned single-mip storage resources of the shader's exact format.
+    /// All textures must be distinct owned single-mip storage resources matching their declared source/destination format.
     pub fn dispatch_image_compute_pipeline(&self, pipeline: &NativeImageComputePipeline, source: &NativeTexture, destination: &NativeTexture) -> Result<(), GpuError> {
         self.dispatch_image_compute_inner(pipeline, source, None, destination)
     }
@@ -751,16 +751,16 @@ impl NativeDevice {
             || second.is_some_and(|second| same_native_texture(source, second) || same_native_texture(second, destination) || second.descriptor.extent() != source.descriptor.extent()) {
             return Err(GpuError::InvalidDescriptor("image map requires distinct textures of matching extent"));
         }
-        for texture in [source, destination].into_iter().chain(second) {
+        for (texture,expected) in [(source,pipeline.shader.source_format()),(destination,pipeline.shader.format())].into_iter().chain(second.map(|texture| (texture,pipeline.shader.source_format()))) {
             self.require_backend(texture.backend)?;
             let descriptor = texture.descriptor;
-            if descriptor.format() != pipeline.shader.format() || descriptor.samples() != 1 || descriptor.mip_levels() != 1 || !descriptor.usage().contains(TextureUsage::STORAGE) {
-                return Err(GpuError::InvalidDescriptor("image map requires single-mip storage textures of exact shader format"));
+            if descriptor.format() != expected || descriptor.samples() != 1 || descriptor.mip_levels() != 1 || !descriptor.usage().contains(TextureUsage::STORAGE) {
+                return Err(GpuError::InvalidDescriptor("image map requires single-mip storage textures of exact source/destination format"));
             }
         }
         let groups = pipeline.shader.dispatch_groups(source.descriptor.extent())?;
         #[cfg(any(target_os = "macos", target_os = "ios"))]
-        { self.metal.dispatch_image_compute(&pipeline.metal, &source.metal, second.map(|texture| &texture.metal), &destination.metal, pipeline.shader.format(), groups) }
+        { self.metal.dispatch_image_compute(&pipeline.metal, &source.metal, second.map(|texture| &texture.metal), &destination.metal, [pipeline.shader.source_format(),pipeline.shader.format()], groups) }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
         { self.vulkan.dispatch_image_compute(&pipeline.vulkan, &source.vulkan, second.map(|texture| &texture.vulkan), &destination.vulkan, groups) }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]

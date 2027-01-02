@@ -1243,10 +1243,10 @@ mod native {
             Ok(pipeline)
         }
 
-        pub(crate) fn dispatch_image_compute(&self, pipeline: &Rc<PersistentResource>, source: &Rc<PersistentResource>, second: Option<&Rc<PersistentResource>>, destination: &Rc<PersistentResource>,image_format:TextureFormat, groups: [u32; 3]) -> Result<(), GpuError> {
+        pub(crate) fn dispatch_image_compute(&self, pipeline: &Rc<PersistentResource>, source: &Rc<PersistentResource>, second: Option<&Rc<PersistentResource>>, destination: &Rc<PersistentResource>,image_formats:[TextureFormat;2], groups: [u32; 3]) -> Result<(), GpuError> {
             self.same(pipeline)?; self.same(source)?; self.same(destination)?;
             if let Some(second) = second { self.same(second)?; }
-            if [source,destination].into_iter().chain(second).any(|texture| send!(texture.ptr(),c"pixelFormat",usize)!=format(image_format)) { return Err(GpuError::InvalidDescriptor("Metal typed storage format mismatch")); }
+            if [(source,image_formats[0]),(destination,image_formats[1])].into_iter().chain(second.map(|texture| (texture,image_formats[0]))).any(|(texture,expected)| send!(texture.ptr(),c"pixelFormat",usize)!=format(expected)) { return Err(GpuError::InvalidDescriptor("Metal typed storage format mismatch")); }
             if Rc::ptr_eq(source, destination) || source.initialized_mips.get() & 1 == 0
                 || second.is_some_and(|second| Rc::ptr_eq(second, source) || Rc::ptr_eq(second, destination) || second.initialized_mips.get() & 1 == 0) {
                 return Err(GpuError::InvalidDescriptor("image map source must be initialized and distinct"));
