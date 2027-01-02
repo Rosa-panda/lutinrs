@@ -406,6 +406,7 @@ struct Reader<'a> {
     image_inputs:&'a[Option<GltfImageInput<'a>>],
     quantized_mesh:bool,r188_material_extensions:bool,
     visited: Vec<bool>,
+    bundle_nodes: Option<usize>,
     allocated: usize,
     texture_cache:std::collections::HashMap<(usize,bool),std::sync::Arc<crate::Texture>>,
 }
@@ -1040,6 +1041,17 @@ impl<'a> Reader<'a> {
         let node = array(doc, "nodes")?
             .get(index)
             .ok_or(ImportError::InvalidReference)?;
+        if let Some(count)=self.bundle_nodes{
+            let next=count.checked_add(1).filter(|&n|n<=100_000).ok_or(ImportError::TooLarge)?;
+            self.bundle_nodes=Some(next);
+            self.account(1,std::mem::size_of::<Node>())?;
+            if let Some(name)=node.get("name"){self.account(name.string()?.len(),1)?;}
+            if let Some(data)=node.get("extras").and_then(|e|e.get("lutinrsObject")).and_then(|e|e.get("userData")){
+                for (key,value) in data.object()?{
+                    self.account(key.len(),1)?;self.account(value.string()?.len(),1)?;
+                }
+            }
+        }
         let obj = object(node)?;
         let children = array(node, "children")?;
         if let Some(extension)=node.get("extensions").and_then(|v|v.get("EXT_mesh_gpu_instancing")){
@@ -1371,6 +1383,18 @@ pub struct GltfSceneInfo{
 pub struct GltfSceneCatalog{
     pub asset:GltfAssetInfo,pub default_scene:Option<usize>,pub scenes:Vec<GltfSceneInfo>,
 }
+/// All supported static scenes in authored document order, with original
+/// metadata. Shared textures retain their native Arcs; scene node values are
+/// independent, even when the same authored node is a root in multiple scenes.
+#[derive(Clone,Debug,PartialEq)]
+pub struct GltfSceneBundle{
+    pub catalog:GltfSceneCatalog,
+    pub scenes:Vec<Scene>,
+}
+impl GltfSceneBundle{
+    pub fn default_scene(&self)->Option<&Scene>{self.catalog.effective_default().and_then(|i|self.scenes.get(i))}
+}
+enum StaticSceneOutput{Single(Scene),Bundle(GltfSceneBundle)}
 impl GltfSceneCatalog{
     pub fn effective_default(&self)->Option<usize>{
         self.default_scene.or_else(||(!self.scenes.is_empty()).then_some(0))
@@ -1532,6 +1556,19 @@ pub fn import_glb_with_r188_material_extensions(bytes:&[u8],images:&[Option<Gltf
 /// External URI strings are identifiers only: no filesystem/network lookup.
 /// An empty resource list permits embedded BIN and supported data URIs.
 pub fn import_glb_with_options(bytes:&[u8],supplied:&[Option<&[u8]>],images:&[Option<GltfImageInput<'_>>],options:GltfImportOptions)->Result<Scene,ImportError>{
+    match import_glb_scene_output(bytes,supplied,images,options,false)?{
+        StaticSceneOutput::Single(scene)=>Ok(scene),_=>Err(ImportError::InvalidScene)
+    }
+}
+/// Import every declared static GLB scene, sharing decoded resource state.
+/// A per-scene selector is invalid for this bundle API.
+pub fn import_glb_scene_bundle(bytes:&[u8],supplied:&[Option<&[u8]>],images:&[Option<GltfImageInput<'_>>],options:GltfImportOptions)->Result<GltfSceneBundle,ImportError>{
+    if options.scene_index.is_some(){return Err(ImportError::InvalidReference);}
+    match import_glb_scene_output(bytes,supplied,images,options,true)?{
+        StaticSceneOutput::Bundle(bundle)=>Ok(bundle),_=>Err(ImportError::InvalidScene)
+    }
+}
+fn import_glb_scene_output(bytes:&[u8],supplied:&[Option<&[u8]>],images:&[Option<GltfImageInput<'_>>],options:GltfImportOptions,all:bool)->Result<StaticSceneOutput,ImportError>{
     let (mut doc,bin)=split_glb(bytes)?;
     resolve_material_variant(&mut doc,options.material_variant)?;
     let (meshopt,required_compression)=meshopt_flags(&doc)?;
@@ -1573,7 +1610,8 @@ pub fn import_glb_with_options(bytes:&[u8],supplied:&[Option<&[u8]>],images:&[Op
     let raw=owned.iter().zip(borrowed).map(|(owned,borrowed)|owned.as_deref().or(borrowed)).collect::<Vec<_>>();
     let decoded=resolve_meshopt(&mut doc,&raw,meshopt,required_compression)?;
     let buffers=raw.iter().map(|v|v.unwrap_or(&[])).chain(decoded.iter().map(Vec::as_slice)).collect::<Vec<_>>();
-    import_document(&doc,buffers,images,options)
+    if all{import_document_bundle(&doc,buffers,images,options).map(StaticSceneOutput::Bundle)}
+    else{import_document(&doc,buffers,images,options).map(StaticSceneOutput::Single)}
 }
 
 /// Local JSON glTF with caller-supplied raw buffers indexed by the document.
@@ -1596,6 +1634,18 @@ pub fn import_gltf_json_with_r188_material_extensions(bytes:&[u8],supplied:&[Opt
 }
 /// Explicit selection of a static scene and indexed local resources.
 pub fn import_gltf_json_with_options(bytes:&[u8],supplied:&[Option<&[u8]>],images:&[Option<GltfImageInput<'_>>],options:GltfImportOptions)->Result<Scene,ImportError>{
+    match import_gltf_json_scene_output(bytes,supplied,images,options,false)?{
+        StaticSceneOutput::Single(scene)=>Ok(scene),_=>Err(ImportError::InvalidScene)
+    }
+}
+/// Import every declared static JSON glTF scene from explicit local resources.
+pub fn import_gltf_json_scene_bundle(bytes:&[u8],supplied:&[Option<&[u8]>],images:&[Option<GltfImageInput<'_>>],options:GltfImportOptions)->Result<GltfSceneBundle,ImportError>{
+    if options.scene_index.is_some(){return Err(ImportError::InvalidReference);}
+    match import_gltf_json_scene_output(bytes,supplied,images,options,true)?{
+        StaticSceneOutput::Bundle(bundle)=>Ok(bundle),_=>Err(ImportError::InvalidScene)
+    }
+}
+fn import_gltf_json_scene_output(bytes:&[u8],supplied:&[Option<&[u8]>],images:&[Option<GltfImageInput<'_>>],options:GltfImportOptions,all:bool)->Result<StaticSceneOutput,ImportError>{
     if bytes.len()>MAX_BYTES{return Err(ImportError::TooLarge);}
     let mut doc=json::parse(bytes)?;resolve_material_variant(&mut doc,options.material_variant)?;
     let (meshopt,required_compression)=meshopt_flags(&doc)?;
@@ -1619,7 +1669,8 @@ pub fn import_gltf_json_with_options(bytes:&[u8],supplied:&[Option<&[u8]>],image
     let raw=owned.iter().enumerate().map(|(i,v)|v.as_deref().or_else(||supplied.get(i).copied().flatten())).collect::<Vec<_>>();
     let decoded=resolve_meshopt(&mut doc,&raw,meshopt,required_compression)?;
     let buffers=raw.iter().map(|v|v.unwrap_or(&[])).chain(decoded.iter().map(Vec::as_slice)).collect::<Vec<_>>();
-    import_document(&doc,buffers,images,options)
+    if all{import_document_bundle(&doc,buffers,images,options).map(StaticSceneOutput::Bundle)}
+    else{import_document(&doc,buffers,images,options).map(StaticSceneOutput::Single)}
 }
 fn embedded_buffer_prefix(uri:&str)->Option<&'static str>{
     ["data:application/octet-stream;base64,","data:application/gltf-buffer;base64,"].into_iter().find(|prefix|uri.starts_with(*prefix))
@@ -1693,6 +1744,7 @@ fn static_document_reader<'a>(doc:&'a Json,buffers:Vec<&'a[u8]>,image_inputs:&'a
         image_inputs,
         quantized_mesh,r188_material_extensions,
         visited: vec![false; nodes.len()],
+        bundle_nodes: None,
         allocated: 0,
         texture_cache:std::collections::HashMap::new(),
     };
@@ -1700,6 +1752,24 @@ fn static_document_reader<'a>(doc:&'a Json,buffers:Vec<&'a[u8]>,image_inputs:&'a
 }
 fn import_document<'a>(doc:&'a Json,buffers:Vec<&'a[u8]>,image_inputs:&'a[Option<GltfImageInput<'a>>],options:GltfImportOptions)->Result<Scene,ImportError>{
     let (mut reader,root)=static_document_reader(doc,buffers,image_inputs,options)?;
+    read_scene(&mut reader,root)
+}
+fn import_document_bundle<'a>(doc:&'a Json,buffers:Vec<&'a[u8]>,image_inputs:&'a[Option<GltfImageInput<'a>>],options:GltfImportOptions)->Result<GltfSceneBundle,ImportError>{
+    let definitions=array(doc,"scenes")?;
+    if definitions.is_empty(){return Err(ImportError::InvalidReference);}
+    if definitions.len()>1024{return Err(ImportError::TooLarge);}
+    let catalog=scene_catalog(doc)?;
+    let (mut reader,_)=static_document_reader(doc,buffers,image_inputs,options)?;
+    reader.bundle_nodes=Some(0);
+    reader.account(definitions.len(),std::mem::size_of::<Scene>())?;
+    let mut scenes=Vec::with_capacity(definitions.len());
+    for definition in definitions{
+        reader.visited.fill(false);
+        scenes.push(read_scene(&mut reader,definition)?);
+    }
+    Ok(GltfSceneBundle{catalog,scenes})
+}
+fn read_scene<'a>(reader:&mut Reader<'a>,root:&'a Json)->Result<Scene,ImportError>{
     let mut scene = Scene::new();
     if let Some(meta)=root.get("extras").and_then(|e|e.get("lutinrsScene")){
         if meta.get("background").is_some(){scene.background=Some(color(vector(meta,"background",[0.0;3])?));}
@@ -1730,6 +1800,12 @@ impl crate::GLTFLoader{
     }
     pub fn parse_json_with_options(&self,bytes:&[u8],buffers:&[Option<&[u8]>],images:&[Option<GltfImageInput<'_>>],options:GltfImportOptions)->Result<Scene,crate::LoaderError>{
         import_gltf_json_with_options(bytes,buffers,images,options).map_err(Into::into)
+    }
+    pub fn parse_glb_scene_bundle(&self,bytes:&[u8],buffers:&[Option<&[u8]>],images:&[Option<GltfImageInput<'_>>],options:GltfImportOptions)->Result<GltfSceneBundle,crate::LoaderError>{
+        import_glb_scene_bundle(bytes,buffers,images,options).map_err(Into::into)
+    }
+    pub fn parse_json_scene_bundle(&self,bytes:&[u8],buffers:&[Option<&[u8]>],images:&[Option<GltfImageInput<'_>>],options:GltfImportOptions)->Result<GltfSceneBundle,crate::LoaderError>{
+        import_gltf_json_scene_bundle(bytes,buffers,images,options).map_err(Into::into)
     }
     pub fn glb_scene_catalog(&self,bytes:&[u8])->Result<GltfSceneCatalog,crate::LoaderError>{glb_scene_catalog(bytes).map_err(Into::into)}
     pub fn json_scene_catalog(&self,bytes:&[u8])->Result<GltfSceneCatalog,crate::LoaderError>{gltf_json_scene_catalog(bytes).map_err(Into::into)}
