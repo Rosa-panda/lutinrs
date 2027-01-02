@@ -403,3 +403,75 @@ pub fn compute_mikk_tspace_tangents(g:&BufferGeometryData,mikk:&impl TangentSpac
 pub fn compute_mikk_triangle_tangents(g:&BufferGeometryData,uv_attribute:&str,negate_sign:bool,options:crate::MikkTriangleTangentSpace)->Result<BufferGeometryData,AttributeError>{
     compute_tangent_space_for_uv(g,&options,uv_attribute,negate_sign)
 }
+
+/// Explicit material-aware normal-map tangent generation for ordinary typed
+/// triangle meshes. Every triangle belongs to a single material/UV channel.
+/// Tangents are output in the unchanged corner and material-group order;
+/// charts using different UV sets are evaluated independently.
+///
+/// `fallback_uv_channel` is used for materials without a normal texture.
+/// Normal and clearcoat normal maps with different sets cannot share a single
+/// TANGENT attribute and are rejected. Texture transforms are not baked into
+/// the UVs here; the renderer/asset format handles their sampling transform.
+/// The caller chooses the handedness convention explicitly.
+pub fn compute_material_mikk_triangle_tangents(
+    mesh:&crate::TypedMesh,fallback_uv_channel:u8,negate_sign:bool,
+    options:crate::MikkTriangleTangentSpace,
+)->Result<BufferGeometryData,AttributeError>{
+    let g=&mesh.geometry;g.validate()?;let count=full_range(g)?;
+    if count==0||count%3!=0||count>1_000_000||fallback_uv_channel>3||mesh.materials.is_empty(){return Err(AttributeError::InvalidLayout);}
+    if ["position","normal","tangent"].iter().any(|k|g.morph_attributes.contains_key(*k)){return Err(AttributeError::UnsupportedLegacy);}
+    let channel=|index:usize|->Result<u8,AttributeError>{
+        let m=mesh.materials.get(index).ok_or(AttributeError::OutOfBounds)?;
+        if m.maps.normal_map.is_some()&&m.normal_map_type!=crate::NormalMapType::TangentSpace{return Err(AttributeError::UnsupportedLegacy);}
+        let a=m.maps.normal_map.as_ref().map(|t|t.channel);let b=m.maps.clearcoat_normal_map.as_ref().map(|t|t.channel);
+        if a.is_some()&&b.is_some()&&a!=b{return Err(AttributeError::UnsupportedLegacy);}
+        let c=a.or(b).unwrap_or(fallback_uv_channel);if c>3{return Err(AttributeError::UnsupportedLegacy);}Ok(c)
+    };
+    let mut channels=vec![None;count/3];
+    if g.groups.is_empty(){
+        if mesh.materials.len()!=1{return Err(AttributeError::InvalidLayout);}
+        channels.fill(Some(channel(0)?));
+    }else{
+        for group in &g.groups{
+            if group.start%3!=0||group.count%3!=0{return Err(AttributeError::InvalidLayout);}
+            let ch=channel(group.material_index)?;
+            for c in &mut channels[group.start/3..(group.start+group.count)/3]{if c.replace(ch).is_some(){return Err(AttributeError::InvalidLayout);}}
+        }
+    }
+    let mut bins:[Vec<u32>;4]=std::array::from_fn(|_|Vec::new());
+    for (i,c) in channels.into_iter().enumerate(){
+        let c=c.ok_or(AttributeError::InvalidLayout)? as usize;
+        bins[c].extend([3*i as u32,3*i as u32+1,3*i as u32+2]);
+    }
+    let uv_name=["uv","uv1","uv2","uv3"];
+    let mut out=g.to_non_indexed()?;
+    let positions=out.get_attribute("position").ok_or(AttributeError::MissingPosition)?;
+    let normals=out.get_attribute("normal").ok_or(AttributeError::InvalidLayout)?;
+    if positions.item_size()!=3||normals.item_size()!=3{return Err(AttributeError::InvalidLayout);}
+    let mut tangents=vec![[0.0;4];count];
+    fn tuple<const N:usize>(a:&AttributeData,i:usize)->Result<[f32;N],AttributeError>{
+        let mut out=[0.0;N];for (j,v) in out.iter_mut().enumerate(){*v=a.get_component(i,j)? as f32;if !v.is_finite(){return Err(AttributeError::InvalidValue);}}Ok(out)
+    }
+    for (ch,indices) in bins.iter().enumerate(){
+        if indices.is_empty(){continue;}let name=uv_name[ch];
+        if out.morph_attributes.contains_key(name){return Err(AttributeError::UnsupportedLegacy);}
+        let uv=out.get_attribute(name).ok_or(AttributeError::InvalidLayout)?;
+        if uv.item_size()!=2{return Err(AttributeError::InvalidLayout);}
+        let mut p=Vec::with_capacity(indices.len());let mut n=Vec::with_capacity(indices.len());let mut u=Vec::with_capacity(indices.len());
+        for &i in indices{let i=i as usize;p.push(tuple::<3>(positions,i)?);n.push(tuple::<3>(normals,i)?);u.push(tuple::<2>(uv,i)?);}
+        let computed=options.generate(&p,&n,&u)?;
+        if computed.len()!=indices.len(){return Err(AttributeError::CountMismatch);}
+        for (local,(&original,mut t)) in indices.iter().zip(computed).enumerate(){
+            let xyz=[t[0]as f64,t[1]as f64,t[2]as f64];let normal=norm(n[local].map(f64::from))?;
+            if t.iter().any(|x|!x.is_finite())||t[3].abs()!=1.0||(dot3(xyz,xyz)-1.0).abs()>1e-3||dot3(xyz,normal).abs()>1e-3{return Err(AttributeError::InvalidValue);}
+            if negate_sign{t[3]= -t[3];}tangents[original as usize]=t;
+        }
+    }
+    let tangent=match normals{
+        AttributeData::I8(a) if a.normalized()=>AttributeData::I8(BufferAttribute::new(tangents.iter().flatten().map(|&x|(x.clamp(-1.0,1.0)*127.0).round()as i8).collect(),4,true)?),
+        AttributeData::I16(a) if a.normalized()=>AttributeData::I16(BufferAttribute::new(tangents.iter().flatten().map(|&x|(x.clamp(-1.0,1.0)*32767.0).round()as i16).collect(),4,true)?),
+        _=>AttributeData::F32(BufferAttribute::new(tangents.into_iter().flatten().collect(),4,false)?),
+    };
+    out.set_attribute("tangent",tangent)?;out.validate()?;Ok(out)
+}

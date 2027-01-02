@@ -103,3 +103,5 @@ All these are later source-only code stages. First run exact-head local formatti
 - `noise.rs` and `color_addons.rs`: procedural gradient noise and HSV/scalar LUT; compare Perlin reference lattice and supplied deterministic simplex tables locally, including negative coordinates and simplex boundaries. Browser canvas is an explicit native byte-strip adaptation.
 
 - `mikk_triangles.rs`: native triangle-only Mikkelsen grouping/projected weighting rules; `compute_mikk_triangle_tangents` takes the normal-map UV attribute name and sign option. Compare with canonical C and bevy_mikktspace 1.0.0 default, no parity claim. Quad triangulation origin, legacy edge sorting, zero fallback and exact f32 rounding remain deliberate gaps/strict behavior.
+
+- `compute_material_mikk_triangle_tangents`: use explicit fallback UV channel and sign for typed multiple-material models. Check group order, same/different selected UV charts, incompatible clearcoat normal maps, authored normal scalar precision and unchanged GLB behavior when not invoked.

@@ -612,3 +612,5 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::MikkTriangleTangentSpace` — [src/mikk_triangles.rs](src/mikk_triangles.rs#L23)
 - `lutinrs_three::compute_tangent_space_for_uv` — [src/geometry_utils.rs](src/geometry_utils.rs#L361)
 - `lutinrs_three::compute_mikk_triangle_tangents` — [src/geometry_utils.rs](src/geometry_utils.rs#L403)
+
+- `lutinrs_three::compute_material_mikk_triangle_tangents` — [src/geometry_utils.rs](src/geometry_utils.rs#L417)
