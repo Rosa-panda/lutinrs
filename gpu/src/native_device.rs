@@ -80,6 +80,11 @@ impl NativeImage {
 pub struct NativeImageLimits{pub maximum_extent:[u32;3],pub maximum_mips:u32,pub maximum_layers:u32,pub sample_count_mask:u32,pub maximum_resource_bytes:u64}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum NativeImageConfigurationSupport{Reported(NativeImageLimits),Unsupported,Unconfirmed}
+/// Native optimal-tiling format feature report. Individual flags alone do not
+/// guarantee a specific image configuration or enabled shader feature.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct NativeFormatFeatures{pub sampled:bool,pub linear_filter:bool,pub storage:bool,pub color_attachment:bool,pub color_blend:bool,pub depth_stencil_attachment:bool,pub blit_source:bool,pub blit_destination:bool}
+
 
 #[derive(Clone)]
 pub struct NativeImageView {
@@ -1633,6 +1638,23 @@ impl NativeDevice {
 
     /// Native 1D/2D/3D array or cube color allocation. The general Image
     /// descriptor vocabulary includes formats/usages not yet supported here.
+    /// Report graphics format feature bits for an ordinary native 2D format.
+    /// Vulkan reports optimal-tiling properties; Metal returns None rather
+    /// than inventing unsupported per-format feature bits.
+    pub fn query_texture_format_features(&self,format:crate::TextureFormat)->Result<Option<NativeFormatFeatures>,GpuError>{
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        {self.vulkan.query_texture_format_features(format).map(Some)}
+        #[cfg(not(any(target_os="android",target_os="linux",target_os="windows")))]
+        {let _=format;Ok(None)}
+    }
+    /// Same exact native format report for normal shaped/compressed image formats.
+    pub fn query_image_format_features(&self,format:crate::image::ImageFormat)->Result<Option<NativeFormatFeatures>,GpuError>{
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        {self.vulkan.query_image_format_features(format).map(Some)}
+        #[cfg(not(any(target_os="android",target_os="linux",target_os="windows")))]
+        {let _=format;Ok(None)}
+    }
+
     /// Exact Vulkan image configuration query for the selected native backend.
     /// Metal has no matching stateless query; it returns Unconfirmed rather
     /// than allocating an image or falsely promising format support.

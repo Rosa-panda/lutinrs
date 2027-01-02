@@ -741,6 +741,22 @@ impl PersistentDevice {
             #[cfg(any(target_os="windows",target_os="android"))] presentation:None,descriptor,layouts:Cell::new(layouts),color_framebuffer:RefCell::new(None),storage_view:RefCell::new(std::collections::BTreeMap::new()),context:Rc::clone(&self.0)}))
     }
 
+    fn query_native_format_features(&self,format:i32)->Result<crate::native_device::NativeFormatFeatures,GpuError>{
+        self.0.active()?;
+        let query=direct_command!(&self.0.library,c"vkGetPhysicalDeviceFormatProperties","vkGetPhysicalDeviceFormatProperties",GetFormatProperties);
+        let mut props=FormatProperties::default();
+        // SAFETY: live selected physical device, admitted native format, live output.
+        unsafe{query(self.0.physical,format,&mut props)};
+        let has=|bit:u32|props.optimal&bit!=0;
+        Ok(crate::native_device::NativeFormatFeatures{sampled:has(1),storage:has(2),color_attachment:has(0x80),color_blend:has(0x100),depth_stencil_attachment:has(0x200),blit_source:has(0x400),blit_destination:has(0x800),linear_filter:has(0x1000)})
+    }
+    pub(crate) fn query_texture_format_features(&self,format:TextureFormat)->Result<crate::native_device::NativeFormatFeatures,GpuError>{
+        self.query_native_format_features(offscreen::native_format(format))
+    }
+    pub(crate) fn query_image_format_features(&self,format:crate::image::ImageFormat)->Result<crate::native_device::NativeFormatFeatures,GpuError>{
+        self.query_native_format_features(offscreen::shaped_format(format)?)
+    }
+
     pub(crate) fn query_texture_configuration(&self,descriptor:TextureDescriptor)->Result<crate::native_device::NativeImageConfigurationSupport,GpuError>{
         self.0.active()?;offscreen::query_texture_configuration(&self.0.library,self.0.physical,descriptor)
     }
