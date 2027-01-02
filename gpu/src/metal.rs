@@ -508,7 +508,7 @@ mod native {
             let size = usize::try_from(size).map_err(|_| GpuError::SizeOverflow)?;
             let _pool = Pool::new()?;
             let contents = object(send!(buffer.ptr(), c"contents", Object), "MTLBuffer contents")?.cast::<u8>();
-            // SAFETY: newly-created CPU-visible owned allocation of this size.
+            // SAFETY: new or exclusively recycled idle CPU-visible owned allocation of this size.
             unsafe { ptr::write_bytes(contents.as_ptr(), 0, size) };
             Ok(())
         }

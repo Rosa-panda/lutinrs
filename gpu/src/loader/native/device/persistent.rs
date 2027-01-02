@@ -212,6 +212,18 @@ impl PersistentDevice {
         Ok(resource)
     }
 
+    pub(crate) fn owns_buffer(&self,buffer:&PersistentBuffer)->Result<bool,GpuError>{
+        self.0.active()?;Ok(Rc::ptr_eq(&self.0,&buffer.context))
+    }
+    pub(crate) fn initialize_pooled_buffer(&self,buffer:&PersistentBuffer,size:u64)->Result<(),GpuError>{
+        let length=usize::try_from(size).map_err(|_|GpuError::SizeOverflow)?;
+        self.check(buffer,0,length)?;
+        let (mapped,_)=buffer.mapping.ok_or(GpuError::InvalidDescriptor("pooled host buffer is not mapped"))?;
+        // SAFETY: exclusive app-owned coherent mapped allocation and checked
+        // entire described range; all preceding ordinary commands completed.
+        unsafe{ptr::write_bytes(mapped.as_ptr(),0,length)};Ok(())
+    }
+
     fn check(&self, buffer: &PersistentBuffer, offset: u64, length: usize) -> Result<usize, GpuError> {
         self.0.active()?;
         if !Rc::ptr_eq(&self.0, &buffer.context) {

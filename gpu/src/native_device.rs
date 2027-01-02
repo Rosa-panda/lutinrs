@@ -34,6 +34,20 @@ pub struct NativeBuffer {
     vulkan: Rc<crate::loader::PersistentBuffer>,
 }
 
+/// Bounded explicit pool of mutable native graphics buffers. Exclusive
+/// returned buffers are reinitialized to zero before reuse; immutable index
+/// buffers and shared handles never enter the pool.
+pub struct NativeBufferPool{entries:Vec<(NativeBuffer,u64)>,maximum_entries:usize,maximum_bytes:u64,cached_bytes:u64}
+impl NativeBufferPool{
+    pub fn new(maximum_entries:usize,maximum_bytes:u64)->Result<Self,GpuError>{
+        if !(1..=128).contains(&maximum_entries)||maximum_bytes==0||maximum_bytes>512*1024*1024{return Err(GpuError::InvalidDescriptor("buffer pool requires bounded count and bytes"));}
+        Ok(Self{entries:Vec::new(),maximum_entries,maximum_bytes,cached_bytes:0})
+    }
+    pub fn cached_count(&self)->usize{self.entries.len()}
+    pub const fn cached_bytes(&self)->u64{self.cached_bytes}
+    pub fn clear(&mut self){self.entries.clear();self.cached_bytes=0;}
+}
+
 #[derive(Clone)]
 pub struct NativeTexture {
     backend: Backend,
@@ -718,6 +732,57 @@ impl NativeDevice {
 
     /// Allocate CPU-visible storage, initialized to zero before returning a safe
     /// owner. Native GPU-only storage and general asynchronous submission remain pending.
+    fn owns_native_buffer(&self,buffer:&NativeBuffer)->Result<bool,GpuError>{
+        if self.backend!=buffer.backend{return Ok(false);}
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        {self.metal.owns_texture(&buffer.metal)}
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        {self.vulkan.owns_buffer(&buffer.vulkan)}
+        #[cfg(not(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows")))]
+        {Ok(false)}
+    }
+    /// Reuse exact-descriptor, exact-placement zero-initialized mutable native buffer.
+    pub fn acquire_pooled_buffer(&self,pool:&mut NativeBufferPool,descriptor:BufferDescriptor,placement:BufferPlacement)->Result<NativeBuffer,GpuError>{
+        for index in (0..pool.entries.len()).rev(){
+            if pool.entries[index].0.descriptor==descriptor&&pool.entries[index].0.placement==placement&&self.owns_native_buffer(&pool.entries[index].0)?{
+                let (buffer,bytes)=pool.entries.remove(index);pool.cached_bytes-=bytes;return Ok(buffer);
+            }
+        }
+        self.create_buffer_with_placement(descriptor,placement)
+    }
+
+    /// Consume an exclusive mutable graphics buffer and zero its entire
+    /// described range before caching; private buffers use a normal native
+    /// fill. This is ordinary reinitialization, not a secure-erasure claim.
+    /// A false result drops only the passed handle.
+    pub fn recycle_pooled_buffer(&self,pool:&mut NativeBufferPool,buffer:NativeBuffer)->Result<bool,GpuError>{
+        if !self.owns_native_buffer(&buffer)?{return Err(GpuError::InvalidDescriptor("cannot recycle foreign buffer"));}
+        let bytes=buffer.descriptor.size();
+        if bytes>pool.maximum_bytes||buffer.immutable_indices.is_some(){return Ok(false);}
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        let exclusive=Rc::strong_count(&buffer.metal)==1;
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        let exclusive=Rc::strong_count(&buffer.vulkan)==1;
+        #[cfg(not(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows")))]
+        let exclusive=false;
+        if !exclusive{return Ok(false);}
+        match buffer.placement{
+            BufferPlacement::HostVisible=>{
+                #[cfg(any(target_os="macos",target_os="ios"))]
+                self.metal.initialize_buffer(&buffer.metal,bytes)?;
+                #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+                self.vulkan.initialize_pooled_buffer(&buffer.vulkan,bytes)?;
+            }
+            BufferPlacement::DeviceLocal=>{
+                self.fill_buffer(&buffer,0,bytes,0)?;
+            }
+        }
+        while pool.entries.len()>=pool.maximum_entries||pool.cached_bytes+bytes>pool.maximum_bytes{
+            let (_,removed)=pool.entries.remove(0);pool.cached_bytes-=removed;
+        }
+        pool.entries.push((buffer,bytes));pool.cached_bytes+=bytes;Ok(true)
+    }
+
     pub fn create_buffer(&self, descriptor: BufferDescriptor) -> Result<NativeBuffer, GpuError> {
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
@@ -3035,9 +3100,9 @@ impl NativeDevice {
         for (image,index) in accepted{image.initialized[index].set(result.is_ok());}result
     }
 
-    fn prepare_layered_attachment<'a>(&self,accepted:&mut Vec<(&'a NativeImage,usize)>,target:(&'a NativeImage,u32,u32,bool),request:DrawRequest<'_>,additional:&[DrawSpan<'_>])->Result<NativeTexture,GpuError>{
+    fn prepare_layered_attachment<'a>(&self,accepted:&mut Vec<(&'a NativeImage,usize)>,target:(&'a NativeImage,u32,u32,bool),draws:&[PipelineDraw<'_>],additional:&[DrawSpan<'_>])->Result<NativeTexture,GpuError>{
         let (image,mip,layer,depth)=target;
-        Self::reject_shaped_feedback(image,mip,layer,request,additional)?;
+        for draw in draws{Self::reject_shaped_feedback(image,mip,layer,draw.request,additional)?;}
         let (proxy,index)=self.shaped_attachment_proxy(image,mip,layer,depth)?;
         if accepted.iter().any(|(prior,slot)|Rc::ptr_eq(&prior.initialized,&image.initialized)&&*slot==index){return Err(GpuError::InvalidDescriptor("layered MSAA repeats a shaped subresource"));}
         accepted.push((image,index));Ok(proxy)
