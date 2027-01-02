@@ -311,7 +311,7 @@ pub(in crate::loader::native::device) struct GraphPipelineResources<'a> {
 
 pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
     library: &Library, device: DeviceRef<'a>, descriptor: crate::render_plan::GraphRenderDescriptor<'_>,
-    plan: &crate::render_plan::RenderPlan, set_layout: Option<Resource>,
+    plan: &crate::render_plan::RenderPlan, set_layout: Option<Resource>, cache:Resource,
 ) -> Result<GraphPipelineResources<'a>, GpuError> {
     use crate::api::{BlendFactor, BlendOperation, CullMode, FrontFace, PrimitiveTopology, VertexFormat, VertexStepMode};
     let format = super::native_format(plan.color.format);
@@ -461,7 +461,7 @@ pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
     let mut pipeline = NULL_RESOURCE;
     // SAFETY: exact native pipeline ABI and all validated descriptor/graph
     // modules and borrowed pipeline members remain live for creation.
-    let code = unsafe { create_pipeline(device.as_ptr(), NULL_RESOURCE, 1, &info, ptr::null(), &mut pipeline) };
+    let code = unsafe { create_pipeline(device.as_ptr(), cache, 1, &info, ptr::null(), &mut pipeline) };
     if code != 0 {
         if pipeline != NULL_RESOURCE { unsafe { destroy_pipeline(device.as_ptr(), pipeline, ptr::null()) }; }
         return Err(GpuError::NativeError(code));

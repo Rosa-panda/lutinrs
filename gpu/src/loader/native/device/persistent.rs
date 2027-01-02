@@ -40,10 +40,12 @@ struct Context {
     compressed_textures: [bool; 3],
     state: Cell<DeviceState>,
     idle_command_pool: RefCell<Option<IdleCommandPool>>,
+    pipeline_cache:RefCell<PipelineCacheState>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DeviceState { Active, Busy, Lost, Quarantined }
+enum PipelineCacheState{NotCreated,Available(RawResource),Unavailable}
 
 impl Context {
     fn active(&self) -> Result<(), GpuError> {
@@ -65,6 +67,10 @@ impl Drop for Context {
             // SAFETY: only a known idle command pool can enter the cache.
             // Parent device is still alive before its field destructor.
             unsafe { idle.release(self.device.as_ptr()) };
+        }
+        if let PipelineCacheState::Available(cache)=std::mem::replace(self.pipeline_cache.get_mut(),PipelineCacheState::NotCreated){
+            // SAFETY: device still alive, pipeline creation is synchronous.
+            unsafe{cache.release(self.device.as_ptr());}
         }
     }
 }
@@ -155,7 +161,7 @@ impl PersistentDevice {
 
     pub(super) fn from_parts(library: Library, instance: RawHandle, device: RawHandle, physical: Handle, queue: Handle, family: u32, graphics_options: (u32, bool, bool, bool, bool, bool, [bool; 3], [bool;10])) -> Self {
         let (queue_flags, image_cube_array, independent_blend, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, [multi_draw_indirect, draw_indirect_first_instance, full_draw_index_uint32, dual_src_blend, logic_op,depth_clamp,depth_bias_clamp,depth_bounds,sample_rate_shading,alpha_to_one]) = graphics_options;
-        Self(Rc::new(Context { device, #[cfg(any(target_os = "windows", target_os = "android"))] presentation: None, #[cfg(any(target_os = "windows", target_os = "android"))] presentation_claimed: Cell::new(false), _instance: instance, library, physical, queue, family, queue_flags, image_cube_array, independent_blend, dual_src_blend, logic_op,depth_raster_support:crate::api::DepthRasterSupport{clamp_depth:depth_clamp,bounds:depth_bounds,bias_clamp:depth_bias_clamp},multisample_raster_support:crate::api::MultisampleRasterSupport{sample_shading:sample_rate_shading,alpha_to_one}, multi_draw_indirect, draw_indirect_first_instance, full_draw_index_uint32, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, state: Cell::new(DeviceState::Active), idle_command_pool: RefCell::new(None) }), Rc::new(RefCell::new(None)),Rc::new(RefCell::new(None)))
+        Self(Rc::new(Context { device, #[cfg(any(target_os = "windows", target_os = "android"))] presentation: None, #[cfg(any(target_os = "windows", target_os = "android"))] presentation_claimed: Cell::new(false), _instance: instance, library, physical, queue, family, queue_flags, image_cube_array, independent_blend, dual_src_blend, logic_op,depth_raster_support:crate::api::DepthRasterSupport{clamp_depth:depth_clamp,bounds:depth_bounds,bias_clamp:depth_bias_clamp},multisample_raster_support:crate::api::MultisampleRasterSupport{sample_shading:sample_rate_shading,alpha_to_one}, multi_draw_indirect, draw_indirect_first_instance, full_draw_index_uint32, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, state: Cell::new(DeviceState::Active), idle_command_pool: RefCell::new(None),pipeline_cache:RefCell::new(PipelineCacheState::NotCreated) }), Rc::new(RefCell::new(None)),Rc::new(RefCell::new(None)))
     }
 
     #[cfg(any(target_os = "windows", target_os = "android"))]
@@ -1943,6 +1949,8 @@ struct SetLayoutInfo {
     s_type: i32, next: *const c_void, flags: u32, count: u32, bindings: *const DescriptorBinding,
 }
 #[repr(C)]
+struct PipelineCacheInfo{s_type:i32,next:*const c_void,flags:u32,initial_size:usize,initial_data:*const c_void}
+#[repr(C)]
 struct PipelineLayoutInfo {
     s_type: i32, next: *const c_void, flags: u32, set_count: u32,
     sets: *const Resource, push_count: u32, push_ranges: *const c_void,
@@ -2041,6 +2049,38 @@ impl PersistentDevice {
         Rc::new(PersistentResource { resource: Some(resource), _parent: None, context: Rc::clone(&self.0) })
     }
 
+    pub(crate) fn pipeline_cache_status(&self)->crate::native_device::NativePipelineCacheStatus{
+        use crate::native_device::NativePipelineCacheStatus as Status;
+        match &*self.0.pipeline_cache.borrow(){PipelineCacheState::NotCreated=>Status::NotCreated,PipelineCacheState::Available(_)=>Status::Available,PipelineCacheState::Unavailable=>Status::Unavailable}
+    }
+    pub(crate) fn reset_pipeline_cache(&self)->Result<(),GpuError>{
+        self.0.active()?;
+        if let PipelineCacheState::Available(cache)=self.0.pipeline_cache.replace(PipelineCacheState::NotCreated){
+            // SAFETY: no pipeline creation pending, device owner retained.
+            unsafe{cache.release(self.0.device.as_ptr());}
+        }
+        Ok(())
+    }
+    fn pipeline_cache(&self)->Result<Resource,GpuError>{
+        self.0.active()?;
+        match &*self.0.pipeline_cache.borrow(){
+            PipelineCacheState::Available(cache)=>return Ok(cache.handle),
+            PipelineCacheState::Unavailable=>return Ok(NULL_RESOURCE),
+            PipelineCacheState::NotCreated=>{}
+        }
+        let library=&self.0.library;let device=self.0.reference();
+        // Empty native cache only; never import caller-supplied driver binaries.
+        let created=(||->Result<RawResource,GpuError>{
+            let info=PipelineCacheInfo{s_type:17,next:ptr::null(),flags:0,initial_size:0,initial_data:ptr::null()};
+            Ok(create!(library,device,info,PipelineCacheInfo,c"vkCreatePipelineCache","vkCreatePipelineCache",c"vkDestroyPipelineCache","vkDestroyPipelineCache"))
+        })();
+        match created{
+            Ok(cache)=>{let handle=cache.handle;self.0.pipeline_cache.replace(PipelineCacheState::Available(cache));Ok(handle)}
+            Err(GpuError::NativeError(-4))=>{self.0.state.set(DeviceState::Lost);Err(GpuError::NativeError(-4))}
+            Err(_)=>{self.0.pipeline_cache.replace(PipelineCacheState::Unavailable);Ok(NULL_RESOURCE)}
+        }
+    }
+
     pub(crate) fn create_compute_pipeline(&self, description: &crate::shader::ComputeMapShader) -> Result<Rc<PersistentComputePipeline>, GpuError> {
         let source_count = description.source_count();
         let types = if source_count == 2 { &[7, 7, 6, 7][..] } else { &[7, 7, 6][..] };
@@ -2093,7 +2133,8 @@ impl PersistentDevice {
         let mut pipeline = NULL_RESOURCE;
         // SAFETY: complete fixed compute pipeline with graph-generated bounded
         // shader and matching descriptor layout.
-        let code = unsafe { create_pipeline(device.as_ptr(), NULL_RESOURCE, 1, &info, ptr::null(), &mut pipeline) };
+        let cache=self.pipeline_cache()?;
+        let code = unsafe { create_pipeline(device.as_ptr(), cache, 1, &info, ptr::null(), &mut pipeline) };
         if code != 0 {
             if pipeline != NULL_RESOURCE {
                 // SAFETY: a partial success handle may be returned even on error.
@@ -2462,7 +2503,7 @@ impl PersistentDevice {
         }
         let set_layout = self.create_graph_set_layout(plan)?;
         let set_handle = set_layout.as_ref().map(|layout| layout.handle()).transpose()?;
-        let resources = offscreen::triangle::create_graph_pipeline(&self.0.library, self.0.reference(), descriptor, plan, set_handle)?;
+        let resources = offscreen::triangle::create_graph_pipeline(&self.0.library, self.0.reference(), descriptor, plan, set_handle,self.pipeline_cache()?)?;
         Ok(Rc::new(PersistentRenderPipeline {
             pipeline: Some(resources.pipeline.into_raw()), layout: Some(resources.layout.into_raw()),
             render_pass: Some(resources.render_pass.into_raw()), set_layout, descriptor_cache: RefCell::new(std::collections::VecDeque::new()), context: Rc::clone(&self.0),

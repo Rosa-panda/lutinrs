@@ -43,6 +43,11 @@ impl NativeBufferCopySubmission{
     }
 }
 
+/// Device-owned native pipeline cache status. Cache presence is not an
+/// assertion of a driver cache hit or a measured timing improvement.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum NativePipelineCacheStatus{Unsupported,NotCreated,Available,Unavailable}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BufferPlacement { #[default] HostVisible, DeviceLocal }
 
@@ -1183,6 +1188,21 @@ impl NativeDevice {
             Ok(NativeBufferCopySubmission{_private:std::marker::PhantomData,native:self.metal.copy_buffer_async(&source.metal,source_offset,&destination.metal,destination_offset,size)?})
         }
         #[cfg(not(any(target_os="android",target_os="linux",target_os="windows",target_os="macos",target_os="ios")))]
+        {Err(GpuError::NotImplemented(self.backend))}
+    }
+
+    pub fn pipeline_cache_status(&self)->NativePipelineCacheStatus{
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        {self.vulkan.pipeline_cache_status()}
+        #[cfg(not(any(target_os="android",target_os="linux",target_os="windows")))]
+        {NativePipelineCacheStatus::Unsupported}
+    }
+    /// Drop the driver-owned in-memory cache; existing pipelines remain valid.
+    /// The next graphics/compute pipeline lazily creates a fresh empty cache.
+    pub fn reset_pipeline_cache(&self)->Result<(),GpuError>{
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        {self.vulkan.reset_pipeline_cache()}
+        #[cfg(not(any(target_os="android",target_os="linux",target_os="windows")))]
         {Err(GpuError::NotImplemented(self.backend))}
     }
 
