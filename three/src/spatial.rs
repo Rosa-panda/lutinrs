@@ -72,3 +72,107 @@ impl TriangleBvh{
         Ok((result,work))
     }
 }
+
+/// Nearest point on a triangle, including its source triangle index. Distance
+/// is evaluated in f64 before the finite Vector3 result is rounded.
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub struct SpatialClosestPoint{pub triangle_index:usize,pub distance:f64,pub point:Vector3}
+type D=[f64;3];
+fn d(v:Vector3)->D{v.to_array().map(f64::from)}
+fn sub(a:D,b:D)->D{std::array::from_fn(|i|a[i]-b[i])}
+fn add(a:D,b:D)->D{std::array::from_fn(|i|a[i]+b[i])}
+fn mul(a:D,k:f64)->D{a.map(|x|x*k)}
+fn dot(a:D,b:D)->f64{a.into_iter().zip(b).map(|(a,b)|a*b).sum()}
+fn cross(a:D,b:D)->D{[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]}
+fn dist_sq(a:D,b:D)->f64{let v=sub(a,b);dot(v,v)}
+fn point_box_sq(p:D,b:Box3)->f64{
+    let lo=d(b.min);let hi=d(b.max);
+    (0..3).map(|i|{let q=p[i]-p[i].clamp(lo[i],hi[i]);q*q}).sum()
+}
+fn closest_segment(p:D,a:D,b:D)->D{
+    let v=sub(b,a);let q=dot(v,v);if q==0.0{a}else{add(a,mul(v,(dot(sub(p,a),v)/q).clamp(0.0,1.0)))}
+}
+fn closest_triangle(p:D,t:[D;3])->D{
+    let [a,b,c]=t;let n=cross(sub(b,a),sub(c,a));let nn=dot(n,n);
+    if nn>0.0{
+        let projected=sub(p,mul(n,dot(sub(p,a),n)/nn));
+        if [(a,b),(b,c),(c,a)].into_iter().all(|(u,v)|dot(cross(sub(v,u),sub(projected,u)),n)>=0.0){return projected;}
+    }
+    [(a,b),(b,c),(c,a)].map(|(a,b)|closest_segment(p,a,b)).into_iter().min_by(|&a,&b|dist_sq(a,p).total_cmp(&dist_sq(b,p))).expect("triangle edges")
+}
+fn triangle_points(t:Triangle)->[D;3]{[d(t.a),d(t.b),d(t.c)]}
+fn valid_box(b:Box3)->bool{!b.is_empty()&&b.min.is_finite()&&b.max.is_finite()}
+fn overlap_box(a:Box3,b:Box3)->bool{
+    let (a0,a1,b0,b1)=(d(a.min),d(a.max),d(b.min),d(b.max));
+    (0..3).all(|i|a0[i]<=b1[i]&&b0[i]<=a1[i])
+}
+fn triangle_box(t:[D;3],b:Box3)->bool{
+    let lo=d(b.min);let hi=d(b.max);let c=mul(add(lo,hi),0.5);let h=mul(sub(hi,lo),0.5);
+    let p=t.map(|v|sub(v,c));let edges=[sub(p[1],p[0]),sub(p[2],p[1]),sub(p[0],p[2])];
+    let axis_sep=|axis:D|{
+        let r=(0..3).map(|i|h[i]*axis[i].abs()).sum::<f64>();
+        let a=p.map(|x|dot(axis,x));let min=a.into_iter().fold(f64::INFINITY,f64::min);let max=a.into_iter().fold(f64::NEG_INFINITY,f64::max);
+        min>r||max< -r
+    };
+    let basis=[[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,1.0]];
+    if basis.into_iter().any(axis_sep)||axis_sep(cross(edges[0],edges[1])){return false;}
+    for e in edges{for a in basis{if axis_sep(cross(e,a)){return false;}}}true
+}
+impl TriangleBvh{
+    /// Bounded branch-and-bound nearest surface point search with deterministic
+    /// tie-break by original triangle index. Infinite distance permits an
+    /// unrestricted search; work limit counts visited nodes/leaf triangles.
+    pub fn closest_point(&self,point:Vector3,max_distance:f64,work_limit:usize)->Result<Option<SpatialClosestPoint>,MathError>{
+        if !point.is_finite()||max_distance.is_nan()||max_distance<0.0||work_limit==0{return Err(MathError::InvalidParameter);}
+        if self.nodes.is_empty(){return Ok(None);}
+        let p=d(point);let mut best=max_distance*max_distance;let mut result:Option<SpatialClosestPoint>=None;
+        let mut stack=[0usize;64];let mut n=1usize;let mut work=0usize;
+        while n>0{
+            n-=1;let index=stack[n];let node=self.nodes[index];work+=1;if work>work_limit{return Err(MathError::InvalidParameter);}
+            if point_box_sq(p,node.bounds)>best{continue;}
+            if let Some([a,b])=node.children{
+                let da=point_box_sq(p,self.nodes[a].bounds);let db=point_box_sq(p,self.nodes[b].bounds);
+                let (near,nd,far,fd)=if da<=db{(a,da,b,db)}else{(b,db,a,da)};
+                if fd<=best{if n>=stack.len(){return Err(MathError::InvalidParameter);}stack[n]=far;n+=1;}
+                if nd<=best{if n>=stack.len(){return Err(MathError::InvalidParameter);}stack[n]=near;n+=1;}
+            }else{
+                for &i in &self.order[node.start..node.start+node.count]{
+                    work+=1;if work>work_limit{return Err(MathError::InvalidParameter);}
+                    let q=closest_triangle(p,triangle_points(self.triangles[i]));let dd=dist_sq(p,q);
+                    if dd<best||dd==best&&result.is_none_or(|r|i<r.triangle_index){
+                        best=dd;let point=Vector3::new(q[0]as f32,q[1]as f32,q[2]as f32);
+                        if !point.is_finite(){return Err(MathError::NonFinite);}
+                        result=Some(SpatialClosestPoint{triangle_index:i,distance:dd.sqrt(),point});
+                    }
+                }
+            }
+        }Ok(result)
+    }
+    fn volume_query(&self,mut bounds_test:impl FnMut(Box3)->bool,mut tri_test:impl FnMut(Triangle)->bool,work_limit:usize,result_limit:usize)->Result<Vec<usize>,MathError>{
+        if work_limit==0||result_limit>1_000_000{return Err(MathError::InvalidParameter);}
+        let mut result=Vec::new();if self.nodes.is_empty(){return Ok(result);}
+        let mut stack=[0;64];let mut n=1;let mut work=0;
+        while n>0{
+            n-=1;let node=self.nodes[stack[n]];work+=1;if work>work_limit{return Err(MathError::InvalidParameter);}
+            if !bounds_test(node.bounds){continue;}
+            if let Some([a,b])=node.children{
+                if n+2>stack.len(){return Err(MathError::InvalidParameter);}stack[n]=b;stack[n+1]=a;n+=2;
+            }else{for &i in &self.order[node.start..node.start+node.count]{
+                work+=1;if work>work_limit{return Err(MathError::InvalidParameter);}
+                if tri_test(self.triangles[i]){if result.len()>=result_limit{return Err(MathError::InvalidParameter);}result.push(i);}
+            }}
+        }result.sort_unstable();Ok(result)
+    }
+    /// Exact triangle/AABB separating-axis overlap (including touching),
+    /// not merely broad-phase leaf membership. Sorted source indices.
+    pub fn intersect_box(&self,bounds:Box3,work_limit:usize,result_limit:usize)->Result<Vec<usize>,MathError>{
+        if !valid_box(bounds){return Err(MathError::InvalidParameter);}
+        self.volume_query(|b|overlap_box(b,bounds),|t|triangle_box(triangle_points(t),bounds),work_limit,result_limit)
+    }
+    /// Exact sphere/surface triangle overlap via closest-point distance.
+    pub fn intersect_sphere(&self,sphere:crate::Sphere,work_limit:usize,result_limit:usize)->Result<Vec<usize>,MathError>{
+        if !sphere.center.is_finite()||!sphere.radius.is_finite()||sphere.radius<0.0{return Err(MathError::InvalidParameter);}
+        let p=d(sphere.center);let rr=f64::from(sphere.radius).powi(2);
+        self.volume_query(|b|point_box_sq(p,b)<=rr,|t|dist_sq(p,closest_triangle(p,triangle_points(t)))<=rr,work_limit,result_limit)
+    }
+}

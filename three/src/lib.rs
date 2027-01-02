@@ -144,7 +144,7 @@ pub use targets::{RenderTarget,RenderTarget3D,ArrayRenderTarget,CubeRenderTarget
 pub use tga::{TGALoader,TgaError};
 pub use textures::{TexturePatch,CanvasTexture, CompressedArrayTexture, CompressedCubeTexture, CompressedMip, CompressedTexture, CubeDepthTexture, CubeTexture, Data3DTexture, DataArrayTexture, DataTexture, DepthTexture, ExternalTexture, ExternalTextureKind, FramebufferTexture, HTMLTexture, PixelFormat, Source, SourceData, TexelData, Texture, TextureError, TextureFilter, TextureImage, TextureMipChain,TextureMipKind, TextureMapping, TextureSource, VideoFrameTexture, VideoTexture, Wrapping};
 pub use utils::{UtilsError,DataUtils,ShapeUtils,PixelChannels,ImageUtils,TextureFit,TextureLayout,TextureUtils,LoaderUtils};
-pub use spatial::{TriangleBvh,SpatialHit};
+pub use spatial::{TriangleBvh,SpatialHit,SpatialClosestPoint};
 pub use svg::{SVGLoader,SvgError,SvgDocument,SvgPath,SvgFillRule,SvgFilledShape};
 pub use studio::{
     inspect_studio, render_camera, render_four_views, render_four_views_with_settings, render_studio,
