@@ -35,8 +35,12 @@ impl Camera {
     pub fn new()->Self{Self::default()}
     pub fn world_matrix(&self)->Matrix4{if self.matrix_auto_update{Matrix4::from_trs(self.position,Quaternion::from_euler(self.rotation),self.scale)}else{self.matrix}}
     pub fn view_matrix(&self)->Result<Matrix4,MathError>{self.world_matrix().inverted()}
+    pub fn get_world_direction(&self)->Vector3{self.world_matrix().transform_direction(Vector3::Z*(-1.0))}
+    pub fn get_world_direction_with_parent(&self,parent:Matrix4)->Vector3{parent.multiplied(self.world_matrix()).transform_direction(Vector3::Z*(-1.0))}
     #[doc(alias="lookAt")]
     pub fn look_at(&mut self,target:Vector3)->Result<&mut Self,MathError>{
+        if !self.matrix_auto_update{return Err(MathError::UnsupportedFeature("camera look_at requires editable TRS"));}
+        if !target.is_finite()||!self.position.is_finite()||!self.up.is_finite(){return Err(MathError::NonFinite);}
         let back=(self.position-target).normalized();let right=self.up.cross(back).normalized();let up=back.cross(right);
         if back==Vector3::ZERO||right==Vector3::ZERO{return Err(MathError::InvalidParameter);}
         let q=Quaternion::from_rotation_matrix(Matrix3::from_array([right.x,right.y,right.z,up.x,up.y,up.z,back.x,back.y,back.z]))?;
@@ -52,8 +56,27 @@ impl Camera {
     pub fn unproject(&self,ndc:Vector3)->Result<Vector3,MathError>{
         self.world_matrix().multiplied(self.projection_matrix_inverse).transform_point(ndc)
     }
+    fn ray_with_world(&self,ndc:Vector2,world:Matrix4,perspective:bool)->Result<Ray,MathError>{
+        if !ndc.is_finite(){return Err(MathError::NonFinite);}
+        if perspective{
+            let local=self.projection_matrix_inverse.transform_point(Vector3::new(ndc.x,ndc.y,self.near_z()))?;
+            let origin=world.transform_point(Vector3::ZERO)?;
+            let point=world.transform_point(local)?;
+            if point==origin{return Err(MathError::InvalidParameter);}
+            Ok(Ray::new(origin,point-origin))
+        }else{
+            // Three's orthographic ray originates on the camera plane (z=0),
+            // not at the near clipping plane. Project that plane to NDC to
+            // respect both coordinate systems and reversed depth.
+            let z=self.projection_matrix.transform_point(Vector3::ZERO)?.z;
+            let local=self.projection_matrix_inverse.transform_point(Vector3::new(ndc.x,ndc.y,z))?;
+            let origin=world.transform_point(local)?;
+            let direction=world.transform_direction(Vector3::Z*(-1.0));
+            if direction==Vector3::ZERO||!direction.is_finite(){return Err(MathError::InvalidParameter);}
+            Ok(Ray::new(origin,direction))
+        }
+    }
     fn near_z(&self)->f32{match (self.clip_space,self.reversed_depth){(_,true)=>1.0,(ClipSpace::OpenGl,false)=>-1.0,(ClipSpace::ZeroToOne,false)=>0.0}}
-    fn far_z(&self)->f32{match(self.clip_space,self.reversed_depth){(ClipSpace::OpenGl,true)=>-1.0,(ClipSpace::ZeroToOne,true)=>0.0,(_,false)=>1.0}}
 }
 impl Deref for Camera{type Target=Object3D;fn deref(&self)->&Object3D{&self.object}}
 impl DerefMut for Camera{fn deref_mut(&mut self)->&mut Object3D{&mut self.object}}
@@ -100,9 +123,13 @@ impl PerspectiveCamera{
         let m=Matrix4::perspective(l,r,t,b,self.near,self.far,self.clip_space,self.reversed_depth)?;
         self.camera.set_projection(m)
     }
-    pub fn ray_from_ndc(&self,ndc:Vector2)->Result<Ray,MathError>{
-        let p=self.unproject(Vector3::new(ndc.x,ndc.y,self.camera.near_z()))?;
-        Ok(Ray::new(self.position,p-self.position))
+    pub fn ray_from_ndc(&self,ndc:Vector2)->Result<Ray,MathError>{self.camera.ray_with_world(ndc,self.camera.world_matrix(),true)}
+    pub fn ray_from_ndc_with_world(&self,ndc:Vector2,world:Matrix4)->Result<Ray,MathError>{self.camera.ray_with_world(ndc,world,true)}
+    /// Camera-local XY rectangle on plane z=-distance.
+    pub fn view_bounds(&self,distance:f32)->Result<crate::Box2,MathError>{
+        if !distance.is_finite()||distance<=0.0{return Err(MathError::InvalidParameter);}
+        let [l,r,t,b]=self.frustum()?;let factor=distance/self.near;
+        Ok(crate::Box2::new(Vector2::new(l*factor,b*factor),Vector2::new(r*factor,t*factor)))
     }
     pub fn view_size(&self,distance:f32)->Result<Vector2,MathError>{
         if !distance.is_finite()||distance<=0.0{return Err(MathError::InvalidParameter);}
@@ -136,11 +163,8 @@ impl OrthographicCamera{
         let m=Matrix4::orthographic(l,r,t,b,self.near,self.far,self.clip_space,self.reversed_depth)?;
         self.camera.set_projection(m)
     }
-    pub fn ray_from_ndc(&self,ndc:Vector2)->Result<Ray,MathError>{
-        let a=self.unproject(Vector3::new(ndc.x,ndc.y,self.camera.near_z()))?;
-        let b=self.unproject(Vector3::new(ndc.x,ndc.y,self.camera.far_z()))?;
-        Ok(Ray::new(a,b-a))
-    }
+    pub fn ray_from_ndc(&self,ndc:Vector2)->Result<Ray,MathError>{self.camera.ray_with_world(ndc,self.camera.world_matrix(),false)}
+    pub fn ray_from_ndc_with_world(&self,ndc:Vector2,world:Matrix4)->Result<Ray,MathError>{self.camera.ray_with_world(ndc,world,false)}
 }
 impl Deref for OrthographicCamera{type Target=Camera;fn deref(&self)->&Camera{&self.camera}}
 impl DerefMut for OrthographicCamera{fn deref_mut(&mut self)->&mut Camera{&mut self.camera}}
@@ -155,10 +179,13 @@ impl StereoCamera{
     pub fn update(&mut self,camera:&PerspectiveCamera)->Result<(),MathError>{
         if !self.aspect.is_finite()||self.aspect<=0.0||!self.eye_sep.is_finite()||self.eye_sep<0.0||!camera.focus.is_finite()||camera.focus<=0.0{return Err(MathError::InvalidParameter);}
         let mut base=camera.clone();base.aspect*=self.aspect;base.update_projection_matrix()?;
-        let [l,r,t,b]=base.frustum()?;let right=Quaternion::from_euler(base.rotation).rotate(Vector3::X);
+        let [l,r,t,b]=base.frustum()?;let world=base.camera.world_matrix();let right=world.transform_direction(Vector3::X);
+        if right==Vector3::ZERO||!right.is_finite(){return Err(MathError::InvalidParameter);}
+        let origin=world.transform_point(Vector3::ZERO)?;
         let half=self.eye_sep*0.5;let offset=half*base.near/base.focus;
         let mut a=base.clone();let mut c=base;
-        a.position=a.position-right*half;c.position=c.position+right*half;
+        a.position=origin-right*half;c.position=origin+right*half;
+        if !a.matrix_auto_update{let p=a.position;let q=c.position;a.matrix.set_position(p);c.matrix.set_position(q);}
         let ap=Matrix4::perspective(l+offset,r+offset,t,b,a.near,a.far,a.clip_space,a.reversed_depth)?;
         let cp=Matrix4::perspective(l-offset,r-offset,t,b,c.near,c.far,c.clip_space,c.reversed_depth)?;
         a.camera.set_projection(ap)?;c.camera.set_projection(cp)?;
@@ -197,6 +224,9 @@ impl CameraNode{
     pub fn camera(&self)->&Camera{match self{Self::Perspective(c)=>&c.camera,Self::Orthographic(c)=>&c.camera}}
     pub fn camera_mut(&mut self)->&mut Camera{match self{Self::Perspective(c)=>&mut c.camera,Self::Orthographic(c)=>&mut c.camera}}
     pub fn ray_from_ndc(&self,position:Vector2)->Result<Ray,MathError>{match self{Self::Perspective(c)=>c.ray_from_ndc(position),Self::Orthographic(c)=>c.ray_from_ndc(position)}}
+    pub fn ray_from_ndc_with_world(&self,position:Vector2,world:Matrix4)->Result<Ray,MathError>{
+        match self{Self::Perspective(c)=>c.ray_from_ndc_with_world(position,world),Self::Orthographic(c)=>c.ray_from_ndc_with_world(position,world)}
+    }
 }
 impl From<PerspectiveCamera> for crate::Node{fn from(c:PerspectiveCamera)->Self{Self::Camera(Box::new(CameraNode::Perspective(c)))}}
 impl From<OrthographicCamera> for crate::Node{fn from(c:OrthographicCamera)->Self{Self::Camera(Box::new(CameraNode::Orthographic(c)))}}

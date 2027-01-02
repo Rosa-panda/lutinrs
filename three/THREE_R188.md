@@ -221,3 +221,7 @@ GLB input also accepts explicit `import_glb_with_images` / `GLTFLoader::parse_gl
 Static triangle positions, UVs, normals/tangents and signed morph deltas admit spec-allowed BYTE/SHORT normalized/unscaled integer forms when `KHR_mesh_quantization` is required, with checked vertex alignment. Existing transform and KHR_texture_transform supply dequantization; decoded normals/tangents are normalized for lighting and stored as f32, so this is not integer-storage round-trip or exact pre-normalized morph math. GLB export writes FLOAT. Validated custom semantics, skins/animation and compression are distinct; no cloud compile/test.
 
 Quantized TEXCOORD morph targets remain explicitly unsupported by the existing glTF static morph subset; the underlying native typed geometry can author custom morph components.
+
+### Camera local/world ray parity
+
+Perspective rays now honor authored manual matrix eye position; orthographic rays originate at the camera plane z=0 as in r188 (not near clipping plane). Both clip spaces/reverse depth use actual projection and inverse. Added camera local or parent-world direction, perspective view bounds, and Raycaster nested scene-camera path resolution. Stereo eye offsets honor manual camera matrices. Manual-matrix look-at explicitly errors rather than silently modifying ignored TRS. Source-only.

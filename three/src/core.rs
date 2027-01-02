@@ -148,6 +148,14 @@ impl Raycaster{
         let ray=camera.ray_from_ndc(ndc)?;let world=camera.camera().world_matrix();let view=camera.camera().view_matrix()?;
         self.ray=ray;self.camera_frame=Some(RayCameraFrame{world,view,perspective:matches!(camera,CameraNode::Perspective(_))});Ok(())
     }
+    /// Set a camera ray from a nested camera in the owned Scene.
+    pub fn set_from_scene_camera(&mut self,ndc:Vector2,scene:&Scene,path:&NodePath)->Result<(),MathError>{
+        let node=scene.node_at(path).ok_or(MathError::InvalidParameter)?;
+        let Node::Camera(camera)=node else{return Err(MathError::InvalidParameter);};
+        let world=scene.world_matrix_at(path)?;let view=world.inverted()?;
+        let ray=camera.ray_from_ndc_with_world(ndc,world)?;
+        self.ray=ray;self.camera_frame=Some(RayCameraFrame{world,view,perspective:matches!(camera.as_ref(),CameraNode::Perspective(_))});Ok(())
+    }
     /// Triangle/line/point/camera-sprite queries through owned transforms.
     pub fn intersect_scene(&self,scene:&Scene)->Result<Vec<Intersection>,RaycastError>{self.intersect_objects(&scene.children,true)}
     pub fn intersect_object(&self,node:&Node,recursive:bool)->Result<Vec<Intersection>,RaycastError>{self.intersect_objects(std::slice::from_ref(node),recursive)}
