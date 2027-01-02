@@ -9,6 +9,7 @@
 mod attributes;
 mod cameras;
 mod core;
+mod curves;
 mod geometry;
 mod geometry_extended;
 mod glb;
@@ -28,6 +29,7 @@ mod textures;
 
 pub use attributes::{AttributeError, AttributeScalar, BufferUsage, UpdateRange, BufferAttribute, AttributeData, InterleavedBuffer, InterleavedBufferAttribute, InstancedBufferAttribute, InstancedInterleavedBuffer, GeometryAttributes, BufferGeometryData, GeometryGroup, DrawRange};
 pub use cameras::{ArrayCamera, Camera, CameraNode, CubeCamera, OrthographicCamera, PerspectiveCamera, StereoCamera, ViewOffset};
+pub use curves::{Curve, Curve2, Curve3, CurveError, CurvePoint, CurvePath, CurvePath2, CurvePath3, LineCurve, LineCurve3, QuadraticBezierCurve, QuadraticBezierCurve3, CubicBezierCurve, CubicBezierCurve3, EllipseCurve, ArcCurve, SplineCurve, ShapePath};
 pub use core::{Intersection, Layers, NodePath, RaycastError, Raycaster};
 pub use geometry::{Bounds, BufferGeometry, GeometryError, GeometryReport};
 pub use geometry_extended::{LineGeometry, WireframeGeometry, EdgesGeometry, PolyhedronGeometry, ShapeGeometry};

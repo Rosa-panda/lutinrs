@@ -1,0 +1,223 @@
+//! Generic curve and path foundations following Three.js r188 extras/curves.
+//! Parameter and arc-length evaluation are separate. Rust returns errors for
+//! invalid inputs instead of propagating nonfinite control points.
+use crate::{CatmullRomCurve3,GeometryError,Path,Shape,Vector2,Vector3};
+use std::{error::Error,fmt,f32::consts::TAU};
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum CurveError{InvalidParameter,Empty,TooLarge,Geometry(GeometryError)}
+impl From<GeometryError> for CurveError{fn from(e:GeometryError)->Self{Self::Geometry(e)}}
+impl fmt::Display for CurveError{fn fmt(&self,f:&mut fmt::Formatter<'_>)->fmt::Result{write!(f,"curve error: {self:?}")}}
+impl Error for CurveError{}
+pub trait CurvePoint:Copy+fmt::Debug+PartialEq{
+    fn finite(self)->bool;
+    fn distance(self,b:Self)->f32;
+    fn interpolate(self,b:Self,t:f32)->Self;
+    fn direction(self,to:Self)->Self;
+}
+impl CurvePoint for Vector2{
+    fn finite(self)->bool{self.is_finite()}
+    fn distance(self,b:Self)->f32{self.distance_to(b)}
+    fn interpolate(self,b:Self,t:f32)->Self{self.lerp(b,t)}
+    fn direction(self,to:Self)->Self{Vector2::new(to.x-self.x,to.y-self.y).normalized()}
+}
+impl CurvePoint for Vector3{
+    fn finite(self)->bool{self.is_finite()}
+    fn distance(self,b:Self)->f32{self.distance_to(b)}
+    fn interpolate(self,b:Self,t:f32)->Self{self.lerp(b,t)}
+    fn direction(self,to:Self)->Self{(to-self).normalized()}
+}
+fn parameter(t:f32)->Result<f32,CurveError>{if (0.0..=1.0).contains(&t){Ok(t)}else{Err(CurveError::InvalidParameter)}}
+fn subdivisions(n:usize)->Result<(),CurveError>{if (1..=65_536).contains(&n){Ok(())}else{Err(CurveError::TooLarge)}}
+pub trait Curve{
+    type Point:CurvePoint;
+    fn get_point(&self,t:f32)->Result<Self::Point,CurveError>;
+    fn get_points(&self,divisions:usize)->Result<Vec<Self::Point>,CurveError>{
+        subdivisions(divisions)?;(0..=divisions).map(|i|self.get_point(i as f32/divisions as f32)).collect()
+    }
+    fn arc_lengths(&self,divisions:usize)->Result<Vec<f32>,CurveError>{
+        let points=self.get_points(divisions)?;let mut lengths=Vec::with_capacity(points.len());lengths.push(0.0);
+        let mut total=0.0;for pair in points.windows(2){total+=pair[0].distance(pair[1]);if !total.is_finite(){return Err(CurveError::InvalidParameter);}lengths.push(total);}Ok(lengths)
+    }
+    fn get_length(&self)->Result<f32,CurveError>{self.arc_lengths(200)?.last().copied().ok_or(CurveError::Empty)}
+    fn get_u_to_t_mapping(&self,u:f32,divisions:usize)->Result<f32,CurveError>{
+        parameter(u)?;let lengths=self.arc_lengths(divisions)?;let total=*lengths.last().ok_or(CurveError::Empty)?;
+        if total<=0.0{return Ok(0.0);}if u==1.0{return Ok(1.0);}
+        let target=u*total;let i=lengths.partition_point(|&l|l<=target).saturating_sub(1).min(divisions-1);
+        let d=lengths[i+1]-lengths[i];let f=if d>0.0{(target-lengths[i])/d}else{0.0};Ok((i as f32+f)/divisions as f32)
+    }
+    fn get_point_at(&self,u:f32)->Result<Self::Point,CurveError>{self.get_point(self.get_u_to_t_mapping(u,200)?)}
+    fn get_spaced_points(&self,divisions:usize)->Result<Vec<Self::Point>,CurveError>{
+        subdivisions(divisions)?;let lengths=self.arc_lengths(200)?;let total=*lengths.last().ok_or(CurveError::Empty)?;
+        let mut out=Vec::with_capacity(divisions+1);
+        for j in 0..=divisions{
+            let u=j as f32/divisions as f32;
+            let t=if total<=0.0{0.0}else if j==divisions{1.0}else{let target=u*total;let i=lengths.partition_point(|&l|l<=target).saturating_sub(1).min(199);let d=lengths[i+1]-lengths[i];(i as f32+if d>0.0{(target-lengths[i])/d}else{0.0})/200.0};
+            out.push(self.get_point(t)?);
+        }Ok(out)
+    }
+    fn get_tangent(&self,t:f32)->Result<Self::Point,CurveError>{
+        parameter(t)?;let a=self.get_point((t-0.0001).max(0.0))?;let b=self.get_point((t+0.0001).min(1.0))?;Ok(a.direction(b))
+    }
+}
+pub trait Curve2:Curve<Point=Vector2>{}
+impl<T:Curve<Point=Vector2>+?Sized> Curve2 for T{}
+pub trait Curve3:Curve<Point=Vector3>{}
+impl<T:Curve<Point=Vector3>+?Sized> Curve3 for T{}
+
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub struct LinearCurve<P:CurvePoint>{pub v0:P,pub v1:P}
+impl<P:CurvePoint> LinearCurve<P>{pub const fn new(v0:P,v1:P)->Self{Self{v0,v1}}}
+impl<P:CurvePoint> Curve for LinearCurve<P>{
+    type Point=P;
+    fn get_point(&self,t:f32)->Result<P,CurveError>{parameter(t)?;if !self.v0.finite()||!self.v1.finite(){return Err(CurveError::InvalidParameter);}Ok(self.v0.interpolate(self.v1,t))}
+    fn get_length(&self)->Result<f32,CurveError>{let d=self.v0.distance(self.v1);if d.is_finite(){Ok(d)}else{Err(CurveError::InvalidParameter)}}
+}
+pub type LineCurve=LinearCurve<Vector2>;
+pub type LineCurve3=LinearCurve<Vector3>;
+
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub struct QuadraticCurve<P:CurvePoint>{pub v0:P,pub v1:P,pub v2:P}
+impl<P:CurvePoint> QuadraticCurve<P>{pub const fn new(v0:P,v1:P,v2:P)->Self{Self{v0,v1,v2}}}
+impl<P:CurvePoint> Curve for QuadraticCurve<P>{
+    type Point=P;
+    fn get_point(&self,t:f32)->Result<P,CurveError>{parameter(t)?;if ![self.v0,self.v1,self.v2].into_iter().all(|p|p.finite()){return Err(CurveError::InvalidParameter);}Ok(self.v0.interpolate(self.v1,t).interpolate(self.v1.interpolate(self.v2,t),t))}
+}
+pub type QuadraticBezierCurve=QuadraticCurve<Vector2>;
+pub type QuadraticBezierCurve3=QuadraticCurve<Vector3>;
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub struct CubicCurve<P:CurvePoint>{pub v0:P,pub v1:P,pub v2:P,pub v3:P}
+impl<P:CurvePoint> CubicCurve<P>{pub const fn new(v0:P,v1:P,v2:P,v3:P)->Self{Self{v0,v1,v2,v3}}}
+impl<P:CurvePoint> Curve for CubicCurve<P>{
+    type Point=P;
+    fn get_point(&self,t:f32)->Result<P,CurveError>{
+        parameter(t)?;if ![self.v0,self.v1,self.v2,self.v3].into_iter().all(CurvePoint::finite){return Err(CurveError::InvalidParameter);}
+        let a=self.v0.interpolate(self.v1,t);let b=self.v1.interpolate(self.v2,t);let c=self.v2.interpolate(self.v3,t);Ok(a.interpolate(b,t).interpolate(b.interpolate(c,t),t))
+    }
+}
+pub type CubicBezierCurve=CubicCurve<Vector2>;
+pub type CubicBezierCurve3=CubicCurve<Vector3>;
+
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub struct EllipseCurve{
+    pub center:Vector2,pub x_radius:f32,pub y_radius:f32,pub start_angle:f32,pub end_angle:f32,pub clockwise:bool,pub rotation:f32,
+}
+impl EllipseCurve{
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(x:f32,y:f32,x_radius:f32,y_radius:f32,start_angle:f32,end_angle:f32,clockwise:bool,rotation:f32)->Self{
+        Self{center:Vector2::new(x,y),x_radius,y_radius,start_angle,end_angle,clockwise,rotation}
+    }
+}
+impl Curve for EllipseCurve{
+    type Point=Vector2;
+    fn get_point(&self,t:f32)->Result<Vector2,CurveError>{
+        parameter(t)?;if !self.center.is_finite()||![self.x_radius,self.y_radius,self.start_angle,self.end_angle,self.rotation].into_iter().all(f32::is_finite)||self.x_radius<0.0||self.y_radius<0.0{return Err(CurveError::InvalidParameter);}
+        let raw=self.end_angle-self.start_angle;if !raw.is_finite(){return Err(CurveError::InvalidParameter);}
+        let full=raw.abs()>=TAU-1e-6;let delta=if full{if self.clockwise{-TAU}else{TAU}}else if self.clockwise{-(-raw).rem_euclid(TAU)}else{raw.rem_euclid(TAU)};
+        let angle=if full&&t==1.0{self.start_angle}else{self.start_angle+t*delta};
+        let (s,c)=angle.sin_cos();let (sr,cr)=self.rotation.sin_cos();let x=self.x_radius*c;let y=self.y_radius*s;
+        Ok(Vector2::new(self.center.x+x*cr-y*sr,self.center.y+x*sr+y*cr))
+    }
+}
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub struct ArcCurve(pub EllipseCurve);
+impl ArcCurve{pub fn new(x:f32,y:f32,radius:f32,start:f32,end:f32,clockwise:bool)->Self{Self(EllipseCurve::new(x,y,radius,radius,start,end,clockwise,0.0))}}
+impl Curve for ArcCurve{type Point=Vector2;fn get_point(&self,t:f32)->Result<Vector2,CurveError>{self.0.get_point(t)}}
+
+#[derive(Clone,Debug,PartialEq)]
+pub struct SplineCurve{pub points:Vec<Vector2>}
+impl SplineCurve{pub fn new(points:Vec<Vector2>)->Self{Self{points}}}
+impl Curve for SplineCurve{
+    type Point=Vector2;
+    fn get_point(&self,t:f32)->Result<Vector2,CurveError>{
+        parameter(t)?;let n=self.points.len();if n<2||n>4096||self.points.iter().any(|p|!p.is_finite()){return Err(CurveError::InvalidParameter);}
+        if t==1.0{return Ok(self.points[n-1]);}
+        let u=t*(n-1)as f32;let i=(u.floor()as usize).min(n-2);let t=u-i as f32;
+        let a=self.points[i.saturating_sub(1)];let b=self.points[i];let c=self.points[i+1];let d=self.points[(i+2).min(n-1)];
+        let component=|a:f32,b:f32,c:f32,d:f32|{
+            let m0=(c-a)*0.5;let m1=(d-b)*0.5;let t2=t*t;let t3=t2*t;
+            (2.0*t3-3.0*t2+1.0)*b+(t3-2.0*t2+t)*m0+(-2.0*t3+3.0*t2)*c+(t3-t2)*m1
+        };
+        Ok(Vector2::new(component(a.x,b.x,c.x,d.x),component(a.y,b.y,c.y,d.y)))
+    }
+}
+impl Curve for CatmullRomCurve3{type Point=Vector3;fn get_point(&self,t:f32)->Result<Vector3,CurveError>{Ok(CatmullRomCurve3::get_point(self,t)?)}}
+
+/// Owned heterogeneous connected curves, measured by approximate arc length.
+pub struct CurvePath<P:CurvePoint>{pub curves:Vec<Box<dyn Curve<Point=P>+Send+Sync>>,pub auto_close:bool}
+impl<P:CurvePoint> Default for CurvePath<P>{fn default()->Self{Self{curves:Vec::new(),auto_close:false}}}
+impl<P:CurvePoint+'static> CurvePath<P>{
+    pub fn new()->Self{Self::default()}
+    pub fn add(&mut self,curve:impl Curve<Point=P>+Send+Sync+'static)->Result<&mut Self,CurveError>{
+        if self.curves.len()>=4096{return Err(CurveError::TooLarge);}self.curves.push(Box::new(curve));Ok(self)
+    }
+    pub fn close_path(&mut self)->Result<&mut Self,CurveError> where P:Send+Sync{
+        let a=self.curves.first().ok_or(CurveError::Empty)?.get_point(0.0)?;
+        let b=self.curves.last().ok_or(CurveError::Empty)?.get_point(1.0)?;
+        if a!=b{self.add(LinearCurve::new(b,a))?;}Ok(self)
+    }
+    pub fn curve_lengths(&self)->Result<Vec<f32>,CurveError>{
+        if self.curves.len()>4096{return Err(CurveError::TooLarge);}
+        let mut out=Vec::with_capacity(self.curves.len());let mut sum=0.0;
+        for curve in &self.curves{sum+=curve.get_length()?;if !sum.is_finite(){return Err(CurveError::InvalidParameter);}out.push(sum);}Ok(out)
+    }
+}
+impl<P:CurvePoint+'static> Curve for CurvePath<P>{
+    type Point=P;
+    fn get_point(&self,t:f32)->Result<P,CurveError>{
+        parameter(t)?;let lengths=self.curve_lengths()?;let total=*lengths.last().ok_or(CurveError::Empty)?;
+        if total<=0.0{return self.curves[0].get_point(0.0);}
+        let d=t*total;let i=lengths.partition_point(|&v|v<d).min(lengths.len()-1);
+        let start=if i==0{0.0}else{lengths[i-1]};let len=lengths[i]-start;
+        self.curves[i].get_point_at(if len>0.0{((d-start)/len).clamp(0.0,1.0)}else{0.0})
+    }
+    fn get_length(&self)->Result<f32,CurveError>{self.curve_lengths()?.last().copied().ok_or(CurveError::Empty)}
+    fn get_point_at(&self,u:f32)->Result<P,CurveError>{self.get_point(u)}
+    fn get_points(&self,divisions:usize)->Result<Vec<P>,CurveError>{
+        subdivisions(divisions)?;
+        let lengths=self.curve_lengths()?;
+        let total=*lengths.last().ok_or(CurveError::Empty)?;
+        let mut out=Vec::with_capacity(divisions+1);
+        for j in 0..=divisions{
+            if total<=0.0{out.push(self.curves[0].get_point(0.0)?);continue;}
+            let d=total*j as f32/divisions as f32;
+            let i=lengths.partition_point(|&v|v<d).min(lengths.len()-1);
+            let start=if i==0{0.0}else{lengths[i-1]};let len=lengths[i]-start;
+            out.push(self.curves[i].get_point_at(if len>0.0{((d-start)/len).clamp(0.0,1.0)}else{0.0})?);
+        }
+        Ok(out)
+    }
+    fn get_spaced_points(&self,divisions:usize)->Result<Vec<P>,CurveError>{self.get_points(divisions)}
+}
+pub type CurvePath2=CurvePath<Vector2>;
+pub type CurvePath3=CurvePath<Vector3>;
+
+/// Multiple contour paths used to create Shapes. The caller chooses whether
+/// solid contours are CCW, because authoring coordinate conventions differ.
+#[derive(Clone,Debug,Default,PartialEq)]
+pub struct ShapePath{pub sub_paths:Vec<Path>}
+impl ShapePath{
+    pub fn new()->Self{Self::default()}
+    pub fn move_to(&mut self,x:f32,y:f32)->&mut Self{let mut p=Path::new();p.move_to(x,y);self.sub_paths.push(p);self}
+    pub fn line_to(&mut self,x:f32,y:f32)->Result<&mut Self,CurveError>{self.sub_paths.last_mut().ok_or(CurveError::Empty)?.line_to(x,y);Ok(self)}
+    pub fn quadratic_curve_to(&mut self,cx:f32,cy:f32,x:f32,y:f32)->Result<&mut Self,CurveError>{self.sub_paths.last_mut().ok_or(CurveError::Empty)?.quadratic_curve_to(cx,cy,x,y);Ok(self)}
+    pub fn bezier_curve_to(&mut self,a:f32,b:f32,c:f32,d:f32,x:f32,y:f32)->Result<&mut Self,CurveError>{self.sub_paths.last_mut().ok_or(CurveError::Empty)?.bezier_curve_to(a,b,c,d,x,y);Ok(self)}
+    /// Source-level winding/containment classification. Self-intersecting
+    /// contours are subsequently rejected by the shape/extrusion triangulator.
+    pub fn to_shapes(&self,solids_ccw:bool)->Result<Vec<Shape>,CurveError>{
+        if self.sub_paths.len()>256{return Err(CurveError::TooLarge);}
+        fn area(p:&[Vector2])->f64{p.iter().enumerate().map(|(i,a)|{let b=p[(i+1)%p.len()];f64::from(a.x)*f64::from(b.y)-f64::from(a.y)*f64::from(b.x)}).sum()}
+        fn inside(p:Vector2,poly:&[Vector2])->bool{let mut yes=false;for(i,&a)in poly.iter().enumerate(){let b=poly[(i+1)%poly.len()];if (a.y>p.y)!=(b.y>p.y)&&f64::from(p.x)<f64::from(a.x)+(f64::from(b.x)-f64::from(a.x))*(f64::from(p.y)-f64::from(a.y))/(f64::from(b.y)-f64::from(a.y)){yes = !yes;}}yes}
+        let mut solids=Vec::new();let mut holes=Vec::new();
+        for path in &self.sub_paths{
+            let points=path.get_points(12)?;if points.len()<3{return Err(CurveError::InvalidParameter);}
+            let a=area(&points);if a==0.0||!a.is_finite(){return Err(CurveError::InvalidParameter);}
+            if (a>0.0)==solids_ccw{solids.push((Shape{contour:path.clone(),holes:Vec::new()},points,a.abs()));}else{holes.push((path.clone(),points[0]));}
+        }
+        for (hole,p) in holes{
+            let i=solids.iter().enumerate().filter(|(_,(_,points,_))|inside(p,points)).min_by(|(_,a),(_,b)|a.2.total_cmp(&b.2)).map(|(i,_)|i).ok_or(CurveError::InvalidParameter)?;
+            solids[i].0.holes.push(hole);
+        }
+        Ok(solids.into_iter().map(|(s,_,_)|s).collect())
+    }
+}

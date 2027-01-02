@@ -1220,6 +1220,33 @@ impl TubeGeometry {
         let points = (0..=segments)
             .map(|i| path.get_point(i as f32 / segments as f32))
             .collect::<Result<Vec<_>, _>>()?;
+        Self::from_samples(points, radius, radial_segments, closed)
+    }
+
+    /// Generic r188 Curve-compatible tube constructor. Arc-length sampled
+    /// rings keep spacing approximately uniform along nonuniform curves.
+    pub fn try_from_curve(
+        path: &impl crate::Curve3,
+        tubular_segments: usize,
+        radius: f32,
+        radial_segments: usize,
+        closed: bool,
+    ) -> Result<Self, GeometryError> {
+        positive(&[radius])?;
+        grid(tubular_segments, radial_segments, if closed { 3 } else { 1 }, 3)?;
+        let mut points=path.get_spaced_points(tubular_segments)
+            .map_err(|_|GeometryError::InvalidParameter)?;
+        if closed {
+            let first=points[0];
+            let last=points.last_mut().ok_or(GeometryError::InvalidParameter)?;
+            if first.distance_to(*last)>radius.max(1.0)*1e-5 {return Err(GeometryError::InvalidParameter);}
+            *last=first;
+        }
+        Self::from_samples(points,radius,radial_segments,closed)
+    }
+
+    fn from_samples(points:Vec<Vector3>,radius:f32,radial_segments:usize,closed:bool)->Result<Self,GeometryError>{
+        let segments=points.len().checked_sub(1).ok_or(GeometryError::InvalidParameter)?;
         let mut tangents = Vec::with_capacity(segments + 1);
         for i in 0..=segments {
             let before = if i == 0 {
