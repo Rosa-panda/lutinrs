@@ -30,6 +30,8 @@ pub struct NativeBufferCopySubmission{
     #[cfg(any(target_os="macos",target_os="ios"))]
     native:crate::metal::PersistentBufferCopySubmission,
 }
+/// Completion ticket also used by ordered fill/copy batches.
+pub type NativeBufferSubmission=NativeBufferCopySubmission;
 impl NativeBufferCopySubmission{
     pub fn poll(&mut self)->Result<bool,GpuError>{self.wait(0)}
     /// Wait up to timeout_ns nanoseconds; false means still busy, not failure.
@@ -1312,6 +1314,30 @@ impl NativeDevice {
     pub fn execute_buffer_commands(&self, commands: &[BufferCommand<'_>]) -> Result<(), GpuError> {
         if commands.is_empty() || commands.len() > 64 { return Err(GpuError::InvalidDescriptor("ordered buffer command count must be 1..64")); }
         self.execute_transfer_commands(&commands.iter().copied().map(TransferCommand::Buffer).collect::<Vec<_>>())
+    }
+
+    /// Native asynchronously submitted 1..64 ordered ordinary buffer fills
+    /// and copies. Dependency barriers/order match the synchronous executor;
+    /// ticket holds every referenced owner until completion.
+    pub fn execute_buffer_commands_async(&self,commands:&[BufferCommand<'_>])->Result<NativeBufferSubmission,GpuError>{
+        if commands.is_empty()||commands.len()>64{return Err(GpuError::InvalidDescriptor("async ordered buffer command count must be 1..64"));}
+        for command in commands{self.validate_transfer_buffer(*command)?;}
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows",target_os="macos",target_os="ios"))]
+        macro_rules! prepared_buffer_commands{
+            ($backend:ident)=>{{
+                use crate::render_plan::{PreparedTransferCommand as Transfer,PreparedBufferCommand as Buffer};
+                commands.iter().map(|command|match *command{
+                    BufferCommand::Fill{buffer,region}=>Transfer::Buffer(Buffer::Fill(&buffer.$backend,region)),
+                    BufferCommand::Copy{source,destination,region}=>Transfer::Buffer(Buffer::Copy(&source.$backend,&destination.$backend,region)),
+                }).collect::<Vec<_>>()
+            }};
+        }
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        {Ok(NativeBufferCopySubmission{_private:std::marker::PhantomData,native:self.vulkan.execute_buffer_commands_async(&prepared_buffer_commands!(vulkan))?})}
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        {Ok(NativeBufferCopySubmission{_private:std::marker::PhantomData,native:self.metal.execute_buffer_commands_async(&prepared_buffer_commands!(metal))?})}
+        #[cfg(not(any(target_os="android",target_os="linux",target_os="windows",target_os="macos",target_os="ios")))]
+        {Err(GpuError::NotImplemented(self.backend))}
     }
 
     /// Dispatch a graph-generated bounded vec4 compute map through the native

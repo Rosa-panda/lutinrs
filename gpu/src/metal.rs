@@ -310,7 +310,7 @@ mod native {
 
     /// Retained native Metal command buffer plus owned graph resources.
     pub(crate) struct PersistentBufferCopySubmission{
-        context:Rc<Context>,command:Option<Owned>,resources:Option<[Rc<PersistentResource>;2]>,error:Option<GpuError>
+        context:Rc<Context>,command:Option<Owned>,resources:Option<Vec<Rc<PersistentResource>>>,error:Option<GpuError>
     }
     impl PersistentBufferCopySubmission{
         fn finish_status(&mut self,status:usize,waited:bool)->Result<bool,GpuError>{
@@ -1045,7 +1045,7 @@ mod native {
                 send!(blit.as_ptr(),c"copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:",(),Object=>source.ptr(),usize=>source_offset,Object=>destination.ptr(),usize=>destination_offset,usize=>size);
             }
             send!(blit.as_ptr(),c"endEncoding",());
-            let resources=[Rc::clone(source),Rc::clone(destination)];
+            let resources=vec![Rc::clone(source),Rc::clone(destination)];
             self.0.busy.set(true);
             send!(command.ptr(),c"commit",());
             Ok(PersistentBufferCopySubmission{context:Rc::clone(&self.0),command:Some(command),resources:Some(resources),error:None})
@@ -1346,9 +1346,19 @@ mod native {
             completed
         }
 
-        pub(crate) fn execute_transfer_commands(&self, commands: &[crate::render_plan::PreparedTransferCommand<'_, PersistentResource, PersistentResource>]) -> Result<(), GpuError> {
+        pub(crate) fn execute_transfer_commands(&self,commands:&[crate::render_plan::PreparedTransferCommand<'_,PersistentResource,PersistentResource>])->Result<(),GpuError>{
+            self.execute_transfer_commands_inner(commands,false).map(|_|())
+        }
+        pub(crate) fn execute_buffer_commands_async(&self,commands:&[crate::render_plan::PreparedTransferCommand<'_,PersistentResource,PersistentResource>])->Result<PersistentBufferCopySubmission,GpuError>{
+            self.execute_transfer_commands_inner(commands,true)?.ok_or(GpuError::InvalidNativeHandle("async Metal buffer ticket"))
+        }
+        fn execute_transfer_commands_inner(&self, commands: &[crate::render_plan::PreparedTransferCommand<'_, PersistentResource, PersistentResource>],deferred:bool) -> Result<Option<PersistentBufferCopySubmission>, GpuError> {
             use crate::render_plan::{PreparedTransferCommand as Transfer, PreparedColorCommand as Color, PreparedBufferCommand as Buffer};
             use crate::native_device::ColorRegion;
+            if deferred{
+                if commands.is_empty()||commands.len()>64||commands.iter().any(|command|!matches!(command,Transfer::Buffer(_))){return Err(GpuError::InvalidDescriptor("async command list limited to ordinary buffer operations"));}
+                if self.0.presentation_leases.get()!=0{return Err(GpuError::DeviceBusy);}
+            }
             enum Recorded<'a> {
                 Clear(&'a Rc<PersistentResource>, u32, [f32;4]),
                 Copy(&'a Rc<PersistentResource>, ColorRegion, &'a Rc<PersistentResource>, ColorRegion),
@@ -1455,9 +1465,15 @@ mod native {
                     }
                 }
             }
+            if deferred{
+                let command=Owned::new(send!(command.as_ptr(),c"retain",Object),"retain ordered async command")?;
+                let resources=owners.into_iter().cloned().collect();
+                self.0.busy.set(true);send!(command.ptr(),c"commit",());
+                return Ok(Some(PersistentBufferCopySubmission{context:Rc::clone(&self.0),command:Some(command),resources:Some(resources),error:None}));
+            }
             let completed = self.complete(command, &owners);
             for (texture, mip) in writes { Self::set_initialized(texture, mip, completed.is_ok()); }
-            completed
+            completed.map(|_|None)
         }
 
         pub(crate) fn supports_float32_filtering(&self) -> bool {

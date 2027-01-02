@@ -949,7 +949,7 @@ impl IdleCommandPool {
 pub(crate) struct PersistentBufferCopySubmission{
     context:Rc<Context>,
     idle:Option<IdleCommandPool>,
-    buffers:Option<[Rc<PersistentBuffer>;2]>,
+    buffers:Option<Vec<Rc<PersistentBuffer>>>,
     error:Option<GpuError>,
 }
 impl PersistentBufferCopySubmission{
@@ -1075,7 +1075,7 @@ impl<'a> CommandSession<'a> {
 
     /// If neither native wait establishes completion, the provided closure must
     /// quarantine every referenced resource owner and the parent context.
-    fn submit_buffer_copy(mut self,context:&Rc<Context>,buffers:[Rc<PersistentBuffer>;2])->Result<PersistentBufferCopySubmission,GpuError>{
+    fn submit_owned_buffer_commands(mut self,context:&Rc<Context>,buffers:Vec<Rc<PersistentBuffer>>)->Result<PersistentBufferCopySubmission,GpuError>{
         if !std::ptr::eq(self.context,context.as_ref()){return Err(GpuError::InvalidDescriptor("async session device mismatch"));}
         let idle=self.retained.as_ref().ok_or(GpuError::InvalidNativeHandle("async command lease"))?;
         // SAFETY: private recording complete; fence previous use known idle.
@@ -1287,7 +1287,7 @@ impl PersistentDevice {
             copy(session.command,source_handle,destination_handle,copies.len() as u32,copies.as_ptr());
             barrier(session.command,0x1000,0x10000|0x4000,0,0,ptr::null(),1,&dependency,0,ptr::null());
         }
-        session.submit_buffer_copy(&self.0,[Rc::clone(source),Rc::clone(destination)])
+        session.submit_owned_buffer_commands(&self.0,vec![Rc::clone(source),Rc::clone(destination)])
     }
     pub(crate) fn copy_buffer(&self, source: &Rc<PersistentBuffer>, source_offset: u64,
         destination: &Rc<PersistentBuffer>, destination_offset: u64, size: u64) -> Result<(), GpuError> {
@@ -1688,8 +1688,19 @@ impl PersistentDevice {
         completed
     }
 
-    pub(crate) fn execute_transfer_commands(&self, commands: &[crate::render_plan::PreparedTransferCommand<'_, PersistentBuffer, PersistentTexture>]) -> Result<(), GpuError> {
+    pub(crate) fn execute_transfer_commands(&self,commands:&[crate::render_plan::PreparedTransferCommand<'_,PersistentBuffer,PersistentTexture>])->Result<(),GpuError>{
+        self.execute_transfer_commands_inner(commands,false).map(|_|())
+    }
+    pub(crate) fn execute_buffer_commands_async(&self,commands:&[crate::render_plan::PreparedTransferCommand<'_,PersistentBuffer,PersistentTexture>])->Result<PersistentBufferCopySubmission,GpuError>{
+        self.execute_transfer_commands_inner(commands,true)?.ok_or(GpuError::InvalidNativeHandle("async buffer ticket"))
+    }
+    fn execute_transfer_commands_inner(&self, commands: &[crate::render_plan::PreparedTransferCommand<'_, PersistentBuffer, PersistentTexture>],deferred:bool) -> Result<Option<PersistentBufferCopySubmission>, GpuError> {
         use crate::render_plan::{PreparedTransferCommand as Transfer, PreparedColorCommand as Color, PreparedBufferCommand as Buffer};
+        if deferred{
+            if commands.is_empty()||commands.len()>64||commands.iter().any(|command|!matches!(command,Transfer::Buffer(_))){return Err(GpuError::InvalidDescriptor("async command list limited to 1..64 ordinary buffer operations"));}
+            #[cfg(any(target_os="windows",target_os="android"))]
+            if self.0.presentation_claimed.get(){return Err(GpuError::DeviceBusy);}
+        }
         type Transition = (usize, u32, ImageBarrier);
         enum Recorded {
             Clear(Transition, [f32;4]),
@@ -1827,13 +1838,18 @@ impl PersistentDevice {
             // SAFETY: publish all written buffer ranges for subsequent commands and host reads.
             unsafe { barrier(command, TRANSFER_STAGE, 0x10000 | 0x4000, 0, 0, ptr::null(), writes.len() as u32, writes.as_ptr(), 0, ptr::null()); }
         }
+        if deferred{
+            // Already preflighted as buffer-only: no delayed texture layout
+            // state transition. All buffer owners live until fence completion.
+            return session.submit_owned_buffer_commands(&self.0,owners.into_iter().cloned().collect()).map(Some);
+        }
         let completed = session.finish(&self.0, || {
             for &(texture, _, _) in &states { std::mem::forget(Rc::clone(texture)); }
             for owner in owners { std::mem::forget(Rc::clone(owner)); }
             std::mem::forget(Rc::clone(&self.0));
         });
         for (texture, index, layout) in states { texture.set_layout(index, if completed.is_ok() { layout } else { UNKNOWN }); }
-        completed
+        completed.map(|_|None)
     }
 
     pub(crate) fn generate_mips(&self, texture: &Rc<PersistentTexture>) -> Result<(), GpuError> {
