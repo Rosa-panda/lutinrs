@@ -245,6 +245,36 @@ impl PersistentDevice {
         completed
     }
 
+    pub(crate) fn copy_shaped_image(&self, source: &Rc<ShapedImage>, source_mip: u32, source_layer: u32,
+        destination: &Rc<ShapedImage>, destination_mip: u32, destination_layer: u32) -> Result<(), GpuError> {
+        self.0.active()?;
+        if !Rc::ptr_eq(&self.0, &source.context) || !Rc::ptr_eq(&self.0, &destination.context) || Rc::ptr_eq(source, destination) {
+            return Err(GpuError::InvalidDescriptor("foreign or aliased shaped image copy"));
+        }
+        let (si, src_stage, src, _) = source.transfer_state(source_mip, source_layer, TRANSFER_SRC)?;
+        let (di, dst_stage, dst, _) = destination.transfer_state(destination_mip, destination_layer, TRANSFER_DST)?;
+        let extent = source.descriptor.extent().mip(source_mip)?;
+        let region = ImageCopy { src_layers: [1, source_mip, source_layer, 1], src_offset: [0; 3],
+            dst_layers: [1, destination_mip, destination_layer, 1], dst_offset: [0; 3],
+            extent: [extent.width(), extent.height(), extent.depth()] };
+        let library = &self.0.library;
+        let copy = direct_command!(library, c"vkCmdCopyImage", "vkCmdCopyImage", CopyImage);
+        let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
+        let session = CommandSession::begin(&self.0)?;
+        // SAFETY: distinct owned image subresources with matching format/type/extent and correct layouts.
+        unsafe {
+            barrier(session.command, src_stage, TRANSFER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (&src as *const ImageBarrier).cast());
+            barrier(session.command, dst_stage, TRANSFER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (&dst as *const ImageBarrier).cast());
+            copy(session.command, src.image, TRANSFER_SRC, dst.image, TRANSFER_DST, 1, &region);
+        }
+        let completed = session.finish(&self.0, || {
+            std::mem::forget(Rc::clone(source)); std::mem::forget(Rc::clone(destination)); std::mem::forget(Rc::clone(&self.0));
+        });
+        source.layouts[si].set(if completed.is_ok() { TRANSFER_SRC } else { UNKNOWN });
+        destination.layouts[di].set(if completed.is_ok() { TRANSFER_DST } else { UNKNOWN });
+        completed
+    }
+
     pub(crate) fn generate_shaped_mips(&self, image: &Rc<ShapedImage>) -> Result<(), GpuError> {
         self.0.active()?;
         if !Rc::ptr_eq(&self.0, &image.context) { return Err(GpuError::InvalidDescriptor("foreign native image")); }

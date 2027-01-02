@@ -18,7 +18,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let source: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
         device.upload_image(&image, 1, layer, &source)?;
         let mut output = vec![0; size];
-        device.read_image(&image, 1, layer, &mut output)?;
+        let copy = device.create_image(image.descriptor())?;
+        device.copy_image(&image, 1, layer, &copy, 1, layer)?;
+        device.read_image(&copy, 1, layer, &mut output)?;
         assert_eq!(output, source);
         for layer in 0..layers {
             let bytes = [16, 32, 64, 255].repeat(image.descriptor().subresource_bytes(0, layer)? / 4);

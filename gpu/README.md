@@ -325,3 +325,5 @@ Graph fixed-function blending includes constant color/alpha factors and finite n
 `Graph::vertex_points` emits a fixed 1.0 point-size builtin on SPIR-V and Metal. PointList pipelines require this typed stage; wide point size is deliberately not claimed without optional native features. Line/triangle interfaces remain unchanged.
 
 `Graph::fragment_cutout` adds typed scalar-threshold alpha discard, using SPIR-V structured selection/kill and Metal discard_fragment. This is a normal single-color fragment stage, not arbitrary branch injection; derivative nodes are computed before the discard.
+
+`copy_image` directly copies a full matching shaped mip/layer or volume between distinct native images with initialized source, matching format/extent/type and transfer usage. Device-local contents never roundtrip through CPU. Metal 1D copy remains unsupported. `shaped_images` now exercises this before packed readback.

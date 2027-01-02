@@ -516,6 +516,26 @@ mod native {
             self.complete(command, &[image, &staging])
         }
 
+        pub(crate) fn copy_shaped_image(&self, source: &Rc<PersistentResource>, source_descriptor: crate::image::ImageDescriptor,
+            source_subresource: (u32,u32), destination: &Rc<PersistentResource>, destination_subresource: (u32,u32)) -> Result<(), GpuError> {
+            let (source_mip, source_layer) = source_subresource;
+            let (destination_mip, destination_layer) = destination_subresource;
+            self.same(source)?; self.same(destination)?;
+            if Rc::ptr_eq(source, destination) { return Err(GpuError::InvalidDescriptor("aliased shaped image copy")); }
+            if matches!(source_descriptor.shape(), crate::image::ImageShape::D1 { .. }) { return Err(GpuError::NotImplemented(Backend::Metal)); }
+            let extent = source_descriptor.extent().mip(source_mip)?;
+            let size = Size { width: extent.width() as usize, height: extent.height() as usize, depth: extent.depth() as usize };
+            let origin = Origin { x: 0, y: 0, z: 0 };
+            let _pool = Pool::new()?;
+            let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
+            let blit = object(send!(command.as_ptr(), c"blitCommandEncoder", Object), "blitCommandEncoder")?;
+            send!(blit.as_ptr(), c"copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:", (),
+                Object => source.ptr(), usize => source_layer as usize, usize => source_mip as usize, Origin => origin, Size => size,
+                Object => destination.ptr(), usize => destination_layer as usize, usize => destination_mip as usize, Origin => origin);
+            send!(blit.as_ptr(), c"endEncoding", ());
+            self.complete(command, &[source, destination])
+        }
+
         pub(crate) fn generate_shaped_mips(&self, image: &Rc<PersistentResource>, descriptor: crate::image::ImageDescriptor) -> Result<(), GpuError> {
             use crate::image::ImageFormat::*;
             self.same(image)?;

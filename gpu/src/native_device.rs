@@ -524,6 +524,31 @@ impl NativeDevice {
         result
     }
 
+    /// Copy one full initialized mip/layer or depth volume between distinct shaped images.
+    pub fn copy_image(&self, source: &NativeImage, source_mip: u32, source_layer: u32,
+        destination: &NativeImage, destination_mip: u32, destination_layer: u32) -> Result<(), GpuError> {
+        use crate::image::{ImageShape, ImageUsage};
+        self.require_backend(source.backend)?; self.require_backend(destination.backend)?;
+        let src_index = source.descriptor.subresource_index(source_mip, source_layer)?;
+        let dst_index = destination.descriptor.subresource_index(destination_mip, destination_layer)?;
+        let shape_kind = |shape| match shape { ImageShape::D1 { .. } => 0, ImageShape::D2 { .. } | ImageShape::Cube { .. } => 1, ImageShape::D3(_) => 2 };
+        if Rc::ptr_eq(&source.initialized, &destination.initialized) || !source.initialized[src_index].get()
+            || source.descriptor.format() != destination.descriptor.format()
+            || shape_kind(source.descriptor.shape()) != shape_kind(destination.descriptor.shape())
+            || source.descriptor.extent().mip(source_mip)? != destination.descriptor.extent().mip(destination_mip)?
+            || !source.descriptor.usage().contains(ImageUsage::COPY_SOURCE) || !destination.descriptor.usage().contains(ImageUsage::COPY_DESTINATION) {
+            return Err(GpuError::InvalidDescriptor("shaped image copy requires distinct initialized source and matching format/extent/shape/usage"));
+        }
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        let result = self.metal.copy_shaped_image(&source.metal, source.descriptor, (source_mip, source_layer), &destination.metal, (destination_mip, destination_layer));
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        let result = self.vulkan.copy_shaped_image(&source.vulkan, source_mip, source_layer, &destination.vulkan, destination_mip, destination_layer);
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
+        let result = Err(GpuError::NotImplemented(self.backend));
+        destination.initialized[dst_index].set(result.is_ok());
+        result
+    }
+
     /// Generate all layer/face mip chains (including full 3D volumes) from
     /// initialized base levels. Exact filtering/rounding is backend-specific.
     pub fn generate_image_mips(&self, image: &NativeImage) -> Result<(), GpuError> {
