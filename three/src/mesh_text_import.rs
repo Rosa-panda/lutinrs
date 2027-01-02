@@ -358,7 +358,7 @@ impl OBJLoader{
         let mut positions=Vec::<Vector3>::new();let mut colors=Vec::<Option<Color>>::new();
         let mut uvs=Vec::<Vector2>::new();let mut normals=Vec::<Vector3>::new();
         let mut triangles=Vec::<PendingTriangle>::new();let mut parts=Vec::<ObjPart>::new();
-        let mut auxiliary=Vec::<ObjAuxPart>::new();let mut aux_vertices=0usize;
+        let mut auxiliary=Vec::<ObjAuxPart>::new();let mut aux_vertices=0usize;let mut sequence=Vec::<ObjRecordRef>::new();
         let mut material_names=vec![None];let mut material_slots=BTreeMap::<String,usize>::new();
         let mut libraries=Vec::<String>::new();
         let mut object_name=String::new();let mut object_id=0usize;let mut group_names=Vec::<String>::new();
@@ -422,12 +422,13 @@ impl OBJLoader{
                             *sum=add(*sum,area);
                         }
                     }
-                    let same=parts.last().is_some_and(|p|p.object_index==object_id&&p.object_name==object_name&&p.group_names==group_names&&p.material_index==material_index&&p.smoothing_group==smoothing);
+                    let same=parts.last().is_some_and(|p|p.object_index==object_id&&p.object_name==object_name&&p.group_names==group_names&&p.material_index==material_index&&p.smoothing_group==smoothing)&&(!allow_mixed||matches!(sequence.last(),Some(ObjRecordRef::Surface(_))));
                     if same{parts.last_mut().ok_or(LoaderError::Malformed{line})?.count+=count;}
                     else{
                         if parts.len()+auxiliary.len()>=MAX_PARTS{return Err(LoaderError::Limit)}
                         let names=group_names.iter().try_fold(object_name.len(),|n,v|n.checked_add(v.len())).ok_or(LoaderError::Limit)?;
                         label_bytes=label_bytes.checked_add(names).filter(|&n|n<=4*1024*1024).ok_or(LoaderError::Limit)?;
+                        if allow_mixed{sequence.push(ObjRecordRef::Surface(parts.len()));}
                         parts.push(ObjPart{object_index:object_id,object_name:object_name.clone(),group_names:group_names.clone(),material_index,smoothing_group:smoothing,start,count});
                     }
                     for t in faces{triangles.push(PendingTriangle{corners:t.map(|i|corners[i]),flat,smooth:smoothing,object_id});}
@@ -448,6 +449,7 @@ impl OBJLoader{
                     let names=group_names.iter().try_fold(object_name.len(),|n,v|n.checked_add(v.len())).ok_or(LoaderError::Limit)?;
                     label_bytes=label_bytes.checked_add(names).filter(|&n|n<=4*1024*1024).ok_or(LoaderError::Limit)?;
                     let geometry=aux_geometry(&refs,primitive,&positions,&uvs,&colors,line)?;
+                    sequence.push(ObjRecordRef::Auxiliary(auxiliary.len()));
                     auxiliary.push(ObjAuxPart{object_index:object_id,object_name:object_name.clone(),group_names:group_names.clone(),material_index,primitive,geometry});
                 }
                 "o"=>{
@@ -518,10 +520,11 @@ impl OBJLoader{
         if allow_mixed&&surfaces.is_none()&&auxiliary.is_empty()&&!positions.is_empty(){
             let refs:Vec<_>=(0..positions.len()).map(|p|Corner{p,uv:None,n:None}).collect();
             let geometry=aux_geometry(&refs,ObjAuxPrimitive::Points,&positions,&uvs,&colors,0)?;
+            sequence.push(ObjRecordRef::Auxiliary(auxiliary.len()));
             auxiliary.push(ObjAuxPart{object_index:object_id,object_name,group_names,material_index,primitive:ObjAuxPrimitive::Points,geometry});
         }
         if surfaces.is_none()&&auxiliary.is_empty(){return Err(LoaderError::Geometry(crate::GeometryError::Empty));}
-        Ok(ObjMixedDocument{surfaces,auxiliary,material_names,material_libraries:libraries})
+        Ok(ObjMixedDocument{surfaces,auxiliary,sequence,material_names,material_libraries:libraries})
     }
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -531,9 +534,11 @@ pub struct ObjAuxPart{
     pub object_index:usize,pub object_name:String,pub group_names:Vec<String>,
     pub material_index:usize,pub primitive:ObjAuxPrimitive,pub geometry:BufferGeometryData,
 }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum ObjRecordRef{Surface(usize),Auxiliary(usize)}
 #[derive(Clone,Debug,PartialEq)]
 pub struct ObjMixedDocument{
-    pub surfaces:Option<ObjDocument>,pub auxiliary:Vec<ObjAuxPart>,
+    pub surfaces:Option<ObjDocument>,pub auxiliary:Vec<ObjAuxPart>,pub sequence:Vec<ObjRecordRef>,
     pub material_names:Vec<Option<String>>,pub material_libraries:Vec<String>,
 }
 fn aux_geometry(refs:&[Corner],primitive:ObjAuxPrimitive,positions:&[Vector3],uvs:&[Vector2],colors:&[Option<Color>],line:usize)->Result<BufferGeometryData,LoaderError>{

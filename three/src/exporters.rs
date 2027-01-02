@@ -136,3 +136,135 @@ fn stl(geometry:&[&BufferGeometry],binary:bool)->Result<Vec<u8>,AssetExportError
     }}
     if binary{Ok(bytes)}else{text.push_str("endsolid lutinrs_three\n");Ok(text.into_bytes())}
 }
+
+/// Native mixed OBJ document export preserving ordered authored object/group/
+/// material/smoothing runs and typed line/point parts. External material
+/// references are returned as text only; no file is fetched or written.
+impl OBJExporter{
+    pub fn parse_mixed_document(&self,doc:&crate::ObjMixedDocument,include_vertex_colors:bool)->Result<String,AssetExportError>{
+        use crate::{ObjAuxPrimitive,ObjRecordRef,Color};
+        let mut out=String::new();
+        let name=|value:&str|->Result<(),AssetExportError>{
+            // OBJ token-level escaping is not standardized across readers.
+            // Reject control/comment/continuation characters rather than
+            // writing something that the paired parser interprets differently.
+            if value.len()>4096||value.chars().any(|c|c.is_control()||c=='#'||c=='\\'){return Err(AssetExportError::InvalidValue);}Ok(())
+        };
+        if doc.material_libraries.len()>256||doc.material_names.len()>1024{return Err(AssetExportError::Limit);}
+        for lib in &doc.material_libraries{
+            name(lib)?;if lib.is_empty()||lib.chars().any(char::is_whitespace){return Err(AssetExportError::InvalidValue);}
+            writeln!(out,"mtllib {lib}").map_err(|_|AssetExportError::Limit)?;
+        }
+        let mut offsets=[0usize;3];
+        let mut last_object=None::<usize>;let mut last_name=String::new();let mut last_group=Vec::<String>::new();let mut last_material=0usize;let mut last_smoothing=None::<u32>;
+        let mut seen_surface=vec![false;doc.surfaces.as_ref().map_or(0,|d|d.parts.len())];let mut seen_aux=vec![false;doc.auxiliary.len()];
+        if doc.sequence.len()!=seen_surface.len()+seen_aux.len()||doc.sequence.len()>1024||doc.material_names.first()!=Some(&None){return Err(AssetExportError::InvalidValue);}
+        if let Some(s)=&doc.surfaces{
+            s.geometry.validate()?;
+            if s.geometry.positions.len()>4_000_000||s.geometry.indices.len()>12_000_000{return Err(AssetExportError::Limit);}
+            if s.material_names!=doc.material_names||s.material_libraries!=doc.material_libraries{return Err(AssetExportError::InvalidValue);}
+            let mut at=0;for p in &s.parts{
+                if p.start!=at||p.count==0||p.count%3!=0{return Err(AssetExportError::InvalidValue);}
+                at=at.checked_add(p.count).ok_or(AssetExportError::Limit)?;
+            }
+            if at!=s.geometry.indices.len(){return Err(AssetExportError::InvalidValue);}
+        }
+        for record in &doc.sequence{
+            let (id,object,groups,material,smoothing)=match *record{
+                ObjRecordRef::Surface(i)=>{
+                    let p=doc.surfaces.as_ref().and_then(|s|s.parts.get(i)).ok_or(AssetExportError::InvalidValue)?;
+                    if *seen_surface.get(i).ok_or(AssetExportError::InvalidValue)?{return Err(AssetExportError::InvalidValue);}seen_surface[i]=true;
+                    (p.object_index,&p.object_name,&p.group_names,p.material_index,p.smoothing_group)
+                },
+                ObjRecordRef::Auxiliary(i)=>{
+                    let p=doc.auxiliary.get(i).ok_or(AssetExportError::InvalidValue)?;
+                    if seen_aux[i]{return Err(AssetExportError::InvalidValue);}seen_aux[i]=true;
+                    (p.object_index,&p.object_name,&p.group_names,p.material_index,None)
+                },
+            };
+            if last_object.is_some_and(|last|id<last){return Err(AssetExportError::InvalidValue);}
+            if last_object!=Some(id){
+                name(object)?;writeln!(out,"o {object}").map_err(|_|AssetExportError::Limit)?;
+                last_object=Some(id);last_name.clone_from(object);
+            }else if &last_name!=object{return Err(AssetExportError::InvalidValue);}
+            if groups.len()>64{return Err(AssetExportError::Limit);}
+            if &last_group!=groups{
+                out.push('g');for g in groups{name(g)?;if g.is_empty()||g.chars().any(char::is_whitespace){return Err(AssetExportError::InvalidValue);}write!(out," {g}").map_err(|_|AssetExportError::Limit)?;}out.push('\n');last_group.clone_from(groups);
+            }
+            let material_name=doc.material_names.get(material).ok_or(AssetExportError::InvalidValue)?;
+            if material!=last_material{
+                let mat=material_name.as_ref().ok_or(AssetExportError::Unsupported("resetting OBJ default material after named material"))?;
+                name(mat)?;if mat.is_empty(){return Err(AssetExportError::InvalidValue);}
+                writeln!(out,"usemtl {mat}").map_err(|_|AssetExportError::Limit)?;last_material=material;
+            }
+            if matches!(record,ObjRecordRef::Surface(_))&&smoothing!=last_smoothing{
+                if let Some(s)=smoothing{if s==0{return Err(AssetExportError::InvalidValue);}writeln!(out,"s {s}").map_err(|_|AssetExportError::Limit)?;}
+                else{out.push_str("s off\n");}last_smoothing=smoothing;
+            }
+            match *record{
+                ObjRecordRef::Surface(i)=>{
+                    let s=doc.surfaces.as_ref().expect("validated");let p=&s.parts[i];let g=&s.geometry;
+                    let end=p.start+p.count;if offsets[0].checked_add(p.count).is_none_or(|n|n>4_000_000){return Err(AssetExportError::Limit);}
+                    // Every authored face corner receives its own vertex; no
+                    // lossy re-weld of normal or UV seams.
+                    for &j in &g.indices[p.start..end]{
+                        let j=j as usize;let v=g.positions[j];write!(out,"v {} {} {}",v.x,v.y,v.z).map_err(|_|AssetExportError::Limit)?;
+                        if include_vertex_colors&&!g.colors.is_empty(){
+                            let c=obj_color(g.colors[j])?;write!(out," {} {} {}",c.r,c.g,c.b).map_err(|_|AssetExportError::Limit)?;
+                        }out.push('\n');if out.len()>256*1024*1024{return Err(AssetExportError::Limit);}
+                    }
+                    if !g.uvs.is_empty(){for &j in &g.indices[p.start..end]{let v=g.uvs[j as usize];writeln!(out,"vt {} {}",v.x,v.y).map_err(|_|AssetExportError::Limit)?;if out.len()>256*1024*1024{return Err(AssetExportError::Limit);}}}
+                    if !g.normals.is_empty(){for &j in &g.indices[p.start..end]{let v=g.normals[j as usize];writeln!(out,"vn {} {} {}",v.x,v.y,v.z).map_err(|_|AssetExportError::Limit)?;if out.len()>256*1024*1024{return Err(AssetExportError::Limit);}}}
+                    for j in (0..p.count).step_by(3){out.push('f');for k in 1..=3{
+                        let v=offsets[0]+j+k;let uv=offsets[1]+j+k;let n=offsets[2]+j+k;
+                        match(g.uvs.is_empty(),g.normals.is_empty()){
+                            (true,true)=>write!(out," {v}"),(false,true)=>write!(out," {v}/{uv}"),(true,false)=>write!(out," {v}//{n}"),(false,false)=>write!(out," {v}/{uv}/{n}"),
+                        }.map_err(|_|AssetExportError::Limit)?;
+                    }out.push('\n');if out.len()>256*1024*1024{return Err(AssetExportError::Limit);}}
+                    offsets[0]+=p.count;if !g.uvs.is_empty(){offsets[1]+=p.count;}if !g.normals.is_empty(){offsets[2]+=p.count;}
+                },
+                ObjRecordRef::Auxiliary(i)=>{
+                    let aux=&doc.auxiliary[i];let g=&aux.geometry;g.validate().map_err(|_|AssetExportError::InvalidValue)?;
+                    if !g.groups.is_empty()||!g.morph_attributes.is_empty()||g.attributes.keys().any(|k|!matches!(k.as_str(),"position"|"uv"|"color")){return Err(AssetExportError::Unsupported("OBJ auxiliary attributes"));}
+                    let pos=g.get_attribute("position").ok_or(AssetExportError::InvalidValue)?;let uv=g.get_attribute("uv");
+                    let color=g.get_attribute("color");let count=g.index.as_ref().map_or(pos.count(),Vec::len);
+                    if count==0||count>4_000_000||offsets[0].checked_add(pos.count()).is_none_or(|n|n>4_000_000){return Err(AssetExportError::Limit);}
+                    if g.draw_range.start!=0||g.draw_range.count.is_some_and(|n|n!=count)||uv.is_some_and(|u|u.item_size()!=2)||color.is_some_and(|c|!matches!(c.item_size(),3|4)){return Err(AssetExportError::InvalidValue);}
+                    let read=|a:&crate::AttributeData,i,j|a.get_component(i,j).map_err(|_|AssetExportError::InvalidValue);
+                    for j in 0..pos.count(){
+                        write!(out,"v {} {} {}",read(pos,j,0)?,read(pos,j,1)?,read(pos,j,2)?).map_err(|_|AssetExportError::Limit)?;
+                        if include_vertex_colors{if let Some(c)=color{
+                            if c.item_size()==4&&read(c,j,3)?!=1.0{return Err(AssetExportError::Unsupported("OBJ per-vertex alpha"));}
+                            let c=obj_color(Color::linear(read(c,j,0)?as f32,read(c,j,1)?as f32,read(c,j,2)?as f32))?;
+                            write!(out," {} {} {}",c.r,c.g,c.b).map_err(|_|AssetExportError::Limit)?;
+                        }}out.push('\n');if out.len()>256*1024*1024{return Err(AssetExportError::Limit);}
+                    }
+                    if let Some(uv)=uv{for j in 0..pos.count(){writeln!(out,"vt {} {}",read(uv,j,0)?,read(uv,j,1)?).map_err(|_|AssetExportError::Limit)?;if out.len()>256*1024*1024{return Err(AssetExportError::Limit);}}}
+                    let vertex=|i:usize|g.index.as_ref().map_or(i,|v|v[i]as usize);
+                    match aux.primitive{
+                        ObjAuxPrimitive::Points=>{
+                            if uv.is_some(){return Err(AssetExportError::Unsupported("OBJ points cannot retain texture coordinates"));}
+                            // Use bounded record lengths instead of one giant list.
+                            for start in (0..count).step_by(128){out.push('p');for i in start..(start+128).min(count){write!(out," {}",offsets[0]+vertex(i)+1).map_err(|_|AssetExportError::Limit)?;}out.push('\n');if out.len()>256*1024*1024{return Err(AssetExportError::Limit);}}
+                        },
+                        ObjAuxPrimitive::LineSegments=>{
+                            if count%2!=0||count==0{return Err(AssetExportError::InvalidValue);}
+                            for i in (0..count).step_by(2){out.push('l');for j in [vertex(i),vertex(i+1)]{
+                                let p=offsets[0]+j+1;let t=offsets[1]+j+1;
+                                if uv.is_some(){write!(out," {p}/{t}")}else{write!(out," {p}")}.map_err(|_|AssetExportError::Limit)?;
+                            }out.push('\n');if out.len()>256*1024*1024{return Err(AssetExportError::Limit);}}
+                        }
+                    }
+                    offsets[0]+=pos.count();if uv.is_some(){offsets[1]+=pos.count();}
+                }
+            }
+            if offsets[0]>4_000_000||out.len()>256*1024*1024{return Err(AssetExportError::Limit);}
+        }
+        if seen_surface.contains(&false)||seen_aux.contains(&false){return Err(AssetExportError::InvalidValue);}
+        Ok(out)
+    }
+}
+fn obj_color(c:crate::Color)->Result<crate::Color,AssetExportError>{
+    if c.to_array().iter().any(|x|!(0.0..=1.0).contains(x)){return Err(AssetExportError::InvalidValue);}
+    Ok(ColorManagement::convert(c,ColorSpace::LinearSrgb,ColorSpace::Srgb))
+}

@@ -121,7 +121,7 @@ pub use lights::{
 pub use loaders::{Cache,Loader,LoaderError,LoadingManager,LoadingTicket,LoadingProgress,LoadingEvent,LoadingEventKind,FileLoader,GLTFLoader,OBJLoader,STLLoader,BufferGeometryLoader,MaterialLoader,ObjectLoader,RawImageLayout,ImageLoader,ImageBitmapLoader,PngImageLoader,TextureLoader,DataTextureLoader,CubeTextureLoader,CompressedTextureLoader};
 pub use materials::{NormalMapType,WireframeCap,WireframeJoin,MaterialPatch, Material, MaterialModel, MaterialOptions, MaterialTextures, MaterialSide, Blending, BlendEquation, BlendFactor, DepthFunction, StencilOperation, PhysicalParameters, DepthPacking, UniformValue, ShaderParameters, MeshBasicMaterial, MeshLambertMaterial, MeshPhongMaterial, MeshToonMaterial, MeshNormalMaterial, MeshDepthMaterial, MeshDistanceMaterial, MeshMatcapMaterial, LineBasicMaterial, LineDashedMaterial, PointsMaterial, SpriteMaterial, ShadowMaterial, ShaderMaterial, RawShaderMaterial};
 pub use math_ops::OrderedEuler;
-pub use mesh_text_import::{ObjDocument,ObjPart,ObjMixedDocument,ObjAuxPart,ObjAuxPrimitive,StlAsciiDocument,StlSolidRange};
+pub use mesh_text_import::{ObjDocument,ObjPart,ObjMixedDocument,ObjAuxPart,ObjAuxPrimitive,ObjRecordRef,StlAsciiDocument,StlSolidRange};
 pub use mesh_cut::{split_closed_mesh,MeshCutError,MeshCutPlane,MeshCutOptions,MeshCutPart,MeshCutResult};
 pub use math::{Color, Euler, Quaternion, Vector2, Vector3};
 pub use morph_objects::{LineTopology,StaticMorphState,TypedLine,TypedPoints};

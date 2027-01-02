@@ -137,3 +137,5 @@ All these are later source-only code stages. First run exact-head local formatti
 - Explicit STL Magics export with 5:5:5 facet color and 8-bit header alpha, original plain STL unchanged; test external loader bit order/header fallback and quantized color round-trip, alpha mismatch and attribute drop checks.
 
 - `OBJLoader::parse_mixed` retains triangle mesh documents and separate typed line/point parts; verify negative indices, line UV and RGB, point-only v fallback, object/group/usemtl labels, and legacy surface parser equivalence. Native LineObject conversion with UV/color remains a separate renderer integration concern.
+
+- Mixed OBJ ordered records and `OBJExporter::parse_mixed_document`: locally round-trip interleaved face/line/point records, object/group/material and smoothing state, UV/normal seams, line UV/color, negative input indices converted to positive output, and explicit lossy-data rejection.
