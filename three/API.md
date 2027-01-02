@@ -551,3 +551,7 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 
 - `lutinrs_three::MeshSurfaceSampler` — [src/surface_sampler.rs](src/surface_sampler.rs#L16)
 - `lutinrs_three::SurfaceSample` — [src/surface_sampler.rs](src/surface_sampler.rs#L8)
+
+- `lutinrs_three::ConvexHull` — [src/hull.rs](src/hull.rs#L40)
+- `lutinrs_three::ConvexGeometry` — [src/hull.rs](src/hull.rs#L196)
+- `lutinrs_three::HullFace` — [src/hull.rs](src/hull.rs#L20)

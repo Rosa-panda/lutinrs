@@ -419,3 +419,7 @@ Pinned r188 addon counterpart: raw scalar-compatible `merge_attributes`, geometr
 ### Native ordinary surface sampling (source-only)
 
 Pinned r188 MeshSurfaceSampler: borrowed immutable typed triangle geometry, one-time bounded area/optional vertex-channel weighted cumulative f64 distribution with O(log n) face lookup, explicit caller RNG/variates and barycentric interpolation of position/normal/linear color/alpha/UV. Zero probability faces excluded, invalid weights/precision collapse/partial draws/active morph records rejected; caller may bake/extract geometry explicitly. Local coordinates only, no hidden world transform or runtime visual/testing claim.
+
+### Native convex hull and ConvexGeometry (source-only)
+
+Pinned r188 addon API comparison. Independent bounded incremental convex hull from finite noncoplanar points: wide initial tetrahedron, outward face planes, visible patch cancellation/single horizon, full input enclosure check and existing independent ConvexSolid manifold validation. Explicit tolerance in world units, point/ray query, flat normals, ordinary Node/Scene base-point traversal with authored transforms/instance matrices. Native algorithm is not the upstream Quickhull acceleration or exact predicates; nearly coplanar/precision-ambiguous cases fail explicitly, work/vertex/face limits apply. This is convex hull generation and not arbitrary exact mesh-vs-mesh CSG. No cloud verification.

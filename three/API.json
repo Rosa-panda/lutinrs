@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 438,
+  "count": 441,
   "examples": [
     {
       "name": "model",
@@ -4424,6 +4424,36 @@
       "category": "geometry",
       "source_path": "src/surface_sampler.rs",
       "source_line": 8,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ConvexHull",
+      "rust_path": "lutinrs_three::ConvexHull",
+      "category": "geometry",
+      "source_path": "src/hull.rs",
+      "source_line": 40,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ConvexGeometry",
+      "rust_path": "lutinrs_three::ConvexGeometry",
+      "category": "geometry",
+      "source_path": "src/hull.rs",
+      "source_line": 196,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "HullFace",
+      "rust_path": "lutinrs_three::HullFace",
+      "category": "geometry",
+      "source_path": "src/hull.rs",
+      "source_line": 20,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
