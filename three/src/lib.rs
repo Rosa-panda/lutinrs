@@ -12,6 +12,7 @@ mod color_style;
 mod core;
 mod curves;
 mod fog;
+mod exporters;
 mod geometry;
 mod geometry_extended;
 mod glb;
@@ -43,6 +44,7 @@ pub use attributes::{AttributeError, AttributeScalar, BufferUsage, UpdateRange, 
 pub use cameras::{ArrayCamera, Camera, CameraNode, CubeCamera, OrthographicCamera, PerspectiveCamera, StereoCamera, ViewOffset};
 pub use curves::{Curve, Curve2, Curve3, Curve3Ext, FrenetFrames, CurveError, CurvePoint, CurvePath, CurvePath2, CurvePath3, LineCurve, LineCurve3, QuadraticBezierCurve, QuadraticBezierCurve3, CubicBezierCurve, CubicBezierCurve3, EllipseCurve, ArcCurve, SplineCurve, ShapePath};
 pub use core::{Intersection, Layers, NodePath, RaycastError, Raycaster};
+pub use exporters::{AssetExportError,GLTFExporter,GltfExportOptions,GltfOutput,OBJExporter,STLExporter};
 pub use fog::{Fog, FogExp2, FogMode};
 pub use geometry::{Bounds, BufferGeometry, GeometryError, GeometryReport};
 pub use geometry_extended::{LineGeometry, WireframeGeometry, EdgesGeometry, PolyhedronGeometry, ShapeGeometry};
@@ -53,7 +55,7 @@ pub use lights::{
     AmbientLight, DirectionalLight, EnvironmentLight, HemisphereLight, Light, LightKind, PointLight,
     SpotLight, RectAreaLight, LightProbe, LightShadow, DirectionalLightShadow, PointLightShadow, SpotLightShadow,
 };
-pub use loaders::{Cache,Loader,LoaderError,LoadingManager,LoadingTicket,LoadingProgress,LoadingEvent,LoadingEventKind,FileLoader,GLTFLoader,OBJLoader,STLLoader,BufferGeometryLoader,MaterialLoader,ObjectLoader,RawImageLayout,ImageLoader,ImageBitmapLoader,TextureLoader,DataTextureLoader,CubeTextureLoader,CompressedTextureLoader};
+pub use loaders::{Cache,Loader,LoaderError,LoadingManager,LoadingTicket,LoadingProgress,LoadingEvent,LoadingEventKind,FileLoader,GLTFLoader,OBJLoader,STLLoader,BufferGeometryLoader,MaterialLoader,ObjectLoader,RawImageLayout,ImageLoader,ImageBitmapLoader,PngImageLoader,TextureLoader,DataTextureLoader,CubeTextureLoader,CompressedTextureLoader};
 pub use materials::{Material, MaterialModel, MaterialOptions, MaterialTextures, MaterialSide, Blending, BlendEquation, BlendFactor, DepthFunction, StencilOperation, PhysicalParameters, DepthPacking, UniformValue, ShaderParameters, MeshBasicMaterial, MeshLambertMaterial, MeshPhongMaterial, MeshToonMaterial, MeshNormalMaterial, MeshDepthMaterial, MeshDistanceMaterial, MeshMatcapMaterial, LineBasicMaterial, LineDashedMaterial, PointsMaterial, SpriteMaterial, ShadowMaterial, ShaderMaterial, RawShaderMaterial};
 pub use math_ops::OrderedEuler;
 pub use math::{Color, Euler, Quaternion, Vector2, Vector3};

@@ -570,3 +570,37 @@ impl Loader for CompressedTextureLoader{
         crate::CompressedTexture::new(self.format.clone(),mips).map_err(|_|LoaderError::Malformed{line:0})
     }
 }
+
+#[derive(Clone,Copy,Debug,Default)]pub struct PngImageLoader;
+impl PngImageLoader{pub fn new()->Self{Self}}
+impl Loader for PngImageLoader{
+    type Output=crate::TextureImage;
+    fn parse(&self,bytes:&[u8])->Result<Self::Output,LoaderError>{check_bytes(bytes)?;crate::decode_png_texture(bytes).map_err(|_|LoaderError::Malformed{line:0})}
+}
+impl ImageLoader{
+    pub fn parse_png(&self,bytes:&[u8])->Result<crate::TextureImage,LoaderError>{
+        let image=PngImageLoader.parse(bytes)?;
+        if image.width!=self.layout.width||image.height!=self.layout.height||image.depth!=self.layout.depth||image.format!=self.layout.format{return Err(LoaderError::Malformed{line:0});}Ok(image)
+    }
+}
+impl TextureLoader{
+    pub fn parse_png(&self,bytes:&[u8])->Result<crate::Texture,LoaderError>{
+        let image=ImageLoader::new(self.layout).parse_png(bytes)?;
+        if image.depth!=1{return Err(LoaderError::Unsupported{line:0});}
+        let mut t=crate::Texture::new(crate::Source::new(crate::SourceData::Image(image)));t.color_space=self.color_space;Ok(t)
+    }
+}
+impl DataTextureLoader{
+    pub fn parse_png(&self,bytes:&[u8])->Result<crate::DataTexture,LoaderError>{
+        let image=ImageLoader::new(self.layout).parse_png(bytes)?;
+        crate::DataTexture::new(image).map_err(|_|LoaderError::Malformed{line:0})
+    }
+}
+impl CubeTextureLoader{
+    pub fn parse_png_faces(&self,faces:[&[u8];6])->Result<crate::CubeTexture,LoaderError>{
+        let loader=ImageLoader::new(self.layout);let mut data=Vec::with_capacity(6);let mut total=0usize;
+        for face in faces{let image=loader.parse_png(face)?;total=total.checked_add(image.width as usize*image.height as usize*image.format.channels()).filter(|&n|n<=MAX_BYTES).ok_or(LoaderError::Limit)?;data.push(image);}
+        let faces:[crate::TextureImage;6]=data.try_into().map_err(|_|LoaderError::Malformed{line:0})?;
+        let mut t=crate::CubeTexture::new(faces).map_err(|_|LoaderError::Malformed{line:0})?;t.color_space=self.color_space;Ok(t)
+    }
+}
