@@ -2102,6 +2102,7 @@ impl PersistentDevice {
                     VertexFormat::Uint8x4 => 41, VertexFormat::Uint16x4 => 95,
                     VertexFormat::Sint32=>99,VertexFormat::Sint32x2=>102,VertexFormat::Sint32x3=>105,VertexFormat::Sint32x4=>108,VertexFormat::Sint8x4=>42,VertexFormat::Sint16x4=>96,
                     VertexFormat::Uint8x2=>20,VertexFormat::Sint8x2=>21,VertexFormat::Unorm8x2=>16,VertexFormat::Snorm8x2=>17,VertexFormat::Uint16x2=>81,VertexFormat::Sint16x2=>82,VertexFormat::Unorm16x2=>77,VertexFormat::Snorm16x2=>78,
+                    VertexFormat::Uint8x3=>27,VertexFormat::Sint8x3=>28,VertexFormat::Unorm8x3=>23,VertexFormat::Snorm8x3=>24,VertexFormat::Uint16x3=>88,VertexFormat::Sint16x3=>89,VertexFormat::Unorm16x3=>84,VertexFormat::Snorm16x3=>85,VertexFormat::Float16x3=>90,
                     VertexFormat::Unorm16x4 => 91, VertexFormat::Snorm16x4 => 92,
                     VertexFormat::Float16x2 => 83, VertexFormat::Float16x4 => 97,
                 };

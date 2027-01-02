@@ -94,15 +94,17 @@ impl TextureViewDescriptor {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VertexFormat {
     Float32, Float32x2, Float32x3, Float32x4,
-    Uint32, Uint32x2, Uint32x3, Uint32x4, Uint8x2, Uint8x4, Uint16x2, Uint16x4,
-    Sint32,Sint32x2,Sint32x3,Sint32x4,Sint8x2,Sint8x4,Sint16x2,Sint16x4,
-    Unorm8x2, Unorm8x4, Snorm8x2, Snorm8x4, Unorm16x2, Unorm16x4, Snorm16x2, Snorm16x4, Float16x2, Float16x4,
+    Uint32, Uint32x2, Uint32x3, Uint32x4, Uint8x2,Uint8x3,Uint8x4,Uint16x2,Uint16x3,Uint16x4,
+    Sint32,Sint32x2,Sint32x3,Sint32x4,Sint8x2,Sint8x3,Sint8x4,Sint16x2,Sint16x3,Sint16x4,
+    Unorm8x2,Unorm8x3,Unorm8x4,Snorm8x2,Snorm8x3,Snorm8x4,Unorm16x2,Unorm16x3,Unorm16x4,Snorm16x2,Snorm16x3,Snorm16x4,Float16x2,Float16x3,Float16x4,
 }
 
 impl VertexFormat {
     pub const fn bytes(self) -> u32 {
         match self {
             Self::Uint8x2|Self::Sint8x2|Self::Unorm8x2|Self::Snorm8x2=>2,
+            Self::Uint8x3|Self::Sint8x3|Self::Unorm8x3|Self::Snorm8x3=>3,
+            Self::Uint16x3|Self::Sint16x3|Self::Unorm16x3|Self::Snorm16x3|Self::Float16x3=>6,
             Self::Uint16x2|Self::Sint16x2|Self::Unorm16x2|Self::Snorm16x2=>4,
             Self::Float32 | Self::Uint32 | Self::Uint8x4 | Self::Sint32 | Self::Sint8x4 | Self::Unorm8x4 | Self::Snorm8x4 | Self::Float16x2 => 4,
             Self::Float32x2 | Self::Uint32x2 | Self::Uint16x4 | Self::Sint32x2 | Self::Sint16x4 | Self::Unorm16x4 | Self::Snorm16x4 | Self::Float16x4 => 8,

@@ -1500,6 +1500,7 @@ mod native {
                             VertexFormat::Uint8x4 => 3, VertexFormat::Uint16x4 => 15,
                             VertexFormat::Sint32=>32,VertexFormat::Sint32x2=>33,VertexFormat::Sint32x3=>34,VertexFormat::Sint32x4=>35,VertexFormat::Sint8x4=>6,VertexFormat::Sint16x4=>18,
                             VertexFormat::Uint8x2=>1,VertexFormat::Sint8x2=>4,VertexFormat::Unorm8x2=>7,VertexFormat::Snorm8x2=>10,VertexFormat::Uint16x2=>13,VertexFormat::Sint16x2=>16,VertexFormat::Unorm16x2=>19,VertexFormat::Snorm16x2=>22,
+                            VertexFormat::Uint8x3=>2,VertexFormat::Sint8x3=>5,VertexFormat::Unorm8x3=>8,VertexFormat::Snorm8x3=>11,VertexFormat::Uint16x3=>14,VertexFormat::Sint16x3=>17,VertexFormat::Unorm16x3=>20,VertexFormat::Snorm16x3=>23,VertexFormat::Float16x3=>26,
                             VertexFormat::Unorm16x4 => 21, VertexFormat::Snorm16x4 => 24,
                             VertexFormat::Float16x2 => 25, VertexFormat::Float16x4 => 27,
                         };

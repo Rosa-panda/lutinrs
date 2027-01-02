@@ -86,13 +86,13 @@ fn attribute_kind(format: VertexFormat) -> (ValueKind, bool,bool) {
     match format {
         VertexFormat::Float32 => (ValueKind::Scalar, false,false),
         VertexFormat::Float32x2 | VertexFormat::Float16x2 | VertexFormat::Unorm8x2 | VertexFormat::Snorm8x2 | VertexFormat::Unorm16x2 | VertexFormat::Snorm16x2 => (ValueKind::Vec2, false,false),
-        VertexFormat::Float32x3 => (ValueKind::Vec3, false,false),
+        VertexFormat::Float32x3|VertexFormat::Float16x3|VertexFormat::Unorm8x3|VertexFormat::Snorm8x3|VertexFormat::Unorm16x3|VertexFormat::Snorm16x3 => (ValueKind::Vec3, false,false),
         VertexFormat::Float32x4 | VertexFormat::Float16x4 | VertexFormat::Unorm8x4 | VertexFormat::Snorm8x4 | VertexFormat::Unorm16x4 | VertexFormat::Snorm16x4 => (ValueKind::Vec4, false,false),
         VertexFormat::Uint32 => (ValueKind::Scalar, true,false),
         VertexFormat::Uint32x2 | VertexFormat::Uint8x2 | VertexFormat::Uint16x2 => (ValueKind::Vec2, true,false),
-        VertexFormat::Uint32x3=>(ValueKind::Vec3,true,false),
+        VertexFormat::Uint32x3|VertexFormat::Uint8x3|VertexFormat::Uint16x3=>(ValueKind::Vec3,true,false),
         VertexFormat::Uint32x4 | VertexFormat::Uint8x4 | VertexFormat::Uint16x4 => (ValueKind::Vec4, true,false),
-        VertexFormat::Sint32=>(ValueKind::Scalar,false,true),VertexFormat::Sint32x2|VertexFormat::Sint8x2|VertexFormat::Sint16x2=>(ValueKind::Vec2,false,true),VertexFormat::Sint32x3=>(ValueKind::Vec3,false,true),VertexFormat::Sint32x4|VertexFormat::Sint8x4|VertexFormat::Sint16x4=>(ValueKind::Vec4,false,true),
+        VertexFormat::Sint32=>(ValueKind::Scalar,false,true),VertexFormat::Sint32x2|VertexFormat::Sint8x2|VertexFormat::Sint16x2=>(ValueKind::Vec2,false,true),VertexFormat::Sint32x3|VertexFormat::Sint8x3|VertexFormat::Sint16x3=>(ValueKind::Vec3,false,true),VertexFormat::Sint32x4|VertexFormat::Sint8x4|VertexFormat::Sint16x4=>(ValueKind::Vec4,false,true),
     }
 }
 
