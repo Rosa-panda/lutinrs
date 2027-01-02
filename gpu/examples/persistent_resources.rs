@@ -64,6 +64,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut readback = [0u8; 48];
     device.read_buffer(&computed, 0, &mut readback)?;
     assert!(readback.as_chunks::<4>().0.iter().all(|word| f32::from_ne_bytes(*word) == 1.0));
+    if std::env::args().any(|arg| arg == "--zip") {
+        let mut zip_graph = Graph::new()?;
+        let a = zip_graph.input::<Float4>(0)?;
+        let b = zip_graph.input::<Float4>(1)?;
+        let sum = zip_graph.add(a, b)?;
+        let zip_shader = zip_graph.compute_zip_map(sum, 64)?;
+        let zipped = device.create_buffer(BufferDescriptor::new(48, BufferUsage::STORAGE | BufferUsage::COPY_SOURCE)?)?;
+        device.dispatch_compute_zip(&zip_shader, [&input, &computed], &zipped, 3)?;
+        device.read_buffer(&zipped, 0, &mut readback)?;
+        assert!(readback.as_chunks::<4>().0.iter().all(|word| f32::from_ne_bytes(*word) == 3.0));
+    }
     println!("Persistent {:?} buffer, view, sampler and shader owners created, native buffer/texture transfers and bounded compute matched", device.backend());
     Ok(())
 }

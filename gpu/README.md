@@ -347,3 +347,5 @@ Run the two-target consumer example with `--msaa` to exercise paired resolves on
 The typed graph also supports scalar comparisons and value selection through `Graph::select`; generated SPIR-V 1.0 explicitly splats a scalar boolean when selecting vectors. Both alternatives are evaluated before selection.
 
 Fixed ordinary 2D color texel reads (`Graph::fetch_texel2d`) lower to Vulkan `OpImageFetch` and Metal texture `read`; the view dimensions/mips are validated from the graph, with no implicit sampler or external texture access.
+
+The bounded element-compute graph can now zip two owned vec4 streams and write a distinct output. Both native backends bind the second stream; Vulkan guards its runtime array length, and Metal uses validated ranges and the guarded invocation count. `persistent_resources --zip` is a local consumer example, not yet separately native-validated.

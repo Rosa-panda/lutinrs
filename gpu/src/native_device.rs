@@ -391,9 +391,32 @@ impl NativeDevice {
         let count = self.create_buffer(count_descriptor)?;
         self.write_buffer(&count, 0, &elements.to_ne_bytes())?;
         #[cfg(any(target_os = "macos", target_os = "ios"))]
-        { self.metal.dispatch_compute(shader, &source.metal, &destination.metal, &count.metal, elements) }
+        { self.metal.dispatch_compute(shader, &source.metal, None, &destination.metal, &count.metal, elements) }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-        { self.vulkan.dispatch_compute(shader, &source.vulkan, &destination.vulkan, &count.vulkan, elements) }
+        { self.vulkan.dispatch_compute(shader, &source.vulkan, None, &destination.vulkan, &count.vulkan, elements) }
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
+        { Err(GpuError::NotImplemented(self.backend)) }
+    }
+
+    /// Combine matching elements from two owned streams into a distinct destination.
+    pub fn dispatch_compute_zip(&self, shader: &crate::shader::ComputeMapShader, sources: [&NativeBuffer; 2], destination: &NativeBuffer, elements: u32) -> Result<(), GpuError> {
+        for source in sources { self.require_backend(source.backend)?; }
+        self.require_backend(destination.backend)?;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        let aliased = sources.iter().any(|source| Rc::ptr_eq(&source.metal, &destination.metal));
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        let aliased = sources.iter().any(|source| Rc::ptr_eq(&source.vulkan, &destination.vulkan));
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
+        let aliased = false;
+        if aliased { return Err(GpuError::InvalidDescriptor("zip map destination must be distinct from inputs")); }
+        let count_descriptor = BufferDescriptor::new(16, BufferUsage::UNIFORM | BufferUsage::COPY_DESTINATION)?;
+        shader.validate_zip_buffers(elements, sources.map(|source| source.descriptor), destination.descriptor, count_descriptor)?;
+        let count = self.create_buffer(count_descriptor)?;
+        self.write_buffer(&count, 0, &elements.to_ne_bytes())?;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        { self.metal.dispatch_compute(shader, &sources[0].metal, Some(&sources[1].metal), &destination.metal, &count.metal, elements) }
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        { self.vulkan.dispatch_compute(shader, &sources[0].vulkan, Some(&sources[1].vulkan), &destination.vulkan, &count.vulkan, elements) }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { Err(GpuError::NotImplemented(self.backend)) }
     }

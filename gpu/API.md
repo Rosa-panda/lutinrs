@@ -46,7 +46,7 @@ The concrete facade is `lutinrs_gpu::native_device::NativeDevice`. Public owners
 | Shader module owner | `create_shader` (does not attach arbitrary raw shaders to graph pipelines) |
 | Graphics pipeline | `create_graph_pipeline`, `create_depth_graph_pipeline` |
 | Draw | `draw_graph`, `draw_graph_batch`, `draw_depth_graph` |
-| Compute | `dispatch_compute_map` (bounded vec4 element map only) |
+| Compute | `dispatch_compute_map`, `dispatch_compute_zip` (bounded vec4 element map / zip only) |
 
 Use `native_device::{BufferPlacement, ColorRegion, DrawRequest, DrawSpan, ColorTarget, DepthTarget, GraphBinding, GraphBindingResource, VertexBufferBinding, IndexBufferBinding}` for binding, draw and copy arguments. `GraphBindingResource::UniformAt` selects an aligned fixed uniform subrange (ordinary `Uniform` is offset zero). The owners expose descriptors, and graph pipelines expose the checked `RenderPlan`. Root exports include `BufferDescriptor`, `BufferUsage`, `Extent2d`, `TextureDescriptor`, `TextureFormat`, `TextureUsage`, `TextureCopyLayout`, `Backend` and `GpuError`.
 
@@ -122,3 +122,5 @@ Two-target multisample draws use one multisampled attachment and one distinct si
 `fetch_texel2d(texture, x, y, mip)` reads a fixed unfiltered integer texel without a sampler, using view-relative coordinates/mip. Both shader stages merge required view dimensions and mip count; the draw rejects insufficient views before native submission.
 
 `fetch_texel2d_dynamic` also accepts graph x/y with a declared rectangular prefix per mip, clamps/floors both, maps nonfinite to zero and checks the entire declared rectangle against the view before native binding.
+
+`Graph::compute_zip_map` takes two corresponding vec4 input streams and produces one output stream. `NativeDevice::dispatch_compute_zip` validates both owned STORAGE ranges and distinct destination; Vulkan also checks both source arrays and output length inside the shader. No arbitrary element indexing.

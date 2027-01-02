@@ -837,9 +837,10 @@ mod native {
         }
 
         pub(crate) fn dispatch_compute(&self, shader: &crate::shader::ComputeMapShader,
-            source: &Rc<PersistentResource>, destination: &Rc<PersistentResource>,
+            source: &Rc<PersistentResource>, second: Option<&Rc<PersistentResource>>, destination: &Rc<PersistentResource>,
             count: &Rc<PersistentResource>, elements: u32) -> Result<(), GpuError> {
             self.same(source)?;
+            if let Some(second) = second { self.same(second)?; }
             self.same(destination)?;
             self.same(count)?;
             let groups = shader.dispatch_groups(elements)?;
@@ -859,12 +860,15 @@ mod native {
             send!(encoder.as_ptr(), c"setBuffer:offset:atIndex:", (), Object => source.ptr(), usize => 0, usize => 0);
             send!(encoder.as_ptr(), c"setBuffer:offset:atIndex:", (), Object => destination.ptr(), usize => 0, usize => 1);
             send!(encoder.as_ptr(), c"setBuffer:offset:atIndex:", (), Object => count.ptr(), usize => 0, usize => 2);
+            if let Some(second) = second { send!(encoder.as_ptr(), c"setBuffer:offset:atIndex:", (), Object => second.ptr(), usize => 0, usize => 3); }
             let group_size = Size { width: groups[0] as usize, height: 1, depth: 1 };
             let threads_per_group = Size { width: threads, height: 1, depth: 1 };
             send!(encoder.as_ptr(), c"dispatchThreadgroups:threadsPerThreadgroup:", (),
                 Size => group_size, Size => threads_per_group);
             send!(encoder.as_ptr(), c"endEncoding", ());
-            self.complete(command, &[source, destination, count, &pipeline, &library])
+            let mut owners = vec![source, destination, count, &pipeline, &library];
+            if let Some(second) = second { owners.push(second); }
+            self.complete(command, &owners)
         }
 
         pub(crate) fn create_graph_pipeline(&self, descriptor: crate::render_plan::GraphRenderDescriptor<'_>,
