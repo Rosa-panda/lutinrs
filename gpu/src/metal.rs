@@ -1725,6 +1725,15 @@ mod native {
     pub(crate) struct PersistentMetalFrame(Rc<DrawableFrame>);
     impl PersistentMetalFrame {
         pub(crate) fn configuration(&self) -> SurfaceConfiguration { self.0.configuration }
+        pub(crate) fn render_target(&self) -> Result<Rc<PersistentResource>, SurfaceError> {
+            self.ready()?;
+            let retained = Owned::new(send!(self.0.texture.as_ptr(), c"retain", Object), "retain drawable texture").map_err(SurfaceError::Device)?;
+            Ok(self.0.lease.device.own(retained))
+        }
+        pub(crate) fn complete_render(&self, success: bool) {
+            if self.0.lease.device.0.quarantined.get() { std::mem::forget(Rc::clone(&self.0)); }
+            self.0.status.set(if success { DrawableStatus::Written } else { DrawableStatus::Ended });
+        }
         fn ready(&self) -> Result<(), SurfaceError> {
             self.0.lease.device.active().map_err(SurfaceError::Device)?;
             if !self.0.lease.layer.available.get() { return Err(SurfaceError::Lost); }

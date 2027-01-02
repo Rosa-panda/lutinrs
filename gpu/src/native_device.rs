@@ -1819,6 +1819,7 @@ pub struct NativeWin32Frame { inner: crate::loader::PersistentWindowFrame }
 #[cfg(target_os = "windows")]
 impl NativeWin32Frame {
     pub fn configuration(&self) -> crate::api::SurfaceConfiguration { self.inner.configuration() }
+    pub fn supports_direct_render(&self) -> bool { self.inner.supports_direct_render() }
     pub fn clear(&self, color: [f32;4]) -> Result<(), crate::api::SurfaceError> { self.inner.clear(color) }
     /// Transfer a same-device offscreen render target's complete mip to the acquired image.
     pub fn copy_from(&self, source: &NativeTexture, mip: u32) -> Result<(), crate::api::SurfaceError> { self.inner.copy_from(&source.vulkan, mip) }
@@ -1846,6 +1847,7 @@ pub struct NativeAndroidFrame { inner: crate::loader::PersistentWindowFrame }
 #[cfg(target_os = "android")]
 impl NativeAndroidFrame {
     pub fn configuration(&self) -> crate::api::SurfaceConfiguration { self.inner.configuration() }
+    pub fn supports_direct_render(&self) -> bool { self.inner.supports_direct_render() }
     pub fn clear(&self, color: [f32;4]) -> Result<(), crate::api::SurfaceError> { self.inner.clear(color) }
     /// Transfer a same-device offscreen render target's complete mip to the acquired image.
     pub fn copy_from(&self, source: &NativeTexture, mip: u32) -> Result<(), crate::api::SurfaceError> { self.inner.copy_from(&source.vulkan, mip) }
@@ -1873,6 +1875,7 @@ pub struct NativeMetalFrame { inner: crate::metal::PersistentMetalFrame }
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 impl NativeMetalFrame {
     pub fn configuration(&self) -> crate::api::SurfaceConfiguration { self.inner.configuration() }
+    pub fn supports_direct_render(&self) -> bool { true }
     pub fn clear(&self, color: [f32;4]) -> Result<(), crate::api::SurfaceError> { self.inner.clear(color) }
     pub fn copy_from(&self, source: &NativeTexture, mip: u32) -> Result<(), crate::api::SurfaceError> { self.inner.copy_from(&source.metal, source.descriptor, mip) }
 }
@@ -1899,13 +1902,40 @@ pub type NativeWindow = crate::MetalLayerWindow;
 
 #[cfg(target_os = "windows")]
 pub type NativeWindowSurface = NativeWin32Surface;
+#[cfg(target_os = "windows")]
+pub type NativeWindowFrame = NativeWin32Frame;
 #[cfg(target_os = "android")]
 pub type NativeWindowSurface = NativeAndroidSurface;
+#[cfg(target_os = "android")]
+pub type NativeWindowFrame = NativeAndroidFrame;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub type NativeWindowSurface = NativeMetalSurface;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub type NativeWindowFrame = NativeMetalFrame;
 
 #[cfg(any(target_os = "windows", target_os = "android", target_os = "macos", target_os = "ios"))]
 impl NativeDevice {
+    /// Draw a full single-sample, single-color graph pass directly into the
+    /// acquired owned window image. No offscreen texture or texture copy.
+    /// Use `supports_direct_render` on the frame for the explicit fallback.
+    pub fn draw_window_graph(&self, pipeline: &NativeRenderPipeline, frame: &NativeWindowFrame,
+        request: DrawRequest<'_>, clear: [f32;4]) -> Result<(), crate::api::SurfaceError> {
+        use crate::api::SurfaceError;
+        if pipeline.plan.is_depth_only() || pipeline.plan.preserve_color() || request.resolve.is_some()
+            || request.second_color.is_some() || !request.additional_colors.is_empty() {
+            return Err(SurfaceError::Device(GpuError::InvalidDescriptor("direct window graph needs full single-color pass without MSAA resolve or color preservation")));
+        }
+        let config = frame.configuration();
+        let descriptor = TextureDescriptor::new(config.extent, config.format, 1, 1, TextureUsage::RENDER_ATTACHMENT).map_err(SurfaceError::Device)?;
+        #[cfg(any(target_os = "windows", target_os = "android"))]
+        let target = NativeTexture { backend: Backend::Vulkan, descriptor, vulkan: frame.inner.render_target()? };
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        let target = NativeTexture { backend: Backend::Metal, descriptor, metal: frame.inner.render_target()? };
+        let result = self.draw_graph(pipeline, &target, 0, request, clear).map_err(SurfaceError::Device);
+        frame.inner.complete_render(result.is_ok());
+        result
+    }
+
     /// Open the native device and exclusive presentation session for the
     /// platform-owned window. On Vulkan, the present-capable queue is selected
     /// before device creation. Apple configures the caller's retained layer.

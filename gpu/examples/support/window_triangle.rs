@@ -55,16 +55,22 @@ impl TrianglePresenter {
             self.pipeline = Some((configuration.format, self.make_pipeline(configuration.format).map_err(SurfaceError::Device)?));
         }
         let (_, pipeline) = self.pipeline.as_ref().ok_or(SurfaceError::Unavailable)?;
-        if self.target.as_ref().is_none_or(|texture| texture.descriptor().extent() != configuration.extent || texture.descriptor().format() != configuration.format) {
-            let descriptor = TextureDescriptor::new(configuration.extent, configuration.format, 1, 1, TextureUsage::RENDER_ATTACHMENT | TextureUsage::COPY_SOURCE).map_err(SurfaceError::Device)?;
-            self.target = Some(self.device.create_texture(descriptor).map_err(SurfaceError::Device)?);
-        }
-        let target = self.target.as_ref().ok_or(SurfaceError::Unavailable)?;
         let buffers = [VertexBufferBinding { buffer: &self.vertices, offset: 0 }];
         let draw = DrawRequest { vertex_buffers: &buffers, index: None, range: DrawRange { first: 0, count: 3 }, instances: DrawRange { first: 0, count: 1 }, base_vertex: 0, stencil_reference: None, blend_constant: None, bindings: &[], depth: None, second_color: None, additional_colors: &[], resolve: None, viewport: None, scissor: None };
-        self.device.draw_graph(pipeline, target, 0, draw, clear).map_err(SurfaceError::Device)?;
         let frame = self.session.acquire()?;
-        frame.view().ok_or(SurfaceError::Outdated)?.copy_from(target, 0)?;
+        let view = frame.view().ok_or(SurfaceError::Outdated)?;
+        if view.supports_direct_render() {
+            self.target = None;
+            self.device.draw_window_graph(pipeline, view, draw, clear)?;
+        } else {
+            if self.target.as_ref().is_none_or(|texture| texture.descriptor().extent() != configuration.extent || texture.descriptor().format() != configuration.format) {
+                let descriptor = TextureDescriptor::new(configuration.extent, configuration.format, 1, 1, TextureUsage::RENDER_ATTACHMENT | TextureUsage::COPY_SOURCE).map_err(SurfaceError::Device)?;
+                self.target = Some(self.device.create_texture(descriptor).map_err(SurfaceError::Device)?);
+            }
+            let target = self.target.as_ref().ok_or(SurfaceError::Unavailable)?;
+            self.device.draw_graph(pipeline, target, 0, draw, clear).map_err(SurfaceError::Device)?;
+            view.copy_from(target, 0)?;
+        }
         frame.present()
     }
 }

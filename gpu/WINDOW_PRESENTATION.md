@@ -3,7 +3,7 @@
 This is application-owned drawing, not a window manager. It uses the native
 Win32/Android Vulkan WSI and Apple Metal CAMetalLayer pathways. The initial
 presentation implementation is synchronous, with one outstanding drawable at a
-time. No window discovery, background screen access, browser or graphics dependency.
+time. No window discovery or background screen access, browser or graphics dependency.
 Window runtime, Android and Apple integration still require local verification.
 
 ## Common entry
@@ -13,8 +13,8 @@ persistent device and its `SurfaceSession<NativeWindowSurface>`.
 
 In the application itself, include the ordinary consumer from
 `gpu/examples/support/window_triangle.rs`. It creates typed shaders, vertex
-buffer, graph pipeline, exact-format offscreen target and complete native
-drawable copy. It uses only public APIs. Typical usage is:
+buffer and graph pipeline. It draws directly to the acquired drawable when
+admitted, otherwise creates a matching offscreen target and copies it. It uses only public APIs. Typical usage is:
 
 ```rust,ignore
 let (device, session) = NativeDevice::open_window(&window, AdapterChoice::Default)?;
@@ -91,3 +91,5 @@ https://developer.apple.com/documentation/quartzcore/cametallayer
 https://developer.apple.com/documentation/metal/mtlcommandbuffer/present(_:)
 
 Windowed Vulkan startup requires the exact platform instance extensions plus VK_KHR_swapchain before selecting an eligible device. Missing extensions are explicit native errors. The scoped Win32 event pump preserves a host thread's `WM_QUIT`. Metal capability reports require actual drawable timeout support and, on macOS, the display-sync selector.
+
+The current example prefers `supports_direct_render()` and `draw_window_graph`, a complete single-color pass on the acquired image. It uses the matching offscreen copy only when native swapchain usage does not admit color attachment. Direct graph rendering on this new code path still needs local window validation; prior offscreen-copy display is a separate result.

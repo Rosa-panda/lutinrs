@@ -204,6 +204,8 @@ impl PersistentDevice {
 pub(crate) struct PersistentTexture {
     image: Option<RawResource>,
     memory: Option<RawResource>,
+    #[cfg(any(target_os = "windows", target_os = "android"))]
+    presentation: Option<(Resource, Rc<presentation::AcquiredFrame>)>,
     descriptor: TextureDescriptor,
     layouts: Cell<[i32; 32]>,
     color_framebuffer: RefCell<Option<Rc<CachedColorFramebuffer>>>,
@@ -596,7 +598,8 @@ impl PersistentDevice {
         let allocation = offscreen::allocate_texture(&self.0.library, self.0.physical, self.0.reference(), descriptor)?;
         let image = allocation.image.into_raw();
         let memory = allocation.memory.into_raw();
-        Ok(Rc::new(PersistentTexture { image: Some(image), memory: Some(memory), descriptor,
+        Ok(Rc::new(PersistentTexture { image: Some(image), memory: Some(memory),
+            #[cfg(any(target_os = "windows", target_os = "android"))] presentation: None, descriptor,
             layouts: Cell::new([0; 32]), color_framebuffer: RefCell::new(None), storage_view: RefCell::new(None), context: Rc::clone(&self.0) }))
     }
 
@@ -606,9 +609,9 @@ impl PersistentDevice {
             return Err(GpuError::InvalidDescriptor("resource belongs to another Vulkan device owner"));
         }
         view.validate(source)?;
-        let image = texture.image.as_ref().ok_or(GpuError::InvalidNativeHandle("persistent texture"))?;
+        let image = texture.get_image()?;
         let info = ViewInfo {
-            s_type: 15, next: ptr::null(), flags: 0, image: image.handle, view_type: 1,
+            s_type: 15, next: ptr::null(), flags: 0, image, view_type: 1,
             format: offscreen::native_format(source.format()), components: [0; 4],
             range: ViewRange {
                 aspect_mask: match view.aspect { TextureAspect::Color => 1, TextureAspect::Depth => 2, TextureAspect::DepthStencil => 6 },
@@ -973,6 +976,7 @@ type BlitImage = unsafe extern "system" fn(Handle, Resource, i32, Resource, i32,
 type ClearImage = unsafe extern "system" fn(Handle, Resource, i32, *const [f32; 4], u32, *const ImageRange);
 
 const UNDEFINED: i32 = 0;
+const PRESENT_SRC: i32 = 1000001002;
 const TRANSFER_SRC: i32 = 6;
 const TRANSFER_DST: i32 = 7;
 const GENERAL: i32 = 1;
@@ -1004,7 +1008,10 @@ impl PersistentTexture {
         self.layouts.set(states);
     }
     fn get_image(&self) -> Result<Resource, GpuError> {
-        self.image.as_ref().map(|image| image.handle).ok_or(GpuError::InvalidNativeHandle("persistent texture image"))
+        if let Some(image) = &self.image { return Ok(image.handle); }
+        #[cfg(any(target_os = "windows", target_os = "android"))]
+        if let Some((image, _owner)) = &self.presentation { return Ok(*image); }
+        Err(GpuError::InvalidNativeHandle("persistent texture image"))
     }
 
     fn transition(&self, mip: u32, next: i32) -> Result<(usize, u32, ImageBarrier), GpuError> {
@@ -2144,6 +2151,21 @@ impl PersistentDevice {
             clear: draw.clear, depth_clear: draw.depth.as_ref().map(|d| d.clear), extra_clears: &extra_clears, stencil_clear: draw.depth.as_ref().map_or(0, |d| d.stencil_clear), depth_only: plan.is_depth_only(), viewport: draw.viewport, scissor: draw.scissor, buffers: &vertices, index, range: draw.range, instances: draw.instances,
             base_vertex: draw.base_vertex, stencil_reference: draw.stencil_reference, default_stencil_reference: plan.stencil().map(|state| state.references()), blend_constant: (!plan.is_depth_only()).then(|| draw.blend_constant.unwrap_or(plan.blend_constant())), additional: draw.additional, span_geometry: &span_geometry, span_sets: &span_sets,
         })?;
+        // An internal acquired-window alias has no owned image allocation.
+        // A completed direct graph pass publishes the whole image for present
+        // in this same native command buffer, without an offscreen copy.
+        #[cfg(any(target_os = "android", target_os = "windows"))]
+        let final_color_layout = if draw.target.presentation.is_some() { PRESENT_SRC } else { COLOR_ATTACHMENT };
+        #[cfg(not(any(target_os = "android", target_os = "windows")))]
+        let final_color_layout = COLOR_ATTACHMENT;
+        if final_color_layout == PRESENT_SRC {
+            let target_barrier = ImageBarrier { s_type: 45, next: ptr::null(), src_access: COLOR_WRITE, dst_access: 0,
+                old_layout: COLOR_ATTACHMENT, new_layout: PRESENT_SRC, src_family: u32::MAX, dst_family: u32::MAX,
+                image: draw.target.get_image()?, range: ImageRange { aspect_mask: 1, base_mip: 0, mip_count: 1, base_layer: 0, layer_count: 1 } };
+            // SAFETY: exclusive acquired image, full render-pass stores finished,
+            // no additional color/resolve target in this direct-window subset.
+            unsafe { barrier(session.command, COLOR_STAGE, 0x2000, 0, 0, ptr::null(), 0, ptr::null(), 1, (&target_barrier as *const ImageBarrier).cast()); }
+        }
         let completed = session.finish(&self.0, || {
             std::mem::forget(Rc::clone(pipeline));
             std::mem::forget(Rc::clone(draw.target));
@@ -2180,7 +2202,7 @@ impl PersistentDevice {
             std::mem::forget(Rc::clone(&self.0));
         });
         if let Some((index, _, _)) = &color_transition {
-            draw.target.set_layout(*index, if completed.is_ok() { COLOR_ATTACHMENT } else { UNKNOWN });
+            draw.target.set_layout(*index, if completed.is_ok() { final_color_layout } else { UNKNOWN });
         }
         for (color, (index, _, _)) in draw.second_color.iter().chain(&draw.additional_colors).zip(&extra_transitions) {
             color.texture.set_layout(*index, if completed.is_ok() { COLOR_ATTACHMENT } else { UNKNOWN });

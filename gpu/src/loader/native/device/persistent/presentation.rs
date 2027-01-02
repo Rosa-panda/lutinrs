@@ -6,7 +6,6 @@ use crate::Extent2d;
 use crate::TextureFormat;
 use std::ffi::c_char;
 
-const PRESENT_SRC: i32 = 1000001002;
 const OUT_OF_DATE: i32 = -1000001004;
 const SURFACE_LOST: i32 = -1000000000;
 const SUBOPTIMAL: i32 = 1000001003;
@@ -108,6 +107,7 @@ struct Chain {
     images: Vec<Resource>,
     configuration: SurfaceConfiguration,
     client_extent: Extent2d,
+    direct_render: bool,
     commands: Commands,
     lease: Rc<PresentationLease>,
 }
@@ -153,12 +153,26 @@ impl Drop for Chain {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FrameStatus { Acquired, Written, Ended }
-struct AcquiredFrame {
+pub(super) struct AcquiredFrame {
     chain: Rc<Chain>, index: u32, status: Cell<FrameStatus>, suboptimal: bool,
 }
 pub(crate) struct PersistentWindowFrame { state: Rc<AcquiredFrame> }
 impl PersistentWindowFrame {
     pub(crate) fn configuration(&self) -> SurfaceConfiguration { self.state.chain.configuration }
+    pub(crate) fn supports_direct_render(&self) -> bool { self.state.chain.direct_render }
+    pub(crate) fn render_target(&self) -> Result<Rc<PersistentTexture>, SurfaceError> {
+        if self.state.status.get() != FrameStatus::Acquired { return Err(SurfaceError::Outdated); }
+        let chain = &self.state.chain;
+        chain.context().active().map_err(map_error)?;
+        if !chain.direct_render { return Err(SurfaceError::Unavailable); }
+        let image = *chain.images.get(self.state.index as usize).ok_or(SurfaceError::Outdated)?;
+        let descriptor = TextureDescriptor::new(chain.configuration.extent, chain.configuration.format, 1, 1, crate::TextureUsage::RENDER_ATTACHMENT).map_err(map_error)?;
+        Ok(Rc::new(PersistentTexture { image: None, memory: None, presentation: Some((image, Rc::clone(&self.state))), descriptor,
+            layouts: Cell::new([UNDEFINED;32]), color_framebuffer: RefCell::new(None), storage_view: RefCell::new(None), context: Rc::clone(&chain.lease.context) }))
+    }
+    pub(crate) fn complete_render(&self, success: bool) {
+        self.state.status.set(if success { FrameStatus::Written } else { FrameStatus::Ended });
+    }
     /// Transfer a complete initialized mip from an owned same-device color texture.
     pub(crate) fn copy_from(&self, source: &Rc<PersistentTexture>, mip: u32) -> Result<(), SurfaceError> {
         if self.state.status.get() != FrameStatus::Acquired { return Err(SurfaceError::Outdated); }
@@ -312,8 +326,9 @@ impl PersistentWindowSurface {
         let mut count = caps.min_count.saturating_add(1).min(WINDOW_IMAGE_LIMIT);
         if caps.max_count != 0 { count = count.min(caps.max_count); }
         if count < caps.min_count || count == 0 { return Err(SurfaceError::Unavailable); }
+        let direct_render = caps.usage & 0x10 != 0;
         let info = SwapchainInfo { s_type: 1000001000, next: ptr::null(), flags: 0, surface: surface.handle, min_images: count,
-            format, color_space: 0, extent, layers: 1, usage: 2, sharing: 0, family_count: 0, families: ptr::null(),
+            format, color_space: 0, extent, layers: 1, usage: 2 | if direct_render { 0x10 } else { 0 }, sharing: 0, family_count: 0, families: ptr::null(),
             transform: caps.current_transform, alpha, present_mode, clipped: 1, old_swapchain: NULL_RESOURCE };
         let mut handle = NULL_RESOURCE;
         // SAFETY: capability-checked native create info, owned surface, no arbitrary handle.
@@ -329,7 +344,7 @@ impl PersistentWindowSurface {
         if images_count == 0 || images_count as usize > images.len() { return Err(SurfaceError::Unavailable); }
         images.truncate(images_count as usize);
         if images.contains(&NULL_RESOURCE) { return Err(SurfaceError::Unavailable); }
-        Ok(Rc::new(Chain { resource: Some(owned.into_raw()), images, configuration, client_extent, commands: self.commands, lease: Rc::clone(&self.lease) }))
+        Ok(Rc::new(Chain { resource: Some(owned.into_raw()), images, configuration, client_extent, direct_render, commands: self.commands, lease: Rc::clone(&self.lease) }))
     }
 
     fn retire_chain(&mut self) {
