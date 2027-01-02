@@ -257,6 +257,33 @@ impl Writer {
         }
         Ok((attrs, self.indices(&g.indices)?))
     }
+    /// glTF native POINTS and LINES primitive modes, not thin triangles.
+    fn linear_mesh(&mut self,name:&str,positions:&[crate::Vector3],indices:Option<&[u32]>,colors:&[crate::Color],mat:&MeshStandardMaterial,mode:u32)->Result<usize,ExportError>{
+        if positions.is_empty() || positions.iter().any(|p|!p.is_finite()) {return Err(ExportError::InvalidAttribute);}
+        if let Some(indices)=indices{if indices.is_empty()||indices.iter().any(|&i|i as usize>=positions.len()){return Err(ExportError::InvalidAttribute);}}
+        let mut lo=positions[0];let mut hi=lo;
+        for p in positions{lo.x=lo.x.min(p.x);lo.y=lo.y.min(p.y);lo.z=lo.z.min(p.z);hi.x=hi.x.max(p.x);hi.y=hi.y.max(p.y);hi.z=hi.z.max(p.z);}
+        let mut material=mat.clone();
+        match (&material.model,mode){
+            (crate::MaterialModel::LineBasic{linewidth},1) if *linewidth==1.0 => {},
+            (crate::MaterialModel::Points{size,..},0) if *size==1.0 => {},
+            (crate::MaterialModel::Basic,_)=>{},
+            _=>return Err(ExportError::UnsupportedFeature("nonstandard line/point material")),
+        }
+        material.model=crate::MaterialModel::Basic;
+        let m=self.material(&material)?;
+        let position=self.floats(positions.iter().map(|v|v.to_array()),positions.len(),"VEC3",Some((lo.to_array(),hi.to_array())))?;
+        let mut attrs=format!("\"POSITION\":{position}");
+        if material.vertex_colors&&!colors.is_empty(){
+            if colors.len()!=positions.len()||colors.iter().any(|c|!c.to_array().into_iter().all(unit)){return Err(ExportError::InvalidAttribute);}
+            let col=self.floats(colors.iter().map(|v|v.to_array()),positions.len(),"VEC3",None)?;
+            attrs.push_str(&format!(",\"COLOR_0\":{col}"));
+        }
+        let index=if let Some(indices)=indices{format!(",\"indices\":{}",self.indices(indices)?)}else{String::new()};
+        let i=self.meshes.len();
+        let json=format!("{{\"name\":{},\"primitives\":[{{\"attributes\":{{{attrs}}}{index},\"material\":{m},\"mode\":{mode}}}]}}",quote(name));
+        self.account_json(json.len())?;self.meshes.push(json);Ok(i)
+    }
     fn mesh(
         &mut self,
         name: &str,
@@ -457,7 +484,14 @@ impl Writer {
                 crate::AdditionalObject::Clipping(_) => return Err(ExportError::UnsupportedFeature("clipping group")),
                 crate::AdditionalObject::Lod(_) => return Err(ExportError::UnsupportedFeature("LOD scene semantics")),
                 crate::AdditionalObject::Sprite(_) => return Err(ExportError::UnsupportedFeature("sprite billboard")),
-                crate::AdditionalObject::Line(_) | crate::AdditionalObject::LineLoop(_) | crate::AdditionalObject::LineSegments(_) | crate::AdditionalObject::Points(_) => return Err(ExportError::UnsupportedFeature("line/point GLB primitive")),
+                crate::AdditionalObject::Line(l) | crate::AdditionalObject::LineLoop(l) | crate::AdditionalObject::LineSegments(l) => {
+                    l.geometry.validate().map_err(|_|ExportError::InvalidAttribute)?;
+                    format!(",\"mesh\":{}",self.linear_mesh(&l.name,&l.geometry.positions,Some(&l.geometry.indices),&[],&l.material,1)?)
+                }
+                crate::AdditionalObject::Points(p) => {
+                    p.geometry.validate().map_err(|_|ExportError::InvalidAttribute)?;
+                    format!(",\"mesh\":{}",self.linear_mesh(&p.name,&p.geometry.positions,None,&p.geometry.colors,&p.material,0)?)
+                }
             },
             Node::Instanced(m) => {
                 if m.instances.is_empty() {
@@ -488,6 +522,8 @@ impl Writer {
 /// custom normals and non-finite inputs produce errors rather than invalid JSON.
 /// Maximum encoded buffer/document size is 256 MiB.
 pub fn export_glb(scene: &Scene) -> Result<Vec<u8>, ExportError> {
+    if scene.environment.is_some()||scene.override_material.is_some(){return Err(ExportError::UnsupportedFeature("scene texture/override material"));}
+    if !scene.background_intensity.is_finite()||scene.background_intensity<0.0||!scene.environment_intensity.is_finite()||scene.environment_intensity<0.0||!scene.background_blurriness.is_finite()||!(0.0..=1.0).contains(&scene.background_blurriness)||!scene.background_rotation.is_finite()||!scene.environment_rotation.is_finite(){return Err(ExportError::InvalidTransform);}
     let mut w = Writer::default();
     let roots = scene
         .children
@@ -497,6 +533,28 @@ pub fn export_glb(scene: &Scene) -> Result<Vec<u8>, ExportError> {
     let mut json=String::from("{\"asset\":{\"version\":\"2.0\",\"generator\":\"lutinrs-three\"},\"scene\":0,\"scenes\":[{");
     if !roots.is_empty() {
         json.push_str(&format!("\"nodes\":{}", ids(&roots)));
+    }
+    let mut extras=Vec::new();
+    if let Some(c)=scene.background{
+        if !c.is_finite(){return Err(ExportError::InvalidAttribute);}
+        extras.push(format!("\"background\":{}",nums(&c.to_array())));
+    }
+    if let Some(fog)=scene.fog {
+        fog.factor(0.0).map_err(|_|ExportError::InvalidAttribute)?;
+        let value=match fog{
+            crate::FogMode::Linear(f)=>format!("{{\"kind\":\"linear\",\"color\":{},\"near\":{},\"far\":{}}}",nums(&f.color.to_array()),f.near,f.far),
+            crate::FogMode::Exponential(f)=>format!("{{\"kind\":\"exponential\",\"color\":{},\"density\":{}}}",nums(&f.color.to_array()),f.density),
+        };extras.push(format!("\"fog\":{value}"));
+    }
+    if scene.background_intensity!=1.0{extras.push(format!("\"backgroundIntensity\":{}",scene.background_intensity));}
+    if scene.environment_intensity!=1.0{extras.push(format!("\"environmentIntensity\":{}",scene.environment_intensity));}
+    if scene.background_blurriness!=0.0{extras.push(format!("\"backgroundBlurriness\":{}",scene.background_blurriness));}
+    // Euler order is significant. Until serialized directly, reject different
+    // rotation metadata rather than discarding it in this static GLB dialect.
+    if scene.background_rotation!=Euler::default()||scene.environment_rotation!=Euler::default(){return Err(ExportError::UnsupportedFeature("scene environment/background rotation"));}
+    if !extras.is_empty(){
+        if !roots.is_empty(){json.push(',');}
+        json.push_str(&format!("\"extras\":{{\"lutinrsScene\":{{{}}}}}",extras.join(",")));
     }
     json.push_str("}]");
     // Empty optional top-level arrays are not valid glTF, so omit them.

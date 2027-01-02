@@ -17,6 +17,7 @@ mod glb;
 mod import;
 mod json;
 mod lights;
+mod loaders;
 mod materials;
 mod math;
 mod math_extended;
@@ -42,6 +43,7 @@ pub use lights::{
     AmbientLight, DirectionalLight, EnvironmentLight, HemisphereLight, Light, LightKind, PointLight,
     SpotLight,
 };
+pub use loaders::{Cache,Loader,LoaderError,LoadingManager,LoadingTicket,LoadingProgress,LoadingEvent,LoadingEventKind,FileLoader,GLTFLoader,OBJLoader,STLLoader};
 pub use materials::{Material, MaterialModel, MaterialOptions, MaterialTextures, MaterialSide, Blending, BlendEquation, BlendFactor, DepthFunction, StencilOperation, PhysicalParameters, DepthPacking, UniformValue, ShaderParameters, MeshBasicMaterial, MeshLambertMaterial, MeshPhongMaterial, MeshToonMaterial, MeshNormalMaterial, MeshDepthMaterial, MeshDistanceMaterial, MeshMatcapMaterial, LineBasicMaterial, LineDashedMaterial, PointsMaterial, SpriteMaterial, ShadowMaterial, ShaderMaterial, RawShaderMaterial};
 pub use math::{Color, Euler, Quaternion, Vector2, Vector3};
 pub use objects::{AdditionalObject, BatchedMesh, BatchInstance, ClippingGroup, Line, LineLoop, LineSegments, LineObject, LOD, Lod, LodLevel, ObjectError, Points, PointsGeometry, Sprite};

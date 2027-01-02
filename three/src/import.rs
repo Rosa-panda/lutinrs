@@ -532,6 +532,35 @@ impl<'a> Reader<'a> {
         geometry.validate()?;
         Ok((geometry, mat))
     }
+    fn primitive(&mut self,p:&Json)->Result<Node,ImportError>{
+        let mode=uint(p,"mode",4)?;
+        if mode==4{let(g,m)=self.geometry(p)?;return Ok(Mesh::new(g,m).into());}
+        if mode>3{return Err(ImportError::UnsupportedFeature(format!("primitive mode {mode}")));}
+        require_absent(p,&["targets","extensions"])?;
+        let attrs=required(p,"attributes")?;
+        for k in attrs.object()?.keys(){if k!="POSITION"&&!(mode==0&&k=="COLOR_0"){return Err(ImportError::UnsupportedFeature(format!("attribute {k}")));}}
+        let positions:Vec<_>=self.floats::<3>(required(attrs,"POSITION")?.uint()?)?.into_iter().map(v3).collect();
+        let colors:Vec<_>=if let Some(c)=attrs.get("COLOR_0"){self.floats::<3>(c.uint()?)?.into_iter().map(color).collect()}else{Vec::new()};
+        if !colors.is_empty()&&colors.len()!=positions.len(){return Err(ImportError::InvalidAttribute);}
+        let indices=if let Some(a)=p.get("indices"){let a=self.accessor(a.uint()?)?;self.account(a.count,4)?;a.indices()?}else{self.account(positions.len(),4)?;(0..positions.len() as u32).collect()};
+        if indices.is_empty()||indices.iter().any(|&i|i as usize>=positions.len()){return Err(ImportError::InvalidAttribute);}
+        let mut mat=p.get("material").map_or_else(||Ok(MeshStandardMaterial::default()),|i|material(array(self.doc,"materials")?.get(i.uint()?).ok_or(ImportError::InvalidReference)?))?;
+        if mode==0{
+            self.account(indices.len(),24)?;
+            mat.model=crate::MaterialModel::Points{size:1.0,size_attenuation:false};mat.vertex_colors=!colors.is_empty();
+            let geometry=crate::PointsGeometry{positions:indices.iter().map(|&i|positions[i as usize]).collect(),colors:if colors.is_empty(){Vec::new()}else{indices.iter().map(|&i|colors[i as usize]).collect()}};
+            return crate::Points::new(geometry,mat).map(Into::into).map_err(|_|ImportError::InvalidAttribute);
+        }
+        mat.model=crate::MaterialModel::LineBasic{linewidth:1.0};
+        let pairs=if mode==1{if !indices.len().is_multiple_of(2){return Err(ImportError::InvalidAttribute);}indices}else{
+            if indices.len()<2 || mode==2&&indices.len()<3{return Err(ImportError::InvalidAttribute);}
+            self.account(indices.len(),8)?;
+            let mut pairs=Vec::with_capacity(indices.len()*2);
+            for edge in indices.windows(2){pairs.extend_from_slice(edge);}
+            if mode==2{pairs.extend([indices[indices.len()-1],indices[0]]);}pairs
+        };
+        crate::LineSegments::new(crate::LineGeometry{positions,indices:pairs},mat).map(Into::into).map_err(|_|ImportError::InvalidAttribute)
+    }
     fn node(&mut self, index: usize, depth: u8) -> Result<Node, ImportError> {
         if depth >= 128 {
             return Err(ImportError::TooLarge);
@@ -591,17 +620,15 @@ impl<'a> Reader<'a> {
                 return Err(ImportError::InvalidScene);
             }
             if primitives.len() == 1 && children.is_empty() {
-                let (g, m) = self.geometry(&primitives[0])?;
-                let mut mesh = Mesh::new(g, m);
-                mesh.object = obj;
-                return Ok(mesh.into());
+                let mut primitive=self.primitive(&primitives[0])?;
+                *primitive.object_mut()=obj;
+                return Ok(primitive);
             }
             let mesh_name = name(mesh)?;
             for p in primitives {
-                let (g, m) = self.geometry(p)?;
-                let mut mesh = Mesh::new(g, m);
-                mesh.name = mesh_name.clone();
-                group.add(mesh);
+                let mut primitive=self.primitive(p)?;
+                primitive.object_mut().name=mesh_name.clone();
+                group.add(primitive);
             }
         }
         group.object = obj;
@@ -714,6 +741,22 @@ pub fn import_glb(bytes: &[u8]) -> Result<Scene, ImportError> {
         allocated: 0,
     };
     let mut scene = Scene::new();
+    if let Some(meta)=root.get("extras").and_then(|e|e.get("lutinrsScene")){
+        if meta.get("background").is_some(){scene.background=Some(color(vector(meta,"background",[0.0;3])?));}
+        scene.background_intensity=float(meta,"backgroundIntensity",1.0)?;
+        scene.environment_intensity=float(meta,"environmentIntensity",1.0)?;
+        scene.background_blurriness=float(meta,"backgroundBlurriness",0.0)?;
+        if scene.background_intensity<0.0||scene.environment_intensity<0.0||!(0.0..=1.0).contains(&scene.background_blurriness){return Err(ImportError::InvalidAttribute);}
+        if let Some(fog)=meta.get("fog"){
+            let c=color(vector(fog,"color",[1.0;3])?);
+            let mode=match required(fog,"kind")?.string()?{
+                "linear"=>crate::FogMode::Linear(crate::Fog::new(c,number(required(fog,"near")?)?,number(required(fog,"far")?)?)),
+                "exponential"=>crate::FogMode::Exponential(crate::FogExp2::new(c,number(required(fog,"density")?)?)),
+                _=>return Err(ImportError::UnsupportedFeature("scene fog kind".into())),
+            };
+            mode.factor(0.0).map_err(|_|ImportError::InvalidAttribute)?;scene.fog=Some(mode);
+        }
+    }
     for n in array(root, "nodes")? {
         scene.add(reader.node(n.uint()?, 0)?);
     }
