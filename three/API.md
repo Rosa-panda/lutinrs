@@ -589,3 +589,8 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::ExrChannel` — [src/exr.rs](src/exr.rs#L59)
 - `lutinrs_three::ExrImage` — [src/exr.rs](src/exr.rs#L61)
 - `lutinrs_three::decode_exr_texture` — [src/exr.rs](src/exr.rs#L455)
+
+- `lutinrs_three::EXRExporter` — [src/exr_export.rs](src/exr_export.rs#L69)
+- `lutinrs_three::ExrExportOptions` — [src/exr_export.rs](src/exr_export.rs#L13)
+- `lutinrs_three::ExrOutputType` — [src/exr_export.rs](src/exr_export.rs#L11)
+- `lutinrs_three::encode_exr_texture` — [src/exr_export.rs](src/exr_export.rs#L161)
