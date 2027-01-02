@@ -8,7 +8,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let window = Win32Window::new("LutinRS GPU presentation", Extent2d::new(640, 480)?)?;
     let (device, session) = NativeDevice::open_window(&window, AdapterChoice::Default).map_err(|error| format!("{error:?}"))?;
     let mut presenter = window_triangle::TrianglePresenter::new(device, session).map_err(|error| format!("{error:?}"))?;
-    if std::env::args().any(|arg| arg == "--indirect") { presenter.enable_indirect().map_err(|error| format!("{error:?}"))?; }
+    let indirect = std::env::args().any(|arg| arg == "--indirect");
+    let sequence = std::env::args().any(|arg| arg == "--sequence");
+    if indirect && sequence { return Err("choose --indirect or --sequence".into()); }
+    if indirect { presenter.enable_indirect().map_err(|error| format!("{error:?}"))?; }
+    if sequence { presenter.enable_sequence(); }
     for i in 0..300 {
         window.poll_events();
         if window.is_closed() { presenter.suspend(); break; }

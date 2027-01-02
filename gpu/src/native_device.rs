@@ -2184,6 +2184,21 @@ impl NativeDevice {
         result
     }
 
+    /// Render compatible ordinary single-color pipelines directly into the
+    /// acquired native window image in one pass, with no offscreen copy.
+    pub fn draw_window_graph_sequence(&self, frame: &NativeWindowFrame, draws: &[PipelineDraw<'_>], clear: [f32;4]) -> Result<(), crate::api::SurfaceError> {
+        use crate::api::SurfaceError;
+        let config = frame.configuration();
+        let descriptor = TextureDescriptor::new(config.extent, config.format, 1, 1, TextureUsage::RENDER_ATTACHMENT).map_err(SurfaceError::Device)?;
+        #[cfg(any(target_os = "windows", target_os = "android"))]
+        let target = NativeTexture { backend: Backend::Vulkan, descriptor, vulkan: frame.inner.render_target()? };
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        let target = NativeTexture { backend: Backend::Metal, descriptor, metal: frame.inner.render_target()? };
+        let result = self.draw_graph_sequence(&target, 0, draws, clear).map_err(SurfaceError::Device);
+        frame.inner.complete_render(result.is_ok());
+        result
+    }
+
     /// Open the native device and exclusive presentation session for the
     /// platform-owned window. On Vulkan, the present-capable queue is selected
     /// before device creation. Apple configures the caller's retained layer.

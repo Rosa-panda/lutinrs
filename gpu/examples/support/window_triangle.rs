@@ -2,7 +2,7 @@
 //! App owns window/layer lifecycle and calls draw after receiving positive pixel dimensions.
 use lutinrs_gpu::{BufferDescriptor, BufferUsage, Extent2d, TextureDescriptor, TextureFormat, TextureUsage,
     api::{ColorTargetState, CullMode, DrawRange, FrontFace, PrimitiveTopology, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode, SurfaceError},
-    native_device::{DrawRequest, VertexBufferBinding, NativeBuffer, NativeDevice, NativeIndirectDraws, IndirectDrawArguments, NativeRenderPipeline, NativeTexture, NativeWindowSurface},
+    native_device::{DrawRequest, VertexBufferBinding, NativeBuffer, NativeDevice, NativeIndirectDraws, IndirectDrawArguments, PipelineDraw, NativeRenderPipeline, NativeTexture, NativeWindowSurface},
     surface_session::{SurfaceSession, SurfaceStatus},
     render_plan::GraphRenderDescriptor, shader::{Float, Float3, Float4, Graph}};
 
@@ -14,6 +14,8 @@ pub struct TrianglePresenter {
     target: Option<NativeTexture>,
     last_client: Option<Extent2d>,
     indirect: Option<NativeIndirectDraws>,
+    sequence: bool,
+    secondary: Option<(TextureFormat, NativeRenderPipeline)>,
 }
 impl TrianglePresenter {
     pub fn new(device: NativeDevice, session: SurfaceSession<NativeWindowSurface>) -> Result<Self, SurfaceError> {
@@ -22,15 +24,16 @@ impl TrianglePresenter {
         let descriptor = BufferDescriptor::new(bytes.len() as u64, BufferUsage::VERTEX | BufferUsage::COPY_DESTINATION).map_err(SurfaceError::Device)?;
         let vertices = device.create_buffer(descriptor).map_err(SurfaceError::Device)?;
         device.write_buffer(&vertices, 0, &bytes).map_err(SurfaceError::Device)?;
-        Ok(Self { device, session, vertices, pipeline: None, target: None, last_client: None, indirect: None })
+        Ok(Self { device, session, vertices, pipeline: None, target: None, last_client: None, indirect: None, sequence: false, secondary: None })
     }
     pub fn enable_indirect(&mut self) -> Result<(), SurfaceError> {
         let packet = IndirectDrawArguments { range: DrawRange { first: 0, count: 3 }, instances: DrawRange { first: 0, count: 1 }, base_vertex: 0 };
         self.indirect = Some(self.device.create_indirect_draws(&[packet, packet], false).map_err(SurfaceError::Device)?);
         Ok(())
     }
+    pub fn enable_sequence(&mut self) { self.sequence = true; }
     pub fn suspend(&mut self) { self.session.suspend(); self.last_client = None; self.target = None; }
-    fn make_pipeline(&self, format: TextureFormat) -> Result<NativeRenderPipeline, lutinrs_gpu::GpuError> {
+    fn make_pipeline(&self, format: TextureFormat, tint: bool) -> Result<NativeRenderPipeline, lutinrs_gpu::GpuError> {
         let mut vertex = Graph::new()?;
         let position = vertex.input::<Float4>(0)?;
         let color = vertex.input::<Float3>(1)?;
@@ -38,6 +41,7 @@ impl TrianglePresenter {
         let vertex = vertex.vertex(position, &[varying])?;
         let mut fragment = Graph::new()?;
         let color = fragment.input::<Float3>(0)?;
+        let color = if tint { let factor = fragment.constant::<Float3>(&[0.4, 1.0, 0.4])?; fragment.mul(color, factor)? } else { color };
         let alpha = fragment.constant::<Float>(&[1.0])?;
         let output = fragment.rgba(color, alpha)?;
         let fragment = fragment.fragment(output)?;
@@ -58,16 +62,21 @@ impl TrianglePresenter {
         }
         let configuration = self.session.configuration().ok_or(SurfaceError::Unavailable)?;
         if self.pipeline.as_ref().is_none_or(|(format, _)| *format != configuration.format) {
-            self.pipeline = Some((configuration.format, self.make_pipeline(configuration.format).map_err(SurfaceError::Device)?));
+            self.pipeline = Some((configuration.format, self.make_pipeline(configuration.format, false).map_err(SurfaceError::Device)?));
+        }
+        if self.sequence && self.secondary.as_ref().is_none_or(|(format, _)| *format != configuration.format) {
+            self.secondary = Some((configuration.format, self.make_pipeline(configuration.format, true).map_err(SurfaceError::Device)?));
         }
         let (_, pipeline) = self.pipeline.as_ref().ok_or(SurfaceError::Unavailable)?;
+        let secondary = self.secondary.as_ref().filter(|_| self.sequence).map(|(_, pipeline)| pipeline);
         let buffers = [VertexBufferBinding { buffer: &self.vertices, offset: 0 }];
         let draw = DrawRequest { vertex_buffers: &buffers, index: None, range: DrawRange { first: 0, count: 3 }, instances: DrawRange { first: 0, count: 1 }, base_vertex: 0, stencil_reference: None, blend_constant: None, bindings: &[], depth: None, second_color: None, additional_colors: &[], resolve: None, viewport: None, scissor: None };
         let frame = self.session.acquire()?;
         let view = frame.view().ok_or(SurfaceError::Outdated)?;
         if view.supports_direct_render() {
             self.target = None;
-            if let Some(indirect) = &self.indirect { self.device.draw_window_graph_indirect(pipeline, view, draw, indirect, clear)?; }
+            if let Some(secondary) = secondary { self.device.draw_window_graph_sequence(view, &[PipelineDraw { pipeline, request: draw }, PipelineDraw { pipeline: secondary, request: draw }], clear)?; }
+            else if let Some(indirect) = &self.indirect { self.device.draw_window_graph_indirect(pipeline, view, draw, indirect, clear)?; }
             else { self.device.draw_window_graph(pipeline, view, draw, clear)?; }
         } else {
             if self.target.as_ref().is_none_or(|texture| texture.descriptor().extent() != configuration.extent || texture.descriptor().format() != configuration.format) {
@@ -75,7 +84,8 @@ impl TrianglePresenter {
                 self.target = Some(self.device.create_texture(descriptor).map_err(SurfaceError::Device)?);
             }
             let target = self.target.as_ref().ok_or(SurfaceError::Unavailable)?;
-            if let Some(indirect) = &self.indirect { self.device.draw_graph_indirect(pipeline, target, 0, draw, indirect, clear).map_err(SurfaceError::Device)?; }
+            if let Some(secondary) = secondary { self.device.draw_graph_sequence(target, 0, &[PipelineDraw { pipeline, request: draw }, PipelineDraw { pipeline: secondary, request: draw }], clear).map_err(SurfaceError::Device)?; }
+            else if let Some(indirect) = &self.indirect { self.device.draw_graph_indirect(pipeline, target, 0, draw, indirect, clear).map_err(SurfaceError::Device)?; }
             else { self.device.draw_graph(pipeline, target, 0, draw, clear).map_err(SurfaceError::Device)?; }
             view.copy_from(target, 0)?;
         }

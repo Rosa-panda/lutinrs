@@ -2125,6 +2125,17 @@ impl PersistentDevice {
                 additional: &[], span_geometry: &[], span_sets: &[], indirect: None, begin_pass: number == 0, end_pass: number + 1 == draws.len(),
             })?;
         }
+        #[cfg(any(target_os = "android", target_os = "windows"))]
+        let final_layout = if first.target.presentation.is_some() { PRESENT_SRC } else { COLOR_ATTACHMENT };
+        #[cfg(not(any(target_os = "android", target_os = "windows")))]
+        let final_layout = COLOR_ATTACHMENT;
+        if final_layout == PRESENT_SRC {
+            let present = ImageBarrier { s_type: 45, next: ptr::null(), src_access: COLOR_WRITE, dst_access: 0,
+                old_layout: COLOR_ATTACHMENT, new_layout: PRESENT_SRC, src_family: u32::MAX, dst_family: u32::MAX,
+                image: first.target.get_image()?, range: ImageRange { aspect_mask: 1, base_mip: 0, mip_count: 1, base_layer: 0, layer_count: 1 } };
+            // SAFETY: last compatible pass draw ended and stored the acquired image.
+            unsafe { barrier(session.command, COLOR_STAGE, 0x2000, 0, 0, ptr::null(), 0, ptr::null(), 1, (&present as *const ImageBarrier).cast()); }
+        }
         let completed = session.finish(&self.0, || {
             std::mem::forget(Rc::clone(first.target));
             std::mem::forget(Rc::clone(&cache));
@@ -2147,7 +2158,7 @@ impl PersistentDevice {
             }
             std::mem::forget(Rc::clone(&self.0));
         });
-        first.target.set_layout(color.0, if completed.is_ok() { COLOR_ATTACHMENT } else { UNKNOWN });
+        first.target.set_layout(color.0, if completed.is_ok() { final_layout } else { UNKNOWN });
         for (_, _, _, _, descriptors) in prepared {
             if let Some(descriptors) = descriptors {
                 for sampled in descriptors.sampled { sampled.texture.set_layout(sampled.index, if completed.is_ok() { SHADER_READ } else { UNKNOWN }); }

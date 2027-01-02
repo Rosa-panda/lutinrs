@@ -97,3 +97,5 @@ The current example prefers `supports_direct_render()` and `draw_window_graph`, 
 Vulkan successful present returns after queue acceptance, not physical scanout. Rendering remains synchronously completed; acquisition fence is reset/reused only after prior wait, next image commands wait on acquisition, and chain retirement waits for queue completion before destruction. No multiple outstanding application frames.
 
 `cargo run -p lutinrs-gpu --example win32_present -- --indirect` locally exercises two sealed non-indexed indirect packets on the direct drawable (or falls back to ordinary offscreen copy if color attachment usage is unavailable). `draw_window_graph_batch` also accepts ordinary per-span materials and geometry in one direct native pass.
+
+`cargo run -p lutinrs-gpu --example win32_present -- --sequence` locally exercises two compatible color graph pipelines in the same direct native window pass, with the explicit offscreen-copy fallback. Do not combine it with the separate `--indirect` example mode.
