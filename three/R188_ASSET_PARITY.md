@@ -83,6 +83,7 @@ source-only stages.
 | `examples/jsm/loaders/STLLoader.js` 757f8d9c | parse (ASCII/binary), load | `STLLoader::{parse,parse_ascii,parse_ascii_grouped,parse_auto}`, STL color path | Partial; native ASCII/binary and admitted colors; no host load. |
 | `examples/jsm/exporters/STLExporter.js` 7408c96e | parse | `STLExporter::{parse,parse_geometry}` | Partial; explicit static transformed scene/geometry subset. |
 | `examples/jsm/loaders/PCDLoader.js` 700382f5 | load, parse | `PCDLoader::parse`, PCDLoader.little_endian, PcdData::to_points, ASCII/binary/compressed encodings | Partial; native admitted field/encoding layouts, no URL load. |
+| `examples/jsm/loaders/XYZLoader.js` de9097d3 | load, parse | XYZLoader::{parse,parse_text,parse_typed,parse_points} | Partial; bounded actual XYZ/XYZRGB point data, linear colors, no mismatched channel count, external URL or renderer. |
 | `examples/jsm/loaders/VOXLoader.js` 3453d644 | load, parse, buildMesh, buildData3DTexture, deprecated VOXMesh/VOXData3DTexture | VOXLoader::parse, VoxModel::{build_data_3d_texture,build_rgba_3d_texture,build_mesh_geometry,build_mesh}, VoxDocument::build_mesh, VoxPalette/VoxVoxel | Partial; bounded local 150/200 SIZE/XYZI/RGBA/PACK records, occupancy/color volumes and opaque greedy exterior mesh; graph transforms/material metadata/transparent mesh/palette remapping not implemented. |
 | `examples/jsm/loaders/DDSLoader.js` 0a533dec | parse | `DDSLoader::{parse,parse_texture}`, DdsTexture::decode_mip | Partial; bounded admitted formats/dimensions/mips, not all vendor compression. |
 | `examples/jsm/loaders/KTXLoader.js` 498f1f69 | parse | `KTXLoader::{parse,parse_with_mipmaps}` | Partial; bounded KTX1 mip/block data and selected CPU decode. |
@@ -91,6 +92,7 @@ source-only stages.
 | `examples/jsm/loaders/DRACOLoader.js` 84a2a813 | parse/load, decodeDracoFile/decodeGeometry, decoder config/path/worker/preload/dispose | No native Draco codec; meshopt is a different implemented format | Local specialist missing; do not claim meshopt substitutes Draco. |
 | `examples/jsm/exporters/DRACOExporter.js` f8a2a86e | parse/parseAsync | No native Draco encoder | Local specialist missing. |
 | `examples/jsm/loaders/HDRLoader.js` 087b4c5c / `RGBELoader.js` 4dc5748d | parse, setDataType; RGBELoader alias | `HDRLoader::{parse,parse_texture,parse_environment}`, RGBELoader alias | Partial; native admitted Radiance formats/representation, not exact dynamic setDataType API. |
+| `examples/jsm/loaders/IESLoader.js` 15dc1522 | load, parse | IESLoader::{parse,parse_profile,parse_text}, IesProfile::{sample_candela,sample_normalized,to_texture} | Partial existing local photometric profile/texture conversion; no host loading or GPU integration. |
 | `examples/jsm/loaders/HDRCubeTextureLoader.js` 4c9fd7c0 | load, setDataType | `HDRCubeTextureLoader::{parse_faces,set_data_type,data_type}`, HdrCubeDataType | Partial; six explicit floating linear HDR faces, linear filtering, no mips; native f32 default, half-float explicitly unsupported, no host/GPU/prefilter. |
 | `examples/jsm/loaders/EXRLoader.js` a71e8821 | parse, setDataType/setOutputFormat/setPart | `EXRLoader::parse`, ExrImage/channel data, decode_exr_texture | Partial; admitted scanline formats, multipart and unsupported compression/feature handling local specialist. |
 | `examples/jsm/exporters/EXRExporter.js` 0027a99a | parse | `EXRExporter::{parse,parse_image}`, encode_exr_texture | Partial; native admitted scanline encoding, no arbitrary render-target readback. |
@@ -108,8 +110,7 @@ and GLTFGaussianSplatLoaderExtension. These are not
 represented as complete or automatically claimed absent. Complex codec,
 multi-format scene import, browser/media integration and proprietary or
 native-backend semantics should be assigned deliberately rather than
-silently stubbed. The full addon and node export inventory is maintained
-separately; this asset-specific file does not replace it.
+silently stubbed. The complete [direct 53 loader + 8 exporter addon inventory](R188_ASSET_DIRECT_INVENTORY.md) gives exact source blob and explicit status for each direct file; recursive addon and node export inventory remains separate.
 
 ## Next ordinary gaps (not all to be filled by one phase)
 
@@ -186,3 +187,5 @@ separately; this asset-specific file does not replace it.
 - VOXLoader.js buildMesh (3453d644) actual bounded native surface conversion: model occupancy masks, only opaque occupied-to-empty transitions, signed same-palette planar rectangle greedy merging, right-handed centered X,Z,-Y conversion, correct face normal and winding, linear vertex palette colors. VoxModel::build_data_3d_texture remains in raw voxel coordinates; nonopaque and empty native mesh, output/work limits explicit. No model-scene transform, external assets, Boolean or renderer. PCDLoader littleEndian and PLYExporter existing mesh/points options also verified in their source rows.
 
 - GLTFExporter class multi-scene options now connected: parse_scenes/parse_scenes_with_container_options use the exact same native visibility/TRS/maxTextureSize preflight as single-scene parse, selecting binary/JSON and caller BIN identifier. Preparation borrows unchanged scenes or owns at most one transformed/filtered scene at a time, preserving shared original texture Arc identities for the Writer. Texture size is checked rather than resampled, unsupported semantics retained. Standalone Object3D-array wrapping, JS identity/animation/plugin hooks remain unimplemented.
+
+- XYZLoader.js (de9097d3): native bounded XYZ/XYZRGB text point cloud, finite f32 coordinates and encoded 0..255 RGB to linear Color. Explicit reject mixed row layouts (source JS could create misaligned color array), malformed/empty/nonfinite/overlimit input. Expose PointsGeometry, typed no-index BufferGeometryData and native Points with vertex-color flag. No external source/render or active tests.

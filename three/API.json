@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 662,
+  "count": 663,
   "examples": [
     {
       "name": "model",
@@ -6664,6 +6664,16 @@
       "category": "local asset export",
       "source_path": "src/obj_scene_export.rs",
       "source_line": 20,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "XYZLoader",
+      "rust_path": "lutinrs_three::XYZLoader",
+      "category": "loaders",
+      "source_path": "src/xyz.rs",
+      "source_line": 14,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
