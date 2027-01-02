@@ -12,7 +12,11 @@ pub enum UniformData<'a> {
     Mat3Palette(&'a [[[f32; 3]; 3]]),
     Mat4Palette(&'a [[[f32; 4]; 4]]),
     Vec4Palette(&'a [[f32; 4]]),
+    /// Tightly provided caller scalars/vectors, packed into padded 16-byte array slots.
+    PaddedVectorPalette{kind:ValueKind,values:&'a [f32]},
 }
+
+fn lanes(kind:ValueKind)->usize{match kind{ValueKind::Scalar=>1,ValueKind::Vec2=>2,ValueKind::Vec3=>3,ValueKind::Vec4=>4}}
 
 fn invalid() -> GpuError { GpuError::InvalidDescriptor("uniform data does not match typed graph binding") }
 
@@ -20,7 +24,7 @@ fn invalid() -> GpuError { GpuError::InvalidDescriptor("uniform data does not ma
 pub fn uniform_bytes(kind: BindingKind, data: UniformData<'_>) -> Result<usize, GpuError> {
     let bytes = match (kind, data) {
         (BindingKind::Uniform(kind), UniformData::ScalarVector(values)) => {
-            let lanes = match kind { ValueKind::Scalar => 1, ValueKind::Vec2 => 2, ValueKind::Vec3 => 3, ValueKind::Vec4 => 4 };
+            let lanes = lanes(kind);
             if values.len() != lanes { return Err(invalid()); }
             16
         }
@@ -29,6 +33,7 @@ pub fn uniform_bytes(kind: BindingKind, data: UniformData<'_>) -> Result<usize, 
         (BindingKind::UniformMat3Array(count), UniformData::Mat3Palette(values)) if (1..=256).contains(&count) && values.len() == usize::from(count) => usize::from(count) * 48,
         (BindingKind::UniformMat4Array(count), UniformData::Mat4Palette(values)) if (1..=256).contains(&count) && values.len() == usize::from(count) => usize::from(count) * 64,
         (BindingKind::UniformVec4Array(count), UniformData::Vec4Palette(values)) if (1..=1024).contains(&count) && values.len() == usize::from(count) => usize::from(count) * 16,
+        (BindingKind::UniformVec4Array(count),UniformData::PaddedVectorPalette{kind,values}) if (1..=1024).contains(&count)&&values.len()==usize::from(count)*lanes(kind)=>usize::from(count)*16,
         _ => return Err(invalid()),
     };
     Ok(bytes)
@@ -56,6 +61,7 @@ pub fn pack_uniform_into(kind: BindingKind, data: UniformData<'_>, output: &mut 
             for (column, values) in matrix.iter().enumerate() { put(output, index * 4 + column, values); }
         },
         UniformData::Vec4Palette(values) => for (index, value) in values.iter().enumerate() { put(output, index, value); },
+        UniformData::PaddedVectorPalette{kind,values}=>for (index,value) in values.chunks_exact(lanes(kind)).enumerate(){put(output,index,value);},
     }
     Ok(())
 }

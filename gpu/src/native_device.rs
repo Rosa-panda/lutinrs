@@ -790,7 +790,7 @@ impl NativeDevice {
     /// No mutable aliases are created; individual ranges are validated by tokens.
     pub fn create_buffer_arena(&self,descriptor:BufferDescriptor,placement:BufferPlacement)->Result<NativeBufferArena,GpuError>{
         if !descriptor.size().is_multiple_of(4)||!descriptor.usage().contains(BufferUsage::COPY_DESTINATION){return Err(GpuError::InvalidDescriptor("arena requires aligned COPY_DESTINATION buffer"));}
-        let id=NEXT_BUFFER_ARENA.fetch_update(std::sync::atomic::Ordering::Relaxed,std::sync::atomic::Ordering::Relaxed,|n|n.checked_add(1)).map_err(|_|GpuError::SizeOverflow)?;
+        let id=crate::resource::allocate_id(&NEXT_BUFFER_ARENA)?;
         let buffer=self.create_buffer_with_placement(descriptor,placement)?;
         let mut free=std::collections::BTreeMap::new();free.insert(0,descriptor.size());
         Ok(NativeBufferArena{id,next_ticket:1,buffer,free,live:std::collections::BTreeMap::new()})

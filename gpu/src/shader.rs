@@ -231,6 +231,16 @@ pub struct UniformMat4Array { graph: u64, binding: u8, count: u16 }
 pub struct UniformMat3Array { graph: u64, binding: u8, count: u16 }
 #[derive(Clone, Copy, Debug)]
 pub struct UniformVec4Array { graph: u64, binding: u8, count: u16 }
+/// Uniform scalar/vector arrays use exact 16-byte padded elements on both backends.
+#[derive(Clone,Copy,Debug)]
+pub struct UniformPaddedArray<T:Value>{palette:UniformVec4Array,marker:PhantomData<fn()->T>}
+impl<T:Value> UniformPaddedArray<T>{
+    pub const fn count(self)->u16{self.palette.count}
+    pub const fn binding_kind(self)->BindingKind{BindingKind::UniformVec4Array(self.palette.count)}
+    /// Exact CPU staging representation; use the existing uniform packer/arena.
+    pub fn data(self,values:&[f32])->crate::uniform::UniformData<'_>{crate::uniform::UniformData::PaddedVectorPalette{kind:T::KIND,values}}
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct UniformMat3 { graph: u64, binding: u8 }
 
@@ -1101,6 +1111,27 @@ impl Graph {
             return Err(GpuError::InvalidDescriptor("foreign or incompatible vec4 palette"));
         }
         self.push(Op::PaletteLoad { binding: palette.binding, index: ArrayLayer::Bounded { index: self.get(index)?, count: u32::from(palette.count) } })
+    }
+
+    /// Typed scalar/vec2/vec3/vec4 array, with standard 16-byte slot ABI.
+    /// Reuses the real native vec4 palette binding without reinterpretation.
+    pub fn uniform_padded_array<T:Value>(&mut self,binding:u8,count:u16)->Result<UniformPaddedArray<T>,GpuError>{
+        Ok(UniformPaddedArray{palette:self.uniform_vec4_array(binding,count)?,marker:PhantomData})
+    }
+    fn unpack_padded_array<T:Value>(&mut self,value:Expr<Float4>)->Result<Expr<T>,GpuError>{
+        let index=self.get(value)?;
+        match T::KIND{
+            ValueKind::Scalar=>self.push(Op::Extract(index,0)),
+            ValueKind::Vec2=>self.push(Op::Swizzle(index,[0,1,0,0])),
+            ValueKind::Vec3=>self.push(Op::Xyz(index)),
+            ValueKind::Vec4=>Ok(Expr{graph:self.id,index,marker:PhantomData}),
+        }
+    }
+    pub fn load_uniform_padded_at<T:Value>(&mut self,palette:UniformPaddedArray<T>,index:u32)->Result<Expr<T>,GpuError>{
+        let value=self.load_vec4_at(palette.palette,index)?;self.unpack_padded_array(value)
+    }
+    pub fn load_uniform_padded_dynamic<T:Value>(&mut self,palette:UniformPaddedArray<T>,index:Expr<Float>)->Result<Expr<T>,GpuError>{
+        let value=self.load_vec4_dynamic(palette.palette,index)?;self.unpack_padded_array(value)
     }
 
     /// Fragment-stage depth comparison sampling; the native sampler must use
