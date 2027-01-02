@@ -467,3 +467,7 @@ Pinned r188 EXRExporter comparison: caller-owned texture RGBA/RGB/Y -> HALF/FLOA
 ### Optional lossless compressed PNG output (source-only)
 
 Native `encode_png_rgba8_compressed`: deterministic per-row minimum signed-residual heuristic across all PNG filters (None/Sub/Up/Average/Paeth), existing bounded RFC1950 fixed-Huffman/LZ77 writer with stored fallback, same RGBA8/sRGB metadata. Explicit `GltfTextureEncoding::CompressedPng` uses this path for all maps; existing uncompressed PNG default and JPEG fallback remain unchanged. No cloud measurement or byte-interoperability verification.
+
+### Spatial addon volumes
+
+Pinned r188 `examples/jsm/math/OBB.js` and `Capsule.js`: native `OBB` and `Capsule` implement finite checked construction, containment, box/sphere queries, OBB 15-axis SAT with world-distance tolerance, plane and ray intersection, checked affine basis transform, and a piecewise-quadratic segment/box minimum distance rather than upstream's conservative capsule test. f32 stored fields/f64 intermediate geometry; shear, projective and singular OBB transforms explicitly rejected. Local validation required.

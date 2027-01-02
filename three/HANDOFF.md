@@ -97,3 +97,5 @@ All these are later source-only code stages. First run exact-head local formatti
 - EXR one-level tile read added, crop edge tile extents and write into data-window coordinates across all admitted codecs. Test independent local random/decreasing-order tiles and invalid tile/level/offset headers. Remaining mip/ripmap/deep/multipart not decoded, exporter remains scanline only.
 
 - Explicit lossless `encode_png_rgba8_compressed` and `GltfTextureEncoding::CompressedPng` use adaptive scanline filters and bounded native DEFLATE; original stored-PNG behavior unchanged. Compare independent pixel decode and actual size/timing locally, no cloud benchmarks.
+
+- `spatial_shapes.rs`: OBB and Capsule addon volumes with bounded exact geometric queries (within floating-point precision); check tiny boxes, tangency, reflected affine and oriented capsule cases locally.

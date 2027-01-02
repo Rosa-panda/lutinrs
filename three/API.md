@@ -598,3 +598,6 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::ExrStorage` — [src/exr.rs](src/exr.rs#L27)
 
 - `lutinrs_three::encode_png_rgba8_compressed` — [src/png_decode.rs](src/png_decode.rs#L26)
+
+- `lutinrs_three::OBB` — [src/spatial_shapes.rs](src/spatial_shapes.rs#L23)
+- `lutinrs_three::Capsule` — [src/spatial_shapes.rs](src/spatial_shapes.rs#L119)

@@ -67,6 +67,7 @@ mod studio;
 mod svg;
 mod svg_path_data;
 mod spatial;
+mod spatial_shapes;
 mod textures;
 mod texture_json;
 mod tga;
@@ -165,3 +166,5 @@ impl SeededRandom {
         (self.next_u64() >> 40) as f32 * (1.0 / 16_777_216.0)
     }
 }
+
+pub use spatial_shapes::{OBB,Capsule};

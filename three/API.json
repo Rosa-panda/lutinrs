@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 474,
+  "count": 476,
   "examples": [
     {
       "name": "model",
@@ -4785,6 +4785,26 @@
       "source_path": "src/png_decode.rs",
       "source_line": 26,
       "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "OBB",
+      "rust_path": "lutinrs_three::OBB",
+      "category": "math",
+      "source_path": "src/spatial_shapes.rs",
+      "source_line": 23,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Capsule",
+      "rust_path": "lutinrs_three::Capsule",
+      "category": "math",
+      "source_path": "src/spatial_shapes.rs",
+      "source_line": 119,
+      "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
     }
