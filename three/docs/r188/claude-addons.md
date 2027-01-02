@@ -30,7 +30,7 @@
 | math/Capsule.js | Capsule | src/spatial_shapes.rs | 已有 |
 | math/ColorConverter.js | ColorConverter | src/color_addons.rs | 已有 |
 | math/ColorSpaces.js | DisplayP3 / LinearDisplayP3 / LinearRec2020 / ExtendedSRGB 及 Impl | src/math_foundations.rs（静态 P3 元数据）；src/color_spaces.rs | 已补（第二批）：四个 Impl、色彩空间名、按名字注册的 ColorSpaceRegistry |
-| math/ConvexHull.js | ConvexHull, Face, HalfEdge, VertexNode, VertexList | src/hull.rs | 已有（可变图结构未导出） |
+| math/ConvexHull.js | ConvexHull, Face, HalfEdge, VertexNode, VertexList | src/hull.rs；src/convex_hull_graph.rs | 已有；Face / HalfEdge 只读视图由 Claude 补（第二批），VertexNode / VertexList 不适用 |
 | math/Halton.js | Halton | src/addon_utils.rs | 已有 |
 | math/ImprovedNoise.js | ImprovedNoise | src/noise.rs | 已有 |
 | math/Lut.js | Lut, ColorMapKeywords | src/color_addons.rs | 已有（DOM canvas 除外） |
@@ -92,9 +92,15 @@
 
 - `DecalVertex{position,normal:Option<Vector3>}`，`clone()` 用 `Clone`。现有 `DecalGeometry` 内部裁剪顶点没有改用它。
 
-## 下一批（未动手）
+### math/ConvexHull.js 的 Face / HalfEdge → src/convex_hull_graph.rs
 
-- ConvexHull.js 的 Face / HalfEdge / VertexNode / VertexList 可变图导出（需与 pipi 确认是否允许在新文件里包一层）。
+- `ConvexHullGraph::from_hull(&ConvexHull)` 从现有 `hull.rs` 的三角面建只读半边图：`ConvexHullFace{normal,midpoint,area,constant,edge}`、`ConvexHullHalfEdge{vertex,prev,next,twin,face}`，按 r188 `Face.create(a,b,c)` 的顺序连边（第 i 条边头为 `indices[i]`），法线、中点、面积按 r188 `Triangle` 的公式（f64）。另有 `face_edge`（getEdge）、`face_distance_to_point`、`head`、`tail`、`edge_length(_squared)`、`is_closed_manifold`。
+- 已知差异：`hull.rs` 不是 Quickhull，面的顺序、共面点上的三角剖分、顶点集合可能和 r188 不同，只有单面拓扑与查询公式一致。r188 的 VertexNode / VertexList 是 Quickhull 构建期的外部点链表，这里没有对应物，不导出。`hull.rs` 未改；在 #182 已告诉 pipi，若 pipi 认为应在 `hull.rs` 内做，这个文件可删。
+- 自查（非测试）：单位四面体得 4 面 12 条半边、每条都有互指的 twin，法线朝外。
+
+## 下一批
+
+- 本分工四个目录的 r188 文件已全部有对应；剩下的是 CurveModifierGPU（依赖 WebGPU/TSL，等 #183）和本地验收。
 
 ## 构建
 
