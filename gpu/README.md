@@ -303,3 +303,5 @@ The typed shader graph adds vector construction, length/refraction, unary math (
 `GraphDepthDescriptor` and `draw_depth_graph` implement an ordinary single-sample vertex-only pass with no color image or fragment shader on either native backend. Depth sample targets can subsequently use typed depth comparison sampling. `depth_only` example demonstrates this sequence; actual runtime acceptance remains local.
 
 Graph depth attachments also accept finite optional `DepthBias { constant, slope }`: Vulkan raster depth-bias state and Metal encoder depth bias, with zero clamp (optional Vulkan clamp feature is not enabled). Exact native bias units/rounding are implementation-dependent.
+
+Typed fragment graphs additionally expose `derivative_x`, `derivative_y`, and `fwidth` using core SPIR-V 207–209 / Metal derivative builtins. Vertex and compute graphs explicitly reject derivative nodes; no optional derivative-control capability is claimed.

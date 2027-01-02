@@ -91,12 +91,19 @@ impl MathBinary {
 }
 
 #[derive(Clone, Copy)]
+enum Derivative { X, Y, Width }
+impl Derivative {
+    fn spirv(self) -> u16 { match self { Self::X => 207, Self::Y => 208, Self::Width => 209 } }
+    fn metal(self) -> &'static str { match self { Self::X => "dfdx", Self::Y => "dfdy", Self::Width => "fwidth" } }
+}
+
+#[derive(Clone, Copy)]
 enum Op {
     Constant([f32; 4]), Input(u8), Binary(Binary, usize, usize), Scale(usize, usize),
     Dot(usize, usize), Normalize(usize), Cross(usize, usize), Reflect(usize, usize),
     Clamp(usize, usize, usize), Mix(usize, usize, usize), Pow(usize, usize),
     MathUnary(MathUnary, usize), MathBinary(MathBinary, usize, usize), SmoothStep(usize, usize, usize),
-    Length(usize), Refract(usize, usize, usize), Compose2(usize, usize), Compose3(usize, usize, usize),
+    Length(usize), Refract(usize, usize, usize), Derivative(Derivative, usize), Compose2(usize, usize), Compose3(usize, usize, usize),
     Compose4(usize, usize), Xyz(usize), Extract(usize, u8),
     Sample { texture: u8, sampler: u8, uv: usize, lod: Option<usize> },
     ArraySample { texture: u8, sampler: u8, uv: usize, layer: u32, lod: usize },
@@ -501,6 +508,16 @@ impl Graph {
     pub fn refract<T: Vector>(&mut self, incident: Expr<T>, normal: Expr<T>, eta: Expr<Float>) -> Result<Expr<T>, GpuError> {
         self.push(Op::Refract(self.get(incident)?, self.get(normal)?, self.get(eta)?))
     }
+    /// Fragment-space partial derivative in X. Vertex and compute lowering reject it.
+    pub fn derivative_x<T: Value>(&mut self, value: Expr<T>) -> Result<Expr<T>, GpuError> {
+        self.push(Op::Derivative(Derivative::X, self.get(value)?))
+    }
+    pub fn derivative_y<T: Value>(&mut self, value: Expr<T>) -> Result<Expr<T>, GpuError> {
+        self.push(Op::Derivative(Derivative::Y, self.get(value)?))
+    }
+    pub fn fwidth<T: Value>(&mut self, value: Expr<T>) -> Result<Expr<T>, GpuError> {
+        self.push(Op::Derivative(Derivative::Width, self.get(value)?))
+    }
     pub fn vec2(&mut self, x: Expr<Float>, y: Expr<Float>) -> Result<Expr<Float2>, GpuError> {
         self.push(Op::Compose2(self.get(x)?, self.get(y)?))
     }
@@ -548,6 +565,9 @@ impl Graph {
         let position = self.get(position)?;
         if self.nodes.iter().any(|node| matches!(node.op, Op::Sample { lod: None, .. } | Op::DepthSample { .. })) {
             return Err(GpuError::InvalidDescriptor("vertex shader sampling requires explicit LOD"));
+        }
+        if self.nodes.iter().any(|node| matches!(node.op, Op::Derivative(..))) {
+            return Err(GpuError::InvalidDescriptor("screen-space derivatives require fragment stage"));
         }
         let mut used = [false; MAX_INPUTS];
         for varying in varyings {
@@ -655,6 +675,7 @@ impl Graph {
                 Op::MathBinary(function, a, b) => { let _ = write!(source, "{}(n{a}, n{b})", function.metal()); }
                 Op::SmoothStep(a, b, c) => { let _ = write!(source, "smoothstep(n{a}, n{b}, n{c})"); }
                 Op::Length(a) => { let _ = write!(source, "length(n{a})"); }
+                Op::Derivative(function, a) => { let _ = write!(source, "{}(n{a})", function.metal()); }
                 Op::Refract(a, b, c) => { let _ = write!(source, "refract(n{a}, n{b}, n{c})"); }
                 Op::Compose2(a, b) => { let _ = write!(source, "float2(n{a}, n{b})"); }
                 Op::Compose3(a, b, c) => { let _ = write!(source, "float3(n{a}, n{b}, n{c})"); }
@@ -688,6 +709,9 @@ impl Graph {
             || self.inputs[1..].iter().any(Option::is_some)
             || self.bindings.iter().any(Option::is_some) {
             return Err(GpuError::InvalidDescriptor("compute map requires one vec4 input, no extra resource bindings and workgroup 1..128"));
+        }
+        if self.nodes.iter().any(|node| matches!(node.op, Op::Derivative(..))) {
+            return Err(GpuError::InvalidDescriptor("screen-space derivatives require fragment stage"));
         }
         let mut metal = String::from("#include <metal_stdlib>\nusing namespace metal;\n");
         metal.push_str("kernel void gpu_compute(device const float4* source [[buffer(0)]], device float4* destination [[buffer(1)]], constant uint& count [[buffer(2)]], uint gid [[thread_position_in_grid]]) {\n  if (gid >= count) return;\n");
@@ -1030,6 +1054,7 @@ impl Graph {
                 Op::MathBinary(function, a, b) => inst(&mut body, 12, &[ty, value, EXT, function.instruction(), id(a), id(b)]),
                 Op::SmoothStep(a, b, c) => inst(&mut body, 12, &[ty, value, EXT, 49, id(a), id(b), id(c)]),
                 Op::Length(a) => inst(&mut body, 12, &[ty, value, EXT, 66, id(a)]),
+                Op::Derivative(function, a) => inst(&mut body, function.spirv(), &[ty, value, id(a)]),
                 Op::Refract(a, b, c) => inst(&mut body, 12, &[ty, value, EXT, 72, id(a), id(b), id(c)]),
                 Op::Compose2(a, b) => inst(&mut body, 80, &[ty, value, id(a), id(b)]),
                 Op::Compose3(a, b, c) => inst(&mut body, 80, &[ty, value, id(a), id(b), id(c)]),
