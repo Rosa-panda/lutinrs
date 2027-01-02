@@ -20,7 +20,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(error) => println!("Native backend not available: {error}"),
     }
     match probe_graphics_device(backend) {
-        Ok(device) => println!("Created and destroyed {:?} graphics device, queue family {}", device.backend, device.graphics_queue_family),
+        Ok(device) => println!("Created and destroyed {:?} graphics device, queue family {:?}", device.backend, device.graphics_queue_family),
         Err(error) if std::env::var_os("LUTINRS_GPU_REQUIRE_DEVICE").is_some() => return Err(error.into()),
         Err(error) => println!("Graphics device not validated: {error}"),
     }

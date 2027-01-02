@@ -91,3 +91,29 @@ mod tests {
         }
     }
 }
+
+/// Fixed Metal equivalents of the triangle SPIR-V modules. Metal's viewport
+/// y mapping is opposite Vulkan's, so this flips the input geometry y.
+pub const TRIANGLE_METAL_SOURCE: &str = r#"
+#include <metal_stdlib>
+using namespace metal;
+struct GpuVertexOut { float4 position [[position]]; };
+vertex GpuVertexOut gpu_vertex(uint index [[vertex_id]]) {
+    const float2 points[3] = {
+        float2(-0.75, 0.75), float2(0.75, 0.75), float2(0.0, -0.75)
+    };
+    return GpuVertexOut{float4(points[index], 0.0, 1.0)};
+}
+fragment float4 gpu_fragment() { return float4(0.0, 1.0, 0.0, 1.0); }
+"#;
+
+pub(crate) fn matches_triangle_pixels(bytes: &[u8]) -> bool {
+    let (pixels, rest) = bytes.as_chunks::<4>();
+    if !rest.is_empty() || pixels.len() != 64 { return false; }
+    pixels.iter().enumerate().all(|(index, pixel)| {
+        let x = (index as i32 % 8) * 2 + 1;
+        let y = (index as i32 / 8) * 2 + 1;
+        let inside = (2..14).contains(&y) && 2 * x > y + 2 && 2 * x < 30 - y;
+        *pixel == if inside { [0, 255, 0, 255] } else { [0, 0, 0, 255] }
+    })
+}

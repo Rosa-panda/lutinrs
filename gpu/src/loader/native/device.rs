@@ -226,7 +226,7 @@ pub(super) fn probe(operation: Operation<'_>) -> Result<GraphicsDeviceInfo, GpuE
         checked?;
         // Queue is owned by the device and must not be separately destroyed.
         // The device drops here before its enclosing instance.
-        return Ok(GraphicsDeviceInfo { backend: Backend::Vulkan, graphics_queue_family: family });
+        return Ok(GraphicsDeviceInfo { backend: Backend::Vulkan, graphics_queue_family: Some(family) });
     }
     Err(GpuError::NoGraphicsQueue)
 }

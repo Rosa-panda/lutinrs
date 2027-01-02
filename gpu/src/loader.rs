@@ -145,7 +145,7 @@ mod native {
             // Vulkan 1.0 loaders do not expose vkEnumerateInstanceVersion.
             1 << 22
         };
-        Ok(LoaderInfo { backend: Backend::Vulkan, api_version: decode_version(raw)? })
+        Ok(LoaderInfo { backend: Backend::Vulkan, api_version: Some(decode_version(raw)?) })
     }
 
     #[cfg(test)]

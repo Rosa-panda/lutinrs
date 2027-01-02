@@ -15,20 +15,12 @@ pub(super) const COLOR_WRITE: u32 = 0x100;
 // Vertex coordinates map to pixel-space (1,1), (7,1), (4,7). No pixel
 // center lies on an edge, so the expected raster is exact across backends.
 const POSITIONS: [f32; 6] = [-0.75, -0.75, 0.75, -0.75, 0.0, 0.75];
+#[cfg(test)]
 const GREEN: [u8; 4] = [0, 255, 0, 255];
+#[cfg(test)]
 const BLACK: [u8; 4] = [0, 0, 0, 255];
 
-pub(super) fn matches_pixels(bytes: &[u8]) -> bool {
-    let (pixels, rest) = bytes.as_chunks::<4>();
-    if !rest.is_empty() || pixels.len() != (WIDTH * HEIGHT) as usize { return false; }
-    pixels.iter().enumerate().all(|(index, pixel)| {
-        // Pixel coordinates are doubled to avoid floating-point/tie ambiguity.
-        let x = (index as i32 % WIDTH as i32) * 2 + 1;
-        let y = (index as i32 / WIDTH as i32) * 2 + 1;
-        let inside = (2..14).contains(&y) && 2 * x > y + 2 && 2 * x < 30 - y;
-        *pixel == if inside { GREEN } else { BLACK }
-    })
-}
+pub(super) use crate::shader_fixture::matches_triangle_pixels as matches_pixels;
 
 #[repr(C)]
 struct ImageViewInfo {

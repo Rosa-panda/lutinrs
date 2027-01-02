@@ -23,8 +23,11 @@ ordinary Rust values instead of Vulkan handles or Objective-C pointers.
   offscreen transfer probe. The triangle acceptance uses a native vertex
   buffer, SPIR-V shaders, color attachment, render pass, graphics pipeline
   and exact pixel-center validation (18 green/46 black pixels).
-- Metal explicitly returns NotImplemented on Apple. No persistent device,
-  generic render pipeline, shader language, window or presentation surface exists yet.
+- Apple Metal uses system-framework device and command queue, shared buffer,
+  private RGBA8 render target, a render-pass clear or MSL triangle pipeline,
+  blit to padded shared storage and completion-checked packed readback.
+  Native availability is still platform-dependent; no persistent generic
+  render API, shader language, window or presentation surface exists yet.
 
 Try the public API:
 
@@ -50,7 +53,7 @@ required when installed.
 2. Typed visual shader expression subset, lowering to SPIR-V and MSL.
 3. Render pipelines, triangle draw and independently checked image output.
 4. Window surfaces and swapchain lifecycle, after offscreen validation.
-5. Explicit Metal implementation and Apple platform validation.
+5. Expand and validate Metal beyond the fixed probes on supported Apple hardware.
 
 Resource retirement: the clear probe uses one temporary queue. It establishes
 queue completion before mapping or destroying the resources. If queue and
@@ -73,7 +76,7 @@ descriptor unit tests or compile-only cross-target checks.
 - [Windows LoadLibraryExW](https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-loadlibraryexw):
   load the fixed Vulkan DLL from the system directory.
 - [Apple Metal default GPU](https://developer.apple.com/documentation/metal/getting-the-default-gpu):
-  future backend; no Apple runtime claim yet.
+  system device availability; link CoreGraphics on macOS, no Apple physical-device claim.
 
 - [Vulkan memory type flags](https://docs.vulkan.org/refpages/latest/refpages/source/VkMemoryPropertyFlagBits.html)
   and [vkMapMemory](https://docs.vulkan.org/refpages/latest/refpages/source/vkMapMemory.html):
@@ -89,3 +92,5 @@ descriptor unit tests or compile-only cross-target checks.
 Fixed SPIR-V shader words are emitted directly from the SPIR-V 1.0 grammar;
 `cargo run -p lutinrs-gpu --example shader_fixture` writes the two test modules
 under target/lutinrs-gpu-shaders for the independent spirv-val check.
+
+Apple references: [render pass setup](https://developer.apple.com/documentation/Metal/customizing-render-pass-setup), [reading pixel data through a blit](https://developer.apple.com/documentation/metal/reading-pixel-data-from-a-drawable-texture). Metal has no Vulkan-style loader version or queue-family number; these common receipt fields are optional. Fixed MSL source is original and intentionally matches the Vulkan geometry with a y-coordinate convention adjustment.

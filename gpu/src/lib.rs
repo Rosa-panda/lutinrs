@@ -5,14 +5,15 @@
 //! host-visible transfer-buffer roundtrip, and fixed offscreen color clear
 //! with transfer readback, and fixed shader/vertex graphics-pipeline triangle.
 //! It does not yet offer general persistent resources, shader language, or
-//! window surfaces. Metal remains explicitly unimplemented.
+//! window surfaces. Metal provides equivalent fixed native probes on Apple.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod descriptor;
 mod loader;
+mod metal;
 mod shader_fixture;
-pub use shader_fixture::triangle_shader_words;
+pub use shader_fixture::{triangle_shader_words, TRIANGLE_METAL_SOURCE};
 
 pub use descriptor::{
     BufferDescriptor, BufferUsage, Extent2d, TextureCopyLayout, TextureDescriptor,
@@ -41,14 +42,15 @@ pub const VULKAN_BASELINE: ApiVersion = ApiVersion { major: 1, minor: 1, patch: 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LoaderInfo {
     pub backend: Backend,
-    pub api_version: ApiVersion,
+    /// Vulkan supplies a numeric loader version; Metal does not.
+    pub api_version: Option<ApiVersion>,
 }
 
 impl LoaderInfo {
     /// Whether the loader advertises the proposed Vulkan baseline.
     /// This does not validate a physical device or its features.
     pub fn meets_vulkan_baseline(self) -> bool {
-        self.backend == Backend::Vulkan && self.api_version >= VULKAN_BASELINE
+        self.backend == Backend::Vulkan && self.api_version.is_some_and(|version| version >= VULKAN_BASELINE)
     }
 }
 
@@ -69,6 +71,7 @@ pub enum GpuError {
     SubmissionCompletionUnknown(i32),
     UnexpectedApiVersion(u32),
     NativeError(i32),
+    MetalCommandFailed(usize),
     InvalidDescriptor(&'static str),
     SizeOverflow,
 }
@@ -91,6 +94,7 @@ impl std::fmt::Display for GpuError {
             Self::SubmissionCompletionUnknown(code) => write!(f, "submitted work completion unknown ({code}); native resources quarantined"),
             Self::UnexpectedApiVersion(v) => write!(f, "unexpected graphics API version {v:#x}"),
             Self::NativeError(code) => write!(f, "native graphics API returned {code}"),
+            Self::MetalCommandFailed(status) => write!(f, "Metal command buffer did not complete successfully (status {status})"),
             Self::InvalidDescriptor(reason) => write!(f, "invalid graphics descriptor: {reason}"),
             Self::SizeOverflow => f.write_str("graphics resource size overflows u64"),
         }
@@ -99,19 +103,13 @@ impl std::fmt::Display for GpuError {
 
 impl std::error::Error for GpuError {}
 
-/// Query the fixed native graphics loader, without creating a GPU device.
-///
-/// Only the Vulkan loader on Linux, Android and Windows is implemented. The
-/// graphics API may be absent; the result is explicit and never a fake success.
+/// Query Vulkan's fixed native graphics loader, or the availability of the
+/// default Metal device. Metal does not expose a numeric loader version.
 /// No application-specific DLL path or function name is accepted.
 pub fn probe_loader(backend: Backend) -> Result<LoaderInfo, GpuError> {
     match backend {
         Backend::Vulkan => loader::vulkan(),
-        Backend::Metal => Err(if cfg!(any(target_os = "macos", target_os = "ios")) {
-            GpuError::NotImplemented(backend)
-        } else {
-            GpuError::UnsupportedPlatform(backend)
-        }),
+        Backend::Metal => metal::loader(),
     }
 }
 
@@ -121,7 +119,8 @@ pub fn probe_loader(backend: Backend) -> Result<LoaderInfo, GpuError> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GraphicsDeviceInfo {
     pub backend: Backend,
-    pub graphics_queue_family: u32,
+    /// Vulkan exposes a queue-family index; Metal has no equivalent.
+    pub graphics_queue_family: Option<u32>,
 }
 
 /// Create one temporary native logical device and acquire one graphics queue.
@@ -131,11 +130,7 @@ pub struct GraphicsDeviceInfo {
 pub fn probe_graphics_device(backend: Backend) -> Result<GraphicsDeviceInfo, GpuError> {
     match backend {
         Backend::Vulkan => loader::graphics_device(),
-        Backend::Metal => Err(if cfg!(any(target_os = "macos", target_os = "ios")) {
-            GpuError::NotImplemented(backend)
-        } else {
-            GpuError::UnsupportedPlatform(backend)
-        }),
+        Backend::Metal => metal::graphics_device(),
     }
 }
 
@@ -156,11 +151,7 @@ pub fn probe_buffer_roundtrip(backend: Backend, bytes: &[u8]) -> Result<Graphics
     }
     match backend {
         Backend::Vulkan => loader::buffer_roundtrip(bytes),
-        Backend::Metal => Err(if cfg!(any(target_os = "macos", target_os = "ios")) {
-            GpuError::NotImplemented(backend)
-        } else {
-            GpuError::UnsupportedPlatform(backend)
-        }),
+        Backend::Metal => metal::buffer_roundtrip(bytes),
     }
 }
 
@@ -196,11 +187,7 @@ pub fn probe_offscreen_clear(backend: Backend) -> Result<OffscreenClearImage, Gp
     let mut rgba = Vec::with_capacity(8 * 8 * 4);
     match backend {
         Backend::Vulkan => { loader::offscreen_clear(&mut rgba)?; }
-        Backend::Metal => return Err(if cfg!(any(target_os = "macos", target_os = "ios")) {
-            GpuError::NotImplemented(backend)
-        } else {
-            GpuError::UnsupportedPlatform(backend)
-        }),
+        Backend::Metal => { rgba = metal::render(false)?; }
     }
     Ok(OffscreenClearImage { extent, rgba })
 }
@@ -214,11 +201,7 @@ pub fn probe_offscreen_triangle(backend: Backend) -> Result<OffscreenClearImage,
     let mut rgba = Vec::with_capacity(8 * 8 * 4);
     match backend {
         Backend::Vulkan => { loader::offscreen_triangle(&mut rgba)?; }
-        Backend::Metal => return Err(if cfg!(any(target_os = "macos", target_os = "ios")) {
-            GpuError::NotImplemented(backend)
-        } else {
-            GpuError::UnsupportedPlatform(backend)
-        }),
+        Backend::Metal => { rgba = metal::render(true)?; }
     }
     Ok(OffscreenClearImage { extent, rgba })
 }
