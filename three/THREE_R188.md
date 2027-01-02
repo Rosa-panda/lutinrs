@@ -331,3 +331,7 @@ Pinned r188 `src/textures/TextureSource.js`, `Texture.js`, `constants.js`: bound
 ### Typed static instance morph authoring (source-only)
 
 TypedInstancedMesh owns one Arc-shared typed geometry resource and separate matrices, linear colors, sparse independent per-instance target rows, and names. Query one posed local vertex, extract a single TypedMesh, or explicitly expand a bounded Group for existing CPU/GLB consumers. Static instances are not wired as one native GPU draw, nor a new automatic Node variant; animation ownership and real-time upload remain later work. No cloud compile/test.
+
+### Named local ASCII mesh asset imports (source-only)
+
+`STLLoader::parse_ascii`, `parse_ascii_grouped`, and `parse_auto` add named multi-solid strict ASCII triangle import alongside unchanged binary loader. `OBJLoader::parse_authoring` supports relative negative indices, simple planar quads and concave n-gons, vertex RGB extension converted from sRGB, explicit/flat/smoothing-group normals, ordered object/group/material runs and opaque mtllib labels. Shared bounded polygon triangulation preserves winding. ObjDocument and StlAsciiDocument convert to typed material groups. Legacy geometry-only parser methods remain intact; no MTL/URI loading, line/point/freeform geometry, forward indices, mixed UVs, nonplanar faces or ambiguous projection. Input, label, polygon and output budgets are explicit. Based on pinned upstream addon public API and Wavefront/STL format references; no cloud tests.

@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 361,
+  "count": 365,
   "examples": [
     {
       "name": "model",
@@ -1888,7 +1888,7 @@
       "rust_path": "lutinrs_three::SeededRandom",
       "category": "math",
       "source_path": "src/lib.rs",
-      "source_line": 114,
+      "source_line": 116,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -3649,6 +3649,46 @@
       "category": "scene objects",
       "source_path": "src/objects.rs",
       "source_line": 423,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ObjDocument",
+      "rust_path": "lutinrs_three::ObjDocument",
+      "category": "local asset parsing",
+      "source_path": "src/mesh_text_import.rs",
+      "source_line": 221,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ObjPart",
+      "rust_path": "lutinrs_three::ObjPart",
+      "category": "local asset parsing",
+      "source_path": "src/mesh_text_import.rs",
+      "source_line": 216,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "StlAsciiDocument",
+      "rust_path": "lutinrs_three::StlAsciiDocument",
+      "category": "local asset parsing",
+      "source_path": "src/mesh_text_import.rs",
+      "source_line": 73,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "StlSolidRange",
+      "rust_path": "lutinrs_three::StlSolidRange",
+      "category": "local asset parsing",
+      "source_path": "src/mesh_text_import.rs",
+      "source_line": 69,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"

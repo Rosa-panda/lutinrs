@@ -122,6 +122,10 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## local asset parsing
 
+`lutinrs_three::StlSolidRange` — [src/mesh_text_import.rs](src/mesh_text_import.rs#L69)  
+`lutinrs_three::StlAsciiDocument` — [src/mesh_text_import.rs](src/mesh_text_import.rs#L73)  
+`lutinrs_three::ObjPart` — [src/mesh_text_import.rs](src/mesh_text_import.rs#L216)  
+`lutinrs_three::ObjDocument` — [src/mesh_text_import.rs](src/mesh_text_import.rs#L221)  
 `lutinrs_three::BufferGeometryLoader` — [src/loaders.rs](src/loaders.rs#L370)  
 `lutinrs_three::Cache` — [src/loaders.rs](src/loaders.rs#L37)  
 `lutinrs_three::CompressedTextureLoader` — [src/loaders.rs](src/loaders.rs#L808)  
@@ -215,7 +219,7 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 `lutinrs_three::Plane` — [src/math_extended.rs](src/math_extended.rs#L269)  
 `lutinrs_three::Quaternion` — [src/math.rs](src/math.rs#L110)  
 `lutinrs_three::Ray` — [src/math_extended.rs](src/math_extended.rs#L289)  
-`lutinrs_three::SeededRandom` — [src/lib.rs](src/lib.rs#L114)  
+`lutinrs_three::SeededRandom` — [src/lib.rs](src/lib.rs#L116)  
 `lutinrs_three::Sphere` — [src/math_extended.rs](src/math_extended.rs#L249)  
 `lutinrs_three::Spherical` — [src/math_extended.rs](src/math_extended.rs#L327)  
 `lutinrs_three::SphericalHarmonics3` — [src/math_extended.rs](src/math_extended.rs#L338)  

@@ -30,6 +30,7 @@ mod materials;
 mod math;
 mod mesh_cut;
 mod mesh_cut_cap;
+mod mesh_text_import;
 mod math_extended;
 mod math_ops;
 mod math_adapters;
@@ -78,6 +79,7 @@ pub use lights::{
 pub use loaders::{Cache,Loader,LoaderError,LoadingManager,LoadingTicket,LoadingProgress,LoadingEvent,LoadingEventKind,FileLoader,GLTFLoader,OBJLoader,STLLoader,BufferGeometryLoader,MaterialLoader,ObjectLoader,RawImageLayout,ImageLoader,ImageBitmapLoader,PngImageLoader,TextureLoader,DataTextureLoader,CubeTextureLoader,CompressedTextureLoader};
 pub use materials::{MaterialPatch, Material, MaterialModel, MaterialOptions, MaterialTextures, MaterialSide, Blending, BlendEquation, BlendFactor, DepthFunction, StencilOperation, PhysicalParameters, DepthPacking, UniformValue, ShaderParameters, MeshBasicMaterial, MeshLambertMaterial, MeshPhongMaterial, MeshToonMaterial, MeshNormalMaterial, MeshDepthMaterial, MeshDistanceMaterial, MeshMatcapMaterial, LineBasicMaterial, LineDashedMaterial, PointsMaterial, SpriteMaterial, ShadowMaterial, ShaderMaterial, RawShaderMaterial};
 pub use math_ops::OrderedEuler;
+pub use mesh_text_import::{ObjDocument,ObjPart,StlAsciiDocument,StlSolidRange};
 pub use mesh_cut::{split_closed_mesh,MeshCutError,MeshCutPlane,MeshCutOptions,MeshCutPart,MeshCutResult};
 pub use math::{Color, Euler, Quaternion, Vector2, Vector3};
 pub use objects::{TypedInstancedMesh,AdditionalObject, MeshPrimitive, MultiMesh, TypedMesh, BatchedMesh, BatchInstance, ClippingGroup, Line, LineLoop, LineSegments, LineObject, LOD, Lod, LodLevel, ObjectError, Points, PointsGeometry, Sprite};
