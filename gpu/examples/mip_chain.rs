@@ -1,13 +1,28 @@
 //! A tiny independent native mip-chain consumer using constant synthetic texels.
 use lutinrs_gpu::{Backend, Extent2d, TextureDescriptor, TextureFormat, TextureUsage};
-use lutinrs_gpu::native_device::{ColorRegion, NativeDevice};
+use lutinrs_gpu::native_device::{ColorRegion, ColorUpload, NativeDevice};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let backend = if cfg!(any(target_os="macos", target_os="ios")) { Backend::Metal } else { Backend::Vulkan };
     let device = NativeDevice::open(backend)?;
     let texture = device.create_texture(TextureDescriptor::new(Extent2d::new(8, 8)?, TextureFormat::Rgba8Unorm,
         4, 1, TextureUsage::COPY_SOURCE | TextureUsage::COPY_DESTINATION | TextureUsage::SAMPLED)?)?;
-    device.upload_texture(&texture, 0, &[32, 64, 128, 255].repeat(64))?;
-    device.generate_mips(&texture)?;
+    if std::env::args().any(|arg| arg == "--upload-batch") {
+        let data = [[1,2,3,255].repeat(64), [4,5,6,255].repeat(16), [7,8,9,255].repeat(4), vec![32,64,128,255]];
+        let mut uploads = Vec::new();
+        for (mip, bytes) in data.iter().enumerate() {
+            let side = 8 >> mip;
+            uploads.push(ColorUpload { region: ColorRegion { mip: mip as u32, x: 0, y: 0, extent: Extent2d::new(side,side)? }, bytes });
+        }
+        device.upload_texture_regions(&texture, &uploads)?;
+        for (mip, bytes) in data.iter().enumerate() {
+            let mut output = vec![0; bytes.len()];
+            device.read_texture(&texture, mip as u32, &mut output)?;
+            assert_eq!(&output, bytes);
+        }
+    } else {
+        device.upload_texture(&texture, 0, &[32, 64, 128, 255].repeat(64))?;
+        device.generate_mips(&texture)?;
+    }
     let one = Extent2d::new(1, 1)?;
     let copy = device.create_texture(TextureDescriptor::new(one, TextureFormat::Rgba8Unorm, 1, 1, TextureUsage::COPY_SOURCE | TextureUsage::COPY_DESTINATION)?)?;
     device.copy_texture(&texture, ColorRegion { mip: 3, x: 0, y: 0, extent: one },

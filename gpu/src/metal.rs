@@ -883,28 +883,43 @@ mod native {
             texture.initialized_mips.set(if success { old | mask } else { old & !mask });
         }
 
-        pub(crate) fn upload_texture(&self, texture: &Rc<PersistentResource>, descriptor: TextureDescriptor, region: crate::native_device::ColorRegion, full: bool, bytes: &[u8]) -> Result<(), GpuError> {
+        pub(crate) fn upload_texture_regions(&self, texture: &Rc<PersistentResource>, descriptor: TextureDescriptor, uploads: &[crate::native_device::ColorUpload<'_>]) -> Result<(), GpuError> {
             self.same(texture)?;
-            if !full && texture.initialized_mips.get() & (1u32 << region.mip) == 0 { return Err(GpuError::InvalidDescriptor("partial upload requires initialized Metal texture mip")); }
-            let (width, height, row, padded, total) = Self::texture_rows(descriptor, region.extent)?;
+            let mut layouts = Vec::with_capacity(uploads.len());
+            let mut total = 0usize;
+            for upload in uploads {
+                let region = upload.region;
+                if !region.validate(descriptor)? && texture.initialized_mips.get() & (1u32 << region.mip) == 0 {
+                    return Err(GpuError::InvalidDescriptor("partial upload requires initialized Metal texture mip"));
+                }
+                let (width, height, row, padded, bytes) = Self::texture_rows(descriptor, region.extent)?;
+                // Each padded image occupies a multiple of 256 bytes.
+                layouts.push((total, width, height, row, padded));
+                total = total.checked_add(bytes).ok_or(GpuError::SizeOverflow)?;
+            }
+            if total > isize::MAX as usize { return Err(GpuError::SizeOverflow); }
             let _pool = Pool::new()?;
             let staging = self.staging(total)?;
             let contents = object(send!(staging.ptr(), c"contents", Object), "MTLBuffer contents")?.cast::<u8>();
-            for y in 0..height {
-                // SAFETY: checked tightly packed caller input, padded native
-                // staging allocation, row extents disjoint and initialized.
-                unsafe { ptr::copy_nonoverlapping(bytes.as_ptr().add(y * row), contents.as_ptr().add(y * padded), row) };
+            for (upload, &(offset, _, height, row, padded)) in uploads.iter().zip(&layouts) {
+                for y in 0..height {
+                    // SAFETY: tightly packed input and disjoint checked aligned staging ranges.
+                    unsafe { ptr::copy_nonoverlapping(upload.bytes.as_ptr().add(y * row), contents.as_ptr().add(offset + y * padded), row) };
+                }
             }
             let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
             let blit = object(send!(command.as_ptr(), c"blitCommandEncoder", Object), "blitCommandEncoder")?;
-            let origin = Origin { x: region.x as usize, y: region.y as usize, z: 0 };
-            let size = Size { width, height, depth: 1 };
-            send!(blit.as_ptr(), c"copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:", (),
-                Object => staging.ptr(), usize => 0, usize => padded, usize => 0, Size => size,
-                Object => texture.ptr(), usize => 0, usize => region.mip as usize, Origin => origin);
+            for (upload, &(offset, width, height, _, padded)) in uploads.iter().zip(&layouts) {
+                let region = upload.region;
+                let origin = Origin { x: region.x as usize, y: region.y as usize, z: 0 };
+                let size = Size { width, height, depth: 1 };
+                send!(blit.as_ptr(), c"copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:", (),
+                    Object => staging.ptr(), usize => offset, usize => padded, usize => 0, Size => size,
+                    Object => texture.ptr(), usize => 0, usize => region.mip as usize, Origin => origin);
+            }
             send!(blit.as_ptr(), c"endEncoding", ());
             let completed = self.complete(command, &[texture, &staging]);
-            Self::set_initialized(texture, region.mip, completed.is_ok());
+            for upload in uploads { Self::set_initialized(texture, upload.region.mip, completed.is_ok()); }
             completed
         }
 

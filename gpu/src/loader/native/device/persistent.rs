@@ -918,31 +918,45 @@ impl PersistentDevice {
             BufferUsage::COPY_SOURCE | BufferUsage::COPY_DESTINATION)?)
     }
 
-    pub(crate) fn upload_texture(&self, texture: &Rc<PersistentTexture>, region: crate::native_device::ColorRegion, full: bool, bytes: &[u8]) -> Result<(), GpuError> {
+    pub(crate) fn upload_texture_regions(&self, texture: &Rc<PersistentTexture>, uploads: &[crate::native_device::ColorUpload<'_>]) -> Result<(), GpuError> {
         self.texture_owner(texture)?;
-        let (index, source_stage, image_barrier) = texture.transition(region.mip, TRANSFER_DST)?;
-        if !full && texture.layouts.get()[index] == UNDEFINED { return Err(GpuError::InvalidDescriptor("partial upload requires initialized texture mip")); }
-        let region = texture.copy_region(region)?;
-        let staging = self.staging(bytes.len())?;
-        self.write_buffer(&staging, 0, bytes)?;
+        let mut prepared = Vec::with_capacity(uploads.len());
+        let mut regions = Vec::with_capacity(uploads.len());
+        let mut total = 0usize;
+        for upload in uploads {
+            let region = upload.region;
+            let transition = texture.transition(region.mip, TRANSFER_DST)?;
+            if !region.validate(texture.descriptor)? && texture.layouts.get()[transition.0] == UNDEFINED {
+                return Err(GpuError::InvalidDescriptor("partial upload requires initialized texture mip"));
+            }
+            let mut copy_region = texture.copy_region(region)?;
+            // All admitted color texel widths divide sixteen, which also satisfies the four-byte buffer offset rule.
+            total = total.checked_add(15).ok_or(GpuError::SizeOverflow)? & !15;
+            copy_region.buffer_offset = total as u64;
+            total = total.checked_add(upload.bytes.len()).ok_or(GpuError::SizeOverflow)?;
+            prepared.push(transition);
+            regions.push(copy_region);
+        }
+        if total > isize::MAX as usize { return Err(GpuError::SizeOverflow); }
+        let staging = self.staging(total)?;
+        for (upload, region) in uploads.iter().zip(&regions) { self.write_buffer(&staging, region.buffer_offset, upload.bytes)?; }
         let staging_handle = staging.buffer.as_ref().ok_or(GpuError::InvalidNativeHandle("texture staging buffer"))?.handle;
         let library = &self.0.library;
         let copy = direct_command!(library, c"vkCmdCopyBufferToImage", "vkCmdCopyBufferToImage", CopyToImage);
         let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
         let session = CommandSession::begin(&self.0)?;
-        // SAFETY: one initialized staging buffer and the checked full color
-        // mip; transition from tracked layout before copying.
+        // SAFETY: all distinct checked color mips transition before native copies from initialized, aligned staging slices.
         unsafe {
-            barrier(session.command, source_stage, TRANSFER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1,
-                (&image_barrier as *const ImageBarrier).cast());
-            copy(session.command, staging_handle, image_barrier.image, TRANSFER_DST, 1, &region);
+            for (_, source_stage, image_barrier) in &prepared {
+                barrier(session.command, *source_stage, TRANSFER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1,
+                    (image_barrier as *const ImageBarrier).cast());
+            }
+            copy(session.command, staging_handle, prepared[0].2.image, TRANSFER_DST, regions.len() as u32, regions.as_ptr());
         }
         let completed = session.finish(&self.0, || {
-            std::mem::forget(Rc::clone(texture));
-            std::mem::forget(Rc::clone(&staging));
-            std::mem::forget(Rc::clone(&self.0));
+            std::mem::forget(Rc::clone(texture)); std::mem::forget(Rc::clone(&staging)); std::mem::forget(Rc::clone(&self.0));
         });
-        texture.set_layout(index, if completed.is_ok() { TRANSFER_DST } else { UNKNOWN });
+        for (index, _, _) in prepared { texture.set_layout(index, if completed.is_ok() { TRANSFER_DST } else { UNKNOWN }); }
         completed
     }
 

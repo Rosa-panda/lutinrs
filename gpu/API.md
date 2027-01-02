@@ -287,3 +287,7 @@ Ordinary color samplers can choose `AddressMode::ClampToBorder` per axis and `Bo
 ### Raw scalar depth sampling
 
 `Graph::sample_depth_value` and `sample_depth_value_level_zero` sample an initialized ordinary depth view with a noncomparison `Sampler`, returning normalized depth as a scalar (not a pass/fail comparison). Implicit LOD is fragment-only; explicit base level can also be used in vertex graphs. Existing depth aspect, ownership, sampling usage, initialization, no render-target feedback and native filter capability checks remain in force. No new image/resource address path is exposed. `depth_only --raw-depth` locally compares the actual sampled scalar to 0.5 with typed arithmetic (can combine with `--clear-batch`); source-only here.
+
+### Batched regular 2D texture upload
+
+`ColorUpload { region, bytes }` with `NativeDevice::upload_texture_regions(texture, uploads)` uploads 1–32 distinct mip regions of one owned single-sample color texture in one native submission and one aligned staging allocation. Inputs are exact tightly packed rectangles; partial updates require initialized mip contents. Duplicate mip entries are rejected, and native state is updated from completion only. Vulkan aligns offsets to 16 bytes and records one copy-region array; Metal places each 256-byte-padded image in the shared staging buffer and records one blit encoder. Prior single-region upload delegates here. `mip_chain --upload-batch` validates four distinct independently supplied colors locally; no cloud run.

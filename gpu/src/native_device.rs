@@ -233,6 +233,8 @@ pub struct DrawRequest<'a> {
 
 #[derive(Clone, Copy)]
 pub struct ImageUpload<'a> { pub region: crate::image::ImageRegion, pub bytes: &'a [u8] }
+#[derive(Clone, Copy)]
+pub struct ColorUpload<'a> { pub region: ColorRegion, pub bytes: &'a [u8] }
 pub struct ImageRead<'a> { pub region: crate::image::ImageRegion, pub output: &'a mut [u8] }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ImageCopyRegion { pub source: crate::image::ImageRegion, pub destination: crate::image::ImageRegion }
@@ -609,15 +611,29 @@ impl NativeDevice {
 
     /// Upload a tightly packed color rectangle; partial writes require previously initialized mip.
     pub fn upload_texture_region(&self, texture: &NativeTexture, region: ColorRegion, bytes: &[u8]) -> Result<(), GpuError> {
+        self.upload_texture_regions(texture, &[ColorUpload { region, bytes }])
+    }
+
+    /// Upload 1..32 distinct color mips in one aligned staging allocation and submission.
+    /// Partial writes require previously initialized contents of their mip.
+    pub fn upload_texture_regions(&self, texture: &NativeTexture, uploads: &[ColorUpload<'_>]) -> Result<(), GpuError> {
         self.require_backend(texture.backend)?;
-        let full = region.validate(texture.descriptor)?;
-        if !texture.descriptor.usage().contains(TextureUsage::COPY_DESTINATION) || bytes.len() != region.packed_bytes(texture.descriptor)? {
-            return Err(GpuError::InvalidDescriptor("texture upload must exactly match mip byte size"));
+        if uploads.is_empty() || uploads.len() > 32 || !texture.descriptor.usage().contains(TextureUsage::COPY_DESTINATION) {
+            return Err(GpuError::InvalidDescriptor("texture upload batch requires 1..32 regions and destination usage"));
+        }
+        let mut seen = 0u32;
+        for upload in uploads {
+            if upload.bytes.len() != upload.region.packed_bytes(texture.descriptor)? {
+                return Err(GpuError::InvalidDescriptor("texture upload must exactly match mip region byte size"));
+            }
+            let mask = 1u32 << upload.region.mip;
+            if seen & mask != 0 { return Err(GpuError::InvalidDescriptor("texture upload repeats mip")); }
+            seen |= mask;
         }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
-        { self.metal.upload_texture(&texture.metal, texture.descriptor, region, full, bytes) }
+        { self.metal.upload_texture_regions(&texture.metal, texture.descriptor, uploads) }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-        { self.vulkan.upload_texture(&texture.vulkan, region, full, bytes) }
+        { self.vulkan.upload_texture_regions(&texture.vulkan, uploads) }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { Err(GpuError::NotImplemented(self.backend)) }
     }
