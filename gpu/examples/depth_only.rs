@@ -37,7 +37,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sampler = fragment.comparison_sampler(1)?;
     let uv = fragment.constant::<Float2>(&[0.5,0.5])?;
     let reference = fragment.constant::<Float>(&[0.5])?;
-    let visible = fragment.sample_depth(map, sampler, uv, reference)?;
+    let visible = if std::env::args().any(|arg| arg == "--level-zero") { fragment.sample_depth_level_zero(map, sampler, uv, reference)? }
+        else { fragment.sample_depth(map, sampler, uv, reference)? };
     let one = fragment.constant::<Float>(&[1.0])?;
     let visible = fragment.sub(one, visible)?;
     let green = fragment.constant::<Float3>(&[0.0,1.0,0.0])?;

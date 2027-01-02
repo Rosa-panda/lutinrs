@@ -133,7 +133,7 @@ enum Op {
     Fetch2d { texture: u8, x: ArrayLayer, y: ArrayLayer, mip: u32 },
     Fetch3 { texture: u8, coordinate: [ArrayLayer; 3], mip: u32 },
     ArraySample { texture: u8, sampler: u8, uv: usize, layer: ArrayLayer, lod: Option<usize> },
-    DepthSample { texture: u8, sampler: u8, uv: usize, reference: usize },
+    DepthSample { texture: u8, sampler: u8, uv: usize, reference: usize, level_zero: bool },
     Uniform(u8), MatrixTransform { matrix: u8, value: usize },
     PaletteTransform { matrix: u8, index: ArrayLayer, value: usize },
     PaletteLoad { binding: u8, index: ArrayLayer },
@@ -941,12 +941,22 @@ impl Graph {
     /// Fragment-stage depth comparison sampling; the native sampler must use
     /// a comparison function and compatible depth texture.
     pub fn sample_depth(&mut self, texture: DepthTexture2d, sampler: ComparisonSampler, uv: Expr<Float2>, reference: Expr<Float>) -> Result<Expr<Float>, GpuError> {
+        self.sample_depth_inner(texture, sampler, uv, reference, false)
+    }
+
+    /// Portable explicit level-zero comparison sample for ordinary shadow maps.
+    /// Dynamic comparison LOD and gradient modes are not exposed on this subset.
+    pub fn sample_depth_level_zero(&mut self, texture: DepthTexture2d, sampler: ComparisonSampler, uv: Expr<Float2>, reference: Expr<Float>) -> Result<Expr<Float>, GpuError> {
+        self.sample_depth_inner(texture, sampler, uv, reference, true)
+    }
+
+    fn sample_depth_inner(&mut self, texture: DepthTexture2d, sampler: ComparisonSampler, uv: Expr<Float2>, reference: Expr<Float>, level_zero: bool) -> Result<Expr<Float>, GpuError> {
         if texture.graph != self.id || sampler.graph != self.id
             || self.bindings[usize::from(texture.binding)] != Some(BindingKind::DepthTexture2d)
             || self.bindings[usize::from(sampler.binding)] != Some(BindingKind::ComparisonSampler) {
             return Err(GpuError::InvalidDescriptor("foreign or incompatible depth/sampler binding"));
         }
-        self.push(Op::DepthSample { texture: texture.binding, sampler: sampler.binding, uv: self.get(uv)?, reference: self.get(reference)? })
+        self.push(Op::DepthSample { texture: texture.binding, sampler: sampler.binding, uv: self.get(uv)?, reference: self.get(reference)?, level_zero })
     }
 
     fn sample_node(&mut self, texture: Texture2d, sampler: Sampler, uv: Expr<Float2>, lod: Option<Expr<Float>>) -> Result<Expr<Float4>, GpuError> {
@@ -1392,7 +1402,11 @@ impl Graph {
                     if let Some(lod) = lod { let _ = write!(source, ", level(n{lod})"); }
                     source.push(')');
                 }
-                Op::DepthSample { texture, sampler, uv, reference } => { let _ = write!(source, "d{texture}.sample_compare(s{sampler}, n{uv}, n{reference})"); }
+                Op::DepthSample { texture, sampler, uv, reference, level_zero } => {
+                    let _ = write!(source, "d{texture}.sample_compare(s{sampler}, n{uv}, n{reference}");
+                    if level_zero { source.push_str(", level(0.0f)"); }
+                    source.push(')');
+                }
                 Op::Uniform(binding) => { let _ = write!(source, "u{binding}"); }
                 Op::MatrixTransform { matrix, value } => { let _ = write!(source, "u{matrix} * n{value}"); }
                 Op::PaletteLoad { binding, index } => {
@@ -2252,14 +2266,17 @@ impl Graph {
                     if let Some(lod) = lod { inst(&mut body, 88, &[ty, value, combined, coordinate, 2, id(lod)]); }
                     else { inst(&mut body, 87, &[ty, value, combined, coordinate]); }
                 }
-                Op::DepthSample { texture, sampler, uv, reference } => {
+                Op::DepthSample { texture, sampler, uv, reference, level_zero } => {
                     let image = alloc();
                     let sample = alloc();
                     let combined = alloc();
                     inst(&mut body, 61, &[depth_image_type, image, resource_vars[usize::from(texture)]]);
                     inst(&mut body, 61, &[sampler_type, sample, resource_vars[usize::from(sampler)]]);
                     inst(&mut body, 86, &[depth_sampled_type, combined, image, sample]);
-                    inst(&mut body, 89, &[ty, value, combined, id(uv), id(reference)]);
+                    if level_zero {
+                        let zero = alloc(); inst(&mut globals, 43, &[1, zero, 0]);
+                        inst(&mut body, 90, &[ty, value, combined, id(uv), id(reference), 2, zero]);
+                    } else { inst(&mut body, 89, &[ty, value, combined, id(uv), id(reference)]); }
                 }
                 Op::Uniform(binding) => {
                     let pointer = alloc();
