@@ -2,7 +2,7 @@
 //! Initial paths use one single-sample color attachment with typed uniform,
 //! sampled image and sampler bindings. Depth targets are a separate extension.
 use crate::{BufferDescriptor, BufferUsage, Extent2d, GpuError, TextureDescriptor, TextureUsage};
-use crate::api::{ColorTargetState, CullMode, DrawRange, FrontFace, IndexFormat, PrimitiveTopology, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode, ShaderStages, TextureViewDescriptor};
+use crate::api::{ColorTargetState, CullMode, DrawRange, FrontFace, IndexFormat, PrimitiveTopology, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode, ShaderStages, TextureViewDescriptor, DepthState};
 use crate::shader::{FragmentShader, ShaderBinding, ValueKind, VertexShader, validate_link};
 use std::collections::BTreeMap;
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows"))]
@@ -14,6 +14,7 @@ pub struct GraphRenderDescriptor<'a> {
     pub fragment: &'a FragmentShader,
     pub vertex_buffers: &'a [VertexBufferLayout<'a>],
     pub color: ColorTargetState,
+    pub depth: Option<DepthState>,
     pub topology: PrimitiveTopology,
     pub front_face: FrontFace,
     pub cull: CullMode,
@@ -33,6 +34,7 @@ pub struct RenderBindingPlan { pub shader: ShaderBinding, pub visibility: Shader
 pub struct RenderPlan {
     pub(crate) vertex_buffers: Vec<OwnedVertexLayout>,
     pub(crate) color: ColorTargetState,
+    pub(crate) depth: Option<DepthState>,
     pub(crate) topology: PrimitiveTopology,
     pub(crate) front_face: FrontFace,
     pub(crate) cull: CullMode,
@@ -73,7 +75,8 @@ impl GraphRenderDescriptor<'_> {
         if self.topology == PrimitiveTopology::PointList {
             return Err(invalid("graph point-size output is not yet implemented"));
         }
-        if self.color.format.is_depth() || self.color.write_mask & !0xf != 0 {
+        if self.color.format.is_depth() || self.color.write_mask & !0xf != 0
+            || self.depth.is_some_and(|depth| !depth.format.is_depth()) {
             return Err(invalid("invalid graph color target"));
         }
         // Metal graph uniforms reserve buffer slots >=8; preserve that portable
@@ -97,7 +100,7 @@ impl GraphRenderDescriptor<'_> {
                 return Err(invalid("vertex layout does not provide required typed graph input"));
             }
         }
-        Ok(RenderPlan { vertex_buffers: layouts, color: self.color, topology: self.topology,
+        Ok(RenderPlan { vertex_buffers: layouts, color: self.color, depth: self.depth, topology: self.topology,
             front_face: self.front_face, cull: self.cull, bindings: bindings.into_values().collect() })
     }
 }
@@ -105,6 +108,7 @@ impl GraphRenderDescriptor<'_> {
 impl RenderPlan {
     pub fn vertex_buffer_count(&self) -> usize { self.vertex_buffers.len() }
     pub const fn color(&self) -> ColorTargetState { self.color }
+    pub const fn depth(&self) -> Option<DepthState> { self.depth }
     pub const fn topology(&self) -> PrimitiveTopology { self.topology }
     pub const fn front_face(&self) -> FrontFace { self.front_face }
     pub const fn cull_mode(&self) -> CullMode { self.cull }
@@ -122,6 +126,16 @@ impl RenderPlan {
             return Err(invalid("native graph target exceeds portable viewport baseline"));
         }
         Ok(extent)
+    }
+
+    pub fn validate_depth(&self, target: TextureDescriptor, mip: u32, clear: f32, extent: Extent2d) -> Result<(), GpuError> {
+        let depth = self.depth.ok_or(invalid("pipeline has no depth attachment"))?;
+        if target.format() != depth.format || target.samples() != 1 || mip >= target.mip_levels()
+            || !target.usage().contains(TextureUsage::RENDER_ATTACHMENT)
+            || target.extent().mip(mip)? != extent || !clear.is_finite() || !(0.0..=1.0).contains(&clear) {
+            return Err(invalid("depth target extent, format, sample, usage or clear mismatch"));
+        }
+        Ok(())
     }
 
     pub(crate) fn validate_vertex_range(&self, slot: usize, buffer: BufferDescriptor, offset: u64,
@@ -196,11 +210,15 @@ pub(crate) struct PreparedBinding<'a, T, B, V, S> {
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows"))]
+pub(crate) struct PreparedDepth<'a, T> { pub texture: &'a Rc<T>, pub mip: u32, pub clear: f32 }
+
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows"))]
 pub(crate) struct PreparedDraw<'a, T, B, V, S> {
     pub target: &'a Rc<T>,
     pub mip: u32,
     pub extent: Extent2d,
     pub clear: [f32; 4],
+    pub depth: Option<PreparedDepth<'a, T>>,
     pub vertices: Vec<(&'a Rc<B>, u64)>,
     pub index: Option<(&'a Rc<B>, u64, IndexFormat)>,
     pub range: DrawRange,

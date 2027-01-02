@@ -260,6 +260,11 @@ mod native {
     #[derive(Clone)]
     pub(crate) struct PersistentDevice(Rc<Context>);
 
+    pub(crate) struct PersistentGraphPipeline {
+        pipeline: Rc<PersistentResource>,
+        depth: Option<Rc<PersistentResource>>,
+    }
+
     pub(crate) struct PersistentResource {
         object: Owned,
         context: Rc<Context>,
@@ -591,7 +596,7 @@ mod native {
         }
 
         pub(crate) fn create_graph_pipeline(&self, descriptor: crate::render_plan::GraphRenderDescriptor<'_>,
-            plan: &crate::render_plan::RenderPlan) -> Result<Rc<PersistentResource>, GpuError> {
+            plan: &crate::render_plan::RenderPlan) -> Result<Rc<PersistentGraphPipeline>, GpuError> {
             use crate::api::{VertexFormat, VertexStepMode, BlendFactor, BlendOperation};
             self.active()?;
             let _pool = Pool::new()?;
@@ -607,6 +612,7 @@ mod native {
             send!(desc.ptr(), c"setVertexFunction:", (), Object => vertex.ptr());
             send!(desc.ptr(), c"setFragmentFunction:", (), Object => fragment.ptr());
             send!(desc.ptr(), c"setRasterSampleCount:", (), usize => 1);
+            if let Some(depth) = plan.depth() { send!(desc.ptr(), c"setDepthAttachmentPixelFormat:", (), usize => format(depth.format)); }
             let color = color_attachment(desc.ptr())?;
             send!(color, c"setPixelFormat:", (), usize => format(plan.color.format));
             // Metal's RGBA write-mask bits are reversed relative to Vulkan.
@@ -657,11 +663,21 @@ mod native {
                 send!(desc.ptr(), c"setVertexDescriptor:", (), Object => vert.as_ptr());
             }
             let mut error: Object = ptr::null_mut();
-            Owned::new(send!(self.0.device.ptr(), c"newRenderPipelineStateWithDescriptor:error:", Object,
-                Object => desc.ptr(), *mut Object => &mut error), "native graph render pipeline").map(|object| self.own(object))
+            let pipeline = self.own(Owned::new(send!(self.0.device.ptr(), c"newRenderPipelineStateWithDescriptor:error:", Object,
+                Object => desc.ptr(), *mut Object => &mut error), "native graph render pipeline")?);
+            let depth = if let Some(state) = plan.depth() {
+                let class = class(c"MTLDepthStencilDescriptor", "MTLDepthStencilDescriptor")?;
+                let raw = object(send!(class, c"alloc", Object), "MTLDepthStencilDescriptor alloc")?;
+                let desc = Owned::new(send!(raw.as_ptr(), c"init", Object), "MTLDepthStencilDescriptor init")?;
+                send!(desc.ptr(), c"setDepthCompareFunction:", (), usize => compare(state.compare));
+                send!(desc.ptr(), c"setDepthWriteEnabled:", (), i8 => if state.write { 1 } else { 0 });
+                Some(self.own(Owned::new(send!(self.0.device.ptr(), c"newDepthStencilStateWithDescriptor:", Object,
+                    Object => desc.ptr()), "newDepthStencilStateWithDescriptor:")?))
+            } else { None };
+            Ok(Rc::new(PersistentGraphPipeline { pipeline, depth }))
         }
 
-        pub(crate) fn draw_graph(&self, pipeline: &Rc<PersistentResource>, plan: &crate::render_plan::RenderPlan,
+        pub(crate) fn draw_graph(&self, pipeline: &Rc<PersistentGraphPipeline>, plan: &crate::render_plan::RenderPlan,
             draw: crate::render_plan::PreparedDraw<'_, PersistentResource, PersistentResource, PersistentResource, PersistentResource>) -> Result<(), GpuError> {
             use crate::api::{CullMode, FrontFace, IndexFormat, PrimitiveTopology, ShaderStages};
             use crate::render_plan::PreparedResource;
@@ -671,9 +687,19 @@ mod native {
             #[repr(C)]
             #[derive(Clone, Copy)]
             struct NativeRect { x: usize, y: usize, width: usize, height: usize }
-            self.same(pipeline)?;
+            self.same(&pipeline.pipeline)?;
             self.same(draw.target)?;
-            let mut owners = vec![pipeline, draw.target];
+            let mut owners = vec![&pipeline.pipeline, draw.target];
+            match (&pipeline.depth, &draw.depth) {
+                (Some(state), Some(depth)) => {
+                    self.same(state)?;
+                    self.same(depth.texture)?;
+                    owners.push(state);
+                    owners.push(depth.texture);
+                }
+                (None, None) => {}
+                _ => return Err(GpuError::InvalidDescriptor("Metal graph depth attachment mismatch")),
+            }
             for (buffer, _) in &draw.vertices { self.same(buffer)?; owners.push(*buffer); }
             if let Some((buffer, _, _)) = draw.index { self.same(buffer)?; owners.push(buffer); }
             for binding in &draw.bindings {
@@ -683,7 +709,9 @@ mod native {
                     PreparedResource::Texture { texture, view, descriptor } => {
                         self.same(texture)?;
                         self.same(view)?;
-                        if Rc::ptr_eq(texture, draw.target) { return Err(GpuError::InvalidDescriptor("graph texture feedback loop")); }
+                        if Rc::ptr_eq(texture, draw.target) || draw.depth.as_ref().is_some_and(|depth| Rc::ptr_eq(texture, depth.texture)) {
+                            return Err(GpuError::InvalidDescriptor("graph texture feedback loop"));
+                        }
                         let mask = if descriptor.mip_count == 32 { u32::MAX }
                             else { ((1u32 << descriptor.mip_count) - 1) << descriptor.base_mip };
                         if texture.initialized_mips.get() & mask != mask {
@@ -705,10 +733,21 @@ mod native {
             let color = ClearColor { red: f64::from(draw.clear[0]), green: f64::from(draw.clear[1]),
                 blue: f64::from(draw.clear[2]), alpha: f64::from(draw.clear[3]) };
             send!(attachment, c"setClearColor:", (), ClearColor => color);
+            if let Some(depth) = &draw.depth {
+                let attachment = object(send!(pass.as_ptr(), c"depthAttachment", Object), "depthAttachment")?;
+                send!(attachment.as_ptr(), c"setTexture:", (), Object => depth.texture.ptr());
+                send!(attachment.as_ptr(), c"setLevel:", (), usize => depth.mip as usize);
+                send!(attachment.as_ptr(), c"setLoadAction:", (), usize => LOAD_CLEAR);
+                send!(attachment.as_ptr(), c"setStoreAction:", (), usize => STORE);
+                send!(attachment.as_ptr(), c"setClearDepth:", (), f64 => f64::from(depth.clear));
+            }
             let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
             let encoder = object(send!(command.as_ptr(), c"renderCommandEncoderWithDescriptor:", Object,
                 Object => pass.as_ptr()), "renderCommandEncoderWithDescriptor:")?;
-            send!(encoder.as_ptr(), c"setRenderPipelineState:", (), Object => pipeline.ptr());
+            send!(encoder.as_ptr(), c"setRenderPipelineState:", (), Object => pipeline.pipeline.ptr());
+            if let Some(depth) = &pipeline.depth {
+                send!(encoder.as_ptr(), c"setDepthStencilState:", (), Object => depth.ptr());
+            }
             let viewport = NativeViewport { x: 0.0, y: 0.0, width: f64::from(draw.extent.width()), height: f64::from(draw.extent.height()), near: 0.0, far: 1.0 };
             let rect = NativeRect { x: 0, y: 0, width: draw.extent.width() as usize, height: draw.extent.height() as usize };
             send!(encoder.as_ptr(), c"setViewport:", (), NativeViewport => viewport);
@@ -758,6 +797,7 @@ mod native {
             send!(encoder.as_ptr(), c"endEncoding", ());
             let completed = self.complete(command, &owners);
             Self::set_initialized(draw.target, draw.mip, completed.is_ok());
+            if let Some(depth) = &draw.depth { Self::set_initialized(depth.texture, depth.mip, completed.is_ok()); }
             completed
         }
         pub(crate) fn create_shader(&self, source: &str) -> Result<Rc<PersistentResource>, GpuError> {
@@ -775,7 +815,7 @@ mod native {
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-pub(crate) use native::{PersistentDevice, PersistentResource};
+pub(crate) use native::{PersistentDevice, PersistentResource, PersistentGraphPipeline};
 
 pub(crate) fn loader() -> Result<LoaderInfo, GpuError> {
     #[cfg(any(target_os = "macos", target_os = "ios"))]

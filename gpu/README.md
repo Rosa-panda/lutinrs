@@ -249,3 +249,10 @@ binding arrays/sets, dynamic offsets and native storage bindings remain pending.
 The `textured_graph` example connects matrix and tint uniforms, a sampled
 2D texture and sampler to both native backends and reads a color target back.
 It is provided for local acceptance, not executed as part of authoring.
+
+Graph render descriptors now accept one matching depth attachment with a checked
+clear value, format, mip and extent. Metal creates a real depth-stencil state
+(compare/write), binds the depth target and marks initialized depth mips after
+completion. Sampling from the active depth target is rejected as feedback.
+Vulkan native depth attachment execution follows; depth-only/stencil/MSAA
+render pipeline paths remain explicitly pending.

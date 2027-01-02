@@ -818,6 +818,7 @@ impl PersistentDevice {
     pub(crate) fn create_graph_pipeline(&self, descriptor: crate::render_plan::GraphRenderDescriptor<'_>,
         plan: &crate::render_plan::RenderPlan) -> Result<Rc<PersistentRenderPipeline>, GpuError> {
         self.0.active()?;
+        if plan.depth().is_some() { return Err(GpuError::NotImplemented(crate::Backend::Vulkan)); }
         let get_format = direct_command!(&self.0.library, c"vkGetPhysicalDeviceFormatProperties", "vkGetPhysicalDeviceFormatProperties", GetFormatProperties);
         let mut props = FormatProperties::default();
         // SAFETY: live physical device and writable exact Vulkan structure.
@@ -850,6 +851,12 @@ impl PersistentDevice {
     pub(crate) fn draw_graph(&self, pipeline: &Rc<PersistentRenderPipeline>, _plan: &crate::render_plan::RenderPlan,
         draw: crate::render_plan::PreparedDraw<'_, PersistentTexture, PersistentBuffer, PersistentResource, PersistentResource>) -> Result<(), GpuError> {
         self.texture_owner(draw.target)?;
+        if let Some(depth) = &draw.depth {
+            self.texture_owner(depth.texture)?;
+            depth.texture.mip_index(depth.mip)?;
+            if !depth.clear.is_finite() { return Err(GpuError::InvalidDescriptor("invalid depth clear")); }
+            return Err(GpuError::NotImplemented(crate::Backend::Vulkan));
+        }
         if !Rc::ptr_eq(&self.0, &pipeline.context) {
             return Err(GpuError::InvalidDescriptor("pipeline belongs to another Vulkan device owner"));
         }

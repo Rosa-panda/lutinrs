@@ -73,7 +73,7 @@ pub struct NativeRenderPipeline {
     backend: Backend,
     plan: Rc<RenderPlan>,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    metal: Rc<crate::metal::PersistentResource>,
+    metal: Rc<crate::metal::PersistentGraphPipeline>,
     #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
     vulkan: Rc<crate::loader::PersistentRenderPipeline>,
 }
@@ -96,6 +96,9 @@ pub enum GraphBindingResource<'a> { Uniform(&'a NativeBuffer), Texture(&'a Nativ
 pub struct GraphBinding<'a> { pub binding: u8, pub resource: GraphBindingResource<'a> }
 
 #[derive(Clone, Copy)]
+pub struct DepthTarget<'a> { pub texture: &'a NativeTexture, pub mip: u32, pub clear: f32 }
+
+#[derive(Clone, Copy)]
 pub struct DrawRequest<'a> {
     pub vertex_buffers: &'a [VertexBufferBinding<'a>],
     pub index: Option<IndexBufferBinding<'a>>,
@@ -104,6 +107,7 @@ pub struct DrawRequest<'a> {
     pub instances: DrawRange,
     pub base_vertex: i32,
     pub bindings: &'a [GraphBinding<'a>],
+    pub depth: Option<DepthTarget<'a>>,
 }
 
 impl NativeBuffer {
@@ -346,7 +350,7 @@ impl NativeDevice {
         { let _ = plan; Err(GpuError::NotImplemented(self.backend)) }
     }
 
-    fn validate_graph_bindings(&self, plan: &RenderPlan, target: &NativeTexture, entries: &[GraphBinding<'_>]) -> Result<(), GpuError> {
+    fn validate_graph_bindings(&self, plan: &RenderPlan, target: &NativeTexture, depth_target: Option<DepthTarget<'_>>, entries: &[GraphBinding<'_>]) -> Result<(), GpuError> {
         use crate::api::TextureAspect;
         use crate::shader::BindingKind;
         if entries.len() != plan.bindings().len() { return Err(GpuError::InvalidDescriptor("graph binding count mismatch")); }
@@ -374,11 +378,11 @@ impl NativeDevice {
                         return Err(GpuError::InvalidDescriptor("graph sampled texture aspect/usage mismatch"));
                     }
                     #[cfg(any(target_os = "macos", target_os = "ios"))]
-                    let same = Rc::ptr_eq(&view.texture.metal, &target.metal);
+                    let same = Rc::ptr_eq(&view.texture.metal, &target.metal) || depth_target.is_some_and(|depth| Rc::ptr_eq(&view.texture.metal, &depth.texture.metal));
                     #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-                    let same = Rc::ptr_eq(&view.texture.vulkan, &target.vulkan);
+                    let same = Rc::ptr_eq(&view.texture.vulkan, &target.vulkan) || depth_target.is_some_and(|depth| Rc::ptr_eq(&view.texture.vulkan, &depth.texture.vulkan));
                     #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
-                    let same = { let _ = target; false };
+                    let same = { let _ = (target, depth_target); false };
                     if same { return Err(GpuError::InvalidDescriptor("graph sampling from current render target is unsupported")); }
                 }
                 (BindingKind::Sampler | BindingKind::ComparisonSampler, GraphBindingResource::Sampler(sampler)) => {
@@ -400,7 +404,15 @@ impl NativeDevice {
         request.range.validate()?;
         request.instances.validate()?;
         let extent = pipeline.plan.validate_target(target.descriptor, mip, clear)?;
-        self.validate_graph_bindings(&pipeline.plan, target, request.bindings)?;
+        match (pipeline.plan.depth(), request.depth) {
+            (Some(_), Some(depth)) => {
+                self.require_backend(depth.texture.backend)?;
+                pipeline.plan.validate_depth(depth.texture.descriptor, depth.mip, depth.clear, extent)?;
+            }
+            (None, None) => {}
+            _ => return Err(GpuError::InvalidDescriptor("pipeline and draw depth attachment mismatch")),
+        }
+        self.validate_graph_bindings(&pipeline.plan, target, request.depth, request.bindings)?;
         if request.vertex_buffers.len() != pipeline.plan.vertex_buffer_count() {
             return Err(GpuError::InvalidDescriptor("draw vertex buffer count does not match pipeline"));
         }
@@ -452,7 +464,8 @@ impl NativeDevice {
                 };
                 bindings.push(PreparedBinding { plan, resource });
             }
-            let draw = crate::render_plan::PreparedDraw { target: &target.metal, mip, extent, clear,
+            let depth = request.depth.map(|depth| crate::render_plan::PreparedDepth { texture: &depth.texture.metal, mip: depth.mip, clear: depth.clear });
+            let draw = crate::render_plan::PreparedDraw { target: &target.metal, mip, extent, clear, depth,
                 vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex, bindings };
             self.metal.draw_graph(&pipeline.metal, &pipeline.plan, draw)
         }
@@ -471,7 +484,8 @@ impl NativeDevice {
                 };
                 bindings.push(PreparedBinding { plan, resource });
             }
-            let draw = crate::render_plan::PreparedDraw { target: &target.vulkan, mip, extent, clear,
+            let depth = request.depth.map(|depth| crate::render_plan::PreparedDepth { texture: &depth.texture.vulkan, mip: depth.mip, clear: depth.clear });
+            let draw = crate::render_plan::PreparedDraw { target: &target.vulkan, mip, extent, clear, depth,
                 vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex, bindings };
             self.vulkan.draw_graph(&pipeline.vulkan, &pipeline.plan, draw)
         }
