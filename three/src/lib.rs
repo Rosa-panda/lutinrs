@@ -74,6 +74,8 @@ mod curve_records2;
 mod wide_line_geometry;
 mod volume_data;
 mod impostor_atlas_layout;
+mod shadow_mesh_projection;
+pub use shadow_mesh_projection::ShadowMeshProjection;
 pub use impostor_atlas_layout::{ImpostorAtlasLayout,ImpostorAtlasOptions,ImpostorView};
 pub use volume_data::{Volume,VolumeAxis,VolumeScalar,VolumeSlice};
 pub use wide_line_geometry::{WideLineBuffers,WideLineGeometry,WideLinePairBuffer,WideLineSegmentsGeometry,WireframeGeometry2};
