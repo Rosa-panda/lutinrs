@@ -30,6 +30,31 @@ impl GLTFExporter{
         self.parse_with_container_options(scene,options,crate::GltfContainerOptions::default())
     }
     pub fn parse_with_container_options(&self,scene:&Scene,options:&GltfExportOptions,container:crate::GltfContainerOptions)->Result<GltfOutput,AssetExportError>{
+        let scene=prepare_gltf_scene(scene,options)?;
+        if options.binary{Ok(GltfOutput::Binary(crate::export_glb_with_options(scene.as_ref(),container)?))}
+        else{Ok(GltfOutput::Json(crate::export_gltf_json_with_options(scene.as_ref(),&options.buffer_uri,container)?))}
+    }
+
+    /// Class-level multi-scene counterpart of r188 processInputAsync.
+    /// Preserve actual single-scene options and one shared resource writer.
+    pub fn parse_scenes(
+        &self,scenes:&[crate::GltfSceneInput<'_>],default_scene:Option<usize>,options:&GltfExportOptions,
+    )->Result<GltfOutput,AssetExportError>{
+        self.parse_scenes_with_container_options(scenes,default_scene,options,crate::GltfContainerOptions::default())
+    }
+    pub fn parse_scenes_with_container_options<'a>(
+        &self,scenes:&[crate::GltfSceneInput<'a>],default_scene:Option<usize>,options:&GltfExportOptions,
+        container:crate::GltfContainerOptions,
+    )->Result<GltfOutput,AssetExportError>{
+        let prepare=|scene:&'a Scene|prepare_gltf_scene(scene,options);
+        if options.binary{
+            Ok(GltfOutput::Binary(crate::glb::export_glb_scenes_prepared(scenes,default_scene,container,prepare)?))
+        }else{
+            Ok(GltfOutput::Json(crate::glb::export_gltf_json_scenes_prepared(scenes,default_scene,&options.buffer_uri,container,prepare)?))
+        }
+    }
+}
+fn prepare_gltf_scene<'a>(scene:&'a Scene,options:&GltfExportOptions)->Result<std::borrow::Cow<'a,Scene>,AssetExportError>{
         // Fast path: the normal visible-only export does not clone geometry
         // when all nodes/instances are visible and no TRS conversion or size
         // preflight was requested.
@@ -40,7 +65,7 @@ impl GLTFExporter{
             Node::Additional(a) if matches!(a.as_ref(),crate::AdditionalObject::TypedInstanced(m) if m.instances.iter().any(|i|!i.visible))=>needs_copy=true,
             _=>{}
         }});}
-        if !needs_copy{return if options.binary{Ok(GltfOutput::Binary(crate::export_glb_with_options(scene,container)?))}else{Ok(GltfOutput::Json(crate::export_gltf_json_with_options(scene,&options.buffer_uri,container)?))};}
+        if !needs_copy{return Ok(std::borrow::Cow::Borrowed(scene));}
         let mut copy=scene.clone();let mut count=0usize;
         fn normalize(o:&mut crate::Object3D,trs:bool)->Result<(),AssetExportError>{
             if trs&&!o.matrix_auto_update{let(p,q,s)=o.matrix.decompose()?;o.position=o.authored_position_from_matrix(o.matrix,p)?;o.rotation=crate::Euler::from_quaternion_order(q,crate::EulerOrder::XYZ);o.scale=s;o.matrix_auto_update=true;}Ok(())
@@ -84,8 +109,7 @@ impl GLTFExporter{
         }
         if options.only_visible{copy.children.retain(|n|n.object().visible);}
         for node in &mut copy.children{visit(node,options,0,&mut count)?;}
-        if options.binary{Ok(GltfOutput::Binary(crate::export_glb_with_options(&copy,container)?))}else{Ok(GltfOutput::Json(crate::export_gltf_json_with_options(&copy,&options.buffer_uri,container)?))}
-    }
+        Ok(std::borrow::Cow::Owned(copy))
 }
 fn safe_name(name:&str)->Result<&str,AssetExportError>{if name.len()>4096||name.chars().any(|c|c.is_control()){Err(AssetExportError::InvalidValue)}else{Ok(name)}}
 fn packed(scene:&Scene)->Result<MultiMesh,AssetExportError>{

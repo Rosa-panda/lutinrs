@@ -124,8 +124,8 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 `lutinrs_three::GLTFExporter` — [src/exporters.rs](src/exporters.rs#L23)  
 `lutinrs_three::GltfExportOptions` — [src/exporters.rs](src/exporters.rs#L16)  
 `lutinrs_three::GltfOutput` — [src/exporters.rs](src/exporters.rs#L22)  
-`lutinrs_three::OBJExporter` — [src/exporters.rs](src/exporters.rs#L95)  
-`lutinrs_three::STLExporter` — [src/exporters.rs](src/exporters.rs#L129)
+`lutinrs_three::OBJExporter` — [src/exporters.rs](src/exporters.rs#L119)  
+`lutinrs_three::STLExporter` — [src/exporters.rs](src/exporters.rs#L153)
 
 ## local asset parsing
 
@@ -368,14 +368,14 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## static glTF export
 
-`lutinrs_three::export_gltf_json_with_gpu_instances` — [src/glb.rs](src/glb.rs#L1110)  
+`lutinrs_three::export_gltf_json_with_gpu_instances` — [src/glb.rs](src/glb.rs#L1129)  
 `lutinrs_three::export_typed_instanced_glb` — [src/glb.rs](src/glb.rs#L957)  
-`lutinrs_three::export_typed_instanced_gltf_json` — [src/glb.rs](src/glb.rs#L1122)  
+`lutinrs_three::export_typed_instanced_gltf_json` — [src/glb.rs](src/glb.rs#L1149)  
 `lutinrs_three::export_glb_with_gpu_instances` — [src/glb.rs](src/glb.rs#L945)  
 `lutinrs_three::export_glb` — [src/glb.rs](src/glb.rs#L942)  
-`lutinrs_three::export_gltf_json` — [src/glb.rs](src/glb.rs#L1109)  
+`lutinrs_three::export_gltf_json` — [src/glb.rs](src/glb.rs#L1128)  
 `lutinrs_three::ExportError` — [src/glb.rs](src/glb.rs#L12)  
-`lutinrs_three::GltfDocument` — [src/glb.rs](src/glb.rs#L1108)
+`lutinrs_three::GltfDocument` — [src/glb.rs](src/glb.rs#L1127)
 
 ## static glTF import
 
@@ -595,7 +595,7 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::GltfContainerOptions` — [src/glb.rs](src/glb.rs#L79)
 - `lutinrs_three::GltfTextureEncoding` — [src/glb.rs](src/glb.rs#L77)
 - `lutinrs_three::export_glb_with_options` — [src/glb.rs](src/glb.rs#L946)
-- `lutinrs_three::export_gltf_json_with_options` — [src/glb.rs](src/glb.rs#L1111)
+- `lutinrs_three::export_gltf_json_with_options` — [src/glb.rs](src/glb.rs#L1130)
 
 - `lutinrs_three::Ktx2Supercompression` — [src/ktx.rs](src/ktx.rs#L321)
 
@@ -748,7 +748,7 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::import_glb_with_r188_material_extensions` — [src/import.rs](src/import.rs#L1551)
 - `lutinrs_three::import_gltf_json_with_r188_material_extensions` — [src/import.rs](src/import.rs#L1632)
 - `lutinrs_three::export_glb_with_r188_material_extensions` — [src/glb.rs](src/glb.rs#L951)
-- `lutinrs_three::export_gltf_json_with_r188_material_extensions` — [src/glb.rs](src/glb.rs#L1119)
+- `lutinrs_three::export_gltf_json_with_r188_material_extensions` — [src/glb.rs](src/glb.rs#L1146)
 
 - `lutinrs_three::MeshoptMode` — [src/meshopt_decode.rs](src/meshopt_decode.rs#L8)
 - `lutinrs_three::MeshoptFilter` — [src/meshopt_decode.rs](src/meshopt_decode.rs#L10)
@@ -833,3 +833,5 @@ Font::to_typeface_json and TTFLoader::parse_typeface_json export represented nat
 `lutinrs_three::ObjSceneExportOptions` — [src/obj_scene_export.rs](src/obj_scene_export.rs) and OBJExporter::parse_scene_mixed, actual native world-space mixed static f/l/p export with explicit unsupported boundaries.
 
 VoxModel::build_mesh_geometry/build_mesh and VoxDocument::build_mesh — [src/vox/mesh.rs](src/vox/mesh.rs), bounded native opaque exterior greedy same-palette face geometry, centered +Y-up coordinates and linear colors.
+
+GLTFExporter::parse_scenes and parse_scenes_with_container_options reuse single-scene preflight on actual named scenes and write one combined GLB/JSON document, retaining original class options and explicit limits.

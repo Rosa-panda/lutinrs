@@ -982,19 +982,38 @@ pub fn export_glb_scenes(scenes:&[GltfSceneInput<'_>],default_scene:Option<usize
     export_glb_scene_roots(scenes,default_scene,options,false,None)
 }
 fn export_glb_scene_roots(scenes:&[GltfSceneInput<'_>],default_scene:Option<usize>,options:GltfContainerOptions,r188_material_extensions:bool,typed_batch:Option<&crate::TypedInstancedMesh>)->Result<Vec<u8>,ExportError>{
-    if matches!(options.texture_encoding,GltfTextureEncoding::OpaqueSrgbJpeg(o) if !(1..=100).contains(&o.quality)){return Err(ExportError::InvalidAttribute);}
-    if scenes.is_empty()||scenes.len()>1024||default_scene.is_some_and(|i|i>=scenes.len())||typed_batch.is_some()&&scenes.len()!=1{return Err(ExportError::InvalidAttribute);}
-    if scenes.iter().filter_map(|s|s.name).any(|n|n.len()>4096){return Err(ExportError::InvalidAttribute);}
+    export_glb_scene_roots_prepared(scenes,default_scene,options,r188_material_extensions,typed_batch,|scene|Ok(std::borrow::Cow::Borrowed(scene)))
+}
+
+/// Internal class-level scene preparation is evaluated exactly once per
+/// scene; any owned temporary is dropped after its root records are written.
+/// The current preparer only edits object transforms/visibility and retains
+/// original texture Arcs (the shared writer caches those original identities).
+pub(crate) fn export_glb_scenes_prepared<'a,E:From<ExportError>>(
+    scenes:&[GltfSceneInput<'a>],default_scene:Option<usize>,options:GltfContainerOptions,
+    prepare:impl FnMut(&'a Scene)->Result<std::borrow::Cow<'a,Scene>,E>,
+)->Result<Vec<u8>,E>{
+    export_glb_scene_roots_prepared(scenes,default_scene,options,false,None,prepare)
+}
+fn export_glb_scene_roots_prepared<'a,E:From<ExportError>>(
+    scenes:&[GltfSceneInput<'a>],default_scene:Option<usize>,options:GltfContainerOptions,
+    r188_material_extensions:bool,typed_batch:Option<&crate::TypedInstancedMesh>,
+    mut prepare:impl FnMut(&'a Scene)->Result<std::borrow::Cow<'a,Scene>,E>,
+)->Result<Vec<u8>,E>{
+    if matches!(options.texture_encoding,GltfTextureEncoding::OpaqueSrgbJpeg(o) if !(1..=100).contains(&o.quality)){return Err(ExportError::InvalidAttribute.into());}
+    if scenes.is_empty()||scenes.len()>1024||default_scene.is_some_and(|i|i>=scenes.len())||typed_batch.is_some()&&scenes.len()!=1{return Err(ExportError::InvalidAttribute.into());}
+    if scenes.iter().filter_map(|s|s.name).any(|n|n.len()>4096){return Err(ExportError::InvalidAttribute.into());}
     let mut w = Writer{gpu_instances:options.gpu_instances,texture_encoding:options.texture_encoding,r188_material_extensions,..Default::default()};
     let mut json=String::from("{\"asset\":{\"version\":\"2.0\",\"generator\":\"lutinrs-three\"}");
     if let Some(index)=default_scene{json.push_str(&format!(",\"scene\":{index}"));}
     json.push_str(",\"scenes\":[");
     for (i,input) in scenes.iter().enumerate(){
     if i!=0{json.push(',');}
-    let scene=input.scene;
-    if scene.ambient_occlusion.is_some(){return Err(ExportError::UnsupportedFeature("studio ambient occlusion"));}
-    if scene.environment.is_some()||scene.background_texture.is_some()||scene.override_material.is_some(){return Err(ExportError::UnsupportedFeature("scene texture/override material"));}
-    if !scene.background_intensity.is_finite()||scene.background_intensity<0.0||!scene.environment_intensity.is_finite()||scene.environment_intensity<0.0||!scene.background_blurriness.is_finite()||!(0.0..=1.0).contains(&scene.background_blurriness)||!scene.background_rotation.is_finite()||!scene.environment_rotation.is_finite(){return Err(ExportError::InvalidTransform);}
+    let prepared=prepare(input.scene)?;
+    let scene=prepared.as_ref();
+    if scene.ambient_occlusion.is_some(){return Err(ExportError::UnsupportedFeature("studio ambient occlusion").into());}
+    if scene.environment.is_some()||scene.background_texture.is_some()||scene.override_material.is_some(){return Err(ExportError::UnsupportedFeature("scene texture/override material").into());}
+    if !scene.background_intensity.is_finite()||scene.background_intensity<0.0||!scene.environment_intensity.is_finite()||scene.environment_intensity<0.0||!scene.background_blurriness.is_finite()||!(0.0..=1.0).contains(&scene.background_blurriness)||!scene.background_rotation.is_finite()||!scene.environment_rotation.is_finite(){return Err(ExportError::InvalidTransform.into());}
     let mut roots = scene
         .children
         .iter()
@@ -1007,7 +1026,7 @@ fn export_glb_scene_roots(scenes:&[GltfSceneInput<'_>],default_scene:Option<usiz
     }
     let mut extras=Vec::new();
     if let Some(c)=scene.background{
-        if !c.is_finite(){return Err(ExportError::InvalidAttribute);}
+        if !c.is_finite(){return Err(ExportError::InvalidAttribute.into());}
         extras.push(format!("\"background\":{}",nums(&c.to_array())));
     }
     if let Some(fog)=scene.fog {
@@ -1022,7 +1041,7 @@ fn export_glb_scene_roots(scenes:&[GltfSceneInput<'_>],default_scene:Option<usiz
     if scene.background_blurriness!=0.0{extras.push(format!("\"backgroundBlurriness\":{}",scene.background_blurriness));}
     // Euler order is significant. Until serialized directly, reject different
     // rotation metadata rather than discarding it in this static GLB dialect.
-    if scene.background_rotation!=Euler::default()||scene.environment_rotation!=Euler::default(){return Err(ExportError::UnsupportedFeature("scene environment/background rotation"));}
+    if scene.background_rotation!=Euler::default()||scene.environment_rotation!=Euler::default(){return Err(ExportError::UnsupportedFeature("scene environment/background rotation").into());}
     if !extras.is_empty(){
         if !roots.is_empty(){json.push(',');}
         json.push_str(&format!("\"extras\":{{\"lutinrsScene\":{{{}}}}}",extras.join(",")));
@@ -1085,7 +1104,7 @@ fn export_glb_scene_roots(scenes:&[GltfSceneInput<'_>],default_scene:Option<usiz
         .and_then(|n| n.checked_add(bin_chunk))
         .ok_or(ExportError::TooLarge)?;
     if total > MAX_BYTES || total > u32::MAX as usize {
-        return Err(ExportError::TooLarge);
+        return Err(ExportError::TooLarge.into());
     }
     let mut out = Vec::with_capacity(total);
     out.extend(b"glTF");
@@ -1115,6 +1134,14 @@ pub fn export_gltf_json_with_options(scene:&Scene,uri:&str,options:GltfContainer
 pub fn export_gltf_json_scenes(scenes:&[GltfSceneInput<'_>],default_scene:Option<usize>,uri:&str,options:GltfContainerOptions)->Result<GltfDocument,ExportError>{
     validate_buffer_uri(uri)?;
     glb_to_gltf_document(export_glb_scenes(scenes,default_scene,options)?,uri)
+}
+pub(crate) fn export_gltf_json_scenes_prepared<'a,E:From<ExportError>>(
+    scenes:&[GltfSceneInput<'a>],default_scene:Option<usize>,uri:&str,options:GltfContainerOptions,
+    prepare:impl FnMut(&'a Scene)->Result<std::borrow::Cow<'a,Scene>,E>,
+)->Result<GltfDocument,E>{
+    validate_buffer_uri(uri)?;
+    let bytes=export_glb_scenes_prepared(scenes,default_scene,options,prepare)?;
+    glb_to_gltf_document(bytes,uri).map_err(Into::into)
 }
 pub fn export_gltf_json_with_r188_material_extensions(scene:&Scene,uri:&str,options:GltfContainerOptions)->Result<GltfDocument,ExportError>{
     export_gltf_json_internal(scene,uri,options,true)
