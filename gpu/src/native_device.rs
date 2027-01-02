@@ -20,6 +20,11 @@ pub struct NativeDevice {
 }
 
  
+/// Actual native GPU timestamp interval when explicitly requested.
+/// Vulkan values remain raw modular ticks; no nanosecond conversion or
+/// guarantee about multiple counter wraps without a timestamp period.
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub enum NativeGpuTiming{VulkanTicks{modular_ticks:u64,valid_bits:u32},MetalSeconds(f64)}
 /// Native fence ticket retaining both resources and owner. Drop establishes
 /// completion or quarantines the device instead of freeing in-use objects.
 #[must_use = "dropping an unfinished submission may wait for completion"]
@@ -34,6 +39,14 @@ pub struct NativeBufferCopySubmission{
 pub type NativeBufferSubmission=NativeBufferCopySubmission;
 impl NativeBufferCopySubmission{
     pub fn poll(&mut self)->Result<bool,GpuError>{self.wait(0)}
+    /// Available after a profiled ticket completes; timing errors are distinct
+    /// from operation completion. None means no timing result yet/requested.
+    pub fn gpu_timing(&self)->Option<Result<NativeGpuTiming,GpuError>>{
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        {self.native.gpu_timing()}
+        #[cfg(not(any(target_os="android",target_os="linux",target_os="windows")))]
+        {None}
+    }
     /// Wait up to timeout_ns nanoseconds; false means still busy, not failure.
     pub fn wait(&mut self,timeout_ns:u64)->Result<bool,GpuError>{
         #[cfg(any(target_os="android",target_os="linux",target_os="windows",target_os="macos",target_os="ios"))]
@@ -1477,6 +1490,19 @@ impl NativeDevice {
     /// and copies. Dependency barriers/order match the synchronous executor;
     /// ticket holds every referenced owner until completion.
     pub fn execute_buffer_commands_async(&self,commands:&[BufferCommand<'_>])->Result<NativeBufferSubmission,GpuError>{
+        self.execute_buffer_commands_async_inner(commands,false)
+    }
+    /// Profile the queue interval of this ordinary owned buffer batch.
+    pub fn execute_buffer_commands_profiled_async(&self,commands:&[BufferCommand<'_>])->Result<NativeBufferSubmission,GpuError>{
+        self.execute_buffer_commands_async_inner(commands,true)
+    }
+    pub fn vulkan_timestamp_valid_bits(&self)->Option<u32>{
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        {self.vulkan.timestamp_valid_bits()}
+        #[cfg(not(any(target_os="android",target_os="linux",target_os="windows")))]
+        {None}
+    }
+    fn execute_buffer_commands_async_inner(&self,commands:&[BufferCommand<'_>],profiled:bool)->Result<NativeBufferSubmission,GpuError>{
         if commands.is_empty()||commands.len()>64{return Err(GpuError::InvalidDescriptor("async ordered buffer command count must be 1..64"));}
         for command in commands{self.validate_transfer_buffer(*command)?;}
         #[cfg(any(target_os="android",target_os="linux",target_os="windows",target_os="macos",target_os="ios"))]
@@ -1490,9 +1516,9 @@ impl NativeDevice {
             }};
         }
         #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
-        {Ok(NativeBufferCopySubmission{_private:std::marker::PhantomData,native:self.vulkan.execute_buffer_commands_async(&prepared_buffer_commands!(vulkan))?})}
+        {Ok(NativeBufferCopySubmission{_private:std::marker::PhantomData,native:self.vulkan.execute_buffer_commands_async(&prepared_buffer_commands!(vulkan),profiled)?})}
         #[cfg(any(target_os="macos",target_os="ios"))]
-        {Ok(NativeBufferCopySubmission{_private:std::marker::PhantomData,native:self.metal.execute_buffer_commands_async(&prepared_buffer_commands!(metal))?})}
+        {if profiled{return Err(GpuError::NotImplemented(self.backend));}Ok(NativeBufferCopySubmission{_private:std::marker::PhantomData,native:self.metal.execute_buffer_commands_async(&prepared_buffer_commands!(metal))?})}
         #[cfg(not(any(target_os="android",target_os="linux",target_os="windows",target_os="macos",target_os="ios")))]
         {Err(GpuError::NotImplemented(self.backend))}
     }

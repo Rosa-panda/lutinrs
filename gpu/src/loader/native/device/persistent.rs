@@ -25,6 +25,7 @@ struct Context {
     queue: Handle,
     family: u32,
     queue_flags: u32,
+    timestamp_valid_bits:u32,
     image_cube_array: bool,
     independent_blend: bool,
     dual_src_blend:bool,
@@ -159,9 +160,9 @@ impl PersistentDevice {
         Ok(())
     }
 
-    pub(super) fn from_parts(library: Library, instance: RawHandle, device: RawHandle, physical: Handle, queue: Handle, family: u32, graphics_options: (u32, bool, bool, bool, bool, bool, [bool; 3], [bool;10])) -> Self {
-        let (queue_flags, image_cube_array, independent_blend, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, [multi_draw_indirect, draw_indirect_first_instance, full_draw_index_uint32, dual_src_blend, logic_op,depth_clamp,depth_bias_clamp,depth_bounds,sample_rate_shading,alpha_to_one]) = graphics_options;
-        Self(Rc::new(Context { device, #[cfg(any(target_os = "windows", target_os = "android"))] presentation: None, #[cfg(any(target_os = "windows", target_os = "android"))] presentation_claimed: Cell::new(false), _instance: instance, library, physical, queue, family, queue_flags, image_cube_array, independent_blend, dual_src_blend, logic_op,depth_raster_support:crate::api::DepthRasterSupport{clamp_depth:depth_clamp,bounds:depth_bounds,bias_clamp:depth_bias_clamp},multisample_raster_support:crate::api::MultisampleRasterSupport{sample_shading:sample_rate_shading,alpha_to_one}, multi_draw_indirect, draw_indirect_first_instance, full_draw_index_uint32, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, state: Cell::new(DeviceState::Active), idle_command_pool: RefCell::new(None),pipeline_cache:RefCell::new(PipelineCacheState::NotCreated) }), Rc::new(RefCell::new(None)),Rc::new(RefCell::new(None)))
+    pub(super) fn from_parts(library: Library, instance: RawHandle, device: RawHandle, physical: Handle, queue: Handle, family: u32, graphics_options: (u32, bool, bool, bool, bool, bool, [bool; 3], [bool;10],u32)) -> Self {
+        let (queue_flags, image_cube_array, independent_blend, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, [multi_draw_indirect, draw_indirect_first_instance, full_draw_index_uint32, dual_src_blend, logic_op,depth_clamp,depth_bias_clamp,depth_bounds,sample_rate_shading,alpha_to_one],timestamp_valid_bits) = graphics_options;
+        Self(Rc::new(Context { device, #[cfg(any(target_os = "windows", target_os = "android"))] presentation: None, #[cfg(any(target_os = "windows", target_os = "android"))] presentation_claimed: Cell::new(false), _instance: instance, library, physical, queue, family, queue_flags,timestamp_valid_bits, image_cube_array, independent_blend, dual_src_blend, logic_op,depth_raster_support:crate::api::DepthRasterSupport{clamp_depth:depth_clamp,bounds:depth_bounds,bias_clamp:depth_bias_clamp},multisample_raster_support:crate::api::MultisampleRasterSupport{sample_shading:sample_rate_shading,alpha_to_one}, multi_draw_indirect, draw_indirect_first_instance, full_draw_index_uint32, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, state: Cell::new(DeviceState::Active), idle_command_pool: RefCell::new(None),pipeline_cache:RefCell::new(PipelineCacheState::NotCreated) }), Rc::new(RefCell::new(None)),Rc::new(RefCell::new(None)))
     }
 
     #[cfg(any(target_os = "windows", target_os = "android"))]
@@ -950,16 +951,65 @@ impl IdleCommandPool {
     }
 }
 
+#[repr(C)]
+struct QueryPoolInfo{s_type:i32,next:*const c_void,flags:u32,query_type:i32,count:u32,pipeline_statistics:u32}
+type ResetTimestampQueries=unsafe extern "system" fn(Handle,Resource,u32,u32);
+type WriteTimestamp=unsafe extern "system" fn(Handle,u32,Resource,u32);
+type ReadTimestampQueries=unsafe extern "system" fn(Handle,Resource,u32,u32,usize,*mut c_void,u64,u32)->i32;
+struct TimestampCapture{context:Rc<Context>,pool:Option<RawResource>,reset:ResetTimestampQueries,write:WriteTimestamp,read:ReadTimestampQueries,bits:u32}
+impl TimestampCapture{
+    fn new(context:&Rc<Context>)->Result<Self,GpuError>{
+        context.active()?;
+        let bits=context.timestamp_valid_bits;
+        if !(1..=64).contains(&bits){return Err(GpuError::NotImplemented(crate::Backend::Vulkan));}
+        let library=&context.library;let device=context.reference();
+        let reset=direct_command!(library,c"vkCmdResetQueryPool","vkCmdResetQueryPool",ResetTimestampQueries);
+        let write=direct_command!(library,c"vkCmdWriteTimestamp","vkCmdWriteTimestamp",WriteTimestamp);
+        let read=direct_command!(library,c"vkGetQueryPoolResults","vkGetQueryPoolResults",ReadTimestampQueries);
+        let info=QueryPoolInfo{s_type:11,next:ptr::null(),flags:0,query_type:2,count:2,pipeline_statistics:0};
+        let pool=create!(library,device,info,QueryPoolInfo,c"vkCreateQueryPool","vkCreateQueryPool",c"vkDestroyQueryPool","vkDestroyQueryPool");
+        Ok(Self{context:Rc::clone(context),pool:Some(pool),reset,write,read,bits})
+    }
+    fn start(&self,command:Handle){
+        let pool=self.pool.as_ref().expect("owned query pair").handle;
+        // SAFETY: exclusive private command and two fresh timestamp queries.
+        unsafe{(self.reset)(command,pool,0,2);(self.write)(command,1,pool,0);}
+    }
+    fn end(&self,command:Handle){
+        let pool=self.pool.as_ref().expect("owned query pair").handle;
+        // SAFETY: same private command, second query after recorded operations.
+        unsafe{(self.write)(command,0x2000,pool,1);}
+    }
+    fn result(&self)->Result<crate::native_device::NativeGpuTiming,GpuError>{
+        let pool=self.pool.as_ref().ok_or(GpuError::InvalidNativeHandle("timestamp query pool"))?.handle;
+        let mut values=[0u64;2];
+        // SAFETY: caller established queue completion, exactly two owned query
+        // values, 64-bit results and correctly sized/aligned local destination.
+        result(unsafe{(self.read)(self.context.device.as_ptr(),pool,0,2,std::mem::size_of_val(&values),values.as_mut_ptr().cast(),8,1)})?;
+        let mask=u64::MAX>>(64-self.bits);
+        Ok(crate::native_device::NativeGpuTiming::VulkanTicks{modular_ticks:values[1].wrapping_sub(values[0])&mask,valid_bits:self.bits})
+    }
+}
+impl Drop for TimestampCapture{
+    fn drop(&mut self){if let Some(pool)=self.pool.take(){
+        // SAFETY: unsent recording, confirmed completion or known loss only;
+        // uncertain submitted work deliberately forgets the capture.
+        unsafe{pool.release(self.context.device.as_ptr());}
+    }}
+}
+
 /// One actual Vulkan submission retaining its command pool, fence, both
 /// resources and device until completion. The owner remains exclusive.
 pub(crate) struct PersistentBufferCopySubmission{
     context:Rc<Context>,
     idle:Option<IdleCommandPool>,
     buffers:Option<Vec<Rc<PersistentBuffer>>>,
+    timestamp:Option<TimestampCapture>,timing:Option<Result<crate::native_device::NativeGpuTiming,GpuError>>,
     error:Option<GpuError>,
 }
 impl PersistentBufferCopySubmission{
-    fn finish_known(&mut self,lost:bool){
+    fn finish_known(&mut self,mut lost:bool){
+        if let Some(timestamp)=self.timestamp.take(){let result=if lost{Err(GpuError::NativeError(-4))}else{timestamp.result()};lost|=matches!(result,Err(GpuError::NativeError(-4)));self.timing=Some(result);}
         self.context.state.set(if lost{DeviceState::Lost}else{DeviceState::Active});
         if let Some(idle)=self.idle.take(){
             if lost{
@@ -987,6 +1037,7 @@ impl PersistentBufferCopySubmission{
             if device!=0{
                 self.context.state.set(DeviceState::Quarantined);
                 let _quarantined_lease=self.idle.take(); // raw lease no destructor on uncertain completion
+                if let Some(timestamp)=self.timestamp.take(){std::mem::forget(timestamp);self.timing=Some(Err(GpuError::SubmissionCompletionUnknown(device)));}
                 if let Some(buffers)=self.buffers.take(){std::mem::forget(buffers);}
                 std::mem::forget(Rc::clone(&self.context));
                 let error=GpuError::SubmissionCompletionUnknown(device);self.error=Some(error);return Err(error);
@@ -994,6 +1045,7 @@ impl PersistentBufferCopySubmission{
         }
         self.finish_known(false);Ok(true)
     }
+    pub(crate) fn gpu_timing(&self)->Option<Result<crate::native_device::NativeGpuTiming,GpuError>>{self.timing}
     pub(crate) fn wait(&mut self,timeout_ns:u64)->Result<bool,GpuError>{
         if let Some(error)=self.error{return Err(error);}
         let Some(idle)=self.idle.as_ref()else{return Ok(true);};
@@ -1081,7 +1133,7 @@ impl<'a> CommandSession<'a> {
 
     /// If neither native wait establishes completion, the provided closure must
     /// quarantine every referenced resource owner and the parent context.
-    fn submit_owned_buffer_commands(mut self,context:&Rc<Context>,buffers:Vec<Rc<PersistentBuffer>>)->Result<PersistentBufferCopySubmission,GpuError>{
+    fn submit_owned_buffer_commands(mut self,context:&Rc<Context>,buffers:Vec<Rc<PersistentBuffer>>,timestamp:Option<TimestampCapture>)->Result<PersistentBufferCopySubmission,GpuError>{
         if !std::ptr::eq(self.context,context.as_ref()){return Err(GpuError::InvalidDescriptor("async session device mismatch"));}
         let idle=self.retained.as_ref().ok_or(GpuError::InvalidNativeHandle("async command lease"))?;
         // SAFETY: private recording complete; fence previous use known idle.
@@ -1105,14 +1157,14 @@ impl<'a> CommandSession<'a> {
                 if fallback==-4{context.state.set(DeviceState::Lost);return Err(GpuError::NativeError(fallback));}
                 if fallback!=0{
                     context.state.set(DeviceState::Quarantined);let _quarantined_lease=self.retained.take();
-                    std::mem::forget(buffers);std::mem::forget(Rc::clone(context));
+                    std::mem::forget(buffers);std::mem::forget(timestamp);std::mem::forget(Rc::clone(context));
                     return Err(GpuError::SubmissionCompletionUnknown(fallback));
                 }
             }
             return Err(GpuError::NativeError(status));
         }
         context.state.set(DeviceState::Busy);
-        Ok(PersistentBufferCopySubmission{context:Rc::clone(context),idle:self.retained.take(),buffers:Some(buffers),error:None})
+        Ok(PersistentBufferCopySubmission{context:Rc::clone(context),idle:self.retained.take(),buffers:Some(buffers),timestamp,timing:None,error:None})
     }
 
     fn finish(mut self, context: &Context, quarantine: impl FnOnce()) -> Result<(), GpuError> {
@@ -1293,7 +1345,7 @@ impl PersistentDevice {
             copy(session.command,source_handle,destination_handle,copies.len() as u32,copies.as_ptr());
             barrier(session.command,0x1000,0x10000|0x4000,0,0,ptr::null(),1,&dependency,0,ptr::null());
         }
-        session.submit_owned_buffer_commands(&self.0,vec![Rc::clone(source),Rc::clone(destination)])
+        session.submit_owned_buffer_commands(&self.0,vec![Rc::clone(source),Rc::clone(destination)],None)
     }
     pub(crate) fn copy_buffer(&self, source: &Rc<PersistentBuffer>, source_offset: u64,
         destination: &Rc<PersistentBuffer>, destination_offset: u64, size: u64) -> Result<(), GpuError> {
@@ -1695,12 +1747,12 @@ impl PersistentDevice {
     }
 
     pub(crate) fn execute_transfer_commands(&self,commands:&[crate::render_plan::PreparedTransferCommand<'_,PersistentBuffer,PersistentTexture>])->Result<(),GpuError>{
-        self.execute_transfer_commands_inner(commands,false).map(|_|())
+        self.execute_transfer_commands_inner(commands,false,false).map(|_|())
     }
-    pub(crate) fn execute_buffer_commands_async(&self,commands:&[crate::render_plan::PreparedTransferCommand<'_,PersistentBuffer,PersistentTexture>])->Result<PersistentBufferCopySubmission,GpuError>{
-        self.execute_transfer_commands_inner(commands,true)?.ok_or(GpuError::InvalidNativeHandle("async buffer ticket"))
+    pub(crate) fn execute_buffer_commands_async(&self,commands:&[crate::render_plan::PreparedTransferCommand<'_,PersistentBuffer,PersistentTexture>],profiled:bool)->Result<PersistentBufferCopySubmission,GpuError>{
+        self.execute_transfer_commands_inner(commands,true,profiled)?.ok_or(GpuError::InvalidNativeHandle("async buffer ticket"))
     }
-    fn execute_transfer_commands_inner(&self, commands: &[crate::render_plan::PreparedTransferCommand<'_, PersistentBuffer, PersistentTexture>],deferred:bool) -> Result<Option<PersistentBufferCopySubmission>, GpuError> {
+    fn execute_transfer_commands_inner(&self, commands: &[crate::render_plan::PreparedTransferCommand<'_, PersistentBuffer, PersistentTexture>],deferred:bool,profiled:bool) -> Result<Option<PersistentBufferCopySubmission>, GpuError> {
         use crate::render_plan::{PreparedTransferCommand as Transfer, PreparedColorCommand as Color, PreparedBufferCommand as Buffer};
         if deferred{
             if commands.is_empty()||commands.len()>64||commands.iter().any(|command|!matches!(command,Transfer::Buffer(_))){return Err(GpuError::InvalidDescriptor("async command list limited to 1..64 ordinary buffer operations"));}
@@ -1795,6 +1847,8 @@ impl PersistentDevice {
         let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
         let session = CommandSession::begin(&self.0)?;
         let command = session.command;
+        let timestamp=if profiled{Some(TimestampCapture::new(&self.0)?)}else{None};
+        if let Some(capture)=timestamp.as_ref(){capture.start(command);}
         let transition = |(_, stage, image): &Transition| {
             // SAFETY: admitted exact subresource and prior operation.
             unsafe { barrier(command, *stage, TRANSFER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (image as *const ImageBarrier).cast()); }
@@ -1845,9 +1899,10 @@ impl PersistentDevice {
             unsafe { barrier(command, TRANSFER_STAGE, 0x10000 | 0x4000, 0, 0, ptr::null(), writes.len() as u32, writes.as_ptr(), 0, ptr::null()); }
         }
         if deferred{
+            if let Some(capture)=timestamp.as_ref(){capture.end(command);}
             // Already preflighted as buffer-only: no delayed texture layout
             // state transition. All buffer owners live until fence completion.
-            return session.submit_owned_buffer_commands(&self.0,owners.into_iter().cloned().collect()).map(Some);
+            return session.submit_owned_buffer_commands(&self.0,owners.into_iter().cloned().collect(),timestamp).map(Some);
         }
         let completed = session.finish(&self.0, || {
             for &(texture, _, _) in &states { std::mem::forget(Rc::clone(texture)); }
@@ -2050,6 +2105,7 @@ impl PersistentDevice {
     }
 
     pub(crate) fn check_active(&self)->Result<(),GpuError>{self.0.active()}
+    pub(crate) fn timestamp_valid_bits(&self)->Option<u32>{let bits=self.0.timestamp_valid_bits;(1..=64).contains(&bits).then_some(bits)}
     pub(crate) fn pipeline_cache_status(&self)->crate::native_device::NativePipelineCacheStatus{
         use crate::native_device::NativePipelineCacheStatus as Status;
         match &*self.0.pipeline_cache.borrow(){PipelineCacheState::NotCreated=>Status::NotCreated,PipelineCacheState::Available(_)=>Status::Available,PipelineCacheState::Unavailable=>Status::Unavailable}
