@@ -147,3 +147,5 @@ All these are later source-only code stages. First run exact-head local formatti
 - `environment_sh.rs`: local compare constant environment (only l=0), axis-signed face lobes, solid-angle sum4π, rotations, equirectangular flip/orientation and HDR coefficient energy; `LightProbe::from_environment` returns authored independent probe (avoid adding twice atop same environment if not desired). No specular PMREM/renderer or cloud validation.
 
 - Analytic SH band rotation: compare `rotated(q).get_at(n)` with original at `q.conjugate().rotate(n)`, identity and quarter turns, and direct environment quadrature. Native approximation limited by stored f32/r188 rounded basis.
+
+- `nurbs.rs`: evaluate clamped/unclamped knots, repeated interior knots/right-sided derivative, rational quadratic circle, linear tensor surface and identity volume, derivative/normal/jacobian, signed weights near singularity; local exact reference and grid topology checks. Native active knot domain and f64 controls differ from unbounded JS overloads.

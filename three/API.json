@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 531,
+  "count": 542,
   "examples": [
     {
       "name": "model",
@@ -5355,6 +5355,116 @@
       "source_path": "src/environment_sh.rs",
       "source_line": 86,
       "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "NURBSCurve",
+      "rust_path": "lutinrs_three::NURBSCurve",
+      "category": "curves",
+      "source_path": "src/nurbs.rs",
+      "source_line": 123,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "NURBSSurface",
+      "rust_path": "lutinrs_three::NURBSSurface",
+      "category": "curves",
+      "source_path": "src/nurbs.rs",
+      "source_line": 189,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "NURBSVolume",
+      "rust_path": "lutinrs_three::NURBSVolume",
+      "category": "curves",
+      "source_path": "src/nurbs.rs",
+      "source_line": 224,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "NURBSUtils",
+      "rust_path": "lutinrs_three::NURBSUtils",
+      "category": "curves",
+      "source_path": "src/nurbs.rs",
+      "source_line": 244,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "NurbsAxis",
+      "rust_path": "lutinrs_three::NurbsAxis",
+      "category": "curves",
+      "source_path": "src/nurbs.rs",
+      "source_line": 39,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "NurbsBasis",
+      "rust_path": "lutinrs_three::NurbsBasis",
+      "category": "curves",
+      "source_path": "src/nurbs.rs",
+      "source_line": 41,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "NurbsControlPoint",
+      "rust_path": "lutinrs_three::NurbsControlPoint",
+      "category": "curves",
+      "source_path": "src/nurbs.rs",
+      "source_line": 27,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "NurbsEvaluation",
+      "rust_path": "lutinrs_three::NurbsEvaluation",
+      "category": "curves",
+      "source_path": "src/nurbs.rs",
+      "source_line": 162,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "NurbsError",
+      "rust_path": "lutinrs_three::NurbsError",
+      "category": "curves",
+      "source_path": "src/nurbs.rs",
+      "source_line": 14,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "NurbsPoint",
+      "rust_path": "lutinrs_three::NurbsPoint",
+      "category": "curves",
+      "source_path": "src/nurbs.rs",
+      "source_line": 9,
+      "declared_as": "type",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "NurbsHomogeneousPoint",
+      "rust_path": "lutinrs_three::NurbsHomogeneousPoint",
+      "category": "curves",
+      "source_path": "src/nurbs.rs",
+      "source_line": 10,
+      "declared_as": "type",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
     }

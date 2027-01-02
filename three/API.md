@@ -675,3 +675,17 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::EnvironmentShError` — [src/environment_sh.rs](src/environment_sh.rs#L17)
 - `lutinrs_three::EnvironmentShProjection` — [src/environment_sh.rs](src/environment_sh.rs#L23)
 - `lutinrs_three::project_environment_sh` — [src/environment_sh.rs](src/environment_sh.rs#L86)
+
+- `lutinrs_three::NURBSCurve` — [src/nurbs.rs](src/nurbs.rs#L123)
+- `lutinrs_three::NURBSSurface` — [src/nurbs.rs](src/nurbs.rs#L189)
+- `lutinrs_three::NURBSVolume` — [src/nurbs.rs](src/nurbs.rs#L224)
+- `lutinrs_three::NURBSUtils` — [src/nurbs.rs](src/nurbs.rs#L244)
+- `lutinrs_three::NurbsAxis` — [src/nurbs.rs](src/nurbs.rs#L39)
+- `lutinrs_three::NurbsBasis` — [src/nurbs.rs](src/nurbs.rs#L41)
+- `lutinrs_three::NurbsControlPoint` — [src/nurbs.rs](src/nurbs.rs#L27)
+- `lutinrs_three::NurbsEvaluation` — [src/nurbs.rs](src/nurbs.rs#L162)
+- `lutinrs_three::NurbsError` — [src/nurbs.rs](src/nurbs.rs#L14)
+
+- `lutinrs_three::NurbsPoint` — [src/nurbs.rs](src/nurbs.rs#L9)
+
+- `lutinrs_three::NurbsHomogeneousPoint` — [src/nurbs.rs](src/nurbs.rs#L10)

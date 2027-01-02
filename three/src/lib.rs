@@ -74,6 +74,7 @@ mod spatial_shapes;
 mod noise;
 mod mikk_triangles;
 mod modifiers;
+mod nurbs;
 mod simplify;
 mod color_addons;
 mod textures;
@@ -195,3 +196,5 @@ pub use stl_color::{StlNormalPolicy,StlColorMode,StlFormat,StlReadOptions,StlTyp
 pub use tone_mapping::{ToneMapping,ToneMappingSettings};
 
 pub use environment_sh::{EnvironmentShOptions,EnvironmentShError,EnvironmentShProjection,project_environment_sh};
+
+pub use nurbs::{NURBSCurve,NURBSSurface,NURBSVolume,NURBSUtils,NurbsAxis,NurbsBasis,NurbsControlPoint,NurbsEvaluation,NurbsError,NurbsPoint,NurbsHomogeneousPoint};

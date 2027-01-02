@@ -1,15 +1,29 @@
 # Three.js r188 Addons.js ordinary visual source export manifest
 Pinned official commit ef8cc6431ec0caea30aa9326dcf5d55d83f77391, MIT, Addons.js blob cf185d7c41c77a17861cb8234c958868b0aa08ea. https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/examples/jsm/Addons.js
 Entrypoint has 251 reexport directives. 220 ordinary visual/model/asset/local parser/render/tools routes expanded through 220 exact source files (0 failed, no further wildcard routes in admitted leaf files). 317 unique static leaf named symbols, 262 unique top-level admitted Addons public names including namespace facade names and explicit aliases, not coverage percentage. 31 host/platform/device or UI-input adapter paths were not expanded and are listed below; this is not a claim they are implemented or silently removed. Static export parse only; parser method/signature/behavior coverage and actual native implementation are separate. Asset loader names denote local caller-provided byte/path abstraction and documented format, not external network functionality. Physics/codec dependency wrappers listed as names only and need explicit local native dependency/implementation plan, no claim supported. DOM-based renderers and input controls need separately designed native adapters; excluded implementations not studied.
-## Currently authored native equivalents (partial, untested expanded head)
+## Native authored addon equivalents or adaptations (partial, source-only)
 
-- GLTFLoader / GLTFExporter: static local GLB and caller-buffer .gltf plus ordinary material/texture/geometry; animation/skins and renderer features are separate.
-- OBJLoader / OBJExporter: triangle geometry and local authored material names; no MTL network/texture resolution, n-gons or complete scene parity.
-- STLLoader / STLExporter: binary facet loader and ASCII/binary exporter; no nongeometry material preservation.
-- PLYLoader / PLYExporter: ASCII and endian binary triangle geometry with optional RGB/normal/UV, explicit unsupported point-cloud/n-gon/custom features.
-- RoundedBoxGeometry: original bounded rounded cuboid geometry. Curves/utilities and helper analogues documented separately.
+These rows map actual ordinary native source; additional methods/behavior and local verification remain incomplete. See [API.md](API.md), [THREE_R188.md](THREE_R188.md) and [HANDOFF.md](HANDOFF.md).
 
-All other leaf names below remain inventory/pending until implementation is explicitly mapped.
+| Source family | Native authored paths / limitations |
+| --- | --- |
+| GLTFLoader / GLTFExporter | glb.rs, import.rs, loaders.rs, exporters.rs: static local GLB/caller buffers, physical materials/morphs/instances; animation/renderer gated. |
+| OBJLoader/Exporter, MTLLoader | mesh_text_import.rs, exporters.rs, mtl.rs: authored polygons, labels, ordered mixed f/l/p and caller materials; no external resolution/freeform. |
+| STLLoader/Exporter | loaders.rs, mesh_text_import.rs, stl_color.rs: binary/ASCII, Magics/explicit VisCAM colors and explicit Magics export. |
+| PLYLoader/Exporter | ply.rs: typed points/tri/quads, custom scalars and per-face UV/RGBA, static world export; large n-gons/list custom unsupported. |
+| HDRLoader/RGBELoader, TGALoader, DDSLoader, KTXLoader/KTX2Loader | hdr.rs, tga.rs, dds.rs, bc_decode.rs, ktx.rs: selected decoded texture formats, authored mips and KTX2 Zlib; Basis/Zstd/full GPU formats pending. |
+| EXRLoader/Exporter, TIFFLoader | exr.rs, exr_export.rs, tiff.rs: bounded typed scanline/tile subsets and explicit codecs; see detailed format limitations. |
+| SVGLoader, PCDLoader, IESLoader, LUTCubeLoader, LUT3dlLoader | svg*.rs, pcd.rs, ies.rs, lut.rs: bounded local ordinary parsing; no host resolution or full conformance. |
+| RoundedBox/Convex/Parametric/Decal geometries and ConvexHull | primitives.rs, hull.rs, parametric.rs, decal.rs: static checked authoring implementations. |
+| NURBSCurve/Surface/Volume/Utils | nurbs.rs: f64 B-spline/rational derivatives and tensor products, analytic surface mesh; native domain checks and no exact JSON parity. |
+| BufferGeometryUtils | geometry_utils.rs, mikk_triangles.rs: typed mesh utility methods and independent native Mikkelsen triangle grouping, caller solver; not exact C/Bevy equivalence. |
+| MeshSurfaceSampler | surface_sampler.rs: area-weighted authored sampling and interpolation. |
+| Tessellate/EdgeSplit/Simplify modifiers | modifiers.rs, simplify.rs: native bounded subdivision, sharp fan split, conservative endpoint-QEM. |
+| OBB/Capsule/Octree | spatial_shapes.rs, spatial.rs: bounding volumes, broad/narrow static queries, BVH extra; penetration response and dynamics absent. |
+| ImprovedNoise/SimplexNoise/ColorConverter/Lut | noise.rs, color_addons.rs: gradient/simplex, HSV and palette; native byte-strip instead of DOM canvas. |
+| LightProbeGenerator (deprecated r188 no-op) | environment_sh.rs: actual native radiance projection and rotation, not a fake empty probe. |
+
+The exact leaf names below remain a source inventory; anything not mapped or behaviorally implemented remains pending. Animation/#184, renderer/#185 and host-only adapters stay separately scoped.
 
 ## Exact admitted routes, per leaf export names
 - examples/jsm/animation/AnimationClipCreator.js @ 806f87ee3de8aaa87ee4ef5a56ead3fb0e855a43 [*]: AnimationClipCreator
