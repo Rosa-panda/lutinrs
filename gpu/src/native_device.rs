@@ -306,6 +306,13 @@ pub struct DepthTarget<'a> { pub texture: &'a NativeTexture, pub mip: u32, pub c
 pub enum MixedColorTarget<'a>{Texture(ColorTarget<'a>),Shaped(ShapedColorTarget<'a>)}
 #[derive(Clone,Copy)]
 pub enum MixedDepthTarget<'a>{Texture(DepthTarget<'a>),Shaped(ShapedDepthTarget<'a>)}
+/// Single-sample native resolve destination, either regular mip or shaped face.
+#[derive(Clone,Copy)]
+pub enum ColorResolveTarget<'a>{Texture(&'a NativeTexture,u32),Shaped(&'a NativeImage,u32,u32)}
+/// Regular multisample color attachment with an explicitly selected resolve target.
+#[derive(Clone,Copy)]
+pub struct MsaaColorTarget<'a>{pub texture:&'a NativeTexture,pub mip:u32,pub clear:[f32;4],pub resolve:ColorResolveTarget<'a>}
+
 
 
 /// Portable native indirect argument values. Only typed CPU-owned arguments
@@ -2822,6 +2829,34 @@ impl NativeDevice {
             let groups:Vec<_>=prepared.iter().zip(arguments).map(|(draw,&arguments)|PipelineIndirectDraw{pipeline:draw.pipeline,request:draw.request,arguments}).collect();
             self.draw_graph_indirect_sequence(first.texture,first.mip,&groups,first.clear)
         }else if prepared.len()==1{self.draw_graph_batch(prepared[0].pipeline,first.texture,first.mip,prepared[0].request,additional,first.clear)}else{self.draw_graph_sequence(first.texture,first.mip,&prepared,first.clear)};
+        for (image,index) in accepted{image.initialized[index].set(result.is_ok());}result
+    }
+
+    /// Render 1–4 ordinary multisample color attachments and resolve directly
+    /// into regular single-sample textures or selected native array/cube faces.
+    /// No shaped multisample storage or implicit transfer/copy is used.
+    pub fn draw_graph_multisample_targets(&self,pipeline:&NativeRenderPipeline,colors:&[MsaaColorTarget<'_>],request:DrawRequest<'_>,additional:&[DrawSpan<'_>])->Result<(),GpuError>{
+        if colors.is_empty()||colors.len()>4||pipeline.plan.samples()<=1||pipeline.plan.is_depth_only()||request.resolve.is_some()||request.second_color.is_some()||!request.additional_colors.is_empty(){return Err(GpuError::InvalidDescriptor("multisample draw requires 1..4 explicit color/resolve pairs"));}
+        let mut accepted:Vec<(&NativeImage,usize)>=Vec::with_capacity(colors.len());let mut proxies=Vec::with_capacity(colors.len());
+        for color in colors{
+            let proxy=match color.resolve{
+                ColorResolveTarget::Texture(_,_)=>None,
+                ColorResolveTarget::Shaped(image,mip,layer)=>{
+                    Self::reject_shaped_feedback(image,mip,layer,request,additional)?;
+                    let (texture,index)=self.shaped_attachment_proxy(image,mip,layer,false)?;
+                    if accepted.iter().any(|(prior,slot)|Rc::ptr_eq(&prior.initialized,&image.initialized)&&*slot==index){return Err(GpuError::InvalidDescriptor("shaped resolve targets repeat a subresource"));}
+                    accepted.push((image,index));Some(texture)
+                }
+            };
+            proxies.push(proxy);
+        }
+        let targets:Result<Vec<_>,GpuError>=colors.iter().zip(&proxies).map(|(color,proxy)|{
+            let resolve=match color.resolve{ColorResolveTarget::Texture(texture,mip)=>(texture,mip),ColorResolveTarget::Shaped(..)=>(proxy.as_ref().ok_or(GpuError::InvalidDescriptor("missing shaped resolve proxy"))?,0)};
+            Ok(ColorTarget{texture:color.texture,mip:color.mip,clear:color.clear,resolve:Some(resolve)})
+        }).collect();
+        let targets=targets?;let first=targets[0];
+        let request=DrawRequest{resolve:first.resolve,second_color:targets.get(1).copied(),additional_colors:targets.get(2..).unwrap_or(&[]),..request};
+        let result=self.draw_graph_batch(pipeline,first.texture,first.mip,request,additional,first.clear);
         for (image,index) in accepted{image.initialized[index].set(result.is_ok());}result
     }
 
