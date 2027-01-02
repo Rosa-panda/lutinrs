@@ -975,6 +975,14 @@ impl Graph {
     pub fn texture_extent2d(&mut self, texture: Texture2d) -> Result<Expr<Float2>, GpuError> {
         self.texture_extent(texture.graph, texture.binding, BindingKind::ColorTexture2d)
     }
+    /// View-relative multisample width/height; multisample textures have no
+    /// selectable mip level. Uses native non-LOD image size query.
+    pub fn texture_extent_color_ms2d(&mut self,texture:ColorTexture2dMs)->Result<Expr<Float2>,GpuError>{
+        self.texture_extent(texture.graph,texture.binding,BindingKind::ColorTexture2dMs(texture.samples))
+    }
+    pub fn texture_extent_depth_ms2d(&mut self,texture:DepthTexture2dMs)->Result<Expr<Float2>,GpuError>{
+        self.texture_extent(texture.graph,texture.binding,BindingKind::DepthTexture2dMs(texture.samples))
+    }
     pub fn texture_extent2d_array(&mut self, texture: Texture2dArray) -> Result<Expr<Float3>, GpuError> {
         self.texture_extent(texture.graph, texture.binding, BindingKind::ColorTexture2dArray)
     }
@@ -2111,6 +2119,8 @@ impl Graph {
                         let prefix = if matches!(kind,Some(BindingKind::DepthTexture2d|BindingKind::DepthTexture2dArray|BindingKind::DepthTextureCube|BindingKind::DepthTextureCubeArray)) { 'd' } else { 't' };
                         let _ = write!(source, "float({prefix}{texture}.get_num_mip_levels())");
                     } else { match kind {
+                        Some(BindingKind::ColorTexture2dMs(_))=>{let _=write!(source,"float2(t{texture}.get_width(),t{texture}.get_height())");}
+                        Some(BindingKind::DepthTexture2dMs(_))=>{let _=write!(source,"float2(d{texture}.get_width(),d{texture}.get_height())");}
                         Some(BindingKind::ColorTexture1d) => { let _ = write!(source, "float(t{texture}.get_width())"); }
                         Some(BindingKind::ColorTexture1dArray) => { let _ = write!(source, "float2(t{texture}.get_width(), t{texture}.get_array_size())"); }
                         Some(BindingKind::ColorTexture3d) => { let _ = write!(source, "float3(t{texture}.get_width({mip}u), t{texture}.get_height({mip}u), t{texture}.get_depth({mip}u))"); }
@@ -3165,6 +3175,8 @@ impl Graph {
                         Some(BindingKind::ColorTextureCube) => image_cube_type,
                         Some(BindingKind::ColorTextureCubeArray) => image_cube_array_type,
                         Some(BindingKind::ColorTexture2dArray) => image_array_type,
+                        Some(BindingKind::ColorTexture2dMs(_))=>color_ms_image_type,
+                        Some(BindingKind::DepthTexture2dMs(_))=>depth_ms_image_type,
                         Some(BindingKind::DepthTexture2d) => depth_image_type,
                         Some(BindingKind::DepthTexture2dArray)=>depth_array_type,
                         Some(BindingKind::DepthTextureCube)=>depth_cube_type,Some(BindingKind::DepthTextureCubeArray)=>depth_cube_array_type,
@@ -3178,7 +3190,9 @@ impl Graph {
                     };
                     inst(&mut body, 61, &[image_type, image, resource_vars[usize::from(texture)]]);
                     if levels { inst(&mut body, 106, &[size_type, size, image]); } // OpImageQueryLevels
-                    else {
+                    else if matches!(self.bindings[usize::from(texture)],Some(BindingKind::ColorTexture2dMs(_)|BindingKind::DepthTexture2dMs(_))){
+                        inst(&mut body,104,&[size_type,size,image]); // OpImageQuerySize (no LOD)
+                    }else {
                         let level = if mip == 0 { ZERO } else {
                             let level = alloc(); inst(&mut globals, 43, &[UINT, level, mip]); level
                         };

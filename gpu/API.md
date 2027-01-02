@@ -673,3 +673,5 @@ Native graph `multisample_color_texture2d` / `multisample_depth_texture2d` bindi
 - `NativeDevice::resolve_color_texture_programmable`: same-extent, exact-format shader-visible color sample-zero/min/max/average from sampled regular MSAA 2/4/8 into single sample attachment. Explicit bounded native draw; real driver validation remains local. No fixed-function resolve fallback, no layered sampled MSAA source.
 
 - `resolve_depth_image_layer_programmable` / `resolve_color_image_layer_programmable` add native selected shaped single-sample attachment destinations through the existing selected-layer owner/proxy path; ordinary regular MSAA source only. Target initialization invalidated conservatively on failure, no intermediate host readback.
+
+- `Graph::texture_extent_color_ms2d` / `texture_extent_depth_ms2d`: native MSAA two-dimensional extent query without mip operand (SPIR-V OpImageQuerySize; MSL get_width/get_height). Sample count is explicit in typed resource declarations. No MSAA mip chain or driver guarantee.
