@@ -143,7 +143,7 @@ enum Op {
     DepthArraySample{texture:u8,sampler:u8,uv:usize,layer:ArrayLayer,reference:Option<usize>,level_zero:bool},
     DepthArrayGather{texture:u8,sampler:u8,uv:usize,layer:ArrayLayer,reference:usize},
     DepthCubeSample{texture:u8,sampler:u8,direction:usize,layer:Option<ArrayLayer>,reference:Option<usize>,level_zero:bool},
-    ColorGather {texture:u8,sampler:u8,uv:usize,component:u8},
+    ColorGather {texture:u8,sampler:u8,uv:usize,component:u8,layer:Option<ArrayLayer>},
     Uniform(u8), MatrixTransform { matrix: u8, value: usize },
     PaletteTransform { matrix: u8, index: ArrayLayer, value: usize },
     PaletteLoad { binding: u8, index: ArrayLayer },
@@ -1035,6 +1035,12 @@ impl Graph {
     pub fn texture_extent_depth_ms2d(&mut self,texture:DepthTexture2dMs)->Result<Expr<Float2>,GpuError>{
         self.texture_extent(texture.graph,texture.binding,BindingKind::DepthTexture2dMs(texture.samples))
     }
+    pub fn texture_extent_color_ms2d_array(&mut self,texture:ColorTexture2dMsArray)->Result<Expr<Float3>,GpuError>{
+        self.texture_extent(texture.graph,texture.binding,BindingKind::ColorTexture2dMsArray(texture.samples))
+    }
+    pub fn texture_extent_depth_ms2d_array(&mut self,texture:DepthTexture2dMsArray)->Result<Expr<Float3>,GpuError>{
+        self.texture_extent(texture.graph,texture.binding,BindingKind::DepthTexture2dMsArray(texture.samples))
+    }
     pub fn texture_extent2d_array(&mut self, texture: Texture2dArray) -> Result<Expr<Float3>, GpuError> {
         self.texture_extent(texture.graph, texture.binding, BindingKind::ColorTexture2dArray)
     }
@@ -1391,7 +1397,7 @@ impl Graph {
     pub fn gather_color_average(&mut self,texture:Texture2d,sampler:Sampler,uv:Expr<Float2>,component:u8) -> Result<Expr<Float>,GpuError> {
         self.validate_sample2d(texture,sampler)?;
         if component>=4 {return Err(GpuError::InvalidDescriptor("gather channel must be 0..3"));}
-        self.push(Op::ColorGather {texture:texture.binding,sampler:sampler.binding,uv:self.get(uv)?,component})
+        self.push(Op::ColorGather {texture:texture.binding,sampler:sampler.binding,uv:self.get(uv)?,component,layer:None})
     }
 
     /// Four native base-level selected-channel taps. The lane ordering is
@@ -1399,7 +1405,26 @@ impl Graph {
     pub fn gather_color_taps(&mut self,texture:Texture2d,sampler:Sampler,uv:Expr<Float2>,component:u8)->Result<Expr<Float4>,GpuError>{
         self.validate_sample2d(texture,sampler)?;
         if component>=4 { return Err(GpuError::InvalidDescriptor("gather channel must be 0..3")); }
-        self.push(Op::ColorGather {texture:texture.binding,sampler:sampler.binding,uv:self.get(uv)?,component})
+        self.push(Op::ColorGather {texture:texture.binding,sampler:sampler.binding,uv:self.get(uv)?,component,layer:None})
+    }
+
+    /// Four native selected-channel taps from a fixed or bounded dynamic 2D
+    /// array layer. The native component/lane order is not portable; use
+    /// symmetric reductions when consistent visual results matter.
+    pub fn gather_color_array_taps(&mut self,texture:Texture2dArray,sampler:Sampler,uv:Expr<Float2>,layer:u32,component:u8)->Result<Expr<Float4>,GpuError>{
+        if layer>=32768{return Err(GpuError::InvalidDescriptor("color gather layer outside bound"));}
+        self.gather_color_array(texture,sampler,uv,ArrayLayer::Fixed(layer),component,layer+1)
+    }
+    pub fn gather_color_array_taps_dynamic(&mut self,texture:Texture2dArray,sampler:Sampler,uv:Expr<Float2>,layer:Expr<Float>,count:u32,component:u8)->Result<Expr<Float4>,GpuError>{
+        if !(1..=32768).contains(&count){return Err(GpuError::InvalidDescriptor("color gather layer bound"));}
+        let layer=ArrayLayer::Bounded{index:self.get(layer)?,count};
+        self.gather_color_array(texture,sampler,uv,layer,component,count)
+    }
+    fn gather_color_array(&mut self,texture:Texture2dArray,sampler:Sampler,uv:Expr<Float2>,layer:ArrayLayer,component:u8,count:u32)->Result<Expr<Float4>,GpuError>{
+        if texture.graph!=self.id||sampler.graph!=self.id||component>=4||self.bindings[usize::from(texture.binding)]!=Some(BindingKind::ColorTexture2dArray)||self.bindings[usize::from(sampler.binding)]!=Some(BindingKind::Sampler){return Err(GpuError::InvalidDescriptor("invalid color-array gather binding/channel"));}
+        let result=self.push(Op::ColorGather{texture:texture.binding,sampler:sampler.binding,uv:self.get(uv)?,component,layer:Some(layer)})?;
+        self.array_layers[usize::from(texture.binding)]=self.array_layers[usize::from(texture.binding)].max(count);
+        Ok(result)
     }
 
     pub fn gather_depth_comparison_average(&mut self, texture: DepthTexture2d, sampler: ComparisonSampler, uv: Expr<Float2>, reference: Expr<Float>) -> Result<Expr<Float>, GpuError> {
@@ -2173,6 +2198,8 @@ impl Graph {
                         let prefix = if matches!(kind,Some(BindingKind::DepthTexture2d|BindingKind::DepthTexture2dArray|BindingKind::DepthTextureCube|BindingKind::DepthTextureCubeArray)) { 'd' } else { 't' };
                         let _ = write!(source, "float({prefix}{texture}.get_num_mip_levels())");
                     } else { match kind {
+                        Some(BindingKind::ColorTexture2dMsArray(_))=>{let _=write!(source,"float3(t{texture}.get_width(),t{texture}.get_height(),t{texture}.get_array_size())");}
+                        Some(BindingKind::DepthTexture2dMsArray(_))=>{let _=write!(source,"float3(d{texture}.get_width(),d{texture}.get_height(),d{texture}.get_array_size())");}
                         Some(BindingKind::ColorTexture2dMs(_))=>{let _=write!(source,"float2(t{texture}.get_width(),t{texture}.get_height())");}
                         Some(BindingKind::DepthTexture2dMs(_))=>{let _=write!(source,"float2(d{texture}.get_width(),d{texture}.get_height())");}
                         Some(BindingKind::ColorTexture1d) => { let _ = write!(source, "float(t{texture}.get_width())"); }
@@ -2229,10 +2256,13 @@ impl Graph {
                     if let Some(reference)=reference{let _=write!(source,", n{reference}");}
                     if level_zero{source.push_str(", level(0.0f)");}source.push(')');
                 }
-                Op::ColorGather {texture,sampler,uv,component} => {
+                Op::ColorGather {texture,sampler,uv,component,layer} => {
                     let channel=["x","y","z","w"][usize::from(component)];
-                    if node.kind==ValueKind::Scalar {let _=write!(source,"dot(t{texture}.gather(s{sampler}, n{uv}, int2(0), component::{channel}), float4(0.25f))");}
-                    else {let _=write!(source,"t{texture}.gather(s{sampler}, n{uv}, int2(0), component::{channel})");}
+                    if node.kind==ValueKind::Scalar{source.push_str("dot(");}
+                    let _=write!(source,"t{texture}.gather(s{sampler}, n{uv}");
+                    if let Some(layer)=layer{source.push_str(", ");metal_bounded_uint(source,layer);}
+                    let _=write!(source,", int2(0), component::{channel})");
+                    if node.kind==ValueKind::Scalar{source.push_str(", float4(0.25f))");}
                 }
                 Op::DepthGather { texture, sampler, uv, reference } => {
                     if node.kind==ValueKind::Scalar {let _=write!(source,"dot(d{texture}.gather_compare(s{sampler}, n{uv}, n{reference}), float4(0.25f))");}
@@ -2775,7 +2805,7 @@ impl Graph {
         let front_facing = self.uses_front_facing().then(|| (alloc(), alloc(), alloc(), alloc()));
         let depth_variable = if matches!(output, StageOutput::FragmentDepth(..) | StageOutput::FragmentAdvanced {depth:Some(_),..}) { Some(alloc()) } else { None };
         let cutout_ids = if matches!(output, StageOutput::FragmentCutout(..) | StageOutput::DepthCutout(..) | StageOutput::FragmentAdvanced {cutout:Some(_),..}) { Some((alloc(), alloc(), alloc(), alloc(), alloc())) } else { None };
-        let dynamic_array = self.nodes.iter().any(|node| matches!(node.op, Op::ArraySample { layer: ArrayLayer::Bounded { .. }, .. } | Op::DepthArraySample{layer:ArrayLayer::Bounded{..},..} | Op::DepthArrayGather{layer:ArrayLayer::Bounded{..},..} | Op::DepthCubeSample{layer:Some(ArrayLayer::Bounded{..}),..} | Op::Fetch2d { x: ArrayLayer::Bounded { .. }, .. } | Op::Fetch2d{sample:Some(ArrayLayer::Bounded{..}),..} | Op::Fetch3 { coordinate: [ArrayLayer::Bounded { .. }, ..], .. } | Op::PaletteTransform { index: ArrayLayer::Bounded { .. }, .. } | Op::PaletteLoad { index: ArrayLayer::Bounded { .. }, .. }));
+        let dynamic_array = self.nodes.iter().any(|node| matches!(node.op, Op::ArraySample { layer: ArrayLayer::Bounded { .. }, .. } | Op::DepthArraySample{layer:ArrayLayer::Bounded{..},..} | Op::DepthArrayGather{layer:ArrayLayer::Bounded{..},..} | Op::ColorGather{layer:Some(ArrayLayer::Bounded{..}),..} | Op::DepthCubeSample{layer:Some(ArrayLayer::Bounded{..}),..} | Op::Fetch2d { x: ArrayLayer::Bounded { .. }, .. } | Op::Fetch2d{sample:Some(ArrayLayer::Bounded{..}),..} | Op::Fetch3 { coordinate: [ArrayLayer::Bounded { .. }, ..], .. } | Op::PaletteTransform { index: ArrayLayer::Bounded { .. }, .. } | Op::PaletteLoad { index: ArrayLayer::Bounded { .. }, .. }));
         let selection = self.nodes.iter().any(|node| matches!(node.op, Op::Select(..)|Op::SelectComponents(..)));
         let boolean = if dynamic_array || selection || front_facing.is_some() || depth_variable.is_some() || matches!(point_size,Some(PointOutput::Dynamic{..})) { Some(cutout_ids.map_or_else(&mut alloc, |ids| ids.0)) } else { cutout_ids.map(|ids| ids.0) };
         let array_boolean = if dynamic_array { boolean } else { None };
@@ -3234,6 +3264,8 @@ impl Graph {
                         Some(BindingKind::ColorTextureCube) => image_cube_type,
                         Some(BindingKind::ColorTextureCubeArray) => image_cube_array_type,
                         Some(BindingKind::ColorTexture2dArray) => image_array_type,
+                        Some(BindingKind::ColorTexture2dMsArray(_))=>color_ms_array_type,
+                        Some(BindingKind::DepthTexture2dMsArray(_))=>depth_ms_array_type,
                         Some(BindingKind::ColorTexture2dMs(_))=>color_ms_image_type,
                         Some(BindingKind::DepthTexture2dMs(_))=>depth_ms_image_type,
                         Some(BindingKind::DepthTexture2d) => depth_image_type,
@@ -3249,7 +3281,7 @@ impl Graph {
                     };
                     inst(&mut body, 61, &[image_type, image, resource_vars[usize::from(texture)]]);
                     if levels { inst(&mut body, 106, &[size_type, size, image]); } // OpImageQueryLevels
-                    else if matches!(self.bindings[usize::from(texture)],Some(BindingKind::ColorTexture2dMs(_)|BindingKind::DepthTexture2dMs(_))){
+                    else if matches!(self.bindings[usize::from(texture)],Some(BindingKind::ColorTexture2dMs(_)|BindingKind::DepthTexture2dMs(_)|BindingKind::ColorTexture2dMsArray(_)|BindingKind::DepthTexture2dMsArray(_))){
                         inst(&mut body,104,&[size_type,size,image]); // OpImageQuerySize (no LOD)
                     }else {
                         let level = if mip == 0 { ZERO } else {
@@ -3379,13 +3411,18 @@ impl Graph {
                     if let Some(reference)=reference{if let Some(lod)=lod{inst(&mut body,90,&[1,value,combined,coordinate,id(reference),2,lod]);}else{inst(&mut body,89,&[1,value,combined,coordinate,id(reference)]);}}
                     else{let texel=alloc();if let Some(lod)=lod{inst(&mut body,88,&[4,texel,combined,coordinate,2,lod]);}else{inst(&mut body,87,&[4,texel,combined,coordinate]);}inst(&mut body,81,&[1,value,texel,0]);}
                 }
-                Op::ColorGather {texture,sampler,uv,component} => {
+                Op::ColorGather {texture,sampler,uv,component,layer} => {
                     let image=alloc();let sample=alloc();let combined=alloc();let result=if node.kind==ValueKind::Scalar {alloc()}else{value};let channel=alloc();
                     inst(&mut globals,43,&[UINT,channel,u32::from(component)]);
+                    let (image_type,sampled_type,coordinate)=if let Some(layer)=layer{
+                        let index=match layer{ArrayLayer::Fixed(layer)=>{let id=alloc();inst(&mut globals,43,&[1,id,(layer as f32).to_bits()]);id},ArrayLayer::Bounded{index,count}=>spirv_bounded_float(&mut body,&mut globals,&mut alloc,array_boolean.expect("color gather layer boolean"),EXT,id(index),count)};
+                        let coordinate=alloc();inst(&mut body,80,&[3,coordinate,id(uv),index]);
+                        (image_array_type,sampled_array_type,coordinate)
+                    }else{(image_type,sampled_type,id(uv))};
                     inst(&mut body,61,&[image_type,image,resource_vars[usize::from(texture)]]);
                     inst(&mut body,61,&[sampler_type,sample,resource_vars[usize::from(sampler)]]);
                     inst(&mut body,86,&[sampled_type,combined,image,sample]);
-                    inst(&mut body,96,&[4,result,combined,id(uv),channel]);
+                    inst(&mut body,96,&[4,result,combined,coordinate,channel]);
                     if node.kind==ValueKind::Scalar {
                         let weight=alloc();let weights=alloc();inst(&mut globals,43,&[1,weight,0.25f32.to_bits()]);inst(&mut globals,44,&[4,weights,weight,weight,weight,weight]);
                         inst(&mut body,148,&[1,value,result,weights]);
