@@ -404,12 +404,14 @@ impl Writer {
         Ok((attrs, self.indices(&g.indices)?))
     }
     /// glTF native POINTS and LINES primitive modes, not thin triangles.
-    fn linear_mesh(&mut self,name:&str,positions:&[crate::Vector3],indices:Option<&[u32]>,colors:&[crate::Color],alpha:&[f32],mat:&MeshStandardMaterial,mode:u32)->Result<usize,ExportError>{
+    fn linear_mesh(&mut self,name:&str,positions:&[crate::Vector3],indices:Option<&[u32]>,colors:&[crate::Color],alpha:&[f32],uvs:&[crate::Vector2],mat:&MeshStandardMaterial,mode:u32)->Result<usize,ExportError>{
         if positions.is_empty() || positions.iter().any(|p|!p.is_finite()) {return Err(ExportError::InvalidAttribute);}
         if let Some(indices)=indices{if indices.is_empty()||indices.iter().any(|&i|i as usize>=positions.len()){return Err(ExportError::InvalidAttribute);}}
         let mut lo=positions[0];let mut hi=lo;
         for p in positions{lo.x=lo.x.min(p.x);lo.y=lo.y.min(p.y);lo.z=lo.z.min(p.z);hi.x=hi.x.max(p.x);hi.y=hi.y.max(p.y);hi.z=hi.z.max(p.z);}
-        if mat.maps.has_any(){return Err(ExportError::UnsupportedFeature("line/point texture attributes"));}
+        let mut unsupported=mat.maps.clone();if mode==0{unsupported.map=None;}
+        if unsupported.has_any()||mat.maps.map.as_ref().is_some_and(|map|uvs.is_empty()||map.channel!=0){return Err(ExportError::UnsupportedFeature("line/point texture attributes"));}
+        if !uvs.is_empty()&&(uvs.len()!=positions.len()||uvs.iter().any(|uv|!uv.is_finite())){return Err(ExportError::InvalidAttribute);}
         let mut material=mat.clone();
         match (&material.model,mode){
             (crate::MaterialModel::LineBasic{linewidth},1) if *linewidth==1.0 => {},
@@ -428,6 +430,7 @@ impl Writer {
             else{self.floats(alpha.iter().enumerate().map(|(i,&a)|{let [r,g,b]=colors.get(i).copied().unwrap_or(Color::WHITE).to_array();[r,g,b,a]}),positions.len(),"VEC4",None)?};
             attrs.push_str(&format!(",\"COLOR_0\":{col}"));
         }
+        if !uvs.is_empty(){let uv=self.floats(uvs.iter().map(|v|v.to_array()),positions.len(),"VEC2",None)?;attrs.push_str(&format!(",\"TEXCOORD_0\":{uv}"));}
         let index=if let Some(indices)=indices{format!(",\"indices\":{}",self.indices(indices)?)}else{String::new()};
         let i=self.meshes.len();
         let json=format!("{{\"name\":{},\"primitives\":[{{\"attributes\":{{{attrs}}}{index},\"material\":{m},\"mode\":{mode}}}]}}",quote(name));
@@ -798,12 +801,12 @@ impl Writer {
                 crate::AdditionalObject::Line(l) | crate::AdditionalObject::LineLoop(l) | crate::AdditionalObject::LineSegments(l) => {
                     l.geometry.validate().map_err(|_|ExportError::InvalidAttribute)?;
                     l.validate_colors().map_err(|_|ExportError::InvalidAttribute)?;
-                    format!(",\"mesh\":{}",self.linear_mesh(&l.name,&l.geometry.positions,Some(&l.geometry.indices),&l.colors,&l.vertex_alpha,&l.material,1)?)
+                    format!(",\"mesh\":{}",self.linear_mesh(&l.name,&l.geometry.positions,Some(&l.geometry.indices),&l.colors,&l.vertex_alpha,&[],&l.material,1)?)
                 }
                 crate::AdditionalObject::Points(p) => {
                     p.geometry.validate().map_err(|_|ExportError::InvalidAttribute)?;
-                    p.validate_vertex_alpha().map_err(|_|ExportError::InvalidAttribute)?;
-                    format!(",\"mesh\":{}",self.linear_mesh(&p.name,&p.geometry.positions,None,&p.geometry.colors,&p.vertex_alpha,&p.material,0)?)
+                    p.validate_vertex_alpha().map_err(|_|ExportError::InvalidAttribute)?;p.validate_uvs().map_err(|_|ExportError::InvalidAttribute)?;
+                    format!(",\"mesh\":{}",self.linear_mesh(&p.name,&p.geometry.positions,None,&p.geometry.colors,&p.vertex_alpha,&p.uvs,&p.material,0)?)
                 }
             },
             Node::Instanced(m) => {

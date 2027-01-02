@@ -839,7 +839,7 @@ impl<'a> Reader<'a> {
         if mode>3{return Err(ImportError::UnsupportedFeature(format!("primitive mode {mode}")));}
         require_absent(p,&["targets","extensions"])?;
         let attrs=required(p,"attributes")?;
-        for k in attrs.object()?.keys(){if k!="POSITION"&&k!="COLOR_0"{return Err(ImportError::UnsupportedFeature(format!("attribute {k}")));}}
+        for k in attrs.object()?.keys(){if k!="POSITION"&&k!="COLOR_0"&&!(mode==0&&k=="TEXCOORD_0"){return Err(ImportError::UnsupportedFeature(format!("attribute {k}")));}}
         let position_index=required(attrs,"POSITION")?.uint()?;
         let position_accessor=self.accessor(position_index)?;self.quantized_attribute("POSITION",&position_accessor,false)?;
         let positions:Vec<_>=self.floats::<3>(position_index)?.into_iter().map(v3).collect();
@@ -848,13 +848,21 @@ impl<'a> Reader<'a> {
         let indices=if let Some(a)=p.get("indices"){let a=self.accessor(a.uint()?)?;self.account(a.count,4)?;a.indices()?}else{self.account(positions.len(),4)?;(0..positions.len() as u32).collect()};
         if indices.is_empty()||indices.iter().any(|&i|i as usize>=positions.len()){return Err(ImportError::InvalidAttribute);}
         let mut mat=p.get("material").map_or_else(||Ok(MeshStandardMaterial::default()),|i|self.material_at(i.uint()?))?;
-        if mat.maps.has_any(){return Err(ImportError::UnsupportedFeature("line/point textures".into()));}
+        let mut unsupported=mat.maps.clone();if mode==0{unsupported.map=None;}
+        if unsupported.has_any(){return Err(ImportError::UnsupportedFeature("line/point textures".into()));}
         if mode==0{
-            self.account(indices.len(),if alpha.is_empty(){24}else{28})?;
+            let uv=if let Some(a)=attrs.get("TEXCOORD_0"){
+                let accessor=self.accessor(a.uint()?)?;
+                if !matches!(accessor.component,5126|5121|5123)||accessor.component!=5126&&!accessor.normalized||accessor.count!=positions.len(){return Err(ImportError::InvalidAttribute);}
+                self.floats::<2>(a.uint()?)?.into_iter().map(|[x,y]|Vector2::new(x,y)).collect::<Vec<_>>()
+            }else{Vec::new()};
+            if mat.maps.map.as_ref().is_some_and(|map|map.channel!=0||uv.is_empty()){return Err(ImportError::UnsupportedFeature("point baseColorTexture requires TEXCOORD_0".into()));}
+            self.account(indices.len(),24+(if alpha.is_empty(){0}else{4})+(if uv.is_empty(){0}else{8}))?;
             mat.model=crate::MaterialModel::Points{size:1.0,size_attenuation:false};mat.vertex_colors=!colors.is_empty();
             let geometry=crate::PointsGeometry{positions:indices.iter().map(|&i|positions[i as usize]).collect(),colors:if colors.is_empty(){Vec::new()}else{indices.iter().map(|&i|colors[i as usize]).collect()}};
             let mut points=crate::Points::new(geometry,mat).map_err(|_|ImportError::InvalidAttribute)?;
             if !alpha.is_empty(){points.set_vertex_alpha(indices.iter().map(|&i|alpha[i as usize]).collect()).map_err(|_|ImportError::InvalidAttribute)?;}
+            if !uv.is_empty(){points.set_uvs(indices.iter().map(|&i|uv[i as usize]).collect()).map_err(|_|ImportError::InvalidAttribute)?;}
             return Ok(points.into());
         }
         mat.model=crate::MaterialModel::LineBasic{linewidth:1.0};mat.vertex_colors=!colors.is_empty();

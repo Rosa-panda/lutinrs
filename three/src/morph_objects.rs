@@ -1,7 +1,7 @@
 //! Static morph authoring for nontriangle primitives. Native line and point
 //! views remain separate from the typed authoritative geometry, and baking
 //! is explicit; animation mixers and GPU upload are not performed here.
-use crate::{BufferGeometryData,Color,GeometryError,Line,LineGeometry,LineLoop,LineObject,LineSegments,MeshStandardMaterial,Node,Object3D,ObjectError,Points,PointsGeometry,Vector3};
+use crate::{BufferGeometryData,Color,GeometryError,Line,LineGeometry,LineLoop,LineObject,LineSegments,MeshStandardMaterial,Node,Object3D,ObjectError,Points,PointsGeometry,Vector2,Vector3};
 use std::{collections::BTreeSet,ops::{Deref,DerefMut}};
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum LineTopology{Strip,Loop,Segments}
@@ -94,16 +94,16 @@ impl DerefMut for TypedLine{fn deref_mut(&mut self)->&mut Object3D{&mut self.obj
 pub struct TypedPoints{pub object:Object3D,pub geometry:BufferGeometryData,pub material:MeshStandardMaterial,pub morphs:StaticMorphState}
 impl TypedPoints{
     pub fn new(geometry:BufferGeometryData,material:impl Into<MeshStandardMaterial>)->Result<Self,ObjectError>{
-        check(&geometry,&["position","color"])?;let morphs=StaticMorphState::new(&geometry)?;
+        check(&geometry,&["position","color","uv"])?;let morphs=StaticMorphState::new(&geometry)?;
         Ok(Self{object:Object3D::new(),geometry,material:material.into(),morphs})
     }
     #[doc(alias="updateMorphTargets")]
-    pub fn update_morph_targets(&mut self)->Result<(),ObjectError>{check(&self.geometry,&["position","color"])?;self.morphs=StaticMorphState::new(&self.geometry)?;Ok(())}
+    pub fn update_morph_targets(&mut self)->Result<(),ObjectError>{check(&self.geometry,&["position","color","uv"])?;self.morphs=StaticMorphState::new(&self.geometry)?;Ok(())}
     pub fn get_vertex_position(&self,index:usize)->Result<Vector3,ObjectError>{self.geometry.get_vertex_position(index,&self.morphs.weights).map_err(|_|ObjectError::InvalidParameter)}
     pub fn to_points(&self)->Result<Points,ObjectError>{
-        check(&self.geometry,&["position","color"])?;let data=self.morphs.bake(&self.geometry)?;
+        check(&self.geometry,&["position","color","uv"])?;let data=self.morphs.bake(&self.geometry)?;
         let positions=positions(&data)?;let indices=draw_indices(&data,positions.len())?;
-        let mut g=PointsGeometry{positions:Vec::with_capacity(indices.len()),colors:Vec::new()};let mut alpha=Vec::new();
+        let mut g=PointsGeometry{positions:Vec::with_capacity(indices.len()),colors:Vec::new()};let mut alpha=Vec::new();let mut uvs=Vec::new();
         if let Some(color)=data.get_attribute("color"){
             if !matches!(color.item_size(),3|4){return Err(ObjectError::InvalidParameter);}
             g.colors.reserve(indices.len());if color.item_size()==4{alpha.reserve(indices.len());}
@@ -113,8 +113,12 @@ impl TypedPoints{
                 let v=Color::linear(c(0)?,c(1)?,c(2)?);if !v.is_finite(){return Err(ObjectError::InvalidParameter);}g.colors.push(v);
             }
         }
+        if let Some(uv)=data.get_attribute("uv"){
+            if uv.item_size()!=2||uv.count()!=positions.len(){return Err(ObjectError::InvalidParameter);}
+            uvs.reserve(indices.len());for &i in &indices{let c=|k|uv.get_component(i as usize,k).map(|v|v as f32).map_err(|_|ObjectError::InvalidParameter);uvs.push(Vector2::new(c(0)?,c(1)?));}
+        }
         for i in indices{g.positions.push(*positions.get(i as usize).ok_or(GeometryError::IndexOutOfRange)?);}
-        let mut points=Points::new(g,self.material.clone())?;points.object=self.object.clone();points.set_vertex_alpha(alpha)?;Ok(points)
+        let mut points=Points::new(g,self.material.clone())?;points.object=self.object.clone();points.set_vertex_alpha(alpha)?;points.set_uvs(uvs)?;Ok(points)
     }
 }
 impl Deref for TypedPoints{type Target=Object3D;fn deref(&self)->&Object3D{&self.object}}

@@ -84,13 +84,20 @@ fn validate_vertex_alpha(alpha:&[f32],count:usize)->Result<(),ObjectError>{
     if !alpha.is_empty()&&alpha.len()!=count||alpha.iter().any(|v|!(0.0..=1.0).contains(v)){return Err(ObjectError::InvalidParameter);}Ok(())
 }
 #[derive(Clone,Debug,PartialEq)]
-pub struct Points{pub object:Object3D,pub geometry:PointsGeometry,pub material:MeshStandardMaterial,pub vertex_alpha:Vec<f32>}
+pub struct Points{pub object:Object3D,pub geometry:PointsGeometry,pub material:MeshStandardMaterial,pub vertex_alpha:Vec<f32>,pub uvs:Vec<Vector2>}
 impl Points{
-    pub fn new(geometry:PointsGeometry,material:impl Into<MeshStandardMaterial>)->Result<Self,ObjectError>{geometry.validate()?;Ok(Self{object:Object3D::new(),geometry,material:material.into(),vertex_alpha:Vec::new()})}
+    pub fn new(geometry:PointsGeometry,material:impl Into<MeshStandardMaterial>)->Result<Self,ObjectError>{geometry.validate()?;Ok(Self{object:Object3D::new(),geometry,material:material.into(),vertex_alpha:Vec::new(),uvs:Vec::new()})}
     pub fn set_vertex_alpha(&mut self,alpha:Vec<f32>)->Result<&mut Self,ObjectError>{validate_vertex_alpha(&alpha,self.geometry.positions.len())?;self.vertex_alpha=alpha;Ok(self)}
     pub fn validate_vertex_alpha(&self)->Result<(),ObjectError>{validate_vertex_alpha(&self.vertex_alpha,self.geometry.positions.len())}
+    /// Optional authored UV0 read once per point (as in r188 USE_POINTS_UV).
+    /// Empty UVs select generated sprite-fragment coordinates instead.
+    pub fn set_uvs(&mut self,uvs:Vec<Vector2>)->Result<&mut Self,ObjectError>{
+        validate_point_uvs(&uvs,self.geometry.positions.len())?;self.uvs=uvs;Ok(self)
+    }
+    pub fn validate_uvs(&self)->Result<(),ObjectError>{validate_point_uvs(&self.uvs,self.geometry.positions.len())}
     pub fn from_positions(positions:Vec<Vector3>)->Result<Self,ObjectError>{Self::new(PointsGeometry::new(positions)?,PointsMaterial::default())}
 }
+fn validate_point_uvs(uvs:&[Vector2],count:usize)->Result<(),ObjectError>{if !uvs.is_empty()&&uvs.len()!=count||uvs.iter().any(|uv|!uv.is_finite()){return Err(ObjectError::InvalidParameter);}Ok(())}
 impl Deref for Points{type Target=Object3D;fn deref(&self)->&Object3D{&self.object}}
 impl DerefMut for Points{fn deref_mut(&mut self)->&mut Object3D{&mut self.object}}
 impl From<Points> for Node{fn from(v:Points)->Node{Node::Additional(Box::new(AdditionalObject::Points(v)))}}
