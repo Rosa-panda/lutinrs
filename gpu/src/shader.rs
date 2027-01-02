@@ -140,6 +140,7 @@ enum Op {
     DepthGather { texture: u8, sampler: u8, uv: usize, reference: usize },
     DepthArraySample{texture:u8,sampler:u8,uv:usize,layer:ArrayLayer,reference:Option<usize>,level_zero:bool},
     DepthArrayGather{texture:u8,sampler:u8,uv:usize,layer:ArrayLayer,reference:usize},
+    DepthCubeSample{texture:u8,sampler:u8,direction:usize,layer:Option<ArrayLayer>,reference:Option<usize>,level_zero:bool},
     ColorGather {texture:u8,sampler:u8,uv:usize,component:u8},
     Uniform(u8), MatrixTransform { matrix: u8, value: usize },
     PaletteTransform { matrix: u8, index: ArrayLayer, value: usize },
@@ -173,7 +174,7 @@ impl Interpolation {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BindingKind { ColorTexture1d, ColorTexture1dArray, ColorTexture2d, ColorTexture3d, ColorTextureCube, ColorTexture2dArray, ColorTextureCubeArray, DepthTexture2d,DepthTexture2dArray, Sampler, ComparisonSampler, Uniform(ValueKind), UniformMat3, UniformMat4, UniformMat4Array(u16), UniformMat3Array(u16), UniformVec4Array(u16) }
+pub enum BindingKind { ColorTexture1d, ColorTexture1dArray, ColorTexture2d, ColorTexture3d, ColorTextureCube, ColorTexture2dArray, ColorTextureCubeArray, DepthTexture2d,DepthTexture2dArray,DepthTextureCube,DepthTextureCubeArray, Sampler, ComparisonSampler, Uniform(ValueKind), UniformMat3, UniformMat4, UniformMat4Array(u16), UniformMat3Array(u16), UniformVec4Array(u16) }
 
 /// Fixed descriptor-set zero binding. Metal texture/sampler indices match the
 /// binding, while uniform buffers reserve indices 0..7 for vertex streams.
@@ -185,7 +186,7 @@ impl ShaderBinding {
         match self.kind {
             BindingKind::Uniform(_) | BindingKind::UniformMat3 | BindingKind::UniformMat4 | BindingKind::UniformMat4Array(_) | BindingKind::UniformMat3Array(_) | BindingKind::UniformVec4Array(_) if self.binding < 23 => Some(self.binding + 8),
             BindingKind::Sampler | BindingKind::ComparisonSampler if self.binding < 16 => Some(self.binding),
-            BindingKind::ColorTexture1d | BindingKind::ColorTexture1dArray | BindingKind::ColorTexture2d | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::ColorTexture2dArray | BindingKind::ColorTextureCubeArray | BindingKind::DepthTexture2d | BindingKind::DepthTexture2dArray if self.binding < 32 => Some(self.binding),
+            BindingKind::ColorTexture1d | BindingKind::ColorTexture1dArray | BindingKind::ColorTexture2d | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::ColorTexture2dArray | BindingKind::ColorTextureCubeArray | BindingKind::DepthTexture2d | BindingKind::DepthTexture2dArray | BindingKind::DepthTextureCube | BindingKind::DepthTextureCubeArray if self.binding < 32 => Some(self.binding),
             _ => None,
         }
     }
@@ -214,6 +215,10 @@ pub struct Sampler { graph: u64, binding: u8 }
 pub struct DepthTexture2d { graph: u64, binding: u8 }
 #[derive(Clone,Copy,Debug)]
 pub struct DepthTexture2dArray{graph:u64,binding:u8}
+#[derive(Clone,Copy,Debug)]
+pub struct DepthTextureCube{graph:u64,binding:u8}
+#[derive(Clone,Copy,Debug)]
+pub struct DepthTextureCubeArray{graph:u64,binding:u8}
 #[derive(Clone, Copy, Debug)]
 pub struct ComparisonSampler { graph: u64, binding: u8 }
 #[derive(Clone, Copy, Debug)]
@@ -1095,6 +1100,40 @@ impl Graph {
 
     /// Fragment-stage depth comparison sampling; the native sampler must use
     /// a comparison function and compatible depth texture.
+    pub fn depth_cube(&mut self,binding:u8)->Result<DepthTextureCube,GpuError>{self.bind(binding,BindingKind::DepthTextureCube)?;Ok(DepthTextureCube{graph:self.id,binding})}
+    pub fn depth_cube_array(&mut self,binding:u8)->Result<DepthTextureCubeArray,GpuError>{self.bind(binding,BindingKind::DepthTextureCubeArray)?;Ok(DepthTextureCubeArray{graph:self.id,binding})}
+    pub fn sample_depth_cube_compare(&mut self,texture:DepthTextureCube,sampler:ComparisonSampler,direction:Expr<Float3>,reference:Expr<Float>,level_zero:bool)->Result<Expr<Float>,GpuError>{
+        if texture.graph!=self.id||sampler.graph!=self.id{return Err(GpuError::InvalidDescriptor("foreign depth cube/sampler"));}
+        self.depth_cube_sample(texture.binding,sampler.binding,direction,None,Some(reference),level_zero)
+    }
+    pub fn sample_depth_cube_value(&mut self,texture:DepthTextureCube,sampler:Sampler,direction:Expr<Float3>,level_zero:bool)->Result<Expr<Float>,GpuError>{
+        if texture.graph!=self.id||sampler.graph!=self.id{return Err(GpuError::InvalidDescriptor("foreign depth cube/sampler"));}
+        self.depth_cube_sample(texture.binding,sampler.binding,direction,None,None,level_zero)
+    }
+    pub fn sample_depth_cube_array_compare(&mut self,texture:DepthTextureCubeArray,sampler:ComparisonSampler,direction:Expr<Float3>,cube:u32,reference:Expr<Float>,level_zero:bool)->Result<Expr<Float>,GpuError>{
+        if cube>=5461||texture.graph!=self.id||sampler.graph!=self.id{return Err(GpuError::InvalidDescriptor("invalid depth cube array index/sampler"));}
+        self.depth_cube_sample(texture.binding,sampler.binding,direction,Some(ArrayLayer::Fixed(cube)),Some(reference),level_zero)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn sample_depth_cube_array_compare_dynamic(&mut self,texture:DepthTextureCubeArray,sampler:ComparisonSampler,direction:Expr<Float3>,cube:Expr<Float>,count:u32,reference:Expr<Float>,level_zero:bool)->Result<Expr<Float>,GpuError>{
+        if !(1..=5461).contains(&count)||texture.graph!=self.id||sampler.graph!=self.id{return Err(GpuError::InvalidDescriptor("invalid depth cube array count/sampler"));}
+        let index=self.get(cube)?;self.depth_cube_sample(texture.binding,sampler.binding,direction,Some(ArrayLayer::Bounded{index,count}),Some(reference),level_zero)
+    }
+    pub fn sample_depth_cube_array_value(&mut self,texture:DepthTextureCubeArray,sampler:Sampler,direction:Expr<Float3>,cube:u32,level_zero:bool)->Result<Expr<Float>,GpuError>{
+        if cube>=5461||texture.graph!=self.id||sampler.graph!=self.id{return Err(GpuError::InvalidDescriptor("invalid depth cube array index/sampler"));}
+        self.depth_cube_sample(texture.binding,sampler.binding,direction,Some(ArrayLayer::Fixed(cube)),None,level_zero)
+    }
+    pub fn sample_depth_cube_array_value_dynamic(&mut self,texture:DepthTextureCubeArray,sampler:Sampler,direction:Expr<Float3>,cube:Expr<Float>,count:u32,level_zero:bool)->Result<Expr<Float>,GpuError>{
+        if !(1..=5461).contains(&count)||texture.graph!=self.id||sampler.graph!=self.id{return Err(GpuError::InvalidDescriptor("invalid depth cube array count/sampler"));}
+        let index=self.get(cube)?;self.depth_cube_sample(texture.binding,sampler.binding,direction,Some(ArrayLayer::Bounded{index,count}),None,level_zero)
+    }
+    fn depth_cube_sample(&mut self,texture:u8,sampler:u8,direction:Expr<Float3>,layer:Option<ArrayLayer>,reference:Option<Expr<Float>>,level_zero:bool)->Result<Expr<Float>,GpuError>{
+        if self.bindings[usize::from(texture)]!=Some(if layer.is_some(){BindingKind::DepthTextureCubeArray}else{BindingKind::DepthTextureCube})||self.bindings[usize::from(sampler)]!=Some(if reference.is_some(){BindingKind::ComparisonSampler}else{BindingKind::Sampler}){return Err(GpuError::InvalidDescriptor("incompatible depth cube bindings"));}
+        let output=self.push(Op::DepthCubeSample{texture,sampler,direction:self.get(direction)?,layer,reference:reference.map(|value|self.get(value)).transpose()?,level_zero})?;
+        if let Some(layer)=layer{let count=match layer{ArrayLayer::Fixed(index)=>index+1,ArrayLayer::Bounded{count,..}=>count};self.array_layers[usize::from(texture)]=self.array_layers[usize::from(texture)].max(count*6);}
+        Ok(output)
+    }
+
     pub fn depth_texture2d_array(&mut self,binding:u8)->Result<DepthTexture2dArray,GpuError>{self.bind(binding,BindingKind::DepthTexture2dArray)?;Ok(DepthTexture2dArray{graph:self.id,binding})}
     /// Fixed depth-array layer with native comparison sampling.
     pub fn sample_depth_array_compare(&mut self,texture:DepthTexture2dArray,sampler:ComparisonSampler,uv:Expr<Float2>,layer:u32,reference:Expr<Float>,level_zero:bool)->Result<Expr<Float>,GpuError>{
@@ -1558,7 +1597,7 @@ impl Graph {
         if self.input_interpolation.iter().any(|mode| *mode != Interpolation::Perspective) {
             return Err(GpuError::InvalidDescriptor("vertex attributes cannot specify varying interpolation"));
         }
-        if self.nodes.iter().any(|node| matches!(node.op, Op::Sample { lod: None, .. } | Op::SampleOffset2d { lod: None, .. } | Op::SampleGrad { .. } | Op::SampleBias2d { .. } | Op::ArraySample { lod: None, .. } | Op::DepthSample { .. } | Op::DepthArraySample {..} | Op::DepthArrayGather{..} | Op::DepthValue { level_zero: false, .. } | Op::DepthGather { .. } | Op::ColorGather { .. })) {
+        if self.nodes.iter().any(|node| matches!(node.op, Op::Sample { lod: None, .. } | Op::SampleOffset2d { lod: None, .. } | Op::SampleGrad { .. } | Op::SampleBias2d { .. } | Op::ArraySample { lod: None, .. } | Op::DepthSample { .. } | Op::DepthArraySample {..} | Op::DepthArrayGather{..} | Op::DepthCubeSample{..} | Op::DepthValue { level_zero: false, .. } | Op::DepthGather { .. } | Op::ColorGather { .. })) {
             return Err(GpuError::InvalidDescriptor("vertex shader sampling requires explicit level or bounded fetch"));
         }
         if self.nodes.iter().any(|node| matches!(node.op, Op::Derivative(..))) {
@@ -1668,6 +1707,8 @@ impl Graph {
                     BindingKind::ColorTextureCubeArray => { let _ = write!(source, "texturecube_array<float> t{binding} [[texture({binding})]]"); }
                     BindingKind::DepthTexture2d => { let _ = write!(source, "depth2d<float> d{binding} [[texture({binding})]]"); }
                     BindingKind::DepthTexture2dArray=>{let _=write!(source,"depth2d_array<float> d{binding} [[texture({binding})]]");}
+                    BindingKind::DepthTextureCube=>{let _=write!(source,"depthcube<float> d{binding} [[texture({binding})]]");}
+                    BindingKind::DepthTextureCubeArray=>{let _=write!(source,"depthcube_array<float> d{binding} [[texture({binding})]]");}
                     BindingKind::Sampler | BindingKind::ComparisonSampler => { let _ = write!(source, "sampler s{binding} [[sampler({binding})]]"); }
                     BindingKind::Uniform(kind) => { let _ = write!(source, "constant {}& u{binding} [[buffer({})]]", kind.msl(), binding + 8); }
                     BindingKind::UniformMat4 => { let _ = write!(source, "constant float4x4& u{binding} [[buffer({})]]", binding + 8); }
@@ -1834,6 +1875,12 @@ impl Graph {
                     if let Some((dx,dy))=grad { let gradient=if self.bindings[usize::from(texture)]==Some(BindingKind::ColorTextureCubeArray) { "gradientcube" } else {"gradient2d"}; let _=write!(source,", {gradient}(n{dx},n{dy})"); }
                     else if let Some(lod) = lod { let _ = write!(source, ", level(n{lod})"); }
                     source.push(')');
+                }
+                Op::DepthCubeSample{texture,sampler,direction,layer,reference,level_zero}=>{
+                    let method=if reference.is_some(){"sample_compare"}else{"sample"};let _=write!(source,"d{texture}.{method}(s{sampler}, n{direction}");
+                    if let Some(layer)=layer{source.push_str(", ");metal_bounded_uint(source,layer);}
+                    if let Some(reference)=reference{let _=write!(source,", n{reference}");}
+                    if level_zero{source.push_str(", level(0.0f)");}source.push(')');
                 }
                 Op::DepthArrayGather{texture,sampler,uv,layer,reference}=>{
                     let _=write!(source,"d{texture}.gather_compare(s{sampler}, n{uv}, ");metal_bounded_uint(source,layer);let _=write!(source,", n{reference})");
@@ -2389,7 +2436,7 @@ impl Graph {
         let front_facing = self.uses_front_facing().then(|| (alloc(), alloc(), alloc(), alloc()));
         let depth_variable = if matches!(output, StageOutput::FragmentDepth(..) | StageOutput::FragmentAdvanced {depth:Some(_),..}) { Some(alloc()) } else { None };
         let cutout_ids = if matches!(output, StageOutput::FragmentCutout(..) | StageOutput::DepthCutout(..) | StageOutput::FragmentAdvanced {cutout:Some(_),..}) { Some((alloc(), alloc(), alloc(), alloc(), alloc())) } else { None };
-        let dynamic_array = self.nodes.iter().any(|node| matches!(node.op, Op::ArraySample { layer: ArrayLayer::Bounded { .. }, .. } | Op::DepthArraySample{layer:ArrayLayer::Bounded{..},..} | Op::DepthArrayGather{layer:ArrayLayer::Bounded{..},..} | Op::Fetch2d { x: ArrayLayer::Bounded { .. }, .. } | Op::Fetch3 { coordinate: [ArrayLayer::Bounded { .. }, ..], .. } | Op::PaletteTransform { index: ArrayLayer::Bounded { .. }, .. } | Op::PaletteLoad { index: ArrayLayer::Bounded { .. }, .. }));
+        let dynamic_array = self.nodes.iter().any(|node| matches!(node.op, Op::ArraySample { layer: ArrayLayer::Bounded { .. }, .. } | Op::DepthArraySample{layer:ArrayLayer::Bounded{..},..} | Op::DepthArrayGather{layer:ArrayLayer::Bounded{..},..} | Op::DepthCubeSample{layer:Some(ArrayLayer::Bounded{..}),..} | Op::Fetch2d { x: ArrayLayer::Bounded { .. }, .. } | Op::Fetch3 { coordinate: [ArrayLayer::Bounded { .. }, ..], .. } | Op::PaletteTransform { index: ArrayLayer::Bounded { .. }, .. } | Op::PaletteLoad { index: ArrayLayer::Bounded { .. }, .. }));
         let selection = self.nodes.iter().any(|node| matches!(node.op, Op::Select(..)|Op::SelectComponents(..)));
         let boolean = if dynamic_array || selection || front_facing.is_some() || depth_variable.is_some() || matches!(point_size,Some(PointOutput::Dynamic{..})) { Some(cutout_ids.map_or_else(&mut alloc, |ids| ids.0)) } else { cutout_ids.map(|ids| ids.0) };
         let array_boolean = if dynamic_array { boolean } else { None };
@@ -2412,7 +2459,7 @@ impl Graph {
         let sampled_type = alloc();
         let depth_sampled_type = alloc();
         let image_pointer = alloc();
-        let depth_pointer = alloc();let depth_array_type=alloc();let depth_array_sampled=alloc();let depth_array_pointer=alloc();
+        let depth_pointer = alloc();let depth_array_type=alloc();let depth_array_sampled=alloc();let depth_array_pointer=alloc();let depth_cube_type=alloc();let depth_cube_sampled=alloc();let depth_cube_pointer=alloc();let depth_cube_array_type=alloc();let depth_cube_array_sampled=alloc();let depth_cube_array_pointer=alloc();
         let sampler_pointer = alloc();
         let image3_type = alloc();
         let image_cube_type = alloc();
@@ -2437,7 +2484,7 @@ impl Graph {
         let mut uniform_ptr = [0u32; 6];
         let mut block_ptr = [0u32; 6];
         let has_images = self.bindings.iter().flatten().any(|kind| matches!(kind,
-            BindingKind::ColorTexture1d | BindingKind::ColorTexture1dArray | BindingKind::ColorTexture2d | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::ColorTexture2dArray | BindingKind::ColorTextureCubeArray | BindingKind::DepthTexture2d | BindingKind::DepthTexture2dArray | BindingKind::Sampler | BindingKind::ComparisonSampler));
+            BindingKind::ColorTexture1d | BindingKind::ColorTexture1dArray | BindingKind::ColorTexture2d | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::ColorTexture2dArray | BindingKind::ColorTextureCubeArray | BindingKind::DepthTexture2d | BindingKind::DepthTexture2dArray | BindingKind::DepthTextureCube | BindingKind::DepthTextureCubeArray | BindingKind::Sampler | BindingKind::ComparisonSampler));
         let has_uniform = self.bindings.iter().flatten().any(|kind| matches!(kind, BindingKind::Uniform(_) | BindingKind::UniformMat3 | BindingKind::UniformMat4 | BindingKind::UniformMat4Array(_) | BindingKind::UniformMat3Array(_) | BindingKind::UniformVec4Array(_)));
         let mut uint_lanes = [vertex_index.is_some() || instance_index.is_some(), false, false, false];
         for node in &self.nodes { if matches!(node.op, Op::UintInput(_)) { uint_lanes[node.kind.lanes() - 1] = true; } }
@@ -2476,6 +2523,8 @@ impl Graph {
             inst(&mut globals, 32, &[image_pointer, 0, image_type]);
             inst(&mut globals, 32, &[depth_pointer, 0, depth_image_type]);
             if self.bindings.contains(&Some(BindingKind::DepthTexture2dArray)){inst(&mut globals,25,&[depth_array_type,1,1,1,1,0,1,0]);inst(&mut globals,27,&[depth_array_sampled,depth_array_type]);inst(&mut globals,32,&[depth_array_pointer,0,depth_array_type]);}
+            if self.bindings.contains(&Some(BindingKind::DepthTextureCube)){inst(&mut globals,25,&[depth_cube_type,1,3,1,0,0,1,0]);inst(&mut globals,27,&[depth_cube_sampled,depth_cube_type]);inst(&mut globals,32,&[depth_cube_pointer,0,depth_cube_type]);}
+            if self.bindings.contains(&Some(BindingKind::DepthTextureCubeArray)){inst(&mut globals,25,&[depth_cube_array_type,1,3,1,1,0,1,0]);inst(&mut globals,27,&[depth_cube_array_sampled,depth_cube_array_type]);inst(&mut globals,32,&[depth_cube_array_pointer,0,depth_cube_array_type]);}
             inst(&mut globals, 32, &[sampler_pointer, 0, sampler_type]);
             if self.bindings.contains(&Some(BindingKind::ColorTexture1dArray)) {
                 inst(&mut globals, 25, &[image1_array_type, 1, 0, 0, 1, 0, 1, 0]);
@@ -2534,7 +2583,7 @@ impl Graph {
                     BindingKind::ColorTextureCube => (image_cube_pointer, 0),
                     BindingKind::ColorTexture2dArray => (image_array_pointer, 0),
                     BindingKind::ColorTextureCubeArray => (image_cube_array_pointer, 0),
-                    BindingKind::DepthTexture2d => (depth_pointer, 0),BindingKind::DepthTexture2dArray=>(depth_array_pointer,0),
+                    BindingKind::DepthTexture2d => (depth_pointer, 0),BindingKind::DepthTexture2dArray=>(depth_array_pointer,0),BindingKind::DepthTextureCube=>(depth_cube_pointer,0),BindingKind::DepthTextureCubeArray=>(depth_cube_array_pointer,0),
                     BindingKind::Sampler | BindingKind::ComparisonSampler => (sampler_pointer, 0),
                     BindingKind::UniformVec4Array(count) => {
                         let count_index = usize::from(*count);
@@ -2945,6 +2994,16 @@ impl Graph {
                     else if let Some(lod) = lod { inst(&mut body, 88, &[ty, value, combined, coordinate, 2, id(lod)]); }
                     else { inst(&mut body, 87, &[ty, value, combined, coordinate]); }
                 }
+                Op::DepthCubeSample{texture,sampler,direction,layer,reference,level_zero}=>{
+                    let (coordinate,image_type,sampled_type)=if let Some(layer)=layer{
+                        let layer_id=match layer{ArrayLayer::Fixed(layer)=>{let value=alloc();inst(&mut globals,43,&[1,value,(layer as f32).to_bits()]);value},ArrayLayer::Bounded{index,count}=>spirv_bounded_float(&mut body,&mut globals,&mut alloc,array_boolean.expect("depth cube array index boolean"),EXT,id(index),count)};
+                        let coordinate=alloc();inst(&mut body,80,&[4,coordinate,id(direction),layer_id]);(coordinate,depth_cube_array_type,depth_cube_array_sampled)
+                    }else{(id(direction),depth_cube_type,depth_cube_sampled)};
+                    let image=alloc();let sample=alloc();let combined=alloc();inst(&mut body,61,&[image_type,image,resource_vars[usize::from(texture)]]);inst(&mut body,61,&[sampler_type,sample,resource_vars[usize::from(sampler)]]);inst(&mut body,86,&[sampled_type,combined,image,sample]);
+                    let lod=if level_zero{let zero=alloc();inst(&mut globals,43,&[1,zero,0]);Some(zero)}else{None};
+                    if let Some(reference)=reference{if let Some(lod)=lod{inst(&mut body,90,&[1,value,combined,coordinate,id(reference),2,lod]);}else{inst(&mut body,89,&[1,value,combined,coordinate,id(reference)]);}}
+                    else{let texel=alloc();if let Some(lod)=lod{inst(&mut body,88,&[4,texel,combined,coordinate,2,lod]);}else{inst(&mut body,87,&[4,texel,combined,coordinate]);}inst(&mut body,81,&[1,value,texel,0]);}
+                }
                 Op::DepthArrayGather{texture,sampler,uv,layer,reference}=>{
                     let layer_id=match layer{ArrayLayer::Fixed(layer)=>{let value=alloc();inst(&mut globals,43,&[1,value,(layer as f32).to_bits()]);value},ArrayLayer::Bounded{index,count}=>spirv_bounded_float(&mut body,&mut globals,&mut alloc,array_boolean.expect("depth gather layer boolean"),EXT,id(index),count)};
                     let coordinate=alloc();inst(&mut body,80,&[3,coordinate,id(uv),layer_id]);let image=alloc();let sample=alloc();let combined=alloc();
@@ -3080,7 +3139,7 @@ impl Graph {
         let mut words = vec![0x0723_0203, 0x0001_0000, 0, next, 0];
         inst(&mut words, 17, &[1]);
         if has_query { inst(&mut words, 17, &[50]); }
-        if self.bindings.contains(&Some(BindingKind::ColorTextureCubeArray)) { inst(&mut words, 17, &[45]); }
+        if self.bindings.contains(&Some(BindingKind::ColorTextureCubeArray))||self.bindings.contains(&Some(BindingKind::DepthTextureCubeArray)){inst(&mut words,17,&[45]);}
         if self.bindings.contains(&Some(BindingKind::ColorTexture1d)) || self.bindings.contains(&Some(BindingKind::ColorTexture1dArray)) { inst(&mut words, 17, &[43]); } // Shader capability
         let mut import = vec![EXT];
         import.extend(string_words("GLSL.std.450"));

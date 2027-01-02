@@ -1628,7 +1628,7 @@ impl NativeDevice {
             let to_image=direction==TextureImageCopyDirection::TextureToImage;
             self.require_backend(texture.backend)?;self.require_backend(image.backend)?;
             let tex=texture.descriptor;let img=image.descriptor;
-            if !matches!(img.shape(),ImageShape::D2{..})||img.format().depth_texture_format()!=Some(tex.format())||tex.samples()!=1||texture_mip>=tex.mip_levels()||image_mip>=img.mips(){return Err(GpuError::InvalidDescriptor("depth texture/array requires exact single-sample depth formats"));}
+            if !matches!(img.shape(),ImageShape::D2{..}|ImageShape::Cube{..})||img.format().depth_texture_format()!=Some(tex.format())||tex.samples()!=1||texture_mip>=tex.mip_levels()||image_mip>=img.mips(){return Err(GpuError::InvalidDescriptor("depth texture/array requires exact single-sample depth formats"));}
             let tex_usage=if to_image{TextureUsage::COPY_SOURCE}else{TextureUsage::COPY_DESTINATION};let img_usage=if to_image{ImageUsage::COPY_DESTINATION}else{ImageUsage::COPY_SOURCE};
             if !tex.usage().contains(tex_usage)||!img.usage().contains(img_usage){return Err(GpuError::InvalidDescriptor("depth texture/array copy usage missing"));}
             let index=img.subresource_index(image_mip,layer)?;let extent=tex.extent().mip(texture_mip)?;let other=img.extent().mip(image_mip)?;
@@ -1923,13 +1923,13 @@ impl NativeDevice {
                     let same=attachments.iter().any(|(texture,mip)|same_native_texture(&view.texture,texture)&&view.descriptor.contains_mip(*mip));
                     if same { return Err(GpuError::InvalidDescriptor("graph sampling from the attached mip is unsupported")); }
                 }
-                (BindingKind::ColorTexture1d | BindingKind::ColorTexture1dArray | BindingKind::ColorTexture2d | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::ColorTexture2dArray | BindingKind::ColorTextureCubeArray | BindingKind::DepthTexture2d | BindingKind::DepthTexture2dArray, GraphBindingResource::ShapedTexture(view)) => {
+                (BindingKind::ColorTexture1d | BindingKind::ColorTexture1dArray | BindingKind::ColorTexture2d | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::ColorTexture2dArray | BindingKind::ColorTextureCubeArray | BindingKind::DepthTexture2d | BindingKind::DepthTexture2dArray | BindingKind::DepthTextureCube | BindingKind::DepthTextureCubeArray, GraphBindingResource::ShapedTexture(view)) => {
                     use crate::image::{ViewDimension, ImageUsage, ImageAspect};
                     self.require_backend(view.image.backend)?;
                     let dimension = match expected.shader.kind { BindingKind::ColorTexture1d => ViewDimension::D1, BindingKind::ColorTexture1dArray => ViewDimension::D1Array, BindingKind::ColorTexture3d => ViewDimension::D3,
-                        BindingKind::ColorTexture2d | BindingKind::DepthTexture2d => ViewDimension::D2, BindingKind::ColorTextureCube => ViewDimension::Cube, BindingKind::ColorTextureCubeArray => ViewDimension::CubeArray, _ => ViewDimension::D2Array };
+                        BindingKind::ColorTexture2d | BindingKind::DepthTexture2d => ViewDimension::D2, BindingKind::ColorTextureCube | BindingKind::DepthTextureCube => ViewDimension::Cube, BindingKind::ColorTextureCubeArray | BindingKind::DepthTextureCubeArray => ViewDimension::CubeArray, _ => ViewDimension::D2Array };
                     if view.descriptor.dimension != dimension || matches!(dimension, ViewDimension::D1 | ViewDimension::D1Array) && view.descriptor.mip_count != 1
-                        || view.descriptor.layer_count < expected.shader.minimum_layers || view.descriptor.aspect != if matches!(expected.shader.kind,BindingKind::DepthTexture2d|BindingKind::DepthTexture2dArray){ImageAspect::Depth}else{ImageAspect::Color}
+                        || view.descriptor.layer_count < expected.shader.minimum_layers || view.descriptor.aspect != if matches!(expected.shader.kind,BindingKind::DepthTexture2d|BindingKind::DepthTexture2dArray|BindingKind::DepthTextureCube|BindingKind::DepthTextureCubeArray){ImageAspect::Depth}else{ImageAspect::Color}
                         || !view.image.descriptor.usage().contains(ImageUsage::SAMPLED) {
                         return Err(GpuError::InvalidDescriptor("shaped graph view dimension/usage mismatch"));
                     }

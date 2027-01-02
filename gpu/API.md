@@ -549,3 +549,5 @@ RGBA8 SNORM also supports native typed storage-image map/zip and explicit format
 - `copy_depth_texture_image_batch` batches 1–64 independent complete exact depth mip ↔ array-layer transfers in one native submission. The single-depth transfer APIs share this validation. No repeated subresource, partial depth write, CPU staging, stencil or aliasing. No manual test.
 
 - Local `depth_array` consumer uses two cleared exact depth32 maps, one native batched copy to 2D array, then samples each bounded dynamic layer through the typed graph and checks color. Supplied for local platform validation; not manually executed.
+
+- Native sampled depth cube and cube-array shapes (Depth16/Depth32, one sample) can receive rendered depth faces via the existing depth transfer batch. Typed `depth_cube` / `depth_cube_array` with raw and comparison direction sampling, fixed or bounded dynamic cube selection, implicit/base LOD fragment path. Six faces per cube participate in exact view/layer checks; Vulkan depth cube types and cube-array feature gate, Metal depthcube/depthcube_array selectors. New path not manually tested.
