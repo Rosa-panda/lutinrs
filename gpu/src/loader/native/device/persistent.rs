@@ -122,6 +122,15 @@ impl PersistentDevice {
         Ok(())
     }
 
+    pub(crate) fn trim_texture_caches(&self,texture:&Rc<PersistentTexture>)->Result<(),GpuError>{
+        self.texture_owner(texture)?;
+        let evict=self.2.borrow().as_ref().is_some_and(|cache|cache.attachments.iter().any(|(member,_,_)|member.as_ptr()==Rc::as_ptr(texture)));
+        if evict {drop(self.2.borrow_mut().take());}
+        drop(texture.color_framebuffer.borrow_mut().take());
+        texture.storage_view.borrow_mut().clear();
+        Ok(())
+    }
+
     pub(super) fn from_parts(library: Library, instance: RawHandle, device: RawHandle, physical: Handle, queue: Handle, family: u32, graphics_options: (u32, bool, bool, bool, bool, bool, [bool; 3], [bool;3])) -> Self {
         let (queue_flags, image_cube_array, independent_blend, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, [multi_draw_indirect, draw_indirect_first_instance, full_draw_index_uint32]) = graphics_options;
         Self(Rc::new(Context { device, #[cfg(any(target_os = "windows", target_os = "android"))] presentation: None, #[cfg(any(target_os = "windows", target_os = "android"))] presentation_claimed: Cell::new(false), _instance: instance, library, physical, queue, family, queue_flags, image_cube_array, independent_blend, multi_draw_indirect, draw_indirect_first_instance, full_draw_index_uint32, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, state: Cell::new(DeviceState::Active), idle_command_pool: RefCell::new(None) }), Rc::new(RefCell::new(None)),Rc::new(RefCell::new(None)))
@@ -2109,18 +2118,18 @@ impl PersistentDevice {
     fn cached_pass_framebuffer(&self,pipeline:&Rc<PersistentRenderPipeline>,render_pass:Resource,extent:crate::Extent2d,attachments:&[(&Rc<PersistentTexture>,u32,TextureAspect)]) -> Result<Rc<CachedPassFramebuffer>,GpuError> {
         if !Rc::ptr_eq(&pipeline.context,&self.0) {return Err(GpuError::InvalidDescriptor("framebuffer pipeline belongs to another Vulkan device owner"));}
         for (texture,mip,_) in attachments {self.texture_owner(texture)?;texture.mip_index(*mip)?;}
-        // At most one entry with a conservative 64 MiB total logical
-        // attachment footprint. Larger ordinary targets still use transient
-        // framebuffers, and no member texture retains an unrelated texture.
-        let eligible=attachments.iter().try_fold(0u64,|size,(texture,_,_)| size.checked_add(texture.descriptor.logical_texel_bytes().ok()?)).is_some_and(|size|size<=64*1024*1024);
-        let keys:Vec<_>=attachments.iter().map(|(texture,mip,aspect)|(Rc::downgrade(texture),*mip,*aspect)).collect();
-        if eligible {
-            if let Some(cache)=self.2.borrow().as_ref() {
-                if Rc::ptr_eq(&cache.pipeline,pipeline)&&cache.extent==extent&&cache.attachments.len()==keys.len()&&cache.attachments.iter().zip(&keys).all(|((a,am,aa),(b,bm,ba))|Weak::ptr_eq(a,b)&&am==bm&&aa==ba) {
-                    return Ok(Rc::clone(cache));
-                }
+        // A retained exact hit already proved its immutable descriptor
+        // footprint. Compare borrowed attachment identities directly rather
+        // than allocating a vector of weak handles or re-summing mip sizes.
+        if let Some(cache)=self.2.borrow().as_ref() {
+            if Rc::ptr_eq(&cache.pipeline,pipeline)&&cache.extent==extent&&cache.attachments.len()==attachments.len()&&cache.attachments.iter().zip(attachments).all(|((a,am,aa),(b,bm,ba))|a.as_ptr()==Rc::as_ptr(b)&&am==bm&&aa==ba) {
+                return Ok(Rc::clone(cache));
             }
         }
+        // At most one entry with a conservative 64 MiB total logical
+        // attachment footprint. Larger ordinary targets remain transient.
+        let eligible=attachments.iter().try_fold(0u64,|size,(texture,_,_)| size.checked_add(texture.descriptor.logical_texel_bytes().ok()?)).is_some_and(|size|size<=64*1024*1024);
+        let keys:Vec<_>=attachments.iter().map(|(texture,mip,aspect)|(Rc::downgrade(texture),*mip,*aspect)).collect();
         let views=attachments.iter().map(|(texture,mip,aspect)|self.create_view(texture,texture.descriptor,TextureViewDescriptor {base_mip:*mip,mip_count:1,aspect:*aspect})).collect::<Result<Vec<_>,_>>()?;
         let handles=views.iter().map(|view|view.handle()).collect::<Result<Vec<_>,_>>()?;
         let framebuffer=self.own_raw(offscreen::triangle::graph_framebuffer(&self.0.library,self.0.reference(),render_pass,&handles,extent)?.into_raw());

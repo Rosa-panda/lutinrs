@@ -463,3 +463,7 @@ First-pipeline ownership is now checked before obtaining its native render pass 
 The same bounded shared framebuffer cache now serves ordinary single-pipeline multi-color/depth-only draws and material sequences, so repeated G-buffer or shadow passes can reuse native framebuffer/views across either entry point.
 
 `NativeDevice::trim_caches` releases wrapper-owned staging/count and bounded shared framebuffer caches and Vulkan acknowledged-idle command pools for app memory pressure. Live caller resource and per-texture/per-pipeline caches stay valid; quarantined devices return an error, never force resource release. `persistent_resources --trim` reuses existing pipeline/buffers after trim.
+
+A retained shared framebuffer hit now compares the borrowed exact attachments directly, avoiding a heap allocation for the key vector and recomputing immutable image-size totals. Misses still enforce the logical-memory bound. No timing claim without a local benchmark.
+
+`trim_texture_caches(texture)` selectively evicts this owned texture's internal framebuffer/storage views and a matching shared device framebuffer, without invalidating the texture or independently returned sampled views. Backend ownership is checked; no global external-resource registry is touched.

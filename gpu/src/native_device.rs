@@ -425,6 +425,19 @@ impl NativeDevice {
         { drop(self.compute_count.borrow_mut().take());Ok(()) }
     }
 
+    /// Evict reusable views/framebuffers rooted in this owned texture and
+    /// any matching shared device-wrapper framebuffer. The texture itself
+    /// and existing user-created views remain valid.
+    pub fn trim_texture_caches(&self,texture:&NativeTexture) -> Result<(),GpuError> {
+        self.require_backend(texture.backend)?;
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        {self.metal.trim_texture_caches(&texture.metal)}
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        {self.vulkan.trim_texture_caches(&texture.vulkan)}
+        #[cfg(not(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows")))]
+        {Err(GpuError::NotImplemented(self.backend))}
+    }
+
     /// Open a persistent graphics device and queue on an available Metal or
     /// Vulkan backend. No mock device is returned when native graphics is absent.
     pub fn open(backend: Backend) -> Result<Self, GpuError> { Self::open_adapter(backend, AdapterChoice::Default) }

@@ -397,6 +397,12 @@ mod native {
             Ok(())
         }
 
+        pub(crate) fn trim_texture_caches(&self,texture:&Rc<PersistentResource>)->Result<(),GpuError>{
+            self.same(texture)?;
+            texture.storage_views.borrow_mut().clear();
+            Ok(())
+        }
+
         pub(crate) fn open(choice: crate::native_device::AdapterChoice) -> Result<Self, GpuError> {
             let _pool = Pool::new()?;
             let device = selected_device(choice)?;
