@@ -1384,8 +1384,8 @@ mod native {
             for pass in passes {
                 self.same(pass.pipeline)?;self.same(pass.source)?;self.same(pass.destination)?;self.same(pass.count)?;
                 if let Some(second)=pass.second { self.same(second)?; }
-                let bytes=usize::try_from(u64::from(pass.elements)*pass.stride).map_err(|_|GpuError::SizeOverflow)?;
-                if pass.threads==0 || pass.groups[0]!=pass.elements.div_ceil(pass.threads) || [pass.source,pass.destination].into_iter().chain(pass.second).any(|buffer|send!(buffer.ptr(),c"length",usize)<bytes) || send!(pass.count.ptr(),c"length",usize)<16 {
+                let bytes=pass.strides.map(|stride|u64::from(pass.elements)*stride);
+                if pass.threads==0 || pass.groups[0]!=pass.elements.div_ceil(pass.threads) || [pass.source,pass.destination].into_iter().chain(pass.second).zip(bytes).any(|(buffer,size)|(send!(buffer.ptr(),c"length",usize) as u64)<size) || send!(pass.count.ptr(),c"length",usize)<16 {
                     return Err(GpuError::InvalidDescriptor("Metal buffer compute sequence binding range or groups"));
                 }
                 owners.extend([pass.pipeline,pass.source,pass.destination,pass.count]);

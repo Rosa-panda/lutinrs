@@ -154,7 +154,7 @@ pub struct NativeBufferComputePass<'a> {
 #[cfg(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows"))]
 pub(crate) struct PreparedBufferComputePass<'a,P,T> {
     pub pipeline:&'a Rc<P>,pub source:&'a Rc<T>,pub second:Option<&'a Rc<T>>,pub destination:&'a Rc<T>,pub count:&'a Rc<T>,
-    pub elements:u32,pub groups:[u32;3],pub threads:u32,pub stride:u64,
+    pub elements:u32,pub groups:[u32;3],pub threads:u32,pub strides:[u64;3],
 }
 
 /// Reusable native same-coordinate typed RGBA storage-image pipeline.
@@ -982,7 +982,16 @@ impl NativeDevice {
                 let aliased=false;
                 if aliased { return Err(GpuError::InvalidDescriptor("zip map destination must be distinct from inputs")); }
                 pipeline.shader.validate_zip_buffers(elements,[source.descriptor,second.descriptor],destination.descriptor,count_descriptor)?;
-            } else { pipeline.shader.validate_buffers(elements,source.descriptor,destination.descriptor,count_descriptor)?; }
+            } else {
+                #[cfg(any(target_os="macos",target_os="ios"))]
+                let aliased=Rc::ptr_eq(&source.metal,&destination.metal);
+                #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+                let aliased=Rc::ptr_eq(&source.vulkan,&destination.vulkan);
+                #[cfg(not(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows")))]
+                let aliased=false;
+                if aliased&&pipeline.shader.source_kind()!=pipeline.shader.element_kind(){return Err(GpuError::InvalidDescriptor("mixed stream types require distinct source and destination"));}
+                pipeline.shader.validate_buffers(elements,source.descriptor,destination.descriptor,count_descriptor)?;
+            }
             groups.push(pipeline.shader.dispatch_groups(elements)?);
         }
         let mut counts=std::collections::BTreeMap::new();
@@ -995,7 +1004,7 @@ impl NativeDevice {
         {
             let native:Vec<_>=passes.iter().zip(groups).map(|(pass,groups)|PreparedBufferComputePass {
                 pipeline:&pass.pipeline.metal,source:&pass.source.metal,second:pass.second.map(|buffer|&buffer.metal),
-                destination:&pass.destination.metal,count:&counts[&pass.elements].metal,elements:pass.elements,groups,threads:pass.pipeline.shader.workgroup_size(),stride:pass.pipeline.shader.element_stride(),
+                destination:&pass.destination.metal,count:&counts[&pass.elements].metal,elements:pass.elements,groups,threads:pass.pipeline.shader.workgroup_size(),strides:[pass.pipeline.shader.source_stride(),pass.pipeline.shader.element_stride(),pass.pipeline.shader.second_stride()],
             }).collect();
             self.metal.dispatch_compute_passes(&native)
         }
@@ -1003,7 +1012,7 @@ impl NativeDevice {
         {
             let native:Vec<_>=passes.iter().zip(groups).map(|(pass,groups)|PreparedBufferComputePass {
                 pipeline:&pass.pipeline.vulkan,source:&pass.source.vulkan,second:pass.second.map(|buffer|&buffer.vulkan),
-                destination:&pass.destination.vulkan,count:&counts[&pass.elements].vulkan,elements:pass.elements,groups,threads:pass.pipeline.shader.workgroup_size(),stride:pass.pipeline.shader.element_stride(),
+                destination:&pass.destination.vulkan,count:&counts[&pass.elements].vulkan,elements:pass.elements,groups,threads:pass.pipeline.shader.workgroup_size(),strides:[pass.pipeline.shader.source_stride(),pass.pipeline.shader.element_stride(),pass.pipeline.shader.second_stride()],
             }).collect();
             self.vulkan.dispatch_compute_passes(&native)
         }

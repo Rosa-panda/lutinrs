@@ -1665,12 +1665,12 @@ struct ComputeBufferKey {
     second: Option<Weak<PersistentBuffer>>,
     destination: Weak<PersistentBuffer>,
     count: Weak<PersistentBuffer>,
-    range: u64,
+    ranges: [u64;3],
 }
 impl ComputeBufferKey {
     fn matches(&self, other: &Self) -> bool {
         Weak::ptr_eq(&self.source, &other.source) && Weak::ptr_eq(&self.destination, &other.destination)
-            && Weak::ptr_eq(&self.count, &other.count) && self.range == other.range
+            && Weak::ptr_eq(&self.count, &other.count) && self.ranges == other.ranges
             && match (&self.second, &other.second) {
                 (Some(a), Some(b)) => Weak::ptr_eq(a, b), (None, None) => true, _ => false,
             }
@@ -1769,7 +1769,7 @@ impl PersistentDevice {
     }
 
     fn compute_descriptors(&self, pipeline: &PersistentComputePipeline, source: Resource, second: Option<Resource>, destination: Resource,
-        count: Resource, range: u64) -> Result<ComputeDescriptors, GpuError> {
+        count: Resource, ranges: [u64;3]) -> Result<ComputeDescriptors, GpuError> {
         let library = &self.0.library;
         let device = self.0.reference();
         let set_layout_handle = pipeline.set_layout.handle()?;
@@ -1787,11 +1787,11 @@ impl PersistentDevice {
         result(unsafe { allocate(device.as_ptr(), &info, &mut set) })?;
         if set == NULL_RESOURCE { return Err(GpuError::InvalidNativeHandle("vkAllocateDescriptorSets")); }
         let mut buffers = vec![
-            DescriptorBuffer { buffer: source, offset: 0, range },
-            DescriptorBuffer { buffer: destination, offset: 0, range },
+            DescriptorBuffer { buffer: source, offset: 0, range:ranges[0] },
+            DescriptorBuffer { buffer: destination, offset: 0, range:ranges[1] },
             DescriptorBuffer { buffer: count, offset: 0, range: 16 },
         ];
-        if let Some(second) = second { buffers.push(DescriptorBuffer { buffer: second, offset: 0, range }); }
+        if let Some(second) = second { buffers.push(DescriptorBuffer { buffer: second, offset: 0, range:ranges[2] }); }
         let writes: Vec<_> = (0..buffers.len()).map(|index| DescriptorWrite { s_type: 35, next: ptr::null(),
             set, binding: index as u32, array_element: 0, count: 1, ty: if index == 2 { 6 } else { 7 },
             image_info: ptr::null(), buffer_info: &buffers[index], texel_views: ptr::null(),
@@ -1803,8 +1803,8 @@ impl PersistentDevice {
     }
 
     fn cached_compute_buffer_descriptors(&self, pipeline: &PersistentComputePipeline, source: &Rc<PersistentBuffer>,
-        second: Option<&Rc<PersistentBuffer>>, destination: &Rc<PersistentBuffer>, count: &Rc<PersistentBuffer>, range: u64) -> Result<ComputeDescriptors, GpuError> {
-        let key = ComputeBufferKey { source: Rc::downgrade(source), second: second.map(Rc::downgrade), destination: Rc::downgrade(destination), count: Rc::downgrade(count), range };
+        second: Option<&Rc<PersistentBuffer>>, destination: &Rc<PersistentBuffer>, count: &Rc<PersistentBuffer>, ranges:[u64;3]) -> Result<ComputeDescriptors, GpuError> {
+        let key = ComputeBufferKey { source: Rc::downgrade(source), second: second.map(Rc::downgrade), destination: Rc::downgrade(destination), count: Rc::downgrade(count), ranges };
         {
             let mut cache = pipeline.buffer_descriptor_cache.borrow_mut();
             if let Some(index) = cache.iter().position(|entry| entry.key.matches(&key)) {
@@ -1815,7 +1815,7 @@ impl PersistentDevice {
             }
         }
         let handle = |resource: &PersistentBuffer| resource.buffer.as_ref().map(|r| r.handle).ok_or(GpuError::InvalidNativeHandle("compute storage buffer"));
-        let descriptors = self.compute_descriptors(pipeline, handle(source)?, second.map(|buffer| handle(buffer)).transpose()?, handle(destination)?, handle(count)?, range)?;
+        let descriptors = self.compute_descriptors(pipeline, handle(source)?, second.map(|buffer| handle(buffer)).transpose()?, handle(destination)?, handle(count)?, ranges)?;
         let mut cache = pipeline.buffer_descriptor_cache.borrow_mut();
         cache.push_front(CachedComputeBufferDescriptor { key, descriptors: descriptors.clone() });
         if cache.len() > COMPUTE_DESCRIPTOR_CACHE_CAPACITY { drop(cache.pop_back()); }
@@ -1959,15 +1959,15 @@ impl PersistentDevice {
             if !Rc::ptr_eq(&pipeline.context,&self.0) || pipeline.image_format.is_some() || pipeline.source_count!=1+u8::from(pass.second.is_some()) || pass.threads==0 || pass.groups[0]!=pass.elements.div_ceil(pass.threads) {
                 return Err(GpuError::InvalidDescriptor("buffer compute sequence pipeline or group mismatch"));
             }
-            let range=u64::from(pass.elements).checked_mul(pass.stride).ok_or(GpuError::SizeOverflow)?;
-            let size=usize::try_from(range).map_err(|_|GpuError::SizeOverflow)?;
-            self.check(pass.source,0,size)?;
-            if let Some(second)=pass.second { self.check(second,0,size)?; }
-            self.check(pass.destination,0,size)?;self.check(pass.count,0,16)?;
+            let ranges=pass.strides.map(|stride|u64::from(pass.elements)*stride);
+            let checked_size=|range|usize::try_from(range).map_err(|_|GpuError::SizeOverflow);
+            self.check(pass.source,0,checked_size(ranges[0])?)?;
+            if let Some(second)=pass.second {self.check(second,0,checked_size(ranges[2])?)?;}
+            self.check(pass.destination,0,checked_size(ranges[1])?)?;self.check(pass.count,0,16)?;
             let destination_handle=pass.destination.buffer.as_ref().map(|r|r.handle).ok_or(GpuError::InvalidNativeHandle("compute storage buffer"))?;
-            let descriptors=self.cached_compute_buffer_descriptors(pipeline,pass.source,pass.second,pass.destination,pass.count,range)?;
+            let descriptors=self.cached_compute_buffer_descriptors(pipeline,pass.source,pass.second,pass.destination,pass.count,ranges)?;
             let handles=(pipeline.pipeline.handle()?,pipeline.layout.handle()?);
-            let transition=BufferBarrier { s_type:44,next:ptr::null(),src_access:0x40,dst_access:0x2000|0x800|0x1000|0x20|0x40,src_family:u32::MAX,dst_family:u32::MAX,buffer:destination_handle,offset:0,size:range };
+            let transition=BufferBarrier { s_type:44,next:ptr::null(),src_access:0x40,dst_access:0x2000|0x800|0x1000|0x20|0x40,src_family:u32::MAX,dst_family:u32::MAX,buffer:destination_handle,offset:0,size:ranges[1] };
             prepared.push((descriptors,handles,transition,pass.groups));
         }
         let bind_pipeline=direct_command!(library,c"vkCmdBindPipeline","vkCmdBindPipeline",BindPipeline);
