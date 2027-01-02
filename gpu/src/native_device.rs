@@ -1,10 +1,10 @@
 //! Concrete persistent native resource foundation.
 //! Currently Metal owns device/queue, shared buffers, private 2D textures,
-//! views, samplers and MSL libraries. Vulkan's fixed probes are independent;
-//! persistent Vulkan resources and general command submission are pending.
+//! views, samplers and MSL libraries; Vulkan owns a persistent device/queue
+//! and coherent mapped buffers. General command submission remains pending.
 use crate::{Backend, BufferDescriptor, BufferUsage, GpuError, TextureDescriptor};
 use crate::api::{SamplerDescriptor, ShaderSource, TextureViewDescriptor};
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows"))]
 use std::rc::Rc;
 
 #[derive(Clone)]
@@ -12,6 +12,8 @@ pub struct NativeDevice {
     backend: Backend,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     metal: crate::metal::PersistentDevice,
+    #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+    vulkan: crate::loader::PersistentDevice,
 }
 
 #[derive(Clone)]
@@ -20,6 +22,8 @@ pub struct NativeBuffer {
     descriptor: BufferDescriptor,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     metal: Rc<crate::metal::PersistentResource>,
+    #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+    vulkan: Rc<crate::loader::PersistentBuffer>,
 }
 
 #[derive(Clone)]
@@ -78,9 +82,8 @@ impl NativeShader {
 }
 
 impl NativeDevice {
-    /// Open a persistent graphics device and queue. This currently succeeds
-    /// only on an available Metal backend in Apple builds. No mock device is
-    /// returned when a native backend or persistent adapter is unavailable.
+    /// Open a persistent graphics device and queue on an available Metal or
+    /// Vulkan backend. No mock device is returned when native graphics is absent.
     pub fn open(backend: Backend) -> Result<Self, GpuError> {
         match backend {
             Backend::Metal => {
@@ -89,9 +92,12 @@ impl NativeDevice {
                 #[cfg(not(any(target_os = "macos", target_os = "ios")))]
                 { Err(GpuError::UnsupportedPlatform(backend)) }
             }
-            Backend::Vulkan => Err(if cfg!(any(target_os = "android", target_os = "linux", target_os = "windows")) {
-                GpuError::NotImplemented(backend)
-            } else { GpuError::UnsupportedPlatform(backend) }),
+            Backend::Vulkan => {
+                #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+                { Ok(Self { backend, vulkan: crate::loader::PersistentDevice::open()? }) }
+                #[cfg(not(any(target_os = "android", target_os = "linux", target_os = "windows")))]
+                { Err(GpuError::UnsupportedPlatform(backend)) }
+            }
         }
     }
 
@@ -111,7 +117,9 @@ impl NativeDevice {
             self.metal.initialize_buffer(&metal, descriptor.size())?;
             Ok(NativeBuffer { backend: self.backend, descriptor, metal })
         }
-        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        { Ok(NativeBuffer { backend: self.backend, descriptor, vulkan: self.vulkan.create_buffer(descriptor)? }) }
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { let _ = descriptor; Err(GpuError::NotImplemented(self.backend)) }
     }
 
@@ -123,7 +131,9 @@ impl NativeDevice {
         buffer.descriptor.validate_range(offset, u64::try_from(bytes.len()).map_err(|_| GpuError::SizeOverflow)?)?;
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         { self.metal.write_buffer(&buffer.metal, offset, bytes) }
-        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        { self.vulkan.write_buffer(&buffer.vulkan, offset, bytes) }
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { Err(GpuError::NotImplemented(self.backend)) }
     }
 
@@ -135,7 +145,9 @@ impl NativeDevice {
         buffer.descriptor.validate_range(offset, u64::try_from(bytes.len()).map_err(|_| GpuError::SizeOverflow)?)?;
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         { self.metal.read_buffer(&buffer.metal, offset, bytes) }
-        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        { self.vulkan.read_buffer(&buffer.vulkan, offset, bytes) }
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { Err(GpuError::NotImplemented(self.backend)) }
     }
 

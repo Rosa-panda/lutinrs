@@ -1,6 +1,6 @@
 //! Fixed Vulkan 1.0 graphics-pipeline acceptance. All resources are private and
 //! retained by the enclosing offscreen submission until queue completion.
-use super::{buffer, result, Allocator, Handle, Library, OwnedHandle, VkVoidFunction};
+use super::{buffer, result, Allocator, Handle, Library, DeviceRef, VkVoidFunction};
 use super::{FORMAT_RGBA8_UNORM, WIDTH, HEIGHT, COLOR_RANGE, ImageSubresourceRange};
 use buffer::{BufferAllocation, DestroyResource, OwnedResource, Resource, NULL_RESOURCE};
 use crate::GpuError;
@@ -145,19 +145,19 @@ macro_rules! create {
 
 /// Declaration order is destruction order: pipeline/framebuffer first,
 /// then layout and shaders/render pass/view, then the vertex allocation.
-pub(super) struct Triangle<'a, 'b> {
-    pipeline: OwnedResource<'a, 'b>,
-    framebuffer: OwnedResource<'a, 'b>,
-    _layout: OwnedResource<'a, 'b>,
-    _vertex_shader: OwnedResource<'a, 'b>,
-    _fragment_shader: OwnedResource<'a, 'b>,
-    render_pass: OwnedResource<'a, 'b>,
-    _view: OwnedResource<'a, 'b>,
-    vertices: BufferAllocation<'a, 'b>,
+pub(super) struct Triangle<'a> {
+    pipeline: OwnedResource<'a>,
+    framebuffer: OwnedResource<'a>,
+    _layout: OwnedResource<'a>,
+    _vertex_shader: OwnedResource<'a>,
+    _fragment_shader: OwnedResource<'a>,
+    render_pass: OwnedResource<'a>,
+    _view: OwnedResource<'a>,
+    vertices: BufferAllocation<'a>,
 }
 
-impl<'a, 'b> Triangle<'a, 'b> {
-    pub(super) fn new(library: &Library, physical: Handle, device: &'a OwnedHandle<'b>, image: Resource) -> Result<Self, GpuError> {
+impl<'a> Triangle<'a> {
+    pub(super) fn new(library: &Library, physical: Handle, device: DeviceRef<'a>, image: Resource) -> Result<Self, GpuError> {
         let vertices = buffer::allocate_buffer_with_usage(library, physical, device, 24, 0x80)?;
         let mapping = buffer::map_buffer(library, &vertices, 24)?;
         let bytes: Vec<u8> = POSITIONS.into_iter().flat_map(f32::to_ne_bytes).collect();

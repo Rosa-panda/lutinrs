@@ -71,6 +71,19 @@ struct DeviceCreateInfo {
 
 /// Owned dispatchable handle constrained by the loader lifetime. The device
 /// handle is created after the instance and drops first. Neither submits work.
+#[derive(Clone, Copy)]
+struct DeviceRef<'a> { pointer: NonNull<c_void>, _library: &'a Library }
+impl DeviceRef<'_> { fn as_ptr(self) -> Handle { self.pointer.as_ptr() } }
+
+struct RawHandle { pointer: NonNull<c_void>, destroy: Destroy }
+impl RawHandle { fn as_ptr(&self) -> Handle { self.pointer.as_ptr() } }
+impl Drop for RawHandle {
+    fn drop(&mut self) {
+        // SAFETY: persistent context owns the sole handle and keeps its loader alive.
+        unsafe { (self.destroy)(self.as_ptr(), ptr::null()) };
+    }
+}
+
 struct OwnedHandle<'a> {
     pointer: NonNull<c_void>,
     destroy: Destroy,
@@ -83,6 +96,12 @@ impl<'a> OwnedHandle<'a> {
         Ok(Self { pointer, destroy, _library: library })
     }
     fn as_ptr(&self) -> Handle { self.pointer.as_ptr() }
+    fn reference(&self) -> DeviceRef<'_> { DeviceRef { pointer: self.pointer, _library: self._library } }
+    fn into_raw(self) -> RawHandle {
+        let owner = RawHandle { pointer: self.pointer, destroy: self.destroy };
+        std::mem::forget(self);
+        owner
+    }
 }
 
 impl Drop for OwnedHandle<'_> {
@@ -124,12 +143,14 @@ macro_rules! instance_command {
 
 mod buffer;
 mod offscreen;
+pub(crate) mod persistent;
 
 pub(super) enum Operation<'a> {
     Device,
     Buffer(&'a [u8]),
     Offscreen(&'a mut Vec<u8>),
     Triangle(&'a mut Vec<u8>),
+    Open(&'a mut Option<persistent::PersistentDevice>),
 }
 
 pub(super) fn probe(operation: Operation<'_>) -> Result<GraphicsDeviceInfo, GpuError> {
@@ -210,9 +231,15 @@ pub(super) fn probe(operation: Operation<'_>) -> Result<GraphicsDeviceInfo, GpuE
         if queue.is_null() { return Err(GpuError::InvalidNativeHandle("vkGetDeviceQueue")); }
         let checked = match operation {
             Operation::Device => Ok(()),
-            Operation::Buffer(bytes) => buffer::roundtrip(&library, physical, &device, bytes),
-            Operation::Offscreen(output) => offscreen::render(&library, physical, &device, queue, family, output, false),
-            Operation::Triangle(output) => offscreen::render(&library, physical, &device, queue, family, output, true),
+            Operation::Buffer(bytes) => buffer::roundtrip(&library, physical, device.reference(), bytes),
+            Operation::Offscreen(output) => offscreen::render(&library, physical, device.reference(), queue, family, output, false),
+            Operation::Triangle(output) => offscreen::render(&library, physical, device.reference(), queue, family, output, true),
+            Operation::Open(output) => {
+                let device = device.into_raw();
+                let instance = instance.into_raw();
+                *output = Some(persistent::PersistentDevice::from_parts(library, instance, device, physical, queue, family));
+                return Ok(GraphicsDeviceInfo { backend: Backend::Vulkan, graphics_queue_family: Some(family) });
+            }
         };
         if let Err(GpuError::SubmissionCompletionUnknown(code)) = checked {
             // The offscreen module quarantined all native resources. Retain

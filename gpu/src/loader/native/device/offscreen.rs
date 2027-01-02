@@ -1,5 +1,5 @@
 //! Fixed RGBA clear and transfer readback. No display surface or shader pipeline.
-use super::{buffer, result, Allocator, Handle, Library, OwnedHandle, VkVoidFunction};
+use super::{buffer, result, Allocator, Handle, Library, DeviceRef, VkVoidFunction};
 use buffer::{DestroyResource, MemoryAllocateInfo, MemoryProperties, MemoryRequirements, OwnedResource, Resource, NULL_RESOURCE};
 use crate::GpuError;
 use std::ffi::c_void;
@@ -167,12 +167,12 @@ type CopyImageToBuffer = unsafe extern "system" fn(Handle, Resource, i32, Resour
 type QueueSubmit = unsafe extern "system" fn(Handle, u32, *const SubmitInfo, Resource) -> i32;
 type WaitIdle = unsafe extern "system" fn(Handle) -> i32;
 
-struct ImageAllocation<'a, 'b> {
-    image: OwnedResource<'a, 'b>,
-    _memory: OwnedResource<'a, 'b>,
+struct ImageAllocation<'a> {
+    image: OwnedResource<'a>,
+    _memory: OwnedResource<'a>,
 }
 
-fn allocate_image<'a, 'b>(library: &Library, physical: Handle, device: &'a OwnedHandle<'b>, usage: u32) -> Result<ImageAllocation<'a, 'b>, GpuError> {
+fn allocate_image<'a>(library: &Library, physical: Handle, device: DeviceRef<'a>, usage: u32) -> Result<ImageAllocation<'a>, GpuError> {
     let get_format = direct_command!(library, c"vkGetPhysicalDeviceImageFormatProperties", "vkGetPhysicalDeviceImageFormatProperties", GetImageFormatProperties);
     let create = direct_command!(library, c"vkCreateImage", "vkCreateImage", CreateImage);
     let destroy = direct_command!(library, c"vkDestroyImage", "vkDestroyImage", DestroyResource);
@@ -235,7 +235,7 @@ fn transition(image: Resource, old_layout: i32, new_layout: i32, src_access: u32
 
 fn completion_known(code: i32) -> bool { code == 0 || code == DEVICE_LOST }
 
-pub(super) fn render(library: &Library, physical: Handle, device: &OwnedHandle<'_>, queue: Handle, family: u32, output: &mut Vec<u8>, draw_triangle: bool) -> Result<(), GpuError> {
+pub(super) fn render(library: &Library, physical: Handle, device: DeviceRef<'_>, queue: Handle, family: u32, output: &mut Vec<u8>, draw_triangle: bool) -> Result<(), GpuError> {
     let _lock = LOCK.lock().map_err(|_| GpuError::OffscreenQuarantined)?;
     if QUARANTINED.load(Ordering::Acquire) { return Err(GpuError::OffscreenQuarantined); }
     let usage = IMAGE_USAGE_TRANSFER | if draw_triangle { triangle::COLOR_USAGE } else { 0 };

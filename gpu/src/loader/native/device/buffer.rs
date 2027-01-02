@@ -1,5 +1,5 @@
 //! Minimal Vulkan buffer allocation and coherent host mapping, no GPU submission.
-use super::{result, Allocator, Handle, Library, OwnedHandle, VkVoidFunction};
+use super::{result, Allocator, Handle, Library, DeviceRef, VkVoidFunction};
 use crate::GpuError;
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
@@ -23,7 +23,7 @@ type GetMemoryProperties = unsafe extern "system" fn(Handle, *mut MemoryProperti
 type AllocateMemory = unsafe extern "system" fn(Handle, *const MemoryAllocateInfo, Allocator, *mut Resource) -> i32;
 type BindBufferMemory = unsafe extern "system" fn(Handle, Resource, Resource, u64) -> i32;
 type MapMemory = unsafe extern "system" fn(Handle, Resource, u64, u64, u32, *mut *mut c_void) -> i32;
-type UnmapMemory = unsafe extern "system" fn(Handle, Resource);
+pub(super) type UnmapMemory = unsafe extern "system" fn(Handle, Resource);
 
 #[repr(C)]
 struct BufferCreateInfo {
@@ -77,20 +77,35 @@ pub(super) struct MemoryAllocateInfo {
 }
 
 // The temporary native resource never outlives its borrowed device.
-pub(super) struct OwnedResource<'a, 'b> {
+pub(super) struct OwnedResource<'a> {
     pub(super) handle: Resource,
     destroy: DestroyResource,
-    device: &'a OwnedHandle<'b>,
+    device: DeviceRef<'a>,
 }
 
-impl<'a, 'b> OwnedResource<'a, 'b> {
-    pub(super) fn new(handle: Resource, destroy: DestroyResource, device: &'a OwnedHandle<'b>, command: &'static str) -> Result<Self, GpuError> {
+impl<'a> OwnedResource<'a> {
+    pub(super) fn new(handle: Resource, destroy: DestroyResource, device: DeviceRef<'a>, command: &'static str) -> Result<Self, GpuError> {
         if handle == NULL_RESOURCE { return Err(GpuError::InvalidNativeHandle(command)); }
         Ok(Self { handle, destroy, device })
     }
+
+    pub(super) fn into_raw(self) -> RawResource {
+        let owner = RawResource { handle: self.handle, destroy: self.destroy };
+        std::mem::forget(self);
+        owner
+    }
 }
 
-impl Drop for OwnedResource<'_, '_> {
+pub(super) struct RawResource { pub(super) handle: Resource, destroy: DestroyResource }
+impl RawResource {
+    /// SAFETY: caller owns this native resource, no pending work uses it, and
+    /// the owning context keeps its device and loader alive.
+    pub(super) unsafe fn release(self, device: Handle) {
+        unsafe { (self.destroy)(device, self.handle, ptr::null()) };
+    }
+}
+
+impl Drop for OwnedResource<'_> {
     fn drop(&mut self) {
         // SAFETY: resource is uniquely owned and never submitted, or completed;
         // borrowed device remains live and uses the default allocator.
@@ -98,21 +113,30 @@ impl Drop for OwnedResource<'_, '_> {
     }
 }
 
-pub(super) struct BufferAllocation<'a, 'b> {
+pub(super) struct BufferAllocation<'a> {
     // Rust drops fields in declaration order, so the bound buffer is destroyed
     // before freeing its backing memory.
-    pub(super) buffer: OwnedResource<'a, 'b>,
-    pub(super) memory: OwnedResource<'a, 'b>,
+    pub(super) buffer: OwnedResource<'a>,
+    pub(super) memory: OwnedResource<'a>,
     size: u64,
 }
 
-pub(super) struct Mapping<'a, 'b, 'c> {
-    memory: &'a OwnedResource<'b, 'c>,
+pub(super) struct Mapping<'a, 'b> {
+    memory: &'a OwnedResource<'b>,
     unmap: UnmapMemory,
     pub(super) ptr: NonNull<u8>,
 }
 
-impl Drop for Mapping<'_, '_, '_> {
+impl Mapping<'_, '_> {
+    /// Transfer the active map to a persistent owner which will unmap exactly
+    /// once before freeing its allocation.
+    pub(super) fn into_raw(self) -> (NonNull<u8>, UnmapMemory) {
+        let result = (self.ptr, self.unmap);
+        std::mem::forget(self);
+        result
+    }
+}
+impl Drop for Mapping<'_, '_> {
     fn drop(&mut self) {
         // SAFETY: this guard represents an active mapping of the borrowed
         // memory, and no GPU work is pending on it.
@@ -145,11 +169,15 @@ fn choose_type(properties: &MemoryProperties, bits: u32, size: u64, required_fla
     None
 }
 
-pub(super) fn allocate_buffer<'a, 'b>(library: &Library, physical: Handle, device: &'a OwnedHandle<'b>, size: u64) -> Result<BufferAllocation<'a, 'b>, GpuError> {
+pub(super) fn allocate_buffer<'a>(library: &Library, physical: Handle, device: DeviceRef<'a>, size: u64) -> Result<BufferAllocation<'a>, GpuError> {
     allocate_buffer_with_usage(library, physical, device, size, 1 | 2)
 }
 
-pub(super) fn allocate_buffer_with_usage<'a, 'b>(library: &Library, physical: Handle, device: &'a OwnedHandle<'b>, size: u64, usage: u32) -> Result<BufferAllocation<'a, 'b>, GpuError> {
+pub(super) fn allocate_buffer_with_usage<'a>(library: &Library, physical: Handle, device: DeviceRef<'a>, size: u64, usage: u32) -> Result<BufferAllocation<'a>, GpuError> {
+    allocate_buffer_with_limit(library, physical, device, size, usage, MAX_ALLOCATION)
+}
+
+pub(super) fn allocate_buffer_with_limit<'a>(library: &Library, physical: Handle, device: DeviceRef<'a>, size: u64, usage: u32, limit: u64) -> Result<BufferAllocation<'a>, GpuError> {
     let create = direct_command!(library, c"vkCreateBuffer", "vkCreateBuffer", CreateBuffer);
     let destroy = direct_command!(library, c"vkDestroyBuffer", "vkDestroyBuffer", DestroyResource);
     let requirements = direct_command!(library, c"vkGetBufferMemoryRequirements", "vkGetBufferMemoryRequirements", GetRequirements);
@@ -170,7 +198,7 @@ pub(super) fn allocate_buffer_with_usage<'a, 'b>(library: &Library, physical: Ha
     let mut required = MemoryRequirements::default();
     // SAFETY: live device and buffer, writable exact Vulkan structure.
     unsafe { requirements(device.as_ptr(), buffer.handle, &mut required) };
-    if required.size < size || required.size > MAX_ALLOCATION || required.alignment == 0 {
+    if required.size < size || required.size > limit || required.alignment == 0 {
         return Err(GpuError::InvalidDescriptor("native buffer allocation requirements outside probe bounds"));
     }
     let mut properties = MemoryProperties::default();
@@ -191,7 +219,7 @@ pub(super) fn allocate_buffer_with_usage<'a, 'b>(library: &Library, physical: Ha
     Ok(BufferAllocation { buffer, memory, size })
 }
 
-pub(super) fn map_buffer<'a, 'b, 'c>(library: &Library, allocation: &'a BufferAllocation<'b, 'c>, size: u64) -> Result<Mapping<'a, 'b, 'c>, GpuError> {
+pub(super) fn map_buffer<'a, 'b>(library: &Library, allocation: &'a BufferAllocation<'b>, size: u64) -> Result<Mapping<'a, 'b>, GpuError> {
     if size == 0 || size > allocation.size { return Err(GpuError::InvalidDescriptor("mapped buffer range outside allocation")); }
     let map = direct_command!(library, c"vkMapMemory", "vkMapMemory", MapMemory);
     let unmap = direct_command!(library, c"vkUnmapMemory", "vkUnmapMemory", UnmapMemory);
@@ -210,7 +238,7 @@ pub(super) fn map_buffer<'a, 'b, 'c>(library: &Library, allocation: &'a BufferAl
     Ok(Mapping { memory: &allocation.memory, unmap, ptr: mapped })
 }
 
-pub(super) fn roundtrip(library: &Library, physical: Handle, device: &OwnedHandle<'_>, bytes: &[u8]) -> Result<(), GpuError> {
+pub(super) fn roundtrip(library: &Library, physical: Handle, device: DeviceRef<'_>, bytes: &[u8]) -> Result<(), GpuError> {
     let allocation = allocate_buffer(library, physical, device, bytes.len() as u64)?;
     let mapping = map_buffer(library, &allocation, bytes.len() as u64)?;
     // SAFETY: nonoverlapping, ordinary RAM mapping of at least bytes.len()

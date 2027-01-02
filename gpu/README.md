@@ -164,3 +164,10 @@ owners retain their creating device; cross-device use is rejected. Initial
 owners are thread-local and clone through internal Rc, never through raw
 Objective-C pointers. Persistent Vulkan resources and general native encoder,
 binding, pipeline, submission and presentation wiring remain pending.
+
+Persistent Vulkan device/instance/queue now shares the same fixed loader and
+native initialization as the probes. Coherent host-visible buffer owners
+keep the mapping for their lifetime, initialize its bytes once, verify device
+identity and range on each access, and unmap/destroy/free before releasing the
+parent device/instance/loader. Generic Vulkan textures, samplers, shader
+modules and command submission remain pending in this stage.
