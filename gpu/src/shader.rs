@@ -248,6 +248,25 @@ impl VertexShader {
     pub fn into_sources(self) -> (Vec<u32>, String) { (self.spirv, self.metal) }
 }
 
+/// A bounded RGBA8 image map: one input color, one output color at the same coordinate.
+/// Native storage-image dispatch is separate from the source contract.
+#[derive(Clone, Debug)]
+pub struct ComputeImageMapShader { spirv: Vec<u32>, metal: String }
+impl ComputeImageMapShader {
+    pub fn spirv(&self) -> &[u32] { &self.spirv }
+    pub fn metal(&self) -> &str { &self.metal }
+    pub const fn workgroup_size(&self) -> [u32; 3] { [8, 8, 1] }
+    pub fn dispatch_groups(&self, extent: crate::Extent2d) -> Result<[u32; 3], GpuError> {
+        let groups = [extent.width().div_ceil(8), extent.height().div_ceil(8), 1];
+        if groups[0] > 65_535 || groups[1] > 65_535 { return Err(GpuError::InvalidDescriptor("image map exceeds portable workgroup count")); }
+        Ok(groups)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ComputeInput { Buffer(u32), Color(u32), Absent }
+struct ComputeNodeContext { id_base: u32, ext: u32, bool_types: [u32; 4], inputs: [ComputeInput; 2] }
+
 /// A bounded one-dimensional compute map over owned vec4 storage buffers.
 /// Source at binding 0, destination at binding 1, count uniform at binding 2.
 /// Native submission is the responsibility of the general device adapter.
@@ -1123,7 +1142,7 @@ impl Graph {
         }
         source.push_str(") {\n");
 
-        self.emit_metal_nodes(&mut source, false);
+        self.emit_metal_nodes(&mut source, false, false);
         match output {
             StageOutput::Fragment(index) => { let _ = writeln!(source, "  return n{index};\n}}"); }
             StageOutput::FragmentCutout(index, threshold) => { let _ = writeln!(source, "  if (n{index}.a < n{threshold}) discard_fragment();\n  return n{index};\n}}"); }
@@ -1146,7 +1165,7 @@ impl Graph {
         source
     }
 
-    fn emit_metal_nodes(&self, source: &mut String, compute: bool) {
+    fn emit_metal_nodes(&self, source: &mut String, compute: bool, image: bool) {
         for (index, node) in self.nodes.iter().enumerate() {
             let _ = write!(source, "  {} n{} = ", node.kind.msl(), index);
             match node.op {
@@ -1159,7 +1178,8 @@ impl Graph {
                     if node.kind.lanes() > 1 { source.push(')'); }
                 }
                 Op::Input(location) => {
-                    if compute { if location == 1 { source.push_str("second[gid]"); } else { source.push_str("source[gid]"); } }
+                    if image { source.push_str("source.read(gid)"); }
+                    else if compute { if location == 1 { source.push_str("second[gid]"); } else { source.push_str("source[gid]"); } }
                     else { let _ = write!(source, "input.i{location}"); }
                 }
                 Op::UintInput(location) => { let _ = write!(source, "{}(input.i{location})", node.kind.msl()); }
@@ -1278,9 +1298,174 @@ impl Graph {
         metal.push_str("kernel void gpu_compute(device const float4* source [[buffer(0)]], device float4* destination [[buffer(1)]], constant uint& count [[buffer(2)]], ");
         if source_count == 2 { metal.push_str("device const float4* second [[buffer(3)]], "); }
         metal.push_str("uint gid [[thread_position_in_grid]]) {\n  if (gid >= count) return;\n");
-        self.emit_metal_nodes(&mut metal, true);
+        self.emit_metal_nodes(&mut metal, true, false);
         let _ = writeln!(metal, "  destination[gid] = n{output};\n}}");
         Ok(ComputeMapShader { spirv: self.emit_compute_spirv(output, workgroup_size, source_count == 2)?, metal, workgroup_size, source_count })
+    }
+
+    fn emit_compute_nodes(&self, globals: &mut Vec<u32>, body: &mut Vec<u32>, alloc: &mut impl FnMut() -> u32, context: ComputeNodeContext) -> Result<(), GpuError> {
+        let id = |index: usize| context.id_base + index as u32;
+        for (index, node) in self.nodes.iter().enumerate() {
+            let ty = node.kind.spirv_type();
+            let value = id(index);
+            match node.op {
+                Op::Constant(components) => {
+                    if node.kind == ValueKind::Scalar { inst(globals, 43, &[1, value, components[0].to_bits()]); }
+                    else {
+                        let mut operands = vec![ty, value];
+                        for component in &components[..node.kind.lanes()] {
+                            let component_id = alloc();
+                            inst(globals, 43, &[1, component_id, component.to_bits()]);
+                            operands.push(component_id);
+                        }
+                        inst(globals, 44, &operands);
+                    }
+                }
+                Op::Input(location) if usize::from(location) < context.inputs.len() => match context.inputs[usize::from(location)] {
+                    ComputeInput::Buffer(pointer) => inst(body, 61, &[ty, value, pointer]),
+                    ComputeInput::Color(color) => inst(body, 83, &[ty, value, color]),
+                    ComputeInput::Absent => return Err(GpuError::InvalidDescriptor("unavailable compute input")),
+                },
+                Op::Binary(op, a, b) => inst(body, op.opcode(), &[ty, value, id(a), id(b)]),
+                Op::Scale(a, b) => inst(body, if node.kind == ValueKind::Scalar { 133 } else { 142 }, &[ty, value, id(a), id(b)]),
+                Op::Dot(a, b) => inst(body, 148, &[ty, value, id(a), id(b)]),
+                Op::Normalize(a) => inst(body, 12, &[ty, value, context.ext, 69, id(a)]),
+                Op::Cross(a, b) => inst(body, 12, &[ty, value, context.ext, 68, id(a), id(b)]),
+                Op::Reflect(a, b) => inst(body, 12, &[ty, value, context.ext, 71, id(a), id(b)]),
+                Op::Select(comparison, a, b, yes, no) => {
+                    let condition = alloc();
+                    inst(body, comparison.spirv(), &[context.bool_types[0], condition, id(a), id(b)]);
+                    // SPIR-V 1.0 vector OpSelect requires a per-component bool vector.
+                    let condition = if node.kind.lanes() == 1 { condition } else {
+                        let vector = alloc();
+                        let mut operands = [condition; 6];
+                        operands[0] = context.bool_types[node.kind.lanes() - 1];
+                        operands[1] = vector;
+                        inst(body, 80, &operands[..2 + node.kind.lanes()]);
+                        vector
+                    };
+                    inst(body, 169, &[ty, value, condition, id(yes), id(no)]);
+                }
+                Op::Clamp(a, b, c) => inst(body, 12, &[ty, value, context.ext, 43, id(a), id(b), id(c)]),
+                Op::Mix(a, b, c) => inst(body, 12, &[ty, value, context.ext, 46, id(a), id(b), id(c)]),
+                Op::Pow(a, b) => inst(body, 12, &[ty, value, context.ext, 26, id(a), id(b)]),
+                Op::MathUnary(function, a) => inst(body, 12, &[ty, value, context.ext, function.instruction(), id(a)]),
+                Op::MathBinary(function, a, b) => inst(body, 12, &[ty, value, context.ext, function.instruction(), id(a), id(b)]),
+                Op::SmoothStep(a, b, c) => inst(body, 12, &[ty, value, context.ext, 49, id(a), id(b), id(c)]),
+                Op::Length(a) => inst(body, 12, &[ty, value, context.ext, 66, id(a)]),
+                Op::Distance(a,b) => inst(body, 12, &[ty, value, context.ext, 67, id(a), id(b)]),
+                Op::FaceForward(a,b,c) => inst(body, 12, &[ty, value, context.ext, 70, id(a), id(b), id(c)]),
+                Op::Fma(a,b,c) => inst(body, 12, &[ty, value, context.ext, 50, id(a), id(b), id(c)]),
+                Op::Refract(a, b, c) => inst(body, 12, &[ty, value, context.ext, 72, id(a), id(b), id(c)]),
+                Op::Compose2(a, b) => inst(body, 80, &[ty, value, id(a), id(b)]),
+                Op::Compose3(a, b, c) => inst(body, 80, &[ty, value, id(a), id(b), id(c)]),
+                Op::Compose4(a, b) => inst(body, 80, &[ty, value, id(a), id(b)]),
+                Op::Compose4Scalars(a,b,c,d) => inst(body, 80, &[ty, value, id(a), id(b), id(c), id(d)]),
+                Op::Splat(a) => {
+                    let mut operands = [id(a); 6]; operands[0] = ty; operands[1] = value;
+                    inst(body, 80, &operands[..2 + node.kind.lanes()]);
+                }
+                Op::Negate(a) => inst(body, 127, &[ty, value, id(a)]),
+                Op::Swizzle(a, channels) => {
+                    let mut operands = [0u32; 8]; operands[..4].copy_from_slice(&[ty, value, id(a), id(a)]);
+                    for (slot, channel) in channels[..node.kind.lanes()].iter().enumerate() { operands[4 + slot] = u32::from(*channel); }
+                    inst(body, 79, &operands[..4 + node.kind.lanes()]);
+                }
+                Op::Xyz(a) => inst(body, 79, &[ty, value, id(a), id(a), 0, 1, 2]),
+                Op::Extract(a, component) => inst(body, 81, &[ty, value, id(a), u32::from(component)]),
+                _ => return Err(GpuError::InvalidDescriptor("unsupported node in compute element map")),
+            }
+        }
+        Ok(())
+    }
+
+    /// Compile an ordinary color-image transformation. Each invocation reads and
+    /// writes its own coordinate only; no resource indexing, extra bindings or
+    /// externally supplied shader source.
+    pub fn compute_image_map(&self, output: Expr<Float4>) -> Result<ComputeImageMapShader, GpuError> {
+        self.validate_fragment_inputs()?;
+        let output = self.get(output)?;
+        if self.inputs[0].is_none_or(|index| self.nodes[index].kind != ValueKind::Vec4)
+            || self.inputs[1..].iter().any(Option::is_some) || self.bindings.iter().any(Option::is_some)
+            || self.nodes.iter().any(|node| matches!(node.op, Op::Derivative(..))) {
+            return Err(GpuError::InvalidDescriptor("image map requires one vec4 color input, no external bindings or derivatives"));
+        }
+        let mut metal = String::from("#include <metal_stdlib>\nusing namespace metal;\n");
+        metal.push_str("kernel void gpu_compute(texture2d<float, access::read> source [[texture(0)]], texture2d<float, access::write> destination [[texture(1)]], uint2 gid [[thread_position_in_grid]]) {\n  if (gid.x >= source.get_width() || gid.y >= source.get_height() || gid.x >= destination.get_width() || gid.y >= destination.get_height()) return;\n");
+        self.emit_metal_nodes(&mut metal, false, true);
+        let _ = writeln!(metal, "  float4 finite = select(n{output}, float4(0.0f), isnan(n{output}));\n  destination.write(clamp(finite, float4(0.0f), float4(1.0f)), gid);\n}}");
+        Ok(ComputeImageMapShader { spirv: self.emit_compute_image_spirv(output)?, metal })
+    }
+
+    fn emit_compute_image_spirv(&self, output: usize) -> Result<Vec<u32>, GpuError> {
+        const UINT: u32 = 7; const BOOL: u32 = 9; const GID: u32 = 11; const UINT2: u32 = 12;
+        const IMAGE: u32 = 13; const IMAGE_PTR: u32 = 14; const SRC: u32 = 15; const DST: u32 = 16;
+        const SRC_IMAGE: u32 = 17; const DST_IMAGE: u32 = 18; const EXT: u32 = 19; const MAIN: u32 = 20;
+        const ENTRY: u32 = 21; const GID_VALUE: u32 = 22; const COORD: u32 = 23;
+        const SRC_SIZE: u32 = 24; const DST_SIZE: u32 = 25; const BOOL2: u32 = 26; const SRC_WITHIN: u32 = 27;
+        const DST_WITHIN: u32 = 28; const SRC_ALL: u32 = 29; const DST_ALL: u32 = 30; const VALID: u32 = 31;
+        const THEN: u32 = 32; const MERGE: u32 = 33; const INPUT_COLOR: u32 = 34;
+        let id = |index: usize| 35 + index as u32;
+        let mut next = id(self.nodes.len());
+        let mut alloc = || { let current = next; next += 1; current };
+        let mut annotations = Vec::new(); let mut globals = Vec::new(); let mut body = Vec::new();
+        inst(&mut annotations, 71, &[GID, 11, 28]);
+        for (binding, variable) in [SRC, DST].into_iter().enumerate() {
+            inst(&mut annotations, 71, &[variable, 34, 0]);
+            inst(&mut annotations, 71, &[variable, 33, binding as u32]);
+        }
+        inst(&mut annotations, 71, &[SRC, 24]); // NonWritable
+        inst(&mut annotations, 71, &[DST, 25]); // NonReadable
+        inst(&mut globals, 22, &[1, 32]);
+        for lanes in 2..=4 { inst(&mut globals, 23, &[lanes, 1, lanes]); }
+        inst(&mut globals, 19, &[5]); inst(&mut globals, 33, &[6, 5]);
+        inst(&mut globals, 21, &[UINT, 32, 0]); inst(&mut globals, 23, &[8, UINT, 3]);
+        inst(&mut globals, 20, &[BOOL]); inst(&mut globals, 23, &[BOOL2, BOOL, 2]);
+        // Avoid duplicate bool vector types even if the graph has vector select.
+        let mut bool_types = [BOOL, BOOL2, 0, 0];
+        for node in &self.nodes {
+            let lanes = node.kind.lanes();
+            if matches!(node.op, Op::Select(..)) && lanes > 2 && bool_types[lanes - 1] == 0 {
+                bool_types[lanes - 1] = alloc();
+                inst(&mut globals, 23, &[bool_types[lanes - 1], BOOL, lanes as u32]);
+            }
+        }
+        if bool_types[3] == 0 { bool_types[3] = alloc(); inst(&mut globals, 23, &[bool_types[3], BOOL, 4]); }
+        inst(&mut globals, 32, &[10, 1, 8]); inst(&mut globals, 59, &[10, GID, 1]);
+        inst(&mut globals, 23, &[UINT2, UINT, 2]);
+        inst(&mut globals, 25, &[IMAGE, 1, 1, 0, 0, 0, 2, 4]); // 2D Rgba8 storage image
+        inst(&mut globals, 32, &[IMAGE_PTR, 0, IMAGE]);
+        inst(&mut globals, 59, &[IMAGE_PTR, SRC, 0]); inst(&mut globals, 59, &[IMAGE_PTR, DST, 0]);
+        self.emit_compute_nodes(&mut globals, &mut body, &mut alloc, ComputeNodeContext { id_base: 35, ext: EXT, bool_types,
+            inputs: [ComputeInput::Color(INPUT_COLOR), ComputeInput::Absent] })?;
+        let zero = alloc(); let one = alloc(); let zeros = alloc(); let ones = alloc();
+        inst(&mut globals, 43, &[1, zero, 0]); inst(&mut globals, 43, &[1, one, 1.0f32.to_bits()]);
+        inst(&mut globals, 44, &[4, zeros, zero, zero, zero, zero]); inst(&mut globals, 44, &[4, ones, one, one, one, one]);
+        let nan = alloc(); let finite = alloc(); let clamped = alloc();
+        inst(&mut body, 156, &[bool_types[3], nan, id(output)]); // OpIsNan
+        inst(&mut body, 169, &[4, finite, nan, zeros, id(output)]);
+        inst(&mut body, 12, &[4, clamped, EXT, 43, finite, zeros, ones]); // clamp normalized output
+        let mut words = vec![0x0723_0203, 0x0001_0000, 0, next, 0];
+        inst(&mut words, 17, &[1]); inst(&mut words, 17, &[50]); // Shader + ImageQuery
+        let mut import = vec![EXT]; import.extend(string_words("GLSL.std.450")); inst(&mut words, 11, &import);
+        inst(&mut words, 14, &[0, 1]);
+        let mut entry = vec![5, MAIN]; entry.extend(string_words("gpu_compute")); entry.push(GID);
+        inst(&mut words, 15, &entry); inst(&mut words, 16, &[MAIN, 17, 8, 8, 1]);
+        words.extend(annotations); words.extend(globals);
+        inst(&mut words, 54, &[5, MAIN, 0, 6]); inst(&mut words, 248, &[ENTRY]);
+        inst(&mut words, 61, &[8, GID_VALUE, GID]);
+        inst(&mut words, 79, &[UINT2, COORD, GID_VALUE, GID_VALUE, 0, 1]);
+        inst(&mut words, 61, &[IMAGE, SRC_IMAGE, SRC]); inst(&mut words, 61, &[IMAGE, DST_IMAGE, DST]);
+        inst(&mut words, 104, &[UINT2, SRC_SIZE, SRC_IMAGE]); inst(&mut words, 104, &[UINT2, DST_SIZE, DST_IMAGE]);
+        inst(&mut words, 176, &[BOOL2, SRC_WITHIN, COORD, SRC_SIZE]); inst(&mut words, 176, &[BOOL2, DST_WITHIN, COORD, DST_SIZE]);
+        inst(&mut words, 155, &[BOOL, SRC_ALL, SRC_WITHIN]); inst(&mut words, 155, &[BOOL, DST_ALL, DST_WITHIN]);
+        inst(&mut words, 167, &[BOOL, VALID, SRC_ALL, DST_ALL]); inst(&mut words, 247, &[MERGE, 0]);
+        inst(&mut words, 250, &[VALID, THEN, MERGE]); inst(&mut words, 248, &[THEN]);
+        inst(&mut words, 98, &[4, INPUT_COLOR, SRC_IMAGE, COORD]);
+        words.extend(body); inst(&mut words, 99, &[DST_IMAGE, COORD, clamped]);
+        inst(&mut words, 249, &[MERGE]); inst(&mut words, 248, &[MERGE]);
+        inst(&mut words, 253, &[]); inst(&mut words, 56, &[]);
+        Ok(words)
     }
 
     fn emit_compute_spirv(&self, output: usize, workgroup_size: u32, zip: bool) -> Result<Vec<u32>, GpuError> {
@@ -1358,74 +1543,8 @@ impl Graph {
         inst(&mut globals, 32, &[UINT_PTR, 2, UINT]);
         inst(&mut globals, 43, &[UINT, ZERO, 0]);
 
-        for (index, node) in self.nodes.iter().enumerate() {
-            let ty = node.kind.spirv_type();
-            let value = id(index);
-            match node.op {
-                Op::Constant(components) => {
-                    if node.kind == ValueKind::Scalar { inst(&mut globals, 43, &[1, value, components[0].to_bits()]); }
-                    else {
-                        let mut operands = vec![ty, value];
-                        for component in &components[..node.kind.lanes()] {
-                            let component_id = alloc();
-                            inst(&mut globals, 43, &[1, component_id, component.to_bits()]);
-                            operands.push(component_id);
-                        }
-                        inst(&mut globals, 44, &operands);
-                    }
-                }
-                Op::Input(0) => inst(&mut body, 61, &[ty, value, SOURCE_PTR]),
-                Op::Input(1) if zip => inst(&mut body, 61, &[ty, value, second.expect("second source IDs allocated").4]),
-                Op::Binary(op, a, b) => inst(&mut body, op.opcode(), &[ty, value, id(a), id(b)]),
-                Op::Scale(a, b) => inst(&mut body, if node.kind == ValueKind::Scalar { 133 } else { 142 }, &[ty, value, id(a), id(b)]),
-                Op::Dot(a, b) => inst(&mut body, 148, &[ty, value, id(a), id(b)]),
-                Op::Normalize(a) => inst(&mut body, 12, &[ty, value, EXT, 69, id(a)]),
-                Op::Cross(a, b) => inst(&mut body, 12, &[ty, value, EXT, 68, id(a), id(b)]),
-                Op::Reflect(a, b) => inst(&mut body, 12, &[ty, value, EXT, 71, id(a), id(b)]),
-                Op::Select(comparison, a, b, yes, no) => {
-                    let condition = alloc();
-                    inst(&mut body, comparison.spirv(), &[bool_types[0], condition, id(a), id(b)]);
-                    // SPIR-V 1.0 vector OpSelect requires a per-component bool vector.
-                    let condition = if node.kind.lanes() == 1 { condition } else {
-                        let vector = alloc();
-                        let mut operands = [condition; 6];
-                        operands[0] = bool_types[node.kind.lanes() - 1];
-                        operands[1] = vector;
-                        inst(&mut body, 80, &operands[..2 + node.kind.lanes()]);
-                        vector
-                    };
-                    inst(&mut body, 169, &[ty, value, condition, id(yes), id(no)]);
-                }
-                Op::Clamp(a, b, c) => inst(&mut body, 12, &[ty, value, EXT, 43, id(a), id(b), id(c)]),
-                Op::Mix(a, b, c) => inst(&mut body, 12, &[ty, value, EXT, 46, id(a), id(b), id(c)]),
-                Op::Pow(a, b) => inst(&mut body, 12, &[ty, value, EXT, 26, id(a), id(b)]),
-                Op::MathUnary(function, a) => inst(&mut body, 12, &[ty, value, EXT, function.instruction(), id(a)]),
-                Op::MathBinary(function, a, b) => inst(&mut body, 12, &[ty, value, EXT, function.instruction(), id(a), id(b)]),
-                Op::SmoothStep(a, b, c) => inst(&mut body, 12, &[ty, value, EXT, 49, id(a), id(b), id(c)]),
-                Op::Length(a) => inst(&mut body, 12, &[ty, value, EXT, 66, id(a)]),
-                Op::Distance(a,b) => inst(&mut body, 12, &[ty, value, EXT, 67, id(a), id(b)]),
-                Op::FaceForward(a,b,c) => inst(&mut body, 12, &[ty, value, EXT, 70, id(a), id(b), id(c)]),
-                Op::Fma(a,b,c) => inst(&mut body, 12, &[ty, value, EXT, 50, id(a), id(b), id(c)]),
-                Op::Refract(a, b, c) => inst(&mut body, 12, &[ty, value, EXT, 72, id(a), id(b), id(c)]),
-                Op::Compose2(a, b) => inst(&mut body, 80, &[ty, value, id(a), id(b)]),
-                Op::Compose3(a, b, c) => inst(&mut body, 80, &[ty, value, id(a), id(b), id(c)]),
-                Op::Compose4(a, b) => inst(&mut body, 80, &[ty, value, id(a), id(b)]),
-                Op::Compose4Scalars(a,b,c,d) => inst(&mut body, 80, &[ty, value, id(a), id(b), id(c), id(d)]),
-                Op::Splat(a) => {
-                    let mut operands = [id(a); 6]; operands[0] = ty; operands[1] = value;
-                    inst(&mut body, 80, &operands[..2 + node.kind.lanes()]);
-                }
-                Op::Negate(a) => inst(&mut body, 127, &[ty, value, id(a)]),
-                Op::Swizzle(a, channels) => {
-                    let mut operands = [0u32; 8]; operands[..4].copy_from_slice(&[ty, value, id(a), id(a)]);
-                    for (slot, channel) in channels[..node.kind.lanes()].iter().enumerate() { operands[4 + slot] = u32::from(*channel); }
-                    inst(&mut body, 79, &operands[..4 + node.kind.lanes()]);
-                }
-                Op::Xyz(a) => inst(&mut body, 79, &[ty, value, id(a), id(a), 0, 1, 2]),
-                Op::Extract(a, component) => inst(&mut body, 81, &[ty, value, id(a), u32::from(component)]),
-                _ => return Err(GpuError::InvalidDescriptor("unsupported node in compute element map")),
-            }
-        }
+        self.emit_compute_nodes(&mut globals, &mut body, &mut alloc, ComputeNodeContext { id_base: 41, ext: EXT, bool_types,
+            inputs: [ComputeInput::Buffer(SOURCE_PTR), second.map_or(ComputeInput::Absent, |source| ComputeInput::Buffer(source.4))] })?;
         let mut words = vec![0x0723_0203, 0x0001_0000, 0, next, 0];
         inst(&mut words, 17, &[1]);
         let mut import = vec![EXT];
