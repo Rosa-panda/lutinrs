@@ -542,3 +542,9 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::deinterleave_geometry` — [src/geometry_utils.rs](src/geometry_utils.rs#L240)
 - `lutinrs_three::compute_morphed_attributes` — [src/geometry_utils.rs](src/geometry_utils.rs#L244)
 - `lutinrs_three::to_creased_normals` — [src/geometry_utils.rs](src/geometry_utils.rs#L257)
+
+- `lutinrs_three::TangentSpaceGenerator` — [src/geometry_utils.rs](src/geometry_utils.rs#L301)
+- `lutinrs_three::AngleWeightedTangentSpace` — [src/geometry_utils.rs](src/geometry_utils.rs#L305)
+- `lutinrs_three::compute_tangent_space_with` — [src/geometry_utils.rs](src/geometry_utils.rs#L357)
+- `lutinrs_three::compute_corner_tangents` — [src/geometry_utils.rs](src/geometry_utils.rs#L389)
+- `lutinrs_three::compute_mikk_tspace_tangents` — [src/geometry_utils.rs](src/geometry_utils.rs#L393)

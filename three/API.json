@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 431,
+  "count": 436,
   "examples": [
     {
       "name": "model",
@@ -4354,6 +4354,56 @@
       "category": "geometry",
       "source_path": "src/geometry_utils.rs",
       "source_line": 257,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TangentSpaceGenerator",
+      "rust_path": "lutinrs_three::TangentSpaceGenerator",
+      "category": "geometry",
+      "source_path": "src/geometry_utils.rs",
+      "source_line": 301,
+      "declared_as": "trait",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "AngleWeightedTangentSpace",
+      "rust_path": "lutinrs_three::AngleWeightedTangentSpace",
+      "category": "geometry",
+      "source_path": "src/geometry_utils.rs",
+      "source_line": 305,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "compute_tangent_space_with",
+      "rust_path": "lutinrs_three::compute_tangent_space_with",
+      "category": "geometry",
+      "source_path": "src/geometry_utils.rs",
+      "source_line": 357,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "compute_corner_tangents",
+      "rust_path": "lutinrs_three::compute_corner_tangents",
+      "category": "geometry",
+      "source_path": "src/geometry_utils.rs",
+      "source_line": 389,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "compute_mikk_tspace_tangents",
+      "rust_path": "lutinrs_three::compute_mikk_tspace_tangents",
+      "category": "geometry",
+      "source_path": "src/geometry_utils.rs",
+      "source_line": 393,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"

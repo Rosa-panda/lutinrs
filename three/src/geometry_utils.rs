@@ -293,3 +293,101 @@ pub fn to_creased_normals(g:&BufferGeometryData,crease_angle:f64,tolerance:f64)-
     }
     out.set_attribute("normal",BufferAttribute::new(normals,3,false)?)?;out.validate()?;Ok(out)
 }
+
+/// Explicit caller-supplied tangent solver boundary. Inputs are packed
+/// nonindexed triangles in the authored coordinate system. A solver returns
+/// one tangent xyz and ±1 handedness per corner. The native angle-weighted
+/// solver below is not a claim of exact MikkTSpace equivalence.
+pub trait TangentSpaceGenerator{
+    fn generate(&self,positions:&[[f32;3]],normals:&[[f32;3]],uvs:&[[f32;2]])->Result<Vec<[f32;4]>,AttributeError>;
+}
+#[derive(Clone,Copy,Debug,Default)]
+pub struct AngleWeightedTangentSpace;
+fn dot3(a:[f64;3],b:[f64;3])->f64{a[0]*b[0]+a[1]*b[1]+a[2]*b[2]}
+fn cross3(a:[f64;3],b:[f64;3])->[f64;3]{[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]}
+fn sub3(a:[f64;3],b:[f64;3])->[f64;3]{std::array::from_fn(|i|a[i]-b[i])}
+fn plane3(a:[f64;3],n:[f64;3])->[f64;3]{let d=dot3(a,n);std::array::from_fn(|i|a[i]-d*n[i])}
+impl TangentSpaceGenerator for AngleWeightedTangentSpace{
+    fn generate(&self,positions:&[[f32;3]],normals:&[[f32;3]],uvs:&[[f32;2]])->Result<Vec<[f32;4]>,AttributeError>{
+        let count=positions.len();
+        if count==0||count%3!=0||count>1_000_000||normals.len()!=count||uvs.len()!=count{return Err(AttributeError::InvalidLayout);}
+        if positions.iter().flatten().chain(normals.iter().flatten()).chain(uvs.iter().flatten()).any(|x|!x.is_finite()){return Err(AttributeError::InvalidValue);}
+        let mut groups=HashMap::<[u32;9],usize>::new();
+        let mut sums=Vec::<([f64;3],[f64;3])>::new();let mut ids=Vec::with_capacity(count);let mut unit_normals=Vec::with_capacity(count);
+        for i in (0..count).step_by(3){
+            let p=std::array::from_fn::<_,3,_>(|k|positions[i+k].map(f64::from));
+            let uv=std::array::from_fn::<_,3,_>(|k|uvs[i+k].map(f64::from));
+            let a=sub3(p[1],p[0]);let b=sub3(p[2],p[0]);
+            let du=[uv[1][0]-uv[0][0],uv[1][1]-uv[0][1]];let dv=[uv[2][0]-uv[0][0],uv[2][1]-uv[0][1]];
+            let determinant=du[0]*dv[1]-du[1]*dv[0];let det_scale=(du[0]*dv[1]).abs()+(du[1]*dv[0]).abs();
+            if det_scale==0.0||determinant.abs()<=det_scale*1e-12||norm(cross3(a,b)).is_err(){return Err(AttributeError::InvalidValue);}
+            let sign=determinant.signum();
+            let tangent=norm(std::array::from_fn(|k|sign*(a[k]*dv[1]-b[k]*du[1])))?;
+            let bitangent=norm(std::array::from_fn(|k|sign*(b[k]*du[0]-a[k]*dv[0])))?;
+            for j in 0..3{
+                let index=i+j;let n=norm(normals[index].map(f64::from))?;
+                let t=norm(plane3(tangent,n))?;let b=norm(plane3(bitangent,n))?;
+                let e1=norm(sub3(p[(j+1)%3],p[j]))?;let e2=norm(sub3(p[(j+2)%3],p[j]))?;
+                let angle=dot3(e1,e2).clamp(-1.0,1.0).acos();
+                // Retain actual UV/normal seams and split mirrored orientations.
+                // This key is deliberately independent of source index identity.
+                let mut key=[0u32;9];let mut k=0usize;
+                for &v in positions[index].iter().chain(normals[index].iter()).chain(uvs[index].iter()){
+                    key[k]=if v==0.0{0}else{v.to_bits()};k+=1;
+                }
+                key[8]=if sign<0.0{1}else{0};
+                let id=if let Some(&id)=groups.get(&key){id}else{let id=sums.len();groups.insert(key,id);sums.push(([0.0;3],[0.0;3]));id};
+                let (sum_t,sum_b)=&mut sums[id];for k in 0..3{sum_t[k]+=t[k]*angle;sum_b[k]+=b[k]*angle;}
+                ids.push(id);unit_normals.push(n);
+            }
+        }
+        let mut output=Vec::with_capacity(count);
+        for (i,&id) in ids.iter().enumerate(){
+            let n=unit_normals[i];let (sum_t,sum_b)=sums[id];let t=norm(plane3(sum_t,n))?;
+            let handedness=dot3(cross3(n,t),sum_b);
+            if !handedness.is_finite()||handedness==0.0{return Err(AttributeError::InvalidValue);}
+            output.push([t[0]as f32,t[1]as f32,t[2]as f32,handedness.signum()as f32]);
+        }
+        Ok(output)
+    }
+}
+/// Apply a checked caller tangent solver in nonindexed corner order,
+/// preserving geometry groups and authored normal scalar precision. No
+/// built-in external solver is loaded. The caller selects the sign convention.
+pub fn compute_tangent_space_with(g:&BufferGeometryData,solver:&impl TangentSpaceGenerator,negate_sign:bool)->Result<BufferGeometryData,AttributeError>{
+    g.validate()?;let count=full_range(g)?;
+    if count==0||count%3!=0||count>1_000_000||["position","normal","uv","tangent"].iter().any(|k|g.morph_attributes.contains_key(*k)){return Err(AttributeError::UnsupportedLegacy);}
+    let mut out=g.to_non_indexed()?;
+    let p=out.get_attribute("position").ok_or(AttributeError::MissingPosition)?;
+    let n=out.get_attribute("normal").ok_or(AttributeError::InvalidLayout)?;
+    let uv=out.get_attribute("uv").ok_or(AttributeError::InvalidLayout)?;
+    if p.item_size()!=3||n.item_size()!=3||uv.item_size()!=2{return Err(AttributeError::InvalidLayout);}
+    fn tuples<const N:usize>(a:&AttributeData)->Result<Vec<[f32;N]>,AttributeError>{
+        let mut out=Vec::with_capacity(a.count());for i in 0..a.count(){let mut v=[0.0;N];
+            for (j,x) in v.iter_mut().enumerate(){*x=a.get_component(i,j)? as f32;if !x.is_finite(){return Err(AttributeError::InvalidValue);}}
+            out.push(v);
+        }Ok(out)
+    }
+    let positions=tuples::<3>(p)?;let normals=tuples::<3>(n)?;let uvs=tuples::<2>(uv)?;
+    let mut tangents=solver.generate(&positions,&normals,&uvs)?;
+    if tangents.len()!=count{return Err(AttributeError::CountMismatch);}
+    for (i,t) in tangents.iter_mut().enumerate(){
+        if t.iter().any(|x|!x.is_finite())||t[3].abs()!=1.0{return Err(AttributeError::InvalidValue);}
+        let xyz=[t[0]as f64,t[1]as f64,t[2]as f64];let normal=norm(normals[i].map(f64::from))?;
+        if (dot3(xyz,xyz)-1.0).abs()>1e-3||dot3(xyz,normal).abs()>1e-3{return Err(AttributeError::InvalidValue);}
+        if negate_sign{t[3]= -t[3];}
+    }
+    let tangent=match n{
+        AttributeData::I8(a) if a.normalized()=>AttributeData::I8(BufferAttribute::new(tangents.iter().flatten().map(|&x|(x.clamp(-1.0,1.0)*127.0).round()as i8).collect(),4,true)?),
+        AttributeData::I16(a) if a.normalized()=>AttributeData::I16(BufferAttribute::new(tangents.iter().flatten().map(|&x|(x.clamp(-1.0,1.0)*32767.0).round()as i16).collect(),4,true)?),
+        _=>AttributeData::F32(BufferAttribute::new(tangents.into_iter().flatten().collect(),4,false)?),
+    };
+    out.set_attribute("tangent",tangent)?;out.validate()?;Ok(out)
+}
+/// Native angle-weighted corner tangent solver. The output uses the standard
+/// reconstructed bitangent sign cross(normal,tangent)*w; no implicit flip.
+pub fn compute_corner_tangents(g:&BufferGeometryData)->Result<BufferGeometryData,AttributeError>{compute_tangent_space_with(g,&AngleWeightedTangentSpace,false)}
+/// Adapter for a caller's actual MikkTSpace implementation. This function's
+/// signature does not certify any supplied solver as MikkTSpace, and the
+/// native built-in angle-weighted solver remains a distinct algorithm.
+pub fn compute_mikk_tspace_tangents(g:&BufferGeometryData,mikk:&impl TangentSpaceGenerator,negate_sign:bool)->Result<BufferGeometryData,AttributeError>{compute_tangent_space_with(g,mikk,negate_sign)}
