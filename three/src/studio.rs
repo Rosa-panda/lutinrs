@@ -197,6 +197,7 @@ enum StudioModel { Pbr, Basic, Shadow, Lambert, Phong { specular:Color, shinines
 #[derive(Clone)]
 struct Triangle {
     vertices: [Vertex; 3],
+    has_uv_maps:bool,
     emissive: Color,
     roughness: f32,
     metalness: f32,
@@ -234,6 +235,16 @@ struct Triangle {
     cast_shadow:bool,
     receive_shadow:bool,
 }
+impl Triangle{
+    fn uv_textures(&self)->impl Iterator<Item=&crate::Texture>+'_ {
+        [self.map.as_deref(),self.alpha_map.as_deref(),self.roughness_map.as_deref(),self.metalness_map.as_deref(),
+         self.normal_map.as_deref(),self.ao_map.as_deref(),self.emissive_map.as_deref(),self.bump_map.as_deref(),
+         self.light_map.as_deref(),self.clearcoat_map.as_deref(),self.clearcoat_roughness_map.as_deref(),self.clearcoat_normal_map.as_deref(),
+         self.specular_intensity_map.as_deref(),self.specular_color_map.as_deref(),self.sheen_color_map.as_deref(),self.sheen_roughness_map.as_deref(),
+         self.anisotropy_map.as_deref(),self.diffuse_roughness_map.as_deref(),self.iridescence_map.as_deref(),self.iridescence_thickness_map.as_deref()]
+            .into_iter().flatten()
+    }
+}
 const MAX_TRIANGLES: usize = 1_000_000;
 const MAX_PIXELS: usize = 4_194_304;
 const MAX_SAMPLES: u64 = 200_000_000;
@@ -261,6 +272,7 @@ fn collect_mesh_channels(
     let def=crate::PhysicalParameters::default();let mut remaining=mat.physical;remaining.ior=def.ior;remaining.specular_intensity=def.specular_intensity;remaining.specular_color=def.specular_color;remaining.sheen=def.sheen;remaining.sheen_color=def.sheen_color;remaining.sheen_roughness=def.sheen_roughness;remaining.anisotropy=def.anisotropy;remaining.anisotropy_rotation=def.anisotropy_rotation;remaining.iridescence=def.iridescence;remaining.iridescence_ior=def.iridescence_ior;remaining.iridescence_thickness_range=def.iridescence_thickness_range;remaining.diffuse_roughness=def.diffuse_roughness;remaining.retroreflectivity=def.retroreflectivity;
     if unsupported.has_any()||remaining!=def||mat.options.wireframe||mat.options.alpha_hash||mat.options.stencil_write||!mat.options.clipping_planes.is_empty()||mat.options.blending!=crate::Blending::Normal||!mat.options.depth_test||!mat.options.depth_write||!mat.options.color_write||mat.options.depth_func!=crate::DepthFunction::LessEqual||mat.options.polygon_offset||mat.options.premultiplied_alpha{return Err(StudioError::UnsupportedMaterial);}
     if !matches!(&mat.model,crate::MaterialModel::Standard|crate::MaterialModel::Physical)&&(mat.physical.diffuse_roughness>0.0||mat.physical.retroreflectivity>0.0||mat.maps.diffuse_roughness_map.is_some()||mat.maps.env_map.is_some()){return Err(StudioError::UnsupportedMaterial);}
+    let has_uv_maps=mat.maps.standard_channels().next().is_some();
     if mat.maps.standard_channels().any(|channel|uv.get(channel as usize).and_then(|v|*v).is_none_or(|v|v.is_empty())){return Err(StudioError::UnsupportedFeature("material missing UV channel"));}
     if !(0.0..=1.0).contains(&mat.options.alpha_test){return Err(StudioError::InvalidScene);}
     let model=match &mat.model{
@@ -402,6 +414,7 @@ fn collect_mesh_channels(
         }
         triangles.push(Triangle {
             vertices: v,
+            has_uv_maps,
             emissive,
             roughness: mat.roughness,
             metalness: mat.metalness,
@@ -1392,8 +1405,35 @@ fn environment_lobe(texture:&crate::Texture,rotation:crate::Quaternion,direction
 }
 #[derive(Clone,Copy)]
 struct ShadingMaps{normal:Vector3,geometric_normal:Vector3,light_map:[f32;3],roughness:f32,metalness:f32,diffuse_roughness:f32,retroreflectivity:f32,emissive:Color,ao:f32,coat_normal:Vector3,clearcoat:f32,clearcoat_roughness:f32,dielectric_f0:[f32;3],specular_intensity:f32,sheen_color:[f32;3],sheen_roughness:f32,anisotropy:Option<(Vector3,Vector3,f32)>,film_amount:f32,film_ior:f32,film_thickness:f32}
-fn shading_maps(tri:&Triangle,uv:[crate::Vector2;4],geometric_normal:Vector3,authored_tangent:Option<crate::Vector4>,face_sign:f32)->Result<ShadingMaps,StudioError>{
-    let sample=|m:&crate::Texture|m.sample(uv[m.channel as usize],m.mag_filter).map_err(|_|StudioError::UnsupportedMaterial);
+type UvGradients=[[crate::Vector2;2];4];
+/// Quotient derivative of perspective-correct interpolation. In a fitted
+/// orthographic view the denominator is constant one. For a clipped
+/// projected triangle use its interpolated corners and actual reciprocal W.
+struct UvPlane{numerator:UvGradients,denominator:[f32;2]}
+impl UvPlane{
+    fn new(p:[Vector3;3],area:f32,vertices:[Vertex;3],invw:[f32;3],perspective:bool)->Self{
+        let inverse=1.0/area;
+        let gradients:[[f32;3];2]=std::array::from_fn(|axis|{
+            std::array::from_fn(|i|{
+                let a=p[(i+1)%3];let b=p[(i+2)%3];
+                let d=if axis==0{a.y-b.y}else{b.x-a.x};
+                d*inverse*invw[i]
+            })
+        });
+        let numerator=std::array::from_fn(|channel|std::array::from_fn(|axis|{
+            vertices[0].uv[channel]*gradients[axis][0]+vertices[1].uv[channel]*gradients[axis][1]+vertices[2].uv[channel]*gradients[axis][2]
+        }));
+        let denominator=if perspective{gradients.map(|v|v[0]+v[1]+v[2])}else{[0.0;2]};
+        Self{numerator,denominator}
+    }
+    fn at(&self,uv:[crate::Vector2;4],sum:f32)->UvGradients{
+        std::array::from_fn(|channel|std::array::from_fn(|axis|{
+            (self.numerator[channel][axis]-uv[channel]*self.denominator[axis])*(1.0/sum)
+        }))
+    }
+}
+fn shading_maps(tri:&Triangle,uv:[crate::Vector2;4],geometric_normal:Vector3,authored_tangent:Option<crate::Vector4>,face_sign:f32,gradients:Option<&UvGradients>,prepared:&PreparedEnvironment)->Result<ShadingMaps,StudioError>{
+    let sample=|m:&crate::Texture|prepared.sample_uv(m,uv[m.channel as usize],gradients.map(|g|g[m.channel as usize]));
     let roughness=tri.roughness*if let Some(m)=&tri.roughness_map{sample(m)?[1].clamp(0.0,1.0)}else{1.0};
     let metalness=tri.metalness*if let Some(m)=&tri.metalness_map{sample(m)?[2].clamp(0.0,1.0)}else{1.0};
     let diffuse_roughness=(tri.physical.diffuse_roughness*if let Some(m)=&tri.diffuse_roughness_map{sample(m)?[0]}else{1.0}).clamp(0.0,1.0);
@@ -1428,7 +1468,7 @@ fn shading_maps(tri:&Triangle,uv:[crate::Vector2;4],geometric_normal:Vector3,aut
         let channel=map.channel as usize;let coord=uv[channel];
         let size=map.source.get_size().map_err(|_|StudioError::UnsupportedMaterial)?;
         let du=1.0/size[0]as f32;let dv=1.0/size[1]as f32;
-        let height=|p:crate::Vector2|map.sample(p,map.mag_filter).map(|c|c[0]).map_err(|_|StudioError::UnsupportedMaterial);
+        let height=|p:crate::Vector2|prepared.sample_uv(map,p,gradients.map(|g|g[channel])).map(|c|c[0]);
         let h_u=(height(crate::Vector2::new(coord.x+du,coord.y))?-height(crate::Vector2::new(coord.x-du,coord.y))?)/(2.0*du);
         let h_v=(height(crate::Vector2::new(coord.x,coord.y+dv))?-height(crate::Vector2::new(coord.x,coord.y-dv))?)/(2.0*dv);
         let raw=tri.tangent_basis[channel].ok_or(StudioError::InvalidScene)?;
@@ -1901,19 +1941,34 @@ fn render_studio_internal(
     let pixels = checked_pixels(width, height)?;
     let (triangles,extras) = collect_scene(scene,crate::Layers::default(),None)?;
     let lights = collect_lights(scene,crate::Layers::default(),None)?;
-    let prepared=PreparedEnvironment::new(scene,&triangles,display)?;
+    let prepared=PreparedEnvironment::new(scene,&triangles,&extras,display)?;
     rasterize_with_settings(&triangles,&extras,&lights,view,width,height,pixels,settings,SceneStyle::from_scene(scene,display,limits,&prepared)?)
 }
 /// Per-render immutable environment diffuse cache; key identifies the live
 /// Texture object only during this render. No addresses are dereferenced,
 /// persisted or used as external identifiers. Shared material textures
 /// project once even across a four-view contact sheet.
-struct PreparedEnvironment{probes:std::collections::BTreeMap<usize,crate::SphericalHarmonics3>}
+struct PreparedEnvironment{
+    probes:std::collections::BTreeMap<usize,crate::SphericalHarmonics3>,
+    mips:std::collections::BTreeMap<usize,std::sync::OnceLock<Result<crate::TextureMipChain,StudioError>>>,
+    mip_budget:std::sync::atomic::AtomicUsize,
+    legacy:bool,
+}
 impl PreparedEnvironment{
     fn key(texture:&crate::Texture)->usize{std::ptr::from_ref(texture)as usize}
-    fn new(scene:&Scene,triangles:&[Triangle],display:StudioDisplaySettings)->Result<Self,StudioError>{
-        let mut out=Self{probes:std::collections::BTreeMap::new()};
-        if display.tone_mapping.mode==crate::ToneMapping::LegacyStudio{return Ok(out);}
+    fn new(scene:&Scene,triangles:&[Triangle],extras:&StudioExtras,display:StudioDisplaySettings)->Result<Self,StudioError>{
+        let legacy=display.tone_mapping.mode==crate::ToneMapping::LegacyStudio;
+        let mut out=Self{probes:std::collections::BTreeMap::new(),mips:std::collections::BTreeMap::new(),mip_budget:std::sync::atomic::AtomicUsize::new(0),legacy};
+        if legacy{return Ok(out);}
+        for texture in triangles.iter().filter(|t|t.has_uv_maps).flat_map(|t|t.uv_textures()).chain(
+            extras.sprites.iter().flat_map(|(s,_)|[s.material.maps.map.as_deref(),s.material.maps.alpha_map.as_deref()].into_iter().flatten())){
+            if texture.min_filter.is_mipmapped()&&texture.generate_mipmaps{
+                let key=Self::key(texture);if !out.mips.contains_key(&key){
+                    if out.mips.len()>=1024{return Err(StudioError::TooLarge);}
+                    out.mips.insert(key,std::sync::OnceLock::new());
+                }
+            }
+        }
         let mut total=0usize;
         for texture in scene.environment.as_deref().into_iter().chain(triangles.iter().filter_map(|t|t.env_map.as_deref())){
             let key=Self::key(texture);if out.probes.contains_key(&key){continue;}
@@ -1940,6 +1995,38 @@ impl PreparedEnvironment{
             out.probes.insert(key,sh);
         }
         Ok(out)
+    }
+    fn sample_uv(&self,texture:&crate::Texture,uv:crate::Vector2,gradient:Option<[crate::Vector2;2]>)->Result<[f32;4],StudioError>{
+        let sample_error=|e:crate::TextureError|match e{
+            crate::TextureError::TooLarge=>StudioError::TooLarge,
+            crate::TextureError::UnsupportedFeature(reason)=>StudioError::UnsupportedFeature(reason),
+            _=>StudioError::UnsupportedMaterial,
+        };
+        let Some([dx,dy])=gradient else{return texture.sample(uv,texture.mag_filter).map_err(sample_error);};
+        if self.legacy{return texture.sample(uv,texture.mag_filter).map_err(sample_error);}
+        let lod=texture.lod_from_gradients(dx,dy).map_err(sample_error)?;
+        let filter=if lod<=0.0{
+            if texture.mag_filter.is_mipmapped(){return Err(StudioError::InvalidScene);}
+            texture.mag_filter
+        }else{texture.min_filter};
+        if !filter.is_mipmapped(){return texture.sample(uv,filter).map_err(sample_error);}
+        let Some(entry)=self.mips.get(&Self::key(texture))else{
+            return Err(StudioError::UnsupportedFeature("UV minification requires authored or generated mip levels"));
+        };
+        // The chain allocates linear RGBA data; reserve a conservative
+        // bound (including base level and the extreme 1D mip tail) before
+        // any allocation. Shared views never generate the same map twice.
+        let chain=entry.get_or_init(||{
+            let crate::SourceData::Image(img)=&texture.source.data else{return Err(StudioError::UnsupportedMaterial);};
+            let reserve=(img.width as usize).checked_mul(img.height as usize).and_then(|n|n.checked_mul(2)).ok_or(StudioError::TooLarge)?;
+            use std::sync::atomic::Ordering;
+            self.mip_budget.fetch_update(Ordering::Relaxed,Ordering::Relaxed,|used|used.checked_add(reserve).filter(|&v|v<=16_777_216))
+                .map_err(|_|StudioError::TooLarge)?;
+            let result=texture.generate_mip_chain().map_err(sample_error);
+            if result.is_err(){self.mip_budget.fetch_sub(reserve,Ordering::Relaxed);}
+            result
+        }).as_ref().map_err(|&e|e)?;
+        chain.sample(uv,lod,filter).map_err(sample_error)
     }
     fn diffuse(&self,texture:&crate::Texture,rotation:crate::Quaternion,normal:Vector3)->Result<Option<[f32;3]>,StudioError>{
         let Some(sh)=self.probes.get(&Self::key(texture))else{return Ok(None);};
@@ -2216,6 +2303,9 @@ fn rasterize(
             if prepass{raster_charge(&mut visibility_samples,area_samples,limits.max_visibility_samples,StudioBudgetKind::VisibilitySamples)?;}
             else{raster_charge(&mut samples,area_samples,limits.max_raster_samples,StudioBudgetKind::RasterSamples)?;}
             let inv = 1.0 / area;
+            let gradients=if tri.has_uv_maps&&!style.prepared_environment.legacy{
+                Some(UvPlane::new(p,area,tri.vertices,[1.0;3],false).numerator)
+            }else{None};
             for y in min_y..max_y {
                 for x in min_x..max_x {
                     let xx = x as f32 + 0.5;
@@ -2251,8 +2341,8 @@ fn rasterize(
                         (v0.normal * a + v1.normal * b + v2.normal * c).normalized() * sign;
                     let point = v0.position * a + v1.position * b + v2.position * c;
                     let uv=std::array::from_fn(|n|v0.uv[n]*a+v1.uv[n]*b+v2.uv[n]*c);
-                    let tex=if let Some(map)=&tri.map{map.sample(uv[map.channel as usize],map.mag_filter).map_err(|_|StudioError::UnsupportedMaterial)?}else{[1.0;4]};
-                    let alpha_tex=if let Some(map)=&tri.alpha_map{map.sample(uv[map.channel as usize],map.mag_filter).map_err(|_|StudioError::UnsupportedMaterial)?[1]}else{1.0};
+                    let tex=if let Some(map)=&tri.map{style.prepared_environment.sample_uv(map,uv[map.channel as usize],gradients.as_ref().map(|g|g[map.channel as usize]))?}else{[1.0;4]};
+                    let alpha_tex=if let Some(map)=&tri.alpha_map{style.prepared_environment.sample_uv(map,uv[map.channel as usize],gradients.as_ref().map(|g|g[map.channel as usize]))?[1]}else{1.0};
                     let mut alpha=(tri.opacity*tex[3]*alpha_tex*(v0.alpha*a+v1.alpha*b+v2.alpha*c)).clamp(0.0,1.0);
                     if matches!(tri.model,StudioModel::Shadow){alpha*=shadow_receiver_alpha(point,normal,tri.receive_shadow,lights,shadow)?;}
                     if alpha<tri.alpha_test||(transparent&&alpha==0.0){continue;}
@@ -2263,7 +2353,7 @@ fn rasterize(
                         (v0.color.g*a+v1.color.g*b+v2.color.g*c)*tex[1],
                         (v0.color.b*a+v1.color.b*b+v2.color.b*c)*tex[2],
                     ];
-                    let tangent=v0.tangent.zip(v1.tangent).zip(v2.tangent).map(|((x,y),z)|x*a+y*b+z*c);let maps=shading_maps(tri,uv,normal,tangent,if area>0.0{-1.0}else{1.0})?;let normal=maps.normal;
+                    let tangent=v0.tangent.zip(v1.tangent).zip(v2.tangent).map(|((x,y),z)|x*a+y*b+z*c);let maps=shading_maps(tri,uv,normal,tangent,if area>0.0{-1.0}else{1.0},gradients.as_ref(),style.prepared_environment)?;let normal=maps.normal;
                     let light_values=||{let mut l=surface_lighting(normal,camera,point,light,fill,tri,maps,lights,shadow,style.ambient_occlusion,style.environment,style.display,style.prepared_environment)?;let scale=if tri.env_map.is_some(){1.0}else{style.environment_intensity};for v in l.environment.diffuse.iter_mut().chain(l.environment.reflected.iter_mut()){*v*=scale*maps.ao;}for(i,v)in maps.light_map.into_iter().enumerate(){l.environment.diffuse[i]+=v*maps.ao;}Ok::<_,StudioError>(l)};
                     // Keep scene-linear radiance until the full RGB display stage.
                     let color=match tri.model{
@@ -2365,7 +2455,7 @@ fn render_four_views_internal(scene:&Scene,width:u32,height:u32,settings:StudioS
     let shared = &triangles;
     let shared_lights = &lights;
     let shared_extras=&extras;
-    let prepared=PreparedEnvironment::new(scene,&triangles,display)?;
+    let prepared=PreparedEnvironment::new(scene,&triangles,&extras,display)?;
     let style=SceneStyle::from_scene(scene,display,limits,&prepared)?;
     let view_pixels = checked_pixels(width, height)?;
     let images = std::thread::scope(|scope| {
@@ -2550,7 +2640,7 @@ fn render_camera_internal(scene:&Scene,camera:&crate::CameraNode,width:u32,heigh
         mat.model=crate::MaterialModel::Basic;mat.double_sided=true;
         collect_mesh(&g,&mat,Affine::IDENTITY,&mut triangles,sprite.cast_shadow,sprite.receive_shadow)?;
     }
-    let prepared=PreparedEnvironment::new(scene,&triangles,display)?;
+    let prepared=PreparedEnvironment::new(scene,&triangles,&extras,display)?;
     let style=SceneStyle::from_scene(scene,display,limits,&prepared)?;
     let near_gl=camera.camera().clip_space==crate::ClipSpace::OpenGl;
     let reverse=camera.camera().reversed_depth;
@@ -2650,6 +2740,9 @@ fn render_camera_internal(scene:&Scene,camera:&crate::CameraNode,width:u32,heigh
                 });
                 let area=edge(p[0],p[1],p[2].x,p[2].y);
                 if !area.is_finite()||area.abs()<1e-10||(!tri.double_sided&&((area>0.0)!=tri.back_side)){continue;}
+                let uv_plane=if tri.has_uv_maps&&!style.prepared_environment.legacy{
+                    Some(UvPlane::new(p,area,corners.map(|c|c.vertex),invw,true))
+                }else{None};
                 let minx=p.iter().map(|p|p.x).fold(f32::INFINITY,f32::min).floor().clamp(0.0,width as f32)as u32;
                 let maxx=p.iter().map(|p|p.x).fold(f32::NEG_INFINITY,f32::max).ceil().clamp(0.0,width as f32)as u32;
                 let miny=p.iter().map(|p|p.y).fold(f32::INFINITY,f32::min).floor().clamp(0.0,height as f32)as u32;
@@ -2675,14 +2768,15 @@ fn render_camera_internal(scene:&Scene,camera:&crate::CameraNode,width:u32,heigh
                     let normal=(a0.normal*a+b0.normal*b+c0.normal*c).normalized()*if area>0.0{-1.0}else{1.0};
                     let viewer=if perspective{(eye-point).normalized()}else{back};
                     let uv=std::array::from_fn(|n|a0.uv[n]*a+b0.uv[n]*b+c0.uv[n]*c);
-                    let tex=if let Some(map)=&tri.map{map.sample(uv[map.channel as usize],map.mag_filter).map_err(|_|StudioError::UnsupportedMaterial)?}else{[1.0;4]};
-                    let alpha_tex=if let Some(map)=&tri.alpha_map{map.sample(uv[map.channel as usize],map.mag_filter).map_err(|_|StudioError::UnsupportedMaterial)?[1]}else{1.0};
+                    let gradients=uv_plane.as_ref().map(|plane|plane.at(uv,sum));
+                    let tex=if let Some(map)=&tri.map{style.prepared_environment.sample_uv(map,uv[map.channel as usize],gradients.as_ref().map(|g|g[map.channel as usize]))?}else{[1.0;4]};
+                    let alpha_tex=if let Some(map)=&tri.alpha_map{style.prepared_environment.sample_uv(map,uv[map.channel as usize],gradients.as_ref().map(|g|g[map.channel as usize]))?[1]}else{1.0};
                     let mut alpha=(tri.opacity*tex[3]*alpha_tex*(a0.alpha*a+b0.alpha*b+c0.alpha*c)).clamp(0.0,1.0);
                     if matches!(tri.model,StudioModel::Shadow){alpha*=shadow_receiver_alpha(point,normal,tri.receive_shadow,&lights,shadow)?;}
                     if alpha<tri.alpha_test||(transparent&&alpha==0.0){continue;}
                     if prepass{depths[pixel]=z;winner[pixel]=token;continue;}
                     let base=[(a0.color.r*a+b0.color.r*b+c0.color.r*c)*tex[0],(a0.color.g*a+b0.color.g*b+c0.color.g*c)*tex[1],(a0.color.b*a+b0.color.b*b+c0.color.b*c)*tex[2]];
-                    let tangent=a0.tangent.zip(b0.tangent).zip(c0.tangent).map(|((x,y),z)|x*a+y*b+z*c);let maps=shading_maps(tri,uv,normal,tangent,if area>0.0{-1.0}else{1.0})?;let normal=maps.normal;
+                    let tangent=a0.tangent.zip(b0.tangent).zip(c0.tangent).map(|((x,y),z)|x*a+y*b+z*c);let maps=shading_maps(tri,uv,normal,tangent,if area>0.0{-1.0}else{1.0},gradients.as_ref(),style.prepared_environment)?;let normal=maps.normal;
                     let lit=||{let mut l=surface_lighting(normal,viewer,point,key,fill,tri,maps,&lights,shadow,style.ambient_occlusion,style.environment,style.display,style.prepared_environment)?;let scale=if tri.env_map.is_some(){1.0}else{style.environment_intensity};for v in l.environment.diffuse.iter_mut().chain(l.environment.reflected.iter_mut()){*v*=scale*maps.ao;}for(i,v)in maps.light_map.into_iter().enumerate(){l.environment.diffuse[i]+=v*maps.ao;}Ok::<_,StudioError>(l)};
                     // Keep scene-linear radiance until the full RGB display stage.
                     let mut color=match tri.model{
