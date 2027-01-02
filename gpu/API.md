@@ -602,3 +602,5 @@ Retained `NativeColorFilter` (`create_color_filter`) + `filter_color_mip` allows
 `ColorMatrixKernel`/`create_color_matrix_filter` extends the retained ordinary native filter to nonseparable odd 1..7 by 1..7 row-major bounded finite color convolutions (up to 49 taps). Uses the same clamp-edge view/target path for regular or shaped images; caller controls normalization. No unrestricted shader code. Local native validation pending.
 
 `create_color_resampler` returns a retained native color pipeline with separately specified bounded source/target extents, reused through `filter_color_mip` for ordinary/shaped resources. Nearest, bilinear, and separable 4×4 Catmull-Rom use pixel-center coordinates and clamped integer texel reads; bicubic overshoot follows ordinary destination conversion. No host image transfer. Local native validation pending.
+
+Local consumer: `cargo run -p lutinrs-gpu --example mip_chain -- --filter` exercises native 3x3 impulse box convolution and retained nearest/linear/Catmull-Rom resampling from 3x3 to 6x6, validating generated ordinary color pixels. Not run in this cloud stage.
