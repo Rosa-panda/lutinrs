@@ -71,23 +71,29 @@ impl Binary {
 // GLSL.std.450 instruction IDs, paired with Metal standard-library names.
 // https://registry.khronos.org/SPIR-V/specs/unified1/GLSL.std.450.html
 #[derive(Clone, Copy)]
-enum MathUnary { Abs, Sign, Floor, Ceil, Fract, Sin, Cos, Exp2, Log2, Sqrt, Rsqrt }
+enum MathUnary { Abs, Sign, Floor, Ceil, Fract, Trunc, RoundEven, Sin, Cos, Tan, Asin, Acos, Atan, Sinh, Cosh, Tanh, Exp, Log, Exp2, Log2, Sqrt, Rsqrt }
 impl MathUnary {
     fn instruction(self) -> u32 { match self {
         Self::Abs => 4, Self::Sign => 6, Self::Floor => 8, Self::Ceil => 9, Self::Fract => 10,
-        Self::Sin => 13, Self::Cos => 14, Self::Exp2 => 29, Self::Log2 => 30, Self::Sqrt => 31, Self::Rsqrt => 32,
+        Self::Trunc => 3, Self::RoundEven => 2,
+        Self::Sin => 13, Self::Cos => 14, Self::Tan => 15, Self::Asin => 16, Self::Acos => 17, Self::Atan => 18,
+        Self::Sinh => 19, Self::Cosh => 20, Self::Tanh => 21, Self::Exp => 27, Self::Log => 28,
+        Self::Exp2 => 29, Self::Log2 => 30, Self::Sqrt => 31, Self::Rsqrt => 32,
     } }
     fn metal(self) -> &'static str { match self {
         Self::Abs => "fabs", Self::Sign => "sign", Self::Floor => "floor", Self::Ceil => "ceil", Self::Fract => "fract",
-        Self::Sin => "sin", Self::Cos => "cos", Self::Exp2 => "exp2", Self::Log2 => "log2", Self::Sqrt => "sqrt", Self::Rsqrt => "rsqrt",
+        Self::Trunc => "trunc", Self::RoundEven => "rint",
+        Self::Sin => "sin", Self::Cos => "cos", Self::Tan => "tan", Self::Asin => "asin", Self::Acos => "acos", Self::Atan => "atan",
+        Self::Sinh => "sinh", Self::Cosh => "cosh", Self::Tanh => "tanh", Self::Exp => "exp", Self::Log => "log",
+        Self::Exp2 => "exp2", Self::Log2 => "log2", Self::Sqrt => "sqrt", Self::Rsqrt => "rsqrt",
     } }
 }
 
 #[derive(Clone, Copy)]
-enum MathBinary { Min, Max, Step }
+enum MathBinary { Min, Max, Step, Atan2 }
 impl MathBinary {
-    fn instruction(self) -> u32 { match self { Self::Min => 37, Self::Max => 40, Self::Step => 48 } }
-    fn metal(self) -> &'static str { match self { Self::Min => "min", Self::Max => "max", Self::Step => "step" } }
+    fn instruction(self) -> u32 { match self { Self::Min => 37, Self::Max => 40, Self::Step => 48, Self::Atan2 => 25 } }
+    fn metal(self) -> &'static str { match self { Self::Min => "min", Self::Max => "max", Self::Step => "step", Self::Atan2 => "atan2" } }
 }
 
 #[derive(Clone, Copy)]
@@ -117,7 +123,7 @@ enum Op {
     Select(ScalarComparison, usize, usize, usize, usize),
     Clamp(usize, usize, usize), Mix(usize, usize, usize), Pow(usize, usize),
     MathUnary(MathUnary, usize), MathBinary(MathBinary, usize, usize), SmoothStep(usize, usize, usize),
-    Length(usize), Refract(usize, usize, usize), Derivative(Derivative, usize), Compose2(usize, usize), Compose3(usize, usize, usize),
+    Length(usize), Distance(usize, usize), FaceForward(usize, usize, usize), Fma(usize, usize, usize), Refract(usize, usize, usize), Derivative(Derivative, usize), Compose2(usize, usize), Compose3(usize, usize, usize),
     Compose4(usize, usize), Compose4Scalars(usize, usize, usize, usize), Xyz(usize), Extract(usize, u8),
     Swizzle(usize, [u8; 4]), Splat(usize), Negate(usize),
     Sample { texture: u8, sampler: u8, uv: usize, lod: Option<usize> },
@@ -774,6 +780,19 @@ impl Graph {
     pub fn fract<T: Value>(&mut self, value: Expr<T>) -> Result<Expr<T>, GpuError> { self.unary(MathUnary::Fract, value) }
     pub fn sin<T: Value>(&mut self, value: Expr<T>) -> Result<Expr<T>, GpuError> { self.unary(MathUnary::Sin, value) }
     pub fn cos<T: Value>(&mut self, value: Expr<T>) -> Result<Expr<T>, GpuError> { self.unary(MathUnary::Cos, value) }
+    pub fn tan<T: Value>(&mut self, value: Expr<T>) -> Result<Expr<T>, GpuError> { self.unary(MathUnary::Tan, value) }
+    pub fn asin<T: Value>(&mut self, value: Expr<T>) -> Result<Expr<T>, GpuError> { self.unary(MathUnary::Asin, value) }
+    pub fn acos<T: Value>(&mut self, value: Expr<T>) -> Result<Expr<T>, GpuError> { self.unary(MathUnary::Acos, value) }
+    pub fn atan<T: Value>(&mut self, value: Expr<T>) -> Result<Expr<T>, GpuError> { self.unary(MathUnary::Atan, value) }
+    pub fn atan2<T: Value>(&mut self, y: Expr<T>, x: Expr<T>) -> Result<Expr<T>, GpuError> { self.math_binary(MathBinary::Atan2, y, x) }
+    pub fn sinh<T: Value>(&mut self, value: Expr<T>) -> Result<Expr<T>, GpuError> { self.unary(MathUnary::Sinh, value) }
+    pub fn cosh<T: Value>(&mut self, value: Expr<T>) -> Result<Expr<T>, GpuError> { self.unary(MathUnary::Cosh, value) }
+    pub fn tanh<T: Value>(&mut self, value: Expr<T>) -> Result<Expr<T>, GpuError> { self.unary(MathUnary::Tanh, value) }
+    pub fn exp<T: Value>(&mut self, value: Expr<T>) -> Result<Expr<T>, GpuError> { self.unary(MathUnary::Exp, value) }
+    pub fn log<T: Value>(&mut self, value: Expr<T>) -> Result<Expr<T>, GpuError> { self.unary(MathUnary::Log, value) }
+    pub fn trunc<T: Value>(&mut self, value: Expr<T>) -> Result<Expr<T>, GpuError> { self.unary(MathUnary::Trunc, value) }
+    pub fn round_even<T: Value>(&mut self, value: Expr<T>) -> Result<Expr<T>, GpuError> { self.unary(MathUnary::RoundEven, value) }
+
     pub fn exp2<T: Value>(&mut self, value: Expr<T>) -> Result<Expr<T>, GpuError> { self.unary(MathUnary::Exp2, value) }
     pub fn log2<T: Value>(&mut self, value: Expr<T>) -> Result<Expr<T>, GpuError> { self.unary(MathUnary::Log2, value) }
     pub fn sqrt<T: Value>(&mut self, value: Expr<T>) -> Result<Expr<T>, GpuError> { self.unary(MathUnary::Sqrt, value) }
@@ -785,6 +804,14 @@ impl Graph {
         self.push(Op::SmoothStep(self.get(edge0)?, self.get(edge1)?, self.get(value)?))
     }
     pub fn length<T: Vector>(&mut self, value: Expr<T>) -> Result<Expr<Float>, GpuError> { self.push(Op::Length(self.get(value)?)) }
+    pub fn distance<T: Vector>(&mut self, a: Expr<T>, b: Expr<T>) -> Result<Expr<Float>, GpuError> { self.push(Op::Distance(self.get(a)?, self.get(b)?)) }
+    pub fn face_forward<T: Vector>(&mut self, normal: Expr<T>, incident: Expr<T>, reference: Expr<T>) -> Result<Expr<T>, GpuError> {
+        self.push(Op::FaceForward(self.get(normal)?, self.get(incident)?, self.get(reference)?))
+    }
+    pub fn fma<T: Value>(&mut self, a: Expr<T>, b: Expr<T>, c: Expr<T>) -> Result<Expr<T>, GpuError> {
+        self.push(Op::Fma(self.get(a)?, self.get(b)?, self.get(c)?))
+    }
+
     pub fn refract<T: Vector>(&mut self, incident: Expr<T>, normal: Expr<T>, eta: Expr<Float>) -> Result<Expr<T>, GpuError> {
         self.push(Op::Refract(self.get(incident)?, self.get(normal)?, self.get(eta)?))
     }
@@ -1019,6 +1046,9 @@ impl Graph {
                 Op::MathBinary(function, a, b) => { let _ = write!(source, "{}(n{a}, n{b})", function.metal()); }
                 Op::SmoothStep(a, b, c) => { let _ = write!(source, "smoothstep(n{a}, n{b}, n{c})"); }
                 Op::Length(a) => { let _ = write!(source, "length(n{a})"); }
+                Op::Distance(a, b) => { let _ = write!(source, "distance(n{a}, n{b})"); }
+                Op::FaceForward(a, b, c) => { let _ = write!(source, "faceforward(n{a}, n{b}, n{c})"); }
+                Op::Fma(a,b,c) => { let _ = write!(source, "fma(n{a}, n{b}, n{c})"); }
                 Op::Derivative(function, a) => { let _ = write!(source, "{}(n{a})", function.metal()); }
                 Op::Refract(a, b, c) => { let _ = write!(source, "refract(n{a}, n{b}, n{c})"); }
                 Op::Compose2(a, b) => { let _ = write!(source, "float2(n{a}, n{b})"); }
@@ -1225,6 +1255,9 @@ impl Graph {
                 Op::MathBinary(function, a, b) => inst(&mut body, 12, &[ty, value, EXT, function.instruction(), id(a), id(b)]),
                 Op::SmoothStep(a, b, c) => inst(&mut body, 12, &[ty, value, EXT, 49, id(a), id(b), id(c)]),
                 Op::Length(a) => inst(&mut body, 12, &[ty, value, EXT, 66, id(a)]),
+                Op::Distance(a,b) => inst(&mut body, 12, &[ty, value, EXT, 67, id(a), id(b)]),
+                Op::FaceForward(a,b,c) => inst(&mut body, 12, &[ty, value, EXT, 70, id(a), id(b), id(c)]),
+                Op::Fma(a,b,c) => inst(&mut body, 12, &[ty, value, EXT, 50, id(a), id(b), id(c)]),
                 Op::Refract(a, b, c) => inst(&mut body, 12, &[ty, value, EXT, 72, id(a), id(b), id(c)]),
                 Op::Compose2(a, b) => inst(&mut body, 80, &[ty, value, id(a), id(b)]),
                 Op::Compose3(a, b, c) => inst(&mut body, 80, &[ty, value, id(a), id(b), id(c)]),
@@ -1554,6 +1587,9 @@ impl Graph {
                 Op::MathBinary(function, a, b) => inst(&mut body, 12, &[ty, value, EXT, function.instruction(), id(a), id(b)]),
                 Op::SmoothStep(a, b, c) => inst(&mut body, 12, &[ty, value, EXT, 49, id(a), id(b), id(c)]),
                 Op::Length(a) => inst(&mut body, 12, &[ty, value, EXT, 66, id(a)]),
+                Op::Distance(a,b) => inst(&mut body, 12, &[ty, value, EXT, 67, id(a), id(b)]),
+                Op::FaceForward(a,b,c) => inst(&mut body, 12, &[ty, value, EXT, 70, id(a), id(b), id(c)]),
+                Op::Fma(a,b,c) => inst(&mut body, 12, &[ty, value, EXT, 50, id(a), id(b), id(c)]),
                 Op::Derivative(function, a) => inst(&mut body, function.spirv(), &[ty, value, id(a)]),
                 Op::Refract(a, b, c) => inst(&mut body, 12, &[ty, value, EXT, 72, id(a), id(b), id(c)]),
                 Op::Compose2(a, b) => inst(&mut body, 80, &[ty, value, id(a), id(b)]),
