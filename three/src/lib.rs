@@ -42,6 +42,8 @@ mod shape;
 mod studio;
 mod spatial;
 mod textures;
+mod three_json;
+mod three_json_records;
 mod targets;
 mod utils;
 
@@ -82,6 +84,7 @@ pub use scene::{
 };
 pub use sdf::{FieldSample, Sdf, SdfError};
 pub use shape::{ExtrudeGeometry, ExtrudeOptions, Path, Shape};
+pub use three_json::{export_three_json,ThreeJsonError};
 pub use targets::{RenderTarget,RenderTarget3D,ArrayRenderTarget,CubeRenderTarget,TargetKind,TargetOptions,PixelRect};
 pub use textures::{CanvasTexture, CompressedArrayTexture, CompressedCubeTexture, CompressedMip, CompressedTexture, CubeDepthTexture, CubeTexture, Data3DTexture, DataArrayTexture, DataTexture, DepthTexture, ExternalTexture, ExternalTextureKind, FramebufferTexture, HTMLTexture, PixelFormat, Source, SourceData, TexelData, Texture, TextureError, TextureFilter, TextureImage, TextureMipChain,TextureMipKind, TextureMapping, TextureSource, VideoFrameTexture, VideoTexture, Wrapping};
 pub use utils::{UtilsError,DataUtils,ShapeUtils,PixelChannels,ImageUtils,TextureFit,TextureLayout,TextureUtils,LoaderUtils};

@@ -1,0 +1,236 @@
+//! Native Three.js-compatible static object JSON export, bounded local data.
+//! See pinned r188 Object3D.toJSON and BufferGeometry/Material serializers.
+use crate::{AttributeError,BufferAttribute,BufferGeometryData,Color,GeometryError,MeshStandardMaterial,Node,Object3D,Scene,Vector3};
+use std::{collections::BTreeMap,fmt};
+
+const MAX_BYTES:usize=64*1024*1024;
+const MAX_JSON_VALUES:usize=1_000_000;
+const MAX_RECORDS:usize=100_000;
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub enum ThreeJsonError{Invalid,TooLarge,UnsupportedFeature(&'static str),Geometry(GeometryError),Attribute(AttributeError)}
+impl fmt::Display for ThreeJsonError{fn fmt(&self,f:&mut fmt::Formatter<'_>)->fmt::Result{write!(f,"Three JSON export: {self:?}")}}
+impl std::error::Error for ThreeJsonError{}
+impl From<GeometryError> for ThreeJsonError{fn from(e:GeometryError)->Self{Self::Geometry(e)}}
+impl From<AttributeError> for ThreeJsonError{fn from(e:AttributeError)->Self{Self::Attribute(e)}}
+pub(crate) fn quote(text:&str)->String{
+    let mut out=String::with_capacity(text.len()+2);out.push('"');
+    for c in text.chars(){match c{
+        '"' =>out.push_str("\\\""),'\\'=>out.push_str("\\\\"),'\n'=>out.push_str("\\n"),'\r'=>out.push_str("\\r"),'\t'=>out.push_str("\\t"),
+        c if c<'\u{20}'=>{use std::fmt::Write;let _=write!(out,"\\u{:04x}",c as u32);},c=>out.push(c),
+    }}out.push('"');out
+}
+fn nums(v:&[f32])->Result<String,ThreeJsonError>{
+    if v.iter().any(|x|!x.is_finite()){return Err(ThreeJsonError::Invalid);}
+    Ok(format!("[{}]",v.iter().map(ToString::to_string).collect::<Vec<_>>().join(",")))
+}
+fn color(c:Color)->Result<u32,ThreeJsonError>{
+    if c.to_array().iter().any(|v|!(0.0..=1.0).contains(v)){return Err(ThreeJsonError::UnsupportedFeature("native JSON hex color outside linear unit interval"));}Ok(c.to_hex())
+}
+fn object_json(id:&str,kind:&str,o:&Object3D,extra:&str,children:&[String])->Result<String,ThreeJsonError>{
+    if o.name.len()>4096||!o.up.is_finite()||o.user_data.len()>128||o.user_data.iter().any(|(k,v)|k.len()>4096||v.len()>4096){return Err(ThreeJsonError::TooLarge);}
+    let matrix=o.local_matrix().map_err(|_|ThreeJsonError::Invalid)?.elements;
+    if matrix[3]!=0.0||matrix[7]!=0.0||matrix[11]!=0.0||matrix[15]!=1.0{return Err(ThreeJsonError::Invalid);}
+    let data=o.user_data.iter().map(|(k,v)|format!("{}:{}",quote(k),quote(v))).collect::<Vec<_>>().join(",");
+    let descendants=if children.is_empty(){String::new()}else{format!(",\"children\":[{}]",children.join(","))};
+    Ok(format!("{{\"uuid\":{},\"type\":{},\"name\":{},\"matrix\":{},\"matrixAutoUpdate\":false,\"up\":{},\"visible\":{},\"layers\":{},\"castShadow\":{},\"receiveShadow\":{},\"renderOrder\":{},\"userData\":{{{data}}}{extra}{descendants}}}",
+        quote(id),quote(kind),quote(&o.name),nums(&matrix)?,nums(&o.up.to_array())?,o.visible,o.layers.mask,o.cast_shadow,o.receive_shadow,o.render_order))
+}
+#[derive(Default)]
+struct Writer{ids:usize,geometry:Vec<String>,materials:Vec<String>,json_bytes:usize}
+impl Writer{
+    fn id(&mut self)->Result<String,ThreeJsonError>{
+        self.ids=self.ids.checked_add(1).filter(|&n|n<=MAX_RECORDS).ok_or(ThreeJsonError::TooLarge)?;
+        Ok(format!("00000000-0000-4000-8000-{:012x}",self.ids))
+    }
+    fn account(&mut self,n:usize)->Result<(),ThreeJsonError>{
+        self.json_bytes=self.json_bytes.checked_add(n).filter(|&n|n<=MAX_BYTES).ok_or(ThreeJsonError::TooLarge)?;Ok(())
+    }
+    fn geometry(&mut self,g:&BufferGeometryData)->Result<String,ThreeJsonError>{
+        let id=self.id()?;let record=crate::three_json_records::geometry_record(&id,g)?;self.account(record.len()+1)?;self.geometry.push(record);Ok(id)
+    }
+    fn material(&mut self,m:&MeshStandardMaterial)->Result<String,ThreeJsonError>{
+        let id=self.id()?;let record=crate::three_json_records::material_record(&id,m)?;self.account(record.len()+1)?;self.materials.push(record);Ok(id)
+    }
+    fn finish_object(&mut self,id:&str,kind:&str,o:&Object3D,extra:&str,children:&[String])->Result<String,ThreeJsonError>{
+        // Descendants have already been counted. Account only this node's own
+        // record overhead; final document length is checked again.
+        let child_size=children.iter().try_fold(0usize,|n,c|n.checked_add(c.len())).ok_or(ThreeJsonError::TooLarge)?;
+        let value=object_json(id,kind,o,extra,children)?;
+        self.account(value.len().checked_sub(child_size).ok_or(ThreeJsonError::Invalid)?)?;Ok(value)
+    }
+    fn mesh(&mut self,id:&str,o:&Object3D,g:&BufferGeometryData,m:&[MeshStandardMaterial],morph:Option<(&[f32],&[String])>)->Result<String,ThreeJsonError>{
+        if m.is_empty(){return Err(ThreeJsonError::Invalid);}
+        let geometry=self.geometry(g)?;
+        let material=if m.len()==1&&g.groups.is_empty(){quote(&self.material(&m[0])?)}else{
+            let ids=m.iter().map(|v|self.material(v).map(|id|quote(&id))).collect::<Result<Vec<_>,_>>()?;
+            format!("[{}]",ids.join(","))
+        };
+        let mut extra=format!(",\"geometry\":{},\"material\":{material}",quote(&geometry));
+        if let Some((weights,names))=morph{
+            if weights.len()!=g.morph_target_count()||names.len()!=weights.len(){return Err(ThreeJsonError::Invalid);}
+            if !weights.is_empty(){
+                if names.iter().any(|n|n.is_empty()||n.len()>4096)||names.iter().collect::<std::collections::BTreeSet<_>>().len()!=names.len(){return Err(ThreeJsonError::Invalid);}
+                let dictionary=names.iter().enumerate().map(|(i,n)|format!("{}:{i}",quote(n))).collect::<Vec<_>>().join(",");
+                extra.push_str(&format!(",\"morphTargetInfluences\":{},\"morphTargetDictionary\":{{{dictionary}}}",nums(weights)?));
+            }
+        }
+        self.finish_object(id,"Mesh",o,&extra,&[])
+    }
+    fn primitive_data(points:&[Vector3],colors:&[Color],indices:Option<Vec<u32>>)->Result<BufferGeometryData,ThreeJsonError>{
+        if points.len()>1_000_000||points.is_empty(){return Err(ThreeJsonError::TooLarge);}
+        let mut data=BufferGeometryData::new();
+        data.set_attribute("position",BufferAttribute::<f32>::new(points.iter().flat_map(|v|v.to_array()).collect(),3,false)?)?;
+        if !colors.is_empty(){data.set_attribute("color",BufferAttribute::<f32>::new(colors.iter().flat_map(|v|v.to_array()).collect(),3,false)?)?;}
+        data.set_index(indices)?;data.validate()?;Ok(data)
+    }
+    fn line(&mut self,id:&str,line:&crate::LineObject,kind:&str)->Result<String,ThreeJsonError>{
+        line.geometry.validate()?;
+        let index=if kind=="LineSegments"{line.geometry.indices.clone()}else{
+            let mut order=Vec::new();for pair in line.geometry.indices.chunks_exact(2){
+                if let Some(&previous)=order.last(){if previous!=pair[0]{return Err(ThreeJsonError::UnsupportedFeature("noncontiguous strip topology"));}}
+                else{order.push(pair[0]);}order.push(pair[1]);
+            }
+            if kind=="LineLoop"{if order.first()!=order.last(){return Err(ThreeJsonError::Invalid);}let _=order.pop();}
+            order
+        };
+        let g=Self::primitive_data(&line.geometry.positions,&[],Some(index))?;let geometry=self.geometry(&g)?;let material=self.material(&line.material)?;
+        self.finish_object(id,kind,&line.object,&format!(",\"geometry\":{},\"material\":{}",quote(&geometry),quote(&material)),&[])
+    }
+    fn node(&mut self,node:&Node,depth:usize)->Result<String,ThreeJsonError>{
+        if depth>=128{return Err(ThreeJsonError::TooLarge);}let id=self.id()?;
+        match node{
+            Node::Group(g)=>{let children=g.children.iter().map(|c|self.node(c,depth+1)).collect::<Result<Vec<_>,_>>()?;self.finish_object(&id,"Group",&g.object,"",&children)}
+            Node::Mesh(m)=>self.mesh(&id,&m.object,&m.geometry.to_typed()?,std::slice::from_ref(&m.material),None),
+            Node::Instanced(m)=>{
+                if m.instances.len()>100_000{return Err(ThreeJsonError::TooLarge);}
+                let geometry=self.geometry(&m.geometry.to_typed()?)?;let mut by_color=BTreeMap::<[u32;3],String>::new();
+                let mut children=Vec::with_capacity(m.instances.len());
+                for(i,instance)in m.instances.iter().enumerate(){
+                    let color=m.get_color_at(i)?;
+                    let key=color.to_array().map(f32::to_bits);
+                    let material=if let Some(id)=by_color.get(&key){id.clone()}else{
+                        let mut material=m.material.clone();material.color=Color::linear(material.color.r*color.r,material.color.g*color.g,material.color.b*color.b);
+                        let id=self.material(&material)?;by_color.insert(key,id.clone());id
+                    };
+                    let child=self.id()?;let mut object=instance.clone();object.layers=m.layers;object.cast_shadow=m.cast_shadow||instance.cast_shadow;object.receive_shadow=m.receive_shadow||instance.receive_shadow;
+                    children.push(self.finish_object(&child,"Mesh",&object,&format!(",\"geometry\":{},\"material\":{}",quote(&geometry),quote(&material)),&[])?);
+                }
+                self.finish_object(&id,"Group",&m.object,"",&children)
+            }
+            Node::Camera(camera)=>{
+                let mut object=camera.camera().object.clone();object.up=camera.camera().up;
+                if camera.camera().clip_space!=crate::ClipSpace::OpenGl||camera.camera().reversed_depth{return Err(ThreeJsonError::UnsupportedFeature("nonstandard native JSON camera clip convention"));}
+                let view=|view:Option<crate::ViewOffset>|->Result<String,ThreeJsonError>{
+                    let Some(v)=view else{return Ok(String::new());};v.validate().map_err(|_|ThreeJsonError::Invalid)?;
+                    Ok(format!(",\"view\":{{\"enabled\":true,\"fullWidth\":{},\"fullHeight\":{},\"offsetX\":{},\"offsetY\":{},\"width\":{},\"height\":{}}}",v.full_width,v.full_height,v.offset_x,v.offset_y,v.width,v.height))
+                };
+                match camera.as_ref(){
+                    crate::CameraNode::Perspective(c)=>{
+                        let values=[c.fov,c.aspect,c.near,c.far,c.zoom,c.focus,c.film_gauge,c.film_offset];if values.iter().any(|v|!v.is_finite()){return Err(ThreeJsonError::Invalid);}
+                        let extra=format!(",\"fov\":{},\"aspect\":{},\"near\":{},\"far\":{},\"zoom\":{},\"focus\":{},\"filmGauge\":{},\"filmOffset\":{}{}",c.fov,c.aspect,c.near,c.far,c.zoom,c.focus,c.film_gauge,c.film_offset,view(c.view)?);
+                        self.finish_object(&id,"PerspectiveCamera",&object,&extra,&[])
+                    }
+                    crate::CameraNode::Orthographic(c)=>{
+                        let values=[c.left,c.right,c.top,c.bottom,c.near,c.far,c.zoom];if values.iter().any(|v|!v.is_finite()){return Err(ThreeJsonError::Invalid);}
+                        let extra=format!(",\"left\":{},\"right\":{},\"top\":{},\"bottom\":{},\"near\":{},\"far\":{},\"zoom\":{}{}",c.left,c.right,c.top,c.bottom,c.near,c.far,c.zoom,view(c.view)?);
+                        self.finish_object(&id,"OrthographicCamera",&object,&extra,&[])
+                    }
+                }
+            }
+            Node::Light(l)=>{
+                let kind=match l.kind{crate::LightKind::Ambient=>"AmbientLight",crate::LightKind::Directional=>"DirectionalLight",crate::LightKind::Hemisphere=>"HemisphereLight",crate::LightKind::Point=>"PointLight",crate::LightKind::Spot=>"SpotLight",crate::LightKind::RectArea=>"RectAreaLight",_=>return Err(ThreeJsonError::UnsupportedFeature("native JSON custom light"))};
+                if [l.intensity,l.distance,l.decay,l.angle,l.penumbra,l.area_size.x,l.area_size.y].iter().any(|v|!v.is_finite()){return Err(ThreeJsonError::Invalid);}
+                let mut o=l.object.clone();o.cast_shadow=l.cast_shadow;
+                let mut extra=format!(",\"color\":{},\"intensity\":{},\"groundColor\":{},\"distance\":{},\"decay\":{},\"angle\":{},\"penumbra\":{},\"width\":{},\"height\":{}",color(l.color)?,l.intensity,color(l.ground_color)?,l.distance,l.decay,l.angle,l.penumbra,l.area_size.x,l.area_size.y);
+                if matches!(l.kind,crate::LightKind::Directional|crate::LightKind::Spot){
+                    let target_id=self.id()?;let mut target=Object3D::new();target.position=l.target;
+                    extra.push_str(&format!(",\"target\":{}",quote(&target_id)));
+                    let light=self.finish_object(&id,kind,&o,&extra,&[])?;let target=self.finish_object(&target_id,"Object3D",&target,"",&[])?;
+                    let group=self.id()?;self.finish_object(&group,"Group",&Object3D::new(),"",&[light,target])
+                }else{self.finish_object(&id,kind,&o,&extra,&[])}
+            }
+            Node::Additional(a)=>match a.as_ref(){
+                crate::AdditionalObject::TypedMesh(m)=>{
+                    let mut data=m.geometry.clone();
+                    if m.materials.len()>1&&data.groups.is_empty(){
+                        let count=data.index.as_ref().map_or(data.vertex_count()?,Vec::len);
+                        data.add_group(0,count,0)?;
+                    }
+                    self.mesh(&id,&m.object,&data,&m.materials,Some((&m.morph_weights,&m.morph_target_names)))
+                }
+                crate::AdditionalObject::MultiMesh(m)=>{
+                    let mut geometry=crate::BufferGeometry::new();
+                    let mut groups=Vec::new();let mut materials=Vec::new();
+                    for p in &m.primitives{
+                        let start=geometry.indices.len();if geometry.positions.is_empty(){geometry=p.geometry.clone();}else{geometry.merge(&p.geometry)?;}
+                        groups.push(crate::GeometryGroup{start,count:p.geometry.indices.len(),material_index:materials.len()});materials.push(p.material.clone());
+                    }
+                    let mut data=geometry.to_typed()?;data.groups=groups;data.validate()?;
+                    self.mesh(&id,&m.object,&data,&materials,None)
+                }
+                crate::AdditionalObject::Line(l)=>self.line(&id,l,"Line"),
+                crate::AdditionalObject::LineLoop(l)=>self.line(&id,l,"LineLoop"),
+                crate::AdditionalObject::LineSegments(l)=>self.line(&id,l,"LineSegments"),
+                crate::AdditionalObject::Points(p)=>{
+                    p.geometry.validate().map_err(|_|ThreeJsonError::Invalid)?;
+                    let data=Self::primitive_data(&p.geometry.positions,&p.geometry.colors,None)?;
+                    let geometry=self.geometry(&data)?;let material=self.material(&p.material)?;
+                    self.finish_object(&id,"Points",&p.object,&format!(",\"geometry\":{},\"material\":{}",quote(&geometry),quote(&material)),&[])
+                }
+                crate::AdditionalObject::Sprite(sprite)=>{
+                    let material=self.material(&sprite.material)?;
+                    self.finish_object(&id,"Sprite",&sprite.object,&format!(",\"center\":{},\"material\":{}",nums(&sprite.center.to_array())?,quote(&material)),&[])
+                }
+                _=>Err(ThreeJsonError::UnsupportedFeature("native JSON additional object variant")),
+            }
+        }
+    }
+}
+/// Serialize ordinary static scene and resource records to native Three.js JSON.
+/// No implicit filesystem/network, no animation, shader execution or camera
+/// capture. Unsupported texture/graph/precision semantics return errors.
+pub fn export_three_json(scene:&Scene)->Result<String,ThreeJsonError>{
+    if scene.ambient_occlusion.is_some()||scene.environment.is_some()||scene.background_texture.is_some()||scene.override_material.is_some()
+        ||scene.background_rotation!=crate::Euler::default()||scene.environment_rotation!=crate::Euler::default()
+        ||scene.background_intensity!=1.0||scene.environment_intensity!=1.0||scene.background_blurriness!=0.0{
+        return Err(ThreeJsonError::UnsupportedFeature("native JSON advanced scene state"));
+    }
+    let mut writer=Writer::default();
+    let root=writer.id()?;let mut extra=String::new();
+    if let Some(c)=scene.background{extra.push_str(&format!(",\"background\":{}",color(c)?));}
+    if let Some(fog)=scene.fog{
+        fog.factor(0.0).map_err(|_|ThreeJsonError::Invalid)?;
+        extra.push_str(&match fog{
+            crate::FogMode::Linear(f)=>format!(",\"fog\":{{\"type\":\"Fog\",\"color\":{},\"near\":{},\"far\":{}}}",color(f.color)?,f.near,f.far),
+            crate::FogMode::Exponential(f)=>format!(",\"fog\":{{\"type\":\"FogExp2\",\"color\":{},\"density\":{}}}",color(f.color)?,f.density),
+        });
+    }
+    let children=scene.children.iter().map(|c|writer.node(c,0)).collect::<Result<Vec<_>,_>>()?;
+    let object=writer.finish_object(&root,"Scene",&Object3D::new(),&extra,&children)?;
+    let json=format!("{{\"metadata\":{{\"version\":4.7,\"type\":\"Object\",\"generator\":\"lutinrs-three\"}},\"geometries\":[{}],\"materials\":[{}],\"object\":{object}}}",writer.geometry.join(","),writer.materials.join(","));
+    // Delimiters inside strings may overcount, which is deliberately safe.
+    // Keep emitted whole documents within the native JSON reader's value cap.
+    if json.len()>MAX_BYTES||json.bytes().filter(|&b|matches!(b,b','|b'['|b'{')).count()>=MAX_JSON_VALUES{return Err(ThreeJsonError::TooLarge);}Ok(json)
+}
+
+impl Scene{
+    #[doc(alias="toJSON")]
+    pub fn to_three_json(&self)->Result<String,ThreeJsonError>{export_three_json(self)}
+}
+impl BufferGeometryData{
+    /// Standalone BufferGeometry JSON record; caller owns the UUID namespace.
+    #[doc(alias="toJSON")]
+    pub fn to_three_json_record(&self,uuid:&str)->Result<String,ThreeJsonError>{
+        if uuid.is_empty()||uuid.len()>4096{return Err(ThreeJsonError::Invalid);}
+        crate::three_json_records::geometry_record(uuid,self)
+    }
+}
+impl MeshStandardMaterial{
+    /// Standalone ordinary material JSON record with explicit unsupported
+    /// backend/texture state; colors use the native hex representation.
+    #[doc(alias="toJSON")]
+    pub fn to_three_json_record(&self,uuid:&str)->Result<String,ThreeJsonError>{
+        if uuid.is_empty()||uuid.len()>4096{return Err(ThreeJsonError::Invalid);}
+        crate::three_json_records::material_record(uuid,self)
+    }
+}

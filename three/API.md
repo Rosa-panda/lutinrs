@@ -213,7 +213,7 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 `lutinrs_three::Plane` — [src/math_extended.rs](src/math_extended.rs#L269)  
 `lutinrs_three::Quaternion` — [src/math.rs](src/math.rs#L110)  
 `lutinrs_three::Ray` — [src/math_extended.rs](src/math_extended.rs#L289)  
-`lutinrs_three::SeededRandom` — [src/lib.rs](src/lib.rs#L97)  
+`lutinrs_three::SeededRandom` — [src/lib.rs](src/lib.rs#L100)  
 `lutinrs_three::Sphere` — [src/math_extended.rs](src/math_extended.rs#L249)  
 `lutinrs_three::Spherical` — [src/math_extended.rs](src/math_extended.rs#L327)  
 `lutinrs_three::SphericalHarmonics3` — [src/math_extended.rs](src/math_extended.rs#L338)  
@@ -421,3 +421,8 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 `lutinrs_three::UpdateRange` — [src/attributes.rs](src/attributes.rs#L57)
 
 For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_CORE_METHODS.md) and [THREE_R188_MATH_METHODS.md](THREE_R188_MATH_METHODS.md); [THREE_R188_EXPORTS.md](THREE_R188_EXPORTS.md), the TSL and addon inventories explicitly track missing families. No integration into the repository's global `cargo api` index is included here.
+
+## native Three JSON assets
+
+`lutinrs_three::export_three_json` — [src/three_json.rs](src/three_json.rs#L191)  
+`lutinrs_three::ThreeJsonError` — [src/three_json.rs](src/three_json.rs#L9)
