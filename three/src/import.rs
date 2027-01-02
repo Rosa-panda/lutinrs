@@ -385,7 +385,7 @@ impl Accessor<'_> {
 }
 /// Caller-owned local image resources. No filesystem/URI access is implied.
 /// A decoded texture can come from a host codec without giving the crate any
-/// external resource access; the native PNG and baseline JPEG paths remain dependency-free.
+/// external resource access; the native PNG and admitted JPEG paths remain dependency-free.
 #[derive(Clone,Copy,Debug)]
 pub enum GltfImageInput<'a>{Png(&'a[u8]),Jpeg(&'a[u8]),Decoded(&'a crate::TextureImage)}
 struct Reader<'a> {

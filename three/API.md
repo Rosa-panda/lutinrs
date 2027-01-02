@@ -564,4 +564,4 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::DecalGeometry` — [src/decal.rs](src/decal.rs#L64)
 - `lutinrs_three::DecalError` — [src/decal.rs](src/decal.rs#L10)
 
-- `lutinrs_three::decode_jpeg_texture` — [src/jpeg_decode.rs](src/jpeg_decode.rs#L223)
+- `lutinrs_three::decode_jpeg_texture` — [src/jpeg_decode.rs](src/jpeg_decode.rs#L374)

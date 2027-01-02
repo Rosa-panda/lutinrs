@@ -4523,7 +4523,7 @@
       "rust_path": "lutinrs_three::decode_jpeg_texture",
       "category": "textures",
       "source_path": "src/jpeg_decode.rs",
-      "source_line": 223,
+      "source_line": 374,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
