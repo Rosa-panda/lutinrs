@@ -1055,10 +1055,93 @@ impl<'a> Reader<'a> {
 /// Sparse overlays and normalized UV/color are supported; quantized positions,
 /// nonopaque vertex alpha, external URIs, skins/animation and unsupported
 /// material modes/resources return explicit errors. Rotations use XYZ Euler.
-pub fn import_glb(bytes: &[u8]) -> Result<Scene, ImportError> {
-    import_glb_with_images(bytes,&[])
+const MATERIAL_VARIANTS:&str="KHR_materials_variants";
+
+fn variant_names(doc:&Json)->Result<Vec<String>,ImportError>{
+    if required(required(doc,"asset")?,"version")?.string()? != "2.0"{return Err(ImportError::Unsupported);}
+    let Some(ext)=doc.get("extensions").and_then(|e|e.get(MATERIAL_VARIANTS))else{return Ok(Vec::new());};
+    let values=required(ext,"variants")?.array()?;
+    if values.is_empty()||values.len()>4096{return Err(ImportError::InvalidAttribute);}
+    let mut result=Vec::with_capacity(values.len());
+    for v in values{
+        let name=required(v,"name")?.string()?;
+        if name.len()>4096{return Err(ImportError::TooLarge);}
+        result.push(name.to_owned());
+    }
+    Ok(result)
 }
-pub fn import_glb_with_images(bytes:&[u8],images:&[Option<GltfImageInput<'_>>])->Result<Scene,ImportError>{
+
+/// Resolve one authored material variant at import time, or retain the
+/// primitive default if unmapped. Validate all mapping indices first and
+/// remove this handled extension from the private parsed document so the
+/// normal strict geometry/material path remains the only importer.
+fn resolve_material_variant(doc:&mut Json,active:Option<usize>)->Result<(),ImportError>{
+    let names=variant_names(doc)?;
+    if active.is_some_and(|n|n>=names.len()){return Err(ImportError::InvalidReference);}
+    if names.is_empty(){return Ok(());}
+    let count=array(doc,"materials")?.len();
+    let Json::Object(root)=doc else{return Err(ImportError::InvalidJson);};
+    let mut work=0usize;
+    if let Some(meshes)=root.get_mut("meshes"){
+        let Json::Array(meshes)=meshes else{return Err(ImportError::InvalidJson);};
+        for mesh in meshes{
+            let Json::Object(mesh)=mesh else{return Err(ImportError::InvalidJson);};
+            let Some(Json::Array(primitives))=mesh.get_mut("primitives") else{return Err(ImportError::InvalidJson);};
+            for p in primitives{
+                let Json::Object(p)=p else{return Err(ImportError::InvalidJson);};
+                let mut material=None;
+                let mut empty=false;
+                if let Some(extensions)=p.get_mut("extensions"){
+                    let Json::Object(extensions)=extensions else{return Err(ImportError::InvalidJson);};
+                    if let Some(ext)=extensions.remove(MATERIAL_VARIANTS){
+                        if names.is_empty(){return Err(ImportError::InvalidReference);}
+                        let maps=required(&ext,"mappings")?.array()?;
+                        if maps.is_empty()||maps.len()>names.len(){return Err(ImportError::InvalidAttribute);}
+                        let mut seen=vec![false;names.len()];
+                        work=work.checked_add(names.len()).filter(|&n|n<=16_000_000).ok_or(ImportError::TooLarge)?;
+                        for mapping in maps{
+                            let index=required(mapping,"material")?.uint()?;
+                            if index>=count{return Err(ImportError::InvalidReference);}
+                            let variants=required(mapping,"variants")?.array()?;
+                            if variants.is_empty()||variants.len()>names.len(){return Err(ImportError::InvalidAttribute);}
+                            work=work.checked_add(variants.len()).filter(|&n|n<=16_000_000).ok_or(ImportError::TooLarge)?;
+                            for v in variants{
+                                let index_variant=v.uint()?;
+                                let value=seen.get_mut(index_variant).ok_or(ImportError::InvalidReference)?;
+                                if *value{return Err(ImportError::InvalidAttribute);}
+                                *value=true;
+                                if active==Some(index_variant){material=Some(index);}
+                            }
+                        }
+                        empty=extensions.is_empty();
+                    }
+                }
+                if empty{p.remove("extensions");}
+                if let Some(index)=material{p.insert("material".into(),Json::Number(index as f64));}
+            }
+        }
+    }
+    // Leave all additional extensions intact for the existing strict parser.
+    let mut empty=false;
+    if let Some(e)=root.get_mut("extensions"){
+        let Json::Object(e)=e else{return Err(ImportError::InvalidJson);};
+        if e.remove(MATERIAL_VARIANTS).is_some(){empty=e.is_empty();}
+    }
+    if empty{root.remove("extensions");}
+    for key in ["extensionsUsed","extensionsRequired"]{
+        if let Some(value)=root.get_mut(key){
+            let Json::Array(entries)=value else{return Err(ImportError::InvalidJson);};
+            if entries.iter().any(|e|e.string().is_err()){return Err(ImportError::InvalidJson);}
+            if names.is_empty()&&entries.iter().any(|e|e.string().ok()==Some(MATERIAL_VARIANTS)){
+                return Err(ImportError::InvalidReference);
+            }
+            entries.retain(|e|e.string().ok()!=Some(MATERIAL_VARIANTS));
+        }
+    }
+    Ok(())
+}
+
+fn split_glb(bytes:&[u8])->Result<(Json,&[u8]),ImportError>{
     if bytes.len() > MAX_BYTES {
         return Err(ImportError::TooLarge);
     }
@@ -1092,6 +1175,34 @@ pub fn import_glb_with_images(bytes:&[u8],images:&[Option<GltfImageInput<'_>>])-
         }
         &bytes[start..end]
     };
+    Ok((doc,bin))
+}
+/// Names in original root extension order; choose by index, not assumed name
+/// uniqueness. Metadata only, not a claim all scene resources are supported.
+pub fn glb_material_variant_names(bytes:&[u8])->Result<Vec<String>,ImportError>{
+    let(doc,_)=split_glb(bytes)?;variant_names(&doc)
+}
+pub fn gltf_json_material_variant_names(bytes:&[u8])->Result<Vec<String>,ImportError>{
+    if bytes.len()>MAX_BYTES{return Err(ImportError::TooLarge);}variant_names(&json::parse(bytes)?)
+}
+pub fn import_glb(bytes: &[u8]) -> Result<Scene, ImportError> {
+    import_glb_with_images(bytes,&[])
+}
+pub fn import_glb_with_images(bytes:&[u8],images:&[Option<GltfImageInput<'_>>])->Result<Scene,ImportError>{
+    import_glb_variant_internal(bytes,images,None)
+}
+/// Instantiate an ordinary static scene with one authored material variant.
+/// The scene owns the resolved materials; this does not retain a live
+/// variant registry or implement renderer switching.
+pub fn import_glb_with_material_variant(bytes:&[u8],variant:usize)->Result<Scene,ImportError>{
+    import_glb_variant_internal(bytes,&[],Some(variant))
+}
+pub fn import_glb_with_material_variant_and_images(bytes:&[u8],variant:usize,images:&[Option<GltfImageInput<'_>>])->Result<Scene,ImportError>{
+    import_glb_variant_internal(bytes,images,Some(variant))
+}
+fn import_glb_variant_internal(bytes:&[u8],images:&[Option<GltfImageInput<'_>>],active:Option<usize>)->Result<Scene,ImportError>{
+    let (mut doc,bin)=split_glb(bytes)?;
+    resolve_material_variant(&mut doc,active)?;
     let buffers=array(&doc,"buffers")?;
     let buffers=if buffers.is_empty(){if !bin.is_empty(){return Err(ImportError::InvalidContainer);}Vec::new()}else{
         if buffers.len()!=1{return Err(ImportError::Unsupported);}
@@ -1115,8 +1226,15 @@ pub fn import_gltf_json(bytes:&[u8],supplied:&[Option<&[u8]>])->Result<Scene,Imp
 /// Missing resources may be embedded data URIs; external URI resolution is
 /// deliberately not performed by the library.
 pub fn import_gltf_json_with_resources(bytes:&[u8],supplied:&[Option<&[u8]>],images:&[Option<GltfImageInput<'_>>])->Result<Scene,ImportError>{
+    import_gltf_json_variant_internal(bytes,supplied,images,None)
+}
+pub fn import_gltf_json_with_material_variant(bytes:&[u8],variant:usize,supplied:&[Option<&[u8]>],images:&[Option<GltfImageInput<'_>>])->Result<Scene,ImportError>{
+    import_gltf_json_variant_internal(bytes,supplied,images,Some(variant))
+}
+fn import_gltf_json_variant_internal(bytes:&[u8],supplied:&[Option<&[u8]>],images:&[Option<GltfImageInput<'_>>],active:Option<usize>)->Result<Scene,ImportError>{
     if bytes.len()>MAX_BYTES{return Err(ImportError::TooLarge);}
-    let doc=json::parse(bytes)?;let definitions=array(&doc,"buffers")?;
+    let mut doc=json::parse(bytes)?;resolve_material_variant(&mut doc,active)?;
+    let definitions=array(&doc,"buffers")?;
     let image_defs=array(&doc,"images")?;
     if image_defs.len()>4096||!images.is_empty()&&images.len()!=image_defs.len(){return Err(ImportError::InvalidReference);}
     if definitions.len()>4096||(!supplied.is_empty()&&supplied.len()!=definitions.len()){return Err(ImportError::InvalidReference);}

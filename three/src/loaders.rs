@@ -1187,3 +1187,18 @@ pub(crate) fn parse_geometry_record(j:&crate::json::Json)->Result<crate::BufferG
         _=>Err(LoaderError::Unsupported{line:0}),
     }
 }
+
+impl GLTFLoader {
+    /// Names in authored variant order, for caller choice by explicit index.
+    pub fn material_variant_names(&self,bytes:&[u8])->Result<Vec<String>,LoaderError>{
+        check_bytes(bytes)?;
+        Ok(if bytes.starts_with(b"glTF"){crate::glb_material_variant_names(bytes)?}
+            else{crate::gltf_json_material_variant_names(bytes)?})
+    }
+    pub fn parse_glb_variant(&self,bytes:&[u8],variant:usize,images:&[Option<crate::GltfImageInput<'_>>])->Result<Scene,LoaderError>{
+        check_bytes(bytes)?;Ok(crate::import_glb_with_material_variant_and_images(bytes,variant,images)?)
+    }
+    pub fn parse_json_variant(&self,bytes:&[u8],variant:usize,buffers:&[Option<&[u8]>],images:&[Option<crate::GltfImageInput<'_>>])->Result<Scene,LoaderError>{
+        check_bytes(bytes)?;Ok(crate::import_gltf_json_with_material_variant(bytes,variant,buffers,images)?)
+    }
+}

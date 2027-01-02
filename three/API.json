@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 567,
+  "count": 572,
   "examples": [
     {
       "name": "model",
@@ -2943,7 +2943,7 @@
       "rust_path": "lutinrs_three::import_glb",
       "category": "static glTF import",
       "source_path": "src/import.rs",
-      "source_line": 1058,
+      "source_line": 1188,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2953,7 +2953,7 @@
       "rust_path": "lutinrs_three::import_glb_with_images",
       "category": "static glTF import",
       "source_path": "src/import.rs",
-      "source_line": 1061,
+      "source_line": 1191,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2963,7 +2963,7 @@
       "rust_path": "lutinrs_three::import_gltf_json",
       "category": "static glTF import",
       "source_path": "src/import.rs",
-      "source_line": 1111,
+      "source_line": 1222,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2973,7 +2973,7 @@
       "rust_path": "lutinrs_three::import_gltf_json_with_resources",
       "category": "static glTF import",
       "source_path": "src/import.rs",
-      "source_line": 1117,
+      "source_line": 1228,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -5715,6 +5715,56 @@
       "source_path": "src/font/ttf.rs",
       "source_line": 386,
       "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "glb_material_variant_names",
+      "rust_path": "lutinrs_three::glb_material_variant_names",
+      "category": "io",
+      "source_path": "src/import.rs",
+      "source_line": 1182,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "gltf_json_material_variant_names",
+      "rust_path": "lutinrs_three::gltf_json_material_variant_names",
+      "category": "io",
+      "source_path": "src/import.rs",
+      "source_line": 1185,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "import_glb_with_material_variant",
+      "rust_path": "lutinrs_three::import_glb_with_material_variant",
+      "category": "io",
+      "source_path": "src/import.rs",
+      "source_line": 1197,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "import_glb_with_material_variant_and_images",
+      "rust_path": "lutinrs_three::import_glb_with_material_variant_and_images",
+      "category": "io",
+      "source_path": "src/import.rs",
+      "source_line": 1200,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "import_gltf_json_with_material_variant",
+      "rust_path": "lutinrs_three::import_gltf_json_with_material_variant",
+      "category": "io",
+      "source_path": "src/import.rs",
+      "source_line": 1231,
+      "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
     }

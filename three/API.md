@@ -372,10 +372,10 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 ## static glTF import
 
 `lutinrs_three::GltfImageInput` — [src/import.rs](src/import.rs#L390)  
-`lutinrs_three::import_glb` — [src/import.rs](src/import.rs#L1058)  
-`lutinrs_three::import_glb_with_images` — [src/import.rs](src/import.rs#L1061)  
-`lutinrs_three::import_gltf_json` — [src/import.rs](src/import.rs#L1111)  
-`lutinrs_three::import_gltf_json_with_resources` — [src/import.rs](src/import.rs#L1117)  
+`lutinrs_three::import_glb` — [src/import.rs](src/import.rs#L1188)  
+`lutinrs_three::import_glb_with_images` — [src/import.rs](src/import.rs#L1191)  
+`lutinrs_three::import_gltf_json` — [src/import.rs](src/import.rs#L1222)  
+`lutinrs_three::import_gltf_json_with_resources` — [src/import.rs](src/import.rs#L1228)  
 `lutinrs_three::ImportError` — [src/import.rs](src/import.rs#L10)
 
 ## texture data/sampling
@@ -718,3 +718,9 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::TextGeometryOptions` — [src/font.rs](src/font.rs#L162)
 
 - `lutinrs_three::TTFLoader` — [src/font/ttf.rs](src/font/ttf.rs#L386)
+
+- `lutinrs_three::glb_material_variant_names` — [src/import.rs](src/import.rs#L1182)
+- `lutinrs_three::gltf_json_material_variant_names` — [src/import.rs](src/import.rs#L1185)
+- `lutinrs_three::import_glb_with_material_variant` — [src/import.rs](src/import.rs#L1197)
+- `lutinrs_three::import_glb_with_material_variant_and_images` — [src/import.rs](src/import.rs#L1200)
+- `lutinrs_three::import_gltf_json_with_material_variant` — [src/import.rs](src/import.rs#L1231)
