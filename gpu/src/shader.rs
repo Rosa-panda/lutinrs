@@ -2,8 +2,9 @@
 //!
 //! A single DAG emits both a complete SPIR-V 1.0 shader module and equivalent
 //! MSL source. This initial scalar/vector subset covers arithmetic, interpolation
-//! and common lighting expressions, including color texture/sampler bindings.
-//! Matrices, uniform blocks, control flow and compute stages remain future lowering.
+//! and common lighting expressions, including texture/sampler bindings and
+//! typed uniform blocks. General matrix expressions, storage bindings, control
+//! flow and compute stages remain future lowering.
 use crate::GpuError;
 use std::fmt::Write;
 use std::marker::PhantomData;
@@ -74,6 +75,8 @@ enum Op {
     Clamp(usize, usize, usize), Mix(usize, usize, usize), Pow(usize, usize),
     Compose4(usize, usize), Xyz(usize), Extract(usize, u8),
     Sample { texture: u8, sampler: u8, uv: usize, lod: Option<usize> },
+    DepthSample { texture: u8, sampler: u8, uv: usize, reference: usize },
+    Uniform(u8), MatrixTransform { matrix: u8, value: usize },
 }
 
 #[derive(Clone, Copy)]
@@ -92,16 +95,41 @@ pub struct Graph {
 pub struct InterfaceVariable { pub location: u8, pub kind: ValueKind }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BindingKind { ColorTexture2d, Sampler }
+pub enum BindingKind { ColorTexture2d, DepthTexture2d, Sampler, ComparisonSampler, Uniform(ValueKind), UniformMat4 }
 
-/// Fixed descriptor-set zero binding, mapped to the same Metal texture or sampler index.
+/// Fixed descriptor-set zero binding. Metal texture/sampler indices match the
+/// binding, while uniform buffers reserve indices 0..7 for vertex streams.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ShaderBinding { pub binding: u8, pub kind: BindingKind }
+
+impl ShaderBinding {
+    pub const fn metal_index(self) -> Option<u8> {
+        match self.kind {
+            BindingKind::Uniform(_) | BindingKind::UniformMat4 if self.binding < 23 => Some(self.binding + 8),
+            BindingKind::Sampler | BindingKind::ComparisonSampler if self.binding < 16 => Some(self.binding),
+            BindingKind::ColorTexture2d | BindingKind::DepthTexture2d if self.binding < 32 => Some(self.binding),
+            _ => None,
+        }
+    }
+    /// Conservative std140-compatible descriptor range, with a whole vec4
+    /// slot for each scalar/vector and four slots for a column-major mat4.
+    pub const fn minimum_uniform_bytes(self) -> Option<u64> {
+        match self.kind { BindingKind::Uniform(_) => Some(16), BindingKind::UniformMat4 => Some(64), _ => None }
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Texture2d { graph: u64, binding: u8 }
 #[derive(Clone, Copy, Debug)]
 pub struct Sampler { graph: u64, binding: u8 }
+#[derive(Clone, Copy, Debug)]
+pub struct DepthTexture2d { graph: u64, binding: u8 }
+#[derive(Clone, Copy, Debug)]
+pub struct ComparisonSampler { graph: u64, binding: u8 }
+#[derive(Clone, Copy, Debug)]
+pub struct Uniform<T: Value> { graph: u64, binding: u8, marker: PhantomData<fn() -> T> }
+#[derive(Clone, Copy, Debug)]
+pub struct UniformMat4 { graph: u64, binding: u8 }
 
 #[derive(Clone, Debug)]
 pub struct FragmentShader {
@@ -205,7 +233,9 @@ impl Graph {
         let index = usize::from(binding);
         // Keep within the common Metal sampler-index baseline and one
         // descriptor-set-zero namespace for Vulkan.
-        if index >= MAX_INPUTS || (kind == BindingKind::Sampler && index >= 16) {
+        if index >= MAX_INPUTS
+            || (matches!(kind, BindingKind::Sampler | BindingKind::ComparisonSampler) && index >= 16)
+            || (matches!(kind, BindingKind::Uniform(_) | BindingKind::UniformMat4) && index >= 23) {
             return Err(GpuError::InvalidDescriptor("shader resource binding limit"));
         }
         if self.bindings[index].is_some_and(|previous| previous != kind) {
@@ -223,6 +253,52 @@ impl Graph {
     pub fn sampler(&mut self, binding: u8) -> Result<Sampler, GpuError> {
         self.bind(binding, BindingKind::Sampler)?;
         Ok(Sampler { graph: self.id, binding })
+    }
+
+    pub fn depth_texture2d(&mut self, binding: u8) -> Result<DepthTexture2d, GpuError> {
+        self.bind(binding, BindingKind::DepthTexture2d)?;
+        Ok(DepthTexture2d { graph: self.id, binding })
+    }
+
+    pub fn comparison_sampler(&mut self, binding: u8) -> Result<ComparisonSampler, GpuError> {
+        self.bind(binding, BindingKind::ComparisonSampler)?;
+        Ok(ComparisonSampler { graph: self.id, binding })
+    }
+
+    pub fn uniform<T: Value>(&mut self, binding: u8) -> Result<Uniform<T>, GpuError> {
+        self.bind(binding, BindingKind::Uniform(T::KIND))?;
+        Ok(Uniform { graph: self.id, binding, marker: PhantomData })
+    }
+
+    pub fn load_uniform<T: Value>(&mut self, uniform: Uniform<T>) -> Result<Expr<T>, GpuError> {
+        if uniform.graph != self.id || self.bindings[usize::from(uniform.binding)] != Some(BindingKind::Uniform(T::KIND)) {
+            return Err(GpuError::InvalidDescriptor("foreign or incompatible uniform"));
+        }
+        self.push(Op::Uniform(uniform.binding))
+    }
+
+    /// Column-major mat4 uniform (64 bytes), suitable for transforming clip-space positions.
+    pub fn uniform_mat4(&mut self, binding: u8) -> Result<UniformMat4, GpuError> {
+        self.bind(binding, BindingKind::UniformMat4)?;
+        Ok(UniformMat4 { graph: self.id, binding })
+    }
+
+    pub fn transform(&mut self, matrix: UniformMat4, value: Expr<Float4>) -> Result<Expr<Float4>, GpuError> {
+        if matrix.graph != self.id || self.bindings[usize::from(matrix.binding)] != Some(BindingKind::UniformMat4) {
+            return Err(GpuError::InvalidDescriptor("foreign or incompatible matrix uniform"));
+        }
+        self.push(Op::MatrixTransform { matrix: matrix.binding, value: self.get(value)? })
+    }
+
+    /// Fragment-stage depth comparison sampling; the native sampler must use
+    /// a comparison function and compatible depth texture.
+    pub fn sample_depth(&mut self, texture: DepthTexture2d, sampler: ComparisonSampler, uv: Expr<Float2>, reference: Expr<Float>) -> Result<Expr<Float>, GpuError> {
+        if texture.graph != self.id || sampler.graph != self.id
+            || self.bindings[usize::from(texture.binding)] != Some(BindingKind::DepthTexture2d)
+            || self.bindings[usize::from(sampler.binding)] != Some(BindingKind::ComparisonSampler) {
+            return Err(GpuError::InvalidDescriptor("foreign or incompatible depth/sampler binding"));
+        }
+        self.push(Op::DepthSample { texture: texture.binding, sampler: sampler.binding, uv: self.get(uv)?, reference: self.get(reference)? })
     }
 
     fn sample_node(&mut self, texture: Texture2d, sampler: Sampler, uv: Expr<Float2>, lod: Option<Expr<Float>>) -> Result<Expr<Float4>, GpuError> {
@@ -311,7 +387,7 @@ impl Graph {
     /// Y to preserve the Vulkan-positive-height viewport convention.
     pub fn vertex(&self, position: Expr<Float4>, varyings: &[Varying]) -> Result<VertexShader, GpuError> {
         let position = self.get(position)?;
-        if self.nodes.iter().any(|node| matches!(node.op, Op::Sample { lod: None, .. })) {
+        if self.nodes.iter().any(|node| matches!(node.op, Op::Sample { lod: None, .. } | Op::DepthSample { .. })) {
             return Err(GpuError::InvalidDescriptor("vertex shader sampling requires explicit LOD"));
         }
         let mut used = [false; MAX_INPUTS];
@@ -364,7 +440,10 @@ impl Graph {
                 comma = true;
                 match kind {
                     BindingKind::ColorTexture2d => { let _ = write!(source, "texture2d<float> t{binding} [[texture({binding})]]"); }
-                    BindingKind::Sampler => { let _ = write!(source, "sampler s{binding} [[sampler({binding})]]"); }
+                    BindingKind::DepthTexture2d => { let _ = write!(source, "depth2d<float> d{binding} [[texture({binding})]]"); }
+                    BindingKind::Sampler | BindingKind::ComparisonSampler => { let _ = write!(source, "sampler s{binding} [[sampler({binding})]]"); }
+                    BindingKind::Uniform(kind) => { let _ = write!(source, "constant {}& u{binding} [[buffer({})]]", kind.msl(), binding + 8); }
+                    BindingKind::UniformMat4 => { let _ = write!(source, "constant float4x4& u{binding} [[buffer({})]]", binding + 8); }
                 }
             }
         }
@@ -399,6 +478,9 @@ impl Graph {
                     if let Some(lod) = lod { let _ = write!(source, ", level(n{lod})"); }
                     source.push(')');
                 }
+                Op::DepthSample { texture, sampler, uv, reference } => { let _ = write!(source, "d{texture}.sample_compare(s{sampler}, n{uv}, n{reference})"); }
+                Op::Uniform(binding) => { let _ = write!(source, "u{binding}"); }
+                Op::MatrixTransform { matrix, value } => { let _ = write!(source, "u{matrix} * n{value}"); }
             }
             source.push_str(";\n");
         }
@@ -445,28 +527,73 @@ impl Graph {
         inst(&mut globals, 33, &[6, 5]);
         for ty in 1..=4 { inst(&mut globals, 32, &[6 + ty, 1, ty]); }
         for ty in 1..=4 { inst(&mut globals, 32, &[10 + ty, 3, ty]); }
-        // Separate image and sampler descriptor bindings in set zero. The
-        // sampled-image object is combined only in the function's SSA block.
+        // Separate sampled image/sampler and std140 uniform blocks in set zero.
         let image_type = alloc();
+        let depth_image_type = alloc();
         let sampler_type = alloc();
         let sampled_type = alloc();
+        let depth_sampled_type = alloc();
         let image_pointer = alloc();
+        let depth_pointer = alloc();
         let sampler_pointer = alloc();
-        if self.bindings.iter().any(Option::is_some) {
-            inst(&mut globals, 25, &[image_type, 1, 1, 0, 0, 0, 1, 0]); // float 2D sampled image
+        let matrix_type = alloc();
+        let mut uniform_ptr = [0u32; 5];
+        let mut block_ptr = [0u32; 5];
+        let has_images = self.bindings.iter().flatten().any(|kind| matches!(kind,
+            BindingKind::ColorTexture2d | BindingKind::DepthTexture2d | BindingKind::Sampler | BindingKind::ComparisonSampler));
+        let has_uniform = self.bindings.iter().flatten().any(|kind| matches!(kind, BindingKind::Uniform(_) | BindingKind::UniformMat4));
+        if output.is_vertex() || has_uniform {
+            inst(&mut globals, 21, &[UINT, 32, 0]);
+            inst(&mut globals, 43, &[UINT, ZERO, 0]);
+        }
+        if has_images {
+            inst(&mut globals, 25, &[image_type, 1, 1, 0, 0, 0, 1, 0]); // color 2D image
+            inst(&mut globals, 25, &[depth_image_type, 1, 1, 1, 0, 0, 1, 0]); // depth 2D image
             inst(&mut globals, 26, &[sampler_type]);
             inst(&mut globals, 27, &[sampled_type, image_type]);
+            inst(&mut globals, 27, &[depth_sampled_type, depth_image_type]);
             inst(&mut globals, 32, &[image_pointer, 0, image_type]);
+            inst(&mut globals, 32, &[depth_pointer, 0, depth_image_type]);
             inst(&mut globals, 32, &[sampler_pointer, 0, sampler_type]);
-            for (binding, kind) in self.bindings.iter().enumerate() {
-                if let Some(kind) = kind {
-                    let variable = alloc();
-                    resource_vars[binding] = variable;
-                    inst(&mut annotations, 71, &[variable, 34, 0]); // DescriptorSet
-                    inst(&mut annotations, 71, &[variable, 33, binding as u32]); // Binding
-                    let pointer = if *kind == BindingKind::ColorTexture2d { image_pointer } else { sampler_pointer };
-                    inst(&mut globals, 59, &[pointer, variable, 0]);
-                }
+        }
+        if self.bindings.contains(&Some(BindingKind::UniformMat4)) {
+            inst(&mut globals, 24, &[matrix_type, 4, 4]); // four vec4 columns
+        }
+        for (binding, kind) in self.bindings.iter().enumerate() {
+            if let Some(kind) = kind {
+                let (pointer, storage) = match kind {
+                    BindingKind::ColorTexture2d => (image_pointer, 0),
+                    BindingKind::DepthTexture2d => (depth_pointer, 0),
+                    BindingKind::Sampler | BindingKind::ComparisonSampler => (sampler_pointer, 0),
+                    BindingKind::Uniform(_) | BindingKind::UniformMat4 => {
+                        let (index, ty) = match kind {
+                            BindingKind::Uniform(kind) => (kind.lanes() - 1, kind.spirv_type()),
+                            _ => (4, matrix_type),
+                        };
+                        if block_ptr[index] == 0 {
+                            let block = alloc();
+                            let block_pointer = alloc();
+                            let value_pointer = alloc();
+                            block_ptr[index] = block_pointer;
+                            uniform_ptr[index] = value_pointer;
+                            inst(&mut annotations, 71, &[block, 2]); // Block
+                            inst(&mut annotations, 72, &[block, 0, 35, 0]); // Offset
+                            if index == 4 {
+                                inst(&mut annotations, 72, &[block, 0, 5]); // ColMajor
+                                inst(&mut annotations, 72, &[block, 0, 7, 16]); // MatrixStride
+                            }
+                            inst(&mut globals, 30, &[block, ty]);
+                            inst(&mut globals, 32, &[block_pointer, 2, block]);
+                            inst(&mut globals, 32, &[value_pointer, 2, ty]);
+                        }
+                        (block_ptr[index], 2)
+                    }
+                };
+                let variable = alloc();
+                resource_vars[binding] = variable;
+                inst(&mut annotations, 71, &[variable, 34, 0]); // DescriptorSet
+                inst(&mut annotations, 71, &[variable, 33, binding as u32]); // Binding
+                inst(&mut globals, 59, &[pointer, variable, storage]);
             }
         }
         match output {
@@ -481,8 +608,6 @@ impl Graph {
                 inst(&mut annotations, 71, &[PER_VERTEX, 2]); // Block
                 inst(&mut globals, 30, &[PER_VERTEX, 4]);
                 inst(&mut globals, 32, &[OUT_BLOCK_POINTER, 3, PER_VERTEX]);
-                inst(&mut globals, 21, &[UINT, 32, 0]);
-                inst(&mut globals, 43, &[UINT, ZERO, 0]);
                 inst(&mut globals, 59, &[OUT_BLOCK_POINTER, OUT_BLOCK, 3]);
                 for varying in varyings {
                     let variable = alloc();
@@ -542,6 +667,27 @@ impl Graph {
                     } else {
                         inst(&mut body, 87, &[ty, value, combined, id(uv)]);
                     }
+                }
+                Op::DepthSample { texture, sampler, uv, reference } => {
+                    let image = alloc();
+                    let sample = alloc();
+                    let combined = alloc();
+                    inst(&mut body, 61, &[depth_image_type, image, resource_vars[usize::from(texture)]]);
+                    inst(&mut body, 61, &[sampler_type, sample, resource_vars[usize::from(sampler)]]);
+                    inst(&mut body, 86, &[depth_sampled_type, combined, image, sample]);
+                    inst(&mut body, 89, &[ty, value, combined, id(uv), id(reference)]);
+                }
+                Op::Uniform(binding) => {
+                    let pointer = alloc();
+                    inst(&mut body, 65, &[uniform_ptr[node.kind.lanes() - 1], pointer, resource_vars[usize::from(binding)], ZERO]);
+                    inst(&mut body, 61, &[ty, value, pointer]);
+                }
+                Op::MatrixTransform { matrix, value: input } => {
+                    let pointer = alloc();
+                    let loaded = alloc();
+                    inst(&mut body, 65, &[uniform_ptr[4], pointer, resource_vars[usize::from(matrix)], ZERO]);
+                    inst(&mut body, 61, &[matrix_type, loaded, pointer]);
+                    inst(&mut body, 145, &[ty, value, loaded, id(input)]);
                 }
             }
         }

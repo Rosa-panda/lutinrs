@@ -23,6 +23,8 @@ fn main() -> io::Result<()> {
     let compiled = graph.fragment(color).map_err(io::Error::other)?;
     let mut vertex = Graph::new().map_err(io::Error::other)?;
     let position = vertex.input::<Float4>(0).map_err(io::Error::other)?;
+    let matrix = vertex.uniform_mat4(2).map_err(io::Error::other)?;
+    let position = vertex.transform(matrix, position).map_err(io::Error::other)?;
     let normal = vertex.input::<Float3>(1).map_err(io::Error::other)?;
     let varying = vertex.varying(0, normal).map_err(io::Error::other)?;
     let vertex = vertex.vertex(position, &[varying]).map_err(io::Error::other)?;
@@ -42,5 +44,20 @@ fn main() -> io::Result<()> {
     let bytes: Vec<u8> = sampled.spirv.into_iter().flat_map(u32::to_le_bytes).collect();
     std::fs::write(directory.join("texture.frag.spv"), bytes)?;
     std::fs::write(directory.join("texture.frag.metal"), sampled.metal)?;
+    let mut depth_graph = Graph::new().map_err(io::Error::other)?;
+    let depth = depth_graph.depth_texture2d(0).map_err(io::Error::other)?;
+    let sampler = depth_graph.comparison_sampler(1).map_err(io::Error::other)?;
+    let uv = depth_graph.input::<Float2>(0).map_err(io::Error::other)?;
+    let reference = depth_graph.uniform::<Float>(2).map_err(io::Error::other)?;
+    let reference = depth_graph.load_uniform(reference).map_err(io::Error::other)?;
+    let visibility = depth_graph.sample_depth(depth, sampler, uv, reference).map_err(io::Error::other)?;
+    let white = depth_graph.constant::<Float3>(&[1.0, 1.0, 1.0]).map_err(io::Error::other)?;
+    let rgb = depth_graph.scale(white, visibility).map_err(io::Error::other)?;
+    let alpha = depth_graph.constant::<Float>(&[1.0]).map_err(io::Error::other)?;
+    let output = depth_graph.rgba(rgb, alpha).map_err(io::Error::other)?;
+    let shadow = depth_graph.fragment(output).map_err(io::Error::other)?;
+    let bytes: Vec<u8> = shadow.spirv.into_iter().flat_map(u32::to_le_bytes).collect();
+    std::fs::write(directory.join("shadow.frag.spv"), bytes)?;
+    std::fs::write(directory.join("shadow.frag.metal"), shadow.metal)?;
     Ok(())
 }

@@ -115,8 +115,12 @@ Arithmetic, dot/cross/normalize/reflect, clamp/mix/pow, vector scaling and
 components are supported. Vertex position and typed interpolated varyings can be linked to fragment
 inputs before native pipeline creation. Color texture2D and sampler bindings lower to separate Vulkan set-zero
 resources and matching Metal indices; implicit fragment sampling and explicit
-LOD sampling are implemented. Compute stages, depth comparison sampling,
-matrices, uniform/storage shader bindings and control flow remain pending.
+LOD sampling are implemented. Depth texture comparison sampling is available in fragment graphs; scalar/vector
+uniform blocks and a column-major mat4 transform lower to standard Vulkan
+uniform layouts and Metal constant-buffer arguments. Metal reserves vertex
+stream buffer indices 0..7 and maps shader uniforms to binding+8. Compute
+stages, general matrix expressions, storage shader bindings and control flow
+remain pending.
 
 The `command_state` module supplies reusable render/compute/copy encoder
 state transitions, checked buffer-copy ranges and monotonic retirement
