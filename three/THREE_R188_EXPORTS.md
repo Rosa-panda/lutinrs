@@ -45,17 +45,17 @@ Pin: [official ef8cc6431ec0caea30aa9326dcf5d55d83f77391](https://github.com/mrdo
 | TextureSource | `src/textures/TextureSource.js` | `TextureSource` — partial implemented; method/backend parity not established |
 | Source | `src/textures/TextureSource.js` | `Source` — partial implemented; method/backend parity not established |
 | AnimationLoader | `src/loaders/AnimationLoader.js` | #184 animation pending |
-| CompressedTextureLoader | `src/loaders/CompressedTextureLoader.js` | #182 loader pending |
-| CubeTextureLoader | `src/loaders/CubeTextureLoader.js` | #182 loader pending |
-| DataTextureLoader | `src/loaders/DataTextureLoader.js` | #182 loader pending |
-| TextureLoader | `src/loaders/TextureLoader.js` | #182 loader pending |
-| ObjectLoader | `src/loaders/ObjectLoader.js` | #182 loader pending |
-| MaterialLoader | `src/loaders/MaterialLoader.js` | #182 loader pending |
-| BufferGeometryLoader | `src/loaders/BufferGeometryLoader.js` | #182 loader pending |
+| CompressedTextureLoader | `src/loaders/CompressedTextureLoader.js` | `CompressedTextureLoader` — partial implemented; method/backend parity not established |
+| CubeTextureLoader | `src/loaders/CubeTextureLoader.js` | `CubeTextureLoader` — partial implemented; method/backend parity not established |
+| DataTextureLoader | `src/loaders/DataTextureLoader.js` | `DataTextureLoader` — partial implemented; method/backend parity not established |
+| TextureLoader | `src/loaders/TextureLoader.js` | `TextureLoader` — partial implemented; method/backend parity not established |
+| ObjectLoader | `src/loaders/ObjectLoader.js` | `ObjectLoader` — partial implemented; method/backend parity not established |
+| MaterialLoader | `src/loaders/MaterialLoader.js` | `MaterialLoader` — partial implemented; method/backend parity not established |
+| BufferGeometryLoader | `src/loaders/BufferGeometryLoader.js` | `BufferGeometryLoader` — partial implemented; method/backend parity not established |
 | DefaultLoadingManager | `src/loaders/LoadingManager.js` | explicit `LoadingManager` per owner (no mutable global) |
 | LoadingManager | `src/loaders/LoadingManager.js` | `LoadingManager` — partial implemented; method/backend parity not established |
-| ImageLoader | `src/loaders/ImageLoader.js` | #182 loader pending |
-| ImageBitmapLoader | `src/loaders/ImageBitmapLoader.js` | #182 loader pending |
+| ImageLoader | `src/loaders/ImageLoader.js` | `ImageLoader` — partial implemented; method/backend parity not established |
+| ImageBitmapLoader | `src/loaders/ImageBitmapLoader.js` | `ImageBitmapLoader` — partial implemented; method/backend parity not established |
 | FileLoader | `src/loaders/FileLoader.js` | `FileLoader` — partial implemented; method/backend parity not established |
 | Loader | `src/loaders/Loader.js` | `Loader` — partial implemented; method/backend parity not established |
 | LoaderUtils | `src/loaders/LoaderUtils.js` | `LoaderUtils` — partial implemented; method/backend parity not established |
@@ -674,4 +674,4 @@ Pin: [official ef8cc6431ec0caea30aa9326dcf5d55d83f77391](https://github.com/mrdo
 
 ## Addon barrel
 
-Separate addon inventory covers native ordinary graphic/math/loader equivalents. Core GLTFLoader, OBJLoader, STLLoader named Rust implementations; RoundedBoxGeometry and additional studio/CSG facilities exist; no blanket addon compatibility. 
+[Separate addon inventory](THREE_R188_ADDONS_EXPORTS.md) covers native ordinary graphic/math/loader equivalents. Core GLTFLoader, OBJLoader, STLLoader named Rust implementations; RoundedBoxGeometry and additional studio/CSG facilities exist; no blanket addon compatibility. 

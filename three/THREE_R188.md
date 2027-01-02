@@ -51,3 +51,9 @@ Core DataUtils (binary16 conversion), ShapeUtils (area/winding/validated hole tr
 ## Source export accounting
 
 [Core/WebGL/WebGPU and package export ledger](THREE_R188_EXPORTS.md) maps names and paths to partial/pending Rust status; [TSL/Nodes leaf inventory](THREE_R188_TSL_EXPORTS.md) enumerates exact pinned source symbols, all renderer-stage pending. Addons are separate, not core-completion metrics. No cloud test of expanded source was requested.
+
+The [Addons source leaf manifest](THREE_R188_ADDONS_EXPORTS.md) records 251 entrypoint routes (220 ordinary graphics/model/asset/tool leaves expanded, 31 platform adapters not expanded), 317 unique ordinary leaf names and 262 top-level ordinary names; **all unlisted Rust behaviors are pending**, not covered percentages. Named basic GLTF/OBJ/STL loaders, RoundedBox geometry and some analogous mathematical/modeling features are only partial matches.
+
+Local embedded Three JSON specializations: BufferGeometryLoader retains typed numeric arrays, index, groups/morph/draw ranges (strict excludes interleaved/external descriptors); MaterialLoader reads a limited explicit conventional material data subset; ObjectLoader resolves embedded geometry/material UUIDs and Mesh/Group/Scene transforms without external assets. No parameterized constructor/texture/skin/animation JSON or generalized scene deserialization claim.
+
+Core local image/texture loaders now accept caller-specified raw pixel layout; ImageBitmapLoader is an owned Rust raw-image alias, not DOM bitmap loading. Texture/DataTexture/CubeTexture/CompressedTexture loader families validate explicit local byte lengths and face/mip layout. No implicit image codec, texture decompression or image download.
