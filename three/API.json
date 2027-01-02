@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 637,
+  "count": 638,
   "examples": [
     {
       "name": "model",
@@ -6415,6 +6415,16 @@
       "source_path": "src/instanced_geometry_record.rs",
       "source_line": 81,
       "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ImageDataUrlEncoding",
+      "rust_path": "lutinrs_three::ImageDataUrlEncoding",
+      "category": "modeling helpers",
+      "source_path": "src/image_data_url.rs",
+      "source_line": 18,
+      "declared_as": "enum",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
     }

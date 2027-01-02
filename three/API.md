@@ -809,3 +809,5 @@ Multi-scene static glTF: `lutinrs_three::GltfSceneInput`, `lutinrs_three::export
 Multi-scene native import: `lutinrs_three::GltfSceneBundle`, `lutinrs_three::import_glb_scene_bundle`, `lutinrs_three::import_gltf_json_scene_bundle` — [src/import.rs](src/import.rs), all authored scenes and original catalog with aggregate native reader bounds.
 
 `lutinrs_three::InstanceAttributeRecord`, `lutinrs_three::InstancedGeometryRecord` — [src/instanced_geometry_record.rs](src/instanced_geometry_record.rs), instance-rate typed geometry JSON via BufferGeometryLoader::parse_instanced_record and native packed output.
+
+`lutinrs_three::ImageDataUrlEncoding` — [src/image_data_url.rs](src/image_data_url.rs), ImageUtils::get_data_url encodes native U8 gray/RGB/RGBA through existing local PNG/JPEG codecs and returns a bounded inline string.

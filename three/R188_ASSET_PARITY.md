@@ -61,6 +61,13 @@ source-only stages.
 | `src/textures/VideoTexture.js` 43b67926 | constructor, clone, update, dispose | `VideoTexture` external descriptor | Host/gated; no video element acquisition, frame callback or GPU transfer. |
 | `src/textures/VideoFrameTexture.js` be7fc1f9 | constructor, update, clone, setFrame | `VideoFrameTexture` external descriptor | Host/gated; no browser frame acquisition. |
 
+## Reviewed ordinary src/extras image/data utilities
+
+| Pinned upstream source / blob | Concrete upstream methods | Rust equivalent | Status |
+| --- | --- | --- | --- |
+| `src/extras/DataUtils.js` c9dd0cff | toHalfFloat/fromHalfFloat | `DataUtils::{to_half_float,from_half_float,to_half_float_ieee}` | Actual native IEEE binary16 decode, saturating encoder and explicit IEEE encoder. Partial parity: native ties-to-even differs from source truncation; no redundant utility needed. |
+| `src/extras/ImageUtils.js` b59f6d2f | getDataURL/sRGBToLinear | `ImageUtils::{get_data_url,srgb_to_linear,srgb8_to_linear,linear_to_srgb8}`, ImageDataUrlEncoding | Partial: actual local PNG/JPEG data URL from native U8 grayscale/RGB/RGBA, no canvas. Color conversion explicitly preserves alpha and returns linear f32 in native packed path rather than JS byte rounding/every-component behavior. |
+
 ## Reviewed ordinary static addons
 
 | Pinned upstream source / blob | Concrete upstream class / methods | Actual Rust equivalent | Status / remaining |
@@ -150,3 +157,5 @@ separately; this asset-specific file does not replace it.
 - GLTFLoader whole static asset scene collection: GltfSceneBundle retains original catalog plus actual scene values in order. GLB/JSON dedicated bundle functions resolve source buffers and meshopt once, reuse one native Reader/texture cache, reset visited node identity per scene and bound aggregate node instances/resources. Explicit selected-scene API unchanged, cannot pass scene_index to bundle. No shared JS object identity, animation, skin or host/plugin loading.
 
 - BufferGeometryLoader.js (7fb0d706): explicit native InstancedGeometryRecord decodes ordinary and instanced packed/interleaved attribute records separately. MeshPerAttribute is retained with checked row/capacity semantics, instanceCount clamps against available instance channels; original vertex-rate descriptor still validates separately. JSON output uses native packed typed instance records, not shared interleaved identity. GPU upload/draw and morph animation gated; old BufferGeometryLoader.parse_instanced remains the existing vertex-only interface.
+
+- ImageUtils.getDataURL (b59f6d2f) implemented with existing native encoders and bounded base64 output. Requires explicit U8 image/channel layout and encoded color interpretation; PNG retains RGBA, JPEG rejects nonopaque alpha rather than silently composite. No host canvas, external URL, new codec or implicit HDR quantization.

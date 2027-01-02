@@ -94,6 +94,7 @@ mod three_json;
 mod three_json_records;
 mod targets;
 mod utils;
+mod image_data_url;
 
 pub use arena::{SceneArena,NodeId,ArenaError,ArenaWorldSnapshot,ArenaWorldTransform};
 pub use attributes::{AttributeError, AttributeScalar, BufferUsage, UpdateRange, BufferAttribute, AttributeData, InterleavedBuffer, InterleavedBufferAttribute, InstancedBufferAttribute, InstancedInterleavedBuffer, GeometryAttributes, BufferGeometryData, GeometryGroup, DrawRange, WireframeIndexData, Float16, Uint8Clamped, Float32BufferAttribute, Float16BufferAttribute, Uint32BufferAttribute, Int32BufferAttribute, Uint16BufferAttribute, Int16BufferAttribute, Uint8BufferAttribute, Int8BufferAttribute, Uint8ClampedBufferAttribute, InstancedBufferGeometry};
@@ -165,6 +166,7 @@ pub use three_json::{export_three_json,ThreeJsonError};
 pub use targets::{RenderTarget,RenderTarget3D,ArrayRenderTarget,CubeRenderTarget,TargetKind,TargetOptions,PixelRect};
 pub use tga::{TGALoader,TgaError};
 pub use textures::{TexturePatch,CanvasTexture, CompressedArrayTexture, CompressedCubeTexture, CompressedMip, CompressedTexture, CubeDepthTexture, CubeTexture, Data3DTexture, DataArrayTexture, DataTexture, DepthTexture, ExternalTexture, ExternalTextureKind, FramebufferTexture, HTMLTexture, PixelFormat, Source, SourceData, TexelData, Texture, TextureError, TextureFilter, TextureImage, TextureMipChain,TextureMipKind, TextureMapping, TextureSource, VideoFrameTexture, VideoTexture, Wrapping};
+pub use image_data_url::ImageDataUrlEncoding;
 pub use utils::{UtilsError,DataUtils,ShapeUtils,PixelChannels,ImageUtils,TextureFit,TextureLayout,TextureUtils,LoaderUtils};
 pub use spatial::{TriangleBvh,SpatialHit,SpatialClosestPoint,Octree,OctreeOptions};
 pub use svg::{SVGLoader,SvgError,SvgDocument,SvgPath,SvgFillRule,SvgFilledShape,SvgLineJoin,SvgLineCap,SvgStrokeStyle,SvgStrokedGeometry};
