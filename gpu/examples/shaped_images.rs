@@ -46,6 +46,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         drop(image);
         assert_eq!(view.image().descriptor().shape(), shape);
     }
-    println!("{backend:?}: owned 3D, array and cube resources/views and subresource transfer");
+    let line = device.create_image(ImageDescriptor::new(ImageShape::D1 { width: 8, layers: 1 }, ImageFormat::Rgba8Unorm, 1, 1,
+        ImageUsage::SAMPLED | ImageUsage::COPY_DESTINATION | ImageUsage::COPY_SOURCE)?)?;
+    let line_copy = device.create_image(line.descriptor())?;
+    let bytes = [31u8; 32];
+    device.upload_image(&line, 0, 0, &bytes)?;
+    device.copy_image(&line, 0, 0, &line_copy, 0, 0)?;
+    let mut output = [0; 32];
+    device.read_image(&line_copy, 0, 0, &mut output)?;
+    assert_eq!(output, bytes);
+    println!("{backend:?}: owned 1D, 3D, array and cube resources/views and subresource transfer");
     Ok(())
 }

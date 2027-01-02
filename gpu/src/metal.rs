@@ -252,7 +252,7 @@ mod native {
         let size = Size { width: WIDTH, height: HEIGHT, depth: 1 };
         send!(blit.as_ptr(), c"copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:", (),
             Object => texture.ptr(), usize => 0, usize => 0, Origin => origin, Size => size,
-            Object => readback.ptr(), usize => 0, usize => PADDED_ROW, usize => READBACK_BYTES);
+            Object => readback.ptr(), usize => 0, usize => PADDED_ROW, usize => 0);
         send!(blit.as_ptr(), c"endEncoding", ());
         send!(command.as_ptr(), c"commit", ());
         send!(command.as_ptr(), c"waitUntilCompleted", ());
@@ -477,9 +477,6 @@ mod native {
         }
 
         fn shaped_transfer(descriptor: crate::image::ImageDescriptor, extent: crate::image::Extent3d) -> Result<ShapedTransfer, GpuError> {
-            if matches!(descriptor.shape(), crate::image::ImageShape::D1 { .. }) {
-                return Err(GpuError::NotImplemented(Backend::Metal));
-            }
             let size = Size { width: extent.width() as usize, height: extent.height() as usize, depth: extent.depth() as usize };
             let row = size.width.checked_mul(descriptor.format().block().bytes as usize).ok_or(GpuError::SizeOverflow)?;
             let padded = row.checked_add(255).ok_or(GpuError::SizeOverflow)? & !255;
@@ -509,7 +506,7 @@ mod native {
             // Metal array/cube layers use slice index; a 3D volume is slice zero
             // and has its depth in sourceSize / bytesPerImage.
             send!(blit.as_ptr(), c"copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:", (),
-                Object => staging.ptr(), usize => 0, usize => layout.padded, usize => layout.slice, Size => layout.size,
+                Object => staging.ptr(), usize => 0, usize => layout.padded, usize => if matches!(descriptor.shape(), crate::image::ImageShape::D3(_)) { layout.slice } else { 0 }, Size => layout.size,
                 Object => image.ptr(), usize => region.base_layer as usize, usize => region.mip as usize, Origin => origin);
             send!(blit.as_ptr(), c"endEncoding", ());
             self.complete(command, &[image, &staging])
@@ -521,7 +518,6 @@ mod native {
             let (destination_mip, destination_layer) = destination_subresource;
             self.same(source)?; self.same(destination)?;
             if Rc::ptr_eq(source, destination) { return Err(GpuError::InvalidDescriptor("aliased shaped image copy")); }
-            if matches!(source_descriptor.shape(), crate::image::ImageShape::D1 { .. }) { return Err(GpuError::NotImplemented(Backend::Metal)); }
             let extent = source_descriptor.extent().mip(source_mip)?;
             let size = Size { width: extent.width() as usize, height: extent.height() as usize, depth: extent.depth() as usize };
             let origin = Origin { x: 0, y: 0, z: 0 };
@@ -562,7 +558,7 @@ mod native {
             let origin = Origin { x: region.origin.x as usize, y: region.origin.y as usize, z: region.origin.z as usize };
             send!(blit.as_ptr(), c"copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:", (),
                 Object => image.ptr(), usize => region.base_layer as usize, usize => region.mip as usize, Origin => origin, Size => layout.size,
-                Object => staging.ptr(), usize => 0, usize => layout.padded, usize => layout.slice);
+                Object => staging.ptr(), usize => 0, usize => layout.padded, usize => if matches!(descriptor.shape(), crate::image::ImageShape::D3(_)) { layout.slice } else { 0 });
             send!(blit.as_ptr(), c"endEncoding", ());
             self.complete(command, &[image, &staging])?;
             let contents = object(send!(staging.ptr(), c"contents", Object), "MTLBuffer contents")?.cast::<u8>();
@@ -744,7 +740,7 @@ mod native {
             let origin = Origin { x: region.x as usize, y: region.y as usize, z: 0 };
             let size = Size { width, height, depth: 1 };
             send!(blit.as_ptr(), c"copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:", (),
-                Object => staging.ptr(), usize => 0, usize => padded, usize => total, Size => size,
+                Object => staging.ptr(), usize => 0, usize => padded, usize => 0, Size => size,
                 Object => texture.ptr(), usize => 0, usize => region.mip as usize, Origin => origin);
             send!(blit.as_ptr(), c"endEncoding", ());
             let completed = self.complete(command, &[texture, &staging]);
@@ -766,7 +762,7 @@ mod native {
             let size = Size { width, height, depth: 1 };
             send!(blit.as_ptr(), c"copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:", (),
                 Object => texture.ptr(), usize => 0, usize => region.mip as usize, Origin => origin, Size => size,
-                Object => staging.ptr(), usize => 0, usize => padded, usize => total);
+                Object => staging.ptr(), usize => 0, usize => padded, usize => 0);
             send!(blit.as_ptr(), c"endEncoding", ());
             let completed = self.complete(command, &[texture, &staging]);
             if completed.is_err() { Self::set_initialized(texture, region.mip, false); }

@@ -288,7 +288,7 @@ The typed shader graph adds vector construction, length/refraction, unary math (
 
 `SurfaceSession<S>` is a safe reusable lifecycle wrapper for a platform-supplied `Surface`: configuration generations, suspend/outdated/lost state, single outstanding frame lease and automatic discard on drop. Native Win32/Android/Metal window presentation still needs its concrete platform adapter; this helper does not create or access windows.
 
-`NativeDevice::create_image` / `create_image_view` now allocate ordinary 1D/2D/3D, array and cube color resources on both native backends, with owned views. This is an uncompressed sampled/transfer baseline; compressed, storage/attachment and multisample shaped images are rejected. Vulkan cube-array views need optional feature enablement; Metal native 3D/cube subset views use documented texture-view casts; 1D-array subset views and 1D mip chains remain explicit pending. Complete shaped subresource transfers are now implemented; graph binding remains separate. Metal 1D blit is explicitly pending.
+`NativeDevice::create_image` / `create_image_view` now allocate ordinary 1D/2D/3D, array and cube color resources on both native backends, with owned views. This is an uncompressed sampled/transfer baseline; compressed, storage/attachment and multisample shaped images are rejected. Vulkan cube-array views need optional feature enablement; Metal native 3D/cube subset views use documented texture-view casts; 1D-array subset views and 1D mip chains remain explicit pending. Complete shaped subresource transfers are now implemented; graph binding remains separate. Metal one-mip 1D blit uses documented height/depth-one regions.
 
 `upload_image` / `read_image` operate on a complete mip and one layer or cube face, or the full depth of a 3D mip. Native staging uses checked packed input and per-subresource layout/initialization state; Metal privately pads rows/slices. The `shaped_images` example roundtrips synthetic bytes. 3D/cube shaped resources now have typed sampled graph bindings; 2D array sampled graph bindings with fixed checked layer now covered.
 
@@ -326,7 +326,7 @@ Graph fixed-function blending includes constant color/alpha factors and finite n
 
 `Graph::fragment_cutout` adds typed scalar-threshold alpha discard, using SPIR-V structured selection/kill and Metal discard_fragment. This is a normal single-color fragment stage, not arbitrary branch injection; derivative nodes are computed before the discard.
 
-`copy_image` directly copies a full matching shaped mip/layer or volume between distinct native images with initialized source, matching format/extent/type and transfer usage. Device-local contents never roundtrip through CPU. Metal 1D copy remains unsupported. `shaped_images` now exercises this before packed readback.
+`copy_image` directly copies a full matching shaped mip/layer or volume between distinct native images with initialized source, matching format/extent/type and transfer usage. Device-local contents never roundtrip through CPU. Metal one-mip 1D copies use ordinary documented single-row regions. `shaped_images` now exercises this before packed readback.
 
 `copy_buffer_batch` uses one Vulkan native copy-region array or one Metal blit encoder and one submission for many aligned regions between distinct buffers. The destination intervals are checked for overlap; source read ranges may overlap. Both host-visible and device-local storage are supported.
 
@@ -335,3 +335,5 @@ Graph fixed-function blending includes constant color/alpha factors and finite n
 The renderable 2D texture path also supports checked packed `upload_texture_region` / `read_texture_region` rectangles, preserving initialized texels outside a partial write. Existing full mip calls delegate to this path; `persistent_resources` includes a one-pixel regional roundtrip.
 
 Metal shaped image views now implement documented 3D mip-range and cube/cube-array face/mip subviews using exact slice ranges (six faces per cube). The portable view validation is still enforced, and unsupported 1D-array subview casts remain explicit.
+
+Metal's blit documentation explicitly supports one-dimensional regions of height/depth 1 and requires zero inter-image stride for 2D transfers. The single-mip 1D shaped upload/read/copy path is now admitted; non-3D transfers set native bytesPerImage to zero while still retaining their checked private staging allocation. Metal 1D mip chains remain pending.
