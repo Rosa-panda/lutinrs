@@ -196,7 +196,7 @@ impl RenderPlan {
     pub fn vertex_buffer_count(&self) -> usize { self.vertex_buffers.len() }
     pub const fn depth_raster_options(&self)->crate::api::DepthRasterOptions{self.depth_raster_options}
     pub(crate) fn set_depth_raster_options(&mut self,options:crate::api::DepthRasterOptions)->Result<(),GpuError>{
-        if !options.bias_clamp.is_finite()||options.bounds.is_some_and(|[min,max]|!min.is_finite()||!max.is_finite()||min<0.||max>1.||min>max)||options.bias_clamp!=0.&&self.depth_bias.is_none()||(options.clamp_depth||options.bounds.is_some()||options.bias_clamp!=0.)&&self.depth.is_none(){return Err(invalid("invalid native depth raster options or missing depth attachment/bias"));}
+        if !options.bias_clamp.is_finite()||options.bounds.is_some_and(|[min,max]|!min.is_finite()||!max.is_finite()||min<0.||max>1.||min>max)||options.bias_clamp!=0.&&(self.depth_bias.is_none()||!matches!(self.topology,PrimitiveTopology::TriangleList|PrimitiveTopology::TriangleStrip))||(options.clamp_depth||options.bounds.is_some()||options.bias_clamp!=0.)&&self.depth.is_none(){return Err(invalid("invalid native depth raster options or missing depth attachment/bias"));}
         self.depth_raster_options=options;Ok(())
     }
     pub const fn logic_operation(&self)->Option<crate::api::LogicOperation>{self.logic_operation}

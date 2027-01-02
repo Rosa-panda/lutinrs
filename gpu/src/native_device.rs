@@ -2825,7 +2825,9 @@ impl NativeDevice {
     pub fn depth_raster_support(&self)->crate::api::DepthRasterSupport{
         #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
         {self.vulkan.depth_raster_support()}
-        #[cfg(not(any(target_os="android",target_os="linux",target_os="windows")))]
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        {self.metal.depth_raster_support()}
+        #[cfg(not(any(target_os="android",target_os="linux",target_os="windows",target_os="macos",target_os="ios")))]
         {crate::api::DepthRasterSupport::default()}
     }
 

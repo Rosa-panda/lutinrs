@@ -1458,6 +1458,18 @@ mod native {
             self.complete(command,&owners)
         }
 
+        pub(crate) fn depth_raster_support(&self)->crate::api::DepthRasterSupport{
+            crate::api::DepthRasterSupport{clamp_depth:metal_supports_family(self.0.device.ptr(),1007)||metal_supports_family(self.0.device.ptr(),2002),bounds:false,bias_clamp:true}
+        }
+        fn apply_depth_clip_mode(&self,encoder:NonNull<c_void>,clamp:bool)->Result<(),GpuError>{
+            // SAFETY: fixed documented native selector, queried before use.
+            let selector=unsafe{sel_registerName(c"setDepthClipMode:".as_ptr())};
+            if send!(encoder.as_ptr(),c"respondsToSelector:",i8,Sel=>selector)!=0{
+                send!(encoder.as_ptr(),c"setDepthClipMode:",(),usize=>usize::from(clamp));
+            }else if clamp{return Err(GpuError::NotImplemented(Backend::Metal));}
+            Ok(())
+        }
+
         pub(crate) fn supports_dual_source_blend(&self)->bool{
             metal_supports_family(self.0.device.ptr(),1002)||metal_supports_family(self.0.device.ptr(),2002)
         }
@@ -1466,7 +1478,8 @@ mod native {
             plan: &crate::render_plan::RenderPlan) -> Result<Rc<PersistentGraphPipeline>, GpuError> {
             use crate::api::{VertexFormat, VertexStepMode, BlendFactor, BlendOperation};
             self.active()?;
-            if plan.depth_raster_options()!=crate::api::DepthRasterOptions::default()||plan.logic_operation().is_some(){return Err(GpuError::NotImplemented(Backend::Metal));}
+            let options=plan.depth_raster_options();
+            if options.bounds.is_some()||options.clamp_depth&&!self.depth_raster_support().clamp_depth||plan.logic_operation().is_some(){return Err(GpuError::NotImplemented(Backend::Metal));}
             if plan.uses_dual_source_blend()&&!self.supports_dual_source_blend(){return Err(GpuError::NotImplemented(Backend::Metal));}
             for color in plan.color().into_iter().chain(plan.second_color()).chain(plan.additional_colors().iter().copied()) { require_normalized_format(self.0.device.ptr(),color.format,plan.samples())?; }
             if (plan.polygon_mode() == crate::api::PolygonMode::Line || plan.point_size().is_some_and(|size| size > 1)) && !metal_supports_family(self.0.device.ptr(), 1002) && !metal_supports_family(self.0.device.ptr(), 2002) {
@@ -1752,6 +1765,7 @@ mod native {
             let encoder = object(send!(command.as_ptr(), c"renderCommandEncoderWithDescriptor:", Object, Object => pass.as_ptr()), "renderCommandEncoderWithDescriptor")?;
             let mut active_polygon = PolygonMode::Fill;
             let mut had_bias = false;
+            let mut active_clamp=false;
             for (pipeline, plan, draw) in draws {
                 send!(encoder.as_ptr(), c"setRenderPipelineState:", (), Object => pipeline.pipeline.ptr());
                 if let Some(depth) = &pipeline.depth { send!(encoder.as_ptr(), c"setDepthStencilState:", (), Object => depth.ptr()); }
@@ -1780,8 +1794,10 @@ mod native {
                 }
                 send!(encoder.as_ptr(), c"setCullMode:", (), usize => match plan.cull_mode() { CullMode::None => 0, CullMode::Front => 1, CullMode::Back => 2 });
                 send!(encoder.as_ptr(), c"setFrontFacingWinding:", (), usize => if plan.front_face() == FrontFace::Clockwise { 0 } else { 1 });
+                let clamp=plan.depth_raster_options().clamp_depth;
+                if clamp!=active_clamp{self.apply_depth_clip_mode(encoder,clamp)?;active_clamp=clamp;}
                 if let Some(bias) = plan.depth_bias() {
-                    send!(encoder.as_ptr(), c"setDepthBias:slopeScale:clamp:", (), f32 => bias.constant, f32 => bias.slope, f32 => 0.0);
+                    send!(encoder.as_ptr(), c"setDepthBias:slopeScale:clamp:", (), f32 => bias.constant, f32 => bias.slope, f32 => plan.depth_raster_options().bias_clamp);
                     had_bias = true;
                 } else if had_bias {
                     send!(encoder.as_ptr(), c"setDepthBias:slopeScale:clamp:", (), f32 => 0.0, f32 => 0.0, f32 => 0.0);
@@ -1995,8 +2011,9 @@ mod native {
             if plan.polygon_mode() == crate::api::PolygonMode::Line { send!(encoder.as_ptr(), c"setTriangleFillMode:", (), usize => 1); }
             send!(encoder.as_ptr(), c"setCullMode:", (), usize => match plan.cull_mode() { CullMode::None => 0, CullMode::Front => 1, CullMode::Back => 2 });
             send!(encoder.as_ptr(), c"setFrontFacingWinding:", (), usize => if plan.front_face() == FrontFace::Clockwise { 0 } else { 1 });
+            if plan.depth_raster_options().clamp_depth{self.apply_depth_clip_mode(encoder,true)?;}
             if let Some(bias) = plan.depth_bias() {
-                send!(encoder.as_ptr(), c"setDepthBias:slopeScale:clamp:", (), f32 => bias.constant, f32 => bias.slope, f32 => 0.0);
+                send!(encoder.as_ptr(), c"setDepthBias:slopeScale:clamp:", (), f32 => bias.constant, f32 => bias.slope, f32 => plan.depth_raster_options().bias_clamp);
             }
             for (slot, (buffer, offset)) in draw.vertices.iter().enumerate() {
                 let offset = usize::try_from(*offset).map_err(|_| GpuError::SizeOverflow)?;
