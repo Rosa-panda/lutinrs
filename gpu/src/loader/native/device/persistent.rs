@@ -2063,17 +2063,27 @@ impl PersistentDevice {
         let (first_pipeline, first_plan, first) = draws.first().ok_or(GpuError::InvalidDescriptor("empty graph sequence"))?;
         self.texture_owner(first.target)?;
         let samples = first_plan.samples();
+        let preserve_color = first_plan.preserve_color();
+        let preserve_depth = first_plan.preserve_depth();
+        if preserve_color && first.target.layouts.get()[first.target.mip_index(first.mip)?] == UNDEFINED {
+            return Err(GpuError::InvalidDescriptor("cannot preserve uninitialized Vulkan sequence color attachment"));
+        }
         if let Some((resolve, _)) = first.resolve { self.texture_owner(resolve)?; }
         let uses_stencil = first_plan.stencil().is_some();
-        if let Some(depth) = &first.depth { self.texture_owner(depth.texture)?; }
+        if let Some(depth) = &first.depth {
+            self.texture_owner(depth.texture)?;
+            if preserve_depth && depth.texture.layouts.get()[depth.texture.mip_index(depth.mip)?] == UNDEFINED {
+                return Err(GpuError::InvalidDescriptor("cannot preserve uninitialized Vulkan sequence depth attachment"));
+            }
+        }
         let first_render_pass = first_pipeline.render_pass.as_ref().ok_or(GpuError::InvalidNativeHandle("graph sequence render pass"))?.handle;
         let cache = self.cached_color_framebuffer(first_pipeline, first, first_render_pass)?;
         let framebuffer = cache.framebuffer.handle()?;
         let mut prepared = Vec::with_capacity(draws.len());
         for (pipeline, plan, draw) in draws {
             if !Rc::ptr_eq(&pipeline.context, &self.0) || !Rc::ptr_eq(draw.target, first.target) || draw.mip != first.mip || draw.extent != first.extent
-                || plan.preserve_depth() || plan.stencil().is_some() != uses_stencil || plan.second_color().is_some() || !plan.additional_colors().is_empty() || plan.samples() != samples
-                || plan.is_depth_only() || plan.preserve_color() || !draw.additional.is_empty() || draw.indirect.is_some() {
+                || plan.preserve_depth() != preserve_depth || plan.stencil().is_some() != uses_stencil || plan.second_color().is_some() || !plan.additional_colors().is_empty() || plan.samples() != samples
+                || plan.is_depth_only() || plan.preserve_color() != preserve_color || !draw.additional.is_empty() || draw.indirect.is_some() {
                 return Err(GpuError::InvalidDescriptor("incompatible graph sequence pass"));
             }
             let shared_resolve = match (first.resolve, draw.resolve) {

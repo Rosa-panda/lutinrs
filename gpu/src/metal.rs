@@ -1444,15 +1444,26 @@ mod native {
             let (_, first_plan, first) = draws.first().ok_or(GpuError::InvalidDescriptor("empty graph sequence"))?;
             self.same(first.target)?;
             let samples = first_plan.samples();
+            let preserve_color = first_plan.preserve_color();
+            let preserve_depth = first_plan.preserve_depth();
+            if preserve_color && first.target.initialized_mips.get() & (1 << first.mip) == 0 {
+                return Err(GpuError::InvalidDescriptor("cannot preserve uninitialized Metal sequence color attachment"));
+            }
             let uses_stencil = first_plan.stencil().is_some();
             let mut owners = vec![first.target];
             if let Some((resolve, _)) = first.resolve { self.same(resolve)?; owners.push(resolve); }
-            if let Some(depth) = &first.depth { self.same(depth.texture)?; owners.push(depth.texture); }
+            if let Some(depth) = &first.depth {
+                self.same(depth.texture)?;
+                if preserve_depth && depth.texture.initialized_mips.get() & (1 << depth.mip) == 0 {
+                    return Err(GpuError::InvalidDescriptor("cannot preserve uninitialized Metal sequence depth attachment"));
+                }
+                owners.push(depth.texture);
+            }
             for (pipeline, plan, draw) in draws {
                 self.same(&pipeline.pipeline)?;
                 if !Rc::ptr_eq(draw.target, first.target) || draw.mip != first.mip || draw.extent != first.extent
-                    || plan.preserve_depth() || plan.stencil().is_some() != uses_stencil || plan.second_color().is_some()
-                    || !plan.additional_colors().is_empty() || plan.samples() != samples || plan.is_depth_only() || plan.preserve_color()
+                    || plan.preserve_depth() != preserve_depth || plan.stencil().is_some() != uses_stencil || plan.second_color().is_some()
+                    || !plan.additional_colors().is_empty() || plan.samples() != samples || plan.is_depth_only() || plan.preserve_color() != preserve_color
                     || !draw.additional.is_empty() || draw.indirect.is_some() {
                     return Err(GpuError::InvalidDescriptor("incompatible Metal color graph sequence"));
                 }
@@ -1505,7 +1516,7 @@ mod native {
             let attachment = color_attachment(pass.as_ptr())?;
             send!(attachment, c"setTexture:", (), Object => first.target.ptr());
             send!(attachment, c"setLevel:", (), usize => first.mip as usize);
-            send!(attachment, c"setLoadAction:", (), usize => LOAD_CLEAR);
+            send!(attachment, c"setLoadAction:", (), usize => if preserve_color { 1 } else { LOAD_CLEAR });
             if let Some((resolve, level)) = first.resolve {
                 send!(attachment, c"setResolveTexture:", (), Object => resolve.ptr());
                 send!(attachment, c"setResolveLevel:", (), usize => level as usize);
@@ -1517,14 +1528,14 @@ mod native {
                 let attachment = object(send!(pass.as_ptr(), c"depthAttachment", Object), "sequence depth attachment")?;
                 send!(attachment.as_ptr(), c"setTexture:", (), Object => depth.texture.ptr());
                 send!(attachment.as_ptr(), c"setLevel:", (), usize => depth.mip as usize);
-                send!(attachment.as_ptr(), c"setLoadAction:", (), usize => LOAD_CLEAR);
+                send!(attachment.as_ptr(), c"setLoadAction:", (), usize => if preserve_depth { 1 } else { LOAD_CLEAR });
                 send!(attachment.as_ptr(), c"setStoreAction:", (), usize => STORE);
                 send!(attachment.as_ptr(), c"setClearDepth:", (), f64 => f64::from(depth.clear));
                 if uses_stencil {
                     let stencil = object(send!(pass.as_ptr(), c"stencilAttachment", Object), "sequence stencil attachment")?;
                     send!(stencil.as_ptr(), c"setTexture:", (), Object => depth.texture.ptr());
                     send!(stencil.as_ptr(), c"setLevel:", (), usize => depth.mip as usize);
-                    send!(stencil.as_ptr(), c"setLoadAction:", (), usize => LOAD_CLEAR);
+                    send!(stencil.as_ptr(), c"setLoadAction:", (), usize => if preserve_depth { 1 } else { LOAD_CLEAR });
                     send!(stencil.as_ptr(), c"setStoreAction:", (), usize => STORE);
                     send!(stencil.as_ptr(), c"setClearStencil:", (), u32 => u32::from(depth.stencil_clear));
                 }

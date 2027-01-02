@@ -1791,24 +1791,27 @@ impl NativeDevice {
 
     /// Draw 1..64 distinct compatible ordinary color pipelines in one native
     /// render pass/command submission, without intermediate target copies.
-    /// One cleared color attachment with optional common MSAA resolve and
-    /// common cleared depth/stencil; no additional colors. Each material and geometry
+    /// One color attachment with optional common MSAA resolve and depth/stencil.
+    /// All pipelines agree on load-versus-clear; preserved attachments must
+    /// be initialized. No additional colors. Each material and geometry
     /// may differ; all are validated before beginning the native pass.
     pub fn draw_graph_sequence(&self, target: &NativeTexture, mip: u32, draws: &[PipelineDraw<'_>], clear: [f32;4]) -> Result<(), GpuError> {
         if draws.is_empty() || draws.len() > 64 { return Err(GpuError::InvalidDescriptor("graph sequence requires 1..64 draws")); }
         let first_resolve = draws[0].request.resolve;
         let samples = draws[0].pipeline.plan.samples();
+        let preserve_color = draws[0].pipeline.plan.preserve_color();
+        let preserve_depth = draws[0].pipeline.plan.preserve_depth();
         let first_depth = draws[0].request.depth;
         let uses_stencil = draws[0].pipeline.plan.stencil().is_some();
         let mut areas = Vec::with_capacity(draws.len());
         for draw in draws {
             let plan = &draw.pipeline.plan;
             let request = draw.request;
-            if plan.is_depth_only() || plan.preserve_color() || plan.preserve_depth() || plan.samples() != samples || plan.stencil().is_some() != uses_stencil
+            if plan.is_depth_only() || plan.preserve_color() != preserve_color || plan.preserve_depth() != preserve_depth || plan.samples() != samples || plan.stencil().is_some() != uses_stencil
                 || plan.second_color().is_some() || !plan.additional_colors().is_empty()
                 || request.second_color.is_some() || !request.additional_colors.is_empty()
                 || request.stencil_reference.is_some() && !uses_stencil || request.blend_constant.is_some_and(|constant| constant.iter().any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))) {
-                return Err(GpuError::InvalidDescriptor("graph sequence requires compatible cleared single-color pipelines"));
+                return Err(GpuError::InvalidDescriptor("graph sequence requires compatible single-color pipelines with matching attachment load actions"));
             }
             let shared_resolve = match (first_resolve, request.resolve) {
                 (None, None) => samples == 1,
@@ -1822,7 +1825,7 @@ impl NativeDevice {
                     && first.clear.to_bits() == depth.clear.to_bits() && first.stencil_clear == depth.stencil_clear && (uses_stencil || depth.stencil_clear == 0) && depth.texture.descriptor.format().has_stencil() == uses_stencil,
                 _ => false,
             };
-            if !shared_depth { return Err(GpuError::InvalidDescriptor("graph sequence requires a matching shared cleared depth/stencil attachment")); }
+            if !shared_depth { return Err(GpuError::InvalidDescriptor("graph sequence requires a matching shared depth/stencil attachment")); }
             let (extent, _) = self.validate_draw(draw.pipeline, target, mip, request, &[], clear)?;
             let (viewport, scissor) = crate::render_plan::validate_draw_area(extent, request.viewport, request.scissor)?;
             areas.push((extent, viewport, scissor));
@@ -2207,6 +2210,9 @@ impl NativeDevice {
     /// acquired native window image in one pass, with no offscreen copy.
     pub fn draw_window_graph_sequence(&self, frame: &NativeWindowFrame, draws: &[PipelineDraw<'_>], clear: [f32;4]) -> Result<(), crate::api::SurfaceError> {
         use crate::api::SurfaceError;
+        if draws.iter().any(|draw| draw.pipeline.plan.preserve_color()) {
+            return Err(SurfaceError::Device(GpuError::InvalidDescriptor("direct window graph sequence requires color clear")));
+        }
         let config = frame.configuration();
         let descriptor = TextureDescriptor::new(config.extent, config.format, 1, 1, TextureUsage::RENDER_ATTACHMENT).map_err(SurfaceError::Device)?;
         #[cfg(any(target_os = "windows", target_os = "android"))]

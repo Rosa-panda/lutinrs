@@ -19,6 +19,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let attributes = [VertexAttribute { location: 0, offset: 0, format: VertexFormat::Float32x4 }];
     let layouts = [VertexBufferLayout { stride: 16, step: VertexStepMode::Vertex, attributes: &attributes }];
     let samples = if std::env::args().any(|arg| arg == "--msaa") { 4 } else { 1 };
+    let preserve = std::env::args().any(|arg| arg == "--preserve");
+    if preserve && samples != 1 { return Err("--preserve requires single-sample color".into()); }
     let with_stencil = std::env::args().any(|arg| arg == "--stencil");
     let with_depth = with_stencil || std::env::args().any(|arg| arg == "--depth");
     let depth_format = if with_stencil { TextureFormat::Depth32FloatStencil8 } else { TextureFormat::Depth32Float };
@@ -31,6 +33,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         second_color: None, additional_colors: &[], blend_constant: [0.0;4], alpha_to_coverage: false, depth: with_depth.then_some(DepthState { format: depth_format, write: !with_stencil, compare: if with_stencil { CompareFunction::Always } else { CompareFunction::Less } }), depth_bias: None, stencil: writer, samples,
         preserve_color: false, preserve_depth: false, topology: PrimitiveTopology::TriangleList, front_face: FrontFace::CounterClockwise, cull: CullMode::None,
     };
+    let initial_pipeline = device.create_graph_pipeline(descriptor)?;
+    let descriptor = GraphRenderDescriptor { preserve_color: preserve, preserve_depth: preserve && with_depth, ..descriptor };
     let green_pipeline = device.create_graph_pipeline(descriptor)?;
     let red_pipeline = device.create_graph_pipeline(GraphRenderDescriptor { fragment: &red, stencil: reader, ..descriptor })?;
     let values = [-0.9f32,-0.7,0.0,1.0, -0.1,-0.7,0.0,1.0, -0.5,0.7,0.0,1.0, 0.1,-0.7,0.0,1.0, 0.9,-0.7,0.0,1.0, 0.5,0.7,0.0,1.0];
@@ -43,6 +47,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let multisample = if samples > 1 { Some(device.create_texture(TextureDescriptor::new(Extent2d::new(16,8)?, TextureFormat::Rgba8Unorm, 1, samples, TextureUsage::RENDER_ATTACHMENT)?)?) } else { None };
     let request = DrawRequest { vertex_buffers: &bindings, index: None, range: DrawRange { first: 0, count: 3 }, instances: DrawRange { first: 0, count: 1 }, base_vertex: 0,
         stencil_reference: None, blend_constant: None, bindings: &[], depth: depth.as_ref().map(|texture| DepthTarget { texture, mip: 0, clear: 1.0, stencil_clear: 0 }), second_color: None, additional_colors: &[], resolve: multisample.as_ref().map(|_| (&target, 0)), viewport: None, scissor: None };
+    if preserve { device.draw_graph(&initial_pipeline, &target, 0, request, [0.0,0.0,1.0,1.0])?; }
     device.draw_graph_sequence(multisample.as_ref().unwrap_or(&target), 0, &[
         PipelineDraw { pipeline: &green_pipeline, request },
         PipelineDraw { pipeline: &red_pipeline, request: DrawRequest { range: if with_stencil { DrawRange { first: 0, count: 6 } } else { DrawRange { first: 3, count: 3 } }, ..request } },
@@ -51,7 +56,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     device.read_texture(&target, 0, &mut pixels)?;
     let pixels = pixels.as_chunks::<4>().0;
     assert!(pixels.contains(&[0,255,0,255]) && pixels.contains(&[255,0,0,255]));
-    if samples == 1 { assert!(pixels.iter().all(|pixel| matches!(*pixel, [0,255,0,255] | [255,0,0,255] | [0,0,0,255]))); }
+    if samples == 1 {
+        let background = if preserve { [0,0,255,255] } else { [0,0,0,255] };
+        assert!(pixels.contains(&background));
+        assert!(pixels.iter().all(|pixel| *pixel == background || matches!(*pixel, [0,255,0,255] | [255,0,0,255])));
+    }
     else { assert!(pixels.iter().all(|pixel| pixel[2] == 0 && pixel[3] == 255)); assert!(pixels.iter().any(|pixel| (pixel[0] > 0 && pixel[0] < 255) || (pixel[1] > 0 && pixel[1] < 255))); }
     println!("Two native graph pipelines in one color render pass");
     Ok(())
