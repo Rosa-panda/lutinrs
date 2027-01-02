@@ -193,3 +193,7 @@ Grouped primitive options now also admit subdivided boxes and angle-limited cyli
 Native typed static morphs now export FLOAT VEC3 POSITION/NORMAL/TANGENT delta accessors with POSITION bounds and mesh weights. Absolute targets convert to deltas; tangent handedness changes and nonstandard morph semantics are rejected. Import supports sparse/dense delta accessors, zero-fills missing semantics per target and preserves node weights overriding mesh weights. Matching primitive layouts merge into one typed multi-group mesh; incompatible layouts retain separate groups. No animation channels, skinning or named target dictionaries yet. Source-only; not compiled/tested in cloud.
 
 `TypedMesh` now also supports checked unique morph target names, name→index lookup and named weight setters. glTF `extras.targetNames` round-trips these names; absent names default to index strings. Invalid or duplicate names are explicitly rejected. No animated sampling or binding in #182.
+
+### Generated array, volume and cube mipmaps
+
+Decoded 2D, array, volume and cube textures now produce bounded explicit RGB/alpha linear-domain mip chains. Odd-sized buckets preserve texel coverage; array layers/cubemap faces stay independent while volume depth is downsampled. Explicit LOD sampling supports all six filters with layer or volume coordinates and cube directions. Cube cross-face filtering and GPU derivatives/PMREM remain unsupported. Source-only, not cloud validated.

@@ -232,39 +232,65 @@ impl Texture{
     /// integer proportional pixel bins so the final row/column is not lost.
     /// No cube seam filtering, GPU derivative estimation or PMREM claim.
     pub fn generate_mip_chain(&self)->Result<TextureMipChain,TextureError>{
-        let SourceData::Image(img)=&self.source.data else{return Err(TextureError::UnsupportedFeature("2D mip chain only"));};
-        img.validate()?;if img.depth!=1{return Err(TextureError::InvalidSize);}
-        // Preserve color sampling semantics by decoding once before downsampling.
-        let pixels=(img.width as usize).checked_mul(img.height as usize).filter(|&n|n<=MAX_TEXELS/2).ok_or(TextureError::TooLarge)?;
+        let (kind,width,height,depth)=match &self.source.data{
+            SourceData::Image(img)=>(TextureMipKind::Image,img.width,img.height,img.depth),
+            SourceData::Array(img)=>(TextureMipKind::Array,img.width,img.height,img.depth),
+            SourceData::Volume(img)=>(TextureMipKind::Volume,img.width,img.height,img.depth),
+            SourceData::Cube(faces)=>(TextureMipKind::Cube,faces[0].width,faces[0].height,6),
+            _=>return Err(TextureError::UnsupportedFeature("mip generation requires decoded texels")),
+        };
+        let pixels=(width as usize).checked_mul(height as usize).and_then(|n|n.checked_mul(depth as usize)).filter(|&n|n<=MAX_TEXELS/2).ok_or(TextureError::TooLarge)?;
+        if width==0||height==0||depth==0{return Err(TextureError::InvalidSize);}
         let mut values=Vec::with_capacity(pixels*4);
-        for y in 0..img.height{for x in 0..img.width{values.extend(self.color(img.texel(x,y,0)?));}}
-        let first=TextureImage::new(img.width,img.height,1,PixelFormat::Rgba,TexelData::F32(values))?;
+        match &self.source.data{
+            SourceData::Image(img)|SourceData::Array(img)|SourceData::Volume(img)=>{
+                img.validate()?;if kind==TextureMipKind::Image&&img.depth!=1{return Err(TextureError::InvalidSize);}
+                for z in 0..depth{for y in 0..height{for x in 0..width{values.extend(self.color(img.texel(x,y,z)?));}}}
+            }
+            SourceData::Cube(faces)=>{
+                if width!=height{return Err(TextureError::InvalidSize);}
+                for face in faces.iter(){face.validate()?;if face.width!=width||face.height!=height||face.depth!=1{return Err(TextureError::InvalidSize);}
+                    for y in 0..height{for x in 0..width{values.extend(self.color(face.texel(x,y,0)?));}}
+                }
+            }
+            _=>unreachable!(),
+        }
+        let first=TextureImage::new(width,height,depth,PixelFormat::Rgba,TexelData::F32(values))?;
         let mut levels=vec![first];
-        while levels.last().is_some_and(|v|v.width>1||v.height>1){
+        let mut total=pixels;
+        while levels.last().is_some_and(|v|v.width>1||v.height>1||kind==TextureMipKind::Volume&&v.depth>1){
             let prev=levels.last().ok_or(TextureError::InvalidData)?;
             let width=(prev.width/2).max(1);let height=(prev.height/2).max(1);
-            let mut values=Vec::with_capacity(width as usize*height as usize*4);
-            for y in 0..height{for x in 0..width{
-                let x0=(u64::from(x)*u64::from(prev.width)/u64::from(width))as u32;let x1=(u64::from(x+1)*u64::from(prev.width)/u64::from(width))as u32;
-                let y0=(u64::from(y)*u64::from(prev.height)/u64::from(height))as u32;let y1=(u64::from(y+1)*u64::from(prev.height)/u64::from(height))as u32;
+            let depth=if kind==TextureMipKind::Volume{(prev.depth/2).max(1)}else{prev.depth};
+            let count=(width as usize).checked_mul(height as usize).and_then(|n|n.checked_mul(depth as usize)).ok_or(TextureError::TooLarge)?;
+            total=total.checked_add(count).filter(|&n|n<=MAX_TEXELS).ok_or(TextureError::TooLarge)?;
+            let mut values=Vec::with_capacity(count*4);
+            let range=|i:u32,old:u32,new:u32|->(u32,u32){((u64::from(i)*u64::from(old)/u64::from(new))as u32,(u64::from(i+1)*u64::from(old)/u64::from(new))as u32)};
+            for z in 0..depth{for y in 0..height{for x in 0..width{
+                let (x0,x1)=range(x,prev.width,width);let (y0,y1)=range(y,prev.height,height);
+                let (z0,z1)=range(z,prev.depth,depth);
                 let mut sum=[0.0f64;4];
-                for py in y0..y1{for px in x0..x1{for(i,v)in prev.texel(px,py,0)?.into_iter().enumerate(){sum[i]+=f64::from(v);}}}
-                let count=f64::from((x1-x0)*(y1-y0));values.extend(sum.map(|v|(v/count)as f32));
-            }}
-            levels.push(TextureImage::new(width,height,1,PixelFormat::Rgba,TexelData::F32(values))?);
+                for pz in z0..z1{for py in y0..y1{for px in x0..x1{
+                    for(i,v)in prev.texel(px,py,pz)?.into_iter().enumerate(){sum[i]+=f64::from(v);}
+                }}}
+                let n=f64::from(x1-x0)*f64::from(y1-y0)*f64::from(z1-z0);
+                values.extend(sum.map(|v|(v/n)as f32));
+            }}}
+            levels.push(TextureImage::new(width,height,depth,PixelFormat::Rgba,TexelData::F32(values))?);
         }
-        let mut sampler=self.clone();sampler.source=Arc::new(Source::new(SourceData::Image(TextureImage::new(1,1,1,PixelFormat::Rgba,TexelData::U8(vec![0;4]))?)));sampler.color_space=ColorSpace::LinearSrgb;sampler.premultiply_alpha=false;
-        Ok(TextureMipChain{levels,sampler})
+        let mut sampler=self.clone();
+        sampler.source=Arc::new(Source::new(SourceData::Image(TextureImage::new(1,1,1,PixelFormat::Rgba,TexelData::U8(vec![0;4]))?)));
+        sampler.color_space=ColorSpace::LinearSrgb;sampler.premultiply_alpha=false;
+        Ok(TextureMipChain{levels,sampler,kind})
     }
 }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum TextureMipKind{Image,Array,Volume,Cube}
 #[derive(Clone,Debug,PartialEq)]
-pub struct TextureMipChain{pub levels:Vec<TextureImage>,sampler:Texture}
+pub struct TextureMipChain{pub levels:Vec<TextureImage>,sampler:Texture,pub kind:TextureMipKind}
 impl TextureMipChain{
-    /// Explicit LOD sampling. Minification derivatives are the renderer's
-    /// responsibility. Nearest/linear choose base; mipmap filters choose level.
-    pub fn sample(&self,uv:Vector2,lod:f32,filter:TextureFilter)->Result<[f32;4],TextureError>{
+    fn filtered(&self,lod:f32,filter:TextureFilter,mut sample:impl FnMut(&TextureImage,TextureFilter)->Result<[f32;4],TextureError>)->Result<[f32;4],TextureError>{
         if self.levels.is_empty()||!lod.is_finite(){return Err(TextureError::InvalidData);}
-        let uv=self.sampler.transform_uv(uv)?;
         let max=(self.levels.len()-1)as f32;let lod=lod.clamp(0.0,max);
         let(base,lo,hi,t)=match filter{
             TextureFilter::Nearest=>(TextureFilter::Nearest,0,0,0.0),TextureFilter::Linear=>(TextureFilter::Linear,0,0,0.0),
@@ -273,10 +299,37 @@ impl TextureMipChain{
             TextureFilter::NearestMipmapLinear=>(TextureFilter::Nearest,lod.floor()as usize,lod.ceil()as usize,lod.fract()),
             TextureFilter::LinearMipmapLinear=>(TextureFilter::Linear,lod.floor()as usize,lod.ceil()as usize,lod.fract()),
         };
-        let a=self.sampler.sample_image(&self.levels[lo],uv,0,base)?;
-        if lo==hi{return Ok(a);}
-        let b=self.sampler.sample_image(&self.levels[hi],uv,0,base)?;
-        Ok(std::array::from_fn(|i|a[i]+(b[i]-a[i])*t))
+        let a=sample(&self.levels[lo],base)?;if lo==hi{return Ok(a);}
+        let b=sample(&self.levels[hi],base)?;Ok(std::array::from_fn(|i|a[i]+(b[i]-a[i])*t))
+    }
+    pub fn sample(&self,uv:Vector2,lod:f32,filter:TextureFilter)->Result<[f32;4],TextureError>{
+        if self.kind!=TextureMipKind::Image{return Err(TextureError::UnsupportedFeature("not a 2D mip chain"));}
+        let uv=self.sampler.transform_uv(uv)?;
+        self.filtered(lod,filter,|img,k|self.sampler.sample_image(img,uv,0,k))
+    }
+    pub fn sample_layer(&self,uv:Vector2,layer:u32,lod:f32,filter:TextureFilter)->Result<[f32;4],TextureError>{
+        if self.kind!=TextureMipKind::Array{return Err(TextureError::UnsupportedFeature("not an array mip chain"));}
+        let uv=self.sampler.transform_uv(uv)?;
+        self.filtered(lod,filter,|img,k|self.sampler.sample_image(img,uv,layer,k))
+    }
+    pub fn sample_volume(&self,p:Vector3,lod:f32,filter:TextureFilter)->Result<[f32;4],TextureError>{
+        if self.kind!=TextureMipKind::Volume{return Err(TextureError::UnsupportedFeature("not a volume mip chain"));}
+        let uv=self.sampler.transform_uv(Vector2::new(p.x,p.y))?;
+        self.filtered(lod,filter,|img,k|{
+            if k==TextureFilter::Nearest{return self.sampler.sample_image(img,uv,coordinate(p.z,img.depth,self.sampler.wrap_r)?,k);}
+            let(z0,z1,t)=linear_coordinates(p.z,img.depth,self.sampler.wrap_r)?;
+            let a=self.sampler.sample_image(img,uv,z0,k)?;let b=self.sampler.sample_image(img,uv,z1,k)?;
+            Ok(std::array::from_fn(|i|a[i]+(b[i]-a[i])*t))
+        })
+    }
+    /// Cubemap levels average each face independently. Cross-face seamless
+    /// filtering and prefiltered environment convolution are distinct features.
+    pub fn sample_cube(&self,p:Vector3,lod:f32,filter:TextureFilter)->Result<[f32;4],TextureError>{
+        if self.kind!=TextureMipKind::Cube||!p.is_finite()||p==Vector3::ZERO{return Err(TextureError::InvalidData);}
+        let(x,y,z)=(p.x,p.y,p.z);
+        let(i,u,v,d)=if x.abs()>=y.abs()&&x.abs()>=z.abs(){if x>0.0{(0,-z,-y,x)}else{(1,z,-y,-x)}}else if y.abs()>=z.abs(){if y>0.0{(2,x,z,y)}else{(3,x,-z,-y)}}else if z>0.0{(4,x,-y,z)}else{(5,-x,-y,-z)};
+        let uv=Vector2::new(u/d*0.5+0.5,v/d*0.5+0.5);
+        self.filtered(lod,filter,|img,k|self.sampler.sample_image(img,uv,i,k))
     }
 }
 
