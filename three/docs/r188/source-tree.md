@@ -54,15 +54,15 @@
 | `src/core/Timer.js` | 部分（见逐符号表） |
 | `src/core/Uniform.js` | 部分（见逐符号表） |
 | `src/core/UniformsGroup.js` | 部分（见逐符号表） |
-| `src/extras/BackgroundBlurGenerator.js` | 未审 |
-| `src/extras/Controls.js` | 未审 |
-| `src/extras/CubeMapGenerator.js` | 未审 |
-| `src/extras/DataUtils.js` | 未审 |
-| `src/extras/Earcut.js` | 未审 |
-| `src/extras/ImageUtils.js` | 未审 |
-| `src/extras/PMREMGenerator.js` | 未审 |
-| `src/extras/ShapeUtils.js` | 未审 |
-| `src/extras/TextureUtils.js` | 未审 |
+| `src/extras/BackgroundBlurGenerator.js` | 后续门控（非当前静态基础范围） |
+| `src/extras/Controls.js` | 后续门控（非当前静态基础范围） |
+| `src/extras/CubeMapGenerator.js` | 后续门控（非当前静态基础范围） |
+| `src/extras/DataUtils.js` | 部分（[直接符号索引](color-management.md)） |
+| `src/extras/Earcut.js` | 本地专项（[边界清单](color-management.md)） |
+| `src/extras/ImageUtils.js` | 部分（[直接符号索引](color-management.md)） |
+| `src/extras/PMREMGenerator.js` | 本地专项（[边界清单](color-management.md)） |
+| `src/extras/ShapeUtils.js` | 部分（[直接符号索引](color-management.md)） |
+| `src/extras/TextureUtils.js` | 部分（[直接符号索引](color-management.md)） |
 | `src/extras/core/Curve.js` | 本地专项（指定修订） |
 | `src/extras/core/CurvePath.js` | 未审 |
 | `src/extras/core/Interpolations.js` | 未审 |
@@ -80,7 +80,7 @@
 | `src/extras/curves/QuadraticBezierCurve.js` | 未审 |
 | `src/extras/curves/QuadraticBezierCurve3.js` | 未审 |
 | `src/extras/curves/SplineCurve.js` | 未审 |
-| `src/extras/lib/earcut.js` | 未审 |
+| `src/extras/lib/earcut.js` | 本地专项（[边界清单](color-management.md)） |
 | `src/geometries/BoxGeometry.js` | 本地专项（指定修订） |
 | `src/geometries/CapsuleGeometry.js` | 本地专项（指定修订） |
 | `src/geometries/CircleGeometry.js` | 未审 |
@@ -188,35 +188,35 @@
 | `src/materials/nodes/SpriteNodeMaterial.js` | 后续门控 / 平台特有未审 |
 | `src/materials/nodes/VolumeNodeMaterial.js` | 后续门控 / 平台特有未审 |
 | `src/materials/nodes/manager/NodeMaterialObserver.js` | 后续门控 / 平台特有未审 |
-| `src/math/Box2.js` | 未审 |
-| `src/math/Box3.js` | 未审 |
-| `src/math/Color.js` | 未审 |
-| `src/math/ColorManagement.js` | 未审 |
-| `src/math/Cylindrical.js` | 未审 |
-| `src/math/Euler.js` | 未审 |
-| `src/math/Frustum.js` | 未审 |
-| `src/math/FrustumArray.js` | 未审 |
-| `src/math/Interpolant.js` | 未审 |
-| `src/math/Line3.js` | 未审 |
+| `src/math/Box2.js` | 部分（[直接符号索引](math-classes.md)；间接/数值语义待验） |
+| `src/math/Box3.js` | 部分（[直接符号索引](math-classes.md)；间接/数值语义待验） |
+| `src/math/Color.js` | 部分（[直接符号索引](math-classes.md)；间接/数值语义待验） |
+| `src/math/ColorManagement.js` | 部分（[直接符号索引](color-management.md)） |
+| `src/math/Cylindrical.js` | 部分（[直接符号索引](math-classes.md)；间接/数值语义待验） |
+| `src/math/Euler.js` | 部分（[直接符号索引](math-classes.md)；间接/数值语义待验） |
+| `src/math/Frustum.js` | 部分（[直接符号索引](math-classes.md)；间接/数值语义待验） |
+| `src/math/FrustumArray.js` | 部分（[直接符号索引](math-classes.md)；间接/数值语义待验） |
+| `src/math/Interpolant.js` | 后续门控（非当前静态基础范围） |
+| `src/math/Line3.js` | 部分（[直接符号索引](math-classes.md)；间接/数值语义待验） |
 | `src/math/MathUtils.js` | 部分（见 [MathUtils 逐符号表](math-utils.md)） |
-| `src/math/Matrix2.js` | 未审 |
-| `src/math/Matrix3.js` | 未审 |
+| `src/math/Matrix2.js` | 部分（[直接符号索引](math-classes.md)；间接/数值语义待验） |
+| `src/math/Matrix3.js` | 部分（[直接符号索引](math-classes.md)；间接/数值语义待验） |
 | `src/math/Matrix4.js` | 本地专项（指定修订） |
-| `src/math/Plane.js` | 未审 |
-| `src/math/Quaternion.js` | 未审 |
-| `src/math/Ray.js` | 未审 |
-| `src/math/Sphere.js` | 未审 |
-| `src/math/Spherical.js` | 未审 |
-| `src/math/SphericalHarmonics3.js` | 未审 |
-| `src/math/Triangle.js` | 未审 |
-| `src/math/Vector2.js` | 未审 |
-| `src/math/Vector3.js` | 未审 |
-| `src/math/Vector4.js` | 未审 |
-| `src/math/interpolants/BezierInterpolant.js` | 未审 |
-| `src/math/interpolants/CubicInterpolant.js` | 未审 |
-| `src/math/interpolants/DiscreteInterpolant.js` | 未审 |
-| `src/math/interpolants/LinearInterpolant.js` | 未审 |
-| `src/math/interpolants/QuaternionLinearInterpolant.js` | 未审 |
+| `src/math/Plane.js` | 部分（[直接符号索引](math-classes.md)；间接/数值语义待验） |
+| `src/math/Quaternion.js` | 部分（[直接符号索引](math-classes.md)；间接/数值语义待验） |
+| `src/math/Ray.js` | 部分（[直接符号索引](math-classes.md)；间接/数值语义待验） |
+| `src/math/Sphere.js` | 部分（[直接符号索引](math-classes.md)；间接/数值语义待验） |
+| `src/math/Spherical.js` | 部分（[直接符号索引](math-classes.md)；间接/数值语义待验） |
+| `src/math/SphericalHarmonics3.js` | 部分（[直接符号索引](math-classes.md)；间接/数值语义待验） |
+| `src/math/Triangle.js` | 部分（[直接符号索引](math-classes.md)；间接/数值语义待验） |
+| `src/math/Vector2.js` | 部分（[直接符号索引](math-classes.md)；间接/数值语义待验） |
+| `src/math/Vector3.js` | 部分（[直接符号索引](math-classes.md)；间接/数值语义待验） |
+| `src/math/Vector4.js` | 部分（[直接符号索引](math-classes.md)；间接/数值语义待验） |
+| `src/math/interpolants/BezierInterpolant.js` | 后续门控（非当前静态基础范围） |
+| `src/math/interpolants/CubicInterpolant.js` | 后续门控（非当前静态基础范围） |
+| `src/math/interpolants/DiscreteInterpolant.js` | 后续门控（非当前静态基础范围） |
+| `src/math/interpolants/LinearInterpolant.js` | 后续门控（非当前静态基础范围） |
+| `src/math/interpolants/QuaternionLinearInterpolant.js` | 后续门控（非当前静态基础范围） |
 | `src/nodes/Nodes.js` | 后续门控 / 平台特有未审 |
 | `src/nodes/TSL.js` | 后续门控 / 平台特有未审 |
 | `src/nodes/accessors/AccessorsUtils.js` | 后续门控 / 平台特有未审 |

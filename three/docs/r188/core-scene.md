@@ -86,13 +86,13 @@
 | `BufferGeometry.computeVertexNormals` | `attributes.rs` / `BufferGeometryData::compute_vertex_normals` | 已实现 | 具体源码已核；本地运行待验 |
 | `BufferGeometry.normalizeNormals` | `attributes.rs` / `BufferGeometryData::normalize_normals` | 已实现 | 具体源码已核；本地运行待验 |
 | `BufferGeometry.toNonIndexed` | `attributes.rs` / `BufferGeometryData::to_non_indexed` | 已实现 | 具体源码已核；本地运行待验 |
-| `BufferGeometry.toJSON` | `three_json.rs` / `BufferGeometryData::to_three_json_record` | 部分 | typed static raw geometry record; constructor metadata not retained |
+| `BufferGeometry.toJSON` | `geometry_asset_record.rs` / `GeometryAssetRecord::to_three_json_record`; `three_json.rs` / `BufferGeometryData::to_three_json_record` | 部分 | static typed record with optional passive metadata; constructor metadata not retained |
 | `BufferGeometry.clone` | `attributes.rs` / `BufferGeometry::Clone` | 部分 | native owned Clone; not mutable JS copy/source identity |
 | `BufferGeometry.copy` | `attributes.rs` / `BufferGeometry::Clone` | 部分 | native owned Clone; not mutable JS copy/source identity |
 | `BufferGeometry.dispose` | `—` / `—` | 后续门控 | renderer indirect GPU buffers/lifetime |
 | `BufferGeometry.isBufferGeometry` | `attributes.rs` / `BufferGeometryData` | 部分 | native typed struct/enum identity; no JS type flag/string field |
-| `BufferGeometry.uuid` | `three_json.rs` / `BufferGeometryData::to_three_json_record(uuid)` | 部分 | external record id; no stored UUID |
-| `BufferGeometry.name` | `—` / `—` | 缺失 | native typed geometry has no corresponding stored metadata fields |
+| `BufferGeometry.uuid` | `geometry_asset_record.rs` / `GeometryAssetRecord::uuid`, `BufferGeometryData::to_three_json_record(uuid)` | 部分 | authored record optional UUID, runtime geometry still does not store UUID |
+| `BufferGeometry.name` | `geometry_asset_record.rs` / `GeometryAssetRecord::name` | 部分 | authored static adapter retains name; runtime BufferGeometryData field unchanged |
 | `BufferGeometry.type` | `attributes.rs` / `BufferGeometryData` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `BufferGeometry.index` | `attributes.rs` / `BufferGeometryData::index` | 已实现 | 具体源码已核；本地运行待验 |
 | `BufferGeometry.indirect` | `—` / `—` | 后续门控 | renderer indirect GPU buffers/lifetime |
@@ -102,9 +102,9 @@
 | `BufferGeometry.morphTargetsRelative` | `attributes.rs` / `BufferGeometryData::morph_targets_relative` | 已实现 | 具体源码已核；本地运行待验 |
 | `BufferGeometry.groups` | `attributes.rs` / `BufferGeometryData::groups` | 已实现 | 具体源码已核；本地运行待验 |
 | `BufferGeometry.boundingBox` | `attributes.rs` / `BufferGeometryData::compute_bounding_box` | 部分 | on-demand bounds, not cached mutable Three fields |
-| `BufferGeometry.boundingSphere` | `attributes.rs` / `BufferGeometryData::compute_bounding_sphere` | 部分 | on-demand bounds, not cached mutable Three fields |
+| `BufferGeometry.boundingSphere` | `geometry_asset_record.rs` / `GeometryAssetRecord::authored_bounding_sphere`; `attributes.rs` / `BufferGeometryData::compute_bounding_sphere` | 部分 | authored finite sphere passive; runtime computes actual bounds independently |
 | `BufferGeometry.drawRange` | `attributes.rs` / `BufferGeometryData::draw_range` | 已实现 | 具体源码已核；本地运行待验 |
-| `BufferGeometry.userData` | `—` / `—` | 缺失 | native typed geometry has no corresponding stored metadata fields |
+| `BufferGeometry.userData` | `geometry_asset_record.rs` / `GeometryAssetRecord::user_data` | 部分 | passive LocalJsonDocument static metadata; no new runtime geometry field |
 
 ### [Clock](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/core/Clock.js)
 
