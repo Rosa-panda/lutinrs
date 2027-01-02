@@ -7,8 +7,10 @@ use crate::{GpuError, shader::{BindingKind, ValueKind}};
 #[derive(Clone, Copy, Debug)]
 pub enum UniformData<'a> {
     ScalarVector(&'a [f32]),
+    Mat2(&'a [[f32;2];2]),
     Mat3(&'a [[f32; 3]; 3]),
     Mat4(&'a [[f32; 4]; 4]),
+    Mat2Palette(&'a [[[f32;2];2]]),
     Mat3Palette(&'a [[[f32; 3]; 3]]),
     Mat4Palette(&'a [[[f32; 4]; 4]]),
     Vec4Palette(&'a [[f32; 4]]),
@@ -28,6 +30,8 @@ pub fn uniform_bytes(kind: BindingKind, data: UniformData<'_>) -> Result<usize, 
             if values.len() != lanes { return Err(invalid()); }
             16
         }
+        (BindingKind::UniformVec4Array(2),UniformData::Mat2(_))=>32,
+        (BindingKind::UniformVec4Array(count),UniformData::Mat2Palette(values)) if (2..=1024).contains(&count)&&count.is_multiple_of(2)&&values.len()==usize::from(count)/2=>usize::from(count)*16,
         (BindingKind::UniformMat3, UniformData::Mat3(_)) => 48,
         (BindingKind::UniformMat4, UniformData::Mat4(_)) => 64,
         (BindingKind::UniformMat3Array(count), UniformData::Mat3Palette(values)) if (1..=256).contains(&count) && values.len() == usize::from(count) => usize::from(count) * 48,
@@ -52,6 +56,8 @@ pub fn pack_uniform_into(kind: BindingKind, data: UniformData<'_>, output: &mut 
     }
     match data {
         UniformData::ScalarVector(values) => put(output, 0, values),
+        UniformData::Mat2(matrix)=>for (column,values) in matrix.iter().enumerate(){put(output,column,values);},
+        UniformData::Mat2Palette(matrices)=>for (index,matrix) in matrices.iter().enumerate(){for (column,values) in matrix.iter().enumerate(){put(output,index*2+column,values);}},
         UniformData::Mat3(matrix) => for (column, values) in matrix.iter().enumerate() { put(output, column, values); },
         UniformData::Mat4(matrix) => for (column, values) in matrix.iter().enumerate() { put(output, column, values); },
         UniformData::Mat3Palette(matrices) => for (index, matrix) in matrices.iter().enumerate() {

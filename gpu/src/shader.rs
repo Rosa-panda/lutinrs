@@ -243,6 +243,21 @@ impl<T:Value> UniformPaddedArray<T>{
 
 #[derive(Clone, Copy, Debug)]
 pub struct UniformMat3 { graph: u64, binding: u8 }
+/// Portable column-major 2x2 uniform represented by two native padded vec4 slots.
+#[derive(Clone,Copy,Debug)]
+pub struct UniformMat2{palette:UniformVec4Array}
+#[derive(Clone,Copy,Debug)]
+pub struct UniformMat2Array{palette:UniformVec4Array,count:u16}
+impl UniformMat2{
+    pub const fn binding_kind(self)->BindingKind{BindingKind::UniformVec4Array(2)}
+    pub fn data(self,matrix:&[[f32;2];2])->crate::uniform::UniformData<'_>{crate::uniform::UniformData::Mat2(matrix)}
+}
+impl UniformMat2Array{
+    pub const fn count(self)->u16{self.count}
+    pub const fn binding_kind(self)->BindingKind{BindingKind::UniformVec4Array(self.count*2)}
+    pub fn data(self,matrices:&[[[f32;2];2]])->crate::uniform::UniformData<'_>{crate::uniform::UniformData::Mat2Palette(matrices)}
+}
+
 
 #[derive(Clone, Debug)]
 pub struct FragmentShader {
@@ -1111,6 +1126,34 @@ impl Graph {
             return Err(GpuError::InvalidDescriptor("foreign or incompatible vec4 palette"));
         }
         self.push(Op::PaletteLoad { binding: palette.binding, index: ArrayLayer::Bounded { index: self.get(index)?, count: u32::from(palette.count) } })
+    }
+
+    /// 2x2 uniform matrix, represented by two 16-byte column slots.
+    pub fn uniform_mat2(&mut self,binding:u8)->Result<UniformMat2,GpuError>{Ok(UniformMat2{palette:self.uniform_vec4_array(binding,2)?})}
+    pub fn uniform_mat2_array(&mut self,binding:u8,count:u16)->Result<UniformMat2Array,GpuError>{
+        if !(1..=512).contains(&count){return Err(GpuError::InvalidDescriptor("mat2 palette count requires 1..512"));}
+        Ok(UniformMat2Array{palette:self.uniform_vec4_array(binding,count*2)?,count})
+    }
+    fn transform_padded_mat2(&mut self,column0:Expr<Float4>,column1:Expr<Float4>,value:Expr<Float2>)->Result<Expr<Float2>,GpuError>{
+        let c0:Expr<Float2>=self.swizzle(column0,&[0,1])?;let c1:Expr<Float2>=self.swizzle(column1,&[0,1])?;
+        let x=self.extract(value,0)?;let y=self.extract(value,1)?;
+        let a=self.scale(c0,x)?;let b=self.scale(c1,y)?;self.add(a,b)
+    }
+    pub fn transform_mat2(&mut self,matrix:UniformMat2,value:Expr<Float2>)->Result<Expr<Float2>,GpuError>{
+        let a=self.load_vec4_at(matrix.palette,0)?;let b=self.load_vec4_at(matrix.palette,1)?;self.transform_padded_mat2(a,b,value)
+    }
+    pub fn transform_mat2_array_at(&mut self,matrix:UniformMat2Array,index:u32,value:Expr<Float2>)->Result<Expr<Float2>,GpuError>{
+        if index>=u32::from(matrix.count){return Err(GpuError::InvalidDescriptor("mat2 array index outside palette"));}
+        let a=self.load_vec4_at(matrix.palette,index*2)?;let b=self.load_vec4_at(matrix.palette,index*2+1)?;self.transform_padded_mat2(a,b,value)
+    }
+    pub fn transform_mat2_array_dynamic(&mut self,matrix:UniformMat2Array,index:Expr<Float>,value:Expr<Float2>)->Result<Expr<Float2>,GpuError>{
+        let zero=self.constant::<Float>(&[0.])?;let one=self.constant::<Float>(&[1.])?;let two=self.constant::<Float>(&[2.])?;
+        let last=self.constant::<Float>(&[(matrix.count-1) as f32])?;
+        // Ordered self equality replaces NaN before matrix-index clamping.
+        let index=self.select(ScalarComparison::Equal,index,index,index,zero)?;
+        let index=self.clamp(index,zero,last)?;let index=self.floor(index)?;
+        let column=self.mul(index,two)?;let next=self.add(column,one)?;
+        let a=self.load_vec4_dynamic(matrix.palette,column)?;let b=self.load_vec4_dynamic(matrix.palette,next)?;self.transform_padded_mat2(a,b,value)
     }
 
     /// Typed scalar/vec2/vec3/vec4 array, with standard 16-byte slot ABI.
