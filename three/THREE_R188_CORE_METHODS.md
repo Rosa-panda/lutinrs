@@ -19,7 +19,7 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | constructor | `new` — partial |
 | get reversedDepth | Rust field/typed method where available; property behavior pending review |
 | copy | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
-| getWorldDirection | Pending exact equivalent or additional source review |
+| getWorldDirection | `get_world_direction / get_world_direction_with_parent` — partial, native checked API |
 | updateMatrixWorld | Pending exact equivalent or additional source review |
 | updateWorldMatrix | Pending exact equivalent or additional source review |
 | clone | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
@@ -56,11 +56,11 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | constructor | `new` — partial |
 | copy | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
 | setFocalLength | `set_focal_length` — partial, compare signature and semantics |
-| getFocalLength | Pending exact equivalent or additional source review |
+| getFocalLength | `focal_length` — partial, native checked API |
 | getEffectiveFOV | `effective_fov` — partial, compare signature and semantics |
 | getFilmWidth | `film_width` — partial, compare signature and semantics |
 | getFilmHeight | `film_height` — partial, compare signature and semantics |
-| getViewBounds | Pending exact equivalent or additional source review |
+| getViewBounds | `view_bounds` — partial, native checked API |
 | getViewSize | `view_size` — partial, compare signature and semantics |
 | setViewOffset | `set_view_offset` — partial, compare signature and semantics |
 | clearViewOffset | `clear_view_offset` — partial, compare signature and semantics |
@@ -610,15 +610,15 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | JS direct method | Rust state / follow-up |
 | --- | --- |
 | constructor | `new` — partial |
-| computeBoundingBox | Pending exact equivalent or additional source review |
+| computeBoundingBox | `compute_bounding_box` — partial, native checked API |
 | computeBoundingSphere | Pending exact equivalent or additional source review |
 | copy | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
-| getColorAt | Pending exact equivalent or additional source review |
+| getColorAt | `get_color_at` — partial, native checked API |
 | getMatrixAt | `instance_mut` — partial, compare signature and semantics |
 | getMorphAt | Pending exact equivalent or additional source review |
 | raycast | Pending exact equivalent or additional source review |
-| setColorAt | Pending exact equivalent or additional source review |
-| setMatrixAt | Pending exact equivalent or additional source review |
+| setColorAt | `set_color_at` — partial, native checked API |
+| setMatrixAt | `set_matrix_at` — partial, native checked API |
 | setMorphAt | Pending exact equivalent or additional source review |
 | updateMorphTargets | Pending exact equivalent or additional source review |
 | dispose | Pending exact equivalent or additional source review |
@@ -678,7 +678,7 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | --- | --- |
 | constructor | `new` — partial |
 | copy | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
-| updateMorphTargets | Pending exact equivalent or additional source review |
+| updateMorphTargets | `BufferGeometryData::morph_target_count / TypedMesh static weights/names` — partial, native checked API |
 | getVertexPosition | Pending exact equivalent or additional source review |
 | getVertexAttribute | Pending exact equivalent or additional source review |
 | intersectsFrustum | Pending exact equivalent or additional source review |

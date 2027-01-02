@@ -1,0 +1,3352 @@
+{
+  "schema_version": 1,
+  "package": "lutinrs-three",
+  "rust_crate": "lutinrs_three",
+  "version": "0.1.0",
+  "edition": "2021",
+  "minimum_rust": "1.99",
+  "license": "MIT",
+  "runtime_dependencies": [],
+  "reference": {
+    "project": "mrdoob/three.js",
+    "tag": "r188",
+    "commit": "ef8cc6431ec0caea30aa9326dcf5d55d83f77391"
+  },
+  "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
+  "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
+  "count": 331,
+  "examples": [
+    {
+      "name": "model",
+      "source": "examples/model.rs",
+      "purpose": "synthetic geometric model and GLB/four-view PNG"
+    },
+    {
+      "name": "pollen_scout",
+      "source": "examples/pollen_scout.rs",
+      "purpose": "independent consumer-style original model"
+    },
+    {
+      "name": "packed_assets",
+      "source": "examples/packed_assets.rs",
+      "purpose": "named pose meshes, per-primitive material names, floor-aligned synthetic animal"
+    },
+    {
+      "name": "studio_benchmark",
+      "source": "examples/studio_benchmark.rs",
+      "purpose": "local CPU performance sample; run locally only"
+    }
+  ],
+  "entries": [
+    {
+      "name": "FieldSample",
+      "rust_path": "lutinrs_three::FieldSample",
+      "category": "approximate field modeling",
+      "source_path": "src/sdf.rs",
+      "source_line": 29,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Sdf",
+      "rust_path": "lutinrs_three::Sdf",
+      "category": "approximate field modeling",
+      "source_path": "src/sdf.rs",
+      "source_line": 48,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "SdfError",
+      "rust_path": "lutinrs_three::SdfError",
+      "category": "approximate field modeling",
+      "source_path": "src/sdf.rs",
+      "source_line": 8,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ConvexClipPlane",
+      "rust_path": "lutinrs_three::ConvexClipPlane",
+      "category": "bounded convex CSG",
+      "source_path": "src/convex.rs",
+      "source_line": 65,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ConvexError",
+      "rust_path": "lutinrs_three::ConvexError",
+      "category": "bounded convex CSG",
+      "source_path": "src/convex.rs",
+      "source_line": 41,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ConvexFaceStyle",
+      "rust_path": "lutinrs_three::ConvexFaceStyle",
+      "category": "bounded convex CSG",
+      "source_path": "src/convex.rs",
+      "source_line": 81,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ConvexMesh",
+      "rust_path": "lutinrs_three::ConvexMesh",
+      "category": "bounded convex CSG",
+      "source_path": "src/convex.rs",
+      "source_line": 419,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ConvexSolid",
+      "rust_path": "lutinrs_three::ConvexSolid",
+      "category": "bounded convex CSG",
+      "source_path": "src/convex.rs",
+      "source_line": 93,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ArrayCamera",
+      "rust_path": "lutinrs_three::ArrayCamera",
+      "category": "camera projection",
+      "source_path": "src/cameras.rs",
+      "source_line": 197,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Camera",
+      "rust_path": "lutinrs_three::Camera",
+      "category": "camera projection",
+      "source_path": "src/cameras.rs",
+      "source_line": 23,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "CameraNode",
+      "rust_path": "lutinrs_three::CameraNode",
+      "category": "camera projection",
+      "source_path": "src/cameras.rs",
+      "source_line": 219,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "CubeCamera",
+      "rust_path": "lutinrs_three::CubeCamera",
+      "category": "camera projection",
+      "source_path": "src/cameras.rs",
+      "source_line": 201,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "OrthographicCamera",
+      "rust_path": "lutinrs_three::OrthographicCamera",
+      "category": "camera projection",
+      "source_path": "src/cameras.rs",
+      "source_line": 143,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "PerspectiveCamera",
+      "rust_path": "lutinrs_three::PerspectiveCamera",
+      "category": "camera projection",
+      "source_path": "src/cameras.rs",
+      "source_line": 85,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "StereoCamera",
+      "rust_path": "lutinrs_three::StereoCamera",
+      "category": "camera projection",
+      "source_path": "src/cameras.rs",
+      "source_line": 173,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ViewOffset",
+      "rust_path": "lutinrs_three::ViewOffset",
+      "category": "camera projection",
+      "source_path": "src/cameras.rs",
+      "source_line": 8,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "inspect_studio",
+      "rust_path": "lutinrs_three::inspect_studio",
+      "category": "CPU preview",
+      "source_path": "src/studio.rs",
+      "source_line": 1678,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "render_camera",
+      "rust_path": "lutinrs_three::render_camera",
+      "category": "CPU preview",
+      "source_path": "src/studio.rs",
+      "source_line": 1787,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "render_four_views",
+      "rust_path": "lutinrs_three::render_four_views",
+      "category": "CPU preview",
+      "source_path": "src/studio.rs",
+      "source_line": 1604,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "render_four_views_with_settings",
+      "rust_path": "lutinrs_three::render_four_views_with_settings",
+      "category": "CPU preview",
+      "source_path": "src/studio.rs",
+      "source_line": 1613,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "render_studio",
+      "rust_path": "lutinrs_three::render_studio",
+      "category": "CPU preview",
+      "source_path": "src/studio.rs",
+      "source_line": 1224,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "render_studio_with_settings",
+      "rust_path": "lutinrs_three::render_studio_with_settings",
+      "category": "CPU preview",
+      "source_path": "src/studio.rs",
+      "source_line": 1233,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "StudioError",
+      "rust_path": "lutinrs_three::StudioError",
+      "category": "CPU preview",
+      "source_path": "src/studio.rs",
+      "source_line": 12,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "StudioImage",
+      "rust_path": "lutinrs_three::StudioImage",
+      "category": "CPU preview",
+      "source_path": "src/studio.rs",
+      "source_line": 61,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "StudioReport",
+      "rust_path": "lutinrs_three::StudioReport",
+      "category": "CPU preview",
+      "source_path": "src/studio.rs",
+      "source_line": 1672,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "StudioSettings",
+      "rust_path": "lutinrs_three::StudioSettings",
+      "category": "CPU preview",
+      "source_path": "src/studio.rs",
+      "source_line": 46,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "StudioView",
+      "rust_path": "lutinrs_three::StudioView",
+      "category": "CPU preview",
+      "source_path": "src/studio.rs",
+      "source_line": 34,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ArrayRenderTarget",
+      "rust_path": "lutinrs_three::ArrayRenderTarget",
+      "category": "CPU target descriptors",
+      "source_path": "src/targets.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "data_description_or_selected_cpu_ops",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "CubeRenderTarget",
+      "rust_path": "lutinrs_three::CubeRenderTarget",
+      "category": "CPU target descriptors",
+      "source_path": "src/targets.rs",
+      "source_line": 61,
+      "declared_as": "struct",
+      "scope": "data_description_or_selected_cpu_ops",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "PixelRect",
+      "rust_path": "lutinrs_three::PixelRect",
+      "category": "CPU target descriptors",
+      "source_path": "src/targets.rs",
+      "source_line": 12,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "RenderTarget",
+      "rust_path": "lutinrs_three::RenderTarget",
+      "category": "CPU target descriptors",
+      "source_path": "src/targets.rs",
+      "source_line": 16,
+      "declared_as": "struct",
+      "scope": "data_description_or_selected_cpu_ops",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "RenderTarget3D",
+      "rust_path": "lutinrs_three::RenderTarget3D",
+      "category": "CPU target descriptors",
+      "source_path": "src/targets.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "data_description_or_selected_cpu_ops",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TargetKind",
+      "rust_path": "lutinrs_three::TargetKind",
+      "category": "CPU target descriptors",
+      "source_path": "src/targets.rs",
+      "source_line": 14,
+      "declared_as": "enum",
+      "scope": "data_description_or_selected_cpu_ops",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TargetOptions",
+      "rust_path": "lutinrs_three::TargetOptions",
+      "category": "CPU target descriptors",
+      "source_path": "src/targets.rs",
+      "source_line": 9,
+      "declared_as": "struct",
+      "scope": "data_description_or_selected_cpu_ops",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ArcCurve",
+      "rust_path": "lutinrs_three::ArcCurve",
+      "category": "curve/path geometry",
+      "source_path": "src/curves.rs",
+      "source_line": 124,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "CubicBezierCurve",
+      "rust_path": "lutinrs_three::CubicBezierCurve",
+      "category": "curve/path geometry",
+      "source_path": "src/curves.rs",
+      "source_line": 99,
+      "declared_as": "type",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "CubicBezierCurve3",
+      "rust_path": "lutinrs_three::CubicBezierCurve3",
+      "category": "curve/path geometry",
+      "source_path": "src/curves.rs",
+      "source_line": 100,
+      "declared_as": "type",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Curve",
+      "rust_path": "lutinrs_three::Curve",
+      "category": "curve/path geometry",
+      "source_path": "src/curves.rs",
+      "source_line": 32,
+      "declared_as": "trait",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Curve2",
+      "rust_path": "lutinrs_three::Curve2",
+      "category": "curve/path geometry",
+      "source_path": "src/curves.rs",
+      "source_line": 64,
+      "declared_as": "trait",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Curve3",
+      "rust_path": "lutinrs_three::Curve3",
+      "category": "curve/path geometry",
+      "source_path": "src/curves.rs",
+      "source_line": 66,
+      "declared_as": "trait",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Curve3Ext",
+      "rust_path": "lutinrs_three::Curve3Ext",
+      "category": "curve/path geometry",
+      "source_path": "src/curves.rs",
+      "source_line": 230,
+      "declared_as": "trait",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "CurveError",
+      "rust_path": "lutinrs_three::CurveError",
+      "category": "curve/path geometry",
+      "source_path": "src/curves.rs",
+      "source_line": 8,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "CurvePath",
+      "rust_path": "lutinrs_three::CurvePath",
+      "category": "curve/path geometry",
+      "source_path": "src/curves.rs",
+      "source_line": 148,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "CurvePath2",
+      "rust_path": "lutinrs_three::CurvePath2",
+      "category": "curve/path geometry",
+      "source_path": "src/curves.rs",
+      "source_line": 195,
+      "declared_as": "type",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "CurvePath3",
+      "rust_path": "lutinrs_three::CurvePath3",
+      "category": "curve/path geometry",
+      "source_path": "src/curves.rs",
+      "source_line": 196,
+      "declared_as": "type",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "CurvePoint",
+      "rust_path": "lutinrs_three::CurvePoint",
+      "category": "curve/path geometry",
+      "source_path": "src/curves.rs",
+      "source_line": 12,
+      "declared_as": "trait",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "EllipseCurve",
+      "rust_path": "lutinrs_three::EllipseCurve",
+      "category": "curve/path geometry",
+      "source_path": "src/curves.rs",
+      "source_line": 103,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "FrenetFrames",
+      "rust_path": "lutinrs_three::FrenetFrames",
+      "category": "curve/path geometry",
+      "source_path": "src/curves.rs",
+      "source_line": 229,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "LineCurve",
+      "rust_path": "lutinrs_three::LineCurve",
+      "category": "curve/path geometry",
+      "source_path": "src/curves.rs",
+      "source_line": 77,
+      "declared_as": "type",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "LineCurve3",
+      "rust_path": "lutinrs_three::LineCurve3",
+      "category": "curve/path geometry",
+      "source_path": "src/curves.rs",
+      "source_line": 78,
+      "declared_as": "type",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "QuadraticBezierCurve",
+      "rust_path": "lutinrs_three::QuadraticBezierCurve",
+      "category": "curve/path geometry",
+      "source_path": "src/curves.rs",
+      "source_line": 87,
+      "declared_as": "type",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "QuadraticBezierCurve3",
+      "rust_path": "lutinrs_three::QuadraticBezierCurve3",
+      "category": "curve/path geometry",
+      "source_path": "src/curves.rs",
+      "source_line": 88,
+      "declared_as": "type",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ShapePath",
+      "rust_path": "lutinrs_three::ShapePath",
+      "category": "curve/path geometry",
+      "source_path": "src/curves.rs",
+      "source_line": 201,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "SplineCurve",
+      "rust_path": "lutinrs_three::SplineCurve",
+      "category": "curve/path geometry",
+      "source_path": "src/curves.rs",
+      "source_line": 129,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Clock",
+      "rust_path": "lutinrs_three::Clock",
+      "category": "event/time/uniform data",
+      "source_path": "src/runtime.rs",
+      "source_line": 38,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "EventDispatcher",
+      "rust_path": "lutinrs_three::EventDispatcher",
+      "category": "event/time/uniform data",
+      "source_path": "src/runtime.rs",
+      "source_line": 15,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ListenerId",
+      "rust_path": "lutinrs_three::ListenerId",
+      "category": "event/time/uniform data",
+      "source_path": "src/runtime.rs",
+      "source_line": 11,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "RuntimeError",
+      "rust_path": "lutinrs_three::RuntimeError",
+      "category": "event/time/uniform data",
+      "source_path": "src/runtime.rs",
+      "source_line": 7,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Timer",
+      "rust_path": "lutinrs_three::Timer",
+      "category": "event/time/uniform data",
+      "source_path": "src/runtime.rs",
+      "source_line": 55,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Uniform",
+      "rust_path": "lutinrs_three::Uniform",
+      "category": "event/time/uniform data",
+      "source_path": "src/runtime.rs",
+      "source_line": 76,
+      "declared_as": "struct",
+      "scope": "data_description_or_selected_cpu_ops",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "UniformsGroup",
+      "rust_path": "lutinrs_three::UniformsGroup",
+      "category": "event/time/uniform data",
+      "source_path": "src/runtime.rs",
+      "source_line": 83,
+      "declared_as": "struct",
+      "scope": "data_description_or_selected_cpu_ops",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "UniformUsage",
+      "rust_path": "lutinrs_three::UniformUsage",
+      "category": "event/time/uniform data",
+      "source_path": "src/runtime.rs",
+      "source_line": 79,
+      "declared_as": "enum",
+      "scope": "data_description_or_selected_cpu_ops",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "EdgesGeometry",
+      "rust_path": "lutinrs_three::EdgesGeometry",
+      "category": "geometry generators",
+      "source_path": "src/geometry_extended.rs",
+      "source_line": 93,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "LineGeometry",
+      "rust_path": "lutinrs_three::LineGeometry",
+      "category": "geometry generators",
+      "source_path": "src/geometry_extended.rs",
+      "source_line": 28,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "PolyhedronGeometry",
+      "rust_path": "lutinrs_three::PolyhedronGeometry",
+      "category": "geometry generators",
+      "source_path": "src/geometry_extended.rs",
+      "source_line": 139,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ShapeGeometry",
+      "rust_path": "lutinrs_three::ShapeGeometry",
+      "category": "geometry generators",
+      "source_path": "src/geometry_extended.rs",
+      "source_line": 228,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "WireframeGeometry",
+      "rust_path": "lutinrs_three::WireframeGeometry",
+      "category": "geometry generators",
+      "source_path": "src/geometry_extended.rs",
+      "source_line": 65,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "AmbientLight",
+      "rust_path": "lutinrs_three::AmbientLight",
+      "category": "light data",
+      "source_path": "src/lights.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "DirectionalLight",
+      "rust_path": "lutinrs_three::DirectionalLight",
+      "category": "light data",
+      "source_path": "src/lights.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "DirectionalLightShadow",
+      "rust_path": "lutinrs_three::DirectionalLightShadow",
+      "category": "light data",
+      "source_path": "src/lights.rs",
+      "source_line": 231,
+      "declared_as": "struct",
+      "scope": "data_description_or_selected_cpu_ops",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "EnvironmentLight",
+      "rust_path": "lutinrs_three::EnvironmentLight",
+      "category": "light data",
+      "source_path": "src/lights.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "HemisphereLight",
+      "rust_path": "lutinrs_three::HemisphereLight",
+      "category": "light data",
+      "source_path": "src/lights.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Light",
+      "rust_path": "lutinrs_three::Light",
+      "category": "light data",
+      "source_path": "src/lights.rs",
+      "source_line": 26,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "LightKind",
+      "rust_path": "lutinrs_three::LightKind",
+      "category": "light data",
+      "source_path": "src/lights.rs",
+      "source_line": 11,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "LightProbe",
+      "rust_path": "lutinrs_three::LightProbe",
+      "category": "light data",
+      "source_path": "src/lights.rs",
+      "source_line": 199,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "LightShadow",
+      "rust_path": "lutinrs_three::LightShadow",
+      "category": "light data",
+      "source_path": "src/lights.rs",
+      "source_line": 211,
+      "declared_as": "struct",
+      "scope": "data_description_or_selected_cpu_ops",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "PointLight",
+      "rust_path": "lutinrs_three::PointLight",
+      "category": "light data",
+      "source_path": "src/lights.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "PointLightShadow",
+      "rust_path": "lutinrs_three::PointLightShadow",
+      "category": "light data",
+      "source_path": "src/lights.rs",
+      "source_line": 247,
+      "declared_as": "struct",
+      "scope": "data_description_or_selected_cpu_ops",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "RectAreaLight",
+      "rust_path": "lutinrs_three::RectAreaLight",
+      "category": "light data",
+      "source_path": "src/lights.rs",
+      "source_line": 173,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "SpotLight",
+      "rust_path": "lutinrs_three::SpotLight",
+      "category": "light data",
+      "source_path": "src/lights.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "SpotLightShadow",
+      "rust_path": "lutinrs_three::SpotLightShadow",
+      "category": "light data",
+      "source_path": "src/lights.rs",
+      "source_line": 238,
+      "declared_as": "struct",
+      "scope": "data_description_or_selected_cpu_ops",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "AssetExportError",
+      "rust_path": "lutinrs_three::AssetExportError",
+      "category": "local asset export",
+      "source_path": "src/exporters.rs",
+      "source_line": 7,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "GLTFExporter",
+      "rust_path": "lutinrs_three::GLTFExporter",
+      "category": "local asset export",
+      "source_path": "src/exporters.rs",
+      "source_line": 23,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "GltfExportOptions",
+      "rust_path": "lutinrs_three::GltfExportOptions",
+      "category": "local asset export",
+      "source_path": "src/exporters.rs",
+      "source_line": 16,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "GltfOutput",
+      "rust_path": "lutinrs_three::GltfOutput",
+      "category": "local asset export",
+      "source_path": "src/exporters.rs",
+      "source_line": 22,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "OBJExporter",
+      "rust_path": "lutinrs_three::OBJExporter",
+      "category": "local asset export",
+      "source_path": "src/exporters.rs",
+      "source_line": 80,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "STLExporter",
+      "rust_path": "lutinrs_three::STLExporter",
+      "category": "local asset export",
+      "source_path": "src/exporters.rs",
+      "source_line": 114,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "BufferGeometryLoader",
+      "rust_path": "lutinrs_three::BufferGeometryLoader",
+      "category": "local asset parsing",
+      "source_path": "src/loaders.rs",
+      "source_line": 370,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Cache",
+      "rust_path": "lutinrs_three::Cache",
+      "category": "local asset parsing",
+      "source_path": "src/loaders.rs",
+      "source_line": 37,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "CompressedTextureLoader",
+      "rust_path": "lutinrs_three::CompressedTextureLoader",
+      "category": "local asset parsing",
+      "source_path": "src/loaders.rs",
+      "source_line": 557,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "CubeTextureLoader",
+      "rust_path": "lutinrs_three::CubeTextureLoader",
+      "category": "local asset parsing",
+      "source_path": "src/loaders.rs",
+      "source_line": 539,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "DataTextureLoader",
+      "rust_path": "lutinrs_three::DataTextureLoader",
+      "category": "local asset parsing",
+      "source_path": "src/loaders.rs",
+      "source_line": 533,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "FileLoader",
+      "rust_path": "lutinrs_three::FileLoader",
+      "category": "local asset parsing",
+      "source_path": "src/loaders.rs",
+      "source_line": 154,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "GLTFLoader",
+      "rust_path": "lutinrs_three::GLTFLoader",
+      "category": "local asset parsing",
+      "source_path": "src/loaders.rs",
+      "source_line": 179,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ImageBitmapLoader",
+      "rust_path": "lutinrs_three::ImageBitmapLoader",
+      "category": "local asset parsing",
+      "source_path": "src/loaders.rs",
+      "source_line": 523,
+      "declared_as": "type",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ImageLoader",
+      "rust_path": "lutinrs_three::ImageLoader",
+      "category": "local asset parsing",
+      "source_path": "src/loaders.rs",
+      "source_line": 518,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Loader",
+      "rust_path": "lutinrs_three::Loader",
+      "category": "local asset parsing",
+      "source_path": "src/loaders.rs",
+      "source_line": 129,
+      "declared_as": "trait",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "LoaderError",
+      "rust_path": "lutinrs_three::LoaderError",
+      "category": "local asset parsing",
+      "source_path": "src/loaders.rs",
+      "source_line": 15,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "LoadingEvent",
+      "rust_path": "lutinrs_three::LoadingEvent",
+      "category": "local asset parsing",
+      "source_path": "src/loaders.rs",
+      "source_line": 79,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "LoadingEventKind",
+      "rust_path": "lutinrs_three::LoadingEventKind",
+      "category": "local asset parsing",
+      "source_path": "src/loaders.rs",
+      "source_line": 77,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "LoadingManager",
+      "rust_path": "lutinrs_three::LoadingManager",
+      "category": "local asset parsing",
+      "source_path": "src/loaders.rs",
+      "source_line": 90,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "LoadingProgress",
+      "rust_path": "lutinrs_three::LoadingProgress",
+      "category": "local asset parsing",
+      "source_path": "src/loaders.rs",
+      "source_line": 70,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "LoadingTicket",
+      "rust_path": "lutinrs_three::LoadingTicket",
+      "category": "local asset parsing",
+      "source_path": "src/loaders.rs",
+      "source_line": 68,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MaterialLoader",
+      "rust_path": "lutinrs_three::MaterialLoader",
+      "category": "local asset parsing",
+      "source_path": "src/loaders.rs",
+      "source_line": 397,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ObjectLoader",
+      "rust_path": "lutinrs_three::ObjectLoader",
+      "category": "local asset parsing",
+      "source_path": "src/loaders.rs",
+      "source_line": 437,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "OBJLoader",
+      "rust_path": "lutinrs_three::OBJLoader",
+      "category": "local asset parsing",
+      "source_path": "src/loaders.rs",
+      "source_line": 232,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "PngImageLoader",
+      "rust_path": "lutinrs_three::PngImageLoader",
+      "category": "local asset parsing",
+      "source_path": "src/loaders.rs",
+      "source_line": 578,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "RawImageLayout",
+      "rust_path": "lutinrs_three::RawImageLayout",
+      "category": "local asset parsing",
+      "source_path": "src/loaders.rs",
+      "source_line": 508,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "STLLoader",
+      "rust_path": "lutinrs_three::STLLoader",
+      "category": "local asset parsing",
+      "source_path": "src/loaders.rs",
+      "source_line": 299,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TextureLoader",
+      "rust_path": "lutinrs_three::TextureLoader",
+      "category": "local asset parsing",
+      "source_path": "src/loaders.rs",
+      "source_line": 524,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "PLYError",
+      "rust_path": "lutinrs_three::PLYError",
+      "category": "local PLY assets",
+      "source_path": "src/ply.rs",
+      "source_line": 18,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "PLYExporter",
+      "rust_path": "lutinrs_three::PLYExporter",
+      "category": "local PLY assets",
+      "source_path": "src/ply.rs",
+      "source_line": 272,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "PLYExportOptions",
+      "rust_path": "lutinrs_three::PLYExportOptions",
+      "category": "local PLY assets",
+      "source_path": "src/ply.rs",
+      "source_line": 265,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "PLYFormat",
+      "rust_path": "lutinrs_three::PLYFormat",
+      "category": "local PLY assets",
+      "source_path": "src/ply.rs",
+      "source_line": 16,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "PLYLoader",
+      "rust_path": "lutinrs_three::PLYLoader",
+      "category": "local PLY assets",
+      "source_path": "src/ply.rs",
+      "source_line": 210,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "decode_png_texture",
+      "rust_path": "lutinrs_three::decode_png_texture",
+      "category": "local PNG",
+      "source_path": "src/png_decode.rs",
+      "source_line": 121,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "encode_png_rgba8",
+      "rust_path": "lutinrs_three::encode_png_rgba8",
+      "category": "local PNG",
+      "source_path": "src/png_decode.rs",
+      "source_line": 8,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "BlendEquation",
+      "rust_path": "lutinrs_three::BlendEquation",
+      "category": "material data and CPU-supported variants",
+      "source_path": "src/materials.rs",
+      "source_line": 14,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "BlendFactor",
+      "rust_path": "lutinrs_three::BlendFactor",
+      "category": "material data and CPU-supported variants",
+      "source_path": "src/materials.rs",
+      "source_line": 16,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Blending",
+      "rust_path": "lutinrs_three::Blending",
+      "category": "material data and CPU-supported variants",
+      "source_path": "src/materials.rs",
+      "source_line": 10,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "DepthFunction",
+      "rust_path": "lutinrs_three::DepthFunction",
+      "category": "material data and CPU-supported variants",
+      "source_path": "src/materials.rs",
+      "source_line": 12,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "DepthPacking",
+      "rust_path": "lutinrs_three::DepthPacking",
+      "category": "material data and CPU-supported variants",
+      "source_path": "src/materials.rs",
+      "source_line": 63,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "LineBasicMaterial",
+      "rust_path": "lutinrs_three::LineBasicMaterial",
+      "category": "material data and CPU-supported variants",
+      "source_path": "src/materials.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "LineDashedMaterial",
+      "rust_path": "lutinrs_three::LineDashedMaterial",
+      "category": "material data and CPU-supported variants",
+      "source_path": "src/materials.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Material",
+      "rust_path": "lutinrs_three::Material",
+      "category": "material data and CPU-supported variants",
+      "source_path": "src/materials.rs",
+      "source_line": 75,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MaterialModel",
+      "rust_path": "lutinrs_three::MaterialModel",
+      "category": "material data and CPU-supported variants",
+      "source_path": "src/materials.rs",
+      "source_line": 69,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MaterialOptions",
+      "rust_path": "lutinrs_three::MaterialOptions",
+      "category": "material data and CPU-supported variants",
+      "source_path": "src/materials.rs",
+      "source_line": 20,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MaterialSide",
+      "rust_path": "lutinrs_three::MaterialSide",
+      "category": "material data and CPU-supported variants",
+      "source_path": "src/materials.rs",
+      "source_line": 8,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MaterialTextures",
+      "rust_path": "lutinrs_three::MaterialTextures",
+      "category": "material data and CPU-supported variants",
+      "source_path": "src/materials.rs",
+      "source_line": 35,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MeshBasicMaterial",
+      "rust_path": "lutinrs_three::MeshBasicMaterial",
+      "category": "material data and CPU-supported variants",
+      "source_path": "src/materials.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MeshDepthMaterial",
+      "rust_path": "lutinrs_three::MeshDepthMaterial",
+      "category": "material data and CPU-supported variants",
+      "source_path": "src/materials.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MeshDistanceMaterial",
+      "rust_path": "lutinrs_three::MeshDistanceMaterial",
+      "category": "material data and CPU-supported variants",
+      "source_path": "src/materials.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MeshLambertMaterial",
+      "rust_path": "lutinrs_three::MeshLambertMaterial",
+      "category": "material data and CPU-supported variants",
+      "source_path": "src/materials.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MeshMatcapMaterial",
+      "rust_path": "lutinrs_three::MeshMatcapMaterial",
+      "category": "material data and CPU-supported variants",
+      "source_path": "src/materials.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MeshNormalMaterial",
+      "rust_path": "lutinrs_three::MeshNormalMaterial",
+      "category": "material data and CPU-supported variants",
+      "source_path": "src/materials.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MeshPhongMaterial",
+      "rust_path": "lutinrs_three::MeshPhongMaterial",
+      "category": "material data and CPU-supported variants",
+      "source_path": "src/materials.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MeshToonMaterial",
+      "rust_path": "lutinrs_three::MeshToonMaterial",
+      "category": "material data and CPU-supported variants",
+      "source_path": "src/materials.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "PhysicalParameters",
+      "rust_path": "lutinrs_three::PhysicalParameters",
+      "category": "material data and CPU-supported variants",
+      "source_path": "src/materials.rs",
+      "source_line": 56,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "PointsMaterial",
+      "rust_path": "lutinrs_three::PointsMaterial",
+      "category": "material data and CPU-supported variants",
+      "source_path": "src/materials.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "RawShaderMaterial",
+      "rust_path": "lutinrs_three::RawShaderMaterial",
+      "category": "material data and CPU-supported variants",
+      "source_path": "src/materials.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "data_description_or_selected_cpu_ops",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ShaderMaterial",
+      "rust_path": "lutinrs_three::ShaderMaterial",
+      "category": "material data and CPU-supported variants",
+      "source_path": "src/materials.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "data_description_or_selected_cpu_ops",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ShaderParameters",
+      "rust_path": "lutinrs_three::ShaderParameters",
+      "category": "material data and CPU-supported variants",
+      "source_path": "src/materials.rs",
+      "source_line": 67,
+      "declared_as": "struct",
+      "scope": "data_description_or_selected_cpu_ops",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ShadowMaterial",
+      "rust_path": "lutinrs_three::ShadowMaterial",
+      "category": "material data and CPU-supported variants",
+      "source_path": "src/materials.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "SpriteMaterial",
+      "rust_path": "lutinrs_three::SpriteMaterial",
+      "category": "material data and CPU-supported variants",
+      "source_path": "src/materials.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "StencilOperation",
+      "rust_path": "lutinrs_three::StencilOperation",
+      "category": "material data and CPU-supported variants",
+      "source_path": "src/materials.rs",
+      "source_line": 18,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "UniformValue",
+      "rust_path": "lutinrs_three::UniformValue",
+      "category": "material data and CPU-supported variants",
+      "source_path": "src/materials.rs",
+      "source_line": 65,
+      "declared_as": "enum",
+      "scope": "data_description_or_selected_cpu_ops",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Box2",
+      "rust_path": "lutinrs_three::Box2",
+      "category": "math",
+      "source_path": "src/math_extended.rs",
+      "source_line": 215,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Box3",
+      "rust_path": "lutinrs_three::Box3",
+      "category": "math",
+      "source_path": "src/math_extended.rs",
+      "source_line": 226,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ClipSpace",
+      "rust_path": "lutinrs_three::ClipSpace",
+      "category": "math",
+      "source_path": "src/math_extended.rs",
+      "source_line": 121,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Color",
+      "rust_path": "lutinrs_three::Color",
+      "category": "math",
+      "source_path": "src/math.rs",
+      "source_line": 151,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ColorManagement",
+      "rust_path": "lutinrs_three::ColorManagement",
+      "category": "math",
+      "source_path": "src/math_extended.rs",
+      "source_line": 361,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ColorSpace",
+      "rust_path": "lutinrs_three::ColorSpace",
+      "category": "math",
+      "source_path": "src/math_extended.rs",
+      "source_line": 360,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Cylindrical",
+      "rust_path": "lutinrs_three::Cylindrical",
+      "category": "math",
+      "source_path": "src/math_extended.rs",
+      "source_line": 334,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Euler",
+      "rust_path": "lutinrs_three::Euler",
+      "category": "math",
+      "source_path": "src/math.rs",
+      "source_line": 92,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "EulerOrder",
+      "rust_path": "lutinrs_three::EulerOrder",
+      "category": "math",
+      "source_path": "src/math_extended.rs",
+      "source_line": 172,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Frustum",
+      "rust_path": "lutinrs_three::Frustum",
+      "category": "math",
+      "source_path": "src/math_extended.rs",
+      "source_line": 311,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "FrustumArray",
+      "rust_path": "lutinrs_three::FrustumArray",
+      "category": "math",
+      "source_path": "src/math_extended.rs",
+      "source_line": 323,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Line3",
+      "rust_path": "lutinrs_three::Line3",
+      "category": "math",
+      "source_path": "src/math_extended.rs",
+      "source_line": 260,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MathError",
+      "rust_path": "lutinrs_three::MathError",
+      "category": "math",
+      "source_path": "src/math_extended.rs",
+      "source_line": 8,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MathUtils",
+      "rust_path": "lutinrs_three::MathUtils",
+      "category": "math",
+      "source_path": "src/math_extended.rs",
+      "source_line": 345,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Matrix2",
+      "rust_path": "lutinrs_three::Matrix2",
+      "category": "math",
+      "source_path": "src/math_extended.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Matrix3",
+      "rust_path": "lutinrs_three::Matrix3",
+      "category": "math",
+      "source_path": "src/math_extended.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Matrix4",
+      "rust_path": "lutinrs_three::Matrix4",
+      "category": "math",
+      "source_path": "src/math_extended.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "OrderedEuler",
+      "rust_path": "lutinrs_three::OrderedEuler",
+      "category": "math",
+      "source_path": "src/math_ops.rs",
+      "source_line": 257,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Plane",
+      "rust_path": "lutinrs_three::Plane",
+      "category": "math",
+      "source_path": "src/math_extended.rs",
+      "source_line": 269,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Quaternion",
+      "rust_path": "lutinrs_three::Quaternion",
+      "category": "math",
+      "source_path": "src/math.rs",
+      "source_line": 110,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Ray",
+      "rust_path": "lutinrs_three::Ray",
+      "category": "math",
+      "source_path": "src/math_extended.rs",
+      "source_line": 289,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "SeededRandom",
+      "rust_path": "lutinrs_three::SeededRandom",
+      "category": "math",
+      "source_path": "src/lib.rs",
+      "source_line": 97,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Sphere",
+      "rust_path": "lutinrs_three::Sphere",
+      "category": "math",
+      "source_path": "src/math_extended.rs",
+      "source_line": 249,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Spherical",
+      "rust_path": "lutinrs_three::Spherical",
+      "category": "math",
+      "source_path": "src/math_extended.rs",
+      "source_line": 327,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "SphericalHarmonics3",
+      "rust_path": "lutinrs_three::SphericalHarmonics3",
+      "category": "math",
+      "source_path": "src/math_extended.rs",
+      "source_line": 338,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Triangle",
+      "rust_path": "lutinrs_three::Triangle",
+      "category": "math",
+      "source_path": "src/math_extended.rs",
+      "source_line": 280,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Vector2",
+      "rust_path": "lutinrs_three::Vector2",
+      "category": "math",
+      "source_path": "src/math.rs",
+      "source_line": 4,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Vector3",
+      "rust_path": "lutinrs_three::Vector3",
+      "category": "math",
+      "source_path": "src/math.rs",
+      "source_line": 22,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Vector4",
+      "rust_path": "lutinrs_three::Vector4",
+      "category": "math",
+      "source_path": "src/math_extended.rs",
+      "source_line": 15,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ArrowHelper",
+      "rust_path": "lutinrs_three::ArrowHelper",
+      "category": "model helpers",
+      "source_path": "src/helpers.rs",
+      "source_line": 107,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "AxesHelper",
+      "rust_path": "lutinrs_three::AxesHelper",
+      "category": "model helpers",
+      "source_path": "src/helpers.rs",
+      "source_line": 19,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Box3Helper",
+      "rust_path": "lutinrs_three::Box3Helper",
+      "category": "model helpers",
+      "source_path": "src/helpers.rs",
+      "source_line": 65,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "BoxHelper",
+      "rust_path": "lutinrs_three::BoxHelper",
+      "category": "model helpers",
+      "source_path": "src/helpers.rs",
+      "source_line": 70,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "CameraHelper",
+      "rust_path": "lutinrs_three::CameraHelper",
+      "category": "model helpers",
+      "source_path": "src/helpers.rs",
+      "source_line": 119,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "DirectionalLightHelper",
+      "rust_path": "lutinrs_three::DirectionalLightHelper",
+      "category": "model helpers",
+      "source_path": "src/helpers.rs",
+      "source_line": 135,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "GridHelper",
+      "rust_path": "lutinrs_three::GridHelper",
+      "category": "model helpers",
+      "source_path": "src/helpers.rs",
+      "source_line": 32,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "HemisphereLightHelper",
+      "rust_path": "lutinrs_three::HemisphereLightHelper",
+      "category": "model helpers",
+      "source_path": "src/helpers.rs",
+      "source_line": 151,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "PlaneHelper",
+      "rust_path": "lutinrs_three::PlaneHelper",
+      "category": "model helpers",
+      "source_path": "src/helpers.rs",
+      "source_line": 78,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "PointLightHelper",
+      "rust_path": "lutinrs_three::PointLightHelper",
+      "category": "model helpers",
+      "source_path": "src/helpers.rs",
+      "source_line": 144,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "PolarGridHelper",
+      "rust_path": "lutinrs_three::PolarGridHelper",
+      "category": "model helpers",
+      "source_path": "src/helpers.rs",
+      "source_line": 50,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "SphereHelper",
+      "rust_path": "lutinrs_three::SphereHelper",
+      "category": "model helpers",
+      "source_path": "src/helpers.rs",
+      "source_line": 89,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "SpotLightHelper",
+      "rust_path": "lutinrs_three::SpotLightHelper",
+      "category": "model helpers",
+      "source_path": "src/helpers.rs",
+      "source_line": 160,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "DataUtils",
+      "rust_path": "lutinrs_three::DataUtils",
+      "category": "modeling helpers",
+      "source_path": "src/utils.rs",
+      "source_line": 18,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ImageUtils",
+      "rust_path": "lutinrs_three::ImageUtils",
+      "category": "modeling helpers",
+      "source_path": "src/utils.rs",
+      "source_line": 147,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "LoaderUtils",
+      "rust_path": "lutinrs_three::LoaderUtils",
+      "category": "modeling helpers",
+      "source_path": "src/utils.rs",
+      "source_line": 250,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "PixelChannels",
+      "rust_path": "lutinrs_three::PixelChannels",
+      "category": "modeling helpers",
+      "source_path": "src/utils.rs",
+      "source_line": 137,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ShapeUtils",
+      "rust_path": "lutinrs_three::ShapeUtils",
+      "category": "modeling helpers",
+      "source_path": "src/utils.rs",
+      "source_line": 72,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TextureFit",
+      "rust_path": "lutinrs_three::TextureFit",
+      "category": "modeling helpers",
+      "source_path": "src/utils.rs",
+      "source_line": 183,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TextureLayout",
+      "rust_path": "lutinrs_three::TextureLayout",
+      "category": "modeling helpers",
+      "source_path": "src/utils.rs",
+      "source_line": 195,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TextureUtils",
+      "rust_path": "lutinrs_three::TextureUtils",
+      "category": "modeling helpers",
+      "source_path": "src/utils.rs",
+      "source_line": 203,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "UtilsError",
+      "rust_path": "lutinrs_three::UtilsError",
+      "category": "modeling helpers",
+      "source_path": "src/utils.rs",
+      "source_line": 13,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "AmbientOcclusion",
+      "rust_path": "lutinrs_three::AmbientOcclusion",
+      "category": "owned scene hierarchy",
+      "source_path": "src/scene.rs",
+      "source_line": 473,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ArenaError",
+      "rust_path": "lutinrs_three::ArenaError",
+      "category": "owned scene hierarchy",
+      "source_path": "src/arena.rs",
+      "source_line": 13,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Group",
+      "rust_path": "lutinrs_three::Group",
+      "category": "owned scene hierarchy",
+      "source_path": "src/scene.rs",
+      "source_line": 311,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "InstancedMesh",
+      "rust_path": "lutinrs_three::InstancedMesh",
+      "category": "owned scene hierarchy",
+      "source_path": "src/scene.rs",
+      "source_line": 193,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Mesh",
+      "rust_path": "lutinrs_three::Mesh",
+      "category": "owned scene hierarchy",
+      "source_path": "src/scene.rs",
+      "source_line": 161,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MeshPhysicalMaterial",
+      "rust_path": "lutinrs_three::MeshPhysicalMaterial",
+      "category": "owned scene hierarchy",
+      "source_path": "src/scene.rs",
+      "source_line": 96,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MeshStandardMaterial",
+      "rust_path": "lutinrs_three::MeshStandardMaterial",
+      "category": "owned scene hierarchy",
+      "source_path": "src/scene.rs",
+      "source_line": 112,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Node",
+      "rust_path": "lutinrs_three::Node",
+      "category": "owned scene hierarchy",
+      "source_path": "src/scene.rs",
+      "source_line": 338,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "NodeId",
+      "rust_path": "lutinrs_three::NodeId",
+      "category": "owned scene hierarchy",
+      "source_path": "src/arena.rs",
+      "source_line": 10,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Object3D",
+      "rust_path": "lutinrs_three::Object3D",
+      "category": "owned scene hierarchy",
+      "source_path": "src/scene.rs",
+      "source_line": 6,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Scene",
+      "rust_path": "lutinrs_three::Scene",
+      "category": "owned scene hierarchy",
+      "source_path": "src/scene.rs",
+      "source_line": 440,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "SceneArena",
+      "rust_path": "lutinrs_three::SceneArena",
+      "category": "owned scene hierarchy",
+      "source_path": "src/arena.rs",
+      "source_line": 22,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ExtrudeGeometry",
+      "rust_path": "lutinrs_three::ExtrudeGeometry",
+      "category": "planar geometry and extrusion",
+      "source_path": "src/shape.rs",
+      "source_line": 494,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ExtrudeOptions",
+      "rust_path": "lutinrs_three::ExtrudeOptions",
+      "category": "planar geometry and extrusion",
+      "source_path": "src/shape.rs",
+      "source_line": 469,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Path",
+      "rust_path": "lutinrs_three::Path",
+      "category": "planar geometry and extrusion",
+      "source_path": "src/shape.rs",
+      "source_line": 27,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Shape",
+      "rust_path": "lutinrs_three::Shape",
+      "category": "planar geometry and extrusion",
+      "source_path": "src/shape.rs",
+      "source_line": 249,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "BoxGeometry",
+      "rust_path": "lutinrs_three::BoxGeometry",
+      "category": "procedural geometry",
+      "source_path": "src/primitives.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "CapsuleGeometry",
+      "rust_path": "lutinrs_three::CapsuleGeometry",
+      "category": "procedural geometry",
+      "source_path": "src/primitives.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "CatmullRomCurve3",
+      "rust_path": "lutinrs_three::CatmullRomCurve3",
+      "category": "procedural geometry",
+      "source_path": "src/primitives.rs",
+      "source_line": 1126,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "CatmullRomType",
+      "rust_path": "lutinrs_three::CatmullRomType",
+      "category": "procedural geometry",
+      "source_path": "src/primitives.rs",
+      "source_line": 1133,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "CircleGeometry",
+      "rust_path": "lutinrs_three::CircleGeometry",
+      "category": "procedural geometry",
+      "source_path": "src/primitives.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ConeGeometry",
+      "rust_path": "lutinrs_three::ConeGeometry",
+      "category": "procedural geometry",
+      "source_path": "src/primitives.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "CylinderGeometry",
+      "rust_path": "lutinrs_three::CylinderGeometry",
+      "category": "procedural geometry",
+      "source_path": "src/primitives.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "DodecahedronGeometry",
+      "rust_path": "lutinrs_three::DodecahedronGeometry",
+      "category": "procedural geometry",
+      "source_path": "src/primitives.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "IcosahedronGeometry",
+      "rust_path": "lutinrs_three::IcosahedronGeometry",
+      "category": "procedural geometry",
+      "source_path": "src/primitives.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "LatheGeometry",
+      "rust_path": "lutinrs_three::LatheGeometry",
+      "category": "procedural geometry",
+      "source_path": "src/primitives.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "OctahedronGeometry",
+      "rust_path": "lutinrs_three::OctahedronGeometry",
+      "category": "procedural geometry",
+      "source_path": "src/primitives.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "PlaneGeometry",
+      "rust_path": "lutinrs_three::PlaneGeometry",
+      "category": "procedural geometry",
+      "source_path": "src/primitives.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "RingGeometry",
+      "rust_path": "lutinrs_three::RingGeometry",
+      "category": "procedural geometry",
+      "source_path": "src/primitives.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "RoundedBoxGeometry",
+      "rust_path": "lutinrs_three::RoundedBoxGeometry",
+      "category": "procedural geometry",
+      "source_path": "src/primitives.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "SphereGeometry",
+      "rust_path": "lutinrs_three::SphereGeometry",
+      "category": "procedural geometry",
+      "source_path": "src/primitives.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TetrahedronGeometry",
+      "rust_path": "lutinrs_three::TetrahedronGeometry",
+      "category": "procedural geometry",
+      "source_path": "src/primitives.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TorusGeometry",
+      "rust_path": "lutinrs_three::TorusGeometry",
+      "category": "procedural geometry",
+      "source_path": "src/primitives.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TorusKnotGeometry",
+      "rust_path": "lutinrs_three::TorusKnotGeometry",
+      "category": "procedural geometry",
+      "source_path": "src/primitives.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TubeGeometry",
+      "rust_path": "lutinrs_three::TubeGeometry",
+      "category": "procedural geometry",
+      "source_path": "src/primitives.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Intersection",
+      "rust_path": "lutinrs_three::Intersection",
+      "category": "scene and raycasting",
+      "source_path": "src/core.rs",
+      "source_line": 118,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Layers",
+      "rust_path": "lutinrs_three::Layers",
+      "category": "scene and raycasting",
+      "source_path": "src/core.rs",
+      "source_line": 6,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "NodePath",
+      "rust_path": "lutinrs_three::NodePath",
+      "category": "scene and raycasting",
+      "source_path": "src/core.rs",
+      "source_line": 23,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "RayCameraFrame",
+      "rust_path": "lutinrs_three::RayCameraFrame",
+      "category": "scene and raycasting",
+      "source_path": "src/core.rs",
+      "source_line": 132,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Raycaster",
+      "rust_path": "lutinrs_three::Raycaster",
+      "category": "scene and raycasting",
+      "source_path": "src/core.rs",
+      "source_line": 134,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "RaycastError",
+      "rust_path": "lutinrs_three::RaycastError",
+      "category": "scene and raycasting",
+      "source_path": "src/core.rs",
+      "source_line": 124,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Fog",
+      "rust_path": "lutinrs_three::Fog",
+      "category": "scene fog",
+      "source_path": "src/fog.rs",
+      "source_line": 5,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "FogExp2",
+      "rust_path": "lutinrs_three::FogExp2",
+      "category": "scene fog",
+      "source_path": "src/fog.rs",
+      "source_line": 11,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "FogMode",
+      "rust_path": "lutinrs_three::FogMode",
+      "category": "scene fog",
+      "source_path": "src/fog.rs",
+      "source_line": 17,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "AdditionalObject",
+      "rust_path": "lutinrs_three::AdditionalObject",
+      "category": "scene objects",
+      "source_path": "src/objects.rs",
+      "source_line": 199,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "BatchedMesh",
+      "rust_path": "lutinrs_three::BatchedMesh",
+      "category": "scene objects",
+      "source_path": "src/objects.rs",
+      "source_line": 136,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "BatchInstance",
+      "rust_path": "lutinrs_three::BatchInstance",
+      "category": "scene objects",
+      "source_path": "src/objects.rs",
+      "source_line": 134,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ClippingGroup",
+      "rust_path": "lutinrs_three::ClippingGroup",
+      "category": "scene objects",
+      "source_path": "src/objects.rs",
+      "source_line": 187,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Line",
+      "rust_path": "lutinrs_three::Line",
+      "category": "scene objects",
+      "source_path": "src/objects.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "LineLoop",
+      "rust_path": "lutinrs_three::LineLoop",
+      "category": "scene objects",
+      "source_path": "src/objects.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "LineObject",
+      "rust_path": "lutinrs_three::LineObject",
+      "category": "scene objects",
+      "source_path": "src/objects.rs",
+      "source_line": 14,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "LineSegments",
+      "rust_path": "lutinrs_three::LineSegments",
+      "category": "scene objects",
+      "source_path": "src/objects.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Lod",
+      "rust_path": "lutinrs_three::Lod",
+      "category": "scene objects",
+      "source_path": "src/objects.rs",
+      "source_line": 105,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "LOD",
+      "rust_path": "lutinrs_three::LOD",
+      "category": "scene objects",
+      "source_path": "src/objects.rs",
+      "source_line": 107,
+      "declared_as": "type",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "LodLevel",
+      "rust_path": "lutinrs_three::LodLevel",
+      "category": "scene objects",
+      "source_path": "src/objects.rs",
+      "source_line": 103,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MeshPrimitive",
+      "rust_path": "lutinrs_three::MeshPrimitive",
+      "category": "scene objects",
+      "source_path": "src/objects.rs",
+      "source_line": 209,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MultiMesh",
+      "rust_path": "lutinrs_three::MultiMesh",
+      "category": "scene objects",
+      "source_path": "src/objects.rs",
+      "source_line": 212,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ObjectError",
+      "rust_path": "lutinrs_three::ObjectError",
+      "category": "scene objects",
+      "source_path": "src/objects.rs",
+      "source_line": 7,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Points",
+      "rust_path": "lutinrs_three::Points",
+      "category": "scene objects",
+      "source_path": "src/objects.rs",
+      "source_line": 68,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "PointsGeometry",
+      "rust_path": "lutinrs_three::PointsGeometry",
+      "category": "scene objects",
+      "source_path": "src/objects.rs",
+      "source_line": 58,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Sprite",
+      "rust_path": "lutinrs_three::Sprite",
+      "category": "scene objects",
+      "source_path": "src/objects.rs",
+      "source_line": 78,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TypedMesh",
+      "rust_path": "lutinrs_three::TypedMesh",
+      "category": "scene objects",
+      "source_path": "src/objects.rs",
+      "source_line": 286,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "export_glb",
+      "rust_path": "lutinrs_three::export_glb",
+      "category": "static glTF export",
+      "source_path": "src/glb.rs",
+      "source_line": 780,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "export_gltf_json",
+      "rust_path": "lutinrs_three::export_gltf_json",
+      "category": "static glTF export",
+      "source_path": "src/glb.rs",
+      "source_line": 888,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ExportError",
+      "rust_path": "lutinrs_three::ExportError",
+      "category": "static glTF export",
+      "source_path": "src/glb.rs",
+      "source_line": 12,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "GltfDocument",
+      "rust_path": "lutinrs_three::GltfDocument",
+      "category": "static glTF export",
+      "source_path": "src/glb.rs",
+      "source_line": 887,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "GltfImageInput",
+      "rust_path": "lutinrs_three::GltfImageInput",
+      "category": "static glTF import",
+      "source_path": "src/import.rs",
+      "source_line": 382,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "import_glb",
+      "rust_path": "lutinrs_three::import_glb",
+      "category": "static glTF import",
+      "source_path": "src/import.rs",
+      "source_line": 942,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "import_glb_with_images",
+      "rust_path": "lutinrs_three::import_glb_with_images",
+      "category": "static glTF import",
+      "source_path": "src/import.rs",
+      "source_line": 945,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "import_gltf_json",
+      "rust_path": "lutinrs_three::import_gltf_json",
+      "category": "static glTF import",
+      "source_path": "src/import.rs",
+      "source_line": 995,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "import_gltf_json_with_resources",
+      "rust_path": "lutinrs_three::import_gltf_json_with_resources",
+      "category": "static glTF import",
+      "source_path": "src/import.rs",
+      "source_line": 1001,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ImportError",
+      "rust_path": "lutinrs_three::ImportError",
+      "category": "static glTF import",
+      "source_path": "src/import.rs",
+      "source_line": 10,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "CanvasTexture",
+      "rust_path": "lutinrs_three::CanvasTexture",
+      "category": "texture data/sampling",
+      "source_path": "src/textures.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "data_description_or_selected_cpu_ops",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "CompressedArrayTexture",
+      "rust_path": "lutinrs_three::CompressedArrayTexture",
+      "category": "texture data/sampling",
+      "source_path": "src/textures.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "data_description_or_selected_cpu_ops",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "CompressedCubeTexture",
+      "rust_path": "lutinrs_three::CompressedCubeTexture",
+      "category": "texture data/sampling",
+      "source_path": "src/textures.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "data_description_or_selected_cpu_ops",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "CompressedMip",
+      "rust_path": "lutinrs_three::CompressedMip",
+      "category": "texture data/sampling",
+      "source_path": "src/textures.rs",
+      "source_line": 53,
+      "declared_as": "struct",
+      "scope": "data_description_or_selected_cpu_ops",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "CompressedTexture",
+      "rust_path": "lutinrs_three::CompressedTexture",
+      "category": "texture data/sampling",
+      "source_path": "src/textures.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "data_description_or_selected_cpu_ops",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "CubeDepthTexture",
+      "rust_path": "lutinrs_three::CubeDepthTexture",
+      "category": "texture data/sampling",
+      "source_path": "src/textures.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "CubeTexture",
+      "rust_path": "lutinrs_three::CubeTexture",
+      "category": "texture data/sampling",
+      "source_path": "src/textures.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Data3DTexture",
+      "rust_path": "lutinrs_three::Data3DTexture",
+      "category": "texture data/sampling",
+      "source_path": "src/textures.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "DataArrayTexture",
+      "rust_path": "lutinrs_three::DataArrayTexture",
+      "category": "texture data/sampling",
+      "source_path": "src/textures.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "DataTexture",
+      "rust_path": "lutinrs_three::DataTexture",
+      "category": "texture data/sampling",
+      "source_path": "src/textures.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "DepthTexture",
+      "rust_path": "lutinrs_three::DepthTexture",
+      "category": "texture data/sampling",
+      "source_path": "src/textures.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ExternalTexture",
+      "rust_path": "lutinrs_three::ExternalTexture",
+      "category": "texture data/sampling",
+      "source_path": "src/textures.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "data_description_or_selected_cpu_ops",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ExternalTextureKind",
+      "rust_path": "lutinrs_three::ExternalTextureKind",
+      "category": "texture data/sampling",
+      "source_path": "src/textures.rs",
+      "source_line": 55,
+      "declared_as": "enum",
+      "scope": "data_description_or_selected_cpu_ops",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "FramebufferTexture",
+      "rust_path": "lutinrs_three::FramebufferTexture",
+      "category": "texture data/sampling",
+      "source_path": "src/textures.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "data_description_or_selected_cpu_ops",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "HTMLTexture",
+      "rust_path": "lutinrs_three::HTMLTexture",
+      "category": "texture data/sampling",
+      "source_path": "src/textures.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "data_description_or_selected_cpu_ops",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "PixelFormat",
+      "rust_path": "lutinrs_three::PixelFormat",
+      "category": "texture data/sampling",
+      "source_path": "src/textures.rs",
+      "source_line": 18,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Source",
+      "rust_path": "lutinrs_three::Source",
+      "category": "texture data/sampling",
+      "source_path": "src/textures.rs",
+      "source_line": 64,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "SourceData",
+      "rust_path": "lutinrs_three::SourceData",
+      "category": "texture data/sampling",
+      "source_path": "src/textures.rs",
+      "source_line": 57,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TexelData",
+      "rust_path": "lutinrs_three::TexelData",
+      "category": "texture data/sampling",
+      "source_path": "src/textures.rs",
+      "source_line": 21,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Texture",
+      "rust_path": "lutinrs_three::Texture",
+      "category": "texture data/sampling",
+      "source_path": "src/textures.rs",
+      "source_line": 70,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TextureError",
+      "rust_path": "lutinrs_three::TextureError",
+      "category": "texture data/sampling",
+      "source_path": "src/textures.rs",
+      "source_line": 8,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TextureFilter",
+      "rust_path": "lutinrs_three::TextureFilter",
+      "category": "texture data/sampling",
+      "source_path": "src/textures.rs",
+      "source_line": 14,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TextureImage",
+      "rust_path": "lutinrs_three::TextureImage",
+      "category": "texture data/sampling",
+      "source_path": "src/textures.rs",
+      "source_line": 28,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TextureMapping",
+      "rust_path": "lutinrs_three::TextureMapping",
+      "category": "texture data/sampling",
+      "source_path": "src/textures.rs",
+      "source_line": 16,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TextureMipChain",
+      "rust_path": "lutinrs_three::TextureMipChain",
+      "category": "texture data/sampling",
+      "source_path": "src/textures.rs",
+      "source_line": 290,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TextureMipKind",
+      "rust_path": "lutinrs_three::TextureMipKind",
+      "category": "texture data/sampling",
+      "source_path": "src/textures.rs",
+      "source_line": 288,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TextureSource",
+      "rust_path": "lutinrs_three::TextureSource",
+      "category": "texture data/sampling",
+      "source_path": "src/textures.rs",
+      "source_line": 213,
+      "declared_as": "type",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "VideoFrameTexture",
+      "rust_path": "lutinrs_three::VideoFrameTexture",
+      "category": "texture data/sampling",
+      "source_path": "src/textures.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "data_description_or_selected_cpu_ops",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "VideoTexture",
+      "rust_path": "lutinrs_three::VideoTexture",
+      "category": "texture data/sampling",
+      "source_path": "src/textures.rs",
+      "source_line": null,
+      "declared_as": "macro_or_alias",
+      "scope": "data_description_or_selected_cpu_ops",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Wrapping",
+      "rust_path": "lutinrs_three::Wrapping",
+      "category": "texture data/sampling",
+      "source_path": "src/textures.rs",
+      "source_line": 12,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Bounds",
+      "rust_path": "lutinrs_three::Bounds",
+      "category": "triangle geometry",
+      "source_path": "src/geometry.rs",
+      "source_line": 24,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "BufferGeometry",
+      "rust_path": "lutinrs_three::BufferGeometry",
+      "category": "triangle geometry",
+      "source_path": "src/geometry.rs",
+      "source_line": 41,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "GeometryError",
+      "rust_path": "lutinrs_three::GeometryError",
+      "category": "triangle geometry",
+      "source_path": "src/geometry.rs",
+      "source_line": 5,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "GeometryReport",
+      "rust_path": "lutinrs_three::GeometryReport",
+      "category": "triangle geometry",
+      "source_path": "src/geometry.rs",
+      "source_line": 196,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "SpatialHit",
+      "rust_path": "lutinrs_three::SpatialHit",
+      "category": "triangle spatial index",
+      "source_path": "src/spatial.rs",
+      "source_line": 10,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TriangleBvh",
+      "rust_path": "lutinrs_three::TriangleBvh",
+      "category": "triangle spatial index",
+      "source_path": "src/spatial.rs",
+      "source_line": 8,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "AttributeData",
+      "rust_path": "lutinrs_three::AttributeData",
+      "category": "typed geometry data",
+      "source_path": "src/attributes.rs",
+      "source_line": 129,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "AttributeError",
+      "rust_path": "lutinrs_three::AttributeError",
+      "category": "typed geometry data",
+      "source_path": "src/attributes.rs",
+      "source_line": 11,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "AttributeScalar",
+      "rust_path": "lutinrs_three::AttributeScalar",
+      "category": "typed geometry data",
+      "source_path": "src/attributes.rs",
+      "source_line": 19,
+      "declared_as": "trait",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "BufferAttribute",
+      "rust_path": "lutinrs_three::BufferAttribute",
+      "category": "typed geometry data",
+      "source_path": "src/attributes.rs",
+      "source_line": 91,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "BufferGeometryData",
+      "rust_path": "lutinrs_three::BufferGeometryData",
+      "category": "typed geometry data",
+      "source_path": "src/attributes.rs",
+      "source_line": 257,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "BufferUsage",
+      "rust_path": "lutinrs_three::BufferUsage",
+      "category": "typed geometry data",
+      "source_path": "src/attributes.rs",
+      "source_line": 55,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "DrawRange",
+      "rust_path": "lutinrs_three::DrawRange",
+      "category": "typed geometry data",
+      "source_path": "src/attributes.rs",
+      "source_line": 253,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Float16",
+      "rust_path": "lutinrs_three::Float16",
+      "category": "typed geometry data",
+      "source_path": "src/attributes.rs",
+      "source_line": 144,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Float16BufferAttribute",
+      "rust_path": "lutinrs_three::Float16BufferAttribute",
+      "category": "typed geometry data",
+      "source_path": "src/attributes.rs",
+      "source_line": 175,
+      "declared_as": "type",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Float32BufferAttribute",
+      "rust_path": "lutinrs_three::Float32BufferAttribute",
+      "category": "typed geometry data",
+      "source_path": "src/attributes.rs",
+      "source_line": 174,
+      "declared_as": "type",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "GeometryAttributes",
+      "rust_path": "lutinrs_three::GeometryAttributes",
+      "category": "typed geometry data",
+      "source_path": "src/attributes.rs",
+      "source_line": 249,
+      "declared_as": "type",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "GeometryGroup",
+      "rust_path": "lutinrs_three::GeometryGroup",
+      "category": "typed geometry data",
+      "source_path": "src/attributes.rs",
+      "source_line": 251,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "InstancedBufferAttribute",
+      "rust_path": "lutinrs_three::InstancedBufferAttribute",
+      "category": "typed geometry data",
+      "source_path": "src/attributes.rs",
+      "source_line": 227,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "InstancedBufferGeometry",
+      "rust_path": "lutinrs_three::InstancedBufferGeometry",
+      "category": "typed geometry data",
+      "source_path": "src/attributes.rs",
+      "source_line": 347,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "InstancedInterleavedBuffer",
+      "rust_path": "lutinrs_three::InstancedInterleavedBuffer",
+      "category": "typed geometry data",
+      "source_path": "src/attributes.rs",
+      "source_line": 238,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Int16BufferAttribute",
+      "rust_path": "lutinrs_three::Int16BufferAttribute",
+      "category": "typed geometry data",
+      "source_path": "src/attributes.rs",
+      "source_line": 179,
+      "declared_as": "type",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Int32BufferAttribute",
+      "rust_path": "lutinrs_three::Int32BufferAttribute",
+      "category": "typed geometry data",
+      "source_path": "src/attributes.rs",
+      "source_line": 177,
+      "declared_as": "type",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Int8BufferAttribute",
+      "rust_path": "lutinrs_three::Int8BufferAttribute",
+      "category": "typed geometry data",
+      "source_path": "src/attributes.rs",
+      "source_line": 181,
+      "declared_as": "type",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "InterleavedBuffer",
+      "rust_path": "lutinrs_three::InterleavedBuffer",
+      "category": "typed geometry data",
+      "source_path": "src/attributes.rs",
+      "source_line": 185,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "InterleavedBufferAttribute",
+      "rust_path": "lutinrs_three::InterleavedBufferAttribute",
+      "category": "typed geometry data",
+      "source_path": "src/attributes.rs",
+      "source_line": 200,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Uint16BufferAttribute",
+      "rust_path": "lutinrs_three::Uint16BufferAttribute",
+      "category": "typed geometry data",
+      "source_path": "src/attributes.rs",
+      "source_line": 178,
+      "declared_as": "type",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Uint32BufferAttribute",
+      "rust_path": "lutinrs_three::Uint32BufferAttribute",
+      "category": "typed geometry data",
+      "source_path": "src/attributes.rs",
+      "source_line": 176,
+      "declared_as": "type",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Uint8BufferAttribute",
+      "rust_path": "lutinrs_three::Uint8BufferAttribute",
+      "category": "typed geometry data",
+      "source_path": "src/attributes.rs",
+      "source_line": 180,
+      "declared_as": "type",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Uint8Clamped",
+      "rust_path": "lutinrs_three::Uint8Clamped",
+      "category": "typed geometry data",
+      "source_path": "src/attributes.rs",
+      "source_line": 165,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Uint8ClampedBufferAttribute",
+      "rust_path": "lutinrs_three::Uint8ClampedBufferAttribute",
+      "category": "typed geometry data",
+      "source_path": "src/attributes.rs",
+      "source_line": 182,
+      "declared_as": "type",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "UpdateRange",
+      "rust_path": "lutinrs_three::UpdateRange",
+      "category": "typed geometry data",
+      "source_path": "src/attributes.rs",
+      "source_line": 57,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    }
+  ]
+}

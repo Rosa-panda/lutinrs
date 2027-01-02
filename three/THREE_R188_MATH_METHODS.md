@@ -56,7 +56,7 @@ Pin ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Public JS class methods identified
 | equals | Rust Clone/Copy/PartialEq traits |
 | fromArray | `from_array` — partial |
 | toArray | `to_array` — partial |
-| fromBufferAttribute | Pending exact native equivalent or additional review |
+| fromBufferAttribute | `from_buffer_attribute` — partial; native checked API |
 | rotateAround | `rotate_around` — partial |
 | random | `random` — partial |
 
@@ -132,12 +132,12 @@ Pin ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Public JS class methods identified
 | setFromMatrixScale | `set_from_matrix_scale` — partial |
 | setFromMatrixColumn | `set_from_matrix_column` — partial |
 | setFromMatrix3Column | `set_from_matrix3_column` — partial |
-| setFromEuler | Pending exact native equivalent or additional review |
-| setFromColor | Pending exact native equivalent or additional review |
+| setFromEuler | `set_from_euler` — partial; native checked API |
+| setFromColor | `set_from_color` — partial; native checked API |
 | equals | Rust Clone/Copy/PartialEq traits |
 | fromArray | `from_array` — partial |
 | toArray | `to_array` — partial |
-| fromBufferAttribute | Pending exact native equivalent or additional review |
+| fromBufferAttribute | `from_buffer_attribute` — partial; native checked API |
 | random | `random` — partial |
 | randomDirection | `random_direction` — partial |
 
@@ -194,7 +194,7 @@ Pin ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Public JS class methods identified
 | equals | Rust Clone/Copy/PartialEq traits |
 | fromArray | `from_array` — partial |
 | toArray | `to_array` — partial |
-| fromBufferAttribute | Pending exact native equivalent or additional review |
+| fromBufferAttribute | `from_buffer_attribute` — partial; native checked API |
 | random | `random` — partial |
 
 ## Matrix2
@@ -296,13 +296,13 @@ Pin ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Public JS class methods identified
 | set | `set` — partial |
 | clone | Rust Clone/Copy/PartialEq traits, value semantics |
 | copy | Rust Clone/Copy/PartialEq traits, value semantics |
-| setFromRotationMatrix | Pending exact native equivalent or additional source review |
+| setFromRotationMatrix | `set_from_rotation_matrix / OrderedEuler::set_from_rotation_matrix` — partial; native checked API |
 | setFromQuaternion | `from_quaternion_order` — partial |
-| setFromVector3 | Pending exact native equivalent or additional source review |
-| reorder | Pending exact native equivalent or additional source review |
+| setFromVector3 | `set_from_vector3` — partial; native checked API |
+| reorder | `OrderedEuler::reorder` — partial; native checked API |
 | equals | Rust Clone/Copy/PartialEq traits, value semantics |
-| fromArray | Pending exact native equivalent or additional source review |
-| toArray | Pending exact native equivalent or additional source review |
+| fromArray | `from_array / OrderedEuler::from_array` — partial; native checked API |
+| toArray | `to_array / OrderedEuler::to_array` — partial; native checked API |
 | _onChange | Pending exact native equivalent or additional source review |
 | _onChangeCallback | Pending exact native equivalent or additional source review |
 
@@ -313,8 +313,8 @@ Pin ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Public JS class methods identified
 | JS method | Rust equivalent or remaining gap |
 | --- | --- |
 | constructor | `new` — partial |
-| static slerpFlat | Pending exact native equivalent or additional source review |
-| static multiplyQuaternionsFlat | Pending exact native equivalent or additional source review |
+| static slerpFlat | `slerp_flat` — partial; native checked API |
+| static multiplyQuaternionsFlat | `multiply_quaternions_flat` — partial; native checked API |
 | set | `set` — partial |
 | clone | Rust Clone/Copy/PartialEq traits, value semantics |
 | copy | Rust Clone/Copy/PartialEq traits, value semantics |
@@ -333,14 +333,14 @@ Pin ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Public JS class methods identified
 | normalize | `normalize` — partial |
 | multiply | `multiply` — partial |
 | premultiply | `premultiply` — partial |
-| multiplyQuaternions | Pending exact native equivalent or additional source review |
+| multiplyQuaternions | `multiply_quaternions` — partial; native checked API |
 | slerp | `slerp` — partial |
-| slerpQuaternions | Pending exact native equivalent or additional source review |
-| random | Pending exact native equivalent or additional source review |
+| slerpQuaternions | `slerp_quaternions` — partial; native checked API |
+| random | `random_with` — partial; native checked API |
 | equals | Rust Clone/Copy/PartialEq traits, value semantics |
-| fromArray | Pending exact native equivalent or additional source review |
+| fromArray | `from_array` — partial; native checked API |
 | toArray | `to_array` — partial |
-| fromBufferAttribute | Pending exact native equivalent or additional source review |
+| fromBufferAttribute | `from_buffer_attribute` — partial; native checked API |
 | toJSON | Pending exact native equivalent or additional source review |
 | _onChange | Pending exact native equivalent or additional source review |
 | _onChangeCallback | Pending exact native equivalent or additional source review |
@@ -351,41 +351,41 @@ Pin ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Public JS class methods identified
 
 | JS method | Rust equivalent or remaining gap |
 | --- | --- |
-| constructor | Pending exact native equivalent or additional source review |
+| constructor | `function Object() { [native code] }` — partial; native checked API |
 | set | Pending exact native equivalent or additional source review |
 | setScalar | `set_scalar` — partial |
 | setHex | `set_hex` — partial |
-| setRGB | Pending exact native equivalent or additional source review |
+| setRGB | `set_rgb` — partial; native checked API |
 | setHSL | `from_hsl` — partial |
 | setStyle | `set_style` — partial |
 | setColorName | `set_color_name` — partial |
 | clone | Rust Clone/Copy/PartialEq traits, value semantics |
 | copy | Rust Clone/Copy/PartialEq traits, value semantics |
-| copySRGBToLinear | Pending exact native equivalent or additional source review |
-| copyLinearToSRGB | Pending exact native equivalent or additional source review |
-| convertSRGBToLinear | Pending exact native equivalent or additional source review |
-| convertLinearToSRGB | Pending exact native equivalent or additional source review |
+| copySRGBToLinear | `copy_srgb_to_linear` — partial; native checked API |
+| copyLinearToSRGB | `copy_linear_to_srgb` — partial; native checked API |
+| convertSRGBToLinear | `convert_srgb_to_linear` — partial; native checked API |
+| convertLinearToSRGB | `convert_linear_to_srgb` — partial; native checked API |
 | getHex | `to_hex` — partial |
 | getHexString | `to_hex_string` — partial |
 | getHSL | `to_hsl` — partial |
-| getRGB | Pending exact native equivalent or additional source review |
+| getRGB | `get_rgb` — partial; native checked API |
 | getStyle | `to_style` — partial |
-| offsetHSL | Pending exact native equivalent or additional source review |
+| offsetHSL | `offset_hsl` — partial; native checked API |
 | add | `add` — partial |
-| addColors | Pending exact native equivalent or additional source review |
+| addColors | `add_colors` — partial; native checked API |
 | addScalar | `add_scalar` — partial |
 | sub | `sub` — partial |
 | multiply | `multiply` — partial |
 | multiplyScalar | `multiply_scalar` — partial |
 | lerp | `lerp` — partial |
-| lerpColors | Pending exact native equivalent or additional source review |
-| lerpHSL | Pending exact native equivalent or additional source review |
+| lerpColors | `lerp_colors` — partial; native checked API |
+| lerpHSL | `lerp_hsl` — partial; native checked API |
 | setFromVector3 | `set_from_vector3` — partial |
 | applyMatrix3 | `apply_matrix3` — partial |
 | equals | Rust Clone/Copy/PartialEq traits, value semantics |
-| fromArray | Pending exact native equivalent or additional source review |
+| fromArray | `from_array` — partial; native checked API |
 | toArray | `to_array` — partial |
-| fromBufferAttribute | Pending exact native equivalent or additional source review |
+| fromBufferAttribute | `from_buffer_attribute` — partial; native checked API |
 | toJSON | Pending exact native equivalent or additional source review |
 
 ## Box2
@@ -426,11 +426,11 @@ Pin ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Public JS class methods identified
 | --- | --- |
 | constructor | `new` — partial |
 | set | `set` — partial |
-| setFromArray | Pending exact native equivalent or additional source review |
-| setFromBufferAttribute | Pending exact native equivalent or additional source review |
+| setFromArray | `set_from_array` — partial; native checked API |
+| setFromBufferAttribute | `set_from_buffer_attribute` — partial; native checked API |
 | setFromPoints | `set_from_points` — partial |
 | setFromCenterAndSize | `set_from_center_and_size` — partial |
-| setFromObject | Pending exact native equivalent or additional source review |
+| setFromObject | `set_from_scene` — partial; native checked API |
 | clone | Rust Clone/Copy/PartialEq traits, value semantics |
 | copy | Rust Clone/Copy/PartialEq traits, value semantics |
 | makeEmpty | `make_empty` — partial |
@@ -440,7 +440,7 @@ Pin ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Public JS class methods identified
 | expandByPoint | `expand_by_point` — partial |
 | expandByVector | `expand_by_vector` — partial |
 | expandByScalar | `expand_by_scalar` — partial |
-| expandByObject | Pending exact native equivalent or additional source review |
+| expandByObject | `expand_by_object` — partial; native checked API |
 | containsPoint | `contains_point` — partial |
 | containsBox | `contains_box` — partial |
 | getParameter | `get_parameter` — partial |
@@ -495,7 +495,7 @@ Pin ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Public JS class methods identified
 | --- | --- |
 | constructor | `new` — partial |
 | set | `set` — partial |
-| setComponents | Pending exact native equivalent or additional source review |
+| setComponents | `set_components` — partial; native checked API |
 | setFromNormalAndCoplanarPoint | `from_normal_and_coplanar_point` — partial |
 | setFromCoplanarPoints | `from_points` — partial |
 | copy | Rust Clone/Copy/PartialEq traits, value semantics |
@@ -554,8 +554,8 @@ Pin ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Public JS class methods identified
 | static getNormal | `normal` — partial |
 | static getBarycoord | `barycentric` — partial |
 | static containsPoint | `contains_point` — partial |
-| static getInterpolation | Pending exact native equivalent or additional source review |
-| static getInterpolatedAttribute | Pending exact native equivalent or additional source review |
+| static getInterpolation | `interpolate_vector2 / interpolate_vector3 / interpolate_vector4` — partial; native checked API |
+| static getInterpolatedAttribute | `interpolate_attribute` — partial; native checked API |
 | static isFrontFacing | `is_front_facing` — partial |
 | set | `set` — partial |
 | setFromPointsAndIndices | `from_points_and_indices` — partial |
@@ -567,7 +567,7 @@ Pin ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Public JS class methods identified
 | getNormal | `normal` — partial |
 | getPlane | `plane` — partial |
 | getBarycoord | `barycentric` — partial |
-| getInterpolation | Pending exact native equivalent or additional source review |
+| getInterpolation | `interpolate_vector2 / interpolate_vector3 / interpolate_vector4` — partial; native checked API |
 | containsPoint | `contains_point` — partial |
 | isFrontFacing | `is_front_facing` — partial |
 | intersectsBox | `intersects_box` — partial |
@@ -590,7 +590,7 @@ Pin ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Public JS class methods identified
 | at | `at` — partial |
 | closestPointToPointParameter | `closest_point_to_point_parameter` — partial |
 | closestPointToPoint | `closest_point` — partial |
-| distanceSqToLine3 | Pending exact native equivalent or additional source review |
+| distanceSqToLine3 | `distance_sq_to_line3` — partial; native checked API |
 | applyMatrix4 | `apply_matrix4` — partial |
 | equals | Rust Clone/Copy/PartialEq traits, value semantics |
 | clone | Rust Clone/Copy/PartialEq traits, value semantics |
@@ -640,7 +640,7 @@ Pin ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Public JS class methods identified
 | equals | Rust Clone/Copy/PartialEq traits, value semantics |
 | copy | Rust Clone/Copy/PartialEq traits, value semantics |
 | clone | Rust Clone/Copy/PartialEq traits, value semantics |
-| fromArray | Pending exact native equivalent or additional source review |
-| toArray | Pending exact native equivalent or additional source review |
-| static getBasisAt | Pending exact native equivalent or additional source review |
+| fromArray | `from_array` — partial; native checked API |
+| toArray | `to_array` — partial; native checked API |
+| static getBasisAt | `basis_at` — partial; native checked API |
 

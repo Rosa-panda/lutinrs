@@ -39,3 +39,7 @@ Prioritize local feature checks for (1) GLB buffer/PNG input and PBR map dimensi
 Source references: [r188 module parity](THREE_R188.md), [core export ledger](THREE_R188_EXPORTS.md), [individual math methods](THREE_R188_MATH_METHODS.md), [ordinary core methods](THREE_R188_CORE_METHODS.md), [TSL/Nodes inventory](THREE_R188_TSL_EXPORTS.md) and [Addons inventory](THREE_R188_ADDONS_EXPORTS.md). All compare the pinned official commit `ef8cc6431ec0caea30aa9326dcf5d55d83f77391`. Algorithms are original Rust; references retain upstream MIT attribution and standard format conventions.
 
 No cloud benchmark or real device claim is made for the expanded draft.
+
+## API discovery
+
+Crate-local [API.json](API.json), [API.md](API.md), [ARCHITECTURE.md](ARCHITECTURE.md), [llms.txt](llms.txt) and README identify the ordinary modeling export surface, Cargo package `lutinrs-three`, Rust import `lutinrs_three`, native platform intent and examples. Root/global cargo-api multi-package registration is deliberately separate local integration work, not completed by this draft.

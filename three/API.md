@@ -1,0 +1,423 @@
+# Native crate API index
+
+Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**. [API.json](API.json) is a machine-readable inventory of the actual crate-root Rust names declared by [src/lib.rs](src/lib.rs), not a claim of exact r188 behavior or compiled API completeness. All later code-only stages require local compilation and validation.
+
+## approximate field modeling
+
+`lutinrs_three::FieldSample` — [src/sdf.rs](src/sdf.rs#L29)  
+`lutinrs_three::Sdf` — [src/sdf.rs](src/sdf.rs#L48)  
+`lutinrs_three::SdfError` — [src/sdf.rs](src/sdf.rs#L8)
+
+## bounded convex CSG
+
+`lutinrs_three::ConvexClipPlane` — [src/convex.rs](src/convex.rs#L65)  
+`lutinrs_three::ConvexError` — [src/convex.rs](src/convex.rs#L41)  
+`lutinrs_three::ConvexFaceStyle` — [src/convex.rs](src/convex.rs#L81)  
+`lutinrs_three::ConvexMesh` — [src/convex.rs](src/convex.rs#L419)  
+`lutinrs_three::ConvexSolid` — [src/convex.rs](src/convex.rs#L93)
+
+## camera projection
+
+`lutinrs_three::ArrayCamera` — [src/cameras.rs](src/cameras.rs#L197)  
+`lutinrs_three::Camera` — [src/cameras.rs](src/cameras.rs#L23)  
+`lutinrs_three::CameraNode` — [src/cameras.rs](src/cameras.rs#L219)  
+`lutinrs_three::CubeCamera` — [src/cameras.rs](src/cameras.rs#L201)  
+`lutinrs_three::OrthographicCamera` — [src/cameras.rs](src/cameras.rs#L143)  
+`lutinrs_three::PerspectiveCamera` — [src/cameras.rs](src/cameras.rs#L85)  
+`lutinrs_three::StereoCamera` — [src/cameras.rs](src/cameras.rs#L173)  
+`lutinrs_three::ViewOffset` — [src/cameras.rs](src/cameras.rs#L8)
+
+## CPU preview
+
+`lutinrs_three::inspect_studio` — [src/studio.rs](src/studio.rs#L1678)  
+`lutinrs_three::render_camera` — [src/studio.rs](src/studio.rs#L1787)  
+`lutinrs_three::render_four_views` — [src/studio.rs](src/studio.rs#L1604)  
+`lutinrs_three::render_four_views_with_settings` — [src/studio.rs](src/studio.rs#L1613)  
+`lutinrs_three::render_studio` — [src/studio.rs](src/studio.rs#L1224)  
+`lutinrs_three::render_studio_with_settings` — [src/studio.rs](src/studio.rs#L1233)  
+`lutinrs_three::StudioError` — [src/studio.rs](src/studio.rs#L12)  
+`lutinrs_three::StudioImage` — [src/studio.rs](src/studio.rs#L61)  
+`lutinrs_three::StudioReport` — [src/studio.rs](src/studio.rs#L1672)  
+`lutinrs_three::StudioSettings` — [src/studio.rs](src/studio.rs#L46)  
+`lutinrs_three::StudioView` — [src/studio.rs](src/studio.rs#L34)
+
+## CPU target descriptors
+
+`lutinrs_three::ArrayRenderTarget` — [src/targets.rs](src/targets.rs) (data/selected CPU operations; backend not implied)  
+`lutinrs_three::CubeRenderTarget` — [src/targets.rs](src/targets.rs#L61) (data/selected CPU operations; backend not implied)  
+`lutinrs_three::PixelRect` — [src/targets.rs](src/targets.rs#L12)  
+`lutinrs_three::RenderTarget` — [src/targets.rs](src/targets.rs#L16) (data/selected CPU operations; backend not implied)  
+`lutinrs_three::RenderTarget3D` — [src/targets.rs](src/targets.rs) (data/selected CPU operations; backend not implied)  
+`lutinrs_three::TargetKind` — [src/targets.rs](src/targets.rs#L14) (data/selected CPU operations; backend not implied)  
+`lutinrs_three::TargetOptions` — [src/targets.rs](src/targets.rs#L9) (data/selected CPU operations; backend not implied)
+
+## curve/path geometry
+
+`lutinrs_three::ArcCurve` — [src/curves.rs](src/curves.rs#L124)  
+`lutinrs_three::CubicBezierCurve` — [src/curves.rs](src/curves.rs#L99)  
+`lutinrs_three::CubicBezierCurve3` — [src/curves.rs](src/curves.rs#L100)  
+`lutinrs_three::Curve` — [src/curves.rs](src/curves.rs#L32)  
+`lutinrs_three::Curve2` — [src/curves.rs](src/curves.rs#L64)  
+`lutinrs_three::Curve3` — [src/curves.rs](src/curves.rs#L66)  
+`lutinrs_three::Curve3Ext` — [src/curves.rs](src/curves.rs#L230)  
+`lutinrs_three::CurveError` — [src/curves.rs](src/curves.rs#L8)  
+`lutinrs_three::CurvePath` — [src/curves.rs](src/curves.rs#L148)  
+`lutinrs_three::CurvePath2` — [src/curves.rs](src/curves.rs#L195)  
+`lutinrs_three::CurvePath3` — [src/curves.rs](src/curves.rs#L196)  
+`lutinrs_three::CurvePoint` — [src/curves.rs](src/curves.rs#L12)  
+`lutinrs_three::EllipseCurve` — [src/curves.rs](src/curves.rs#L103)  
+`lutinrs_three::FrenetFrames` — [src/curves.rs](src/curves.rs#L229)  
+`lutinrs_three::LineCurve` — [src/curves.rs](src/curves.rs#L77)  
+`lutinrs_three::LineCurve3` — [src/curves.rs](src/curves.rs#L78)  
+`lutinrs_three::QuadraticBezierCurve` — [src/curves.rs](src/curves.rs#L87)  
+`lutinrs_three::QuadraticBezierCurve3` — [src/curves.rs](src/curves.rs#L88)  
+`lutinrs_three::ShapePath` — [src/curves.rs](src/curves.rs#L201)  
+`lutinrs_three::SplineCurve` — [src/curves.rs](src/curves.rs#L129)
+
+## event/time/uniform data
+
+`lutinrs_three::Clock` — [src/runtime.rs](src/runtime.rs#L38)  
+`lutinrs_three::EventDispatcher` — [src/runtime.rs](src/runtime.rs#L15)  
+`lutinrs_three::ListenerId` — [src/runtime.rs](src/runtime.rs#L11)  
+`lutinrs_three::RuntimeError` — [src/runtime.rs](src/runtime.rs#L7)  
+`lutinrs_three::Timer` — [src/runtime.rs](src/runtime.rs#L55)  
+`lutinrs_three::Uniform` — [src/runtime.rs](src/runtime.rs#L76) (data/selected CPU operations; backend not implied)  
+`lutinrs_three::UniformsGroup` — [src/runtime.rs](src/runtime.rs#L83) (data/selected CPU operations; backend not implied)  
+`lutinrs_three::UniformUsage` — [src/runtime.rs](src/runtime.rs#L79) (data/selected CPU operations; backend not implied)
+
+## geometry generators
+
+`lutinrs_three::EdgesGeometry` — [src/geometry_extended.rs](src/geometry_extended.rs#L93)  
+`lutinrs_three::LineGeometry` — [src/geometry_extended.rs](src/geometry_extended.rs#L28)  
+`lutinrs_three::PolyhedronGeometry` — [src/geometry_extended.rs](src/geometry_extended.rs#L139)  
+`lutinrs_three::ShapeGeometry` — [src/geometry_extended.rs](src/geometry_extended.rs#L228)  
+`lutinrs_three::WireframeGeometry` — [src/geometry_extended.rs](src/geometry_extended.rs#L65)
+
+## light data
+
+`lutinrs_three::AmbientLight` — [src/lights.rs](src/lights.rs)  
+`lutinrs_three::DirectionalLight` — [src/lights.rs](src/lights.rs)  
+`lutinrs_three::DirectionalLightShadow` — [src/lights.rs](src/lights.rs#L231) (data/selected CPU operations; backend not implied)  
+`lutinrs_three::EnvironmentLight` — [src/lights.rs](src/lights.rs)  
+`lutinrs_three::HemisphereLight` — [src/lights.rs](src/lights.rs)  
+`lutinrs_three::Light` — [src/lights.rs](src/lights.rs#L26)  
+`lutinrs_three::LightKind` — [src/lights.rs](src/lights.rs#L11)  
+`lutinrs_three::LightProbe` — [src/lights.rs](src/lights.rs#L199)  
+`lutinrs_three::LightShadow` — [src/lights.rs](src/lights.rs#L211) (data/selected CPU operations; backend not implied)  
+`lutinrs_three::PointLight` — [src/lights.rs](src/lights.rs)  
+`lutinrs_three::PointLightShadow` — [src/lights.rs](src/lights.rs#L247) (data/selected CPU operations; backend not implied)  
+`lutinrs_three::RectAreaLight` — [src/lights.rs](src/lights.rs#L173)  
+`lutinrs_three::SpotLight` — [src/lights.rs](src/lights.rs)  
+`lutinrs_three::SpotLightShadow` — [src/lights.rs](src/lights.rs#L238) (data/selected CPU operations; backend not implied)
+
+## local asset export
+
+`lutinrs_three::AssetExportError` — [src/exporters.rs](src/exporters.rs#L7)  
+`lutinrs_three::GLTFExporter` — [src/exporters.rs](src/exporters.rs#L23)  
+`lutinrs_three::GltfExportOptions` — [src/exporters.rs](src/exporters.rs#L16)  
+`lutinrs_three::GltfOutput` — [src/exporters.rs](src/exporters.rs#L22)  
+`lutinrs_three::OBJExporter` — [src/exporters.rs](src/exporters.rs#L80)  
+`lutinrs_three::STLExporter` — [src/exporters.rs](src/exporters.rs#L114)
+
+## local asset parsing
+
+`lutinrs_three::BufferGeometryLoader` — [src/loaders.rs](src/loaders.rs#L370)  
+`lutinrs_three::Cache` — [src/loaders.rs](src/loaders.rs#L37)  
+`lutinrs_three::CompressedTextureLoader` — [src/loaders.rs](src/loaders.rs#L557)  
+`lutinrs_three::CubeTextureLoader` — [src/loaders.rs](src/loaders.rs#L539)  
+`lutinrs_three::DataTextureLoader` — [src/loaders.rs](src/loaders.rs#L533)  
+`lutinrs_three::FileLoader` — [src/loaders.rs](src/loaders.rs#L154)  
+`lutinrs_three::GLTFLoader` — [src/loaders.rs](src/loaders.rs#L179)  
+`lutinrs_three::ImageBitmapLoader` — [src/loaders.rs](src/loaders.rs#L523)  
+`lutinrs_three::ImageLoader` — [src/loaders.rs](src/loaders.rs#L518)  
+`lutinrs_three::Loader` — [src/loaders.rs](src/loaders.rs#L129)  
+`lutinrs_three::LoaderError` — [src/loaders.rs](src/loaders.rs#L15)  
+`lutinrs_three::LoadingEvent` — [src/loaders.rs](src/loaders.rs#L79)  
+`lutinrs_three::LoadingEventKind` — [src/loaders.rs](src/loaders.rs#L77)  
+`lutinrs_three::LoadingManager` — [src/loaders.rs](src/loaders.rs#L90)  
+`lutinrs_three::LoadingProgress` — [src/loaders.rs](src/loaders.rs#L70)  
+`lutinrs_three::LoadingTicket` — [src/loaders.rs](src/loaders.rs#L68)  
+`lutinrs_three::MaterialLoader` — [src/loaders.rs](src/loaders.rs#L397)  
+`lutinrs_three::ObjectLoader` — [src/loaders.rs](src/loaders.rs#L437)  
+`lutinrs_three::OBJLoader` — [src/loaders.rs](src/loaders.rs#L232)  
+`lutinrs_three::PngImageLoader` — [src/loaders.rs](src/loaders.rs#L578)  
+`lutinrs_three::RawImageLayout` — [src/loaders.rs](src/loaders.rs#L508)  
+`lutinrs_three::STLLoader` — [src/loaders.rs](src/loaders.rs#L299)  
+`lutinrs_three::TextureLoader` — [src/loaders.rs](src/loaders.rs#L524)
+
+## local PLY assets
+
+`lutinrs_three::PLYError` — [src/ply.rs](src/ply.rs#L18)  
+`lutinrs_three::PLYExporter` — [src/ply.rs](src/ply.rs#L272)  
+`lutinrs_three::PLYExportOptions` — [src/ply.rs](src/ply.rs#L265)  
+`lutinrs_three::PLYFormat` — [src/ply.rs](src/ply.rs#L16)  
+`lutinrs_three::PLYLoader` — [src/ply.rs](src/ply.rs#L210)
+
+## local PNG
+
+`lutinrs_three::decode_png_texture` — [src/png_decode.rs](src/png_decode.rs#L121)  
+`lutinrs_three::encode_png_rgba8` — [src/png_decode.rs](src/png_decode.rs#L8)
+
+## material data and CPU-supported variants
+
+`lutinrs_three::BlendEquation` — [src/materials.rs](src/materials.rs#L14)  
+`lutinrs_three::BlendFactor` — [src/materials.rs](src/materials.rs#L16)  
+`lutinrs_three::Blending` — [src/materials.rs](src/materials.rs#L10)  
+`lutinrs_three::DepthFunction` — [src/materials.rs](src/materials.rs#L12)  
+`lutinrs_three::DepthPacking` — [src/materials.rs](src/materials.rs#L63)  
+`lutinrs_three::LineBasicMaterial` — [src/materials.rs](src/materials.rs)  
+`lutinrs_three::LineDashedMaterial` — [src/materials.rs](src/materials.rs)  
+`lutinrs_three::Material` — [src/materials.rs](src/materials.rs#L75)  
+`lutinrs_three::MaterialModel` — [src/materials.rs](src/materials.rs#L69)  
+`lutinrs_three::MaterialOptions` — [src/materials.rs](src/materials.rs#L20)  
+`lutinrs_three::MaterialSide` — [src/materials.rs](src/materials.rs#L8)  
+`lutinrs_three::MaterialTextures` — [src/materials.rs](src/materials.rs#L35)  
+`lutinrs_three::MeshBasicMaterial` — [src/materials.rs](src/materials.rs)  
+`lutinrs_three::MeshDepthMaterial` — [src/materials.rs](src/materials.rs)  
+`lutinrs_three::MeshDistanceMaterial` — [src/materials.rs](src/materials.rs)  
+`lutinrs_three::MeshLambertMaterial` — [src/materials.rs](src/materials.rs)  
+`lutinrs_three::MeshMatcapMaterial` — [src/materials.rs](src/materials.rs)  
+`lutinrs_three::MeshNormalMaterial` — [src/materials.rs](src/materials.rs)  
+`lutinrs_three::MeshPhongMaterial` — [src/materials.rs](src/materials.rs)  
+`lutinrs_three::MeshToonMaterial` — [src/materials.rs](src/materials.rs)  
+`lutinrs_three::PhysicalParameters` — [src/materials.rs](src/materials.rs#L56)  
+`lutinrs_three::PointsMaterial` — [src/materials.rs](src/materials.rs)  
+`lutinrs_three::RawShaderMaterial` — [src/materials.rs](src/materials.rs) (data/selected CPU operations; backend not implied)  
+`lutinrs_three::ShaderMaterial` — [src/materials.rs](src/materials.rs) (data/selected CPU operations; backend not implied)  
+`lutinrs_three::ShaderParameters` — [src/materials.rs](src/materials.rs#L67) (data/selected CPU operations; backend not implied)  
+`lutinrs_three::ShadowMaterial` — [src/materials.rs](src/materials.rs)  
+`lutinrs_three::SpriteMaterial` — [src/materials.rs](src/materials.rs)  
+`lutinrs_three::StencilOperation` — [src/materials.rs](src/materials.rs#L18)  
+`lutinrs_three::UniformValue` — [src/materials.rs](src/materials.rs#L65) (data/selected CPU operations; backend not implied)
+
+## math
+
+`lutinrs_three::Box2` — [src/math_extended.rs](src/math_extended.rs#L215)  
+`lutinrs_three::Box3` — [src/math_extended.rs](src/math_extended.rs#L226)  
+`lutinrs_three::ClipSpace` — [src/math_extended.rs](src/math_extended.rs#L121)  
+`lutinrs_three::Color` — [src/math.rs](src/math.rs#L151)  
+`lutinrs_three::ColorManagement` — [src/math_extended.rs](src/math_extended.rs#L361)  
+`lutinrs_three::ColorSpace` — [src/math_extended.rs](src/math_extended.rs#L360)  
+`lutinrs_three::Cylindrical` — [src/math_extended.rs](src/math_extended.rs#L334)  
+`lutinrs_three::Euler` — [src/math.rs](src/math.rs#L92)  
+`lutinrs_three::EulerOrder` — [src/math_extended.rs](src/math_extended.rs#L172)  
+`lutinrs_three::Frustum` — [src/math_extended.rs](src/math_extended.rs#L311)  
+`lutinrs_three::FrustumArray` — [src/math_extended.rs](src/math_extended.rs#L323)  
+`lutinrs_three::Line3` — [src/math_extended.rs](src/math_extended.rs#L260)  
+`lutinrs_three::MathError` — [src/math_extended.rs](src/math_extended.rs#L8)  
+`lutinrs_three::MathUtils` — [src/math_extended.rs](src/math_extended.rs#L345)  
+`lutinrs_three::Matrix2` — [src/math_extended.rs](src/math_extended.rs)  
+`lutinrs_three::Matrix3` — [src/math_extended.rs](src/math_extended.rs)  
+`lutinrs_three::Matrix4` — [src/math_extended.rs](src/math_extended.rs)  
+`lutinrs_three::OrderedEuler` — [src/math_ops.rs](src/math_ops.rs#L257)  
+`lutinrs_three::Plane` — [src/math_extended.rs](src/math_extended.rs#L269)  
+`lutinrs_three::Quaternion` — [src/math.rs](src/math.rs#L110)  
+`lutinrs_three::Ray` — [src/math_extended.rs](src/math_extended.rs#L289)  
+`lutinrs_three::SeededRandom` — [src/lib.rs](src/lib.rs#L97)  
+`lutinrs_three::Sphere` — [src/math_extended.rs](src/math_extended.rs#L249)  
+`lutinrs_three::Spherical` — [src/math_extended.rs](src/math_extended.rs#L327)  
+`lutinrs_three::SphericalHarmonics3` — [src/math_extended.rs](src/math_extended.rs#L338)  
+`lutinrs_three::Triangle` — [src/math_extended.rs](src/math_extended.rs#L280)  
+`lutinrs_three::Vector2` — [src/math.rs](src/math.rs#L4)  
+`lutinrs_three::Vector3` — [src/math.rs](src/math.rs#L22)  
+`lutinrs_three::Vector4` — [src/math_extended.rs](src/math_extended.rs#L15)
+
+## model helpers
+
+`lutinrs_three::ArrowHelper` — [src/helpers.rs](src/helpers.rs#L107)  
+`lutinrs_three::AxesHelper` — [src/helpers.rs](src/helpers.rs#L19)  
+`lutinrs_three::Box3Helper` — [src/helpers.rs](src/helpers.rs#L65)  
+`lutinrs_three::BoxHelper` — [src/helpers.rs](src/helpers.rs#L70)  
+`lutinrs_three::CameraHelper` — [src/helpers.rs](src/helpers.rs#L119)  
+`lutinrs_three::DirectionalLightHelper` — [src/helpers.rs](src/helpers.rs#L135)  
+`lutinrs_three::GridHelper` — [src/helpers.rs](src/helpers.rs#L32)  
+`lutinrs_three::HemisphereLightHelper` — [src/helpers.rs](src/helpers.rs#L151)  
+`lutinrs_three::PlaneHelper` — [src/helpers.rs](src/helpers.rs#L78)  
+`lutinrs_three::PointLightHelper` — [src/helpers.rs](src/helpers.rs#L144)  
+`lutinrs_three::PolarGridHelper` — [src/helpers.rs](src/helpers.rs#L50)  
+`lutinrs_three::SphereHelper` — [src/helpers.rs](src/helpers.rs#L89)  
+`lutinrs_three::SpotLightHelper` — [src/helpers.rs](src/helpers.rs#L160)
+
+## modeling helpers
+
+`lutinrs_three::DataUtils` — [src/utils.rs](src/utils.rs#L18)  
+`lutinrs_three::ImageUtils` — [src/utils.rs](src/utils.rs#L147)  
+`lutinrs_three::LoaderUtils` — [src/utils.rs](src/utils.rs#L250)  
+`lutinrs_three::PixelChannels` — [src/utils.rs](src/utils.rs#L137)  
+`lutinrs_three::ShapeUtils` — [src/utils.rs](src/utils.rs#L72)  
+`lutinrs_three::TextureFit` — [src/utils.rs](src/utils.rs#L183)  
+`lutinrs_three::TextureLayout` — [src/utils.rs](src/utils.rs#L195)  
+`lutinrs_three::TextureUtils` — [src/utils.rs](src/utils.rs#L203)  
+`lutinrs_three::UtilsError` — [src/utils.rs](src/utils.rs#L13)
+
+## owned scene hierarchy
+
+`lutinrs_three::AmbientOcclusion` — [src/scene.rs](src/scene.rs#L473)  
+`lutinrs_three::ArenaError` — [src/arena.rs](src/arena.rs#L13)  
+`lutinrs_three::Group` — [src/scene.rs](src/scene.rs#L311)  
+`lutinrs_three::InstancedMesh` — [src/scene.rs](src/scene.rs#L193)  
+`lutinrs_three::Mesh` — [src/scene.rs](src/scene.rs#L161)  
+`lutinrs_three::MeshPhysicalMaterial` — [src/scene.rs](src/scene.rs#L96)  
+`lutinrs_three::MeshStandardMaterial` — [src/scene.rs](src/scene.rs#L112)  
+`lutinrs_three::Node` — [src/scene.rs](src/scene.rs#L338)  
+`lutinrs_three::NodeId` — [src/arena.rs](src/arena.rs#L10)  
+`lutinrs_three::Object3D` — [src/scene.rs](src/scene.rs#L6)  
+`lutinrs_three::Scene` — [src/scene.rs](src/scene.rs#L440)  
+`lutinrs_three::SceneArena` — [src/arena.rs](src/arena.rs#L22)
+
+## planar geometry and extrusion
+
+`lutinrs_three::ExtrudeGeometry` — [src/shape.rs](src/shape.rs#L494)  
+`lutinrs_three::ExtrudeOptions` — [src/shape.rs](src/shape.rs#L469)  
+`lutinrs_three::Path` — [src/shape.rs](src/shape.rs#L27)  
+`lutinrs_three::Shape` — [src/shape.rs](src/shape.rs#L249)
+
+## procedural geometry
+
+`lutinrs_three::BoxGeometry` — [src/primitives.rs](src/primitives.rs)  
+`lutinrs_three::CapsuleGeometry` — [src/primitives.rs](src/primitives.rs)  
+`lutinrs_three::CatmullRomCurve3` — [src/primitives.rs](src/primitives.rs#L1126)  
+`lutinrs_three::CatmullRomType` — [src/primitives.rs](src/primitives.rs#L1133)  
+`lutinrs_three::CircleGeometry` — [src/primitives.rs](src/primitives.rs)  
+`lutinrs_three::ConeGeometry` — [src/primitives.rs](src/primitives.rs)  
+`lutinrs_three::CylinderGeometry` — [src/primitives.rs](src/primitives.rs)  
+`lutinrs_three::DodecahedronGeometry` — [src/primitives.rs](src/primitives.rs)  
+`lutinrs_three::IcosahedronGeometry` — [src/primitives.rs](src/primitives.rs)  
+`lutinrs_three::LatheGeometry` — [src/primitives.rs](src/primitives.rs)  
+`lutinrs_three::OctahedronGeometry` — [src/primitives.rs](src/primitives.rs)  
+`lutinrs_three::PlaneGeometry` — [src/primitives.rs](src/primitives.rs)  
+`lutinrs_three::RingGeometry` — [src/primitives.rs](src/primitives.rs)  
+`lutinrs_three::RoundedBoxGeometry` — [src/primitives.rs](src/primitives.rs)  
+`lutinrs_three::SphereGeometry` — [src/primitives.rs](src/primitives.rs)  
+`lutinrs_three::TetrahedronGeometry` — [src/primitives.rs](src/primitives.rs)  
+`lutinrs_three::TorusGeometry` — [src/primitives.rs](src/primitives.rs)  
+`lutinrs_three::TorusKnotGeometry` — [src/primitives.rs](src/primitives.rs)  
+`lutinrs_three::TubeGeometry` — [src/primitives.rs](src/primitives.rs)
+
+## scene and raycasting
+
+`lutinrs_three::Intersection` — [src/core.rs](src/core.rs#L118)  
+`lutinrs_three::Layers` — [src/core.rs](src/core.rs#L6)  
+`lutinrs_three::NodePath` — [src/core.rs](src/core.rs#L23)  
+`lutinrs_three::RayCameraFrame` — [src/core.rs](src/core.rs#L132)  
+`lutinrs_three::Raycaster` — [src/core.rs](src/core.rs#L134)  
+`lutinrs_three::RaycastError` — [src/core.rs](src/core.rs#L124)
+
+## scene fog
+
+`lutinrs_three::Fog` — [src/fog.rs](src/fog.rs#L5)  
+`lutinrs_three::FogExp2` — [src/fog.rs](src/fog.rs#L11)  
+`lutinrs_three::FogMode` — [src/fog.rs](src/fog.rs#L17)
+
+## scene objects
+
+`lutinrs_three::AdditionalObject` — [src/objects.rs](src/objects.rs#L199)  
+`lutinrs_three::BatchedMesh` — [src/objects.rs](src/objects.rs#L136)  
+`lutinrs_three::BatchInstance` — [src/objects.rs](src/objects.rs#L134)  
+`lutinrs_three::ClippingGroup` — [src/objects.rs](src/objects.rs#L187)  
+`lutinrs_three::Line` — [src/objects.rs](src/objects.rs)  
+`lutinrs_three::LineLoop` — [src/objects.rs](src/objects.rs)  
+`lutinrs_three::LineObject` — [src/objects.rs](src/objects.rs#L14)  
+`lutinrs_three::LineSegments` — [src/objects.rs](src/objects.rs)  
+`lutinrs_three::Lod` — [src/objects.rs](src/objects.rs#L105)  
+`lutinrs_three::LOD` — [src/objects.rs](src/objects.rs#L107)  
+`lutinrs_three::LodLevel` — [src/objects.rs](src/objects.rs#L103)  
+`lutinrs_three::MeshPrimitive` — [src/objects.rs](src/objects.rs#L209)  
+`lutinrs_three::MultiMesh` — [src/objects.rs](src/objects.rs#L212)  
+`lutinrs_three::ObjectError` — [src/objects.rs](src/objects.rs#L7)  
+`lutinrs_three::Points` — [src/objects.rs](src/objects.rs#L68)  
+`lutinrs_three::PointsGeometry` — [src/objects.rs](src/objects.rs#L58)  
+`lutinrs_three::Sprite` — [src/objects.rs](src/objects.rs#L78)  
+`lutinrs_three::TypedMesh` — [src/objects.rs](src/objects.rs#L286)
+
+## static glTF export
+
+`lutinrs_three::export_glb` — [src/glb.rs](src/glb.rs#L780)  
+`lutinrs_three::export_gltf_json` — [src/glb.rs](src/glb.rs#L888)  
+`lutinrs_three::ExportError` — [src/glb.rs](src/glb.rs#L12)  
+`lutinrs_three::GltfDocument` — [src/glb.rs](src/glb.rs#L887)
+
+## static glTF import
+
+`lutinrs_three::GltfImageInput` — [src/import.rs](src/import.rs#L382)  
+`lutinrs_three::import_glb` — [src/import.rs](src/import.rs#L942)  
+`lutinrs_three::import_glb_with_images` — [src/import.rs](src/import.rs#L945)  
+`lutinrs_three::import_gltf_json` — [src/import.rs](src/import.rs#L995)  
+`lutinrs_three::import_gltf_json_with_resources` — [src/import.rs](src/import.rs#L1001)  
+`lutinrs_three::ImportError` — [src/import.rs](src/import.rs#L10)
+
+## texture data/sampling
+
+`lutinrs_three::CanvasTexture` — [src/textures.rs](src/textures.rs) (data/selected CPU operations; backend not implied)  
+`lutinrs_three::CompressedArrayTexture` — [src/textures.rs](src/textures.rs) (data/selected CPU operations; backend not implied)  
+`lutinrs_three::CompressedCubeTexture` — [src/textures.rs](src/textures.rs) (data/selected CPU operations; backend not implied)  
+`lutinrs_three::CompressedMip` — [src/textures.rs](src/textures.rs#L53) (data/selected CPU operations; backend not implied)  
+`lutinrs_three::CompressedTexture` — [src/textures.rs](src/textures.rs) (data/selected CPU operations; backend not implied)  
+`lutinrs_three::CubeDepthTexture` — [src/textures.rs](src/textures.rs)  
+`lutinrs_three::CubeTexture` — [src/textures.rs](src/textures.rs)  
+`lutinrs_three::Data3DTexture` — [src/textures.rs](src/textures.rs)  
+`lutinrs_three::DataArrayTexture` — [src/textures.rs](src/textures.rs)  
+`lutinrs_three::DataTexture` — [src/textures.rs](src/textures.rs)  
+`lutinrs_three::DepthTexture` — [src/textures.rs](src/textures.rs)  
+`lutinrs_three::ExternalTexture` — [src/textures.rs](src/textures.rs) (data/selected CPU operations; backend not implied)  
+`lutinrs_three::ExternalTextureKind` — [src/textures.rs](src/textures.rs#L55) (data/selected CPU operations; backend not implied)  
+`lutinrs_three::FramebufferTexture` — [src/textures.rs](src/textures.rs) (data/selected CPU operations; backend not implied)  
+`lutinrs_three::HTMLTexture` — [src/textures.rs](src/textures.rs) (data/selected CPU operations; backend not implied)  
+`lutinrs_three::PixelFormat` — [src/textures.rs](src/textures.rs#L18)  
+`lutinrs_three::Source` — [src/textures.rs](src/textures.rs#L64)  
+`lutinrs_three::SourceData` — [src/textures.rs](src/textures.rs#L57)  
+`lutinrs_three::TexelData` — [src/textures.rs](src/textures.rs#L21)  
+`lutinrs_three::Texture` — [src/textures.rs](src/textures.rs#L70)  
+`lutinrs_three::TextureError` — [src/textures.rs](src/textures.rs#L8)  
+`lutinrs_three::TextureFilter` — [src/textures.rs](src/textures.rs#L14)  
+`lutinrs_three::TextureImage` — [src/textures.rs](src/textures.rs#L28)  
+`lutinrs_three::TextureMapping` — [src/textures.rs](src/textures.rs#L16)  
+`lutinrs_three::TextureMipChain` — [src/textures.rs](src/textures.rs#L290)  
+`lutinrs_three::TextureMipKind` — [src/textures.rs](src/textures.rs#L288)  
+`lutinrs_three::TextureSource` — [src/textures.rs](src/textures.rs#L213)  
+`lutinrs_three::VideoFrameTexture` — [src/textures.rs](src/textures.rs) (data/selected CPU operations; backend not implied)  
+`lutinrs_three::VideoTexture` — [src/textures.rs](src/textures.rs) (data/selected CPU operations; backend not implied)  
+`lutinrs_three::Wrapping` — [src/textures.rs](src/textures.rs#L12)
+
+## triangle geometry
+
+`lutinrs_three::Bounds` — [src/geometry.rs](src/geometry.rs#L24)  
+`lutinrs_three::BufferGeometry` — [src/geometry.rs](src/geometry.rs#L41)  
+`lutinrs_three::GeometryError` — [src/geometry.rs](src/geometry.rs#L5)  
+`lutinrs_three::GeometryReport` — [src/geometry.rs](src/geometry.rs#L196)
+
+## triangle spatial index
+
+`lutinrs_three::SpatialHit` — [src/spatial.rs](src/spatial.rs#L10)  
+`lutinrs_three::TriangleBvh` — [src/spatial.rs](src/spatial.rs#L8)
+
+## typed geometry data
+
+`lutinrs_three::AttributeData` — [src/attributes.rs](src/attributes.rs#L129)  
+`lutinrs_three::AttributeError` — [src/attributes.rs](src/attributes.rs#L11)  
+`lutinrs_three::AttributeScalar` — [src/attributes.rs](src/attributes.rs#L19)  
+`lutinrs_three::BufferAttribute` — [src/attributes.rs](src/attributes.rs#L91)  
+`lutinrs_three::BufferGeometryData` — [src/attributes.rs](src/attributes.rs#L257)  
+`lutinrs_three::BufferUsage` — [src/attributes.rs](src/attributes.rs#L55)  
+`lutinrs_three::DrawRange` — [src/attributes.rs](src/attributes.rs#L253)  
+`lutinrs_three::Float16` — [src/attributes.rs](src/attributes.rs#L144)  
+`lutinrs_three::Float16BufferAttribute` — [src/attributes.rs](src/attributes.rs#L175)  
+`lutinrs_three::Float32BufferAttribute` — [src/attributes.rs](src/attributes.rs#L174)  
+`lutinrs_three::GeometryAttributes` — [src/attributes.rs](src/attributes.rs#L249)  
+`lutinrs_three::GeometryGroup` — [src/attributes.rs](src/attributes.rs#L251)  
+`lutinrs_three::InstancedBufferAttribute` — [src/attributes.rs](src/attributes.rs#L227)  
+`lutinrs_three::InstancedBufferGeometry` — [src/attributes.rs](src/attributes.rs#L347)  
+`lutinrs_three::InstancedInterleavedBuffer` — [src/attributes.rs](src/attributes.rs#L238)  
+`lutinrs_three::Int16BufferAttribute` — [src/attributes.rs](src/attributes.rs#L179)  
+`lutinrs_three::Int32BufferAttribute` — [src/attributes.rs](src/attributes.rs#L177)  
+`lutinrs_three::Int8BufferAttribute` — [src/attributes.rs](src/attributes.rs#L181)  
+`lutinrs_three::InterleavedBuffer` — [src/attributes.rs](src/attributes.rs#L185)  
+`lutinrs_three::InterleavedBufferAttribute` — [src/attributes.rs](src/attributes.rs#L200)  
+`lutinrs_three::Uint16BufferAttribute` — [src/attributes.rs](src/attributes.rs#L178)  
+`lutinrs_three::Uint32BufferAttribute` — [src/attributes.rs](src/attributes.rs#L176)  
+`lutinrs_three::Uint8BufferAttribute` — [src/attributes.rs](src/attributes.rs#L180)  
+`lutinrs_three::Uint8Clamped` — [src/attributes.rs](src/attributes.rs#L165)  
+`lutinrs_three::Uint8ClampedBufferAttribute` — [src/attributes.rs](src/attributes.rs#L182)  
+`lutinrs_three::UpdateRange` — [src/attributes.rs](src/attributes.rs#L57)
+
+For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_CORE_METHODS.md) and [THREE_R188_MATH_METHODS.md](THREE_R188_MATH_METHODS.md); [THREE_R188_EXPORTS.md](THREE_R188_EXPORTS.md), the TSL and addon inventories explicitly track missing families. No integration into the repository's global `cargo api` index is included here.

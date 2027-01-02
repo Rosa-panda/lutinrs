@@ -4,6 +4,12 @@ Dependency-free Rust procedural modeling and CPU preview. No Android bridge,
 window, browser, GPU or external image codec. Coordinate system: right-handed
 +Y up, local angles in radians, colors linear internally (hex input is sRGB).
 
+## Package and API discovery
+
+Cargo package **lutinrs-three**, Rust import **`lutinrs_three`**. See [API.md](API.md) and machine-readable [API.json](API.json) for source-declared public names, [ARCHITECTURE.md](ARCHITECTURE.md) for boundaries/platform expectations, and [llms.txt](llms.txt) for focused ordinary 3D navigation. No integration into the repository-wide `cargo api` index is included yet. The enlarged draft is source-only, not a verified complete Three.js implementation.
+
+The package is pure std, intended for Rust 1.99 on Windows/Linux/macOS and native Android/iOS targets; no window/display/device integration is implied. The local team validates the current head. Historical c9b847c target checks do not certify later code.
+
 ## Coming from Three.js
 
 In a Cargo project, depend on your checkout:
@@ -174,3 +180,12 @@ Conventions: [Three.js](https://threejs.org/docs/), [glTF 2.0](https://registry.
 [Manifold design notes](https://github.com/elalish/manifold/wiki/Manifold-Library)
 for the stricter topology invariants required by exact mesh boolean algorithms.
 Original Rust, no copied third-party implementation. See [r188 source comparison](THREE_R188.md) and [local handoff](HANDOFF.md).
+
+## Local examples
+
+- `cargo run -p lutinrs-three --example model -- output`: original model GLB and four-view outputs.
+- `cargo run -p lutinrs-three --example pollen_scout -- output`: complete public API consumer example.
+- `cargo run -p lutinrs-three --example packed_assets -- output`: synthetic named-pose meshes and leaf/tint/glow material grouping.
+- `cargo run --release -p lutinrs-three --example studio_benchmark`: local preview measurement.
+
+These are suggested local commands; no current exact-head cloud test is asserted.

@@ -1,0 +1,15 @@
+# lutinrs-three
+
+> Pure standard-library Rust procedural modeling, static local assets, owned scene graph and bounded CPU preview. Work-in-progress source port from Three.js r188.
+
+Cargo package: lutinrs-three. Rust import: lutinrs_three. MIT. Rust 1.99. No required runtime dependencies, GPU/window/browser/Android bridge.
+
+- [README](README.md): dependency and first consumer.
+- [API.json](API.json): exact source-declared crate-root symbol inventory, machine-readable; not compiled/verified parity.
+- [API.md](API.md): symbol/source navigation.
+- [Architecture](ARCHITECTURE.md): module boundaries and local platform validation.
+- [Source parity](THREE_R188.md): implemented, partial and unsupported behavior.
+- [Local handoff](HANDOFF.md): verification and remaining work.
+- [Examples](examples/): original synthetic local models and performance sample.
+
+The modeling draft #182 has no animation mixer/skinning or native GPU renderer. Later #184/#185 require their own implementations. Global repository cargo api multi-package registration remains local integration work. Never infer platform/device or behavior validation from names.
