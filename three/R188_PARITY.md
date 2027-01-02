@@ -19,6 +19,7 @@
 - [SceneUtils addon 逐符号清单](docs/r188/scene-utils.md)：静态 instance 重排/展开、multi-material object、lazy traversal。
 - [CameraUtils addon 逐符号清单](docs/r188/camera-utils.md)：off-axis rectangle framing, native clip-space projection / inverse。
 - [SelectionBox addon 逐符号清单](docs/r188/selection-box.md)：普通静态场景中心/instance origin 矩形选择，精确 Three perspective frustum 差异留本地。
+- [SortUtils / Halton / BoxLineGeometry addon 逐符号清单](docs/r188/basic-addons.md)：stable u32 radix sorting、低差异序列、segmented box cage。
 - [r188 几何严格数组对照脚本](tests/r188_parity.mjs)：固定官方源码、相同参数、逐 position/normal/uv/index 严格顺序比较；展开诊断不算严格通过。
 
 ## 本地专项交接
