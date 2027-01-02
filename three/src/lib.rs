@@ -49,6 +49,7 @@ mod svg;
 mod svg_path_data;
 mod spatial;
 mod textures;
+mod texture_json;
 mod tga;
 mod three_json;
 mod three_json_records;

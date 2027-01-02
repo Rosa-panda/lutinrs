@@ -514,13 +514,41 @@ pub struct ObjectLoader;
 impl ObjectLoader{
     pub fn new()->Self{Self}
     pub fn parse(&self,bytes:&[u8])->Result<Scene,LoaderError>{self.parse_with_textures(bytes,&BTreeMap::new())}
-    /// Caller-provided Texture values are already decoded/configured. The
-    /// serialized resource UUIDs must resolve; no image URI is opened.
+    /// Caller-provided Texture values override embedded static raw records.
+    /// Unprovided UUIDs may resolve bounded local typed image/cube arrays;
+    /// no image URI is opened.
     pub fn parse_with_textures(&self,bytes:&[u8],textures:&BTreeMap<String,Arc<crate::Texture>>)->Result<Scene,LoaderError>{
         check_bytes(bytes)?;let doc=crate::json::parse(bytes)?;
         for name in ["animations","skeletons"]{if doc.get(name).is_some_and(|a|a.array().is_err()||a.array().is_ok_and(|v|!v.is_empty())){return Err(LoaderError::Unsupported{line:0});}}
-        if let Some(entries)=doc.get("textures"){for record in entries.array()?{let id=required_json(record,"uuid")?.string()?;if !textures.contains_key(id){return Err(LoaderError::Malformed{line:0});}}}
-        if let Some(entries)=doc.get("images"){let _=entries.array()?;}
+        let mut images=BTreeMap::new();
+        if let Some(entries)=doc.get("images"){
+            let entries=entries.array()?;if entries.len()>4096{return Err(LoaderError::Limit);}
+            for image in entries{let uuid=required_json(image,"uuid")?.string()?;check_key(uuid)?;if images.insert(uuid,image).is_some(){return Err(LoaderError::Malformed{line:0});}}
+        }
+        let mut local_textures=(*textures).clone();
+        let mut local_sources:BTreeMap<(&str,usize),Arc<crate::Source>>=BTreeMap::new();
+        let mut seen_textures=std::collections::BTreeSet::new();
+        if let Some(entries)=doc.get("textures"){
+            let entries=entries.array()?;if entries.len()>4096{return Err(LoaderError::Limit);}
+            for record in entries{
+                let uuid=required_json(record,"uuid")?.string()?;check_key(uuid)?;
+                if !seen_textures.insert(uuid){return Err(LoaderError::Malformed{line:0});}
+                if local_textures.contains_key(uuid){continue;}
+                let image_id=required_json(record,"image")?.string()?;
+                let key=(image_id,required_json(record,"format")?.uint()?);
+                let source=if let Some(value)=local_sources.get(&key){value.clone()}else{
+                    let image=images.get(image_id).ok_or(LoaderError::Malformed{line:0})?;
+                    let format=crate::texture_json::pixel_format(record).map_err(shape_record_error)?;
+                    let (source,decoded_id)=crate::Source::from_three_json_value(image,format).map_err(shape_record_error)?;
+                    if decoded_id!=image_id{return Err(LoaderError::Malformed{line:0});}
+                    let source=Arc::new(source);local_sources.insert(key,source.clone());source
+                };
+                let (texture,decoded_id)=crate::Texture::from_three_json_value(record,source,image_id).map_err(shape_record_error)?;
+                if decoded_id!=uuid{return Err(LoaderError::Malformed{line:0});}
+                local_textures.insert(uuid.to_owned(),Arc::new(texture));
+            }
+        }
+        let textures=&local_textures;
         let mut shapes=BTreeMap::new();
         if let Some(records)=doc.get("shapes"){
             let records=records.array()?;if records.len()>4096{return Err(LoaderError::Limit);}

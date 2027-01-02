@@ -148,13 +148,25 @@ impl Texture{
         next.source.get_size()?;
         *self=next;Ok(self)
     }
-    pub fn new(source:Source)->Self{
-        Self{name:String::new(),source:Arc::new(source),mapping:TextureMapping::Uv,wrap_s:Wrapping::ClampToEdge,wrap_t:Wrapping::ClampToEdge,wrap_r:Wrapping::ClampToEdge,mag_filter:TextureFilter::Linear,min_filter:TextureFilter::LinearMipmapLinear,anisotropy:1,offset:Vector2::default(),repeat:Vector2::new(1.0,1.0),center:Vector2::default(),rotation:0.0,channel:0,matrix:crate::Matrix3::new(),matrix_auto_update:true,color_space:ColorSpace::LinearSrgb,flip_y:true,generate_mipmaps:true,premultiply_alpha:false,version:0,update_ranges:Vec::new()}
+    pub fn new(source:Source)->Self{Self::from_source(Arc::new(source))}
+    pub fn from_source(source:Arc<Source>)->Self{
+        Self{name:String::new(),source,mapping:TextureMapping::Uv,wrap_s:Wrapping::ClampToEdge,wrap_t:Wrapping::ClampToEdge,wrap_r:Wrapping::ClampToEdge,mag_filter:TextureFilter::Linear,min_filter:TextureFilter::LinearMipmapLinear,anisotropy:1,offset:Vector2::default(),repeat:Vector2::new(1.0,1.0),center:Vector2::default(),rotation:0.0,channel:0,matrix:crate::Matrix3::new(),matrix_auto_update:true,color_space:ColorSpace::LinearSrgb,flip_y:true,generate_mipmaps:true,premultiply_alpha:false,version:0,update_ranges:Vec::new()}
     }
     pub fn replace_source(&mut self,source:Source){self.source=Arc::new(source);self.update_ranges.clear();}
     pub fn mark_needs_update(&mut self)->Result<(),TextureError>{self.version=self.version.checked_add(1).ok_or(TextureError::TooLarge)?;Ok(())}
+    /// Native authoring transform with r188 mapping, wrap, and flip ordering.
     #[doc(alias="transformUv")]
     pub fn transform_uv(&self,uv:Vector2)->Result<Vector2,TextureError>{
+        if !uv.is_finite(){return Err(TextureError::InvalidData);}
+        if self.mapping!=TextureMapping::Uv{return Ok(uv);}
+        let p=self.uv_matrix()?.transform_vector(Vector3::new(uv.x,uv.y,1.0));
+        let x=if (0.0..=1.0).contains(&p.x){p.x}else{wrapped(p.x,self.wrap_s)?};
+        let y=if (0.0..=1.0).contains(&p.y){p.y}else{wrapped(p.y,self.wrap_t)?};
+        let result=Vector2::new(x,if self.flip_y{1.0-y}else{y});
+        if !result.is_finite(){return Err(TextureError::InvalidData);}Ok(result)
+    }
+    /// Continuous transform for sampling across repeating texel seams.
+    pub fn transform_uv_unwrapped(&self,uv:Vector2)->Result<Vector2,TextureError>{
         if !uv.is_finite(){return Err(TextureError::InvalidData);}
         let m=self.uv_matrix()?;
         let p=m.transform_vector(Vector3::new(uv.x,uv.y,1.0));let p=Vector2::new(p.x,if self.flip_y{1.0-p.y}else{p.y});
@@ -185,16 +197,16 @@ impl Texture{
     /// Sample the base image with the requested nearest/linear filter. Color
     /// samples are converted to linear sRGB before interpolation.
     pub fn sample(&self,uv:Vector2,filter:TextureFilter)->Result<[f32;4],TextureError>{
-        let uv=self.transform_uv(uv)?;
+        let uv=self.transform_uv_unwrapped(uv)?;
         match &self.source.data{SourceData::Image(img)=>self.sample_image(img,uv,0,filter),_=>Err(TextureError::UnsupportedFeature("non-2D texture sampling"))}
     }
     pub fn sample_layer(&self,uv:Vector2,layer:u32,filter:TextureFilter)->Result<[f32;4],TextureError>{
-        let uv=self.transform_uv(uv)?;
+        let uv=self.transform_uv_unwrapped(uv)?;
         match &self.source.data{SourceData::Array(img)=>self.sample_image(img,uv,layer,filter),_=>Err(TextureError::UnsupportedFeature("not a texture array"))}
     }
     pub fn sample_volume(&self,p:Vector3,filter:TextureFilter)->Result<[f32;4],TextureError>{
         let SourceData::Volume(img)=&self.source.data else{return Err(TextureError::UnsupportedFeature("not a volume texture"));};
-        let uv=self.transform_uv(Vector2::new(p.x,p.y))?;
+        let uv=self.transform_uv_unwrapped(Vector2::new(p.x,p.y))?;
         if filter==TextureFilter::Nearest{return self.sample_image(img,uv,coordinate(p.z,img.depth,self.wrap_r)?,filter);}
         if filter!=TextureFilter::Linear{return Err(TextureError::UnsupportedFeature("volume mipmap sampling"));}
         let (z0,z1,t)=linear_coordinates(p.z,img.depth,self.wrap_r)?;
@@ -375,17 +387,17 @@ impl TextureMipChain{
     }
     pub fn sample(&self,uv:Vector2,lod:f32,filter:TextureFilter)->Result<[f32;4],TextureError>{
         if self.kind!=TextureMipKind::Image{return Err(TextureError::UnsupportedFeature("not a 2D mip chain"));}
-        let uv=self.sampler.transform_uv(uv)?;
+        let uv=self.sampler.transform_uv_unwrapped(uv)?;
         self.filtered(lod,filter,|img,k|self.sampler.sample_image(img,uv,0,k))
     }
     pub fn sample_layer(&self,uv:Vector2,layer:u32,lod:f32,filter:TextureFilter)->Result<[f32;4],TextureError>{
         if self.kind!=TextureMipKind::Array{return Err(TextureError::UnsupportedFeature("not an array mip chain"));}
-        let uv=self.sampler.transform_uv(uv)?;
+        let uv=self.sampler.transform_uv_unwrapped(uv)?;
         self.filtered(lod,filter,|img,k|self.sampler.sample_image(img,uv,layer,k))
     }
     pub fn sample_volume(&self,p:Vector3,lod:f32,filter:TextureFilter)->Result<[f32;4],TextureError>{
         if self.kind!=TextureMipKind::Volume{return Err(TextureError::UnsupportedFeature("not a volume mip chain"));}
-        let uv=self.sampler.transform_uv(Vector2::new(p.x,p.y))?;
+        let uv=self.sampler.transform_uv_unwrapped(Vector2::new(p.x,p.y))?;
         self.filtered(lod,filter,|img,k|{
             if k==TextureFilter::Nearest{return self.sampler.sample_image(img,uv,coordinate(p.z,img.depth,self.sampler.wrap_r)?,k);}
             let(z0,z1,t)=linear_coordinates(p.z,img.depth,self.sampler.wrap_r)?;
@@ -417,7 +429,7 @@ impl Texture{
     /// Wrapped UV result for authoring/inspection. Ordinary sampler keeps
     /// wrap decisions through texel interpolation (including repeat seams).
     pub fn transform_uv_wrapped(&self,uv:Vector2)->Result<Vector2,TextureError>{
-        let p=self.transform_uv(uv)?;Ok(Vector2::new(wrapped(p.x,self.wrap_s)?,wrapped(p.y,self.wrap_t)?))
+        self.transform_uv(uv)
     }
 }
 

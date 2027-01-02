@@ -767,7 +767,7 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | clone | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
 | copy | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
 | setValues | `set_values` with `TexturePatch` — native typed partial updates; no arbitrary JavaScript property assignment |
-| toJSON | Pending exact equivalent or additional source review |
+| toJSON | `to_three_json` / `from_three_json` — bounded native raw image/cube records; no external resource resolving |
 | dispose | Native ownership/Drop, GPU resource disposal later renderer stage |
 | transformUv | `transform_uv` — partial, compare signature and semantics |
 | set needsUpdate | Rust field/typed method where available; property behavior pending review |
@@ -782,5 +782,5 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | constructor | `new` — partial |
 | getSize | `Source::get_size` — checked native base dimensions |
 | set needsUpdate | Rust field/typed method where available; property behavior pending review |
-| toJSON | Pending exact equivalent or additional source review |
+| toJSON | `to_three_json` / `from_three_json` — bounded native raw image/cube records; no external resource resolving |
 
