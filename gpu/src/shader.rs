@@ -281,6 +281,7 @@ pub struct FragmentShader {
     dual_source:bool,
     point_coords: bool,
     sample_index:bool,
+    coverage_samples:Option<u8>,
     writes_depth: bool,
     spirv: Vec<u32>,
     metal: String,
@@ -293,6 +294,7 @@ impl FragmentShader {
     pub const fn dual_source(&self)->bool{self.dual_source}
     pub const fn uses_point_coordinates(&self) -> bool { self.point_coords }
     pub const fn uses_sample_index(&self)->bool{self.sample_index}
+    pub const fn coverage_samples(&self)->Option<u8>{self.coverage_samples}
     pub fn requires_sample_shading(&self)->bool{self.sample_index||self.inputs.iter().any(|input|input.interpolation.samples_per_fragment())}
     pub const fn writes_depth(&self) -> bool { self.writes_depth }
     pub fn spirv(&self) -> &[u32] { &self.spirv }
@@ -426,7 +428,7 @@ enum StageOutput<'a> {
     Fragment(usize),
     FragmentPair(usize, usize),
     FragmentColors(&'a [usize]),
-    FragmentAdvanced { colors:&'a [usize],depth:Option<usize>,cutout:Option<(usize,usize)>,dual_source:bool },
+    FragmentAdvanced { colors:&'a [usize],depth:Option<usize>,cutout:Option<(usize,usize)>,dual_source:bool,coverage:Option<(usize,u8)> },
     FragmentCutout(usize, usize),
     DepthCutout(usize, usize),
     FragmentDepth(usize, usize),
@@ -1835,21 +1837,21 @@ impl Graph {
     pub fn fragment(&self, output: Expr<Float4>) -> Result<FragmentShader, GpuError> {
         self.validate_fragment_inputs()?;
         let stage = StageOutput::Fragment(self.get(output)?);
-        Ok(FragmentShader { dual_source:false,color_outputs: 1, point_coords: self.uses_point_coord(), sample_index:self.uses_sample_index(), writes_depth: false, spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
+        Ok(FragmentShader { dual_source:false,color_outputs: 1, point_coords: self.uses_point_coord(), sample_index:self.uses_sample_index(),coverage_samples:None, writes_depth: false, spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
     }
 
     /// Write one ordinary color and a custom normalized depth; nonfinite depth maps to 1.
     pub fn fragment_depth(&self, color: Expr<Float4>, depth: Expr<Float>) -> Result<FragmentShader, GpuError> {
         self.validate_fragment_inputs()?;
         let stage = StageOutput::FragmentDepth(self.get(color)?, self.get(depth)?);
-        Ok(FragmentShader { dual_source:false,color_outputs: 1, point_coords: self.uses_point_coord(), sample_index:self.uses_sample_index(), writes_depth: true, spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
+        Ok(FragmentShader { dual_source:false,color_outputs: 1, point_coords: self.uses_point_coord(), sample_index:self.uses_sample_index(),coverage_samples:None, writes_depth: true, spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
     }
 
     /// Fragment alpha cutout: discard when output alpha is below a typed threshold.
     pub fn fragment_cutout(&self, output: Expr<Float4>, threshold: Expr<Float>) -> Result<FragmentShader, GpuError> {
         self.validate_fragment_inputs()?;
         let stage = StageOutput::FragmentCutout(self.get(output)?, self.get(threshold)?);
-        Ok(FragmentShader { dual_source:false,color_outputs: 1, point_coords: self.uses_point_coord(), sample_index:self.uses_sample_index(), writes_depth: false, spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
+        Ok(FragmentShader { dual_source:false,color_outputs: 1, point_coords: self.uses_point_coord(), sample_index:self.uses_sample_index(),coverage_samples:None, writes_depth: false, spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
     }
 
     /// Depth-only fragment coverage: discard if alpha < threshold, otherwise
@@ -1857,14 +1859,14 @@ impl Graph {
     pub fn depth_cutout(&self, alpha: Expr<Float>, threshold: Expr<Float>) -> Result<FragmentShader, GpuError> {
         self.validate_fragment_inputs()?;
         let stage = StageOutput::DepthCutout(self.get(alpha)?, self.get(threshold)?);
-        Ok(FragmentShader { dual_source:false,color_outputs: 0, point_coords: self.uses_point_coord(), sample_index:self.uses_sample_index(), writes_depth: false, spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
+        Ok(FragmentShader { dual_source:false,color_outputs: 0, point_coords: self.uses_point_coord(), sample_index:self.uses_sample_index(),coverage_samples:None, writes_depth: false, spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
     }
 
     /// Compile two independently typed color outputs at locations zero and one.
     pub fn fragment_pair(&self, first: Expr<Float4>, second: Expr<Float4>) -> Result<FragmentShader, GpuError> {
         self.validate_fragment_inputs()?;
         let stage = StageOutput::FragmentPair(self.get(first)?, self.get(second)?);
-        Ok(FragmentShader { dual_source:false,color_outputs: 2, point_coords: self.uses_point_coord(), sample_index:self.uses_sample_index(), writes_depth: false, spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
+        Ok(FragmentShader { dual_source:false,color_outputs: 2, point_coords: self.uses_point_coord(), sample_index:self.uses_sample_index(),coverage_samples:None, writes_depth: false, spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
     }
 
     /// Compile one to four typed color outputs. Native attachment creation must
@@ -1874,7 +1876,7 @@ impl Graph {
         if !(1..=4).contains(&colors.len()) { return Err(GpuError::InvalidDescriptor("fragment color output count must be 1..4")); }
         let indices: Vec<_> = colors.iter().copied().map(|color| self.get(color)).collect::<Result<_, _>>()?;
         let stage = StageOutput::FragmentColors(&indices);
-        Ok(FragmentShader { dual_source:false,color_outputs: colors.len() as u8, point_coords: self.uses_point_coord(), sample_index:self.uses_sample_index(), writes_depth: false, spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
+        Ok(FragmentShader { dual_source:false,color_outputs: colors.len() as u8, point_coords: self.uses_point_coord(), sample_index:self.uses_sample_index(),coverage_samples:None, writes_depth: false, spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
     }
 
     /// Ordinary G-buffer fragment: up to four typed color outputs, optional
@@ -1887,8 +1889,8 @@ impl Graph {
         let indices:Vec<_>=colors.iter().copied().map(|color|self.get(color)).collect::<Result<_,_>>()?;
         let depth=depth.map(|value|self.get(value)).transpose()?;
         let cutout=cutout.map(|(alpha,threshold)|Ok::<_,GpuError>((self.get(alpha)?,self.get(threshold)?))).transpose()?;
-        let stage=StageOutput::FragmentAdvanced {colors:&indices,depth,cutout,dual_source:false};
-        Ok(FragmentShader {dual_source:false,color_outputs:colors.len() as u8,point_coords:self.uses_point_coord(),sample_index:self.uses_sample_index(),writes_depth:depth.is_some(),spirv:self.emit_spirv(stage),metal:self.emit_metal(stage),inputs:self.interface(),bindings:self.resource_interface()})
+        let stage=StageOutput::FragmentAdvanced {colors:&indices,depth,cutout,dual_source:false,coverage:None};
+        Ok(FragmentShader {dual_source:false,color_outputs:colors.len() as u8,point_coords:self.uses_point_coord(),sample_index:self.uses_sample_index(),coverage_samples:None,writes_depth:depth.is_some(),spirv:self.emit_spirv(stage),metal:self.emit_metal(stage),inputs:self.interface(),bindings:self.resource_interface()})
     }
 
     /// Two blend inputs at native color location zero (Index 0 and 1).
@@ -1896,8 +1898,20 @@ impl Graph {
     pub fn fragment_dual_source(&self,primary:Expr<Float4>,secondary:Expr<Float4>)->Result<FragmentShader,GpuError>{
         self.validate_fragment_inputs()?;
         let values=[self.get(primary)?,self.get(secondary)?];
-        let stage=StageOutput::FragmentAdvanced{colors:&values,depth:None,cutout:None,dual_source:true};
-        Ok(FragmentShader{dual_source:true,color_outputs:1,point_coords:self.uses_point_coord(),sample_index:self.uses_sample_index(),writes_depth:false,spirv:self.emit_spirv(stage),metal:self.emit_metal(stage),inputs:self.interface(),bindings:self.resource_interface()})
+        let stage=StageOutput::FragmentAdvanced{colors:&values,depth:None,cutout:None,dual_source:true,coverage:None};
+        Ok(FragmentShader{dual_source:true,color_outputs:1,point_coords:self.uses_point_coord(),sample_index:self.uses_sample_index(),coverage_samples:None,writes_depth:false,spirv:self.emit_spirv(stage),metal:self.emit_metal(stage),inputs:self.interface(),bindings:self.resource_interface()})
+    }
+
+    /// Output a sample coverage mask from an ordinary color fragment graph.
+    /// The finite scalar is floored/clamped into the exact 2/4/8-bit mask;
+    /// NaN/infinity selects zero. This can remove existing coverage but never
+    /// makes samples outside the rasterized primitive covered.
+    pub fn fragment_with_sample_mask(&self,color:Expr<Float4>,mask:Expr<Float>,samples:u8)->Result<FragmentShader,GpuError>{
+        self.validate_fragment_inputs()?;
+        if !matches!(samples,2|4|8){return Err(GpuError::InvalidDescriptor("fragment coverage requires 2/4/8 samples"));}
+        let colors=[self.get(color)?];let mask=self.get(mask)?;
+        let stage=StageOutput::FragmentAdvanced{colors:&colors,depth:None,cutout:None,dual_source:false,coverage:Some((mask,samples))};
+        Ok(FragmentShader{dual_source:false,color_outputs:1,point_coords:self.uses_point_coord(),sample_index:self.uses_sample_index(),coverage_samples:Some(samples),writes_depth:false,spirv:self.emit_spirv(stage),metal:self.emit_metal(stage),inputs:self.interface(),bindings:self.resource_interface()})
     }
 
     /// Depth-only fragment output with optional scalar coverage cutout.
@@ -1907,8 +1921,8 @@ impl Graph {
         self.validate_fragment_inputs()?;
         let depth=Some(self.get(depth)?);
         let cutout=cutout.map(|(alpha,threshold)|Ok::<_,GpuError>((self.get(alpha)?,self.get(threshold)?))).transpose()?;
-        let stage=StageOutput::FragmentAdvanced {colors:&[],depth,cutout,dual_source:false};
-        Ok(FragmentShader {dual_source:false,color_outputs:0,point_coords:self.uses_point_coord(),sample_index:self.uses_sample_index(),writes_depth:true,spirv:self.emit_spirv(stage),metal:self.emit_metal(stage),inputs:self.interface(),bindings:self.resource_interface()})
+        let stage=StageOutput::FragmentAdvanced {colors:&[],depth,cutout,dual_source:false,coverage:None};
+        Ok(FragmentShader {dual_source:false,color_outputs:0,point_coords:self.uses_point_coord(),sample_index:self.uses_sample_index(),coverage_samples:None,writes_depth:true,spirv:self.emit_spirv(stage),metal:self.emit_metal(stage),inputs:self.interface(),bindings:self.resource_interface()})
     }
 
     fn interface(&self) -> Vec<InterfaceVariable> {
@@ -2019,13 +2033,14 @@ impl Graph {
                 for index in 0..colors.len() { let _ = writeln!(source, "  float4 c{index} [[color({index})]];"); }
                 source.push_str("};\nfragment GpuColors gpu_fragment(");
             }
-            StageOutput::FragmentAdvanced {colors,depth,dual_source,..} => {
+            StageOutput::FragmentAdvanced {colors,depth,dual_source,coverage,..} => {
                 source.push_str("struct GpuAttachments {\n");
                 for index in 0..colors.len() {
                     if dual_source{let _=writeln!(source,"  float4 c{index} [[color(0), index({index})]];");}
                     else{let _=writeln!(source,"  float4 c{index} [[color({index})]];");}
                 }
                 if depth.is_some(){source.push_str("  float depth [[depth(any)]];\n");}
+                if coverage.is_some(){source.push_str("  uint coverage [[sample_mask]];\n");}
                 source.push_str("};\nfragment GpuAttachments gpu_fragment(");
             }
             StageOutput::Vertex { varyings, point_size, .. } => {
@@ -2104,11 +2119,12 @@ impl Graph {
                 for (slot, index) in colors.iter().enumerate() { let _ = writeln!(source, "  output.c{slot} = n{index};"); }
                 source.push_str("  return output;\n}\n");
             }
-            StageOutput::FragmentAdvanced {colors,depth,cutout,..} => {
+            StageOutput::FragmentAdvanced {colors,depth,cutout,coverage,..} => {
                 if let Some((alpha,threshold))=cutout {let _=writeln!(source,"  if (n{alpha} < n{threshold}) discard_fragment();");}
                 source.push_str("  GpuAttachments output;\n");
                 for (slot,index) in colors.iter().enumerate() {let _=writeln!(source,"  output.c{slot} = n{index};");}
                 if let Some(depth)=depth {let _=writeln!(source,"  output.depth = clamp((as_type<uint>(n{depth}) & 0x7f800000u) == 0x7f800000u ? 1.0f : n{depth}, 0.0f, 1.0f);");}
+                if let Some((index,samples))=coverage{source.push_str("  output.coverage = ");metal_bounded_uint(&mut source,ArrayLayer::Bounded{index,count:1u32<<samples});source.push_str(";\n");}
                 source.push_str("  return output;\n}\n");
             }
             StageOutput::Vertex { position, varyings, point_size } => {
@@ -2817,12 +2833,14 @@ impl Graph {
         let point_coord = self.uses_point_coord().then(&mut alloc);
         let fragment_position = self.uses_fragment_position().then(&mut alloc);
         let sample_index=self.uses_sample_index().then(||(alloc(),alloc()));
+        let coverage=match output{StageOutput::FragmentAdvanced{coverage,..}=>coverage,_=>None};
+        let coverage_ids=coverage.map(|_|(alloc(),alloc(),alloc(),alloc(),alloc(),alloc()));
         let front_facing = self.uses_front_facing().then(|| (alloc(), alloc(), alloc(), alloc()));
         let depth_variable = if matches!(output, StageOutput::FragmentDepth(..) | StageOutput::FragmentAdvanced {depth:Some(_),..}) { Some(alloc()) } else { None };
         let cutout_ids = if matches!(output, StageOutput::FragmentCutout(..) | StageOutput::DepthCutout(..) | StageOutput::FragmentAdvanced {cutout:Some(_),..}) { Some((alloc(), alloc(), alloc(), alloc(), alloc())) } else { None };
         let dynamic_array = self.nodes.iter().any(|node| matches!(node.op, Op::ArraySample { layer: ArrayLayer::Bounded { .. }, .. } | Op::DepthArraySample{layer:ArrayLayer::Bounded{..},..} | Op::DepthArrayGather{layer:ArrayLayer::Bounded{..},..} | Op::ColorGather{layer:Some(ArrayLayer::Bounded{..}),..} | Op::DepthCubeSample{layer:Some(ArrayLayer::Bounded{..}),..} | Op::Fetch2d { x: ArrayLayer::Bounded { .. }, .. } | Op::Fetch2d{sample:Some(ArrayLayer::Bounded{..}),..} | Op::Fetch3 { coordinate: [ArrayLayer::Bounded { .. }, ..], .. } | Op::PaletteTransform { index: ArrayLayer::Bounded { .. }, .. } | Op::PaletteLoad { index: ArrayLayer::Bounded { .. }, .. }));
         let selection = self.nodes.iter().any(|node| matches!(node.op, Op::Select(..)|Op::SelectComponents(..)));
-        let boolean = if dynamic_array || selection || front_facing.is_some() || depth_variable.is_some() || matches!(point_size,Some(PointOutput::Dynamic{..})) { Some(cutout_ids.map_or_else(&mut alloc, |ids| ids.0)) } else { cutout_ids.map(|ids| ids.0) };
+        let boolean = if dynamic_array || coverage.is_some() || selection || front_facing.is_some() || depth_variable.is_some() || matches!(point_size,Some(PointOutput::Dynamic{..})) { Some(cutout_ids.map_or_else(&mut alloc, |ids| ids.0)) } else { cutout_ids.map(|ids| ids.0) };
         let array_boolean = if dynamic_array { boolean } else { None };
         let mut resource_vars = [0u32; MAX_INPUTS];
 
@@ -2888,7 +2906,7 @@ impl Graph {
         let sample_offset_types=offsets.then_some((sint_types[0],sint_types[1]));
         let fetch_coordinate_type = if uint_lanes[1] || self.nodes.iter().any(|node| matches!(node.op, Op::Fetch2d { .. }) || matches!(node.op, Op::TextureExtent { .. }) && node.kind == ValueKind::Vec2) { Some(alloc()) } else { None };
         let fetch_coordinate3_type = if uint_lanes[2] || self.nodes.iter().any(|node| matches!(node.op, Op::Fetch3 { .. }) || matches!(node.op, Op::TextureExtent { .. }) && node.kind == ValueKind::Vec3) { Some(alloc()) } else { None };
-        if output.is_vertex() || sample_index.is_some() || has_uniform || has_query || fetch_coordinate_type.is_some() || fetch_coordinate3_type.is_some() || self.nodes.iter().any(|node|matches!(node.op,Op::ColorGather{..})) {
+        if output.is_vertex() || sample_index.is_some() || coverage.is_some() || has_uniform || has_query || fetch_coordinate_type.is_some() || fetch_coordinate3_type.is_some() || self.nodes.iter().any(|node|matches!(node.op,Op::ColorGather{..})) {
             inst(&mut globals, 21, &[UINT, 32, 0]);
             inst(&mut globals, 43, &[UINT, ZERO, 0]);
         }
@@ -3060,6 +3078,15 @@ impl Graph {
             interface.push(variable);
             inst(&mut annotations, 71, &[variable, 11, 15]); // BuiltIn FragCoord
             inst(&mut globals, 59, &[ValueKind::Vec4.input_pointer(), variable, 1]);
+        }
+        if let Some((variable,array,output_pointer,element_type_pointer,length,_))=coverage_ids{
+            interface.push(variable);
+            inst(&mut annotations,71,&[variable,11,20]); // BuiltIn SampleMask
+            inst(&mut globals,43,&[UINT,length,1]);
+            inst(&mut globals,28,&[array,UINT,length]);
+            inst(&mut globals,32,&[output_pointer,3,array]);
+            inst(&mut globals,32,&[element_type_pointer,3,UINT]);
+            inst(&mut globals,59,&[output_pointer,variable,3]);
         }
         if let Some((variable,pointer))=sample_index{
             interface.push(variable);
@@ -3532,6 +3559,10 @@ impl Graph {
                 }
             }
         }
+        let coverage_value=coverage.map(|(index,samples)|{
+            let integral=spirv_bounded_float(&mut body,&mut globals,&mut alloc,boolean.expect("coverage boolean type"),EXT,id(index),1u32<<samples);
+            let mask=alloc();inst(&mut body,109,&[UINT,mask,integral]);mask
+        });
         let sanitized_depth = if let StageOutput::FragmentDepth(_, index) | StageOutput::FragmentAdvanced {depth:Some(index),..} = output {
             let zero = alloc(); let one = alloc();
             inst(&mut globals, 43, &[1, zero, 0]);
@@ -3627,6 +3658,7 @@ impl Graph {
                 if let Some(&first)=colors.first(){inst(&mut words,62,&[OUT,id(first)]);}
                 for (&variable,&index) in extra_outputs.iter().zip(colors.iter().skip(1)) {inst(&mut words,62,&[variable,id(index)]);}
                 if depth.is_some(){inst(&mut words,62,&[depth_variable.expect("depth output declared"),sanitized_depth.expect("depth value computed")]);}
+                if let (Some((variable,_,_,element_type_pointer,_,element)),Some(value))=(coverage_ids,coverage_value){inst(&mut words,65,&[element_type_pointer,element,variable,ZERO]);inst(&mut words,62,&[element,value]);}
             }
             StageOutput::Vertex { position, .. } => {
                 inst(&mut words, 65, &[14, POSITION_POINTER, OUT_BLOCK, ZERO]);

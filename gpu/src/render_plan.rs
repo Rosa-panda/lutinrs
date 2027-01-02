@@ -111,6 +111,7 @@ impl GraphRenderDescriptor<'_> {
         if self.fragment.writes_depth() && (self.depth.is_none_or(|depth| !depth.write) || self.samples != 1 || self.depth_bias.is_some()) {
             return Err(invalid("custom fragment depth requires a writable single-sample depth attachment and no depth bias"));
         }
+        if self.fragment.coverage_samples().is_some_and(|samples|u32::from(samples)!=self.samples||self.alpha_to_coverage){return Err(invalid("fragment coverage mask sample count mismatch or simultaneous alpha-to-coverage"));}
         if self.fragment.requires_sample_shading()&&!matches!(self.samples,2|4|8){return Err(invalid("fragment sample shading requires multisample rasterization"));}
         if self.fragment.uses_point_coordinates() && self.topology != PrimitiveTopology::PointList {
             return Err(invalid("point-coordinate fragment shader requires point-list topology"));
