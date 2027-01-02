@@ -1899,11 +1899,16 @@ fn rasterize(
     let mut zbuffer = vec![f32::NEG_INFINITY; pixels];
     let light = (camera * 0.8 + up * 0.6 - right * 0.35).normalized();
     let fill = (camera * 0.5 + up * 0.15 + right * 0.85).normalized();
-    let mut samples = 0u64;
+    let mut samples = 0u64;let mut visibility_samples=0u64;
     let mut fragments = Vec::new();
-    // All opaque depths are established first. Transparent fragments then sort
-    // per pixel from back to front, rather than using an object-center heuristic.
-    for transparent in [false, true] {
+    // In ray-lit views, establish opaque winners once before expensive
+    // visibility/BRDF work. Keep the original depth ties and alpha mask
+    // coverage; transparent fragments still use depth sorted compositing.
+    let deferred=shadow.is_some_and(|c|!c.bvh.is_empty());
+    let mut winner=if deferred{vec![u32::MAX;pixels]}else{Vec::new()};
+    for (transparent,prepass) in [(false,true),(false,false),(true,false)] {
+        if prepass&&!deferred{continue;}
+        if !deferred||prepass||transparent{
         for primitive in extras.linear.iter().filter(|p|p.transparent==transparent){
             let to_screen=|p:Vector3|{let q=project(p);Vector3::new((q.x-center.x)*scale+width as f32*0.5,(center.y-q.y)*scale+height as f32*0.5,q.z)};
             let a=to_screen(primitive.a);let b=to_screen(primitive.b);let radius=(primitive.width*0.5*pixel_scale).max(0.5);
@@ -1926,7 +1931,8 @@ fn rasterize(
                 }else{zbuffer[i]=z;image.rgb[i*3..i*3+3].copy_from_slice(&color.map(encode));}
             }}
         }
-        for tri in triangles {
+        } // opaque linear geometry is drawn before the depth-only pass
+        for (tri_index,tri) in triangles.iter().enumerate() {
             if tri.transparent != transparent {
                 continue;
             }
@@ -1966,7 +1972,9 @@ fn rasterize(
                 .fold(f32::NEG_INFINITY, f32::max)
                 .ceil()
                 .clamp(0.0, height as f32) as u32;
-            raster_charge(&mut samples,u64::from(max_x-min_x)*u64::from(max_y-min_y),limits.max_raster_samples,StudioBudgetKind::RasterSamples)?;
+            let area_samples=u64::from(max_x-min_x)*u64::from(max_y-min_y);
+            if prepass{raster_charge(&mut visibility_samples,area_samples,limits.max_visibility_samples,StudioBudgetKind::VisibilitySamples)?;}
+            else{raster_charge(&mut samples,area_samples,limits.max_raster_samples,StudioBudgetKind::RasterSamples)?;}
             let inv = 1.0 / area;
             for y in min_y..max_y {
                 for x in min_x..max_x {
@@ -1988,8 +1996,14 @@ fn rasterize(
                     }
                     let z = p[0].z * a + p[1].z * b + p[2].z * c;
                     let i = y as usize * width as usize + x as usize;
-                    if z <= zbuffer[i] || !z.is_finite() {
-                        continue;
+                    if !z.is_finite(){continue;}
+                    if deferred&&!transparent&&!prepass{
+                        if winner[i]!=tri_index as u32{continue;}
+                    }else if z<=zbuffer[i]{continue;}
+                    // An opaque alphaTest=0 surface always writes depth in
+                    // this preview, even if its stored alpha is zero.
+                    if prepass&&tri.alpha_test==0.0{
+                        zbuffer[i]=z;winner[i]=tri_index as u32;continue;
                     }
                     let [v0, v1, v2] = tri.vertices;
                     let sign = if area > 0.0 { -1.0 } else { 1.0 };
@@ -2002,6 +2016,7 @@ fn rasterize(
                     let mut alpha=(tri.opacity*tex[3]*alpha_tex*(v0.alpha*a+v1.alpha*b+v2.alpha*c)).clamp(0.0,1.0);
                     if matches!(tri.model,StudioModel::Shadow){alpha*=shadow_receiver_alpha(point,normal,tri.receive_shadow,lights,shadow)?;}
                     if alpha<tri.alpha_test||(transparent&&alpha==0.0){continue;}
+                    if prepass{zbuffer[i]=z;winner[i]=tri_index as u32;continue;}
                     if !transparent{zbuffer[i]=z;}
                     let base=[
                         (v0.color.r*a+v1.color.r*b+v2.color.r*c)*tex[0],
@@ -2066,7 +2081,7 @@ fn rasterize(
         }
         image.rgb[start..start + 3].copy_from_slice(&dst.map(encode));
     }
-    Ok(StudioRenderResult{image,views:vec![work_report(shadow,pixels,requested,limits,samples,0)]})
+    Ok(StudioRenderResult{image,views:vec![work_report(shadow,pixels,requested,limits,samples,visibility_samples)]})
 }
 
 /// Four-view contact sheet in a 2×2 layout (front, right, back, isometric).
@@ -2305,7 +2320,9 @@ fn render_camera_internal(scene:&Scene,camera:&crate::CameraNode,width:u32,heigh
     let shadow_context=shadow.as_ref().map(|b|ShadowContext::new(b,limits,style.ambient_occlusion));
     let shadow=shadow_context.as_ref();
     let mut depths=vec![f32::NEG_INFINITY;pixels];
-    let mut fragments=Vec::new();let mut samples=0u64;
+    let mut fragments=Vec::new();let mut samples=0u64;let mut visibility_samples=0u64;
+    let deferred=shadow.is_some_and(|c|!c.bvh.is_empty());
+    let mut winner=if deferred{vec![u32::MAX;pixels]}else{Vec::new()};
     #[derive(Clone,Copy)]
     struct ClipVertex{vertex:Vertex,clip:crate::Vector4}
     impl ClipVertex{
@@ -2321,7 +2338,9 @@ fn render_camera_internal(scene:&Scene,camera:&crate::CameraNode,width:u32,heigh
     let distance=|p:crate::Vector4,plane:usize|match plane{
         0=>p.w+p.x,1=>p.w-p.x,2=>p.w+p.y,3=>p.w-p.y,4=>if near_gl{p.w+p.z}else{p.z},_=>p.w-p.z,
     };
-    for transparent in [false,true]{
+    for (transparent,prepass) in [(false,true),(false,false),(true,false)]{
+        if prepass&&!deferred{continue;}
+        if !deferred||prepass||transparent{
         for primitive in extras.linear.iter().filter(|p|p.transparent==transparent){
             let homogeneous=|p:Vector3|vp.transform_vector4(crate::Vector4::new(p.x,p.y,p.z,1.0));
             let a=homogeneous(primitive.a);let b=homogeneous(primitive.b);
@@ -2355,7 +2374,8 @@ fn render_camera_internal(scene:&Scene,camera:&crate::CameraNode,width:u32,heigh
                 else{depths[pixel]=z;image.rgb[pixel*3..pixel*3+3].copy_from_slice(&color.map(encode));}
             }}
         }
-        for tri in triangles.iter().filter(|t|t.transparent==transparent){
+        } // linear primitive depth and color are established once
+        for (tri_index,tri) in triangles.iter().enumerate().filter(|(_,t)|t.transparent==transparent){
             let mut poly=Vec::with_capacity(9);
             for vertex in tri.vertices{
                 let p=vertex.position;let clip=vp.transform_vector4(crate::Vector4::new(p.x,p.y,p.z,1.0));
@@ -2391,15 +2411,23 @@ fn render_camera_internal(scene:&Scene,camera:&crate::CameraNode,width:u32,heigh
                 let maxx=p.iter().map(|p|p.x).fold(f32::NEG_INFINITY,f32::max).ceil().clamp(0.0,width as f32)as u32;
                 let miny=p.iter().map(|p|p.y).fold(f32::INFINITY,f32::min).floor().clamp(0.0,height as f32)as u32;
                 let maxy=p.iter().map(|p|p.y).fold(f32::NEG_INFINITY,f32::max).ceil().clamp(0.0,height as f32)as u32;
-                raster_charge(&mut samples,u64::from(maxx-minx)*u64::from(maxy-miny),limits.max_raster_samples,StudioBudgetKind::RasterSamples)?;
+                let area_samples=u64::from(maxx-minx)*u64::from(maxy-miny);
+                if prepass{raster_charge(&mut visibility_samples,area_samples,limits.max_visibility_samples,StudioBudgetKind::VisibilitySamples)?;}
+                else{raster_charge(&mut samples,area_samples,limits.max_raster_samples,StudioBudgetKind::RasterSamples)?;}
                 for y in miny..maxy{for x in minx..maxx{
                     let (xx,yy)=(x as f32+0.5,y as f32+0.5);
                     let a=edge(p[1],p[2],xx,yy)/area;let b=edge(p[2],p[0],xx,yy)/area;let c=edge(p[0],p[1],xx,yy)/area;
                     if !half_open(a,p[1],p[2],area)||!half_open(b,p[2],p[0],area)||!half_open(c,p[0],p[1],area){continue;}
                     let z=a*p[0].z+b*p[1].z+c*p[2].z;let pixel=y as usize*width as usize+x as usize;
-                    if z<depths[pixel]{continue;}
+                    // Up to seven clip-triangulated pieces per source triangle;
+                    // the stable source index + piece index identifies a winner.
+                    let token=(tri_index*16+i)as u32;
+                    if !z.is_finite(){continue;}
+                    if deferred&&!transparent&&!prepass{if winner[pixel]!=token{continue;}}
+                    else if z<depths[pixel]{continue;}
                     let w=[a*invw[0],b*invw[1],c*invw[2]];let sum=w.iter().sum::<f32>();if sum<=0.0||!sum.is_finite(){continue;}
                     let [a,b,c]=w.map(|v|v/sum);let [a0,b0,c0]=corners.map(|p|p.vertex);
+                    if prepass&&tri.alpha_test==0.0{depths[pixel]=z;winner[pixel]=token;continue;}
                     let point=a0.position*a+b0.position*b+c0.position*c;
                     let normal=(a0.normal*a+b0.normal*b+c0.normal*c).normalized()*if area>0.0{-1.0}else{1.0};
                     let viewer=if perspective{(eye-point).normalized()}else{back};
@@ -2409,6 +2437,7 @@ fn render_camera_internal(scene:&Scene,camera:&crate::CameraNode,width:u32,heigh
                     let mut alpha=(tri.opacity*tex[3]*alpha_tex*(a0.alpha*a+b0.alpha*b+c0.alpha*c)).clamp(0.0,1.0);
                     if matches!(tri.model,StudioModel::Shadow){alpha*=shadow_receiver_alpha(point,normal,tri.receive_shadow,&lights,shadow)?;}
                     if alpha<tri.alpha_test||(transparent&&alpha==0.0){continue;}
+                    if prepass{depths[pixel]=z;winner[pixel]=token;continue;}
                     let base=[(a0.color.r*a+b0.color.r*b+c0.color.r*c)*tex[0],(a0.color.g*a+b0.color.g*b+c0.color.g*c)*tex[1],(a0.color.b*a+b0.color.b*b+c0.color.b*c)*tex[2]];
                     let tangent=a0.tangent.zip(b0.tangent).zip(c0.tangent).map(|((x,y),z)|x*a+y*b+z*c);let maps=shading_maps(tri,uv,normal,tangent,if area>0.0{-1.0}else{1.0})?;let normal=maps.normal;
                     let lit=||{let mut l=surface_lighting(normal,viewer,point,key,fill,tri,maps,&lights,shadow,style.ambient_occlusion,style.environment)?;let scale=if tri.env_map.is_some(){1.0}else{style.environment_intensity};for v in l.environment.diffuse.iter_mut().chain(l.environment.reflected.iter_mut()){*v*=scale*maps.ao;}for(i,v)in maps.light_map.into_iter().enumerate(){l.environment.diffuse[i]+=v*maps.ao;}Ok::<_,StudioError>(l)};
@@ -2438,5 +2467,5 @@ fn render_camera_internal(scene:&Scene,camera:&crate::CameraNode,width:u32,heigh
         for f in run{for(d,c)in dst.iter_mut().zip(f.color){*d=*d*(1.0-f.alpha)+c*f.alpha;}}
         image.rgb[i..i+3].copy_from_slice(&dst.map(encode));
     }
-    Ok(StudioRenderResult{image,views:vec![work_report(shadow,pixels,requested,limits,samples,0)]})
+    Ok(StudioRenderResult{image,views:vec![work_report(shadow,pixels,requested,limits,samples,visibility_samples)]})
 }
