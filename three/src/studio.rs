@@ -322,6 +322,69 @@ fn collect_points(points:&crate::Points,world:Affine,extra:&mut StudioExtras)->R
         extra.linear.push(LinearPrimitive{a:p,b:p,color,width:size,alpha:mat.opacity,transparent:mat.transparent,fog:mat.options.fog,dash:None});
     }Ok(())
 }
+fn clip_vertex(a:Vertex,b:Vertex,t:f32)->Vertex{
+    let one=1.0-t;
+    Vertex{position:a.position*one+b.position*t,normal:a.normal*one+b.normal*t,color:Color::linear(a.color.r*one+b.color.r*t,a.color.g*one+b.color.g*t,a.color.b*one+b.color.b*t),uv:crate::Vector2::new(a.uv.x*one+b.uv.x*t,a.uv.y*one+b.uv.y*t)}
+}
+fn clip_polygon(poly:&[Vertex],plane:crate::Plane,positive:bool)->Result<Vec<Vertex>,StudioError>{
+    let mut out=Vec::with_capacity(poly.len()+1);let Some(&last)=poly.last()else{return Ok(out);};
+    let distance=|p:Vector3|plane.distance_to_point(p)*if positive{1.0}else{-1.0};
+    let inside=|d:f32|if positive{d>=0.0}else{d>0.0};
+    let mut prev=last;let mut pd=distance(prev.position);
+    for &curr in poly{
+        let cd=distance(curr.position);if !pd.is_finite()||!cd.is_finite(){return Err(StudioError::InvalidScene);}
+        if inside(pd)!=inside(cd){let d=pd-cd;if d==0.0||!d.is_finite(){return Err(StudioError::InvalidScene);}out.push(clip_vertex(prev,curr,(pd/d).clamp(0.0,1.0)));}
+        if inside(cd){out.push(curr);}prev=curr;pd=cd;
+    }Ok(out)
+}
+fn emit_polygon(template:&Triangle,p:&[Vertex],out:&mut Vec<Triangle>)->Result<(),StudioError>{
+    if p.len()<3{return Ok(());}
+    for i in 1..p.len()-1{
+        let vertices=[p[0],p[i],p[i+1]];
+        if (vertices[1].position-vertices[0].position).cross(vertices[2].position-vertices[0].position).normalized()==Vector3::ZERO{continue;}
+        if out.len()>=MAX_TRIANGLES{return Err(StudioError::TooLarge);}
+        let mut tri=template.clone();tri.vertices=vertices;out.push(tri);
+    }Ok(())
+}
+fn clip_triangles(input:Vec<Triangle>,planes:&[crate::Plane],intersection:bool,out:&mut Vec<Triangle>)->Result<(),StudioError>{
+    for tri in input{
+        let mut residual=tri.vertices.to_vec();
+        if intersection{
+            // Keep the union of positive halfspaces. Emit disjoint pieces
+            // by clipping the residual negative polygon at each plane.
+            for &plane in planes{
+                let kept=clip_polygon(&residual,plane,true)?;emit_polygon(&tri,&kept,out)?;
+                residual=clip_polygon(&residual,plane,false)?;if residual.len()<3{break;}
+            }
+        }else{
+            for &plane in planes{residual=clip_polygon(&residual,plane,true)?;if residual.len()<3{break;}}
+            emit_polygon(&tri,&residual,out)?;
+        }
+    }Ok(())
+}
+fn clip_line(p:LinearPrimitive,plane:crate::Plane,positive:bool)->Result<Option<LinearPrimitive>,StudioError>{
+    let sign=if positive{1.0}else{-1.0};let a=plane.distance_to_point(p.a)*sign;let b=plane.distance_to_point(p.b)*sign;
+    if !a.is_finite()||!b.is_finite(){return Err(StudioError::InvalidScene);}
+    let inside=|d:f32|if positive{d>=0.0}else{d>0.0};
+    if inside(a)&&inside(b){return Ok(Some(p));}if !inside(a)&&!inside(b){return Ok(None);}
+    let t=(a/(a-b)).clamp(0.0,1.0);let q=p.a+(p.b-p.a)*t;let mut out=p;
+    if !inside(a){out.a=q;}else{out.b=q;}
+    if let Some((s,on,off,start,end))=p.dash{let d=start+(end-start)*t;out.dash=Some((s,on,off,if !inside(a){d}else{start},if !inside(a){end}else{d}));}
+    Ok(Some(out))
+}
+fn clip_linear(input:Vec<LinearPrimitive>,planes:&[crate::Plane],intersection:bool,out:&mut Vec<LinearPrimitive>)->Result<(),StudioError>{
+    for p in input{
+        let mut residual=Some(p);
+        for &plane in planes{
+            let Some(r)=residual else{break;};
+            if intersection{
+                if let Some(keep)=clip_line(r,plane,true)?{if out.len()>=1_000_000{return Err(StudioError::TooLarge);}out.push(keep);}
+                residual=clip_line(r,plane,false)?;
+            }else{residual=clip_line(r,plane,true)?;}
+        }
+        if !intersection{if let Some(r)=residual{if out.len()>=1_000_000{return Err(StudioError::TooLarge);}out.push(r);}}
+    }Ok(())
+}
 fn collect(
     node: &Node,
     parent: Affine,
@@ -377,8 +440,18 @@ fn collect(
                 }
             }
             crate::AdditionalObject::Clipping(group) => {
-                if group.enabled&&!group.clipping_planes.is_empty(){return Err(StudioError::UnsupportedFeature("clipped mesh rasterization"));}
+                let triangle_start=triangles.len();let line_start=extras.linear.len();let sprite_start=extras.sprites.len();
                 for child in &group.children{collect(child,world,depth+1,triangles,override_material,extras)?;}
+                if group.enabled&&!group.clipping_planes.is_empty(){
+                    if group.clipping_planes.len()>64{return Err(StudioError::TooLarge);}
+                    if extras.sprites.len()!=sprite_start{return Err(StudioError::UnsupportedFeature("clipped camera-facing sprite"));}
+                    if !group.clip_shadows&&triangles[triangle_start..].iter().any(|t|t.cast_shadow){return Err(StudioError::UnsupportedFeature("unclipped shadow-only geometry"));}
+                    let [a,b,c]=world.columns;let p=world.offset;
+                    let matrix=crate::Matrix4::from_array([a.x,a.y,a.z,0.0,b.x,b.y,b.z,0.0,c.x,c.y,c.z,0.0,p.x,p.y,p.z,1.0]);
+                    let mut planes=group.clipping_planes.clone();for plane in &mut planes{plane.apply_matrix4(matrix).map_err(|_|StudioError::InvalidScene)?;}
+                    let input=triangles.split_off(triangle_start);clip_triangles(input,&planes,group.clip_intersection,triangles)?;
+                    let input=extras.linear.split_off(line_start);clip_linear(input,&planes,group.clip_intersection,&mut extras.linear)?;
+                }
             }
             crate::AdditionalObject::Line(line)|crate::AdditionalObject::LineLoop(line)|crate::AdditionalObject::LineSegments(line) => {if line.layers.test(crate::Layers::default()){collect_line(line,world,extras)?;}}
             crate::AdditionalObject::Points(points) => {if points.layers.test(crate::Layers::default()){collect_points(points,world,extras)?;}}
@@ -937,7 +1010,7 @@ pub fn render_studio_with_settings(
     rasterize_with_settings(&triangles, &extras, &lights, view, width, height, pixels, settings, SceneStyle::from_scene(scene)?)
 }
 #[derive(Clone, Copy)]
-struct SceneStyle<'a> { background:[u8;3], fog:Option<crate::FogMode>, environment_intensity:f32, ambient_occlusion:Option<crate::AmbientOcclusion>, environment:Option<(&'a crate::Texture,crate::Quaternion)> }
+struct SceneStyle<'a> { background:[u8;3], fog:Option<crate::FogMode>, environment_intensity:f32, ambient_occlusion:Option<crate::AmbientOcclusion>, environment:Option<(&'a crate::Texture,crate::Quaternion)>, background_texture:Option<(&'a crate::Texture,crate::Quaternion)>, background_intensity:f32, background_blurriness:f32 }
 impl<'a> SceneStyle<'a> {
     fn from_scene(scene:&'a Scene)->Result<Self,StudioError>{
         let environment=if let Some(texture)=scene.environment.as_deref(){
@@ -945,6 +1018,8 @@ impl<'a> SceneStyle<'a> {
             texture.sample_direction(Vector3::Y,crate::TextureFilter::Linear).map_err(|_|StudioError::UnsupportedFeature("environment texture mapping/format"))?;
             Some((texture,crate::Quaternion::from_euler(scene.environment_rotation).conjugated()))
         }else{None};
+        if !scene.background_rotation.is_finite()||!(0.0..=1.0).contains(&scene.background_blurriness){return Err(StudioError::InvalidScene);}
+        let background_texture=scene.background_texture.as_deref().map(|t|(t,crate::Quaternion::from_euler(scene.background_rotation).conjugated()));
         if !scene.background_intensity.is_finite()||scene.background_intensity<0.0||!scene.environment_intensity.is_finite()||scene.environment_intensity<0.0{return Err(StudioError::InvalidScene);}
         if let Some(fog)=scene.fog{fog.factor(0.0).map_err(|_|StudioError::InvalidScene)?;}
         let background=if let Some(c)=scene.background{
@@ -952,8 +1027,24 @@ impl<'a> SceneStyle<'a> {
             c.to_array().map(|v|encode((v*scene.background_intensity).clamp(0.0,1.0)))
         }else{[235;3]};
         if let Some(ao)=scene.ambient_occlusion{ao.validate().map_err(|_|StudioError::InvalidScene)?;}
-        Ok(Self{background,fog:scene.fog,environment_intensity:scene.environment_intensity,ambient_occlusion:scene.ambient_occlusion,environment})
+        Ok(Self{background,fog:scene.fog,environment_intensity:scene.environment_intensity,ambient_occlusion:scene.ambient_occlusion,environment,background_texture,background_intensity:scene.background_intensity,background_blurriness:scene.background_blurriness})
     }
+}
+fn background_pixels(style:SceneStyle<'_>,width:u32,height:u32,pixels:usize,mut direction:impl FnMut(f32,f32)->Result<Vector3,StudioError>)->Result<Vec<u8>,StudioError>{
+    let Some((texture,rotation))=style.background_texture else{return Ok(style.background.repeat(pixels));};
+    let mut rgb=Vec::with_capacity(pixels*3);
+    for y in 0..height{for x in 0..width{
+        let u=(x as f32+0.5)/width as f32;let v=1.0-(y as f32+0.5)/height as f32;
+        let c=if texture.mapping==crate::TextureMapping::Uv{
+            let c=texture.sample(crate::Vector2::new(u,v),texture.mag_filter).map_err(|_|StudioError::UnsupportedFeature("background texture"))?;[c[0],c[1],c[2]]
+        }else{
+            let d=direction(u*2.0-1.0,v*2.0-1.0)?;
+            if style.background_blurriness==0.0{
+                let c=texture.sample_direction(rotation.rotate(d),crate::TextureFilter::Linear).map_err(|_|StudioError::UnsupportedFeature("background direction texture"))?;[c[0],c[1],c[2]]
+            }else{environment_lobe(texture,rotation,d,style.background_blurriness*style.background_blurriness*2.0)?}
+        };
+        rgb.extend(c.map(|v|encode(v*style.background_intensity)));
+    }}Ok(rgb)
 }
 fn checked_pixels(width: u32, height: u32) -> Result<usize, StudioError> {
     if width > 4096 || height > 4096 {
@@ -1046,7 +1137,7 @@ fn rasterize(
     let mut image = StudioImage {
         width,
         height,
-        rgb: style.background.repeat(pixels),
+        rgb:background_pixels(style,width,height,pixels,|_,_|Ok(camera*(-1.0)))?,
     };
     if triangles.is_empty() && extras.linear.is_empty() {
         return Ok(image);
@@ -1093,7 +1184,7 @@ fn rasterize(
                 let d = (1.0 - dx * dx - dy * dy).max(0.0);
                 let shade = (235.0 - 40.0 * d * d + 0.5) as u8;
                 let i = (y as usize * width as usize + x as usize) * 3;
-                for (dst,base) in image.rgb[i..i+3].iter_mut().zip(style.background){*dst=((u16::from(base)*u16::from(shade)+117)/235)as u8;}
+                for dst in image.rgb[i..i+3].iter_mut(){*dst=((u16::from(*dst)*u16::from(shade)+117)/235)as u8;}
             }
         }
     }
@@ -1476,7 +1567,7 @@ pub fn render_camera(scene:&Scene,camera:&crate::CameraNode,width:u32,height:u32
     let reverse=camera.camera().reversed_depth;
     let key=(back*0.8+up*0.6-right*0.35).normalized();
     let fill=(back*0.5+up*0.15+right*0.85).normalized();
-    let mut image=StudioImage{width,height,rgb:style.background.repeat(pixels)};
+    let mut image=StudioImage{width,height,rgb:background_pixels(style,width,height,pixels,|x,y|Ok(camera.ray_from_ndc(crate::Vector2::new(x,y)).map_err(|_|StudioError::InvalidScene)?.direction))?};
     let shadow=shadow_bvh(&triangles,&lights,style.ambient_occlusion)?;
     let shadow_context=shadow.as_ref().map(ShadowContext::new);
     let shadow=shadow_context.as_ref();

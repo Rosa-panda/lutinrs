@@ -385,6 +385,7 @@ pub struct Scene {
     pub ambient_occlusion:Option<AmbientOcclusion>,
     pub children: Vec<Node>,
     pub background:Option<Color>,
+    pub background_texture:Option<std::sync::Arc<crate::Texture>>,
     pub fog:Option<crate::FogMode>,
     pub environment:Option<std::sync::Arc<crate::Texture>>,
     pub override_material:Option<MeshStandardMaterial>,
@@ -394,7 +395,7 @@ pub struct Scene {
     pub background_rotation:Euler,
     pub environment_rotation:Euler,
 }
-impl Default for Scene{fn default()->Self{Self{ambient_occlusion:None,children:Vec::new(),background:None,fog:None,environment:None,override_material:None,background_intensity:1.0,environment_intensity:1.0,background_blurriness:0.0,background_rotation:Euler::default(),environment_rotation:Euler::default()}}}
+impl Default for Scene{fn default()->Self{Self{ambient_occlusion:None,children:Vec::new(),background:None,background_texture:None,fog:None,environment:None,override_material:None,background_intensity:1.0,environment_intensity:1.0,background_blurriness:0.0,background_rotation:Euler::default(),environment_rotation:Euler::default()}}}
 impl Scene {
     pub fn new() -> Self {
         Self::default()

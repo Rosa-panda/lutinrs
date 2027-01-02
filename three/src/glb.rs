@@ -684,7 +684,7 @@ impl Writer {
 /// Maximum encoded buffer/document size is 256 MiB.
 pub fn export_glb(scene: &Scene) -> Result<Vec<u8>, ExportError> {
     if scene.ambient_occlusion.is_some(){return Err(ExportError::UnsupportedFeature("studio ambient occlusion"));}
-    if scene.environment.is_some()||scene.override_material.is_some(){return Err(ExportError::UnsupportedFeature("scene texture/override material"));}
+    if scene.environment.is_some()||scene.background_texture.is_some()||scene.override_material.is_some(){return Err(ExportError::UnsupportedFeature("scene texture/override material"));}
     if !scene.background_intensity.is_finite()||scene.background_intensity<0.0||!scene.environment_intensity.is_finite()||scene.environment_intensity<0.0||!scene.background_blurriness.is_finite()||!(0.0..=1.0).contains(&scene.background_blurriness)||!scene.background_rotation.is_finite()||!scene.environment_rotation.is_finite(){return Err(ExportError::InvalidTransform);}
     let mut w = Writer::default();
     let roots = scene
