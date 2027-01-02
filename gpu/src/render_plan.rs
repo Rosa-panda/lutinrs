@@ -455,8 +455,8 @@ pub(crate) enum PreparedTransferCommand<'a, B, T> {
 }
 
 // Metadata built only from owned bytes uploaded to an immutable index buffer.
-// Retained bytes handle the two partial blocks; each interior block needs one
-// min/max merge rather than a GPU readback or per-index scan.
+// Retained bytes handle the two partial blocks; an exact segment tree
+// combines complete blocks in logarithmic time without GPU index readback.
 const INDEX_BLOCK_BYTES: usize = 4096;
 #[derive(Clone, Copy)]
 struct IndexBounds { minimum: u32, maximum: u32, vertices: bool, sentinel: bool }
@@ -487,16 +487,37 @@ impl IndexBounds {
     }
 }
 
-pub(crate) struct ImmutableIndexData { bytes: Vec<u8>, format: IndexFormat, blocks: Vec<IndexBounds> }
+pub(crate) struct ImmutableIndexData { bytes: Vec<u8>, format: IndexFormat, tree_base: usize, tree: Vec<IndexBounds> }
 impl ImmutableIndexData {
     pub(crate) fn new(bytes: Vec<u8>, format: IndexFormat) -> Result<Self, GpuError> {
         if bytes.is_empty() || bytes.len() > 256 * 1024 * 1024 || !bytes.len().is_multiple_of(format.bytes() as usize) {
             return Err(invalid("invalid immutable index bytes"));
         }
-        let blocks = bytes.chunks(INDEX_BLOCK_BYTES).map(|chunk| IndexBounds::parse(chunk, format)).collect();
-        Ok(Self { bytes, format, blocks })
+        let tree_base = bytes.len().div_ceil(INDEX_BLOCK_BYTES).next_power_of_two();
+        let mut tree = vec![IndexBounds::empty(); tree_base * 2];
+        for (index, chunk) in bytes.chunks(INDEX_BLOCK_BYTES).enumerate() {
+            tree[tree_base + index] = IndexBounds::parse(chunk, format);
+        }
+        for index in (1..tree_base).rev() {
+            let mut combined = tree[index * 2];
+            combined.merge(tree[index * 2 + 1]);
+            tree[index] = combined;
+        }
+        Ok(Self { bytes, format, tree_base, tree })
     }
     pub(crate) fn count(&self) -> u32 { (self.bytes.len() / self.format.bytes() as usize) as u32 }
+    fn block_range(&self, first: usize, end: usize) -> IndexBounds {
+        let mut left = self.tree_base + first;
+        let mut right = self.tree_base + end;
+        let mut result = IndexBounds::empty();
+        while left < right {
+            if !left.is_multiple_of(2) { result.merge(self.tree[left]); left += 1; }
+            if !right.is_multiple_of(2) { right -= 1; result.merge(self.tree[right]); }
+            left /= 2;
+            right /= 2;
+        }
+        result
+    }
     pub(crate) fn maximum_vertex(&self, offset: u64, length: u64, format: IndexFormat, base: i32,
         restart: bool, reject_sentinel: bool) -> Result<u32, GpuError> {
         let offset = usize::try_from(offset).map_err(|_| GpuError::SizeOverflow)?;
@@ -510,11 +531,13 @@ impl ImmutableIndexData {
         let prefix_end = (offset.div_ceil(INDEX_BLOCK_BYTES) * INDEX_BLOCK_BYTES).min(end);
         result.merge(IndexBounds::parse(&self.bytes[offset..prefix_end], format));
         let mut cursor = prefix_end;
-        while cursor < end {
-            let block_end = (cursor + INDEX_BLOCK_BYTES).min(self.bytes.len());
-            if block_end > end { break; }
-            result.merge(self.blocks[cursor / INDEX_BLOCK_BYTES]);
-            cursor = block_end;
+        if prefix_end < end && prefix_end.is_multiple_of(INDEX_BLOCK_BYTES) {
+            let first = prefix_end / INDEX_BLOCK_BYTES;
+            let block_end = if end == self.bytes.len() { end.div_ceil(INDEX_BLOCK_BYTES) } else { end / INDEX_BLOCK_BYTES };
+            if block_end > first {
+                result.merge(self.block_range(first, block_end));
+                cursor = (block_end * INDEX_BLOCK_BYTES).min(end);
+            }
         }
         result.merge(IndexBounds::parse(&self.bytes[cursor..end], format));
         if result.sentinel && !restart {
@@ -532,3 +555,32 @@ impl ImmutableIndexData {
     }
 }
 
+
+#[cfg(test)]
+mod immutable_bounds_tests {
+    use super::*;
+    #[test]
+    fn tree_matches_exact_range_scan() {
+        for format in [IndexFormat::Uint16, IndexFormat::Uint32] {
+            let bytes: Vec<u8> = (0..18023u32).flat_map(|index| {
+                let value = if index % 89 == 0 { if format == IndexFormat::Uint16 { u16::MAX.into() } else { u32::MAX } } else { (index * 97) % 4242 };
+                match format { IndexFormat::Uint16 => (value as u16).to_ne_bytes().to_vec(), IndexFormat::Uint32 => value.to_ne_bytes().to_vec() }
+            }).collect();
+            let data = ImmutableIndexData::new(bytes.clone(), format).unwrap();
+            let word = format.bytes() as usize;
+            for (first, count) in [(0, 18023), (1, 1), (2, 777), (1023, 3), (1024, 1024), (2047, 5000), (4096, 12345), (18022, 1), (17000, 1023)] {
+                let start = first * word;
+                let length = count * word;
+                for base in [-13, 0, 17] {
+                    for (restart, reject) in [(false,false), (true,false), (false,true), (true,true)] {
+                        let scan = scan_index_chunk_mode(&bytes[start..start + length], format, base, restart, reject);
+                        let tree = data.maximum_vertex(start as u64, length as u64, format, base, restart, reject);
+                        // Both implementations reject invalid spans; diagnostics can
+                        // differ when a span contains multiple independent errors.
+                        assert_eq!(scan.ok(), tree.ok());
+                    }
+                }
+            }
+        }
+    }
+}
