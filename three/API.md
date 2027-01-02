@@ -837,3 +837,5 @@ VoxModel::build_mesh_geometry/build_mesh and VoxDocument::build_mesh — [src/vo
 GLTFExporter::parse_scenes and parse_scenes_with_container_options reuse single-scene preflight on actual named scenes and write one combined GLB/JSON document, retaining original class options and explicit limits.
 
 `lutinrs_three::XYZLoader` — [src/xyz.rs](src/xyz.rs), bounded local XYZ/XYZRGB point cloud parse, native typed geometry or Points output. [All direct r188 asset addon inventory](R188_ASSET_DIRECT_INVENTORY.md) tracks actual native correspondence and specialist/gated gaps.
+
+TextureFit::apply_to_texture and TextureUtils::contain_texture/cover_texture/fill_texture apply actual repeat/offset to an existing native 2D UV descriptor; explicit matrix overrides and other fields are retained.

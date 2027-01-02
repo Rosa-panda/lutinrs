@@ -15,6 +15,38 @@ JS callbacks/identity, arbitrary plugins and GPU work are not inferred
 from matching names. No cloud compile/test was performed in these
 source-only stages.
 
+## Root barrel cross-check (Three.Core.js 458a9a84)
+
+The pinned root exports 17 names from src/loaders (16 direct files), 18
+names from src/textures (17 files including alias TextureSource/Source),
+four relevant src/extras utility names, and five RenderTarget names.
+The native root contains all 18 texture names and all four utility names;
+this is name presence, not full behavior or platform equivalence.
+
+- Loader names present (14): Loader, LoaderUtils, LoadingManager, Cache,
+  BufferGeometryLoader, MaterialLoader, ObjectLoader, FileLoader,
+  ImageLoader, ImageBitmapLoader, TextureLoader, DataTextureLoader,
+  CubeTextureLoader, CompressedTextureLoader. AnimationLoader is #184,
+  AudioLoader is outside this static asset slice; DefaultLoadingManager
+  intentionally has no process-global JS singleton counterpart (owned
+  LoadingManager with explicit caller scope).
+- Texture names present: Texture, TextureSource, Source, DataTexture,
+  DataArrayTexture, Data3DTexture, CompressedTexture, CompressedArrayTexture,
+  CompressedCubeTexture, CubeTexture, DepthTexture, CubeDepthTexture,
+  FramebufferTexture, VideoTexture, VideoFrameTexture, CanvasTexture,
+  HTMLTexture, ExternalTexture. Native dimensions use Source::get_size;
+  native image data is explicit SourceData, rather than replacing shared
+  JavaScript object properties. Host/device/video/renderer classes remain
+  partial descriptors, not equivalent acquisition/transfer implementations.
+- Utilities present: DataUtils, ImageUtils, ShapeUtils, TextureUtils.
+  Existing ShapeUtils area/is_clockwise/triangulate_shape are native
+  geometry helpers (geometry algorithm validation belongs to local).
+- RenderTarget/RenderTarget3D named entries exist and native
+  ArrayRenderTarget/CubeRenderTarget represent CPU descriptor families.
+  WebGLRenderTarget, WebGLArrayRenderTarget and WebGL3DRenderTarget are
+  not claimed as real WebGL implementations or same-named native classes;
+  GPU-backed target handling is #185.
+
 ## Core src/loaders (16 direct files, 3 nested node loaders)
 
 | Pinned upstream source / blob | Concrete upstream public interface | Actual Rust equivalent | Status / remaining |
@@ -67,7 +99,7 @@ source-only stages.
 | --- | --- | --- | --- |
 | `src/extras/DataUtils.js` c9dd0cff | toHalfFloat/fromHalfFloat | `DataUtils::{to_half_float,from_half_float,to_half_float_ieee}` | Actual native IEEE binary16 decode, saturating encoder and explicit IEEE encoder. Partial parity: native ties-to-even differs from source truncation; no redundant utility needed. |
 | `src/extras/ImageUtils.js` b59f6d2f | getDataURL/sRGBToLinear | `ImageUtils::{get_data_url,decode_data_url,srgb_to_linear,srgb8_to_linear,linear_to_srgb8}`, ImageDataUrlEncoding | Partial: actual local PNG/JPEG data URL from native U8 grayscale/RGB/RGBA, no canvas. Color conversion explicitly preserves alpha and returns linear f32 in native packed path rather than JS byte rounding/every-component behavior. |
-| `src/extras/TextureUtils.js` 592431dc | contain, cover, fill, getByteLength | TextureUtils::{contain,cover,fill,get_byte_length,get_byte_length_for_three_format,get_byte_length_for_three_constants}, TextureFit/TextureLayout/ThreeTextureFormat/ThreeTextureType | Partial; pure UV fit and checked named r188 byte layouts now include S3TC/ETC/EAC/ASTC/BPTC/RGTC/PVRTC; no JS mutation or backend support claim. |
+| `src/extras/TextureUtils.js` 592431dc | contain, cover, fill, getByteLength | TextureUtils::{contain,cover,fill,contain_texture,cover_texture,fill_texture,get_byte_length,get_byte_length_for_three_format,get_byte_length_for_three_constants}, TextureFit::apply_to_texture, TextureLayout/ThreeTextureFormat/ThreeTextureType | Partial; actual native 2D UV descriptor repeat/offset mutation, pure UV fit and checked r188 byte layouts; no browser mutation or backend support claim. |
 
 ## Reviewed ordinary static addons
 
@@ -189,3 +221,5 @@ silently stubbed. The complete [direct 53 loader + 8 exporter addon inventory](R
 - GLTFExporter class multi-scene options now connected: parse_scenes/parse_scenes_with_container_options use the exact same native visibility/TRS/maxTextureSize preflight as single-scene parse, selecting binary/JSON and caller BIN identifier. Preparation borrows unchanged scenes or owns at most one transformed/filtered scene at a time, preserving shared original texture Arc identities for the Writer. Texture size is checked rather than resampled, unsupported semantics retained. Standalone Object3D-array wrapping, JS identity/animation/plugin hooks remain unimplemented.
 
 - XYZLoader.js (de9097d3): native bounded XYZ/XYZRGB text point cloud, finite f32 coordinates and encoded 0..255 RGB to linear Color. Explicit reject mixed row layouts (source JS could create misaligned color array), malformed/empty/nonfinite/overlimit input. Expose PointsGeometry, typed no-index BufferGeometryData and native Points with vertex-color flag. No external source/render or active tests.
+
+- TextureUtils.js contain/cover/fill actual descriptor mutation: existing pure fit mathematics now can be applied by TextureFit::apply_to_texture and contain_texture/cover_texture/fill_texture on an actual native 2D UV Texture. Only authored repeat/offset are changed; auto UV evaluation uses them, explicit stored matrix and other metadata remain untouched. No allocation/sampling/renderer/environment or PMREM behavior.

@@ -120,6 +120,7 @@ mod three_json_records;
 mod targets;
 mod utils;
 mod texture_format_size;
+mod texture_fit_apply;
 mod image_data_url;
 
 pub use arena::{SceneArena,NodeId,ArenaError,ArenaWorldSnapshot,ArenaWorldTransform};
