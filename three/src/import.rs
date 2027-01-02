@@ -1065,6 +1065,122 @@ impl<'a> Reader<'a> {
 /// Sparse overlays and normalized UV/color are supported; quantized positions,
 /// nonopaque vertex alpha, external URIs, skins/animation and unsupported
 /// material modes/resources return explicit errors. Rotations use XYZ Euler.
+const MESHOPT:&str="EXT_meshopt_compression";
+fn meshopt_flags(doc:&Json)->Result<(bool,bool),ImportError>{
+    let required=array(doc,"extensionsRequired")?.iter().any(|v|v.string().ok()==Some(MESHOPT));
+    let used=array(doc,"extensionsUsed")?.iter().any(|v|v.string().ok()==Some(MESHOPT));
+    Ok((required||used,required))
+}
+fn meshopt_fallback(buffer:&Json,enabled:bool)->Result<bool,ImportError>{
+    let Some(ext)=buffer.get("extensions")else{return Ok(false);};
+    if !enabled{return Err(ImportError::UnsupportedFeature("buffer extensions".into()));}
+    let mut fallback=false;
+    for (key,e) in ext.object()?{
+        if key!=MESHOPT{return Err(ImportError::UnsupportedFeature(key.clone()));}
+        fallback=e.get("fallback").map_or(Ok(false),Json::boolean)?;
+    }
+    Ok(fallback)
+}
+/// Expand compressed local views into independent owned byte buffers. Parent
+/// offsets are retained modulo 4 so the ordinary accessor alignment checks
+/// do not accidentally admit an invalid original vertex/component layout.
+fn resolve_meshopt(
+    doc:&mut Json,raw:&[Option<&[u8]>],enabled:bool,required_compression:bool,
+)->Result<Vec<Vec<u8>>,ImportError>{
+    if !enabled{return Ok(Vec::new());}
+    let definitions=array(doc,"buffers")?;
+    if definitions.len()!=raw.len()||definitions.len()>4096{return Err(ImportError::InvalidReference);}
+    let mut lengths=Vec::with_capacity(raw.len());let mut fallback=Vec::with_capacity(raw.len());
+    let mut total=0usize;
+    for (i,b) in definitions.iter().enumerate(){
+        let n=required(b,"byteLength")?.uint()?;
+        lengths.push(n);fallback.push(meshopt_fallback(b,true)?);
+        if let Some(data)=raw[i]{
+            if data.len()!=n{return Err(ImportError::InvalidContainer);}
+            total=total.checked_add(n).filter(|&n|n<=MAX_BYTES).ok_or(ImportError::TooLarge)?;
+        }else if !required_compression&&!fallback[i]{return Err(ImportError::InvalidReference);}
+    }
+    let Json::Object(root)=doc else{return Err(ImportError::InvalidJson);};
+    let mut decoded=Vec::<Vec<u8>>::new();
+    if let Some(views)=root.get_mut("bufferViews"){
+        let Json::Array(views)=views else{return Err(ImportError::InvalidJson);};
+        if views.len()>100_000{return Err(ImportError::TooLarge);}
+        for view in views{
+            let parent_index=required(view,"buffer")?.uint()?;
+            let parent_offset=uint(view,"byteOffset",0)?;
+            let parent_length=required(view,"byteLength")?.uint()?;
+            if parent_offset.checked_add(parent_length).is_none_or(|end|lengths.get(parent_index).is_none_or(|&n|end>n)){
+                return Err(ImportError::InvalidReference);
+            }
+            let parent_stride=view.get("byteStride").map(Json::uint).transpose()?;
+            let Json::Object(view)=view else{return Err(ImportError::InvalidJson);};
+            let (compression,empty)=if let Some(ext)=view.get_mut("extensions"){
+                let Json::Object(ext)=ext else{return Err(ImportError::InvalidJson);};
+                let c=ext.remove(MESHOPT);(c,ext.is_empty())
+            }else{(None,false)};
+            let Some(c)=compression else{
+                if fallback[parent_index]||raw[parent_index].is_none(){return Err(ImportError::InvalidReference);}
+                continue;
+            };
+            let index=required(&c,"buffer")?.uint()?;
+            if fallback.get(index).copied()!=Some(false){return Err(ImportError::InvalidReference);}
+            let input=raw.get(index).copied().flatten().ok_or(ImportError::InvalidReference)?;
+            let offset=uint(&c,"byteOffset",0)?;let length=required(&c,"byteLength")?.uint()?;
+            let bytes=input.get(offset..offset.checked_add(length).ok_or(ImportError::TooLarge)?).ok_or(ImportError::InvalidReference)?;
+            let stride=required(&c,"byteStride")?.uint()?;let count=required(&c,"count")?.uint()?;
+            if stride.checked_mul(count)!=Some(parent_length)||parent_stride.is_some_and(|s|s!=stride){
+                return Err(ImportError::InvalidAttribute);
+            }
+            let mode=match required(&c,"mode")?.string()?{
+                "ATTRIBUTES"=>crate::MeshoptMode::Attributes,
+                "TRIANGLES"=>crate::MeshoptMode::Triangles,
+                "INDICES"=>crate::MeshoptMode::Indices,
+                _=>return Err(ImportError::UnsupportedFeature("meshopt compression mode".into())),
+            };
+            let filter=match c.get("filter").map_or(Ok("NONE"),Json::string)?{
+                "NONE"=>crate::MeshoptFilter::None,
+                "OCTAHEDRAL"=>crate::MeshoptFilter::Octahedral,
+                "QUATERNION"=>crate::MeshoptFilter::Quaternion,
+                "EXPONENTIAL"=>crate::MeshoptFilter::Exponential,
+                _=>return Err(ImportError::UnsupportedFeature("meshopt compression filter".into())),
+            };
+            let pad=parent_offset%4;
+            total=total.checked_add(parent_length).and_then(|n|n.checked_add(pad)).filter(|&n|n<=MAX_BYTES).ok_or(ImportError::TooLarge)?;
+            if decoded.len()+raw.len()>=4096{return Err(ImportError::TooLarge);}
+            let bytes=crate::decode_meshopt(bytes,count,stride,mode,filter).map_err(|e|match e{
+                crate::MeshoptError::TooLarge=>ImportError::TooLarge,
+                crate::MeshoptError::UnsupportedVersion(v)=>ImportError::UnsupportedFeature(format!("meshopt bitstream version {v}")),
+                _=>ImportError::InvalidAttribute,
+            })?;
+            let index=raw.len()+decoded.len();
+            let bytes=if pad==0{bytes}else{
+                let mut target=Vec::new();target.try_reserve_exact(pad+bytes.len()).map_err(|_|ImportError::TooLarge)?;
+                target.resize(pad,0);target.extend(bytes);target
+            };
+            decoded.push(bytes);
+            view.insert("buffer".into(),Json::Number(index as f64));
+            view.insert("byteOffset".into(),Json::Number(pad as f64));
+            if empty{view.remove("extensions");}
+        }
+    }
+    // These private buffers belong to the already-parsed document only.
+    // Original parent lengths remain valid for any ordinary fallback views.
+    if !decoded.is_empty(){
+        let Some(Json::Array(buffers))=root.get_mut("buffers")else{return Err(ImportError::InvalidJson);};
+        for bytes in &decoded{
+            let mut b=std::collections::BTreeMap::new();b.insert("byteLength".into(),Json::Number(bytes.len() as f64));
+            buffers.push(Json::Object(b));
+        }
+    }
+    for key in ["extensionsUsed","extensionsRequired"]{
+        if let Some(value)=root.get_mut(key){
+            let Json::Array(entries)=value else{return Err(ImportError::InvalidJson);};
+            if entries.iter().any(|e|e.string().is_err()){return Err(ImportError::InvalidJson);}
+            entries.retain(|e|e.string().ok()!=Some(MESHOPT));
+        }
+    }
+    Ok(decoded)
+}
 const MATERIAL_VARIANTS:&str="KHR_materials_variants";
 
 fn variant_names(doc:&Json)->Result<Vec<String>,ImportError>{
@@ -1218,14 +1334,28 @@ pub fn import_glb_with_r188_material_extensions(bytes:&[u8],images:&[Option<Gltf
 fn import_glb_variant_internal(bytes:&[u8],images:&[Option<GltfImageInput<'_>>],active:Option<usize>,r188_material_extensions:bool)->Result<Scene,ImportError>{
     let (mut doc,bin)=split_glb(bytes)?;
     resolve_material_variant(&mut doc,active)?;
-    let buffers=array(&doc,"buffers")?;
-    let buffers=if buffers.is_empty(){if !bin.is_empty(){return Err(ImportError::InvalidContainer);}Vec::new()}else{
-        if buffers.len()!=1{return Err(ImportError::Unsupported);}
-        require_absent(&buffers[0],&["uri","extensions"])?;
-        let length=required(&buffers[0],"byteLength")?.uint()?;
-        if length>bin.len()||bin.len()-length>3{return Err(ImportError::InvalidContainer);}
-        vec![&bin[..length]]
-    };
+    let (meshopt,required_compression)=meshopt_flags(&doc)?;
+    let definitions=array(&doc,"buffers")?;
+    if definitions.len()>4096||!meshopt&&definitions.len()>1{return Err(ImportError::Unsupported);}
+    let mut raw=Vec::with_capacity(definitions.len());
+    if definitions.is_empty()&&!bin.is_empty(){return Err(ImportError::InvalidContainer);}
+    for(i,b)in definitions.iter().enumerate(){
+        let fallback=meshopt_fallback(b,meshopt)?;
+        let length=required(b,"byteLength")?.uint()?;
+        if i==0{
+            require_absent(b,&["uri"])?;
+            if length>bin.len()||bin.len()-length>3{return Err(ImportError::InvalidContainer);}
+            raw.push(Some(&bin[..length]));
+        }else{
+            if let Some(uri)=b.get("uri"){
+                uri.string()?;
+                if !fallback{return Err(ImportError::UnsupportedFeature("external GLB buffer".into()));}
+            }else if !required_compression{return Err(ImportError::InvalidContainer);}
+            raw.push(None);
+        }
+    }
+    let decoded=resolve_meshopt(&mut doc,&raw,meshopt,required_compression)?;
+    let buffers=raw.iter().map(|v|v.unwrap_or(&[])).chain(decoded.iter().map(Vec::as_slice)).collect::<Vec<_>>();
     let definitions=array(&doc,"images")?;
     if definitions.len()>4096||(!images.is_empty()&&images.len()!=definitions.len()){return Err(ImportError::InvalidReference);}
     import_document(&doc,buffers,images,r188_material_extensions)
@@ -1252,22 +1382,27 @@ pub fn import_gltf_json_with_r188_material_extensions(bytes:&[u8],supplied:&[Opt
 fn import_gltf_json_variant_internal(bytes:&[u8],supplied:&[Option<&[u8]>],images:&[Option<GltfImageInput<'_>>],active:Option<usize>,r188_material_extensions:bool)->Result<Scene,ImportError>{
     if bytes.len()>MAX_BYTES{return Err(ImportError::TooLarge);}
     let mut doc=json::parse(bytes)?;resolve_material_variant(&mut doc,active)?;
+    let (meshopt,required_compression)=meshopt_flags(&doc)?;
     let definitions=array(&doc,"buffers")?;
     let image_defs=array(&doc,"images")?;
     if image_defs.len()>4096||!images.is_empty()&&images.len()!=image_defs.len(){return Err(ImportError::InvalidReference);}
     if definitions.len()>4096||(!supplied.is_empty()&&supplied.len()!=definitions.len()){return Err(ImportError::InvalidReference);}
     let mut owned=Vec::<Option<Vec<u8>>>::with_capacity(definitions.len());let mut total=0usize;
     for(i,b)in definitions.iter().enumerate(){
-        require_absent(b,&["extensions"])?;let n=required(b,"byteLength")?.uint()?;
+        let fallback=meshopt_fallback(b,meshopt)?;let n=required(b,"byteLength")?.uint()?;
         total=total.checked_add(n).filter(|&n|n<=MAX_BYTES).ok_or(ImportError::TooLarge)?;
         if let Some(data)=supplied.get(i).copied().flatten(){if data.len()!=n{return Err(ImportError::InvalidContainer);}owned.push(None);}
-        else{
-            let uri=required(b,"uri")?.string()?;
+        else if fallback&&b.get("uri").is_some(){required(b,"uri")?.string()?;owned.push(None);}
+        else if let Some(uri)=b.get("uri"){
+            let uri=uri.string()?;
             let prefix=if uri.starts_with("data:application/octet-stream;base64,"){"data:application/octet-stream;base64,"}else if uri.starts_with("data:application/gltf-buffer;base64,"){"data:application/gltf-buffer;base64,"}else{return Err(ImportError::UnsupportedFeature("buffer not provided; external URI resolution is not supported".into()));};
             let data=decode_embedded(uri,prefix)?;if data.len()!=n{return Err(ImportError::InvalidContainer);}owned.push(Some(data));
-        }
+        }else if required_compression{owned.push(None);}
+        else{return Err(ImportError::InvalidReference);}
     }
-    let buffers=owned.iter().enumerate().map(|(i,v)|v.as_deref().or_else(||supplied.get(i).copied().flatten()).ok_or(ImportError::InvalidReference)).collect::<Result<Vec<_>,_>>()?;
+    let raw=owned.iter().enumerate().map(|(i,v)|v.as_deref().or_else(||supplied.get(i).copied().flatten())).collect::<Vec<_>>();
+    let decoded=resolve_meshopt(&mut doc,&raw,meshopt,required_compression)?;
+    let buffers=raw.iter().map(|v|v.unwrap_or(&[])).chain(decoded.iter().map(Vec::as_slice)).collect::<Vec<_>>();
     import_document(&doc,buffers,images,r188_material_extensions)
 }
 fn decode_local_image(mime:&str,bytes:&[u8])->Result<crate::TextureImage,ImportError>{

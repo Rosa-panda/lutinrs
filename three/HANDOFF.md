@@ -177,3 +177,7 @@ All these are later source-only code stages. First run exact-head local formatti
 - Explicit r188-only material extension opt-in import/export for native diffuse roughness and bump factor/linear maps, optional variant selection and existing UV/resource paths. Old glTF default rejects these extensions, export opt-in only, retroreflectivity still unsupported, no Khronos ratification claim. Local round-trip/renderer verification pending.
 
 - Native scalar EXT_meshopt_compression raw decoder, a0 attribute lane/sentinel blocks, e1 triangle edge/vertex FIFO, d1 dual-baseline indices, octahedral/quaternion/exponential filters. Explicit header/stride/count/tail/undefined FIFO/size/LEB checks. No v1 vertex/KHR newer streams or encoder/SIMD claim; local upstream oracle comparison and glTF bufferView connection pending.
+
+- EXT_meshopt_compression connected to native GLB/local JSON reader: compressed local buffer ranges, parent fallback and missing required-extension placeholder validation, bounded aggregate output, ordinary accessor/typed material paths, original view offset mod4 preserved. No URI fetch; KHR newer codec/vertex v1/encoder still pending. Local reference-file/imported attribute comparison required.
+
+- Explicitly marked fallback buffers with a URI may remain unloaded when all references are compressed, per EXT contract; URI-free missing buffers still require declared required extension.
