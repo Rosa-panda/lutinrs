@@ -109,3 +109,5 @@ All these are later source-only code stages. First run exact-head local formatti
 - `modifiers.rs`: native conforming-on-matching-edges tessellation, explicit residual length report, nonindexed output. Local check shared seam coordinates, winding, length cap, material groups, typed color and UV interpolation; tangent/morph recompute required.
 
 - `EdgeSplitModifier`: sharp-edge fan split with union-find and area-weighted normal rebuild; compare indexed cube, folded/smooth strip, disconnected fans, material groups and normalized normal channels locally. Existing tangents/morphs require a separate policy.
+
+- `simplify.rs`: endpoint QEM SimplifyModifier with topology, seam, material and normal-flip guards; compare smooth sphere, open boundary, seam-heavy model, nonmanifold and tetrahedron cases, group-preservation/attribute loss, reported error and real LOD appearance locally. No meshopt/Hausdorff or arbitrary intersection guarantee.

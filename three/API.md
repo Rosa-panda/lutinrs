@@ -619,3 +619,6 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::TessellationResult` — [src/modifiers.rs](src/modifiers.rs#L9)
 
 - `lutinrs_three::EdgeSplitModifier` — [src/modifiers.rs](src/modifiers.rs#L122)
+
+- `lutinrs_three::SimplifyModifier` — [src/simplify.rs](src/simplify.rs#L35)
+- `lutinrs_three::SimplificationResult` — [src/simplify.rs](src/simplify.rs#L46)

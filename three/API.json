@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 489,
+  "count": 491,
   "examples": [
     {
       "name": "model",
@@ -4934,6 +4934,26 @@
       "category": "geometry",
       "source_path": "src/modifiers.rs",
       "source_line": 122,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "SimplifyModifier",
+      "rust_path": "lutinrs_three::SimplifyModifier",
+      "category": "geometry",
+      "source_path": "src/simplify.rs",
+      "source_line": 35,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "SimplificationResult",
+      "rust_path": "lutinrs_three::SimplificationResult",
+      "category": "geometry",
+      "source_path": "src/simplify.rs",
+      "source_line": 46,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"

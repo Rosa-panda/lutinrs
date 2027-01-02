@@ -71,6 +71,7 @@ mod spatial_shapes;
 mod noise;
 mod mikk_triangles;
 mod modifiers;
+mod simplify;
 mod color_addons;
 mod textures;
 mod texture_json;
@@ -180,3 +181,5 @@ pub use mikk_triangles::MikkTriangleTangentSpace;
 pub use geometry_utils::{compute_tangent_space_for_uv,compute_mikk_triangle_tangents,compute_material_mikk_triangle_tangents};
 
 pub use modifiers::{TessellateModifier,TessellationResult,EdgeSplitModifier};
+
+pub use simplify::{SimplifyModifier,SimplificationResult};
