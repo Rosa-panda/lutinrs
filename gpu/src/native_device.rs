@@ -569,6 +569,9 @@ pub struct NativeDepthResolveTarget<'a>{pub source:&'a NativeTexture,pub destina
 /// Component-wise native color mip reduction in shader-visible color space.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum ColorMipReduction{Minimum,Maximum,Average,NormalMapRgb,NormalMapRg}
+/// Explicit component-wise reduction in shader-visible color space.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum ColorSampleReduction{SampleZero,Minimum,Maximum,Average}
 /// Small separable 1D kernel for native image filtering (e.g. blur/sharpen).
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum FilterAxis{Horizontal,Vertical}
@@ -2781,6 +2784,46 @@ impl NativeDevice {
             self.draw_graph(&pipeline,texture,mip,DrawRequest{bindings:&bindings,..Self::depth_reduction_request()},[0.;4])?;
         }
         Ok(())
+    }
+
+    /// Native same-coordinate shader resolve of an initialized color MSAA
+    /// attachment into a single-sample color texture. Explicitly choose sample
+    /// zero, component min/max or the arithmetic average. Unlike attachment
+    /// resolve, the source must also have sampled usage.
+    pub fn resolve_color_texture_programmable(&self,source:&NativeTexture,destination:&NativeTexture,destination_mip:u32,mode:ColorSampleReduction)->Result<(),GpuError>{
+        use crate::api::{ColorTargetState,CullMode,FrontFace,PrimitiveTopology,TextureAspect,TextureViewDescriptor};
+        use crate::shader::{Float4,Graph};
+        self.require_backend(source.backend)?;self.require_backend(destination.backend)?;
+        let src=source.descriptor;let dst=destination.descriptor;let extent=src.extent();
+        if src.format().is_depth()||!matches!(src.samples(),2|4|8)||dst.samples()!=1||src.format()!=dst.format()
+            ||!src.usage().contains(TextureUsage::SAMPLED|TextureUsage::RENDER_ATTACHMENT)
+            ||!dst.usage().contains(TextureUsage::RENDER_ATTACHMENT)
+            ||destination_mip>=dst.mip_levels()||extent!=dst.extent().mip(destination_mip)?
+            ||extent.width()>4096||extent.height()>4096{
+            return Err(GpuError::InvalidDescriptor("programmable color resolve requires equal-extent sampled MS color source and single sample attachment destination"));
+        }
+        let vertex=Self::depth_reduction_vertex()?;
+        let mut graph=Graph::new()?;
+        let input=graph.multisample_color_texture2d(0,src.samples() as u8)?;
+        let pos=graph.fragment_position()?;
+        let x=graph.extract(pos,0)?;let y=graph.extract(pos,1)?;
+        let coordinates=[graph.floor(x)?,graph.floor(y)?];let extent=[extent.width(),extent.height()];
+        let mut value=graph.fetch_color_ms2d_dynamic(input,coordinates,extent,0)?;
+        if mode!=ColorSampleReduction::SampleZero{
+            for sample in 1..src.samples() as u8{
+                let next=graph.fetch_color_ms2d_dynamic(input,coordinates,extent,sample)?;
+                value=match mode{ColorSampleReduction::Minimum=>graph.min(value,next)?,ColorSampleReduction::Maximum=>graph.max(value,next)?,ColorSampleReduction::Average=>graph.add(value,next)?,ColorSampleReduction::SampleZero=>value};
+            }
+            if mode==ColorSampleReduction::Average{
+                let reciprocal=graph.constant::<Float4>(&[1.0/src.samples() as f32;4])?;
+                value=graph.mul(value,reciprocal)?;
+            }
+        }
+        let fragment=graph.fragment(value)?;
+        let pipeline=self.create_graph_pipeline(crate::render_plan::GraphRenderDescriptor{vertex:&vertex,fragment:&fragment,vertex_buffers:&[],color:ColorTargetState{format:src.format(),blend:None,write_mask:15},second_color:None,additional_colors:&[],blend_constant:[0.;4],alpha_to_coverage:false,depth:None,depth_bias:None,stencil:None,samples:1,preserve_color:false,preserve_depth:false,topology:PrimitiveTopology::TriangleList,front_face:FrontFace::CounterClockwise,cull:CullMode::None})?;
+        let view=self.create_texture_view(source,TextureViewDescriptor{base_mip:0,mip_count:1,aspect:TextureAspect::Color})?;
+        let bindings=[GraphBinding{binding:0,resource:GraphBindingResource::Texture(&view)}];
+        self.draw_graph(&pipeline,destination,destination_mip,DrawRequest{bindings:&bindings,..Self::depth_reduction_request()},[0.;4])
     }
 
     /// Native color reduction directly within selected array layers/cube faces.
