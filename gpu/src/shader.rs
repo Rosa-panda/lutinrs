@@ -301,6 +301,7 @@ pub struct ComputeMapShader {
     metal: String,
     workgroup_size: u32,
     source_count: u8,
+    element_kind:ValueKind,
 }
 
 impl ComputeMapShader {
@@ -308,6 +309,9 @@ impl ComputeMapShader {
     pub fn metal(&self) -> &str { &self.metal }
     pub const fn workgroup_size(&self) -> u32 { self.workgroup_size }
     pub const fn source_count(&self) -> u8 { self.source_count }
+    pub const fn element_kind(&self)->ValueKind{self.element_kind}
+    /// Native float-array stride; Vec3 is aligned to 16 bytes (padding unspecified).
+    pub const fn element_stride(&self)->u64{match self.element_kind{ValueKind::Scalar=>4,ValueKind::Vec2=>8,ValueKind::Vec3|ValueKind::Vec4=>16}}
     pub fn into_sources(self) -> (Vec<u32>, String) { (self.spirv, self.metal) }
     pub fn dispatch_groups(&self, elements: u32) -> Result<[u32; 3], GpuError> {
         if elements == 0 || !(1..=128).contains(&self.workgroup_size) {
@@ -330,12 +334,12 @@ impl ComputeMapShader {
         if self.source_count != 2 { return Err(GpuError::InvalidDescriptor("zip dispatch requires two-source shader")); }
         self.validate_map_buffer_ranges(elements, sources[0], destination, count)?;
         if !sources[1].usage().contains(crate::BufferUsage::STORAGE) { return Err(GpuError::InvalidDescriptor("second compute source requires storage usage")); }
-        sources[1].validate_range(0, u64::from(elements) * 16)
+        sources[1].validate_range(0, u64::from(elements) * self.element_stride())
     }
 
     fn validate_map_buffer_ranges(&self, elements: u32, source: crate::BufferDescriptor, destination: crate::BufferDescriptor, count: crate::BufferDescriptor) -> Result<(), GpuError> {
         self.dispatch_groups(elements)?;
-        let bytes = u64::from(elements).checked_mul(16).ok_or(GpuError::SizeOverflow)?;
+        let bytes = u64::from(elements).checked_mul(self.element_stride()).ok_or(GpuError::SizeOverflow)?;
         if !source.usage().contains(crate::BufferUsage::STORAGE)
             || !destination.usage().contains(crate::BufferUsage::STORAGE)
             || !count.usage().contains(crate::BufferUsage::UNIFORM) {
@@ -1810,26 +1814,31 @@ impl Graph {
         self.compute_element_map(output, workgroup_size, 2)
     }
 
-    fn compute_element_map(&self, output: Expr<Float4>, workgroup_size: u32, source_count: u8) -> Result<ComputeMapShader, GpuError> {
+    /// Compact native scalar/vector stream transform, preserving element type.
+    /// Supports Float, Float2 and padded Float3 in addition to Float4.
+    pub fn compute_typed_map<T:Value>(&self,output:Expr<T>,workgroup_size:u32)->Result<ComputeMapShader,GpuError>{self.compute_element_map(output,workgroup_size,1)}
+    pub fn compute_typed_zip_map<T:Value>(&self,output:Expr<T>,workgroup_size:u32)->Result<ComputeMapShader,GpuError>{self.compute_element_map(output,workgroup_size,2)}
+    fn compute_element_map<T:Value>(&self, output: Expr<T>, workgroup_size: u32, source_count: u8) -> Result<ComputeMapShader, GpuError> {
         self.validate_fragment_inputs()?;
         let output = self.get(output)?;
         if !(1..=128).contains(&workgroup_size)
-            || self.inputs[..usize::from(source_count)].iter().any(|input| input.is_none_or(|index| self.nodes[index].kind != ValueKind::Vec4))
+            || self.inputs[..usize::from(source_count)].iter().any(|input| input.is_none_or(|index| self.nodes[index].kind != T::KIND))
             || self.inputs[usize::from(source_count)..].iter().any(Option::is_some)
             || self.input_interpolation.iter().any(|mode| *mode != Interpolation::Perspective)
             || self.uses_fragment_builtins() || self.bindings.iter().any(Option::is_some) {
-            return Err(GpuError::InvalidDescriptor("compute map requires specified vec4 inputs, no extra resource bindings and workgroup 1..128"));
+            return Err(GpuError::InvalidDescriptor("compute map requires matching typed inputs, no extra resource bindings and workgroup 1..128"));
         }
         if self.nodes.iter().any(|node| matches!(node.op, Op::Derivative(..))) {
             return Err(GpuError::InvalidDescriptor("screen-space derivatives require fragment stage"));
         }
         let mut metal = String::from("#include <metal_stdlib>\nusing namespace metal;\n");
-        metal.push_str("kernel void gpu_compute(device const float4* source [[buffer(0)]], device float4* destination [[buffer(1)]], constant uint& count [[buffer(2)]], ");
-        if source_count == 2 { metal.push_str("device const float4* second [[buffer(3)]], "); }
+        let element=T::KIND.msl();
+        let _=write!(metal,"kernel void gpu_compute(device const {element}* source [[buffer(0)]], device {element}* destination [[buffer(1)]], constant uint& count [[buffer(2)]], ");
+        if source_count==2 {let _=write!(metal,"device const {element}* second [[buffer(3)]], ");}
         metal.push_str("uint gid [[thread_position_in_grid]]) {\n  if (gid >= count) return;\n");
         self.emit_metal_nodes(&mut metal, true, false);
         let _ = writeln!(metal, "  destination[gid] = n{output};\n}}");
-        Ok(ComputeMapShader { spirv: self.emit_compute_spirv(output, workgroup_size, source_count == 2)?, metal, workgroup_size, source_count })
+        Ok(ComputeMapShader { spirv: self.emit_compute_spirv(output,workgroup_size,source_count==2,T::KIND)?,metal,workgroup_size,source_count,element_kind:T::KIND })
     }
 
     fn emit_compute_nodes(&self, globals: &mut Vec<u32>, body: &mut Vec<u32>, alloc: &mut impl FnMut() -> u32, context: ComputeNodeContext) -> Result<(), GpuError> {
@@ -2120,14 +2129,14 @@ impl Graph {
         Ok(words)
     }
 
-    fn emit_compute_spirv(&self, output: usize, workgroup_size: u32, zip: bool) -> Result<Vec<u32>, GpuError> {
+    fn emit_compute_spirv(&self, output: usize, workgroup_size: u32, zip: bool,element_kind:ValueKind) -> Result<Vec<u32>, GpuError> {
         // Fixed IDs for buffer/uniform types and the guarded invocation flow.
         const UINT: u32 = 7;
         const BOOL: u32 = 9;
         const GID: u32 = 11;
         const SRC: u32 = 15;
         const DST: u32 = 16;
-        const VEC4_PTR: u32 = 17;
+        const ELEMENT_PTR: u32 = 17;
         const COUNT: u32 = 20;
         const UINT_PTR: u32 = 21;
         const ZERO: u32 = 22;
@@ -2158,7 +2167,8 @@ impl Graph {
         let second = if zip { Some((alloc(), alloc(), alloc(), alloc(), alloc())) } else { None };
 
         inst(&mut annotations, 71, &[GID, 11, 28]); // BuiltIn GlobalInvocationId
-        inst(&mut annotations, 71, &[12, 6, 16]); // vec4 ArrayStride
+        let stride=match element_kind{ValueKind::Scalar=>4,ValueKind::Vec2=>8,ValueKind::Vec3|ValueKind::Vec4=>16};
+        inst(&mut annotations,71,&[12,6,stride]); // native std430 array stride
         inst(&mut annotations, 71, &[13, 3]); // BufferBlock (SPIR-V 1.0)
         inst(&mut annotations, 72, &[13, 0, 35, 0]); // Offset
         inst(&mut annotations, 71, &[18, 2]); // count Block
@@ -2182,13 +2192,13 @@ impl Graph {
         let bool_types = selection_types(&self.nodes, &mut globals, BOOL, &mut alloc);
         inst(&mut globals, 32, &[10, 1, 8]);
         inst(&mut globals, 59, &[10, GID, 1]);
-        inst(&mut globals, 29, &[12, 4]); // runtime vec4 array
+        inst(&mut globals,29,&[12,element_kind.spirv_type()]); // typed runtime array
         inst(&mut globals, 30, &[13, 12]);
         inst(&mut globals, 32, &[14, 2, 13]); // Uniform + BufferBlock storage buffer
         inst(&mut globals, 59, &[14, SRC, 2]);
         inst(&mut globals, 59, &[14, DST, 2]);
         if let Some((variable, _, _, _, _)) = second { inst(&mut globals, 59, &[14, variable, 2]); }
-        inst(&mut globals, 32, &[VEC4_PTR, 2, 4]);
+        inst(&mut globals,32,&[ELEMENT_PTR,2,element_kind.spirv_type()]);
         inst(&mut globals, 30, &[18, UINT]);
         inst(&mut globals, 32, &[19, 2, 18]);
         inst(&mut globals, 59, &[19, COUNT, 2]);
@@ -2234,10 +2244,10 @@ impl Graph {
         inst(&mut words, 247, &[MERGE, 0]);
         inst(&mut words, 250, &[valid, THEN, MERGE]);
         inst(&mut words, 248, &[THEN]);
-        inst(&mut words, 65, &[VEC4_PTR, SOURCE_PTR, SRC, ZERO, INDEX]);
-        if let Some((variable, _, _, _, pointer)) = second { inst(&mut words, 65, &[VEC4_PTR, pointer, variable, ZERO, INDEX]); }
+        inst(&mut words, 65, &[ELEMENT_PTR, SOURCE_PTR, SRC, ZERO, INDEX]);
+        if let Some((variable, _, _, _, pointer)) = second { inst(&mut words, 65, &[ELEMENT_PTR, pointer, variable, ZERO, INDEX]); }
         words.extend(body);
-        inst(&mut words, 65, &[VEC4_PTR, DEST_PTR, DST, ZERO, INDEX]);
+        inst(&mut words, 65, &[ELEMENT_PTR, DEST_PTR, DST, ZERO, INDEX]);
         inst(&mut words, 62, &[DEST_PTR, id(output)]);
         inst(&mut words, 249, &[MERGE]);
         inst(&mut words, 248, &[MERGE]);

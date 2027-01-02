@@ -1959,7 +1959,7 @@ impl PersistentDevice {
             if !Rc::ptr_eq(&pipeline.context,&self.0) || pipeline.image_format.is_some() || pipeline.source_count!=1+u8::from(pass.second.is_some()) || pass.threads==0 || pass.groups[0]!=pass.elements.div_ceil(pass.threads) {
                 return Err(GpuError::InvalidDescriptor("buffer compute sequence pipeline or group mismatch"));
             }
-            let range=u64::from(pass.elements).checked_mul(16).ok_or(GpuError::SizeOverflow)?;
+            let range=u64::from(pass.elements).checked_mul(pass.stride).ok_or(GpuError::SizeOverflow)?;
             let size=usize::try_from(range).map_err(|_|GpuError::SizeOverflow)?;
             self.check(pass.source,0,size)?;
             if let Some(second)=pass.second { self.check(second,0,size)?; }

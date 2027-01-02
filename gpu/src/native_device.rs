@@ -154,7 +154,7 @@ pub struct NativeBufferComputePass<'a> {
 #[cfg(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows"))]
 pub(crate) struct PreparedBufferComputePass<'a,P,T> {
     pub pipeline:&'a Rc<P>,pub source:&'a Rc<T>,pub second:Option<&'a Rc<T>>,pub destination:&'a Rc<T>,pub count:&'a Rc<T>,
-    pub elements:u32,pub groups:[u32;3],pub threads:u32,
+    pub elements:u32,pub groups:[u32;3],pub threads:u32,pub stride:u64,
 }
 
 /// Reusable native same-coordinate typed RGBA storage-image pipeline.
@@ -995,7 +995,7 @@ impl NativeDevice {
         {
             let native:Vec<_>=passes.iter().zip(groups).map(|(pass,groups)|PreparedBufferComputePass {
                 pipeline:&pass.pipeline.metal,source:&pass.source.metal,second:pass.second.map(|buffer|&buffer.metal),
-                destination:&pass.destination.metal,count:&counts[&pass.elements].metal,elements:pass.elements,groups,threads:pass.pipeline.shader.workgroup_size(),
+                destination:&pass.destination.metal,count:&counts[&pass.elements].metal,elements:pass.elements,groups,threads:pass.pipeline.shader.workgroup_size(),stride:pass.pipeline.shader.element_stride(),
             }).collect();
             self.metal.dispatch_compute_passes(&native)
         }
@@ -1003,7 +1003,7 @@ impl NativeDevice {
         {
             let native:Vec<_>=passes.iter().zip(groups).map(|(pass,groups)|PreparedBufferComputePass {
                 pipeline:&pass.pipeline.vulkan,source:&pass.source.vulkan,second:pass.second.map(|buffer|&buffer.vulkan),
-                destination:&pass.destination.vulkan,count:&counts[&pass.elements].vulkan,elements:pass.elements,groups,threads:pass.pipeline.shader.workgroup_size(),
+                destination:&pass.destination.vulkan,count:&counts[&pass.elements].vulkan,elements:pass.elements,groups,threads:pass.pipeline.shader.workgroup_size(),stride:pass.pipeline.shader.element_stride(),
             }).collect();
             self.vulkan.dispatch_compute_passes(&native)
         }
