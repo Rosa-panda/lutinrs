@@ -6,6 +6,26 @@ use lutinrs_gpu::shader::{Float4, Graph};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let backend = if cfg!(any(target_os = "macos", target_os = "ios")) { Backend::Metal } else { Backend::Vulkan };
     let device = NativeDevice::open(backend)?;
+    if std::env::args().any(|arg| arg == "--hdr") {
+        let extent=Extent2d::new(9,7)?;
+        let format=TextureFormat::Rgba32Float;
+        let source=device.create_texture(TextureDescriptor::new(extent,format,1,1,TextureUsage::STORAGE|TextureUsage::COPY_DESTINATION)?)?;
+        let destination=device.create_texture(TextureDescriptor::new(extent,format,1,1,TextureUsage::STORAGE|TextureUsage::COPY_SOURCE)?)?;
+        let pixels:Vec<u8>=[4.0f32,-2.0,1.5,0.5].repeat(63).into_iter().flat_map(f32::to_ne_bytes).collect();
+        device.upload_texture(&source,0,&pixels)?;
+        let mut graph=Graph::new()?;
+        let input=graph.input::<Float4>(0)?;
+        let factor=graph.constant::<Float4>(&[2.0,2.0,2.0,2.0])?;
+        let result=graph.mul(input,factor)?;
+        let shader=graph.compute_image_map_with_format(result,format)?;
+        device.dispatch_image_compute(&shader,&source,&destination)?;
+        let mut output=vec![0;pixels.len()];
+        device.read_texture(&destination,0,&mut output)?;
+        let expected:Vec<_>=[8.0f32,-4.0,3.0,1.0].into_iter().flat_map(f32::to_ne_bytes).collect();
+        assert!(output.as_chunks::<16>().0.iter().all(|pixel| pixel.as_slice()==expected.as_slice()));
+        println!("{backend:?}: HDR 63 owned RGBA32Float texels, signed/unclamped normalized range");
+        return Ok(());
+    }
     // Not a multiple of 8 in either direction: the shader must guard edge threads.
     let extent = Extent2d::new(9, 7)?;
     let source = device.create_texture(TextureDescriptor::new(extent, TextureFormat::Rgba8Unorm,

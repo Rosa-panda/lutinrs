@@ -146,6 +146,8 @@ impl TextureFormat {
     pub const fn is_depth(self) -> bool {
         matches!(self, Self::Depth16Unorm | Self::Depth24Stencil8 | Self::Depth32Float | Self::Depth32FloatStencil8)
     }
+    /// Explicit portable typed RGBA storage image subset.
+    pub const fn supports_graph_storage(self) -> bool { matches!(self,Self::Rgba8Unorm|Self::Rgba16Float|Self::Rgba32Float) }
     pub const fn has_stencil(self) -> bool { matches!(self, Self::Depth24Stencil8 | Self::Depth32FloatStencil8) }
 }
 
@@ -179,8 +181,8 @@ impl TextureDescriptor {
         if usage.is_empty() {
             return Err(GpuError::InvalidDescriptor("texture usage must be nonempty"));
         }
-        if usage.contains(TextureUsage::STORAGE) && (format != TextureFormat::Rgba8Unorm || samples != 1 || mip_levels != 1) {
-            return Err(GpuError::InvalidDescriptor("storage textures initially require single-sample one-mip RGBA8Unorm"));
+        if usage.contains(TextureUsage::STORAGE) && (!format.supports_graph_storage() || samples != 1 || mip_levels != 1) {
+            return Err(GpuError::InvalidDescriptor("storage textures require single-sample one-mip RGBA8Unorm, RGBA16Float or RGBA32Float"));
         }
         if format.has_stencil() && (usage != TextureUsage::RENDER_ATTACHMENT || samples != 1 || mip_levels != 1) {
             return Err(GpuError::InvalidDescriptor("initial depth-stencil texture supports one-mip single-sample attachment usage only"));

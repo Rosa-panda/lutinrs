@@ -269,8 +269,9 @@ impl VertexShader {
 /// A bounded RGBA8 image map: one input color, one output color at the same coordinate.
 /// Native storage-image dispatch is separate from the source contract.
 #[derive(Clone, Debug)]
-pub struct ComputeImageMapShader { spirv: Vec<u32>, metal: String, source_count: u8 }
+pub struct ComputeImageMapShader { spirv: Vec<u32>, metal: String, source_count: u8, format:crate::TextureFormat }
 impl ComputeImageMapShader {
+    pub const fn format(&self) -> crate::TextureFormat { self.format }
     pub fn spirv(&self) -> &[u32] { &self.spirv }
     pub fn metal(&self) -> &str { &self.metal }
     pub const fn workgroup_size(&self) -> [u32; 3] { [8, 8, 1] }
@@ -1720,12 +1721,22 @@ impl Graph {
     /// Compile an ordinary color-image transformation. Each invocation reads and
     /// writes its own coordinate only; no resource indexing, extra bindings or
     /// externally supplied shader source.
-    pub fn compute_image_map(&self, output: Expr<Float4>) -> Result<ComputeImageMapShader, GpuError> { self.compute_image_map_inner(output, 1) }
+    pub fn compute_image_map(&self, output: Expr<Float4>) -> Result<ComputeImageMapShader, GpuError> { self.compute_image_map_inner(output, 1, crate::TextureFormat::Rgba8Unorm) }
 
     /// Combine two same-coordinate RGBA8 colors, for ordinary material compositing.
-    pub fn compute_image_zip_map(&self, output: Expr<Float4>) -> Result<ComputeImageMapShader, GpuError> { self.compute_image_map_inner(output, 2) }
+    pub fn compute_image_zip_map(&self, output: Expr<Float4>) -> Result<ComputeImageMapShader, GpuError> { self.compute_image_map_inner(output, 2, crate::TextureFormat::Rgba8Unorm) }
 
-    fn compute_image_map_inner(&self, output: Expr<Float4>, source_count: u8) -> Result<ComputeImageMapShader, GpuError> {
+    /// Bounded same-coordinate HDR and normalized RGBA image map.
+    pub fn compute_image_map_with_format(&self,output:Expr<Float4>,format:crate::TextureFormat) -> Result<ComputeImageMapShader,GpuError> { self.compute_image_map_inner(output,1,format) }
+    pub fn compute_image_zip_map_with_format(&self,output:Expr<Float4>,format:crate::TextureFormat) -> Result<ComputeImageMapShader,GpuError> { self.compute_image_map_inner(output,2,format) }
+
+    fn compute_image_map_inner(&self, output: Expr<Float4>, source_count: u8,format:crate::TextureFormat) -> Result<ComputeImageMapShader, GpuError> {
+        let (image_format,minimum,maximum,min_literal,max_literal)=match format {
+            crate::TextureFormat::Rgba8Unorm => (4,0.0,1.0,"0.0f","1.0f"),
+            crate::TextureFormat::Rgba16Float => (2,-65504.0,65504.0,"-65504.0f","65504.0f"),
+            crate::TextureFormat::Rgba32Float => (1,-f32::MAX,f32::MAX,"-3.402823466e38f","3.402823466e38f"),
+            _ => return Err(GpuError::InvalidDescriptor("unsupported typed RGBA storage image format")),
+        };
         self.validate_fragment_inputs()?;
         let output = self.get(output)?;
         if self.inputs[..usize::from(source_count)].iter().any(|input| input.is_none_or(|index| self.nodes[index].kind != ValueKind::Vec4))
@@ -1739,11 +1750,11 @@ impl Graph {
         metal.push_str("uint2 gid [[thread_position_in_grid]]) {\n  if (gid.x >= source.get_width() || gid.y >= source.get_height() || gid.x >= destination.get_width() || gid.y >= destination.get_height()) return;\n");
         if source_count == 2 { metal.push_str("  if (gid.x >= second.get_width() || gid.y >= second.get_height()) return;\n"); }
         self.emit_metal_nodes(&mut metal, false, true);
-        let _ = writeln!(metal, "  float4 finite = select(n{output}, float4(0.0f), isnan(n{output}));\n  destination.write(clamp(finite, float4(0.0f), float4(1.0f)), gid);\n}}");
-        Ok(ComputeImageMapShader { spirv: self.emit_compute_image_spirv(output, source_count == 2)?, metal, source_count })
+        let _ = writeln!(metal, "  float4 finite = select(n{output}, float4(0.0f), isnan(n{output}));\n  destination.write(clamp(finite, float4({min_literal}), float4({max_literal})), gid);\n}}");
+        Ok(ComputeImageMapShader { spirv: self.emit_compute_image_spirv(output, source_count == 2,image_format,minimum,maximum)?, metal, source_count,format })
     }
 
-    fn emit_compute_image_spirv(&self, output: usize, zip: bool) -> Result<Vec<u32>, GpuError> {
+    fn emit_compute_image_spirv(&self, output: usize, zip: bool,image_format:u32,minimum:f32,maximum:f32) -> Result<Vec<u32>, GpuError> {
         const UINT: u32 = 7; const BOOL: u32 = 9; const GID: u32 = 11; const UINT2: u32 = 12;
         const IMAGE: u32 = 13; const IMAGE_PTR: u32 = 14; const SRC: u32 = 15; const DST: u32 = 16;
         const SRC_IMAGE: u32 = 17; const DST_IMAGE: u32 = 18; const EXT: u32 = 19; const MAIN: u32 = 20;
@@ -1784,19 +1795,19 @@ impl Graph {
         if bool_types[3] == 0 { bool_types[3] = alloc(); inst(&mut globals, 23, &[bool_types[3], BOOL, 4]); }
         inst(&mut globals, 32, &[10, 1, 8]); inst(&mut globals, 59, &[10, GID, 1]);
         inst(&mut globals, 23, &[UINT2, UINT, 2]);
-        inst(&mut globals, 25, &[IMAGE, 1, 1, 0, 0, 0, 2, 4]); // 2D Rgba8 storage image
+        inst(&mut globals, 25, &[IMAGE, 1, 1, 0, 0, 0, 2, image_format]); // exact declared 2D storage image format
         inst(&mut globals, 32, &[IMAGE_PTR, 0, IMAGE]);
         inst(&mut globals, 59, &[IMAGE_PTR, SRC, 0]); inst(&mut globals, 59, &[IMAGE_PTR, DST, 0]);
         if let Some((variable, _, _, _, _, _, _)) = second { inst(&mut globals, 59, &[IMAGE_PTR, variable, 0]); }
         self.emit_compute_nodes(&mut globals, &mut body, &mut alloc, ComputeNodeContext { id_base: 35, ext: EXT, bool_types,
             inputs: [ComputeInput::Color(INPUT_COLOR), second.map_or(ComputeInput::Absent, |s| ComputeInput::Color(s.6))] })?;
-        let zero = alloc(); let one = alloc(); let zeros = alloc(); let ones = alloc();
-        inst(&mut globals, 43, &[1, zero, 0]); inst(&mut globals, 43, &[1, one, 1.0f32.to_bits()]);
-        inst(&mut globals, 44, &[4, zeros, zero, zero, zero, zero]); inst(&mut globals, 44, &[4, ones, one, one, one, one]);
+        let zero = alloc(); let lo = alloc(); let hi = alloc(); let zeros = alloc(); let lows=alloc(); let highs=alloc();
+        inst(&mut globals,43,&[1,zero,0]); inst(&mut globals,43,&[1,lo,minimum.to_bits()]); inst(&mut globals,43,&[1,hi,maximum.to_bits()]);
+        inst(&mut globals,44,&[4,zeros,zero,zero,zero,zero]); inst(&mut globals,44,&[4,lows,lo,lo,lo,lo]); inst(&mut globals,44,&[4,highs,hi,hi,hi,hi]);
         let nan = alloc(); let finite = alloc(); let clamped = alloc();
         inst(&mut body, 156, &[bool_types[3], nan, id(output)]); // OpIsNan
         inst(&mut body, 169, &[4, finite, nan, zeros, id(output)]);
-        inst(&mut body, 12, &[4, clamped, EXT, 43, finite, zeros, ones]); // clamp normalized output
+        inst(&mut body, 12, &[4, clamped, EXT, 43, finite, lows, highs]); // clamp to representable color range
         let mut words = vec![0x0723_0203, 0x0001_0000, 0, next, 0];
         inst(&mut words, 17, &[1]); inst(&mut words, 17, &[50]); // Shader + ImageQuery
         let mut import = vec![EXT]; import.extend(string_words("GLSL.std.450")); inst(&mut words, 11, &import);

@@ -1574,7 +1574,7 @@ pub(crate) struct PersistentComputePipeline {
     layout: Rc<PersistentResource>,
     set_layout: Rc<PersistentResource>,
     source_count: u8,
-    image: bool,
+    image_format: Option<crate::TextureFormat>,
     context: Rc<Context>,
 }
 #[derive(Clone)]
@@ -1626,16 +1626,16 @@ impl PersistentDevice {
     pub(crate) fn create_compute_pipeline(&self, description: &crate::shader::ComputeMapShader) -> Result<Rc<PersistentComputePipeline>, GpuError> {
         let source_count = description.source_count();
         let types = if source_count == 2 { &[7, 7, 6, 7][..] } else { &[7, 7, 6][..] };
-        self.create_compute_pipeline_source(description.spirv(), source_count, types, false)
+        self.create_compute_pipeline_source(description.spirv(), source_count, types, None)
     }
 
     pub(crate) fn create_image_compute_pipeline(&self, description: &crate::shader::ComputeImageMapShader) -> Result<Rc<PersistentComputePipeline>, GpuError> {
         let source_count = description.source_count();
         let types = if source_count == 2 { &[3, 3, 3][..] } else { &[3, 3][..] };
-        self.create_compute_pipeline_source(description.spirv(), source_count, types, true)
+        self.create_compute_pipeline_source(description.spirv(), source_count, types, Some(description.format()))
     }
 
-    fn create_compute_pipeline_source(&self, words: &[u32], source_count: u8, types: &[i32], image: bool) -> Result<Rc<PersistentComputePipeline>, GpuError> {
+    fn create_compute_pipeline_source(&self, words: &[u32], source_count: u8, types: &[i32], image_format: Option<crate::TextureFormat>) -> Result<Rc<PersistentComputePipeline>, GpuError> {
         self.0.active()?;
         if self.0.queue_flags & 2 == 0 { return Err(GpuError::InvalidDescriptor("Vulkan graphics queue does not support compute")); }
         let library = &self.0.library;
@@ -1673,7 +1673,7 @@ impl PersistentDevice {
             return Err(GpuError::NativeError(code));
         }
         let pipeline = self.own_raw(OwnedResource::new(pipeline, destroy_pipeline, device, "vkCreateComputePipelines")?.into_raw());
-        Ok(Rc::new(PersistentComputePipeline { buffer_descriptor_cache: RefCell::new(std::collections::VecDeque::new()), image_descriptor_cache: RefCell::new(std::collections::VecDeque::new()), pipeline, layout, set_layout, source_count, image, context: Rc::clone(&self.0) }))
+        Ok(Rc::new(PersistentComputePipeline { buffer_descriptor_cache: RefCell::new(std::collections::VecDeque::new()), image_descriptor_cache: RefCell::new(std::collections::VecDeque::new()), pipeline, layout, set_layout, source_count, image_format, context: Rc::clone(&self.0) }))
     }
 
     fn compute_descriptors(&self, pipeline: &PersistentComputePipeline, source: Resource, second: Option<Resource>, destination: Resource,
@@ -1759,10 +1759,10 @@ impl PersistentDevice {
     /// (which would form a cycle) and is retired before that native image.
     fn cached_storage_view(&self, texture: &Rc<PersistentTexture>) -> Result<Rc<PersistentResource>, GpuError> {
         self.texture_owner(texture)?;
-        if texture.descriptor.format() != crate::TextureFormat::Rgba8Unorm
+        if !texture.descriptor.format().supports_graph_storage()
             || texture.descriptor.samples() != 1 || texture.descriptor.mip_levels() != 1
             || !texture.descriptor.usage().contains(crate::TextureUsage::STORAGE) {
-            return Err(GpuError::InvalidDescriptor("storage compute requires owned single-mip RGBA8 storage texture"));
+            return Err(GpuError::InvalidDescriptor("storage compute requires owned single-mip graph storage texture"));
         }
         if let Some(view) = texture.storage_view.borrow().as_ref() { return Ok(Rc::clone(view)); }
         let mut view = self.create_view(texture, texture.descriptor, TextureViewDescriptor { base_mip: 0, mip_count: 1, aspect: TextureAspect::Color })?;
@@ -1795,15 +1795,15 @@ impl PersistentDevice {
         second: Option<&Rc<PersistentTexture>>, destination: &Rc<PersistentTexture>, groups: [u32; 3]) -> Result<(), GpuError> {
         self.texture_owner(source)?; self.texture_owner(destination)?;
         if let Some(second) = second { self.texture_owner(second)?; }
-        if !Rc::ptr_eq(&pipeline.context, &self.0) || !pipeline.image || pipeline.source_count != 1 + u8::from(second.is_some()) || Rc::ptr_eq(source, destination)
-            || source.layouts.get()[0] == UNDEFINED || second.is_some_and(|second| Rc::ptr_eq(second, source) || Rc::ptr_eq(second, destination) || second.layouts.get()[0] == UNDEFINED) {
+        if !Rc::ptr_eq(&pipeline.context, &self.0) || pipeline.image_format != Some(source.descriptor.format()) || pipeline.source_count != 1 + u8::from(second.is_some()) || Rc::ptr_eq(source, destination)
+            || source.descriptor.format() != destination.descriptor.format() || second.is_some_and(|texture| texture.descriptor.format() != source.descriptor.format()) || source.layouts.get()[0] == UNDEFINED || second.is_some_and(|second| Rc::ptr_eq(second, source) || Rc::ptr_eq(second, destination) || second.layouts.get()[0] == UNDEFINED) {
             return Err(GpuError::InvalidDescriptor("image compute pipeline/owner/initialized distinct source required"));
         }
         let library = &self.0.library;
         let get_format = direct_command!(library, c"vkGetPhysicalDeviceFormatProperties", "vkGetPhysicalDeviceFormatProperties", GetFormatProperties);
         let mut properties = FormatProperties::default();
-        // SAFETY: owned physical device and fixed RGBA8 format.
-        unsafe { get_format(self.0.physical, offscreen::native_format(crate::TextureFormat::Rgba8Unorm), &mut properties) };
+        // SAFETY: owned physical device and exact admitted shader format.
+        unsafe { get_format(self.0.physical, offscreen::native_format(source.descriptor.format()), &mut properties) };
         if properties.optimal & 2 == 0 { return Err(GpuError::NotImplemented(crate::Backend::Vulkan)); }
         let source_view = self.cached_storage_view(source)?;
         let destination_view = self.cached_storage_view(destination)?;
@@ -1850,7 +1850,7 @@ impl PersistentDevice {
     pub(crate) fn dispatch_compute(&self, pipeline: &Rc<PersistentComputePipeline>,
         source: &Rc<PersistentBuffer>, second: Option<&Rc<PersistentBuffer>>, destination: &Rc<PersistentBuffer>, count: &Rc<PersistentBuffer>, dispatch: (u32, [u32; 3])) -> Result<(), GpuError> {
         self.0.active()?;
-        if !Rc::ptr_eq(&pipeline.context, &self.0) || pipeline.image || pipeline.source_count != 1 + u8::from(second.is_some()) {
+        if !Rc::ptr_eq(&pipeline.context, &self.0) || pipeline.image_format.is_some() || pipeline.source_count != 1 + u8::from(second.is_some()) {
             return Err(GpuError::InvalidDescriptor("compute pipeline device or input count mismatch"));
         }
         let (elements, groups) = dispatch;

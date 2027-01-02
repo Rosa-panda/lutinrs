@@ -731,7 +731,7 @@ impl NativeDevice {
     }
 
     /// Transform every pixel through the bounded typed storage-image shader.
-    /// Both textures must be distinct, owned RGBA8 single-mip storage resources.
+    /// All textures must be distinct owned single-mip storage resources of the shader's exact format.
     pub fn dispatch_image_compute_pipeline(&self, pipeline: &NativeImageComputePipeline, source: &NativeTexture, destination: &NativeTexture) -> Result<(), GpuError> {
         self.dispatch_image_compute_inner(pipeline, source, None, destination)
     }
@@ -754,13 +754,13 @@ impl NativeDevice {
         for texture in [source, destination].into_iter().chain(second) {
             self.require_backend(texture.backend)?;
             let descriptor = texture.descriptor;
-            if descriptor.format() != crate::TextureFormat::Rgba8Unorm || descriptor.samples() != 1 || descriptor.mip_levels() != 1 || !descriptor.usage().contains(TextureUsage::STORAGE) {
-                return Err(GpuError::InvalidDescriptor("image map requires RGBA8Unorm single-mip storage textures"));
+            if descriptor.format() != pipeline.shader.format() || descriptor.samples() != 1 || descriptor.mip_levels() != 1 || !descriptor.usage().contains(TextureUsage::STORAGE) {
+                return Err(GpuError::InvalidDescriptor("image map requires single-mip storage textures of exact shader format"));
             }
         }
         let groups = pipeline.shader.dispatch_groups(source.descriptor.extent())?;
         #[cfg(any(target_os = "macos", target_os = "ios"))]
-        { self.metal.dispatch_image_compute(&pipeline.metal, &source.metal, second.map(|texture| &texture.metal), &destination.metal, groups) }
+        { self.metal.dispatch_image_compute(&pipeline.metal, &source.metal, second.map(|texture| &texture.metal), &destination.metal, pipeline.shader.format(), groups) }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
         { self.vulkan.dispatch_image_compute(&pipeline.vulkan, &source.vulkan, second.map(|texture| &texture.vulkan), &destination.vulkan, groups) }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
