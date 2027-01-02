@@ -1434,6 +1434,7 @@ fn surface_lighting(
     ao:Option<crate::AmbientOcclusion>,
     environment:Option<(&crate::Texture,crate::Quaternion)>,
     display:StudioDisplaySettings,
+    prepared_environment:&PreparedEnvironment,
 ) -> Result<SurfaceLighting,StudioError> {
     let roughness=maps.roughness;let coat_normal=maps.coat_normal;let coat_nv=coat_normal.dot(view).clamp(0.0,1.0);let coat_grazing=(1.0-coat_nv).powi(5);let coat_reflection=coat_normal*(2.0*coat_nv)-view;
     let nv = normal.dot(view).clamp(0.0, 1.0);
@@ -1456,7 +1457,9 @@ fn surface_lighting(
     };
     let reflection=normal*(2.0*nv)-view;
     if let Some((texture,rotation))=environment{
-        env.diffuse=environment_lobe(texture,rotation,normal,1.5)?.map(|v|v*material_environment_intensity);
+        let diffuse=if let Some(value)=prepared_environment.diffuse(texture,rotation,normal)?{value}
+            else{environment_lobe(texture,rotation,normal,1.5)?};
+        env.diffuse=diffuse.map(|v|v*material_environment_intensity);
         env.reflected=environment_lobe(texture,rotation,reflection,roughness*roughness*2.0)?.map(|v|v*material_environment_intensity);
     }
     let rough_diffuse=RoughDiffuse::new(maps.diffuse_roughness,nv);
@@ -1752,12 +1755,57 @@ fn render_studio_internal(
     let pixels = checked_pixels(width, height)?;
     let (triangles,extras) = collect_scene(scene,crate::Layers::default(),None)?;
     let lights = collect_lights(scene,crate::Layers::default(),None)?;
-    rasterize_with_settings(&triangles,&extras,&lights,view,width,height,pixels,settings,SceneStyle::from_scene(scene,display,limits)?)
+    let prepared=PreparedEnvironment::new(scene,&triangles,display)?;
+    rasterize_with_settings(&triangles,&extras,&lights,view,width,height,pixels,settings,SceneStyle::from_scene(scene,display,limits,&prepared)?)
+}
+/// Per-render immutable environment diffuse cache; key identifies the live
+/// Texture object only during this render. No addresses are dereferenced,
+/// persisted or used as external identifiers. Shared material textures
+/// project once even across a four-view contact sheet.
+struct PreparedEnvironment{probes:std::collections::BTreeMap<usize,crate::SphericalHarmonics3>}
+impl PreparedEnvironment{
+    fn key(texture:&crate::Texture)->usize{std::ptr::from_ref(texture)as usize}
+    fn new(scene:&Scene,triangles:&[Triangle],display:StudioDisplaySettings)->Result<Self,StudioError>{
+        let mut out=Self{probes:std::collections::BTreeMap::new()};
+        if display.tone_mapping.mode==crate::ToneMapping::LegacyStudio{return Ok(out);}
+        let mut total=0usize;
+        for texture in scene.environment.as_deref().into_iter().chain(triangles.iter().filter_map(|t|t.env_map.as_deref())){
+            let key=Self::key(texture);if out.probes.contains_key(&key){continue;}
+            let count=match &texture.source.data{
+                crate::SourceData::Image(img)=>(img.width as usize).checked_mul(img.height as usize),
+                crate::SourceData::Cube(faces)=>(faces[0].width as usize).checked_mul(faces[0].height as usize).and_then(|n|n.checked_mul(6)),
+                _=>return Err(StudioError::UnsupportedFeature("diffuse environment projection")),
+            }.ok_or(StudioError::TooLarge)?;
+            if count==0{return Err(StudioError::InvalidScene);}
+            let exact=count<=131_072;
+            let cost=if exact{count}else{64*128};
+            total=total.checked_add(cost).ok_or(StudioError::TooLarge)?;
+            if total>4_194_304||out.probes.len()>=256{return Err(StudioError::TooLarge);}
+            let projection=(if exact{
+                crate::project_environment_sh(texture,crate::EnvironmentShOptions{max_texels:131_072,..Default::default()})
+            }else{crate::environment_sh::project_environment_sh_stratified(texture,64,128)})
+                .map_err(|_|StudioError::UnsupportedFeature("diffuse environment projection"))?;
+            let mut sh=projection.coefficients;
+            // Cosine convolution divided by PI: the diffuse BRDF's 1/pi
+            // is already represented here, not duplicated by the shader.
+            for (i,c) in sh.coefficients.iter_mut().enumerate(){
+                *c=*c*if i==0{1.0}else if i<4{2.0/3.0}else{0.25};
+            }
+            out.probes.insert(key,sh);
+        }
+        Ok(out)
+    }
+    fn diffuse(&self,texture:&crate::Texture,rotation:crate::Quaternion,normal:Vector3)->Result<Option<[f32;3]>,StudioError>{
+        let Some(sh)=self.probes.get(&Self::key(texture))else{return Ok(None);};
+        let c=sh.get_at(rotation.rotate(normal));
+        if !c.is_finite(){return Err(StudioError::InvalidScene);}
+        Ok(Some(c.to_array().map(|x|x.max(0.0))))
+    }
 }
 #[derive(Clone, Copy)]
-struct SceneStyle<'a> { background:[u8;3], fog:Option<crate::FogMode>, environment_intensity:f32, ambient_occlusion:Option<crate::AmbientOcclusion>, environment:Option<(&'a crate::Texture,crate::Quaternion)>, background_texture:Option<(&'a crate::Texture,crate::Quaternion)>, background_intensity:f32, background_blurriness:f32, display:StudioDisplaySettings,work_limits:Option<StudioWorkLimits> }
+struct SceneStyle<'a> { background:[u8;3], fog:Option<crate::FogMode>, environment_intensity:f32, ambient_occlusion:Option<crate::AmbientOcclusion>, environment:Option<(&'a crate::Texture,crate::Quaternion)>, background_texture:Option<(&'a crate::Texture,crate::Quaternion)>, background_intensity:f32, background_blurriness:f32, display:StudioDisplaySettings,work_limits:Option<StudioWorkLimits>,prepared_environment:&'a PreparedEnvironment }
 impl<'a> SceneStyle<'a> {
-    fn from_scene(scene:&'a Scene,display:StudioDisplaySettings,work_limits:Option<StudioWorkLimits>)->Result<Self,StudioError>{
+    fn from_scene(scene:&'a Scene,display:StudioDisplaySettings,work_limits:Option<StudioWorkLimits>,prepared_environment:&'a PreparedEnvironment)->Result<Self,StudioError>{
         if let Some(limits)=work_limits{limits.validate()?;}
         display.tone_mapping.validate().map_err(|_|StudioError::InvalidScene)?;
         let environment=if let Some(texture)=scene.environment.as_deref(){
@@ -1774,7 +1822,7 @@ impl<'a> SceneStyle<'a> {
             background_tone(c.to_array().map(|v|v*scene.background_intensity),display)?.map(encode)
         }else{[235;3]};
         if let Some(ao)=scene.ambient_occlusion{ao.validate().map_err(|_|StudioError::InvalidScene)?;}
-        Ok(Self{background,fog:scene.fog,environment_intensity:scene.environment_intensity,ambient_occlusion:scene.ambient_occlusion,environment,background_texture,background_intensity:scene.background_intensity,background_blurriness:scene.background_blurriness,display,work_limits})
+        Ok(Self{background,fog:scene.fog,environment_intensity:scene.environment_intensity,ambient_occlusion:scene.ambient_occlusion,environment,background_texture,background_intensity:scene.background_intensity,background_blurriness:scene.background_blurriness,display,work_limits,prepared_environment})
     }
 }
 fn background_pixels(style:SceneStyle<'_>,width:u32,height:u32,pixels:usize,mut direction:impl FnMut(f32,f32)->Result<Vector3,StudioError>)->Result<Vec<u8>,StudioError>{
@@ -2070,7 +2118,7 @@ fn rasterize(
                         (v0.color.b*a+v1.color.b*b+v2.color.b*c)*tex[2],
                     ];
                     let tangent=v0.tangent.zip(v1.tangent).zip(v2.tangent).map(|((x,y),z)|x*a+y*b+z*c);let maps=shading_maps(tri,uv,normal,tangent,if area>0.0{-1.0}else{1.0})?;let normal=maps.normal;
-                    let light_values=||{let mut l=surface_lighting(normal,camera,point,light,fill,tri,maps,lights,shadow,style.ambient_occlusion,style.environment,style.display)?;let scale=if tri.env_map.is_some(){1.0}else{style.environment_intensity};for v in l.environment.diffuse.iter_mut().chain(l.environment.reflected.iter_mut()){*v*=scale*maps.ao;}for(i,v)in maps.light_map.into_iter().enumerate(){l.environment.diffuse[i]+=v*maps.ao;}Ok::<_,StudioError>(l)};
+                    let light_values=||{let mut l=surface_lighting(normal,camera,point,light,fill,tri,maps,lights,shadow,style.ambient_occlusion,style.environment,style.display,style.prepared_environment)?;let scale=if tri.env_map.is_some(){1.0}else{style.environment_intensity};for v in l.environment.diffuse.iter_mut().chain(l.environment.reflected.iter_mut()){*v*=scale*maps.ao;}for(i,v)in maps.light_map.into_iter().enumerate(){l.environment.diffuse[i]+=v*maps.ao;}Ok::<_,StudioError>(l)};
                     // Keep scene-linear radiance until the full RGB display stage.
                     let color=match tri.model{
                         StudioModel::Basic|StudioModel::Shadow=>base,
@@ -2171,7 +2219,8 @@ fn render_four_views_internal(scene:&Scene,width:u32,height:u32,settings:StudioS
     let shared = &triangles;
     let shared_lights = &lights;
     let shared_extras=&extras;
-    let style=SceneStyle::from_scene(scene,display,limits)?;
+    let prepared=PreparedEnvironment::new(scene,&triangles,display)?;
+    let style=SceneStyle::from_scene(scene,display,limits,&prepared)?;
     let view_pixels = checked_pixels(width, height)?;
     let images = std::thread::scope(|scope| {
         let jobs = [
@@ -2333,7 +2382,7 @@ pub fn render_camera_with_work_limits(scene:&Scene,camera:&crate::CameraNode,wid
     render_camera_internal(scene,camera,width,height,display,Some(limits))
 }
 fn render_camera_internal(scene:&Scene,camera:&crate::CameraNode,width:u32,height:u32,display:StudioDisplaySettings,limits:Option<StudioWorkLimits>)->Result<StudioRenderResult,StudioError>{
-    let pixels=checked_pixels(width,height)?;let style=SceneStyle::from_scene(scene,display,limits)?;
+    let pixels=checked_pixels(width,height)?;
     let view=camera.camera().view_matrix().map_err(|_|StudioError::InvalidScene)?;
     let projection=camera.camera().projection_matrix;
     let world=camera.camera().world_matrix();
@@ -2355,6 +2404,8 @@ fn render_camera_internal(scene:&Scene,camera:&crate::CameraNode,width:u32,heigh
         mat.model=crate::MaterialModel::Basic;mat.double_sided=true;
         collect_mesh(&g,&mat,Affine::IDENTITY,&mut triangles,sprite.cast_shadow,sprite.receive_shadow)?;
     }
+    let prepared=PreparedEnvironment::new(scene,&triangles,display)?;
+    let style=SceneStyle::from_scene(scene,display,limits,&prepared)?;
     let near_gl=camera.camera().clip_space==crate::ClipSpace::OpenGl;
     let reverse=camera.camera().reversed_depth;
     let key=(back*0.8+up*0.6-right*0.35).normalized();
@@ -2486,7 +2537,7 @@ fn render_camera_internal(scene:&Scene,camera:&crate::CameraNode,width:u32,heigh
                     if prepass{depths[pixel]=z;winner[pixel]=token;continue;}
                     let base=[(a0.color.r*a+b0.color.r*b+c0.color.r*c)*tex[0],(a0.color.g*a+b0.color.g*b+c0.color.g*c)*tex[1],(a0.color.b*a+b0.color.b*b+c0.color.b*c)*tex[2]];
                     let tangent=a0.tangent.zip(b0.tangent).zip(c0.tangent).map(|((x,y),z)|x*a+y*b+z*c);let maps=shading_maps(tri,uv,normal,tangent,if area>0.0{-1.0}else{1.0})?;let normal=maps.normal;
-                    let lit=||{let mut l=surface_lighting(normal,viewer,point,key,fill,tri,maps,&lights,shadow,style.ambient_occlusion,style.environment,style.display)?;let scale=if tri.env_map.is_some(){1.0}else{style.environment_intensity};for v in l.environment.diffuse.iter_mut().chain(l.environment.reflected.iter_mut()){*v*=scale*maps.ao;}for(i,v)in maps.light_map.into_iter().enumerate(){l.environment.diffuse[i]+=v*maps.ao;}Ok::<_,StudioError>(l)};
+                    let lit=||{let mut l=surface_lighting(normal,viewer,point,key,fill,tri,maps,&lights,shadow,style.ambient_occlusion,style.environment,style.display,style.prepared_environment)?;let scale=if tri.env_map.is_some(){1.0}else{style.environment_intensity};for v in l.environment.diffuse.iter_mut().chain(l.environment.reflected.iter_mut()){*v*=scale*maps.ao;}for(i,v)in maps.light_map.into_iter().enumerate(){l.environment.diffuse[i]+=v*maps.ao;}Ok::<_,StudioError>(l)};
                     // Keep scene-linear radiance until the full RGB display stage.
                     let mut color=match tri.model{
                         StudioModel::Basic|StudioModel::Shadow=>base,

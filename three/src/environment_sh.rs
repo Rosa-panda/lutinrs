@@ -126,6 +126,28 @@ pub fn project_environment_sh(texture:&Texture,options:EnvironmentShOptions)->Re
         _=>return Err(EnvironmentShError::Texture(TextureError::UnsupportedFeature("expected decoded cubemap or equirectangular texture"))),
     }out.finish()
 }
+/// Bounded equal-solid-angle stratified quadrature using the exact native
+/// directional sampler. Large environment images can be reduced without
+/// enumerating every decoded texel. This is a quadrature approximation,
+/// not hotspot-preserving importance sampling or specular PMREM.
+pub(crate) fn project_environment_sh_stratified(texture:&Texture,rows:usize,columns:usize)->Result<EnvironmentShProjection,EnvironmentShError>{
+    let count=rows.checked_mul(columns).filter(|&n|n>0&&n<=131_072).ok_or(EnvironmentShError::Limit)?;
+    let mut out=Accumulator::default();
+    let omega=4.0*std::f64::consts::PI/count as f64;
+    for y in 0..rows{
+        let height=-1.0+2.0*(y as f64+0.5)/rows as f64;
+        let r=(1.0-height*height).max(0.0).sqrt();
+        // Alternating half-stratum phase decorrelates successive rings.
+        let phase=if y%2==0{0.25}else{0.75};
+        for x in 0..columns{
+            let theta=std::f64::consts::TAU*(x as f64+phase)/columns as f64;
+            let (sin,cos)=theta.sin_cos();let d=[r*cos,height,r*sin];
+            let rgba=texture.sample_direction(Vector3::new(d[0]as f32,d[1]as f32,d[2]as f32),TextureFilter::Linear)?;
+            out.accumulate(d,rgba,omega,[0.0,0.0,0.0,1.0])?;
+        }
+    }
+    out.finish()
+}
 impl LightProbe{
     /// Caller opts into authored radiance SH; no mutation of the environment
     /// or implicit addition to a scene. Use as an ordinary native LightProbe.
