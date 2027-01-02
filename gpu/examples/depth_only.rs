@@ -12,10 +12,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let vertex = vertex.vertex(position, &[])?;
     let attrs = [VertexAttribute { location: 0, offset: 0, format: VertexFormat::Float32x4 }];
     let layouts = [VertexBufferLayout { stride: 16, step: VertexStepMode::Vertex, attributes: &attrs }];
-    let depth_pipeline = device.create_depth_graph_pipeline(GraphDepthDescriptor {
+    let depth_descriptor = GraphDepthDescriptor {
         vertex: &vertex, vertex_buffers: &layouts, depth: DepthState { format: TextureFormat::Depth32Float, write: true, compare: CompareFunction::Less }, depth_bias: None, stencil: None,
         preserve_depth: false, topology: PrimitiveTopology::TriangleList, cull: CullMode::None, front_face: FrontFace::CounterClockwise,
-    })?;
+    };
     let data = [-0.75f32,-0.75,0.2,1.0, 0.75,-0.75,0.2,1.0, 0.0,0.75,0.2,1.0];
     let bytes: Vec<_> = data.into_iter().flat_map(f32::to_ne_bytes).collect();
     let buffer = device.create_buffer(BufferDescriptor::new(bytes.len() as u64, BufferUsage::VERTEX | BufferUsage::COPY_DESTINATION)?)?;
@@ -26,16 +26,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let vertex_buffers = [VertexBufferBinding { buffer: &buffer, offset: 0 }];
     let request = DrawRequest { vertex_buffers: &vertex_buffers, index: None, range: DrawRange { first: 0, count: 3 },
         instances: DrawRange { first: 0, count: 1 }, base_vertex: 0, stencil_reference: None, blend_constant: None, bindings: &[], depth: None, second_color: None, additional_colors: &[], resolve: None, viewport: None, scissor: None };
-    let second_depth = if std::env::args().any(|arg| arg == "--clear-batch") {
+    let cutout = std::env::args().any(|arg| arg == "--alpha-cutout");
+    let second_depth = if !cutout && std::env::args().any(|arg| arg == "--clear-batch") {
         Some(device.create_texture(TextureDescriptor::new(extent, TextureFormat::Depth32Float, 1, 1,
             TextureUsage::RENDER_ATTACHMENT | TextureUsage::SAMPLED)?)?)
     } else { None };
-    if let Some(second) = &second_depth {
+    if cutout {
+        let mut graph = Graph::new()?;
+        let mask = graph.texture2d(0)?;
+        let sampler = graph.sampler(1)?;
+        let uv = graph.constant::<Float2>(&[0.5,0.5])?;
+        let texel = graph.sample(mask, sampler, uv)?;
+        let alpha = graph.extract(texel, 3)?;
+        let threshold = graph.constant::<Float>(&[0.5])?;
+        let fragment = graph.depth_cutout(alpha, threshold)?;
+        let pipeline = device.create_depth_cutout_graph_pipeline(depth_descriptor, &fragment)?;
+        let mask = device.create_texture(TextureDescriptor::new(Extent2d::new(1,1)?, TextureFormat::Rgba8Unorm, 1, 1, TextureUsage::SAMPLED | TextureUsage::COPY_DESTINATION)?)?;
+        device.upload_texture(&mask, 0, &[255,255,255,0])?;
+        let view = device.create_texture_view(&mask, TextureViewDescriptor { base_mip: 0, mip_count: 1, aspect: TextureAspect::Color })?;
+        let sampler = device.create_sampler(SamplerDescriptor::default())?;
+        let bindings = [GraphBinding { binding: 0, resource: GraphBindingResource::Texture(&view) }, GraphBinding { binding: 1, resource: GraphBindingResource::Sampler(&sampler) }];
+        device.draw_depth_graph(&pipeline, DepthTarget { texture: &depth, mip: 0, clear: 1.0, stencil_clear: 0 }, DrawRequest { bindings: &bindings, ..request }, &[])?;
+    } else if let Some(second) = &second_depth {
         device.clear_depth_textures(&[DepthTarget { texture: &depth, mip: 0, clear: 0.2, stencil_clear: 0 },
             DepthTarget { texture: second, mip: 0, clear: 0.8, stencil_clear: 0 }])?;
     } else if std::env::args().any(|arg| arg == "--clear-only") {
         device.clear_depth_texture(DepthTarget { texture: &depth, mip: 0, clear: 0.2, stencil_clear: 0 })?;
     } else {
+        let depth_pipeline = device.create_depth_graph_pipeline(depth_descriptor)?;
         device.draw_depth_graph(&depth_pipeline, DepthTarget { texture: &depth, mip: 0, clear: 1.0, stencil_clear: 0 }, request, &[])?;
     }
 
@@ -63,7 +81,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     device.draw_graph(&pipeline, &target, 0, DrawRequest { bindings: &bindings, ..request }, [0.0,0.0,0.0,1.0])?;
     let mut pixels = [0;256];
     device.read_texture(&target,0,&mut pixels)?;
-    assert_eq!(pixels.as_chunks::<4>().0.iter().filter(|p| **p == [0,255,0,255]).count(),18);
+    assert_eq!(pixels.as_chunks::<4>().0.iter().filter(|p| **p == [0,255,0,255]).count(), if cutout { 0 } else { 18 });
     if let Some(second) = &second_depth {
         let other_view = device.create_texture_view(second, TextureViewDescriptor { base_mip: 0, mip_count: 1, aspect: TextureAspect::Depth })?;
         let other = [GraphBinding { binding: 0, resource: GraphBindingResource::Texture(&other_view) }, GraphBinding { binding: 1, resource: GraphBindingResource::Sampler(&sampler) }];

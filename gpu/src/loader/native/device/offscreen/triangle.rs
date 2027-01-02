@@ -355,7 +355,7 @@ pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
     let shader = |words: &[u32]| ShaderInfo { s_type: 16, next: ptr::null(), flags: 0,
         code_size: std::mem::size_of_val(words), code: words.as_ptr() };
     let vertex_shader = create!(library, device, shader(descriptor.vertex.spirv()), ShaderInfo, c"vkCreateShaderModule", "vkCreateShaderModule", c"vkDestroyShaderModule", "vkDestroyShaderModule");
-    let fragment_shader = if plan.is_depth_only() { None } else {
+    let fragment_shader = if plan.is_depth_only() && descriptor.fragment.color_outputs() != 0 { None } else {
         Some(create!(library, device, shader(descriptor.fragment.spirv()), ShaderInfo, c"vkCreateShaderModule", "vkCreateShaderModule", c"vkDestroyShaderModule", "vkDestroyShaderModule"))
     };
     let layout_info = LayoutInfo { s_type: 30, next: ptr::null(), flags: 0, set_count: u32::from(set_layout.is_some()),

@@ -1142,7 +1142,7 @@ mod native {
             let vertex_library = self.create_shader(descriptor.vertex.metal())?;
             let vertex_name = string(c"gpu_vertex")?;
             let vertex = Owned::new(send!(vertex_library.ptr(), c"newFunctionWithName:", Object, Object => vertex_name), "gpu_vertex")?;
-            let fragment = if !plan.is_depth_only() {
+            let fragment = if !plan.is_depth_only() || descriptor.fragment.color_outputs() == 0 {
                 let library = self.create_shader(descriptor.fragment.metal())?;
                 let name = string(c"gpu_fragment")?;
                 Some(Owned::new(send!(library.ptr(), c"newFunctionWithName:", Object, Object => name), "gpu_fragment")?)

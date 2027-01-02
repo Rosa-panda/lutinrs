@@ -94,7 +94,9 @@ fn attribute_kind(format: VertexFormat) -> (ValueKind, bool) {
 }
 
 impl GraphRenderDescriptor<'_> {
-    pub fn validate(self) -> Result<RenderPlan, GpuError> {
+    pub fn validate(self) -> Result<RenderPlan, GpuError> { self.validate_for_depth(false) }
+
+    pub(crate) fn validate_for_depth(self, depth_only: bool) -> Result<RenderPlan, GpuError> {
         validate_link(self.vertex, self.fragment)?;
         if self.fragment.writes_depth() && (self.depth.is_none_or(|depth| !depth.write) || self.samples != 1 || self.depth_bias.is_some()) {
             return Err(invalid("custom fragment depth requires a writable single-sample depth attachment and no depth bias"));
@@ -106,8 +108,14 @@ impl GraphRenderDescriptor<'_> {
             || self.alpha_to_coverage && self.samples == 1 {
             return Err(invalid("invalid blend constant or alpha-to-coverage sample count"));
         }
+        let required_colors = if depth_only && self.fragment.color_outputs() == 0 {
+            if self.depth.is_none_or(|depth| !depth.write) || self.second_color.is_some() || !self.additional_colors.is_empty() || self.samples != 1 || self.stencil.is_some() {
+                return Err(invalid("depth cutoff requires one writable single-sample depth attachment without stencil"));
+            }
+            0
+        } else { 1 + usize::from(self.second_color.is_some()) + self.additional_colors.len() };
         if self.additional_colors.len() > 2 || !self.additional_colors.is_empty() && self.second_color.is_none()
-            || usize::from(self.fragment.color_outputs()) != 1 + usize::from(self.second_color.is_some()) + self.additional_colors.len() {
+            || usize::from(self.fragment.color_outputs()) != required_colors {
             return Err(invalid("fragment outputs and contiguous color attachment count mismatch"));
         }
         if self.second_color.iter().chain(self.additional_colors).any(|state| state.format.is_depth() || state.write_mask & !0xf != 0) {

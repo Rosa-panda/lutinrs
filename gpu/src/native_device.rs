@@ -1021,8 +1021,19 @@ impl NativeDevice {
             topology: descriptor.topology, front_face: descriptor.front_face, cull: descriptor.cull }, true, crate::api::PolygonMode::Fill)
     }
 
+    /// Depth-only alpha-tested geometry with a typed no-color fragment graph.
+    /// The opaque depth-only path stays fragment-free.
+    pub fn create_depth_cutout_graph_pipeline(&self, descriptor: crate::render_plan::GraphDepthDescriptor<'_>,
+        fragment: &crate::shader::FragmentShader) -> Result<NativeRenderPipeline, GpuError> {
+        if fragment.color_outputs() != 0 || fragment.writes_depth() { return Err(GpuError::InvalidDescriptor("depth cutoff pipeline requires a depth_cutout fragment graph")); }
+        self.create_graph_pipeline_inner(GraphRenderDescriptor { vertex: descriptor.vertex, fragment,
+            vertex_buffers: descriptor.vertex_buffers, color: crate::api::ColorTargetState { format: crate::TextureFormat::Rgba8Unorm, blend: None, write_mask: 0 },
+            second_color: None, additional_colors: &[], blend_constant: [0.0; 4], alpha_to_coverage: false, depth: Some(descriptor.depth), depth_bias: descriptor.depth_bias, stencil: descriptor.stencil, samples: 1, preserve_color: false, preserve_depth: descriptor.preserve_depth,
+            topology: descriptor.topology, front_face: descriptor.front_face, cull: descriptor.cull }, true, crate::api::PolygonMode::Fill)
+    }
+
     fn create_graph_pipeline_inner(&self, descriptor: GraphRenderDescriptor<'_>, depth_only: bool, polygon_mode: crate::api::PolygonMode) -> Result<NativeRenderPipeline, GpuError> {
-        let mut plan = descriptor.validate()?;
+        let mut plan = descriptor.validate_for_depth(depth_only)?;
         plan.set_polygon_mode(polygon_mode)?;
         if depth_only { plan.mark_depth_only(); }
         let plan = Rc::new(plan);
