@@ -1202,6 +1202,43 @@ impl Graph {
         self.push(Op::SelectComponents(comparison,self.get(a)?,self.get(b)?,self.get(when_true)?,self.get(when_false)?))
     }
 
+    /// Explicit signed extended-sRGB transfer decoding for finite RGB values.
+    /// Do not apply to an sRGB texture sample: the native format already
+    /// decodes its RGB channels. Alpha is deliberately not a parameter.
+    pub fn srgb_decode_rgb(&mut self,rgb:Expr<Float3>) -> Result<Expr<Float3>,GpuError> {
+        let magnitude=self.abs(rgb)?;
+        let threshold=self.constant::<Float3>(&[0.04045;3])?;
+        let slope=self.constant::<Float3>(&[12.92;3])?;
+        let linear=self.div(magnitude,slope)?;
+        let offset=self.constant::<Float3>(&[0.055;3])?;
+        let gain=self.constant::<Float3>(&[1.055;3])?;
+        let exponent=self.constant::<Float3>(&[2.4;3])?;
+        let shifted=self.add(magnitude,offset)?;
+        let scaled=self.div(shifted,gain)?;
+        let curved=self.pow(scaled,exponent)?;
+        let decoded=self.select_components(ScalarComparison::LessEqual,magnitude,threshold,linear,curved)?;
+        let sign=self.sign(rgb)?;
+        self.mul(decoded,sign)
+    }
+
+    /// Explicit signed extended-sRGB transfer encoding of finite linear RGB.
+    /// Native sRGB render targets already encode their RGB channels.
+    pub fn srgb_encode_rgb(&mut self,rgb:Expr<Float3>) -> Result<Expr<Float3>,GpuError> {
+        let magnitude=self.abs(rgb)?;
+        let threshold=self.constant::<Float3>(&[0.0031308;3])?;
+        let slope=self.constant::<Float3>(&[12.92;3])?;
+        let linear=self.mul(magnitude,slope)?;
+        let offset=self.constant::<Float3>(&[0.055;3])?;
+        let gain=self.constant::<Float3>(&[1.055;3])?;
+        let exponent=self.constant::<Float3>(&[1.0/2.4;3])?;
+        let curved=self.pow(magnitude,exponent)?;
+        let scaled=self.mul(curved,gain)?;
+        let encoded_curve=self.sub(scaled,offset)?;
+        let encoded=self.select_components(ScalarComparison::LessEqual,magnitude,threshold,linear,encoded_curve)?;
+        let sign=self.sign(rgb)?;
+        self.mul(encoded,sign)
+    }
+
     pub fn clamp<T: Value>(&mut self, value: Expr<T>, low: Expr<T>, high: Expr<T>) -> Result<Expr<T>, GpuError> {
         self.push(Op::Clamp(self.get(value)?, self.get(low)?, self.get(high)?))
     }
