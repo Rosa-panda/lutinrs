@@ -521,10 +521,21 @@ impl ObjectLoader{
         for name in ["animations","skeletons"]{if doc.get(name).is_some_and(|a|a.array().is_err()||a.array().is_ok_and(|v|!v.is_empty())){return Err(LoaderError::Unsupported{line:0});}}
         if let Some(entries)=doc.get("textures"){for record in entries.array()?{let id=required_json(record,"uuid")?.string()?;if !textures.contains_key(id){return Err(LoaderError::Malformed{line:0});}}}
         if let Some(entries)=doc.get("images"){let _=entries.array()?;}
+        let mut shapes=BTreeMap::new();
+        if let Some(records)=doc.get("shapes"){
+            let records=records.array()?;if records.len()>4096{return Err(LoaderError::Limit);}
+            for record in records {
+                let (shape,id)=crate::Shape::from_three_json_value(record).map_err(shape_record_error)?;
+                check_key(&id)?;if shapes.insert(id,shape).is_some(){return Err(LoaderError::Malformed{line:0});}
+            }
+        }
         let mut geometry=BTreeMap::new();let mut mats=BTreeMap::new();
         if let Some(geometries)=doc.get("geometries"){for g in geometries.array()?{
             let id=required_json(g,"uuid")?.string()?.to_owned();check_key(&id)?;
-            let value=parse_geometry_record(g)?;
+            let value=match required_json(g,"type")?.string()? {
+                "ShapeGeometry"|"ExtrudeGeometry"=>parse_shape_geometry_record(g,&shapes)?,
+                _=>parse_geometry_record(g)?,
+            };
             if geometry.insert(id,value).is_some(){return Err(LoaderError::Malformed{line:0});}
         }}
         if let Some(materials)=doc.get("materials"){for m in materials.array()?{
@@ -905,6 +916,46 @@ fn record_polyhedron(j:&crate::json::Json)->Result<(Vec<crate::Vector3>,Vec<u32>
     Ok((points,indices))
 }
 
+fn shape_record_error(error:crate::ThreeJsonError)->LoaderError{
+    match error{
+        crate::ThreeJsonError::TooLarge=>LoaderError::Limit,
+        crate::ThreeJsonError::UnsupportedFeature(_)=>LoaderError::Unsupported{line:0},
+        crate::ThreeJsonError::Geometry(e)=>LoaderError::Geometry(e),
+        crate::ThreeJsonError::Attribute(e)=>record_attribute_error(e),
+        _=>LoaderError::Malformed{line:0},
+    }
+}
+/// Resolves local Shape UUID resources. Native curve sweep and custom UV
+/// callbacks are unsupported by the straight extruder and must not disappear.
+fn parse_shape_geometry_record(j:&crate::json::Json,shapes:&BTreeMap<String,crate::Shape>)->Result<crate::BufferGeometryData,LoaderError>{
+    let ids=required_json(j,"shapes")?.array()?;
+    if ids.is_empty()||ids.len()>256{return Err(LoaderError::Limit);}
+    let selected=ids.iter().map(|id|shapes.get(id.string()?).cloned().ok_or(LoaderError::Malformed{line:0})).collect::<Result<Vec<_>,_>>()?;
+    match required_json(j,"type")?.string()?{
+        "ShapeGeometry"=>{
+            record_fields(j,&["shapes","curveSegments"])?;
+            let segments=j.get("curveSegments").map(|v|v.uint()).transpose()?.unwrap_or(12);
+            crate::ShapeGeometry::try_from_shapes_grouped(&selected,segments).map_err(record_attribute_error)
+        }
+        "ExtrudeGeometry"=>{
+            record_fields(j,&["shapes","options"])?;
+            let mut opt=crate::ExtrudeOptions{depth:1.0,curve_segments:12,bevel_enabled:true,bevel_size:0.1,bevel_thickness:0.2,bevel_segments:3,steps:1,bevel_offset:0.0};
+            if let Some(options)=j.get("options"){
+                for field in options.object()?.keys(){
+                    if !matches!(field.as_str(),"curveSegments"|"depth"|"steps"|"bevelEnabled"|"bevelThickness"|"bevelSize"|"bevelOffset"|"bevelSegments"){return Err(LoaderError::Unsupported{line:0});}
+                }
+                let num=|name:&str,default:f32|->Result<f32,LoaderError>{Ok(options.get(name).map(record_f32).transpose()?.unwrap_or(default))};
+                let count=|name:&str,default:usize|->Result<usize,LoaderError>{Ok(options.get(name).map(|v|v.uint()).transpose()?.unwrap_or(default))};
+                opt.depth=num("depth",opt.depth)?;opt.steps=count("steps",opt.steps)?;opt.curve_segments=count("curveSegments",opt.curve_segments)?;
+                opt.bevel_enabled=options.get("bevelEnabled").map(|v|v.boolean()).transpose()?.unwrap_or(opt.bevel_enabled);
+                opt.bevel_thickness=num("bevelThickness",opt.bevel_thickness)?;opt.bevel_size=num("bevelSize",opt.bevel_thickness-0.1)?;
+                opt.bevel_offset=num("bevelOffset",opt.bevel_offset)?;opt.bevel_segments=count("bevelSegments",opt.bevel_segments)?;
+            }
+            crate::ExtrudeGeometry::try_from_shapes_grouped(&selected,opt).map_err(record_attribute_error)
+        }
+        _=>Err(LoaderError::Unsupported{line:0}),
+    }
+}
 /// Parse a single native Three.js ordinary primitive geometry record or a raw
 /// BufferGeometry record. Defaults are r188 constructor defaults; Rust integer
 /// segment/detail parameters are checked, not floored. Unknown classes and

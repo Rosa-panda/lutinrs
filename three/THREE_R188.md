@@ -311,3 +311,7 @@ Additional base methods: LOD remove exact level distance retaining owned result/
 ### Native planar path/shape record I/O (source-only)
 
 Path/Shape local JSON supports r188 LineCurve, QuadraticBezierCurve, CubicBezierCurve, SplineCurve, EllipseCurve and ArcCurve control-point records, explicit closure, caller-supplied shape UUID and nested holes. Upstream exact leaf definitions at pinned r188 `src/extras/curves/` and `src/extras/core/`. Unsupported custom curve kinds, disconnected contour segments, nondefault arcLengthDivisions, and invalid sizes are explicit errors. Native f32 endpoint tolerance and Shape UUID ownership differ; this is not generic CurvePath trait-object serialization, nor full ObjectLoader shape-table handling. No cloud build/test.
+
+### Shape-table geometry reconstruction (source-only)
+
+ObjectLoader resolves local `shapes[]` UUID references for r188 ShapeGeometry and straight ExtrudeGeometry records. Multiple shapes keep their authored material groups, and native extrusion options use r188 defaults (bevel enabled for parsed Three JSON, unlike the older native convenience default). General curve-path extrusion and custom UVGenerator callbacks return unsupported; the crate's tessellation, bevel and UV layout remain native bounded algorithms rather than bit-identical upstream. Missing/duplicate shape UUIDs and unknown option fields fail. No cloud execution.

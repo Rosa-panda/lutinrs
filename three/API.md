@@ -124,13 +124,13 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 `lutinrs_three::BufferGeometryLoader` — [src/loaders.rs](src/loaders.rs#L370)  
 `lutinrs_three::Cache` — [src/loaders.rs](src/loaders.rs#L37)  
-`lutinrs_three::CompressedTextureLoader` — [src/loaders.rs](src/loaders.rs#L769)  
-`lutinrs_three::CubeTextureLoader` — [src/loaders.rs](src/loaders.rs#L751)  
-`lutinrs_three::DataTextureLoader` — [src/loaders.rs](src/loaders.rs#L745)  
+`lutinrs_three::CompressedTextureLoader` — [src/loaders.rs](src/loaders.rs#L780)  
+`lutinrs_three::CubeTextureLoader` — [src/loaders.rs](src/loaders.rs#L762)  
+`lutinrs_three::DataTextureLoader` — [src/loaders.rs](src/loaders.rs#L756)  
 `lutinrs_three::FileLoader` — [src/loaders.rs](src/loaders.rs#L154)  
 `lutinrs_three::GLTFLoader` — [src/loaders.rs](src/loaders.rs#L179)  
-`lutinrs_three::ImageBitmapLoader` — [src/loaders.rs](src/loaders.rs#L735)  
-`lutinrs_three::ImageLoader` — [src/loaders.rs](src/loaders.rs#L730)  
+`lutinrs_three::ImageBitmapLoader` — [src/loaders.rs](src/loaders.rs#L746)  
+`lutinrs_three::ImageLoader` — [src/loaders.rs](src/loaders.rs#L741)  
 `lutinrs_three::Loader` — [src/loaders.rs](src/loaders.rs#L129)  
 `lutinrs_three::LoaderError` — [src/loaders.rs](src/loaders.rs#L15)  
 `lutinrs_three::LoadingEvent` — [src/loaders.rs](src/loaders.rs#L79)  
@@ -141,10 +141,10 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 `lutinrs_three::MaterialLoader` — [src/loaders.rs](src/loaders.rs#L397)  
 `lutinrs_three::ObjectLoader` — [src/loaders.rs](src/loaders.rs#L513)  
 `lutinrs_three::OBJLoader` — [src/loaders.rs](src/loaders.rs#L232)  
-`lutinrs_three::PngImageLoader` — [src/loaders.rs](src/loaders.rs#L790)  
-`lutinrs_three::RawImageLayout` — [src/loaders.rs](src/loaders.rs#L720)  
+`lutinrs_three::PngImageLoader` — [src/loaders.rs](src/loaders.rs#L801)  
+`lutinrs_three::RawImageLayout` — [src/loaders.rs](src/loaders.rs#L731)  
 `lutinrs_three::STLLoader` — [src/loaders.rs](src/loaders.rs#L299)  
-`lutinrs_three::TextureLoader` — [src/loaders.rs](src/loaders.rs#L736)
+`lutinrs_three::TextureLoader` — [src/loaders.rs](src/loaders.rs#L747)
 
 ## local PLY assets
 
@@ -269,8 +269,8 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 ## planar geometry and extrusion
 
 `lutinrs_three::ShapePoints` — [src/shape.rs](src/shape.rs#L268)  
-`lutinrs_three::ExtrudeGeometry` — [src/shape.rs](src/shape.rs#L680)  
-`lutinrs_three::ExtrudeOptions` — [src/shape.rs](src/shape.rs#L655)  
+`lutinrs_three::ExtrudeGeometry` — [src/shape.rs](src/shape.rs#L682)  
+`lutinrs_three::ExtrudeOptions` — [src/shape.rs](src/shape.rs#L657)  
 `lutinrs_three::Path` — [src/shape.rs](src/shape.rs#L27)  
 `lutinrs_three::Shape` — [src/shape.rs](src/shape.rs#L262)
 

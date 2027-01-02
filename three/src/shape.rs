@@ -415,8 +415,10 @@ impl Shape{
     /// Caller supplies the stable UUID; native Shape has no implicit global UUID.
     pub fn to_three_json(&self,uuid:&str)->Result<String,crate::ThreeJsonError>{path_json::encode(&self.contour,Some((uuid,&self.holes)))}
     pub fn from_three_json(bytes:&[u8])->Result<(Self,String),crate::ThreeJsonError>{
-        use crate::ThreeJsonError as E;
-        let j=path_json::parse(bytes)?;let contour=path_json::decode(&j,"Shape")?;
+        let j=path_json::parse(bytes)?;Self::from_three_json_value(&j)
+    }
+    pub(crate) fn from_three_json_value(j:&crate::json::Json)->Result<(Self,String),crate::ThreeJsonError>{
+        use crate::ThreeJsonError as E;let contour=path_json::decode(j,"Shape")?;
         let uuid=j.get("uuid").ok_or(E::Invalid)?.string().map_err(|_|E::Invalid)?;
         if uuid.is_empty()||uuid.len()>4096{return Err(E::Invalid);}
         let values=j.get("holes").ok_or(E::Invalid)?.array().map_err(|_|E::Invalid)?;
