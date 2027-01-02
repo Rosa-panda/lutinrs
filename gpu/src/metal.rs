@@ -310,11 +310,18 @@ mod native {
 
     /// Retained native Metal command buffer plus owned graph resources.
     pub(crate) struct PersistentBufferCopySubmission{
-        context:Rc<Context>,command:Option<Owned>,resources:Option<Vec<Rc<PersistentResource>>>,error:Option<GpuError>
+        context:Rc<Context>,command:Option<Owned>,resources:Option<Vec<Rc<PersistentResource>>>,error:Option<GpuError>,profiled:bool,timing:Option<Result<crate::native_device::NativeGpuTiming,GpuError>>
     }
     impl PersistentBufferCopySubmission{
         fn finish_status(&mut self,status:usize,waited:bool)->Result<bool,GpuError>{
             if status==STATUS_COMPLETED||status==5{
+                if self.profiled{
+                    self.timing=Some(if status==STATUS_COMPLETED{
+                        let command=self.command.as_ref().expect("profiled command retained");
+                        let start=send!(command.ptr(),c"GPUStartTime",f64);let end=send!(command.ptr(),c"GPUEndTime",f64);
+                        if start.is_finite()&&end.is_finite()&&start>0.0&&end>=start{Ok(crate::native_device::NativeGpuTiming::MetalSeconds(end-start))}else{Err(GpuError::NotImplemented(Backend::Metal))}
+                    }else{Err(GpuError::MetalCommandFailed(status))});
+                }
                 self.context.busy.set(false);
                 drop(self.command.take());drop(self.resources.take());
                 if status==5{let error=GpuError::MetalCommandFailed(status);self.error=Some(error);return Err(error);}
@@ -327,7 +334,7 @@ mod native {
                 if let Some(command)=self.command.take(){std::mem::forget(command);}
                 if let Some(resources)=self.resources.take(){std::mem::forget(resources);}
                 std::mem::forget(Rc::clone(&self.context));
-                let error=GpuError::MetalCommandFailed(status);self.error=Some(error);Err(error)
+                let error=GpuError::MetalCommandFailed(status);self.error=Some(error);if self.profiled{self.timing=Some(Err(error));}Err(error)
             }else{Ok(false)}
         }
         fn poll_native(&mut self)->Result<bool,GpuError>{
@@ -336,6 +343,7 @@ mod native {
             let status=send!(command.ptr(),c"status",usize);
             self.finish_status(status,false)
         }
+        pub(crate) fn gpu_timing(&self)->Option<Result<crate::native_device::NativeGpuTiming,GpuError>>{self.timing}
         pub(crate) fn wait(&mut self,timeout_ns:u64)->Result<bool,GpuError>{
             if timeout_ns==0{return self.poll_native();}
             // Metal exposes status and an unbounded wait, not a timed wait.
@@ -1049,7 +1057,7 @@ mod native {
             let resources=vec![Rc::clone(source),Rc::clone(destination)];
             self.0.busy.set(true);
             send!(command.ptr(),c"commit",());
-            Ok(PersistentBufferCopySubmission{context:Rc::clone(&self.0),command:Some(command),resources:Some(resources),error:None})
+            Ok(PersistentBufferCopySubmission{context:Rc::clone(&self.0),command:Some(command),resources:Some(resources),error:None,profiled:false,timing:None})
         }
         pub(crate) fn copy_buffer(&self, source: &Rc<PersistentResource>, source_offset: u64,
             destination: &Rc<PersistentResource>, destination_offset: u64, size: u64) -> Result<(), GpuError> {
@@ -1348,12 +1356,12 @@ mod native {
         }
 
         pub(crate) fn execute_transfer_commands(&self,commands:&[crate::render_plan::PreparedTransferCommand<'_,PersistentResource,PersistentResource>])->Result<(),GpuError>{
-            self.execute_transfer_commands_inner(commands,false).map(|_|())
+            self.execute_transfer_commands_inner(commands,false,false).map(|_|())
         }
-        pub(crate) fn execute_buffer_commands_async(&self,commands:&[crate::render_plan::PreparedTransferCommand<'_,PersistentResource,PersistentResource>])->Result<PersistentBufferCopySubmission,GpuError>{
-            self.execute_transfer_commands_inner(commands,true)?.ok_or(GpuError::InvalidNativeHandle("async Metal buffer ticket"))
+        pub(crate) fn execute_buffer_commands_async(&self,commands:&[crate::render_plan::PreparedTransferCommand<'_,PersistentResource,PersistentResource>],profiled:bool)->Result<PersistentBufferCopySubmission,GpuError>{
+            self.execute_transfer_commands_inner(commands,true,profiled)?.ok_or(GpuError::InvalidNativeHandle("async Metal buffer ticket"))
         }
-        fn execute_transfer_commands_inner(&self, commands: &[crate::render_plan::PreparedTransferCommand<'_, PersistentResource, PersistentResource>],deferred:bool) -> Result<Option<PersistentBufferCopySubmission>, GpuError> {
+        fn execute_transfer_commands_inner(&self, commands: &[crate::render_plan::PreparedTransferCommand<'_, PersistentResource, PersistentResource>],deferred:bool,profiled:bool) -> Result<Option<PersistentBufferCopySubmission>, GpuError> {
             use crate::render_plan::{PreparedTransferCommand as Transfer, PreparedColorCommand as Color, PreparedBufferCommand as Buffer};
             use crate::native_device::ColorRegion;
             if deferred{
@@ -1468,9 +1476,14 @@ mod native {
             }
             if deferred{
                 let command=Owned::new(send!(command.as_ptr(),c"retain",Object),"retain ordered async command")?;
+                if profiled{
+                    // SAFETY: fixed public MTLCommandBuffer timestamp selectors.
+                    let start=unsafe{sel_registerName(c"GPUStartTime".as_ptr())};let end=unsafe{sel_registerName(c"GPUEndTime".as_ptr())};
+                    if send!(command.ptr(),c"respondsToSelector:",i8,Sel=>start)==0||send!(command.ptr(),c"respondsToSelector:",i8,Sel=>end)==0{return Err(GpuError::NotImplemented(Backend::Metal));}
+                }
                 let resources=owners.into_iter().cloned().collect();
                 self.0.busy.set(true);send!(command.ptr(),c"commit",());
-                return Ok(Some(PersistentBufferCopySubmission{context:Rc::clone(&self.0),command:Some(command),resources:Some(resources),error:None}));
+                return Ok(Some(PersistentBufferCopySubmission{context:Rc::clone(&self.0),command:Some(command),resources:Some(resources),error:None,profiled,timing:None}));
             }
             let completed = self.complete(command, &owners);
             for (texture, mip) in writes { Self::set_initialized(texture, mip, completed.is_ok()); }

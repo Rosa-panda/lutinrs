@@ -42,9 +42,9 @@ impl NativeBufferCopySubmission{
     /// Available after a profiled ticket completes; timing errors are distinct
     /// from operation completion. None means no timing result yet/requested.
     pub fn gpu_timing(&self)->Option<Result<NativeGpuTiming,GpuError>>{
-        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows",target_os="macos",target_os="ios"))]
         {self.native.gpu_timing()}
-        #[cfg(not(any(target_os="android",target_os="linux",target_os="windows")))]
+        #[cfg(not(any(target_os="android",target_os="linux",target_os="windows",target_os="macos",target_os="ios")))]
         {None}
     }
     /// Wait up to timeout_ns nanoseconds; false means still busy, not failure.
@@ -1518,7 +1518,7 @@ impl NativeDevice {
         #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
         {Ok(NativeBufferCopySubmission{_private:std::marker::PhantomData,native:self.vulkan.execute_buffer_commands_async(&prepared_buffer_commands!(vulkan),profiled)?})}
         #[cfg(any(target_os="macos",target_os="ios"))]
-        {if profiled{return Err(GpuError::NotImplemented(self.backend));}Ok(NativeBufferCopySubmission{_private:std::marker::PhantomData,native:self.metal.execute_buffer_commands_async(&prepared_buffer_commands!(metal))?})}
+        {Ok(NativeBufferCopySubmission{_private:std::marker::PhantomData,native:self.metal.execute_buffer_commands_async(&prepared_buffer_commands!(metal),profiled)?})}
         #[cfg(not(any(target_os="android",target_os="linux",target_os="windows",target_os="macos",target_os="ios")))]
         {Err(GpuError::NotImplemented(self.backend))}
     }
