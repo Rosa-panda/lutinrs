@@ -998,9 +998,73 @@ fn environment_terms(normal:Vector3,view:Vector3,key:Vector3,fill:Vector3,roughn
         grazing:(1.0-nv).powi(5),roughness,
     }
 }
+/// Directional GGX split-sum integration, following the physical integral
+/// used by r188's generateDFGLUT.js and Karis's IBL derivation. Generate
+/// native f32 coefficients once, rather than shipping upstream LUT bytes.
+fn dfg_integral(nv:f32,roughness:f32)->[f32;2]{
+    const N:usize=16;const SAMPLES:usize=4096;
+    static LUT:std::sync::OnceLock<[[[f32;2];N];N]>=std::sync::OnceLock::new();
+    let data=LUT.get_or_init(||{
+        let mut lut=[[[0.0;2];N];N];
+        // Reuse each roughness's stratified GGX half-vector sequence.
+        // Equal-probability azimuth and reversed-bit polar samples.
+        let azimuth:Vec<_>=(0..SAMPLES).map(|i|{
+            let a=std::f64::consts::TAU*(i as f64+0.5)/SAMPLES as f64;a.cos()
+        }).collect();
+        for x in 0..N{
+            let r=(x as f64+0.5)/N as f64;let a2=r.powi(4);
+            let half:Vec<_>=(0..SAMPLES).map(|i|{
+                let u=(i as u32).reverse_bits() as f64/4_294_967_296.0;
+                let z=((1.0-u)/(1.0+(a2-1.0)*u)).clamp(0.0,1.0).sqrt();
+                [azimuth[i]*(1.0-z*z).max(0.0).sqrt(),z]
+            }).collect();
+            for y in 0..N{
+                let nv=(y as f64+0.5)/N as f64;let vx=(1.0-nv*nv).sqrt();
+                let root_v=(a2+(1.0-a2)*nv*nv).sqrt();
+                let mut sum=[0.0f64;2];
+                for &[hx,hz] in &half{
+                    let vh=(vx*hx+nv*hz).clamp(0.0,1.0);
+                    let nl=2.0*vh*hz-nv;
+                    if nl<=0.0||hz==0.0{continue;}
+                    let root_l=(a2+(1.0-a2)*nl*nl).sqrt();
+                    // Correlated Smith visibility times the reflected
+                    // direction Jacobian for NDF half-vector sampling.
+                    let denominator=nl*root_v+nv*root_l;
+                    let weight=2.0*vh*nl/(denominator*hz);
+                    let fresnel=(1.0-vh).powi(5);
+                    sum[0]+=(1.0-fresnel)*weight;
+                    sum[1]+=fresnel*weight;
+                }
+                // Numerical integration can very slightly overestimate
+                // unit reflected energy. Normalize only the overshoot.
+                let inv=1.0/(SAMPLES as f64).max(sum[0]+sum[1]);
+                lut[y][x]=[(sum[0]*inv)as f32,(sum[1]*inv)as f32];
+            }
+        }
+        lut
+    });
+    let coordinate=|v:f32|{let z=(v.clamp(0.0,1.0)*N as f32-0.5).clamp(0.0,(N-1)as f32);
+        let i=z.floor()as usize;(i,(i+1).min(N-1),z-i as f32)};
+    let (x0,x1,tx)=coordinate(roughness);let (y0,y1,ty)=coordinate(nv);
+    std::array::from_fn(|k|{
+        let a=data[y0][x0][k]+(data[y0][x1][k]-data[y0][x0][k])*tx;
+        let b=data[y1][x0][k]+(data[y1][x1][k]-data[y1][x0][k])*tx;
+        a+(b-a)*ty
+    })
+}
+/// Fdez-Agüera energy closure for the lost single-scatter lobe. Use the
+/// integrated DFG coefficients, not a roughness-only Schlick reduction.
+fn dfg_scatter(f0:f32,f90:f32,[a,b]:[f32;2])->f32{
+    let single=(f0*a+f90*b).clamp(0.0,1.0);
+    let missing=(1.0-a-b).clamp(0.0,1.0);
+    let average=f0+(1.0-f0)/21.0;
+    let multiple=single*average*missing/(1.0-missing*average).max(1e-6);
+    (single+multiple).clamp(0.0,1.0)
+}
 #[derive(Clone, Copy)]
 struct SurfaceLighting {
     environment: EnvironmentTerms,
+    dfg:Option<[f32;2]>,
     direct_diffuse: [f32; 3],
     direct_eon_multi:[f32;3],eon_average:f32,eon_view:f32,
     direct_f0: [f32; 3],
@@ -1018,6 +1082,7 @@ impl SurfaceLighting {
     fn new(environment: EnvironmentTerms, coat_transmit: f32) -> Self {
         Self {
             environment,
+            dfg:None,
             direct_diffuse: [0.0; 3],
             direct_eon_multi:[0.0;3],eon_average:1.0,eon_view:1.0,
             direct_f0: [0.0; 3],
@@ -1464,13 +1529,18 @@ fn surface_lighting(
     }
     let rough_diffuse=RoughDiffuse::new(maps.diffuse_roughness,nv);
     let mut out = SurfaceLighting::new(env, coat_transmit);
+    if !historical&&matches!(tri.model,StudioModel::Pbr){out.dfg=Some(dfg_integral(nv,roughness));}
+    let coat_indirect=if !historical&&maps.clearcoat>0.0{
+        let [a,b]=dfg_integral(coat_nv,maps.clearcoat_roughness);
+        (0.04*a+b).clamp(0.0,1.0)
+    }else{0.04+0.96*coat_grazing};
     if let Some(eon)=rough_diffuse{out.eon_average=eon.average;out.eon_view=eon.view_albedo;}
     out.sheen_color=maps.sheen_color;
     out.film_amount=if maps.film_thickness>0.0{maps.film_amount}else{0.0};out.film_ior=maps.film_ior;out.film_thickness=maps.film_thickness;out.film_cos=nv;
     if maps.sheen_color.iter().any(|&v|v>0.0){out.sheen_albedo=sheen_hemisphere(normal,view,maps.sheen_roughness);}
     if let Some((texture,rotation))=environment{if maps.clearcoat>0.0{
         let coat=environment_lobe(texture,rotation,coat_reflection,maps.clearcoat_roughness*maps.clearcoat_roughness*2.0)?;
-        for (i,r) in coat.into_iter().enumerate(){out.coat_specular[i]+=(0.04+0.96*coat_grazing)*r*maps.clearcoat*material_environment_intensity;}
+        for (i,r) in coat.into_iter().enumerate(){out.coat_specular[i]+=coat_indirect*r*maps.clearcoat*material_environment_intensity;}
     }}
     let direct = |out: &mut SurfaceLighting, direction:Vector3, intensity:f32, color:Color| -> Result<(),StudioError> {
         let terms = if let Some(basis)=maps.anisotropy{anisotropic_terms(normal,view,direction,roughness,intensity,basis)}else{light_terms(normal, view, direction, roughness, intensity)};
@@ -1504,7 +1574,7 @@ fn surface_lighting(
         if maps.clearcoat > 0.0 && environment.is_none() {
             let coat = environment_profile(coat_normal, view, key, fill, maps.clearcoat_roughness);
             for (i, radiance) in coat.reflected.into_iter().enumerate() {
-                out.coat_specular[i] += (0.04 + 0.96 * coat_grazing) * radiance * maps.clearcoat;
+                out.coat_specular[i] += coat_indirect * radiance * maps.clearcoat;
             }
         }
         if tri.receive_shadow {
@@ -1539,7 +1609,7 @@ fn surface_lighting(
                         let radiance = (ground + (sky - ground) * r) * l.intensity;
                         out.environment.reflected[i] += radiance;
                         out.coat_specular[i] +=
-                            (ground+(sky-ground)*coat_r)*l.intensity*(0.04 + 0.96 * coat_grazing) * maps.clearcoat;
+                            (ground+(sky-ground)*coat_r)*l.intensity*coat_indirect * maps.clearcoat;
                     }
                 }
             }
@@ -1626,16 +1696,41 @@ fn shade_radiance_channel(
     let base = base.clamp(0.0, 1.0);
     let f0 = dielectric_f0 + (base - dielectric_f0) * metal;let f90=metal+(1.0-metal)*specular_intensity;
     let env = lighting.environment;
-    let env_fresnel = f0 + ((f90 - env.roughness).max(f0) - f0) * env.grazing;
-    let mut radiance=if lighting.eon_average<1.0{
+    let legacy_fresnel=f0+((f90-env.roughness).max(f0)-f0)*env.grazing;
+    let (env_specular,env_diffuse,compensation)=if let Some(dfg)=lighting.dfg{
+        // r188 computes dielectric and metallic indirect scatter separately,
+        // since mixing F0 before a nonlinear multiscatter term is not
+        // equivalent. The dielectric lobe also removes available diffuse.
+        let dielectric=dfg_scatter(dielectric_f0,f90,dfg);
+        let metallic=dfg_scatter(base,f90,dfg);
+        let energy=(dfg[0]+dfg[1]).max(1e-6);
+        (dielectric+(metallic-dielectric)*metal,1.0-dielectric,
+            1.0+f0*(1.0/energy-1.0).max(0.0))
+    }else{(legacy_fresnel,1.0-legacy_fresnel,1.0)};
+    let direct_specular=(f0*lighting.direct_f0[channel]+lighting.direct_grazing[channel]*f90)*compensation;
+    let mut radiance=if lighting.dfg.is_none(){
+        // Preserve the old arithmetic order for local LegacyStudio
+        // before/after comparisons, including EON's legacy approximation.
+        let env_fresnel=legacy_fresnel;
+        if lighting.eon_average<1.0{
+            let multi=base*base*lighting.eon_average/(1.0-base*(1.0-lighting.eon_average)).max(1e-7);
+            let diffuse_albedo=base*lighting.eon_view+multi*(1.0-lighting.eon_view);
+            diffuse_albedo*(1.0-metal)*env.diffuse[channel]*(1.0-env_fresnel)+env_fresnel*env.reflected[channel]
+                +(base*lighting.direct_diffuse[channel]+multi*lighting.direct_eon_multi[channel])*(1.0-metal)*(1.0-f0)
+                +f0*lighting.direct_f0[channel]+lighting.direct_grazing[channel]*f90
+        }else{
+            let mut r=base*(1.0-metal)*env.diffuse[channel]*(1.0-env_fresnel)+env_fresnel*env.reflected[channel];
+            r+=base*(1.0-metal)*(1.0-f0)*lighting.direct_diffuse[channel]+f0*lighting.direct_f0[channel]+lighting.direct_grazing[channel]*f90;r
+        }
+    }else if lighting.eon_average<1.0{
         let multi=base*base*lighting.eon_average/(1.0-base*(1.0-lighting.eon_average)).max(1e-7);
         let diffuse_albedo=base*lighting.eon_view+multi*(1.0-lighting.eon_view);
-        diffuse_albedo*(1.0-metal)*env.diffuse[channel]*(1.0-env_fresnel)+env_fresnel*env.reflected[channel]
+        diffuse_albedo*(1.0-metal)*env.diffuse[channel]*env_diffuse+env_specular*env.reflected[channel]
             +(base*lighting.direct_diffuse[channel]+multi*lighting.direct_eon_multi[channel])*(1.0-metal)*(1.0-f0)
-            +f0*lighting.direct_f0[channel]+lighting.direct_grazing[channel]*f90
+            +direct_specular
     }else{
-        let mut r=base*(1.0-metal)*env.diffuse[channel]*(1.0-env_fresnel)+env_fresnel*env.reflected[channel];
-        r+=base*(1.0-metal)*(1.0-f0)*lighting.direct_diffuse[channel]+f0*lighting.direct_f0[channel]+lighting.direct_grazing[channel]*f90;r
+        let mut r=base*(1.0-metal)*env.diffuse[channel]*env_diffuse+env_specular*env.reflected[channel];
+        r+=base*(1.0-metal)*(1.0-f0)*lighting.direct_diffuse[channel]+direct_specular;r
     };
     if lighting.film_amount>0.0{
         let f=thin_film(f0,lighting.film_cos,lighting.film_ior,lighting.film_thickness,channel);
