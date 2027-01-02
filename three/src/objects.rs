@@ -287,17 +287,35 @@ pub struct TypedMesh{
     pub object:Object3D,pub geometry:crate::BufferGeometryData,pub materials:Vec<MeshStandardMaterial>,
     /// Static morph influences in target order. Animation ownership remains separate.
     pub morph_weights:Vec<f32>,
+    /// Optional authored name for each target in the same order as influences.
+    pub morph_target_names:Vec<String>,
 }
 impl TypedMesh{
     pub fn new(geometry:crate::BufferGeometryData,materials:Vec<MeshStandardMaterial>)->Result<Self,ObjectError>{
         geometry.validate().map_err(|_|ObjectError::InvalidParameter)?;
         if materials.is_empty()||materials.len()>4096||geometry.groups.iter().any(|g|g.material_index>=materials.len()){return Err(ObjectError::InvalidParameter);}
         let morph_weights=vec![0.0;geometry.morph_target_count()];
-        Ok(Self{object:Object3D::new(),geometry,materials,morph_weights})
+        let morph_target_names=(0..morph_weights.len()).map(|i|i.to_string()).collect();
+        Ok(Self{object:Object3D::new(),geometry,materials,morph_weights,morph_target_names})
     }
     pub fn set_morph_weights(&mut self,weights:&[f32])->Result<(),ObjectError>{
         if weights.len()!=self.geometry.morph_target_count()||weights.iter().any(|w|!w.is_finite()){return Err(ObjectError::InvalidParameter);}
         self.morph_weights=weights.to_vec();Ok(())
+    }
+    pub fn set_morph_target_names(&mut self,names:&[String])->Result<(),ObjectError>{
+        if names.len()!=self.geometry.morph_target_count()||names.iter().any(|n|n.is_empty()||n.len()>4096){return Err(ObjectError::InvalidParameter);}
+        let unique=names.iter().collect::<std::collections::BTreeSet<_>>();
+        if unique.len()!=names.len(){return Err(ObjectError::InvalidParameter);}
+        self.morph_target_names=names.to_vec();Ok(())
+    }
+    /// Stable target index in the immutable authored dictionary.
+    pub fn morph_target_index(&self,name:&str)->Option<usize>{
+        self.morph_target_names.iter().position(|n|n==name)
+    }
+    pub fn set_morph_weight(&mut self,name:&str,value:f32)->Result<(),ObjectError>{
+        if !value.is_finite(){return Err(ObjectError::InvalidParameter);}
+        let index=self.morph_target_index(name).ok_or(ObjectError::InvalidReference)?;
+        *self.morph_weights.get_mut(index).ok_or(ObjectError::InvalidReference)?=value;Ok(())
     }
     pub fn baked_geometry(&self)->Result<crate::BufferGeometryData,ObjectError>{
         self.geometry.bake_morphs(&self.morph_weights).map_err(|_|ObjectError::InvalidParameter)

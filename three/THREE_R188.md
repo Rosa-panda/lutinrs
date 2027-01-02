@@ -191,3 +191,5 @@ Grouped primitive options now also admit subdivided boxes and angle-limited cyli
 ### Static glTF morph targets
 
 Native typed static morphs now export FLOAT VEC3 POSITION/NORMAL/TANGENT delta accessors with POSITION bounds and mesh weights. Absolute targets convert to deltas; tangent handedness changes and nonstandard morph semantics are rejected. Import supports sparse/dense delta accessors, zero-fills missing semantics per target and preserves node weights overriding mesh weights. Matching primitive layouts merge into one typed multi-group mesh; incompatible layouts retain separate groups. No animation channels, skinning or named target dictionaries yet. Source-only; not compiled/tested in cloud.
+
+`TypedMesh` now also supports checked unique morph target names, name→index lookup and named weight setters. glTF `extras.targetNames` round-trips these names; absent names default to index strings. Invalid or duplicate names are explicitly rejected. No animated sampling or binding in #182.

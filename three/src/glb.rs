@@ -523,7 +523,11 @@ impl Writer {
             let json=format!("{{\"attributes\":{{{attributes}}},\"indices\":{indices},\"material\":{material},\"mode\":4{targets_json}}}");self.account_json(json.len())?;primitives.push(json);
         }
         if primitives.is_empty(){return Err(ExportError::InvalidAttribute);}
-        let i=self.meshes.len();let prefix=format!("{{\"name\":{},\"primitives\":[",quote(name));let weights=if target_count==0{String::new()}else{format!(",\"weights\":{}",nums(&mesh.morph_weights))};
+        let i=self.meshes.len();let prefix=format!("{{\"name\":{},\"primitives\":[",quote(name));let weights=if target_count==0{String::new()}else{
+            if mesh.morph_target_names.len()!=target_count||mesh.morph_target_names.iter().any(|n|n.is_empty()||n.len()>4096)||mesh.morph_target_names.iter().collect::<std::collections::BTreeSet<_>>().len()!=target_count{return Err(ExportError::InvalidAttribute);}
+            let names=mesh.morph_target_names.iter().map(|name|quote(name)).collect::<Vec<_>>().join(",");
+            format!(",\"weights\":{},\"extras\":{{\"targetNames\":[{names}]}}",nums(&mesh.morph_weights))
+        };
         self.account_json(prefix.len()+primitives.len()+2+weights.len())?;self.meshes.push(format!("{prefix}{}]{weights}}}",primitives.join(",")));Ok(i)
     }
     fn reserve_node(&mut self, depth: usize) -> Result<usize, ExportError> {
