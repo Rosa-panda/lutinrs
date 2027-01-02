@@ -48,6 +48,7 @@ pub struct NativeTexture {
 pub struct NativeTextureView {
     backend: Backend,
     descriptor: TextureViewDescriptor,
+    swizzle:crate::image::ViewSwizzle,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     metal: Rc<crate::metal::PersistentResource>,
     #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
@@ -406,6 +407,7 @@ impl NativeTextureView {
     pub const fn backend(&self) -> Backend { self.backend }
     pub const fn descriptor(&self) -> TextureViewDescriptor { self.descriptor }
     pub const fn texture_descriptor(&self) -> TextureDescriptor { self.texture.descriptor }
+    pub const fn swizzle(&self)->crate::image::ViewSwizzle {self.swizzle}
 }
 impl NativeSampler {
     pub const fn backend(&self) -> Backend { self.backend }
@@ -1651,17 +1653,22 @@ impl NativeDevice {
     }
 
     pub fn create_texture_view(&self, texture: &NativeTexture, descriptor: TextureViewDescriptor) -> Result<NativeTextureView, GpuError> {
+        self.create_texture_view_swizzle(texture,descriptor,crate::image::ViewSwizzle::IDENTITY)
+    }
+    /// Sample-only color channel mapping on an ordinary render/texture target.
+    pub fn create_texture_view_swizzle(&self,texture:&NativeTexture,descriptor:TextureViewDescriptor,swizzle:crate::image::ViewSwizzle)->Result<NativeTextureView,GpuError>{
         self.require_backend(texture.backend)?;
         descriptor.validate(texture.descriptor)?;
+        if !swizzle.is_identity()&&(descriptor.aspect!=crate::api::TextureAspect::Color||texture.descriptor.samples()!=1||!texture.descriptor.usage().contains(TextureUsage::SAMPLED)){return Err(GpuError::InvalidDescriptor("swizzle requires sampled single-sample color view"));}
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
-            let metal = self.metal.create_view(&texture.metal, texture.descriptor, descriptor)?;
-            Ok(NativeTextureView { backend: self.backend, descriptor, texture: texture.clone(), metal })
+            let metal = self.metal.create_view_swizzle(&texture.metal,texture.descriptor,descriptor,swizzle)?;
+            Ok(NativeTextureView { backend: self.backend, descriptor, swizzle, texture: texture.clone(), metal })
         }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
         {
-            let vulkan = self.vulkan.create_view(&texture.vulkan, texture.descriptor, descriptor)?;
-            Ok(NativeTextureView { backend: self.backend, descriptor, texture: texture.clone(), vulkan })
+            let vulkan = self.vulkan.create_view_swizzle(&texture.vulkan,texture.descriptor,descriptor,swizzle)?;
+            Ok(NativeTextureView { backend: self.backend, descriptor, swizzle, texture: texture.clone(), vulkan })
         }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { Err(GpuError::NotImplemented(self.backend)) }

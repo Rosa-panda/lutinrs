@@ -684,15 +684,21 @@ impl PersistentDevice {
     }
 
     pub(crate) fn create_view(&self, texture: &Rc<PersistentTexture>, source: TextureDescriptor, view: TextureViewDescriptor) -> Result<Rc<PersistentResource>, GpuError> {
+        self.create_view_swizzle(texture,source,view,crate::image::ViewSwizzle::IDENTITY)
+    }
+    pub(crate) fn create_view_swizzle(&self,texture:&Rc<PersistentTexture>,source:TextureDescriptor,view:TextureViewDescriptor,swizzle:crate::image::ViewSwizzle)->Result<Rc<PersistentResource>,GpuError>{
         self.0.active()?;
         if !Rc::ptr_eq(&self.0, &texture.context) {
             return Err(GpuError::InvalidDescriptor("resource belongs to another Vulkan device owner"));
         }
         view.validate(source)?;
         let image = texture.get_image()?;
+        if !swizzle.is_identity()&&(view.aspect!=TextureAspect::Color||source.samples()!=1||!source.usage().contains(crate::TextureUsage::SAMPLED)){return Err(GpuError::InvalidDescriptor("swizzle requires sampled single-sample color view"));}
+        use crate::image::ViewChannel::*;
+        let components=if swizzle.is_identity(){[0;4]}else{swizzle.0.map(|channel|match channel{Zero=>1,One=>2,Red=>3,Green=>4,Blue=>5,Alpha=>6})};
         let info = ViewInfo {
             s_type: 15, next: ptr::null(), flags: 0, image, view_type: 1,
-            format: offscreen::native_format(source.format()), components: [0; 4],
+            format: offscreen::native_format(source.format()), components,
             range: ViewRange {
                 aspect_mask: match view.aspect { TextureAspect::Color => 1, TextureAspect::Depth => 2, TextureAspect::DepthStencil => 6 },
                 base_mip_level: view.base_mip, level_count: view.mip_count, base_array_layer: 0, layer_count: 1,

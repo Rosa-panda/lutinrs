@@ -838,16 +838,28 @@ mod native {
         }
 
         pub(crate) fn create_view(&self, texture: &Rc<PersistentResource>, source: TextureDescriptor, view: TextureViewDescriptor) -> Result<Rc<PersistentResource>, GpuError> {
+            self.create_view_swizzle(texture,source,view,crate::image::ViewSwizzle::IDENTITY)
+        }
+        pub(crate) fn create_view_swizzle(&self,texture:&Rc<PersistentResource>,source:TextureDescriptor,view:TextureViewDescriptor,swizzle:crate::image::ViewSwizzle)->Result<Rc<PersistentResource>,GpuError>{
             self.same(texture)?;
             view.validate(source)?;
-            if view.base_mip == 0 && view.mip_count == source.mip_levels() { return Ok(Rc::clone(texture)); }
+            if !swizzle.is_identity()&&(view.aspect!=crate::api::TextureAspect::Color||source.samples()!=1||!source.usage().contains(crate::TextureUsage::SAMPLED)){return Err(GpuError::InvalidDescriptor("swizzle requires sampled single-sample color view"));}
+            if swizzle.is_identity() && view.base_mip == 0 && view.mip_count == source.mip_levels() { return Ok(Rc::clone(texture)); }
             let _pool = Pool::new()?;
             let levels = Range { location: view.base_mip as usize, length: view.mip_count as usize };
             let slices = Range { location: 0, length: 1 };
             let texture_type = if source.samples() == 1 { 2 } else { 4 };
-            Owned::new(send!(texture.ptr(), c"newTextureViewWithPixelFormat:textureType:levels:slices:", Object,
-                usize => format(source.format()), usize => texture_type, Range => levels, Range => slices),
-                "newTextureViewWithPixelFormat:textureType:levels:slices:").map(|object| self.own(object))
+            let native=if swizzle.is_identity(){send!(texture.ptr(),c"newTextureViewWithPixelFormat:textureType:levels:slices:",Object,usize=>format(source.format()),usize=>texture_type,Range=>levels,Range=>slices)}else{
+                let device=self.0.device.ptr();if !metal_supports_family(device,1002)&&!metal_supports_family(device,2002){return Err(GpuError::NotImplemented(Backend::Metal));}
+                // SAFETY: static selector and exact four-byte MTLTextureSwizzleChannels ABI.
+                let selector=unsafe{sel_registerName(c"newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:".as_ptr())};
+                if send!(texture.ptr(),c"respondsToSelector:",i8,Sel=>selector)==0{return Err(GpuError::NotImplemented(Backend::Metal));}
+                #[repr(C)] #[derive(Clone,Copy)] struct SwizzleChannels {red:u8,green:u8,blue:u8,alpha:u8}
+                use crate::image::ViewChannel::*;
+                let [red,green,blue,alpha]=swizzle.0.map(|channel|match channel{Zero=>0,One=>1,Red=>2,Green=>3,Blue=>4,Alpha=>5});
+                send!(texture.ptr(),c"newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:",Object,usize=>format(source.format()),usize=>texture_type,Range=>levels,Range=>slices,SwizzleChannels=>SwizzleChannels{red,green,blue,alpha})
+            };
+            Owned::new(native,"native texture view").map(|object|self.own(object))
         }
 
         pub(crate) fn create_sampler(&self, descriptor: SamplerDescriptor) -> Result<Rc<PersistentResource>, GpuError> {
