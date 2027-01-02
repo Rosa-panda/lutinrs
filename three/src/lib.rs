@@ -57,7 +57,7 @@ pub use geometry::{Bounds, BufferGeometry, GeometryError, GeometryReport};
 pub use geometry_extended::{LineGeometry, WireframeGeometry, EdgesGeometry, PolyhedronGeometry, ShapeGeometry};
 pub use glb::{export_glb, export_gltf_json, GltfDocument, ExportError};
 pub use helpers::{ArrowHelper,AxesHelper,Box3Helper,BoxHelper,CameraHelper,GridHelper,PlaneHelper,PolarGridHelper,SphereHelper,DirectionalLightHelper,HemisphereLightHelper,PointLightHelper,SpotLightHelper};
-pub use import::{import_glb, import_gltf_json, ImportError};
+pub use import::{import_glb, import_glb_with_images, import_gltf_json,import_gltf_json_with_resources,GltfImageInput, ImportError};
 pub use lights::{
     AmbientLight, DirectionalLight, EnvironmentLight, HemisphereLight, Light, LightKind, PointLight,
     SpotLight, RectAreaLight, LightProbe, LightShadow, DirectionalLightShadow, PointLightShadow, SpotLightShadow,

@@ -180,6 +180,10 @@ pub struct GLTFLoader;
 impl GLTFLoader{
     pub fn new()->Self{Self}
     pub fn parse_json_with_buffers(&self,bytes:&[u8],buffers:&[Option<&[u8]>])->Result<Scene,LoaderError>{check_bytes(bytes)?;Ok(crate::import_gltf_json(bytes,buffers)?)}
+    pub fn parse_glb_with_images(&self,bytes:&[u8],images:&[Option<crate::GltfImageInput<'_>>])->Result<Scene,LoaderError>{check_bytes(bytes)?;Ok(crate::import_glb_with_images(bytes,images)?)}
+    pub fn parse_json_with_resources(&self,bytes:&[u8],buffers:&[Option<&[u8]>],images:&[Option<crate::GltfImageInput<'_>>])->Result<Scene,LoaderError>{
+        check_bytes(bytes)?;Ok(crate::import_gltf_json_with_resources(bytes,buffers,images)?)
+    }
     pub fn parse(&self,bytes:&[u8])->Result<Scene,LoaderError>{
         check_bytes(bytes)?;if bytes.starts_with(b"glTF"){Ok(import_glb(bytes)?)}else{Ok(crate::import_gltf_json(bytes,&[])?) }
     }

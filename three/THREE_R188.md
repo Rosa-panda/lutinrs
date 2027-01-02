@@ -209,3 +209,9 @@ VEC4 tangent streams are now read from typed static/morphed geometry, transforme
 ### Convex B-rep clipping and Boolean subset
 
 In addition to the approximate SDF grid field, `ConvexSolid` now admits exact-position-welded closed outward convex triangulations after adjacency, vertex links, manifold and convex supporting-plane validation. Its bounded f64 half-space clipping caches one crossing per undirected edge and derives the outward cap from the oriented unmatched boundary cycle. `intersection` clips by supporting planes, `difference_pieces` returns separate convex partitions (not fused mesh). `ConvexFaceStyle` specifies cut material index and linear color; `ConvexMesh` emits flat-face normals and typed material groups and checks emitted f32 topology. Precision/degenerate/work limits explicitly error; tolerance-based, not exact arithmetic or arbitrary concave CSG. References Manifold design wiki and VTK closed-surface clipping. No cloud compilation/test.
+
+### Explicit local glTF image resources
+
+`import_gltf_json_with_resources` / `GLTFLoader::parse_json_with_resources` accepts indexed caller-supplied PNG bytes or validated decoded TextureImage resources alongside local buffer slices. Embedded PNG handling remains; caller-decoded formats use the typed image contract. No implicit URI/filesystem/network access and no claim of native JPEG decoder. Resource counts and image memory are bounded; missing external resources report errors. Source-only.
+
+GLB input also accepts explicit `import_glb_with_images` / `GLTFLoader::parse_glb_with_images` indexed overrides for host-predecoded resources while validating the binary container normally.

@@ -375,9 +375,15 @@ impl Accessor<'_> {
         }Ok(out)
     }
 }
+/// Caller-owned local image resources. No filesystem/URI access is implied.
+/// A decoded texture can come from a host codec without giving the crate any
+/// external resource access; the native PNG input path remains dependency-free.
+#[derive(Clone,Copy,Debug)]
+pub enum GltfImageInput<'a>{Png(&'a[u8]),Decoded(&'a crate::TextureImage)}
 struct Reader<'a> {
     doc: &'a Json,
     buffers:Vec<&'a[u8]>,
+    image_inputs:&'a[Option<GltfImageInput<'a>>],
     visited: Vec<bool>,
     allocated: usize,
     texture_cache:std::collections::HashMap<(usize,bool),std::sync::Arc<crate::Texture>>,
@@ -449,9 +455,27 @@ impl<'a> Reader<'a> {
         if let Some(texture)=self.texture_cache.get(&(index,srgb)){return Ok(texture.clone());}
         let texture=array(self.doc,"textures")?.get(index).ok_or(ImportError::InvalidReference)?;
         require_absent(texture,&["extensions"])?;
-        let image=array(self.doc,"images")?.get(required(texture,"source")?.uint()?).ok_or(ImportError::InvalidReference)?;
+        let source_index=required(texture,"source")?.uint()?;
+        let image=array(self.doc,"images")?.get(source_index).ok_or(ImportError::InvalidReference)?;
         require_absent(image,&["extensions"])?;
-        let img=if let Some(uri)=image.get("uri"){
+        if image.get("uri").is_some()&&image.get("bufferView").is_some(){return Err(ImportError::InvalidAttribute);}
+        let img=if let Some(input)=self.image_inputs.get(source_index).copied().flatten(){
+            match input{
+                GltfImageInput::Png(bytes)=>{
+                    if bytes.len()>MAX_BYTES{return Err(ImportError::TooLarge);}
+                    if image.get("mimeType").is_some_and(|m|m.string().ok()!=Some("image/png")){return Err(ImportError::InvalidAttribute);}
+                    crate::decode_png_texture(bytes).map_err(|e|ImportError::UnsupportedFeature(format!("PNG texture: {e}")))?
+                }
+                GltfImageInput::Decoded(image)=>{
+                    image.validate().map_err(|_|ImportError::InvalidAttribute)?;
+                    if image.depth!=1{return Err(ImportError::InvalidAttribute);}
+                    // Decoded data is copied only after validation and accounting.
+                    let bytes=match &image.data{crate::TexelData::U8(_)=>1,crate::TexelData::U16(_)=>2,crate::TexelData::F32(_)=>4};
+                    self.account(image.width as usize*image.height as usize,image.format.channels()*bytes)?;
+                    image.clone()
+                }
+            }
+        }else if let Some(uri)=image.get("uri"){
             if image.get("bufferView").is_some(){return Err(ImportError::InvalidAttribute);}
             let uri=uri.string()?;let data=decode_embedded(uri,"data:image/png;base64,")?;
             crate::decode_png_texture(&data).map_err(|e|ImportError::UnsupportedFeature(format!("PNG texture: {e}")))?
@@ -894,6 +918,9 @@ impl<'a> Reader<'a> {
 /// nonopaque vertex alpha, external URIs, skins/animation and unsupported
 /// material modes/resources return explicit errors. Rotations use XYZ Euler.
 pub fn import_glb(bytes: &[u8]) -> Result<Scene, ImportError> {
+    import_glb_with_images(bytes,&[])
+}
+pub fn import_glb_with_images(bytes:&[u8],images:&[Option<GltfImageInput<'_>>])->Result<Scene,ImportError>{
     if bytes.len() > MAX_BYTES {
         return Err(ImportError::TooLarge);
     }
@@ -935,15 +962,25 @@ pub fn import_glb(bytes: &[u8]) -> Result<Scene, ImportError> {
         if length>bin.len()||bin.len()-length>3{return Err(ImportError::InvalidContainer);}
         vec![&bin[..length]]
     };
-    import_document(&doc,buffers)
+    let definitions=array(&doc,"images")?;
+    if definitions.len()>4096||(!images.is_empty()&&images.len()!=definitions.len()){return Err(ImportError::InvalidReference);}
+    import_document(&doc,buffers,images)
 }
 
 /// Local JSON glTF with caller-supplied raw buffers indexed by the document.
 /// Empty supplied list permits embedded data URI buffers only. Supplying data
 /// never resolves a filename, URI or network request.
 pub fn import_gltf_json(bytes:&[u8],supplied:&[Option<&[u8]>])->Result<Scene,ImportError>{
+    import_gltf_json_with_resources(bytes,supplied,&[])
+}
+/// Load glTF JSON using indexed local, caller-supplied buffers and images.
+/// Missing resources may be embedded data URIs; external URI resolution is
+/// deliberately not performed by the library.
+pub fn import_gltf_json_with_resources(bytes:&[u8],supplied:&[Option<&[u8]>],images:&[Option<GltfImageInput<'_>>])->Result<Scene,ImportError>{
     if bytes.len()>MAX_BYTES{return Err(ImportError::TooLarge);}
     let doc=json::parse(bytes)?;let definitions=array(&doc,"buffers")?;
+    let image_defs=array(&doc,"images")?;
+    if image_defs.len()>4096||!images.is_empty()&&images.len()!=image_defs.len(){return Err(ImportError::InvalidReference);}
     if definitions.len()>4096||(!supplied.is_empty()&&supplied.len()!=definitions.len()){return Err(ImportError::InvalidReference);}
     let mut owned=Vec::<Option<Vec<u8>>>::with_capacity(definitions.len());let mut total=0usize;
     for(i,b)in definitions.iter().enumerate(){
@@ -957,7 +994,7 @@ pub fn import_gltf_json(bytes:&[u8],supplied:&[Option<&[u8]>])->Result<Scene,Imp
         }
     }
     let buffers=owned.iter().enumerate().map(|(i,v)|v.as_deref().or_else(||supplied.get(i).copied().flatten()).ok_or(ImportError::InvalidReference)).collect::<Result<Vec<_>,_>>()?;
-    import_document(&doc,buffers)
+    import_document(&doc,buffers,images)
 }
 fn decode_embedded(uri:&str,prefix:&str)->Result<Vec<u8>,ImportError>{
     let text=uri.strip_prefix(prefix).ok_or_else(||ImportError::UnsupportedFeature("external resource URI".into()))?;
@@ -975,7 +1012,7 @@ fn decode_embedded(uri:&str,prefix:&str)->Result<Vec<u8>,ImportError>{
     }
     if out.len()>MAX_BYTES{return Err(ImportError::TooLarge);}Ok(out)
 }
-fn import_document(doc:&Json,buffers:Vec<&[u8]>)->Result<Scene,ImportError>{
+fn import_document<'a>(doc:&'a Json,buffers:Vec<&'a[u8]>,image_inputs:&'a[Option<GltfImageInput<'a>>])->Result<Scene,ImportError>{
     if required(required(doc, "asset")?, "version")?.string()? != "2.0" {
         return Err(ImportError::Unsupported);
     }
@@ -1014,6 +1051,7 @@ fn import_document(doc:&Json,buffers:Vec<&[u8]>)->Result<Scene,ImportError>{
     let mut reader = Reader {
         doc,
         buffers,
+        image_inputs,
         visited: vec![false; nodes.len()],
         allocated: 0,
         texture_cache:std::collections::HashMap::new(),
