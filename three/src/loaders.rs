@@ -179,8 +179,9 @@ impl Loader for FileLoader{
 pub struct GLTFLoader;
 impl GLTFLoader{
     pub fn new()->Self{Self}
+    pub fn parse_json_with_buffers(&self,bytes:&[u8],buffers:&[Option<&[u8]>])->Result<Scene,LoaderError>{check_bytes(bytes)?;Ok(crate::import_gltf_json(bytes,buffers)?)}
     pub fn parse(&self,bytes:&[u8])->Result<Scene,LoaderError>{
-        check_bytes(bytes)?;Ok(import_glb(bytes)?)
+        check_bytes(bytes)?;if bytes.starts_with(b"glTF"){Ok(import_glb(bytes)?)}else{Ok(crate::import_gltf_json(bytes,&[])?) }
     }
 }
 impl Loader for GLTFLoader{

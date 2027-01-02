@@ -46,9 +46,9 @@ pub use core::{Intersection, Layers, NodePath, RaycastError, Raycaster};
 pub use fog::{Fog, FogExp2, FogMode};
 pub use geometry::{Bounds, BufferGeometry, GeometryError, GeometryReport};
 pub use geometry_extended::{LineGeometry, WireframeGeometry, EdgesGeometry, PolyhedronGeometry, ShapeGeometry};
-pub use glb::{export_glb, ExportError};
+pub use glb::{export_glb, export_gltf_json, GltfDocument, ExportError};
 pub use helpers::{ArrowHelper,AxesHelper,Box3Helper,BoxHelper,CameraHelper,GridHelper,PlaneHelper,PolarGridHelper,SphereHelper,DirectionalLightHelper,HemisphereLightHelper,PointLightHelper,SpotLightHelper};
-pub use import::{import_glb, ImportError};
+pub use import::{import_glb, import_gltf_json, ImportError};
 pub use lights::{
     AmbientLight, DirectionalLight, EnvironmentLight, HemisphereLight, Light, LightKind, PointLight,
     SpotLight, RectAreaLight, LightProbe, LightShadow, DirectionalLightShadow, PointLightShadow, SpotLightShadow,

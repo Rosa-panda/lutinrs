@@ -377,7 +377,7 @@ impl Accessor<'_> {
 }
 struct Reader<'a> {
     doc: &'a Json,
-    bin: &'a [u8],
+    buffers:Vec<&'a[u8]>,
     visited: Vec<bool>,
     allocated: usize,
     texture_cache:std::collections::HashMap<(usize,bool),std::sync::Arc<crate::Texture>>,
@@ -396,9 +396,9 @@ impl<'a> Reader<'a> {
     fn buffer_view(&self,index:usize)->Result<(&'a Json,&'a[u8],usize),ImportError>{
         let view=array(self.doc,"bufferViews")?.get(index).ok_or(ImportError::InvalidReference)?;
         require_absent(view,&["extensions"])?;
-        if required(view,"buffer")?.uint()?!=0{return Err(ImportError::Unsupported);}
+        let buffer=*self.buffers.get(required(view,"buffer")?.uint()?).ok_or(ImportError::InvalidReference)?;
         let offset=uint(view,"byteOffset",0)?;let length=required(view,"byteLength")?.uint()?;
-        let data=self.bin.get(offset..offset.checked_add(length).ok_or(ImportError::TooLarge)?).ok_or(ImportError::InvalidReference)?;
+        let data=buffer.get(offset..offset.checked_add(length).ok_or(ImportError::TooLarge)?).ok_or(ImportError::InvalidReference)?;
         Ok((view,data,offset))
     }
     fn accessor(&self,index:usize)->Result<Accessor<'a>,ImportError>{
@@ -450,14 +450,16 @@ impl<'a> Reader<'a> {
         let texture=array(self.doc,"textures")?.get(index).ok_or(ImportError::InvalidReference)?;
         require_absent(texture,&["extensions"])?;
         let image=array(self.doc,"images")?.get(required(texture,"source")?.uint()?).ok_or(ImportError::InvalidReference)?;
-        require_absent(image,&["uri","extensions"])?;
-        if required(image,"mimeType")?.string()? != "image/png"{return Err(ImportError::UnsupportedFeature("non-PNG embedded texture".into()));}
-        let view=array(self.doc,"bufferViews")?.get(required(image,"bufferView")?.uint()?).ok_or(ImportError::InvalidReference)?;
-        require_absent(view,&["byteStride","extensions"])?;
-        if required(view,"buffer")?.uint()?!=0{return Err(ImportError::Unsupported);}
-        let start=uint(view,"byteOffset",0)?;let len=required(view,"byteLength")?.uint()?;
-        let bytes=self.bin.get(start..start.checked_add(len).ok_or(ImportError::TooLarge)?).ok_or(ImportError::InvalidReference)?;
-        let img=crate::decode_png_texture(bytes).map_err(|e|ImportError::UnsupportedFeature(format!("PNG texture: {e}")))?;
+        require_absent(image,&["extensions"])?;
+        let img=if let Some(uri)=image.get("uri"){
+            if image.get("bufferView").is_some(){return Err(ImportError::InvalidAttribute);}
+            let uri=uri.string()?;let data=decode_embedded(uri,"data:image/png;base64,")?;
+            crate::decode_png_texture(&data).map_err(|e|ImportError::UnsupportedFeature(format!("PNG texture: {e}")))?
+        }else{
+            if required(image,"mimeType")?.string()? != "image/png"{return Err(ImportError::UnsupportedFeature("non-PNG embedded texture".into()));}
+            let(view,bytes,_)=self.buffer_view(required(image,"bufferView")?.uint()?)?;require_absent(view,&["byteStride"])?;
+            crate::decode_png_texture(bytes).map_err(|e|ImportError::UnsupportedFeature(format!("PNG texture: {e}")))?
+        };
         self.account(img.width as usize*img.height as usize,img.format.channels())?;
         let mut t=crate::Texture::new(crate::Source::new(crate::SourceData::Image(img)));
         t.color_space=if srgb{crate::ColorSpace::Srgb}else{crate::ColorSpace::NoColorSpace};t.flip_y=false;t.wrap_s=W::Repeat;t.wrap_t=W::Repeat;
@@ -848,34 +850,6 @@ pub fn import_glb(bytes: &[u8]) -> Result<Scene, ImportError> {
             .get(20..json_end)
             .ok_or(ImportError::InvalidContainer)?,
     )?;
-    if required(required(&doc, "asset")?, "version")?.string()? != "2.0" {
-        return Err(ImportError::Unsupported);
-    }
-    require_absent(
-        &doc,
-        &[
-            "animations",
-            "skins",
-        ],
-    )?;
-    if let Some(extensions) = doc.get("extensions") {
-        for key in extensions.object()?.keys() {
-            if key != "KHR_lights_punctual" {
-                return Err(ImportError::UnsupportedFeature(key.clone()));
-            }
-        }
-    }
-    for e in array(&doc, "extensionsRequired")?
-        .iter()
-        .chain(array(&doc, "extensionsUsed")?)
-    {
-        if !matches!(
-            e.string()?,
-            "KHR_materials_emissive_strength" | "KHR_materials_clearcoat" | "KHR_materials_unlit" | "KHR_lights_punctual" | "KHR_materials_ior" | "KHR_materials_transmission" | "KHR_materials_volume" | "KHR_materials_sheen" | "KHR_materials_specular" | "KHR_materials_iridescence" | "KHR_materials_anisotropy" | "KHR_materials_dispersion" | "KHR_texture_transform"
-        ) {
-            return Err(ImportError::UnsupportedFeature(e.string()?.to_owned()));
-        }
-    }
     let bin = if json_end == bytes.len() {
         &[][..]
     } else {
@@ -890,33 +864,93 @@ pub fn import_glb(bytes: &[u8]) -> Result<Scene, ImportError> {
         }
         &bytes[start..end]
     };
-    let buffers = array(&doc, "buffers")?;
-    let bin = if buffers.is_empty() {
-        if !bin.is_empty() {
-            return Err(ImportError::InvalidContainer);
-        }
-        bin
-    } else {
-        if buffers.len() != 1 {
-            return Err(ImportError::Unsupported);
-        }
-        require_absent(&buffers[0], &["uri", "extensions"])?;
-        let length = required(&buffers[0], "byteLength")?.uint()?;
-        if length > bin.len() || bin.len() - length > 3 {
-            return Err(ImportError::InvalidContainer);
-        }
-        &bin[..length]
+    let buffers=array(&doc,"buffers")?;
+    let buffers=if buffers.is_empty(){if !bin.is_empty(){return Err(ImportError::InvalidContainer);}Vec::new()}else{
+        if buffers.len()!=1{return Err(ImportError::Unsupported);}
+        require_absent(&buffers[0],&["uri","extensions"])?;
+        let length=required(&buffers[0],"byteLength")?.uint()?;
+        if length>bin.len()||bin.len()-length>3{return Err(ImportError::InvalidContainer);}
+        vec![&bin[..length]]
     };
-    let nodes = array(&doc, "nodes")?;
+    import_document(&doc,buffers)
+}
+
+/// Local JSON glTF with caller-supplied raw buffers indexed by the document.
+/// Empty supplied list permits embedded data URI buffers only. Supplying data
+/// never resolves a filename, URI or network request.
+pub fn import_gltf_json(bytes:&[u8],supplied:&[Option<&[u8]>])->Result<Scene,ImportError>{
+    if bytes.len()>MAX_BYTES{return Err(ImportError::TooLarge);}
+    let doc=json::parse(bytes)?;let definitions=array(&doc,"buffers")?;
+    if definitions.len()>4096||(!supplied.is_empty()&&supplied.len()!=definitions.len()){return Err(ImportError::InvalidReference);}
+    let mut owned=Vec::<Option<Vec<u8>>>::with_capacity(definitions.len());let mut total=0usize;
+    for(i,b)in definitions.iter().enumerate(){
+        require_absent(b,&["extensions"])?;let n=required(b,"byteLength")?.uint()?;
+        total=total.checked_add(n).filter(|&n|n<=MAX_BYTES).ok_or(ImportError::TooLarge)?;
+        if let Some(data)=supplied.get(i).copied().flatten(){if data.len()!=n{return Err(ImportError::InvalidContainer);}owned.push(None);}
+        else{
+            let uri=required(b,"uri")?.string()?;
+            let prefix=if uri.starts_with("data:application/octet-stream;base64,"){"data:application/octet-stream;base64,"}else if uri.starts_with("data:application/gltf-buffer;base64,"){"data:application/gltf-buffer;base64,"}else{return Err(ImportError::UnsupportedFeature("buffer not provided; external URI resolution is not supported".into()));};
+            let data=decode_embedded(uri,prefix)?;if data.len()!=n{return Err(ImportError::InvalidContainer);}owned.push(Some(data));
+        }
+    }
+    let buffers=owned.iter().enumerate().map(|(i,v)|v.as_deref().or_else(||supplied.get(i).copied().flatten()).ok_or(ImportError::InvalidReference)).collect::<Result<Vec<_>,_>>()?;
+    import_document(&doc,buffers)
+}
+fn decode_embedded(uri:&str,prefix:&str)->Result<Vec<u8>,ImportError>{
+    let text=uri.strip_prefix(prefix).ok_or_else(||ImportError::UnsupportedFeature("external resource URI".into()))?;
+    if !text.len().is_multiple_of(4)||text.len()>MAX_BYTES/3*4+4{return Err(ImportError::TooLarge);}
+    let mut out=Vec::with_capacity(text.len()/4*3);let chunks=text.as_bytes().chunks_exact(4);
+    let count=chunks.len();
+    let value=|c:u8|match c{b'A'..=b'Z'=>Some(c-b'A'),b'a'..=b'z'=>Some(c-b'a'+26),b'0'..=b'9'=>Some(c-b'0'+52),b'+'=>Some(62),b'/'=>Some(63),_=>None};
+    for(i,q)in chunks.enumerate(){
+        let a=value(q[0]).ok_or(ImportError::InvalidAttribute)?;let b=value(q[1]).ok_or(ImportError::InvalidAttribute)?;
+        out.push((a<<2)|(b>>4));
+        if q[2]==b'='{if i+1!=count||q[3]!=b'='||b&15!=0{return Err(ImportError::InvalidAttribute);}continue;}
+        let c=value(q[2]).ok_or(ImportError::InvalidAttribute)?;out.push((b<<4)|(c>>2));
+        if q[3]==b'='{if i+1!=count||c&3!=0{return Err(ImportError::InvalidAttribute);}continue;}
+        let d=value(q[3]).ok_or(ImportError::InvalidAttribute)?;out.push((c<<6)|d);
+    }
+    if out.len()>MAX_BYTES{return Err(ImportError::TooLarge);}Ok(out)
+}
+fn import_document(doc:&Json,buffers:Vec<&[u8]>)->Result<Scene,ImportError>{
+    if required(required(doc, "asset")?, "version")?.string()? != "2.0" {
+        return Err(ImportError::Unsupported);
+    }
+    require_absent(
+        doc,
+        &[
+            "animations",
+            "skins",
+        ],
+    )?;
+    if let Some(extensions) = doc.get("extensions") {
+        for key in extensions.object()?.keys() {
+            if key != "KHR_lights_punctual" {
+                return Err(ImportError::UnsupportedFeature(key.clone()));
+            }
+        }
+    }
+    for e in array(doc, "extensionsRequired")?
+        .iter()
+        .chain(array(doc, "extensionsUsed")?)
+    {
+        if !matches!(
+            e.string()?,
+            "KHR_materials_emissive_strength" | "KHR_materials_clearcoat" | "KHR_materials_unlit" | "KHR_lights_punctual" | "KHR_materials_ior" | "KHR_materials_transmission" | "KHR_materials_volume" | "KHR_materials_sheen" | "KHR_materials_specular" | "KHR_materials_iridescence" | "KHR_materials_anisotropy" | "KHR_materials_dispersion" | "KHR_texture_transform"
+        ) {
+            return Err(ImportError::UnsupportedFeature(e.string()?.to_owned()));
+        }
+    }
+    let nodes = array(doc, "nodes")?;
     if nodes.len() > 100_000 {
         return Err(ImportError::TooLarge);
     }
-    let root = array(&doc, "scenes")?
-        .get(uint(&doc, "scene", 0)?)
+    let root = array(doc, "scenes")?
+        .get(uint(doc, "scene", 0)?)
         .ok_or(ImportError::InvalidReference)?;
     let mut reader = Reader {
-        doc: &doc,
-        bin,
+        doc,
+        buffers,
         visited: vec![false; nodes.len()],
         allocated: 0,
         texture_cache:std::collections::HashMap::new(),

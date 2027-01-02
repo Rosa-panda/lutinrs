@@ -824,3 +824,16 @@ pub fn export_glb(scene: &Scene) -> Result<Vec<u8>, ExportError> {
     }
     Ok(out)
 }
+
+/// JSON glTF plus explicit raw BIN bytes. URI is a caller-chosen local opaque
+/// filename, not a path resolved or written by this crate.
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct GltfDocument{pub json:String,pub bin:Vec<u8>}
+pub fn export_gltf_json(scene:&Scene,uri:&str)->Result<GltfDocument,ExportError>{
+    if uri.is_empty()||uri.len()>4096||uri.chars().any(|c|c.is_control())||uri.contains("://")||uri.starts_with("data:"){return Err(ExportError::InvalidAttribute);}
+    let bytes=export_glb(scene)?;let n=u32::from_le_bytes(bytes[12..16].try_into().map_err(|_|ExportError::InvalidAttribute)?)as usize;
+    let json_end=20+n;let text=std::str::from_utf8(&bytes[20..json_end]).map_err(|_|ExportError::InvalidAttribute)?.trim_end();
+    let bin=if json_end==bytes.len(){Vec::new()}else{bytes[json_end+8..].to_vec()};
+    let json=if bin.is_empty(){text.to_owned()}else{text.replacen("\"buffers\":[{\"byteLength\":",&format!("\"buffers\":[{{\"uri\":{},\"byteLength\":",quote(uri)),1)};
+    Ok(GltfDocument{json,bin})
+}
