@@ -871,7 +871,7 @@ impl NativeDevice {
                     view.descriptor.validate(descriptor)?;
                     let required = expected.shader.fetch_minimum;
                     let base_extent = descriptor.extent().mip(view.descriptor.base_mip)?;
-                    if base_extent.width() < required[0] || base_extent.height() < required[1] || view.descriptor.mip_count < required[2] {
+                    if base_extent.width() < required[0] || base_extent.height() < required[1] || view.descriptor.mip_count < required[3] {
                         return Err(GpuError::InvalidDescriptor("sampled view too small for fixed texel fetch"));
                     }
                     if descriptor.samples() != 1 || !descriptor.usage().contains(TextureUsage::SAMPLED)
@@ -893,6 +893,11 @@ impl NativeDevice {
                         return Err(GpuError::InvalidDescriptor("shaped graph view dimension/usage mismatch"));
                     }
                     view.descriptor.validate(view.image.descriptor)?;
+                    let required = expected.shader.fetch_minimum;
+                    let extent = view.image.descriptor.extent().mip(view.descriptor.base_mip)?;
+                    if extent.width() < required[0] || extent.height() < required[1] || extent.depth() < required[2] || view.descriptor.mip_count < required[3] {
+                        return Err(GpuError::InvalidDescriptor("shaped view too small for fixed texel fetch"));
+                    }
                     for layer in view.descriptor.base_layer..view.descriptor.base_layer + view.descriptor.layer_count {
                         for mip in view.descriptor.base_mip..view.descriptor.base_mip + view.descriptor.mip_count {
                             if !view.image.initialized[view.image.descriptor.subresource_index(mip, layer)?].get() {

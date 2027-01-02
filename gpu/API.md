@@ -132,3 +132,5 @@ Two-target multisample draws use one multisampled attachment and one distinct si
 `fragment_colors` compiles 1–4 typed color locations in SPIR-V/MSL. Native render plans accept up to four contiguous output locations; mismatches are rejected.
 
 Color locations 2 and 3 use `GraphRenderDescriptor.additional_colors` and `DrawRequest.additional_colors` (empty slices for the original one/two-output APIs). Each color has its own validated state and optional multisample resolve; no aliased render/resolve targets. Use `dual_color --four` or `dual_color --four --msaa` locally on supported hardware.
+
+`fetch_texel2d_array` and `fetch_texel3d` read fixed integer texels without sampler filtering, checked against view-relative mip, dimensions and array layer counts. Cube texel fetch is not exposed because cube sampling uses a direction, not integer image coordinates.

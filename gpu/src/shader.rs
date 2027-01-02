@@ -122,6 +122,7 @@ enum Op {
     Swizzle(usize, [u8; 4]), Splat(usize), Negate(usize),
     Sample { texture: u8, sampler: u8, uv: usize, lod: Option<usize> },
     Fetch2d { texture: u8, x: ArrayLayer, y: ArrayLayer, mip: u32 },
+    Fetch3 { texture: u8, coordinate: [u32; 3], mip: u32 },
     ArraySample { texture: u8, sampler: u8, uv: usize, layer: ArrayLayer, lod: Option<usize> },
     DepthSample { texture: u8, sampler: u8, uv: usize, reference: usize },
     Uniform(u8), MatrixTransform { matrix: u8, value: usize },
@@ -136,7 +137,7 @@ pub struct Graph {
     inputs: [Option<usize>; MAX_INPUTS],
     bindings: [Option<BindingKind>; MAX_INPUTS],
     array_layers: [u32; MAX_INPUTS],
-    fetch_requirements: [[u32; 3]; MAX_INPUTS],
+    fetch_requirements: [[u32; 4]; MAX_INPUTS],
 }
 
 /// Native shader source for one fragment entry named gpu_fragment. SPIR-V
@@ -150,7 +151,7 @@ pub enum BindingKind { ColorTexture1d, ColorTexture1dArray, ColorTexture2d, Colo
 /// Fixed descriptor-set zero binding. Metal texture/sampler indices match the
 /// binding, while uniform buffers reserve indices 0..7 for vertex streams.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ShaderBinding { pub binding: u8, pub kind: BindingKind, pub minimum_layers: u32, pub fetch_minimum: [u32; 3] }
+pub struct ShaderBinding { pub binding: u8, pub kind: BindingKind, pub minimum_layers: u32, pub fetch_minimum: [u32; 4] }
 
 impl ShaderBinding {
     pub const fn metal_index(self) -> Option<u8> {
@@ -326,7 +327,7 @@ pub fn validate_link(vertex: &VertexShader, fragment: &FragmentShader) -> Result
 impl Graph {
     pub fn new() -> Result<Self, GpuError> {
         let id = crate::resource::allocate_id(&NEXT_GRAPH)?;
-        Ok(Self { id, nodes: Vec::new(), inputs: [None; MAX_INPUTS], bindings: [None; MAX_INPUTS], array_layers: [0; MAX_INPUTS], fetch_requirements: [[0; 3]; MAX_INPUTS] })
+        Ok(Self { id, nodes: Vec::new(), inputs: [None; MAX_INPUTS], bindings: [None; MAX_INPUTS], array_layers: [0; MAX_INPUTS], fetch_requirements: [[0; 4]; MAX_INPUTS] })
     }
 
     pub fn len(&self) -> usize { self.nodes.len() }
@@ -448,7 +449,7 @@ impl Graph {
             let scaled = (u64::from(coordinate) + 1) << mip;
             u32::try_from(scaled).map_err(|_| GpuError::SizeOverflow)
         };
-        let required = [minimum(x)?, minimum(y)?, mip + 1];
+        let required = [minimum(x)?, minimum(y)?, 1, mip + 1];
         let output = self.push(Op::Fetch2d { texture: texture.binding, x: ArrayLayer::Fixed(x), y: ArrayLayer::Fixed(y), mip })?;
         let entry = &mut self.fetch_requirements[usize::from(texture.binding)];
         for (current, required) in entry.iter_mut().zip(required) { *current = (*current).max(required); }
@@ -466,7 +467,7 @@ impl Graph {
             if count == 1 { return Ok(1); }
             u32::try_from(u64::from(count) << mip).map_err(|_| GpuError::SizeOverflow)
         };
-        let required = [minimum(width)?, minimum(height)?, mip + 1];
+        let required = [minimum(width)?, minimum(height)?, 1, mip + 1];
         let output = self.push(Op::Fetch2d { texture: texture.binding,
             x: ArrayLayer::Bounded { index: self.get(x)?, count: width },
             y: ArrayLayer::Bounded { index: self.get(y)?, count: height }, mip })?;
@@ -535,6 +536,36 @@ impl Graph {
         let output = self.push(Op::ArraySample { texture: texture.binding, sampler: sampler.binding, uv: self.get(direction)?,
             layer: ArrayLayer::Bounded { index: self.get(index)?, count }, lod: Some(self.get(lod)?) })?;
         self.array_layers[usize::from(texture.binding)] = self.array_layers[usize::from(texture.binding)].max(count * 6);
+        Ok(output)
+    }
+
+    /// Fixed unfiltered texel read from a specific layer of a 2D-array view.
+    pub fn fetch_texel2d_array(&mut self, texture: Texture2dArray, x: u32, y: u32, layer: u32, mip: u32) -> Result<Expr<Float4>, GpuError> {
+        if texture.graph != self.id || mip >= 32 || layer >= 32768
+            || self.bindings[usize::from(texture.binding)] != Some(BindingKind::ColorTexture2dArray) {
+            return Err(GpuError::InvalidDescriptor("foreign or incompatible array texel fetch"));
+        }
+        self.fetch_shaped(texture.binding, [x, y, layer], mip, [x, y, 0], layer + 1)
+    }
+
+    /// Fixed unfiltered texel read from a 3D volume view.
+    pub fn fetch_texel3d(&mut self, texture: SpatialTexture, x: u32, y: u32, z: u32, mip: u32) -> Result<Expr<Float4>, GpuError> {
+        if texture.graph != self.id || mip >= 32 || texture.kind != BindingKind::ColorTexture3d
+            || self.bindings[usize::from(texture.binding)] != Some(BindingKind::ColorTexture3d) {
+            return Err(GpuError::InvalidDescriptor("foreign or incompatible volume texel fetch"));
+        }
+        self.fetch_shaped(texture.binding, [x, y, z], mip, [x, y, z], 0)
+    }
+
+    fn fetch_shaped(&mut self, texture: u8, coordinate: [u32; 3], mip: u32, extent: [u32; 3], layers: u32) -> Result<Expr<Float4>, GpuError> {
+        let minimum = |index: u32| -> Result<u32, GpuError> {
+            if index == 0 { Ok(1) } else { u32::try_from((u64::from(index) + 1) << mip).map_err(|_| GpuError::SizeOverflow) }
+        };
+        let required = [minimum(extent[0])?, minimum(extent[1])?, minimum(extent[2])?, mip + 1];
+        let output = self.push(Op::Fetch3 { texture, coordinate, mip })?;
+        let entry = &mut self.fetch_requirements[usize::from(texture)];
+        for (current, required) in entry.iter_mut().zip(required) { *current = (*current).max(required); }
+        self.array_layers[usize::from(texture)] = self.array_layers[usize::from(texture)].max(layers);
         Ok(output)
     }
 
@@ -952,6 +983,11 @@ impl Graph {
                     if let Some(lod) = lod { let _ = write!(source, ", level(n{lod})"); }
                     source.push(')');
                 }
+                Op::Fetch3 { texture, coordinate: [x,y,z], mip } => {
+                    if self.bindings[usize::from(texture)] == Some(BindingKind::ColorTexture3d) {
+                        let _ = write!(source, "t{texture}.read(uint3({x}u, {y}u, {z}u), {mip}u)");
+                    } else { let _ = write!(source, "t{texture}.read(uint2({x}u, {y}u), {z}u, {mip}u)"); }
+                }
                 Op::Fetch2d { texture, x, y, mip } => {
                     let _ = write!(source, "t{texture}.read(uint2(");
                     metal_bounded_uint(source, x);
@@ -1272,11 +1308,13 @@ impl Graph {
             BindingKind::ColorTexture1d | BindingKind::ColorTexture1dArray | BindingKind::ColorTexture2d | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::ColorTexture2dArray | BindingKind::ColorTextureCubeArray | BindingKind::DepthTexture2d | BindingKind::Sampler | BindingKind::ComparisonSampler));
         let has_uniform = self.bindings.iter().flatten().any(|kind| matches!(kind, BindingKind::Uniform(_) | BindingKind::UniformMat3 | BindingKind::UniformMat4));
         let fetch_coordinate_type = if self.nodes.iter().any(|node| matches!(node.op, Op::Fetch2d { .. })) { Some(alloc()) } else { None };
-        if output.is_vertex() || has_uniform || fetch_coordinate_type.is_some() {
+        let fetch_coordinate3_type = if self.nodes.iter().any(|node| matches!(node.op, Op::Fetch3 { .. })) { Some(alloc()) } else { None };
+        if output.is_vertex() || has_uniform || fetch_coordinate_type.is_some() || fetch_coordinate3_type.is_some() {
             inst(&mut globals, 21, &[UINT, 32, 0]);
             inst(&mut globals, 43, &[UINT, ZERO, 0]);
         }
         if let Some(coordinate_type) = fetch_coordinate_type { inst(&mut globals, 23, &[coordinate_type, UINT, 2]); }
+        if let Some(coordinate_type) = fetch_coordinate3_type { inst(&mut globals, 23, &[coordinate_type, UINT, 3]); }
         if has_images {
             inst(&mut globals, 25, &[image_type, 1, 1, 0, 0, 0, 1, 0]); // color 2D image
             inst(&mut globals, 25, &[depth_image_type, 1, 1, 1, 0, 0, 1, 0]); // depth 2D image
@@ -1490,6 +1528,21 @@ impl Graph {
                     } else {
                         inst(&mut body, 87, &[ty, value, combined, id(uv)]);
                     }
+                }
+                Op::Fetch3 { texture, coordinate, mip } => {
+                    let components = coordinate.map(|component| {
+                        let id = alloc();
+                        inst(&mut globals, 43, &[UINT, id, component]);
+                        id
+                    });
+                    let mip_id = alloc();
+                    let coordinate = alloc();
+                    let image = alloc();
+                    inst(&mut globals, 43, &[UINT, mip_id, mip]);
+                    inst(&mut globals, 44, &[fetch_coordinate3_type.expect("fetch3 coordinate allocated"), coordinate, components[0], components[1], components[2]]);
+                    let image_type = if self.bindings[usize::from(texture)] == Some(BindingKind::ColorTexture3d) { image3_type } else { image_array_type };
+                    inst(&mut body, 61, &[image_type, image, resource_vars[usize::from(texture)]]);
+                    inst(&mut body, 95, &[ty, value, image, coordinate, 2, mip_id]);
                 }
                 Op::Fetch2d { texture, x, y, mip } => {
                     let mut coordinates = [0; 2];
