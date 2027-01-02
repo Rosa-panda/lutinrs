@@ -290,7 +290,7 @@ fn collect_mesh(
     Ok(())
 }
 #[derive(Clone,Copy)]
-struct LinearPrimitive { a:Vector3,b:Vector3,color:Color,width:f32,alpha:f32,transparent:bool,fog:bool,dash:Option<(f32,f32,f32,f32,f32)> }
+struct LinearPrimitive { a:Vector3,b:Vector3,color:Color,width:f32,alpha:f32,transparent:bool,fog:bool,screen_point:bool,attenuation:bool,dash:Option<(f32,f32,f32,f32,f32)> }
 #[derive(Default)]
 struct StudioExtras{linear:Vec<LinearPrimitive>,sprites:Vec<(crate::Sprite,Affine)>}
 fn validate_linear(mat:&MeshStandardMaterial)->Result<(),StudioError>{
@@ -309,17 +309,17 @@ fn collect_line(line:&crate::LineObject,world:Affine,extra:&mut StudioExtras)->R
     if extra.linear.len().checked_add(line.geometry.segment_count()).is_none_or(|n|n>1_000_000){return Err(StudioError::TooLarge);}
     for (i,&[a,b]) in line.geometry.indices.as_chunks::<2>().0.iter().enumerate(){
         let a=world.point(line.geometry.positions[a as usize]);let b=world.point(line.geometry.positions[b as usize]);
-        extra.linear.push(LinearPrimitive{a,b,color:mat.color,width,alpha:mat.opacity,transparent:mat.transparent,fog:mat.options.fog,dash:dash.map(|(scale,on,off)|(scale,on,off,line.line_distances[i][0],line.line_distances[i][1]))});
+        extra.linear.push(LinearPrimitive{a,b,color:mat.color,width,alpha:mat.opacity,transparent:mat.transparent,fog:mat.options.fog,screen_point:false,attenuation:false,dash:dash.map(|(scale,on,off)|(scale,on,off,line.line_distances[i][0],line.line_distances[i][1]))});
     }Ok(())
 }
 fn collect_points(points:&crate::Points,world:Affine,extra:&mut StudioExtras)->Result<(),StudioError>{
     let mat=&points.material;validate_linear(mat)?;if !mat.options.visible{return Ok(());}
     points.geometry.validate().map_err(|_|StudioError::InvalidScene)?;
-    let size=match mat.model{crate::MaterialModel::Points{size,..}=>size,_=>return Err(StudioError::UnsupportedMaterial)};
+    let (size,attenuation)=match mat.model{crate::MaterialModel::Points{size,size_attenuation}=>(size,size_attenuation),_=>return Err(StudioError::UnsupportedMaterial)};
     if !size.is_finite()||size<=0.0||size>128.0{return Err(StudioError::InvalidScene);}
     if extra.linear.len().checked_add(points.geometry.positions.len()).is_none_or(|n|n>1_000_000){return Err(StudioError::TooLarge);}
     for (i,&p) in points.geometry.positions.iter().enumerate(){let p=world.point(p);let color=material_color(mat,if mat.vertex_colors{points.geometry.colors.get(i).copied().unwrap_or(Color::WHITE)}else{Color::WHITE});
-        extra.linear.push(LinearPrimitive{a:p,b:p,color,width:size,alpha:mat.opacity,transparent:mat.transparent,fog:mat.options.fog,dash:None});
+        extra.linear.push(LinearPrimitive{a:p,b:p,color,width:size,alpha:mat.opacity,transparent:mat.transparent,fog:mat.options.fog,screen_point:true,attenuation,dash:None});
     }Ok(())
 }
 fn clip_vertex(a:Vertex,b:Vertex,t:f32)->Vertex{
@@ -385,6 +385,11 @@ fn clip_linear(input:Vec<LinearPrimitive>,planes:&[crate::Plane],intersection:bo
         if !intersection{if let Some(r)=residual{if out.len()>=1_000_000{return Err(StudioError::TooLarge);}out.push(r);}}
     }Ok(())
 }
+fn lod_level(lod:&crate::Lod,world:Affine,eye:Option<Vector3>)->Option<&Node>{
+    if !lod.auto_update||eye.is_none(){return lod.selected();}
+    let distance=eye?.distance_to(world.offset);let current=lod.current_level.min(lod.levels.len().saturating_sub(1));
+    let mut selected=0usize;for(i,l)in lod.levels.iter().enumerate().skip(1){let threshold=if i<=current{l.distance*(1.0-l.hysteresis)}else{l.distance};if distance>=threshold{selected=i;}else{break;}}lod.children.get(selected)
+}
 fn collect(
     node: &Node,
     parent: Affine,
@@ -392,6 +397,8 @@ fn collect(
     triangles: &mut Vec<Triangle>,
     override_material: Option<&MeshStandardMaterial>,
     extras:&mut StudioExtras,
+    camera_layers:crate::Layers,
+    eye:Option<Vector3>,
 ) -> Result<(), StudioError> {
     if depth >= 128 {
         return Err(StudioError::TooLarge);
@@ -401,13 +408,13 @@ fn collect(
     match node {
         Node::Group(g) => {
             for child in &g.children {
-                collect(child, world, depth + 1, triangles, override_material,extras)?;
+                collect(child, world, depth + 1, triangles, override_material,extras,camera_layers,eye)?;
             }
         }
-        Node::Mesh(m) => { if m.layers.test(crate::Layers::default()) { collect_mesh(&m.geometry, override_material.unwrap_or(&m.material), world, triangles,m.cast_shadow,m.receive_shadow)?; } },
+        Node::Mesh(m) => { if m.layers.test(camera_layers) { collect_mesh(&m.geometry, override_material.unwrap_or(&m.material), world, triangles,m.cast_shadow,m.receive_shadow)?; } },
         Node::Light(_) | Node::Camera(_) => {},
         Node::Instanced(m) => {
-            if !m.layers.test(crate::Layers::default()) { return Ok(()); }
+            if !m.layers.test(camera_layers) { return Ok(()); }
             if m.instances.len() > 100_000
                 || m.instances
                     .len()
@@ -422,15 +429,15 @@ fn collect(
             }
         }
         Node::Additional(extra) => match extra.as_ref() {
-            crate::AdditionalObject::TypedMesh(m)=>{if m.layers.test(crate::Layers::default()){
+            crate::AdditionalObject::TypedMesh(m)=>{if m.layers.test(camera_layers){
                 let group=m.to_group().map_err(|_|StudioError::UnsupportedFeature("typed mesh legacy preview"))?;
-                for child in &group.children{collect(child,world,depth+1,triangles,override_material,extras)?;}
+                for child in &group.children{if let Node::Mesh(p)=child{collect_mesh(&p.geometry,override_material.unwrap_or(&p.material),world,triangles,m.cast_shadow,m.receive_shadow)?;}}
             }},
-            crate::AdditionalObject::MultiMesh(m)=>{if m.layers.test(crate::Layers::default()){for p in &m.primitives{collect_mesh(&p.geometry,override_material.unwrap_or(&p.material),world,triangles,m.cast_shadow,m.receive_shadow)?;}}},
+            crate::AdditionalObject::MultiMesh(m)=>{if m.layers.test(camera_layers){for p in &m.primitives{collect_mesh(&p.geometry,override_material.unwrap_or(&p.material),world,triangles,m.cast_shadow,m.receive_shadow)?;}}},
             crate::AdditionalObject::Lod(lod) => {
                 // Auto-fit studio has no fixed world camera distance; use the
                 // selected authored level. Explicit camera renderer will update LOD.
-                if let Some(child)=lod.selected(){collect(child,world,depth+1,triangles,override_material,extras)?;}
+                if let Some(child)=lod_level(lod,world,eye){collect(child,world,depth+1,triangles,override_material,extras,camera_layers,eye)?;}
             }
             crate::AdditionalObject::Batched(batch) => {
                 for instance in batch.instances.iter().flatten(){
@@ -441,7 +448,7 @@ fn collect(
             }
             crate::AdditionalObject::Clipping(group) => {
                 let triangle_start=triangles.len();let line_start=extras.linear.len();let sprite_start=extras.sprites.len();
-                for child in &group.children{collect(child,world,depth+1,triangles,override_material,extras)?;}
+                for child in &group.children{collect(child,world,depth+1,triangles,override_material,extras,camera_layers,eye)?;}
                 if group.enabled&&!group.clipping_planes.is_empty(){
                     if group.clipping_planes.len()>64{return Err(StudioError::TooLarge);}
                     if extras.sprites.len()!=sprite_start{return Err(StudioError::UnsupportedFeature("clipped camera-facing sprite"));}
@@ -453,10 +460,10 @@ fn collect(
                     let input=extras.linear.split_off(line_start);clip_linear(input,&planes,group.clip_intersection,&mut extras.linear)?;
                 }
             }
-            crate::AdditionalObject::Line(line)|crate::AdditionalObject::LineLoop(line)|crate::AdditionalObject::LineSegments(line) => {if line.layers.test(crate::Layers::default()){collect_line(line,world,extras)?;}}
-            crate::AdditionalObject::Points(points) => {if points.layers.test(crate::Layers::default()){collect_points(points,world,extras)?;}}
+            crate::AdditionalObject::Line(line)|crate::AdditionalObject::LineLoop(line)|crate::AdditionalObject::LineSegments(line) => {if line.layers.test(camera_layers){collect_line(line,world,extras)?;}}
+            crate::AdditionalObject::Points(points) => {if points.layers.test(camera_layers){collect_points(points,world,extras)?;}}
             crate::AdditionalObject::Sprite(sprite) => {
-                if sprite.layers.test(crate::Layers::default()) {
+                if sprite.layers.test(camera_layers) {
                     if extras.sprites.len()>=100_000{return Err(StudioError::TooLarge);}
                     extras.sprites.push((sprite.clone(),world));
                 }
@@ -466,10 +473,10 @@ fn collect(
     }
     Ok(())
 }
-fn collect_scene(scene: &Scene) -> Result<(Vec<Triangle>,StudioExtras), StudioError> {
+fn collect_scene(scene: &Scene,camera_layers:crate::Layers,eye:Option<Vector3>) -> Result<(Vec<Triangle>,StudioExtras), StudioError> {
     let mut triangles = Vec::new();let mut extras=StudioExtras::default();
     for node in &scene.children {
-        collect(node, Affine::IDENTITY, 0, &mut triangles, scene.override_material.as_ref(),&mut extras)?;
+        collect(node, Affine::IDENTITY, 0, &mut triangles, scene.override_material.as_ref(),&mut extras,camera_layers,eye)?;
     }
     Ok((triangles,extras))
 }
@@ -481,12 +488,13 @@ struct WorldLight {
     area_axes:[Vector3;2],
 }
 
-fn collect_lights(scene: &Scene) -> Result<Vec<WorldLight>, StudioError> {
+fn collect_lights(scene: &Scene,camera_layers:crate::Layers,eye:Option<Vector3>) -> Result<Vec<WorldLight>, StudioError> {
     fn visit(
         node: &Node,
         parent: Affine,
         depth: u8,
         out: &mut Vec<WorldLight>,
+        camera_layers:crate::Layers,eye:Option<Vector3>,
     ) -> Result<(), StudioError> {
         if depth >= 128 {
             return Err(StudioError::TooLarge);
@@ -496,11 +504,11 @@ fn collect_lights(scene: &Scene) -> Result<Vec<WorldLight>, StudioError> {
         match node {
             Node::Group(g) => {
                 for child in &g.children {
-                    visit(child, world, depth + 1, out)?;
+                    visit(child, world, depth + 1, out,camera_layers,eye)?;
                 }
             }
             Node::Light(l) => {
-                if !l.layers.test(crate::Layers::default()) { return Ok(()); }
+                if !l.layers.test(camera_layers) { return Ok(()); }
                 if out.len() >= 64 {
                     return Err(StudioError::TooLarge);
                 }
@@ -543,8 +551,8 @@ fn collect_lights(scene: &Scene) -> Result<Vec<WorldLight>, StudioError> {
                 });
             }
             Node::Additional(extra) => match extra.as_ref(){
-                crate::AdditionalObject::Lod(lod)=>{if let Some(child)=lod.selected(){visit(child,world,depth+1,out)?;}}
-                crate::AdditionalObject::Clipping(group)=>{for child in &group.children{visit(child,world,depth+1,out)?;}}
+                crate::AdditionalObject::Lod(lod)=>{if let Some(child)=lod_level(lod,world,eye){visit(child,world,depth+1,out,camera_layers,eye)?;}}
+                crate::AdditionalObject::Clipping(group)=>{for child in &group.children{visit(child,world,depth+1,out,camera_layers,eye)?;}}
                 _=>{}
             },
             Node::Mesh(_) | Node::Instanced(_) | Node::Camera(_) => {}
@@ -553,7 +561,7 @@ fn collect_lights(scene: &Scene) -> Result<Vec<WorldLight>, StudioError> {
     }
     let mut out = Vec::new();
     for node in &scene.children {
-        visit(node, Affine::IDENTITY, 0, &mut out)?;
+        visit(node, Affine::IDENTITY, 0, &mut out,camera_layers,eye)?;
     }
     Ok(out)
 }
@@ -1005,8 +1013,8 @@ pub fn render_studio_with_settings(
     settings: StudioSettings,
 ) -> Result<StudioImage, StudioError> {
     let pixels = checked_pixels(width, height)?;
-    let (triangles,extras) = collect_scene(scene)?;
-    let lights = collect_lights(scene)?;
+    let (triangles,extras) = collect_scene(scene,crate::Layers::default(),None)?;
+    let lights = collect_lights(scene,crate::Layers::default(),None)?;
     rasterize_with_settings(&triangles, &extras, &lights, view, width, height, pixels, settings, SceneStyle::from_scene(scene)?)
 }
 #[derive(Clone, Copy)]
@@ -1391,8 +1399,8 @@ pub fn render_four_views_with_settings(
     if w > 4096 || h > 4096 {
         return Err(StudioError::InvalidSize);
     }
-    let (triangles,extras) = collect_scene(scene)?;
-    let lights = collect_lights(scene)?;
+    let (triangles,extras) = collect_scene(scene,crate::Layers::default(),None)?;
+    let lights = collect_lights(scene,crate::Layers::default(),None)?;
     let shared = &triangles;
     let shared_lights = &lights;
     let shared_extras=&extras;
@@ -1548,12 +1556,10 @@ mod environment_tests {
 /// happens before perspective division, and interpolated UV/normal/world
 /// position use reciprocal-W weights. The camera is caller-supplied and its
 /// matrix is in world space (not an unresolved scene-relative child).
-/// Lines/points/sprites currently use the auto-fit studio only.
+/// Lines/points use homogeneous segment clipping and depth, sprites are
+/// generated as camera-facing quads. Static CPU preview, not GPU raster parity.
 pub fn render_camera(scene:&Scene,camera:&crate::CameraNode,width:u32,height:u32)->Result<StudioImage,StudioError>{
     let pixels=checked_pixels(width,height)?;let style=SceneStyle::from_scene(scene)?;
-    let (triangles,extras)=collect_scene(scene)?;
-    if !extras.linear.is_empty()||!extras.sprites.is_empty(){return Err(StudioError::UnsupportedFeature("explicit-camera nontriangle geometry"));}
-    let lights=collect_lights(scene)?;
     let view=camera.camera().view_matrix().map_err(|_|StudioError::InvalidScene)?;
     let projection=camera.camera().projection_matrix;
     let world=camera.camera().world_matrix();
@@ -1563,6 +1569,18 @@ pub fn render_camera(scene:&Scene,camera:&crate::CameraNode,width:u32,height:u32
     let back=world.transform_direction(Vector3::Z).normalized();
     let eye=world.transform_point(Vector3::ZERO).map_err(|_|StudioError::InvalidScene)?;
     let perspective=matches!(camera,crate::CameraNode::Perspective(_));
+    let camera_layers=camera.camera().layers;
+    let (mut triangles,extras)=collect_scene(scene,camera_layers,Some(eye))?;
+    let lights=collect_lights(scene,camera_layers,Some(eye))?;
+    for (sprite,world) in &extras.sprites{
+        let mut mat=sprite.material.clone();let attenuation=match mat.model{crate::MaterialModel::Sprite{size_attenuation,..}=>size_attenuation,_=>return Err(StudioError::UnsupportedMaterial)};
+        let scale=if perspective&&!attenuation{(-view.transform_point(world.offset).map_err(|_|StudioError::InvalidScene)?.z).max(0.0)}else{1.0};
+        if scale==0.0{continue;}
+        let size=crate::Vector2::new(world.columns[0].length()*scale,world.columns[1].length()*scale);
+        let g=sprite.billboard_geometry(world.offset,right,up,size).map_err(|_|StudioError::InvalidScene)?;
+        mat.model=crate::MaterialModel::Basic;mat.double_sided=true;
+        collect_mesh(&g,&mat,Affine::IDENTITY,&mut triangles,sprite.cast_shadow,sprite.receive_shadow)?;
+    }
     let near_gl=camera.camera().clip_space==crate::ClipSpace::OpenGl;
     let reverse=camera.camera().reversed_depth;
     let key=(back*0.8+up*0.6-right*0.35).normalized();
@@ -1589,6 +1607,39 @@ pub fn render_camera(scene:&Scene,camera:&crate::CameraNode,width:u32,height:u32
         0=>p.w+p.x,1=>p.w-p.x,2=>p.w+p.y,3=>p.w-p.y,4=>if near_gl{p.w+p.z}else{p.z},_=>p.w-p.z,
     };
     for transparent in [false,true]{
+        for primitive in extras.linear.iter().filter(|p|p.transparent==transparent){
+            let homogeneous=|p:Vector3|vp.transform_vector4(crate::Vector4::new(p.x,p.y,p.z,1.0));
+            let a=homogeneous(primitive.a);let b=homogeneous(primitive.b);
+            if a.to_array().into_iter().chain(b.to_array()).any(|v|!v.is_finite()){return Err(StudioError::InvalidScene);}
+            let(mut lo,mut hi)=(0.0f32,1.0f32);
+            for plane in 0..6{
+                let da=distance(a,plane);let db=distance(b,plane);
+                if da<0.0&&db<0.0{lo=2.0;break;}
+                if (da<0.0)!=(db<0.0){let t=da/(da-db);if da<0.0{lo=lo.max(t);}else{hi=hi.min(t);}}
+            }
+            if lo>hi{continue;}
+            let aa=a+(b-a)*lo;let bb=a+(b-a)*hi;if aa.w<=1e-8||bb.w<=1e-8{continue;}
+            let screen=|p:crate::Vector4|{let z=p.z/p.w;Vector3::new((p.x/p.w*0.5+0.5)*width as f32,(0.5-p.y/p.w*0.5)*height as f32,if reverse{z}else{-z})};
+            let pa=screen(aa);let pb=screen(bb);let depth=if primitive.screen_point&&primitive.attenuation&&perspective{let v=view.transform_point(primitive.a).map_err(|_|StudioError::InvalidScene)?;(-v.z).max(1e-5)}else{1.0};
+            let size=if primitive.screen_point&&primitive.attenuation&&perspective{(primitive.width*height as f32*0.5/depth).clamp(0.5,256.0)}else{primitive.width};
+            let radius=(size*0.5).max(0.5);
+            let minx=(pa.x.min(pb.x)-radius).floor().clamp(0.0,width as f32)as u32;let maxx=(pa.x.max(pb.x)+radius).ceil().clamp(0.0,width as f32)as u32;
+            let miny=(pa.y.min(pb.y)-radius).floor().clamp(0.0,height as f32)as u32;let maxy=(pa.y.max(pb.y)+radius).ceil().clamp(0.0,height as f32)as u32;
+            samples+=u64::from(maxx-minx)*u64::from(maxy-miny);if samples>MAX_SAMPLES{return Err(StudioError::TooLarge);}
+            let(dx,dy)=(pb.x-pa.x,pb.y-pa.y);let denom=dx*dx+dy*dy;
+            for y in miny..maxy{for x in minx..maxx{
+                let(px,py)=(x as f32+0.5,y as f32+0.5);let t=if denom>0.0{((px-pa.x)*dx+(py-pa.y)*dy)/denom}else{0.0}.clamp(0.0,1.0);
+                if (px-pa.x-dx*t).powi(2)+(py-pa.y-dy*t).powi(2)>radius*radius{continue;}
+                let reciprocal=(1.0-t)/aa.w+t/bb.w;let linear=if reciprocal>0.0{t/bb.w/reciprocal}else{0.0};
+                let world_t=lo+(hi-lo)*linear;let z=pa.z+(pb.z-pa.z)*t;let pixel=y as usize*width as usize+x as usize;
+                if z<depths[pixel]{continue;}
+                if let Some((scale,on,off,start,end))=primitive.dash{if ((start+(end-start)*world_t)*scale).rem_euclid(on+off)>on{continue;}}
+                let mut color=primitive.color.to_array();
+                if primitive.fog{if let Some(fog)=style.fog{let point=primitive.a+(primitive.b-primitive.a)*world_t;let d=(-view.transform_point(point).map_err(|_|StudioError::InvalidScene)?.z).max(0.0);let amount=fog.factor(d).map_err(|_|StudioError::InvalidScene)?;let fc=fog.color().to_array();color=std::array::from_fn(|i|color[i]*(1.0-amount)+fc[i]*amount);}}
+                if transparent{if fragments.len()>=MAX_FRAGMENTS{return Err(StudioError::TooLarge);}if primitive.alpha>0.0{fragments.push(Fragment{pixel,z,color,alpha:primitive.alpha});}}
+                else{depths[pixel]=z;image.rgb[pixel*3..pixel*3+3].copy_from_slice(&color.map(encode));}
+            }}
+        }
         for tri in triangles.iter().filter(|t|t.transparent==transparent){
             let mut poly=Vec::with_capacity(9);
             for vertex in tri.vertices{

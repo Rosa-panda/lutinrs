@@ -11,7 +11,7 @@ Branch `three/modeling`, existing draft PR [#182](https://github.com/Rosa-panda/
 | Scene/objects | `scene.rs`, `objects.rs`, `core.rs`, `cameras.rs`, `lights.rs`, `fog.rs`, `helpers.rs` | Owned Scene/Group/Mesh/line/point/sprite/instances/batch/LOD/clipping descriptions, traversal/reparent, layers/rays, cameras, area/SH/punctual lights and shadow descriptors, helper geometry. |
 | Materials/textures | `materials.rs`, `textures.rs`, `targets.rs`, `runtime.rs` | Conventional material classes and state contracts; CPU color/data/mip/cube/array/volume/depth textures, UV and sampler, render-target data, events/timers/uniforms. |
 | Local loaders/GLB | `loaders.rs`, `glb.rs`, `import.rs`, `json.rs`, `png.rs`, `png_decode.rs` | Embedded static JSON/GLB parsing and export, triangle/strip/fan/line/point, sparse/normalized UV+color, standard PNG PBR maps and scalar KHR physical extensions, camera/punctual and custom area/SH extras, raw pixels, basic OBJ/STL, progress/cache. |
-| CPU modeling preview | `studio.rs`, `spatial.rs`, `sdf.rs` | Four fitted orthographic views, explicit camera homogeneous-clipped triangles, PBR/selected simple models, mapped properties, procedural/authored environment, punctual and sampled area/SH, BVH shadow/AO visibility, PNG; approximate mesh-to-field Boolean and smooth union/cut color. |
+| CPU modeling preview | `studio.rs`, `spatial.rs`, `sdf.rs` | Four fitted orthographic views, explicit camera homogeneous-clipped triangles and line/point/sprite previews, PBR/selected simple models, mapped properties, procedural/authored environment, punctual and sampled area/SH, BVH shadow/AO visibility, PNG; approximate mesh-to-field Boolean and smooth union/cut color. |
 
 ## Local first pass
 

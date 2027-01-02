@@ -130,7 +130,7 @@ The current draft has a broader portable Rust surface than the initial preview:
   Embedded PNG base-color, normal, occlusion, emissive and packed metallic/roughness
   maps use standard glTF image/texture/sampler records; advanced texture formats/maps remain gaps.
   Explicit perspective and orthographic camera rendering supports clipped triangle meshes,
-  perspective-correct interpolation and camera-space fog. Authored cube/equirectangular
+  perspective-correct interpolation and camera-space fog and line/point/sprite paths. Authored cube/equirectangular
   environment texture and sampled area/SH lights provide approximate lighting.
   Explicit shadow-casting and
   receiver flags enable bounded BVH visibility; optional static AO is an extension.
@@ -161,7 +161,7 @@ with an independent Python stdlib decoder and produces artifacts.
 
 No complete GLTF texture/animation/skin import (embedded RGB/RGBA8 PNG standard PBR maps and scalar KHR physical data only),
 external URIs, GPU submission, fully general scene clipping, explicit-camera
-nontriangle rasterization, exact area-light/LTC integration and filtered soft shadows,
+GPU-accurate primitive rasterization, exact area-light/LTC integration and filtered soft shadows,
 physically prefiltered HDR environment/PMREM or exact Three.js/Bevy visual parity. No
 arbitrary concave/holed bevel or robust arbitrary triangle-mesh booleans: SDF
 operations remain approximate. Advanced features either fail explicitly or
