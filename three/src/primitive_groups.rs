@@ -67,8 +67,7 @@ impl CylinderGeometry{
         radius_top:f32,radius_bottom:f32,height:f32,
         radial_segments:usize,height_segments:usize,open_ended:bool,
     )->Result<BufferGeometryData,AttributeError>{
-        let g:BufferGeometry=Self::try_new(radius_top,radius_bottom,height,radial_segments,height_segments,open_ended)?.into();
-        cylinder_grouped_data(g,radius_top==0.0,radius_bottom==0.0,radial_segments,height_segments,open_ended,false)
+        Self::with_angles_grouped(radius_top,radius_bottom,height,radial_segments,height_segments,open_ended,0.0,std::f32::consts::TAU)
     }
     pub fn new_grouped(
         radius_top:f32,radius_bottom:f32,height:f32,
@@ -107,13 +106,10 @@ impl BoxGeometry{
     }
 }
 
-// The old full cylinder cap has one center and radial_segments ring vertices.
-// The with_angles constructor has one center and radial_segments+1 arc vertices,
-// including the duplicated seam at a full sweep. Both emit radial_segments
-// cap triangles. The shared side grid contains both endpoints of every row.
+// One center per cap triangle followed by the complete ring including its seam.
 fn cylinder_grouped_data(
     g:BufferGeometry,pointed_top:bool,pointed_bottom:bool,
-    radial_segments:usize,height_segments:usize,open_ended:bool,cap_has_arc_endpoint:bool,
+    radial_segments:usize,height_segments:usize,open_ended:bool,
 )->Result<BufferGeometryData,AttributeError>{
     let stride=radial_segments.checked_add(1).ok_or(AttributeError::Limit)?;
     let rows=height_segments.checked_add(1).ok_or(AttributeError::Limit)?;
@@ -125,7 +121,7 @@ fn cylinder_grouped_data(
     parts.push(Part{material_index:0,index_count:side_indices,vertex_count:side_vertices});
     if !open_ended{
         let cap_indices=radial_segments.checked_mul(3).ok_or(AttributeError::Limit)?;
-        let cap_vertices=stride.checked_add(cap_has_arc_endpoint as usize).ok_or(AttributeError::Limit)?;
+        let cap_vertices=stride.checked_add(radial_segments).ok_or(AttributeError::Limit)?;
         if !pointed_top{parts.push(Part{material_index:1,index_count:cap_indices,vertex_count:cap_vertices});}
         if !pointed_bottom{parts.push(Part{material_index:2,index_count:cap_indices,vertex_count:cap_vertices});}
     }
@@ -146,6 +142,16 @@ impl CylinderGeometry{
         theta_start:f32,theta_length:f32,
     )->Result<BufferGeometryData,AttributeError>{
         let g:BufferGeometry=Self::with_angles(radius_top,radius_bottom,height,radial_segments,height_segments,open_ended,theta_start,theta_length)?.into();
-        cylinder_grouped_data(g,radius_top==0.0,radius_bottom==0.0,radial_segments,height_segments,open_ended,true)
+        cylinder_grouped_data(g,radius_top==0.0,radius_bottom==0.0,radial_segments,height_segments,open_ended)
+    }
+}
+
+impl crate::ConeGeometry {
+    /// As in r188, the underside keeps the cylinder's material slot 2.
+    pub fn try_new_grouped(
+        radius: f32, height: f32, radial_segments: usize, height_segments: usize, open_ended: bool,
+    ) -> Result<BufferGeometryData, AttributeError> {
+        let g = Self::try_new(radius, height, radial_segments, height_segments, open_ended)?;
+        cylinder_grouped_data(g.into(), true, false, radial_segments, height_segments, open_ended)
     }
 }

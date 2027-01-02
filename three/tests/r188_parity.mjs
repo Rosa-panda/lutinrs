@@ -1,4 +1,5 @@
 // Three.js r188 geometry source parity, synthetic inputs only.
+// Node 24; the checkout must include src and examples/jsm/geometries.
 // Usage: node three/tests/r188_parity.mjs --three-source /path/to/three.js
 // Optional --rust-bin points at an already-built r188_parity example.
 import { spawnSync } from 'node:child_process';
@@ -23,7 +24,8 @@ const sourceArg = arg('--three-source');
 if (!sourceArg) throw new Error('Provide --three-source with the pinned upstream source checkout');
 const source = resolve(sourceArg);
 if (run('git', ['-C', source, 'rev-parse', 'HEAD']).trim() !== PIN ||
-    run('git', ['-C', source, 'status', '--porcelain', '--untracked-files=all', '--', 'src']).trim()) {
+    run('git', ['-C', source, 'status', '--porcelain', '--untracked-files=all', '--', 'src',
+      'examples/jsm/geometries/RoundedBoxGeometry.js', 'package.json']).trim()) {
   throw new Error(`Expected pristine Three.js source at ${PIN}`);
 }
 const { ExtrudeGeometry } = await import(pathToFileURL(resolve(source, 'src/geometries/ExtrudeGeometry.js')));
@@ -38,6 +40,8 @@ const defaults = { depth: 1, steps: 1, bevelEnabled: true, bevelSize: 0.1, bevel
 const concave = [[0,0],[3,0],[3,1],[1,1],[1,3],[0,3]];
 const collinear = [[0,0],[1,0],[2,0],[2,2],[0,2]];
 const cases = [
+  ...await (await import('./r188_frames.mjs')).cases(source),
+  ...await (await import('./r188_primitives.mjs')).cases(source),
   { id:'extrude-square-flat', rings:[square], opt:{...defaults,bevelEnabled:false} },
   { id:'extrude-square-default', rings:[square], opt:{...defaults} },
   { id:'extrude-square-offset', rings:[square], opt:{...defaults,bevelOffset:0.04,steps:2} },
@@ -50,7 +54,7 @@ const cases = [
   { id:'extrude-zero-bevel-segments',rings:[square],opt:{...defaults,bevelSegments:0} },
 ].filter(c => !arg('--case') || c.id === arg('--case'));
 if (!cases.length) throw new Error('Unknown --case');
-const line = c => [c.id,c.opt.depth,c.opt.steps,c.opt.bevelEnabled,c.opt.bevelSize,c.opt.bevelThickness,c.opt.bevelSegments,c.opt.bevelOffset,
+const line = c => c.geometry ? c.id : [c.id,c.opt.depth,c.opt.steps,c.opt.bevelEnabled,c.opt.bevelSize,c.opt.bevelThickness,c.opt.bevelSegments,c.opt.bevelOffset,
   c.rings.map(r => r.map(p => p.join(',')).join(';')).join('|')].join('\t');
 const input = cases.map(line).join('\n')+'\n';
 const binary = arg('--rust-bin');
@@ -61,9 +65,12 @@ const rust = binary
 const actual = new Map(rust.trim().split('\n').filter(Boolean).map(l => {const d=JSON.parse(l);return [d.id,d];}));
 
 function reference(c) {
-  const shape = new Shape(c.rings[0].map(p=>new Vector2(...p)));
-  shape.holes = c.rings.slice(1).map(r=>new Path(r.map(p=>new Vector2(...p))));
-  const g = new ExtrudeGeometry(shape,c.id==='extrude-square-default'?{}:c.opt);
+  let g = c.geometry;
+  if (!g) {
+    const shape = new Shape(c.rings[0].map(p=>new Vector2(...p)));
+    shape.holes = c.rings.slice(1).map(r=>new Path(r.map(p=>new Vector2(...p))));
+    g = new ExtrudeGeometry(shape,c.id==='extrude-square-default'?{}:c.opt);
+  }
   return Object.fromEntries(['position','normal','uv'].map(k=>[k,Array.from(g.getAttribute(k).array)]).concat([['index',g.index?Array.from(g.index.array):null]]));
 }
 function compare(a,b,tolerance=0) {

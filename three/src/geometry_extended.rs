@@ -134,7 +134,7 @@ impl From<EdgesGeometry> for LineGeometry{fn from(g:EdgesGeometry)->Self{g.0}}
 /// vertices/degenerate faces. It is intended for origin-centered convex or
 /// star-shaped solids; arbitrary self-intersections are not checked.
 /// Each face is split into (detail+1)^2 triangles, detail 0 is flat shaded.
-/// The named regular solids in this crate use different recursive subdivisions.
+/// Named regular solids share this subdivision, projection, and UV layout.
 #[derive(Clone,Debug,PartialEq)]
 pub struct PolyhedronGeometry(BufferGeometry);
 impl PolyhedronGeometry{
@@ -184,17 +184,18 @@ impl PolyhedronGeometry{
         fn triangle(g:&mut BufferGeometry,p:[Vector3;3],smooth:bool)->Result<(),GeometryError>{
             let flat=normal(p[0],p[1],p[2])?;
             if dot(flat,d(p[0]))<=0.0{return Err(GeometryError::InvalidParameter)}
-            let mut uv=[[0.0f64;2];3];let mut pole=[false;3];
-            for i in 0..3{
-                let u=unit(d(p[i]))?;
-                uv[i]=[0.5+u[2].atan2(u[0])/std::f64::consts::TAU,0.5+u[1].clamp(-1.0,1.0).asin()/std::f64::consts::PI];
-                pole[i]=u[0].abs()+u[2].abs()<1e-12;
-            }
-            let non_poles=(0..3).filter(|&i|!pole[i]).collect::<Vec<_>>();
-            if let Some(&reference)=non_poles.first(){
-                for &i in &non_poles{while uv[i][0]-uv[reference][0]>0.5{uv[i][0]-=1.0}while uv[i][0]-uv[reference][0]< -0.5{uv[i][0]+=1.0}}
-                let mean=non_poles.iter().map(|&i|uv[i][0]).sum::<f64>()/non_poles.len() as f64;
-                for i in 0..3{if pole[i]{uv[i][0]=mean;}}
+            let center = p[0] + p[1] + p[2];
+            let azimuth = (center.z as f64).atan2(-center.x as f64);
+            let mut uv = p.map(|v| {
+                let [x, y, z] = d(v);
+                let mut u = z.atan2(-x) / std::f64::consts::TAU + 0.5;
+                if azimuth < 0.0 && u == 1.0 { u = 0.0; }
+                if x == 0.0 && z == 0.0 { u = azimuth / std::f64::consts::TAU + 0.5; }
+                [u, 0.5 + y.atan2((x*x + z*z).sqrt()) / std::f64::consts::PI]
+            });
+            // Match the r188 face-local seam correction, including U > 1.
+            if uv.iter().any(|v| v[0] > 0.9) && uv.iter().any(|v| v[0] < 0.1) {
+                for v in &mut uv { if v[0] < 0.2 { v[0] += 1.0; } }
             }
             for i in 0..3{
                 g.indices.push(g.positions.len() as u32);g.positions.push(p[i]);
@@ -205,14 +206,21 @@ impl PolyhedronGeometry{
         }
         for t in indices.chunks_exact(3){
             let ids=[t[0],t[1],t[2]];
-            let at=|i,j|projected(vertices,ids,i,j,n,radius);
+            // r188 traverses rows from AB to C, alternating the two triangles in each cell.
+            let at=|row,col|projected(vertices,ids,col,row,n,radius);
             for i in 0..n{for j in 0..n-i{
-                let a=at(i,j)?;let b=at(i+1,j)?;let c=at(i,j+1)?;
-                triangle(&mut g,[a,b,c],detail!=0)?;
+                let a=at(i,j)?;let b=at(i,j+1)?;let c=at(i+1,j)?;
+                triangle(&mut g,[b,c,a],detail!=0)?;
                 if i+j+1<n{triangle(&mut g,[b,at(i+1,j+1)?,c],detail!=0)?;}
             }}
         }
         g.validate()?;Ok(Self(g))
+    }
+    /// Three.js emits independent corners without an index for polyhedra.
+    pub fn to_typed(&self) -> Result<crate::BufferGeometryData, crate::AttributeError> {
+        let mut data = self.0.to_typed()?;
+        data.set_index(None)?;
+        Ok(data)
     }
     pub fn as_geometry(&self)->&BufferGeometry{&self.0}
 }

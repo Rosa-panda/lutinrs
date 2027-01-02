@@ -156,7 +156,13 @@ impl BufferGeometry {
         Ok(())
     }
     /// Concatenate geometries with identical optional attribute presence.
+    /// A new, empty receiver adopts the first valid geometry's attributes.
     pub fn merge(&mut self, other: &Self) -> Result<(), GeometryError> {
+        if self == &Self::default() {
+            other.validate()?;
+            self.clone_from(other);
+            return Ok(());
+        }
         self.validate()?;
         other.validate()?;
         if [
