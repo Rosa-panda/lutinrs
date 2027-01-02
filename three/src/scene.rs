@@ -350,6 +350,7 @@ impl Node {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scene {
+    pub ambient_occlusion:Option<AmbientOcclusion>,
     pub children: Vec<Node>,
     pub background:Option<Color>,
     pub fog:Option<crate::FogMode>,
@@ -361,7 +362,7 @@ pub struct Scene {
     pub background_rotation:Euler,
     pub environment_rotation:Euler,
 }
-impl Default for Scene{fn default()->Self{Self{children:Vec::new(),background:None,fog:None,environment:None,override_material:None,background_intensity:1.0,environment_intensity:1.0,background_blurriness:0.0,background_rotation:Euler::default(),environment_rotation:Euler::default()}}}
+impl Default for Scene{fn default()->Self{Self{ambient_occlusion:None,children:Vec::new(),background:None,fog:None,environment:None,override_material:None,background_intensity:1.0,environment_intensity:1.0,background_blurriness:0.0,background_rotation:Euler::default(),environment_rotation:Euler::default()}}}
 impl Scene {
     pub fn new() -> Self {
         Self::default()
@@ -374,5 +375,15 @@ impl Scene {
     pub fn add(&mut self, node: impl Into<Node>) -> &mut Node {
         self.children.push(node.into());
         self.children.last_mut().expect("just inserted")
+    }
+}
+
+/// Optional static studio extension; no Three.js scene API parity claim.
+/// Occlusion affects the ambient/environment term for receiving meshes.
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub struct AmbientOcclusion{pub radius:f32,pub strength:f32,pub samples:u8}
+impl AmbientOcclusion{
+    pub fn validate(self)->Result<(),MathError>{
+        if !self.radius.is_finite()||self.radius<=0.0||!(0.0..=1.0).contains(&self.strength)||!(1..=32).contains(&self.samples){return Err(MathError::InvalidParameter);}Ok(())
     }
 }

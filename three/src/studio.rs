@@ -140,6 +140,8 @@ struct Triangle {
     alpha_test: f32,
     tone_mapped: bool,
     fog: bool,
+    cast_shadow:bool,
+    receive_shadow:bool,
 }
 const MAX_TRIANGLES: usize = 1_000_000;
 const MAX_PIXELS: usize = 4_194_304;
@@ -152,6 +154,7 @@ fn collect_mesh(
     mat: &MeshStandardMaterial,
     world: Affine,
     triangles: &mut Vec<Triangle>,
+    cast_shadow:bool,receive_shadow:bool,
 ) -> Result<(), StudioError> {
     g.validate()?;
     if !mat.options.visible {return Ok(());}
@@ -266,7 +269,7 @@ fn collect_mesh(
             double_sided: mat.double_sided || mat.options.side==crate::MaterialSide::Double,
             back_side: mat.options.side==crate::MaterialSide::Back,
             model, map:mat.maps.map.clone(), alpha_map:mat.maps.alpha_map.clone(),
-            alpha_test:mat.options.alpha_test, tone_mapped:mat.options.tone_mapped, fog:mat.options.fog,
+            alpha_test:mat.options.alpha_test, tone_mapped:mat.options.tone_mapped, fog:mat.options.fog, cast_shadow, receive_shadow,
         });
     }
     Ok(())
@@ -323,7 +326,7 @@ fn collect(
                 collect(child, world, depth + 1, triangles, override_material,extras)?;
             }
         }
-        Node::Mesh(m) => { if m.layers.test(crate::Layers::default()) { collect_mesh(&m.geometry, override_material.unwrap_or(&m.material), world, triangles)?; } },
+        Node::Mesh(m) => { if m.layers.test(crate::Layers::default()) { collect_mesh(&m.geometry, override_material.unwrap_or(&m.material), world, triangles,m.cast_shadow,m.receive_shadow)?; } },
         Node::Light(_) | Node::Camera(_) => {},
         Node::Instanced(m) => {
             if !m.layers.test(crate::Layers::default()) { return Ok(()); }
@@ -337,7 +340,7 @@ fn collect(
                 return Err(StudioError::TooLarge);
             }
             for i in &m.instances {
-                if i.visible { collect_mesh(&m.geometry, override_material.unwrap_or(&m.material), world.child(i)?, triangles)?; }
+                if i.visible { collect_mesh(&m.geometry, override_material.unwrap_or(&m.material), world.child(i)?, triangles,m.cast_shadow||i.cast_shadow,m.receive_shadow||i.receive_shadow)?; }
             }
         }
         Node::Additional(extra) => match extra.as_ref() {
@@ -350,7 +353,7 @@ fn collect(
                 for instance in batch.instances.iter().flatten(){
                     if !instance.object.visible{continue;}
                     let g=batch.geometries.get(instance.geometry_id).and_then(Option::as_ref).ok_or(StudioError::InvalidScene)?;
-                    collect_mesh(g,override_material.unwrap_or(&batch.material),world.child(&instance.object)?,triangles)?;
+                    collect_mesh(g,override_material.unwrap_or(&batch.material),world.child(&instance.object)?,triangles,batch.cast_shadow||instance.object.cast_shadow,batch.receive_shadow||instance.object.receive_shadow)?;
                 }
             }
             crate::AdditionalObject::Clipping(group) => {
@@ -627,6 +630,41 @@ fn spot_attenuation(cosine: f32, angle: f32, penumbra: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+fn shadow_bvh(triangles:&[Triangle],lights:&[WorldLight],ambient_occlusion:Option<crate::AmbientOcclusion>)->Result<Option<crate::TriangleBvh>,StudioError>{
+    let shadow=lights.iter().any(|l|l.light.cast_shadow&&matches!(l.light.kind,LightKind::Directional|LightKind::Point|LightKind::Spot));
+    if !triangles.iter().any(|t|t.receive_shadow)||!shadow&&ambient_occlusion.is_none(){return Ok(None);}
+    if triangles.iter().any(|t|t.cast_shadow&&(t.transparent||t.alpha_test>0.0)){return Err(StudioError::UnsupportedFeature("transparent/alpha masked shadow caster"));}
+    let geometry=triangles.iter().filter(|t|t.cast_shadow).filter_map(|t|{
+        let [a,b,c]=t.vertices.map(|v|v.position);let tri=crate::Triangle::new(a,b,c);
+        (tri.normal()!=Vector3::ZERO).then_some(tri)
+    }).collect::<Vec<_>>();
+    Ok(Some(crate::TriangleBvh::new(geometry).map_err(|_|StudioError::InvalidScene)?))
+}
+struct ShadowContext<'a>{bvh:&'a crate::TriangleBvh,remaining:std::cell::Cell<usize>}
+impl<'a> ShadowContext<'a>{fn new(bvh:&'a crate::TriangleBvh)->Self{Self{bvh,remaining:std::cell::Cell::new(60_000_000)}}}
+fn ray_occluded(bvh:Option<&ShadowContext<'_>>,point:Vector3,normal:Vector3,direction:Vector3,max:f32)->Result<bool,StudioError>{
+    let Some(bvh)=bvh else{return Ok(false);};
+    let bias=1e-5_f32.max(point.length()*1e-7);
+    if max<=bias*2.0{return Ok(false);}
+    let remaining=bvh.remaining.get();if remaining==0{return Err(StudioError::TooLarge);}
+    let (hit,work)=bvh.bvh.occluded_with_work(crate::Ray::new(point+normal*bias,direction),bias,max-bias,remaining.min(8192)).map_err(|_|StudioError::TooLarge)?;
+    bvh.remaining.set(remaining.saturating_sub(work));Ok(hit)
+}
+fn ambient_visibility(bvh:Option<&ShadowContext<'_>>,point:Vector3,normal:Vector3,ao:Option<crate::AmbientOcclusion>)->Result<f32,StudioError>{
+    let Some(ao)=ao else{return Ok(1.0);};if bvh.is_none(){return Ok(1.0);}
+    let t=normal.cross(if normal.y.abs()<0.9{Vector3::Y}else{Vector3::X}).normalized();
+    if t==Vector3::ZERO{return Ok(1.0);}
+    let b=normal.cross(t);let mut blocked=0usize;
+    for i in 0..ao.samples{
+        // Deterministic cosine-weighted hemispheric sequence. No random frame
+        // state. A finite radius intentionally makes this local occlusion.
+        let u=(f32::from(i)+0.5)/f32::from(ao.samples);
+        let phi=f32::from(i)*2.3999631;let (sin,cos)=phi.sin_cos();
+        let r=u.sqrt();let d=(t*(r*cos)+b*(r*sin)+normal*((1.0-u).sqrt())).normalized();
+        if ray_occluded(bvh,point,normal,d,ao.radius)?{blocked+=1;}
+    }
+    Ok(1.0-ao.strength*blocked as f32/f32::from(ao.samples))
+}
 fn surface_lighting(
     normal: Vector3,
     view: Vector3,
@@ -635,7 +673,9 @@ fn surface_lighting(
     fill: Vector3,
     tri: &Triangle,
     scene_lights: &[WorldLight],
-) -> SurfaceLighting {
+    bvh:Option<&ShadowContext<'_>>,
+    ao:Option<crate::AmbientOcclusion>,
+) -> Result<SurfaceLighting,StudioError> {
     let nv = normal.dot(view).clamp(0.0, 1.0);
     let grazing = (1.0 - nv).powi(5);
     let coat_transmit = 1.0 - tri.clearcoat * (0.04 + 0.96 * grazing);
@@ -671,7 +711,11 @@ fn surface_lighting(
                 out.coat_specular[i] += (0.04 + 0.96 * grazing) * radiance * tri.clearcoat;
             }
         }
-        return out;
+        if tri.receive_shadow {
+            let visibility=ambient_visibility(bvh,point,normal,ao)?;
+            for v in out.environment.diffuse.iter_mut().chain(out.environment.reflected.iter_mut()){*v*=visibility;}
+        }
+        return Ok(out);
     }
 
     let reflection = normal * (2.0 * nv) - view;
@@ -703,7 +747,11 @@ fn surface_lighting(
                     }
                 }
             }
-            LightKind::Directional => direct(&mut out, world.direction, l.intensity, l.color),
+            LightKind::Directional => {
+                if !l.cast_shadow||!tri.receive_shadow||!ray_occluded(bvh,point,normal,world.direction,f32::INFINITY)?{
+                    direct(&mut out,world.direction,l.intensity,l.color);
+                }
+            }
             LightKind::Point | LightKind::Spot => {
                 let to_light = world.position - point;
                 let length = to_light.length();
@@ -719,13 +767,17 @@ fn surface_lighting(
                         l.penumbra,
                     );
                 }
-                if intensity.is_finite() && intensity > 0.0 {
+                if intensity.is_finite() && intensity > 0.0 && (!l.cast_shadow||!tri.receive_shadow||!ray_occluded(bvh,point,normal,direction,length)?) {
                     direct(&mut out, direction, intensity, l.color);
                 }
             }
         }
     }
-    out
+    if tri.receive_shadow{
+        let visibility=ambient_visibility(bvh,point,normal,ao)?;
+        for v in out.environment.diffuse.iter_mut().chain(out.environment.reflected.iter_mut()){*v*=visibility;}
+    }
+    Ok(out)
 }
 
 fn shade_channel(
@@ -808,7 +860,7 @@ pub fn render_studio_with_settings(
     rasterize_with_settings(&triangles, &extras, &lights, view, width, height, pixels, settings, SceneStyle::from_scene(scene)?)
 }
 #[derive(Clone, Copy)]
-struct SceneStyle { background:[u8;3], fog:Option<crate::FogMode>, environment_intensity:f32 }
+struct SceneStyle { background:[u8;3], fog:Option<crate::FogMode>, environment_intensity:f32, ambient_occlusion:Option<crate::AmbientOcclusion> }
 impl SceneStyle {
     fn from_scene(scene:&Scene)->Result<Self,StudioError>{
         if scene.environment.is_some(){return Err(StudioError::UnsupportedFeature("environment texture filtering"));}
@@ -818,7 +870,8 @@ impl SceneStyle {
             if !c.is_finite(){return Err(StudioError::InvalidScene);}
             c.to_array().map(|v|encode((v*scene.background_intensity).clamp(0.0,1.0)))
         }else{[235;3]};
-        Ok(Self{background,fog:scene.fog,environment_intensity:scene.environment_intensity})
+        if let Some(ao)=scene.ambient_occlusion{ao.validate().map_err(|_|StudioError::InvalidScene)?;}
+        Ok(Self{background,fog:scene.fog,environment_intensity:scene.environment_intensity,ambient_occlusion:scene.ambient_occlusion})
     }
 }
 fn checked_pixels(width: u32, height: u32) -> Result<usize, StudioError> {
@@ -887,7 +940,7 @@ fn rasterize(
             let mut mat=sprite.material.clone();
             if !matches!(mat.model,crate::MaterialModel::Sprite{..}){return Err(StudioError::UnsupportedMaterial);}
             mat.model=crate::MaterialModel::Basic;mat.double_sided=true;
-            collect_mesh(&g,&mat,Affine::IDENTITY,&mut all)?;
+            collect_mesh(&g,&mat,Affine::IDENTITY,&mut all,sprite.cast_shadow,sprite.receive_shadow)?;
         }
         sprite_triangles=all;&sprite_triangles
     };
@@ -963,6 +1016,9 @@ fn rasterize(
             }
         }
     }
+    let shadow=shadow_bvh(triangles,lights,style.ambient_occlusion)?;
+    let shadow_context=shadow.as_ref().map(ShadowContext::new);
+    let shadow=shadow_context.as_ref();
     let mut zbuffer = vec![f32::NEG_INFINITY; pixels];
     let light = (camera * 0.8 + up * 0.6 - right * 0.35).normalized();
     let fill = (camera * 0.5 + up * 0.15 + right * 0.85).normalized();
@@ -1077,16 +1133,16 @@ fn rasterize(
                         (v0.color.g*a+v1.color.g*b+v2.color.g*c)*tex[1],
                         (v0.color.b*a+v1.color.b*b+v2.color.b*c)*tex[2],
                     ];
-                    let light_values=||{let mut l=surface_lighting(normal,camera,point,light,fill,tri,lights);for v in l.environment.diffuse.iter_mut().chain(l.environment.reflected.iter_mut()){*v*=style.environment_intensity;}l};
+                    let light_values=||{let mut l=surface_lighting(normal,camera,point,light,fill,tri,lights,shadow,style.ambient_occlusion)?;for v in l.environment.diffuse.iter_mut().chain(l.environment.reflected.iter_mut()){*v*=style.environment_intensity;}Ok::<_,StudioError>(l)};
                     let tone=|v:f32|if tri.tone_mapped{1.0-0.8/(0.8+v.max(0.0))}else{v.clamp(0.0,1.0)};
                     let color=match tri.model{
                         StudioModel::Basic=>base.map(|v|v.clamp(0.0,1.0)),
                         StudioModel::Normal=>[normal.dot(right)*0.5+0.5,normal.dot(up)*0.5+0.5,normal.dot(camera)*0.5+0.5],
                         StudioModel::Depth=>[(z-lo.z)/(hi.z-lo.z).max(1e-6);3],
                         StudioModel::Distance{reference,near,far}=>[((point.distance_to(reference)-near)/(far-near)).clamp(0.0,1.0);3],
-                        StudioModel::Pbr=>{let l=light_values();let emissive=tri.emissive.to_array();std::array::from_fn(|i|shade_channel(base[i],emissive[i],tri.metalness,i,l,tri.tone_mapped))},
+                        StudioModel::Pbr=>{let l=light_values()?;let emissive=tri.emissive.to_array();std::array::from_fn(|i|shade_channel(base[i],emissive[i],tri.metalness,i,l,tri.tone_mapped))},
                         StudioModel::Lambert|StudioModel::Phong{..}|StudioModel::Toon{..}=>{
-                            let l=light_values();let emissive=tri.emissive.to_array();
+                            let l=light_values()?;let emissive=tri.emissive.to_array();
                             std::array::from_fn(|i|{
                                 let diffuse=if matches!(tri.model,StudioModel::Toon{..}){l.toon[i]}else{l.lambert[i]};
                                 let spec=if let StudioModel::Phong{specular,..}=tri.model{specular.to_array()[i]*l.phong[i]}else{0.0};
@@ -1337,6 +1393,9 @@ pub fn render_camera(scene:&Scene,camera:&crate::CameraNode,width:u32,height:u32
     let key=(back*0.8+up*0.6-right*0.35).normalized();
     let fill=(back*0.5+up*0.15+right*0.85).normalized();
     let mut image=StudioImage{width,height,rgb:style.background.repeat(pixels)};
+    let shadow=shadow_bvh(&triangles,&lights,style.ambient_occlusion)?;
+    let shadow_context=shadow.as_ref().map(ShadowContext::new);
+    let shadow=shadow_context.as_ref();
     let mut depths=vec![f32::NEG_INFINITY;pixels];
     let mut fragments=Vec::new();let mut samples=0u64;
     #[derive(Clone,Copy)]
@@ -1409,16 +1468,16 @@ pub fn render_camera(scene:&Scene,camera:&crate::CameraNode,width:u32,height:u32
                     let alpha=(tri.opacity*tex[3]*alpha_tex).clamp(0.0,1.0);
                     if alpha<tri.alpha_test||(transparent&&alpha==0.0){continue;}
                     let base=[(a0.color.r*a+b0.color.r*b+c0.color.r*c)*tex[0],(a0.color.g*a+b0.color.g*b+c0.color.g*c)*tex[1],(a0.color.b*a+b0.color.b*b+c0.color.b*c)*tex[2]];
-                    let lit=||{let mut l=surface_lighting(normal,viewer,point,key,fill,tri,&lights);for v in l.environment.diffuse.iter_mut().chain(l.environment.reflected.iter_mut()){*v*=style.environment_intensity;}l};
+                    let lit=||{let mut l=surface_lighting(normal,viewer,point,key,fill,tri,&lights,shadow,style.ambient_occlusion)?;for v in l.environment.diffuse.iter_mut().chain(l.environment.reflected.iter_mut()){*v*=style.environment_intensity;}Ok::<_,StudioError>(l)};
                     let tone=|v:f32|if tri.tone_mapped{1.0-0.8/(0.8+v.max(0.0))}else{v.clamp(0.0,1.0)};
                     let mut color=match tri.model{
                         StudioModel::Basic=>base.map(|v|v.clamp(0.0,1.0)),
                         StudioModel::Normal=>[normal.dot(right)*0.5+0.5,normal.dot(up)*0.5+0.5,normal.dot(back)*0.5+0.5],
                         StudioModel::Depth=>[if reverse{z.clamp(0.0,1.0)}else if near_gl{(z*0.5+0.5).clamp(0.0,1.0)}else{(1.0+z).clamp(0.0,1.0)};3],
                         StudioModel::Distance{reference,near,far}=>[((point.distance_to(reference)-near)/(far-near)).clamp(0.0,1.0);3],
-                        StudioModel::Pbr=>{let l=lit();let e=tri.emissive.to_array();std::array::from_fn(|i|shade_channel(base[i],e[i],tri.metalness,i,l,tri.tone_mapped))},
+                        StudioModel::Pbr=>{let l=lit()?;let e=tri.emissive.to_array();std::array::from_fn(|i|shade_channel(base[i],e[i],tri.metalness,i,l,tri.tone_mapped))},
                         StudioModel::Lambert|StudioModel::Phong{..}|StudioModel::Toon{..}=>{
-                            let l=lit();let e=tri.emissive.to_array();std::array::from_fn(|i|{let diffuse=if matches!(tri.model,StudioModel::Toon{..}){l.toon[i]}else{l.lambert[i]};let spec=if let StudioModel::Phong{specular,..}=tri.model{specular.to_array()[i]*l.phong[i]}else{0.0};tone(base[i]*(l.environment.diffuse[i]+diffuse)+spec+e[i])})
+                            let l=lit()?;let e=tri.emissive.to_array();std::array::from_fn(|i|{let diffuse=if matches!(tri.model,StudioModel::Toon{..}){l.toon[i]}else{l.lambert[i]};let spec=if let StudioModel::Phong{specular,..}=tri.model{specular.to_array()[i]*l.phong[i]}else{0.0};tone(base[i]*(l.environment.diffuse[i]+diffuse)+spec+e[i])})
                         }
                     };
                     if tri.fog{if let Some(fog)=style.fog{let depth=(-view.transform_point(point).map_err(|_|StudioError::InvalidScene)?.z).max(0.0);let amount=fog.factor(depth).map_err(|_|StudioError::InvalidScene)?;let fc=fog.color().to_array();color=std::array::from_fn(|i|color[i]*(1.0-amount)+fc[i]*amount);}}
