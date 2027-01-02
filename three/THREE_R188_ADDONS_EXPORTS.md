@@ -293,3 +293,5 @@ Core/addons scope distinction: Addons entrypoint is separate from Three.Core/Thr
 - VertexNormalsHelper and VertexTangentsHelper now have native typed world-space line snapshot implementations and explicit update; LightProbeHelper remains deprecated/non-rendering upstream, not mapped to a fake implementation.
 
 - FontLoader/Font and TextGeometry now have native local typeface JSON and outline extrusion subsets (not TTF or shaping). No font assets bundled; see ShapeFillRule and TextGeometryOptions.
+
+- TTFLoader native original static glyf/loca, cmap4/12, quadratic/composite outline subset, caller bytes to Font; not a full opentype.js equivalent. See HANDOFF.

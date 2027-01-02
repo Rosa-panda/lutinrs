@@ -203,4 +203,4 @@ pub use nurbs::{NURBSCurve,NURBSSurface,NURBSVolume,NURBSUtils,NurbsAxis,NurbsBa
 pub use curve_extras::{GrannyKnot,KnotCurve,HelixCurve,HeartCurve,VivianiCurve,TrefoilKnot,TorusKnot,CinquefoilKnot,TrefoilPolynomialKnot,FigureEightPolynomialKnot,DecoratedTorusKnot4a,DecoratedTorusKnot4b,DecoratedTorusKnot5a,DecoratedTorusKnot5c};
 
 mod font;
-pub use font::{Font,FontLoader,FontError,FontDirection,TypefaceGlyph,TextGeometry,TextGeometryOptions};
+pub use font::{Font,FontLoader,FontError,FontDirection,TypefaceGlyph,TextGeometry,TextGeometryOptions,TTFLoader};

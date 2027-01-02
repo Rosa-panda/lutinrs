@@ -714,5 +714,7 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::FontError` — [src/font.rs](src/font.rs#L9)
 - `lutinrs_three::FontDirection` — [src/font.rs](src/font.rs#L19)
 - `lutinrs_three::TypefaceGlyph` — [src/font.rs](src/font.rs#L24)
-- `lutinrs_three::TextGeometry` — [src/font.rs](src/font.rs#L167)
-- `lutinrs_three::TextGeometryOptions` — [src/font.rs](src/font.rs#L160)
+- `lutinrs_three::TextGeometry` — [src/font.rs](src/font.rs#L169)
+- `lutinrs_three::TextGeometryOptions` — [src/font.rs](src/font.rs#L162)
+
+- `lutinrs_three::TTFLoader` — [src/font/ttf.rs](src/font/ttf.rs#L261)

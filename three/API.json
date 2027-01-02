@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 566,
+  "count": 567,
   "examples": [
     {
       "name": "model",
@@ -5693,7 +5693,7 @@
       "rust_path": "lutinrs_three::TextGeometry",
       "category": "geometry",
       "source_path": "src/font.rs",
-      "source_line": 167,
+      "source_line": 169,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -5703,7 +5703,17 @@
       "rust_path": "lutinrs_three::TextGeometryOptions",
       "category": "geometry",
       "source_path": "src/font.rs",
-      "source_line": 160,
+      "source_line": 162,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TTFLoader",
+      "rust_path": "lutinrs_three::TTFLoader",
+      "category": "geometry",
+      "source_path": "src/font/ttf.rs",
+      "source_line": 261,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"

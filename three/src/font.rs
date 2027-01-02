@@ -7,7 +7,7 @@ use std::{collections::BTreeMap,error::Error,fmt,ops::{Deref,DerefMut}};
 
 #[derive(Debug)]
 pub enum FontError {
-    InvalidJson, InvalidOutline, InvalidParameter, MissingGlyph(char), TooLarge,
+    InvalidJson, InvalidOutline, InvalidParameter, MissingGlyph(char), TooLarge, Unsupported(&'static str),
     Geometry(GeometryError), Curve(CurveError), Attribute(crate::AttributeError),
 }
 impl fmt::Display for FontError {fn fmt(&self,f:&mut fmt::Formatter<'_>)->fmt::Result{write!(f,"font geometry error: {self:?}")}}
@@ -19,7 +19,7 @@ impl From<crate::AttributeError> for FontError{fn from(v:crate::AttributeError)-
 pub enum FontDirection { #[default] LeftToRight, RightToLeft, TopToBottom }
 
 #[derive(Clone,Copy,Debug,PartialEq)]
-enum Outline { Move([f64;2]), Line([f64;2]), Quadratic{end:[f64;2],control:[f64;2]}, Cubic{end:[f64;2],first:[f64;2],second:[f64;2]} }
+enum Outline { Move([f64;2]), Line([f64;2]), Close, Quadratic{end:[f64;2],control:[f64;2]}, Cubic{end:[f64;2],first:[f64;2],second:[f64;2]} }
 #[derive(Clone,Debug,PartialEq)]
 pub struct TypefaceGlyph { pub advance:f64, outline:Vec<Outline> }
 impl TypefaceGlyph {
@@ -59,6 +59,7 @@ fn outline(s:&str)->Result<Vec<Outline>,FontError>{
         let c=match action {
             "m"=>{active=true;Outline::Move(pair(&mut tokens)?)},
             "l" if active=>Outline::Line(pair(&mut tokens)?),
+            "z" if active=>{active=false;Outline::Close},
             "q" if active=>Outline::Quadratic{end:pair(&mut tokens)?,control:pair(&mut tokens)?},
             "b" if active=>Outline::Cubic{end:pair(&mut tokens)?,first:pair(&mut tokens)?,second:pair(&mut tokens)?},
             _=>return Err(FontError::InvalidOutline),
@@ -131,7 +132,7 @@ impl Font {
             let glyph=self.glyph(c).or_else(||self.glyph('?')).ok_or(FontError::MissingGlyph(c))?;
             let mut samples=0usize;
             for command in &glyph.outline{
-                samples=samples.checked_add(match command{Outline::Move(_)|Outline::Line(_)=>1,_=>divisions}).ok_or(FontError::TooLarge)?;
+                samples=samples.checked_add(match command{Outline::Move(_)|Outline::Line(_)|Outline::Close=>1,_=>divisions}).ok_or(FontError::TooLarge)?;
             }
             if samples>4096{return Err(FontError::TooLarge);}
             work=work.checked_add(samples*samples).filter(|&n|n<=64_000_000).ok_or(FontError::TooLarge)?;
@@ -143,6 +144,7 @@ impl Font {
             for &command in &glyph.outline{match command{
                 Outline::Move(v)=>{let[a,b]=point(v)?;p.move_to(a,b);}
                 Outline::Line(v)=>{let[a,b]=point(v)?;p.line_to(a,b)?;}
+                Outline::Close=>{p.sub_paths.last_mut().ok_or(FontError::InvalidOutline)?.close_path();}
                 Outline::Quadratic{end,control}=>{let[a,b]=point(end)?;let[c,d]=point(control)?;p.quadratic_curve_to(c,d,a,b)?;}
                 Outline::Cubic{end,first,second}=>{let[a,b]=point(end)?;let[c,d]=point(first)?;let[e,f]=point(second)?;p.bezier_curve_to(c,d,e,f,a,b)?;}
             }}
@@ -180,3 +182,6 @@ impl TextGeometry{
         Ok(ExtrudeGeometry::try_from_shapes_grouped(&shapes,options.extrusion)?)
     }
 }
+
+mod ttf;
+pub use ttf::TTFLoader;
