@@ -31,7 +31,7 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | JS direct method | Rust state / follow-up |
 | --- | --- |
 | constructor | `new` — partial |
-| updateCoordinateSystem | Pending exact equivalent or additional source review |
+| updateCoordinateSystem | Renderer coordinate-system adaptation belongs to later rendering stage |
 | update | `update` — partial, compare signature and semantics |
 
 ## OrthographicCamera
@@ -354,8 +354,8 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | JS direct method | Rust state / follow-up |
 | --- | --- |
 | constructor | `new` — partial |
-| connect | Pending exact equivalent or additional source review |
-| disconnect | Pending exact equivalent or additional source review |
+| connect | Host document visibility adapter; native Timer has explicit pause/resume |
+| disconnect | Host document visibility adapter; native Timer has explicit pause/resume |
 | getDelta | `get_delta` — partial, compare signature and semantics |
 | getElapsed | `get_elapsed` — partial, compare signature and semantics |
 | getTimescale | `get_timescale` — partial, compare signature and semantics |
@@ -543,7 +543,7 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | JS direct method | Rust state / follow-up |
 | --- | --- |
 | constructor | `new` — partial |
-| push | Pending exact equivalent or additional source review |
+| push | Internal MultiDrawRenderList helper in upstream file, not public BatchedMesh API; GPU stage |
 | reset | `reset` — partial; explicit native ownership / signature differences |
 | get maxInstanceCount | Rust field/typed method where available; property behavior pending review |
 | get instanceCount | Rust field/typed method where available; property behavior pending review |
@@ -615,12 +615,12 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | copy | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
 | getColorAt | `get_color_at` — partial, native checked API |
 | getMatrixAt | `instance_mut` — partial, compare signature and semantics |
-| getMorphAt | Pending exact equivalent or additional source review |
+| getMorphAt | `TypedInstancedMesh::get_morph_at` — independent typed static instance authoring, CPU expansion explicit |
 | raycast | `Raycaster scene query` — partial; explicit native ownership / signature differences |
 | setColorAt | `set_color_at` — partial, native checked API |
 | setMatrixAt | `set_matrix_at` — partial, native checked API |
-| setMorphAt | Pending exact equivalent or additional source review |
-| updateMorphTargets | Pending exact equivalent or additional source review |
+| setMorphAt | `TypedInstancedMesh::set_morph_at` — independent typed static instance authoring, CPU expansion explicit |
+| updateMorphTargets | `TypedInstancedMesh::update_morph_targets` — independent typed static instance authoring, CPU expansion explicit |
 | dispose | Native ownership/Drop, GPU resource disposal later renderer stage |
 
 ## LOD

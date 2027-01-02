@@ -314,6 +314,7 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## scene objects
 
+`lutinrs_three::TypedInstancedMesh` — [src/objects.rs](src/objects.rs#L423)  
 `lutinrs_three::AdditionalObject` — [src/objects.rs](src/objects.rs#L239)  
 `lutinrs_three::BatchedMesh` — [src/objects.rs](src/objects.rs#L136)  
 `lutinrs_three::BatchInstance` — [src/objects.rs](src/objects.rs#L134)  

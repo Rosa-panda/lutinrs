@@ -80,7 +80,7 @@ pub use materials::{MaterialPatch, Material, MaterialModel, MaterialOptions, Mat
 pub use math_ops::OrderedEuler;
 pub use mesh_cut::{split_closed_mesh,MeshCutError,MeshCutPlane,MeshCutOptions,MeshCutPart,MeshCutResult};
 pub use math::{Color, Euler, Quaternion, Vector2, Vector3};
-pub use objects::{AdditionalObject, MeshPrimitive, MultiMesh, TypedMesh, BatchedMesh, BatchInstance, ClippingGroup, Line, LineLoop, LineSegments, LineObject, LOD, Lod, LodLevel, ObjectError, Points, PointsGeometry, Sprite};
+pub use objects::{TypedInstancedMesh,AdditionalObject, MeshPrimitive, MultiMesh, TypedMesh, BatchedMesh, BatchInstance, ClippingGroup, Line, LineLoop, LineSegments, LineObject, LOD, Lod, LodLevel, ObjectError, Points, PointsGeometry, Sprite};
 pub use math_extended::{Box2, Box3, ClipSpace, ColorManagement, ColorSpace, Cylindrical, EulerOrder, Frustum, FrustumArray, Line3, MathError, MathUtils, Matrix2, Matrix3, Matrix4, Plane, Ray, Sphere, Spherical, SphericalHarmonics3, Triangle, Vector4};
 pub use ply::{PLYError,PLYFormat,PLYLoader,PLYExportOptions,PLYExporter};
 pub use png_decode::{encode_png_rgba8,decode_png_texture};

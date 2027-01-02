@@ -414,3 +414,94 @@ impl TypedMesh{
 impl Deref for TypedMesh{type Target=Object3D;fn deref(&self)->&Object3D{&self.object}}
 impl DerefMut for TypedMesh{fn deref_mut(&mut self)->&mut Object3D{&mut self.object}}
 impl From<TypedMesh> for Node{fn from(v:TypedMesh)->Node{Node::Additional(Box::new(AdditionalObject::TypedMesh(v)))}}
+
+/// Static typed instanced geometry: one shared immutable attribute/morph
+/// resource and independent matrices, weights, and color factors. The legacy
+/// InstancedMesh stores only triangle data; richer typed instances explicitly
+/// expand for consumers that do not yet support native per-instance morphs.
+#[derive(Clone,Debug,PartialEq)]
+pub struct TypedInstancedMesh{
+    pub object:Object3D,
+    pub geometry:std::sync::Arc<crate::BufferGeometryData>,
+    pub materials:Vec<MeshStandardMaterial>,
+    pub instances:Vec<Object3D>,
+    pub instance_colors:std::collections::BTreeMap<usize,Color>,
+    pub morph_weights:std::collections::BTreeMap<usize,Vec<f32>>,
+    pub morph_target_names:Vec<String>,
+}
+impl TypedInstancedMesh{
+    pub fn new(geometry:std::sync::Arc<crate::BufferGeometryData>,materials:Vec<MeshStandardMaterial>,count:usize)->Result<Self,ObjectError>{
+        if count>100_000||materials.is_empty()||materials.len()>4096||geometry.groups.iter().any(|g|g.material_index>=materials.len()){return Err(ObjectError::InvalidParameter);}
+        geometry.validate().map_err(|_|ObjectError::InvalidParameter)?;
+        let morph_target_names=(0..geometry.morph_target_count()).map(|i|i.to_string()).collect();
+        Ok(Self{object:Object3D::new(),geometry,materials,instances:vec![Object3D::new();count],instance_colors:Default::default(),morph_weights:Default::default(),morph_target_names})
+    }
+    pub fn count(&self)->usize{self.instances.len()}
+    pub fn set_count(&mut self,count:usize)->Result<(),ObjectError>{
+        if count>100_000{return Err(ObjectError::TooLarge);}
+        self.instances.resize(count,Object3D::new());self.instance_colors.retain(|i,_|*i<count);self.morph_weights.retain(|i,_|*i<count);Ok(())
+    }
+    pub fn get_matrix_at(&self,index:usize)->Result<Matrix4,ObjectError>{Ok(self.instances.get(index).ok_or(ObjectError::InvalidReference)?.local_matrix()?)}
+    pub fn set_matrix_at(&mut self,index:usize,matrix:Matrix4)->Result<(),ObjectError>{
+        let a=matrix.elements;if a.iter().any(|v|!v.is_finite())||a[3]!=0.0||a[7]!=0.0||a[11]!=0.0||a[15]!=1.0{return Err(ObjectError::InvalidParameter);}
+        let object=self.instances.get_mut(index).ok_or(ObjectError::InvalidReference)?;object.matrix=matrix;object.matrix_auto_update=false;Ok(())
+    }
+    pub fn get_color_at(&self,index:usize)->Result<Color,ObjectError>{
+        if index>=self.count(){return Err(ObjectError::InvalidReference);}let c=self.instance_colors.get(&index).copied().unwrap_or(Color::WHITE);
+        if !c.is_finite(){return Err(ObjectError::InvalidParameter);}Ok(c)
+    }
+    pub fn set_color_at(&mut self,index:usize,color:impl Into<Color>)->Result<(),ObjectError>{
+        if index>=self.count(){return Err(ObjectError::InvalidReference);}let color=color.into();if !color.is_finite(){return Err(ObjectError::InvalidParameter);}
+        if color==Color::WHITE{self.instance_colors.remove(&index);}else{self.instance_colors.insert(index,color);}Ok(())
+    }
+    #[doc(alias="getMorphAt")]
+    pub fn get_morph_at(&self,index:usize)->Result<Vec<f32>,ObjectError>{
+        if index>=self.count(){return Err(ObjectError::InvalidReference);}
+        let n=self.geometry.morph_target_count();let weights=self.morph_weights.get(&index).cloned().unwrap_or_else(||vec![0.0;n]);
+        if weights.len()!=n||weights.iter().any(|v|!v.is_finite()){return Err(ObjectError::InvalidParameter);}Ok(weights)
+    }
+    #[doc(alias="setMorphAt")]
+    pub fn set_morph_at(&mut self,index:usize,weights:&[f32])->Result<(),ObjectError>{
+        if index>=self.count(){return Err(ObjectError::InvalidReference);}
+        if weights.len()!=self.geometry.morph_target_count()||weights.iter().any(|v|!v.is_finite()){return Err(ObjectError::InvalidParameter);}
+        if weights.iter().all(|&w|w==0.0){self.morph_weights.remove(&index);}else{
+            let entries=self.morph_weights.len()+usize::from(!self.morph_weights.contains_key(&index));
+            if entries.checked_mul(weights.len()).filter(|&n|n<=4_000_000).is_none(){return Err(ObjectError::TooLarge);}
+            self.morph_weights.insert(index,weights.to_vec());
+        }Ok(())
+    }
+    #[doc(alias="updateMorphTargets")]
+    pub fn update_morph_targets(&mut self)->Result<(),ObjectError>{
+        self.geometry.validate().map_err(|_|ObjectError::InvalidParameter)?;
+        self.morph_target_names=(0..self.geometry.morph_target_count()).map(|i|i.to_string()).collect();self.morph_weights.clear();Ok(())
+    }
+    /// A single posed vertex can be queried without duplicating any geometry.
+    pub fn get_vertex_position_at(&self,instance:usize,vertex:usize)->Result<Vector3,ObjectError>{
+        let weights=self.get_morph_at(instance)?;
+        let position=self.geometry.get_vertex_position(vertex,&weights).map_err(|_|ObjectError::InvalidParameter)?;
+        Ok(self.get_matrix_at(instance)?.transform_point(position)?)
+    }
+    pub fn mesh_at(&self,index:usize)->Result<TypedMesh,ObjectError>{
+        let object=self.instances.get(index).ok_or(ObjectError::InvalidReference)?.clone();let color=self.get_color_at(index)?;
+        let mut materials=self.materials.clone();
+        for m in &mut materials{m.color=Color::linear(m.color.r*color.r,m.color.g*color.g,m.color.b*color.b);if !m.color.is_finite(){return Err(ObjectError::InvalidParameter);}}
+        let mut mesh=TypedMesh::new((*self.geometry).clone(),materials)?;
+        mesh.object=object;mesh.object.layers=self.object.layers;mesh.object.cast_shadow|=self.object.cast_shadow;mesh.object.receive_shadow|=self.object.receive_shadow;
+        mesh.set_morph_weights(&self.get_morph_at(index)?)?;mesh.set_morph_target_names(&self.morph_target_names)?;Ok(mesh)
+    }
+    /// Deliberate bounded CPU expansion for existing Group exporters and
+    /// previews, not a claim of GPU instancing/one-draw submission.
+    pub fn to_group(&self)->Result<Group,ObjectError>{
+        self.geometry.validate().map_err(|_|ObjectError::InvalidParameter)?;
+        let mut scalars=self.geometry.index.as_ref().map_or(0,Vec::len);
+        for a in self.geometry.attributes.values().chain(self.geometry.morph_attributes.values().flatten()){
+            scalars=scalars.checked_add(a.count().checked_mul(a.item_size()).ok_or(ObjectError::TooLarge)?).ok_or(ObjectError::TooLarge)?;
+        }
+        if scalars.checked_mul(self.count()).filter(|&n|n<=16_000_000).is_none()||self.count().checked_mul(self.materials.len()).filter(|&n|n<=100_000).is_none(){return Err(ObjectError::TooLarge);}
+        let mut group=Group::new();group.object=self.object.clone();
+        for index in 0..self.count(){group.add(self.mesh_at(index)?);}
+        Ok(group)
+    }
+}
+impl Deref for TypedInstancedMesh{type Target=Object3D;fn deref(&self)->&Object3D{&self.object}}
+impl DerefMut for TypedInstancedMesh{fn deref_mut(&mut self)->&mut Object3D{&mut self.object}}
