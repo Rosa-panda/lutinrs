@@ -1273,6 +1273,45 @@ impl PersistentDevice {
         completed
     }
 
+    pub(crate) fn copy_buffer_texture(&self, buffer: &Rc<PersistentBuffer>, layout: crate::native_device::BufferTextureLayout,
+        texture: &Rc<PersistentTexture>, region: crate::native_device::ColorRegion, bytes: u64, upload: bool) -> Result<(), GpuError> {
+        self.texture_owner(texture)?;
+        self.check(buffer, layout.offset, usize::try_from(bytes).map_err(|_| GpuError::SizeOverflow)?)?;
+        let handle = buffer.buffer.as_ref().ok_or(GpuError::InvalidNativeHandle("owned buffer texture copy"))?.handle;
+        let next = if upload { TRANSFER_DST } else { TRANSFER_SRC };
+        let (index, stage, transition) = texture.transition(region.mip, next)?;
+        if upload && !region.validate(texture.descriptor)? && texture.layouts.get()[index] == UNDEFINED {
+            return Err(GpuError::InvalidDescriptor("partial buffer upload needs initialized texture mip"));
+        }
+        let mut image_region = texture.copy_region(region)?;
+        image_region.buffer_offset = layout.offset;
+        image_region.row_length = u32::try_from(u64::from(layout.row_pitch) / texture.descriptor.format().bytes_per_texel()).map_err(|_| GpuError::SizeOverflow)?;
+        let library = &self.0.library;
+        let to_image = direct_command!(library, c"vkCmdCopyBufferToImage", "vkCmdCopyBufferToImage", CopyToImage);
+        let from_image = direct_command!(library, c"vkCmdCopyImageToBuffer", "vkCmdCopyImageToBuffer", CopyFromImage);
+        let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
+        let session = CommandSession::begin(&self.0)?;
+        // SAFETY: complete format/range/ownership and usage checks, correct
+        // row-length in texels, explicitly tracked image transition.
+        unsafe {
+            barrier(session.command, stage, TRANSFER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (&transition as *const ImageBarrier).cast());
+            if upload {
+                to_image(session.command, handle, transition.image, TRANSFER_DST, 1, &image_region);
+            } else {
+                from_image(session.command, transition.image, TRANSFER_SRC, handle, 1, &image_region);
+                let publish = BufferBarrier { s_type: 44, next: ptr::null(), src_access: TRANSFER_WRITE,
+                    dst_access: 0x2000 | TRANSFER_READ | TRANSFER_WRITE | 0x2 | 0x4 | 0x8 | 0x20 | 0x40,
+                    src_family: u32::MAX, dst_family: u32::MAX, buffer: handle, offset: layout.offset, size: bytes };
+                barrier(session.command, TRANSFER_STAGE, 0x10000 | 0x4000, 0, 0, ptr::null(), 1, &publish, 0, ptr::null());
+            }
+        }
+        let completed = session.finish(&self.0, || {
+            std::mem::forget(Rc::clone(texture)); std::mem::forget(Rc::clone(buffer)); std::mem::forget(Rc::clone(&self.0));
+        });
+        texture.set_layout(index, if completed.is_ok() { next } else { UNKNOWN });
+        completed
+    }
+
     pub(crate) fn generate_mips(&self, texture: &Rc<PersistentTexture>) -> Result<(), GpuError> {
         self.texture_owner(texture)?;
         let library = &self.0.library;

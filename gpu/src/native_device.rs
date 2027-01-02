@@ -265,6 +265,23 @@ pub struct BufferRead<'a> { pub offset: u64, pub output: &'a mut [u8] }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ColorRegion { pub mip: u32, pub x: u32, pub y: u32, pub extent: crate::Extent2d }
 
+/// Pitched byte layout in an application-owned graphics buffer. The portable
+/// baseline requires 256-byte rows and a 16-byte offset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BufferTextureLayout { pub offset: u64, pub row_pitch: u32 }
+impl BufferTextureLayout {
+    pub fn byte_span(self, region: ColorRegion, descriptor: TextureDescriptor) -> Result<u64, GpuError> {
+        region.validate(descriptor)?;
+        let texel = descriptor.format().bytes_per_texel();
+        let row = u64::from(region.extent.width()).checked_mul(texel).ok_or(GpuError::SizeOverflow)?;
+        if !self.offset.is_multiple_of(16) || self.row_pitch == 0 || !self.row_pitch.is_multiple_of(256)
+            || !u64::from(self.row_pitch).is_multiple_of(texel) || u64::from(self.row_pitch) < row {
+            return Err(GpuError::InvalidDescriptor("buffer texture copy requires aligned sufficient row pitch and offset"));
+        }
+        u64::from(self.row_pitch).checked_mul(u64::from(region.extent.height())).ok_or(GpuError::SizeOverflow)
+    }
+}
+
 impl ColorRegion {
     pub fn packed_bytes(self, descriptor: TextureDescriptor) -> Result<usize, GpuError> {
         self.validate(descriptor)?;
@@ -1011,6 +1028,40 @@ impl NativeDevice {
             })).collect::<Result<Vec<_>, GpuError>>()?;
             self.metal.execute_color_commands(&prepared)
         }
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
+        { Err(GpuError::NotImplemented(self.backend)) }
+    }
+
+    /// Direct copy from an owned GPU buffer into an owned color texture region,
+    /// without creating a CPU staging allocation. Partial writes need initialized mip.
+    pub fn copy_buffer_to_texture(&self, buffer: &NativeBuffer, layout: BufferTextureLayout, texture: &NativeTexture, region: ColorRegion) -> Result<(), GpuError> {
+        self.require_backend(buffer.backend)?; self.require_backend(texture.backend)?;
+        let bytes = layout.byte_span(region, texture.descriptor)?;
+        buffer.descriptor.validate_range(layout.offset, bytes)?;
+        if !buffer.descriptor.usage().contains(BufferUsage::COPY_SOURCE) || !texture.descriptor.usage().contains(TextureUsage::COPY_DESTINATION) {
+            return Err(GpuError::InvalidDescriptor("buffer to texture copy usage mismatch"));
+        }
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        { self.vulkan.copy_buffer_texture(&buffer.vulkan, layout, &texture.vulkan, region, bytes, true) }
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        { self.metal.copy_buffer_texture(&buffer.metal, layout, &texture.metal, texture.descriptor, region, bytes, true) }
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
+        { Err(GpuError::NotImplemented(self.backend)) }
+    }
+
+    /// Copy initialized color texels to an owned GPU buffer; pitch padding and
+    /// unrelated buffer ranges are not written by the native operation.
+    pub fn copy_texture_to_buffer(&self, texture: &NativeTexture, region: ColorRegion, buffer: &NativeBuffer, layout: BufferTextureLayout) -> Result<(), GpuError> {
+        self.require_backend(texture.backend)?; self.require_backend(buffer.backend)?;
+        let bytes = layout.byte_span(region, texture.descriptor)?;
+        buffer.descriptor.validate_range(layout.offset, bytes)?;
+        if !texture.descriptor.usage().contains(TextureUsage::COPY_SOURCE) || !buffer.descriptor.usage().contains(BufferUsage::COPY_DESTINATION) {
+            return Err(GpuError::InvalidDescriptor("texture to buffer copy usage mismatch"));
+        }
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        { self.vulkan.copy_buffer_texture(&buffer.vulkan, layout, &texture.vulkan, region, bytes, false) }
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        { self.metal.copy_buffer_texture(&buffer.metal, layout, &texture.metal, texture.descriptor, region, bytes, false) }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { Err(GpuError::NotImplemented(self.backend)) }
     }

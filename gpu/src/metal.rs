@@ -1164,6 +1164,36 @@ mod native {
             completed
         }
 
+        #[allow(clippy::too_many_arguments)]
+        pub(crate) fn copy_buffer_texture(&self, buffer: &Rc<PersistentResource>, layout: crate::native_device::BufferTextureLayout,
+            texture: &Rc<PersistentResource>, descriptor: TextureDescriptor, region: crate::native_device::ColorRegion, bytes: u64, upload: bool) -> Result<(), GpuError> {
+            self.same(buffer)?; self.same(texture)?;
+            if (!upload || !region.validate(descriptor)?) && texture.initialized_mips.get() & (1 << region.mip) == 0 {
+                return Err(GpuError::InvalidDescriptor("buffer texture copy requires initialized read or partial destination"));
+            }
+            let offset = usize::try_from(layout.offset).map_err(|_| GpuError::SizeOverflow)?;
+            let pitch = usize::try_from(layout.row_pitch).map_err(|_| GpuError::SizeOverflow)?;
+            let span = usize::try_from(bytes).map_err(|_| GpuError::SizeOverflow)?;
+            let _pool = Pool::new()?;
+            let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
+            let blit = object(send!(command.as_ptr(), c"blitCommandEncoder", Object), "blitCommandEncoder")?;
+            let origin = Origin { x: region.x as usize, y: region.y as usize, z: 0 };
+            let size = Size { width: region.extent.width() as usize, height: region.extent.height() as usize, depth: 1 };
+            if upload {
+                send!(blit.as_ptr(), c"copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:", (),
+                    Object => buffer.ptr(), usize => offset, usize => pitch, usize => span, Size => size,
+                    Object => texture.ptr(), usize => 0, usize => region.mip as usize, Origin => origin);
+            } else {
+                send!(blit.as_ptr(), c"copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:", (),
+                    Object => texture.ptr(), usize => 0, usize => region.mip as usize, Origin => origin, Size => size,
+                    Object => buffer.ptr(), usize => offset, usize => pitch, usize => span);
+            }
+            send!(blit.as_ptr(), c"endEncoding", ());
+            let completed = self.complete(command, &[buffer, texture]);
+            if upload { Self::set_initialized(texture, region.mip, completed.is_ok()); }
+            completed
+        }
+
         pub(crate) fn supports_float32_filtering(&self) -> bool {
             // Fixed documented hardware capability; guard older runtimes.
             // https://developer.apple.com/documentation/metal/mtldevice/supports32bitfloatfiltering
