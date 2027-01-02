@@ -896,7 +896,7 @@ mod native {
             Ok((width, height, row, padded, total))
         }
 
-        fn staging(&self, size: usize) -> Result<Rc<PersistentResource>, GpuError> {
+        pub(crate) fn staging(&self, size: usize) -> Result<Rc<PersistentResource>, GpuError> {
             self.active()?;
             const LIMIT: usize = 32 * 1024 * 1024;
             let mut cache = self.1.borrow_mut();

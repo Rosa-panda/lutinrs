@@ -459,6 +459,19 @@ impl NativeDevice {
         Ok(buffer)
     }
 
+    /// Internal only: wrap an exclusive reusable staging lease with the
+    /// exact requested descriptor, not the potentially larger native capacity.
+    fn private_staging(&self, size: u64) -> Result<NativeBuffer, GpuError> {
+        let descriptor = BufferDescriptor::new(size, BufferUsage::COPY_SOURCE | BufferUsage::COPY_DESTINATION)?;
+        let bytes = usize::try_from(size).map_err(|_| GpuError::SizeOverflow)?;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        { Ok(NativeBuffer { backend: self.backend, descriptor, placement: BufferPlacement::HostVisible, immutable_indices: None, metal: self.metal.staging(bytes)? }) }
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        { Ok(NativeBuffer { backend: self.backend, descriptor, placement: BufferPlacement::HostVisible, immutable_indices: None, vulkan: self.vulkan.staging(bytes)? }) }
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
+        { let _ = (descriptor, bytes); Err(GpuError::NotImplemented(self.backend)) }
+    }
+
     pub fn write_buffer(&self, buffer: &NativeBuffer, offset: u64, bytes: &[u8]) -> Result<(), GpuError> {
         self.require_backend(buffer.backend)?;
         if !buffer.descriptor.usage().contains(BufferUsage::COPY_DESTINATION) {
@@ -471,7 +484,7 @@ impl NativeDevice {
             if !offset.is_multiple_of(4) || !length.is_multiple_of(4) {
                 return Err(GpuError::InvalidDescriptor("device-local upload must be 4-byte aligned"));
             }
-            let staging = self.create_buffer(BufferDescriptor::new(length, BufferUsage::COPY_SOURCE | BufferUsage::COPY_DESTINATION)?)?;
+            let staging = self.private_staging(length)?;
             self.write_buffer(&staging, 0, bytes)?;
             return self.copy_buffer(&staging, 0, buffer, offset, length);
         }
@@ -495,7 +508,7 @@ impl NativeDevice {
             let aligned = offset & !3;
             let end = offset.checked_add(length).and_then(|n| n.checked_add(3)).ok_or(GpuError::SizeOverflow)? & !3;
             let span = end - aligned;
-            let staging = self.create_buffer(BufferDescriptor::new(span, BufferUsage::COPY_SOURCE | BufferUsage::COPY_DESTINATION)?)?;
+            let staging = self.private_staging(span)?;
             self.copy_buffer(buffer, aligned, &staging, 0, span)?;
             return self.read_buffer(&staging, offset - aligned, bytes);
         }
@@ -533,7 +546,7 @@ impl NativeDevice {
             for write in writes { self.write_buffer(buffer, write.offset, write.bytes)?; }
             return Ok(());
         }
-        let staging = self.create_buffer(BufferDescriptor::new(total, BufferUsage::COPY_SOURCE | BufferUsage::COPY_DESTINATION)?)?;
+        let staging = self.private_staging(total)?;
         for (write, copy) in writes.iter().zip(&copies) { self.write_buffer(&staging, copy.source_offset, write.bytes)?; }
         self.copy_buffer_batch(&staging, buffer, &copies)
     }
@@ -567,7 +580,7 @@ impl NativeDevice {
             for read in reads.iter_mut() { self.read_buffer(buffer, read.offset, read.output)?; }
             return Ok(());
         }
-        let staging = self.create_buffer(BufferDescriptor::new(total, BufferUsage::COPY_SOURCE | BufferUsage::COPY_DESTINATION)?)?;
+        let staging = self.private_staging(total)?;
         self.copy_buffer_batch(buffer, &staging, &copies)?;
         for ((read, copy), prefix) in reads.iter_mut().zip(&copies).zip(prefixes) {
             self.read_buffer(&staging, copy.destination_offset + prefix, read.output)?;

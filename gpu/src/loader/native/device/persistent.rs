@@ -1049,7 +1049,7 @@ impl PersistentDevice {
         Ok(())
     }
 
-    fn staging(&self, bytes: usize) -> Result<Rc<PersistentBuffer>, GpuError> {
+    pub(crate) fn staging(&self, bytes: usize) -> Result<Rc<PersistentBuffer>, GpuError> {
         self.0.active()?;
         // The cache lives beside (not inside) Context: its buffer may retain
         // Context without creating a cycle. Only exclusive idle staging is
