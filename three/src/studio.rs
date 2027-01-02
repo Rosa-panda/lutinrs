@@ -234,6 +234,7 @@ struct Triangle {
     fog: bool,
     cast_shadow:bool,
     receive_shadow:bool,
+    shadow_only:bool,
 }
 impl Triangle{
     fn uv_textures(&self)->impl Iterator<Item=&crate::Texture>+'_ {
@@ -270,7 +271,7 @@ fn collect_mesh_channels(
     let mut unsupported=mat.maps.clone();unsupported.map=None;unsupported.alpha_map=None;unsupported.roughness_map=None;unsupported.metalness_map=None;unsupported.normal_map=None;unsupported.bump_map=None;unsupported.displacement_map=None;unsupported.light_map=None;unsupported.env_map=None;unsupported.ao_map=None;unsupported.emissive_map=None;unsupported.clearcoat_map=None;unsupported.clearcoat_roughness_map=None;unsupported.clearcoat_normal_map=None;unsupported.specular_intensity_map=None;unsupported.specular_color_map=None;unsupported.sheen_color_map=None;unsupported.sheen_roughness_map=None;unsupported.anisotropy_map=None;unsupported.diffuse_roughness_map=None;unsupported.iridescence_map=None;unsupported.iridescence_thickness_map=None;if matches!(&mat.model,crate::MaterialModel::Matcap){unsupported.matcap=None;}if matches!(&mat.model,crate::MaterialModel::Toon{..}){unsupported.gradient_map=None;}
     mat.physical.validate().map_err(|_|StudioError::InvalidScene)?;
     let def=crate::PhysicalParameters::default();let mut remaining=mat.physical;remaining.ior=def.ior;remaining.specular_intensity=def.specular_intensity;remaining.specular_color=def.specular_color;remaining.sheen=def.sheen;remaining.sheen_color=def.sheen_color;remaining.sheen_roughness=def.sheen_roughness;remaining.anisotropy=def.anisotropy;remaining.anisotropy_rotation=def.anisotropy_rotation;remaining.iridescence=def.iridescence;remaining.iridescence_ior=def.iridescence_ior;remaining.iridescence_thickness_range=def.iridescence_thickness_range;remaining.diffuse_roughness=def.diffuse_roughness;remaining.retroreflectivity=def.retroreflectivity;
-    if unsupported.has_any()||remaining!=def||mat.options.wireframe||mat.options.alpha_hash||mat.options.stencil_write||!mat.options.clipping_planes.is_empty()||mat.options.blending!=crate::Blending::Normal||!mat.options.depth_test||!mat.options.depth_write||!mat.options.color_write||mat.options.depth_func!=crate::DepthFunction::LessEqual||mat.options.polygon_offset||mat.options.premultiplied_alpha{return Err(StudioError::UnsupportedMaterial);}
+    if unsupported.has_any()||remaining!=def||mat.options.wireframe||mat.options.alpha_hash||mat.options.stencil_write||mat.options.blending!=crate::Blending::Normal||!mat.options.depth_test||!mat.options.depth_write||!mat.options.color_write||mat.options.depth_func!=crate::DepthFunction::LessEqual||mat.options.polygon_offset||mat.options.premultiplied_alpha{return Err(StudioError::UnsupportedMaterial);}
     if !matches!(&mat.model,crate::MaterialModel::Standard|crate::MaterialModel::Physical)&&(mat.physical.diffuse_roughness>0.0||mat.physical.retroreflectivity>0.0||mat.maps.diffuse_roughness_map.is_some()||mat.maps.env_map.is_some()){return Err(StudioError::UnsupportedMaterial);}
     let has_uv_maps=mat.maps.standard_channels().next().is_some();
     if mat.maps.standard_channels().any(|channel|uv.get(channel as usize).and_then(|v|*v).is_none_or(|v|v.is_empty())){return Err(StudioError::UnsupportedFeature("material missing UV channel"));}
@@ -377,6 +378,7 @@ fn collect_mesh_channels(
     {
         return Err(StudioError::InvalidScene);
     }
+    let triangle_start=triangles.len();
     for &idx in g.indices.as_chunks::<3>().0 {
         let idx = if mirrored {
             [idx[0], idx[2], idx[1]]
@@ -431,8 +433,14 @@ fn collect_mesh_channels(
             bump_map:mat.maps.bump_map.clone(),bump_scale:mat.bump_scale,light_map:mat.maps.light_map.clone(),light_map_intensity:mat.light_map_intensity,
             env_map:mat.maps.env_map.clone(),env_map_intensity:mat.env_map_intensity,env_map_rotation:env_rotation,physical:mat.physical,
             clearcoat_map:mat.maps.clearcoat_map.clone(),clearcoat_roughness_map:mat.maps.clearcoat_roughness_map.clone(),clearcoat_normal_map:mat.maps.clearcoat_normal_map.clone(),specular_intensity_map:mat.maps.specular_intensity_map.clone(),specular_color_map:mat.maps.specular_color_map.clone(),sheen_color_map:mat.maps.sheen_color_map.clone(),sheen_roughness_map:mat.maps.sheen_roughness_map.clone(),anisotropy_map:mat.maps.anisotropy_map.clone(),diffuse_roughness_map:mat.maps.diffuse_roughness_map.clone(),iridescence_map:mat.maps.iridescence_map.clone(),iridescence_thickness_map:mat.maps.iridescence_thickness_map.clone(),matcap_map:mat.maps.matcap.clone(),gradient_map:mat.maps.gradient_map.clone(),
-            alpha_test:mat.options.alpha_test, tone_mapped:mat.options.tone_mapped, fog:mat.options.fog, cast_shadow, receive_shadow,
+            alpha_test:mat.options.alpha_test, tone_mapped:mat.options.tone_mapped, fog:mat.options.fog, cast_shadow, receive_shadow,shadow_only:false,
         });
+    }
+    if !mat.options.clipping_planes.is_empty(){
+        // Material planes are authored in world coordinates, unlike
+        // transformed ClippingGroup planes. Do not apply the mesh matrix.
+        let input=triangles.split_off(triangle_start);
+        clip_triangles(input,&mat.options.clipping_planes,mat.options.clip_intersection,mat.options.clip_shadows,triangles)?;
     }
     Ok(())
 }
@@ -442,7 +450,7 @@ struct LinearPrimitive { a:Vector3,b:Vector3,color:Color,width:f32,alpha:f32,tra
 struct StudioExtras{linear:Vec<LinearPrimitive>,sprites:Vec<(crate::Sprite,Affine)>}
 fn validate_linear(mat:&MeshStandardMaterial)->Result<(),StudioError>{
     if !mat.color.is_finite()||!mat.opacity.is_finite()||!(0.0..=1.0).contains(&mat.opacity){return Err(StudioError::InvalidScene);}
-    if mat.maps!=crate::MaterialTextures::default()||!mat.options.clipping_planes.is_empty()||!mat.options.depth_test||!mat.options.depth_write||!mat.options.color_write||mat.options.blending!=crate::Blending::Normal||mat.options.alpha_hash||mat.options.stencil_write||mat.options.polygon_offset||mat.options.premultiplied_alpha||mat.options.alpha_test!=0.0||mat.options.depth_func!=crate::DepthFunction::LessEqual{return Err(StudioError::UnsupportedMaterial);}
+    if mat.maps!=crate::MaterialTextures::default()||!mat.options.depth_test||!mat.options.depth_write||!mat.options.color_write||mat.options.blending!=crate::Blending::Normal||mat.options.alpha_hash||mat.options.stencil_write||mat.options.polygon_offset||mat.options.premultiplied_alpha||mat.options.alpha_test!=0.0||mat.options.depth_func!=crate::DepthFunction::LessEqual{return Err(StudioError::UnsupportedMaterial);}
     Ok(())
 }
 fn collect_line(line:&crate::LineObject,world:Affine,extra:&mut StudioExtras)->Result<(),StudioError>{
@@ -454,10 +462,16 @@ fn collect_line(line:&crate::LineObject,world:Affine,extra:&mut StudioExtras)->R
     },_=>return Err(StudioError::UnsupportedMaterial)};
     if !width.is_finite()||width<=0.0||width>128.0{return Err(StudioError::InvalidScene);}
     if extra.linear.len().checked_add(line.geometry.segment_count()).is_none_or(|n|n>1_000_000){return Err(StudioError::TooLarge);}
+    let linear_start=extra.linear.len();
     for (i,&[a,b]) in line.geometry.indices.as_chunks::<2>().0.iter().enumerate(){
         let a=world.point(line.geometry.positions[a as usize]);let b=world.point(line.geometry.positions[b as usize]);
         extra.linear.push(LinearPrimitive{a,b,color:mat.color,width,alpha:mat.opacity,transparent:mat.transparent,fog:mat.options.fog,tone_mapped:mat.options.tone_mapped,screen_point:false,attenuation:false,dash:dash.map(|(scale,on,off)|(scale,on,off,line.line_distances[i][0],line.line_distances[i][1]))});
-    }Ok(())
+    }
+    if !mat.options.clipping_planes.is_empty(){
+        let input=extra.linear.split_off(linear_start);
+        clip_linear(input,&mat.options.clipping_planes,mat.options.clip_intersection,&mut extra.linear)?;
+    }
+    Ok(())
 }
 fn collect_points(points:&crate::Points,world:Affine,extra:&mut StudioExtras)->Result<(),StudioError>{
     let mat=&points.material;validate_linear(mat)?;if !mat.options.visible{return Ok(());}
@@ -465,9 +479,15 @@ fn collect_points(points:&crate::Points,world:Affine,extra:&mut StudioExtras)->R
     let (size,attenuation)=match mat.model{crate::MaterialModel::Points{size,size_attenuation}=>(size,size_attenuation),_=>return Err(StudioError::UnsupportedMaterial)};
     if !size.is_finite()||size<=0.0||size>128.0{return Err(StudioError::InvalidScene);}
     if extra.linear.len().checked_add(points.geometry.positions.len()).is_none_or(|n|n>1_000_000){return Err(StudioError::TooLarge);}
+    let linear_start=extra.linear.len();
     for (i,&p) in points.geometry.positions.iter().enumerate(){let p=world.point(p);let color=material_color(mat,if mat.vertex_colors{points.geometry.colors.get(i).copied().unwrap_or(Color::WHITE)}else{Color::WHITE});
         extra.linear.push(LinearPrimitive{a:p,b:p,color,width:size,alpha:mat.opacity,transparent:mat.transparent,fog:mat.options.fog,tone_mapped:mat.options.tone_mapped,screen_point:true,attenuation,dash:None});
-    }Ok(())
+    }
+    if !mat.options.clipping_planes.is_empty(){
+        let input=extra.linear.split_off(linear_start);
+        clip_linear(input,&mat.options.clipping_planes,mat.options.clip_intersection,&mut extra.linear)?;
+    }
+    Ok(())
 }
 fn clip_vertex(a:Vertex,b:Vertex,t:f32)->Vertex{
     let one=1.0-t;
@@ -493,8 +513,40 @@ fn emit_polygon(template:&Triangle,p:&[Vertex],out:&mut Vec<Triangle>)->Result<(
         let mut tri=template.clone();tri.vertices=vertices;out.push(tri);
     }Ok(())
 }
-fn clip_triangles(input:Vec<Triangle>,planes:&[crate::Plane],intersection:bool,out:&mut Vec<Triangle>)->Result<(),StudioError>{
-    for tri in input{
+fn validate_clip_planes(planes:&[crate::Plane])->Result<(),StudioError>{
+    if planes.len()>64{return Err(StudioError::TooLarge);}
+    if planes.iter().any(|p|!p.normal.is_finite()||p.normal==Vector3::ZERO||!p.constant.is_finite()){
+        return Err(StudioError::InvalidScene);
+    }
+    Ok(())
+}
+fn clip_triangles(input:Vec<Triangle>,planes:&[crate::Plane],intersection:bool,clip_shadows:bool,out:&mut Vec<Triangle>)->Result<(),StudioError>{
+    validate_clip_planes(planes)?;
+    let push=|t:Triangle,out:&mut Vec<Triangle>|->Result<(),StudioError>{
+        if out.len()>=MAX_TRIANGLES{return Err(StudioError::TooLarge);}out.push(t);Ok(())
+    };
+    for mut tri in input{
+        if planes.is_empty()||tri.shadow_only&&!clip_shadows{push(tri,out)?;continue;}
+        let(mut all_planes,mut any_plane)=(true,false);
+        for &plane in planes{
+            let mut full=true;
+            for v in &tri.vertices{
+                let d=plane.distance_to_point(v.position);if !d.is_finite(){return Err(StudioError::InvalidScene);}
+                full&=d>=0.0;
+            }
+            all_planes&=full;any_plane|=full;
+        }
+        let fully_kept=if intersection{any_plane}else{all_planes};
+        if fully_kept{push(tri,out)?;continue;}
+        // Three material.clipShadows defaults false. Preserve a separate
+        // original caster only when visible geometry actually needs clipping.
+        // The visible partition is disabled for cast to avoid double-counting.
+        // Outer group clipping may subsequently clip the hidden shadow
+        // representation iff that group explicitly enables clipShadows.
+        if !clip_shadows&&tri.cast_shadow&&!tri.shadow_only{
+            let mut caster=tri.clone();caster.shadow_only=true;caster.receive_shadow=false;
+            push(caster,out)?;tri.cast_shadow=false;
+        }
         let mut residual=tri.vertices.to_vec();
         if intersection{
             // Keep the union of positive halfspaces. Emit disjoint pieces
@@ -520,6 +572,8 @@ fn clip_line(p:LinearPrimitive,plane:crate::Plane,positive:bool)->Result<Option<
     Ok(Some(out))
 }
 fn clip_linear(input:Vec<LinearPrimitive>,planes:&[crate::Plane],intersection:bool,out:&mut Vec<LinearPrimitive>)->Result<(),StudioError>{
+    validate_clip_planes(planes)?;
+    if planes.is_empty(){if out.len().checked_add(input.len()).is_none_or(|n|n>1_000_000){return Err(StudioError::TooLarge);}out.extend(input);return Ok(());}
     for p in input{
         let mut residual=Some(p);
         for &plane in planes{
@@ -668,11 +722,10 @@ fn collect(
                 if group.enabled&&!group.clipping_planes.is_empty(){
                     if group.clipping_planes.len()>64{return Err(StudioError::TooLarge);}
                     if extras.sprites.len()!=sprite_start{return Err(StudioError::UnsupportedFeature("clipped camera-facing sprite"));}
-                    if !group.clip_shadows&&triangles[triangle_start..].iter().any(|t|t.cast_shadow){return Err(StudioError::UnsupportedFeature("unclipped shadow-only geometry"));}
                     let [a,b,c]=world.columns;let p=world.offset;
                     let matrix=crate::Matrix4::from_array([a.x,a.y,a.z,0.0,b.x,b.y,b.z,0.0,c.x,c.y,c.z,0.0,p.x,p.y,p.z,1.0]);
                     let mut planes=group.clipping_planes.clone();for plane in &mut planes{plane.apply_matrix4(matrix).map_err(|_|StudioError::InvalidScene)?;}
-                    let input=triangles.split_off(triangle_start);clip_triangles(input,&planes,group.clip_intersection,triangles)?;
+                    let input=triangles.split_off(triangle_start);clip_triangles(input,&planes,group.clip_intersection,group.clip_shadows,triangles)?;
                     let input=extras.linear.split_off(line_start);clip_linear(input,&planes,group.clip_intersection,&mut extras.linear)?;
                 }
             }
@@ -1960,7 +2013,7 @@ impl PreparedEnvironment{
         let legacy=display.tone_mapping.mode==crate::ToneMapping::LegacyStudio;
         let mut out=Self{probes:std::collections::BTreeMap::new(),mips:std::collections::BTreeMap::new(),mip_budget:std::sync::atomic::AtomicUsize::new(0),legacy};
         if legacy{return Ok(out);}
-        for texture in triangles.iter().filter(|t|t.has_uv_maps).flat_map(|t|t.uv_textures()).chain(
+        for texture in triangles.iter().filter(|t|t.has_uv_maps&&!t.shadow_only).flat_map(|t|t.uv_textures()).chain(
             extras.sprites.iter().flat_map(|(s,_)|[s.material.maps.map.as_deref(),s.material.maps.alpha_map.as_deref()].into_iter().flatten())){
             if texture.min_filter.is_mipmapped()&&texture.generate_mipmaps{
                 let key=Self::key(texture);if !out.mips.contains_key(&key){
@@ -1970,7 +2023,7 @@ impl PreparedEnvironment{
             }
         }
         let mut total=0usize;
-        for texture in scene.environment.as_deref().into_iter().chain(triangles.iter().filter_map(|t|t.env_map.as_deref())){
+        for texture in scene.environment.as_deref().into_iter().chain(triangles.iter().filter(|t|!t.shadow_only).filter_map(|t|t.env_map.as_deref())){
             let key=Self::key(texture);if out.probes.contains_key(&key){continue;}
             let count=match &texture.source.data{
                 crate::SourceData::Image(img)=>(img.width as usize).checked_mul(img.height as usize),
@@ -2146,7 +2199,8 @@ fn rasterize(
     let project = |p: Vector3| Vector3::new(p.dot(right), p.dot(up), p.dot(camera));
     let mut lo = Vector3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
     let mut hi = Vector3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
-    for tri in triangles {
+    let visible_triangles=triangles.iter().any(|t|!t.shadow_only);
+    for tri in triangles.iter().filter(|t|!t.shadow_only) {
         for v in tri.vertices {
             let p = project(v.position);
             if !p.is_finite() {
@@ -2166,7 +2220,7 @@ fn rasterize(
         height,
         rgb:background_pixels(style,width,height,pixels,|_,_|Ok(camera*(-1.0)))?,
     };
-    if triangles.is_empty() && extras.linear.is_empty() {
+    if !visible_triangles && extras.linear.is_empty() {
         let requested=requested_ray_taps(lights,style.ambient_occlusion);
         let limits=style.work_limits.unwrap_or_else(||automatic_work_limits(pixels,requested,0));
         return Ok(StudioRenderResult{image,views:vec![work_report(None,pixels,requested,limits,0,0)]});
@@ -2178,7 +2232,7 @@ fn rasterize(
     if !scale.is_finite() || scale <= 0.0 || !extent.is_finite() {
         return Err(StudioError::InvalidScene);
     }
-    if settings.contact_shadow && view != StudioView::Top && !triangles.is_empty() {
+    if settings.contact_shadow && view != StudioView::Top && visible_triangles {
         // Ground footprint from all transformed vertices flattened to the model's
         // lowest Y. It is a cheap studio compositional aid, not geometric occlusion.
         let lowest = triangles
@@ -2259,7 +2313,7 @@ fn rasterize(
         }
         } // opaque linear geometry is drawn before the depth-only pass
         for (tri_index,tri) in triangles.iter().enumerate() {
-            if tri.transparent != transparent {
+            if tri.shadow_only||tri.transparent != transparent {
                 continue;
             }
             let p = tri.vertices.map(|v| {
@@ -2707,7 +2761,7 @@ fn render_camera_internal(scene:&Scene,camera:&crate::CameraNode,width:u32,heigh
             }}
         }
         } // linear primitive depth and color are established once
-        for (tri_index,tri) in triangles.iter().enumerate().filter(|(_,t)|t.transparent==transparent){
+        for (tri_index,tri) in triangles.iter().enumerate().filter(|(_,t)|!t.shadow_only&&t.transparent==transparent){
             let mut poly=Vec::with_capacity(9);
             for vertex in tri.vertices{
                 let p=vertex.position;let clip=vp.transform_vector4(crate::Vector4::new(p.x,p.y,p.z,1.0));
