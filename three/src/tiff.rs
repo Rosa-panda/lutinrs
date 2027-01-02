@@ -27,12 +27,14 @@ impl TiffByteOrder{
 pub enum TiffCompression{None,PackBits,Lzw,Deflate}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum TiffPhotometric{WhiteIsZero,BlackIsZero,Rgb,Palette}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum TiffStorage{Strips{rows_per_strip:u32},Tiles{tile_width:u32,tile_height:u32}}
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct TiffMetadata{
     pub byte_order:TiffByteOrder,pub page:usize,pub stored_width:u32,pub stored_height:u32,
     pub orientation:u16,pub bits_per_sample:u16,pub samples_per_pixel:u16,
     pub planar_separate:bool,pub compression:TiffCompression,pub photometric:TiffPhotometric,
-    pub predictor:u16,pub next_ifd_offset:Option<u32>,
+    pub predictor:u16,pub storage:TiffStorage,pub next_ifd_offset:Option<u32>,
 }
 #[derive(Clone,Debug,PartialEq)]
 pub struct TiffImage{pub image:TextureImage,pub metadata:TiffMetadata}
@@ -134,7 +136,8 @@ impl TIFFLoader{
         let mut at=order.u32(b,4)?;let mut visited=HashSet::new();
         let mut selected=None;for i in 0..=page{if at==0||!visited.insert(at){return Err(TiffError::Malformed);}let dir=directory(b,order,at as usize)?;at=dir.next;if i==page{selected=Some(dir);break;}}
         let dir=selected.ok_or(TiffError::Malformed)?;
-        if dir.fields.contains_key(&322)||dir.fields.contains_key(&324){return Err(TiffError::Unsupported("tiled TIFF"));}
+        let tiled=[322,323,324,325].into_iter().any(|tag|dir.fields.contains_key(&tag));
+        if tiled&&[273,279].into_iter().any(|tag|dir.fields.contains_key(&tag)){return Err(TiffError::Malformed);}
         let value=|tag,default|dir.scalar(b,order,tag,default);
         let width=value(256,None)?;let height=value(257,None)?;let(w,h)=(width as usize,height as usize);
         let pixels=w.checked_mul(h).filter(|&n|n>0&&n<=MAX_PIXELS).ok_or(TiffError::Limit)?;
@@ -160,22 +163,34 @@ impl TIFFLoader{
             let len=3*(1usize<<bits);let p=dir.values(b,order,320,len)?.ok_or(TiffError::Malformed)?;
             if p.len()!=len||p.iter().any(|&x|x>65535){return Err(TiffError::Malformed);}Some(p)
         }else{None};
-        let rows=value(278,Some(height))? as usize;if rows==0{return Err(TiffError::Malformed);}let rows=rows.min(h);
-        let strips=h.div_ceil(rows);let planes=if planar{samples}else{1};let strip_count=strips.checked_mul(planes).filter(|&n|n<=262_144).ok_or(TiffError::Limit)?;
-        let offsets=dir.values(b,order,273,strip_count)?.ok_or(TiffError::Malformed)?;
-        let sizes=dir.values(b,order,279,strip_count)?.ok_or(TiffError::Malformed)?;
-        if offsets.len()!=strip_count||sizes.len()!=strip_count{return Err(TiffError::Malformed);}
+        let (bw,bh,storage)=if tiled{
+            let tw=value(322,None)? as usize;let th=value(323,None)? as usize;
+            if tw==0||th==0||tw%16!=0||th%16!=0{return Err(TiffError::Malformed);}
+            (tw,th,TiffStorage::Tiles{tile_width:tw as u32,tile_height:th as u32})
+        }else{
+            let rows=value(278,Some(height))? as usize;if rows==0{return Err(TiffError::Malformed);}
+            (w,rows.min(h),TiffStorage::Strips{rows_per_strip:rows as u32})
+        };
+        let cols=w.div_ceil(bw);let rows=h.div_ceil(bh);
+        let blocks=cols.checked_mul(rows).ok_or(TiffError::Limit)?;
+        let planes=if planar{samples}else{1};let block_count=blocks.checked_mul(planes).filter(|&n|n<=262_144).ok_or(TiffError::Limit)?;
+        let offsets=dir.values(b,order,if tiled{324}else{273},block_count)?.ok_or(TiffError::Malformed)?;
+        let sizes=dir.values(b,order,if tiled{325}else{279},block_count)?.ok_or(TiffError::Malformed)?;
+        if offsets.len()!=block_count||sizes.len()!=block_count{return Err(TiffError::Malformed);}
         sizes.iter().try_fold(0usize,|n,&v|n.checked_add(v as usize).filter(|&n|n<=MAX_INPUT).ok_or(TiffError::Limit))?;
         let sample_count=pixels.checked_mul(samples).ok_or(TiffError::Limit)?;
-        let components=if planar{1}else{samples};let row_samples=w.checked_mul(components).ok_or(TiffError::Limit)?;
+        let components=if planar{1}else{samples};let row_samples=bw.checked_mul(components).ok_or(TiffError::Limit)?;
         let row_bytes=row_samples.checked_mul(bits).ok_or(TiffError::Limit)?.div_ceil(8);
         let precision16=bits==16||palette.is_some();
         let rgba_bytes=pixels.checked_mul(if precision16{8}else{4}).ok_or(TiffError::Limit)?;
-        let strip_bytes=row_bytes.checked_mul(rows).ok_or(TiffError::Limit)?;
-        if sample_count.checked_mul(2).and_then(|n|n.checked_add(rgba_bytes)).and_then(|n|n.checked_add(strip_bytes)).is_none_or(|n|n>MAX_MEMORY){return Err(TiffError::Limit);}
+        let block_bytes=row_bytes.checked_mul(bh).ok_or(TiffError::Limit)?;
+        // Tiled input has full padded tiles at right/bottom edges. Limit both
+        // resident memory and total decompressed tile bytes, including padding.
+        if block_bytes.checked_mul(block_count).is_none_or(|n|n>MAX_MEMORY)||sample_count.checked_mul(2).and_then(|n|n.checked_add(rgba_bytes)).and_then(|n|n.checked_add(block_bytes)).is_none_or(|n|n>MAX_MEMORY){return Err(TiffError::Limit);}
         let mut data=vec![0u16;sample_count];let maximum=((1u32<<bits)-1) as u16;
-        for plane in 0..planes{for j in 0..strips{
-            let slot=plane*strips+j;let y0=j*rows;let nrows=rows.min(h-y0);
+        for plane in 0..planes{for block in 0..blocks{
+            let slot=plane*blocks+block;let x0=block%cols*bw;let y0=block/cols*bh;
+            let nrows=if tiled{bh}else{bh.min(h-y0)};
             let offset=offsets[slot]as usize;let end=offset.checked_add(sizes[slot]as usize).ok_or(TiffError::Limit)?;
             let input=b.get(offset..end).ok_or(TiffError::Truncated)?;
             let raw=decode_strip(input,nrows*row_bytes,row_bytes,compression)?;
@@ -186,7 +201,10 @@ impl TIFFLoader{
                         let bit=i*bits;u16::from((row[bit/8]>>(8-bits-bit%8))&maximum as u8)
                     }};
                     let c=i%components;if predictor==2{sample=sample.wrapping_add(prior[c])&maximum;prior[c]=sample;}
-                    let dst=if planar{((y0+y)*w+i)*samples+plane}else{(y0+y)*w*samples+i};data[dst]=sample;
+                    let x=x0+i/components;let y=y0+y;
+                    if x<w&&y<h{
+                        let dst=(y*w+x)*samples+if planar{plane}else{c};data[dst]=sample;
+                    }
                 }
             }
         }}
@@ -207,7 +225,7 @@ impl TIFFLoader{
             if precision16{rgba16[at..at+4].copy_from_slice(&value);}else{rgba8[at..at+4].copy_from_slice(&value.map(|v|((u32::from(v)*255+32767)/65535)as u8));}
         }}
         let image=TextureImage::new(ow as u32,oh as u32,1,PixelFormat::Rgba,if precision16{TexelData::U16(rgba16)}else{TexelData::U8(rgba8)})?;
-        Ok(TiffImage{image,metadata:TiffMetadata{byte_order:order,page,stored_width:width,stored_height:height,orientation:orientation as u16,bits_per_sample:bits as u16,samples_per_pixel:samples as u16,planar_separate:planar,compression,photometric:photo,predictor:predictor as u16,next_ifd_offset:(dir.next!=0).then_some(dir.next)}})
+        Ok(TiffImage{image,metadata:TiffMetadata{byte_order:order,page,stored_width:width,stored_height:height,orientation:orientation as u16,bits_per_sample:bits as u16,samples_per_pixel:samples as u16,planar_separate:planar,compression,photometric:photo,predictor:predictor as u16,storage,next_ifd_offset:(dir.next!=0).then_some(dir.next)}})
     }
     pub fn parse_texture(&self,b:&[u8],space:ColorSpace)->Result<Texture,TiffError>{
         let mut t=Texture::new(Source::new(SourceData::Image(self.parse(b)?)));t.color_space=space;t.flip_y=true;t.mag_filter=TextureFilter::Linear;t.min_filter=TextureFilter::LinearMipmapLinear;Ok(t)
