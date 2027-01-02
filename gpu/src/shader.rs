@@ -135,7 +135,7 @@ enum Op {
     SampleBias2d { texture: u8, sampler: u8, uv: usize, bias: usize },
     TextureExtent { texture: u8, levels: bool, mip: u32 },
     Fetch2d { texture: u8, x: ArrayLayer, y: ArrayLayer, mip: u32,sample:Option<ArrayLayer> },
-    Fetch3 { texture: u8, coordinate: [ArrayLayer; 3], mip: u32 },
+    Fetch3 { texture: u8, coordinate: [ArrayLayer; 3], mip: u32, sample: Option<ArrayLayer> },
     ArraySample { texture: u8, sampler: u8, uv: usize, layer: ArrayLayer, lod: Option<usize>, grad:Option<(usize,usize)> },
     DepthSample { texture: u8, sampler: u8, uv: usize, reference: usize, level_zero: bool },
     DepthValue { texture: u8, sampler: u8, uv: usize, level_zero: bool },
@@ -176,7 +176,7 @@ impl Interpolation {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BindingKind { ColorTexture1d, ColorTexture1dArray, ColorTexture2d, ColorTexture2dMs(u8), ColorTexture3d, ColorTextureCube, ColorTexture2dArray, ColorTextureCubeArray, DepthTexture2d,DepthTexture2dMs(u8),DepthTexture2dArray,DepthTextureCube,DepthTextureCubeArray, Sampler, ComparisonSampler, Uniform(ValueKind), UniformMat3, UniformMat4, UniformMat4Array(u16), UniformMat3Array(u16), UniformVec4Array(u16) }
+pub enum BindingKind { ColorTexture1d, ColorTexture1dArray, ColorTexture2d, ColorTexture2dMs(u8), ColorTexture2dMsArray(u8), ColorTexture3d, ColorTextureCube, ColorTexture2dArray, ColorTextureCubeArray, DepthTexture2d,DepthTexture2dMs(u8),DepthTexture2dMsArray(u8),DepthTexture2dArray,DepthTextureCube,DepthTextureCubeArray, Sampler, ComparisonSampler, Uniform(ValueKind), UniformMat3, UniformMat4, UniformMat4Array(u16), UniformMat3Array(u16), UniformVec4Array(u16) }
 
 /// Fixed descriptor-set zero binding. Metal texture/sampler indices match the
 /// binding, while uniform buffers reserve indices 0..7 for vertex streams.
@@ -188,7 +188,7 @@ impl ShaderBinding {
         match self.kind {
             BindingKind::Uniform(_) | BindingKind::UniformMat3 | BindingKind::UniformMat4 | BindingKind::UniformMat4Array(_) | BindingKind::UniformMat3Array(_) | BindingKind::UniformVec4Array(_) if self.binding < 23 => Some(self.binding + 8),
             BindingKind::Sampler | BindingKind::ComparisonSampler if self.binding < 16 => Some(self.binding),
-            BindingKind::ColorTexture1d | BindingKind::ColorTexture1dArray | BindingKind::ColorTexture2d | BindingKind::ColorTexture2dMs(_) | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::ColorTexture2dArray | BindingKind::ColorTextureCubeArray | BindingKind::DepthTexture2d | BindingKind::DepthTexture2dMs(_) | BindingKind::DepthTexture2dArray | BindingKind::DepthTextureCube | BindingKind::DepthTextureCubeArray if self.binding < 32 => Some(self.binding),
+            BindingKind::ColorTexture1d | BindingKind::ColorTexture1dArray | BindingKind::ColorTexture2d | BindingKind::ColorTexture2dMs(_) | BindingKind::ColorTexture2dMsArray(_) | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::ColorTexture2dArray | BindingKind::ColorTextureCubeArray | BindingKind::DepthTexture2d | BindingKind::DepthTexture2dMs(_) | BindingKind::DepthTexture2dMsArray(_) | BindingKind::DepthTexture2dArray | BindingKind::DepthTextureCube | BindingKind::DepthTextureCubeArray if self.binding < 32 => Some(self.binding),
             _ => None,
         }
     }
@@ -219,6 +219,10 @@ pub struct DepthTexture2d { graph: u64, binding: u8 }
 pub struct ColorTexture2dMs{graph:u64,binding:u8,samples:u8}
 #[derive(Clone,Copy,Debug)]
 pub struct DepthTexture2dMs{graph:u64,binding:u8,samples:u8}
+#[derive(Clone,Copy,Debug)]
+pub struct ColorTexture2dMsArray{graph:u64,binding:u8,samples:u8}
+#[derive(Clone,Copy,Debug)]
+pub struct DepthTexture2dMsArray{graph:u64,binding:u8,samples:u8}
 
 #[derive(Clone,Copy,Debug)]
 pub struct DepthTexture2dArray{graph:u64,binding:u8}
@@ -683,6 +687,41 @@ impl Graph {
         if texture.graph!=self.id||sample>=texture.samples||self.bindings[usize::from(texture.binding)]!=Some(BindingKind::ColorTexture2dMs(texture.samples)){return Err(GpuError::InvalidDescriptor("foreign color MS texture or out-of-range sample"));}
         self.fetch_ms2d_dynamic(texture.binding,coordinate,extent,ArrayLayer::Fixed(u32::from(sample)))
     }
+    /// Native Vulkan sampled multisample array declarations. Metal shaped
+    /// multisample resources are currently unadmitted by the native device.
+    pub fn multisample_color_texture2d_array(&mut self,binding:u8,samples:u8)->Result<ColorTexture2dMsArray,GpuError>{
+        if !matches!(samples,2|4|8){return Err(GpuError::InvalidDescriptor("multisample array requires 2/4/8 samples"));}
+        self.bind(binding,BindingKind::ColorTexture2dMsArray(samples))?;
+        Ok(ColorTexture2dMsArray{graph:self.id,binding,samples})
+    }
+    pub fn multisample_depth_texture2d_array(&mut self,binding:u8,samples:u8)->Result<DepthTexture2dMsArray,GpuError>{
+        if !matches!(samples,2|4|8){return Err(GpuError::InvalidDescriptor("multisample array requires 2/4/8 samples"));}
+        self.bind(binding,BindingKind::DepthTexture2dMsArray(samples))?;
+        Ok(DepthTexture2dMsArray{graph:self.id,binding,samples})
+    }
+    /// Bounded x/y/layer/sample indices. Extent component 2 is view-relative
+    /// layer count rather than 3D depth. Source must initialize every declared
+    /// layer of the bound view before drawing.
+    pub fn fetch_color_ms2d_array(&mut self,texture:ColorTexture2dMsArray,coordinate:[Expr<Float>;3],extent:[u32;3],sample:Expr<Float>)->Result<Expr<Float4>,GpuError>{
+        if texture.graph!=self.id||self.bindings[usize::from(texture.binding)]!=Some(BindingKind::ColorTexture2dMsArray(texture.samples)){return Err(GpuError::InvalidDescriptor("foreign color multisample array"));}
+        let sample=ArrayLayer::Bounded{index:self.get(sample)?,count:u32::from(texture.samples)};
+        self.fetch_ms_array(texture.binding,coordinate,extent,sample)
+    }
+    pub fn fetch_depth_ms2d_array(&mut self,texture:DepthTexture2dMsArray,coordinate:[Expr<Float>;3],extent:[u32;3],sample:Expr<Float>)->Result<Expr<Float>,GpuError>{
+        if texture.graph!=self.id||self.bindings[usize::from(texture.binding)]!=Some(BindingKind::DepthTexture2dMsArray(texture.samples)){return Err(GpuError::InvalidDescriptor("foreign depth multisample array"));}
+        let sample=ArrayLayer::Bounded{index:self.get(sample)?,count:u32::from(texture.samples)};
+        self.fetch_ms_array(texture.binding,coordinate,extent,sample)
+    }
+    fn fetch_ms_array<T:Value>(&mut self,texture:u8,coordinate:[Expr<Float>;3],extent:[u32;3],sample:ArrayLayer)->Result<Expr<T>,GpuError>{
+        if extent.iter().any(|count|!(1..=32768).contains(count)){return Err(GpuError::InvalidDescriptor("multisample array fetch bound"));}
+        let coordinate=[ArrayLayer::Bounded{index:self.get(coordinate[0])?,count:extent[0]},ArrayLayer::Bounded{index:self.get(coordinate[1])?,count:extent[1]},ArrayLayer::Bounded{index:self.get(coordinate[2])?,count:extent[2]}];
+        let output=self.push(Op::Fetch3{texture,coordinate,mip:0,sample:Some(sample)})?;
+        let entry=&mut self.fetch_requirements[usize::from(texture)];
+        for (current,required) in entry.iter_mut().zip([extent[0],extent[1],1,1]){*current=(*current).max(required);}
+        self.array_layers[usize::from(texture)]=self.array_layers[usize::from(texture)].max(extent[2]);
+        Ok(output)
+    }
+
     pub fn fetch_depth_ms2d_dynamic(&mut self,texture:DepthTexture2dMs,coordinate:[Expr<Float>;2],extent:[u32;2],sample:u8)->Result<Expr<Float>,GpuError>{
         if texture.graph!=self.id||sample>=texture.samples||self.bindings[usize::from(texture.binding)]!=Some(BindingKind::DepthTexture2dMs(texture.samples)){return Err(GpuError::InvalidDescriptor("foreign depth MS texture or out-of-range sample"));}
         self.fetch_ms2d_dynamic(texture.binding,coordinate,extent,ArrayLayer::Fixed(u32::from(sample)))
@@ -919,7 +958,7 @@ impl Graph {
             if index == 0 { Ok(1) } else { u32::try_from((u64::from(index) + 1) << mip).map_err(|_| GpuError::SizeOverflow) }
         };
         let required = [minimum(extent[0])?, minimum(extent[1])?, minimum(extent[2])?, mip + 1];
-        let output = self.push(Op::Fetch3 { texture, coordinate, mip })?;
+        let output = self.push(Op::Fetch3 { texture, coordinate, mip, sample:None })?;
         let entry = &mut self.fetch_requirements[usize::from(texture)];
         for (current, required) in entry.iter_mut().zip(required) { *current = (*current).max(required); }
         self.array_layers[usize::from(texture)] = self.array_layers[usize::from(texture)].max(layers);
@@ -1998,6 +2037,8 @@ impl Graph {
                     BindingKind::ColorTexture2dArray => { let _ = write!(source, "texture2d_array<float> t{binding} [[texture({binding})]]"); }
                     BindingKind::ColorTextureCubeArray => { let _ = write!(source, "texturecube_array<float> t{binding} [[texture({binding})]]"); }
                     BindingKind::DepthTexture2d => { let _ = write!(source, "depth2d<float> d{binding} [[texture({binding})]]"); }
+                BindingKind::DepthTexture2dMsArray(_)=>{let _=write!(source,"depth2d_ms_array<float, access::read> d{binding} [[texture({binding})]]");}
+                BindingKind::ColorTexture2dMsArray(_)=>{let _=write!(source,"texture2d_ms_array<float, access::read> t{binding} [[texture({binding})]]");}
                 BindingKind::DepthTexture2dMs(_)=>{let _=write!(source,"depth2d_ms<float, access::read> d{binding} [[texture({binding})]]");}
                 BindingKind::ColorTexture2dMs(_)=>{let _=write!(source,"texture2d_ms<float, access::read> t{binding} [[texture({binding})]]");}
                     BindingKind::DepthTexture2dArray=>{let _=write!(source,"depth2d_array<float> d{binding} [[texture({binding})]]");}
@@ -2145,9 +2186,9 @@ impl Graph {
                         _ => { let _ = write!(source, "float2(t{texture}.get_width({mip}u), t{texture}.get_height({mip}u))"); }
                     }}
                 }
-                Op::Fetch3 { texture, coordinate: [x,y,z], mip } => {
+                Op::Fetch3 { texture, coordinate: [x,y,z], mip, sample } => {
                     let volume = self.bindings[usize::from(texture)] == Some(BindingKind::ColorTexture3d);
-                    let prefix=if self.bindings[usize::from(texture)]==Some(BindingKind::DepthTexture2dArray){'d'}else{'t'};
+                    let prefix=if matches!(self.bindings[usize::from(texture)],Some(BindingKind::DepthTexture2dArray|BindingKind::DepthTexture2dMsArray(_))){'d'}else{'t'};
                     let _ = write!(source, "{prefix}{texture}.read(uint{}(", if volume { 3 } else { 2 });
                     metal_bounded_uint(source, x);
                     source.push_str(", ");
@@ -2155,7 +2196,7 @@ impl Graph {
                     if volume { source.push_str(", "); } else { source.push_str("), "); }
                     metal_bounded_uint(source, z);
                     if volume { source.push(')'); }
-                    let _ = write!(source, ", {mip}u)");
+                    source.push_str(", ");metal_bounded_uint(source,sample.unwrap_or(ArrayLayer::Fixed(mip)));source.push(')');
                 }
                 Op::Fetch2d { texture, x, y, mip,sample } => {
                     let prefix=if matches!(self.bindings[usize::from(texture)],Some(BindingKind::DepthTexture2d|BindingKind::DepthTexture2dMs(_))){'d'}else{'t'};
@@ -2754,6 +2795,7 @@ impl Graph {
         let image_type = alloc();
         let depth_image_type = alloc();
         let depth_ms_image_type=alloc();let color_ms_image_type=alloc();let depth_ms_pointer=alloc();let color_ms_pointer=alloc();
+        let depth_ms_array_type=alloc();let color_ms_array_type=alloc();let depth_ms_array_pointer=alloc();let color_ms_array_pointer=alloc();
         let sampler_type = alloc();
         let sampled_type = alloc();
         let depth_sampled_type = alloc();
@@ -2783,7 +2825,7 @@ impl Graph {
         let mut uniform_ptr = [0u32; 6];
         let mut block_ptr = [0u32; 6];
         let has_images = self.bindings.iter().flatten().any(|kind| matches!(kind,
-            BindingKind::ColorTexture1d | BindingKind::ColorTexture1dArray | BindingKind::ColorTexture2d | BindingKind::ColorTexture2dMs(_) | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::ColorTexture2dArray | BindingKind::ColorTextureCubeArray | BindingKind::DepthTexture2d | BindingKind::DepthTexture2dMs(_) | BindingKind::DepthTexture2dArray | BindingKind::DepthTextureCube | BindingKind::DepthTextureCubeArray | BindingKind::Sampler | BindingKind::ComparisonSampler));
+            BindingKind::ColorTexture1d | BindingKind::ColorTexture1dArray | BindingKind::ColorTexture2d | BindingKind::ColorTexture2dMs(_) | BindingKind::ColorTexture2dMsArray(_) | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::ColorTexture2dArray | BindingKind::ColorTextureCubeArray | BindingKind::DepthTexture2d | BindingKind::DepthTexture2dMs(_) | BindingKind::DepthTexture2dMsArray(_) | BindingKind::DepthTexture2dArray | BindingKind::DepthTextureCube | BindingKind::DepthTextureCubeArray | BindingKind::Sampler | BindingKind::ComparisonSampler));
         let has_uniform = self.bindings.iter().flatten().any(|kind| matches!(kind, BindingKind::Uniform(_) | BindingKind::UniformMat3 | BindingKind::UniformMat4 | BindingKind::UniformMat4Array(_) | BindingKind::UniformMat3Array(_) | BindingKind::UniformVec4Array(_)));
         let mut uint_lanes = [vertex_index.is_some() || instance_index.is_some(), false, false, false];
         for node in &self.nodes { if matches!(node.op, Op::UintInput(_)) { uint_lanes[node.kind.lanes() - 1] = true; } }
@@ -2821,6 +2863,8 @@ impl Graph {
             inst(&mut globals, 27, &[depth_sampled_type, depth_image_type]);
             inst(&mut globals, 32, &[image_pointer, 0, image_type]);
             inst(&mut globals, 32, &[depth_pointer, 0, depth_image_type]);
+            if self.bindings.iter().flatten().any(|kind|matches!(kind,BindingKind::DepthTexture2dMsArray(_))){inst(&mut globals,25,&[depth_ms_array_type,1,1,1,1,1,1,0]);inst(&mut globals,32,&[depth_ms_array_pointer,0,depth_ms_array_type]);}
+            if self.bindings.iter().flatten().any(|kind|matches!(kind,BindingKind::ColorTexture2dMsArray(_))){inst(&mut globals,25,&[color_ms_array_type,1,1,0,1,1,1,0]);inst(&mut globals,32,&[color_ms_array_pointer,0,color_ms_array_type]);}
             if self.bindings.iter().flatten().any(|kind|matches!(kind,BindingKind::DepthTexture2dMs(_))){inst(&mut globals,25,&[depth_ms_image_type,1,1,1,0,1,1,0]);inst(&mut globals,32,&[depth_ms_pointer,0,depth_ms_image_type]);}
             if self.bindings.iter().flatten().any(|kind|matches!(kind,BindingKind::ColorTexture2dMs(_))){inst(&mut globals,25,&[color_ms_image_type,1,1,0,0,1,1,0]);inst(&mut globals,32,&[color_ms_pointer,0,color_ms_image_type]);}
             if self.bindings.contains(&Some(BindingKind::DepthTexture2dArray)){inst(&mut globals,25,&[depth_array_type,1,1,1,1,0,1,0]);inst(&mut globals,27,&[depth_array_sampled,depth_array_type]);inst(&mut globals,32,&[depth_array_pointer,0,depth_array_type]);}
@@ -2884,7 +2928,7 @@ impl Graph {
                     BindingKind::ColorTextureCube => (image_cube_pointer, 0),
                     BindingKind::ColorTexture2dArray => (image_array_pointer, 0),
                     BindingKind::ColorTextureCubeArray => (image_cube_array_pointer, 0),
-                    BindingKind::DepthTexture2d => (depth_pointer, 0),BindingKind::DepthTexture2dMs(_)=>(depth_ms_pointer,0),BindingKind::ColorTexture2dMs(_)=>(color_ms_pointer,0),BindingKind::DepthTexture2dArray=>(depth_array_pointer,0),BindingKind::DepthTextureCube=>(depth_cube_pointer,0),BindingKind::DepthTextureCubeArray=>(depth_cube_array_pointer,0),
+                    BindingKind::DepthTexture2d => (depth_pointer, 0),BindingKind::DepthTexture2dMs(_)=>(depth_ms_pointer,0),BindingKind::ColorTexture2dMs(_)=>(color_ms_pointer,0),BindingKind::ColorTexture2dMsArray(_)=>(color_ms_array_pointer,0),BindingKind::DepthTexture2dMsArray(_)=>(depth_ms_array_pointer,0),BindingKind::DepthTexture2dArray=>(depth_array_pointer,0),BindingKind::DepthTextureCube=>(depth_cube_pointer,0),BindingKind::DepthTextureCubeArray=>(depth_cube_array_pointer,0),
                     BindingKind::Sampler | BindingKind::ComparisonSampler => (sampler_pointer, 0),
                     BindingKind::UniformVec4Array(count) => {
                         let count_index = usize::from(*count);
@@ -3215,7 +3259,7 @@ impl Graph {
                     }
                     inst(&mut body, 112, &[ty, value, size]); // OpConvertUToF
                 }
-                Op::Fetch3 { texture, coordinate, mip } => {
+                Op::Fetch3 { texture, coordinate, mip, sample } => {
                     let mut dynamic = false;
                     let components = coordinate.map(|component| match component {
                         ArrayLayer::Fixed(component) => {
@@ -3231,16 +3275,18 @@ impl Graph {
                             value
                         }
                     });
-                    let mip_id = alloc();
-                    let coordinate = alloc();
-                    let image = alloc();
-                    inst(&mut globals, 43, &[UINT, mip_id, mip]);
+                    let mip_id=match sample.unwrap_or(ArrayLayer::Fixed(mip)){
+                        ArrayLayer::Fixed(index)=>{let value=alloc();inst(&mut globals,43,&[UINT,value,index]);value}
+                        ArrayLayer::Bounded{index,count}=>{let integral=spirv_bounded_float(&mut body,&mut globals,&mut alloc,array_boolean.expect("sample index boolean allocated"),EXT,id(index),count);let value=alloc();inst(&mut body,109,&[UINT,value,integral]);value}
+                    };
+                    let coordinate=alloc();let image=alloc();
                     let operands = [fetch_coordinate3_type.expect("fetch3 coordinate allocated"), coordinate, components[0], components[1], components[2]];
                     if dynamic { inst(&mut body, 80, &operands); } else { inst(&mut globals, 44, &operands); }
-                    let depth=self.bindings[usize::from(texture)]==Some(BindingKind::DepthTexture2dArray);
-                    let image_type=if depth{depth_array_type}else if self.bindings[usize::from(texture)]==Some(BindingKind::ColorTexture3d){image3_type}else{image_array_type};
+                    let depth=matches!(self.bindings[usize::from(texture)],Some(BindingKind::DepthTexture2dArray|BindingKind::DepthTexture2dMsArray(_)));
+                    let image_type=if sample.is_some(){if depth{depth_ms_array_type}else{color_ms_array_type}}else if depth{depth_array_type}else if self.bindings[usize::from(texture)]==Some(BindingKind::ColorTexture3d){image3_type}else{image_array_type};
+                    let operand=if sample.is_some(){0x40}else{2};
                     inst(&mut body,61,&[image_type,image,resource_vars[usize::from(texture)]]);
-                    if depth{let texel=alloc();inst(&mut body,95,&[4,texel,image,coordinate,2,mip_id]);inst(&mut body,81,&[1,value,texel,0]);}else{inst(&mut body,95,&[ty,value,image,coordinate,2,mip_id]);}
+                    if depth{let texel=alloc();inst(&mut body,95,&[4,texel,image,coordinate,operand,mip_id]);inst(&mut body,81,&[1,value,texel,0]);}else{inst(&mut body,95,&[ty,value,image,coordinate,operand,mip_id]);}
                 }
                 Op::Fetch2d { texture, x, y, mip,sample } => {
                     let mut coordinates = [0; 2];

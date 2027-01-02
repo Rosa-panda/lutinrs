@@ -2201,8 +2201,8 @@ impl NativeDevice {
         if image.descriptor.samples()>1{
             use crate::image::{ImageUsage,ViewDimension};
             if self.backend!=Backend::Vulkan{return Err(GpuError::NotImplemented(self.backend));}
-            if descriptor.dimension!=ViewDimension::D2||descriptor.mip_count!=1||descriptor.base_mip!=0||descriptor.layer_count!=1||!swizzle.is_identity()||!image.descriptor.usage().contains(ImageUsage::SAMPLED){
-                return Err(GpuError::InvalidDescriptor("multisample sampled view requires one native 2D layer, exact aspect/format and sampled usage"));
+            if !matches!(descriptor.dimension,ViewDimension::D2|ViewDimension::D2Array)||descriptor.mip_count!=1||descriptor.base_mip!=0||!swizzle.is_identity()||!image.descriptor.usage().contains(ImageUsage::SAMPLED){
+                return Err(GpuError::InvalidDescriptor("multisample sampled view requires native 2D layer/array, exact aspect/format and sampled usage"));
             }
         }
         descriptor.validate(image.descriptor)?;
@@ -3215,6 +3215,7 @@ impl NativeDevice {
         let plan=Rc::new(plan);
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
+            if plan.bindings().iter().any(|binding|matches!(binding.shader.kind,crate::shader::BindingKind::ColorTexture2dMsArray(_)|crate::shader::BindingKind::DepthTexture2dMsArray(_))){return Err(GpuError::NotImplemented(Backend::Metal));}
             let metal = self.metal.create_graph_pipeline(descriptor, &plan)?;
             Ok(NativeRenderPipeline { backend: self.backend, plan, metal })
         }
@@ -3276,14 +3277,14 @@ impl NativeDevice {
                     let same=attachments.iter().any(|(texture,mip)|same_native_texture(&view.texture,texture)&&view.descriptor.contains_mip(*mip));
                     if same { return Err(GpuError::InvalidDescriptor("graph sampling from the attached mip is unsupported")); }
                 }
-                (BindingKind::ColorTexture1d | BindingKind::ColorTexture1dArray | BindingKind::ColorTexture2d | BindingKind::ColorTexture2dMs(_) | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::ColorTexture2dArray | BindingKind::ColorTextureCubeArray | BindingKind::DepthTexture2d | BindingKind::DepthTexture2dMs(_) | BindingKind::DepthTexture2dArray | BindingKind::DepthTextureCube | BindingKind::DepthTextureCubeArray, GraphBindingResource::ShapedTexture(view)) => {
+                (BindingKind::ColorTexture1d | BindingKind::ColorTexture1dArray | BindingKind::ColorTexture2d | BindingKind::ColorTexture2dMs(_) | BindingKind::ColorTexture2dMsArray(_) | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::ColorTexture2dArray | BindingKind::ColorTextureCubeArray | BindingKind::DepthTexture2d | BindingKind::DepthTexture2dMs(_) | BindingKind::DepthTexture2dMsArray(_) | BindingKind::DepthTexture2dArray | BindingKind::DepthTextureCube | BindingKind::DepthTextureCubeArray, GraphBindingResource::ShapedTexture(view)) => {
                     use crate::image::{ViewDimension, ImageUsage, ImageAspect};
                     self.require_backend(view.image.backend)?;
                     let dimension = match expected.shader.kind { BindingKind::ColorTexture1d => ViewDimension::D1, BindingKind::ColorTexture1dArray => ViewDimension::D1Array, BindingKind::ColorTexture3d => ViewDimension::D3,
                         BindingKind::ColorTexture2d | BindingKind::DepthTexture2d | BindingKind::ColorTexture2dMs(_) | BindingKind::DepthTexture2dMs(_) => ViewDimension::D2, BindingKind::ColorTextureCube | BindingKind::DepthTextureCube => ViewDimension::Cube, BindingKind::ColorTextureCubeArray | BindingKind::DepthTextureCubeArray => ViewDimension::CubeArray, _ => ViewDimension::D2Array };
-                    let samples=match expected.shader.kind{BindingKind::ColorTexture2dMs(samples)|BindingKind::DepthTexture2dMs(samples)=>u32::from(samples),_=>1};
+                    let samples=match expected.shader.kind{BindingKind::ColorTexture2dMs(samples)|BindingKind::DepthTexture2dMs(samples)|BindingKind::ColorTexture2dMsArray(samples)|BindingKind::DepthTexture2dMsArray(samples)=>u32::from(samples),_=>1};
                     if view.image.descriptor.samples()!=samples||view.descriptor.dimension != dimension || matches!(dimension, ViewDimension::D1 | ViewDimension::D1Array) && view.descriptor.mip_count != 1
-                        || view.descriptor.layer_count < expected.shader.minimum_layers || view.descriptor.aspect != if matches!(expected.shader.kind,BindingKind::DepthTexture2d|BindingKind::DepthTexture2dMs(_)|BindingKind::DepthTexture2dArray|BindingKind::DepthTextureCube|BindingKind::DepthTextureCubeArray){ImageAspect::Depth}else{ImageAspect::Color}
+                        || view.descriptor.layer_count < expected.shader.minimum_layers || view.descriptor.aspect != if matches!(expected.shader.kind,BindingKind::DepthTexture2d|BindingKind::DepthTexture2dMs(_)|BindingKind::DepthTexture2dMsArray(_)|BindingKind::DepthTexture2dArray|BindingKind::DepthTextureCube|BindingKind::DepthTextureCubeArray){ImageAspect::Depth}else{ImageAspect::Color}
                         || !view.image.descriptor.usage().contains(ImageUsage::SAMPLED) {
                         return Err(GpuError::InvalidDescriptor("shaped graph view dimension/usage mismatch"));
                     }

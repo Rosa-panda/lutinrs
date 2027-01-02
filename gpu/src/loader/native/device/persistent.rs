@@ -665,7 +665,7 @@ impl PersistentDevice {
         if !Rc::ptr_eq(&self.0, &image.context) { return Err(GpuError::InvalidDescriptor("foreign native image")); }
         descriptor.validate(image.descriptor)?;
         image.descriptor.validate_view_format(format)?;
-        if image.descriptor.samples()>1&&(descriptor.dimension!=ViewDimension::D2||descriptor.base_mip!=0||descriptor.mip_count!=1||descriptor.layer_count!=1||!swizzle.is_identity()){return Err(GpuError::InvalidDescriptor("Vulkan multisample selected-layer sampled view requires native 2D identity view"));}
+        if image.descriptor.samples()>1&&(!matches!(descriptor.dimension,ViewDimension::D2|ViewDimension::D2Array)||descriptor.base_mip!=0||descriptor.mip_count!=1||!swizzle.is_identity()){return Err(GpuError::InvalidDescriptor("Vulkan multisample selected-layer/array sampled view requires native 2D identity view"));}
         let depth=image.descriptor.format().depth_texture_format().is_some();
         if descriptor.aspect!=if depth{ImageAspect::Depth}else{ImageAspect::Color} || !image.descriptor.usage().contains(ImageUsage::SAMPLED) || depth&&!swizzle.is_identity(){return Err(GpuError::InvalidDescriptor("native shaped view requires compatible sampled color/depth aspect"));}
         let view_type = match descriptor.dimension {
@@ -2866,7 +2866,7 @@ fn descriptor_type(kind: crate::shader::BindingKind) -> i32 {
     use crate::shader::BindingKind;
     match kind {
         BindingKind::Uniform(_) | BindingKind::UniformMat3 | BindingKind::UniformMat4 | BindingKind::UniformMat4Array(_) | BindingKind::UniformMat3Array(_) | BindingKind::UniformVec4Array(_) => 6,
-        BindingKind::ColorTexture1d | BindingKind::ColorTexture1dArray | BindingKind::ColorTexture2d | BindingKind::ColorTexture2dMs(_) | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::ColorTexture2dArray | BindingKind::ColorTextureCubeArray | BindingKind::DepthTexture2d | BindingKind::DepthTexture2dMs(_) | BindingKind::DepthTexture2dArray | BindingKind::DepthTextureCube | BindingKind::DepthTextureCubeArray => 2,
+        BindingKind::ColorTexture1d | BindingKind::ColorTexture1dArray | BindingKind::ColorTexture2d | BindingKind::ColorTexture2dMs(_) | BindingKind::ColorTexture2dMsArray(_) | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::ColorTexture2dArray | BindingKind::ColorTextureCubeArray | BindingKind::DepthTexture2d | BindingKind::DepthTexture2dMs(_) | BindingKind::DepthTexture2dMsArray(_) | BindingKind::DepthTexture2dArray | BindingKind::DepthTextureCube | BindingKind::DepthTextureCubeArray => 2,
         BindingKind::Sampler | BindingKind::ComparisonSampler => 0,
     }
 }
