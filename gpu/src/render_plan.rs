@@ -95,8 +95,8 @@ impl GraphRenderDescriptor<'_> {
         }
         if self.fragment.color_outputs() != 1 + u8::from(self.second_color.is_some()) { return Err(invalid("fragment outputs and color attachment count mismatch")); }
         if let Some(second) = self.second_color {
-            if self.samples != 1 || second.format.is_depth() || second.write_mask & !0xf != 0 {
-                return Err(invalid("dual color requires single-sample color attachments with valid write masks"));
+            if second.format.is_depth() || second.write_mask & !0xf != 0 {
+                return Err(invalid("dual color requires color attachments with valid write masks"));
             }
         }
         let mut bindings = BTreeMap::<u8, RenderBindingPlan>::new();
@@ -195,7 +195,7 @@ impl RenderPlan {
 
     pub fn validate_second_color(&self, texture: TextureDescriptor, mip: u32, clear: [f32; 4], extent: Extent2d) -> Result<(), GpuError> {
         let state = self.second_color.ok_or(invalid("pipeline has no second color attachment"))?;
-        if texture.format() != state.format || texture.samples() != 1 || mip >= texture.mip_levels()
+        if texture.format() != state.format || texture.samples() != self.samples || mip >= texture.mip_levels()
             || !texture.usage().contains(TextureUsage::RENDER_ATTACHMENT) || texture.extent().mip(mip)? != extent || clear.iter().any(|v| !v.is_finite()) {
             return Err(invalid("second color target format/sample/extent/usage/clear mismatch"));
         }
@@ -206,6 +206,15 @@ impl RenderPlan {
         if self.samples == 1 || target.samples() != 1 || target.format() != self.color.format || mip >= target.mip_levels()
             || target.extent().mip(mip)? != extent || !target.usage().contains(TextureUsage::RENDER_ATTACHMENT) {
             return Err(invalid("resolve target extent/format/sample/usage mismatch"));
+        }
+        Ok(())
+    }
+
+    pub fn validate_second_resolve(&self, target: TextureDescriptor, mip: u32, extent: Extent2d) -> Result<(), GpuError> {
+        let state = self.second_color.ok_or(invalid("pipeline has no second color attachment"))?;
+        if self.samples == 1 || target.samples() != 1 || target.format() != state.format || mip >= target.mip_levels()
+            || target.extent().mip(mip)? != extent || !target.usage().contains(TextureUsage::RENDER_ATTACHMENT) {
+            return Err(invalid("second resolve target extent/format/sample/usage mismatch"));
         }
         Ok(())
     }
@@ -310,7 +319,7 @@ pub(crate) struct PreparedBinding<'a, T, B, V, S, I, IV> {
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows"))]
-pub(crate) struct PreparedColor<'a, T> { pub texture: &'a Rc<T>, pub mip: u32, pub clear: [f32; 4] }
+pub(crate) struct PreparedColor<'a, T> { pub texture: &'a Rc<T>, pub mip: u32, pub clear: [f32; 4], pub resolve: Option<(&'a Rc<T>, u32)> }
 
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows"))]
 pub(crate) struct PreparedDepth<'a, T> { pub texture: &'a Rc<T>, pub mip: u32, pub clear: f32, pub stencil_clear: u8 }

@@ -114,3 +114,5 @@ Two-target independent blend/write-mask states are accepted on Metal and Vulkan 
 `sample_array_dynamic_lod` and `sample_cube_array_dynamic_lod` take a float graph index and a declared view-relative count. Non-finite indices select zero; finite ones clamp and floor before sampling. Binding validation requires the declared layer count (six layers per cube).
 
 `sample_line_array_dynamic` uses the same bounded dynamic index contract for single-mip fragment line arrays.
+
+Two-target multisample draws use one multisampled attachment and one distinct single-sample resolve per color output: `DrawRequest.resolve` and `ColorTarget.resolve`. Both attachments must match the pipeline samples and extent; preserve-color is not supported for the multisampled pass.

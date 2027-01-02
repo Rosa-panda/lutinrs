@@ -1006,6 +1006,7 @@ mod native {
                     return Err(GpuError::InvalidDescriptor("cannot preserve uninitialized second Metal color"));
                 }
                 owners.push(color.texture);
+                if let Some((resolve, _)) = color.resolve { self.same(resolve)?; owners.push(resolve); }
             }
             if let Some((resolve, _)) = draw.resolve { self.same(resolve)?; owners.push(resolve); }
             match (&pipeline.depth, &draw.depth) {
@@ -1035,7 +1036,7 @@ mod native {
                     PreparedResource::Texture { texture, view, descriptor } => {
                         self.same(texture)?;
                         self.same(view)?;
-                        if Rc::ptr_eq(texture, draw.target) || draw.second_color.as_ref().is_some_and(|c| Rc::ptr_eq(texture, c.texture)) || draw.depth.as_ref().is_some_and(|depth| Rc::ptr_eq(texture, depth.texture)) || draw.resolve.is_some_and(|(resolve, _)| Rc::ptr_eq(texture, resolve)) {
+                        if Rc::ptr_eq(texture, draw.target) || draw.second_color.as_ref().is_some_and(|c| Rc::ptr_eq(texture, c.texture)) || draw.depth.as_ref().is_some_and(|depth| Rc::ptr_eq(texture, depth.texture)) || draw.resolve.is_some_and(|(resolve, _)| Rc::ptr_eq(texture, resolve)) || draw.second_color.as_ref().and_then(|color| color.resolve).is_some_and(|(resolve, _)| Rc::ptr_eq(texture, resolve)) {
                             return Err(GpuError::InvalidDescriptor("graph texture feedback loop"));
                         }
                         let mask = if descriptor.mip_count == 32 { u32::MAX }
@@ -1073,7 +1074,11 @@ mod native {
                 send!(attachment, c"setTexture:", (), Object => color.texture.ptr());
                 send!(attachment, c"setLevel:", (), usize => color.mip as usize);
                 send!(attachment, c"setLoadAction:", (), usize => if plan.preserve_color() { 1 } else { LOAD_CLEAR });
-                send!(attachment, c"setStoreAction:", (), usize => STORE);
+                if let Some((resolve, mip)) = color.resolve {
+                    send!(attachment, c"setResolveTexture:", (), Object => resolve.ptr());
+                    send!(attachment, c"setResolveLevel:", (), usize => mip as usize);
+                    send!(attachment, c"setStoreAction:", (), usize => 2);
+                } else { send!(attachment, c"setStoreAction:", (), usize => STORE); }
                 let clear = ClearColor { red: f64::from(color.clear[0]), green: f64::from(color.clear[1]), blue: f64::from(color.clear[2]), alpha: f64::from(color.clear[3]) };
                 send!(attachment, c"setClearColor:", (), ClearColor => clear);
             }
@@ -1165,7 +1170,10 @@ mod native {
             send!(encoder.as_ptr(), c"endEncoding", ());
             let completed = self.complete(command, &owners);
             if !plan.is_depth_only() { Self::set_initialized(draw.target, draw.mip, completed.is_ok() && draw.resolve.is_none()); }
-            if let Some(color) = &draw.second_color { Self::set_initialized(color.texture, color.mip, completed.is_ok()); }
+            if let Some(color) = &draw.second_color {
+                Self::set_initialized(color.texture, color.mip, completed.is_ok() && color.resolve.is_none());
+                if let Some((resolve, mip)) = color.resolve { Self::set_initialized(resolve, mip, completed.is_ok()); }
+            }
             if let Some((resolve, mip)) = draw.resolve { Self::set_initialized(resolve, mip, completed.is_ok()); }
             if let Some(depth) = &draw.depth { Self::set_initialized(depth.texture, depth.mip, completed.is_ok()); }
             completed

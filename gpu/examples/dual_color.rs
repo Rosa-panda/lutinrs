@@ -8,6 +8,7 @@ use lutinrs_gpu::shader::{Float, Float3, Float4, Graph};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let backend = if cfg!(any(target_os = "macos", target_os = "ios")) { Backend::Metal } else { Backend::Vulkan };
     let device = NativeDevice::open(backend)?;
+    let samples = if std::env::args().any(|arg| arg == "--msaa") { 4 } else { 1 };
     let mut vertex = Graph::new()?;
     let position = vertex.input::<Float4>(0)?;
     let color = vertex.input::<Float3>(1)?;
@@ -28,7 +29,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pipeline = device.create_graph_pipeline(GraphRenderDescriptor {
         vertex: &vertex, fragment: &fragment, vertex_buffers: &layouts,
         color: ColorTargetState { format: TextureFormat::Rgba8Unorm, blend: None, write_mask: 0xf }, second_color: Some(ColorTargetState { format: TextureFormat::Rgba8Unorm, blend: None, write_mask: 0xf }), blend_constant: [0.0; 4], alpha_to_coverage: false,
-        depth: None, depth_bias: None, stencil: None, samples: 1, preserve_color: false, preserve_depth: false, topology: PrimitiveTopology::TriangleList, front_face: FrontFace::CounterClockwise, cull: CullMode::None,
+        depth: None, depth_bias: None, stencil: None, samples, preserve_color: false, preserve_depth: false, topology: PrimitiveTopology::TriangleList, front_face: FrontFace::CounterClockwise, cull: CullMode::None,
     })?;
     let values = [
         -0.75f32, -0.75, 0.0, 1.0, 0.0, 1.0, 0.0,
@@ -46,17 +47,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         TextureUsage::RENDER_ATTACHMENT | TextureUsage::COPY_SOURCE,
     )?)?;
     let second = device.create_texture(TextureDescriptor::new(Extent2d::new(8, 8)?, TextureFormat::Rgba8Unorm, 1, 1, TextureUsage::RENDER_ATTACHMENT | TextureUsage::COPY_SOURCE)?)?;
+    let target_msaa = if samples > 1 { Some(device.create_texture(TextureDescriptor::new(Extent2d::new(8, 8)?, TextureFormat::Rgba8Unorm, 1, samples, TextureUsage::RENDER_ATTACHMENT)?)?) } else { None };
+    let second_msaa = if samples > 1 { Some(device.create_texture(TextureDescriptor::new(Extent2d::new(8, 8)?, TextureFormat::Rgba8Unorm, 1, samples, TextureUsage::RENDER_ATTACHMENT)?)?) } else { None };
+    let first_color = target_msaa.as_ref().unwrap_or(&target);
+    let second_color = second_msaa.as_ref().unwrap_or(&second);
     let buffers = [VertexBufferBinding { buffer: &vertices, offset: 0 }];
     let draw = DrawRequest { vertex_buffers: &buffers, index: Some(IndexBufferBinding { buffer: &indices, offset: 0, format: IndexFormat::Uint16 }),
-        range: DrawRange { first: 0, count: 3 }, instances: DrawRange { first: 0, count: 2 }, base_vertex: 0, bindings: &[], depth: None, second_color: Some(ColorTarget { texture: &second, mip: 0, clear: [0.0,0.0,0.0,1.0] }), resolve: None, viewport: None, scissor: Some(Scissor { x: 0, y: 0, extent: Extent2d::new(4, 8)? }) };
-    device.draw_graph(&pipeline, &target, 0, draw, [0.0, 0.0, 0.0, 1.0])?;
+        range: DrawRange { first: 0, count: 3 }, instances: DrawRange { first: 0, count: 2 }, base_vertex: 0, bindings: &[], depth: None, second_color: Some(ColorTarget { texture: second_color, mip: 0, clear: [0.0,0.0,0.0,1.0], resolve: second_msaa.as_ref().map(|_| (&second, 0)) }), resolve: target_msaa.as_ref().map(|_| (&target, 0)), viewport: None, scissor: Some(Scissor { x: 0, y: 0, extent: Extent2d::new(4, 8)? }) };
+    device.draw_graph(&pipeline, first_color, 0, draw, [0.0, 0.0, 0.0, 1.0])?;
     let mut pixels = vec![0; 8 * 8 * 4];
     device.read_texture(&target, 0, &mut pixels)?;
     let green = pixels.as_chunks::<4>().0.iter().filter(|pixel| **pixel == [0, 255, 0, 255]).count();
-    assert_eq!(green, 9);
-    assert!(pixels.as_chunks::<4>().0.iter().all(|pixel| *pixel == [0, 255, 0, 255] || *pixel == [0, 0, 0, 255]));
+    if samples == 1 { assert_eq!(green, 9); } else { assert!(green > 0); }
+    let green_pixels = pixels.clone();
     device.read_texture(&second, 0, &mut pixels)?;
-    assert_eq!(pixels.as_chunks::<4>().0.iter().filter(|pixel| **pixel == [255,0,0,255]).count(), 9);
-    println!("{backend:?}: two native color attachments, green and red");
+    for (first, second) in green_pixels.as_chunks::<4>().0.iter().zip(pixels.as_chunks::<4>().0) {
+        assert_eq!(*first, [0, first[1], 0, 255]);
+        assert_eq!(*second, [first[1], 0, 0, 255]);
+    }
+    println!("{backend:?}: two native color attachments, green and red, {samples} samples");
     Ok(())
 }
