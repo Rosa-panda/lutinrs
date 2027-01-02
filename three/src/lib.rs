@@ -22,6 +22,8 @@ mod loaders;
 mod materials;
 mod math;
 mod math_extended;
+mod math_ops;
+mod vector_ops;
 mod objects;
 mod png;
 mod primitives;
@@ -51,6 +53,7 @@ pub use lights::{
 };
 pub use loaders::{Cache,Loader,LoaderError,LoadingManager,LoadingTicket,LoadingProgress,LoadingEvent,LoadingEventKind,FileLoader,GLTFLoader,OBJLoader,STLLoader,BufferGeometryLoader,MaterialLoader,ObjectLoader,RawImageLayout,ImageLoader,ImageBitmapLoader,TextureLoader,DataTextureLoader,CubeTextureLoader,CompressedTextureLoader};
 pub use materials::{Material, MaterialModel, MaterialOptions, MaterialTextures, MaterialSide, Blending, BlendEquation, BlendFactor, DepthFunction, StencilOperation, PhysicalParameters, DepthPacking, UniformValue, ShaderParameters, MeshBasicMaterial, MeshLambertMaterial, MeshPhongMaterial, MeshToonMaterial, MeshNormalMaterial, MeshDepthMaterial, MeshDistanceMaterial, MeshMatcapMaterial, LineBasicMaterial, LineDashedMaterial, PointsMaterial, SpriteMaterial, ShadowMaterial, ShaderMaterial, RawShaderMaterial};
+pub use math_ops::OrderedEuler;
 pub use math::{Color, Euler, Quaternion, Vector2, Vector3};
 pub use objects::{AdditionalObject, BatchedMesh, BatchInstance, ClippingGroup, Line, LineLoop, LineSegments, LineObject, LOD, Lod, LodLevel, ObjectError, Points, PointsGeometry, Sprite};
 pub use math_extended::{Box2, Box3, ClipSpace, ColorManagement, ColorSpace, Cylindrical, EulerOrder, Frustum, FrustumArray, Line3, MathError, MathUtils, Matrix2, Matrix3, Matrix4, Plane, Ray, Sphere, Spherical, SphericalHarmonics3, Triangle, Vector4};
