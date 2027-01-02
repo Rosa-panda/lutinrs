@@ -44,6 +44,20 @@ pub struct NativeTexture {
     vulkan: Rc<crate::loader::PersistentTexture>,
 }
 
+/// Bounded explicit pool of exclusively returned owned native textures.
+/// Cached contents are discarded logically, not securely zeroed. Owners
+/// remain distinct and the logical byte budget is not actual allocation size.
+pub struct NativeTexturePool{entries:Vec<(NativeTexture,u64)>,maximum_entries:usize,maximum_logical_bytes:u64,cached_logical_bytes:u64}
+impl NativeTexturePool{
+    pub fn new(maximum_entries:usize,maximum_logical_bytes:u64)->Result<Self,GpuError>{
+        if !(1..=128).contains(&maximum_entries)||maximum_logical_bytes==0||maximum_logical_bytes>512*1024*1024{return Err(GpuError::InvalidDescriptor("texture pool requires bounded count and logical bytes"));}
+        Ok(Self{entries:Vec::new(),maximum_entries,maximum_logical_bytes,cached_logical_bytes:0})
+    }
+    pub fn cached_count(&self)->usize{self.entries.len()}
+    pub const fn cached_logical_bytes(&self)->u64{self.cached_logical_bytes}
+    pub fn clear(&mut self){self.entries.clear();self.cached_logical_bytes=0;}
+}
+
 #[derive(Clone)]
 pub struct NativeTextureView {
     backend: Backend,
@@ -1279,6 +1293,46 @@ impl NativeDevice {
 
     /// Create an actual native private-storage 2D texture. Its initial contents
     /// are not defined; upload/clear or future render commands must initialize it.
+    fn owns_native_texture(&self,texture:&NativeTexture)->Result<bool,GpuError>{
+        if self.backend!=texture.backend{return Ok(false);}
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        {self.metal.owns_texture(&texture.metal)}
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        {self.vulkan.owns_texture(&texture.vulkan)}
+        #[cfg(not(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows")))]
+        {Ok(false)}
+    }
+    /// Take an exact-descriptor texture from this owner's cache or allocate it.
+    /// All returned textures are logically uninitialized.
+    pub fn acquire_pooled_texture(&self,pool:&mut NativeTexturePool,descriptor:TextureDescriptor)->Result<NativeTexture,GpuError>{
+        for index in (0..pool.entries.len()).rev(){
+            if pool.entries[index].0.descriptor==descriptor&&self.owns_native_texture(&pool.entries[index].0)?{
+                let (texture,bytes)=pool.entries.remove(index);pool.cached_logical_bytes-=bytes;return Ok(texture);
+            }
+        }
+        self.create_texture(descriptor)
+    }
+    /// Consume an owned texture and return it to the bounded cache only when
+    /// its native object is uniquely retained by the caller. Outstanding
+    /// views/clones prevent reuse; a false result drops just the given handle.
+    /// The next client must fully initialize it before sampling/loading.
+    pub fn recycle_pooled_texture(&self,pool:&mut NativeTexturePool,texture:NativeTexture)->Result<bool,GpuError>{
+        if !self.owns_native_texture(&texture)?{return Err(GpuError::InvalidDescriptor("cannot recycle a foreign texture"));}
+        let bytes=texture.descriptor.logical_texel_bytes()?;
+        if bytes>pool.maximum_logical_bytes{return Ok(false);}
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        let reusable=self.metal.discard_texture_for_pool(&texture.metal)?;
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        let reusable=self.vulkan.discard_texture_for_pool(&texture.vulkan)?;
+        #[cfg(not(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows")))]
+        let reusable=false;
+        if !reusable{return Ok(false);}
+        while pool.entries.len()>=pool.maximum_entries||pool.cached_logical_bytes+bytes>pool.maximum_logical_bytes{
+            let (_,removed)=pool.entries.remove(0);pool.cached_logical_bytes-=removed;
+        }
+        pool.entries.push((texture,bytes));pool.cached_logical_bytes+=bytes;Ok(true)
+    }
+
     pub fn create_texture(&self, descriptor: TextureDescriptor) -> Result<NativeTexture, GpuError> {
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         { Ok(NativeTexture { backend: self.backend, descriptor, metal: self.metal.create_texture(descriptor)? }) }

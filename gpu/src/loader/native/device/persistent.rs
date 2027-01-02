@@ -1282,6 +1282,17 @@ impl PersistentTexture {
 }
 
 impl PersistentDevice {
+    pub(crate) fn owns_texture(&self,texture:&PersistentTexture)->Result<bool,GpuError>{
+        self.0.active()?;Ok(Rc::ptr_eq(&self.0,&texture.context))
+    }
+    pub(crate) fn discard_texture_for_pool(&self,texture:&Rc<PersistentTexture>)->Result<bool,GpuError>{
+        self.texture_owner(texture)?;
+        if Rc::strong_count(texture)!=1||texture.image.is_none()||texture.shaped_attachment.is_some(){return Ok(false);}
+        // All prior ordinary commands completed synchronously. The next
+        // transition may use UNDEFINED as old layout to discard payload.
+        texture.layouts.set([UNDEFINED;32]);Ok(true)
+    }
+
     fn texture_owner(&self, texture: &PersistentTexture) -> Result<(), GpuError> {
         self.0.active()?;
         if !Rc::ptr_eq(&self.0, &texture.context) {

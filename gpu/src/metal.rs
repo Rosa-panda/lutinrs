@@ -441,6 +441,14 @@ mod native {
 
         pub(crate) fn validate_index_buffer_owner(&self, buffer: &PersistentResource) -> Result<(), GpuError> { self.same(buffer) }
 
+        pub(crate) fn owns_texture(&self,resource:&PersistentResource)->Result<bool,GpuError>{
+            self.active()?;Ok(Rc::ptr_eq(&self.0,&resource.context))
+        }
+        pub(crate) fn discard_texture_for_pool(&self,resource:&Rc<PersistentResource>)->Result<bool,GpuError>{
+            self.same(resource)?;if Rc::strong_count(resource)!=1{return Ok(false);}
+            resource.initialized_mips.set(0);Ok(true)
+        }
+
         fn same(&self, resource: &PersistentResource) -> Result<(), GpuError> {
             self.active()?;
             if !Rc::ptr_eq(&self.0, &resource.context) {
