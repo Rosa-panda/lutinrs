@@ -74,8 +74,9 @@ fn dynamic_tables(bits:&mut Bits<'_>)->Result<(Huffman,Huffman),TextureError>{
     if lens[256]==0{return Err(TextureError::InvalidData);}
     Ok((Huffman::new(&lens[..hlit])?,Huffman::new(&lens[hlit..])?))
 }
-fn inflate(z:&[u8],expected:usize)->Result<Vec<u8>,TextureError>{
-    if z.len()<6||z.len()>MAX_COMPRESSED{return Err(TextureError::InvalidData);}
+pub(crate) fn inflate(z:&[u8],expected:usize)->Result<Vec<u8>,TextureError>{
+    if expected>MAX_COMPRESSED||z.len()>MAX_COMPRESSED{return Err(TextureError::TooLarge);}
+    if z.len()<6{return Err(TextureError::InvalidData);}
     let cmf=z[0];let flg=z[1];if cmf&0xf!=8||cmf>>4>7||(u16::from(cmf)*256+u16::from(flg))%31!=0||flg&32!=0{return Err(TextureError::InvalidData);}
     let deflate=&z[2..z.len()-4];let mut bits=Bits{bytes:deflate,bit:0};let mut out=Vec::with_capacity(expected);
     const LB:[usize;29]=[3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258];

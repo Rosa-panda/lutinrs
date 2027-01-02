@@ -81,3 +81,5 @@ All these are later source-only code stages. First run exact-head local formatti
 - `jpeg_encode.rs`: bounded original JFIF sequential writer with grayscale/RGB/opaque RGBA, quality/subsampling/restart options and histogram Huffman. Verify independent decoder interoperability, DC-only and textured blocks, all three subsampling modes, odd dimensions, restart and alpha rejection. Existing GLB exporter remains PNG. No current cloud verification.
 
 - Opt-in `GltfContainerOptions`/`GltfTextureEncoding` permits JPEG for opaque color maps only; native defaults and alpha/data maps stay PNG. Verify GLB image MIME and view lengths, opaque color decode, nonopaque/data map PNG, and explicit GPU-instanced container/exporter composition locally.
+
+- KTX2 explicit VkFormat outer Zlib now supported as a bounded local mip inflate (one-byte alignment; per-level <=64 MiB, total <=256 MiB). Verify exact level data against independent KTX tools; Basis/UASTC/Zstd still unsupported.

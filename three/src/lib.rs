@@ -99,7 +99,7 @@ pub use geometry_utils::{TangentSpaceGenerator,AngleWeightedTangentSpace,compute
 pub use mtl::{MTLLoader,MtlDocument,MtlMaterial,MtlMap,MtlMapKind,MtlOptions,MtlError};
 pub use pcd::{PCDLoader,PcdData,PcdError,PcdEncoding};
 pub use lut::{LUTCubeLoader,LUT3dlLoader,Lut3D,LutStorage};
-pub use ktx::{KTXLoader,KTX2Loader,Ktx2Data,KtxData,KtxError,KtxFormat,KtxKind,KtxLevel};
+pub use ktx::{KTXLoader,KTX2Loader,Ktx2Data,Ktx2Supercompression,KtxData,KtxError,KtxFormat,KtxKind,KtxLevel};
 pub use import::{import_glb, import_glb_with_images, import_gltf_json,import_gltf_json_with_resources,GltfImageInput, ImportError};
 pub use lights::{
     AmbientLight, DirectionalLight, EnvironmentLight, HemisphereLight, Light, LightKind, PointLight,IESSpotLight,ProjectorLight,ShadowParameters,ShadowMapType,SpotProjection,

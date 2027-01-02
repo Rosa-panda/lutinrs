@@ -175,7 +175,7 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## local PNG
 
-`lutinrs_three::decode_png_texture` — [src/png_decode.rs](src/png_decode.rs#L124)  
+`lutinrs_three::decode_png_texture` — [src/png_decode.rs](src/png_decode.rs#L125)  
 `lutinrs_three::encode_png_rgba8` — [src/png_decode.rs](src/png_decode.rs#L8)
 
 ## material data and CPU-supported variants
@@ -503,7 +503,7 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 `lutinrs_three::MeshCutPart` — [src/mesh_cut.rs](src/mesh_cut.rs#L59)  
 `lutinrs_three::MeshCutResult` — [src/mesh_cut.rs](src/mesh_cut.rs#L66)
 
-- `lutinrs_three::KTX2Loader` — [src/ktx.rs](src/ktx.rs#L326)
+- `lutinrs_three::KTX2Loader` — [src/ktx.rs](src/ktx.rs#L328)
 - `lutinrs_three::Ktx2Data` — [src/ktx.rs](src/ktx.rs#L319)
 
 - `lutinrs_three::LUTCubeLoader` — [src/lut.rs](src/lut.rs#L97)
@@ -576,3 +576,5 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::GltfTextureEncoding` — [src/glb.rs](src/glb.rs#L77)
 - `lutinrs_three::export_glb_with_options` — [src/glb.rs](src/glb.rs#L848)
 - `lutinrs_three::export_gltf_json_with_options` — [src/glb.rs](src/glb.rs#L960)
+
+- `lutinrs_three::Ktx2Supercompression` — [src/ktx.rs](src/ktx.rs#L321)

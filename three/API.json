@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 457,
+  "count": 458,
   "examples": [
     {
       "name": "model",
@@ -1313,7 +1313,7 @@
       "rust_path": "lutinrs_three::decode_png_texture",
       "category": "local PNG",
       "source_path": "src/png_decode.rs",
-      "source_line": 124,
+      "source_line": 125,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -4023,7 +4023,7 @@
       "rust_path": "lutinrs_three::KTX2Loader",
       "category": "textures",
       "source_path": "src/ktx.rs",
-      "source_line": 326,
+      "source_line": 328,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -4615,6 +4615,16 @@
       "source_path": "src/glb.rs",
       "source_line": 960,
       "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Ktx2Supercompression",
+      "rust_path": "lutinrs_three::Ktx2Supercompression",
+      "category": "textures",
+      "source_path": "src/ktx.rs",
+      "source_line": 321,
+      "declared_as": "enum",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
     }

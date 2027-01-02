@@ -3,7 +3,7 @@
 //! https://registry.khronos.org/KTX/specs/1.0/ktxspec.v1.html
 //! and pinned Three.js r188 examples/jsm/loaders/KTXLoader.js.
 //! No GPU upload, external resource access, or Basis transcoding.
-//! KTX2 explicit VkFormat without supercompression is supported below.
+//! KTX2 explicit VkFormat with no outer compression or Zlib is supported below.
 use crate::{ColorSpace,CompressedMip,PixelFormat,Source,SourceData,TexelData,Texture,TextureError,TextureFilter,TextureImage,TextureMapping,TextureMipChain,TextureMipKind};
 use std::{collections::BTreeMap,fmt};
 const MAGIC:[u8;12]=[0xab,0x4b,0x54,0x58,0x20,0x31,0x31,0xbb,0x0d,0x0a,0x1a,0x0a];
@@ -239,7 +239,7 @@ impl crate::Loader for KTXLoader{
 
 /// Original local KTX2 parser for explicit, single-plane Vulkan formats.
 /// https://registry.khronos.org/KTX/specs/2.0/ktxspec.v2.html
-/// No supercompression, Basis, YUV, transcode, or GPU upload.
+/// No Zstd, Basis, YUV, transcode, or GPU upload.
 const MAGIC2:[u8;12]=[0xab,0x4b,0x54,0x58,0x20,0x32,0x30,0xbb,0x0d,0x0a,0x1a,0x0a];
 impl KtxFormat {
     fn from_vk(id:u32)->Result<Self,KtxError>{
@@ -316,7 +316,9 @@ fn ktx2_metadata(bytes:&[u8])->Result<BTreeMap<String,Vec<u8>>,KtxError>{
 /// is retained rather than reorienting texels. Compressed block content is opaque
 /// except for the existing BC decoder.
 #[derive(Clone,Debug,PartialEq,Eq)]
-pub struct Ktx2Data{pub vk_format:u32,pub dfd:Vec<u8>,pub texture:KtxData}
+pub struct Ktx2Data{pub vk_format:u32,pub dfd:Vec<u8>,pub texture:KtxData,pub supercompression:Ktx2Supercompression}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Ktx2Supercompression{None,Zlib}
 impl Ktx2Data{
     pub fn into_compressed_texture(self)->Result<Texture,KtxError>{self.texture.into_compressed_texture()}
     pub fn to_base_texture(&self)->Result<Texture,KtxError>{self.texture.to_base_texture()}
@@ -333,7 +335,7 @@ impl KTX2Loader{
         let vk_format=at_u32(bytes,12)?;let size=at_u32(bytes,16)?;
         let width=at_u32(bytes,20)?;let height=at_u32(bytes,24)?;let depth=at_u32(bytes,28)?;
         let layers=at_u32(bytes,32)?;let faces=at_u32(bytes,36)?;let mips=at_u32(bytes,40)?;
-        if at_u32(bytes,44)?!=0{return Err(KtxError::Unsupported("KTX2 supercompression/transcoding"));}
+        let supercompression=match at_u32(bytes,44)?{0=>Ktx2Supercompression::None,3=>Ktx2Supercompression::Zlib,_=>return Err(KtxError::Unsupported("KTX2 supercompression/transcoding"))};
         let format=KtxFormat::from_vk(vk_format)?;let info=format.info()?;
         if size!=1{return Err(KtxError::Unsupported("KTX2 scalar type size"));}
         if width==0||width>MAX_DIMENSION||height>MAX_DIMENSION||depth>MAX_LAYERS||layers>MAX_LAYERS{return Err(KtxError::TooLarge);}
@@ -361,29 +363,34 @@ impl KTX2Loader{
             if kv_offset!=dfd_end||kv_end>bytes.len(){return Err(KtxError::Invalid);}
             (ktx2_metadata(&bytes[kv_offset..kv_end])?,kv_end)
         };
-        // For explicit VkFormat no-supercompression KTX2, the data is tightly
-        // packed by layer/face/slice and mip payloads run smallest to largest.
-        let gcd4=if info.bytes%4==0{4}else if info.bytes%2==0{2}else{1};let alignment=info.bytes/gcd4*4;
+        // KTX2 texels are tightly packed by layer/face/slice. The file
+        // carries the smallest mip first; outer Zlib streams align to one byte.
+        let gcd4=if info.bytes%4==0{4}else if info.bytes%2==0{2}else{1};let alignment=if supercompression==Ktx2Supercompression::None{info.bytes/gcd4*4}else{1};
         let mut records=Vec::with_capacity(count);let mut total=0usize;
         for i in 0..count{
             let at=80+i*24;let offset=bounded_usize(at_u64(bytes,at)?)?;let size=bounded_usize(at_u64(bytes,at+8)?)?;
             let unpacked=bounded_usize(at_u64(bytes,at+16)?)?;
             let w=(width>>i).max(1);let h=(height>>i).max(1);let z=kind.depth_at(i);
-            if size!=unpacked||size!=level_size(info,w,h,z,false)?||offset%alignment!=0||offset<data_start{return Err(KtxError::Invalid);}
+            if size==0||unpacked!=level_size(info,w,h,z,false)?||supercompression==Ktx2Supercompression::None&&size!=unpacked||offset%alignment!=0||offset<data_start{return Err(KtxError::Invalid);}
             let end=offset.checked_add(size).filter(|&v|v<=bytes.len()).ok_or(KtxError::Truncated)?;
-            total=total.checked_add(size).filter(|&v|v<=MAX_BYTES).ok_or(KtxError::TooLarge)?;
-            records.push((offset,end,w,h,z));
+            total=total.checked_add(unpacked).filter(|&v|v<=MAX_BYTES).ok_or(KtxError::TooLarge)?;
+            records.push((offset,end,w,h,z,unpacked));
         }
         let mut end=data_start;
-        for &(start,next,_,_,_) in records.iter().rev(){
+        for &(start,next,_,_,_,_) in records.iter().rev(){
             let padding=(alignment-end%alignment)%alignment;
             if end.checked_add(padding)!=Some(start)||bytes.get(end..start).ok_or(KtxError::Truncated)?.iter().any(|&b|b!=0){return Err(KtxError::Invalid);}
             end=next;
         }
         if end!=bytes.len(){return Err(KtxError::Invalid);}
-        let levels=records.into_iter().map(|(start,end,width,height,depth)|KtxLevel{width,height,depth,data:bytes[start..end].to_vec()}).collect();
+        let mut levels=Vec::with_capacity(count);for (start,end,width,height,depth,unpacked) in records{
+            let data=if supercompression==Ktx2Supercompression::Zlib{
+                crate::png_decode::inflate(&bytes[start..end],unpacked).map_err(|e|if e==TextureError::TooLarge{KtxError::TooLarge}else{KtxError::Texture(e)})?
+            }else{bytes[start..end].to_vec()};
+            levels.push(KtxLevel{width,height,depth,data});
+        }
         let texture=KtxData{width,height,kind,format,levels,metadata,generate_mipmaps:mips==0};texture.validate()?;
-        Ok(Ktx2Data{vk_format,dfd:dfd.to_vec(),texture})
+        Ok(Ktx2Data{vk_format,dfd:dfd.to_vec(),texture,supercompression})
     }
 }
 impl crate::Loader for KTX2Loader{
