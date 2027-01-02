@@ -112,7 +112,7 @@ impl<'a> Source<'a>{
         }
         topology(&triangles,&vertices)?;
         let index=TriangleIndex::new(&triangles,work)?;
-        validate_pairs(&triangles,&index,&vertices,t,work)?;
+        validate_pairs(&triangles,&index,&vertices,t,work,None)?;
         let mut bounds=triangles[0].bounds;
         for tri in &triangles[1..]{bounds.include(tri.bounds);}
         let result=Self{mesh,triangles,index,originals,material,bounds};
@@ -659,19 +659,30 @@ pub fn boolean_closed_mesh(
         colors:!left.colors.is_empty()||!right.colors.is_empty()||options.cut_color.is_some()};
     let (mapped,quantized_edge_collapses,rounding_near_edge_collapses)=quantized_faces(&fragments_out,&nodes,[&lhs,&rhs],&mut work)?;
     let discarded_conflicting_slivers=fragments_out.iter().filter(|f|f.must_contract).count();
+    let mut unchanged=Vec::with_capacity(fragments_out.len());
     for (frag,ids) in fragments_out.iter().zip(mapped){
         let Some(ids)=ids else{continue;};
         if frag.must_contract{return Err(E::Precision);}
-        let source=if frag.source==0{&lhs}else{&rhs};
+        let (source,local,operand)=if frag.source==0{(&lhs,&ap[frag.face],MeshBooleanOperand::Left)}
+            else{(&rhs,&bp[frag.face],MeshBooleanOperand::Right)};
         work.take(3)?;
         output.add(ids,frag.ids,&nodes,source,frag,options)?;
+        // With no constraints, fragments emits just the original node triple
+        // in source face order. init_source maps distinct same-operand vertex
+        // keys injectively. Require no reversal or remap and bit-identical
+        // final local coordinates, so shared simplices and predicates agree.
+        let intact=local.points.is_empty()&&!frag.flipped&&ids==frag.ids&&output.tris.last().is_some_and(|tri|{
+            let original=&source.triangles[frag.face];
+            (0..3).all(|k|tri.p[k].map(f64::to_bits)==original.p[k].map(f64::to_bits))
+        });
+        unchanged.push(intact.then_some(operand));
     }
     output.mesh.validate()?;
     if !output.mesh.topology_report()?.is_closed(){return Err(E::NonManifold);}
     let geometry_positions=nodes.stored.iter().copied().map(|v|sub(p(v),origin)).collect::<Vec<_>>();
     topology(&output.tris,&geometry_positions)?;
     let output_index=TriangleIndex::new(&output.tris,&mut work)?;
-    validate_pairs(&output.tris,&output_index,&geometry_positions,t,&mut work)?;
+    validate_pairs(&output.tris,&output_index,&geometry_positions,t,&mut work,Some(&unchanged))?;
     let unique=output.tris.iter().flat_map(|t|t.ids).collect::<BTreeSet<_>>().len();
     let stats=MeshBooleanStats{intersecting_pairs:pairs,surface_fragments:count,geometric_vertices:unique,
         output_triangles:output.tris.len(),work:work.used(),quantized_edge_collapses,rounding_near_edge_collapses,discarded_conflicting_slivers};
