@@ -62,6 +62,8 @@ mod stl_color;
 mod math_extended;
 mod math_ops;
 mod math_foundations;
+mod procedural_paths;
+pub use procedural_paths::GeometryUtils;
 mod math_adapters;
 mod vector_ops;
 mod objects;
