@@ -61,3 +61,21 @@
 本阶段新增 SceneArena 稳定 ID 子树遍历、克隆与世界转换（1814f8c）；分离 RGB/alpha 混合与 JSON（14f6d2e）；ArrayCamera viewport/culling plan（175319c）；LightShadow atlas 投影及状态（fe356d4）；本台账提交同时增加 BatchedMesh::prepare_draws_by 对应 setCustomSort（每个 draw plan 传 typed comparator，保留深度与稳定排序）。除之前用户授权的 Extrude 专项，不主动云端编译/测试；本地运行验证待完成。
 
 后续修改必须增加相应具体符号行或更新其状态；不以类名存在、导出数量或文件数量替代功能验证。
+
+## Core 首轮交付边界（2027-01-03）
+
+已核 `a685da32bb950586667cd2ead0ef94806278903c` 的对应台账：1071 条直接方法/属性记录中，301 已实现、676 部分、3 缺失、11 本地专项、80 后续门控，未审为 0（仅此直接符号范围，**不是兼容率**）。仍应按文件与行为逐项验证。crate-local `API.json` 同一检查点有 724 个实际 Rust 根导出，源路径/符号索引不代表全部 API 或运行通过。
+
+本轮分批补齐的非渲染数据基础包括：Arena 手工世界矩阵覆盖（显式 map、子树继承、非持久更新标志）、InterleavedAssetRecord（实际共享 owner、UUID/独立 view 名称、可读写/显式 packed extraction）、R188NumericConstant（普通材质、纹理、usage、tone mapping 等已支持 typed 数值双向转换，深度和 stencil ID 域分别处理）。
+
+剩余普通 core 的接续重点：
+
+| 真实上游契约 / 差异 | 当前 Rust 入口 | 接续方向与限制 |
+|---|---|---|
+| `Object3D.matrixWorldNeedsUpdate`、`Object3D.static`、`Scene.matrixAutoUpdate` | `SceneArena` 按需快照、显式世界矩阵覆盖；Scene 为容器 | 3 个直接缺失；需要 live dirty/cache/静态场景一致性设计，不能只加不产生行为的同名布尔字段 |
+| `Object3D.userData` 任意 JSON 对象、authored Object UUID、原地 copy | native String map、生成静态记录 ID、stable NodeId、copy_payload_from | 保留 native 所有权和 ID 语义；同类型非递归 payload copy 已保留目标身份；递归 append 待本地，递归 metadata 必须与真实场景结构及 import/export 一起处理 |
+| InterleavedBuffer 的 `arrayBuffers` 静态 JSON 共享引用图、分离 name/uuid 的完整 roundtrip | `InterleavedAssetRecord` + existing shared views | 单 owner 的真共享存储已实现；跨记录的 JSON byte representation、buffer identity/alias 及所有标量类型精确还原仍需本地 |
+| Material、Light、Scene 的状态字段与生命周期 | typed material/light 数据、静态 JSON、CPU reference/preset/planning | GPU/renderer 的真实 program invalidation、shader execution、clip/stencil/shadow、资源 lifetime、精确视觉属本地或后续门控，不能按字段存在计为完成 |
+| Browser/host 专有行为、骨骼/动画、节点图/实时 renderer | native 数据或明确暂缺 | 非普通纯静态等价项；按既定阶段依赖和平台适配处理 |
+
+其余已分工：静态资产解析/导出由资产工作线继续；addon `noise`、`geometries`、`modifiers`、`math` 后续缺项由独立 Claude 分支负责，其台账独立；本地几何精度/渲染与专项验收不重复修改。已实现的基础不撤销。没有主动云端编译或新增测试证据（先前授权 Extrude 对照除外）。

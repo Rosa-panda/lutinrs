@@ -225,6 +225,32 @@ impl SceneArena{
         }
         ids.first().copied().ok_or(ArenaError::InvalidHandle)
     }
+    /// Copy ordinary same-native-type payload data into an existing handle.
+    /// This is the nonrecursive counterpart of Object3D.copy: target identity,
+    /// parent and authored child ordering are preserved. The source remains
+    /// unchanged; native owned data are cloned and Arc resources stay shared.
+    /// LOD and directly nested payload children are not supported by this arena.
+    /// Type, source and target validation precede any mutation.
+    #[doc(alias="copy")]
+    pub fn copy_payload_from(&mut self,target:NodeId,source:NodeId)->Result<(),ArenaError>{
+        let src=&self.record(source)?.node;
+        let dst=&self.record(target)?.node;
+        if !src.children().is_empty()||!dst.children().is_empty()||Self::is_lod(src)||Self::is_lod(dst){
+            return Err(ArenaError::Unsupported("arena copy requires ordinary hierarchy payload"));
+        }
+        use std::mem::discriminant;
+        let same_type=match (src,dst){
+            (Node::Light(a),Node::Light(b))=>discriminant(&a.kind)==discriminant(&b.kind),
+            (Node::Camera(a),Node::Camera(b))=>discriminant(a.as_ref())==discriminant(b.as_ref()),
+            (Node::Additional(a),Node::Additional(b))=>discriminant(a.as_ref())==discriminant(b.as_ref()),
+            _=>discriminant(src)==discriminant(dst),
+        };
+        if !same_type{return Err(ArenaError::Unsupported("arena copy requires matching native object types"));}
+        if target==source{return Ok(());}
+        let payload=src.clone();
+        self.record_mut(target)?.node=payload;
+        Ok(())
+    }
     fn detach_edge(&mut self,id:NodeId,parent:Option<NodeId>)->Result<(),ArenaError>{
         let children=if let Some(p)=parent{&mut self.record_mut(p)?.children}else{&mut self.roots};
         let i=children.iter().position(|&x|x==id).ok_or(ArenaError::InvalidHandle)?;children.remove(i);Ok(())

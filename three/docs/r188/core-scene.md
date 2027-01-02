@@ -305,7 +305,7 @@
 | `Object3D.updateWorldMatrix` | `arena.rs` / `SceneArena::snapshot_world_transforms` | 部分 | 按需快照；无原版 changed flag cache |
 | `Object3D.toJSON` | `three_json.rs` / `static Scene writer` | 部分 | 静态 scene JSON 子集 |
 | `Object3D.clone` | `arena.rs` / `SceneArena::clone_subtree` | 部分 | Rust owned scene / stable IDs; typed predicates or explicit parent ownership |
-| `Object3D.copy` | `arena.rs` / `SceneArena::clone_subtree` | 部分 | fresh ID 克隆；非覆盖现有对象 |
+| `Object3D.copy` | `arena.rs` / `SceneArena::copy_payload_from` | 部分 | same-native-type nonrecursive copy into stable target; parent/children retained, no recursive append or JS resource-pointer semantics |
 | `Object3D.dispose` | `arena.rs` / `SceneArena::remove_subtree` | 部分 | Rust 所有权销毁，不是 GPU dispose 事件 |
 | `Object3D.isObject3D` | `scene.rs` / `Object3D` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `Object3D.uuid` | `three_json.rs` / `scene writer generated record ID` | 部分 | native stable identity is NodeId/NodePath; no authored Object3D UUID |
