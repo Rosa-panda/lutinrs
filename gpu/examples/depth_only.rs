@@ -27,11 +27,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let request = DrawRequest { vertex_buffers: &vertex_buffers, index: None, range: DrawRange { first: 0, count: 3 },
         instances: DrawRange { first: 0, count: 1 }, base_vertex: 0, stencil_reference: None, blend_constant: None, bindings: &[], depth: None, second_color: None, additional_colors: &[], resolve: None, viewport: None, scissor: None };
     let cutout = std::env::args().any(|arg| arg == "--alpha-cutout");
-    let second_depth = if !cutout && std::env::args().any(|arg| arg == "--clear-batch") {
+    let custom=std::env::args().any(|arg|arg=="--custom-depth");
+    let second_depth = if !cutout && !custom && std::env::args().any(|arg| arg == "--clear-batch") {
         Some(device.create_texture(TextureDescriptor::new(extent, TextureFormat::Depth32Float, 1, 1,
             TextureUsage::RENDER_ATTACHMENT | TextureUsage::SAMPLED)?)?)
     } else { None };
-    if cutout {
+    if custom {
+        let mut graph=Graph::new()?;
+        let depth_value=graph.constant::<Float>(&[0.8])?;
+        let fragment=graph.depth_output(depth_value,None)?;
+        let pipeline=device.create_depth_output_graph_pipeline(depth_descriptor,&fragment)?;
+        device.draw_depth_graph(&pipeline,DepthTarget {texture:&depth,mip:0,clear:1.0,stencil_clear:0},request,&[])?;
+    } else if cutout {
         let mut graph = Graph::new()?;
         let mask = graph.texture2d(0)?;
         let sampler = graph.sampler(1)?;
@@ -100,7 +107,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     device.draw_graph(&pipeline, &target, 0, DrawRequest { bindings: &bindings, ..request }, [0.0,0.0,0.0,1.0])?;
     let mut pixels = [0;256];
     device.read_texture(&target,0,&mut pixels)?;
-    assert_eq!(pixels.as_chunks::<4>().0.iter().filter(|p| **p == [0,255,0,255]).count(), if cutout { 0 } else { 18 });
+    assert_eq!(pixels.as_chunks::<4>().0.iter().filter(|p| **p == [0,255,0,255]).count(), if cutout||custom { 0 } else { 18 });
     if let Some(second) = &second_depth {
         let other_view = device.create_texture_view(second, TextureViewDescriptor { base_mip: 0, mip_count: 1, aspect: TextureAspect::Depth })?;
         let other = [GraphBinding { binding: 0, resource: GraphBindingResource::Texture(&other_view) }, GraphBinding { binding: 1, resource: GraphBindingResource::Sampler(&sampler) }];

@@ -1542,6 +1542,16 @@ impl NativeDevice {
             topology: descriptor.topology, front_face: descriptor.front_face, cull: descriptor.cull }, true, crate::api::PolygonMode::Fill, false)
     }
 
+    /// Native depth-only pass with typed custom normalized fragment depth and
+    /// optional fragment coverage. There are no color attachments or output.
+    pub fn create_depth_output_graph_pipeline(&self,descriptor:crate::render_plan::GraphDepthDescriptor<'_>,fragment:&crate::shader::FragmentShader) -> Result<NativeRenderPipeline,GpuError> {
+        if fragment.color_outputs()!=0 || !fragment.writes_depth() {return Err(GpuError::InvalidDescriptor("custom depth pipeline requires depth_output fragment graph"));}
+        self.create_graph_pipeline_inner(GraphRenderDescriptor {vertex:descriptor.vertex,fragment,vertex_buffers:descriptor.vertex_buffers,
+            color:crate::api::ColorTargetState {format:crate::TextureFormat::Rgba8Unorm,blend:None,write_mask:0},
+            second_color:None,additional_colors:&[],blend_constant:[0.0;4],alpha_to_coverage:false,depth:Some(descriptor.depth),depth_bias:descriptor.depth_bias,stencil:descriptor.stencil,samples:1,preserve_color:false,preserve_depth:descriptor.preserve_depth,
+            topology:descriptor.topology,front_face:descriptor.front_face,cull:descriptor.cull},true,crate::api::PolygonMode::Fill,false)
+    }
+
     /// Fixed maximum-index primitive restart for ordinary line/triangle strips.
     pub fn create_graph_strip_restart_pipeline(&self, descriptor: GraphRenderDescriptor<'_>) -> Result<NativeRenderPipeline, GpuError> {
         self.create_graph_pipeline_inner(descriptor, false, crate::api::PolygonMode::Fill, true)

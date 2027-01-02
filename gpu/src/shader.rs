@@ -1343,6 +1343,17 @@ impl Graph {
         Ok(FragmentShader {color_outputs:colors.len() as u8,point_coords:self.uses_point_coord(),writes_depth:depth.is_some(),spirv:self.emit_spirv(stage),metal:self.emit_metal(stage),inputs:self.interface(),bindings:self.resource_interface()})
     }
 
+    /// Depth-only fragment output with optional scalar coverage cutout.
+    /// The depth value follows the same normalized and finite policy as color
+    /// attachment custom depth; no color variable is declared.
+    pub fn depth_output(&self,depth:Expr<Float>,cutout:Option<(Expr<Float>,Expr<Float>)>) -> Result<FragmentShader,GpuError> {
+        self.validate_fragment_inputs()?;
+        let depth=Some(self.get(depth)?);
+        let cutout=cutout.map(|(alpha,threshold)|Ok::<_,GpuError>((self.get(alpha)?,self.get(threshold)?))).transpose()?;
+        let stage=StageOutput::FragmentAdvanced {colors:&[],depth,cutout};
+        Ok(FragmentShader {color_outputs:0,point_coords:self.uses_point_coord(),writes_depth:true,spirv:self.emit_spirv(stage),metal:self.emit_metal(stage),inputs:self.interface(),bindings:self.resource_interface()})
+    }
+
     fn interface(&self) -> Vec<InterfaceVariable> {
         self.inputs.iter().enumerate().filter_map(|(location, index)| {
             index.map(|index| InterfaceVariable { location: location as u8, kind: self.nodes[index].kind, unsigned_input: matches!(self.nodes[index].op, Op::UintInput(_)), interpolation: self.input_interpolation[location] })
@@ -2336,16 +2347,17 @@ impl Graph {
             inst(&mut globals, 43, &[1, zero, 0]);
             inst(&mut globals, 43, &[1, one, 1.0f32.to_bits()]);
         }
+        if let Some(variable)=depth_variable {
+            interface.push(variable);
+            inst(&mut annotations,71,&[variable,11,22]); // BuiltIn FragDepth
+            inst(&mut globals,59,&[11,variable,3]);
+        }
         match output {
+            StageOutput::FragmentAdvanced {colors,..} if colors.is_empty()=>{}
             StageOutput::Fragment(_) | StageOutput::FragmentPair(..) | StageOutput::FragmentColors(..) | StageOutput::FragmentAdvanced{..} | StageOutput::FragmentCutout(..) | StageOutput::FragmentDepth(..) => {
                 interface.push(OUT);
                 inst(&mut annotations, 71, &[OUT, 30, 0]);
                 inst(&mut globals, 59, &[14, OUT, 3]);
-                if let Some(variable) = depth_variable {
-                    interface.push(variable);
-                    inst(&mut annotations, 71, &[variable, 11, 22]); // BuiltIn FragDepth
-                    inst(&mut globals, 59, &[11, variable, 3]);
-                }
                 if let Some(second) = pair_output {
                     interface.push(second);
                     inst(&mut annotations, 71, &[second, 30, 1]);
@@ -2812,8 +2824,8 @@ impl Graph {
                     inst(&mut words,252,&[]);
                     inst(&mut words,248,&[merge]);
                 }
-                inst(&mut words,62,&[OUT,id(colors[0])]);
-                for (&variable,&index) in extra_outputs.iter().zip(&colors[1..]) {inst(&mut words,62,&[variable,id(index)]);}
+                if let Some(&first)=colors.first(){inst(&mut words,62,&[OUT,id(first)]);}
+                for (&variable,&index) in extra_outputs.iter().zip(colors.iter().skip(1)) {inst(&mut words,62,&[variable,id(index)]);}
                 if depth.is_some(){inst(&mut words,62,&[depth_variable.expect("depth output declared"),sanitized_depth.expect("depth value computed")]);}
             }
             StageOutput::Vertex { position, .. } => {
