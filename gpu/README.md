@@ -337,3 +337,5 @@ The renderable 2D texture path also supports checked packed `upload_texture_regi
 Metal shaped image views now implement documented 3D mip-range and cube/cube-array face/mip subviews using exact slice ranges (six faces per cube). The portable view validation is still enforced, and unsupported 1D-array subview casts remain explicit.
 
 Metal's blit documentation explicitly supports one-dimensional regions of height/depth 1 and requires zero inter-image stride for 2D transfers. The single-mip 1D shaped upload/read/copy path is now admitted; non-3D transfers set native bytesPerImage to zero while still retaining their checked private staging allocation. Metal 1D mip chains remain pending.
+
+The single-mip 1D shaped texture can also be consumed by `texture1d` / `sample_line`, with a typed scalar fragment coordinate, explicit Vulkan Sampled1D capability and Metal texture1d. No 1D-array sampling or multi-mip Metal line texture is claimed. `spatial_graph` now includes this resource type.

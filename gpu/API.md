@@ -57,7 +57,7 @@ Import `lutinrs_gpu::shader::{Graph, Expr, Float, Float2, Float3, Float4}`. A gr
 - Input/constants: `input`, `constant`, `vec2`, `vec3`, `vec4`, `rgba`, `xyz`, `extract`, `swizzle`, `splat`.
 - Math: `add/sub/mul/div/scale/negate`, `dot`, `cross`, `length`, `normalize`, `reflect`, `refract`, `clamp/mix/pow`, `min/max/step/smoothstep`, `abs/sign/floor/ceil/fract/sin/cos/exp2/log2/sqrt/inverse_sqrt`.
 - Uniforms: `uniform/load_uniform`, `uniform_mat3/transform3`, `uniform_mat4/transform`. Scalar/vector uniform slot is 16 bytes; mat3 is 48 bytes and mat4 64 bytes, column-major padded columns.
-- Sampling: `texture2d/sampler/sample/sample_lod`; `depth_texture2d/comparison_sampler/sample_depth`; `texture3d/texture_cube/sample_spatial_lod`; `texture2d_array/sample_array_lod` (fixed checked layer).
+- Sampling: `texture1d/sample_line` (fragment-only, single mip); `texture2d/sampler/sample/sample_lod`; `depth_texture2d/comparison_sampler/sample_depth`; `texture3d/texture_cube/sample_spatial_lod`; `texture2d_array/sample_array_lod` (fixed checked layer).
 - Fragment derivatives: `derivative_x/derivative_y/fwidth` (fragment stage only).
 - Stage outputs: `varying`, `vertex`, `vertex_points`, `fragment`, `fragment_pair`, `fragment_cutout`, `compute_map`, `validate_link`.
 - Produced stage types expose `spirv()` and `metal()` plus input/binding metadata. The graph path validates resource types and compiled stage linkage before native use.
