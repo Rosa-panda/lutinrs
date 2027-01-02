@@ -33,7 +33,7 @@ impl Default for Camera {
 }
 impl Camera {
     pub fn new()->Self{Self::default()}
-    pub fn world_matrix(&self)->Matrix4{if self.matrix_auto_update{Matrix4::from_trs(self.position,Quaternion::from_euler(self.rotation),self.scale)}else{self.matrix}}
+    pub fn world_matrix(&self)->Matrix4{if self.matrix_auto_update{self.object.composed_matrix()}else{self.matrix}}
     pub fn view_matrix(&self)->Result<Matrix4,MathError>{self.world_matrix().inverted()}
     pub fn get_world_direction(&self)->Vector3{self.world_matrix().transform_direction(Vector3::Z*(-1.0))}
     pub fn get_world_direction_with_parent(&self,parent:Matrix4)->Vector3{parent.multiplied(self.world_matrix()).transform_direction(Vector3::Z*(-1.0))}
@@ -41,7 +41,7 @@ impl Camera {
     pub fn look_at(&mut self,target:Vector3)->Result<&mut Self,MathError>{
         if !self.matrix_auto_update{return Err(MathError::UnsupportedFeature("camera look_at requires editable TRS"));}
         if !target.is_finite()||!self.position.is_finite()||!self.up.is_finite(){return Err(MathError::NonFinite);}
-        let back=(self.position-target).normalized();let right=self.up.cross(back).normalized();let up=back.cross(right);
+        let back=(self.object.effective_position()?-target).normalized();let right=self.up.cross(back).normalized();let up=back.cross(right);
         if back==Vector3::ZERO||right==Vector3::ZERO{return Err(MathError::InvalidParameter);}
         let q=Quaternion::from_rotation_matrix(Matrix3::from_array([right.x,right.y,right.z,up.x,up.y,up.z,back.x,back.y,back.z]))?;
         self.rotation=Euler::from_quaternion_order(q,EulerOrder::XYZ);
@@ -184,7 +184,7 @@ impl StereoCamera{
         let origin=world.transform_point(Vector3::ZERO)?;
         let half=self.eye_sep*0.5;let offset=half*base.near/base.focus;
         let mut a=base.clone();let mut c=base;
-        a.position=origin-right*half;c.position=origin+right*half;
+        a.pivot=None;c.pivot=None;a.position=origin-right*half;c.position=origin+right*half;
         if !a.matrix_auto_update{let p=a.position;let q=c.position;a.matrix.set_position(p);c.matrix.set_position(q);}
         let ap=Matrix4::perspective(l+offset,r+offset,t,b,a.near,a.far,a.clip_space,a.reversed_depth)?;
         let cp=Matrix4::perspective(l-offset,r-offset,t,b,c.near,c.far,c.clip_space,c.reversed_depth)?;
@@ -210,7 +210,7 @@ impl CubeCamera{
     pub fn update(&mut self)->Result<(),MathError>{
         let dirs=[Vector3::X,Vector3::X*(-1.0),Vector3::Y,Vector3::Y*(-1.0),Vector3::Z,Vector3::Z*(-1.0)];
         let ups=[Vector3::Y*(-1.0),Vector3::Y*(-1.0),Vector3::Z,Vector3::Z*(-1.0),Vector3::Y*(-1.0),Vector3::Y*(-1.0)];
-        for (i,c) in self.cameras.iter_mut().enumerate(){c.position=self.position;c.up=ups[i];c.look_at(self.position+dirs[i])?;}Ok(())
+        for (i,c) in self.cameras.iter_mut().enumerate(){c.pivot=None;c.position=self.position;c.up=ups[i];c.look_at(self.position+dirs[i])?;}Ok(())
     }
 }
 

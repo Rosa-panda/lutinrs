@@ -614,11 +614,40 @@ impl ObjectLoader{
         }
         fn object(j:&crate::json::Json)->Result<crate::Object3D,LoaderError>{
             for key in j.object()?.keys(){
-                if !matches!(key.as_str(),"uuid"|"type"|"name"|"matrix"|"matrixAutoUpdate"|"visible"|"layers"|"castShadow"|"receiveShadow"|"renderOrder"|"up"|"userData"|"children"|"geometry"|"material"|"background"|"environment"|"fog"|"morphTargetInfluences"|"morphTargetDictionary"|"fov"|"zoom"|"near"|"far"|"aspect"|"focus"|"filmGauge"|"filmOffset"|"view"|"left"|"right"|"top"|"bottom"|"color"|"intensity"|"groundColor"|"distance"|"decay"|"angle"|"penumbra"|"width"|"height"|"target"|"center"|"levels"|"autoUpdate"|"transition"|"shadow"){return Err(LoaderError::Unsupported{line:0});}
+                if !matches!(key.as_str(),"uuid"|"type"|"name"|"matrix"|"matrixAutoUpdate"|"position"|"rotation"|"quaternion"|"scale"|"pivot"|"visible"|"layers"|"castShadow"|"receiveShadow"|"renderOrder"|"up"|"userData"|"children"|"geometry"|"material"|"background"|"environment"|"fog"|"morphTargetInfluences"|"morphTargetDictionary"|"fov"|"zoom"|"near"|"far"|"aspect"|"focus"|"filmGauge"|"filmOffset"|"view"|"left"|"right"|"top"|"bottom"|"color"|"intensity"|"groundColor"|"distance"|"decay"|"angle"|"penumbra"|"width"|"height"|"target"|"center"|"levels"|"autoUpdate"|"transition"|"shadow"){return Err(LoaderError::Unsupported{line:0});}
             }
             let mut o=crate::Object3D::new();
             if let Some(n)=j.get("name"){o.name=n.string()?.to_owned();}
-            if let Some(matrix)=j.get("matrix"){o.matrix=crate::Matrix4::from_array(floats(matrix)?);o.matrix_auto_update=false;}
+            if let Some(pivot)=j.get("pivot"){let [x,y,z]=floats(pivot)?;o.set_pivot(Some(Vector3::new(x,y,z))).map_err(|_|LoaderError::Malformed{line:0})?;}
+            if let Some(matrix)=j.get("matrix"){
+                o.matrix=crate::Matrix4::from_array(floats(matrix)?);o.matrix_auto_update=false;
+                // Preserve a manual imported affine matrix unless auto mode
+                // is explicitly requested, or a source pivot needs its
+                // editable TRS recovered. Shear remains authoritative matrix.
+                let auto=j.get("matrixAutoUpdate").map(|v|v.boolean()).transpose()?.unwrap_or(o.pivot.is_some());
+                if auto{if let Ok((p,q,scale))=o.matrix.decompose(){
+                    if let Ok(position)=o.authored_position_from_matrix(o.matrix,p){
+                        o.position=position;o.rotation=crate::Euler::from_quaternion_order(q,crate::EulerOrder::XYZ);o.scale=scale;
+                        let reconstructed=o.composed_matrix();
+                        if reconstructed.elements.iter().zip(o.matrix.elements).all(|(&a,b)|a.is_finite()&&(a-b).abs()<=1e-6*a.abs().max(b.abs()).max(1.0)){o.matrix_auto_update=true;}
+                    }
+                }}
+            }else{
+                if let Some(p)=j.get("position"){let [x,y,z]=floats(p)?;o.position=Vector3::new(x,y,z);}
+                if let Some(scale)=j.get("scale"){let [x,y,z]=floats(scale)?;o.scale=Vector3::new(x,y,z);}
+                if let Some(q)=j.get("quaternion"){let [x,y,z,w]=floats(q)?;let q=crate::Quaternion{x,y,z,w};if !q.dot(q).is_finite(){return Err(LoaderError::Malformed{line:0});}o.set_rotation_from_quaternion(q).map_err(|_|LoaderError::Malformed{line:0})?;}
+                else if let Some(r)=j.get("rotation"){
+                    let r=r.array()?;if !(3..=4).contains(&r.len()){return Err(LoaderError::Malformed{line:0});}
+                    let [x,y,z]=[r[0].number()? as f32,r[1].number()? as f32,r[2].number()? as f32];
+                    let order=match r.get(3).map(|v|v.string()).transpose()?.unwrap_or("XYZ"){
+                        "XYZ"=>crate::EulerOrder::XYZ,"XZY"=>crate::EulerOrder::XZY,"YXZ"=>crate::EulerOrder::YXZ,
+                        "YZX"=>crate::EulerOrder::YZX,"ZXY"=>crate::EulerOrder::ZXY,"ZYX"=>crate::EulerOrder::ZYX,
+                        _=>return Err(LoaderError::Malformed{line:0}),
+                    };
+                    o.set_rotation_from_ordered_euler(crate::OrderedEuler::new(x,y,z,order)).map_err(|_|LoaderError::Malformed{line:0})?;
+                }
+                o.update_matrix();o.local_matrix().map_err(|_|LoaderError::Malformed{line:0})?;
+            }
             if let Some(visible)=j.get("visible"){o.visible=visible.boolean()?;}
             if let Some(layers)=j.get("layers"){o.layers.mask=u32::try_from(layers.uint()?).map_err(|_|LoaderError::Malformed{line:0})?;}
             if let Some(c)=j.get("castShadow"){o.cast_shadow=c.boolean()?;}

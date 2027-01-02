@@ -571,22 +571,24 @@ impl Writer {
         Ok(i)
     }
     fn store_node(&mut self,i:usize,obj:&Object3D,extra:&str)->Result<(),ExportError>{
-        if obj.name.len()>1024*1024||!obj.up.is_finite(){return Err(ExportError::InvalidTransform);}
+        if obj.name.len()>1024*1024||!obj.up.is_finite()||obj.pivot.is_some_and(|p|!p.is_finite()){return Err(ExportError::InvalidTransform);}
         let transform=if obj.matrix_auto_update {
             if !obj.position.is_finite()||!obj.rotation.is_finite()||!obj.scale.is_finite(){return Err(ExportError::InvalidTransform);}
             let rotation=Quaternion::from_euler(obj.rotation).to_array();
             if !rotation.into_iter().all(f32::is_finite){return Err(ExportError::InvalidTransform);}
-            format!("\"translation\":{},\"rotation\":{},\"scale\":{}",nums(&obj.position.to_array()),nums(&rotation),nums(&obj.scale.to_array()))
+            let translation=if obj.pivot.is_some(){obj.effective_position().map_err(|_|ExportError::InvalidTransform)?}else{obj.position};
+            format!("\"translation\":{},\"rotation\":{},\"scale\":{}",nums(&translation.to_array()),nums(&rotation),nums(&obj.scale.to_array()))
         }else{
             let e=obj.matrix.elements;
             if e.iter().any(|v|!v.is_finite())||e[3].abs()>1e-6||e[7].abs()>1e-6||e[11].abs()>1e-6||(e[15]-1.0).abs()>1e-6{return Err(ExportError::InvalidTransform);}
             format!("\"matrix\":{}",nums(&e))
         };
         let mut extra=extra.to_owned();
-        if !obj.visible||obj.layers.mask!=1||obj.cast_shadow||obj.receive_shadow||obj.render_order!=0||obj.up!=crate::Vector3::Y||!obj.user_data.is_empty(){
+        if !obj.visible||obj.layers.mask!=1||obj.cast_shadow||obj.receive_shadow||obj.render_order!=0||obj.up!=crate::Vector3::Y||!obj.user_data.is_empty()||obj.pivot.is_some(){
             if obj.user_data.len()>128||obj.user_data.iter().any(|(k,v)|k.len()>4096||v.len()>4096){return Err(ExportError::TooLarge);}
             let data=obj.user_data.iter().map(|(k,v)|format!("{}:{}",quote(k),quote(v))).collect::<Vec<_>>().join(",");
-            let meta=format!("\"lutinrsObject\":{{\"visible\":{},\"layers\":{},\"castShadow\":{},\"receiveShadow\":{},\"renderOrder\":{},\"up\":{},\"userData\":{{{data}}}}}", obj.visible,obj.layers.mask,obj.cast_shadow,obj.receive_shadow,obj.render_order,nums(&obj.up.to_array()));
+            let pivot=obj.pivot.map_or_else(String::new,|p|format!(",\"pivot\":{}",nums(&p.to_array())));
+            let meta=format!("\"lutinrsObject\":{{\"visible\":{},\"layers\":{},\"castShadow\":{},\"receiveShadow\":{},\"renderOrder\":{},\"up\":{}{pivot},\"userData\":{{{data}}}}}", obj.visible,obj.layers.mask,obj.cast_shadow,obj.receive_shadow,obj.render_order,nums(&obj.up.to_array()));
             if extra.contains(",\"extras\":{"){
                 extra=extra.replacen(",\"extras\":{",&format!(",\"extras\":{{{meta},"),1);
             }else{extra.push_str(&format!(",\"extras\":{{{meta}}}"));}
@@ -626,10 +628,11 @@ impl Writer {
         if light.kind==LightKind::RectArea&&(!light.area_size.is_finite()||light.area_size.x<=0.0||light.area_size.y<=0.0){return Err(ExportError::InvalidLight);}
         if light.kind==LightKind::Probe&&light.harmonics.is_none_or(|h|h.coefficients.iter().any(|v|!v.is_finite())){return Err(ExportError::InvalidLight);}
         let mut object = light.object.clone();
+        if object.pivot.is_some(){object.position=object.effective_position().map_err(|_|ExportError::InvalidLight)?;object.pivot=None;}
         // Our local target-based orientation is represented by the glTF
         // convention that a punctual directional source points along -Z.
         if matches!(light.kind, LightKind::Directional | LightKind::Spot) {
-            let d = (light.target - light.position).normalized();
+            let d = (light.target - object.position).normalized();
             if d == crate::Vector3::ZERO {
                 return Err(ExportError::InvalidLight);
             }
@@ -716,7 +719,7 @@ impl Writer {
             if m.get_color_at(i).map_err(|_|ExportError::InvalidMaterial)?!=Color::WHITE||!o.name.is_empty()||!o.visible||
                 o.render_order!=0||o.up!=crate::Vector3::Y||!o.user_data.is_empty()||o.cast_shadow&&!m.cast_shadow||o.receive_shadow&&!m.receive_shadow{return Ok(None);}
             let (p,q,scale)=if o.matrix_auto_update{
-                (o.position,Quaternion::from_euler(o.rotation),o.scale)
+                (if o.pivot.is_some(){o.effective_position().map_err(|_|ExportError::InvalidTransform)?}else{o.position},Quaternion::from_euler(o.rotation),o.scale)
             }else{
                 let matrix=o.local_matrix().map_err(|_|ExportError::InvalidTransform)?;
                 let Ok((p,q,s))=matrix.decompose()else{return Ok(None);};

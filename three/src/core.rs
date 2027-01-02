@@ -104,7 +104,7 @@ impl Scene{
         if e.iter().any(|v|!v.is_finite())||e[3].abs()>1e-5||e[7].abs()>1e-5||e[11].abs()>1e-5||(e[15]-1.0).abs()>1e-5{return Err(MathError::InvalidParameter);}
         e[3]=0.0;e[7]=0.0;e[11]=0.0;e[15]=1.0;
         let node=self.node_at_mut(path).ok_or(MathError::InvalidParameter)?.object_mut();
-        if let Ok((p,q,s))=local.decompose(){node.position=p;node.rotation=crate::Euler::from_quaternion_order(q,crate::EulerOrder::XYZ);node.scale=s;}
+        if let Ok((p,q,s))=local.decompose(){node.position=node.authored_position_from_matrix(local,p).unwrap_or(p);node.rotation=crate::Euler::from_quaternion_order(q,crate::EulerOrder::XYZ);node.scale=s;}
         node.matrix=local;node.matrix_auto_update=false;Ok(())
     }
     pub fn local_to_world(&self,path:&NodePath,p:Vector3)->Result<Vector3,MathError>{self.world_matrix_at(path)?.transform_point(p)}
@@ -146,7 +146,7 @@ impl Scene{
         if destination.0.starts_with(&parent.0)&&destination.0.get(parent.0.len()).is_some_and(|&i|i>index){destination.0[parent.0.len()]-=1;}
         let mut node=self.detach(source)?;
         let obj=node.object_mut();obj.matrix=local;obj.matrix_auto_update=false;
-        if let Ok((p,q,s))=local.decompose(){obj.position=p;obj.rotation=crate::Euler::from_quaternion_order(q,crate::EulerOrder::XYZ);obj.scale=s;}
+        if let Ok((p,q,s))=local.decompose(){obj.position=obj.authored_position_from_matrix(local,p).unwrap_or(p);obj.rotation=crate::Euler::from_quaternion_order(q,crate::EulerOrder::XYZ);obj.scale=s;}
         self.insert_child(&destination,node)
     }
 }

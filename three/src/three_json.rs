@@ -31,8 +31,10 @@ fn object_json(id:&str,kind:&str,o:&Object3D,extra:&str,children:&[String])->Res
     let matrix=o.local_matrix().map_err(|_|ThreeJsonError::Invalid)?.elements;
     if matrix[3]!=0.0||matrix[7]!=0.0||matrix[11]!=0.0||matrix[15]!=1.0{return Err(ThreeJsonError::Invalid);}
     let data=o.user_data.iter().map(|(k,v)|format!("{}:{}",quote(k),quote(v))).collect::<Vec<_>>().join(",");
+    let pivot=if let Some(p)=o.pivot{format!(",\"pivot\":{}",nums(&p.to_array())?)}else{String::new()};
+    let auto=o.pivot.is_some()&&o.matrix_auto_update;
     let descendants=if children.is_empty(){String::new()}else{format!(",\"children\":[{}]",children.join(","))};
-    Ok(format!("{{\"uuid\":{},\"type\":{},\"name\":{},\"matrix\":{},\"matrixAutoUpdate\":false,\"up\":{},\"visible\":{},\"layers\":{},\"castShadow\":{},\"receiveShadow\":{},\"renderOrder\":{},\"userData\":{{{data}}}{extra}{descendants}}}",
+    Ok(format!("{{\"uuid\":{},\"type\":{},\"name\":{},\"matrix\":{},\"matrixAutoUpdate\":{auto}{pivot},\"up\":{},\"visible\":{},\"layers\":{},\"castShadow\":{},\"receiveShadow\":{},\"renderOrder\":{},\"userData\":{{{data}}}{extra}{descendants}}}",
         quote(id),quote(kind),quote(&o.name),nums(&matrix)?,nums(&o.up.to_array())?,o.visible,o.layers.mask,o.cast_shadow,o.receive_shadow,o.render_order))
 }
 #[derive(Default)]

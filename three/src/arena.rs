@@ -132,7 +132,7 @@ impl SceneArena{
         let record=self.record_mut(id)?;record.parent=parent;
         if let Some(m)=transform{
             let o=record.node.object_mut();o.matrix=m;o.matrix_auto_update=false;
-            if let Ok((p,q,s))=m.decompose(){o.position=p;o.rotation=crate::Euler::from_quaternion_order(q,crate::EulerOrder::XYZ);o.scale=s;}
+            if let Ok((p,q,s))=m.decompose(){o.position=o.authored_position_from_matrix(m,p).unwrap_or(p);o.rotation=crate::Euler::from_quaternion_order(q,crate::EulerOrder::XYZ);o.scale=s;}
         }Ok(())
     }
     /// Remove a subtree and invalidate all its generational handles. Reusable

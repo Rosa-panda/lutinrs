@@ -8,6 +8,7 @@ pub struct Object3D {
     pub position: Vector3,
     pub rotation: Euler,
     pub scale: Vector3,
+    pub pivot: Option<Vector3>,
     pub visible: bool,
     pub layers: Layers,
     pub cast_shadow: bool,
@@ -25,6 +26,7 @@ impl Default for Object3D {
             position: Vector3::ZERO,
             rotation: Euler::default(),
             scale: Vector3::ONE,
+            pivot: None,
             visible: true,
             layers: Layers::default(),
             cast_shadow: false,
@@ -41,17 +43,41 @@ impl Object3D {
     pub fn new() -> Self {
         Self::default()
     }
+    /// Set an optional local-space pivot for TRS rotations/scales. Manual
+    /// matrix mode retains the authoritative matrix independently of pivot.
+    pub fn set_pivot(&mut self,pivot:Option<Vector3>)->Result<&mut Self,MathError>{
+        if pivot.is_some_and(|p|!p.is_finite()){return Err(MathError::NonFinite);}
+        self.pivot=pivot;Ok(self)
+    }
+    pub(crate) fn composed_matrix(&self)->Matrix4{
+        let mut matrix=Matrix4::from_trs(self.position,Quaternion::from_euler(self.rotation),self.scale);
+        if let Some(p)=self.pivot{
+            let e=&mut matrix.elements;
+            let dx=p.x-e[0]*p.x-e[4]*p.y-e[8]*p.z;
+            let dy=p.y-e[1]*p.x-e[5]*p.y-e[9]*p.z;
+            let dz=p.z-e[2]*p.x-e[6]*p.y-e[10]*p.z;
+            e[12]+=dx;e[13]+=dy;e[14]+=dz;
+        }
+        matrix
+    }
+    pub(crate) fn authored_position_from_matrix(&self,matrix:Matrix4,translation:Vector3)->Result<Vector3,MathError>{
+        let p=if let Some(pivot)=self.pivot{matrix.transform_point(pivot)?-pivot}else{translation};
+        if !p.is_finite(){return Err(MathError::NonFinite);}Ok(p)
+    }
+    /// Actual origin after an authored pivot has been applied.
+    pub fn effective_position(&self)->Result<Vector3,MathError>{self.local_matrix()?.transform_point(Vector3::ZERO)}
     #[doc(alias="updateMatrix")]
     pub fn update_matrix(&mut self) {
-        self.matrix=Matrix4::from_trs(self.position,Quaternion::from_euler(self.rotation),self.scale);
+        self.matrix=self.composed_matrix();
     }
     pub fn local_matrix(&self) -> Result<Matrix4,MathError> {
-        let matrix=if self.matrix_auto_update { Matrix4::from_trs(self.position,Quaternion::from_euler(self.rotation),self.scale) } else { self.matrix };
+        let matrix=if self.matrix_auto_update { self.composed_matrix() } else { self.matrix };
         if matrix.elements.iter().all(|v|v.is_finite()) { Ok(matrix) } else { Err(MathError::NonFinite) }
     }
     pub fn apply_matrix4(&mut self,matrix:Matrix4)->Result<(),MathError> {
         let result=matrix.multiplied(self.local_matrix()?);
         let (p,q,s)=result.decompose()?;
+        let p=self.authored_position_from_matrix(result,p)?;
         self.position=p;self.rotation=Euler::from_quaternion_order(q,crate::EulerOrder::XYZ);self.scale=s;self.matrix=result;Ok(())
     }
 }
@@ -104,7 +130,7 @@ impl Object3D{
     pub fn translate_z(&mut self,d:f32)->Result<&mut Self,MathError>{self.translate_on_axis(Vector3::Z,d)}
     /// Ordinary object +Z look direction in the parent's frame.
     pub fn look_at(&mut self,target:Vector3)->Result<&mut Self,MathError>{
-        let z=(target-self.position).normalized();let x=self.up.cross(z).normalized();let y=z.cross(x);
+        let z=(target-self.effective_position()?).normalized();let x=self.up.cross(z).normalized();let y=z.cross(x);
         if z==Vector3::ZERO||x==Vector3::ZERO{return Err(MathError::InvalidParameter);}
         let q=Quaternion::from_rotation_matrix(crate::Matrix3::from_array([x.x,x.y,x.z,y.x,y.y,y.z,z.x,z.y,z.z]))?;
         self.set_rotation_from_quaternion(q)

@@ -366,7 +366,7 @@ impl SpotLightShadow{
         self.shadow.validate()?;light.validate_spot_projection()?;
         let aspect=match light.spot_projection{SpotProjection::Cone=>light.spot_aspect.unwrap_or(self.shadow.map_size[0]as f32/self.shadow.map_size[1]as f32),_=>light.projection_aspect()?};
         let mut c=crate::PerspectiveCamera::try_new((2.0*light.angle*light.spot_focus).to_degrees(),aspect,near,far)?;
-        c.position=light.position;c.look_at(light.target)?;self.shadow.camera=c.camera;Ok(())
+        c.position=light.effective_position()?;c.pivot=None;c.look_at(light.target)?;self.shadow.camera=c.camera;Ok(())
     }
 }
 #[derive(Clone,Debug,PartialEq)]pub struct PointLightShadow{pub cameras:[crate::PerspectiveCamera;6],pub parameters:ShadowParameters}

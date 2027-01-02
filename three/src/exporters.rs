@@ -42,7 +42,7 @@ impl GLTFExporter{
         if !needs_copy{return if options.binary{Ok(GltfOutput::Binary(crate::export_glb_with_options(scene,container)?))}else{Ok(GltfOutput::Json(crate::export_gltf_json_with_options(scene,&options.buffer_uri,container)?))};}
         let mut copy=scene.clone();let mut count=0usize;
         fn normalize(o:&mut crate::Object3D,trs:bool)->Result<(),AssetExportError>{
-            if trs&&!o.matrix_auto_update{let(p,q,s)=o.matrix.decompose()?;o.position=p;o.rotation=crate::Euler::from_quaternion_order(q,crate::EulerOrder::XYZ);o.scale=s;o.matrix_auto_update=true;}Ok(())
+            if trs&&!o.matrix_auto_update{let(p,q,s)=o.matrix.decompose()?;o.position=o.authored_position_from_matrix(o.matrix,p)?;o.rotation=crate::Euler::from_quaternion_order(q,crate::EulerOrder::XYZ);o.scale=s;o.matrix_auto_update=true;}Ok(())
         }
         fn textures(m:&crate::MeshStandardMaterial,max:Option<u32>)->Result<(),AssetExportError>{
             let Some(max)=max else{return Ok(());};if max==0{return Err(AssetExportError::InvalidValue);}

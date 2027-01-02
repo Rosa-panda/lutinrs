@@ -143,13 +143,13 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 `lutinrs_three::ObjDocument` — [src/mesh_text_import.rs](src/mesh_text_import.rs#L238)  
 `lutinrs_three::BufferGeometryLoader` — [src/loaders.rs](src/loaders.rs#L375)  
 `lutinrs_three::Cache` — [src/loaders.rs](src/loaders.rs#L37)  
-`lutinrs_three::CompressedTextureLoader` — [src/loaders.rs](src/loaders.rs#L892)  
-`lutinrs_three::CubeTextureLoader` — [src/loaders.rs](src/loaders.rs#L874)  
-`lutinrs_three::DataTextureLoader` — [src/loaders.rs](src/loaders.rs#L868)  
+`lutinrs_three::CompressedTextureLoader` — [src/loaders.rs](src/loaders.rs#L921)  
+`lutinrs_three::CubeTextureLoader` — [src/loaders.rs](src/loaders.rs#L903)  
+`lutinrs_three::DataTextureLoader` — [src/loaders.rs](src/loaders.rs#L897)  
 `lutinrs_three::FileLoader` — [src/loaders.rs](src/loaders.rs#L154)  
 `lutinrs_three::GLTFLoader` — [src/loaders.rs](src/loaders.rs#L179)  
-`lutinrs_three::ImageBitmapLoader` — [src/loaders.rs](src/loaders.rs#L858)  
-`lutinrs_three::ImageLoader` — [src/loaders.rs](src/loaders.rs#L853)  
+`lutinrs_three::ImageBitmapLoader` — [src/loaders.rs](src/loaders.rs#L887)  
+`lutinrs_three::ImageLoader` — [src/loaders.rs](src/loaders.rs#L882)  
 `lutinrs_three::Loader` — [src/loaders.rs](src/loaders.rs#L129)  
 `lutinrs_three::LoaderError` — [src/loaders.rs](src/loaders.rs#L15)  
 `lutinrs_three::LoadingEvent` — [src/loaders.rs](src/loaders.rs#L79)  
@@ -160,10 +160,10 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 `lutinrs_three::MaterialLoader` — [src/loaders.rs](src/loaders.rs#L421)  
 `lutinrs_three::ObjectLoader` — [src/loaders.rs](src/loaders.rs#L551)  
 `lutinrs_three::OBJLoader` — [src/loaders.rs](src/loaders.rs#L232)  
-`lutinrs_three::PngImageLoader` — [src/loaders.rs](src/loaders.rs#L913)  
-`lutinrs_three::RawImageLayout` — [src/loaders.rs](src/loaders.rs#L843)  
+`lutinrs_three::PngImageLoader` — [src/loaders.rs](src/loaders.rs#L942)  
+`lutinrs_three::RawImageLayout` — [src/loaders.rs](src/loaders.rs#L872)  
 `lutinrs_three::STLLoader` — [src/loaders.rs](src/loaders.rs#L299)  
-`lutinrs_three::TextureLoader` — [src/loaders.rs](src/loaders.rs#L859)
+`lutinrs_three::TextureLoader` — [src/loaders.rs](src/loaders.rs#L888)
 
 ## local PLY assets
 
@@ -276,19 +276,19 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## owned scene hierarchy
 
-`lutinrs_three::AmbientOcclusion` — [src/scene.rs](src/scene.rs#L526)  
+`lutinrs_three::AmbientOcclusion` — [src/scene.rs](src/scene.rs#L552)  
 `lutinrs_three::ArenaError` — [src/arena.rs](src/arena.rs#L13)  
 `lutinrs_three::ArenaWorldSnapshot` — [src/arena.rs](src/arena.rs#L30)  
 `lutinrs_three::ArenaWorldTransform` — [src/arena.rs](src/arena.rs#L23)  
-`lutinrs_three::Group` — [src/scene.rs](src/scene.rs#L362)  
-`lutinrs_three::InstancedMesh` — [src/scene.rs](src/scene.rs#L237)  
-`lutinrs_three::Mesh` — [src/scene.rs](src/scene.rs#L188)  
-`lutinrs_three::MeshPhysicalMaterial` — [src/scene.rs](src/scene.rs#L118)  
-`lutinrs_three::MeshStandardMaterial` — [src/scene.rs](src/scene.rs#L134)  
-`lutinrs_three::Node` — [src/scene.rs](src/scene.rs#L391)  
+`lutinrs_three::Group` — [src/scene.rs](src/scene.rs#L388)  
+`lutinrs_three::InstancedMesh` — [src/scene.rs](src/scene.rs#L263)  
+`lutinrs_three::Mesh` — [src/scene.rs](src/scene.rs#L214)  
+`lutinrs_three::MeshPhysicalMaterial` — [src/scene.rs](src/scene.rs#L144)  
+`lutinrs_three::MeshStandardMaterial` — [src/scene.rs](src/scene.rs#L160)  
+`lutinrs_three::Node` — [src/scene.rs](src/scene.rs#L417)  
 `lutinrs_three::NodeId` — [src/arena.rs](src/arena.rs#L10)  
 `lutinrs_three::Object3D` — [src/scene.rs](src/scene.rs#L6)  
-`lutinrs_three::Scene` — [src/scene.rs](src/scene.rs#L493)  
+`lutinrs_three::Scene` — [src/scene.rs](src/scene.rs#L519)  
 `lutinrs_three::SceneArena` — [src/arena.rs](src/arena.rs#L44)
 
 ## planar geometry and extrusion
@@ -368,20 +368,20 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## static glTF export
 
-`lutinrs_three::export_gltf_json_with_gpu_instances` — [src/glb.rs](src/glb.rs#L987)  
-`lutinrs_three::export_glb_with_gpu_instances` — [src/glb.rs](src/glb.rs#L867)  
-`lutinrs_three::export_glb` — [src/glb.rs](src/glb.rs#L864)  
-`lutinrs_three::export_gltf_json` — [src/glb.rs](src/glb.rs#L986)  
+`lutinrs_three::export_gltf_json_with_gpu_instances` — [src/glb.rs](src/glb.rs#L990)  
+`lutinrs_three::export_glb_with_gpu_instances` — [src/glb.rs](src/glb.rs#L870)  
+`lutinrs_three::export_glb` — [src/glb.rs](src/glb.rs#L867)  
+`lutinrs_three::export_gltf_json` — [src/glb.rs](src/glb.rs#L989)  
 `lutinrs_three::ExportError` — [src/glb.rs](src/glb.rs#L12)  
-`lutinrs_three::GltfDocument` — [src/glb.rs](src/glb.rs#L985)
+`lutinrs_three::GltfDocument` — [src/glb.rs](src/glb.rs#L988)
 
 ## static glTF import
 
-`lutinrs_three::GltfImageInput` — [src/import.rs](src/import.rs#L398)  
-`lutinrs_three::import_glb` — [src/import.rs](src/import.rs#L1340)  
-`lutinrs_three::import_glb_with_images` — [src/import.rs](src/import.rs#L1343)  
-`lutinrs_three::import_gltf_json` — [src/import.rs](src/import.rs#L1393)  
-`lutinrs_three::import_gltf_json_with_resources` — [src/import.rs](src/import.rs#L1399)  
+`lutinrs_three::GltfImageInput` — [src/import.rs](src/import.rs#L402)  
+`lutinrs_three::import_glb` — [src/import.rs](src/import.rs#L1344)  
+`lutinrs_three::import_glb_with_images` — [src/import.rs](src/import.rs#L1347)  
+`lutinrs_three::import_gltf_json` — [src/import.rs](src/import.rs#L1397)  
+`lutinrs_three::import_gltf_json_with_resources` — [src/import.rs](src/import.rs#L1403)  
 `lutinrs_three::ImportError` — [src/import.rs](src/import.rs#L10)
 
 ## texture data/sampling
@@ -466,7 +466,7 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 
 ## native Three JSON assets
 
-`lutinrs_three::export_three_json` — [src/three_json.rs](src/three_json.rs#L243)  
+`lutinrs_three::export_three_json` — [src/three_json.rs](src/three_json.rs#L245)  
 `lutinrs_three::ThreeJsonError` — [src/three_json.rs](src/three_json.rs#L10)
 
 ## local image codecs
@@ -581,8 +581,8 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 
 - `lutinrs_three::GltfContainerOptions` — [src/glb.rs](src/glb.rs#L79)
 - `lutinrs_three::GltfTextureEncoding` — [src/glb.rs](src/glb.rs#L77)
-- `lutinrs_three::export_glb_with_options` — [src/glb.rs](src/glb.rs#L868)
-- `lutinrs_three::export_gltf_json_with_options` — [src/glb.rs](src/glb.rs#L988)
+- `lutinrs_three::export_glb_with_options` — [src/glb.rs](src/glb.rs#L871)
+- `lutinrs_three::export_gltf_json_with_options` — [src/glb.rs](src/glb.rs#L991)
 
 - `lutinrs_three::Ktx2Supercompression` — [src/ktx.rs](src/ktx.rs#L321)
 
@@ -726,16 +726,16 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 
 - `lutinrs_three::TTFLoader` — [src/font/ttf.rs](src/font/ttf.rs#L386)
 
-- `lutinrs_three::glb_material_variant_names` — [src/import.rs](src/import.rs#L1334)
-- `lutinrs_three::gltf_json_material_variant_names` — [src/import.rs](src/import.rs#L1337)
-- `lutinrs_three::import_glb_with_material_variant` — [src/import.rs](src/import.rs#L1349)
-- `lutinrs_three::import_glb_with_material_variant_and_images` — [src/import.rs](src/import.rs#L1352)
-- `lutinrs_three::import_gltf_json_with_material_variant` — [src/import.rs](src/import.rs#L1402)
+- `lutinrs_three::glb_material_variant_names` — [src/import.rs](src/import.rs#L1338)
+- `lutinrs_three::gltf_json_material_variant_names` — [src/import.rs](src/import.rs#L1341)
+- `lutinrs_three::import_glb_with_material_variant` — [src/import.rs](src/import.rs#L1353)
+- `lutinrs_three::import_glb_with_material_variant_and_images` — [src/import.rs](src/import.rs#L1356)
+- `lutinrs_three::import_gltf_json_with_material_variant` — [src/import.rs](src/import.rs#L1406)
 
-- `lutinrs_three::import_glb_with_r188_material_extensions` — [src/import.rs](src/import.rs#L1357)
-- `lutinrs_three::import_gltf_json_with_r188_material_extensions` — [src/import.rs](src/import.rs#L1405)
-- `lutinrs_three::export_glb_with_r188_material_extensions` — [src/glb.rs](src/glb.rs#L873)
-- `lutinrs_three::export_gltf_json_with_r188_material_extensions` — [src/glb.rs](src/glb.rs#L991)
+- `lutinrs_three::import_glb_with_r188_material_extensions` — [src/import.rs](src/import.rs#L1361)
+- `lutinrs_three::import_gltf_json_with_r188_material_extensions` — [src/import.rs](src/import.rs#L1409)
+- `lutinrs_three::export_glb_with_r188_material_extensions` — [src/glb.rs](src/glb.rs#L876)
+- `lutinrs_three::export_gltf_json_with_r188_material_extensions` — [src/glb.rs](src/glb.rs#L994)
 
 - `lutinrs_three::MeshoptMode` — [src/meshopt_decode.rs](src/meshopt_decode.rs#L8)
 - `lutinrs_three::MeshoptFilter` — [src/meshopt_decode.rs](src/meshopt_decode.rs#L10)

@@ -147,6 +147,10 @@ fn object(j: &Json) -> Result<Object3D, ImportError> {
         object.receive_shadow=meta.get("receiveShadow").map_or(Ok(false),Json::boolean)?;
         if let Some(order)=meta.get("renderOrder"){let n=order.number()?;if n.fract()!=0.0||n<i32::MIN as f64||n>i32::MAX as f64{return Err(ImportError::InvalidAttribute);}object.render_order=n as i32;}
         object.up=v3(vector(meta,"up",[0.0,1.0,0.0])?);
+        if meta.get("pivot").is_some(){let matrix=object.local_matrix().map_err(|_|ImportError::InvalidAttribute)?;
+            let pivot=v3(vector(meta,"pivot",[0.0;3])?);object.set_pivot(Some(pivot)).map_err(|_|ImportError::InvalidAttribute)?;
+            object.position=object.authored_position_from_matrix(matrix,object.position).map_err(|_|ImportError::InvalidAttribute)?;
+        }
         if let Some(data)=meta.get("userData"){
             if data.object()?.len()>128{return Err(ImportError::TooLarge);}
             for (key,value) in data.object()?{

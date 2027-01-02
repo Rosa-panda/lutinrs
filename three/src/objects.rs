@@ -559,7 +559,7 @@ impl MultiMesh{
         let mut primitives=Vec::new();let mut counter=(0,0);
         for child in &group.children{visit(child,start,&group.object,0,&mut primitives,&mut counter)?;}
         let mut out=Self::new(primitives)?;out.object=group.object.clone();
-        if bake_root{out.object.position=Vector3::ZERO;out.object.rotation=crate::Euler::default();out.object.scale=Vector3::ONE;out.object.matrix=Matrix4::new();out.object.matrix_auto_update=true;}
+        if bake_root{out.object.position=Vector3::ZERO;out.object.pivot=None;out.object.rotation=crate::Euler::default();out.object.scale=Vector3::ONE;out.object.matrix=Matrix4::new();out.object.matrix_auto_update=true;}
         Ok(out)
     }
 }
