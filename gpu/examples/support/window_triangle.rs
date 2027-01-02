@@ -2,7 +2,7 @@
 //! App owns window/layer lifecycle and calls draw after receiving positive pixel dimensions.
 use lutinrs_gpu::{BufferDescriptor, BufferUsage, Extent2d, TextureDescriptor, TextureFormat, TextureUsage,
     api::{ColorTargetState, CullMode, DrawRange, FrontFace, PrimitiveTopology, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode, SurfaceError},
-    native_device::{DrawRequest, VertexBufferBinding, NativeBuffer, NativeDevice, NativeRenderPipeline, NativeTexture, NativeWindowSurface},
+    native_device::{DrawRequest, VertexBufferBinding, NativeBuffer, NativeDevice, NativeIndirectDraws, IndirectDrawArguments, NativeRenderPipeline, NativeTexture, NativeWindowSurface},
     surface_session::{SurfaceSession, SurfaceStatus},
     render_plan::GraphRenderDescriptor, shader::{Float, Float3, Float4, Graph}};
 
@@ -13,6 +13,7 @@ pub struct TrianglePresenter {
     pipeline: Option<(TextureFormat, NativeRenderPipeline)>,
     target: Option<NativeTexture>,
     last_client: Option<Extent2d>,
+    indirect: Option<NativeIndirectDraws>,
 }
 impl TrianglePresenter {
     pub fn new(device: NativeDevice, session: SurfaceSession<NativeWindowSurface>) -> Result<Self, SurfaceError> {
@@ -21,7 +22,12 @@ impl TrianglePresenter {
         let descriptor = BufferDescriptor::new(bytes.len() as u64, BufferUsage::VERTEX | BufferUsage::COPY_DESTINATION).map_err(SurfaceError::Device)?;
         let vertices = device.create_buffer(descriptor).map_err(SurfaceError::Device)?;
         device.write_buffer(&vertices, 0, &bytes).map_err(SurfaceError::Device)?;
-        Ok(Self { device, session, vertices, pipeline: None, target: None, last_client: None })
+        Ok(Self { device, session, vertices, pipeline: None, target: None, last_client: None, indirect: None })
+    }
+    pub fn enable_indirect(&mut self) -> Result<(), SurfaceError> {
+        let packet = IndirectDrawArguments { range: DrawRange { first: 0, count: 3 }, instances: DrawRange { first: 0, count: 1 }, base_vertex: 0 };
+        self.indirect = Some(self.device.create_indirect_draws(&[packet, packet], false).map_err(SurfaceError::Device)?);
+        Ok(())
     }
     pub fn suspend(&mut self) { self.session.suspend(); self.last_client = None; self.target = None; }
     fn make_pipeline(&self, format: TextureFormat) -> Result<NativeRenderPipeline, lutinrs_gpu::GpuError> {
@@ -61,14 +67,16 @@ impl TrianglePresenter {
         let view = frame.view().ok_or(SurfaceError::Outdated)?;
         if view.supports_direct_render() {
             self.target = None;
-            self.device.draw_window_graph(pipeline, view, draw, clear)?;
+            if let Some(indirect) = &self.indirect { self.device.draw_window_graph_indirect(pipeline, view, draw, indirect, clear)?; }
+            else { self.device.draw_window_graph(pipeline, view, draw, clear)?; }
         } else {
             if self.target.as_ref().is_none_or(|texture| texture.descriptor().extent() != configuration.extent || texture.descriptor().format() != configuration.format) {
                 let descriptor = TextureDescriptor::new(configuration.extent, configuration.format, 1, 1, TextureUsage::RENDER_ATTACHMENT | TextureUsage::COPY_SOURCE).map_err(SurfaceError::Device)?;
                 self.target = Some(self.device.create_texture(descriptor).map_err(SurfaceError::Device)?);
             }
             let target = self.target.as_ref().ok_or(SurfaceError::Unavailable)?;
-            self.device.draw_graph(pipeline, target, 0, draw, clear).map_err(SurfaceError::Device)?;
+            if let Some(indirect) = &self.indirect { self.device.draw_graph_indirect(pipeline, target, 0, draw, indirect, clear).map_err(SurfaceError::Device)?; }
+            else { self.device.draw_graph(pipeline, target, 0, draw, clear).map_err(SurfaceError::Device)?; }
             view.copy_from(target, 0)?;
         }
         frame.present()

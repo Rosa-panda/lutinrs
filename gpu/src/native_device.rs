@@ -1729,21 +1729,35 @@ impl NativeDevice {
         Ok(NativeIndirectDraws { buffer, commands: Rc::from(commands), indexed, stride })
     }
 
+    fn indirect_request<'a>(&self, request: DrawRequest<'a>, indirect: &NativeIndirectDraws) -> Result<(DrawRequest<'a>, Vec<DrawSpan<'a>>), GpuError> {
+        self.require_backend(indirect.buffer.backend)?;
+        if indirect.indexed != request.index.is_some() { return Err(GpuError::InvalidDescriptor("indirect draw requires matching indexed geometry")); }
+        let first = indirect.commands.first().ok_or(GpuError::InvalidDescriptor("empty indirect draw arguments"))?;
+        let request = DrawRequest { range: first.range, instances: first.instances, base_vertex: first.base_vertex, ..request };
+        let additional = indirect.commands[1..].iter().map(|command| DrawSpan { geometry: None, bindings: None,
+            range: command.range, instances: command.instances, base_vertex: command.base_vertex, stencil_reference: request.stencil_reference,
+            blend_constant: None, viewport: None, scissor: None }).collect();
+        Ok((request, additional))
+    }
+
     /// Execute native indirect arguments with one fixed geometry/material
     /// configuration. Every command is first validated against the actual
     /// vertex/index buffers by the same ordinary direct-draw rules.
     pub fn draw_graph_indirect(&self, pipeline: &NativeRenderPipeline, target: &NativeTexture, mip: u32,
         request: DrawRequest<'_>, indirect: &NativeIndirectDraws, clear: [f32;4]) -> Result<(), GpuError> {
-        self.require_backend(indirect.buffer.backend)?;
-        if pipeline.plan.is_depth_only() || indirect.indexed != request.index.is_some() {
-            return Err(GpuError::InvalidDescriptor("indirect draw requires color pipeline and matching indexed geometry"));
-        }
-        let first = indirect.commands.first().ok_or(GpuError::InvalidDescriptor("empty indirect draw arguments"))?;
-        let request = DrawRequest { range: first.range, instances: first.instances, base_vertex: first.base_vertex, ..request };
-        let additional: Vec<_> = indirect.commands[1..].iter().map(|command| DrawSpan { geometry: None, bindings: None,
-            range: command.range, instances: command.instances, base_vertex: command.base_vertex, stencil_reference: request.stencil_reference,
-            blend_constant: None, viewport: None, scissor: None }).collect();
+        if pipeline.plan.is_depth_only() { return Err(GpuError::InvalidDescriptor("use indirect depth entry for depth-only pipeline")); }
+        let (request, additional) = self.indirect_request(request, indirect)?;
         self.draw_graph_inner(pipeline, target, mip, request, &additional, clear, Some(indirect))
+    }
+
+    /// Render an ordinary owned depth-only graph pass through sealed indirect arguments.
+    pub fn draw_depth_graph_indirect(&self, pipeline: &NativeRenderPipeline, depth: DepthTarget<'_>,
+        request: DrawRequest<'_>, indirect: &NativeIndirectDraws) -> Result<(), GpuError> {
+        if !pipeline.plan.is_depth_only() || request.depth.is_some() || request.second_color.is_some() || !request.additional_colors.is_empty() || request.resolve.is_some() {
+            return Err(GpuError::InvalidDescriptor("indirect depth draw requires depth pipeline and no extra attachments"));
+        }
+        let (request, additional) = self.indirect_request(DrawRequest { depth: Some(depth), ..request }, indirect)?;
+        self.draw_graph_inner(pipeline, depth.texture, depth.mip, request, &additional, [depth.clear, 0.0, 0.0, 0.0], Some(indirect))
     }
 
     /// Encode one render pass and one native submission containing the first
@@ -2004,9 +2018,27 @@ pub type NativeWindowFrame = NativeMetalFrame;
 impl NativeDevice {
     /// Draw a full single-sample, single-color graph pass directly into the
     /// acquired owned window image. No offscreen texture or texture copy.
-    /// Use `supports_direct_render` on the frame for the explicit fallback.
     pub fn draw_window_graph(&self, pipeline: &NativeRenderPipeline, frame: &NativeWindowFrame,
         request: DrawRequest<'_>, clear: [f32;4]) -> Result<(), crate::api::SurfaceError> {
+        self.draw_window_graph_inner(pipeline, frame, request, &[], clear, None)
+    }
+
+    /// Multiple validated geometry/material spans in one direct window pass.
+    pub fn draw_window_graph_batch(&self, pipeline: &NativeRenderPipeline, frame: &NativeWindowFrame,
+        request: DrawRequest<'_>, additional: &[DrawSpan<'_>], clear: [f32;4]) -> Result<(), crate::api::SurfaceError> {
+        self.draw_window_graph_inner(pipeline, frame, request, additional, clear, None)
+    }
+
+    /// Execute sealed native indirect draw arguments directly on an acquired
+    /// window image where its rendering capability was admitted.
+    pub fn draw_window_graph_indirect(&self, pipeline: &NativeRenderPipeline, frame: &NativeWindowFrame,
+        request: DrawRequest<'_>, indirect: &NativeIndirectDraws, clear: [f32;4]) -> Result<(), crate::api::SurfaceError> {
+        let (request, spans) = self.indirect_request(request, indirect).map_err(crate::api::SurfaceError::Device)?;
+        self.draw_window_graph_inner(pipeline, frame, request, &spans, clear, Some(indirect))
+    }
+
+    fn draw_window_graph_inner(&self, pipeline: &NativeRenderPipeline, frame: &NativeWindowFrame,
+        request: DrawRequest<'_>, additional: &[DrawSpan<'_>], clear: [f32;4], indirect: Option<&NativeIndirectDraws>) -> Result<(), crate::api::SurfaceError> {
         use crate::api::SurfaceError;
         if pipeline.plan.is_depth_only() || pipeline.plan.preserve_color() || request.resolve.is_some()
             || request.second_color.is_some() || !request.additional_colors.is_empty() {
@@ -2018,7 +2050,7 @@ impl NativeDevice {
         let target = NativeTexture { backend: Backend::Vulkan, descriptor, vulkan: frame.inner.render_target()? };
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         let target = NativeTexture { backend: Backend::Metal, descriptor, metal: frame.inner.render_target()? };
-        let result = self.draw_graph(pipeline, &target, 0, request, clear).map_err(SurfaceError::Device);
+        let result = self.draw_graph_inner(pipeline, &target, 0, request, additional, clear, indirect).map_err(SurfaceError::Device);
         frame.inner.complete_render(result.is_ok());
         result
     }
