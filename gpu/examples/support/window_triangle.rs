@@ -2,7 +2,7 @@
 //! App owns window/layer lifecycle and calls draw after receiving positive pixel dimensions.
 use lutinrs_gpu::{BufferDescriptor, BufferUsage, Extent2d, TextureDescriptor, TextureFormat, TextureUsage,
     api::{ColorTargetState, CullMode, DrawRange, FrontFace, PrimitiveTopology, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode, SurfaceError},
-    native_device::{DrawRequest, VertexBufferBinding, NativeBuffer, NativeDevice, NativeIndirectDraws, IndirectDrawArguments, PipelineDraw, NativeRenderPipeline, NativeTexture, NativeWindowSurface},
+    native_device::{DrawRequest, VertexBufferBinding, NativeBuffer, NativeDevice, NativeIndirectDraws, IndirectDrawArguments, PipelineDraw, PipelineIndirectDraw, NativeRenderPipeline, NativeTexture, NativeWindowSurface},
     surface_session::{SurfaceSession, SurfaceStatus},
     render_plan::GraphRenderDescriptor, shader::{Float, Float3, Float4, Graph}};
 
@@ -75,7 +75,8 @@ impl TrianglePresenter {
         let view = frame.view().ok_or(SurfaceError::Outdated)?;
         if view.supports_direct_render() {
             self.target = None;
-            if let Some(secondary) = secondary { self.device.draw_window_graph_sequence(view, &[PipelineDraw { pipeline, request: draw }, PipelineDraw { pipeline: secondary, request: draw }], clear)?; }
+            if let (Some(secondary),Some(indirect))=(secondary,&self.indirect) { self.device.draw_window_graph_indirect_sequence(view,&[PipelineIndirectDraw { pipeline,request:draw,arguments:indirect },PipelineIndirectDraw { pipeline:secondary,request:draw,arguments:indirect }],clear)?; }
+            else if let Some(secondary) = secondary { self.device.draw_window_graph_sequence(view, &[PipelineDraw { pipeline, request: draw }, PipelineDraw { pipeline: secondary, request: draw }], clear)?; }
             else if let Some(indirect) = &self.indirect { self.device.draw_window_graph_indirect(pipeline, view, draw, indirect, clear)?; }
             else { self.device.draw_window_graph(pipeline, view, draw, clear)?; }
         } else {
@@ -84,7 +85,8 @@ impl TrianglePresenter {
                 self.target = Some(self.device.create_texture(descriptor).map_err(SurfaceError::Device)?);
             }
             let target = self.target.as_ref().ok_or(SurfaceError::Unavailable)?;
-            if let Some(secondary) = secondary { self.device.draw_graph_sequence(target, 0, &[PipelineDraw { pipeline, request: draw }, PipelineDraw { pipeline: secondary, request: draw }], clear).map_err(SurfaceError::Device)?; }
+            if let (Some(secondary),Some(indirect))=(secondary,&self.indirect) { self.device.draw_graph_indirect_sequence(target,0,&[PipelineIndirectDraw { pipeline,request:draw,arguments:indirect },PipelineIndirectDraw { pipeline:secondary,request:draw,arguments:indirect }],clear).map_err(SurfaceError::Device)?; }
+            else if let Some(secondary) = secondary { self.device.draw_graph_sequence(target, 0, &[PipelineDraw { pipeline, request: draw }, PipelineDraw { pipeline: secondary, request: draw }], clear).map_err(SurfaceError::Device)?; }
             else if let Some(indirect) = &self.indirect { self.device.draw_graph_indirect(pipeline, target, 0, draw, indirect, clear).map_err(SurfaceError::Device)?; }
             else { self.device.draw_graph(pipeline, target, 0, draw, clear).map_err(SurfaceError::Device)?; }
             view.copy_from(target, 0)?;

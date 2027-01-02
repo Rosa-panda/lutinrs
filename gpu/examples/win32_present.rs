@@ -10,7 +10,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut presenter = window_triangle::TrianglePresenter::new(device, session).map_err(|error| format!("{error:?}"))?;
     let indirect = std::env::args().any(|arg| arg == "--indirect");
     let sequence = std::env::args().any(|arg| arg == "--sequence");
-    if indirect && sequence { return Err("choose --indirect or --sequence".into()); }
     if indirect { presenter.enable_indirect().map_err(|error| format!("{error:?}"))?; }
     if sequence { presenter.enable_sequence(); }
     for i in 0..300 {

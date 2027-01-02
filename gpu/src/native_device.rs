@@ -1816,11 +1816,33 @@ impl NativeDevice {
     /// Native indirect material groups in one ordinary offscreen color pass.
     /// At most 64 groups and 4096 total immutable typed packets.
     pub fn draw_graph_indirect_sequence(&self,target:&NativeTexture,mip:u32,draws:&[PipelineIndirectDraw<'_>],clear:[f32;4]) -> Result<(),GpuError> {
+        self.draw_graph_indirect_sequence_inner(target,mip,draws,clear,None)
+    }
+
+    /// Sealed indirect material groups in one shared depth-only pass.
+    pub fn draw_depth_graph_indirect_sequence(&self,depth:DepthTarget<'_>,draws:&[PipelineIndirectDraw<'_>]) -> Result<(),GpuError> {
+        self.draw_graph_indirect_sequence_inner(depth.texture,depth.mip,draws,[depth.clear,0.0,0.0,0.0],Some(depth))
+    }
+
+    fn draw_graph_indirect_sequence_inner(&self,target:&NativeTexture,mip:u32,draws:&[PipelineIndirectDraw<'_>],clear:[f32;4],depth:Option<DepthTarget<'_>>) -> Result<(),GpuError> {
         if draws.is_empty() || draws.len()>64 || draws.iter().map(|draw| draw.arguments.commands.len()).sum::<usize>()>4096 { return Err(GpuError::InvalidDescriptor("indirect sequence group or packet limit")); }
         let mut direct = Vec::with_capacity(draws.len());
         let mut arguments = Vec::with_capacity(draws.len());
-        for draw in draws { let (request, spans)=self.indirect_request(draw.request,draw.arguments)?; direct.push(PipelineDraw { pipeline:draw.pipeline,request }); arguments.push((draw.arguments,spans)); }
-        self.draw_graph_sequence_inner(target,mip,&direct,clear,false,Some(&arguments))
+        for draw in draws {
+            if let Some(depth) = depth {
+                if !draw.pipeline.plan.is_depth_only() || draw.request.depth.is_some() || draw.request.resolve.is_some() || draw.request.second_color.is_some() || !draw.request.additional_colors.is_empty() {
+                    return Err(GpuError::InvalidDescriptor("indirect depth sequence requires depth-only pipelines without extra attachment requests"));
+                }
+                let (request,spans)=self.indirect_request(DrawRequest { depth:Some(depth),..draw.request },draw.arguments)?;
+                direct.push(PipelineDraw { pipeline:draw.pipeline,request });
+                arguments.push((draw.arguments,spans));
+            } else {
+                let (request,spans)=self.indirect_request(draw.request,draw.arguments)?;
+                direct.push(PipelineDraw { pipeline:draw.pipeline,request });
+                arguments.push((draw.arguments,spans));
+            }
+        }
+        self.draw_graph_sequence_inner(target,mip,&direct,clear,depth.is_some(),Some(&arguments))
     }
 
     fn draw_graph_sequence_inner<'a>(&self,target:&NativeTexture,mip:u32,draws:&[PipelineDraw<'a>],clear:[f32;4],depth_only:bool,indirects:Option<&[(&NativeIndirectDraws,Vec<DrawSpan<'a>>)]>) -> Result<(),GpuError> {
@@ -2265,6 +2287,25 @@ impl NativeDevice {
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         let target = NativeTexture { backend: Backend::Metal, descriptor, metal: frame.inner.render_target()? };
         let result = self.draw_graph_sequence(&target, 0, draws, clear).map_err(SurfaceError::Device);
+        frame.inner.complete_render(result.is_ok());
+        result
+    }
+
+    /// Render material groups with sealed ordinary indirect packets directly
+    /// into the acquired app window, if native direct drawing is supported.
+    #[cfg(any(target_os = "windows", target_os = "android", target_os = "macos", target_os = "ios"))]
+    pub fn draw_window_graph_indirect_sequence(&self,frame:&NativeWindowFrame,draws:&[PipelineIndirectDraw<'_>],clear:[f32;4]) -> Result<(),crate::api::SurfaceError> {
+        use crate::api::SurfaceError;
+        if draws.iter().any(|draw| draw.pipeline.plan.preserve_color() || draw.request.resolve.is_some() || draw.request.second_color.is_some() || !draw.request.additional_colors.is_empty()) {
+            return Err(SurfaceError::Device(GpuError::InvalidDescriptor("direct window indirect sequence requires single color clear")));
+        }
+        let config=frame.configuration();
+        let descriptor=TextureDescriptor::new(config.extent,config.format,1,1,TextureUsage::RENDER_ATTACHMENT).map_err(SurfaceError::Device)?;
+        #[cfg(any(target_os="windows",target_os="android"))]
+        let target=NativeTexture { backend:Backend::Vulkan,descriptor,vulkan:frame.inner.render_target()? };
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        let target=NativeTexture { backend:Backend::Metal,descriptor,metal:frame.inner.render_target()? };
+        let result=self.draw_graph_indirect_sequence(&target,0,draws,clear).map_err(SurfaceError::Device);
         frame.inner.complete_render(result.is_ok());
         result
     }

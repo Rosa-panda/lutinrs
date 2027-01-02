@@ -1,7 +1,7 @@
 //! Native depth-only pass then sample the resulting depth in a separate color pass.
 use lutinrs_gpu::{Backend, BufferDescriptor, BufferUsage, Extent2d, TextureDescriptor, TextureFormat, TextureUsage};
 use lutinrs_gpu::api::{ColorTargetState, CompareFunction, CullMode, DepthState, FilterMode, DrawRange, FrontFace, PrimitiveTopology, SamplerDescriptor, TextureAspect, TextureViewDescriptor, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode};
-use lutinrs_gpu::native_device::{DepthTarget, DrawRequest, GraphBinding, GraphBindingResource, NativeDevice, PipelineDraw, VertexBufferBinding};
+use lutinrs_gpu::native_device::{DepthTarget, DrawRequest, GraphBinding, GraphBindingResource, NativeDevice, PipelineDraw, PipelineIndirectDraw, IndirectDrawArguments, VertexBufferBinding};
 use lutinrs_gpu::render_plan::{GraphDepthDescriptor, GraphRenderDescriptor};
 use lutinrs_gpu::shader::{Float, Float2, Float3, Float4, Graph};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -55,7 +55,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         let depth_pipeline = device.create_depth_graph_pipeline(depth_descriptor)?;
         let target = DepthTarget { texture: &depth, mip: 0, clear: 1.0, stencil_clear: 0 };
-        if std::env::args().any(|arg| arg == "--sequence") {
+        if std::env::args().any(|arg| arg == "--indirect-sequence") {
+            let other=device.create_depth_graph_pipeline(depth_descriptor)?;
+            let packet=IndirectDrawArguments { range:request.range,instances:request.instances,base_vertex:request.base_vertex };
+            let arguments=device.create_indirect_draws(&[packet,packet],false)?;
+            device.draw_depth_graph_indirect_sequence(target,&[PipelineIndirectDraw { pipeline:&depth_pipeline,request,arguments:&arguments },PipelineIndirectDraw { pipeline:&other,request,arguments:&arguments }])?;
+        } else if std::env::args().any(|arg| arg == "--sequence") {
             let other = device.create_depth_graph_pipeline(depth_descriptor)?;
             device.draw_depth_graph_sequence(target,&[PipelineDraw { pipeline:&depth_pipeline,request },PipelineDraw { pipeline:&other,request }])?;
         } else { device.draw_depth_graph(&depth_pipeline, target, request, &[])?; }

@@ -99,3 +99,5 @@ Vulkan successful present returns after queue acceptance, not physical scanout. 
 `cargo run -p lutinrs-gpu --example win32_present -- --indirect` locally exercises two sealed non-indexed indirect packets on the direct drawable (or falls back to ordinary offscreen copy if color attachment usage is unavailable). `draw_window_graph_batch` also accepts ordinary per-span materials and geometry in one direct native pass.
 
 `cargo run -p lutinrs-gpu --example win32_present -- --sequence` locally exercises two compatible color graph pipelines in the same direct native window pass, with the explicit offscreen-copy fallback. Do not combine it with the separate `--indirect` example mode.
+
+`win32_present --indirect --sequence` combines two native material pipelines, each with the sealed typed packet list. The same consumer chooses direct rendering on the acquired drawable or explicitly renders offscreen then copies where required; actual platform validation remains local.
