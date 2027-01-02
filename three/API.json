@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 600,
+  "count": 604,
   "examples": [
     {
       "name": "model",
@@ -2713,7 +2713,7 @@
       "rust_path": "lutinrs_three::AdditionalObject",
       "category": "scene objects",
       "source_path": "src/objects.rs",
-      "source_line": 391,
+      "source_line": 480,
       "declared_as": "enum",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2723,7 +2723,47 @@
       "rust_path": "lutinrs_three::BatchedMesh",
       "category": "scene objects",
       "source_path": "src/objects.rs",
-      "source_line": 196,
+      "source_line": 208,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "BatchDraw",
+      "rust_path": "lutinrs_three::BatchDraw",
+      "category": "scene objects",
+      "source_path": "src/objects.rs",
+      "source_line": 200,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "BatchDrawList",
+      "rust_path": "lutinrs_three::BatchDrawList",
+      "category": "scene objects",
+      "source_path": "src/objects.rs",
+      "source_line": 206,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "BatchDrawOrder",
+      "rust_path": "lutinrs_three::BatchDrawOrder",
+      "category": "scene objects",
+      "source_path": "src/objects.rs",
+      "source_line": 198,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "BatchDrawRun",
+      "rust_path": "lutinrs_three::BatchDrawRun",
+      "category": "scene objects",
+      "source_path": "src/objects.rs",
+      "source_line": 204,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2743,7 +2783,7 @@
       "rust_path": "lutinrs_three::ClippingGroup",
       "category": "scene objects",
       "source_path": "src/objects.rs",
-      "source_line": 379,
+      "source_line": 468,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2823,7 +2863,7 @@
       "rust_path": "lutinrs_three::MeshPrimitive",
       "category": "scene objects",
       "source_path": "src/objects.rs",
-      "source_line": 401,
+      "source_line": 490,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2833,7 +2873,7 @@
       "rust_path": "lutinrs_three::MultiMesh",
       "category": "scene objects",
       "source_path": "src/objects.rs",
-      "source_line": 404,
+      "source_line": 493,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2883,7 +2923,7 @@
       "rust_path": "lutinrs_three::TypedMesh",
       "category": "scene objects",
       "source_path": "src/objects.rs",
-      "source_line": 478,
+      "source_line": 567,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -3653,7 +3693,7 @@
       "rust_path": "lutinrs_three::TypedInstancedMesh",
       "category": "scene objects",
       "source_path": "src/objects.rs",
-      "source_line": 575,
+      "source_line": 664,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"

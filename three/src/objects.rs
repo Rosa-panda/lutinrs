@@ -192,12 +192,51 @@ impl From<Lod> for Node{fn from(v:Lod)->Node{Node::Additional(Box::new(Additiona
 
 #[derive(Clone,Debug,PartialEq)]
 pub struct BatchInstance{pub geometry_id:usize,pub object:Object3D,pub color:Color}
+/// Native batch visibility/order policy. Material uses front-to-back for
+/// opaque materials, back-to-front for transparent ones.
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub enum BatchDrawOrder{Source,#[default] Material,FrontToBack,BackToFront}
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub struct BatchDraw{pub instance_id:usize,pub geometry_id:usize,pub world_matrix:Matrix4,pub color:Color,pub depth:Option<f32>,pub index_count:usize}
+/// A maximal consecutive run of identical geometry IDs in ordered draws.
+/// The start/count refer to the draw array, not a GPU byte range.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct BatchDrawRun{pub geometry_id:usize,pub start:usize,pub count:usize}
+#[derive(Clone,Debug,Default,PartialEq)]
+pub struct BatchDrawList{pub draws:Vec<BatchDraw>,pub runs:Vec<BatchDrawRun>}
 #[derive(Clone,Debug,PartialEq)]
 pub struct BatchedMesh{
     pub object:Object3D,pub material:MeshStandardMaterial,
     pub max_instances:usize,pub max_vertices:usize,pub max_indices:usize,
     pub geometries:Vec<Option<BufferGeometry>>,pub instances:Vec<Option<BatchInstance>>,
     geometry_reservations:Vec<Option<[usize;2]>>,
+}
+// Conservative affine interval transform, with outward rounding and an
+// additional ordinary f32 dot-product margin for near-frustum boundaries.
+// This is a culling bound only, not authoritative geometry.
+fn batch_world_bounds(b:crate::Box3,m:Matrix4)->Result<crate::Box3,ObjectError>{
+    let a=b.min.to_array();let z=b.max.to_array();let e=m.elements;
+    let mut lo=[0.0;3];let mut hi=[0.0;3];
+    for row in 0..3{
+        let offset=f64::from(e[12+row]);let(mut min,mut max,mut magnitude)=(offset,offset,offset.abs());
+        for col in 0..3{
+            let c=f64::from(e[col*4+row]);let x=c*f64::from(a[col]);let y=c*f64::from(z[col]);
+            min+=x.min(y);max+=x.max(y);magnitude+=x.abs().max(y.abs());
+        }
+        let margin=magnitude*f64::from(f32::EPSILON)*8.0;
+        let lower=(min-margin)as f32;let upper=(max+margin)as f32;
+        lo[row]=lower.next_down();hi[row]=upper.next_up();
+        if !lo[row].is_finite()||!hi[row].is_finite(){return Err(ObjectError::InvalidParameter);}
+    }
+    Ok(crate::Box3::new(Vector3::new(lo[0],lo[1],lo[2]),Vector3::new(hi[0],hi[1],hi[2])))
+}
+fn batch_frustum_intersects(f:&crate::Frustum,b:crate::Box3)->bool{
+    f.planes.iter().all(|p|{
+        let n=p.normal;let q=Vector3::new(if n.x>=0.0{b.max.x}else{b.min.x},if n.y>=0.0{b.max.y}else{b.min.y},if n.z>=0.0{b.max.z}else{b.min.z});
+        let terms=[f64::from(n.x)*f64::from(q.x),f64::from(n.y)*f64::from(q.y),f64::from(n.z)*f64::from(q.z),f64::from(p.constant)];
+        let d=terms.into_iter().sum::<f64>();let uncertainty=terms.into_iter().map(f64::abs).sum::<f64>()*f64::EPSILON*8.0;
+        d>=-uncertainty
+    })
 }
 impl BatchedMesh{
     pub fn new(max_instances:usize,max_vertices:usize,max_indices:usize,material:impl Into<MeshStandardMaterial>)->Result<Self,ObjectError>{
@@ -296,6 +335,56 @@ impl BatchedMesh{
            total[0]>self.max_vertices||total[1]>self.max_indices{return Err(ObjectError::TooLarge);}
         self.geometry_reservations.resize(self.geometries.len(),None);
         self.geometry_reservations[id]=Some(reservation);self.geometries[id]=Some(geometry);Ok(())
+    }
+    /// Build a renderer-neutral list using a caller-supplied complete batch
+    /// world matrix and camera view matrix. An empty frustum slice disables
+    /// culling; multiple frusta admit any intersecting view. Per-geometry
+    /// local bounds are calculated at most once. Stable source IDs break
+    /// equal-depth ties. No packed GPU offsets or indirect uploads.
+    pub fn prepare_draws(&self,batch_world:Matrix4,camera_view:Matrix4,frusta:&[crate::Frustum],order:BatchDrawOrder)->Result<BatchDrawList,ObjectError>{
+        let affine=|m:Matrix4|m.elements.iter().all(|v|v.is_finite())&&m.elements[3]==0.0&&m.elements[7]==0.0&&m.elements[11]==0.0&&m.elements[15]==1.0;
+        if !affine(batch_world)||!affine(camera_view)||frusta.len()>256||
+            frusta.iter().flat_map(|f|f.planes).any(|p|!p.normal.is_finite()||p.normal==Vector3::ZERO||!p.constant.is_finite()){
+            return Err(ObjectError::InvalidParameter);
+        }
+        if self.instances.len()>100_000||self.geometries.len()>100_000{return Err(ObjectError::TooLarge);}
+        if !self.visible{return Ok(BatchDrawList::default());}
+        let order=match order{BatchDrawOrder::Material=>if self.material.transparent{BatchDrawOrder::BackToFront}else{BatchDrawOrder::FrontToBack},v=>v};
+        let sort=order!=BatchDrawOrder::Source;
+        let needs_bounds=sort||!frusta.is_empty();
+        let mut local_bounds=if needs_bounds{vec![None;self.geometries.len()]}else{Vec::new()};
+        let mut draws=Vec::new();
+        for (instance_id,instance) in self.instances.iter().enumerate(){
+            let Some(instance)=instance else{continue;};if !instance.object.visible{continue;}
+            let geometry_id=instance.geometry_id;
+            let g=self.geometries.get(geometry_id).and_then(Option::as_ref).ok_or(ObjectError::InvalidReference)?;
+            if !instance.color.is_finite(){return Err(ObjectError::InvalidParameter);}
+            let world=batch_world.multiplied(instance.object.local_matrix()?);
+            if !affine(world){return Err(ObjectError::InvalidParameter);}
+            let mut depth=None;
+            if needs_bounds{
+                let b=if let Some(b)=local_bounds[geometry_id]{b}else{
+                    let b=self.get_bounding_box_at(geometry_id)?;local_bounds[geometry_id]=Some(b);b
+                };
+                // Transformed AABB is conservative for affine shear too.
+                if !frusta.is_empty(){let bound=batch_world_bounds(b,world)?;if !frusta.iter().any(|f|batch_frustum_intersects(f,bound)){continue;}}
+                if sort{depth=Some(-camera_view.transform_point(world.transform_point(b.center())?)?.z);}
+            }
+            draws.push(BatchDraw{instance_id,geometry_id,world_matrix:world,color:instance.color,depth,index_count:g.indices.len()});
+        }
+        if sort{
+            draws.sort_unstable_by(|a,b|{
+                let az=a.depth.unwrap_or(0.0);let bz=b.depth.unwrap_or(0.0);
+                let d=if order==BatchDrawOrder::BackToFront{bz.total_cmp(&az)}else{az.total_cmp(&bz)};
+                d.then_with(||a.instance_id.cmp(&b.instance_id))
+            });
+        }
+        let mut runs:Vec<BatchDrawRun>=Vec::new();
+        for (i,d) in draws.iter().enumerate(){
+            if let Some(last)=runs.last_mut(){if last.geometry_id==d.geometry_id{last.count+=1;continue;}}
+            runs.push(BatchDrawRun{geometry_id:d.geometry_id,start:i,count:1});
+        }
+        Ok(BatchDrawList{draws,runs})
     }
     /// Local batch bounds (all active instances, including invisible ones).
     pub fn compute_bounding_box(&self)->Result<Option<crate::Box3>,ObjectError>{
