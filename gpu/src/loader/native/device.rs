@@ -188,6 +188,7 @@ macro_rules! instance_command {
 }
 
 mod buffer;
+mod limits;
 mod offscreen;
 #[cfg(any(target_os = "windows", target_os = "android"))]
 mod wsi;

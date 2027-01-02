@@ -42,6 +42,7 @@ struct Context {
     state: Cell<DeviceState>,
     idle_command_pool: RefCell<Option<IdleCommandPool>>,
     pipeline_cache:RefCell<PipelineCacheState>,
+    reported_limits:Cell<Option<crate::native_device::VulkanDeviceLimits>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -162,7 +163,7 @@ impl PersistentDevice {
 
     pub(super) fn from_parts(library: Library, instance: RawHandle, device: RawHandle, physical: Handle, queue: Handle, family: u32, graphics_options: (u32, bool, bool, bool, bool, bool, [bool; 3], [bool;10],u32)) -> Self {
         let (queue_flags, image_cube_array, independent_blend, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, [multi_draw_indirect, draw_indirect_first_instance, full_draw_index_uint32, dual_src_blend, logic_op,depth_clamp,depth_bias_clamp,depth_bounds,sample_rate_shading,alpha_to_one],timestamp_valid_bits) = graphics_options;
-        Self(Rc::new(Context { device, #[cfg(any(target_os = "windows", target_os = "android"))] presentation: None, #[cfg(any(target_os = "windows", target_os = "android"))] presentation_claimed: Cell::new(false), _instance: instance, library, physical, queue, family, queue_flags,timestamp_valid_bits, image_cube_array, independent_blend, dual_src_blend, logic_op,depth_raster_support:crate::api::DepthRasterSupport{clamp_depth:depth_clamp,bounds:depth_bounds,bias_clamp:depth_bias_clamp},multisample_raster_support:crate::api::MultisampleRasterSupport{sample_shading:sample_rate_shading,alpha_to_one}, multi_draw_indirect, draw_indirect_first_instance, full_draw_index_uint32, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, state: Cell::new(DeviceState::Active), idle_command_pool: RefCell::new(None),pipeline_cache:RefCell::new(PipelineCacheState::NotCreated) }), Rc::new(RefCell::new(None)),Rc::new(RefCell::new(None)))
+        Self(Rc::new(Context { device, #[cfg(any(target_os = "windows", target_os = "android"))] presentation: None, #[cfg(any(target_os = "windows", target_os = "android"))] presentation_claimed: Cell::new(false), _instance: instance, library, physical, queue, family, queue_flags,timestamp_valid_bits, image_cube_array, independent_blend, dual_src_blend, logic_op,depth_raster_support:crate::api::DepthRasterSupport{clamp_depth:depth_clamp,bounds:depth_bounds,bias_clamp:depth_bias_clamp},multisample_raster_support:crate::api::MultisampleRasterSupport{sample_shading:sample_rate_shading,alpha_to_one}, multi_draw_indirect, draw_indirect_first_instance, full_draw_index_uint32, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, state: Cell::new(DeviceState::Active), idle_command_pool: RefCell::new(None),pipeline_cache:RefCell::new(PipelineCacheState::NotCreated),reported_limits:Cell::new(None) }), Rc::new(RefCell::new(None)),Rc::new(RefCell::new(None)))
     }
 
     #[cfg(any(target_os = "windows", target_os = "android"))]
@@ -2105,6 +2106,12 @@ impl PersistentDevice {
     }
 
     pub(crate) fn check_active(&self)->Result<(),GpuError>{self.0.active()}
+    pub(crate) fn native_limits(&self)->Result<crate::native_device::VulkanDeviceLimits,GpuError>{
+        self.0.active()?;
+        if let Some(limits)=self.0.reported_limits.get(){return Ok(limits);}
+        let limits=super::limits::query(&self.0.library,self.0.physical)?;
+        self.0.reported_limits.set(Some(limits));Ok(limits)
+    }
     pub(crate) fn timestamp_valid_bits(&self)->Option<u32>{let bits=self.0.timestamp_valid_bits;(1..=64).contains(&bits).then_some(bits)}
     pub(crate) fn pipeline_cache_status(&self)->crate::native_device::NativePipelineCacheStatus{
         use crate::native_device::NativePipelineCacheStatus as Status;

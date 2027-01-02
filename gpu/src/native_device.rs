@@ -20,6 +20,24 @@ pub struct NativeDevice {
 }
 
  
+/// Read-only Vulkan core device capability limits, not the bridge's smaller
+/// portable admission caps. Driver identity and cache UUID are not exposed.
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub struct VulkanDeviceLimits{
+    pub max_image_dimensions:[u32;4],pub max_image_array_layers:u32,
+    pub max_uniform_buffer_range:u32,pub max_storage_buffer_range:u32,pub max_bound_descriptor_sets:u32,
+    pub max_per_stage_storage_buffers:u32,pub max_per_stage_sampled_images:u32,
+    pub max_vertex_attributes:u32,pub max_vertex_bindings:u32,pub max_vertex_stride:u32,pub max_fragment_color_outputs:u32,
+    pub max_compute_workgroups:[u32;3],pub max_compute_workgroup_size:[u32;3],pub max_compute_invocations:u32,pub max_compute_shared_memory:u32,
+    pub max_draw_indirect_count:u32,pub max_draw_indexed_index_value:u32,
+    pub max_framebuffer_extent:[u32;3],pub max_color_attachments:u32,
+    pub framebuffer_color_sample_counts:u32,pub framebuffer_depth_sample_counts:u32,
+    pub sampled_image_color_sample_counts:u32,pub sampled_image_depth_sample_counts:u32,
+    pub min_uniform_buffer_offset_alignment:u64,pub min_storage_buffer_offset_alignment:u64,
+    pub optimal_buffer_copy_offset_alignment:u64,pub optimal_buffer_copy_row_pitch_alignment:u64,
+    pub non_coherent_atom_size:u64,pub max_sampler_anisotropy:f32,pub timestamp_period_ns:Option<f32>,
+}
+
 /// Actual native GPU timestamp interval when explicitly requested.
 /// Vulkan values remain raw modular ticks; no nanosecond conversion or
 /// guarantee about multiple counter wraps without a timestamp period.
@@ -1496,6 +1514,17 @@ impl NativeDevice {
     pub fn execute_buffer_commands_profiled_async(&self,commands:&[BufferCommand<'_>])->Result<NativeBufferSubmission,GpuError>{
         self.execute_buffer_commands_async_inner(commands,true)
     }
+    /// Actual Vulkan core capability query (cached on this physical owner).
+    /// None denotes a non-Vulkan backend, not zero feature support.
+    pub fn vulkan_limits(&self)->Result<Option<VulkanDeviceLimits>,GpuError>{
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        {self.vulkan.native_limits().map(Some)}
+        #[cfg(not(any(target_os="android",target_os="linux",target_os="windows")))]
+        {Ok(None)}
+    }
+    /// Actual device tick period where finite and positive. With raw modular
+    /// timestamp ticks this gives an interval estimate only within one wrap.
+    pub fn vulkan_timestamp_period_ns(&self)->Result<Option<f32>,GpuError>{Ok(self.vulkan_limits()?.and_then(|limits|limits.timestamp_period_ns))}
     pub fn vulkan_timestamp_valid_bits(&self)->Option<u32>{
         #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
         {self.vulkan.timestamp_valid_bits()}
