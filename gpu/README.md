@@ -94,3 +94,13 @@ Fixed SPIR-V shader words are emitted directly from the SPIR-V 1.0 grammar;
 under target/lutinrs-gpu-shaders for the independent spirv-val check.
 
 Apple references: [render pass setup](https://developer.apple.com/documentation/Metal/customizing-render-pass-setup), [reading pixel data through a blit](https://developer.apple.com/documentation/metal/reading-pixel-data-from-a-drawable-texture). Metal has no Vulkan-style loader version or queue-family number; these common receipt fields are optional. Fixed MSL source is original and intentionally matches the Vulkan geometry with a y-coordinate convention adjustment.
+
+## General backend API contracts
+
+The `api` module exposes validated sampler, view, shader source, vertex,
+bind group, color/depth, blend, raster, render pass and surface descriptors;
+opaque device/command/submission traits describe buffers, texture read/write,
+instanced/indexed drawing, compute, presentation and resource retirement.
+These are the public implementation contracts, not fake working native
+adapters. Fixed offscreen probes have concrete native implementations;
+persistent general device/encoder and platform-window adapters remain to fill.

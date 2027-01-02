@@ -71,27 +71,6 @@ pub fn triangle_shader_words() -> (Vec<u32>, Vec<u32>) {
     (v, f)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn instruction_boundaries() {
-        let (v, f) = triangle_shader_words();
-        for module in [v, f] {
-            assert_eq!(module[0], 0x0723_0203);
-            assert_eq!(module[1], 0x0001_0000);
-            let mut offset = 5;
-            while offset < module.len() {
-                let count = (module[offset] >> 16) as usize;
-                assert_ne!(count, 0);
-                offset += count;
-            }
-            assert_eq!(offset, module.len());
-        }
-    }
-}
-
 /// Fixed Metal equivalents of the triangle SPIR-V modules. Metal's viewport
 /// y mapping is opposite Vulkan's, so this flips the input geometry y.
 pub const TRIANGLE_METAL_SOURCE: &str = r#"
@@ -117,3 +96,25 @@ pub(crate) fn matches_triangle_pixels(bytes: &[u8]) -> bool {
         *pixel == if inside { [0, 255, 0, 255] } else { [0, 0, 0, 255] }
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instruction_boundaries() {
+        let (v, f) = triangle_shader_words();
+        for module in [v, f] {
+            assert_eq!(module[0], 0x0723_0203);
+            assert_eq!(module[1], 0x0001_0000);
+            let mut offset = 5;
+            while offset < module.len() {
+                let count = (module[offset] >> 16) as usize;
+                assert_ne!(count, 0);
+                offset += count;
+            }
+            assert_eq!(offset, module.len());
+        }
+    }
+}
+
