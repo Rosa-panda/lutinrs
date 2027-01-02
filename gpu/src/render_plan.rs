@@ -370,3 +370,6 @@ pub(crate) struct PreparedDraw<'a, T, B, V, S, I, IV> {
     pub span_geometry: Vec<Option<PreparedGeometry<'a, B>>>,
     pub bindings: Vec<PreparedBinding<'a, T, B, V, S, I, IV>>,
 }
+
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows"))]
+pub(crate) type PreparedColorCopy<'a, T> = (&'a Rc<T>, crate::native_device::ColorRegion, &'a Rc<T>, crate::native_device::ColorRegion, bool);

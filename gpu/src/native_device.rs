@@ -161,6 +161,12 @@ fn same_native_texture(a: &NativeTexture, b: &NativeTexture) -> bool {
 pub struct ColorClear<'a> { pub texture: &'a NativeTexture, pub mip: u32, pub color: [f32; 4] }
 
 #[derive(Clone, Copy)]
+pub struct ColorCopy<'a> {
+    pub source: &'a NativeTexture, pub source_region: ColorRegion,
+    pub destination: &'a NativeTexture, pub destination_region: ColorRegion,
+}
+
+#[derive(Clone, Copy)]
 pub struct ColorTarget<'a> { pub texture: &'a NativeTexture, pub mip: u32, pub clear: [f32; 4], pub resolve: Option<(&'a NativeTexture, u32)> }
 #[derive(Clone, Copy)]
 pub struct DepthTarget<'a> { pub texture: &'a NativeTexture, pub mip: u32, pub clear: f32, pub stencil_clear: u8 }
@@ -584,21 +590,39 @@ impl NativeDevice {
     /// Partial writes require initialized destination contents.
     pub fn copy_texture(&self, source: &NativeTexture, source_region: ColorRegion,
         destination: &NativeTexture, destination_region: ColorRegion) -> Result<(), GpuError> {
-        self.require_backend(source.backend)?;
-        self.require_backend(destination.backend)?;
-        source_region.validate(source.descriptor)?;
-        let whole_destination = destination_region.validate(destination.descriptor)?;
-        if source.descriptor.format() != destination.descriptor.format() || source_region.extent != destination_region.extent
-            || !source.descriptor.usage().contains(TextureUsage::COPY_SOURCE)
-            || !destination.descriptor.usage().contains(TextureUsage::COPY_DESTINATION) {
-            return Err(GpuError::InvalidDescriptor("texture copy format, extent or usage mismatch"));
+        self.copy_textures(&[ColorCopy { source, source_region, destination, destination_region }])
+    }
+
+    /// Batch up to 64 independent color copies in one submission. All source
+    /// and destination subresources must be distinct across the batch.
+    pub fn copy_textures(&self, copies: &[ColorCopy<'_>]) -> Result<(), GpuError> {
+        if copies.is_empty() || copies.len() > 64 { return Err(GpuError::InvalidDescriptor("texture copy batch count must be 1..64")); }
+        let mut accepted: Vec<(&NativeTexture, u32)> = Vec::with_capacity(copies.len() * 2);
+        let mut whole = Vec::with_capacity(copies.len());
+        for copy in copies {
+            let (source, src, destination, dst) = (copy.source, copy.source_region, copy.destination, copy.destination_region);
+            self.require_backend(source.backend)?;
+            self.require_backend(destination.backend)?;
+            src.validate(source.descriptor)?;
+            whole.push(dst.validate(destination.descriptor)?);
+            if same_native_texture(source, destination) || source.descriptor.format() != destination.descriptor.format() || src.extent != dst.extent
+                || !source.descriptor.usage().contains(TextureUsage::COPY_SOURCE)
+                || !destination.descriptor.usage().contains(TextureUsage::COPY_DESTINATION) {
+                return Err(GpuError::InvalidDescriptor("texture copy format, extent, owner or usage mismatch"));
+            }
+            for (texture, mip) in [(source, src.mip), (destination, dst.mip)] {
+                if accepted.iter().any(|(other, level)| same_native_texture(texture, other) && mip == *level) {
+                    return Err(GpuError::InvalidDescriptor("texture copy batch repeats a subresource"));
+                }
+                accepted.push((texture, mip));
+            }
         }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
-        { self.metal.copy_texture(&source.metal, source_region, &destination.metal, destination_region, whole_destination) }
+        { self.metal.copy_textures(&copies.iter().zip(whole).map(|(c, whole)| (&c.source.metal, c.source_region, &c.destination.metal, c.destination_region, whole)).collect::<Vec<_>>()) }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-        { self.vulkan.copy_texture(&source.vulkan, source_region, &destination.vulkan, destination_region, whole_destination) }
+        { self.vulkan.copy_textures(&copies.iter().zip(whole).map(|(c, whole)| (&c.source.vulkan, c.source_region, &c.destination.vulkan, c.destination_region, whole)).collect::<Vec<_>>()) }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
-        { let _ = whole_destination; Err(GpuError::NotImplemented(self.backend)) }
+        { let _ = whole; Err(GpuError::NotImplemented(self.backend)) }
     }
 
     /// Generate the complete color mip chain from initialized level zero.

@@ -931,37 +931,46 @@ impl PersistentDevice {
         self.read_buffer(&staging, 0, output)
     }
 
-    pub(crate) fn copy_texture(&self, source: &Rc<PersistentTexture>, src: crate::native_device::ColorRegion,
-        destination: &Rc<PersistentTexture>, dst: crate::native_device::ColorRegion, whole_destination: bool) -> Result<(), GpuError> {
-        self.texture_owner(source)?;
-        self.texture_owner(destination)?;
-        if Rc::ptr_eq(source, destination) || !whole_destination && destination.layouts.get()[destination.mip_index(dst.mip)?] == UNDEFINED {
-            return Err(GpuError::InvalidDescriptor("texture copy requires distinct resources and initialized partial destination"));
-        }
+    pub(crate) fn copy_textures(&self, copies: &[crate::render_plan::PreparedColorCopy<'_, PersistentTexture>]) -> Result<(), GpuError> {
         let library = &self.0.library;
         let copy = direct_command!(library, c"vkCmdCopyImage", "vkCmdCopyImage", CopyImage);
         let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
-        let (src_index, src_stage, src_barrier) = source.transition(src.mip, TRANSFER_SRC)?;
-        let (dst_index, dst_stage, dst_barrier) = destination.transition(dst.mip, TRANSFER_DST)?;
-        let region = ImageCopy { src_layers: [1, src.mip, 0, 1], src_offset: [src.x as i32, src.y as i32, 0],
-            dst_layers: [1, dst.mip, 0, 1], dst_offset: [dst.x as i32, dst.y as i32, 0],
-            extent: [src.extent.width(), src.extent.height(), 1] };
+        let mut prepared = Vec::with_capacity(copies.len());
+        for &(source, src, destination, dst, whole_destination) in copies {
+            self.texture_owner(source)?;
+            self.texture_owner(destination)?;
+            if Rc::ptr_eq(source, destination) || !whole_destination && destination.layouts.get()[destination.mip_index(dst.mip)?] == UNDEFINED {
+                return Err(GpuError::InvalidDescriptor("texture copy requires distinct resources and initialized partial destination"));
+            }
+            let source_transition = source.transition(src.mip, TRANSFER_SRC)?;
+            let destination_transition = destination.transition(dst.mip, TRANSFER_DST)?;
+            let region = ImageCopy { src_layers: [1, src.mip, 0, 1], src_offset: [src.x as i32, src.y as i32, 0],
+                dst_layers: [1, dst.mip, 0, 1], dst_offset: [dst.x as i32, dst.y as i32, 0],
+                extent: [src.extent.width(), src.extent.height(), 1] };
+            prepared.push((source, source_transition, destination, destination_transition, region));
+        }
         let session = CommandSession::begin(&self.0)?;
-        // SAFETY: exact checked rectangles of distinct resources, compatible usage/layout.
-        unsafe {
-            barrier(session.command, src_stage, TRANSFER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1,
-                (&src_barrier as *const ImageBarrier).cast());
-            barrier(session.command, dst_stage, TRANSFER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1,
-                (&dst_barrier as *const ImageBarrier).cast());
-            copy(session.command, src_barrier.image, TRANSFER_SRC, dst_barrier.image, TRANSFER_DST, 1, &region);
+        for (_, (_, src_stage, src_barrier), _, (_, dst_stage, dst_barrier), region) in &prepared {
+            // SAFETY: checked independent subresources, with owners held through completion.
+            unsafe {
+                barrier(session.command, *src_stage, TRANSFER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1,
+                    (src_barrier as *const ImageBarrier).cast());
+                barrier(session.command, *dst_stage, TRANSFER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1,
+                    (dst_barrier as *const ImageBarrier).cast());
+                copy(session.command, src_barrier.image, TRANSFER_SRC, dst_barrier.image, TRANSFER_DST, 1, region);
+            }
         }
         let completed = session.finish(&self.0, || {
-            std::mem::forget(Rc::clone(source));
-            std::mem::forget(Rc::clone(destination));
+            for &(source, _, destination, _, _) in copies {
+                std::mem::forget(Rc::clone(source));
+                std::mem::forget(Rc::clone(destination));
+            }
             std::mem::forget(Rc::clone(&self.0));
         });
-        source.set_layout(src_index, if completed.is_ok() { TRANSFER_SRC } else { UNKNOWN });
-        destination.set_layout(dst_index, if completed.is_ok() { TRANSFER_DST } else { UNKNOWN });
+        for (source, (src_index, _, _), destination, (dst_index, _, _), _) in prepared {
+            source.set_layout(src_index, if completed.is_ok() { TRANSFER_SRC } else { UNKNOWN });
+            destination.set_layout(dst_index, if completed.is_ok() { TRANSFER_DST } else { UNKNOWN });
+        }
         completed
     }
 

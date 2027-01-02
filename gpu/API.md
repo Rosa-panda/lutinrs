@@ -40,7 +40,7 @@ The concrete facade is `lutinrs_gpu::native_device::NativeDevice`. Public owners
 |---|---|
 | Device | `open`, `open_adapter`, `backend` |
 | Buffer | `create_buffer`, `create_buffer_with_placement`, `write_buffer`, `read_buffer`, `copy_buffer`, `copy_buffer_batch` |
-| 2D color/depth textures | `create_texture`, `create_texture_view`, `upload_texture`, `read_texture`, `upload_texture_region`, `read_texture_region`, `clear_texture`, `clear_textures`, `copy_texture`, `generate_mips` |
+| 2D color/depth textures | `create_texture`, `create_texture_view`, `upload_texture`, `read_texture`, `upload_texture_region`, `read_texture_region`, `clear_texture`, `clear_textures`, `copy_texture`, `copy_textures`, `generate_mips` |
 | Shaped color images | `create_image`, `create_image_view`, `upload_image`, `upload_image_layers`, `read_image`, `read_image_layers`, `upload_image_region`, `read_image_region`, `copy_image`, `copy_image_region`, `generate_image_mips` |
 | Sampling | `create_sampler` |
 | Shader module owner | `create_shader` (does not attach arbitrary raw shaders to graph pipelines) |
@@ -198,3 +198,5 @@ Packed vertex attributes `Uint8x4`, `Uint16x4`, `Unorm16x4`, `Snorm16x4`, `Float
 `DrawSpan::geometry` can override all vertex streams and choose indexed/non-indexed geometry independently within the same shared render pass; `None` restores initial request geometry. Each span is independently range/index validated before encoding, and backend owner checks and synchronous completion retention include every override. Material bindings/pipeline/attachments are still shared. Local mixed indexed/non-indexed rendering validation pending.
 
 `uniform_vec4_array` provides 1–1024 (16-byte stride, 16KiB max) material/color parameter entries with `load_vec4_at` and clamped/floored `load_vec4_dynamic`. Native descriptor ranges and uniform binding ownership use the same checked contract as matrix palettes. No arbitrary storage indexing. Local validation pending.
+
+`copy_textures(&[ColorCopy])` batches 1–64 independent color regions in one native blit encoder/command submission. The full batch is validated before encoding; source and destination subresources cannot repeat, and partial destinations must already be initialized. `copy_texture` delegates to the same path. Cascading and overlapping copies are intentionally not admitted.

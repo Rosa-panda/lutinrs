@@ -882,26 +882,31 @@ mod native {
             completed
         }
 
-        pub(crate) fn copy_texture(&self, source: &Rc<PersistentResource>, src: crate::native_device::ColorRegion,
-            destination: &Rc<PersistentResource>, dst: crate::native_device::ColorRegion, whole_destination: bool) -> Result<(), GpuError> {
-            self.same(source)?;
-            self.same(destination)?;
-            if Rc::ptr_eq(source, destination) || source.initialized_mips.get() & (1 << src.mip) == 0
-                || !whole_destination && destination.initialized_mips.get() & (1 << dst.mip) == 0 {
-                return Err(GpuError::InvalidDescriptor("texture copy requires distinct resources and initialized read/partial destination"));
+        pub(crate) fn copy_textures(&self, copies: &[crate::render_plan::PreparedColorCopy<'_, PersistentResource>]) -> Result<(), GpuError> {
+            let mut owners = Vec::with_capacity(copies.len() * 2);
+            for &(source, src, destination, dst, whole_destination) in copies {
+                self.same(source)?;
+                self.same(destination)?;
+                if Rc::ptr_eq(source, destination) || source.initialized_mips.get() & (1 << src.mip) == 0
+                    || !whole_destination && destination.initialized_mips.get() & (1 << dst.mip) == 0 {
+                    return Err(GpuError::InvalidDescriptor("texture copy requires distinct resources and initialized read/partial destination"));
+                }
+                owners.push(source); owners.push(destination);
             }
             let _pool = Pool::new()?;
             let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
             let encoder = object(send!(command.as_ptr(), c"blitCommandEncoder", Object), "blitCommandEncoder")?;
-            let src_origin = Origin { x: src.x as usize, y: src.y as usize, z: 0 };
-            let dst_origin = Origin { x: dst.x as usize, y: dst.y as usize, z: 0 };
-            let size = Size { width: src.extent.width() as usize, height: src.extent.height() as usize, depth: 1 };
-            send!(encoder.as_ptr(), c"copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:", (),
-                Object => source.ptr(), usize => 0, usize => src.mip as usize, Origin => src_origin, Size => size,
-                Object => destination.ptr(), usize => 0, usize => dst.mip as usize, Origin => dst_origin);
+            for &(source, src, destination, dst, _) in copies {
+                let src_origin = Origin { x: src.x as usize, y: src.y as usize, z: 0 };
+                let dst_origin = Origin { x: dst.x as usize, y: dst.y as usize, z: 0 };
+                let size = Size { width: src.extent.width() as usize, height: src.extent.height() as usize, depth: 1 };
+                send!(encoder.as_ptr(), c"copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:", (),
+                    Object => source.ptr(), usize => 0, usize => src.mip as usize, Origin => src_origin, Size => size,
+                    Object => destination.ptr(), usize => 0, usize => dst.mip as usize, Origin => dst_origin);
+            }
             send!(encoder.as_ptr(), c"endEncoding", ());
-            let completed = self.complete(command, &[source, destination]);
-            Self::set_initialized(destination, dst.mip, completed.is_ok());
+            let completed = self.complete(command, &owners);
+            for &(_, _, destination, dst, _) in copies { Self::set_initialized(destination, dst.mip, completed.is_ok()); }
             completed
         }
 
