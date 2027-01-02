@@ -753,7 +753,7 @@ mod native {
             for binding in &draw.bindings {
                 match &binding.resource {
                     PreparedResource::Uniform(buffer) => { self.same(buffer)?; owners.push(*buffer); }
-                    PreparedResource::Sampler { sampler, .. } => { self.same(sampler)?; owners.push(*sampler); }
+                    PreparedResource::Sampler { sampler, descriptor } => { descriptor.validate()?; self.same(sampler)?; owners.push(*sampler); }
                     PreparedResource::Texture { texture, view, descriptor } => {
                         self.same(texture)?;
                         self.same(view)?;

@@ -1170,7 +1170,7 @@ impl PersistentDevice {
                     for mip in descriptor.base_mip..descriptor.base_mip + descriptor.mip_count {
                         if !sampled.iter().any(|entry| Rc::ptr_eq(entry.texture, texture) && entry.index == mip as usize) {
                             let (index, source_stage, barrier) = texture.transition(mip, SHADER_READ)?;
-                            sampled.push(SampledTransition { texture: *texture, index, source_stage, barrier });
+                            sampled.push(SampledTransition { texture, index, source_stage, barrier });
                         }
                     }
                     indices.push(WriteIndex::Image(image_infos.len()));
