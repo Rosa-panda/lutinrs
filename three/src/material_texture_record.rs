@@ -14,6 +14,21 @@ fn checked_id(id:&str)->Result<(),ThreeJsonError>{
     if id.is_empty()||id.len()>MAX_ID_BYTES{Err(ThreeJsonError::Invalid)}else{Ok(())}
 }
 
+pub(crate) fn registered_texture_ids(
+    textures:&BTreeMap<String,Arc<Texture>>,
+)->Result<HashMap<usize,&str>,ThreeJsonError>{
+    if textures.len()>MAX_TEXTURES{return Err(ThreeJsonError::TooLarge);}
+    let mut identities=HashMap::<usize,&str>::with_capacity(textures.len());
+    for (id,texture) in textures{
+        checked_id(id)?;
+        let key=Arc::as_ptr(texture)as usize;
+        if identities.insert(key,id.as_str()).is_some(){
+            return Err(ThreeJsonError::UnsupportedFeature("ambiguous native texture UUID identity"));
+        }
+    }
+    Ok(identities)
+}
+
 impl MeshStandardMaterial{
     /// Output an ordinary standalone material record with native map slots
     /// represented by the explicit caller-provided texture UUID table.
@@ -23,18 +38,16 @@ impl MeshStandardMaterial{
     pub fn to_three_json_record_with_textures(
         &self,uuid:&str,textures:&BTreeMap<String,Arc<Texture>>,
     )->Result<String,ThreeJsonError>{
+        let identities=registered_texture_ids(textures)?;
+        self.to_three_json_record_with_texture_ids(uuid,&identities)
+    }
+
+    pub(crate) fn to_three_json_record_with_texture_ids(
+        &self,uuid:&str,identities:&HashMap<usize,&str>,
+    )->Result<String,ThreeJsonError>{
         checked_id(uuid)?;
-        if textures.len()>MAX_TEXTURES{return Err(ThreeJsonError::TooLarge);}
         if matches!(&self.model,MaterialModel::Shader(_)|MaterialModel::RawShader(_)){
             return Err(ThreeJsonError::UnsupportedFeature("shader material texture record"));
-        }
-        let mut identities=HashMap::<usize,&str>::with_capacity(textures.len());
-        for (id,texture) in textures{
-            checked_id(id)?;
-            let key=Arc::as_ptr(texture)as usize;
-            if identities.insert(key,id.as_str()).is_some(){
-                return Err(ThreeJsonError::UnsupportedFeature("ambiguous native texture UUID identity"));
-            }
         }
         let slots=[
             ("map",&self.maps.map),("alphaMap",&self.maps.alpha_map),

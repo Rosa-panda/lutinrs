@@ -843,3 +843,5 @@ TextureFit::apply_to_texture and TextureUtils::contain_texture/cover_texture/fil
 `lutinrs_three::LocalAssetLibrary` — [src/local_asset_library.rs](src/local_asset_library.rs), immutable local texture/material resource table with stable shared native handles, source ID/format cache and passive authoring metadata.
 
 MeshStandardMaterial::to_three_json_record_with_textures — [src/material_texture_record.rs](src/material_texture_record.rs), ordinary material descriptor plus all 27 explicit registered texture UUID map fields, preserving scalar and user metadata.
+
+`lutinrs_three::LocalAssetExportOptions` — [src/local_asset_library.rs](src/local_asset_library.rs) and LocalAssetLibrary::export_native, construct a bounded resource-only JSON collection from explicit native Source/Texture/Material UUID and Arc tables.

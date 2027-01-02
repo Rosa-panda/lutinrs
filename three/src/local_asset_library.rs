@@ -216,3 +216,103 @@ impl LocalAssetLibrary{
         Ok(out)
     }
 }
+
+/// Explicit per-source native serialization choices and passive JSON metadata
+/// for constructing a resource-only local library from owned Rust handles.
+/// Absent source encodings use the original raw typed-array serializer.
+#[derive(Debug,Default)]
+pub struct LocalAssetExportOptions<'a>{
+    pub source_encodings:BTreeMap<String,crate::ImageDataUrlEncoding>,
+    pub texture_user_data:BTreeMap<String,&'a LocalJsonDocument>,
+    pub metadata:Option<&'a LocalJsonDocument>,
+}
+fn export_id(id:&str)->Result<(),ThreeJsonError>{
+    if id.is_empty()||id.len()>MAX_ID_BYTES{Err(ThreeJsonError::Invalid)}else{Ok(())}
+}
+fn append_local_record(out:&mut String,record:&str)->Result<(),ThreeJsonError>{
+    if out.len().checked_add(record.len()).is_none_or(|n|n>MAX_JSON_BYTES){return Err(ThreeJsonError::TooLarge);}
+    out.push_str(record);Ok(())
+}
+impl LocalAssetLibrary{
+    /// Native construction counterpart of the resource-only parse method.
+    /// The caller supplies explicit UUID tables; Arc identity determines
+    /// both texture-to-source and material-to-texture associations. Texture
+    /// and Source records remain independently encoded, with optional passive
+    /// texture userData and library metadata. Deterministic order is by UUID.
+    /// No external resources, scene execution, or dynamic material factories.
+    pub fn export_native(
+        sources:&BTreeMap<String,Arc<Source>>,
+        textures:&BTreeMap<String,Arc<Texture>>,
+        materials:&BTreeMap<String,Arc<MeshStandardMaterial>>,
+        options:&LocalAssetExportOptions<'_>,
+    )->Result<String,ThreeJsonError>{
+        if sources.len().checked_add(textures.len()).and_then(|n|n.checked_add(materials.len()))
+            .filter(|&n|n<=MAX_RECORDS).is_none(){return Err(ThreeJsonError::TooLarge);}
+        if options.source_encodings.len()>MAX_RECORDS||options.texture_user_data.len()>MAX_RECORDS{
+            return Err(ThreeJsonError::TooLarge);
+        }
+        for id in options.source_encodings.keys(){
+            if !sources.contains_key(id){return Err(ThreeJsonError::Invalid);}
+        }
+        for (id,data) in &options.texture_user_data{
+            if !textures.contains_key(id)||!matches!(data.native(),Json::Object(_)){return Err(ThreeJsonError::Invalid);}
+        }
+
+        let mut source_ids=std::collections::HashMap::<usize,&str>::with_capacity(sources.len());
+        let mut source_total=0usize;
+        for (id,source) in sources{
+            export_id(id)?;
+            let identity=Arc::as_ptr(source)as usize;
+            if source_ids.insert(identity,id.as_str()).is_some(){
+                return Err(ThreeJsonError::UnsupportedFeature("ambiguous native source UUID identity"));
+            }
+            let decoded=source_bytes(source).map_err(|error|match error{
+                LoaderError::Limit=>ThreeJsonError::TooLarge,
+                _=>ThreeJsonError::UnsupportedFeature("native export source kind"),
+            })?;
+            source_total=source_total.checked_add(decoded).filter(|&n|n<=MAX_SOURCE_BYTES).ok_or(ThreeJsonError::TooLarge)?;
+        }
+        // Prepare texture pointer UUID lookup only once for the entire
+        // material table, rather than rescanning every texture per material.
+        let texture_ids=crate::material_texture_record::registered_texture_ids(textures)?;
+
+        let mut out=String::from("{");
+        if let Some(meta)=options.metadata{
+            if !matches!(meta.native(),Json::Object(_)){return Err(ThreeJsonError::Invalid);}
+            out.push_str("\"metadata\":");crate::instanced_geometry_record::write_json(meta.native(),&mut out,1)?;out.push(',');
+        }
+        out.push_str("\"images\":[");
+        for(i,(id,source))in sources.iter().enumerate(){
+            if i!=0{out.push(',');}
+            let record=if let Some(&encoding)=options.source_encodings.get(id){
+                source.to_three_json_encoded(id,encoding)?
+            }else{source.to_three_json(id)?};
+            append_local_record(&mut out,&record)?;
+        }
+        out.push_str("],\"textures\":[");
+        for(i,(id,texture))in textures.iter().enumerate(){
+            if i!=0{out.push(',');}
+            let identity=Arc::as_ptr(&texture.source)as usize;
+            let source=source_ids.get(&identity).ok_or(ThreeJsonError::UnsupportedFeature("texture source not registered"))?;
+            let mut record=texture.to_three_json(id,source)?;
+            if let Some(data)=options.texture_user_data.get(id){
+                if !record.ends_with('}'){return Err(ThreeJsonError::Invalid);}
+                record.pop();record.push_str(",\"userData\":");
+                crate::instanced_geometry_record::write_json(data.native(),&mut record,1)?;
+                record.push('}');
+                if record.len()>8*1024*1024{return Err(ThreeJsonError::TooLarge);}
+            }
+            append_local_record(&mut out,&record)?;
+        }
+        out.push_str("],\"materials\":[");
+        for(i,(id,material))in materials.iter().enumerate(){
+            if i!=0{out.push(',');}
+            export_id(id)?;
+            let record=material.to_three_json_record_with_texture_ids(id,&texture_ids)?;
+            append_local_record(&mut out,&record)?;
+        }
+        out.push_str("]}");
+        if out.len()>MAX_JSON_BYTES{return Err(ThreeJsonError::TooLarge);}
+        Ok(out)
+    }
+}

@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 664,
+  "count": 665,
   "examples": [
     {
       "name": "model",
@@ -6684,6 +6684,16 @@
       "category": "typed geometry data",
       "source_path": "src/local_asset_library.rs",
       "source_line": 84,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "LocalAssetExportOptions",
+      "rust_path": "lutinrs_three::LocalAssetExportOptions",
+      "category": "typed geometry data",
+      "source_path": "src/local_asset_library.rs",
+      "source_line": 224,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
