@@ -550,6 +550,8 @@ mod native {
             use crate::image::{CompressionFamily, ImageFormat::*, ImageShape, ImageUsage};
             self.active()?;
             descriptor.validate_native_baseline()?;
+            // Apple documents layered MSAA, but the selected multisample-array-to-2D view cast is not listed. Use explicit backend rejection until a native slice render path is connected.
+            if descriptor.samples()!=1{return Err(GpuError::NotImplemented(Backend::Metal));}
             if descriptor.usage().contains(ImageUsage::STORAGE){
                 let device=self.0.device.ptr();
                 if !metal_supports_family(device,1002)&&!metal_supports_family(device,2002){return Err(GpuError::NotImplemented(Backend::Metal));}

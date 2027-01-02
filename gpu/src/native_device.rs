@@ -314,6 +314,11 @@ pub enum ColorResolveTarget<'a>{Texture(&'a NativeTexture,u32),Shaped(&'a Native
 /// Regular multisample color attachment with an explicitly selected resolve target.
 #[derive(Clone,Copy)]
 pub struct MsaaColorTarget<'a>{pub texture:&'a NativeTexture,pub mip:u32,pub clear:[f32;4],pub resolve:ColorResolveTarget<'a>}
+#[derive(Clone,Copy)]
+pub enum LayeredMsaaSource<'a>{Texture(&'a NativeTexture,u32),Shaped(&'a NativeImage,u32)}
+#[derive(Clone,Copy)]
+pub struct LayeredMsaaColorTarget<'a>{pub source:LayeredMsaaSource<'a>,pub clear:[f32;4],pub resolve:ColorResolveTarget<'a>}
+
 
 
 
@@ -1707,7 +1712,7 @@ impl NativeDevice {
     pub fn create_image_view_with_swizzle(&self, image: &NativeImage, descriptor: crate::image::ImageViewDescriptor, format: crate::image::ImageFormat,
         swizzle: crate::image::ViewSwizzle) -> Result<NativeImageView, GpuError> {
         self.require_backend(image.backend)?;
-        if image.descriptor.format().has_stencil(){return Err(GpuError::InvalidDescriptor("combined depth/stencil array views are private attachment-only"));}
+        if image.descriptor.format().has_stencil()||image.descriptor.samples()>1{return Err(GpuError::InvalidDescriptor("combined depth/stencil and shaped MSAA views are private attachment-only"));}
         descriptor.validate(image.descriptor)?;
         image.descriptor.validate_view_format(format)?;
         // Both native sampled image-view APIs support component mapping on
@@ -2735,8 +2740,8 @@ impl NativeDevice {
         use crate::image::{ImageShape,ImageUsage};self.require_backend(image.backend)?;let d=image.descriptor;
         let format=if depth{d.format().depth_attachment_texture_format()}else{d.format().color_texture_format()}.ok_or(GpuError::InvalidDescriptor("invalid shaped attachment format"))?;
         let usage=if depth{ImageUsage::DEPTH_STENCIL_ATTACHMENT}else{ImageUsage::COLOR_ATTACHMENT};
-        if !matches!(d.shape(),ImageShape::D2{..}|ImageShape::Cube{..})||d.samples()!=1||!d.usage().contains(usage){return Err(GpuError::InvalidDescriptor("shaped render target needs exact single-sample attachment usage"));}
-        let index=d.subresource_index(mip,layer)?;let extent=d.extent().mip(mip)?;let descriptor=TextureDescriptor::new(crate::Extent2d::new(extent.width(),extent.height())?,format,1,1,TextureUsage::RENDER_ATTACHMENT)?;
+        if !matches!(d.shape(),ImageShape::D2{..}|ImageShape::Cube{..})||!d.usage().contains(usage){return Err(GpuError::InvalidDescriptor("shaped render target needs exact attachment usage"));}
+        let index=d.subresource_index(mip,layer)?;let extent=d.extent().mip(mip)?;let descriptor=TextureDescriptor::new(crate::Extent2d::new(extent.width(),extent.height())?,format,1,d.samples(),TextureUsage::RENDER_ATTACHMENT)?;
         #[cfg(any(target_os="macos",target_os="ios"))]
         {Ok((NativeTexture{backend:self.backend,descriptor,metal:self.metal.shaped_subresource_proxy(&image.metal,mip,layer,descriptor,image.initialized[index].get())?},index))}
         #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
@@ -2904,6 +2909,40 @@ impl NativeDevice {
             let groups:Vec<_>=prepared.iter().zip(arguments).map(|(draw,&arguments)|PipelineIndirectDraw{pipeline:draw.pipeline,request:draw.request,arguments}).collect();
             self.draw_graph_indirect_sequence(first.texture,first.mip,&groups,first.clear)
         }else if prepared.len()==1{self.draw_graph_batch(prepared[0].pipeline,first.texture,first.mip,prepared[0].request,additional,first.clear)}else{self.draw_graph_sequence(first.texture,first.mip,&prepared,first.clear)};
+        for (image,index) in accepted{image.initialized[index].set(result.is_ok());}result
+    }
+
+    fn prepare_layered_attachment<'a>(&self,accepted:&mut Vec<(&'a NativeImage,usize)>,target:(&'a NativeImage,u32,u32,bool),request:DrawRequest<'_>,additional:&[DrawSpan<'_>])->Result<NativeTexture,GpuError>{
+        let (image,mip,layer,depth)=target;
+        Self::reject_shaped_feedback(image,mip,layer,request,additional)?;
+        let (proxy,index)=self.shaped_attachment_proxy(image,mip,layer,depth)?;
+        if accepted.iter().any(|(prior,slot)|Rc::ptr_eq(&prior.initialized,&image.initialized)&&*slot==index){return Err(GpuError::InvalidDescriptor("layered MSAA repeats a shaped subresource"));}
+        accepted.push((image,index));Ok(proxy)
+    }
+
+    /// Native Vulkan direct drawing into selected one-mip multisample array
+    /// layers with ordinary or selected single-sample resolves. The optional
+    /// selected attachment-only MSAA depth layer is also native, not a copy.
+    /// Metal shaped multisample allocation remains explicitly unsupported.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_graph_layered_multisample_targets(&self,pipeline:&NativeRenderPipeline,colors:&[LayeredMsaaColorTarget<'_>],depth:Option<ShapedDepthTarget<'_>>,request:DrawRequest<'_>,additional:&[DrawSpan<'_>])->Result<(),GpuError>{
+        if colors.is_empty()||colors.len()>4||pipeline.plan.samples()<=1||pipeline.plan.is_depth_only()||request.resolve.is_some()||request.second_color.is_some()||!request.additional_colors.is_empty()||depth.is_some()&&request.depth.is_some(){return Err(GpuError::InvalidDescriptor("layered MSAA requires 1..4 explicit color/resolve pairs"));}
+        let mut accepted:Vec<(&NativeImage,usize)>=Vec::with_capacity(colors.len()*2+usize::from(depth.is_some()));
+        let mut sources=Vec::with_capacity(colors.len());let mut resolves=Vec::with_capacity(colors.len());
+        for color in colors{
+            sources.push(match color.source{LayeredMsaaSource::Texture(..)=>None,LayeredMsaaSource::Shaped(image,layer)=>Some(self.prepare_layered_attachment(&mut accepted,(image,0,layer,false),request,additional)?)});
+            resolves.push(match color.resolve{ColorResolveTarget::Texture(..)=>None,ColorResolveTarget::Shaped(image,mip,layer)=>Some(self.prepare_layered_attachment(&mut accepted,(image,mip,layer,false),request,additional)?)});
+        }
+        let depth_proxy=depth.map(|depth|self.prepare_layered_attachment(&mut accepted,(depth.image,depth.mip,depth.layer,true),request,additional)).transpose()?;
+        let targets:Result<Vec<_>,GpuError>=colors.iter().zip(&sources).zip(&resolves).map(|((color,source),resolve)|{
+            let (texture,mip)=match color.source{LayeredMsaaSource::Texture(texture,mip)=>(texture,mip),LayeredMsaaSource::Shaped(..)=>(source.as_ref().ok_or(GpuError::InvalidDescriptor("missing shaped MSAA source"))?,0)};
+            let resolve=match color.resolve{ColorResolveTarget::Texture(texture,mip)=>(texture,mip),ColorResolveTarget::Shaped(..)=>(resolve.as_ref().ok_or(GpuError::InvalidDescriptor("missing shaped MSAA resolve"))?,0)};
+            Ok(ColorTarget{texture,mip,clear:color.clear,resolve:Some(resolve)})
+        }).collect();
+        let targets=targets?;let first=targets[0];
+        let depth_target=depth.zip(depth_proxy.as_ref()).map(|(depth,texture)|DepthTarget{texture,mip:0,clear:depth.clear,stencil_clear:0}).or(request.depth);
+        let request=DrawRequest{depth:depth_target,resolve:first.resolve,second_color:targets.get(1).copied(),additional_colors:targets.get(2..).unwrap_or(&[]),..request};
+        let result=self.draw_graph_batch(pipeline,first.texture,first.mip,request,additional,first.clear);
         for (image,index) in accepted{image.initialized[index].set(result.is_ok());}result
     }
 

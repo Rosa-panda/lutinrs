@@ -389,7 +389,7 @@ impl PersistentDevice {
             let native=image.image.as_ref().ok_or(GpuError::InvalidNativeHandle("color image"))?.handle;
             let info=ViewInfo{s_type:15,next:ptr::null(),flags:0,image:native,view_type:1,format:offscreen::native_format(format),components:[0;4],range:ViewRange{aspect_mask:1,base_mip_level:mip,level_count:1,base_array_layer:layer,layer_count:1}};
             let resource=create!(library,self.0.reference(),info,ViewInfo,c"vkCreateImageView","vkCreateImageView",c"vkDestroyImageView","vkDestroyImageView");let view=Rc::new(ShapedView{resource:Some(resource),_parent:Rc::clone(image)});
-            let attachment=TextureDescriptor::new(extent,format,1,1,crate::TextureUsage::RENDER_ATTACHMENT)?;let pass=Rc::new(offscreen::triangle::color_clear_pass(library,self.0.reference(),attachment)?);
+            let attachment=TextureDescriptor::new(extent,format,1,descriptor.samples(),crate::TextureUsage::RENDER_ATTACHMENT)?;let pass=Rc::new(offscreen::triangle::color_clear_pass(library,self.0.reference(),attachment)?);
             let view_handle=view.resource.as_ref().ok_or(GpuError::InvalidNativeHandle("color image view"))?.handle;let framebuffer=Rc::new(offscreen::triangle::graph_framebuffer(library,self.0.reference(),pass.handle,&[view_handle],extent)?);
             let (index,stage,transition,_)=image.transfer_state(mip,layer,COLOR_ATTACHMENT)?;prepared.push((framebuffer,pass,view,image,index,stage,transition,extent,color));
         }
@@ -413,7 +413,7 @@ impl PersistentDevice {
             let info=ViewInfo{s_type:15,next:ptr::null(),flags:0,image:native,view_type:1,format:offscreen::native_format(format),components:[0;4],range:ViewRange{aspect_mask:2,base_mip_level:mip,level_count:1,base_array_layer:layer,layer_count:1}};
             let resource=create!(library,self.0.reference(),info,ViewInfo,c"vkCreateImageView","vkCreateImageView",c"vkDestroyImageView","vkDestroyImageView");
             let view=Rc::new(ShapedView{resource:Some(resource),_parent:Rc::clone(image)});
-            let attachment=TextureDescriptor::new(extent,format,1,1,crate::TextureUsage::RENDER_ATTACHMENT)?;
+            let attachment=TextureDescriptor::new(extent,format,1,descriptor.samples(),crate::TextureUsage::RENDER_ATTACHMENT)?;
             let pass=Rc::new(offscreen::triangle::depth_clear_pass(library,self.0.reference(),attachment)?);
             let view_handle=view.resource.as_ref().ok_or(GpuError::InvalidNativeHandle("depth image view"))?.handle;
             let framebuffer=Rc::new(offscreen::triangle::graph_framebuffer(library,self.0.reference(),pass.handle,&[view_handle],extent)?);

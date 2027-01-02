@@ -306,6 +306,12 @@ impl ImageDescriptor {
 
     /// Admitted native shaped-image baseline: ordinary single-sample, uncompressed color resources.
     pub fn validate_native_baseline(self) -> Result<(), GpuError> {
+        if self.samples>1{
+            let valid_color=self.format.color_texture_format().is_some()&&self.usage==ImageUsage::COLOR_ATTACHMENT;
+            let valid_depth=self.format.depth_texture_format().is_some()&&self.usage==ImageUsage::DEPTH_STENCIL_ATTACHMENT;
+            if !matches!(self.shape,ImageShape::D2{..})||self.mips!=1||!(valid_color||valid_depth)||self.subresource_count()?>32768{return Err(invalid("multisampled shaped baseline requires one-mip 2D color or pure depth attachment only"));}
+            return Ok(());
+        }
         if self.format.has_depth()&&self.format.has_stencil(){
             if !matches!(self.shape,ImageShape::D2{..})||self.samples!=1||self.mips!=1||self.usage!=ImageUsage::DEPTH_STENCIL_ATTACHMENT||self.subresource_count()?>32768{return Err(invalid("combined depth/stencil arrays require single-mip single-sample attachment-only 2D shape"));}
             return Ok(());
