@@ -46,6 +46,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let expected = if std::env::args().any(|arg| arg == "--bc1") { 4.0 } else { 2.0 };
         let expected = fragment.constant::<Float>(&[expected])?;
         let factor = fragment.div(width, expected)?;
+        let levels = fragment.texture_levels2d(texture_input)?;
+        let factor = fragment.mul(factor, levels)?; // all example source views are single-level
         fragment.scale(texel, factor)?
     } else { texel };
     let output = fragment.mul(texel, tint)?;
