@@ -169,10 +169,15 @@ pub struct Graph {
 pub struct InterfaceVariable { pub location: u8, pub kind: ValueKind, pub unsigned_input: bool, pub signed_input:bool, pub interpolation: Interpolation }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Interpolation { #[default] Perspective, Flat, NoPerspective }
+pub enum Interpolation { #[default] Perspective, Flat, NoPerspective,CentroidPerspective,CentroidNoPerspective,SamplePerspective,SampleNoPerspective }
 impl Interpolation {
-    const fn spirv(self) -> Option<u32> { match self { Self::Perspective => None, Self::Flat => Some(14), Self::NoPerspective => Some(13) } }
-    const fn metal(self) -> &'static str { match self { Self::Perspective => "", Self::Flat => ", flat", Self::NoPerspective => ", center_no_perspective" } }
+    const fn spirv(self,fragment_input:bool)->[Option<u32>;2]{
+        let interpolation=match self{Self::Flat=>Some(14),Self::NoPerspective|Self::CentroidNoPerspective|Self::SampleNoPerspective=>Some(13),_=>None};
+        let sampling=if fragment_input{match self{Self::CentroidPerspective|Self::CentroidNoPerspective=>Some(16),Self::SamplePerspective|Self::SampleNoPerspective=>Some(17),_=>None}}else{None};
+        [interpolation,sampling]
+    }
+    const fn metal(self)->&'static str{match self{Self::Perspective=>"",Self::Flat=>", flat",Self::NoPerspective=>", center_no_perspective",Self::CentroidPerspective=>", centroid_perspective",Self::CentroidNoPerspective=>", centroid_no_perspective",Self::SamplePerspective=>", sample_perspective",Self::SampleNoPerspective=>", sample_no_perspective"}}
+    pub const fn samples_per_fragment(self)->bool{matches!(self,Self::SamplePerspective|Self::SampleNoPerspective)}
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -288,6 +293,7 @@ impl FragmentShader {
     pub const fn dual_source(&self)->bool{self.dual_source}
     pub const fn uses_point_coordinates(&self) -> bool { self.point_coords }
     pub const fn uses_sample_index(&self)->bool{self.sample_index}
+    pub fn requires_sample_shading(&self)->bool{self.sample_index||self.inputs.iter().any(|input|input.interpolation.samples_per_fragment())}
     pub const fn writes_depth(&self) -> bool { self.writes_depth }
     pub fn spirv(&self) -> &[u32] { &self.spirv }
     pub fn metal(&self) -> &str { &self.metal }
@@ -3112,7 +3118,7 @@ impl Graph {
                     let variable = alloc();
                     interface.push(variable);
                     inst(&mut annotations, 71, &[variable, 30, u32::from(varying.variable.location)]);
-                    if let Some(mode) = varying.variable.interpolation.spirv() { inst(&mut annotations, 71, &[variable, mode]); }
+                    for mode in varying.variable.interpolation.spirv(false).into_iter().flatten(){inst(&mut annotations,71,&[variable,mode]);}
                     inst(&mut globals, 59, &[10 + varying.variable.kind.spirv_type(), variable, 3]);
                     vertex_outputs.push((variable, varying.index));
                 }
@@ -3140,7 +3146,7 @@ impl Graph {
                     let variable = alloc();
                     interface.push(variable);
                     inst(&mut annotations, 71, &[variable, 30, u32::from(location)]);
-                    if !output.is_vertex() { if let Some(mode) = self.input_interpolation[usize::from(location)].spirv() { inst(&mut annotations, 71, &[variable, mode]); } }
+                    if !output.is_vertex(){for mode in self.input_interpolation[usize::from(location)].spirv(true).into_iter().flatten(){inst(&mut annotations,71,&[variable,mode]);}}
                     inst(&mut globals, 59, &[node.kind.input_pointer(), variable, 1]);
                     inst(&mut body, 61, &[ty, value, variable]);
                 }
@@ -3553,7 +3559,7 @@ impl Graph {
         }
         let mut words = vec![0x0723_0203, 0x0001_0000, 0, next, 0];
         inst(&mut words, 17, &[1]);
-        if sample_index.is_some(){inst(&mut words,17,&[35]);} // SampleRateShading
+        if sample_index.is_some()||!output.is_vertex()&&self.inputs.iter().enumerate().any(|(i,input)|input.is_some()&&self.input_interpolation[i].samples_per_fragment()){inst(&mut words,17,&[35]);} // SampleRateShading
         if has_query { inst(&mut words, 17, &[50]); }
         if self.bindings.contains(&Some(BindingKind::ColorTextureCubeArray))||self.bindings.contains(&Some(BindingKind::DepthTextureCubeArray)){inst(&mut words,17,&[45]);}
         if self.bindings.contains(&Some(BindingKind::ColorTexture1d)) || self.bindings.contains(&Some(BindingKind::ColorTexture1dArray)) { inst(&mut words, 17, &[43]); } // Shader capability

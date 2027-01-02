@@ -2268,7 +2268,7 @@ impl PersistentDevice {
         if plan.logic_operation().is_some()&&!self.0.logic_op{return Err(GpuError::NotImplemented(crate::Backend::Vulkan));}
         if plan.uses_dual_source_blend()&&!self.0.dual_src_blend{return Err(GpuError::NotImplemented(crate::Backend::Vulkan));}
         let msaa=plan.multisample_raster();
-        if msaa.alpha_to_one&&!self.0.multisample_raster_support.alpha_to_one||(msaa.minimum_sample_shading.is_some()||plan.uses_sample_index())&&!self.0.multisample_raster_support.sample_shading{return Err(GpuError::NotImplemented(crate::Backend::Vulkan));}
+        if msaa.alpha_to_one&&!self.0.multisample_raster_support.alpha_to_one||(msaa.minimum_sample_shading.is_some()||plan.requires_sample_shading())&&!self.0.multisample_raster_support.sample_shading{return Err(GpuError::NotImplemented(crate::Backend::Vulkan));}
         if plan.point_size().is_some_and(|size| size > 1) && !self.0.large_points { return Err(GpuError::NotImplemented(crate::Backend::Vulkan)); }
         if plan.polygon_mode() == crate::api::PolygonMode::Line && !self.0.fill_mode_non_solid {
             return Err(GpuError::NotImplemented(crate::Backend::Vulkan));

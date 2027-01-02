@@ -408,9 +408,9 @@ pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
         depth_bias: u32::from(plan.depth_bias().is_some()), bias_constant: plan.depth_bias().map_or(0.0, |b| b.constant),
         bias_clamp: plan.depth_raster_options().bias_clamp, bias_slope: plan.depth_bias().map_or(0.0, |b| b.slope), line_width: 1.0,
     };
-    let sample_mask=plan.sample_mask();let raster=plan.multisample_raster();
-    let multisample = MultisampleState { s_type: 24, next: ptr::null(), flags: 0, samples: plan.samples(), sample_shading: u32::from(raster.minimum_sample_shading.is_some()||plan.uses_sample_index()),
-        min_sample_shading:if plan.uses_sample_index(){1.0}else{raster.minimum_sample_shading.unwrap_or(0.0)}, sample_mask:sample_mask.as_ref().map_or(ptr::null(),std::ptr::from_ref), alpha_to_coverage: u32::from(plan.alpha_to_coverage()), alpha_to_one:u32::from(raster.alpha_to_one) };
+    let sample_mask=plan.sample_mask();let msaa_raster=plan.multisample_raster();
+    let multisample = MultisampleState { s_type: 24, next: ptr::null(), flags: 0, samples: plan.samples(), sample_shading: u32::from(msaa_raster.minimum_sample_shading.is_some()||plan.requires_sample_shading()),
+        min_sample_shading:if plan.requires_sample_shading(){1.0}else{msaa_raster.minimum_sample_shading.unwrap_or(0.0)}, sample_mask:sample_mask.as_ref().map_or(ptr::null(),std::ptr::from_ref), alpha_to_coverage: u32::from(plan.alpha_to_coverage()), alpha_to_one:u32::from(msaa_raster.alpha_to_one) };
     let factor = |f| match f {
         BlendFactor::Zero => 0, BlendFactor::One => 1, BlendFactor::SrcColor => 2, BlendFactor::OneMinusSrcColor => 3,
         BlendFactor::DstColor => 4, BlendFactor::OneMinusDstColor => 5, BlendFactor::SrcAlpha => 6,
