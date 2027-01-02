@@ -193,9 +193,63 @@ impl StereoCamera{
     }
 }
 
+/// Three.js ArrayCamera's parent perspective and ordered subcameras.
+/// Viewports use integer [x,y,width,height] framebuffer pixels, bottom-left
+/// origin. No renderer or device-bound multiview resources are owned here.
 #[derive(Clone,Debug,Default,PartialEq)]
-pub struct ArrayCamera {pub cameras:Vec<PerspectiveCamera>}
-impl ArrayCamera{pub fn new(cameras:Vec<PerspectiveCamera>)->Self{Self{cameras}}}
+pub struct ArrayCamera {
+    pub base:PerspectiveCamera,
+    pub cameras:Vec<PerspectiveCamera>,
+    pub viewports:Vec<[u32;4]>,
+    pub per_camera_frustum_culled:bool,
+}
+impl ArrayCamera{
+    /// Existing callers can build the camera list first, then set viewports.
+    pub fn new(cameras:Vec<PerspectiveCamera>)->Self{Self{cameras,..Self::default()}}
+    fn validate_viewports(&self,viewports:&[[u32;4]])->Result<(),MathError>{
+        if viewports.len()!=self.cameras.len()||viewports.len()>1024{return Err(MathError::InvalidParameter);}
+        for &[x,y,w,h] in viewports{
+            if w==0||h==0||x.checked_add(w).is_none()||y.checked_add(h).is_none(){return Err(MathError::InvalidParameter);}
+        }Ok(())
+    }
+    pub fn set_viewports(&mut self,viewports:Vec<[u32;4]>)->Result<&mut Self,MathError>{
+        self.validate_viewports(&viewports)?;self.viewports=viewports;Ok(self)
+    }
+    /// Map a framebuffer position to one subcamera's NDC rectangle. Use
+    /// half-open edges, allowing a shared seam to belong to exactly one
+    /// adjacent viewport. Overlapping viewports can both accept a point.
+    pub fn viewport_ndc(&self,index:usize,pixel:Vector2)->Result<Option<Vector2>,MathError>{
+        self.validate_viewports(&self.viewports)?;
+        if !pixel.is_finite(){return Err(MathError::NonFinite);}
+        let &[x,y,w,h]=self.viewports.get(index).ok_or(MathError::InvalidParameter)?;
+        let (px,py)=(f64::from(pixel.x)-f64::from(x),f64::from(pixel.y)-f64::from(y));
+        if px<0.0||py<0.0||px>=f64::from(w)||py>=f64::from(h){return Ok(None);}
+        Ok(Some(Vector2::new((2.0*px/f64::from(w)-1.0)as f32,(2.0*py/f64::from(h)-1.0)as f32)))
+    }
+    /// Generate an ordinary scene ray from a point inside a selected view.
+    pub fn ray_from_viewport(&self,index:usize,pixel:Vector2)->Result<Option<Ray>,MathError>{
+        let Some(ndc)=self.viewport_ndc(index,pixel)?else{return Ok(None);};
+        Ok(Some(self.cameras[index].ray_from_ndc(ndc)?))
+    }
+    /// Frustum culling selection for a world-space box. The common camera
+    /// gates all views when per-camera culling is off. When enabled, each
+    /// subcamera independently tests the box, returning authored indices.
+    /// A renderer's own object visibility/layers are still separate.
+    pub fn visible_views(&self,bounds:crate::Box3)->Result<Vec<usize>,MathError>{
+        self.validate_viewports(&self.viewports)?;
+        if bounds.is_empty(){return Ok(Vec::new());}
+        if !bounds.min.is_finite()||!bounds.max.is_finite(){return Err(MathError::NonFinite);}
+        let intersects=|camera:&Camera|->Result<bool,MathError>{
+            let matrix=camera.projection_matrix.multiplied(camera.view_matrix()?);
+            Ok(crate::Frustum::from_projection_matrix(matrix,camera.clip_space)?.intersects_box(bounds))
+        };
+        if !self.per_camera_frustum_culled{return Ok(if intersects(&self.base.camera)?{(0..self.cameras.len()).collect()}else{Vec::new()});}
+        let mut visible=Vec::new();
+        for (index,camera) in self.cameras.iter().enumerate(){if intersects(&camera.camera)?{visible.push(index);}}Ok(visible)
+    }
+}
+impl Deref for ArrayCamera{type Target=PerspectiveCamera;fn deref(&self)->&PerspectiveCamera{&self.base}}
+impl DerefMut for ArrayCamera{fn deref_mut(&mut self)->&mut PerspectiveCamera{&mut self.base}}
 
 #[derive(Clone,Debug,PartialEq)]
 pub struct CubeCamera{pub cameras:[PerspectiveCamera;6],pub position:Vector3}
