@@ -611,7 +611,7 @@ mod native {
             send!(desc.ptr(), c"setStorageMode:", (), usize => STORAGE_PRIVATE);
             // No channel layout change is exposed. Apple does not require (and
             // advises against) PixelFormatView usage for linear/sRGB pairs.
-            let usage=(if descriptor.usage().contains(ImageUsage::SAMPLED){1}else{0}) | (if descriptor.usage().contains(ImageUsage::DEPTH_STENCIL_ATTACHMENT){4}else{0});
+            let usage=(if descriptor.usage().contains(ImageUsage::SAMPLED){1}else{0}) | (if descriptor.usage().contains(ImageUsage::DEPTH_STENCIL_ATTACHMENT)||descriptor.usage().contains(ImageUsage::COLOR_ATTACHMENT){4}else{0});
             send!(desc.ptr(), c"setUsage:", (), usize => usage);
             Owned::new(send!(self.0.device.ptr(), c"newTextureWithDescriptor:", Object, Object => desc.ptr()),
                 "newTextureWithDescriptor shaped image").map(|object| self.own(object))
@@ -673,6 +673,19 @@ mod native {
             }
             send!(blit.as_ptr(), c"endEncoding", ());
             self.complete(command, &[image, &staging])
+        }
+
+        pub(crate) fn clear_shaped_color_layers(&self,targets:&[crate::native_device::PreparedShapedColorClear<'_,PersistentResource>])->Result<(),GpuError>{
+            for &(image,_,_,_,_) in targets{self.same(image)?;}
+            let owners:Vec<_>=targets.iter().map(|target|target.0).collect();let _pool=Pool::new()?;let class=class(c"MTLRenderPassDescriptor","MTLRenderPassDescriptor")?;let command=object(send!(self.0.queue.ptr(),c"commandBuffer",Object),"commandBuffer")?;
+            for &(image,_,mip,layer,color) in targets{
+                let pass=object(send!(class,c"renderPassDescriptor",Object),"renderPassDescriptor")?;let attachment=color_attachment(pass.as_ptr())?;
+                send!(attachment,c"setTexture:",(),Object=>image.ptr());send!(attachment,c"setLevel:",(),usize=>mip as usize);send!(attachment,c"setSlice:",(),usize=>layer as usize);
+                send!(attachment,c"setLoadAction:",(),usize=>LOAD_CLEAR);send!(attachment,c"setStoreAction:",(),usize=>STORE);
+                send!(attachment,c"setClearColor:",(),ClearColor=>ClearColor{red:f64::from(color[0]),green:f64::from(color[1]),blue:f64::from(color[2]),alpha:f64::from(color[3])});
+                let encoder=object(send!(command.as_ptr(),c"renderCommandEncoderWithDescriptor:",Object,Object=>pass.as_ptr()),"color image clear encoder")?;send!(encoder.as_ptr(),c"endEncoding",());
+            }
+            self.complete(command,&owners)
         }
 
         pub(crate) fn clear_shaped_depth_layers(&self,targets:&[crate::native_device::PreparedShapedDepthClear<'_,PersistentResource>])->Result<(),GpuError>{

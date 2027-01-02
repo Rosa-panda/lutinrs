@@ -469,6 +469,20 @@ pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
     Ok(GraphPipelineResources { pipeline, layout, render_pass })
 }
 
+pub(in crate::loader::native::device) fn color_clear_pass<'a>(library:&Library,device:DeviceRef<'a>,descriptor:crate::TextureDescriptor)->Result<OwnedResource<'a>,GpuError>{
+    let attachment=AttachmentDescription{flags:0,format:super::native_format(descriptor.format()),samples:descriptor.samples(),load_op:1,store_op:0,stencil_load_op:2,stencil_store_op:1,initial_layout:2,final_layout:2};
+    let color=AttachmentReference{attachment:0,layout:2};let subpass=SubpassDescription{flags:0,bind_point:0,input_count:0,inputs:ptr::null(),color_count:1,colors:&color,resolves:ptr::null(),depth:ptr::null(),preserve_count:0,preserves:ptr::null()};
+    let pass=RenderPassInfo{s_type:38,next:ptr::null(),flags:0,attachment_count:1,attachments:&attachment,subpass_count:1,subpasses:&subpass,dependency_count:0,dependencies:ptr::null()};
+    Ok(create!(library,device,pass,RenderPassInfo,c"vkCreateRenderPass","vkCreateRenderPass",c"vkDestroyRenderPass","vkDestroyRenderPass"))
+}
+
+pub(in crate::loader::native::device) fn record_color_clear(library:&Library,command:Handle,render_pass:Resource,framebuffer:Resource,extent:crate::Extent2d,clear:[f32;4])->Result<(),GpuError>{
+    let begin=direct_command!(library,c"vkCmdBeginRenderPass","vkCmdBeginRenderPass",BeginRender);let end=direct_command!(library,c"vkCmdEndRenderPass","vkCmdEndRenderPass",EndRender);
+    let pass=RenderBegin{s_type:43,next:ptr::null(),render_pass,framebuffer,area:Rect2d{x:0,y:0,width:extent.width(),height:extent.height()},clear_count:1,clear_values:&clear};
+    // SAFETY: validated native color attachment layout and owners held through completion.
+    unsafe{begin(command,&pass,0);end(command);}Ok(())
+}
+
 pub(in crate::loader::native::device) fn depth_clear_pass<'a>(library: &Library, device: DeviceRef<'a>, descriptor: crate::TextureDescriptor) -> Result<OwnedResource<'a>, GpuError> {
     let stencil = descriptor.format().has_stencil();
     let attachment = AttachmentDescription { flags: 0, format: super::native_format(descriptor.format()), samples: descriptor.samples(),

@@ -249,6 +249,7 @@ pub(super) fn allocate_shaped_image<'a>(library: &Library, physical: Handle, dev
     if descriptor.usage().contains(ImageUsage::COPY_DESTINATION) { usage |= 2; }
     if descriptor.usage().contains(ImageUsage::SAMPLED) { usage |= 4; }
     if descriptor.usage().contains(ImageUsage::DEPTH_STENCIL_ATTACHMENT){usage|=0x20;}
+    if descriptor.usage().contains(ImageUsage::COLOR_ATTACHMENT){usage|=0x10;}
     let (image_type, mut flags) = match descriptor.shape() {
         ImageShape::D1 { .. } => (0, 0), ImageShape::D2 { .. } => (1, 0),
         ImageShape::D3(_) => (2, 0), ImageShape::Cube { .. } => (1, 0x10),

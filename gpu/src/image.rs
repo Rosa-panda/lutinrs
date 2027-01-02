@@ -307,8 +307,9 @@ impl ImageDescriptor {
             if self.samples!=1||!matches!(self.shape,ImageShape::D2{..}|ImageShape::Cube{..})||self.usage.contains(ImageUsage::STORAGE)||self.usage.contains(ImageUsage::COLOR_ATTACHMENT)||self.subresource_count()?>32768{return Err(invalid("depth array/cube baseline requires single-sample depth images"));}
             return Ok(());
         }
+        if self.usage.contains(ImageUsage::COLOR_ATTACHMENT)&&(!matches!(self.shape,ImageShape::D2{..}|ImageShape::Cube{..})||self.format.color_texture_format().is_none()||self.format.compressed()){return Err(invalid("native shaped color attachments require exact uncompressed 2D/cube format"));}
         if self.samples != 1 || self.format.has_depth() || self.format.has_stencil()
-            || self.usage.contains(ImageUsage::STORAGE) || self.usage.contains(ImageUsage::COLOR_ATTACHMENT)
+            || self.usage.contains(ImageUsage::STORAGE)
             || !self.format.compressed() && !matches!(self.format, ImageFormat::R8Unorm | ImageFormat::R8Snorm | ImageFormat::Rg8Unorm | ImageFormat::Rg8Snorm | ImageFormat::Rgb8Unorm | ImageFormat::Rgb8Srgb | ImageFormat::Rgba8Unorm | ImageFormat::Rgba8Srgb
                 | ImageFormat::Rgba8Snorm | ImageFormat::Bgra8Unorm | ImageFormat::Bgra8Srgb | ImageFormat::R16Unorm | ImageFormat::R16Snorm | ImageFormat::Rg16Unorm | ImageFormat::Rg16Snorm | ImageFormat::Rgba16Unorm | ImageFormat::Rgba16Snorm | ImageFormat::R16Float | ImageFormat::Rg16Float
                 | ImageFormat::Rgba16Float | ImageFormat::R32Float | ImageFormat::Rg32Float | ImageFormat::Rgba32Float | ImageFormat::Rgb10a2Unorm | ImageFormat::Rg11b10Float) {
