@@ -327,7 +327,7 @@ pub(super) fn clear(library: &Library, physical: Handle, device: &OwnedHandle<'_
     // range; transfer-to-host barrier, queue completion and coherent memory
     // establish availability/visibility, guard keeps the mapping live.
     let bytes = unsafe { std::slice::from_raw_parts(mapping.ptr.as_ptr(), BYTE_COUNT) };
-    if !bytes.chunks_exact(4).all(|pixel| pixel == COLOR) {
+    if !bytes.as_chunks::<4>().0.iter().all(|pixel| *pixel == COLOR) {
         return Err(GpuError::OffscreenReadbackMismatch);
     }
     output.extend_from_slice(bytes);
