@@ -2,7 +2,7 @@
 //! https://openexr.com/en/latest/OpenEXRFileLayout.html
 //! Compared with pinned Three.js r188 EXRLoader for ZIP/RLE byte reconstruction.
 //! Single-part, one-level, full-resolution UINT/HALF/FLOAT channels.
-//! No implicit I/O, tiled/deep data, PIZ/DWA or external codecs.
+//! No implicit I/O, tiled/deep data, DWA or external codecs.
 use crate::{AttributeScalar,Float16,Loader,LoaderError,PixelFormat,TexelData,TextureError,TextureImage};
 use std::{collections::BTreeMap,fmt};
 const MAX_BYTES:usize=128*1024*1024;
@@ -16,9 +16,9 @@ impl fmt::Display for ExrError{fn fmt(&self,f:&mut fmt::Formatter<'_>)->fmt::Res
 impl std::error::Error for ExrError{}
 impl From<TextureError> for ExrError{fn from(v:TextureError)->Self{Self::Texture(v)}}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum ExrCompression{None,Rle,Zips,Zip,Pxr24,B44,B44a}
+pub enum ExrCompression{None,Rle,Zips,Zip,Piz,Pxr24,B44,B44a}
 impl ExrCompression{
-    fn rows(self)->usize{match self{Self::Zip|Self::Pxr24=>16,Self::B44|Self::B44a=>32,_=>1}}
+    fn rows(self)->usize{match self{Self::Zip|Self::Pxr24=>16,Self::Piz|Self::B44|Self::B44a=>32,_=>1}}
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum ExrLineOrder{IncreasingY,DecreasingY}
@@ -236,6 +236,144 @@ fn decode_b44(raw:&[u8],channels:&[ExrChannel],width:usize,rows:usize,expected:u
     if reader.at!=raw.len()||channel_offset!=stride{return Err(ExrError::Invalid);}Ok(out)
 }
 
+
+// OpenEXR PIZ: bitmap value compaction, reversed canonical Huffman and
+// hierarchical 14/16-bit integer wavelet. Original bounded implementation,
+// compared to official OpenEXR v3.2.4 ImfHuf/ImfWav/ImfPizCompressor.
+struct PizBits<'a>{data:&'a[u8],position:usize,limit:usize}
+impl PizBits<'_>{
+    fn read(&mut self,count:usize)->Result<u64,ExrError>{
+        if count>58||self.position.checked_add(count).filter(|&n|n<=self.limit).is_none(){return Err(ExrError::Truncated);}
+        let mut result=0u64;for _ in 0..count{
+            let b=*self.data.get(self.position/8).ok_or(ExrError::Truncated)?;
+            result=(result<<1)|((b>>(7-self.position%8))&1)as u64;self.position+=1;
+        }Ok(result)
+    }
+}
+fn piz_huffman(bytes:&[u8],words:usize)->Result<Vec<u16>,ExrError>{
+    let mut r=Reader{bytes,at:0};
+    let min=r.u32()?as usize;let repeat=r.u32()?as usize;let table_size=r.u32()?as usize;let n_bits=r.u32()?as usize;
+    if r.u32()?!=0||min>repeat||repeat>65536||table_size==0||n_bits==0{return Err(ExrError::Invalid);}
+    let table=r.take(table_size)?;let coded=r.take(n_bits.div_ceil(8))?;
+    if r.at!=bytes.len(){return Err(ExrError::Invalid);}
+    let mut bits=PizBits{data:table,position:0,limit:table.len().checked_mul(8).ok_or(ExrError::Limit)?};
+    let symbols=repeat-min+1;let mut lengths=Vec::with_capacity(symbols);
+    while lengths.len()<symbols{
+        let value=bits.read(6)?as usize;
+        if value<=58{lengths.push(value);}
+        else{
+            let run=if value==63{bits.read(8)?as usize+6}else{value-59+2};
+            let end=lengths.len().checked_add(run).filter(|&n|n<=symbols).ok_or(ExrError::Invalid)?;lengths.resize(end,0);
+        }
+    }
+    if bits.position.div_ceil(8)!=table_size||lengths.last()==Some(&0){return Err(ExrError::Invalid);}
+    if bits.read(bits.limit-bits.position)?!=0{return Err(ExrError::Invalid);}
+    let mut ordered:Vec<Vec<u32>>=(0..59).map(|_|Vec::new()).collect();
+    for (i,&length) in lengths.iter().enumerate(){if length!=0{ordered[length].push((i+min)as u32);}}
+    // PIZ assigns canonical intervals longest-first, unlike conventional
+    // ascending-length JPEG. Verify their prefix regions do not overlap.
+    let mut first=[0u64;59];let mut code=0u64;let mut ranges=Vec::new();
+    for length in (1..=58).rev(){
+        first[length]=code;let count=ordered[length].len()as u64;
+        let end=code.checked_add(count).ok_or(ExrError::Invalid)?;
+        if end>1u64<<length{return Err(ExrError::Invalid);}
+        if count>0{ranges.push((code<<(58-length),end<<(58-length)));}
+        code=end>>1;
+    }
+    ranges.sort_unstable();if ranges.windows(2).any(|v|v[0].1>v[1].0){return Err(ExrError::Invalid);}
+    let mut data=PizBits{data:coded,position:0,limit:n_bits};let mut out=Vec::<u16>::with_capacity(words);
+    while data.position<n_bits{
+        let mut c=0u64;let mut symbol=None;
+        for length in 1..=58{
+            c=(c<<1)|data.read(1)?;
+            if c>=first[length]{
+                let i=c-first[length];if i<ordered[length].len()as u64{symbol=Some(ordered[length][i as usize]);break;}
+            }
+        }
+        let symbol=symbol.ok_or(ExrError::Invalid)?;
+        if symbol==repeat as u32{
+            let count=data.read(8)?as usize;let last=*out.last().ok_or(ExrError::Invalid)?;
+            if count==0||out.len().checked_add(count).filter(|&n|n<=words).is_none(){return Err(ExrError::Invalid);}
+            out.resize(out.len()+count,last);
+        }else{
+            if symbol>65535||out.len()>=words{return Err(ExrError::Invalid);}out.push(symbol as u16);
+        }
+    }
+    if out.len()!=words{return Err(ExrError::Invalid);}
+    let mut pad=PizBits{data:coded,position:n_bits,limit:coded.len()*8};
+    if pad.read(pad.limit-pad.position)?!=0{return Err(ExrError::Invalid);}
+    Ok(out)
+}
+fn piz_pair(low:u16,high:u16,small:bool)->(u16,u16){
+    if small{
+        let l=low as i16 as i32;let h=high as i16 as i32;
+        let a=l+(h&1)+(h>>1);(a as u16,(a-h)as u16)
+    }else{
+        let b=low.wrapping_sub(high>>1);let a=high.wrapping_add(b).wrapping_sub(0x8000);(a,b)
+    }
+}
+fn piz_wavelet(plane:&mut[u16],width:usize,height:usize,words_per_pixel:usize,word:usize,small:bool)->Result<(),ExrError>{
+    if width==0||height==0||word>=words_per_pixel||width.checked_mul(height).and_then(|n|n.checked_mul(words_per_pixel))!=Some(plane.len()){return Err(ExrError::Invalid);}
+    let min=width.min(height);let mut span=1usize;
+    while span<=min/2{span*=2;}
+    let index=|x:usize,y:usize|(y*width+x)*words_per_pixel+word;
+    while span>=2{
+        let half=span/2;let full_cols=width/span;let full_rows=height/span;
+        // Reconstruct 2D blocks at this dyadic scale, followed by the
+        // unmatched one-dimensional row and column at the right/bottom edge.
+        for row in 0..full_rows{
+            let y=row*span;
+            for col in 0..full_cols{
+                let x=col*span;let a=index(x,y);let b=index(x+half,y);let c=index(x,y+half);let d=index(x+half,y+half);
+                let (l0,l1)=piz_pair(plane[a],plane[c],small);let (r0,r1)=piz_pair(plane[b],plane[d],small);
+                let (v0,v1)=piz_pair(l0,r0,small);let (v2,v3)=piz_pair(l1,r1,small);
+                plane[a]=v0;plane[b]=v1;plane[c]=v2;plane[d]=v3;
+            }
+            if width%span>=half{
+                let x=full_cols*span;let a=index(x,y);let b=index(x,y+half);
+                let (v0,v1)=piz_pair(plane[a],plane[b],small);plane[a]=v0;plane[b]=v1;
+            }
+        }
+        if height%span>=half{
+            let y=full_rows*span;
+            for col in 0..full_cols{
+                let x=col*span;let a=index(x,y);let b=index(x+half,y);
+                let (v0,v1)=piz_pair(plane[a],plane[b],small);plane[a]=v0;plane[b]=v1;
+            }
+        }
+        span=half;
+    }Ok(())
+}
+fn decode_piz(raw:&[u8],channels:&[ExrChannel],width:usize,rows:usize,expected:usize)->Result<Vec<u8>,ExrError>{
+    if expected%2!=0{return Err(ExrError::Invalid);}
+    let mut reader=Reader{bytes:raw,at:0};
+    fn word(r:&mut Reader<'_>)->Result<u16,ExrError>{Ok(u16::from_le_bytes(r.take(2)?.try_into().map_err(|_|ExrError::Truncated)?))}
+    let min=word(&mut reader)?as usize;let max=word(&mut reader)?as usize;
+    if min>=8192||max>=8192{return Err(ExrError::Invalid);}
+    let mut bitmap=[0u8;8192];
+    if min<=max{bitmap[min..=max].copy_from_slice(reader.take(max-min+1)?);}
+    if bitmap[0]&1!=0{return Err(ExrError::Invalid);}
+    let mut lut=Vec::<u16>::new();lut.push(0);
+    for i in 1..65536{if bitmap[i/8]&(1<<(i%8))!=0{lut.push(i as u16);}}
+    let length=reader.u32()?as usize;let compressed=reader.take(length)?;
+    if reader.at!=raw.len(){return Err(ExrError::Invalid);}
+    let mut values=piz_huffman(compressed,expected/2)?;
+    let small=lut.len()-1<(1<<14);let mut offsets=Vec::with_capacity(channels.len());let mut at=0usize;
+    for channel in channels{
+        let words=channel.data.scalar_bytes()/2;let count=width.checked_mul(rows).and_then(|n|n.checked_mul(words)).ok_or(ExrError::Limit)?;
+        let end=at.checked_add(count).ok_or(ExrError::Limit)?;let plane=values.get_mut(at..end).ok_or(ExrError::Invalid)?;
+        for word in 0..words{piz_wavelet(plane,width,rows,words,word,small)?;}
+        for v in plane{*v=*lut.get(*v as usize).ok_or(ExrError::Invalid)?;}
+        offsets.push((at,width*words));at=end;
+    }
+    if at!=values.len(){return Err(ExrError::Invalid);}
+    let mut out=Vec::with_capacity(expected);
+    for y in 0..rows{for &(offset,stride) in &offsets{
+        let start=offset+y*stride;for &word in &values[start..start+stride]{out.extend_from_slice(&word.to_le_bytes());}
+    }}
+    if out.len()!=expected{return Err(ExrError::Invalid);}Ok(out)
+}
+
 #[derive(Clone,Copy,Debug,Default)]
 pub struct EXRLoader;
 impl EXRLoader{
@@ -260,7 +398,7 @@ impl EXRLoader{
         let data_window=window(attr(&attributes,"dataWindow","box2i")?)?;let display_window=window(attr(&attributes,"displayWindow","box2i")?)?;
         let [width,height]=data_window.dimensions()?;
         let pixels=width.checked_mul(height).filter(|&n|n<=MAX_PIXELS&&width<=8192&&height<=8192).ok_or(ExrError::Limit)?;
-        let compression=match attr(&attributes,"compression","compression")?{[0]=>ExrCompression::None,[1]=>ExrCompression::Rle,[2]=>ExrCompression::Zips,[3]=>ExrCompression::Zip,[5]=>ExrCompression::Pxr24,[6]=>ExrCompression::B44,[7]=>ExrCompression::B44a,_=>return Err(ExrError::Unsupported("EXR compression"))};
+        let compression=match attr(&attributes,"compression","compression")?{[0]=>ExrCompression::None,[1]=>ExrCompression::Rle,[2]=>ExrCompression::Zips,[3]=>ExrCompression::Zip,[4]=>ExrCompression::Piz,[5]=>ExrCompression::Pxr24,[6]=>ExrCompression::B44,[7]=>ExrCompression::B44a,_=>return Err(ExrError::Unsupported("EXR compression"))};
         let line_order=match attr(&attributes,"lineOrder","lineOrder")?{[0]=>ExrLineOrder::IncreasingY,[1]=>ExrLineOrder::DecreasingY,_=>return Err(ExrError::Unsupported("EXR scanline order"))};
         for key in ["pixelAspectRatio","screenWindowWidth"]{
             let b=attr(&attributes,key,"float")?;let v=f32::from_le_bytes(b.try_into().map_err(|_|ExrError::Invalid)?);
@@ -288,6 +426,7 @@ impl EXRLoader{
                 unpacked=match compression{
                     ExrCompression::Rle=>undo_preprocess(rle(raw,expected)?),
                     ExrCompression::Zip|ExrCompression::Zips=>undo_preprocess(crate::png_decode::inflate(raw,expected)?),
+                    ExrCompression::Piz=>decode_piz(raw,&channels,width,line_count,expected)?,
                     ExrCompression::Pxr24=>decode_pxr24(raw,&channels,width,line_count,expected)?,
                     ExrCompression::B44|ExrCompression::B44a=>decode_b44(raw,&channels,width,line_count,expected,compression==ExrCompression::B44a)?,
                     ExrCompression::None=>return Err(ExrError::Invalid),

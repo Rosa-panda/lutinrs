@@ -4633,7 +4633,7 @@
       "rust_path": "lutinrs_three::EXRLoader",
       "category": "textures",
       "source_path": "src/exr.rs",
-      "source_line": 240,
+      "source_line": 378,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -4723,7 +4723,7 @@
       "rust_path": "lutinrs_three::decode_exr_texture",
       "category": "textures",
       "source_path": "src/exr.rs",
-      "source_line": 316,
+      "source_line": 455,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"

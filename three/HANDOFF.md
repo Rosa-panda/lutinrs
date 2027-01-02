@@ -89,3 +89,5 @@ All these are later source-only code stages. First run exact-head local formatti
 - EXR PXR24 additional admitted scanline mode preserves UINT/HALF and restores FLOAT upper24 bits; verify precision and raw fallback with mixed-channel local fixtures. PIZ/B44/DWA still unsupported.
 
 - EXR B44/B44A added via bounded 4×4 HALF block decode with pLinear inverse and uninterpreted UINT/FLOAT channel words. Independent local fixture comparison needed for flat tags, cropped blocks, mixed channels, raw fallback and numerical pLinear mapping. PIZ/DWA remain unsupported.
+
+- EXR PIZ admitted single scanline path: independent Huffman/bitmap/14-/16-bit wavelet. Validate local standard PIZ fixture for mixed word planes, full 16-bit compact ranges, odd width/last chunk, table lengths and raw fallback. DWAA/DWAB and other codecs remain explicit unsupported. No active cloud tests.
