@@ -785,3 +785,5 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - [Pinned r188 static asset comparison](R188_ASSET_PARITY.md) lists actual counterparts, remaining unsupported boundaries and local validation status.
 
 - `lutinrs_three::LUTImageLoader` — [src/lut.rs](src/lut.rs#L184), local RGBA volume/image strip; r188 source-only, no host I/O.
+
+- `lutinrs_three::KTX2Exporter` — [src/ktx.rs](src/ktx.rs#L407), local uncompressed static U8 texture/mip writing; source-only.

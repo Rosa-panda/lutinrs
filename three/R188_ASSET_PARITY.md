@@ -78,7 +78,7 @@ source-only stages.
 | `examples/jsm/loaders/DDSLoader.js` 0a533dec | parse | `DDSLoader::{parse,parse_texture}`, DdsTexture::decode_mip | Partial; bounded admitted formats/dimensions/mips, not all vendor compression. |
 | `examples/jsm/loaders/KTXLoader.js` 498f1f69 | parse | `KTXLoader::{parse,parse_with_mipmaps}` | Partial; bounded KTX1 mip/block data and selected CPU decode. |
 | `examples/jsm/loaders/KTX2Loader.js` efe760ee | parse/load, setTranscoderPath/setWorkerLimit, detectSupport/init/dispose | `KTX2Loader::parse`, Ktx2Data, None/Zlib supercompression | Partial; Basis/UASTC/ETC transcoder support is a local specialist gap, renderer support negotiation #185. |
-| `examples/jsm/exporters/KTX2Exporter.js` f3e72e00 | parse | No native KTX2 writer in reviewed symbols | Missing; an ordinary explicit uncompressed/static writer is separable from deep Basis/GPU compression. |
+| `examples/jsm/exporters/KTX2Exporter.js` f3e72e00 | parse | `KTX2Exporter::{parse,parse_image,parse_levels}` | Partial; new ordinary local U8 2D/3D base and explicit authored mip writer, matching admitted native reader formats with DFD. Float/half, Basis/GPU readback remain specialist/gated. |
 | `examples/jsm/loaders/DRACOLoader.js` 84a2a813 | parse/load, decodeDracoFile/decodeGeometry, decoder config/path/worker/preload/dispose | No native Draco codec; meshopt is a different implemented format | Local specialist missing; do not claim meshopt substitutes Draco. |
 | `examples/jsm/exporters/DRACOExporter.js` f8a2a86e | parse/parseAsync | No native Draco encoder | Local specialist missing. |
 | `examples/jsm/loaders/HDRLoader.js` 087b4c5c / `RGBELoader.js` 4dc5748d | parse, setDataType; RGBELoader alias | `HDRLoader::{parse,parse_texture,parse_environment}`, RGBELoader alias | Partial; native admitted Radiance formats/representation, not exact dynamic setDataType API. |
@@ -105,7 +105,7 @@ separately; this asset-specific file does not replace it.
 1. Decoded image-strip LUT loader now present (see latest additions); local orientation/format validation pending.
 2. Native static SVG stroke geometry/material surface, limited honest
    joins/caps when practical; deeper triangulation can stay local.
-3. Basic explicit KTX2 static writer if useful, without Basis transcode
+3. Basic explicit KTX2 static writer now present (raw U8 subset), without Basis transcode
    or GPU readback. Core texture layer-dirty descriptor contract if it
    can be added without changing existing owned constructor semantics.
 4. More complete static scene/material data contract only where actual
@@ -135,3 +135,5 @@ separately; this asset-specific file does not replace it.
   remains pending; no claim render parity or cloud execution.
 
 - LUTImageLoader.js (b8dd2669): native direct red-fastest packed RGBA8, horizontal N²×N and vertical N×N² RGB(A)8 strips, byte-exact RGBA/opaque RGB and explicit source-row flip. Outputs uniform-domain Lut3D or owned Data3DTexture with no-color-space sampling, clamp axes, linear filters, no mips. PNG/JPEG decode via admitted native bytes, no implicit canvas/I/O. No arbitrary square grids, higher bit depths, browser color conversion or canvas transform quirks claimed.
+
+- KTX2Exporter.js (f3e72e00): native static uncompressed U8 2D/3D source or explicitly authored mip levels. Standard explicit VkFormat, Khronos basic DFD with correct color/alpha channel qualifiers, writer metadata, checked level index/LCM alignment/smallest-mip-first layout and unchanged raw texels. Supported R/RG linear and RGB/RGBA linear/sRGB (RGB is a native explicit-format extension). No implicit mip generation, transforms, GPU readback, Basis/supercompression encoding, half/F32 or unsupported color spaces. Source-only; local external-reader roundtrip pending.

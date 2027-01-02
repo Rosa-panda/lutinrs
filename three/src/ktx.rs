@@ -399,3 +399,108 @@ impl crate::Loader for KTX2Loader{
         KTX2Loader::parse(self,bytes).map_err(|error|match error{KtxError::TooLarge=>crate::LoaderError::Limit,KtxError::Unsupported(_)=>crate::LoaderError::Unsupported{line:0},_=>crate::LoaderError::Malformed{line:0}})
     }
 }
+
+/// Local static KTX2 writer for explicit unsigned-byte data textures.
+/// Compared with pinned r188 KTX2Exporter.js and the Khronos KTX2 header,
+/// DFD and level layout. No GPU readback, transcode, or supercompression.
+#[derive(Clone,Copy,Debug,Default)]
+pub struct KTX2Exporter;
+impl KTX2Exporter{
+    pub fn new()->Self{Self}
+    /// Export a base 2D or 3D data source, with no implicit mip generation.
+    /// Embedded texels are written as-is; transforms/sampler state do not
+    /// become texture data. Reject ambiguous flip/premultiplication flags.
+    pub fn parse(&self,texture:&Texture)->Result<Vec<u8>,KtxError>{
+        if texture.flip_y||texture.premultiply_alpha{return Err(KtxError::Unsupported("KTX2 explicit raw orientation/alpha"));}
+        let (image,kind)=match &texture.source.data{
+            SourceData::Image(image)=>(image,KtxKind::Texture2D),
+            SourceData::Volume(image)=>(image,KtxKind::Volume{depth:image.depth}),
+            _=>return Err(KtxError::Unsupported("KTX2 exporter requires local 2D/3D data")),
+        };
+        self.parse_levels(std::slice::from_ref(image),texture.color_space,kind)
+    }
+    /// Export caller-provided image data directly. Depth greater than one
+    /// selects a volume; use parse_levels to explicitly encode a depth-one
+    /// 3D texture. Texture bytes are tightly packed and unmodified.
+    pub fn parse_image(&self,image:&TextureImage,space:ColorSpace)->Result<Vec<u8>,KtxError>{
+        let kind=if image.depth==1{KtxKind::Texture2D}else{KtxKind::Volume{depth:image.depth}};
+        self.parse_levels(std::slice::from_ref(image),space,kind)
+    }
+    /// Authored mip levels in increasing level index. KTX2's file order is
+    /// smallest mip first, with LCM(4,texel bytes) alignment per level.
+    pub fn parse_levels(&self,levels:&[TextureImage],space:ColorSpace,kind:KtxKind)->Result<Vec<u8>,KtxError>{
+        let first=levels.first().ok_or(KtxError::Invalid)?;
+        if first.width==0||first.height==0||first.width>MAX_DIMENSION||first.height>MAX_DIMENSION{return Err(KtxError::TooLarge);}
+        let depth=match kind{
+            KtxKind::Texture2D if first.depth==1=>0,
+            KtxKind::Volume{depth} if depth>0&&depth<=MAX_LAYERS&&depth==first.depth=>depth,
+            _=>return Err(KtxError::Unsupported("KTX2 exporter texture kind")),
+        };
+        let (vk,format)=match (first.format,space){
+            (PixelFormat::Red,ColorSpace::NoColorSpace|ColorSpace::LinearSrgb)=>(9u32,KtxFormat::R8),
+            (PixelFormat::RedGreen,ColorSpace::NoColorSpace|ColorSpace::LinearSrgb)=>(16,KtxFormat::Rg8),
+            (PixelFormat::Rgb,ColorSpace::NoColorSpace|ColorSpace::LinearSrgb)=>(23,KtxFormat::Rgb8),
+            (PixelFormat::Rgb,ColorSpace::Srgb)=>(29,KtxFormat::Srgb8),
+            (PixelFormat::Rgba,ColorSpace::NoColorSpace|ColorSpace::LinearSrgb)=>(37,KtxFormat::Rgba8),
+            (PixelFormat::Rgba,ColorSpace::Srgb)=>(43,KtxFormat::Srgba8),
+            _=>return Err(KtxError::Unsupported("KTX2 exporter raw pixel/color format")),
+        };
+        let info=format.info()?;let count=levels.len();
+        let max=first.width.max(first.height).max(depth);
+        let full=(u32::BITS-max.leading_zeros()) as usize;
+        if count>full||count>32{return Err(KtxError::Invalid);}
+        let mut raw=Vec::<&[u8]>::with_capacity(count);
+        for (i,level) in levels.iter().enumerate(){
+            level.validate()?;
+            if level.format!=first.format||level.width!=(first.width>>i).max(1)||level.height!=(first.height>>i).max(1)||level.depth!=kind.depth_at(i){return Err(KtxError::Invalid);}
+            let TexelData::U8(bytes)=&level.data else{return Err(KtxError::Unsupported("KTX2 exporter unsigned-byte storage only"));};
+            if bytes.len()!=level_size(info,level.width,level.height,level.depth,false)?{return Err(KtxError::Invalid);}
+            raw.push(bytes);
+        }
+        let channels=info.bytes;
+        let mut dfd=Vec::with_capacity(28+16*channels);
+        let block_size=(24+16*channels) as u16;
+        dfd.extend(u32::from(block_size+4).to_le_bytes());
+        dfd.extend(0u32.to_le_bytes()); // Khronos vendor, basic descriptor
+        dfd.extend(2u16.to_le_bytes());dfd.extend(block_size.to_le_bytes());
+        let srgb=space==ColorSpace::Srgb;
+        dfd.extend([1,if space==ColorSpace::NoColorSpace{0}else{1},if srgb{2}else{1},0]);
+        dfd.extend([0,0,0,0]); // one-texel blocks, dimension minus one
+        dfd.extend([channels as u8,0,0,0,0,0,0,0]); // one plane
+        for i in 0..channels{
+            let channel=if i==3{15 | (if srgb{0x10}else{0})}else{i as u8};
+            dfd.extend(((i*8) as u16).to_le_bytes());dfd.extend([7,channel]);
+            dfd.extend([0,0,0,0]);dfd.extend(0u32.to_le_bytes());dfd.extend(255u32.to_le_bytes());
+        }
+        // The existing admitted basic DFD validator defines the exact
+        // local format contract; constructing bytes does not bypass it.
+        ktx2_dfd(&dfd,format)?;
+        let writer=b"KTXwriter\0lutinrs-three\0";
+        let mut kv=Vec::new();kv.extend((writer.len() as u32).to_le_bytes());kv.extend(writer);
+        kv.resize(align4(kv.len())?,0);
+        let dfd_offset=80usize.checked_add(count.checked_mul(24).ok_or(KtxError::TooLarge)?).ok_or(KtxError::TooLarge)?;
+        let kv_offset=dfd_offset.checked_add(dfd.len()).ok_or(KtxError::TooLarge)?;
+        let start=kv_offset.checked_add(kv.len()).ok_or(KtxError::TooLarge)?;
+        let gcd4=if channels%4==0{4}else if channels%2==0{2}else{1};
+        let alignment=channels/gcd4*4;
+        let mut offsets=vec![0usize;count];let mut end=start;
+        for i in (0..count).rev(){
+            let pad=(alignment-end%alignment)%alignment;
+            let offset=end.checked_add(pad).ok_or(KtxError::TooLarge)?;
+            offsets[i]=offset;
+            end=offset.checked_add(raw[i].len()).filter(|&v|v<=MAX_BYTES).ok_or(KtxError::TooLarge)?;
+        }
+        let mut out=Vec::new();out.try_reserve_exact(end).map_err(|_|KtxError::TooLarge)?;
+        out.extend(MAGIC2);
+        for value in [vk,1,first.width,first.height,depth,0,1,count as u32,0,dfd_offset as u32,dfd.len() as u32,kv_offset as u32,kv.len() as u32]{out.extend(value.to_le_bytes());}
+        out.extend(0u64.to_le_bytes());out.extend(0u64.to_le_bytes()); // no SGD
+        for (i,bytes) in raw.iter().enumerate(){
+            out.extend((offsets[i] as u64).to_le_bytes());
+            out.extend((bytes.len() as u64).to_le_bytes());out.extend((bytes.len() as u64).to_le_bytes());
+        }
+        out.extend(dfd);out.extend(kv);
+        for i in (0..count).rev(){out.resize(offsets[i],0);out.extend_from_slice(raw[i]);}
+        if out.len()!=end{return Err(KtxError::Invalid);}
+        Ok(out)
+    }
+}

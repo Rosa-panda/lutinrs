@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 619,
+  "count": 620,
   "examples": [
     {
       "name": "model",
@@ -6234,6 +6234,16 @@
       "category": "static texture data",
       "source_path": "src/lut.rs",
       "source_line": 184,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "KTX2Exporter",
+      "rust_path": "lutinrs_three::KTX2Exporter",
+      "category": "static texture data",
+      "source_path": "src/ktx.rs",
+      "source_line": 407,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
