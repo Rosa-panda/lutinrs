@@ -641,6 +641,7 @@ type BeginCommand = unsafe extern "system" fn(Handle, *const CommandBeginInfo) -
 type EndCommand = unsafe extern "system" fn(Handle) -> i32;
 type QueueSubmit = unsafe extern "system" fn(Handle, u32, *const SubmitInfo, Resource) -> i32;
 type WaitIdle = unsafe extern "system" fn(Handle) -> i32;
+type FillBuffer = unsafe extern "system" fn(Handle, Resource, u64, u64, u32);
 type CopyBuffer = unsafe extern "system" fn(Handle, Resource, Resource, u32, *const BufferCopy);
 type PipelineBarrier = unsafe extern "system" fn(Handle, u32, u32, u32, u32, *const c_void, u32, *const BufferBarrier, u32, *const c_void);
 
@@ -719,7 +720,6 @@ impl<'a> CommandSession<'a> {
 
 impl PersistentDevice {
     fn zero_device_buffer(&self, resource: &Rc<PersistentBuffer>, size: u64) -> Result<(), GpuError> {
-        type FillBuffer = unsafe extern "system" fn(Handle, Resource, u64, u64, u32);
         self.check(resource, 0, usize::try_from(size).map_err(|_| GpuError::SizeOverflow)?)?;
         let buffer = resource.buffer.as_ref().ok_or(GpuError::InvalidNativeHandle("device-local buffer"))?.handle;
         let library = &self.0.library;
