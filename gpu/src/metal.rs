@@ -1228,9 +1228,9 @@ mod native {
                 match &binding.resource {
                     PreparedResource::Uniform { buffer, .. } => { self.same(buffer)?; owners.push(*buffer); }
                     PreparedResource::Sampler { sampler, descriptor } => { descriptor.validate()?; self.same(sampler)?; owners.push(*sampler); }
-                    PreparedResource::ShapedTexture { image, view, descriptor, .. } => {
+                    PreparedResource::ShapedTexture { image, view, descriptor, format } => {
                         self.same(image)?; self.same(view)?;
-                        if descriptor.aspect != crate::image::ImageAspect::Color { return Err(GpuError::InvalidDescriptor("invalid shaped sample aspect")); }
+                        if descriptor.aspect != crate::image::ImageAspect::Color || format.has_depth() || format.has_stencil() { return Err(GpuError::InvalidDescriptor("invalid shaped sample aspect")); }
                         owners.push(*image); owners.push(*view);
                     }
                     PreparedResource::Texture { texture, view, descriptor } => {
