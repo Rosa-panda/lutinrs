@@ -26,7 +26,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let layouts = [VertexBufferLayout { stride: 28, step: VertexStepMode::Vertex, attributes: &attributes }];
     let descriptor = GraphRenderDescriptor {
         vertex: &vertex, fragment: &fragment, vertex_buffers: &layouts,
-        color: ColorTargetState { format: TextureFormat::Rgba8Unorm, blend: None, write_mask: 0xf }, second_color: None,
+        color: ColorTargetState { format: TextureFormat::Rgba8Unorm, blend: None, write_mask: 0xf }, second_color: None, blend_constant: [0.0; 4], alpha_to_coverage: false,
         depth: Some(DepthState { format: TextureFormat::Depth32Float, write: true, compare: CompareFunction::Less }), depth_bias: None, stencil: None, samples: 1, preserve_color: false, preserve_depth: false, topology: PrimitiveTopology::TriangleList, front_face: FrontFace::CounterClockwise, cull: CullMode::None,
     };
     let pipeline = device.create_graph_pipeline(descriptor)?;

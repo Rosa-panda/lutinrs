@@ -36,7 +36,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let color = fragment.constant::<Float4>(&[0.0,1.0,0.0,1.0])?;
     let fragment = fragment.fragment(color)?;
     let pipeline = device.create_graph_pipeline(GraphRenderDescriptor { vertex: &vertex, fragment: &fragment, vertex_buffers: &layouts,
-        color: ColorTargetState { format: TextureFormat::Rgba8Unorm, blend: None, write_mask: 0xf }, second_color: None,
+        color: ColorTargetState { format: TextureFormat::Rgba8Unorm, blend: None, write_mask: 0xf }, second_color: None, blend_constant: [0.0; 4], alpha_to_coverage: false,
         depth: Some(depth_state), depth_bias: None, stencil: Some(StencilState { front: read, back: read, read_mask: 255, write_mask: 0, reference: 1 }),
         samples: 1, preserve_color: false, preserve_depth: true, topology: PrimitiveTopology::TriangleList,
         front_face: FrontFace::CounterClockwise, cull: CullMode::None })?;

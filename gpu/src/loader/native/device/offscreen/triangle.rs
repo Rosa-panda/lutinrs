@@ -398,11 +398,13 @@ pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
         bias_clamp: 0.0, bias_slope: plan.depth_bias().map_or(0.0, |b| b.slope), line_width: 1.0,
     };
     let multisample = MultisampleState { s_type: 24, next: ptr::null(), flags: 0, samples: plan.samples(), sample_shading: 0,
-        min_sample_shading: 0.0, sample_mask: ptr::null(), alpha_to_coverage: 0, alpha_to_one: 0 };
+        min_sample_shading: 0.0, sample_mask: ptr::null(), alpha_to_coverage: u32::from(plan.alpha_to_coverage()), alpha_to_one: 0 };
     let factor = |f| match f {
         BlendFactor::Zero => 0, BlendFactor::One => 1, BlendFactor::SrcColor => 2, BlendFactor::OneMinusSrcColor => 3,
         BlendFactor::DstColor => 4, BlendFactor::OneMinusDstColor => 5, BlendFactor::SrcAlpha => 6,
         BlendFactor::OneMinusSrcAlpha => 7, BlendFactor::DstAlpha => 8, BlendFactor::OneMinusDstAlpha => 9,
+        BlendFactor::ConstantColor => 10, BlendFactor::OneMinusConstantColor => 11,
+        BlendFactor::ConstantAlpha => 12, BlendFactor::OneMinusConstantAlpha => 13,
     };
     let operation = |op| match op {
         BlendOperation::Add => 0, BlendOperation::Subtract => 1, BlendOperation::ReverseSubtract => 2,
@@ -416,7 +418,7 @@ pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
         source_alpha: 1, dest_alpha: 0, alpha_op: 0, write_mask: u32::from(plan.color.write_mask) } };
     let blend_attachments = [blend_attachment, blend_attachment];
     let blend = BlendState { s_type: 26, next: ptr::null(), flags: 0, logic_enable: 0, logic_op: 0,
-        attachment_count: color_count, attachments: if color_count == 0 { ptr::null() } else { blend_attachments.as_ptr() }, constants: [0.0; 4] };
+        attachment_count: color_count, attachments: if color_count == 0 { ptr::null() } else { blend_attachments.as_ptr() }, constants: plan.blend_constant() };
     let depth_state = plan.depth().map(|d| {
         use crate::api::CompareFunction::*;
         let compare = |function| match function { Never => 0, Less => 1, Equal => 2, LessEqual => 3,

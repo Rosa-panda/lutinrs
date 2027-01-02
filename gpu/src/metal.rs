@@ -855,6 +855,7 @@ mod native {
                 return Err(GpuError::InvalidDescriptor("Metal graph sample count unsupported"));
             }
             send!(desc.ptr(), c"setRasterSampleCount:", (), usize => plan.samples() as usize);
+            if plan.alpha_to_coverage() { send!(desc.ptr(), c"setAlphaToCoverageEnabled:", (), i8 => 1); }
             if let Some(depth) = plan.depth() {
                 send!(desc.ptr(), c"setDepthAttachmentPixelFormat:", (), usize => format(depth.format));
                 if depth.format.has_stencil() { send!(desc.ptr(), c"setStencilAttachmentPixelFormat:", (), usize => format(depth.format)); }
@@ -871,6 +872,8 @@ mod native {
                     BlendFactor::OneMinusSrcColor => 3, BlendFactor::SrcAlpha => 4, BlendFactor::OneMinusSrcAlpha => 5,
                     BlendFactor::DstColor => 6, BlendFactor::OneMinusDstColor => 7, BlendFactor::DstAlpha => 8,
                     BlendFactor::OneMinusDstAlpha => 9,
+                    BlendFactor::ConstantColor => 11, BlendFactor::OneMinusConstantColor => 12,
+                    BlendFactor::ConstantAlpha => 13, BlendFactor::OneMinusConstantAlpha => 14,
                 };
                 let operation = |op| match op {
                     BlendOperation::Add => 0, BlendOperation::Subtract => 1, BlendOperation::ReverseSubtract => 2,
@@ -1060,6 +1063,10 @@ mod native {
             let encoder = object(send!(command.as_ptr(), c"renderCommandEncoderWithDescriptor:", Object,
                 Object => pass.as_ptr()), "renderCommandEncoderWithDescriptor:")?;
             send!(encoder.as_ptr(), c"setRenderPipelineState:", (), Object => pipeline.pipeline.ptr());
+            if !plan.is_depth_only() {
+                let [red, green, blue, alpha] = plan.blend_constant();
+                send!(encoder.as_ptr(), c"setBlendColorRed:green:blue:alpha:", (), f32 => red, f32 => green, f32 => blue, f32 => alpha);
+            }
             if let Some(depth) = &pipeline.depth {
                 send!(encoder.as_ptr(), c"setDepthStencilState:", (), Object => depth.ptr());
                 if let Some(stencil) = plan.stencil() { send!(encoder.as_ptr(), c"setStencilReferenceValue:", (), u32 => u32::from(stencil.reference)); }

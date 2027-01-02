@@ -41,7 +41,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let output = fragment.rgba(rgb, one)?;
     let fragment = fragment.fragment(output)?;
     let pipeline = device.create_graph_pipeline(GraphRenderDescriptor { vertex: &vertex, fragment: &fragment, vertex_buffers: &layouts,
-        color: ColorTargetState { format: TextureFormat::Rgba8Unorm, blend: None, write_mask: 0xf }, second_color: None, depth: None, depth_bias: None, stencil: None,
+        color: ColorTargetState { format: TextureFormat::Rgba8Unorm, blend: None, write_mask: 0xf }, second_color: None, blend_constant: [0.0; 4], alpha_to_coverage: false, depth: None, depth_bias: None, stencil: None,
         samples: 1, preserve_color: false, preserve_depth: false, topology: PrimitiveTopology::TriangleList,
         front_face: FrontFace::CounterClockwise, cull: CullMode::None })?;
     let view = device.create_texture_view(&depth, TextureViewDescriptor { base_mip: 0, mip_count: 1, aspect: TextureAspect::Depth })?;

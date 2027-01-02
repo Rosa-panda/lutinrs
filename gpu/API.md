@@ -90,6 +90,7 @@ Run the following from the workspace root on a compatible native graphics host:
 | `depth_only` | Vertex-only depth pass and later comparison sampling |
 | `stencil_graph` | Write and preserve a stencil mask for a fullscreen color draw |
 | `dual_color` | Two typed output colors to two native attachments |
+| `blend_graph` | Native constant-alpha blending |
 | `batch_graph` | One pass for shared-binding draw spans; device-local vertex input |
 | `msaa_graph` | Separate single-sample resolve target |
 | `mip_chain` | Native color mip generation and regional copy |

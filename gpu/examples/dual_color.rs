@@ -27,7 +27,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let layouts = [VertexBufferLayout { stride: 28, step: VertexStepMode::Vertex, attributes: &attributes }];
     let pipeline = device.create_graph_pipeline(GraphRenderDescriptor {
         vertex: &vertex, fragment: &fragment, vertex_buffers: &layouts,
-        color: ColorTargetState { format: TextureFormat::Rgba8Unorm, blend: None, write_mask: 0xf }, second_color: Some(ColorTargetState { format: TextureFormat::Rgba8Unorm, blend: None, write_mask: 0xf }),
+        color: ColorTargetState { format: TextureFormat::Rgba8Unorm, blend: None, write_mask: 0xf }, second_color: Some(ColorTargetState { format: TextureFormat::Rgba8Unorm, blend: None, write_mask: 0xf }), blend_constant: [0.0; 4], alpha_to_coverage: false,
         depth: None, depth_bias: None, stencil: None, samples: 1, preserve_color: false, preserve_depth: false, topology: PrimitiveTopology::TriangleList, front_face: FrontFace::CounterClockwise, cull: CullMode::None,
     })?;
     let values = [

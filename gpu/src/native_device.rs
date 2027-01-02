@@ -582,7 +582,7 @@ impl NativeDevice {
         let fragment = empty.fragment(output)?;
         self.create_graph_pipeline_inner(GraphRenderDescriptor { vertex: descriptor.vertex, fragment: &fragment,
             vertex_buffers: descriptor.vertex_buffers, color: crate::api::ColorTargetState { format: crate::TextureFormat::Rgba8Unorm, blend: None, write_mask: 0 },
-            second_color: None, depth: Some(descriptor.depth), depth_bias: descriptor.depth_bias, stencil: descriptor.stencil, samples: 1, preserve_color: false, preserve_depth: descriptor.preserve_depth,
+            second_color: None, blend_constant: [0.0; 4], alpha_to_coverage: false, depth: Some(descriptor.depth), depth_bias: descriptor.depth_bias, stencil: descriptor.stencil, samples: 1, preserve_color: false, preserve_depth: descriptor.preserve_depth,
             topology: descriptor.topology, front_face: descriptor.front_face, cull: descriptor.cull }, true)
     }
 

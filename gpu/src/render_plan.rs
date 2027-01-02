@@ -15,6 +15,8 @@ pub struct GraphRenderDescriptor<'a> {
     pub vertex_buffers: &'a [VertexBufferLayout<'a>],
     pub color: ColorTargetState,
     pub second_color: Option<ColorTargetState>,
+    pub blend_constant: [f32; 4],
+    pub alpha_to_coverage: bool,
     pub depth: Option<DepthState>,
     pub depth_bias: Option<DepthBias>,
     pub stencil: Option<StencilState>,
@@ -57,6 +59,8 @@ pub struct RenderPlan {
     pub(crate) vertex_buffers: Vec<OwnedVertexLayout>,
     pub(crate) color: ColorTargetState,
     pub(crate) second_color: Option<ColorTargetState>,
+    blend_constant: [f32; 4],
+    alpha_to_coverage: bool,
     pub(crate) depth: Option<DepthState>,
     depth_bias: Option<DepthBias>,
     stencil: Option<StencilState>,
@@ -85,6 +89,10 @@ fn attribute_kind(format: VertexFormat) -> Option<ValueKind> {
 impl GraphRenderDescriptor<'_> {
     pub fn validate(self) -> Result<RenderPlan, GpuError> {
         validate_link(self.vertex, self.fragment)?;
+        if self.blend_constant.iter().any(|value| !value.is_finite() || !(0.0..=1.0).contains(value))
+            || self.alpha_to_coverage && self.samples == 1 {
+            return Err(invalid("invalid blend constant or alpha-to-coverage sample count"));
+        }
         if self.fragment.color_outputs() != 1 + u8::from(self.second_color.is_some()) { return Err(invalid("fragment outputs and color attachment count mismatch")); }
         if let Some(second) = self.second_color {
             if self.samples != 1 || second.format.is_depth() || second.blend != self.color.blend || second.write_mask != self.color.write_mask {
@@ -147,7 +155,7 @@ impl GraphRenderDescriptor<'_> {
                 return Err(invalid("vertex layout does not provide required typed graph input"));
             }
         }
-        Ok(RenderPlan { vertex_buffers: layouts, color: self.color, second_color: self.second_color, depth: self.depth, depth_bias: self.depth_bias, stencil: self.stencil, samples: self.samples, preserve_color: self.preserve_color, preserve_depth: self.preserve_depth, depth_only: false, topology: self.topology,
+        Ok(RenderPlan { vertex_buffers: layouts, color: self.color, second_color: self.second_color, blend_constant: self.blend_constant, alpha_to_coverage: self.alpha_to_coverage, depth: self.depth, depth_bias: self.depth_bias, stencil: self.stencil, samples: self.samples, preserve_color: self.preserve_color, preserve_depth: self.preserve_depth, depth_only: false, topology: self.topology,
             front_face: self.front_face, cull: self.cull, bindings: bindings.into_values().collect() })
     }
 }
@@ -156,6 +164,8 @@ impl RenderPlan {
     pub fn vertex_buffer_count(&self) -> usize { self.vertex_buffers.len() }
     pub const fn color(&self) -> Option<ColorTargetState> { if self.depth_only { None } else { Some(self.color) } }
     pub const fn second_color(&self) -> Option<ColorTargetState> { self.second_color }
+    pub const fn blend_constant(&self) -> [f32; 4] { self.blend_constant }
+    pub const fn alpha_to_coverage(&self) -> bool { self.alpha_to_coverage }
     pub const fn depth(&self) -> Option<DepthState> { self.depth }
     pub const fn depth_bias(&self) -> Option<DepthBias> { self.depth_bias }
     pub const fn stencil(&self) -> Option<StencilState> { self.stencil }
