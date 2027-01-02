@@ -64,3 +64,30 @@ impl Lut{
         for &c in self.colors.iter().rev(){let c=ColorManagement::convert(c,ColorSpace::LinearSrgb,space);bytes.extend(c.to_array().map(|v|(v.clamp(0.0,1.0)*255.0).round() as u8));bytes.push(255);}bytes
     }
 }
+
+/// Static r188 addons/utils/ColorUtils.js color-temperature approximation.
+/// Tanner Helland (2012), https://tannerhelland.com/2012/09/18/convert-temperature-rgb-algorithm-code.html.
+/// Produces linear-sRGB native Color from approximate encoded sRGB; this
+/// is not a spectral renderer or measured blackbody colorimetric model.
+pub struct ColorUtils;
+impl ColorUtils{
+    pub fn from_kelvin(kelvin:f32)->Result<Color,MathError>{
+        if !kelvin.is_finite(){return Err(MathError::NonFinite);}
+        let temp=f64::from(kelvin.clamp(1000.0,40000.0))/100.0;
+        let (r,g)=if temp<=66.0{
+            (255.0,99.4708025861*temp.ln()-161.1195681661)
+        }else{
+            let t=temp-60.0;
+            (329.698727446*t.powf(-0.1332047592),288.1221695283*t.powf(-0.0755148492))
+        };
+        let b=if temp>=66.0{255.0}else if temp<=19.0{0.0}else{
+            138.5177312231*(temp-10.0).ln()-305.0447927307
+        };
+        let [r,g,b]=[r,g,b].map(|c|(c.clamp(0.0,255.0)/255.0) as f32);
+        Ok(Color::from_rgb(r,g,b,ColorSpace::Srgb))
+    }
+    #[doc(alias="setKelvin")]
+    pub fn set_kelvin(color:&mut Color,kelvin:f32)->Result<&mut Color,MathError>{
+        *color=Self::from_kelvin(kelvin)?;Ok(color)
+    }
+}

@@ -22,6 +22,7 @@
 - [SortUtils / Halton / BoxLineGeometry addon 逐符号清单](docs/r188/basic-addons.md)：stable u32 radix sorting、低差异序列、segmented box cage。
 - [OctreeHelper / RectAreaLightHelper addon 逐符号清单](docs/r188/debug-helpers.md)：静态 debug wire geometry 和 area light rectangle，不涉及实际渲染。
 - [普通数学类逐符号源码索引](docs/r188/math-classes.md)：21 类的直接符号、native 路径和未解决项；不代表数值兼容。
+- [普通空间与色温 addon](docs/r188/spatial-addons.md)：ColorUtils Kelvin、OBB、Capsule、MeshSurfaceSampler、ConvexHull、Octree 的直接符号。
 - [GeometryUtils 程序路径](docs/r188/procedural-paths.md)：Hilbert 2D/3D、Gosper 静态点列表。
 - [ColorManagement 和普通 Extras 对照](docs/r188/color-management.md)：颜色元数据、纯工具及本地/门控边界。
 - [MathUtils 逐符号清单](docs/r188/math-utils.md)：核对标量函数、重复轴 proper Euler 和 native r188 Mulberry32。

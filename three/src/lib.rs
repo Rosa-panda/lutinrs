@@ -216,7 +216,7 @@ impl SeededRandom {
 pub use spatial_shapes::{OBB,Capsule};
 
 pub use noise::{ImprovedNoise,SimplexNoise};
-pub use color_addons::{ColorConverter,ColorMapStop,ColorMapKeyword,Lut};
+pub use color_addons::{ColorConverter,ColorMapStop,ColorMapKeyword,ColorUtils,Lut};
 
 pub use mikk_triangles::MikkTriangleTangentSpace;
 pub use geometry_utils::{compute_tangent_space_for_uv,compute_mikk_triangle_tangents,compute_material_mikk_triangle_tangents};
