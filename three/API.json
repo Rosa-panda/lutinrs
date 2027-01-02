@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 576,
+  "count": 580,
   "examples": [
     {
       "name": "model",
@@ -5804,6 +5804,46 @@
       "category": "io",
       "source_path": "src/glb.rs",
       "source_line": 984,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MeshoptMode",
+      "rust_path": "lutinrs_three::MeshoptMode",
+      "category": "io",
+      "source_path": "src/meshopt_decode.rs",
+      "source_line": 8,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MeshoptFilter",
+      "rust_path": "lutinrs_three::MeshoptFilter",
+      "category": "io",
+      "source_path": "src/meshopt_decode.rs",
+      "source_line": 10,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MeshoptError",
+      "rust_path": "lutinrs_three::MeshoptError",
+      "category": "io",
+      "source_path": "src/meshopt_decode.rs",
+      "source_line": 12,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "decode_meshopt",
+      "rust_path": "lutinrs_three::decode_meshopt",
+      "category": "io",
+      "source_path": "src/meshopt_decode.rs",
+      "source_line": 224,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"

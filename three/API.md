@@ -729,3 +729,8 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::import_gltf_json_with_r188_material_extensions` — [src/import.rs](src/import.rs#L1249)
 - `lutinrs_three::export_glb_with_r188_material_extensions` — [src/glb.rs](src/glb.rs#L866)
 - `lutinrs_three::export_gltf_json_with_r188_material_extensions` — [src/glb.rs](src/glb.rs#L984)
+
+- `lutinrs_three::MeshoptMode` — [src/meshopt_decode.rs](src/meshopt_decode.rs#L8)
+- `lutinrs_three::MeshoptFilter` — [src/meshopt_decode.rs](src/meshopt_decode.rs#L10)
+- `lutinrs_three::MeshoptError` — [src/meshopt_decode.rs](src/meshopt_decode.rs#L12)
+- `lutinrs_three::decode_meshopt` — [src/meshopt_decode.rs](src/meshopt_decode.rs#L224)

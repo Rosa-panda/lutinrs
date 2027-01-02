@@ -204,3 +204,6 @@ pub use curve_extras::{GrannyKnot,KnotCurve,HelixCurve,HeartCurve,VivianiCurve,T
 
 mod font;
 pub use font::{Font,FontLoader,FontError,FontDirection,TypefaceGlyph,TextGeometry,TextGeometryOptions,TTFLoader};
+
+mod meshopt_decode;
+pub use meshopt_decode::{MeshoptMode,MeshoptFilter,MeshoptError,decode_meshopt};
