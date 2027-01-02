@@ -155,7 +155,7 @@ fn collect_mesh(
 ) -> Result<(), StudioError> {
     g.validate()?;
     if !mat.options.visible {return Ok(());}
-    if mat.maps.has_advanced()||mat.physical!=crate::PhysicalParameters::default()||mat.options.wireframe||mat.options.alpha_hash||mat.options.stencil_write||!mat.options.clipping_planes.is_empty()||mat.options.blending!=crate::Blending::Normal||!mat.options.depth_test||!mat.options.depth_write||!mat.options.color_write||mat.options.depth_func!=crate::DepthFunction::LessEqual||mat.options.polygon_offset||mat.options.premultiplied_alpha{return Err(StudioError::UnsupportedMaterial);}
+    if mat.maps.has_advanced()||mat.physical!=crate::PhysicalParameters::default()||mat.options.wireframe||mat.options.alpha_hash||mat.options.stencil_write||!mat.options.clipping_planes.is_empty()||mat.options.blending!=crate::Blending::Normal||!mat.options.depth_test||!mat.options.depth_write||!mat.options.color_write||mat.options.depth_func!=crate::DepthFunction::LessEqual||mat.options.polygon_offset||mat.options.premultiplied_alpha||mat.options.depth_func!=crate::DepthFunction::LessEqual||mat.options.alpha_test!=0.0{return Err(StudioError::UnsupportedMaterial);}
     if (mat.maps.map.is_some()||mat.maps.alpha_map.is_some())&&g.uvs.is_empty(){return Err(StudioError::UnsupportedMaterial);}
     if !(0.0..=1.0).contains(&mat.options.alpha_test){return Err(StudioError::InvalidScene);}
     let model=match &mat.model{
@@ -271,12 +271,46 @@ fn collect_mesh(
     }
     Ok(())
 }
+#[derive(Clone,Copy)]
+struct LinearPrimitive { a:Vector3,b:Vector3,color:Color,width:f32,alpha:f32,transparent:bool,fog:bool,dash:Option<(f32,f32,f32,f32,f32)> }
+#[derive(Default)]
+struct StudioExtras{linear:Vec<LinearPrimitive>,sprites:Vec<(crate::Sprite,Affine)>}
+fn validate_linear(mat:&MeshStandardMaterial)->Result<(),StudioError>{
+    if !mat.color.is_finite()||!mat.opacity.is_finite()||!(0.0..=1.0).contains(&mat.opacity){return Err(StudioError::InvalidScene);}
+    if mat.maps!=crate::MaterialTextures::default()||!mat.options.clipping_planes.is_empty()||!mat.options.depth_test||!mat.options.depth_write||!mat.options.color_write||mat.options.blending!=crate::Blending::Normal||mat.options.alpha_hash||mat.options.stencil_write||mat.options.polygon_offset||mat.options.premultiplied_alpha{return Err(StudioError::UnsupportedMaterial);}
+    Ok(())
+}
+fn collect_line(line:&crate::LineObject,world:Affine,extra:&mut StudioExtras)->Result<(),StudioError>{
+    let mat=&line.material;validate_linear(mat)?;if !mat.options.visible{return Ok(());}
+    line.geometry.validate()?;if line.line_distances.len()!=line.geometry.segment_count(){return Err(StudioError::InvalidScene);}
+    let (width,dash)=match mat.model{crate::MaterialModel::LineBasic{linewidth}=>(linewidth,None),crate::MaterialModel::LineDashed{linewidth,scale,dash_size,gap_size}=>{
+        if !scale.is_finite()||scale<=0.0||!dash_size.is_finite()||dash_size<=0.0||!gap_size.is_finite()||gap_size<0.0{return Err(StudioError::InvalidScene);}
+        (linewidth,Some((scale,dash_size,gap_size)))
+    },_=>return Err(StudioError::UnsupportedMaterial)};
+    if !width.is_finite()||width<=0.0||width>128.0{return Err(StudioError::InvalidScene);}
+    if extra.linear.len().checked_add(line.geometry.segment_count()).is_none_or(|n|n>1_000_000){return Err(StudioError::TooLarge);}
+    for (i,&[a,b]) in line.geometry.indices.as_chunks::<2>().0.iter().enumerate(){
+        let a=world.point(line.geometry.positions[a as usize]);let b=world.point(line.geometry.positions[b as usize]);
+        extra.linear.push(LinearPrimitive{a,b,color:mat.color,width,alpha:mat.opacity,transparent:mat.transparent,fog:mat.options.fog,dash:dash.map(|(scale,on,off)|(scale,on,off,line.line_distances[i][0],line.line_distances[i][1]))});
+    }Ok(())
+}
+fn collect_points(points:&crate::Points,world:Affine,extra:&mut StudioExtras)->Result<(),StudioError>{
+    let mat=&points.material;validate_linear(mat)?;if !mat.options.visible{return Ok(());}
+    points.geometry.validate().map_err(|_|StudioError::InvalidScene)?;
+    let size=match mat.model{crate::MaterialModel::Points{size,..}=>size,_=>return Err(StudioError::UnsupportedMaterial)};
+    if !size.is_finite()||size<=0.0||size>128.0{return Err(StudioError::InvalidScene);}
+    if extra.linear.len().checked_add(points.geometry.positions.len()).is_none_or(|n|n>1_000_000){return Err(StudioError::TooLarge);}
+    for (i,&p) in points.geometry.positions.iter().enumerate(){let p=world.point(p);let color=material_color(mat,if mat.vertex_colors{points.geometry.colors.get(i).copied().unwrap_or(Color::WHITE)}else{Color::WHITE});
+        extra.linear.push(LinearPrimitive{a:p,b:p,color,width:size,alpha:mat.opacity,transparent:mat.transparent,fog:mat.options.fog,dash:None});
+    }Ok(())
+}
 fn collect(
     node: &Node,
     parent: Affine,
     depth: u8,
     triangles: &mut Vec<Triangle>,
     override_material: Option<&MeshStandardMaterial>,
+    extras:&mut StudioExtras,
 ) -> Result<(), StudioError> {
     if depth >= 128 {
         return Err(StudioError::TooLarge);
@@ -286,7 +320,7 @@ fn collect(
     match node {
         Node::Group(g) => {
             for child in &g.children {
-                collect(child, world, depth + 1, triangles, override_material)?;
+                collect(child, world, depth + 1, triangles, override_material,extras)?;
             }
         }
         Node::Mesh(m) => { if m.layers.test(crate::Layers::default()) { collect_mesh(&m.geometry, override_material.unwrap_or(&m.material), world, triangles)?; } },
@@ -310,7 +344,7 @@ fn collect(
             crate::AdditionalObject::Lod(lod) => {
                 // Auto-fit studio has no fixed world camera distance; use the
                 // selected authored level. Explicit camera renderer will update LOD.
-                if let Some(child)=lod.selected(){collect(child,world,depth+1,triangles,override_material)?;}
+                if let Some(child)=lod.selected(){collect(child,world,depth+1,triangles,override_material,extras)?;}
             }
             crate::AdditionalObject::Batched(batch) => {
                 for instance in batch.instances.iter().flatten(){
@@ -321,20 +355,27 @@ fn collect(
             }
             crate::AdditionalObject::Clipping(group) => {
                 if group.enabled&&!group.clipping_planes.is_empty(){return Err(StudioError::UnsupportedFeature("clipped mesh rasterization"));}
-                for child in &group.children{collect(child,world,depth+1,triangles,override_material)?;}
+                for child in &group.children{collect(child,world,depth+1,triangles,override_material,extras)?;}
             }
-            _ => return Err(StudioError::UnsupportedFeature("line/points/sprite rasterization")),
+            crate::AdditionalObject::Line(line)|crate::AdditionalObject::LineLoop(line)|crate::AdditionalObject::LineSegments(line) => {if line.layers.test(crate::Layers::default()){collect_line(line,world,extras)?;}}
+            crate::AdditionalObject::Points(points) => {if points.layers.test(crate::Layers::default()){collect_points(points,world,extras)?;}}
+            crate::AdditionalObject::Sprite(sprite) => {
+                if sprite.layers.test(crate::Layers::default()) {
+                    if extras.sprites.len()>=100_000{return Err(StudioError::TooLarge);}
+                    extras.sprites.push((sprite.clone(),world));
+                }
+            }
         }
 
     }
     Ok(())
 }
-fn collect_scene(scene: &Scene) -> Result<Vec<Triangle>, StudioError> {
-    let mut triangles = Vec::new();
+fn collect_scene(scene: &Scene) -> Result<(Vec<Triangle>,StudioExtras), StudioError> {
+    let mut triangles = Vec::new();let mut extras=StudioExtras::default();
     for node in &scene.children {
-        collect(node, Affine::IDENTITY, 0, &mut triangles, scene.override_material.as_ref())?;
+        collect(node, Affine::IDENTITY, 0, &mut triangles, scene.override_material.as_ref(),&mut extras)?;
     }
-    Ok(triangles)
+    Ok((triangles,extras))
 }
 #[derive(Clone)]
 struct WorldLight {
@@ -762,9 +803,9 @@ pub fn render_studio_with_settings(
     settings: StudioSettings,
 ) -> Result<StudioImage, StudioError> {
     let pixels = checked_pixels(width, height)?;
-    let triangles = collect_scene(scene)?;
+    let (triangles,extras) = collect_scene(scene)?;
     let lights = collect_lights(scene)?;
-    rasterize_with_settings(&triangles, &lights, view, width, height, pixels, settings, SceneStyle::from_scene(scene)?)
+    rasterize_with_settings(&triangles, &extras, &lights, view, width, height, pixels, settings, SceneStyle::from_scene(scene)?)
 }
 #[derive(Clone, Copy)]
 struct SceneStyle { background:[u8;3], fog:Option<crate::FogMode>, environment_intensity:f32 }
@@ -791,6 +832,7 @@ fn checked_pixels(width: u32, height: u32) -> Result<usize, StudioError> {
 }
 fn rasterize_with_settings(
     triangles: &[Triangle],
+    extras:&StudioExtras,
     lights: &[WorldLight],
     view: StudioView,
     width: u32,
@@ -800,12 +842,12 @@ fn rasterize_with_settings(
     style: SceneStyle,
 ) -> Result<StudioImage, StudioError> {
     if !settings.antialias {
-        return rasterize(triangles, lights, view, width, height, pixels, settings, style);
+        return rasterize(triangles, extras, lights, view, width, height, pixels, settings, style,1.0);
     }
     let w = width.checked_mul(2).ok_or(StudioError::InvalidSize)?;
     let h = height.checked_mul(2).ok_or(StudioError::InvalidSize)?;
     let big = checked_pixels(w, h)?;
-    let source = rasterize(triangles, lights, view, w, h, big, settings, style)?;
+    let source = rasterize(triangles, extras, lights, view, w, h, big, settings, style,2.0)?;
     let mut rgb = vec![0u8; pixels * 3];
     for y in 0..height as usize {
         for x in 0..width as usize {
@@ -826,6 +868,7 @@ fn rasterize_with_settings(
 }
 fn rasterize(
     triangles: &[Triangle],
+    extras:&StudioExtras,
     lights: &[WorldLight],
     view: StudioView,
     width: u32,
@@ -833,8 +876,21 @@ fn rasterize(
     pixels: usize,
     settings: StudioSettings,
     style: SceneStyle,
+    pixel_scale:f32,
 ) -> Result<StudioImage, StudioError> {
     let [right, up, camera] = axes(view);
+    let sprite_triangles;
+    let triangles=if extras.sprites.is_empty(){triangles}else{
+        let mut all=triangles.to_vec();
+        for (sprite,world) in &extras.sprites{
+            let g=sprite.billboard_geometry(world.offset,right,up,crate::Vector2::new(world.columns[0].length(),world.columns[1].length())).map_err(|_|StudioError::InvalidScene)?;
+            let mut mat=sprite.material.clone();
+            if !matches!(mat.model,crate::MaterialModel::Sprite{..}){return Err(StudioError::UnsupportedMaterial);}
+            mat.model=crate::MaterialModel::Basic;mat.double_sided=true;
+            collect_mesh(&g,&mat,Affine::IDENTITY,&mut all)?;
+        }
+        sprite_triangles=all;&sprite_triangles
+    };
     let project = |p: Vector3| Vector3::new(p.dot(right), p.dot(up), p.dot(camera));
     let mut lo = Vector3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
     let mut hi = Vector3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
@@ -852,12 +908,13 @@ fn rasterize(
             hi.y = hi.y.max(p.y);
         }
     }
+    for primitive in &extras.linear{for point in [primitive.a,primitive.b]{let p=project(point);if !p.is_finite(){return Err(StudioError::InvalidScene);}lo.x=lo.x.min(p.x);lo.y=lo.y.min(p.y);lo.z=lo.z.min(p.z);hi.x=hi.x.max(p.x);hi.y=hi.y.max(p.y);hi.z=hi.z.max(p.z);}}
     let mut image = StudioImage {
         width,
         height,
         rgb: style.background.repeat(pixels),
     };
-    if triangles.is_empty() {
+    if triangles.is_empty() && extras.linear.is_empty() {
         return Ok(image);
     }
     let extent = hi - lo;
@@ -867,7 +924,7 @@ fn rasterize(
     if !scale.is_finite() || scale <= 0.0 || !extent.is_finite() {
         return Err(StudioError::InvalidScene);
     }
-    if settings.contact_shadow && view != StudioView::Top {
+    if settings.contact_shadow && view != StudioView::Top && !triangles.is_empty() {
         // Ground footprint from all transformed vertices flattened to the model's
         // lowest Y. It is a cheap studio compositional aid, not geometric occlusion.
         let lowest = triangles
@@ -914,6 +971,28 @@ fn rasterize(
     // All opaque depths are established first. Transparent fragments then sort
     // per pixel from back to front, rather than using an object-center heuristic.
     for transparent in [false, true] {
+        for primitive in extras.linear.iter().filter(|p|p.transparent==transparent){
+            let to_screen=|p:Vector3|{let q=project(p);Vector3::new((q.x-center.x)*scale+width as f32*0.5,(center.y-q.y)*scale+height as f32*0.5,q.z)};
+            let a=to_screen(primitive.a);let b=to_screen(primitive.b);let radius=(primitive.width*0.5*pixel_scale).max(0.5);
+            if !a.is_finite()||!b.is_finite(){return Err(StudioError::InvalidScene);}
+            let minx=(a.x.min(b.x)-radius).floor().clamp(0.0,width as f32)as u32;let maxx=(a.x.max(b.x)+radius).ceil().clamp(0.0,width as f32)as u32;
+            let miny=(a.y.min(b.y)-radius).floor().clamp(0.0,height as f32)as u32;let maxy=(a.y.max(b.y)+radius).ceil().clamp(0.0,height as f32)as u32;
+            samples+=u64::from(maxx-minx)*u64::from(maxy-miny);if samples>MAX_SAMPLES{return Err(StudioError::TooLarge);}
+            let dx=b.x-a.x;let dy=b.y-a.y;let denom=dx*dx+dy*dy;
+            for y in miny..maxy{for x in minx..maxx{
+                let px=x as f32+0.5;let py=y as f32+0.5;let t=if denom>0.0{((px-a.x)*dx+(py-a.y)*dy)/denom}else{0.0}.clamp(0.0,1.0);
+                if (px-a.x-dx*t).powi(2)+(py-a.y-dy*t).powi(2)>radius*radius{continue;}
+                if let Some((scale,on,off,start,end))=primitive.dash{if ((start+(end-start)*t)*scale).rem_euclid(on+off)>on{continue;}}
+                let z=a.z+(b.z-a.z)*t;let i=y as usize*width as usize+x as usize;
+                if z<zbuffer[i]{continue;}
+                let mut color=primitive.color.to_array();
+                if primitive.fog{if let Some(fog)=style.fog{let amount=fog.factor((hi.z-z).max(0.0)).map_err(|_|StudioError::InvalidScene)?;let fc=fog.color().to_array();color=std::array::from_fn(|i|color[i]*(1.0-amount)+fc[i]*amount);}}
+                if transparent{
+                    if fragments.len()>=MAX_FRAGMENTS{return Err(StudioError::TooLarge);}
+                    if primitive.alpha>0.0{fragments.push(Fragment{pixel:i,z,color,alpha:primitive.alpha});}
+                }else{zbuffer[i]=z;image.rgb[i*3..i*3+3].copy_from_slice(&color.map(encode));}
+            }}
+        }
         for tri in triangles {
             if tri.transparent != transparent {
                 continue;
@@ -1083,10 +1162,11 @@ pub fn render_four_views_with_settings(
     if w > 4096 || h > 4096 {
         return Err(StudioError::InvalidSize);
     }
-    let triangles = collect_scene(scene)?;
+    let (triangles,extras) = collect_scene(scene)?;
     let lights = collect_lights(scene)?;
     let shared = &triangles;
     let shared_lights = &lights;
+    let shared_extras=&extras;
     let style=SceneStyle::from_scene(scene)?;
     let view_pixels = checked_pixels(width, height)?;
     let images = std::thread::scope(|scope| {
@@ -1098,7 +1178,7 @@ pub fn render_four_views_with_settings(
         ]
         .map(|view| {
             scope.spawn(move || {
-                rasterize_with_settings(shared, shared_lights, view, width, height, view_pixels, settings, style)
+                rasterize_with_settings(shared, shared_extras, shared_lights, view, width, height, view_pixels, settings, style)
             })
         });
         jobs.into_iter()
