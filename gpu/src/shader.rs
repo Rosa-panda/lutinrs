@@ -56,6 +56,7 @@ pub struct Expr<T: Value> {
     marker: PhantomData<fn() -> T>,
 }
 type InverseColumns3=([Expr<Float3>;3],Expr<Float>,Expr<Float>);
+type InverseColumns4=([Expr<Float4>;4],Expr<Float>,Expr<Float>);
 
 #[derive(Clone, Copy)]
 enum Binary { Add, Sub, Mul, Div, ModFloor, RemTrunc }
@@ -1590,6 +1591,53 @@ impl Graph {
     pub fn inverse_transpose_transform_columns3(&mut self,columns:[Expr<Float3>;3],value:Expr<Float3>,epsilon:f32,fallback:Expr<Float3>)->Result<Expr<Float3>,GpuError>{
         let (cofactors,reciprocal,valid)=self.inverse_columns3_parts(columns,epsilon)?;
         let transformed=self.transform_columns3(cofactors,value)?;let transformed=self.scale(transformed,reciprocal)?;
+        let zero=self.constant::<Float>(&[0.])?;self.select(ScalarComparison::Greater,valid,zero,transformed,fallback)
+    }
+
+    pub fn transpose_transform_columns4(&mut self,columns:[Expr<Float4>;4],value:Expr<Float4>)->Result<Expr<Float4>,GpuError>{
+        let x=self.dot(columns[0],value)?;let y=self.dot(columns[1],value)?;let z=self.dot(columns[2],value)?;let w=self.dot(columns[3],value)?;self.vec4(x,y,z,w)
+    }
+    fn cofactor4(&mut self,columns:[Expr<Float4>;4],row:usize,column:usize)->Result<Expr<Float>,GpuError>{
+        let rows:Vec<_>=(0..4u8).filter(|&index|usize::from(index)!=row).collect();
+        let mut reduced=Vec::with_capacity(3);
+        for (index,col) in columns.into_iter().enumerate(){
+            if index==column{continue;}
+            let a=self.extract(col,rows[0])?;let b=self.extract(col,rows[1])?;let c=self.extract(col,rows[2])?;
+            reduced.push(self.vec3(a,b,c)?);
+        }
+        let minor=self.determinant_columns3([reduced[0],reduced[1],reduced[2]])?;
+        if (row+column).is_multiple_of(2){Ok(minor)}else{self.negate(minor)}
+    }
+    fn cofactor_column4(&mut self,columns:[Expr<Float4>;4],column:usize)->Result<Expr<Float4>,GpuError>{
+        let x=self.cofactor4(columns,0,column)?;let y=self.cofactor4(columns,1,column)?;let z=self.cofactor4(columns,2,column)?;let w=self.cofactor4(columns,3,column)?;
+        self.vec4(x,y,z,w)
+    }
+    pub fn determinant_columns4(&mut self,columns:[Expr<Float4>;4])->Result<Expr<Float>,GpuError>{
+        let cofactors=self.cofactor_column4(columns,0)?;self.dot(columns[0],cofactors)
+    }
+    fn inverse_columns4_parts(&mut self,columns:[Expr<Float4>;4],epsilon:f32)->Result<InverseColumns4,GpuError>{
+        if !epsilon.is_finite()||epsilon<=0.{return Err(GpuError::InvalidDescriptor("matrix inverse epsilon must be positive finite"));}
+        let cofactors=[self.cofactor_column4(columns,0)?,self.cofactor_column4(columns,1)?,self.cofactor_column4(columns,2)?,self.cofactor_column4(columns,3)?];
+        let determinant=self.dot(columns[0],cofactors[0])?;let magnitude=self.abs(determinant)?;
+        let eps=self.constant::<Float>(&[epsilon])?;let maximum=self.constant::<Float>(&[f32::MAX])?;
+        let zero=self.constant::<Float>(&[0.])?;let one=self.constant::<Float>(&[1.])?;
+        let nonzero=self.select(ScalarComparison::Greater,magnitude,eps,one,zero)?;
+        let valid=self.select(ScalarComparison::LessEqual,magnitude,maximum,nonzero,zero)?;
+        let safe=self.select(ScalarComparison::Greater,valid,zero,determinant,one)?;
+        let reciprocal=self.div(one,safe)?;
+        Ok((cofactors,reciprocal,valid))
+    }
+
+    /// Dynamic inverse 4x4 transform through cofactors; finite determinant
+    /// guard and explicit fallback for singular or invalid matrices.
+    pub fn inverse_transform_columns4(&mut self,columns:[Expr<Float4>;4],value:Expr<Float4>,epsilon:f32,fallback:Expr<Float4>)->Result<Expr<Float4>,GpuError>{
+        let (cofactors,reciprocal,valid)=self.inverse_columns4_parts(columns,epsilon)?;
+        let transformed=self.transpose_transform_columns4(cofactors,value)?;let transformed=self.scale(transformed,reciprocal)?;
+        let zero=self.constant::<Float>(&[0.])?;self.select(ScalarComparison::Greater,valid,zero,transformed,fallback)
+    }
+    pub fn inverse_transpose_transform_columns4(&mut self,columns:[Expr<Float4>;4],value:Expr<Float4>,epsilon:f32,fallback:Expr<Float4>)->Result<Expr<Float4>,GpuError>{
+        let (cofactors,reciprocal,valid)=self.inverse_columns4_parts(columns,epsilon)?;
+        let transformed=self.transform_columns4(cofactors,value)?;let transformed=self.scale(transformed,reciprocal)?;
         let zero=self.constant::<Float>(&[0.])?;self.select(ScalarComparison::Greater,valid,zero,transformed,fallback)
     }
 
