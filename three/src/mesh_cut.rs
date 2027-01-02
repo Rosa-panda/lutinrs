@@ -79,7 +79,7 @@ fn edge(map:&mut BTreeMap<(usize,usize),EdgeUse>,from:usize,to:usize,face:usize)
 /// Validate consistently wound shared-edge manifold and connected vertex
 /// links. Disconnected shells are allowed. This is not a geometric
 /// self-intersection proof; caller supplies an embedded oriented solid.
-fn validate_input(faces:&[[usize;3]],positions:&[P])->Result<(),MeshCutError>{
+pub(crate) fn validate_input(faces:&[[usize;3]],positions:&[P])->Result<(),MeshCutError>{
     let mut edges=BTreeMap::new();let mut incident=vec![Vec::new();positions.len()];
     let origin=*positions.get(faces.first().ok_or(MeshCutError::Invalid)?[0]).ok_or(MeshCutError::Invalid)?;let mut signed=0.0f64;
     for(i,&[a,b,c])in faces.iter().enumerate(){

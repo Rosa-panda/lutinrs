@@ -737,3 +737,10 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 
 - `lutinrs_three::MeshoptKhrFilter` — [src/meshopt_decode.rs](src/meshopt_decode.rs#L267)
 - `lutinrs_three::decode_meshopt_khr` — [src/meshopt_decode.rs](src/meshopt_decode.rs#L386)
+
+- `lutinrs_three::MeshBooleanOperation` — [src/mesh_boolean.rs](src/mesh_boolean.rs#L18)
+- `lutinrs_three::MeshBooleanOptions` — [src/mesh_boolean.rs](src/mesh_boolean.rs#L20)
+- `lutinrs_three::MeshBooleanStats` — [src/mesh_boolean.rs](src/mesh_boolean.rs#L34)
+- `lutinrs_three::MeshBooleanResult` — [src/mesh_boolean.rs](src/mesh_boolean.rs#L39)
+- `lutinrs_three::MeshBooleanError` — [src/mesh_boolean.rs](src/mesh_boolean.rs#L44)
+- `lutinrs_three::boolean_closed_mesh` — [src/mesh_boolean.rs](src/mesh_boolean.rs#L364)

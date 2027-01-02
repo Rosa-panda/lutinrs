@@ -207,3 +207,7 @@ pub use font::{Font,FontLoader,FontError,FontDirection,TypefaceGlyph,TextGeometr
 
 mod meshopt_decode;
 pub use meshopt_decode::{MeshoptMode,MeshoptFilter,MeshoptError,decode_meshopt,MeshoptKhrFilter,decode_meshopt_khr};
+
+mod mesh_boolean_predicates;
+mod mesh_boolean;
+pub use mesh_boolean::{boolean_closed_mesh,MeshBooleanOperation,MeshBooleanOptions,MeshBooleanResult,MeshBooleanStats,MeshBooleanError};

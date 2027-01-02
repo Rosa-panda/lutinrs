@@ -1,0 +1,230 @@
+//! Bounded floating-point geometric predicates for surface arrangements.
+//! Independent implementation: supporting-plane intersections and convex
+//! polygon partitions; not exact arithmetic or a general arrangement proof.
+use crate::mesh_boolean::MeshBooleanError as E;
+pub(crate) type P=[f64;3];
+pub(crate) type R<T>=Result<T,E>;
+pub(crate) fn add(a:P,b:P)->P{[a[0]+b[0],a[1]+b[1],a[2]+b[2]]}
+pub(crate) fn sub(a:P,b:P)->P{[a[0]-b[0],a[1]-b[1],a[2]-b[2]]}
+pub(crate) fn mul(a:P,t:f64)->P{[a[0]*t,a[1]*t,a[2]*t]}
+pub(crate) fn dot(a:P,b:P)->f64{a[0]*b[0]+a[1]*b[1]+a[2]*b[2]}
+pub(crate) fn cross(a:P,b:P)->P{[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]}
+pub(crate) fn len(a:P)->f64{a[0].hypot(a[1]).hypot(a[2])}
+pub(crate) fn unit(a:P)->R<P>{let n=len(a);if n>0.0&&n.is_finite(){Ok(mul(a,n.recip()))}else{Err(E::Precision)}}
+pub(crate) fn distance(a:P,b:P)->f64{len(sub(a,b))}
+pub(crate) fn centroid(p:&[P])->P{mul(p.iter().copied().fold([0.0;3],add),1.0/p.len()as f64)}
+
+#[derive(Clone,Copy,Debug)]
+pub(crate) struct Tolerance{pub epsilon:f64,pub round:f64}
+impl Tolerance{
+    pub fn weld(self)->f64{self.round*8.0}
+}
+pub(crate) struct Work{remaining:usize,initial:usize}
+impl Work{
+    pub fn new(limit:usize)->Self{Self{remaining:limit,initial:limit}}
+    pub fn take(&mut self,n:usize)->R<()>{self.remaining=self.remaining.checked_sub(n).ok_or(E::Limit)?;Ok(())}
+    pub fn used(&self)->usize{self.initial-self.remaining}
+}
+#[derive(Clone,Copy)]
+pub(crate) struct Bounds{pub min:P,pub max:P}
+impl Bounds{
+    pub fn new(points:&[P])->Self{
+        let mut out=Self{min:[f64::INFINITY;3],max:[f64::NEG_INFINITY;3]};
+        for p in points{for k in 0..3{out.min[k]=out.min[k].min(p[k]);out.max[k]=out.max[k].max(p[k]);}}
+        out
+    }
+    pub fn include(&mut self,b:Self){for k in 0..3{self.min[k]=self.min[k].min(b.min[k]);self.max[k]=self.max[k].max(b.max[k]);}}
+    pub fn overlaps(self,b:Self,e:f64)->bool{(0..3).all(|k|self.min[k]<=b.max[k]+e&&b.min[k]<=self.max[k]+e)}
+    pub fn contains(self,p:P,e:f64)->bool{(0..3).all(|k|p[k]>=self.min[k]-e&&p[k]<=self.max[k]+e)}
+}
+#[derive(Clone,Copy)]
+pub(crate) struct Plane{pub point:P,pub normal:P}
+impl Plane{
+    pub fn distance(self,p:P)->f64{dot(self.normal,sub(p,self.point))}
+    pub fn curtain(origin:P,end:P,normal:P)->R<Self>{Ok(Self{point:origin,normal:unit(cross(normal,sub(end,origin)))?})}
+}
+#[derive(Clone,Copy)]
+pub(crate) struct Triangle {
+    pub ids:[usize;3],pub p:[P;3],pub normal:P,pub plane:Plane,pub bounds:Bounds,
+}
+impl Triangle{
+    pub fn new(ids:[usize;3],p:[P;3],t:Tolerance)->R<Self>{
+        let ab=sub(p[1],p[0]);let ac=sub(p[2],p[0]);let normal=cross(ab,ac);
+        let longest=len(ab).max(len(ac)).max(distance(p[1],p[2]));
+        // Reject near-degenerate geometric features instead of dropping a
+        // topological face. epsilon is in local model units.
+        if longest<=t.epsilon||len(normal)<=t.epsilon*longest{return Err(E::Precision);}
+        let normal=unit(normal)?;
+        Ok(Self{ids,p,normal,plane:Plane{point:p[0],normal},bounds:Bounds::new(&p)})
+    }
+    pub fn weights(self,p:P)->R<P>{
+        let v0=sub(self.p[1],self.p[0]);let v1=sub(self.p[2],self.p[0]);let v2=sub(p,self.p[0]);
+        let (a,b,c)=(dot(v0,v0),dot(v0,v1),dot(v1,v1));
+        let d=dot(v2,v0);let e=dot(v2,v1);let den=a*c-b*b;
+        if !den.is_finite()||den<=0.0{return Err(E::Precision);}
+        let v=(c*d-b*e)/den;let w=(a*e-b*d)/den;let u=1.0-v-w;
+        Ok([u,v,w])
+    }
+    fn perimeter(self)->[Plane;3]{
+        // Unnormalized edge curtains suffice for a containment sign; all
+        // clipping callers require distance scale, so use edge length.
+        std::array::from_fn(|i|{
+            let p=self.p[i];let q=self.p[(i+1)%3];
+            let e=sub(q,p);Plane{point:p,normal:mul(cross(self.normal,e),len(e).recip())}
+        })
+    }
+    pub fn on(self,p:P,t:Tolerance)->bool{
+        self.bounds.contains(p,t.weld())&&self.plane.distance(p).abs()<=t.weld()&&
+        self.perimeter().into_iter().all(|e|e.distance(p)>=-t.weld())
+    }
+}
+fn push_unique(p:&mut Vec<P>,v:P,round:f64){
+    if p.last().is_none_or(|&q|distance(q,v)>round){p.push(v);}
+}
+fn close_unique(p:&mut Vec<P>,round:f64){if p.len()>1&&distance(p[0],p[p.len()-1])<=round{p.pop();}}
+fn edge_cross(a:P,b:P,da:f64,db:f64)->R<P>{
+    if da==0.0{return Ok(a);}if db==0.0{return Ok(b);}
+    let f=da/(da-db);
+    if !(0.0..=1.0).contains(&f)||!f.is_finite(){return Err(E::Precision);}
+    Ok(add(a,mul(sub(b,a),f)))
+}
+fn side(d:f64,round:f64)->f64{if d.abs()<=round{0.0}else{d}}
+/// Convex clipping on a planar face, preserving all ordered boundary nodes.
+pub(crate) fn clip(p:&[P],plane:Plane,positive:bool,t:Tolerance)->R<Vec<P>>{
+    if p.is_empty(){return Ok(Vec::new());}
+    let d=|v|side(plane.distance(v),t.round);
+    let keep=|x:f64|if positive{x>=0.0}else{x<=0.0};
+    let mut out=Vec::with_capacity(p.len()+2);
+    let mut before=p[p.len()-1];let mut db=d(before);
+    for &after in p{
+        let da=d(after);
+        if keep(db)!=keep(da){push_unique(&mut out,edge_cross(before,after,db,da)?,t.weld());}
+        if keep(da){push_unique(&mut out,after,t.weld());}
+        before=after;db=da;
+    }
+    close_unique(&mut out,t.weld());Ok(out)
+}
+fn plane_slice(tri:Triangle,plane:Plane,t:Tolerance)->R<Vec<P>>{
+    let mut hits=Vec::with_capacity(3);
+    let ds=tri.p.map(|p|side(plane.distance(p),t.round));
+    for i in 0..3{
+        let a=tri.p[i];let b=tri.p[(i+1)%3];
+        let da=ds[i];let db=ds[(i+1)%3];
+        if da==0.0&&hits.iter().all(|&p|distance(p,a)>t.weld()){hits.push(a);}
+        if da!=0.0&&db!=0.0&&(da>0.0)!=(db>0.0){
+            let q=edge_cross(a,b,da,db)?;
+            if hits.iter().all(|&p|distance(p,q)>t.weld()){hits.push(q);}
+        }
+    }
+    if hits.len()>2{return Err(E::Precision);}
+    Ok(hits)
+}
+pub(crate) enum Relation{
+    Disjoint,
+    Contact(Vec<P>),
+    Coplanar{poly:Vec<P>,area:f64},
+}
+pub(crate) fn relation(a:Triangle,b:Triangle,t:Tolerance)->R<Relation>{
+    if !a.bounds.overlaps(b.bounds,t.epsilon){return Ok(Relation::Disjoint);}
+    let da=a.p.map(|v|b.plane.distance(v));
+    let db=b.p.map(|v|a.plane.distance(v));
+    let separated=|d:P|d.into_iter().all(|x|x>t.round)||d.into_iter().all(|x|x< -t.round);
+    let line=cross(a.normal,b.normal);let length=len(line);
+    if length<=1e-10{
+        let max=da.into_iter().chain(db).map(f64::abs).fold(0.0,f64::max);
+        if max>t.round {
+            // Coherent parallel planes separated by more than the caller's
+            // tolerance do not meet. Sub-tolerance near-coincidence is not
+            // guessed to be either an overlap or a gap.
+            if max<=t.epsilon{return Err(E::Precision);}
+            if separated(da)||separated(db){return Ok(Relation::Disjoint);}
+            return Err(E::Precision);
+        }
+        let mut polygon=b.p.to_vec();
+        for p in a.perimeter(){polygon=clip(&polygon,p,true,t)?;if polygon.is_empty(){return Ok(Relation::Disjoint);}}
+        let mut area=0.0;
+        for i in 1..polygon.len().saturating_sub(1){area+=dot(cross(sub(polygon[i],polygon[0]),sub(polygon[i+1],polygon[0])),a.normal)*0.5;}
+        return Ok(Relation::Coplanar{poly:polygon,area:area.abs()});
+    }
+    if separated(da)||separated(db){return Ok(Relation::Disjoint);}
+    let p=plane_slice(a,b.plane,t)?;let q=plane_slice(b,a.plane,t)?;
+    if p.is_empty()||q.is_empty(){return Ok(Relation::Disjoint);}
+    let axis=mul(line,length.recip());let origin=a.p[0];
+    let coord=|v:P|dot(sub(v,origin),axis);
+    let bounds=|v:&[P]|{
+        let mut lo=v[0];let mut hi=v[0];
+        for &p in &v[1..]{if coord(p)<coord(lo){lo=p;}if coord(p)>coord(hi){hi=p;}}
+        (lo,hi)
+    };
+    let(a0,a1)=bounds(&p);let(b0,b1)=bounds(&q);
+    let lo=if coord(a0)>coord(b0){a0}else{b0};let hi=if coord(a1)<coord(b1){a1}else{b1};
+    let overlap=coord(hi)-coord(lo);
+    if overlap< -t.weld(){return Ok(Relation::Disjoint);}
+    if overlap.abs()<=t.weld(){return Ok(Relation::Contact(vec![lo]));}
+    if overlap<t.epsilon{return Err(E::Precision);}
+    Ok(Relation::Contact(vec![lo,hi]))
+}
+pub(crate) fn on_segment(p:P,a:P,b:P,t:Tolerance)->bool{
+    let v=sub(b,a);let den=dot(v,v);if den==0.0{return distance(p,a)<=t.weld();}
+    let u=dot(sub(p,a),v)/den;
+    (-t.weld()/den.sqrt()..=1.0+t.weld()/den.sqrt()).contains(&u)&&distance(p,add(a,mul(v,u)))<=t.weld()
+}
+/// Embedded-input and final-output pair check. Coincident neighboring
+/// boundary edges/vertices are permitted only when the intersection remains
+/// on the actually shared indexed simplex. No hidden repair of self-contact.
+pub(crate) fn validate_pairs(tris:&[Triangle],positions:&[P],t:Tolerance,work:&mut Work)->R<()>{
+    let mut order=(0..tris.len()).collect::<Vec<_>>();
+    order.sort_unstable_by(|&a,&b|tris[a].bounds.min[0].total_cmp(&tris[b].bounds.min[0]));
+    for (i,&a) in order.iter().enumerate(){
+        let a=tris[a];
+        for &b in &order[i+1..]{
+            let b=tris[b];work.take(1)?;
+            if b.bounds.min[0]>a.bounds.max[0]+t.epsilon{break;}
+            if !a.bounds.overlaps(b.bounds,t.epsilon){continue;}
+            let (points,area)=match relation(a,b,t)?{
+                Relation::Disjoint=>continue,Relation::Contact(p)=>(p,0.0),
+                Relation::Coplanar{poly,area}=>(poly,area),
+            };
+            let span=len(sub(a.bounds.max,a.bounds.min)).max(len(sub(b.bounds.max,b.bounds.min)));
+            if area>t.weld()*span{return Err(E::SelfIntersection);}
+            let shared=a.ids.into_iter().filter(|id|b.ids.contains(id)).collect::<Vec<_>>();
+            let valid=match shared.as_slice(){
+                [p]=>points.iter().all(|&v|distance(v,positions[*p])<=t.weld()),
+                [a,b]=>points.iter().all(|&v|on_segment(v,positions[*a],positions[*b],t)),
+                _=>false,
+            };
+            if !valid{return Err(E::SelfIntersection);}
+        }
+    }
+    Ok(())
+}
+#[derive(Clone,Copy)]
+pub(crate) enum Location{Outside,Inside,Surface(P)}
+/// Oriented solid angle classification. Surface ownership is separate, so
+/// coincident opposite/same faces can be evaluated on both material sides.
+pub(crate) fn locate(tris:&[Triangle],bounds:Bounds,p:P,t:Tolerance,work:&mut Work)->R<Location>{
+    if !bounds.contains(p,t.epsilon){return Ok(Location::Outside);}
+    work.take(tris.len())?;
+    let mut surface:Option<P>=None;
+    for face in tris{
+        if face.on(p,t){
+            if surface.is_some_and(|n|dot(n,face.normal)<1.0-1e-8){return Err(E::Precision);}
+            surface=Some(face.normal);
+        }
+    }
+    if let Some(n)=surface{return Ok(Location::Surface(n));}
+    work.take(tris.len())?;
+    let(mut sum,mut correction)=(0.0f64,0.0f64);
+    for t in tris{
+        let[a,b,c]=t.p.map(|q|sub(q,p));
+        let la=len(a);let lb=len(b);let lc=len(c);
+        if la==0.0||lb==0.0||lc==0.0{return Err(E::Precision);}
+        let den=la*lb*lc+dot(a,b)*lc+dot(b,c)*la+dot(c,a)*lb;
+        let value=2.0*dot(a,cross(b,c)).atan2(den);
+        let q=value-correction;let next=sum+q;correction=(next-sum)-q;sum=next;
+    }
+    let w=sum/(4.0*std::f64::consts::PI);
+    if w.abs()<=1e-6{Ok(Location::Outside)}
+    else if(w-1.0).abs()<=1e-6{Ok(Location::Inside)}
+    else{Err(E::AmbiguousClassification)}
+}

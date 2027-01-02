@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 582,
+  "count": 588,
   "examples": [
     {
       "name": "model",
@@ -5864,6 +5864,66 @@
       "category": "io",
       "source_path": "src/meshopt_decode.rs",
       "source_line": 386,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MeshBooleanOperation",
+      "rust_path": "lutinrs_three::MeshBooleanOperation",
+      "category": "geometry",
+      "source_path": "src/mesh_boolean.rs",
+      "source_line": 18,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MeshBooleanOptions",
+      "rust_path": "lutinrs_three::MeshBooleanOptions",
+      "category": "geometry",
+      "source_path": "src/mesh_boolean.rs",
+      "source_line": 20,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MeshBooleanStats",
+      "rust_path": "lutinrs_three::MeshBooleanStats",
+      "category": "geometry",
+      "source_path": "src/mesh_boolean.rs",
+      "source_line": 34,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MeshBooleanResult",
+      "rust_path": "lutinrs_three::MeshBooleanResult",
+      "category": "geometry",
+      "source_path": "src/mesh_boolean.rs",
+      "source_line": 39,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MeshBooleanError",
+      "rust_path": "lutinrs_three::MeshBooleanError",
+      "category": "geometry",
+      "source_path": "src/mesh_boolean.rs",
+      "source_line": 44,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "boolean_closed_mesh",
+      "rust_path": "lutinrs_three::boolean_closed_mesh",
+      "category": "geometry",
+      "source_path": "src/mesh_boolean.rs",
+      "source_line": 364,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
