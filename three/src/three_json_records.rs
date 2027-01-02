@@ -171,6 +171,60 @@ fn stencil_op(op:crate::StencilOperation)->u32{
     match op{Keep=>7680,Zero=>0,Replace=>7681,Increment=>7682,Decrement=>7683,IncrementWrap=>34055,DecrementWrap=>34056,Invert=>5386}
 }
 
+/// r188 ShaderMaterial.toJSON for ordinary typed CPU uniform definitions.
+/// Shader text is opaque data, never interpreted here. Texture references
+/// require a separate resource table and remain explicitly unsupported.
+fn shader_record(w:&mut Writer,p:&crate::ShaderParameters)->Result<(),Error>{
+    use crate::UniformValue as U;
+    if p.vertex_shader.len()>1024*1024||p.fragment_shader.len()>1024*1024||p.uniforms.len()>4096||p.defines.len()>4096{return Err(Error::TooLarge);}
+    for (key,value) in [("vertexShader",&p.vertex_shader),("fragmentShader",&p.fragment_shader)]{
+        w.field(key)?;w.push(&quote(value))?;
+    }
+    if let Some(version)=&p.glsl_version{w.s("glslVersion",version)?;}else{w.field("glslVersion")?;w.push("null")?;}
+    w.b("lights",p.lights)?;w.b("clipping",p.clipping)?;
+    w.field("defines")?;w.push("{")?;
+    for(i,(name,value))in p.defines.iter().enumerate(){
+        if name.is_empty(){return Err(Error::Invalid);}
+        if i!=0{w.push(",")?;}w.text(name)?;w.push(":")?;w.text(value)?;
+    }
+    w.push("}")?;
+    w.field("uniforms")?;w.push("{")?;
+    let mut count=0usize;
+    for(i,(name,value))in p.uniforms.iter().enumerate(){
+        if name.is_empty(){return Err(Error::Invalid);}
+        if i!=0{w.push(",")?;}w.text(name)?;w.push(":{")?;
+        let (kind,array_count)=match value{
+            U::Bool(_)=>(Some("b"),1),U::Int(_)=>(Some("i"),1),U::Float(_)=>(None,1),
+            U::Color(_)=>(Some("c"),1),U::Vector2(_)=>(Some("v2"),2),U::Vector3(_)=>(Some("v3"),3),
+            U::Vector4(_)=>(Some("v4"),4),U::Matrix3(_)=>(Some("m3"),9),U::Matrix4(_)=>(Some("m4"),16),
+            U::Texture(_)=>return Err(Error::UnsupportedFeature("shader uniform texture references")),
+            U::FloatArray(values)=>{if values.len()>65_536{return Err(Error::TooLarge);}(None,values.len())},
+        };
+        count=count.checked_add(array_count).filter(|&n|n<MAX_VALUES/2).ok_or(Error::TooLarge)?;
+        if let Some(kind)=kind{w.text("type")?;w.push(":")?;w.text(kind)?;w.push(",")?;}
+        w.text("value")?;w.push(":")?;
+        match value{
+            U::Bool(v)=>w.push(if *v{"true"}else{"false"})?,
+            U::Int(v)=>w.integer(*v)?,
+            U::Float(v)=>w.number(f64::from(*v))?,
+            U::Color(v)=>w.integer(color_hex(*v)?)?,
+            U::Vector2(v)=>shader_numbers(w,&v.to_array())?,
+            U::Vector3(v)=>shader_numbers(w,&v.to_array())?,
+            U::Vector4(v)=>shader_numbers(w,&v.to_array())?,
+            U::Matrix3(v)=>shader_numbers(w,&v.to_array())?,
+            U::Matrix4(v)=>shader_numbers(w,&v.to_array())?,
+            U::FloatArray(v)=>shader_numbers(w,v)?,
+            U::Texture(_)=>return Err(Error::UnsupportedFeature("shader uniform texture references")),
+        }
+        w.push("}")?;
+    }w.push("}")
+}
+fn shader_numbers(w:&mut Writer,values:&[f32])->Result<(),Error>{
+    w.push("[")?;
+    for(i,&value)in values.iter().enumerate(){if i!=0{w.push(",")?;}w.number(f64::from(value))?;}
+    w.push("]")
+}
+
 /// Serialize an ordinary static material record in the accepted native JSON
 /// subset. No texture records or references, no shader/backend evaluation.
 /// Color fields are sRGB 24-bit hex in the file. The legacy double-sided flag
@@ -195,7 +249,7 @@ pub(crate) fn material_record(uuid:&str,m:&MeshStandardMaterial)->Result<String,
         M::Normal=>"MeshNormalMaterial",M::Depth{..}=>"MeshDepthMaterial",M::Distance{..}=>"MeshDistanceMaterial",M::Matcap=>"MeshMatcapMaterial",
         M::LineBasic{..}=>"LineBasicMaterial",M::LineDashed{..}=>"LineDashedMaterial",
         M::Points{..}=>"PointsMaterial",M::Sprite{..}=>"SpriteMaterial",M::Shadow=>"ShadowMaterial",
-        M::Shader(_)|M::RawShader(_)=>return Err(Error::UnsupportedFeature("shader material JSON")),
+        M::Shader(_)=>"ShaderMaterial",M::RawShader(_)=>"RawShaderMaterial",
     };
     let o=&m.options;let p=&m.physical;
     let side=match (m.double_sided,o.side){
@@ -275,6 +329,7 @@ pub(crate) fn material_record(uuid:&str,m:&MeshStandardMaterial)->Result<String,
         }
         M::Points{size,size_attenuation}=>{w.f("size",*size)?;w.b("sizeAttenuation",*size_attenuation)?;}
         M::Sprite{rotation,size_attenuation}=>{w.f("rotation",*rotation)?;w.b("sizeAttenuation",*size_attenuation)?;}
+        M::Shader(p)|M::RawShader(p)=>shader_record(&mut w,p)?,
         _=>{}
     }
     w.push("}")?;Ok(w.out)

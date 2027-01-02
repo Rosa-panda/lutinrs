@@ -1347,8 +1347,8 @@
 |---|---|---|---|
 | `ShaderMaterial.constructor` | `materials.rs` / `ShaderMaterial::new` | 部分 | native wrapper/payload; shader/render support varies |
 | `ShaderMaterial.copy` | `materials.rs` / `ShaderMaterial::Clone` | 部分 | native clone |
-| `ShaderMaterial.toJSON` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `ShaderMaterial.fromJSON` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `ShaderMaterial.toJSON` | `three_json_records.rs` / `shader_record / material_record` | 部分 | opaque shader source, defines, CPU uniform typed values; texture resource tables excluded; no execution |
+| `ShaderMaterial.fromJSON` | `loaders.rs` / `MaterialLoader::parse` | 部分 | bounded native typed values and source loading; shader execution and arbitrary JS extensions not supported |
 | `ShaderMaterial.isShaderMaterial` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
 | `ShaderMaterial.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
 | `ShaderMaterial.defines` | `materials.rs` / `ShaderParameters::defines` | 部分 | descriptions only; shader execution staged |
