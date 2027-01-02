@@ -6,7 +6,8 @@ use super::{Font,FontError,Outline,TTFLoader};
 use crate::three_json::quote;
 use std::fmt::Write;
 
-const MAX_BYTES:usize=64*1024*1024;
+// Preserve the previous serializer's stricter document output ceiling.
+const MAX_BYTES:usize=32*1024*1024;
 const MAX_GLYPHS:usize=100_000;
 const MAX_COMMANDS:usize=1_000_000;
 const MAX_GLYPH_COMMANDS:usize=4096;
