@@ -260,3 +260,5 @@ impl TextGeometry {
             else{ExtrudeGeometry::try_from_shapes_curve_grouped(&shapes,path,extrusion.steps,extrusion.curve_segments)?})
     }
 }
+
+mod typeface_json;
