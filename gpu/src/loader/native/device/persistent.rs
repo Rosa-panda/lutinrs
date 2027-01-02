@@ -17,6 +17,7 @@ struct Context {
     queue: Handle,
     family: u32,
     queue_flags: u32,
+    image_cube_array: bool,
     state: Cell<DeviceState>,
 }
 
@@ -80,8 +81,9 @@ fn buffer_usage(usage: BufferUsage) -> u32 {
 }
 
 impl PersistentDevice {
-    pub(super) fn from_parts(library: Library, instance: RawHandle, device: RawHandle, physical: Handle, queue: Handle, family: u32, queue_flags: u32) -> Self {
-        Self(Rc::new(Context { device, _instance: instance, library, physical, queue, family, queue_flags, state: Cell::new(DeviceState::Active) }))
+    pub(super) fn from_parts(library: Library, instance: RawHandle, device: RawHandle, physical: Handle, queue: Handle, family: u32, graphics_options: (u32, bool)) -> Self {
+        let (queue_flags, image_cube_array) = graphics_options;
+        Self(Rc::new(Context { device, _instance: instance, library, physical, queue, family, queue_flags, image_cube_array, state: Cell::new(DeviceState::Active) }))
     }
 
     pub(crate) fn open(choice: crate::native_device::AdapterChoice) -> Result<Self, GpuError> {
@@ -390,7 +392,7 @@ impl PersistentDevice {
         let view_type = match descriptor.dimension {
             ViewDimension::D1 => 0, ViewDimension::D2 => 1, ViewDimension::D3 => 2, ViewDimension::Cube => 3,
             ViewDimension::D1Array => 4, ViewDimension::D2Array => 5,
-            // Vulkan imageCubeArray optional feature has not been enabled.
+            ViewDimension::CubeArray if self.0.image_cube_array => 6,
             ViewDimension::CubeArray => return Err(GpuError::NotImplemented(crate::Backend::Vulkan)),
         };
         let handle = image.image.as_ref().ok_or(GpuError::InvalidNativeHandle("shaped image"))?.handle;

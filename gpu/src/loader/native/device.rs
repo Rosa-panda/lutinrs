@@ -11,6 +11,7 @@ type CreateInstance = unsafe extern "system" fn(*const InstanceCreateInfo, Alloc
 type EnumeratePhysicalDevices = unsafe extern "system" fn(Handle, *mut u32, *mut Handle) -> i32;
 type GetQueueFamilyProperties = unsafe extern "system" fn(Handle, *mut u32, *mut QueueFamilyProperties);
 type CreateDevice = unsafe extern "system" fn(Handle, *const DeviceCreateInfo, Allocator, *mut Handle) -> i32;
+type GetPhysicalDeviceFeatures = unsafe extern "system" fn(Handle, *mut PhysicalDeviceFeatures);
 type GetDeviceQueue = unsafe extern "system" fn(Handle, u32, u32, *mut Handle);
 
 #[repr(C)]
@@ -53,6 +54,19 @@ struct DeviceQueueCreateInfo {
     queue_family_index: u32,
     queue_count: u32,
     queue_priorities: *const f32,
+}
+
+// Vulkan 1.0 VkPhysicalDeviceFeatures contains exactly 55 VkBool32 members.
+ // Only the ordinary imageCubeArray feature (member 2) is enabled here.
+ // https://docs.vulkan.org/refpages/latest/refpages/source/VkPhysicalDeviceFeatures.html
+#[repr(C)]
+struct PhysicalDeviceFeatures {
+    preceding: [u32; 2],
+    image_cube_array: u32,
+    remaining: [u32; 52],
+}
+impl PhysicalDeviceFeatures {
+    const fn empty() -> Self { Self { preceding: [0; 2], image_cube_array: 0, remaining: [0; 52] } }
 }
 
 #[repr(C)]
@@ -220,15 +234,24 @@ pub(super) fn probe(operation: Operation<'_>) -> Result<GraphicsDeviceInfo, GpuE
             s_type: 2, p_next: ptr::null(), flags: 0, queue_family_index: family,
             queue_count: 1, queue_priorities: &priority,
         };
+        let mut enabled = PhysicalDeviceFeatures::empty();
+        let persistent = matches!(&operation, Operation::Open(..));
+        if persistent {
+            let features = instance_command!(get, instance.as_ptr(), c"vkGetPhysicalDeviceFeatures", "vkGetPhysicalDeviceFeatures", GetPhysicalDeviceFeatures);
+            let mut supported = PhysicalDeviceFeatures::empty();
+            // SAFETY: physical comes from the live instance; the output has the complete Vulkan 1.0 feature layout.
+            unsafe { features(physical, &mut supported) };
+            enabled.image_cube_array = u32::from(supported.image_cube_array != 0);
+        }
         let device_info = DeviceCreateInfo {
             s_type: 3, p_next: ptr::null(), flags: 0, queue_create_info_count: 1,
             queue_create_infos: &queue_info, enabled_layer_count: 0,
             enabled_layer_names: ptr::null(), enabled_extension_count: 0,
-            enabled_extension_names: ptr::null(), enabled_features: ptr::null(),
+            enabled_extension_names: ptr::null(), enabled_features: if persistent { (&enabled as *const PhysicalDeviceFeatures).cast() } else { ptr::null() },
         };
         let mut device = ptr::null_mut();
         // SAFETY: queue index/count were verified; borrowed structures and
-        // priority stay live, and no optional features/extensions requested.
+        // priority stay live; only the reported cube-array feature may be enabled.
         result(unsafe { create_device(physical, &device_info, ptr::null(), &mut device) })?;
         let device = OwnedHandle::new(device, destroy_device, &library, "vkCreateDevice")?;
         let mut queue = ptr::null_mut();
@@ -244,7 +267,7 @@ pub(super) fn probe(operation: Operation<'_>) -> Result<GraphicsDeviceInfo, GpuE
                 let device = device.into_raw();
                 let instance = instance.into_raw();
                 *output = Some(persistent::PersistentDevice::from_parts(library, instance, device, physical, queue, family,
-                    properties[family as usize].queue_flags));
+                    (properties[family as usize].queue_flags, enabled.image_cube_array != 0)));
                 return Ok(GraphicsDeviceInfo { backend: Backend::Vulkan, graphics_queue_family: Some(family) });
             }
         };
