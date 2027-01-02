@@ -331,3 +331,5 @@ Graph fixed-function blending includes constant color/alpha factors and finite n
 `copy_buffer_batch` uses one Vulkan native copy-region array or one Metal blit encoder and one submission for many aligned regions between distinct buffers. The destination intervals are checked for overlap; source read ranges may overlap. Both host-visible and device-local storage are supported.
 
 `upload_image_region` / `read_image_region` support a validated tightly packed rectangle or 3D box in one array layer or cube face. Partial writes require already initialized mip/layer contents; partial reads require initialized source. Native Vulkan regions and Metal padded staging handle the actual offset and extent. Full subresource transfer methods delegate to the same path.
+
+The renderable 2D texture path also supports checked packed `upload_texture_region` / `read_texture_region` rectangles, preserving initialized texels outside a partial write. Existing full mip calls delegate to this path; `persistent_resources` includes a one-pixel regional roundtrip.

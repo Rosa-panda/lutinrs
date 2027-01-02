@@ -702,8 +702,7 @@ mod native {
             Err(GpuError::MetalCommandFailed(status))
         }
 
-        fn texture_rows(descriptor: TextureDescriptor, mip: u32) -> Result<(usize, usize, usize, usize, usize), GpuError> {
-            let extent = descriptor.extent().mip(mip)?;
+        fn texture_rows(descriptor: TextureDescriptor, extent: crate::Extent2d) -> Result<(usize, usize, usize, usize, usize), GpuError> {
             let width = extent.width() as usize;
             let height = extent.height() as usize;
             let row = width.checked_mul(descriptor.format().bytes_per_texel() as usize).ok_or(GpuError::SizeOverflow)?;
@@ -726,9 +725,10 @@ mod native {
             texture.initialized_mips.set(if success { old | mask } else { old & !mask });
         }
 
-        pub(crate) fn upload_texture(&self, texture: &Rc<PersistentResource>, descriptor: TextureDescriptor, mip: u32, bytes: &[u8]) -> Result<(), GpuError> {
+        pub(crate) fn upload_texture(&self, texture: &Rc<PersistentResource>, descriptor: TextureDescriptor, region: crate::native_device::ColorRegion, full: bool, bytes: &[u8]) -> Result<(), GpuError> {
             self.same(texture)?;
-            let (width, height, row, padded, total) = Self::texture_rows(descriptor, mip)?;
+            if !full && texture.initialized_mips.get() & (1u32 << region.mip) == 0 { return Err(GpuError::InvalidDescriptor("partial upload requires initialized Metal texture mip")); }
+            let (width, height, row, padded, total) = Self::texture_rows(descriptor, region.extent)?;
             let _pool = Pool::new()?;
             let staging = self.staging(total)?;
             let contents = object(send!(staging.ptr(), c"contents", Object), "MTLBuffer contents")?.cast::<u8>();
@@ -739,35 +739,35 @@ mod native {
             }
             let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
             let blit = object(send!(command.as_ptr(), c"blitCommandEncoder", Object), "blitCommandEncoder")?;
-            let origin = Origin { x: 0, y: 0, z: 0 };
+            let origin = Origin { x: region.x as usize, y: region.y as usize, z: 0 };
             let size = Size { width, height, depth: 1 };
             send!(blit.as_ptr(), c"copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:", (),
                 Object => staging.ptr(), usize => 0, usize => padded, usize => total, Size => size,
-                Object => texture.ptr(), usize => 0, usize => mip as usize, Origin => origin);
+                Object => texture.ptr(), usize => 0, usize => region.mip as usize, Origin => origin);
             send!(blit.as_ptr(), c"endEncoding", ());
             let completed = self.complete(command, &[texture, &staging]);
-            Self::set_initialized(texture, mip, completed.is_ok());
+            Self::set_initialized(texture, region.mip, completed.is_ok());
             completed
         }
 
-        pub(crate) fn read_texture(&self, texture: &Rc<PersistentResource>, descriptor: TextureDescriptor, mip: u32, output: &mut [u8]) -> Result<(), GpuError> {
+        pub(crate) fn read_texture(&self, texture: &Rc<PersistentResource>, descriptor: TextureDescriptor, region: crate::native_device::ColorRegion, output: &mut [u8]) -> Result<(), GpuError> {
             self.same(texture)?;
-            if texture.initialized_mips.get() & (1u32 << mip) == 0 {
+            if texture.initialized_mips.get() & (1u32 << region.mip) == 0 {
                 return Err(GpuError::InvalidDescriptor("cannot read uninitialized Metal texture mip"));
             }
-            let (width, height, row, padded, total) = Self::texture_rows(descriptor, mip)?;
+            let (width, height, row, padded, total) = Self::texture_rows(descriptor, region.extent)?;
             let _pool = Pool::new()?;
             let staging = self.staging(total)?;
             let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
             let blit = object(send!(command.as_ptr(), c"blitCommandEncoder", Object), "blitCommandEncoder")?;
-            let origin = Origin { x: 0, y: 0, z: 0 };
+            let origin = Origin { x: region.x as usize, y: region.y as usize, z: 0 };
             let size = Size { width, height, depth: 1 };
             send!(blit.as_ptr(), c"copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:", (),
-                Object => texture.ptr(), usize => 0, usize => mip as usize, Origin => origin, Size => size,
+                Object => texture.ptr(), usize => 0, usize => region.mip as usize, Origin => origin, Size => size,
                 Object => staging.ptr(), usize => 0, usize => padded, usize => total);
             send!(blit.as_ptr(), c"endEncoding", ());
             let completed = self.complete(command, &[texture, &staging]);
-            if completed.is_err() { Self::set_initialized(texture, mip, false); }
+            if completed.is_err() { Self::set_initialized(texture, region.mip, false); }
             completed?;
             let contents = object(send!(staging.ptr(), c"contents", Object), "MTLBuffer contents")?.cast::<u8>();
             for y in 0..height {

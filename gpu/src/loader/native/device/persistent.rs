@@ -810,11 +810,10 @@ impl PersistentTexture {
         }))
     }
 
-    fn copy_region(&self, mip: u32) -> Result<BufferImageCopy, GpuError> {
-        self.mip_index(mip)?;
-        let extent = self.descriptor.extent().mip(mip)?;
+    fn copy_region(&self, region: crate::native_device::ColorRegion) -> Result<BufferImageCopy, GpuError> {
+        region.validate(self.descriptor)?;
         Ok(BufferImageCopy { buffer_offset: 0, row_length: 0, image_height: 0,
-            layers: [1, mip, 0, 1], offset: [0; 3], extent: [extent.width(), extent.height(), 1] })
+            layers: [1, region.mip, 0, 1], offset: [region.x as i32, region.y as i32, 0], extent: [region.extent.width(), region.extent.height(), 1] })
     }
 }
 
@@ -832,10 +831,11 @@ impl PersistentDevice {
             BufferUsage::COPY_SOURCE | BufferUsage::COPY_DESTINATION)?)
     }
 
-    pub(crate) fn upload_texture(&self, texture: &Rc<PersistentTexture>, mip: u32, bytes: &[u8]) -> Result<(), GpuError> {
+    pub(crate) fn upload_texture(&self, texture: &Rc<PersistentTexture>, region: crate::native_device::ColorRegion, full: bool, bytes: &[u8]) -> Result<(), GpuError> {
         self.texture_owner(texture)?;
-        let (index, source_stage, image_barrier) = texture.transition(mip, TRANSFER_DST)?;
-        let region = texture.copy_region(mip)?;
+        let (index, source_stage, image_barrier) = texture.transition(region.mip, TRANSFER_DST)?;
+        if !full && texture.layouts.get()[index] == UNDEFINED { return Err(GpuError::InvalidDescriptor("partial upload requires initialized texture mip")); }
+        let region = texture.copy_region(region)?;
         let staging = self.staging(bytes.len())?;
         self.write_buffer(&staging, 0, bytes)?;
         let staging_handle = staging.buffer.as_ref().ok_or(GpuError::InvalidNativeHandle("texture staging buffer"))?.handle;
@@ -859,10 +859,10 @@ impl PersistentDevice {
         completed
     }
 
-    pub(crate) fn read_texture(&self, texture: &Rc<PersistentTexture>, mip: u32, output: &mut [u8]) -> Result<(), GpuError> {
+    pub(crate) fn read_texture(&self, texture: &Rc<PersistentTexture>, region: crate::native_device::ColorRegion, output: &mut [u8]) -> Result<(), GpuError> {
         self.texture_owner(texture)?;
-        let (index, source_stage, image_barrier) = texture.transition(mip, TRANSFER_SRC)?;
-        let region = texture.copy_region(mip)?;
+        let (index, source_stage, image_barrier) = texture.transition(region.mip, TRANSFER_SRC)?;
+        let region = texture.copy_region(region)?;
         let staging = self.staging(output.len())?;
         let staging_handle = staging.buffer.as_ref().ok_or(GpuError::InvalidNativeHandle("texture readback buffer"))?.handle;
         let library = &self.0.library;

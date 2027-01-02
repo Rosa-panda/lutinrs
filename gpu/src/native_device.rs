@@ -166,6 +166,14 @@ pub struct BufferCopyRegion { pub source_offset: u64, pub destination_offset: u6
 pub struct ColorRegion { pub mip: u32, pub x: u32, pub y: u32, pub extent: crate::Extent2d }
 
 impl ColorRegion {
+    pub fn packed_bytes(self, descriptor: TextureDescriptor) -> Result<usize, GpuError> {
+        self.validate(descriptor)?;
+        let bytes = u64::from(self.extent.width()).checked_mul(u64::from(self.extent.height()))
+            .and_then(|n| n.checked_mul(descriptor.format().bytes_per_texel())).ok_or(GpuError::SizeOverflow)?;
+        let bytes = usize::try_from(bytes).map_err(|_| GpuError::SizeOverflow)?;
+        if bytes > isize::MAX as usize { return Err(GpuError::SizeOverflow); }
+        Ok(bytes)
+    }
     pub fn validate(self, descriptor: TextureDescriptor) -> Result<bool, GpuError> {
         if self.mip >= descriptor.mip_levels() || descriptor.samples() != 1 || descriptor.format().is_depth() {
             return Err(GpuError::InvalidDescriptor("invalid color region mip/sample/format"));
@@ -419,13 +427,20 @@ impl NativeDevice {
     /// Upload a complete tightly packed color mip through an owned staging
     /// buffer and real native copy. Initialization is tracked per mip.
     pub fn upload_texture(&self, texture: &NativeTexture, mip: u32, bytes: &[u8]) -> Result<(), GpuError> {
-        if bytes.len() != self.texture_copy_size(texture, mip, TextureUsage::COPY_DESTINATION)? {
+        self.upload_texture_region(texture, ColorRegion { mip, x: 0, y: 0, extent: texture.descriptor.extent().mip(mip)? }, bytes)
+    }
+
+    /// Upload a tightly packed color rectangle; partial writes require previously initialized mip.
+    pub fn upload_texture_region(&self, texture: &NativeTexture, region: ColorRegion, bytes: &[u8]) -> Result<(), GpuError> {
+        self.require_backend(texture.backend)?;
+        let full = region.validate(texture.descriptor)?;
+        if !texture.descriptor.usage().contains(TextureUsage::COPY_DESTINATION) || bytes.len() != region.packed_bytes(texture.descriptor)? {
             return Err(GpuError::InvalidDescriptor("texture upload must exactly match mip byte size"));
         }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
-        { self.metal.upload_texture(&texture.metal, texture.descriptor, mip, bytes) }
+        { self.metal.upload_texture(&texture.metal, texture.descriptor, region, full, bytes) }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-        { self.vulkan.upload_texture(&texture.vulkan, mip, bytes) }
+        { self.vulkan.upload_texture(&texture.vulkan, region, full, bytes) }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { Err(GpuError::NotImplemented(self.backend)) }
     }
@@ -433,13 +448,18 @@ impl NativeDevice {
     /// Native readback of one initialized tightly packed color mip. No
     /// unwritten row padding or uninitialized image data is exposed.
     pub fn read_texture(&self, texture: &NativeTexture, mip: u32, output: &mut [u8]) -> Result<(), GpuError> {
-        if output.len() != self.texture_copy_size(texture, mip, TextureUsage::COPY_SOURCE)? {
+        self.read_texture_region(texture, ColorRegion { mip, x: 0, y: 0, extent: texture.descriptor.extent().mip(mip)? }, output)
+    }
+
+    pub fn read_texture_region(&self, texture: &NativeTexture, region: ColorRegion, output: &mut [u8]) -> Result<(), GpuError> {
+        self.require_backend(texture.backend)?;
+        if !texture.descriptor.usage().contains(TextureUsage::COPY_SOURCE) || output.len() != region.packed_bytes(texture.descriptor)? {
             return Err(GpuError::InvalidDescriptor("texture readback must exactly match mip byte size"));
         }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
-        { self.metal.read_texture(&texture.metal, texture.descriptor, mip, output) }
+        { self.metal.read_texture(&texture.metal, texture.descriptor, region, output) }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-        { self.vulkan.read_texture(&texture.vulkan, mip, output) }
+        { self.vulkan.read_texture(&texture.vulkan, region, output) }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { Err(GpuError::NotImplemented(self.backend)) }
     }

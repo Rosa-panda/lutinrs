@@ -1,6 +1,6 @@
 //! Independent public API usage; synchronous native buffer copy, no draw pipeline.
 use lutinrs_gpu::api::{SamplerDescriptor, ShaderSource, TextureAspect, TextureViewDescriptor};
-use lutinrs_gpu::native_device::{BufferCopyRegion, NativeDevice};
+use lutinrs_gpu::native_device::{BufferCopyRegion, ColorRegion, NativeDevice};
 use lutinrs_gpu::{Backend, BufferDescriptor, BufferUsage, Extent2d, TextureDescriptor, TextureFormat, TextureUsage};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -33,6 +33,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut rgba = vec![0; pixels.len()];
     device.read_texture(&texture, 0, &mut rgba)?;
     assert_eq!(rgba, pixels);
+    let region = ColorRegion { mip: 0, x: 3, y: 4, extent: Extent2d::new(1,1)? };
+    device.upload_texture_region(&texture, region, &[1,2,3,4])?;
+    device.read_texture_region(&texture, region, &mut read)?;
+    assert_eq!(read, [1,2,3,4]);
     device.clear_texture(&texture, 0, [1.0, 0.0, 1.0, 1.0])?;
     device.read_texture(&texture, 0, &mut rgba)?;
     assert!(rgba.as_chunks::<4>().0.iter().all(|pixel| *pixel == [255, 0, 255, 255]));
