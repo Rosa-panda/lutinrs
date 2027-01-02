@@ -79,6 +79,8 @@ mod shadow_mesh_projection;
 mod helper_state;
 mod scene_optimizer;
 mod uniforms_lib;
+mod gyroscope;
+pub use gyroscope::Gyroscope;
 pub use uniforms_lib::{UniformsLib,UniformPreset,UniformPresetSet,UniformPresetValue};
 pub use scene_optimizer::SceneOptimizer;
 pub use helper_state::ArrowHelperState;
