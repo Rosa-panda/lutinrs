@@ -924,7 +924,7 @@ impl NativeDevice {
         let mut bounds=std::collections::BTreeMap::new();
         for &(key,_,_) in &plans {
             if let std::collections::btree_map::Entry::Vacant(entry)=bounds.entry(key){
-                let mut bytes=[0;16];for (chunk,value) in bytes.chunks_exact_mut(4).zip(key){chunk.copy_from_slice(&value.to_ne_bytes());}
+                let mut bytes=[0;16];for (chunk,value) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(key){chunk.copy_from_slice(&value.to_ne_bytes());}
                 entry.insert(self.compute_uniform_buffer(descriptor,&bytes)?);
             }
         }
