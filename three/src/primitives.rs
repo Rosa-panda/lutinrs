@@ -1343,3 +1343,195 @@ impl TubeGeometry {
         Ok(Self(g))
     }
 }
+
+
+// Extended r188 constructor options retain the earlier compact Rust signatures.
+// Checked alternatives expose the full subdivision/angle data without silently
+// ignoring it. Partial sweeps intentionally leave their cut boundaries open.
+impl PlaneGeometry{
+    pub fn with_segments(width:f32,height:f32,width_segments:usize,height_segments:usize)->Result<Self,GeometryError>{
+        positive(&[width,height])?;grid(width_segments,height_segments,1,1)?;
+        let mut g=BufferGeometry::new();let stride=width_segments+1;
+        for j in 0..=height_segments{for i in 0..=width_segments{
+            let u=i as f32/width_segments as f32;let v=j as f32/height_segments as f32;
+            vertex(&mut g,Vector3::new((u-0.5)*width,(v-0.5)*height,0.0),Vector3::Z,Vector2::new(u,v));
+        }}
+        for j in 0..height_segments{for i in 0..width_segments{let a=(j*stride+i)as u32;let d=a+stride as u32;quad(&mut g,a,a+1,d+1,d);}}
+        g.validate()?;Ok(Self(g))
+    }
+}
+impl BoxGeometry{
+    pub fn with_segments(width:f32,height:f32,depth:f32,width_segments:usize,height_segments:usize,depth_segments:usize)->Result<Self,GeometryError>{
+        positive(&[width,height,depth])?;
+        for (a,b) in [(width_segments,height_segments),(width_segments,depth_segments),(depth_segments,height_segments)]{grid(a,b,1,1)?;}
+        let count=2usize*((width_segments+1)*(height_segments+1)+(width_segments+1)*(depth_segments+1)+(depth_segments+1)*(height_segments+1));
+        if count>MAX_VERTICES{return Err(GeometryError::TooManyVertices);}
+        let (x,y,z)=(width*0.5,height*0.5,depth*0.5);
+        let faces=[
+            (Vector3::X*x,Vector3::Z*(-z),Vector3::Y*y,Vector3::X,depth_segments,height_segments),
+            (Vector3::X*(-x),Vector3::Z*z,Vector3::Y*y,Vector3::X*(-1.0),depth_segments,height_segments),
+            (Vector3::Y*y,Vector3::X*x,Vector3::Z*(-z),Vector3::Y,width_segments,depth_segments),
+            (Vector3::Y*(-y),Vector3::X*x,Vector3::Z*z,Vector3::Y*(-1.0),width_segments,depth_segments),
+            (Vector3::Z*z,Vector3::X*x,Vector3::Y*y,Vector3::Z,width_segments,height_segments),
+            (Vector3::Z*(-z),Vector3::X*(-x),Vector3::Y*y,Vector3::Z*(-1.0),width_segments,height_segments),
+        ];
+        let mut g=BufferGeometry::new();
+        for (p,u_axis,v_axis,n,us,vs) in faces{
+            let base=g.positions.len()as u32;let stride=(us+1)as u32;
+            for j in 0..=vs{for i in 0..=us{
+                let u=i as f32/us as f32;let v=j as f32/vs as f32;
+                let su=(2*i as i64-us as i64)as f32/us as f32;
+                let sv=(2*j as i64-vs as i64)as f32/vs as f32;
+                vertex(&mut g,p+u_axis*su+v_axis*sv,n,Vector2::new(u,v));
+            }}
+            for j in 0..vs{for i in 0..us{
+                let a=base+j as u32*stride+i as u32;let d=a+stride;quad(&mut g,a,a+1,d+1,d);
+            }}
+        }
+        g.validate()?;Ok(Self(g))
+    }
+}
+fn sweep(start:f32,length:f32)->Result<(),GeometryError>{
+    if !start.is_finite()||!length.is_finite()||length<=0.0||length>TAU||!(start+length).is_finite(){Err(GeometryError::InvalidParameter)}else{Ok(())}
+}
+fn angle_at(start:f32,length:f32,i:usize,n:usize)->f32{if i==n&&length==TAU{start}else{start+length*(i as f32/n as f32)}}
+impl SphereGeometry{
+    pub fn with_angles(radius:f32,width_segments:usize,height_segments:usize,phi_start:f32,phi_length:f32,theta_start:f32,theta_length:f32)->Result<Self,GeometryError>{
+        positive(&[radius,theta_length])?;grid(width_segments,height_segments,3,2)?;sweep(phi_start,phi_length)?;
+        if !theta_start.is_finite()||theta_start<0.0||theta_start+theta_length>PI{return Err(GeometryError::InvalidParameter);}
+        let mut g=BufferGeometry::new();let stride=width_segments+1;
+        for j in 0..=height_segments{
+            let v=j as f32/height_segments as f32;let theta=theta_start+theta_length*v;
+            let (st,ct)=if theta==0.0{(0.0,1.0)}else if theta==PI{(0.0,-1.0)}else{theta.sin_cos()};
+            for i in 0..=width_segments{
+                let u=i as f32/width_segments as f32;
+                let (s,c)=angle_at(phi_start,phi_length,i,width_segments).sin_cos();
+                let n=Vector3::new(-c*st,ct,s*st);
+                vertex(&mut g,n*radius,n,Vector2::new(u,1.0-v));
+            }
+        }
+        for j in 0..height_segments{for i in 0..width_segments{
+            let a=(j*stride+i)as u32;let b=a+stride as u32;
+            if j!=0||theta_start!=0.0{g.indices.extend([a,b,a+1]);}
+            if j+1!=height_segments||theta_start+theta_length!=PI{g.indices.extend([b,b+1,a+1]);}
+        }}
+        g.validate()?;Ok(Self(g))
+    }
+}
+impl CircleGeometry{
+    pub fn with_angles(radius:f32,segments:usize,theta_start:f32,theta_length:f32)->Result<Self,GeometryError>{
+        positive(&[radius])?;grid(segments,1,3,1)?;sweep(theta_start,theta_length)?;
+        let mut g=BufferGeometry::new();vertex(&mut g,Vector3::ZERO,Vector3::Z,Vector2::new(0.5,0.5));
+        for i in 0..=segments{
+            let (s,c)=angle_at(theta_start,theta_length,i,segments).sin_cos();
+            vertex(&mut g,Vector3::new(radius*c,radius*s,0.0),Vector3::Z,Vector2::new(0.5+c*0.5,0.5+s*0.5));
+        }
+        for i in 0..segments{g.indices.extend([0,i as u32+1,i as u32+2]);}
+        g.validate()?;Ok(Self(g))
+    }
+}
+impl RingGeometry{
+    pub fn with_angles(inner_radius:f32,outer_radius:f32,theta_segments:usize,phi_segments:usize,theta_start:f32,theta_length:f32)->Result<Self,GeometryError>{
+        positive(&[inner_radius,outer_radius])?;grid(theta_segments,phi_segments,3,1)?;sweep(theta_start,theta_length)?;
+        if inner_radius>=outer_radius{return Err(GeometryError::InvalidParameter);}
+        let mut g=BufferGeometry::new();let stride=theta_segments+1;
+        for j in 0..=phi_segments{
+            let radius=inner_radius+(outer_radius-inner_radius)*j as f32/phi_segments as f32;
+            for i in 0..=theta_segments{
+                let (s,c)=angle_at(theta_start,theta_length,i,theta_segments).sin_cos();let p=Vector3::new(radius*c,radius*s,0.0);
+                vertex(&mut g,p,Vector3::Z,Vector2::new(0.5+p.x/(2.0*outer_radius),0.5+p.y/(2.0*outer_radius)));
+            }
+        }
+        for j in 0..phi_segments{for i in 0..theta_segments{let a=(j*stride+i)as u32;let b=a+stride as u32;quad(&mut g,a,b,b+1,a+1);}}
+        g.validate()?;Ok(Self(g))
+    }
+}
+impl CylinderGeometry{
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_angles(radius_top:f32,radius_bottom:f32,height:f32,radial_segments:usize,height_segments:usize,open_ended:bool,theta_start:f32,theta_length:f32)->Result<Self,GeometryError>{
+        positive(&[height])?;grid(radial_segments,height_segments,3,1)?;sweep(theta_start,theta_length)?;
+        if ![radius_top,radius_bottom].into_iter().all(|r|r.is_finite()&&r>=0.0)||radius_top+radius_bottom<=0.0{return Err(GeometryError::InvalidParameter);}
+        let count=(radial_segments+1)*(height_segments+1)+if open_ended{0}else{2*(radial_segments+2)};
+        if count>MAX_VERTICES{return Err(GeometryError::TooManyVertices);}
+        let mut g=BufferGeometry::new();let stride=radial_segments+1;
+        let slope=(radius_bottom-radius_top)/height;
+        for j in 0..=height_segments{
+            let v=j as f32/height_segments as f32;
+            let r=if j==0{radius_top}else if j==height_segments{radius_bottom}else{radius_top+(radius_bottom-radius_top)*v};
+            let y=if j==0{height*0.5}else if j==height_segments{-height*0.5}else{height*(0.5-v)};
+            for i in 0..=radial_segments{
+                let u=i as f32/radial_segments as f32;
+                let (s,c)=angle_at(theta_start,theta_length,i,radial_segments).sin_cos();
+                vertex(&mut g,Vector3::new(r*s,y,r*c),Vector3::new(s,slope,c).normalized(),Vector2::new(u,1.0-v));
+            }
+        }
+        for j in 0..height_segments{for i in 0..radial_segments{
+            let a=(j*stride+i)as u32;let b=a+stride as u32;
+            if j!=0||radius_top>0.0{g.indices.extend([a,b,a+1]);}
+            if j+1!=height_segments||radius_bottom>0.0{g.indices.extend([b,b+1,a+1]);}
+        }}
+        if !open_ended{
+            for (r,sign) in [(radius_top,1.0),(radius_bottom,-1.0)]{
+                if r==0.0{continue;}
+                let y=sign*height*0.5;
+                let center=vertex(&mut g,Vector3::new(0.0,y,0.0),Vector3::Y*sign,Vector2::new(0.5,0.5));
+                for i in 0..=radial_segments{
+                    let (s,c)=angle_at(theta_start,theta_length,i,radial_segments).sin_cos();
+                    vertex(&mut g,Vector3::new(r*s,y,r*c),Vector3::Y*sign,Vector2::new(0.5+0.5*s,0.5+0.5*c));
+                }
+                for i in 0..radial_segments{
+                    let a=center+1+i as u32;let b=a+1;g.indices.extend(if sign>0.0{[center,a,b]}else{[center,b,a]});
+                }
+            }
+        }
+        g.validate()?;Ok(Self(g))
+    }
+}
+impl ConeGeometry{
+    pub fn with_angles(radius:f32,height:f32,radial_segments:usize,height_segments:usize,open_ended:bool,theta_start:f32,theta_length:f32)->Result<Self,GeometryError>{
+        positive(&[radius])?;Ok(Self(CylinderGeometry::with_angles(0.0,radius,height,radial_segments,height_segments,open_ended,theta_start,theta_length)?.0))
+    }
+}
+impl TorusGeometry{
+    /// r188 major and minor angular sweeps. Horn/spindle geometries are
+    /// permitted as parametric surfaces; self-intersection is not resolved.
+    pub fn with_angles(radius:f32,tube:f32,radial_segments:usize,tubular_segments:usize,arc:f32,theta_start:f32,theta_length:f32)->Result<Self,GeometryError>{
+        positive(&[radius,tube])?;grid(tubular_segments,radial_segments,3,3)?;sweep(0.0,arc)?;sweep(theta_start,theta_length)?;
+        let mut g=BufferGeometry::new();let stride=radial_segments+1;
+        for i in 0..=tubular_segments{
+            let (su,cu)=angle_at(0.0,arc,i,tubular_segments).sin_cos();
+            for j in 0..=radial_segments{
+                let (sv,cv)=angle_at(theta_start,theta_length,j,radial_segments).sin_cos();
+                let n=Vector3::new(cu*cv,su*cv,sv);let p=Vector3::new(cu*(radius+tube*cv),su*(radius+tube*cv),tube*sv);
+                vertex(&mut g,p,n,Vector2::new(i as f32/tubular_segments as f32,j as f32/radial_segments as f32));
+            }
+        }
+        for i in 0..tubular_segments{for j in 0..radial_segments{let a=(i*stride+j)as u32;let b=a+stride as u32;quad(&mut g,a,b,b+1,a+1);}}
+        g.validate()?;Ok(Self(g))
+    }
+}
+impl CapsuleGeometry{
+    pub fn with_height_segments(radius:f32,length:f32,cap_segments:usize,radial_segments:usize,height_segments:usize)->Result<Self,GeometryError>{
+        positive(&[radius])?;if !length.is_finite()||length<0.0||cap_segments==0||height_segments==0{return Err(GeometryError::InvalidParameter);}
+        let rows=cap_segments.checked_mul(2).and_then(|n|n.checked_add(height_segments)).ok_or(GeometryError::TooManyVertices)?;
+        grid(radial_segments,rows,3,3)?;
+        if length==0.0{return Ok(Self(SphereGeometry::try_new(radius,radial_segments,cap_segments*2)?.0));}
+        let mut g=BufferGeometry::new();let stride=radial_segments+1;
+        for j in 0..=rows{
+            let (st,ct,cy)=if j<=cap_segments{
+                let (s,c)=if j==0{(0.0,1.0)}else if j==cap_segments{(1.0,0.0)}else{(PI*0.5*j as f32/cap_segments as f32).sin_cos()};(s,c,length*0.5)
+            }else if j<=cap_segments+height_segments{
+                (1.0,0.0,length*(0.5-(j-cap_segments)as f32/height_segments as f32))
+            }else{
+                let k=j-cap_segments-height_segments;
+                let (s,c)=if k==cap_segments{(0.0,-1.0)}else{(PI*0.5*(1.0+k as f32/cap_segments as f32)).sin_cos()};(s,c,-length*0.5)
+            };
+            for i in 0..=radial_segments{
+                let (s,c)=angle_at(0.0,TAU,i,radial_segments).sin_cos();let n=Vector3::new(-c*st,ct,s*st);
+                vertex(&mut g,n*radius+Vector3::Y*cy,n,Vector2::new(i as f32/radial_segments as f32,1.0-j as f32/rows as f32));
+            }
+        }
+        for j in 0..rows{for i in 0..radial_segments{let a=(j*stride+i)as u32;let b=a+stride as u32;if j>0{g.indices.extend([a,b,a+1]);}if j+1<rows{g.indices.extend([b,b+1,a+1]);}}}
+        g.validate()?;Ok(Self(g))
+    }
+}
