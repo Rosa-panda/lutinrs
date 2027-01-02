@@ -155,3 +155,5 @@ All these are later source-only code stages. First run exact-head local formatti
 - `curve_extras.rs`: all 14 r188 authored mathematical curve addons with analytic dual-number tangents. Compare positions/scale, seam/closed nature, cusp fallback and TubeGeometry use locally; no broad JSON auto-registration.
 
 - Closed arbitrary section sweep: `ExtrudeGeometry::try_from_closed_curve` / grouped variant, transported closure frames, material slot 1 only, perimeter/path UV seams with canonical welded normals. Validated planar holes and bounded mesh; self-intersection not proved. Local compile and asymmetric section/annular seam/winding checks pending.
+
+- VertexNormalsHelper and VertexTangentsHelper produce actual static line segments in explicit world coordinates with authored typed attributes, correct inverse-transpose vs forward linear direction maps under nonuniform scale, tone mapping disabled in material. Rebuild operation preserves existing line object/material; zero-length directions and missing attributes reject. Local test pending.

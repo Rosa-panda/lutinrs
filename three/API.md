@@ -704,3 +704,6 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::DecoratedTorusKnot4b` — [src/curve_extras.rs](src/curve_extras.rs#L116)
 - `lutinrs_three::DecoratedTorusKnot5a` — [src/curve_extras.rs](src/curve_extras.rs#L117)
 - `lutinrs_three::DecoratedTorusKnot5c` — [src/curve_extras.rs](src/curve_extras.rs#L118)
+
+- `lutinrs_three::VertexNormalsHelper` — [src/helpers.rs](src/helpers.rs#L234)
+- `lutinrs_three::VertexTangentsHelper` — [src/helpers.rs](src/helpers.rs#L253)

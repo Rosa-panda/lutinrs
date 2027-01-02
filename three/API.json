@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 556,
+  "count": 558,
   "examples": [
     {
       "name": "model",
@@ -5605,6 +5605,26 @@
       "source_path": "src/curve_extras.rs",
       "source_line": 118,
       "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "VertexNormalsHelper",
+      "rust_path": "lutinrs_three::VertexNormalsHelper",
+      "category": "geometry",
+      "source_path": "src/helpers.rs",
+      "source_line": 234,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "VertexTangentsHelper",
+      "rust_path": "lutinrs_three::VertexTangentsHelper",
+      "category": "geometry",
+      "source_path": "src/helpers.rs",
+      "source_line": 253,
+      "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
     }

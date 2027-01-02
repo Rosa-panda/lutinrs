@@ -172,3 +172,97 @@ impl SpotLightHelper{
         segments(points,indices,color.unwrap_or(light.color))
     }
 }
+
+fn vertex_direction_helper(
+    geometry: &crate::BufferGeometryData,
+    world: crate::Matrix4,
+    size: f32,
+    color: Color,
+    tangent: bool,
+) -> Result<LineSegments, ObjectError> {
+    if !size.is_finite() || size <= 0.0 || !color.is_finite() {
+        return Err(ObjectError::InvalidParameter);
+    }
+    let e = world.elements;
+    if e.iter().any(|x| !x.is_finite()) ||
+        e[3] != 0.0 || e[7] != 0.0 || e[11] != 0.0 || e[15] != 1.0 {
+        return Err(ObjectError::InvalidParameter);
+    }
+    geometry.validate().map_err(|_| ObjectError::InvalidParameter)?;
+    let p = geometry.get_attribute("position").ok_or(ObjectError::InvalidReference)?;
+    let direction = geometry.get_attribute(if tangent { "tangent" } else { "normal" })
+        .ok_or(ObjectError::InvalidReference)?;
+    let n = p.count();
+    if n > 250_000 { return Err(ObjectError::TooLarge); }
+    if n == 0 || p.item_size() != 3 || direction.item_size() != (if tangent { 4 } else { 3 })
+        || n != direction.count() {
+        return Err(ObjectError::InvalidParameter);
+    }
+    let normal_matrix = if tangent { None } else { Some(crate::Matrix3::normal_matrix(world)?) };
+    let xyz = |a: &crate::AttributeData, i| -> Result<Vector3, ObjectError> {
+        let c = |k| a.get_component(i,k).map(|v| v as f32).map_err(|_| ObjectError::InvalidParameter);
+        let v = Vector3::new(c(0)?,c(1)?,c(2)?);
+        if v.is_finite() { Ok(v) } else { Err(ObjectError::InvalidParameter) }
+    };
+    let mut points = Vec::with_capacity(n*2);
+    let mut indices = Vec::with_capacity(n*2);
+    for i in 0..n {
+        let origin = world.transform_point(xyz(p,i)?)?;
+        let v = xyz(direction,i)?;
+        let transformed = if let Some(m) = normal_matrix {
+            m.transform_vector(v)
+        } else {
+            world.transform_direction(v)
+        };
+        let direction = transformed.normalized();
+        let tip = origin + direction*size;
+        // Degenerate line edges are not represented by LineGeometry. Reject
+        // zero/underflow directions instead of silently dropping a vertex.
+        if direction == Vector3::ZERO || !tip.is_finite() || tip == origin {
+            return Err(ObjectError::InvalidParameter);
+        }
+        indices.extend([points.len() as u32,points.len() as u32+1]);
+        points.extend([origin,tip]);
+    }
+    let mut material: crate::MeshStandardMaterial = LineBasicMaterial::new(color).into();
+    material.options.tone_mapped = false;
+    LineSegments::new(LineGeometry{positions:points,indices},material)
+}
+
+/// Snapshot authored vertex normal directions in world coordinates. As in
+/// Three.js this visits every vertex attribute tuple, not indices/draw ranges.
+pub struct VertexNormalsHelper;
+impl VertexNormalsHelper {
+    #[allow(clippy::new_ret_no_self)]
+    pub fn new(geometry:&crate::BufferGeometryData,world:crate::Matrix4,size:f32,color:impl Into<Color>)
+        ->Result<LineSegments,ObjectError> {
+        vertex_direction_helper(geometry,world,size,color.into(),false)
+    }
+    /// Rebuild a previous snapshot transactionally after a model change.
+    pub fn update(helper:&mut LineSegments,geometry:&crate::BufferGeometryData,world:crate::Matrix4,size:f32)
+        ->Result<(),ObjectError> {
+        let next=Self::new(geometry,world,size,helper.material.color)?;
+        let crate::LineSegments(next)=next;
+        helper.geometry=next.geometry;
+        helper.line_distances=next.line_distances;
+        Ok(())
+    }
+}
+/// Snapshot authored tangent XYZ directions (handedness W is not a direction).
+/// A tangent uses the forward affine linear map, not the normal matrix.
+pub struct VertexTangentsHelper;
+impl VertexTangentsHelper {
+    #[allow(clippy::new_ret_no_self)]
+    pub fn new(geometry:&crate::BufferGeometryData,world:crate::Matrix4,size:f32,color:impl Into<Color>)
+        ->Result<LineSegments,ObjectError> {
+        vertex_direction_helper(geometry,world,size,color.into(),true)
+    }
+    pub fn update(helper:&mut LineSegments,geometry:&crate::BufferGeometryData,world:crate::Matrix4,size:f32)
+        ->Result<(),ObjectError> {
+        let next=Self::new(geometry,world,size,helper.material.color)?;
+        let crate::LineSegments(next)=next;
+        helper.geometry=next.geometry;
+        helper.line_distances=next.line_distances;
+        Ok(())
+    }
+}

@@ -289,3 +289,5 @@ Core/addons scope distinction: Addons entrypoint is separate from Three.Core/Thr
 `DDSLoader` now has bounded unsigned BC1–5 2D/array/six-face cube resource loading and explicit CPU BC decode in `dds.rs` / `bc_decode.rs`; no claim for all DXGI/ETC/BC6/7/volume formats.
 
 `SVGLoader` local ordinary path/filled-shape subset is now implemented in `svg.rs` and `svg_path_data.rs`; full SVG XML/render/style/stroke/text/external resource semantics remain explicitly unsupported.
+
+- VertexNormalsHelper and VertexTangentsHelper now have native typed world-space line snapshot implementations and explicit update; LightProbeHelper remains deprecated/non-rendering upstream, not mapped to a fake implementation.
