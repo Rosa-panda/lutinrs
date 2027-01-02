@@ -944,7 +944,7 @@
 | r188 Symbol | Rust 文件 / 符号 | 状态 | 备注 |
 |---|---|---|---|
 | `Material.constructor` | `materials.rs` / `Material::new` | 已实现 | 源码核对；本地运行待验 |
-| `Material.alphaTest` | `materials.rs` / `MaterialOptions::alpha_test` | 部分 | typed state; backend execution not claimed |
+| `Material.alphaTest` | `materials.rs` / `MaterialOptions::set_alpha_test` | 部分 | checked threshold and version crossing zero, renderer discard not claimed |
 | `Material.onBeforeRender` | `—` / `—` | 后续门控 | GPU program/cache/lifecycle |
 | `Material.onBeforeCompile` | `—` / `—` | 后续门控 | GPU program/cache/lifecycle |
 | `Material.customProgramCacheKey` | `—` / `—` | 后续门控 | GPU program/cache/lifecycle |
@@ -954,7 +954,7 @@
 | `Material.clone` | `materials.rs` / `Material::Clone` | 部分 | owned values, Arc texture sharing |
 | `Material.copy` | `materials.rs` / `Material::Clone` | 部分 | owned values, Arc texture sharing |
 | `Material.dispose` | `—` / `—` | 后续门控 | GPU program/cache/lifecycle |
-| `Material.needsUpdate` | `—` / `—` | 后续门控 | GPU program/cache/lifecycle |
+| `Material.needsUpdate` | `materials.rs` / `MaterialOptions::mark_needs_update` | 部分 | explicit native revision, GPU program invalidation deferred |
 | `Material.isMaterial` | `materials.rs` / `Material` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `Material.uuid` | `three_json.rs` / `MeshStandardMaterial::to_three_json_record(uuid)` | 部分 | external record id; no stored UUID |
 | `Material.name` | `scene.rs` / `MeshStandardMaterial::name` | 部分 | native material data |
@@ -994,14 +994,14 @@
 | `Material.polygonOffsetFactor` | `materials.rs` / `MaterialOptions::polygon_offset_factor` | 部分 | typed state; backend execution not claimed |
 | `Material.polygonOffsetUnits` | `materials.rs` / `MaterialOptions::polygon_offset_units` | 部分 | typed state; backend execution not claimed |
 | `Material.dithering` | `materials.rs` / `MaterialOptions::dithering` | 部分 | typed state; backend execution not claimed |
-| `Material.alphaToCoverage` | `—` / `—` | 缺失 | 未见对应 native Material 字段；渲染状态执行另核 |
+| `Material.alphaToCoverage` | `materials.rs / loaders.rs / three_json_records.rs` / `MaterialOptions::alpha_to_coverage / effective_shadow_alpha_test` | 部分 | actual typed flag + r188 shadow cutoff approximation and JSON; no actual MSAA/coverage |
 | `Material.premultipliedAlpha` | `materials.rs` / `MaterialOptions::premultiplied_alpha` | 部分 | typed state; backend execution not claimed |
-| `Material.forceSinglePass` | `—` / `—` | 缺失 | 未见对应 native Material 字段；渲染状态执行另核 |
+| `Material.forceSinglePass` | `materials.rs / loaders.rs / three_json_records.rs` / `MaterialOptions::force_single_pass / MeshStandardMaterial::draw_side_plan` | 部分 | transparent double-sided back/front plan or one pass; actual renderer deferred |
 | `Material.allowOverride` | `materials.rs / loaders.rs / three_json_records.rs` / `MaterialOptions::allow_override / MeshStandardMaterial::effective_scene_material` | 已实现 | actual native override choice and JSON; renderer invocation not claimed |
 | `Material.visible` | `materials.rs` / `MaterialOptions::visible` | 部分 | typed state; backend execution not claimed |
 | `Material.toneMapped` | `materials.rs` / `MaterialOptions::tone_mapped` | 部分 | typed state; backend execution not claimed |
 | `Material.userData` | `materials.rs / loaders.rs / three_json_records.rs` / `MaterialUserValue / MaterialOptions::set_user_data` | 已实现 | bounded recursive JSON null/bool/finite number/string/array/object, static record parse/export |
-| `Material.version` | `—` / `—` | 缺失 | 未见对应 native Material 字段；渲染状态执行另核 |
+| `Material.version` | `materials.rs` / `MaterialOptions::version / mark_needs_update` | 已实现 | checked transient material revision; not serialized, no GPU cache |
 
 ### Materials.js
 未审：barrel/export/间接声明需核对。
@@ -1358,7 +1358,7 @@
 | `ShaderMaterial.fog` | `materials.rs` / `MaterialOptions::fog` | 部分 | native state |
 | `ShaderMaterial.lights` | `materials.rs` / `ShaderParameters::lights` | 部分 | descriptions only; shader execution staged |
 | `ShaderMaterial.clipping` | `materials.rs` / `ShaderParameters::clipping` | 部分 | descriptions only; shader execution staged |
-| `ShaderMaterial.forceSinglePass` | `—` / `—` | 后续门控 | renderer pass control/WebGL extensions/attribute binding deferred |
+| `ShaderMaterial.forceSinglePass` | `materials.rs` / `MaterialOptions::force_single_pass / MeshStandardMaterial::draw_side_plan` | 部分 | default true for Shader/RawShader as r188, CPU planning only |
 | `ShaderMaterial.extensions` | `—` / `—` | 后续门控 | renderer pass control/WebGL extensions/attribute binding deferred |
 | `ShaderMaterial.defaultAttributeValues` | `materials.rs` / `ShaderParameters::default_attribute_values / set_default_attribute_value / reset_default_attribute_values` | 已实现 | r188 defaults and bounded native descriptors, no shader backend |
 | `ShaderMaterial.index0AttributeName` | `—` / `—` | 后续门控 | renderer pass control/WebGL extensions/attribute binding deferred |

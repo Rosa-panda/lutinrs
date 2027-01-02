@@ -58,6 +58,7 @@ pub struct MaterialOptions{
     pub user_data:BTreeMap<String,MaterialUserValue>,
     pub depth_func:DepthFunction,pub depth_test:bool,pub depth_write:bool,pub color_write:bool,pub visible:bool,
     pub alpha_test:f32,pub alpha_hash:bool,pub premultiplied_alpha:bool,pub tone_mapped:bool,pub fog:bool,
+    pub alpha_to_coverage:bool,pub force_single_pass:bool,pub version:u64,
     pub wireframe:bool,pub wireframe_linewidth:f32,pub wireframe_linecap:WireframeCap,pub wireframe_linejoin:WireframeJoin,pub dithering:bool,
     pub polygon_offset:bool,pub polygon_offset_factor:f32,pub polygon_offset_units:f32,
     pub stencil_write:bool,pub stencil_func:DepthFunction,pub stencil_ref:u32,pub stencil_write_mask:u32,pub stencil_func_mask:u32,
@@ -65,7 +66,7 @@ pub struct MaterialOptions{
     pub clipping_planes:Vec<Plane>,pub clip_intersection:bool,pub clip_shadows:bool,
 }
 impl Default for MaterialOptions{
-    fn default()->Self{Self{side:MaterialSide::Front,blending:Blending::Normal,blend_src:BlendFactor::SrcAlpha,blend_dst:BlendFactor::OneMinusSrcAlpha,blend_equation:BlendEquation::Add,blend_src_alpha:None,blend_dst_alpha:None,blend_equation_alpha:None,blend_color:Color::BLACK,blend_alpha:0.0,shadow_side:None,allow_override:true,precision:None,user_data:BTreeMap::new(),depth_func:DepthFunction::LessEqual,depth_test:true,depth_write:true,color_write:true,visible:true,alpha_test:0.0,alpha_hash:false,premultiplied_alpha:false,tone_mapped:true,fog:true,wireframe:false,wireframe_linewidth:1.0,wireframe_linecap:WireframeCap::Round,wireframe_linejoin:WireframeJoin::Round,dithering:false,polygon_offset:false,polygon_offset_factor:0.0,polygon_offset_units:0.0,stencil_write:false,stencil_func:DepthFunction::Always,stencil_ref:0,stencil_write_mask:255,stencil_func_mask:255,stencil_fail:StencilOperation::Keep,stencil_z_fail:StencilOperation::Keep,stencil_z_pass:StencilOperation::Keep,clipping_planes:Vec::new(),clip_intersection:false,clip_shadows:false}}
+    fn default()->Self{Self{side:MaterialSide::Front,blending:Blending::Normal,blend_src:BlendFactor::SrcAlpha,blend_dst:BlendFactor::OneMinusSrcAlpha,blend_equation:BlendEquation::Add,blend_src_alpha:None,blend_dst_alpha:None,blend_equation_alpha:None,blend_color:Color::BLACK,blend_alpha:0.0,shadow_side:None,allow_override:true,precision:None,user_data:BTreeMap::new(),depth_func:DepthFunction::LessEqual,depth_test:true,depth_write:true,color_write:true,visible:true,alpha_test:0.0,alpha_hash:false,premultiplied_alpha:false,tone_mapped:true,fog:true,alpha_to_coverage:false,force_single_pass:false,version:0,wireframe:false,wireframe_linewidth:1.0,wireframe_linecap:WireframeCap::Round,wireframe_linejoin:WireframeJoin::Round,dithering:false,polygon_offset:false,polygon_offset_factor:0.0,polygon_offset_units:0.0,stencil_write:false,stencil_func:DepthFunction::Always,stencil_ref:0,stencil_write_mask:255,stencil_func_mask:255,stencil_fail:StencilOperation::Keep,stencil_z_fail:StencilOperation::Keep,stencil_z_pass:StencilOperation::Keep,clipping_planes:Vec::new(),clip_intersection:false,clip_shadows:false}}
 }
 
 impl MaterialOptions{
@@ -80,6 +81,20 @@ impl MaterialOptions{
             validate_metadata(value,1,&mut nodes,&mut bytes)?;
         }Ok(())
     }
+    /// Explicit native revision notification, equivalent to r188 needsUpdate.
+    #[doc(alias="needsUpdate")]
+    pub fn mark_needs_update(&mut self)->Result<(),crate::MathError>{
+        self.version=self.version.checked_add(1).ok_or(crate::MathError::InvalidParameter)?;Ok(())
+    }
+    /// r188 alphaTest changes shader specialization only when crossing zero.
+    pub fn set_alpha_test(&mut self,value:f32)->Result<&mut Self,crate::MathError>{
+        if !(0.0..=1.0).contains(&value){return Err(crate::MathError::InvalidParameter);}
+        if (self.alpha_test>0.0)!=(value>0.0){self.mark_needs_update()?;}
+        self.alpha_test=value;Ok(self)
+    }
+    /// r188 shadow-map material approximates alpha-to-coverage with an alpha
+    /// cutoff of 0.5. Actual multisample coverage remains backend-owned.
+    pub fn effective_shadow_alpha_test(&self)->f32{if self.alpha_to_coverage{0.5}else{self.alpha_test}}
     /// Explicit material precision overrides a backend/default request.
     pub fn effective_precision(&self,default:ShaderPrecision)->ShaderPrecision{self.precision.unwrap_or(default)}
     /// Resolve RGB and alpha equation/factors separately, matching r188
@@ -272,6 +287,15 @@ impl MeshStandardMaterial{
     pub fn effective_scene_material<'a>(&'a self,override_material:Option<&'a Self>)->&'a Self{
         if self.options.allow_override{override_material.unwrap_or(self)}else{self}
     }
+    /// r188 transparent double-sided material normally draws the back side
+    /// before the front side. forceSinglePass preserves one double-sided
+    /// draw. This is a CPU-side pass plan, not a renderer invocation.
+    pub fn draw_side_plan(&self)->Vec<MaterialSide>{
+        let side=if self.double_sided{MaterialSide::Double}else{self.options.side};
+        if self.transparent&&side==MaterialSide::Double&&!self.options.force_single_pass{
+            vec![MaterialSide::Back,MaterialSide::Front]
+        }else{vec![side]}
+    }
     /// r188 WebGLShadowMap material face-side policy. Explicit shadowSide
     /// always wins; VSM keeps the ordinary side, other shadow maps invert
     /// front/back. This chooses metadata; no shadow map is rendered.
@@ -317,6 +341,9 @@ impl MeshStandardMaterial{
         // Keep backend-specific validation separate: arbitrary shader and
         // physical parameters remain descriptions, not execution promises.
         MaterialOptions::validate_user_data(&next.options.user_data)?;
+        // The revision is tied to this material, not the source options patch.
+        next.options.version=self.options.version;
+        if (next.options.alpha_test>0.0)!=(self.options.alpha_test>0.0){next.options.mark_needs_update()?;}
         *self=next;Ok(self)
     }
 }
@@ -330,7 +357,7 @@ impl From<Material> for MeshStandardMaterial{fn from(v:Material)->Self{v.base}}
 macro_rules! material_class{
     ($name:ident,$model:expr)=>{
         #[derive(Clone,Debug,PartialEq)]pub struct $name{pub base:MeshStandardMaterial}
-        impl Default for $name{fn default()->Self{let model=$model;let color=if matches!(&model,MaterialModel::Shadow){Color::BLACK}else{Color::WHITE};let transparent=matches!(&model,MaterialModel::Shadow|MaterialModel::Sprite{..});Self{base:MeshStandardMaterial{model,color,transparent,..Default::default()}}}}
+        impl Default for $name{fn default()->Self{let model=$model;let color=if matches!(&model,MaterialModel::Shadow){Color::BLACK}else{Color::WHITE};let transparent=matches!(&model,MaterialModel::Shadow|MaterialModel::Sprite{..});let force_single_pass=matches!(&model,MaterialModel::Shader(_)|MaterialModel::RawShader(_));Self{base:MeshStandardMaterial{model,color,transparent,options:MaterialOptions{force_single_pass,..Default::default()},..Default::default()}}}}
         impl $name{pub fn new(color:impl Into<Color>)->Self{let mut m=Self::default();m.base.color=color.into();m}}
         impl Deref for $name{type Target=MeshStandardMaterial;fn deref(&self)->&MeshStandardMaterial{&self.base}}
         impl DerefMut for $name{fn deref_mut(&mut self)->&mut MeshStandardMaterial{&mut self.base}}

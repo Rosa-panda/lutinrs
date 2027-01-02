@@ -388,7 +388,7 @@ pub(crate) fn material_record(uuid:&str,m:&MeshStandardMaterial)->Result<String,
     w.i("depthFunc",depth_func(o.depth_func))?;
     for(key,val)in [
         ("depthTest",o.depth_test),("depthWrite",o.depth_write),("colorWrite",o.color_write),("visible",o.visible),
-        ("fog",o.fog),("toneMapped",o.tone_mapped),("alphaHash",o.alpha_hash),("premultipliedAlpha",o.premultiplied_alpha),
+        ("fog",o.fog),("toneMapped",o.tone_mapped),("alphaHash",o.alpha_hash),("premultipliedAlpha",o.premultiplied_alpha),("alphaToCoverage",o.alpha_to_coverage),("forceSinglePass",o.force_single_pass),
         ("wireframe",o.wireframe),("dithering",o.dithering),("polygonOffset",o.polygon_offset),
         ("stencilWrite",o.stencil_write),("clipIntersection",o.clip_intersection),("clipShadows",o.clip_shadows),
     ]{w.b(key,val)?;}
