@@ -135,6 +135,7 @@ enum Op {
     ArraySample { texture: u8, sampler: u8, uv: usize, layer: ArrayLayer, lod: Option<usize> },
     DepthSample { texture: u8, sampler: u8, uv: usize, reference: usize, level_zero: bool },
     DepthValue { texture: u8, sampler: u8, uv: usize, level_zero: bool },
+    DepthGatherAverage { texture: u8, sampler: u8, uv: usize, reference: usize },
     Uniform(u8), MatrixTransform { matrix: u8, value: usize },
     PaletteTransform { matrix: u8, index: ArrayLayer, value: usize },
     PaletteLoad { binding: u8, index: ArrayLayer },
@@ -1003,6 +1004,17 @@ impl Graph {
         self.push(Op::DepthValue { texture: texture.binding, sampler: sampler.binding, uv: self.get(uv)?, level_zero })
     }
 
+    /// Uniform average of the four base-level depth comparisons of the native 2x2 gather.
+    /// Order-independent, fragment-only, with no arbitrary offsets or raw image addressing.
+    pub fn gather_depth_comparison_average(&mut self, texture: DepthTexture2d, sampler: ComparisonSampler, uv: Expr<Float2>, reference: Expr<Float>) -> Result<Expr<Float>, GpuError> {
+        if texture.graph != self.id || sampler.graph != self.id
+            || self.bindings[usize::from(texture.binding)] != Some(BindingKind::DepthTexture2d)
+            || self.bindings[usize::from(sampler.binding)] != Some(BindingKind::ComparisonSampler) {
+            return Err(GpuError::InvalidDescriptor("foreign or incompatible depth gather binding"));
+        }
+        self.push(Op::DepthGatherAverage { texture: texture.binding, sampler: sampler.binding, uv: self.get(uv)?, reference: self.get(reference)? })
+    }
+
     fn sample_depth_inner(&mut self, texture: DepthTexture2d, sampler: ComparisonSampler, uv: Expr<Float2>, reference: Expr<Float>, level_zero: bool) -> Result<Expr<Float>, GpuError> {
         if texture.graph != self.id || sampler.graph != self.id
             || self.bindings[usize::from(texture.binding)] != Some(BindingKind::DepthTexture2d)
@@ -1268,7 +1280,7 @@ impl Graph {
         if self.input_interpolation.iter().any(|mode| *mode != Interpolation::Perspective) {
             return Err(GpuError::InvalidDescriptor("vertex attributes cannot specify varying interpolation"));
         }
-        if self.nodes.iter().any(|node| matches!(node.op, Op::Sample { lod: None, .. } | Op::SampleGrad2d { .. } | Op::SampleBias2d { .. } | Op::ArraySample { lod: None, .. } | Op::DepthSample { .. } | Op::DepthValue { level_zero: false, .. })) {
+        if self.nodes.iter().any(|node| matches!(node.op, Op::Sample { lod: None, .. } | Op::SampleGrad2d { .. } | Op::SampleBias2d { .. } | Op::ArraySample { lod: None, .. } | Op::DepthSample { .. } | Op::DepthValue { level_zero: false, .. } | Op::DepthGatherAverage { .. })) {
             return Err(GpuError::InvalidDescriptor("vertex shader sampling requires explicit level or bounded fetch"));
         }
         if self.nodes.iter().any(|node| matches!(node.op, Op::Derivative(..))) {
@@ -1516,6 +1528,9 @@ impl Graph {
                     metal_bounded_uint(source, layer);
                     if let Some(lod) = lod { let _ = write!(source, ", level(n{lod})"); }
                     source.push(')');
+                }
+                Op::DepthGatherAverage { texture, sampler, uv, reference } => {
+                    let _ = write!(source, "dot(d{texture}.gather_compare(s{sampler}, n{uv}, n{reference}), float4(0.25f))");
                 }
                 Op::DepthValue { texture, sampler, uv, level_zero } => {
                     let _ = write!(source, "d{texture}.sample(s{sampler}, n{uv}");
@@ -2435,6 +2450,17 @@ impl Graph {
                     inst(&mut body, 86, &[sampled_type, combined, image, sample]);
                     if let Some(lod) = lod { inst(&mut body, 88, &[ty, value, combined, coordinate, 2, id(lod)]); }
                     else { inst(&mut body, 87, &[ty, value, combined, coordinate]); }
+                }
+                Op::DepthGatherAverage { texture, sampler, uv, reference } => {
+                    let image = alloc(); let sample = alloc(); let combined = alloc(); let result = alloc();
+                    let weight = alloc(); let weights = alloc();
+                    inst(&mut globals, 43, &[1, weight, 0.25f32.to_bits()]);
+                    inst(&mut globals, 44, &[4, weights, weight, weight, weight, weight]);
+                    inst(&mut body, 61, &[depth_image_type, image, resource_vars[usize::from(texture)]]);
+                    inst(&mut body, 61, &[sampler_type, sample, resource_vars[usize::from(sampler)]]);
+                    inst(&mut body, 86, &[depth_sampled_type, combined, image, sample]);
+                    inst(&mut body, 97, &[4, result, combined, id(uv), id(reference)]);
+                    inst(&mut body, 148, &[ty, value, result, weights]);
                 }
                 Op::DepthValue { texture, sampler, uv, level_zero } => {
                     let image = alloc(); let sample = alloc(); let combined = alloc(); let texel = alloc();

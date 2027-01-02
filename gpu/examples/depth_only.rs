@@ -60,6 +60,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut fragment = Graph::new()?;
     let map = fragment.depth_texture2d(0)?;
     let raw = std::env::args().any(|arg| arg == "--raw-depth");
+    let gather = std::env::args().any(|arg| arg == "--depth-gather");
     let uv = fragment.constant::<Float2>(&[0.5,0.5])?;
     let reference = fragment.constant::<Float>(&[0.5])?;
     let one = fragment.constant::<Float>(&[1.0])?;
@@ -70,7 +71,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         fragment.select(lutinrs_gpu::shader::ScalarComparison::Less, value, reference, one, zero)?
     } else {
         let sampler = fragment.comparison_sampler(1)?;
-        let comparison = if std::env::args().any(|arg| arg == "--level-zero") { fragment.sample_depth_level_zero(map, sampler, uv, reference)? }
+        let comparison = if gather { fragment.gather_depth_comparison_average(map, sampler, uv, reference)? }
+            else if std::env::args().any(|arg| arg == "--level-zero") { fragment.sample_depth_level_zero(map, sampler, uv, reference)? }
             else { fragment.sample_depth(map, sampler, uv, reference)? };
         fragment.sub(one, comparison)?
     };

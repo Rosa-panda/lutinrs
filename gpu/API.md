@@ -303,3 +303,7 @@ Exact native formats include `Bc4Snorm`, `Bc5Snorm`, `Bc6hUfloat`, `Bc6hSfloat`,
 ### Noncompressed normalized shaped textures
 
 Sampled/transfer `ImageFormat` now includes `R8Snorm`, `Rg8Snorm`, `Rgba8Snorm`, and 16-bit normalized R/RG/RGBA signed and unsigned. Storage byte widths are exact (1/2/4, 2/4/8), with no signed/unsigned alias or sRGB conversion. Vulkan queries exact format capabilities; Metal gates the added normalized formats conservatively to Apple2/Mac2 per the format feature tables. These are shaped sampled/transfer images, not a claim of new render-target/storage support. `textured_graph --r16-snorm` samples an original signed 16-bit value near -0.5; local execution pending.
+
+### Four-tap depth comparison gather for ordinary shadow filtering
+
+`Graph::gather_depth_comparison_average` uses the native base-level 2×2 compare gather (SPIR-V `OpImageDrefGather`, MSL `gather_compare`) followed by an equal-weight dot. The scalar result is the average of four comparisons, independent of the native lane ordering. Fragment-only; no offsets, arbitrary indexing or generalized compute sampling. Existing comparison sampler/depth view capability and ownership checks remain. `depth_only --clear-batch --depth-gather` locally checks two constant depth values (0.2/0.8); not run here.
