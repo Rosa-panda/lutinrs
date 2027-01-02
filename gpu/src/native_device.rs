@@ -34,6 +34,52 @@ pub struct NativeBuffer {
     vulkan: Rc<crate::loader::PersistentBuffer>,
 }
 
+/// Generation-like monotonically issued token into an app-owned buffer arena.
+/// The token is checked by every slice read/write/release operation.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct ArenaBufferSlice{arena:u64,ticket:u64,offset:u64,size:u64}
+impl ArenaBufferSlice{pub const fn offset(self)->u64{self.offset}pub const fn size(self)->u64{self.size}}
+
+/// Explicit suballocation of one ordinary native mutable graphics buffer.
+/// No raw/native addresses are exposed; free spans merge on return. Slice
+/// metadata is not a sandbox for arbitrary external binding ranges.
+pub struct NativeBufferArena{
+    id:u64,next_ticket:u64,buffer:NativeBuffer,
+    free:std::collections::BTreeMap<u64,u64>,
+    live:std::collections::BTreeMap<u64,(u64,u64)>,
+}
+static NEXT_BUFFER_ARENA:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(1);
+impl NativeBufferArena{
+    pub fn buffer(&self)->&NativeBuffer{&self.buffer}
+    pub fn available_bytes(&self)->u64{self.free.values().sum()}
+    pub fn live_count(&self)->usize{self.live.len()}
+    fn validate_slice(&self,slice:ArenaBufferSlice)->Result<(),GpuError>{
+        if slice.arena!=self.id||self.live.get(&slice.offset)!=Some(&(slice.ticket,slice.size)){return Err(GpuError::InvalidDescriptor("stale or foreign arena slice"));}Ok(())
+    }
+    /// Metadata-only allocation; a recycled span must be overwritten before use.
+    /// Use NativeDevice::allocate_zeroed_arena_slice when explicit zero is needed.
+    pub fn allocate(&mut self,size:u64,alignment:u64)->Result<ArenaBufferSlice,GpuError>{
+        if size==0||!size.is_multiple_of(4)||!(4..=4096).contains(&alignment)||!alignment.is_power_of_two()||self.live.len()>=4096{return Err(GpuError::InvalidDescriptor("arena slice requires nonempty aligned bytes and bounded live count"));}
+        let (start,span,offset)=self.free.iter().find_map(|(&start,&span)|{
+            let offset=start.checked_add(alignment-1)?&!(alignment-1);
+            (offset.checked_add(size)?<=start.checked_add(span)?).then_some((start,span,offset))
+        }).ok_or(GpuError::InvalidDescriptor("arena has no sufficiently large aligned span"))?;
+        let ticket=self.next_ticket;self.next_ticket=self.next_ticket.checked_add(1).ok_or(GpuError::SizeOverflow)?;
+        self.free.remove(&start);if offset>start{self.free.insert(start,offset-start);}
+        let end=offset+size;let span_end=start+span;if end<span_end{self.free.insert(end,span_end-end);}
+        self.live.insert(offset,(ticket,size));Ok(ArenaBufferSlice{arena:self.id,ticket,offset,size})
+    }
+    /// Release exact live token, coalescing adjacent free spans.
+    pub fn release(&mut self,slice:ArenaBufferSlice)->Result<(),GpuError>{
+        self.validate_slice(slice)?;self.live.remove(&slice.offset);
+        let mut start=slice.offset;let mut end=slice.offset+slice.size;
+        if let Some((&prior,&length))=self.free.range(..start).next_back(){if prior+length==start{self.free.remove(&prior);start=prior;}}
+        if let Some(&length)=self.free.get(&end){self.free.remove(&end);end+=length;}
+        self.free.insert(start,end-start);Ok(())
+    }
+    pub fn slice_range(&self,slice:ArenaBufferSlice)->Result<(u64,u64),GpuError>{self.validate_slice(slice)?;Ok((slice.offset,slice.size))}
+}
+
 /// Bounded explicit pool of mutable native graphics buffers. Exclusive
 /// returned buffers are reinitialized to zero before reuse; immutable index
 /// buffers and shared handles never enter the pool.
@@ -732,6 +778,36 @@ impl NativeDevice {
 
     /// Allocate CPU-visible storage, initialized to zero before returning a safe
     /// owner. Native GPU-only storage and general asynchronous submission remain pending.
+    /// Allocate one actual native buffer for aligned ordinary graphics suballocation.
+    /// No mutable aliases are created; individual ranges are validated by tokens.
+    pub fn create_buffer_arena(&self,descriptor:BufferDescriptor,placement:BufferPlacement)->Result<NativeBufferArena,GpuError>{
+        if !descriptor.size().is_multiple_of(4)||!descriptor.usage().contains(BufferUsage::COPY_DESTINATION){return Err(GpuError::InvalidDescriptor("arena requires aligned COPY_DESTINATION buffer"));}
+        let id=NEXT_BUFFER_ARENA.fetch_update(std::sync::atomic::Ordering::Relaxed,std::sync::atomic::Ordering::Relaxed,|n|n.checked_add(1)).map_err(|_|GpuError::SizeOverflow)?;
+        let buffer=self.create_buffer_with_placement(descriptor,placement)?;
+        let mut free=std::collections::BTreeMap::new();free.insert(0,descriptor.size());
+        Ok(NativeBufferArena{id,next_ticket:1,buffer,free,live:std::collections::BTreeMap::new()})
+    }
+
+    /// Allocate and initialize the actual owned graphics byte range to zero.
+    pub fn allocate_zeroed_arena_slice(&self,arena:&mut NativeBufferArena,size:u64,alignment:u64)->Result<ArenaBufferSlice,GpuError>{
+        if !self.owns_native_buffer(&arena.buffer)?{return Err(GpuError::InvalidDescriptor("foreign native buffer arena"));}
+        let slice=arena.allocate(size,alignment)?;
+        if let Err(error)=self.fill_buffer(&arena.buffer,slice.offset,slice.size,0){arena.release(slice)?;return Err(error);}
+        Ok(slice)
+    }
+    pub fn write_arena_slice(&self,arena:&NativeBufferArena,slice:ArenaBufferSlice,offset:u64,bytes:&[u8])->Result<(),GpuError>{
+        arena.validate_slice(slice)?;
+        let len=u64::try_from(bytes.len()).map_err(|_|GpuError::SizeOverflow)?;
+        if offset.checked_add(len).is_none_or(|end|end>slice.size){return Err(GpuError::InvalidDescriptor("write outside live arena slice"));}
+        self.write_buffer(&arena.buffer,slice.offset+offset,bytes)
+    }
+    pub fn read_arena_slice(&self,arena:&NativeBufferArena,slice:ArenaBufferSlice,offset:u64,bytes:&mut [u8])->Result<(),GpuError>{
+        arena.validate_slice(slice)?;
+        let len=u64::try_from(bytes.len()).map_err(|_|GpuError::SizeOverflow)?;
+        if offset.checked_add(len).is_none_or(|end|end>slice.size){return Err(GpuError::InvalidDescriptor("read outside live arena slice"));}
+        self.read_buffer(&arena.buffer,slice.offset+offset,bytes)
+    }
+
     fn owns_native_buffer(&self,buffer:&NativeBuffer)->Result<bool,GpuError>{
         if self.backend!=buffer.backend{return Ok(false);}
         #[cfg(any(target_os="macos",target_os="ios"))]
