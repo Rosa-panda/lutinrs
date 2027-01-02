@@ -1,6 +1,6 @@
 //! A tiny independent native mip-chain consumer using constant synthetic texels.
 use lutinrs_gpu::{Backend, Extent2d, TextureDescriptor, TextureFormat, TextureUsage};
-use lutinrs_gpu::native_device::{ColorRegion, ColorUpload, NativeDevice};
+use lutinrs_gpu::native_device::{ColorRegion, ColorUpload, ColorRead, NativeDevice};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let backend = if cfg!(any(target_os="macos", target_os="ios")) { Backend::Metal } else { Backend::Vulkan };
     let device = NativeDevice::open(backend)?;
@@ -14,11 +14,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             uploads.push(ColorUpload { region: ColorRegion { mip: mip as u32, x: 0, y: 0, extent: Extent2d::new(side,side)? }, bytes });
         }
         device.upload_texture_regions(&texture, &uploads)?;
-        for (mip, bytes) in data.iter().enumerate() {
-            let mut output = vec![0; bytes.len()];
-            device.read_texture(&texture, mip as u32, &mut output)?;
-            assert_eq!(&output, bytes);
-        }
+        let mut outputs: Vec<Vec<u8>> = data.iter().map(|bytes| vec![0; bytes.len()]).collect();
+        let mut reads: Vec<_> = outputs.iter_mut().zip(&uploads).map(|(output, upload)| ColorRead { region: upload.region, output }).collect();
+        device.read_texture_regions(&texture, &mut reads)?;
+        drop(reads);
+        assert_eq!(outputs.as_slice(), data.as_slice());
     } else {
         device.upload_texture(&texture, 0, &[32, 64, 128, 255].repeat(64))?;
         device.generate_mips(&texture)?;

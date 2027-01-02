@@ -235,6 +235,7 @@ pub struct DrawRequest<'a> {
 pub struct ImageUpload<'a> { pub region: crate::image::ImageRegion, pub bytes: &'a [u8] }
 #[derive(Clone, Copy)]
 pub struct ColorUpload<'a> { pub region: ColorRegion, pub bytes: &'a [u8] }
+pub struct ColorRead<'a> { pub region: ColorRegion, pub output: &'a mut [u8] }
 pub struct ImageRead<'a> { pub region: crate::image::ImageRegion, pub output: &'a mut [u8] }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ImageCopyRegion { pub source: crate::image::ImageRegion, pub destination: crate::image::ImageRegion }
@@ -645,14 +646,29 @@ impl NativeDevice {
     }
 
     pub fn read_texture_region(&self, texture: &NativeTexture, region: ColorRegion, output: &mut [u8]) -> Result<(), GpuError> {
+        self.read_texture_regions(texture, &mut [ColorRead { region, output }])
+    }
+
+    /// Read 1..32 distinct initialized color mip regions from one owned texture,
+    /// sharing one native staging allocation and submission (never exposing row padding).
+    pub fn read_texture_regions(&self, texture: &NativeTexture, reads: &mut [ColorRead<'_>]) -> Result<(), GpuError> {
         self.require_backend(texture.backend)?;
-        if !texture.descriptor.usage().contains(TextureUsage::COPY_SOURCE) || output.len() != region.packed_bytes(texture.descriptor)? {
-            return Err(GpuError::InvalidDescriptor("texture readback must exactly match mip byte size"));
+        if reads.is_empty() || reads.len() > 32 || !texture.descriptor.usage().contains(TextureUsage::COPY_SOURCE) {
+            return Err(GpuError::InvalidDescriptor("texture read batch requires 1..32 regions and source usage"));
+        }
+        let mut seen = 0u32;
+        for read in reads.iter() {
+            if read.output.len() != read.region.packed_bytes(texture.descriptor)? {
+                return Err(GpuError::InvalidDescriptor("texture readback must exactly match mip byte size"));
+            }
+            let mask = 1u32 << read.region.mip;
+            if seen & mask != 0 { return Err(GpuError::InvalidDescriptor("texture read batch repeats mip")); }
+            seen |= mask;
         }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
-        { self.metal.read_texture(&texture.metal, texture.descriptor, region, output) }
+        { self.metal.read_texture_regions(&texture.metal, texture.descriptor, reads) }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-        { self.vulkan.read_texture(&texture.vulkan, region, output) }
+        { self.vulkan.read_texture_regions(&texture.vulkan, reads) }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { Err(GpuError::NotImplemented(self.backend)) }
     }

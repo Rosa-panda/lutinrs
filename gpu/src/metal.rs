@@ -923,30 +923,42 @@ mod native {
             completed
         }
 
-        pub(crate) fn read_texture(&self, texture: &Rc<PersistentResource>, descriptor: TextureDescriptor, region: crate::native_device::ColorRegion, output: &mut [u8]) -> Result<(), GpuError> {
+        pub(crate) fn read_texture_regions(&self, texture: &Rc<PersistentResource>, descriptor: TextureDescriptor, reads: &mut [crate::native_device::ColorRead<'_>]) -> Result<(), GpuError> {
             self.same(texture)?;
-            if texture.initialized_mips.get() & (1u32 << region.mip) == 0 {
-                return Err(GpuError::InvalidDescriptor("cannot read uninitialized Metal texture mip"));
+            let mut layouts = Vec::with_capacity(reads.len());
+            let mut total = 0usize;
+            for read in reads.iter() {
+                let region = read.region;
+                if texture.initialized_mips.get() & (1u32 << region.mip) == 0 {
+                    return Err(GpuError::InvalidDescriptor("cannot read uninitialized Metal texture mip"));
+                }
+                let (width, height, row, padded, bytes) = Self::texture_rows(descriptor, region.extent)?;
+                layouts.push((total, width, height, row, padded));
+                total = total.checked_add(bytes).ok_or(GpuError::SizeOverflow)?;
             }
-            let (width, height, row, padded, total) = Self::texture_rows(descriptor, region.extent)?;
+            if total > isize::MAX as usize { return Err(GpuError::SizeOverflow); }
             let _pool = Pool::new()?;
             let staging = self.staging(total)?;
             let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
             let blit = object(send!(command.as_ptr(), c"blitCommandEncoder", Object), "blitCommandEncoder")?;
-            let origin = Origin { x: region.x as usize, y: region.y as usize, z: 0 };
-            let size = Size { width, height, depth: 1 };
-            send!(blit.as_ptr(), c"copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:", (),
-                Object => texture.ptr(), usize => 0, usize => region.mip as usize, Origin => origin, Size => size,
-                Object => staging.ptr(), usize => 0, usize => padded, usize => 0);
+            for (read, &(offset, width, height, _, padded)) in reads.iter().zip(&layouts) {
+                let region = read.region;
+                let origin = Origin { x: region.x as usize, y: region.y as usize, z: 0 };
+                let size = Size { width, height, depth: 1 };
+                send!(blit.as_ptr(), c"copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:", (),
+                    Object => texture.ptr(), usize => 0, usize => region.mip as usize, Origin => origin, Size => size,
+                    Object => staging.ptr(), usize => offset, usize => padded, usize => 0);
+            }
             send!(blit.as_ptr(), c"endEncoding", ());
             let completed = self.complete(command, &[texture, &staging]);
-            if completed.is_err() { Self::set_initialized(texture, region.mip, false); }
+            if completed.is_err() { for read in reads.iter() { Self::set_initialized(texture, read.region.mip, false); } }
             completed?;
             let contents = object(send!(staging.ptr(), c"contents", Object), "MTLBuffer contents")?.cast::<u8>();
-            for y in 0..height {
-                // SAFETY: synchronized initialized staging rows; public output
-                // checked exact tight extent. Padding is not exposed.
-                unsafe { ptr::copy_nonoverlapping(contents.as_ptr().add(y * padded), output.as_mut_ptr().add(y * row), row) };
+            for (read, &(offset, _, height, row, padded)) in reads.iter_mut().zip(&layouts) {
+                for y in 0..height {
+                    // SAFETY: synchronized initialized staging rows; caller output lengths are exact; padding is not exposed.
+                    unsafe { ptr::copy_nonoverlapping(contents.as_ptr().add(offset + y * padded), read.output.as_mut_ptr().add(y * row), row) };
+                }
             }
             Ok(())
         }

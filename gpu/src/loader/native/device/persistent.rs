@@ -960,37 +960,46 @@ impl PersistentDevice {
         completed
     }
 
-    pub(crate) fn read_texture(&self, texture: &Rc<PersistentTexture>, region: crate::native_device::ColorRegion, output: &mut [u8]) -> Result<(), GpuError> {
+    pub(crate) fn read_texture_regions(&self, texture: &Rc<PersistentTexture>, reads: &mut [crate::native_device::ColorRead<'_>]) -> Result<(), GpuError> {
         self.texture_owner(texture)?;
-        let (index, source_stage, image_barrier) = texture.transition(region.mip, TRANSFER_SRC)?;
-        let region = texture.copy_region(region)?;
-        let staging = self.staging(output.len())?;
-        let staging_handle = staging.buffer.as_ref().ok_or(GpuError::InvalidNativeHandle("texture readback buffer"))?.handle;
+        let mut prepared = Vec::with_capacity(reads.len());
+        let mut regions = Vec::with_capacity(reads.len());
+        let mut total = 0usize;
+        for read in reads.iter() {
+            let region = read.region;
+            // Transition rejects an uninitialized or unknown source mip.
+            prepared.push(texture.transition(region.mip, TRANSFER_SRC)?);
+            let mut copy_region = texture.copy_region(region)?;
+            total = total.checked_add(15).ok_or(GpuError::SizeOverflow)? & !15;
+            copy_region.buffer_offset = total as u64;
+            total = total.checked_add(read.output.len()).ok_or(GpuError::SizeOverflow)?;
+            regions.push(copy_region);
+        }
+        if total > isize::MAX as usize { return Err(GpuError::SizeOverflow); }
+        let staging = self.staging(total)?;
+        let buffer = staging.buffer.as_ref().ok_or(GpuError::InvalidNativeHandle("texture readback staging"))?.handle;
         let library = &self.0.library;
         let copy = direct_command!(library, c"vkCmdCopyImageToBuffer", "vkCmdCopyImageToBuffer", CopyFromImage);
         let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
-        let to_host = BufferBarrier {
-            s_type: 44, next: ptr::null(), src_access: TRANSFER_WRITE, dst_access: 0x2000,
-            src_family: u32::MAX, dst_family: u32::MAX, buffer: staging_handle,
-            offset: 0, size: output.len() as u64,
-        };
+        let host = BufferBarrier { s_type: 44, next: ptr::null(), src_access: TRANSFER_WRITE, dst_access: 0x2000,
+            src_family: u32::MAX, dst_family: u32::MAX, buffer, offset: 0, size: total as u64 };
         let session = CommandSession::begin(&self.0)?;
-        // SAFETY: initialized image mip and checked tight output range; image
-        // transition and transfer-write/host-read dependency precede CPU access.
+        // SAFETY: initialized distinct mips, disjoint staging ranges, and native transfer-to-host dependency before any read.
         unsafe {
-            barrier(session.command, source_stage, TRANSFER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1,
-                (&image_barrier as *const ImageBarrier).cast());
-            copy(session.command, image_barrier.image, TRANSFER_SRC, staging_handle, 1, &region);
-            barrier(session.command, TRANSFER_STAGE, 0x4000, 0, 0, ptr::null(), 1, &to_host, 0, ptr::null());
+            for (_, source_stage, image_barrier) in &prepared {
+                barrier(session.command, *source_stage, TRANSFER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1,
+                    (image_barrier as *const ImageBarrier).cast());
+            }
+            copy(session.command, prepared[0].2.image, TRANSFER_SRC, buffer, regions.len() as u32, regions.as_ptr());
+            barrier(session.command, TRANSFER_STAGE, 0x4000, 0, 0, ptr::null(), 1, &host, 0, ptr::null());
         }
         let completed = session.finish(&self.0, || {
-            std::mem::forget(Rc::clone(texture));
-            std::mem::forget(Rc::clone(&staging));
-            std::mem::forget(Rc::clone(&self.0));
+            std::mem::forget(Rc::clone(texture)); std::mem::forget(Rc::clone(&staging)); std::mem::forget(Rc::clone(&self.0));
         });
-        texture.set_layout(index, if completed.is_ok() { TRANSFER_SRC } else { UNKNOWN });
+        for (index, _, _) in prepared { texture.set_layout(index, if completed.is_ok() { TRANSFER_SRC } else { UNKNOWN }); }
         completed?;
-        self.read_buffer(&staging, 0, output)
+        for (read, region) in reads.iter_mut().zip(&regions) { self.read_buffer(&staging, region.buffer_offset, read.output)?; }
+        Ok(())
     }
 
     pub(crate) fn clear_depth_textures(&self, targets: &[crate::render_plan::PreparedDepthClear<'_, PersistentTexture>]) -> Result<(), GpuError> {
