@@ -1905,11 +1905,12 @@ impl Graph {
     pub fn compute_image_zip_map_formats(&self,output:Expr<Float4>,sources:[crate::TextureFormat;2],destination:crate::TextureFormat) -> Result<ComputeImageMapShader,GpuError> { self.compute_image_map_inner(output,2,sources[0],destination,Some(sources[1])) }
 
     fn compute_image_map_inner(&self, output: Expr<Float4>, source_count: u8,source_format:crate::TextureFormat,format:crate::TextureFormat,second_format:Option<crate::TextureFormat>) -> Result<ComputeImageMapShader, GpuError> {
-        let image_code=|format| match format { crate::TextureFormat::Rgba8Unorm=>Ok(4),crate::TextureFormat::Rgba16Float=>Ok(2),crate::TextureFormat::Rgba32Float=>Ok(1),_=>Err(GpuError::InvalidDescriptor("unsupported typed RGBA source format")) };
+        let image_code=|format| match format { crate::TextureFormat::Rgba8Unorm=>Ok(4),crate::TextureFormat::Rgba8Snorm=>Ok(5),crate::TextureFormat::Rgba16Float=>Ok(2),crate::TextureFormat::Rgba32Float=>Ok(1),_=>Err(GpuError::InvalidDescriptor("unsupported typed RGBA source format")) };
         let source_image_format=image_code(source_format)?;
         let second_image_format=second_format.map(image_code).transpose()?;
         let (image_format,minimum,maximum,min_literal,max_literal)=match format {
             crate::TextureFormat::Rgba8Unorm => (4,0.0,1.0,"0.0f","1.0f"),
+            crate::TextureFormat::Rgba8Snorm => (5,-1.0,1.0,"-1.0f","1.0f"),
             crate::TextureFormat::Rgba16Float => (2,-65504.0,65504.0,"-65504.0f","65504.0f"),
             crate::TextureFormat::Rgba32Float => (1,-f32::MAX,f32::MAX,"-3.402823466e38f","3.402823466e38f"),
             _ => return Err(GpuError::InvalidDescriptor("unsupported typed RGBA storage image format")),

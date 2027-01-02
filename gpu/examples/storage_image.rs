@@ -6,6 +6,20 @@ use lutinrs_gpu::shader::{Float4, Graph};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let backend = if cfg!(any(target_os = "macos", target_os = "ios")) { Backend::Metal } else { Backend::Vulkan };
     let device = NativeDevice::open(backend)?;
+    if std::env::args().any(|arg|arg=="--snorm") {
+        let extent=Extent2d::new(9,7)?;let format=TextureFormat::Rgba8Snorm;
+        let source=device.create_texture(TextureDescriptor::new(extent,format,1,1,TextureUsage::STORAGE|TextureUsage::COPY_DESTINATION)?)?;
+        let destination=device.create_texture(TextureDescriptor::new(extent,format,1,1,TextureUsage::STORAGE|TextureUsage::COPY_SOURCE)?)?;
+        device.upload_texture(&source,0,&[(-64i8) as u8,64,127,127].repeat(63))?;
+        let mut graph=Graph::new()?;let input=graph.input::<Float4>(0)?;
+        let factor=graph.constant::<Float4>(&[2.0,0.5,2.0,1.0])?;
+        let output=graph.mul(input,factor)?;let shader=graph.compute_image_map_with_format(output,format)?;
+        device.dispatch_image_compute(&shader,&source,&destination)?;
+        let mut pixels=[0u8;63*4];device.read_texture(&destination,0,&mut pixels)?;
+        assert!(pixels.as_chunks::<4>().0.iter().all(|pixel|pixel[0] as i8<=-127&&pixel[1].abs_diff(32)<=1&&pixel[2]==127&&pixel[3]==127));
+        println!("{backend:?}: signed normalized storage graph preserves negative color components");
+        return Ok(());
+    }
     if std::env::args().any(|arg|arg=="--srgb") {
         let extent=Extent2d::new(9,7)?;let format=TextureFormat::Rgba32Float;
         let source=device.create_texture(TextureDescriptor::new(extent,format,1,1,TextureUsage::STORAGE|TextureUsage::COPY_DESTINATION)?)?;
