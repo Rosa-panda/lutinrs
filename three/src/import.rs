@@ -586,9 +586,82 @@ impl<'a> Reader<'a> {
         geometry.validate()?;
         Ok((geometry, mat))
     }
+    fn needs_typed(&self,p:&Json)->Result<bool,ImportError>{
+        let attrs=required(p,"attributes")?;
+        for(k,v)in attrs.object()?{
+            if !matches!(k.as_str(),"POSITION"|"NORMAL"|"TEXCOORD_0"|"COLOR_0"){return Ok(true);}
+            if k=="COLOR_0"&&self.accessor(v.uint()?)?.components==4{return Ok(true);}
+        }Ok(false)
+    }
+    /// Preserve additional static vertex semantics through BufferGeometryData.
+    /// Decoded numeric values are f32; this is not byte-identical accessor reuse.
+    fn typed_geometry(&mut self,p:&Json)->Result<(crate::BufferGeometryData,MeshStandardMaterial),ImportError>{
+        require_absent(p,&["targets","extensions"])?;
+        let mode=uint(p,"mode",4)?;if !matches!(mode,4|5|6){return Err(ImportError::Unsupported);}
+        let attrs=required(p,"attributes")?;let mut out=crate::BufferGeometryData::new();
+        for (name,a) in attrs.object()?{
+            let field=match name.as_str(){
+                "POSITION"=>"position".to_owned(),"NORMAL"=>"normal".to_owned(),"TANGENT"=>"tangent".to_owned(),"COLOR_0"=>"color".to_owned(),
+                "TEXCOORD_0"=>"uv".to_owned(),"TEXCOORD_1"=>"uv1".to_owned(),"TEXCOORD_2"=>"uv2".to_owned(),"TEXCOORD_3"=>"uv3".to_owned(),
+                n if n.starts_with('_')&&n.len()<=256=>n.to_owned(),
+                _=>return Err(ImportError::UnsupportedFeature(format!("typed attribute {name}"))),
+            };
+            let idx=a.uint()?;let accessor=self.accessor(idx)?;let n=accessor.components;
+            if (name=="POSITION"||name=="NORMAL")&&n!=3||name=="TANGENT"&&n!=4||name.starts_with("TEXCOORD_")&&n!=2||name=="COLOR_0"&&!matches!(n,3|4){return Err(ImportError::InvalidAttribute);}
+            if matches!(name.as_str(),"POSITION"|"NORMAL"|"TANGENT")&&accessor.component!=5126{return Err(ImportError::UnsupportedFeature("quantized geometry".into()));}
+            if (name.starts_with("TEXCOORD_")||name=="COLOR_0")&&(!matches!(accessor.component,5126|5121|5123)||accessor.component!=5126&&!accessor.normalized){return Err(ImportError::InvalidAttribute);}
+            self.account(accessor.count,n*4)?;
+            let values:Vec<f32>=match n{
+                1=>accessor.values::<1>()?.into_iter().flatten().collect(),
+                2=>accessor.values::<2>()?.into_iter().flatten().collect(),
+                3=>accessor.values::<3>()?.into_iter().flatten().collect(),
+                4=>accessor.values::<4>()?.into_iter().flatten().collect(),
+                _=>return Err(ImportError::Unsupported),
+            };
+            if name=="COLOR_0"&&values.iter().any(|&v|!unit(v)){return Err(ImportError::InvalidAttribute);}
+            if name=="NORMAL"&&values.chunks_exact(3).any(|v|((v[0]*v[0]+v[1]*v[1]+v[2]*v[2]).sqrt()-1.0).abs()>0.001){return Err(ImportError::InvalidAttribute);}
+            if name=="TANGENT"&&values.chunks_exact(4).any(|v|((v[0]*v[0]+v[1]*v[1]+v[2]*v[2]).sqrt()-1.0).abs()>0.001||v[3].abs()!=1.0){return Err(ImportError::InvalidAttribute);}
+            out.set_attribute(field,crate::BufferAttribute::<f32>::new(values,n,false).map_err(|_|ImportError::InvalidAttribute)?).map_err(|_|ImportError::InvalidAttribute)?;
+        }
+        let count=out.vertex_count().map_err(|_|ImportError::InvalidAttribute)?;
+        let index=if let Some(i)=p.get("indices"){let a=self.accessor(i.uint()?)?;self.account(a.count,4)?;a.indices()?}else{self.account(count,4)?;(0..count as u32).collect()};
+        let index=if mode==4{index}else{
+            if index.len()<3{return Err(ImportError::InvalidAttribute);}
+            self.account(index.len()-2,12)?;let mut tris=Vec::with_capacity((index.len()-2)*3);
+            for i in 2..index.len(){let[a,b,c]=if mode==6{[index[0],index[i-1],index[i]]}else if i%2==0{[index[i-2],index[i-1],index[i]]}else{[index[i-1],index[i-2],index[i]]};if a!=b&&b!=c&&a!=c{tris.extend([a,b,c]);}}tris
+        };
+        if index.is_empty()||!index.len().is_multiple_of(3){return Err(ImportError::InvalidAttribute);}
+        out.set_index(Some(index)).map_err(|_|ImportError::InvalidAttribute)?;
+        out.validate().map_err(|_|ImportError::InvalidAttribute)?;
+        let mut m=p.get("material").map_or_else(||Ok(MeshStandardMaterial{metalness:1.0,..Default::default()}),|j|self.material_at(j.uint()?))?;
+        m.vertex_colors=out.has_attribute("color");
+        if m.maps.has_any()&&!out.has_attribute("uv"){return Err(ImportError::InvalidAttribute);}
+        Ok((out,m))
+    }
+    fn combine_typed(&mut self,parts:Vec<(crate::BufferGeometryData,MeshStandardMaterial)>)->Result<Option<crate::TypedMesh>,ImportError>{
+        if parts.is_empty(){return Err(ImportError::InvalidAttribute);}
+        let layout:Vec<_>=parts[0].0.attributes.iter().map(|(k,a)|(k.clone(),a.item_size())).collect();
+        if parts.iter().any(|(g,_)|g.attributes.len()!=layout.len()||layout.iter().any(|(k,n)|g.attributes.get(k).is_none_or(|a|a.item_size()!=*n))){return Ok(None);}
+        let mut geometry=crate::BufferGeometryData::new();let mut materials=Vec::new();
+        let mut vertices=0usize;let mut indices=Vec::new();let mut raw:std::collections::BTreeMap<String,Vec<f32>>=layout.iter().map(|(k,_)|(k.clone(),Vec::new())).collect();
+        for (g,m) in parts{
+            let n=g.vertex_count().map_err(|_|ImportError::InvalidAttribute)?;
+            let index=g.index.ok_or(ImportError::InvalidAttribute)?;let start=indices.len();
+            self.account(n,layout.iter().map(|(_,n)|*n).sum::<usize>()*4)?;
+            for (k,a) in g.attributes{let crate::AttributeData::F32(a)=a else{return Err(ImportError::InvalidAttribute);};raw.get_mut(&k).ok_or(ImportError::InvalidAttribute)?.extend_from_slice(a.array());}
+            for i in index{indices.push(i.checked_add(u32::try_from(vertices).map_err(|_|ImportError::TooLarge)?).ok_or(ImportError::TooLarge)?);}
+            geometry.groups.push(crate::GeometryGroup{start,count:indices.len()-start,material_index:materials.len()});materials.push(m);vertices=vertices.checked_add(n).filter(|&n|n<=1_000_000).ok_or(ImportError::TooLarge)?;
+        }
+        for(k,n)in layout{geometry.set_attribute(k.clone(),crate::BufferAttribute::<f32>::new(raw.remove(&k).ok_or(ImportError::InvalidAttribute)?,n,false).map_err(|_|ImportError::InvalidAttribute)?).map_err(|_|ImportError::InvalidAttribute)?;}
+        geometry.set_index(Some(indices)).map_err(|_|ImportError::InvalidAttribute)?;
+        crate::TypedMesh::new(geometry,materials).map(Some).map_err(|_|ImportError::InvalidAttribute)
+    }
     fn primitive(&mut self,p:&Json)->Result<Node,ImportError>{
         let mode=uint(p,"mode",4)?;
-        if matches!(mode,4|5|6){let(g,m)=self.geometry(p)?;return Ok(Mesh::new(g,m).into());}
+        if matches!(mode,4|5|6){
+            if self.needs_typed(p)?{let(g,m)=self.typed_geometry(p)?;return crate::TypedMesh::new(g,vec![m]).map(Into::into).map_err(|_|ImportError::InvalidAttribute);}
+            let(g,m)=self.geometry(p)?;return Ok(Mesh::new(g,m).into());
+        }
         if mode>3{return Err(ImportError::UnsupportedFeature(format!("primitive mode {mode}")));}
         require_absent(p,&["targets","extensions"])?;
         let attrs=required(p,"attributes")?;
@@ -676,7 +749,18 @@ impl<'a> Reader<'a> {
             if primitives.is_empty() {
                 return Err(ImportError::InvalidScene);
             }
-            if primitives.len()>1&&primitives.iter().all(|p|uint(p,"mode",4).is_ok_and(|m|matches!(m,4|5|6))){
+            let triangle_modes=primitives.iter().all(|p|uint(p,"mode",4).is_ok_and(|m|matches!(m,4|5|6)));
+            let mut any_typed=false;for p in primitives{if self.needs_typed(p)?{any_typed=true;}}
+            if primitives.len()>1&&triangle_modes&&any_typed{
+                let mut parts=Vec::with_capacity(primitives.len());for p in primitives{parts.push(self.typed_geometry(p)?);}
+                if let Some(mut multi)=self.combine_typed(parts)?{
+                    if children.is_empty(){multi.object=obj;return Ok(multi.into());}multi.name=name(mesh)?;group.add(multi);
+                }else{
+                    // Incompatible attribute layouts cannot share one typed
+                    // indexed mesh, retain separate authored primitive nodes.
+                    for p in primitives{let mut child=self.primitive(p)?;child.object_mut().name=name(mesh)?;group.add(child);}
+                }
+            }else if primitives.len()>1&&triangle_modes{
                 let mut parts=Vec::with_capacity(primitives.len());
                 for p in primitives{let(g,m)=self.geometry(p)?;parts.push(crate::MeshPrimitive::new(g,m));}
                 let mut multi=crate::MultiMesh::new(parts).map_err(|_|ImportError::InvalidAttribute)?;

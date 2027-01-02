@@ -404,6 +404,58 @@ impl Writer {
         self.account_json(prefix.len()+primitives.len()+2)?;
         self.meshes.push(format!("{prefix}{}]}}",primitives.join(",")));Ok(i)
     }
+    fn typed_mesh(&mut self,name:&str,mesh:&crate::TypedMesh)->Result<usize,ExportError>{
+        let data=&mesh.geometry;data.validate().map_err(|_|ExportError::InvalidAttribute)?;
+        if !data.morph_attributes.is_empty(){return Err(ExportError::UnsupportedFeature("typed mesh morph attributes"));}
+        let count=data.vertex_count().map_err(|_|ExportError::InvalidAttribute)?;
+        if count==0||count>1_000_000{return Err(ExportError::TooLarge);}
+        let mut attrs=Vec::<(String,usize)>::new();let mut seen=std::collections::BTreeSet::new();
+        for (field,a) in &data.attributes{
+            let semantic=match field.as_str(){
+                "position"=>"POSITION".to_owned(),"normal"=>"NORMAL".to_owned(),"tangent"=>"TANGENT".to_owned(),
+                "uv"=>"TEXCOORD_0".to_owned(),"uv1"=>"TEXCOORD_1".to_owned(),"uv2"=>"TEXCOORD_2".to_owned(),"uv3"=>"TEXCOORD_3".to_owned(),
+                "color"=>"COLOR_0".to_owned(),name if name.starts_with('_')&&name.len()<=256=>name.to_owned(),
+                _=>return Err(ExportError::UnsupportedFeature("typed mesh vertex attribute semantic")),
+            };
+            if !seen.insert(semantic.clone()){return Err(ExportError::InvalidAttribute);}
+            let n=a.item_size();
+            if (semantic=="POSITION"||semantic=="NORMAL")&&n!=3||semantic=="TANGENT"&&n!=4||semantic.starts_with("TEXCOORD_")&&n!=2||semantic=="COLOR_0"&&!matches!(n,3|4)||!(1..=4).contains(&n){return Err(ExportError::InvalidAttribute);}
+            let mut flat=Vec::with_capacity(count*n);
+            for row in 0..count{for c in 0..n{
+                let v=a.get_component(row,c).map_err(|_|ExportError::InvalidAttribute)?;
+                let q=v as f32;if !q.is_finite(){return Err(ExportError::InvalidAttribute);}flat.push(q);
+            }}
+            if semantic=="NORMAL"&&flat.chunks_exact(3).any(|v|((v[0]*v[0]+v[1]*v[1]+v[2]*v[2]).sqrt()-1.0).abs()>0.001){return Err(ExportError::InvalidAttribute);}
+            if semantic=="TANGENT"&&flat.chunks_exact(4).any(|v|((v[0]*v[0]+v[1]*v[1]+v[2]*v[2]).sqrt()-1.0).abs()>0.001||v[3].abs()!=1.0){return Err(ExportError::InvalidAttribute);}
+            if semantic=="COLOR_0"&&flat.iter().any(|&v|!unit(v)){return Err(ExportError::InvalidAttribute);}
+            let bounds=if semantic=="POSITION"{
+                let mut lo=[f32::INFINITY;3];let mut hi=[f32::NEG_INFINITY;3];for row in flat.chunks_exact(3){for i in 0..3{lo[i]=lo[i].min(row[i]);hi[i]=hi[i].max(row[i]);}}Some((lo,hi))
+            }else{None};
+            let accessor=match n{
+                1=>self.floats(flat.into_iter().map(|v|[v]),count,"SCALAR",None)?,
+                2=>self.floats(flat.as_chunks::<2>().0.iter().copied(),count,"VEC2",None)?,
+                3=>self.floats(flat.as_chunks::<3>().0.iter().copied(),count,"VEC3",bounds)?,
+                _=>self.floats(flat.as_chunks::<4>().0.iter().copied(),count,"VEC4",None)?,
+            };attrs.push((semantic,accessor));
+        }
+        let index=data.index.clone().unwrap_or_else(||(0..count as u32).collect());
+        let start=data.draw_range.start;let end=start+data.draw_range.count.unwrap_or(index.len()-start);
+        if !start.is_multiple_of(3)||!end.is_multiple_of(3){return Err(ExportError::InvalidAttribute);}
+        let all=[crate::GeometryGroup{start:0,count:index.len(),material_index:0}];let groups=if data.groups.is_empty(){&all[..]}else{&data.groups};
+        let mut primitives=Vec::new();
+        for group in groups{
+            let lo=start.max(group.start);let hi=end.min(group.start+group.count);
+            if hi<=lo{continue;}if !lo.is_multiple_of(3)||!hi.is_multiple_of(3){return Err(ExportError::InvalidAttribute);}
+            let mat=mesh.materials.get(group.material_index).ok_or(ExportError::InvalidMaterial)?;
+            if mat.flat_shading{return Err(ExportError::UnsupportedFeature("typed flat shading"));}
+            if mat.maps.has_any()&&!seen.contains("TEXCOORD_0"){return Err(ExportError::InvalidAttribute);}
+            let material=self.material(mat)?;let indices=self.indices(&index[lo..hi])?;
+            let attributes=attrs.iter().filter(|(field,_)|field!="COLOR_0"||mat.vertex_colors).map(|(name,index)|format!("{}:{index}",quote(name))).collect::<Vec<_>>().join(",");
+            let json=format!("{{\"attributes\":{{{attributes}}},\"indices\":{indices},\"material\":{material},\"mode\":4}}");self.account_json(json.len())?;primitives.push(json);
+        }
+        if primitives.is_empty(){return Err(ExportError::InvalidAttribute);}
+        let i=self.meshes.len();let prefix=format!("{{\"name\":{},\"primitives\":[",quote(name));self.account_json(prefix.len()+primitives.len()+2)?;self.meshes.push(format!("{prefix}{}]}}",primitives.join(",")));Ok(i)
+    }
     fn reserve_node(&mut self, depth: usize) -> Result<usize, ExportError> {
         if depth > MAX_DEPTH || self.nodes.len() >= MAX_NODES {
             return Err(ExportError::TooLarge);
@@ -568,6 +620,7 @@ impl Writer {
                 }
             }
             Node::Additional(a) => match a.as_ref() {
+                crate::AdditionalObject::TypedMesh(m)=>format!(",\"mesh\":{}",self.typed_mesh(&m.name,m)?),
                 crate::AdditionalObject::MultiMesh(m)=>format!(",\"mesh\":{}",self.multi_mesh(&m.name,m)?),
                 crate::AdditionalObject::Batched(batch) => {
                     let mut meshes=HashMap::new();

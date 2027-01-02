@@ -165,6 +165,10 @@ impl Query<'_>{
                 for (i,instance) in m.instances.iter().enumerate(){if self.caster.visible_only&&!instance.visible{continue;}self.mesh(&m.geometry,m.material.double_sided,world.multiplied(instance.local_matrix()?),&m.name,path,Some(i))?;}
             }
             Node::Additional(extra)=>match extra.as_ref(){
+                crate::AdditionalObject::TypedMesh(m) if self.caster.layers.test(o.layers)=>{
+                    let g=m.to_group().map_err(|_|RaycastError::UnsupportedFeature("typed mesh legacy raycast"))?;
+                    for (i,child) in g.children.iter().enumerate(){let start=self.hits.len();if let Node::Mesh(mesh)=child{self.mesh(&mesh.geometry,mesh.material.double_sided,world,&m.name,path,None)?;}for hit in &mut self.hits[start..]{hit.primitive_id=Some(i);}}
+                }
                 crate::AdditionalObject::MultiMesh(m) if self.caster.layers.test(o.layers)=>{
                     for (i,p) in m.primitives.iter().enumerate(){let start=self.hits.len();self.mesh(&p.geometry,p.material.double_sided,world,&m.name,path,None)?;for hit in &mut self.hits[start..]{hit.primitive_id=Some(i);}}
                 }

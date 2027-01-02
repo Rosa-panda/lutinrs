@@ -196,10 +196,10 @@ impl ClippingGroup{
 impl From<ClippingGroup> for Node{fn from(v:ClippingGroup)->Node{Node::Additional(Box::new(AdditionalObject::Clipping(v)))}}
 
 #[derive(Clone,Debug,PartialEq)]
-pub enum AdditionalObject{MultiMesh(MultiMesh),Line(LineObject),LineSegments(LineObject),LineLoop(LineObject),Points(Points),Sprite(Sprite),Lod(Lod),Batched(BatchedMesh),Clipping(ClippingGroup)}
+pub enum AdditionalObject{TypedMesh(TypedMesh),MultiMesh(MultiMesh),Line(LineObject),LineSegments(LineObject),LineLoop(LineObject),Points(Points),Sprite(Sprite),Lod(Lod),Batched(BatchedMesh),Clipping(ClippingGroup)}
 impl AdditionalObject{
-    pub fn object(&self)->&Object3D{match self{Self::MultiMesh(v)=>&v.object,Self::Line(v)|Self::LineSegments(v)|Self::LineLoop(v)=>&v.object,Self::Points(v)=>&v.object,Self::Sprite(v)=>&v.object,Self::Lod(v)=>&v.object,Self::Batched(v)=>&v.object,Self::Clipping(v)=>&v.object}}
-    pub fn object_mut(&mut self)->&mut Object3D{match self{Self::MultiMesh(v)=>&mut v.object,Self::Line(v)|Self::LineSegments(v)|Self::LineLoop(v)=>&mut v.object,Self::Points(v)=>&mut v.object,Self::Sprite(v)=>&mut v.object,Self::Lod(v)=>&mut v.object,Self::Batched(v)=>&mut v.object,Self::Clipping(v)=>&mut v.object}}
+    pub fn object(&self)->&Object3D{match self{Self::TypedMesh(v)=>&v.object,Self::MultiMesh(v)=>&v.object,Self::Line(v)|Self::LineSegments(v)|Self::LineLoop(v)=>&v.object,Self::Points(v)=>&v.object,Self::Sprite(v)=>&v.object,Self::Lod(v)=>&v.object,Self::Batched(v)=>&v.object,Self::Clipping(v)=>&v.object}}
+    pub fn object_mut(&mut self)->&mut Object3D{match self{Self::TypedMesh(v)=>&mut v.object,Self::MultiMesh(v)=>&mut v.object,Self::Line(v)|Self::LineSegments(v)|Self::LineLoop(v)=>&mut v.object,Self::Points(v)=>&mut v.object,Self::Sprite(v)=>&mut v.object,Self::Lod(v)=>&mut v.object,Self::Batched(v)=>&mut v.object,Self::Clipping(v)=>&mut v.object}}
 }
 
 /// One logical mesh node with multiple independently indexed triangle
@@ -278,3 +278,41 @@ impl MultiMesh{
 impl Deref for MultiMesh{type Target=Object3D;fn deref(&self)->&Object3D{&self.object}}
 impl DerefMut for MultiMesh{fn deref_mut(&mut self)->&mut Object3D{&mut self.object}}
 impl From<MultiMesh> for Node{fn from(v:MultiMesh)->Node{Node::Additional(Box::new(AdditionalObject::MultiMesh(v)))}}
+
+/// Static typed BufferGeometry-backed mesh with indexed material groups and
+/// additional vertex channels. GLB export retains supported standard channels;
+/// legacy preview converts only exactly representable geometry.
+#[derive(Clone,Debug,PartialEq)]
+pub struct TypedMesh{
+    pub object:Object3D,pub geometry:crate::BufferGeometryData,pub materials:Vec<MeshStandardMaterial>,
+}
+impl TypedMesh{
+    pub fn new(geometry:crate::BufferGeometryData,materials:Vec<MeshStandardMaterial>)->Result<Self,ObjectError>{
+        geometry.validate().map_err(|_|ObjectError::InvalidParameter)?;
+        if materials.is_empty()||materials.len()>4096||geometry.groups.iter().any(|g|g.material_index>=materials.len()){return Err(ObjectError::InvalidParameter);}
+        Ok(Self{object:Object3D::new(),geometry,materials})
+    }
+    pub fn to_group(&self)->Result<Group,ObjectError>{
+        // Preview is a derived copy. Keep authoritative typed channels on
+        // the original mesh; legacy renderer uses only UV0 and derives the
+        // normal-map basis from positions/UV. A nonopaque vertex alpha would
+        // change blending semantics and is not silently discarded.
+        let mut data=self.geometry.clone();
+        data.attributes.retain(|name,_|!matches!(name.as_str(),"tangent"|"uv1"|"uv2"|"uv3")&&!name.starts_with('_'));
+        if let Some(color)=data.attributes.get("color"){
+            if color.item_size()==4{
+                let mut rgb=Vec::with_capacity(color.count()*3);
+                for i in 0..color.count(){
+                    if color.get_component(i,3).map_err(|_|ObjectError::InvalidParameter)?!=1.0{return Err(ObjectError::UnsupportedFeature("vertex alpha in legacy triangle preview"));}
+                    for c in 0..3{rgb.push(color.get_component(i,c).map_err(|_|ObjectError::InvalidParameter)? as f32);}
+                }
+                data.attributes.insert("color".into(),crate::BufferAttribute::<f32>::new(rgb,3,false).map_err(|_|ObjectError::InvalidParameter)?.into());
+            }
+        }
+        let mut group=data.to_material_group(&self.materials).map_err(|_|ObjectError::UnsupportedFeature("typed attributes not representable in legacy triangle renderer"))?;
+        group.object=self.object.clone();Ok(group)
+    }
+}
+impl Deref for TypedMesh{type Target=Object3D;fn deref(&self)->&Object3D{&self.object}}
+impl DerefMut for TypedMesh{fn deref_mut(&mut self)->&mut Object3D{&mut self.object}}
+impl From<TypedMesh> for Node{fn from(v:TypedMesh)->Node{Node::Additional(Box::new(AdditionalObject::TypedMesh(v)))}}
