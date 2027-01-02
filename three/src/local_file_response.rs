@@ -108,3 +108,8 @@ impl Loader for FileResponseLoader{
     type Output=LocalFileResponse;
     fn parse(&self,bytes:&[u8])->Result<Self::Output,LoaderError>{FileResponseLoader::parse(self,bytes)}
 }
+
+impl LocalJsonDocument{
+    pub(crate) fn from_native(root:Json)->Self{Self{root}}
+    pub(crate) fn native(&self)->&Json{&self.root}
+}

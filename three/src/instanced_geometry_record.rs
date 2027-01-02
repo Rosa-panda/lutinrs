@@ -152,7 +152,7 @@ impl InstancedGeometryRecord {
 
 // Private serializer for the native, already-parsed asset record. No host
 // handles or arbitrary runtime values; bounds are checked while writing.
-fn write_json(j:&Json,out:&mut String,depth:usize)->Result<(),ThreeJsonError>{
+pub(crate) fn write_json(j:&Json,out:&mut String,depth:usize)->Result<(),ThreeJsonError>{
     if depth>=128||out.len()>MAX_BYTES{return Err(ThreeJsonError::TooLarge);}
     match j{
         Json::Null=>out.push_str("null"),

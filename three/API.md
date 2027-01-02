@@ -821,3 +821,5 @@ Multi-scene native import: `lutinrs_three::GltfSceneBundle`, `lutinrs_three::imp
 `lutinrs_three::BitmapOptions`, `BitmapRegion`, `BitmapAlphaMode`, `EncodedBitmapLoader` — [src/bitmap_image.rs](src/bitmap_image.rs). Native decoded pixel crop/flip/alpha association with explicit sample-domain semantics; options replace previous settings.
 
 `lutinrs_three::FileResponseType`, `FileResponseLoader`, `LocalFileResponse`, `LocalJsonDocument`, `LocalJsonView`, `LocalJsonKind` — [src/local_file_response.rs](src/local_file_response.rs), strict local binary/text/JSON response data views.
+
+`lutinrs_three::GeometryAssetRecord` — [src/geometry_asset_record.rs](src/geometry_asset_record.rs), passive geometry record name/UUID/userData/authored sphere and finite legacy groups via BufferGeometryLoader::parse_asset_record; runtime bounds separately recomputed.
