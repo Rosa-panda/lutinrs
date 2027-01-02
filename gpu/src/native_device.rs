@@ -262,6 +262,8 @@ pub struct ColorCopy<'a> {
 /// Complete equal-extent depth-only transfer between distinct owned textures.
 #[derive(Clone,Copy)]
 pub struct DepthCopy<'a> {pub source:&'a NativeTexture,pub source_mip:u32,pub destination:&'a NativeTexture,pub destination_mip:u32}
+#[derive(Clone,Copy)]
+pub struct DepthRegionCopy<'a>{pub source:&'a NativeTexture,pub source_region:DepthRegion,pub destination:&'a NativeTexture,pub destination_region:DepthRegion}
 
 /// Ordered color commands may depend on earlier writes in the same submission.
 #[derive(Clone, Copy)]
@@ -373,6 +375,8 @@ pub enum TextureImageCopyDirection {TextureToImage,ImageToTexture}
 pub struct TextureImageCopy<'a> {pub texture:&'a NativeTexture,pub texture_mip:u32,pub image:&'a NativeImage,pub image_mip:u32,pub layer:u32,pub direction:TextureImageCopyDirection}
 #[derive(Clone,Copy)]
 pub struct TextureImageRegionCopy<'a>{pub texture:&'a NativeTexture,pub texture_region:ColorRegion,pub image:&'a NativeImage,pub image_region:crate::image::ImageRegion,pub direction:TextureImageCopyDirection}
+#[derive(Clone,Copy)]
+pub struct DepthTextureImageRegionCopy<'a>{pub texture:&'a NativeTexture,pub texture_region:DepthRegion,pub image:&'a NativeImage,pub image_region:crate::image::ImageRegion,pub direction:TextureImageCopyDirection}
 #[cfg(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows"))]
 pub(crate) struct PreparedTextureImageCopy<'a,T,I> {pub texture:&'a T,pub texture_mip:u32,pub image:&'a I,pub image_mip:u32,pub layer:u32,pub extent:crate::Extent2d,pub to_image:bool,pub texture_origin:[u32;2],pub image_origin:[u32;2],pub full_texture:bool}
 
@@ -405,6 +409,10 @@ pub struct BufferRead<'a> { pub offset: u64, pub output: &'a mut [u8] }
 /// A bounded rectangle of one single-sample 2D color mip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ColorRegion { pub mip: u32, pub x: u32, pub y: u32, pub extent: crate::Extent2d }
+/// A checked rectangle within a single-sample pure depth mip; no host byte API.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct DepthRegion {pub mip:u32,pub x:u32,pub y:u32,pub extent:crate::Extent2d}
+
 
 /// Pitched byte layout in an application-owned graphics buffer. The portable
 /// baseline requires 256-byte rows and a 16-byte offset.
@@ -433,9 +441,11 @@ impl ColorRegion {
         Ok(bytes)
     }
     pub fn validate(self, descriptor: TextureDescriptor) -> Result<bool, GpuError> {
-        if self.mip >= descriptor.mip_levels() || descriptor.samples() != 1 || descriptor.format().is_depth() {
-            return Err(GpuError::InvalidDescriptor("invalid color region mip/sample/format"));
-        }
+        if descriptor.format().is_depth(){return Err(GpuError::InvalidDescriptor("invalid color region format"));}
+        self.validate_bounds(descriptor)
+    }
+    fn validate_bounds(self,descriptor:TextureDescriptor)->Result<bool,GpuError>{
+        if self.mip>=descriptor.mip_levels()||descriptor.samples()!=1{return Err(GpuError::InvalidDescriptor("invalid texture rectangle mip/sample"));}
         let mip_extent = descriptor.extent().mip(self.mip)?;
         let right = self.x.checked_add(self.extent.width()).ok_or(GpuError::SizeOverflow)?;
         let bottom = self.y.checked_add(self.extent.height()).ok_or(GpuError::SizeOverflow)?;
@@ -1384,6 +1394,17 @@ impl NativeDevice {
     /// Batch up to 64 independent color copies in one submission. All source
     /// and destination subresources must be distinct across the batch.
     pub fn copy_textures(&self, copies: &[ColorCopy<'_>]) -> Result<(), GpuError> {
+        self.copy_texture_regions_inner(copies,false)
+    }
+    /// Native pure depth16/32 region copies, independent mip subresources,
+    /// equal extents and initialized partial destinations.
+    pub fn copy_depth_regions(&self,copies:&[DepthRegionCopy<'_>])->Result<(),GpuError>{
+        if copies.is_empty()||copies.len()>64{return Err(GpuError::InvalidDescriptor("depth rectangle batch requires 1..64 copies"));}
+        let to_region=|region:DepthRegion|ColorRegion{mip:region.mip,x:region.x,y:region.y,extent:region.extent};
+        let regions:Vec<_>=copies.iter().map(|c|ColorCopy{source:c.source,source_region:to_region(c.source_region),destination:c.destination,destination_region:to_region(c.destination_region)}).collect();
+        self.copy_texture_regions_inner(&regions,true)
+    }
+    fn copy_texture_regions_inner(&self,copies:&[ColorCopy<'_>],depth:bool)->Result<(),GpuError>{
         if copies.is_empty() || copies.len() > 64 { return Err(GpuError::InvalidDescriptor("texture copy batch count must be 1..64")); }
         let mut accepted: Vec<(&NativeTexture, u32)> = Vec::with_capacity(copies.len() * 2);
         let mut whole = Vec::with_capacity(copies.len());
@@ -1391,8 +1412,10 @@ impl NativeDevice {
             let (source, src, destination, dst) = (copy.source, copy.source_region, copy.destination, copy.destination_region);
             self.require_backend(source.backend)?;
             self.require_backend(destination.backend)?;
-            src.validate(source.descriptor)?;
-            whole.push(dst.validate(destination.descriptor)?);
+            if depth{
+                if !matches!(source.descriptor.format(),crate::TextureFormat::Depth16Unorm|crate::TextureFormat::Depth32Float)||!matches!(destination.descriptor.format(),crate::TextureFormat::Depth16Unorm|crate::TextureFormat::Depth32Float){return Err(GpuError::InvalidDescriptor("native depth rectangle copy requires pure depth formats"));}
+                src.validate_bounds(source.descriptor)?;whole.push(dst.validate_bounds(destination.descriptor)?);
+            }else{src.validate(source.descriptor)?;whole.push(dst.validate(destination.descriptor)?);}
             if (same_native_texture(source, destination) && src.mip==dst.mip) || source.descriptor.format() != destination.descriptor.format() || src.extent != dst.extent
                 || !source.descriptor.usage().contains(TextureUsage::COPY_SOURCE)
                 || !destination.descriptor.usage().contains(TextureUsage::COPY_DESTINATION) {
@@ -1805,6 +1828,17 @@ impl NativeDevice {
     /// Direct same-format 2D/array face region blits. Partial writes require
     /// the destination subresource already initialized; no region overlap/dependency.
     pub fn copy_texture_image_regions(&self,copies:&[TextureImageRegionCopy<'_>])->Result<(),GpuError>{
+        self.copy_texture_image_regions_inner(copies,false)
+    }
+    /// Bounded native rectangle copy between a pure depth16/32 texture and an
+    /// exact-format depth array/cube layer. Partial destinations must be initialized.
+    /// Neither host byte transfer nor combined depth/stencil is admitted.
+    pub fn copy_depth_texture_image_regions(&self,copies:&[DepthTextureImageRegionCopy<'_>])->Result<(),GpuError>{
+        if copies.is_empty()||copies.len()>64{return Err(GpuError::InvalidDescriptor("depth region batch requires 1..64 copies"));}
+        let regions:Vec<_>=copies.iter().map(|c|TextureImageRegionCopy{texture:c.texture,texture_region:ColorRegion{mip:c.texture_region.mip,x:c.texture_region.x,y:c.texture_region.y,extent:c.texture_region.extent},image:c.image,image_region:c.image_region,direction:c.direction}).collect();
+        self.copy_texture_image_regions_inner(&regions,true)
+    }
+    fn copy_texture_image_regions_inner(&self,copies:&[TextureImageRegionCopy<'_>],depth:bool)->Result<(),GpuError>{
         use crate::image::{ImageShape,ImageUsage};
         if copies.is_empty()||copies.len()>64{return Err(GpuError::InvalidDescriptor("texture/image batch requires 1..64 copies"));}
         let mut accepted_textures:Vec<(&NativeTexture,u32)>=Vec::with_capacity(copies.len());
@@ -1814,13 +1848,15 @@ impl NativeDevice {
             let to_image=direction==TextureImageCopyDirection::TextureToImage;
             self.require_backend(texture.backend)?;self.require_backend(image.backend)?;
             let tex=texture.descriptor;let img=image.descriptor;
-            if !matches!(img.shape(),ImageShape::D2{..}|ImageShape::Cube{..}) || img.format().color_texture_format()!=Some(tex.format()) || tex.samples()!=1 || image_region.layer_count!=1{
-                return Err(GpuError::InvalidDescriptor("texture/image copy requires exact color format and single-sample 2D layer"));
+            let exact_format=if depth{img.format().depth_texture_format()}else{img.format().color_texture_format()};
+            if !matches!(img.shape(),ImageShape::D2{..}|ImageShape::Cube{..}) || exact_format!=Some(tex.format()) || tex.samples()!=1 || image_region.layer_count!=1{
+                return Err(GpuError::InvalidDescriptor("texture/image copy requires exact format and single-sample 2D layer"));
             }
             let tex_usage=if to_image {TextureUsage::COPY_SOURCE}else{TextureUsage::COPY_DESTINATION};
             let img_usage=if to_image {ImageUsage::COPY_DESTINATION}else{ImageUsage::COPY_SOURCE};
             if !tex.usage().contains(tex_usage)||!img.usage().contains(img_usage){return Err(GpuError::InvalidDescriptor("texture/image transfer usage missing"));}
-            let full_texture=texture_region.validate(tex)?;image_region.validate(img)?;
+            let full_texture=texture_region.validate_bounds(tex)?;image_region.validate(img)?;
+            if [image_region.origin.x,image_region.origin.y,image_region.extent.width(),image_region.extent.height()].into_iter().any(|v|v>i32::MAX as u32){return Err(GpuError::InvalidDescriptor("image rectangle outside native offset range"));}
             let full_image=image_region.is_full_subresource(img)?;
             let index=img.subresource_index(image_region.mip,image_region.base_layer)?;
             let extent=texture_region.extent;let other_extent=image_region.extent;
@@ -1864,7 +1900,9 @@ impl NativeDevice {
             let destination_single = crate::image::ImageRegion { layer_count: 1, ..dst };
             let full=destination_single.is_full_subresource(destination.descriptor)?;
             if depth {
-                if !full||!source_single.is_full_subresource(source.descriptor)?{return Err(GpuError::InvalidDescriptor("depth layer copies require complete matching subresources"));}
+                for region in [source_single,destination_single]{
+                    if [region.origin.x,region.origin.y,region.origin.z,region.extent.width(),region.extent.height(),region.extent.depth()].into_iter().any(|value|value>i32::MAX as u32){return Err(GpuError::InvalidDescriptor("depth region outside native offset/extent range"));}
+                }
             }else{source_single.native_packed_bytes(source.descriptor)?;destination_single.native_packed_bytes(destination.descriptor)?;}
             if src.layer_count != dst.layer_count || src.extent != dst.extent {
                 return Err(GpuError::InvalidDescriptor("image copy layer counts and extents must match"));

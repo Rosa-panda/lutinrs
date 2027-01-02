@@ -581,3 +581,7 @@ Local consumer: `cargo run -p lutinrs-gpu --example storage_image -- --array` up
 `draw_graph_mixed_target_sequence` shares a fixed selection of 1–4 ordinary/shaped color attachments and optional ordinary/shaped depth among 1–64 compatible material/geometry pipelines in one native render pass. It validates every material's sampled subresources and native pipeline load policies before submission. Still no shaped MSAA; local validation pending.
 
 `draw_graph_mixed_target_indirect_sequence` similarly batches validated immutable native indirect material commands across mixed regular/shaped MRT. Bounded to 64 material groups and existing 4096 total packet limit. No arbitrary GPU-generated argument buffers are enabled; local validation pending.
+
+`DepthTextureImageRegionCopy`/`copy_depth_texture_image_regions` extend exact pure depth16/32 native 2D↔array/cube transfers to independent rectangles, 1–64 commands in a submission, initialized partial destinations and distinct subresources only; no CPU depth byte transfer or combined depth/stencil. Native Vulkan vkCmdCopyImage and Metal texture blit region paths reused. Local validation pending.
+Shaped-to-shaped exact depth copies now admit matching partial rectangles as well, with identical initialized partial-destination and disjoint same-image subresource rules.
+`DepthRegionCopy`/`copy_depth_regions` applies the same pure depth rectangle copy and independent subresource constraints to two regular native textures. No CPU depth bytes or multisample/combined-depth-stencil copy is added.
