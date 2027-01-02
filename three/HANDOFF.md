@@ -45,3 +45,14 @@ No cloud benchmark or real device claim is made for the expanded draft.
 Crate-local [API.json](API.json), [API.md](API.md), [ARCHITECTURE.md](ARCHITECTURE.md), [llms.txt](llms.txt) and README identify the ordinary modeling export surface, Cargo package `lutinrs-three`, Rust import `lutinrs_three`, native platform intent and examples. Root/global cargo-api multi-package registration is deliberately separate local integration work, not completed by this draft.
 
 The local `mesh_cut` example targets the nonconvex plane-cut subset using a synthetic torus and an off-center cut. Run it after exact-head compilation; inspect both closed geometry reports, cap hole boundaries, source gradients/UVs and opposite cap normals/materials. It has not been run here.
+
+## Expanded ordinary source blocks (through the 1501bc0 snapshot and next grouped-sweep stage)
+
+- `curve_records.rs`, `shape.rs`, `curves.rs`: reusable arc-length table, native Path/Shape/CurveRecord3/CurvePathRecord3 local records, Shape resource tables, TubeGeometry built-in curve and open curve-sweep extrusion records, named cap/side grouping.
+- `buffer_json.rs`: raw typed/interleaved records and bounded local packed decoding, Float16/usage, instance-count descriptor. Per-instance-rate attribute import is explicit unsupported rather than flattened.
+- `texture_json.rs`: raw 2D/cube texture descriptors and source UUID table, no nonlocal image resolution. MaterialPatch/TexturePatch typed partial replacement, public authored UV ordering distinct from internal sampler.
+- `mesh_text_import.rs`: strict ASCII STL named solids and OBJ authoring with simple concave planar polygons, relative indices, smoothing/UV/color and named material groups. Existing binary/legacy methods unchanged; use `parse_auto` / `parse_authoring`.
+- `morph_objects.rs` and `objects.rs`: static typed line/point/instance morph authoring with explicit bounded native baked views (not live Node/renderer animation). LOD UUID-linked records, crossfade authoring weight; CPU preview explicitly rejects crossfade.
+- Core-method ledger correction 428b5a6 added actual missing adapters with verified source diff. The manifest 373 source-declared names matches the crate-root source, not compiler proof or behavior parity. Direct-core-method ledger has no unclassified placeholder rows but does contain partial, deliberate native alternatives and later renderer-stage entries; broad r188 export/TSL/addon gaps remain.
+
+Local order after compilation: record round-trip with synthetic grouped shapes/curves/LOD/textures and raw/interleaved attributes; strict OBJ/STL fixtures; static line/point/instance morph export from explicit native views; then behavioral/visual comparison with original r188. Do not infer current host/mobile validation from old c9b847c results or from source manifests. Remaining exact arbitrary mesh Boolean, advanced shading/texture codecs, full renderer and animation responsibilities above still apply.

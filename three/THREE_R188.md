@@ -355,3 +355,7 @@ Native ObjectLoader and scene JSON exporter now handle r188 LOD autoUpdate/trans
 ### Static typed line and point morph authoring (source-only)
 
 TypedLine and TypedPoints retain authoritative BufferGeometryData, static morph dictionary/influences and local vertex queries. LineTopology selects strip/loop/segments with explicit baked native Node; TypedPoints converts indexed/draw-range positions and RGB channels to a native Points view, rejecting nonopaque alpha. StaticMorphState exposes checked reset/names/weights and named edits. Extra attributes/material groups unsupported rather than silently discarded; legacy nodes still do not carry live typed morph state, animation/render and full nontriangle JSON morph semantics remain later work. The direct-core-method ledger now maps base methods to actual native source, deliberate ownership/platform differences or later stages; it is not proof of full r188 implementation. No cloud compilation or tests.
+
+### Grouped open curve sweep and native extrudePath (source-only)
+
+Existing bounded open 3D curve sweep now exposes `try_from_curve_grouped` and `try_from_shapes_curve_grouped`: cap vs side material ranges are counted from the already-built straight cap before bending, not re-triangulated or classified by world z. ObjectLoader accepts known r188 built-in `extrudePath` records using CurveRecord3; path mode ignores depth/disables bevel per upstream. Closed-loop, custom/nested curves, custom UV generators and arbitrary sweep self-intersection remain unsupported/unverified. No cloud compile/test.

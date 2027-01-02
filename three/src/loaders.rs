@@ -1017,9 +1017,10 @@ fn parse_shape_geometry_record(j:&crate::json::Json,shapes:&BTreeMap<String,crat
         "ExtrudeGeometry"=>{
             record_fields(j,&["shapes","options"])?;
             let mut opt=crate::ExtrudeOptions{depth:1.0,curve_segments:12,bevel_enabled:true,bevel_size:0.1,bevel_thickness:0.2,bevel_segments:3,steps:1,bevel_offset:0.0};
+            let mut curve_path=None;
             if let Some(options)=j.get("options"){
                 for field in options.object()?.keys(){
-                    if !matches!(field.as_str(),"curveSegments"|"depth"|"steps"|"bevelEnabled"|"bevelThickness"|"bevelSize"|"bevelOffset"|"bevelSegments"){return Err(LoaderError::Unsupported{line:0});}
+                    if !matches!(field.as_str(),"curveSegments"|"depth"|"steps"|"bevelEnabled"|"bevelThickness"|"bevelSize"|"bevelOffset"|"bevelSegments"|"extrudePath"){return Err(LoaderError::Unsupported{line:0});}
                 }
                 let num=|name:&str,default:f32|->Result<f32,LoaderError>{Ok(options.get(name).map(record_f32).transpose()?.unwrap_or(default))};
                 let count=|name:&str,default:usize|->Result<usize,LoaderError>{Ok(options.get(name).map(|v|v.uint()).transpose()?.unwrap_or(default))};
@@ -1027,8 +1028,13 @@ fn parse_shape_geometry_record(j:&crate::json::Json,shapes:&BTreeMap<String,crat
                 opt.bevel_enabled=options.get("bevelEnabled").map(|v|v.boolean()).transpose()?.unwrap_or(opt.bevel_enabled);
                 opt.bevel_thickness=num("bevelThickness",opt.bevel_thickness)?;opt.bevel_size=num("bevelSize",opt.bevel_thickness-0.1)?;
                 opt.bevel_offset=num("bevelOffset",opt.bevel_offset)?;opt.bevel_segments=count("bevelSegments",opt.bevel_segments)?;
+                if let Some(path)=options.get("extrudePath"){curve_path=Some(crate::CurveRecord3::from_three_json_value(path).map_err(shape_record_error)?);}
             }
-            crate::ExtrudeGeometry::try_from_shapes_grouped(&selected,opt).map_err(record_attribute_error)
+            // r188 path extrusion ignores depth and disables bevel; native
+            // open-sweep support retains the cap and side material groups.
+            if let Some(path)=curve_path{
+                crate::ExtrudeGeometry::try_from_shapes_curve_grouped(&selected,&path,opt.steps,opt.curve_segments).map_err(record_attribute_error)
+            }else{crate::ExtrudeGeometry::try_from_shapes_grouped(&selected,opt).map_err(record_attribute_error)}
         }
         _=>Err(LoaderError::Unsupported{line:0}),
     }

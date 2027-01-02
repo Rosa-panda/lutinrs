@@ -858,6 +858,9 @@ impl ExtrudeGeometry{
     /// supported, matching the r188 path restriction. XY shape lies in the
     /// transported plane and the cap orientation follows path tangent.
     pub fn try_from_curve(shape:&Shape,path:&impl crate::Curve3,steps:usize,curve_segments:usize)->Result<Self,GeometryError>{
+        Self::try_sweep_with_cap(shape,path,steps,curve_segments).map(|(mesh,_)|mesh)
+    }
+    fn try_sweep_with_cap(shape:&Shape,path:&impl crate::Curve3,steps:usize,curve_segments:usize)->Result<(Self,usize),GeometryError>{
         if !(1..=4096).contains(&steps){return Err(GeometryError::InvalidParameter);}
         let points=path.get_spaced_points(steps).map_err(|_|GeometryError::InvalidParameter)?;
         if points.len()!=steps+1||points.iter().any(|v|!v.is_finite())||points[0].distance_to(points[steps])<=1e-7{return Err(GeometryError::InvalidParameter);}
@@ -878,12 +881,13 @@ impl ExtrudeGeometry{
             frames.push((normal,tangents[i].cross(normal).normalized()));
         }
         let mut out=Self::try_new(shape,ExtrudeOptions{depth:1.0,steps,curve_segments,bevel_enabled:false,..Default::default()})?.0;
+        let cap=extrusion_cap_indices(&out,1.0).map_err(|_|GeometryError::InvalidParameter)?;
         for p in &mut out.positions{
             let i=(p.z*steps as f32).round().clamp(0.0,steps as f32)as usize;let (u,v)=frames[i];*p=points[i]+u*p.x+v*p.y;
         }
         out.compute_vertex_normals()?;
         if !out.topology_report()?.is_closed(){return Err(GeometryError::InvalidParameter);}
-        Ok(Self(out))
+        Ok((Self(out),cap))
     }
 }
 
@@ -914,5 +918,29 @@ impl ExtrudeGeometry{
             if geometry.positions.is_empty(){geometry=g;}else{geometry.merge(&g)?;}
         }
         let mut out=geometry.to_typed()?;out.groups=groups;out.validate()?;Ok(out)
+    }
+}
+
+impl ExtrudeGeometry{
+    /// Two material slots, retaining cap/side partition after sweeping.
+    pub fn try_from_curve_grouped(shape:&Shape,path:&impl crate::Curve3,steps:usize,curve_segments:usize)->Result<crate::BufferGeometryData,crate::AttributeError>{
+        Self::try_from_shapes_curve_grouped(std::slice::from_ref(shape),path,steps,curve_segments)
+    }
+    pub fn try_from_shapes_curve_grouped(shapes:&[Shape],path:&impl crate::Curve3,steps:usize,curve_segments:usize)->Result<crate::BufferGeometryData,crate::AttributeError>{
+        if shapes.is_empty()||shapes.len()>256{return Err(crate::AttributeError::Limit);}
+        let mut geometry=BufferGeometry::new();let mut groups=Vec::with_capacity(shapes.len()*2);
+        for shape in shapes{
+            // Count the already-built straight cap once, before bending. A
+            // spatial z test would be invalid after the sweep.
+            let (mesh,cap)=Self::try_sweep_with_cap(shape,path,steps,curve_segments)?;
+            let g=mesh.0;
+            if cap==0||cap>=g.indices.len(){return Err(crate::AttributeError::InvalidLayout);}
+            if geometry.positions.len().checked_add(g.positions.len()).is_none_or(|n|n>1_000_000){return Err(crate::AttributeError::Limit);}
+            let start=geometry.indices.len();
+            groups.push(crate::GeometryGroup{start,count:cap,material_index:0});
+            groups.push(crate::GeometryGroup{start:start+cap,count:g.indices.len()-cap,material_index:1});
+            if geometry.positions.is_empty(){geometry=g;}else{geometry.merge(&g)?;}
+        }
+        let mut data=geometry.to_typed()?;data.groups=groups;data.validate()?;Ok(data)
     }
 }
