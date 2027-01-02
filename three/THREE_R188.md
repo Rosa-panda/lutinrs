@@ -225,3 +225,7 @@ Quantized TEXCOORD morph targets remain explicitly unsupported by the existing g
 ### Camera local/world ray parity
 
 Perspective rays now honor authored manual matrix eye position; orthographic rays originate at the camera plane z=0 as in r188 (not near clipping plane). Both clip spaces/reverse depth use actual projection and inverse. Added camera local or parent-world direction, perspective view bounds, and Raycaster nested scene-camera path resolution. Stereo eye offsets honor manual camera matrices. Manual-matrix look-at explicitly errors rather than silently modifying ignored TRS. Source-only.
+
+### Regular-solid linear detail
+
+Tetrahedron/Octahedron/Icosahedron/Dodecahedron gain `with_three_detail(radius,detail)` to use r188's detail+1 edge steps (linear grid subdivision) via the existing checked PolyhedronGeometry. Base points and triangle winding are welded from the authored regular hull, preserving shared edge positions and seam-adjusted UVs. Historic `new/try_new` recursive four-way subdivision remains for compatibility; exact original Three.js face order and parameter defaults are not asserted. No cloud tests.

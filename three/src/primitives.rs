@@ -748,6 +748,24 @@ macro_rules! regular_type {
             pub fn try_new(radius: f32, detail: usize) -> Result<Self, GeometryError> {
                 Ok(Self(regular_solid(&$points, radius, detail)?))
             }
+            /// r188 detail convention: subdivide each original triangle edge
+            /// into detail+1 steps, then project to the requested sphere.
+            /// The historical recursive-detail constructor remains available.
+            pub fn with_three_detail(radius:f32,detail:usize)->Result<Self,GeometryError>{
+                let base=regular_solid(&$points,1.0,0)?;
+                let mut vertices=Vec::new();let mut indices=Vec::with_capacity(base.indices.len());
+                let mut weld=std::collections::BTreeMap::<[u32;3],u32>::new();
+                for &index in &base.indices{
+                    let p=*base.positions.get(index as usize).ok_or(GeometryError::IndexOutOfRange)?;
+                    let key=p.to_array().map(|v|if v==0.0{0}else{v.to_bits()});
+                    let id=if let Some(&id)=weld.get(&key){id}else{
+                        let id=u32::try_from(vertices.len()).map_err(|_|GeometryError::TooManyVertices)?;
+                        vertices.push(p);weld.insert(key,id);id
+                    };
+                    indices.push(id);
+                }
+                Ok(Self(crate::PolyhedronGeometry::try_new(&vertices,&indices,radius,detail)?.into()))
+            }
         }
         impl Default for $name {
             fn default() -> Self {
