@@ -13,14 +13,14 @@ A written operation is not a platform-runtime validation result.
 | Image creation, RGBA clear/readback | Native fixed offscreen probe, Vulkan & Metal |
 | Vertex/fragment pipeline, triangle | Native fixed vertex/fragment shader and color render target; indexed/instanced drawing contract |
 | Shader graph | Actual bounded vertex/fragment SPIR-V/MSL: arithmetic, varyings, sampled color/depth, uniforms, mat4 transform |
-| Texture views, sampling, mip and resolve | Descriptor/binding/attachment metadata; generic native texture/view/sampler and resolve commands pending |
+| Texture views, sampling, mip and resolve | Descriptor/metadata for 1D/2D/3D/array/cube shapes, uncompressed + BC/ETC/EAC/ASTC formats, block-bound copies/views; generic native texture/view/sampler/resolve pending |
 | Uniform/storage binding & pipeline layouts | Contract and metadata validation; typed shader scalar/vector/mat4 uniforms actual source lowering; native dynamic descriptor updates pending |
 | Depth, blend, raster, viewport, scissor | Contract and validation; generic native depth/blend/raster configuration pending |
 | Command/compute | Record-state and draw/dispatch/copy validation, opaque command traits; generic native encoders and compute pipelines pending |
 | Resource lifetime | Native fixed probe owner order and queue completion; typed generation-scoped resource tables and retirement helper; generic persistent device adapter pending |
 | Offscreen targets | Actual fixed 8x8 probes; arbitrary target sizes/pipelines and render pass commands pending |
 | Window presentation | Surface configuration/lease/provider/frame contract; Win32, Android, CAMetalLayer native swapchain/presentation pending; Linux offscreen-first |
-| Advanced | Texture arrays/cubes/3D, storage textures, general matrix/control flow, compute shader lowering, asynchronous transfers and full PBR integration pending |
+| Advanced | Native texture arrays/cubes/3D, storage textures, general matrix/control flow, compute shader lowering, asynchronous transfers and full PBR integration pending |
 
 The independent native probes remain useful for proving the two low-level
 backends separately. The general traits must not be presented as a usable

@@ -1,0 +1,380 @@
+//! Portable image shape, format, view and copy contracts beyond the initial
+//! fixed RGBA/depth 2D descriptors. Native format support is a separate query.
+use crate::{BufferDescriptor, BufferUsage, GpuError};
+
+fn invalid(text: &'static str) -> GpuError { GpuError::InvalidDescriptor(text) }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Extent3d { width: u32, height: u32, depth: u32 }
+
+impl Extent3d {
+    pub fn new(width: u32, height: u32, depth: u32) -> Result<Self, GpuError> {
+        if width == 0 || height == 0 || depth == 0 { return Err(invalid("empty image extent")); }
+        Ok(Self { width, height, depth })
+    }
+    pub const fn width(self) -> u32 { self.width }
+    pub const fn height(self) -> u32 { self.height }
+    pub const fn depth(self) -> u32 { self.depth }
+    pub fn maximum_mips(self) -> u32 {
+        u32::BITS - self.width.max(self.height).max(self.depth).leading_zeros()
+    }
+    pub fn mip(self, level: u32) -> Result<Self, GpuError> {
+        if level >= self.maximum_mips() { return Err(invalid("mip outside image extent")); }
+        Self::new((self.width >> level).max(1), (self.height >> level).max(1), (self.depth >> level).max(1))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageShape {
+    D1 { width: u32, layers: u32 },
+    D2 { width: u32, height: u32, layers: u32 },
+    D3(Extent3d),
+    Cube { size: u32, cubes: u32 },
+}
+
+impl ImageShape {
+    pub fn extent(self) -> Result<Extent3d, GpuError> {
+        match self {
+            Self::D1 { width, .. } => Extent3d::new(width, 1, 1),
+            Self::D2 { width, height, .. } => Extent3d::new(width, height, 1),
+            Self::D3(extent) => Ok(extent),
+            Self::Cube { size, .. } => Extent3d::new(size, size, 1),
+        }
+    }
+
+    pub fn layers(self) -> Result<u32, GpuError> {
+        let layers = match self {
+            Self::D1 { layers, .. } | Self::D2 { layers, .. } => layers,
+            Self::D3(_) => 1,
+            Self::Cube { cubes, .. } => cubes.checked_mul(6).ok_or(GpuError::SizeOverflow)?,
+        };
+        if layers == 0 { return Err(invalid("zero image layers")); }
+        Ok(layers)
+    }
+}
+
+/// Format vocabulary; backend feature queries must validate actual availability.
+/// Compressed size accounts for whole blocks even on tiny mip levels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageFormat {
+    R8Unorm, Rg8Unorm, Rgba8Unorm, Rgba8Srgb, Bgra8Unorm, Bgra8Srgb,
+    R16Float, Rg16Float, Rgba16Float, R32Float, Rg32Float, Rgba32Float,
+    Rgb10a2Unorm, Rg11b10Float,
+    Depth16Unorm, Depth24Stencil8, Depth32Float, Depth32Stencil8, Stencil8,
+    Bc1Unorm, Bc1Srgb, Bc3Unorm, Bc3Srgb, Bc5Unorm, Bc7Unorm, Bc7Srgb,
+    Etc2Rgb8Unorm, Etc2Rgb8Srgb, Etc2Rgba8Unorm, Etc2Rgba8Srgb,
+    EacR11Unorm, EacRg11Unorm,
+    Astc4x4Unorm, Astc4x4Srgb, Astc6x6Unorm, Astc6x6Srgb, Astc8x8Unorm, Astc8x8Srgb,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockLayout { pub width: u32, pub height: u32, pub bytes: u32 }
+
+impl ImageFormat {
+    pub const fn block(self) -> BlockLayout {
+        use ImageFormat::*;
+        let (width, height, bytes) = match self {
+            R8Unorm | Stencil8 => (1, 1, 1),
+            Rg8Unorm | R16Float | Depth16Unorm => (1, 1, 2),
+            Rgba8Unorm | Rgba8Srgb | Bgra8Unorm | Bgra8Srgb | Rg16Float | R32Float
+            | Rgb10a2Unorm | Rg11b10Float | Depth24Stencil8 | Depth32Float => (1, 1, 4),
+            Rgba16Float | Rg32Float | Depth32Stencil8 => (1, 1, 8),
+            Rgba32Float => (1, 1, 16),
+            Bc1Unorm | Bc1Srgb | Etc2Rgb8Unorm | Etc2Rgb8Srgb | EacR11Unorm => (4, 4, 8),
+            Bc3Unorm | Bc3Srgb | Bc5Unorm | Bc7Unorm | Bc7Srgb | Etc2Rgba8Unorm
+            | Etc2Rgba8Srgb | EacRg11Unorm | Astc4x4Unorm | Astc4x4Srgb => (4, 4, 16),
+            Astc6x6Unorm | Astc6x6Srgb => (6, 6, 16),
+            Astc8x8Unorm | Astc8x8Srgb => (8, 8, 16),
+        };
+        BlockLayout { width, height, bytes }
+    }
+
+    pub const fn has_depth(self) -> bool {
+        matches!(self, Self::Depth16Unorm | Self::Depth24Stencil8 | Self::Depth32Float | Self::Depth32Stencil8)
+    }
+    pub const fn has_stencil(self) -> bool {
+        matches!(self, Self::Depth24Stencil8 | Self::Depth32Stencil8 | Self::Stencil8)
+    }
+    pub const fn compressed(self) -> bool { self.block().width > 1 }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ImageUsage(u8);
+
+impl ImageUsage {
+    pub const SAMPLED: Self = Self(1);
+    pub const STORAGE: Self = Self(2);
+    pub const COLOR_ATTACHMENT: Self = Self(4);
+    pub const DEPTH_STENCIL_ATTACHMENT: Self = Self(8);
+    pub const COPY_SOURCE: Self = Self(16);
+    pub const COPY_DESTINATION: Self = Self(32);
+    pub const fn contains(self, other: Self) -> bool { self.0 & other.0 == other.0 }
+    pub const fn is_empty(self) -> bool { self.0 == 0 }
+}
+impl std::ops::BitOr for ImageUsage {
+    type Output = Self;
+    fn bitor(self, rhs: Self) -> Self { Self(self.0 | rhs.0) }
+}
+impl std::ops::BitOrAssign for ImageUsage {
+    fn bitor_assign(&mut self, rhs: Self) { self.0 |= rhs.0; }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImageDescriptor {
+    shape: ImageShape, extent: Extent3d, layers: u32, format: ImageFormat,
+    mips: u32, samples: u32, usage: ImageUsage,
+}
+
+impl ImageDescriptor {
+    pub fn new(shape: ImageShape, format: ImageFormat, mips: u32, samples: u32, usage: ImageUsage) -> Result<Self, GpuError> {
+        let extent = shape.extent()?;
+        let layers = shape.layers()?;
+        if mips == 0 || mips > extent.maximum_mips() || !matches!(samples, 1 | 2 | 4 | 8) || usage.is_empty() {
+            return Err(invalid("invalid image mip/sample count or empty usage"));
+        }
+        let depth_stencil = format.has_depth() || format.has_stencil();
+        if (depth_stencil && usage.contains(ImageUsage::COLOR_ATTACHMENT))
+            || (!depth_stencil && usage.contains(ImageUsage::DEPTH_STENCIL_ATTACHMENT))
+            || (depth_stencil && usage.contains(ImageUsage::STORAGE)) {
+            return Err(invalid("image format and depth/color/storage usage mismatch"));
+        }
+        if format.compressed() && (matches!(shape, ImageShape::D1 { .. } | ImageShape::D3(_))
+            || usage.contains(ImageUsage::STORAGE) || usage.contains(ImageUsage::COLOR_ATTACHMENT)
+            || usage.contains(ImageUsage::DEPTH_STENCIL_ATTACHMENT) || samples != 1) {
+            return Err(invalid("compressed image shape or usage outside portable subset"));
+        }
+        if samples > 1 && (!matches!(shape, ImageShape::D2 { .. }) || mips != 1
+            || usage.contains(ImageUsage::COPY_SOURCE) || usage.contains(ImageUsage::COPY_DESTINATION)
+            || usage.contains(ImageUsage::STORAGE)
+            || !(usage.contains(ImageUsage::COLOR_ATTACHMENT) || usage.contains(ImageUsage::DEPTH_STENCIL_ATTACHMENT))) {
+            return Err(invalid("multisample image requires one-mip 2D attachment without copies/storage"));
+        }
+        let descriptor = Self { shape, extent, layers, format, mips, samples, usage };
+        descriptor.logical_bytes()?;
+        Ok(descriptor)
+    }
+
+    pub const fn shape(self) -> ImageShape { self.shape }
+    pub const fn extent(self) -> Extent3d { self.extent }
+    pub const fn layers(self) -> u32 { self.layers }
+    pub const fn format(self) -> ImageFormat { self.format }
+    pub const fn mips(self) -> u32 { self.mips }
+    pub const fn samples(self) -> u32 { self.samples }
+    pub const fn usage(self) -> ImageUsage { self.usage }
+
+    /// Logical packed block bytes (not native allocation size or alignment).
+    pub fn logical_bytes(self) -> Result<u64, GpuError> {
+        let block = self.format.block();
+        let mut total = 0u64;
+        for level in 0..self.mips {
+            let extent = self.extent.mip(level)?;
+            let count = u64::from(extent.width.div_ceil(block.width))
+                .checked_mul(u64::from(extent.height.div_ceil(block.height)))
+                .and_then(|n| n.checked_mul(u64::from(extent.depth)))
+                .and_then(|n| n.checked_mul(u64::from(self.layers)))
+                .and_then(|n| n.checked_mul(u64::from(self.samples)))
+                .and_then(|n| n.checked_mul(u64::from(block.bytes))).ok_or(GpuError::SizeOverflow)?;
+            total = total.checked_add(count).ok_or(GpuError::SizeOverflow)?;
+        }
+        Ok(total)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageAspect { Color, Depth, Stencil, DepthStencil }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewDimension { D1, D1Array, D2, D2Array, D3, Cube, CubeArray }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImageViewDescriptor {
+    pub dimension: ViewDimension,
+    pub aspect: ImageAspect,
+    pub base_mip: u32,
+    pub mip_count: u32,
+    pub base_layer: u32,
+    pub layer_count: u32,
+}
+
+impl ImageViewDescriptor {
+    pub fn validate(self, image: ImageDescriptor) -> Result<(), GpuError> {
+        let mip_end = self.base_mip.checked_add(self.mip_count).ok_or(GpuError::SizeOverflow)?;
+        let layer_end = self.base_layer.checked_add(self.layer_count).ok_or(GpuError::SizeOverflow)?;
+        if self.mip_count == 0 || mip_end > image.mips || self.layer_count == 0 || layer_end > image.layers {
+            return Err(invalid("image view range outside resource"));
+        }
+        let aspect = match self.aspect {
+            ImageAspect::Color => !image.format.has_depth() && !image.format.has_stencil(),
+            ImageAspect::Depth => image.format.has_depth(),
+            ImageAspect::Stencil => image.format.has_stencil(),
+            ImageAspect::DepthStencil => image.format.has_depth() && image.format.has_stencil(),
+        };
+        if !aspect { return Err(invalid("image view aspect mismatch")); }
+        let dimension = match (image.shape, self.dimension) {
+            (ImageShape::D1 { .. }, ViewDimension::D1) => self.layer_count == 1,
+            (ImageShape::D1 { .. }, ViewDimension::D1Array) => true,
+            (ImageShape::D2 { .. } | ImageShape::Cube { .. }, ViewDimension::D2) => self.layer_count == 1,
+            (ImageShape::D2 { .. } | ImageShape::Cube { .. }, ViewDimension::D2Array) => true,
+            (ImageShape::D3(_), ViewDimension::D3) => self.base_layer == 0 && self.layer_count == 1,
+            (ImageShape::Cube { .. }, ViewDimension::Cube) => self.base_layer.is_multiple_of(6) && self.layer_count == 6,
+            (ImageShape::Cube { .. }, ViewDimension::CubeArray) => self.base_layer.is_multiple_of(6) && self.layer_count.is_multiple_of(6),
+            _ => false,
+        };
+        if !dimension { return Err(invalid("image view dimension mismatch")); }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Origin3d { pub x: u32, pub y: u32, pub z: u32 }
+
+/// Copy a bounded block-aligned region of one mip across array layers or 3D
+/// slices. Compressed edges may be partial blocks only at the image boundary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImageRegion {
+    pub mip: u32,
+    pub base_layer: u32,
+    pub layer_count: u32,
+    pub origin: Origin3d,
+    pub extent: Extent3d,
+}
+
+impl ImageRegion {
+    pub fn full(image: ImageDescriptor, mip: u32, base_layer: u32, layer_count: u32) -> Result<Self, GpuError> {
+        let region = Self { mip, base_layer, layer_count, origin: Origin3d::default(), extent: image.extent.mip(mip)? };
+        region.validate(image)?;
+        Ok(region)
+    }
+
+    pub fn validate(self, image: ImageDescriptor) -> Result<(), GpuError> {
+        if self.mip >= image.mips || self.layer_count == 0
+            || self.base_layer.checked_add(self.layer_count).ok_or(GpuError::SizeOverflow)? > image.layers {
+            return Err(invalid("image copy mip/layer range"));
+        }
+        let full = image.extent.mip(self.mip)?;
+        let right = self.origin.x.checked_add(self.extent.width).ok_or(GpuError::SizeOverflow)?;
+        let bottom = self.origin.y.checked_add(self.extent.height).ok_or(GpuError::SizeOverflow)?;
+        let back = self.origin.z.checked_add(self.extent.depth).ok_or(GpuError::SizeOverflow)?;
+        if right > full.width || bottom > full.height || back > full.depth {
+            return Err(invalid("image copy region outside mip"));
+        }
+        let block = image.format.block();
+        if !self.origin.x.is_multiple_of(block.width) || !self.origin.y.is_multiple_of(block.height)
+            || (!self.extent.width.is_multiple_of(block.width) && right != full.width)
+            || (!self.extent.height.is_multiple_of(block.height) && bottom != full.height) {
+            return Err(invalid("compressed copy must align to blocks except mip edge"));
+        }
+        Ok(())
+    }
+}
+
+/// Linear host/buffer layout checked against the exact image copy region.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImageCopyLayout {
+    region: ImageRegion,
+    image: ImageDescriptor,
+    offset: u64,
+    row_pitch: u64,
+    slice_pitch: u64,
+    end: u64,
+    usage: ImageUsage,
+}
+
+impl ImageCopyLayout {
+    pub fn new(image: ImageDescriptor, region: ImageRegion, offset: u64, row_pitch: u64, slice_pitch: u64) -> Result<Self, GpuError> {
+        region.validate(image)?;
+        if image.samples != 1 || (image.format.has_depth() && image.format.has_stencil())
+            || !(image.usage.contains(ImageUsage::COPY_SOURCE) || image.usage.contains(ImageUsage::COPY_DESTINATION)) {
+            return Err(invalid("image cannot use portable linear copy layout"));
+        }
+        let block = image.format.block();
+        let row_count = u64::from(region.extent.height.div_ceil(block.height));
+        let tight_row = u64::from(region.extent.width.div_ceil(block.width))
+            .checked_mul(u64::from(block.bytes)).ok_or(GpuError::SizeOverflow)?;
+        let block_bytes = u64::from(block.bytes);
+        if row_pitch < tight_row || !row_pitch.is_multiple_of(block_bytes) || !offset.is_multiple_of(block_bytes) {
+            return Err(invalid("invalid linear copy row pitch or offset"));
+        }
+        let minimum_slice = row_pitch.checked_mul(row_count).ok_or(GpuError::SizeOverflow)?;
+        if slice_pitch < minimum_slice || !slice_pitch.is_multiple_of(row_pitch) {
+            return Err(invalid("invalid linear copy slice pitch"));
+        }
+        let slices = u64::from(region.extent.depth).checked_mul(u64::from(region.layer_count)).ok_or(GpuError::SizeOverflow)?;
+        let end = (slices - 1).checked_mul(slice_pitch)
+            .and_then(|n| (row_count - 1).checked_mul(row_pitch).and_then(|rows| n.checked_add(rows)))
+            .and_then(|n| n.checked_add(tight_row))
+            .and_then(|n| offset.checked_add(n)).ok_or(GpuError::SizeOverflow)?;
+        Ok(Self { region, image, offset, row_pitch, slice_pitch, end, usage: image.usage })
+    }
+
+    pub const fn region(self) -> ImageRegion { self.region }
+    pub const fn image(self) -> ImageDescriptor { self.image }
+    pub fn validate_image(self, actual: ImageDescriptor) -> Result<(), GpuError> {
+        if actual != self.image { return Err(invalid("image copy layout descriptor mismatch")); }
+        Ok(())
+    }
+    pub const fn offset(self) -> u64 { self.offset }
+    pub const fn row_pitch(self) -> u64 { self.row_pitch }
+    pub const fn slice_pitch(self) -> u64 { self.slice_pitch }
+    pub const fn end_offset(self) -> u64 { self.end }
+
+    pub fn validate_buffer(self, buffer: BufferDescriptor, required: BufferUsage) -> Result<(), GpuError> {
+        let image_usage = if required == BufferUsage::COPY_SOURCE { ImageUsage::COPY_DESTINATION }
+            else if required == BufferUsage::COPY_DESTINATION { ImageUsage::COPY_SOURCE }
+            else { return Err(invalid("expected one buffer copy direction")); };
+        if !buffer.usage().contains(required) || !self.usage.contains(image_usage) {
+            return Err(invalid("image/buffer copy direction mismatch"));
+        }
+        buffer.validate_range(self.offset, self.end - self.offset)
+    }
+}
+
+/// Additional image operations for backends with generic multidimensional,
+/// array, cube or block-compressed support. Actual native bindings remain pending.
+pub trait ImageEncoder: crate::api::CommandEncoder {
+    type Image;
+    fn copy_buffer_to_image(&mut self, buffer: &Self::Buffer, image: &Self::Image, layout: ImageCopyLayout) -> Result<(), GpuError>;
+    fn copy_image_to_buffer(&mut self, image: &Self::Image, buffer: &Self::Buffer, layout: ImageCopyLayout) -> Result<(), GpuError>;
+    fn copy_image(&mut self, source: &Self::Image, source_region: ImageRegion, destination: &Self::Image, destination_region: ImageRegion) -> Result<(), GpuError>;
+    fn generate_mips(&mut self, image: &Self::Image) -> Result<(), GpuError>;
+}
+
+pub trait ImageDevice: crate::api::Device {
+    type Image;
+    type ImageView;
+    type ImageEncoder: ImageEncoder<Image=Self::Image, Buffer=Self::Buffer, View=Self::View,
+        Pipeline=Self::Pipeline, ComputePipeline=Self::ComputePipeline, BindGroup=Self::BindGroup,
+        CommandBuffer=Self::CommandBuffer>;
+    fn create_image(&self, descriptor: ImageDescriptor) -> Result<Self::Image, GpuError>;
+    fn create_image_view(&self, image: &Self::Image, descriptor: ImageViewDescriptor) -> Result<Self::ImageView, GpuError>;
+    fn create_image_encoder(&self) -> Result<Self::ImageEncoder, GpuError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn odd_compressed_mips_and_cube_layers() {
+        let cube = ImageDescriptor::new(ImageShape::Cube { size: 7, cubes: 2 }, ImageFormat::Bc1Unorm,
+            3, 1, ImageUsage::SAMPLED | ImageUsage::COPY_SOURCE).unwrap();
+        assert_eq!(cube.layers(), 12);
+        assert_eq!(cube.logical_bytes().unwrap(), (32 + 8 + 8) * 12);
+        let region = ImageRegion::full(cube, 0, 0, 2).unwrap();
+        let layout = ImageCopyLayout::new(cube, region, 8, 24, 48).unwrap();
+        assert_eq!(layout.end_offset(), 8 + 48 + 24 + 16);
+        assert!(ImageViewDescriptor { dimension: ViewDimension::Cube, aspect: ImageAspect::Color,
+            base_mip: 0, mip_count: 3, base_layer: 6, layer_count: 6 }.validate(cube).is_ok());
+    }
+
+    #[test]
+    fn volume_and_invalid_depth_copy() {
+        let volume = ImageDescriptor::new(ImageShape::D3(Extent3d::new(4, 2, 3).unwrap()),
+            ImageFormat::Rgba8Unorm, 2, 1, ImageUsage::COPY_DESTINATION).unwrap();
+        assert_eq!(volume.logical_bytes().unwrap(), (4 * 2 * 3 + 2) * 4);
+        let depth = ImageDescriptor::new(ImageShape::D2 { width: 4, height: 4, layers: 1 },
+            ImageFormat::Depth24Stencil8, 1, 1, ImageUsage::COPY_SOURCE).unwrap();
+        let region = ImageRegion::full(depth, 0, 0, 1).unwrap();
+        assert!(ImageCopyLayout::new(depth, region, 0, 16, 64).is_err());
+    }
+}

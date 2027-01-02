@@ -142,3 +142,10 @@ binding type, ranges/alignment, sampled view/sampler compatibility, attachment
 format, extent, mip, sample count and resolve compatibility. Native resource
 ownership, descriptor updates, depth/resolve execution and format capabilities
 still require the general Vulkan/Metal device adapter.
+
+The broader `image` module provides validated 1D/2D/3D/array/cube shapes,
+common scalar/vector/color/depth/stencil and BC/ETC2/EAC/ASTC format vocabulary,
+logical block/mip sizes, scoped views, block-aligned subresource regions and
+linear row/slice transfer ranges. The `ImageDevice` / `ImageEncoder` extension
+contracts expose generic uploads/readback/copies/mip generation; native format
+feature discovery and execution remain pending.
