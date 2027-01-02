@@ -23,6 +23,7 @@
 - [OctreeHelper / RectAreaLightHelper addon 逐符号清单](docs/r188/debug-helpers.md)：静态 debug wire geometry 和 area light rectangle，不涉及实际渲染。
 - [普通数学类逐符号源码索引](docs/r188/math-classes.md)：21 类的直接符号、native 路径和未解决项；不代表数值兼容。
 - [普通空间与色温 addon](docs/r188/spatial-addons.md)：ColorUtils Kelvin、OBB、Capsule、MeshSurfaceSampler、ConvexHull、Octree 的直接符号。
+- [核心 Geometry 22文件构造与数据直接符号](docs/r188/geometries.md)：21构造类+导出barrel，精度/拓扑本地。
 - [Wide line 静态数据](docs/r188/wide-lines.md)：原模板、endpoint/color/distance instances，不含shader/画线宽度。
 - [Curve/Path 普通直接符号](docs/r188/curves.md)：2D/3D typed JSON，Frenet/原几何精度本地。
 - [SunLight 阴影级联静态规划](docs/r188/sun-shadow-layout.md)：2 cascade split/atlas inset/fade，未做实际阴影。
