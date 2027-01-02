@@ -144,11 +144,36 @@ impl Matrix4 {
     pub fn translation(p:Vector3)->Self{Self::from_trs(p,Quaternion::default(),Vector3::ONE)}
     pub fn scale(s:Vector3)->Self{Self::from_trs(Vector3::ZERO,Quaternion::default(),s)}
     pub fn rotation(q:Quaternion)->Self{Self::from_trs(Vector3::ZERO,q,Vector3::ONE)}
-    /// Right-handed camera view matrix; local camera forward is -Z.
-    pub fn look_at(eye:Vector3,target:Vector3,up:Vector3)->Result<Self,MathError>{
-        let z=(eye-target).normalized();let x=up.cross(z).normalized();let y=z.cross(x);
-        if z==Vector3::ZERO||x==Vector3::ZERO||!eye.is_finite(){return Err(MathError::InvalidParameter);}
-        Ok(Self::from_rows([[x.x,x.y,x.z,-x.dot(eye)],[y.x,y.y,y.z,-y.dot(eye)],[z.x,z.y,z.z,-z.dot(eye)],[0.0,0.0,0.0,1.0]]))
+    /// Three.js lookAt orientation: local -Z points at the target, without translation.
+    #[doc(alias = "lookAt")]
+    pub fn look_at(eye: Vector3, target: Vector3, up: Vector3) -> Result<Self, MathError> {
+        if !eye.is_finite() || !target.is_finite() || !up.is_finite() {
+            return Err(MathError::NonFinite);
+        }
+        let mut z = if eye == target { Vector3::Z } else { (eye - target).normalized() };
+        if z == Vector3::ZERO || up == Vector3::ZERO {
+            return Err(MathError::InvalidParameter);
+        }
+        let mut x = up.cross(z);
+        if x == Vector3::ZERO {
+            // r188 perturbs the back axis when looking along the up vector.
+            if up.z.abs() == 1.0 { z.x += 0.0001; } else { z.z += 0.0001; }
+            z = z.normalized();
+            x = up.cross(z);
+        }
+        x = x.normalized();
+        if x == Vector3::ZERO { return Err(MathError::InvalidParameter); }
+        Ok(Self::make_basis(x, z.cross(x), z))
+    }
+    /// Right-handed world-to-camera transform, including translation by the eye position.
+    pub fn look_at_view(eye: Vector3, target: Vector3, up: Vector3) -> Result<Self, MathError> {
+        let [x, y, z] = Self::look_at(eye, target, up)?.extract_basis();
+        Ok(Self::from_rows([
+            [x.x, x.y, x.z, -x.dot(eye)],
+            [y.x, y.y, y.z, -y.dot(eye)],
+            [z.x, z.y, z.z, -z.dot(eye)],
+            [0.0, 0.0, 0.0, 1.0],
+        ]))
     }
     #[allow(clippy::too_many_arguments)]
     pub fn perspective(left:f32,right:f32,top:f32,bottom:f32,near:f32,far:f32,clip:ClipSpace,reversed:bool)->Result<Self,MathError>{

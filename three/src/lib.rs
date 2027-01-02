@@ -163,6 +163,7 @@ pub use utils::{UtilsError,DataUtils,ShapeUtils,PixelChannels,ImageUtils,Texture
 pub use spatial::{TriangleBvh,SpatialHit,SpatialClosestPoint,Octree,OctreeOptions};
 pub use svg::{SVGLoader,SvgError,SvgDocument,SvgPath,SvgFillRule,SvgFilledShape,SvgLineJoin,SvgLineCap,SvgStrokeStyle,SvgStrokedGeometry};
 pub use studio::{
+    CameraRenderSettings, render_camera_with_settings,
     inspect_studio, render_camera, render_four_views, render_four_views_with_settings, render_studio,
     render_studio_with_settings, render_studio_with_display, render_camera_with_display, render_four_views_with_display, StudioDisplaySettings, StudioError, StudioImage, StudioReport, StudioSettings,
     StudioView,

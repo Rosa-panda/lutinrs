@@ -208,12 +208,17 @@ pub(crate) fn orient2_value(a:[f64;2],b:[f64;2],c:[f64;2])->f64{
     let sum=expansion.iter().sum::<f64>();if sum==0.0{expansion.last().copied().unwrap_or(0.0)}else{sum}
 }
 fn determinant_value(a:P,b:P,c:P,d:P,force_exact:bool)->R<f64>{
+    // An exactly constant coordinate gives a zero column, even in the
+    // expansion. No epsilon test: near-coplanar faces still need its sign.
+    if (0..3).any(|k|a[k]==b[k]&&a[k]==c[k]&&a[k]==d[k]){return Ok(0.0);}
     let x=sub(b,a);let y=sub(c,a);let z=sub(d,a);
     let terms=[x[0]*y[1]*z[2],x[1]*y[2]*z[0],x[2]*y[0]*z[1],
         -x[2]*y[1]*z[0],-x[1]*y[0]*z[2],-x[0]*y[2]*z[1]];
     let det=terms.iter().sum::<f64>();
     let bound=terms.iter().map(|v|v.abs()).sum::<f64>()*64.0*f64::EPSILON;
     if !force_exact&&det.abs()>bound{return Ok(det);}
+    // Repeated represented vertices also have exactly zero determinant.
+    if d==a||d==b||d==c{return Ok(0.0);}
     let x:[[f64;2];3]=std::array::from_fn(|i|two_diff(b[i],a[i]));
     let y:[[f64;2];3]=std::array::from_fn(|i|two_diff(c[i],a[i]));
     let z:[[f64;2];3]=std::array::from_fn(|i|two_diff(d[i],a[i]));
@@ -295,8 +300,11 @@ pub(crate) enum Relation{
 }
 pub(crate) fn relation(a:Triangle,b:Triangle,t:Tolerance)->R<Relation>{
     if !a.bounds.overlaps(b.bounds,t.epsilon){return Ok(Relation::Disjoint);}
-    let da=checked_distances(a,b,t)?;
-    let db=checked_distances(b,a,t)?;
+    // Two nondegenerate triangles confined to the same coordinate plane
+    // have six exactly zero distances. Still clip their finite polygons.
+    let axial=(0..3).any(|k|a.bounds.min[k]==a.bounds.max[k]&&
+        a.bounds.min[k]==b.bounds.min[k]&&a.bounds.min[k]==b.bounds.max[k]);
+    let (da,db)=if axial{([0.0;3],[0.0;3])}else{(checked_distances(a,b,t)?,checked_distances(b,a,t)?)};
     let separated=|d:P|d.into_iter().all(|x|x>0.0)||d.into_iter().all(|x|x<0.0);
     if da==[0.0;3]&&db==[0.0;3]{
         let mut polygon=b.p.to_vec();
@@ -345,15 +353,23 @@ pub(crate) fn on_segment(p:P,a:P,b:P,t:Tolerance)->bool{
 /// Embedded-input and final-output pair check. Coincident neighboring
 /// boundary edges/vertices are permitted only when the intersection remains
 /// on the actually shared indexed simplex. No hidden repair of self-contact.
-pub(crate) fn validate_pairs(tris:&[Triangle],index:&TriangleIndex,positions:&[P],t:Tolerance,work:&mut Work)->R<()>{
+pub(crate) fn validate_pairs(tris:&[Triangle],index:&TriangleIndex,positions:&[P],t:Tolerance,work:&mut Work,
+    unchanged:Option<&[Option<crate::mesh_boolean::MeshBooleanOperand>]>,
+)->R<()>{
     let mut candidates=Vec::new();
     for (i,&a) in tris.iter().enumerate(){
         index.query(tris,a.bounds,t.epsilon,work,&mut candidates)?;
         candidates.sort_unstable();
         for &j in &candidates{
             if j<=i{continue;}
-            let b=tris[j];work.take(1)?;
-            let shared=a.ids.into_iter().filter(|id|b.ids.contains(id)).collect::<Vec<_>>();
+            work.take(1)?;
+            // Keep the original broad phase and work charge even for a pair
+            // already checked in exactly this order on one input.
+            if unchanged.is_some_and(|src|src[i].is_some()&&src[i]==src[j]){continue;}
+            let b=tris[j];
+            let mut ids=[0;3];let mut count=0;
+            for id in a.ids{if b.ids.contains(&id){ids[count]=id;count+=1;}}
+            let shared=&ids[..count];
             // Distinct supporting planes sharing an exact indexed edge
             // intersect only along that edge; each convex triangle's
             // restriction to the line is exactly the indexed edge. This
@@ -368,7 +384,7 @@ pub(crate) fn validate_pairs(tris:&[Triangle],index:&TriangleIndex,positions:&[P
             };
             let span=len(sub(a.bounds.max,a.bounds.min)).max(len(sub(b.bounds.max,b.bounds.min)));
             if area>t.weld()*span{return Err(E::SelfIntersection);}
-            let valid=match shared.as_slice(){
+            let valid=match shared{
                 [p]=>points.iter().all(|&v|distance(v,positions[*p])<=t.weld()),
                 [a,b]=>points.iter().all(|&v|on_segment(v,positions[*a],positions[*b],t)),
                 _=>false,

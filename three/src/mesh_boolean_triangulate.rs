@@ -4,7 +4,7 @@
 //! splits accepted edge fans, then each finite constraint replaces precisely
 //! the strip of triangles it traverses with two bounded ear triangulations.
 use super::{Nodes,MAX_FACE_FRAGMENTS,E};
-use crate::mesh_boolean_predicates::{P,R,Triangle,Work,sub,orient2_value};
+use crate::mesh_boolean_predicates::{P,R,Triangle,Work,sub,cross,dot,orient2_value};
 use std::collections::{BTreeMap,BTreeSet};
 
 type Q=[f64;2];
@@ -188,7 +188,12 @@ impl Planar{
         if !self.has_edge(target){return Err(E::Precision);}
         self.protected.insert(target);Ok(())
     }
-    fn quality(&self,face:Face)->f64{
+    fn quality(&self,face:Face,nodes:&Nodes,normal:P)->f64{
+        // A sliver may still project positively after f32 rounding while
+        // its 3D orientation reverses. Prefer a valid unprotected diagonal
+        // over any such face, even if its projected quality looks worse.
+        let [p,q,r]=face.map(|id|sub(nodes.stored[id].to_array().map(f64::from),nodes.origin));
+        if dot(cross(sub(q,p),sub(r,p)),normal)<=0.0{return f64::NEG_INFINITY;}
         let [a,b,c]=face.map(|id|self.rounded[&id]);
         let span=dist2(a,b).max(dist2(b,c)).max(dist2(c,a));
         if span==0.0{return f64::NEG_INFINITY;}
@@ -198,7 +203,7 @@ impl Planar{
     /// intersection edge or source boundary. A nonprotected diagonal lies
     /// wholly in one region of this source face, so an admissible flip
     /// preserves the partition while removing avoidable skinny ears.
-    fn improve(&mut self,work:&mut Work)->R<()> {
+    fn improve(&mut self,nodes:&Nodes,normal:P,work:&mut Work)->R<()> {
         let max_passes=self.faces.len().saturating_mul(4).min(MAX_FACE_FRAGMENTS);
         for _ in 0..max_passes{
             let mut edges=BTreeMap::<Edge,Vec<(usize,usize,usize,usize)>>::new();
@@ -218,8 +223,8 @@ impl Planar{
                 // must remain positive in the original planar arrangement.
                 let first=[*c,*d,*b];let second=[*d,*c,*a];
                 if self.triangle(first).is_err()||self.triangle(second).is_err(){continue;}
-                let before=self.quality(self.faces[*i]).min(self.quality(self.faces[*j]));
-                let after=self.quality(first).min(self.quality(second));
+                let before=self.quality(self.faces[*i],nodes,normal).min(self.quality(self.faces[*j],nodes,normal));
+                let after=self.quality(first,nodes,normal).min(self.quality(second,nodes,normal));
                 if after.is_finite()&&after>before+1e-12&&after>0.0{
                     self.faces[*i]=first;self.faces[*j]=second;changed=true;break;
                 }
@@ -284,7 +289,7 @@ pub(super) fn triangulate(face:Triangle,which:usize,original:[usize;3],points:&B
     // shared original edge point is thereby present on both source faces.
     for &id in points{planar.insert(id,work)?;}
     for &(u,v) in segments{planar.constraint(u,v,work)?;}
-    planar.improve(work)?;
+    planar.improve(nodes,face.normal,work)?;
     // Every protected segment must still be represented by a mesh edge.
     // Build the final set once, also bounding the additional linear work.
     work.take(planar.faces.len().checked_mul(3).ok_or(E::Limit)?)?;

@@ -1,12 +1,14 @@
 //! Deterministic CPU orthographic preview of opaque triangle scenes.
 //! World-space transforms, depth testing and metallic-roughness direct lighting.
-//! An analytic studio environment supplies roughness-filtered reflected radiance.
-//! No environment image, raytraced reflections, or renderer parity is implied.
+//! Reflected radiance comes from GGX-prefiltered direction textures or
+//! the analytic studio rig. Reflections do not trace scene geometry.
 use crate::{
     BufferGeometry, Color, GeometryError, Light, LightKind, MeshStandardMaterial, Node, Object3D, Scene,
     Vector3,
 };
 use std::{error::Error, fmt};
+#[path="studio_environment.rs"]
+mod environment;
 #[path="studio_transmission.rs"]
 mod transmission;
 use transmission::{TransmissionBuffer,volume_sample};
@@ -1547,9 +1549,8 @@ fn ambient_visibility(bvh:Option<&ShadowContext<'_>>,point:Vector3,normal:Vector
     }
     Ok(1.0-ao.strength*blocked as f32/f32::from(ao.samples))
 }
-/// Approximate roughness lobe quadrature for environment textures. This is
-/// not prefiltered importance-sampled GGX/PMREM; it samples the authored map.
-fn environment_lobe(texture:&crate::Texture,rotation:crate::Quaternion,direction:Vector3,spread:f32)->Result<[f32;3],StudioError>{
+/// Retain the historic five-tap approximation only for LegacyStudio.
+fn legacy_environment_lobe(texture:&crate::Texture,rotation:crate::Quaternion,direction:Vector3,spread:f32)->Result<[f32;3],StudioError>{
     let direction=direction.normalized();let u=direction.cross(if direction.y.abs()<0.9{Vector3::Y}else{Vector3::X}).normalized();
     let v=direction.cross(u);let mut sum=[0.0;3];
     for (offset,weight) in [(Vector3::ZERO,0.4),(u*spread,0.15),(u*(-spread),0.15),(v*spread,0.15),(v*(-spread),0.15)]{
@@ -1728,14 +1729,14 @@ fn surface_lighting(
     scene_lights: &[WorldLight],
     bvh:Option<&ShadowContext<'_>>,
     ao:Option<crate::AmbientOcclusion>,
-    environment:Option<(&crate::Texture,crate::Quaternion)>,
+    environment:Option<(&crate::Texture,crate::Quaternion,f32)>,
     display:StudioDisplaySettings,
     prepared_environment:&PreparedEnvironment,
 ) -> Result<SurfaceLighting,StudioError> {
     let roughness=maps.roughness;let coat_normal=maps.coat_normal;let coat_nv=coat_normal.dot(view).clamp(0.0,1.0);let coat_grazing=(1.0-coat_nv).powi(5);let coat_reflection=coat_normal*(2.0*coat_nv)-view;
     let nv = normal.dot(view).clamp(0.0, 1.0);
     let grazing = (1.0 - nv).powi(5);
-    let material_environment=tri.env_map.as_deref().map(|texture|(texture,tri.env_map_rotation));
+    let material_environment=tri.env_map.as_deref().map(|texture|(texture,tri.env_map_rotation,tri.env_map_intensity));
     let environment=material_environment.or(environment);
     let material_environment_intensity=if material_environment.is_some(){tri.env_map_intensity}else{1.0};
     let coat_transmit = 1.0 - maps.clearcoat * (0.04 + 0.96 * coat_grazing);
@@ -1760,13 +1761,16 @@ fn surface_lighting(
             roughness: roughness,
         }
     };
-    if let Some((texture,rotation))=environment{
+    if let Some((texture,rotation,_))=environment{
         let diffuse=if let Some(value)=prepared_environment.diffuse(texture,rotation,normal)?{value}
-            else{environment_lobe(texture,rotation,normal,1.5)?};
+            else{legacy_environment_lobe(texture,rotation,normal,1.5)?};
         env.diffuse=diffuse.map(|v|v*material_environment_intensity);
-        let mut reflected=environment_lobe(texture,rotation,reflection,roughness*roughness*2.0)?;
-        if retro>0.0{reflected=blend(reflected,environment_lobe(texture,rotation,retro_dir,roughness*roughness*2.0)?);}
-        env.reflected=reflected.map(|v|v*material_environment_intensity);
+        if matches!(tri.model,StudioModel::Pbr){
+            let sample=|dir|prepared_environment.radiance(texture,rotation,dir,roughness);
+            let mut reflected=sample(reflection)?;
+            if retro>0.0{reflected=blend(reflected,sample(retro_dir)?);}
+            env.reflected=reflected.map(|v|v*material_environment_intensity);
+        }
     }
     let rough_diffuse=RoughDiffuse::new(maps.diffuse_roughness,nv);
     let mut out = SurfaceLighting::new(env, coat_transmit);
@@ -1779,9 +1783,12 @@ fn surface_lighting(
     out.sheen_color=maps.sheen_color;
     out.film_amount=if maps.film_thickness>0.0{maps.film_amount}else{0.0};out.film_ior=maps.film_ior;out.film_thickness=maps.film_thickness;out.film_cos=nv;
     if maps.sheen_color.iter().any(|&v|v>0.0){out.sheen_albedo=sheen_hemisphere(normal,view,maps.sheen_roughness);}
-    if let Some((texture,rotation))=environment{if maps.clearcoat>0.0{
-        let coat=environment_lobe(texture,rotation,coat_direction,maps.clearcoat_roughness*maps.clearcoat_roughness*2.0)?;
-        for (i,r) in coat.into_iter().enumerate(){out.coat_specular[i]+=coat_indirect*r*maps.clearcoat*material_environment_intensity;}
+    if let Some((texture,rotation,intensity))=environment{if maps.clearcoat>0.0{
+        let coat=prepared_environment.radiance(texture,rotation,coat_direction,maps.clearcoat_roughness)?;
+        // The coat is accumulated with direct light, outside the later
+        // diffuse/reflected scene scale. Scale just this indirect term here.
+        let scale=if historical{material_environment_intensity}else{intensity*maps.ao};
+        for (i,r) in coat.into_iter().enumerate(){out.coat_specular[i]+=coat_indirect*r*maps.clearcoat*scale;}
     }}
     let direct = |out: &mut SurfaceLighting, direction:Vector3, intensity:f32, color:Color| -> Result<(),StudioError> {
         let terms = if let Some(basis)=maps.anisotropy{anisotropic_terms(normal,view,direction,roughness,intensity,basis)}else{light_terms(normal, view, direction, roughness, intensity)};
@@ -2110,12 +2117,13 @@ fn render_studio_internal(
     let prepared=PreparedEnvironment::new(scene,&triangles,&extras,display)?;
     rasterize_with_settings(&triangles,&extras,&lights,view,width,height,pixels,settings,SceneStyle::from_scene(scene,display,limits,&prepared)?)
 }
-/// Per-render immutable environment diffuse cache; key identifies the live
-/// Texture object only during this render. No addresses are dereferenced,
-/// persisted or used as external identifiers. Shared material textures
-/// project once even across a four-view contact sheet.
+/// Per-render environment cache; key identifies the live Texture only
+/// during this render. Shared material/scene maps and contact sheet views
+/// reuse the same linear source and lazily initialized roughness levels.
 struct PreparedEnvironment{
     probes:std::collections::BTreeMap<usize,crate::SphericalHarmonics3>,
+    radiance_maps:std::collections::BTreeMap<usize,std::sync::OnceLock<Result<environment::Prefilter,StudioError>>>,
+    radiance_budget:std::sync::atomic::AtomicUsize,
     mips:std::collections::BTreeMap<usize,std::sync::OnceLock<Result<crate::textures::MinifiedTextureChain,StudioError>>>,
     mip_budget:std::sync::atomic::AtomicUsize,
     legacy:bool,
@@ -2124,8 +2132,11 @@ impl PreparedEnvironment{
     fn key(texture:&crate::Texture)->usize{std::ptr::from_ref(texture)as usize}
     fn new(scene:&Scene,triangles:&[Triangle],extras:&StudioExtras,display:StudioDisplaySettings)->Result<Self,StudioError>{
         let legacy=display.tone_mapping.mode==crate::ToneMapping::LegacyStudio;
-        let mut out=Self{probes:std::collections::BTreeMap::new(),mips:std::collections::BTreeMap::new(),mip_budget:std::sync::atomic::AtomicUsize::new(0),legacy};
+        let mut out=Self{probes:Default::default(),radiance_maps:Default::default(),radiance_budget:Default::default(),mips:Default::default(),mip_budget:Default::default(),legacy};
         if legacy{return Ok(out);}
+        if let Some(t)=scene.background_texture.as_deref().filter(|t|scene.background_blurriness>0.0&&t.mapping!=crate::TextureMapping::Uv){
+            out.radiance_maps.entry(Self::key(t)).or_default();
+        }
         for texture in triangles.iter().filter(|t|t.has_uv_maps&&!t.shadow_only).flat_map(|t|t.uv_textures()).chain(
             extras.sprites.iter().flat_map(|(s,_)|[s.material.maps.map.as_deref(),s.material.maps.alpha_map.as_deref()].into_iter().flatten())).chain(extras.linear_materials.iter().flat_map(|p|[p.map.as_deref(),p.alpha_map.as_deref()].into_iter().flatten())){
             if texture.min_filter.is_mipmapped()&&texture.generate_mipmaps{
@@ -2159,6 +2170,7 @@ impl PreparedEnvironment{
                 *c=*c*if i==0{1.0}else if i<4{2.0/3.0}else{0.25};
             }
             out.probes.insert(key,sh);
+            out.radiance_maps.entry(key).or_default();
         }
         Ok(out)
     }
@@ -2193,6 +2205,12 @@ impl PreparedEnvironment{
         }).as_ref().map_err(|&e|e)?;
         chain.sample(uv,lod,filter).map_err(sample_error)
     }
+    fn radiance(&self,texture:&crate::Texture,rotation:crate::Quaternion,direction:Vector3,roughness:f32)->Result<[f32;3],StudioError>{
+        if self.legacy{return legacy_environment_lobe(texture,rotation,direction,roughness*roughness*2.0);}
+        let entry=self.radiance_maps.get(&Self::key(texture)).ok_or(StudioError::InvalidScene)?;
+        let map=entry.get_or_init(||environment::Prefilter::new(texture,&self.radiance_budget)).as_ref().map_err(|e|*e)?;
+        map.sample(rotation.rotate(direction),roughness)
+    }
     fn diffuse(&self,texture:&crate::Texture,rotation:crate::Quaternion,normal:Vector3)->Result<Option<[f32;3]>,StudioError>{
         let Some(sh)=self.probes.get(&Self::key(texture))else{return Ok(None);};
         let c=sh.get_at(rotation.rotate(normal));
@@ -2201,7 +2219,7 @@ impl PreparedEnvironment{
     }
 }
 #[derive(Clone, Copy)]
-struct SceneStyle<'a> { background:[u8;3],background_linear:[f32;3], fog:Option<crate::FogMode>, environment_intensity:f32, ambient_occlusion:Option<crate::AmbientOcclusion>, environment:Option<(&'a crate::Texture,crate::Quaternion)>, background_texture:Option<(&'a crate::Texture,crate::Quaternion)>, background_intensity:f32, background_blurriness:f32, display:StudioDisplaySettings,work_limits:Option<StudioWorkLimits>,prepared_environment:&'a PreparedEnvironment }
+struct SceneStyle<'a> { background:[u8;3],background_linear:[f32;3], fog:Option<crate::FogMode>, environment_intensity:f32, ambient_occlusion:Option<crate::AmbientOcclusion>, environment:Option<(&'a crate::Texture,crate::Quaternion,f32)>, background_texture:Option<(&'a crate::Texture,crate::Quaternion)>, background_intensity:f32, background_blurriness:f32, display:StudioDisplaySettings,work_limits:Option<StudioWorkLimits>,prepared_environment:&'a PreparedEnvironment }
 impl<'a> SceneStyle<'a> {
     fn from_scene(scene:&'a Scene,display:StudioDisplaySettings,work_limits:Option<StudioWorkLimits>,prepared_environment:&'a PreparedEnvironment)->Result<Self,StudioError>{
         if let Some(limits)=work_limits{limits.validate()?;}
@@ -2209,7 +2227,7 @@ impl<'a> SceneStyle<'a> {
         let environment=if let Some(texture)=scene.environment.as_deref(){
             if !scene.environment_rotation.is_finite(){return Err(StudioError::InvalidScene);}
             texture.sample_direction(Vector3::Y,crate::TextureFilter::Linear).map_err(|_|StudioError::UnsupportedFeature("environment texture mapping/format"))?;
-            Some((texture,crate::Quaternion::from_euler(scene.environment_rotation).conjugated()))
+            Some((texture,crate::Quaternion::from_euler(scene.environment_rotation).conjugated(),scene.environment_intensity))
         }else{None};
         if !scene.background_rotation.is_finite()||!(0.0..=1.0).contains(&scene.background_blurriness){return Err(StudioError::InvalidScene);}
         let background_texture=scene.background_texture.as_deref().map(|t|(t,crate::Quaternion::from_euler(scene.background_rotation).conjugated()));
@@ -2236,7 +2254,7 @@ fn background_pixels(style:SceneStyle<'_>,width:u32,height:u32,pixels:usize,capt
             let d=direction(u*2.0-1.0,v*2.0-1.0)?;
             if style.background_blurriness==0.0{
                 let c=texture.sample_direction(rotation.rotate(d),crate::TextureFilter::Linear).map_err(|_|StudioError::UnsupportedFeature("background direction texture"))?;[c[0],c[1],c[2]]
-            }else{environment_lobe(texture,rotation,d,style.background_blurriness*style.background_blurriness*2.0)?}
+            }else{style.prepared_environment.radiance(texture,rotation,d,style.background_blurriness)?}
         };
         let c=c.map(|v|v*style.background_intensity);
         if let Some(raw)=&mut raw{raw.push(c);}
@@ -2278,7 +2296,15 @@ fn rasterize_with_settings(
     let h = height.checked_mul(2).ok_or(StudioError::InvalidSize)?;
     let big = checked_pixels(w, h)?;
     let source = rasterize(triangles, extras, lights, view, w, h, big, settings, style,2.0)?;
-    let mut rgb = vec![0u8; pixels * 3];
+    Ok(resolve_2x(source))
+}
+
+// Resolve after transparency and transmission, averaging display-linear light, not sRGB bytes.
+fn resolve_2x(source: StudioRenderResult) -> StudioRenderResult {
+    let w = source.image.width;
+    let width = w / 2;
+    let height = source.image.height / 2;
+    let mut rgb = vec![0u8; width as usize * height as usize * 3];
     for y in 0..height as usize {
         for x in 0..width as usize {
             let top = (2 * y * w as usize + 2 * x) * 3;
@@ -2294,7 +2320,7 @@ fn rasterize_with_settings(
             }
         }
     }
-    Ok(StudioRenderResult{image:StudioImage { width, height, rgb },views:source.views})
+    StudioRenderResult { image: StudioImage { width, height, rgb }, views: source.views }
 }
 fn rasterize(
     triangles: &[Triangle],
@@ -2808,13 +2834,41 @@ pub fn render_camera(scene:&Scene,camera:&crate::CameraNode,width:u32,height:u32
 }
 /// Explicit projection camera with optional scene-linear display transform.
 pub fn render_camera_with_display(scene:&Scene,camera:&crate::CameraNode,width:u32,height:u32,display:StudioDisplaySettings)->Result<StudioImage,StudioError>{
-    render_camera_internal(scene,camera,width,height,display,None).map(|r|r.image)
+    let settings = CameraRenderSettings { display, ..Default::default() };
+    render_camera_with_settings(scene, camera, width, height, settings).map(|r| r.image)
 }
 pub fn render_camera_with_work_limits(scene:&Scene,camera:&crate::CameraNode,width:u32,height:u32,display:StudioDisplaySettings,limits:StudioWorkLimits)->Result<StudioRenderResult,StudioError>{
-    render_camera_internal(scene,camera,width,height,display,Some(limits))
+    let settings = CameraRenderSettings { display, work_limits: Some(limits), antialias: false };
+    render_camera_with_settings(scene, camera, width, height, settings)
 }
-fn render_camera_internal(scene:&Scene,camera:&crate::CameraNode,width:u32,height:u32,display:StudioDisplaySettings,limits:Option<StudioWorkLimits>)->Result<StudioRenderResult,StudioError>{
-    let pixels=checked_pixels(width,height)?;
+
+/// Display and sampling options for a perspective or orthographic camera.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CameraRenderSettings {
+    pub display: StudioDisplaySettings,
+    /// Render four samples per output pixel (2×2 SSAA). Off by default.
+    pub antialias: bool,
+    /// Applied to the actual raster, including supersampling. None selects automatic limits.
+    pub work_limits: Option<StudioWorkLimits>,
+}
+
+/// Render an explicit camera, returning the requested image size and actual work report.
+/// With antialiasing the internal raster is twice as wide and high, so the existing
+/// 4096 per-axis and 4,194,304 total pixel limits allow up to 1024×1024 square output.
+pub fn render_camera_with_settings(
+    scene: &Scene,
+    camera: &crate::CameraNode,
+    width: u32,
+    height: u32,
+    settings: CameraRenderSettings,
+) -> Result<StudioRenderResult, StudioError> {
+    let scale = if settings.antialias { 2 } else { 1 };
+    let width = width.checked_mul(scale).ok_or(StudioError::InvalidSize)?;
+    let height = height.checked_mul(scale).ok_or(StudioError::InvalidSize)?;
+    let pixels = checked_pixels(width, height)?;
+    let pixel_scale = scale as f32;
+    let display = settings.display;
+    let limits = settings.work_limits;
     let view=camera.camera().view_matrix().map_err(|_|StudioError::InvalidScene)?;
     let projection=camera.camera().projection_matrix;
     let world=camera.camera().world_matrix();
@@ -2892,8 +2946,12 @@ fn render_camera_internal(scene:&Scene,camera:&crate::CameraNode,width:u32,heigh
             let aa=a+(b-a)*lo;let bb=a+(b-a)*hi;if aa.w<=1e-8||bb.w<=1e-8{continue;}
             let screen=|p:crate::Vector4|{let z=p.z/p.w;Vector3::new((p.x/p.w*0.5+0.5)*width as f32,(0.5-p.y/p.w*0.5)*height as f32,if reverse{z}else{-z})};
             let pa=screen(aa);let pb=screen(bb);let depth=if primitive.screen_point&&primitive.attenuation&&perspective{let v=view.transform_point(primitive.a).map_err(|_|StudioError::InvalidScene)?;(-v.z).max(1e-5)}else{1.0};
-            let size=if primitive.screen_point&&primitive.attenuation&&perspective{(primitive.width*height as f32*0.5/depth).clamp(0.5,256.0)}else{primitive.width};
-            let radius=(size*0.5).max(0.5);
+            let size = if primitive.screen_point && primitive.attenuation && perspective {
+                (primitive.width * height as f32 * 0.5 / depth).clamp(0.5 * pixel_scale, 256.0 * pixel_scale)
+            } else {
+                primitive.width * pixel_scale
+            };
+            let radius = (size * 0.5).max(0.5 * pixel_scale);
             let minx=(pa.x.min(pb.x)-radius).floor().clamp(0.0,width as f32)as u32;let maxx=(pa.x.max(pb.x)+radius).ceil().clamp(0.0,width as f32)as u32;
             let miny=(pa.y.min(pb.y)-radius).floor().clamp(0.0,height as f32)as u32;let maxy=(pa.y.max(pb.y)+radius).ceil().clamp(0.0,height as f32)as u32;
             raster_charge(&mut samples,u64::from(maxx-minx)*u64::from(maxy-miny),limits.max_raster_samples,StudioBudgetKind::RasterSamples)?;
@@ -3024,5 +3082,8 @@ fn render_camera_internal(scene:&Scene,camera:&crate::CameraNode,width:u32,heigh
         for f in run{for(d,c)in dst.iter_mut().zip(f.color){*d=*d*(1.0-f.alpha)+c*f.alpha;}}
         image.rgb[i..i+3].copy_from_slice(&dst.map(encode));
     }
-    Ok(StudioRenderResult{image,views:vec![work_report(shadow,pixels,requested,limits,samples,visibility_samples,transmission_buffer.as_ref().map_or(0,TransmissionBuffer::taps))]})
+    let report = work_report(shadow, pixels, requested, limits, samples, visibility_samples,
+        transmission_buffer.as_ref().map_or(0, TransmissionBuffer::taps));
+    let result = StudioRenderResult { image, views: vec![report] };
+    Ok(if settings.antialias { resolve_2x(result) } else { result })
 }

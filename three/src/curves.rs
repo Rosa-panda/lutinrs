@@ -37,7 +37,7 @@ pub trait Curve{
     }
     fn arc_lengths(&self,divisions:usize)->Result<Vec<f32>,CurveError>{
         let points=self.get_points(divisions)?;let mut lengths=Vec::with_capacity(points.len());lengths.push(0.0);
-        let mut total=0.0;for pair in points.windows(2){total+=pair[0].distance(pair[1]);if !total.is_finite(){return Err(CurveError::InvalidParameter);}lengths.push(total);}Ok(lengths)
+        let mut total=0.0;for pair in points.windows(2){total+=f64::from(pair[0].distance(pair[1]));if !(total as f32).is_finite(){return Err(CurveError::InvalidParameter);}lengths.push(total as f32);}Ok(lengths)
     }
     /// Prepare a reusable arc-length table for this borrowed curve. Rebuild
     /// explicitly after interior-mutating custom curves; owned stock curves
@@ -106,6 +106,13 @@ impl<P:CurvePoint> Curve for LinearCurve<P>{
     type Point=P;
     fn get_point(&self,t:f32)->Result<P,CurveError>{parameter(t)?;if !self.v0.finite()||!self.v1.finite(){return Err(CurveError::InvalidParameter);}Ok(self.v0.interpolate(self.v1,t))}
     fn get_length(&self)->Result<f32,CurveError>{let d=self.v0.distance(self.v1);if d.is_finite(){Ok(d)}else{Err(CurveError::InvalidParameter)}}
+    fn get_point_at(&self,u:f32)->Result<P,CurveError>{self.get_point(u)}
+    fn get_tangent(&self,t:f32)->Result<P,CurveError>{
+        parameter(t)?;
+        if !self.v0.finite()||!self.v1.finite(){return Err(CurveError::InvalidParameter);}
+        Ok(self.v0.direction(self.v1))
+    }
+    fn get_tangent_at(&self,u:f32)->Result<P,CurveError>{self.get_tangent(u)}
 }
 pub type LineCurve=LinearCurve<Vector2>;
 pub type LineCurve3=LinearCurve<Vector3>;
@@ -116,6 +123,13 @@ impl<P:CurvePoint> QuadraticCurve<P>{pub const fn new(v0:P,v1:P,v2:P)->Self{Self
 impl<P:CurvePoint> Curve for QuadraticCurve<P>{
     type Point=P;
     fn get_point(&self,t:f32)->Result<P,CurveError>{parameter(t)?;if ![self.v0,self.v1,self.v2].into_iter().all(|p|p.finite()){return Err(CurveError::InvalidParameter);}Ok(self.v0.interpolate(self.v1,t).interpolate(self.v1.interpolate(self.v2,t),t))}
+    fn get_tangent(&self,t:f32)->Result<P,CurveError>{
+        parameter(t)?;
+        if ![self.v0,self.v1,self.v2].into_iter().all(CurvePoint::finite){return Err(CurveError::InvalidParameter);}
+        // The secant of a quadratic is parallel to the derivative at its midpoint.
+        let m=((t-0.0001).max(0.0)+(t+0.0001).min(1.0))*0.5;
+        Ok(self.v0.interpolate(self.v1,m).direction(self.v1.interpolate(self.v2,m)))
+    }
 }
 pub type QuadraticBezierCurve=QuadraticCurve<Vector2>;
 pub type QuadraticBezierCurve3=QuadraticCurve<Vector3>;
@@ -127,6 +141,19 @@ impl<P:CurvePoint> Curve for CubicCurve<P>{
     fn get_point(&self,t:f32)->Result<P,CurveError>{
         parameter(t)?;if ![self.v0,self.v1,self.v2,self.v3].into_iter().all(CurvePoint::finite){return Err(CurveError::InvalidParameter);}
         let a=self.v0.interpolate(self.v1,t);let b=self.v1.interpolate(self.v2,t);let c=self.v2.interpolate(self.v3,t);Ok(a.interpolate(b,t).interpolate(b.interpolate(c,t),t))
+    }
+    fn get_tangent(&self,t:f32)->Result<P,CurveError>{
+        parameter(t)?;
+        if ![self.v0,self.v1,self.v2,self.v3].into_iter().all(CurvePoint::finite){return Err(CurveError::InvalidParameter);}
+        // Integrate the quadratic derivative over r188's clamped secant interval.
+        // Simpson's rule is exact here and avoids subtracting nearby f32 positions.
+        let a=(t-0.0001).max(0.0);
+        let b=(t+0.0001).min(1.0);
+        let mean=|p:P,q:P,r:P|{
+            let at=|s|p.interpolate(q,s).interpolate(q.interpolate(r,s),s);
+            at((a+b)*0.5).interpolate(at(a).interpolate(at(b),0.5),1.0/3.0)
+        };
+        Ok(mean(self.v0,self.v1,self.v2).direction(mean(self.v1,self.v2,self.v3)))
     }
 }
 pub type CubicBezierCurve=CubicCurve<Vector2>;
@@ -175,7 +202,52 @@ impl Curve for SplineCurve{
         Ok(Vector2::new(component(a.x,b.x,c.x,d.x),component(a.y,b.y,c.y,d.y)))
     }
 }
-impl Curve for CatmullRomCurve3{type Point=Vector3;fn get_point(&self,t:f32)->Result<Vector3,CurveError>{Ok(CatmullRomCurve3::get_point(self,t)?)}}
+impl Curve for CatmullRomCurve3 {
+    type Point=Vector3;
+    fn get_point(&self,t:f32)->Result<Vector3,CurveError>{Ok(CatmullRomCurve3::get_point(self,t)?)}
+    fn get_tangent(&self,t:f32)->Result<Vector3,CurveError>{
+        let t=f64::from(parameter(t)?);
+        // Keep the two polynomial evaluations in double precision until after
+        // subtraction, including when the secant straddles a control point.
+        let a=catmull_sample(self,(t-0.0001).max(0.0))?;
+        let b=catmull_sample(self,(t+0.0001).min(1.0))?;
+        Ok(vector(unit(std::array::from_fn(|k|b[k]-a[k]))))
+    }
+}
+
+fn catmull_sample(curve:&CatmullRomCurve3,t:f64)->Result<[f64;3],CurveError>{
+    use crate::CatmullRomType::{CatmullRom,Chordal};
+    let points=curve.points();
+    let n=points.len();
+    let p=t*if curve.closed{n}else{n-1} as f64;
+    let i=(p as usize).min(if curve.closed{n}else{n-2});
+    let w=p-i as f64;
+    let at=|i:usize|points[i%n].to_array().map(f64::from);
+    let (b,c)=(at(i),at(i+1));
+    let a=if curve.closed||i>0{at(i+n-1)}else{std::array::from_fn(|k|2.0*b[k]-c[k])};
+    let d=if curve.closed||i+2<n{at(i+2)}else{std::array::from_fn(|k|2.0*c[k]-b[k])};
+    let dt=|x:[f64;3],y:[f64;3]|{
+        let v=std::array::from_fn(|k|x[k]-y[k]);
+        let len=dot(v,v).sqrt();
+        if curve.curve_type==Chordal{len}else{len.sqrt()}
+    };
+    let (mut t0,mut t1,mut t2)=(dt(a,b),dt(b,c),dt(c,d));
+    if t1<1e-4{t1=1.0;}
+    if t0<1e-4{t0=t1;}
+    if t2<1e-4{t2=t1;}
+    if curve.curve_type==CatmullRom&&(!curve.tension.is_finite()||curve.tension<0.0){return Err(CurveError::InvalidParameter);}
+    Ok(std::array::from_fn(|k|{
+        let (a,b,c,d)=(a[k],b[k],c[k],d[k]);
+        let (u,v)=if curve.curve_type==CatmullRom{
+            let tension=f64::from(curve.tension);
+            (tension*(c-a),tension*(d-b))
+        }else{
+            (((b-a)/t0-(c-a)/(t0+t1)+(c-b)/t1)*t1,
+             ((c-b)/t1-(d-b)/(t1+t2)+(d-c)/t2)*t1)
+        };
+        b+u*w+(-3.0*b+3.0*c-2.0*u-v)*(w*w)+(2.0*b-2.0*c+u+v)*(w*w*w)
+    }))
+}
 
 /// Owned heterogeneous connected curves, measured by approximate arc length.
 pub struct CurvePath<P:CurvePoint>{pub curves:Vec<Box<dyn Curve<Point=P>+Send+Sync>>,pub auto_close:bool}
@@ -269,9 +341,9 @@ pub trait Curve3Ext:Curve3{
     /// curves distribute end-to-start normal twist across the sampled path.
     fn compute_frenet_frames(&self,segments:usize,closed:bool)->Result<FrenetFrames,CurveError>{
         let min=if closed{3}else{1};if !(min..=4096).contains(&segments){return Err(CurveError::InvalidParameter);}
-        let points=self.get_spaced_points(segments)?;
-        if points.len()!=segments+1{return Err(CurveError::InvalidParameter);}
-        frenet_frames_from_points(&points,closed)
+        let tangents=(0..=segments).map(|i|self.get_tangent_at(i as f32/segments as f32))
+            .collect::<Result<Vec<_>,_>>()?;
+        transport_frames(tangents,closed)
     }
 }
 impl<T:Curve3+?Sized> Curve3Ext for T{}
@@ -283,23 +355,55 @@ pub(crate) fn frenet_frames_from_points(points:&[Vector3],closed:bool)->Result<F
         let mut tangents=Vec::with_capacity(segments+1);
         for i in 0..=segments{let (a,b)=if closed&&i==0||closed&&i==segments{(points[segments-1],points[1])}else{(points[i.saturating_sub(1)],points[(i+1).min(segments)])};let t=(b-a).normalized();if t==Vector3::ZERO{return Err(CurveError::InvalidParameter);}tangents.push(t);}
         if closed&&points[0].distance_to(points[segments])>1e-5{return Err(CurveError::InvalidParameter);}
-        let mut normals=Vec::with_capacity(segments+1);let mut binormals=Vec::with_capacity(segments+1);
-        let t=tangents[0];let axis=if t.x.abs()<=t.y.abs()&&t.x.abs()<=t.z.abs(){Vector3::X}else if t.y.abs()<=t.z.abs(){Vector3::Y}else{Vector3::Z};
-        let mut n=(axis-t*t.dot(axis)).normalized();normals.push(n);binormals.push(t.cross(n).normalized());
-        for i in 1..=segments{
-            let a=tangents[i-1];let b=tangents[i];if a.dot(b)<=-0.999999{return Err(CurveError::InvalidParameter);}
-            let q=crate::Quaternion::from_unit_vectors(a,b).map_err(|_|CurveError::InvalidParameter)?;
-            n=q.rotate(n);n=(n-b*b.dot(n)).normalized();if n==Vector3::ZERO{return Err(CurveError::InvalidParameter);}
-            normals.push(n);binormals.push(b.cross(n).normalized());
+        transport_frames(tangents,closed)
+}
+
+// Use the same precision as JS for small cross products and accumulated rotations.
+pub(crate) fn vector(v:[f64;3])->Vector3{Vector3::new(v[0] as f32,v[1] as f32,v[2] as f32)}
+fn dot(a:[f64;3],b:[f64;3])->f64{a[0]*b[0]+a[1]*b[1]+a[2]*b[2]}
+pub(crate) fn cross(a:[f64;3],b:[f64;3])->[f64;3]{
+    [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]
+}
+pub(crate) fn unit(v:[f64;3])->[f64;3]{
+    let len=dot(v,v).sqrt();
+    if len==0.0{v}else{v.map(|x|x/len)}
+}
+fn rotate(v:[f64;3],axis:[f64;3],angle:f64)->[f64;3]{
+    let (s,c)=angle.sin_cos();
+    let perp=cross(axis,v);
+    let along=dot(axis,v)*(1.0-c);
+    std::array::from_fn(|k|v[k]*c+perp[k]*s+axis[k]*along)
+}
+fn transport_frames(tangents:Vec<Vector3>,closed:bool)->Result<FrenetFrames,CurveError>{
+    if tangents.iter().any(|t|!t.is_finite()||*t==Vector3::ZERO){return Err(CurveError::InvalidParameter);}
+    let segments=tangents.len()-1;
+    let tangent=|i:usize|unit(tangents[i].to_array().map(f64::from));
+    let first=tangent(0);
+    let [x,y,z]=first.map(f64::abs);
+    // r188 tests X, Y, Z with <=, so ties select the last axis.
+    let axis=if z<=x&&z<=y{[0.,0.,1.]}else if y<=x{[0.,1.,0.]}else{[1.,0.,0.]};
+    let mut normals=Vec::with_capacity(segments+1);
+    let mut n=cross(first,unit(cross(first,axis)));
+    normals.push(n);
+    let mut prev=first;
+    for i in 1..=segments{
+        let next=tangent(i);
+        let axis=cross(prev,next);
+        if dot(axis,axis).sqrt()>f64::EPSILON{
+            n=rotate(n,unit(axis),dot(prev,next).clamp(-1.0,1.0).acos());
         }
-        if closed{
-            let first=normals[0];let last=normals[segments];let t=tangents[0];
-            let twist=t.dot(last.cross(first)).atan2(last.dot(first));
-            for i in 1..=segments{let q=crate::Quaternion::from_axis_angle(tangents[i],twist*i as f32/segments as f32).map_err(|_|CurveError::InvalidParameter)?;
-                normals[i]=q.rotate(normals[i]).normalized();binormals[i]=tangents[i].cross(normals[i]).normalized();}
-            normals[segments]=normals[0];binormals[segments]=binormals[0];tangents[segments]=tangents[0];
+        normals.push(n);
+        prev=next;
+    }
+    if closed{
+        let mut step=dot(normals[0],n).clamp(-1.0,1.0).acos()/segments as f64;
+        if dot(first,cross(normals[0],n))>0.0{step= -step;}
+        for (i,n) in normals.iter_mut().enumerate().skip(1){
+            *n=rotate(*n,tangent(i),step*i as f64);
         }
-        Ok(FrenetFrames{tangents,normals,binormals})
+    }
+    let binormals=normals.iter().enumerate().map(|(i,&n)|vector(cross(tangent(i),n))).collect();
+    Ok(FrenetFrames{tangents,normals:normals.into_iter().map(vector).collect(),binormals})
 }
 impl ShapePath{
     pub fn to_shapes_with_options(&self,solids_ccw:bool,no_holes:bool)->Result<Vec<Shape>,CurveError>{

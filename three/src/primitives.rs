@@ -1,4 +1,4 @@
-use crate::{BufferGeometry, GeometryError, Vector2, Vector3};
+use crate::{AttributeError, BufferGeometry, BufferGeometryData, GeometryError, Vector2, Vector3};
 use std::{
     f32::consts::{PI, TAU},
     ops::{Deref, DerefMut},
@@ -63,57 +63,13 @@ geometry_type!(ConeGeometry);
 geometry_type!(TorusGeometry);
 
 impl BoxGeometry {
-    /// Six flat faces. This initial version uses one quad per face (no subdivisions).
+    /// Six flat faces with one quad per face. See `with_segments` for subdivisions.
     /// Panics for invalid dimensions; use `try_new` for externally supplied values.
     pub fn new(width: f32, height: f32, depth: f32) -> Self {
         Self::try_new(width, height, depth).expect("positive box dimensions")
     }
     pub fn try_new(width: f32, height: f32, depth: f32) -> Result<Self, GeometryError> {
-        positive(&[width, height, depth])?;
-        let (x, y, z) = (width * 0.5, height * 0.5, depth * 0.5);
-        let mut g = BufferGeometry::new();
-        let faces = [
-            (
-                Vector3::X * x,
-                Vector3::Z * (-z),
-                Vector3::Y * y,
-                Vector3::X,
-            ),
-            (
-                Vector3::X * (-x),
-                Vector3::Z * z,
-                Vector3::Y * y,
-                Vector3::X * (-1.0),
-            ),
-            (
-                Vector3::Y * y,
-                Vector3::X * x,
-                Vector3::Z * (-z),
-                Vector3::Y,
-            ),
-            (
-                Vector3::Y * (-y),
-                Vector3::X * x,
-                Vector3::Z * z,
-                Vector3::Y * (-1.0),
-            ),
-            (Vector3::Z * z, Vector3::X * x, Vector3::Y * y, Vector3::Z),
-            (
-                Vector3::Z * (-z),
-                Vector3::X * (-x),
-                Vector3::Y * y,
-                Vector3::Z * (-1.0),
-            ),
-        ];
-        for (p, u, v, n) in faces {
-            let a = vertex(&mut g, p - u - v, n, Vector2::new(0.0, 0.0));
-            let b = vertex(&mut g, p + u - v, n, Vector2::new(1.0, 0.0));
-            let c = vertex(&mut g, p + u + v, n, Vector2::new(1.0, 1.0));
-            let d = vertex(&mut g, p - u + v, n, Vector2::new(0.0, 1.0));
-            quad(&mut g, a, b, c, d);
-        }
-        g.validate()?;
-        Ok(Self(g))
+        Self::with_segments(width, height, depth, 1, 1, 1)
     }
 }
 impl Default for BoxGeometry {
@@ -123,7 +79,7 @@ impl Default for BoxGeometry {
 }
 
 impl SphereGeometry {
-    /// Full sphere in the Three.js axis convention; partial arcs are not implemented.
+    /// Full sphere in the Three.js axis convention. See `with_angles` for slices.
     /// Panics for invalid arguments. See `try_new` for fallible construction.
     pub fn new(radius: f32, width_segments: usize, height_segments: usize) -> Self {
         Self::try_new(radius, width_segments, height_segments).expect("valid sphere parameters")
@@ -133,57 +89,7 @@ impl SphereGeometry {
         width_segments: usize,
         height_segments: usize,
     ) -> Result<Self, GeometryError> {
-        positive(&[radius])?;
-        grid(width_segments, height_segments, 3, 2)?;
-        let mut g = BufferGeometry::new();
-        let stride = width_segments + 1;
-        for j in 0..=height_segments {
-            let v = j as f32 / height_segments as f32;
-            let (sin_theta, cos_theta) = if j == 0 {
-                (0.0, 1.0)
-            } else if j == height_segments {
-                (0.0, -1.0)
-            } else if j * 2 == height_segments {
-                // The analytic equator is exactly zero in Y. A floating
-                // approximation of PI/2 otherwise creates a false near-plane
-                // band after translating the sphere.
-                (1.0, 0.0)
-            } else {
-                (PI * v).sin_cos()
-            };
-            for i in 0..=width_segments {
-                let u = i as f32 / width_segments as f32;
-                let (s, c) = if i == 0 || i == width_segments {
-                    (0.0, 1.0)
-                } else if i * 4 == width_segments {
-                    (1.0, 0.0)
-                } else if i * 2 == width_segments {
-                    (0.0, -1.0)
-                } else if i * 4 == width_segments * 3 {
-                    (-1.0, 0.0)
-                } else {
-                    (TAU * u).sin_cos()
-                };
-                let n = Vector3::new(-c * sin_theta, cos_theta, s * sin_theta);
-                vertex(&mut g, n * radius, n, Vector2::new(u, 1.0 - v));
-            }
-        }
-        for j in 0..height_segments {
-            for i in 0..width_segments {
-                let a = (j * stride + i) as u32;
-                let b = a + stride as u32;
-                let c = b + 1;
-                let d = a + 1;
-                if j > 0 {
-                    g.indices.extend([a, b, d]);
-                }
-                if j + 1 < height_segments {
-                    g.indices.extend([b, c, d]);
-                }
-            }
-        }
-        g.validate()?;
-        Ok(Self(g))
+        Self::with_angles(radius, width_segments, height_segments, 0.0, TAU, 0.0, PI)
     }
 }
 impl Default for SphereGeometry {
@@ -198,20 +104,7 @@ impl PlaneGeometry {
         Self::try_new(width, height).expect("positive plane dimensions")
     }
     pub fn try_new(width: f32, height: f32) -> Result<Self, GeometryError> {
-        positive(&[width, height])?;
-        let (x, y) = (width * 0.5, height * 0.5);
-        let mut g = BufferGeometry::new();
-        for (p, u, v) in [
-            (Vector3::new(-x, -y, 0.0), 0.0, 0.0),
-            (Vector3::new(x, -y, 0.0), 1.0, 0.0),
-            (Vector3::new(x, y, 0.0), 1.0, 1.0),
-            (Vector3::new(-x, y, 0.0), 0.0, 1.0),
-        ] {
-            vertex(&mut g, p, Vector3::Z, Vector2::new(u, v));
-        }
-        quad(&mut g, 0, 1, 2, 3);
-        g.validate()?;
-        Ok(Self(g))
+        Self::with_segments(width, height, 1, 1)
     }
 }
 impl Default for PlaneGeometry {
@@ -226,25 +119,7 @@ impl CircleGeometry {
         Self::try_new(radius, segments).expect("valid circle parameters")
     }
     pub fn try_new(radius: f32, segments: usize) -> Result<Self, GeometryError> {
-        positive(&[radius])?;
-        grid(segments, 1, 3, 1)?;
-        let mut g = BufferGeometry::new();
-        vertex(&mut g, Vector3::ZERO, Vector3::Z, Vector2::new(0.5, 0.5));
-        for i in 0..segments {
-            let (s, c) = (TAU * i as f32 / segments as f32).sin_cos();
-            vertex(
-                &mut g,
-                Vector3::new(c * radius, s * radius, 0.0),
-                Vector3::Z,
-                Vector2::new(0.5 + 0.5 * c, 0.5 + 0.5 * s),
-            );
-        }
-        for i in 0..segments {
-            g.indices
-                .extend([0, 1 + i as u32, 1 + ((i + 1) % segments) as u32]);
-        }
-        g.validate()?;
-        Ok(Self(g))
+        Self::with_angles(radius, segments, 0.0, TAU)
     }
 }
 impl Default for CircleGeometry {
@@ -255,7 +130,7 @@ impl Default for CircleGeometry {
 
 impl CylinderGeometry {
     /// Capped or open full cylinder/frustum, with Y as its height axis.
-    /// Unlike Three.js, this initial version does not accept angular slices.
+    /// See `with_angles` for angular slices.
     pub fn new(
         radius_top: f32,
         radius_bottom: f32,
@@ -282,103 +157,9 @@ impl CylinderGeometry {
         height_segments: usize,
         open_ended: bool,
     ) -> Result<Self, GeometryError> {
-        positive(&[height])?;
-        grid(radial_segments, height_segments, 3, 1)?;
-        if !radius_top.is_finite()
-            || !radius_bottom.is_finite()
-            || radius_top < 0.0
-            || radius_bottom < 0.0
-            || (radius_top == 0.0 && radius_bottom == 0.0)
-        {
-            return Err(GeometryError::InvalidParameter);
-        }
-        let mut g = BufferGeometry::new();
-        let stride = radial_segments + 1;
-        let caps = usize::from(radius_top > 0.0) + usize::from(radius_bottom > 0.0);
-        if !open_ended
-            && stride * (height_segments + 1) + caps * (radial_segments + 1) > MAX_VERTICES
-        {
-            return Err(GeometryError::TooManyVertices);
-        }
-        let slope = (radius_bottom - radius_top) / height;
-        if !slope.is_finite() {
-            return Err(GeometryError::NonFinite);
-        }
-        for j in 0..=height_segments {
-            let v = j as f32 / height_segments as f32;
-            let r = if j == height_segments {
-                radius_bottom
-            } else {
-                radius_top + (radius_bottom - radius_top) * v
-            };
-            let y = height * 0.5 - height * v;
-            for i in 0..=radial_segments {
-                let u = i as f32 / radial_segments as f32;
-                let (s, c) = if i == radial_segments {
-                    (0.0, 1.0)
-                } else {
-                    (TAU * u).sin_cos()
-                };
-                vertex(
-                    &mut g,
-                    Vector3::new(r * s, y, r * c),
-                    Vector3::new(s, slope, c).normalized(),
-                    Vector2::new(u, 1.0 - v),
-                );
-            }
-        }
-        for j in 0..height_segments {
-            for i in 0..radial_segments {
-                let a = (j * stride + i) as u32;
-                let b = a + stride as u32;
-                let c = b + 1;
-                let d = a + 1;
-                if j != 0 || radius_top != 0.0 {
-                    g.indices.extend([a, b, d]);
-                }
-                if j + 1 != height_segments || radius_bottom != 0.0 {
-                    g.indices.extend([b, c, d]);
-                }
-            }
-        }
-        if !open_ended {
-            for (r, y, sign) in [
-                (radius_top, height * 0.5, 1.0),
-                (radius_bottom, -height * 0.5, -1.0),
-            ] {
-                if r == 0.0 {
-                    continue;
-                }
-                let normal = Vector3::Y * sign;
-                let center = vertex(
-                    &mut g,
-                    Vector3::new(0.0, y, 0.0),
-                    normal,
-                    Vector2::new(0.5, 0.5),
-                );
-                for i in 0..radial_segments {
-                    // Match the exact side-ring angle arithmetic so cap and side positions meet.
-                    let (s, c) = (TAU * (i as f32 / radial_segments as f32)).sin_cos();
-                    vertex(
-                        &mut g,
-                        Vector3::new(r * s, y, r * c),
-                        normal,
-                        Vector2::new(0.5 + 0.5 * s, 0.5 + 0.5 * c),
-                    );
-                }
-                for i in 0..radial_segments {
-                    let a = center + 1 + i as u32;
-                    let b = center + 1 + ((i + 1) % radial_segments) as u32;
-                    g.indices.extend(if sign > 0.0 {
-                        [center, a, b]
-                    } else {
-                        [center, b, a]
-                    });
-                }
-            }
-        }
-        g.validate()?;
-        Ok(Self(g))
+        Self::with_angles(
+            radius_top, radius_bottom, height, radial_segments, height_segments, open_ended, 0.0, TAU,
+        )
     }
 }
 impl Default for CylinderGeometry {
@@ -438,45 +219,10 @@ impl TorusGeometry {
         radial_segments: usize,
         tubular_segments: usize,
     ) -> Result<Self, GeometryError> {
-        positive(&[radius, tube])?;
-        grid(tubular_segments, radial_segments, 3, 3)?;
         if tube >= radius {
             return Err(GeometryError::InvalidParameter);
         }
-        let mut g = BufferGeometry::new();
-        let stride = radial_segments + 1;
-        for i in 0..=tubular_segments {
-            let u = i as f32 / tubular_segments as f32;
-            let (su, cu) = if i == tubular_segments {
-                (0.0, 1.0)
-            } else {
-                (TAU * u).sin_cos()
-            };
-            for j in 0..=radial_segments {
-                let v = j as f32 / radial_segments as f32;
-                let (sv, cv) = if j == radial_segments {
-                    (0.0, 1.0)
-                } else {
-                    (TAU * v).sin_cos()
-                };
-                let normal = Vector3::new(cu * cv, su * cv, sv);
-                let p = Vector3::new(
-                    cu * (radius + tube * cv),
-                    su * (radius + tube * cv),
-                    tube * sv,
-                );
-                vertex(&mut g, p, normal, Vector2::new(u, v));
-            }
-        }
-        for i in 0..tubular_segments {
-            for j in 0..radial_segments {
-                let a = (i * stride + j) as u32;
-                let b = a + stride as u32;
-                quad(&mut g, a, b, b + 1, a + 1);
-            }
-        }
-        g.validate()?;
-        Ok(Self(g))
+        Self::with_angles(radius, tube, radial_segments, tubular_segments, TAU, 0.0, TAU)
     }
 }
 impl Default for TorusGeometry {
@@ -503,43 +249,7 @@ impl RingGeometry {
         theta_segments: usize,
         phi_segments: usize,
     ) -> Result<Self, GeometryError> {
-        positive(&[inner_radius, outer_radius])?;
-        grid(theta_segments, phi_segments, 3, 1)?;
-        if inner_radius >= outer_radius {
-            return Err(GeometryError::InvalidParameter);
-        }
-        let mut g = BufferGeometry::new();
-        let stride = theta_segments + 1;
-        for j in 0..=phi_segments {
-            let r = inner_radius + (outer_radius - inner_radius) * (j as f32 / phi_segments as f32);
-            for i in 0..=theta_segments {
-                let u = i as f32 / theta_segments as f32;
-                let (s, c) = if i == theta_segments {
-                    (0.0, 1.0)
-                } else {
-                    (TAU * u).sin_cos()
-                };
-                let p = Vector3::new(r * c, r * s, 0.0);
-                vertex(
-                    &mut g,
-                    p,
-                    Vector3::Z,
-                    Vector2::new(
-                        0.5 + 0.5 * p.x / outer_radius,
-                        0.5 + 0.5 * p.y / outer_radius,
-                    ),
-                );
-            }
-        }
-        for j in 0..phi_segments {
-            for i in 0..theta_segments {
-                let a = (j * stride + i) as u32;
-                let b = a + stride as u32;
-                quad(&mut g, a, b, b + 1, a + 1);
-            }
-        }
-        g.validate()?;
-        Ok(Self(g))
+        Self::with_angles(inner_radius, outer_radius, theta_segments, phi_segments, 0.0, TAU)
     }
 }
 impl Default for RingGeometry {
@@ -562,72 +272,7 @@ impl CapsuleGeometry {
         cap_segments: usize,
         radial_segments: usize,
     ) -> Result<Self, GeometryError> {
-        positive(&[radius])?;
-        if !length.is_finite() || length < 0.0 || cap_segments == 0 {
-            return Err(GeometryError::InvalidParameter);
-        }
-        let rows = cap_segments
-            .checked_mul(2)
-            .and_then(|n| n.checked_add(1))
-            .ok_or(GeometryError::TooManyVertices)?;
-        grid(radial_segments, rows, 3, 3)?;
-        if length == 0.0 {
-            return Ok(Self(
-                SphereGeometry::try_new(radius, radial_segments, rows - 1)?.0,
-            ));
-        }
-        let mut g = BufferGeometry::new();
-        let stride = radial_segments + 1;
-        for j in 0..=rows {
-            let top = j <= cap_segments;
-            let k = if top { j } else { j - cap_segments - 1 };
-            let t = k as f32 / cap_segments as f32;
-            let (st, ct) = if top {
-                if k == 0 {
-                    (0.0, 1.0)
-                } else if k == cap_segments {
-                    (1.0, 0.0)
-                } else {
-                    (PI * 0.5 * t).sin_cos()
-                }
-            } else if k == 0 {
-                (1.0, 0.0)
-            } else if k == cap_segments {
-                (0.0, -1.0)
-            } else {
-                (PI * 0.5 * (1.0 + t)).sin_cos()
-            };
-            let center = if top { length * 0.5 } else { -length * 0.5 };
-            for i in 0..=radial_segments {
-                let u = i as f32 / radial_segments as f32;
-                let (s, c) = if i == radial_segments {
-                    (0.0, 1.0)
-                } else {
-                    (TAU * u).sin_cos()
-                };
-                let n = Vector3::new(-c * st, ct, s * st);
-                vertex(
-                    &mut g,
-                    n * radius + Vector3::Y * center,
-                    n,
-                    Vector2::new(u, 1.0 - j as f32 / rows as f32),
-                );
-            }
-        }
-        for j in 0..rows {
-            for i in 0..radial_segments {
-                let a = (j * stride + i) as u32;
-                let b = a + stride as u32;
-                if j > 0 {
-                    g.indices.extend([a, b, a + 1]);
-                }
-                if j + 1 < rows {
-                    g.indices.extend([b, b + 1, a + 1]);
-                }
-            }
-        }
-        g.validate()?;
-        Ok(Self(g))
+        Self::with_height_segments(radius, length, cap_segments, radial_segments, 1)
     }
 }
 impl Default for CapsuleGeometry {
@@ -636,146 +281,25 @@ impl Default for CapsuleGeometry {
     }
 }
 
-// Convex hull of a tiny fixed regular-solid vertex set. Group coplanar triples
-// by their vertex mask, then cyclically order each convex face.
-fn regular_solid(
-    points: &[Vector3],
-    radius: f32,
-    detail: usize,
-) -> Result<BufferGeometry, GeometryError> {
-    use std::collections::BTreeMap;
-    positive(&[radius])?;
-    if detail > 5 {
-        return Err(GeometryError::TooManyVertices);
-    }
-    let mut faces = BTreeMap::<u32, Vector3>::new();
-    for a in 0..points.len() {
-        for b in a + 1..points.len() {
-            for c in b + 1..points.len() {
-                let mut n = (points[b] - points[a])
-                    .cross(points[c] - points[a])
-                    .normalized();
-                if n == Vector3::ZERO {
-                    continue;
-                }
-                if n.dot(points[a]) < 0.0 {
-                    n = n * -1.0;
-                }
-                let d = n.dot(points[a]);
-                if d < 0.01 {
-                    continue;
-                }
-                let mut mask = 0u32;
-                let mut outside = false;
-                for (i, &p) in points.iter().enumerate() {
-                    let delta = n.dot(p) - d;
-                    if delta > 0.0001 {
-                        outside = true;
-                        break;
-                    }
-                    if delta.abs() < 0.0001 {
-                        mask |= 1 << i;
-                    }
-                }
-                if !outside {
-                    faces.entry(mask).or_insert(n);
-                }
-            }
-        }
-    }
-    fn emit(
-        g: &mut BufferGeometry,
-        a: Vector3,
-        b: Vector3,
-        c: Vector3,
-        detail: usize,
-        radius: f32,
-        smooth: bool,
-    ) {
-        if detail > 0 {
-            let ab = (a + b).normalized();
-            let bc = (b + c).normalized();
-            let ca = (c + a).normalized();
-            for [a, b, c] in [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]] {
-                emit(g, a, b, c, detail - 1, radius, smooth);
-            }
-            return;
-        }
-        let n = (b - a).cross(c - a).normalized();
-        let idx = [a, b, c].map(|p| {
-            let uv = Vector2::new(
-                0.5 + p.z.atan2(p.x) / TAU,
-                0.5 + p.y.clamp(-1.0, 1.0).asin() / PI,
-            );
-            vertex(g, p * radius, if smooth { p } else { n }, uv)
-        });
-        g.indices.extend(idx);
-    }
-    let mut g = BufferGeometry::new();
-    for (mask, n) in faces {
-        let mut face: Vec<Vector3> = points
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| mask & (1 << i) != 0)
-            .map(|(_, p)| p.normalized())
-            .collect();
-        let center =
-            face.iter().copied().fold(Vector3::ZERO, |a, b| a + b) * (1.0 / face.len() as f32);
-        let u = (face[0] - center).normalized();
-        let v = n.cross(u);
-        face.sort_by(|a, b| {
-            let a = *a - center;
-            let b = *b - center;
-            a.dot(v)
-                .atan2(a.dot(u))
-                .total_cmp(&b.dot(v).atan2(b.dot(u)))
-        });
-        for i in 1..face.len() - 1 {
-            emit(
-                &mut g,
-                face[0],
-                face[i],
-                face[i + 1],
-                detail,
-                radius,
-                detail > 0,
-            );
-        }
-    }
-    g.validate()?;
-    Ok(g)
-}
+// Base vertex and face order is part of the r188 corner/UV layout.
 macro_rules! regular_type {
-    ($name:ident,$points:expr) => {
+    ($name:ident, $points:expr, $indices:expr) => {
         geometry_type!($name);
         impl $name {
-            /// Regular convex solid projected onto the requested radius.
-            /// Detail recursively splits triangles in four (0–5), unlike Three.js's
-            /// linear subdivision count. Detail 0 is flat shaded; higher levels smooth.
-            /// Spherical UVs may cross a seam on a face.
+            /// Each base triangle yields (detail + 1)^2 triangles. Detail 0 is
+            /// flat shaded; higher details use smooth radial normals.
             pub fn new(radius: f32, detail: usize) -> Self {
                 Self::try_new(radius, detail).expect("valid polyhedron")
             }
             pub fn try_new(radius: f32, detail: usize) -> Result<Self, GeometryError> {
-                Ok(Self(regular_solid(&$points, radius, detail)?))
+                Ok(Self(crate::PolyhedronGeometry::try_new(&$points, &$indices, radius, detail)?.into()))
             }
-            /// r188 detail convention: subdivide each original triangle edge
-            /// into detail+1 steps, then project to the requested sphere.
-            /// The historical recursive-detail constructor remains available.
-            pub fn with_three_detail(radius:f32,detail:usize)->Result<Self,GeometryError>{
-                let base=regular_solid(&$points,1.0,0)?;
-                let mut vertices=Vec::new();let mut indices=Vec::with_capacity(base.indices.len());
-                let mut weld=std::collections::BTreeMap::<[u32;3],u32>::new();
-                for &index in &base.indices{
-                    let p=*base.positions.get(index as usize).ok_or(GeometryError::IndexOutOfRange)?;
-                    let key=p.to_array().map(|v|if v==0.0{0}else{v.to_bits()});
-                    let id=if let Some(&id)=weld.get(&key){id}else{
-                        let id=u32::try_from(vertices.len()).map_err(|_|GeometryError::TooManyVertices)?;
-                        vertices.push(p);weld.insert(key,id);id
-                    };
-                    indices.push(id);
-                }
-                Ok(Self(crate::PolyhedronGeometry::try_new(&vertices,&indices,radius,detail)?.into()))
+            pub fn with_three_detail(radius: f32, detail: usize) -> Result<Self, GeometryError> {
+                Self::try_new(radius, detail)
+            }
+            /// Emit independent corners with no index, as in PolyhedronGeometry.
+            pub fn to_typed(&self) -> Result<BufferGeometryData, AttributeError> {
+                self.0.to_typed()?.to_non_indexed()
             }
         }
         impl Default for $name {
@@ -793,59 +317,50 @@ fn tetra_points() -> Vec<Vector3> {
         Vector3::new(1.0, -1.0, -1.0),
     ]
 }
-fn octa_points() -> Vec<Vector3> {
-    vec![
-        Vector3::X,
-        Vector3::Y,
-        Vector3::Z,
-        Vector3::X * (-1.0),
-        Vector3::Y * (-1.0),
-        Vector3::Z * (-1.0),
-    ]
+fn octa_points() -> [Vector3; 6] {
+    [Vector3::X, Vector3::X * -1.0, Vector3::Y, Vector3::Y * -1.0, Vector3::Z, Vector3::Z * -1.0]
 }
-fn icosa_points() -> Vec<Vector3> {
-    let phi = (1.0 + 5.0f32.sqrt()) * 0.5;
-    let mut out = Vec::new();
-    for sx in [-1.0, 1.0] {
-        for sy in [-1.0, 1.0] {
-            out.extend([
-                Vector3::new(0.0, sx, sy * phi),
-                Vector3::new(sx, sy * phi, 0.0),
-                Vector3::new(sy * phi, 0.0, sx),
-            ]);
-        }
-    }
-    out
+fn icosa_points() -> [Vector3; 12] {
+    let t = (1.0 + 5.0f32.sqrt()) * 0.5;
+    [
+        [-1.0,t,0.0], [1.0,t,0.0], [-1.0,-t,0.0], [1.0,-t,0.0],
+        [0.0,-1.0,t], [0.0,1.0,t], [0.0,-1.0,-t], [0.0,1.0,-t],
+        [t,0.0,-1.0], [t,0.0,1.0], [-t,0.0,-1.0], [-t,0.0,1.0],
+    ].map(|[x,y,z]| Vector3::new(x,y,z))
 }
-fn dodeca_points() -> Vec<Vector3> {
-    let phi = (1.0 + 5.0f32.sqrt()) * 0.5;
-    let mut out = Vec::new();
-    for x in [-1.0, 1.0] {
-        for y in [-1.0, 1.0] {
-            for z in [-1.0, 1.0] {
-                out.push(Vector3::new(x, y, z));
-            }
-        }
-    }
-    for sx in [-1.0, 1.0] {
-        for sy in [-1.0, 1.0] {
-            out.extend([
-                Vector3::new(0.0, sx / phi, sy * phi),
-                Vector3::new(sx / phi, sy * phi, 0.0),
-                Vector3::new(sy * phi, 0.0, sx / phi),
-            ]);
-        }
-    }
-    out
+fn dodeca_points() -> [Vector3; 20] {
+    let t = (1.0 + 5.0f32.sqrt()) * 0.5;
+    let r = 1.0 / t;
+    [
+        [-1.0,-1.0,-1.0], [-1.0,-1.0,1.0], [-1.0,1.0,-1.0], [-1.0,1.0,1.0],
+        [1.0,-1.0,-1.0], [1.0,-1.0,1.0], [1.0,1.0,-1.0], [1.0,1.0,1.0],
+        [0.0,-r,-t], [0.0,-r,t], [0.0,r,-t], [0.0,r,t],
+        [-r,-t,0.0], [-r,t,0.0], [r,-t,0.0], [r,t,0.0],
+        [-t,0.0,-r], [t,0.0,-r], [-t,0.0,r], [t,0.0,r],
+    ].map(|[x,y,z]| Vector3::new(x,y,z))
 }
-regular_type!(TetrahedronGeometry, tetra_points());
-regular_type!(OctahedronGeometry, octa_points());
-regular_type!(IcosahedronGeometry, icosa_points());
-regular_type!(DodecahedronGeometry, dodeca_points());
+regular_type!(TetrahedronGeometry, tetra_points(), [2,1,0, 0,3,2, 1,3,0, 2,3,1]);
+regular_type!(OctahedronGeometry, octa_points(), [
+    0,2,4, 0,4,3, 0,3,5, 0,5,2, 1,2,5, 1,5,3, 1,3,4, 1,4,2,
+]);
+regular_type!(IcosahedronGeometry, icosa_points(), [
+    0,11,5, 0,5,1, 0,1,7, 0,7,10, 0,10,11,
+    1,5,9, 5,11,4, 11,10,2, 10,7,6, 7,1,8,
+    3,9,4, 3,4,2, 3,2,6, 3,6,8, 3,8,9,
+    4,9,5, 2,4,11, 6,2,10, 8,6,7, 9,8,1,
+]);
+regular_type!(DodecahedronGeometry, dodeca_points(), [
+    3,11,7, 3,7,15, 3,15,13, 7,19,17, 7,17,6, 7,6,15,
+    17,4,8, 17,8,10, 17,10,6, 8,0,16, 8,16,2, 8,2,10,
+    0,12,1, 0,1,18, 0,18,16, 6,10,2, 6,2,13, 6,13,15,
+    2,16,18, 2,18,3, 2,3,13, 18,1,9, 18,9,11, 18,11,3,
+    4,14,12, 4,12,0, 4,0,8, 11,9,5, 11,5,19, 11,19,7,
+    19,5,14, 19,14,4, 19,4,17, 1,12,14, 1,14,5, 1,5,9,
+]);
 
 geometry_type!(TorusKnotGeometry);
 impl TorusKnotGeometry {
-    /// Closed full torus-knot tube. p and q must be positive and coprime;
+    /// Closed full torus-knot tube. Non-coprime windings are allowed as in r188;
     /// self-intersection is not checked. No partial arc option.
     pub fn new(
         radius: f32,
@@ -868,55 +383,44 @@ impl TorusKnotGeometry {
     ) -> Result<Self, GeometryError> {
         positive(&[radius, tube])?;
         grid(tubular_segments, radial_segments, 3, 3)?;
-        if p == 0 || q == 0 || p > 64 || q > 64 || tube >= radius {
+        if p == 0 {
             return Err(GeometryError::InvalidParameter);
         }
-        let (mut a, mut b) = (p, q);
-        while b != 0 {
-            (a, b) = (b, a % b);
-        }
-        if a != 1 {
-            return Err(GeometryError::InvalidParameter);
-        }
+        use crate::curves::{cross, unit, vector};
+        use std::f64::consts::TAU;
+        let radius = f64::from(radius);
+        let tube = f64::from(tube);
+        let position = |u: f64| {
+            let (s, c) = u.sin_cos();
+            let (st, ct) = (q as f64 / p as f64 * u).sin_cos();
+            let r = radius * (2.0 + ct) * 0.5;
+            [r * c, r * s, radius * st * 0.5]
+        };
         let mut g = BufferGeometry::new();
         let stride = radial_segments + 1;
         for i in 0..=tubular_segments {
-            let u = i as f32 / tubular_segments as f32;
-            let (s, c, st, ct) = if i == tubular_segments {
-                (0.0, 1.0, 0.0, 1.0)
-            } else {
-                let (s, c) = (TAU * p as f32 * u).sin_cos();
-                let (st, ct) = (TAU * q as f32 * u).sin_cos();
-                (s, c, st, ct)
-            };
-            let r = radius * (1.0 + 0.5 * ct);
-            let center = Vector3::new(r * c, r * s, 0.5 * radius * st);
-            let dr = -0.5 * radius * q as f32 * st;
-            let tangent = Vector3::new(
-                dr * c - r * p as f32 * s,
-                dr * s + r * p as f32 * c,
-                0.5 * radius * q as f32 * ct,
-            )
-            .normalized();
-            let radial = Vector3::new(c, s, 0.0);
-            let normal = (radial - tangent * radial.dot(tangent)).normalized();
-            let binormal = tangent.cross(normal).normalized();
+            let u = i as f64 / tubular_segments as f64;
+            // Weld the periodic seam exactly, keeping the final UV at one.
+            let angle = if i == tubular_segments { 0.0 } else { u * p as f64 * TAU };
+            let center = position(angle);
+            let ahead = position(angle + 0.01);
+            let tangent = std::array::from_fn(|k| ahead[k] - center[k]);
+            let binormal = cross(tangent, std::array::from_fn(|k| ahead[k] + center[k]));
+            let normal = unit(cross(binormal, tangent));
+            let binormal = unit(binormal);
             for j in 0..=radial_segments {
-                let v = j as f32 / radial_segments as f32;
-                let (sv, cv) = if j == radial_segments {
-                    (0.0, 1.0)
-                } else {
-                    (TAU * v).sin_cos()
-                };
-                let n = normal * cv + binormal * sv;
-                vertex(&mut g, center + n * tube, n, Vector2::new(u, v));
+                let v = j as f64 / radial_segments as f64;
+                let (s, c) = if j == radial_segments { (0.0, 1.0) } else { (v * TAU).sin_cos() };
+                let point = std::array::from_fn(|k| center[k] + (-tube * c * normal[k] + tube * s * binormal[k]));
+                let n = unit(std::array::from_fn(|k| point[k] - center[k]));
+                vertex(&mut g, vector(point), vector(n), Vector2::new(u as f32, v as f32));
             }
         }
         for i in 0..tubular_segments {
             for j in 0..radial_segments {
                 let a = (i * stride + j) as u32;
                 let b = a + stride as u32;
-                quad(&mut g, a, a + 1, b + 1, b);
+                quad(&mut g, a, b, b + 1, a + 1);
             }
         }
         g.validate()?;
@@ -932,7 +436,7 @@ impl Default for TorusKnotGeometry {
 geometry_type!(RoundedBoxGeometry);
 impl RoundedBoxGeometry {
     /// Rounded cuboid using a face grid concentrated around each curved edge.
-    /// Radius must be smaller than the shortest half extent. Segments denotes
+    /// The radius is clamped to the shortest half extent. `segments` counts
     /// intervals within each rounded edge, not total face subdivisions.
     pub fn new(width: f32, height: f32, depth: f32, segments: usize, radius: f32) -> Self {
         Self::try_new(width, height, depth, segments, radius).expect("valid rounded box")
@@ -945,100 +449,61 @@ impl RoundedBoxGeometry {
         radius: f32,
     ) -> Result<Self, GeometryError> {
         positive(&[width, height, depth])?;
-        if !radius.is_finite() || radius < 0.0 || segments == 0 {
+        if !radius.is_finite() || radius < 0.0 {
             return Err(GeometryError::InvalidParameter);
         }
-        if radius == 0.0 {
-            return Ok(Self(BoxGeometry::try_new(width, height, depth)?.0));
-        }
-        let half = Vector3::new(width * 0.5, height * 0.5, depth * 0.5);
-        if radius >= half.x.min(half.y).min(half.z) {
-            return Err(GeometryError::InvalidParameter);
-        }
-        let core = half - Vector3::ONE * radius;
-        let rows = segments
-            .checked_mul(2)
-            .and_then(|n| n.checked_add(1))
+        // The addon returns its unmodified unit BoxGeometry for zero segments.
+        if segments == 0 { return Ok(Self(BoxGeometry::default().0)); }
+        let rows = segments.checked_mul(2).and_then(|n| n.checked_add(1))
             .ok_or(GeometryError::TooManyVertices)?;
-        grid(rows, rows, 3, 3)?;
-        if (rows + 1) * (rows + 1) > MAX_VERTICES / 6 {
+        if rows.checked_mul(rows).is_none_or(|n| n > MAX_VERTICES / 36) {
             return Err(GeometryError::TooManyVertices);
         }
-        let faces = [
-            (
-                Vector3::X * half.x,
-                Vector3::Z * (-half.z),
-                Vector3::Y * half.y,
-            ),
-            (
-                Vector3::X * (-half.x),
-                Vector3::Z * half.z,
-                Vector3::Y * half.y,
-            ),
-            (
-                Vector3::Y * half.y,
-                Vector3::X * half.x,
-                Vector3::Z * (-half.z),
-            ),
-            (
-                Vector3::Y * (-half.y),
-                Vector3::X * half.x,
-                Vector3::Z * half.z,
-            ),
-            (
-                Vector3::Z * half.z,
-                Vector3::X * half.x,
-                Vector3::Y * half.y,
-            ),
-            (
-                Vector3::Z * (-half.z),
-                Vector3::X * (-half.x),
-                Vector3::Y * half.y,
-            ),
-        ];
-        let sample = |axis: Vector3, i: usize| {
-            // Use the same positive magnitude then sign-flip on both ends;
-            // adjacent faces therefore have bit-identical welded edge positions.
-            let h = axis.length();
-            let near = if i <= segments { i } else { rows - i };
-            let d = if near == segments {
-                h - radius
-            } else {
-                h - radius * (near as f32 / segments as f32)
+        let half = Vector3::new(width, height, depth) * 0.5;
+        let radius = radius.min(half.x).min(half.y).min(half.z);
+        let core = half - Vector3::ONE * radius;
+        let mut g = BoxGeometry::with_segments(1.0, 1.0, 1.0, rows, rows, rows)?.0;
+        let half_step = 0.5 / rows as f64;
+        let arc = std::f64::consts::FRAC_PI_2 * radius as f64;
+        let face_size = (rows + 1) * (rows + 1);
+        for (i, p) in g.positions.iter_mut().enumerate() {
+            // r188 reads the base positions from a Float32 attribute but subtracts
+            // the half step in double precision. The sign at the flat edge affects UVs.
+            let sign = Vector3::new(p.x.signum(), p.y.signum(), p.z.signum());
+            let [x, y, z] = p.to_array().map(|v| v as f64 - v.signum() as f64 * half_step);
+            let len = (x * x + y * y + z * z).sqrt();
+            let n = Vector3::new((x / len) as f32, (y / len) as f32, (z / len) as f32);
+            *p = core.component_mul(sign) + n * radius;
+            g.normals[i] = n;
+            let uv = |axis: f64, face: f64, side: f32| {
+                let angle = axis.abs().atan2(face.abs());
+                let ratio = (1.0 - angle / std::f64::consts::FRAC_PI_4) * 0.5 * arc
+                    / (arc + (side as f64 - 2.0 * radius as f64).max(0.0));
+                if axis > 0.0 { ratio as f32 } else { (1.0 - ratio) as f32 }
             };
-            axis * (d / h * if i <= segments { -1.0 } else { 1.0 })
-        };
-        let mut g = BufferGeometry::new();
-        for (center, u, v) in faces {
-            let base = g.positions.len() as u32;
-            let stride = (rows + 1) as u32;
-            for j in 0..=rows {
-                for i in 0..=rows {
-                    let p = center + sample(u, i) + sample(v, j);
-                    let q = Vector3::new(
-                        p.x.clamp(-core.x, core.x),
-                        p.y.clamp(-core.y, core.y),
-                        p.z.clamp(-core.z, core.z),
-                    );
-                    let n = (p - q).normalized();
-                    vertex(
-                        &mut g,
-                        q + n * radius,
-                        n,
-                        Vector2::new(i as f32 / rows as f32, j as f32 / rows as f32),
-                    );
-                }
-            }
-            for j in 0..rows {
-                for i in 0..rows {
-                    let a = base + j as u32 * stride + i as u32;
-                    let b = a + stride;
-                    quad(&mut g, a, a + 1, b + 1, b);
-                }
-            }
+            g.uvs[i] = match i / face_size {
+                0 => Vector2::new(uv(z, x, depth), 1.0 - uv(y, x, height)),
+                1 => Vector2::new(1.0 - uv(z, x, depth), 1.0 - uv(y, x, height)),
+                2 => Vector2::new(1.0 - uv(x, y, width), uv(z, y, depth)),
+                3 => Vector2::new(1.0 - uv(x, y, width), 1.0 - uv(z, y, depth)),
+                4 => Vector2::new(1.0 - uv(x, z, width), 1.0 - uv(y, z, height)),
+                _ => Vector2::new(uv(x, z, width), 1.0 - uv(y, z, height)),
+            };
         }
-        g.validate()?;
-        Ok(Self(g))
+        Ok(Self(g.to_non_indexed()?))
+    }
+
+    /// Preserve all six face groups and the addon's non-indexed corner layout.
+    pub fn try_new_typed(
+        width: f32, height: f32, depth: f32, segments: usize, radius: f32,
+    ) -> Result<BufferGeometryData, AttributeError> {
+        let g = Self::try_new(width, height, depth, segments, radius)?;
+        let mut data = g.to_typed()?;
+        if segments != 0 { data.set_index(None)?; }
+        let count = g.indices.len() / 6;
+        for i in 0..6 { data.add_group(i * count, count, i)?; }
+        data.validate()?;
+        Ok(data)
     }
 }
 impl Default for RoundedBoxGeometry {
@@ -1062,6 +527,19 @@ impl LatheGeometry {
         phi_start: f32,
         phi_length: f32,
     ) -> Result<Self, GeometryError> {
+        Self::build(points, segments, phi_start, phi_length, false)
+    }
+
+    /// Preserve the r188 index grid, including collapsed faces at axis endpoints.
+    pub fn try_new_typed(
+        points: &[Vector2], segments: usize, phi_start: f32, phi_length: f32,
+    ) -> Result<BufferGeometryData, AttributeError> {
+        Self::build(points, segments, phi_start, phi_length, true)?.to_typed()
+    }
+
+    fn build(
+        points: &[Vector2], segments: usize, phi_start: f32, phi_length: f32, full_grid: bool,
+    ) -> Result<Self, GeometryError> {
         if points.len() < 2
             || !phi_start.is_finite()
             || !phi_length.is_finite()
@@ -1078,51 +556,39 @@ impl LatheGeometry {
             return Err(GeometryError::InvalidParameter);
         }
         let mut g = BufferGeometry::new();
-        let stride = segments + 1;
-        let full = phi_length == TAU;
-        for (j, &p) in points.iter().enumerate() {
-            let before = if j == 0 { p } else { points[j - 1] };
-            let after = if j + 1 == points.len() {
-                p
-            } else {
-                points[j + 1]
-            };
-            // Average unit section normals, not the length-weighted chord.
-            // A long horizontal cap beside short curved wall segments must not
-            // overwhelm the wall normal and invert its lighting near the join.
-            let prev = Vector3::new(p.y - before.y, before.x - p.x, 0.0).normalized();
-            let next = Vector3::new(after.y - p.y, p.x - after.x, 0.0).normalized();
-            let n = (prev + next).normalized();
+        let stride = points.len();
+        let mut meridian = Vec::with_capacity(stride);
+        for j in 0..stride {
+            // r188 sums unnormalized section normals, i.e. rotates the full chord.
+            let before = points[j.saturating_sub(1)];
+            let after = points[(j + 1).min(stride - 1)];
+            let n = Vector3::new(after.y - before.y, before.x - after.x, 0.0).normalized();
             if n == Vector3::ZERO {
                 return Err(GeometryError::InvalidParameter);
             }
-            for i in 0..=segments {
-                let u = i as f32 / segments as f32;
-                let phi = if full && i == segments {
-                    phi_start
-                } else {
-                    phi_start + phi_length * u
-                };
-                let (s, c) = phi.sin_cos();
+            meridian.push(n);
+        }
+        for i in 0..=segments {
+            let u = i as f32 / segments as f32;
+            let (s, c) = angle_at(phi_start, phi_length, i, segments).sin_cos();
+            for (j, (&p, n)) in points.iter().zip(&meridian).enumerate() {
                 vertex(
                     &mut g,
                     Vector3::new(p.x * s, p.y, p.x * c),
                     Vector3::new(n.x * s, n.y, n.x * c),
-                    Vector2::new(u, j as f32 / (points.len() - 1) as f32),
+                    Vector2::new(u, j as f32 / (stride - 1) as f32),
                 );
             }
         }
-        for j in 0..points.len() - 1 {
-            for i in 0..segments {
-                let a = (j * stride + i) as u32;
-                let b = a + 1;
-                let d = a + stride as u32;
-                let c = d + 1;
-                if points[j].x != 0.0 {
-                    g.indices.extend([a, b, d]);
+        for i in 0..segments {
+            for j in 0..stride - 1 {
+                let a = (i * stride + j) as u32;
+                let b = a + stride as u32;
+                if full_grid || points[j].x != 0.0 {
+                    g.indices.extend([a, b, a + 1]);
                 }
-                if points[j + 1].x != 0.0 {
-                    g.indices.extend([b, c, d]);
+                if full_grid || points[j + 1].x != 0.0 {
+                    g.indices.extend([b + 1, a + 1, b]);
                 }
             }
         }
@@ -1226,10 +692,17 @@ impl CatmullRomCurve3 {
         }
     }
 }
-fn rotate_axis(v: Vector3, axis: Vector3, s: f32, c: f32) -> Vector3 {
-    v * c + axis.cross(v) * s + axis * (axis.dot(v) * (1.0 - c))
-}
 geometry_type!(TubeGeometry);
+impl Default for TubeGeometry {
+    fn default() -> Self {
+        let path = crate::QuadraticBezierCurve3::new(
+            Vector3::new(-1.0, -1.0, 0.0),
+            Vector3::new(-1.0, 1.0, 0.0),
+            Vector3::new(1.0, 1.0, 0.0),
+        );
+        Self::try_from_curve(&path, 64, 1.0, 8, false).expect("valid default tube")
+    }
+}
 impl TubeGeometry {
     /// Tube around a Catmull–Rom curve, using parallel-transport frames and
     /// distributed seam twist on closed loops. Open ends are not capped.
@@ -1250,21 +723,7 @@ impl TubeGeometry {
         radial_segments: usize,
         closed: bool,
     ) -> Result<Self, GeometryError> {
-        positive(&[radius])?;
-        grid(
-            tubular_segments,
-            radial_segments,
-            if closed { 3 } else { 1 },
-            3,
-        )?;
-        if closed != path.closed {
-            return Err(GeometryError::InvalidParameter);
-        }
-        let segments = tubular_segments;
-        let points = (0..=segments)
-            .map(|i| path.get_point(i as f32 / segments as f32))
-            .collect::<Result<Vec<_>, _>>()?;
-        Self::from_samples(points, radius, radial_segments, closed)
+        Self::try_from_curve(path, tubular_segments, radius, radial_segments, closed)
     }
 
     /// Generic r188 Curve-compatible tube constructor. Arc-length sampled
@@ -1278,109 +737,39 @@ impl TubeGeometry {
     ) -> Result<Self, GeometryError> {
         positive(&[radius])?;
         grid(tubular_segments, radial_segments, if closed { 3 } else { 1 }, 3)?;
-        let mut points=path.get_spaced_points(tubular_segments)
-            .map_err(|_|GeometryError::InvalidParameter)?;
-        if closed {
-            let first=points[0];
-            let last=points.last_mut().ok_or(GeometryError::InvalidParameter)?;
-            if first.distance_to(*last)>radius.max(1.0)*1e-5 {return Err(GeometryError::InvalidParameter);}
-            *last=first;
-        }
-        Self::from_samples(points,radius,radial_segments,closed)
-    }
-
-    fn from_samples(points:Vec<Vector3>,radius:f32,radial_segments:usize,closed:bool)->Result<Self,GeometryError>{
-        let segments=points.len().checked_sub(1).ok_or(GeometryError::InvalidParameter)?;
-        let mut tangents = Vec::with_capacity(segments + 1);
-        for i in 0..=segments {
-            let before = if i == 0 {
-                if closed {
-                    points[segments - 1]
-                } else {
-                    points[0]
-                }
-            } else {
-                points[i - 1]
-            };
-            let after = if i == segments {
-                if closed {
-                    points[1]
-                } else {
-                    points[i]
-                }
-            } else {
-                points[i + 1]
-            };
-            let t = (after - before).normalized();
-            if t == Vector3::ZERO {
-                return Err(GeometryError::InvalidParameter);
-            }
-            tangents.push(t);
-        }
-        let tangent = tangents[0];
-        let reference = [Vector3::X, Vector3::Y, Vector3::Z]
-            .into_iter()
-            .min_by(|a, b| a.dot(tangent).abs().total_cmp(&b.dot(tangent).abs()))
-            .expect("axes");
-        let mut normals = vec![tangent.cross(reference).normalized()];
-        for i in 1..=segments {
-            let a = tangents[i - 1];
-            let b = tangents[i];
-            let cross = a.cross(b);
-            let s = cross.length();
-            let c = a.dot(b).clamp(-1.0, 1.0);
-            if c < -0.99999 {
-                return Err(GeometryError::InvalidParameter);
-            }
-            let old = normals[i - 1];
-            let transported = if s > 1e-6 {
-                rotate_axis(old, cross.normalized(), s, c)
-            } else {
-                old
-            };
-            let n = (transported - b * transported.dot(b)).normalized();
-            if n == Vector3::ZERO {
-                return Err(GeometryError::InvalidParameter);
-            }
-            normals.push(n);
-        }
-        if closed {
-            let first = normals[0];
-            let last = normals[segments];
-            let angle = tangent.dot(last.cross(first)).atan2(last.dot(first));
-            for i in 1..segments {
-                let (s, c) = (angle * i as f32 / segments as f32).sin_cos();
-                normals[i] = rotate_axis(normals[i], tangents[i], s, c).normalized();
-            }
-            normals[segments] = first;
-            tangents[segments] = tangent;
-        }
+        use crate::Curve3Ext;
+        let frames = path.compute_frenet_frames(tubular_segments, closed)
+            .map_err(|_| GeometryError::InvalidParameter)?;
         let mut g = BufferGeometry::new();
         let stride = radial_segments + 1;
-        for i in 0..=segments {
-            let normal = normals[i];
-            let binormal = tangents[i].cross(normal).normalized();
+        for i in 0..=tubular_segments {
+            // A closed tube repeats ring zero, not the last transported frame.
+            let row = if closed && i == tubular_segments { 0 } else { i };
+            let center = path.get_point_at(row as f32 / tubular_segments as f32)
+                .map_err(|_| GeometryError::InvalidParameter)?;
+            let normal = frames.normals[row];
+            let binormal = frames.binormals[row];
             for j in 0..=radial_segments {
-                let v = j as f32 / radial_segments as f32;
+                let v = j as f64 / radial_segments as f64;
                 let (s, c) = if j == radial_segments {
                     (0.0, 1.0)
                 } else {
-                    (TAU * v).sin_cos()
+                    (std::f64::consts::TAU * v).sin_cos()
                 };
-                let n = normal * c + binormal * s;
+                let n = (normal * (-c as f32) + binormal * s as f32).normalized();
                 vertex(
                     &mut g,
-                    points[i] + n * radius,
+                    center + n * radius,
                     n,
-                    Vector2::new(i as f32 / segments as f32, v),
+                    Vector2::new(i as f32 / tubular_segments as f32, v as f32),
                 );
             }
         }
-        for i in 0..segments {
+        for i in 0..tubular_segments {
             for j in 0..radial_segments {
                 let a = (i * stride + j) as u32;
                 let b = a + stride as u32;
-                quad(&mut g, a, a + 1, b + 1, b);
+                quad(&mut g, a, b, b + 1, a + 1);
             }
         }
         g.validate()?;
@@ -1398,9 +787,9 @@ impl PlaneGeometry{
         let mut g=BufferGeometry::new();let stride=width_segments+1;
         for j in 0..=height_segments{for i in 0..=width_segments{
             let u=i as f32/width_segments as f32;let v=j as f32/height_segments as f32;
-            vertex(&mut g,Vector3::new((u-0.5)*width,(v-0.5)*height,0.0),Vector3::Z,Vector2::new(u,v));
+            vertex(&mut g,Vector3::new((u-0.5)*width,(0.5-v)*height,0.0),Vector3::Z,Vector2::new(u,1.0-v));
         }}
-        for j in 0..height_segments{for i in 0..width_segments{let a=(j*stride+i)as u32;let d=a+stride as u32;quad(&mut g,a,a+1,d+1,d);}}
+        for j in 0..height_segments{for i in 0..width_segments{let a=(j*stride+i)as u32;let b=a+stride as u32;quad(&mut g,a,b,b+1,a+1);}}
         g.validate()?;Ok(Self(g))
     }
 }
@@ -1426,10 +815,10 @@ impl BoxGeometry{
                 let u=i as f32/us as f32;let v=j as f32/vs as f32;
                 let su=(2*i as i64-us as i64)as f32/us as f32;
                 let sv=(2*j as i64-vs as i64)as f32/vs as f32;
-                vertex(&mut g,p+u_axis*su+v_axis*sv,n,Vector2::new(u,v));
+                vertex(&mut g,p+u_axis*su-v_axis*sv,n,Vector2::new(u,1.0-v));
             }}
             for j in 0..vs{for i in 0..us{
-                let a=base+j as u32*stride+i as u32;let d=a+stride;quad(&mut g,a,a+1,d+1,d);
+                let a=base+j as u32*stride+i as u32;let b=a+stride;quad(&mut g,a,b,b+1,a+1);
             }}
         }
         g.validate()?;Ok(Self(g))
@@ -1446,18 +835,29 @@ impl SphereGeometry{
         let mut g=BufferGeometry::new();let stride=width_segments+1;
         for j in 0..=height_segments{
             let v=j as f32/height_segments as f32;let theta=theta_start+theta_length*v;
-            let (st,ct)=if theta==0.0{(0.0,1.0)}else if theta==PI{(0.0,-1.0)}else{theta.sin_cos()};
-            for i in 0..=width_segments{
-                let u=i as f32/width_segments as f32;
-                let (s,c)=angle_at(phi_start,phi_length,i,width_segments).sin_cos();
-                let n=Vector3::new(-c*st,ct,s*st);
-                vertex(&mut g,n*radius,n,Vector2::new(u,1.0-v));
+            // Keep analytic equators and principal meridians exact for CSG plane tests.
+            let (st, ct) = if theta == 0.0 { (0.0, 1.0) }
+                else if theta == PI { (0.0, -1.0) }
+                else if theta == PI * 0.5 { (1.0, 0.0) }
+                else { theta.sin_cos() };
+            let offset = if j == 0 && theta_start == 0.0 { 0.5 / width_segments as f32 }
+                else if j == height_segments && theta_start + theta_length == PI { -0.5 / width_segments as f32 }
+                else { 0.0 };
+            for i in 0..=width_segments {
+                let u = i as f32 / width_segments as f32;
+                let phi = angle_at(phi_start, phi_length, i, width_segments);
+                let (s, c) = if phi == PI * 0.5 { (1.0, 0.0) }
+                    else if phi == PI { (0.0, -1.0) }
+                    else if phi == PI * 1.5 { (-1.0, 0.0) }
+                    else { phi.sin_cos() };
+                let n = Vector3::new(-c * st, ct, s * st);
+                vertex(&mut g, n * radius, n, Vector2::new(u + offset, 1.0 - v));
             }
         }
         for j in 0..height_segments{for i in 0..width_segments{
             let a=(j*stride+i)as u32;let b=a+stride as u32;
-            if j!=0||theta_start!=0.0{g.indices.extend([a,b,a+1]);}
-            if j+1!=height_segments||theta_start+theta_length!=PI{g.indices.extend([b,b+1,a+1]);}
+            if j!=0||theta_start!=0.0{g.indices.extend([a+1,a,b+1]);}
+            if j+1!=height_segments||theta_start+theta_length!=PI{g.indices.extend([a,b,b+1]);}
         }}
         g.validate()?;Ok(Self(g))
     }
@@ -1470,7 +870,7 @@ impl CircleGeometry{
             let (s,c)=angle_at(theta_start,theta_length,i,segments).sin_cos();
             vertex(&mut g,Vector3::new(radius*c,radius*s,0.0),Vector3::Z,Vector2::new(0.5+c*0.5,0.5+s*0.5));
         }
-        for i in 0..segments{g.indices.extend([0,i as u32+1,i as u32+2]);}
+        for i in 1..=segments as u32 { g.indices.extend([i, i + 1, 0]); }
         g.validate()?;Ok(Self(g))
     }
 }
@@ -1495,10 +895,12 @@ impl CylinderGeometry{
     pub fn with_angles(radius_top:f32,radius_bottom:f32,height:f32,radial_segments:usize,height_segments:usize,open_ended:bool,theta_start:f32,theta_length:f32)->Result<Self,GeometryError>{
         positive(&[height])?;grid(radial_segments,height_segments,3,1)?;sweep(theta_start,theta_length)?;
         if ![radius_top,radius_bottom].into_iter().all(|r|r.is_finite()&&r>=0.0)||radius_top+radius_bottom<=0.0{return Err(GeometryError::InvalidParameter);}
-        let count=(radial_segments+1)*(height_segments+1)+if open_ended{0}else{2*(radial_segments+2)};
+        let caps = if open_ended { 0 } else { usize::from(radius_top > 0.0) + usize::from(radius_bottom > 0.0) };
+        let count = (radial_segments + 1) * (height_segments + 1) + caps * (2 * radial_segments + 1);
         if count>MAX_VERTICES{return Err(GeometryError::TooManyVertices);}
         let mut g=BufferGeometry::new();let stride=radial_segments+1;
         let slope=(radius_bottom-radius_top)/height;
+        if !slope.is_finite() { return Err(GeometryError::NonFinite); }
         for j in 0..=height_segments{
             let v=j as f32/height_segments as f32;
             let r=if j==0{radius_top}else if j==height_segments{radius_bottom}else{radius_top+(radius_bottom-radius_top)*v};
@@ -1509,22 +911,29 @@ impl CylinderGeometry{
                 vertex(&mut g,Vector3::new(r*s,y,r*c),Vector3::new(s,slope,c).normalized(),Vector2::new(u,1.0-v));
             }
         }
-        for j in 0..height_segments{for i in 0..radial_segments{
+        for i in 0..radial_segments{for j in 0..height_segments{
             let a=(j*stride+i)as u32;let b=a+stride as u32;
             if j!=0||radius_top>0.0{g.indices.extend([a,b,a+1]);}
             if j+1!=height_segments||radius_bottom>0.0{g.indices.extend([b,b+1,a+1]);}
         }}
-        if !open_ended{
-            for (r,sign) in [(radius_top,1.0),(radius_bottom,-1.0)]{
-                if r==0.0{continue;}
-                let y=sign*height*0.5;
-                let center=vertex(&mut g,Vector3::new(0.0,y,0.0),Vector3::Y*sign,Vector2::new(0.5,0.5));
-                for i in 0..=radial_segments{
-                    let (s,c)=angle_at(theta_start,theta_length,i,radial_segments).sin_cos();
-                    vertex(&mut g,Vector3::new(r*s,y,r*c),Vector3::Y*sign,Vector2::new(0.5+0.5*s,0.5+0.5*c));
+        if !open_ended {
+            for (r, sign) in [(radius_top, 1.0), (radius_bottom, -1.0)] {
+                if r == 0.0 { continue; }
+                let y = sign * height * 0.5;
+                let center = g.positions.len() as u32;
+                // r188 assigns a separate center vertex to each cap triangle.
+                for _ in 0..radial_segments {
+                    vertex(&mut g, Vector3::new(0.0, y, 0.0), Vector3::Y * sign, Vector2::new(0.5, 0.5));
                 }
-                for i in 0..radial_segments{
-                    let a=center+1+i as u32;let b=a+1;g.indices.extend(if sign>0.0{[center,a,b]}else{[center,b,a]});
+                let rim = g.positions.len() as u32;
+                for i in 0..=radial_segments {
+                    let (s, c) = angle_at(theta_start, theta_length, i, radial_segments).sin_cos();
+                    vertex(&mut g, Vector3::new(r * s, y, r * c), Vector3::Y * sign,
+                        Vector2::new(0.5 + 0.5 * c, 0.5 + 0.5 * s * sign));
+                }
+                for i in 0..radial_segments as u32 {
+                    let a = rim + i;
+                    g.indices.extend(if sign > 0.0 { [a, a + 1, center + i] } else { [a + 1, a, center + i] });
                 }
             }
         }
@@ -1541,41 +950,80 @@ impl TorusGeometry{
     /// permitted as parametric surfaces; self-intersection is not resolved.
     pub fn with_angles(radius:f32,tube:f32,radial_segments:usize,tubular_segments:usize,arc:f32,theta_start:f32,theta_length:f32)->Result<Self,GeometryError>{
         positive(&[radius,tube])?;grid(tubular_segments,radial_segments,3,3)?;sweep(0.0,arc)?;sweep(theta_start,theta_length)?;
-        let mut g=BufferGeometry::new();let stride=radial_segments+1;
-        for i in 0..=tubular_segments{
-            let (su,cu)=angle_at(0.0,arc,i,tubular_segments).sin_cos();
-            for j in 0..=radial_segments{
-                let (sv,cv)=angle_at(theta_start,theta_length,j,radial_segments).sin_cos();
+        let mut g=BufferGeometry::new();let stride=tubular_segments+1;
+        for j in 0..=radial_segments{
+            let (sv,cv)=angle_at(theta_start,theta_length,j,radial_segments).sin_cos();
+            for i in 0..=tubular_segments{
+                let (su,cu)=angle_at(0.0,arc,i,tubular_segments).sin_cos();
                 let n=Vector3::new(cu*cv,su*cv,sv);let p=Vector3::new(cu*(radius+tube*cv),su*(radius+tube*cv),tube*sv);
                 vertex(&mut g,p,n,Vector2::new(i as f32/tubular_segments as f32,j as f32/radial_segments as f32));
             }
         }
-        for i in 0..tubular_segments{for j in 0..radial_segments{let a=(i*stride+j)as u32;let b=a+stride as u32;quad(&mut g,a,b,b+1,a+1);}}
+        for j in 0..radial_segments{for i in 0..tubular_segments{let b=(j*stride+i)as u32;let a=b+stride as u32;quad(&mut g,a,b,b+1,a+1);}}
         g.validate()?;Ok(Self(g))
     }
 }
 impl CapsuleGeometry{
     pub fn with_height_segments(radius:f32,length:f32,cap_segments:usize,radial_segments:usize,height_segments:usize)->Result<Self,GeometryError>{
-        positive(&[radius])?;if !length.is_finite()||length<0.0||cap_segments==0||height_segments==0{return Err(GeometryError::InvalidParameter);}
-        let rows=cap_segments.checked_mul(2).and_then(|n|n.checked_add(height_segments)).ok_or(GeometryError::TooManyVertices)?;
-        grid(radial_segments,rows,3,3)?;
-        if length==0.0{return Ok(Self(SphereGeometry::try_new(radius,radial_segments,cap_segments*2)?.0));}
-        let mut g=BufferGeometry::new();let stride=radial_segments+1;
-        for j in 0..=rows{
-            let (st,ct,cy)=if j<=cap_segments{
-                let (s,c)=if j==0{(0.0,1.0)}else if j==cap_segments{(1.0,0.0)}else{(PI*0.5*j as f32/cap_segments as f32).sin_cos()};(s,c,length*0.5)
-            }else if j<=cap_segments+height_segments{
-                (1.0,0.0,length*(0.5-(j-cap_segments)as f32/height_segments as f32))
-            }else{
-                let k=j-cap_segments-height_segments;
-                let (s,c)=if k==cap_segments{(0.0,-1.0)}else{(PI*0.5*(1.0+k as f32/cap_segments as f32)).sin_cos()};(s,c,-length*0.5)
+        Self::build(radius, length, cap_segments, radial_segments, height_segments, false)
+    }
+
+    /// Includes r188's full quad grid, even at the poles and at zero height.
+    /// The solid constructor skips collapsed triangles for CSG and topology checks.
+    pub fn with_height_segments_typed(
+        radius: f32, length: f32, cap_segments: usize, radial_segments: usize, height_segments: usize,
+    ) -> Result<BufferGeometryData, AttributeError> {
+        Self::build(radius, length, cap_segments, radial_segments, height_segments, true)?.to_typed()
+    }
+
+    fn build(
+        radius: f32, length: f32, cap_segments: usize, radial_segments: usize, height_segments: usize,
+        full_grid: bool,
+    ) -> Result<Self, GeometryError> {
+        positive(&[radius])?;
+        if !length.is_finite() || length < 0.0 || cap_segments == 0 || height_segments == 0 {
+            return Err(GeometryError::InvalidParameter);
+        }
+        let rows = cap_segments.checked_mul(2).and_then(|n| n.checked_add(height_segments))
+            .ok_or(GeometryError::TooManyVertices)?;
+        grid(radial_segments, rows, 3, 3)?;
+        let mut g = BufferGeometry::new();
+        let stride = radial_segments + 1;
+        let cap_arc = std::f64::consts::FRAC_PI_2 * radius as f64;
+        let total_arc = 2.0 * cap_arc + length as f64;
+        for j in 0..=rows {
+            let (radial, ny, center, arc) = if j <= cap_segments {
+                let t = j as f64 / cap_segments as f64;
+                let (s, c) = if j == cap_segments { (1.0, 0.0) } else { (PI * 0.5 * t as f32).sin_cos() };
+                (s, -c, -length * 0.5, t * cap_arc)
+            } else if j <= cap_segments + height_segments {
+                let t = (j - cap_segments) as f64 / height_segments as f64;
+                (1.0, 0.0, length * (t as f32 - 0.5), cap_arc + t * length as f64)
+            } else {
+                let t = (j - cap_segments - height_segments) as f64 / cap_segments as f64;
+                let (s, c) = if j == rows { (1.0, 0.0) } else { (PI * 0.5 * t as f32).sin_cos() };
+                (c, s, length * 0.5, cap_arc + length as f64 + t * cap_arc)
             };
-            for i in 0..=radial_segments{
-                let (s,c)=angle_at(0.0,TAU,i,radial_segments).sin_cos();let n=Vector3::new(-c*st,ct,s*st);
-                vertex(&mut g,n*radius+Vector3::Y*cy,n,Vector2::new(i as f32/radial_segments as f32,1.0-j as f32/rows as f32));
+            let offset = if j == 0 { -0.5 } else if j == rows { 0.5 } else { 0.0 };
+            for i in 0..=radial_segments {
+                let (s, c) = angle_at(0.0, TAU, i, radial_segments).sin_cos();
+                let n = Vector3::new(-c * radial, ny, s * radial);
+                let uv = Vector2::new((i as f32 + offset) / radial_segments as f32, (arc / total_arc) as f32);
+                vertex(&mut g, n * radius + Vector3::Y * center, n, uv);
             }
         }
-        for j in 0..rows{for i in 0..radial_segments{let a=(j*stride+i)as u32;let b=a+stride as u32;if j>0{g.indices.extend([a,b,a+1]);}if j+1<rows{g.indices.extend([b,b+1,a+1]);}}}
-        g.validate()?;Ok(Self(g))
+        for j in 0..rows {
+            if !full_grid && length == 0.0 && (cap_segments..cap_segments + height_segments).contains(&j) {
+                continue;
+            }
+            for i in 0..radial_segments {
+                let a = (j * stride + i) as u32;
+                let b = a + stride as u32;
+                if full_grid || j != 0 { g.indices.extend([a, a + 1, b]); }
+                if full_grid || j + 1 != rows { g.indices.extend([a + 1, b + 1, b]); }
+            }
+        }
+        g.validate()?;
+        Ok(Self(g))
     }
 }

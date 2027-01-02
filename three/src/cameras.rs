@@ -1,7 +1,7 @@
 //! Camera projection foundations from Three.js r188 API contracts.
 //! Matrices are right-handed; perspective FOV is degrees (matching Three.js).
 
-use crate::{ClipSpace,Euler,EulerOrder,MathError,Matrix3,Matrix4,Object3D,Quaternion,Ray,Vector2,Vector3};
+use crate::{ClipSpace,MathError,Matrix4,Object3D,Ray,Vector2,Vector3};
 use std::ops::{Deref,DerefMut};
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -40,11 +40,8 @@ impl Camera {
     #[doc(alias="lookAt")]
     pub fn look_at(&mut self,target:Vector3)->Result<&mut Self,MathError>{
         if !self.matrix_auto_update{return Err(MathError::UnsupportedFeature("camera look_at requires editable TRS"));}
-        if !target.is_finite()||!self.position.is_finite()||!self.up.is_finite(){return Err(MathError::NonFinite);}
-        let back=(self.object.effective_position()?-target).normalized();let right=self.up.cross(back).normalized();let up=back.cross(right);
-        if back==Vector3::ZERO||right==Vector3::ZERO{return Err(MathError::InvalidParameter);}
-        let q=Quaternion::from_rotation_matrix(Matrix3::from_array([right.x,right.y,right.z,up.x,up.y,up.z,back.x,back.y,back.z]))?;
-        self.rotation=Euler::from_quaternion_order(q,EulerOrder::XYZ);
+        let orientation = Matrix4::look_at(self.object.effective_position()?, target, self.up)?;
+        self.object.set_rotation_from_matrix(orientation)?;
         Ok(self)
     }
     fn set_projection(&mut self,m:Matrix4)->Result<(),MathError>{

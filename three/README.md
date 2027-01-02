@@ -51,6 +51,16 @@ fn main() -> Result<(), Box<dyn Error>> {
 The sheet is 1024×1024 (four independently fitted 512² views): front, right,
 back, isometric in row order. For AA use `render_four_views_with_settings`
 and `StudioSettings { antialias: true, ..Default::default() }`.
+For an explicit `CameraNode`, use `render_camera_with_settings(&scene, &camera, 512, 512,
+CameraRenderSettings { antialias: true, ..Default::default() })?.image`. The original
+`render_camera` remains single-sample. AA uses a 2×2 supersampled raster, resolves
+in display-linear space after transparency, and charges the enlarged raster against
+work limits (1024² maximum square output with AA). The CPU preview prefilters HDR
+radiance by roughness, with a working cube of up to 128 pixels per face edge and
+separate clearcoat lookup. This is not a byte-identical GPU PMREM texture.
+
+`Matrix4::look_at(eye, target, up)` returns orientation only. Use
+`Matrix4::look_at_view` for the translated world-to-camera transform.
 
 Names and constructor order follow Three.js where practical; methods
 snake_case with doc aliases. Ownership is explicit: edit before insertion,
@@ -64,7 +74,15 @@ No `Rc<RefCell<_>>` or cyclic parent pointers.
 | Capsule | radius, length **excluding caps**, cap/radial segments |
 | Torus | radius, tube, radial/tubular segments; XY plane; checked arc/angular options |
 | RoundedBox | width, height, depth, intervals per curved edge, radius |
-| Polyhedra | radius, detail; recursive 4-way subdivision, not linear detail |
+| Polyhedra | radius, detail; each original face yields `(detail + 1)²` triangles |
+
+The solid `BufferGeometry` paths omit collapsed pole triangles. For the exact
+r188 index grids, use `CapsuleGeometry::with_height_segments_typed` or
+`LatheGeometry::try_new_typed`. For independent corners without an index, use
+`RoundedBoxGeometry::try_new_typed` or the polyhedron's `to_typed()`.
+Compare position, normal, UV and index arrays in order with Node 24:
+`node three/tests/r188_parity.mjs --three-source <clean-r188-checkout>` from the
+repository root. Include upstream `src` and `examples/jsm/geometries` in sparse checkouts.
 
 See rustdoc for signatures/defaults; use `try_new` for untrusted parameters
 and `new` for fixed known dimensions.
@@ -74,8 +92,8 @@ and `new` for fixed known dimensions.
 - All listed basic shapes: Box, Sphere, Cylinder, Cone, Capsule, Torus,
   TorusKnot, Plane, Circle, Ring, tetra/octa/icosa/dodecahedron, RoundedBox.
 - `Path`/ `Shape`: lines, quadratic/cubic Bézier, circular arcs;
-  `ExtrudeGeometry` with simple non-touching holes, inset rounded convex
-  single-contour bevel (defaults off). Self-intersections fail.
+  `ExtrudeGeometry` with simple non-touching holes and outward bevels
+  enabled by default. Complex self-intersections are not supported.
   Lathe radial-height profiles and transported centripetal CatmullRom tubes;
   partial/open sweeps intentionally uncapped.
 - Typed indexed `BufferGeometry` positions/normals/UV/RGB/index, validation,
@@ -168,7 +186,7 @@ with an independent Python stdlib decoder and produces artifacts.
 No complete GLTF texture/animation/skin import (embedded RGB/RGBA8 PNG standard PBR maps and scalar KHR physical data only),
 external URIs, GPU submission, fully general scene clipping, explicit-camera
 GPU-accurate primitive rasterization, exact area-light/LTC integration and filtered soft shadows,
-physically prefiltered HDR environment/PMREM or exact Three.js/Bevy visual parity. No
+GPU PMREM export or exact Three.js/Bevy visual parity. No
 arbitrary concave/holed bevel or robust arbitrary triangle-mesh booleans: SDF
 operations remain approximate. Advanced features either fail explicitly or
 are separately documented data-only contracts. Source-level feature and

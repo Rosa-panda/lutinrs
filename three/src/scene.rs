@@ -130,10 +130,8 @@ impl Object3D{
     pub fn translate_z(&mut self,d:f32)->Result<&mut Self,MathError>{self.translate_on_axis(Vector3::Z,d)}
     /// Ordinary object +Z look direction in the parent's frame.
     pub fn look_at(&mut self,target:Vector3)->Result<&mut Self,MathError>{
-        let z=(target-self.effective_position()?).normalized();let x=self.up.cross(z).normalized();let y=z.cross(x);
-        if z==Vector3::ZERO||x==Vector3::ZERO{return Err(MathError::InvalidParameter);}
-        let q=Quaternion::from_rotation_matrix(crate::Matrix3::from_array([x.x,x.y,x.z,y.x,y.y,y.z,z.x,z.y,z.z]))?;
-        self.set_rotation_from_quaternion(q)
+        let orientation = Matrix4::look_at(target, self.effective_position()?, self.up)?;
+        self.set_rotation_from_matrix(orientation)
     }
 }
 /// Metallic-roughness material data. The name is retained verbatim on GLB export.
