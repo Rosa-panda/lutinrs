@@ -1,0 +1,72 @@
+name: Native graphics package
+on:
+  pull_request:
+    paths: ['gpu/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/gpu.yml']
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.1 --profile minimal --component clippy
+      - run: cargo +1.100.1 test -p lutinrs-gpu --locked
+      - run: cargo +1.100.1 clippy -p lutinrs-gpu --locked --all-targets -- -D warnings
+      - run: cargo +1.100.1 doc -p lutinrs-gpu --locked --no-deps
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install --yes libvulkan1 mesa-vulkan-drivers vulkan-validationlayers spirv-tools
+      - if: runner.os == 'Linux'
+        env:
+          LUTINRS_GPU_REQUIRE_VULKAN: '1'
+        run: |
+          # Mesa in newer Ubuntu noble-updates uses lvp_icd.json;
+          # the original noble package names it lvp_icd.x86_64.json.
+          for icd in /usr/share/vulkan/icd.d/lvp_icd.json /usr/share/vulkan/icd.d/lvp_icd.x86_64.json; do
+            if test -f "$icd"; then
+              export VK_DRIVER_FILES="$icd"
+              export LUTINRS_GPU_REQUIRE_DEVICE=1
+              echo "Selected software Vulkan ICD: $icd"
+              break
+            fi
+          done
+          if test -z "${LUTINRS_GPU_REQUIRE_DEVICE:-}"; then
+            echo "Software Vulkan ICD absent; graphics-device probe not required"
+          fi
+          if test -f /usr/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json; then
+            export LUTINRS_GPU_REQUIRE_VALIDATION=1
+            export VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
+            echo "Khronos validation and synchronization checks requested"
+          else
+            echo "Khronos validation layer absent; validation layer checks not available"
+          fi
+          cargo +1.100.1 run -p lutinrs-gpu --locked --example shader_fixture
+          spirv-val --target-env vulkan1.0 target/lutinrs-gpu-shaders/triangle.vert.spv
+          spirv-val --target-env vulkan1.0 target/lutinrs-gpu-shaders/triangle.frag.spv
+          spirv-val --target-env vulkan1.0 target/lutinrs-gpu-shaders/graph.frag.spv
+          spirv-val --target-env vulkan1.0 target/lutinrs-gpu-shaders/graph.vert.spv
+          spirv-val --target-env vulkan1.0 target/lutinrs-gpu-shaders/texture.frag.spv
+          spirv-val --target-env vulkan1.0 target/lutinrs-gpu-shaders/shadow.frag.spv
+          spirv-val --target-env vulkan1.0 target/lutinrs-gpu-shaders/map.comp.spv
+          set -o pipefail
+          cargo +1.100.1 run -p lutinrs-gpu --locked --example offscreen_plan 2>&1 | tee gpu-native.log
+          if grep -E 'Validation Error|VUID-|SYNC-HAZARD' gpu-native.log; then
+            echo "Vulkan validation error reported"
+            exit 1
+          fi
+      - if: runner.os != 'Linux'
+        run: cargo +1.100.1 run -p lutinrs-gpu --locked --example offscreen_plan
+      - if: runner.os == 'Linux'
+        run: |
+          rustup target add --toolchain 1.100.1 aarch64-linux-android
+          cargo +1.100.1 check --locked -p lutinrs-gpu --target aarch64-linux-android
+      - if: runner.os == 'macOS'
+        run: |
+          rustup target add --toolchain 1.100.1 aarch64-apple-ios
+          cargo +1.100.1 check --locked -p lutinrs-gpu --target aarch64-apple-ios
