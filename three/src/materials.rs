@@ -22,12 +22,40 @@ pub enum NormalMapType{#[default] TangentSpace,ObjectSpace}
 pub enum WireframeCap{Butt,#[default] Round,Square}
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
 pub enum WireframeJoin{#[default] Round,Bevel,Miter}
+/// Ordinary declared shader precision. A backend may not support the requested
+/// level; this descriptor does not compile a shader or query hardware.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum ShaderPrecision{Low,Medium,High}
+/// Bounded JSON-compatible authored material metadata, independent of shader
+/// execution or renderer resources.
+#[derive(Clone,Debug,PartialEq)]
+pub enum MaterialUserValue{
+    Null,Bool(bool),Number(f64),String(String),Array(Vec<MaterialUserValue>),Object(BTreeMap<String,MaterialUserValue>),
+}
+fn validate_metadata(value:&MaterialUserValue,depth:usize,nodes:&mut usize,bytes:&mut usize)->Result<(),crate::MathError>{
+    use MaterialUserValue::*;
+    if depth>32{return Err(crate::MathError::InvalidParameter);}
+    *nodes=nodes.checked_add(1).filter(|&n|n<=65_536).ok_or(crate::MathError::InvalidParameter)?;
+    match value{
+        Number(v) if !v.is_finite()=>return Err(crate::MathError::NonFinite),
+        String(v)=>{*bytes=bytes.checked_add(v.len()).filter(|&n|n<=1024*1024).ok_or(crate::MathError::InvalidParameter)?;},
+        Array(values)=>for v in values{validate_metadata(v,depth+1,nodes,bytes)?;},
+        Object(values)=>for (key,v) in values{
+            if key.len()>4096{return Err(crate::MathError::InvalidParameter);}
+            *bytes=bytes.checked_add(key.len()).filter(|&n|n<=1024*1024).ok_or(crate::MathError::InvalidParameter)?;
+            validate_metadata(v,depth+1,nodes,bytes)?;
+        },
+        _=>{}
+    }Ok(())
+}
 #[derive(Clone,Debug,PartialEq)]
 pub struct MaterialOptions{
     pub side:MaterialSide,pub blending:Blending,pub blend_src:BlendFactor,pub blend_dst:BlendFactor,pub blend_equation:BlendEquation,
     /// None inherits the corresponding RGB selector, as in r188 Material.
     pub blend_src_alpha:Option<BlendFactor>,pub blend_dst_alpha:Option<BlendFactor>,pub blend_equation_alpha:Option<BlendEquation>,
     pub blend_color:Color,pub blend_alpha:f32,
+    pub shadow_side:Option<MaterialSide>,pub allow_override:bool,pub precision:Option<ShaderPrecision>,
+    pub user_data:BTreeMap<String,MaterialUserValue>,
     pub depth_func:DepthFunction,pub depth_test:bool,pub depth_write:bool,pub color_write:bool,pub visible:bool,
     pub alpha_test:f32,pub alpha_hash:bool,pub premultiplied_alpha:bool,pub tone_mapped:bool,pub fog:bool,
     pub wireframe:bool,pub wireframe_linewidth:f32,pub wireframe_linecap:WireframeCap,pub wireframe_linejoin:WireframeJoin,pub dithering:bool,
@@ -37,10 +65,23 @@ pub struct MaterialOptions{
     pub clipping_planes:Vec<Plane>,pub clip_intersection:bool,pub clip_shadows:bool,
 }
 impl Default for MaterialOptions{
-    fn default()->Self{Self{side:MaterialSide::Front,blending:Blending::Normal,blend_src:BlendFactor::SrcAlpha,blend_dst:BlendFactor::OneMinusSrcAlpha,blend_equation:BlendEquation::Add,blend_src_alpha:None,blend_dst_alpha:None,blend_equation_alpha:None,blend_color:Color::BLACK,blend_alpha:0.0,depth_func:DepthFunction::LessEqual,depth_test:true,depth_write:true,color_write:true,visible:true,alpha_test:0.0,alpha_hash:false,premultiplied_alpha:false,tone_mapped:true,fog:true,wireframe:false,wireframe_linewidth:1.0,wireframe_linecap:WireframeCap::Round,wireframe_linejoin:WireframeJoin::Round,dithering:false,polygon_offset:false,polygon_offset_factor:0.0,polygon_offset_units:0.0,stencil_write:false,stencil_func:DepthFunction::Always,stencil_ref:0,stencil_write_mask:255,stencil_func_mask:255,stencil_fail:StencilOperation::Keep,stencil_z_fail:StencilOperation::Keep,stencil_z_pass:StencilOperation::Keep,clipping_planes:Vec::new(),clip_intersection:false,clip_shadows:false}}
+    fn default()->Self{Self{side:MaterialSide::Front,blending:Blending::Normal,blend_src:BlendFactor::SrcAlpha,blend_dst:BlendFactor::OneMinusSrcAlpha,blend_equation:BlendEquation::Add,blend_src_alpha:None,blend_dst_alpha:None,blend_equation_alpha:None,blend_color:Color::BLACK,blend_alpha:0.0,shadow_side:None,allow_override:true,precision:None,user_data:BTreeMap::new(),depth_func:DepthFunction::LessEqual,depth_test:true,depth_write:true,color_write:true,visible:true,alpha_test:0.0,alpha_hash:false,premultiplied_alpha:false,tone_mapped:true,fog:true,wireframe:false,wireframe_linewidth:1.0,wireframe_linecap:WireframeCap::Round,wireframe_linejoin:WireframeJoin::Round,dithering:false,polygon_offset:false,polygon_offset_factor:0.0,polygon_offset_units:0.0,stencil_write:false,stencil_func:DepthFunction::Always,stencil_ref:0,stencil_write_mask:255,stencil_func_mask:255,stencil_fail:StencilOperation::Keep,stencil_z_fail:StencilOperation::Keep,stencil_z_pass:StencilOperation::Keep,clipping_planes:Vec::new(),clip_intersection:false,clip_shadows:false}}
 }
 
 impl MaterialOptions{
+    pub fn set_user_data(&mut self,user_data:BTreeMap<String,MaterialUserValue>)->Result<&mut Self,crate::MathError>{
+        Self::validate_user_data(&user_data)?;self.user_data=user_data;Ok(self)
+    }
+    pub(crate) fn validate_user_data(user_data:&BTreeMap<String,MaterialUserValue>)->Result<(),crate::MathError>{
+        let(mut nodes,mut bytes)=(0usize,0usize);
+        for(key,value)in user_data{
+            if key.len()>4096{return Err(crate::MathError::InvalidParameter);}
+            bytes=bytes.checked_add(key.len()).filter(|&n|n<=1024*1024).ok_or(crate::MathError::InvalidParameter)?;
+            validate_metadata(value,1,&mut nodes,&mut bytes)?;
+        }Ok(())
+    }
+    /// Explicit material precision overrides a backend/default request.
+    pub fn effective_precision(&self,default:ShaderPrecision)->ShaderPrecision{self.precision.unwrap_or(default)}
     /// Resolve RGB and alpha equation/factors separately, matching r188
     /// WebGLState.setBlending and setMaterial. The return value contains
     /// [RGB, alpha] tuples of (equation, source factor, destination factor);
@@ -227,6 +268,19 @@ pub struct MaterialPatch {
     pub physical:Option<PhysicalParameters>,
 }
 impl MeshStandardMaterial{
+    /// r188 scene override policy: an opt-out keeps the authored material.
+    pub fn effective_scene_material<'a>(&'a self,override_material:Option<&'a Self>)->&'a Self{
+        if self.options.allow_override{override_material.unwrap_or(self)}else{self}
+    }
+    /// r188 WebGLShadowMap material face-side policy. Explicit shadowSide
+    /// always wins; VSM keeps the ordinary side, other shadow maps invert
+    /// front/back. This chooses metadata; no shadow map is rendered.
+    pub fn effective_shadow_side(&self,variance_shadow_map:bool)->MaterialSide{
+        if let Some(side)=self.options.shadow_side{return side;}
+        let side=if self.double_sided{MaterialSide::Double}else{self.options.side};
+        if variance_shadow_map{return side;}
+        match side{MaterialSide::Front=>MaterialSide::Back,MaterialSide::Back=>MaterialSide::Front,MaterialSide::Double=>MaterialSide::Double}
+    }
     #[doc(alias="setValues")]
     pub fn set_values(&mut self,patch:MaterialPatch)->Result<&mut Self,crate::MathError>{
         let mut next=self.clone();
@@ -262,6 +316,7 @@ impl MeshStandardMaterial{
         if [next.emissive_intensity,next.ao_map_intensity,next.light_map_intensity,next.env_map_intensity,next.options.wireframe_linewidth].iter().any(|x|!x.is_finite()||*x<0.0)||![next.options.polygon_offset_factor,next.options.polygon_offset_units,next.bump_scale,next.displacement_scale,next.displacement_bias].into_iter().all(f32::is_finite)||!next.env_map_rotation.angles.is_finite(){return Err(crate::MathError::NonFinite);}
         // Keep backend-specific validation separate: arbitrary shader and
         // physical parameters remain descriptions, not execution promises.
+        MaterialOptions::validate_user_data(&next.options.user_data)?;
         *self=next;Ok(self)
     }
 }

@@ -496,7 +496,7 @@ impl MaterialLoader{
             "SpriteMaterial"=>M::Sprite{rotation:number("rotation",0.0)?,size_attenuation:boolean("sizeAttenuation",true)?},
             _=>return Err(LoaderError::Unsupported{line:0}),
         };
-        for key in j.object()?.keys(){if !matches!(key.as_str(),"metadata"|"uuid"|"type"|"name"|"color"|"normalScale"|"clearcoatNormalScale"|"aoMapIntensity"|"lightMapIntensity"|"envMapIntensity"|"bumpScale"|"displacementScale"|"displacementBias"|"normalMapType"|"envMapRotation"|"wireframeLinecap"|"wireframeLinejoin"|"ior"|"reflectivity"|"transmission"|"thickness"|"attenuationDistance"|"attenuationColor"|"sheen"|"sheenColor"|"sheenRoughness"|"iridescence"|"iridescenceIOR"|"iridescenceThicknessRange"|"iridescenceThicknessMinimum"|"iridescenceThicknessMaximum"|"anisotropy"|"anisotropyRotation"|"specularIntensity"|"specularColor"|"dispersion"|"diffuseRoughness"|"retroreflectivity"|"roughness"|"metalness"|"emissive"|"emissiveIntensity"|"opacity"|"transparent"|"vertexColors"|"flatShading"|"side"|"alphaTest"|"visible"|"fog"|"toneMapped"|"clearcoat"|"clearcoatRoughness"|"specular"|"shininess"|"linewidth"|"scale"|"dashSize"|"gapSize"|"size"|"sizeAttenuation"|"rotation"|"depthPacking"|"referencePosition"|"nearDistance"|"farDistance"|"map"|"alphaMap"|"lightMap"|"aoMap"|"emissiveMap"|"bumpMap"|"normalMap"|"displacementMap"|"specularMap"|"roughnessMap"|"metalnessMap"|"envMap"|"gradientMap"|"matcap"|"clearcoatMap"|"clearcoatRoughnessMap"|"clearcoatNormalMap"|"transmissionMap"|"thicknessMap"|"sheenColorMap"|"sheenRoughnessMap"|"diffuseRoughnessMap"|"iridescenceMap"|"iridescenceThicknessMap"|"anisotropyMap"|"specularIntensityMap"|"specularColorMap"|"blending"|"blendSrc"|"blendDst"|"blendEquation"|"blendSrcAlpha"|"blendDstAlpha"|"blendEquationAlpha"|"blendColor"|"blendAlpha"|"depthFunc"|"depthTest"|"depthWrite"|"colorWrite"|"alphaHash"|"premultipliedAlpha"|"wireframe"|"wireframeLinewidth"|"dithering"|"polygonOffset"|"polygonOffsetFactor"|"polygonOffsetUnits"|"stencilWrite"|"stencilFunc"|"stencilRef"|"stencilWriteMask"|"stencilFuncMask"|"stencilFail"|"stencilZFail"|"stencilZPass"|"clipIntersection"|"clipShadows"|"vertexShader"|"fragmentShader"|"glslVersion"|"defines"|"uniforms"|"lights"|"clipping"){return Err(LoaderError::Unsupported{line:0});}}
+        for key in j.object()?.keys(){if !matches!(key.as_str(),"metadata"|"uuid"|"type"|"name"|"color"|"normalScale"|"clearcoatNormalScale"|"aoMapIntensity"|"lightMapIntensity"|"envMapIntensity"|"bumpScale"|"displacementScale"|"displacementBias"|"normalMapType"|"envMapRotation"|"wireframeLinecap"|"wireframeLinejoin"|"ior"|"reflectivity"|"transmission"|"thickness"|"attenuationDistance"|"attenuationColor"|"sheen"|"sheenColor"|"sheenRoughness"|"iridescence"|"iridescenceIOR"|"iridescenceThicknessRange"|"iridescenceThicknessMinimum"|"iridescenceThicknessMaximum"|"anisotropy"|"anisotropyRotation"|"specularIntensity"|"specularColor"|"dispersion"|"diffuseRoughness"|"retroreflectivity"|"roughness"|"metalness"|"emissive"|"emissiveIntensity"|"opacity"|"transparent"|"vertexColors"|"flatShading"|"side"|"alphaTest"|"visible"|"fog"|"toneMapped"|"clearcoat"|"clearcoatRoughness"|"specular"|"shininess"|"linewidth"|"scale"|"dashSize"|"gapSize"|"size"|"sizeAttenuation"|"rotation"|"depthPacking"|"referencePosition"|"nearDistance"|"farDistance"|"map"|"alphaMap"|"lightMap"|"aoMap"|"emissiveMap"|"bumpMap"|"normalMap"|"displacementMap"|"specularMap"|"roughnessMap"|"metalnessMap"|"envMap"|"gradientMap"|"matcap"|"clearcoatMap"|"clearcoatRoughnessMap"|"clearcoatNormalMap"|"transmissionMap"|"thicknessMap"|"sheenColorMap"|"sheenRoughnessMap"|"diffuseRoughnessMap"|"iridescenceMap"|"iridescenceThicknessMap"|"anisotropyMap"|"specularIntensityMap"|"specularColorMap"|"blending"|"blendSrc"|"blendDst"|"blendEquation"|"blendSrcAlpha"|"blendDstAlpha"|"blendEquationAlpha"|"blendColor"|"blendAlpha"|"shadowSide"|"allowOverride"|"precision"|"userData"|"depthFunc"|"depthTest"|"depthWrite"|"colorWrite"|"alphaHash"|"premultipliedAlpha"|"wireframe"|"wireframeLinewidth"|"dithering"|"polygonOffset"|"polygonOffsetFactor"|"polygonOffsetUnits"|"stencilWrite"|"stencilFunc"|"stencilRef"|"stencilWriteMask"|"stencilFuncMask"|"stencilFail"|"stencilZFail"|"stencilZPass"|"clipIntersection"|"clipShadows"|"vertexShader"|"fragmentShader"|"glslVersion"|"defines"|"uniforms"|"lights"|"clipping"){return Err(LoaderError::Unsupported{line:0});}}
         let mut m=crate::MeshStandardMaterial{model,color:color("color",if kind=="ShadowMaterial"{crate::Color::BLACK}else{crate::Color::WHITE})?,roughness:number("roughness",1.0)?,metalness:number("metalness",0.0)?,emissive:color("emissive",crate::Color::BLACK)?,emissive_intensity:number("emissiveIntensity",1.0)?,opacity:number("opacity",1.0)?,transparent:boolean("transparent",matches!(kind,"ShadowMaterial"|"SpriteMaterial"))?,vertex_colors:boolean("vertexColors",false)?,flat_shading:boolean("flatShading",false)?,clearcoat:number("clearcoat",0.0)?,clearcoat_roughness:number("clearcoatRoughness",0.0)?,..Default::default()};
         if let Some(name)=j.get("name"){m.name=name.string()?.to_owned();}
         let vec2=|name:&str,default:[f32;2]|->Result<[f32;2],LoaderError>{let Some(value)=j.get(name)else{return Ok(default);};let a=value.array()?;if a.len()!=2{return Err(LoaderError::Malformed{line:0});}let v=[a[0].number()?as f32,a[1].number()?as f32];if v.iter().any(|x|!x.is_finite()){return Err(LoaderError::NonFinite{line:0});}Ok(v)};
@@ -530,6 +530,38 @@ impl MaterialLoader{
         m.options.blend_equation_alpha=optional_uint("blendEquationAlpha")?.map(equation).transpose()?;
         m.options.blend_color=color("blendColor",crate::Color::BLACK)?;
         m.options.blend_alpha=number("blendAlpha",0.0)?;
+        m.options.shadow_side=match j.get("shadowSide"){
+            None|Some(crate::json::Json::Null)=>None,
+            Some(v)=>Some(match v.uint()?{0=>crate::MaterialSide::Front,1=>crate::MaterialSide::Back,2=>crate::MaterialSide::Double,_=>return Err(LoaderError::Malformed{line:0})}),
+        };
+        m.options.allow_override=boolean("allowOverride",true)?;
+        m.options.precision=match j.get("precision"){
+            None|Some(crate::json::Json::Null)=>None,
+            Some(v)=>Some(match v.string()?{"lowp"=>crate::ShaderPrecision::Low,"mediump"=>crate::ShaderPrecision::Medium,"highp"=>crate::ShaderPrecision::High,_=>return Err(LoaderError::Unsupported{line:0})}),
+        };
+        if let Some(data)=j.get("userData"){
+            fn metadata(value:&crate::json::Json,depth:usize,nodes:&mut usize,bytes:&mut usize)->Result<crate::MaterialUserValue,LoaderError>{
+                use crate::{json::Json as J,MaterialUserValue as U};
+                if depth>32{return Err(LoaderError::Limit);}
+                *nodes=nodes.checked_add(1).filter(|&n|n<=65_536).ok_or(LoaderError::Limit)?;
+                Ok(match value{
+                    J::Null=>U::Null,J::Bool(v)=>U::Bool(*v),J::Number(v)=>U::Number(*v),
+                    J::String(v)=>{*bytes=bytes.checked_add(v.len()).filter(|&n|n<=1024*1024).ok_or(LoaderError::Limit)?;U::String(v.clone())},
+                    J::Array(values)=>U::Array(values.iter().map(|v|metadata(v,depth+1,nodes,bytes)).collect::<Result<Vec<_>,_>>()?),
+                    J::Object(values)=>{
+                        let mut out=BTreeMap::new();
+                        for(key,value)in values{
+                            if key.len()>4096{return Err(LoaderError::Limit);}
+                            *bytes=bytes.checked_add(key.len()).filter(|&n|n<=1024*1024).ok_or(LoaderError::Limit)?;
+                            out.insert(key.clone(),metadata(value,depth+1,nodes,bytes)?);
+                        }U::Object(out)
+                    }
+                })
+            }
+            let mut nodes=0usize;let mut bytes=0usize;
+            let crate::MaterialUserValue::Object(data)=metadata(data,0,&mut nodes,&mut bytes)?else{return Err(LoaderError::Malformed{line:0});};
+            m.options.set_user_data(data).map_err(|_|LoaderError::Malformed{line:0})?;
+        }
         m.options.depth_func=match uint("depthFunc",3)?{0=>crate::DepthFunction::Never,1=>crate::DepthFunction::Always,2=>crate::DepthFunction::Less,3=>crate::DepthFunction::LessEqual,4=>crate::DepthFunction::Equal,5=>crate::DepthFunction::GreaterEqual,6=>crate::DepthFunction::Greater,7=>crate::DepthFunction::NotEqual,_=>return Err(LoaderError::Malformed{line:0})};
         m.options.depth_test=boolean("depthTest",true)?;m.options.depth_write=boolean("depthWrite",true)?;m.options.color_write=boolean("colorWrite",true)?;
         m.options.alpha_hash=boolean("alphaHash",false)?;m.options.premultiplied_alpha=boolean("premultipliedAlpha",false)?;

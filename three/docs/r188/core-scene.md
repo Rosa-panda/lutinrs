@@ -987,9 +987,9 @@
 | `Material.clippingPlanes` | `materials.rs` / `MaterialOptions::clipping_planes` | 部分 | typed state; backend execution not claimed |
 | `Material.clipIntersection` | `materials.rs` / `MaterialOptions::clip_intersection` | 部分 | typed state; backend execution not claimed |
 | `Material.clipShadows` | `materials.rs` / `MaterialOptions::clip_shadows` | 部分 | typed state; backend execution not claimed |
-| `Material.shadowSide` | `—` / `—` | 缺失 | 未见对应 native Material 字段；渲染状态执行另核 |
+| `Material.shadowSide` | `materials.rs / loaders.rs / three_json_records.rs` / `MaterialOptions::shadow_side / MeshStandardMaterial::effective_shadow_side` | 部分 | explicit side/null, r188 VSM vs other shadow-map side policy, JSON; no GPU shadow rendering |
 | `Material.colorWrite` | `materials.rs` / `MaterialOptions::color_write` | 部分 | typed state; backend execution not claimed |
-| `Material.precision` | `—` / `—` | 缺失 | 未见对应 native Material 字段；渲染状态执行另核 |
+| `Material.precision` | `materials.rs / loaders.rs / three_json_records.rs` / `ShaderPrecision / MaterialOptions::effective_precision` | 部分 | typed native default/override and explicit JSON extension; r188 does not persist precision by default; hardware/compiler deferred |
 | `Material.polygonOffset` | `materials.rs` / `MaterialOptions::polygon_offset` | 部分 | typed state; backend execution not claimed |
 | `Material.polygonOffsetFactor` | `materials.rs` / `MaterialOptions::polygon_offset_factor` | 部分 | typed state; backend execution not claimed |
 | `Material.polygonOffsetUnits` | `materials.rs` / `MaterialOptions::polygon_offset_units` | 部分 | typed state; backend execution not claimed |
@@ -997,10 +997,10 @@
 | `Material.alphaToCoverage` | `—` / `—` | 缺失 | 未见对应 native Material 字段；渲染状态执行另核 |
 | `Material.premultipliedAlpha` | `materials.rs` / `MaterialOptions::premultiplied_alpha` | 部分 | typed state; backend execution not claimed |
 | `Material.forceSinglePass` | `—` / `—` | 缺失 | 未见对应 native Material 字段；渲染状态执行另核 |
-| `Material.allowOverride` | `—` / `—` | 缺失 | 未见对应 native Material 字段；渲染状态执行另核 |
+| `Material.allowOverride` | `materials.rs / loaders.rs / three_json_records.rs` / `MaterialOptions::allow_override / MeshStandardMaterial::effective_scene_material` | 已实现 | actual native override choice and JSON; renderer invocation not claimed |
 | `Material.visible` | `materials.rs` / `MaterialOptions::visible` | 部分 | typed state; backend execution not claimed |
 | `Material.toneMapped` | `materials.rs` / `MaterialOptions::tone_mapped` | 部分 | typed state; backend execution not claimed |
-| `Material.userData` | `—` / `—` | 缺失 | 未见对应 native Material 字段；渲染状态执行另核 |
+| `Material.userData` | `materials.rs / loaders.rs / three_json_records.rs` / `MaterialUserValue / MaterialOptions::set_user_data` | 已实现 | bounded recursive JSON null/bool/finite number/string/array/object, static record parse/export |
 | `Material.version` | `—` / `—` | 缺失 | 未见对应 native Material 字段；渲染状态执行另核 |
 
 ### Materials.js

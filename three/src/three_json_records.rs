@@ -277,6 +277,22 @@ fn shader_numbers(w:&mut Writer,values:&[f32])->Result<(),Error>{
     w.push("]")
 }
 
+fn material_metadata(w:&mut Writer,value:&crate::MaterialUserValue)->Result<(),Error>{
+    use crate::MaterialUserValue::*;
+    match value{
+        Null=>w.push("null"),
+        Bool(v)=>w.push(if *v{"true"}else{"false"}),
+        Number(v)=>w.number(*v),
+        String(v)=>w.push(&quote(v)),
+        Array(values)=>{
+            w.push("[")?;for(i,v)in values.iter().enumerate(){if i!=0{w.push(",")?;}material_metadata(w,v)?;}w.push("]")
+        }
+        Object(values)=>{
+            w.push("{")?;for(i,(key,v))in values.iter().enumerate(){if i!=0{w.push(",")?;}w.text(key)?;w.push(":")?;material_metadata(w,v)?;}w.push("}")
+        }
+    }
+}
+
 /// Serialize an ordinary static material record in the accepted native JSON
 /// subset. No texture records or references, no shader/backend evaluation.
 /// Color fields are sRGB 24-bit hex in the file. The legacy double-sided flag
@@ -304,6 +320,7 @@ pub(crate) fn material_record(uuid:&str,m:&MeshStandardMaterial)->Result<String,
         M::Shader(_)=>"ShaderMaterial",M::RawShader(_)=>"RawShaderMaterial",
     };
     let o=&m.options;let p=&m.physical;
+    crate::MaterialOptions::validate_user_data(&o.user_data).map_err(|_|Error::Invalid)?;
     let side=match (m.double_sided,o.side){
         (true,crate::MaterialSide::Back)=>return Err(Error::Invalid),
         (true,_)|(_,crate::MaterialSide::Double)=>2,
@@ -354,6 +371,20 @@ pub(crate) fn material_record(uuid:&str,m:&MeshStandardMaterial)->Result<String,
         if let Some(v)=value{w.i(key,v)?;}else{w.field(key)?;w.push("null")?;}
     }
     w.color("blendColor",o.blend_color)?;w.f("blendAlpha",o.blend_alpha)?;
+    if let Some(side)=o.shadow_side{
+        w.i("shadowSide",match side{crate::MaterialSide::Front=>0,crate::MaterialSide::Back=>1,crate::MaterialSide::Double=>2})?;
+    }else{w.field("shadowSide")?;w.push("null")?;}
+    w.b("allowOverride",o.allow_override)?;
+    // Native precision metadata extension; r188 stores the property but
+    // its Material.toJSON does not persist it.
+    if let Some(precision)=o.precision{
+        w.s("precision",match precision{crate::ShaderPrecision::Low=>"lowp",crate::ShaderPrecision::Medium=>"mediump",crate::ShaderPrecision::High=>"highp"})?;
+    }
+    if !o.user_data.is_empty(){
+        w.field("userData")?;w.push("{")?;
+        for(i,(key,value))in o.user_data.iter().enumerate(){if i!=0{w.push(",")?;}w.text(key)?;w.push(":")?;material_metadata(&mut w,value)?;}
+        w.push("}")?;
+    }
     w.i("depthFunc",depth_func(o.depth_func))?;
     for(key,val)in [
         ("depthTest",o.depth_test),("depthWrite",o.depth_write),("colorWrite",o.color_write),("visible",o.visible),
