@@ -391,7 +391,7 @@ pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
         PrimitiveTopology::PointList => 0, PrimitiveTopology::LineList => 1, PrimitiveTopology::LineStrip => 2,
         PrimitiveTopology::TriangleList => 3, PrimitiveTopology::TriangleStrip => 4,
     };
-    let assembly = AssemblyState { s_type: 20, next: ptr::null(), flags: 0, topology, primitive_restart: 0 };
+    let assembly = AssemblyState { s_type: 20, next: ptr::null(), flags: 0, topology, primitive_restart: u32::from(plan.primitive_restart()) };
     let viewport = ViewportState { s_type: 22, next: ptr::null(), flags: 0, viewport_count: 1,
         viewports: ptr::null(), scissor_count: 1, scissors: ptr::null() };
     let mut dynamic_states = vec![0, 1]; // viewport, scissor

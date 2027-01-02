@@ -1145,7 +1145,7 @@ impl NativeDevice {
 
     /// Ordinary triangle fill or one-pixel wireframe, feature-gated natively.
     pub fn create_graph_pipeline_mode(&self, descriptor: GraphRenderDescriptor<'_>, polygon_mode: crate::api::PolygonMode) -> Result<NativeRenderPipeline, GpuError> {
-        self.create_graph_pipeline_inner(descriptor, false, polygon_mode)
+        self.create_graph_pipeline_inner(descriptor, false, polygon_mode, false)
     }
 
     pub fn create_depth_graph_pipeline(&self, descriptor: crate::render_plan::GraphDepthDescriptor<'_>) -> Result<NativeRenderPipeline, GpuError> {
@@ -1157,7 +1157,7 @@ impl NativeDevice {
         self.create_graph_pipeline_inner(GraphRenderDescriptor { vertex: descriptor.vertex, fragment: &fragment,
             vertex_buffers: descriptor.vertex_buffers, color: crate::api::ColorTargetState { format: crate::TextureFormat::Rgba8Unorm, blend: None, write_mask: 0 },
             second_color: None, additional_colors: &[], blend_constant: [0.0; 4], alpha_to_coverage: false, depth: Some(descriptor.depth), depth_bias: descriptor.depth_bias, stencil: descriptor.stencil, samples: 1, preserve_color: false, preserve_depth: descriptor.preserve_depth,
-            topology: descriptor.topology, front_face: descriptor.front_face, cull: descriptor.cull }, true, crate::api::PolygonMode::Fill)
+            topology: descriptor.topology, front_face: descriptor.front_face, cull: descriptor.cull }, true, crate::api::PolygonMode::Fill, false)
     }
 
     /// Depth-only alpha-tested geometry with a typed no-color fragment graph.
@@ -1168,12 +1168,18 @@ impl NativeDevice {
         self.create_graph_pipeline_inner(GraphRenderDescriptor { vertex: descriptor.vertex, fragment,
             vertex_buffers: descriptor.vertex_buffers, color: crate::api::ColorTargetState { format: crate::TextureFormat::Rgba8Unorm, blend: None, write_mask: 0 },
             second_color: None, additional_colors: &[], blend_constant: [0.0; 4], alpha_to_coverage: false, depth: Some(descriptor.depth), depth_bias: descriptor.depth_bias, stencil: descriptor.stencil, samples: 1, preserve_color: false, preserve_depth: descriptor.preserve_depth,
-            topology: descriptor.topology, front_face: descriptor.front_face, cull: descriptor.cull }, true, crate::api::PolygonMode::Fill)
+            topology: descriptor.topology, front_face: descriptor.front_face, cull: descriptor.cull }, true, crate::api::PolygonMode::Fill, false)
     }
 
-    fn create_graph_pipeline_inner(&self, descriptor: GraphRenderDescriptor<'_>, depth_only: bool, polygon_mode: crate::api::PolygonMode) -> Result<NativeRenderPipeline, GpuError> {
+    /// Fixed maximum-index primitive restart for ordinary line/triangle strips.
+    pub fn create_graph_strip_restart_pipeline(&self, descriptor: GraphRenderDescriptor<'_>) -> Result<NativeRenderPipeline, GpuError> {
+        self.create_graph_pipeline_inner(descriptor, false, crate::api::PolygonMode::Fill, true)
+    }
+
+    fn create_graph_pipeline_inner(&self, descriptor: GraphRenderDescriptor<'_>, depth_only: bool, polygon_mode: crate::api::PolygonMode, restart: bool) -> Result<NativeRenderPipeline, GpuError> {
         let mut plan = descriptor.validate_for_depth(depth_only)?;
         plan.set_polygon_mode(polygon_mode)?;
+        plan.set_primitive_restart(restart)?;
         if depth_only { plan.mark_depth_only(); }
         let plan = Rc::new(plan);
         #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -1358,6 +1364,9 @@ impl NativeDevice {
         }
         let maximum_vertex = if let Some(index) = request.index {
             self.require_backend(index.buffer.backend)?;
+            if pipeline.plan.primitive_restart() && request.base_vertex != 0 {
+                return Err(GpuError::InvalidDescriptor("portable strip restart requires zero base vertex"));
+            }
             let (mut start, mut length) = crate::render_plan::index_byte_range(index.buffer.descriptor, index.offset, index.format, request.range)?;
             // The initial non-robust native devices inspect actual index bytes
             // before submission; caller claims about maximum indices are not trusted.
@@ -1367,7 +1376,8 @@ impl NativeDevice {
             while length != 0 {
                 let take = length.min(scratch.len() as u64) as usize;
                 self.read_buffer(index.buffer, start, &mut scratch[..take])?;
-                maximum = maximum.max(crate::render_plan::scan_index_chunk(&scratch[..take], index.format, request.base_vertex)?);
+                maximum = maximum.max(crate::render_plan::scan_index_chunk_mode(&scratch[..take], index.format, request.base_vertex,
+                    pipeline.plan.primitive_restart(), self.backend == Backend::Metal)?);
                 start += take as u64;
                 length -= take as u64;
             }

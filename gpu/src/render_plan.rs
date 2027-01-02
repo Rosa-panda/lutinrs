@@ -73,6 +73,7 @@ pub struct RenderPlan {
     depth_only: bool,
     pub(crate) topology: PrimitiveTopology,
     polygon_mode: crate::api::PolygonMode,
+    primitive_restart: bool,
     point_size: Option<u8>,
     pub(crate) front_face: FrontFace,
     pub(crate) cull: CullMode,
@@ -179,7 +180,7 @@ impl GraphRenderDescriptor<'_> {
                 return Err(invalid("vertex layout does not provide required typed graph input"));
             }
         }
-        Ok(RenderPlan { vertex_buffers: layouts, color: self.color, second_color: self.second_color, additional_colors: self.additional_colors.to_vec(), blend_constant: self.blend_constant, alpha_to_coverage: self.alpha_to_coverage, depth: self.depth, depth_bias: self.depth_bias, stencil: self.stencil, samples: self.samples, preserve_color: self.preserve_color, preserve_depth: self.preserve_depth, depth_only: false, topology: self.topology, polygon_mode: crate::api::PolygonMode::Fill, point_size: self.vertex.point_size(),
+        Ok(RenderPlan { vertex_buffers: layouts, color: self.color, second_color: self.second_color, additional_colors: self.additional_colors.to_vec(), blend_constant: self.blend_constant, alpha_to_coverage: self.alpha_to_coverage, depth: self.depth, depth_bias: self.depth_bias, stencil: self.stencil, samples: self.samples, preserve_color: self.preserve_color, preserve_depth: self.preserve_depth, depth_only: false, topology: self.topology, polygon_mode: crate::api::PolygonMode::Fill, primitive_restart: false, point_size: self.vertex.point_size(),
             front_face: self.front_face, cull: self.cull, bindings: bindings.into_values().collect() })
     }
 }
@@ -202,6 +203,12 @@ impl RenderPlan {
     pub(crate) fn mark_depth_only(&mut self) { self.depth_only = true; }
     pub const fn topology(&self) -> PrimitiveTopology { self.topology }
     pub const fn polygon_mode(&self) -> crate::api::PolygonMode { self.polygon_mode }
+    pub const fn primitive_restart(&self) -> bool { self.primitive_restart }
+    pub(crate) fn set_primitive_restart(&mut self, enabled: bool) -> Result<(), GpuError> {
+        if enabled && !matches!(self.topology, PrimitiveTopology::LineStrip | PrimitiveTopology::TriangleStrip) { return Err(invalid("primitive restart requires strip topology")); }
+        self.primitive_restart = enabled;
+        Ok(())
+    }
     pub const fn point_size(&self) -> Option<u8> { self.point_size }
     pub(crate) fn set_polygon_mode(&mut self, mode: crate::api::PolygonMode) -> Result<(), GpuError> {
         if mode == crate::api::PolygonMode::Line && !matches!(self.topology, PrimitiveTopology::TriangleList | PrimitiveTopology::TriangleStrip) {
@@ -325,6 +332,13 @@ pub fn index_byte_range(buffer: BufferDescriptor, offset: u64, format: IndexForm
 
 /// Checked maximum referenced vertex over a chunk of native-endian index bytes.
 pub fn scan_index_chunk(bytes: &[u8], format: IndexFormat, base_vertex: i32) -> Result<u32, GpuError> {
+    scan_index_chunk_mode(bytes, format, base_vertex, false, false)
+}
+
+/// Native validation distinguishes the fixed restart sentinel from a vertex.
+/// Skip only if restart is actually enabled; Metal has a fixed sentinel so
+/// its ordinary disabled-restart path explicitly rejects it instead of silently diverging.
+pub(crate) fn scan_index_chunk_mode(bytes: &[u8], format: IndexFormat, base_vertex: i32, restart: bool, reject_sentinel: bool) -> Result<u32, GpuError> {
     fn apply(index: u32, base: i32) -> Result<u32, GpuError> {
         u32::try_from(i64::from(index) + i64::from(base)).map_err(|_| invalid("index plus base vertex outside nonnegative range"))
     }
@@ -334,12 +348,26 @@ pub fn scan_index_chunk(bytes: &[u8], format: IndexFormat, base_vertex: i32) -> 
         IndexFormat::Uint16 => {
             let (indices, remainder) = bytes.as_chunks::<2>();
             if !remainder.is_empty() { return Err(invalid("partial u16 index")); }
-            for word in indices { max = max.max(apply(u32::from(u16::from_ne_bytes(*word)), base_vertex)?); }
+            for word in indices {
+                let index = u16::from_ne_bytes(*word);
+                if index == u16::MAX {
+                    if restart { continue; }
+                    if reject_sentinel { return Err(invalid("fixed restart sentinel requires strip restart pipeline")); }
+                }
+                max = max.max(apply(u32::from(index), base_vertex)?);
+            }
         }
         IndexFormat::Uint32 => {
             let (indices, remainder) = bytes.as_chunks::<4>();
             if !remainder.is_empty() { return Err(invalid("partial u32 index")); }
-            for word in indices { max = max.max(apply(u32::from_ne_bytes(*word), base_vertex)?); }
+            for word in indices {
+                let index = u32::from_ne_bytes(*word);
+                if index == u32::MAX {
+                    if restart { continue; }
+                    if reject_sentinel { return Err(invalid("fixed restart sentinel requires strip restart pipeline")); }
+                }
+                max = max.max(apply(index, base_vertex)?);
+            }
         }
     }
     Ok(max)
