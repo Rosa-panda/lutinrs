@@ -473,8 +473,9 @@ mod native {
             use crate::image::{CompressionFamily, ImageFormat::*, ImageShape, ImageUsage};
             self.active()?;
             descriptor.validate_native_baseline()?;
-            // Metal BC1 is RGBA; do not reinterpret opaque RGB blocks as alpha-bearing blocks.
-            if matches!(descriptor.format(), Bc1RgbUnorm | Bc1RgbSrgb) { return Err(GpuError::NotImplemented(Backend::Metal)); }
+            // Metal BC1 is RGBA; do not reinterpret opaque RGB blocks. Plain RGB8
+            // availability is not proven across the admitted Metal families.
+            if matches!(descriptor.format(), Bc1RgbUnorm | Bc1RgbSrgb | Rgb8Unorm | Rgb8Srgb) { return Err(GpuError::NotImplemented(Backend::Metal)); }
             if let Some(compression) = descriptor.format().compression_family() {
                 let device = self.0.device.ptr();
                 if compression == CompressionFamily::Bc {

@@ -241,9 +241,10 @@ impl PersistentDevice {
             for layer in region.base_layer + 1..region.base_layer + region.layer_count {
                 transitions.push(image.transfer_state(region.mip, layer, TRANSFER_DST)?);
             }
-            // All admitted image texels/blocks divide 16; keep each region
-            // buffer offset a multiple of that and the Vulkan four-byte rule.
-            total = total.checked_add(15).ok_or(GpuError::SizeOverflow)? & !15;
+            // RGB8 needs a multiple of three; 12 also satisfies four-byte alignment.
+            // Other admitted texel/block byte widths divide 16.
+            let alignment = if image.descriptor.format().block().bytes == 3 { 12 } else { 16 };
+            total = total.checked_add(alignment - 1).ok_or(GpuError::SizeOverflow)? / alignment * alignment;
             copy_region.buffer_offset = total as u64;
             total = total.checked_add(upload.bytes.len()).ok_or(GpuError::SizeOverflow)?;
             copy_region.layers[3] = region.layer_count;
@@ -378,7 +379,8 @@ impl PersistentDevice {
             for layer in region.base_layer + 1..region.base_layer + region.layer_count {
                 transitions.push(image.transfer_state(region.mip, layer, TRANSFER_SRC)?);
             }
-            total = total.checked_add(15).ok_or(GpuError::SizeOverflow)? & !15;
+            let alignment = if image.descriptor.format().block().bytes == 3 { 12 } else { 16 };
+            total = total.checked_add(alignment - 1).ok_or(GpuError::SizeOverflow)? / alignment * alignment;
             copy_region.buffer_offset = total as u64;
             total = total.checked_add(read.output.len()).ok_or(GpuError::SizeOverflow)?;
             copy_region.layers[3] = region.layer_count;
