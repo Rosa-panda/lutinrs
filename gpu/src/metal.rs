@@ -403,6 +403,15 @@ mod native {
             Ok(())
         }
 
+        // Metal uses directly bound resources rather than retained descriptor
+        // pools; the cross-backend trim still validates the actual owner.
+        pub(crate) fn trim_render_pipeline_caches(&self,pipeline:&Rc<PersistentGraphPipeline>)->Result<(),GpuError>{
+            self.same(&pipeline.pipeline)
+        }
+        pub(crate) fn trim_compute_pipeline_caches(&self,pipeline:&Rc<PersistentResource>)->Result<(),GpuError>{
+            self.same(pipeline)
+        }
+
         pub(crate) fn open(choice: crate::native_device::AdapterChoice) -> Result<Self, GpuError> {
             let _pool = Pool::new()?;
             let device = selected_device(choice)?;

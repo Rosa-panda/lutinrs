@@ -438,6 +438,39 @@ impl NativeDevice {
         {Err(GpuError::NotImplemented(self.backend))}
     }
 
+    /// Release internal descriptor/framebuffer reuse associated with an
+    /// owned render pipeline. Texture-owned framebuffers may be trimmed
+    /// separately with trim_texture_caches.
+    pub fn trim_render_pipeline_caches(&self,pipeline:&NativeRenderPipeline)->Result<(),GpuError>{
+        self.require_backend(pipeline.backend)?;
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        {self.metal.trim_render_pipeline_caches(&pipeline.metal)}
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        {self.vulkan.trim_render_pipeline_caches(&pipeline.vulkan)}
+        #[cfg(not(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows")))]
+        {Err(GpuError::NotImplemented(self.backend))}
+    }
+
+    pub fn trim_compute_pipeline_caches(&self,pipeline:&NativeComputePipeline)->Result<(),GpuError>{
+        self.require_backend(pipeline.backend)?;
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        {self.metal.trim_compute_pipeline_caches(&pipeline.metal)}
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        {self.vulkan.trim_compute_pipeline_caches(&pipeline.vulkan)}
+        #[cfg(not(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows")))]
+        {Err(GpuError::NotImplemented(self.backend))}
+    }
+
+    pub fn trim_image_compute_pipeline_caches(&self,pipeline:&NativeImageComputePipeline)->Result<(),GpuError>{
+        self.require_backend(pipeline.backend)?;
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        {self.metal.trim_compute_pipeline_caches(&pipeline.metal)}
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        {self.vulkan.trim_compute_pipeline_caches(&pipeline.vulkan)}
+        #[cfg(not(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows")))]
+        {Err(GpuError::NotImplemented(self.backend))}
+    }
+
     /// Open a persistent graphics device and queue on an available Metal or
     /// Vulkan backend. No mock device is returned when native graphics is absent.
     pub fn open(backend: Backend) -> Result<Self, GpuError> { Self::open_adapter(backend, AdapterChoice::Default) }

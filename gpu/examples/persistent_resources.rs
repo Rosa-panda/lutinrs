@@ -124,6 +124,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().any(|arg|arg=="--trim") {
         device.trim_caches()?;
         device.trim_texture_caches(&texture)?;
+        device.trim_compute_pipeline_caches(&compute_pipeline)?;
         device.dispatch_compute_pipeline_map(&compute_pipeline,&input,&computed,3)?;
         device.read_buffer(&computed,0,&mut readback)?;
         assert!(readback.as_chunks::<4>().0.iter().all(|word|f32::from_ne_bytes(*word)==1.0));
