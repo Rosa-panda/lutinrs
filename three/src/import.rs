@@ -249,7 +249,7 @@ fn read_light(node: &Json, doc: &Json, mut object: Object3D) -> Result<Option<Li
 fn unit(v: f32) -> bool {
     (0.0..=1.0).contains(&v)
 }
-fn material(j: &Json) -> Result<MeshStandardMaterial, ImportError> {
+fn material(j: &Json,r188_material_extensions:bool) -> Result<MeshStandardMaterial, ImportError> {
     j.object()?;
 
     let pbr = j.get("pbrMetallicRoughness");
@@ -268,6 +268,7 @@ fn material(j: &Json) -> Result<MeshStandardMaterial, ImportError> {
     let mut unlit = false;
     let (mut clearcoat, mut clearcoat_roughness) = (0.0, 0.0);
     let mut physical=crate::PhysicalParameters::default();
+    let mut bump_scale=1.0;let mut draft_physical=false;
     if let Some(e) = j.get("extensions") {
         for (k, v) in e.object()? {
             v.object()?;
@@ -286,6 +287,12 @@ fn material(j: &Json) -> Result<MeshStandardMaterial, ImportError> {
                 "KHR_materials_iridescence"=>{physical.iridescence=float(v,"iridescenceFactor",0.0)?;physical.iridescence_ior=float(v,"iridescenceIor",1.3)?;physical.iridescence_thickness_range=[float(v,"iridescenceThicknessMinimum",100.0)?,float(v,"iridescenceThicknessMaximum",400.0)?];}
                 "KHR_materials_anisotropy"=>{physical.anisotropy=float(v,"anisotropyStrength",0.0)?;physical.anisotropy_rotation=float(v,"anisotropyRotation",0.0)?;}
                 "KHR_materials_dispersion"=>physical.dispersion=float(v,"dispersion",0.0)?,
+                "KHR_materials_diffuse_roughness" if r188_material_extensions=>{
+                    physical.diffuse_roughness=float(v,"diffuseRoughnessFactor",0.0)?;draft_physical=true;
+                }
+                "EXT_materials_bump" if r188_material_extensions=>{
+                    bump_scale=float(v,"bumpFactor",1.0)?;draft_physical=true;
+                }
                 _ => return Err(ImportError::UnsupportedFeature(k.clone())),
             }
         }
@@ -295,7 +302,7 @@ fn material(j: &Json) -> Result<MeshStandardMaterial, ImportError> {
         let encoded=color.to_array().map(|c|c*sheen);let original=physical.sheen_color.to_array();if encoded.into_iter().zip(original).any(|(a,b)|(a-b).abs()>1e-5){return Err(ImportError::InvalidAttribute);}physical.sheen=sheen;physical.sheen_color=color;
     }
     physical.validate().map_err(|_|ImportError::InvalidAttribute)?;
-    if unlit&&(physical!=crate::PhysicalParameters::default()||clearcoat!=0.0||clearcoat_roughness!=0.0){return Err(ImportError::UnsupportedFeature("unlit physical extensions".into()));}
+    if unlit&&(physical!=crate::PhysicalParameters::default()||clearcoat!=0.0||clearcoat_roughness!=0.0||draft_physical){return Err(ImportError::UnsupportedFeature("unlit physical extensions".into()));}
     if !base.into_iter().all(unit)
         || !emission.into_iter().all(unit)
         || !unit(metal)
@@ -330,7 +337,8 @@ fn material(j: &Json) -> Result<MeshStandardMaterial, ImportError> {
         clearcoat_roughness,
         flat_shading: false,
         physical,
-        model: if unlit { crate::MaterialModel::Basic } else if clearcoat>0.0 || clearcoat_roughness>0.0 || physical!=crate::PhysicalParameters::default() { crate::MaterialModel::Physical } else { crate::MaterialModel::Standard },
+        bump_scale,
+        model: if unlit { crate::MaterialModel::Basic } else if draft_physical || clearcoat>0.0 || clearcoat_roughness>0.0 || physical!=crate::PhysicalParameters::default() { crate::MaterialModel::Physical } else { crate::MaterialModel::Standard },
         options: crate::MaterialOptions { alpha_test: alpha_cutoff,..Default::default() },
         ..Default::default()
     })
@@ -392,7 +400,7 @@ struct Reader<'a> {
     doc: &'a Json,
     buffers:Vec<&'a[u8]>,
     image_inputs:&'a[Option<GltfImageInput<'a>>],
-    quantized_mesh:bool,
+    quantized_mesh:bool,r188_material_extensions:bool,
     visited: Vec<bool>,
     allocated: usize,
     texture_cache:std::collections::HashMap<(usize,bool),std::sync::Arc<crate::Texture>>,
@@ -521,7 +529,7 @@ impl<'a> Reader<'a> {
     fn material_at(&mut self,index:usize)->Result<MeshStandardMaterial,ImportError>{
         let doc=self.doc;
         let j=array(doc,"materials")?.get(index).ok_or(ImportError::InvalidReference)?;
-        let mut m=material(j)?;
+        let mut m=material(j,self.r188_material_extensions)?;
         let mut resolve=|info:&Json,srgb:bool|->Result<std::sync::Arc<crate::Texture>,ImportError>{
             let base=self.map_texture(required(info,"index")?.uint()?,srgb)?;
             let mut t=(*base).clone();let mut channel=uint(info,"texCoord",0)?;
@@ -557,6 +565,8 @@ impl<'a> Reader<'a> {
                 ("KHR_materials_iridescence","iridescenceTexture",false,&mut m.maps.iridescence_map),
                 ("KHR_materials_iridescence","iridescenceThicknessTexture",false,&mut m.maps.iridescence_thickness_map),
                 ("KHR_materials_anisotropy","anisotropyTexture",false,&mut m.maps.anisotropy_map),
+                ("KHR_materials_diffuse_roughness","diffuseRoughnessTexture",false,&mut m.maps.diffuse_roughness_map),
+                ("EXT_materials_bump","bumpTexture",false,&mut m.maps.bump_map),
             ]{
                 if let Some(info)=find(ext,name){
                     if name=="clearcoatNormalTexture"{let scale=float(info,"scale",1.0)?;m.clearcoat_normal_scale=Vector2::new(scale,scale);}
@@ -565,7 +575,7 @@ impl<'a> Reader<'a> {
             }
         }
         if matches!(m.model,crate::MaterialModel::Basic)&&m.maps.has_advanced(){return Err(ImportError::UnsupportedFeature("unlit physical maps".into()));}
-        if m.maps.clearcoat_map.is_some()||m.maps.clearcoat_roughness_map.is_some()||m.maps.clearcoat_normal_map.is_some()||m.maps.transmission_map.is_some()||m.maps.thickness_map.is_some()||m.maps.sheen_color_map.is_some()||m.maps.sheen_roughness_map.is_some()||m.maps.specular_intensity_map.is_some()||m.maps.specular_color_map.is_some()||m.maps.iridescence_map.is_some()||m.maps.iridescence_thickness_map.is_some()||m.maps.anisotropy_map.is_some(){m.model=crate::MaterialModel::Physical;}
+        if m.maps.clearcoat_map.is_some()||m.maps.clearcoat_roughness_map.is_some()||m.maps.clearcoat_normal_map.is_some()||m.maps.transmission_map.is_some()||m.maps.thickness_map.is_some()||m.maps.sheen_color_map.is_some()||m.maps.sheen_roughness_map.is_some()||m.maps.specular_intensity_map.is_some()||m.maps.specular_color_map.is_some()||m.maps.iridescence_map.is_some()||m.maps.iridescence_thickness_map.is_some()||m.maps.anisotropy_map.is_some()||m.maps.diffuse_roughness_map.is_some()||m.maps.bump_map.is_some(){m.model=crate::MaterialModel::Physical;}
         Ok(m)
     }
     fn colors(&mut self,index:usize)->Result<Vec<Color>,ImportError>{
@@ -1189,18 +1199,23 @@ pub fn import_glb(bytes: &[u8]) -> Result<Scene, ImportError> {
     import_glb_with_images(bytes,&[])
 }
 pub fn import_glb_with_images(bytes:&[u8],images:&[Option<GltfImageInput<'_>>])->Result<Scene,ImportError>{
-    import_glb_variant_internal(bytes,images,None)
+    import_glb_variant_internal(bytes,images,None,false)
 }
 /// Instantiate an ordinary static scene with one authored material variant.
 /// The scene owns the resolved materials; this does not retain a live
 /// variant registry or implement renderer switching.
 pub fn import_glb_with_material_variant(bytes:&[u8],variant:usize)->Result<Scene,ImportError>{
-    import_glb_variant_internal(bytes,&[],Some(variant))
+    import_glb_variant_internal(bytes,&[],Some(variant),false)
 }
 pub fn import_glb_with_material_variant_and_images(bytes:&[u8],variant:usize,images:&[Option<GltfImageInput<'_>>])->Result<Scene,ImportError>{
-    import_glb_variant_internal(bytes,images,Some(variant))
+    import_glb_variant_internal(bytes,images,Some(variant),false)
 }
-fn import_glb_variant_internal(bytes:&[u8],images:&[Option<GltfImageInput<'_>>],active:Option<usize>)->Result<Scene,ImportError>{
+/// Explicit opt-in to the material extensions implemented by pinned Three.js
+/// r188 whose specification status is not asserted here.
+pub fn import_glb_with_r188_material_extensions(bytes:&[u8],images:&[Option<GltfImageInput<'_>>],variant:Option<usize>)->Result<Scene,ImportError>{
+    import_glb_variant_internal(bytes,images,variant,true)
+}
+fn import_glb_variant_internal(bytes:&[u8],images:&[Option<GltfImageInput<'_>>],active:Option<usize>,r188_material_extensions:bool)->Result<Scene,ImportError>{
     let (mut doc,bin)=split_glb(bytes)?;
     resolve_material_variant(&mut doc,active)?;
     let buffers=array(&doc,"buffers")?;
@@ -1213,7 +1228,7 @@ fn import_glb_variant_internal(bytes:&[u8],images:&[Option<GltfImageInput<'_>>],
     };
     let definitions=array(&doc,"images")?;
     if definitions.len()>4096||(!images.is_empty()&&images.len()!=definitions.len()){return Err(ImportError::InvalidReference);}
-    import_document(&doc,buffers,images)
+    import_document(&doc,buffers,images,r188_material_extensions)
 }
 
 /// Local JSON glTF with caller-supplied raw buffers indexed by the document.
@@ -1226,12 +1241,15 @@ pub fn import_gltf_json(bytes:&[u8],supplied:&[Option<&[u8]>])->Result<Scene,Imp
 /// Missing resources may be embedded data URIs; external URI resolution is
 /// deliberately not performed by the library.
 pub fn import_gltf_json_with_resources(bytes:&[u8],supplied:&[Option<&[u8]>],images:&[Option<GltfImageInput<'_>>])->Result<Scene,ImportError>{
-    import_gltf_json_variant_internal(bytes,supplied,images,None)
+    import_gltf_json_variant_internal(bytes,supplied,images,None,false)
 }
 pub fn import_gltf_json_with_material_variant(bytes:&[u8],variant:usize,supplied:&[Option<&[u8]>],images:&[Option<GltfImageInput<'_>>])->Result<Scene,ImportError>{
-    import_gltf_json_variant_internal(bytes,supplied,images,Some(variant))
+    import_gltf_json_variant_internal(bytes,supplied,images,Some(variant),false)
 }
-fn import_gltf_json_variant_internal(bytes:&[u8],supplied:&[Option<&[u8]>],images:&[Option<GltfImageInput<'_>>],active:Option<usize>)->Result<Scene,ImportError>{
+pub fn import_gltf_json_with_r188_material_extensions(bytes:&[u8],supplied:&[Option<&[u8]>],images:&[Option<GltfImageInput<'_>>],variant:Option<usize>)->Result<Scene,ImportError>{
+    import_gltf_json_variant_internal(bytes,supplied,images,variant,true)
+}
+fn import_gltf_json_variant_internal(bytes:&[u8],supplied:&[Option<&[u8]>],images:&[Option<GltfImageInput<'_>>],active:Option<usize>,r188_material_extensions:bool)->Result<Scene,ImportError>{
     if bytes.len()>MAX_BYTES{return Err(ImportError::TooLarge);}
     let mut doc=json::parse(bytes)?;resolve_material_variant(&mut doc,active)?;
     let definitions=array(&doc,"buffers")?;
@@ -1250,7 +1268,7 @@ fn import_gltf_json_variant_internal(bytes:&[u8],supplied:&[Option<&[u8]>],image
         }
     }
     let buffers=owned.iter().enumerate().map(|(i,v)|v.as_deref().or_else(||supplied.get(i).copied().flatten()).ok_or(ImportError::InvalidReference)).collect::<Result<Vec<_>,_>>()?;
-    import_document(&doc,buffers,images)
+    import_document(&doc,buffers,images,r188_material_extensions)
 }
 fn decode_local_image(mime:&str,bytes:&[u8])->Result<crate::TextureImage,ImportError>{
     match mime{
@@ -1275,7 +1293,7 @@ fn decode_embedded(uri:&str,prefix:&str)->Result<Vec<u8>,ImportError>{
     }
     if out.len()>MAX_BYTES{return Err(ImportError::TooLarge);}Ok(out)
 }
-fn import_document<'a>(doc:&'a Json,buffers:Vec<&'a[u8]>,image_inputs:&'a[Option<GltfImageInput<'a>>])->Result<Scene,ImportError>{
+fn import_document<'a>(doc:&'a Json,buffers:Vec<&'a[u8]>,image_inputs:&'a[Option<GltfImageInput<'a>>],r188_material_extensions:bool)->Result<Scene,ImportError>{
     if required(required(doc, "asset")?, "version")?.string()? != "2.0" {
         return Err(ImportError::Unsupported);
     }
@@ -1297,6 +1315,7 @@ fn import_document<'a>(doc:&'a Json,buffers:Vec<&'a[u8]>,image_inputs:&'a[Option
         .iter()
         .chain(array(doc, "extensionsUsed")?)
     {
+        if r188_material_extensions&&matches!(e.string()?,"KHR_materials_diffuse_roughness"|"EXT_materials_bump"){continue;}
         if !matches!(
             e.string()?,
             "KHR_materials_emissive_strength" | "KHR_materials_clearcoat" | "KHR_materials_unlit" | "KHR_lights_punctual" | "KHR_materials_ior" | "KHR_materials_transmission" | "KHR_materials_volume" | "KHR_materials_sheen" | "KHR_materials_specular" | "KHR_materials_iridescence" | "KHR_materials_anisotropy" | "KHR_materials_dispersion" | "KHR_texture_transform" | "KHR_mesh_quantization" | "EXT_mesh_gpu_instancing"
@@ -1316,7 +1335,7 @@ fn import_document<'a>(doc:&'a Json,buffers:Vec<&'a[u8]>,image_inputs:&'a[Option
         doc,
         buffers,
         image_inputs,
-        quantized_mesh,
+        quantized_mesh,r188_material_extensions,
         visited: vec![false; nodes.len()],
         allocated: 0,
         texture_cache:std::collections::HashMap::new(),

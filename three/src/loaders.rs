@@ -1202,3 +1202,13 @@ impl GLTFLoader {
         check_bytes(bytes)?;Ok(crate::import_gltf_json_with_material_variant(bytes,variant,buffers,images)?)
     }
 }
+
+impl GLTFLoader {
+    /// Pinned r188 draft material conventions are never enabled by parse().
+    pub fn parse_glb_r188_material_extensions(&self,bytes:&[u8],images:&[Option<crate::GltfImageInput<'_>>],variant:Option<usize>)->Result<Scene,LoaderError>{
+        check_bytes(bytes)?;Ok(crate::import_glb_with_r188_material_extensions(bytes,images,variant)?)
+    }
+    pub fn parse_json_r188_material_extensions(&self,bytes:&[u8],buffers:&[Option<&[u8]>],images:&[Option<crate::GltfImageInput<'_>>],variant:Option<usize>)->Result<Scene,LoaderError>{
+        check_bytes(bytes)?;Ok(crate::import_gltf_json_with_r188_material_extensions(bytes,buffers,images,variant)?)
+    }
+}

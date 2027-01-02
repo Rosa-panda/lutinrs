@@ -91,7 +91,7 @@ struct Writer {
     clearcoat: bool,
     unlit: bool,
     physical_extensions:std::collections::BTreeSet<&'static str>,
-    texture_transform:bool,
+    texture_transform:bool,r188_material_extensions:bool,
     gpu_instances:bool,gpu_instances_used:bool,texture_encoding:GltfTextureEncoding,
     lights: Vec<String>,
     cameras: Vec<String>,
@@ -248,6 +248,7 @@ impl Writer {
         let mut other_maps=m.maps.clone();
         other_maps.map=None;other_maps.normal_map=None;other_maps.ao_map=None;other_maps.emissive_map=None;other_maps.roughness_map=None;other_maps.metalness_map=None;
         other_maps.clearcoat_map=None;other_maps.clearcoat_roughness_map=None;other_maps.clearcoat_normal_map=None;other_maps.transmission_map=None;other_maps.thickness_map=None;other_maps.sheen_color_map=None;other_maps.sheen_roughness_map=None;other_maps.iridescence_map=None;other_maps.iridescence_thickness_map=None;other_maps.anisotropy_map=None;other_maps.specular_intensity_map=None;other_maps.specular_color_map=None;
+        if self.r188_material_extensions{other_maps.diffuse_roughness_map=None;other_maps.bump_map=None;}
         if other_maps.has_any(){return Err(ExportError::UnsupportedFeature("glTF advanced material textures"));}
         let base_texture=if let Some(map)=&m.maps.map{let index=self.map_texture(map,true,true)?;format!(",\"baseColorTexture\":{}",self.texture_info(index,map)?)}else{String::new()};
         let metal_rough_texture=if let Some(info)=self.metallic_roughness_texture(m.maps.roughness_map.as_ref(),m.maps.metalness_map.as_ref())?{format!(",\"metallicRoughnessTexture\":{info}")}else{String::new()};
@@ -282,6 +283,7 @@ impl Writer {
         }
         // Extension-specific texture info is generated before temporarily
         // borrowing the extension-name set for the scalar JSON construction.
+        let r188_material_extensions=self.r188_material_extensions;
         let mut slot=|name:&str,map:Option<&std::sync::Arc<crate::Texture>>,srgb:bool|->Result<String,ExportError>{
             if let Some(map)=map{
                 let index=self.map_texture(map,srgb,true)?;let mut info=self.texture_info(index,map)?;
@@ -296,6 +298,9 @@ impl Writer {
         let specular_maps=format!("{}{}",slot("specularTexture",m.maps.specular_intensity_map.as_ref(),false)?,slot("specularColorTexture",m.maps.specular_color_map.as_ref(),true)?);
         let iridescence_maps=format!("{}{}",slot("iridescenceTexture",m.maps.iridescence_map.as_ref(),false)?,slot("iridescenceThicknessTexture",m.maps.iridescence_thickness_map.as_ref(),false)?);
         let anisotropy_map=slot("anisotropyTexture",m.maps.anisotropy_map.as_ref(),false)?;
+        let (diffuse_roughness_map,bump_map)=if r188_material_extensions{
+            (slot("diffuseRoughnessTexture",m.maps.diffuse_roughness_map.as_ref(),false)?,slot("bumpTexture",m.maps.bump_map.as_ref(),false)?)
+        }else{(String::new(),String::new())};
         let mut emissive = m.emissive.to_array();
         let mut extensions = Vec::new();
         if matches!(&m.model,crate::MaterialModel::Basic){extensions.push("\"KHR_materials_unlit\":{}".into());self.unlit=true;}
@@ -316,7 +321,8 @@ impl Writer {
         }
         if m.maps.normal_map.is_some()&&m.normal_map_type!=crate::NormalMapType::TangentSpace{return Err(ExportError::UnsupportedFeature("non-tangent-space glTF normal map"));}
         let p=m.physical;let def=crate::PhysicalParameters::default();
-        if p.diffuse_roughness!=0.0||p.retroreflectivity!=0.0||m.maps.diffuse_roughness_map.is_some(){return Err(ExportError::UnsupportedFeature("r188 rough diffuse/retroreflective material without glTF extension"));}
+        if p.retroreflectivity!=0.0||!r188_material_extensions&&(p.diffuse_roughness!=0.0||m.maps.diffuse_roughness_map.is_some()){return Err(ExportError::UnsupportedFeature("r188 rough diffuse/retroreflective material without enabled glTF extension"));}
+        if r188_material_extensions&&(!m.bump_scale.is_finite()||matches!(&m.model,crate::MaterialModel::Basic)&&m.bump_scale!=1.0){return Err(ExportError::InvalidMaterial);}
         let mut physical=|name:&'static str,value:String|{self.physical_extensions.insert(name);extensions.push(format!("\"{name}\":{value}"));};
         if p.ior!=def.ior{physical("KHR_materials_ior",format!("{{\"ior\":{}}}",p.ior));}
         let volume=p.thickness!=def.thickness||p.attenuation_distance!=def.attenuation_distance||p.attenuation_color!=def.attenuation_color||!thickness_map.is_empty();
@@ -331,6 +337,12 @@ impl Writer {
         if p.iridescence!=def.iridescence||p.iridescence_ior!=def.iridescence_ior||p.iridescence_thickness_range!=def.iridescence_thickness_range||!iridescence_maps.is_empty(){physical("KHR_materials_iridescence",format!("{{\"iridescenceFactor\":{},\"iridescenceIor\":{},\"iridescenceThicknessMinimum\":{},\"iridescenceThicknessMaximum\":{}{iridescence_maps}}}",p.iridescence,p.iridescence_ior,p.iridescence_thickness_range[0],p.iridescence_thickness_range[1]));}
         if p.anisotropy!=def.anisotropy||p.anisotropy_rotation!=def.anisotropy_rotation||!anisotropy_map.is_empty(){physical("KHR_materials_anisotropy",format!("{{\"anisotropyStrength\":{},\"anisotropyRotation\":{}{anisotropy_map}}}",p.anisotropy,p.anisotropy_rotation));}
         if p.dispersion!=0.0{physical("KHR_materials_dispersion",format!("{{\"dispersion\":{}}}",p.dispersion));}
+        if r188_material_extensions&&(p.diffuse_roughness!=0.0||!diffuse_roughness_map.is_empty()){
+            physical("KHR_materials_diffuse_roughness",format!("{{\"diffuseRoughnessFactor\":{}{diffuse_roughness_map}}}",p.diffuse_roughness));
+        }
+        if r188_material_extensions&&(m.bump_scale!=1.0||!bump_map.is_empty()){
+            physical("EXT_materials_bump",format!("{{\"bumpFactor\":{}{bump_map}}}",m.bump_scale));
+        }
         let physical_extra=if sheen{format!(",\"extras\":{{\"lutinrsPhysical\":{{\"sheen\":{},\"sheenColor\":{}}}}}",p.sheen,nums(&p.sheen_color.to_array()))}else{String::new()};
         let ext = if extensions.is_empty() {
             String::new()
@@ -847,11 +859,19 @@ pub fn export_glb(scene: &Scene) -> Result<Vec<u8>, ExportError> {export_glb_wit
 /// and ineligible colored/metadata/sheared instances retain normal children.
 pub fn export_glb_with_gpu_instances(scene:&Scene)->Result<Vec<u8>,ExportError>{export_glb_with_options(scene,GltfContainerOptions{gpu_instances:true,..Default::default()})}
 pub fn export_glb_with_options(scene:&Scene,options:GltfContainerOptions)->Result<Vec<u8>,ExportError>{
+    export_glb_internal(scene,options,false)
+}
+/// Explicit opt-in to the pinned r188 diffuse-roughness and bump extension
+/// conventions, not a claim these extensions are ratified glTF standards.
+pub fn export_glb_with_r188_material_extensions(scene:&Scene,options:GltfContainerOptions)->Result<Vec<u8>,ExportError>{
+    export_glb_internal(scene,options,true)
+}
+fn export_glb_internal(scene:&Scene,options:GltfContainerOptions,r188_material_extensions:bool)->Result<Vec<u8>,ExportError>{
     if matches!(options.texture_encoding,GltfTextureEncoding::OpaqueSrgbJpeg(o) if !(1..=100).contains(&o.quality)){return Err(ExportError::InvalidAttribute);}
     if scene.ambient_occlusion.is_some(){return Err(ExportError::UnsupportedFeature("studio ambient occlusion"));}
     if scene.environment.is_some()||scene.background_texture.is_some()||scene.override_material.is_some(){return Err(ExportError::UnsupportedFeature("scene texture/override material"));}
     if !scene.background_intensity.is_finite()||scene.background_intensity<0.0||!scene.environment_intensity.is_finite()||scene.environment_intensity<0.0||!scene.background_blurriness.is_finite()||!(0.0..=1.0).contains(&scene.background_blurriness)||!scene.background_rotation.is_finite()||!scene.environment_rotation.is_finite(){return Err(ExportError::InvalidTransform);}
-    let mut w = Writer{gpu_instances:options.gpu_instances,texture_encoding:options.texture_encoding,..Default::default()};
+    let mut w = Writer{gpu_instances:options.gpu_instances,texture_encoding:options.texture_encoding,r188_material_extensions,..Default::default()};
     let roots = scene
         .children
         .iter()
@@ -959,8 +979,14 @@ pub struct GltfDocument{pub json:String,pub bin:Vec<u8>}
 pub fn export_gltf_json(scene:&Scene,uri:&str)->Result<GltfDocument,ExportError>{export_gltf_json_with_options(scene,uri,GltfContainerOptions::default())}
 pub fn export_gltf_json_with_gpu_instances(scene:&Scene,uri:&str)->Result<GltfDocument,ExportError>{export_gltf_json_with_options(scene,uri,GltfContainerOptions{gpu_instances:true,..Default::default()})}
 pub fn export_gltf_json_with_options(scene:&Scene,uri:&str,options:GltfContainerOptions)->Result<GltfDocument,ExportError>{
+    export_gltf_json_internal(scene,uri,options,false)
+}
+pub fn export_gltf_json_with_r188_material_extensions(scene:&Scene,uri:&str,options:GltfContainerOptions)->Result<GltfDocument,ExportError>{
+    export_gltf_json_internal(scene,uri,options,true)
+}
+fn export_gltf_json_internal(scene:&Scene,uri:&str,options:GltfContainerOptions,r188_material_extensions:bool)->Result<GltfDocument,ExportError>{
     if uri.is_empty()||uri.len()>4096||uri.chars().any(|c|c.is_control())||uri.contains("://")||uri.starts_with("data:"){return Err(ExportError::InvalidAttribute);}
-    let bytes=export_glb_with_options(scene,options)?;let n=u32::from_le_bytes(bytes[12..16].try_into().map_err(|_|ExportError::InvalidAttribute)?)as usize;
+    let bytes=export_glb_internal(scene,options,r188_material_extensions)?;let n=u32::from_le_bytes(bytes[12..16].try_into().map_err(|_|ExportError::InvalidAttribute)?)as usize;
     let json_end=20+n;let text=std::str::from_utf8(&bytes[20..json_end]).map_err(|_|ExportError::InvalidAttribute)?.trim_end();
     let bin=if json_end==bytes.len(){Vec::new()}else{bytes[json_end+8..].to_vec()};
     let json=if bin.is_empty(){text.to_owned()}else{text.replacen("\"buffers\":[{\"byteLength\":",&format!("\"buffers\":[{{\"uri\":{},\"byteLength\":",quote(uri)),1)};

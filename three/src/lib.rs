@@ -100,7 +100,7 @@ pub use exporters::{AssetExportError,GLTFExporter,GltfExportOptions,GltfOutput,O
 pub use fog::{Fog, FogExp2, FogMode};
 pub use geometry::{Bounds, BufferGeometry, GeometryError, GeometryReport};
 pub use geometry_extended::{LineGeometry, WireframeGeometry, EdgesGeometry, PolyhedronGeometry, ShapeGeometry};
-pub use glb::{GltfContainerOptions,GltfTextureEncoding,export_glb_with_options,export_gltf_json_with_options,export_glb, export_gltf_json, export_glb_with_gpu_instances, export_gltf_json_with_gpu_instances, GltfDocument, ExportError};
+pub use glb::{GltfContainerOptions,GltfTextureEncoding,export_glb_with_options,export_gltf_json_with_options,export_glb, export_gltf_json, export_glb_with_gpu_instances, export_gltf_json_with_gpu_instances, GltfDocument, ExportError,export_glb_with_r188_material_extensions,export_gltf_json_with_r188_material_extensions};
 pub use hdr::{HDRLoader,RGBELoader};
 pub use helpers::{ArrowHelper,AxesHelper,Box3Helper,BoxHelper,CameraHelper,GridHelper,PlaneHelper,PolarGridHelper,SphereHelper,DirectionalLightHelper,HemisphereLightHelper,PointLightHelper,SpotLightHelper,VertexNormalsHelper,VertexTangentsHelper};
 pub use ies::{IESLoader,IesError,IesVersion,IesHorizontalSymmetry,IesMetadata,IesProfile,IES_TILT_SAMPLES,IES_TWIST_SAMPLES};
@@ -117,7 +117,7 @@ pub use mtl::{MTLLoader,MtlDocument,MtlMaterial,MtlMap,MtlMapKind,MtlOptions,Mtl
 pub use pcd::{PCDLoader,PcdData,PcdError,PcdEncoding};
 pub use lut::{LUTCubeLoader,LUT3dlLoader,Lut3D,LutStorage};
 pub use ktx::{KTXLoader,KTX2Loader,Ktx2Data,Ktx2Supercompression,KtxData,KtxError,KtxFormat,KtxKind,KtxLevel};
-pub use import::{import_glb, import_glb_with_images, import_gltf_json,import_gltf_json_with_resources,GltfImageInput, ImportError,glb_material_variant_names,gltf_json_material_variant_names,import_glb_with_material_variant,import_glb_with_material_variant_and_images,import_gltf_json_with_material_variant};
+pub use import::{import_glb, import_glb_with_images, import_gltf_json,import_gltf_json_with_resources,GltfImageInput, ImportError,glb_material_variant_names,gltf_json_material_variant_names,import_glb_with_material_variant,import_glb_with_material_variant_and_images,import_gltf_json_with_material_variant,import_glb_with_r188_material_extensions,import_gltf_json_with_r188_material_extensions};
 pub use lights::{
     AmbientLight, DirectionalLight, EnvironmentLight, HemisphereLight, Light, LightKind, PointLight,IESSpotLight,ProjectorLight,ShadowParameters,ShadowMapType,SpotProjection,
     SpotLight, RectAreaLight, LightProbe, LightShadow, DirectionalLightShadow, PointLightShadow, SpotLightShadow,
