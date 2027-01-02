@@ -214,8 +214,9 @@ pub(super) fn allocate_texture<'a>(library: &Library, physical: Handle, device: 
 pub(super) fn shaped_format(format: crate::image::ImageFormat) -> Result<i32, GpuError> {
     use crate::image::ImageFormat::*;
     Ok(match format {
-        R8Unorm => 9, Rg8Unorm => 16, Rgb8Unorm => 23, Rgb8Srgb => 29, Rgba8Unorm => 37, Rgba8Srgb => 43,
-        Bgra8Unorm => 44, Bgra8Srgb => 50, R16Float => 76, Rg16Float => 83,
+        R8Unorm => 9, R8Snorm => 10, Rg8Unorm => 16, Rg8Snorm => 17, Rgb8Unorm => 23, Rgb8Srgb => 29, Rgba8Unorm => 37, Rgba8Snorm => 38, Rgba8Srgb => 43,
+        Bgra8Unorm => 44, Bgra8Srgb => 50, R16Unorm => 70, R16Snorm => 71, R16Float => 76, Rg16Unorm => 77, Rg16Snorm => 78, Rg16Float => 83,
+        Rgba16Unorm => 91, Rgba16Snorm => 92,
         Rgba16Float => 97, R32Float => 100, Rg32Float => 103, Rgba32Float => 109, Rgb10a2Unorm => 64, Rg11b10Float => 122,
         Bc1RgbUnorm => 131, Bc1RgbSrgb => 132, Bc1Unorm => 133, Bc1Srgb => 134, Bc2Unorm => 135, Bc2Srgb => 136, Bc3Unorm => 137, Bc3Srgb => 138, Bc4Unorm => 139, Bc4Snorm => 140, Bc5Unorm => 141, Bc5Snorm => 142, Bc6hUfloat => 143, Bc6hSfloat => 144, Bc7Unorm => 145, Bc7Srgb => 146,
         Etc2Rgb8Unorm => 147, Etc2Rgb8Srgb => 148, Etc2Rgb8A1Unorm => 149, Etc2Rgb8A1Srgb => 150, Etc2Rgba8Unorm => 151, Etc2Rgba8Srgb => 152, EacR11Unorm => 153, EacR11Snorm => 154, EacRg11Unorm => 155, EacRg11Snorm => 156,

@@ -57,7 +57,8 @@ impl ImageShape {
 /// Compressed size accounts for whole blocks even on tiny mip levels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageFormat {
-    R8Unorm, Rg8Unorm, Rgb8Unorm, Rgb8Srgb, Rgba8Unorm, Rgba8Srgb, Bgra8Unorm, Bgra8Srgb,
+    R8Unorm, R8Snorm, Rg8Unorm, Rg8Snorm, Rgb8Unorm, Rgb8Srgb, Rgba8Unorm, Rgba8Srgb, Rgba8Snorm, Bgra8Unorm, Bgra8Srgb,
+    R16Unorm, R16Snorm, Rg16Unorm, Rg16Snorm, Rgba16Unorm, Rgba16Snorm,
     R16Float, Rg16Float, Rgba16Float, R32Float, Rg32Float, Rgba32Float,
     Rgb10a2Unorm, Rg11b10Float,
     Depth16Unorm, Depth24Stencil8, Depth32Float, Depth32Stencil8, Stencil8,
@@ -151,12 +152,12 @@ impl ImageFormat {
     pub const fn block(self) -> BlockLayout {
         use ImageFormat::*;
         let (width, height, bytes) = match self {
-            R8Unorm | Stencil8 => (1, 1, 1),
-            Rg8Unorm | R16Float | Depth16Unorm => (1, 1, 2),
+            R8Unorm | R8Snorm | Stencil8 => (1, 1, 1),
+            Rg8Unorm | Rg8Snorm | R16Unorm | R16Snorm | R16Float | Depth16Unorm => (1, 1, 2),
             Rgb8Unorm | Rgb8Srgb => (1, 1, 3),
-            Rgba8Unorm | Rgba8Srgb | Bgra8Unorm | Bgra8Srgb | Rg16Float | R32Float
+            Rgba8Unorm | Rgba8Srgb | Rgba8Snorm | Bgra8Unorm | Bgra8Srgb | Rg16Unorm | Rg16Snorm | Rg16Float | R32Float
             | Rgb10a2Unorm | Rg11b10Float | Depth24Stencil8 | Depth32Float => (1, 1, 4),
-            Rgba16Float | Rg32Float | Depth32Stencil8 => (1, 1, 8),
+            Rgba16Unorm | Rgba16Snorm | Rgba16Float | Rg32Float | Depth32Stencil8 => (1, 1, 8),
             Rgba32Float => (1, 1, 16),
             Bc1Unorm | Bc1Srgb | Bc1RgbUnorm | Bc1RgbSrgb | Bc4Unorm | Bc4Snorm | Etc2Rgb8Unorm | Etc2Rgb8Srgb | Etc2Rgb8A1Unorm | Etc2Rgb8A1Srgb | EacR11Unorm | EacR11Snorm => (4, 4, 8),
             Bc2Unorm | Bc2Srgb | Bc3Unorm | Bc3Srgb | Bc5Unorm | Bc5Snorm | Bc6hUfloat | Bc6hSfloat | Bc7Unorm | Bc7Srgb | Etc2Rgba8Unorm
@@ -274,8 +275,8 @@ impl ImageDescriptor {
     pub fn validate_native_baseline(self) -> Result<(), GpuError> {
         if self.samples != 1 || self.format.has_depth() || self.format.has_stencil()
             || self.usage.contains(ImageUsage::STORAGE) || self.usage.contains(ImageUsage::COLOR_ATTACHMENT)
-            || !self.format.compressed() && !matches!(self.format, ImageFormat::R8Unorm | ImageFormat::Rg8Unorm | ImageFormat::Rgb8Unorm | ImageFormat::Rgb8Srgb | ImageFormat::Rgba8Unorm | ImageFormat::Rgba8Srgb
-                | ImageFormat::Bgra8Unorm | ImageFormat::Bgra8Srgb | ImageFormat::R16Float | ImageFormat::Rg16Float
+            || !self.format.compressed() && !matches!(self.format, ImageFormat::R8Unorm | ImageFormat::R8Snorm | ImageFormat::Rg8Unorm | ImageFormat::Rg8Snorm | ImageFormat::Rgb8Unorm | ImageFormat::Rgb8Srgb | ImageFormat::Rgba8Unorm | ImageFormat::Rgba8Srgb
+                | ImageFormat::Rgba8Snorm | ImageFormat::Bgra8Unorm | ImageFormat::Bgra8Srgb | ImageFormat::R16Unorm | ImageFormat::R16Snorm | ImageFormat::Rg16Unorm | ImageFormat::Rg16Snorm | ImageFormat::Rgba16Unorm | ImageFormat::Rgba16Snorm | ImageFormat::R16Float | ImageFormat::Rg16Float
                 | ImageFormat::Rgba16Float | ImageFormat::R32Float | ImageFormat::Rg32Float | ImageFormat::Rgba32Float | ImageFormat::Rgb10a2Unorm | ImageFormat::Rg11b10Float) {
             return Err(crate::GpuError::InvalidDescriptor("native shaped-image baseline supports sampled and transfer color resources only"));
         }

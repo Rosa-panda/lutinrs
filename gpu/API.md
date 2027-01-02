@@ -299,3 +299,7 @@ Ordinary color samplers can choose `AddressMode::ClampToBorder` per axis and `Bo
 ### Signed normal maps and HDR compressed color formats
 
 Exact native formats include `Bc4Snorm`, `Bc5Snorm`, `Bc6hUfloat`, `Bc6hSfloat`, `EacR11Snorm`, and `EacRg11Snorm`. Existing Vulkan and Metal compression-family gates and exact format capability checks apply; native block geometry is 4×4, 8 bytes for one-channel BC4/EAC R11 and 16 bytes for BC5/EAC RG11/BC6H. Signed/unsigned and HDR values are distinct and have no sRGB-pair alias. The sampled graph exposes the actual values as floats, not normalized unsigned conversions. CPU decompression and ASTC-HDR are not implied. `textured_graph --bc4-snorm` uses an original -64/127 constant block and maps it to a display value near 63; local native check pending.
+
+### Noncompressed normalized shaped textures
+
+Sampled/transfer `ImageFormat` now includes `R8Snorm`, `Rg8Snorm`, `Rgba8Snorm`, and 16-bit normalized R/RG/RGBA signed and unsigned. Storage byte widths are exact (1/2/4, 2/4/8), with no signed/unsigned alias or sRGB conversion. Vulkan queries exact format capabilities; Metal gates the added normalized formats conservatively to Apple2/Mac2 per the format feature tables. These are shaped sampled/transfer images, not a claim of new render-target/storage support. `textured_graph --r16-snorm` samples an original signed 16-bit value near -0.5; local execution pending.

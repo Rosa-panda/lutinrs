@@ -25,7 +25,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         else { Interpolation::Perspective };
     let varying = vertex.varying_interpolated(0, uv, interpolation)?;
     let vertex = vertex.vertex(position, &[varying])?;
+    let signed_16 = std::env::args().any(|arg| arg == "--r16-snorm");
     let signed_bc = std::env::args().any(|arg| arg == "--bc4-snorm");
+    let signed_texture = signed_16 || signed_bc;
     let mut fragment = Graph::new()?;
     let uv = fragment.input_interpolated::<Float2>(0, interpolation)?;
     let border = std::env::args().any(|arg| arg == "--border");
@@ -44,14 +46,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let texel = if std::env::args().any(|arg| arg == "--extent") {
         let size = fragment.texture_extent2d(texture_input)?;
         let width = fragment.extract(size, 0)?;
-        let expected = if std::env::args().any(|arg| arg == "--bc1" || arg == "--bc1-srgb" || arg == "--bc4-snorm") { 4.0 } else { 2.0 };
+        let expected = if std::env::args().any(|arg| arg == "--bc1" || arg == "--bc1-srgb" || arg == "--bc4-snorm" || arg == "--r16-snorm") { 4.0 } else { 2.0 };
         let expected = fragment.constant::<Float>(&[expected])?;
         let factor = fragment.div(width, expected)?;
         let levels = fragment.texture_levels2d(texture_input)?;
         let factor = fragment.mul(factor, levels)?; // all example source views are single-level
         fragment.scale(texel, factor)?
     } else { texel };
-    let texel = if signed_bc {
+    let texel = if signed_texture {
         let red = fragment.extract(texel, 0)?;
         let one = fragment.constant::<Float>(&[1.0])?;
         let two = fragment.constant::<Float>(&[2.0])?;
@@ -93,14 +95,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     })?;
     let bc1_srgb = std::env::args().any(|arg| arg == "--bc1-srgb");
     let bc1 = bc1_srgb || std::env::args().any(|arg| arg == "--bc1");
-    let srgb_view = !signed_bc && !bc1 && std::env::args().any(|arg| arg == "--srgb-view");
-    let swizzled = !signed_bc && !bc1 && !srgb_view && std::env::args().any(|arg| arg == "--swizzle") && !border;
-    let shaped_view = if signed_bc {
+    let srgb_view = !signed_texture && !bc1 && std::env::args().any(|arg| arg == "--srgb-view");
+    let swizzled = !signed_texture && !bc1 && !srgb_view && std::env::args().any(|arg| arg == "--swizzle") && !border;
+    let shaped_view = if signed_texture {
         use lutinrs_gpu::image::{ImageDescriptor, ImageFormat, ImageShape, ImageUsage, ImageViewDescriptor, ImageAspect, ViewDimension};
-        let image = device.create_image(ImageDescriptor::new(ImageShape::D2 { width: 4, height: 4, layers: 1 }, ImageFormat::Bc4Snorm, 1, 1,
+        let image = device.create_image(ImageDescriptor::new(ImageShape::D2 { width: 4, height: 4, layers: 1 }, if signed_16 { ImageFormat::R16Snorm } else { ImageFormat::Bc4Snorm }, 1, 1,
             ImageUsage::SAMPLED | ImageUsage::COPY_DESTINATION)?)?;
-        // Original constant signed normalized R endpoint (-64/127), selector zero.
-        device.upload_image(&image, 0, 0, &[192,192,0,0,0,0,0,0])?;
+        // Original constant signed normalized R value near -0.5, in the exact native format.
+        let bytes = if signed_16 { (-16384i16).to_ne_bytes().repeat(16) } else { vec![192,192,0,0,0,0,0,0] };
+        device.upload_image(&image, 0, 0, &bytes)?;
         Some(device.create_image_view(&image, ImageViewDescriptor { dimension: ViewDimension::D2, aspect: ImageAspect::Color,
             base_mip: 0, mip_count: 1, base_layer: 0, layer_count: 1 })?)
     } else if bc1 {
@@ -158,7 +161,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         vertex_buffers: &buffers, bindings: &bindings, index: None,
         range: DrawRange { first: 0, count: 3 }, instances: DrawRange { first: 0, count: 1 }, base_vertex: 0, stencil_reference: None, blend_constant: None, depth: None, second_color: None, additional_colors: &[], resolve: None, viewport: None, scissor: None,
     };
-    let span_material = std::env::args().any(|arg| arg == "--span-material") && !srgb_view && !bc1_srgb && !swizzled && !signed_bc && !border;
+    let span_material = std::env::args().any(|arg| arg == "--span-material") && !srgb_view && !bc1_srgb && !swizzled && !signed_texture && !border;
     if span_material {
         let dark = device.create_buffer(BufferDescriptor::new(16, BufferUsage::UNIFORM | BufferUsage::COPY_DESTINATION)?)?;
         let dark_bytes: Vec<_> = [0.0f32, 0.0, 0.0, 1.0].into_iter().flat_map(f32::to_ne_bytes).collect();
@@ -177,7 +180,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert!((1..64).contains(&drawn));
     } else if border {
         assert_eq!(pixels.as_chunks::<4>().0.iter().filter(|pixel| **pixel == [255; 4]).count(), 18);
-    } else if signed_bc {
+    } else if signed_texture {
         assert_eq!(pixels.as_chunks::<4>().0.iter().filter(|pixel| (62..=65).contains(&pixel[0]) && pixel[1..] == [0,0,255]).count(), 18);
     } else if swizzled {
         assert_eq!(pixels.as_chunks::<4>().0.iter().filter(|pixel| **pixel == [200, 0, 9, 255]).count(), 18);
