@@ -148,6 +148,15 @@ pub const GRAPH_UNIFORM_OFFSET_ALIGNMENT: u64 = 256;
 #[derive(Clone, Copy)]
 pub struct GraphBinding<'a> { pub binding: u8, pub resource: GraphBindingResource<'a> }
 
+fn same_native_texture(a: &NativeTexture, b: &NativeTexture) -> bool {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    { Rc::ptr_eq(&a.metal, &b.metal) }
+    #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+    { Rc::ptr_eq(&a.vulkan, &b.vulkan) }
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
+    { let _ = (a, b); false }
+}
+
 #[derive(Clone, Copy)]
 pub struct ColorTarget<'a> { pub texture: &'a NativeTexture, pub mip: u32, pub clear: [f32; 4], pub resolve: Option<(&'a NativeTexture, u32)> }
 #[derive(Clone, Copy)]
@@ -167,6 +176,7 @@ pub struct DrawRequest<'a> {
     pub bindings: &'a [GraphBinding<'a>],
     pub depth: Option<DepthTarget<'a>>,
     pub second_color: Option<ColorTarget<'a>>,
+    pub additional_colors: &'a [ColorTarget<'a>],
     /// Required single-sample destination for multisample color rendering.
     pub resolve: Option<(&'a NativeTexture, u32)>,
     pub viewport: Option<crate::api::Viewport>,
@@ -807,7 +817,7 @@ impl NativeDevice {
         let fragment = empty.fragment(output)?;
         self.create_graph_pipeline_inner(GraphRenderDescriptor { vertex: descriptor.vertex, fragment: &fragment,
             vertex_buffers: descriptor.vertex_buffers, color: crate::api::ColorTargetState { format: crate::TextureFormat::Rgba8Unorm, blend: None, write_mask: 0 },
-            second_color: None, blend_constant: [0.0; 4], alpha_to_coverage: false, depth: Some(descriptor.depth), depth_bias: descriptor.depth_bias, stencil: descriptor.stencil, samples: 1, preserve_color: false, preserve_depth: descriptor.preserve_depth,
+            second_color: None, additional_colors: &[], blend_constant: [0.0; 4], alpha_to_coverage: false, depth: Some(descriptor.depth), depth_bias: descriptor.depth_bias, stencil: descriptor.stencil, samples: 1, preserve_color: false, preserve_depth: descriptor.preserve_depth,
             topology: descriptor.topology, front_face: descriptor.front_face, cull: descriptor.cull }, true)
     }
 
@@ -829,7 +839,7 @@ impl NativeDevice {
         { let _ = plan; Err(GpuError::NotImplemented(self.backend)) }
     }
 
-    fn validate_graph_bindings(&self, plan: &RenderPlan, target: &NativeTexture, depth_target: Option<DepthTarget<'_>>, second_target: Option<ColorTarget<'_>>, resolve_target: Option<(&NativeTexture, u32)>, entries: &[GraphBinding<'_>]) -> Result<(), GpuError> {
+    fn validate_graph_bindings(&self, plan: &RenderPlan, attachments: &[&NativeTexture], entries: &[GraphBinding<'_>]) -> Result<(), GpuError> {
         use crate::api::TextureAspect;
         use crate::shader::BindingKind;
         if entries.len() != plan.bindings().len() { return Err(GpuError::InvalidDescriptor("graph binding count mismatch")); }
@@ -869,12 +879,7 @@ impl NativeDevice {
                         || view.descriptor.aspect != if depth { TextureAspect::Depth } else { TextureAspect::Color } {
                         return Err(GpuError::InvalidDescriptor("graph sampled texture aspect/usage mismatch"));
                     }
-                    #[cfg(any(target_os = "macos", target_os = "ios"))]
-                    let same = Rc::ptr_eq(&view.texture.metal, &target.metal) || second_target.is_some_and(|color| Rc::ptr_eq(&view.texture.metal, &color.texture.metal)) || depth_target.is_some_and(|depth| Rc::ptr_eq(&view.texture.metal, &depth.texture.metal)) || resolve_target.is_some_and(|(texture, _)| Rc::ptr_eq(&view.texture.metal, &texture.metal)) || second_target.and_then(|color| color.resolve).is_some_and(|(texture, _)| Rc::ptr_eq(&view.texture.metal, &texture.metal));
-                    #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-                    let same = Rc::ptr_eq(&view.texture.vulkan, &target.vulkan) || second_target.is_some_and(|color| Rc::ptr_eq(&view.texture.vulkan, &color.texture.vulkan)) || depth_target.is_some_and(|depth| Rc::ptr_eq(&view.texture.vulkan, &depth.texture.vulkan)) || resolve_target.is_some_and(|(texture, _)| Rc::ptr_eq(&view.texture.vulkan, &texture.vulkan)) || second_target.and_then(|color| color.resolve).is_some_and(|(texture, _)| Rc::ptr_eq(&view.texture.vulkan, &texture.vulkan));
-                    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
-                    let same = { let _ = (target, depth_target, second_target, resolve_target); false };
+                    let same = attachments.iter().any(|texture| same_native_texture(&view.texture, texture));
                     if same { return Err(GpuError::InvalidDescriptor("graph sampling from current render target is unsupported")); }
                 }
                 (BindingKind::ColorTexture1d | BindingKind::ColorTexture1dArray | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::ColorTexture2dArray | BindingKind::ColorTextureCubeArray, GraphBindingResource::ShapedTexture(view)) => {
@@ -933,45 +938,44 @@ impl NativeDevice {
             (None, None) => {}
             _ => return Err(GpuError::InvalidDescriptor("pipeline and draw depth attachment mismatch")),
         }
-        match (pipeline.plan.second_color(), request.second_color) {
-            (Some(_), Some(second)) => {
-                self.require_backend(second.texture.backend)?;
-                pipeline.plan.validate_second_color(second.texture.descriptor, second.mip, second.clear, extent)?;
-                #[cfg(any(target_os = "macos", target_os = "ios"))]
-                let same = Rc::ptr_eq(&target.metal, &second.texture.metal);
-                #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-                let same = Rc::ptr_eq(&target.vulkan, &second.texture.vulkan);
-                #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
-                let same = false;
-                if same { return Err(GpuError::InvalidDescriptor("color attachments must be distinct native textures")); }
-                match second.resolve {
-                    Some((texture, mip)) => {
-                        self.require_backend(texture.backend)?;
-                        pipeline.plan.validate_second_resolve(texture.descriptor, mip, extent)?;
-                        #[cfg(any(target_os = "macos", target_os = "ios"))]
-                        let same = request.resolve.is_some_and(|(first, _)| Rc::ptr_eq(&first.metal, &texture.metal));
-                        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-                        let same = request.resolve.is_some_and(|(first, _)| Rc::ptr_eq(&first.vulkan, &texture.vulkan));
-                        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
-                        let same = false;
-                        if same { return Err(GpuError::InvalidDescriptor("resolve attachments must be distinct native textures")); }
-                    }
-                    None if pipeline.plan.samples() != 1 => return Err(GpuError::InvalidDescriptor("multisample second color needs resolve destination")),
-                    None => {}
+        if pipeline.plan.second_color().is_some() != request.second_color.is_some()
+            || pipeline.plan.additional_colors().len() != request.additional_colors.len() {
+            return Err(GpuError::InvalidDescriptor("pipeline and draw color attachment count mismatch"));
+        }
+        let mut attachments = vec![target];
+        if !pipeline.plan.is_depth_only() {
+            if let Some(depth) = request.depth { attachments.push(depth.texture); }
+        }
+        for (slot, color) in request.second_color.iter().chain(request.additional_colors).enumerate() {
+            let slot = slot + 1;
+            self.require_backend(color.texture.backend)?;
+            pipeline.plan.validate_color_at(slot, color.texture.descriptor, color.mip, color.clear, extent)?;
+            attachments.push(color.texture);
+            match color.resolve {
+                Some((texture, mip)) => {
+                    self.require_backend(texture.backend)?;
+                    pipeline.plan.validate_resolve_at(slot, texture.descriptor, mip, extent)?;
+                    attachments.push(texture);
                 }
+                None if pipeline.plan.samples() != 1 => return Err(GpuError::InvalidDescriptor("multisample color needs resolve destination")),
+                None => {}
             }
-            (None, None) => {}
-            _ => return Err(GpuError::InvalidDescriptor("pipeline and second color attachment mismatch")),
         }
         match request.resolve {
             Some((texture, mip)) => {
                 self.require_backend(texture.backend)?;
                 pipeline.plan.validate_resolve(texture.descriptor, mip, extent)?;
+                attachments.push(texture);
             }
             None if pipeline.plan.samples() != 1 => return Err(GpuError::InvalidDescriptor("multisample draw needs resolve destination")),
             None => {}
         }
-        self.validate_graph_bindings(&pipeline.plan, target, request.depth, request.second_color, request.resolve, request.bindings)?;
+        for (index, texture) in attachments.iter().enumerate() {
+            if attachments[..index].iter().any(|other| same_native_texture(texture, other)) {
+                return Err(GpuError::InvalidDescriptor("render and resolve attachments must be distinct native textures"));
+            }
+        }
+        self.validate_graph_bindings(&pipeline.plan, &attachments, request.bindings)?;
         self.validate_geometry(pipeline, request)?;
         Ok(extent)
     }
@@ -1028,7 +1032,7 @@ impl NativeDevice {
 
     /// Draw without any color attachment; depth image is reusable for sampling.
     pub fn draw_depth_graph(&self, pipeline: &NativeRenderPipeline, depth: DepthTarget<'_>, request: DrawRequest<'_>, additional: &[DrawSpan]) -> Result<(), GpuError> {
-        if !pipeline.plan.is_depth_only() || request.depth.is_some() || request.second_color.is_some() || request.resolve.is_some() {
+        if !pipeline.plan.is_depth_only() || request.depth.is_some() || request.second_color.is_some() || !request.additional_colors.is_empty() || request.resolve.is_some() {
             return Err(GpuError::InvalidDescriptor("draw_depth_graph requires depth pipeline and no extra attachments"));
         }
         let request = DrawRequest { depth: Some(depth), ..request };
@@ -1062,8 +1066,9 @@ impl NativeDevice {
             }
             let depth = request.depth.map(|depth| crate::render_plan::PreparedDepth { texture: &depth.texture.metal, mip: depth.mip, clear: depth.clear, stencil_clear: depth.stencil_clear });
             let second_color = request.second_color.map(|color| crate::render_plan::PreparedColor { texture: &color.texture.metal, mip: color.mip, clear: color.clear, resolve: color.resolve.map(|(texture, mip)| (&texture.metal, mip)) });
+            let additional_colors = request.additional_colors.iter().map(|color| crate::render_plan::PreparedColor { texture: &color.texture.metal, mip: color.mip, clear: color.clear, resolve: color.resolve.map(|(texture, mip)| (&texture.metal, mip)) }).collect();
             let resolve = request.resolve.map(|(texture, mip)| (&texture.metal, mip));
-            let draw = crate::render_plan::PreparedDraw { target: &target.metal, mip, extent, clear, depth, second_color, resolve, viewport, scissor,
+            let draw = crate::render_plan::PreparedDraw { target: &target.metal, mip, extent, clear, depth, second_color, additional_colors, resolve, viewport, scissor,
                 vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex, bindings, additional };
             self.metal.draw_graph(&pipeline.metal, &pipeline.plan, draw)
         }
@@ -1086,8 +1091,9 @@ impl NativeDevice {
             }
             let depth = request.depth.map(|depth| crate::render_plan::PreparedDepth { texture: &depth.texture.vulkan, mip: depth.mip, clear: depth.clear, stencil_clear: depth.stencil_clear });
             let second_color = request.second_color.map(|color| crate::render_plan::PreparedColor { texture: &color.texture.vulkan, mip: color.mip, clear: color.clear, resolve: color.resolve.map(|(texture, mip)| (&texture.vulkan, mip)) });
+            let additional_colors = request.additional_colors.iter().map(|color| crate::render_plan::PreparedColor { texture: &color.texture.vulkan, mip: color.mip, clear: color.clear, resolve: color.resolve.map(|(texture, mip)| (&texture.vulkan, mip)) }).collect();
             let resolve = request.resolve.map(|(texture, mip)| (&texture.vulkan, mip));
-            let draw = crate::render_plan::PreparedDraw { target: &target.vulkan, mip, extent, clear, depth, second_color, resolve, viewport, scissor,
+            let draw = crate::render_plan::PreparedDraw { target: &target.vulkan, mip, extent, clear, depth, second_color, additional_colors, resolve, viewport, scissor,
                 vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex, bindings, additional };
             self.vulkan.draw_graph(&pipeline.vulkan, &pipeline.plan, draw)
         }

@@ -129,4 +129,6 @@ Two-target multisample draws use one multisampled attachment and one distinct si
 
 `copy_image_region` accepts matching consecutive layer ranges in a single submission after checking every source and partial destination subresource, in addition to one-layer rectangles and 3D boxes.
 
-`fragment_colors` compiles 1–4 typed color locations in SPIR-V/MSL. Native render-plan acceptance remains limited to at most two outputs until the corresponding attachment expansion lands; mismatches are rejected.
+`fragment_colors` compiles 1–4 typed color locations in SPIR-V/MSL. Native render plans accept up to four contiguous output locations; mismatches are rejected.
+
+Color locations 2 and 3 use `GraphRenderDescriptor.additional_colors` and `DrawRequest.additional_colors` (empty slices for the original one/two-output APIs). Each color has its own validated state and optional multisample resolve; no aliased render/resolve targets. Use `dual_color --four` or `dual_color --four --msaa` locally on supported hardware.

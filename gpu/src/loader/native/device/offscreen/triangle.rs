@@ -320,7 +320,7 @@ pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
         initial_layout: COLOR_LAYOUT, final_layout: COLOR_LAYOUT,
     };
     let mut attachments = if plan.is_depth_only() { Vec::new() } else { vec![attachment] };
-    if let Some(second) = plan.second_color() {
+    for second in plan.colors().skip(1) {
         attachments.push(AttachmentDescription { flags: 0, format: super::native_format(second.format), samples: plan.samples(),
             load_op: i32::from(!plan.preserve_color()), store_op: i32::from(plan.samples() != 1), stencil_load_op: 2, stencil_store_op: 1,
             initial_layout: COLOR_LAYOUT, final_layout: COLOR_LAYOUT });
@@ -336,15 +336,15 @@ pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
     });
     let mut resolves = Vec::new();
     if plan.samples() != 1 {
-        for color in [plan.color(), plan.second_color()].into_iter().flatten() {
+        for color in plan.colors() {
             let index = attachments.len() as u32;
             attachments.push(AttachmentDescription { flags: 0, format: super::native_format(color.format), samples: 1, load_op: 2, store_op: 0,
                 stencil_load_op: 2, stencil_store_op: 1, initial_layout: COLOR_LAYOUT, final_layout: COLOR_LAYOUT });
             resolves.push(AttachmentReference { attachment: index, layout: COLOR_LAYOUT });
         }
     }
-    let colors = [AttachmentReference { attachment: 0, layout: COLOR_LAYOUT }, AttachmentReference { attachment: 1, layout: COLOR_LAYOUT }];
-    let color_count = if plan.is_depth_only() { 0 } else { 1 + u32::from(plan.second_color().is_some()) };
+    let color_count = plan.colors().count() as u32;
+    let colors: Vec<_> = (0..color_count).map(|attachment| AttachmentReference { attachment, layout: COLOR_LAYOUT }).collect();
     let subpass = SubpassDescription { flags: 0, bind_point: 0, input_count: 0, inputs: ptr::null(),
         color_count, colors: if color_count == 0 { ptr::null() } else { colors.as_ptr() }, resolves: if resolves.is_empty() { ptr::null() } else { resolves.as_ptr() }, depth: depth.as_ref().map_or(ptr::null(), |v| v as *const AttachmentReference), preserve_count: 0, preserves: ptr::null() };
     let pass = RenderPassInfo {
@@ -419,7 +419,7 @@ pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
             dest_alpha: factor(blend.alpha.destination), alpha_op: operation(blend.alpha.operation), write_mask: u32::from(target.write_mask) }
     } else { BlendAttachment { blend: 0, source_color: 1, dest_color: 0, color_op: 0,
         source_alpha: 1, dest_alpha: 0, alpha_op: 0, write_mask: u32::from(target.write_mask) } };
-    let blend_attachments = [blend_attachment(plan.color), blend_attachment(plan.second_color().unwrap_or(plan.color))];
+    let blend_attachments: Vec<_> = plan.colors().map(blend_attachment).collect();
     let blend = BlendState { s_type: 26, next: ptr::null(), flags: 0, logic_enable: 0, logic_op: 0,
         attachment_count: color_count, attachments: if color_count == 0 { ptr::null() } else { blend_attachments.as_ptr() }, constants: plan.blend_constant() };
     let depth_state = plan.depth().map(|d| {
@@ -462,8 +462,7 @@ pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
 }
 
 pub(in crate::loader::native::device) fn graph_framebuffer<'a>(library: &Library, device: DeviceRef<'a>,
-    pass: Resource, views: [Option<Resource>; 5], extent: crate::Extent2d) -> Result<OwnedResource<'a>, GpuError> {
-    let attachments: Vec<_> = views.into_iter().flatten().collect();
+    pass: Resource, attachments: &[Resource], extent: crate::Extent2d) -> Result<OwnedResource<'a>, GpuError> {
     let info = FramebufferInfo { s_type: 37, next: ptr::null(), flags: 0,
         render_pass: pass, attachment_count: attachments.len() as u32, attachments: attachments.as_ptr(), width: extent.width(), height: extent.height(), layers: 1 };
     Ok(create!(library, device, info, FramebufferInfo, c"vkCreateFramebuffer", "vkCreateFramebuffer", c"vkDestroyFramebuffer", "vkDestroyFramebuffer"))
@@ -478,7 +477,7 @@ pub(in crate::loader::native::device) struct GraphDrawCommands<'a> {
     pub extent: crate::Extent2d,
     pub clear: [f32; 4],
     pub depth_clear: Option<f32>,
-    pub second_clear: Option<[f32; 4]>,
+    pub extra_clears: &'a [[f32; 4]],
     pub stencil_clear: u8,
     pub depth_only: bool,
     pub viewport: crate::api::Viewport,
@@ -512,9 +511,11 @@ pub(in crate::loader::native::device) fn record_graph(library: &Library, command
     let height = draw.extent.height();
     // VkClearDepthStencilValue is f32 depth followed by u32 stencil; preserve the integer bits.
     let depth_clear = [draw.depth_clear.unwrap_or(1.0), f32::from_bits(u32::from(draw.stencil_clear)), 0.0, 0.0];
-    let clear = [if draw.depth_only { depth_clear } else { draw.clear }, draw.second_clear.unwrap_or(depth_clear), depth_clear];
+    let mut clear = Vec::with_capacity(5);
+    if !draw.depth_only { clear.push(draw.clear); clear.extend_from_slice(draw.extra_clears); }
+    if draw.depth_clear.is_some() { clear.push(depth_clear); }
     let pass = RenderBegin { s_type: 43, next: ptr::null(), render_pass: draw.render_pass, framebuffer: draw.framebuffer,
-        area: Rect2d { x: 0, y: 0, width, height }, clear_count: 1 + u32::from(draw.second_clear.is_some()) + u32::from(!draw.depth_only && draw.depth_clear.is_some()), clear_values: clear.as_ptr() };
+        area: Rect2d { x: 0, y: 0, width, height }, clear_count: clear.len() as u32, clear_values: clear.as_ptr() };
     let viewport = Viewport { x: draw.viewport.x, y: draw.viewport.y, width: draw.viewport.width,
         height: draw.viewport.height, min_depth: draw.viewport.min_depth, max_depth: draw.viewport.max_depth };
     let scissor = Rect2d { x: draw.scissor.x as i32, y: draw.scissor.y as i32,

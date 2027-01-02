@@ -15,6 +15,8 @@ pub struct GraphRenderDescriptor<'a> {
     pub vertex_buffers: &'a [VertexBufferLayout<'a>],
     pub color: ColorTargetState,
     pub second_color: Option<ColorTargetState>,
+    /// Additional contiguous color locations 2 and 3 (zero to two).
+    pub additional_colors: &'a [ColorTargetState],
     pub blend_constant: [f32; 4],
     pub alpha_to_coverage: bool,
     pub depth: Option<DepthState>,
@@ -59,6 +61,7 @@ pub struct RenderPlan {
     pub(crate) vertex_buffers: Vec<OwnedVertexLayout>,
     pub(crate) color: ColorTargetState,
     pub(crate) second_color: Option<ColorTargetState>,
+    additional_colors: Vec<ColorTargetState>,
     blend_constant: [f32; 4],
     alpha_to_coverage: bool,
     pub(crate) depth: Option<DepthState>,
@@ -93,11 +96,12 @@ impl GraphRenderDescriptor<'_> {
             || self.alpha_to_coverage && self.samples == 1 {
             return Err(invalid("invalid blend constant or alpha-to-coverage sample count"));
         }
-        if self.fragment.color_outputs() != 1 + u8::from(self.second_color.is_some()) { return Err(invalid("fragment outputs and color attachment count mismatch")); }
-        if let Some(second) = self.second_color {
-            if second.format.is_depth() || second.write_mask & !0xf != 0 {
-                return Err(invalid("dual color requires color attachments with valid write masks"));
-            }
+        if self.additional_colors.len() > 2 || !self.additional_colors.is_empty() && self.second_color.is_none()
+            || usize::from(self.fragment.color_outputs()) != 1 + usize::from(self.second_color.is_some()) + self.additional_colors.len() {
+            return Err(invalid("fragment outputs and contiguous color attachment count mismatch"));
+        }
+        if self.second_color.iter().chain(self.additional_colors).any(|state| state.format.is_depth() || state.write_mask & !0xf != 0) {
+            return Err(invalid("multiple color attachments require valid formats and write masks"));
         }
         let mut bindings = BTreeMap::<u8, RenderBindingPlan>::new();
         for (visibility, source) in [(ShaderStages::VERTEX, self.vertex.bindings()), (ShaderStages::FRAGMENT, self.fragment.bindings())] {
@@ -156,7 +160,7 @@ impl GraphRenderDescriptor<'_> {
                 return Err(invalid("vertex layout does not provide required typed graph input"));
             }
         }
-        Ok(RenderPlan { vertex_buffers: layouts, color: self.color, second_color: self.second_color, blend_constant: self.blend_constant, alpha_to_coverage: self.alpha_to_coverage, depth: self.depth, depth_bias: self.depth_bias, stencil: self.stencil, samples: self.samples, preserve_color: self.preserve_color, preserve_depth: self.preserve_depth, depth_only: false, topology: self.topology,
+        Ok(RenderPlan { vertex_buffers: layouts, color: self.color, second_color: self.second_color, additional_colors: self.additional_colors.to_vec(), blend_constant: self.blend_constant, alpha_to_coverage: self.alpha_to_coverage, depth: self.depth, depth_bias: self.depth_bias, stencil: self.stencil, samples: self.samples, preserve_color: self.preserve_color, preserve_depth: self.preserve_depth, depth_only: false, topology: self.topology,
             front_face: self.front_face, cull: self.cull, bindings: bindings.into_values().collect() })
     }
 }
@@ -165,6 +169,8 @@ impl RenderPlan {
     pub fn vertex_buffer_count(&self) -> usize { self.vertex_buffers.len() }
     pub const fn color(&self) -> Option<ColorTargetState> { if self.depth_only { None } else { Some(self.color) } }
     pub const fn second_color(&self) -> Option<ColorTargetState> { self.second_color }
+    pub fn additional_colors(&self) -> &[ColorTargetState] { &self.additional_colors }
+    pub fn colors(&self) -> impl Iterator<Item = ColorTargetState> + '_ { self.color().into_iter().chain(self.second_color).chain(self.additional_colors.iter().copied()) }
     pub const fn blend_constant(&self) -> [f32; 4] { self.blend_constant }
     pub const fn alpha_to_coverage(&self) -> bool { self.alpha_to_coverage }
     pub const fn depth(&self) -> Option<DepthState> { self.depth }
@@ -195,7 +201,11 @@ impl RenderPlan {
     }
 
     pub fn validate_second_color(&self, texture: TextureDescriptor, mip: u32, clear: [f32; 4], extent: Extent2d) -> Result<(), GpuError> {
-        let state = self.second_color.ok_or(invalid("pipeline has no second color attachment"))?;
+        self.validate_color_at(1, texture, mip, clear, extent)
+    }
+
+    pub fn validate_color_at(&self, slot: usize, texture: TextureDescriptor, mip: u32, clear: [f32; 4], extent: Extent2d) -> Result<(), GpuError> {
+        let state = self.colors().nth(slot).ok_or(invalid("pipeline has no color at requested location"))?;
         if texture.format() != state.format || texture.samples() != self.samples || mip >= texture.mip_levels()
             || !texture.usage().contains(TextureUsage::RENDER_ATTACHMENT) || texture.extent().mip(mip)? != extent || clear.iter().any(|v| !v.is_finite()) {
             return Err(invalid("second color target format/sample/extent/usage/clear mismatch"));
@@ -212,7 +222,11 @@ impl RenderPlan {
     }
 
     pub fn validate_second_resolve(&self, target: TextureDescriptor, mip: u32, extent: Extent2d) -> Result<(), GpuError> {
-        let state = self.second_color.ok_or(invalid("pipeline has no second color attachment"))?;
+        self.validate_resolve_at(1, target, mip, extent)
+    }
+
+    pub fn validate_resolve_at(&self, slot: usize, target: TextureDescriptor, mip: u32, extent: Extent2d) -> Result<(), GpuError> {
+        let state = self.colors().nth(slot).ok_or(invalid("pipeline has no color at requested location"))?;
         if self.samples == 1 || target.samples() != 1 || target.format() != state.format || mip >= target.mip_levels()
             || target.extent().mip(mip)? != extent || !target.usage().contains(TextureUsage::RENDER_ATTACHMENT) {
             return Err(invalid("second resolve target extent/format/sample/usage mismatch"));
@@ -333,6 +347,7 @@ pub(crate) struct PreparedDraw<'a, T, B, V, S, I, IV> {
     pub clear: [f32; 4],
     pub depth: Option<PreparedDepth<'a, T>>,
     pub second_color: Option<PreparedColor<'a, T>>,
+    pub additional_colors: Vec<PreparedColor<'a, T>>,
     pub resolve: Option<(&'a Rc<T>, u32)>,
     pub viewport: crate::api::Viewport,
     pub scissor: crate::api::Scissor,

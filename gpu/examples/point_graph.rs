@@ -18,7 +18,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let layouts = [VertexBufferLayout { stride: 16, step: VertexStepMode::Vertex, attributes: &attrs }];
     let pipeline = device.create_graph_pipeline(GraphRenderDescriptor { vertex: &vertex, fragment: &fragment, vertex_buffers: &layouts,
         color: ColorTargetState { format: TextureFormat::Rgba8Unorm, blend: None, write_mask: 0xf },
-        second_color: None, blend_constant: [0.0;4], alpha_to_coverage: false, depth: None, depth_bias: None, stencil: None,
+        second_color: None, additional_colors: &[], blend_constant: [0.0;4], alpha_to_coverage: false, depth: None, depth_bias: None, stencil: None,
         samples: 1, preserve_color: false, preserve_depth: false, topology: PrimitiveTopology::PointList,
         front_face: FrontFace::CounterClockwise, cull: CullMode::None })?;
     let data = [-0.625f32,-0.625,0.0,1.0, 0.625,-0.625,0.0,1.0, -0.625,0.625,0.0,1.0, 0.625,0.625,0.0,1.0];
@@ -30,7 +30,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let buffers = [VertexBufferBinding { buffer: &buffer, offset: 0 }];
     device.draw_graph(&pipeline, &texture, 0, DrawRequest { vertex_buffers: &buffers, index: None,
         range: DrawRange { first: 0, count: 4 }, instances: DrawRange { first: 0, count: 1 }, base_vertex: 0,
-        bindings: &[], depth: None, second_color: None, resolve: None, viewport: None, scissor: None }, [0.0,0.0,0.0,1.0])?;
+        bindings: &[], depth: None, second_color: None, additional_colors: &[], resolve: None, viewport: None, scissor: None }, [0.0,0.0,0.0,1.0])?;
     let mut pixels = [0;256];
     device.read_texture(&texture, 0, &mut pixels)?;
     assert_eq!(pixels.as_chunks::<4>().0.iter().filter(|pixel| **pixel == [0,255,0,255]).count(), 4);

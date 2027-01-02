@@ -922,8 +922,7 @@ mod native {
                 send!(desc.ptr(), c"setDepthAttachmentPixelFormat:", (), usize => format(depth.format));
                 if depth.format.has_stencil() { send!(desc.ptr(), c"setStencilAttachmentPixelFormat:", (), usize => format(depth.format)); }
             }
-            for (slot, state) in [plan.color(), plan.second_color()].into_iter().enumerate() {
-            let Some(state) = state else { continue; };
+            for (slot, state) in plan.colors().enumerate() {
             let color = color_attachment_at(desc.ptr(), slot)?;
             send!(color, c"setPixelFormat:", (), usize => format(state.format));
             // Metal's RGBA write-mask bits are reversed relative to Vulkan.
@@ -1028,7 +1027,7 @@ mod native {
                 return Err(GpuError::InvalidDescriptor("cannot load uninitialized Metal color attachment"));
             }
             let mut owners = vec![&pipeline.pipeline, draw.target];
-            if let Some(color) = &draw.second_color {
+            for color in draw.second_color.iter().chain(&draw.additional_colors) {
                 self.same(color.texture)?;
                 if plan.preserve_color() && color.texture.initialized_mips.get() & (1 << color.mip) == 0 {
                     return Err(GpuError::InvalidDescriptor("cannot preserve uninitialized second Metal color"));
@@ -1064,7 +1063,7 @@ mod native {
                     PreparedResource::Texture { texture, view, descriptor } => {
                         self.same(texture)?;
                         self.same(view)?;
-                        if Rc::ptr_eq(texture, draw.target) || draw.second_color.as_ref().is_some_and(|c| Rc::ptr_eq(texture, c.texture)) || draw.depth.as_ref().is_some_and(|depth| Rc::ptr_eq(texture, depth.texture)) || draw.resolve.is_some_and(|(resolve, _)| Rc::ptr_eq(texture, resolve)) || draw.second_color.as_ref().and_then(|color| color.resolve).is_some_and(|(resolve, _)| Rc::ptr_eq(texture, resolve)) {
+                        if Rc::ptr_eq(texture, draw.target) || draw.second_color.iter().chain(&draw.additional_colors).any(|c| Rc::ptr_eq(texture, c.texture)) || draw.depth.as_ref().is_some_and(|depth| Rc::ptr_eq(texture, depth.texture)) || draw.resolve.is_some_and(|(resolve, _)| Rc::ptr_eq(texture, resolve)) || draw.second_color.iter().chain(&draw.additional_colors).filter_map(|color| color.resolve).any(|(resolve, _)| Rc::ptr_eq(texture, resolve)) {
                             return Err(GpuError::InvalidDescriptor("graph texture feedback loop"));
                         }
                         let mask = if descriptor.mip_count == 32 { u32::MAX }
@@ -1097,8 +1096,8 @@ mod native {
                 blue: f64::from(draw.clear[2]), alpha: f64::from(draw.clear[3]) };
             send!(attachment, c"setClearColor:", (), ClearColor => color);
             }
-            if let Some(color) = &draw.second_color {
-                let attachment = color_attachment_at(pass.as_ptr(), 1)?;
+            for (slot, color) in draw.second_color.iter().chain(&draw.additional_colors).enumerate() {
+                let attachment = color_attachment_at(pass.as_ptr(), slot + 1)?;
                 send!(attachment, c"setTexture:", (), Object => color.texture.ptr());
                 send!(attachment, c"setLevel:", (), usize => color.mip as usize);
                 send!(attachment, c"setLoadAction:", (), usize => if plan.preserve_color() { 1 } else { LOAD_CLEAR });
@@ -1198,7 +1197,7 @@ mod native {
             send!(encoder.as_ptr(), c"endEncoding", ());
             let completed = self.complete(command, &owners);
             if !plan.is_depth_only() { Self::set_initialized(draw.target, draw.mip, completed.is_ok() && draw.resolve.is_none()); }
-            if let Some(color) = &draw.second_color {
+            for color in draw.second_color.iter().chain(&draw.additional_colors) {
                 Self::set_initialized(color.texture, color.mip, completed.is_ok() && color.resolve.is_none());
                 if let Some((resolve, mip)) = color.resolve { Self::set_initialized(resolve, mip, completed.is_ok()); }
             }

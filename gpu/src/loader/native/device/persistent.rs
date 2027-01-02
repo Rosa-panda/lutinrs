@@ -1266,7 +1266,7 @@ impl PersistentDevice {
             }
             offscreen::require_attachment_samples(&self.0.library, self.0.physical, plan.color.format, plan.samples())?;
         }
-        if let Some(second) = plan.second_color() {
+        for second in plan.colors().skip(1) {
             if !self.0.independent_blend && (second.blend != plan.color.blend || second.write_mask != plan.color.write_mask) {
                 return Err(GpuError::NotImplemented(crate::Backend::Vulkan));
             }
@@ -1310,7 +1310,7 @@ impl PersistentDevice {
             return Err(GpuError::InvalidDescriptor("cannot load uninitialized Vulkan color attachment"));
         }
         if let Some((resolve, _)) = draw.resolve { self.texture_owner(resolve)?; }
-        if let Some(color) = &draw.second_color {
+        for color in draw.second_color.iter().chain(&draw.additional_colors) {
             self.texture_owner(color.texture)?;
             if let Some((resolve, _)) = color.resolve { self.texture_owner(resolve)?; }
             if plan.preserve_color() && color.texture.layouts.get()[color.texture.mip_index(color.mip)?] == UNDEFINED {
@@ -1350,11 +1350,12 @@ impl PersistentDevice {
             })?)
         } else { None };
         let library = &self.0.library;
-        let second_view = if let Some(color) = &draw.second_color {
-            Some(self.create_view(color.texture, color.texture.descriptor, TextureViewDescriptor { base_mip: color.mip, mip_count: 1, aspect: TextureAspect::Color })?)
-        } else { None };
-        let second_transition = draw.second_color.as_ref().map(|color| color.texture.transition(color.mip, COLOR_ATTACHMENT)).transpose()?;
-        let second_handle = second_view.as_ref().map(|view| view.handle()).transpose()?;
+        let mut extra_views = Vec::new();
+        let mut extra_transitions = Vec::new();
+        for color in draw.second_color.iter().chain(&draw.additional_colors) {
+            extra_views.push(self.create_view(color.texture, color.texture.descriptor, TextureViewDescriptor { base_mip: color.mip, mip_count: 1, aspect: TextureAspect::Color })?);
+            extra_transitions.push(color.texture.transition(color.mip, COLOR_ATTACHMENT)?);
+        }
         let depth_view = if let Some(depth) = &draw.depth {
             Some(self.create_view(depth.texture, depth.texture.descriptor, TextureViewDescriptor {
                 base_mip: depth.mip, mip_count: 1, aspect: if depth.texture.descriptor.format().has_stencil() { TextureAspect::DepthStencil } else { TextureAspect::Depth },
@@ -1369,13 +1370,19 @@ impl PersistentDevice {
         } else { None };
         let resolve_transition = draw.resolve.map(|(texture, mip)| texture.transition(mip, COLOR_ATTACHMENT)).transpose()?;
         let resolve_handle = resolve_view.as_ref().map(|view| view.handle()).transpose()?;
-        let second_resolve = draw.second_color.as_ref().and_then(|color| color.resolve);
-        let second_resolve_view = if let Some((resolve, mip)) = second_resolve {
-            Some(self.create_view(resolve, resolve.descriptor, TextureViewDescriptor { base_mip: mip, mip_count: 1, aspect: TextureAspect::Color })?)
-        } else { None };
-        let second_resolve_transition = second_resolve.map(|(texture, mip)| texture.transition(mip, COLOR_ATTACHMENT)).transpose()?;
-        let second_resolve_handle = second_resolve_view.as_ref().map(|view| view.handle()).transpose()?;
-        let framebuffer = Rc::new(offscreen::triangle::graph_framebuffer(library, self.0.reference(), render_pass, [view.as_ref().map(|view| view.handle()).transpose()?, second_handle, depth_handle, resolve_handle, second_resolve_handle], draw.extent)?);
+        let mut extra_resolve_views = Vec::new();
+        let mut extra_resolve_transitions = Vec::new();
+        for (resolve, mip) in draw.second_color.iter().chain(&draw.additional_colors).filter_map(|color| color.resolve) {
+            extra_resolve_views.push(self.create_view(resolve, resolve.descriptor, TextureViewDescriptor { base_mip: mip, mip_count: 1, aspect: TextureAspect::Color })?);
+            extra_resolve_transitions.push(resolve.transition(mip, COLOR_ATTACHMENT)?);
+        }
+        let mut views = Vec::with_capacity(9);
+        if let Some(view) = &view { views.push(view.handle()?); }
+        for view in &extra_views { views.push(view.handle()?); }
+        if let Some(depth) = depth_handle { views.push(depth); }
+        if let Some(resolve) = resolve_handle { views.push(resolve); }
+        for view in &extra_resolve_views { views.push(view.handle()?); }
+        let framebuffer = Rc::new(offscreen::triangle::graph_framebuffer(library, self.0.reference(), render_pass, &views, draw.extent)?);
         let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
         let session = CommandSession::begin(&self.0)?;
         if let Some(descriptors) = &descriptors {
@@ -1397,7 +1404,7 @@ impl PersistentDevice {
             unsafe { barrier(session.command, *source_stage, COLOR_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1,
                 (image_barrier as *const ImageBarrier).cast()) };
         }
-        if let Some((_, stage, second_barrier)) = &second_transition {
+        for (_, stage, second_barrier) in &extra_transitions {
             unsafe { barrier(session.command, *stage, COLOR_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1,
                 (second_barrier as *const ImageBarrier).cast()) };
         }
@@ -1411,14 +1418,15 @@ impl PersistentDevice {
             unsafe { barrier(session.command, *stage, COLOR_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1,
                 (resolve_barrier as *const ImageBarrier).cast()) };
         }
-        if let Some((_, stage, resolve_barrier)) = &second_resolve_transition {
-            // SAFETY: owned matching second single-sample resolve attachment.
+        for (_, stage, resolve_barrier) in &extra_resolve_transitions {
+            // SAFETY: owned matching extra single-sample resolve attachments.
             unsafe { barrier(session.command, *stage, COLOR_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (resolve_barrier as *const ImageBarrier).cast()) };
         }
+        let extra_clears: Vec<_> = draw.second_color.iter().chain(&draw.additional_colors).map(|color| color.clear).collect();
         offscreen::triangle::record_graph(library, session.command, offscreen::triangle::GraphDrawCommands {
             pipeline: pipeline_handle, render_pass, framebuffer: framebuffer.handle, layout,
             descriptor_set: descriptors.as_ref().map(|d| d.set), extent: draw.extent,
-            clear: draw.clear, depth_clear: draw.depth.as_ref().map(|d| d.clear), second_clear: draw.second_color.as_ref().map(|c| c.clear), stencil_clear: draw.depth.as_ref().map_or(0, |d| d.stencil_clear), depth_only: plan.is_depth_only(), viewport: draw.viewport, scissor: draw.scissor, buffers: &vertices, index, range: draw.range, instances: draw.instances,
+            clear: draw.clear, depth_clear: draw.depth.as_ref().map(|d| d.clear), extra_clears: &extra_clears, stencil_clear: draw.depth.as_ref().map_or(0, |d| d.stencil_clear), depth_only: plan.is_depth_only(), viewport: draw.viewport, scissor: draw.scissor, buffers: &vertices, index, range: draw.range, instances: draw.instances,
             base_vertex: draw.base_vertex, additional: draw.additional,
         })?;
         let completed = session.finish(&self.0, || {
@@ -1428,12 +1436,12 @@ impl PersistentDevice {
             if let Some(view) = &view { std::mem::forget(Rc::clone(view)); }
             if let Some(depth) = &draw.depth { std::mem::forget(Rc::clone(depth.texture)); }
             if let Some(view) = &depth_view { std::mem::forget(Rc::clone(view)); }
-            if let Some(color) = &draw.second_color { std::mem::forget(Rc::clone(color.texture)); }
-            if let Some(view) = &second_view { std::mem::forget(Rc::clone(view)); }
+            for color in draw.second_color.iter().chain(&draw.additional_colors) { std::mem::forget(Rc::clone(color.texture)); }
+            for view in &extra_views { std::mem::forget(Rc::clone(view)); }
             if let Some((resolve, _)) = draw.resolve { std::mem::forget(Rc::clone(resolve)); }
             if let Some(view) = &resolve_view { std::mem::forget(Rc::clone(view)); }
-            if let Some((resolve, _)) = second_resolve { std::mem::forget(Rc::clone(resolve)); }
-            if let Some(view) = &second_resolve_view { std::mem::forget(Rc::clone(view)); }
+            for (resolve, _) in draw.second_color.iter().chain(&draw.additional_colors).filter_map(|color| color.resolve) { std::mem::forget(Rc::clone(resolve)); }
+            for view in &extra_resolve_views { std::mem::forget(Rc::clone(view)); }
             for (buffer, _) in &draw.vertices { std::mem::forget(Rc::clone(buffer)); }
             if let Some((buffer, _, _)) = draw.index { std::mem::forget(Rc::clone(buffer)); }
             if let Some(descriptors) = &descriptors { std::mem::forget(Rc::clone(&descriptors.pool)); }
@@ -1455,7 +1463,7 @@ impl PersistentDevice {
         if let Some((index, _, _)) = &color_transition {
             draw.target.set_layout(*index, if completed.is_ok() { COLOR_ATTACHMENT } else { UNKNOWN });
         }
-        if let (Some(color), Some((index, _, _))) = (&draw.second_color, &second_transition) {
+        for (color, (index, _, _)) in draw.second_color.iter().chain(&draw.additional_colors).zip(&extra_transitions) {
             color.texture.set_layout(*index, if completed.is_ok() { COLOR_ATTACHMENT } else { UNKNOWN });
         }
         if let (Some(depth), Some((index, _, _))) = (&draw.depth, &depth_transition) {
@@ -1464,7 +1472,7 @@ impl PersistentDevice {
         if let (Some((resolve, _)), Some((index, _, _))) = (draw.resolve, &resolve_transition) {
             resolve.set_layout(*index, if completed.is_ok() { COLOR_ATTACHMENT } else { UNKNOWN });
         }
-        if let (Some((resolve, _)), Some((index, _, _))) = (second_resolve, &second_resolve_transition) {
+        for ((resolve, _), (index, _, _)) in draw.second_color.iter().chain(&draw.additional_colors).filter_map(|color| color.resolve).zip(&extra_resolve_transitions) {
             resolve.set_layout(*index, if completed.is_ok() { COLOR_ATTACHMENT } else { UNKNOWN });
         }
         if let Some(descriptors) = descriptors {
@@ -1582,9 +1590,9 @@ impl PersistentDevice {
                 PreparedResource::Texture { texture, view, descriptor } => {
                     self.texture_owner(texture)?;
                     if !Rc::ptr_eq(&self.0, &view.context) || Rc::ptr_eq(texture, draw.target)
-                        || draw.second_color.as_ref().is_some_and(|c| Rc::ptr_eq(texture, c.texture))
+                        || draw.second_color.iter().chain(&draw.additional_colors).any(|c| Rc::ptr_eq(texture, c.texture))
                         || draw.depth.as_ref().is_some_and(|d| Rc::ptr_eq(texture, d.texture))
-                        || draw.resolve.is_some_and(|(resolve, _)| Rc::ptr_eq(texture, resolve)) || draw.second_color.as_ref().and_then(|color| color.resolve).is_some_and(|(resolve, _)| Rc::ptr_eq(texture, resolve)) {
+                        || draw.resolve.is_some_and(|(resolve, _)| Rc::ptr_eq(texture, resolve)) || draw.second_color.iter().chain(&draw.additional_colors).filter_map(|color| color.resolve).any(|(resolve, _)| Rc::ptr_eq(texture, resolve)) {
                         return Err(GpuError::InvalidDescriptor("foreign Vulkan texture view or feedback loop"));
                     }
                     descriptor.validate(texture.descriptor)?;
