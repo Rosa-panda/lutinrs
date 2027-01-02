@@ -2816,12 +2816,23 @@ impl NativeDevice {
         self.create_graph_pipeline_inner(descriptor, false, crate::api::PolygonMode::Fill, true)
     }
 
+    /// Vulkan fixed-function logical framebuffer operation on admitted linear
+    /// UNORM targets, not an emulated blend or unrestricted shader memory path.
+    pub fn create_graph_pipeline_logic(&self,descriptor:GraphRenderDescriptor<'_>,operation:crate::api::LogicOperation)->Result<NativeRenderPipeline,GpuError>{
+        let mut plan=descriptor.validate_for_depth(false)?;
+        plan.set_logic_operation(operation)?;
+        self.finish_graph_pipeline(descriptor,plan)
+    }
+
     fn create_graph_pipeline_inner(&self, descriptor: GraphRenderDescriptor<'_>, depth_only: bool, polygon_mode: crate::api::PolygonMode, restart: bool) -> Result<NativeRenderPipeline, GpuError> {
         let mut plan = descriptor.validate_for_depth(depth_only)?;
         plan.set_polygon_mode(polygon_mode)?;
         plan.set_primitive_restart(restart)?;
         if depth_only { plan.mark_depth_only(); }
-        let plan = Rc::new(plan);
+        self.finish_graph_pipeline(descriptor,plan)
+    }
+    fn finish_graph_pipeline(&self,descriptor:GraphRenderDescriptor<'_>,plan:RenderPlan)->Result<NativeRenderPipeline,GpuError>{
+        let plan=Rc::new(plan);
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
             let metal = self.metal.create_graph_pipeline(descriptor, &plan)?;
@@ -3348,6 +3359,13 @@ impl NativeDevice {
         { self.vulkan.supports_indirect_first_instance() }
         #[cfg(not(any(target_os = "android", target_os = "linux", target_os = "windows")))]
         { false }
+    }
+
+    pub fn supports_logic_operation(&self)->bool{
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        {self.vulkan.supports_logic_operation()}
+        #[cfg(not(any(target_os="android",target_os="linux",target_os="windows")))]
+        {false}
     }
 
     /// Selected backend's admitted ordinary dual-source blend capability.

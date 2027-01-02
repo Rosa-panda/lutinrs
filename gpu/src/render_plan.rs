@@ -63,6 +63,7 @@ pub struct RenderPlan {
     pub(crate) second_color: Option<ColorTargetState>,
     additional_colors: Vec<ColorTargetState>,
     blend_constant: [f32; 4],
+    logic_operation:Option<crate::api::LogicOperation>,
     alpha_to_coverage: bool,
     pub(crate) depth: Option<DepthState>,
     depth_bias: Option<DepthBias>,
@@ -185,13 +186,19 @@ impl GraphRenderDescriptor<'_> {
                 return Err(invalid("vertex layout does not provide required typed graph input"));
             }
         }
-        Ok(RenderPlan { vertex_buffers: layouts, color: self.color, second_color: self.second_color, additional_colors: self.additional_colors.to_vec(), blend_constant: self.blend_constant, alpha_to_coverage: self.alpha_to_coverage, depth: self.depth, depth_bias: self.depth_bias, stencil: self.stencil, samples: self.samples, preserve_color: self.preserve_color, preserve_depth: self.preserve_depth, depth_only: false, topology: self.topology, polygon_mode: crate::api::PolygonMode::Fill, primitive_restart: false, point_size: self.vertex.point_size(),
+        Ok(RenderPlan { vertex_buffers: layouts, color: self.color, second_color: self.second_color, additional_colors: self.additional_colors.to_vec(), blend_constant: self.blend_constant,logic_operation:None, alpha_to_coverage: self.alpha_to_coverage, depth: self.depth, depth_bias: self.depth_bias, stencil: self.stencil, samples: self.samples, preserve_color: self.preserve_color, preserve_depth: self.preserve_depth, depth_only: false, topology: self.topology, polygon_mode: crate::api::PolygonMode::Fill, primitive_restart: false, point_size: self.vertex.point_size(),
             front_face: self.front_face, cull: self.cull, bindings: bindings.into_values().collect() })
     }
 }
 
 impl RenderPlan {
     pub fn vertex_buffer_count(&self) -> usize { self.vertex_buffers.len() }
+    pub const fn logic_operation(&self)->Option<crate::api::LogicOperation>{self.logic_operation}
+    pub(crate) fn set_logic_operation(&mut self,operation:crate::api::LogicOperation)->Result<(),GpuError>{
+        use crate::TextureFormat;
+        if self.depth_only||self.samples!=1||self.uses_dual_source_blend()||self.colors().any(|color|color.blend.is_some()||!matches!(color.format,TextureFormat::R8Unorm|TextureFormat::Rg8Unorm|TextureFormat::Rgba8Unorm|TextureFormat::Bgra8Unorm|TextureFormat::R16Unorm|TextureFormat::Rg16Unorm|TextureFormat::Rgba16Unorm)) {return Err(invalid("native logic operation requires single-sample linear UNORM color without blending"));}
+        self.logic_operation=Some(operation);Ok(())
+    }
     pub fn uses_dual_source_blend(&self)->bool{!self.depth_only&&self.color.blend.is_some_and(crate::api::BlendState::uses_dual_source)}
     pub const fn color(&self) -> Option<ColorTargetState> { if self.depth_only { None } else { Some(self.color) } }
     pub const fn second_color(&self) -> Option<ColorTargetState> { self.second_color }

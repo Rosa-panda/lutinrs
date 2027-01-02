@@ -322,6 +322,10 @@ impl IndexFormat {
 pub enum BlendFactor { Zero, One, SrcColor, OneMinusSrcColor, DstColor, OneMinusDstColor, SrcAlpha, OneMinusSrcAlpha, DstAlpha, OneMinusDstAlpha, ConstantColor, OneMinusConstantColor, ConstantAlpha, OneMinusConstantAlpha, SrcAlphaSaturated, Src1Color, OneMinusSrc1Color, Src1Alpha, OneMinusSrc1Alpha }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlendOperation { Add, Subtract, ReverseSubtract, Min, Max }
+/// Native framebuffer logical operations on admitted fixed-point color targets.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+#[repr(i32)]
+pub enum LogicOperation{Clear=0,And=1,AndReverse=2,Copy=3,AndInverted=4,NoOp=5,Xor=6,Or=7,Nor=8,Equivalent=9,Invert=10,OrReverse=11,CopyInverted=12,OrInverted=13,Nand=14,Set=15}
 impl BlendFactor{pub const fn uses_secondary(self)->bool{matches!(self,Self::Src1Color|Self::OneMinusSrc1Color|Self::Src1Alpha|Self::OneMinusSrc1Alpha)}}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

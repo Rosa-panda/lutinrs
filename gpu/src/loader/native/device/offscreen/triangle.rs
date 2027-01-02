@@ -429,7 +429,7 @@ pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
     } else { BlendAttachment { blend: 0, source_color: 1, dest_color: 0, color_op: 0,
         source_alpha: 1, dest_alpha: 0, alpha_op: 0, write_mask: u32::from(target.write_mask) } };
     let blend_attachments: Vec<_> = plan.colors().map(blend_attachment).collect();
-    let blend = BlendState { s_type: 26, next: ptr::null(), flags: 0, logic_enable: 0, logic_op: 0,
+    let blend = BlendState { s_type: 26, next: ptr::null(), flags: 0, logic_enable: u32::from(plan.logic_operation().is_some()), logic_op: plan.logic_operation().map_or(0,|operation|operation as i32),
         attachment_count: color_count, attachments: if color_count == 0 { ptr::null() } else { blend_attachments.as_ptr() }, constants: plan.blend_constant() };
     let depth_state = plan.depth().map(|d| {
         use crate::api::CompareFunction::*;
