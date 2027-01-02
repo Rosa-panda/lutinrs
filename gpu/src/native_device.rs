@@ -42,9 +42,9 @@ pub struct NativeTextureView {
     backend: Backend,
     descriptor: TextureViewDescriptor,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    _metal: Rc<crate::metal::PersistentResource>,
+    metal: Rc<crate::metal::PersistentResource>,
     #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-    _vulkan: Rc<crate::loader::PersistentResource>,
+    vulkan: Rc<crate::loader::PersistentResource>,
     // Drop the native view before releasing its parent texture owner.
     texture: NativeTexture,
 }
@@ -54,9 +54,9 @@ pub struct NativeSampler {
     backend: Backend,
     descriptor: SamplerDescriptor,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    _metal: Rc<crate::metal::PersistentResource>,
+    metal: Rc<crate::metal::PersistentResource>,
     #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-    _vulkan: Rc<crate::loader::PersistentResource>,
+    vulkan: Rc<crate::loader::PersistentResource>,
 }
 
 #[derive(Clone)]
@@ -90,6 +90,12 @@ pub struct VertexBufferBinding<'a> { pub buffer: &'a NativeBuffer, pub offset: u
 pub struct IndexBufferBinding<'a> { pub buffer: &'a NativeBuffer, pub offset: u64, pub format: IndexFormat }
 
 #[derive(Clone, Copy)]
+pub enum GraphBindingResource<'a> { Uniform(&'a NativeBuffer), Texture(&'a NativeTextureView), Sampler(&'a NativeSampler) }
+
+#[derive(Clone, Copy)]
+pub struct GraphBinding<'a> { pub binding: u8, pub resource: GraphBindingResource<'a> }
+
+#[derive(Clone, Copy)]
 pub struct DrawRequest<'a> {
     pub vertex_buffers: &'a [VertexBufferBinding<'a>],
     pub index: Option<IndexBufferBinding<'a>>,
@@ -97,6 +103,7 @@ pub struct DrawRequest<'a> {
     pub range: DrawRange,
     pub instances: DrawRange,
     pub base_vertex: i32,
+    pub bindings: &'a [GraphBinding<'a>],
 }
 
 impl NativeBuffer {
@@ -310,12 +317,12 @@ impl NativeDevice {
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
             let metal = self.metal.create_view(&texture.metal, texture.descriptor, descriptor)?;
-            Ok(NativeTextureView { backend: self.backend, descriptor, texture: texture.clone(), _metal: metal })
+            Ok(NativeTextureView { backend: self.backend, descriptor, texture: texture.clone(), metal })
         }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
         {
             let vulkan = self.vulkan.create_view(&texture.vulkan, texture.descriptor, descriptor)?;
-            Ok(NativeTextureView { backend: self.backend, descriptor, texture: texture.clone(), _vulkan: vulkan })
+            Ok(NativeTextureView { backend: self.backend, descriptor, texture: texture.clone(), vulkan })
         }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { Err(GpuError::NotImplemented(self.backend)) }
@@ -339,6 +346,53 @@ impl NativeDevice {
         { let _ = plan; Err(GpuError::NotImplemented(self.backend)) }
     }
 
+    fn validate_graph_bindings(&self, plan: &RenderPlan, target: &NativeTexture, entries: &[GraphBinding<'_>]) -> Result<(), GpuError> {
+        use crate::api::TextureAspect;
+        use crate::shader::BindingKind;
+        if entries.len() != plan.bindings().len() { return Err(GpuError::InvalidDescriptor("graph binding count mismatch")); }
+        let mut seen = [false; 32];
+        for entry in entries {
+            let index = usize::from(entry.binding);
+            let expected = plan.binding(entry.binding).ok_or(GpuError::InvalidDescriptor("unknown graph binding"))?;
+            if index >= seen.len() || seen[index] { return Err(GpuError::InvalidDescriptor("duplicate graph binding")); }
+            seen[index] = true;
+            match (expected.shader.kind, entry.resource) {
+                (BindingKind::Uniform(_) | BindingKind::UniformMat4, GraphBindingResource::Uniform(buffer)) => {
+                    self.require_backend(buffer.backend)?;
+                    let size = expected.shader.minimum_uniform_bytes().ok_or(GpuError::InvalidDescriptor("uniform size unavailable"))?;
+                    if !buffer.descriptor.usage().contains(BufferUsage::UNIFORM) { return Err(GpuError::InvalidDescriptor("graph uniform buffer usage")); }
+                    buffer.descriptor.validate_range(0, size)?;
+                }
+                (BindingKind::ColorTexture2d | BindingKind::DepthTexture2d, GraphBindingResource::Texture(view)) => {
+                    self.require_backend(view.backend)?;
+                    let depth = expected.shader.kind == BindingKind::DepthTexture2d;
+                    let descriptor = view.texture.descriptor;
+                    view.descriptor.validate(descriptor)?;
+                    if descriptor.samples() != 1 || !descriptor.usage().contains(TextureUsage::SAMPLED)
+                        || descriptor.format().is_depth() != depth
+                        || view.descriptor.aspect != if depth { TextureAspect::Depth } else { TextureAspect::Color } {
+                        return Err(GpuError::InvalidDescriptor("graph sampled texture aspect/usage mismatch"));
+                    }
+                    #[cfg(any(target_os = "macos", target_os = "ios"))]
+                    let same = Rc::ptr_eq(&view.texture.metal, &target.metal);
+                    #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+                    let same = Rc::ptr_eq(&view.texture.vulkan, &target.vulkan);
+                    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
+                    let same = { let _ = target; false };
+                    if same { return Err(GpuError::InvalidDescriptor("graph sampling from current render target is unsupported")); }
+                }
+                (BindingKind::Sampler | BindingKind::ComparisonSampler, GraphBindingResource::Sampler(sampler)) => {
+                    self.require_backend(sampler.backend)?;
+                    if sampler.descriptor.compare.is_some() != (expected.shader.kind == BindingKind::ComparisonSampler) {
+                        return Err(GpuError::InvalidDescriptor("graph sampler comparison mismatch"));
+                    }
+                }
+                _ => return Err(GpuError::InvalidDescriptor("graph binding resource type mismatch")),
+            }
+        }
+        Ok(())
+    }
+
     fn validate_draw(&self, pipeline: &NativeRenderPipeline, target: &NativeTexture, mip: u32,
         request: DrawRequest<'_>, clear: [f32; 4]) -> Result<crate::Extent2d, GpuError> {
         self.require_backend(pipeline.backend)?;
@@ -346,6 +400,7 @@ impl NativeDevice {
         request.range.validate()?;
         request.instances.validate()?;
         let extent = pipeline.plan.validate_target(target.descriptor, mip, clear)?;
+        self.validate_graph_bindings(&pipeline.plan, target, request.bindings)?;
         if request.vertex_buffers.len() != pipeline.plan.vertex_buffer_count() {
             return Err(GpuError::InvalidDescriptor("draw vertex buffer count does not match pipeline"));
         }
@@ -386,16 +441,38 @@ impl NativeDevice {
         {
             let vertices = request.vertex_buffers.iter().map(|binding| (&binding.buffer.metal, binding.offset)).collect();
             let index = request.index.map(|binding| (&binding.buffer.metal, binding.offset, binding.format));
+            let mut bindings = Vec::with_capacity(request.bindings.len());
+            for binding in request.bindings {
+                use crate::render_plan::{PreparedBinding, PreparedResource};
+                let plan = pipeline.plan.binding(binding.binding).ok_or(GpuError::InvalidDescriptor("unknown graph binding"))?;
+                let resource = match binding.resource {
+                    GraphBindingResource::Uniform(buffer) => PreparedResource::Uniform(&buffer.metal),
+                    GraphBindingResource::Texture(view) => PreparedResource::Texture { texture: &view.texture.metal, view: &view.metal, descriptor: view.descriptor },
+                    GraphBindingResource::Sampler(sampler) => PreparedResource::Sampler(&sampler.metal),
+                };
+                bindings.push(PreparedBinding { plan, resource });
+            }
             let draw = crate::render_plan::PreparedDraw { target: &target.metal, mip, extent, clear,
-                vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex };
+                vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex, bindings };
             self.metal.draw_graph(&pipeline.metal, &pipeline.plan, draw)
         }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
         {
             let vertices = request.vertex_buffers.iter().map(|binding| (&binding.buffer.vulkan, binding.offset)).collect();
             let index = request.index.map(|binding| (&binding.buffer.vulkan, binding.offset, binding.format));
+            let mut bindings = Vec::with_capacity(request.bindings.len());
+            for binding in request.bindings {
+                use crate::render_plan::{PreparedBinding, PreparedResource};
+                let plan = pipeline.plan.binding(binding.binding).ok_or(GpuError::InvalidDescriptor("unknown graph binding"))?;
+                let resource = match binding.resource {
+                    GraphBindingResource::Uniform(buffer) => PreparedResource::Uniform(&buffer.vulkan),
+                    GraphBindingResource::Texture(view) => PreparedResource::Texture { texture: &view.texture.vulkan, view: &view.vulkan, descriptor: view.descriptor },
+                    GraphBindingResource::Sampler(sampler) => PreparedResource::Sampler(&sampler.vulkan),
+                };
+                bindings.push(PreparedBinding { plan, resource });
+            }
             let draw = crate::render_plan::PreparedDraw { target: &target.vulkan, mip, extent, clear,
-                vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex };
+                vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex, bindings };
             self.vulkan.draw_graph(&pipeline.vulkan, &pipeline.plan, draw)
         }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
@@ -405,9 +482,9 @@ impl NativeDevice {
     pub fn create_sampler(&self, descriptor: SamplerDescriptor) -> Result<NativeSampler, GpuError> {
         descriptor.validate()?;
         #[cfg(any(target_os = "macos", target_os = "ios"))]
-        { Ok(NativeSampler { backend: self.backend, descriptor, _metal: self.metal.create_sampler(descriptor)? }) }
+        { Ok(NativeSampler { backend: self.backend, descriptor, metal: self.metal.create_sampler(descriptor)? }) }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-        { Ok(NativeSampler { backend: self.backend, descriptor, _vulkan: self.vulkan.create_sampler(descriptor)? }) }
+        { Ok(NativeSampler { backend: self.backend, descriptor, vulkan: self.vulkan.create_sampler(descriptor)? }) }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { Err(GpuError::NotImplemented(self.backend)) }
     }

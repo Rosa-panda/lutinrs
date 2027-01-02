@@ -813,6 +813,7 @@ impl PersistentDevice {
     pub(crate) fn create_graph_pipeline(&self, descriptor: crate::render_plan::GraphRenderDescriptor<'_>,
         plan: &crate::render_plan::RenderPlan) -> Result<Rc<PersistentRenderPipeline>, GpuError> {
         self.0.active()?;
+        if !plan.bindings().is_empty() { return Err(GpuError::NotImplemented(crate::Backend::Vulkan)); }
         let get_format = direct_command!(&self.0.library, c"vkGetPhysicalDeviceFormatProperties", "vkGetPhysicalDeviceFormatProperties", GetFormatProperties);
         let mut props = FormatProperties::default();
         // SAFETY: live physical device and writable exact Vulkan structure.
@@ -841,8 +842,27 @@ impl PersistentDevice {
     }
 
     pub(crate) fn draw_graph(&self, pipeline: &Rc<PersistentRenderPipeline>, _plan: &crate::render_plan::RenderPlan,
-        draw: crate::render_plan::PreparedDraw<'_, PersistentTexture, PersistentBuffer>) -> Result<(), GpuError> {
+        draw: crate::render_plan::PreparedDraw<'_, PersistentTexture, PersistentBuffer, PersistentResource, PersistentResource>) -> Result<(), GpuError> {
         self.texture_owner(draw.target)?;
+        if !draw.bindings.is_empty() {
+            // Native descriptor execution is still pending; reject it before
+            // allocating/recording commands, while preserving owner checks.
+            use crate::render_plan::PreparedResource;
+            for binding in &draw.bindings {
+                let owner_matches = match &binding.resource {
+                    PreparedResource::Uniform(buffer) => Rc::ptr_eq(&self.0, &buffer.context),
+                    PreparedResource::Sampler(sampler) => Rc::ptr_eq(&self.0, &sampler.context),
+                    PreparedResource::Texture { texture, view, descriptor } => {
+                        descriptor.validate(texture.descriptor)?;
+                        Rc::ptr_eq(&self.0, &texture.context) && Rc::ptr_eq(&self.0, &view.context)
+                    }
+                };
+                if !owner_matches || binding.plan.visibility.contains(crate::api::ShaderStages::COMPUTE) {
+                    return Err(GpuError::InvalidDescriptor("graph binding resource owner/stage mismatch"));
+                }
+            }
+            return Err(GpuError::NotImplemented(crate::Backend::Vulkan));
+        }
         if !Rc::ptr_eq(&self.0, &pipeline.context) {
             return Err(GpuError::InvalidDescriptor("pipeline belongs to another Vulkan device owner"));
         }

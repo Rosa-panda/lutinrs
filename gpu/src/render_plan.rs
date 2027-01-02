@@ -1,9 +1,9 @@
 //! Validated ordinary color graph rendering plan shared by native backends.
-//! The initial native path is one single-sample color attachment and no external
-//! shader bindings; dynamic bind groups and depth are separate extensions.
+//! Initial paths use one single-sample color attachment with typed uniform,
+//! sampled image and sampler bindings. Depth targets are a separate extension.
 use crate::{BufferDescriptor, BufferUsage, Extent2d, GpuError, TextureDescriptor, TextureUsage};
-use crate::api::{ColorTargetState, CullMode, DrawRange, FrontFace, IndexFormat, PrimitiveTopology, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode};
-use crate::shader::{FragmentShader, ValueKind, VertexShader, validate_link};
+use crate::api::{ColorTargetState, CullMode, DrawRange, FrontFace, IndexFormat, PrimitiveTopology, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode, ShaderStages, TextureViewDescriptor};
+use crate::shader::{FragmentShader, ShaderBinding, ValueKind, VertexShader, validate_link};
 use std::collections::BTreeMap;
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows"))]
 use std::rc::Rc;
@@ -26,6 +26,9 @@ pub(crate) struct OwnedVertexLayout {
     pub attributes: Vec<VertexAttribute>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RenderBindingPlan { pub shader: ShaderBinding, pub visibility: ShaderStages }
+
 #[derive(Clone, Debug)]
 pub struct RenderPlan {
     pub(crate) vertex_buffers: Vec<OwnedVertexLayout>,
@@ -33,6 +36,7 @@ pub struct RenderPlan {
     pub(crate) topology: PrimitiveTopology,
     pub(crate) front_face: FrontFace,
     pub(crate) cull: CullMode,
+    pub(crate) bindings: Vec<RenderBindingPlan>,
 }
 
 fn invalid(reason: &'static str) -> GpuError { GpuError::InvalidDescriptor(reason) }
@@ -50,8 +54,17 @@ fn attribute_kind(format: VertexFormat) -> Option<ValueKind> {
 impl GraphRenderDescriptor<'_> {
     pub fn validate(self) -> Result<RenderPlan, GpuError> {
         validate_link(self.vertex, self.fragment)?;
-        if !self.vertex.bindings().is_empty() || !self.fragment.bindings().is_empty() {
-            return Err(invalid("color-only native graph pipeline does not yet bind shader resources"));
+        let mut bindings = BTreeMap::<u8, RenderBindingPlan>::new();
+        for (visibility, source) in [(ShaderStages::VERTEX, self.vertex.bindings()), (ShaderStages::FRAGMENT, self.fragment.bindings())] {
+            for shader in source {
+                if shader.metal_index().is_none() { return Err(invalid("shader binding outside portable index limits")); }
+                if let Some(previous) = bindings.get_mut(&shader.binding) {
+                    if previous.shader.kind != shader.kind { return Err(invalid("shader binding type conflict")); }
+                    previous.visibility = previous.visibility | visibility;
+                } else {
+                    bindings.insert(shader.binding, RenderBindingPlan { shader: *shader, visibility });
+                }
+            }
         }
         if self.vertex.varyings().iter().any(|v| v.location >= 16)
             || self.fragment.inputs().iter().any(|v| v.location >= 16) {
@@ -85,7 +98,7 @@ impl GraphRenderDescriptor<'_> {
             }
         }
         Ok(RenderPlan { vertex_buffers: layouts, color: self.color, topology: self.topology,
-            front_face: self.front_face, cull: self.cull })
+            front_face: self.front_face, cull: self.cull, bindings: bindings.into_values().collect() })
     }
 }
 
@@ -95,6 +108,8 @@ impl RenderPlan {
     pub const fn topology(&self) -> PrimitiveTopology { self.topology }
     pub const fn front_face(&self) -> FrontFace { self.front_face }
     pub const fn cull_mode(&self) -> CullMode { self.cull }
+    pub fn bindings(&self) -> &[RenderBindingPlan] { &self.bindings }
+    pub fn binding(&self, index: u8) -> Option<RenderBindingPlan> { self.bindings.iter().find(|binding| binding.shader.binding == index).copied() }
 
     pub fn validate_target(&self, target: TextureDescriptor, mip: u32, clear: [f32; 4]) -> Result<Extent2d, GpuError> {
         if target.format() != self.color.format || target.samples() != 1 || mip >= target.mip_levels()
@@ -168,7 +183,20 @@ pub fn scan_index_chunk(bytes: &[u8], format: IndexFormat, base_vertex: i32) -> 
 /// Fully checked draw inputs, keeping concrete native owners borrowed through
 /// synchronous submission. Backend adapters still check device identity.
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows"))]
-pub(crate) struct PreparedDraw<'a, T, B> {
+pub(crate) enum PreparedResource<'a, T, B, V, S> {
+    Uniform(&'a Rc<B>),
+    Texture { texture: &'a Rc<T>, view: &'a Rc<V>, descriptor: TextureViewDescriptor },
+    Sampler(&'a Rc<S>),
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows"))]
+pub(crate) struct PreparedBinding<'a, T, B, V, S> {
+    pub plan: RenderBindingPlan,
+    pub resource: PreparedResource<'a, T, B, V, S>,
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows"))]
+pub(crate) struct PreparedDraw<'a, T, B, V, S> {
     pub target: &'a Rc<T>,
     pub mip: u32,
     pub extent: Extent2d,
@@ -178,4 +206,5 @@ pub(crate) struct PreparedDraw<'a, T, B> {
     pub range: DrawRange,
     pub instances: DrawRange,
     pub base_vertex: i32,
+    pub bindings: Vec<PreparedBinding<'a, T, B, V, S>>,
 }

@@ -229,3 +229,11 @@ For local acceptance, `cargo run -p lutinrs-gpu --example graph_render`
 creates typed vertex/fragment graphs, native persistent vertex/index buffers and
 an 8×8 target, submits an indexed instanced draw, and checks packed readback.
 The example is a consumer, not a claim that it was run on each platform.
+
+Graph pipelines merge immutable shader binding metadata across vertex/fragment
+stages. The initial typed bind path validates resource type, initialized mip
+range, comparison sampler, uniform byte range and device identity, and rejects
+texture feedback from the active render target. Metal now binds actual uniform
+buffers, sampled texture views and samplers to their stage-specific indices.
+Vulkan descriptor-set wiring follows in the next stage; depth sampling still
+requires an initialized depth target (depth pass execution pending).

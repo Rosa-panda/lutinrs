@@ -662,8 +662,9 @@ mod native {
         }
 
         pub(crate) fn draw_graph(&self, pipeline: &Rc<PersistentResource>, plan: &crate::render_plan::RenderPlan,
-            draw: crate::render_plan::PreparedDraw<'_, PersistentResource, PersistentResource>) -> Result<(), GpuError> {
-            use crate::api::{CullMode, FrontFace, IndexFormat, PrimitiveTopology};
+            draw: crate::render_plan::PreparedDraw<'_, PersistentResource, PersistentResource, PersistentResource, PersistentResource>) -> Result<(), GpuError> {
+            use crate::api::{CullMode, FrontFace, IndexFormat, PrimitiveTopology, ShaderStages};
+            use crate::render_plan::PreparedResource;
             #[repr(C)]
             #[derive(Clone, Copy)]
             struct NativeViewport { x: f64, y: f64, width: f64, height: f64, near: f64, far: f64 }
@@ -675,6 +676,24 @@ mod native {
             let mut owners = vec![pipeline, draw.target];
             for (buffer, _) in &draw.vertices { self.same(buffer)?; owners.push(*buffer); }
             if let Some((buffer, _, _)) = draw.index { self.same(buffer)?; owners.push(buffer); }
+            for binding in &draw.bindings {
+                match &binding.resource {
+                    PreparedResource::Uniform(buffer) => { self.same(buffer)?; owners.push(*buffer); }
+                    PreparedResource::Sampler(sampler) => { self.same(sampler)?; owners.push(*sampler); }
+                    PreparedResource::Texture { texture, view, descriptor } => {
+                        self.same(texture)?;
+                        self.same(view)?;
+                        if Rc::ptr_eq(texture, draw.target) { return Err(GpuError::InvalidDescriptor("graph texture feedback loop")); }
+                        let mask = if descriptor.mip_count == 32 { u32::MAX }
+                            else { ((1u32 << descriptor.mip_count) - 1) << descriptor.base_mip };
+                        if texture.initialized_mips.get() & mask != mask {
+                            return Err(GpuError::InvalidDescriptor("sampling uninitialized Metal texture mip range"));
+                        }
+                        owners.push(*texture);
+                        owners.push(*view);
+                    }
+                }
+            }
             let _pool = Pool::new()?;
             let class = class(c"MTLRenderPassDescriptor", "MTLRenderPassDescriptor")?;
             let pass = object(send!(class, c"renderPassDescriptor", Object), "renderPassDescriptor")?;
@@ -699,6 +718,25 @@ mod native {
             for (slot, (buffer, offset)) in draw.vertices.iter().enumerate() {
                 let offset = usize::try_from(*offset).map_err(|_| GpuError::SizeOverflow)?;
                 send!(encoder.as_ptr(), c"setVertexBuffer:offset:atIndex:", (), Object => buffer.ptr(), usize => offset, usize => slot);
+            }
+            for binding in &draw.bindings {
+                let index = usize::from(binding.plan.shader.metal_index().ok_or(GpuError::InvalidDescriptor("invalid Metal graph binding index"))?);
+                let vertex = binding.plan.visibility.contains(ShaderStages::VERTEX);
+                let fragment = binding.plan.visibility.contains(ShaderStages::FRAGMENT);
+                match &binding.resource {
+                    PreparedResource::Uniform(buffer) => {
+                        if vertex { send!(encoder.as_ptr(), c"setVertexBuffer:offset:atIndex:", (), Object => buffer.ptr(), usize => 0, usize => index); }
+                        if fragment { send!(encoder.as_ptr(), c"setFragmentBuffer:offset:atIndex:", (), Object => buffer.ptr(), usize => 0, usize => index); }
+                    }
+                    PreparedResource::Texture { view, .. } => {
+                        if vertex { send!(encoder.as_ptr(), c"setVertexTexture:atIndex:", (), Object => view.ptr(), usize => index); }
+                        if fragment { send!(encoder.as_ptr(), c"setFragmentTexture:atIndex:", (), Object => view.ptr(), usize => index); }
+                    }
+                    PreparedResource::Sampler(sampler) => {
+                        if vertex { send!(encoder.as_ptr(), c"setVertexSamplerState:atIndex:", (), Object => sampler.ptr(), usize => index); }
+                        if fragment { send!(encoder.as_ptr(), c"setFragmentSamplerState:atIndex:", (), Object => sampler.ptr(), usize => index); }
+                    }
+                }
             }
             let primitive = match plan.topology() {
                 PrimitiveTopology::PointList => 0, PrimitiveTopology::LineList => 1, PrimitiveTopology::LineStrip => 2,
