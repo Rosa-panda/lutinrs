@@ -374,7 +374,7 @@ pub struct DepthRasterOptions{pub clamp_depth:bool,pub bounds:Option<[f32;2]>,pu
 pub struct DepthRasterSupport{pub clamp_depth:bool,pub bounds:bool,pub bias_clamp:bool}
 /// Optional ordinary native graph pipeline controls; all combinations are validated.
 #[derive(Clone,Copy,Debug,Default,PartialEq)]
-pub struct GraphPipelineOptions{pub polygon_mode:PolygonMode,pub primitive_restart:bool,pub depth_raster:DepthRasterOptions,pub logic_operation:Option<LogicOperation>,pub retain_multisample_color:bool}
+pub struct GraphPipelineOptions{pub polygon_mode:PolygonMode,pub primitive_restart:bool,pub depth_raster:DepthRasterOptions,pub logic_operation:Option<LogicOperation>,pub retain_multisample_color:bool,pub sample_mask:Option<u32>}
 
 
 impl DepthBias {

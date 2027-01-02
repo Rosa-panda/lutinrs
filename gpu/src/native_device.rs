@@ -3173,6 +3173,7 @@ impl NativeDevice {
         plan.set_depth_raster_options(options.depth_raster)?;
         if let Some(operation)=options.logic_operation{plan.set_logic_operation(operation)?;}
         plan.set_retain_multisample_color(options.retain_multisample_color)?;
+        plan.set_sample_mask(options.sample_mask)?;
         self.finish_graph_pipeline(descriptor,plan)
     }
     /// Preserve source multisample color after its ordinary render-pass resolve.
@@ -3187,6 +3188,9 @@ impl NativeDevice {
         let mut plan=descriptor.validate_for_depth(false)?;
         plan.set_depth_raster_options(options)?;self.finish_graph_pipeline(descriptor,plan)
     }
+    /// Vulkan core static sample mask; Metal fixed-function equivalent is not admitted.
+    pub fn supports_sample_mask(&self)->bool{self.backend==Backend::Vulkan}
+
     pub fn depth_raster_support(&self)->crate::api::DepthRasterSupport{
         #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
         {self.vulkan.depth_raster_support()}
@@ -3216,6 +3220,7 @@ impl NativeDevice {
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
             if plan.bindings().iter().any(|binding|matches!(binding.shader.kind,crate::shader::BindingKind::ColorTexture2dMsArray(_)|crate::shader::BindingKind::DepthTexture2dMsArray(_))){return Err(GpuError::NotImplemented(Backend::Metal));}
+            if plan.sample_mask().is_some(){return Err(GpuError::NotImplemented(Backend::Metal));}
             let metal = self.metal.create_graph_pipeline(descriptor, &plan)?;
             Ok(NativeRenderPipeline { backend: self.backend, plan, metal })
         }
