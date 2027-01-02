@@ -23,6 +23,8 @@ pub mod surface_session;
 mod descriptor;
 mod loader;
 mod metal;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub use metal::MetalLayerWindow;
 mod shader_fixture;
 pub use shader_fixture::{triangle_shader_words, TRIANGLE_METAL_SOURCE};
 

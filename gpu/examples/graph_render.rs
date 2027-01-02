@@ -61,9 +61,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let green = pixels.as_chunks::<4>().0.iter().filter(|pixel| **pixel == [0, 255, 0, 255]).count();
     if restart {
         let rows = pixels.as_chunks::<32>().0;
-        assert!(rows.iter().any(|row| row[..8].chunks_exact(4).any(|pixel| pixel == [0,255,0,255])));
-        assert!(rows.iter().any(|row| row[24..].chunks_exact(4).any(|pixel| pixel == [0,255,0,255])));
-        assert!(rows.iter().all(|row| row[12..20].chunks_exact(4).all(|pixel| pixel == [0,0,0,255])));
+        assert!(rows.iter().any(|row| row[..8].as_chunks::<4>().0.iter().any(|pixel| *pixel == [0,255,0,255])));
+        assert!(rows.iter().any(|row| row[24..].as_chunks::<4>().0.iter().any(|pixel| *pixel == [0,255,0,255])));
+        assert!(rows.iter().all(|row| row[12..20].as_chunks::<4>().0.iter().all(|pixel| *pixel == [0,0,0,255])));
     } else { assert_eq!(green, 9); }
     assert!(pixels.as_chunks::<4>().0.iter().all(|pixel| *pixel == [0, 255, 0, 255] || *pixel == [0, 0, 0, 255]));
     println!("Persistent {backend:?} graph indexed/instanced draw: 9 scissored green pixels");

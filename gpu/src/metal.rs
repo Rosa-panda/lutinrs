@@ -27,6 +27,8 @@ mod native {
     }
     #[link(name = "Foundation", kind = "framework")]
     unsafe extern "C" {}
+    #[link(name = "QuartzCore", kind = "framework")]
+    unsafe extern "C" {}
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {}
 
@@ -1558,10 +1560,198 @@ mod native {
         }
     }
 
+    // Source references: Apple CAMetalLayer, nextDrawable,
+    // MTLCommandBuffer.present, MTLBlitCommandEncoder.
+    use crate::api::{AlphaMode, PresentMode, SurfaceConfiguration, SurfaceError};
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct DrawableSize { width: f64, height: f64 }
+    struct LayerInner { layer: Owned, available: Cell<bool>, claimed: Cell<bool> }
+    /// Retained caller-owned CAMetalLayer; app must keep its view/layer lifecycle valid.
+    pub struct MetalLayerWindow(Rc<LayerInner>);
+    impl MetalLayerWindow {
+        /// # Safety
+        /// Pointer must identify the application's live CAMetalLayer, on its UI /
+        /// render owner thread. Caller must exclusively assign this layer to the
+        /// presentation session; must not mutate its properties or present to it
+        /// concurrently. Invalidate and release the session before detaching it.
+        pub unsafe fn retain_app_layer(layer: NonNull<c_void>) -> Result<Self, GpuError> {
+            let _pool = Pool::new()?;
+            let class = class(c"CAMetalLayer", "CAMetalLayer")?;
+            if send!(layer.as_ptr(), c"isKindOfClass:", i8, Object => class) == 0 {
+                return Err(GpuError::InvalidDescriptor("expected app-owned CAMetalLayer"));
+            }
+            let layer = Owned::new(send!(layer.as_ptr(), c"retain", Object), "retain CAMetalLayer")?;
+            Ok(Self(Rc::new(LayerInner { layer, available: Cell::new(true), claimed: Cell::new(false) })))
+        }
+        pub fn invalidate(&self) { self.0.available.set(false); }
+    }
+    struct LayerLease { layer: Rc<LayerInner>, device: PersistentDevice }
+    impl Drop for LayerLease {
+        fn drop(&mut self) { self.layer.claimed.set(false); }
+    }
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum DrawableStatus { Acquired, Written, Ended }
+    struct DrawableFrame {
+        lease: Rc<LayerLease>, drawable: Owned, texture: NonNull<c_void>, configuration: SurfaceConfiguration,
+        status: Cell<DrawableStatus>,
+    }
+    pub(crate) struct PersistentMetalFrame(Rc<DrawableFrame>);
+    impl PersistentMetalFrame {
+        pub(crate) fn configuration(&self) -> SurfaceConfiguration { self.0.configuration }
+        fn ready(&self) -> Result<(), SurfaceError> {
+            self.0.lease.device.active().map_err(SurfaceError::Device)?;
+            if !self.0.lease.layer.available.get() { return Err(SurfaceError::Lost); }
+            if self.0.status.get() != DrawableStatus::Acquired { return Err(SurfaceError::Outdated); }
+            Ok(())
+        }
+        fn finish(&self, command: NonNull<c_void>, resources: &[&Rc<PersistentResource>], status: DrawableStatus) -> Result<(), SurfaceError> {
+            let completed = self.0.lease.device.complete(command, resources);
+            if self.0.lease.device.0.quarantined.get() { std::mem::forget(Rc::clone(&self.0)); }
+            self.0.status.set(if completed.is_ok() { status } else { DrawableStatus::Ended });
+            completed.map_err(SurfaceError::Device)
+        }
+        pub(crate) fn clear(&self, color: [f32;4]) -> Result<(), SurfaceError> {
+            self.ready()?;
+            if color.iter().any(|value| !value.is_finite() || !(0.0..=1.0).contains(value)) {
+                return Err(SurfaceError::Device(GpuError::InvalidDescriptor("drawable color must be finite and normalized")));
+            }
+            let _pool = Pool::new().map_err(SurfaceError::Device)?;
+            let class = class(c"MTLRenderPassDescriptor", "MTLRenderPassDescriptor").map_err(SurfaceError::Device)?;
+            let pass = object(send!(class, c"renderPassDescriptor", Object), "renderPassDescriptor").map_err(SurfaceError::Device)?;
+            let attachment = color_attachment(pass.as_ptr()).map_err(SurfaceError::Device)?;
+            send!(attachment, c"setTexture:", (), Object => self.0.texture.as_ptr());
+            send!(attachment, c"setLoadAction:", (), usize => LOAD_CLEAR);
+            send!(attachment, c"setStoreAction:", (), usize => STORE);
+            let color = ClearColor { red: f64::from(color[0]), green: f64::from(color[1]), blue: f64::from(color[2]), alpha: f64::from(color[3]) };
+            send!(attachment, c"setClearColor:", (), ClearColor => color);
+            let command = object(send!(self.0.lease.device.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer").map_err(SurfaceError::Device)?;
+            let encoder = object(send!(command.as_ptr(), c"renderCommandEncoderWithDescriptor:", Object, Object => pass.as_ptr()), "renderCommandEncoderWithDescriptor").map_err(SurfaceError::Device)?;
+            send!(encoder.as_ptr(), c"endEncoding", ());
+            self.finish(command, &[], DrawableStatus::Written)
+        }
+        pub(crate) fn copy_from(&self, source: &Rc<PersistentResource>, descriptor: TextureDescriptor, mip: u32) -> Result<(), SurfaceError> {
+            self.ready()?;
+            self.0.lease.device.same(source).map_err(SurfaceError::Device)?;
+            if descriptor.samples() != 1 || descriptor.format() != self.0.configuration.format
+                || !descriptor.usage().contains(TextureUsage::COPY_SOURCE) || mip >= descriptor.mip_levels()
+                || descriptor.extent().mip(mip).map_err(SurfaceError::Device)? != self.0.configuration.extent
+                || source.initialized_mips.get() & (1 << mip) == 0 {
+                return Err(SurfaceError::Device(GpuError::InvalidDescriptor("drawable copy requires initialized exact-format/extent COPY_SOURCE mip")));
+            }
+            let _pool = Pool::new().map_err(SurfaceError::Device)?;
+            let command = object(send!(self.0.lease.device.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer").map_err(SurfaceError::Device)?;
+            let blit = object(send!(command.as_ptr(), c"blitCommandEncoder", Object), "blitCommandEncoder").map_err(SurfaceError::Device)?;
+            let origin = Origin { x: 0, y: 0, z: 0 };
+            let extent = self.0.configuration.extent;
+            let size = Size { width: extent.width() as usize, height: extent.height() as usize, depth: 1 };
+            send!(blit.as_ptr(), c"copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:", (),
+                Object => source.ptr(), usize => 0, usize => mip as usize, Origin => origin, Size => size,
+                Object => self.0.texture.as_ptr(), usize => 0, usize => 0, Origin => origin);
+            send!(blit.as_ptr(), c"endEncoding", ());
+            self.finish(command, &[source], DrawableStatus::Written)
+        }
+    }
+    impl Drop for PersistentMetalFrame { fn drop(&mut self) { self.0.status.set(DrawableStatus::Ended); } }
+
+    pub(crate) struct PersistentMetalSurface {
+        lease: Rc<LayerLease>, configuration: Option<SurfaceConfiguration>, outstanding: Option<Rc<DrawableFrame>>,
+    }
+    impl PersistentDevice {
+        pub(crate) fn create_metal_surface(&self, window: &MetalLayerWindow) -> Result<PersistentMetalSurface, SurfaceError> {
+            self.active().map_err(SurfaceError::Device)?;
+            if !window.0.available.get() { return Err(SurfaceError::Lost); }
+            if window.0.claimed.replace(true) { return Err(SurfaceError::Device(GpuError::InvalidDescriptor("CAMetalLayer already claimed"))); }
+            Ok(PersistentMetalSurface { lease: Rc::new(LayerLease { layer: Rc::clone(&window.0), device: self.clone() }), configuration: None, outstanding: None })
+        }
+    }
+    impl PersistentMetalSurface {
+        fn active(&self) -> Result<(), SurfaceError> {
+            self.lease.device.active().map_err(SurfaceError::Device)?;
+            if !self.lease.layer.available.get() { return Err(SurfaceError::Lost); }
+            Ok(())
+        }
+        pub(crate) fn configure(&mut self, configuration: SurfaceConfiguration) -> Result<(), SurfaceError> {
+            self.active()?;
+            configuration.validate().map_err(SurfaceError::Device)?;
+            if self.outstanding.as_ref().is_some_and(|frame| frame.status.get() != DrawableStatus::Ended) { return Err(SurfaceError::Outdated); }
+            drop(self.outstanding.take());
+            self.configuration = None;
+            if !matches!(configuration.format, TextureFormat::Bgra8Unorm | TextureFormat::Bgra8Srgb)
+                || configuration.present_mode != PresentMode::Fifo {
+                return Err(SurfaceError::Device(GpuError::InvalidDescriptor("CAMetalLayer baseline supports BGRA8 linear/sRGB and FIFO only")));
+            }
+            let _pool = Pool::new().map_err(SurfaceError::Device)?;
+            let layer = self.lease.layer.layer.ptr();
+            // SAFETY: fixed documented availability check for a bounded drawable wait.
+            let timeout = unsafe { sel_registerName(c"setAllowsNextDrawableTimeout:".as_ptr()) };
+            if send!(layer, c"respondsToSelector:", i8, Sel => timeout) == 0 { return Err(SurfaceError::Unavailable); }
+            send!(layer, c"setAllowsNextDrawableTimeout:", (), i8 => 1);
+            #[cfg(target_os = "macos")]
+            {
+                // SAFETY: fixed documented optional CAMetalLayer display sync property.
+                let selector = unsafe { sel_registerName(c"setDisplaySyncEnabled:".as_ptr()) };
+                if send!(layer, c"respondsToSelector:", i8, Sel => selector) == 0 { return Err(SurfaceError::Unavailable); }
+                send!(layer, c"setDisplaySyncEnabled:", (), i8 => 1);
+            }
+            send!(layer, c"setDevice:", (), Object => self.lease.device.0.device.ptr());
+            send!(layer, c"setPixelFormat:", (), usize => format(configuration.format));
+            send!(layer, c"setFramebufferOnly:", (), i8 => 0);
+            send!(layer, c"setOpaque:", (), i8 => i8::from(configuration.alpha == AlphaMode::Opaque));
+            send!(layer, c"setPresentsWithTransaction:", (), i8 => 0);
+            send!(layer, c"setDrawableSize:", (), DrawableSize => DrawableSize { width: f64::from(configuration.extent.width()), height: f64::from(configuration.extent.height()) });
+            self.configuration = Some(configuration);
+            Ok(())
+        }
+        pub(crate) fn acquire(&mut self) -> Result<PersistentMetalFrame, SurfaceError> {
+            self.active()?;
+            if let Some(frame) = &self.outstanding {
+                if frame.status.get() != DrawableStatus::Ended { return Err(SurfaceError::Outdated); }
+                drop(self.outstanding.take());
+            }
+            let configuration = self.configuration.ok_or(SurfaceError::Unavailable)?;
+            let _pool = Pool::new().map_err(SurfaceError::Device)?;
+            let drawable = NonNull::new(send!(self.lease.layer.layer.ptr(), c"nextDrawable", Object)).ok_or(SurfaceError::Timeout)?;
+            let drawable = Owned::new(send!(drawable.as_ptr(), c"retain", Object), "retain CAMetalDrawable").map_err(SurfaceError::Device)?;
+            let texture = object(send!(drawable.ptr(), c"texture", Object), "CAMetalDrawable texture").map_err(SurfaceError::Device)?;
+            if send!(texture.as_ptr(), c"width", usize) != configuration.extent.width() as usize
+                || send!(texture.as_ptr(), c"height", usize) != configuration.extent.height() as usize
+                || send!(texture.as_ptr(), c"pixelFormat", usize) != format(configuration.format) {
+                self.configuration = None;
+                return Err(SurfaceError::Outdated);
+            }
+            let frame = Rc::new(DrawableFrame { lease: Rc::clone(&self.lease), drawable, texture, configuration, status: Cell::new(DrawableStatus::Acquired) });
+            self.outstanding = Some(Rc::clone(&frame));
+            Ok(PersistentMetalFrame(frame))
+        }
+        pub(crate) fn present(&mut self, frame: PersistentMetalFrame) -> Result<(), SurfaceError> {
+            self.active()?;
+            if !self.outstanding.as_ref().is_some_and(|current| Rc::ptr_eq(current, &frame.0)) {
+                return Err(SurfaceError::Device(GpuError::InvalidDescriptor("foreign CAMetalDrawable")));
+            }
+            if frame.0.status.get() != DrawableStatus::Written { return Err(SurfaceError::Outdated); }
+            let _pool = Pool::new().map_err(SurfaceError::Device)?;
+            let command = object(send!(self.lease.device.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer").map_err(SurfaceError::Device)?;
+            send!(command.as_ptr(), c"presentDrawable:", (), Object => frame.0.drawable.ptr());
+            let result = frame.finish(command, &[], DrawableStatus::Ended);
+            drop(self.outstanding.take());
+            if result.is_err() { self.configuration = None; }
+            result
+        }
+        pub(crate) fn discard(&mut self, frame: PersistentMetalFrame) {
+            if self.outstanding.as_ref().is_some_and(|current| Rc::ptr_eq(current, &frame.0)) {
+                frame.0.status.set(DrawableStatus::Ended);
+                drop(self.outstanding.take());
+            }
+        }
+    }
+
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-pub(crate) use native::{PersistentDevice, PersistentResource, PersistentGraphPipeline};
+pub(crate) use native::{PersistentDevice, PersistentResource, PersistentGraphPipeline, PersistentMetalSurface, PersistentMetalFrame};
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub use native::MetalLayerWindow;
 
 pub(crate) fn loader() -> Result<LoaderInfo, GpuError> {
     #[cfg(any(target_os = "macos", target_os = "ios"))]

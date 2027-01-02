@@ -340,6 +340,11 @@ impl NativeDevice {
         Ok(NativeWin32Surface { inner: self.vulkan.create_window_surface()? })
     }
 
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    pub fn create_metal_surface(&self, window: &crate::MetalLayerWindow) -> Result<NativeMetalSurface, crate::api::SurfaceError> {
+        Ok(NativeMetalSurface { inner: self.metal.create_metal_surface(window)? })
+    }
+
     pub fn open_adapter(backend: Backend, choice: AdapterChoice) -> Result<Self, GpuError> {
         match backend {
             Backend::Metal => {
@@ -1624,6 +1629,29 @@ impl crate::api::Surface for NativeAndroidSurface {
     type View = NativeAndroidFrame;
     fn configure(&mut self, configuration: crate::api::SurfaceConfiguration) -> Result<(), crate::api::SurfaceError> { self.inner.configure(configuration) }
     fn acquire(&mut self) -> Result<Self::Frame, crate::api::SurfaceError> { Ok(NativeAndroidFrame { inner: self.inner.acquire()? }) }
+    fn view<'a>(&self, frame: &'a Self::Frame) -> &'a Self::View { frame }
+    fn present(&mut self, frame: Self::Frame) -> Result<(), crate::api::SurfaceError> { self.inner.present(frame.inner) }
+    fn discard(&mut self, frame: Self::Frame) { self.inner.discard(frame.inner); }
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub struct NativeMetalSurface { inner: crate::metal::PersistentMetalSurface }
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub struct NativeMetalFrame { inner: crate::metal::PersistentMetalFrame }
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+impl NativeMetalFrame {
+    pub fn configuration(&self) -> crate::api::SurfaceConfiguration { self.inner.configuration() }
+    pub fn clear(&self, color: [f32;4]) -> Result<(), crate::api::SurfaceError> { self.inner.clear(color) }
+    pub fn copy_from(&self, source: &NativeTexture, mip: u32) -> Result<(), crate::api::SurfaceError> { self.inner.copy_from(&source.metal, source.descriptor, mip) }
+}
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+impl crate::api::Surface for NativeMetalSurface {
+    type Frame = NativeMetalFrame;
+    type View = NativeMetalFrame;
+    fn configure(&mut self, configuration: crate::api::SurfaceConfiguration) -> Result<(), crate::api::SurfaceError> { self.inner.configure(configuration) }
+    fn acquire(&mut self) -> Result<Self::Frame, crate::api::SurfaceError> { Ok(NativeMetalFrame { inner: self.inner.acquire()? }) }
     fn view<'a>(&self, frame: &'a Self::Frame) -> &'a Self::View { frame }
     fn present(&mut self, frame: Self::Frame) -> Result<(), crate::api::SurfaceError> { self.inner.present(frame.inner) }
     fn discard(&mut self, frame: Self::Frame) { self.inner.discard(frame.inner); }
