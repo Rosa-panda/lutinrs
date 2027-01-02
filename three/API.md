@@ -368,12 +368,14 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## static glTF export
 
-`lutinrs_three::export_gltf_json_with_gpu_instances` — [src/glb.rs](src/glb.rs#L990)  
-`lutinrs_three::export_glb_with_gpu_instances` — [src/glb.rs](src/glb.rs#L870)  
-`lutinrs_three::export_glb` — [src/glb.rs](src/glb.rs#L867)  
-`lutinrs_three::export_gltf_json` — [src/glb.rs](src/glb.rs#L989)  
+`lutinrs_three::export_gltf_json_with_gpu_instances` — [src/glb.rs](src/glb.rs#L1042)  
+`lutinrs_three::export_typed_instanced_glb` — [src/glb.rs](src/glb.rs#L923)  
+`lutinrs_three::export_typed_instanced_gltf_json` — [src/glb.rs](src/glb.rs#L1049)  
+`lutinrs_three::export_glb_with_gpu_instances` — [src/glb.rs](src/glb.rs#L911)  
+`lutinrs_three::export_glb` — [src/glb.rs](src/glb.rs#L908)  
+`lutinrs_three::export_gltf_json` — [src/glb.rs](src/glb.rs#L1041)  
 `lutinrs_three::ExportError` — [src/glb.rs](src/glb.rs#L12)  
-`lutinrs_three::GltfDocument` — [src/glb.rs](src/glb.rs#L988)
+`lutinrs_three::GltfDocument` — [src/glb.rs](src/glb.rs#L1040)
 
 ## static glTF import
 
@@ -581,8 +583,8 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 
 - `lutinrs_three::GltfContainerOptions` — [src/glb.rs](src/glb.rs#L79)
 - `lutinrs_three::GltfTextureEncoding` — [src/glb.rs](src/glb.rs#L77)
-- `lutinrs_three::export_glb_with_options` — [src/glb.rs](src/glb.rs#L871)
-- `lutinrs_three::export_gltf_json_with_options` — [src/glb.rs](src/glb.rs#L991)
+- `lutinrs_three::export_glb_with_options` — [src/glb.rs](src/glb.rs#L912)
+- `lutinrs_three::export_gltf_json_with_options` — [src/glb.rs](src/glb.rs#L1043)
 
 - `lutinrs_three::Ktx2Supercompression` — [src/ktx.rs](src/ktx.rs#L321)
 
@@ -734,8 +736,8 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 
 - `lutinrs_three::import_glb_with_r188_material_extensions` — [src/import.rs](src/import.rs#L1361)
 - `lutinrs_three::import_gltf_json_with_r188_material_extensions` — [src/import.rs](src/import.rs#L1409)
-- `lutinrs_three::export_glb_with_r188_material_extensions` — [src/glb.rs](src/glb.rs#L876)
-- `lutinrs_three::export_gltf_json_with_r188_material_extensions` — [src/glb.rs](src/glb.rs#L994)
+- `lutinrs_three::export_glb_with_r188_material_extensions` — [src/glb.rs](src/glb.rs#L917)
+- `lutinrs_three::export_gltf_json_with_r188_material_extensions` — [src/glb.rs](src/glb.rs#L1046)
 
 - `lutinrs_three::MeshoptMode` — [src/meshopt_decode.rs](src/meshopt_decode.rs#L8)
 - `lutinrs_three::MeshoptFilter` — [src/meshopt_decode.rs](src/meshopt_decode.rs#L10)

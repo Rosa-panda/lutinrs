@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 606,
+  "count": 608,
   "examples": [
     {
       "name": "model",
@@ -2953,7 +2953,7 @@
       "rust_path": "lutinrs_three::export_glb",
       "category": "static glTF export",
       "source_path": "src/glb.rs",
-      "source_line": 867,
+      "source_line": 908,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2963,7 +2963,7 @@
       "rust_path": "lutinrs_three::export_gltf_json",
       "category": "static glTF export",
       "source_path": "src/glb.rs",
-      "source_line": 989,
+      "source_line": 1041,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2983,7 +2983,7 @@
       "rust_path": "lutinrs_three::GltfDocument",
       "category": "static glTF export",
       "source_path": "src/glb.rs",
-      "source_line": 988,
+      "source_line": 1040,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -3853,7 +3853,7 @@
       "rust_path": "lutinrs_three::export_glb_with_gpu_instances",
       "category": "static glTF export",
       "source_path": "src/glb.rs",
-      "source_line": 870,
+      "source_line": 911,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -3863,7 +3863,27 @@
       "rust_path": "lutinrs_three::export_gltf_json_with_gpu_instances",
       "category": "static glTF export",
       "source_path": "src/glb.rs",
-      "source_line": 990,
+      "source_line": 1042,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "export_typed_instanced_glb",
+      "rust_path": "lutinrs_three::export_typed_instanced_glb",
+      "category": "static glTF export",
+      "source_path": "src/glb.rs",
+      "source_line": 923,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "export_typed_instanced_gltf_json",
+      "rust_path": "lutinrs_three::export_typed_instanced_gltf_json",
+      "category": "static glTF export",
+      "source_path": "src/glb.rs",
+      "source_line": 1049,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -4673,7 +4693,7 @@
       "rust_path": "lutinrs_three::export_glb_with_options",
       "category": "exporters",
       "source_path": "src/glb.rs",
-      "source_line": 871,
+      "source_line": 912,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -4683,7 +4703,7 @@
       "rust_path": "lutinrs_three::export_gltf_json_with_options",
       "category": "exporters",
       "source_path": "src/glb.rs",
-      "source_line": 991,
+      "source_line": 1043,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -5863,7 +5883,7 @@
       "rust_path": "lutinrs_three::export_glb_with_r188_material_extensions",
       "category": "io",
       "source_path": "src/glb.rs",
-      "source_line": 876,
+      "source_line": 917,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -5873,7 +5893,7 @@
       "rust_path": "lutinrs_three::export_gltf_json_with_r188_material_extensions",
       "category": "io",
       "source_path": "src/glb.rs",
-      "source_line": 994,
+      "source_line": 1046,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"

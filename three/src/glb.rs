@@ -476,8 +476,11 @@ impl Writer {
         self.meshes.push(format!("{prefix}{}]}}",primitives.join(",")));Ok(i)
     }
     fn typed_mesh(&mut self,name:&str,mesh:&crate::TypedMesh)->Result<usize,ExportError>{
-        let data=&mesh.geometry;data.validate().map_err(|_|ExportError::InvalidAttribute)?;
-        let target_count=data.morph_target_count();if mesh.morph_weights.len()!=target_count||mesh.morph_weights.iter().any(|w|!w.is_finite()){return Err(ExportError::InvalidAttribute);}
+        self.typed_mesh_data(name,&mesh.geometry,&mesh.materials,&mesh.morph_weights,&mesh.morph_target_names)
+    }
+    fn typed_mesh_data(&mut self,name:&str,data:&crate::BufferGeometryData,materials:&[MeshStandardMaterial],morph_weights:&[f32],morph_target_names:&[String])->Result<usize,ExportError>{
+        data.validate().map_err(|_|ExportError::InvalidAttribute)?;
+        let target_count=data.morph_target_count();if morph_weights.len()!=target_count||morph_weights.iter().any(|w|!w.is_finite()){return Err(ExportError::InvalidAttribute);}
         let count=data.vertex_count().map_err(|_|ExportError::InvalidAttribute)?;
         if count==0||count>1_000_000{return Err(ExportError::TooLarge);}
         let mut attrs=Vec::<(String,usize)>::new();let mut seen=std::collections::BTreeSet::new();
@@ -547,7 +550,7 @@ impl Writer {
         for group in groups{
             let lo=start.max(group.start);let hi=end.min(group.start+group.count);
             if hi<=lo{continue;}if !lo.is_multiple_of(3)||!hi.is_multiple_of(3){return Err(ExportError::InvalidAttribute);}
-            let mat=mesh.materials.get(group.material_index).ok_or(ExportError::InvalidMaterial)?;
+            let mat=materials.get(group.material_index).ok_or(ExportError::InvalidMaterial)?;
             if mat.flat_shading{return Err(ExportError::UnsupportedFeature("typed flat shading"));}
             for channel in mat.maps.standard_channels(){if !seen.contains(&format!("TEXCOORD_{channel}")){return Err(ExportError::InvalidAttribute);}}
             let material=self.material(mat)?;let indices=self.indices(&index[lo..hi])?;
@@ -556,9 +559,9 @@ impl Writer {
         }
         if primitives.is_empty(){return Err(ExportError::InvalidAttribute);}
         let i=self.meshes.len();let prefix=format!("{{\"name\":{},\"primitives\":[",quote(name));let weights=if target_count==0{String::new()}else{
-            if mesh.morph_target_names.len()!=target_count||mesh.morph_target_names.iter().any(|n|n.is_empty()||n.len()>4096)||mesh.morph_target_names.iter().collect::<std::collections::BTreeSet<_>>().len()!=target_count{return Err(ExportError::InvalidAttribute);}
-            let names=mesh.morph_target_names.iter().map(|name|quote(name)).collect::<Vec<_>>().join(",");
-            format!(",\"weights\":{},\"extras\":{{\"targetNames\":[{names}]}}",nums(&mesh.morph_weights))
+            if morph_target_names.len()!=target_count||morph_target_names.iter().any(|n|n.is_empty()||n.len()>4096)||morph_target_names.iter().collect::<std::collections::BTreeSet<_>>().len()!=target_count{return Err(ExportError::InvalidAttribute);}
+            let names=morph_target_names.iter().map(|name|quote(name)).collect::<Vec<_>>().join(",");
+            format!(",\"weights\":{},\"extras\":{{\"targetNames\":[{names}]}}",nums(morph_weights))
         };
         self.account_json(prefix.len()+primitives.len()+2+weights.len())?;self.meshes.push(format!("{prefix}{}]{weights}}}",primitives.join(",")));Ok(i)
     }
@@ -739,6 +742,44 @@ impl Writer {
         self.gpu_instances_used=true;
         Ok(Some(format!(",\"mesh\":{mesh},\"extensions\":{{\"EXT_mesh_gpu_instancing\":{{\"attributes\":{{\"TRANSLATION\":{t},\"ROTATION\":{r},\"SCALE\":{s}}}}}}}")))
     }
+    /// Compact typed instancing on one glTF mesh. No expansion or attribute
+    /// clone; standard extension carries TRS only, not per-instance authoring
+    /// metadata, colors, visibility or morph weights.
+    fn typed_instanced_node(&mut self,m:&crate::TypedInstancedMesh)->Result<usize,ExportError>{
+        let count=m.instances.len();
+        if count==0||count>100_000||m.materials.is_empty()||m.materials.len()>4096{return Err(ExportError::TooLarge);}
+        if !m.geometry.morph_attributes.is_empty()||!m.morph_weights.is_empty()||!m.instance_colors.is_empty(){
+            return Err(ExportError::UnsupportedFeature("typed compact instancing with morph targets or instance colors"));
+        }
+        let mut translations=Vec::with_capacity(count);let mut rotations=Vec::with_capacity(count);let mut scales=Vec::with_capacity(count);
+        for o in &m.instances{
+            if !o.name.is_empty()||!o.visible||o.render_order!=0||o.up!=crate::Vector3::Y||!o.user_data.is_empty()||
+                (o.layers!=crate::Layers::default()&&o.layers!=m.layers)||o.cast_shadow&&!m.cast_shadow||o.receive_shadow&&!m.receive_shadow{
+                return Err(ExportError::UnsupportedFeature("typed compact instance metadata"));
+            }
+            let matrix=o.local_matrix().map_err(|_|ExportError::InvalidTransform)?;
+            let (p,q,scale)=if o.matrix_auto_update{
+                (if o.pivot.is_some(){o.effective_position().map_err(|_|ExportError::InvalidTransform)?}else{o.position},Quaternion::from_euler(o.rotation),o.scale)
+            }else{
+                let (p,q,scale)=matrix.decompose().map_err(|_|ExportError::InvalidTransform)?;
+                let reconstructed=crate::Matrix4::from_trs(p,q,scale);let e=matrix.elements;
+                if e[3]!=0.0||e[7]!=0.0||e[11]!=0.0||e[15]!=1.0||
+                    e.iter().zip(reconstructed.elements).any(|(&a,b)|(a-b).abs()>1e-6*a.abs().max(b.abs()).max(1.0)){
+                    return Err(ExportError::UnsupportedFeature("typed compact instance non-TRS matrix"));
+                }(p,q,scale)
+            };
+            if !p.is_finite()||!scale.is_finite()||q.to_array().iter().any(|v|!v.is_finite()){return Err(ExportError::InvalidTransform);}
+            translations.push(p.to_array());rotations.push(q.to_array());scales.push(scale.to_array());
+        }
+        let index=self.reserve_node(0)?;
+        let mesh=self.typed_mesh_data(&m.name,&m.geometry,&m.materials,&[],&[])?;
+        let t=self.floats(translations.into_iter(),count,"VEC3",None)?;
+        let r=self.floats(rotations.into_iter(),count,"VEC4",None)?;
+        let s=self.floats(scales.into_iter(),count,"VEC3",None)?;
+        self.gpu_instances_used=true;
+        let extra=format!(",\"mesh\":{mesh},\"extensions\":{{\"EXT_mesh_gpu_instancing\":{{\"attributes\":{{\"TRANSLATION\":{t},\"ROTATION\":{r},\"SCALE\":{s}}}}}}}");
+        self.store_node(index,&m.object,&extra)?;Ok(index)
+    }
     fn node(&mut self, n: &Node, depth: usize) -> Result<usize, ExportError> {
         let i = self.reserve_node(depth)?;
         if let Node::Light(light) = n {
@@ -876,17 +917,28 @@ pub fn export_glb_with_options(scene:&Scene,options:GltfContainerOptions)->Resul
 pub fn export_glb_with_r188_material_extensions(scene:&Scene,options:GltfContainerOptions)->Result<Vec<u8>,ExportError>{
     export_glb_internal(scene,options,true)
 }
+/// Export the typed static batch directly through EXT_mesh_gpu_instancing.
+/// Unsupported instance-specific attributes reject instead of expanding;
+/// callers wanting a fully expanded value scene use TypedInstancedMesh::to_group.
+pub fn export_typed_instanced_glb(mesh:&crate::TypedInstancedMesh,mut options:GltfContainerOptions)->Result<Vec<u8>,ExportError>{
+    options.gpu_instances=true;
+    export_glb_roots(&Scene::new(),options,false,Some(mesh))
+}
 fn export_glb_internal(scene:&Scene,options:GltfContainerOptions,r188_material_extensions:bool)->Result<Vec<u8>,ExportError>{
+    export_glb_roots(scene,options,r188_material_extensions,None)
+}
+fn export_glb_roots(scene:&Scene,options:GltfContainerOptions,r188_material_extensions:bool,typed_batch:Option<&crate::TypedInstancedMesh>)->Result<Vec<u8>,ExportError>{
     if matches!(options.texture_encoding,GltfTextureEncoding::OpaqueSrgbJpeg(o) if !(1..=100).contains(&o.quality)){return Err(ExportError::InvalidAttribute);}
     if scene.ambient_occlusion.is_some(){return Err(ExportError::UnsupportedFeature("studio ambient occlusion"));}
     if scene.environment.is_some()||scene.background_texture.is_some()||scene.override_material.is_some(){return Err(ExportError::UnsupportedFeature("scene texture/override material"));}
     if !scene.background_intensity.is_finite()||scene.background_intensity<0.0||!scene.environment_intensity.is_finite()||scene.environment_intensity<0.0||!scene.background_blurriness.is_finite()||!(0.0..=1.0).contains(&scene.background_blurriness)||!scene.background_rotation.is_finite()||!scene.environment_rotation.is_finite(){return Err(ExportError::InvalidTransform);}
     let mut w = Writer{gpu_instances:options.gpu_instances,texture_encoding:options.texture_encoding,r188_material_extensions,..Default::default()};
-    let roots = scene
+    let mut roots = scene
         .children
         .iter()
         .map(|n| w.node(n, 0))
         .collect::<Result<Vec<_>, _>>()?;
+    if let Some(m)=typed_batch{roots.push(w.typed_instanced_node(m)?);}
     let mut json=String::from("{\"asset\":{\"version\":\"2.0\",\"generator\":\"lutinrs-three\"},\"scene\":0,\"scenes\":[{");
     if !roots.is_empty() {
         json.push_str(&format!("\"nodes\":{}", ids(&roots)));
@@ -994,9 +1046,19 @@ pub fn export_gltf_json_with_options(scene:&Scene,uri:&str,options:GltfContainer
 pub fn export_gltf_json_with_r188_material_extensions(scene:&Scene,uri:&str,options:GltfContainerOptions)->Result<GltfDocument,ExportError>{
     export_gltf_json_internal(scene,uri,options,true)
 }
+pub fn export_typed_instanced_gltf_json(mesh:&crate::TypedInstancedMesh,uri:&str,options:GltfContainerOptions)->Result<GltfDocument,ExportError>{
+    validate_buffer_uri(uri)?;
+    glb_to_gltf_document(export_typed_instanced_glb(mesh,options)?,uri)
+}
+fn validate_buffer_uri(uri:&str)->Result<(),ExportError>{
+    if uri.is_empty()||uri.len()>4096||uri.chars().any(|c|c.is_control())||uri.contains("://")||uri.starts_with("data:"){return Err(ExportError::InvalidAttribute);}Ok(())
+}
 fn export_gltf_json_internal(scene:&Scene,uri:&str,options:GltfContainerOptions,r188_material_extensions:bool)->Result<GltfDocument,ExportError>{
-    if uri.is_empty()||uri.len()>4096||uri.chars().any(|c|c.is_control())||uri.contains("://")||uri.starts_with("data:"){return Err(ExportError::InvalidAttribute);}
-    let bytes=export_glb_internal(scene,options,r188_material_extensions)?;let n=u32::from_le_bytes(bytes[12..16].try_into().map_err(|_|ExportError::InvalidAttribute)?)as usize;
+    validate_buffer_uri(uri)?;
+    glb_to_gltf_document(export_glb_internal(scene,options,r188_material_extensions)?,uri)
+}
+fn glb_to_gltf_document(bytes:Vec<u8>,uri:&str)->Result<GltfDocument,ExportError>{
+    let n=u32::from_le_bytes(bytes[12..16].try_into().map_err(|_|ExportError::InvalidAttribute)?)as usize;
     let json_end=20+n;let text=std::str::from_utf8(&bytes[20..json_end]).map_err(|_|ExportError::InvalidAttribute)?.trim_end();
     let bin=if json_end==bytes.len(){Vec::new()}else{bytes[json_end+8..].to_vec()};
     let json=if bin.is_empty(){text.to_owned()}else{text.replacen("\"buffers\":[{\"byteLength\":",&format!("\"buffers\":[{{\"uri\":{},\"byteLength\":",quote(uri)),1)};
