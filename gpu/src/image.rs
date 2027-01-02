@@ -162,6 +162,18 @@ impl ImageDescriptor {
     pub const fn samples(self) -> u32 { self.samples }
     pub const fn usage(self) -> ImageUsage { self.usage }
 
+    /// Admitted native shaped-image baseline: ordinary single-sample, uncompressed color resources.
+    pub fn validate_native_baseline(self) -> Result<(), GpuError> {
+        if self.samples != 1 || self.format.compressed() || self.format.has_depth() || self.format.has_stencil()
+            || self.usage.contains(ImageUsage::STORAGE) || self.usage.contains(ImageUsage::COLOR_ATTACHMENT)
+            || !matches!(self.format, ImageFormat::R8Unorm | ImageFormat::Rg8Unorm | ImageFormat::Rgba8Unorm | ImageFormat::Rgba8Srgb
+                | ImageFormat::Bgra8Unorm | ImageFormat::Bgra8Srgb | ImageFormat::R16Float | ImageFormat::Rg16Float
+                | ImageFormat::Rgba16Float | ImageFormat::R32Float | ImageFormat::Rg32Float | ImageFormat::Rgba32Float) {
+            return Err(crate::GpuError::InvalidDescriptor("native shaped-image baseline supports sampled and transfer uncompressed color resources only"));
+        }
+        Ok(())
+    }
+
     /// Logical packed block bytes (not native allocation size or alignment).
     pub fn logical_bytes(self) -> Result<u64, GpuError> {
         let block = self.format.block();

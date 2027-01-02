@@ -157,6 +157,65 @@ impl Drop for PersistentTexture {
     }
 }
 
+pub(crate) struct ShapedImage {
+    image: Option<RawResource>, memory: Option<RawResource>,
+    descriptor: crate::image::ImageDescriptor,
+    context: Rc<Context>,
+}
+impl Drop for ShapedImage {
+    fn drop(&mut self) {
+        // SAFETY: unique owners and no pending commands; image precedes allocation.
+        unsafe {
+            if let Some(image) = self.image.take() { image.release(self.context.device.as_ptr()); }
+            if let Some(memory) = self.memory.take() { memory.release(self.context.device.as_ptr()); }
+        }
+    }
+}
+
+pub(crate) struct ShapedView {
+    resource: Option<RawResource>,
+    _parent: Rc<ShapedImage>,
+}
+impl Drop for ShapedView {
+    fn drop(&mut self) {
+        // SAFETY: unique view, its retained parent device/image still live.
+        if let Some(view) = self.resource.take() { unsafe { view.release(self._parent.context.device.as_ptr()) }; }
+    }
+}
+
+impl PersistentDevice {
+    pub(crate) fn create_shaped_image(&self, descriptor: crate::image::ImageDescriptor) -> Result<Rc<ShapedImage>, GpuError> {
+        self.0.active()?;
+        let allocation = offscreen::allocate_shaped_image(&self.0.library, self.0.physical, self.0.reference(), descriptor)?;
+        Ok(Rc::new(ShapedImage { image: Some(allocation.image.into_raw()), memory: Some(allocation.memory.into_raw()),
+            descriptor, context: Rc::clone(&self.0) }))
+    }
+
+    pub(crate) fn create_shaped_view(&self, image: &Rc<ShapedImage>, descriptor: crate::image::ImageViewDescriptor) -> Result<Rc<ShapedView>, GpuError> {
+        use crate::image::{ImageAspect, ImageUsage, ViewDimension};
+        self.0.active()?;
+        if !Rc::ptr_eq(&self.0, &image.context) { return Err(GpuError::InvalidDescriptor("foreign native image")); }
+        descriptor.validate(image.descriptor)?;
+        if descriptor.aspect != ImageAspect::Color || !image.descriptor.usage().contains(ImageUsage::SAMPLED) {
+            return Err(GpuError::InvalidDescriptor("native shaped views require sampled color image"));
+        }
+        let view_type = match descriptor.dimension {
+            ViewDimension::D1 => 0, ViewDimension::D2 => 1, ViewDimension::D3 => 2, ViewDimension::Cube => 3,
+            ViewDimension::D1Array => 4, ViewDimension::D2Array => 5,
+            // Vulkan imageCubeArray optional feature has not been enabled.
+            ViewDimension::CubeArray => return Err(GpuError::NotImplemented(crate::Backend::Vulkan)),
+        };
+        let handle = image.image.as_ref().ok_or(GpuError::InvalidNativeHandle("shaped image"))?.handle;
+        let info = ViewInfo { s_type: 15, next: ptr::null(), flags: 0, image: handle, view_type,
+            format: offscreen::shaped_format(image.descriptor.format())?, components: [0; 4],
+            range: ViewRange { aspect_mask: 1, base_mip_level: descriptor.base_mip, level_count: descriptor.mip_count,
+                base_array_layer: descriptor.base_layer, layer_count: descriptor.layer_count } };
+        let resource = create!(&self.0.library, self.0.reference(), info, ViewInfo,
+            c"vkCreateImageView", "vkCreateImageView", c"vkDestroyImageView", "vkDestroyImageView");
+        Ok(Rc::new(ShapedView { resource: Some(resource), _parent: Rc::clone(image) }))
+    }
+}
+
 pub(crate) struct PersistentResource {
     resource: Option<RawResource>,
     // If this is an image view, keep its source image alive.

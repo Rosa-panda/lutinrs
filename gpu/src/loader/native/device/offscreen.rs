@@ -181,13 +181,13 @@ pub(super) const fn native_format(format: TextureFormat) -> i32 {
 }
 
 struct ImageParameters {
-    format: i32, width: u32, height: u32, mips: u32, samples: u32,
-    usage: u32, logical_bytes: u64, allocation_limit: u64,
+    format: i32, width: u32, height: u32, depth: u32, layers: u32, mips: u32, samples: u32,
+    image_type: i32, flags: u32, usage: u32, logical_bytes: u64, allocation_limit: u64,
 }
 
 fn allocate_image<'a>(library: &Library, physical: Handle, device: DeviceRef<'a>, usage: u32) -> Result<ImageAllocation<'a>, GpuError> {
     allocate_image_config(library, physical, device, ImageParameters {
-        format: FORMAT_RGBA8_UNORM, width: WIDTH, height: HEIGHT, mips: 1, samples: 1,
+        format: FORMAT_RGBA8_UNORM, width: WIDTH, height: HEIGHT, depth: 1, layers: 1, mips: 1, samples: 1, image_type: 1, flags: 0,
         usage, logical_bytes: BYTE_COUNT as u64, allocation_limit: buffer::MAX_ALLOCATION,
     })
 }
@@ -202,9 +202,39 @@ pub(super) fn allocate_texture<'a>(library: &Library, physical: Handle, device: 
     }
     allocate_image_config(library, physical, device, ImageParameters {
         format: native_format(descriptor.format()), width: descriptor.extent().width(),
-        height: descriptor.extent().height(), mips: descriptor.mip_levels(),
+        height: descriptor.extent().height(), depth: 1, layers: 1, mips: descriptor.mip_levels(), image_type: 1, flags: 0,
         samples: descriptor.samples(), usage, logical_bytes: descriptor.logical_texel_bytes()?,
         allocation_limit: u64::MAX,
+    })
+}
+
+pub(super) fn shaped_format(format: crate::image::ImageFormat) -> Result<i32, GpuError> {
+    use crate::image::ImageFormat::*;
+    Ok(match format {
+        R8Unorm => 9, Rg8Unorm => 16, Rgba8Unorm => 37, Rgba8Srgb => 43,
+        Bgra8Unorm => 44, Bgra8Srgb => 50, R16Float => 76, Rg16Float => 83,
+        Rgba16Float => 97, R32Float => 100, Rg32Float => 103, Rgba32Float => 109,
+        _ => return Err(GpuError::InvalidDescriptor("unsupported native shaped-image format")),
+    })
+}
+
+pub(super) fn allocate_shaped_image<'a>(library: &Library, physical: Handle, device: DeviceRef<'a>,
+    descriptor: crate::image::ImageDescriptor) -> Result<ImageAllocation<'a>, GpuError> {
+    use crate::image::{ImageShape, ImageUsage};
+    descriptor.validate_native_baseline()?;
+    let mut usage = 0;
+    if descriptor.usage().contains(ImageUsage::COPY_SOURCE) { usage |= 1; }
+    if descriptor.usage().contains(ImageUsage::COPY_DESTINATION) { usage |= 2; }
+    if descriptor.usage().contains(ImageUsage::SAMPLED) { usage |= 4; }
+    let (image_type, flags) = match descriptor.shape() {
+        ImageShape::D1 { .. } => (0, 0), ImageShape::D2 { .. } => (1, 0),
+        ImageShape::D3(_) => (2, 0), ImageShape::Cube { .. } => (1, 0x10),
+    };
+    let extent = descriptor.extent();
+    allocate_image_config(library, physical, device, ImageParameters {
+        format: shaped_format(descriptor.format())?, width: extent.width(), height: extent.height(), depth: extent.depth(),
+        layers: descriptor.layers(), mips: descriptor.mips(), samples: descriptor.samples(), image_type, flags, usage,
+        logical_bytes: descriptor.logical_bytes()?, allocation_limit: u64::MAX,
     })
 }
 
@@ -230,19 +260,19 @@ fn allocate_image_config<'a>(library: &Library, physical: Handle, device: Device
     let bind = direct_command!(library, c"vkBindImageMemory", "vkBindImageMemory", BindImageMemory);
 
     let mut format = ImageFormatProperties::default();
-    // SAFETY: physical handle is valid; query the exact ordinary 2D image configuration.
-    result(unsafe { get_format(physical, params.format, 1, 0, params.usage, 0, &mut format) })?;
+    // SAFETY: physical handle is valid; query the exact ordinary native image configuration.
+    result(unsafe { get_format(physical, params.format, params.image_type, 0, params.usage, params.flags, &mut format) })?;
     if format.max_extent.width < params.width || format.max_extent.height < params.height
-        || format.max_extent.depth < 1 || format.max_mip_levels < params.mips
-        || format.max_array_layers < 1 || format.sample_counts & params.samples == 0
+        || format.max_extent.depth < params.depth || format.max_mip_levels < params.mips
+        || format.max_array_layers < params.layers || format.sample_counts & params.samples == 0
         || format.max_resource_size < params.logical_bytes {
         return Err(GpuError::InvalidDescriptor("native device lacks requested image configuration"));
     }
 
     let info = ImageCreateInfo {
-        s_type: 14, p_next: ptr::null(), flags: 0, image_type: 1, format: params.format,
-        extent: Extent3d { width: params.width, height: params.height, depth: 1 },
-        mip_levels: params.mips, array_layers: 1, samples: params.samples, tiling: 0,
+        s_type: 14, p_next: ptr::null(), flags: params.flags, image_type: params.image_type, format: params.format,
+        extent: Extent3d { width: params.width, height: params.height, depth: params.depth },
+        mip_levels: params.mips, array_layers: params.layers, samples: params.samples, tiling: 0,
         usage: params.usage, sharing_mode: 0, queue_family_index_count: 0,
         queue_family_indices: ptr::null(), initial_layout: LAYOUT_UNDEFINED,
     };

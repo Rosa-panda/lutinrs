@@ -49,6 +49,36 @@ pub struct NativeTextureView {
     texture: NativeTexture,
 }
 
+/// Owned multidimensional sampled/transfer color image (no raw handles).
+#[derive(Clone)]
+pub struct NativeImage {
+    backend: Backend,
+    descriptor: crate::image::ImageDescriptor,
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    metal: Rc<crate::metal::PersistentResource>,
+    #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+    vulkan: Rc<crate::loader::ShapedImage>,
+}
+impl NativeImage {
+    pub const fn backend(&self) -> Backend { self.backend }
+    pub const fn descriptor(&self) -> crate::image::ImageDescriptor { self.descriptor }
+}
+
+#[derive(Clone)]
+pub struct NativeImageView {
+    // Native view drops before its retained parent image.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    _metal: Rc<crate::metal::PersistentResource>,
+    #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+    _vulkan: Rc<crate::loader::ShapedView>,
+    image: NativeImage,
+    descriptor: crate::image::ImageViewDescriptor,
+}
+impl NativeImageView {
+    pub const fn descriptor(&self) -> crate::image::ImageViewDescriptor { self.descriptor }
+    pub fn image(&self) -> &NativeImage { &self.image }
+}
+
 #[derive(Clone)]
 pub struct NativeSampler {
     backend: Backend,
@@ -380,6 +410,29 @@ impl NativeDevice {
         { self.metal.generate_mips(&texture.metal, descriptor) }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
         { self.vulkan.generate_mips(&texture.vulkan) }
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
+        { Err(GpuError::NotImplemented(self.backend)) }
+    }
+
+    /// Native 1D/2D/3D array or cube color allocation. The general Image
+    /// descriptor vocabulary includes formats/usages not yet supported here.
+    pub fn create_image(&self, descriptor: crate::image::ImageDescriptor) -> Result<NativeImage, GpuError> {
+        descriptor.validate_native_baseline()?;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        { Ok(NativeImage { backend: self.backend, descriptor, metal: self.metal.create_shaped_image(descriptor)? }) }
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        { Ok(NativeImage { backend: self.backend, descriptor, vulkan: self.vulkan.create_shaped_image(descriptor)? }) }
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
+        { Err(GpuError::NotImplemented(self.backend)) }
+    }
+
+    pub fn create_image_view(&self, image: &NativeImage, descriptor: crate::image::ImageViewDescriptor) -> Result<NativeImageView, GpuError> {
+        self.require_backend(image.backend)?;
+        descriptor.validate(image.descriptor)?;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        { Ok(NativeImageView { _metal: self.metal.create_shaped_view(&image.metal, image.descriptor, descriptor)?, image: image.clone(), descriptor }) }
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        { Ok(NativeImageView { _vulkan: self.vulkan.create_shaped_view(&image.vulkan, descriptor)?, image: image.clone(), descriptor }) }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { Err(GpuError::NotImplemented(self.backend)) }
     }

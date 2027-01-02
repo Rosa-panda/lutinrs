@@ -421,6 +421,80 @@ mod native {
                 "newTextureWithDescriptor:").map(|object| self.own(object))
         }
 
+        pub(crate) fn create_shaped_image(&self, descriptor: crate::image::ImageDescriptor) -> Result<Rc<PersistentResource>, GpuError> {
+            use crate::image::{ImageFormat::*, ImageShape, ImageUsage};
+            self.active()?;
+            descriptor.validate_native_baseline()?;
+            let (ty, array_length) = match descriptor.shape() {
+                ImageShape::D1 { layers, .. } => (if layers == 1 { 0 } else { 1 }, layers),
+                ImageShape::D2 { layers, .. } => (if layers == 1 { 2 } else { 3 }, layers),
+                ImageShape::D3(_) => (7, 1),
+                ImageShape::Cube { cubes, .. } => (if cubes == 1 { 5 } else { 6 }, cubes),
+            };
+            if matches!(descriptor.shape(), ImageShape::D1 { .. }) && descriptor.mips() != 1 {
+                return Err(GpuError::NotImplemented(Backend::Metal));
+            }
+            let pixel = match descriptor.format() {
+                R8Unorm => 10, Rg8Unorm => 30, Rgba8Unorm => 70, Rgba8Srgb => 71, Bgra8Unorm => 80, Bgra8Srgb => 81,
+                R16Float => 25, Rg16Float => 65, Rgba16Float => 115, R32Float => 55, Rg32Float => 105, Rgba32Float => 125,
+                _ => return Err(GpuError::InvalidDescriptor("unsupported Metal shaped-image format")),
+            };
+            let _pool = Pool::new()?;
+            let class = class(c"MTLTextureDescriptor", "MTLTextureDescriptor")?;
+            let raw = object(send!(class, c"alloc", Object), "MTLTextureDescriptor alloc")?;
+            let desc = Owned::new(send!(raw.as_ptr(), c"init", Object), "MTLTextureDescriptor init")?;
+            let extent = descriptor.extent();
+            send!(desc.ptr(), c"setTextureType:", (), usize => ty);
+            send!(desc.ptr(), c"setPixelFormat:", (), usize => pixel);
+            send!(desc.ptr(), c"setWidth:", (), usize => extent.width() as usize);
+            send!(desc.ptr(), c"setHeight:", (), usize => extent.height() as usize);
+            send!(desc.ptr(), c"setDepth:", (), usize => extent.depth() as usize);
+            send!(desc.ptr(), c"setArrayLength:", (), usize => array_length as usize);
+            send!(desc.ptr(), c"setMipmapLevelCount:", (), usize => descriptor.mips() as usize);
+            send!(desc.ptr(), c"setSampleCount:", (), usize => 1);
+            send!(desc.ptr(), c"setStorageMode:", (), usize => STORAGE_PRIVATE);
+            let usage = if descriptor.usage().contains(ImageUsage::SAMPLED) { 1 | 16 } else { 0 };
+            send!(desc.ptr(), c"setUsage:", (), usize => usage);
+            Owned::new(send!(self.0.device.ptr(), c"newTextureWithDescriptor:", Object, Object => desc.ptr()),
+                "newTextureWithDescriptor shaped image").map(|object| self.own(object))
+        }
+
+        pub(crate) fn create_shaped_view(&self, image: &Rc<PersistentResource>, source: crate::image::ImageDescriptor,
+            descriptor: crate::image::ImageViewDescriptor) -> Result<Rc<PersistentResource>, GpuError> {
+            use crate::image::{ImageAspect, ImageShape, ImageUsage, ViewDimension};
+            self.same(image)?;
+            descriptor.validate(source)?;
+            if descriptor.aspect != ImageAspect::Color || !source.usage().contains(ImageUsage::SAMPLED) {
+                return Err(GpuError::InvalidDescriptor("native shaped views require sampled color image"));
+            }
+            let natural = match source.shape() {
+                ImageShape::D1 { layers: 1, .. } => ViewDimension::D1,
+                ImageShape::D1 { .. } => ViewDimension::D1Array,
+                ImageShape::D2 { layers: 1, .. } => ViewDimension::D2,
+                ImageShape::D2 { .. } => ViewDimension::D2Array,
+                ImageShape::D3(_) => ViewDimension::D3,
+                ImageShape::Cube { cubes: 1, .. } => ViewDimension::Cube,
+                ImageShape::Cube { .. } => ViewDimension::CubeArray,
+            };
+            if descriptor.dimension == natural && descriptor.base_mip == 0 && descriptor.mip_count == source.mips()
+                && descriptor.base_layer == 0 && descriptor.layer_count == source.layers() { return Ok(Rc::clone(image)); }
+            // Cube faces and 3D mip-slice views have additional Metal restrictions;
+            // retain the full native identity view and do not invent subset semantics.
+            if matches!(source.shape(), ImageShape::D3(_) | ImageShape::Cube { .. }) {
+                return Err(GpuError::NotImplemented(Backend::Metal));
+            }
+            let ty = match descriptor.dimension {
+                ViewDimension::D1 => 0, ViewDimension::D1Array => 1, ViewDimension::D2 => 2, ViewDimension::D2Array => 3,
+                _ => return Err(GpuError::NotImplemented(Backend::Metal)),
+            };
+            let _pool = Pool::new()?;
+            let pixel = send!(image.ptr(), c"pixelFormat", usize);
+            let levels = Range { location: descriptor.base_mip as usize, length: descriptor.mip_count as usize };
+            let slices = Range { location: descriptor.base_layer as usize, length: descriptor.layer_count as usize };
+            Owned::new(send!(image.ptr(), c"newTextureViewWithPixelFormat:textureType:levels:slices:", Object,
+                usize => pixel, usize => ty, Range => levels, Range => slices), "native shaped image view").map(|object| self.own(object))
+        }
+
         pub(crate) fn create_view(&self, texture: &Rc<PersistentResource>, source: TextureDescriptor, view: TextureViewDescriptor) -> Result<Rc<PersistentResource>, GpuError> {
             self.same(texture)?;
             view.validate(source)?;
