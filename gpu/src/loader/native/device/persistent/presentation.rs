@@ -105,6 +105,7 @@ impl Drop for PresentationLease {
 struct Chain {
     resource: Option<RawResource>,
     images: Vec<Resource>,
+    framebuffers: Vec<RefCell<Option<Rc<CachedColorFramebuffer>>>>,
     configuration: SurfaceConfiguration,
     client_extent: Extent2d,
     direct_render: bool,
@@ -139,6 +140,14 @@ impl Drop for Chain {
         if self.context().state.get() == DeviceState::Active {
             let _ = self.wait_present();
         }
+        // Framebuffers/views must retire before the corresponding swapchain
+        // images, never while a native completion is unproven.
+        let quarantined = self.context().state.get() == DeviceState::Quarantined;
+        for slot in &mut self.framebuffers {
+            if let Some(cached) = slot.get_mut().take() {
+                if quarantined { std::mem::forget(cached); } else { drop(cached); }
+            }
+        }
         if let Some(resource) = self.resource.take() {
             if self.context().state.get() == DeviceState::Quarantined {
                 // Retain the native device/instance/window if completion cannot be proved.
@@ -155,6 +164,11 @@ impl Drop for Chain {
 enum FrameStatus { Acquired, Written, Ended }
 pub(super) struct AcquiredFrame {
     chain: Rc<Chain>, index: u32, status: Cell<FrameStatus>, suboptimal: bool,
+}
+impl AcquiredFrame {
+    pub(super) fn framebuffer_slot(&self) -> Result<&RefCell<Option<Rc<CachedColorFramebuffer>>>, GpuError> {
+        self.chain.framebuffers.get(self.index as usize).ok_or(GpuError::InvalidDescriptor("acquired image framebuffer slot unavailable"))
+    }
 }
 pub(crate) struct PersistentWindowFrame { state: Rc<AcquiredFrame> }
 impl PersistentWindowFrame {
@@ -344,7 +358,8 @@ impl PersistentWindowSurface {
         if images_count == 0 || images_count as usize > images.len() { return Err(SurfaceError::Unavailable); }
         images.truncate(images_count as usize);
         if images.contains(&NULL_RESOURCE) { return Err(SurfaceError::Unavailable); }
-        Ok(Rc::new(Chain { resource: Some(owned.into_raw()), images, configuration, client_extent, direct_render, commands: self.commands, lease: Rc::clone(&self.lease) }))
+        let framebuffers = (0..images.len()).map(|_| RefCell::new(None)).collect();
+        Ok(Rc::new(Chain { resource: Some(owned.into_raw()), images, framebuffers, configuration, client_extent, direct_render, commands: self.commands, lease: Rc::clone(&self.lease) }))
     }
 
     fn retire_chain(&mut self) {

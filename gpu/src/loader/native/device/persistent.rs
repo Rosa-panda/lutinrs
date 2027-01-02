@@ -1969,7 +1969,13 @@ impl PersistentDevice {
             (None, None) => true,
             _ => false,
         };
-        if let Some(cached) = target.color_framebuffer.borrow().as_ref() {
+        // A direct swapchain image alias lives only for one acquire, whereas
+        // its image-specific cache lives until the owning swapchain retires.
+        #[cfg(any(target_os = "windows", target_os = "android"))]
+        let cache_slot = if let Some((_, frame)) = &target.presentation { frame.framebuffer_slot()? } else { &target.color_framebuffer };
+        #[cfg(not(any(target_os = "windows", target_os = "android")))]
+        let cache_slot = &target.color_framebuffer;
+        if let Some(cached) = cache_slot.borrow().as_ref() {
             if Rc::ptr_eq(&cached.pipeline, pipeline) && cached.mip == mip && cached.extent == extent
                 && matches_attachment(&cached.depth_view, cached.depth_mip, depth)
                 && matches_attachment(&cached.resolve_view, cached.resolve_mip, resolve) {
@@ -1995,7 +2001,7 @@ impl PersistentDevice {
             &self.0.library, self.0.reference(), render_pass, &views, extent)?.into_raw());
         let cached = Rc::new(CachedColorFramebuffer { framebuffer, view, depth_view, resolve_view, pipeline: Rc::clone(pipeline), mip, extent,
             depth_mip: depth.map(|(_, mip)| mip), resolve_mip: resolve.map(|(_, mip)| mip) });
-        *target.color_framebuffer.borrow_mut() = Some(Rc::clone(&cached));
+        *cache_slot.borrow_mut() = Some(Rc::clone(&cached));
         Ok(cached)
     }
 
