@@ -1916,6 +1916,9 @@ struct CachedColorFramebuffer {
     extent: crate::Extent2d,
 }
 
+pub(crate) type VulkanSequenceDraw<'a> = crate::render_plan::PreparedDraw<'a, PersistentTexture, PersistentBuffer, PersistentResource, PersistentResource, ShapedImage, ShapedView>;
+pub(crate) type VulkanPipelineDraw<'a> = (&'a Rc<PersistentRenderPipeline>, &'a crate::render_plan::RenderPlan, VulkanSequenceDraw<'a>);
+
 pub(crate) struct PersistentRenderPipeline {
     pipeline: Option<RawResource>,
     layout: Option<RawResource>,
@@ -2052,6 +2055,106 @@ impl PersistentDevice {
             depth_mip: depth.map(|(_, mip)| mip), resolve_mip: resolve.map(|(_, mip)| mip) });
         *cache_slot.borrow_mut() = Some(Rc::clone(&cached));
         Ok(cached)
+    }
+
+    /// Record several compatible color pipeline draws within one native render
+    /// pass. The current subset has one shared attachment and read-only inputs.
+    pub(crate) fn draw_graph_sequence(&self, draws: &[VulkanPipelineDraw<'_>]) -> Result<(), GpuError> {
+        let (first_pipeline, _, first) = draws.first().ok_or(GpuError::InvalidDescriptor("empty graph sequence"))?;
+        self.texture_owner(first.target)?;
+        let first_render_pass = first_pipeline.render_pass.as_ref().ok_or(GpuError::InvalidNativeHandle("graph sequence render pass"))?.handle;
+        let cache = self.cached_color_framebuffer(first_pipeline, first, first_render_pass)?;
+        let framebuffer = cache.framebuffer.handle()?;
+        let mut prepared = Vec::with_capacity(draws.len());
+        for (pipeline, plan, draw) in draws {
+            if !Rc::ptr_eq(&pipeline.context, &self.0) || !Rc::ptr_eq(draw.target, first.target) || draw.mip != first.mip || draw.extent != first.extent
+                || plan.depth().is_some() || plan.second_color().is_some() || !plan.additional_colors().is_empty() || plan.samples() != 1
+                || plan.is_depth_only() || plan.preserve_color() || !draw.additional.is_empty() || draw.indirect.is_some() {
+                return Err(GpuError::InvalidDescriptor("incompatible graph sequence pass"));
+            }
+            let mut vertices = Vec::with_capacity(draw.vertices.len());
+            for (buffer, offset) in &draw.vertices {
+                self.check(buffer, *offset, 0)?;
+                vertices.push((buffer.buffer.as_ref().ok_or(GpuError::InvalidNativeHandle("sequence vertex buffer"))?.handle, *offset));
+            }
+            let index = if let Some((buffer, offset, format)) = draw.index {
+                self.check(buffer, offset, 0)?;
+                Some((buffer.buffer.as_ref().ok_or(GpuError::InvalidNativeHandle("sequence index buffer"))?.handle, offset, format))
+            } else { None };
+            let pipe = pipeline.pipeline.as_ref().ok_or(GpuError::InvalidNativeHandle("sequence pipeline"))?.handle;
+            let layout = pipeline.layout.as_ref().ok_or(GpuError::InvalidNativeHandle("sequence pipeline layout"))?.handle;
+            let descriptors = self.prepare_graph_descriptors(pipeline, draw, &draw.bindings)?;
+            prepared.push((pipe, layout, vertices, index, descriptors));
+        }
+        let library = &self.0.library;
+        let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
+        let color = first.target.transition(first.mip, COLOR_ATTACHMENT)?;
+        let session = CommandSession::begin(&self.0)?;
+        let mut sampled_seen = std::collections::BTreeSet::new();
+        let mut shaped_seen = std::collections::BTreeSet::new();
+        for (_, _, _, _, descriptors) in &prepared {
+            if let Some(descriptors) = descriptors {
+                for sampled in &descriptors.sampled {
+                    if sampled_seen.insert((Rc::as_ptr(sampled.texture), sampled.index)) {
+                        // SAFETY: exact owner and tracked initialized read-only subresource.
+                        unsafe { barrier(session.command, sampled.source_stage, SHADER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1,
+                            (&sampled.barrier as *const ImageBarrier).cast()) };
+                    }
+                }
+                for sampled in &descriptors.shaped {
+                    if shaped_seen.insert((Rc::as_ptr(sampled.image), sampled.index)) {
+                        // SAFETY: same tracked shaped sampled resource rules.
+                        unsafe { barrier(session.command, sampled.source_stage, SHADER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1,
+                            (&sampled.barrier as *const ImageBarrier).cast()) };
+                    }
+                }
+            }
+        }
+        // SAFETY: shared color attachment transitioned once for this entire pass.
+        unsafe { barrier(session.command, color.1, COLOR_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (&color.2 as *const ImageBarrier).cast()) };
+        for (number, ((_, plan, draw), (pipeline, layout, buffers, index, descriptors))) in draws.iter().zip(&prepared).enumerate() {
+            // All admitted render passes have the same sole color format and
+            // sample count, no depth/resolve extras; render-pass compatibility
+            // permits switching the graphics pipeline within the first pass.
+            offscreen::triangle::record_graph(library, session.command, offscreen::triangle::GraphDrawCommands {
+                pipeline: *pipeline, render_pass: first_render_pass, framebuffer, layout: *layout,
+                descriptor_set: descriptors.as_ref().map(|d| d.set), extent: draw.extent, clear: draw.clear,
+                depth_clear: None, extra_clears: &[], stencil_clear: 0, depth_only: false, viewport: draw.viewport, scissor: draw.scissor,
+                buffers, index: *index, range: draw.range, instances: draw.instances, base_vertex: draw.base_vertex,
+                stencil_reference: None, default_stencil_reference: None, blend_constant: Some(draw.blend_constant.unwrap_or(plan.blend_constant())),
+                additional: &[], span_geometry: &[], span_sets: &[], indirect: None, begin_pass: number == 0, end_pass: number + 1 == draws.len(),
+            })?;
+        }
+        let completed = session.finish(&self.0, || {
+            std::mem::forget(Rc::clone(first.target));
+            std::mem::forget(Rc::clone(&cache));
+            for (pipeline, _, draw) in draws {
+                std::mem::forget(Rc::clone(pipeline));
+                for (buffer, _) in &draw.vertices { std::mem::forget(Rc::clone(buffer)); }
+                if let Some((buffer, _, _)) = draw.index { std::mem::forget(Rc::clone(buffer)); }
+                for binding in &draw.bindings {
+                    use crate::render_plan::PreparedResource;
+                    match &binding.resource {
+                        PreparedResource::Uniform { buffer, .. } => std::mem::forget(Rc::clone(buffer)),
+                        PreparedResource::Sampler { sampler, .. } => std::mem::forget(Rc::clone(sampler)),
+                        PreparedResource::Texture { texture, view, .. } => { std::mem::forget(Rc::clone(texture)); std::mem::forget(Rc::clone(view)); }
+                        PreparedResource::ShapedTexture { image, view, .. } => { std::mem::forget(Rc::clone(image)); std::mem::forget(Rc::clone(view)); }
+                    }
+                }
+            }
+            for (_, _, _, _, descriptors) in &prepared {
+                if let Some(descriptors) = descriptors { std::mem::forget(Rc::clone(&descriptors.pool)); }
+            }
+            std::mem::forget(Rc::clone(&self.0));
+        });
+        first.target.set_layout(color.0, if completed.is_ok() { COLOR_ATTACHMENT } else { UNKNOWN });
+        for (_, _, _, _, descriptors) in prepared {
+            if let Some(descriptors) = descriptors {
+                for sampled in descriptors.sampled { sampled.texture.set_layout(sampled.index, if completed.is_ok() { SHADER_READ } else { UNKNOWN }); }
+                for sampled in descriptors.shaped { sampled.image.layouts[sampled.index].set(if completed.is_ok() { SHADER_READ } else { UNKNOWN }); }
+            }
+        }
+        completed
     }
 
     pub(crate) fn draw_graph(&self, pipeline: &Rc<PersistentRenderPipeline>, plan: &crate::render_plan::RenderPlan,
@@ -2217,7 +2320,7 @@ impl PersistentDevice {
             pipeline: pipeline_handle, render_pass, framebuffer: framebuffer.handle()?, layout,
             descriptor_set: descriptors.as_ref().map(|d| d.set), extent: draw.extent,
             clear: draw.clear, depth_clear: draw.depth.as_ref().map(|d| d.clear), extra_clears: &extra_clears, stencil_clear: draw.depth.as_ref().map_or(0, |d| d.stencil_clear), depth_only: plan.is_depth_only(), viewport: draw.viewport, scissor: draw.scissor, buffers: &vertices, index, range: draw.range, instances: draw.instances,
-            base_vertex: draw.base_vertex, stencil_reference: draw.stencil_reference, default_stencil_reference: plan.stencil().map(|state| state.references()), blend_constant: (!plan.is_depth_only()).then(|| draw.blend_constant.unwrap_or(plan.blend_constant())), additional: draw.additional, span_geometry: &span_geometry, span_sets: &span_sets, indirect,
+            base_vertex: draw.base_vertex, stencil_reference: draw.stencil_reference, default_stencil_reference: plan.stencil().map(|state| state.references()), blend_constant: (!plan.is_depth_only()).then(|| draw.blend_constant.unwrap_or(plan.blend_constant())), additional: draw.additional, span_geometry: &span_geometry, span_sets: &span_sets, indirect, begin_pass: true, end_pass: true,
         })?;
         // An internal acquired-window alias has no owned image allocation.
         // A completed direct graph pass publishes the whole image for present

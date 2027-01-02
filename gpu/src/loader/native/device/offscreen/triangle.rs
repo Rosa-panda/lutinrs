@@ -529,6 +529,8 @@ pub(in crate::loader::native::device) struct GraphDrawCommands<'a> {
     pub span_geometry: &'a [Option<SpanGeometry>],
     pub span_sets: &'a [Option<Resource>],
     pub indirect: Option<(Resource, u32, bool)>,
+    pub begin_pass: bool,
+    pub end_pass: bool,
 }
 
 type SetViewport = unsafe extern "system" fn(Handle, u32, u32, *const Viewport);
@@ -576,7 +578,7 @@ pub(in crate::loader::native::device) fn record_graph(library: &Library, command
     // SAFETY: resource owners and command pool remain alive until completion;
     // target layout and vertex/index/instance ranges were checked by caller.
     unsafe {
-        begin(command, &pass, 0);
+        if draw.begin_pass { begin(command, &pass, 0); }
         bind_pipeline(command, 0, draw.pipeline);
         if let Some(set) = draw.descriptor_set { bind_descriptors(command, 0, draw.layout, 0, 1, &set, 0, ptr::null()); }
         set_viewport(command, 0, 1, &viewport);
@@ -644,7 +646,7 @@ pub(in crate::loader::native::device) fn record_graph(library: &Library, command
                 draw_vertices(command, span.range.count, span.instances.count, span.range.first, span.instances.first);
             }
         }
-        end(command);
+        if draw.end_pass { end(command); }
     }
     Ok(())
 }

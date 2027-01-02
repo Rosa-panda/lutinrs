@@ -229,6 +229,10 @@ pub struct DrawSpan<'a> {
     pub viewport: Option<crate::api::Viewport>, pub scissor: Option<crate::api::Scissor>,
 }
 
+/// One graph pipeline and its ordinary draw state in a shared render pass.
+#[derive(Clone, Copy)]
+pub struct PipelineDraw<'a> { pub pipeline: &'a NativeRenderPipeline, pub request: DrawRequest<'a> }
+
 #[derive(Clone, Copy)]
 pub struct DrawGeometry<'a> {
     pub vertex_buffers: &'a [VertexBufferBinding<'a>],
@@ -1783,6 +1787,59 @@ impl NativeDevice {
         request: DrawRequest<'_>, additional: &[DrawSpan<'_>], clear: [f32; 4]) -> Result<(), GpuError> {
         if pipeline.plan.is_depth_only() { return Err(GpuError::InvalidDescriptor("use draw_depth_graph for depth-only pipeline")); }
         self.draw_graph_inner(pipeline, target, mip, request, additional, clear, None)
+    }
+
+    /// Draw 1..64 distinct compatible ordinary color pipelines in one native
+    /// render pass/command submission, without intermediate target copies.
+    /// Initial subset: one cleared single-sample color attachment, no depth
+    /// or additional/resolve attachments. Each draw's material and geometry
+    /// may differ; all are validated before beginning the native pass.
+    pub fn draw_graph_sequence(&self, target: &NativeTexture, mip: u32, draws: &[PipelineDraw<'_>], clear: [f32;4]) -> Result<(), GpuError> {
+        if draws.is_empty() || draws.len() > 64 { return Err(GpuError::InvalidDescriptor("graph sequence requires 1..64 draws")); }
+        let mut areas = Vec::with_capacity(draws.len());
+        for draw in draws {
+            let plan = &draw.pipeline.plan;
+            let request = draw.request;
+            if plan.is_depth_only() || plan.preserve_color() || plan.samples() != 1 || plan.depth().is_some()
+                || plan.second_color().is_some() || !plan.additional_colors().is_empty() || request.depth.is_some()
+                || request.resolve.is_some() || request.second_color.is_some() || !request.additional_colors.is_empty()
+                || request.stencil_reference.is_some() || request.blend_constant.is_some_and(|constant| constant.iter().any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))) {
+                return Err(GpuError::InvalidDescriptor("graph sequence requires compatible cleared single-color pipelines"));
+            }
+            let (extent, _) = self.validate_draw(draw.pipeline, target, mip, request, &[], clear)?;
+            let (viewport, scissor) = crate::render_plan::validate_draw_area(extent, request.viewport, request.scissor)?;
+            areas.push((extent, viewport, scissor));
+        }
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        {
+            let mut prepared = Vec::with_capacity(draws.len());
+            for (draw, (extent, viewport, scissor)) in draws.iter().zip(areas) {
+                use crate::render_plan::{PreparedBinding, PreparedResource, PreparedDraw};
+                let pipeline = draw.pipeline;
+                let request = draw.request;
+                let mut bindings = Vec::with_capacity(request.bindings.len());
+                for binding in request.bindings {
+                    let plan = pipeline.plan.binding(binding.binding).ok_or(GpuError::InvalidDescriptor("unknown graph sequence binding"))?;
+                    let resource = match binding.resource {
+                        GraphBindingResource::Uniform(buffer) => PreparedResource::Uniform { buffer: &buffer.vulkan, offset: 0 },
+                        GraphBindingResource::UniformAt { buffer, offset } => PreparedResource::Uniform { buffer: &buffer.vulkan, offset },
+                        GraphBindingResource::Texture(view) => PreparedResource::Texture { texture: &view.texture.vulkan, view: &view.vulkan, descriptor: view.descriptor },
+                        GraphBindingResource::Sampler(sampler) => PreparedResource::Sampler { sampler: &sampler.vulkan, descriptor: sampler.descriptor },
+                        GraphBindingResource::ShapedTexture(view) => PreparedResource::ShapedTexture { image: &view.image.vulkan, view: &view._vulkan, descriptor: view.descriptor, format: view.format },
+                    };
+                    bindings.push(PreparedBinding { plan, resource });
+                }
+                let draw = PreparedDraw { target: &target.vulkan, mip, extent, clear, depth: None, second_color: None, additional_colors: Vec::new(), resolve: None, viewport, scissor,
+                    vertices: request.vertex_buffers.iter().map(|binding| (&binding.buffer.vulkan, binding.offset)).collect(),
+                    index: request.index.map(|binding| (&binding.buffer.vulkan, binding.offset, binding.format)), range: request.range, instances: request.instances,
+                    base_vertex: request.base_vertex, stencil_reference: None, blend_constant: request.blend_constant, bindings, additional: &[],
+                    span_geometry: Vec::new(), span_bindings: Vec::new(), indirect: None };
+                prepared.push((&pipeline.vulkan, pipeline.plan.as_ref(), draw));
+            }
+            self.vulkan.draw_graph_sequence(&prepared)
+        }
+        #[cfg(not(any(target_os = "android", target_os = "linux", target_os = "windows")))]
+        { let _ = areas; Err(GpuError::NotImplemented(self.backend)) }
     }
 
     /// Draw without any color attachment; depth image is reusable for sampling.
