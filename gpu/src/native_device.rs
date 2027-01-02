@@ -2926,23 +2926,41 @@ impl NativeDevice {
     /// Metal shaped multisample allocation remains explicitly unsupported.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_graph_layered_multisample_targets(&self,pipeline:&NativeRenderPipeline,colors:&[LayeredMsaaColorTarget<'_>],depth:Option<ShapedDepthTarget<'_>>,request:DrawRequest<'_>,additional:&[DrawSpan<'_>])->Result<(),GpuError>{
-        if colors.is_empty()||colors.len()>4||pipeline.plan.samples()<=1||pipeline.plan.is_depth_only()||request.resolve.is_some()||request.second_color.is_some()||!request.additional_colors.is_empty()||depth.is_some()&&request.depth.is_some(){return Err(GpuError::InvalidDescriptor("layered MSAA requires 1..4 explicit color/resolve pairs"));}
+        self.draw_graph_layered_multisample_inner(colors,depth,&[PipelineDraw{pipeline,request}],additional,None)
+    }
+    /// Native selected-layer Vulkan MSAA MRT/resolve pairs shared by up to 64 pipelines.
+    pub fn draw_graph_layered_multisample_sequence(&self,colors:&[LayeredMsaaColorTarget<'_>],depth:Option<ShapedDepthTarget<'_>>,draws:&[PipelineDraw<'_>])->Result<(),GpuError>{
+        self.draw_graph_layered_multisample_inner(colors,depth,draws,&[],None)
+    }
+    /// Sealed ordinary indirect material groups share selected layered MSAA attachments.
+    pub fn draw_graph_layered_multisample_indirect_sequence(&self,colors:&[LayeredMsaaColorTarget<'_>],depth:Option<ShapedDepthTarget<'_>>,draws:&[PipelineIndirectDraw<'_>])->Result<(),GpuError>{
+        if draws.is_empty()||draws.len()>64{return Err(GpuError::InvalidDescriptor("layered indirect group count limit"));}
+        let direct:Vec<_>=draws.iter().map(|draw|PipelineDraw{pipeline:draw.pipeline,request:draw.request}).collect();
+        let args:Vec<_>=draws.iter().map(|draw|draw.arguments).collect();
+        self.draw_graph_layered_multisample_inner(colors,depth,&direct,&[],Some(&args))
+    }
+    fn draw_graph_layered_multisample_inner(&self,colors:&[LayeredMsaaColorTarget<'_>],depth:Option<ShapedDepthTarget<'_>>,draws:&[PipelineDraw<'_>],additional:&[DrawSpan<'_>],indirect:Option<&[&NativeIndirectDraws]>)->Result<(),GpuError>{
+        if colors.is_empty()||colors.len()>4||draws.is_empty()||draws.len()>64||draws.iter().any(|draw|draw.pipeline.plan.samples()<=1||draw.pipeline.plan.is_depth_only()||draw.request.resolve.is_some()||draw.request.second_color.is_some()||!draw.request.additional_colors.is_empty()||depth.is_some()&&draw.request.depth.is_some())||draws.len()>1&&!additional.is_empty(){return Err(GpuError::InvalidDescriptor("layered MSAA requires 1..4 explicit color/resolve pairs and 1..64 compatible draws"));}
         let mut accepted:Vec<(&NativeImage,usize)>=Vec::with_capacity(colors.len()*2+usize::from(depth.is_some()));
         let mut sources=Vec::with_capacity(colors.len());let mut resolves=Vec::with_capacity(colors.len());
         for color in colors{
-            sources.push(match color.source{LayeredMsaaSource::Texture(..)=>None,LayeredMsaaSource::Shaped(image,layer)=>Some(self.prepare_layered_attachment(&mut accepted,(image,0,layer,false),request,additional)?)});
-            resolves.push(match color.resolve{ColorResolveTarget::Texture(..)=>None,ColorResolveTarget::Shaped(image,mip,layer)=>Some(self.prepare_layered_attachment(&mut accepted,(image,mip,layer,false),request,additional)?)});
+            sources.push(match color.source{LayeredMsaaSource::Texture(..)=>None,LayeredMsaaSource::Shaped(image,layer)=>Some(self.prepare_layered_attachment(&mut accepted,(image,0,layer,false),draws,additional)?)});
+            resolves.push(match color.resolve{ColorResolveTarget::Texture(..)=>None,ColorResolveTarget::Shaped(image,mip,layer)=>Some(self.prepare_layered_attachment(&mut accepted,(image,mip,layer,false),draws,additional)?)});
         }
-        let depth_proxy=depth.map(|depth|self.prepare_layered_attachment(&mut accepted,(depth.image,depth.mip,depth.layer,true),request,additional)).transpose()?;
+        let depth_proxy=depth.map(|depth|self.prepare_layered_attachment(&mut accepted,(depth.image,depth.mip,depth.layer,true),draws,additional)).transpose()?;
         let targets:Result<Vec<_>,GpuError>=colors.iter().zip(&sources).zip(&resolves).map(|((color,source),resolve)|{
             let (texture,mip)=match color.source{LayeredMsaaSource::Texture(texture,mip)=>(texture,mip),LayeredMsaaSource::Shaped(..)=>(source.as_ref().ok_or(GpuError::InvalidDescriptor("missing shaped MSAA source"))?,0)};
             let resolve=match color.resolve{ColorResolveTarget::Texture(texture,mip)=>(texture,mip),ColorResolveTarget::Shaped(..)=>(resolve.as_ref().ok_or(GpuError::InvalidDescriptor("missing shaped MSAA resolve"))?,0)};
             Ok(ColorTarget{texture,mip,clear:color.clear,resolve:Some(resolve)})
         }).collect();
         let targets=targets?;let first=targets[0];
-        let depth_target=depth.zip(depth_proxy.as_ref()).map(|(depth,texture)|DepthTarget{texture,mip:0,clear:depth.clear,stencil_clear:0}).or(request.depth);
-        let request=DrawRequest{depth:depth_target,resolve:first.resolve,second_color:targets.get(1).copied(),additional_colors:targets.get(2..).unwrap_or(&[]),..request};
-        let result=self.draw_graph_batch(pipeline,first.texture,first.mip,request,additional,first.clear);
+        let depth_target=depth.zip(depth_proxy.as_ref()).map(|(depth,texture)|DepthTarget{texture,mip:0,clear:depth.clear,stencil_clear:0});
+        let prepared:Vec<_>=draws.iter().map(|draw|PipelineDraw{pipeline:draw.pipeline,request:DrawRequest{depth:depth_target.or(draw.request.depth),resolve:first.resolve,second_color:targets.get(1).copied(),additional_colors:targets.get(2..).unwrap_or(&[]),..draw.request}}).collect();
+        let result=if let Some(arguments)=indirect{
+            if arguments.len()!=prepared.len()||!additional.is_empty(){return Err(GpuError::InvalidDescriptor("layered MSAA indirect group count mismatch"));}
+            let groups:Vec<_>=prepared.iter().zip(arguments).map(|(draw,&arguments)|PipelineIndirectDraw{pipeline:draw.pipeline,request:draw.request,arguments}).collect();
+            self.draw_graph_indirect_sequence(first.texture,first.mip,&groups,first.clear)
+        }else if prepared.len()==1{self.draw_graph_batch(prepared[0].pipeline,first.texture,first.mip,prepared[0].request,additional,first.clear)}else{self.draw_graph_sequence(first.texture,first.mip,&prepared,first.clear)};
         for (image,index) in accepted{image.initialized[index].set(result.is_ok());}result
     }
 
