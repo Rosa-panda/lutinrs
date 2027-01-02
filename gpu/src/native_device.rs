@@ -723,6 +723,11 @@ impl NativeDevice {
                     let depth = expected.shader.kind == BindingKind::DepthTexture2d;
                     let descriptor = view.texture.descriptor;
                     view.descriptor.validate(descriptor)?;
+                    let required = expected.shader.fetch_minimum;
+                    let base_extent = descriptor.extent().mip(view.descriptor.base_mip)?;
+                    if base_extent.width() < required[0] || base_extent.height() < required[1] || view.descriptor.mip_count < required[2] {
+                        return Err(GpuError::InvalidDescriptor("sampled view too small for fixed texel fetch"));
+                    }
                     if descriptor.samples() != 1 || !descriptor.usage().contains(TextureUsage::SAMPLED)
                         || descriptor.format().is_depth() != depth
                         || view.descriptor.aspect != if depth { TextureAspect::Depth } else { TextureAspect::Color } {

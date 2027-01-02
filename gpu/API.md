@@ -118,3 +118,5 @@ Two-target independent blend/write-mask states are accepted on Metal and Vulkan 
 Two-target multisample draws use one multisampled attachment and one distinct single-sample resolve per color output: `DrawRequest.resolve` and `ColorTarget.resolve`. Both attachments must match the pipeline samples and extent; preserve-color is not supported for the multisampled pass.
 
 `Graph::select(ScalarComparison, a, b, when_true, when_false)` selects between evaluated float scalar/vector values with a scalar comparison, including in `compute_map`. It is not lazy branch control flow.
+
+`fetch_texel2d(texture, x, y, mip)` reads a fixed unfiltered integer texel without a sampler, using view-relative coordinates/mip. Both shader stages merge required view dimensions and mip count; the draw rejects insufficient views before native submission.
