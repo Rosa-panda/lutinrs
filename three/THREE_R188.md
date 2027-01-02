@@ -471,3 +471,7 @@ Native `encode_png_rgba8_compressed`: deterministic per-row minimum signed-resid
 ### Spatial addon volumes
 
 Pinned r188 `examples/jsm/math/OBB.js` and `Capsule.js`: native `OBB` and `Capsule` implement finite checked construction, containment, box/sphere queries, OBB 15-axis SAT with world-distance tolerance, plane and ray intersection, checked affine basis transform, and a piecewise-quadratic segment/box minimum distance rather than upstream's conservative capsule test. f32 stored fields/f64 intermediate geometry; shear, projective and singular OBB transforms explicitly rejected. Local validation required.
+
+### Procedural noise and scalar palettes
+
+Compared r188 `ImprovedNoise`, `SimplexNoise`, `ColorConverter`, `Lut` addons: original fixed-lattice Perlin evaluation with 2002 standard numerical permutation, seeded or caller-table option; 2D/3D/4D rank-based simplex with deterministic default and explicit caller random/table compatibility; finite bounded coordinates. Standard HSV↔linear RGB, named linear RGB scalar palette stops, custom stop tables, range and nearest-color lookup, owned RGBA8 strip instead of DOM canvas. Exact floating rounding/JS tie behavior and visual interoperability need local checks; no cloud verification.

@@ -68,6 +68,8 @@ mod svg;
 mod svg_path_data;
 mod spatial;
 mod spatial_shapes;
+mod noise;
+mod color_addons;
 mod textures;
 mod texture_json;
 mod tga;
@@ -168,3 +170,6 @@ impl SeededRandom {
 }
 
 pub use spatial_shapes::{OBB,Capsule};
+
+pub use noise::{ImprovedNoise,SimplexNoise};
+pub use color_addons::{ColorConverter,ColorMapStop,ColorMapKeyword,Lut};

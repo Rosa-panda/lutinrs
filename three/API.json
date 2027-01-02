@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 476,
+  "count": 482,
   "examples": [
     {
       "name": "model",
@@ -4804,6 +4804,66 @@
       "category": "math",
       "source_path": "src/spatial_shapes.rs",
       "source_line": 119,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ImprovedNoise",
+      "rust_path": "lutinrs_three::ImprovedNoise",
+      "category": "math",
+      "source_path": "src/noise.rs",
+      "source_line": 34,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "SimplexNoise",
+      "rust_path": "lutinrs_three::SimplexNoise",
+      "category": "math",
+      "source_path": "src/noise.rs",
+      "source_line": 53,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ColorConverter",
+      "rust_path": "lutinrs_three::ColorConverter",
+      "category": "math",
+      "source_path": "src/color_addons.rs",
+      "source_line": 4,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ColorMapStop",
+      "rust_path": "lutinrs_three::ColorMapStop",
+      "category": "math",
+      "source_path": "src/color_addons.rs",
+      "source_line": 22,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ColorMapKeyword",
+      "rust_path": "lutinrs_three::ColorMapKeyword",
+      "category": "math",
+      "source_path": "src/color_addons.rs",
+      "source_line": 28,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Lut",
+      "rust_path": "lutinrs_three::Lut",
+      "category": "math",
+      "source_path": "src/color_addons.rs",
+      "source_line": 36,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"

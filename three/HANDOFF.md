@@ -99,3 +99,5 @@ All these are later source-only code stages. First run exact-head local formatti
 - Explicit lossless `encode_png_rgba8_compressed` and `GltfTextureEncoding::CompressedPng` use adaptive scanline filters and bounded native DEFLATE; original stored-PNG behavior unchanged. Compare independent pixel decode and actual size/timing locally, no cloud benchmarks.
 
 - `spatial_shapes.rs`: OBB and Capsule addon volumes with bounded exact geometric queries (within floating-point precision); check tiny boxes, tangency, reflected affine and oriented capsule cases locally.
+
+- `noise.rs` and `color_addons.rs`: procedural gradient noise and HSV/scalar LUT; compare Perlin reference lattice and supplied deterministic simplex tables locally, including negative coordinates and simplex boundaries. Browser canvas is an explicit native byte-strip adaptation.

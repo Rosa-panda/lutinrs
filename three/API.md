@@ -601,3 +601,10 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 
 - `lutinrs_three::OBB` — [src/spatial_shapes.rs](src/spatial_shapes.rs#L23)
 - `lutinrs_three::Capsule` — [src/spatial_shapes.rs](src/spatial_shapes.rs#L119)
+
+- `lutinrs_three::ImprovedNoise` — [src/noise.rs](src/noise.rs#L34)
+- `lutinrs_three::SimplexNoise` — [src/noise.rs](src/noise.rs#L53)
+- `lutinrs_three::ColorConverter` — [src/color_addons.rs](src/color_addons.rs#L4)
+- `lutinrs_three::ColorMapStop` — [src/color_addons.rs](src/color_addons.rs#L22)
+- `lutinrs_three::ColorMapKeyword` — [src/color_addons.rs](src/color_addons.rs#L28)
+- `lutinrs_three::Lut` — [src/color_addons.rs](src/color_addons.rs#L36)
