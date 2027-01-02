@@ -56,7 +56,7 @@ impl Drop for Context {
         if let Some(idle) = self.idle_command_pool.get_mut().take() {
             // SAFETY: only a known idle command pool can enter the cache.
             // Parent device is still alive before its field destructor.
-            unsafe { idle.pool.release(self.device.as_ptr()) };
+            unsafe { idle.release(self.device.as_ptr()) };
         }
     }
 }
@@ -692,6 +692,11 @@ struct BufferBarrier {
 
 type CreatePool = unsafe extern "system" fn(Handle, *const CommandPoolInfo, Allocator, *mut Resource) -> i32;
 type ResetPool = unsafe extern "system" fn(Handle, Resource, u32) -> i32;
+#[repr(C)]
+struct CommandFenceInfo { s_type: i32, next: *const c_void, flags: u32 }
+type CreateCommandFence = unsafe extern "system" fn(Handle, *const CommandFenceInfo, Allocator, *mut Resource) -> i32;
+type ResetCommandFences = unsafe extern "system" fn(Handle, u32, *const Resource) -> i32;
+type WaitCommandFences = unsafe extern "system" fn(Handle, u32, *const Resource, u32, u64) -> i32;
 type AllocateCommand = unsafe extern "system" fn(Handle, *const CommandAllocateInfo, *mut Handle) -> i32;
 type BeginCommand = unsafe extern "system" fn(Handle, *const CommandBeginInfo) -> i32;
 type EndCommand = unsafe extern "system" fn(Handle) -> i32;
@@ -705,13 +710,22 @@ type PipelineBarrier = unsafe extern "system" fn(Handle, u32, u32, u32, u32, *co
 /// at most one known-idle pool; unknown submissions are never returned to it.
 struct IdleCommandPool {
     pool: RawResource,
+    fence: RawResource,
     command: Handle,
     reset: ResetPool,
+    reset_fences: ResetCommandFences,
+    wait_fences: WaitCommandFences,
     begin: BeginCommand,
     end: EndCommand,
     submit: QueueSubmit,
     queue_idle: WaitIdle,
     device_idle: WaitIdle,
+}
+impl IdleCommandPool {
+    unsafe fn release(self, device: Handle) {
+        // SAFETY: caller established completion or known loss for this pool/fence.
+        unsafe { self.fence.release(device); self.pool.release(device); }
+    }
 }
 
 /// One synchronous command batch. Its pool is recycled only after confirmed
@@ -733,7 +747,7 @@ impl<'a> CommandSession<'a> {
             if reset != 0 {
                 if reset == -4 { context.state.set(DeviceState::Lost); }
                 // SAFETY: no command was submitted from this idle pool.
-                unsafe { idle.pool.release(context.device.as_ptr()) };
+                unsafe { idle.release(context.device.as_ptr()) };
                 return Err(GpuError::NativeError(reset));
             }
             let info = CommandBeginInfo { s_type: 42, next: ptr::null(), flags: 1, inheritance: ptr::null() };
@@ -742,7 +756,7 @@ impl<'a> CommandSession<'a> {
             if begun != 0 {
                 if begun == -4 { context.state.set(DeviceState::Lost); }
                 // SAFETY: this command buffer has not been submitted.
-                unsafe { idle.pool.release(context.device.as_ptr()) };
+                unsafe { idle.release(context.device.as_ptr()) };
                 return Err(GpuError::NativeError(begun));
             }
             return Ok(Self { context, command: idle.command, retained: Some(idle) });
@@ -753,6 +767,10 @@ impl<'a> CommandSession<'a> {
         let destroy = direct_command!(library, c"vkDestroyCommandPool", "vkDestroyCommandPool", DestroyResource);
         let allocate = direct_command!(library, c"vkAllocateCommandBuffers", "vkAllocateCommandBuffers", AllocateCommand);
         let reset = direct_command!(library, c"vkResetCommandPool", "vkResetCommandPool", ResetPool);
+        let create_fence = direct_command!(library, c"vkCreateFence", "vkCreateFence", CreateCommandFence);
+        let destroy_fence = direct_command!(library, c"vkDestroyFence", "vkDestroyFence", DestroyResource);
+        let reset_fences = direct_command!(library, c"vkResetFences", "vkResetFences", ResetCommandFences);
+        let wait_fences = direct_command!(library, c"vkWaitForFences", "vkWaitForFences", WaitCommandFences);
         let begin = direct_command!(library, c"vkBeginCommandBuffer", "vkBeginCommandBuffer", BeginCommand);
         let end = direct_command!(library, c"vkEndCommandBuffer", "vkEndCommandBuffer", EndCommand);
         let submit = direct_command!(library, c"vkQueueSubmit", "vkQueueSubmit", QueueSubmit);
@@ -771,7 +789,13 @@ impl<'a> CommandSession<'a> {
         let info = CommandBeginInfo { s_type: 42, next: ptr::null(), flags: 1, inheritance: ptr::null() };
         // SAFETY: newly allocated primary buffer, one-time usage.
         result(unsafe { begin(command, &info) })?;
-        Ok(Self { context, command, retained: Some(IdleCommandPool { pool: pool.into_raw(), command, reset, begin, end, submit, queue_idle, device_idle }) })
+        let info = CommandFenceInfo { s_type: 8, next: ptr::null(), flags: 0 };
+        let mut fence = NULL_RESOURCE;
+        // SAFETY: live parent device and unsignaled private fence.
+        result(unsafe { create_fence(device.as_ptr(), &info, ptr::null(), &mut fence) })?;
+        let fence = OwnedResource::new(fence, destroy_fence, device, "command completion fence")?;
+        Ok(Self { context, command, retained: Some(IdleCommandPool { pool: pool.into_raw(), fence: fence.into_raw(), command,
+            reset, reset_fences, wait_fences, begin, end, submit, queue_idle, device_idle }) })
     }
 
     /// If neither native wait establishes completion, the provided closure must
@@ -783,31 +807,50 @@ impl<'a> CommandSession<'a> {
         let ended = unsafe { (idle.end)(self.command) };
         if ended == -4 { context.state.set(DeviceState::Lost); }
         result(ended)?;
+        let fence = idle.fence.handle;
+        // SAFETY: previous successful submissions were fence/idle-waited and
+        // aborted recordings never submitted. This private fence is known idle.
+        let reset = unsafe { (idle.reset_fences)(context.device.as_ptr(), 1, &fence) };
+        if reset == -4 { context.state.set(DeviceState::Lost); }
+        result(reset)?;
         let info = SubmitInfo {
             s_type: 4, next: ptr::null(), wait_count: 0, waits: ptr::null(), stage_masks: ptr::null(),
             command_count: 1, commands: &self.command, signal_count: 0, signals: ptr::null(),
         };
         // SAFETY: context is thread-local, queue access exclusive; command and
-        // referenced resources are live until native completion is established.
-        let submitted = unsafe { (idle.submit)(context.queue, 1, &info, NULL_RESOURCE) };
-        let waited = unsafe { (idle.queue_idle)(context.queue) };
-        if waited != 0 && waited != -4 {
-            // SAFETY: same exclusive device, no other pending submit.
+        // referenced resources remain live. The submit fence starts unsignaled.
+        let submitted = unsafe { (idle.submit)(context.queue, 1, &info, fence) };
+        if submitted == -4 { context.state.set(DeviceState::Lost); return Err(GpuError::NativeError(submitted)); }
+        let waited = if submitted == 0 {
+            // SAFETY: successful submit owns this fence until it signals.
+            unsafe { (idle.wait_fences)(context.device.as_ptr(), 1, &fence, 1, 5_000_000_000) }
+        } else {
+            // A failed submission must not wait for an unsignaled fence.
+            submitted
+        };
+        if submitted == 0 && waited == 0 { return Ok(()); }
+        if waited == -4 { context.state.set(DeviceState::Lost); return Err(GpuError::NativeError(waited)); }
+        // Fence wait/submit failed. Fall back to the known queue/device idle
+        // completion policy rather than recycle an uncertain command or fence.
+        // SAFETY: exclusive queue retained by this same live device.
+        let queued = unsafe { (idle.queue_idle)(context.queue) };
+        if queued == -4 { context.state.set(DeviceState::Lost); return Err(GpuError::NativeError(queued)); }
+        if queued != 0 {
+            // SAFETY: same exclusive live device.
             let fallback = unsafe { (idle.device_idle)(context.device.as_ptr()) };
-            if fallback != 0 && fallback != -4 {
+            if fallback == -4 { context.state.set(DeviceState::Lost); return Err(GpuError::NativeError(fallback)); }
+            if fallback != 0 {
                 context.state.set(DeviceState::Quarantined);
-                // The raw pool has no destructor. Remove it from the return
-                // path without resetting/freeing any unproven work.
+                // Raw owners have no destructor. Remove them from the return
+                // path without resetting/freeing potentially submitted work.
                 let _quarantined_pool = self.retained.take();
                 quarantine();
                 return Err(GpuError::SubmissionCompletionUnknown(fallback));
             }
-            if fallback == -4 || submitted == -4 { context.state.set(DeviceState::Lost); }
-            return Err(GpuError::NativeError(if fallback == -4 { fallback } else { waited }));
         }
-        if waited == -4 || submitted == -4 { context.state.set(DeviceState::Lost); }
-        result(submitted)?;
-        result(waited)
+        // Queue/device idle has established completion. A successful submit is
+        // now complete even if the original fence wait temporarily failed.
+        result(submitted)
     }
 }
 
@@ -819,12 +862,12 @@ impl Drop for CommandSession<'_> {
                 let previous = self.context.idle_command_pool.replace(Some(idle));
                 if let Some(previous) = previous {
                     // SAFETY: previous pool was already idle; keep only one.
-                    unsafe { previous.pool.release(self.context.device.as_ptr()) };
+                    unsafe { previous.release(self.context.device.as_ptr()) };
                 }
             }
             DeviceState::Lost => {
                 // SAFETY: known device loss, same native resource destruction policy.
-                unsafe { idle.pool.release(self.context.device.as_ptr()) };
+                unsafe { idle.release(self.context.device.as_ptr()) };
             }
             DeviceState::Quarantined => {
                 // No native call on a quarantined completion path. Raw pool
