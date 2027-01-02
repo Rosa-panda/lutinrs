@@ -29,7 +29,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         TextureUsage::RENDER_ATTACHMENT | TextureUsage::COPY_SOURCE)?)?;
     let buffers = [VertexBufferBinding { buffer: &buffer, offset: 0 }];
     device.draw_graph(&pipeline, &texture, 0, DrawRequest { vertex_buffers: &buffers, index: None,
-        range: DrawRange { first: 0, count: 4 }, instances: DrawRange { first: 0, count: 1 }, base_vertex: 0,
+        range: DrawRange { first: 0, count: 4 }, instances: DrawRange { first: 0, count: 1 }, base_vertex: 0, stencil_reference: None,
         bindings: &[], depth: None, second_color: None, additional_colors: &[], resolve: None, viewport: None, scissor: None }, [0.0,0.0,0.0,1.0])?;
     let mut pixels = [0;256];
     device.read_texture(&texture, 0, &mut pixels)?;

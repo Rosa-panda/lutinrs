@@ -1438,7 +1438,7 @@ impl PersistentDevice {
             pipeline: pipeline_handle, render_pass, framebuffer: framebuffer.handle, layout,
             descriptor_set: descriptors.as_ref().map(|d| d.set), extent: draw.extent,
             clear: draw.clear, depth_clear: draw.depth.as_ref().map(|d| d.clear), extra_clears: &extra_clears, stencil_clear: draw.depth.as_ref().map_or(0, |d| d.stencil_clear), depth_only: plan.is_depth_only(), viewport: draw.viewport, scissor: draw.scissor, buffers: &vertices, index, range: draw.range, instances: draw.instances,
-            base_vertex: draw.base_vertex, additional: draw.additional,
+            base_vertex: draw.base_vertex, stencil_reference: draw.stencil_reference, default_stencil_reference: plan.stencil().map(|state| state.reference), additional: draw.additional,
         })?;
         let completed = session.finish(&self.0, || {
             std::mem::forget(Rc::clone(pipeline));

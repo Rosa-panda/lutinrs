@@ -1181,7 +1181,6 @@ mod native {
             }
             if let Some(depth) = &pipeline.depth {
                 send!(encoder.as_ptr(), c"setDepthStencilState:", (), Object => depth.ptr());
-                if let Some(stencil) = plan.stencil() { send!(encoder.as_ptr(), c"setStencilReferenceValue:", (), u32 => u32::from(stencil.reference)); }
             }
             debug_assert!(draw.scissor.validate(draw.extent).is_ok());
             let viewport = NativeViewport { x: f64::from(draw.viewport.x), y: f64::from(draw.viewport.y),
@@ -1224,8 +1223,11 @@ mod native {
                 PrimitiveTopology::PointList => 0, PrimitiveTopology::LineList => 1, PrimitiveTopology::LineStrip => 2,
                 PrimitiveTopology::TriangleList => 3, PrimitiveTopology::TriangleStrip => 4,
             };
-            let first = crate::native_device::DrawSpan { range: draw.range, instances: draw.instances, base_vertex: draw.base_vertex };
+            let first = crate::native_device::DrawSpan { range: draw.range, instances: draw.instances, base_vertex: draw.base_vertex, stencil_reference: draw.stencil_reference };
             for span in std::iter::once(first).chain(draw.additional.iter().copied()) {
+                if let Some(reference) = span.stencil_reference.or_else(|| plan.stencil().map(|state| state.reference)) {
+                    send!(encoder.as_ptr(), c"setStencilReferenceValue:", (), u32 => u32::from(reference));
+                }
                 if let Some((buffer, offset, format)) = draw.index {
                     let offset = u64::from(span.range.first).checked_mul(format.bytes())
                         .and_then(|start| start.checked_add(offset)).ok_or(GpuError::SizeOverflow)?;

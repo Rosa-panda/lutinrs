@@ -391,8 +391,8 @@ pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
     let assembly = AssemblyState { s_type: 20, next: ptr::null(), flags: 0, topology, primitive_restart: 0 };
     let viewport = ViewportState { s_type: 22, next: ptr::null(), flags: 0, viewport_count: 1,
         viewports: ptr::null(), scissor_count: 1, scissors: ptr::null() };
-    let dynamic_states = [0, 1]; // viewport, scissor
-    let dynamic = DynamicState { s_type: 27, next: ptr::null(), flags: 0, count: 2, states: dynamic_states.as_ptr() };
+    let dynamic_states = [0, 1, 8]; // viewport, scissor, stencil reference
+    let dynamic = DynamicState { s_type: 27, next: ptr::null(), flags: 0, count: if plan.stencil().is_some() { 3 } else { 2 }, states: dynamic_states.as_ptr() };
     let raster = RasterState {
         s_type: 23, next: ptr::null(), flags: 0, depth_clamp: 0, discard: 0, polygon_mode: 0,
         cull_mode: match plan.cull_mode() { CullMode::None => 0, CullMode::Front => 1, CullMode::Back => 2 },
@@ -487,11 +487,14 @@ pub(in crate::loader::native::device) struct GraphDrawCommands<'a> {
     pub range: crate::api::DrawRange,
     pub instances: crate::api::DrawRange,
     pub base_vertex: i32,
+    pub stencil_reference: Option<u8>,
+    pub default_stencil_reference: Option<u8>,
     pub additional: &'a [crate::native_device::DrawSpan],
 }
 
 type SetViewport = unsafe extern "system" fn(Handle, u32, u32, *const Viewport);
 type SetScissor = unsafe extern "system" fn(Handle, u32, u32, *const Rect2d);
+type SetStencilReference = unsafe extern "system" fn(Handle, u32, u32);
 type BindIndex = unsafe extern "system" fn(Handle, Resource, u64, i32);
 type BindGraphDescriptors = unsafe extern "system" fn(Handle, i32, Resource, u32, u32, *const Resource, u32, *const u32);
 type DrawIndexed = unsafe extern "system" fn(Handle, u32, u32, u32, i32, u32);
@@ -504,6 +507,9 @@ pub(in crate::loader::native::device) fn record_graph(library: &Library, command
     let bind_descriptors = direct_command!(library, c"vkCmdBindDescriptorSets", "vkCmdBindDescriptorSets", BindGraphDescriptors);
     let set_viewport = direct_command!(library, c"vkCmdSetViewport", "vkCmdSetViewport", SetViewport);
     let set_scissor = direct_command!(library, c"vkCmdSetScissor", "vkCmdSetScissor", SetScissor);
+    let set_stencil_reference = if draw.default_stencil_reference.is_some() {
+        Some(direct_command!(library, c"vkCmdSetStencilReference", "vkCmdSetStencilReference", SetStencilReference))
+    } else { None };
     let draw_vertices = direct_command!(library, c"vkCmdDraw", "vkCmdDraw", Draw);
     let draw_indexed = direct_command!(library, c"vkCmdDrawIndexed", "vkCmdDrawIndexed", DrawIndexed);
     let end = direct_command!(library, c"vkCmdEndRenderPass", "vkCmdEndRenderPass", EndRender);
@@ -533,8 +539,9 @@ pub(in crate::loader::native::device) fn record_graph(library: &Library, command
         if let Some((buffer, offset, format)) = draw.index {
             bind_index(command, buffer, offset, if format == crate::api::IndexFormat::Uint16 { 0 } else { 1 });
         }
-        let first = crate::native_device::DrawSpan { range: draw.range, instances: draw.instances, base_vertex: draw.base_vertex };
+        let first = crate::native_device::DrawSpan { range: draw.range, instances: draw.instances, base_vertex: draw.base_vertex, stencil_reference: draw.stencil_reference };
         for span in std::iter::once(first).chain(draw.additional.iter().copied()) {
+            if let (Some(set), Some(reference)) = (set_stencil_reference, span.stencil_reference.or(draw.default_stencil_reference)) { set(command, 3, u32::from(reference)); }
             if draw.index.is_some() {
                 draw_indexed(command, span.range.count, span.instances.count, span.range.first, span.base_vertex, span.instances.first);
             } else {

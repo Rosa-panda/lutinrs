@@ -163,7 +163,7 @@ pub struct ColorTarget<'a> { pub texture: &'a NativeTexture, pub mip: u32, pub c
 pub struct DepthTarget<'a> { pub texture: &'a NativeTexture, pub mip: u32, pub clear: f32, pub stencil_clear: u8 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DrawSpan { pub range: DrawRange, pub instances: DrawRange, pub base_vertex: i32 }
+pub struct DrawSpan { pub range: DrawRange, pub instances: DrawRange, pub base_vertex: i32, pub stencil_reference: Option<u8> }
 
 #[derive(Clone, Copy)]
 pub struct DrawRequest<'a> {
@@ -173,6 +173,8 @@ pub struct DrawRequest<'a> {
     pub range: DrawRange,
     pub instances: DrawRange,
     pub base_vertex: i32,
+    /// Override only this draw's stencil reference; None uses the pipeline default.
+    pub stencil_reference: Option<u8>,
     pub bindings: &'a [GraphBinding<'a>],
     pub depth: Option<DepthTarget<'a>>,
     pub second_color: Option<ColorTarget<'a>>,
@@ -1057,6 +1059,9 @@ impl NativeDevice {
     fn draw_graph_inner(&self, pipeline: &NativeRenderPipeline, target: &NativeTexture, mip: u32,
         request: DrawRequest<'_>, additional: &[DrawSpan], clear: [f32; 4]) -> Result<(), GpuError> {
         if additional.len() > 4095 { return Err(GpuError::InvalidDescriptor("graph batch draw count limit")); }
+        if pipeline.plan.stencil().is_none() && (request.stencil_reference.is_some() || additional.iter().any(|span| span.stencil_reference.is_some())) {
+            return Err(GpuError::InvalidDescriptor("stencil reference requires stencil pipeline"));
+        }
         let extent = self.validate_draw(pipeline, target, mip, request, clear)?;
         for span in additional {
             self.validate_geometry(pipeline, DrawRequest { range: span.range, instances: span.instances, base_vertex: span.base_vertex, ..request })?;
@@ -1084,7 +1089,7 @@ impl NativeDevice {
             let additional_colors = request.additional_colors.iter().map(|color| crate::render_plan::PreparedColor { texture: &color.texture.metal, mip: color.mip, clear: color.clear, resolve: color.resolve.map(|(texture, mip)| (&texture.metal, mip)) }).collect();
             let resolve = request.resolve.map(|(texture, mip)| (&texture.metal, mip));
             let draw = crate::render_plan::PreparedDraw { target: &target.metal, mip, extent, clear, depth, second_color, additional_colors, resolve, viewport, scissor,
-                vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex, bindings, additional };
+                vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex, stencil_reference: request.stencil_reference, bindings, additional };
             self.metal.draw_graph(&pipeline.metal, &pipeline.plan, draw)
         }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
@@ -1109,7 +1114,7 @@ impl NativeDevice {
             let additional_colors = request.additional_colors.iter().map(|color| crate::render_plan::PreparedColor { texture: &color.texture.vulkan, mip: color.mip, clear: color.clear, resolve: color.resolve.map(|(texture, mip)| (&texture.vulkan, mip)) }).collect();
             let resolve = request.resolve.map(|(texture, mip)| (&texture.vulkan, mip));
             let draw = crate::render_plan::PreparedDraw { target: &target.vulkan, mip, extent, clear, depth, second_color, additional_colors, resolve, viewport, scissor,
-                vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex, bindings, additional };
+                vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex, stencil_reference: request.stencil_reference, bindings, additional };
             self.vulkan.draw_graph(&pipeline.vulkan, &pipeline.plan, draw)
         }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]

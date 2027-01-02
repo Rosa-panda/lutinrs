@@ -71,7 +71,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ];
     device.draw_graph(&pipeline, &target, 0, DrawRequest {
         vertex_buffers: &buffers, bindings: &bindings, index: None,
-        range: DrawRange { first: 0, count: 3 }, instances: DrawRange { first: 0, count: 1 }, base_vertex: 0, depth: None, second_color: None, additional_colors: &[], resolve: None, viewport: None, scissor: None,
+        range: DrawRange { first: 0, count: 3 }, instances: DrawRange { first: 0, count: 1 }, base_vertex: 0, stencil_reference: None, depth: None, second_color: None, additional_colors: &[], resolve: None, viewport: None, scissor: None,
     }, [0.0, 0.0, 0.0, 1.0])?;
     let mut pixels = vec![0; 256];
     device.read_texture(&target, 0, &mut pixels)?;

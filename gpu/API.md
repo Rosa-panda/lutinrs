@@ -146,3 +146,5 @@ Vulkan compressed sampled/transfer 2D arrays and cube faces can use declared BC1
 Packed format references: [Metal RGB10A2](https://developer.apple.com/documentation/metal/mtlpixelformat/rgb10a2unorm), [Metal RG11B10](https://developer.apple.com/documentation/metal/mtlpixelformat/rg11b10float), [Vulkan VkFormat](https://docs.vulkan.org/refpages/latest/refpages/source/VkFormat.html).
 
 Renderable/sampled `TextureFormat` additionally covers R8/RG8 UNORM, R16/RG16 float and R32/RG32/RGBA32 float, matching their native formats and byte sizes. Metal conservatively rejects 32-bit float linear mip generation/filtering (unfiltered and nearest operations remain possible); Vulkan queries native format features.
+
+`DrawRequest.stencil_reference` and `DrawSpan.stencil_reference` override the pipeline stencil reference per draw (None restores the pipeline default). Vulkan sets its dynamic stencil reference on both faces; Metal sets the encoder reference before the draw. The override is rejected without stencil state.

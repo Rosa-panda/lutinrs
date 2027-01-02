@@ -356,6 +356,7 @@ pub(crate) struct PreparedDraw<'a, T, B, V, S, I, IV> {
     pub range: DrawRange,
     pub instances: DrawRange,
     pub base_vertex: i32,
+    pub stencil_reference: Option<u8>,
     pub additional: &'a [crate::native_device::DrawSpan],
     pub bindings: Vec<PreparedBinding<'a, T, B, V, S, I, IV>>,
 }
