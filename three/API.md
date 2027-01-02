@@ -831,3 +831,5 @@ Font::to_typeface_json and TTFLoader::parse_typeface_json export represented nat
 `lutinrs_three::TextureAssetRecord` — [src/texture_asset_record.rs](src/texture_asset_record.rs), standalone authored texture/source IDs and read-only userData metadata roundtrip. Native Texture runtime remains unchanged.
 
 `lutinrs_three::ObjSceneExportOptions` — [src/obj_scene_export.rs](src/obj_scene_export.rs) and OBJExporter::parse_scene_mixed, actual native world-space mixed static f/l/p export with explicit unsupported boundaries.
+
+VoxModel::build_mesh_geometry/build_mesh and VoxDocument::build_mesh — [src/vox/mesh.rs](src/vox/mesh.rs), bounded native opaque exterior greedy same-palette face geometry, centered +Y-up coordinates and linear colors.
