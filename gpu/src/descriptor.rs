@@ -110,6 +110,13 @@ impl Extent2d {
 /// Initial uncompressed, single-plane format vocabulary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextureFormat {
+    R8Unorm,
+    Rg8Unorm,
+    R16Float,
+    Rg16Float,
+    R32Float,
+    Rg32Float,
+    Rgba32Float,
     Rgba8Unorm,
     Rgba8Srgb,
     Bgra8Unorm,
@@ -124,7 +131,10 @@ pub enum TextureFormat {
 impl TextureFormat {
     pub const fn bytes_per_texel(self) -> u64 {
         match self {
-            Self::Rgba16Float | Self::Depth32FloatStencil8 => 8,
+            Self::R8Unorm => 1,
+            Self::Rg8Unorm | Self::R16Float => 2,
+            Self::Rgba16Float | Self::Rg32Float | Self::Depth32FloatStencil8 => 8,
+            Self::Rgba32Float => 16,
             _ => 4,
         }
     }

@@ -310,6 +310,13 @@ mod native {
 
     fn format(format: TextureFormat) -> usize {
         match format {
+            TextureFormat::R8Unorm => 10,
+            TextureFormat::Rg8Unorm => 30,
+            TextureFormat::R16Float => 25,
+            TextureFormat::Rg16Float => 65,
+            TextureFormat::R32Float => 55,
+            TextureFormat::Rg32Float => 105,
+            TextureFormat::Rgba32Float => 125,
             TextureFormat::Rgba8Unorm => 70,
             TextureFormat::Rgba8Srgb => 71,
             TextureFormat::Bgra8Unorm => 80,
@@ -877,6 +884,7 @@ mod native {
 
         pub(crate) fn generate_mips(&self, texture: &Rc<PersistentResource>, descriptor: TextureDescriptor) -> Result<(), GpuError> {
             self.same(texture)?;
+            if matches!(descriptor.format(), TextureFormat::R32Float | TextureFormat::Rg32Float | TextureFormat::Rgba32Float) { return Err(GpuError::NotImplemented(Backend::Metal)); }
             if texture.initialized_mips.get() & 1 == 0 {
                 return Err(GpuError::InvalidDescriptor("mip generation requires initialized base level"));
             }

@@ -144,3 +144,5 @@ Vulkan compressed sampled/transfer 2D arrays and cube faces can use declared BC1
 `TextureFormat` and shaped `ImageFormat` now admit packed `Rgb10a2Unorm` (10/10/10/2) and `Rg11b10Float` (11/11/10 unsigned floating point) through matching Vulkan/Metal formats. Each texel is four bytes; render, transfer and filtering still require native format support. RGB10A2 stores R in the lowest ten bits and A in the highest two bits on both backends.
 
 Packed format references: [Metal RGB10A2](https://developer.apple.com/documentation/metal/mtlpixelformat/rgb10a2unorm), [Metal RG11B10](https://developer.apple.com/documentation/metal/mtlpixelformat/rg11b10float), [Vulkan VkFormat](https://docs.vulkan.org/refpages/latest/refpages/source/VkFormat.html).
+
+Renderable/sampled `TextureFormat` additionally covers R8/RG8 UNORM, R16/RG16 float and R32/RG32/RGBA32 float, matching their native formats and byte sizes. Metal conservatively rejects 32-bit float linear mip generation/filtering (unfiltered and nearest operations remain possible); Vulkan queries native format features.

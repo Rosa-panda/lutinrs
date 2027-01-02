@@ -884,6 +884,11 @@ impl NativeDevice {
                         || view.descriptor.aspect != if depth { TextureAspect::Depth } else { TextureAspect::Color } {
                         return Err(GpuError::InvalidDescriptor("graph sampled texture aspect/usage mismatch"));
                     }
+                    #[cfg(any(target_os = "macos", target_os = "ios"))]
+                    if matches!(descriptor.format(), TextureFormat::R32Float | TextureFormat::Rg32Float | TextureFormat::Rgba32Float)
+                        && entries.iter().any(|entry| matches!(entry.resource, GraphBindingResource::Sampler(s) if s.descriptor.min_filter == crate::api::FilterMode::Linear || s.descriptor.mag_filter == crate::api::FilterMode::Linear || s.descriptor.mip_filter == crate::api::FilterMode::Linear)) {
+                        return Err(GpuError::NotImplemented(Backend::Metal));
+                    }
                     let same = attachments.iter().any(|texture| same_native_texture(&view.texture, texture));
                     if same { return Err(GpuError::InvalidDescriptor("graph sampling from current render target is unsupported")); }
                 }
