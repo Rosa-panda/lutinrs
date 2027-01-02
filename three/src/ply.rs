@@ -508,3 +508,121 @@ impl PLYLoader{
         Ok(PlyTypedData{geometry:g,primitive,format:h.format,comments:h.comments,object_info:h.object_info})
     }
 }
+
+/// Scalar color storage policy for typed PLY export. RGB is encoded sRGB;
+/// alpha is stored linearly. Inputs outside [0,1] are explicit errors.
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub enum PlyColorEncoding{#[default]U8,U16,Float32}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct PlyTypedExportOptions{
+    pub base:PLYExportOptions,pub color_encoding:PlyColorEncoding,
+    /// Attribute name -> one PLY property name per component.
+    pub custom_property_mapping:std::collections::BTreeMap<String,Vec<String>>,
+    pub allow_unmapped_attributes:bool,pub allow_drop_groups:bool,
+}
+impl Default for PlyTypedExportOptions{fn default()->Self{Self{base:PLYExportOptions::default(),color_encoding:PlyColorEncoding::U8,custom_property_mapping:std::collections::BTreeMap::new(),allow_unmapped_attributes:false,allow_drop_groups:false}}}
+fn scalar_name(s:Scalar)->&'static str{match s{Scalar::I8=>"char",Scalar::U8=>"uchar",Scalar::I16=>"short",Scalar::U16=>"ushort",Scalar::I32=>"int",Scalar::U32=>"uint",Scalar::F32=>"float",Scalar::F64=>"double"}}
+fn export_scalar(a:&crate::AttributeData)->Scalar{
+    use crate::AttributeData as A;
+    if a.normalized(){return Scalar::F64;}
+    match a{A::I8(_)=>Scalar::I8,A::U8(_)|A::U8Clamped(_)=>Scalar::U8,A::I16(_)=>Scalar::I16,A::U16(_)=>Scalar::U16,A::I32(_)=>Scalar::I32,A::U32(_)=>Scalar::U32,A::F16(_)|A::F32(_)=>Scalar::F32,A::F64(_)=>Scalar::F64}
+}
+fn write_binary_scalar(out:&mut Vec<u8>,v:f64,ty:Scalar,little:bool)->Result<(),PLYError>{
+    use crate::AttributeScalar;
+    macro_rules! write_num{($t:ty)=>{{
+        let x=<$t as AttributeScalar>::encode(v,false).map_err(typed_error)?;
+        out.extend_from_slice(&if little{x.to_le_bytes()}else{x.to_be_bytes()});
+    }}}
+    match ty{Scalar::I8=>out.push(i8::encode(v,false).map_err(typed_error)?as u8),Scalar::U8=>out.push(u8::encode(v,false).map_err(typed_error)?),
+        Scalar::I16=>write_num!(i16),Scalar::U16=>write_num!(u16),Scalar::I32=>write_num!(i32),Scalar::U32=>write_num!(u32),Scalar::F32=>write_num!(f32),Scalar::F64=>write_num!(f64)}
+    Ok(())
+}
+impl PLYExporter{
+    /// Export typed triangle or point geometry with property-name mappings and
+    /// selected scalar precision. Uses a caller-owned byte result, no file I/O.
+    /// Group/morph/unmapped metadata must not be silently discarded.
+    pub fn parse_typed(&self,data:&PlyTypedData,options:&PlyTypedExportOptions)->Result<Vec<u8>,PLYError>{
+        use crate::AttributeData;
+        let g=&data.geometry;g.validate().map_err(typed_error)?;
+        if !g.morph_attributes.is_empty()||!options.allow_drop_groups&&!g.groups.is_empty(){return Err(PLYError::Unsupported);}
+        let n=g.vertex_count().map_err(typed_error)?;if n==0||n>MAX_VERTICES{return Err(PLYError::Limit);}
+        let elements=g.index.as_ref().map_or(n,Vec::len);
+        if g.draw_range.start!=0||g.draw_range.count.is_some_and(|x|x!=elements){return Err(PLYError::Unsupported);}
+        let points=data.primitive==PlyPrimitive::Points;
+        if !points&&(elements==0||elements%3!=0||elements/3>MAX_TRIANGLES){return Err(PLYError::Unsupported);}
+        // Point PLY has no vertex index element. Expand indexed points in
+        // caller order; triangles retain the original vertex table.
+        let order:Vec<usize>=if points{g.index.as_ref().map_or_else(||(0..n).collect(),|v|v.iter().map(|&i|i as usize).collect())}else{(0..n).collect()};
+        if order.is_empty()||order.len()>MAX_VERTICES{return Err(PLYError::Limit);}
+        struct OutField<'a>{attr:&'a AttributeData,names:Vec<String>,scalar:Scalar,color:bool}
+        let position=g.get_attribute("position").ok_or(PLYError::MissingPosition)?;
+        if position.item_size()!=3{return Err(PLYError::IncompleteAttribute);}
+        let mut fields=vec![OutField{attr:position,names:vec!["x".into(),"y".into(),"z".into()],scalar:export_scalar(position),color:false}];
+        for (key,names,enabled) in [("normal",&["nx","ny","nz"][..],options.base.normals),("uv",&["s","t"][..],options.base.uvs)]{
+            if enabled{if let Some(a)=g.get_attribute(key){
+                if a.item_size()!=names.len(){return Err(PLYError::IncompleteAttribute);}
+                fields.push(OutField{attr:a,names:names.iter().map(|x|(*x).into()).collect(),scalar:export_scalar(a),color:false});
+            }}
+        }
+        if options.base.colors{if let Some(a)=g.get_attribute("color"){
+            let names=match a.item_size(){3=>vec!["red","green","blue"],4=>vec!["red","green","blue","alpha"],_=>return Err(PLYError::IncompleteAttribute)};
+            let scalar=match options.color_encoding{PlyColorEncoding::U8=>Scalar::U8,PlyColorEncoding::U16=>Scalar::U16,PlyColorEncoding::Float32=>Scalar::F32};
+            fields.push(OutField{attr:a,names:names.into_iter().map(str::to_owned).collect(),scalar,color:true});
+        }}
+        for (name,names) in &options.custom_property_mapping{
+            if matches!(name.as_str(),"position"|"normal"|"uv"|"color"){return Err(PLYError::Unsupported);}
+            let a=g.get_attribute(name).ok_or(PLYError::IncompleteAttribute)?;
+            if names.is_empty()||names.len()!=a.item_size(){return Err(PLYError::IncompleteAttribute);}
+            fields.push(OutField{attr:a,names:names.clone(),scalar:export_scalar(a),color:false});
+        }
+        if !options.allow_unmapped_attributes&&g.attributes.keys().any(|k|!matches!(k.as_str(),"position"|"normal"|"uv"|"color")&&!options.custom_property_mapping.contains_key(k)){return Err(PLYError::Unsupported);}
+        let mut names=std::collections::HashSet::new();
+        if fields.iter().flat_map(|f|&f.names).any(|n|n.is_empty()||n.len()>128||!n.bytes().all(|b|b.is_ascii_graphic())||!names.insert(n.as_str()))||names.len()>64{return Err(PLYError::Unsupported);}
+        let fmt=match options.base.format{PLYFormat::Ascii=>"ascii",PLYFormat::BinaryLittleEndian=>"binary_little_endian",PLYFormat::BinaryBigEndian=>"binary_big_endian"};
+        let mut header=format!("ply\nformat {fmt} 1.0\n");
+        for (kind,comments) in [("comment",&data.comments),("obj_info",&data.object_info)]{
+            for comment in comments{
+                if !comment.is_ascii()||comment.bytes().any(|b|b.is_ascii_control()){return Err(PLYError::InvalidValue);}
+                writeln!(header,"{kind} {comment}").map_err(|_|PLYError::Limit)?;
+                if header.len()>MAX_HEADER{return Err(PLYError::Limit);}
+            }
+        }
+        writeln!(header,"element vertex {}",order.len()).map_err(|_|PLYError::Limit)?;
+        for f in &fields{for name in &f.names{writeln!(header,"property {} {name}",scalar_name(f.scalar)).map_err(|_|PLYError::Limit)?;}}
+        if !points{writeln!(header,"element face {}\nproperty list uchar uint vertex_indices",elements/3).map_err(|_|PLYError::Limit)?;}
+        header.push_str("end_header\n");if header.len()>MAX_HEADER{return Err(PLYError::Limit);}
+        let binary=options.base.format!=PLYFormat::Ascii;let little=options.base.format==PLYFormat::BinaryLittleEndian;
+        let stride=fields.iter().map(|f|f.names.len()*f.scalar.size()).sum::<usize>();
+        let face_bytes=if points{0}else{elements/3*13};
+        let capacity=header.len().checked_add(order.len().checked_mul(stride).ok_or(PLYError::Limit)?).and_then(|n|n.checked_add(face_bytes)).filter(|&n|n<=MAX_BYTES).ok_or(PLYError::Limit)?;
+        let mut out=Vec::new();if binary{reserve(&mut out,capacity)?;}out.extend_from_slice(header.as_bytes());
+        let mut text=String::new();
+        for i in order{
+            text.clear();let mut first=true;
+            for f in &fields{
+                let mut color=[0.0;4];
+                if f.color{
+                    for (j,x) in color.iter_mut().enumerate().take(f.names.len()){*x=f.attr.get_component(i,j).map_err(typed_error)?;if !(0.0..=1.0).contains(x){return Err(PLYError::InvalidValue);}}
+                    let c=ColorManagement::convert(Color::linear(color[0]as f32,color[1]as f32,color[2]as f32),ColorSpace::LinearSrgb,ColorSpace::Srgb);
+                    for j in 0..3{color[j]=f64::from(c.to_array()[j].clamp(0.0,1.0));}
+                    let scale=match f.scalar{Scalar::U8=>Some(255.0),Scalar::U16=>Some(65535.0),_=>None};if let Some(s)=scale{for x in &mut color{*x=(*x*s).round();}}
+                }
+                for j in 0..f.names.len(){
+                    let x=if f.color{color[j]}else{f.attr.get_component(i,j).map_err(typed_error)?};
+                    if !x.is_finite(){return Err(PLYError::InvalidValue);}
+                    if binary{write_binary_scalar(&mut out,x,f.scalar,little)?;}
+                    else{if !first{text.push(' ');}first=false;write!(text,"{x}").map_err(|_|PLYError::Limit)?;}
+                }
+            }
+            if !binary{text.push('\n');if out.len().checked_add(text.len()).is_none_or(|n|n>MAX_BYTES){return Err(PLYError::Limit);}out.extend_from_slice(text.as_bytes());}
+        }
+        if !points{
+            for i in (0..elements).step_by(3){
+                let t:[u32;3]=std::array::from_fn(|j|g.index.as_ref().map_or((i+j)as u32,|a|a[i+j]));
+                if binary{out.push(3);for v in t{out.extend_from_slice(&if little{v.to_le_bytes()}else{v.to_be_bytes()});}}
+                else{text.clear();writeln!(text,"3 {} {} {}",t[0],t[1],t[2]).map_err(|_|PLYError::Limit)?;if out.len().checked_add(text.len()).is_none_or(|n|n>MAX_BYTES){return Err(PLYError::Limit);}out.extend_from_slice(text.as_bytes());}
+            }
+        }
+        Ok(out)
+    }
+}

@@ -127,3 +127,5 @@ All these are later source-only code stages. First run exact-head local formatti
 - TIFF F32/HDR sample preservation and predictor 3: compare little/big endian literal float and shuffled significance planes, chunky/separate rows, padded tiles, finite HDR RGB/alpha, default RGBA8 clamp. No nonfinite float or other float precision support.
 
 - `PLYLoader::parse_typed` / PlyReadOptions: native points, quads, property aliases/custom scalar tuples and per-face UV/RGBA, preserve legacy triangle API. Compare ASCII and binary endian variants, face ordering, UV/color overrides, custom raw numeric type and invalid polygon rejection.
+
+- Typed PLY export supports original scalar types/mapped custom properties, RGB(A) encoding choice, points and triangle index semantics; compare round trips with typed loader for every supported scalar/endianness, and explicit drop restrictions. No scene-world traversal yet.

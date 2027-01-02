@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 507,
+  "count": 509,
   "examples": [
     {
       "name": "model",
@@ -5114,6 +5114,26 @@
       "category": "loader",
       "source_path": "src/ply.rs",
       "source_line": 346,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "PlyColorEncoding",
+      "rust_path": "lutinrs_three::PlyColorEncoding",
+      "category": "exporter",
+      "source_path": "src/ply.rs",
+      "source_line": 515,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "PlyTypedExportOptions",
+      "rust_path": "lutinrs_three::PlyTypedExportOptions",
+      "category": "exporter",
+      "source_path": "src/ply.rs",
+      "source_line": 517,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"

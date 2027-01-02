@@ -645,3 +645,6 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::PlyReadOptions` — [src/ply.rs](src/ply.rs#L335)
 - `lutinrs_three::PlyPrimitive` — [src/ply.rs](src/ply.rs#L344)
 - `lutinrs_three::PlyTypedData` — [src/ply.rs](src/ply.rs#L346)
+
+- `lutinrs_three::PlyColorEncoding` — [src/ply.rs](src/ply.rs#L515)
+- `lutinrs_three::PlyTypedExportOptions` — [src/ply.rs](src/ply.rs#L517)
