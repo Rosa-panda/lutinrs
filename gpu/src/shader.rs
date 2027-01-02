@@ -134,7 +134,7 @@ enum Op {
     SampleGrad { texture: u8, sampler: u8, uv: usize, dx: usize, dy: usize },
     SampleBias2d { texture: u8, sampler: u8, uv: usize, bias: usize },
     TextureExtent { texture: u8, levels: bool, mip: u32 },
-    Fetch2d { texture: u8, x: ArrayLayer, y: ArrayLayer, mip: u32,sample:Option<u32> },
+    Fetch2d { texture: u8, x: ArrayLayer, y: ArrayLayer, mip: u32,sample:Option<ArrayLayer> },
     Fetch3 { texture: u8, coordinate: [ArrayLayer; 3], mip: u32 },
     ArraySample { texture: u8, sampler: u8, uv: usize, layer: ArrayLayer, lod: Option<usize>, grad:Option<(usize,usize)> },
     DepthSample { texture: u8, sampler: u8, uv: usize, reference: usize, level_zero: bool },
@@ -681,17 +681,30 @@ impl Graph {
     }
     pub fn fetch_color_ms2d_dynamic(&mut self,texture:ColorTexture2dMs,coordinate:[Expr<Float>;2],extent:[u32;2],sample:u8)->Result<Expr<Float4>,GpuError>{
         if texture.graph!=self.id||sample>=texture.samples||self.bindings[usize::from(texture.binding)]!=Some(BindingKind::ColorTexture2dMs(texture.samples)){return Err(GpuError::InvalidDescriptor("foreign color MS texture or out-of-range sample"));}
-        self.fetch_ms2d_dynamic(texture.binding,coordinate,extent,sample)
+        self.fetch_ms2d_dynamic(texture.binding,coordinate,extent,ArrayLayer::Fixed(u32::from(sample)))
     }
     pub fn fetch_depth_ms2d_dynamic(&mut self,texture:DepthTexture2dMs,coordinate:[Expr<Float>;2],extent:[u32;2],sample:u8)->Result<Expr<Float>,GpuError>{
         if texture.graph!=self.id||sample>=texture.samples||self.bindings[usize::from(texture.binding)]!=Some(BindingKind::DepthTexture2dMs(texture.samples)){return Err(GpuError::InvalidDescriptor("foreign depth MS texture or out-of-range sample"));}
+        self.fetch_ms2d_dynamic(texture.binding,coordinate,extent,ArrayLayer::Fixed(u32::from(sample)))
+    }
+    /// Dynamic index, clamped/floored within declared sample count; nonfinite
+    /// selects zero. The bound comes from the typed native resource, not an
+    /// independently supplied array length.
+    pub fn fetch_color_ms2d_indexed(&mut self,texture:ColorTexture2dMs,coordinate:[Expr<Float>;2],extent:[u32;2],sample:Expr<Float>)->Result<Expr<Float4>,GpuError>{
+        if texture.graph!=self.id||self.bindings[usize::from(texture.binding)]!=Some(BindingKind::ColorTexture2dMs(texture.samples)){return Err(GpuError::InvalidDescriptor("foreign color MS texture"));}
+        let sample=ArrayLayer::Bounded{index:self.get(sample)?,count:u32::from(texture.samples)};
         self.fetch_ms2d_dynamic(texture.binding,coordinate,extent,sample)
     }
-    fn fetch_ms2d_dynamic<T:Value>(&mut self,texture:u8,coordinate:[Expr<Float>;2],extent:[u32;2],sample:u8)->Result<Expr<T>,GpuError>{
+    pub fn fetch_depth_ms2d_indexed(&mut self,texture:DepthTexture2dMs,coordinate:[Expr<Float>;2],extent:[u32;2],sample:Expr<Float>)->Result<Expr<Float>,GpuError>{
+        if texture.graph!=self.id||self.bindings[usize::from(texture.binding)]!=Some(BindingKind::DepthTexture2dMs(texture.samples)){return Err(GpuError::InvalidDescriptor("foreign depth MS texture"));}
+        let sample=ArrayLayer::Bounded{index:self.get(sample)?,count:u32::from(texture.samples)};
+        self.fetch_ms2d_dynamic(texture.binding,coordinate,extent,sample)
+    }
+    fn fetch_ms2d_dynamic<T:Value>(&mut self,texture:u8,coordinate:[Expr<Float>;2],extent:[u32;2],sample:ArrayLayer)->Result<Expr<T>,GpuError>{
         if extent.into_iter().any(|count|!(1..=32768).contains(&count)){return Err(GpuError::InvalidDescriptor("multisample fetch extent outside graph bound"));}
         let x=ArrayLayer::Bounded{index:self.get(coordinate[0])?,count:extent[0]};
         let y=ArrayLayer::Bounded{index:self.get(coordinate[1])?,count:extent[1]};
-        let output=self.push(Op::Fetch2d{texture,x,y,mip:0,sample:Some(u32::from(sample))})?;
+        let output=self.push(Op::Fetch2d{texture,x,y,mip:0,sample:Some(sample)})?;
         let entry=&mut self.fetch_requirements[usize::from(texture)];
         for (current,required) in entry.iter_mut().zip([extent[0],extent[1],1,1]){*current=(*current).max(required);}
         Ok(output)
@@ -2150,7 +2163,9 @@ impl Graph {
                     metal_bounded_uint(source, x);
                     source.push_str(", ");
                     metal_bounded_uint(source, y);
-                    let index=sample.unwrap_or(mip);let _ = write!(source, "), {index}u)");
+                    source.push_str("), ");
+                    metal_bounded_uint(source,sample.unwrap_or(ArrayLayer::Fixed(mip)));
+                    source.push(')');
                 }
                 Op::ArraySample { texture, sampler, uv, layer, lod, grad } => {
                     let _ = write!(source, "t{texture}.sample(s{sampler}, n{uv}, ");
@@ -2719,7 +2734,7 @@ impl Graph {
         let front_facing = self.uses_front_facing().then(|| (alloc(), alloc(), alloc(), alloc()));
         let depth_variable = if matches!(output, StageOutput::FragmentDepth(..) | StageOutput::FragmentAdvanced {depth:Some(_),..}) { Some(alloc()) } else { None };
         let cutout_ids = if matches!(output, StageOutput::FragmentCutout(..) | StageOutput::DepthCutout(..) | StageOutput::FragmentAdvanced {cutout:Some(_),..}) { Some((alloc(), alloc(), alloc(), alloc(), alloc())) } else { None };
-        let dynamic_array = self.nodes.iter().any(|node| matches!(node.op, Op::ArraySample { layer: ArrayLayer::Bounded { .. }, .. } | Op::DepthArraySample{layer:ArrayLayer::Bounded{..},..} | Op::DepthArrayGather{layer:ArrayLayer::Bounded{..},..} | Op::DepthCubeSample{layer:Some(ArrayLayer::Bounded{..}),..} | Op::Fetch2d { x: ArrayLayer::Bounded { .. }, .. } | Op::Fetch3 { coordinate: [ArrayLayer::Bounded { .. }, ..], .. } | Op::PaletteTransform { index: ArrayLayer::Bounded { .. }, .. } | Op::PaletteLoad { index: ArrayLayer::Bounded { .. }, .. }));
+        let dynamic_array = self.nodes.iter().any(|node| matches!(node.op, Op::ArraySample { layer: ArrayLayer::Bounded { .. }, .. } | Op::DepthArraySample{layer:ArrayLayer::Bounded{..},..} | Op::DepthArrayGather{layer:ArrayLayer::Bounded{..},..} | Op::DepthCubeSample{layer:Some(ArrayLayer::Bounded{..}),..} | Op::Fetch2d { x: ArrayLayer::Bounded { .. }, .. } | Op::Fetch2d{sample:Some(ArrayLayer::Bounded{..}),..} | Op::Fetch3 { coordinate: [ArrayLayer::Bounded { .. }, ..], .. } | Op::PaletteTransform { index: ArrayLayer::Bounded { .. }, .. } | Op::PaletteLoad { index: ArrayLayer::Bounded { .. }, .. }));
         let selection = self.nodes.iter().any(|node| matches!(node.op, Op::Select(..)|Op::SelectComponents(..)));
         let boolean = if dynamic_array || selection || front_facing.is_some() || depth_variable.is_some() || matches!(point_size,Some(PointOutput::Dynamic{..})) { Some(cutout_ids.map_or_else(&mut alloc, |ids| ids.0)) } else { cutout_ids.map(|ids| ids.0) };
         let array_boolean = if dynamic_array { boolean } else { None };
@@ -3246,10 +3261,15 @@ impl Graph {
                             }
                         };
                     }
-                    let mip_id = alloc();
-                    let coordinate = alloc();
-                    let image = alloc();
-                    inst(&mut globals, 43, &[UINT, mip_id, sample.unwrap_or(mip)]);
+                    let mip_id=match sample.unwrap_or(ArrayLayer::Fixed(mip)){
+                        ArrayLayer::Fixed(index)=>{let value=alloc();inst(&mut globals,43,&[UINT,value,index]);value}
+                        ArrayLayer::Bounded{index,count}=>{
+                            let integral=spirv_bounded_float(&mut body,&mut globals,&mut alloc,array_boolean.expect("sample index boolean allocated"),EXT,id(index),count);
+                            let value=alloc();inst(&mut body,109,&[UINT,value,integral]);value
+                        }
+                    };
+                    let coordinate=alloc();
+                    let image=alloc();
                     let operands = [fetch_coordinate_type.expect("fetch coordinate type allocated"), coordinate, coordinates[0], coordinates[1]];
                     if dynamic { inst(&mut body, 80, &operands); } else { inst(&mut globals, 44, &operands); }
                     let depth=matches!(self.bindings[usize::from(texture)],Some(BindingKind::DepthTexture2d|BindingKind::DepthTexture2dMs(_)));

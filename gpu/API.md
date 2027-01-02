@@ -675,3 +675,5 @@ Native graph `multisample_color_texture2d` / `multisample_depth_texture2d` bindi
 - `resolve_depth_image_layer_programmable` / `resolve_color_image_layer_programmable` add native selected shaped single-sample attachment destinations through the existing selected-layer owner/proxy path; ordinary regular MSAA source only. Target initialization invalidated conservatively on failure, no intermediate host readback.
 
 - `Graph::texture_extent_color_ms2d` / `texture_extent_depth_ms2d`: native MSAA two-dimensional extent query without mip operand (SPIR-V OpImageQuerySize; MSL get_width/get_height). Sample count is explicit in typed resource declarations. No MSAA mip chain or driver guarantee.
+
+- `Graph::fetch_color_ms2d_indexed` / `fetch_depth_ms2d_indexed`: bounded dynamic sample index driven by the typed texture count, same ordinary owned source restrictions as fixed-sample reads. NaN/inf/negative behavior follows existing bounded graph index contract; no unbounded sampling or arbitrary shader code.
