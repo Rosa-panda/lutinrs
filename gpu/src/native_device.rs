@@ -246,6 +246,10 @@ pub struct BufferCopyRegion { pub source_offset: u64, pub destination_offset: u6
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BufferFillRegion { pub offset: u64, pub size: u64, pub value: u8 }
 
+#[derive(Clone, Copy)]
+pub struct BufferWrite<'a> { pub offset: u64, pub bytes: &'a [u8] }
+pub struct BufferRead<'a> { pub offset: u64, pub output: &'a mut [u8] }
+
 /// A bounded rectangle of one single-sample 2D color mip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ColorRegion { pub mip: u32, pub x: u32, pub y: u32, pub extent: crate::Extent2d }
@@ -406,6 +410,74 @@ impl NativeDevice {
         { self.vulkan.read_buffer(&buffer.vulkan, offset, bytes) }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { Err(GpuError::NotImplemented(self.backend)) }
+    }
+
+    /// Upload independent caller byte slices into one owned buffer. Device-local
+    /// ranges share one CPU-visible staging allocation and one native batch copy.
+    pub fn write_buffer_regions(&self, buffer: &NativeBuffer, writes: &[BufferWrite<'_>]) -> Result<(), GpuError> {
+        self.require_backend(buffer.backend)?;
+        if writes.is_empty() || writes.len() > 4096 || !buffer.descriptor.usage().contains(BufferUsage::COPY_DESTINATION) {
+            return Err(GpuError::InvalidDescriptor("buffer write batch requires 1..4096 regions and destination usage"));
+        }
+        let mut spans = Vec::with_capacity(writes.len());
+        let mut copies = Vec::with_capacity(writes.len());
+        let mut total = 0u64;
+        for write in writes {
+            let size = u64::try_from(write.bytes.len()).map_err(|_| GpuError::SizeOverflow)?;
+            buffer.descriptor.validate_range(write.offset, size)?;
+            if size == 0 || buffer.placement == BufferPlacement::DeviceLocal && (!write.offset.is_multiple_of(4) || !size.is_multiple_of(4)) {
+                return Err(GpuError::InvalidDescriptor("buffer write regions must be nonempty and device-local uploads aligned to four bytes"));
+            }
+            spans.push((write.offset, write.offset + size));
+            copies.push(BufferCopyRegion { source_offset: total, destination_offset: write.offset, size });
+            total = total.checked_add(size).ok_or(GpuError::SizeOverflow)?;
+        }
+        spans.sort_unstable();
+        if spans.windows(2).any(|pair| pair[0].1 > pair[1].0) { return Err(GpuError::InvalidDescriptor("overlapping buffer write destinations")); }
+        if buffer.placement != BufferPlacement::DeviceLocal {
+            for write in writes { self.write_buffer(buffer, write.offset, write.bytes)?; }
+            return Ok(());
+        }
+        let staging = self.create_buffer(BufferDescriptor::new(total, BufferUsage::COPY_SOURCE | BufferUsage::COPY_DESTINATION)?)?;
+        for (write, copy) in writes.iter().zip(&copies) { self.write_buffer(&staging, copy.source_offset, write.bytes)?; }
+        self.copy_buffer_batch(&staging, buffer, &copies)
+    }
+
+    /// Read independent byte slices from one initialized owned native buffer.
+    /// Device-local regions expand only to the native four-byte copy alignment;
+    /// no alignment prefix/suffix is copied into the caller's output.
+    pub fn read_buffer_regions(&self, buffer: &NativeBuffer, reads: &mut [BufferRead<'_>]) -> Result<(), GpuError> {
+        self.require_backend(buffer.backend)?;
+        if reads.is_empty() || reads.len() > 4096 || !buffer.descriptor.usage().contains(BufferUsage::COPY_SOURCE) {
+            return Err(GpuError::InvalidDescriptor("buffer read batch requires 1..4096 regions and source usage"));
+        }
+        let mut prefixes = Vec::with_capacity(reads.len());
+        let mut copies = Vec::with_capacity(reads.len());
+        let mut total = 0u64;
+        for read in reads.iter() {
+            let size = u64::try_from(read.output.len()).map_err(|_| GpuError::SizeOverflow)?;
+            buffer.descriptor.validate_range(read.offset, size)?;
+            if size == 0 { return Err(GpuError::InvalidDescriptor("buffer read regions must be nonempty")); }
+            if buffer.placement == BufferPlacement::DeviceLocal {
+                let start = read.offset & !3;
+                let end = read.offset.checked_add(size).and_then(|v| v.checked_add(3)).ok_or(GpuError::SizeOverflow)? & !3;
+                let aligned = end - start;
+                buffer.descriptor.validate_range(start, aligned)?;
+                prefixes.push(read.offset - start);
+                copies.push(BufferCopyRegion { source_offset: start, destination_offset: total, size: aligned });
+                total = total.checked_add(aligned).ok_or(GpuError::SizeOverflow)?;
+            }
+        }
+        if buffer.placement != BufferPlacement::DeviceLocal {
+            for read in reads.iter_mut() { self.read_buffer(buffer, read.offset, read.output)?; }
+            return Ok(());
+        }
+        let staging = self.create_buffer(BufferDescriptor::new(total, BufferUsage::COPY_SOURCE | BufferUsage::COPY_DESTINATION)?)?;
+        self.copy_buffer_batch(buffer, &staging, &copies)?;
+        for ((read, copy), prefix) in reads.iter_mut().zip(&copies).zip(prefixes) {
+            self.read_buffer(&staging, copy.destination_offset + prefix, read.output)?;
+        }
+        Ok(())
     }
 
     /// Submit one real native buffer copy and wait for completion before

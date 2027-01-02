@@ -1,6 +1,6 @@
 //! Independent public API usage; synchronous native buffer copy, no draw pipeline.
 use lutinrs_gpu::api::{SamplerDescriptor, ShaderSource, TextureAspect, TextureViewDescriptor};
-use lutinrs_gpu::native_device::{BufferCopyRegion, BufferFillRegion, BufferPlacement, ColorRegion, NativeDevice};
+use lutinrs_gpu::native_device::{BufferCopyRegion, BufferFillRegion, BufferPlacement, BufferRead, BufferWrite, ColorRegion, NativeDevice};
 use lutinrs_gpu::{Backend, BufferDescriptor, BufferUsage, Extent2d, TextureDescriptor, TextureFormat, TextureUsage};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -36,6 +36,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(&output[16..20], &[0;4]);
         assert_eq!(&output[20..24], &[0x3c;4]);
         assert_eq!(&output[24..32], &[0;8]);
+    }
+
+    if std::env::args().any(|arg| arg == "--buffer-batch") {
+        let local = device.create_buffer_with_placement(BufferDescriptor::new(32, BufferUsage::COPY_SOURCE | BufferUsage::COPY_DESTINATION)?, BufferPlacement::DeviceLocal)?;
+        device.write_buffer_regions(&local, &[BufferWrite { offset: 4, bytes: &[1,2,3,4] }, BufferWrite { offset: 16, bytes: &[5,6,7,8,9,10,11,12] }])?;
+        let mut first = [0u8;5]; let mut second = [0u8;7];
+        device.read_buffer_regions(&local, &mut [BufferRead { offset: 3, output: &mut first }, BufferRead { offset: 17, output: &mut second }])?;
+        assert_eq!(first, [0,1,2,3,4]);
+        assert_eq!(second, [6,7,8,9,10,11,12]);
     }
 
     let texture = device.create_texture(TextureDescriptor::new(
