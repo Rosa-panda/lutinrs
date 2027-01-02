@@ -40,7 +40,7 @@ The concrete facade is `lutinrs_gpu::native_device::NativeDevice`. Public owners
 |---|---|
 | Device | `open`, `open_adapter`, `backend` |
 | Buffer | `create_buffer`, `create_buffer_with_placement`, `write_buffer`, `read_buffer`, `copy_buffer`, `copy_buffer_batch` |
-| 2D color/depth textures | `create_texture`, `create_texture_view`, `upload_texture`, `read_texture`, `upload_texture_region`, `read_texture_region`, `clear_texture`, `copy_texture`, `generate_mips` |
+| 2D color/depth textures | `create_texture`, `create_texture_view`, `upload_texture`, `read_texture`, `upload_texture_region`, `read_texture_region`, `clear_texture`, `clear_textures`, `copy_texture`, `generate_mips` |
 | Shaped color images | `create_image`, `create_image_view`, `upload_image`, `upload_image_layers`, `read_image`, `read_image_layers`, `upload_image_region`, `read_image_region`, `copy_image`, `copy_image_region`, `generate_image_mips` |
 | Sampling | `create_sampler` |
 | Shader module owner | `create_shader` (does not attach arbitrary raw shaders to graph pipelines) |
@@ -190,3 +190,5 @@ Additional typed scalar/vector material math: `tan/asin/acos/atan/atan2`, `sinh/
 
 The mat4 palette limit is 256 (16 KiB, Vulkan's guaranteed minimum maxUniformBufferRange); `uniform_mat3_array` / `transform3_palette_at/dynamic` add 1–256 column-major 48-byte mat3 slots for normal transforms. Both share the checked index/descriptor contract. No arbitrary storage or resource indexing.
  See [Vulkan required limits](https://docs.vulkan.org/refpages/latest/refpages/source/Required_Limits.html) for the guaranteed uniform range.
+
+`clear_textures(&[ColorClear { texture, mip, color }])` clears up to 64 distinct initialized-or-new subresources after full owner/usage/finite-color validation, in a single native submission. Repeated subresource is rejected; each completed mip initialization is tracked. `clear_texture` uses the same implementation.

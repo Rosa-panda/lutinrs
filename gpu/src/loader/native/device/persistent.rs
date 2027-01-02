@@ -1019,26 +1019,32 @@ impl PersistentDevice {
         completed
     }
 
-    pub(crate) fn clear_texture(&self, texture: &Rc<PersistentTexture>, mip: u32, color: [f32; 4]) -> Result<(), GpuError> {
-        self.texture_owner(texture)?;
-        let (index, source_stage, image_barrier) = texture.transition(mip, TRANSFER_DST)?;
+    pub(crate) fn clear_textures(&self, clears: &[(&Rc<PersistentTexture>, u32, [f32;4])]) -> Result<(), GpuError> {
+        let mut transitions = Vec::with_capacity(clears.len());
+        for &(texture, mip, _) in clears {
+            self.texture_owner(texture)?;
+            transitions.push(texture.transition(mip, TRANSFER_DST)?);
+        }
         let library = &self.0.library;
         let clear = direct_command!(library, c"vkCmdClearColorImage", "vkCmdClearColorImage", ClearImage);
         let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
         let session = CommandSession::begin(&self.0)?;
-        // SAFETY: checked complete color aspect/mip and compatible transfer usage.
+        // SAFETY: each color subresource is distinct and has validated usage/owner.
         unsafe {
-            barrier(session.command, source_stage, TRANSFER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1,
-                (&image_barrier as *const ImageBarrier).cast());
-            clear(session.command, image_barrier.image, TRANSFER_DST, &color, 1, &image_barrier.range);
+            for ((_, _, color), (_, source_stage, image_barrier)) in clears.iter().zip(&transitions) {
+                barrier(session.command, *source_stage, TRANSFER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1,
+                    (image_barrier as *const ImageBarrier).cast());
+                clear(session.command, image_barrier.image, TRANSFER_DST, color, 1, &image_barrier.range);
+            }
         }
         let completed = session.finish(&self.0, || {
-            std::mem::forget(Rc::clone(texture));
+            for &(texture, _, _) in clears { std::mem::forget(Rc::clone(texture)); }
             std::mem::forget(Rc::clone(&self.0));
         });
-        texture.set_layout(index, if completed.is_ok() { TRANSFER_DST } else { UNKNOWN });
+        for ((texture, _, _), (index, _, _)) in clears.iter().zip(transitions) { texture.set_layout(index, if completed.is_ok() { TRANSFER_DST } else { UNKNOWN }); }
         completed
     }
+
 }
 
 #[repr(C)]

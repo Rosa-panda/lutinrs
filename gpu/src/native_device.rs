@@ -158,6 +158,9 @@ fn same_native_texture(a: &NativeTexture, b: &NativeTexture) -> bool {
 }
 
 #[derive(Clone, Copy)]
+pub struct ColorClear<'a> { pub texture: &'a NativeTexture, pub mip: u32, pub color: [f32; 4] }
+
+#[derive(Clone, Copy)]
 pub struct ColorTarget<'a> { pub texture: &'a NativeTexture, pub mip: u32, pub clear: [f32; 4], pub resolve: Option<(&'a NativeTexture, u32)> }
 #[derive(Clone, Copy)]
 pub struct DepthTarget<'a> { pub texture: &'a NativeTexture, pub mip: u32, pub clear: f32, pub stencil_clear: u8 }
@@ -549,14 +552,22 @@ impl NativeDevice {
     /// Clear one color mip on the native backend. The initial portable path
     /// requires both copy-destination and render-attachment usage.
     pub fn clear_texture(&self, texture: &NativeTexture, mip: u32, color: [f32; 4]) -> Result<(), GpuError> {
-        self.texture_copy_size(texture, mip, TextureUsage::COPY_DESTINATION | TextureUsage::RENDER_ATTACHMENT)?;
-        if color.iter().any(|value| !value.is_finite()) {
-            return Err(GpuError::InvalidDescriptor("non-finite texture clear color"));
+        self.clear_textures(&[ColorClear { texture, mip, color }])
+    }
+
+    /// Clear up to 64 distinct owned texture subresources in one submission.
+    pub fn clear_textures(&self, clears: &[ColorClear<'_>]) -> Result<(), GpuError> {
+        if clears.is_empty() || clears.len() > 64 { return Err(GpuError::InvalidDescriptor("texture clear batch requires 1..64 entries")); }
+        for (index, clear) in clears.iter().enumerate() {
+            self.texture_copy_size(clear.texture, clear.mip, TextureUsage::COPY_DESTINATION | TextureUsage::RENDER_ATTACHMENT)?;
+            if clear.color.iter().any(|value| !value.is_finite()) || clears[..index].iter().any(|prior| prior.mip == clear.mip && same_native_texture(prior.texture, clear.texture)) {
+                return Err(GpuError::InvalidDescriptor("non-finite clear color or repeated texture subresource"));
+            }
         }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
-        { self.metal.clear_texture(&texture.metal, mip, color) }
+        { self.metal.clear_textures(&clears.iter().map(|clear| (&clear.texture.metal, clear.mip, clear.color)).collect::<Vec<_>>()) }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-        { self.vulkan.clear_texture(&texture.vulkan, mip, color) }
+        { self.vulkan.clear_textures(&clears.iter().map(|clear| (&clear.texture.vulkan, clear.mip, clear.color)).collect::<Vec<_>>()) }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { Err(GpuError::NotImplemented(self.backend)) }
     }

@@ -37,9 +37,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     device.upload_texture_region(&texture, region, &[1,2,3,4])?;
     device.read_texture_region(&texture, region, &mut read)?;
     assert_eq!(read, [1,2,3,4]);
-    device.clear_texture(&texture, 0, [1.0, 0.0, 1.0, 1.0])?;
+    device.clear_textures(&[
+        lutinrs_gpu::native_device::ColorClear { texture: &texture, mip: 0, color: [1.0,0.0,1.0,1.0] },
+        lutinrs_gpu::native_device::ColorClear { texture: &texture, mip: 1, color: [0.0,1.0,0.0,1.0] },
+    ])?;
     device.read_texture(&texture, 0, &mut rgba)?;
     assert!(rgba.as_chunks::<4>().0.iter().all(|pixel| *pixel == [255, 0, 255, 255]));
+    let mut second_mip = [0; 8 * 8 * 4];
+    device.read_texture(&texture, 1, &mut second_mip)?;
+    assert!(second_mip.as_chunks::<4>().0.iter().all(|pixel| *pixel == [0,255,0,255]));
     let _view = device.create_texture_view(&texture, TextureViewDescriptor {
         base_mip: 1, mip_count: 1, aspect: TextureAspect::Color,
     })?;

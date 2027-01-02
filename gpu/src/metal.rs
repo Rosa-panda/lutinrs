@@ -859,25 +859,26 @@ mod native {
             Ok(())
         }
 
-        pub(crate) fn clear_texture(&self, texture: &Rc<PersistentResource>, mip: u32, color: [f32; 4]) -> Result<(), GpuError> {
-            self.same(texture)?;
+        pub(crate) fn clear_textures(&self, clears: &[(&Rc<PersistentResource>, u32, [f32;4])]) -> Result<(), GpuError> {
+            for (texture, _, _) in clears { self.same(texture)?; }
             let _pool = Pool::new()?;
             let class = class(c"MTLRenderPassDescriptor", "MTLRenderPassDescriptor")?;
-            let pass = object(send!(class, c"renderPassDescriptor", Object), "renderPassDescriptor")?;
-            let attachment = color_attachment(pass.as_ptr())?;
-            send!(attachment, c"setTexture:", (), Object => texture.ptr());
-            send!(attachment, c"setLevel:", (), usize => mip as usize);
-            send!(attachment, c"setLoadAction:", (), usize => LOAD_CLEAR);
-            send!(attachment, c"setStoreAction:", (), usize => STORE);
-            let color = ClearColor { red: f64::from(color[0]), green: f64::from(color[1]),
-                blue: f64::from(color[2]), alpha: f64::from(color[3]) };
-            send!(attachment, c"setClearColor:", (), ClearColor => color);
             let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
-            let encoder = object(send!(command.as_ptr(), c"renderCommandEncoderWithDescriptor:", Object,
-                Object => pass.as_ptr()), "renderCommandEncoderWithDescriptor:")?;
-            send!(encoder.as_ptr(), c"endEncoding", ());
-            let completed = self.complete(command, &[texture]);
-            Self::set_initialized(texture, mip, completed.is_ok());
+            for &(texture, mip, color) in clears {
+                let pass = object(send!(class, c"renderPassDescriptor", Object), "renderPassDescriptor")?;
+                let attachment = color_attachment(pass.as_ptr())?;
+                send!(attachment, c"setTexture:", (), Object => texture.ptr());
+                send!(attachment, c"setLevel:", (), usize => mip as usize);
+                send!(attachment, c"setLoadAction:", (), usize => LOAD_CLEAR);
+                send!(attachment, c"setStoreAction:", (), usize => STORE);
+                let color = ClearColor { red: f64::from(color[0]), green: f64::from(color[1]), blue: f64::from(color[2]), alpha: f64::from(color[3]) };
+                send!(attachment, c"setClearColor:", (), ClearColor => color);
+                let encoder = object(send!(command.as_ptr(), c"renderCommandEncoderWithDescriptor:", Object, Object => pass.as_ptr()), "renderCommandEncoderWithDescriptor")?;
+                send!(encoder.as_ptr(), c"endEncoding", ());
+            }
+            let owners: Vec<_> = clears.iter().map(|(texture, _, _)| *texture).collect();
+            let completed = self.complete(command, &owners);
+            for &(texture, mip, _) in clears { Self::set_initialized(texture, mip, completed.is_ok()); }
             completed
         }
 
