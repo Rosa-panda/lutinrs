@@ -160,6 +160,7 @@ impl Drop for PersistentTexture {
 pub(crate) struct ShapedImage {
     image: Option<RawResource>, memory: Option<RawResource>,
     descriptor: crate::image::ImageDescriptor,
+    layouts: Vec<Cell<i32>>,
     context: Rc<Context>,
 }
 impl Drop for ShapedImage {
@@ -169,6 +170,79 @@ impl Drop for ShapedImage {
             if let Some(image) = self.image.take() { image.release(self.context.device.as_ptr()); }
             if let Some(memory) = self.memory.take() { memory.release(self.context.device.as_ptr()); }
         }
+    }
+}
+
+impl ShapedImage {
+    fn transfer_state(&self, mip: u32, layer: u32, next: i32) -> Result<(usize, u32, ImageBarrier, BufferImageCopy), GpuError> {
+        let index = self.descriptor.subresource_index(mip, layer)?;
+        let previous = self.layouts[index].get();
+        let (stage, access) = match previous {
+            UNDEFINED if next == TRANSFER_DST => (1, 0),
+            TRANSFER_DST => (TRANSFER_STAGE, TRANSFER_WRITE),
+            TRANSFER_SRC => (TRANSFER_STAGE, TRANSFER_READ),
+            _ => return Err(GpuError::InvalidDescriptor("uninitialized or unknown shaped image subresource")),
+        };
+        let extent = self.descriptor.extent().mip(mip)?;
+        let image = self.image.as_ref().ok_or(GpuError::InvalidNativeHandle("shaped image"))?.handle;
+        let barrier = ImageBarrier { s_type: 45, next: ptr::null(), src_access: access,
+            dst_access: if next == TRANSFER_SRC { TRANSFER_READ } else { TRANSFER_WRITE },
+            old_layout: previous, new_layout: next, src_family: u32::MAX, dst_family: u32::MAX, image,
+            range: ImageRange { aspect_mask: 1, base_mip: mip, mip_count: 1, base_layer: layer, layer_count: 1 } };
+        let region = BufferImageCopy { buffer_offset: 0, row_length: 0, image_height: 0,
+            layers: [1, mip, layer, 1], offset: [0; 3], extent: [extent.width(), extent.height(), extent.depth()] };
+        Ok((index, stage, barrier, region))
+    }
+}
+
+impl PersistentDevice {
+    pub(crate) fn upload_shaped_image(&self, image: &Rc<ShapedImage>, mip: u32, layer: u32, bytes: &[u8]) -> Result<(), GpuError> {
+        self.0.active()?;
+        if !Rc::ptr_eq(&self.0, &image.context) { return Err(GpuError::InvalidDescriptor("foreign native image")); }
+        let (index, stage, transition, region) = image.transfer_state(mip, layer, TRANSFER_DST)?;
+        let staging = self.staging(bytes.len())?;
+        self.write_buffer(&staging, 0, bytes)?;
+        let buffer = staging.buffer.as_ref().ok_or(GpuError::InvalidNativeHandle("shaped upload staging"))?.handle;
+        let library = &self.0.library;
+        let copy = direct_command!(library, c"vkCmdCopyBufferToImage", "vkCmdCopyBufferToImage", CopyToImage);
+        let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
+        let session = CommandSession::begin(&self.0)?;
+        // SAFETY: checked complete subresource and owned initialized staging bytes.
+        unsafe {
+            barrier(session.command, stage, TRANSFER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (&transition as *const ImageBarrier).cast());
+            copy(session.command, buffer, transition.image, TRANSFER_DST, 1, &region);
+        }
+        let completed = session.finish(&self.0, || {
+            std::mem::forget(Rc::clone(image)); std::mem::forget(Rc::clone(&staging)); std::mem::forget(Rc::clone(&self.0));
+        });
+        image.layouts[index].set(if completed.is_ok() { TRANSFER_DST } else { UNKNOWN });
+        completed
+    }
+
+    pub(crate) fn read_shaped_image(&self, image: &Rc<ShapedImage>, mip: u32, layer: u32, output: &mut [u8]) -> Result<(), GpuError> {
+        self.0.active()?;
+        if !Rc::ptr_eq(&self.0, &image.context) { return Err(GpuError::InvalidDescriptor("foreign native image")); }
+        let (index, stage, transition, region) = image.transfer_state(mip, layer, TRANSFER_SRC)?;
+        let staging = self.staging(output.len())?;
+        let buffer = staging.buffer.as_ref().ok_or(GpuError::InvalidNativeHandle("shaped readback staging"))?.handle;
+        let library = &self.0.library;
+        let copy = direct_command!(library, c"vkCmdCopyImageToBuffer", "vkCmdCopyImageToBuffer", CopyFromImage);
+        let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
+        let host = BufferBarrier { s_type: 44, next: ptr::null(), src_access: TRANSFER_WRITE, dst_access: 0x2000,
+            src_family: u32::MAX, dst_family: u32::MAX, buffer, offset: 0, size: output.len() as u64 };
+        let session = CommandSession::begin(&self.0)?;
+        // SAFETY: initialized subresource, bounded output and transfer/host synchronization.
+        unsafe {
+            barrier(session.command, stage, TRANSFER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (&transition as *const ImageBarrier).cast());
+            copy(session.command, transition.image, TRANSFER_SRC, buffer, 1, &region);
+            barrier(session.command, TRANSFER_STAGE, 0x4000, 0, 0, ptr::null(), 1, &host, 0, ptr::null());
+        }
+        let completed = session.finish(&self.0, || {
+            std::mem::forget(Rc::clone(image)); std::mem::forget(Rc::clone(&staging)); std::mem::forget(Rc::clone(&self.0));
+        });
+        image.layouts[index].set(if completed.is_ok() { TRANSFER_SRC } else { UNKNOWN });
+        completed?;
+        self.read_buffer(&staging, 0, output)
     }
 }
 
@@ -186,9 +260,11 @@ impl Drop for ShapedView {
 impl PersistentDevice {
     pub(crate) fn create_shaped_image(&self, descriptor: crate::image::ImageDescriptor) -> Result<Rc<ShapedImage>, GpuError> {
         self.0.active()?;
+        descriptor.validate_native_baseline()?;
+        let layouts = (0..descriptor.subresource_count()?).map(|_| Cell::new(UNDEFINED)).collect();
         let allocation = offscreen::allocate_shaped_image(&self.0.library, self.0.physical, self.0.reference(), descriptor)?;
         Ok(Rc::new(ShapedImage { image: Some(allocation.image.into_raw()), memory: Some(allocation.memory.into_raw()),
-            descriptor, context: Rc::clone(&self.0) }))
+            descriptor, layouts, context: Rc::clone(&self.0) }))
     }
 
     pub(crate) fn create_shaped_view(&self, image: &Rc<ShapedImage>, descriptor: crate::image::ImageViewDescriptor) -> Result<Rc<ShapedView>, GpuError> {

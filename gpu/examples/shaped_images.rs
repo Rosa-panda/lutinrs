@@ -13,9 +13,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let view = device.create_image_view(&image, ImageViewDescriptor {
             dimension, aspect: ImageAspect::Color, base_mip: 0, mip_count: 3, base_layer: 0, layer_count: layers,
         })?;
+        let layer = layers - 1;
+        let size = image.descriptor().subresource_bytes(1, layer)?;
+        let source: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+        device.upload_image(&image, 1, layer, &source)?;
+        let mut output = vec![0; size];
+        device.read_image(&image, 1, layer, &mut output)?;
+        assert_eq!(output, source);
         drop(image);
         assert_eq!(view.image().descriptor().shape(), shape);
     }
-    println!("{backend:?}: owned 3D, array and cube resources/views");
+    println!("{backend:?}: owned 3D, array and cube resources/views and subresource transfer");
     Ok(())
 }

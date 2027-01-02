@@ -171,7 +171,28 @@ impl ImageDescriptor {
                 | ImageFormat::Rgba16Float | ImageFormat::R32Float | ImageFormat::Rg32Float | ImageFormat::Rgba32Float) {
             return Err(crate::GpuError::InvalidDescriptor("native shaped-image baseline supports sampled and transfer uncompressed color resources only"));
         }
+        if self.subresource_count()? > 32768 { return Err(GpuError::InvalidDescriptor("native image state tracking limit exceeded")); }
         Ok(())
+    }
+
+    pub fn subresource_count(self) -> Result<usize, GpuError> {
+        usize::try_from(self.mips.checked_mul(self.layers).ok_or(GpuError::SizeOverflow)?).map_err(|_| GpuError::SizeOverflow)
+    }
+    pub fn subresource_index(self, mip: u32, layer: u32) -> Result<usize, GpuError> {
+        if mip >= self.mips || layer >= self.layers { return Err(invalid("image subresource outside mip/layer range")); }
+        usize::try_from(layer.checked_mul(self.mips).and_then(|n| n.checked_add(mip)).ok_or(GpuError::SizeOverflow)?).map_err(|_| GpuError::SizeOverflow)
+    }
+    /// Tightly packed byte count of a complete mip in one array layer or the full 3D volume.
+    pub fn subresource_bytes(self, mip: u32, layer: u32) -> Result<usize, GpuError> {
+        self.subresource_index(mip, layer)?;
+        self.validate_native_baseline()?;
+        let extent = self.extent.mip(mip)?;
+        let size = u64::from(extent.width).checked_mul(u64::from(extent.height))
+            .and_then(|n| n.checked_mul(u64::from(extent.depth)))
+            .and_then(|n| n.checked_mul(u64::from(self.format.block().bytes))).ok_or(GpuError::SizeOverflow)?;
+        let size = usize::try_from(size).map_err(|_| GpuError::SizeOverflow)?;
+        if size > isize::MAX as usize { return Err(GpuError::SizeOverflow); }
+        Ok(size)
     }
 
     /// Logical packed block bytes (not native allocation size or alignment).

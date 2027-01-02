@@ -54,6 +54,7 @@ pub struct NativeTextureView {
 pub struct NativeImage {
     backend: Backend,
     descriptor: crate::image::ImageDescriptor,
+    initialized: Rc<Vec<std::cell::Cell<bool>>>,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     metal: Rc<crate::metal::PersistentResource>,
     #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
@@ -418,12 +419,13 @@ impl NativeDevice {
     /// descriptor vocabulary includes formats/usages not yet supported here.
     pub fn create_image(&self, descriptor: crate::image::ImageDescriptor) -> Result<NativeImage, GpuError> {
         descriptor.validate_native_baseline()?;
+        let initialized = Rc::new((0..descriptor.subresource_count()?).map(|_| std::cell::Cell::new(false)).collect());
         #[cfg(any(target_os = "macos", target_os = "ios"))]
-        { Ok(NativeImage { backend: self.backend, descriptor, metal: self.metal.create_shaped_image(descriptor)? }) }
+        { Ok(NativeImage { backend: self.backend, descriptor, initialized, metal: self.metal.create_shaped_image(descriptor)? }) }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-        { Ok(NativeImage { backend: self.backend, descriptor, vulkan: self.vulkan.create_shaped_image(descriptor)? }) }
+        { Ok(NativeImage { backend: self.backend, descriptor, initialized, vulkan: self.vulkan.create_shaped_image(descriptor)? }) }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
-        { Err(GpuError::NotImplemented(self.backend)) }
+        { let _ = initialized; Err(GpuError::NotImplemented(self.backend)) }
     }
 
     pub fn create_image_view(&self, image: &NativeImage, descriptor: crate::image::ImageViewDescriptor) -> Result<NativeImageView, GpuError> {
@@ -435,6 +437,42 @@ impl NativeDevice {
         { Ok(NativeImageView { _vulkan: self.vulkan.create_shaped_view(&image.vulkan, descriptor)?, image: image.clone(), descriptor }) }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { Err(GpuError::NotImplemented(self.backend)) }
+    }
+
+    /// Upload a complete, tightly packed single layer/mip (or 3D volume).
+    pub fn upload_image(&self, image: &NativeImage, mip: u32, layer: u32, bytes: &[u8]) -> Result<(), GpuError> {
+        self.require_backend(image.backend)?;
+        let index = image.descriptor.subresource_index(mip, layer)?;
+        if !image.descriptor.usage().contains(crate::image::ImageUsage::COPY_DESTINATION)
+            || bytes.len() != image.descriptor.subresource_bytes(mip, layer)? {
+            return Err(GpuError::InvalidDescriptor("image upload requires exact subresource size and destination usage"));
+        }
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        let result = self.metal.upload_shaped_image(&image.metal, image.descriptor, mip, layer, bytes);
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        let result = self.vulkan.upload_shaped_image(&image.vulkan, mip, layer, bytes);
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
+        let result = Err(GpuError::NotImplemented(self.backend));
+        image.initialized[index].set(result.is_ok());
+        result
+    }
+
+    /// Read a complete initialized mip/layer (or 3D volume) without row padding.
+    pub fn read_image(&self, image: &NativeImage, mip: u32, layer: u32, output: &mut [u8]) -> Result<(), GpuError> {
+        self.require_backend(image.backend)?;
+        let index = image.descriptor.subresource_index(mip, layer)?;
+        if !image.initialized[index].get() || !image.descriptor.usage().contains(crate::image::ImageUsage::COPY_SOURCE)
+            || output.len() != image.descriptor.subresource_bytes(mip, layer)? {
+            return Err(GpuError::InvalidDescriptor("image read requires initialized subresource, exact size and source usage"));
+        }
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        let result = self.metal.read_shaped_image(&image.metal, image.descriptor, mip, layer, output);
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        let result = self.vulkan.read_shaped_image(&image.vulkan, mip, layer, output);
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
+        let result = Err(GpuError::NotImplemented(self.backend));
+        if result.is_err() { image.initialized[index].set(false); }
+        result
     }
 
     pub fn create_texture_view(&self, texture: &NativeTexture, descriptor: TextureViewDescriptor) -> Result<NativeTextureView, GpuError> {

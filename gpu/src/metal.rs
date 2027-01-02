@@ -164,6 +164,7 @@ mod native {
     #[repr(C)]
     #[derive(Clone, Copy)]
     struct Size { width: usize, height: usize, depth: usize }
+    struct ShapedTransfer { size: Size, row: usize, padded: usize, slice: usize, total: usize }
 
     fn class(name: &std::ffi::CStr, label: &'static str) -> Result<Object, GpuError> {
         // SAFETY: fixed class name, Foundation/Metal frameworks linked.
@@ -457,6 +458,71 @@ mod native {
             send!(desc.ptr(), c"setUsage:", (), usize => usage);
             Owned::new(send!(self.0.device.ptr(), c"newTextureWithDescriptor:", Object, Object => desc.ptr()),
                 "newTextureWithDescriptor shaped image").map(|object| self.own(object))
+        }
+
+        fn shaped_transfer(descriptor: crate::image::ImageDescriptor, mip: u32) -> Result<ShapedTransfer, GpuError> {
+            if matches!(descriptor.shape(), crate::image::ImageShape::D1 { .. }) {
+                return Err(GpuError::NotImplemented(Backend::Metal));
+            }
+            let extent = descriptor.extent().mip(mip)?;
+            let size = Size { width: extent.width() as usize, height: extent.height() as usize, depth: extent.depth() as usize };
+            let row = size.width.checked_mul(descriptor.format().block().bytes as usize).ok_or(GpuError::SizeOverflow)?;
+            let padded = row.checked_add(255).ok_or(GpuError::SizeOverflow)? & !255;
+            let slice = padded.checked_mul(size.height).ok_or(GpuError::SizeOverflow)?;
+            let total = slice.checked_mul(size.depth).ok_or(GpuError::SizeOverflow)?;
+            if total > isize::MAX as usize { return Err(GpuError::SizeOverflow); }
+            Ok(ShapedTransfer { size, row, padded, slice, total })
+        }
+
+        pub(crate) fn upload_shaped_image(&self, image: &Rc<PersistentResource>, descriptor: crate::image::ImageDescriptor,
+            mip: u32, layer: u32, bytes: &[u8]) -> Result<(), GpuError> {
+            self.same(image)?;
+            let layout = Self::shaped_transfer(descriptor, mip)?;
+            let _pool = Pool::new()?;
+            let staging = self.staging(layout.total)?;
+            let contents = object(send!(staging.ptr(), c"contents", Object), "MTLBuffer contents")?.cast::<u8>();
+            for z in 0..layout.size.depth {
+                for y in 0..layout.size.height {
+                    // SAFETY: exact tight caller size and checked padded staging rows.
+                    unsafe { ptr::copy_nonoverlapping(bytes.as_ptr().add((z * layout.size.height + y) * layout.row),
+                        contents.as_ptr().add(z * layout.slice + y * layout.padded), layout.row) };
+                }
+            }
+            let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
+            let blit = object(send!(command.as_ptr(), c"blitCommandEncoder", Object), "blitCommandEncoder")?;
+            let origin = Origin { x: 0, y: 0, z: 0 };
+            // Metal array/cube layers use slice index; a 3D volume is slice zero
+            // and has its depth in sourceSize / bytesPerImage.
+            send!(blit.as_ptr(), c"copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:", (),
+                Object => staging.ptr(), usize => 0, usize => layout.padded, usize => layout.slice, Size => layout.size,
+                Object => image.ptr(), usize => layer as usize, usize => mip as usize, Origin => origin);
+            send!(blit.as_ptr(), c"endEncoding", ());
+            self.complete(command, &[image, &staging])
+        }
+
+        pub(crate) fn read_shaped_image(&self, image: &Rc<PersistentResource>, descriptor: crate::image::ImageDescriptor,
+            mip: u32, layer: u32, output: &mut [u8]) -> Result<(), GpuError> {
+            self.same(image)?;
+            let layout = Self::shaped_transfer(descriptor, mip)?;
+            let _pool = Pool::new()?;
+            let staging = self.staging(layout.total)?;
+            let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
+            let blit = object(send!(command.as_ptr(), c"blitCommandEncoder", Object), "blitCommandEncoder")?;
+            let origin = Origin { x: 0, y: 0, z: 0 };
+            send!(blit.as_ptr(), c"copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:", (),
+                Object => image.ptr(), usize => layer as usize, usize => mip as usize, Origin => origin, Size => layout.size,
+                Object => staging.ptr(), usize => 0, usize => layout.padded, usize => layout.slice);
+            send!(blit.as_ptr(), c"endEncoding", ());
+            self.complete(command, &[image, &staging])?;
+            let contents = object(send!(staging.ptr(), c"contents", Object), "MTLBuffer contents")?.cast::<u8>();
+            for z in 0..layout.size.depth {
+                for y in 0..layout.size.height {
+                    // SAFETY: native completion, exact tight caller range; padding remains private.
+                    unsafe { ptr::copy_nonoverlapping(contents.as_ptr().add(z * layout.slice + y * layout.padded),
+                        output.as_mut_ptr().add((z * layout.size.height + y) * layout.row), layout.row) };
+                }
+            }
+            Ok(())
         }
 
         pub(crate) fn create_shaped_view(&self, image: &Rc<PersistentResource>, source: crate::image::ImageDescriptor,
