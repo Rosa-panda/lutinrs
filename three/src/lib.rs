@@ -65,6 +65,7 @@ mod scene;
 mod sdf;
 mod shape;
 mod studio;
+mod tone_mapping;
 mod svg;
 mod svg_path_data;
 mod spatial;
@@ -150,7 +151,7 @@ pub use spatial::{TriangleBvh,SpatialHit,SpatialClosestPoint,Octree,OctreeOption
 pub use svg::{SVGLoader,SvgError,SvgDocument,SvgPath,SvgFillRule,SvgFilledShape};
 pub use studio::{
     inspect_studio, render_camera, render_four_views, render_four_views_with_settings, render_studio,
-    render_studio_with_settings, StudioError, StudioImage, StudioReport, StudioSettings,
+    render_studio_with_settings, render_studio_with_display, render_camera_with_display, render_four_views_with_display, StudioDisplaySettings, StudioError, StudioImage, StudioReport, StudioSettings,
     StudioView,
 };
 
@@ -189,3 +190,5 @@ pub use simplify::{SimplifyModifier,SimplificationResult};
 pub use tiff::{TIFFLoader,TiffImage,TiffMetadata,TiffByteOrder,TiffContainer,TiffCompression,TiffPhotometric,TiffSampleFormat,TiffStorage,TiffError};
 
 pub use stl_color::{StlNormalPolicy,StlColorMode,StlFormat,StlReadOptions,StlTypedData,StlMagicsOptions};
+
+pub use tone_mapping::{ToneMapping,ToneMappingSettings};

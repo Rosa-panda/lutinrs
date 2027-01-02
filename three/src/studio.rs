@@ -56,6 +56,16 @@ impl Default for StudioSettings {
     }
 }
 
+/// Independent display mapping for CPU previews. This is not a GPU
+/// renderer mode; alpha fragments still blend in display-linear preview space.
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub struct StudioDisplaySettings{
+    pub tone_mapping:crate::ToneMappingSettings,
+    pub tone_map_background:bool,
+}
+impl Default for StudioDisplaySettings{
+    fn default()->Self{Self{tone_mapping:crate::ToneMappingSettings{mode:crate::ToneMapping::LegacyStudio,exposure:1.0},tone_map_background:false}}
+}
 /// A row-major sRGB RGB image (top-left origin).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StudioImage {
@@ -354,7 +364,7 @@ fn collect_mesh_channels(
     Ok(())
 }
 #[derive(Clone,Copy)]
-struct LinearPrimitive { a:Vector3,b:Vector3,color:Color,width:f32,alpha:f32,transparent:bool,fog:bool,screen_point:bool,attenuation:bool,dash:Option<(f32,f32,f32,f32,f32)> }
+struct LinearPrimitive { a:Vector3,b:Vector3,color:Color,width:f32,alpha:f32,transparent:bool,fog:bool,tone_mapped:bool,screen_point:bool,attenuation:bool,dash:Option<(f32,f32,f32,f32,f32)> }
 #[derive(Default)]
 struct StudioExtras{linear:Vec<LinearPrimitive>,sprites:Vec<(crate::Sprite,Affine)>}
 fn validate_linear(mat:&MeshStandardMaterial)->Result<(),StudioError>{
@@ -373,7 +383,7 @@ fn collect_line(line:&crate::LineObject,world:Affine,extra:&mut StudioExtras)->R
     if extra.linear.len().checked_add(line.geometry.segment_count()).is_none_or(|n|n>1_000_000){return Err(StudioError::TooLarge);}
     for (i,&[a,b]) in line.geometry.indices.as_chunks::<2>().0.iter().enumerate(){
         let a=world.point(line.geometry.positions[a as usize]);let b=world.point(line.geometry.positions[b as usize]);
-        extra.linear.push(LinearPrimitive{a,b,color:mat.color,width,alpha:mat.opacity,transparent:mat.transparent,fog:mat.options.fog,screen_point:false,attenuation:false,dash:dash.map(|(scale,on,off)|(scale,on,off,line.line_distances[i][0],line.line_distances[i][1]))});
+        extra.linear.push(LinearPrimitive{a,b,color:mat.color,width,alpha:mat.opacity,transparent:mat.transparent,fog:mat.options.fog,tone_mapped:mat.options.tone_mapped,screen_point:false,attenuation:false,dash:dash.map(|(scale,on,off)|(scale,on,off,line.line_distances[i][0],line.line_distances[i][1]))});
     }Ok(())
 }
 fn collect_points(points:&crate::Points,world:Affine,extra:&mut StudioExtras)->Result<(),StudioError>{
@@ -383,7 +393,7 @@ fn collect_points(points:&crate::Points,world:Affine,extra:&mut StudioExtras)->R
     if !size.is_finite()||size<=0.0||size>128.0{return Err(StudioError::InvalidScene);}
     if extra.linear.len().checked_add(points.geometry.positions.len()).is_none_or(|n|n>1_000_000){return Err(StudioError::TooLarge);}
     for (i,&p) in points.geometry.positions.iter().enumerate(){let p=world.point(p);let color=material_color(mat,if mat.vertex_colors{points.geometry.colors.get(i).copied().unwrap_or(Color::WHITE)}else{Color::WHITE});
-        extra.linear.push(LinearPrimitive{a:p,b:p,color,width:size,alpha:mat.opacity,transparent:mat.transparent,fog:mat.options.fog,screen_point:true,attenuation,dash:None});
+        extra.linear.push(LinearPrimitive{a:p,b:p,color,width:size,alpha:mat.opacity,transparent:mat.transparent,fog:mat.options.fog,tone_mapped:mat.options.tone_mapped,screen_point:true,attenuation,dash:None});
     }Ok(())
 }
 fn clip_vertex(a:Vertex,b:Vertex,t:f32)->Vertex{
@@ -1318,7 +1328,7 @@ fn matcap_color(tri:&Triangle,normal:Vector3,view:Vector3,camera_up:Vector3,came
     if let Some(map)=&tri.matcap_map{let v=map.sample(uv,map.mag_filter).map_err(|_|StudioError::UnsupportedMaterial)?;Ok([v[0],v[1],v[2]])}
     else{Ok([0.2+0.6*uv.y.clamp(0.0,1.0);3])}
 }
-fn shade_channel(
+fn shade_radiance_channel(
     base: f32,
     emissive: f32,
     metal: f32,
@@ -1326,8 +1336,7 @@ fn shade_channel(
     specular_intensity:f32,
     channel: usize,
     lighting: SurfaceLighting,
-    tone_mapped: bool,
-) -> f32 {
+ ) -> f32 {
     let base = base.clamp(0.0, 1.0);
     let f0 = dielectric_f0 + (base - dielectric_f0) * metal;let f90=metal+(1.0-metal)*specular_intensity;
     let env = lighting.environment;
@@ -1353,7 +1362,41 @@ fn shade_channel(
     let radiance = (radiance * sheen_energy + sheen_indirect + lighting.sheen_direct[channel]) * lighting.coat_transmit
         + lighting.coat_specular[channel]
         + emissive.max(0.0);
-    if tone_mapped {1.0 - 0.8 / (0.8 + radiance)} else {radiance.clamp(0.0,1.0)}
+    radiance
+}
+fn preview_tone(raw:[f32;3],model:StudioModel,material_tone:bool,display:StudioDisplaySettings)->Result<[f32;3],StudioError>{
+    use crate::ToneMapping;
+    let debug=matches!(model,StudioModel::Normal|StudioModel::Depth|StudioModel::Distance{..});
+    if debug{return Ok(raw);}
+    if display.tone_mapping.mode==ToneMapping::LegacyStudio{
+        // Preserve historic studio formulas and operation order. Material
+        // Basic/Shadow and debug rendering used no exposure/tone curve.
+        if !material_tone||matches!(model,StudioModel::Basic|StudioModel::Shadow){return Ok(raw.map(|v|v.clamp(0.0,1.0)));}
+        let exposure=display.tone_mapping.exposure;
+        return Ok(raw.map(|v|{
+            let v=if matches!(model,StudioModel::Pbr){v}else{v.max(0.0)};
+            1.0-0.8/(0.8+v*exposure)
+        }));
+    }
+    // The selected display curve runs once on the complete scene-linear RGB
+    // vector. Debug and shadow receiver masks bypass it.
+    if !material_tone||matches!(model,StudioModel::Shadow){return Ok(raw.map(|v|v.clamp(0.0,1.0)));}
+    let [r,g,b]=raw;
+    let color=Color::linear(r.max(0.0),g.max(0.0),b.max(0.0));
+    if raw.iter().any(|v|!v.is_finite()){return Err(StudioError::InvalidScene);}
+    let c=display.tone_mapping.apply(color).map_err(|_|StudioError::InvalidScene)?;
+    Ok(c.to_array().map(|v|v.clamp(0.0,1.0)))
+}
+fn background_tone(raw:[f32;3],display:StudioDisplaySettings)->Result<[f32;3],StudioError>{
+    if !display.tone_map_background{return Ok(raw);}
+    if raw.iter().any(|v|!v.is_finite()){return Err(StudioError::InvalidScene);}
+    let [r,g,b]=raw.map(|v|v.max(0.0));
+    Ok(display.tone_mapping.apply(Color::linear(r,g,b)).map_err(|_|StudioError::InvalidScene)?.to_array())
+}
+fn linear_primitive_tone(raw:[f32;3],tone:bool,display:StudioDisplaySettings)->Result<[f32;3],StudioError>{
+    // Existing preview lines/points did not clamp before fog or alpha blend.
+    if display.tone_mapping.mode==crate::ToneMapping::LegacyStudio{return Ok(raw);}
+    preview_tone(raw,StudioModel::Basic,tone,display)
 }
 fn edge(a: Vector3, b: Vector3, x: f32, y: f32) -> f32 {
     (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x)
@@ -1407,15 +1450,22 @@ pub fn render_studio_with_settings(
     height: u32,
     settings: StudioSettings,
 ) -> Result<StudioImage, StudioError> {
+    render_studio_with_display(scene,view,width,height,settings,StudioDisplaySettings::default())
+}
+/// Fitted orthographic CPU preview with an explicit display transform.
+pub fn render_studio_with_display(
+    scene:&Scene,view:StudioView,width:u32,height:u32,settings:StudioSettings,display:StudioDisplaySettings,
+)->Result<StudioImage,StudioError>{
     let pixels = checked_pixels(width, height)?;
     let (triangles,extras) = collect_scene(scene,crate::Layers::default(),None)?;
     let lights = collect_lights(scene,crate::Layers::default(),None)?;
-    rasterize_with_settings(&triangles, &extras, &lights, view, width, height, pixels, settings, SceneStyle::from_scene(scene)?)
+    rasterize_with_settings(&triangles,&extras,&lights,view,width,height,pixels,settings,SceneStyle::from_scene(scene,display)?)
 }
 #[derive(Clone, Copy)]
-struct SceneStyle<'a> { background:[u8;3], fog:Option<crate::FogMode>, environment_intensity:f32, ambient_occlusion:Option<crate::AmbientOcclusion>, environment:Option<(&'a crate::Texture,crate::Quaternion)>, background_texture:Option<(&'a crate::Texture,crate::Quaternion)>, background_intensity:f32, background_blurriness:f32 }
+struct SceneStyle<'a> { background:[u8;3], fog:Option<crate::FogMode>, environment_intensity:f32, ambient_occlusion:Option<crate::AmbientOcclusion>, environment:Option<(&'a crate::Texture,crate::Quaternion)>, background_texture:Option<(&'a crate::Texture,crate::Quaternion)>, background_intensity:f32, background_blurriness:f32, display:StudioDisplaySettings }
 impl<'a> SceneStyle<'a> {
-    fn from_scene(scene:&'a Scene)->Result<Self,StudioError>{
+    fn from_scene(scene:&'a Scene,display:StudioDisplaySettings)->Result<Self,StudioError>{
+        display.tone_mapping.validate().map_err(|_|StudioError::InvalidScene)?;
         let environment=if let Some(texture)=scene.environment.as_deref(){
             if !scene.environment_rotation.is_finite(){return Err(StudioError::InvalidScene);}
             texture.sample_direction(Vector3::Y,crate::TextureFilter::Linear).map_err(|_|StudioError::UnsupportedFeature("environment texture mapping/format"))?;
@@ -1427,10 +1477,10 @@ impl<'a> SceneStyle<'a> {
         if let Some(fog)=scene.fog{fog.factor(0.0).map_err(|_|StudioError::InvalidScene)?;}
         let background=if let Some(c)=scene.background{
             if !c.is_finite(){return Err(StudioError::InvalidScene);}
-            c.to_array().map(|v|encode((v*scene.background_intensity).clamp(0.0,1.0)))
+            background_tone(c.to_array().map(|v|v*scene.background_intensity),display)?.map(encode)
         }else{[235;3]};
         if let Some(ao)=scene.ambient_occlusion{ao.validate().map_err(|_|StudioError::InvalidScene)?;}
-        Ok(Self{background,fog:scene.fog,environment_intensity:scene.environment_intensity,ambient_occlusion:scene.ambient_occlusion,environment,background_texture,background_intensity:scene.background_intensity,background_blurriness:scene.background_blurriness})
+        Ok(Self{background,fog:scene.fog,environment_intensity:scene.environment_intensity,ambient_occlusion:scene.ambient_occlusion,environment,background_texture,background_intensity:scene.background_intensity,background_blurriness:scene.background_blurriness,display})
     }
 }
 fn background_pixels(style:SceneStyle<'_>,width:u32,height:u32,pixels:usize,mut direction:impl FnMut(f32,f32)->Result<Vector3,StudioError>)->Result<Vec<u8>,StudioError>{
@@ -1446,7 +1496,7 @@ fn background_pixels(style:SceneStyle<'_>,width:u32,height:u32,pixels:usize,mut 
                 let c=texture.sample_direction(rotation.rotate(d),crate::TextureFilter::Linear).map_err(|_|StudioError::UnsupportedFeature("background direction texture"))?;[c[0],c[1],c[2]]
             }else{environment_lobe(texture,rotation,d,style.background_blurriness*style.background_blurriness*2.0)?}
         };
-        rgb.extend(c.map(|v|encode(v*style.background_intensity)));
+        rgb.extend(background_tone(c.map(|v|v*style.background_intensity),style.display)?.map(encode));
     }}Ok(rgb)
 }
 fn checked_pixels(width: u32, height: u32) -> Result<usize, StudioError> {
@@ -1616,7 +1666,7 @@ fn rasterize(
                 if let Some((scale,on,off,start,end))=primitive.dash{if ((start+(end-start)*t)*scale).rem_euclid(on+off)>on{continue;}}
                 let z=a.z+(b.z-a.z)*t;let i=y as usize*width as usize+x as usize;
                 if z<zbuffer[i]{continue;}
-                let mut color=primitive.color.to_array();
+                let mut color=linear_primitive_tone(primitive.color.to_array(),primitive.tone_mapped,style.display)?;
                 if primitive.fog{if let Some(fog)=style.fog{let amount=fog.factor((hi.z-z).max(0.0)).map_err(|_|StudioError::InvalidScene)?;let fc=fog.color().to_array();color=std::array::from_fn(|i|color[i]*(1.0-amount)+fc[i]*amount);}}
                 if transparent{
                     if fragments.len()>=MAX_FRAGMENTS{return Err(StudioError::TooLarge);}
@@ -1711,23 +1761,24 @@ fn rasterize(
                     ];
                     let tangent=v0.tangent.zip(v1.tangent).zip(v2.tangent).map(|((x,y),z)|x*a+y*b+z*c);let maps=shading_maps(tri,uv,normal,tangent,if area>0.0{-1.0}else{1.0})?;let normal=maps.normal;
                     let light_values=||{let mut l=surface_lighting(normal,camera,point,light,fill,tri,maps,lights,shadow,style.ambient_occlusion,style.environment)?;let scale=if tri.env_map.is_some(){1.0}else{style.environment_intensity};for v in l.environment.diffuse.iter_mut().chain(l.environment.reflected.iter_mut()){*v*=scale*maps.ao;}for(i,v)in maps.light_map.into_iter().enumerate(){l.environment.diffuse[i]+=v*maps.ao;}Ok::<_,StudioError>(l)};
-                    let tone=|v:f32|if tri.tone_mapped{1.0-0.8/(0.8+v.max(0.0))}else{v.clamp(0.0,1.0)};
+                    // Keep scene-linear radiance until the full RGB display stage.
                     let color=match tri.model{
-                        StudioModel::Basic|StudioModel::Shadow=>base.map(|v|v.clamp(0.0,1.0)),
-                        StudioModel::Matcap=>{let m=matcap_color(tri,normal,camera,up,right)?;std::array::from_fn(|i|tone(base[i]*m[i]))},
+                        StudioModel::Basic|StudioModel::Shadow=>base,
+                        StudioModel::Matcap=>{let m=matcap_color(tri,normal,camera,up,right)?;std::array::from_fn(|i|base[i]*m[i])},
                         StudioModel::Normal=>[normal.dot(right)*0.5+0.5,normal.dot(up)*0.5+0.5,normal.dot(camera)*0.5+0.5],
                         StudioModel::Depth=>[(z-lo.z)/(hi.z-lo.z).max(1e-6);3],
                         StudioModel::Distance{reference,near,far}=>[((point.distance_to(reference)-near)/(far-near)).clamp(0.0,1.0);3],
-                        StudioModel::Pbr=>{let l=light_values()?;let emissive=maps.emissive.to_array();std::array::from_fn(|i|shade_channel(base[i],emissive[i],maps.metalness,maps.dielectric_f0[i],maps.specular_intensity,i,l,tri.tone_mapped))},
+                        StudioModel::Pbr=>{let l=light_values()?;let emissive=maps.emissive.to_array();std::array::from_fn(|i|shade_radiance_channel(base[i],emissive[i],maps.metalness,maps.dielectric_f0[i],maps.specular_intensity,i,l))},
                         StudioModel::Lambert|StudioModel::Phong{..}|StudioModel::Toon{..}=>{
                             let l=light_values()?;let emissive=maps.emissive.to_array();
                             std::array::from_fn(|i|{
                                 let diffuse=if matches!(tri.model,StudioModel::Toon{..}){l.toon[i]}else{l.lambert[i]};
                                 let spec=if let StudioModel::Phong{specular,..}=tri.model{specular.to_array()[i]*l.phong[i]}else{0.0};
-                                tone(base[i]*(l.environment.diffuse[i]+diffuse)+spec+emissive[i])
+                                base[i]*(l.environment.diffuse[i]+diffuse)+spec+emissive[i]
                             })
                         }
                     };
+                    let color=preview_tone(color,tri.model,tri.tone_mapped,style.display)?;
                     let color=if tri.fog {if let Some(fog)=style.fog {
                         // Auto-fit camera uses the front of the fitted scene as depth zero.
                         let amount=fog.factor((hi.z-z).max(0.0)).map_err(|_|StudioError::InvalidScene)?;
@@ -1787,6 +1838,9 @@ pub fn render_four_views_with_settings(
     height: u32,
     settings: StudioSettings,
 ) -> Result<StudioImage, StudioError> {
+    render_four_views_with_display(scene,width,height,settings,StudioDisplaySettings::default())
+}
+pub fn render_four_views_with_display(scene:&Scene,width:u32,height:u32,settings:StudioSettings,display:StudioDisplaySettings)->Result<StudioImage,StudioError>{
     let w = width.checked_mul(2).ok_or(StudioError::InvalidSize)?;
     let h = height.checked_mul(2).ok_or(StudioError::InvalidSize)?;
     let pixels = (w as usize)
@@ -1801,7 +1855,7 @@ pub fn render_four_views_with_settings(
     let shared = &triangles;
     let shared_lights = &lights;
     let shared_extras=&extras;
-    let style=SceneStyle::from_scene(scene)?;
+    let style=SceneStyle::from_scene(scene,display)?;
     let view_pixels = checked_pixels(width, height)?;
     let images = std::thread::scope(|scope| {
         let jobs = [
@@ -1956,7 +2010,11 @@ mod environment_tests {
 /// Lines/points use homogeneous segment clipping and depth, sprites are
 /// generated as camera-facing quads. Static CPU preview, not GPU raster parity.
 pub fn render_camera(scene:&Scene,camera:&crate::CameraNode,width:u32,height:u32)->Result<StudioImage,StudioError>{
-    let pixels=checked_pixels(width,height)?;let style=SceneStyle::from_scene(scene)?;
+    render_camera_with_display(scene,camera,width,height,StudioDisplaySettings::default())
+}
+/// Explicit projection camera with optional scene-linear display transform.
+pub fn render_camera_with_display(scene:&Scene,camera:&crate::CameraNode,width:u32,height:u32,display:StudioDisplaySettings)->Result<StudioImage,StudioError>{
+    let pixels=checked_pixels(width,height)?;let style=SceneStyle::from_scene(scene,display)?;
     let view=camera.camera().view_matrix().map_err(|_|StudioError::InvalidScene)?;
     let projection=camera.camera().projection_matrix;
     let world=camera.camera().world_matrix();
@@ -2031,7 +2089,7 @@ pub fn render_camera(scene:&Scene,camera:&crate::CameraNode,width:u32,height:u32
                 let world_t=lo+(hi-lo)*linear;let z=pa.z+(pb.z-pa.z)*t;let pixel=y as usize*width as usize+x as usize;
                 if z<depths[pixel]{continue;}
                 if let Some((scale,on,off,start,end))=primitive.dash{if ((start+(end-start)*world_t)*scale).rem_euclid(on+off)>on{continue;}}
-                let mut color=primitive.color.to_array();
+                let mut color=linear_primitive_tone(primitive.color.to_array(),primitive.tone_mapped,style.display)?;
                 if primitive.fog{if let Some(fog)=style.fog{let point=primitive.a+(primitive.b-primitive.a)*world_t;let d=(-view.transform_point(point).map_err(|_|StudioError::InvalidScene)?.z).max(0.0);let amount=fog.factor(d).map_err(|_|StudioError::InvalidScene)?;let fc=fog.color().to_array();color=std::array::from_fn(|i|color[i]*(1.0-amount)+fc[i]*amount);}}
                 if transparent{if fragments.len()>=MAX_FRAGMENTS{return Err(StudioError::TooLarge);}if primitive.alpha>0.0{fragments.push(Fragment{pixel,z,color,alpha:primitive.alpha});}}
                 else{depths[pixel]=z;image.rgb[pixel*3..pixel*3+3].copy_from_slice(&color.map(encode));}
@@ -2094,18 +2152,19 @@ pub fn render_camera(scene:&Scene,camera:&crate::CameraNode,width:u32,height:u32
                     let base=[(a0.color.r*a+b0.color.r*b+c0.color.r*c)*tex[0],(a0.color.g*a+b0.color.g*b+c0.color.g*c)*tex[1],(a0.color.b*a+b0.color.b*b+c0.color.b*c)*tex[2]];
                     let tangent=a0.tangent.zip(b0.tangent).zip(c0.tangent).map(|((x,y),z)|x*a+y*b+z*c);let maps=shading_maps(tri,uv,normal,tangent,if area>0.0{-1.0}else{1.0})?;let normal=maps.normal;
                     let lit=||{let mut l=surface_lighting(normal,viewer,point,key,fill,tri,maps,&lights,shadow,style.ambient_occlusion,style.environment)?;let scale=if tri.env_map.is_some(){1.0}else{style.environment_intensity};for v in l.environment.diffuse.iter_mut().chain(l.environment.reflected.iter_mut()){*v*=scale*maps.ao;}for(i,v)in maps.light_map.into_iter().enumerate(){l.environment.diffuse[i]+=v*maps.ao;}Ok::<_,StudioError>(l)};
-                    let tone=|v:f32|if tri.tone_mapped{1.0-0.8/(0.8+v.max(0.0))}else{v.clamp(0.0,1.0)};
+                    // Keep scene-linear radiance until the full RGB display stage.
                     let mut color=match tri.model{
-                        StudioModel::Basic|StudioModel::Shadow=>base.map(|v|v.clamp(0.0,1.0)),
-                        StudioModel::Matcap=>{let m=matcap_color(tri,normal,viewer,up,right)?;std::array::from_fn(|i|tone(base[i]*m[i]))},
+                        StudioModel::Basic|StudioModel::Shadow=>base,
+                        StudioModel::Matcap=>{let m=matcap_color(tri,normal,viewer,up,right)?;std::array::from_fn(|i|base[i]*m[i])},
                         StudioModel::Normal=>[normal.dot(right)*0.5+0.5,normal.dot(up)*0.5+0.5,normal.dot(back)*0.5+0.5],
                         StudioModel::Depth=>[if reverse{z.clamp(0.0,1.0)}else if near_gl{(z*0.5+0.5).clamp(0.0,1.0)}else{(1.0+z).clamp(0.0,1.0)};3],
                         StudioModel::Distance{reference,near,far}=>[((point.distance_to(reference)-near)/(far-near)).clamp(0.0,1.0);3],
-                        StudioModel::Pbr=>{let l=lit()?;let e=maps.emissive.to_array();std::array::from_fn(|i|shade_channel(base[i],e[i],maps.metalness,maps.dielectric_f0[i],maps.specular_intensity,i,l,tri.tone_mapped))},
+                        StudioModel::Pbr=>{let l=lit()?;let e=maps.emissive.to_array();std::array::from_fn(|i|shade_radiance_channel(base[i],e[i],maps.metalness,maps.dielectric_f0[i],maps.specular_intensity,i,l))},
                         StudioModel::Lambert|StudioModel::Phong{..}|StudioModel::Toon{..}=>{
-                            let l=lit()?;let e=maps.emissive.to_array();std::array::from_fn(|i|{let diffuse=if matches!(tri.model,StudioModel::Toon{..}){l.toon[i]}else{l.lambert[i]};let spec=if let StudioModel::Phong{specular,..}=tri.model{specular.to_array()[i]*l.phong[i]}else{0.0};tone(base[i]*(l.environment.diffuse[i]+diffuse)+spec+e[i])})
+                            let l=lit()?;let e=maps.emissive.to_array();std::array::from_fn(|i|{let diffuse=if matches!(tri.model,StudioModel::Toon{..}){l.toon[i]}else{l.lambert[i]};let spec=if let StudioModel::Phong{specular,..}=tri.model{specular.to_array()[i]*l.phong[i]}else{0.0};base[i]*(l.environment.diffuse[i]+diffuse)+spec+e[i]})
                         }
                     };
+                    color=preview_tone(color,tri.model,tri.tone_mapped,style.display)?;
                     if tri.fog{if let Some(fog)=style.fog{let depth=(-view.transform_point(point).map_err(|_|StudioError::InvalidScene)?.z).max(0.0);let amount=fog.factor(depth).map_err(|_|StudioError::InvalidScene)?;let fc=fog.color().to_array();color=std::array::from_fn(|i|color[i]*(1.0-amount)+fc[i]*amount);}}
                     if transparent{if fragments.len()>=MAX_FRAGMENTS{return Err(StudioError::TooLarge);}fragments.push(Fragment{pixel,z,color,alpha});}
                     else{depths[pixel]=z;image.rgb[pixel*3..pixel*3+3].copy_from_slice(&color.map(encode));}
