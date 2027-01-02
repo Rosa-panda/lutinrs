@@ -433,8 +433,16 @@ fn collect(
             {
                 return Err(StudioError::TooLarge);
             }
-            for i in &m.instances {
-                if i.visible { collect_mesh(&m.geometry, override_material.unwrap_or(&m.material), world.child(i)?, triangles,m.cast_shadow||i.cast_shadow,m.receive_shadow||i.receive_shadow)?; }
+            for (index, i) in m.instances.iter().enumerate() {
+                if !i.visible { continue; }
+                let factor=m.get_color_at(index).map_err(|_|StudioError::InvalidScene)?;
+                let base=override_material.unwrap_or(&m.material);
+                let tinted;
+                let material=if factor==Color::WHITE {base} else {
+                    tinted={let mut mat=base.clone();mat.color=Color::linear(mat.color.r*factor.r,mat.color.g*factor.g,mat.color.b*factor.b);mat};
+                    &tinted
+                };
+                collect_mesh(&m.geometry,material,world.child(i)?,triangles,m.cast_shadow||i.cast_shadow,m.receive_shadow||i.receive_shadow)?;
             }
         }
         Node::Additional(extra) => match extra.as_ref() {

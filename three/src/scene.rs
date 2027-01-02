@@ -195,6 +195,8 @@ pub struct InstancedMesh {
     pub geometry: BufferGeometry,
     pub material: MeshStandardMaterial,
     pub instances: Vec<Object3D>,
+    /// Sparse linear RGB instance factors; absent entries are white.
+    pub instance_colors: std::collections::BTreeMap<usize, Color>,
 }
 impl InstancedMesh {
     pub fn new(
@@ -219,7 +221,57 @@ impl InstancedMesh {
             geometry,
             material: material.into(),
             instances: vec![Object3D::new(); count],
+            instance_colors: std::collections::BTreeMap::new(),
         })
+    }
+    /// Number of authored instance matrices.
+    pub fn count(&self) -> usize { self.instances.len() }
+    /// Resize within the existing bounded CPU instance contract.
+    pub fn set_count(&mut self, count: usize) -> Result<(), GeometryError> {
+        if count > 100_000 { return Err(GeometryError::TooManyVertices); }
+        self.instances.resize(count, Object3D::new());
+        self.instance_colors.retain(|index, _| *index < count);
+        Ok(())
+    }
+    pub fn get_matrix_at(&self, index: usize) -> Result<Matrix4, MathError> {
+        self.instances.get(index).ok_or(MathError::InvalidParameter)?.local_matrix()
+    }
+    /// Preserve the exact authored affine matrix, including shear.
+    pub fn set_matrix_at(&mut self, index: usize, matrix: Matrix4) -> Result<(), MathError> {
+        if !matrix.elements.iter().all(|v| v.is_finite()) { return Err(MathError::NonFinite); }
+        let a = matrix.elements;
+        if a[3] != 0.0 || a[7] != 0.0 || a[11] != 0.0 || a[15] != 1.0 {
+            return Err(MathError::InvalidParameter);
+        }
+        let object = self.instances.get_mut(index).ok_or(MathError::InvalidParameter)?;
+        object.matrix = matrix;
+        object.matrix_auto_update = false;
+        Ok(())
+    }
+    pub fn get_color_at(&self, index: usize) -> Result<Color, GeometryError> {
+        if index >= self.instances.len() { return Err(GeometryError::IndexOutOfRange); }
+        let color = self.instance_colors.get(&index).copied().unwrap_or(Color::WHITE);
+        if !color.is_finite() { return Err(GeometryError::NonFinite); }
+        Ok(color)
+    }
+    pub fn set_color_at(&mut self, index: usize, color: impl Into<Color>) -> Result<(), GeometryError> {
+        if index >= self.instances.len() { return Err(GeometryError::IndexOutOfRange); }
+        let color = color.into();
+        if !color.is_finite() { return Err(GeometryError::NonFinite); }
+        if color == Color::WHITE { self.instance_colors.remove(&index); }
+        else { self.instance_colors.insert(index, color); }
+        Ok(())
+    }
+    /// Local instance bounds, independent of the containing object's transform.
+    pub fn compute_bounding_box(&self) -> Result<Option<crate::Box3>, MathError> {
+        let Some(bounds) = self.geometry.compute_bounding_box() else { return Ok(None); };
+        if self.instances.is_empty() { return Ok(None); }
+        let bounds = crate::Box3::new(bounds.min, bounds.max);
+        let mut out = crate::Box3::default();
+        for instance in &self.instances {
+            out.union(bounds.transformed(instance.local_matrix()?)?);
+        }
+        Ok(Some(out))
     }
     /// Edit local TRS directly instead of supplying a JavaScript Matrix4.
     pub fn instance_mut(&mut self, index: usize) -> Option<&mut Object3D> {

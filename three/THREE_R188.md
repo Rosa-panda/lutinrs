@@ -157,3 +157,7 @@ Addon PLYLoader/PLYExporter implement bounded local PLY1.0 ASCII/binary LE/BE ve
 Optional SceneArena offers stable generational NodeId, explicit owned parent/child hierarchy, cycle/depth/node budget checks, reparent with optional world affine preservation, traversal by stable name/identity and subtree invalidation/slot retirement. Legacy Scene/Group remains supported; structured LOD metadata stays in its value-tree object API. Conversion of a mesh with children uses the documented legacy transform wrapper; named leaf meshes are unchanged. No shared mutable pointer graph.
 
 Raycaster now exposes intersect_object/intersect_objects recursive choice, material front/back/double side semantics, and camera-frame-aware sprite billboard intersection with UV and duplicate diagonal suppression. Camera frame is captured by set_from_camera and cleared by manual ray set; line/point/mesh/typed/group queries retain near/far/layers/primitive identity.
+
+### Instance matrix and color authoring
+
+`InstancedMesh` exposes bounded count, matrix and linear RGB getters/setters, and local bounds. CPU preview multiplies authored instance RGB by material base color; GLB export shares geometry accessors across colored material variants. It expands instances into ordinary nodes rather than requiring `EXT_mesh_gpu_instancing`; import retains node visuals but does not automatically regroup into an InstancedMesh. This is implementation source awaiting local validation.

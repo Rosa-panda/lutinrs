@@ -1,6 +1,6 @@
 //! glTF 2.0 binary export for static owned scenes, supported PBR maps and primitive modes.
 use crate::{
-    BufferGeometry, CameraNode, Euler, GeometryError, Light, LightKind, MeshStandardMaterial, Node, Object3D, Quaternion, Scene,
+    BufferGeometry, CameraNode, Color, Euler, GeometryError, Light, LightKind, MeshStandardMaterial, Node, Object3D, Quaternion, Scene,
 };
 use std::{collections::HashMap, error::Error, fmt};
 
@@ -699,12 +699,33 @@ impl Writer {
                     if m.instances.len() > MAX_NODES - self.nodes.len() {
                         return Err(ExportError::TooLarge);
                     }
-                    let mesh = self.mesh(&m.name, &m.geometry, &m.material)?;
+                    if m.name.len() > 1024 * 1024 { return Err(ExportError::TooLarge); }
+                    // Accessors are shared across every instance color; only the
+                    // material and mesh descriptor differ.
+                    let flat;
+                    let geometry = if m.material.flat_shading {
+                        flat = m.geometry.to_flat_shaded()?;
+                        &flat
+                    } else { &m.geometry };
+                    let (attrs, indices) = self.geometry(geometry, &m.material)?;
+                    let mut colors = std::collections::BTreeMap::<[u32;3],usize>::new();
                     let mut children = Vec::with_capacity(m.instances.len());
-                    let mesh_ref = format!(",\"mesh\":{mesh}");
-                    for transform in &m.instances {
+                    for (instance, transform) in m.instances.iter().enumerate() {
+                        let factor = m.get_color_at(instance).map_err(|_|ExportError::InvalidMaterial)?;
+                        let key = factor.to_array().map(f32::to_bits);
+                        let mesh = if let Some(&mesh) = colors.get(&key) { mesh } else {
+                            let mut mat = m.material.clone();
+                            mat.color = Color::linear(mat.color.r*factor.r,mat.color.g*factor.g,mat.color.b*factor.b);
+                            let material = self.material(&mat)?;
+                            let mesh = self.meshes.len();
+                            let json=format!("{{\"name\":{},\"primitives\":[{{\"attributes\":{{{attrs}}},\"indices\":{indices},\"material\":{material},\"mode\":4}}]}}", quote(&m.name));
+                            self.account_json(json.len())?;
+                            self.meshes.push(json);
+                            colors.insert(key,mesh);
+                            mesh
+                        };
                         let child = self.reserve_node(depth + 1)?;
-                        self.store_node(child, transform, &mesh_ref)?;
+                        self.store_node(child, transform, &format!(",\"mesh\":{mesh}"))?;
                         children.push(child);
                     }
                     format!(",\"children\":{}", ids(&children))
