@@ -1,0 +1,87 @@
+# Claude addons 独立台账（r188 examples/jsm：math / noise / geometries / modifiers）
+
+固定参考：mrdoob/three.js `ef8cc6431ec0caea30aa9326dcf5d55d83f77391`（r188）。
+分支：`claude/three-addons`，从 `three/modeling` 拉出，草稿 PR 目标 `three/modeling`。
+
+## 分工（2027-01-03 Tyler 确认，pipi 已同意）
+
+- **Claude（本分支）**：r188 `examples/jsm/math`（含 ImprovedNoise / SimplexNoise 噪声）、`examples/jsm/geometries`、`examples/jsm/modifiers` 里的缺项。只新建自己的文件；共用文件只在 `src/lib.rs` 末尾每个模块加一行 `mod …; pub use …;`。不改 `Cargo.toml`，不加第三方依赖。
+- **pipi**：核心、场景、材质、资产导入导出、#183 GPU；主台账 `R188_PARITY.md`、`API.md`、`docs/r188/ordinary-addons.md` 归 pipi。Claude 不改这些文件，也不改 pipi 已提交的实现文件（noise.rs、color_addons.rs、parametric.rs、decal.rs、hull.rs、modifiers.rs、simplify.rs、spatial*.rs、surface_sampler.rs、addon_utils.rs、font.rs、primitives.rs 等）。
+- **本地（GPT）**：测试、数值精度、视觉验收、疑难；#186 的几何精度 / 布尔 / 视觉 / 测试不碰。R188_PARITY.md「本地专项交接」表里的条目不碰。
+- 分工边界有变动时在 PR 里用短评论对齐。云端这边 GitHub REST API 不可用（403），Claude 暂时只能通过本文件和提交说明留言；请 pipi / 本地在 PR 评论里回复时，也顺手把结论写进 PR 描述或本文件所在分支的提交，Claude 会拉分支读取。
+
+## 状态总表（25 个 r188 文件）
+
+状态：**新增** = 本分支新写的源码级复刻；**已有** = pipi 先前实现（路径见右列，Claude 未改动，也未逐方法复核，沿用 ordinary-addons.md 的「部分」结论）；**门控** = 需要渲染器 / GPU，不在本分支范围。
+
+| r188 文件 | 符号 | Rust 路径 | 状态 |
+|---|---|---|---|
+| geometries/LoftGeometry.js | LoftGeometry | src/loft_geometry.rs `LoftGeometry`, `LoftOptions` | **新增** |
+| geometries/TeapotGeometry.js | TeapotGeometry | src/teapot_geometry.rs `TeapotGeometry`, `TeapotOptions` | **新增** |
+| modifiers/CurveModifier.js | Flow, InstancedFlow | src/curve_modifier.rs `Flow`, `InstancedFlow`, `FlowSplineTexture`, `FlowUniforms`, `flow_modify_vertex_shader` | **新增**（CPU 半边 + 着色器文本；见下） |
+| modifiers/CurveModifierGPU.js | Flow, InstancedFlow（TSL/WebGPU 节点版） | — | 门控（#183 / 渲染阶段） |
+| geometries/BoxLineGeometry.js | BoxLineGeometry | src/addon_utils.rs | 已有 |
+| geometries/ConvexGeometry.js | ConvexGeometry | src/hull.rs | 已有 |
+| geometries/DecalGeometry.js | DecalGeometry, DecalVertex | src/decal.rs | 已有（DecalVertex 无独立类型） |
+| geometries/ParametricFunctions.js | klein, plane, mobius, mobius3d | src/parametric.rs | 已有（另多一个 curved_plane） |
+| geometries/ParametricGeometry.js | ParametricGeometry | src/parametric.rs | 已有 |
+| geometries/RoundedBoxGeometry.js | RoundedBoxGeometry | src/primitives.rs | 已有（UV 属本地专项） |
+| geometries/TextGeometry.js | TextGeometry | src/font.rs | 已有 |
+| math/Capsule.js | Capsule | src/spatial_shapes.rs | 已有 |
+| math/ColorConverter.js | ColorConverter | src/color_addons.rs | 已有 |
+| math/ColorSpaces.js | DisplayP3 / LinearDisplayP3 / LinearRec2020 / ExtendedSRGB 及 Impl | src/math_foundations.rs（静态 P3 元数据） | 已有，Rec2020 / ExtendedSRGB / 动态注册缺，见「下一批」 |
+| math/ConvexHull.js | ConvexHull, Face, HalfEdge, VertexNode, VertexList | src/hull.rs | 已有（可变图结构未导出） |
+| math/Halton.js | Halton | src/addon_utils.rs | 已有 |
+| math/ImprovedNoise.js | ImprovedNoise | src/noise.rs | 已有 |
+| math/Lut.js | Lut, ColorMapKeywords | src/color_addons.rs | 已有（DOM canvas 除外） |
+| math/MeshSurfaceSampler.js | MeshSurfaceSampler | src/surface_sampler.rs | 已有 |
+| math/OBB.js | OBB | src/spatial_shapes.rs | 已有 |
+| math/Octree.js | Octree | src/spatial.rs | 已有（穿透向量缺） |
+| math/SimplexNoise.js | SimplexNoise | src/noise.rs | 已有 |
+| modifiers/EdgeSplitModifier.js | EdgeSplitModifier | src/modifiers.rs | 已有 |
+| modifiers/SimplifyModifier.js | SimplifyModifier | src/simplify.rs | 已有 |
+| modifiers/TessellateModifier.js | TessellateModifier | src/modifiers.rs | 已有 |
+
+说明：ordinary-addons.md 把 LoftGeometry / TeapotGeometry 标为「本地专项（无 native 实现，拓扑留本地）」。按 2027-01-03 的分工，缺项实现归本分支，所以这里写了源码级复刻；**拓扑、精度、视觉验收仍归本地**。如果本地或 pipi 认为这两项应由本地从零写，直接不合并这两个文件即可，它们互不依赖。
+
+## 新增文件细节与已知差异（交本地验收）
+
+### src/loft_geometry.rs — LoftGeometry
+
+- 逐行复刻：行 U 按相邻截面对应点平均弧长，列 V 按截面周长；closed 时每行重复首点并在接缝处平均法线；Newell 法求 cap 法线、背离相邻截面、投影到 cap 平面、顺时针则反转、cap 顶点不与侧面共享。
+- 数值：和 JS 一样在 f64 里算、按 Float32 存。`computeVertexNormals` 按 r188 逻辑（`cb × ab`，每次写回 Float32 累加后归一）在文件内复刻，没调用 `BufferGeometry::compute_vertex_normals`（那个用 f32 `(b-a)×(c-a)`）。
+- 差异 1：输入不合法（少于 2 个截面、点数不一致）返回 `GeometryError`，r188 是 `console.error` 后给空几何体。
+- 差异 2：cap 三角化用本 crate 的 `ShapeUtils::triangulate_shape`，不是 Earcut。简单凸截面三角形集合应一致，顺序可能不同；有重复非闭合点的截面会报错（Earcut 会容忍）。cap 的 2D 轮廓是 f32 `Vector2`（JS 为 f64）。
+- 待本地：与 r188 输出逐顶点 / 逐索引对照（开口 / 闭合、带 / 不带 cap、非共面截面）。
+
+### src/teapot_geometry.rs — TeapotGeometry
+
+- 补丁表与顶点表从 r188 源文件逐字转写（512 个索引、290 个顶点）。
+- Bezier 求值：`ms` 基矩阵、`mgm = msᵀ · G · ms`、`applyMatrix4` 后与 t 向量点积、s/t 导数叉积求法线、极点（x=y=0）法线特判、fitLid 1.077、非 blinn 1.3 高度缩放、坐标轴交换 (x, z−h/2, −y)、UV (1−t, 1−s) 全部按源码；f64 计算、Float32 存储；退化三角形比较 Float32 存储值，与源码一致。
+- 索引数组保持源码的固定长度（不足补 0，超出截断）；默认参数实测 6320 个三角形，无补零。
+- 差异：bottom / lid / body 全为 false 时 r188 给空几何体，这里返回 `GeometryError::Empty`；segments 上限 1024。未做 `computeBoundingSphere`（crate 的包围盒按需计算）。
+- 待本地：与 r188 输出逐值对照（默认、segments=2、blinn=false、fitLid=false、各部件开关组合）。
+
+### src/curve_modifier.rs — Flow / InstancedFlow
+
+- CPU 半边按源码：1024 × (4 × 曲线数) RGBA 半浮点纹理；`arcLengthDivisions = 512`、`getSpacedPoints(1024)`、`computeFrenetFrames(1024, true)`；写入用 r188 的 `DataUtils.toHalfFloat`（先 Float32、再查表**截断**），文件内私有实现，因为 crate 的 `DataUtils::to_half_float` 是就近偶数舍入。
+- `computeFrenetFrames` 在本文件私有复刻了 r188 版本（`getTangentAt` + `makeRotationAxis`），没有改 `src/curves.rs`（Curve.computeFrenetFrames 属本地专项）。本地若统一了 Frenet 实现，可以把这里换成公共版本。
+- `getLength()` 用默认 200 段（首次 updateCurve 的 JS 行为；同一 JS 曲线对象第二次传入会沿用 512 段，这里不模拟这个缓存副作用）。
+- 着色器半边：原生材质没有 `onBeforeCompile`，所以给了两样东西：`flow_modify_vertex_shader(vertex_shader, number_of_curves)` 做和源码一样的文本替换（给 GL 后端用）；`Flow::deform_vertex` / `deform_geometry` 在 CPU 上按改写后的顶点着色器逻辑求值（LinearFilter + S 向 RepeatWrapping 的线性采样、T 向按源码实际效果 ClampToEdge，因为源码写的是 `wrapY`）。
+- `deform_geometry` 假定 modelMatrix 为单位阵，并把弯曲后的法线归一（相当于片元阶段）；与 GPU 结果的差异（GPU 插值精度、半浮点滤波精度）待本地对照。
+- `InstancedFlow` 由调用方传入实例化网格值和实例数；实例矩阵为列主序 `[f32; 16]`，`writeChanges` 写 (曲线长度, 曲线号, 偏移) 平移；未设置曲线时长度为 NaN，与源码 `undefined` 一致。`setCurve` 除 NaN 外还拒绝负数 / 非整数。
+- 源码里克隆网格、逐材质克隆并 patch 着色器这一步没有原生等价，`Flow<T>` 只持有调用方给的对象值。
+- 门控：真正的 GPU 变形（材质 patch 后渲染）和 CurveModifierGPU.js 留给渲染 / GPU 阶段。
+- 待本地：纹理逐 texel 与 r188 对照；`deform_vertex` 与 WebGL 输出对照；闭合 / 非闭合曲线、多曲线、实例化。
+
+## 下一批（本分支可继续做的缺项，未动手）
+
+- math/ColorSpaces.js 的 LinearRec2020 / ExtendedSRGB 及各 `*Impl` 定义（需要新文件，不改 math_foundations.rs）。
+- ConvexHull.js 的 Face / HalfEdge / VertexNode / VertexList 可变图导出（需与 pipi 确认是否允许在新文件里包一层）。
+- DecalGeometry.js 的 DecalVertex 独立类型。
+
+## 构建
+
+- 本分支新文件在 `cargo build` 下无错误、无警告。
+- 注意：`three/modeling` 当前 head（e99131d）本身编译不过：`buffer_json.rs` 与 `three_json_records.rs` 重复定义 `InstancedBufferGeometry::to_three_json_record`，`font.rs` 与 `font/typeface_json.rs` 重复定义 `Font::to_typeface_json`。这是 pipi 的文件，本分支不改；Claude 在临时副本里把这两个重复改名后确认新模块可编译。请 pipi 修。
+- 没有写测试，测试归本地。
