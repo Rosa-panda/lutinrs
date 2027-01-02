@@ -96,6 +96,9 @@ fn attribute_kind(format: VertexFormat) -> (ValueKind, bool) {
 impl GraphRenderDescriptor<'_> {
     pub fn validate(self) -> Result<RenderPlan, GpuError> {
         validate_link(self.vertex, self.fragment)?;
+        if self.fragment.uses_point_coordinates() && self.topology != PrimitiveTopology::PointList {
+            return Err(invalid("point-coordinate fragment shader requires point-list topology"));
+        }
         if self.blend_constant.iter().any(|value| !value.is_finite() || !(0.0..=1.0).contains(value))
             || self.alpha_to_coverage && self.samples == 1 {
             return Err(invalid("invalid blend constant or alpha-to-coverage sample count"));

@@ -118,7 +118,7 @@ enum ArrayLayer { Fixed(u32), Bounded { index: usize, count: u32 } }
 
 #[derive(Clone, Copy)]
 enum Op {
-    Constant([f32; 4]), Input(u8), UintInput(u8), Binary(Binary, usize, usize), Scale(usize, usize),
+    Constant([f32; 4]), Input(u8), UintInput(u8), PointCoord, Binary(Binary, usize, usize), Scale(usize, usize),
     Dot(usize, usize), Normalize(usize), Cross(usize, usize), Reflect(usize, usize),
     Select(ScalarComparison, usize, usize, usize, usize),
     Clamp(usize, usize, usize), Mix(usize, usize, usize), Pow(usize, usize),
@@ -222,6 +222,7 @@ pub struct UniformMat3 { graph: u64, binding: u8 }
 #[derive(Clone, Debug)]
 pub struct FragmentShader {
     color_outputs: u8,
+    point_coords: bool,
     spirv: Vec<u32>,
     metal: String,
     inputs: Vec<InterfaceVariable>,
@@ -230,6 +231,7 @@ pub struct FragmentShader {
 
 impl FragmentShader {
     pub const fn color_outputs(&self) -> u8 { self.color_outputs }
+    pub const fn uses_point_coordinates(&self) -> bool { self.point_coords }
     pub fn spirv(&self) -> &[u32] { &self.spirv }
     pub fn metal(&self) -> &str { &self.metal }
     pub fn inputs(&self) -> &[InterfaceVariable] { &self.inputs }
@@ -439,6 +441,12 @@ impl Graph {
         self.inputs[slot] = Some(expr.index);
         Ok(expr)
     }
+
+    /// Normalized fragment position within an ordinary rasterized point sprite.
+    /// The render plan requires point-list topology before native submission.
+    pub fn point_coord(&mut self) -> Result<Expr<Float2>, GpuError> { self.push(Op::PointCoord) }
+
+    fn uses_point_coord(&self) -> bool { self.nodes.iter().any(|node| matches!(node.op, Op::PointCoord)) }
 
     fn validate_fragment_inputs(&self) -> Result<(), GpuError> {
         if self.nodes.iter().any(|node| matches!(node.op, Op::UintInput(_))) {
@@ -1124,21 +1132,21 @@ impl Graph {
     pub fn fragment(&self, output: Expr<Float4>) -> Result<FragmentShader, GpuError> {
         self.validate_fragment_inputs()?;
         let stage = StageOutput::Fragment(self.get(output)?);
-        Ok(FragmentShader { color_outputs: 1, spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
+        Ok(FragmentShader { color_outputs: 1, point_coords: self.uses_point_coord(), spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
     }
 
     /// Fragment alpha cutout: discard when output alpha is below a typed threshold.
     pub fn fragment_cutout(&self, output: Expr<Float4>, threshold: Expr<Float>) -> Result<FragmentShader, GpuError> {
         self.validate_fragment_inputs()?;
         let stage = StageOutput::FragmentCutout(self.get(output)?, self.get(threshold)?);
-        Ok(FragmentShader { color_outputs: 1, spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
+        Ok(FragmentShader { color_outputs: 1, point_coords: self.uses_point_coord(), spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
     }
 
     /// Compile two independently typed color outputs at locations zero and one.
     pub fn fragment_pair(&self, first: Expr<Float4>, second: Expr<Float4>) -> Result<FragmentShader, GpuError> {
         self.validate_fragment_inputs()?;
         let stage = StageOutput::FragmentPair(self.get(first)?, self.get(second)?);
-        Ok(FragmentShader { color_outputs: 2, spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
+        Ok(FragmentShader { color_outputs: 2, point_coords: self.uses_point_coord(), spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
     }
 
     /// Compile one to four typed color outputs. Native attachment creation must
@@ -1148,7 +1156,7 @@ impl Graph {
         if !(1..=4).contains(&colors.len()) { return Err(GpuError::InvalidDescriptor("fragment color output count must be 1..4")); }
         let indices: Vec<_> = colors.iter().copied().map(|color| self.get(color)).collect::<Result<_, _>>()?;
         let stage = StageOutput::FragmentColors(&indices);
-        Ok(FragmentShader { color_outputs: colors.len() as u8, spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
+        Ok(FragmentShader { color_outputs: colors.len() as u8, point_coords: self.uses_point_coord(), spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
     }
 
     fn interface(&self) -> Vec<InterfaceVariable> {
@@ -1191,6 +1199,7 @@ impl Graph {
 
     fn vertex_inner(&self, position: Expr<Float4>, varyings: &[Varying], point_size: Option<u8>) -> Result<VertexShader, GpuError> {
         let position = self.get(position)?;
+        if self.uses_point_coord() { return Err(GpuError::InvalidDescriptor("point coordinates require fragment stage")); }
         if self.input_interpolation.iter().any(|mode| *mode != Interpolation::Perspective) {
             return Err(GpuError::InvalidDescriptor("vertex attributes cannot specify varying interpolation"));
         }
@@ -1262,6 +1271,10 @@ impl Graph {
         }
         let mut comma = false;
         if has_inputs { source.push_str("GpuInput input [[stage_in]]"); comma = true; }
+        if self.uses_point_coord() {
+            if comma { source.push_str(", "); }
+            source.push_str("float2 spriteCoord [[point_coord]]"); comma = true;
+        }
         for (binding, kind) in self.bindings.iter().enumerate() {
             if let Some(kind) = kind {
                 if comma { source.push_str(", "); }
@@ -1326,6 +1339,7 @@ impl Graph {
                     else { let _ = write!(source, "input.i{location}"); }
                 }
                 Op::UintInput(location) => { let _ = write!(source, "{}(input.i{location})", node.kind.msl()); }
+                Op::PointCoord => source.push_str("spriteCoord"),
                 Op::Binary(op, a, b) => { let _ = write!(source, "n{a} {} n{b}", op.symbol()); }
                 Op::Scale(a, b) => { let _ = write!(source, "n{a} * n{b}"); }
                 Op::Dot(a, b) => { let _ = write!(source, "dot(n{a}, n{b})"); }
@@ -1452,7 +1466,7 @@ impl Graph {
             || self.inputs[..usize::from(source_count)].iter().any(|input| input.is_none_or(|index| self.nodes[index].kind != ValueKind::Vec4))
             || self.inputs[usize::from(source_count)..].iter().any(Option::is_some)
             || self.input_interpolation.iter().any(|mode| *mode != Interpolation::Perspective)
-            || self.bindings.iter().any(Option::is_some) {
+            || self.uses_point_coord() || self.bindings.iter().any(Option::is_some) {
             return Err(GpuError::InvalidDescriptor("compute map requires specified vec4 inputs, no extra resource bindings and workgroup 1..128"));
         }
         if self.nodes.iter().any(|node| matches!(node.op, Op::Derivative(..))) {
@@ -1555,7 +1569,7 @@ impl Graph {
         self.validate_fragment_inputs()?;
         let output = self.get(output)?;
         if self.inputs[..usize::from(source_count)].iter().any(|input| input.is_none_or(|index| self.nodes[index].kind != ValueKind::Vec4))
-            || self.inputs[usize::from(source_count)..].iter().any(Option::is_some) || self.input_interpolation.iter().any(|mode| *mode != Interpolation::Perspective) || self.bindings.iter().any(Option::is_some)
+            || self.inputs[usize::from(source_count)..].iter().any(Option::is_some) || self.input_interpolation.iter().any(|mode| *mode != Interpolation::Perspective) || self.uses_point_coord() || self.bindings.iter().any(Option::is_some)
             || self.nodes.iter().any(|node| matches!(node.op, Op::Derivative(..))) {
             return Err(GpuError::InvalidDescriptor("image map requires specified vec4 color inputs, no external bindings or derivatives"));
         }
@@ -1804,6 +1818,7 @@ impl Graph {
         let extra_outputs: Vec<_> = match output { StageOutput::FragmentColors(colors) => (1..colors.len()).map(|_| alloc()).collect(), _ => Vec::new() };
         let point_size = match output { StageOutput::Vertex { point_size, .. } => point_size, _ => None };
         let point_ids = point_size.map(|_| (alloc(), alloc(), alloc()));
+        let point_coord = self.uses_point_coord().then(&mut alloc);
         let cutout_ids = if matches!(output, StageOutput::FragmentCutout(..)) { Some((alloc(), alloc(), alloc(), alloc(), alloc())) } else { None };
         let dynamic_array = self.nodes.iter().any(|node| matches!(node.op, Op::ArraySample { layer: ArrayLayer::Bounded { .. }, .. } | Op::Fetch2d { x: ArrayLayer::Bounded { .. }, .. } | Op::Fetch3 { coordinate: [ArrayLayer::Bounded { .. }, ..], .. } | Op::PaletteTransform { index: ArrayLayer::Bounded { .. }, .. } | Op::PaletteLoad { index: ArrayLayer::Bounded { .. }, .. }));
         let selection = self.nodes.iter().any(|node| matches!(node.op, Op::Select(..)));
@@ -2009,6 +2024,11 @@ impl Graph {
                 inst(&mut globals, 59, &[pointer, variable, storage]);
             }
         }
+        if let Some(variable) = point_coord {
+            interface.push(variable);
+            inst(&mut annotations, 71, &[variable, 11, 16]); // BuiltIn PointCoord
+            inst(&mut globals, 59, &[ValueKind::Vec2.input_pointer(), variable, 1]);
+        }
         match output {
             StageOutput::Fragment(_) | StageOutput::FragmentPair(..) | StageOutput::FragmentColors(..) | StageOutput::FragmentCutout(..) => {
                 interface.push(OUT);
@@ -2073,6 +2093,7 @@ impl Graph {
                     inst(&mut globals, 59, &[node.kind.input_pointer(), variable, 1]);
                     inst(&mut body, 61, &[ty, value, variable]);
                 }
+                Op::PointCoord => inst(&mut body, 61, &[ty, value, point_coord.expect("point-coordinate input declared")]),
                 Op::UintInput(location) => {
                     let lane = node.kind.lanes() - 1;
                     let variable = alloc();

@@ -3,7 +3,7 @@ use lutinrs_gpu::{Backend, BufferDescriptor, BufferUsage, Extent2d, TextureDescr
 use lutinrs_gpu::api::{ColorTargetState, CullMode, DrawRange, FrontFace, PrimitiveTopology, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode};
 use lutinrs_gpu::native_device::{DrawRequest, NativeDevice, VertexBufferBinding};
 use lutinrs_gpu::render_plan::GraphRenderDescriptor;
-use lutinrs_gpu::shader::{Float4, Graph};
+use lutinrs_gpu::shader::{Float, Float4, Graph};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let backend = if cfg!(any(target_os="macos", target_os="ios")) { Backend::Metal } else { Backend::Vulkan };
@@ -13,7 +13,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let large = std::env::args().any(|arg| arg == "--large");
     let vertex = if large { vertex.vertex_points_size(position, &[], 3)? } else { vertex.vertex_points(position, &[])? };
     let mut fragment = Graph::new()?;
-    let color = fragment.constant::<Float4>(&[0.0,1.0,0.0,1.0])?;
+    let sprite = std::env::args().any(|arg| arg == "--sprite");
+    let color = if sprite {
+        let coordinate = fragment.point_coord()?;
+        let x = fragment.extract(coordinate, 0)?; let y = fragment.extract(coordinate, 1)?;
+        let zero = fragment.constant::<Float>(&[0.0])?; let one = fragment.constant::<Float>(&[1.0])?;
+        fragment.vec4(x, y, zero, one)?
+    } else { fragment.constant::<Float4>(&[0.0,1.0,0.0,1.0])? };
     let fragment = fragment.fragment(color)?;
     let attrs = [VertexAttribute { location: 0, offset: 0, format: VertexFormat::Float32x4 }];
     let layouts = [VertexBufferLayout { stride: 16, step: VertexStepMode::Vertex, attributes: &attrs }];
@@ -35,7 +41,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut pixels = [0;256];
     device.read_texture(&texture, 0, &mut pixels)?;
     let colored = pixels.as_chunks::<4>().0.iter().filter(|pixel| **pixel == [0,255,0,255]).count();
-    if large { assert!((5..=64).contains(&colored)); } else { assert_eq!(colored, 4); }
+    if sprite {
+        let visible = pixels.as_chunks::<4>().0.iter().filter(|pixel| pixel[0] != 0 || pixel[1] != 0).count();
+        assert!((1..=64).contains(&visible));
+    } else if large { assert!((5..=64).contains(&colored)); } else { assert_eq!(colored, 4); }
     println!("{backend:?}: four one-pixel points");
     Ok(())
 }
