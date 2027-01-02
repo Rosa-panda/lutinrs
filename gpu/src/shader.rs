@@ -327,7 +327,7 @@ impl VertexShader {
 
 /// A bounded RGBA8 image map: one input color, one output color at the same coordinate.
 /// Native storage-image dispatch is separate from the source contract.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ComputeImageMapShader { spirv: Vec<u32>, metal: String, source_count: u8, format:crate::TextureFormat, source_format:crate::TextureFormat,second_format:Option<crate::TextureFormat> }
 impl ComputeImageMapShader {
     /// Destination storage-image format.
@@ -352,7 +352,7 @@ struct ComputeNodeContext { id_base: u32, ext: u32, bool_types: [u32; 4], inputs
 /// A bounded one-dimensional compute map over owned vec4 storage buffers.
 /// Source at binding 0, destination at binding 1, count uniform at binding 2.
 /// Native submission is the responsibility of the general device adapter.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ComputeMapShader {
     spirv: Vec<u32>,
     metal: String,

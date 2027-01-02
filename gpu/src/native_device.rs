@@ -331,6 +331,55 @@ pub enum ColorFilterMip<'a>{Texture(&'a NativeTexture,u32),Shaped(&'a NativeImag
 
 
 /// Reusable native element-compute pipeline, compiled once and owned by its device.
+/// Explicit bounded native compute retention, for the existing sealed
+/// buffer/image graph shaders only. Source bytes are already retained by
+/// native pipelines, so cache keys need no duplicate shader copy.
+pub struct NativeComputePipelineCache{
+    device:NativeDevice,entries:std::collections::VecDeque<(ComputeCacheEntry,usize)>,
+    maximum_entries:usize,maximum_shader_bytes:usize,shader_bytes:usize,
+    hits:u64,misses:u64,evictions:u64,
+}
+#[derive(Clone)]
+enum ComputeCacheEntry{Buffer(NativeComputePipeline),Image(NativeImageComputePipeline)}
+impl NativeComputePipelineCache{
+    fn insert(&mut self,entry:ComputeCacheEntry,bytes:Option<usize>){
+        let Some(bytes)=bytes.filter(|bytes|*bytes<=self.maximum_shader_bytes)else{return;};
+        while self.entries.len()>=self.maximum_entries||self.shader_bytes>self.maximum_shader_bytes-bytes{
+            let Some((_,old_bytes))=self.entries.pop_front()else{break;};
+            self.shader_bytes-=old_bytes;self.evictions=self.evictions.saturating_add(1);
+        }
+        self.entries.push_back((entry,bytes));self.shader_bytes+=bytes;
+    }
+    fn touch(&mut self,index:usize)->ComputeCacheEntry{
+        let entry=self.entries.remove(index).expect("matched compute cache entry");
+        let result=entry.0.clone();self.entries.push_back(entry);
+        self.hits=self.hits.saturating_add(1);result
+    }
+    fn bytes(words:&[u32],metal:&str)->Option<usize>{words.len().checked_mul(4)?.checked_add(metal.len())}
+    pub fn get_buffer_or_create(&mut self,shader:&crate::shader::ComputeMapShader)->Result<NativeComputePipeline,GpuError>{
+        self.device.check_native_active()?;
+        if let Some(i)=self.entries.iter().position(|(entry,_)|matches!(entry,ComputeCacheEntry::Buffer(pipeline) if pipeline.shader()==shader)){
+            return match self.touch(i){ComputeCacheEntry::Buffer(pipeline)=>Ok(pipeline),ComputeCacheEntry::Image(_)=>unreachable!("matched buffer cache entry")};
+        }
+        self.misses=self.misses.saturating_add(1);
+        let pipeline=self.device.create_compute_pipeline(shader)?;
+        self.insert(ComputeCacheEntry::Buffer(pipeline.clone()),Self::bytes(shader.spirv(),shader.metal()));
+        Ok(pipeline)
+    }
+    pub fn get_image_or_create(&mut self,shader:&crate::shader::ComputeImageMapShader)->Result<NativeImageComputePipeline,GpuError>{
+        self.device.check_native_active()?;
+        if let Some(i)=self.entries.iter().position(|(entry,_)|matches!(entry,ComputeCacheEntry::Image(pipeline) if pipeline.shader()==shader)){
+            return match self.touch(i){ComputeCacheEntry::Image(pipeline)=>Ok(pipeline),ComputeCacheEntry::Buffer(_)=>unreachable!("matched image cache entry")};
+        }
+        self.misses=self.misses.saturating_add(1);
+        let pipeline=self.device.create_image_compute_pipeline(shader)?;
+        self.insert(ComputeCacheEntry::Image(pipeline.clone()),Self::bytes(shader.spirv(),shader.metal()));
+        Ok(pipeline)
+    }
+    pub fn stats(&self)->RenderPipelineCacheStats{RenderPipelineCacheStats{entries:self.entries.len(),retained_shader_bytes:self.shader_bytes,hits:self.hits,misses:self.misses,evictions:self.evictions}}
+    pub fn clear(&mut self){self.entries.clear();self.shader_bytes=0;}
+}
+
 #[derive(Clone)]
 pub struct NativeComputePipeline {
     backend: Backend,
@@ -1268,6 +1317,15 @@ impl NativeDevice {
     pub fn create_render_pipeline_cache(&self,maximum_entries:usize,maximum_shader_bytes:usize)->Result<NativeRenderPipelineCache,GpuError>{
         if !(1..=64).contains(&maximum_entries)||maximum_shader_bytes==0||maximum_shader_bytes>64*1024*1024{return Err(GpuError::InvalidDescriptor("render pipeline cache limits"));}
         Ok(NativeRenderPipelineCache{device:self.clone(),entries:std::collections::VecDeque::with_capacity(maximum_entries),maximum_entries,maximum_shader_bytes,shader_bytes:0,hits:0,misses:0,evictions:0})
+    }
+
+
+    /// Bound retained storage-buffer and storage-image graph pipelines on
+    /// this owner. Exact shader metadata and both generated source forms
+    /// participate in equality, not a hash or arbitrary caller shader.
+    pub fn create_compute_pipeline_cache(&self,maximum_entries:usize,maximum_shader_bytes:usize)->Result<NativeComputePipelineCache,GpuError>{
+        if !(1..=64).contains(&maximum_entries)||maximum_shader_bytes==0||maximum_shader_bytes>64*1024*1024{return Err(GpuError::InvalidDescriptor("compute pipeline cache limits"));}
+        Ok(NativeComputePipelineCache{device:self.clone(),entries:std::collections::VecDeque::with_capacity(maximum_entries),maximum_entries,maximum_shader_bytes,shader_bytes:0,hits:0,misses:0,evictions:0})
     }
 
     pub fn pipeline_cache_status(&self)->NativePipelineCacheStatus{
