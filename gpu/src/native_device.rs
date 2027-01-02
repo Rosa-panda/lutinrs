@@ -796,6 +796,30 @@ impl NativeDevice {
         Ok(NativeBufferArena{id,next_ticket:1,buffer,free,live:std::collections::BTreeMap::new()})
     }
 
+    /// Grow an exclusive app-owned native arena while preserving every live
+    /// token's offset and contents. One native copy batch transfers only
+    /// live spans into a newly zero-initialized larger buffer; no CPU readback.
+    /// Existing clones prevent replacement. Source must declare COPY_SOURCE.
+    pub fn grow_buffer_arena(&self,arena:&mut NativeBufferArena,new_size:u64)->Result<(),GpuError>{
+        if !self.owns_native_buffer(&arena.buffer)?{return Err(GpuError::InvalidDescriptor("foreign native buffer arena"));}
+        let old=arena.buffer.descriptor;
+        if new_size<=old.size()||!new_size.is_multiple_of(4)||!old.usage().contains(BufferUsage::COPY_SOURCE|BufferUsage::COPY_DESTINATION){return Err(GpuError::InvalidDescriptor("arena growth requires larger aligned transfer-capable buffer"));}
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        let exclusive=Rc::strong_count(&arena.buffer.metal)==1;
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        let exclusive=Rc::strong_count(&arena.buffer.vulkan)==1;
+        #[cfg(not(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows")))]
+        let exclusive=false;
+        if !exclusive{return Err(GpuError::InvalidDescriptor("cannot replace an arena buffer with outstanding clones"));}
+        let new_buffer=self.create_buffer_with_placement(BufferDescriptor::new(new_size,old.usage())?,arena.buffer.placement)?;
+        let copies:Vec<_>=arena.live.iter().map(|(&offset,&(_,size))|BufferCopyRegion{source_offset:offset,destination_offset:offset,size}).collect();
+        if !copies.is_empty(){self.copy_buffer_batch(&arena.buffer,&new_buffer,&copies)?;}
+        arena.buffer=new_buffer;
+        let mut start=old.size();
+        if let Some((&prior,&length))=arena.free.range(..start).next_back(){if prior+length==start{arena.free.remove(&prior);start=prior;}}
+        arena.free.insert(start,new_size-start);Ok(())
+    }
+
     /// Allocate and initialize the actual owned graphics byte range to zero.
     pub fn allocate_zeroed_arena_slice(&self,arena:&mut NativeBufferArena,size:u64,alignment:u64)->Result<ArenaBufferSlice,GpuError>{
         if !self.owns_native_buffer(&arena.buffer)?{return Err(GpuError::InvalidDescriptor("foreign native buffer arena"));}
