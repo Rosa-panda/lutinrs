@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 407,
+  "count": 414,
   "examples": [
     {
       "name": "model",
@@ -4114,6 +4114,76 @@
       "category": "loaders",
       "source_path": "src/pcd.rs",
       "source_line": 17,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MTLLoader",
+      "rust_path": "lutinrs_three::MTLLoader",
+      "category": "loaders",
+      "source_path": "src/mtl.rs",
+      "source_line": 74,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MtlDocument",
+      "rust_path": "lutinrs_three::MtlDocument",
+      "category": "loaders",
+      "source_path": "src/mtl.rs",
+      "source_line": 58,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MtlMaterial",
+      "rust_path": "lutinrs_three::MtlMaterial",
+      "category": "loaders",
+      "source_path": "src/mtl.rs",
+      "source_line": 19,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MtlMap",
+      "rust_path": "lutinrs_three::MtlMap",
+      "category": "loaders",
+      "source_path": "src/mtl.rs",
+      "source_line": 17,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MtlMapKind",
+      "rust_path": "lutinrs_three::MtlMapKind",
+      "category": "loaders",
+      "source_path": "src/mtl.rs",
+      "source_line": 14,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MtlOptions",
+      "rust_path": "lutinrs_three::MtlOptions",
+      "category": "loaders",
+      "source_path": "src/mtl.rs",
+      "source_line": 72,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MtlError",
+      "rust_path": "lutinrs_three::MtlError",
+      "category": "loaders",
+      "source_path": "src/mtl.rs",
+      "source_line": 9,
       "declared_as": "enum",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"

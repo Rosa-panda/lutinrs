@@ -401,3 +401,7 @@ Pinned r188 LUTCubeLoader/LUT3dlLoader source conventions: strict `.cube` 3D siz
 ### Local ordinary point-model PCD loader (source-only)
 
 Source compared to r188 PCDLoader and [PCL PCD 0.7 format](https://pointclouds.org/documentation/tutorials/pcd_file_format.html). Bounded ASCII and fixed-layout binary, field-major LZF binary-compressed, explicit endian, organized dimensions/viewpoint metadata, packed RGB-to-linear, position/normal channel grouping and typed custom numeric attributes (including intensity/label). Legacy point view is explicit positions/colors projection, not a claim that extra attributes are rendered. Nonfinite position records, unsupported scalar types/header dialects and compressed padding fields reject. No sensor acquisition, external access or cloud verification.
+
+### Local OBJ/MTL material-library binding (source-only)
+
+Compared pinned r188 MTLLoader source: local Phong material definitions, sRGB RGB conversion, optional 255 normalization/zero handling/inverted Tr, explicit map descriptors (diffuse/specular/emissive/normal/bump/displacement/alpha), bounded scale/offset/clamp and bump/displacement factors. `materials_for_obj` maps caller-supplied local texture resources into OBJ material slots in original order; missing resources or unsupported dialects fail rather than silently substitute. Ambient/illumination/optical density metadata retained but not treated as separate material solver. Native 2D binding rejects nondefault third texture coordinates. No remote resource resolution, shader/GPU or cloud verification.

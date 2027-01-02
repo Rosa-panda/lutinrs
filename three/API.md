@@ -515,3 +515,11 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::PcdData` — [src/pcd.rs](src/pcd.rs#L118)
 - `lutinrs_three::PcdError` — [src/pcd.rs](src/pcd.rs#L12)
 - `lutinrs_three::PcdEncoding` — [src/pcd.rs](src/pcd.rs#L17)
+
+- `lutinrs_three::MTLLoader` — [src/mtl.rs](src/mtl.rs#L74)
+- `lutinrs_three::MtlDocument` — [src/mtl.rs](src/mtl.rs#L58)
+- `lutinrs_three::MtlMaterial` — [src/mtl.rs](src/mtl.rs#L19)
+- `lutinrs_three::MtlMap` — [src/mtl.rs](src/mtl.rs#L17)
+- `lutinrs_three::MtlMapKind` — [src/mtl.rs](src/mtl.rs#L14)
+- `lutinrs_three::MtlOptions` — [src/mtl.rs](src/mtl.rs#L72)
+- `lutinrs_three::MtlError` — [src/mtl.rs](src/mtl.rs#L9)
