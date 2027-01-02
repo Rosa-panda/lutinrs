@@ -447,7 +447,7 @@ impl PersistentDevice {
             descriptor, layouts, context: Rc::clone(&self.0) }))
     }
 
-    pub(crate) fn create_shaped_view(&self, image: &Rc<ShapedImage>, descriptor: crate::image::ImageViewDescriptor, format: crate::image::ImageFormat) -> Result<Rc<ShapedView>, GpuError> {
+    pub(crate) fn create_shaped_view(&self, image: &Rc<ShapedImage>, descriptor: crate::image::ImageViewDescriptor, format: crate::image::ImageFormat, swizzle: crate::image::ViewSwizzle) -> Result<Rc<ShapedView>, GpuError> {
         use crate::image::{ImageAspect, ImageUsage, ViewDimension};
         self.0.active()?;
         if !Rc::ptr_eq(&self.0, &image.context) { return Err(GpuError::InvalidDescriptor("foreign native image")); }
@@ -469,8 +469,12 @@ impl PersistentDevice {
         unsafe { get_format(self.0.physical, native_format, &mut properties) };
         if properties.optimal & 1 == 0 { return Err(GpuError::InvalidDescriptor("native view format lacks sampled usage")); }
         let handle = image.image.as_ref().ok_or(GpuError::InvalidNativeHandle("shaped image"))?.handle;
+        use crate::image::ViewChannel::*;
+        let components = if swizzle.is_identity() { [0; 4] } else { swizzle.0.map(|channel| match channel {
+            Zero => 1, One => 2, Red => 3, Green => 4, Blue => 5, Alpha => 6,
+        }) };
         let info = ViewInfo { s_type: 15, next: ptr::null(), flags: 0, image: handle, view_type,
-            format: native_format, components: [0; 4],
+            format: native_format, components,
             range: ViewRange { aspect_mask: 1, base_mip_level: descriptor.base_mip, level_count: descriptor.mip_count,
                 base_array_layer: descriptor.base_layer, layer_count: descriptor.layer_count } };
         let resource = create!(&self.0.library, self.0.reference(), info, ViewInfo,

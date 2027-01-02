@@ -328,6 +328,18 @@ impl ImageDescriptor {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageAspect { Color, Depth, Stencil, DepthStencil }
 
+/// Source component placed in a sampled texture-view output channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewChannel { Zero, One, Red, Green, Blue, Alpha }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ViewSwizzle(pub [ViewChannel; 4]);
+impl ViewSwizzle {
+    pub const IDENTITY: Self = Self([ViewChannel::Red, ViewChannel::Green, ViewChannel::Blue, ViewChannel::Alpha]);
+    pub fn is_identity(self) -> bool { self == Self::IDENTITY }
+}
+impl Default for ViewSwizzle { fn default() -> Self { Self::IDENTITY } }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViewDimension { D1, D1Array, D2, D2Array, D3, Cube, CubeArray }
 

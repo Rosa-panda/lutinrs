@@ -703,7 +703,7 @@ mod native {
         }
 
         pub(crate) fn create_shaped_view(&self, image: &Rc<PersistentResource>, source: crate::image::ImageDescriptor,
-            descriptor: crate::image::ImageViewDescriptor, format: crate::image::ImageFormat) -> Result<Rc<PersistentResource>, GpuError> {
+            descriptor: crate::image::ImageViewDescriptor, format: crate::image::ImageFormat, swizzle: crate::image::ViewSwizzle) -> Result<Rc<PersistentResource>, GpuError> {
             use crate::image::{ImageAspect, ImageShape, ImageUsage, ViewDimension};
             self.same(image)?;
             descriptor.validate(source)?;
@@ -720,7 +720,7 @@ mod native {
                 ImageShape::Cube { cubes: 1, .. } => ViewDimension::Cube,
                 ImageShape::Cube { .. } => ViewDimension::CubeArray,
             };
-            if format == source.format() && descriptor.dimension == natural && descriptor.base_mip == 0 && descriptor.mip_count == source.mips()
+            if swizzle.is_identity() && format == source.format() && descriptor.dimension == natural && descriptor.base_mip == 0 && descriptor.mip_count == source.mips()
                 && descriptor.base_layer == 0 && descriptor.layer_count == source.layers() { return Ok(Rc::clone(image)); }
             // Metal's documented texture-view casts include 3D->3D and
             // cube/cube-array/2D-array compatible faces, with six slices per cube.
@@ -739,8 +739,28 @@ mod native {
             let pixel = if format == source.format() { send!(image.ptr(), c"pixelFormat", usize) } else { shaped_format(format)? };
             let levels = Range { location: descriptor.base_mip as usize, length: descriptor.mip_count as usize };
             let slices = Range { location: descriptor.base_layer as usize, length: descriptor.layer_count as usize };
-            Owned::new(send!(image.ptr(), c"newTextureViewWithPixelFormat:textureType:levels:slices:", Object,
-                usize => pixel, usize => ty, Range => levels, Range => slices), "native shaped image view").map(|object| self.own(object))
+            let view = if swizzle.is_identity() {
+                send!(image.ptr(), c"newTextureViewWithPixelFormat:textureType:levels:slices:", Object,
+                    usize => pixel, usize => ty, Range => levels, Range => slices)
+            } else {
+                // Apple feature tables: texture swizzle from Apple2 or Mac2.
+                // Fixed public selector and exact four-byte MTLTextureSwizzleChannels ABI.
+                let device = self.0.device.ptr();
+                if !metal_supports_family(device, 1002) && !metal_supports_family(device, 2002) { return Err(GpuError::NotImplemented(Backend::Metal)); }
+                // SAFETY: static NUL-terminated Objective-C selector string.
+                let selector = unsafe { sel_registerName(c"newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:".as_ptr()) };
+                if send!(image.ptr(), c"respondsToSelector:", i8, Sel => selector) == 0 { return Err(GpuError::NotImplemented(Backend::Metal)); }
+                #[repr(C)]
+                #[derive(Clone, Copy)]
+                struct SwizzleChannels { red: u8, green: u8, blue: u8, alpha: u8 }
+                use crate::image::ViewChannel::*;
+                let [red, green, blue, alpha] = swizzle.0.map(|channel| match channel {
+                    Zero => 0, One => 1, Red => 2, Green => 3, Blue => 4, Alpha => 5,
+                });
+                send!(image.ptr(), c"newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:", Object,
+                    usize => pixel, usize => ty, Range => levels, Range => slices, SwizzleChannels => SwizzleChannels { red, green, blue, alpha })
+            };
+            Owned::new(view, "native shaped image view").map(|object| self.own(object))
         }
 
         pub(crate) fn create_view(&self, texture: &Rc<PersistentResource>, source: TextureDescriptor, view: TextureViewDescriptor) -> Result<Rc<PersistentResource>, GpuError> {

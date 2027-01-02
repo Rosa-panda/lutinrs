@@ -79,10 +79,12 @@ pub struct NativeImageView {
     image: NativeImage,
     descriptor: crate::image::ImageViewDescriptor,
     format: crate::image::ImageFormat,
+    swizzle: crate::image::ViewSwizzle,
 }
 impl NativeImageView {
     pub const fn descriptor(&self) -> crate::image::ImageViewDescriptor { self.descriptor }
     pub const fn format(&self) -> crate::image::ImageFormat { self.format }
+    pub const fn swizzle(&self) -> crate::image::ViewSwizzle { self.swizzle }
     pub fn image(&self) -> &NativeImage { &self.image }
 }
 
@@ -766,13 +768,26 @@ impl NativeDevice {
 
     /// Create a view of the same bytes in an explicitly compatible format.
     pub fn create_image_view_with_format(&self, image: &NativeImage, descriptor: crate::image::ImageViewDescriptor, format: crate::image::ImageFormat) -> Result<NativeImageView, GpuError> {
+        self.create_image_view_with_swizzle(image, descriptor, format, crate::image::ViewSwizzle::IDENTITY)
+    }
+
+    /// Native swizzled color view of existing bytes; no upload or layout conversion.
+    /// The admitted nonidentity baseline is a sampled 2D view of one 2D image layer.
+    pub fn create_image_view_with_swizzle(&self, image: &NativeImage, descriptor: crate::image::ImageViewDescriptor, format: crate::image::ImageFormat,
+        swizzle: crate::image::ViewSwizzle) -> Result<NativeImageView, GpuError> {
         self.require_backend(image.backend)?;
         descriptor.validate(image.descriptor)?;
         image.descriptor.validate_view_format(format)?;
+        if !swizzle.is_identity() && (descriptor.aspect != crate::image::ImageAspect::Color
+            || descriptor.dimension != crate::image::ViewDimension::D2
+            || !matches!(image.descriptor.shape(), crate::image::ImageShape::D2 { layers: 1, .. })
+            || !image.descriptor.usage().contains(crate::image::ImageUsage::SAMPLED)) {
+            return Err(GpuError::InvalidDescriptor("swizzled views require a sampled single-layer 2D color image"));
+        }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
-        { Ok(NativeImageView { _metal: self.metal.create_shaped_view(&image.metal, image.descriptor, descriptor, format)?, image: image.clone(), descriptor, format }) }
+        { Ok(NativeImageView { _metal: self.metal.create_shaped_view(&image.metal, image.descriptor, descriptor, format, swizzle)?, image: image.clone(), descriptor, format, swizzle }) }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-        { Ok(NativeImageView { _vulkan: self.vulkan.create_shaped_view(&image.vulkan, descriptor, format)?, image: image.clone(), descriptor, format }) }
+        { Ok(NativeImageView { _vulkan: self.vulkan.create_shaped_view(&image.vulkan, descriptor, format, swizzle)?, image: image.clone(), descriptor, format, swizzle }) }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { Err(GpuError::NotImplemented(self.backend)) }
     }
@@ -1084,6 +1099,9 @@ impl NativeDevice {
                         return Err(GpuError::InvalidDescriptor("shaped graph view dimension/usage mismatch"));
                     }
                     view.descriptor.validate(view.image.descriptor)?;
+                    if !view.swizzle.is_identity() && entries.iter().any(|entry| matches!(entry.resource, GraphBindingResource::Sampler(s) if s.descriptor.uses_border())) {
+                        return Err(GpuError::InvalidDescriptor("swizzled views and border samplers are not combined in the portable graph path"));
+                    }
                     let required = expected.shader.fetch_minimum;
                     if view.image.descriptor.format().compressed() && required[3] != 0 {
                         return Err(GpuError::InvalidDescriptor("compressed texture graph requires sampled access, not unfiltered fetch"));

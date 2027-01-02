@@ -84,6 +84,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bc1_srgb = std::env::args().any(|arg| arg == "--bc1-srgb");
     let bc1 = bc1_srgb || std::env::args().any(|arg| arg == "--bc1");
     let srgb_view = !bc1 && std::env::args().any(|arg| arg == "--srgb-view");
+    let swizzled = !bc1 && !srgb_view && std::env::args().any(|arg| arg == "--swizzle") && !border;
     let shaped_view = if bc1 {
         use lutinrs_gpu::image::{ImageDescriptor, ImageFormat, ImageShape, ImageUsage, ImageViewDescriptor, ImageAspect, ViewDimension};
         let descriptor = ImageDescriptor::new(ImageShape::D2 { width: 4, height: 4, layers: 1 }, ImageFormat::Bc1Unorm, 1, 1,
@@ -101,6 +102,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         device.upload_image(&image, 0, 0, &[128, 128, 128, 255].repeat(4))?;
         Some(device.create_image_view_with_format(&image, ImageViewDescriptor { dimension: ViewDimension::D2, aspect: ImageAspect::Color,
             base_mip: 0, mip_count: 1, base_layer: 0, layer_count: 1 }, ImageFormat::Rgba8Srgb)?)
+    } else if swizzled {
+        use lutinrs_gpu::image::{ImageDescriptor, ImageFormat, ImageShape, ImageUsage, ImageViewDescriptor, ImageAspect, ViewDimension, ViewSwizzle, ViewChannel::*};
+        let image = device.create_image(ImageDescriptor::new(ImageShape::D2 { width: 2, height: 2, layers: 1 }, ImageFormat::Rgba8Unorm, 1, 1,
+            ImageUsage::SAMPLED | ImageUsage::COPY_DESTINATION)?)?;
+        device.upload_image(&image, 0, 0, &[9, 200, 50, 80].repeat(4))?;
+        Some(device.create_image_view_with_swizzle(&image, ImageViewDescriptor { dimension: ViewDimension::D2, aspect: ImageAspect::Color,
+            base_mip: 0, mip_count: 1, base_layer: 0, layer_count: 1 }, ImageFormat::Rgba8Unorm, ViewSwizzle([Green, Zero, Red, One]))?)
     } else { None };
     let sampler = device.create_sampler(SamplerDescriptor {
         address_u: if border { AddressMode::ClampToBorder } else { AddressMode::ClampToEdge },
@@ -132,7 +140,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         vertex_buffers: &buffers, bindings: &bindings, index: None,
         range: DrawRange { first: 0, count: 3 }, instances: DrawRange { first: 0, count: 1 }, base_vertex: 0, stencil_reference: None, blend_constant: None, depth: None, second_color: None, additional_colors: &[], resolve: None, viewport: None, scissor: None,
     };
-    let span_material = std::env::args().any(|arg| arg == "--span-material") && !srgb_view && !bc1_srgb && !border;
+    let span_material = std::env::args().any(|arg| arg == "--span-material") && !srgb_view && !bc1_srgb && !swizzled && !border;
     if span_material {
         let dark = device.create_buffer(BufferDescriptor::new(16, BufferUsage::UNIFORM | BufferUsage::COPY_DESTINATION)?)?;
         let dark_bytes: Vec<_> = [0.0f32, 0.0, 0.0, 1.0].into_iter().flat_map(f32::to_ne_bytes).collect();
@@ -151,6 +159,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert!((1..64).contains(&drawn));
     } else if border {
         assert_eq!(pixels.as_chunks::<4>().0.iter().filter(|pixel| **pixel == [255; 4]).count(), 18);
+    } else if swizzled {
+        assert_eq!(pixels.as_chunks::<4>().0.iter().filter(|pixel| **pixel == [200, 0, 9, 255]).count(), 18);
     } else if bc1_srgb {
         assert_eq!(pixels.as_chunks::<4>().0.iter().filter(|pixel| pixel[3] == 255 && pixel[..3].iter().all(|value| (56..=61).contains(value))).count(), 18);
     } else if srgb_view {
