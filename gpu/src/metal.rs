@@ -1536,6 +1536,7 @@ mod native {
             Ok(())
         }
 
+        pub(crate) fn supports_fragment_sample_index(&self)->bool{metal_supports_family(self.0.device.ptr(),1002)||metal_supports_family(self.0.device.ptr(),2002)}
         pub(crate) fn multisample_raster_support(&self)->crate::api::MultisampleRasterSupport{
             crate::api::MultisampleRasterSupport{alpha_to_one:metal_supports_family(self.0.device.ptr(),1002)||metal_supports_family(self.0.device.ptr(),2002),sample_shading:false}
         }
@@ -1550,7 +1551,7 @@ mod native {
             let options=plan.depth_raster_options();
             if options.bounds.is_some()||options.clamp_depth&&!self.depth_raster_support().clamp_depth||plan.logic_operation().is_some(){return Err(GpuError::NotImplemented(Backend::Metal));}
             let raster=plan.multisample_raster();
-            if raster.minimum_sample_shading.is_some()||raster.alpha_to_one&&!self.multisample_raster_support().alpha_to_one{return Err(GpuError::NotImplemented(Backend::Metal));}
+            if raster.minimum_sample_shading.is_some()||raster.alpha_to_one&&!self.multisample_raster_support().alpha_to_one||plan.uses_sample_index()&&!self.supports_fragment_sample_index(){return Err(GpuError::NotImplemented(Backend::Metal));}
             if plan.retain_multisample_color()&&!self.supports_color_resolve(){return Err(GpuError::NotImplemented(Backend::Metal));}
             if plan.uses_dual_source_blend()&&!self.supports_dual_source_blend(){return Err(GpuError::NotImplemented(Backend::Metal));}
             for color in plan.color().into_iter().chain(plan.second_color()).chain(plan.additional_colors().iter().copied()) { require_normalized_format(self.0.device.ptr(),color.format,plan.samples())?; }

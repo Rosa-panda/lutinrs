@@ -67,6 +67,7 @@ pub struct RenderPlan {
     retain_multisample_color:bool,
     sample_mask:Option<u32>,
     multisample_raster:crate::api::MultisampleRasterOptions,
+    sample_index:bool,
     alpha_to_coverage: bool,
     pub(crate) depth: Option<DepthState>,
     depth_bias: Option<DepthBias>,
@@ -109,6 +110,7 @@ impl GraphRenderDescriptor<'_> {
         if self.fragment.writes_depth() && (self.depth.is_none_or(|depth| !depth.write) || self.samples != 1 || self.depth_bias.is_some()) {
             return Err(invalid("custom fragment depth requires a writable single-sample depth attachment and no depth bias"));
         }
+        if self.fragment.uses_sample_index()&&!matches!(self.samples,2|4|8){return Err(invalid("fragment sample id requires multisample rasterization"));}
         if self.fragment.uses_point_coordinates() && self.topology != PrimitiveTopology::PointList {
             return Err(invalid("point-coordinate fragment shader requires point-list topology"));
         }
@@ -190,7 +192,7 @@ impl GraphRenderDescriptor<'_> {
                 return Err(invalid("vertex layout does not provide required typed graph input"));
             }
         }
-        Ok(RenderPlan { vertex_buffers: layouts, color: self.color, second_color: self.second_color, additional_colors: self.additional_colors.to_vec(), blend_constant: self.blend_constant,logic_operation:None,retain_multisample_color:false,sample_mask:None,multisample_raster:crate::api::MultisampleRasterOptions::default(), alpha_to_coverage: self.alpha_to_coverage, depth: self.depth, depth_bias: self.depth_bias,depth_raster_options:crate::api::DepthRasterOptions::default(), stencil: self.stencil, samples: self.samples, preserve_color: self.preserve_color, preserve_depth: self.preserve_depth, depth_only: false, topology: self.topology, polygon_mode: crate::api::PolygonMode::Fill, primitive_restart: false, point_size: self.vertex.point_size(),
+        Ok(RenderPlan { vertex_buffers: layouts, color: self.color, second_color: self.second_color, additional_colors: self.additional_colors.to_vec(), blend_constant: self.blend_constant,logic_operation:None,retain_multisample_color:false,sample_mask:None,multisample_raster:crate::api::MultisampleRasterOptions::default(),sample_index:self.fragment.uses_sample_index(), alpha_to_coverage: self.alpha_to_coverage, depth: self.depth, depth_bias: self.depth_bias,depth_raster_options:crate::api::DepthRasterOptions::default(), stencil: self.stencil, samples: self.samples, preserve_color: self.preserve_color, preserve_depth: self.preserve_depth, depth_only: false, topology: self.topology, polygon_mode: crate::api::PolygonMode::Fill, primitive_restart: false, point_size: self.vertex.point_size(),
             front_face: self.front_face, cull: self.cull, bindings: bindings.into_values().collect() })
     }
 }
@@ -214,6 +216,7 @@ impl RenderPlan {
         self.multisample_raster=options;Ok(())
     }
     pub const fn multisample_raster(&self)->crate::api::MultisampleRasterOptions{self.multisample_raster}
+    pub const fn uses_sample_index(&self)->bool{self.sample_index}
 
     pub const fn retain_multisample_color(&self)->bool{self.retain_multisample_color}
     pub(crate) fn set_retain_multisample_color(&mut self,retain:bool)->Result<(),GpuError>{

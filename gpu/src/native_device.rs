@@ -3191,6 +3191,16 @@ impl NativeDevice {
     }
     /// Vulkan core static sample mask; Metal fixed-function equivalent is not admitted.
     pub fn supports_sample_mask(&self)->bool{self.backend==Backend::Vulkan}
+    /// Shader sample-id is a separate native capability from Metal's absent
+    /// fixed minimum sample shading fraction.
+    pub fn supports_fragment_sample_index(&self)->bool{
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        {self.vulkan.multisample_raster_support().sample_shading}
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        {self.metal.supports_fragment_sample_index()}
+        #[cfg(not(any(target_os="android",target_os="linux",target_os="windows",target_os="macos",target_os="ios")))]
+        {false}
+    }
     pub fn multisample_raster_support(&self)->crate::api::MultisampleRasterSupport{
         #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
         {self.vulkan.multisample_raster_support()}
