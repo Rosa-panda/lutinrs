@@ -2060,8 +2060,9 @@ impl PersistentDevice {
     /// Record several compatible color pipeline draws within one native render
     /// pass. The current subset has one shared attachment and read-only inputs.
     pub(crate) fn draw_graph_sequence(&self, draws: &[VulkanPipelineDraw<'_>]) -> Result<(), GpuError> {
-        let (first_pipeline, _, first) = draws.first().ok_or(GpuError::InvalidDescriptor("empty graph sequence"))?;
+        let (first_pipeline, first_plan, first) = draws.first().ok_or(GpuError::InvalidDescriptor("empty graph sequence"))?;
         self.texture_owner(first.target)?;
+        let uses_stencil = first_plan.stencil().is_some();
         if let Some(depth) = &first.depth { self.texture_owner(depth.texture)?; }
         let first_render_pass = first_pipeline.render_pass.as_ref().ok_or(GpuError::InvalidNativeHandle("graph sequence render pass"))?.handle;
         let cache = self.cached_color_framebuffer(first_pipeline, first, first_render_pass)?;
@@ -2069,14 +2070,14 @@ impl PersistentDevice {
         let mut prepared = Vec::with_capacity(draws.len());
         for (pipeline, plan, draw) in draws {
             if !Rc::ptr_eq(&pipeline.context, &self.0) || !Rc::ptr_eq(draw.target, first.target) || draw.mip != first.mip || draw.extent != first.extent
-                || plan.preserve_depth() || plan.stencil().is_some() || plan.second_color().is_some() || !plan.additional_colors().is_empty() || plan.samples() != 1
+                || plan.preserve_depth() || plan.stencil().is_some() != uses_stencil || plan.second_color().is_some() || !plan.additional_colors().is_empty() || plan.samples() != 1
                 || plan.is_depth_only() || plan.preserve_color() || !draw.additional.is_empty() || draw.indirect.is_some() {
                 return Err(GpuError::InvalidDescriptor("incompatible graph sequence pass"));
             }
             let shared_depth = match (&first.depth, &draw.depth) {
-                (None, None) => true,
+                (None, None) => !uses_stencil,
                 (Some(first), Some(depth)) => Rc::ptr_eq(first.texture, depth.texture) && first.mip == depth.mip
-                    && first.clear.to_bits() == depth.clear.to_bits() && depth.stencil_clear == 0 && !depth.texture.descriptor.format().has_stencil(),
+                    && first.clear.to_bits() == depth.clear.to_bits() && first.stencil_clear == depth.stencil_clear && (uses_stencil || depth.stencil_clear == 0) && depth.texture.descriptor.format().has_stencil() == uses_stencil,
                 _ => false,
             };
             if !shared_depth { return Err(GpuError::InvalidDescriptor("incompatible graph sequence depth attachment")); }
@@ -2122,7 +2123,7 @@ impl PersistentDevice {
         // SAFETY: shared color attachment transitioned once for this entire pass.
         unsafe { barrier(session.command, color.1, COLOR_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (&color.2 as *const ImageBarrier).cast()) };
         if let Some((_, stage, transition)) = &depth_transition {
-            // SAFETY: same owned non-stencil depth attachment for entire compatible pass.
+            // SAFETY: same owned depth/stencil attachment for entire compatible pass.
             unsafe { barrier(session.command, *stage, DEPTH_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (transition as *const ImageBarrier).cast()) };
         }
         for (number, ((_, plan, draw), (pipeline, layout, buffers, index, descriptors))) in draws.iter().zip(&prepared).enumerate() {
@@ -2132,9 +2133,9 @@ impl PersistentDevice {
             offscreen::triangle::record_graph(library, session.command, offscreen::triangle::GraphDrawCommands {
                 pipeline: *pipeline, render_pass: first_render_pass, framebuffer, layout: *layout,
                 descriptor_set: descriptors.as_ref().map(|d| d.set), extent: draw.extent, clear: draw.clear,
-                depth_clear: draw.depth.as_ref().map(|depth| depth.clear), extra_clears: &[], stencil_clear: 0, depth_only: false, viewport: draw.viewport, scissor: draw.scissor,
+                depth_clear: draw.depth.as_ref().map(|depth| depth.clear), extra_clears: &[], stencil_clear: draw.depth.as_ref().map_or(0, |depth| depth.stencil_clear), depth_only: false, viewport: draw.viewport, scissor: draw.scissor,
                 buffers, index: *index, range: draw.range, instances: draw.instances, base_vertex: draw.base_vertex,
-                stencil_reference: None, default_stencil_reference: None, blend_constant: Some(draw.blend_constant.unwrap_or(plan.blend_constant())),
+                stencil_reference: draw.stencil_reference, default_stencil_reference: plan.stencil().map(|state| state.references()), blend_constant: Some(draw.blend_constant.unwrap_or(plan.blend_constant())),
                 additional: &[], span_geometry: &[], span_sets: &[], indirect: None, begin_pass: number == 0, end_pass: number + 1 == draws.len(),
             })?;
         }
