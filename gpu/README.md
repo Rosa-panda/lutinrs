@@ -315,3 +315,5 @@ Normal-matrix support uses typed `uniform_mat3` / `transform3`: column-major thr
 Ordinary stencil masking supports a single-sample attachment-only `Depth32FloatStencil8` format (native support required), per-face compare/fail/depth-fail/pass ops, 8-bit masks/reference and clear, and depth+stencil preservation between passes. Native Metal depth-stencil state and Vulkan front/back stencil states are connected; combined-format texture sampling, direct copies and multisample stencil remain explicitly unsupported. `stencil_graph` writes a triangle mask then tests it during a fullscreen color draw.
 
 `GraphBindingResource::UniformAt { buffer, offset }` binds a fixed 256-byte-aligned uniform subrange, validated against the graph scalar/vector/matrix byte range. Native Vulkan descriptor offset and Metal buffer offset are populated directly; no dynamic descriptor feature is used. Existing `Uniform` remains offset zero.
+
+`Graph::fragment_pair` emits two typed color outputs (SPIR-V location 0/1 and MSL color(0)/color(1)); native ordinary graph pipeline currently rejects the pair until the two-attachment state is connected.

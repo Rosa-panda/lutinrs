@@ -83,6 +83,7 @@ fn attribute_kind(format: VertexFormat) -> Option<ValueKind> {
 impl GraphRenderDescriptor<'_> {
     pub fn validate(self) -> Result<RenderPlan, GpuError> {
         validate_link(self.vertex, self.fragment)?;
+        if self.fragment.color_outputs() != 1 { return Err(invalid("current render pipeline accepts one color output")); }
         let mut bindings = BTreeMap::<u8, RenderBindingPlan>::new();
         for (visibility, source) in [(ShaderStages::VERTEX, self.vertex.bindings()), (ShaderStages::FRAGMENT, self.fragment.bindings())] {
             for shader in source {

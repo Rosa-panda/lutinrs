@@ -173,6 +173,7 @@ pub struct UniformMat3 { graph: u64, binding: u8 }
 
 #[derive(Clone, Debug)]
 pub struct FragmentShader {
+    color_outputs: u8,
     spirv: Vec<u32>,
     metal: String,
     inputs: Vec<InterfaceVariable>,
@@ -180,6 +181,7 @@ pub struct FragmentShader {
 }
 
 impl FragmentShader {
+    pub const fn color_outputs(&self) -> u8 { self.color_outputs }
     pub fn spirv(&self) -> &[u32] { &self.spirv }
     pub fn metal(&self) -> &str { &self.metal }
     pub fn inputs(&self) -> &[InterfaceVariable] { &self.inputs }
@@ -257,6 +259,7 @@ pub struct Varying {
 #[derive(Clone, Copy)]
 enum StageOutput<'a> {
     Fragment(usize),
+    FragmentPair(usize, usize),
     Vertex { position: usize, varyings: &'a [Varying] },
 }
 
@@ -569,7 +572,13 @@ impl Graph {
     /// the DAG size; shared intermediates are calculated once in either output.
     pub fn fragment(&self, output: Expr<Float4>) -> Result<FragmentShader, GpuError> {
         let stage = StageOutput::Fragment(self.get(output)?);
-        Ok(FragmentShader { spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
+        Ok(FragmentShader { color_outputs: 1, spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
+    }
+
+    /// Compile two independently typed color outputs at locations zero and one.
+    pub fn fragment_pair(&self, first: Expr<Float4>, second: Expr<Float4>) -> Result<FragmentShader, GpuError> {
+        let stage = StageOutput::FragmentPair(self.get(first)?, self.get(second)?);
+        Ok(FragmentShader { color_outputs: 2, spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
     }
 
     fn interface(&self) -> Vec<InterfaceVariable> {
@@ -631,6 +640,7 @@ impl Graph {
         }
         match output {
             StageOutput::Fragment(_) => source.push_str("fragment float4 gpu_fragment("),
+            StageOutput::FragmentPair(..) => source.push_str("struct GpuColorPair { float4 first [[color(0)]]; float4 second [[color(1)]]; };\nfragment GpuColorPair gpu_fragment("),
             StageOutput::Vertex { varyings, .. } => {
                 source.push_str("struct GpuOutput {\n  float4 position [[position]];\n");
                 for v in varyings {
@@ -665,6 +675,7 @@ impl Graph {
         self.emit_metal_nodes(&mut source, false);
         match output {
             StageOutput::Fragment(index) => { let _ = writeln!(source, "  return n{index};\n}}"); }
+            StageOutput::FragmentPair(first, second) => { let _ = writeln!(source, "  GpuColorPair output;\n  output.first = n{first};\n  output.second = n{second};\n  return output;\n}}"); }
             StageOutput::Vertex { position, varyings } => {
                 source.push_str("  GpuOutput output;\n");
                 let _ = writeln!(source, "  output.position = float4(n{position}.x, -n{position}.y, n{position}.z, n{position}.w);");
@@ -939,6 +950,7 @@ impl Graph {
         let mut globals = Vec::new();
         let mut body = Vec::new();
         let mut vertex_outputs = Vec::new();
+        let pair_output = if matches!(output, StageOutput::FragmentPair(..)) { Some(alloc()) } else { None };
         let mut resource_vars = [0u32; MAX_INPUTS];
 
         inst(&mut globals, 22, &[1, 32]);
@@ -1047,10 +1059,15 @@ impl Graph {
             }
         }
         match output {
-            StageOutput::Fragment(_) => {
+            StageOutput::Fragment(_) | StageOutput::FragmentPair(..) => {
                 interface.push(OUT);
                 inst(&mut annotations, 71, &[OUT, 30, 0]);
                 inst(&mut globals, 59, &[14, OUT, 3]);
+                if let Some(second) = pair_output {
+                    interface.push(second);
+                    inst(&mut annotations, 71, &[second, 30, 1]);
+                    inst(&mut globals, 59, &[14, second, 3]);
+                }
             }
             StageOutput::Vertex { varyings, .. } => {
                 interface.push(OUT_BLOCK);
@@ -1197,6 +1214,10 @@ impl Graph {
         words.extend(body);
         match output {
             StageOutput::Fragment(index) => inst(&mut words, 62, &[OUT, id(index)]),
+            StageOutput::FragmentPair(first, second) => {
+                inst(&mut words, 62, &[OUT, id(first)]);
+                inst(&mut words, 62, &[pair_output.expect("pair output allocated"), id(second)]);
+            }
             StageOutput::Vertex { position, .. } => {
                 inst(&mut words, 65, &[14, POSITION_POINTER, OUT_BLOCK, ZERO]);
                 inst(&mut words, 62, &[POSITION_POINTER, id(position)]);
