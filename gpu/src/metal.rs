@@ -1546,6 +1546,7 @@ mod native {
             self.active()?;
             let options=plan.depth_raster_options();
             if options.bounds.is_some()||options.clamp_depth&&!self.depth_raster_support().clamp_depth||plan.logic_operation().is_some(){return Err(GpuError::NotImplemented(Backend::Metal));}
+            if plan.retain_multisample_color()&&!self.supports_color_resolve(){return Err(GpuError::NotImplemented(Backend::Metal));}
             if plan.uses_dual_source_blend()&&!self.supports_dual_source_blend(){return Err(GpuError::NotImplemented(Backend::Metal));}
             for color in plan.color().into_iter().chain(plan.second_color()).chain(plan.additional_colors().iter().copied()) { require_normalized_format(self.0.device.ptr(),color.format,plan.samples())?; }
             if (plan.polygon_mode() == crate::api::PolygonMode::Line || plan.point_size().is_some_and(|size| size > 1)) && !metal_supports_family(self.0.device.ptr(), 1002) && !metal_supports_family(self.0.device.ptr(), 2002) {
@@ -1697,7 +1698,7 @@ mod native {
             self.same(first.target)?;
             let depth_only = first_plan.is_depth_only();
             let samples = first_plan.samples();
-            let preserve_color = first_plan.preserve_color();
+            let preserve_color = first_plan.preserve_color();let retain_msaa=first_plan.retain_multisample_color();
             let preserve_depth = first_plan.preserve_depth();
             if preserve_color && first.target.initialized_mips.get() & (1 << first.mip) == 0 {
                 return Err(GpuError::InvalidDescriptor("cannot preserve uninitialized Metal sequence color attachment"));
@@ -1793,7 +1794,7 @@ mod native {
             if let Some((resolve, level)) = first.resolve {
                 send!(attachment, c"setResolveTexture:", (), Object => resolve.ptr());
                 send!(attachment, c"setResolveLevel:", (), usize => level as usize);
-                send!(attachment, c"setStoreAction:", (), usize => 2);
+                send!(attachment,c"setStoreAction:",(),usize=>if retain_msaa{3}else{2});
             } else { send!(attachment, c"setStoreAction:", (), usize => STORE); }
             let clear = ClearColor { red: f64::from(first.clear[0]), green: f64::from(first.clear[1]), blue: f64::from(first.clear[2]), alpha: f64::from(first.clear[3]) };
             send!(attachment, c"setClearColor:", (), ClearColor => clear);
@@ -1805,7 +1806,7 @@ mod native {
                 if let Some((resolve,mip)) = color.resolve {
                     send!(attachment, c"setResolveTexture:", (), Object => resolve.ptr());
                     send!(attachment, c"setResolveLevel:", (), usize => mip as usize);
-                    send!(attachment, c"setStoreAction:", (), usize => 2);
+                    send!(attachment,c"setStoreAction:",(),usize=>if retain_msaa{3}else{2});
                 } else { send!(attachment,c"setStoreAction:", (), usize => STORE); }
                 let clear=ClearColor { red:f64::from(color.clear[0]),green:f64::from(color.clear[1]),blue:f64::from(color.clear[2]),alpha:f64::from(color.clear[3]) };
                 send!(attachment,c"setClearColor:", (), ClearColor => clear);
@@ -1917,10 +1918,10 @@ mod native {
             }
             send!(encoder.as_ptr(), c"endEncoding", ());
             let completed = self.complete(command, &owners);
-            if !depth_only { Self::set_initialized(first.target, first.mip, completed.is_ok() && first.resolve.is_none()); }
+            if !depth_only { Self::set_initialized(first.target, first.mip, completed.is_ok() && (first.resolve.is_none()||retain_msaa)); }
             if let Some((resolve, level)) = first.resolve { Self::set_initialized(resolve, level, completed.is_ok()); }
             for color in first.second_color.iter().chain(&first.additional_colors) {
-                Self::set_initialized(color.texture,color.mip,completed.is_ok() && color.resolve.is_none());
+                Self::set_initialized(color.texture,color.mip,completed.is_ok() && (color.resolve.is_none()||retain_msaa));
                 if let Some((resolve,mip)) = color.resolve { Self::set_initialized(resolve,mip,completed.is_ok()); }
             }
             if let Some(depth) = &first.depth { Self::set_initialized(depth.texture, depth.mip, completed.is_ok()); }
@@ -2018,7 +2019,7 @@ mod native {
                 send!(attachment, c"setResolveTexture:", (), Object => resolve.ptr());
                 send!(attachment, c"setResolveLevel:", (), usize => mip as usize);
                 // MTLStoreActionMultisampleResolve; multisample data is not preserved.
-                send!(attachment, c"setStoreAction:", (), usize => 2);
+                send!(attachment,c"setStoreAction:",(),usize=>if plan.retain_multisample_color(){3}else{2});
             } else {
                 send!(attachment, c"setStoreAction:", (), usize => STORE);
             }
@@ -2034,7 +2035,7 @@ mod native {
                 if let Some((resolve, mip)) = color.resolve {
                     send!(attachment, c"setResolveTexture:", (), Object => resolve.ptr());
                     send!(attachment, c"setResolveLevel:", (), usize => mip as usize);
-                    send!(attachment, c"setStoreAction:", (), usize => 2);
+                    send!(attachment,c"setStoreAction:",(),usize=>if plan.retain_multisample_color(){3}else{2});
                 } else { send!(attachment, c"setStoreAction:", (), usize => STORE); }
                 let clear = ClearColor { red: f64::from(color.clear[0]), green: f64::from(color.clear[1]), blue: f64::from(color.clear[2]), alpha: f64::from(color.clear[3]) };
                 send!(attachment, c"setClearColor:", (), ClearColor => clear);
@@ -2197,9 +2198,9 @@ mod native {
             }
             send!(encoder.as_ptr(), c"endEncoding", ());
             let completed = self.complete(command, &owners);
-            if !plan.is_depth_only() { Self::set_initialized(draw.target, draw.mip, completed.is_ok() && draw.resolve.is_none()); }
+            if !plan.is_depth_only() { Self::set_initialized(draw.target, draw.mip, completed.is_ok() && (draw.resolve.is_none()||plan.retain_multisample_color())); }
             for color in draw.second_color.iter().chain(&draw.additional_colors) {
-                Self::set_initialized(color.texture, color.mip, completed.is_ok() && color.resolve.is_none());
+                Self::set_initialized(color.texture, color.mip, completed.is_ok() && (color.resolve.is_none()||plan.retain_multisample_color()));
                 if let Some((resolve, mip)) = color.resolve { Self::set_initialized(resolve, mip, completed.is_ok()); }
             }
             if let Some((resolve, mip)) = draw.resolve { Self::set_initialized(resolve, mip, completed.is_ok()); }

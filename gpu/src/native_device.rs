@@ -2951,6 +2951,23 @@ impl NativeDevice {
         self.create_graph_pipeline_inner(descriptor, false, crate::api::PolygonMode::Fill, true)
     }
 
+    /// Compose ordinary optional raster/logic/primitive-restart/MSAA controls
+    /// with one native color pipeline, retaining each backend feature gate.
+    pub fn create_graph_pipeline_with_options(&self,descriptor:GraphRenderDescriptor<'_>,options:crate::api::GraphPipelineOptions)->Result<NativeRenderPipeline,GpuError>{
+        let mut plan=descriptor.validate_for_depth(false)?;
+        plan.set_polygon_mode(options.polygon_mode)?;
+        plan.set_primitive_restart(options.primitive_restart)?;
+        plan.set_depth_raster_options(options.depth_raster)?;
+        if let Some(operation)=options.logic_operation{plan.set_logic_operation(operation)?;}
+        plan.set_retain_multisample_color(options.retain_multisample_color)?;
+        self.finish_graph_pipeline(descriptor,plan)
+    }
+    /// Preserve source multisample color after its ordinary render-pass resolve.
+    /// Metal requires admitted combined store/resolve support; Vulkan already stores.
+    pub fn create_graph_pipeline_retained_msaa(&self,descriptor:GraphRenderDescriptor<'_>)->Result<NativeRenderPipeline,GpuError>{
+        self.create_graph_pipeline_with_options(descriptor,crate::api::GraphPipelineOptions{retain_multisample_color:true,..crate::api::GraphPipelineOptions::default()})
+    }
+
     /// Ordinary color+depth pipeline with explicit optional native depth clamp,
     /// depth-bounds test and bias clamp. Feature support is checked by backend.
     pub fn create_graph_pipeline_depth_options(&self,descriptor:GraphRenderDescriptor<'_>,options:crate::api::DepthRasterOptions)->Result<NativeRenderPipeline,GpuError>{
@@ -3659,13 +3676,14 @@ impl NativeDevice {
         let samples = draws[0].pipeline.plan.samples();
         let preserve_color = draws[0].pipeline.plan.preserve_color();
         let preserve_depth = draws[0].pipeline.plan.preserve_depth();
+        let retain_msaa=draws[0].pipeline.plan.retain_multisample_color();
         let first_depth = draws[0].request.depth;
         let uses_stencil = draws[0].pipeline.plan.stencil().is_some();
         let mut areas = Vec::with_capacity(draws.len());
         for (number,draw) in draws.iter().enumerate() {
             let plan = &draw.pipeline.plan;
             let request = draw.request;
-            if plan.is_depth_only() != depth_only || plan.preserve_color() != preserve_color || plan.preserve_depth() != preserve_depth || plan.samples() != samples || plan.stencil().is_some() != uses_stencil
+            if plan.is_depth_only() != depth_only || plan.preserve_color() != preserve_color || plan.preserve_depth() != preserve_depth || plan.retain_multisample_color() != retain_msaa || plan.samples() != samples || plan.stencil().is_some() != uses_stencil
                 || request.stencil_reference.is_some() && !uses_stencil || request.blend_constant.is_some_and(|constant| depth_only || constant.iter().any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))) {
                 return Err(GpuError::InvalidDescriptor("graph sequence requires compatible color pipelines with matching attachment load actions"));
             }
