@@ -380,13 +380,22 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 ## static glTF import
 
 `lutinrs_three::GltfImageInput` — [src/import.rs](src/import.rs#L402)  
-`lutinrs_three::import_glb` — [src/import.rs](src/import.rs#L1432)  
-`lutinrs_three::import_glb_with_images` — [src/import.rs](src/import.rs#L1435)  
-`lutinrs_three::import_gltf_json` — [src/import.rs](src/import.rs#L1485)  
-`lutinrs_three::import_gltf_json_with_resources` — [src/import.rs](src/import.rs#L1491)  
+`lutinrs_three::import_glb` — [src/import.rs](src/import.rs#L1508)  
+`lutinrs_three::import_glb_with_images` — [src/import.rs](src/import.rs#L1511)  
+`lutinrs_three::import_gltf_json` — [src/import.rs](src/import.rs#L1578)  
+`lutinrs_three::import_gltf_json_with_resources` — [src/import.rs](src/import.rs#L1584)  
 `lutinrs_three::ImportError` — [src/import.rs](src/import.rs#L10)  
-`lutinrs_three::import_typed_instanced_glb` — [src/import.rs](src/import.rs#L1393)  
-`lutinrs_three::import_typed_instanced_gltf_json` — [src/import.rs](src/import.rs#L1403)
+`lutinrs_three::import_typed_instanced_glb` — [src/import.rs](src/import.rs#L1469)  
+`lutinrs_three::import_typed_instanced_gltf_json` — [src/import.rs](src/import.rs#L1479)
+
+`lutinrs_three::GltfImportOptions` — [src/import.rs](src/import.rs#L1349)  
+`lutinrs_three::GltfAssetInfo` — [src/import.rs](src/import.rs#L1356)  
+`lutinrs_three::GltfSceneInfo` — [src/import.rs](src/import.rs#L1361)  
+`lutinrs_three::GltfSceneCatalog` — [src/import.rs](src/import.rs#L1367)  
+`lutinrs_three::glb_scene_catalog` — [src/import.rs](src/import.rs#L1422)  
+`lutinrs_three::gltf_json_scene_catalog` — [src/import.rs](src/import.rs#L1425)  
+`lutinrs_three::import_glb_with_options` — [src/import.rs](src/import.rs#L1530)  
+`lutinrs_three::import_gltf_json_with_options` — [src/import.rs](src/import.rs#L1594)  
 
 ## texture data/sampling
 
@@ -730,14 +739,14 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 
 - `lutinrs_three::TTFLoader` — [src/font/ttf.rs](src/font/ttf.rs#L386)
 
-- `lutinrs_three::glb_material_variant_names` — [src/import.rs](src/import.rs#L1384)
-- `lutinrs_three::gltf_json_material_variant_names` — [src/import.rs](src/import.rs#L1387)
-- `lutinrs_three::import_glb_with_material_variant` — [src/import.rs](src/import.rs#L1441)
-- `lutinrs_three::import_glb_with_material_variant_and_images` — [src/import.rs](src/import.rs#L1444)
-- `lutinrs_three::import_gltf_json_with_material_variant` — [src/import.rs](src/import.rs#L1494)
+- `lutinrs_three::glb_material_variant_names` — [src/import.rs](src/import.rs#L1460)
+- `lutinrs_three::gltf_json_material_variant_names` — [src/import.rs](src/import.rs#L1463)
+- `lutinrs_three::import_glb_with_material_variant` — [src/import.rs](src/import.rs#L1515)
+- `lutinrs_three::import_glb_with_material_variant_and_images` — [src/import.rs](src/import.rs#L1518)
+- `lutinrs_three::import_gltf_json_with_material_variant` — [src/import.rs](src/import.rs#L1587)
 
-- `lutinrs_three::import_glb_with_r188_material_extensions` — [src/import.rs](src/import.rs#L1449)
-- `lutinrs_three::import_gltf_json_with_r188_material_extensions` — [src/import.rs](src/import.rs#L1497)
+- `lutinrs_three::import_glb_with_r188_material_extensions` — [src/import.rs](src/import.rs#L1523)
+- `lutinrs_three::import_gltf_json_with_r188_material_extensions` — [src/import.rs](src/import.rs#L1590)
 - `lutinrs_three::export_glb_with_r188_material_extensions` — [src/glb.rs](src/glb.rs#L951)
 - `lutinrs_three::export_gltf_json_with_r188_material_extensions` — [src/glb.rs](src/glb.rs#L1080)
 

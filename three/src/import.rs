@@ -1343,40 +1343,116 @@ fn resolve_material_variant(doc:&mut Json,active:Option<usize>)->Result<(),Impor
     Ok(())
 }
 
-fn split_glb(bytes:&[u8])->Result<(Json,&[u8]),ImportError>{
-    if bytes.len() > MAX_BYTES {
-        return Err(ImportError::TooLarge);
+/// Selection for the static loader. None uses the document's default
+/// scene (or index zero); material variants remain explicitly opt-in.
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub struct GltfImportOptions{
+    pub scene_index:Option<usize>,
+    pub material_variant:Option<usize>,
+    pub r188_material_extensions:bool,
+}
+/// Original authored asset metadata; no resource loading is performed.
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct GltfAssetInfo{
+    pub version:String,pub min_version:Option<String>,
+    pub generator:Option<String>,pub copyright:Option<String>,
+}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct GltfSceneInfo{
+    pub name:Option<String>,pub root_nodes:Vec<usize>,
+}
+/// Scene declarations in original index order. The static loader imports
+/// one selected scene; unused declarations are not instantiated.
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct GltfSceneCatalog{
+    pub asset:GltfAssetInfo,pub default_scene:Option<usize>,pub scenes:Vec<GltfSceneInfo>,
+}
+impl GltfSceneCatalog{
+    pub fn effective_default(&self)->Option<usize>{
+        self.default_scene.or_else(||(!self.scenes.is_empty()).then_some(0))
     }
-    if bytes.get(..4) != Some(b"glTF")
-        || u32at(bytes, 4)? != 2
-        || u32at(bytes, 8)? as usize != bytes.len()
-    {
-        return Err(ImportError::InvalidContainer);
+}
+fn checked_asset(doc:&Json)->Result<&Json,ImportError>{
+    let asset=required(doc,"asset")?;asset.object()?;
+    if required(asset,"version")?.string()? != "2.0"{return Err(ImportError::Unsupported);}
+    if let Some(version)=asset.get("minVersion"){
+        let version=version.string()?;
+        let (a,b)=version.split_once('.').ok_or(ImportError::InvalidJson)?;
+        if a.is_empty()||b.is_empty()||!a.bytes().all(|c|c.is_ascii_digit())||!b.bytes().all(|c|c.is_ascii_digit()){return Err(ImportError::InvalidJson);}
+        let major=a.parse::<u32>().map_err(|_|ImportError::InvalidJson)?;
+        let minor=b.parse::<u32>().map_err(|_|ImportError::InvalidJson)?;
+        if (major,minor)>(2,0){return Err(ImportError::UnsupportedFeature(format!("glTF minVersion {version}")));}
     }
-    let json_n = u32at(bytes, 12)? as usize;
-    let json_end = 20usize.checked_add(json_n).ok_or(ImportError::TooLarge)?;
-    if !json_n.is_multiple_of(4) || bytes.get(16..20) != Some(b"JSON") {
-        return Err(ImportError::InvalidContainer);
-    }
-    let doc = json::parse(
-        bytes
-            .get(20..json_end)
-            .ok_or(ImportError::InvalidContainer)?,
-    )?;
-    let bin = if json_end == bytes.len() {
-        &[][..]
-    } else {
-        let n = u32at(bytes, json_end)? as usize;
-        let start = json_end.checked_add(8).ok_or(ImportError::TooLarge)?;
-        let end = start.checked_add(n).ok_or(ImportError::TooLarge)?;
-        if end != bytes.len()
-            || !n.is_multiple_of(4)
-            || bytes.get(json_end + 4..start) != Some(b"BIN\0")
-        {
-            return Err(ImportError::InvalidContainer);
-        }
-        &bytes[start..end]
+    Ok(asset)
+}
+fn optional_metadata(j:&Json,key:&str)->Result<Option<String>,ImportError>{
+    let Some(v)=j.get(key)else{return Ok(None);};let value=v.string()?;
+    if value.len()>1024*1024{return Err(ImportError::TooLarge);}
+    Ok(Some(value.to_owned()))
+}
+fn scene_catalog(doc:&Json)->Result<GltfSceneCatalog,ImportError>{
+    let asset=checked_asset(doc)?;
+    let info=GltfAssetInfo{
+        version:required(asset,"version")?.string()?.to_owned(),
+        min_version:optional_metadata(asset,"minVersion")?,
+        generator:optional_metadata(asset,"generator")?,
+        copyright:optional_metadata(asset,"copyright")?,
     };
+    let definitions=array(doc,"scenes")?;let nodes=array(doc,"nodes")?;
+    if definitions.len()>100_000||nodes.len()>100_000{return Err(ImportError::TooLarge);}
+    let default_scene=doc.get("scene").map(Json::uint).transpose()?;
+    if default_scene.is_some_and(|i|i>=definitions.len()){return Err(ImportError::InvalidReference);}
+    let mut scenes=Vec::with_capacity(definitions.len());let mut root_count=0usize;
+    for definition in definitions{
+        definition.object()?;
+        let roots=array(definition,"nodes")?;
+        root_count=root_count.checked_add(roots.len()).filter(|&n|n<=1_000_000).ok_or(ImportError::TooLarge)?;
+        let mut unique=std::collections::BTreeSet::new();let mut root_nodes=Vec::with_capacity(roots.len());
+        for root in roots{
+            let id=root.uint()?;
+            if id>=nodes.len(){return Err(ImportError::InvalidReference);}
+            if !unique.insert(id){return Err(ImportError::InvalidScene);}
+            root_nodes.push(id);
+        }
+        scenes.push(GltfSceneInfo{name:optional_metadata(definition,"name")?,root_nodes});
+    }
+    Ok(GltfSceneCatalog{asset:info,default_scene,scenes})
+}
+/// Inspect scene metadata without instantiating mesh or texture resources.
+pub fn glb_scene_catalog(bytes:&[u8])->Result<GltfSceneCatalog,ImportError>{
+    let (doc,_)=split_glb(bytes)?;scene_catalog(&doc)
+}
+pub fn gltf_json_scene_catalog(bytes:&[u8])->Result<GltfSceneCatalog,ImportError>{
+    if bytes.len()>MAX_BYTES{return Err(ImportError::TooLarge);}
+    scene_catalog(&json::parse(bytes)?)
+}
+fn split_glb(bytes:&[u8])->Result<(Json,Option<&[u8]>),ImportError>{
+    if bytes.len()>MAX_BYTES{return Err(ImportError::TooLarge);}
+    if bytes.get(..4)!=Some(b"glTF")||u32at(bytes,4)?!=2||u32at(bytes,8)? as usize!=bytes.len(){
+        return Err(ImportError::InvalidContainer);
+    }
+    let json_n=u32at(bytes,12)? as usize;
+    let json_end=20usize.checked_add(json_n).ok_or(ImportError::TooLarge)?;
+    if !json_n.is_multiple_of(4)||bytes.get(16..20)!=Some(b"JSON"){return Err(ImportError::InvalidContainer);}
+    let doc=json::parse(bytes.get(20..json_end).ok_or(ImportError::InvalidContainer)?)?;
+    let mut bin=None;let mut offset=json_end;let mut chunks=0usize;
+    while offset<bytes.len(){
+        chunks+=1;if chunks>4096{return Err(ImportError::TooLarge);}
+        let n=u32at(bytes,offset)? as usize;
+        let start=offset.checked_add(8).ok_or(ImportError::TooLarge)?;
+        let end=start.checked_add(n).ok_or(ImportError::TooLarge)?;
+        if !n.is_multiple_of(4)||end>bytes.len(){return Err(ImportError::InvalidContainer);}
+        let kind=bytes.get(offset+4..start).ok_or(ImportError::InvalidContainer)?;
+        if kind==b"JSON"{return Err(ImportError::InvalidContainer);}
+        if kind==b"BIN\0"{
+            if chunks!=1||bin.is_some(){return Err(ImportError::InvalidContainer);}
+            bin=Some(&bytes[start..end]);
+        }
+        // The GLB specification permits additional chunk types after the
+        // known chunks; unsupported required extensions are still rejected
+        // by the static reader. Never interpret unknown chunk payloads.
+        offset=end;
+    }
     Ok((doc,bin))
 }
 /// Names in original root extension order; choose by index, not assumed name
@@ -1391,7 +1467,7 @@ pub fn gltf_json_material_variant_names(bytes:&[u8])->Result<Vec<String>,ImportE
 /// vertex arrays per instance or primitive. Only the standard one-buffer
 /// static subset is admitted; arbitrary scenes use import_glb as before.
 pub fn import_typed_instanced_glb(bytes:&[u8])->Result<crate::TypedInstancedMesh,ImportError>{
-    let (doc,bin)=split_glb(bytes)?;
+    let (doc,bin)=split_glb(bytes)?;let bin=bin.ok_or(ImportError::InvalidContainer)?;
     let definitions=array(&doc,"buffers")?;
     if definitions.len()!=1{return Err(ImportError::UnsupportedFeature("compact typed instancing requires one embedded buffer".into()));}
     require_absent(&definitions[0],&["uri","extensions"])?;
@@ -1410,7 +1486,7 @@ pub fn import_typed_instanced_gltf_json(bytes:&[u8],buffer:&[u8])->Result<crate:
 }
 fn compact_typed_document<'a>(doc:&'a Json,buffers:Vec<&'a[u8]>)->Result<crate::TypedInstancedMesh,ImportError>{
     if array(doc,"images")?.len()>4096{return Err(ImportError::TooLarge);}
-    let (mut reader,root)=static_document_reader(doc,buffers,&[],false)?;
+    let (mut reader,root)=static_document_reader(doc,buffers,&[],GltfImportOptions::default())?;
     if root.get("extras").is_some(){return Err(ImportError::UnsupportedFeature("compact typed batch scene extras".into()));}
     let roots=array(root,"nodes")?;if roots.len()!=1{return Err(ImportError::UnsupportedFeature("compact typed batch requires one scene root".into()));}
     let node=array(doc,"nodes")?.get(roots[0].uint()?).ok_or(ImportError::InvalidReference)?;
@@ -1429,54 +1505,71 @@ fn compact_typed_document<'a>(doc:&'a Json,buffers:Vec<&'a[u8]>)->Result<crate::
     for(i,matrix)in matrices.into_iter().enumerate(){batch.set_matrix_at(i,matrix).map_err(|_|ImportError::InvalidAttribute)?;}
     Ok(batch)
 }
-pub fn import_glb(bytes: &[u8]) -> Result<Scene, ImportError> {
+pub fn import_glb(bytes:&[u8])->Result<Scene,ImportError>{
     import_glb_with_images(bytes,&[])
 }
 pub fn import_glb_with_images(bytes:&[u8],images:&[Option<GltfImageInput<'_>>])->Result<Scene,ImportError>{
-    import_glb_variant_internal(bytes,images,None,false)
+    import_glb_with_options(bytes,&[],images,GltfImportOptions::default())
 }
 /// Instantiate an ordinary static scene with one authored material variant.
-/// The scene owns the resolved materials; this does not retain a live
-/// variant registry or implement renderer switching.
 pub fn import_glb_with_material_variant(bytes:&[u8],variant:usize)->Result<Scene,ImportError>{
-    import_glb_variant_internal(bytes,&[],Some(variant),false)
+    import_glb_with_options(bytes,&[],&[],GltfImportOptions{material_variant:Some(variant),..Default::default()})
 }
 pub fn import_glb_with_material_variant_and_images(bytes:&[u8],variant:usize,images:&[Option<GltfImageInput<'_>>])->Result<Scene,ImportError>{
-    import_glb_variant_internal(bytes,images,Some(variant),false)
+    import_glb_with_options(bytes,&[],images,GltfImportOptions{material_variant:Some(variant),..Default::default()})
 }
 /// Explicit opt-in to the material extensions implemented by pinned Three.js
 /// r188 whose specification status is not asserted here.
 pub fn import_glb_with_r188_material_extensions(bytes:&[u8],images:&[Option<GltfImageInput<'_>>],variant:Option<usize>)->Result<Scene,ImportError>{
-    import_glb_variant_internal(bytes,images,variant,true)
+    import_glb_with_options(bytes,&[],images,GltfImportOptions{material_variant:variant,r188_material_extensions:true,..Default::default()})
 }
-fn import_glb_variant_internal(bytes:&[u8],images:&[Option<GltfImageInput<'_>>],active:Option<usize>,r188_material_extensions:bool)->Result<Scene,ImportError>{
+/// Static GLB scene selection and index-addressed caller-supplied resources.
+/// The standard embedded BIN is authoritative and may not be overridden.
+/// External URI strings are identifiers only: no filesystem/network lookup.
+/// An empty resource list permits embedded BIN and supported data URIs.
+pub fn import_glb_with_options(bytes:&[u8],supplied:&[Option<&[u8]>],images:&[Option<GltfImageInput<'_>>],options:GltfImportOptions)->Result<Scene,ImportError>{
     let (mut doc,bin)=split_glb(bytes)?;
-    resolve_material_variant(&mut doc,active)?;
+    resolve_material_variant(&mut doc,options.material_variant)?;
     let (meshopt,required_compression)=meshopt_flags(&doc)?;
-    let definitions=array(&doc,"buffers")?;
-    if definitions.len()>4096||!meshopt&&definitions.len()>1{return Err(ImportError::Unsupported);}
-    let mut raw=Vec::with_capacity(definitions.len());
-    if definitions.is_empty()&&!bin.is_empty(){return Err(ImportError::InvalidContainer);}
+    let definitions=array(&doc,"buffers")?;let image_defs=array(&doc,"images")?;
+    if definitions.len()>4096||(!supplied.is_empty()&&supplied.len()!=definitions.len())||
+        image_defs.len()>4096||(!images.is_empty()&&images.len()!=image_defs.len()){return Err(ImportError::InvalidReference);}
+    if definitions.is_empty()&&bin.is_some(){return Err(ImportError::InvalidContainer);}
+    let mut owned=Vec::<Option<Vec<u8>>>::with_capacity(definitions.len());
+    let mut borrowed=Vec::with_capacity(definitions.len());let mut total=0usize;
     for(i,b)in definitions.iter().enumerate(){
-        let fallback=meshopt_fallback(b,meshopt)?;
-        let length=required(b,"byteLength")?.uint()?;
-        if i==0{
-            require_absent(b,&["uri"])?;
-            if length>bin.len()||bin.len()-length>3{return Err(ImportError::InvalidContainer);}
-            raw.push(Some(&bin[..length]));
-        }else{
-            if let Some(uri)=b.get("uri"){
-                uri.string()?;
-                if !fallback{return Err(ImportError::UnsupportedFeature("external GLB buffer".into()));}
-            }else if !required_compression{return Err(ImportError::InvalidContainer);}
-            raw.push(None);
-        }
+        let fallback=meshopt_fallback(b,meshopt)?;let length=required(b,"byteLength")?.uint()?;
+        total=total.checked_add(length).filter(|&n|n<=MAX_BYTES).ok_or(ImportError::TooLarge)?;
+        let supplied=supplied.get(i).copied().flatten();
+        let uri=b.get("uri").map(Json::string).transpose()?;
+        if i==0&&uri.is_none()&&bin.is_some(){
+            let data=bin.ok_or(ImportError::InvalidContainer)?;
+            if supplied.is_some()||length>data.len()||data.len()-length>3{return Err(ImportError::InvalidContainer);}
+            owned.push(None);borrowed.push(Some(&data[..length]));
+        }else if i==0&&uri.is_some()&&bin.is_some(){
+            return Err(ImportError::InvalidContainer);
+        }else if let Some(uri)=uri{
+            if let Some(data)=supplied{
+                if data.len()!=length{return Err(ImportError::InvalidContainer);}
+                owned.push(None);borrowed.push(Some(data));
+            }else if let Some(prefix)=embedded_buffer_prefix(uri){
+                let data=decode_embedded(uri,prefix)?;
+                if data.len()!=length{return Err(ImportError::InvalidContainer);}
+                owned.push(Some(data));borrowed.push(None);
+            }else if fallback{
+                owned.push(None);borrowed.push(None);
+            }else{
+                return Err(ImportError::UnsupportedFeature((if i==0{"uri"}else{"external GLB buffer"}).into()));
+            }
+        }else if required_compression{
+            if let Some(data)=supplied{if data.len()!=length{return Err(ImportError::InvalidContainer);}}
+            owned.push(None);borrowed.push(supplied);
+        }else{return Err(ImportError::InvalidContainer);}
     }
+    let raw=owned.iter().zip(borrowed).map(|(owned,borrowed)|owned.as_deref().or(borrowed)).collect::<Vec<_>>();
     let decoded=resolve_meshopt(&mut doc,&raw,meshopt,required_compression)?;
     let buffers=raw.iter().map(|v|v.unwrap_or(&[])).chain(decoded.iter().map(Vec::as_slice)).collect::<Vec<_>>();
-    let definitions=array(&doc,"images")?;
-    if definitions.len()>4096||(!images.is_empty()&&images.len()!=definitions.len()){return Err(ImportError::InvalidReference);}
-    import_document(&doc,buffers,images,r188_material_extensions)
+    import_document(&doc,buffers,images,options)
 }
 
 /// Local JSON glTF with caller-supplied raw buffers indexed by the document.
@@ -1489,17 +1582,18 @@ pub fn import_gltf_json(bytes:&[u8],supplied:&[Option<&[u8]>])->Result<Scene,Imp
 /// Missing resources may be embedded data URIs; external URI resolution is
 /// deliberately not performed by the library.
 pub fn import_gltf_json_with_resources(bytes:&[u8],supplied:&[Option<&[u8]>],images:&[Option<GltfImageInput<'_>>])->Result<Scene,ImportError>{
-    import_gltf_json_variant_internal(bytes,supplied,images,None,false)
+    import_gltf_json_with_options(bytes,supplied,images,GltfImportOptions::default())
 }
 pub fn import_gltf_json_with_material_variant(bytes:&[u8],variant:usize,supplied:&[Option<&[u8]>],images:&[Option<GltfImageInput<'_>>])->Result<Scene,ImportError>{
-    import_gltf_json_variant_internal(bytes,supplied,images,Some(variant),false)
+    import_gltf_json_with_options(bytes,supplied,images,GltfImportOptions{material_variant:Some(variant),..Default::default()})
 }
 pub fn import_gltf_json_with_r188_material_extensions(bytes:&[u8],supplied:&[Option<&[u8]>],images:&[Option<GltfImageInput<'_>>],variant:Option<usize>)->Result<Scene,ImportError>{
-    import_gltf_json_variant_internal(bytes,supplied,images,variant,true)
+    import_gltf_json_with_options(bytes,supplied,images,GltfImportOptions{material_variant:variant,r188_material_extensions:true,..Default::default()})
 }
-fn import_gltf_json_variant_internal(bytes:&[u8],supplied:&[Option<&[u8]>],images:&[Option<GltfImageInput<'_>>],active:Option<usize>,r188_material_extensions:bool)->Result<Scene,ImportError>{
+/// Explicit selection of a static scene and indexed local resources.
+pub fn import_gltf_json_with_options(bytes:&[u8],supplied:&[Option<&[u8]>],images:&[Option<GltfImageInput<'_>>],options:GltfImportOptions)->Result<Scene,ImportError>{
     if bytes.len()>MAX_BYTES{return Err(ImportError::TooLarge);}
-    let mut doc=json::parse(bytes)?;resolve_material_variant(&mut doc,active)?;
+    let mut doc=json::parse(bytes)?;resolve_material_variant(&mut doc,options.material_variant)?;
     let (meshopt,required_compression)=meshopt_flags(&doc)?;
     let definitions=array(&doc,"buffers")?;
     let image_defs=array(&doc,"images")?;
@@ -1513,7 +1607,7 @@ fn import_gltf_json_variant_internal(bytes:&[u8],supplied:&[Option<&[u8]>],image
         else if fallback&&b.get("uri").is_some(){required(b,"uri")?.string()?;owned.push(None);}
         else if let Some(uri)=b.get("uri"){
             let uri=uri.string()?;
-            let prefix=if uri.starts_with("data:application/octet-stream;base64,"){"data:application/octet-stream;base64,"}else if uri.starts_with("data:application/gltf-buffer;base64,"){"data:application/gltf-buffer;base64,"}else{return Err(ImportError::UnsupportedFeature("buffer not provided; external URI resolution is not supported".into()));};
+            let prefix=embedded_buffer_prefix(uri).ok_or_else(||ImportError::UnsupportedFeature("buffer not provided; external URI resolution is not supported".into()))?;
             let data=decode_embedded(uri,prefix)?;if data.len()!=n{return Err(ImportError::InvalidContainer);}owned.push(Some(data));
         }else if required_compression{owned.push(None);}
         else{return Err(ImportError::InvalidReference);}
@@ -1521,7 +1615,10 @@ fn import_gltf_json_variant_internal(bytes:&[u8],supplied:&[Option<&[u8]>],image
     let raw=owned.iter().enumerate().map(|(i,v)|v.as_deref().or_else(||supplied.get(i).copied().flatten())).collect::<Vec<_>>();
     let decoded=resolve_meshopt(&mut doc,&raw,meshopt,required_compression)?;
     let buffers=raw.iter().map(|v|v.unwrap_or(&[])).chain(decoded.iter().map(Vec::as_slice)).collect::<Vec<_>>();
-    import_document(&doc,buffers,images,r188_material_extensions)
+    import_document(&doc,buffers,images,options)
+}
+fn embedded_buffer_prefix(uri:&str)->Option<&'static str>{
+    ["data:application/octet-stream;base64,","data:application/gltf-buffer;base64,"].into_iter().find(|prefix|uri.starts_with(*prefix))
 }
 fn decode_local_image(mime:&str,bytes:&[u8])->Result<crate::TextureImage,ImportError>{
     match mime{
@@ -1546,10 +1643,9 @@ fn decode_embedded(uri:&str,prefix:&str)->Result<Vec<u8>,ImportError>{
     }
     if out.len()>MAX_BYTES{return Err(ImportError::TooLarge);}Ok(out)
 }
-fn static_document_reader<'a>(doc:&'a Json,buffers:Vec<&'a[u8]>,image_inputs:&'a[Option<GltfImageInput<'a>>],r188_material_extensions:bool)->Result<(Reader<'a>,&'a Json),ImportError>{
-    if required(required(doc, "asset")?, "version")?.string()? != "2.0" {
-        return Err(ImportError::Unsupported);
-    }
+fn static_document_reader<'a>(doc:&'a Json,buffers:Vec<&'a[u8]>,image_inputs:&'a[Option<GltfImageInput<'a>>],options:GltfImportOptions)->Result<(Reader<'a>,&'a Json),ImportError>{
+    checked_asset(doc)?;
+    let r188_material_extensions=options.r188_material_extensions;
     require_absent(
         doc,
         &[
@@ -1580,9 +1676,12 @@ fn static_document_reader<'a>(doc:&'a Json,buffers:Vec<&'a[u8]>,image_inputs:&'a
     if nodes.len() > 100_000 {
         return Err(ImportError::TooLarge);
     }
-    let root = array(doc, "scenes")?
-        .get(uint(doc, "scene", 0)?)
-        .ok_or(ImportError::InvalidReference)?;
+    let scenes=array(doc,"scenes")?;
+    if scenes.len()>100_000{return Err(ImportError::TooLarge);}
+    let default=doc.get("scene").map(Json::uint).transpose()?;
+    if default.is_some_and(|i|i>=scenes.len()){return Err(ImportError::InvalidReference);}
+    let root=scenes.get(options.scene_index.or(default).unwrap_or(0)).ok_or(ImportError::InvalidReference)?;
+    root.object()?;
     let quantized_mesh=array(doc,"extensionsRequired")?.iter().any(|e|e.string().ok()==Some("KHR_mesh_quantization"));
     let reader = Reader {
         doc,
@@ -1595,8 +1694,8 @@ fn static_document_reader<'a>(doc:&'a Json,buffers:Vec<&'a[u8]>,image_inputs:&'a
     };
     Ok((reader,root))
 }
-fn import_document<'a>(doc:&'a Json,buffers:Vec<&'a[u8]>,image_inputs:&'a[Option<GltfImageInput<'a>>],r188_material_extensions:bool)->Result<Scene,ImportError>{
-    let (mut reader,root)=static_document_reader(doc,buffers,image_inputs,r188_material_extensions)?;
+fn import_document<'a>(doc:&'a Json,buffers:Vec<&'a[u8]>,image_inputs:&'a[Option<GltfImageInput<'a>>],options:GltfImportOptions)->Result<Scene,ImportError>{
+    let (mut reader,root)=static_document_reader(doc,buffers,image_inputs,options)?;
     let mut scene = Scene::new();
     if let Some(meta)=root.get("extras").and_then(|e|e.get("lutinrsScene")){
         if meta.get("background").is_some(){scene.background=Some(color(vector(meta,"background",[0.0;3])?));}
