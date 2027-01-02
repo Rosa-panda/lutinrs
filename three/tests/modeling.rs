@@ -66,6 +66,25 @@ fn transforms_and_bounds() {
     let b = g.compute_bounding_box().unwrap();
     assert_eq!(b.center(), Vector3::new(3.0, 0.0, 0.0));
     assert_eq!(b.size(), Vector3::new(4.0, 4.0, 6.0));
+    let mut merged = BufferGeometry::new();
+    merged.merge(&g).unwrap();
+    assert_eq!(merged, g);
+}
+#[test]
+fn look_at_separates_orientation_and_view() {
+    let eye = Vector3::new(1.0, 2.0, 3.0);
+    let target = Vector3::new(-2.0, 3.0, 0.0);
+    let orientation = Matrix4::look_at(eye, target, Vector3::Y).unwrap();
+    assert_eq!(orientation.transform_point(Vector3::ZERO).unwrap(), Vector3::ZERO);
+    let view = Matrix4::look_at_view(eye, target, Vector3::Y).unwrap();
+    assert!(view.transform_point(eye).unwrap().length() < 1e-5);
+    let mut camera = Camera::new();
+    camera.position = eye;
+    camera.look_at(target).unwrap();
+    assert!((camera.get_world_direction() + orientation.extract_basis()[2]).length() < 1e-5);
+    assert!(Matrix4::look_at(eye, eye, Vector3::Y).unwrap() == Matrix4::new());
+    camera.look_at(eye + Vector3::Y).unwrap();
+    assert!(camera.get_world_direction().y > 0.999);
 }
 #[test]
 fn input_validation() {
@@ -705,6 +724,17 @@ fn optional_supersampling_preserves_output_dimensions() {
     .unwrap();
     assert_eq!((aa.width, aa.height), (64, 64));
     assert_ne!(aa, plain);
+    let mut camera = PerspectiveCamera::default();
+    camera.position.z = 3.0;
+    let camera = CameraNode::Perspective(camera);
+    let settings = CameraRenderSettings { antialias: true, ..Default::default() };
+    let result = render_camera_with_settings(&scene, &camera, 64, 48, settings).unwrap();
+    assert_eq!((result.image.width, result.image.height), (64, 48));
+    assert_eq!(result.views[0].raster_pixels, 128 * 96);
+    let plain = render_camera(&scene, &camera, 64, 48).unwrap();
+    assert_ne!(result.image, plain);
+    assert_eq!(plain, render_camera_with_settings(&scene, &camera, 64, 48, Default::default()).unwrap().image);
+    assert!(matches!(render_camera_with_settings(&scene, &camera, u32::MAX, 1, settings), Err(StudioError::InvalidSize)));
     assert_eq!(
         render_four_views_with_settings(
             &scene,

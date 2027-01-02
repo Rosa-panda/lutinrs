@@ -71,7 +71,7 @@ fn cube_dir(face:usize,u:f64,v:f64)->D{
     // additional renderer/canvas flip to this native sampler convention.
     unit(match face{0=>[1.0,-v,-u],1=>[-1.0,-v,u],2=>[u,1.0,v],3=>[u,-1.0,-v],4=>[u,-v,1.0],_=>[-u,-v,-1.0]})
 }
-fn cube_color(texture:&Texture,texel:[f32;4])->[f32;4]{
+pub(crate) fn linear_rgba(texture:&Texture,texel:[f32;4])->[f32;4]{
     let c=ColorManagement::convert(Color::linear(texel[0],texel[1],texel[2]),texture.color_space,ColorSpace::LinearSrgb);
     let a=texel[3];let f=if texture.premultiply_alpha{a}else{1.0};[c.r*f,c.g*f,c.b*f,a]
 }
@@ -102,7 +102,7 @@ pub fn project_environment_sh(texture:&Texture,options:EnvironmentShOptions)->Re
                 for x in 0..size{let u0= -1.0+x as f64*step;let u1=u0+step;
                     let omega=solid_angle(u0,u1,v0,v1);let u=(u0+u1)*0.5;let v=(v0+v1)*0.5;
                     for (i,face) in faces.iter().enumerate(){
-                        out.accumulate(cube_dir(i,u,v),cube_color(texture,face.texel(x as u32,y as u32,0)?),omega,q)?;
+                        out.accumulate(cube_dir(i,u,v),linear_rgba(texture,face.texel(x as u32,y as u32,0)?),omega,q)?;
                     }
                 }
             }
