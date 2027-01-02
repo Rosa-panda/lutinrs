@@ -2213,21 +2213,21 @@ impl NativeDevice {
         #[cfg(not(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows")))]
         {let _=(index,descriptor);Err(GpuError::NotImplemented(self.backend))}
     }
-    fn reject_shaped_feedback(image:&NativeImage,request:DrawRequest<'_>,additional:&[DrawSpan<'_>])->Result<(),GpuError>{
-        if request.bindings.iter().chain(additional.iter().filter_map(|span|span.bindings).flatten()).any(|binding|matches!(binding.resource,GraphBindingResource::ShapedTexture(view) if Rc::ptr_eq(&view.image.initialized,&image.initialized))){return Err(GpuError::InvalidDescriptor("direct shaped render cannot sample its own parent image"));}Ok(())
+    fn reject_shaped_feedback(image:&NativeImage,mip:u32,layer:u32,request:DrawRequest<'_>,additional:&[DrawSpan<'_>])->Result<(),GpuError>{
+        if request.bindings.iter().chain(additional.iter().filter_map(|span|span.bindings).flatten()).any(|binding|matches!(binding.resource,GraphBindingResource::ShapedTexture(view) if Rc::ptr_eq(&view.image.initialized,&image.initialized)&&view.descriptor.contains_subresource(mip,layer))){return Err(GpuError::InvalidDescriptor("shaped render cannot sample its attached subresource"));}Ok(())
     }
     /// Direct geometry rendering to one color array/cube layer, with no
     /// intermediate copy. Optional ordinary 2D depth attachment, no MRT/MSAA.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_graph_image_layer(&self,pipeline:&NativeRenderPipeline,image:&NativeImage,mip:u32,layer:u32,request:DrawRequest<'_>,additional:&[DrawSpan<'_>],clear:[f32;4])->Result<(),GpuError>{
         if request.second_color.is_some()||!request.additional_colors.is_empty()||request.resolve.is_some()||pipeline.plan.samples()!=1||pipeline.plan.is_depth_only(){return Err(GpuError::InvalidDescriptor("direct shaped color draw requires single color single-sample pipeline"));}
-        Self::reject_shaped_feedback(image,request,additional)?;let (target,index)=self.shaped_attachment_proxy(image,mip,layer,false)?;
+        Self::reject_shaped_feedback(image,mip,layer,request,additional)?;let (target,index)=self.shaped_attachment_proxy(image,mip,layer,false)?;
         let result=self.draw_graph_batch(pipeline,&target,0,request,additional,clear);image.initialized[index].set(result.is_ok());result
     }
     /// Direct depth-only geometry to an array layer or cube face.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_depth_graph_image_layer(&self,pipeline:&NativeRenderPipeline,image:&NativeImage,mip:u32,layer:u32,request:DrawRequest<'_>,additional:&[DrawSpan<'_>],clear:f32)->Result<(),GpuError>{
-        Self::reject_shaped_feedback(image,request,additional)?;let (target,index)=self.shaped_attachment_proxy(image,mip,layer,true)?;
+        Self::reject_shaped_feedback(image,mip,layer,request,additional)?;let (target,index)=self.shaped_attachment_proxy(image,mip,layer,true)?;
         let result=self.draw_depth_graph(pipeline,DepthTarget{texture:&target,mip:0,clear,stencil_clear:0},request,additional);image.initialized[index].set(result.is_ok());result
     }
 
@@ -2239,13 +2239,13 @@ impl NativeDevice {
         let mut accepted:Vec<(&NativeImage,usize)>=Vec::with_capacity(colors.len()+usize::from(depth.is_some()));
         let mut proxies=Vec::with_capacity(colors.len());
         for color in colors{
-            Self::reject_shaped_feedback(color.image,request,additional)?;
+            Self::reject_shaped_feedback(color.image,color.mip,color.layer,request,additional)?;
             let (proxy,index)=self.shaped_attachment_proxy(color.image,color.mip,color.layer,false)?;
             if accepted.iter().any(|(image,prior)|Rc::ptr_eq(&image.initialized,&color.image.initialized)&&index==*prior){return Err(GpuError::InvalidDescriptor("shaped attachments repeat a subresource"));}
             accepted.push((color.image,index));proxies.push(proxy);
         }
         let depth_proxy=if let Some(depth)=depth{
-            Self::reject_shaped_feedback(depth.image,request,additional)?;
+            Self::reject_shaped_feedback(depth.image,depth.mip,depth.layer,request,additional)?;
             let (proxy,index)=self.shaped_attachment_proxy(depth.image,depth.mip,depth.layer,true)?;
             if accepted.iter().any(|(image,prior)|Rc::ptr_eq(&image.initialized,&depth.image.initialized)&&index==*prior){return Err(GpuError::InvalidDescriptor("shaped attachments repeat a subresource"));}
             accepted.push((depth.image,index));Some(proxy)
@@ -2260,23 +2260,23 @@ impl NativeDevice {
     /// Compatible ordinary color pipelines sharing a selected shaped attachment.
     pub fn draw_graph_image_layer_sequence(&self,image:&NativeImage,mip:u32,layer:u32,draws:&[PipelineDraw<'_>],clear:[f32;4])->Result<(),GpuError>{
         if draws.is_empty()||draws.len()>64||draws.iter().any(|draw|draw.pipeline.plan.samples()!=1||draw.pipeline.plan.is_depth_only()||draw.request.second_color.is_some()||!draw.request.additional_colors.is_empty()||draw.request.resolve.is_some()){return Err(GpuError::InvalidDescriptor("shaped sequence requires compatible single-color single-sample draws"));}
-        for draw in draws{Self::reject_shaped_feedback(image,draw.request,&[])?;}
+        for draw in draws{Self::reject_shaped_feedback(image,mip,layer,draw.request,&[])?;}
         let (target,index)=self.shaped_attachment_proxy(image,mip,layer,false)?;let result=self.draw_graph_sequence(&target,0,draws,clear);image.initialized[index].set(result.is_ok());result
     }
     pub fn draw_depth_image_layer_sequence(&self,image:&NativeImage,mip:u32,layer:u32,draws:&[PipelineDraw<'_>],clear:f32)->Result<(),GpuError>{
         if draws.is_empty()||draws.len()>64{return Err(GpuError::InvalidDescriptor("shaped depth sequence requires 1..64 draws"));}
-        for draw in draws{Self::reject_shaped_feedback(image,draw.request,&[])?;}
+        for draw in draws{Self::reject_shaped_feedback(image,mip,layer,draw.request,&[])?;}
         let (target,index)=self.shaped_attachment_proxy(image,mip,layer,true)?;let result=self.draw_depth_graph_sequence(DepthTarget{texture:&target,mip:0,clear,stencil_clear:0},draws);image.initialized[index].set(result.is_ok());result
     }
     /// Sealed indirect material groups share one selected array/cube attachment.
     pub fn draw_graph_image_layer_indirect_sequence(&self,image:&NativeImage,mip:u32,layer:u32,draws:&[PipelineIndirectDraw<'_>],clear:[f32;4])->Result<(),GpuError>{
         if draws.is_empty()||draws.len()>64||draws.iter().any(|draw|draw.pipeline.plan.samples()!=1||draw.pipeline.plan.is_depth_only()||draw.request.second_color.is_some()||!draw.request.additional_colors.is_empty()||draw.request.resolve.is_some()){return Err(GpuError::InvalidDescriptor("shaped indirect sequence requires compatible single-color single-sample draws"));}
-        for draw in draws{Self::reject_shaped_feedback(image,draw.request,&[])?;}
+        for draw in draws{Self::reject_shaped_feedback(image,mip,layer,draw.request,&[])?;}
         let (target,index)=self.shaped_attachment_proxy(image,mip,layer,false)?;let result=self.draw_graph_indirect_sequence(&target,0,draws,clear);image.initialized[index].set(result.is_ok());result
     }
     pub fn draw_depth_image_layer_indirect_sequence(&self,image:&NativeImage,mip:u32,layer:u32,draws:&[PipelineIndirectDraw<'_>],clear:f32)->Result<(),GpuError>{
         if draws.is_empty()||draws.len()>64{return Err(GpuError::InvalidDescriptor("shaped depth indirect sequence requires 1..64 draws"));}
-        for draw in draws{Self::reject_shaped_feedback(image,draw.request,&[])?;}
+        for draw in draws{Self::reject_shaped_feedback(image,mip,layer,draw.request,&[])?;}
         let (target,index)=self.shaped_attachment_proxy(image,mip,layer,true)?;let result=self.draw_depth_graph_indirect_sequence(DepthTarget{texture:&target,mip:0,clear,stencil_clear:0},draws);image.initialized[index].set(result.is_ok());result
     }
 

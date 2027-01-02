@@ -2811,8 +2811,9 @@ impl PersistentDevice {
                     key.push(GraphDescriptorKey::Sampler { binding: binding.plan.shader.binding, sampler: Rc::downgrade(sampler) });
                 }
                 PreparedResource::ShapedTexture { image, view, descriptor, format } => {
-                    if !Rc::ptr_eq(&self.0,&image.context)||!Rc::ptr_eq(image,&view._parent)||draw.target.shaped_attachment.as_ref().is_some_and(|alias|Rc::ptr_eq(&alias.image,image)) {
-                        return Err(GpuError::InvalidDescriptor("foreign shaped texture view"));
+                    let overlaps=|texture:&PersistentTexture|texture.shaped_attachment.as_ref().is_some_and(|alias|Rc::ptr_eq(&alias.image,image)&&descriptor.contains_subresource(alias.mip,alias.layer));
+                    if !Rc::ptr_eq(&self.0,&image.context)||!Rc::ptr_eq(image,&view._parent)||overlaps(draw.target)||draw.second_color.iter().chain(&draw.additional_colors).any(|color|overlaps(color.texture))||draw.depth.as_ref().is_some_and(|depth|overlaps(depth.texture))||draw.resolve.is_some_and(|(texture,_)|overlaps(texture))||draw.second_color.iter().chain(&draw.additional_colors).filter_map(|color|color.resolve).any(|(texture,_)|overlaps(texture)) {
+                        return Err(GpuError::InvalidDescriptor("foreign shaped view or overlapping attachment"));
                     }
                     descriptor.validate(image.descriptor)?;
                     image.descriptor.validate_view_format(*format)?;

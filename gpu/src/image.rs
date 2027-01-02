@@ -390,6 +390,10 @@ pub struct ImageViewDescriptor {
 }
 
 impl ImageViewDescriptor {
+    /// Whether a specific native mip/layer is covered by this view.
+    pub fn contains_subresource(self,mip:u32,layer:u32)->bool {
+        mip.checked_sub(self.base_mip).is_some_and(|offset|offset<self.mip_count)&&layer.checked_sub(self.base_layer).is_some_and(|offset|offset<self.layer_count)
+    }
     pub fn validate(self, image: ImageDescriptor) -> Result<(), GpuError> {
         let mip_end = self.base_mip.checked_add(self.mip_count).ok_or(GpuError::SizeOverflow)?;
         let layer_end = self.base_layer.checked_add(self.layer_count).ok_or(GpuError::SizeOverflow)?;
