@@ -2,6 +2,7 @@
 
 参照固定 r188 源码文件的 class 声明中直接公开方法/访问器和显式属性赋值；继承成员见其基类。第一阶段静态核验：列入的未审项不等于缺失；构造器内部 Object.defineProperties、导出辅助函数及间接定义仍待逐文件补全。类型辨别 flags 不是自动判定实现。
 
+核验补充：BatchedMesh 文件内 MultiDrawRenderList.push/reset/index/pool/list 属于内部辅助类型，已从 BatchedMesh public symbol 表剔除；不是 public API 缺项。
 每一行的 Rust 文件均相对 `three/src/`。无运行验证声明。
 
 ## core
@@ -41,7 +42,7 @@
 | `BufferAttribute.clone` | `attributes.rs` / `BufferAttribute::Clone` | 部分 | native owned Clone; not mutable JS copy/source identity |
 | `BufferAttribute.toJSON` | `three_json_records.rs` / `BufferAttribute<T>::to_three_json_record / AttributeData::to_three_json_record` | 已实现 | typed standalone JSON; raw storage and usage; update ranges not persisted |
 | `BufferAttribute.dispose` | `—` / `—` | 后续门控 | GPU upload/binding/lifetime callbacks deferred |
-| `BufferAttribute.isBufferAttribute` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `BufferAttribute.isBufferAttribute` | `attributes.rs` / `BufferAttribute` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `BufferAttribute.name` | `attributes.rs` / `BufferAttribute::name` | 已实现 | 具体源码已核；本地运行待验 |
 | `BufferAttribute.array` | `attributes.rs` / `BufferAttribute::array` | 已实现 | 具体源码已核；本地运行待验 |
 | `BufferAttribute.itemSize` | `attributes.rs` / `BufferAttribute::item_size` | 已实现 | 具体源码已核；本地运行待验 |
@@ -51,7 +52,7 @@
 | `BufferAttribute.updateRanges` | `attributes.rs` / `BufferAttribute::update_ranges` | 已实现 | 具体源码已核；本地运行待验 |
 | `BufferAttribute.gpuType` | `—` / `—` | 后续门控 | GPU upload/binding/lifetime callbacks deferred |
 | `BufferAttribute.version` | `attributes.rs` / `BufferAttribute::version` | 已实现 | 具体源码已核；本地运行待验 |
-| `BufferAttribute.isFloat16BufferAttribute` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `BufferAttribute.isFloat16BufferAttribute` | `attributes.rs` / `BufferAttribute<Float16> / AttributeData::F16` | 部分 | native typed variant |
 
 ### [BufferGeometry](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/core/BufferGeometry.js)
 
@@ -89,10 +90,10 @@
 | `BufferGeometry.clone` | `attributes.rs` / `BufferGeometry::Clone` | 部分 | native owned Clone; not mutable JS copy/source identity |
 | `BufferGeometry.copy` | `attributes.rs` / `BufferGeometry::Clone` | 部分 | native owned Clone; not mutable JS copy/source identity |
 | `BufferGeometry.dispose` | `—` / `—` | 后续门控 | renderer indirect GPU buffers/lifetime |
-| `BufferGeometry.isBufferGeometry` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `BufferGeometry.isBufferGeometry` | `attributes.rs` / `BufferGeometryData` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `BufferGeometry.uuid` | `three_json.rs` / `BufferGeometryData::to_three_json_record(uuid)` | 部分 | external record id; no stored UUID |
 | `BufferGeometry.name` | `—` / `—` | 缺失 | native typed geometry has no corresponding stored metadata fields |
-| `BufferGeometry.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `BufferGeometry.type` | `attributes.rs` / `BufferGeometryData` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `BufferGeometry.index` | `attributes.rs` / `BufferGeometryData::index` | 已实现 | 具体源码已核；本地运行待验 |
 | `BufferGeometry.indirect` | `—` / `—` | 后续门控 | renderer indirect GPU buffers/lifetime |
 | `BufferGeometry.indirectOffset` | `—` / `—` | 后续门控 | renderer indirect GPU buffers/lifetime |
@@ -139,7 +140,7 @@
 | `GLBufferAttribute.setType` | `—` / `—` | 后续门控 | GPU-owned external buffer attribute; backend stage |
 | `GLBufferAttribute.setItemSize` | `—` / `—` | 后续门控 | GPU-owned external buffer attribute; backend stage |
 | `GLBufferAttribute.setCount` | `—` / `—` | 后续门控 | GPU-owned external buffer attribute; backend stage |
-| `GLBufferAttribute.isGLBufferAttribute` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `GLBufferAttribute.isGLBufferAttribute` | `—` / `—` | 后续门控 | external GPU resource attribute deferred |
 | `GLBufferAttribute.name` | `—` / `—` | 后续门控 | GPU-owned external buffer attribute; backend stage |
 | `GLBufferAttribute.buffer` | `—` / `—` | 后续门控 | GPU-owned external buffer attribute; backend stage |
 | `GLBufferAttribute.type` | `—` / `—` | 后续门控 | GPU-owned external buffer attribute; backend stage |
@@ -156,7 +157,7 @@
 | `InstancedBufferAttribute.constructor` | `attributes.rs` / `InstancedBufferAttribute::new` | 已实现 | typed instance-rate descriptor |
 | `InstancedBufferAttribute.copy` | `attributes.rs` / `InstancedBufferAttribute::Clone` | 部分 | native owned Clone; not mutable JS copy/source identity |
 | `InstancedBufferAttribute.toJSON` | `attributes.rs` / `InstancedBufferAttribute::attribute` | 部分 | ordinary underlying data can serialize, native instance-rate descriptor JSON still missing |
-| `InstancedBufferAttribute.isInstancedBufferAttribute` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `InstancedBufferAttribute.isInstancedBufferAttribute` | `attributes.rs` / `InstancedBufferAttribute` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `InstancedBufferAttribute.meshPerAttribute` | `attributes.rs` / `InstancedBufferAttribute::mesh_per_attribute` | 已实现 | typed instance-rate descriptor |
 
 ### [InstancedBufferGeometry](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/core/InstancedBufferGeometry.js)
@@ -166,8 +167,8 @@
 | `InstancedBufferGeometry.constructor` | `attributes.rs` / `InstancedBufferGeometry::new` | 已实现 | 具体源码已核；本地运行待验 |
 | `InstancedBufferGeometry.copy` | `attributes.rs` / `InstancedBufferGeometry::Clone` | 部分 | native owned Clone; not mutable JS copy/source identity |
 | `InstancedBufferGeometry.toJSON` | `three_json_records.rs` / `InstancedBufferGeometry::to_three_json_record` | 已实现 | static ordinary vertex-rate geometry + count/null; per-instance GPU attrs not serialized |
-| `InstancedBufferGeometry.isInstancedBufferGeometry` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InstancedBufferGeometry.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `InstancedBufferGeometry.isInstancedBufferGeometry` | `attributes.rs` / `InstancedBufferGeometry` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `InstancedBufferGeometry.type` | `attributes.rs` / `InstancedBufferGeometry` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `InstancedBufferGeometry.instanceCount` | `attributes.rs` / `InstancedBufferGeometry::instance_count` | 已实现 | 具体源码已核；本地运行待验 |
 
 ### [InstancedInterleavedBuffer](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/core/InstancedInterleavedBuffer.js)
@@ -178,7 +179,7 @@
 | `InstancedInterleavedBuffer.copy` | `attributes.rs` / `InstancedInterleavedBuffer::Clone` | 部分 | native owned Clone; not mutable JS copy/source identity |
 | `InstancedInterleavedBuffer.clone` | `attributes.rs` / `InstancedInterleavedBuffer::Clone` | 部分 | native owned Clone; not mutable JS copy/source identity |
 | `InstancedInterleavedBuffer.toJSON` | `attributes.rs` / `InstancedInterleavedBuffer::buffer` | 部分 | ordinary underlying data can serialize, native instance-rate descriptor JSON still missing |
-| `InstancedInterleavedBuffer.isInstancedInterleavedBuffer` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `InstancedInterleavedBuffer.isInstancedInterleavedBuffer` | `attributes.rs` / `InstancedInterleavedBuffer` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `InstancedInterleavedBuffer.meshPerAttribute` | `attributes.rs` / `InstancedInterleavedBuffer::mesh_per_attribute` | 已实现 | typed instance-rate descriptor |
 
 ### [InterleavedBuffer](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/core/InterleavedBuffer.js)
@@ -197,7 +198,7 @@
 | `InterleavedBuffer.clone` | `attributes.rs` / `InterleavedBuffer::Clone` | 部分 | native owned Clone; not mutable JS copy/source identity |
 | `InterleavedBuffer.onUpload` | `—` / `—` | 后续门控 | GPU upload callback |
 | `InterleavedBuffer.toJSON` | `loaders.rs / buffer_json.rs` / `BufferGeometryLoader::parse / decode_interleaved` | 部分 | geometry loader supports references + deinterleave; standalone shared-buffer table writer missing |
-| `InterleavedBuffer.isInterleavedBuffer` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `InterleavedBuffer.isInterleavedBuffer` | `attributes.rs` / `InterleavedBuffer` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `InterleavedBuffer.array` | `attributes.rs` / `InterleavedBuffer::array` | 已实现 | 具体源码已核；本地运行待验 |
 | `InterleavedBuffer.stride` | `attributes.rs` / `InterleavedBuffer::stride` | 已实现 | 具体源码已核；本地运行待验 |
 | `InterleavedBuffer.count` | `attributes.rs` / `InterleavedBuffer::count` | 已实现 | 具体源码已核；本地运行待验 |
@@ -232,7 +233,7 @@
 | `InterleavedBufferAttribute.setXYZW` | `attributes.rs` / `InterleavedBufferAttribute::set_xyzw` | 已实现 | 具体源码已核；本地运行待验 |
 | `InterleavedBufferAttribute.clone` | `attributes.rs` / `InterleavedBufferAttribute::deinterleave` | 部分 | native descriptor Copy/deinterleave; original interleaved reference topology not cloned as JS |
 | `InterleavedBufferAttribute.toJSON` | `loaders.rs / buffer_json.rs` / `BufferGeometryLoader::parse / decode_interleaved` | 部分 | shared input reference decoding, no shared-buffer table writer |
-| `InterleavedBufferAttribute.isInterleavedBufferAttribute` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `InterleavedBufferAttribute.isInterleavedBufferAttribute` | `attributes.rs` / `InterleavedBufferAttribute` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `InterleavedBufferAttribute.name` | `—` / `—` | 缺失 | native descriptor has no separate name |
 | `InterleavedBufferAttribute.data` | `attributes.rs` / `explicit InterleavedBuffer argument` | 部分 | native borrowed descriptor; explicit parent storage instead of JS object reference |
 | `InterleavedBufferAttribute.itemSize` | `attributes.rs` / `InterleavedBufferAttribute::item_size` | 已实现 | 具体源码已核；本地运行待验 |
@@ -306,10 +307,10 @@
 | `Object3D.clone` | `arena.rs` / `SceneArena::clone_subtree` | 部分 | Rust owned scene / stable IDs; typed predicates or explicit parent ownership |
 | `Object3D.copy` | `arena.rs` / `SceneArena::clone_subtree` | 部分 | fresh ID 克隆；非覆盖现有对象 |
 | `Object3D.dispose` | `arena.rs` / `SceneArena::remove_subtree` | 部分 | Rust 所有权销毁，不是 GPU dispose 事件 |
-| `Object3D.isObject3D` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `Object3D.uuid` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `Object3D.isObject3D` | `scene.rs` / `Object3D` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `Object3D.uuid` | `three_json.rs` / `scene writer generated record ID` | 部分 | native stable identity is NodeId/NodePath; no authored Object3D UUID |
 | `Object3D.name` | `scene.rs` / `Object3D::name` | 已实现 | 源码核对；本地运行待验 |
-| `Object3D.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `Object3D.type` | `scene.rs` / `Object3D` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `Object3D.parent` | `arena.rs` / `SceneArena::parent` | 部分 | 场景 arena 管理；值树也可用 |
 | `Object3D.children` | `arena.rs` / `SceneArena::children` | 部分 | 场景 arena 管理；值树也可用 |
 | `Object3D.up` | `scene.rs` / `Object3D::up` | 已实现 | 源码核对；本地运行待验 |
@@ -357,40 +358,40 @@
 
 | r188 Symbol | Rust 文件 / 符号 | 状态 | 备注 |
 |---|---|---|---|
-| `RenderTarget.constructor` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `RenderTarget.texture` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `RenderTarget.depthTexture` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `RenderTarget.setSize` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `RenderTarget.clone` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `RenderTarget.copy` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `RenderTarget.dispose` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `RenderTarget.isRenderTarget` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `RenderTarget.width` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `RenderTarget.height` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `RenderTarget.depth` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `RenderTarget.scissor` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `RenderTarget.scissorTest` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `RenderTarget.viewport` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `RenderTarget.textures` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `RenderTarget.depthBuffer` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `RenderTarget.stencilBuffer` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `RenderTarget.resolveColorBuffer` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `RenderTarget.resolveDepthBuffer` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `RenderTarget.resolveStencilBuffer` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `RenderTarget.storeMultisampledColorBuffer` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `RenderTarget.storeMultisampledDepthBuffer` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `RenderTarget.storeMultisampledStencilBuffer` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `RenderTarget.samples` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `RenderTarget.multiview` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `RenderTarget.useArrayDepthTexture` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `RenderTarget.constructor` | `targets.rs` / `RenderTarget::new` | 部分 | actual CPU attachment data/rect; GPU behavior gated |
+| `RenderTarget.texture` | `targets.rs` / `RenderTarget::texture` | 部分 | actual CPU attachment data/rect; GPU behavior gated |
+| `RenderTarget.depthTexture` | `targets.rs` / `RenderTarget::depth_texture` | 部分 | actual CPU attachment data/rect; GPU behavior gated |
+| `RenderTarget.setSize` | `targets.rs` / `RenderTarget::set_size` | 部分 | actual CPU attachment data/rect; GPU behavior gated |
+| `RenderTarget.clone` | `targets.rs` / `RenderTarget::Clone` | 部分 | owned native Clone rather than mutating JS copy/source references |
+| `RenderTarget.copy` | `targets.rs` / `RenderTarget::Clone` | 部分 | owned native Clone rather than mutating JS copy/source references |
+| `RenderTarget.dispose` | `—` / `—` | 后续门控 | native CPU constructor rejects stencil/multisampling; GPU attachment behavior deferred |
+| `RenderTarget.isRenderTarget` | `targets.rs` / `RenderTarget` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `RenderTarget.width` | `targets.rs` / `RenderTarget::width` | 部分 | actual CPU attachment data/rect; GPU behavior gated |
+| `RenderTarget.height` | `targets.rs` / `RenderTarget::height` | 部分 | actual CPU attachment data/rect; GPU behavior gated |
+| `RenderTarget.depth` | `targets.rs` / `RenderTarget::depth` | 部分 | actual CPU attachment data/rect; GPU behavior gated |
+| `RenderTarget.scissor` | `targets.rs` / `RenderTarget::scissor` | 部分 | actual CPU attachment data/rect; GPU behavior gated |
+| `RenderTarget.scissorTest` | `targets.rs` / `RenderTarget::scissor_test` | 部分 | actual CPU attachment data/rect; GPU behavior gated |
+| `RenderTarget.viewport` | `targets.rs` / `RenderTarget::viewport` | 部分 | actual CPU attachment data/rect; GPU behavior gated |
+| `RenderTarget.textures` | `targets.rs` / `RenderTarget::textures` | 部分 | actual CPU attachment data/rect; GPU behavior gated |
+| `RenderTarget.depthBuffer` | `targets.rs` / `RenderTarget::options.depth_buffer` | 部分 | actual CPU attachment data/rect; GPU behavior gated |
+| `RenderTarget.stencilBuffer` | `—` / `—` | 后续门控 | native CPU constructor rejects stencil/multisampling; GPU attachment behavior deferred |
+| `RenderTarget.resolveColorBuffer` | `—` / `—` | 后续门控 | native CPU constructor rejects stencil/multisampling; GPU attachment behavior deferred |
+| `RenderTarget.resolveDepthBuffer` | `—` / `—` | 后续门控 | native CPU constructor rejects stencil/multisampling; GPU attachment behavior deferred |
+| `RenderTarget.resolveStencilBuffer` | `—` / `—` | 后续门控 | native CPU constructor rejects stencil/multisampling; GPU attachment behavior deferred |
+| `RenderTarget.storeMultisampledColorBuffer` | `—` / `—` | 后续门控 | native CPU constructor rejects stencil/multisampling; GPU attachment behavior deferred |
+| `RenderTarget.storeMultisampledDepthBuffer` | `—` / `—` | 后续门控 | native CPU constructor rejects stencil/multisampling; GPU attachment behavior deferred |
+| `RenderTarget.storeMultisampledStencilBuffer` | `—` / `—` | 后续门控 | native CPU constructor rejects stencil/multisampling; GPU attachment behavior deferred |
+| `RenderTarget.samples` | `—` / `—` | 后续门控 | native CPU constructor rejects stencil/multisampling; GPU attachment behavior deferred |
+| `RenderTarget.multiview` | `—` / `—` | 后续门控 | native CPU constructor rejects stencil/multisampling; GPU attachment behavior deferred |
+| `RenderTarget.useArrayDepthTexture` | `—` / `—` | 后续门控 | native CPU constructor rejects stencil/multisampling; GPU attachment behavior deferred |
 
 ### [RenderTarget3D](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/core/RenderTarget3D.js)
 
 | r188 Symbol | Rust 文件 / 符号 | 状态 | 备注 |
 |---|---|---|---|
-| `RenderTarget3D.constructor` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `RenderTarget3D.isRenderTarget3D` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `RenderTarget3D.depth` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `RenderTarget3D.constructor` | `targets.rs` / `RenderTarget3D::new / RenderTarget::depth` | 已实现 | native CPU volume target only |
+| `RenderTarget3D.isRenderTarget3D` | `targets.rs` / `RenderTarget3D` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `RenderTarget3D.depth` | `targets.rs` / `RenderTarget3D::new / RenderTarget::depth` | 已实现 | native CPU volume target only |
 
 ### [Timer](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/core/Timer.js)
 
@@ -404,7 +405,7 @@
 | `Timer.getTimescale` | `runtime.rs` / `Timer::get_timescale` | 已实现 | 源码核对；本地运行待验 |
 | `Timer.setTimescale` | `runtime.rs` / `Timer::set_timescale` | 已实现 | 源码核对；本地运行待验 |
 | `Timer.reset` | `runtime.rs` / `Timer::reset` | 已实现 | 源码核对；本地运行待验 |
-| `Timer.dispose` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `Timer.dispose` | `runtime.rs` / `Timer Rust ownership` | 部分 | no DOM listener attachment; owned timer release |
 | `Timer.update` | `runtime.rs` / `Timer::update` | 已实现 | 源码核对；本地运行待验 |
 
 ### [Uniform](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/core/Uniform.js)
@@ -427,7 +428,7 @@
 | `UniformsGroup.dispose` | `—` / `—` | 后续门控 | GPU资源绑定由后端管理 |
 | `UniformsGroup.copy` | `runtime.rs` / `UniformsGroup::Clone` | 部分 | native value clone |
 | `UniformsGroup.clone` | `runtime.rs` / `UniformsGroup::Clone` | 部分 | native value clone |
-| `UniformsGroup.isUniformsGroup` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `UniformsGroup.isUniformsGroup` | `runtime.rs` / `UniformsGroup` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `UniformsGroup.name` | `runtime.rs` / `UniformsGroup::name` | 已实现 | 源码核对；本地运行待验 |
 | `UniformsGroup.usage` | `runtime.rs` / `UniformsGroup::usage` | 已实现 | 源码核对；本地运行待验 |
 | `UniformsGroup.uniforms` | `runtime.rs` / `UniformsGroup::uniforms` | 已实现 | 源码核对；本地运行待验 |
@@ -439,8 +440,6 @@
 | r188 Symbol | Rust 文件 / 符号 | 状态 | 备注 |
 |---|---|---|---|
 | `BatchedMesh.constructor` | `objects.rs` / `BatchedMesh::new` | 部分 | native constructor |
-| `BatchedMesh.push` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BatchedMesh.reset` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
 | `BatchedMesh.maxInstanceCount` | `objects.rs` / `BatchedMesh::max_instances` | 部分 | native capacity |
 | `BatchedMesh.instanceCount` | `objects.rs` / `BatchedMesh::instance_count` | 已实现 | 源码核对；本地运行待验 |
 | `BatchedMesh.unusedVertexCount` | `objects.rs` / `BatchedMesh::unused_vertex_count` | 已实现 | 源码核对；本地运行待验 |
@@ -470,20 +469,17 @@
 | `BatchedMesh.setInstanceCount` | `objects.rs` / `BatchedMesh::set_instance_count` | 已实现 | 源码核对；本地运行待验 |
 | `BatchedMesh.setGeometrySize` | `objects.rs` / `BatchedMesh::set_geometry_size` | 已实现 | 源码核对；本地运行待验 |
 | `BatchedMesh.raycast` | `core.rs` / `Raycaster::intersect_object` | 部分 | native object dispatch；完整原版字段/边界未核 |
-| `BatchedMesh.copy` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BatchedMesh.dispose` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `BatchedMesh.copy` | `objects.rs` / `BatchedMesh::Clone` | 部分 | owned native Clone rather than mutating JS copy/source references |
+| `BatchedMesh.dispose` | `—` / `—` | 后续门控 | native Drop owns CPU data; GPU batch resource lifetime deferred |
 | `BatchedMesh.onBeforeRender` | `—` / `—` | 后续门控 | 实际 packed GPU offsets/renderer |
 | `BatchedMesh.onBeforeShadow` | `—` / `—` | 后续门控 | 实际 packed GPU offsets/renderer |
-| `BatchedMesh.index` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BatchedMesh.pool` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BatchedMesh.list` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BatchedMesh.isBatchedMesh` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BatchedMesh.perObjectFrustumCulled` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BatchedMesh.sortObjects` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BatchedMesh.boundingBox` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BatchedMesh.boundingSphere` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `BatchedMesh.isBatchedMesh` | `objects.rs` / `BatchedMesh` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `BatchedMesh.perObjectFrustumCulled` | `objects.rs` / `BatchedMesh::prepare_draws(frusta)` | 部分 | caller supplies frusta, empty means no culling |
+| `BatchedMesh.sortObjects` | `objects.rs` / `BatchDrawOrder::Source / Material / FrontToBack / BackToFront` | 部分 | explicit per-plan ordering |
+| `BatchedMesh.boundingBox` | `objects.rs` / `BatchedMesh::compute_bounding_box / compute_bounding_sphere` | 部分 | on-demand native bounds |
+| `BatchedMesh.boundingSphere` | `objects.rs` / `BatchedMesh::compute_bounding_box / compute_bounding_sphere` | 部分 | on-demand native bounds |
 | `BatchedMesh.customSort` | `objects.rs` / `BatchedMesh::prepare_draws_by` | 部分 | caller supplies comparator per plan rather than stored JS closure |
-| `BatchedMesh.geometry` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `BatchedMesh.geometry` | `objects.rs` / `BatchedMesh::geometries` | 部分 | separate owned slots not packed GPU buffer |
 
 ### [Bone](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/objects/Bone.js)
 后续门控：骨骼/动画模块暂不展开。
@@ -493,7 +489,7 @@
 | r188 Symbol | Rust 文件 / 符号 | 状态 | 备注 |
 |---|---|---|---|
 | `ClippingGroup.constructor` | `objects.rs` / `ClippingGroup::new` | 已实现 | 源码核对；本地运行待验 |
-| `ClippingGroup.isClippingGroup` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `ClippingGroup.isClippingGroup` | `objects.rs` / `ClippingGroup` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `ClippingGroup.clippingPlanes` | `objects.rs` / `ClippingGroup::clipping_planes` | 部分 | 类型化数据/contains_point；native render 支持另核 |
 | `ClippingGroup.enabled` | `objects.rs` / `ClippingGroup::enabled` | 部分 | 类型化数据/contains_point；native render 支持另核 |
 | `ClippingGroup.clipIntersection` | `objects.rs` / `ClippingGroup::clip_intersection` | 部分 | 类型化数据/contains_point；native render 支持另核 |
@@ -504,8 +500,8 @@
 | r188 Symbol | Rust 文件 / 符号 | 状态 | 备注 |
 |---|---|---|---|
 | `Group.constructor` | `scene.rs` / `Group::new` | 已实现 | 源码核对；本地运行待验 |
-| `Group.isGroup` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `Group.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `Group.isGroup` | `scene.rs` / `Group` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `Group.type` | `scene.rs` / `Group` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 
 ### [InstancedMesh](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/objects/InstancedMesh.js)
 
@@ -514,7 +510,7 @@
 | `InstancedMesh.constructor` | `scene.rs` / `InstancedMesh::new` | 已实现 | 源码核对；本地运行待验 |
 | `InstancedMesh.computeBoundingBox` | `scene.rs` / `InstancedMesh::compute_bounding_box` | 已实现 | 源码核对；本地运行待验 |
 | `InstancedMesh.computeBoundingSphere` | `scene.rs` / `InstancedMesh::compute_bounding_sphere` | 已实现 | 源码核对；本地运行待验 |
-| `InstancedMesh.copy` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `InstancedMesh.copy` | `scene.rs` / `InstancedMesh::Clone` | 部分 | owned native Clone rather than mutating JS copy/source references |
 | `InstancedMesh.getColorAt` | `scene.rs` / `InstancedMesh::get_color_at` | 已实现 | 源码核对；本地运行待验 |
 | `InstancedMesh.getMatrixAt` | `scene.rs` / `InstancedMesh::get_matrix_at` | 已实现 | 源码核对；本地运行待验 |
 | `InstancedMesh.getMorphAt` | `objects.rs` / `TypedInstancedMesh::get_morph_at` | 部分 | typed native mesh only；骨骼阶段未启动 |
@@ -523,22 +519,22 @@
 | `InstancedMesh.setMatrixAt` | `scene.rs` / `InstancedMesh::set_matrix_at` | 已实现 | 源码核对；本地运行待验 |
 | `InstancedMesh.setMorphAt` | `objects.rs` / `TypedInstancedMesh::set_morph_at` | 部分 | typed native mesh only；骨骼阶段未启动 |
 | `InstancedMesh.updateMorphTargets` | `objects.rs` / `TypedInstancedMesh::update_morph_targets` | 部分 | typed native mesh only；骨骼阶段未启动 |
-| `InstancedMesh.dispose` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InstancedMesh.isInstancedMesh` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `InstancedMesh.dispose` | `—` / `—` | 后续门控 | native Drop owns CPU data; GPU buffers deferred |
+| `InstancedMesh.isInstancedMesh` | `scene.rs` / `InstancedMesh` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `InstancedMesh.instanceMatrix` | `scene.rs` / `InstancedMesh per-instance methods` | 部分 | native transforms/colors |
 | `InstancedMesh.instanceColor` | `scene.rs` / `InstancedMesh per-instance methods` | 部分 | native transforms/colors |
 | `InstancedMesh.morphTexture` | `—` / `—` | 后续门控 | GPU texture storage |
 | `InstancedMesh.previousMorphTexture` | `—` / `—` | 后续门控 | GPU texture storage |
 | `InstancedMesh.count` | `scene.rs` / `InstancedMesh::count` | 已实现 | 源码核对；本地运行待验 |
-| `InstancedMesh.boundingBox` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InstancedMesh.boundingSphere` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `InstancedMesh.boundingBox` | `scene.rs` / `InstancedMesh::compute_bounding_box / compute_bounding_sphere` | 部分 | on-demand instance bounds |
+| `InstancedMesh.boundingSphere` | `scene.rs` / `InstancedMesh::compute_bounding_box / compute_bounding_sphere` | 部分 | on-demand instance bounds |
 
 ### [LOD](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/objects/LOD.js)
 
 | r188 Symbol | Rust 文件 / 符号 | 状态 | 备注 |
 |---|---|---|---|
 | `LOD.constructor` | `objects.rs` / `Lod::new` | 部分 | native constructor |
-| `LOD.copy` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `LOD.copy` | `objects.rs` / `LOD::Clone` | 部分 | owned native Clone rather than mutating JS copy/source references |
 | `LOD.addLevel` | `objects.rs` / `Lod::add_level` | 部分 | native level selection；renderer crossfade deferred，hysteresis not claimed exact |
 | `LOD.removeLevel` | `objects.rs` / `Lod::remove_level` | 部分 | native level selection；renderer crossfade deferred，hysteresis not claimed exact |
 | `LOD.getCurrentLevel` | `objects.rs` / `Lod::get_current_level` | 部分 | native level selection；renderer crossfade deferred，hysteresis not claimed exact |
@@ -546,9 +542,9 @@
 | `LOD.getObjectForDistance` | `objects.rs` / `Lod::get_object_for_distance` | 部分 | native level selection；renderer crossfade deferred，hysteresis not claimed exact |
 | `LOD.raycast` | `core.rs` / `Raycaster::intersect_object` | 部分 | native object dispatch；完整原版字段/边界未核 |
 | `LOD.update` | `objects.rs` / `Lod::update` | 部分 | native level selection；renderer crossfade deferred，hysteresis not claimed exact |
-| `LOD.toJSON` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `LOD.isLOD` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `LOD.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `LOD.toJSON` | `three_json.rs` / `Lod::to_three_json` | 部分 | static Scene record |
+| `LOD.isLOD` | `objects.rs` / `Lod` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `LOD.type` | `objects.rs` / `Lod` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `LOD.autoUpdate` | `objects.rs` / `Lod::auto_update` | 已实现 | 源码核对；本地运行待验 |
 | `LOD.transition` | `objects.rs` / `Lod::transition` | 已实现 | 源码核对；本地运行待验 |
 
@@ -557,25 +553,25 @@
 | r188 Symbol | Rust 文件 / 符号 | 状态 | 备注 |
 |---|---|---|---|
 | `Line.constructor` | `objects.rs` / `Line::new` | 部分 | native constructor |
-| `Line.copy` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `Line.copy` | `objects.rs` / `Line::Clone` | 部分 | owned native Clone rather than mutating JS copy/source references |
 | `Line.computeLineDistances` | `objects.rs` / `LineObject::compute_line_distances` | 部分 | continuous/segment flag |
-| `Line.intersectsFrustum` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `Line.intersectsFrustum` | `core.rs` / `Scene::intersects_frustum_at` | 部分 | native bounds query through path; sprite-specific exact behavior unverified |
 | `Line.raycast` | `core.rs` / `Raycaster::intersect_object` | 部分 | native object dispatch；完整原版字段/边界未核 |
-| `Line.updateMorphTargets` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `Line.isLine` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `Line.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `Line.updateMorphTargets` | `morph_objects.rs` / `TypedLine::update_morph_targets` | 部分 | typed static morph state only |
+| `Line.isLine` | `objects.rs` / `Line` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `Line.type` | `objects.rs` / `Line` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `Line.geometry` | `objects.rs` / `Line::geometry` | 部分 | native 存储；不同 typed geometry |
 | `Line.material` | `objects.rs` / `Line::material` | 部分 | native 存储；不同 typed geometry |
-| `Line.morphTargetDictionary` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `Line.morphTargetInfluences` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `Line.morphTargetDictionary` | `morph_objects.rs` / `StaticMorphState::names / weights` | 部分 | typed static wrapper; legacy node does not hold morph arrays |
+| `Line.morphTargetInfluences` | `morph_objects.rs` / `StaticMorphState::names / weights` | 部分 | typed static wrapper; legacy node does not hold morph arrays |
 
 ### [LineLoop](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/objects/LineLoop.js)
 
 | r188 Symbol | Rust 文件 / 符号 | 状态 | 备注 |
 |---|---|---|---|
 | `LineLoop.constructor` | `objects.rs` / `LineLoop::new` | 部分 | native constructor |
-| `LineLoop.isLineLoop` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `LineLoop.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `LineLoop.isLineLoop` | `objects.rs` / `LineLoop` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `LineLoop.type` | `objects.rs` / `LineLoop` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 
 ### [LineSegments](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/objects/LineSegments.js)
 
@@ -583,43 +579,43 @@
 |---|---|---|---|
 | `LineSegments.constructor` | `objects.rs` / `LineSegments::new` | 部分 | native constructor |
 | `LineSegments.computeLineDistances` | `objects.rs` / `LineObject::compute_line_distances` | 部分 | discontinuous segment mode |
-| `LineSegments.isLineSegments` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `LineSegments.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `LineSegments.isLineSegments` | `objects.rs` / `LineSegments` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `LineSegments.type` | `objects.rs` / `LineSegments` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 
 ### [Mesh](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/objects/Mesh.js)
 
 | r188 Symbol | Rust 文件 / 符号 | 状态 | 备注 |
 |---|---|---|---|
 | `Mesh.constructor` | `scene.rs` / `Mesh::new` | 已实现 | 源码核对；本地运行待验 |
-| `Mesh.copy` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `Mesh.updateMorphTargets` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `Mesh.copy` | `scene.rs` / `Mesh::Clone` | 部分 | owned native Clone rather than mutating JS copy/source references |
+| `Mesh.updateMorphTargets` | `objects.rs` / `TypedMesh::update_morph_targets` | 部分 | typed static mesh wrapper |
 | `Mesh.getVertexPosition` | `scene.rs` / `Mesh::get_vertex_position` | 部分 | legacy Mesh plus typed morph 路径 |
 | `Mesh.getVertexAttribute` | `scene.rs` / `Mesh::get_vertex_attribute` | 部分 | legacy Mesh plus typed morph 路径 |
-| `Mesh.intersectsFrustum` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `Mesh.intersectsFrustum` | `core.rs` / `Scene::intersects_frustum_at` | 部分 | native bounds query through path; sprite-specific exact behavior unverified |
 | `Mesh.raycast` | `core.rs` / `Raycaster::intersect_object` | 部分 | native object dispatch；完整原版字段/边界未核 |
-| `Mesh.isMesh` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `Mesh.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `Mesh.isMesh` | `scene.rs` / `Mesh` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `Mesh.type` | `scene.rs` / `Mesh` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `Mesh.geometry` | `scene.rs` / `Mesh::geometry` | 部分 | native 存储；不同 typed geometry |
 | `Mesh.material` | `scene.rs` / `Mesh::material` | 部分 | native 存储；不同 typed geometry |
-| `Mesh.morphTargetDictionary` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `Mesh.morphTargetInfluences` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `Mesh.count` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `Mesh.morphTargetDictionary` | `objects.rs` / `TypedMesh::morph_target_index / morph_weights` | 部分 | typed static wrapper; no animation |
+| `Mesh.morphTargetInfluences` | `objects.rs` / `TypedMesh::morph_target_index / morph_weights` | 部分 | typed static wrapper; no animation |
+| `Mesh.count` | `—` / `—` | 后续门控 | native GPU instanced draw count; separate InstancedMesh data |
 
 ### [Points](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/objects/Points.js)
 
 | r188 Symbol | Rust 文件 / 符号 | 状态 | 备注 |
 |---|---|---|---|
 | `Points.constructor` | `objects.rs` / `Points::new` | 部分 | native constructor |
-| `Points.copy` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `Points.intersectsFrustum` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `Points.copy` | `objects.rs` / `Points::Clone` | 部分 | owned native Clone rather than mutating JS copy/source references |
+| `Points.intersectsFrustum` | `core.rs` / `Scene::intersects_frustum_at` | 部分 | native bounds query through path; sprite-specific exact behavior unverified |
 | `Points.raycast` | `core.rs` / `Raycaster::intersect_object` | 部分 | native object dispatch；完整原版字段/边界未核 |
-| `Points.updateMorphTargets` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `Points.isPoints` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `Points.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `Points.updateMorphTargets` | `morph_objects.rs` / `TypedPoints::update_morph_targets` | 部分 | typed static morph state only |
+| `Points.isPoints` | `objects.rs` / `Points` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `Points.type` | `objects.rs` / `Points` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `Points.geometry` | `objects.rs` / `Points::geometry` | 部分 | native 存储；不同 typed geometry |
 | `Points.material` | `objects.rs` / `Points::material` | 部分 | native 存储；不同 typed geometry |
-| `Points.morphTargetDictionary` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `Points.morphTargetInfluences` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `Points.morphTargetDictionary` | `morph_objects.rs` / `StaticMorphState::names / weights` | 部分 | typed static wrapper; legacy node does not hold morph arrays |
+| `Points.morphTargetInfluences` | `morph_objects.rs` / `StaticMorphState::names / weights` | 部分 | typed static wrapper; legacy node does not hold morph arrays |
 
 ### [Skeleton](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/objects/Skeleton.js)
 后续门控：骨骼/动画模块暂不展开。
@@ -632,16 +628,16 @@
 | r188 Symbol | Rust 文件 / 符号 | 状态 | 备注 |
 |---|---|---|---|
 | `Sprite.constructor` | `objects.rs` / `Sprite::new` | 部分 | native constructor |
-| `Sprite.intersectsFrustum` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `Sprite.intersectsFrustum` | `core.rs` / `Scene::intersects_frustum_at` | 部分 | native bounds query through path; sprite-specific exact behavior unverified |
 | `Sprite.raycast` | `core.rs` / `Raycaster::intersect_object` | 部分 | native object dispatch；完整原版字段/边界未核 |
-| `Sprite.copy` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `Sprite.toJSON` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `Sprite.isSprite` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `Sprite.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `Sprite.geometry` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `Sprite.copy` | `objects.rs` / `Sprite::Clone` | 部分 | owned native Clone rather than mutating JS copy/source references |
+| `Sprite.toJSON` | `three_json.rs` / `static Scene sprite record` | 部分 | native model supported subset |
+| `Sprite.isSprite` | `objects.rs` / `Sprite` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `Sprite.type` | `objects.rs` / `Sprite` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `Sprite.geometry` | `objects.rs` / `Sprite::billboard_geometry` | 部分 | camera-facing geometry generated on demand, not shared baked JS quad |
 | `Sprite.material` | `objects.rs` / `Sprite::material` | 部分 | native 存储；不同 typed geometry |
 | `Sprite.center` | `objects.rs` / `Sprite::center` | 部分 | native 存储；不同 typed geometry |
-| `Sprite.count` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `Sprite.count` | `—` / `—` | 后续门控 | GPU multiview/instancing count |
 
 ## cameras
 
@@ -650,7 +646,7 @@
 | r188 Symbol | Rust 文件 / 符号 | 状态 | 备注 |
 |---|---|---|---|
 | `ArrayCamera.constructor` | `cameras.rs` / `ArrayCamera::new` | 已实现 | 源码核对；本地运行待验 |
-| `ArrayCamera.isArrayCamera` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `ArrayCamera.isArrayCamera` | `cameras.rs` / `ArrayCamera` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `ArrayCamera.isMultiViewCamera` | `—` / `—` | 后续门控 | GPU multiview |
 | `ArrayCamera.cameras` | `cameras.rs` / `ArrayCamera::cameras` | 已实现 | 源码核对；本地运行待验 |
 | `ArrayCamera.perCameraFrustumCulled` | `cameras.rs` / `ArrayCamera::per_camera_frustum_culled` | 已实现 | 源码核对；本地运行待验 |
@@ -662,13 +658,13 @@
 |---|---|---|---|
 | `Camera.constructor` | `cameras.rs` / `Camera::new` | 已实现 | 源码核对；本地运行待验 |
 | `Camera.reversedDepth` | `cameras.rs` / `Camera::clip_space / reversed_depth` | 部分 | native clip range；原版 reversedDepth 座标适配非逐值 |
-| `Camera.copy` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `Camera.copy` | `cameras.rs` / `Camera::Clone` | 部分 | owned native Clone rather than mutating JS copy/source references |
 | `Camera.getWorldDirection` | `cameras.rs` / `Camera::get_world_direction` | 已实现 | 源码核对；本地运行待验 |
 | `Camera.updateMatrixWorld` | `arena.rs` / `SceneArena::snapshot_world_transforms` | 部分 | native world transforms，不是原版 camera cache |
 | `Camera.updateWorldMatrix` | `arena.rs` / `SceneArena::snapshot_world_transforms` | 部分 | native world transforms，不是原版 camera cache |
-| `Camera.clone` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `Camera.isCamera` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `Camera.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `Camera.clone` | `cameras.rs` / `Camera::Clone` | 部分 | owned native Clone rather than mutating JS copy/source references |
+| `Camera.isCamera` | `cameras.rs` / `Camera` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `Camera.type` | `cameras.rs` / `Camera` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `Camera.matrixWorldInverse` | `cameras.rs` / `Camera::view_matrix` | 部分 | 按需逆矩阵，非原版缓存 |
 | `Camera.projectionMatrix` | `cameras.rs` / `Camera::projection_matrix` | 已实现 | 源码核对；本地运行待验 |
 | `Camera.projectionMatrixInverse` | `cameras.rs` / `Camera::projection_matrix_inverse` | 已实现 | 源码核对；本地运行待验 |
@@ -681,9 +677,9 @@
 | `CubeCamera.constructor` | `cameras.rs` / `CubeCamera::new` | 已实现 | 源码核对；本地运行待验 |
 | `CubeCamera.updateCoordinateSystem` | `—` / `—` | 后续门控 | native backend staged |
 | `CubeCamera.update` | `cameras.rs` / `CubeCamera::update` | 部分 | six camera transforms, no target capture |
-| `CubeCamera.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `CubeCamera.type` | `cameras.rs` / `CubeCamera` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `CubeCamera.renderTarget` | `—` / `—` | 后续门控 | native backend staged |
-| `CubeCamera.coordinateSystem` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `CubeCamera.coordinateSystem` | `cameras.rs` / `CubeCamera::cameras / Camera::clip_space` | 部分 | native per-face type; no distinct coordinateSystem field |
 | `CubeCamera.activeMipmapLevel` | `—` / `—` | 后续门控 | native backend staged |
 
 ### [OrthographicCamera](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/cameras/OrthographicCamera.js)
@@ -691,13 +687,13 @@
 | r188 Symbol | Rust 文件 / 符号 | 状态 | 备注 |
 |---|---|---|---|
 | `OrthographicCamera.constructor` | `cameras.rs` / `OrthographicCamera::new` | 已实现 | 源码核对；本地运行待验 |
-| `OrthographicCamera.copy` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `OrthographicCamera.copy` | `cameras.rs` / `OrthographicCamera::Clone` | 部分 | owned native Clone rather than mutating JS copy/source references |
 | `OrthographicCamera.setViewOffset` | `cameras.rs` / `OrthographicCamera::set_view_offset` | 已实现 | 源码核对；本地运行待验 |
 | `OrthographicCamera.clearViewOffset` | `cameras.rs` / `OrthographicCamera::clear_view_offset` | 已实现 | 源码核对；本地运行待验 |
 | `OrthographicCamera.updateProjectionMatrix` | `cameras.rs` / `OrthographicCamera::update_projection_matrix` | 已实现 | 源码核对；本地运行待验 |
-| `OrthographicCamera.toJSON` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `OrthographicCamera.isOrthographicCamera` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `OrthographicCamera.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `OrthographicCamera.toJSON` | `three_json.rs` / `static Scene camera record` | 部分 | ordinary projection parameters; custom off-axis matrix record limitations |
+| `OrthographicCamera.isOrthographicCamera` | `cameras.rs` / `OrthographicCamera` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `OrthographicCamera.type` | `cameras.rs` / `OrthographicCamera` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `OrthographicCamera.zoom` | `cameras.rs` / `OrthographicCamera::zoom` | 已实现 | 源码核对；本地运行待验 |
 | `OrthographicCamera.view` | `cameras.rs` / `OrthographicCamera::view` | 已实现 | 源码核对；本地运行待验 |
 | `OrthographicCamera.left` | `cameras.rs` / `OrthographicCamera::left` | 已实现 | 源码核对；本地运行待验 |
@@ -712,7 +708,7 @@
 | r188 Symbol | Rust 文件 / 符号 | 状态 | 备注 |
 |---|---|---|---|
 | `PerspectiveCamera.constructor` | `cameras.rs` / `PerspectiveCamera::new` | 已实现 | 源码核对；本地运行待验 |
-| `PerspectiveCamera.copy` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `PerspectiveCamera.copy` | `cameras.rs` / `PerspectiveCamera::Clone` | 部分 | owned native Clone rather than mutating JS copy/source references |
 | `PerspectiveCamera.setFocalLength` | `cameras.rs` / `PerspectiveCamera::set_focal_length` | 已实现 | 源码核对；本地运行待验 |
 | `PerspectiveCamera.getFocalLength` | `cameras.rs` / `PerspectiveCamera::focal_length` | 已实现 | 源码核对；本地运行待验 |
 | `PerspectiveCamera.getEffectiveFOV` | `cameras.rs` / `PerspectiveCamera::effective_fov` | 已实现 | 源码核对；本地运行待验 |
@@ -723,9 +719,9 @@
 | `PerspectiveCamera.setViewOffset` | `cameras.rs` / `PerspectiveCamera::set_view_offset` | 已实现 | 源码核对；本地运行待验 |
 | `PerspectiveCamera.clearViewOffset` | `cameras.rs` / `PerspectiveCamera::clear_view_offset` | 已实现 | 源码核对；本地运行待验 |
 | `PerspectiveCamera.updateProjectionMatrix` | `cameras.rs` / `PerspectiveCamera::update_projection_matrix` | 已实现 | 源码核对；本地运行待验 |
-| `PerspectiveCamera.toJSON` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `PerspectiveCamera.isPerspectiveCamera` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `PerspectiveCamera.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `PerspectiveCamera.toJSON` | `three_json.rs` / `static Scene camera record` | 部分 | ordinary projection parameters; custom off-axis matrix record limitations |
+| `PerspectiveCamera.isPerspectiveCamera` | `cameras.rs` / `PerspectiveCamera` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `PerspectiveCamera.type` | `cameras.rs` / `PerspectiveCamera` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `PerspectiveCamera.fov` | `cameras.rs` / `PerspectiveCamera::fov` | 已实现 | 源码核对；本地运行待验 |
 | `PerspectiveCamera.zoom` | `cameras.rs` / `PerspectiveCamera::zoom` | 已实现 | 源码核对；本地运行待验 |
 | `PerspectiveCamera.near` | `cameras.rs` / `PerspectiveCamera::near` | 已实现 | 源码核对；本地运行待验 |
@@ -742,7 +738,7 @@
 |---|---|---|---|
 | `StereoCamera.constructor` | `cameras.rs` / `StereoCamera::new` | 已实现 | 源码核对；本地运行待验 |
 | `StereoCamera.update` | `cameras.rs` / `StereoCamera::update` | 部分 | native stereo projections; layer/world exact parity remains unverified |
-| `StereoCamera.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `StereoCamera.type` | `cameras.rs` / `StereoCamera` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `StereoCamera.aspect` | `cameras.rs` / `StereoCamera::aspect` | 已实现 | 源码核对；本地运行待验 |
 | `StereoCamera.eyeSep` | `cameras.rs` / `StereoCamera::eye_sep` | 已实现 | 源码核对；本地运行待验 |
 | `StereoCamera.cameraL` | `cameras.rs` / `StereoCamera::camera_l` | 已实现 | 源码核对；本地运行待验 |
@@ -755,19 +751,19 @@
 | r188 Symbol | Rust 文件 / 符号 | 状态 | 备注 |
 |---|---|---|---|
 | `AmbientLight.constructor` | `lights.rs` / `AmbientLight::new (crate-private), concrete Light wrappers` | 部分 | native parameters |
-| `AmbientLight.isAmbientLight` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `AmbientLight.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `AmbientLight.isAmbientLight` | `lights.rs` / `AmbientLight` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `AmbientLight.type` | `lights.rs` / `AmbientLight` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 
 ### [DirectionalLight](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/lights/DirectionalLight.js)
 
 | r188 Symbol | Rust 文件 / 符号 | 状态 | 备注 |
 |---|---|---|---|
 | `DirectionalLight.constructor` | `lights.rs` / `DirectionalLight::new (crate-private), concrete Light wrappers` | 部分 | native parameters |
-| `DirectionalLight.dispose` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `DirectionalLight.copy` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `DirectionalLight.toJSON` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `DirectionalLight.isDirectionalLight` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `DirectionalLight.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `DirectionalLight.dispose` | `—` / `—` | 后续门控 | GPU shadow resource lifetime; native values drop |
+| `DirectionalLight.copy` | `lights.rs` / `DirectionalLight::Clone` | 部分 | owned native Clone rather than mutating JS copy/source references |
+| `DirectionalLight.toJSON` | `three_json.rs` / `static Scene Light record` | 部分 | ordinary light subset; projected/IES/probe resources unsupported |
+| `DirectionalLight.isDirectionalLight` | `lights.rs` / `DirectionalLight` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `DirectionalLight.type` | `lights.rs` / `DirectionalLight` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `DirectionalLight.target` | `lights.rs` / `Light::target` | 部分 | point in parent frame, not separate Object3D |
 | `DirectionalLight.shadow` | `lights.rs` / `Light::shadow_parameters / shadow_camera` | 部分 | configuration; no shadow map texture |
 
@@ -776,29 +772,29 @@
 | r188 Symbol | Rust 文件 / 符号 | 状态 | 备注 |
 |---|---|---|---|
 | `DirectionalLightShadow.constructor` | `lights.rs` / `DirectionalLightShadow::new` | 部分 | native camera/explicit parameters |
-| `DirectionalLightShadow.isDirectionalLightShadow` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `DirectionalLightShadow.isDirectionalLightShadow` | `lights.rs` / `DirectionalLightShadow` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 
 ### [HemisphereLight](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/lights/HemisphereLight.js)
 
 | r188 Symbol | Rust 文件 / 符号 | 状态 | 备注 |
 |---|---|---|---|
 | `HemisphereLight.constructor` | `lights.rs` / `HemisphereLight::new (crate-private), concrete Light wrappers` | 部分 | native parameters |
-| `HemisphereLight.copy` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `HemisphereLight.toJSON` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `HemisphereLight.isHemisphereLight` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `HemisphereLight.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `HemisphereLight.copy` | `lights.rs` / `HemisphereLight::Clone` | 部分 | owned native Clone rather than mutating JS copy/source references |
+| `HemisphereLight.toJSON` | `three_json.rs` / `static Scene Light record` | 部分 | ordinary light subset; projected/IES/probe resources unsupported |
+| `HemisphereLight.isHemisphereLight` | `lights.rs` / `HemisphereLight` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `HemisphereLight.type` | `lights.rs` / `HemisphereLight` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `HemisphereLight.groundColor` | `lights.rs` / `Light::ground_color` | 已实现 | 源码核对；本地运行待验 |
 
 ### [Light](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/lights/Light.js)
 
 | r188 Symbol | Rust 文件 / 符号 | 状态 | 备注 |
 |---|---|---|---|
-| `Light.registerNode` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `Light.registerNode` | `—` / `—` | 后续门控 | renderer TSL node registry deferred |
 | `Light.constructor` | `lights.rs` / `Light::new (crate-private), concrete Light wrappers` | 部分 | native parameters |
-| `Light.copy` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `Light.toJSON` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `Light.isLight` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `Light.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `Light.copy` | `lights.rs` / `Light::Clone` | 部分 | owned native Clone rather than mutating JS copy/source references |
+| `Light.toJSON` | `three_json.rs` / `static Scene Light record` | 部分 | ordinary light subset; projected/IES/probe resources unsupported |
+| `Light.isLight` | `lights.rs` / `Light` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `Light.type` | `lights.rs` / `Light` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `Light.color` | `lights.rs` / `Light::color` | 已实现 | 源码核对；本地运行待验 |
 | `Light.intensity` | `lights.rs` / `Light::intensity` | 已实现 | 源码核对；本地运行待验 |
 
@@ -807,10 +803,10 @@
 | r188 Symbol | Rust 文件 / 符号 | 状态 | 备注 |
 |---|---|---|---|
 | `LightProbe.constructor` | `lights.rs` / `LightProbe::new` | 部分 | light wrappers/native parameters |
-| `LightProbe.copy` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `LightProbe.toJSON` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `LightProbe.isLightProbe` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `LightProbe.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `LightProbe.copy` | `lights.rs` / `LightProbe::Clone` | 部分 | owned native Clone rather than mutating JS copy/source references |
+| `LightProbe.toJSON` | `—` / `—` | 缺失 | native Scene writer rejects LightKind::Probe currently; coefficients exist but no static native record |
+| `LightProbe.isLightProbe` | `lights.rs` / `LightProbe` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `LightProbe.type` | `lights.rs` / `LightProbe` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `LightProbe.sh` | `lights.rs` / `LightProbe::sh` | 已实现 | 源码核对；本地运行待验 |
 
 ### [LightShadow](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/lights/LightShadow.js)
@@ -819,15 +815,15 @@
 |---|---|---|---|
 | `LightShadow.constructor` | `lights.rs` / `LightShadow::new` | 部分 | native camera/explicit parameters |
 | `LightShadow.getViewportCount` | `lights.rs` / `LightShadow::shadow_matrix_in_atlas` | 部分 | caller provides explicit atlas rect; no cached renderer atlas state |
-| `LightShadow.getCamera` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `LightShadow.getCamera` | `lights.rs` / `LightShadow::camera` | 已实现 | ordinary native camera field |
 | `LightShadow.getFrustum` | `lights.rs` / `LightShadow::frustum` | 已实现 | 源码核对；本地运行待验 |
 | `LightShadow.updateMatrices` | `lights.rs` / `LightShadow::shadow_matrix / shadow_matrix_in_atlas` | 部分 | actual world-to-texture projection；camera pose更新在 light subtype；native clip depth range |
 | `LightShadow.getViewport` | `lights.rs` / `LightShadow::shadow_matrix_in_atlas` | 部分 | caller provides explicit atlas rect; no cached renderer atlas state |
 | `LightShadow.getFrameExtents` | `lights.rs` / `LightShadow::shadow_matrix_in_atlas` | 部分 | caller provides explicit atlas rect; no cached renderer atlas state |
 | `LightShadow.dispose` | `—` / `—` | 后续门控 | WebGPU node/custom render texture ownership |
-| `LightShadow.copy` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `LightShadow.clone` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `LightShadow.toJSON` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `LightShadow.copy` | `lights.rs` / `LightShadow::Clone` | 部分 | owned native Clone rather than mutating JS copy/source references |
+| `LightShadow.clone` | `lights.rs` / `LightShadow::Clone` | 部分 | owned native Clone rather than mutating JS copy/source references |
+| `LightShadow.toJSON` | `three_json.rs` / `static Scene shadow description` | 部分 | parameters and optional camera via Light; separate standalone shadow record not present |
 | `LightShadow.camera` | `lights.rs` / `LightShadow::camera` | 已实现 | 源码核对；本地运行待验 |
 | `LightShadow.intensity` | `lights.rs` / `LightShadow::intensity` | 已实现 | 源码核对；本地运行待验 |
 | `LightShadow.bias` | `lights.rs` / `LightShadow::bias` | 已实现 | 源码核对；本地运行待验 |
@@ -851,22 +847,22 @@
 |---|---|---|---|
 | `PointLight.constructor` | `lights.rs` / `PointLight::new (crate-private), concrete Light wrappers` | 部分 | native parameters |
 | `PointLight.power` | `lights.rs` / `Light::power / set_power` | 已实现 | 源码核对；本地运行待验 |
-| `PointLight.dispose` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `PointLight.copy` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `PointLight.toJSON` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `PointLight.isPointLight` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `PointLight.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `PointLight.dispose` | `—` / `—` | 后续门控 | GPU shadow resource lifetime; native values drop |
+| `PointLight.copy` | `lights.rs` / `PointLight::Clone` | 部分 | owned native Clone rather than mutating JS copy/source references |
+| `PointLight.toJSON` | `three_json.rs` / `static Scene Light record` | 部分 | ordinary light subset; projected/IES/probe resources unsupported |
+| `PointLight.isPointLight` | `lights.rs` / `PointLight` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `PointLight.type` | `lights.rs` / `PointLight` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `PointLight.distance` | `lights.rs` / `Light::distance` | 已实现 | 源码核对；本地运行待验 |
 | `PointLight.decay` | `lights.rs` / `Light::decay` | 已实现 | 源码核对；本地运行待验 |
 | `PointLight.shadow` | `lights.rs` / `Light::shadow_parameters / shadow_camera` | 部分 | configuration; no shadow map texture |
-| `PointLight.intensity` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `PointLight.intensity` | `lights.rs` / `Light::intensity` | 已实现 | native light field |
 
 ### [PointLightShadow](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/lights/PointLightShadow.js)
 
 | r188 Symbol | Rust 文件 / 符号 | 状态 | 备注 |
 |---|---|---|---|
 | `PointLightShadow.constructor` | `lights.rs` / `PointLightShadow::new` | 部分 | native camera/explicit parameters |
-| `PointLightShadow.isPointLightShadow` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `PointLightShadow.isPointLightShadow` | `lights.rs` / `PointLightShadow` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 
 ### [RectAreaLight](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/lights/RectAreaLight.js)
 
@@ -874,10 +870,10 @@
 |---|---|---|---|
 | `RectAreaLight.constructor` | `lights.rs` / `RectAreaLight::new (crate-private), concrete Light wrappers` | 部分 | native parameters |
 | `RectAreaLight.power` | `lights.rs` / `RectAreaLight::power` | 已实现 | 源码核对；本地运行待验 |
-| `RectAreaLight.copy` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `RectAreaLight.toJSON` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `RectAreaLight.isRectAreaLight` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `RectAreaLight.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `RectAreaLight.copy` | `lights.rs` / `RectAreaLight::Clone` | 部分 | owned native Clone rather than mutating JS copy/source references |
+| `RectAreaLight.toJSON` | `three_json.rs` / `static Scene Light record` | 部分 | ordinary light subset; projected/IES/probe resources unsupported |
+| `RectAreaLight.isRectAreaLight` | `lights.rs` / `RectAreaLight` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `RectAreaLight.type` | `lights.rs` / `RectAreaLight` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `RectAreaLight.width` | `lights.rs` / `RectAreaLight::width` | 已实现 | 源码核对；本地运行待验 |
 | `RectAreaLight.height` | `lights.rs` / `RectAreaLight::height` | 已实现 | 源码核对；本地运行待验 |
 | `RectAreaLight.intensity` | `lights.rs` / `RectAreaLight::intensity` | 已实现 | 源码核对；本地运行待验 |
@@ -888,11 +884,11 @@
 |---|---|---|---|
 | `SpotLight.constructor` | `lights.rs` / `SpotLight::new (crate-private), concrete Light wrappers` | 部分 | native parameters |
 | `SpotLight.power` | `lights.rs` / `Light::power / set_power` | 已实现 | 源码核对；本地运行待验 |
-| `SpotLight.dispose` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `SpotLight.copy` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `SpotLight.toJSON` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `SpotLight.isSpotLight` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `SpotLight.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `SpotLight.dispose` | `—` / `—` | 后续门控 | GPU shadow resource lifetime; native values drop |
+| `SpotLight.copy` | `lights.rs` / `SpotLight::Clone` | 部分 | owned native Clone rather than mutating JS copy/source references |
+| `SpotLight.toJSON` | `three_json.rs` / `static Scene Light record` | 部分 | ordinary light subset; projected/IES/probe resources unsupported |
+| `SpotLight.isSpotLight` | `lights.rs` / `SpotLight` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `SpotLight.type` | `lights.rs` / `SpotLight` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `SpotLight.target` | `lights.rs` / `Light::target` | 部分 | point in parent frame, not separate Object3D |
 | `SpotLight.distance` | `lights.rs` / `Light::distance` | 已实现 | 源码核对；本地运行待验 |
 | `SpotLight.angle` | `lights.rs` / `Light::angle` | 已实现 | 源码核对；本地运行待验 |
@@ -900,7 +896,7 @@
 | `SpotLight.decay` | `lights.rs` / `Light::decay` | 已实现 | 源码核对；本地运行待验 |
 | `SpotLight.map` | `lights.rs` / `Light::spot_map` | 部分 | native texture modulation |
 | `SpotLight.shadow` | `lights.rs` / `Light::shadow_parameters / shadow_camera` | 部分 | configuration; no shadow map texture |
-| `SpotLight.intensity` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `SpotLight.intensity` | `lights.rs` / `Light::intensity` | 已实现 | native light field |
 
 ### [SpotLightShadow](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/lights/SpotLightShadow.js)
 
@@ -908,11 +904,11 @@
 |---|---|---|---|
 | `SpotLightShadow.constructor` | `lights.rs` / `SpotLightShadow::new` | 部分 | native camera/explicit parameters |
 | `SpotLightShadow.updateMatrices` | `lights.rs` / `SpotLightShadow::update` | 部分 | projection/pose; no renderer |
-| `SpotLightShadow.copy` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `SpotLightShadow.toJSON` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `SpotLightShadow.isSpotLightShadow` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `SpotLightShadow.focus` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `SpotLightShadow.aspect` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `SpotLightShadow.copy` | `lights.rs` / `SpotLightShadow::Clone` | 部分 | owned native Clone rather than mutating JS copy/source references |
+| `SpotLightShadow.toJSON` | `three_json.rs` / `static Scene spot shadow description` | 部分 | focus/aspect serialized via light |
+| `SpotLightShadow.isSpotLightShadow` | `lights.rs` / `SpotLightShadow` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `SpotLightShadow.focus` | `lights.rs` / `Light::spot_focus / spot_aspect` | 部分 | native light stores these instead of shadow wrapper |
+| `SpotLightShadow.aspect` | `lights.rs` / `Light::spot_focus / spot_aspect` | 部分 | native light stores these instead of shadow wrapper |
 
 ## materials
 
@@ -922,13 +918,13 @@
 |---|---|---|---|
 | `LineBasicMaterial.constructor` | `materials.rs` / `LineBasicMaterial::new` | 部分 | native wrapper/payload; shader/render support varies |
 | `LineBasicMaterial.copy` | `materials.rs` / `LineBasicMaterial::Clone` | 部分 | native clone |
-| `LineBasicMaterial.isLineBasicMaterial` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `LineBasicMaterial.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `LineBasicMaterial.isLineBasicMaterial` | `materials.rs` / `LineBasicMaterial` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `LineBasicMaterial.type` | `materials.rs` / `LineBasicMaterial` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `LineBasicMaterial.color` | `scene.rs` / `MeshStandardMaterial::color` | 部分 | native material storage |
 | `LineBasicMaterial.map` | `materials.rs` / `MaterialTextures::map` | 部分 | Arc native texture description; backend sampling varies |
 | `LineBasicMaterial.linewidth` | `materials.rs` / `MaterialModel::LineBasic` | 部分 | typed model |
-| `LineBasicMaterial.linecap` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `LineBasicMaterial.linejoin` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `LineBasicMaterial.linecap` | `materials.rs` / `MaterialOptions::wireframe_linecap / wireframe_linejoin` | 部分 | native wireframe cap/join state, ordinary renderer line cap semantics not claimed |
+| `LineBasicMaterial.linejoin` | `materials.rs` / `MaterialOptions::wireframe_linecap / wireframe_linejoin` | 部分 | native wireframe cap/join state, ordinary renderer line cap semantics not claimed |
 | `LineBasicMaterial.fog` | `materials.rs` / `MaterialOptions::fog` | 部分 | native state |
 
 ### [LineDashedMaterial](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/materials/LineDashedMaterial.js)
@@ -937,8 +933,8 @@
 |---|---|---|---|
 | `LineDashedMaterial.constructor` | `materials.rs` / `LineDashedMaterial::new` | 部分 | native wrapper/payload; shader/render support varies |
 | `LineDashedMaterial.copy` | `materials.rs` / `LineDashedMaterial::Clone` | 部分 | native clone |
-| `LineDashedMaterial.isLineDashedMaterial` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `LineDashedMaterial.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `LineDashedMaterial.isLineDashedMaterial` | `materials.rs` / `LineDashedMaterial` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `LineDashedMaterial.type` | `materials.rs` / `LineDashedMaterial` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `LineDashedMaterial.scale` | `materials.rs` / `MaterialModel::LineDashed` | 部分 | typed model |
 | `LineDashedMaterial.dashSize` | `materials.rs` / `MaterialModel::LineDashed` | 部分 | typed model |
 | `LineDashedMaterial.gapSize` | `materials.rs` / `MaterialModel::LineDashed` | 部分 | typed model |
@@ -959,10 +955,10 @@
 | `Material.copy` | `materials.rs` / `Material::Clone` | 部分 | owned values, Arc texture sharing |
 | `Material.dispose` | `—` / `—` | 后续门控 | GPU program/cache/lifecycle |
 | `Material.needsUpdate` | `—` / `—` | 后续门控 | GPU program/cache/lifecycle |
-| `Material.isMaterial` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `Material.uuid` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `Material.isMaterial` | `materials.rs` / `Material` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `Material.uuid` | `three_json.rs` / `MeshStandardMaterial::to_three_json_record(uuid)` | 部分 | external record id; no stored UUID |
 | `Material.name` | `scene.rs` / `MeshStandardMaterial::name` | 部分 | native material data |
-| `Material.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `Material.type` | `materials.rs` / `Material` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `Material.blending` | `materials.rs` / `MaterialOptions::blending` | 部分 | typed state; backend execution not claimed |
 | `Material.side` | `materials.rs` / `MaterialOptions::side` | 部分 | typed state; backend execution not claimed |
 | `Material.vertexColors` | `scene.rs` / `MeshStandardMaterial::vertex_colors` | 部分 | native material data |
@@ -1016,8 +1012,8 @@
 |---|---|---|---|
 | `MeshBasicMaterial.constructor` | `materials.rs` / `MeshBasicMaterial::new` | 部分 | native wrapper/payload; shader/render support varies |
 | `MeshBasicMaterial.copy` | `materials.rs` / `MeshBasicMaterial::Clone` | 部分 | native clone |
-| `MeshBasicMaterial.isMeshBasicMaterial` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `MeshBasicMaterial.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `MeshBasicMaterial.isMeshBasicMaterial` | `materials.rs` / `MeshBasicMaterial` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `MeshBasicMaterial.type` | `materials.rs` / `MeshBasicMaterial` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `MeshBasicMaterial.color` | `scene.rs` / `MeshStandardMaterial::color` | 部分 | native material storage |
 | `MeshBasicMaterial.map` | `materials.rs` / `MaterialTextures::map` | 部分 | Arc native texture description; backend sampling varies |
 | `MeshBasicMaterial.lightMap` | `materials.rs` / `MaterialTextures::light_map` | 部分 | Arc native texture description; backend sampling varies |
@@ -1028,9 +1024,9 @@
 | `MeshBasicMaterial.alphaMap` | `materials.rs` / `MaterialTextures::alpha_map` | 部分 | Arc native texture description; backend sampling varies |
 | `MeshBasicMaterial.envMap` | `materials.rs` / `MaterialTextures::env_map` | 部分 | Arc native texture description; backend sampling varies |
 | `MeshBasicMaterial.envMapRotation` | `scene.rs` / `MeshStandardMaterial::env_map_rotation` | 部分 | native material storage |
-| `MeshBasicMaterial.combine` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `MeshBasicMaterial.reflectivity` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `MeshBasicMaterial.refractionRatio` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `MeshBasicMaterial.combine` | `materials.rs` / `PhysicalParameters::reflectivity / native environment state` | 本地专项 | legacy env combine/refraction not represented for these models; local environment roughness pipeline and exact shading |
+| `MeshBasicMaterial.reflectivity` | `materials.rs` / `PhysicalParameters::reflectivity / native environment state` | 本地专项 | legacy env combine/refraction not represented for these models; local environment roughness pipeline and exact shading |
+| `MeshBasicMaterial.refractionRatio` | `materials.rs` / `PhysicalParameters::reflectivity / native environment state` | 本地专项 | legacy env combine/refraction not represented for these models; local environment roughness pipeline and exact shading |
 | `MeshBasicMaterial.wireframe` | `materials.rs` / `MaterialOptions::wireframe` | 部分 | native state |
 | `MeshBasicMaterial.wireframeLinewidth` | `materials.rs` / `MaterialOptions::wireframe_linewidth` | 部分 | native state |
 | `MeshBasicMaterial.wireframeLinecap` | `materials.rs` / `MaterialOptions::wireframe_linecap` | 部分 | native state |
@@ -1043,8 +1039,8 @@
 |---|---|---|---|
 | `MeshDepthMaterial.constructor` | `materials.rs` / `MeshDepthMaterial::new` | 部分 | native wrapper/payload; shader/render support varies |
 | `MeshDepthMaterial.copy` | `materials.rs` / `MeshDepthMaterial::Clone` | 部分 | native clone |
-| `MeshDepthMaterial.isMeshDepthMaterial` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `MeshDepthMaterial.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `MeshDepthMaterial.isMeshDepthMaterial` | `materials.rs` / `MeshDepthMaterial` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `MeshDepthMaterial.type` | `materials.rs` / `MeshDepthMaterial` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `MeshDepthMaterial.depthPacking` | `materials.rs` / `MaterialModel::Depth` | 部分 | typed model |
 | `MeshDepthMaterial.map` | `materials.rs` / `MaterialTextures::map` | 部分 | Arc native texture description; backend sampling varies |
 | `MeshDepthMaterial.alphaMap` | `materials.rs` / `MaterialTextures::alpha_map` | 部分 | Arc native texture description; backend sampling varies |
@@ -1060,8 +1056,8 @@
 |---|---|---|---|
 | `MeshDistanceMaterial.constructor` | `materials.rs` / `MeshDistanceMaterial::new` | 部分 | native wrapper/payload; shader/render support varies |
 | `MeshDistanceMaterial.copy` | `materials.rs` / `MeshDistanceMaterial::Clone` | 部分 | native clone |
-| `MeshDistanceMaterial.isMeshDistanceMaterial` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `MeshDistanceMaterial.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `MeshDistanceMaterial.isMeshDistanceMaterial` | `materials.rs` / `MeshDistanceMaterial` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `MeshDistanceMaterial.type` | `materials.rs` / `MeshDistanceMaterial` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `MeshDistanceMaterial.map` | `materials.rs` / `MaterialTextures::map` | 部分 | Arc native texture description; backend sampling varies |
 | `MeshDistanceMaterial.alphaMap` | `materials.rs` / `MaterialTextures::alpha_map` | 部分 | Arc native texture description; backend sampling varies |
 | `MeshDistanceMaterial.displacementMap` | `materials.rs` / `MaterialTextures::displacement_map` | 部分 | Arc native texture description; backend sampling varies |
@@ -1074,8 +1070,8 @@
 |---|---|---|---|
 | `MeshLambertMaterial.constructor` | `materials.rs` / `MeshLambertMaterial::new` | 部分 | native wrapper/payload; shader/render support varies |
 | `MeshLambertMaterial.copy` | `materials.rs` / `MeshLambertMaterial::Clone` | 部分 | native clone |
-| `MeshLambertMaterial.isMeshLambertMaterial` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `MeshLambertMaterial.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `MeshLambertMaterial.isMeshLambertMaterial` | `materials.rs` / `MeshLambertMaterial` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `MeshLambertMaterial.type` | `materials.rs` / `MeshLambertMaterial` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `MeshLambertMaterial.color` | `scene.rs` / `MeshStandardMaterial::color` | 部分 | native material storage |
 | `MeshLambertMaterial.map` | `materials.rs` / `MaterialTextures::map` | 部分 | Arc native texture description; backend sampling varies |
 | `MeshLambertMaterial.lightMap` | `materials.rs` / `MaterialTextures::light_map` | 部分 | Arc native texture description; backend sampling varies |
@@ -1097,10 +1093,10 @@
 | `MeshLambertMaterial.alphaMap` | `materials.rs` / `MaterialTextures::alpha_map` | 部分 | Arc native texture description; backend sampling varies |
 | `MeshLambertMaterial.envMap` | `materials.rs` / `MaterialTextures::env_map` | 部分 | Arc native texture description; backend sampling varies |
 | `MeshLambertMaterial.envMapRotation` | `scene.rs` / `MeshStandardMaterial::env_map_rotation` | 部分 | native material storage |
-| `MeshLambertMaterial.combine` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `MeshLambertMaterial.reflectivity` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `MeshLambertMaterial.combine` | `materials.rs` / `PhysicalParameters::reflectivity / native environment state` | 本地专项 | legacy env combine/refraction not represented for these models; local environment roughness pipeline and exact shading |
+| `MeshLambertMaterial.reflectivity` | `materials.rs` / `PhysicalParameters::reflectivity / native environment state` | 本地专项 | legacy env combine/refraction not represented for these models; local environment roughness pipeline and exact shading |
 | `MeshLambertMaterial.envMapIntensity` | `scene.rs` / `MeshStandardMaterial::env_map_intensity` | 部分 | native material storage |
-| `MeshLambertMaterial.refractionRatio` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `MeshLambertMaterial.refractionRatio` | `materials.rs` / `PhysicalParameters::reflectivity / native environment state` | 本地专项 | legacy env combine/refraction not represented for these models; local environment roughness pipeline and exact shading |
 | `MeshLambertMaterial.wireframe` | `materials.rs` / `MaterialOptions::wireframe` | 部分 | native state |
 | `MeshLambertMaterial.wireframeLinewidth` | `materials.rs` / `MaterialOptions::wireframe_linewidth` | 部分 | native state |
 | `MeshLambertMaterial.wireframeLinecap` | `materials.rs` / `MaterialOptions::wireframe_linecap` | 部分 | native state |
@@ -1114,9 +1110,9 @@
 |---|---|---|---|
 | `MeshMatcapMaterial.constructor` | `materials.rs` / `MeshMatcapMaterial::new` | 部分 | native wrapper/payload; shader/render support varies |
 | `MeshMatcapMaterial.copy` | `materials.rs` / `MeshMatcapMaterial::Clone` | 部分 | native clone |
-| `MeshMatcapMaterial.isMeshMatcapMaterial` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `MeshMatcapMaterial.defines` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `MeshMatcapMaterial.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `MeshMatcapMaterial.isMeshMatcapMaterial` | `materials.rs` / `MeshMatcapMaterial` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `MeshMatcapMaterial.defines` | `—` / `—` | 后续门控 | renderer material defines not yet executed |
+| `MeshMatcapMaterial.type` | `materials.rs` / `MeshMatcapMaterial` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `MeshMatcapMaterial.color` | `scene.rs` / `MeshStandardMaterial::color` | 部分 | native material storage |
 | `MeshMatcapMaterial.matcap` | `materials.rs` / `MaterialTextures::matcap` | 部分 | Arc native texture description; backend sampling varies |
 | `MeshMatcapMaterial.map` | `materials.rs` / `MaterialTextures::map` | 部分 | Arc native texture description; backend sampling varies |
@@ -1140,8 +1136,8 @@
 |---|---|---|---|
 | `MeshNormalMaterial.constructor` | `materials.rs` / `MeshNormalMaterial::new` | 部分 | native wrapper/payload; shader/render support varies |
 | `MeshNormalMaterial.copy` | `materials.rs` / `MeshNormalMaterial::Clone` | 部分 | native clone |
-| `MeshNormalMaterial.isMeshNormalMaterial` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `MeshNormalMaterial.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `MeshNormalMaterial.isMeshNormalMaterial` | `materials.rs` / `MeshNormalMaterial` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `MeshNormalMaterial.type` | `materials.rs` / `MeshNormalMaterial` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `MeshNormalMaterial.bumpMap` | `materials.rs` / `MaterialTextures::bump_map` | 部分 | Arc native texture description; backend sampling varies |
 | `MeshNormalMaterial.bumpScale` | `scene.rs` / `MeshStandardMaterial::bump_scale` | 部分 | native material storage |
 | `MeshNormalMaterial.normalMap` | `materials.rs` / `MaterialTextures::normal_map` | 部分 | Arc native texture description; backend sampling varies |
@@ -1160,8 +1156,8 @@
 |---|---|---|---|
 | `MeshPhongMaterial.constructor` | `materials.rs` / `MeshPhongMaterial::new` | 部分 | native wrapper/payload; shader/render support varies |
 | `MeshPhongMaterial.copy` | `materials.rs` / `MeshPhongMaterial::Clone` | 部分 | native clone |
-| `MeshPhongMaterial.isMeshPhongMaterial` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `MeshPhongMaterial.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `MeshPhongMaterial.isMeshPhongMaterial` | `materials.rs` / `MeshPhongMaterial` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `MeshPhongMaterial.type` | `materials.rs` / `MeshPhongMaterial` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `MeshPhongMaterial.color` | `scene.rs` / `MeshStandardMaterial::color` | 部分 | native material storage |
 | `MeshPhongMaterial.specular` | `materials.rs` / `MaterialModel::Phong` | 部分 | typed model |
 | `MeshPhongMaterial.shininess` | `materials.rs` / `MaterialModel::Phong` | 部分 | typed model |
@@ -1185,10 +1181,10 @@
 | `MeshPhongMaterial.alphaMap` | `materials.rs` / `MaterialTextures::alpha_map` | 部分 | Arc native texture description; backend sampling varies |
 | `MeshPhongMaterial.envMap` | `materials.rs` / `MaterialTextures::env_map` | 部分 | Arc native texture description; backend sampling varies |
 | `MeshPhongMaterial.envMapRotation` | `scene.rs` / `MeshStandardMaterial::env_map_rotation` | 部分 | native material storage |
-| `MeshPhongMaterial.combine` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `MeshPhongMaterial.reflectivity` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `MeshPhongMaterial.combine` | `materials.rs` / `PhysicalParameters::reflectivity / native environment state` | 本地专项 | legacy env combine/refraction not represented for these models; local environment roughness pipeline and exact shading |
+| `MeshPhongMaterial.reflectivity` | `materials.rs` / `PhysicalParameters::reflectivity / native environment state` | 本地专项 | legacy env combine/refraction not represented for these models; local environment roughness pipeline and exact shading |
 | `MeshPhongMaterial.envMapIntensity` | `scene.rs` / `MeshStandardMaterial::env_map_intensity` | 部分 | native material storage |
-| `MeshPhongMaterial.refractionRatio` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `MeshPhongMaterial.refractionRatio` | `materials.rs` / `PhysicalParameters::reflectivity / native environment state` | 本地专项 | legacy env combine/refraction not represented for these models; local environment roughness pipeline and exact shading |
 | `MeshPhongMaterial.wireframe` | `materials.rs` / `MaterialOptions::wireframe` | 部分 | native state |
 | `MeshPhongMaterial.wireframeLinewidth` | `materials.rs` / `MaterialOptions::wireframe_linewidth` | 部分 | native state |
 | `MeshPhongMaterial.wireframeLinecap` | `materials.rs` / `MaterialOptions::wireframe_linecap` | 部分 | native state |
@@ -1212,9 +1208,9 @@
 | `MeshPhysicalMaterial.transmission` | `materials.rs` / `PhysicalParameters::transmission` | 部分 | typed scalar/color; rendering parity unverified |
 | `MeshPhysicalMaterial.iridescenceThicknessRange` | `materials.rs` / `PhysicalParameters` | 部分 | typed scalar/color; rendering parity unverified |
 | `MeshPhysicalMaterial.copy` | `scene.rs` / `MeshPhysicalMaterial::Clone` | 部分 | native clone |
-| `MeshPhysicalMaterial.isMeshPhysicalMaterial` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `MeshPhysicalMaterial.defines` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `MeshPhysicalMaterial.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `MeshPhysicalMaterial.isMeshPhysicalMaterial` | `scene.rs` / `MeshPhysicalMaterial` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `MeshPhysicalMaterial.defines` | `—` / `—` | 后续门控 | renderer material defines not yet executed |
+| `MeshPhysicalMaterial.type` | `scene.rs` / `MeshPhysicalMaterial` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `MeshPhysicalMaterial.anisotropyRotation` | `materials.rs` / `PhysicalParameters::anisotropy_rotation` | 部分 | typed scalar/color; rendering parity unverified |
 | `MeshPhysicalMaterial.anisotropyMap` | `materials.rs` / `MaterialTextures::anisotropy_map` | 部分 | Arc native texture description; backend sampling varies |
 | `MeshPhysicalMaterial.clearcoatMap` | `materials.rs` / `MaterialTextures::clearcoat_map` | 部分 | Arc native texture description; backend sampling varies |
@@ -1249,9 +1245,9 @@
 |---|---|---|---|
 | `MeshStandardMaterial.constructor` | `scene.rs` / `MeshStandardMaterial::default` | 部分 | native wrapper/payload; shader/render support varies |
 | `MeshStandardMaterial.copy` | `scene.rs` / `MeshStandardMaterial::Clone` | 部分 | native clone |
-| `MeshStandardMaterial.isMeshStandardMaterial` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `MeshStandardMaterial.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `MeshStandardMaterial.defines` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `MeshStandardMaterial.isMeshStandardMaterial` | `scene.rs` / `MeshStandardMaterial` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `MeshStandardMaterial.type` | `scene.rs` / `MeshStandardMaterial` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `MeshStandardMaterial.defines` | `—` / `—` | 后续门控 | renderer material defines not yet executed |
 | `MeshStandardMaterial.color` | `scene.rs` / `MeshStandardMaterial::color` | 部分 | native material storage |
 | `MeshStandardMaterial.roughness` | `scene.rs` / `MeshStandardMaterial::roughness` | 部分 | native material storage |
 | `MeshStandardMaterial.metalness` | `scene.rs` / `MeshStandardMaterial::metalness` | 部分 | native material storage |
@@ -1290,9 +1286,9 @@
 |---|---|---|---|
 | `MeshToonMaterial.constructor` | `materials.rs` / `MeshToonMaterial::new` | 部分 | native wrapper/payload; shader/render support varies |
 | `MeshToonMaterial.copy` | `materials.rs` / `MeshToonMaterial::Clone` | 部分 | native clone |
-| `MeshToonMaterial.isMeshToonMaterial` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `MeshToonMaterial.defines` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `MeshToonMaterial.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `MeshToonMaterial.isMeshToonMaterial` | `materials.rs` / `MeshToonMaterial` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `MeshToonMaterial.defines` | `—` / `—` | 后续门控 | renderer material defines not yet executed |
+| `MeshToonMaterial.type` | `materials.rs` / `MeshToonMaterial` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `MeshToonMaterial.color` | `scene.rs` / `MeshStandardMaterial::color` | 部分 | native material storage |
 | `MeshToonMaterial.map` | `materials.rs` / `MaterialTextures::map` | 部分 | Arc native texture description; backend sampling varies |
 | `MeshToonMaterial.gradientMap` | `materials.rs` / `MaterialTextures::gradient_map` | 部分 | Arc native texture description; backend sampling varies |
@@ -1324,8 +1320,8 @@
 |---|---|---|---|
 | `PointsMaterial.constructor` | `materials.rs` / `PointsMaterial::new` | 部分 | native wrapper/payload; shader/render support varies |
 | `PointsMaterial.copy` | `materials.rs` / `PointsMaterial::Clone` | 部分 | native clone |
-| `PointsMaterial.isPointsMaterial` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `PointsMaterial.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `PointsMaterial.isPointsMaterial` | `materials.rs` / `PointsMaterial` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `PointsMaterial.type` | `materials.rs` / `PointsMaterial` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `PointsMaterial.color` | `scene.rs` / `MeshStandardMaterial::color` | 部分 | native material storage |
 | `PointsMaterial.map` | `materials.rs` / `MaterialTextures::map` | 部分 | Arc native texture description; backend sampling varies |
 | `PointsMaterial.alphaMap` | `materials.rs` / `MaterialTextures::alpha_map` | 部分 | Arc native texture description; backend sampling varies |
@@ -1338,34 +1334,34 @@
 | r188 Symbol | Rust 文件 / 符号 | 状态 | 备注 |
 |---|---|---|---|
 | `RawShaderMaterial.constructor` | `materials.rs` / `RawShaderMaterial::new` | 部分 | native wrapper/payload; shader/render support varies |
-| `RawShaderMaterial.isRawShaderMaterial` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `RawShaderMaterial.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `RawShaderMaterial.isRawShaderMaterial` | `materials.rs` / `RawShaderMaterial` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `RawShaderMaterial.type` | `materials.rs` / `RawShaderMaterial` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 
 ### [ShaderMaterial](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/materials/ShaderMaterial.js)
 
 | r188 Symbol | Rust 文件 / 符号 | 状态 | 备注 |
 |---|---|---|---|
 | `ShaderMaterial.constructor` | `materials.rs` / `ShaderMaterial::new` | 部分 | native wrapper/payload; shader/render support varies |
-| `ShaderMaterial.copy` | `materials.rs` / `ShaderMaterial::Clone` | 部分 | native clone |
+| `ShaderMaterial.copy` | `materials.rs` / `ShaderParameters::clone_cpu` | 部分 | actual independent typed map/group copies; no renderer bindings |
 | `ShaderMaterial.toJSON` | `three_json_records.rs` / `shader_record / material_record` | 部分 | opaque shader source, defines, CPU uniform typed values; texture resource tables excluded; no execution |
 | `ShaderMaterial.fromJSON` | `loaders.rs` / `MaterialLoader::parse` | 部分 | bounded native typed values and source loading; shader execution and arbitrary JS extensions not supported |
-| `ShaderMaterial.isShaderMaterial` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `ShaderMaterial.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `ShaderMaterial.isShaderMaterial` | `materials.rs` / `ShaderMaterial` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `ShaderMaterial.type` | `materials.rs` / `ShaderMaterial` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `ShaderMaterial.defines` | `materials.rs` / `ShaderParameters::defines` | 部分 | descriptions only; shader execution staged |
 | `ShaderMaterial.uniforms` | `materials.rs` / `ShaderParameters::uniforms` | 部分 | descriptions only; shader execution staged |
-| `ShaderMaterial.uniformsGroups` | `—` / `—` | 后续门控 | GPU uniform binding |
+| `ShaderMaterial.uniformsGroups` | `materials.rs` / `ShaderParameters::uniforms_groups / add_uniform_group / remove_uniform_group` | 部分 | actual typed CPU groups, no GPU buffer bindings |
 | `ShaderMaterial.vertexShader` | `materials.rs` / `ShaderParameters::vertex_shader` | 部分 | descriptions only; shader execution staged |
 | `ShaderMaterial.fragmentShader` | `materials.rs` / `ShaderParameters::fragment_shader` | 部分 | descriptions only; shader execution staged |
-| `ShaderMaterial.linewidth` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `ShaderMaterial.linewidth` | `materials.rs` / `MaterialOptions::wireframe_linewidth` | 部分 | wireframe width data; shader line width absent |
 | `ShaderMaterial.wireframe` | `materials.rs` / `MaterialOptions::wireframe` | 部分 | native state |
 | `ShaderMaterial.wireframeLinewidth` | `materials.rs` / `MaterialOptions::wireframe_linewidth` | 部分 | native state |
 | `ShaderMaterial.fog` | `materials.rs` / `MaterialOptions::fog` | 部分 | native state |
 | `ShaderMaterial.lights` | `materials.rs` / `ShaderParameters::lights` | 部分 | descriptions only; shader execution staged |
 | `ShaderMaterial.clipping` | `materials.rs` / `ShaderParameters::clipping` | 部分 | descriptions only; shader execution staged |
-| `ShaderMaterial.forceSinglePass` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `ShaderMaterial.extensions` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `ShaderMaterial.defaultAttributeValues` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `ShaderMaterial.index0AttributeName` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `ShaderMaterial.forceSinglePass` | `—` / `—` | 后续门控 | renderer pass control/WebGL extensions/attribute binding deferred |
+| `ShaderMaterial.extensions` | `—` / `—` | 后续门控 | renderer pass control/WebGL extensions/attribute binding deferred |
+| `ShaderMaterial.defaultAttributeValues` | `materials.rs` / `ShaderParameters::default_attribute_values / set_default_attribute_value / reset_default_attribute_values` | 已实现 | r188 defaults and bounded native descriptors, no shader backend |
+| `ShaderMaterial.index0AttributeName` | `—` / `—` | 后续门控 | renderer pass control/WebGL extensions/attribute binding deferred |
 | `ShaderMaterial.uniformsNeedUpdate` | `—` / `—` | 后续门控 | GPU uniform binding |
 | `ShaderMaterial.glslVersion` | `materials.rs` / `ShaderParameters::glsl_version` | 部分 | descriptions only; shader execution staged |
 
@@ -1375,8 +1371,8 @@
 |---|---|---|---|
 | `ShadowMaterial.constructor` | `materials.rs` / `ShadowMaterial::new` | 部分 | native wrapper/payload; shader/render support varies |
 | `ShadowMaterial.copy` | `materials.rs` / `ShadowMaterial::Clone` | 部分 | native clone |
-| `ShadowMaterial.isShadowMaterial` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `ShadowMaterial.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `ShadowMaterial.isShadowMaterial` | `materials.rs` / `ShadowMaterial` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `ShadowMaterial.type` | `materials.rs` / `ShadowMaterial` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `ShadowMaterial.color` | `scene.rs` / `MeshStandardMaterial::color` | 部分 | native material storage |
 | `ShadowMaterial.transparent` | `scene.rs` / `MeshStandardMaterial::transparent` | 部分 | native material storage |
 | `ShadowMaterial.fog` | `materials.rs` / `MaterialOptions::fog` | 部分 | native state |
@@ -1387,8 +1383,8 @@
 |---|---|---|---|
 | `SpriteMaterial.constructor` | `materials.rs` / `SpriteMaterial::new` | 部分 | native wrapper/payload; shader/render support varies |
 | `SpriteMaterial.copy` | `materials.rs` / `SpriteMaterial::Clone` | 部分 | native clone |
-| `SpriteMaterial.isSpriteMaterial` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `SpriteMaterial.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `SpriteMaterial.isSpriteMaterial` | `materials.rs` / `SpriteMaterial` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `SpriteMaterial.type` | `materials.rs` / `SpriteMaterial` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `SpriteMaterial.color` | `scene.rs` / `MeshStandardMaterial::color` | 部分 | native material storage |
 | `SpriteMaterial.map` | `materials.rs` / `MaterialTextures::map` | 部分 | Arc native texture description; backend sampling varies |
 | `SpriteMaterial.alphaMap` | `materials.rs` / `MaterialTextures::alpha_map` | 部分 | Arc native texture description; backend sampling varies |
@@ -1406,7 +1402,7 @@
 | `Fog.constructor` | `fog.rs` / `Fog::new` | 已实现 | 源码核对；本地运行待验 |
 | `Fog.clone` | `fog.rs` / `Fog::Clone` | 部分 | native value clone |
 | `Fog.toJSON` | `fog.rs` / `Fog::to_three_json` | 已实现 | 源码核对；本地运行待验 |
-| `Fog.isFog` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `Fog.isFog` | `fog.rs` / `Fog` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `Fog.name` | `fog.rs` / `Fog::to_three_json(name)` | 部分 | name 参数而非内存字段 |
 | `Fog.color` | `fog.rs` / `Fog::color` | 已实现 | 源码核对；本地运行待验 |
 | `Fog.near` | `fog.rs` / `Fog::near` | 已实现 | 源码核对；本地运行待验 |
@@ -1419,7 +1415,7 @@
 | `FogExp2.constructor` | `fog.rs` / `FogExp2::new` | 已实现 | 源码核对；本地运行待验 |
 | `FogExp2.clone` | `fog.rs` / `FogExp2::Clone` | 部分 | native value clone |
 | `FogExp2.toJSON` | `fog.rs` / `FogExp2::to_three_json` | 已实现 | 源码核对；本地运行待验 |
-| `FogExp2.isFogExp2` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `FogExp2.isFogExp2` | `fog.rs` / `FogExp2` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `FogExp2.name` | `fog.rs` / `FogExp2::to_three_json(name)` | 部分 | name 参数而非内存字段 |
 | `FogExp2.color` | `fog.rs` / `FogExp2::color` | 已实现 | 源码核对；本地运行待验 |
 | `FogExp2.density` | `fog.rs` / `FogExp2::density` | 已实现 | 源码核对；本地运行待验 |
@@ -1431,8 +1427,8 @@
 | `Scene.constructor` | `scene.rs` / `Scene::new` | 部分 | native owned scene；背景/color/texture 与环境数据已存，实际 PMREM/视觉属本地 |
 | `Scene.copy` | `scene.rs` / `Scene::Clone` | 部分 | Rust owned clone |
 | `Scene.toJSON` | `three_json.rs` / `static Scene writer` | 部分 | 静态对象子集 |
-| `Scene.isScene` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `Scene.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `Scene.isScene` | `scene.rs` / `Scene` | 部分 | native typed struct/enum identity; no JS type flag/string field |
+| `Scene.type` | `scene.rs` / `Scene` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `Scene.background` | `scene.rs` / `Scene::background` | 部分 | native owned scene；背景/color/texture 与环境数据已存，实际 PMREM/视觉属本地 |
 | `Scene.environment` | `scene.rs` / `Scene::environment` | 部分 | native owned scene；背景/color/texture 与环境数据已存，实际 PMREM/视觉属本地 |
 | `Scene.fog` | `scene.rs` / `Scene::fog` | 部分 | native owned scene；背景/color/texture 与环境数据已存，实际 PMREM/视觉属本地 |
@@ -1442,4 +1438,4 @@
 | `Scene.environmentIntensity` | `scene.rs` / `Scene::environment_intensity` | 部分 | native owned scene；背景/color/texture 与环境数据已存，实际 PMREM/视觉属本地 |
 | `Scene.environmentRotation` | `scene.rs` / `Scene::environment_rotation` | 部分 | native owned scene；背景/color/texture 与环境数据已存，实际 PMREM/视觉属本地 |
 | `Scene.overrideMaterial` | `scene.rs` / `Scene::override_material` | 部分 | native owned scene；背景/color/texture 与环境数据已存，实际 PMREM/视觉属本地 |
-| `Scene.matrixAutoUpdate` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `Scene.matrixAutoUpdate` | `—` / `—` | 缺失 | native Scene container is not an Object3D; root transform can be an explicit Group |

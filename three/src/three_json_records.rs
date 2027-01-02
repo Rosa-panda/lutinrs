@@ -223,6 +223,11 @@ fn stencil_op(op:crate::StencilOperation)->u32{
 /// require a separate resource table and remain explicitly unsupported.
 fn shader_record(w:&mut Writer,p:&crate::ShaderParameters)->Result<(),Error>{
     use crate::UniformValue as U;
+    // r188 ShaderMaterial.toJSON omits group bindings and default vertex
+    // attribute tables. Reject otherwise lossy native custom data explicitly.
+    if !p.uniforms_groups.is_empty()||p.default_attribute_values!=crate::ShaderParameters::default().default_attribute_values{
+        return Err(Error::UnsupportedFeature("shader group/default attribute JSON"));
+    }
     if p.vertex_shader.len()>1024*1024||p.fragment_shader.len()>1024*1024||p.uniforms.len()>4096||p.defines.len()>4096{return Err(Error::TooLarge);}
     for (key,value) in [("vertexShader",&p.vertex_shader),("fragmentShader",&p.fragment_shader)]{
         w.field(key)?;w.push(&quote(value))?;

@@ -13,7 +13,7 @@
 ## 文件与符号台账
 
 - [完整 src 文件索引](docs/r188/source-tree.md)：来自固定 Git tree 的实际 767 个文件（其中 766 个 JavaScript），不是兼容性计数。每个文件均保留，不从文件名推断功能。
-- [Core / Scene / Objects / Camera / Light / Material 逐符号清单](docs/r188/core-scene.md)：依据对应官方 class 源码的方法和字段；已核的映射列出具体文件和 Rust 符号。其他条目保持未审。该表不展开后端节点图、浏览器权限或平台设备交互的内部代码。
+- [Core / Scene / Objects / Camera / Light / Material 逐符号清单](docs/r188/core-scene.md)：首轮直接源码方法/字段 1071 行均已分类，含 native 等价、部分、缺失、本地及门控；并非所有间接定义、构造器动态属性、继承细节或行为都完成审核。该表不展开后端节点图、浏览器权限或平台设备交互的内部代码。
 - [UniformsUtils 逐符号清单](docs/r188/uniforms.md)：纯内存 typed uniform map clone/merge/group clone；运行验证待本地。
 - [GeometryCompressionUtils addon 逐符号清单](docs/r188/geometry-compression.md)：native standalone CPU encoding/decoding payload；非原版字节兼容，GPU 阶段未启动。
 - [SceneUtils addon 逐符号清单](docs/r188/scene-utils.md)：静态 instance 重排/展开、multi-material object、lazy traversal。

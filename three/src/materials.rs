@@ -138,8 +138,55 @@ impl Default for PhysicalParameters{fn default()->Self{Self{ior:1.5,transmission
 pub enum DepthPacking{Basic,Rgba,Rgb,Rg}
 #[derive(Clone,Debug,PartialEq)]
 pub enum UniformValue{Bool(bool),Float(f32),Int(i32),Vector2(Vector2),Vector3(Vector3),Vector4(Vector4),Color(Color),Matrix3(Matrix3),Matrix4(Matrix4),Texture(Arc<Texture>),FloatArray(Vec<f32>)}
-#[derive(Clone,Debug,Default,PartialEq)]
-pub struct ShaderParameters{pub vertex_shader:String,pub fragment_shader:String,pub defines:BTreeMap<String,String>,pub uniforms:BTreeMap<String,UniformValue>,pub glsl_version:Option<String>,pub lights:bool,pub clipping:bool}
+#[derive(Clone,Debug,PartialEq)]
+pub struct ShaderParameters{
+    pub vertex_shader:String,pub fragment_shader:String,pub defines:BTreeMap<String,String>,pub uniforms:BTreeMap<String,UniformValue>,
+    pub glsl_version:Option<String>,pub lights:bool,pub clipping:bool,
+    /// CPU group descriptions; no shader backend buffer layout is implied.
+    pub uniforms_groups:Vec<crate::UniformsGroup>,
+    /// Fallback values for missing generic vertex attributes.
+    pub default_attribute_values:BTreeMap<String,Vec<f32>>,
+}
+impl Default for ShaderParameters{
+    fn default()->Self{
+        let mut out=Self{vertex_shader:String::new(),fragment_shader:String::new(),defines:BTreeMap::new(),uniforms:BTreeMap::new(),glsl_version:None,lights:false,clipping:false,uniforms_groups:Vec::new(),default_attribute_values:BTreeMap::new()};
+        out.reset_default_attribute_values();out
+    }
+}
+impl ShaderParameters{
+    /// r188 defaults for missing color, uv and secondary uv.
+    pub fn reset_default_attribute_values(&mut self){
+        self.default_attribute_values=BTreeMap::from([
+            ("color".into(),vec![1.0,1.0,1.0]),("uv".into(),vec![0.0,0.0]),("uv1".into(),vec![0.0,0.0])
+        ]);
+    }
+    pub fn set_default_attribute_value(&mut self,name:impl Into<String>,value:Vec<f32>)->Result<&mut Self,crate::MathError>{
+        let name=name.into();
+        if name.is_empty()||name.len()>4096||value.is_empty()||value.len()>4||value.iter().any(|v|!v.is_finite())||
+            (!self.default_attribute_values.contains_key(&name)&&self.default_attribute_values.len()>=4096){return Err(crate::MathError::InvalidParameter);}
+        self.default_attribute_values.insert(name,value);Ok(self)
+    }
+    pub fn default_attribute_value(&self,name:&str)->Option<&[f32]>{self.default_attribute_values.get(name).map(Vec::as_slice)}
+    pub fn add_uniform_group(&mut self,group:crate::UniformsGroup)->Result<&mut Self,crate::RuntimeError>{
+        if group.name.len()>4096||group.uniforms.len()>4096||self.uniforms_groups.len()>=4096{return Err(crate::RuntimeError::Limit);}
+        self.uniforms_groups.push(group);Ok(self)
+    }
+    pub fn remove_uniform_group(&mut self,index:usize)->Option<crate::UniformsGroup>{
+        if index>=self.uniforms_groups.len(){None}else{Some(self.uniforms_groups.remove(index))}
+    }
+    /// r188 ShaderMaterial.copy uses cloneUniforms and cloneUniformsGroups.
+    /// Native explicit CPU copy creates independent texture descriptors,
+    /// ordinary arrays and new groups while sharing immutable texture Source.
+    pub fn clone_cpu(&self)->Result<Self,crate::RuntimeError>{
+        Ok(Self{
+            vertex_shader:self.vertex_shader.clone(),fragment_shader:self.fragment_shader.clone(),
+            defines:self.defines.clone(),uniforms:crate::UniformsUtils::clone_uniforms(&self.uniforms)?,
+            glsl_version:self.glsl_version.clone(),lights:self.lights,clipping:self.clipping,
+            uniforms_groups:crate::UniformsUtils::clone_uniforms_groups(&self.uniforms_groups)?,
+            default_attribute_values:self.default_attribute_values.clone(),
+        })
+    }
+}
 #[derive(Clone,Debug,Default,PartialEq)]
 pub enum MaterialModel{
     #[default] Standard,Physical,Basic,Lambert,Phong{specular:Color,shininess:f32},Toon{steps:u8},Normal,Depth{packing:DepthPacking},Distance{reference:Vector3,near:f32,far:f32},Matcap,
