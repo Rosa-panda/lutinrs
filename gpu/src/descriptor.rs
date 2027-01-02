@@ -32,6 +32,7 @@ usage!(BufferUsage {
     STORAGE = 8,
     COPY_SOURCE = 16,
     COPY_DESTINATION = 32,
+    INDIRECT = 64,
 });
 
 usage!(TextureUsage {

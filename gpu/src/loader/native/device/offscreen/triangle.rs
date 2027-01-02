@@ -528,6 +528,7 @@ pub(in crate::loader::native::device) struct GraphDrawCommands<'a> {
     pub additional: &'a [crate::native_device::DrawSpan<'a>],
     pub span_geometry: &'a [Option<SpanGeometry>],
     pub span_sets: &'a [Option<Resource>],
+    pub indirect: Option<(Resource, u32)>,
 }
 
 type SetViewport = unsafe extern "system" fn(Handle, u32, u32, *const Viewport);
@@ -537,6 +538,7 @@ type SetStencilReference = unsafe extern "system" fn(Handle, u32, u32);
 type BindIndex = unsafe extern "system" fn(Handle, Resource, u64, i32);
 type BindGraphDescriptors = unsafe extern "system" fn(Handle, i32, Resource, u32, u32, *const Resource, u32, *const u32);
 type DrawIndexed = unsafe extern "system" fn(Handle, u32, u32, u32, i32, u32);
+type DrawIndirect = unsafe extern "system" fn(Handle, Resource, u64, u32, u32);
 
 pub(in crate::loader::native::device) fn record_graph(library: &Library, command: Handle, draw: GraphDrawCommands<'_>) -> Result<(), GpuError> {
     let begin = direct_command!(library, c"vkCmdBeginRenderPass", "vkCmdBeginRenderPass", BeginRender);
@@ -552,6 +554,10 @@ pub(in crate::loader::native::device) fn record_graph(library: &Library, command
     } else { None };
     let draw_vertices = direct_command!(library, c"vkCmdDraw", "vkCmdDraw", Draw);
     let draw_indexed = direct_command!(library, c"vkCmdDrawIndexed", "vkCmdDrawIndexed", DrawIndexed);
+    let indirect_commands = if draw.indirect.is_some() {
+        Some((direct_command!(library, c"vkCmdDrawIndirect", "vkCmdDrawIndirect", DrawIndirect),
+            direct_command!(library, c"vkCmdDrawIndexedIndirect", "vkCmdDrawIndexedIndirect", DrawIndirect)))
+    } else { None };
     let end = direct_command!(library, c"vkCmdEndRenderPass", "vkCmdEndRenderPass", EndRender);
     let width = draw.extent.width();
     let height = draw.extent.height();
@@ -623,7 +629,14 @@ pub(in crate::loader::native::device) fn record_graph(library: &Library, command
                 if front == back { set(command, 3, u32::from(front)); }
                 else { set(command, 1, u32::from(front)); set(command, 2, u32::from(back)); }
             }
-            if span_index.is_some() {
+            if let Some((buffer, stride)) = draw.indirect {
+                let (nonindexed, indexed) = indirect_commands.ok_or(GpuError::InvalidNativeHandle("indirect draw commands"))?;
+                let offset = number as u64 * u64::from(stride);
+                // One native indirect draw per validated packet; multiDrawIndirect
+                // feature and nonzero indirect firstInstance are not required.
+                if span_index.is_some() { indexed(command, buffer, offset, 1, stride); }
+                else { nonindexed(command, buffer, offset, 1, stride); }
+            } else if span_index.is_some() {
                 draw_indexed(command, span.range.count, span.instances.count, span.range.first, span.base_vertex, span.instances.first);
             } else {
                 draw_vertices(command, span.range.count, span.instances.count, span.range.first, span.instances.first);

@@ -98,7 +98,7 @@ fn buffer_usage(usage: BufferUsage) -> u32 {
     for (flag, value) in [
         (BufferUsage::COPY_SOURCE, 1), (BufferUsage::COPY_DESTINATION, 2),
         (BufferUsage::UNIFORM, 0x10), (BufferUsage::STORAGE, 0x20),
-        (BufferUsage::INDEX, 0x40), (BufferUsage::VERTEX, 0x80),
+        (BufferUsage::INDEX, 0x40), (BufferUsage::VERTEX, 0x80), (BufferUsage::INDIRECT, 0x100),
     ] {
         if usage.contains(flag) { flags |= value; }
     }
@@ -886,7 +886,7 @@ impl PersistentDevice {
         let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
         let session = CommandSession::begin(&self.0)?;
         let dependency = BufferBarrier { s_type: 44, next: ptr::null(), src_access: 0x1000,
-            dst_access: 0x2 | 0x4 | 0x8 | 0x20 | 0x40 | 0x800 | 0x1000,
+            dst_access: 0x1 | 0x2 | 0x4 | 0x8 | 0x20 | 0x40 | 0x800 | 0x1000,
             src_family: u32::MAX, dst_family: u32::MAX, buffer, offset: 0, size };
         // SAFETY: owned transfer-destination buffer and checked aligned full size.
         unsafe {
@@ -908,7 +908,7 @@ impl PersistentDevice {
         let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
         let session = CommandSession::begin(&self.0)?;
         let dependency = BufferBarrier { s_type: 44, next: ptr::null(), src_access: 0x1000,
-            dst_access: 0x2000 | 0x800 | 0x1000 | 0x2 | 0x4 | 0x8 | 0x20 | 0x40,
+            dst_access: 0x2000 | 0x800 | 0x1000 | 0x1 | 0x2 | 0x4 | 0x8 | 0x20 | 0x40,
             src_family: u32::MAX, dst_family: u32::MAX, buffer: handle, offset: first, size: last - first };
         // SAFETY: owned destination and validated independent bounded aligned ranges; fill uses a repeated byte pattern only.
         unsafe {
@@ -939,7 +939,7 @@ impl PersistentDevice {
         let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
         let session = CommandSession::begin(&self.0)?;
         let dependency = BufferBarrier { s_type: 44, next: ptr::null(), src_access: 0x1000,
-            dst_access: 0x2000 | 0x800 | 0x1000 | 0x2 | 0x4 | 0x8 | 0x20 | 0x40,
+            dst_access: 0x2000 | 0x800 | 0x1000 | 0x1 | 0x2 | 0x4 | 0x8 | 0x20 | 0x40,
             src_family: u32::MAX, dst_family: u32::MAX, buffer: dst, offset: first, size: last - first };
         // SAFETY: validated disjoint destinations, distinct resources and bounded native copy array.
         unsafe {
@@ -965,7 +965,7 @@ impl PersistentDevice {
         let region = BufferCopy { source: source_offset, destination: destination_offset, size };
         let to_host = BufferBarrier {
             s_type: 44, next: ptr::null(), src_access: 0x1000, // TRANSFER_WRITE
-            dst_access: 0x2000 | 0x800 | 0x1000 | 0x2 | 0x4 | 0x8 | 0x20 | 0x40, // host, transfer, graphics/compute reads
+            dst_access: 0x2000 | 0x800 | 0x1000 | 0x1 | 0x2 | 0x4 | 0x8 | 0x20 | 0x40, // host, transfer, graphics/compute reads
             src_family: u32::MAX, dst_family: u32::MAX,
             buffer: destination_resource.handle, offset: destination_offset, size,
         };
@@ -1316,7 +1316,7 @@ impl PersistentDevice {
             s_type: 44, next: ptr::null(), src_access, dst_access,
             src_family: u32::MAX, dst_family: u32::MAX, buffer, offset, size
         };
-        const FULL_VISIBLE: u32 = 0x2000 | TRANSFER_READ | TRANSFER_WRITE | 0x2 | 0x4 | 0x8 | 0x20 | 0x40;
+        const FULL_VISIBLE: u32 = 0x2000 | TRANSFER_READ | TRANSFER_WRITE | 0x1 | 0x2 | 0x4 | 0x8 | 0x20 | 0x40;
         for command in commands {
             match command {
                 Transfer::Color(Color::Clear(texture, mip, color)) => {
@@ -2084,6 +2084,16 @@ impl PersistentDevice {
             let handle = buffer.buffer.as_ref().ok_or(GpuError::InvalidNativeHandle("index buffer"))?.handle;
             Some((handle, offset, format))
         } else { None };
+        let indirect = if let Some((buffer, stride)) = draw.indirect {
+            let expected = if index.is_some() { 20 } else { 16 };
+            if stride != expected || draw.span_geometry.iter().any(Option::is_some) || draw.span_bindings.iter().any(Option::is_some) {
+                return Err(GpuError::InvalidDescriptor("indirect draw buffer stride or overrides mismatch"));
+            }
+            let bytes = (draw.additional.len() + 1).checked_mul(stride as usize).ok_or(GpuError::SizeOverflow)?;
+            self.check(buffer, 0, bytes)?;
+            let handle = buffer.buffer.as_ref().ok_or(GpuError::InvalidNativeHandle("indirect draw buffer"))?.handle;
+            Some((handle, stride))
+        } else { None };
         let span_geometry = draw.span_geometry.iter().map(|geometry| geometry.as_ref().map(|geometry| {
             let mut buffers = Vec::with_capacity(geometry.vertices.len());
             let mut offsets = Vec::with_capacity(geometry.vertices.len());
@@ -2198,7 +2208,7 @@ impl PersistentDevice {
             pipeline: pipeline_handle, render_pass, framebuffer: framebuffer.handle()?, layout,
             descriptor_set: descriptors.as_ref().map(|d| d.set), extent: draw.extent,
             clear: draw.clear, depth_clear: draw.depth.as_ref().map(|d| d.clear), extra_clears: &extra_clears, stencil_clear: draw.depth.as_ref().map_or(0, |d| d.stencil_clear), depth_only: plan.is_depth_only(), viewport: draw.viewport, scissor: draw.scissor, buffers: &vertices, index, range: draw.range, instances: draw.instances,
-            base_vertex: draw.base_vertex, stencil_reference: draw.stencil_reference, default_stencil_reference: plan.stencil().map(|state| state.references()), blend_constant: (!plan.is_depth_only()).then(|| draw.blend_constant.unwrap_or(plan.blend_constant())), additional: draw.additional, span_geometry: &span_geometry, span_sets: &span_sets,
+            base_vertex: draw.base_vertex, stencil_reference: draw.stencil_reference, default_stencil_reference: plan.stencil().map(|state| state.references()), blend_constant: (!plan.is_depth_only()).then(|| draw.blend_constant.unwrap_or(plan.blend_constant())), additional: draw.additional, span_geometry: &span_geometry, span_sets: &span_sets, indirect,
         })?;
         // An internal acquired-window alias has no owned image allocation.
         // A completed direct graph pass publishes the whole image for present
@@ -2217,6 +2227,7 @@ impl PersistentDevice {
         }
         let completed = session.finish(&self.0, || {
             std::mem::forget(Rc::clone(pipeline));
+            if let Some((buffer, _)) = draw.indirect { std::mem::forget(Rc::clone(buffer)); }
             std::mem::forget(Rc::clone(draw.target));
             std::mem::forget(Rc::clone(&framebuffer));
             if let Some(view) = &view { std::mem::forget(Rc::clone(view)); }

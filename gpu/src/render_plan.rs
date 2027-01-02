@@ -429,6 +429,7 @@ pub(crate) struct PreparedDraw<'a, T, B, V, S, I, IV> {
     pub span_geometry: Vec<Option<PreparedGeometry<'a, B>>>,
     pub bindings: Vec<PreparedBinding<'a, T, B, V, S, I, IV>>,
     pub span_bindings: PreparedSpanBindings<'a, T, B, V, S, I, IV>,
+    pub indirect: Option<(&'a Rc<B>, u32)>,
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows"))]

@@ -197,6 +197,23 @@ pub struct ColorTarget<'a> { pub texture: &'a NativeTexture, pub mip: u32, pub c
 #[derive(Clone, Copy)]
 pub struct DepthTarget<'a> { pub texture: &'a NativeTexture, pub mip: u32, pub clear: f32, pub stencil_clear: u8 }
 
+/// Portable native indirect argument values. Only typed CPU-owned arguments
+/// are admitted; no unvalidated mutable or GPU-authored command buffers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IndirectDrawArguments { pub range: DrawRange, pub instances: DrawRange, pub base_vertex: i32 }
+
+#[derive(Clone)]
+pub struct NativeIndirectDraws {
+    buffer: NativeBuffer,
+    commands: Rc<[IndirectDrawArguments]>,
+    indexed: bool,
+    stride: u32,
+}
+impl NativeIndirectDraws {
+    pub fn count(&self) -> u32 { self.commands.len() as u32 }
+    pub const fn indexed(&self) -> bool { self.indexed }
+}
+
 #[derive(Clone, Copy)]
 pub struct DrawSpan<'a> {
     /// None restores the initial geometry; Some can choose indexed or non-indexed geometry.
@@ -1662,13 +1679,57 @@ impl NativeDevice {
         self.draw_graph_batch(pipeline, target, mip, request, &[], clear)
     }
 
+    /// Create immutable native-endian ordinary draw arguments. Baseline
+    /// firstInstance is zero so all admitted Vulkan devices can execute them.
+    /// The argument buffer is private and no writable alias is returned.
+    pub fn create_indirect_draws(&self, commands: &[IndirectDrawArguments], indexed: bool) -> Result<NativeIndirectDraws, GpuError> {
+        if commands.is_empty() || commands.len() > 4096 {
+            return Err(GpuError::InvalidDescriptor("indirect draw command count must be 1..4096"));
+        }
+        let stride = if indexed { 20u32 } else { 16 };
+        let mut bytes = Vec::with_capacity(commands.len() * stride as usize);
+        for command in commands {
+            if command.range.count == 0 || command.instances.count == 0 || command.instances.first != 0
+                || command.range.first.checked_add(command.range.count - 1).is_none()
+                || !indexed && command.base_vertex != 0 {
+                return Err(GpuError::InvalidDescriptor("invalid indirect range, base vertex or nonzero first instance"));
+            }
+            bytes.extend_from_slice(&command.range.count.to_ne_bytes());
+            bytes.extend_from_slice(&command.instances.count.to_ne_bytes());
+            bytes.extend_from_slice(&command.range.first.to_ne_bytes());
+            if indexed { bytes.extend_from_slice(&command.base_vertex.to_ne_bytes()); }
+            bytes.extend_from_slice(&command.instances.first.to_ne_bytes());
+        }
+        let mut buffer = self.create_buffer_with_placement(BufferDescriptor::new(bytes.len() as u64, BufferUsage::INDIRECT | BufferUsage::COPY_DESTINATION)?, BufferPlacement::DeviceLocal)?;
+        self.write_buffer(&buffer, 0, &bytes)?;
+        buffer.descriptor = BufferDescriptor::new(bytes.len() as u64, BufferUsage::INDIRECT)?;
+        Ok(NativeIndirectDraws { buffer, commands: Rc::from(commands), indexed, stride })
+    }
+
+    /// Execute native indirect arguments with one fixed geometry/material
+    /// configuration. Every command is first validated against the actual
+    /// vertex/index buffers by the same ordinary direct-draw rules.
+    pub fn draw_graph_indirect(&self, pipeline: &NativeRenderPipeline, target: &NativeTexture, mip: u32,
+        request: DrawRequest<'_>, indirect: &NativeIndirectDraws, clear: [f32;4]) -> Result<(), GpuError> {
+        self.require_backend(indirect.buffer.backend)?;
+        if pipeline.plan.is_depth_only() || indirect.indexed != request.index.is_some() {
+            return Err(GpuError::InvalidDescriptor("indirect draw requires color pipeline and matching indexed geometry"));
+        }
+        let first = indirect.commands.first().ok_or(GpuError::InvalidDescriptor("empty indirect draw arguments"))?;
+        let request = DrawRequest { range: first.range, instances: first.instances, base_vertex: first.base_vertex, ..request };
+        let additional: Vec<_> = indirect.commands[1..].iter().map(|command| DrawSpan { geometry: None, bindings: None,
+            range: command.range, instances: command.instances, base_vertex: command.base_vertex, stencil_reference: request.stencil_reference,
+            blend_constant: None, viewport: None, scissor: None }).collect();
+        self.draw_graph_inner(pipeline, target, mip, request, &additional, clear, Some(indirect))
+    }
+
     /// Encode one render pass and one native submission containing the first
     /// request plus additional spans. They share attachments, pipeline, bound
     /// material resources, with optional per-span geometry and dynamic state.
     pub fn draw_graph_batch(&self, pipeline: &NativeRenderPipeline, target: &NativeTexture, mip: u32,
         request: DrawRequest<'_>, additional: &[DrawSpan<'_>], clear: [f32; 4]) -> Result<(), GpuError> {
         if pipeline.plan.is_depth_only() { return Err(GpuError::InvalidDescriptor("use draw_depth_graph for depth-only pipeline")); }
-        self.draw_graph_inner(pipeline, target, mip, request, additional, clear)
+        self.draw_graph_inner(pipeline, target, mip, request, additional, clear, None)
     }
 
     /// Draw without any color attachment; depth image is reusable for sampling.
@@ -1677,11 +1738,12 @@ impl NativeDevice {
             return Err(GpuError::InvalidDescriptor("draw_depth_graph requires depth pipeline and no extra attachments"));
         }
         let request = DrawRequest { depth: Some(depth), ..request };
-        self.draw_graph_inner(pipeline, depth.texture, depth.mip, request, additional, [depth.clear, 0.0, 0.0, 0.0])
+        self.draw_graph_inner(pipeline, depth.texture, depth.mip, request, additional, [depth.clear, 0.0, 0.0, 0.0], None)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_graph_inner(&self, pipeline: &NativeRenderPipeline, target: &NativeTexture, mip: u32,
-        request: DrawRequest<'_>, additional: &[DrawSpan<'_>], clear: [f32; 4]) -> Result<(), GpuError> {
+        request: DrawRequest<'_>, additional: &[DrawSpan<'_>], clear: [f32; 4], indirect: Option<&NativeIndirectDraws>) -> Result<(), GpuError> {
         if additional.len() > 4095 || additional.iter().filter(|span| span.bindings.is_some()).count() > 64 { return Err(GpuError::InvalidDescriptor("graph batch draw/material override count limit")); }
         if pipeline.plan.stencil().is_none() && (request.stencil_reference.is_some() || additional.iter().any(|span| span.stencil_reference.is_some())) {
             return Err(GpuError::InvalidDescriptor("stencil reference requires stencil pipeline"));
@@ -1733,7 +1795,8 @@ impl NativeDevice {
             let additional_colors = request.additional_colors.iter().map(|color| crate::render_plan::PreparedColor { texture: &color.texture.metal, mip: color.mip, clear: color.clear, resolve: color.resolve.map(|(texture, mip)| (&texture.metal, mip)) }).collect();
             let resolve = request.resolve.map(|(texture, mip)| (&texture.metal, mip));
             let draw = crate::render_plan::PreparedDraw { target: &target.metal, mip, extent, clear, depth, second_color, additional_colors, resolve, viewport, scissor,
-                vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex, stencil_reference: request.stencil_reference, blend_constant: request.blend_constant, bindings, additional, span_geometry, span_bindings };
+                vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex, stencil_reference: request.stencil_reference, blend_constant: request.blend_constant, bindings, additional, span_geometry, span_bindings,
+                indirect: indirect.map(|arguments| (&arguments.buffer.metal, arguments.stride)) };
             self.metal.draw_graph(&pipeline.metal, &pipeline.plan, draw)
         }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
@@ -1770,11 +1833,12 @@ impl NativeDevice {
             let additional_colors = request.additional_colors.iter().map(|color| crate::render_plan::PreparedColor { texture: &color.texture.vulkan, mip: color.mip, clear: color.clear, resolve: color.resolve.map(|(texture, mip)| (&texture.vulkan, mip)) }).collect();
             let resolve = request.resolve.map(|(texture, mip)| (&texture.vulkan, mip));
             let draw = crate::render_plan::PreparedDraw { target: &target.vulkan, mip, extent, clear, depth, second_color, additional_colors, resolve, viewport, scissor,
-                vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex, stencil_reference: request.stencil_reference, blend_constant: request.blend_constant, bindings, additional, span_geometry, span_bindings };
+                vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex, stencil_reference: request.stencil_reference, blend_constant: request.blend_constant, bindings, additional, span_geometry, span_bindings,
+                indirect: indirect.map(|arguments| (&arguments.buffer.vulkan, arguments.stride)) };
             self.vulkan.draw_graph(&pipeline.vulkan, &pipeline.plan, draw)
         }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
-        { let _ = (extent, viewport, scissor); Err(GpuError::NotImplemented(self.backend)) }
+        { let _ = (extent, viewport, scissor, indirect); Err(GpuError::NotImplemented(self.backend)) }
     }
 
     pub fn create_sampler(&self, descriptor: SamplerDescriptor) -> Result<NativeSampler, GpuError> {

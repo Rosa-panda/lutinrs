@@ -1445,6 +1445,16 @@ mod native {
                 return Err(GpuError::InvalidDescriptor("cannot load uninitialized Metal color attachment"));
             }
             let mut owners = vec![&pipeline.pipeline, draw.target];
+            if let Some((buffer, stride)) = draw.indirect {
+                self.same(buffer)?;
+                let expected = if draw.index.is_some() { 20 } else { 16 };
+                let bytes = (draw.additional.len() + 1).checked_mul(stride as usize).ok_or(GpuError::SizeOverflow)?;
+                if stride != expected || draw.span_geometry.iter().any(Option::is_some) || draw.span_bindings.iter().any(Option::is_some)
+                    || send!(buffer.ptr(), c"length", usize) < bytes {
+                    return Err(GpuError::InvalidDescriptor("indirect draw buffer stride, size or overrides mismatch"));
+                }
+                owners.push(buffer);
+            }
             for color in draw.second_color.iter().chain(&draw.additional_colors) {
                 self.same(color.texture)?;
                 if plan.preserve_color() && color.texture.initialized_mips.get() & (1 << color.mip) == 0 {
@@ -1586,6 +1596,16 @@ mod native {
             let mut active_scissor = draw.scissor;
             let mut previous_override = false;
             let mut previous_material = false;
+            if draw.indirect.is_some() {
+                // SAFETY: only fixed documented native indirect draw selectors.
+                let selector = unsafe { sel_registerName(if draw.index.is_some() {
+                    c"drawIndexedPrimitives:indexType:indexBuffer:indexBufferOffset:indirectBuffer:indirectBufferOffset:".as_ptr()
+                } else { c"drawPrimitives:indirectBuffer:indirectBufferOffset:".as_ptr() }) };
+                if send!(encoder.as_ptr(), c"respondsToSelector:", i8, Sel => selector) == 0 {
+                    send!(encoder.as_ptr(), c"endEncoding", ());
+                    return Err(GpuError::NotImplemented(Backend::Metal));
+                }
+            }
             for (number, span) in std::iter::once(first).chain(draw.additional.iter().copied()).enumerate() {
                 let geometry = number.checked_sub(1).and_then(|slot| draw.span_geometry[slot].as_ref());
                 let material = number.checked_sub(1).and_then(|slot| draw.span_bindings[slot].as_ref());
@@ -1649,7 +1669,20 @@ mod native {
                         send!(encoder.as_ptr(), c"setStencilFrontReferenceValue:backReferenceValue:", (), u32 => u32::from(front), u32 => u32::from(back));
                     }
                 }
-                if let Some((buffer, offset, format)) = span_index {
+                if let Some((arguments, stride)) = draw.indirect {
+                    let indirect_offset = number.checked_mul(stride as usize).ok_or(GpuError::SizeOverflow)?;
+                    if let Some((buffer, offset, format)) = span_index {
+                        // The packet itself contains indexStart and baseVertex;
+                        // pass the checked base index-buffer offset unchanged.
+                        let offset = usize::try_from(offset).map_err(|_| GpuError::SizeOverflow)?;
+                        send!(encoder.as_ptr(), c"drawIndexedPrimitives:indexType:indexBuffer:indexBufferOffset:indirectBuffer:indirectBufferOffset:", (),
+                            usize => primitive, usize => if format == IndexFormat::Uint16 { 0 } else { 1 },
+                            Object => buffer.ptr(), usize => offset, Object => arguments.ptr(), usize => indirect_offset);
+                    } else {
+                        send!(encoder.as_ptr(), c"drawPrimitives:indirectBuffer:indirectBufferOffset:", (),
+                            usize => primitive, Object => arguments.ptr(), usize => indirect_offset);
+                    }
+                } else if let Some((buffer, offset, format)) = span_index {
                     let offset = u64::from(span.range.first).checked_mul(format.bytes())
                         .and_then(|start| start.checked_add(offset)).ok_or(GpuError::SizeOverflow)?;
                     let offset = usize::try_from(offset).map_err(|_| GpuError::SizeOverflow)?;

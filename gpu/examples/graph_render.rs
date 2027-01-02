@@ -60,7 +60,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let buffers = [VertexBufferBinding { buffer: &vertices, offset: 0 }];
     let draw = DrawRequest { vertex_buffers: &buffers, index: Some(IndexBufferBinding { buffer: &indices, offset: 0, format: IndexFormat::Uint16 }),
         range: DrawRange { first: 0, count: indices_data.len() as u32 }, instances: DrawRange { first: 0, count: 2 }, base_vertex: 0, stencil_reference: None, blend_constant: None, bindings: &[], depth: None, second_color: None, additional_colors: &[], resolve: None, viewport: None, scissor: if restart { None } else { Some(Scissor { x: 0, y: 0, extent: Extent2d::new(4, 8)? }) } };
-    device.draw_graph(&pipeline, &target, 0, draw, [0.0, 0.0, 0.0, 1.0])?;
+    if std::env::args().any(|arg| arg == "--indirect") {
+        let arguments = device.create_indirect_draws(&[lutinrs_gpu::native_device::IndirectDrawArguments { range: draw.range, instances: draw.instances, base_vertex: draw.base_vertex }], true)?;
+        device.draw_graph_indirect(&pipeline, &target, 0, draw, &arguments, [0.0, 0.0, 0.0, 1.0])?;
+    } else {
+        device.draw_graph(&pipeline, &target, 0, draw, [0.0, 0.0, 0.0, 1.0])?;
+    }
     let mut pixels = vec![0; 8 * 8 * 4];
     device.read_texture(&target, 0, &mut pixels)?;
     let green = pixels.as_chunks::<4>().0.iter().filter(|pixel| **pixel == [0, 255, 0, 255]).count();
