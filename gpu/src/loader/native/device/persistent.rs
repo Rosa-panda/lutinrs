@@ -1941,7 +1941,7 @@ struct CachedPassFramebuffer {
 /// cycle. The image owner's explicit Drop retires this cache first.
 struct CachedColorFramebuffer {
     framebuffer: Rc<PersistentResource>,
-    view: Rc<PersistentResource>,
+    _view: Rc<PersistentResource>,
     depth_view: Option<Rc<PersistentResource>>,
     resolve_view: Option<Rc<PersistentResource>>,
     pipeline: Rc<PersistentRenderPipeline>,
@@ -2086,7 +2086,7 @@ impl PersistentDevice {
         if let Some(resolve) = &resolve_view { views.push(resolve.handle()?); }
         let framebuffer = self.own_raw(offscreen::triangle::graph_framebuffer(
             &self.0.library, self.0.reference(), render_pass, &views, extent)?.into_raw());
-        let cached = Rc::new(CachedColorFramebuffer { framebuffer, view, depth_view, resolve_view, pipeline: Rc::clone(pipeline), mip, extent,
+        let cached = Rc::new(CachedColorFramebuffer { framebuffer, _view:view, depth_view, resolve_view, pipeline: Rc::clone(pipeline), mip, extent,
             depth_mip: depth.map(|(_, mip)| mip), resolve_mip: resolve.map(|(_, mip)| mip) });
         *cache_slot.borrow_mut() = Some(Rc::clone(&cached));
         Ok(cached)
@@ -2386,51 +2386,24 @@ impl PersistentDevice {
             Some(bindings) => self.prepare_graph_descriptors(pipeline, &draw, bindings), None => Ok(None),
         }).collect::<Result<Vec<_>, GpuError>>()?;
         let span_sets: Vec<_> = span_descriptors.iter().map(|set| set.as_ref().map(|d| d.set)).collect();
-        let color_transition = if !plan.is_depth_only() { Some(draw.target.transition(draw.mip, COLOR_ATTACHMENT)?) } else { None };
-        let cached = if !plan.is_depth_only() && draw.second_color.is_none() && draw.additional_colors.is_empty() {
-            Some(self.cached_color_framebuffer(pipeline, &draw, render_pass)?)
-        } else { None };
-        let view = if let Some(cache) = &cached { Some(Rc::clone(&cache.view)) } else if !plan.is_depth_only() {
-            Some(self.create_view(draw.target, draw.target.descriptor, TextureViewDescriptor {
-                base_mip: draw.mip, mip_count: 1, aspect: TextureAspect::Color,
-            })?)
-        } else { None };
-        let library = &self.0.library;
-        let mut extra_views = Vec::new();
-        let mut extra_transitions = Vec::new();
-        for color in draw.second_color.iter().chain(&draw.additional_colors) {
-            extra_views.push(self.create_view(color.texture, color.texture.descriptor, TextureViewDescriptor { base_mip: color.mip, mip_count: 1, aspect: TextureAspect::Color })?);
-            extra_transitions.push(color.texture.transition(color.mip, COLOR_ATTACHMENT)?);
-        }
-        let depth_view = if let Some(cache) = &cached { cache.depth_view.clone() } else if let Some(depth) = &draw.depth {
-            Some(self.create_view(depth.texture, depth.texture.descriptor, TextureViewDescriptor {
-                base_mip: depth.mip, mip_count: 1, aspect: if depth.texture.descriptor.format().has_stencil() { TextureAspect::DepthStencil } else { TextureAspect::Depth },
-            })?)
-        } else { None };
-        let depth_transition = draw.depth.as_ref().map(|d| d.texture.transition(d.mip, DEPTH_ATTACHMENT)).transpose()?;
-        let depth_handle = depth_view.as_ref().map(|v| v.handle()).transpose()?;
-        let resolve_view = if let Some(cache) = &cached { cache.resolve_view.clone() } else if let Some((resolve, mip)) = draw.resolve {
-            Some(self.create_view(resolve, resolve.descriptor, TextureViewDescriptor {
-                base_mip: mip, mip_count: 1, aspect: TextureAspect::Color,
-            })?)
-        } else { None };
-        let resolve_transition = draw.resolve.map(|(texture, mip)| texture.transition(mip, COLOR_ATTACHMENT)).transpose()?;
-        let resolve_handle = resolve_view.as_ref().map(|view| view.handle()).transpose()?;
-        let mut extra_resolve_views = Vec::new();
-        let mut extra_resolve_transitions = Vec::new();
-        for (resolve, mip) in draw.second_color.iter().chain(&draw.additional_colors).filter_map(|color| color.resolve) {
-            extra_resolve_views.push(self.create_view(resolve, resolve.descriptor, TextureViewDescriptor { base_mip: mip, mip_count: 1, aspect: TextureAspect::Color })?);
-            extra_resolve_transitions.push(resolve.transition(mip, COLOR_ATTACHMENT)?);
-        }
-        let mut views = Vec::with_capacity(9);
-        if let Some(view) = &view { views.push(view.handle()?); }
-        for view in &extra_views { views.push(view.handle()?); }
-        if let Some(depth) = depth_handle { views.push(depth); }
-        if let Some(resolve) = resolve_handle { views.push(resolve); }
-        for view in &extra_resolve_views { views.push(view.handle()?); }
-        let framebuffer = if let Some(cache) = &cached { Rc::clone(&cache.framebuffer) } else {
-            self.own_raw(offscreen::triangle::graph_framebuffer(library, self.0.reference(), render_pass, &views, draw.extent)?.into_raw())
+        let color_transition = if !plan.is_depth_only() { Some(draw.target.transition(draw.mip,COLOR_ATTACHMENT)?) } else {None};
+        let cached=if !plan.is_depth_only()&&draw.second_color.is_none()&&draw.additional_colors.is_empty() {Some(self.cached_color_framebuffer(pipeline,&draw,render_pass)?)}else{None};
+        let library=&self.0.library;
+        let extras:Vec<_>=draw.second_color.iter().chain(&draw.additional_colors).collect();
+        let shared=if cached.is_some(){None}else{
+            let mut attachments=Vec::with_capacity(9);
+            if !plan.is_depth_only(){attachments.push((draw.target,draw.mip,TextureAspect::Color));}
+            for color in &extras {attachments.push((color.texture,color.mip,TextureAspect::Color));}
+            if let Some(depth)=&draw.depth {attachments.push((depth.texture,depth.mip,if depth.texture.descriptor.format().has_stencil(){TextureAspect::DepthStencil}else{TextureAspect::Depth}));}
+            if let Some((resolve,mip))=draw.resolve {attachments.push((resolve,mip,TextureAspect::Color));}
+            for (resolve,mip) in extras.iter().filter_map(|color|color.resolve){attachments.push((resolve,mip,TextureAspect::Color));}
+            Some(self.cached_pass_framebuffer(pipeline,render_pass,draw.extent,&attachments)?)
         };
+        let framebuffer=cached.as_ref().map(|cache|&cache.framebuffer).or_else(||shared.as_ref().map(|cache|&cache.framebuffer)).ok_or(GpuError::InvalidNativeHandle("graph framebuffer"))?;
+        let extra_transitions=extras.iter().map(|color|color.texture.transition(color.mip,COLOR_ATTACHMENT)).collect::<Result<Vec<_>,_>>()?;
+        let depth_transition=draw.depth.as_ref().map(|depth|depth.texture.transition(depth.mip,DEPTH_ATTACHMENT)).transpose()?;
+        let resolve_transition=draw.resolve.map(|(texture,mip)|texture.transition(mip,COLOR_ATTACHMENT)).transpose()?;
+        let extra_resolve_transitions=extras.iter().filter_map(|color|color.resolve).map(|(texture,mip)|texture.transition(mip,COLOR_ATTACHMENT)).collect::<Result<Vec<_>,_>>()?;
         let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
         let session = CommandSession::begin(&self.0)?;
         let mut sampled_seen = std::collections::BTreeSet::new();
@@ -2499,16 +2472,12 @@ impl PersistentDevice {
             std::mem::forget(Rc::clone(pipeline));
             if let Some((buffer, _)) = draw.indirect { std::mem::forget(Rc::clone(buffer)); }
             std::mem::forget(Rc::clone(draw.target));
-            std::mem::forget(Rc::clone(&framebuffer));
-            if let Some(view) = &view { std::mem::forget(Rc::clone(view)); }
+            if let Some(cache)=&cached {std::mem::forget(Rc::clone(cache));}
+            if let Some(cache)=&shared {std::mem::forget(Rc::clone(cache));}
             if let Some(depth) = &draw.depth { std::mem::forget(Rc::clone(depth.texture)); }
-            if let Some(view) = &depth_view { std::mem::forget(Rc::clone(view)); }
             for color in draw.second_color.iter().chain(&draw.additional_colors) { std::mem::forget(Rc::clone(color.texture)); }
-            for view in &extra_views { std::mem::forget(Rc::clone(view)); }
             if let Some((resolve, _)) = draw.resolve { std::mem::forget(Rc::clone(resolve)); }
-            if let Some(view) = &resolve_view { std::mem::forget(Rc::clone(view)); }
             for (resolve, _) in draw.second_color.iter().chain(&draw.additional_colors).filter_map(|color| color.resolve) { std::mem::forget(Rc::clone(resolve)); }
-            for view in &extra_resolve_views { std::mem::forget(Rc::clone(view)); }
             for (buffer, _) in &draw.vertices { std::mem::forget(Rc::clone(buffer)); }
             if let Some((buffer, _, _)) = draw.index { std::mem::forget(Rc::clone(buffer)); }
             for geometry in draw.span_geometry.iter().flatten() {

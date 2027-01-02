@@ -459,3 +459,5 @@ Storage-image pipeline creation now deduplicates and checks the declared native 
 
 Compatible multi-color and depth-only Vulkan sequences retain one exact shared framebuffer on the device wrapper (not on a texture or native context) for repeated passes. The cache is admitted only below a 64 MiB total logical attachment bound, keys exact pipeline/texture/level/aspect/extent, and child views retain all native owners. Larger passes remain transient. This avoids reciprocal texture ownership cycles and repeated framebuffer creation; no timing claim without measurements.
 First-pipeline ownership is now checked before obtaining its native render pass or creating either sequence framebuffer type.
+
+The same bounded shared framebuffer cache now serves ordinary single-pipeline multi-color/depth-only draws and material sequences, so repeated G-buffer or shadow passes can reuse native framebuffer/views across either entry point.
