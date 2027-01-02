@@ -679,3 +679,5 @@ Native graph `multisample_color_texture2d` / `multisample_depth_texture2d` bindi
 - `Graph::fetch_color_ms2d_indexed` / `fetch_depth_ms2d_indexed`: bounded dynamic sample index driven by the typed texture count, same ordinary owned source restrictions as fixed-sample reads. NaN/inf/negative behavior follows existing bounded graph index contract; no unbounded sampling or arbitrary shader code.
 
 - `NativeProgrammableResolve`, `create_depth_resolve_program`, `create_color_resolve_program`, `resolve_with_program`: retained native shader pipeline for repeated full-extent per-sample resolve. Exact format/sample count/extent and native graph ownership validated for each call. Convenience one-shot resolve methods delegate; keep a program for recurring use instead of recompiling each frame.
+
+- Vulkan native shaped MSAA images with attachment + optional sampled usage admit exact 2D identity views of a single layer/mip. Existing typed regular MSAA graph bindings may read the selected shaped view with exact sample count and initialization checks. Full array views and Metal shaped-MSAA remain unsupported; no copies/storage or combined depth/stencil sampling.

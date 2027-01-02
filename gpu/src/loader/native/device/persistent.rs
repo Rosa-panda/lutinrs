@@ -665,6 +665,7 @@ impl PersistentDevice {
         if !Rc::ptr_eq(&self.0, &image.context) { return Err(GpuError::InvalidDescriptor("foreign native image")); }
         descriptor.validate(image.descriptor)?;
         image.descriptor.validate_view_format(format)?;
+        if image.descriptor.samples()>1&&(descriptor.dimension!=ViewDimension::D2||descriptor.base_mip!=0||descriptor.mip_count!=1||descriptor.layer_count!=1||!swizzle.is_identity()){return Err(GpuError::InvalidDescriptor("Vulkan multisample selected-layer sampled view requires native 2D identity view"));}
         let depth=image.descriptor.format().depth_texture_format().is_some();
         if descriptor.aspect!=if depth{ImageAspect::Depth}else{ImageAspect::Color} || !image.descriptor.usage().contains(ImageUsage::SAMPLED) || depth&&!swizzle.is_identity(){return Err(GpuError::InvalidDescriptor("native shaped view requires compatible sampled color/depth aspect"));}
         let view_type = match descriptor.dimension {
