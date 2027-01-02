@@ -82,15 +82,16 @@ pub struct RenderPlan {
 
 fn invalid(reason: &'static str) -> GpuError { GpuError::InvalidDescriptor(reason) }
 
-fn attribute_kind(format: VertexFormat) -> (ValueKind, bool) {
+fn attribute_kind(format: VertexFormat) -> (ValueKind, bool,bool) {
     match format {
-        VertexFormat::Float32 => (ValueKind::Scalar, false),
-        VertexFormat::Float32x2 | VertexFormat::Float16x2 => (ValueKind::Vec2, false),
-        VertexFormat::Float32x3 => (ValueKind::Vec3, false),
-        VertexFormat::Float32x4 | VertexFormat::Float16x4 | VertexFormat::Unorm8x4 | VertexFormat::Snorm8x4 | VertexFormat::Unorm16x4 | VertexFormat::Snorm16x4 => (ValueKind::Vec4, false),
-        VertexFormat::Uint32 => (ValueKind::Scalar, true),
-        VertexFormat::Uint32x2 => (ValueKind::Vec2, true),
-        VertexFormat::Uint32x4 | VertexFormat::Uint8x4 | VertexFormat::Uint16x4 => (ValueKind::Vec4, true),
+        VertexFormat::Float32 => (ValueKind::Scalar, false,false),
+        VertexFormat::Float32x2 | VertexFormat::Float16x2 => (ValueKind::Vec2, false,false),
+        VertexFormat::Float32x3 => (ValueKind::Vec3, false,false),
+        VertexFormat::Float32x4 | VertexFormat::Float16x4 | VertexFormat::Unorm8x4 | VertexFormat::Snorm8x4 | VertexFormat::Unorm16x4 | VertexFormat::Snorm16x4 => (ValueKind::Vec4, false,false),
+        VertexFormat::Uint32 => (ValueKind::Scalar, true,false),
+        VertexFormat::Uint32x2 => (ValueKind::Vec2, true,false),
+        VertexFormat::Uint32x4 | VertexFormat::Uint8x4 | VertexFormat::Uint16x4 => (ValueKind::Vec4, true,false),
+        VertexFormat::Sint32=>(ValueKind::Scalar,false,true),VertexFormat::Sint32x2=>(ValueKind::Vec2,false,true),VertexFormat::Sint32x3=>(ValueKind::Vec3,false,true),VertexFormat::Sint32x4|VertexFormat::Sint8x4|VertexFormat::Sint16x4=>(ValueKind::Vec4,false,true),
     }
 }
 
@@ -176,7 +177,7 @@ impl GraphRenderDescriptor<'_> {
             layouts.push(OwnedVertexLayout { stride: layout.stride, step: layout.step, attributes: layout.attributes.to_vec() });
         }
         for input in self.vertex.inputs() {
-            if attributes.get(&u32::from(input.location)) != Some(&(input.kind, input.unsigned_input)) {
+            if attributes.get(&u32::from(input.location)) != Some(&(input.kind, input.unsigned_input,input.signed_input)) {
                 return Err(invalid("vertex layout does not provide required typed graph input"));
             }
         }

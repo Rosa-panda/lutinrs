@@ -118,7 +118,7 @@ enum ArrayLayer { Fixed(u32), Bounded { index: usize, count: u32 } }
 
 #[derive(Clone, Copy)]
 enum Op {
-    Constant([f32; 4]), Input(u8), UintInput(u8), VertexIndex, InstanceIndex, PointCoord, FragmentPosition, FrontFacing, Binary(Binary, usize, usize), Scale(usize, usize),
+    Constant([f32; 4]), Input(u8), UintInput(u8), SintInput(u8), VertexIndex, InstanceIndex, PointCoord, FragmentPosition, FrontFacing, Binary(Binary, usize, usize), Scale(usize, usize),
     Dot(usize, usize), Normalize(usize), Cross(usize, usize), Reflect(usize, usize),
     Select(ScalarComparison, usize, usize, usize, usize),
     SelectComponents(ScalarComparison,usize,usize,usize,usize),
@@ -161,7 +161,7 @@ pub struct Graph {
 /// Native shader source for one fragment entry named gpu_fragment. SPIR-V
 /// is a full module and MSL is a complete fragment translation unit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct InterfaceVariable { pub location: u8, pub kind: ValueKind, pub unsigned_input: bool, pub interpolation: Interpolation }
+pub struct InterfaceVariable { pub location: u8, pub kind: ValueKind, pub unsigned_input: bool, pub signed_input:bool, pub interpolation: Interpolation }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Interpolation { #[default] Perspective, Flat, NoPerspective }
@@ -463,6 +463,17 @@ impl Graph {
         Ok(expr)
     }
 
+    /// Read and explicitly convert signed integer vertex attributes to graph
+    /// floats. Values beyond float32 exact integer range may round.
+    pub fn vertex_sint_input_as_float<T:Value>(&mut self,location:u8)->Result<Expr<T>,GpuError>{
+        let slot=usize::from(location);if slot>=MAX_INPUTS{return Err(GpuError::InvalidDescriptor("signed vertex input location out of range"));}
+        if let Some(index)=self.inputs[slot]{
+            if self.nodes[index].kind!=T::KIND||!matches!(self.nodes[index].op,Op::SintInput(_)){return Err(GpuError::InvalidDescriptor("shader input location type mismatch"));}
+            return Ok(Expr{graph:self.id,index,marker:PhantomData});
+        }
+        let expr=self.push(Op::SintInput(location))?;self.inputs[slot]=Some(expr.index);Ok(expr)
+    }
+
     /// Normalized fragment position within an ordinary rasterized point sprite.
     /// The render plan requires point-list topology before native submission.
     pub fn point_coord(&mut self) -> Result<Expr<Float2>, GpuError> { self.push(Op::PointCoord) }
@@ -485,8 +496,8 @@ impl Graph {
     fn uses_instance_index(&self) -> bool { self.nodes.iter().any(|node| matches!(node.op, Op::InstanceIndex)) }
 
     fn validate_fragment_inputs(&self) -> Result<(), GpuError> {
-        if self.uses_vertex_index() || self.uses_instance_index() || self.nodes.iter().any(|node| matches!(node.op, Op::UintInput(_))) {
-            return Err(GpuError::InvalidDescriptor("unsigned vertex input and draw indices are only available in vertex stage"));
+        if self.uses_vertex_index() || self.uses_instance_index() || self.nodes.iter().any(|node| matches!(node.op, Op::UintInput(_)|Op::SintInput(_))) {
+            return Err(GpuError::InvalidDescriptor("integer vertex input and draw indices are only available in vertex stage"));
         }
         Ok(())
     }
@@ -1426,7 +1437,7 @@ impl Graph {
 
     fn interface(&self) -> Vec<InterfaceVariable> {
         self.inputs.iter().enumerate().filter_map(|(location, index)| {
-            index.map(|index| InterfaceVariable { location: location as u8, kind: self.nodes[index].kind, unsigned_input: matches!(self.nodes[index].op, Op::UintInput(_)), interpolation: self.input_interpolation[location] })
+            index.map(|index| InterfaceVariable { location: location as u8, kind: self.nodes[index].kind, unsigned_input: matches!(self.nodes[index].op, Op::UintInput(_)), signed_input:matches!(self.nodes[index].op,Op::SintInput(_)), interpolation: self.input_interpolation[location] })
         }).collect()
     }
 
@@ -1442,7 +1453,7 @@ impl Graph {
 
     pub fn varying_interpolated<T: Value>(&self, location: u8, value: Expr<T>, interpolation: Interpolation) -> Result<Varying, GpuError> {
         if usize::from(location) >= MAX_INPUTS { return Err(GpuError::InvalidDescriptor("shader varying location limit")); }
-        Ok(Varying { graph: self.id, index: self.get(value)?, variable: InterfaceVariable { location, kind: T::KIND, unsigned_input: false, interpolation } })
+        Ok(Varying { graph: self.id, index: self.get(value)?, variable: InterfaceVariable { location, kind: T::KIND, unsigned_input: false, signed_input:false, interpolation } })
     }
 
     /// Lower clip-space position and typed vertex outputs. Metal flips clip
@@ -1512,7 +1523,7 @@ impl Graph {
                 if let Some(index) = index {
                     if output.is_vertex() {
                         let node = self.nodes[*index];
-                        let kind = if matches!(node.op, Op::UintInput(_)) { match node.kind { ValueKind::Scalar => "uint", ValueKind::Vec2 => "uint2", ValueKind::Vec4 => "uint4", _ => unreachable!("uint input validated") } } else { node.kind.msl() };
+                        let kind = if matches!(node.op, Op::UintInput(_)) { match node.kind { ValueKind::Scalar => "uint", ValueKind::Vec2 => "uint2", ValueKind::Vec4 => "uint4", _ => unreachable!("uint input validated") } } else if matches!(node.op,Op::SintInput(_)){match node.kind{ValueKind::Scalar=>"int",ValueKind::Vec2=>"int2",ValueKind::Vec3=>"int3",ValueKind::Vec4=>"int4"}} else { node.kind.msl() };
                         let _ = writeln!(source, "  {kind} i{location} [[attribute({location})]];");
                     } else {
                         let qualifier = self.input_interpolation[location].metal();
@@ -1647,7 +1658,7 @@ impl Graph {
                     else if compute { if location == 1 { source.push_str("second[gid]"); } else { source.push_str("source[gid]"); } }
                     else { let _ = write!(source, "input.i{location}"); }
                 }
-                Op::UintInput(location) => { let _ = write!(source, "{}(input.i{location})", node.kind.msl()); }
+                Op::UintInput(location)|Op::SintInput(location) => { let _ = write!(source, "{}(input.i{location})", node.kind.msl()); }
                 Op::VertexIndex => source.push_str("float(vertexIndex)"),
                 Op::InstanceIndex => source.push_str("float(instanceIndex)"),
                 Op::PointCoord => source.push_str("spriteCoord"),
@@ -2320,12 +2331,17 @@ impl Graph {
         let mut uint_lanes = [vertex_index.is_some() || instance_index.is_some(), false, false, false];
         for node in &self.nodes { if matches!(node.op, Op::UintInput(_)) { uint_lanes[node.kind.lanes() - 1] = true; } }
         let has_query = self.nodes.iter().any(|node| matches!(node.op, Op::TextureExtent { .. }));
-        let sample_offset_types = if self.nodes.iter().any(|node| matches!(node.op, Op::SampleOffset2d { .. })) {
-            let scalar = alloc(); let vector = alloc();
-            inst(&mut globals, 21, &[scalar, 32, 1]);
-            inst(&mut globals, 23, &[vector, scalar, 2]);
-            Some((scalar, vector))
-        } else { None };
+        let mut sint_lanes=[false;4];for node in &self.nodes{if matches!(node.op,Op::SintInput(_)){sint_lanes[node.kind.lanes()-1]=true;}}
+        let offsets=self.nodes.iter().any(|node|matches!(node.op,Op::SampleOffset2d{..}));
+        let mut sint_types=[0;4];let mut sint_pointers=[0;4];
+        if offsets||sint_lanes.iter().any(|used|*used){
+            sint_types[0]=alloc();inst(&mut globals,21,&[sint_types[0],32,1]);
+            for (lane,used) in sint_lanes.into_iter().enumerate(){
+                if lane>0&&(used||offsets&&lane==1){sint_types[lane]=alloc();inst(&mut globals,23,&[sint_types[lane],sint_types[0],lane as u32+1]);}
+                if used{sint_pointers[lane]=alloc();inst(&mut globals,32,&[sint_pointers[lane],1,sint_types[lane]]);}
+            }
+        }
+        let sample_offset_types=offsets.then_some((sint_types[0],sint_types[1]));
         let fetch_coordinate_type = if uint_lanes[1] || self.nodes.iter().any(|node| matches!(node.op, Op::Fetch2d { .. }) || matches!(node.op, Op::TextureExtent { .. }) && node.kind == ValueKind::Vec2) { Some(alloc()) } else { None };
         let fetch_coordinate3_type = if self.nodes.iter().any(|node| matches!(node.op, Op::Fetch3 { .. }) || matches!(node.op, Op::TextureExtent { .. }) && node.kind == ValueKind::Vec3) { Some(alloc()) } else { None };
         if output.is_vertex() || has_uniform || has_query || fetch_coordinate_type.is_some() || fetch_coordinate3_type.is_some() || self.nodes.iter().any(|node|matches!(node.op,Op::ColorGather{..})) {
@@ -2584,6 +2600,10 @@ impl Graph {
                     let (variable, _, zero, one) = front_facing.expect("front-facing input declared");
                     let loaded = alloc(); inst(&mut body, 61, &[boolean.expect("front-facing bool declared"), loaded, variable]);
                     inst(&mut body, 169, &[ty, value, loaded, one, zero]);
+                }
+                Op::SintInput(location)=>{
+                    let lane=node.kind.lanes()-1;let variable=alloc();let loaded=alloc();interface.push(variable);
+                    inst(&mut annotations,71,&[variable,30,u32::from(location)]);inst(&mut globals,59,&[sint_pointers[lane],variable,1]);inst(&mut body,61,&[sint_types[lane],loaded,variable]);inst(&mut body,111,&[ty,value,loaded]); // OpConvertSToF
                 }
                 Op::UintInput(location) => {
                     let lane = node.kind.lanes() - 1;

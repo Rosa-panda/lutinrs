@@ -1498,6 +1498,7 @@ mod native {
                             VertexFormat::Unorm8x4 => 9, VertexFormat::Snorm8x4 => 12,
                             VertexFormat::Uint32 => 36, VertexFormat::Uint32x2 => 37, VertexFormat::Uint32x4 => 39,
                             VertexFormat::Uint8x4 => 3, VertexFormat::Uint16x4 => 15,
+                            VertexFormat::Sint32=>32,VertexFormat::Sint32x2=>33,VertexFormat::Sint32x3=>34,VertexFormat::Sint32x4=>35,VertexFormat::Sint8x4=>6,VertexFormat::Sint16x4=>12,
                             VertexFormat::Unorm16x4 => 21, VertexFormat::Snorm16x4 => 24,
                             VertexFormat::Float16x2 => 25, VertexFormat::Float16x4 => 27,
                         };

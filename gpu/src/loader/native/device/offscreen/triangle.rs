@@ -378,6 +378,7 @@ pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
                 VertexFormat::Float32x4 => 109, VertexFormat::Unorm8x4 => 37, VertexFormat::Snorm8x4 => 38,
                 VertexFormat::Uint32 => 98, VertexFormat::Uint32x2 => 101, VertexFormat::Uint32x4 => 107,
                 VertexFormat::Uint8x4 => 41, VertexFormat::Uint16x4 => 95,
+                    VertexFormat::Sint32=>99,VertexFormat::Sint32x2=>102,VertexFormat::Sint32x3=>105,VertexFormat::Sint32x4=>108,VertexFormat::Sint8x4=>42,VertexFormat::Sint16x4=>96,
                 VertexFormat::Unorm16x4 => 91, VertexFormat::Snorm16x4 => 92,
                 VertexFormat::Float16x2 => 83, VertexFormat::Float16x4 => 97,
             };
