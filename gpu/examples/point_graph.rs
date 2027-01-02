@@ -10,7 +10,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let device = NativeDevice::open(backend)?;
     let mut vertex = Graph::new()?;
     let position = vertex.input::<Float4>(0)?;
-    let vertex = vertex.vertex_points(position, &[])?;
+    let large = std::env::args().any(|arg| arg == "--large");
+    let vertex = if large { vertex.vertex_points_size(position, &[], 3)? } else { vertex.vertex_points(position, &[])? };
     let mut fragment = Graph::new()?;
     let color = fragment.constant::<Float4>(&[0.0,1.0,0.0,1.0])?;
     let fragment = fragment.fragment(color)?;
@@ -33,7 +34,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         bindings: &[], depth: None, second_color: None, additional_colors: &[], resolve: None, viewport: None, scissor: None }, [0.0,0.0,0.0,1.0])?;
     let mut pixels = [0;256];
     device.read_texture(&texture, 0, &mut pixels)?;
-    assert_eq!(pixels.as_chunks::<4>().0.iter().filter(|pixel| **pixel == [0,255,0,255]).count(), 4);
+    let colored = pixels.as_chunks::<4>().0.iter().filter(|pixel| **pixel == [0,255,0,255]).count();
+    if large { assert!((5..=64).contains(&colored)); } else { assert_eq!(colored, 4); }
     println!("{backend:?}: four one-pixel points");
     Ok(())
 }

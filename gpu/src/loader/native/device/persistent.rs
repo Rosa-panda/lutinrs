@@ -20,6 +20,7 @@ struct Context {
     image_cube_array: bool,
     independent_blend: bool,
     fill_mode_non_solid: bool,
+    large_points: bool,
     sampler_anisotropy: bool,
     compressed_textures: [bool; 3],
     state: Cell<DeviceState>,
@@ -85,9 +86,9 @@ fn buffer_usage(usage: BufferUsage) -> u32 {
 }
 
 impl PersistentDevice {
-    pub(super) fn from_parts(library: Library, instance: RawHandle, device: RawHandle, physical: Handle, queue: Handle, family: u32, graphics_options: (u32, bool, bool, bool, bool, [bool; 3])) -> Self {
-        let (queue_flags, image_cube_array, independent_blend, fill_mode_non_solid, sampler_anisotropy, compressed_textures) = graphics_options;
-        Self(Rc::new(Context { device, _instance: instance, library, physical, queue, family, queue_flags, image_cube_array, independent_blend, fill_mode_non_solid, sampler_anisotropy, compressed_textures, state: Cell::new(DeviceState::Active) }))
+    pub(super) fn from_parts(library: Library, instance: RawHandle, device: RawHandle, physical: Handle, queue: Handle, family: u32, graphics_options: (u32, bool, bool, bool, bool, bool, [bool; 3])) -> Self {
+        let (queue_flags, image_cube_array, independent_blend, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures) = graphics_options;
+        Self(Rc::new(Context { device, _instance: instance, library, physical, queue, family, queue_flags, image_cube_array, independent_blend, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, state: Cell::new(DeviceState::Active) }))
     }
 
     pub(crate) fn open(choice: crate::native_device::AdapterChoice) -> Result<Self, GpuError> {
@@ -1439,6 +1440,7 @@ impl PersistentDevice {
     pub(crate) fn create_graph_pipeline(&self, descriptor: crate::render_plan::GraphRenderDescriptor<'_>,
         plan: &crate::render_plan::RenderPlan) -> Result<Rc<PersistentRenderPipeline>, GpuError> {
         self.0.active()?;
+        if plan.point_size().is_some_and(|size| size > 1) && !self.0.large_points { return Err(GpuError::NotImplemented(crate::Backend::Vulkan)); }
         if plan.polygon_mode() == crate::api::PolygonMode::Line && !self.0.fill_mode_non_solid {
             return Err(GpuError::NotImplemented(crate::Backend::Vulkan));
         }

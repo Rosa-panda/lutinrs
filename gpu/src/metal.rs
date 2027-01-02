@@ -1095,7 +1095,7 @@ mod native {
             plan: &crate::render_plan::RenderPlan) -> Result<Rc<PersistentGraphPipeline>, GpuError> {
             use crate::api::{VertexFormat, VertexStepMode, BlendFactor, BlendOperation};
             self.active()?;
-            if plan.polygon_mode() == crate::api::PolygonMode::Line && !metal_supports_family(self.0.device.ptr(), 1002) && !metal_supports_family(self.0.device.ptr(), 2002) {
+            if (plan.polygon_mode() == crate::api::PolygonMode::Line || plan.point_size().is_some_and(|size| size > 1)) && !metal_supports_family(self.0.device.ptr(), 1002) && !metal_supports_family(self.0.device.ptr(), 2002) {
                 return Err(GpuError::NotImplemented(Backend::Metal));
             }
             if plan.depth().is_some_and(|depth| depth.format == TextureFormat::Depth24Stencil8) && !metal_supports_depth24_stencil8(self.0.device.ptr()) {

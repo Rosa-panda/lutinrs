@@ -239,7 +239,7 @@ impl FragmentShader {
 
 #[derive(Clone, Debug)]
 pub struct VertexShader {
-    point_size_one: bool,
+    point_size: Option<u8>,
     spirv: Vec<u32>,
     metal: String,
     inputs: Vec<InterfaceVariable>,
@@ -248,7 +248,8 @@ pub struct VertexShader {
 }
 
 impl VertexShader {
-    pub const fn point_size_one(&self) -> bool { self.point_size_one }
+    pub const fn point_size_one(&self) -> bool { matches!(self.point_size, Some(1)) }
+    pub const fn point_size(&self) -> Option<u8> { self.point_size }
     pub fn spirv(&self) -> &[u32] { &self.spirv }
     pub fn metal(&self) -> &str { &self.metal }
     pub fn inputs(&self) -> &[InterfaceVariable] { &self.inputs }
@@ -346,7 +347,7 @@ enum StageOutput<'a> {
     FragmentPair(usize, usize),
     FragmentColors(&'a [usize]),
     FragmentCutout(usize, usize),
-    Vertex { position: usize, varyings: &'a [Varying], point_size_one: bool },
+    Vertex { position: usize, varyings: &'a [Varying], point_size: Option<u8> },
 }
 
 impl StageOutput<'_> {
@@ -1174,15 +1175,21 @@ impl Graph {
     /// Lower clip-space position and typed vertex outputs. Metal flips clip
     /// Y to preserve the Vulkan-positive-height viewport convention.
     pub fn vertex(&self, position: Expr<Float4>, varyings: &[Varying]) -> Result<VertexShader, GpuError> {
-        self.vertex_inner(position, varyings, false)
+        self.vertex_inner(position, varyings, None)
     }
 
     /// Vertex stage for one-pixel point primitives. Larger sizes require optional native features.
     pub fn vertex_points(&self, position: Expr<Float4>, varyings: &[Varying]) -> Result<VertexShader, GpuError> {
-        self.vertex_inner(position, varyings, true)
+        self.vertex_inner(position, varyings, Some(1))
     }
 
-    fn vertex_inner(&self, position: Expr<Float4>, varyings: &[Varying], point_size_one: bool) -> Result<VertexShader, GpuError> {
+    /// Fixed integer point size, conservatively bounded to 1..32 pixels.
+    pub fn vertex_points_size(&self, position: Expr<Float4>, varyings: &[Varying], size: u8) -> Result<VertexShader, GpuError> {
+        if !(1..=32).contains(&size) { return Err(GpuError::InvalidDescriptor("point size must be 1..32 pixels")); }
+        self.vertex_inner(position, varyings, Some(size))
+    }
+
+    fn vertex_inner(&self, position: Expr<Float4>, varyings: &[Varying], point_size: Option<u8>) -> Result<VertexShader, GpuError> {
         let position = self.get(position)?;
         if self.input_interpolation.iter().any(|mode| *mode != Interpolation::Perspective) {
             return Err(GpuError::InvalidDescriptor("vertex attributes cannot specify varying interpolation"));
@@ -1202,8 +1209,8 @@ impl Graph {
             }
             used[slot] = true;
         }
-        let stage = StageOutput::Vertex { position, varyings, point_size_one };
-        Ok(VertexShader { point_size_one, spirv: self.emit_spirv(stage), metal: self.emit_metal(stage),
+        let stage = StageOutput::Vertex { position, varyings, point_size };
+        Ok(VertexShader { point_size, spirv: self.emit_spirv(stage), metal: self.emit_metal(stage),
             inputs: self.interface(), varyings: varyings.iter().map(|v| v.variable).collect(), bindings: self.resource_interface() })
     }
 
@@ -1242,9 +1249,9 @@ impl Graph {
                 for index in 0..colors.len() { let _ = writeln!(source, "  float4 c{index} [[color({index})]];"); }
                 source.push_str("};\nfragment GpuColors gpu_fragment(");
             }
-            StageOutput::Vertex { varyings, point_size_one, .. } => {
+            StageOutput::Vertex { varyings, point_size, .. } => {
                 source.push_str("struct GpuOutput {\n  float4 position [[position]];\n");
-                if point_size_one { source.push_str("  float pointSize [[point_size]];\n"); }
+                if point_size.is_some() { source.push_str("  float pointSize [[point_size]];\n"); }
                 for v in varyings {
                     let kind = v.variable.kind.msl();
                     let location = v.variable.location;
@@ -1288,10 +1295,10 @@ impl Graph {
                 for (slot, index) in colors.iter().enumerate() { let _ = writeln!(source, "  output.c{slot} = n{index};"); }
                 source.push_str("  return output;\n}\n");
             }
-            StageOutput::Vertex { position, varyings, point_size_one } => {
+            StageOutput::Vertex { position, varyings, point_size } => {
                 source.push_str("  GpuOutput output;\n");
                 let _ = writeln!(source, "  output.position = float4(n{position}.x, -n{position}.y, n{position}.z, n{position}.w);");
-                if point_size_one { source.push_str("  output.pointSize = 1.0f;\n"); }
+                if let Some(size) = point_size { let _ = writeln!(source, "  output.pointSize = {size}.0f;"); }
                 for v in varyings {
                     let _ = writeln!(source, "  output.o{} = n{};", v.variable.location, v.index);
                 }
@@ -1795,7 +1802,8 @@ impl Graph {
         let mut vertex_outputs = Vec::new();
         let pair_output = if matches!(output, StageOutput::FragmentPair(..)) { Some(alloc()) } else { None };
         let extra_outputs: Vec<_> = match output { StageOutput::FragmentColors(colors) => (1..colors.len()).map(|_| alloc()).collect(), _ => Vec::new() };
-        let point_ids = if matches!(output, StageOutput::Vertex { point_size_one: true, .. }) { Some((alloc(), alloc(), alloc())) } else { None };
+        let point_size = match output { StageOutput::Vertex { point_size, .. } => point_size, _ => None };
+        let point_ids = point_size.map(|_| (alloc(), alloc(), alloc()));
         let cutout_ids = if matches!(output, StageOutput::FragmentCutout(..)) { Some((alloc(), alloc(), alloc(), alloc(), alloc())) } else { None };
         let dynamic_array = self.nodes.iter().any(|node| matches!(node.op, Op::ArraySample { layer: ArrayLayer::Bounded { .. }, .. } | Op::Fetch2d { x: ArrayLayer::Bounded { .. }, .. } | Op::Fetch3 { coordinate: [ArrayLayer::Bounded { .. }, ..], .. } | Op::PaletteTransform { index: ArrayLayer::Bounded { .. }, .. } | Op::PaletteLoad { index: ArrayLayer::Bounded { .. }, .. }));
         let selection = self.nodes.iter().any(|node| matches!(node.op, Op::Select(..)));
@@ -2024,7 +2032,7 @@ impl Graph {
                 if let Some((one, point_value, _)) = point_ids {
                     inst(&mut annotations, 72, &[PER_VERTEX, 1, 11, 1]); // PointSize member
                     inst(&mut globals, 43, &[UINT, one, 1]);
-                    inst(&mut globals, 43, &[1, point_value, 1.0f32.to_bits()]);
+                    inst(&mut globals, 43, &[1, point_value, f32::from(point_size.expect("point-size IDs available")).to_bits()]);
                     inst(&mut globals, 30, &[PER_VERTEX, 4, 1]);
                 } else { inst(&mut globals, 30, &[PER_VERTEX, 4]); }
                 inst(&mut globals, 32, &[OUT_BLOCK_POINTER, 3, PER_VERTEX]);
