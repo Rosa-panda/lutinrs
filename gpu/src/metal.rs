@@ -765,8 +765,12 @@ mod native {
             if let Some(depth) = &pipeline.depth {
                 send!(encoder.as_ptr(), c"setDepthStencilState:", (), Object => depth.ptr());
             }
-            let viewport = NativeViewport { x: 0.0, y: 0.0, width: f64::from(draw.extent.width()), height: f64::from(draw.extent.height()), near: 0.0, far: 1.0 };
-            let rect = NativeRect { x: 0, y: 0, width: draw.extent.width() as usize, height: draw.extent.height() as usize };
+            debug_assert!(draw.scissor.validate(draw.extent).is_ok());
+            let viewport = NativeViewport { x: f64::from(draw.viewport.x), y: f64::from(draw.viewport.y),
+                width: f64::from(draw.viewport.width), height: f64::from(draw.viewport.height),
+                near: f64::from(draw.viewport.min_depth), far: f64::from(draw.viewport.max_depth) };
+            let rect = NativeRect { x: draw.scissor.x as usize, y: draw.scissor.y as usize,
+                width: draw.scissor.extent.width() as usize, height: draw.scissor.extent.height() as usize };
             send!(encoder.as_ptr(), c"setViewport:", (), NativeViewport => viewport);
             send!(encoder.as_ptr(), c"setScissorRect:", (), NativeRect => rect);
             send!(encoder.as_ptr(), c"setCullMode:", (), usize => match plan.cull_mode() { CullMode::None => 0, CullMode::Front => 1, CullMode::Back => 2 });

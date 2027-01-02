@@ -937,7 +937,7 @@ impl PersistentDevice {
         offscreen::triangle::record_graph(library, session.command, offscreen::triangle::GraphDrawCommands {
             pipeline: pipeline_handle, render_pass, framebuffer: framebuffer.handle, layout,
             descriptor_set: descriptors.as_ref().map(|d| d.set), extent: draw.extent,
-            clear: draw.clear, depth_clear: draw.depth.as_ref().map(|d| d.clear), buffers: &vertices, index, range: draw.range, instances: draw.instances,
+            clear: draw.clear, depth_clear: draw.depth.as_ref().map(|d| d.clear), viewport: draw.viewport, scissor: draw.scissor, buffers: &vertices, index, range: draw.range, instances: draw.instances,
             base_vertex: draw.base_vertex,
         })?;
         let completed = session.finish(&self.0, || {

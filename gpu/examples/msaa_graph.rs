@@ -47,7 +47,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let multisample = device.create_texture(TextureDescriptor::new(Extent2d::new(8, 8)?, TextureFormat::Rgba8Unorm, 1, 4, TextureUsage::RENDER_ATTACHMENT)?)?;
     let buffers = [VertexBufferBinding { buffer: &vertices, offset: 0 }];
     let draw = DrawRequest { vertex_buffers: &buffers, index: Some(IndexBufferBinding { buffer: &indices, offset: 0, format: IndexFormat::Uint16 }),
-        range: DrawRange { first: 0, count: 3 }, instances: DrawRange { first: 0, count: 2 }, base_vertex: 0, bindings: &[], depth: None, resolve: Some((&target, 0)) };
+        range: DrawRange { first: 0, count: 3 }, instances: DrawRange { first: 0, count: 2 }, base_vertex: 0, bindings: &[], depth: None, resolve: Some((&target, 0)), viewport: None, scissor: None };
     device.draw_graph(&pipeline, &multisample, 0, draw, [0.0, 0.0, 0.0, 1.0])?;
     let mut pixels = vec![0; 8 * 8 * 4];
     device.read_texture(&target, 0, &mut pixels)?;

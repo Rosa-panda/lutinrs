@@ -110,6 +110,8 @@ pub struct DrawRequest<'a> {
     pub depth: Option<DepthTarget<'a>>,
     /// Required single-sample destination for multisample color rendering.
     pub resolve: Option<(&'a NativeTexture, u32)>,
+    pub viewport: Option<crate::api::Viewport>,
+    pub scissor: Option<crate::api::Scissor>,
 }
 
 impl NativeBuffer {
@@ -459,6 +461,7 @@ impl NativeDevice {
     pub fn draw_graph(&self, pipeline: &NativeRenderPipeline, target: &NativeTexture, mip: u32,
         request: DrawRequest<'_>, clear: [f32; 4]) -> Result<(), GpuError> {
         let extent = self.validate_draw(pipeline, target, mip, request, clear)?;
+        let (viewport, scissor) = crate::render_plan::validate_draw_area(extent, request.viewport, request.scissor)?;
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
             let vertices = request.vertex_buffers.iter().map(|binding| (&binding.buffer.metal, binding.offset)).collect();
@@ -476,7 +479,7 @@ impl NativeDevice {
             }
             let depth = request.depth.map(|depth| crate::render_plan::PreparedDepth { texture: &depth.texture.metal, mip: depth.mip, clear: depth.clear });
             let resolve = request.resolve.map(|(texture, mip)| (&texture.metal, mip));
-            let draw = crate::render_plan::PreparedDraw { target: &target.metal, mip, extent, clear, depth, resolve,
+            let draw = crate::render_plan::PreparedDraw { target: &target.metal, mip, extent, clear, depth, resolve, viewport, scissor,
                 vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex, bindings };
             self.metal.draw_graph(&pipeline.metal, &pipeline.plan, draw)
         }
@@ -497,12 +500,12 @@ impl NativeDevice {
             }
             let depth = request.depth.map(|depth| crate::render_plan::PreparedDepth { texture: &depth.texture.vulkan, mip: depth.mip, clear: depth.clear });
             let resolve = request.resolve.map(|(texture, mip)| (&texture.vulkan, mip));
-            let draw = crate::render_plan::PreparedDraw { target: &target.vulkan, mip, extent, clear, depth, resolve,
+            let draw = crate::render_plan::PreparedDraw { target: &target.vulkan, mip, extent, clear, depth, resolve, viewport, scissor,
                 vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex, bindings };
             self.vulkan.draw_graph(&pipeline.vulkan, &pipeline.plan, draw)
         }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
-        { let _ = extent; Err(GpuError::NotImplemented(self.backend)) }
+        { let _ = (extent, viewport, scissor); Err(GpuError::NotImplemented(self.backend)) }
     }
 
     pub fn create_sampler(&self, descriptor: SamplerDescriptor) -> Result<NativeSampler, GpuError> {

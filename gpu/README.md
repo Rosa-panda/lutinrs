@@ -262,3 +262,5 @@ Both persistent native backends implement optional depth attachment clear/test/w
 Multisample graph descriptors specify `samples` (1/2/4/8). Metal and Vulkan resolve into a separately supplied `DrawRequest.resolve` single-sample color target. Native format/sample support is required. MSAA attachments are not directly readable.
 
 Graph pipelines may preserve prior initialized color and/or depth contents for sequential compositing. The clear values are ignored for preserved attachments; uninitialized loads are rejected, and multisample color preservation is not offered because color samples are discarded on resolve. This is not yet a retained multi-draw encoder.
+
+Each graph draw may set a checked target-bounded viewport (including depth range) and scissor; omitted values cover the full target. Both native backends bind these dynamically.

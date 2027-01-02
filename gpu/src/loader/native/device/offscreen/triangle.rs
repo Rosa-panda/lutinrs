@@ -453,6 +453,8 @@ pub(in crate::loader::native::device) struct GraphDrawCommands<'a> {
     pub extent: crate::Extent2d,
     pub clear: [f32; 4],
     pub depth_clear: Option<f32>,
+    pub viewport: crate::api::Viewport,
+    pub scissor: crate::api::Scissor,
     pub buffers: &'a [(Resource, u64)],
     pub index: Option<(Resource, u64, crate::api::IndexFormat)>,
     pub range: crate::api::DrawRange,
@@ -482,8 +484,10 @@ pub(in crate::loader::native::device) fn record_graph(library: &Library, command
     let clear = [draw.clear, [draw.depth_clear.unwrap_or(1.0), 0.0, 0.0, 0.0]];
     let pass = RenderBegin { s_type: 43, next: ptr::null(), render_pass: draw.render_pass, framebuffer: draw.framebuffer,
         area: Rect2d { x: 0, y: 0, width, height }, clear_count: 1 + u32::from(draw.depth_clear.is_some()), clear_values: clear.as_ptr() };
-    let viewport = Viewport { x: 0.0, y: 0.0, width: width as f32, height: height as f32, min_depth: 0.0, max_depth: 1.0 };
-    let scissor = Rect2d { x: 0, y: 0, width, height };
+    let viewport = Viewport { x: draw.viewport.x, y: draw.viewport.y, width: draw.viewport.width,
+        height: draw.viewport.height, min_depth: draw.viewport.min_depth, max_depth: draw.viewport.max_depth };
+    let scissor = Rect2d { x: draw.scissor.x as i32, y: draw.scissor.y as i32,
+        width: draw.scissor.extent.width(), height: draw.scissor.extent.height() };
     let (buffers, offsets): (Vec<_>, Vec<_>) = draw.buffers.iter().copied().unzip();
     // SAFETY: resource owners and command pool remain alive until completion;
     // target layout and vertex/index/instance ranges were checked by caller.

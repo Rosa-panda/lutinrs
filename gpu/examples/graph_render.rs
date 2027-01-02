@@ -1,6 +1,6 @@
 //! Public, backend-independent persistent color graph usage.
 use lutinrs_gpu::{Backend, BufferDescriptor, BufferUsage, Extent2d, TextureDescriptor, TextureFormat, TextureUsage};
-use lutinrs_gpu::api::{ColorTargetState, CullMode, DrawRange, FrontFace, IndexFormat, PrimitiveTopology, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode};
+use lutinrs_gpu::api::{ColorTargetState, CullMode, DrawRange, FrontFace, IndexFormat, PrimitiveTopology, Scissor, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode};
 use lutinrs_gpu::native_device::{DrawRequest, IndexBufferBinding, NativeDevice, VertexBufferBinding};
 use lutinrs_gpu::render_plan::GraphRenderDescriptor;
 use lutinrs_gpu::shader::{Float, Float3, Float4, Graph};
@@ -46,13 +46,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?)?;
     let buffers = [VertexBufferBinding { buffer: &vertices, offset: 0 }];
     let draw = DrawRequest { vertex_buffers: &buffers, index: Some(IndexBufferBinding { buffer: &indices, offset: 0, format: IndexFormat::Uint16 }),
-        range: DrawRange { first: 0, count: 3 }, instances: DrawRange { first: 0, count: 2 }, base_vertex: 0, bindings: &[], depth: None, resolve: None };
+        range: DrawRange { first: 0, count: 3 }, instances: DrawRange { first: 0, count: 2 }, base_vertex: 0, bindings: &[], depth: None, resolve: None, viewport: None, scissor: Some(Scissor { x: 0, y: 0, extent: Extent2d::new(4, 8)? }) };
     device.draw_graph(&pipeline, &target, 0, draw, [0.0, 0.0, 0.0, 1.0])?;
     let mut pixels = vec![0; 8 * 8 * 4];
     device.read_texture(&target, 0, &mut pixels)?;
     let green = pixels.as_chunks::<4>().0.iter().filter(|pixel| **pixel == [0, 255, 0, 255]).count();
-    assert_eq!(green, 18);
+    assert_eq!(green, 9);
     assert!(pixels.as_chunks::<4>().0.iter().all(|pixel| *pixel == [0, 255, 0, 255] || *pixel == [0, 0, 0, 255]));
-    println!("Persistent {backend:?} graph indexed/instanced draw: 18 green pixels");
+    println!("Persistent {backend:?} graph indexed/instanced draw: 9 scissored green pixels");
     Ok(())
 }

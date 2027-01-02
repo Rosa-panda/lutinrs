@@ -180,6 +180,23 @@ impl RenderPlan {
     }
 }
 
+/// Portable clipped draw area; negative or overhanging viewport offsets are
+/// deliberately outside this initial safe baseline. Scissor can further clip.
+pub fn validate_draw_area(extent: Extent2d, viewport: Option<crate::api::Viewport>,
+    scissor: Option<crate::api::Scissor>) -> Result<(crate::api::Viewport, crate::api::Scissor), GpuError> {
+    use crate::api::{Viewport, Scissor};
+    let viewport = viewport.unwrap_or(Viewport { x: 0.0, y: 0.0, width: extent.width() as f32,
+        height: extent.height() as f32, min_depth: 0.0, max_depth: 1.0 });
+    viewport.validate()?;
+    if viewport.x < 0.0 || viewport.y < 0.0 || f64::from(viewport.x) + f64::from(viewport.width) > f64::from(extent.width())
+        || f64::from(viewport.y) + f64::from(viewport.height) > f64::from(extent.height()) {
+        return Err(invalid("viewport must fit graph target"));
+    }
+    let scissor = scissor.unwrap_or(Scissor { x: 0, y: 0, extent });
+    scissor.validate(extent)?;
+    Ok((viewport, scissor))
+}
+
 /// Validate the exact index byte range; native adapters must additionally
 /// inspect index values or use a robust bounds-enforced drawing implementation.
 pub fn index_byte_range(buffer: BufferDescriptor, offset: u64, format: IndexFormat, indices: DrawRange) -> Result<(u64, u64), GpuError> {
@@ -243,6 +260,8 @@ pub(crate) struct PreparedDraw<'a, T, B, V, S> {
     pub clear: [f32; 4],
     pub depth: Option<PreparedDepth<'a, T>>,
     pub resolve: Option<(&'a Rc<T>, u32)>,
+    pub viewport: crate::api::Viewport,
+    pub scissor: crate::api::Scissor,
     pub vertices: Vec<(&'a Rc<B>, u64)>,
     pub index: Option<(&'a Rc<B>, u64, IndexFormat)>,
     pub range: DrawRange,

@@ -49,7 +49,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let depth = device.create_texture(TextureDescriptor::new(Extent2d::new(8, 8)?, TextureFormat::Depth32Float, 1, 1, TextureUsage::RENDER_ATTACHMENT)?)?;
     let buffers = [VertexBufferBinding { buffer: &vertices, offset: 0 }];
     let draw = DrawRequest { vertex_buffers: &buffers, index: None,
-        range: DrawRange { first: 0, count: 3 }, instances: DrawRange { first: 0, count: 1 }, base_vertex: 0, bindings: &[], depth: Some(DepthTarget { texture: &depth, mip: 0, clear: 1.0 }), resolve: None };
+        range: DrawRange { first: 0, count: 3 }, instances: DrawRange { first: 0, count: 1 }, base_vertex: 0, bindings: &[], depth: Some(DepthTarget { texture: &depth, mip: 0, clear: 1.0 }), resolve: None, viewport: None, scissor: None };
     device.draw_graph(&pipeline, &target, 0, draw, [0.0, 0.0, 0.0, 1.0])?;
     device.draw_graph(&preserve_pipeline, &target, 0, DrawRequest { range: DrawRange { first: 3, count: 3 }, ..draw }, [0.0; 4])?;
     let mut pixels = vec![0; 8 * 8 * 4];
