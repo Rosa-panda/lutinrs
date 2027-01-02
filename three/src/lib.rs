@@ -289,3 +289,7 @@ pub use mesh_boolean::{boolean_closed_mesh,MeshBooleanOperation,MeshBooleanOptio
 
 mod mesh_boolean_typed;
 pub use mesh_boolean_typed::{boolean_closed_typed_mesh,TypedMeshBooleanResult};
+
+mod loft_geometry; pub use loft_geometry::{LoftGeometry,LoftOptions};
+mod teapot_geometry; pub use teapot_geometry::{TeapotGeometry,TeapotOptions};
+mod curve_modifier; pub use curve_modifier::{Flow,InstancedFlow,FlowError,FlowSplineTexture,FlowUniforms,modify_vertex_shader as flow_modify_vertex_shader,CURVE_FLOW_CHANNELS,CURVE_FLOW_TEXTURE_WIDTH,CURVE_FLOW_TEXTURE_HEIGHT};
