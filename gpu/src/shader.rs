@@ -582,13 +582,22 @@ impl Graph {
 
     /// A fixed layer index is checked against the bound view before submission.
     pub fn sample_array_lod(&mut self, texture: Texture2dArray, sampler: Sampler, uv: Expr<Float2>, layer: u32, lod: Expr<Float>) -> Result<Expr<Float4>, GpuError> {
+        self.sample_array_inner(texture, sampler, uv, layer, Some(lod))
+    }
+
+    /// Implicit LOD sampling is fragment-only.
+    pub fn sample_array(&mut self, texture: Texture2dArray, sampler: Sampler, uv: Expr<Float2>, layer: u32) -> Result<Expr<Float4>, GpuError> {
+        self.sample_array_inner(texture, sampler, uv, layer, None)
+    }
+
+    fn sample_array_inner(&mut self, texture: Texture2dArray, sampler: Sampler, uv: Expr<Float2>, layer: u32, lod: Option<Expr<Float>>) -> Result<Expr<Float4>, GpuError> {
         if texture.graph != self.id || sampler.graph != self.id || layer >= 32768
             || self.bindings[usize::from(texture.binding)] != Some(BindingKind::ColorTexture2dArray)
             || self.bindings[usize::from(sampler.binding)] != Some(BindingKind::Sampler) {
             return Err(GpuError::InvalidDescriptor("foreign or incompatible array texture/sampler/layer"));
         }
         let output = self.push(Op::ArraySample { texture: texture.binding, sampler: sampler.binding, uv: self.get(uv)?,
-            layer: ArrayLayer::Fixed(layer), lod: Some(self.get(lod)?) })?;
+            layer: ArrayLayer::Fixed(layer), lod: lod.map(|value| self.get(value)).transpose()? })?;
         self.array_layers[usize::from(texture.binding)] = self.array_layers[usize::from(texture.binding)].max(layer + 1);
         Ok(output)
     }
@@ -600,13 +609,22 @@ impl Graph {
 
     /// Sample a cube direction from a fixed cube index (six image layers).
     pub fn sample_cube_array_lod(&mut self, texture: TextureCubeArray, sampler: Sampler, direction: Expr<Float3>, cube: u32, lod: Expr<Float>) -> Result<Expr<Float4>, GpuError> {
+        self.sample_cube_array_inner(texture, sampler, direction, cube, Some(lod))
+    }
+
+    /// Implicit LOD sampling is fragment-only.
+    pub fn sample_cube_array(&mut self, texture: TextureCubeArray, sampler: Sampler, direction: Expr<Float3>, cube: u32) -> Result<Expr<Float4>, GpuError> {
+        self.sample_cube_array_inner(texture, sampler, direction, cube, None)
+    }
+
+    fn sample_cube_array_inner(&mut self, texture: TextureCubeArray, sampler: Sampler, direction: Expr<Float3>, cube: u32, lod: Option<Expr<Float>>) -> Result<Expr<Float4>, GpuError> {
         if texture.graph != self.id || sampler.graph != self.id || cube >= 5461
             || self.bindings[usize::from(texture.binding)] != Some(BindingKind::ColorTextureCubeArray)
             || self.bindings[usize::from(sampler.binding)] != Some(BindingKind::Sampler) {
             return Err(GpuError::InvalidDescriptor("foreign or incompatible cube-array texture/sampler/index"));
         }
         let output = self.push(Op::ArraySample { texture: texture.binding, sampler: sampler.binding, uv: self.get(direction)?,
-            layer: ArrayLayer::Fixed(cube), lod: Some(self.get(lod)?) })?;
+            layer: ArrayLayer::Fixed(cube), lod: lod.map(|value| self.get(value)).transpose()? })?;
         self.array_layers[usize::from(texture.binding)] = self.array_layers[usize::from(texture.binding)].max((cube + 1) * 6);
         Ok(output)
     }
@@ -614,26 +632,44 @@ impl Graph {
     /// Dynamic layer selection is bounded by a declared view-relative count.
     /// Non-finite indices select zero; finite indices are clamped and floored.
     pub fn sample_array_dynamic_lod(&mut self, texture: Texture2dArray, sampler: Sampler, uv: Expr<Float2>, index: Expr<Float>, count: u32, lod: Expr<Float>) -> Result<Expr<Float4>, GpuError> {
+        self.sample_array_dynamic_inner(texture, sampler, uv, index, count, Some(lod))
+    }
+
+    /// Implicit LOD sampling is fragment-only.
+    pub fn sample_array_dynamic(&mut self, texture: Texture2dArray, sampler: Sampler, uv: Expr<Float2>, index: Expr<Float>, count: u32) -> Result<Expr<Float4>, GpuError> {
+        self.sample_array_dynamic_inner(texture, sampler, uv, index, count, None)
+    }
+
+    fn sample_array_dynamic_inner(&mut self, texture: Texture2dArray, sampler: Sampler, uv: Expr<Float2>, index: Expr<Float>, count: u32, lod: Option<Expr<Float>>) -> Result<Expr<Float4>, GpuError> {
         if texture.graph != self.id || sampler.graph != self.id || !(1..=32768).contains(&count)
             || self.bindings[usize::from(texture.binding)] != Some(BindingKind::ColorTexture2dArray)
             || self.bindings[usize::from(sampler.binding)] != Some(BindingKind::Sampler) {
             return Err(GpuError::InvalidDescriptor("foreign or incompatible dynamic array texture/sampler/count"));
         }
         let output = self.push(Op::ArraySample { texture: texture.binding, sampler: sampler.binding, uv: self.get(uv)?,
-            layer: ArrayLayer::Bounded { index: self.get(index)?, count }, lod: Some(self.get(lod)?) })?;
+            layer: ArrayLayer::Bounded { index: self.get(index)?, count }, lod: lod.map(|value| self.get(value)).transpose()? })?;
         self.array_layers[usize::from(texture.binding)] = self.array_layers[usize::from(texture.binding)].max(count);
         Ok(output)
     }
 
     /// As above, but the view count is expressed in cubes, each spanning six layers.
     pub fn sample_cube_array_dynamic_lod(&mut self, texture: TextureCubeArray, sampler: Sampler, direction: Expr<Float3>, index: Expr<Float>, count: u32, lod: Expr<Float>) -> Result<Expr<Float4>, GpuError> {
+        self.sample_cube_array_dynamic_inner(texture, sampler, direction, index, count, Some(lod))
+    }
+
+    /// Implicit LOD sampling is fragment-only.
+    pub fn sample_cube_array_dynamic(&mut self, texture: TextureCubeArray, sampler: Sampler, direction: Expr<Float3>, index: Expr<Float>, count: u32) -> Result<Expr<Float4>, GpuError> {
+        self.sample_cube_array_dynamic_inner(texture, sampler, direction, index, count, None)
+    }
+
+    fn sample_cube_array_dynamic_inner(&mut self, texture: TextureCubeArray, sampler: Sampler, direction: Expr<Float3>, index: Expr<Float>, count: u32, lod: Option<Expr<Float>>) -> Result<Expr<Float4>, GpuError> {
         if texture.graph != self.id || sampler.graph != self.id || !(1..=5461).contains(&count)
             || self.bindings[usize::from(texture.binding)] != Some(BindingKind::ColorTextureCubeArray)
             || self.bindings[usize::from(sampler.binding)] != Some(BindingKind::Sampler) {
             return Err(GpuError::InvalidDescriptor("foreign or incompatible dynamic cube-array texture/sampler/count"));
         }
         let output = self.push(Op::ArraySample { texture: texture.binding, sampler: sampler.binding, uv: self.get(direction)?,
-            layer: ArrayLayer::Bounded { index: self.get(index)?, count }, lod: Some(self.get(lod)?) })?;
+            layer: ArrayLayer::Bounded { index: self.get(index)?, count }, lod: lod.map(|value| self.get(value)).transpose()? })?;
         self.array_layers[usize::from(texture.binding)] = self.array_layers[usize::from(texture.binding)].max(count * 6);
         Ok(output)
     }
@@ -710,12 +746,21 @@ impl Graph {
 
     /// Sample a volume coordinate or cube direction, with explicit mip LOD.
     pub fn sample_spatial_lod(&mut self, texture: SpatialTexture, sampler: Sampler, coordinate: Expr<Float3>, lod: Expr<Float>) -> Result<Expr<Float4>, GpuError> {
+        self.sample_spatial_inner(texture, sampler, coordinate, Some(lod))
+    }
+
+    /// Implicit LOD sampling is fragment-only.
+    pub fn sample_spatial(&mut self, texture: SpatialTexture, sampler: Sampler, coordinate: Expr<Float3>) -> Result<Expr<Float4>, GpuError> {
+        self.sample_spatial_inner(texture, sampler, coordinate, None)
+    }
+
+    fn sample_spatial_inner(&mut self, texture: SpatialTexture, sampler: Sampler, coordinate: Expr<Float3>, lod: Option<Expr<Float>>) -> Result<Expr<Float4>, GpuError> {
         if texture.graph != self.id || sampler.graph != self.id
             || self.bindings[usize::from(texture.binding)] != Some(texture.kind)
             || self.bindings[usize::from(sampler.binding)] != Some(BindingKind::Sampler) {
             return Err(GpuError::InvalidDescriptor("foreign or incompatible spatial texture/sampler"));
         }
-        self.push(Op::Sample { texture: texture.binding, sampler: sampler.binding, uv: self.get(coordinate)?, lod: Some(self.get(lod)?) })
+        self.push(Op::Sample { texture: texture.binding, sampler: sampler.binding, uv: self.get(coordinate)?, lod: lod.map(|value| self.get(value)).transpose()? })
     }
 
     pub fn sampler(&mut self, binding: u8) -> Result<Sampler, GpuError> {
