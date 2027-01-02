@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 580,
+  "count": 582,
   "examples": [
     {
       "name": "model",
@@ -5844,6 +5844,26 @@
       "category": "io",
       "source_path": "src/meshopt_decode.rs",
       "source_line": 224,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MeshoptKhrFilter",
+      "rust_path": "lutinrs_three::MeshoptKhrFilter",
+      "category": "io",
+      "source_path": "src/meshopt_decode.rs",
+      "source_line": 267,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "decode_meshopt_khr",
+      "rust_path": "lutinrs_three::decode_meshopt_khr",
+      "category": "io",
+      "source_path": "src/meshopt_decode.rs",
+      "source_line": 386,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"

@@ -181,3 +181,5 @@ All these are later source-only code stages. First run exact-head local formatti
 - EXT_meshopt_compression connected to native GLB/local JSON reader: compressed local buffer ranges, parent fallback and missing required-extension placeholder validation, bounded aggregate output, ordinary accessor/typed material paths, original view offset mod4 preserved. No URI fetch; KHR newer codec/vertex v1/encoder still pending. Local reference-file/imported attribute comparison required.
 
 - Explicitly marked fallback buffers with a URI may remain unloaded when all references are compressed, per EXT contract; URI-free missing buffers still require declared required extension.
+
+- Explicit independent KHR_meshopt_compression RC raw decoder: a1 control headers (zero/literal/0/1/2/4/8-bit sentinel lanes), byte/16-bit zigzag and rotated 32-bit XOR channels, zero tail/header padding, YCoCg COLOR including alpha expansion. Existing EXT decode untouched, RC document integration separate, no ratification/encoder/SIMD claim. Local codec oracle required.

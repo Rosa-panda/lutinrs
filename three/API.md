@@ -734,3 +734,6 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::MeshoptFilter` — [src/meshopt_decode.rs](src/meshopt_decode.rs#L10)
 - `lutinrs_three::MeshoptError` — [src/meshopt_decode.rs](src/meshopt_decode.rs#L12)
 - `lutinrs_three::decode_meshopt` — [src/meshopt_decode.rs](src/meshopt_decode.rs#L224)
+
+- `lutinrs_three::MeshoptKhrFilter` — [src/meshopt_decode.rs](src/meshopt_decode.rs#L267)
+- `lutinrs_three::decode_meshopt_khr` — [src/meshopt_decode.rs](src/meshopt_decode.rs#L386)
