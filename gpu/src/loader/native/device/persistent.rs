@@ -2761,10 +2761,10 @@ impl PersistentDevice {
                 }
                 PreparedResource::Texture { texture, view, descriptor } => {
                     self.texture_owner(texture)?;
-                    if !Rc::ptr_eq(&self.0, &view.context) || Rc::ptr_eq(texture, draw.target)
-                        || draw.second_color.iter().chain(&draw.additional_colors).any(|c| Rc::ptr_eq(texture, c.texture))
-                        || draw.depth.as_ref().is_some_and(|d| Rc::ptr_eq(texture, d.texture))
-                        || draw.resolve.is_some_and(|(resolve, _)| Rc::ptr_eq(texture, resolve)) || draw.second_color.iter().chain(&draw.additional_colors).filter_map(|color| color.resolve).any(|(resolve, _)| Rc::ptr_eq(texture, resolve)) {
+                    if !Rc::ptr_eq(&self.0,&view.context) || (Rc::ptr_eq(texture,draw.target)&&descriptor.contains_mip(draw.mip))
+                        || draw.second_color.iter().chain(&draw.additional_colors).any(|c|Rc::ptr_eq(texture,c.texture)&&descriptor.contains_mip(c.mip))
+                        || draw.depth.as_ref().is_some_and(|d|Rc::ptr_eq(texture,d.texture)&&descriptor.contains_mip(d.mip))
+                        || draw.resolve.is_some_and(|(resolve,mip)|Rc::ptr_eq(texture,resolve)&&descriptor.contains_mip(mip)) || draw.second_color.iter().chain(&draw.additional_colors).filter_map(|color|color.resolve).any(|(resolve,mip)|Rc::ptr_eq(texture,resolve)&&descriptor.contains_mip(mip)) {
                         return Err(GpuError::InvalidDescriptor("foreign Vulkan texture view or feedback loop"));
                     }
                     descriptor.validate(texture.descriptor)?;

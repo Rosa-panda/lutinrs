@@ -77,6 +77,7 @@ pub struct TextureViewDescriptor {
 }
 
 impl TextureViewDescriptor {
+    pub const fn contains_mip(self,mip:u32)->bool{mip>=self.base_mip&&mip-self.base_mip<self.mip_count}
     pub fn validate(self, texture: TextureDescriptor) -> Result<(), GpuError> {
         let end = self.base_mip.checked_add(self.mip_count).ok_or(GpuError::SizeOverflow)?;
         if self.mip_count == 0 || end > texture.mip_levels()

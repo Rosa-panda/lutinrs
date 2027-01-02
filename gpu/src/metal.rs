@@ -1638,7 +1638,7 @@ mod native {
                         }
                         PreparedResource::Texture { texture, view, descriptor } => {
                             self.same(texture)?; self.same(view)?;
-                            if Rc::ptr_eq(texture, first.target) || first.resolve.is_some_and(|(resolve, _)| Rc::ptr_eq(texture, resolve)) || first.depth.as_ref().is_some_and(|depth| Rc::ptr_eq(texture, depth.texture)) || first.second_color.iter().chain(&first.additional_colors).any(|color| Rc::ptr_eq(texture,color.texture) || color.resolve.is_some_and(|(resolve,_)| Rc::ptr_eq(texture,resolve))) { return Err(GpuError::InvalidDescriptor("graph sequence feedback loop")); }
+                            if (Rc::ptr_eq(texture,first.target)&&descriptor.contains_mip(first.mip)) || first.resolve.is_some_and(|(resolve,mip)|Rc::ptr_eq(texture,resolve)&&descriptor.contains_mip(mip)) || first.depth.as_ref().is_some_and(|depth|Rc::ptr_eq(texture,depth.texture)&&descriptor.contains_mip(depth.mip)) || first.second_color.iter().chain(&first.additional_colors).any(|color|(Rc::ptr_eq(texture,color.texture)&&descriptor.contains_mip(color.mip))||color.resolve.is_some_and(|(resolve,mip)|Rc::ptr_eq(texture,resolve)&&descriptor.contains_mip(mip))) { return Err(GpuError::InvalidDescriptor("graph sequence feedback loop")); }
                             let mask = if descriptor.mip_count == 32 { u32::MAX }
                                 else { ((1u32 << descriptor.mip_count) - 1) << descriptor.base_mip };
                             if texture.initialized_mips.get() & mask != mask { return Err(GpuError::InvalidDescriptor("sampling uninitialized Metal texture mip range")); }
@@ -1855,7 +1855,7 @@ mod native {
                     PreparedResource::Texture { texture, view, descriptor } => {
                         self.same(texture)?;
                         self.same(view)?;
-                        if Rc::ptr_eq(texture, draw.target) || draw.second_color.iter().chain(&draw.additional_colors).any(|c| Rc::ptr_eq(texture, c.texture)) || draw.depth.as_ref().is_some_and(|depth| Rc::ptr_eq(texture, depth.texture)) || draw.resolve.is_some_and(|(resolve, _)| Rc::ptr_eq(texture, resolve)) || draw.second_color.iter().chain(&draw.additional_colors).filter_map(|color| color.resolve).any(|(resolve, _)| Rc::ptr_eq(texture, resolve)) {
+                        if (Rc::ptr_eq(texture,draw.target)&&descriptor.contains_mip(draw.mip)) || draw.second_color.iter().chain(&draw.additional_colors).any(|c|Rc::ptr_eq(texture,c.texture)&&descriptor.contains_mip(c.mip)) || draw.depth.as_ref().is_some_and(|depth|Rc::ptr_eq(texture,depth.texture)&&descriptor.contains_mip(depth.mip)) || draw.resolve.is_some_and(|(resolve,mip)|Rc::ptr_eq(texture,resolve)&&descriptor.contains_mip(mip)) || draw.second_color.iter().chain(&draw.additional_colors).filter_map(|color|color.resolve).any(|(resolve,mip)|Rc::ptr_eq(texture,resolve)&&descriptor.contains_mip(mip)) {
                             return Err(GpuError::InvalidDescriptor("graph texture feedback loop"));
                         }
                         let mask = if descriptor.mip_count == 32 { u32::MAX }

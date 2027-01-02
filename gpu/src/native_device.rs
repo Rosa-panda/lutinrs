@@ -1835,7 +1835,7 @@ impl NativeDevice {
         { let _ = plan; Err(GpuError::NotImplemented(self.backend)) }
     }
 
-    fn validate_graph_bindings(&self, plan: &RenderPlan, attachments: &[&NativeTexture], entries: &[GraphBinding<'_>]) -> Result<(), GpuError> {
+    fn validate_graph_bindings(&self, plan: &RenderPlan, attachments: &[(&NativeTexture,u32)], entries: &[GraphBinding<'_>]) -> Result<(), GpuError> {
         use crate::api::TextureAspect;
         use crate::shader::BindingKind;
         if entries.len() != plan.bindings().len() { return Err(GpuError::InvalidDescriptor("graph binding count mismatch")); }
@@ -1880,8 +1880,8 @@ impl NativeDevice {
                         && !self.metal.supports_float32_filtering() && entries.iter().any(|entry| matches!(entry.resource, GraphBindingResource::Sampler(s) if s.descriptor.min_filter == crate::api::FilterMode::Linear || s.descriptor.mag_filter == crate::api::FilterMode::Linear || s.descriptor.mip_filter == crate::api::FilterMode::Linear)) {
                         return Err(GpuError::NotImplemented(Backend::Metal));
                     }
-                    let same = attachments.iter().any(|texture| same_native_texture(&view.texture, texture));
-                    if same { return Err(GpuError::InvalidDescriptor("graph sampling from current render target is unsupported")); }
+                    let same=attachments.iter().any(|(texture,mip)|same_native_texture(&view.texture,texture)&&view.descriptor.contains_mip(*mip));
+                    if same { return Err(GpuError::InvalidDescriptor("graph sampling from the attached mip is unsupported")); }
                 }
                 (BindingKind::ColorTexture1d | BindingKind::ColorTexture1dArray | BindingKind::ColorTexture2d | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::ColorTexture2dArray | BindingKind::ColorTextureCubeArray, GraphBindingResource::ShapedTexture(view)) => {
                     use crate::image::{ViewDimension, ImageUsage, ImageAspect};
@@ -1954,20 +1954,20 @@ impl NativeDevice {
             || pipeline.plan.additional_colors().len() != request.additional_colors.len() {
             return Err(GpuError::InvalidDescriptor("pipeline and draw color attachment count mismatch"));
         }
-        let mut attachments = vec![target];
+        let mut attachments=vec![(target,mip)];
         if !pipeline.plan.is_depth_only() {
-            if let Some(depth) = request.depth { attachments.push(depth.texture); }
+            if let Some(depth) = request.depth { attachments.push((depth.texture,depth.mip)); }
         }
         for (slot, color) in request.second_color.iter().chain(request.additional_colors).enumerate() {
             let slot = slot + 1;
             self.require_backend(color.texture.backend)?;
             pipeline.plan.validate_color_at(slot, color.texture.descriptor, color.mip, color.clear, extent)?;
-            attachments.push(color.texture);
+            attachments.push((color.texture,color.mip));
             match color.resolve {
                 Some((texture, mip)) => {
                     self.require_backend(texture.backend)?;
                     pipeline.plan.validate_resolve_at(slot, texture.descriptor, mip, extent)?;
-                    attachments.push(texture);
+                    attachments.push((texture,mip));
                 }
                 None if pipeline.plan.samples() != 1 => return Err(GpuError::InvalidDescriptor("multisample color needs resolve destination")),
                 None => {}
@@ -1977,13 +1977,13 @@ impl NativeDevice {
             Some((texture, mip)) => {
                 self.require_backend(texture.backend)?;
                 pipeline.plan.validate_resolve(texture.descriptor, mip, extent)?;
-                attachments.push(texture);
+                attachments.push((texture,mip));
             }
             None if pipeline.plan.samples() != 1 => return Err(GpuError::InvalidDescriptor("multisample draw needs resolve destination")),
             None => {}
         }
-        for (index, texture) in attachments.iter().enumerate() {
-            if attachments[..index].iter().any(|other| same_native_texture(texture, other)) {
+        for (index,(texture,_)) in attachments.iter().enumerate(){
+            if attachments[..index].iter().any(|(other,_)|same_native_texture(texture,other)) {
                 return Err(GpuError::InvalidDescriptor("render and resolve attachments must be distinct native textures"));
             }
         }
