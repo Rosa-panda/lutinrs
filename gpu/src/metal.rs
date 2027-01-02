@@ -551,14 +551,13 @@ mod native {
                 "newTextureWithDescriptor shaped image").map(|object| self.own(object))
         }
 
-        fn shaped_transfer(descriptor: crate::image::ImageDescriptor, extent: crate::image::Extent3d) -> Result<ShapedTransfer, GpuError> {
+        fn shaped_transfer(descriptor: crate::image::ImageDescriptor, region: crate::image::ImageRegion) -> Result<ShapedTransfer, GpuError> {
+            // Metal's blit contract permits a partial final compressed block
+            // only where the requested region reaches the mip edge.
+            region.validate(descriptor)?;
+            let extent = region.extent;
             let size = Size { width: extent.width() as usize, height: extent.height() as usize, depth: extent.depth() as usize };
             let block = descriptor.format().block();
-            // Metal blit documentation requires compressed sourceSize in whole blocks.
-            // Edge mips/regions not matching whole blocks remain explicitly unsupported.
-            if descriptor.format().compressed() && (!extent.width().is_multiple_of(block.width) || !extent.height().is_multiple_of(block.height)) {
-                return Err(GpuError::NotImplemented(Backend::Metal));
-            }
             let rows = extent.height().div_ceil(block.height) as usize;
             let row = (extent.width().div_ceil(block.width) as usize).checked_mul(block.bytes as usize).ok_or(GpuError::SizeOverflow)?;
             let padded = row.checked_add(255).ok_or(GpuError::SizeOverflow)? & !255;
@@ -571,7 +570,7 @@ mod native {
         pub(crate) fn upload_shaped_image(&self, image: &Rc<PersistentResource>, descriptor: crate::image::ImageDescriptor,
             region: crate::image::ImageRegion, bytes: &[u8]) -> Result<(), GpuError> {
             self.same(image)?;
-            let layout = Self::shaped_transfer(descriptor, region.extent)?;
+            let layout = Self::shaped_transfer(descriptor, region)?;
             let layers = region.layer_count as usize;
             let total = layout.total.checked_mul(layers).ok_or(GpuError::SizeOverflow)?;
             if total > isize::MAX as usize { return Err(GpuError::SizeOverflow); }
@@ -640,7 +639,7 @@ mod native {
         pub(crate) fn read_shaped_image(&self, image: &Rc<PersistentResource>, descriptor: crate::image::ImageDescriptor,
             region: crate::image::ImageRegion, output: &mut [u8]) -> Result<(), GpuError> {
             self.same(image)?;
-            let layout = Self::shaped_transfer(descriptor, region.extent)?;
+            let layout = Self::shaped_transfer(descriptor, region)?;
             let layers = region.layer_count as usize;
             let total = layout.total.checked_mul(layers).ok_or(GpuError::SizeOverflow)?;
             if total > isize::MAX as usize { return Err(GpuError::SizeOverflow); }

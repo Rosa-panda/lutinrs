@@ -782,11 +782,6 @@ impl NativeDevice {
         source_single.native_packed_bytes(source.descriptor)?;
         destination_single.native_packed_bytes(destination.descriptor)?;
         let full = destination_single.is_full_subresource(destination.descriptor)?;
-        let block = source.descriptor.format().block();
-        if self.backend == Backend::Metal && source.descriptor.format().compressed()
-            && (!source_region.extent.width().is_multiple_of(block.width) || !source_region.extent.height().is_multiple_of(block.height)) {
-            return Err(GpuError::NotImplemented(Backend::Metal));
-        }
         if source_region.layer_count != destination_region.layer_count {
             return Err(GpuError::InvalidDescriptor("image copy layer counts must match"));
         }

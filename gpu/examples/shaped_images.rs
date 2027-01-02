@@ -67,8 +67,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     device.read_image(&line_copy, 0, 0, &mut output)?;
     assert_eq!(output, bytes);
     if std::env::args().any(|arg| arg == "--bc1") {
-        let (width, height) = if backend == Backend::Vulkan { (7, 5) } else { (8, 8) };
-        let compressed = device.create_image(ImageDescriptor::new(ImageShape::D2 { width, height, layers: 2 }, ImageFormat::Bc1Unorm, 1, 1,
+        let (width, height) = (7, 5);
+        let compressed = device.create_image(ImageDescriptor::new(ImageShape::D2 { width, height, layers: 2 }, ImageFormat::Bc1Unorm, 3, 1,
             ImageUsage::SAMPLED | ImageUsage::COPY_DESTINATION | ImageUsage::COPY_SOURCE)?)?;
         let block_bytes = compressed.descriptor().subresource_bytes(0, 0)?;
         assert_eq!(block_bytes, 32);
@@ -78,6 +78,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut compressed_read = vec![0; compressed_bytes.len()];
         device.read_image_layers(&compressed, 0, 0, 2, &mut compressed_read)?;
         assert_eq!(compressed_read, compressed_bytes);
+        let compressed_copy = device.create_image(compressed.descriptor())?;
+        for mip in 1..3 {
+            let bytes = compressed.descriptor().subresource_bytes(mip, 0)?;
+            assert_eq!(bytes, 8);
+            let payload = vec![0; bytes * 2];
+            device.upload_image_layers(&compressed, mip, 0, 2, &payload)?;
+            let region = ImageRegion::full(compressed.descriptor(), mip, 0, 2)?;
+            device.copy_image_region(&compressed, region, &compressed_copy, region)?;
+            let mut output = vec![0; payload.len()];
+            device.read_image_layers(&compressed_copy, mip, 0, 2, &mut output)?;
+            assert_eq!(output, payload);
+        }
     }
     println!("{backend:?}: owned 1D, 3D, array and cube resources/views and subresource transfer");
     Ok(())
