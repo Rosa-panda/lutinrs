@@ -50,6 +50,7 @@ jobs:
           spirv-val --target-env vulkan1.0 target/lutinrs-gpu-shaders/triangle.vert.spv
           spirv-val --target-env vulkan1.0 target/lutinrs-gpu-shaders/triangle.frag.spv
           spirv-val --target-env vulkan1.0 target/lutinrs-gpu-shaders/graph.frag.spv
+          spirv-val --target-env vulkan1.0 target/lutinrs-gpu-shaders/graph.vert.spv
           set -o pipefail
           cargo +1.100.1 run -p lutinrs-gpu --locked --example offscreen_plan 2>&1 | tee gpu-native.log
           if grep -E 'Validation Error|VUID-|SYNC-HAZARD' gpu-native.log; then

@@ -9,7 +9,7 @@ fn main() -> io::Result<()> {
         let bytes: Vec<u8> = module.into_iter().flat_map(u32::to_le_bytes).collect();
         std::fs::write(directory.join(name), bytes)?;
     }
-    use lutinrs_gpu::shader::{Float, Float3, Graph};
+    use lutinrs_gpu::shader::{Float, Float3, Float4, Graph, validate_link};
     let mut graph = Graph::new().map_err(io::Error::other)?;
     let normal = graph.input::<Float3>(0).map_err(io::Error::other)?;
     let normal = graph.normalize(normal).map_err(io::Error::other)?;
@@ -21,6 +21,15 @@ fn main() -> io::Result<()> {
     let rgb = graph.scale(light, intensity).map_err(io::Error::other)?;
     let color = graph.rgba(rgb, one).map_err(io::Error::other)?;
     let compiled = graph.fragment(color).map_err(io::Error::other)?;
+    let mut vertex = Graph::new().map_err(io::Error::other)?;
+    let position = vertex.input::<Float4>(0).map_err(io::Error::other)?;
+    let normal = vertex.input::<Float3>(1).map_err(io::Error::other)?;
+    let varying = vertex.varying(0, normal).map_err(io::Error::other)?;
+    let vertex = vertex.vertex(position, &[varying]).map_err(io::Error::other)?;
+    validate_link(&vertex, &compiled).map_err(io::Error::other)?;
+    let vertex_bytes: Vec<u8> = vertex.spirv.into_iter().flat_map(u32::to_le_bytes).collect();
+    std::fs::write(directory.join("graph.vert.spv"), vertex_bytes)?;
+    std::fs::write(directory.join("graph.vert.metal"), vertex.metal)?;
     let bytes: Vec<u8> = compiled.spirv.into_iter().flat_map(u32::to_le_bytes).collect();
     std::fs::write(directory.join("graph.frag.spv"), bytes)?;
     std::fs::write(directory.join("graph.frag.metal"), compiled.metal)?;

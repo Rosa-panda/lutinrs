@@ -164,6 +164,15 @@ impl<T> RetirementQueue<T> {
     }
 }
 
+// A lost completion contract cannot safely release potentially in-use native
+// owners. Normal adapters drain with a confirmed completion receipt before
+// dropping the queue; dropping an undrained queue deliberately quarantines.
+impl<T> Drop for RetirementQueue<T> {
+    fn drop(&mut self) {
+        while let Some((_, owner)) = self.pending.pop_front() { std::mem::forget(owner); }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

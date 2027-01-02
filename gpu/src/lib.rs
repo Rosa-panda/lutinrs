@@ -11,6 +11,7 @@
 
 pub mod api;
 pub mod command_state;
+pub mod resource;
 pub mod shader;
 mod descriptor;
 mod loader;

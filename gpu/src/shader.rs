@@ -1,13 +1,13 @@
-//! Bounded, typed expression graph for visual fragment shaders.
+//! Bounded, typed expression graph for visual vertex and fragment shaders.
 //!
-//! A single DAG emits both a complete SPIR-V 1.0 fragment module and equivalent
+//! A single DAG emits both a complete SPIR-V 1.0 shader module and equivalent
 //! MSL source. This initial scalar/vector subset covers arithmetic, interpolation
 //! and common lighting expressions. Textures, matrices, uniform blocks, control
-//! flow and arbitrary vertex/compute entry points are separate future lowering.
+//! flow and compute entry points are separate future lowering.
 use crate::GpuError;
 use std::fmt::Write;
 use std::marker::PhantomData;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 
 const MAX_NODES: usize = 4096;
 const MAX_INPUTS: usize = 32;
@@ -86,16 +86,56 @@ pub struct Graph {
 
 /// Native shader source for one fragment entry named gpu_fragment. SPIR-V
 /// is a full module and MSL is a complete fragment translation unit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InterfaceVariable { pub location: u8, pub kind: ValueKind }
+
 #[derive(Clone, Debug)]
 pub struct FragmentShader {
     pub spirv: Vec<u32>,
     pub metal: String,
+    pub inputs: Vec<InterfaceVariable>,
+}
+
+#[derive(Clone, Debug)]
+pub struct VertexShader {
+    pub spirv: Vec<u32>,
+    pub metal: String,
+    pub inputs: Vec<InterfaceVariable>,
+    pub varyings: Vec<InterfaceVariable>,
+}
+
+/// Typed graph output associated with one interpolated vertex/fragment location.
+#[derive(Clone, Copy, Debug)]
+pub struct Varying {
+    graph: u64,
+    index: usize,
+    variable: InterfaceVariable,
+}
+
+#[derive(Clone, Copy)]
+enum StageOutput<'a> {
+    Fragment(usize),
+    Vertex { position: usize, varyings: &'a [Varying] },
+}
+
+impl StageOutput<'_> {
+    fn is_vertex(self) -> bool { matches!(self, Self::Vertex { .. }) }
+}
+
+/// Compare the typed interface before creating a native render pipeline.
+/// Extra vertex outputs are allowed; all fragment inputs must be provided.
+pub fn validate_link(vertex: &VertexShader, fragment: &FragmentShader) -> Result<(), GpuError> {
+    for input in &fragment.inputs {
+        if !vertex.varyings.contains(input) {
+            return Err(GpuError::InvalidDescriptor("vertex varying does not match fragment input"));
+        }
+    }
+    Ok(())
 }
 
 impl Graph {
     pub fn new() -> Result<Self, GpuError> {
-        let id = NEXT_GRAPH.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| old.checked_add(1))
-            .map_err(|_| GpuError::SizeOverflow)?;
+        let id = crate::resource::allocate_id(&NEXT_GRAPH)?;
         Ok(Self { id, nodes: Vec::new(), inputs: [None; MAX_INPUTS] })
     }
 
@@ -181,22 +221,72 @@ impl Graph {
     /// Produce two complete fragment shader inputs. Node emission is linear in
     /// the DAG size; shared intermediates are calculated once in either output.
     pub fn fragment(&self, output: Expr<Float4>) -> Result<FragmentShader, GpuError> {
-        let output = self.get(output)?;
-        Ok(FragmentShader { spirv: self.emit_spirv(output), metal: self.emit_metal(output) })
+        let stage = StageOutput::Fragment(self.get(output)?);
+        Ok(FragmentShader { spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface() })
     }
 
-    fn emit_metal(&self, output: usize) -> String {
+    fn interface(&self) -> Vec<InterfaceVariable> {
+        self.inputs.iter().enumerate().filter_map(|(location, index)| {
+            index.map(|index| InterfaceVariable { location: location as u8, kind: self.nodes[index].kind })
+        }).collect()
+    }
+
+    pub fn varying<T: Value>(&self, location: u8, value: Expr<T>) -> Result<Varying, GpuError> {
+        if usize::from(location) >= MAX_INPUTS { return Err(GpuError::InvalidDescriptor("shader varying location limit")); }
+        Ok(Varying { graph: self.id, index: self.get(value)?, variable: InterfaceVariable { location, kind: T::KIND } })
+    }
+
+    /// Lower clip-space position and typed vertex outputs. Metal flips clip
+    /// Y to preserve the Vulkan-positive-height viewport convention.
+    pub fn vertex(&self, position: Expr<Float4>, varyings: &[Varying]) -> Result<VertexShader, GpuError> {
+        let position = self.get(position)?;
+        let mut used = [false; MAX_INPUTS];
+        for varying in varyings {
+            let slot = usize::from(varying.variable.location);
+            if varying.graph != self.id || slot >= MAX_INPUTS || used[slot]
+                || self.nodes.get(varying.index).is_none_or(|node| node.kind != varying.variable.kind) {
+                return Err(GpuError::InvalidDescriptor("invalid, duplicate or foreign shader varying"));
+            }
+            used[slot] = true;
+        }
+        let stage = StageOutput::Vertex { position, varyings };
+        Ok(VertexShader { spirv: self.emit_spirv(stage), metal: self.emit_metal(stage),
+            inputs: self.interface(), varyings: varyings.iter().map(|v| v.variable).collect() })
+    }
+
+    fn emit_metal(&self, output: StageOutput<'_>) -> String {
         let mut source = String::from("#include <metal_stdlib>\nusing namespace metal;\n");
         let has_inputs = self.inputs.iter().any(Option::is_some);
         if has_inputs {
             source.push_str("struct GpuInput {\n");
             for (location, index) in self.inputs.iter().enumerate() {
                 if let Some(index) = index {
-                    let _ = writeln!(source, "  {} i{} [[user(locn{})]];", self.nodes[*index].kind.msl(), location, location);
+                    if output.is_vertex() {
+                        let _ = writeln!(source, "  {} i{} [[attribute({})]];", self.nodes[*index].kind.msl(), location, location);
+                    } else {
+                        let _ = writeln!(source, "  {} i{} [[user(locn{})]];", self.nodes[*index].kind.msl(), location, location);
+                    }
                 }
             }
-            source.push_str("};\nfragment float4 gpu_fragment(GpuInput input [[stage_in]]) {\n");
-        } else { source.push_str("fragment float4 gpu_fragment() {\n"); }
+            source.push_str("};\n");
+        }
+        match output {
+            StageOutput::Fragment(_) => {
+                if has_inputs { source.push_str("fragment float4 gpu_fragment(GpuInput input [[stage_in]]) {\n"); }
+                else { source.push_str("fragment float4 gpu_fragment() {\n"); }
+            }
+            StageOutput::Vertex { varyings, .. } => {
+                source.push_str("struct GpuOutput {\n  float4 position [[position]];\n");
+                for v in varyings {
+                    let kind = v.variable.kind.msl();
+                    let location = v.variable.location;
+                    let _ = writeln!(source, "  {kind} o{location} [[user(locn{location})]];");
+                }
+                source.push_str("};\n");
+                if has_inputs { source.push_str("vertex GpuOutput gpu_vertex(GpuInput input [[stage_in]]) {\n"); }
+                else { source.push_str("vertex GpuOutput gpu_vertex() {\n"); }
+            }
+        }
 
         for (index, node) in self.nodes.iter().enumerate() {
             let _ = write!(source, "  {} n{} = ", node.kind.msl(), index);
@@ -225,33 +315,72 @@ impl Graph {
             }
             source.push_str(";\n");
         }
-        let _ = writeln!(source, "  return n{output};\n}}");
+        match output {
+            StageOutput::Fragment(index) => { let _ = writeln!(source, "  return n{index};\n}}"); }
+            StageOutput::Vertex { position, varyings } => {
+                source.push_str("  GpuOutput output;\n");
+                let _ = writeln!(source, "  output.position = float4(n{position}.x, -n{position}.y, n{position}.z, n{position}.w);");
+                for v in varyings {
+                    let _ = writeln!(source, "  output.o{} = n{};", v.variable.location, v.index);
+                }
+                source.push_str("  return output;\n}\n");
+            }
+        }
         source
     }
 
-    fn emit_spirv(&self, output: usize) -> Vec<u32> {
-        // Reserved IDs for scalar/vector types, void/function, input/output
-        // pointers, output variable, extended instruction set, main and label.
-        const OUT: u32 = 12;
-        const EXT: u32 = 13;
-        const MAIN: u32 = 14;
-        const LABEL: u32 = 15;
-        let id = |index: usize| 16 + index as u32;
+    fn emit_spirv(&self, output: StageOutput<'_>) -> Vec<u32> {
+        // 1..4 scalar/vector types, 5/6 void/function, 7..10 input
+        // pointers, 11..14 output pointers. Vertex-specific block IDs follow.
+        const OUT: u32 = 15;
+        const EXT: u32 = 16;
+        const MAIN: u32 = 17;
+        const LABEL: u32 = 18;
+        const PER_VERTEX: u32 = 19;
+        const OUT_BLOCK_POINTER: u32 = 20;
+        const OUT_BLOCK: u32 = 21;
+        const UINT: u32 = 22;
+        const ZERO: u32 = 23;
+        const POSITION_POINTER: u32 = 24;
+        let id = |index: usize| 25 + index as u32;
         let mut next = id(self.nodes.len());
         let mut alloc = || { let current = next; next += 1; current };
-        let mut interface = vec![OUT];
+        let mut interface = Vec::new();
         let mut annotations = Vec::new();
         let mut globals = Vec::new();
         let mut body = Vec::new();
-        inst(&mut annotations, 71, &[OUT, 30, 0]);
+        let mut vertex_outputs = Vec::new();
 
         inst(&mut globals, 22, &[1, 32]);
         for lanes in 2..=4 { inst(&mut globals, 23, &[lanes, 1, lanes]); }
         inst(&mut globals, 19, &[5]);
         inst(&mut globals, 33, &[6, 5]);
         for ty in 1..=4 { inst(&mut globals, 32, &[6 + ty, 1, ty]); }
-        inst(&mut globals, 32, &[11, 3, 4]);
-        inst(&mut globals, 59, &[11, OUT, 3]);
+        for ty in 1..=4 { inst(&mut globals, 32, &[10 + ty, 3, ty]); }
+        match output {
+            StageOutput::Fragment(_) => {
+                interface.push(OUT);
+                inst(&mut annotations, 71, &[OUT, 30, 0]);
+                inst(&mut globals, 59, &[14, OUT, 3]);
+            }
+            StageOutput::Vertex { varyings, .. } => {
+                interface.push(OUT_BLOCK);
+                inst(&mut annotations, 72, &[PER_VERTEX, 0, 11, 0]); // Position member
+                inst(&mut annotations, 71, &[PER_VERTEX, 2]); // Block
+                inst(&mut globals, 30, &[PER_VERTEX, 4]);
+                inst(&mut globals, 32, &[OUT_BLOCK_POINTER, 3, PER_VERTEX]);
+                inst(&mut globals, 21, &[UINT, 32, 0]);
+                inst(&mut globals, 43, &[UINT, ZERO, 0]);
+                inst(&mut globals, 59, &[OUT_BLOCK_POINTER, OUT_BLOCK, 3]);
+                for varying in varyings {
+                    let variable = alloc();
+                    interface.push(variable);
+                    inst(&mut annotations, 71, &[variable, 30, u32::from(varying.variable.location)]);
+                    inst(&mut globals, 59, &[10 + varying.variable.kind.spirv_type(), variable, 3]);
+                    vertex_outputs.push((variable, varying.index));
+                }
+            }
+        }
 
         for (index, node) in self.nodes.iter().enumerate() {
             let ty = node.kind.spirv_type();
@@ -297,17 +426,24 @@ impl Graph {
         import.extend(string_words("GLSL.std.450"));
         inst(&mut words, 11, &import);
         inst(&mut words, 14, &[0, 1]); // Logical / GLSL450
-        let mut entry = vec![4, MAIN];
-        entry.extend(string_words("gpu_fragment"));
+        let mut entry = vec![if output.is_vertex() { 0 } else { 4 }, MAIN];
+        entry.extend(string_words(if output.is_vertex() { "gpu_vertex" } else { "gpu_fragment" }));
         entry.extend(interface);
         inst(&mut words, 15, &entry);
-        inst(&mut words, 16, &[MAIN, 7]); // OriginUpperLeft
+        if !output.is_vertex() { inst(&mut words, 16, &[MAIN, 7]); } // OriginUpperLeft
         words.extend(annotations);
         words.extend(globals);
         inst(&mut words, 54, &[5, MAIN, 0, 6]);
         inst(&mut words, 248, &[LABEL]);
         words.extend(body);
-        inst(&mut words, 62, &[OUT, id(output)]);
+        match output {
+            StageOutput::Fragment(index) => inst(&mut words, 62, &[OUT, id(index)]),
+            StageOutput::Vertex { position, .. } => {
+                inst(&mut words, 65, &[14, POSITION_POINTER, OUT_BLOCK, ZERO]);
+                inst(&mut words, 62, &[POSITION_POINTER, id(position)]);
+                for (variable, index) in vertex_outputs { inst(&mut words, 62, &[variable, id(index)]); }
+            }
+        }
         inst(&mut words, 253, &[]);
         inst(&mut words, 56, &[]);
         words

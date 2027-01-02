@@ -109,10 +109,11 @@ persistent general device/encoder and platform-window adapters remain to fill.
 
 `shader::Graph` provides bounded SSA scalar/vector expressions with Rust type
 markers, unique input locations, finite constants and cross-graph checks. The
-same graph lowers to complete SPIR-V 1.0 and Metal fragment modules; it emits
+same graph lowers to complete SPIR-V 1.0 and Metal vertex/fragment modules; it emits
 shared nodes once, rather than repeatedly expanding an expression tree.
 Arithmetic, dot/cross/normalize/reflect, clamp/mix/pow, vector scaling and
-components are supported. General vertex/compute stages, texture sampling,
+components are supported. Vertex position and typed interpolated varyings can be linked to fragment
+inputs before native pipeline creation. Compute stages, texture sampling,
 matrices, bindings and control flow are not yet part of this initial lowering.
 
 The `command_state` module supplies reusable render/compute/copy encoder
@@ -122,3 +123,10 @@ native synchronization to advance completion, and retain pending owners on
 ambiguous driver waits. `api::SurfaceProvider` expects an owned platform
 window lease, not an unrestricted raw pointer. Native platform window
 adapters remain a separate implementation step.
+
+`resource` adds typed, generational and table-scoped keys for buffer, texture,
+view, sampler, shader, binding layout/group, render/compute pipeline, depth
+and surface owners. The table rejects stale/cross-device identities and returns
+removed owners for native completion-based retirement. An undrained retirement
+queue intentionally retains its owners rather than destroying potentially in-use
+resources. The concrete generic device implementations must manage both.
