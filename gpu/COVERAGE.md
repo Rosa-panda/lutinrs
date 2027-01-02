@@ -28,3 +28,13 @@ persistent native adapter until resources, submission completion, format
 features and presentation are wired through the appropriate backend.
 
 Metal and Vulkan graph multisample color resolve implemented, with native format/sample support queries and validated resolve destination.
+
+## Scene integration coordinate checkpoint (not integrated)
+
+Future #185 must normalize the GL-default scene camera clip coordinates to the
+GPU graph convention using `(x,-y,(z+w)/2,w)`, or `(x,-y,z,w)` for an already
+ZeroToOne depth camera. The GPU graph uses a Vulkan positive-height viewport,
+0..1 depth, and its Metal lowering already flips Y; no additional Metal-specific
+scene conversion. Depth clear/comparison, winding/culling, picking, and image
+row/readback orientation require local integration validation. This branch does
+not access or modify #182/#185 and supplies only the contract.

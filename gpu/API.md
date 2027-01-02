@@ -152,3 +152,24 @@ Renderable/sampled `TextureFormat` additionally covers R8/RG8 UNORM, R16/RG16 fl
 Additional `DrawSpan` values can independently override viewport and scissor (None restores the initial request's area). All areas are prevalidated against the attachment extent, and both native backends emit state updates only when coordinates differ, retaining the single pass/submission.
 
 `DrawRequest.blend_constant` and `DrawSpan.blend_constant` optionally override finite [0,1] constant-color factors without rebuilding a pipeline; per-span None restores the initial draw constant, and state is updated only on changes. Depth-only pipelines reject blend overrides.
+
+## Future scene/render coordinate contract (#185)
+
+The three-scene crate's default camera uses GL-style clip depth `[-w,+w]`
+and Y-up normalized device coordinates. This GPU crate's typed vertex graph
+expects the Vulkan convention: positive-height viewport and clip depth
+`[0,+w]`. Its Metal lowering already reverses clip Y to preserve the same
+viewport convention.
+
+Once the dependent realtime integration is unlocked, use one shared clip-space
+conversion before the GPU graph output:
+- GL camera clip `(x,y,z,w)` -> `(x,-y,(z+w)/2,w)`.
+- A scene camera already using ZeroToOne depth -> `(x,-y,z,w)`.
+- Do not perform a second scene-side Y flip specifically for Metal; the current
+  Metal vertex lowering already applies the backend conversion.
+
+This is the agreed contract, not a connected scene integration. Before relying
+on it, validate on the local renderer: depth clear/compare conventions (including
+reversed depth if later implemented), face winding/cull behavior, pick/ray
+unprojection, viewport/scissor coordinate orientation, and image-row orientation
+on both native backends. The #185 window/scene integration remains gated.
