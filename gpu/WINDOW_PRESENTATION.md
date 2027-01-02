@@ -1,0 +1,91 @@
+# Native presentation integration
+
+This is application-owned drawing, not a window manager. It uses the native
+Win32/Android Vulkan WSI and Apple Metal CAMetalLayer pathways. The initial
+presentation implementation is synchronous, with one outstanding drawable at a
+time. No window discovery, background screen access, browser or graphics dependency.
+Window runtime, Android and Apple integration still require local verification.
+
+## Common entry
+
+`NativeDevice::open_window(&window, AdapterChoice::Default)` returns the
+persistent device and its `SurfaceSession<NativeWindowSurface>`.
+
+In the application itself, include the ordinary consumer from
+`gpu/examples/support/window_triangle.rs`. It creates typed shaders, vertex
+buffer, graph pipeline, exact-format offscreen target and complete native
+drawable copy. It uses only public APIs. Typical usage is:
+
+```rust,ignore
+let (device, session) = NativeDevice::open_window(&window, AdapterChoice::Default)?;
+let mut presenter = TrianglePresenter::new(device, session)?;
+// In each app-owned render callback, positive physical pixel dimensions:
+presenter.draw(pixel_extent, [0.15, 0.2, 0.3, 1.0])?;
+```
+
+This is an ordinary triangle consumer for local rendering, not a complete
+application scaffold. It is shared by the Windows example; on mobile the caller
+integrates its own NativeActivity or UIView/CAMetalLayer owner.
+
+## Windows
+
+Run locally `cargo run -p lutinrs-gpu --example win32_present`. The example
+creates its own HWND, pumps only its own window messages, exits when its window
+closes, suspends on minimization and recreates surface/target when necessary.
+Application owner remains on the creating thread.
+
+## Android lifecycle
+
+1. In your own app's native-window-created callback, retain the provided
+   `NonNull<c_void>` with unsafe `AndroidWindow::retain_app_window`. This is
+   the only platform pointer boundary; pointer must be live, app owned, and
+   not already used by another graphics producer.
+2. Open the device/session and presenter. Use `window.client_extent()` to obtain
+   positive pixel dimensions in your render loop. No Java bridge is required by
+   this crate. The Vulkan swapchain determines actual render target extent.
+3. On minimized or unavailable drawable, suspend and retry configuration when
+   positive dimensions return. On actual window destruction, stop rendering
+   immediately, call `window.invalidate()`, suspend and drop presenter/session/
+   device, then drop window before returning from the lifecycle callback.
+4. On a new window callback, create a new retained window and presentation
+   session. The old drawable's reference is not a guarantee of consumer validity.
+
+## Apple lifecycle
+
+1. Your app must create and attach a CAMetalLayer to its own macOS/iOS view.
+   Retain it through unsafe `MetalLayerWindow::retain_app_layer` on the app's
+   owner thread; the layer must not be shared with another renderer or have
+   properties mutated concurrently.
+2. Open the device/session and presenter. Supply actual physical pixel
+   dimensions (including backing scale) at layout changes/render callbacks.
+   The library configures the layer and validates the acquired drawable extent
+   and pixel format. It intentionally does not create a platform UI or infer
+   density from another window.
+3. On removal, stop rendering, invalidate, suspend and drop the presenter/
+   session/device, then drop window lease. New layer means new session.
+   Keep framework calls on the owner thread.
+
+## Error policy and limitations
+
+- `Outdated`, `Unavailable`, `Timeout`: skip this frame, retry only when
+  a usable app window exists. Configuration is repeated when required.
+- `Lost`, `Device(...)`: stop and tear down this presenter. If completion
+  cannot be proved, native resources are deliberately quarantined instead of
+  freeing potentially active resources. Never reuse that device.
+- Support discovery returns the bounded native Vulkan format/mode/alpha
+  subset; common preferred SDR configuration is BGRA8/RGBA8, FIFO, opaque
+  when available. Metal currently supports BGRA8 linear/sRGB and FIFO.
+- Copy requires same device, exact color format/extent, initialized
+  single-sample mip, COPY_SOURCE. No arbitrary resize, format conversion,
+  HDR/presentation timing, multiple frames-in-flight, X11/Wayland, or real-time
+  model viewer in this baseline.
+- Validate size/rotation, close/recreate, suspend/resume, format, and native
+  queue synchronization on each local platform. A compile-only check is not
+  proof that a triangle displayed.
+
+Native reference: Khronos Vulkan WSI and Android NDK ANativeWindow,
+Apple CAMetalLayer and MTLCommandBuffer present:
+https://docs.vulkan.org/spec/latest/chapters/VK_KHR_surface/wsi.html
+https://developer.android.com/ndk/reference/group/a-native-window
+https://developer.apple.com/documentation/quartzcore/cametallayer
+https://developer.apple.com/documentation/metal/mtlcommandbuffer/present(_:)

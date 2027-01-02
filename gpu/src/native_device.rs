@@ -1662,3 +1662,41 @@ impl crate::api::Surface for NativeMetalSurface {
     fn present(&mut self, frame: Self::Frame) -> Result<(), crate::api::SurfaceError> { self.inner.present(frame.inner) }
     fn discard(&mut self, frame: Self::Frame) { self.inner.discard(frame.inner); }
 }
+
+/// Same public presentation type names on each implemented platform.
+#[cfg(target_os = "windows")]
+pub type NativeWindow = crate::win32_window::Win32Window;
+#[cfg(target_os = "android")]
+pub type NativeWindow = crate::android_window::AndroidWindow;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub type NativeWindow = crate::MetalLayerWindow;
+
+#[cfg(target_os = "windows")]
+pub type NativeWindowSurface = NativeWin32Surface;
+#[cfg(target_os = "android")]
+pub type NativeWindowSurface = NativeAndroidSurface;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub type NativeWindowSurface = NativeMetalSurface;
+
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "macos", target_os = "ios"))]
+impl NativeDevice {
+    /// Open the native device and exclusive presentation session for the
+    /// platform-owned window. On Vulkan, the present-capable queue is selected
+    /// before device creation. Apple configures the caller's retained layer.
+    pub fn open_window(window: &NativeWindow, choice: AdapterChoice)
+        -> Result<(Self, crate::surface_session::SurfaceSession<NativeWindowSurface>), crate::api::SurfaceError> {
+        #[cfg(target_os = "windows")]
+        let device = Self::open_win32(window, choice).map_err(crate::api::SurfaceError::Device)?;
+        #[cfg(target_os = "android")]
+        let device = Self::open_android(window, choice).map_err(crate::api::SurfaceError::Device)?;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        let device = Self::open_adapter(Backend::Metal, choice).map_err(crate::api::SurfaceError::Device)?;
+        #[cfg(target_os = "windows")]
+        let surface = device.create_win32_surface()?;
+        #[cfg(target_os = "android")]
+        let surface = device.create_android_surface()?;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        let surface = device.create_metal_surface(window)?;
+        Ok((device, crate::surface_session::SurfaceSession::new(surface)))
+    }
+}
