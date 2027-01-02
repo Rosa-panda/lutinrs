@@ -233,3 +233,7 @@ Tetrahedron/Octahedron/Icosahedron/Dodecahedron gain `with_three_detail(radius,d
 ### Iridescent thin-film CPU approximation
 
 CPU physical materials now consume iridescence factor/IOR/thickness bounds plus R factor and G thickness textures. An air/film/effective dielectric substrate uses three wavelength thin-film interference with s/p Fresnel amplitudes, mixes direct/environment terms by authored strength, and disables the film at zero thickness. r188 material map convention is retained; this is **not** Three.js CIE spectral integration/multiscattering or physical complex-IOR metal parity. Transmission/dispersion remain unsupported in CPU. Source-only, no validation.
+
+### Matcap and authored toon gradients
+
+CPU MeshMatcapMaterial projects interpolated normals into the view-facing matcap disk with the r188 0.495 inset, supports authored decoded matcap textures and fallback gray gradient. MeshToonMaterial now samples authored gradient maps at dot-light normal coordinates; no-map fallback retains the existing discrete step API instead of claiming derivative-based shader smoothing. Source-only, no visual/compile/test check.

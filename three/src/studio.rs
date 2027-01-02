@@ -123,7 +123,7 @@ struct Vertex {
     tangent:Option<crate::Vector4>,
 }
 #[derive(Clone, Copy)]
-enum StudioModel { Pbr, Basic, Lambert, Phong { specular:Color, shininess:f32 }, Toon{steps:u8}, Normal, Depth, Distance{reference:Vector3,near:f32,far:f32} }
+enum StudioModel { Pbr, Basic, Lambert, Phong { specular:Color, shininess:f32 }, Toon{steps:u8}, Matcap, Normal, Depth, Distance{reference:Vector3,near:f32,far:f32} }
 #[derive(Clone)]
 struct Triangle {
     vertices: [Vertex; 3],
@@ -152,6 +152,7 @@ struct Triangle {
     sheen_color_map:Option<std::sync::Arc<crate::Texture>>,sheen_roughness_map:Option<std::sync::Arc<crate::Texture>>,
     anisotropy_map:Option<std::sync::Arc<crate::Texture>>,
     iridescence_map:Option<std::sync::Arc<crate::Texture>>,iridescence_thickness_map:Option<std::sync::Arc<crate::Texture>>,
+    matcap_map:Option<std::sync::Arc<crate::Texture>>,gradient_map:Option<std::sync::Arc<crate::Texture>>,
     alpha_test: f32,
     tone_mapped: bool,
     fog: bool,
@@ -180,7 +181,7 @@ fn collect_mesh_channels(
     g.validate()?;
     if uv.iter().flatten().any(|c|!c.is_empty()&&c.len()!=g.positions.len())||alpha.is_some_and(|a|a.len()!=g.positions.len())||tangent.is_some_and(|a|a.len()!=g.positions.len()){return Err(StudioError::InvalidScene);}
     if !mat.options.visible {return Ok(());}
-    let mut unsupported=mat.maps.clone();unsupported.map=None;unsupported.alpha_map=None;unsupported.roughness_map=None;unsupported.metalness_map=None;unsupported.normal_map=None;unsupported.ao_map=None;unsupported.emissive_map=None;unsupported.clearcoat_map=None;unsupported.clearcoat_roughness_map=None;unsupported.clearcoat_normal_map=None;unsupported.specular_intensity_map=None;unsupported.specular_color_map=None;unsupported.sheen_color_map=None;unsupported.sheen_roughness_map=None;unsupported.anisotropy_map=None;unsupported.iridescence_map=None;unsupported.iridescence_thickness_map=None;
+    let mut unsupported=mat.maps.clone();unsupported.map=None;unsupported.alpha_map=None;unsupported.roughness_map=None;unsupported.metalness_map=None;unsupported.normal_map=None;unsupported.ao_map=None;unsupported.emissive_map=None;unsupported.clearcoat_map=None;unsupported.clearcoat_roughness_map=None;unsupported.clearcoat_normal_map=None;unsupported.specular_intensity_map=None;unsupported.specular_color_map=None;unsupported.sheen_color_map=None;unsupported.sheen_roughness_map=None;unsupported.anisotropy_map=None;unsupported.iridescence_map=None;unsupported.iridescence_thickness_map=None;if matches!(&mat.model,crate::MaterialModel::Matcap){unsupported.matcap=None;}if matches!(&mat.model,crate::MaterialModel::Toon{..}){unsupported.gradient_map=None;}
     mat.physical.validate().map_err(|_|StudioError::InvalidScene)?;
     let def=crate::PhysicalParameters::default();let mut remaining=mat.physical;remaining.ior=def.ior;remaining.specular_intensity=def.specular_intensity;remaining.specular_color=def.specular_color;remaining.sheen=def.sheen;remaining.sheen_color=def.sheen_color;remaining.sheen_roughness=def.sheen_roughness;remaining.anisotropy=def.anisotropy;remaining.anisotropy_rotation=def.anisotropy_rotation;remaining.iridescence=def.iridescence;remaining.iridescence_ior=def.iridescence_ior;remaining.iridescence_thickness_range=def.iridescence_thickness_range;
     if unsupported.has_any()||remaining!=def||mat.options.wireframe||mat.options.alpha_hash||mat.options.stencil_write||!mat.options.clipping_planes.is_empty()||mat.options.blending!=crate::Blending::Normal||!mat.options.depth_test||!mat.options.depth_write||!mat.options.color_write||mat.options.depth_func!=crate::DepthFunction::LessEqual||mat.options.polygon_offset||mat.options.premultiplied_alpha{return Err(StudioError::UnsupportedMaterial);}
@@ -192,6 +193,7 @@ fn collect_mesh_channels(
         crate::MaterialModel::Lambert=>StudioModel::Lambert,
         crate::MaterialModel::Phong{specular,shininess} if specular.is_finite()&&shininess.is_finite()&&*shininess>=0.0=>StudioModel::Phong{specular:*specular,shininess:*shininess},
         crate::MaterialModel::Toon{steps} if *steps>0=>StudioModel::Toon{steps:*steps},
+        crate::MaterialModel::Matcap=>StudioModel::Matcap,
         crate::MaterialModel::Normal=>StudioModel::Normal,
         crate::MaterialModel::Depth{packing:crate::DepthPacking::Basic}=>StudioModel::Depth,
         crate::MaterialModel::Distance{reference,near,far} if reference.is_finite()&&near.is_finite()&&far.is_finite()&&*near>=0.0&&far>near=>StudioModel::Distance{reference:*reference,near:*near,far:*far},
@@ -317,7 +319,7 @@ fn collect_mesh_channels(
             model, map:mat.maps.map.clone(), alpha_map:mat.maps.alpha_map.clone(),
             roughness_map:mat.maps.roughness_map.clone(),metalness_map:mat.maps.metalness_map.clone(),normal_map:mat.maps.normal_map.clone(),ao_map:mat.maps.ao_map.clone(),emissive_map:mat.maps.emissive_map.clone(),tangent_basis,
             normal_scale:mat.normal_scale,clearcoat_normal_scale:mat.clearcoat_normal_scale,ao_map_intensity:mat.ao_map_intensity,physical:mat.physical,
-            clearcoat_map:mat.maps.clearcoat_map.clone(),clearcoat_roughness_map:mat.maps.clearcoat_roughness_map.clone(),clearcoat_normal_map:mat.maps.clearcoat_normal_map.clone(),specular_intensity_map:mat.maps.specular_intensity_map.clone(),specular_color_map:mat.maps.specular_color_map.clone(),sheen_color_map:mat.maps.sheen_color_map.clone(),sheen_roughness_map:mat.maps.sheen_roughness_map.clone(),anisotropy_map:mat.maps.anisotropy_map.clone(),iridescence_map:mat.maps.iridescence_map.clone(),iridescence_thickness_map:mat.maps.iridescence_thickness_map.clone(),
+            clearcoat_map:mat.maps.clearcoat_map.clone(),clearcoat_roughness_map:mat.maps.clearcoat_roughness_map.clone(),clearcoat_normal_map:mat.maps.clearcoat_normal_map.clone(),specular_intensity_map:mat.maps.specular_intensity_map.clone(),specular_color_map:mat.maps.specular_color_map.clone(),sheen_color_map:mat.maps.sheen_color_map.clone(),sheen_roughness_map:mat.maps.sheen_roughness_map.clone(),anisotropy_map:mat.maps.anisotropy_map.clone(),iridescence_map:mat.maps.iridescence_map.clone(),iridescence_thickness_map:mat.maps.iridescence_thickness_map.clone(),matcap_map:mat.maps.matcap.clone(),gradient_map:mat.maps.gradient_map.clone(),
             alpha_test:mat.options.alpha_test, tone_mapped:mat.options.tone_mapped, fog:mat.options.fog, cast_shadow, receive_shadow,
         });
     }
@@ -1013,7 +1015,7 @@ fn surface_lighting(
         let coat=environment_lobe(texture,rotation,coat_reflection,maps.clearcoat_roughness*maps.clearcoat_roughness*2.0)?;
         for (i,r) in coat.into_iter().enumerate(){out.coat_specular[i]+=(0.04+0.96*coat_grazing)*r*maps.clearcoat;}
     }}
-    let direct = |out: &mut SurfaceLighting, direction, intensity, color| {
+    let direct = |out: &mut SurfaceLighting, direction:Vector3, intensity:f32, color:Color| -> Result<(),StudioError> {
         let terms = if let Some(basis)=maps.anisotropy{anisotropic_terms(normal,view,direction,roughness,intensity,basis)}else{light_terms(normal, view, direction, roughness, intensity)};
         let coat = (maps.clearcoat > 0.0).then(|| {
             light_terms(coat_normal, view, direction, maps.clearcoat_roughness, intensity)
@@ -1026,12 +1028,16 @@ fn surface_lighting(
             for (i,c)in color.to_array().into_iter().enumerate(){out.sheen_direct[i]+=value*c*maps.sheen_color[i];}
         }
         let spec=if let StudioModel::Phong{shininess,..}=tri.model{normal.dot((direction+view).normalized()).max(0.0).powf(shininess)*diffuse}else{0.0};
-        let toon=if let StudioModel::Toon{steps}=tri.model{let q=f32::from(steps);(nl*q).floor()/q*intensity/std::f32::consts::PI}else{0.0};
-        for (i,c) in color.to_array().into_iter().enumerate(){out.lambert[i]+=diffuse*c;out.phong[i]+=spec*c;out.toon[i]+=toon*c;}
+        let toon=if let StudioModel::Toon{steps}=tri.model{
+            let factor=if let Some(map)=&tri.gradient_map{map.sample(crate::Vector2::new(normal.dot(direction).clamp(-1.0,1.0)*0.5+0.5,0.0),map.mag_filter).map_err(|_|StudioError::UnsupportedMaterial)?[0].clamp(0.0,1.0)}
+            else{let q=f32::from(steps);(nl*q).floor()/q};
+            factor*intensity/std::f32::consts::PI
+        }else{0.0};
+        for (i,c) in color.to_array().into_iter().enumerate(){out.lambert[i]+=diffuse*c;out.phong[i]+=spec*c;out.toon[i]+=toon*c;}Ok(())
     };
     if scene_lights.is_empty() {
-        direct(&mut out, key, 2.7, Color::WHITE);
-        direct(&mut out, fill, 0.85, Color::WHITE);
+        direct(&mut out, key, 2.7, Color::WHITE)?;
+        direct(&mut out, fill, 0.85, Color::WHITE)?;
         if maps.clearcoat > 0.0 && environment.is_none() {
             let coat = environment_terms(coat_normal, view, key, fill, maps.clearcoat_roughness);
             for (i, radiance) in coat.reflected.into_iter().enumerate() {
@@ -1086,12 +1092,12 @@ fn surface_lighting(
                     if r<=1e-6||!r.is_finite(){continue;}
                     let dir=d*(1.0/r);let emit=world.direction.dot(dir*(-1.0)).max(0.0);
                     let intensity=l.intensity*area*emit/(r*r);
-                    if intensity>0.0&&intensity.is_finite()&&(!l.cast_shadow||!tri.receive_shadow||!ray_occluded(bvh,point,maps.geometric_normal,dir,r)?){direct(&mut out,dir,intensity,l.color);}
+                    if intensity>0.0&&intensity.is_finite()&&(!l.cast_shadow||!tri.receive_shadow||!ray_occluded(bvh,point,maps.geometric_normal,dir,r)?){direct(&mut out,dir,intensity,l.color)?;}
                 }}
             }
             LightKind::Directional => {
                 if !l.cast_shadow||!tri.receive_shadow||!ray_occluded(bvh,point,maps.geometric_normal,world.direction,f32::INFINITY)?{
-                    direct(&mut out,world.direction,l.intensity,l.color);
+                    direct(&mut out,world.direction,l.intensity,l.color)?;
                 }
             }
             LightKind::Point | LightKind::Spot => {
@@ -1110,7 +1116,7 @@ fn surface_lighting(
                     );
                 }
                 if intensity.is_finite() && intensity > 0.0 && (!l.cast_shadow||!tri.receive_shadow||!ray_occluded(bvh,point,maps.geometric_normal,direction,length)?) {
-                    direct(&mut out, direction, intensity, l.color);
+                    direct(&mut out, direction, intensity, l.color)?;
                 }
             }
         }
@@ -1138,6 +1144,14 @@ fn thin_film(f0:f32,cos0:f32,film_ior:f32,thickness:f32,channel:usize)->f32{
     let r=|a:f64,b:f64|{let interference=2.0*a*b*phase;(a*a+b*b+interference)/(1.0+a*a*b*b+interference).max(1e-12)};
     let s=r(rs(n0,c0,n1,c1),rs(n1,c1,n2,c2));let p=r(rp(n0,c0,n1,c1),rp(n1,c1,n2,c2));
     ((s+p)*0.5).clamp(0.0,1.0)as f32
+}
+/// Material-capture projection from view-facing normal into the matcap disk.
+fn matcap_color(tri:&Triangle,normal:Vector3,view:Vector3,camera_up:Vector3,camera_right:Vector3)->Result<[f32;3],StudioError>{
+    let x=camera_up.cross(view).normalized();let x=if x==Vector3::ZERO{camera_right}else{x};
+    let y=view.cross(x).normalized();
+    let uv=crate::Vector2::new(normal.dot(x)*0.495+0.5,normal.dot(y)*0.495+0.5);
+    if let Some(map)=&tri.matcap_map{let v=map.sample(uv,map.mag_filter).map_err(|_|StudioError::UnsupportedMaterial)?;Ok([v[0],v[1],v[2]])}
+    else{Ok([0.2+0.6*uv.y.clamp(0.0,1.0);3])}
 }
 fn shade_channel(
     base: f32,
@@ -1529,6 +1543,7 @@ fn rasterize(
                     let tone=|v:f32|if tri.tone_mapped{1.0-0.8/(0.8+v.max(0.0))}else{v.clamp(0.0,1.0)};
                     let color=match tri.model{
                         StudioModel::Basic=>base.map(|v|v.clamp(0.0,1.0)),
+                        StudioModel::Matcap=>{let m=matcap_color(tri,normal,camera,up,right)?;std::array::from_fn(|i|tone(base[i]*m[i]))},
                         StudioModel::Normal=>[normal.dot(right)*0.5+0.5,normal.dot(up)*0.5+0.5,normal.dot(camera)*0.5+0.5],
                         StudioModel::Depth=>[(z-lo.z)/(hi.z-lo.z).max(1e-6);3],
                         StudioModel::Distance{reference,near,far}=>[((point.distance_to(reference)-near)/(far-near)).clamp(0.0,1.0);3],
@@ -1910,6 +1925,7 @@ pub fn render_camera(scene:&Scene,camera:&crate::CameraNode,width:u32,height:u32
                     let tone=|v:f32|if tri.tone_mapped{1.0-0.8/(0.8+v.max(0.0))}else{v.clamp(0.0,1.0)};
                     let mut color=match tri.model{
                         StudioModel::Basic=>base.map(|v|v.clamp(0.0,1.0)),
+                        StudioModel::Matcap=>{let m=matcap_color(tri,normal,viewer,up,right)?;std::array::from_fn(|i|tone(base[i]*m[i]))},
                         StudioModel::Normal=>[normal.dot(right)*0.5+0.5,normal.dot(up)*0.5+0.5,normal.dot(back)*0.5+0.5],
                         StudioModel::Depth=>[if reverse{z.clamp(0.0,1.0)}else if near_gl{(z*0.5+0.5).clamp(0.0,1.0)}else{(1.0+z).clamp(0.0,1.0)};3],
                         StudioModel::Distance{reference,near,far}=>[((point.distance_to(reference)-near)/(far-near)).clamp(0.0,1.0);3],
