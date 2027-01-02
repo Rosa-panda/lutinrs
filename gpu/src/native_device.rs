@@ -210,6 +210,9 @@ pub struct DrawRequest<'a> {
     pub scissor: Option<crate::api::Scissor>,
 }
 
+#[derive(Clone, Copy)]
+pub struct ImageUpload<'a> { pub region: crate::image::ImageRegion, pub bytes: &'a [u8] }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BufferCopyRegion { pub source_offset: u64, pub destination_offset: u64, pub size: u64 }
 
@@ -674,41 +677,50 @@ impl NativeDevice {
 
     /// Upload a tightly packed region of an owned image; partial writes preserve initialized surrounding texels.
     pub fn upload_image_region(&self, image: &NativeImage, region: crate::image::ImageRegion, bytes: &[u8]) -> Result<(), GpuError> {
-        self.require_backend(image.backend)?;
-        let index = image.descriptor.subresource_index(region.mip, region.base_layer)?;
-        if !image.descriptor.usage().contains(crate::image::ImageUsage::COPY_DESTINATION)
-            || bytes.len() != region.native_packed_bytes(image.descriptor)?
-            || !region.is_full_subresource(image.descriptor)? && !image.initialized[index].get() {
-            return Err(GpuError::InvalidDescriptor("image upload requires exact subresource size and destination usage"));
-        }
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
-        let result = self.metal.upload_shaped_image(&image.metal, image.descriptor, region, bytes);
-        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-        let result = self.vulkan.upload_shaped_image(&image.vulkan, region, bytes);
-        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
-        let result = Err(GpuError::NotImplemented(self.backend));
-        image.initialized[index].set(result.is_ok());
-        result
+        if region.layer_count != 1 { return Err(GpuError::InvalidDescriptor("single image region upload requires one layer")); }
+        self.upload_image_regions(image, &[ImageUpload { region, bytes }])
     }
 
     /// Upload consecutive full layers of one mip from a tightly packed byte stream.
-    /// Uses one native command submission; a 3D volume has one layer, not slices.
     pub fn upload_image_layers(&self, image: &NativeImage, mip: u32, base_layer: u32, layer_count: u32, bytes: &[u8]) -> Result<(), GpuError> {
+        let region = crate::image::ImageRegion::full(image.descriptor, mip, base_layer, layer_count)?;
+        self.upload_image_regions(image, &[ImageUpload { region, bytes }])
+    }
+
+    /// Upload 1..64 independent regions of the same image in a single native
+    /// staging allocation and command submission. Entries may span mips and
+    /// consecutive layers; each destination subresource appears once.
+    pub fn upload_image_regions(&self, image: &NativeImage, uploads: &[ImageUpload<'_>]) -> Result<(), GpuError> {
         self.require_backend(image.backend)?;
         let descriptor = image.descriptor;
-        let region = crate::image::ImageRegion::full(descriptor, mip, base_layer, layer_count)?;
-        let one = crate::image::ImageRegion { layer_count: 1, ..region }.native_packed_bytes(descriptor)?;
-        let size = one.checked_mul(layer_count as usize).ok_or(GpuError::SizeOverflow)?;
-        if size > isize::MAX as usize || bytes.len() != size || !descriptor.usage().contains(crate::image::ImageUsage::COPY_DESTINATION) {
-            return Err(GpuError::InvalidDescriptor("image layer batch requires exact tightly packed bytes and destination usage"));
+        if uploads.is_empty() || uploads.len() > 64 || !descriptor.usage().contains(crate::image::ImageUsage::COPY_DESTINATION) {
+            return Err(GpuError::InvalidDescriptor("image upload batch requires 1..64 regions and destination usage"));
+        }
+        let mut accepted = std::collections::BTreeSet::new();
+        for upload in uploads {
+            let region = upload.region;
+            region.validate(descriptor)?;
+            let single = crate::image::ImageRegion { layer_count: 1, ..region };
+            let one = single.native_packed_bytes(descriptor)?;
+            let full = single.is_full_subresource(descriptor)?;
+            let size = one.checked_mul(region.layer_count as usize).ok_or(GpuError::SizeOverflow)?;
+            if size > isize::MAX as usize || upload.bytes.len() != size {
+                return Err(GpuError::InvalidDescriptor("image region batch requires exact tightly packed bytes"));
+            }
+            for layer in region.base_layer..region.base_layer + region.layer_count {
+                let index = descriptor.subresource_index(region.mip, layer)?;
+                if !accepted.insert(index) || !full && !image.initialized[index].get() {
+                    return Err(GpuError::InvalidDescriptor("image region batch repeats subresource or partial destination is uninitialized"));
+                }
+            }
         }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
-        let result = self.metal.upload_shaped_image(&image.metal, descriptor, region, bytes);
+        let result = self.metal.upload_shaped_images(&image.metal, descriptor, uploads);
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-        let result = self.vulkan.upload_shaped_image(&image.vulkan, region, bytes);
+        let result = self.vulkan.upload_shaped_images(&image.vulkan, uploads);
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         let result = Err(GpuError::NotImplemented(self.backend));
-        for layer in base_layer..base_layer + layer_count { image.initialized[descriptor.subresource_index(mip, layer)?].set(result.is_ok()); }
+        for index in accepted { image.initialized[index].set(result.is_ok()); }
         result
     }
 

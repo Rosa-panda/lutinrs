@@ -227,32 +227,44 @@ impl ShapedImage {
 }
 
 impl PersistentDevice {
-    pub(crate) fn upload_shaped_image(&self, image: &Rc<ShapedImage>, region: crate::image::ImageRegion, bytes: &[u8]) -> Result<(), GpuError> {
+    pub(crate) fn upload_shaped_images(&self, image: &Rc<ShapedImage>, uploads: &[crate::native_device::ImageUpload<'_>]) -> Result<(), GpuError> {
         self.0.active()?;
         if !Rc::ptr_eq(&self.0, &image.context) { return Err(GpuError::InvalidDescriptor("foreign native image")); }
-        let first = image.transfer_state(region.mip, region.base_layer, TRANSFER_DST)?;
-        let (_, _, _, mut copy_region) = first;
-        let mut transitions = Vec::with_capacity(region.layer_count as usize);
-        transitions.push(first);
-        for layer in region.base_layer + 1..region.base_layer + region.layer_count {
-            transitions.push(image.transfer_state(region.mip, layer, TRANSFER_DST)?);
+        let mut regions = Vec::with_capacity(uploads.len());
+        let mut transitions = Vec::new();
+        let mut total = 0usize;
+        for upload in uploads {
+            let region = upload.region;
+            let first = image.transfer_state(region.mip, region.base_layer, TRANSFER_DST)?;
+            let (_, _, _, mut copy_region) = first;
+            transitions.push(first);
+            for layer in region.base_layer + 1..region.base_layer + region.layer_count {
+                transitions.push(image.transfer_state(region.mip, layer, TRANSFER_DST)?);
+            }
+            // All admitted image texels/blocks divide 16; keep each region
+            // buffer offset a multiple of that and the Vulkan four-byte rule.
+            total = total.checked_add(15).ok_or(GpuError::SizeOverflow)? & !15;
+            copy_region.buffer_offset = total as u64;
+            total = total.checked_add(upload.bytes.len()).ok_or(GpuError::SizeOverflow)?;
+            copy_region.layers[3] = region.layer_count;
+            copy_region.offset = [region.origin.x as i32, region.origin.y as i32, region.origin.z as i32];
+            copy_region.extent = [region.extent.width(), region.extent.height(), region.extent.depth()];
+            regions.push(copy_region);
         }
-        copy_region.layers[3] = region.layer_count;
-        copy_region.offset = [region.origin.x as i32, region.origin.y as i32, region.origin.z as i32];
-        copy_region.extent = [region.extent.width(), region.extent.height(), region.extent.depth()];
-        let staging = self.staging(bytes.len())?;
-        self.write_buffer(&staging, 0, bytes)?;
+        if total > isize::MAX as usize { return Err(GpuError::SizeOverflow); }
+        let staging = self.staging(total)?;
+        for (upload, region) in uploads.iter().zip(&regions) { self.write_buffer(&staging, region.buffer_offset, upload.bytes)?; }
         let buffer = staging.buffer.as_ref().ok_or(GpuError::InvalidNativeHandle("shaped upload staging"))?.handle;
         let library = &self.0.library;
         let copy = direct_command!(library, c"vkCmdCopyBufferToImage", "vkCmdCopyBufferToImage", CopyToImage);
         let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
         let session = CommandSession::begin(&self.0)?;
-        // SAFETY: checked complete subresource and owned initialized staging bytes.
+        // SAFETY: independent checked subresources and initialized staging ranges.
         unsafe {
             for (_, stage, transition, _) in &transitions {
                 barrier(session.command, *stage, TRANSFER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (transition as *const ImageBarrier).cast());
             }
-            copy(session.command, buffer, transitions[0].2.image, TRANSFER_DST, 1, &copy_region);
+            copy(session.command, buffer, transitions[0].2.image, TRANSFER_DST, regions.len() as u32, regions.as_ptr());
         }
         let completed = session.finish(&self.0, || {
             std::mem::forget(Rc::clone(image)); std::mem::forget(Rc::clone(&staging)); std::mem::forget(Rc::clone(&self.0));

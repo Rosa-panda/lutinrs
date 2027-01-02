@@ -1,5 +1,5 @@
 //! Ordinary owned native 3D, array and cube resources; no rendering claimed.
-use lutinrs_gpu::{Backend, native_device::NativeDevice, image::{Extent3d, ImageDescriptor, ImageShape, ImageFormat, ImageUsage, ImageViewDescriptor, ImageAspect, ViewDimension, ImageRegion, Origin3d}};
+use lutinrs_gpu::{Backend, native_device::{NativeDevice, ImageUpload}, image::{Extent3d, ImageDescriptor, ImageShape, ImageFormat, ImageUsage, ImageViewDescriptor, ImageAspect, ViewDimension, ImageRegion, Origin3d}};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let backend = if cfg!(any(target_os="macos", target_os="ios")) { Backend::Metal } else { Backend::Vulkan };
     let device = NativeDevice::open(backend)?;
@@ -74,7 +74,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(block_bytes, 32);
         // All-zero BC1 encodes valid black blocks, not external texture data.
         let compressed_bytes = vec![0; block_bytes * 2];
-        device.upload_image_layers(&compressed, 0, 0, 2, &compressed_bytes)?;
+        let small_payload = [0u8; 16];
+        let regions = [
+            ImageUpload { region: ImageRegion::full(compressed.descriptor(), 0, 0, 2)?, bytes: &compressed_bytes },
+            ImageUpload { region: ImageRegion::full(compressed.descriptor(), 1, 0, 2)?, bytes: &small_payload },
+            ImageUpload { region: ImageRegion::full(compressed.descriptor(), 2, 0, 2)?, bytes: &small_payload },
+        ];
+        device.upload_image_regions(&compressed, &regions)?;
         let mut compressed_read = vec![0; compressed_bytes.len()];
         device.read_image_layers(&compressed, 0, 0, 2, &mut compressed_read)?;
         assert_eq!(compressed_read, compressed_bytes);
@@ -83,7 +89,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let bytes = compressed.descriptor().subresource_bytes(mip, 0)?;
             assert_eq!(bytes, 8);
             let payload = vec![0; bytes * 2];
-            device.upload_image_layers(&compressed, mip, 0, 2, &payload)?;
             let region = ImageRegion::full(compressed.descriptor(), mip, 0, 2)?;
             device.copy_image_region(&compressed, region, &compressed_copy, region)?;
             let mut output = vec![0; payload.len()];

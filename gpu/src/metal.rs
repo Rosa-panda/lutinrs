@@ -567,35 +567,43 @@ mod native {
             Ok(ShapedTransfer { size, rows, row, padded, slice, total })
         }
 
-        pub(crate) fn upload_shaped_image(&self, image: &Rc<PersistentResource>, descriptor: crate::image::ImageDescriptor,
-            region: crate::image::ImageRegion, bytes: &[u8]) -> Result<(), GpuError> {
+        pub(crate) fn upload_shaped_images(&self, image: &Rc<PersistentResource>, descriptor: crate::image::ImageDescriptor,
+            uploads: &[crate::native_device::ImageUpload<'_>]) -> Result<(), GpuError> {
             self.same(image)?;
-            let layout = Self::shaped_transfer(descriptor, region)?;
-            let layers = region.layer_count as usize;
-            let total = layout.total.checked_mul(layers).ok_or(GpuError::SizeOverflow)?;
+            let mut regions = Vec::with_capacity(uploads.len());
+            let mut total = 0usize;
+            for upload in uploads {
+                let layout = Self::shaped_transfer(descriptor, upload.region)?;
+                let start = total;
+                total = total.checked_add(layout.total.checked_mul(upload.region.layer_count as usize).ok_or(GpuError::SizeOverflow)?).ok_or(GpuError::SizeOverflow)?;
+                let tight = layout.row.checked_mul(layout.rows).and_then(|n| n.checked_mul(layout.size.depth)).ok_or(GpuError::SizeOverflow)?;
+                regions.push((start, tight, layout));
+            }
             if total > isize::MAX as usize { return Err(GpuError::SizeOverflow); }
-            let tight = layout.row.checked_mul(layout.rows).and_then(|n| n.checked_mul(layout.size.depth)).ok_or(GpuError::SizeOverflow)?;
             let _pool = Pool::new()?;
             let staging = self.staging(total)?;
             let contents = object(send!(staging.ptr(), c"contents", Object), "MTLBuffer contents")?.cast::<u8>();
-            for layer in 0..layers {
-                for z in 0..layout.size.depth {
-                    for y in 0..layout.rows {
-                        // SAFETY: exact tight caller size and checked padded staging layers/rows.
-                        unsafe { ptr::copy_nonoverlapping(bytes.as_ptr().add(layer * tight + (z * layout.rows + y) * layout.row),
-                            contents.as_ptr().add(layer * layout.total + z * layout.slice + y * layout.padded), layout.row) };
+            for (upload, (start, tight, layout)) in uploads.iter().zip(&regions) {
+                for layer in 0..upload.region.layer_count as usize {
+                    for z in 0..layout.size.depth {
+                        for y in 0..layout.rows {
+                            // SAFETY: exact tight caller sizes and checked private staging ranges.
+                            unsafe { ptr::copy_nonoverlapping(upload.bytes.as_ptr().add(layer * tight + (z * layout.rows + y) * layout.row),
+                                contents.as_ptr().add(start + layer * layout.total + z * layout.slice + y * layout.padded), layout.row) };
+                        }
                     }
                 }
             }
             let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
             let blit = object(send!(command.as_ptr(), c"blitCommandEncoder", Object), "blitCommandEncoder")?;
-            let origin = Origin { x: region.origin.x as usize, y: region.origin.y as usize, z: region.origin.z as usize };
-            // Metal array/cube layers use slice index; a 3D volume is slice zero
-            // and has its depth in sourceSize / bytesPerImage.
-            for layer in 0..layers {
-                send!(blit.as_ptr(), c"copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:", (),
-                    Object => staging.ptr(), usize => layer * layout.total, usize => layout.padded, usize => if matches!(descriptor.shape(), crate::image::ImageShape::D3(_)) { layout.slice } else { 0 }, Size => layout.size,
-                    Object => image.ptr(), usize => region.base_layer as usize + layer, usize => region.mip as usize, Origin => origin);
+            for (upload, (start, _, layout)) in uploads.iter().zip(&regions) {
+                let region = upload.region;
+                let origin = Origin { x: region.origin.x as usize, y: region.origin.y as usize, z: region.origin.z as usize };
+                for layer in 0..region.layer_count as usize {
+                    send!(blit.as_ptr(), c"copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:", (),
+                        Object => staging.ptr(), usize => start + layer * layout.total, usize => layout.padded, usize => if matches!(descriptor.shape(), crate::image::ImageShape::D3(_)) { layout.slice } else { 0 }, Size => layout.size,
+                        Object => image.ptr(), usize => region.base_layer as usize + layer, usize => region.mip as usize, Origin => origin);
+                }
             }
             send!(blit.as_ptr(), c"endEncoding", ());
             self.complete(command, &[image, &staging])
