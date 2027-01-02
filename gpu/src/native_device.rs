@@ -895,8 +895,8 @@ impl NativeDevice {
                         return Err(GpuError::InvalidDescriptor("graph sampled texture aspect/usage mismatch"));
                     }
                     #[cfg(any(target_os = "macos", target_os = "ios"))]
-                    if matches!(descriptor.format(), TextureFormat::R32Float | TextureFormat::Rg32Float | TextureFormat::Rgba32Float)
-                        && entries.iter().any(|entry| matches!(entry.resource, GraphBindingResource::Sampler(s) if s.descriptor.min_filter == crate::api::FilterMode::Linear || s.descriptor.mag_filter == crate::api::FilterMode::Linear || s.descriptor.mip_filter == crate::api::FilterMode::Linear)) {
+                    if matches!(descriptor.format(), crate::TextureFormat::R32Float | crate::TextureFormat::Rg32Float | crate::TextureFormat::Rgba32Float)
+                        && !self.metal.supports_float32_filtering() && entries.iter().any(|entry| matches!(entry.resource, GraphBindingResource::Sampler(s) if s.descriptor.min_filter == crate::api::FilterMode::Linear || s.descriptor.mag_filter == crate::api::FilterMode::Linear || s.descriptor.mip_filter == crate::api::FilterMode::Linear)) {
                         return Err(GpuError::NotImplemented(Backend::Metal));
                     }
                     let same = attachments.iter().any(|texture| same_native_texture(&view.texture, texture));
@@ -927,7 +927,7 @@ impl NativeDevice {
                     }
                     #[cfg(any(target_os = "macos", target_os = "ios"))]
                     if matches!(view.image.descriptor.format(), crate::image::ImageFormat::R32Float | crate::image::ImageFormat::Rg32Float | crate::image::ImageFormat::Rgba32Float)
-                        && entries.iter().any(|entry| matches!(entry.resource, GraphBindingResource::Sampler(s) if
+                        && !self.metal.supports_float32_filtering() && entries.iter().any(|entry| matches!(entry.resource, GraphBindingResource::Sampler(s) if
                             s.descriptor.min_filter == crate::api::FilterMode::Linear || s.descriptor.mag_filter == crate::api::FilterMode::Linear
                             || s.descriptor.mip_filter == crate::api::FilterMode::Linear)) {
                         return Err(GpuError::NotImplemented(Backend::Metal));

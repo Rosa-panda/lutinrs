@@ -611,7 +611,7 @@ mod native {
             self.same(image)?;
             // Keep the portable Metal filterable subset explicit; high-precision
             // 32-bit float filter support varies by GPU family.
-            if matches!(descriptor.format(), R32Float | Rg32Float | Rgba32Float) {
+            if matches!(descriptor.format(), R32Float | Rg32Float | Rgba32Float) && !self.supports_float32_filtering() {
                 return Err(GpuError::NotImplemented(Backend::Metal));
             }
             let _pool = Pool::new()?;
@@ -904,9 +904,19 @@ mod native {
             completed
         }
 
+        pub(crate) fn supports_float32_filtering(&self) -> bool {
+            // Fixed documented hardware capability; guard older runtimes.
+            // https://developer.apple.com/documentation/metal/mtldevice/supports32bitfloatfiltering
+            // SAFETY: fixed static NUL-terminated Objective-C selector.
+            let selector = unsafe { sel_registerName(c"supports32BitFloatFiltering".as_ptr()) };
+            let device = self.0.device.ptr();
+            send!(device, c"respondsToSelector:", i8, Sel => selector) != 0
+                && send!(device, c"supports32BitFloatFiltering", i8) != 0
+        }
+
         pub(crate) fn generate_mips(&self, texture: &Rc<PersistentResource>, descriptor: TextureDescriptor) -> Result<(), GpuError> {
             self.same(texture)?;
-            if matches!(descriptor.format(), TextureFormat::R32Float | TextureFormat::Rg32Float | TextureFormat::Rgba32Float) { return Err(GpuError::NotImplemented(Backend::Metal)); }
+            if matches!(descriptor.format(), TextureFormat::R32Float | TextureFormat::Rg32Float | TextureFormat::Rgba32Float) && !self.supports_float32_filtering() { return Err(GpuError::NotImplemented(Backend::Metal)); }
             if texture.initialized_mips.get() & 1 == 0 {
                 return Err(GpuError::InvalidDescriptor("mip generation requires initialized base level"));
             }
