@@ -179,3 +179,11 @@ rather than the temporary fixed probes. Run it locally on an available native
 backend; it creates a buffer, checks a small CPU write/read, and creates a
 texture view, sampler and shader owner. It does not submit GPU work or imply
 full native rendering support.
+
+The concrete persistent device also supports a synchronous native buffer
+copy, with checked non-overlapping ranges and 4-byte alignment. Vulkan records
+copy/barriers and waits before releasing its command pool; Metal records and
+waits for an actual blit command. Host-visible readback only occurs after the
+normal completion path; ambiguous native wait results quarantine the involved
+owners and reject further work on that context. Asynchronous/general encoders
+remain outside this stage.

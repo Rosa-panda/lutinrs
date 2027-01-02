@@ -4,6 +4,7 @@ use buffer::{DestroyResource, OwnedResource, RawResource, Resource, UnmapMemory,
 use crate::{BufferDescriptor, BufferUsage, GpuError, TextureDescriptor};
 use crate::api::{AddressMode, CompareFunction, FilterMode, SamplerDescriptor, TextureAspect, TextureViewDescriptor};
 use std::ffi::c_void;
+use std::cell::Cell;
 use std::ptr::{self, NonNull};
 use std::rc::Rc;
 
@@ -13,11 +14,22 @@ struct Context {
     _instance: RawHandle,
     library: Library,
     physical: Handle,
-    _queue: Handle,
-    _family: u32,
+    queue: Handle,
+    family: u32,
+    state: Cell<DeviceState>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DeviceState { Active, Lost, Quarantined }
+
 impl Context {
+    fn active(&self) -> Result<(), GpuError> {
+        match self.state.get() {
+            DeviceState::Active => Ok(()),
+            DeviceState::Lost => Err(GpuError::NativeError(-4)),
+            DeviceState::Quarantined => Err(GpuError::DeviceQuarantined),
+        }
+    }
     fn reference(&self) -> DeviceRef<'_> {
         DeviceRef { pointer: self.device.pointer, _library: &self.library }
     }
@@ -28,7 +40,7 @@ pub(crate) struct PersistentDevice(Rc<Context>);
 
 pub(crate) struct PersistentBuffer {
     // Active coherent map survives the creation call and is unmapped before
-    // its resource and memory are destroyed. No native commands may use it yet.
+    // its resource and memory are destroyed. Synchronous operations wait before host access; uncertain work quarantines the owner.
     mapped: NonNull<u8>,
     unmap: UnmapMemory,
     buffer: Option<RawResource>,
@@ -41,8 +53,7 @@ impl Drop for PersistentBuffer {
     fn drop(&mut self) {
         let device = self.context.device.as_ptr();
         if let Some(memory) = self.memory.as_ref() {
-            // SAFETY: this owner holds the sole active mapping, and no general
-            // native GPU submission can access the buffer yet.
+            // SAFETY: this owner holds the sole active mapping, and no pending normal operation can access it; quarantined owners are retained.
             unsafe { (self.unmap)(device, memory.handle) };
         }
         if let Some(buffer) = self.buffer.take() {
@@ -70,7 +81,7 @@ fn buffer_usage(usage: BufferUsage) -> u32 {
 
 impl PersistentDevice {
     pub(super) fn from_parts(library: Library, instance: RawHandle, device: RawHandle, physical: Handle, queue: Handle, family: u32) -> Self {
-        Self(Rc::new(Context { device, _instance: instance, library, physical, _queue: queue, _family: family }))
+        Self(Rc::new(Context { device, _instance: instance, library, physical, queue, family, state: Cell::new(DeviceState::Active) }))
     }
 
     pub(crate) fn open() -> Result<Self, GpuError> {
@@ -80,6 +91,7 @@ impl PersistentDevice {
     }
 
     pub(crate) fn create_buffer(&self, descriptor: BufferDescriptor) -> Result<Rc<PersistentBuffer>, GpuError> {
+        self.0.active()?;
         let size = usize::try_from(descriptor.size()).map_err(|_| GpuError::SizeOverflow)?;
         if size > isize::MAX as usize { return Err(GpuError::SizeOverflow); }
         let library = &self.0.library;
@@ -96,6 +108,7 @@ impl PersistentDevice {
     }
 
     fn check(&self, buffer: &PersistentBuffer, offset: u64, length: usize) -> Result<usize, GpuError> {
+        self.0.active()?;
         if !Rc::ptr_eq(&self.0, &buffer.context) {
             return Err(GpuError::InvalidDescriptor("resource belongs to another Vulkan device owner"));
         }
@@ -108,14 +121,14 @@ impl PersistentDevice {
 
     pub(crate) fn write_buffer(&self, buffer: &PersistentBuffer, offset: u64, bytes: &[u8]) -> Result<(), GpuError> {
         let offset = self.check(buffer, offset, bytes.len())?;
-        // SAFETY: checked disjoint caller/internal range, no persistent GPU use.
+        // SAFETY: checked disjoint caller/internal range, no pending normal GPU operation.
         unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), buffer.mapped.as_ptr().add(offset), bytes.len()) };
         Ok(())
     }
 
     pub(crate) fn read_buffer(&self, buffer: &PersistentBuffer, offset: u64, bytes: &mut [u8]) -> Result<(), GpuError> {
         let offset = self.check(buffer, offset, bytes.len())?;
-        // SAFETY: checked and initialized range, no pending native commands.
+        // SAFETY: checked and initialized range, no pending normal native commands.
         unsafe { ptr::copy_nonoverlapping(buffer.mapped.as_ptr().add(offset), bytes.as_mut_ptr(), bytes.len()) };
         Ok(())
     }
@@ -151,7 +164,7 @@ pub(crate) struct PersistentResource {
 impl Drop for PersistentResource {
     fn drop(&mut self) {
         if let Some(resource) = self.resource.take() {
-            // SAFETY: uniquely owned and unused by any persistent native command.
+            // SAFETY: uniquely owned and no pending normal native command references it.
             unsafe { resource.release(self.context.device.as_ptr()) };
         }
     }
@@ -209,6 +222,7 @@ fn compare(mode: CompareFunction) -> i32 {
 
 impl PersistentDevice {
     pub(crate) fn create_texture(&self, descriptor: TextureDescriptor) -> Result<Rc<PersistentTexture>, GpuError> {
+        self.0.active()?;
         let allocation = offscreen::allocate_texture(&self.0.library, self.0.physical, self.0.reference(), descriptor)?;
         let image = allocation.image.into_raw();
         let memory = allocation.memory.into_raw();
@@ -216,6 +230,7 @@ impl PersistentDevice {
     }
 
     pub(crate) fn create_view(&self, texture: &Rc<PersistentTexture>, source: TextureDescriptor, view: TextureViewDescriptor) -> Result<Rc<PersistentResource>, GpuError> {
+        self.0.active()?;
         if !Rc::ptr_eq(&self.0, &texture.context) {
             return Err(GpuError::InvalidDescriptor("resource belongs to another Vulkan device owner"));
         }
@@ -235,6 +250,7 @@ impl PersistentDevice {
     }
 
     pub(crate) fn create_sampler(&self, descriptor: SamplerDescriptor) -> Result<Rc<PersistentResource>, GpuError> {
+        self.0.active()?;
         descriptor.validate()?;
         // Persistent core device currently enables no optional Vulkan features.
         // Do not silently degrade an explicitly requested anisotropic sampler.
@@ -257,6 +273,7 @@ impl PersistentDevice {
     }
 
     pub(crate) fn create_shader(&self, words: &[u32]) -> Result<Rc<PersistentResource>, GpuError> {
+        self.0.active()?;
         if words.get(1) != Some(&0x0001_0000) {
             return Err(GpuError::InvalidDescriptor("persistent Vulkan core device requires SPIR-V 1.0"));
         }
@@ -267,5 +284,149 @@ impl PersistentDevice {
         let resource = create!(&self.0.library, self.0.reference(), info, ShaderInfo,
             c"vkCreateShaderModule", "vkCreateShaderModule", c"vkDestroyShaderModule", "vkDestroyShaderModule");
         Ok(Rc::new(PersistentResource { resource: Some(resource), _parent: None, context: Rc::clone(&self.0) }))
+    }
+}
+
+#[repr(C)]
+struct CommandPoolInfo {
+    s_type: i32, next: *const c_void, flags: u32, queue_family_index: u32,
+}
+#[repr(C)]
+struct CommandAllocateInfo {
+    s_type: i32, next: *const c_void, pool: Resource, level: i32, count: u32,
+}
+#[repr(C)]
+struct CommandBeginInfo {
+    s_type: i32, next: *const c_void, flags: u32, inheritance: *const c_void,
+}
+#[repr(C)]
+struct SubmitInfo {
+    s_type: i32, next: *const c_void, wait_count: u32, waits: *const Resource,
+    stage_masks: *const u32, command_count: u32, commands: *const Handle,
+    signal_count: u32, signals: *const Resource,
+}
+#[repr(C)]
+struct BufferCopy { source: u64, destination: u64, size: u64 }
+#[repr(C)]
+struct BufferBarrier {
+    s_type: i32, next: *const c_void, src_access: u32, dst_access: u32,
+    src_family: u32, dst_family: u32, buffer: Resource, offset: u64, size: u64,
+}
+
+type CreatePool = unsafe extern "system" fn(Handle, *const CommandPoolInfo, Allocator, *mut Resource) -> i32;
+type AllocateCommand = unsafe extern "system" fn(Handle, *const CommandAllocateInfo, *mut Handle) -> i32;
+type BeginCommand = unsafe extern "system" fn(Handle, *const CommandBeginInfo) -> i32;
+type EndCommand = unsafe extern "system" fn(Handle) -> i32;
+type QueueSubmit = unsafe extern "system" fn(Handle, u32, *const SubmitInfo, Resource) -> i32;
+type WaitIdle = unsafe extern "system" fn(Handle) -> i32;
+type CopyBuffer = unsafe extern "system" fn(Handle, Resource, Resource, u32, *const BufferCopy);
+type PipelineBarrier = unsafe extern "system" fn(Handle, u32, u32, u32, u32, *const c_void, u32, *const BufferBarrier, u32, *const c_void);
+
+/// One synchronous command batch. Its pool must not be destroyed until the
+/// native queue reports completion or device loss.
+struct CommandSession<'a> {
+    pool: OwnedResource<'a>,
+    command: Handle,
+    end: EndCommand,
+    submit: QueueSubmit,
+    queue_idle: WaitIdle,
+    device_idle: WaitIdle,
+}
+
+impl<'a> CommandSession<'a> {
+    fn begin(context: &'a Context) -> Result<Self, GpuError> {
+        context.active()?;
+        let library = &context.library;
+        let device = context.reference();
+        let create = direct_command!(library, c"vkCreateCommandPool", "vkCreateCommandPool", CreatePool);
+        let destroy = direct_command!(library, c"vkDestroyCommandPool", "vkDestroyCommandPool", DestroyResource);
+        let allocate = direct_command!(library, c"vkAllocateCommandBuffers", "vkAllocateCommandBuffers", AllocateCommand);
+        let begin = direct_command!(library, c"vkBeginCommandBuffer", "vkBeginCommandBuffer", BeginCommand);
+        let end = direct_command!(library, c"vkEndCommandBuffer", "vkEndCommandBuffer", EndCommand);
+        let submit = direct_command!(library, c"vkQueueSubmit", "vkQueueSubmit", QueueSubmit);
+        let queue_idle = direct_command!(library, c"vkQueueWaitIdle", "vkQueueWaitIdle", WaitIdle);
+        let device_idle = direct_command!(library, c"vkDeviceWaitIdle", "vkDeviceWaitIdle", WaitIdle);
+        let info = CommandPoolInfo { s_type: 39, next: ptr::null(), flags: 1, queue_family_index: context.family };
+        let mut pool = NULL_RESOURCE;
+        // SAFETY: live persistent device and selected graphics queue family.
+        result(unsafe { create(device.as_ptr(), &info, ptr::null(), &mut pool) })?;
+        let pool = OwnedResource::new(pool, destroy, device, "vkCreateCommandPool")?;
+        let alloc = CommandAllocateInfo { s_type: 40, next: ptr::null(), pool: pool.handle, level: 0, count: 1 };
+        let mut command = ptr::null_mut();
+        // SAFETY: allocate one primary buffer from the live command pool.
+        result(unsafe { allocate(device.as_ptr(), &alloc, &mut command) })?;
+        if command.is_null() { return Err(GpuError::InvalidNativeHandle("vkAllocateCommandBuffers")); }
+        let info = CommandBeginInfo { s_type: 42, next: ptr::null(), flags: 1, inheritance: ptr::null() };
+        // SAFETY: newly allocated primary buffer, one-time usage.
+        result(unsafe { begin(command, &info) })?;
+        Ok(Self { pool, command, end, submit, queue_idle, device_idle })
+    }
+
+    /// If neither native wait establishes completion, the provided closure must
+    /// quarantine every referenced resource owner and the parent context.
+    fn finish(self, context: &Context, quarantine: impl FnOnce()) -> Result<(), GpuError> {
+        // SAFETY: all recording completed; no work submitted yet.
+        let ended = unsafe { (self.end)(self.command) };
+        if ended == -4 { context.state.set(DeviceState::Lost); }
+        result(ended)?;
+        let info = SubmitInfo {
+            s_type: 4, next: ptr::null(), wait_count: 0, waits: ptr::null(), stage_masks: ptr::null(),
+            command_count: 1, commands: &self.command, signal_count: 0, signals: ptr::null(),
+        };
+        // SAFETY: context is thread-local, queue access exclusive; command and
+        // referenced resources are live until native completion is established.
+        let submitted = unsafe { (self.submit)(context.queue, 1, &info, NULL_RESOURCE) };
+        let waited = unsafe { (self.queue_idle)(context.queue) };
+        if waited != 0 && waited != -4 {
+            // SAFETY: same exclusive device, no other pending submit.
+            let fallback = unsafe { (self.device_idle)(context.device.as_ptr()) };
+            if fallback != 0 && fallback != -4 {
+                context.state.set(DeviceState::Quarantined);
+                std::mem::forget(self.pool);
+                quarantine();
+                return Err(GpuError::SubmissionCompletionUnknown(fallback));
+            }
+            if fallback == -4 || submitted == -4 { context.state.set(DeviceState::Lost); }
+            return Err(GpuError::NativeError(if fallback == -4 { fallback } else { waited }));
+        }
+        if waited == -4 || submitted == -4 { context.state.set(DeviceState::Lost); }
+        result(submitted)?;
+        result(waited)
+    }
+}
+
+impl PersistentDevice {
+    pub(crate) fn copy_buffer(&self, source: &Rc<PersistentBuffer>, source_offset: u64,
+        destination: &Rc<PersistentBuffer>, destination_offset: u64, size: u64) -> Result<(), GpuError> {
+        let length = usize::try_from(size).map_err(|_| GpuError::SizeOverflow)?;
+        self.check(source, source_offset, length)?;
+        self.check(destination, destination_offset, length)?;
+        let source_resource = source.buffer.as_ref().ok_or(GpuError::InvalidNativeHandle("persistent source buffer"))?;
+        let destination_resource = destination.buffer.as_ref().ok_or(GpuError::InvalidNativeHandle("persistent destination buffer"))?;
+        let library = &self.0.library;
+        let copy = direct_command!(library, c"vkCmdCopyBuffer", "vkCmdCopyBuffer", CopyBuffer);
+        let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
+        let session = CommandSession::begin(&self.0)?;
+        let region = BufferCopy { source: source_offset, destination: destination_offset, size };
+        let to_host = BufferBarrier {
+            s_type: 44, next: ptr::null(), src_access: 0x1000, // TRANSFER_WRITE
+            dst_access: 0x2000 | 0x800 | 0x1000, // HOST_READ and following transfer
+            src_family: u32::MAX, dst_family: u32::MAX,
+            buffer: destination_resource.handle, offset: destination_offset, size,
+        };
+        // SAFETY: public portable copy validation checked direction, ranges,
+        // disjoint same-buffer copies and alignment. Coherent host writes
+        // precede queue submission; the barrier publishes destination writes.
+        unsafe {
+            copy(session.command, source_resource.handle, destination_resource.handle, 1, &region);
+            barrier(session.command, 0x1000, 0x1000 | 0x4000, 0, 0, ptr::null(), 1, &to_host, 0, ptr::null());
+        }
+        session.finish(&self.0, || {
+            // Keep pending resources and loader/device alive if driver waits
+            // cannot establish retirement. Further operations are rejected.
+            std::mem::forget(Rc::clone(source));
+            std::mem::forget(Rc::clone(destination));
+            std::mem::forget(Rc::clone(&self.0));
+        })
     }
 }

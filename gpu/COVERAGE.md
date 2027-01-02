@@ -16,7 +16,7 @@ A written operation is not a platform-runtime validation result.
 | Texture views, sampling, mip and resolve | Persistent native Vulkan/Metal 2D texture/view/sampler creation; descriptor/metadata for 1D/2D/3D/array/cube shapes, uncompressed + BC/ETC/EAC/ASTC formats, block-bound copies/views; native multidimensional textures and resolve pending |
 | Uniform/storage binding & pipeline layouts | Persistent native Metal MSL library and Vulkan SPIR-V module owners; contract and metadata validation; typed shader scalar/vector/mat4 uniforms actual source lowering; native dynamic descriptor updates pending |
 | Depth, blend, raster, viewport, scissor | Contract and validation; generic native depth/blend/raster configuration pending |
-| Command/compute | Record-state and draw/dispatch/copy validation, opaque command traits; generic native encoders and compute pipelines pending |
+| Command/compute | Persistent synchronous native buffer copy on Vulkan and Metal; record-state and draw/dispatch/copy validation, opaque command traits; generic retained native encoders and compute pipelines pending |
 | Resource lifetime | Native fixed probe owner order and queue completion; typed generation-scoped resource tables and retirement helper; persistent Metal/Vulkan resource owners; generic submission adapter pending |
 | Offscreen targets | Actual fixed 8x8 probes; arbitrary target sizes/pipelines and render pass commands pending |
 | Window presentation | Surface configuration/lease/provider/frame contract; Win32, Android, CAMetalLayer native swapchain/presentation pending; Linux offscreen-first |

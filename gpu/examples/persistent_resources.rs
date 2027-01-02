@@ -1,4 +1,4 @@
-//! Independent public API usage; no pipeline or GPU submission yet.
+//! Independent public API usage; synchronous native buffer copy, no draw pipeline.
 use lutinrs_gpu::api::{SamplerDescriptor, ShaderSource, TextureAspect, TextureViewDescriptor};
 use lutinrs_gpu::native_device::NativeDevice;
 use lutinrs_gpu::{Backend, BufferDescriptor, BufferUsage, Extent2d, TextureDescriptor, TextureFormat, TextureUsage};
@@ -11,6 +11,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     device.write_buffer(&buffer, 16, &bytes)?;
     let mut read = [0u8; 4];
     device.read_buffer(&buffer, 16, &mut read)?;
+    assert_eq!(read, bytes);
+    let destination = device.create_buffer(BufferDescriptor::new(256, BufferUsage::COPY_SOURCE | BufferUsage::COPY_DESTINATION)?)?;
+    device.copy_buffer(&buffer, 16, &destination, 0, 4)?;
+    read.fill(0);
+    device.read_buffer(&destination, 0, &mut read)?;
     assert_eq!(read, bytes);
 
     let texture = device.create_texture(TextureDescriptor::new(
@@ -25,6 +30,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let shader = if backend == Backend::Vulkan { ShaderSource::SpirV(&vertex) }
         else { ShaderSource::Metal(lutinrs_gpu::TRIANGLE_METAL_SOURCE) };
     let _shader = device.create_shader(shader)?;
-    println!("Persistent {:?} buffer, view, sampler and shader owners created; no native command submission", device.backend());
+    println!("Persistent {:?} buffer, view, sampler and shader owners created, native buffer copy matched", device.backend());
     Ok(())
 }

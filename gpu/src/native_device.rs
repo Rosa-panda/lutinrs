@@ -2,7 +2,7 @@
 //! Currently Metal owns device/queue, shared buffers, private 2D textures,
 //! views, samplers and MSL libraries; Vulkan owns a persistent device/queue,
 //! coherent mapped buffers, textures/views, samplers and SPIR-V modules.
-//! General command submission remains pending.
+//! A synchronous copy path submits real native commands; general retained encoder/pipeline submission remains pending.
 use crate::{Backend, BufferDescriptor, BufferUsage, GpuError, TextureDescriptor};
 use crate::api::{SamplerDescriptor, ShaderSource, TextureViewDescriptor};
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows"))]
@@ -118,7 +118,7 @@ impl NativeDevice {
     }
 
     /// Allocate CPU-visible storage, initialized to zero before returning a safe
-    /// owner. Native GPU-only storage/persistent command submission remains pending.
+    /// owner. Native GPU-only storage and general asynchronous submission remain pending.
     pub fn create_buffer(&self, descriptor: BufferDescriptor) -> Result<NativeBuffer, GpuError> {
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
@@ -156,6 +156,31 @@ impl NativeDevice {
         { self.metal.read_buffer(&buffer.metal, offset, bytes) }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
         { self.vulkan.read_buffer(&buffer.vulkan, offset, bytes) }
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
+        { Err(GpuError::NotImplemented(self.backend)) }
+    }
+
+    /// Submit one real native buffer copy and wait for completion before
+    /// returning. The portable initial path requires 4-byte-aligned regions.
+    pub fn copy_buffer(&self, source: &NativeBuffer, source_offset: u64,
+        destination: &NativeBuffer, destination_offset: u64, size: u64) -> Result<(), GpuError> {
+        self.require_backend(source.backend)?;
+        self.require_backend(destination.backend)?;
+        if !source_offset.is_multiple_of(4) || !destination_offset.is_multiple_of(4) || !size.is_multiple_of(4) {
+            return Err(GpuError::InvalidDescriptor("native buffer copy must be 4-byte aligned"));
+        }
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        {
+            crate::command_state::validate_buffer_copy(source.descriptor, source_offset, destination.descriptor,
+                destination_offset, size, Rc::ptr_eq(&source.metal, &destination.metal))?;
+            self.metal.copy_buffer(&source.metal, source_offset, &destination.metal, destination_offset, size)
+        }
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        {
+            crate::command_state::validate_buffer_copy(source.descriptor, source_offset, destination.descriptor,
+                destination_offset, size, Rc::ptr_eq(&source.vulkan, &destination.vulkan))?;
+            self.vulkan.copy_buffer(&source.vulkan, source_offset, &destination.vulkan, destination_offset, size)
+        }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { Err(GpuError::NotImplemented(self.backend)) }
     }

@@ -247,12 +247,14 @@ mod native {
     // Objective-C pointer. Rc intentionally keeps initial adapters thread-local;
     // future command owners will retain these same resources until completion.
     use std::rc::Rc;
+    use std::cell::Cell;
     use crate::{BufferDescriptor, TextureDescriptor, TextureFormat, TextureUsage};
     use crate::api::{AddressMode, FilterMode, SamplerDescriptor, CompareFunction, TextureViewDescriptor};
 
     struct Context {
-        _queue: Owned,
+        queue: Owned,
         device: Owned,
+        quarantined: Cell<bool>,
     }
 
     #[derive(Clone)]
@@ -299,7 +301,11 @@ mod native {
             let _pool = Pool::new()?;
             let device = device()?;
             let queue = queue(&device)?;
-            Ok(Self(Rc::new(Context { _queue: queue, device })))
+            Ok(Self(Rc::new(Context { queue, device, quarantined: Cell::new(false) })))
+        }
+
+        fn active(&self) -> Result<(), GpuError> {
+            if self.0.quarantined.get() { Err(GpuError::DeviceQuarantined) } else { Ok(()) }
         }
 
         fn own(&self, object: Owned) -> Rc<PersistentResource> {
@@ -307,6 +313,7 @@ mod native {
         }
 
         fn same(&self, resource: &PersistentResource) -> Result<(), GpuError> {
+            self.active()?;
             if !Rc::ptr_eq(&self.0, &resource.context) {
                 return Err(GpuError::InvalidDescriptor("resource belongs to another Metal device owner"));
             }
@@ -314,6 +321,7 @@ mod native {
         }
 
         pub(crate) fn create_buffer(&self, descriptor: BufferDescriptor) -> Result<Rc<PersistentResource>, GpuError> {
+            self.active()?;
             let _pool = Pool::new()?;
             let size = usize::try_from(descriptor.size()).map_err(|_| GpuError::SizeOverflow)?;
             if size > isize::MAX as usize { return Err(GpuError::SizeOverflow); }
@@ -327,7 +335,7 @@ mod native {
             let _pool = Pool::new()?;
             let contents = object(send!(buffer.ptr(), c"contents", Object), "MTLBuffer contents")?.cast::<u8>();
             // SAFETY: public owner checked buffer descriptor's complete range;
-            // the shared buffer is owned and no persistent GPU submission exists yet.
+            // the shared buffer is owned and normal submissions are synchronous.
             unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), contents.as_ptr().add(offset), bytes.len()) };
             Ok(())
         }
@@ -338,7 +346,7 @@ mod native {
             let _pool = Pool::new()?;
             let contents = object(send!(buffer.ptr(), c"contents", Object), "MTLBuffer contents")?.cast::<u8>();
             // SAFETY: buffers are initialized on creation; range was checked by
-            // the public owner and no persistent GPU work may access them yet.
+            // the public owner and no pending normal GPU work accesses them.
             unsafe { ptr::copy_nonoverlapping(contents.as_ptr().add(offset), output.as_mut_ptr(), output.len()) };
             Ok(())
         }
@@ -354,6 +362,7 @@ mod native {
         }
 
         pub(crate) fn create_texture(&self, descriptor: TextureDescriptor) -> Result<Rc<PersistentResource>, GpuError> {
+            self.active()?;
             let _pool = Pool::new()?;
             let supported = send!(self.0.device.ptr(), c"supportsTextureSampleCount:", i8, usize => descriptor.samples() as usize);
             if supported == 0 { return Err(GpuError::InvalidDescriptor("Metal sample count not supported")); }
@@ -392,6 +401,7 @@ mod native {
         }
 
         pub(crate) fn create_sampler(&self, descriptor: SamplerDescriptor) -> Result<Rc<PersistentResource>, GpuError> {
+            self.active()?;
             descriptor.validate()?;
             let _pool = Pool::new()?;
             let class = class(c"MTLSamplerDescriptor", "MTLSamplerDescriptor")?;
@@ -411,7 +421,44 @@ mod native {
                 "newSamplerStateWithDescriptor:").map(|object| self.own(object))
         }
 
+        pub(crate) fn copy_buffer(&self, source: &Rc<PersistentResource>, source_offset: u64,
+            destination: &Rc<PersistentResource>, destination_offset: u64, size: u64) -> Result<(), GpuError> {
+            self.same(source)?;
+            self.same(destination)?;
+            let source_offset = usize::try_from(source_offset).map_err(|_| GpuError::SizeOverflow)?;
+            let destination_offset = usize::try_from(destination_offset).map_err(|_| GpuError::SizeOverflow)?;
+            let size = usize::try_from(size).map_err(|_| GpuError::SizeOverflow)?;
+            let _pool = Pool::new()?;
+            let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
+            let blit = object(send!(command.as_ptr(), c"blitCommandEncoder", Object), "blitCommandEncoder")?;
+            // Public portable copy validation checked the complete ranges and
+            // rejected overlapping same-buffer regions. Metal retains the
+            // resources referenced by the command buffer by default.
+            send!(blit.as_ptr(), c"copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:", (),
+                Object => source.ptr(), usize => source_offset, Object => destination.ptr(),
+                usize => destination_offset, usize => size);
+            send!(blit.as_ptr(), c"endEncoding", ());
+            send!(command.as_ptr(), c"commit", ());
+            send!(command.as_ptr(), c"waitUntilCompleted", ());
+            let status = send!(command.as_ptr(), c"status", usize);
+            if status == STATUS_COMPLETED { return Ok(()); }
+            if status != 5 {
+                // A conforming wait yields Completed or Error. If it does not,
+                // quarantine the involved owners and command rather than assume
+                // that an unrecognized status means safe resource retirement.
+                self.0.quarantined.set(true);
+                if let Some(retained) = NonNull::new(send!(command.as_ptr(), c"retain", Object)) {
+                    std::mem::forget(Owned(retained));
+                }
+                std::mem::forget(Rc::clone(source));
+                std::mem::forget(Rc::clone(destination));
+                std::mem::forget(Rc::clone(&self.0));
+            }
+            Err(GpuError::MetalCommandFailed(status))
+        }
+
         pub(crate) fn create_shader(&self, source: &str) -> Result<Rc<PersistentResource>, GpuError> {
+            self.active()?;
             let _pool = Pool::new()?;
             let source = CString::new(source).map_err(|_| GpuError::InvalidDescriptor("MSL source contains NUL"))?;
             let source = string(&source)?;
