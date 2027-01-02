@@ -791,72 +791,6 @@ impl PersistentDevice {
         session.finish(&self.0, || { std::mem::forget(Rc::clone(buffer)); std::mem::forget(Rc::clone(&self.0)); })
     }
 
-    pub(crate) fn execute_buffer_commands(&self, commands: &[crate::render_plan::PreparedBufferCommand<'_, PersistentBuffer>]) -> Result<(), GpuError> {
-        use crate::render_plan::PreparedBufferCommand as Command;
-        enum Recorded { Fill(Resource, u64, u64, u32), Copy(Resource, Resource, BufferCopy) }
-        let mut prepared = Vec::with_capacity(commands.len());
-        let mut owners = Vec::with_capacity(commands.len() * 2);
-        let mut writes = Vec::with_capacity(commands.len());
-        let mut dependency = Vec::with_capacity(2);
-        let checked_handle = |buffer: &PersistentBuffer, offset, size| {
-            self.check(buffer, offset, usize::try_from(size).map_err(|_| GpuError::SizeOverflow)?)?;
-            buffer.buffer.as_ref().map(|buffer| buffer.handle).ok_or(GpuError::InvalidNativeHandle("ordered command buffer resource"))
-        };
-        let publish = |buffer, offset, size, src_access, dst_access| BufferBarrier {
-            s_type: 44, next: ptr::null(), src_access, dst_access,
-            src_family: u32::MAX, dst_family: u32::MAX, buffer, offset, size
-        };
-        for command in commands {
-            match *command {
-                Command::Fill(buffer, region) => {
-                    let handle = checked_handle(buffer, region.offset, region.size)?;
-                    owners.push(buffer);
-                    writes.push(publish(handle, region.offset, region.size, TRANSFER_WRITE, 0x2000 | TRANSFER_READ | TRANSFER_WRITE | 0x2 | 0x4 | 0x8 | 0x20 | 0x40));
-                    prepared.push(Recorded::Fill(handle, region.offset, region.size, u32::from_ne_bytes([region.value;4])));
-                }
-                Command::Copy(source, destination, region) => {
-                    if Rc::ptr_eq(source, destination) { return Err(GpuError::InvalidDescriptor("ordered buffer copy aliases source")); }
-                    let source_handle = checked_handle(source, region.source_offset, region.size)?;
-                    let destination_handle = checked_handle(destination, region.destination_offset, region.size)?;
-                    owners.push(source); owners.push(destination);
-                    writes.push(publish(destination_handle, region.destination_offset, region.size, TRANSFER_WRITE, 0x2000 | TRANSFER_READ | TRANSFER_WRITE | 0x2 | 0x4 | 0x8 | 0x20 | 0x40));
-                    prepared.push(Recorded::Copy(source_handle, destination_handle, BufferCopy { source: region.source_offset, destination: region.destination_offset, size: region.size }));
-                }
-            }
-        }
-        let library = &self.0.library;
-        let fill = direct_command!(library, c"vkCmdFillBuffer", "vkCmdFillBuffer", FillBuffer);
-        let copy = direct_command!(library, c"vkCmdCopyBuffer", "vkCmdCopyBuffer", CopyBuffer);
-        let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
-        let session = CommandSession::begin(&self.0)?;
-        for operation in &prepared {
-            // SAFETY: all resource identities, ranges and operation directions
-            // validated; execution/transfer memory dependencies follow each op.
-            unsafe {
-                dependency.clear();
-                match operation {
-                    Recorded::Fill(handle, offset, size, pattern) => {
-                        fill(session.command, *handle, *offset, *size, *pattern);
-                        dependency.push(publish(*handle, *offset, *size, TRANSFER_WRITE, TRANSFER_READ | TRANSFER_WRITE));
-                    }
-                    Recorded::Copy(source, destination, region) => {
-                        copy(session.command, *source, *destination, 1, region);
-                        dependency.push(publish(*source, region.source, region.size, TRANSFER_READ, TRANSFER_WRITE));
-                        dependency.push(publish(*destination, region.destination, region.size, TRANSFER_WRITE, TRANSFER_READ | TRANSFER_WRITE));
-                    }
-                }
-                barrier(session.command, TRANSFER_STAGE, TRANSFER_STAGE, 0, 0, ptr::null(), dependency.len() as u32, dependency.as_ptr(), 0, ptr::null());
-            }
-        }
-        // SAFETY: all written ranges remain owned; publish their transfer writes
-        // for host reads and subsequent ordinary graphics/compute consumers.
-        unsafe { barrier(session.command, TRANSFER_STAGE, 0x10000 | 0x4000, 0, 0, ptr::null(), writes.len() as u32, writes.as_ptr(), 0, ptr::null()); }
-        session.finish(&self.0, || {
-            for owner in owners { std::mem::forget(Rc::clone(owner)); }
-            std::mem::forget(Rc::clone(&self.0));
-        })
-    }
-
     pub(crate) fn copy_buffer_batch(&self, source: &Rc<PersistentBuffer>, destination: &Rc<PersistentBuffer>,
         regions: &[crate::native_device::BufferCopyRegion]) -> Result<(), GpuError> {
         if Rc::ptr_eq(source, destination) { return Err(GpuError::InvalidDescriptor("aliased batch buffers")); }
@@ -1202,15 +1136,18 @@ impl PersistentDevice {
         completed
     }
 
-    pub(crate) fn execute_color_commands(&self, commands: &[crate::render_plan::PreparedColorCommand<'_, PersistentTexture>]) -> Result<(), GpuError> {
-        use crate::render_plan::PreparedColorCommand as Command;
+    pub(crate) fn execute_transfer_commands(&self, commands: &[crate::render_plan::PreparedTransferCommand<'_, PersistentBuffer, PersistentTexture>]) -> Result<(), GpuError> {
+        use crate::render_plan::{PreparedTransferCommand as Transfer, PreparedColorCommand as Color, PreparedBufferCommand as Buffer};
         type Transition = (usize, u32, ImageBarrier);
         enum Recorded {
             Clear(Transition, [f32;4]),
             Copy(Transition, Transition, ImageCopy),
+            Fill(Resource, u64, u64, u32),
+            BufferCopy(Resource, Resource, BufferCopy),
+            BufferTexture(Resource, Transition, BufferImageCopy, u64, bool),
         }
-        // Track predicted layouts in the command stream without mutating the
-        // actual textures before all arguments and dependency edges validate.
+        // Predict exact image layouts without mutating actual resource state
+        // before all commands, including dependent reads, are validated.
         fn advance<'a>(states: &mut Vec<(&'a Rc<PersistentTexture>, usize, i32)>, texture: &'a Rc<PersistentTexture>,
             mip: u32, next: i32, require_initialized: bool) -> Result<Transition, GpuError> {
             let index = texture.mip_index(mip)?;
@@ -1223,13 +1160,24 @@ impl PersistentDevice {
         }
         let mut states = Vec::with_capacity(commands.len() * 2);
         let mut prepared = Vec::with_capacity(commands.len());
+        let mut owners = Vec::with_capacity(commands.len() * 2);
+        let mut writes = Vec::with_capacity(commands.len());
+        let checked_handle = |buffer: &PersistentBuffer, offset, size| {
+            self.check(buffer, offset, usize::try_from(size).map_err(|_| GpuError::SizeOverflow)?)?;
+            buffer.buffer.as_ref().map(|buffer| buffer.handle).ok_or(GpuError::InvalidNativeHandle("ordered command buffer resource"))
+        };
+        let publish = |buffer, offset, size, src_access, dst_access| BufferBarrier {
+            s_type: 44, next: ptr::null(), src_access, dst_access,
+            src_family: u32::MAX, dst_family: u32::MAX, buffer, offset, size
+        };
+        const FULL_VISIBLE: u32 = 0x2000 | TRANSFER_READ | TRANSFER_WRITE | 0x2 | 0x4 | 0x8 | 0x20 | 0x40;
         for command in commands {
-            match *command {
-                Command::Clear(texture, mip, color) => {
+            match command {
+                Transfer::Color(Color::Clear(texture, mip, color)) => {
                     self.texture_owner(texture)?;
-                    prepared.push(Recorded::Clear(advance(&mut states, texture, mip, TRANSFER_DST, false)?, color));
+                    prepared.push(Recorded::Clear(advance(&mut states, texture, *mip, TRANSFER_DST, false)?, *color));
                 }
-                Command::Copy((source, src, destination, dst, whole)) => {
+                Transfer::Color(Color::Copy((source, src, destination, dst, whole))) => {
                     self.texture_owner(source)?;
                     self.texture_owner(destination)?;
                     if Rc::ptr_eq(source, destination) { return Err(GpuError::InvalidDescriptor("ordered copy aliases its source")); }
@@ -1240,75 +1188,99 @@ impl PersistentDevice {
                         extent: [src.extent.width(), src.extent.height(), 1] };
                     prepared.push(Recorded::Copy(src_transition, dst_transition, region));
                 }
+                Transfer::Buffer(Buffer::Fill(buffer, region)) => {
+                    let handle = checked_handle(buffer, region.offset, region.size)?;
+                    owners.push(*buffer);
+                    writes.push(publish(handle, region.offset, region.size, TRANSFER_WRITE, FULL_VISIBLE));
+                    prepared.push(Recorded::Fill(handle, region.offset, region.size, u32::from_ne_bytes([region.value;4])));
+                }
+                Transfer::Buffer(Buffer::Copy(source, destination, region)) => {
+                    if Rc::ptr_eq(source, destination) { return Err(GpuError::InvalidDescriptor("ordered buffer copy aliases source")); }
+                    let src = checked_handle(source, region.source_offset, region.size)?;
+                    let dst = checked_handle(destination, region.destination_offset, region.size)?;
+                    owners.push(*source); owners.push(*destination);
+                    writes.push(publish(dst, region.destination_offset, region.size, TRANSFER_WRITE, FULL_VISIBLE));
+                    prepared.push(Recorded::BufferCopy(src, dst, BufferCopy { source: region.source_offset, destination: region.destination_offset, size: region.size }));
+                }
+                Transfer::BufferTexture(buffer, layout, texture, descriptor, region, bytes, upload) => {
+                    self.texture_owner(texture)?;
+                    let handle = checked_handle(buffer, layout.offset, *bytes)?;
+                    owners.push(*buffer);
+                    let next = if *upload { TRANSFER_DST } else { TRANSFER_SRC };
+                    let image = advance(&mut states, texture, region.mip, next, !*upload || !region.validate(*descriptor)?)?;
+                    let mut native_region = texture.copy_region(*region)?;
+                    native_region.buffer_offset = layout.offset;
+                    native_region.row_length = u32::try_from(u64::from(layout.row_pitch) / descriptor.format().bytes_per_texel()).map_err(|_| GpuError::SizeOverflow)?;
+                    if !upload { writes.push(publish(handle, layout.offset, *bytes, TRANSFER_WRITE, FULL_VISIBLE)); }
+                    prepared.push(Recorded::BufferTexture(handle, image, native_region, *bytes, *upload));
+                }
             }
         }
         let library = &self.0.library;
         let clear = direct_command!(library, c"vkCmdClearColorImage", "vkCmdClearColorImage", ClearImage);
-        let copy = direct_command!(library, c"vkCmdCopyImage", "vkCmdCopyImage", CopyImage);
-        let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
-        let session = CommandSession::begin(&self.0)?;
-        let transition = |(_, stage, image): &Transition| {
-            // SAFETY: exact admitted image subresource and dependency from predicted prior operation.
-            unsafe { barrier(session.command, *stage, TRANSFER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (image as *const ImageBarrier).cast()); }
-        };
-        for operation in &prepared {
-            match operation {
-                Recorded::Clear(image, color) => {
-                    transition(image);
-                    // SAFETY: validated full target subresource, transitioned to transfer destination.
-                    unsafe { clear(session.command, image.2.image, TRANSFER_DST, color, 1, &image.2.range); }
-                }
-                Recorded::Copy(source, destination, region) => {
-                    transition(source); transition(destination);
-                    // SAFETY: own distinct textures, exact validated regions and dependencies.
-                    unsafe { copy(session.command, source.2.image, TRANSFER_SRC, destination.2.image, TRANSFER_DST, 1, region); }
-                }
-            }
-        }
-        let completed = session.finish(&self.0, || {
-            for &(texture, _, _) in &states { std::mem::forget(Rc::clone(texture)); }
-            std::mem::forget(Rc::clone(&self.0));
-        });
-        for (texture, index, layout) in states { texture.set_layout(index, if completed.is_ok() { layout } else { UNKNOWN }); }
-        completed
-    }
-
-    pub(crate) fn copy_buffer_texture(&self, buffer: &Rc<PersistentBuffer>, layout: crate::native_device::BufferTextureLayout,
-        texture: &Rc<PersistentTexture>, region: crate::native_device::ColorRegion, bytes: u64, upload: bool) -> Result<(), GpuError> {
-        self.texture_owner(texture)?;
-        self.check(buffer, layout.offset, usize::try_from(bytes).map_err(|_| GpuError::SizeOverflow)?)?;
-        let handle = buffer.buffer.as_ref().ok_or(GpuError::InvalidNativeHandle("owned buffer texture copy"))?.handle;
-        let next = if upload { TRANSFER_DST } else { TRANSFER_SRC };
-        let (index, stage, transition) = texture.transition(region.mip, next)?;
-        if upload && !region.validate(texture.descriptor)? && texture.layouts.get()[index] == UNDEFINED {
-            return Err(GpuError::InvalidDescriptor("partial buffer upload needs initialized texture mip"));
-        }
-        let mut image_region = texture.copy_region(region)?;
-        image_region.buffer_offset = layout.offset;
-        image_region.row_length = u32::try_from(u64::from(layout.row_pitch) / texture.descriptor.format().bytes_per_texel()).map_err(|_| GpuError::SizeOverflow)?;
-        let library = &self.0.library;
+        let copy_image = direct_command!(library, c"vkCmdCopyImage", "vkCmdCopyImage", CopyImage);
+        let fill = direct_command!(library, c"vkCmdFillBuffer", "vkCmdFillBuffer", FillBuffer);
+        let copy_buffer = direct_command!(library, c"vkCmdCopyBuffer", "vkCmdCopyBuffer", CopyBuffer);
         let to_image = direct_command!(library, c"vkCmdCopyBufferToImage", "vkCmdCopyBufferToImage", CopyToImage);
         let from_image = direct_command!(library, c"vkCmdCopyImageToBuffer", "vkCmdCopyImageToBuffer", CopyFromImage);
         let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
         let session = CommandSession::begin(&self.0)?;
-        // SAFETY: complete format/range/ownership and usage checks, correct
-        // row-length in texels, explicitly tracked image transition.
-        unsafe {
-            barrier(session.command, stage, TRANSFER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (&transition as *const ImageBarrier).cast());
-            if upload {
-                to_image(session.command, handle, transition.image, TRANSFER_DST, 1, &image_region);
-            } else {
-                from_image(session.command, transition.image, TRANSFER_SRC, handle, 1, &image_region);
-                let publish = BufferBarrier { s_type: 44, next: ptr::null(), src_access: TRANSFER_WRITE,
-                    dst_access: 0x2000 | TRANSFER_READ | TRANSFER_WRITE | 0x2 | 0x4 | 0x8 | 0x20 | 0x40,
-                    src_family: u32::MAX, dst_family: u32::MAX, buffer: handle, offset: layout.offset, size: bytes };
-                barrier(session.command, TRANSFER_STAGE, 0x10000 | 0x4000, 0, 0, ptr::null(), 1, &publish, 0, ptr::null());
+        let command = session.command;
+        let transition = |(_, stage, image): &Transition| {
+            // SAFETY: admitted exact subresource and prior operation.
+            unsafe { barrier(command, *stage, TRANSFER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (image as *const ImageBarrier).cast()); }
+        };
+        let mut dependencies = Vec::with_capacity(2);
+        for operation in &prepared {
+            // SAFETY: all resource identities, dimensions, copy ranges and usage
+            // validated before recording. Each native operation uses its logical
+            // dependency, and all referenced owners survive completion.
+            unsafe {
+                dependencies.clear();
+                match operation {
+                    Recorded::Clear(image, color) => {
+                        transition(image);
+                        clear(command, image.2.image, TRANSFER_DST, color, 1, &image.2.range);
+                    }
+                    Recorded::Copy(source, destination, region) => {
+                        transition(source); transition(destination);
+                        copy_image(command, source.2.image, TRANSFER_SRC, destination.2.image, TRANSFER_DST, 1, region);
+                    }
+                    Recorded::Fill(handle, offset, size, pattern) => {
+                        fill(command, *handle, *offset, *size, *pattern);
+                        dependencies.push(publish(*handle, *offset, *size, TRANSFER_WRITE, TRANSFER_READ | TRANSFER_WRITE));
+                    }
+                    Recorded::BufferCopy(source, destination, region) => {
+                        copy_buffer(command, *source, *destination, 1, region);
+                        dependencies.push(publish(*source, region.source, region.size, TRANSFER_READ, TRANSFER_WRITE));
+                        dependencies.push(publish(*destination, region.destination, region.size, TRANSFER_WRITE, TRANSFER_READ | TRANSFER_WRITE));
+                    }
+                    Recorded::BufferTexture(buffer, image, region, bytes, upload) => {
+                        transition(image);
+                        if *upload {
+                            to_image(command, *buffer, image.2.image, TRANSFER_DST, 1, region);
+                            dependencies.push(publish(*buffer, region.buffer_offset, *bytes, TRANSFER_READ, TRANSFER_WRITE));
+                        } else {
+                            from_image(command, image.2.image, TRANSFER_SRC, *buffer, 1, region);
+                            dependencies.push(publish(*buffer, region.buffer_offset, *bytes, TRANSFER_WRITE, TRANSFER_READ | TRANSFER_WRITE));
+                        }
+                    }
+                }
+                if !dependencies.is_empty() {
+                    barrier(command, TRANSFER_STAGE, TRANSFER_STAGE, 0, 0, ptr::null(), dependencies.len() as u32, dependencies.as_ptr(), 0, ptr::null());
+                }
             }
         }
+        if !writes.is_empty() {
+            // SAFETY: publish all written buffer ranges for subsequent commands and host reads.
+            unsafe { barrier(command, TRANSFER_STAGE, 0x10000 | 0x4000, 0, 0, ptr::null(), writes.len() as u32, writes.as_ptr(), 0, ptr::null()); }
+        }
         let completed = session.finish(&self.0, || {
-            std::mem::forget(Rc::clone(texture)); std::mem::forget(Rc::clone(buffer)); std::mem::forget(Rc::clone(&self.0));
+            for &(texture, _, _) in &states { std::mem::forget(Rc::clone(texture)); }
+            for owner in owners { std::mem::forget(Rc::clone(owner)); }
+            std::mem::forget(Rc::clone(&self.0));
         });
-        texture.set_layout(index, if completed.is_ok() { next } else { UNKNOWN });
+        for (texture, index, layout) in states { texture.set_layout(index, if completed.is_ok() { layout } else { UNKNOWN }); }
         completed
     }
 

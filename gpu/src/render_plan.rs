@@ -446,3 +446,10 @@ pub(crate) enum PreparedBufferCommand<'a, B> {
     Fill(&'a Rc<B>, crate::native_device::BufferFillRegion),
     Copy(&'a Rc<B>, &'a Rc<B>, crate::native_device::BufferCopyRegion),
 }
+
+/// Ordinary heterogeneous graphics transfer commands, after portable validation.
+pub(crate) enum PreparedTransferCommand<'a, B, T> {
+    Buffer(PreparedBufferCommand<'a, B>),
+    Color(PreparedColorCommand<'a, T>),
+    BufferTexture(&'a Rc<B>, crate::native_device::BufferTextureLayout, &'a Rc<T>, TextureDescriptor, crate::native_device::ColorRegion, u64, bool),
+}

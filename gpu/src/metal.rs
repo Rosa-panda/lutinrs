@@ -844,44 +844,6 @@ mod native {
             self.complete(command, &[source, destination])
         }
 
-        pub(crate) fn execute_buffer_commands(&self, commands: &[crate::render_plan::PreparedBufferCommand<'_, PersistentResource>]) -> Result<(), GpuError> {
-            use crate::render_plan::PreparedBufferCommand as Command;
-            enum Recorded<'a> { Fill(&'a Rc<PersistentResource>, Range, u8), Copy(&'a Rc<PersistentResource>, usize, &'a Rc<PersistentResource>, usize, usize) }
-            let mut prepared = Vec::with_capacity(commands.len());
-            let mut owners = Vec::with_capacity(commands.len() * 2);
-            let size = |v| usize::try_from(v).map_err(|_| GpuError::SizeOverflow);
-            for command in commands {
-                match *command {
-                    Command::Fill(buffer, region) => {
-                        self.same(buffer)?;
-                        prepared.push(Recorded::Fill(buffer, Range { location: size(region.offset)?, length: size(region.size)? }, region.value));
-                        owners.push(buffer);
-                    }
-                    Command::Copy(source, destination, region) => {
-                        self.same(source)?; self.same(destination)?;
-                        if Rc::ptr_eq(source, destination) { return Err(GpuError::InvalidDescriptor("ordered buffer copy aliases source")); }
-                        prepared.push(Recorded::Copy(source, size(region.source_offset)?, destination, size(region.destination_offset)?, size(region.size)?));
-                        owners.push(source); owners.push(destination);
-                    }
-                }
-            }
-            let _pool = Pool::new()?;
-            let buffer = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
-            // Separate ordered native encoders with tracked resource hazards,
-            // one command-buffer completion for the entire dependent sequence.
-            for operation in prepared {
-                let encoder = object(send!(buffer.as_ptr(), c"blitCommandEncoder", Object), "blitCommandEncoder")?;
-                match operation {
-                    Recorded::Fill(buffer, range, value) =>
-                        send!(encoder.as_ptr(), c"fillBuffer:range:value:", (), Object => buffer.ptr(), Range => range, u8 => value),
-                    Recorded::Copy(source, src, destination, dst, size) =>
-                        send!(encoder.as_ptr(), c"copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:", (), Object => source.ptr(), usize => src, Object => destination.ptr(), usize => dst, usize => size),
-                }
-                send!(encoder.as_ptr(), c"endEncoding", ());
-            }
-            self.complete(buffer, &owners)
-        }
-
         pub(crate) fn copy_buffer(&self, source: &Rc<PersistentResource>, source_offset: u64,
             destination: &Rc<PersistentResource>, destination_offset: u64, size: u64) -> Result<(), GpuError> {
             self.same(source)?;
@@ -1105,37 +1067,70 @@ mod native {
             completed
         }
 
-        pub(crate) fn execute_color_commands(&self, commands: &[crate::render_plan::PreparedColorCommand<'_, PersistentResource>]) -> Result<(), GpuError> {
-            use crate::render_plan::PreparedColorCommand as Command;
-            // Predict initialization for all ordered writes. Read-only mips
-            // retain their original initialization if a submission fails.
+        pub(crate) fn execute_transfer_commands(&self, commands: &[crate::render_plan::PreparedTransferCommand<'_, PersistentResource, PersistentResource>]) -> Result<(), GpuError> {
+            use crate::render_plan::{PreparedTransferCommand as Transfer, PreparedColorCommand as Color, PreparedBufferCommand as Buffer};
+            use crate::native_device::ColorRegion;
+            enum Recorded<'a> {
+                Clear(&'a Rc<PersistentResource>, u32, [f32;4]),
+                Copy(&'a Rc<PersistentResource>, ColorRegion, &'a Rc<PersistentResource>, ColorRegion),
+                Fill(&'a Rc<PersistentResource>, Range, u8),
+                BufferCopy(&'a Rc<PersistentResource>, usize, &'a Rc<PersistentResource>, usize, usize),
+                BufferTexture(&'a Rc<PersistentResource>, usize, usize, usize, &'a Rc<PersistentResource>, ColorRegion, bool),
+            }
             let mut writes: Vec<(&Rc<PersistentResource>, u32)> = Vec::with_capacity(commands.len());
             let mut owners: Vec<&Rc<PersistentResource>> = Vec::with_capacity(commands.len() * 2);
+            let mut prepared = Vec::with_capacity(commands.len());
+            let size = |v| usize::try_from(v).map_err(|_| GpuError::SizeOverflow);
             let initialized = |writes: &[(&Rc<PersistentResource>, u32)], texture: &Rc<PersistentResource>, mip: u32| {
                 texture.initialized_mips.get() & (1u32 << mip) != 0 || writes.iter().any(|(prior, level)| Rc::ptr_eq(prior, texture) && *level == mip)
             };
+            // Validate full resource ownership, predicted image initialization
+            // and all native integer conversions before recording.
             for command in commands {
-                match *command {
-                    Command::Clear(texture, mip, _) => {
+                match command {
+                    Transfer::Color(Color::Clear(texture, mip, color)) => {
                         self.same(texture)?;
-                        owners.push(texture); writes.push((texture, mip));
+                        owners.push(*texture); writes.push((*texture, *mip));
+                        prepared.push(Recorded::Clear(texture, *mip, *color));
                     }
-                    Command::Copy((source, src, destination, dst, whole)) => {
+                    Transfer::Color(Color::Copy((source, src, destination, dst, whole))) => {
                         self.same(source)?; self.same(destination)?;
                         if Rc::ptr_eq(source, destination) || !initialized(&writes, source, src.mip)
                             || !whole && !initialized(&writes, destination, dst.mip) {
                             return Err(GpuError::InvalidDescriptor("ordered copy aliases source or requires initialized mip"));
                         }
-                        owners.push(source); owners.push(destination); writes.push((destination, dst.mip));
+                        owners.push(*source); owners.push(*destination); writes.push((*destination, dst.mip));
+                        prepared.push(Recorded::Copy(source, *src, destination, *dst));
+                    }
+                    Transfer::Buffer(Buffer::Fill(buffer, region)) => {
+                        self.same(buffer)?;
+                        owners.push(*buffer);
+                        prepared.push(Recorded::Fill(buffer, Range { location: size(region.offset)?, length: size(region.size)? }, region.value));
+                    }
+                    Transfer::Buffer(Buffer::Copy(source, destination, region)) => {
+                        self.same(source)?; self.same(destination)?;
+                        if Rc::ptr_eq(source, destination) { return Err(GpuError::InvalidDescriptor("ordered buffer copy aliases source")); }
+                        owners.push(*source); owners.push(*destination);
+                        prepared.push(Recorded::BufferCopy(source, size(region.source_offset)?, destination, size(region.destination_offset)?, size(region.size)?));
+                    }
+                    Transfer::BufferTexture(buffer, layout, texture, descriptor, region, bytes, upload) => {
+                        self.same(buffer)?; self.same(texture)?;
+                        if (!upload || !region.validate(*descriptor)?) && !initialized(&writes, texture, region.mip) {
+                            return Err(GpuError::InvalidDescriptor("buffer texture copy requires initialized read or partial destination"));
+                        }
+                        owners.push(*buffer); owners.push(*texture);
+                        if *upload { writes.push((*texture, region.mip)); }
+                        prepared.push(Recorded::BufferTexture(buffer, size(layout.offset)?, size(u64::from(layout.row_pitch))?, size(*bytes)?, texture, *region, *upload));
                     }
                 }
             }
             let _pool = Pool::new()?;
             let class = class(c"MTLRenderPassDescriptor", "MTLRenderPassDescriptor")?;
-            let buffer = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
-            for command in commands {
-                match *command {
-                    Command::Clear(texture, mip, color) => {
+            let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
+            // Native command buffer executes these tracked encoders in order.
+            for operation in prepared {
+                match operation {
+                    Recorded::Clear(texture, mip, color) => {
                         let pass = object(send!(class, c"renderPassDescriptor", Object), "renderPassDescriptor")?;
                         let attachment = color_attachment(pass.as_ptr())?;
                         send!(attachment, c"setTexture:", (), Object => texture.ptr());
@@ -1144,53 +1139,45 @@ mod native {
                         send!(attachment, c"setStoreAction:", (), usize => STORE);
                         let color = ClearColor { red: f64::from(color[0]), green: f64::from(color[1]), blue: f64::from(color[2]), alpha: f64::from(color[3]) };
                         send!(attachment, c"setClearColor:", (), ClearColor => color);
-                        let encoder = object(send!(buffer.as_ptr(), c"renderCommandEncoderWithDescriptor:", Object, Object => pass.as_ptr()), "renderCommandEncoderWithDescriptor")?;
+                        let encoder = object(send!(command.as_ptr(), c"renderCommandEncoderWithDescriptor:", Object, Object => pass.as_ptr()), "renderCommandEncoderWithDescriptor")?;
                         send!(encoder.as_ptr(), c"endEncoding", ());
                     }
-                    Command::Copy((source, src, destination, dst, _)) => {
-                        let encoder = object(send!(buffer.as_ptr(), c"blitCommandEncoder", Object), "blitCommandEncoder")?;
-                        let src_origin = Origin { x: src.x as usize, y: src.y as usize, z: 0 };
-                        let dst_origin = Origin { x: dst.x as usize, y: dst.y as usize, z: 0 };
-                        let size = Size { width: src.extent.width() as usize, height: src.extent.height() as usize, depth: 1 };
-                        send!(encoder.as_ptr(), c"copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:", (),
-                            Object => source.ptr(), usize => 0, usize => src.mip as usize, Origin => src_origin, Size => size,
-                            Object => destination.ptr(), usize => 0, usize => dst.mip as usize, Origin => dst_origin);
+                    other => {
+                        let encoder = object(send!(command.as_ptr(), c"blitCommandEncoder", Object), "blitCommandEncoder")?;
+                        match other {
+                            Recorded::Copy(source, src, destination, dst) => {
+                                let src_origin = Origin { x: src.x as usize, y: src.y as usize, z: 0 };
+                                let dst_origin = Origin { x: dst.x as usize, y: dst.y as usize, z: 0 };
+                                let size = Size { width: src.extent.width() as usize, height: src.extent.height() as usize, depth: 1 };
+                                send!(encoder.as_ptr(), c"copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:", (),
+                                    Object => source.ptr(), usize => 0, usize => src.mip as usize, Origin => src_origin, Size => size,
+                                    Object => destination.ptr(), usize => 0, usize => dst.mip as usize, Origin => dst_origin);
+                            }
+                            Recorded::Fill(buffer, range, value) =>
+                                send!(encoder.as_ptr(), c"fillBuffer:range:value:", (), Object => buffer.ptr(), Range => range, u8 => value),
+                            Recorded::BufferCopy(source, src, destination, dst, size) =>
+                                send!(encoder.as_ptr(), c"copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:", (), Object => source.ptr(), usize => src, Object => destination.ptr(), usize => dst, usize => size),
+                            Recorded::BufferTexture(buffer, offset, pitch, span, texture, region, upload) => {
+                                let origin = Origin { x: region.x as usize, y: region.y as usize, z: 0 };
+                                let size = Size { width: region.extent.width() as usize, height: region.extent.height() as usize, depth: 1 };
+                                if upload {
+                                    send!(encoder.as_ptr(), c"copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:", (),
+                                        Object => buffer.ptr(), usize => offset, usize => pitch, usize => span, Size => size,
+                                        Object => texture.ptr(), usize => 0, usize => region.mip as usize, Origin => origin);
+                                } else {
+                                    send!(encoder.as_ptr(), c"copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:", (),
+                                        Object => texture.ptr(), usize => 0, usize => region.mip as usize, Origin => origin, Size => size,
+                                        Object => buffer.ptr(), usize => offset, usize => pitch, usize => span);
+                                }
+                            }
+                            Recorded::Clear(..) => unreachable!("clear uses render encoder"),
+                        }
                         send!(encoder.as_ptr(), c"endEncoding", ());
                     }
                 }
             }
-            let completed = self.complete(buffer, &owners);
+            let completed = self.complete(command, &owners);
             for (texture, mip) in writes { Self::set_initialized(texture, mip, completed.is_ok()); }
-            completed
-        }
-
-        #[allow(clippy::too_many_arguments)]
-        pub(crate) fn copy_buffer_texture(&self, buffer: &Rc<PersistentResource>, layout: crate::native_device::BufferTextureLayout,
-            texture: &Rc<PersistentResource>, descriptor: TextureDescriptor, region: crate::native_device::ColorRegion, bytes: u64, upload: bool) -> Result<(), GpuError> {
-            self.same(buffer)?; self.same(texture)?;
-            if (!upload || !region.validate(descriptor)?) && texture.initialized_mips.get() & (1 << region.mip) == 0 {
-                return Err(GpuError::InvalidDescriptor("buffer texture copy requires initialized read or partial destination"));
-            }
-            let offset = usize::try_from(layout.offset).map_err(|_| GpuError::SizeOverflow)?;
-            let pitch = usize::try_from(layout.row_pitch).map_err(|_| GpuError::SizeOverflow)?;
-            let span = usize::try_from(bytes).map_err(|_| GpuError::SizeOverflow)?;
-            let _pool = Pool::new()?;
-            let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
-            let blit = object(send!(command.as_ptr(), c"blitCommandEncoder", Object), "blitCommandEncoder")?;
-            let origin = Origin { x: region.x as usize, y: region.y as usize, z: 0 };
-            let size = Size { width: region.extent.width() as usize, height: region.extent.height() as usize, depth: 1 };
-            if upload {
-                send!(blit.as_ptr(), c"copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:", (),
-                    Object => buffer.ptr(), usize => offset, usize => pitch, usize => span, Size => size,
-                    Object => texture.ptr(), usize => 0, usize => region.mip as usize, Origin => origin);
-            } else {
-                send!(blit.as_ptr(), c"copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:", (),
-                    Object => texture.ptr(), usize => 0, usize => region.mip as usize, Origin => origin, Size => size,
-                    Object => buffer.ptr(), usize => offset, usize => pitch, usize => span);
-            }
-            send!(blit.as_ptr(), c"endEncoding", ());
-            let completed = self.complete(command, &[buffer, texture]);
-            if upload { Self::set_initialized(texture, region.mip, completed.is_ok()); }
             completed
         }
 

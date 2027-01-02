@@ -257,6 +257,15 @@ pub enum BufferCommand<'a> {
     Copy { source: &'a NativeBuffer, destination: &'a NativeBuffer, region: BufferCopyRegion },
 }
 
+/// Ordered heterogeneous transfer commands. All data belongs to this device.
+#[derive(Clone, Copy)]
+pub enum TransferCommand<'a> {
+    Buffer(BufferCommand<'a>),
+    Color(ColorCommand<'a>),
+    BufferToTexture { buffer: &'a NativeBuffer, layout: BufferTextureLayout, texture: &'a NativeTexture, region: ColorRegion },
+    TextureToBuffer { texture: &'a NativeTexture, region: ColorRegion, buffer: &'a NativeBuffer, layout: BufferTextureLayout },
+}
+
 #[derive(Clone, Copy)]
 pub struct BufferWrite<'a> { pub offset: u64, pub bytes: &'a [u8] }
 pub struct BufferRead<'a> { pub offset: u64, pub output: &'a mut [u8] }
@@ -636,49 +645,7 @@ impl NativeDevice {
     /// Buffer copies are restricted to independently owned buffers.
     pub fn execute_buffer_commands(&self, commands: &[BufferCommand<'_>]) -> Result<(), GpuError> {
         if commands.is_empty() || commands.len() > 64 { return Err(GpuError::InvalidDescriptor("ordered buffer command count must be 1..64")); }
-        for command in commands {
-            match *command {
-                BufferCommand::Fill { buffer, region } => {
-                    self.require_backend(buffer.backend)?;
-                    if !buffer.descriptor.usage().contains(BufferUsage::COPY_DESTINATION) || region.size == 0
-                        || !region.offset.is_multiple_of(4) || !region.size.is_multiple_of(4) {
-                        return Err(GpuError::InvalidDescriptor("ordered buffer fill requires aligned destination usage"));
-                    }
-                    buffer.descriptor.validate_range(region.offset, region.size)?;
-                }
-                BufferCommand::Copy { source, destination, region } => {
-                    self.require_backend(source.backend)?; self.require_backend(destination.backend)?;
-                    #[cfg(any(target_os = "macos", target_os = "ios"))]
-                    let same = Rc::ptr_eq(&source.metal, &destination.metal);
-                    #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-                    let same = Rc::ptr_eq(&source.vulkan, &destination.vulkan);
-                    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
-                    let same = false;
-                    if same || !region.size.is_multiple_of(4) || !region.source_offset.is_multiple_of(4) || !region.destination_offset.is_multiple_of(4) {
-                        return Err(GpuError::InvalidDescriptor("ordered buffer copy requires aligned distinct buffers"));
-                    }
-                    crate::command_state::validate_buffer_copy(source.descriptor, region.source_offset, destination.descriptor, region.destination_offset, region.size, false)?;
-                }
-            }
-        }
-        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-        {
-            use crate::render_plan::PreparedBufferCommand as Prepared;
-            self.vulkan.execute_buffer_commands(&commands.iter().map(|command| match *command {
-                BufferCommand::Fill { buffer, region } => Prepared::Fill(&buffer.vulkan, region),
-                BufferCommand::Copy { source, destination, region } => Prepared::Copy(&source.vulkan, &destination.vulkan, region),
-            }).collect::<Vec<_>>())
-        }
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
-        {
-            use crate::render_plan::PreparedBufferCommand as Prepared;
-            self.metal.execute_buffer_commands(&commands.iter().map(|command| match *command {
-                BufferCommand::Fill { buffer, region } => Prepared::Fill(&buffer.metal, region),
-                BufferCommand::Copy { source, destination, region } => Prepared::Copy(&source.metal, &destination.metal, region),
-            }).collect::<Vec<_>>())
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
-        { Err(GpuError::NotImplemented(self.backend)) }
+        self.execute_transfer_commands(&commands.iter().copied().map(TransferCommand::Buffer).collect::<Vec<_>>())
     }
 
     /// Dispatch a graph-generated bounded vec4 compute map through the native
@@ -988,7 +955,48 @@ impl NativeDevice {
     /// Distinct source and destination images are required for each copy.
     pub fn execute_color_commands(&self, commands: &[ColorCommand<'_>]) -> Result<(), GpuError> {
         if commands.is_empty() || commands.len() > 64 { return Err(GpuError::InvalidDescriptor("ordered color command count must be 1..64")); }
-        for command in commands {
+        self.execute_transfer_commands(&commands.iter().copied().map(TransferCommand::Color).collect::<Vec<_>>())
+    }
+
+    /// Direct copy from an owned GPU buffer into an owned color texture region,
+    /// without creating a CPU staging allocation. Partial writes need initialized mip.
+    pub fn copy_buffer_to_texture(&self, buffer: &NativeBuffer, layout: BufferTextureLayout, texture: &NativeTexture, region: ColorRegion) -> Result<(), GpuError> {
+        self.execute_transfer_commands(&[TransferCommand::BufferToTexture { buffer, layout, texture, region }])
+    }
+
+    /// Copy initialized color texels to an owned GPU buffer; pitch padding and
+    /// unrelated buffer ranges are not written by the native operation.
+    pub fn copy_texture_to_buffer(&self, texture: &NativeTexture, region: ColorRegion, buffer: &NativeBuffer, layout: BufferTextureLayout) -> Result<(), GpuError> {
+        self.execute_transfer_commands(&[TransferCommand::TextureToBuffer { texture, region, buffer, layout }])
+    }
+
+    fn validate_transfer_buffer(&self, command: BufferCommand<'_>) -> Result<(), GpuError> {
+            match command {
+                BufferCommand::Fill { buffer, region } => {
+                    self.require_backend(buffer.backend)?;
+                    if !buffer.descriptor.usage().contains(BufferUsage::COPY_DESTINATION) || region.size == 0
+                        || !region.offset.is_multiple_of(4) || !region.size.is_multiple_of(4) {
+                        return Err(GpuError::InvalidDescriptor("ordered buffer fill requires aligned destination usage"));
+                    }
+                    buffer.descriptor.validate_range(region.offset, region.size)?;
+                }
+                BufferCommand::Copy { source, destination, region } => {
+                    self.require_backend(source.backend)?; self.require_backend(destination.backend)?;
+                    #[cfg(any(target_os = "macos", target_os = "ios"))]
+                    let same = Rc::ptr_eq(&source.metal, &destination.metal);
+                    #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+                    let same = Rc::ptr_eq(&source.vulkan, &destination.vulkan);
+                    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
+                    let same = false;
+                    if same || !region.size.is_multiple_of(4) || !region.source_offset.is_multiple_of(4) || !region.destination_offset.is_multiple_of(4) {
+                        return Err(GpuError::InvalidDescriptor("ordered buffer copy requires aligned distinct buffers"));
+                    }
+                    crate::command_state::validate_buffer_copy(source.descriptor, region.source_offset, destination.descriptor, region.destination_offset, region.size, false)?;
+                }
+            }
+        Ok(())
+    }
+    fn validate_transfer_color(&self, command: ColorCommand<'_>) -> Result<(), GpuError> {
             match command {
                 ColorCommand::Clear(clear) => {
                     self.texture_copy_size(clear.texture, clear.mip, TextureUsage::COPY_DESTINATION | TextureUsage::RENDER_ATTACHMENT)?;
@@ -1007,63 +1015,58 @@ impl NativeDevice {
                     }
                 }
             }
-        }
-        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-        {
-            use crate::render_plan::PreparedColorCommand as Prepared;
-            let prepared = commands.iter().map(|command| Ok(match command {
-                ColorCommand::Clear(clear) => Prepared::Clear(&clear.texture.vulkan, clear.mip, clear.color),
-                ColorCommand::Copy(copy) => Prepared::Copy((&copy.source.vulkan, copy.source_region, &copy.destination.vulkan, copy.destination_region,
-                    copy.destination_region.validate(copy.destination.descriptor)?)),
-            })).collect::<Result<Vec<_>, GpuError>>()?;
-            self.vulkan.execute_color_commands(&prepared)
-        }
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
-        {
-            use crate::render_plan::PreparedColorCommand as Prepared;
-            let prepared = commands.iter().map(|command| Ok(match command {
-                ColorCommand::Clear(clear) => Prepared::Clear(&clear.texture.metal, clear.mip, clear.color),
-                ColorCommand::Copy(copy) => Prepared::Copy((&copy.source.metal, copy.source_region, &copy.destination.metal, copy.destination_region,
-                    copy.destination_region.validate(copy.destination.descriptor)?)),
-            })).collect::<Result<Vec<_>, GpuError>>()?;
-            self.metal.execute_color_commands(&prepared)
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
-        { Err(GpuError::NotImplemented(self.backend)) }
+        Ok(())
     }
-
-    /// Direct copy from an owned GPU buffer into an owned color texture region,
-    /// without creating a CPU staging allocation. Partial writes need initialized mip.
-    pub fn copy_buffer_to_texture(&self, buffer: &NativeBuffer, layout: BufferTextureLayout, texture: &NativeTexture, region: ColorRegion) -> Result<(), GpuError> {
-        self.require_backend(buffer.backend)?; self.require_backend(texture.backend)?;
-        let bytes = layout.byte_span(region, texture.descriptor)?;
-        buffer.descriptor.validate_range(layout.offset, bytes)?;
-        if !buffer.descriptor.usage().contains(BufferUsage::COPY_SOURCE) || !texture.descriptor.usage().contains(TextureUsage::COPY_DESTINATION) {
-            return Err(GpuError::InvalidDescriptor("buffer to texture copy usage mismatch"));
-        }
-        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-        { self.vulkan.copy_buffer_texture(&buffer.vulkan, layout, &texture.vulkan, region, bytes, true) }
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
-        { self.metal.copy_buffer_texture(&buffer.metal, layout, &texture.metal, texture.descriptor, region, bytes, true) }
-        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
-        { Err(GpuError::NotImplemented(self.backend)) }
-    }
-
-    /// Copy initialized color texels to an owned GPU buffer; pitch padding and
-    /// unrelated buffer ranges are not written by the native operation.
-    pub fn copy_texture_to_buffer(&self, texture: &NativeTexture, region: ColorRegion, buffer: &NativeBuffer, layout: BufferTextureLayout) -> Result<(), GpuError> {
+    fn validate_transfer_image_buffer(&self, buffer: &NativeBuffer, layout: BufferTextureLayout, texture: &NativeTexture, region: ColorRegion, upload: bool) -> Result<u64, GpuError> {
         self.require_backend(texture.backend)?; self.require_backend(buffer.backend)?;
         let bytes = layout.byte_span(region, texture.descriptor)?;
         buffer.descriptor.validate_range(layout.offset, bytes)?;
-        if !texture.descriptor.usage().contains(TextureUsage::COPY_SOURCE) || !buffer.descriptor.usage().contains(BufferUsage::COPY_DESTINATION) {
+        if upload {
+            if !buffer.descriptor.usage().contains(BufferUsage::COPY_SOURCE) || !texture.descriptor.usage().contains(TextureUsage::COPY_DESTINATION) {
+                return Err(GpuError::InvalidDescriptor("buffer to texture copy usage mismatch"));
+            }
+        } else if !texture.descriptor.usage().contains(TextureUsage::COPY_SOURCE) || !buffer.descriptor.usage().contains(BufferUsage::COPY_DESTINATION) {
             return Err(GpuError::InvalidDescriptor("texture to buffer copy usage mismatch"));
         }
+        Ok(bytes)
+    }
+    /// Execute 1..64 heterogeneous native transfer commands in one submission.
+    /// Ordered writes may initialize later reads across buffers and textures.
+    /// Source/destination resources are owned by this device, and partial image
+    /// writes preserve initialized contents. Invalid commands are rejected
+    /// before recording or executing any operation.
+    pub fn execute_transfer_commands(&self, commands: &[TransferCommand<'_>]) -> Result<(), GpuError> {
+        if commands.is_empty() || commands.len() > 64 { return Err(GpuError::InvalidDescriptor("transfer command count must be 1..64")); }
+        let mut spans = Vec::with_capacity(commands.len());
+        for command in commands {
+            spans.push(match *command {
+                TransferCommand::Buffer(command) => { self.validate_transfer_buffer(command)?; 0 }
+                TransferCommand::Color(command) => { self.validate_transfer_color(command)?; 0 }
+                TransferCommand::BufferToTexture { buffer, layout, texture, region } => self.validate_transfer_image_buffer(buffer, layout, texture, region, true)?,
+                TransferCommand::TextureToBuffer { buffer, layout, texture, region } => self.validate_transfer_image_buffer(buffer, layout, texture, region, false)?,
+            });
+        }
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux", target_os = "android", target_os = "windows"))]
+        macro_rules! prepared {
+            ($backend:ident) => {{
+                use crate::render_plan::{PreparedTransferCommand as Transfer, PreparedBufferCommand as Buffer, PreparedColorCommand as Color};
+                commands.iter().zip(spans).map(|(command, bytes)| Ok(match *command {
+                    TransferCommand::Buffer(BufferCommand::Fill { buffer, region }) => Transfer::Buffer(Buffer::Fill(&buffer.$backend, region)),
+                    TransferCommand::Buffer(BufferCommand::Copy { source, destination, region }) => Transfer::Buffer(Buffer::Copy(&source.$backend, &destination.$backend, region)),
+                    TransferCommand::Color(ColorCommand::Clear(clear)) => Transfer::Color(Color::Clear(&clear.texture.$backend, clear.mip, clear.color)),
+                    TransferCommand::Color(ColorCommand::Copy(copy)) => Transfer::Color(Color::Copy((&copy.source.$backend, copy.source_region, &copy.destination.$backend, copy.destination_region,
+                        copy.destination_region.validate(copy.destination.descriptor)?))),
+                    TransferCommand::BufferToTexture { buffer, layout, texture, region } => Transfer::BufferTexture(&buffer.$backend, layout, &texture.$backend, texture.descriptor, region, bytes, true),
+                    TransferCommand::TextureToBuffer { buffer, layout, texture, region } => Transfer::BufferTexture(&buffer.$backend, layout, &texture.$backend, texture.descriptor, region, bytes, false),
+                })).collect::<Result<Vec<_>, GpuError>>()?
+            }};
+        }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-        { self.vulkan.copy_buffer_texture(&buffer.vulkan, layout, &texture.vulkan, region, bytes, false) }
+        { self.vulkan.execute_transfer_commands(&prepared!(vulkan)) }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
-        { self.metal.copy_buffer_texture(&buffer.metal, layout, &texture.metal, texture.descriptor, region, bytes, false) }
+        { self.metal.execute_transfer_commands(&prepared!(metal)) }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
-        { Err(GpuError::NotImplemented(self.backend)) }
+        { let _ = spans; Err(GpuError::NotImplemented(self.backend)) }
     }
 
     /// Generate the complete color mip chain from initialized level zero.
