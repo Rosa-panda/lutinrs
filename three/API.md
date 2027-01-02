@@ -671,3 +671,7 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::render_studio_with_display` — [src/studio.rs](src/studio.rs#L1461)
 - `lutinrs_three::render_camera_with_display` — [src/studio.rs](src/studio.rs#L2021)
 - `lutinrs_three::render_four_views_with_display` — [src/studio.rs](src/studio.rs#L1848)
+- `lutinrs_three::EnvironmentShOptions` — [src/environment_sh.rs](src/environment_sh.rs#L9)
+- `lutinrs_three::EnvironmentShError` — [src/environment_sh.rs](src/environment_sh.rs#L17)
+- `lutinrs_three::EnvironmentShProjection` — [src/environment_sh.rs](src/environment_sh.rs#L23)
+- `lutinrs_three::project_environment_sh` — [src/environment_sh.rs](src/environment_sh.rs#L81)

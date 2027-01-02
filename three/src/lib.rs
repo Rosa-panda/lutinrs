@@ -66,6 +66,7 @@ mod sdf;
 mod shape;
 mod studio;
 mod tone_mapping;
+mod environment_sh;
 mod svg;
 mod svg_path_data;
 mod spatial;
@@ -192,3 +193,5 @@ pub use tiff::{TIFFLoader,TiffImage,TiffMetadata,TiffByteOrder,TiffContainer,Tif
 pub use stl_color::{StlNormalPolicy,StlColorMode,StlFormat,StlReadOptions,StlTypedData,StlMagicsOptions};
 
 pub use tone_mapping::{ToneMapping,ToneMappingSettings};
+
+pub use environment_sh::{EnvironmentShOptions,EnvironmentShError,EnvironmentShProjection,project_environment_sh};

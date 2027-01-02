@@ -143,3 +143,5 @@ All these are later source-only code stages. First run exact-head local formatti
 - `tone_mapping.rs` and StudioDisplaySettings: independent No/Linear/Reinhard exposure, legacy curve preserved by default preview entry. Compare old byte outputs at legacy defaults, linear HDR/no mapping/bypass, one sRGB encoding, explicit background mapping and camera/four-view settings locally. Advanced vector curves next; not #185 renderer parity.
 
 - Advanced CPU display tone curves: Cineon, ACESFilmic, AgX, Neutral, explicit custom callable. Validate gray steps, saturated HDR RGB and exposure against pinned r188 shader numeric reference; check displayed sRGB only once and legacy preview samples separately. AgX optional Look not implemented, GPU integration #185 remains gated.
+
+- `environment_sh.rs`: local compare constant environment (only l=0), axis-signed face lobes, solid-angle sum4π, rotations, equirectangular flip/orientation and HDR coefficient energy; `LightProbe::from_environment` returns authored independent probe (avoid adding twice atop same environment if not desired). No specular PMREM/renderer or cloud validation.
