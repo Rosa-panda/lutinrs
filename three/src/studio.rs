@@ -120,6 +120,7 @@ struct Vertex {
     color: Color,
     uv: [crate::Vector2;4],
     alpha:f32,
+    tangent:Option<crate::Vector4>,
 }
 #[derive(Clone, Copy)]
 enum StudioModel { Pbr, Basic, Lambert, Phong { specular:Color, shininess:f32 }, Toon{steps:u8}, Normal, Depth, Distance{reference:Vector3,near:f32,far:f32} }
@@ -169,14 +170,14 @@ fn collect_mesh(
     triangles: &mut Vec<Triangle>,
     cast_shadow:bool,receive_shadow:bool,
 ) -> Result<(), StudioError> {
-    collect_mesh_channels(g,mat,world,triangles,cast_shadow,receive_shadow,[Some(g.uvs.as_slice()),None,None,None],None)
+    collect_mesh_channels(g,mat,world,triangles,cast_shadow,receive_shadow,[Some(g.uvs.as_slice()),None,None,None],None,None)
 }
 fn collect_mesh_channels(
     g:&BufferGeometry,mat:&MeshStandardMaterial,world:Affine,triangles:&mut Vec<Triangle>,
-    cast_shadow:bool,receive_shadow:bool,uv:[Option<&[crate::Vector2]>;4],alpha:Option<&[f32]>,
+    cast_shadow:bool,receive_shadow:bool,uv:[Option<&[crate::Vector2]>;4],alpha:Option<&[f32]>,tangent:Option<&[crate::Vector4]>,
 )->Result<(),StudioError>{
     g.validate()?;
-    if uv.iter().flatten().any(|c|!c.is_empty()&&c.len()!=g.positions.len())||alpha.is_some_and(|a|a.len()!=g.positions.len()){return Err(StudioError::InvalidScene);}
+    if uv.iter().flatten().any(|c|!c.is_empty()&&c.len()!=g.positions.len())||alpha.is_some_and(|a|a.len()!=g.positions.len())||tangent.is_some_and(|a|a.len()!=g.positions.len()){return Err(StudioError::InvalidScene);}
     if !mat.options.visible {return Ok(());}
     let mut unsupported=mat.maps.clone();unsupported.map=None;unsupported.alpha_map=None;unsupported.roughness_map=None;unsupported.metalness_map=None;unsupported.normal_map=None;unsupported.ao_map=None;unsupported.emissive_map=None;unsupported.clearcoat_map=None;unsupported.clearcoat_roughness_map=None;unsupported.clearcoat_normal_map=None;unsupported.specular_intensity_map=None;unsupported.specular_color_map=None;unsupported.sheen_color_map=None;unsupported.sheen_roughness_map=None;unsupported.anisotropy_map=None;
     mat.physical.validate().map_err(|_|StudioError::InvalidScene)?;
@@ -247,6 +248,10 @@ fn collect_mesh_channels(
             normal: g.normals.get(i).map_or(Vector3::ZERO, |&n| norm(n)),
             uv: std::array::from_fn(|n|uv[n].and_then(|c|c.get(i)).copied().unwrap_or_default()),
             alpha: if mat.vertex_colors{alpha.and_then(|a|a.get(i)).copied().unwrap_or(1.0)}else{1.0},
+            tangent:tangent.and_then(|a|a.get(i)).map(|q|{
+                let d=world.columns[0]*q.x+world.columns[1]*q.y+world.columns[2]*q.z;
+                crate::Vector4::new(d.x,d.y,d.z,if mirrored{-q.w}else{q.w})
+            }),
             color: material_color(
                 mat,
                 if mat.vertex_colors {
@@ -259,7 +264,7 @@ fn collect_mesh_channels(
         .collect();
     if vertices
         .iter()
-        .any(|v| !v.position.is_finite() || !v.color.is_finite()||!v.uv.iter().all(|uv|uv.is_finite())||!(0.0..=1.0).contains(&v.alpha))
+        .any(|v| !v.position.is_finite() || !v.color.is_finite()||!v.uv.iter().all(|uv|uv.is_finite())||!(0.0..=1.0).contains(&v.alpha)||v.tangent.is_some_and(|q|!q.is_finite()||q.w.abs()!=1.0||q.xyz()==Vector3::ZERO))
     {
         return Err(StudioError::InvalidScene);
     }
@@ -286,6 +291,7 @@ fn collect_mesh_channels(
             (mat.physical.anisotropy>0.0).then(||mat.maps.anisotropy_map.as_ref().map_or(0,|m|m.channel))];
         for channel in normal_channels.into_iter().flatten(){
             let channel=channel as usize;
+            if channel==0&&tangent.is_some(){continue;}
             if uv.get(channel).and_then(|v|*v).is_none_or(|v|v.is_empty()){return Err(StudioError::UnsupportedFeature("anisotropy requires UV tangent basis"));}
             if tangent_basis[channel].is_some(){continue;}
             let a=v[1].position-v[0].position;let b=v[2].position-v[0].position;
@@ -351,7 +357,7 @@ fn collect_points(points:&crate::Points,world:Affine,extra:&mut StudioExtras)->R
 }
 fn clip_vertex(a:Vertex,b:Vertex,t:f32)->Vertex{
     let one=1.0-t;
-    Vertex{position:a.position*one+b.position*t,normal:a.normal*one+b.normal*t,color:Color::linear(a.color.r*one+b.color.r*t,a.color.g*one+b.color.g*t,a.color.b*one+b.color.b*t),uv:std::array::from_fn(|n|a.uv[n]*one+b.uv[n]*t),alpha:a.alpha*one+b.alpha*t}
+    Vertex{position:a.position*one+b.position*t,normal:a.normal*one+b.normal*t,color:Color::linear(a.color.r*one+b.color.r*t,a.color.g*one+b.color.g*t,a.color.b*one+b.color.b*t),uv:std::array::from_fn(|n|a.uv[n]*one+b.uv[n]*t),alpha:a.alpha*one+b.alpha*t,tangent:a.tangent.zip(b.tangent).map(|(x,y)|x*one+y*t)}
 }
 fn clip_polygon(poly:&[Vertex],plane:crate::Plane,positive:bool)->Result<Vec<Vertex>,StudioError>{
     let mut out=Vec::with_capacity(poly.len()+1);let Some(&last)=poly.last()else{return Ok(out);};
@@ -449,8 +455,8 @@ fn collect_typed_mesh(mesh:&crate::TypedMesh,world:Affine,triangles:&mut Vec<Tri
         let mut remap=std::collections::HashMap::<u32,u32>::new();
         let mut g=BufferGeometry::default();
         let mut uvs:[Vec<crate::Vector2>;4]=std::array::from_fn(|_|Vec::new());
-        let mut alpha=Vec::new();
-        let position=data.attributes.get("position");let normal=data.attributes.get("normal");let color=data.attributes.get("color");
+        let mut alpha=Vec::new();let mut tangent=Vec::new();
+        let position=data.attributes.get("position");let normal=data.attributes.get("normal");let color=data.attributes.get("color");let authored_tangent=data.attributes.get("tangent");
         for &source in &index[lo..hi]{
             if let Some(&mapped)=remap.get(&source){g.indices.push(mapped);continue;}
             let row=source as usize;
@@ -462,12 +468,13 @@ fn collect_typed_mesh(mesh:&crate::TypedMesh,world:Affine,triangles:&mut Vec<Tri
                 if c.item_size()==4{let [r,gc,b,a]=read(color,row,[1.0;4])?;g.colors.push(Color::linear(r,gc,b));alpha.push(a);}
                 else{let [r,gc,b]=read(color,row,[1.0;3])?;g.colors.push(Color::linear(r,gc,b));}
             }
+            if authored_tangent.is_some(){let[x,y,z,w]=read(authored_tangent,row,[0.0;4])?;tangent.push(crate::Vector4::new(x,y,z,w));}
             for(channel,name)in uv_names.into_iter().enumerate(){
                 if let Some(uv)=data.attributes.get(name){let [u,v]=read(Some(uv),row,[0.0;2])?;uvs[channel].push(crate::Vector2::new(u,v));}
             }
         }
         let channels=std::array::from_fn(|n|if uvs[n].is_empty(){None}else{Some(uvs[n].as_slice())});
-        collect_mesh_channels(&g,material,world,triangles,mesh.cast_shadow,mesh.receive_shadow,channels,if alpha.is_empty(){None}else{Some(alpha.as_slice())})?;
+        collect_mesh_channels(&g,material,world,triangles,mesh.cast_shadow,mesh.receive_shadow,channels,if alpha.is_empty(){None}else{Some(alpha.as_slice())},if tangent.is_empty(){None}else{Some(tangent.as_slice())})?;
     }
     Ok(())
 }
@@ -887,17 +894,25 @@ fn environment_lobe(texture:&crate::Texture,rotation:crate::Quaternion,direction
 }
 #[derive(Clone,Copy)]
 struct ShadingMaps{normal:Vector3,geometric_normal:Vector3,roughness:f32,metalness:f32,emissive:Color,ao:f32,coat_normal:Vector3,clearcoat:f32,clearcoat_roughness:f32,dielectric_f0:[f32;3],specular_intensity:f32,sheen_color:[f32;3],sheen_roughness:f32,anisotropy:Option<(Vector3,Vector3,f32)>}
-fn shading_maps(tri:&Triangle,uv:[crate::Vector2;4],geometric_normal:Vector3)->Result<ShadingMaps,StudioError>{
+fn shading_maps(tri:&Triangle,uv:[crate::Vector2;4],geometric_normal:Vector3,authored_tangent:Option<crate::Vector4>)->Result<ShadingMaps,StudioError>{
     let sample=|m:&crate::Texture|m.sample(uv[m.channel as usize],m.mag_filter).map_err(|_|StudioError::UnsupportedMaterial);
     let roughness=tri.roughness*if let Some(m)=&tri.roughness_map{sample(m)?[1].clamp(0.0,1.0)}else{1.0};
     let metalness=tri.metalness*if let Some(m)=&tri.metalness_map{sample(m)?[2].clamp(0.0,1.0)}else{1.0};
     let ao=if let Some(m)=&tri.ao_map{1.0+(sample(m)?[0].clamp(0.0,1.0)-1.0)*tri.ao_map_intensity}else{1.0};
     let emissive=if let Some(m)=&tri.emissive_map{let c=sample(m)?;Color::linear(tri.emissive.r*c[0],tri.emissive.g*c[1],tri.emissive.b*c[2])}else{tri.emissive};
+    let frame=|channel:usize,n:Vector3|->Result<(Vector3,Vector3),StudioError>{
+        let (raw_t,raw_b)=if channel==0{
+            if let Some(q)=authored_tangent{(q.xyz(),n.cross(q.xyz())*if q.w<0.0{-1.0}else{1.0})}
+            else{tri.tangent_basis[channel].ok_or(StudioError::InvalidScene)?}
+        }else{tri.tangent_basis[channel].ok_or(StudioError::InvalidScene)?};
+        let tangent=(raw_t-n*n.dot(raw_t)).normalized();
+        if tangent==Vector3::ZERO{return Err(StudioError::InvalidScene);}
+        let sign=if n.cross(tangent).dot(raw_b)<0.0{-1.0}else{1.0};
+        Ok((tangent,n.cross(tangent)*sign))
+    };
     let mapped_normal=|map:Option<&std::sync::Arc<crate::Texture>>,scale:crate::Vector2|->Result<Vector3,StudioError>{
         let Some(map)=map else{return Ok(geometric_normal);};
-        let (t,b)=tri.tangent_basis[map.channel as usize].ok_or(StudioError::InvalidScene)?;
-        let tangent=(t-geometric_normal*geometric_normal.dot(t)).normalized();let sign=if geometric_normal.cross(tangent).dot(b)<0.0{-1.0}else{1.0};
-        let bitangent=geometric_normal.cross(tangent)*sign;let rgb=sample(map)?;
+        let (tangent,bitangent)=frame(map.channel as usize,geometric_normal)?;let rgb=sample(map)?;
         let local=Vector3::new((rgb[0]*2.0-1.0)*scale.x,(rgb[1]*2.0-1.0)*scale.y,rgb[2]*2.0-1.0);
         let out=(tangent*local.x+bitangent*local.y+geometric_normal*local.z).normalized();Ok(if out==Vector3::ZERO{geometric_normal}else{out})
     };
@@ -916,10 +931,7 @@ fn shading_maps(tri:&Triangle,uv:[crate::Vector2;4],geometric_normal:Vector3)->R
     let sheen_roughness=(tri.physical.sheen_roughness*if let Some(m)=&tri.sheen_roughness_map{sample(m)?[3]}else{1.0}).clamp(0.07,1.0);
     let anisotropy=if tri.physical.anisotropy>0.0{
         let channel=tri.anisotropy_map.as_ref().map_or(0,|m|m.channel)as usize;
-        let (t,b)=tri.tangent_basis[channel].ok_or(StudioError::UnsupportedFeature("anisotropy tangent basis"))?;
-        let tangent=(t-normal*normal.dot(t)).normalized();
-        if tangent==Vector3::ZERO{return Err(StudioError::InvalidScene);}
-        let sign=if normal.cross(tangent).dot(b)<0.0{-1.0}else{1.0};let bitangent=normal.cross(tangent)*sign;
+        let (tangent,bitangent)=frame(channel,normal)?;
         let (sin,cos)=tri.physical.anisotropy_rotation.sin_cos();
         let(mut dx,mut dy,mut amount)=(cos,sin,tri.physical.anisotropy);
         if let Some(m)=&tri.anisotropy_map{
@@ -1482,7 +1494,7 @@ fn rasterize(
                         (v0.color.g*a+v1.color.g*b+v2.color.g*c)*tex[1],
                         (v0.color.b*a+v1.color.b*b+v2.color.b*c)*tex[2],
                     ];
-                    let maps=shading_maps(tri,uv,normal)?;let normal=maps.normal;
+                    let tangent=v0.tangent.zip(v1.tangent).zip(v2.tangent).map(|((x,y),z)|x*a+y*b+z*c);let maps=shading_maps(tri,uv,normal,tangent)?;let normal=maps.normal;
                     let light_values=||{let mut l=surface_lighting(normal,camera,point,light,fill,tri,maps,lights,shadow,style.ambient_occlusion,style.environment)?;for v in l.environment.diffuse.iter_mut().chain(l.environment.reflected.iter_mut()){*v*=style.environment_intensity*maps.ao;}Ok::<_,StudioError>(l)};
                     let tone=|v:f32|if tri.tone_mapped{1.0-0.8/(0.8+v.max(0.0))}else{v.clamp(0.0,1.0)};
                     let color=match tri.model{
@@ -1768,7 +1780,7 @@ pub fn render_camera(scene:&Scene,camera:&crate::CameraNode,width:u32,height:u32
             Self{clip:self.clip*one+other.clip*t,vertex:Vertex{
                 position:a.position*one+b.position*t,normal:a.normal*one+b.normal*t,
                 color:Color::linear(a.color.r*one+b.color.r*t,a.color.g*one+b.color.g*t,a.color.b*one+b.color.b*t),
-                uv:std::array::from_fn(|n|a.uv[n]*one+b.uv[n]*t),alpha:a.alpha*one+b.alpha*t,
+                uv:std::array::from_fn(|n|a.uv[n]*one+b.uv[n]*t),alpha:a.alpha*one+b.alpha*t,tangent:a.tangent.zip(b.tangent).map(|(x,y)|x*one+y*t),
             }}
         }
     }
@@ -1863,7 +1875,7 @@ pub fn render_camera(scene:&Scene,camera:&crate::CameraNode,width:u32,height:u32
                     let alpha=(tri.opacity*tex[3]*alpha_tex*(a0.alpha*a+b0.alpha*b+c0.alpha*c)).clamp(0.0,1.0);
                     if alpha<tri.alpha_test||(transparent&&alpha==0.0){continue;}
                     let base=[(a0.color.r*a+b0.color.r*b+c0.color.r*c)*tex[0],(a0.color.g*a+b0.color.g*b+c0.color.g*c)*tex[1],(a0.color.b*a+b0.color.b*b+c0.color.b*c)*tex[2]];
-                    let maps=shading_maps(tri,uv,normal)?;let normal=maps.normal;
+                    let tangent=a0.tangent.zip(b0.tangent).zip(c0.tangent).map(|((x,y),z)|x*a+y*b+z*c);let maps=shading_maps(tri,uv,normal,tangent)?;let normal=maps.normal;
                     let lit=||{let mut l=surface_lighting(normal,viewer,point,key,fill,tri,maps,&lights,shadow,style.ambient_occlusion,style.environment)?;for v in l.environment.diffuse.iter_mut().chain(l.environment.reflected.iter_mut()){*v*=style.environment_intensity*maps.ao;}Ok::<_,StudioError>(l)};
                     let tone=|v:f32|if tri.tone_mapped{1.0-0.8/(0.8+v.max(0.0))}else{v.clamp(0.0,1.0)};
                     let mut color=match tri.model{

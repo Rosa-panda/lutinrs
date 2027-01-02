@@ -201,3 +201,7 @@ Decoded 2D, array, volume and cube textures now produce bounded explicit RGB/alp
 ### Anisotropic direct CPU PBR
 
 The studio now consumes scalar anisotropy strength/rotation and anisotropy-map RG direction/B strength, derives a UV tangent frame, and uses directional anisotropic GGX with correlated Smith visibility following r188 physical conventions (`lights_physical_pars_fragment.glsl.js`, `lights_physical_fragment.glsl.js`). Zero strength retains earlier isotropic path; absent/degenerate required UV basis errors rather than inventing orientation. Indirect environment specular remains the existing isotropic approximation; authored tangent interpolation, GPU parity, transmission and iridescence are separate. Not cloud tested.
+
+### Authored tangents in typed CPU preview
+
+VEC4 tangent streams are now read from typed static/morphed geometry, transformed as directions with mirrored handedness correction, interpolated through clipping/perspective rasterization, and orthonormalized against interpolated normals for UV0 normal/clearcoat/anisotropy. Additional channels retain independent geometric UV derivative basis. Absent tangents fall back to existing derivative behavior; invalid tangent sign/degenerate basis is explicit. Source only.
