@@ -458,7 +458,7 @@ impl TypedMesh{
             data.attributes.insert("uv".into(),uv);
             for mat in &mut materials{
                 let m=&mut mat.maps;
-                for map in [&mut m.map,&mut m.alpha_map,&mut m.normal_map,&mut m.ao_map,&mut m.roughness_map,&mut m.metalness_map,&mut m.emissive_map,&mut m.clearcoat_map,&mut m.clearcoat_roughness_map,&mut m.clearcoat_normal_map,&mut m.transmission_map,&mut m.thickness_map,&mut m.sheen_color_map,&mut m.sheen_roughness_map,&mut m.diffuse_roughness_map,&mut m.iridescence_map,&mut m.iridescence_thickness_map,&mut m.anisotropy_map,&mut m.specular_intensity_map,&mut m.specular_color_map]{
+                for map in [&mut m.map,&mut m.alpha_map,&mut m.normal_map,&mut m.light_map,&mut m.bump_map,&mut m.displacement_map,&mut m.ao_map,&mut m.roughness_map,&mut m.metalness_map,&mut m.emissive_map,&mut m.clearcoat_map,&mut m.clearcoat_roughness_map,&mut m.clearcoat_normal_map,&mut m.transmission_map,&mut m.thickness_map,&mut m.sheen_color_map,&mut m.sheen_roughness_map,&mut m.diffuse_roughness_map,&mut m.iridescence_map,&mut m.iridescence_thickness_map,&mut m.anisotropy_map,&mut m.specular_intensity_map,&mut m.specular_color_map]{
                     if let Some(texture)=map{let mut local=(**texture).clone();local.channel=0;*texture=std::sync::Arc::new(local);}
                 }
             }

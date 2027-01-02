@@ -302,6 +302,7 @@ impl Writer {
             extensions.push(format!("\"KHR_materials_clearcoat\":{{\"clearcoatFactor\":{},\"clearcoatRoughnessFactor\":{}{clearcoat_maps}}}",m.clearcoat,m.clearcoat_roughness));
             self.clearcoat = true;
         }
+        if m.maps.normal_map.is_some()&&m.normal_map_type!=crate::NormalMapType::TangentSpace{return Err(ExportError::UnsupportedFeature("non-tangent-space glTF normal map"));}
         let p=m.physical;let def=crate::PhysicalParameters::default();
         if p.diffuse_roughness!=0.0||p.retroreflectivity!=0.0||m.maps.diffuse_roughness_map.is_some(){return Err(ExportError::UnsupportedFeature("r188 rough diffuse/retroreflective material without glTF extension"));}
         let mut physical=|name:&'static str,value:String|{self.physical_extensions.insert(name);extensions.push(format!("\"{name}\":{value}"));};

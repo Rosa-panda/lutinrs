@@ -493,6 +493,15 @@ impl MaterialLoader{
         if let Some(name)=j.get("name"){m.name=name.string()?.to_owned();}
         let vec2=|name:&str,default:[f32;2]|->Result<[f32;2],LoaderError>{let Some(value)=j.get(name)else{return Ok(default);};let a=value.array()?;if a.len()!=2{return Err(LoaderError::Malformed{line:0});}let v=[a[0].number()?as f32,a[1].number()?as f32];if v.iter().any(|x|!x.is_finite()){return Err(LoaderError::NonFinite{line:0});}Ok(v)};
         let[x,y]=vec2("normalScale",[1.0;2])?;m.normal_scale=Vector2::new(x,y);let[x,y]=vec2("clearcoatNormalScale",[1.0;2])?;m.clearcoat_normal_scale=Vector2::new(x,y);m.ao_map_intensity=number("aoMapIntensity",1.0)?;
+        m.light_map_intensity=number("lightMapIntensity",1.0)?;m.env_map_intensity=number("envMapIntensity",1.0)?;
+        m.bump_scale=number("bumpScale",1.0)?;m.displacement_scale=number("displacementScale",1.0)?;m.displacement_bias=number("displacementBias",0.0)?;
+        if m.light_map_intensity<0.0||m.env_map_intensity<0.0{return Err(LoaderError::Malformed{line:0});}
+        m.normal_map_type=match uint("normalMapType",0)?{0=>crate::NormalMapType::TangentSpace,1=>crate::NormalMapType::ObjectSpace,_=>return Err(LoaderError::Unsupported{line:0})};
+        if let Some(value)=j.get("envMapRotation"){
+            let a=value.array()?;if a.len()!=4{return Err(LoaderError::Malformed{line:0});}
+            let order=match a[3].string()?{"XYZ"=>crate::EulerOrder::XYZ,"XZY"=>crate::EulerOrder::XZY,"YXZ"=>crate::EulerOrder::YXZ,"YZX"=>crate::EulerOrder::YZX,"ZXY"=>crate::EulerOrder::ZXY,"ZYX"=>crate::EulerOrder::ZYX,_=>return Err(LoaderError::Unsupported{line:0})};
+            m.env_map_rotation=crate::OrderedEuler::new(record_f32(&a[0])?,record_f32(&a[1])?,record_f32(&a[2])?,order);
+        }
         let p=&mut m.physical;p.ior=number("ior",p.ior)?;
         if j.get("ior").is_none()&&j.get("reflectivity").is_some(){let reflectivity=number("reflectivity",0.5)?;p.set_reflectivity(reflectivity).map_err(|_|LoaderError::Malformed{line:0})?;}
         p.transmission=number("transmission",p.transmission)?;p.thickness=number("thickness",p.thickness)?;
@@ -507,7 +516,10 @@ impl MaterialLoader{
         m.options.depth_func=match uint("depthFunc",3)?{0=>crate::DepthFunction::Never,1=>crate::DepthFunction::Always,2=>crate::DepthFunction::Less,3=>crate::DepthFunction::LessEqual,4=>crate::DepthFunction::Equal,5=>crate::DepthFunction::GreaterEqual,6=>crate::DepthFunction::Greater,7=>crate::DepthFunction::NotEqual,_=>return Err(LoaderError::Malformed{line:0})};
         m.options.depth_test=boolean("depthTest",true)?;m.options.depth_write=boolean("depthWrite",true)?;m.options.color_write=boolean("colorWrite",true)?;
         m.options.alpha_hash=boolean("alphaHash",false)?;m.options.premultiplied_alpha=boolean("premultipliedAlpha",false)?;
-        m.options.wireframe=boolean("wireframe",false)?;m.options.wireframe_linewidth=number("wireframeLinewidth",1.0)?;m.options.dithering=boolean("dithering",false)?;
+        m.options.wireframe=boolean("wireframe",false)?;m.options.wireframe_linewidth=number("wireframeLinewidth",1.0)?;
+        if let Some(value)=j.get("wireframeLinecap"){m.options.wireframe_linecap=match value.string()?{"butt"=>crate::WireframeCap::Butt,"round"=>crate::WireframeCap::Round,"square"=>crate::WireframeCap::Square,_=>return Err(LoaderError::Unsupported{line:0})};}
+        if let Some(value)=j.get("wireframeLinejoin"){m.options.wireframe_linejoin=match value.string()?{"round"=>crate::WireframeJoin::Round,"bevel"=>crate::WireframeJoin::Bevel,"miter"=>crate::WireframeJoin::Miter,_=>return Err(LoaderError::Unsupported{line:0})};}
+m.options.dithering=boolean("dithering",false)?;
         m.options.polygon_offset=boolean("polygonOffset",false)?;m.options.polygon_offset_factor=number("polygonOffsetFactor",0.0)?;m.options.polygon_offset_units=number("polygonOffsetUnits",0.0)?;
         m.options.stencil_write=boolean("stencilWrite",false)?;
         m.options.stencil_func=match uint("stencilFunc",519)?{512=>crate::DepthFunction::Never,513=>crate::DepthFunction::Less,514=>crate::DepthFunction::Equal,515=>crate::DepthFunction::LessEqual,516=>crate::DepthFunction::Greater,517=>crate::DepthFunction::NotEqual,518=>crate::DepthFunction::GreaterEqual,519=>crate::DepthFunction::Always,_=>return Err(LoaderError::Malformed{line:0})};

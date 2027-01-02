@@ -43,7 +43,7 @@ impl GLTFExporter{
         }
         fn textures(m:&crate::MeshStandardMaterial,max:Option<u32>)->Result<(),AssetExportError>{
             let Some(max)=max else{return Ok(());};if max==0{return Err(AssetExportError::InvalidValue);}
-            for image in [&m.maps.map,&m.maps.alpha_map,&m.maps.normal_map,&m.maps.ao_map,&m.maps.emissive_map,&m.maps.roughness_map,&m.maps.metalness_map,&m.maps.clearcoat_map,&m.maps.clearcoat_roughness_map,&m.maps.clearcoat_normal_map,&m.maps.transmission_map,&m.maps.thickness_map,&m.maps.sheen_color_map,&m.maps.sheen_roughness_map,&m.maps.diffuse_roughness_map,&m.maps.specular_intensity_map,&m.maps.specular_color_map,&m.maps.iridescence_map,&m.maps.iridescence_thickness_map,&m.maps.anisotropy_map].into_iter().flatten(){
+            for image in [&m.maps.map,&m.maps.alpha_map,&m.maps.normal_map,&m.maps.light_map,&m.maps.bump_map,&m.maps.displacement_map,&m.maps.ao_map,&m.maps.emissive_map,&m.maps.roughness_map,&m.maps.metalness_map,&m.maps.clearcoat_map,&m.maps.clearcoat_roughness_map,&m.maps.clearcoat_normal_map,&m.maps.transmission_map,&m.maps.thickness_map,&m.maps.sheen_color_map,&m.maps.sheen_roughness_map,&m.maps.diffuse_roughness_map,&m.maps.specular_intensity_map,&m.maps.specular_color_map,&m.maps.iridescence_map,&m.maps.iridescence_thickness_map,&m.maps.anisotropy_map].into_iter().flatten(){
                 match &image.source.data{crate::SourceData::Image(img) if img.width<=max&&img.height<=max=>{},_=>return Err(AssetExportError::Unsupported("texture exceeds configured size or is not ordinary 2D image"))}
             }Ok(())
         }

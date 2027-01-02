@@ -16,19 +16,25 @@ pub enum BlendEquation{#[default] Add,Subtract,ReverseSubtract,Min,Max}
 pub enum BlendFactor{Zero,One,SrcColor,OneMinusSrcColor,#[default] SrcAlpha,OneMinusSrcAlpha,DstAlpha,OneMinusDstAlpha,DstColor,OneMinusDstColor,SrcAlphaSaturate,ConstantColor,OneMinusConstantColor,ConstantAlpha,OneMinusConstantAlpha}
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
 pub enum StencilOperation{#[default] Keep,Zero,Replace,Increment,Decrement,IncrementWrap,DecrementWrap,Invert}
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub enum NormalMapType{#[default] TangentSpace,ObjectSpace}
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub enum WireframeCap{Butt,#[default] Round,Square}
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub enum WireframeJoin{#[default] Round,Bevel,Miter}
 #[derive(Clone,Debug,PartialEq)]
 pub struct MaterialOptions{
     pub side:MaterialSide,pub blending:Blending,pub blend_src:BlendFactor,pub blend_dst:BlendFactor,pub blend_equation:BlendEquation,
     pub depth_func:DepthFunction,pub depth_test:bool,pub depth_write:bool,pub color_write:bool,pub visible:bool,
     pub alpha_test:f32,pub alpha_hash:bool,pub premultiplied_alpha:bool,pub tone_mapped:bool,pub fog:bool,
-    pub wireframe:bool,pub wireframe_linewidth:f32,pub dithering:bool,
+    pub wireframe:bool,pub wireframe_linewidth:f32,pub wireframe_linecap:WireframeCap,pub wireframe_linejoin:WireframeJoin,pub dithering:bool,
     pub polygon_offset:bool,pub polygon_offset_factor:f32,pub polygon_offset_units:f32,
     pub stencil_write:bool,pub stencil_func:DepthFunction,pub stencil_ref:u32,pub stencil_write_mask:u32,pub stencil_func_mask:u32,
     pub stencil_fail:StencilOperation,pub stencil_z_fail:StencilOperation,pub stencil_z_pass:StencilOperation,
     pub clipping_planes:Vec<Plane>,pub clip_intersection:bool,pub clip_shadows:bool,
 }
 impl Default for MaterialOptions{
-    fn default()->Self{Self{side:MaterialSide::Front,blending:Blending::Normal,blend_src:BlendFactor::SrcAlpha,blend_dst:BlendFactor::OneMinusSrcAlpha,blend_equation:BlendEquation::Add,depth_func:DepthFunction::LessEqual,depth_test:true,depth_write:true,color_write:true,visible:true,alpha_test:0.0,alpha_hash:false,premultiplied_alpha:false,tone_mapped:true,fog:true,wireframe:false,wireframe_linewidth:1.0,dithering:false,polygon_offset:false,polygon_offset_factor:0.0,polygon_offset_units:0.0,stencil_write:false,stencil_func:DepthFunction::Always,stencil_ref:0,stencil_write_mask:255,stencil_func_mask:255,stencil_fail:StencilOperation::Keep,stencil_z_fail:StencilOperation::Keep,stencil_z_pass:StencilOperation::Keep,clipping_planes:Vec::new(),clip_intersection:false,clip_shadows:false}}
+    fn default()->Self{Self{side:MaterialSide::Front,blending:Blending::Normal,blend_src:BlendFactor::SrcAlpha,blend_dst:BlendFactor::OneMinusSrcAlpha,blend_equation:BlendEquation::Add,depth_func:DepthFunction::LessEqual,depth_test:true,depth_write:true,color_write:true,visible:true,alpha_test:0.0,alpha_hash:false,premultiplied_alpha:false,tone_mapped:true,fog:true,wireframe:false,wireframe_linewidth:1.0,wireframe_linecap:WireframeCap::Round,wireframe_linejoin:WireframeJoin::Round,dithering:false,polygon_offset:false,polygon_offset_factor:0.0,polygon_offset_units:0.0,stencil_write:false,stencil_func:DepthFunction::Always,stencil_ref:0,stencil_write_mask:255,stencil_func_mask:255,stencil_fail:StencilOperation::Keep,stencil_z_fail:StencilOperation::Keep,stencil_z_pass:StencilOperation::Keep,clipping_planes:Vec::new(),clip_intersection:false,clip_shadows:false}}
 }
 
 #[derive(Clone,Debug,Default,PartialEq)]
@@ -45,7 +51,7 @@ pub struct MaterialTextures{
 }
 impl MaterialTextures{
     pub fn standard_channels(&self)->impl Iterator<Item=u8>+'_ {
-        [self.map.as_ref(),self.alpha_map.as_ref(),self.normal_map.as_ref(),self.ao_map.as_ref(),self.roughness_map.as_ref(),self.metalness_map.as_ref(),self.emissive_map.as_ref(),self.clearcoat_map.as_ref(),self.clearcoat_roughness_map.as_ref(),self.clearcoat_normal_map.as_ref(),self.transmission_map.as_ref(),self.thickness_map.as_ref(),self.sheen_color_map.as_ref(),self.sheen_roughness_map.as_ref(),self.diffuse_roughness_map.as_ref(),self.iridescence_map.as_ref(),self.iridescence_thickness_map.as_ref(),self.anisotropy_map.as_ref(),self.specular_intensity_map.as_ref(),self.specular_color_map.as_ref()].into_iter().flatten().map(|t|t.channel)
+        [self.map.as_ref(),self.alpha_map.as_ref(),self.normal_map.as_ref(),self.light_map.as_ref(),self.bump_map.as_ref(),self.displacement_map.as_ref(),self.ao_map.as_ref(),self.roughness_map.as_ref(),self.metalness_map.as_ref(),self.emissive_map.as_ref(),self.clearcoat_map.as_ref(),self.clearcoat_roughness_map.as_ref(),self.clearcoat_normal_map.as_ref(),self.transmission_map.as_ref(),self.thickness_map.as_ref(),self.sheen_color_map.as_ref(),self.sheen_roughness_map.as_ref(),self.diffuse_roughness_map.as_ref(),self.iridescence_map.as_ref(),self.iridescence_thickness_map.as_ref(),self.anisotropy_map.as_ref(),self.specular_intensity_map.as_ref(),self.specular_color_map.as_ref()].into_iter().flatten().map(|t|t.channel)
     }
     pub fn has_any(&self)->bool{self.map.is_some()||self.alpha_map.is_some()||self.has_advanced()}
     pub fn has_advanced(&self)->bool{
@@ -91,6 +97,13 @@ pub struct MaterialPatch {
     pub normal_scale:Option<Vector2>,
     pub clearcoat_normal_scale:Option<Vector2>,
     pub ao_map_intensity:Option<f32>,
+    pub normal_map_type:Option<NormalMapType>,
+    pub light_map_intensity:Option<f32>,
+    pub env_map_intensity:Option<f32>,
+    pub env_map_rotation:Option<crate::OrderedEuler>,
+    pub bump_scale:Option<f32>,
+    pub displacement_scale:Option<f32>,
+    pub displacement_bias:Option<f32>,
     pub flat_shading:Option<bool>,
     pub model:Option<MaterialModel>,
     pub options:Option<MaterialOptions>,
@@ -116,6 +129,13 @@ impl MeshStandardMaterial{
         if let Some(v)=patch.normal_scale{next.normal_scale=v;}
         if let Some(v)=patch.clearcoat_normal_scale{next.clearcoat_normal_scale=v;}
         if let Some(v)=patch.ao_map_intensity{next.ao_map_intensity=v;}
+        if let Some(v)=patch.normal_map_type{next.normal_map_type=v;}
+        if let Some(v)=patch.light_map_intensity{next.light_map_intensity=v;}
+        if let Some(v)=patch.env_map_intensity{next.env_map_intensity=v;}
+        if let Some(v)=patch.env_map_rotation{next.env_map_rotation=v;}
+        if let Some(v)=patch.bump_scale{next.bump_scale=v;}
+        if let Some(v)=patch.displacement_scale{next.displacement_scale=v;}
+        if let Some(v)=patch.displacement_bias{next.displacement_bias=v;}
         if let Some(v)=patch.flat_shading{next.flat_shading=v;}
         if let Some(v)=patch.model{next.model=v;}
         if let Some(v)=patch.options{next.options=v;}
@@ -123,7 +143,7 @@ impl MeshStandardMaterial{
         if let Some(v)=patch.physical{next.physical=v;}
         if next.name.len()>4096||!next.color.is_finite()||!next.emissive.is_finite()||!next.normal_scale.is_finite()||!next.clearcoat_normal_scale.is_finite(){return Err(crate::MathError::InvalidParameter);}
         if [next.roughness,next.metalness,next.opacity,next.clearcoat,next.clearcoat_roughness,next.options.alpha_test].iter().any(|&x|!(0.0..=1.0).contains(&x)){return Err(crate::MathError::InvalidParameter);}
-        if [next.emissive_intensity,next.ao_map_intensity,next.options.wireframe_linewidth].iter().any(|x|!x.is_finite()||*x<0.0)||![next.options.polygon_offset_factor,next.options.polygon_offset_units].into_iter().all(f32::is_finite){return Err(crate::MathError::NonFinite);}
+        if [next.emissive_intensity,next.ao_map_intensity,next.light_map_intensity,next.env_map_intensity,next.options.wireframe_linewidth].iter().any(|x|!x.is_finite()||*x<0.0)||![next.options.polygon_offset_factor,next.options.polygon_offset_units,next.bump_scale,next.displacement_scale,next.displacement_bias].into_iter().all(f32::is_finite)||!next.env_map_rotation.angles.is_finite(){return Err(crate::MathError::NonFinite);}
         // Keep backend-specific validation separate: arbitrary shader and
         // physical parameters remain descriptions, not execution promises.
         *self=next;Ok(self)

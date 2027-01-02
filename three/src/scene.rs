@@ -148,6 +148,9 @@ pub struct MeshStandardMaterial {
     pub normal_scale:crate::Vector2,
     pub clearcoat_normal_scale:crate::Vector2,
     pub ao_map_intensity:f32,
+    pub normal_map_type:crate::NormalMapType,
+    pub light_map_intensity:f32,pub env_map_intensity:f32,pub env_map_rotation:crate::OrderedEuler,
+    pub bump_scale:f32,pub displacement_scale:f32,pub displacement_bias:f32,
     /// Use geometric face normals instead of interpolated vertex normals.
     pub flat_shading: bool,
     pub model: MaterialModel,
@@ -171,6 +174,8 @@ impl Default for MeshStandardMaterial {
             clearcoat: 0.0,
             clearcoat_roughness: 0.0,
             normal_scale:crate::Vector2::new(1.0,1.0),clearcoat_normal_scale:crate::Vector2::new(1.0,1.0),ao_map_intensity:1.0,
+            normal_map_type:crate::NormalMapType::TangentSpace,light_map_intensity:1.0,env_map_intensity:1.0,env_map_rotation:crate::OrderedEuler::default(),
+            bump_scale:1.0,displacement_scale:1.0,displacement_bias:0.0,
             flat_shading: false,
             model: MaterialModel::Standard,
             options: MaterialOptions::default(),

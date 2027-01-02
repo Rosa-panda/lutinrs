@@ -216,6 +216,14 @@ pub(crate) fn material_record(uuid:&str,m:&MeshStandardMaterial)->Result<String,
     w.floats("normalScale",&[m.normal_scale.x,m.normal_scale.y])?;
     w.floats("clearcoatNormalScale",&[m.clearcoat_normal_scale.x,m.clearcoat_normal_scale.y])?;
     w.f("aoMapIntensity",m.ao_map_intensity)?;
+    if m.light_map_intensity<0.0||m.env_map_intensity<0.0{return Err(Error::Invalid);}
+    w.f("lightMapIntensity",m.light_map_intensity)?;w.f("envMapIntensity",m.env_map_intensity)?;
+    w.f("bumpScale",m.bump_scale)?;w.f("displacementScale",m.displacement_scale)?;w.f("displacementBias",m.displacement_bias)?;
+    w.i("normalMapType",match m.normal_map_type{crate::NormalMapType::TangentSpace=>0,crate::NormalMapType::ObjectSpace=>1})?;
+    let r=m.env_map_rotation;let order=match r.order{crate::EulerOrder::XYZ=>"XYZ",crate::EulerOrder::XZY=>"XZY",crate::EulerOrder::YXZ=>"YXZ",crate::EulerOrder::YZX=>"YZX",crate::EulerOrder::ZXY=>"ZXY",crate::EulerOrder::ZYX=>"ZYX"};
+    w.field("envMapRotation")?;w.push("[")?;w.number(f64::from(r.angles.x))?;w.push(",")?;w.number(f64::from(r.angles.y))?;w.push(",")?;w.number(f64::from(r.angles.z))?;w.push(",")?;w.text(order)?;w.push("]")?;
+    w.s("wireframeLinecap",match o.wireframe_linecap{crate::WireframeCap::Butt=>"butt",crate::WireframeCap::Round=>"round",crate::WireframeCap::Square=>"square"})?;
+    w.s("wireframeLinejoin",match o.wireframe_linejoin{crate::WireframeJoin::Round=>"round",crate::WireframeJoin::Bevel=>"bevel",crate::WireframeJoin::Miter=>"miter"})?;
     w.f("ior",p.ior)?;
     if kind=="MeshPhysicalMaterial"{
         if p.ior>7.0/3.0{return Err(Error::UnsupportedFeature("IOR outside native Three reflectivity range"));}

@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 375,
+  "count": 378,
   "examples": [
     {
       "name": "model",
@@ -213,7 +213,7 @@
       "rust_path": "lutinrs_three::inspect_studio",
       "category": "CPU preview",
       "source_path": "src/studio.rs",
-      "source_line": 1741,
+      "source_line": 1791,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -223,7 +223,7 @@
       "rust_path": "lutinrs_three::render_camera",
       "category": "CPU preview",
       "source_path": "src/studio.rs",
-      "source_line": 1850,
+      "source_line": 1900,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -233,7 +233,7 @@
       "rust_path": "lutinrs_three::render_four_views",
       "category": "CPU preview",
       "source_path": "src/studio.rs",
-      "source_line": 1667,
+      "source_line": 1717,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -243,7 +243,7 @@
       "rust_path": "lutinrs_three::render_four_views_with_settings",
       "category": "CPU preview",
       "source_path": "src/studio.rs",
-      "source_line": 1676,
+      "source_line": 1726,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -253,7 +253,7 @@
       "rust_path": "lutinrs_three::render_studio",
       "category": "CPU preview",
       "source_path": "src/studio.rs",
-      "source_line": 1287,
+      "source_line": 1337,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -263,7 +263,7 @@
       "rust_path": "lutinrs_three::render_studio_with_settings",
       "category": "CPU preview",
       "source_path": "src/studio.rs",
-      "source_line": 1296,
+      "source_line": 1346,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -293,7 +293,7 @@
       "rust_path": "lutinrs_three::StudioReport",
       "category": "CPU preview",
       "source_path": "src/studio.rs",
-      "source_line": 1735,
+      "source_line": 1785,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -943,7 +943,7 @@
       "rust_path": "lutinrs_three::CompressedTextureLoader",
       "category": "local asset parsing",
       "source_path": "src/loaders.rs",
-      "source_line": 859,
+      "source_line": 871,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -953,7 +953,7 @@
       "rust_path": "lutinrs_three::CubeTextureLoader",
       "category": "local asset parsing",
       "source_path": "src/loaders.rs",
-      "source_line": 841,
+      "source_line": 853,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -963,7 +963,7 @@
       "rust_path": "lutinrs_three::DataTextureLoader",
       "category": "local asset parsing",
       "source_path": "src/loaders.rs",
-      "source_line": 835,
+      "source_line": 847,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -993,7 +993,7 @@
       "rust_path": "lutinrs_three::ImageBitmapLoader",
       "category": "local asset parsing",
       "source_path": "src/loaders.rs",
-      "source_line": 825,
+      "source_line": 837,
       "declared_as": "type",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -1003,7 +1003,7 @@
       "rust_path": "lutinrs_three::ImageLoader",
       "category": "local asset parsing",
       "source_path": "src/loaders.rs",
-      "source_line": 820,
+      "source_line": 832,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -1093,7 +1093,7 @@
       "rust_path": "lutinrs_three::ObjectLoader",
       "category": "local asset parsing",
       "source_path": "src/loaders.rs",
-      "source_line": 539,
+      "source_line": 551,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -1113,7 +1113,7 @@
       "rust_path": "lutinrs_three::PngImageLoader",
       "category": "local asset parsing",
       "source_path": "src/loaders.rs",
-      "source_line": 880,
+      "source_line": 892,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -1123,7 +1123,7 @@
       "rust_path": "lutinrs_three::RawImageLayout",
       "category": "local asset parsing",
       "source_path": "src/loaders.rs",
-      "source_line": 810,
+      "source_line": 822,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -1143,7 +1143,7 @@
       "rust_path": "lutinrs_three::TextureLoader",
       "category": "local asset parsing",
       "source_path": "src/loaders.rs",
-      "source_line": 826,
+      "source_line": 838,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -1433,7 +1433,7 @@
       "rust_path": "lutinrs_three::DepthPacking",
       "category": "material data and CPU-supported variants",
       "source_path": "src/materials.rs",
-      "source_line": 63,
+      "source_line": 69,
       "declared_as": "enum",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -1463,7 +1463,7 @@
       "rust_path": "lutinrs_three::Material",
       "category": "material data and CPU-supported variants",
       "source_path": "src/materials.rs",
-      "source_line": 133,
+      "source_line": 153,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -1473,7 +1473,7 @@
       "rust_path": "lutinrs_three::MaterialModel",
       "category": "material data and CPU-supported variants",
       "source_path": "src/materials.rs",
-      "source_line": 69,
+      "source_line": 75,
       "declared_as": "enum",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -1483,7 +1483,7 @@
       "rust_path": "lutinrs_three::MaterialOptions",
       "category": "material data and CPU-supported variants",
       "source_path": "src/materials.rs",
-      "source_line": 20,
+      "source_line": 26,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -1503,7 +1503,7 @@
       "rust_path": "lutinrs_three::MaterialTextures",
       "category": "material data and CPU-supported variants",
       "source_path": "src/materials.rs",
-      "source_line": 35,
+      "source_line": 41,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -1593,7 +1593,7 @@
       "rust_path": "lutinrs_three::PhysicalParameters",
       "category": "material data and CPU-supported variants",
       "source_path": "src/materials.rs",
-      "source_line": 56,
+      "source_line": 62,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -1633,7 +1633,7 @@
       "rust_path": "lutinrs_three::ShaderParameters",
       "category": "material data and CPU-supported variants",
       "source_path": "src/materials.rs",
-      "source_line": 67,
+      "source_line": 73,
       "declared_as": "struct",
       "scope": "data_description_or_selected_cpu_ops",
       "validation": "local_validation_required"
@@ -1673,7 +1673,7 @@
       "rust_path": "lutinrs_three::UniformValue",
       "category": "material data and CPU-supported variants",
       "source_path": "src/materials.rs",
-      "source_line": 65,
+      "source_line": 71,
       "declared_as": "enum",
       "scope": "data_description_or_selected_cpu_ops",
       "validation": "local_validation_required"
@@ -2273,7 +2273,7 @@
       "rust_path": "lutinrs_three::AmbientOcclusion",
       "category": "owned scene hierarchy",
       "source_path": "src/scene.rs",
-      "source_line": 521,
+      "source_line": 526,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2293,7 +2293,7 @@
       "rust_path": "lutinrs_three::Group",
       "category": "owned scene hierarchy",
       "source_path": "src/scene.rs",
-      "source_line": 357,
+      "source_line": 362,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2303,7 +2303,7 @@
       "rust_path": "lutinrs_three::InstancedMesh",
       "category": "owned scene hierarchy",
       "source_path": "src/scene.rs",
-      "source_line": 232,
+      "source_line": 237,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2313,7 +2313,7 @@
       "rust_path": "lutinrs_three::Mesh",
       "category": "owned scene hierarchy",
       "source_path": "src/scene.rs",
-      "source_line": 183,
+      "source_line": 188,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2343,7 +2343,7 @@
       "rust_path": "lutinrs_three::Node",
       "category": "owned scene hierarchy",
       "source_path": "src/scene.rs",
-      "source_line": 386,
+      "source_line": 391,
       "declared_as": "enum",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2373,7 +2373,7 @@
       "rust_path": "lutinrs_three::Scene",
       "category": "owned scene hierarchy",
       "source_path": "src/scene.rs",
-      "source_line": 488,
+      "source_line": 493,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2893,7 +2893,7 @@
       "rust_path": "lutinrs_three::export_glb",
       "category": "static glTF export",
       "source_path": "src/glb.rs",
-      "source_line": 826,
+      "source_line": 827,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2903,7 +2903,7 @@
       "rust_path": "lutinrs_three::export_gltf_json",
       "category": "static glTF export",
       "source_path": "src/glb.rs",
-      "source_line": 939,
+      "source_line": 940,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2923,7 +2923,7 @@
       "rust_path": "lutinrs_three::GltfDocument",
       "category": "static glTF export",
       "source_path": "src/glb.rs",
-      "source_line": 938,
+      "source_line": 939,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -3633,7 +3633,7 @@
       "rust_path": "lutinrs_three::MaterialPatch",
       "category": "material data and CPU-supported variants",
       "source_path": "src/materials.rs",
-      "source_line": 78,
+      "source_line": 84,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -3783,7 +3783,7 @@
       "rust_path": "lutinrs_three::export_glb_with_gpu_instances",
       "category": "static glTF export",
       "source_path": "src/glb.rs",
-      "source_line": 829,
+      "source_line": 830,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -3793,8 +3793,38 @@
       "rust_path": "lutinrs_three::export_gltf_json_with_gpu_instances",
       "category": "static glTF export",
       "source_path": "src/glb.rs",
-      "source_line": 940,
+      "source_line": 941,
       "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "NormalMapType",
+      "rust_path": "lutinrs_three::NormalMapType",
+      "category": "material data and CPU-supported variants",
+      "source_path": "src/materials.rs",
+      "source_line": 20,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "WireframeCap",
+      "rust_path": "lutinrs_three::WireframeCap",
+      "category": "material data and CPU-supported variants",
+      "source_path": "src/materials.rs",
+      "source_line": 22,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "WireframeJoin",
+      "rust_path": "lutinrs_three::WireframeJoin",
+      "category": "material data and CPU-supported variants",
+      "source_path": "src/materials.rs",
+      "source_line": 24,
+      "declared_as": "enum",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
     }

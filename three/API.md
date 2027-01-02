@@ -29,15 +29,15 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## CPU preview
 
-`lutinrs_three::inspect_studio` — [src/studio.rs](src/studio.rs#L1741)  
-`lutinrs_three::render_camera` — [src/studio.rs](src/studio.rs#L1850)  
-`lutinrs_three::render_four_views` — [src/studio.rs](src/studio.rs#L1667)  
-`lutinrs_three::render_four_views_with_settings` — [src/studio.rs](src/studio.rs#L1676)  
-`lutinrs_three::render_studio` — [src/studio.rs](src/studio.rs#L1287)  
-`lutinrs_three::render_studio_with_settings` — [src/studio.rs](src/studio.rs#L1296)  
+`lutinrs_three::inspect_studio` — [src/studio.rs](src/studio.rs#L1791)  
+`lutinrs_three::render_camera` — [src/studio.rs](src/studio.rs#L1900)  
+`lutinrs_three::render_four_views` — [src/studio.rs](src/studio.rs#L1717)  
+`lutinrs_three::render_four_views_with_settings` — [src/studio.rs](src/studio.rs#L1726)  
+`lutinrs_three::render_studio` — [src/studio.rs](src/studio.rs#L1337)  
+`lutinrs_three::render_studio_with_settings` — [src/studio.rs](src/studio.rs#L1346)  
 `lutinrs_three::StudioError` — [src/studio.rs](src/studio.rs#L12)  
 `lutinrs_three::StudioImage` — [src/studio.rs](src/studio.rs#L61)  
-`lutinrs_three::StudioReport` — [src/studio.rs](src/studio.rs#L1735)  
+`lutinrs_three::StudioReport` — [src/studio.rs](src/studio.rs#L1785)  
 `lutinrs_three::StudioSettings` — [src/studio.rs](src/studio.rs#L46)  
 `lutinrs_three::StudioView` — [src/studio.rs](src/studio.rs#L34)
 
@@ -130,13 +130,13 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 `lutinrs_three::ObjDocument` — [src/mesh_text_import.rs](src/mesh_text_import.rs#L221)  
 `lutinrs_three::BufferGeometryLoader` — [src/loaders.rs](src/loaders.rs#L375)  
 `lutinrs_three::Cache` — [src/loaders.rs](src/loaders.rs#L37)  
-`lutinrs_three::CompressedTextureLoader` — [src/loaders.rs](src/loaders.rs#L859)  
-`lutinrs_three::CubeTextureLoader` — [src/loaders.rs](src/loaders.rs#L841)  
-`lutinrs_three::DataTextureLoader` — [src/loaders.rs](src/loaders.rs#L835)  
+`lutinrs_three::CompressedTextureLoader` — [src/loaders.rs](src/loaders.rs#L871)  
+`lutinrs_three::CubeTextureLoader` — [src/loaders.rs](src/loaders.rs#L853)  
+`lutinrs_three::DataTextureLoader` — [src/loaders.rs](src/loaders.rs#L847)  
 `lutinrs_three::FileLoader` — [src/loaders.rs](src/loaders.rs#L154)  
 `lutinrs_three::GLTFLoader` — [src/loaders.rs](src/loaders.rs#L179)  
-`lutinrs_three::ImageBitmapLoader` — [src/loaders.rs](src/loaders.rs#L825)  
-`lutinrs_three::ImageLoader` — [src/loaders.rs](src/loaders.rs#L820)  
+`lutinrs_three::ImageBitmapLoader` — [src/loaders.rs](src/loaders.rs#L837)  
+`lutinrs_three::ImageLoader` — [src/loaders.rs](src/loaders.rs#L832)  
 `lutinrs_three::Loader` — [src/loaders.rs](src/loaders.rs#L129)  
 `lutinrs_three::LoaderError` — [src/loaders.rs](src/loaders.rs#L15)  
 `lutinrs_three::LoadingEvent` — [src/loaders.rs](src/loaders.rs#L79)  
@@ -145,12 +145,12 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 `lutinrs_three::LoadingProgress` — [src/loaders.rs](src/loaders.rs#L70)  
 `lutinrs_three::LoadingTicket` — [src/loaders.rs](src/loaders.rs#L68)  
 `lutinrs_three::MaterialLoader` — [src/loaders.rs](src/loaders.rs#L421)  
-`lutinrs_three::ObjectLoader` — [src/loaders.rs](src/loaders.rs#L539)  
+`lutinrs_three::ObjectLoader` — [src/loaders.rs](src/loaders.rs#L551)  
 `lutinrs_three::OBJLoader` — [src/loaders.rs](src/loaders.rs#L232)  
-`lutinrs_three::PngImageLoader` — [src/loaders.rs](src/loaders.rs#L880)  
-`lutinrs_three::RawImageLayout` — [src/loaders.rs](src/loaders.rs#L810)  
+`lutinrs_three::PngImageLoader` — [src/loaders.rs](src/loaders.rs#L892)  
+`lutinrs_three::RawImageLayout` — [src/loaders.rs](src/loaders.rs#L822)  
 `lutinrs_three::STLLoader` — [src/loaders.rs](src/loaders.rs#L299)  
-`lutinrs_three::TextureLoader` — [src/loaders.rs](src/loaders.rs#L826)
+`lutinrs_three::TextureLoader` — [src/loaders.rs](src/loaders.rs#L838)
 
 ## local PLY assets
 
@@ -167,19 +167,22 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## material data and CPU-supported variants
 
-`lutinrs_three::MaterialPatch` — [src/materials.rs](src/materials.rs#L78)  
+`lutinrs_three::WireframeJoin` — [src/materials.rs](src/materials.rs#L24)  
+`lutinrs_three::WireframeCap` — [src/materials.rs](src/materials.rs#L22)  
+`lutinrs_three::NormalMapType` — [src/materials.rs](src/materials.rs#L20)  
+`lutinrs_three::MaterialPatch` — [src/materials.rs](src/materials.rs#L84)  
 `lutinrs_three::BlendEquation` — [src/materials.rs](src/materials.rs#L14)  
 `lutinrs_three::BlendFactor` — [src/materials.rs](src/materials.rs#L16)  
 `lutinrs_three::Blending` — [src/materials.rs](src/materials.rs#L10)  
 `lutinrs_three::DepthFunction` — [src/materials.rs](src/materials.rs#L12)  
-`lutinrs_three::DepthPacking` — [src/materials.rs](src/materials.rs#L63)  
+`lutinrs_three::DepthPacking` — [src/materials.rs](src/materials.rs#L69)  
 `lutinrs_three::LineBasicMaterial` — [src/materials.rs](src/materials.rs)  
 `lutinrs_three::LineDashedMaterial` — [src/materials.rs](src/materials.rs)  
-`lutinrs_three::Material` — [src/materials.rs](src/materials.rs#L133)  
-`lutinrs_three::MaterialModel` — [src/materials.rs](src/materials.rs#L69)  
-`lutinrs_three::MaterialOptions` — [src/materials.rs](src/materials.rs#L20)  
+`lutinrs_three::Material` — [src/materials.rs](src/materials.rs#L153)  
+`lutinrs_three::MaterialModel` — [src/materials.rs](src/materials.rs#L75)  
+`lutinrs_three::MaterialOptions` — [src/materials.rs](src/materials.rs#L26)  
 `lutinrs_three::MaterialSide` — [src/materials.rs](src/materials.rs#L8)  
-`lutinrs_three::MaterialTextures` — [src/materials.rs](src/materials.rs#L35)  
+`lutinrs_three::MaterialTextures` — [src/materials.rs](src/materials.rs#L41)  
 `lutinrs_three::MeshBasicMaterial` — [src/materials.rs](src/materials.rs)  
 `lutinrs_three::MeshDepthMaterial` — [src/materials.rs](src/materials.rs)  
 `lutinrs_three::MeshDistanceMaterial` — [src/materials.rs](src/materials.rs)  
@@ -188,15 +191,15 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 `lutinrs_three::MeshNormalMaterial` — [src/materials.rs](src/materials.rs)  
 `lutinrs_three::MeshPhongMaterial` — [src/materials.rs](src/materials.rs)  
 `lutinrs_three::MeshToonMaterial` — [src/materials.rs](src/materials.rs)  
-`lutinrs_three::PhysicalParameters` — [src/materials.rs](src/materials.rs#L56)  
+`lutinrs_three::PhysicalParameters` — [src/materials.rs](src/materials.rs#L62)  
 `lutinrs_three::PointsMaterial` — [src/materials.rs](src/materials.rs)  
 `lutinrs_three::RawShaderMaterial` — [src/materials.rs](src/materials.rs) (data/selected CPU operations; backend not implied)  
 `lutinrs_three::ShaderMaterial` — [src/materials.rs](src/materials.rs) (data/selected CPU operations; backend not implied)  
-`lutinrs_three::ShaderParameters` — [src/materials.rs](src/materials.rs#L67) (data/selected CPU operations; backend not implied)  
+`lutinrs_three::ShaderParameters` — [src/materials.rs](src/materials.rs#L73) (data/selected CPU operations; backend not implied)  
 `lutinrs_three::ShadowMaterial` — [src/materials.rs](src/materials.rs)  
 `lutinrs_three::SpriteMaterial` — [src/materials.rs](src/materials.rs)  
 `lutinrs_three::StencilOperation` — [src/materials.rs](src/materials.rs#L18)  
-`lutinrs_three::UniformValue` — [src/materials.rs](src/materials.rs#L65) (data/selected CPU operations; backend not implied)
+`lutinrs_three::UniformValue` — [src/materials.rs](src/materials.rs#L71) (data/selected CPU operations; backend not implied)
 
 ## math
 
@@ -260,17 +263,17 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## owned scene hierarchy
 
-`lutinrs_three::AmbientOcclusion` — [src/scene.rs](src/scene.rs#L521)  
+`lutinrs_three::AmbientOcclusion` — [src/scene.rs](src/scene.rs#L526)  
 `lutinrs_three::ArenaError` — [src/arena.rs](src/arena.rs#L13)  
-`lutinrs_three::Group` — [src/scene.rs](src/scene.rs#L357)  
-`lutinrs_three::InstancedMesh` — [src/scene.rs](src/scene.rs#L232)  
-`lutinrs_three::Mesh` — [src/scene.rs](src/scene.rs#L183)  
+`lutinrs_three::Group` — [src/scene.rs](src/scene.rs#L362)  
+`lutinrs_three::InstancedMesh` — [src/scene.rs](src/scene.rs#L237)  
+`lutinrs_three::Mesh` — [src/scene.rs](src/scene.rs#L188)  
 `lutinrs_three::MeshPhysicalMaterial` — [src/scene.rs](src/scene.rs#L118)  
 `lutinrs_three::MeshStandardMaterial` — [src/scene.rs](src/scene.rs#L134)  
-`lutinrs_three::Node` — [src/scene.rs](src/scene.rs#L386)  
+`lutinrs_three::Node` — [src/scene.rs](src/scene.rs#L391)  
 `lutinrs_three::NodeId` — [src/arena.rs](src/arena.rs#L10)  
 `lutinrs_three::Object3D` — [src/scene.rs](src/scene.rs#L6)  
-`lutinrs_three::Scene` — [src/scene.rs](src/scene.rs#L488)  
+`lutinrs_three::Scene` — [src/scene.rs](src/scene.rs#L493)  
 `lutinrs_three::SceneArena` — [src/arena.rs](src/arena.rs#L22)
 
 ## planar geometry and extrusion
@@ -346,12 +349,12 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## static glTF export
 
-`lutinrs_three::export_gltf_json_with_gpu_instances` — [src/glb.rs](src/glb.rs#L940)  
-`lutinrs_three::export_glb_with_gpu_instances` — [src/glb.rs](src/glb.rs#L829)  
-`lutinrs_three::export_glb` — [src/glb.rs](src/glb.rs#L826)  
-`lutinrs_three::export_gltf_json` — [src/glb.rs](src/glb.rs#L939)  
+`lutinrs_three::export_gltf_json_with_gpu_instances` — [src/glb.rs](src/glb.rs#L941)  
+`lutinrs_three::export_glb_with_gpu_instances` — [src/glb.rs](src/glb.rs#L830)  
+`lutinrs_three::export_glb` — [src/glb.rs](src/glb.rs#L827)  
+`lutinrs_three::export_gltf_json` — [src/glb.rs](src/glb.rs#L940)  
 `lutinrs_three::ExportError` — [src/glb.rs](src/glb.rs#L12)  
-`lutinrs_three::GltfDocument` — [src/glb.rs](src/glb.rs#L938)
+`lutinrs_three::GltfDocument` — [src/glb.rs](src/glb.rs#L939)
 
 ## static glTF import
 
