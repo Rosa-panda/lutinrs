@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 453,
+  "count": 457,
   "examples": [
     {
       "name": "model",
@@ -903,7 +903,7 @@
       "rust_path": "lutinrs_three::OBJExporter",
       "category": "local asset export",
       "source_path": "src/exporters.rs",
-      "source_line": 80,
+      "source_line": 83,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -913,7 +913,7 @@
       "rust_path": "lutinrs_three::STLExporter",
       "category": "local asset export",
       "source_path": "src/exporters.rs",
-      "source_line": 114,
+      "source_line": 117,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -1893,7 +1893,7 @@
       "rust_path": "lutinrs_three::SeededRandom",
       "category": "math",
       "source_path": "src/lib.rs",
-      "source_line": 144,
+      "source_line": 146,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2893,7 +2893,7 @@
       "rust_path": "lutinrs_three::export_glb",
       "category": "static glTF export",
       "source_path": "src/glb.rs",
-      "source_line": 833,
+      "source_line": 844,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2903,7 +2903,7 @@
       "rust_path": "lutinrs_three::export_gltf_json",
       "category": "static glTF export",
       "source_path": "src/glb.rs",
-      "source_line": 946,
+      "source_line": 958,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2923,7 +2923,7 @@
       "rust_path": "lutinrs_three::GltfDocument",
       "category": "static glTF export",
       "source_path": "src/glb.rs",
-      "source_line": 945,
+      "source_line": 957,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -3783,7 +3783,7 @@
       "rust_path": "lutinrs_three::export_glb_with_gpu_instances",
       "category": "static glTF export",
       "source_path": "src/glb.rs",
-      "source_line": 836,
+      "source_line": 847,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -3793,7 +3793,7 @@
       "rust_path": "lutinrs_three::export_gltf_json_with_gpu_instances",
       "category": "static glTF export",
       "source_path": "src/glb.rs",
-      "source_line": 947,
+      "source_line": 959,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -4574,6 +4574,46 @@
       "category": "textures",
       "source_path": "src/jpeg_encode.rs",
       "source_line": 188,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "GltfContainerOptions",
+      "rust_path": "lutinrs_three::GltfContainerOptions",
+      "category": "exporters",
+      "source_path": "src/glb.rs",
+      "source_line": 79,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "GltfTextureEncoding",
+      "rust_path": "lutinrs_three::GltfTextureEncoding",
+      "category": "exporters",
+      "source_path": "src/glb.rs",
+      "source_line": 77,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "export_glb_with_options",
+      "rust_path": "lutinrs_three::export_glb_with_options",
+      "category": "exporters",
+      "source_path": "src/glb.rs",
+      "source_line": 848,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "export_gltf_json_with_options",
+      "rust_path": "lutinrs_three::export_gltf_json_with_options",
+      "category": "exporters",
+      "source_path": "src/glb.rs",
+      "source_line": 960,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"

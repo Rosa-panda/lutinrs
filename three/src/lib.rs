@@ -85,7 +85,7 @@ pub use exporters::{AssetExportError,GLTFExporter,GltfExportOptions,GltfOutput,O
 pub use fog::{Fog, FogExp2, FogMode};
 pub use geometry::{Bounds, BufferGeometry, GeometryError, GeometryReport};
 pub use geometry_extended::{LineGeometry, WireframeGeometry, EdgesGeometry, PolyhedronGeometry, ShapeGeometry};
-pub use glb::{export_glb, export_gltf_json, export_glb_with_gpu_instances, export_gltf_json_with_gpu_instances, GltfDocument, ExportError};
+pub use glb::{GltfContainerOptions,GltfTextureEncoding,export_glb_with_options,export_gltf_json_with_options,export_glb, export_gltf_json, export_glb_with_gpu_instances, export_gltf_json_with_gpu_instances, GltfDocument, ExportError};
 pub use hdr::{HDRLoader,RGBELoader};
 pub use helpers::{ArrowHelper,AxesHelper,Box3Helper,BoxHelper,CameraHelper,GridHelper,PlaneHelper,PolarGridHelper,SphereHelper,DirectionalLightHelper,HemisphereLightHelper,PointLightHelper,SpotLightHelper};
 pub use ies::{IESLoader,IesError,IesVersion,IesHorizontalSymmetry,IesMetadata,IesProfile,IES_TILT_SAMPLES,IES_TWIST_SAMPLES};

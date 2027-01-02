@@ -27,6 +27,9 @@ impl GLTFExporter{
     /// static data. Requested TRS conversion rejects sheared/projective
     /// matrices; texture size limits are checked, not silently resampled.
     pub fn parse(&self,scene:&Scene,options:&GltfExportOptions)->Result<GltfOutput,AssetExportError>{
+        self.parse_with_container_options(scene,options,crate::GltfContainerOptions::default())
+    }
+    pub fn parse_with_container_options(&self,scene:&Scene,options:&GltfExportOptions,container:crate::GltfContainerOptions)->Result<GltfOutput,AssetExportError>{
         // Fast path: the normal visible-only export does not clone geometry
         // when all nodes/instances are visible and no TRS conversion or size
         // preflight was requested.
@@ -36,7 +39,7 @@ impl GLTFExporter{
             Node::Additional(a) if matches!(a.as_ref(),crate::AdditionalObject::Batched(m) if m.instances.iter().flatten().any(|i|!i.object.visible))=>needs_copy=true,
             _=>{}
         }});}
-        if !needs_copy{return if options.binary{Ok(GltfOutput::Binary(crate::export_glb(scene)?))}else{Ok(GltfOutput::Json(crate::export_gltf_json(scene,&options.buffer_uri)?))};}
+        if !needs_copy{return if options.binary{Ok(GltfOutput::Binary(crate::export_glb_with_options(scene,container)?))}else{Ok(GltfOutput::Json(crate::export_gltf_json_with_options(scene,&options.buffer_uri,container)?))};}
         let mut copy=scene.clone();let mut count=0usize;
         fn normalize(o:&mut crate::Object3D,trs:bool)->Result<(),AssetExportError>{
             if trs&&!o.matrix_auto_update{let(p,q,s)=o.matrix.decompose()?;o.position=p;o.rotation=crate::Euler::from_quaternion_order(q,crate::EulerOrder::XYZ);o.scale=s;o.matrix_auto_update=true;}Ok(())
@@ -69,7 +72,7 @@ impl GLTFExporter{
         }
         if options.only_visible{copy.children.retain(|n|n.object().visible);}
         for node in &mut copy.children{visit(node,options,0,&mut count)?;}
-        if options.binary{Ok(GltfOutput::Binary(crate::export_glb(&copy)?))}else{Ok(GltfOutput::Json(crate::export_gltf_json(&copy,&options.buffer_uri)?))}
+        if options.binary{Ok(GltfOutput::Binary(crate::export_glb_with_options(&copy,container)?))}else{Ok(GltfOutput::Json(crate::export_gltf_json_with_options(&copy,&options.buffer_uri,container)?))}
     }
 }
 fn safe_name(name:&str)->Result<&str,AssetExportError>{if name.len()>4096||name.chars().any(|c|c.is_control()){Err(AssetExportError::InvalidValue)}else{Ok(name)}}

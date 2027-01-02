@@ -71,6 +71,12 @@ fn ids(v: &[usize]) -> String {
 fn unit(v: f32) -> bool {
     v.is_finite() && (0.0..=1.0).contains(&v)
 }
+/// Lossy texture export is explicitly opt-in and applied only to encoded
+/// sRGB maps with fully opaque output. Data/alpha-bearing maps remain PNG.
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub enum GltfTextureEncoding{#[default]Png,OpaqueSrgbJpeg(crate::JpegEncodeOptions)}
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub struct GltfContainerOptions{pub gpu_instances:bool,pub texture_encoding:GltfTextureEncoding}
 #[derive(Default)]
 struct Writer {
     bin: Vec<u8>,
@@ -86,7 +92,7 @@ struct Writer {
     unlit: bool,
     physical_extensions:std::collections::BTreeSet<&'static str>,
     texture_transform:bool,
-    gpu_instances:bool,gpu_instances_used:bool,
+    gpu_instances:bool,gpu_instances_used:bool,texture_encoding:GltfTextureEncoding,
     lights: Vec<String>,
     cameras: Vec<String>,
     images:Vec<String>, textures:Vec<String>, samplers:Vec<String>, texture_ids:HashMap<(usize,bool),usize>,
@@ -177,15 +183,20 @@ impl Writer {
         for y in 0..img.height{let y=if texture.flip_y{img.height-1-y}else{y};for x in 0..img.width{
             let pixel=img.texel(x,y,0).map_err(|_|ExportError::InvalidAttribute)?;
             let c=ColorManagement::convert(crate::Color::linear(pixel[0],pixel[1],pixel[2]),texture.color_space,if srgb{ColorSpace::Srgb}else{ColorSpace::LinearSrgb});
-            if c.to_array().into_iter().chain([pixel[3]]).any(|v|!v.is_finite()||!(-1e-5..=1.00001).contains(&v)){return Err(ExportError::UnsupportedFeature("base texture color outside sRGB PNG range"));}
+            if c.to_array().into_iter().chain([pixel[3]]).any(|v|!v.is_finite()||!(-1e-5..=1.00001).contains(&v)){return Err(ExportError::UnsupportedFeature("base texture color outside encoded 8-bit range"));}
             rgba.extend([c.r,c.g,c.b,pixel[3]].map(|v|(v.clamp(0.0,1.0)*255.0).round()as u8));
         }}
-        let png=crate::encode_png_rgba8(img.width,img.height,&rgba,srgb).map_err(|_|ExportError::InvalidAttribute)?;
-        self.check_bytes(png.len().checked_add(3).ok_or(ExportError::TooLarge)?)?;
+        let (encoded,mime)=match self.texture_encoding{
+            GltfTextureEncoding::OpaqueSrgbJpeg(options) if srgb&&rgba.chunks_exact(4).all(|p|p[3]==255)=>{
+                (crate::encode_jpeg_rgba8(img.width,img.height,&rgba,options).map_err(|e|if e==crate::TextureError::TooLarge{ExportError::TooLarge}else{ExportError::InvalidAttribute})?,"image/jpeg")
+            }
+            _=>(crate::encode_png_rgba8(img.width,img.height,&rgba,srgb).map_err(|_|ExportError::InvalidAttribute)?,"image/png"),
+        };
+        self.check_bytes(encoded.len().checked_add(3).ok_or(ExportError::TooLarge)?)?;
         while !self.bin.len().is_multiple_of(4){self.bin.push(0);}
-        let view=self.views.len();let json=format!("{{\"buffer\":0,\"byteOffset\":{},\"byteLength\":{}}}",self.bin.len(),png.len());
-        self.account_json(json.len())?;self.views.push(json);self.bin.extend(png);while !self.bin.len().is_multiple_of(4){self.bin.push(0);}
-        let image=self.images.len();let json=format!("{{\"bufferView\":{view},\"mimeType\":\"image/png\"}}");self.account_json(json.len())?;self.images.push(json);
+        let view=self.views.len();let json=format!("{{\"buffer\":0,\"byteOffset\":{},\"byteLength\":{}}}",self.bin.len(),encoded.len());
+        self.account_json(json.len())?;self.views.push(json);self.bin.extend(encoded);while !self.bin.len().is_multiple_of(4){self.bin.push(0);}
+        let image=self.images.len();let json=format!("{{\"bufferView\":{view},\"mimeType\":\"{mime}\"}}");self.account_json(json.len())?;self.images.push(json);
         let wrap=|w|match w{W::ClampToEdge=>33071,W::Repeat=>10497,W::MirroredRepeat=>33648};
         let filter=|f|match f{F::Nearest=>9728,F::Linear=>9729,F::NearestMipmapNearest=>9984,F::LinearMipmapNearest=>9985,F::NearestMipmapLinear=>9986,F::LinearMipmapLinear=>9987};
         if !matches!(texture.mag_filter,F::Nearest|F::Linear){return Err(ExportError::InvalidAttribute);}
@@ -830,15 +841,16 @@ impl Writer {
 /// Vertex colors are included when the mesh material enables them. Unsupported
 /// custom normals and non-finite inputs produce errors rather than invalid JSON.
 /// Maximum encoded buffer/document size is 256 MiB.
-pub fn export_glb(scene: &Scene) -> Result<Vec<u8>, ExportError> {export_glb_impl(scene,false)}
+pub fn export_glb(scene: &Scene) -> Result<Vec<u8>, ExportError> {export_glb_with_options(scene,GltfContainerOptions::default())}
 /// Opt-in compact instance extension; ordinary export remains the default
 /// and ineligible colored/metadata/sheared instances retain normal children.
-pub fn export_glb_with_gpu_instances(scene:&Scene)->Result<Vec<u8>,ExportError>{export_glb_impl(scene,true)}
-fn export_glb_impl(scene:&Scene,gpu_instances:bool)->Result<Vec<u8>,ExportError>{
+pub fn export_glb_with_gpu_instances(scene:&Scene)->Result<Vec<u8>,ExportError>{export_glb_with_options(scene,GltfContainerOptions{gpu_instances:true,..Default::default()})}
+pub fn export_glb_with_options(scene:&Scene,options:GltfContainerOptions)->Result<Vec<u8>,ExportError>{
+    if matches!(options.texture_encoding,GltfTextureEncoding::OpaqueSrgbJpeg(o) if !(1..=100).contains(&o.quality)){return Err(ExportError::InvalidAttribute);}
     if scene.ambient_occlusion.is_some(){return Err(ExportError::UnsupportedFeature("studio ambient occlusion"));}
     if scene.environment.is_some()||scene.background_texture.is_some()||scene.override_material.is_some(){return Err(ExportError::UnsupportedFeature("scene texture/override material"));}
     if !scene.background_intensity.is_finite()||scene.background_intensity<0.0||!scene.environment_intensity.is_finite()||scene.environment_intensity<0.0||!scene.background_blurriness.is_finite()||!(0.0..=1.0).contains(&scene.background_blurriness)||!scene.background_rotation.is_finite()||!scene.environment_rotation.is_finite(){return Err(ExportError::InvalidTransform);}
-    let mut w = Writer{gpu_instances,..Default::default()};
+    let mut w = Writer{gpu_instances:options.gpu_instances,texture_encoding:options.texture_encoding,..Default::default()};
     let roots = scene
         .children
         .iter()
@@ -943,11 +955,11 @@ fn export_glb_impl(scene:&Scene,gpu_instances:bool)->Result<Vec<u8>,ExportError>
 /// filename, not a path resolved or written by this crate.
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct GltfDocument{pub json:String,pub bin:Vec<u8>}
-pub fn export_gltf_json(scene:&Scene,uri:&str)->Result<GltfDocument,ExportError>{export_gltf_json_impl(scene,uri,false)}
-pub fn export_gltf_json_with_gpu_instances(scene:&Scene,uri:&str)->Result<GltfDocument,ExportError>{export_gltf_json_impl(scene,uri,true)}
-fn export_gltf_json_impl(scene:&Scene,uri:&str,gpu_instances:bool)->Result<GltfDocument,ExportError>{
+pub fn export_gltf_json(scene:&Scene,uri:&str)->Result<GltfDocument,ExportError>{export_gltf_json_with_options(scene,uri,GltfContainerOptions::default())}
+pub fn export_gltf_json_with_gpu_instances(scene:&Scene,uri:&str)->Result<GltfDocument,ExportError>{export_gltf_json_with_options(scene,uri,GltfContainerOptions{gpu_instances:true,..Default::default()})}
+pub fn export_gltf_json_with_options(scene:&Scene,uri:&str,options:GltfContainerOptions)->Result<GltfDocument,ExportError>{
     if uri.is_empty()||uri.len()>4096||uri.chars().any(|c|c.is_control())||uri.contains("://")||uri.starts_with("data:"){return Err(ExportError::InvalidAttribute);}
-    let bytes=export_glb_impl(scene,gpu_instances)?;let n=u32::from_le_bytes(bytes[12..16].try_into().map_err(|_|ExportError::InvalidAttribute)?)as usize;
+    let bytes=export_glb_with_options(scene,options)?;let n=u32::from_le_bytes(bytes[12..16].try_into().map_err(|_|ExportError::InvalidAttribute)?)as usize;
     let json_end=20+n;let text=std::str::from_utf8(&bytes[20..json_end]).map_err(|_|ExportError::InvalidAttribute)?.trim_end();
     let bin=if json_end==bytes.len(){Vec::new()}else{bytes[json_end+8..].to_vec()};
     let json=if bin.is_empty(){text.to_owned()}else{text.replacen("\"buffers\":[{\"byteLength\":",&format!("\"buffers\":[{{\"uri\":{},\"byteLength\":",quote(uri)),1)};
