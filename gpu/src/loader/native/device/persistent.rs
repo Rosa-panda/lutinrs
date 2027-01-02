@@ -2062,6 +2062,7 @@ impl PersistentDevice {
     pub(crate) fn draw_graph_sequence(&self, draws: &[VulkanPipelineDraw<'_>]) -> Result<(), GpuError> {
         let (first_pipeline, first_plan, first) = draws.first().ok_or(GpuError::InvalidDescriptor("empty graph sequence"))?;
         self.texture_owner(first.target)?;
+        let depth_only = first_plan.is_depth_only();
         let samples = first_plan.samples();
         let preserve_color = first_plan.preserve_color();
         let preserve_depth = first_plan.preserve_depth();
@@ -2082,9 +2083,9 @@ impl PersistentDevice {
         let mut transient_views = Vec::new();
         let mut extra_transitions = Vec::new();
         let mut extra_resolve_transitions = Vec::new();
-        let cache = if extras.is_empty() { Some(self.cached_color_framebuffer(first_pipeline, first, first_render_pass)?) } else { None };
+        let cache = if !depth_only && extras.is_empty() { Some(self.cached_color_framebuffer(first_pipeline, first, first_render_pass)?) } else { None };
         let framebuffer = if let Some(cache) = &cache { Rc::clone(&cache.framebuffer) } else {
-            transient_views.push(self.create_view(first.target,first.target.descriptor,TextureViewDescriptor { base_mip:first.mip,mip_count:1,aspect:TextureAspect::Color })?);
+            if !depth_only { transient_views.push(self.create_view(first.target,first.target.descriptor,TextureViewDescriptor { base_mip:first.mip,mip_count:1,aspect:TextureAspect::Color })?); }
             for color in &extras {
                 self.texture_owner(color.texture)?;
                 if preserve_color && color.texture.layouts.get()[color.texture.mip_index(color.mip)?] == UNDEFINED { return Err(GpuError::InvalidDescriptor("cannot preserve uninitialized sequence extra color")); }
@@ -2107,7 +2108,7 @@ impl PersistentDevice {
         for (pipeline, plan, draw) in draws {
             if !Rc::ptr_eq(&pipeline.context, &self.0) || !Rc::ptr_eq(draw.target, first.target) || draw.mip != first.mip || draw.extent != first.extent
                 || plan.preserve_depth() != preserve_depth || plan.stencil().is_some() != uses_stencil || plan.samples() != samples
-                || plan.is_depth_only() || plan.preserve_color() != preserve_color || !draw.additional.is_empty() || draw.indirect.is_some() {
+                || plan.is_depth_only() != depth_only || plan.preserve_color() != preserve_color || !draw.additional.is_empty() || draw.indirect.is_some() {
                 return Err(GpuError::InvalidDescriptor("incompatible graph sequence pass"));
             }
             let first_colors = first.second_color.iter().chain(&first.additional_colors);
@@ -2118,7 +2119,7 @@ impl PersistentDevice {
                 });
                 if !same_extra { return Err(GpuError::InvalidDescriptor("incompatible extra sequence color attachments")); }
                 let shared_resolve = match (first.resolve, draw.resolve) {
-                (None, None) => samples == 1,
+                (None, None) => depth_only || samples == 1,
                 (Some((first, first_mip)), Some((resolve, level))) => samples > 1 && Rc::ptr_eq(first, resolve) && first_mip == level,
                 _ => false,
             };
@@ -2145,7 +2146,7 @@ impl PersistentDevice {
             prepared.push((pipe, layout, vertices, index, descriptors));
         }
         let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
-        let color = first.target.transition(first.mip, COLOR_ATTACHMENT)?;
+        let color = if depth_only { None } else { Some(first.target.transition(first.mip, COLOR_ATTACHMENT)?) };
         let resolve_transition = first.resolve.map(|(resolve, level)| resolve.transition(level, COLOR_ATTACHMENT)).transpose()?;
         let depth_transition = first.depth.as_ref().map(|depth| depth.texture.transition(depth.mip, DEPTH_ATTACHMENT)).transpose()?;
         let session = CommandSession::begin(&self.0)?;
@@ -2170,7 +2171,7 @@ impl PersistentDevice {
             }
         }
         // SAFETY: shared color attachment transitioned once for this entire pass.
-        unsafe { barrier(session.command, color.1, COLOR_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (&color.2 as *const ImageBarrier).cast()) };
+        if let Some((_,stage,transition)) = &color { unsafe { barrier(session.command, *stage, COLOR_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (transition as *const ImageBarrier).cast()) }; }
         for (_,stage,transition) in extra_transitions.iter().chain(&extra_resolve_transitions) {
             // SAFETY: matching owned extra color and resolve subresources.
             unsafe { barrier(session.command,*stage,COLOR_STAGE,0,0,ptr::null(),0,ptr::null(),1,(transition as *const ImageBarrier).cast()) };
@@ -2190,9 +2191,9 @@ impl PersistentDevice {
             offscreen::triangle::record_graph(library, session.command, offscreen::triangle::GraphDrawCommands {
                 pipeline: *pipeline, render_pass: first_render_pass, framebuffer: framebuffer_handle, layout: *layout,
                 descriptor_set: descriptors.as_ref().map(|d| d.set), extent: draw.extent, clear: draw.clear,
-                depth_clear: draw.depth.as_ref().map(|depth| depth.clear), extra_clears: &extra_clears, stencil_clear: draw.depth.as_ref().map_or(0, |depth| depth.stencil_clear), depth_only: false, viewport: draw.viewport, scissor: draw.scissor,
+                depth_clear: draw.depth.as_ref().map(|depth| depth.clear), extra_clears: &extra_clears, stencil_clear: draw.depth.as_ref().map_or(0, |depth| depth.stencil_clear), depth_only, viewport: draw.viewport, scissor: draw.scissor,
                 buffers, index: *index, range: draw.range, instances: draw.instances, base_vertex: draw.base_vertex,
-                stencil_reference: draw.stencil_reference, default_stencil_reference: plan.stencil().map(|state| state.references()), blend_constant: Some(draw.blend_constant.unwrap_or(plan.blend_constant())),
+                stencil_reference: draw.stencil_reference, default_stencil_reference: plan.stencil().map(|state| state.references()), blend_constant: (!depth_only).then(|| draw.blend_constant.unwrap_or(plan.blend_constant())),
                 additional: &[], span_geometry: &[], span_sets: &[], indirect: None, begin_pass: number == 0, end_pass: number + 1 == draws.len(),
             })?;
         }
@@ -2233,7 +2234,7 @@ impl PersistentDevice {
             }
             std::mem::forget(Rc::clone(&self.0));
         });
-        first.target.set_layout(color.0, if completed.is_ok() { final_layout } else { UNKNOWN });
+        if let Some((index,_,_)) = color { first.target.set_layout(index, if completed.is_ok() { final_layout } else { UNKNOWN }); }
         if let (Some((resolve, _)), Some((index, _, _))) = (first.resolve, &resolve_transition) { resolve.set_layout(*index, if completed.is_ok() { COLOR_ATTACHMENT } else { UNKNOWN }); }
         if let (Some(depth), Some((index, _, _))) = (&first.depth, depth_transition) { depth.texture.set_layout(index, if completed.is_ok() { DEPTH_ATTACHMENT } else { UNKNOWN }); }
         for (color,(index,_,_)) in extras.iter().zip(&extra_transitions) { color.texture.set_layout(*index,if completed.is_ok() { COLOR_ATTACHMENT } else { UNKNOWN }); }

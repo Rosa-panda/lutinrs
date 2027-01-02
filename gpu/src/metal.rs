@@ -1443,6 +1443,7 @@ mod native {
             struct NativeRect { x: usize, y: usize, width: usize, height: usize }
             let (_, first_plan, first) = draws.first().ok_or(GpuError::InvalidDescriptor("empty graph sequence"))?;
             self.same(first.target)?;
+            let depth_only = first_plan.is_depth_only();
             let samples = first_plan.samples();
             let preserve_color = first_plan.preserve_color();
             let preserve_depth = first_plan.preserve_depth();
@@ -1468,7 +1469,7 @@ mod native {
             for (pipeline, plan, draw) in draws {
                 self.same(&pipeline.pipeline)?;
                 if !Rc::ptr_eq(draw.target, first.target) || draw.mip != first.mip || draw.extent != first.extent
-                    || plan.preserve_depth() != preserve_depth || plan.stencil().is_some() != uses_stencil || plan.samples() != samples || plan.is_depth_only() || plan.preserve_color() != preserve_color
+                    || plan.preserve_depth() != preserve_depth || plan.stencil().is_some() != uses_stencil || plan.samples() != samples || plan.is_depth_only() != depth_only || plan.preserve_color() != preserve_color
                     || !draw.additional.is_empty() || draw.indirect.is_some() {
                     return Err(GpuError::InvalidDescriptor("incompatible Metal color graph sequence"));
                 }
@@ -1480,7 +1481,7 @@ mod native {
                 });
                 if !same_extra { return Err(GpuError::InvalidDescriptor("incompatible extra sequence color attachments")); }
                 let shared_resolve = match (first.resolve, draw.resolve) {
-                    (None, None) => samples == 1,
+                    (None, None) => depth_only || samples == 1,
                     (Some((first, first_mip)), Some((resolve, level))) => samples > 1 && Rc::ptr_eq(first, resolve) && first_mip == level,
                     _ => false,
                 };
@@ -1525,6 +1526,7 @@ mod native {
             let _pool = Pool::new()?;
             let class = class(c"MTLRenderPassDescriptor", "MTLRenderPassDescriptor")?;
             let pass = object(send!(class, c"renderPassDescriptor", Object), "renderPassDescriptor")?;
+            if !depth_only {
             let attachment = color_attachment(pass.as_ptr())?;
             send!(attachment, c"setTexture:", (), Object => first.target.ptr());
             send!(attachment, c"setLevel:", (), usize => first.mip as usize);
@@ -1548,6 +1550,7 @@ mod native {
                 } else { send!(attachment,c"setStoreAction:", (), usize => STORE); }
                 let clear=ClearColor { red:f64::from(color.clear[0]),green:f64::from(color.clear[1]),blue:f64::from(color.clear[2]),alpha:f64::from(color.clear[3]) };
                 send!(attachment,c"setClearColor:", (), ClearColor => clear);
+            }
             }
             if let Some(depth) = &first.depth {
                 let attachment = object(send!(pass.as_ptr(), c"depthAttachment", Object), "sequence depth attachment")?;
@@ -1585,7 +1588,7 @@ mod native {
                     }
                 }
                 let [red, green, blue, alpha] = draw.blend_constant.unwrap_or(plan.blend_constant());
-                send!(encoder.as_ptr(), c"setBlendColorRed:green:blue:alpha:", (), f32 => red, f32 => green, f32 => blue, f32 => alpha);
+                if !depth_only { send!(encoder.as_ptr(), c"setBlendColorRed:green:blue:alpha:", (), f32 => red, f32 => green, f32 => blue, f32 => alpha); }
                 let viewport = NativeViewport { x: f64::from(draw.viewport.x), y: f64::from(draw.viewport.y),
                     width: f64::from(draw.viewport.width), height: f64::from(draw.viewport.height), near: f64::from(draw.viewport.min_depth), far: f64::from(draw.viewport.max_depth) };
                 let rect = NativeRect { x: draw.scissor.x as usize, y: draw.scissor.y as usize, width: draw.scissor.extent.width() as usize, height: draw.scissor.extent.height() as usize };
@@ -1643,7 +1646,7 @@ mod native {
             }
             send!(encoder.as_ptr(), c"endEncoding", ());
             let completed = self.complete(command, &owners);
-            Self::set_initialized(first.target, first.mip, completed.is_ok() && first.resolve.is_none());
+            if !depth_only { Self::set_initialized(first.target, first.mip, completed.is_ok() && first.resolve.is_none()); }
             if let Some((resolve, level)) = first.resolve { Self::set_initialized(resolve, level, completed.is_ok()); }
             for color in first.second_color.iter().chain(&first.additional_colors) {
                 Self::set_initialized(color.texture,color.mip,completed.is_ok() && color.resolve.is_none());

@@ -1796,6 +1796,20 @@ impl NativeDevice {
     /// be initialized; every attachment and mip must match. Each material and geometry
     /// may differ; all are validated before beginning the native pass.
     pub fn draw_graph_sequence(&self, target: &NativeTexture, mip: u32, draws: &[PipelineDraw<'_>], clear: [f32;4]) -> Result<(), GpuError> {
+        self.draw_graph_sequence_inner(target,mip,draws,clear,false)
+    }
+
+    /// Render 1..64 compatible depth-only pipelines in one native pass.
+    /// The shared depth/stencil target is loaded or cleared once.
+    pub fn draw_depth_graph_sequence(&self, depth: DepthTarget<'_>, draws: &[PipelineDraw<'_>]) -> Result<(),GpuError> {
+        if draws.is_empty() || draws.len() > 64 || draws.iter().any(|draw| !draw.pipeline.plan.is_depth_only() || draw.request.depth.is_some() || draw.request.resolve.is_some() || draw.request.second_color.is_some() || !draw.request.additional_colors.is_empty()) {
+            return Err(GpuError::InvalidDescriptor("depth sequence requires compatible depth-only pipelines without extra attachment requests"));
+        }
+        let prepared: Vec<_> = draws.iter().map(|draw| PipelineDraw { pipeline:draw.pipeline,request:DrawRequest { depth:Some(depth),..draw.request } }).collect();
+        self.draw_graph_sequence_inner(depth.texture,depth.mip,&prepared,[depth.clear,0.0,0.0,0.0],true)
+    }
+
+    fn draw_graph_sequence_inner(&self,target:&NativeTexture,mip:u32,draws:&[PipelineDraw<'_>],clear:[f32;4],depth_only:bool) -> Result<(),GpuError> {
         if draws.is_empty() || draws.len() > 64 { return Err(GpuError::InvalidDescriptor("graph sequence requires 1..64 draws")); }
         let first_request = draws[0].request;
         let first_resolve = draws[0].request.resolve;
@@ -1808,7 +1822,7 @@ impl NativeDevice {
         for draw in draws {
             let plan = &draw.pipeline.plan;
             let request = draw.request;
-            if plan.is_depth_only() || plan.preserve_color() != preserve_color || plan.preserve_depth() != preserve_depth || plan.samples() != samples || plan.stencil().is_some() != uses_stencil
+            if plan.is_depth_only() != depth_only || plan.preserve_color() != preserve_color || plan.preserve_depth() != preserve_depth || plan.samples() != samples || plan.stencil().is_some() != uses_stencil
                 || request.stencil_reference.is_some() && !uses_stencil || request.blend_constant.is_some_and(|constant| constant.iter().any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))) {
                 return Err(GpuError::InvalidDescriptor("graph sequence requires compatible color pipelines with matching attachment load actions"));
             }
@@ -1820,7 +1834,7 @@ impl NativeDevice {
             });
             if !same_extra { return Err(GpuError::InvalidDescriptor("graph sequence requires identical extra color attachments")); }
             let shared_resolve = match (first_resolve, request.resolve) {
-                (None, None) => samples == 1,
+                (None, None) => depth_only || samples == 1,
                 (Some((first, first_mip)), Some((resolve, resolve_mip))) => samples > 1 && same_native_texture(first, resolve) && first_mip == resolve_mip,
                 _ => false,
             };
