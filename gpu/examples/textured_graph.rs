@@ -59,6 +59,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let view = device.create_texture_view(&texture, TextureViewDescriptor {
         base_mip: 0, mip_count: 1, aspect: TextureAspect::Color,
     })?;
+    let compressed_view = if std::env::args().any(|arg| arg == "--bc1") {
+        use lutinrs_gpu::image::{ImageDescriptor, ImageFormat, ImageShape, ImageUsage, ImageViewDescriptor, ImageAspect, ViewDimension};
+        let image = device.create_image(ImageDescriptor::new(ImageShape::D2 { width: 4, height: 4, layers: 1 }, ImageFormat::Bc1Unorm, 1, 1,
+            ImageUsage::SAMPLED | ImageUsage::COPY_DESTINATION)?)?;
+        // One original solid-green RGB565 BC1 block with all selectors zero.
+        device.upload_image(&image, 0, 0, &[0xe0, 0x07, 0xe0, 0x07, 0, 0, 0, 0])?;
+        Some(device.create_image_view(&image, ImageViewDescriptor { dimension: ViewDimension::D2, aspect: ImageAspect::Color,
+            base_mip: 0, mip_count: 1, base_layer: 0, layer_count: 1 })?)
+    } else { None };
     let sampler = device.create_sampler(SamplerDescriptor {
         min_filter: FilterMode::Nearest, mag_filter: FilterMode::Nearest, mip_filter: FilterMode::Nearest,
         ..SamplerDescriptor::default()
@@ -77,7 +86,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?)?;
     let buffers = [VertexBufferBinding { buffer: &vertices, offset: 0 }];
     let bindings = [
-        GraphBinding { binding: 0, resource: GraphBindingResource::Texture(&view) },
+        GraphBinding { binding: 0, resource: compressed_view.as_ref().map_or(GraphBindingResource::Texture(&view), GraphBindingResource::ShapedTexture) },
         GraphBinding { binding: 1, resource: GraphBindingResource::Sampler(&sampler) },
         GraphBinding { binding: 2, resource: GraphBindingResource::Uniform(&matrix) },
         GraphBinding { binding: 3, resource: GraphBindingResource::UniformAt { buffer: &tint, offset: 256 } },

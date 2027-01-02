@@ -963,11 +963,11 @@ impl NativeDevice {
                     let same = attachments.iter().any(|texture| same_native_texture(&view.texture, texture));
                     if same { return Err(GpuError::InvalidDescriptor("graph sampling from current render target is unsupported")); }
                 }
-                (BindingKind::ColorTexture1d | BindingKind::ColorTexture1dArray | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::ColorTexture2dArray | BindingKind::ColorTextureCubeArray, GraphBindingResource::ShapedTexture(view)) => {
+                (BindingKind::ColorTexture1d | BindingKind::ColorTexture1dArray | BindingKind::ColorTexture2d | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::ColorTexture2dArray | BindingKind::ColorTextureCubeArray, GraphBindingResource::ShapedTexture(view)) => {
                     use crate::image::{ViewDimension, ImageUsage, ImageAspect};
                     self.require_backend(view.image.backend)?;
                     let dimension = match expected.shader.kind { BindingKind::ColorTexture1d => ViewDimension::D1, BindingKind::ColorTexture1dArray => ViewDimension::D1Array, BindingKind::ColorTexture3d => ViewDimension::D3,
-                        BindingKind::ColorTextureCube => ViewDimension::Cube, BindingKind::ColorTextureCubeArray => ViewDimension::CubeArray, _ => ViewDimension::D2Array };
+                        BindingKind::ColorTexture2d => ViewDimension::D2, BindingKind::ColorTextureCube => ViewDimension::Cube, BindingKind::ColorTextureCubeArray => ViewDimension::CubeArray, _ => ViewDimension::D2Array };
                     if view.descriptor.dimension != dimension || matches!(dimension, ViewDimension::D1 | ViewDimension::D1Array) && view.descriptor.mip_count != 1
                         || view.descriptor.layer_count < expected.shader.minimum_layers || view.descriptor.aspect != ImageAspect::Color
                         || !view.image.descriptor.usage().contains(ImageUsage::SAMPLED) {
@@ -975,6 +975,9 @@ impl NativeDevice {
                     }
                     view.descriptor.validate(view.image.descriptor)?;
                     let required = expected.shader.fetch_minimum;
+                    if view.image.descriptor.format().compressed() && required[3] != 0 {
+                        return Err(GpuError::InvalidDescriptor("compressed texture graph requires sampled access, not unfiltered fetch"));
+                    }
                     let extent = view.image.descriptor.extent().mip(view.descriptor.base_mip)?;
                     if extent.width() < required[0] || extent.height() < required[1] || extent.depth() < required[2] || view.descriptor.mip_count < required[3] {
                         return Err(GpuError::InvalidDescriptor("shaped view too small for fixed texel fetch"));
