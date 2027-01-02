@@ -1562,7 +1562,7 @@ mod native {
 
     // Source references: Apple CAMetalLayer, nextDrawable,
     // MTLCommandBuffer.present, MTLBlitCommandEncoder.
-    use crate::api::{AlphaMode, PresentMode, SurfaceConfiguration, SurfaceError};
+    use crate::api::{AlphaMode, PresentMode, SurfaceConfiguration, SurfaceError, SurfaceSupport};
     #[repr(C)]
     #[derive(Clone, Copy)]
     struct DrawableSize { width: f64, height: f64 }
@@ -1665,11 +1665,21 @@ mod native {
             Ok(PersistentMetalSurface { lease: Rc::new(LayerLease { layer: Rc::clone(&window.0), device: self.clone() }), configuration: None, outstanding: None })
         }
     }
+    impl Drop for PersistentMetalSurface { fn drop(&mut self) { self.suspend(); } }
     impl PersistentMetalSurface {
         fn active(&self) -> Result<(), SurfaceError> {
             self.lease.device.active().map_err(SurfaceError::Device)?;
             if !self.lease.layer.available.get() { return Err(SurfaceError::Lost); }
             Ok(())
+        }
+        pub(crate) fn support(&self) -> Result<SurfaceSupport, SurfaceError> {
+            self.active()?;
+            Ok(SurfaceSupport { extent: None, formats: vec![TextureFormat::Bgra8Unorm, TextureFormat::Bgra8Srgb],
+                present_modes: vec![PresentMode::Fifo], alpha_modes: vec![AlphaMode::Opaque, AlphaMode::Premultiplied] })
+        }
+        pub(crate) fn suspend(&mut self) {
+            if let Some(frame) = self.outstanding.take() { frame.status.set(DrawableStatus::Ended); }
+            self.configuration = None;
         }
         pub(crate) fn configure(&mut self, configuration: SurfaceConfiguration) -> Result<(), SurfaceError> {
             self.active()?;

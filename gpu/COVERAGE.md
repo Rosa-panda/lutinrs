@@ -46,3 +46,5 @@ not access or modify #182/#185 and supplies only the contract.
 - Android WSI (source): caller's app-owned ANativeWindow lease/acquire/release/invalidate, native Android Vulkan surface, shared swapchain clear/rendered-texture copy/acquire/present/resize. Requires local Android app lifecycle integration and actual device validation; no surface discovery.
 
 - Apple WSI (source): app-supplied validated retained CAMetalLayer; exclusive lease, real drawable configuration/acquisition/clear/same-device rendered texture blit/native presentation, resize by explicit pixel dimensions and layer invalidation. macOS/iOS compile and live display pending; BGRA8 FIFO baseline only.
+
+- Shared WSI negotiation: exact enumerated Vulkan subset, native currentExtent or bounded variable extent, actual per-chain observed client size and resize detection; Apple fixed supported BGRA8 FIFO subset with caller-supplied pixel dimensions. Explicit suspend releases current chain/drawable. No hidden format conversion or platform fallback.

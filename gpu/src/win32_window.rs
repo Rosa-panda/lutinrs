@@ -121,6 +121,12 @@ impl Win32Window {
         count
     }
 
+    /// The owned window has been closed (its HWND is kept alive by leases).
+    pub fn is_closed(&self) -> bool {
+        // SAFETY: retained own window; only its class's close handler hides it.
+        unsafe { IsWindowVisible(self.0.window.as_ptr()) == 0 }
+    }
+
     /// None means hidden/closed, minimized, or zero-size client area.
     pub fn client_extent(&self) -> Result<Option<Extent2d>, GpuError> {
         let window = self.0.window.as_ptr();

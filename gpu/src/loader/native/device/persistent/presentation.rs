@@ -1,7 +1,8 @@
 //! Synchronous ordinary Vulkan WSI baseline. All Win32/Android windows and swapchains are
 //! application-owned. No external window enumeration or surface handles.
 use super::*;
-use crate::api::{AlphaMode, PresentMode, SurfaceConfiguration, SurfaceError};
+use crate::api::{AlphaMode, PresentMode, SurfaceConfiguration, SurfaceError, SurfaceSupport};
+use crate::Extent2d;
 use crate::TextureFormat;
 use std::ffi::c_char;
 
@@ -106,6 +107,7 @@ struct Chain {
     resource: Option<RawResource>,
     images: Vec<Resource>,
     configuration: SurfaceConfiguration,
+    client_extent: Extent2d,
     commands: Commands,
     lease: Rc<PresentationLease>,
 }
@@ -249,28 +251,23 @@ impl PersistentWindowSurface {
     }
     fn context(&self) -> &Context { &self.lease.context }
 
-    fn create_chain(&self, configuration: SurfaceConfiguration) -> Result<Rc<Chain>, SurfaceError> {
-        configuration.validate().map_err(map_error)?;
+    fn query_support(&self) -> Result<(SurfaceSupport, Capabilities, Extent2d), SurfaceError> {
         let context = self.context();
         context.active().map_err(map_error)?;
         let surface = context.presentation.as_ref().ok_or(SurfaceError::Unavailable)?;
         let client = surface.extent().map_err(map_error)?.ok_or(SurfaceError::Unavailable)?;
-        if client != configuration.extent { return Err(SurfaceError::Outdated); }
-        let format = match configuration.format {
-            TextureFormat::Rgba8Unorm | TextureFormat::Rgba8Srgb | TextureFormat::Bgra8Unorm | TextureFormat::Bgra8Srgb => offscreen::native_format(configuration.format),
-            _ => return Err(SurfaceError::Device(GpuError::InvalidDescriptor("initial swapchain supports exact RGBA8/BGRA8 formats only"))),
-        };
-        let present_mode = match configuration.present_mode { PresentMode::Immediate => 0, PresentMode::Mailbox => 1, PresentMode::Fifo => 2 };
-        let alpha = match configuration.alpha { AlphaMode::Opaque => 1, AlphaMode::Premultiplied => 2 };
         let mut caps = Capabilities::default();
         // SAFETY: exact surface and physical device received from the same live instance.
         success(unsafe { (self.commands.capabilities)(context.physical, surface.handle, &mut caps) })?;
-        let extent = [configuration.extent.width(), configuration.extent.height()];
-        if caps.current_extent != [u32::MAX;2] && caps.current_extent != extent { return Err(SurfaceError::Outdated); }
-        if extent.iter().zip(caps.min_extent).zip(caps.max_extent).any(|((&size, min), max)| size < min || size > max)
-            || caps.max_layers < 1 || caps.usage & 2 == 0 || caps.alpha & alpha == 0 || caps.transforms & caps.current_transform == 0 {
-            return Err(SurfaceError::Device(GpuError::InvalidDescriptor("swapchain extent, transfer-destination usage, transform or alpha unsupported")));
+        if caps.min_extent[0] > caps.max_extent[0] || caps.min_extent[1] > caps.max_extent[1]
+            || caps.max_layers < 1 || caps.usage & 2 == 0 || caps.transforms & caps.current_transform == 0 {
+            return Err(SurfaceError::Unavailable);
         }
+        let extent = if caps.current_extent == [u32::MAX;2] {
+            [client.width().clamp(caps.min_extent[0], caps.max_extent[0]), client.height().clamp(caps.min_extent[1], caps.max_extent[1])]
+        } else { caps.current_extent };
+        if extent.contains(&0) || extent.iter().zip(caps.min_extent).zip(caps.max_extent).any(|((&size, min), max)| size < min || size > max) { return Err(SurfaceError::Unavailable); }
+        let extent = Extent2d::new(extent[0], extent[1]).map_err(map_error)?;
         let mut format_count = 0;
         // SAFETY: exact surface and count query.
         success(unsafe { (self.commands.formats)(context.physical, surface.handle, &mut format_count, ptr::null_mut()) })?;
@@ -280,10 +277,9 @@ impl PersistentWindowSurface {
         success(unsafe { (self.commands.formats)(context.physical, surface.handle, &mut format_count, formats.as_mut_ptr()) })?;
         if format_count as usize > formats.len() { return Err(SurfaceError::Unavailable); }
         formats.truncate(format_count as usize);
-        if !(formats.len() == 1 && formats[0].format == 0 && formats[0].color_space == 0)
-            && !formats.iter().any(|item| item.format == format && item.color_space == 0) {
-            return Err(SurfaceError::Device(GpuError::InvalidDescriptor("requested swapchain format/colorspace unsupported")));
-        }
+        let undefined = formats.len() == 1 && formats[0].format == 0 && formats[0].color_space == 0;
+        let formats = [TextureFormat::Bgra8Unorm, TextureFormat::Rgba8Unorm, TextureFormat::Bgra8Srgb, TextureFormat::Rgba8Srgb]
+            .into_iter().filter(|format| undefined || formats.iter().any(|item| item.format == offscreen::native_format(*format) && item.color_space == 0)).collect();
         let mut mode_count = 0;
         // SAFETY: count query on the owned surface.
         success(unsafe { (self.commands.modes)(context.physical, surface.handle, &mut mode_count, ptr::null_mut()) })?;
@@ -291,9 +287,28 @@ impl PersistentWindowSurface {
         let mut modes = vec![0; mode_count as usize];
         // SAFETY: bounded present modes array.
         success(unsafe { (self.commands.modes)(context.physical, surface.handle, &mut mode_count, modes.as_mut_ptr()) })?;
-        if mode_count as usize > modes.len() || !modes[..mode_count as usize].contains(&present_mode) {
-            return Err(SurfaceError::Device(GpuError::InvalidDescriptor("requested swapchain present mode unsupported")));
+        if mode_count as usize > modes.len() { return Err(SurfaceError::Unavailable); }
+        let present_modes = [(PresentMode::Fifo, 2), (PresentMode::Mailbox, 1), (PresentMode::Immediate, 0)].into_iter()
+            .filter_map(|(mode, native)| modes[..mode_count as usize].contains(&native).then_some(mode)).collect();
+        let alpha_modes = [(AlphaMode::Opaque, 1), (AlphaMode::Premultiplied, 2)].into_iter()
+            .filter_map(|(mode, bit)| (caps.alpha & bit != 0).then_some(mode)).collect();
+        Ok((SurfaceSupport { extent: Some(extent), formats, present_modes, alpha_modes }, caps, client))
+    }
+    pub(crate) fn support(&self) -> Result<SurfaceSupport, SurfaceError> { self.query_support().map(|(support, _, _)| support) }
+    fn create_chain(&self, configuration: SurfaceConfiguration) -> Result<Rc<Chain>, SurfaceError> {
+        configuration.validate().map_err(map_error)?;
+        let context = self.context();
+        let surface = context.presentation.as_ref().ok_or(SurfaceError::Unavailable)?;
+        let (support, caps, client_extent) = self.query_support()?;
+        if support.extent != Some(configuration.extent) { return Err(SurfaceError::Outdated); }
+        if !support.formats.contains(&configuration.format) || !support.present_modes.contains(&configuration.present_mode)
+            || !support.alpha_modes.contains(&configuration.alpha) {
+            return Err(SurfaceError::Device(GpuError::InvalidDescriptor("requested swapchain format, alpha or mode unsupported")));
         }
+        let format = offscreen::native_format(configuration.format);
+        let present_mode = match configuration.present_mode { PresentMode::Immediate => 0, PresentMode::Mailbox => 1, PresentMode::Fifo => 2 };
+        let alpha = match configuration.alpha { AlphaMode::Opaque => 1, AlphaMode::Premultiplied => 2 };
+        let extent = [configuration.extent.width(), configuration.extent.height()];
         let mut count = caps.min_count.saturating_add(1).min(WINDOW_IMAGE_LIMIT);
         if caps.max_count != 0 { count = count.min(caps.max_count); }
         if count < caps.min_count || count == 0 { return Err(SurfaceError::Unavailable); }
@@ -314,13 +329,14 @@ impl PersistentWindowSurface {
         if images_count == 0 || images_count as usize > images.len() { return Err(SurfaceError::Unavailable); }
         images.truncate(images_count as usize);
         if images.contains(&NULL_RESOURCE) { return Err(SurfaceError::Unavailable); }
-        Ok(Rc::new(Chain { resource: Some(owned.into_raw()), images, configuration, commands: self.commands, lease: Rc::clone(&self.lease) }))
+        Ok(Rc::new(Chain { resource: Some(owned.into_raw()), images, configuration, client_extent, commands: self.commands, lease: Rc::clone(&self.lease) }))
     }
 
     fn retire_chain(&mut self) {
         if let Some(frame) = self.outstanding.take() { frame.status.set(FrameStatus::Ended); }
         drop(self.chain.take());
     }
+    pub(crate) fn suspend(&mut self) { self.retire_chain(); }
     pub(crate) fn configure(&mut self, configuration: SurfaceConfiguration) -> Result<(), SurfaceError> {
         if self.outstanding.as_ref().is_some_and(|frame| frame.status.get() != FrameStatus::Ended) { return Err(SurfaceError::Outdated); }
         self.retire_chain();
@@ -337,7 +353,7 @@ impl PersistentWindowSurface {
         let context = chain.context();
         context.active().map_err(map_error)?;
         let client = context.presentation.as_ref().ok_or(SurfaceError::Unavailable)?.extent().map_err(map_error)?.ok_or(SurfaceError::Unavailable)?;
-        if client != chain.configuration.extent { return Err(SurfaceError::Outdated); }
+        if client != chain.client_extent { return Err(SurfaceError::Outdated); }
         let info = FenceInfo { s_type: 8, next: ptr::null(), flags: 0 };
         let mut fence = NULL_RESOURCE;
         // SAFETY: live device, unsignaled owned fence for this one acquire.

@@ -1602,6 +1602,8 @@ impl NativeWin32Frame {
 impl crate::api::Surface for NativeWin32Surface {
     type Frame = NativeWin32Frame;
     type View = NativeWin32Frame;
+    fn support(&self) -> Result<crate::api::SurfaceSupport, crate::api::SurfaceError> { self.inner.support() }
+    fn suspend(&mut self) { self.inner.suspend(); }
     fn configure(&mut self, configuration: crate::api::SurfaceConfiguration) -> Result<(), crate::api::SurfaceError> { self.inner.configure(configuration) }
     fn acquire(&mut self) -> Result<Self::Frame, crate::api::SurfaceError> { Ok(NativeWin32Frame { inner: self.inner.acquire()? }) }
     fn view<'a>(&self, frame: &'a Self::Frame) -> &'a Self::View { frame }
@@ -1627,6 +1629,8 @@ impl NativeAndroidFrame {
 impl crate::api::Surface for NativeAndroidSurface {
     type Frame = NativeAndroidFrame;
     type View = NativeAndroidFrame;
+    fn support(&self) -> Result<crate::api::SurfaceSupport, crate::api::SurfaceError> { self.inner.support() }
+    fn suspend(&mut self) { self.inner.suspend(); }
     fn configure(&mut self, configuration: crate::api::SurfaceConfiguration) -> Result<(), crate::api::SurfaceError> { self.inner.configure(configuration) }
     fn acquire(&mut self) -> Result<Self::Frame, crate::api::SurfaceError> { Ok(NativeAndroidFrame { inner: self.inner.acquire()? }) }
     fn view<'a>(&self, frame: &'a Self::Frame) -> &'a Self::View { frame }
@@ -1650,6 +1654,8 @@ impl NativeMetalFrame {
 impl crate::api::Surface for NativeMetalSurface {
     type Frame = NativeMetalFrame;
     type View = NativeMetalFrame;
+    fn support(&self) -> Result<crate::api::SurfaceSupport, crate::api::SurfaceError> { self.inner.support() }
+    fn suspend(&mut self) { self.inner.suspend(); }
     fn configure(&mut self, configuration: crate::api::SurfaceConfiguration) -> Result<(), crate::api::SurfaceError> { self.inner.configure(configuration) }
     fn acquire(&mut self) -> Result<Self::Frame, crate::api::SurfaceError> { Ok(NativeMetalFrame { inner: self.inner.acquire()? }) }
     fn view<'a>(&self, frame: &'a Self::Frame) -> &'a Self::View { frame }

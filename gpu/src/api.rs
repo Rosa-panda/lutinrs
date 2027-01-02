@@ -675,6 +675,29 @@ impl SurfaceConfiguration {
     }
 }
 
+/// A bounded snapshot of the supported presentation subset. Vulkan reports
+/// the current image extent; Metal leaves the app-owned layer size to its owner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SurfaceSupport {
+    pub extent: Option<Extent2d>,
+    pub formats: Vec<TextureFormat>,
+    pub present_modes: Vec<PresentMode>,
+    pub alpha_modes: Vec<AlphaMode>,
+}
+impl SurfaceSupport {
+    /// Choose a supported ordinary SDR configuration, preferring linear BGRA8,
+    /// FIFO and opaque. No unsupported format or mode is silently substituted.
+    pub fn preferred(&self, app_extent: Extent2d) -> Result<SurfaceConfiguration, SurfaceError> {
+        let format = [TextureFormat::Bgra8Unorm, TextureFormat::Rgba8Unorm, TextureFormat::Bgra8Srgb, TextureFormat::Rgba8Srgb]
+            .into_iter().find(|format| self.formats.contains(format)).ok_or(SurfaceError::Unavailable)?;
+        let present_mode = [PresentMode::Fifo, PresentMode::Mailbox, PresentMode::Immediate]
+            .into_iter().find(|mode| self.present_modes.contains(mode)).ok_or(SurfaceError::Unavailable)?;
+        let alpha = [AlphaMode::Opaque, AlphaMode::Premultiplied]
+            .into_iter().find(|mode| self.alpha_modes.contains(mode)).ok_or(SurfaceError::Unavailable)?;
+        Ok(SurfaceConfiguration { extent: self.extent.unwrap_or(app_extent), format, present_mode, alpha })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SurfaceError { Lost, Outdated, Timeout, Unavailable, Device(GpuError) }
 
@@ -684,7 +707,10 @@ pub enum SurfaceError { Lost, Outdated, Timeout, Unavailable, Device(GpuError) }
 pub trait Surface {
     type Frame;
     type View;
+    fn support(&self) -> Result<SurfaceSupport, SurfaceError> { Err(SurfaceError::Unavailable) }
     fn configure(&mut self, configuration: SurfaceConfiguration) -> Result<(), SurfaceError>;
+    /// Retire current presentation resources without destroying the window lease.
+    fn suspend(&mut self) {}
     fn acquire(&mut self) -> Result<Self::Frame, SurfaceError>;
     fn view<'a>(&self, frame: &'a Self::Frame) -> &'a Self::View;
     fn present(&mut self, frame: Self::Frame) -> Result<(), SurfaceError>;

@@ -3,7 +3,7 @@
 //! This is an adapter contract helper, not a native swapchain implementation.
 //! A concrete platform surface must own its validated window lease.
 
-use crate::api::{Surface, SurfaceConfiguration, SurfaceError};
+use crate::api::{Surface, SurfaceConfiguration, SurfaceError, SurfaceSupport};
 use crate::GpuError;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,6 +22,8 @@ impl<S: Surface> SurfaceSession<S> {
     pub fn new(surface: S) -> Self {
         Self { surface, configuration: None, generation: 0, status: SurfaceStatus::Unconfigured }
     }
+
+    pub fn support(&self) -> Result<SurfaceSupport, SurfaceError> { self.surface.support() }
 
     pub const fn status(&self) -> SurfaceStatus { self.status }
     pub const fn generation(&self) -> u64 { self.generation }
@@ -58,6 +60,7 @@ impl<S: Surface> SurfaceSession<S> {
     /// resource-release policy remains its responsibility; no new frame will
     /// be acquired until configuration succeeds again.
     pub fn suspend(&mut self) {
+        self.surface.suspend();
         self.status = SurfaceStatus::Unavailable;
         self.configuration = None;
     }
