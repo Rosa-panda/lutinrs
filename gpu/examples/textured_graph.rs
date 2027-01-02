@@ -206,6 +206,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let green = pixels.as_chunks::<4>().0.iter().filter(|pixel| **pixel == [0, 255, 0, 255]).count();
         assert!((1..18).contains(&green));
     } else { assert_eq!(pixels.as_chunks::<4>().0.iter().filter(|pixel| **pixel == [0, 255, 0, 255]).count(), 18); }
+    if std::env::args().any(|arg| arg == "--uniform-update") {
+        uniforms.replace(tint_range, UniformData::ScalarVector(&[0.0,0.0,0.0,1.0]))?;
+        uniforms.upload_ranges(&device, &uniform_buffer, &[tint_range])?;
+        device.draw_graph(&pipeline, &target, 0, draw, [0.0,0.0,0.0,1.0])?;
+        device.read_texture(&target, 0, &mut pixels)?;
+        assert!(pixels.as_chunks::<4>().0.iter().all(|pixel| *pixel == [0,0,0,255]));
+    }
     println!("Persistent {backend:?} textured/uniform graph draw");
     Ok(())
 }

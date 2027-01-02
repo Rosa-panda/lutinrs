@@ -70,40 +70,75 @@ pub fn pack_uniform(kind: BindingKind, data: UniformData<'_>) -> Result<Vec<u8>,
 /// Metadata of a packed binding in a CPU staging arena; the offset is always
 /// compatible with the native graph's conservative uniform alignment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct UniformRange { pub kind: BindingKind, pub offset: u64, pub size: u64 }
+pub struct UniformRange { pub kind: BindingKind, pub offset: u64, pub size: u64, owner: u64 }
 
 /// Contiguous portable staging bytes for multiple uniform bindings.
-/// Intended for immutable batches uploaded to one ordinary owned GPU buffer.
+/// Supports exact typed in-place updates to previously allocated binding ranges.
 #[derive(Debug)]
-pub struct UniformArena { bytes: Vec<u8>, maximum: usize, entries: usize }
+pub struct UniformArena { owner: u64, bytes: Vec<u8>, maximum: usize, ranges: Vec<UniformRange> }
+
+static NEXT_ARENA: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl UniformArena {
     pub fn new(maximum: usize) -> Result<Self, GpuError> {
         if maximum == 0 || maximum > 16 * 1024 * 1024 {
             return Err(GpuError::InvalidDescriptor("uniform arena capacity must be 1 byte..16 MiB"));
         }
-        Ok(Self { bytes: Vec::new(), maximum, entries: 0 })
+        Ok(Self { owner: crate::resource::allocate_id(&NEXT_ARENA)?, bytes: Vec::new(), maximum, ranges: Vec::new() })
     }
 
     /// Append one exact typed binding. Every inter-binding alignment gap and
     /// matrix/vector padding byte is initialized to zero.
     pub fn push(&mut self, kind: BindingKind, data: UniformData<'_>) -> Result<UniformRange, GpuError> {
-        if self.entries >= 4096 { return Err(GpuError::InvalidDescriptor("uniform arena binding count limit")); }
+        if self.ranges.len() >= 4096 { return Err(GpuError::InvalidDescriptor("uniform arena binding count limit")); }
         let size = uniform_bytes(kind, data)?;
         let alignment = crate::native_device::GRAPH_UNIFORM_OFFSET_ALIGNMENT as usize;
         let offset = self.bytes.len().checked_add(alignment - 1).ok_or(GpuError::SizeOverflow)? / alignment * alignment;
         let end = offset.checked_add(size).ok_or(GpuError::SizeOverflow)?;
         if end > self.maximum { return Err(GpuError::InvalidDescriptor("uniform arena capacity exceeded")); }
+        self.ranges.try_reserve(1).map_err(|_| GpuError::SizeOverflow)?;
         self.bytes.try_reserve(end - self.bytes.len()).map_err(|_| GpuError::SizeOverflow)?;
         self.bytes.resize(end, 0);
         pack_uniform_into(kind, data, &mut self.bytes[offset..end])?;
-        self.entries += 1;
-        Ok(UniformRange { kind, offset: offset as u64, size: size as u64 })
+        let range = UniformRange { kind, offset: offset as u64, size: size as u64, owner: self.owner };
+        self.ranges.push(range);
+        Ok(range)
     }
 
     pub fn bytes(&self) -> &[u8] { &self.bytes }
-    pub fn len(&self) -> usize { self.entries }
-    pub fn is_empty(&self) -> bool { self.entries == 0 }
+    pub fn len(&self) -> usize { self.ranges.len() }
+    pub fn is_empty(&self) -> bool { self.ranges.is_empty() }
+
+    fn bounds(&self, range: UniformRange) -> Result<std::ops::Range<usize>, GpuError> {
+        let valid = range.owner == self.owner && self.ranges.binary_search_by_key(&range.offset, |record| record.offset)
+            .ok().is_some_and(|index| self.ranges[index] == range);
+        if !valid { return Err(GpuError::InvalidDescriptor("foreign or altered uniform arena range")); }
+        let start = usize::try_from(range.offset).map_err(|_| GpuError::SizeOverflow)?;
+        let end = start.checked_add(usize::try_from(range.size).map_err(|_| GpuError::SizeOverflow)?).ok_or(GpuError::SizeOverflow)?;
+        if end > self.bytes.len() { return Err(GpuError::InvalidDescriptor("uniform arena range outside bytes")); }
+        Ok(start..end)
+    }
+
+    /// Replace one existing binding's exact typed values without changing its offset.
+    /// The immutable returned range must originate from this arena.
+    pub fn replace(&mut self, range: UniformRange, data: UniformData<'_>) -> Result<(), GpuError> {
+        let bounds = self.bounds(range)?;
+        pack_uniform_into(range.kind, data, &mut self.bytes[bounds])
+    }
+
+    /// Upload selected updated binding ranges in one native buffer write batch.
+    /// Caller supplies the ordinary buffer previously allocated for these bytes.
+    pub fn upload_ranges(&self, device: &crate::native_device::NativeDevice, buffer: &crate::native_device::NativeBuffer, ranges: &[UniformRange]) -> Result<(), GpuError> {
+        if ranges.is_empty() || ranges.len() > 4096 || !buffer.descriptor().usage().contains(crate::BufferUsage::UNIFORM) {
+            return Err(GpuError::InvalidDescriptor("uniform update requires 1..4096 selected ranges and uniform usage"));
+        }
+        let mut writes = Vec::with_capacity(ranges.len());
+        for &range in ranges {
+            let bounds = self.bounds(range)?;
+            writes.push(crate::native_device::BufferWrite { offset: range.offset, bytes: &self.bytes[bounds] });
+        }
+        device.write_buffer_regions(buffer, &writes)
+    }
 
     /// Upload the complete packed block once; no raw native handles exposed.
     pub fn upload(&self, device: &crate::native_device::NativeDevice, placement: crate::native_device::BufferPlacement) -> Result<crate::native_device::NativeBuffer, GpuError> {
