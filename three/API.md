@@ -399,7 +399,7 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## texture data/sampling
 
-`lutinrs_three::TexturePatch` — [src/textures.rs](src/textures.rs#L104)  
+`lutinrs_three::TexturePatch` — [src/textures.rs](src/textures.rs#L107)  
 `lutinrs_three::CanvasTexture` — [src/textures.rs](src/textures.rs) (data/selected CPU operations; backend not implied)  
 `lutinrs_three::CompressedArrayTexture` — [src/textures.rs](src/textures.rs) (data/selected CPU operations; backend not implied)  
 `lutinrs_three::CompressedCubeTexture` — [src/textures.rs](src/textures.rs) (data/selected CPU operations; backend not implied)  
@@ -424,9 +424,9 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 `lutinrs_three::TextureFilter` — [src/textures.rs](src/textures.rs#L14)  
 `lutinrs_three::TextureImage` — [src/textures.rs](src/textures.rs#L32)  
 `lutinrs_three::TextureMapping` — [src/textures.rs](src/textures.rs#L20)  
-`lutinrs_three::TextureMipChain` — [src/textures.rs](src/textures.rs#L485)  
-`lutinrs_three::TextureMipKind` — [src/textures.rs](src/textures.rs#L483)  
-`lutinrs_three::TextureSource` — [src/textures.rs](src/textures.rs#L331)  
+`lutinrs_three::TextureMipChain` — [src/textures.rs](src/textures.rs#L516)  
+`lutinrs_three::TextureMipKind` — [src/textures.rs](src/textures.rs#L514)  
+`lutinrs_three::TextureSource` — [src/textures.rs](src/textures.rs#L362)  
 `lutinrs_three::VideoFrameTexture` — [src/textures.rs](src/textures.rs) (data/selected CPU operations; backend not implied)  
 `lutinrs_three::VideoTexture` — [src/textures.rs](src/textures.rs) (data/selected CPU operations; backend not implied)  
 `lutinrs_three::Wrapping` — [src/textures.rs](src/textures.rs#L12)
@@ -795,3 +795,5 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::SvgStrokeStyle` — [src/svg.rs](src/svg.rs#L22)
 - `lutinrs_three::SvgStrokedGeometry` — [src/svg.rs](src/svg.rs#L492)
 - SVGLoader::get_stroke_style, create_fill_material, create_stroke_material, points_to_stroke, points_to_stroke_with_buffers; SvgPath/SvgDocument::stroked_geometries. See SVG_STATIC.md.
+
+Array-layer texture descriptors: DataArrayTexture and CompressedArrayTexture expose `add_layer_update`, `clear_layer_updates`, and `pending_layer_updates`; uploading them is renderer-stage work.

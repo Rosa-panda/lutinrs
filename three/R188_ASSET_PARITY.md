@@ -47,12 +47,12 @@ source-only stages.
 | `src/textures/TextureSource.js` 9bad929d | getSize, needsUpdate, toJSON; data/dataReady/version | `Source` alias `TextureSource::{get_size,mark_needs_update,to_three_json}`, SourceData | Partial; explicit data/version and ownership, no renderer-ready lifecycle or JS identity. |
 | `src/textures/DataTexture.js` b75565c1 | constructor (data,width,height,format/type etc.) | `DataTexture` / TextureImage/PixelFormat/TexelData | Partial; bounded CPU values, native selected formats. |
 | `src/textures/Data3DTexture.js` f6b7322a | constructor, copy, wrapR | `Data3DTexture`, Clone, `Texture::sample_volume` | Partial; owned source, no GPU upload or TS dim-format parity. |
-| `src/textures/DataArrayTexture.js` 44a73c6c | constructor, copy, addLayerUpdate/clearLayerUpdates | `DataArrayTexture`, Clone, `Texture::sample_layer` | Partial; layer-dirty-update contract missing, GPU upload #185. |
+| `src/textures/DataArrayTexture.js` 44a73c6c | constructor, copy, addLayerUpdate/clearLayerUpdates | `DataArrayTexture`, Clone, `Texture::sample_layer` | Partial; bounded add_layer_update/clear_layer_updates/pending_layer_updates metadata now present; native Clone snapshots the set, unlike JS copy. GPU upload #185. |
 | `src/textures/CubeTexture.js` d6bf5b10 | constructor, images getter/setter | `CubeTexture`, SourceData::Cube, sample_cube/direction | Partial; native six-face source, no exact dynamic JS setter contract. |
 | `src/textures/CubeDepthTexture.js` 2bb0bc05 | constructor, images | `CubeDepthTexture::new` | Partial; six owned CPU depth faces, comparison sampling #185. |
 | `src/textures/DepthTexture.js` 7e516061 | constructor, copy, toJSON, compareFunction | `DepthTexture`, Texture source/JSON subset | Partial; GPU depth compare state #185. |
 | `src/textures/CompressedTexture.js` 4d3cba32 | constructor, mipmaps/image; flipY/generateMipmaps | `CompressedTexture`, CompressedMip, explicit format decode | Partial; admitted block formats only; GPU upload #185. |
-| `src/textures/CompressedArrayTexture.js` 55c93e59 | constructor, copy, addLayerUpdate/clearLayerUpdates | `CompressedArrayTexture`, Clone | Partial; layer-dirty metadata missing, GPU consumption #185. |
+| `src/textures/CompressedArrayTexture.js` 55c93e59 | constructor, copy, addLayerUpdate/clearLayerUpdates | `CompressedArrayTexture`, Clone | Partial; layer-dirty metadata and actual mip-depth bounds now present, native Clone snapshots the set; GPU consumption #185. |
 | `src/textures/CompressedCubeTexture.js` ecafe098 | constructor, cube image/mips | `CompressedCubeTexture` | Partial; native compressed cube data, not all GPU formats. |
 | `src/textures/FramebufferTexture.js` 7380dfdb | constructor, copy | `FramebufferTexture` external descriptor | Gated/partial descriptor; no actual framebuffer capture #185. |
 | `src/textures/ExternalTexture.js` 7965e62b | constructor, copy | `ExternalTexture`/ExternalTextureKind | Host/gated descriptor, no native GPU external resource binding. |
@@ -105,8 +105,7 @@ separately; this asset-specific file does not replace it.
 1. Decoded image-strip LUT loader now present (see latest additions); local orientation/format validation pending.
 2. Ordinary native solid SVG stroke geometry/material surface now present; exact overlap/complex path handling is a local specialist gap.
 3. Basic explicit KTX2 static writer now present (raw U8 subset), without Basis transcode
-   or GPU readback. Core texture layer-dirty descriptor contract if it
-   can be added without changing existing owned constructor semantics.
+   or GPU readback. Array texture layer-dirty descriptor operations now present; GPU consumption remains gated.
 4. More complete static scene/material data contract only where actual
    source comparison identifies missing behavior; avoid duplicating
    already-implemented meshopt, sparse, PBR textures or OBJ triangulation.

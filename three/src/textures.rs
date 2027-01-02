@@ -1,7 +1,7 @@
 //! CPU texture data and sampler contracts. GPU/browser resources remain typed
 //! external descriptors, never silently sampled as black or empty textures.
 use crate::{Color,ColorManagement,ColorSpace,Vector2,Vector3};
-use std::{error::Error,fmt,sync::Arc,ops::{Deref,DerefMut}};
+use std::{collections::BTreeSet,error::Error,fmt,sync::Arc,ops::{Deref,DerefMut}};
 const MAX_TEXELS:usize=16_777_216;
 
 #[derive(Clone,Debug,PartialEq,Eq)]
@@ -97,6 +97,9 @@ pub struct Texture{
     pub color_space:ColorSpace,pub flip_y:bool,pub generate_mipmaps:bool,pub premultiply_alpha:bool,
     pub version:u64,
     pub update_ranges:Vec<crate::UpdateRange>,
+    /// Pending array-layer update descriptors. CPU metadata only; native
+    /// GPU upload/consumption is a separate renderer-stage concern.
+    pub layer_updates:BTreeSet<u32>,
 }
 /// Typed partial texture descriptor update. New source clears stale upload
 /// ranges; GPU allocation and upload remain separate renderer concerns.
@@ -128,7 +131,7 @@ impl Texture{
     pub fn set_values(&mut self,patch:TexturePatch)->Result<&mut Self,TextureError>{
         let mut next=self.clone();
         if let Some(v)=patch.name{next.name=v;}
-        if let Some(v)=patch.source{next.source=v;next.update_ranges.clear();}
+        if let Some(v)=patch.source{next.source=v;next.update_ranges.clear();next.layer_updates.clear();}
         if let Some(v)=patch.mapping{next.mapping=v;}
         if let Some(v)=patch.wrap_s{next.wrap_s=v;}
         if let Some(v)=patch.wrap_t{next.wrap_t=v;}
@@ -154,9 +157,9 @@ impl Texture{
     }
     pub fn new(source:Source)->Self{Self::from_source(Arc::new(source))}
     pub fn from_source(source:Arc<Source>)->Self{
-        Self{name:String::new(),source,mapping:TextureMapping::Uv,wrap_s:Wrapping::ClampToEdge,wrap_t:Wrapping::ClampToEdge,wrap_r:Wrapping::ClampToEdge,mag_filter:TextureFilter::Linear,min_filter:TextureFilter::LinearMipmapLinear,anisotropy:1,offset:Vector2::default(),repeat:Vector2::new(1.0,1.0),center:Vector2::default(),rotation:0.0,channel:0,matrix:crate::Matrix3::new(),matrix_auto_update:true,color_space:ColorSpace::LinearSrgb,flip_y:true,generate_mipmaps:true,premultiply_alpha:false,version:0,update_ranges:Vec::new()}
+        Self{name:String::new(),source,mapping:TextureMapping::Uv,wrap_s:Wrapping::ClampToEdge,wrap_t:Wrapping::ClampToEdge,wrap_r:Wrapping::ClampToEdge,mag_filter:TextureFilter::Linear,min_filter:TextureFilter::LinearMipmapLinear,anisotropy:1,offset:Vector2::default(),repeat:Vector2::new(1.0,1.0),center:Vector2::default(),rotation:0.0,channel:0,matrix:crate::Matrix3::new(),matrix_auto_update:true,color_space:ColorSpace::LinearSrgb,flip_y:true,generate_mipmaps:true,premultiply_alpha:false,version:0,update_ranges:Vec::new(),layer_updates:BTreeSet::new()}
     }
-    pub fn replace_source(&mut self,source:Source){self.source=Arc::new(source);self.update_ranges.clear();}
+    pub fn replace_source(&mut self,source:Source){self.source=Arc::new(source);self.update_ranges.clear();self.layer_updates.clear();}
     pub fn mark_needs_update(&mut self)->Result<(),TextureError>{self.version=self.version.checked_add(1).ok_or(TextureError::TooLarge)?;Ok(())}
     /// Native authoring transform with r188 mapping, wrap, and flip ordering.
     #[doc(alias="transformUv")]
@@ -282,6 +285,19 @@ texture_type!(DataTexture);
 impl DataTexture{pub fn new(image:TextureImage)->Result<Self,TextureError>{image.validate()?;if image.depth!=1{return Err(TextureError::InvalidSize);}let mut t=Texture::new(Source::new(SourceData::Image(image)));t.flip_y=false;t.min_filter=TextureFilter::Nearest;t.mag_filter=TextureFilter::Nearest;t.generate_mipmaps=false;Ok(Self(t))}}
 texture_type!(DataArrayTexture);
 impl DataArrayTexture{pub fn new(image:TextureImage)->Result<Self,TextureError>{image.validate()?;let mut t=Texture::new(Source::new(SourceData::Array(image)));t.flip_y=false;t.generate_mipmaps=false;Ok(Self(t))}}
+impl DataArrayTexture{
+    /// Mark a real array layer dirty. Duplicate marks are idempotent;
+    /// no native transfer or whole-texture update is performed here.
+    #[doc(alias="addLayerUpdate")]
+    pub fn add_layer_update(&mut self,layer:u32)->Result<&mut Self,TextureError>{
+        let SourceData::Array(image)=&self.source.data else{return Err(TextureError::InvalidData);};
+        if layer>=image.depth{return Err(TextureError::OutOfRange);}
+        self.layer_updates.insert(layer);Ok(self)
+    }
+    #[doc(alias="clearLayerUpdates")]
+    pub fn clear_layer_updates(&mut self)->&mut Self{self.layer_updates.clear();self}
+    pub fn pending_layer_updates(&self)->&BTreeSet<u32>{&self.layer_updates}
+}
 texture_type!(Data3DTexture);
 impl Data3DTexture{pub fn new(image:TextureImage)->Result<Self,TextureError>{image.validate()?;let mut t=Texture::new(Source::new(SourceData::Volume(image)));t.flip_y=false;t.generate_mipmaps=false;Ok(Self(t))}}
 texture_type!(CubeTexture);
@@ -292,6 +308,21 @@ texture_type!(CompressedTexture);
 impl CompressedTexture{pub fn new(format:impl Into<String>,mips:Vec<CompressedMip>)->Result<Self,TextureError>{if mips.is_empty()||mips.len()>32||mips.iter().any(|m|m.width==0||m.height==0||m.depth==0){return Err(TextureError::InvalidSize);}let total=mips.iter().try_fold(0usize,|n,m|n.checked_add(m.data.len())).ok_or(TextureError::TooLarge)?;if total>256*1024*1024{return Err(TextureError::TooLarge);}Ok(Self(Texture::new(Source::new(SourceData::Compressed{format:format.into(),mips}))))}}
 texture_type!(CompressedArrayTexture);
 impl CompressedArrayTexture{pub fn new(format:impl Into<String>,mips:Vec<CompressedMip>)->Result<Self,TextureError>{Ok(Self(CompressedTexture::new(format,mips)?.0))}}
+impl CompressedArrayTexture{
+    /// The layer count is invariant across compressed array mip levels.
+    /// Reject ambiguous source descriptors before recording a layer update.
+    #[doc(alias="addLayerUpdate")]
+    pub fn add_layer_update(&mut self,layer:u32)->Result<&mut Self,TextureError>{
+        let SourceData::Compressed{mips,..}=&self.source.data else{return Err(TextureError::InvalidData);};
+        let depth=mips.first().ok_or(TextureError::InvalidData)?.depth;
+        if depth==0||mips.iter().any(|m|m.depth!=depth){return Err(TextureError::InvalidData);}
+        if layer>=depth{return Err(TextureError::OutOfRange);}
+        self.layer_updates.insert(layer);Ok(self)
+    }
+    #[doc(alias="clearLayerUpdates")]
+    pub fn clear_layer_updates(&mut self)->&mut Self{self.layer_updates.clear();self}
+    pub fn pending_layer_updates(&self)->&BTreeSet<u32>{&self.layer_updates}
+}
 texture_type!(CompressedCubeTexture);
 impl CompressedCubeTexture{pub fn new(format:impl Into<String>,mips:Vec<CompressedMip>)->Result<Self,TextureError>{if mips.iter().any(|m|m.depth!=6){return Err(TextureError::InvalidSize);}Ok(Self(CompressedTexture::new(format,mips)?.0))}}
 macro_rules! external_texture{
