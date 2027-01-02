@@ -85,9 +85,9 @@ impl PersistentDevice {
         Self(Rc::new(Context { device, _instance: instance, library, physical, queue, family, queue_flags, state: Cell::new(DeviceState::Active) }))
     }
 
-    pub(crate) fn open() -> Result<Self, GpuError> {
+    pub(crate) fn open(choice: crate::native_device::AdapterChoice) -> Result<Self, GpuError> {
         let mut output = None;
-        probe(Operation::Open(&mut output))?;
+        probe(Operation::Open(choice, &mut output))?;
         output.ok_or(GpuError::InvalidNativeHandle("persistent Vulkan device"))
     }
 

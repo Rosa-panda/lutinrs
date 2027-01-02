@@ -150,7 +150,7 @@ pub(super) enum Operation<'a> {
     Buffer(&'a [u8]),
     Offscreen(&'a mut Vec<u8>),
     Triangle(&'a mut Vec<u8>),
-    Open(&'a mut Option<persistent::PersistentDevice>),
+    Open(crate::native_device::AdapterChoice, &'a mut Option<persistent::PersistentDevice>),
 }
 
 pub(super) fn probe(operation: Operation<'_>) -> Result<GraphicsDeviceInfo, GpuError> {
@@ -195,7 +195,13 @@ pub(super) fn probe(operation: Operation<'_>) -> Result<GraphicsDeviceInfo, GpuE
     if count as usize > physical_devices.len() { return Err(GpuError::EnumerationLimit); }
     physical_devices.truncate(count as usize);
 
-    for physical in physical_devices {
+    let selected = match &operation {
+        Operation::Open(crate::native_device::AdapterChoice::Ordinal(index), _) => Some(*index as usize),
+        _ => None,
+    };
+    if selected.is_some_and(|index| index >= physical_devices.len()) { return Err(GpuError::InvalidDescriptor("Vulkan adapter ordinal outside enumeration")); }
+    for (index, physical) in physical_devices.into_iter().enumerate() {
+        if selected.is_some_and(|wanted| index != wanted) { continue; }
         if physical.is_null() { return Err(GpuError::InvalidNativeHandle("vkEnumeratePhysicalDevices")); }
         let mut families = 0u32;
         // SAFETY: valid physical handle borrowed from the live instance.
@@ -234,7 +240,7 @@ pub(super) fn probe(operation: Operation<'_>) -> Result<GraphicsDeviceInfo, GpuE
             Operation::Buffer(bytes) => buffer::roundtrip(&library, physical, device.reference(), bytes),
             Operation::Offscreen(output) => offscreen::render(&library, physical, device.reference(), queue, family, output, false),
             Operation::Triangle(output) => offscreen::render(&library, physical, device.reference(), queue, family, output, true),
-            Operation::Open(output) => {
+            Operation::Open(_, output) => {
                 let device = device.into_raw();
                 let instance = instance.into_raw();
                 *output = Some(persistent::PersistentDevice::from_parts(library, instance, device, physical, queue, family,

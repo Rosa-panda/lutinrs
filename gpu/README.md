@@ -270,3 +270,5 @@ Each graph draw may set a checked target-bounded viewport (including depth range
 `copy_texture` accepts two validated `ColorRegion` rectangles on distinct native 2D color textures with identical formats and matching copy usage. Partial destinations must already be initialized, preventing exposure of unwritten texels; a full destination write initializes its mip after native completion.
 
 The typed shader graph adds vector construction, length/refraction, unary math (abs/sign/floor/ceil/fract/sin/cos/exp2/log2/sqrt/inverse_sqrt) and min/max/step/smoothstep in the graphics and bounded compute lowering paths. These map to GLSL.std.450 and Metal standard-library operations; caller handles math domain restrictions and cross-backend rounding.
+
+`NativeDevice::open_adapter` permits bounded ordinary native graphics adapter ordinal selection (Vulkan physical enumerations; macOS Metal device array; iOS default at ordinal zero). Ordinal order is not a persistent hardware identifier. Missing adapters return explicit errors; default open remains unchanged.

@@ -20,7 +20,11 @@ mod native {
     }
 
     #[link(name = "Metal", kind = "framework")]
-    unsafe extern "C" { fn MTLCreateSystemDefaultDevice() -> Object; }
+    unsafe extern "C" {
+        fn MTLCreateSystemDefaultDevice() -> Object;
+        #[cfg(target_os = "macos")]
+        fn MTLCopyAllDevices() -> Object;
+    }
     #[link(name = "Foundation", kind = "framework")]
     unsafe extern "C" {}
     #[link(name = "CoreGraphics", kind = "framework")]
@@ -71,6 +75,30 @@ mod native {
         // The Create result is owned and released before the pool drains.
         let ptr = unsafe { MTLCreateSystemDefaultDevice() };
         NonNull::new(ptr).map(Owned).ok_or(GpuError::LoaderUnavailable(Backend::Metal))
+    }
+
+    fn selected_device(choice: crate::native_device::AdapterChoice) -> Result<Owned, GpuError> {
+        use crate::native_device::AdapterChoice;
+        match choice {
+            AdapterChoice::Default => device(),
+            AdapterChoice::Ordinal(index) => {
+                #[cfg(target_os = "macos")]
+                {
+                    // SAFETY: fixed documented Metal adapter-array factory.
+                    let devices = Owned::new(unsafe { MTLCopyAllDevices() }, "MTLCopyAllDevices")?;
+                    let count = send!(devices.ptr(), c"count", usize);
+                    if count > 64 { return Err(GpuError::EnumerationLimit); }
+                    if index as usize >= count { return Err(GpuError::InvalidDescriptor("Metal adapter ordinal outside enumeration")); }
+                    let selected = object(send!(devices.ptr(), c"objectAtIndex:", Object, usize => index as usize), "Metal adapter")?;
+                    // The array borrows its element; retain the device before array owner drops.
+                    Owned::new(send!(selected.as_ptr(), c"retain", Object), "retain Metal adapter")
+                }
+                #[cfg(target_os = "ios")]
+                {
+                    if index == 0 { device() } else { Err(GpuError::InvalidDescriptor("iOS uses its default Metal adapter")) }
+                }
+            }
+        }
     }
 
     fn queue(device: &Owned) -> Result<Owned, GpuError> {
@@ -303,9 +331,9 @@ mod native {
     }
 
     impl PersistentDevice {
-        pub(crate) fn open() -> Result<Self, GpuError> {
+        pub(crate) fn open(choice: crate::native_device::AdapterChoice) -> Result<Self, GpuError> {
             let _pool = Pool::new()?;
-            let device = device()?;
+            let device = selected_device(choice)?;
             let queue = queue(&device)?;
             Ok(Self(Rc::new(Context { queue, device, quarantined: Cell::new(false) })))
         }

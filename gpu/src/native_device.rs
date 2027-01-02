@@ -155,22 +155,29 @@ impl NativeShader {
     pub const fn backend(&self) -> Backend { self.backend }
 }
 
+/// Graphics adapter selection. Ordinals are process-local enumeration order,
+/// not stable hardware identities; default selects the platform baseline.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AdapterChoice { #[default] Default, Ordinal(u32) }
+
 impl NativeDevice {
     /// Open a persistent graphics device and queue on an available Metal or
     /// Vulkan backend. No mock device is returned when native graphics is absent.
-    pub fn open(backend: Backend) -> Result<Self, GpuError> {
+    pub fn open(backend: Backend) -> Result<Self, GpuError> { Self::open_adapter(backend, AdapterChoice::Default) }
+
+    pub fn open_adapter(backend: Backend, choice: AdapterChoice) -> Result<Self, GpuError> {
         match backend {
             Backend::Metal => {
                 #[cfg(any(target_os = "macos", target_os = "ios"))]
-                { Ok(Self { backend, metal: crate::metal::PersistentDevice::open()? }) }
+                { Ok(Self { backend, metal: crate::metal::PersistentDevice::open(choice)? }) }
                 #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-                { Err(GpuError::UnsupportedPlatform(backend)) }
+                { let _ = choice; Err(GpuError::UnsupportedPlatform(backend)) }
             }
             Backend::Vulkan => {
                 #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-                { Ok(Self { backend, vulkan: crate::loader::PersistentDevice::open()? }) }
+                { Ok(Self { backend, vulkan: crate::loader::PersistentDevice::open(choice)? }) }
                 #[cfg(not(any(target_os = "android", target_os = "linux", target_os = "windows")))]
-                { Err(GpuError::UnsupportedPlatform(backend)) }
+                { let _ = choice; Err(GpuError::UnsupportedPlatform(backend)) }
             }
         }
     }

@@ -1,11 +1,9 @@
 //! A dependency-free foundation for native graphics.
 //!
-//! This initial milestone provides validated resource descriptors and a Vulkan
-//! loader-version check, transient logical-device/graphics-queue probe and
-//! host-visible transfer-buffer roundtrip, and fixed offscreen color clear
-//! with transfer readback, and fixed shader/vertex graphics-pipeline triangle.
-//! It does not yet offer general persistent resources, shader language, or
-//! window surfaces. Metal provides equivalent fixed native probes on Apple.
+//! Validated descriptors, persistent ordinary Vulkan/Metal graphics resources,
+//! typed SPIR-V/MSL expression lowering and synchronous offscreen rendering,
+//! compute/transfer operations with explicit resource ownership. General async
+//! encoders, window presentation and advanced texture types remain incomplete.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
