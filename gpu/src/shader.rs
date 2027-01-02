@@ -133,7 +133,7 @@ enum Op {
     TextureExtent { texture: u8, levels: bool, mip: u32 },
     Fetch2d { texture: u8, x: ArrayLayer, y: ArrayLayer, mip: u32 },
     Fetch3 { texture: u8, coordinate: [ArrayLayer; 3], mip: u32 },
-    ArraySample { texture: u8, sampler: u8, uv: usize, layer: ArrayLayer, lod: Option<usize> },
+    ArraySample { texture: u8, sampler: u8, uv: usize, layer: ArrayLayer, lod: Option<usize>, grad:Option<(usize,usize)> },
     DepthSample { texture: u8, sampler: u8, uv: usize, reference: usize, level_zero: bool },
     DepthValue { texture: u8, sampler: u8, uv: usize, level_zero: bool },
     DepthGatherAverage { texture: u8, sampler: u8, uv: usize, reference: usize },
@@ -524,7 +524,7 @@ impl Graph {
             || self.bindings[usize::from(sampler.binding)] != Some(BindingKind::Sampler) {
             return Err(GpuError::InvalidDescriptor("foreign or incompatible line array texture/sampler/layer"));
         }
-        let output = self.push(Op::ArraySample { texture: texture.binding, sampler: sampler.binding, uv: self.get(coordinate)?, layer: ArrayLayer::Fixed(layer), lod: None })?;
+        let output = self.push(Op::ArraySample { texture: texture.binding, sampler: sampler.binding, uv: self.get(coordinate)?, layer: ArrayLayer::Fixed(layer), lod: None, grad:None })?;
         self.array_layers[usize::from(texture.binding)] = self.array_layers[usize::from(texture.binding)].max(layer + 1);
         Ok(output)
     }
@@ -538,7 +538,7 @@ impl Graph {
             return Err(GpuError::InvalidDescriptor("foreign or incompatible dynamic line array texture/sampler/count"));
         }
         let output = self.push(Op::ArraySample { texture: texture.binding, sampler: sampler.binding, uv: self.get(coordinate)?,
-            layer: ArrayLayer::Bounded { index: self.get(index)?, count }, lod: None })?;
+            layer: ArrayLayer::Bounded { index: self.get(index)?, count }, lod: None, grad:None })?;
         self.array_layers[usize::from(texture.binding)] = self.array_layers[usize::from(texture.binding)].max(count);
         Ok(output)
     }
@@ -634,7 +634,7 @@ impl Graph {
             return Err(GpuError::InvalidDescriptor("foreign or incompatible array texture/sampler/layer"));
         }
         let output = self.push(Op::ArraySample { texture: texture.binding, sampler: sampler.binding, uv: self.get(uv)?,
-            layer: ArrayLayer::Fixed(layer), lod: lod.map(|value| self.get(value)).transpose()? })?;
+            layer: ArrayLayer::Fixed(layer), lod: lod.map(|value| self.get(value)).transpose()?, grad:None })?;
         self.array_layers[usize::from(texture.binding)] = self.array_layers[usize::from(texture.binding)].max(layer + 1);
         Ok(output)
     }
@@ -661,7 +661,7 @@ impl Graph {
             return Err(GpuError::InvalidDescriptor("foreign or incompatible cube-array texture/sampler/index"));
         }
         let output = self.push(Op::ArraySample { texture: texture.binding, sampler: sampler.binding, uv: self.get(direction)?,
-            layer: ArrayLayer::Fixed(cube), lod: lod.map(|value| self.get(value)).transpose()? })?;
+            layer: ArrayLayer::Fixed(cube), lod: lod.map(|value| self.get(value)).transpose()?, grad:None })?;
         self.array_layers[usize::from(texture.binding)] = self.array_layers[usize::from(texture.binding)].max((cube + 1) * 6);
         Ok(output)
     }
@@ -684,8 +684,39 @@ impl Graph {
             return Err(GpuError::InvalidDescriptor("foreign or incompatible dynamic array texture/sampler/count"));
         }
         let output = self.push(Op::ArraySample { texture: texture.binding, sampler: sampler.binding, uv: self.get(uv)?,
-            layer: ArrayLayer::Bounded { index: self.get(index)?, count }, lod: lod.map(|value| self.get(value)).transpose()? })?;
+            layer: ArrayLayer::Bounded { index: self.get(index)?, count }, lod: lod.map(|value| self.get(value)).transpose()?, grad:None })?;
         self.array_layers[usize::from(texture.binding)] = self.array_layers[usize::from(texture.binding)].max(count);
+        Ok(output)
+    }
+
+    /// Fragment-only explicit derivatives, excluding the checked array index.
+    pub fn sample_array_grad(&mut self,texture:Texture2dArray,sampler:Sampler,uv:Expr<Float2>,layer:u32,dx:Expr<Float2>,dy:Expr<Float2>) -> Result<Expr<Float4>,GpuError> {
+        if layer>=32768 { return Err(GpuError::InvalidDescriptor("array layer exceeds bound")); }
+        self.array_gradient(texture.graph,texture.binding,BindingKind::ColorTexture2dArray,sampler,uv,ArrayLayer::Fixed(layer),layer+1,dx,dy)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn sample_array_dynamic_grad(&mut self,texture:Texture2dArray,sampler:Sampler,uv:Expr<Float2>,index:Expr<Float>,count:u32,dx:Expr<Float2>,dy:Expr<Float2>) -> Result<Expr<Float4>,GpuError> {
+        if !(1..=32768).contains(&count) { return Err(GpuError::InvalidDescriptor("array gradient layer bound")); }
+        let index=self.get(index)?;
+        self.array_gradient(texture.graph,texture.binding,BindingKind::ColorTexture2dArray,sampler,uv,ArrayLayer::Bounded {index,count},count,dx,dy)
+    }
+    pub fn sample_cube_array_grad(&mut self,texture:TextureCubeArray,sampler:Sampler,direction:Expr<Float3>,cube:u32,dx:Expr<Float3>,dy:Expr<Float3>) -> Result<Expr<Float4>,GpuError> {
+        if cube>=5461 { return Err(GpuError::InvalidDescriptor("cube index exceeds bound")); }
+        self.array_gradient(texture.graph,texture.binding,BindingKind::ColorTextureCubeArray,sampler,direction,ArrayLayer::Fixed(cube),(cube+1)*6,dx,dy)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn sample_cube_array_dynamic_grad(&mut self,texture:TextureCubeArray,sampler:Sampler,direction:Expr<Float3>,index:Expr<Float>,count:u32,dx:Expr<Float3>,dy:Expr<Float3>) -> Result<Expr<Float4>,GpuError> {
+        if !(1..=5461).contains(&count) { return Err(GpuError::InvalidDescriptor("cube gradient layer bound")); }
+        let index=self.get(index)?;
+        self.array_gradient(texture.graph,texture.binding,BindingKind::ColorTextureCubeArray,sampler,direction,ArrayLayer::Bounded {index,count},count*6,dx,dy)
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn array_gradient<T:Vector>(&mut self,graph:u64,texture:u8,kind:BindingKind,sampler:Sampler,coordinate:Expr<T>,layer:ArrayLayer,required_layers:u32,dx:Expr<T>,dy:Expr<T>) -> Result<Expr<Float4>,GpuError> {
+        if graph!=self.id || sampler.graph!=self.id || self.bindings[usize::from(texture)]!=Some(kind) || self.bindings[usize::from(sampler.binding)]!=Some(BindingKind::Sampler) {
+            return Err(GpuError::InvalidDescriptor("foreign array gradient texture or sampler"));
+        }
+        let output=self.push(Op::ArraySample { texture,sampler:sampler.binding,uv:self.get(coordinate)?,layer,lod:None,grad:Some((self.get(dx)?,self.get(dy)?)) })?;
+        self.array_layers[usize::from(texture)]=self.array_layers[usize::from(texture)].max(required_layers);
         Ok(output)
     }
 
@@ -706,7 +737,7 @@ impl Graph {
             return Err(GpuError::InvalidDescriptor("foreign or incompatible dynamic cube-array texture/sampler/count"));
         }
         let output = self.push(Op::ArraySample { texture: texture.binding, sampler: sampler.binding, uv: self.get(direction)?,
-            layer: ArrayLayer::Bounded { index: self.get(index)?, count }, lod: lod.map(|value| self.get(value)).transpose()? })?;
+            layer: ArrayLayer::Bounded { index: self.get(index)?, count }, lod: lod.map(|value| self.get(value)).transpose()?, grad:None })?;
         self.array_layers[usize::from(texture.binding)] = self.array_layers[usize::from(texture.binding)].max(count * 6);
         Ok(output)
     }
@@ -1584,10 +1615,11 @@ impl Graph {
                     metal_bounded_uint(source, y);
                     let _ = write!(source, "), {mip}u)");
                 }
-                Op::ArraySample { texture, sampler, uv, layer, lod } => {
+                Op::ArraySample { texture, sampler, uv, layer, lod, grad } => {
                     let _ = write!(source, "t{texture}.sample(s{sampler}, n{uv}, ");
                     metal_bounded_uint(source, layer);
-                    if let Some(lod) = lod { let _ = write!(source, ", level(n{lod})"); }
+                    if let Some((dx,dy))=grad { let gradient=if self.bindings[usize::from(texture)]==Some(BindingKind::ColorTextureCubeArray) { "gradientcube" } else {"gradient2d"}; let _=write!(source,", {gradient}(n{dx},n{dy})"); }
+                    else if let Some(lod) = lod { let _ = write!(source, ", level(n{lod})"); }
                     source.push(')');
                 }
                 Op::DepthGatherAverage { texture, sampler, uv, reference } => {
@@ -2534,7 +2566,7 @@ impl Graph {
                         inst(&mut body, 81, &[1, value, fetched, 0]); // depth component
                     } else { inst(&mut body, 95, &[ty, value, image, coordinate, 2, mip_id]); }
                 }
-                Op::ArraySample { texture, sampler, uv, layer, lod } => {
+                Op::ArraySample { texture, sampler, uv, layer, lod, grad } => {
                     let layer_id = match layer {
                         ArrayLayer::Fixed(layer) => {
                             let layer_id = alloc();
@@ -2558,7 +2590,8 @@ impl Graph {
                     inst(&mut body, 61, &[image_type, image, resource_vars[usize::from(texture)]]);
                     inst(&mut body, 61, &[sampler_type, sample, resource_vars[usize::from(sampler)]]);
                     inst(&mut body, 86, &[sampled_type, combined, image, sample]);
-                    if let Some(lod) = lod { inst(&mut body, 88, &[ty, value, combined, coordinate, 2, id(lod)]); }
+                    if let Some((dx,dy))=grad { inst(&mut body,88,&[ty,value,combined,coordinate,4,id(dx),id(dy)]); }
+                    else if let Some(lod) = lod { inst(&mut body, 88, &[ty, value, combined, coordinate, 2, id(lod)]); }
                     else { inst(&mut body, 87, &[ty, value, combined, coordinate]); }
                 }
                 Op::DepthGatherAverage { texture, sampler, uv, reference } => {
@@ -2805,6 +2838,26 @@ mod tests {
         assert!(foreign.xyz(color).is_err());
         assert!(graph.input::<Float4>(0).is_err());
         assert!(graph.extract(rgb, 3).is_err());
+    }
+
+    #[test]
+    fn array_gradient_bounds_and_types() {
+        let mut graph=Graph::new().unwrap();
+        let sampler=graph.sampler(0).unwrap();
+        let array=graph.texture2d_array(1).unwrap();
+        let cube=graph.texture_cube_array(2).unwrap();
+        let uv=graph.constant::<Float2>(&[0.5,0.5]).unwrap();
+        let direction=graph.constant::<Float3>(&[1.0,0.0,0.0]).unwrap();
+        let index=graph.constant::<Float>(&[99.0]).unwrap();
+        let first=graph.sample_array_dynamic_grad(array,sampler,uv,index,3,uv,uv).unwrap();
+        let second=graph.sample_cube_array_grad(cube,sampler,direction,1,direction,direction).unwrap();
+        let result=graph.mul(first,second).unwrap();
+        let shader=graph.fragment(result).unwrap();
+        assert_eq!(shader.bindings.iter().find(|value|value.binding==1).unwrap().minimum_layers,3);
+        assert_eq!(shader.bindings.iter().find(|value|value.binding==2).unwrap().minimum_layers,12);
+        assert!(shader.metal.contains("gradient2d(")&&shader.metal.contains("gradientcube("));
+        assert!(crate::api::ShaderSource::SpirV(&shader.spirv).validate_structure().is_ok());
+        assert!(graph.sample_cube_array_grad(cube,sampler,direction,5461,direction,direction).is_err());
     }
 
     #[test]
