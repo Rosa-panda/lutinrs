@@ -73,8 +73,8 @@ Pinned upstream ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each method row is ext
 | applyMatrix4 | src/math_ops.rs / Box3::apply_matrix4 | 部分 | Native f32/checked; exact JS edges unverified |
 | translate | src/math_ops.rs / Box3::translate | 部分 | Native f32/checked; exact JS edges unverified |
 | equals | Box3 native value semantics | 部分 | Rust ownership/trait or explicit assignment adaptation; not JS chaining |
-| toJSON | — | 未审 | No verified adapter; indirect routes not yet resolved |
-| fromJSON | — | 未审 | No verified adapter; indirect routes not yet resolved |
+| toJSON | src/math_foundations.rs / Box3::to_three_json | 部分 | r188 record shape; finite native values, no null sentinel |
+| fromJSON | src/math_foundations.rs / Box3::from_three_json / set_from_three_json | 部分 | 4096-byte bounded JSON, exact vector arity, finite f32, transactional update |
 | isBox3 | Rust static type Box3 | 部分 | Static type replaces JS runtime marker |
 | min | src/math_extended.rs / Box3::min | 已实现 | Native public field |
 | max | src/math_extended.rs / Box3::max | 已实现 | Native public field |
@@ -120,7 +120,7 @@ Pinned upstream ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each method row is ext
 | fromArray | src/math_adapters.rs / Color::from_array | 部分 | Native f32/checked; exact JS edges unverified |
 | toArray | src/math.rs / Color::to_array | 部分 | Native f32/checked; exact JS edges unverified |
 | fromBufferAttribute | src/math_adapters.rs / Color::from_buffer_attribute | 部分 | Typed checked normalized reads |
-| toJSON | — | 未审 | No verified adapter; indirect routes not yet resolved |
+| toJSON | src/math_foundations.rs / Color::to_three_json | 部分 | r188 record shape; finite native values, no null sentinel |
 | isColor | Rust static type Color | 部分 | Static type replaces JS runtime marker |
 | r | src/math.rs / Color::r | 已实现 | Native public field |
 | g | src/math.rs / Color::g | 已实现 | Native public field |
@@ -342,8 +342,8 @@ Pinned upstream ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each method row is ext
 | translate | src/math_ops.rs / Plane::translate | 部分 | Native f32/checked; exact JS edges unverified |
 | equals | Plane native value semantics | 部分 | Rust ownership/trait or explicit assignment adaptation; not JS chaining |
 | clone | Plane native value semantics | 部分 | Rust ownership/trait or explicit assignment adaptation; not JS chaining |
-| toJSON | — | 未审 | No verified adapter; indirect routes not yet resolved |
-| fromJSON | — | 未审 | No verified adapter; indirect routes not yet resolved |
+| toJSON | src/math_foundations.rs / Plane::to_three_json | 部分 | r188 record shape; finite native values, no null sentinel |
+| fromJSON | src/math_foundations.rs / Plane::from_three_json / set_from_three_json | 部分 | 4096-byte bounded JSON, exact vector arity, finite f32, transactional update |
 | isPlane | Rust static type Plane | 部分 | Static type replaces JS runtime marker |
 | normal | src/math_extended.rs / Plane::normal | 已实现 | Native public field |
 | constant | src/math_extended.rs / Plane::constant | 已实现 | Native public field |
@@ -387,7 +387,7 @@ Pinned upstream ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each method row is ext
 | fromArray | src/math_ops.rs / Quaternion::from_array | 部分 | Native f32/checked; exact JS edges unverified |
 | toArray | src/math.rs / Quaternion::to_array | 部分 | Native f32/checked; exact JS edges unverified |
 | fromBufferAttribute | src/math_adapters.rs / Quaternion::from_buffer_attribute | 部分 | Typed checked normalized reads |
-| toJSON | — | 未审 | No verified adapter; indirect routes not yet resolved |
+| toJSON | src/math_foundations.rs / Quaternion::to_three_json | 部分 | r188 record shape; finite native values, no null sentinel |
 | isQuaternion | Rust static type Quaternion | 部分 | Static type replaces JS runtime marker |
 
 ## Ray
@@ -445,8 +445,8 @@ Pinned upstream ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each method row is ext
 | union | src/math_ops.rs / Sphere::union | 部分 | Native f32/checked; exact JS edges unverified |
 | equals | Sphere native value semantics | 部分 | Rust ownership/trait or explicit assignment adaptation; not JS chaining |
 | clone | Sphere native value semantics | 部分 | Rust ownership/trait or explicit assignment adaptation; not JS chaining |
-| toJSON | — | 未审 | No verified adapter; indirect routes not yet resolved |
-| fromJSON | — | 未审 | No verified adapter; indirect routes not yet resolved |
+| toJSON | src/math_foundations.rs / Sphere::to_three_json | 部分 | r188 record shape; finite native values, no null sentinel |
+| fromJSON | src/math_foundations.rs / Sphere::from_three_json / set_from_three_json | 部分 | 4096-byte bounded JSON, exact vector arity, finite f32, transactional update |
 | isSphere | Rust static type Sphere | 部分 | Static type replaces JS runtime marker |
 | center | src/math_extended.rs / Sphere::center | 已实现 | Native public field |
 | radius | src/math_extended.rs / Sphere::radius | 已实现 | Native public field |

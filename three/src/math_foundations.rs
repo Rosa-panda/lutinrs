@@ -119,3 +119,89 @@ impl crate::Vector4{
         let e=m.elements;self.set(e[12],e[13],e[14],e[15])
     }
 }
+
+// Static r188 math records: Box3, Sphere, Plane, Quaternion and Color.
+// Native JSON deliberately rejects nonfinite scalars (including sentinel
+// infinite empty bounds), instead of serializing them as null.
+use crate::{Box3,Color,Plane,Sphere,ThreeJsonError,Vector3};
+use crate::json::Json;
+
+fn math_json_number(value:f32)->Result<String,ThreeJsonError>{
+    if !value.is_finite(){return Err(ThreeJsonError::Invalid);}
+    Ok(format!("{:e}",f64::from(value)))
+}
+fn math_json_array<const N:usize>(value:[f32;N])->Result<String,ThreeJsonError>{
+    let entries=value.into_iter().map(math_json_number).collect::<Result<Vec<_>,_>>()?;
+    Ok(format!("[{}]",entries.join(",")))
+}
+fn parse_math_json(text:&str)->Result<Json,ThreeJsonError>{
+    if text.len()>4096{return Err(ThreeJsonError::TooLarge);}
+    crate::json::parse(text.as_bytes()).map_err(|_|ThreeJsonError::Invalid)
+}
+fn json_field<'a>(value:&'a Json,key:&str)->Result<&'a Json,ThreeJsonError>{
+    value.get(key).ok_or(ThreeJsonError::Invalid)
+}
+fn math_f32(value:&Json)->Result<f32,ThreeJsonError>{
+    let number=value.number().map_err(|_|ThreeJsonError::Invalid)? as f32;
+    if !number.is_finite(){return Err(ThreeJsonError::Invalid);}
+    Ok(number)
+}
+fn math_vec3(value:&Json)->Result<Vector3,ThreeJsonError>{
+    let values=value.array().map_err(|_|ThreeJsonError::Invalid)?;
+    let [x,y,z]=values else{return Err(ThreeJsonError::Invalid);};
+    Ok(Vector3::new(math_f32(x)?,math_f32(y)?,math_f32(z)?))
+}
+impl Box3{
+    /// r188 `{min:[x,y,z],max:[x,y,z]}`, finite native f32 bounds only.
+    /// Reversed finite bounds are preserved rather than normalized.
+    pub fn to_three_json(self)->Result<String,ThreeJsonError>{
+        Ok(format!(r#"{{"min":{},"max":{}}}"#,math_json_array(self.min.to_array())?,math_json_array(self.max.to_array())?))
+    }
+    pub fn from_three_json(text:&str)->Result<Self,ThreeJsonError>{
+        let root=parse_math_json(text)?;
+        Ok(Self::new(math_vec3(json_field(&root,"min")?)?,math_vec3(json_field(&root,"max")?)?))
+    }
+    pub fn set_from_three_json(&mut self,text:&str)->Result<&mut Self,ThreeJsonError>{
+        *self=Self::from_three_json(text)?;Ok(self)
+    }
+}
+impl Plane{
+    /// r188 `{normal:[x,y,z],constant:c}`; no implicit normalization.
+    pub fn to_three_json(self)->Result<String,ThreeJsonError>{
+        Ok(format!(r#"{{"normal":{},"constant":{}}}"#,math_json_array(self.normal.to_array())?,math_json_number(self.constant)?))
+    }
+    pub fn from_three_json(text:&str)->Result<Self,ThreeJsonError>{
+        let root=parse_math_json(text)?;
+        Ok(Self::new(math_vec3(json_field(&root,"normal")?)?,math_f32(json_field(&root,"constant")?)?))
+    }
+    pub fn set_from_three_json(&mut self,text:&str)->Result<&mut Self,ThreeJsonError>{
+        *self=Self::from_three_json(text)?;Ok(self)
+    }
+}
+impl Sphere{
+    /// r188 `{radius:r,center:[x,y,z]}`; finite negative radius retained.
+    pub fn to_three_json(self)->Result<String,ThreeJsonError>{
+        Ok(format!(r#"{{"radius":{},"center":{}}}"#,math_json_number(self.radius)?,math_json_array(self.center.to_array())?))
+    }
+    pub fn from_three_json(text:&str)->Result<Self,ThreeJsonError>{
+        let root=parse_math_json(text)?;
+        Ok(Self::new(math_vec3(json_field(&root,"center")?)?,math_f32(json_field(&root,"radius")?)?))
+    }
+    pub fn set_from_three_json(&mut self,text:&str)->Result<&mut Self,ThreeJsonError>{
+        *self=Self::from_three_json(text)?;Ok(self)
+    }
+}
+impl Quaternion{
+    /// r188 Quaternion.toJSON emits the four array components, not Euler angles.
+    pub fn to_three_json(self)->Result<String,ThreeJsonError>{
+        math_json_array(self.to_array())
+    }
+}
+impl Color{
+    /// r188 Color.toJSON emits an encoded sRGB 24-bit RGB integer.
+    /// Uses the existing finite-color validation and hex conversion policy.
+    pub fn to_three_json(self)->Result<String,ThreeJsonError>{
+        if !self.is_finite(){return Err(ThreeJsonError::Invalid);}
+        Ok(self.to_hex().to_string())
+    }
+}
