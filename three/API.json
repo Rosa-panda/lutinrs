@@ -5713,7 +5713,7 @@
       "rust_path": "lutinrs_three::TTFLoader",
       "category": "geometry",
       "source_path": "src/font/ttf.rs",
-      "source_line": 343,
+      "source_line": 386,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"

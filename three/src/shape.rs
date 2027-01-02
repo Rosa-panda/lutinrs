@@ -1140,3 +1140,49 @@ impl crate::ShapePath {
         Ok(result)
     }
 }
+
+impl ExtrudeGeometry {
+    /// Merge disjoint authored sections along one path. Each section remains
+    /// an independent closed mesh; overlap is not interpreted as CSG.
+    pub fn try_from_shapes_curve(
+        shapes: &[Shape], path: &impl crate::Curve3, steps: usize, curve_segments: usize,
+    ) -> Result<Self, GeometryError> {
+        if shapes.is_empty()||shapes.len()>256{return Err(GeometryError::InvalidParameter);}
+        let mut geometry=BufferGeometry::new();
+        for s in shapes{
+            let g=Self::try_from_curve(s,path,steps,curve_segments)?.0;
+            if geometry.positions.len().checked_add(g.positions.len()).is_none_or(|n|n>1_000_000){
+                return Err(GeometryError::TooManyVertices);
+            }
+            if geometry.positions.is_empty(){geometry=g;}else{geometry.merge(&g)?;}
+        }
+        Ok(Self(geometry))
+    }
+    fn try_closed_shapes_with_groups(
+        shapes: &[Shape], path: &impl crate::Curve3, steps: usize, curve_segments: usize,
+    ) -> Result<(Self,Vec<crate::GeometryGroup>),GeometryError>{
+        if shapes.is_empty()||shapes.len()>256{return Err(GeometryError::InvalidParameter);}
+        let mut geometry=BufferGeometry::new();
+        let mut groups=Vec::with_capacity(shapes.len());
+        for s in shapes{
+            let g=Self::try_from_closed_curve(s,path,steps,curve_segments)?.0;
+            if geometry.positions.len().checked_add(g.positions.len()).is_none_or(|n|n>1_000_000){
+                return Err(GeometryError::TooManyVertices);
+            }
+            groups.push(crate::GeometryGroup{start:geometry.indices.len(),count:g.indices.len(),material_index:1});
+            if geometry.positions.is_empty(){geometry=g;}else{geometry.merge(&g)?;}
+        }
+        Ok((Self(geometry),groups))
+    }
+    pub fn try_from_shapes_closed_curve(
+        shapes: &[Shape],path: &impl crate::Curve3,steps: usize,curve_segments: usize,
+    ) -> Result<Self,GeometryError>{
+        Self::try_closed_shapes_with_groups(shapes,path,steps,curve_segments).map(|(g,_)|g)
+    }
+    pub fn try_from_shapes_closed_curve_grouped(
+        shapes: &[Shape],path: &impl crate::Curve3,steps: usize,curve_segments: usize,
+    ) -> Result<crate::BufferGeometryData,crate::AttributeError>{
+        let (g,groups)=Self::try_closed_shapes_with_groups(shapes,path,steps,curve_segments)?;
+        let mut data=g.0.to_typed()?;data.groups=groups;data.validate()?;Ok(data)
+    }
+}

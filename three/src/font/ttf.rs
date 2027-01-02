@@ -102,13 +102,50 @@ fn woff1(bytes:&[u8])->R<Vec<u8>>{
     Ok(sfnt)
 }
 
-fn tables(bytes:&[u8])->R<BTreeMap<[u8;4],&[u8]>>{
+// TTC directory offsets AND table offsets are relative to the complete
+// collection, even when a table is shared by several selected faces.
+fn collection_offsets(bytes:&[u8])->R<Vec<usize>>{
     if bytes.len()>128*1024*1024{return Err(FontError::TooLarge);}
-    let magic=u32at(bytes,0)?;
-    if !matches!(magic,0x00010000|0x74727565){return Err(FontError::Unsupported("not a standalone TrueType sfnt"));}
-    let n=usize::from(u16at(bytes,4)?);
+    if !bytes.starts_with(b"ttcf"){return Err(BAD);}
+    let version=u32at(bytes,4)?;
+    if !matches!(version,0x00010000|0x00020000){return Err(FontError::Unsupported("TTC version"));}
+    let count=u32at(bytes,8)? as usize;
+    if count==0||count>256{return Err(FontError::TooLarge);}
+    let offset_end=12+count*4;
+    let header_end=offset_end+if version==0x00020000{12}else{0};
+    slice(bytes,0,header_end)?;
+    if version==0x00020000{
+        let tag=u32at(bytes,offset_end)?;let len=u32at(bytes,offset_end+4)? as usize;let off=u32at(bytes,offset_end+8)? as usize;
+        if tag!=0||len!=0||off!=0{
+            if tag!=0x44534947||len==0||off<header_end||off%4!=0{return Err(BAD);}
+            // Signature presence only; not cryptographically verified.
+            slice(bytes,off,len)?;
+        }
+    }
+    let mut offsets=Vec::with_capacity(count);
+    let mut ranges=Vec::with_capacity(count);
+    for i in 0..count{
+        let off=u32at(bytes,12+i*4)? as usize;
+        if off<header_end||off%4!=0{return Err(BAD);}
+        let dir=slice(bytes,off,12)?;
+        let n=usize::from(u16at(dir,4)?);
+        if n==0||n>128{return Err(BAD);}
+        let len=12+n*16;
+        slice(bytes,off,len)?;
+        offsets.push(off);ranges.push((off,off+len));
+    }
+    ranges.sort_unstable();
+    if ranges.windows(2).any(|w|w[0].1>w[1].0){return Err(BAD);}
+    Ok(offsets)
+}
+fn tables_at(bytes:&[u8],offset:usize)->R<BTreeMap<[u8;4],&[u8]>>{
+    if bytes.len()>128*1024*1024{return Err(FontError::TooLarge);}
+    let header=slice(bytes,offset,12)?;
+    let magic=u32at(header,0)?;
+    if !matches!(magic,0x00010000|0x74727565|0x4f54544f){return Err(FontError::Unsupported("not an OpenType sfnt"));}
+    let n=usize::from(u16at(header,4)?);
     if n==0||n>128{return Err(BAD);}
-    let dir=slice(bytes,12,n*16)?;
+    let dir=slice(bytes,offset+12,n*16)?;
     let mut out=BTreeMap::new();
     for entry in dir.chunks_exact(16){
         let tag:[u8;4]=entry[0..4].try_into().map_err(|_|BAD)?;
@@ -116,6 +153,12 @@ fn tables(bytes:&[u8])->R<BTreeMap<[u8;4],&[u8]>>{
         if out.insert(tag,slice(bytes,p,n)?).is_some(){return Err(BAD);}
     }
     Ok(out)
+}
+fn face_offset(bytes:&[u8],face:Option<usize>)->R<usize>{
+    if bytes.starts_with(b"ttcf"){
+        let index=face.ok_or(FontError::Unsupported("select TTC face explicitly"))?;
+        collection_offsets(bytes)?.get(index).copied().ok_or(FontError::InvalidParameter)
+    }else if face.unwrap_or(0)==0{Ok(0)}else{Err(FontError::InvalidParameter)}
 }
 fn table<'a>(t:&BTreeMap<[u8;4],&'a[u8]>,name:&[u8;4])->R<&'a[u8]>{
     t.get(name).copied().ok_or(FontError::Unsupported("missing requisite TrueType table"))
@@ -336,25 +379,55 @@ fn family_name(bytes:&[u8])->R<Option<String>>{
     Ok(best.map(|(_,s)|s))
 }
 
-/// TrueType glyf outlines in standalone sfnt or WOFF1, no font assets, hinting, rasterization,
+/// TrueType glyf outlines in standalone sfnt, selected TTC face or WOFF1, no font assets, hinting, rasterization,
 /// shaping, external parser or runtime dependency. Optional reversed winding
 /// corresponds to the r188 converter's reversed switch.
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
 pub struct TTFLoader{pub reversed:bool}
 impl TTFLoader{
-    pub fn parse(&self,bytes:&[u8])->R<Font>{self.parse_impl(bytes,None)}
+    pub fn parse(&self,bytes:&[u8])->R<Font>{self.parse_impl(bytes,None,None)}
+    /// Number of faces advertised by the font container. This is not an
+    /// assertion that every face's outline format is implemented.
+    pub fn face_count(bytes:&[u8])->R<usize>{
+        if bytes.starts_with(b"ttcf"){return Ok(collection_offsets(bytes)?.len());}
+        if matches!(u32at(bytes,0)?,0x00010000|0x74727565|0x4f54544f|0x774f4646){Ok(1)}
+        else{Err(FontError::Unsupported("font container"))}
+    }
+    /// Query authored face name without decoding its glyphs. A CFF face may
+    /// have a readable name but still be unsupported for outline decoding.
+    pub fn face_family_name(bytes:&[u8],face:usize)->R<Option<String>>{
+        let unpacked;
+        let bytes=if bytes.starts_with(b"wOFF"){unpacked=woff1(bytes)?;unpacked.as_slice()}else{bytes};
+        let offset=face_offset(bytes,Some(face))?;
+        let t=tables_at(bytes,offset)?;
+        if let Some(name)=t.get(b"name"){family_name(name)}else{Ok(None)}
+    }
+    /// Explicitly select a face in a TTC or index zero of a single font.
+    pub fn parse_face(&self,bytes:&[u8],face:usize)->R<Font>{
+        self.parse_impl(bytes,Some(face),None)
+    }
+    pub fn parse_face_chars(&self,bytes:&[u8],face:usize,text:&str)->R<Font>{
+        let selected=Self::selection(text)?;
+        self.parse_impl(bytes,Some(face),Some(&selected))
+    }
     /// Restrict decoding to a caller's Unicode scalar set, plus '?' fallback.
     pub fn parse_chars(&self,bytes:&[u8],text:&str)->R<Font>{
+        let selected=Self::selection(text)?;
+        self.parse_impl(bytes,None,Some(&selected))
+    }
+    fn selection(text:&str)->R<BTreeSet<char>>{
         let mut selected=text.chars().filter(|&c|c!='\n').take(100_001).collect::<BTreeSet<_>>();
         if selected.len()>100_000||text.chars().count()>100_000{return Err(FontError::TooLarge);}
-        selected.insert('?');self.parse_impl(bytes,Some(&selected))
+        selected.insert('?');Ok(selected)
     }
-    fn parse_impl(&self,bytes:&[u8],selected:Option<&BTreeSet<char>>)->R<Font>{
+    fn parse_impl(&self,bytes:&[u8],face:Option<usize>,selected:Option<&BTreeSet<char>>)->R<Font>{
         let unpacked;
         let bytes=if bytes.starts_with(b"wOFF"){
             unpacked=woff1(bytes)?;unpacked.as_slice()
         }else{bytes};
-        let t=tables(bytes)?;
+        let offset=face_offset(bytes,face)?;
+        if u32at(bytes,offset)?==0x4f54544f{return Err(FontError::Unsupported("CFF or CFF2 glyph outlines"));}
+        let t=tables_at(bytes,offset)?;
         if t.contains_key(b"fvar"){return Err(FontError::Unsupported("variable TrueType font"));}
         let head=table(&t,b"head")?;let maxp=table(&t,b"maxp")?;let hhea=table(&t,b"hhea")?;
         let hmtx=table(&t,b"hmtx")?;let loca=table(&t,b"loca")?;let glyf=table(&t,b"glyf")?;

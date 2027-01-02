@@ -297,3 +297,5 @@ Core/addons scope distinction: Addons entrypoint is separate from Three.Core/Thr
 - TTFLoader native original static glyf/loca, cmap4/12, quadratic/composite outline subset, caller bytes to Font; not a full opentype.js equivalent. See HANDOFF.
 
 - TTFLoader WOFF1 TrueType wrapper now reconstructs bounded sfnt and reuses native glyph decoding. WOFF2 and CFF remain unsupported.
+
+- TTFLoader accepts selected static glyf TTC v1/v2 face and offers metadata face count/name; CFF/CFF2/variable decode still unsupported.

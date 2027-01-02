@@ -230,3 +230,33 @@ impl Font {
         Ok(out)
     }
 }
+
+impl TextGeometry {
+    /// The r188 extrudePath analogue: use text outlines as the swept section.
+    /// Bevel is incompatible with path extrusion and is explicitly rejected;
+    /// depth is replaced by the supplied path. The closed-path variant is a
+    /// native extension with no end caps and welded UV-seam normals.
+    pub fn new_on_curve(
+        text:&str,font:&Font,options:TextGeometryOptions,path:&impl crate::Curve3,closed:bool,
+    )->Result<Self,FontError>{
+        let extrusion=options.extrusion;
+        if extrusion.bevel_enabled||extrusion.bevel_offset!=0.0{
+            return Err(FontError::Unsupported("bevel path extrusion"));
+        }
+        let shapes=font.generate_shapes_sampled(text,options.size,options.direction,extrusion.curve_segments)?;
+        let g=if closed{ExtrudeGeometry::try_from_shapes_closed_curve(&shapes,path,extrusion.steps,extrusion.curve_segments)?}
+            else{ExtrudeGeometry::try_from_shapes_curve(&shapes,path,extrusion.steps,extrusion.curve_segments)?};
+        Ok(Self(g.into()))
+    }
+    pub fn new_grouped_on_curve(
+        text:&str,font:&Font,options:TextGeometryOptions,path:&impl crate::Curve3,closed:bool,
+    )->Result<BufferGeometryData,FontError>{
+        let extrusion=options.extrusion;
+        if extrusion.bevel_enabled||extrusion.bevel_offset!=0.0{
+            return Err(FontError::Unsupported("bevel path extrusion"));
+        }
+        let shapes=font.generate_shapes_sampled(text,options.size,options.direction,extrusion.curve_segments)?;
+        Ok(if closed{ExtrudeGeometry::try_from_shapes_closed_curve_grouped(&shapes,path,extrusion.steps,extrusion.curve_segments)?}
+            else{ExtrudeGeometry::try_from_shapes_curve_grouped(&shapes,path,extrusion.steps,extrusion.curve_segments)?})
+    }
+}

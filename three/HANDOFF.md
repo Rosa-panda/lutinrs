@@ -165,3 +165,7 @@ All these are later source-only code stages. First run exact-head local formatti
 - Font::to_typeface_json emits bounded ordinary typeface JSON from native outlines/design units for interchange, including z closure and Unicode scalar keys; no reconstructed metadata or hinting. Local round-trip required.
 
 - Ordinary WOFF1 TrueType packaging now admitted via TTFLoader: bounded original SFNT size, sorted unique directory, disjoint aligned ranges, per-table zlib/raw, checksum verification and reconstructed head sum adjustment. Metadata/private blocks not decoded. WOFF2/Brotli/other font flavors still unsupported. Local test pending.
+
+- Multi-shape open/closed curve extrusion (including grouped side-only closed mode) and TextGeometry::new_on_curve/new_grouped_on_curve. Depth replaced by explicit Curve3, path bevel rejected; separate shapes are not CSG-unioned. Local validation pending.
+
+- TTC v1/v2 native collection support: TTFLoader::face_count/face_family_name, parse_face/parse_face_chars select explicit index without platform or locale assumptions, use absolute collection table offsets. Count/name are metadata only; CFF/CFF2/variable outline decoding remains unsupported, no promise all system CJK fonts work. Optional DSIG extent checked, not cryptographically verified. No fonts included; local selected-face comparison pending.
