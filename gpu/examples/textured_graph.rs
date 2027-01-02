@@ -4,7 +4,7 @@ use lutinrs_gpu::api::{AddressMode, BorderColor, ColorTargetState, PolygonMode, 
 use lutinrs_gpu::native_device::{DrawRequest, DrawSpan, GraphBinding, GraphBindingResource, NativeDevice, VertexBufferBinding};
 use lutinrs_gpu::render_plan::GraphRenderDescriptor;
 use lutinrs_gpu::shader::{BindingKind, ValueKind, Float, Float2, Float4, Graph, Interpolation};
-use lutinrs_gpu::uniform::{UniformData, pack_uniform};
+use lutinrs_gpu::uniform::{UniformData, UniformArena};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let backend = if cfg!(any(target_os = "macos", target_os = "ios")) { Backend::Metal } else { Backend::Vulkan };
@@ -153,14 +153,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         min_filter: FilterMode::Nearest, mag_filter: FilterMode::Nearest, mip_filter: FilterMode::Nearest,
         ..SamplerDescriptor::default()
     })?;
-    let matrix = device.create_buffer(BufferDescriptor::new(if palette { 128 } else { 64 }, BufferUsage::UNIFORM | BufferUsage::COPY_DESTINATION)?)?;
+    let mut uniforms = UniformArena::new(4096)?;
     let identity = [[1.0,0.0,0.0,0.0], [0.0,1.0,0.0,0.0], [0.0,0.0,1.0,0.0], [0.0,0.0,0.0,1.0]];
-    let matrix_bytes = if palette { pack_uniform(BindingKind::UniformMat4Array(2), UniformData::Mat4Palette(&[[[0.0;4];4], identity]))? }
-        else { pack_uniform(BindingKind::UniformMat4, UniformData::Mat4(&identity))? };
-    device.write_buffer(&matrix, 0, &matrix_bytes)?;
-    let tint = device.create_buffer(BufferDescriptor::new(272, BufferUsage::UNIFORM | BufferUsage::COPY_DESTINATION)?)?;
-    let tint_bytes = pack_uniform(BindingKind::Uniform(ValueKind::Vec4), UniformData::ScalarVector(&[1.0;4]))?;
-    device.write_buffer(&tint, 256, &tint_bytes)?;
+    let matrix_range = if palette { uniforms.push(BindingKind::UniformMat4Array(2), UniformData::Mat4Palette(&[[[0.0;4];4], identity]))? }
+        else { uniforms.push(BindingKind::UniformMat4, UniformData::Mat4(&identity))? };
+    let tint_range = uniforms.push(BindingKind::Uniform(ValueKind::Vec4), UniformData::ScalarVector(&[1.0;4]))?;
+    let uniform_buffer = uniforms.upload(&device, lutinrs_gpu::native_device::BufferPlacement::DeviceLocal)?;
     let target = device.create_texture(TextureDescriptor::new(
         Extent2d::new(8, 8)?, TextureFormat::Rgba8Unorm, 1, 1,
         TextureUsage::RENDER_ATTACHMENT | TextureUsage::COPY_SOURCE,
@@ -169,8 +167,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bindings = [
         GraphBinding { binding: 0, resource: shaped_view.as_ref().map_or(GraphBindingResource::Texture(&view), GraphBindingResource::ShapedTexture) },
         GraphBinding { binding: 1, resource: GraphBindingResource::Sampler(&sampler) },
-        GraphBinding { binding: 2, resource: GraphBindingResource::Uniform(&matrix) },
-        GraphBinding { binding: 3, resource: GraphBindingResource::UniformAt { buffer: &tint, offset: 256 } },
+        GraphBinding { binding: 2, resource: GraphBindingResource::UniformAt { buffer: &uniform_buffer, offset: matrix_range.offset } },
+        GraphBinding { binding: 3, resource: GraphBindingResource::UniformAt { buffer: &uniform_buffer, offset: tint_range.offset } },
     ];
     let draw = DrawRequest {
         vertex_buffers: &buffers, bindings: &bindings, index: None,

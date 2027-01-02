@@ -327,3 +327,7 @@ Sampled/transfer `ImageFormat` now includes `R8Snorm`, `Rg8Snorm`, `Rgba8Snorm`,
 ### Exact portable uniform packing
 
 `uniform::{UniformData, uniform_bytes, pack_uniform_into, pack_uniform}` encode a typed graph `BindingKind` into the actual native uniform ABI. Scalar/vectors and each matrix column occupy a 16-byte slot; columns are explicitly supplied in column-major order. Mat3/mat4 and bounded arrays/vec4 palettes enforce their exact shape/count; zeroed padding and preserved f32 bit patterns prevent accidental uninitialized bytes or implicit transpose. The caller may pack directly into an exact existing slice; validation precedes modifying it. `textured_graph` uses the packer for matrix and tint data instead of handwritten byte flattening. Native examples not manually run here.
+
+### Aligned shared uniform staging arena
+
+`uniform::UniformArena::new(maximum)` builds up to 4096 exact typed binding ranges in a bounded 16 MiB CPU byte block. Each `push` returns `UniformRange` with a 256-byte-aligned offset compatible with `GraphBindingResource::UniformAt`; all gap/padding bytes are zero. `upload(device, placement)` creates one owned native UNIFORM|COPY_DESTINATION allocation and writes the packed bytes once (private allocation uses the existing staging transfer). It does not expose raw addresses or require binding indices to be globally unique. `textured_graph` now shares a device-local uniform buffer between matrix and tint, preserving distinct offsets/ranges; this is source-only until normal automatic/native acceptance.
