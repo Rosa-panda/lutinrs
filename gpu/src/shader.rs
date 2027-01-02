@@ -1907,13 +1907,21 @@ impl Graph {
     /// NaN/infinity selects zero. This can remove existing coverage but never
     /// makes samples outside the rasterized primitive covered.
     pub fn fragment_with_sample_mask(&self,color:Expr<Float4>,mask:Expr<Float>,samples:u8)->Result<FragmentShader,GpuError>{
-        self.validate_fragment_inputs()?;
-        if !matches!(samples,2|4|8){return Err(GpuError::InvalidDescriptor("fragment coverage requires 2/4/8 samples"));}
-        let colors=[self.get(color)?];let mask=self.get(mask)?;
-        let stage=StageOutput::FragmentAdvanced{colors:&colors,depth:None,cutout:None,dual_source:false,coverage:Some((mask,samples))};
-        Ok(FragmentShader{dual_source:false,color_outputs:1,point_coords:self.uses_point_coord(),sample_index:self.uses_sample_index(),coverage_samples:Some(samples),writes_depth:false,spirv:self.emit_spirv(stage),metal:self.emit_metal(stage),inputs:self.interface(),bindings:self.resource_interface()})
+        self.fragment_multisample_attachments(&[color],mask,samples,None)
     }
 
+    /// Native coverage mask for ordinary 1–4 color outputs, or zero colors
+    /// for a writable pure-depth attachment. Optional scalar cutout is
+    /// applied before coverage output. Custom depth remains single sample.
+    pub fn fragment_multisample_attachments(&self,colors:&[Expr<Float4>],mask:Expr<Float>,samples:u8,cutout:Option<(Expr<Float>,Expr<Float>)>)->Result<FragmentShader,GpuError>{
+        self.validate_fragment_inputs()?;
+        if !matches!(samples,2|4|8)||colors.len()>4{return Err(GpuError::InvalidDescriptor("fragment coverage requires 0..4 colors and 2/4/8 samples"));}
+        let values:Vec<_>=colors.iter().copied().map(|color|self.get(color)).collect::<Result<_,_>>()?;
+        let mask=self.get(mask)?;
+        let cutout=cutout.map(|(alpha,threshold)|Ok::<_,GpuError>((self.get(alpha)?,self.get(threshold)?))).transpose()?;
+        let stage=StageOutput::FragmentAdvanced{colors:&values,depth:None,cutout,dual_source:false,coverage:Some((mask,samples))};
+        Ok(FragmentShader{dual_source:false,color_outputs:colors.len() as u8,point_coords:self.uses_point_coord(),sample_index:self.uses_sample_index(),coverage_samples:Some(samples),writes_depth:false,spirv:self.emit_spirv(stage),metal:self.emit_metal(stage),inputs:self.interface(),bindings:self.resource_interface()})
+    }
     /// Depth-only fragment output with optional scalar coverage cutout.
     /// The depth value follows the same normalized and finite policy as color
     /// attachment custom depth; no color variable is declared.
