@@ -20,9 +20,11 @@ ordinary Rust values instead of Vulkan handles or Objective-C pointers.
   this validates mapped storage, not GPU readback or computation.
 - Fixed native 8×8 RGBA8 clear to opaque magenta, image-to-buffer transfer,
   transfer-to-host synchronization and exact pixel verification. This is an
-  offscreen transfer probe, not a shader/draw pipeline.
+  offscreen transfer probe. The triangle acceptance uses a native vertex
+  buffer, SPIR-V shaders, color attachment, render pass, graphics pipeline
+  and exact pixel-center validation (18 green/46 black pixels).
 - Metal explicitly returns NotImplemented on Apple. No persistent device,
-  draw pipeline, shader, window or presentation surface exists yet.
+  generic render pipeline, shader language, window or presentation surface exists yet.
 
 Try the public API:
 
@@ -34,8 +36,8 @@ cargo test -p lutinrs-gpu --locked
 The example checks a 640×360 RGBA offscreen/readback plan and probes the
 native loader and creates/destroys a transient graphics device. It also
 checks 4096 synthetic bytes through native mapped buffer storage, then submits
-one actual native offscreen image clear/transfer and checks all 256 bytes.
-It does not exercise a graphics pipeline or shader. Set LUTINRS_GPU_REQUIRE_VULKAN=1 on a Vulkan host to treat loader
+one actual native offscreen image clear/transfer and then draws a triangle;
+both compare all 256 bytes against expected pixel values. Set LUTINRS_GPU_REQUIRE_VULKAN=1 on a Vulkan host to treat loader
 absence as an error; LUTINRS_GPU_REQUIRE_DEVICE=1 requires actual device
 creation, coherent buffer mapping and offscreen readback. Linux CI selects
 lavapipe when its ICD is present; the fixed Khronos validation layer is
@@ -83,3 +85,7 @@ descriptor unit tests or compile-only cross-target checks.
   precedes any CPU read or normal resource retirement.
 
 - [Vulkan lost-device rules](https://docs.vulkan.org/spec/latest/chapters/devsandqueues.html#devsandqueues-lost-device): device-lost status establishes retirement eligibility for pending resources, but not valid image contents.
+
+Fixed SPIR-V shader words are emitted directly from the SPIR-V 1.0 grammar;
+`cargo run -p lutinrs-gpu --example shader_fixture` writes the two test modules
+under target/lutinrs-gpu-shaders for the independent spirv-val check.

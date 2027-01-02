@@ -129,6 +129,7 @@ pub(super) enum Operation<'a> {
     Device,
     Buffer(&'a [u8]),
     Offscreen(&'a mut Vec<u8>),
+    Triangle(&'a mut Vec<u8>),
 }
 
 pub(super) fn probe(operation: Operation<'_>) -> Result<GraphicsDeviceInfo, GpuError> {
@@ -210,7 +211,8 @@ pub(super) fn probe(operation: Operation<'_>) -> Result<GraphicsDeviceInfo, GpuE
         let checked = match operation {
             Operation::Device => Ok(()),
             Operation::Buffer(bytes) => buffer::roundtrip(&library, physical, &device, bytes),
-            Operation::Offscreen(output) => offscreen::clear(&library, physical, &device, queue, family, output),
+            Operation::Offscreen(output) => offscreen::render(&library, physical, &device, queue, family, output, false),
+            Operation::Triangle(output) => offscreen::render(&library, physical, &device, queue, family, output, true),
         };
         if let Err(GpuError::SubmissionCompletionUnknown(code)) = checked {
             // The offscreen module quarantined all native resources. Retain

@@ -21,7 +21,7 @@ jobs:
       - run: cargo +1.100.1 clippy -p lutinrs-gpu --locked --all-targets -- -D warnings
       - run: cargo +1.100.1 doc -p lutinrs-gpu --locked --no-deps
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install --yes libvulkan1 mesa-vulkan-drivers vulkan-validationlayers
+        run: sudo apt-get update && sudo apt-get install --yes libvulkan1 mesa-vulkan-drivers vulkan-validationlayers spirv-tools
       - if: runner.os == 'Linux'
         env:
           LUTINRS_GPU_REQUIRE_VULKAN: '1'
@@ -46,6 +46,9 @@ jobs:
           else
             echo "Khronos validation layer absent; validation layer checks not available"
           fi
+          cargo +1.100.1 run -p lutinrs-gpu --locked --example shader_fixture
+          spirv-val --target-env vulkan1.0 target/lutinrs-gpu-shaders/triangle.vert.spv
+          spirv-val --target-env vulkan1.0 target/lutinrs-gpu-shaders/triangle.frag.spv
           set -o pipefail
           cargo +1.100.1 run -p lutinrs-gpu --locked --example offscreen_plan 2>&1 | tee gpu-native.log
           if grep -E 'Validation Error|VUID-|SYNC-HAZARD' gpu-native.log; then

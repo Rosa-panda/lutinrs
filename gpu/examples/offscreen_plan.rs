@@ -1,5 +1,5 @@
 use lutinrs_gpu::{
-    probe_buffer_roundtrip, probe_graphics_device, probe_loader, probe_offscreen_clear, Backend, BufferDescriptor, BufferUsage, Extent2d,
+    probe_buffer_roundtrip, probe_graphics_device, probe_loader, probe_offscreen_clear, probe_offscreen_triangle, Backend, BufferDescriptor, BufferUsage, Extent2d,
     TextureCopyLayout, TextureDescriptor, TextureFormat, TextureUsage,
 };
 
@@ -35,6 +35,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(error) if std::env::var_os("LUTINRS_GPU_REQUIRE_DEVICE").is_some() => return Err(error.into()),
         Err(error) => println!("Offscreen clear not validated: {error}"),
     }
-    println!("No draw pipeline, shader or window surface created yet.");
+    match probe_offscreen_triangle(backend) {
+        Ok(image) => println!("Native triangle raster/readback: {}x{}, {} bytes matched", image.extent.width(), image.extent.height(), image.rgba.len()),
+        Err(error) if std::env::var_os("LUTINRS_GPU_REQUIRE_DEVICE").is_some() => return Err(error.into()),
+        Err(error) => println!("Triangle not validated: {error}"),
+    }
+    println!("No persistent resources or window surface created yet.");
     Ok(())
 }

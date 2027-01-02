@@ -146,6 +146,10 @@ fn choose_type(properties: &MemoryProperties, bits: u32, size: u64, required_fla
 }
 
 pub(super) fn allocate_buffer<'a, 'b>(library: &Library, physical: Handle, device: &'a OwnedHandle<'b>, size: u64) -> Result<BufferAllocation<'a, 'b>, GpuError> {
+    allocate_buffer_with_usage(library, physical, device, size, 1 | 2)
+}
+
+pub(super) fn allocate_buffer_with_usage<'a, 'b>(library: &Library, physical: Handle, device: &'a OwnedHandle<'b>, size: u64, usage: u32) -> Result<BufferAllocation<'a, 'b>, GpuError> {
     let create = direct_command!(library, c"vkCreateBuffer", "vkCreateBuffer", CreateBuffer);
     let destroy = direct_command!(library, c"vkDestroyBuffer", "vkDestroyBuffer", DestroyResource);
     let requirements = direct_command!(library, c"vkGetBufferMemoryRequirements", "vkGetBufferMemoryRequirements", GetRequirements);
@@ -154,7 +158,7 @@ pub(super) fn allocate_buffer<'a, 'b>(library: &Library, physical: Handle, devic
     let free = direct_command!(library, c"vkFreeMemory", "vkFreeMemory", DestroyResource);
     let bind = direct_command!(library, c"vkBindBufferMemory", "vkBindBufferMemory", BindBufferMemory);
     let buffer_info = BufferCreateInfo {
-        s_type: 12, p_next: ptr::null(), flags: 0, size, usage: 1 | 2,
+        s_type: 12, p_next: ptr::null(), flags: 0, size, usage,
         sharing_mode: 0, queue_family_index_count: 0, queue_family_indices: ptr::null(),
     };
     let mut buffer = NULL_RESOURCE;

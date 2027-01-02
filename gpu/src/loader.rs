@@ -113,6 +113,10 @@ mod native {
         device::probe(device::Operation::Offscreen(output))
     }
 
+    pub(super) fn offscreen_triangle(output: &mut Vec<u8>) -> Result<crate::GraphicsDeviceInfo, GpuError> {
+        device::probe(device::Operation::Triangle(output))
+    }
+
     fn decode_version(raw: u32) -> Result<ApiVersion, GpuError> {
         let variant = raw >> 29;
         let major = (raw >> 22) & 0x7f;
@@ -182,6 +186,13 @@ pub(crate) fn buffer_roundtrip(bytes: &[u8]) -> Result<GraphicsDeviceInfo, GpuEr
 pub(crate) fn offscreen_clear(output: &mut Vec<u8>) -> Result<GraphicsDeviceInfo, GpuError> {
     #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
     { native::offscreen_clear(output) }
+    #[cfg(not(any(target_os = "android", target_os = "linux", target_os = "windows")))]
+    { let _ = output; Err(GpuError::UnsupportedPlatform(Backend::Vulkan)) }
+}
+
+pub(crate) fn offscreen_triangle(output: &mut Vec<u8>) -> Result<GraphicsDeviceInfo, GpuError> {
+    #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+    { native::offscreen_triangle(output) }
     #[cfg(not(any(target_os = "android", target_os = "linux", target_os = "windows")))]
     { let _ = output; Err(GpuError::UnsupportedPlatform(Backend::Vulkan)) }
 }

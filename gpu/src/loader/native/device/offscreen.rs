@@ -6,6 +6,7 @@ use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+mod triangle;
 
 pub(super) const WIDTH: u32 = 8;
 pub(super) const HEIGHT: u32 = 8;
@@ -171,7 +172,7 @@ struct ImageAllocation<'a, 'b> {
     _memory: OwnedResource<'a, 'b>,
 }
 
-fn allocate_image<'a, 'b>(library: &Library, physical: Handle, device: &'a OwnedHandle<'b>) -> Result<ImageAllocation<'a, 'b>, GpuError> {
+fn allocate_image<'a, 'b>(library: &Library, physical: Handle, device: &'a OwnedHandle<'b>, usage: u32) -> Result<ImageAllocation<'a, 'b>, GpuError> {
     let get_format = direct_command!(library, c"vkGetPhysicalDeviceImageFormatProperties", "vkGetPhysicalDeviceImageFormatProperties", GetImageFormatProperties);
     let create = direct_command!(library, c"vkCreateImage", "vkCreateImage", CreateImage);
     let destroy = direct_command!(library, c"vkDestroyImage", "vkDestroyImage", DestroyResource);
@@ -183,7 +184,7 @@ fn allocate_image<'a, 'b>(library: &Library, physical: Handle, device: &'a Owned
 
     let mut format = ImageFormatProperties::default();
     // SAFETY: physical handle is valid; query the exact ordinary 2D image configuration.
-    result(unsafe { get_format(physical, FORMAT_RGBA8_UNORM, 1, 0, IMAGE_USAGE_TRANSFER, 0, &mut format) })?;
+    result(unsafe { get_format(physical, FORMAT_RGBA8_UNORM, 1, 0, usage, 0, &mut format) })?;
     if format.max_extent.width < WIDTH || format.max_extent.height < HEIGHT
         || format.max_extent.depth < 1 || format.max_mip_levels < 1
         || format.max_array_layers < 1 || format.sample_counts & 1 == 0
@@ -195,7 +196,7 @@ fn allocate_image<'a, 'b>(library: &Library, physical: Handle, device: &'a Owned
         s_type: 14, p_next: ptr::null(), flags: 0, image_type: 1, format: FORMAT_RGBA8_UNORM,
         extent: Extent3d { width: WIDTH, height: HEIGHT, depth: 1 },
         mip_levels: 1, array_layers: 1, samples: 1, tiling: 0,
-        usage: IMAGE_USAGE_TRANSFER, sharing_mode: 0, queue_family_index_count: 0,
+        usage, sharing_mode: 0, queue_family_index_count: 0,
         queue_family_indices: ptr::null(), initial_layout: LAYOUT_UNDEFINED,
     };
     let mut image = NULL_RESOURCE;
@@ -234,11 +235,13 @@ fn transition(image: Resource, old_layout: i32, new_layout: i32, src_access: u32
 
 fn completion_known(code: i32) -> bool { code == 0 || code == DEVICE_LOST }
 
-pub(super) fn clear(library: &Library, physical: Handle, device: &OwnedHandle<'_>, queue: Handle, family: u32, output: &mut Vec<u8>) -> Result<(), GpuError> {
+pub(super) fn render(library: &Library, physical: Handle, device: &OwnedHandle<'_>, queue: Handle, family: u32, output: &mut Vec<u8>, draw_triangle: bool) -> Result<(), GpuError> {
     let _lock = LOCK.lock().map_err(|_| GpuError::OffscreenQuarantined)?;
     if QUARANTINED.load(Ordering::Acquire) { return Err(GpuError::OffscreenQuarantined); }
-    let image = allocate_image(library, physical, device)?;
+    let usage = IMAGE_USAGE_TRANSFER | if draw_triangle { triangle::COLOR_USAGE } else { 0 };
+    let image = allocate_image(library, physical, device, usage)?;
     let readback = buffer::allocate_buffer(library, physical, device, BYTE_COUNT as u64)?;
+    let triangle = if draw_triangle { Some(triangle::Triangle::new(library, physical, device, image.image.handle)?) } else { None };
 
     let create_pool = direct_command!(library, c"vkCreateCommandPool", "vkCreateCommandPool", CreateCommandPool);
     let destroy_pool = direct_command!(library, c"vkDestroyCommandPool", "vkDestroyCommandPool", DestroyResource);
@@ -279,12 +282,25 @@ pub(super) fn clear(library: &Library, physical: Handle, device: &OwnedHandle<'_
         image_subresource: ImageSubresourceLayers { aspect_mask: ASPECT_COLOR, mip_level: 0, base_array_layer: 0, layer_count: 1 },
         image_offset: Offset3d { x: 0, y: 0, z: 0 }, image_extent: Extent3d { width: WIDTH, height: HEIGHT, depth: 1 },
     };
-    // SAFETY: fixed owned resources and complete image subresource. Barriers
-    // order transition, clear, transfer read/write and host visibility.
+    if let Some(draw) = &triangle {
+        let to_color = transition(image.image.handle, LAYOUT_UNDEFINED, triangle::COLOR_LAYOUT, 0, triangle::COLOR_WRITE);
+        let color_to_source = transition(image.image.handle, triangle::COLOR_LAYOUT, LAYOUT_TRANSFER_SOURCE, triangle::COLOR_WRITE, ACCESS_TRANSFER_READ);
+        // SAFETY: transition the owned image for a color attachment, then
+        // synchronize its completed color writes with the subsequent copy.
+        unsafe { barrier(command, STAGE_TOP, triangle::COLOR_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, &to_color) };
+        draw.record(library, command)?;
+        unsafe { barrier(command, triangle::COLOR_STAGE, STAGE_TRANSFER, 0, 0, ptr::null(), 0, ptr::null(), 1, &color_to_source) };
+    } else {
+        // SAFETY: fixed owned resources and complete image subresource.
+        unsafe {
+            barrier(command, STAGE_TOP, STAGE_TRANSFER, 0, 0, ptr::null(), 0, ptr::null(), 1, &to_destination);
+            clear(command, image.image.handle, LAYOUT_TRANSFER_DESTINATION, &color, 1, &COLOR_RANGE);
+            barrier(command, STAGE_TRANSFER, STAGE_TRANSFER, 0, 0, ptr::null(), 0, ptr::null(), 1, &to_source);
+        }
+    }
+    // SAFETY: source image is now in transfer-source layout; the host barrier
+    // makes the complete copied buffer visible after queue completion.
     unsafe {
-        barrier(command, STAGE_TOP, STAGE_TRANSFER, 0, 0, ptr::null(), 0, ptr::null(), 1, &to_destination);
-        clear(command, image.image.handle, LAYOUT_TRANSFER_DESTINATION, &color, 1, &COLOR_RANGE);
-        barrier(command, STAGE_TRANSFER, STAGE_TRANSFER, 0, 0, ptr::null(), 0, ptr::null(), 1, &to_source);
         copy(command, image.image.handle, LAYOUT_TRANSFER_SOURCE, readback.buffer.handle, 1, &region);
         barrier(command, STAGE_TRANSFER, STAGE_HOST, 0, 0, ptr::null(), 1, &to_host, 0, ptr::null());
     }
@@ -313,6 +329,7 @@ pub(super) fn clear(library: &Library, physical: Handle, device: &OwnedHandle<'_
             // A bounded leak on a broken driver is preferable to destroying
             // objects while still referenced by submitted commands.
             std::mem::forget(pool);
+            std::mem::forget(triangle);
             std::mem::forget(readback);
             std::mem::forget(image);
             return Err(GpuError::SubmissionCompletionUnknown(fallback));
@@ -327,7 +344,8 @@ pub(super) fn clear(library: &Library, physical: Handle, device: &OwnedHandle<'_
     // range; transfer-to-host barrier, queue completion and coherent memory
     // establish availability/visibility, guard keeps the mapping live.
     let bytes = unsafe { std::slice::from_raw_parts(mapping.ptr.as_ptr(), BYTE_COUNT) };
-    if !bytes.as_chunks::<4>().0.iter().all(|pixel| *pixel == COLOR) {
+    let matches = if draw_triangle { triangle::matches_pixels(bytes) } else { bytes.as_chunks::<4>().0.iter().all(|pixel| *pixel == COLOR) };
+    if !matches {
         return Err(GpuError::OffscreenReadbackMismatch);
     }
     output.extend_from_slice(bytes);

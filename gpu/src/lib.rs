@@ -3,13 +3,16 @@
 //! This initial milestone provides validated resource descriptors and a Vulkan
 //! loader-version check, transient logical-device/graphics-queue probe and
 //! host-visible transfer-buffer roundtrip, and fixed offscreen color clear
-//! with transfer readback. It does not yet create draw pipelines, shaders,
-//! persistent resources or window surfaces. Metal remains explicitly unimplemented.
+//! with transfer readback, and fixed shader/vertex graphics-pipeline triangle.
+//! It does not yet offer general persistent resources, shader language, or
+//! window surfaces. Metal remains explicitly unimplemented.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod descriptor;
 mod loader;
+mod shader_fixture;
+pub use shader_fixture::triangle_shader_words;
 
 pub use descriptor::{
     BufferDescriptor, BufferUsage, Extent2d, TextureCopyLayout, TextureDescriptor,
@@ -193,6 +196,24 @@ pub fn probe_offscreen_clear(backend: Backend) -> Result<OffscreenClearImage, Gp
     let mut rgba = Vec::with_capacity(8 * 8 * 4);
     match backend {
         Backend::Vulkan => { loader::offscreen_clear(&mut rgba)?; }
+        Backend::Metal => return Err(if cfg!(any(target_os = "macos", target_os = "ios")) {
+            GpuError::NotImplemented(backend)
+        } else {
+            GpuError::UnsupportedPlatform(backend)
+        }),
+    }
+    Ok(OffscreenClearImage { extent, rgba })
+}
+
+/// Draw the fixed opaque-green triangle into an 8×8 RGBA8 native target over
+/// opaque black, read the actual pixels back and check all 64 pixel centers.
+/// Uses a vertex buffer, vertex/fragment shaders and a graphics pipeline.
+/// This is a fixed acceptance scene, not a general rendering API.
+pub fn probe_offscreen_triangle(backend: Backend) -> Result<OffscreenClearImage, GpuError> {
+    let extent = Extent2d::new(8, 8)?;
+    let mut rgba = Vec::with_capacity(8 * 8 * 4);
+    match backend {
+        Backend::Vulkan => { loader::offscreen_triangle(&mut rgba)?; }
         Backend::Metal => return Err(if cfg!(any(target_os = "macos", target_os = "ios")) {
             GpuError::NotImplemented(backend)
         } else {

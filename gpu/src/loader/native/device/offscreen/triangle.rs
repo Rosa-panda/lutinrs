@@ -1,0 +1,311 @@
+//! Fixed Vulkan 1.0 graphics-pipeline acceptance. All resources are private and
+//! retained by the enclosing offscreen submission until queue completion.
+use super::{buffer, result, Allocator, Handle, Library, OwnedHandle, VkVoidFunction};
+use super::{FORMAT_RGBA8_UNORM, WIDTH, HEIGHT, COLOR_RANGE, ImageSubresourceRange};
+use buffer::{BufferAllocation, DestroyResource, OwnedResource, Resource, NULL_RESOURCE};
+use crate::GpuError;
+use std::ffi::{c_char, c_void};
+use std::ptr;
+
+pub(super) const COLOR_LAYOUT: i32 = 2;
+pub(super) const COLOR_USAGE: u32 = 0x10;
+pub(super) const COLOR_STAGE: u32 = 0x400;
+pub(super) const COLOR_WRITE: u32 = 0x100;
+
+// Vertex coordinates map to pixel-space (1,1), (7,1), (4,7). No pixel
+// center lies on an edge, so the expected raster is exact across backends.
+const POSITIONS: [f32; 6] = [-0.75, -0.75, 0.75, -0.75, 0.0, 0.75];
+const GREEN: [u8; 4] = [0, 255, 0, 255];
+const BLACK: [u8; 4] = [0, 0, 0, 255];
+
+pub(super) fn matches_pixels(bytes: &[u8]) -> bool {
+    let (pixels, rest) = bytes.as_chunks::<4>();
+    if !rest.is_empty() || pixels.len() != (WIDTH * HEIGHT) as usize { return false; }
+    pixels.iter().enumerate().all(|(index, pixel)| {
+        // Pixel coordinates are doubled to avoid floating-point/tie ambiguity.
+        let x = (index as i32 % WIDTH as i32) * 2 + 1;
+        let y = (index as i32 / WIDTH as i32) * 2 + 1;
+        let inside = (2..14).contains(&y) && 2 * x > y + 2 && 2 * x < 30 - y;
+        *pixel == if inside { GREEN } else { BLACK }
+    })
+}
+
+#[repr(C)]
+struct ImageViewInfo {
+    s_type: i32, next: *const c_void, flags: u32, image: Resource,
+    view_type: i32, format: i32, components: [i32; 4], range: ImageSubresourceRange,
+}
+#[repr(C)]
+struct AttachmentDescription {
+    flags: u32, format: i32, samples: u32, load_op: i32, store_op: i32,
+    stencil_load_op: i32, stencil_store_op: i32, initial_layout: i32, final_layout: i32,
+}
+#[repr(C)]
+struct AttachmentReference { attachment: u32, layout: i32 }
+#[repr(C)]
+struct SubpassDescription {
+    flags: u32, bind_point: i32, input_count: u32, inputs: *const AttachmentReference,
+    color_count: u32, colors: *const AttachmentReference, resolves: *const AttachmentReference,
+    depth: *const AttachmentReference, preserve_count: u32, preserves: *const u32,
+}
+#[repr(C)]
+struct RenderPassInfo {
+    s_type: i32, next: *const c_void, flags: u32, attachment_count: u32,
+    attachments: *const AttachmentDescription, subpass_count: u32,
+    subpasses: *const SubpassDescription, dependency_count: u32, dependencies: *const c_void,
+}
+#[repr(C)]
+struct FramebufferInfo {
+    s_type: i32, next: *const c_void, flags: u32, render_pass: Resource,
+    attachment_count: u32, attachments: *const Resource, width: u32, height: u32, layers: u32,
+}
+#[repr(C)]
+struct ShaderInfo {
+    s_type: i32, next: *const c_void, flags: u32, code_size: usize, code: *const u32,
+}
+#[repr(C)]
+struct LayoutInfo {
+    s_type: i32, next: *const c_void, flags: u32, set_count: u32,
+    set_layouts: *const Resource, push_count: u32, push_ranges: *const c_void,
+}
+#[repr(C)]
+struct ShaderStage {
+    s_type: i32, next: *const c_void, flags: u32, stage: u32, module: Resource,
+    name: *const c_char, specialization: *const c_void,
+}
+#[repr(C)]
+struct VertexBinding { binding: u32, stride: u32, input_rate: i32 }
+#[repr(C)]
+struct VertexAttribute { location: u32, binding: u32, format: i32, offset: u32 }
+#[repr(C)]
+struct VertexState {
+    s_type: i32, next: *const c_void, flags: u32, binding_count: u32,
+    bindings: *const VertexBinding, attribute_count: u32, attributes: *const VertexAttribute,
+}
+#[repr(C)]
+struct AssemblyState {
+    s_type: i32, next: *const c_void, flags: u32, topology: i32, primitive_restart: u32,
+}
+#[repr(C)]
+struct Viewport {
+    x: f32, y: f32, width: f32, height: f32, min_depth: f32, max_depth: f32,
+}
+#[repr(C)]
+struct Rect2d { x: i32, y: i32, width: u32, height: u32 }
+#[repr(C)]
+struct ViewportState {
+    s_type: i32, next: *const c_void, flags: u32, viewport_count: u32,
+    viewports: *const Viewport, scissor_count: u32, scissors: *const Rect2d,
+}
+#[repr(C)]
+struct RasterState {
+    s_type: i32, next: *const c_void, flags: u32, depth_clamp: u32,
+    discard: u32, polygon_mode: i32, cull_mode: u32, front_face: i32,
+    depth_bias: u32, bias_constant: f32, bias_clamp: f32, bias_slope: f32, line_width: f32,
+}
+#[repr(C)]
+struct MultisampleState {
+    s_type: i32, next: *const c_void, flags: u32, samples: u32, sample_shading: u32,
+    min_sample_shading: f32, sample_mask: *const u32, alpha_to_coverage: u32, alpha_to_one: u32,
+}
+#[repr(C)]
+struct BlendAttachment {
+    blend: u32, source_color: i32, dest_color: i32, color_op: i32,
+    source_alpha: i32, dest_alpha: i32, alpha_op: i32, write_mask: u32,
+}
+#[repr(C)]
+struct BlendState {
+    s_type: i32, next: *const c_void, flags: u32, logic_enable: u32, logic_op: i32,
+    attachment_count: u32, attachments: *const BlendAttachment, constants: [f32; 4],
+}
+#[repr(C)]
+struct PipelineInfo {
+    s_type: i32, next: *const c_void, flags: u32, stage_count: u32, stages: *const ShaderStage,
+    vertex: *const VertexState, assembly: *const AssemblyState, tessellation: *const c_void,
+    viewport: *const ViewportState, raster: *const RasterState, multisample: *const MultisampleState,
+    depth: *const c_void, blend: *const BlendState, dynamic: *const c_void,
+    layout: Resource, render_pass: Resource, subpass: u32, base: Resource, base_index: i32,
+}
+#[repr(C)]
+struct RenderBegin {
+    s_type: i32, next: *const c_void, render_pass: Resource, framebuffer: Resource,
+    area: Rect2d, clear_count: u32, clear_values: *const [f32; 4],
+}
+type CreatePipelines = unsafe extern "system" fn(Handle, Resource, u32, *const PipelineInfo, Allocator, *mut Resource) -> i32;
+type BeginRender = unsafe extern "system" fn(Handle, *const RenderBegin, i32);
+type BindPipeline = unsafe extern "system" fn(Handle, i32, Resource);
+type BindVertices = unsafe extern "system" fn(Handle, u32, u32, *const Resource, *const u64);
+type Draw = unsafe extern "system" fn(Handle, u32, u32, u32, u32);
+type EndRender = unsafe extern "system" fn(Handle);
+
+macro_rules! create {
+    ($library:expr, $device:expr, $info:expr, $ty:ty, $create:literal, $create_label:literal, $destroy:literal, $destroy_label:literal) => {{
+        type Create = unsafe extern "system" fn(Handle, *const $ty, Allocator, *mut Resource) -> i32;
+        let create = direct_command!($library, $create, $create_label, Create);
+        let destroy = direct_command!($library, $destroy, $destroy_label, DestroyResource);
+        let mut resource = NULL_RESOURCE;
+        // SAFETY: fixed Vulkan function and structure types, valid device and
+        // live borrowed descriptor members, default allocator.
+        result(unsafe { create($device.as_ptr(), &$info, ptr::null(), &mut resource) })?;
+        OwnedResource::new(resource, destroy, $device, $create_label)?
+    }};
+}
+
+/// Declaration order is destruction order: pipeline/framebuffer first,
+/// then layout and shaders/render pass/view, then the vertex allocation.
+pub(super) struct Triangle<'a, 'b> {
+    pipeline: OwnedResource<'a, 'b>,
+    framebuffer: OwnedResource<'a, 'b>,
+    _layout: OwnedResource<'a, 'b>,
+    _vertex_shader: OwnedResource<'a, 'b>,
+    _fragment_shader: OwnedResource<'a, 'b>,
+    render_pass: OwnedResource<'a, 'b>,
+    _view: OwnedResource<'a, 'b>,
+    vertices: BufferAllocation<'a, 'b>,
+}
+
+impl<'a, 'b> Triangle<'a, 'b> {
+    pub(super) fn new(library: &Library, physical: Handle, device: &'a OwnedHandle<'b>, image: Resource) -> Result<Self, GpuError> {
+        let vertices = buffer::allocate_buffer_with_usage(library, physical, device, 24, 0x80)?;
+        let mapping = buffer::map_buffer(library, &vertices, 24)?;
+        let bytes: Vec<u8> = POSITIONS.into_iter().flat_map(f32::to_ne_bytes).collect();
+        // SAFETY: 24 byte host-visible coherent mapping, disjoint input.
+        unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), mapping.ptr.as_ptr(), 24) };
+        drop(mapping);
+
+        let view_info = ImageViewInfo {
+            s_type: 15, next: ptr::null(), flags: 0, image, view_type: 1,
+            format: FORMAT_RGBA8_UNORM, components: [0; 4], range: COLOR_RANGE,
+        };
+        let view = create!(library, device, view_info, ImageViewInfo, c"vkCreateImageView", "vkCreateImageView", c"vkDestroyImageView", "vkDestroyImageView");
+        let attachment = AttachmentDescription {
+            flags: 0, format: FORMAT_RGBA8_UNORM, samples: 1, load_op: 1, store_op: 0,
+            stencil_load_op: 2, stencil_store_op: 1, initial_layout: COLOR_LAYOUT, final_layout: COLOR_LAYOUT,
+        };
+        let color = AttachmentReference { attachment: 0, layout: COLOR_LAYOUT };
+        let subpass = SubpassDescription {
+            flags: 0, bind_point: 0, input_count: 0, inputs: ptr::null(),
+            color_count: 1, colors: &color, resolves: ptr::null(), depth: ptr::null(),
+            preserve_count: 0, preserves: ptr::null(),
+        };
+        let pass = RenderPassInfo {
+            s_type: 38, next: ptr::null(), flags: 0, attachment_count: 1,
+            attachments: &attachment, subpass_count: 1, subpasses: &subpass,
+            dependency_count: 0, dependencies: ptr::null(),
+        };
+        let render_pass = create!(library, device, pass, RenderPassInfo, c"vkCreateRenderPass", "vkCreateRenderPass", c"vkDestroyRenderPass", "vkDestroyRenderPass");
+        let fb = FramebufferInfo {
+            s_type: 37, next: ptr::null(), flags: 0, render_pass: render_pass.handle,
+            attachment_count: 1, attachments: &view.handle, width: WIDTH, height: HEIGHT, layers: 1,
+        };
+        let framebuffer = create!(library, device, fb, FramebufferInfo, c"vkCreateFramebuffer", "vkCreateFramebuffer", c"vkDestroyFramebuffer", "vkDestroyFramebuffer");
+        let (vertex_words, fragment_words) = crate::triangle_shader_words();
+        let shader = |words: &[u32]| ShaderInfo {
+            s_type: 16, next: ptr::null(), flags: 0, code_size: std::mem::size_of_val(words), code: words.as_ptr(),
+        };
+        let vertex_shader = create!(library, device, shader(&vertex_words), ShaderInfo, c"vkCreateShaderModule", "vkCreateShaderModule", c"vkDestroyShaderModule", "vkDestroyShaderModule");
+        let fragment_shader = create!(library, device, shader(&fragment_words), ShaderInfo, c"vkCreateShaderModule", "vkCreateShaderModule", c"vkDestroyShaderModule", "vkDestroyShaderModule");
+        let layout_info = LayoutInfo {
+            s_type: 30, next: ptr::null(), flags: 0, set_count: 0, set_layouts: ptr::null(),
+            push_count: 0, push_ranges: ptr::null(),
+        };
+        let layout = create!(library, device, layout_info, LayoutInfo, c"vkCreatePipelineLayout", "vkCreatePipelineLayout", c"vkDestroyPipelineLayout", "vkDestroyPipelineLayout");
+        let stage = |stage, module| ShaderStage {
+            s_type: 18, next: ptr::null(), flags: 0, stage, module,
+            name: c"main".as_ptr(), specialization: ptr::null(),
+        };
+        let stages = [stage(1, vertex_shader.handle), stage(0x10, fragment_shader.handle)];
+        let binding = VertexBinding { binding: 0, stride: 8, input_rate: 0 };
+        let attribute = VertexAttribute { location: 0, binding: 0, format: 103, offset: 0 };
+        let vertex = VertexState {
+            s_type: 19, next: ptr::null(), flags: 0, binding_count: 1, bindings: &binding,
+            attribute_count: 1, attributes: &attribute,
+        };
+        let assembly = AssemblyState { s_type: 20, next: ptr::null(), flags: 0, topology: 3, primitive_restart: 0 };
+        let viewport = Viewport { x: 0.0, y: 0.0, width: WIDTH as f32, height: HEIGHT as f32, min_depth: 0.0, max_depth: 1.0 };
+        let rect = Rect2d { x: 0, y: 0, width: WIDTH, height: HEIGHT };
+        let viewport_state = ViewportState { s_type: 22, next: ptr::null(), flags: 0, viewport_count: 1, viewports: &viewport, scissor_count: 1, scissors: &rect };
+        let raster = RasterState {
+            s_type: 23, next: ptr::null(), flags: 0, depth_clamp: 0, discard: 0,
+            polygon_mode: 0, cull_mode: 0, front_face: 0, depth_bias: 0,
+            bias_constant: 0.0, bias_clamp: 0.0, bias_slope: 0.0, line_width: 1.0,
+        };
+        let multisample = MultisampleState {
+            s_type: 24, next: ptr::null(), flags: 0, samples: 1, sample_shading: 0,
+            min_sample_shading: 0.0, sample_mask: ptr::null(), alpha_to_coverage: 0, alpha_to_one: 0,
+        };
+        let blend_attachment = BlendAttachment {
+            blend: 0, source_color: 1, dest_color: 0, color_op: 0,
+            source_alpha: 1, dest_alpha: 0, alpha_op: 0, write_mask: 0xf,
+        };
+        let blend = BlendState {
+            s_type: 26, next: ptr::null(), flags: 0, logic_enable: 0, logic_op: 0,
+            attachment_count: 1, attachments: &blend_attachment, constants: [0.0; 4],
+        };
+        let pipeline_info = PipelineInfo {
+            s_type: 28, next: ptr::null(), flags: 0, stage_count: 2, stages: stages.as_ptr(),
+            vertex: &vertex, assembly: &assembly, tessellation: ptr::null(), viewport: &viewport_state,
+            raster: &raster, multisample: &multisample, depth: ptr::null(), blend: &blend,
+            dynamic: ptr::null(), layout: layout.handle, render_pass: render_pass.handle,
+            subpass: 0, base: NULL_RESOURCE, base_index: -1,
+        };
+        let create_pipeline = direct_command!(library, c"vkCreateGraphicsPipelines", "vkCreateGraphicsPipelines", CreatePipelines);
+        let destroy_pipeline = direct_command!(library, c"vkDestroyPipeline", "vkDestroyPipeline", DestroyResource);
+        let mut pipeline = NULL_RESOURCE;
+        // SAFETY: all fixed pipeline structures, modules, layout and pass live.
+        let code = unsafe { create_pipeline(device.as_ptr(), NULL_RESOURCE, 1, &pipeline_info, ptr::null(), &mut pipeline) };
+        if code != 0 {
+            if pipeline != NULL_RESOURCE {
+                // SAFETY: Vulkan may return successfully-created pipelines on partial failure.
+                unsafe { destroy_pipeline(device.as_ptr(), pipeline, ptr::null()) };
+            }
+            return Err(GpuError::NativeError(code));
+        }
+        let pipeline = OwnedResource::new(pipeline, destroy_pipeline, device, "vkCreateGraphicsPipelines")?;
+        Ok(Self { pipeline, framebuffer, _layout: layout, _vertex_shader: vertex_shader, _fragment_shader: fragment_shader, render_pass, _view: view, vertices })
+    }
+
+    pub(super) fn record(&self, library: &Library, command: Handle) -> Result<(), GpuError> {
+        let begin = direct_command!(library, c"vkCmdBeginRenderPass", "vkCmdBeginRenderPass", BeginRender);
+        let bind_pipeline = direct_command!(library, c"vkCmdBindPipeline", "vkCmdBindPipeline", BindPipeline);
+        let bind_vertices = direct_command!(library, c"vkCmdBindVertexBuffers", "vkCmdBindVertexBuffers", BindVertices);
+        let draw = direct_command!(library, c"vkCmdDraw", "vkCmdDraw", Draw);
+        let end = direct_command!(library, c"vkCmdEndRenderPass", "vkCmdEndRenderPass", EndRender);
+        let black = [0.0f32, 0.0, 0.0, 1.0];
+        let pass = RenderBegin {
+            s_type: 43, next: ptr::null(), render_pass: self.render_pass.handle,
+            framebuffer: self.framebuffer.handle, area: Rect2d { x: 0, y: 0, width: WIDTH, height: HEIGHT },
+            clear_count: 1, clear_values: &black,
+        };
+        let offset = 0u64;
+        // SAFETY: command is recording; enclosing offscreen owner previously
+        // transitioned the image, and keeps all resources alive until idle.
+        // Coherent vertex bytes were written before queue submit.
+        unsafe {
+            begin(command, &pass, 0);
+            bind_pipeline(command, 0, self.pipeline.handle);
+            bind_vertices(command, 0, 1, &self.vertices.buffer.handle, &offset);
+            draw(command, 3, 1, 0, 0);
+            end(command);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn analytic_triangle_contains_eighteen_pixels() {
+        let rows = [0u8, 0b0111_1110, 0b0011_1100, 0b0011_1100, 0b0001_1000, 0b0001_1000, 0, 0];
+        let mut pixels = Vec::new();
+        for row in rows {
+            for x in 0..8 {
+                pixels.extend_from_slice(if row & (1 << x) != 0 { &GREEN } else { &BLACK });
+            }
+        }
+        assert!(matches_pixels(&pixels));
+        pixels[0] = 255;
+        assert!(!matches_pixels(&pixels));
+    }
+}
