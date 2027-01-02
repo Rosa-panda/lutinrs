@@ -535,3 +535,10 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::merge_vertices` — [src/geometry_utils.rs](src/geometry_utils.rs#L114)
 - `lutinrs_three::merge_groups` — [src/geometry_utils.rs](src/geometry_utils.rs#L145)
 - `lutinrs_three::to_triangles_draw_mode` — [src/geometry_utils.rs](src/geometry_utils.rs#L166)
+
+- `lutinrs_three::InterleavedAttributes` — [src/geometry_utils.rs](src/geometry_utils.rs#L184)
+- `lutinrs_three::interleave_attributes` — [src/geometry_utils.rs](src/geometry_utils.rs#L220)
+- `lutinrs_three::deinterleave_attribute` — [src/geometry_utils.rs](src/geometry_utils.rs#L237)
+- `lutinrs_three::deinterleave_geometry` — [src/geometry_utils.rs](src/geometry_utils.rs#L240)
+- `lutinrs_three::compute_morphed_attributes` — [src/geometry_utils.rs](src/geometry_utils.rs#L244)
+- `lutinrs_three::to_creased_normals` — [src/geometry_utils.rs](src/geometry_utils.rs#L257)

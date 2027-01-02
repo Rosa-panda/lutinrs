@@ -176,3 +176,120 @@ pub fn to_triangles_draw_mode(g:&BufferGeometryData,mode:TriangleDrawMode)->Resu
     }
     let mut result=g.clone();result.index=Some(out);result.draw_range=DrawRange::default();result.validate()?;Ok(result)
 }
+
+/// A single shared native interleaved allocation with independent named views.
+/// All views have the same scalar type; unlike JS no shared mutable alias is
+/// retained by the descriptor. Borrow the owner explicitly when editing.
+#[derive(Clone,Debug,PartialEq)]
+pub struct InterleavedAttributes<T:crate::AttributeScalar>{
+    pub buffer:crate::InterleavedBuffer<T>,
+    pub attributes:Vec<(String,crate::InterleavedBufferAttribute)>,
+}
+impl<T:crate::AttributeScalar> InterleavedAttributes<T>{
+    /// Reorder complete shared records once, so all layout views remain
+    /// synchronized; preserve usage and reset update state.
+    pub fn remap(&self,indices:&[u32])->Result<Self,AttributeError>{
+        if self.attributes.len()>MAX_GEOMETRIES{return Err(AttributeError::Limit);}
+        let stride=self.buffer.stride();let n=indices.len().checked_mul(stride).filter(|&v|v<=MAX_SCALARS).ok_or(AttributeError::Limit)?;
+        let mut data=Vec::with_capacity(n);for &i in indices{
+            let at=(i as usize).checked_mul(stride).ok_or(AttributeError::Limit)?;
+            let end=at.checked_add(stride).ok_or(AttributeError::Limit)?;
+            data.extend_from_slice(self.buffer.array().get(at..end).ok_or(AttributeError::OutOfBounds)?);
+        }
+        let mut buffer=crate::InterleavedBuffer::new(data,stride)?;buffer.set_usage(self.buffer.usage());
+        for (_,a) in &self.attributes{buffer.attribute(a.item_size(),a.offset(),a.normalized())?;}
+        Ok(Self{buffer,attributes:self.attributes.clone()})
+    }
+    pub fn to_geometry_data(&self,index:Option<Vec<u32>>)->Result<BufferGeometryData,AttributeError>
+        where BufferAttribute<T>:Into<AttributeData>{
+        let mut g=BufferGeometryData::new();
+        if self.attributes.len()>MAX_GEOMETRIES{return Err(AttributeError::Limit);}
+        let mut budget=index.as_ref().map_or(0,Vec::len);for (_,view) in &self.attributes{
+            budget=budget.checked_add(self.buffer.count().checked_mul(view.item_size()).ok_or(AttributeError::Limit)?).filter(|&n|n<=MAX_SCALARS).ok_or(AttributeError::Limit)?;
+        }
+        for (name,view) in &self.attributes{
+            if name.is_empty()||g.attributes.contains_key(name){return Err(AttributeError::InvalidLayout);}
+            let mut attribute=view.deinterleave(&self.buffer)?;attribute.name=name.clone();g.set_attribute(name.clone(),attribute)?;
+        }
+        g.set_index(index)?;g.validate()?;Ok(g)
+    }
+}
+/// Interleave equally sized packed attributes of a single scalar type.
+/// Scalar normalization and names remain per view; input upload usage must
+/// agree because the combined owner has one usage field.
+pub fn interleave_attributes<T:crate::AttributeScalar>(attributes:&[(&str,&BufferAttribute<T>)])->Result<InterleavedAttributes<T>,AttributeError>{
+    let (_,first)=attributes.first().ok_or(AttributeError::InvalidLayout)?;
+    if attributes.len()>256{return Err(AttributeError::Limit);}
+    let count=first.count();let usage=first.usage();let mut stride=0usize;
+    let mut seen=std::collections::BTreeSet::new();
+    for (name,a) in attributes{
+        if name.is_empty()||name.len()>1024||!seen.insert(*name)||a.count()!=count||a.usage()!=usage{return Err(AttributeError::InvalidLayout);}
+        stride=stride.checked_add(a.item_size()).filter(|&n|n<=256).ok_or(AttributeError::Limit)?;
+    }
+    let n=count.checked_mul(stride).filter(|&v|v<=MAX_SCALARS).ok_or(AttributeError::Limit)?;
+    let mut raw=Vec::with_capacity(n);
+    for i in 0..count{for (_,a) in attributes{let start=i*a.item_size();raw.extend_from_slice(&a.array()[start..start+a.item_size()]);}}
+    let mut buffer=crate::InterleavedBuffer::new(raw,stride)?;buffer.set_usage(usage);let mut views=Vec::with_capacity(attributes.len());
+    let mut offset=0;
+    for (name,a) in attributes{views.push(((*name).to_owned(),buffer.attribute(a.item_size(),offset,a.normalized())?));offset+=a.item_size();}
+    Ok(InterleavedAttributes{buffer,attributes:views})
+}
+pub fn deinterleave_attribute<T:crate::AttributeScalar>(buffer:&crate::InterleavedBuffer<T>,attribute:crate::InterleavedBufferAttribute)->Result<BufferAttribute<T>,AttributeError>{attribute.deinterleave(buffer)}
+/// Convert the crate's explicit shared-layout owner into the packed native
+/// geometry representation, retaining original scalars and optional topology.
+pub fn deinterleave_geometry<T:crate::AttributeScalar>(attributes:&InterleavedAttributes<T>,indices:Option<Vec<u32>>)->Result<BufferGeometryData,AttributeError>
+    where BufferAttribute<T>:Into<AttributeData>{attributes.to_geometry_data(indices)}
+/// Pure static morph evaluation; skinned matrices/animation belong to the
+/// separate animation stage. All authored channels use the existing typed bake.
+pub fn compute_morphed_attributes(g:&BufferGeometryData,weights:&[f32])->Result<BufferGeometryData,AttributeError>{g.bake_morphs(weights)}
+
+fn norm(v:[f64;3])->Result<[f64;3],AttributeError>{
+    let m=v.iter().fold(0.0f64,|a,&b|a.max(b.abs()));
+    if !m.is_finite()||m==0.0{return Err(AttributeError::InvalidValue);}
+    let q=v.map(|x|x/m);let length=(q[0]*q[0]+q[1]*q[1]+q[2]*q[2]).sqrt();
+    Ok(q.map(|x|x/length))
+}
+/// Generate piecewise smooth normals on a nonindexed triangle copy. Shared
+/// quantized positions form incidence buckets, then each face averages only
+/// compatible neighboring unit normals. Work is bounded even for high-valence
+/// coincident positions. Degenerate triangles and existing tangents/normal
+/// morphs are errors rather than leaving stale dependent attributes.
+pub fn to_creased_normals(g:&BufferGeometryData,crease_angle:f64,tolerance:f64)->Result<BufferGeometryData,AttributeError>{
+    if !crease_angle.is_finite()||!(0.0..=std::f64::consts::PI).contains(&crease_angle)||!tolerance.is_finite()||tolerance<=0.0{return Err(AttributeError::InvalidValue);}
+    g.validate()?;let count=full_range(g)?;
+    if count==0||count%3!=0||count>1_000_000||g.attributes.contains_key("tangent")||g.morph_attributes.contains_key("normal"){return Err(AttributeError::UnsupportedLegacy);}
+    let mut out=g.to_non_indexed()?;let positions=out.get_attribute("position").ok_or(AttributeError::MissingPosition)?;
+    if positions.count()!=count{return Err(AttributeError::CountMismatch);}
+    let mut p=Vec::with_capacity(count);
+    for i in 0..count{p.push([positions.get_component(i,0)?,positions.get_component(i,1)?,positions.get_component(i,2)?]);}
+    let mut face_normals=Vec::with_capacity(count/3);
+    for t in p.chunks_exact(3){
+        let a=std::array::from_fn::<_,3,_>(|i|t[1][i]-t[0][i]);
+        let b=std::array::from_fn::<_,3,_>(|i|t[2][i]-t[0][i]);
+        if a.iter().chain(&b).any(|v|!v.is_finite()){return Err(AttributeError::InvalidValue);}
+        let scale=a.iter().chain(&b).fold(0.0f64,|m,&v|m.max(v.abs()));
+        if scale==0.0{return Err(AttributeError::InvalidValue);}
+        let a=a.map(|v|v/scale);let b=b.map(|v|v/scale);
+        face_normals.push(norm([a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]])?);
+    }
+    let multiplier=(1.0+1e-10)/tolerance.max(f64::EPSILON);
+    let mut map=HashMap::<[u64;3],usize>::new();let mut buckets=Vec::<Vec<usize>>::new();let mut ids=Vec::with_capacity(count);
+    for (i,v) in p.into_iter().enumerate(){
+        let q=v.map(|x|(x*multiplier).trunc());if q.iter().any(|x|!x.is_finite()){return Err(AttributeError::InvalidValue);}
+        let key=q.map(|x|if x==0.0{0}else{x.to_bits()});
+        let id=if let Some(&id)=map.get(&key){id}else{let id=buckets.len();map.insert(key,id);buckets.push(Vec::new());id};
+        ids.push(id);buckets[id].push(i/3);
+    }
+    let mut work=0usize;
+    for b in &buckets{work=work.checked_add(b.len().checked_mul(b.len()).ok_or(AttributeError::Limit)?).filter(|&n|n<=64_000_000).ok_or(AttributeError::Limit)?;}
+    let limit=crease_angle.cos();let mut normals=Vec::with_capacity(count*3);
+    for (i,&id) in ids.iter().enumerate(){
+        let own=face_normals[i/3];let mut sum=[0.0;3];
+        for &face in &buckets[id]{
+            let n=face_normals[face];let dot=own[0]*n[0]+own[1]*n[1]+own[2]*n[2];
+            if face==i/3||dot>limit{for k in 0..3{sum[k]+=n[k];}}
+        }
+        let n=norm(sum).unwrap_or(own);normals.extend_from_slice(&[n[0] as f32,n[1] as f32,n[2] as f32]);
+    }
+    out.set_attribute("normal",BufferAttribute::new(normals,3,false)?)?;out.validate()?;Ok(out)
+}
