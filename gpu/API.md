@@ -577,3 +577,5 @@ Selected shaped layer draws may sample separately initialized views of the same 
 `draw_graph_mixed_targets` accepts one to four ordinary `MixedColorTarget::Texture` or `::Shaped` targets, with optional ordinary/shaped depth in the same native single-sample MRT pass. Selected layer feedback/duplicate checks and usual resource/pipeline validation remain. MSAA/resolve and arbitrary encoder still pending for mixed attachments. Local validation pending.
 
 Local consumer: `cargo run -p lutinrs-gpu --example storage_image -- --array` uploads one small generated RGBA8 image, submits 3 ordered native mixed storage transforms (2D→array layer0→layer1→2D), and compares both output readbacks. Not run in current cloud stage.
+
+`draw_graph_mixed_target_sequence` shares a fixed selection of 1–4 ordinary/shaped color attachments and optional ordinary/shaped depth among 1–64 compatible material/geometry pipelines in one native render pass. It validates every material's sampled subresources and native pipeline load policies before submission. Still no shaped MSAA; local validation pending.
