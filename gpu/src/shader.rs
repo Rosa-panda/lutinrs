@@ -2367,7 +2367,7 @@ impl Graph {
             inst(&mut globals,59,&[11,variable,3]);
         }
         match output {
-            StageOutput::FragmentAdvanced {colors,..} if colors.is_empty()=>{}
+            StageOutput::FragmentAdvanced { colors: [], .. } => {}
             StageOutput::Fragment(_) | StageOutput::FragmentPair(..) | StageOutput::FragmentColors(..) | StageOutput::FragmentAdvanced{..} | StageOutput::FragmentCutout(..) | StageOutput::FragmentDepth(..) => {
                 interface.push(OUT);
                 inst(&mut annotations, 71, &[OUT, 30, 0]);
