@@ -281,3 +281,7 @@ Native JSON output also expands BatchedMesh to ordinary shared-geometry/material
 ExtrudeGeometry's miter offset now handles simple concave outer contours and clockwise holes (material-left winding), validates each distinct sampled offset for preserved vertices, winding, forward edges, self-crossing and disjoint contained holes under an explicit work cap, and triangulates the actual offset cap rather than reusing original concave diagonals. Bevel path sweeps/topology-changing offsets and full swept-volume self-intersection proof are not part of this subset; invalid/collapsed contours error. Source-only, no cloud test.
 
 `ExtrudeGeometry::try_new_grouped` and `try_from_shapes_grouped` now expose cap material slot 0 and side/bevel slot 1 (per authored shape), retaining generated numeric geometry and index order. Multi-shape overlap is not fused; resource/geometry validity bounds remain.
+
+### Direct planar shape caps and per-shape material groups
+
+ShapeGeometry now shares bounded contour/hole preparation and ear triangulation directly with ExtrudeGeometry instead of constructing and discarding the bottom cap, all side triangles, normals and topology bookkeeping. First-use output vertex/index order retained; per-shape ranges convert to typed material groups. Total sampled contour count capped before quadratic crossing checks. No runtime benchmark or compile/test invoked.

@@ -465,6 +465,33 @@ fn triangulate(
     Ok(triangles)
 }
 
+/// Shared checked contour preparation for direct planar caps and extrusion.
+/// Bound total sampled points before quadratic crossing/normalization work.
+fn prepare_shape(shape:&Shape,segments:usize)->Result<(Vec<Vec<Vector2>>,Vec<Vector2>,Vec<usize>),GeometryError>{
+    if shape.holes.len()>32{return Err(GeometryError::InvalidParameter);}
+    let outer=shape.get_points(segments)?;let mut budget=outer.len();
+    let mut rings=vec![normalize_ring(outer,true)?];
+    for hole in &shape.holes{
+        let samples=hole.get_points(segments)?;
+        budget=budget.checked_add(samples.len()).filter(|&n|n<=4096).ok_or(GeometryError::TooManyVertices)?;
+        let ring=normalize_ring(samples,false)?;
+        if !inside(ring[0],&rings[0])||!no_ring_crossing(&ring,&rings[0])
+            ||rings.iter().skip(1).any(|r|!no_ring_crossing(&ring,r)||inside(ring[0],r)||inside(r[0],&ring)){
+            return Err(GeometryError::InvalidParameter);
+        }
+        rings.push(ring);
+    }
+    let mut points=Vec::new();let mut starts=Vec::new();
+    for ring in &rings{starts.push(points.len());points.extend(ring);}
+    if points.len()>4096{return Err(GeometryError::TooManyVertices);}
+    Ok((rings,points,starts))
+}
+pub(crate) fn triangulate_shape_cap(shape:&Shape,segments:usize)->Result<(Vec<Vector2>,Vec<[usize;3]>),GeometryError>{
+    let(rings,points,starts)=prepare_shape(shape,segments)?;
+    let cap=triangulate(&points,bridge_holes(&rings,&points,&starts)?)?;
+    Ok((points,cap))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ExtrudeOptions {
     pub depth: f32,
@@ -519,28 +546,7 @@ impl ExtrudeGeometry {
         if !opt.depth.is_finite() || opt.depth <= 0.0 || shape.holes.len() > 32 || !(1..=4096).contains(&opt.steps)||!opt.bevel_offset.is_finite()||!opt.bevel_enabled&&opt.bevel_offset!=0.0 {
             return Err(GeometryError::InvalidParameter);
         }
-        let mut rings = vec![normalize_ring(shape.get_points(opt.curve_segments)?, true)?];
-        for hole in &shape.holes {
-            let ring = normalize_ring(hole.get_points(opt.curve_segments)?, false)?;
-            if !inside(ring[0], &rings[0])
-                || !no_ring_crossing(&ring, &rings[0])
-                || rings.iter().skip(1).any(|r| {
-                    !no_ring_crossing(&ring, r) || inside(ring[0], r) || inside(r[0], &ring)
-                })
-            {
-                return Err(GeometryError::InvalidParameter);
-            }
-            rings.push(ring);
-        }
-        let mut points = Vec::new();
-        let mut starts = Vec::new();
-        for ring in &rings {
-            starts.push(points.len());
-            points.extend(ring);
-        }
-        if points.len() > 4096 {
-            return Err(GeometryError::TooManyVertices);
-        }
+        let (rings,points,starts)=prepare_shape(shape,opt.curve_segments)?;
         let mut offsets = vec![Vector2::default(); points.len()];
         let mut layers:Vec<_>=(0..=opt.steps).map(|i|(opt.depth*i as f32/opt.steps as f32,0.0)).collect();
         if opt.bevel_enabled {

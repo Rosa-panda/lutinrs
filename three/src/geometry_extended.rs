@@ -1,7 +1,7 @@
 //! Additional modeling geometry, using original Rust implementations.
 //! Public reference contracts: Three.js r188 (ef8cc6431ec0caea30aa9326dcf5d55d83f77391),
 //! src/geometries/{EdgesGeometry,WireframeGeometry,PolyhedronGeometry,ShapeGeometry}.js.
-use crate::{BufferGeometry, ExtrudeGeometry, ExtrudeOptions, GeometryError, Shape, Vector2, Vector3};
+use crate::{BufferGeometry, GeometryError, Shape, Vector2, Vector3};
 use std::{collections::BTreeMap, ops::Range};
 
 const MAX_TRIANGLES: usize=333_333;
@@ -237,22 +237,20 @@ impl ShapeGeometry{
         if !(1..=256).contains(&curve_segments){return Err(GeometryError::InvalidParameter)}
         let mut geometry=BufferGeometry::new(); let mut ranges=Vec::new();
         for shape in shapes{
-            let extrusion:BufferGeometry=ExtrudeGeometry::try_new(shape,ExtrudeOptions{depth:1.0,curve_segments,bevel_enabled:false,..Default::default()})?.into();
+            let (points,triangles)=crate::shape::triangulate_shape_cap(shape,curve_segments)?;
             let start=geometry.indices.len();
-            let mut map=BTreeMap::<u32,u32>::new();
-            for t in extrusion.indices.chunks_exact(3){
-                // In a non-beveled positive extrusion only the +Z cap triangles
-                // have all three corners at depth. A side triangle spans both layers.
-                if !t.iter().all(|&i|extrusion.positions[i as usize].z==1.0){continue}
+            // Preserve the prior first-use indexing while avoiding construction
+            // of the discarded bottom cap, side faces, normals and topology map.
+            let mut map=BTreeMap::<usize,u32>::new();
+            for t in triangles{
                 if geometry.indices.len()/3>=MAX_TRIANGLES{return Err(GeometryError::TooManyVertices)}
-                for &src in t{
+                for src in t{
                     let dst=if let Some(&i)=map.get(&src){i}else{
                         if geometry.positions.len()>=MAX_VERTICES{return Err(GeometryError::TooManyVertices)}
-                        let p=extrusion.positions[src as usize];
-                        let i=geometry.positions.len() as u32;
+                        let p=points[src];let i=geometry.positions.len() as u32;
                         geometry.positions.push(Vector3::new(p.x,p.y,0.0));
-                        geometry.normals.push(Vector3::new(0.0,0.0,1.0));
-                        geometry.uvs.push(Vector2::new(p.x,p.y));
+                        geometry.normals.push(Vector3::Z);
+                        geometry.uvs.push(p);
                         map.insert(src,i);i
                     };
                     geometry.indices.push(dst);
@@ -266,5 +264,15 @@ impl ShapeGeometry{
     pub fn as_geometry(&self)->&BufferGeometry{&self.geometry}
     /// Per-shape ranges refer to index elements, not vertices.
     pub fn shape_ranges(&self)->&[Range<usize>]{&self.ranges}
+    /// One material group per authored shape in source order.
+    pub fn to_typed_grouped(&self)->Result<crate::BufferGeometryData,crate::AttributeError>{
+        let mut data=self.geometry.to_typed()?;
+        for(i,range)in self.ranges.iter().enumerate(){data.add_group(range.start,range.len(),i)?;}
+        data.validate()?;Ok(data)
+    }
+    pub fn try_from_shapes_grouped(shapes:&[Shape],curve_segments:usize)->Result<crate::BufferGeometryData,crate::AttributeError>{
+        Self::try_from_shapes(shapes,curve_segments)?.to_typed_grouped()
+    }
+
 }
 impl From<ShapeGeometry> for BufferGeometry{fn from(g:ShapeGeometry)->Self{g.geometry}}
