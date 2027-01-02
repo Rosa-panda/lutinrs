@@ -16,6 +16,7 @@ pub enum StudioError {
     UnsupportedFeature(&'static str),
     Geometry(GeometryError),
     TooLarge,
+    BudgetExceeded { kind:StudioBudgetKind, used:u64, limit:u64 },
 }
 impl From<GeometryError> for StudioError {
     fn from(e: GeometryError) -> Self {
@@ -28,6 +29,57 @@ impl fmt::Display for StudioError {
     }
 }
 impl Error for StudioError {}
+
+/// Distinct work guards; numbers count operations, not elapsed time.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum StudioBudgetKind { Rays, BvhWork, PerRayWork, RasterSamples, VisibilitySamples }
+/// Hard per-view caps. Existing render APIs compute a bounded resolution/
+/// sampling-sensitive default; explicit limits are available via the
+/// *_with_work_limits entry points.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct StudioWorkLimits{
+    pub max_rays:u64,pub max_bvh_work:u64,pub max_work_per_ray:usize,
+    pub max_raster_samples:u64,pub max_visibility_samples:u64,
+}
+impl Default for StudioWorkLimits{
+    fn default()->Self{Self{max_rays:64_000_000,max_bvh_work:1_200_000_000,max_work_per_ray:131_072,
+        max_raster_samples:MAX_SAMPLES,max_visibility_samples:MAX_SAMPLES}}
+}
+impl StudioWorkLimits{
+    fn validate(self)->Result<(),StudioError>{
+        let cap=Self::default();
+        if self.max_rays==0||self.max_rays>cap.max_rays||self.max_bvh_work==0||self.max_bvh_work>cap.max_bvh_work||
+            self.max_work_per_ray==0||self.max_work_per_ray>cap.max_work_per_ray||
+            self.max_raster_samples==0||self.max_raster_samples>cap.max_raster_samples||
+            self.max_visibility_samples==0||self.max_visibility_samples>cap.max_visibility_samples{
+            return Err(StudioError::InvalidSize);
+        }
+        Ok(())
+    }
+}
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub struct StudioWorkReport{
+    pub raster_pixels:usize,
+    /// Conservative all-visible sampling demand, not the actual ray count.
+    pub requested_rays_per_pixel:u64,
+    pub rays:u64,pub bvh_work:u64,pub certified_clear_rays:u64,
+    pub raster_samples:u64,pub visibility_samples:u64,
+    pub limits:StudioWorkLimits,
+}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct StudioRenderResult{
+    pub image:StudioImage,
+    /// One report per render view. Supersampling reports actual enlarged
+    /// raster dimensions; four-view sheets report each view independently.
+    pub views:Vec<StudioWorkReport>,
+}
+fn budget_error(kind:StudioBudgetKind,used:u64,limit:u64)->StudioError{
+    StudioError::BudgetExceeded{kind,used,limit}
+}
+fn raster_charge(count:&mut u64,n:u64,limit:u64,kind:StudioBudgetKind)->Result<(),StudioError>{
+    *count=count.checked_add(n).ok_or(StudioError::TooLarge)?;
+    if *count>limit{return Err(budget_error(kind,*count,limit));}Ok(())
+}
 
 /// Which side to look at the object from (front looks from +Z towards -Z).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -988,12 +1040,62 @@ fn shadow_bvh(triangles:&[Triangle],lights:&[WorldLight],ambient_occlusion:Optio
     }).collect::<Vec<_>>();
     Ok(Some(crate::TriangleBvh::new(geometry).map_err(|_|StudioError::InvalidScene)?))
 }
-struct ShadowContext<'a>{bvh:&'a crate::TriangleBvh,remaining:std::cell::Cell<usize>,caster_span:f32}
-impl<'a> ShadowContext<'a>{
-    fn new(bvh:&'a crate::TriangleBvh)->Self{
-        let caster_span=bvh.root_bounds().map_or(0.0,|b|{let d=b.max-b.min;d.x.max(d.y).max(d.z)});
-        Self{bvh,remaining:std::cell::Cell::new(60_000_000),caster_span}
+fn requested_ray_taps(lights:&[WorldLight],ao:Option<crate::AmbientOcclusion>)->u64{
+    let direct=lights.iter().filter(|l|l.light.cast_shadow&&l.light.shadow_parameters.intensity>0.0&&
+        matches!(l.light.kind,LightKind::Directional|LightKind::Point|LightKind::Spot|LightKind::RectArea))
+        .map(|l|l.shadow_kernel.offsets.len()as u64*if l.light.kind==LightKind::RectArea{4}else{1}).sum::<u64>();
+    direct+ao.filter(|a|a.strength>0.0).map_or(0,|a|u64::from(a.samples))
+}
+fn automatic_work_limits(pixels:usize,requested:u64,caster_count:usize)->StudioWorkLimits{
+    let cap=StudioWorkLimits::default();
+    let demand=(pixels as u64).saturating_mul(requested.max(1));
+    let levels=u64::from(usize::BITS-caster_count.max(1).leading_zeros());
+    let per_ray_estimate=24+6*levels;
+    StudioWorkLimits{
+        max_rays:demand.saturating_mul(2).clamp(1_000_000,cap.max_rays),
+        max_bvh_work:demand.saturating_mul(per_ray_estimate).clamp(60_000_000,cap.max_bvh_work),
+        max_work_per_ray:caster_count.saturating_mul(3).saturating_add(64).clamp(8192,cap.max_work_per_ray),
+        ..cap
     }
+}
+struct ShadowContext<'a>{
+    bvh:&'a crate::TriangleBvh,
+    work:std::cell::Cell<u64>,rays:std::cell::Cell<u64>,clear:std::cell::Cell<u64>,
+    limits:StudioWorkLimits,caster_span:f32,ao_kernel:Vec<[f32;3]>,
+}
+impl<'a> ShadowContext<'a>{
+    fn new(bvh:&'a crate::TriangleBvh,limits:StudioWorkLimits,ao:Option<crate::AmbientOcclusion>)->Self{
+        let caster_span=bvh.root_bounds().map_or(0.0,|b|{let d=b.max-b.min;d.x.max(d.y).max(d.z)});
+        // Identical f32 Vogel hemisphere coefficients previously computed
+        // for each fragment. The caller's basis and normalize remain intact.
+        let ao_kernel=if let Some(ao)=ao{
+            (0..ao.samples).map(|i|{
+                let u=(f32::from(i)+0.5)/f32::from(ao.samples);
+                let phi=f32::from(i)*2.3999631;let (sin,cos)=phi.sin_cos();
+                let r=u.sqrt();[r*cos,r*sin,(1.0-u).sqrt()]
+            }).collect()
+        }else{Vec::new()};
+        Self{bvh,work:std::cell::Cell::new(0),rays:std::cell::Cell::new(0),clear:std::cell::Cell::new(0),limits,caster_span,ao_kernel}
+    }
+    fn charge_work(&self,n:u64)->Result<(),StudioError>{
+        let used=self.work.get().checked_add(n).ok_or(StudioError::TooLarge)?;
+        if used>self.limits.max_bvh_work{return Err(budget_error(StudioBudgetKind::BvhWork,used,self.limits.max_bvh_work));}
+        self.work.set(used);Ok(())
+    }
+    fn charge_ray(&self)->Result<(),StudioError>{
+        let used=self.rays.get()+1;
+        if used>self.limits.max_rays{return Err(budget_error(StudioBudgetKind::Rays,used,self.limits.max_rays));}
+        self.rays.set(used);Ok(())
+    }
+    fn certified_clear(&self,n:usize)->Result<(),StudioError>{
+        self.clear.set(self.clear.get().checked_add(n as u64).ok_or(StudioError::TooLarge)?);Ok(())
+    }
+}
+fn work_report(context:Option<&ShadowContext<'_>>,pixels:usize,requested:u64,limits:StudioWorkLimits,samples:u64,visibility:u64)->StudioWorkReport{
+    StudioWorkReport{raster_pixels:pixels,requested_rays_per_pixel:requested,
+        rays:context.map_or(0,|c|c.rays.get()),bvh_work:context.map_or(0,|c|c.work.get()),
+        certified_clear_rays:context.map_or(0,|c|c.clear.get()),raster_samples:samples,
+        visibility_samples:visibility,limits}
 }
 fn ray_occluded(bvh:Option<&ShadowContext<'_>>,point:Vector3,normal:Vector3,direction:Vector3,max:f32)->Result<bool,StudioError>{
     ray_occluded_with_bias(bvh,point,normal,direction,max,0.0)
@@ -1001,10 +1103,21 @@ fn ray_occluded(bvh:Option<&ShadowContext<'_>>,point:Vector3,normal:Vector3,dire
 fn ray_occluded_with_bias(bvh:Option<&ShadowContext<'_>>,point:Vector3,normal:Vector3,direction:Vector3,max:f32,normal_bias:f32)->Result<bool,StudioError>{
     let Some(bvh)=bvh else{return Ok(false);};
     let bias=1e-5_f32.max(point.length()*1e-7);
+    if !bias.is_finite()||!normal.is_finite()||!normal_bias.is_finite(){return Err(StudioError::InvalidScene);}
     if max<=bias*2.0{return Ok(false);}
-    let remaining=bvh.remaining.get();if remaining==0{return Err(StudioError::TooLarge);}
-    let (hit,work)=bvh.bvh.occluded_with_work(crate::Ray::new(point+normal*(bias+normal_bias),direction),bias,max-bias,remaining.min(8192)).map_err(|_|StudioError::TooLarge)?;
-    bvh.remaining.set(remaining.saturating_sub(work));Ok(hit)
+    bvh.charge_ray()?;
+    let remaining=bvh.limits.max_bvh_work-bvh.work.get();
+    if remaining==0{return Err(budget_error(StudioBudgetKind::BvhWork,bvh.work.get()+1,bvh.limits.max_bvh_work));}
+    let limit=remaining.min(bvh.limits.max_work_per_ray as u64)as usize;
+    let ray=crate::Ray::new(point+normal*(bias+normal_bias),direction);
+    if !ray.origin.is_finite()||!ray.direction.is_finite()||(ray.direction.length()-1.0).abs()>0.001||max.is_nan(){
+        return Err(StudioError::InvalidScene);
+    }
+    let (hit,work)=bvh.bvh.occluded_with_work(ray,bias,max-bias,limit).map_err(|_|{
+        if remaining<=bvh.limits.max_work_per_ray as u64{budget_error(StudioBudgetKind::BvhWork,bvh.limits.max_bvh_work+1,bvh.limits.max_bvh_work)}
+        else{budget_error(StudioBudgetKind::PerRayWork,limit as u64+1,bvh.limits.max_work_per_ray as u64)}
+    })?;
+    bvh.charge_work(work as u64)?;Ok(hit)
 }
 fn light_visibility(world:&WorldLight,bvh:Option<&ShadowContext<'_>>,point:Vector3,normal:Vector3,direction:Vector3,max:f32,receives:bool)->Result<f32,StudioError>{
     let light=&world.light;
@@ -1027,6 +1140,12 @@ fn light_visibility(world:&WorldLight,bvh:Option<&ShadowContext<'_>>,point:Vecto
             kernel.texel_radius[0]*context.caster_span,kernel.texel_radius[1]*context.caster_span,
         ]);
         if footprint.iter().any(|v|!v.is_finite()){return Err(StudioError::InvalidScene);}
+        let radius=footprint[0].hypot(footprint[1]);
+        let margin=radius+1e-5_f32.max((point.length()+radius)*1e-7)+p.normal_bias.abs();
+        context.charge_work(1)?;
+        if context.bvh.bundle_misses_root(point,direction,max,margin){
+            context.certified_clear(kernel.offsets.len())?;return Ok(1.0);
+        }
         for &[x,y] in &kernel.offsets{
             let offset=world.spot_axes[0]*(x*footprint[0])+world.spot_axes[1]*(y*footprint[1]);
             let offset=offset-normal*normal.dot(offset);
@@ -1040,6 +1159,12 @@ fn light_visibility(world:&WorldLight,bvh:Option<&ShadowContext<'_>>,point:Vecto
         let u=direction.cross(if direction.y.abs()<0.9{Vector3::Y}else{Vector3::X}).normalized();
         if u==Vector3::ZERO{return Err(StudioError::InvalidScene);}
         let v=direction.cross(u);
+        let radius=max*kernel.texel_radius[0].hypot(kernel.texel_radius[1]);
+        let margin=radius+1e-5_f32.max(point.length()*1e-7)+p.normal_bias.abs();
+        context.charge_work(1)?;
+        if context.bvh.bundle_misses_root(point,direction,max,margin){
+            context.certified_clear(kernel.offsets.len())?;return Ok(1.0);
+        }
         for &[x,y] in &kernel.offsets{
             let sampled=direction+u*(x*kernel.texel_radius[0])+v*(y*kernel.texel_radius[1]);
             let length=sampled.length();let distance=max*length;
@@ -1095,16 +1220,20 @@ fn shadow_receiver_alpha(point:Vector3,normal:Vector3,receives:bool,lights:&[Wor
     Ok((1.0-visibility).clamp(0.0,1.0))
 }
 fn ambient_visibility(bvh:Option<&ShadowContext<'_>>,point:Vector3,normal:Vector3,ao:Option<crate::AmbientOcclusion>)->Result<f32,StudioError>{
-    let Some(ao)=ao else{return Ok(1.0);};if bvh.is_none(){return Ok(1.0);}
+    let Some(ao)=ao else{return Ok(1.0);};let Some(context)=bvh else{return Ok(1.0);};
+    if context.bvh.is_empty()||ao.strength==0.0{return Ok(1.0);}
     let t=normal.cross(if normal.y.abs()<0.9{Vector3::Y}else{Vector3::X}).normalized();
     if t==Vector3::ZERO{return Ok(1.0);}
     let b=normal.cross(t);let mut blocked=0usize;
-    for i in 0..ao.samples{
-        // Deterministic cosine-weighted hemispheric sequence. No random frame
-        // state. A finite radius intentionally makes this local occlusion.
-        let u=(f32::from(i)+0.5)/f32::from(ao.samples);
-        let phi=f32::from(i)*2.3999631;let (sin,cos)=phi.sin_cos();
-        let r=u.sqrt();let d=(t*(r*cos)+b*(r*sin)+normal*((1.0-u).sqrt())).normalized();
+    if context.ao_kernel.len()!=usize::from(ao.samples){return Err(StudioError::InvalidScene);}
+    let bias=1e-5_f32.max(point.length()*1e-7);
+    context.charge_work(1)?;
+    if context.bvh.ball_misses_root(point,ao.radius+bias){
+        context.certified_clear(context.ao_kernel.len())?;
+        return Ok(1.0);
+    }
+    for &[x,y,z] in &context.ao_kernel{
+        let d=(t*x+b*y+normal*z).normalized();
         if ray_occluded(bvh,point,normal,d,ao.radius)?{blocked+=1;}
     }
     Ok(1.0-ao.strength*blocked as f32/f32::from(ao.samples))
@@ -1564,15 +1693,26 @@ pub fn render_studio_with_settings(
 pub fn render_studio_with_display(
     scene:&Scene,view:StudioView,width:u32,height:u32,settings:StudioSettings,display:StudioDisplaySettings,
 )->Result<StudioImage,StudioError>{
+    render_studio_internal(scene,view,width,height,settings,display,None).map(|r|r.image)
+}
+pub fn render_studio_with_work_limits(
+    scene:&Scene,view:StudioView,width:u32,height:u32,settings:StudioSettings,display:StudioDisplaySettings,limits:StudioWorkLimits,
+)->Result<StudioRenderResult,StudioError>{
+    render_studio_internal(scene,view,width,height,settings,display,Some(limits))
+}
+fn render_studio_internal(
+    scene:&Scene,view:StudioView,width:u32,height:u32,settings:StudioSettings,display:StudioDisplaySettings,limits:Option<StudioWorkLimits>,
+)->Result<StudioRenderResult,StudioError>{
     let pixels = checked_pixels(width, height)?;
     let (triangles,extras) = collect_scene(scene,crate::Layers::default(),None)?;
     let lights = collect_lights(scene,crate::Layers::default(),None)?;
-    rasterize_with_settings(&triangles,&extras,&lights,view,width,height,pixels,settings,SceneStyle::from_scene(scene,display)?)
+    rasterize_with_settings(&triangles,&extras,&lights,view,width,height,pixels,settings,SceneStyle::from_scene(scene,display,limits)?)
 }
 #[derive(Clone, Copy)]
-struct SceneStyle<'a> { background:[u8;3], fog:Option<crate::FogMode>, environment_intensity:f32, ambient_occlusion:Option<crate::AmbientOcclusion>, environment:Option<(&'a crate::Texture,crate::Quaternion)>, background_texture:Option<(&'a crate::Texture,crate::Quaternion)>, background_intensity:f32, background_blurriness:f32, display:StudioDisplaySettings }
+struct SceneStyle<'a> { background:[u8;3], fog:Option<crate::FogMode>, environment_intensity:f32, ambient_occlusion:Option<crate::AmbientOcclusion>, environment:Option<(&'a crate::Texture,crate::Quaternion)>, background_texture:Option<(&'a crate::Texture,crate::Quaternion)>, background_intensity:f32, background_blurriness:f32, display:StudioDisplaySettings,work_limits:Option<StudioWorkLimits> }
 impl<'a> SceneStyle<'a> {
-    fn from_scene(scene:&'a Scene,display:StudioDisplaySettings)->Result<Self,StudioError>{
+    fn from_scene(scene:&'a Scene,display:StudioDisplaySettings,work_limits:Option<StudioWorkLimits>)->Result<Self,StudioError>{
+        if let Some(limits)=work_limits{limits.validate()?;}
         display.tone_mapping.validate().map_err(|_|StudioError::InvalidScene)?;
         let environment=if let Some(texture)=scene.environment.as_deref(){
             if !scene.environment_rotation.is_finite(){return Err(StudioError::InvalidScene);}
@@ -1588,7 +1728,7 @@ impl<'a> SceneStyle<'a> {
             background_tone(c.to_array().map(|v|v*scene.background_intensity),display)?.map(encode)
         }else{[235;3]};
         if let Some(ao)=scene.ambient_occlusion{ao.validate().map_err(|_|StudioError::InvalidScene)?;}
-        Ok(Self{background,fog:scene.fog,environment_intensity:scene.environment_intensity,ambient_occlusion:scene.ambient_occlusion,environment,background_texture,background_intensity:scene.background_intensity,background_blurriness:scene.background_blurriness,display})
+        Ok(Self{background,fog:scene.fog,environment_intensity:scene.environment_intensity,ambient_occlusion:scene.ambient_occlusion,environment,background_texture,background_intensity:scene.background_intensity,background_blurriness:scene.background_blurriness,display,work_limits})
     }
 }
 fn background_pixels(style:SceneStyle<'_>,width:u32,height:u32,pixels:usize,mut direction:impl FnMut(f32,f32)->Result<Vector3,StudioError>)->Result<Vec<u8>,StudioError>{
@@ -1626,7 +1766,7 @@ fn rasterize_with_settings(
     pixels: usize,
     settings: StudioSettings,
     style: SceneStyle<'_>,
-) -> Result<StudioImage, StudioError> {
+) -> Result<StudioRenderResult, StudioError> {
     if !settings.antialias {
         return rasterize(triangles, extras, lights, view, width, height, pixels, settings, style,1.0);
     }
@@ -1641,16 +1781,16 @@ fn rasterize_with_settings(
             let bottom = top + w as usize * 3;
             let dst = (y * width as usize + x) * 3;
             for c in 0..3 {
-                let average = (decode_srgb(source.rgb[top + c])
-                    + decode_srgb(source.rgb[top + 3 + c])
-                    + decode_srgb(source.rgb[bottom + c])
-                    + decode_srgb(source.rgb[bottom + 3 + c]))
+                let average = (decode_srgb(source.image.rgb[top + c])
+                    + decode_srgb(source.image.rgb[top + 3 + c])
+                    + decode_srgb(source.image.rgb[bottom + c])
+                    + decode_srgb(source.image.rgb[bottom + 3 + c]))
                     * 0.25;
                 rgb[dst + c] = encode(average);
             }
         }
     }
-    Ok(StudioImage { width, height, rgb })
+    Ok(StudioRenderResult{image:StudioImage { width, height, rgb },views:source.views})
 }
 fn rasterize(
     triangles: &[Triangle],
@@ -1663,7 +1803,7 @@ fn rasterize(
     settings: StudioSettings,
     style: SceneStyle<'_>,
     pixel_scale:f32,
-) -> Result<StudioImage, StudioError> {
+) -> Result<StudioRenderResult, StudioError> {
     let [right, up, camera] = axes(view);
     let sprite_triangles;
     let triangles=if extras.sprites.is_empty(){triangles}else{
@@ -1701,7 +1841,9 @@ fn rasterize(
         rgb:background_pixels(style,width,height,pixels,|_,_|Ok(camera*(-1.0)))?,
     };
     if triangles.is_empty() && extras.linear.is_empty() {
-        return Ok(image);
+        let requested=requested_ray_taps(lights,style.ambient_occlusion);
+        let limits=style.work_limits.unwrap_or_else(||automatic_work_limits(pixels,requested,0));
+        return Ok(StudioRenderResult{image,views:vec![work_report(None,pixels,requested,limits,0,0)]});
     }
     let extent = hi - lo;
     let center = lo * 0.5 + hi * 0.5;
@@ -1750,7 +1892,9 @@ fn rasterize(
         }
     }
     let shadow=shadow_bvh(triangles,lights,style.ambient_occlusion)?;
-    let shadow_context=shadow.as_ref().map(ShadowContext::new);
+    let requested=requested_ray_taps(lights,style.ambient_occlusion);
+    let limits=style.work_limits.unwrap_or_else(||automatic_work_limits(pixels,requested,shadow.as_ref().map_or(0,|b|b.len())));
+    let shadow_context=shadow.as_ref().map(|b|ShadowContext::new(b,limits,style.ambient_occlusion));
     let shadow=shadow_context.as_ref();
     let mut zbuffer = vec![f32::NEG_INFINITY; pixels];
     let light = (camera * 0.8 + up * 0.6 - right * 0.35).normalized();
@@ -1766,7 +1910,7 @@ fn rasterize(
             if !a.is_finite()||!b.is_finite(){return Err(StudioError::InvalidScene);}
             let minx=(a.x.min(b.x)-radius).floor().clamp(0.0,width as f32)as u32;let maxx=(a.x.max(b.x)+radius).ceil().clamp(0.0,width as f32)as u32;
             let miny=(a.y.min(b.y)-radius).floor().clamp(0.0,height as f32)as u32;let maxy=(a.y.max(b.y)+radius).ceil().clamp(0.0,height as f32)as u32;
-            samples+=u64::from(maxx-minx)*u64::from(maxy-miny);if samples>MAX_SAMPLES{return Err(StudioError::TooLarge);}
+            raster_charge(&mut samples,u64::from(maxx-minx)*u64::from(maxy-miny),limits.max_raster_samples,StudioBudgetKind::RasterSamples)?;
             let dx=b.x-a.x;let dy=b.y-a.y;let denom=dx*dx+dy*dy;
             for y in miny..maxy{for x in minx..maxx{
                 let px=x as f32+0.5;let py=y as f32+0.5;let t=if denom>0.0{((px-a.x)*dx+(py-a.y)*dy)/denom}else{0.0}.clamp(0.0,1.0);
@@ -1822,10 +1966,7 @@ fn rasterize(
                 .fold(f32::NEG_INFINITY, f32::max)
                 .ceil()
                 .clamp(0.0, height as f32) as u32;
-            samples += u64::from(max_x - min_x) * u64::from(max_y - min_y);
-            if samples > MAX_SAMPLES {
-                return Err(StudioError::TooLarge);
-            }
+            raster_charge(&mut samples,u64::from(max_x-min_x)*u64::from(max_y-min_y),limits.max_raster_samples,StudioBudgetKind::RasterSamples)?;
             let inv = 1.0 / area;
             for y in min_y..max_y {
                 for x in min_x..max_x {
@@ -1925,7 +2066,7 @@ fn rasterize(
         }
         image.rgb[start..start + 3].copy_from_slice(&dst.map(encode));
     }
-    Ok(image)
+    Ok(StudioRenderResult{image,views:vec![work_report(shadow,pixels,requested,limits,samples,0)]})
 }
 
 /// Four-view contact sheet in a 2×2 layout (front, right, back, isometric).
@@ -1949,6 +2090,12 @@ pub fn render_four_views_with_settings(
     render_four_views_with_display(scene,width,height,settings,StudioDisplaySettings::default())
 }
 pub fn render_four_views_with_display(scene:&Scene,width:u32,height:u32,settings:StudioSettings,display:StudioDisplaySettings)->Result<StudioImage,StudioError>{
+    render_four_views_internal(scene,width,height,settings,display,None).map(|r|r.image)
+}
+pub fn render_four_views_with_work_limits(scene:&Scene,width:u32,height:u32,settings:StudioSettings,display:StudioDisplaySettings,limits:StudioWorkLimits)->Result<StudioRenderResult,StudioError>{
+    render_four_views_internal(scene,width,height,settings,display,Some(limits))
+}
+fn render_four_views_internal(scene:&Scene,width:u32,height:u32,settings:StudioSettings,display:StudioDisplaySettings,limits:Option<StudioWorkLimits>)->Result<StudioRenderResult,StudioError>{
     let w = width.checked_mul(2).ok_or(StudioError::InvalidSize)?;
     let h = height.checked_mul(2).ok_or(StudioError::InvalidSize)?;
     let pixels = (w as usize)
@@ -1963,7 +2110,7 @@ pub fn render_four_views_with_display(scene:&Scene,width:u32,height:u32,settings
     let shared = &triangles;
     let shared_lights = &lights;
     let shared_extras=&extras;
-    let style=SceneStyle::from_scene(scene,display)?;
+    let style=SceneStyle::from_scene(scene,display,limits)?;
     let view_pixels = checked_pixels(width, height)?;
     let images = std::thread::scope(|scope| {
         let jobs = [
@@ -1987,16 +2134,13 @@ pub fn render_four_views_with_display(scene:&Scene,width:u32,height:u32,settings
     for (i, image) in images.iter().enumerate() {
         let left = (i % 2) * row;
         let top = (i / 2) * height as usize;
-        for (y, src) in image.rgb.chunks(row).enumerate() {
+        for (y, src) in image.image.rgb.chunks(row).enumerate() {
             let pos = (top + y) * full_row + left;
             rgb[pos..pos + row].copy_from_slice(src);
         }
     }
-    Ok(StudioImage {
-        width: w,
-        height: h,
-        rgb,
-    })
+    let views=images.into_iter().flat_map(|r|r.views).collect();
+    Ok(StudioRenderResult{image:StudioImage{width:w,height:h,rgb},views})
 }
 
 /// Sum of per-mesh topology reports and the transformed scene bounds.
@@ -2122,7 +2266,13 @@ pub fn render_camera(scene:&Scene,camera:&crate::CameraNode,width:u32,height:u32
 }
 /// Explicit projection camera with optional scene-linear display transform.
 pub fn render_camera_with_display(scene:&Scene,camera:&crate::CameraNode,width:u32,height:u32,display:StudioDisplaySettings)->Result<StudioImage,StudioError>{
-    let pixels=checked_pixels(width,height)?;let style=SceneStyle::from_scene(scene,display)?;
+    render_camera_internal(scene,camera,width,height,display,None).map(|r|r.image)
+}
+pub fn render_camera_with_work_limits(scene:&Scene,camera:&crate::CameraNode,width:u32,height:u32,display:StudioDisplaySettings,limits:StudioWorkLimits)->Result<StudioRenderResult,StudioError>{
+    render_camera_internal(scene,camera,width,height,display,Some(limits))
+}
+fn render_camera_internal(scene:&Scene,camera:&crate::CameraNode,width:u32,height:u32,display:StudioDisplaySettings,limits:Option<StudioWorkLimits>)->Result<StudioRenderResult,StudioError>{
+    let pixels=checked_pixels(width,height)?;let style=SceneStyle::from_scene(scene,display,limits)?;
     let view=camera.camera().view_matrix().map_err(|_|StudioError::InvalidScene)?;
     let projection=camera.camera().projection_matrix;
     let world=camera.camera().world_matrix();
@@ -2150,7 +2300,9 @@ pub fn render_camera_with_display(scene:&Scene,camera:&crate::CameraNode,width:u
     let fill=(back*0.5+up*0.15+right*0.85).normalized();
     let mut image=StudioImage{width,height,rgb:background_pixels(style,width,height,pixels,|x,y|Ok(camera.ray_from_ndc(crate::Vector2::new(x,y)).map_err(|_|StudioError::InvalidScene)?.direction))?};
     let shadow=shadow_bvh(&triangles,&lights,style.ambient_occlusion)?;
-    let shadow_context=shadow.as_ref().map(ShadowContext::new);
+    let requested=requested_ray_taps(&lights,style.ambient_occlusion);
+    let limits=style.work_limits.unwrap_or_else(||automatic_work_limits(pixels,requested,shadow.as_ref().map_or(0,|b|b.len())));
+    let shadow_context=shadow.as_ref().map(|b|ShadowContext::new(b,limits,style.ambient_occlusion));
     let shadow=shadow_context.as_ref();
     let mut depths=vec![f32::NEG_INFINITY;pixels];
     let mut fragments=Vec::new();let mut samples=0u64;
@@ -2188,7 +2340,7 @@ pub fn render_camera_with_display(scene:&Scene,camera:&crate::CameraNode,width:u
             let radius=(size*0.5).max(0.5);
             let minx=(pa.x.min(pb.x)-radius).floor().clamp(0.0,width as f32)as u32;let maxx=(pa.x.max(pb.x)+radius).ceil().clamp(0.0,width as f32)as u32;
             let miny=(pa.y.min(pb.y)-radius).floor().clamp(0.0,height as f32)as u32;let maxy=(pa.y.max(pb.y)+radius).ceil().clamp(0.0,height as f32)as u32;
-            samples+=u64::from(maxx-minx)*u64::from(maxy-miny);if samples>MAX_SAMPLES{return Err(StudioError::TooLarge);}
+            raster_charge(&mut samples,u64::from(maxx-minx)*u64::from(maxy-miny),limits.max_raster_samples,StudioBudgetKind::RasterSamples)?;
             let(dx,dy)=(pb.x-pa.x,pb.y-pa.y);let denom=dx*dx+dy*dy;
             for y in miny..maxy{for x in minx..maxx{
                 let(px,py)=(x as f32+0.5,y as f32+0.5);let t=if denom>0.0{((px-pa.x)*dx+(py-pa.y)*dy)/denom}else{0.0}.clamp(0.0,1.0);
@@ -2239,7 +2391,7 @@ pub fn render_camera_with_display(scene:&Scene,camera:&crate::CameraNode,width:u
                 let maxx=p.iter().map(|p|p.x).fold(f32::NEG_INFINITY,f32::max).ceil().clamp(0.0,width as f32)as u32;
                 let miny=p.iter().map(|p|p.y).fold(f32::INFINITY,f32::min).floor().clamp(0.0,height as f32)as u32;
                 let maxy=p.iter().map(|p|p.y).fold(f32::NEG_INFINITY,f32::max).ceil().clamp(0.0,height as f32)as u32;
-                samples+=u64::from(maxx-minx)*u64::from(maxy-miny);if samples>MAX_SAMPLES{return Err(StudioError::TooLarge);}
+                raster_charge(&mut samples,u64::from(maxx-minx)*u64::from(maxy-miny),limits.max_raster_samples,StudioBudgetKind::RasterSamples)?;
                 for y in miny..maxy{for x in minx..maxx{
                     let (xx,yy)=(x as f32+0.5,y as f32+0.5);
                     let a=edge(p[1],p[2],xx,yy)/area;let b=edge(p[2],p[0],xx,yy)/area;let c=edge(p[0],p[1],xx,yy)/area;
@@ -2286,5 +2438,5 @@ pub fn render_camera_with_display(scene:&Scene,camera:&crate::CameraNode,width:u
         for f in run{for(d,c)in dst.iter_mut().zip(f.color){*d=*d*(1.0-f.alpha)+c*f.alpha;}}
         image.rgb[i..i+3].copy_from_slice(&dst.map(encode));
     }
-    Ok(image)
+    Ok(StudioRenderResult{image,views:vec![work_report(shadow,pixels,requested,limits,samples,0)]})
 }

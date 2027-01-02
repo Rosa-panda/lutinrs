@@ -21,6 +21,36 @@ impl TriangleBvh{
     pub fn len(&self)->usize{self.triangles.len()}
     pub fn is_empty(&self)->bool{self.triangles.is_empty()}
     pub(crate) fn root_bounds(&self)->Option<Box3>{self.nodes.first().map(|n|n.bounds)}
+    /// Conservative miss certificate for a family of rays whose points stay
+    /// within expansion of a central segment. f64 slabs with outward numeric
+    /// margin; non-finite bounds never produce a false miss.
+    pub(crate) fn bundle_misses_root(&self,origin:Vector3,direction:Vector3,max:f32,expansion:f32)->bool{
+        let Some(bounds)=self.root_bounds()else{return true;};
+        if !origin.is_finite()||!direction.is_finite()||!expansion.is_finite()||expansion<0.0||max.is_nan()||max<0.0{return false;}
+        let p=origin.to_array();let d=direction.to_array();let lo=bounds.min.to_array();let hi=bounds.max.to_array();
+        let scale=p.into_iter().chain(lo).chain(hi).map(|x|f64::from(x).abs()).fold(1.0,f64::max);
+        let pad=f64::from(expansion)+scale*32.0*f64::from(f32::EPSILON);
+        let(mut entry,mut exit)=(0.0f64,f64::from(max)+pad);
+        for i in 0..3{
+            let p=f64::from(p[i]);let d=f64::from(d[i]);
+            let a=f64::from(lo[i])-pad;let b=f64::from(hi[i])+pad;
+            if d==0.0{if p<a||p>b{return true;}}else{
+                let u=(a-p)/d;let v=(b-p)/d;
+                entry=entry.max(u.min(v));exit=exit.min(u.max(v));
+                if exit<entry{return true;}
+            }
+        }
+        false
+    }
+    pub(crate) fn ball_misses_root(&self,point:Vector3,radius:f32)->bool{
+        let Some(bounds)=self.root_bounds()else{return true;};
+        if !point.is_finite()||!radius.is_finite()||radius<0.0{return false;}
+        let p=point.to_array();let lo=bounds.min.to_array();let hi=bounds.max.to_array();
+        let scale=p.into_iter().chain(lo).chain(hi).map(|x|f64::from(x).abs()).fold(1.0,f64::max);
+        let r=f64::from(radius)+scale*32.0*f64::from(f32::EPSILON);
+        let distance=(0..3).map(|i|{let v=f64::from(p[i]);let d=v-v.clamp(f64::from(lo[i]),f64::from(hi[i]));d*d}).sum::<f64>();
+        distance>r*r
+    }
     fn build(&mut self,start:usize,end:usize)->usize{
         let mut bounds=Box3::default();let mut centroids=Box3::default();
         for &i in &self.order[start..end]{let t=self.triangles[i];for v in [t.a,t.b,t.c]{bounds.expand_by_point(v);}centroids.expand_by_point(t.a*(1.0/3.0)+t.b*(1.0/3.0)+t.c*(1.0/3.0));}
@@ -54,7 +84,11 @@ impl TriangleBvh{
         let mut stack=[0usize;64];let mut n=1usize;let mut work=0usize;let mut closest=max_distance;let mut result=None;
         while n>0{
             n-=1;let index=stack[n];work+=1;if work>work_limit{return Err(MathError::InvalidParameter);}
-            let node=self.nodes[index];if Self::slab(node.bounds,ray,min_distance,closest).is_none(){continue;}
+            let node=self.nodes[index];
+            // Any-hit returns before closest changes. Its non-root children
+            // were already slab-tested when queued. Nearest-hit must retest
+            // after another branch changes closest; retain that path intact.
+            if (!first||index==0)&&Self::slab(node.bounds,ray,min_distance,closest).is_none(){continue;}
             if let Some([a,b])=node.children{
                 let left=Self::slab(self.nodes[a].bounds,ray,min_distance,closest);
                 let right=Self::slab(self.nodes[b].bounds,ray,min_distance,closest);

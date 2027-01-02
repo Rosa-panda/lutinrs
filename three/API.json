@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 592,
+  "count": 599,
   "examples": [
     {
       "name": "model",
@@ -213,7 +213,7 @@
       "rust_path": "lutinrs_three::inspect_studio",
       "category": "CPU preview",
       "source_path": "src/studio.rs",
-      "source_line": 2011,
+      "source_line": 2155,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -223,7 +223,7 @@
       "rust_path": "lutinrs_three::render_camera",
       "category": "CPU preview",
       "source_path": "src/studio.rs",
-      "source_line": 2120,
+      "source_line": 2264,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -233,7 +233,7 @@
       "rust_path": "lutinrs_three::render_four_views",
       "category": "CPU preview",
       "source_path": "src/studio.rs",
-      "source_line": 1934,
+      "source_line": 2075,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -243,7 +243,7 @@
       "rust_path": "lutinrs_three::render_four_views_with_settings",
       "category": "CPU preview",
       "source_path": "src/studio.rs",
-      "source_line": 1943,
+      "source_line": 2084,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -253,7 +253,7 @@
       "rust_path": "lutinrs_three::render_studio",
       "category": "CPU preview",
       "source_path": "src/studio.rs",
-      "source_line": 1545,
+      "source_line": 1674,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -263,7 +263,7 @@
       "rust_path": "lutinrs_three::render_studio_with_settings",
       "category": "CPU preview",
       "source_path": "src/studio.rs",
-      "source_line": 1554,
+      "source_line": 1683,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -283,7 +283,7 @@
       "rust_path": "lutinrs_three::StudioImage",
       "category": "CPU preview",
       "source_path": "src/studio.rs",
-      "source_line": 76,
+      "source_line": 128,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -293,7 +293,7 @@
       "rust_path": "lutinrs_three::StudioReport",
       "category": "CPU preview",
       "source_path": "src/studio.rs",
-      "source_line": 2005,
+      "source_line": 2149,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -303,7 +303,7 @@
       "rust_path": "lutinrs_three::StudioSettings",
       "category": "CPU preview",
       "source_path": "src/studio.rs",
-      "source_line": 46,
+      "source_line": 98,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -313,7 +313,7 @@
       "rust_path": "lutinrs_three::StudioView",
       "category": "CPU preview",
       "source_path": "src/studio.rs",
-      "source_line": 34,
+      "source_line": 86,
       "declared_as": "enum",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -4963,7 +4963,7 @@
       "rust_path": "lutinrs_three::SpatialClosestPoint",
       "category": "geometry",
       "source_path": "src/spatial.rs",
-      "source_line": 80,
+      "source_line": 114,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -4973,7 +4973,7 @@
       "rust_path": "lutinrs_three::Octree",
       "category": "geometry",
       "source_path": "src/spatial.rs",
-      "source_line": 236,
+      "source_line": 270,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -4983,7 +4983,7 @@
       "rust_path": "lutinrs_three::OctreeOptions",
       "category": "geometry",
       "source_path": "src/spatial.rs",
-      "source_line": 231,
+      "source_line": 265,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -5283,7 +5283,7 @@
       "rust_path": "lutinrs_three::StudioDisplaySettings",
       "category": "rendering",
       "source_path": "src/studio.rs",
-      "source_line": 62,
+      "source_line": 114,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -5293,7 +5293,7 @@
       "rust_path": "lutinrs_three::render_studio_with_display",
       "category": "rendering",
       "source_path": "src/studio.rs",
-      "source_line": 1564,
+      "source_line": 1693,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -5303,7 +5303,7 @@
       "rust_path": "lutinrs_three::render_camera_with_display",
       "category": "rendering",
       "source_path": "src/studio.rs",
-      "source_line": 2124,
+      "source_line": 2268,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -5313,7 +5313,7 @@
       "rust_path": "lutinrs_three::render_four_views_with_display",
       "category": "rendering",
       "source_path": "src/studio.rs",
-      "source_line": 1951,
+      "source_line": 2092,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -5964,6 +5964,76 @@
       "category": "geometry",
       "source_path": "src/mesh_boolean_typed.rs",
       "source_line": 144,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "StudioWorkLimits",
+      "rust_path": "lutinrs_three::StudioWorkLimits",
+      "category": "rendering",
+      "source_path": "src/studio.rs",
+      "source_line": 40,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "StudioBudgetKind",
+      "rust_path": "lutinrs_three::StudioBudgetKind",
+      "category": "rendering",
+      "source_path": "src/studio.rs",
+      "source_line": 35,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "StudioWorkReport",
+      "rust_path": "lutinrs_three::StudioWorkReport",
+      "category": "rendering",
+      "source_path": "src/studio.rs",
+      "source_line": 61,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "StudioRenderResult",
+      "rust_path": "lutinrs_three::StudioRenderResult",
+      "category": "rendering",
+      "source_path": "src/studio.rs",
+      "source_line": 70,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "render_studio_with_work_limits",
+      "rust_path": "lutinrs_three::render_studio_with_work_limits",
+      "category": "rendering",
+      "source_path": "src/studio.rs",
+      "source_line": 1698,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "render_camera_with_work_limits",
+      "rust_path": "lutinrs_three::render_camera_with_work_limits",
+      "category": "rendering",
+      "source_path": "src/studio.rs",
+      "source_line": 2271,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "render_four_views_with_work_limits",
+      "rust_path": "lutinrs_three::render_four_views_with_work_limits",
+      "category": "rendering",
+      "source_path": "src/studio.rs",
+      "source_line": 2095,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"

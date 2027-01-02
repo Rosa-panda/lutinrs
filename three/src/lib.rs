@@ -156,6 +156,7 @@ pub use studio::{
     inspect_studio, render_camera, render_four_views, render_four_views_with_settings, render_studio,
     render_studio_with_settings, render_studio_with_display, render_camera_with_display, render_four_views_with_display, StudioDisplaySettings, StudioError, StudioImage, StudioReport, StudioSettings,
     StudioView,
+    StudioWorkLimits,StudioBudgetKind,StudioWorkReport,StudioRenderResult,render_studio_with_work_limits,render_camera_with_work_limits,render_four_views_with_work_limits,
 };
 
 /// Reproducible integer-based random sequence (SplitMix64).

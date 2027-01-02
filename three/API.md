@@ -29,17 +29,17 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## CPU preview
 
-`lutinrs_three::inspect_studio` — [src/studio.rs](src/studio.rs#L2011)  
-`lutinrs_three::render_camera` — [src/studio.rs](src/studio.rs#L2120)  
-`lutinrs_three::render_four_views` — [src/studio.rs](src/studio.rs#L1934)  
-`lutinrs_three::render_four_views_with_settings` — [src/studio.rs](src/studio.rs#L1943)  
-`lutinrs_three::render_studio` — [src/studio.rs](src/studio.rs#L1545)  
-`lutinrs_three::render_studio_with_settings` — [src/studio.rs](src/studio.rs#L1554)  
+`lutinrs_three::inspect_studio` — [src/studio.rs](src/studio.rs#L2155)  
+`lutinrs_three::render_camera` — [src/studio.rs](src/studio.rs#L2264)  
+`lutinrs_three::render_four_views` — [src/studio.rs](src/studio.rs#L2075)  
+`lutinrs_three::render_four_views_with_settings` — [src/studio.rs](src/studio.rs#L2084)  
+`lutinrs_three::render_studio` — [src/studio.rs](src/studio.rs#L1674)  
+`lutinrs_three::render_studio_with_settings` — [src/studio.rs](src/studio.rs#L1683)  
 `lutinrs_three::StudioError` — [src/studio.rs](src/studio.rs#L12)  
-`lutinrs_three::StudioImage` — [src/studio.rs](src/studio.rs#L76)  
-`lutinrs_three::StudioReport` — [src/studio.rs](src/studio.rs#L2005)  
-`lutinrs_three::StudioSettings` — [src/studio.rs](src/studio.rs#L46)  
-`lutinrs_three::StudioView` — [src/studio.rs](src/studio.rs#L34)
+`lutinrs_three::StudioImage` — [src/studio.rs](src/studio.rs#L128)  
+`lutinrs_three::StudioReport` — [src/studio.rs](src/studio.rs#L2149)  
+`lutinrs_three::StudioSettings` — [src/studio.rs](src/studio.rs#L98)  
+`lutinrs_three::StudioView` — [src/studio.rs](src/studio.rs#L86)
 
 ## CPU target descriptors
 
@@ -623,10 +623,10 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::SimplifyModifier` — [src/simplify.rs](src/simplify.rs#L35)
 - `lutinrs_three::SimplificationResult` — [src/simplify.rs](src/simplify.rs#L46)
 
-- `lutinrs_three::SpatialClosestPoint` — [src/spatial.rs](src/spatial.rs#L80)
+- `lutinrs_three::SpatialClosestPoint` — [src/spatial.rs](src/spatial.rs#L114)
 
-- `lutinrs_three::Octree` — [src/spatial.rs](src/spatial.rs#L236)
-- `lutinrs_three::OctreeOptions` — [src/spatial.rs](src/spatial.rs#L231)
+- `lutinrs_three::Octree` — [src/spatial.rs](src/spatial.rs#L270)
+- `lutinrs_three::OctreeOptions` — [src/spatial.rs](src/spatial.rs#L265)
 
 - `lutinrs_three::TIFFLoader` — [src/tiff.rs](src/tiff.rs#L154)
 - `lutinrs_three::TiffImage` — [src/tiff.rs](src/tiff.rs#L48)
@@ -667,10 +667,10 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 
 - `lutinrs_three::ToneMapping` — [src/tone_mapping.rs](src/tone_mapping.rs#L7)
 - `lutinrs_three::ToneMappingSettings` — [src/tone_mapping.rs](src/tone_mapping.rs#L21)
-- `lutinrs_three::StudioDisplaySettings` — [src/studio.rs](src/studio.rs#L62)
-- `lutinrs_three::render_studio_with_display` — [src/studio.rs](src/studio.rs#L1564)
-- `lutinrs_three::render_camera_with_display` — [src/studio.rs](src/studio.rs#L2124)
-- `lutinrs_three::render_four_views_with_display` — [src/studio.rs](src/studio.rs#L1951)
+- `lutinrs_three::StudioDisplaySettings` — [src/studio.rs](src/studio.rs#L114)
+- `lutinrs_three::render_studio_with_display` — [src/studio.rs](src/studio.rs#L1693)
+- `lutinrs_three::render_camera_with_display` — [src/studio.rs](src/studio.rs#L2268)
+- `lutinrs_three::render_four_views_with_display` — [src/studio.rs](src/studio.rs#L2092)
 - `lutinrs_three::EnvironmentShOptions` — [src/environment_sh.rs](src/environment_sh.rs#L9)
 - `lutinrs_three::EnvironmentShError` — [src/environment_sh.rs](src/environment_sh.rs#L17)
 - `lutinrs_three::EnvironmentShProjection` — [src/environment_sh.rs](src/environment_sh.rs#L23)
@@ -749,3 +749,11 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::MeshBooleanCorner` — [src/mesh_boolean.rs](src/mesh_boolean.rs#L43)
 - `lutinrs_three::TypedMeshBooleanResult` — [src/mesh_boolean_typed.rs](src/mesh_boolean_typed.rs#L12)
 - `lutinrs_three::boolean_closed_typed_mesh` — [src/mesh_boolean_typed.rs](src/mesh_boolean_typed.rs#L144)
+
+- `lutinrs_three::StudioWorkLimits` — [src/studio.rs](src/studio.rs#L40)
+- `lutinrs_three::StudioBudgetKind` — [src/studio.rs](src/studio.rs#L35)
+- `lutinrs_three::StudioWorkReport` — [src/studio.rs](src/studio.rs#L61)
+- `lutinrs_three::StudioRenderResult` — [src/studio.rs](src/studio.rs#L70)
+- `lutinrs_three::render_studio_with_work_limits` — [src/studio.rs](src/studio.rs#L1698)
+- `lutinrs_three::render_camera_with_work_limits` — [src/studio.rs](src/studio.rs#L2271)
+- `lutinrs_three::render_four_views_with_work_limits` — [src/studio.rs](src/studio.rs#L2095)
