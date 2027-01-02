@@ -20,6 +20,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut output = vec![0; size];
         device.read_image(&image, 1, layer, &mut output)?;
         assert_eq!(output, source);
+        for layer in 0..layers {
+            let bytes = [16, 32, 64, 255].repeat(image.descriptor().subresource_bytes(0, layer)? / 4);
+            device.upload_image(&image, 0, layer, &bytes)?;
+        }
+        device.generate_image_mips(&image)?;
+        let mut last = vec![0; image.descriptor().subresource_bytes(2, layers - 1)?];
+        device.read_image(&image, 2, layers - 1, &mut last)?;
+        assert!(last.as_chunks::<4>().0.iter().all(|pixel| *pixel == [16, 32, 64, 255]));
         drop(image);
         assert_eq!(view.image().descriptor().shape(), shape);
     }

@@ -500,6 +500,22 @@ mod native {
             self.complete(command, &[image, &staging])
         }
 
+        pub(crate) fn generate_shaped_mips(&self, image: &Rc<PersistentResource>, descriptor: crate::image::ImageDescriptor) -> Result<(), GpuError> {
+            use crate::image::ImageFormat::*;
+            self.same(image)?;
+            // Keep the portable Metal filterable subset explicit; high-precision
+            // 32-bit float filter support varies by GPU family.
+            if matches!(descriptor.format(), R32Float | Rg32Float | Rgba32Float) {
+                return Err(GpuError::NotImplemented(Backend::Metal));
+            }
+            let _pool = Pool::new()?;
+            let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
+            let blit = object(send!(command.as_ptr(), c"blitCommandEncoder", Object), "blitCommandEncoder")?;
+            send!(blit.as_ptr(), c"generateMipmapsForTexture:", (), Object => image.ptr());
+            send!(blit.as_ptr(), c"endEncoding", ());
+            self.complete(command, &[image])
+        }
+
         pub(crate) fn read_shaped_image(&self, image: &Rc<PersistentResource>, descriptor: crate::image::ImageDescriptor,
             mip: u32, layer: u32, output: &mut [u8]) -> Result<(), GpuError> {
             self.same(image)?;

@@ -219,6 +219,58 @@ impl PersistentDevice {
         completed
     }
 
+    pub(crate) fn generate_shaped_mips(&self, image: &Rc<ShapedImage>) -> Result<(), GpuError> {
+        self.0.active()?;
+        if !Rc::ptr_eq(&self.0, &image.context) { return Err(GpuError::InvalidDescriptor("foreign native image")); }
+        let library = &self.0.library;
+        let get_format = direct_command!(library, c"vkGetPhysicalDeviceFormatProperties", "vkGetPhysicalDeviceFormatProperties", GetFormatProperties);
+        let mut props = FormatProperties::default();
+        // SAFETY: live physical device and exact native format structure.
+        unsafe { get_format(self.0.physical, offscreen::shaped_format(image.descriptor.format())?, &mut props) };
+        const REQUIRED: u32 = 0x400 | 0x800 | 0x1000;
+        if props.optimal & REQUIRED != REQUIRED { return Err(GpuError::InvalidDescriptor("native shaped image lacks linear blit support")); }
+        let extent = image.descriptor.extent();
+        let mut chains = Vec::with_capacity(image.descriptor.layers() as usize);
+        for layer in 0..image.descriptor.layers() {
+            let (_, stage, base, _) = image.transfer_state(0, layer, TRANSFER_SRC)?;
+            let mut steps = Vec::with_capacity((image.descriptor.mips() - 1) as usize);
+            for mip in 1..image.descriptor.mips() {
+                let (_, stage, dest, _) = image.transfer_state(mip, layer, TRANSFER_DST)?;
+                let src = extent.mip(mip - 1)?;
+                let dst = extent.mip(mip)?;
+                let region = ImageBlit { src_layers: [1, mip - 1, layer, 1],
+                    src_offsets: [[0; 3], [src.width() as i32, src.height() as i32, src.depth() as i32]],
+                    dst_layers: [1, mip, layer, 1],
+                    dst_offsets: [[0; 3], [dst.width() as i32, dst.height() as i32, dst.depth() as i32]] };
+                steps.push((stage, dest, region));
+            }
+            chains.push((stage, base, steps));
+        }
+        let blit = direct_command!(library, c"vkCmdBlitImage", "vkCmdBlitImage", BlitImage);
+        let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
+        let session = CommandSession::begin(&self.0)?;
+        // SAFETY: complete separate mip/layer regions, source initialized before each blit,
+        // native filter availability and transfer write/read dependencies.
+        unsafe {
+            for (stage, base, steps) in chains {
+                let handle = base.image;
+                barrier(session.command, stage, TRANSFER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (&base as *const ImageBarrier).cast());
+                for (stage, mut dest, region) in steps {
+                    barrier(session.command, stage, TRANSFER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (&dest as *const ImageBarrier).cast());
+                    blit(session.command, handle, TRANSFER_SRC, handle, TRANSFER_DST, 1, &region, 1);
+                    dest.old_layout = TRANSFER_DST; dest.new_layout = TRANSFER_SRC;
+                    dest.src_access = TRANSFER_WRITE; dest.dst_access = TRANSFER_READ;
+                    barrier(session.command, TRANSFER_STAGE, TRANSFER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (&dest as *const ImageBarrier).cast());
+                }
+            }
+        }
+        let completed = session.finish(&self.0, || {
+            std::mem::forget(Rc::clone(image)); std::mem::forget(Rc::clone(&self.0));
+        });
+        for layout in &image.layouts { layout.set(if completed.is_ok() { TRANSFER_SRC } else { UNKNOWN }); }
+        completed
+    }
+
     pub(crate) fn read_shaped_image(&self, image: &Rc<ShapedImage>, mip: u32, layer: u32, output: &mut [u8]) -> Result<(), GpuError> {
         self.0.active()?;
         if !Rc::ptr_eq(&self.0, &image.context) { return Err(GpuError::InvalidDescriptor("foreign native image")); }

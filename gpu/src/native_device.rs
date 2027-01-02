@@ -475,6 +475,33 @@ impl NativeDevice {
         result
     }
 
+    /// Generate all layer/face mip chains (including full 3D volumes) from
+    /// initialized base levels. Exact filtering/rounding is backend-specific.
+    pub fn generate_image_mips(&self, image: &NativeImage) -> Result<(), GpuError> {
+        use crate::image::ImageUsage;
+        self.require_backend(image.backend)?;
+        let descriptor = image.descriptor;
+        if descriptor.mips() < 2 || !descriptor.usage().contains(ImageUsage::SAMPLED | ImageUsage::COPY_SOURCE | ImageUsage::COPY_DESTINATION)
+            || [descriptor.extent().width(), descriptor.extent().height(), descriptor.extent().depth()].into_iter().any(|n| n > i32::MAX as u32) {
+            return Err(GpuError::InvalidDescriptor("shaped mip generation requires a bounded sampled transfer chain"));
+        }
+        for layer in 0..descriptor.layers() {
+            if !image.initialized[descriptor.subresource_index(0, layer)?].get() {
+                return Err(GpuError::InvalidDescriptor("every base layer must be initialized before mip generation"));
+            }
+        }
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        let result = self.metal.generate_shaped_mips(&image.metal, descriptor);
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        let result = self.vulkan.generate_shaped_mips(&image.vulkan);
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
+        let result = Err(GpuError::NotImplemented(self.backend));
+        for layer in 0..descriptor.layers() {
+            for mip in 1..descriptor.mips() { image.initialized[descriptor.subresource_index(mip, layer)?].set(result.is_ok()); }
+        }
+        result
+    }
+
     pub fn create_texture_view(&self, texture: &NativeTexture, descriptor: TextureViewDescriptor) -> Result<NativeTextureView, GpuError> {
         self.require_backend(texture.backend)?;
         descriptor.validate(texture.descriptor)?;
