@@ -1443,17 +1443,25 @@ mod native {
             struct NativeRect { x: usize, y: usize, width: usize, height: usize }
             let (_, first_plan, first) = draws.first().ok_or(GpuError::InvalidDescriptor("empty graph sequence"))?;
             self.same(first.target)?;
+            let samples = first_plan.samples();
             let uses_stencil = first_plan.stencil().is_some();
             let mut owners = vec![first.target];
+            if let Some((resolve, _)) = first.resolve { self.same(resolve)?; owners.push(resolve); }
             if let Some(depth) = &first.depth { self.same(depth.texture)?; owners.push(depth.texture); }
             for (pipeline, plan, draw) in draws {
                 self.same(&pipeline.pipeline)?;
                 if !Rc::ptr_eq(draw.target, first.target) || draw.mip != first.mip || draw.extent != first.extent
                     || plan.preserve_depth() || plan.stencil().is_some() != uses_stencil || plan.second_color().is_some()
-                    || !plan.additional_colors().is_empty() || plan.samples() != 1 || plan.is_depth_only() || plan.preserve_color()
+                    || !plan.additional_colors().is_empty() || plan.samples() != samples || plan.is_depth_only() || plan.preserve_color()
                     || !draw.additional.is_empty() || draw.indirect.is_some() {
                     return Err(GpuError::InvalidDescriptor("incompatible Metal color graph sequence"));
                 }
+                let shared_resolve = match (first.resolve, draw.resolve) {
+                    (None, None) => samples == 1,
+                    (Some((first, first_mip)), Some((resolve, level))) => samples > 1 && Rc::ptr_eq(first, resolve) && first_mip == level,
+                    _ => false,
+                };
+                if !shared_resolve { return Err(GpuError::InvalidDescriptor("incompatible Metal graph sequence resolve attachment")); }
                 let shared_depth = match (&first.depth, &draw.depth, &pipeline.depth) {
                     (None, None, None) => !uses_stencil,
                     (Some(first), Some(depth), Some(state)) => {
@@ -1482,7 +1490,7 @@ mod native {
                         }
                         PreparedResource::Texture { texture, view, descriptor } => {
                             self.same(texture)?; self.same(view)?;
-                            if Rc::ptr_eq(texture, first.target) || first.depth.as_ref().is_some_and(|depth| Rc::ptr_eq(texture, depth.texture)) { return Err(GpuError::InvalidDescriptor("graph sequence feedback loop")); }
+                            if Rc::ptr_eq(texture, first.target) || first.resolve.is_some_and(|(resolve, _)| Rc::ptr_eq(texture, resolve)) || first.depth.as_ref().is_some_and(|depth| Rc::ptr_eq(texture, depth.texture)) { return Err(GpuError::InvalidDescriptor("graph sequence feedback loop")); }
                             let mask = if descriptor.mip_count == 32 { u32::MAX }
                                 else { ((1u32 << descriptor.mip_count) - 1) << descriptor.base_mip };
                             if texture.initialized_mips.get() & mask != mask { return Err(GpuError::InvalidDescriptor("sampling uninitialized Metal texture mip range")); }
@@ -1498,7 +1506,11 @@ mod native {
             send!(attachment, c"setTexture:", (), Object => first.target.ptr());
             send!(attachment, c"setLevel:", (), usize => first.mip as usize);
             send!(attachment, c"setLoadAction:", (), usize => LOAD_CLEAR);
-            send!(attachment, c"setStoreAction:", (), usize => STORE);
+            if let Some((resolve, level)) = first.resolve {
+                send!(attachment, c"setResolveTexture:", (), Object => resolve.ptr());
+                send!(attachment, c"setResolveLevel:", (), usize => level as usize);
+                send!(attachment, c"setStoreAction:", (), usize => 2);
+            } else { send!(attachment, c"setStoreAction:", (), usize => STORE); }
             let clear = ClearColor { red: f64::from(first.clear[0]), green: f64::from(first.clear[1]), blue: f64::from(first.clear[2]), alpha: f64::from(first.clear[3]) };
             send!(attachment, c"setClearColor:", (), ClearColor => clear);
             if let Some(depth) = &first.depth {
@@ -1595,7 +1607,8 @@ mod native {
             }
             send!(encoder.as_ptr(), c"endEncoding", ());
             let completed = self.complete(command, &owners);
-            Self::set_initialized(first.target, first.mip, completed.is_ok());
+            Self::set_initialized(first.target, first.mip, completed.is_ok() && first.resolve.is_none());
+            if let Some((resolve, level)) = first.resolve { Self::set_initialized(resolve, level, completed.is_ok()); }
             if let Some(depth) = &first.depth { Self::set_initialized(depth.texture, depth.mip, completed.is_ok()); }
             completed
         }
