@@ -1211,7 +1211,7 @@ impl NativeDevice {
 
     /// One native submission for several aligned copies between distinct buffers.
     /// Destination regions must not overlap; source read ranges may overlap.
-    pub fn copy_buffer_batch(&self, source: &NativeBuffer, destination: &NativeBuffer, regions: &[BufferCopyRegion]) -> Result<(), GpuError> {
+    fn validate_buffer_copy_batch(&self, source: &NativeBuffer, destination: &NativeBuffer, regions: &[BufferCopyRegion]) -> Result<(), GpuError> {
         self.require_backend(source.backend)?; self.require_backend(destination.backend)?;
         if regions.is_empty() || regions.len() > 4096 { return Err(GpuError::InvalidDescriptor("buffer copy batch count limit")); }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -1247,6 +1247,12 @@ impl NativeDevice {
                 if j<destinations.len()&&destinations[j].0<end{return Err(GpuError::InvalidDescriptor("same-buffer copy source and destination sets overlap"));}
             }
         }
+        Ok(())
+    }
+
+    /// Synchronous native batch with common checked ranges.
+    pub fn copy_buffer_batch(&self,source:&NativeBuffer,destination:&NativeBuffer,regions:&[BufferCopyRegion])->Result<(),GpuError>{
+        self.validate_buffer_copy_batch(source,destination,regions)?;
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         { self.metal.copy_buffer_batch(&source.metal, &destination.metal, regions) }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
@@ -1255,6 +1261,19 @@ impl NativeDevice {
         { Err(GpuError::NotImplemented(self.backend)) }
     }
 
+
+    /// Actual asynchronous native copy of several checked independent regions.
+    /// One ticket owns both resources and all recorded copies; no overlap or
+    /// second owner submission is admitted before completion.
+    pub fn copy_buffer_batch_async(&self,source:&NativeBuffer,destination:&NativeBuffer,regions:&[BufferCopyRegion])->Result<NativeBufferCopySubmission,GpuError>{
+        self.validate_buffer_copy_batch(source,destination,regions)?;
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        {Ok(NativeBufferCopySubmission{_private:std::marker::PhantomData,native:self.vulkan.copy_buffer_batch_async(&source.vulkan,&destination.vulkan,regions)?})}
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        {Ok(NativeBufferCopySubmission{_private:std::marker::PhantomData,native:self.metal.copy_buffer_batch_async(&source.metal,&destination.metal,regions)?})}
+        #[cfg(not(any(target_os="android",target_os="linux",target_os="windows",target_os="macos",target_os="ios")))]
+        {Err(GpuError::NotImplemented(self.backend))}
+    }
     /// Fill one checked owned buffer range with a repeated byte, without staging.
     pub fn fill_buffer(&self, buffer: &NativeBuffer, offset: u64, size: u64, value: u8) -> Result<(), GpuError> {
         self.fill_buffer_regions(buffer, &[BufferFillRegion { offset, size, value }])

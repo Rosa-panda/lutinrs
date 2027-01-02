@@ -1029,23 +1029,27 @@ mod native {
         }
 
         pub(crate) fn copy_buffer_async(&self,source:&Rc<PersistentResource>,source_offset:u64,destination:&Rc<PersistentResource>,destination_offset:u64,size:u64)->Result<PersistentBufferCopySubmission,GpuError>{
+            self.copy_buffer_batch_async(source,destination,&[crate::native_device::BufferCopyRegion{source_offset,destination_offset,size}])
+        }
+
+        pub(crate) fn copy_buffer_batch_async(&self,source:&Rc<PersistentResource>,destination:&Rc<PersistentResource>,regions:&[crate::native_device::BufferCopyRegion])->Result<PersistentBufferCopySubmission,GpuError>{
             self.same(source)?;self.same(destination)?;
             if self.0.presentation_leases.get()!=0{return Err(GpuError::DeviceBusy);}
-            let source_offset=usize::try_from(source_offset).map_err(|_|GpuError::SizeOverflow)?;
-            let destination_offset=usize::try_from(destination_offset).map_err(|_|GpuError::SizeOverflow)?;
-            let size=usize::try_from(size).map_err(|_|GpuError::SizeOverflow)?;
+            if regions.is_empty()||regions.len()>4096{return Err(GpuError::InvalidDescriptor("async copy batch count"));}
+            let spans:Vec<_>=regions.iter().map(|region|Ok::<_,GpuError>((usize::try_from(region.source_offset).map_err(|_|GpuError::SizeOverflow)?,usize::try_from(region.destination_offset).map_err(|_|GpuError::SizeOverflow)?,usize::try_from(region.size).map_err(|_|GpuError::SizeOverflow)?))).collect::<Result<_,_>>()?;
             let _pool=Pool::new()?;
             let command=object(send!(self.0.queue.ptr(),c"commandBuffer",Object),"async commandBuffer")?;
             let command=Owned::new(send!(command.as_ptr(),c"retain",Object),"retain async command buffer")?;
             let blit=object(send!(command.ptr(),c"blitCommandEncoder",Object),"async blitCommandEncoder")?;
-            send!(blit.as_ptr(),c"copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:",(),Object=>source.ptr(),usize=>source_offset,Object=>destination.ptr(),usize=>destination_offset,usize=>size);
+            for (source_offset,destination_offset,size) in spans{
+                send!(blit.as_ptr(),c"copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:",(),Object=>source.ptr(),usize=>source_offset,Object=>destination.ptr(),usize=>destination_offset,usize=>size);
+            }
             send!(blit.as_ptr(),c"endEncoding",());
             let resources=[Rc::clone(source),Rc::clone(destination)];
             self.0.busy.set(true);
             send!(command.ptr(),c"commit",());
             Ok(PersistentBufferCopySubmission{context:Rc::clone(&self.0),command:Some(command),resources:Some(resources),error:None})
         }
-
         pub(crate) fn copy_buffer(&self, source: &Rc<PersistentResource>, source_offset: u64,
             destination: &Rc<PersistentResource>, destination_offset: u64, size: u64) -> Result<(), GpuError> {
             self.same(source)?;
