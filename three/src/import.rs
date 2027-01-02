@@ -160,6 +160,21 @@ fn object(j: &Json) -> Result<Object3D, ImportError> {
             }
         }
     }
+    // Standard glTF node extras are passive user data. Object3D currently
+    // owns only a string map, so richer JSON members remain unrepresented.
+    if let Some(Json::Object(extras))=j.get("extras"){
+        for(key,value)in extras{
+            if matches!(key.as_str(),"lutinrsObject"|"lutinrsLight"){continue;}
+            let Json::String(value)=value else{continue;};
+            if key.len()>4096||value.len()>4096{return Err(ImportError::TooLarge);}
+            if let Some(existing)=object.user_data.get(key){
+                if existing!=value{return Err(ImportError::InvalidAttribute);}
+                continue;
+            }
+            if object.user_data.len()>=128{return Err(ImportError::TooLarge);}
+            object.user_data.insert(key.clone(),value.clone());
+        }
+    }
     Ok(object)
 }
 
@@ -1054,13 +1069,11 @@ impl<'a> Reader<'a> {
             self.bundle_nodes=Some(next);
             self.account(1,std::mem::size_of::<Node>())?;
             if let Some(name)=node.get("name"){self.account(name.string()?.len(),1)?;}
-            if let Some(data)=node.get("extras").and_then(|e|e.get("lutinrsObject")).and_then(|e|e.get("userData")){
-                for (key,value) in data.object()?{
-                    self.account(key.len(),1)?;self.account(value.string()?.len(),1)?;
-                }
-            }
         }
         let obj = object(node)?;
+        if self.bundle_nodes.is_some(){
+            for(key,value)in &obj.user_data{self.account(key.len(),1)?;self.account(value.len(),1)?;}
+        }
         let children = array(node, "children")?;
         if let Some(extension)=node.get("extensions").and_then(|v|v.get("EXT_mesh_gpu_instancing")){
             return self.instanced_node(node,extension,obj,children,depth);

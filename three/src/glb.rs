@@ -603,9 +603,19 @@ impl Writer {
             let data=obj.user_data.iter().map(|(k,v)|format!("{}:{}",quote(k),quote(v))).collect::<Vec<_>>().join(",");
             let pivot=obj.pivot.map_or_else(String::new,|p|format!(",\"pivot\":{}",nums(&p.to_array())));
             let meta=format!("\"lutinrsObject\":{{\"visible\":{},\"layers\":{},\"castShadow\":{},\"receiveShadow\":{},\"renderOrder\":{},\"up\":{}{pivot},\"userData\":{{{data}}}}}", obj.visible,obj.layers.mask,obj.cast_shadow,obj.receive_shadow,obj.render_order,nums(&obj.up.to_array()));
+            // Standard glTF consumers can read the ordinary string map;
+            // retain legacy namespaced userData for existing native readers.
+            // Reserved keys remain only in the legacy map, never shadow the
+            // actual native metadata objects.
+            let mut members=meta;
+            for(key,value)in &obj.user_data{
+                if !matches!(key.as_str(),"lutinrsObject"|"lutinrsLight"){
+                    members.push(',');members.push_str(&quote(key));members.push(':');members.push_str(&quote(value));
+                }
+            }
             if extra.contains(",\"extras\":{"){
-                extra=extra.replacen(",\"extras\":{",&format!(",\"extras\":{{{meta},"),1);
-            }else{extra.push_str(&format!(",\"extras\":{{{meta}}}"));}
+                extra=extra.replacen(",\"extras\":{",&format!(",\"extras\":{{{members},"),1);
+            }else{extra.push_str(&format!(",\"extras\":{{{members}}}"));}
         }
         let json=format!("{{\"name\":{},{transform}{extra}}}",quote(&obj.name));
         self.account_json(json.len())?;self.nodes[i]=json;Ok(())
