@@ -186,7 +186,7 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | --- | --- |
 | constructor | `new` — partial |
 | copy | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
-| toJSON | Pending exact equivalent or additional source review |
+| toJSON | `to_three_json` / `to_three_json_record` — local typed records; caller UUID, no GPU upload |
 
 ## InstancedBufferGeometry
 
@@ -196,7 +196,7 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | --- | --- |
 | constructor | `new` — partial |
 | copy | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
-| toJSON | Pending exact equivalent or additional source review |
+| toJSON | `to_three_json` / `to_three_json_record` — local typed records; caller UUID, no GPU upload |
 
 ## InstancedInterleavedBuffer
 
@@ -207,7 +207,7 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | constructor | `new` — partial |
 | copy | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
 | clone | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
-| toJSON | Pending exact equivalent or additional source review |
+| toJSON | `to_three_json` / `to_three_json_record` — local typed records; caller UUID, no GPU upload |
 
 ## InterleavedBuffer
 
@@ -226,7 +226,7 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | set | `set` — partial; explicit native ownership / signature differences |
 | clone | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
 | onUpload | Later real-time renderer/platform contract; not executed in #182 |
-| toJSON | Pending exact equivalent or additional source review |
+| toJSON | `to_three_json` / `to_three_json_record` — local typed records; caller UUID, no GPU upload |
 
 ## InterleavedBufferAttribute
 
@@ -255,7 +255,7 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | setXYZ | `set_xyz` — partial; explicit native ownership / signature differences |
 | setXYZW | `set_xyzw` — partial; explicit native ownership / signature differences |
 | clone | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
-| toJSON | Pending exact equivalent or additional source review |
+| toJSON | `to_three_json` / `to_three_json_record` — local typed records; caller UUID, no GPU upload |
 | _denormalize | Internal JS mechanism; native equivalent or renderer adapter pending |
 | _normalize | Internal JS mechanism; native equivalent or renderer adapter pending |
 

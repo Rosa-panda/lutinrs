@@ -347,12 +347,14 @@ fn raw_attr<T:crate::AttributeScalar>(j:&crate::json::Json)->Result<crate::Buffe
     let data=values.iter().map(|v|T::encode(v.number()?,false).map_err(|_|LoaderError::Malformed{line:0})).collect::<Result<Vec<_>,_>>()?;
     let mut out=crate::BufferAttribute::new(data,count,normalized).map_err(|_|LoaderError::Malformed{line:0})?;
     if let Some(name)=j.get("name"){out.name=name.string()?.to_owned();}
+    out.set_usage(crate::buffer_json::read_usage(j.get("usage"))?);
     Ok(out)
 }
 fn attribute(j:&crate::json::Json)->Result<crate::AttributeData,LoaderError>{
-    if j.get("isInterleavedBufferAttribute").is_some()||j.get("data").is_some(){return Err(LoaderError::Unsupported{line:0});}
+    if j.get("gpuType").map(|v|v.uint()).transpose()?.is_some_and(|n|n!=1015){return Err(LoaderError::Unsupported{line:0});}
+    if j.get("isInterleavedBufferAttribute").is_some()||j.get("data").is_some()||j.get("isInstancedBufferAttribute").is_some()||j.get("meshPerAttribute").is_some(){return Err(LoaderError::Unsupported{line:0});}
     Ok(match required_json(j,"type")?.string()?{
-        "Float32Array"=>raw_attr::<f32>(j)?.into(),"Float64Array"=>raw_attr::<f64>(j)?.into(),
+        "Float16Array"=>raw_attr::<crate::Float16>(j)?.into(),"Float32Array"=>raw_attr::<f32>(j)?.into(),"Float64Array"=>raw_attr::<f64>(j)?.into(),
         "Uint8Array"=>raw_attr::<u8>(j)?.into(),"Uint16Array"=>raw_attr::<u16>(j)?.into(),"Uint32Array"=>raw_attr::<u32>(j)?.into(),
         "Int8Array"=>raw_attr::<i8>(j)?.into(),"Int16Array"=>raw_attr::<i16>(j)?.into(),"Int32Array"=>raw_attr::<i32>(j)?.into(),
         "Uint8ClampedArray"=>{
@@ -361,7 +363,10 @@ fn attribute(j:&crate::json::Json)->Result<crate::AttributeData,LoaderError>{
             let data=required_json(j,"array")?.array()?;
             if data.len()>16_777_216{return Err(LoaderError::Limit);}
             let values=data.iter().map(|v|{let n=v.uint()?;Ok(crate::Uint8Clamped(u8::try_from(n).map_err(|_|LoaderError::Malformed{line:0})?))}).collect::<Result<Vec<_>,LoaderError>>()?;
-            crate::BufferAttribute::new(values,size,normalized).map_err(|_|LoaderError::Malformed{line:0})?.into()
+            let mut a=crate::BufferAttribute::new(values,size,normalized).map_err(|_|LoaderError::Malformed{line:0})?;
+            a.set_usage(crate::buffer_json::read_usage(j.get("usage"))?);
+            if let Some(name)=j.get("name"){a.name=name.string()?.to_owned();}
+            a.into()
         },
         _=>return Err(LoaderError::Unsupported{line:0}),
     })
@@ -372,10 +377,29 @@ impl BufferGeometryLoader{
     pub fn new()->Self{Self}
     pub fn parse(&self,bytes:&[u8])->Result<crate::BufferGeometryData,LoaderError>{check_bytes(bytes)?;Self::parse_value(&crate::json::parse(bytes)?)}
     fn parse_value(root:&crate::json::Json)->Result<crate::BufferGeometryData,LoaderError>{
+        if root.get("isInstancedBufferGeometry").is_some()||root.get("instanceCount").is_some()||root.get("type").and_then(|v|v.string().ok())==Some("InstancedBufferGeometry"){return Err(LoaderError::Unsupported{line:0});}
+        Self::parse_geometry_value(root)
+    }
+    /// Instanced geometry descriptor with ordinary vertex-rate attributes.
+    /// Per-instance attribute records cannot be flattened into vertex data.
+    pub fn parse_instanced(&self,bytes:&[u8])->Result<crate::InstancedBufferGeometry,LoaderError>{
+        check_bytes(bytes)?;let root=crate::json::parse(bytes)?;
+        if !root.get("isInstancedBufferGeometry").map(|v|v.boolean()).transpose()?.unwrap_or(false)&&root.get("type").and_then(|v|v.string().ok())!=Some("InstancedBufferGeometry"){return Err(LoaderError::Malformed{line:0});}
+        let count=match root.get("instanceCount"){None|Some(crate::json::Json::Null)=>None,Some(v)=>Some(u32::try_from(v.uint()?).map_err(|_|LoaderError::Limit)?)};
+        let data=Self::parse_geometry_value(&root)?;
+        crate::InstancedBufferGeometry::new(data,count).map_err(record_attribute_error)
+    }
+    fn parse_geometry_value(root:&crate::json::Json)->Result<crate::BufferGeometryData,LoaderError>{
         let d=root.get("data").unwrap_or(root);
-        if d.get("interleavedBuffers").is_some()||d.get("arrayBuffers").is_some()||d.get("indirect").is_some(){return Err(LoaderError::Unsupported{line:0});}
+        if d.get("indirect").is_some(){return Err(LoaderError::Unsupported{line:0});}
         let mut out=crate::BufferGeometryData::new();
-        for (name,a) in required_json(d,"attributes")?.object()?{out.attributes.insert(name.clone(),attribute(a)?);}
+        let mut remaining=16_777_216usize;
+        let mut read=|a:&crate::json::Json|->Result<crate::AttributeData,LoaderError>{
+            if a.get("isInterleavedBufferAttribute").is_some(){return crate::buffer_json::decode_interleaved(d,a,&mut remaining);}
+            let v=attribute(a)?;let n=v.item_size().checked_mul(v.count()).ok_or(LoaderError::Limit)?;
+            remaining=remaining.checked_sub(n).ok_or(LoaderError::Limit)?;Ok(v)
+        };
+        for (name,a) in required_json(d,"attributes")?.object()?{out.attributes.insert(name.clone(),read(a)?);}
         if let Some(index)=d.get("index"){
             let kind=required_json(index,"type")?.string()?;
             if !matches!(kind,"Uint16Array"|"Uint32Array"|"Uint8Array"){return Err(LoaderError::Unsupported{line:0});}
@@ -385,7 +409,7 @@ impl BufferGeometryLoader{
             out.index=Some(values.iter().map(|x|{let n=x.uint()?;if n>cap{return Err(LoaderError::Malformed{line:0});}Ok(n as u32)}).collect::<Result<Vec<_>,_>>()?);
         }
         if let Some(groups)=d.get("groups"){for g in groups.array()?{out.groups.push(crate::GeometryGroup{start:required_json(g,"start")?.uint()?,count:required_json(g,"count")?.uint()?,material_index:required_json(g,"materialIndex")?.uint()?});}}
-        if let Some(morph)=d.get("morphAttributes"){for (key,attrs) in morph.object()?{out.morph_attributes.insert(key.clone(),attrs.array()?.iter().map(attribute).collect::<Result<Vec<_>,_>>()?);}}
+        if let Some(morph)=d.get("morphAttributes"){for (key,attrs) in morph.object()?{out.morph_attributes.insert(key.clone(),attrs.array()?.iter().map(&mut read).collect::<Result<Vec<_>,_>>()?);}}
         out.morph_targets_relative=d.get("morphTargetsRelative").map(|v|v.boolean()).transpose()?.unwrap_or(false);
         if let Some(range)=d.get("drawRange"){out.draw_range=crate::DrawRange{start:required_json(range,"start")?.uint()?,count:Some(required_json(range,"count")?.uint()?)};}
         out.validate().map_err(|_|LoaderError::Malformed{line:0})?;Ok(out)

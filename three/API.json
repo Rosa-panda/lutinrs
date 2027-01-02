@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 365,
+  "count": 367,
   "examples": [
     {
       "name": "model",
@@ -918,7 +918,7 @@
       "rust_path": "lutinrs_three::BufferGeometryLoader",
       "category": "local asset parsing",
       "source_path": "src/loaders.rs",
-      "source_line": 370,
+      "source_line": 375,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -938,7 +938,7 @@
       "rust_path": "lutinrs_three::CompressedTextureLoader",
       "category": "local asset parsing",
       "source_path": "src/loaders.rs",
-      "source_line": 808,
+      "source_line": 832,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -948,7 +948,7 @@
       "rust_path": "lutinrs_three::CubeTextureLoader",
       "category": "local asset parsing",
       "source_path": "src/loaders.rs",
-      "source_line": 790,
+      "source_line": 814,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -958,7 +958,7 @@
       "rust_path": "lutinrs_three::DataTextureLoader",
       "category": "local asset parsing",
       "source_path": "src/loaders.rs",
-      "source_line": 784,
+      "source_line": 808,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -988,7 +988,7 @@
       "rust_path": "lutinrs_three::ImageBitmapLoader",
       "category": "local asset parsing",
       "source_path": "src/loaders.rs",
-      "source_line": 774,
+      "source_line": 798,
       "declared_as": "type",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -998,7 +998,7 @@
       "rust_path": "lutinrs_three::ImageLoader",
       "category": "local asset parsing",
       "source_path": "src/loaders.rs",
-      "source_line": 769,
+      "source_line": 793,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -1078,7 +1078,7 @@
       "rust_path": "lutinrs_three::MaterialLoader",
       "category": "local asset parsing",
       "source_path": "src/loaders.rs",
-      "source_line": 397,
+      "source_line": 421,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -1088,7 +1088,7 @@
       "rust_path": "lutinrs_three::ObjectLoader",
       "category": "local asset parsing",
       "source_path": "src/loaders.rs",
-      "source_line": 513,
+      "source_line": 537,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -1108,7 +1108,7 @@
       "rust_path": "lutinrs_three::PngImageLoader",
       "category": "local asset parsing",
       "source_path": "src/loaders.rs",
-      "source_line": 829,
+      "source_line": 853,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -1118,7 +1118,7 @@
       "rust_path": "lutinrs_three::RawImageLayout",
       "category": "local asset parsing",
       "source_path": "src/loaders.rs",
-      "source_line": 759,
+      "source_line": 783,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -1138,7 +1138,7 @@
       "rust_path": "lutinrs_three::TextureLoader",
       "category": "local asset parsing",
       "source_path": "src/loaders.rs",
-      "source_line": 775,
+      "source_line": 799,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -1888,7 +1888,7 @@
       "rust_path": "lutinrs_three::SeededRandom",
       "category": "math",
       "source_path": "src/lib.rs",
-      "source_line": 116,
+      "source_line": 118,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -3689,6 +3689,26 @@
       "category": "local asset parsing",
       "source_path": "src/mesh_text_import.rs",
       "source_line": 69,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "BufferJsonScalar",
+      "rust_path": "lutinrs_three::BufferJsonScalar",
+      "category": "typed geometry data",
+      "source_path": "src/buffer_json.rs",
+      "source_line": 15,
+      "declared_as": "trait",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "InterleavedJsonRecord",
+      "rust_path": "lutinrs_three::InterleavedJsonRecord",
+      "category": "typed geometry data",
+      "source_path": "src/buffer_json.rs",
+      "source_line": 62,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"

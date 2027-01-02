@@ -65,13 +65,13 @@ fn count_values(g:&BufferGeometryData)->Result<(),Error>{
     if count>MAX_VALUES{return Err(Error::TooLarge)}Ok(())
 }
 fn attr<T:AttributeScalar>(w:&mut Writer,a:&BufferAttribute<T>,kind:&str,float:bool,allow_name:bool)->Result<(),Error>{
-    if a.usage()!=BufferUsage::Static{return Err(Error::UnsupportedFeature("non-static buffer usage"))}
     if !allow_name&&!a.name.is_empty(){return Err(Error::UnsupportedFeature("named Uint8ClampedBufferAttribute"))}
     // Update ranges/version are transient CPU update state, not persisted in
     // Three.js BufferAttribute.toJSON. Normalization does not alter stored bits.
     w.push("{\"itemSize\":")?;w.integer(a.item_size())?;
     w.s("type",kind)?;w.b("normalized",a.normalized())?;
     if !a.name.is_empty(){w.s("name",&a.name)?;}
+    w.i("usage",match a.usage(){BufferUsage::Static=>35044,BufferUsage::Dynamic=>35048,BufferUsage::Stream=>35040})?;
     w.field("array")?;w.push("[")?;
     for (i,&value) in a.array().iter().enumerate(){
         if i!=0{w.push(",")?;}
@@ -91,10 +91,8 @@ fn attribute(w:&mut Writer,a:&AttributeData)->Result<(),Error>{
         AttributeData::I8(a)=>attr(w,a,"Int8Array",false,true),
         AttributeData::I16(a)=>attr(w,a,"Int16Array",false,true),
         AttributeData::I32(a)=>attr(w,a,"Int32Array",false,true),
-        AttributeData::U8Clamped(a)=>attr(w,a,"Uint8ClampedArray",false,false),
-        // Current JSON importer cannot reconstruct the Float16 semantic
-        // representation from a raw Uint16Array; do not emit incorrect type data.
-        AttributeData::F16(_)=>Err(Error::UnsupportedFeature("Float16BufferAttribute JSON")),
+        AttributeData::U8Clamped(a)=>attr(w,a,"Uint8ClampedArray",false,true),
+        AttributeData::F16(a)=>attr(w,a,"Float16Array",true,true),
     }
 }
 
