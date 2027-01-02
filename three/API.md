@@ -29,15 +29,15 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## CPU preview
 
-`lutinrs_three::inspect_studio` — [src/studio.rs](src/studio.rs#L1903)  
-`lutinrs_three::render_camera` — [src/studio.rs](src/studio.rs#L2012)  
-`lutinrs_three::render_four_views` — [src/studio.rs](src/studio.rs#L1826)  
-`lutinrs_three::render_four_views_with_settings` — [src/studio.rs](src/studio.rs#L1835)  
-`lutinrs_three::render_studio` — [src/studio.rs](src/studio.rs#L1437)  
-`lutinrs_three::render_studio_with_settings` — [src/studio.rs](src/studio.rs#L1446)  
+`lutinrs_three::inspect_studio` — [src/studio.rs](src/studio.rs#L1908)  
+`lutinrs_three::render_camera` — [src/studio.rs](src/studio.rs#L2017)  
+`lutinrs_three::render_four_views` — [src/studio.rs](src/studio.rs#L1831)  
+`lutinrs_three::render_four_views_with_settings` — [src/studio.rs](src/studio.rs#L1840)  
+`lutinrs_three::render_studio` — [src/studio.rs](src/studio.rs#L1442)  
+`lutinrs_three::render_studio_with_settings` — [src/studio.rs](src/studio.rs#L1451)  
 `lutinrs_three::StudioError` — [src/studio.rs](src/studio.rs#L12)  
-`lutinrs_three::StudioImage` — [src/studio.rs](src/studio.rs#L71)  
-`lutinrs_three::StudioReport` — [src/studio.rs](src/studio.rs#L1897)  
+`lutinrs_three::StudioImage` — [src/studio.rs](src/studio.rs#L76)  
+`lutinrs_three::StudioReport` — [src/studio.rs](src/studio.rs#L1902)  
 `lutinrs_three::StudioSettings` — [src/studio.rs](src/studio.rs#L46)  
 `lutinrs_three::StudioView` — [src/studio.rs](src/studio.rs#L34)
 
@@ -666,8 +666,8 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::ObjRecordRef` — [src/mesh_text_import.rs](src/mesh_text_import.rs#L538)
 
 - `lutinrs_three::ToneMapping` — [src/tone_mapping.rs](src/tone_mapping.rs#L7)
-- `lutinrs_three::ToneMappingSettings` — [src/tone_mapping.rs](src/tone_mapping.rs#L16)
+- `lutinrs_three::ToneMappingSettings` — [src/tone_mapping.rs](src/tone_mapping.rs#L21)
 - `lutinrs_three::StudioDisplaySettings` — [src/studio.rs](src/studio.rs#L62)
-- `lutinrs_three::render_studio_with_display` — [src/studio.rs](src/studio.rs#L1456)
-- `lutinrs_three::render_camera_with_display` — [src/studio.rs](src/studio.rs#L2016)
-- `lutinrs_three::render_four_views_with_display` — [src/studio.rs](src/studio.rs#L1843)
+- `lutinrs_three::render_studio_with_display` — [src/studio.rs](src/studio.rs#L1461)
+- `lutinrs_three::render_camera_with_display` — [src/studio.rs](src/studio.rs#L2021)
+- `lutinrs_three::render_four_views_with_display` — [src/studio.rs](src/studio.rs#L1848)

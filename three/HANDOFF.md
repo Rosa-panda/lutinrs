@@ -141,3 +141,5 @@ All these are later source-only code stages. First run exact-head local formatti
 - Mixed OBJ ordered records and `OBJExporter::parse_mixed_document`: locally round-trip interleaved face/line/point records, object/group/material and smoothing state, UV/normal seams, line UV/color, negative input indices converted to positive output, and explicit lossy-data rejection.
 
 - `tone_mapping.rs` and StudioDisplaySettings: independent No/Linear/Reinhard exposure, legacy curve preserved by default preview entry. Compare old byte outputs at legacy defaults, linear HDR/no mapping/bypass, one sRGB encoding, explicit background mapping and camera/four-view settings locally. Advanced vector curves next; not #185 renderer parity.
+
+- Advanced CPU display tone curves: Cineon, ACESFilmic, AgX, Neutral, explicit custom callable. Validate gray steps, saturated HDR RGB and exposure against pinned r188 shader numeric reference; check displayed sRGB only once and legacy preview samples separately. AgX optional Look not implemented, GPU integration #185 remains gated.

@@ -66,6 +66,11 @@ pub struct StudioDisplaySettings{
 impl Default for StudioDisplaySettings{
     fn default()->Self{Self{tone_mapping:crate::ToneMappingSettings{mode:crate::ToneMapping::LegacyStudio,exposure:1.0},tone_map_background:false}}
 }
+impl StudioDisplaySettings{
+    /// r188-style no-tone-mapping/exposure-one starting point, unlike the
+    /// library's historic preview default.
+    pub fn three_default()->Self{Self{tone_mapping:crate::ToneMappingSettings::default(),tone_map_background:false}}
+}
 /// A row-major sRGB RGB image (top-left origin).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StudioImage {
