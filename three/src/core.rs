@@ -51,9 +51,67 @@ impl Scene{
         fn one(n:&Node,path:&mut NodePath,visit:&mut impl FnMut(&Node,&NodePath)){
             if !n.object().visible{return;}visit(n,path);
             if path.0.len()>=128{return;}
-            if let Node::Group(g)=n{for (i,c) in g.children.iter().enumerate(){path.0.push(i);one(c,path,visit);let _=path.0.pop();}}
+            for (i,c) in n.children().iter().enumerate(){path.0.push(i);one(c,path,visit);let _=path.0.pop();}
         }
         for (i,n) in self.children.iter().enumerate(){one(n,&mut NodePath(vec![i]),&mut visit);}
+    }
+}
+impl Scene{
+    fn children_for_edit(&mut self,parent:&NodePath)->Result<&mut Vec<Node>,MathError>{
+        if parent.0.is_empty(){return Ok(&mut self.children);}
+        match self.node_at_mut(parent).ok_or(MathError::InvalidParameter)?{
+            Node::Group(g)=>Ok(&mut g.children),
+            Node::Additional(a)=>match a.as_mut(){crate::AdditionalObject::Clipping(g)=>Ok(&mut g.children),_=>Err(MathError::UnsupportedFeature("structured child editing; use object-specific API"))},
+            _=>Err(MathError::InvalidParameter),
+        }
+    }
+    fn check_edit_parent(&self,parent:&NodePath)->Result<(),MathError>{
+        if parent.0.is_empty(){return Ok(());}
+        match self.node_at(parent).ok_or(MathError::InvalidParameter)?{
+            Node::Group(_)=>Ok(()),Node::Additional(a) if matches!(a.as_ref(),crate::AdditionalObject::Clipping(_))=>Ok(()),
+            _=>Err(MathError::UnsupportedFeature("structured child editing; use object-specific API")),
+        }
+    }
+    pub fn find_path(&self,name:&str)->Option<NodePath>{
+        let mut found=None;self.traverse(|node,path|{if found.is_none()&&node.object().name==name{found=Some(path.clone());}});found
+    }
+    pub fn local_to_world(&self,path:&NodePath,p:Vector3)->Result<Vector3,MathError>{self.world_matrix_at(path)?.transform_point(p)}
+    pub fn world_to_local(&self,path:&NodePath,p:Vector3)->Result<Vector3,MathError>{self.world_matrix_at(path)?.inverted()?.transform_point(p)}
+    pub fn world_position(&self,path:&NodePath)->Result<Vector3,MathError>{self.local_to_world(path,Vector3::ZERO)}
+    pub fn world_quaternion(&self,path:&NodePath)->Result<crate::Quaternion,MathError>{let(_,q,_)=self.world_matrix_at(path)?.decompose()?;Ok(q)}
+    pub fn world_scale(&self,path:&NodePath)->Result<Vector3,MathError>{let(_,_,s)=self.world_matrix_at(path)?.decompose()?;Ok(s)}
+    /// Object-local +Z, matching ordinary Three.js object direction.
+    pub fn world_direction(&self,path:&NodePath)->Result<Vector3,MathError>{Ok(self.world_matrix_at(path)?.transform_direction(Vector3::Z).normalized())}
+    /// Remove an ordinary group/scene child via its current path. LOD levels
+    /// require their own object-specific mutation to maintain paired metadata.
+    pub fn detach(&mut self,path:&NodePath)->Result<Node,MathError>{
+        let (&index,parent)=path.0.split_last().ok_or(MathError::InvalidParameter)?;
+        let children=self.children_for_edit(&NodePath(parent.to_vec()))?;
+        if index>=children.len(){return Err(MathError::InvalidParameter);}Ok(children.remove(index))
+    }
+    pub fn insert_child(&mut self,parent:&NodePath,node:impl Into<Node>)->Result<NodePath,MathError>{
+        if parent.0.len()>=128{return Err(MathError::InvalidParameter);}
+        let children=self.children_for_edit(parent)?;let index=children.len();children.push(node.into());
+        let mut path=parent.clone();path.0.push(index);Ok(path)
+    }
+    /// Ownership-preserving reparent operation. Preserve the pre-edit world
+    /// affine matrix even for non-TRS combinations (manual matrix mode). Paths
+    /// are index based, thus returned new path replaces the old source path.
+    pub fn attach_preserving_world(&mut self,source:&NodePath,destination_parent:&NodePath)->Result<NodePath,MathError>{
+        if source.0.is_empty()||destination_parent.0.starts_with(&source.0)||destination_parent.0.len()>=128{return Err(MathError::InvalidParameter);}
+        let (&index,parent)=source.0.split_last().ok_or(MathError::InvalidParameter)?;
+        let parent=NodePath(parent.to_vec());self.check_edit_parent(&parent)?;self.check_edit_parent(destination_parent)?;
+        let source_world=self.world_matrix_at(source)?;
+        let destination_world=if destination_parent.0.is_empty(){Matrix4::new()}else{self.world_matrix_at(destination_parent)?};
+        let local=destination_world.inverted()?.multiplied(source_world);let e=local.elements;
+        if !e.into_iter().all(f32::is_finite)||e[3].abs()>1e-6||e[7].abs()>1e-6||e[11].abs()>1e-6||(e[15]-1.0).abs()>1e-6{return Err(MathError::InvalidParameter);}
+        // Removing source shifts a destination sibling or one of its ancestors.
+        let mut destination=destination_parent.clone();
+        if destination.0.starts_with(&parent.0)&&destination.0.get(parent.0.len()).is_some_and(|&i|i>index){destination.0[parent.0.len()]-=1;}
+        let mut node=self.detach(source)?;
+        let obj=node.object_mut();obj.matrix=local;obj.matrix_auto_update=false;
+        if let Ok((p,q,s))=local.decompose(){obj.position=p;obj.rotation=crate::Euler::from_quaternion_order(q,crate::EulerOrder::XYZ);obj.scale=s;}
+        self.insert_child(&destination,node)
     }
 }
 #[derive(Clone,Debug,PartialEq)]

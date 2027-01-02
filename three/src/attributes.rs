@@ -349,3 +349,149 @@ impl InstancedBufferGeometry{
     pub fn new(geometry:BufferGeometryData,instance_count:Option<u32>)->Result<Self,AttributeError>{geometry.validate()?;Ok(Self{geometry,instance_count})}
     pub fn effective_instance_count(&self,available:u32)->u32{self.instance_count.map_or(available,|n|n.min(available))}
 }
+
+impl AttributeData{
+    pub fn mark_needs_update(&mut self)->Result<(),AttributeError>{
+        match self{
+            Self::F32(v)=>v.mark_needs_update(),Self::F64(v)=>v.mark_needs_update(),
+            Self::U8(v)=>v.mark_needs_update(),Self::U16(v)=>v.mark_needs_update(),Self::U32(v)=>v.mark_needs_update(),
+            Self::I8(v)=>v.mark_needs_update(),Self::I16(v)=>v.mark_needs_update(),Self::I32(v)=>v.mark_needs_update(),
+            Self::F16(v)=>v.mark_needs_update(),Self::U8Clamped(v)=>v.mark_needs_update(),
+        }
+    }
+}
+fn read3(a:&AttributeData,i:usize)->Result<Vector3,AttributeError>{
+    if a.item_size()!=3{return Err(AttributeError::InvalidLayout);}
+    let v=Vector3::new(a.get_component(i,0)? as f32,a.get_component(i,1)? as f32,a.get_component(i,2)? as f32);
+    if !v.is_finite(){return Err(AttributeError::InvalidValue);}Ok(v)
+}
+fn read2(a:&AttributeData,i:usize)->Result<Vector2,AttributeError>{
+    if a.item_size()!=2{return Err(AttributeError::InvalidLayout);}
+    let v=Vector2::new(a.get_component(i,0)? as f32,a.get_component(i,1)? as f32);
+    if !v.is_finite(){return Err(AttributeError::InvalidValue);}Ok(v)
+}
+impl BufferGeometryData{
+    pub fn get_attribute(&self,name:&str)->Option<&AttributeData>{self.attributes.get(name)}
+    pub fn has_attribute(&self,name:&str)->bool{self.attributes.contains_key(name)}
+    pub fn set_attribute(&mut self,name:impl Into<String>,attribute:impl Into<AttributeData>)->Result<&mut Self,AttributeError>{
+        let name=name.into();if name.is_empty()||name.len()>1024||!self.attributes.contains_key(&name)&&self.attributes.len()>=MAX_ENTRIES{return Err(AttributeError::Limit);}
+        self.attributes.insert(name,attribute.into());Ok(self)
+    }
+    pub fn delete_attribute(&mut self,name:&str)->Option<AttributeData>{self.attributes.remove(name)}
+    pub fn set_index(&mut self,index:Option<Vec<u32>>)->Result<&mut Self,AttributeError>{
+        if index.as_ref().is_some_and(|v|v.len()>MAX_SCALARS){return Err(AttributeError::Limit);}
+        self.index=index;Ok(self)
+    }
+    pub fn add_group(&mut self,start:usize,count:usize,material_index:usize)->Result<&mut Self,AttributeError>{
+        if self.groups.len()>=MAX_ENTRIES||start.checked_add(count).is_none(){return Err(AttributeError::Limit);}
+        self.groups.push(GeometryGroup{start,count,material_index});Ok(self)
+    }
+    pub fn clear_groups(&mut self)->&mut Self{self.groups.clear();self}
+    pub fn set_draw_range(&mut self,start:usize,count:Option<usize>)->Result<&mut Self,AttributeError>{
+        if count.is_some_and(|n|start.checked_add(n).is_none()){return Err(AttributeError::Limit);}
+        self.draw_range=DrawRange{start,count};Ok(self)
+    }
+    /// Conservative bounds include all authored morph position targets. For
+    /// relative targets their displacement is added to the base position.
+    pub fn compute_bounding_box(&self)->Result<crate::Box3,AttributeError>{
+        self.validate()?;let p=self.attributes.get("position").ok_or(AttributeError::MissingPosition)?;
+        let mut bounds=crate::Box3::default();
+        for i in 0..p.count(){bounds.expand_by_point(read3(p,i)?);}
+        if let Some(targets)=self.morph_attributes.get("position"){for t in targets{for i in 0..p.count(){
+            let q=read3(t,i)?;let q=if self.morph_targets_relative{q+read3(p,i)?}else{q};bounds.expand_by_point(q);
+        }}}
+        Ok(bounds)
+    }
+    pub fn compute_bounding_sphere(&self)->Result<crate::Sphere,AttributeError>{
+        let bounds=self.compute_bounding_box()?;if bounds.is_empty(){return Ok(crate::Sphere::default());}
+        let center=bounds.center();let p=self.attributes.get("position").ok_or(AttributeError::MissingPosition)?;let mut radius=0.0f32;
+        for i in 0..p.count(){radius=radius.max(center.distance_to(read3(p,i)?));}
+        if let Some(targets)=self.morph_attributes.get("position"){for t in targets{for i in 0..p.count(){
+            let q=read3(t,i)?;let q=if self.morph_targets_relative{q+read3(p,i)?}else{q};radius=radius.max(center.distance_to(q));
+        }}}
+        Ok(crate::Sphere::new(center,radius))
+    }
+    pub fn center(&mut self)->Result<&mut Self,AttributeError>{let b=self.compute_bounding_box()?;if b.is_empty(){return Ok(self);}self.apply_matrix4(crate::Matrix4::translation(b.center()*(-1.0)))}
+    /// Apply an affine matrix to positions and inverse-transpose to normals.
+    /// Relative morph positions are transformed as directions. Raw numeric
+    /// type/normalization is preserved; unrepresentable writes return an error
+    /// and the original geometry stays unchanged. Topology/index is preserved.
+    pub fn apply_matrix4(&mut self,m:crate::Matrix4)->Result<&mut Self,AttributeError>{
+        self.validate()?;let e=m.elements;
+        if e.iter().any(|x|!x.is_finite())||e[3]!=0.0||e[7]!=0.0||e[11]!=0.0||e[15]!=1.0{return Err(AttributeError::InvalidValue);}
+        let normal=if self.attributes.contains_key("normal")||self.morph_attributes.contains_key("normal"){Some(crate::Matrix3::normal_matrix(m).map_err(|_|AttributeError::InvalidValue)?)}else{None};
+        fn transform(a:&mut AttributeData,name:&str,m:crate::Matrix4,n:Option<crate::Matrix3>,relative:bool)->Result<(),AttributeError>{
+            let size=if name=="tangent"{4}else{3};if a.item_size()!=size{return Err(AttributeError::InvalidLayout);}
+            let e=m.elements;let mirrored=name=="tangent"&&!relative&&m.determinant()<0.0;
+            for i in 0..a.count(){
+                let v=[a.get_component(i,0)?,a.get_component(i,1)?,a.get_component(i,2)?];
+                let result=if name=="normal"{
+                    let e=n.ok_or(AttributeError::InvalidValue)?.elements;
+                    let v=std::array::from_fn::<_,3,_>(|r|f64::from(e[r])*v[0]+f64::from(e[3+r])*v[1]+f64::from(e[6+r])*v[2]);
+                    let len=v.iter().map(|x|x*x).sum::<f64>().sqrt();if relative||len==0.0{v}else{v.map(|x|x/len)}
+                }else{
+                    let v=std::array::from_fn::<_,3,_>(|r|f64::from(e[r])*v[0]+f64::from(e[4+r])*v[1]+f64::from(e[8+r])*v[2]+if name=="position"&&!relative{f64::from(e[12+r])}else{0.0});
+                    if name=="tangent"&&!relative{let len=v.iter().map(|x|x*x).sum::<f64>().sqrt();if len==0.0{v}else{v.map(|x|x/len)}}else{v}
+                };
+                for(c,x)in result.into_iter().enumerate(){a.set_component(i,c,x)?;}
+                if mirrored{let w=a.get_component(i,3)?;a.set_component(i,3,-w)?;}
+            }a.mark_needs_update()
+        }
+        let mut out=self.clone();
+        for key in ["position","normal","tangent"]{
+            if let Some(a)=out.attributes.get_mut(key){transform(a,key,m,normal,false)?;}
+            if let Some(targets)=out.morph_attributes.get_mut(key){for a in targets{transform(a,key,m,normal,out.morph_targets_relative)?;}}
+        }
+        *self=out;Ok(self)
+    }
+    pub fn translate(&mut self,x:f32,y:f32,z:f32)->Result<&mut Self,AttributeError>{self.apply_matrix4(crate::Matrix4::translation(Vector3::new(x,y,z)))}
+    pub fn scale(&mut self,x:f32,y:f32,z:f32)->Result<&mut Self,AttributeError>{self.apply_matrix4(crate::Matrix4::scale(Vector3::new(x,y,z)))}
+    pub fn rotate_x(&mut self,a:f32)->Result<&mut Self,AttributeError>{self.apply_matrix4(crate::Matrix4::make_rotation_x(a))}
+    pub fn rotate_y(&mut self,a:f32)->Result<&mut Self,AttributeError>{self.apply_matrix4(crate::Matrix4::make_rotation_y(a))}
+    pub fn rotate_z(&mut self,a:f32)->Result<&mut Self,AttributeError>{self.apply_matrix4(crate::Matrix4::make_rotation_z(a))}
+    fn triangle_indices(&self)->Result<Vec<u32>,AttributeError>{
+        let n=self.vertex_count()?;let idx=self.index.clone().unwrap_or_else(||(0..n as u32).collect());
+        if !idx.len().is_multiple_of(3){return Err(AttributeError::InvalidLayout);}Ok(idx)
+    }
+    /// Indexed or non-indexed smooth vertex normals, with area weighting.
+    pub fn compute_vertex_normals(&mut self)->Result<&mut Self,AttributeError>{
+        self.validate()?;let p=self.attributes.get("position").ok_or(AttributeError::MissingPosition)?;
+        let idx=self.triangle_indices()?;let mut normals=vec![Vector3::ZERO;p.count()];
+        for &[a,b,c] in idx.as_chunks::<3>().0{
+            let[a,b,c]=[a,b,c].map(|i|i as usize);let n=(read3(p,b)?-read3(p,a)?).cross(read3(p,c)?-read3(p,a)?);
+            if !n.is_finite(){return Err(AttributeError::InvalidValue);}for i in [a,b,c]{normals[i]=normals[i]+n;}
+        }
+        let data=normals.into_iter().flat_map(|v|v.normalized().to_array()).collect();
+        self.attributes.insert("normal".into(),BufferAttribute::<f32>::new(data,3,false)?.into());Ok(self)
+    }
+    pub fn normalize_normals(&mut self)->Result<&mut Self,AttributeError>{
+        let n=self.attributes.get("normal").ok_or(AttributeError::InvalidLayout)?;let mut out=n.clone();
+        for i in 0..out.count(){let v=read3(&out,i)?.normalized();for(c,x)in v.to_array().into_iter().enumerate(){out.set_component(i,c,f64::from(x))?;}}
+        out.mark_needs_update()?;self.attributes.insert("normal".into(),out);Ok(self)
+    }
+    /// Indexed tangent basis with Gram–Schmidt orthogonalization. Degenerate
+    /// UV triangles are skipped; unusable per-vertex tangent basis errors.
+    pub fn compute_tangents(&mut self)->Result<&mut Self,AttributeError>{
+        self.validate()?;
+        let p=self.attributes.get("position").ok_or(AttributeError::MissingPosition)?;
+        let uv=self.attributes.get("uv").ok_or(AttributeError::InvalidLayout)?;
+        let normals=self.attributes.get("normal").ok_or(AttributeError::InvalidLayout)?;
+        let idx=self.triangle_indices()?;let n=p.count();let mut tangent=vec![Vector3::ZERO;n];let mut bitangent=vec![Vector3::ZERO;n];
+        for &[a,b,c] in idx.as_chunks::<3>().0{
+            let[a,b,c]=[a,b,c].map(|i|i as usize);
+            let x=read3(p,b)?-read3(p,a)?;let y=read3(p,c)?-read3(p,a)?;
+            let u=read2(uv,b)?;let v=read2(uv,c)?;let w=read2(uv,a)?;
+            let (u1,v1,u2,v2)=(u.x-w.x,u.y-w.y,v.x-w.x,v.y-w.y);
+            let d=u1*v2-u2*v1;if !d.is_finite()||d.abs()<1e-12{continue;}
+            let t=(x*v2-y*v1)*(1.0/d);let bita=(y*u1-x*u2)*(1.0/d);
+            for i in [a,b,c]{tangent[i]=tangent[i]+t;bitangent[i]=bitangent[i]+bita;}
+        }
+        let mut data=Vec::with_capacity(n*4);
+        for i in 0..n{
+            let normal=read3(normals,i)?.normalized();let t=(tangent[i]-normal*normal.dot(tangent[i])).normalized();
+            if normal==Vector3::ZERO||t==Vector3::ZERO{return Err(AttributeError::InvalidValue);}
+            let w=if normal.cross(t).dot(bitangent[i])<0.0{-1.0}else{1.0};data.extend([t.x,t.y,t.z,w]);
+        }
+        self.attributes.insert("tangent".into(),BufferAttribute::<f32>::new(data,4,false)?.into());Ok(self)
+    }
+}

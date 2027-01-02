@@ -56,6 +56,38 @@ impl Object3D {
     }
 }
 
+impl Object3D{
+    pub fn quaternion(&self)->Quaternion{Quaternion::from_euler(self.rotation)}
+    pub fn set_rotation_from_quaternion(&mut self,q:Quaternion)->Result<&mut Self,MathError>{
+        if !self.matrix_auto_update{return Err(MathError::UnsupportedFeature("manual matrix rotation"));}
+        if !q.to_array().into_iter().all(f32::is_finite)||q.dot(q)<=0.0{return Err(MathError::InvalidParameter);}
+        self.rotation=Euler::from_quaternion_order(q,crate::EulerOrder::XYZ);Ok(self)
+    }
+    pub fn set_rotation_from_axis_angle(&mut self,axis:Vector3,angle:f32)->Result<&mut Self,MathError>{self.set_rotation_from_quaternion(Quaternion::from_axis_angle(axis,angle)?)}
+    pub fn rotate_on_axis(&mut self,axis:Vector3,angle:f32)->Result<&mut Self,MathError>{let q=self.quaternion().multiplied(Quaternion::from_axis_angle(axis,angle)?);self.set_rotation_from_quaternion(q)}
+    /// Uses the parent's coordinate axes; Scene world paths are needed when
+    /// a rotated parent changes the true world frame.
+    pub fn rotate_on_parent_axis(&mut self,axis:Vector3,angle:f32)->Result<&mut Self,MathError>{let q=Quaternion::from_axis_angle(axis,angle)?.multiplied(self.quaternion());self.set_rotation_from_quaternion(q)}
+    pub fn rotate_x(&mut self,a:f32)->Result<&mut Self,MathError>{self.rotate_on_axis(Vector3::X,a)}
+    pub fn rotate_y(&mut self,a:f32)->Result<&mut Self,MathError>{self.rotate_on_axis(Vector3::Y,a)}
+    pub fn rotate_z(&mut self,a:f32)->Result<&mut Self,MathError>{self.rotate_on_axis(Vector3::Z,a)}
+    pub fn translate_on_axis(&mut self,axis:Vector3,distance:f32)->Result<&mut Self,MathError>{
+        if !self.matrix_auto_update{return Err(MathError::UnsupportedFeature("manual matrix translation"));}
+        let axis=axis.normalized();if axis==Vector3::ZERO||!distance.is_finite(){return Err(MathError::InvalidParameter);}
+        let position=self.position+self.quaternion().rotate(axis)*distance;
+        if !position.is_finite(){return Err(MathError::InvalidParameter);}self.position=position;Ok(self)
+    }
+    pub fn translate_x(&mut self,d:f32)->Result<&mut Self,MathError>{self.translate_on_axis(Vector3::X,d)}
+    pub fn translate_y(&mut self,d:f32)->Result<&mut Self,MathError>{self.translate_on_axis(Vector3::Y,d)}
+    pub fn translate_z(&mut self,d:f32)->Result<&mut Self,MathError>{self.translate_on_axis(Vector3::Z,d)}
+    /// Ordinary object +Z look direction in the parent's frame.
+    pub fn look_at(&mut self,target:Vector3)->Result<&mut Self,MathError>{
+        let z=(target-self.position).normalized();let x=self.up.cross(z).normalized();let y=z.cross(x);
+        if z==Vector3::ZERO||x==Vector3::ZERO{return Err(MathError::InvalidParameter);}
+        let q=Quaternion::from_rotation_matrix(crate::Matrix3::from_array([x.x,x.y,x.z,y.x,y.y,y.z,z.x,z.y,z.z]))?;
+        self.set_rotation_from_quaternion(q)
+    }
+}
 /// Metallic-roughness material data. The name is retained verbatim on GLB export.
 /// Colors are linear; `opacity` is encoded as BLEND only when transparent is true.
 /// Metallic-roughness material plus clearcoat. Uses the same underlying
