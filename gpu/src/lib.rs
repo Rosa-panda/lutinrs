@@ -14,6 +14,7 @@ pub mod image;
 pub mod native_device;
 pub mod render_plan;
 pub mod shader;
+pub mod surface_session;
 mod descriptor;
 mod loader;
 mod metal;

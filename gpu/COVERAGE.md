@@ -19,7 +19,7 @@ A written operation is not a platform-runtime validation result.
 | Command/compute | Persistent synchronous native buffer copy and bounded graph compute map dispatch on Vulkan/Metal; record-state and draw/dispatch/copy validation, opaque command traits; generic retained native encoders and arbitrary compute pipelines pending |
 | Resource lifetime | Native fixed probe owner order and queue completion; typed generation-scoped resource tables and retirement helper; persistent Metal/Vulkan resource owners; generic submission adapter pending |
 | Offscreen targets | Actual fixed 8x8 probes; ordinary persistent graph draw on arbitrary admitted target sizes; fixed clear or initialized load policies; generic retained render-pass encoder pending |
-| Window presentation | Surface configuration/lease/provider/frame contract; Win32, Android, CAMetalLayer native swapchain/presentation pending; Linux offscreen-first |
+| Window presentation | Surface configuration/lease/provider/frame contract, generation-scoped safe session with automatic discard and loss/resize state; Win32, Android, CAMetalLayer native swapchain/presentation pending; Linux offscreen-first |
 | Advanced | Native texture arrays/cubes/3D, storage textures, general matrix/control flow, general compute shader lowering, asynchronous transfers and full PBR integration pending |
 
 The independent native probes remain useful for proving the two low-level
