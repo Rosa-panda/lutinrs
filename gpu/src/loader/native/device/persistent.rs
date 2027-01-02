@@ -4,7 +4,7 @@ use buffer::{DestroyResource, OwnedResource, RawResource, Resource, UnmapMemory,
 use crate::{BufferDescriptor, BufferUsage, GpuError, TextureDescriptor};
 use crate::api::{AddressMode, CompareFunction, FilterMode, SamplerDescriptor, TextureAspect, TextureViewDescriptor};
 use std::ffi::c_void;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ptr::{self, NonNull};
 use std::rc::Rc;
 #[cfg(any(target_os = "windows", target_os = "android"))]
@@ -192,11 +192,15 @@ pub(crate) struct PersistentTexture {
     memory: Option<RawResource>,
     descriptor: TextureDescriptor,
     layouts: Cell<[i32; 32]>,
+    color_framebuffer: RefCell<Option<Rc<CachedColorFramebuffer>>>,
     context: Rc<Context>,
 }
 
 impl Drop for PersistentTexture {
     fn drop(&mut self) {
+        // Cached view has no parent Rc to avoid a cycle. Retire the framebuffer
+        // and its view before releasing this image and allocation.
+        drop(self.color_framebuffer.get_mut().take());
         let device = self.context.device.as_ptr();
         if let Some(image) = self.image.take() {
             // SAFETY: unique owner, no pending native command, live context.
@@ -577,7 +581,7 @@ impl PersistentDevice {
         let image = allocation.image.into_raw();
         let memory = allocation.memory.into_raw();
         Ok(Rc::new(PersistentTexture { image: Some(image), memory: Some(memory), descriptor,
-            layouts: Cell::new([0; 32]), context: Rc::clone(&self.0) }))
+            layouts: Cell::new([0; 32]), color_framebuffer: RefCell::new(None), context: Rc::clone(&self.0) }))
     }
 
     pub(crate) fn create_view(&self, texture: &Rc<PersistentTexture>, source: TextureDescriptor, view: TextureViewDescriptor) -> Result<Rc<PersistentResource>, GpuError> {
@@ -1660,6 +1664,17 @@ impl PersistentDevice {
 struct FormatProperties { linear: u32, optimal: u32, buffer: u32 }
 type GetFormatProperties = unsafe extern "system" fn(Handle, i32, *mut FormatProperties);
 
+/// One retained full-color framebuffer per texture. It owns the pipeline
+/// (and render pass) rather than retaining the texture through a reference
+/// cycle. The image owner's explicit Drop retires this cache first.
+struct CachedColorFramebuffer {
+    framebuffer: Rc<PersistentResource>,
+    view: Rc<PersistentResource>,
+    pipeline: Rc<PersistentRenderPipeline>,
+    mip: u32,
+    extent: crate::Extent2d,
+}
+
 pub(crate) struct PersistentRenderPipeline {
     pipeline: Option<RawResource>,
     layout: Option<RawResource>,
@@ -1740,6 +1755,23 @@ impl PersistentDevice {
         }))
     }
 
+    fn cached_color_framebuffer(&self, pipeline: &Rc<PersistentRenderPipeline>, target: &Rc<PersistentTexture>,
+        mip: u32, extent: crate::Extent2d, render_pass: Resource) -> Result<Rc<CachedColorFramebuffer>, GpuError> {
+        if let Some(cached) = target.color_framebuffer.borrow().as_ref() {
+            if Rc::ptr_eq(&cached.pipeline, pipeline) && cached.mip == mip && cached.extent == extent { return Ok(Rc::clone(cached)); }
+        }
+        let mut view = self.create_view(target, target.descriptor, TextureViewDescriptor { base_mip: mip, mip_count: 1, aspect: TextureAspect::Color })?;
+        // The unique fresh view will be held only by this target's cache and
+        // synchronous draws. Retarget its lifetime to the explicit owner Drop.
+        let owner = Rc::get_mut(&mut view).ok_or(GpuError::InvalidDescriptor("fresh cached framebuffer view was shared"))?;
+        drop(owner._parent.take());
+        let framebuffer = self.own_raw(offscreen::triangle::graph_framebuffer(
+            &self.0.library, self.0.reference(), render_pass, &[view.handle()?], extent)?.into_raw());
+        let cached = Rc::new(CachedColorFramebuffer { framebuffer, view, pipeline: Rc::clone(pipeline), mip, extent });
+        *target.color_framebuffer.borrow_mut() = Some(Rc::clone(&cached));
+        Ok(cached)
+    }
+
     pub(crate) fn draw_graph(&self, pipeline: &Rc<PersistentRenderPipeline>, plan: &crate::render_plan::RenderPlan,
         draw: crate::render_plan::PreparedDraw<'_, PersistentTexture, PersistentBuffer, PersistentResource, PersistentResource, ShapedImage, ShapedView>) -> Result<(), GpuError> {
         self.texture_owner(draw.target)?;
@@ -1799,7 +1831,11 @@ impl PersistentDevice {
         }).collect::<Result<Vec<_>, GpuError>>()?;
         let span_sets: Vec<_> = span_descriptors.iter().map(|set| set.as_ref().map(|d| d.set)).collect();
         let color_transition = if !plan.is_depth_only() { Some(draw.target.transition(draw.mip, COLOR_ATTACHMENT)?) } else { None };
-        let view = if !plan.is_depth_only() {
+        let cached = if !plan.is_depth_only() && draw.depth.is_none() && draw.second_color.is_none()
+            && draw.additional_colors.is_empty() && draw.resolve.is_none() {
+            Some(self.cached_color_framebuffer(pipeline, draw.target, draw.mip, draw.extent, render_pass)?)
+        } else { None };
+        let view = if let Some(cache) = &cached { Some(Rc::clone(&cache.view)) } else if !plan.is_depth_only() {
             Some(self.create_view(draw.target, draw.target.descriptor, TextureViewDescriptor {
                 base_mip: draw.mip, mip_count: 1, aspect: TextureAspect::Color,
             })?)
@@ -1837,7 +1873,9 @@ impl PersistentDevice {
         if let Some(depth) = depth_handle { views.push(depth); }
         if let Some(resolve) = resolve_handle { views.push(resolve); }
         for view in &extra_resolve_views { views.push(view.handle()?); }
-        let framebuffer = Rc::new(offscreen::triangle::graph_framebuffer(library, self.0.reference(), render_pass, &views, draw.extent)?);
+        let framebuffer = if let Some(cache) = &cached { Rc::clone(&cache.framebuffer) } else {
+            self.own_raw(offscreen::triangle::graph_framebuffer(library, self.0.reference(), render_pass, &views, draw.extent)?.into_raw())
+        };
         let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
         let session = CommandSession::begin(&self.0)?;
         let mut sampled_seen = std::collections::BTreeSet::new();
@@ -1882,7 +1920,7 @@ impl PersistentDevice {
         }
         let extra_clears: Vec<_> = draw.second_color.iter().chain(&draw.additional_colors).map(|color| color.clear).collect();
         offscreen::triangle::record_graph(library, session.command, offscreen::triangle::GraphDrawCommands {
-            pipeline: pipeline_handle, render_pass, framebuffer: framebuffer.handle, layout,
+            pipeline: pipeline_handle, render_pass, framebuffer: framebuffer.handle()?, layout,
             descriptor_set: descriptors.as_ref().map(|d| d.set), extent: draw.extent,
             clear: draw.clear, depth_clear: draw.depth.as_ref().map(|d| d.clear), extra_clears: &extra_clears, stencil_clear: draw.depth.as_ref().map_or(0, |d| d.stencil_clear), depth_only: plan.is_depth_only(), viewport: draw.viewport, scissor: draw.scissor, buffers: &vertices, index, range: draw.range, instances: draw.instances,
             base_vertex: draw.base_vertex, stencil_reference: draw.stencil_reference, default_stencil_reference: plan.stencil().map(|state| state.references()), blend_constant: (!plan.is_depth_only()).then(|| draw.blend_constant.unwrap_or(plan.blend_constant())), additional: draw.additional, span_geometry: &span_geometry, span_sets: &span_sets,
