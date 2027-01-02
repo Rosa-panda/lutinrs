@@ -303,7 +303,7 @@ pub fn export_three_json(scene:&Scene)->Result<String,ThreeJsonError>{
 /// Export a supported static Scene and explicit local texture/source resource
 /// tables as a single ordinary Three JSON document. This extends only static
 /// material map references plus ordinary background/environment texture
-/// UUIDs; existing nondefault advanced scene/graph restrictions stay in place. Resource IDs must be distinct from each other and generated
+/// UUIDs; supported existing finite Scene metadata is preserved. Resource IDs must be distinct from each other and generated
 /// object/geometry/material UUIDs. No URL resolution or renderer evaluation.
 ///
 /// TextureAssetRecord's passive userData remains available in the standalone
@@ -330,6 +330,22 @@ pub fn export_three_json_with_resources(
     let fields=assets.strip_prefix('{').and_then(|s|s.strip_suffix(",\"materials\":[]}")).ok_or(ThreeJsonError::Invalid)?;
     export_three_json_internal(scene,Some(&texture_ids),Some(&reserved),Some(fields))
 }
+/// Export a static scene referencing an already parsed local asset library.
+/// Geometry and owned material records are emitted normally; texture
+/// references resolve to the supplied library's registered Arc identities
+/// without embedding images/textures or encoding their pixels again.
+/// The result is not a self-contained Three JSON document. Pair with
+/// ObjectLoader::parse_with_asset_library using the same UUID library.
+/// A coincident generated UUID or ambiguous registration is rejected.
+pub fn export_three_json_with_asset_library(scene:&Scene,library:&crate::LocalAssetLibrary)->Result<String,ThreeJsonError>{
+    let mut reserved=BTreeSet::new();
+    for id in library.image_ids().iter().chain(library.texture_ids()).chain(library.material_ids()){
+        if !reserved.insert(id.clone()){return Err(ThreeJsonError::Invalid);}
+    }
+    let texture_ids=crate::material_texture_record::registered_texture_ids(library.texture_table())?;
+    export_three_json_internal(scene,Some(&texture_ids),Some(&reserved),None)
+}
+
 fn export_three_json_internal<'a>(
     scene:&Scene,texture_ids:Option<&'a HashMap<usize,&'a str>>,reserved_ids:Option<&'a BTreeSet<String>>,resource_fields:Option<&str>,
 )->Result<String,ThreeJsonError>{
@@ -391,6 +407,11 @@ impl Scene{
         textures:&BTreeMap<String,Arc<crate::Texture>>,options:&crate::LocalAssetExportOptions<'_>,
     )->Result<String,ThreeJsonError>{
         export_three_json_with_resources(self,sources,textures,options)
+    }
+    /// Export texture UUID references to a supplied immutable local library.
+    /// Use ObjectLoader::parse_with_asset_library to read the result.
+    pub fn to_three_json_with_asset_library(&self,library:&crate::LocalAssetLibrary)->Result<String,ThreeJsonError>{
+        export_three_json_with_asset_library(self,library)
     }
 }
 impl BufferGeometryData{

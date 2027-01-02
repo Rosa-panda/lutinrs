@@ -215,7 +215,7 @@ pub use scene::{
 };
 pub use sdf::{FieldSample, Sdf, SdfError};
 pub use shape::{ExtrudeGeometry, ExtrudeOptions, Path, Shape, ShapePoints, ShapeFillRule};
-pub use three_json::{export_three_json,export_three_json_with_resources,ThreeJsonError};
+pub use three_json::{export_three_json,export_three_json_with_resources,export_three_json_with_asset_library,ThreeJsonError};
 pub use targets::{RenderTarget,RenderTarget3D,ArrayRenderTarget,CubeRenderTarget,TargetKind,TargetOptions,PixelRect};
 pub use tga::{TGALoader,TgaError};
 pub use texture_asset_record::TextureAssetRecord;
