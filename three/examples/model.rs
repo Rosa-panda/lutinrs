@@ -41,7 +41,7 @@ fn field_mesh(
     mesh.name = name.into();
     Ok(mesh)
 }
-fn fox() -> Result<Scene, Box<dyn Error>> {
+pub(crate) fn fox() -> Result<Scene, Box<dyn Error>> {
     let fur = tinted("fox_fur", 0xb86931);
     let cream = tinted("cream", 0xffe6c6);
     let dark = tinted("nose_paws_eyes", 0x32241c);
@@ -145,7 +145,7 @@ fn fox() -> Result<Scene, Box<dyn Error>> {
     scene.add(fox);
     Ok(scene)
 }
-fn tree() -> Result<Scene, Box<dyn Error>> {
+pub(crate) fn tree() -> Result<Scene, Box<dyn Error>> {
     let bark = tinted("bark", 0x68442b);
     let leaves = [
         tinted("deep_leaf", 0x486d32),
@@ -247,7 +247,7 @@ fn material_reference() -> Scene {
     }
     scene
 }
-fn desk_study() -> Result<Scene, Box<dyn Error>> {
+pub(crate) fn desk_study() -> Result<Scene, Box<dyn Error>> {
     let mut scene = Scene::new();
     let jade = MeshPhysicalMaterial {
         base: tinted("ceramic", 0x3f8a84),

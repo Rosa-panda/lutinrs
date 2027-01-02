@@ -42,6 +42,8 @@ pub struct MeshBooleanStats{
     pub quantized_edge_collapses:usize,
     /// Local rounding sliver contractions, separately from exact-bit collisions.
     pub rounding_near_edge_collapses:usize,
+    /// Contradictory, exactly same-bit sliver fragments removed before emission.
+    pub discarded_conflicting_slivers:usize,
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum MeshBooleanOperand{Left,Right}
@@ -271,6 +273,44 @@ impl Nodes{
         }
         Ok(id)
     }
+    // Two distinct original edges of one operand can meet only at their
+    // common source vertex in an embedded input. A constructed node assigned
+    // to both, which stores exactly that vertex, has no separately
+    // representable position. Resolve its global identity once before any
+    // source-face triangulation. Never alias two distinct authored vertices.
+    fn resolve_dual_edges(&mut self,source:[&Source;2],constraints:[&mut[Constraints];2],work:&mut Work)->R<()>{
+        let originals=self.originals.values().copied().collect::<BTreeSet<_>>();
+        let mut aliases=BTreeMap::<usize,usize>::new();
+        for which in 0..2{
+            let mut memberships=BTreeMap::<usize,Vec<(usize,usize)>>::new();
+            for (&edge,ids) in &self.edge_points[which]{work.take(ids.len())?;for &id in ids{memberships.entry(id).or_default().push(edge);}}
+            for (id,edges) in memberships{
+                if edges.len()<2{continue;}
+                let common=[edges[0].0,edges[0].1].into_iter().find(|v|edges.iter().all(|e|e.0==*v||e.1==*v)).ok_or(E::Precision)?;
+                let target=self.vertex(which,common)?;
+                if id==target{continue;}
+                if bit_key(self.stored[id])!=bit_key(self.stored[target])||originals.contains(&id){return Err(E::Precision);}
+                if aliases.insert(id,target).is_some_and(|old|old!=target){return Err(E::Precision);}
+            }
+        }
+        if aliases.is_empty(){return Ok(());}
+        let map=|id:usize|aliases.get(&id).copied().unwrap_or(id);
+        for (which,local) in constraints.into_iter().enumerate(){
+            work.take(local.len())?;
+            for (face,c) in local.iter_mut().enumerate(){
+                work.take(c.points.len())?;
+                if !c.points.iter().any(|id|aliases.contains_key(id)){continue;}
+                let tri=source[which].triangles[face];
+                for &id in &c.points{if aliases.contains_key(&id){let q=self.points[map(id)];let w=tri.weights(q)?;
+                    if tri.plane.distance(q).abs()>self.t.epsilon||w.iter().any(|&v|!(-1e-5..=1.00001).contains(&v)){return Err(E::Precision);}
+                }}
+                c.points=c.points.iter().map(|&id|map(id)).collect();
+                c.segments=c.segments.iter().filter_map(|&(a,b)|{let(a,b)=(map(a),map(b));(a!=b).then_some((a.min(b),a.max(b)))}).collect();
+            }
+        }
+        for edges in &mut self.edge_points{for ids in edges.values_mut(){work.take(ids.len())?;*ids=ids.iter().map(|&id|map(id)).collect();}}
+        Ok(())
+    }
     fn propagate(&self,source:&Source<'_>,which:usize,constraints:&mut[Constraints],work:&mut Work)->R<()>{
         for (i,face) in source.triangles.iter().enumerate(){
             for k in 0..3{
@@ -317,17 +357,18 @@ fn intersection_constraints(a:&Source<'_>,b:&Source<'_>,nodes:&mut Nodes,t:Toler
         }
     }
     nodes.propagate(a,0,&mut ap,work)?;nodes.propagate(b,1,&mut bp,work)?;
+    nodes.resolve_dual_edges([a,b],[&mut ap,&mut bp],work)?;
     Ok((ap,bp,count))
 }
 fn occupancy(op:MeshBooleanOperation,a:bool,b:bool)->bool{
     match op{MeshBooleanOperation::Union=>a||b,MeshBooleanOperation::Intersection=>a&&b,MeshBooleanOperation::Difference=>a&&!b}
 }
-struct Fragment{ids:[usize;3],source:usize,face:usize,flipped:bool,material:usize,cut:bool}
+struct Fragment{ids:[usize;3],source:usize,face:usize,flipped:bool,material:usize,cut:bool,must_contract:bool}
 /// Very thin but positive source partitions can have centroids within
 /// the numerical proximity of a different supporting plane. Verify
 /// classification of multiple interior points rather than pretending the
 /// surfaces are coincident or selecting a preferred side.
-fn classify_interior(other:&Source<'_>,corners:[P;3],t:Tolerance,work:&mut Work)->R<(bool,bool,bool)>{
+fn classify_interior(other:&Source<'_>,corners:[P;3],t:Tolerance,work:&mut Work)->R<(Option<(bool,bool,bool)>,Option<(bool,bool,bool)>)>{
     let mut state=None;let mut confirmed=0;
     for weights in [[1.0/3.0;3],[0.6,0.2,0.2],[0.2,0.6,0.2],[0.2,0.2,0.6]]{
         let p=add(add(mul(corners[0],weights[0]),mul(corners[1],weights[1])),mul(corners[2],weights[2]));
@@ -339,43 +380,80 @@ fn classify_interior(other:&Source<'_>,corners:[P;3],t:Tolerance,work:&mut Work)
         if state.is_some_and(|v|v!=inside){return Err(E::AmbiguousClassification);}
         state=Some(inside);confirmed+=1;
     }
-    if confirmed<2{return Err(E::AmbiguousClassification);}
-    let inside=state.ok_or(E::AmbiguousClassification)?;Ok((inside,inside,false))
+    if confirmed<2{return Ok((None,state.map(|inside|(inside,inside,false))));}
+    let inside=state.ok_or(E::AmbiguousClassification)?;Ok((Some((inside,inside,false)),None))
 }
 fn fragments(
     source:&Source<'_>,other:&Source<'_>,which:usize,constraints:&[Constraints],op:MeshBooleanOperation,
     options:MeshBooleanOptions,nodes:&Nodes,t:Tolerance,work:&mut Work,out:&mut Vec<Fragment>,total_fragments:&mut usize,
 )->R<()>{
+    type State=(bool,bool,bool);
+    let mut pieces_all=Vec::<(usize,[usize;3],Option<State>,Option<State>,bool)>::new();
+    let mut barriers=BTreeSet::new();
     for (i,tri) in source.triangles.iter().copied().enumerate(){
         let original=[nodes.vertex(which,tri.ids[0])?,nodes.vertex(which,tri.ids[1])?,nodes.vertex(which,tri.ids[2])?];
         let local=&constraints[i];
-        let pieces=if local.points.is_empty(){vec![original]}else{
+        let (pieces,protected)=if local.points.is_empty(){(vec![original],BTreeSet::new())}else{
             triangulate::triangulate(tri,which,original,&local.points,&local.segments,nodes,work)?
         };
+        barriers.extend(protected);
         *total_fragments=(*total_fragments).checked_add(pieces.len()).filter(|&v|v<=MAX_FRAGMENTS).ok_or(E::Limit)?;
         for ids in pieces{
             let corners=ids.map(|id|nodes.points[id]);let center=centroid(&corners);
-            let (other_minus,other_plus,coincident)=match locate(&other.triangles,&other.index,other.bounds,center,t,work){
-                Ok(Location::Outside)=>(false,false,false),Ok(Location::Inside)=>(true,true,false),
+            let state=match locate(&other.triangles,&other.index,other.bounds,center,t,work){
+                Ok(Location::Outside)=>Ok((Some((false,false,false)),None)),Ok(Location::Inside)=>Ok((Some((true,true,false)),None)),
                 Ok(Location::Surface(n,j))=>{
                     let d=dot(tri.normal,n);
-                    if d.abs()>=1.0-1e-8&&coplanar_triangles(tri,other.triangles[j])?{(d>0.0,d<0.0,true)}
-                    else{classify_interior(other,corners,t,work)?}
+                    if d.abs()>=1.0-1e-8&&coplanar_triangles(tri,other.triangles[j])?{Ok((Some((d>0.0,d<0.0,true)),None))}
+                    else{classify_interior(other,corners,t,work)}
                 }
-                Err(E::Precision)|Err(E::AmbiguousClassification)=>classify_interior(other,corners,t,work)?,
+                Err(E::Precision)|Err(E::AmbiguousClassification)=>classify_interior(other,corners,t,work),
                 Err(e)=>return Err(e),
             };
-            let (minus,plus)=if which==0{
-                (occupancy(op,true,other_minus),occupancy(op,false,other_plus))
-            }else{
-                (occupancy(op,other_minus,true),occupancy(op,other_plus,false))
+            let (state,weak,must_contract)=match state{
+                Ok((state,weak))=>(state,weak,false),
+                // A contradictory but same-bit sliver has no public area.
+                // It may participate in topology only temporarily; an
+                // emitted one must be removed by the strict link contraction.
+                Err(E::AmbiguousClassification) if (0..3).any(|k|bit_key(nodes.stored[ids[k]])==bit_key(nodes.stored[ids[(k+1)%3]]))=>{
+                    (None,None,true)
+                }
+                Err(e)=>return Err(e),
             };
-            if minus==plus||which==1&&coincident{continue;}
-            let flipped=!minus;
-            let cut=op==MeshBooleanOperation::Difference&&which==1&&flipped;
-            out.push(Fragment{ids,source:which,face:i,flipped,material:if cut{options.cut_material}else{source.material[i]},cut});
-            if out.len()>MAX_OUTPUT{return Err(E::Limit);}
+            pieces_all.push((i,ids,state,weak,must_contract));
         }
+    }
+    // Only ambiguous regions need graph inference. A protected contact
+    // segment separates occupancy; never infer across it. All available
+    // reliable classifications in an uncut connected region must agree.
+    if pieces_all.iter().any(|p|p.2.is_none()){
+    let mut adjacency=BTreeMap::<(usize,usize),Vec<usize>>::new();
+    for (i,(_,ids,_,_,_)) in pieces_all.iter().enumerate(){for k in 0..3{let(a,b)=(ids[k],ids[(k+1)%3]);let e=(a.min(b),a.max(b));if !barriers.contains(&e){adjacency.entry(e).or_default().push(i);}}}
+    work.take(pieces_all.len().checked_mul(3).ok_or(E::Limit)?)?;
+    let mut done=vec![false;pieces_all.len()];
+    for i in 0..pieces_all.len(){
+        if done[i]||pieces_all[i].2.is_some(){continue;}
+        let mut queue=VecDeque::from([i]);done[i]=true;let mut unknown=vec![];let mut state=None;let mut weak_state=None;
+        while let Some(j)=queue.pop_front(){
+            work.take(1)?;
+            let (_,ids,s,weak,_)=pieces_all[j];
+            if let Some(w)=weak{if weak_state.is_some_and(|v|v!=w){return Err(E::AmbiguousClassification);}weak_state=Some(w);}
+            if let Some(s)=s{if state.is_some_and(|v|v!=s){return Err(E::AmbiguousClassification);}state=Some(s);}else{unknown.push(j);}
+            for k in 0..3{let(a,b)=(ids[k],ids[(k+1)%3]);let e=(a.min(b),a.max(b));if let Some(next)=adjacency.get(&e){if next.len()!=2{return Err(E::NonManifold);}for &n in next{if !done[n]{done[n]=true;queue.push_back(n);}}}}
+        }
+        let s=state.ok_or(E::AmbiguousClassification)?;
+        if weak_state.is_some_and(|w|w!=s){return Err(E::AmbiguousClassification);}
+        for j in unknown{pieces_all[j].2=Some(s);}
+    }
+    }
+    for (i,ids,state,_,must_contract) in pieces_all{
+        let(other_minus,other_plus,coincident)=state.ok_or(E::AmbiguousClassification)?;
+        let (minus,plus)=if which==0{(occupancy(op,true,other_minus),occupancy(op,false,other_plus))}else{(occupancy(op,other_minus,true),occupancy(op,other_plus,false))};
+        if minus==plus||which==1&&coincident{continue;}
+        let flipped=!minus;
+        let cut=op==MeshBooleanOperation::Difference&&which==1&&flipped;
+        out.push(Fragment{ids,source:which,face:i,flipped,material:if cut{options.cut_material}else{source.material[i]},cut,must_contract});
+        if out.len()>MAX_OUTPUT{return Err(E::Limit);}
     }
     Ok(())
 }
@@ -580,8 +658,10 @@ pub fn boolean_closed_mesh(
         uvs:!left.uvs.is_empty()||!right.uvs.is_empty(),
         colors:!left.colors.is_empty()||!right.colors.is_empty()||options.cut_color.is_some()};
     let (mapped,quantized_edge_collapses,rounding_near_edge_collapses)=quantized_faces(&fragments_out,&nodes,[&lhs,&rhs],&mut work)?;
+    let discarded_conflicting_slivers=fragments_out.iter().filter(|f|f.must_contract).count();
     for (frag,ids) in fragments_out.iter().zip(mapped){
         let Some(ids)=ids else{continue;};
+        if frag.must_contract{return Err(E::Precision);}
         let source=if frag.source==0{&lhs}else{&rhs};
         work.take(3)?;
         output.add(ids,frag.ids,&nodes,source,frag,options)?;
@@ -594,7 +674,7 @@ pub fn boolean_closed_mesh(
     validate_pairs(&output.tris,&output_index,&geometry_positions,t,&mut work)?;
     let unique=output.tris.iter().flat_map(|t|t.ids).collect::<BTreeSet<_>>().len();
     let stats=MeshBooleanStats{intersecting_pairs:pairs,surface_fragments:count,geometric_vertices:unique,
-        output_triangles:output.tris.len(),work:work.used(),quantized_edge_collapses,rounding_near_edge_collapses};
+        output_triangles:output.tris.len(),work:work.used(),quantized_edge_collapses,rounding_near_edge_collapses,discarded_conflicting_slivers};
     Ok(MeshBooleanResult{mesh:Some(MeshCutPart{geometry:output.mesh,groups:output.groups}),stats,corners:output.corners})
 }
 impl BufferGeometry{

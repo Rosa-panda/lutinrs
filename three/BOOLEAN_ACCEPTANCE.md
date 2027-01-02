@@ -214,3 +214,134 @@ Ground-cascade stdout SHA256: `cc53c7508a2456c0de2b008d361b5c8885544bdaac7a337f7
 Focused test stdout SHA256: `b6cb34ab9e6f21b84f79433818e449f5bc2492943bfb35f031c044ddee78e02f`.
 Holes stdout SHA256: `0944dbd2286354c8480f0e24163a04903854116aacdb1858395bbf8e2c407921`.
 Tiny stdout SHA256: `4fd4e4a2a32514996ad9fd16f2bf4024303dc8e2f636a422722b3690f7a13307`.
+
+## Protected-edge recovery and exact shared-node follow-up
+
+The intermediate 318/320 milestone had an important regression on the
+older rotated-overlap cascade: cut 28 rejected. This section supersedes
+that intermediate result only after the final regression checks below.
+
+- A cavity can include a protected diagonal without the requested segment
+  truly crossing that diagonal. When bounded cavity recovery fails, the
+  original local triangulation is restored and the fallback flips only
+  properly crossed, unprotected diagonals of convex positive quadrilaterals.
+  A new diagonal must not cross the target. Every flip reduces crossed
+  diagonals; work is bounded, and every protected edge is checked against
+  the final local triangulation.
+- Two distinct edges in the same validated embedded source can meet only
+  at a common source vertex. If a constructed node was assigned to both
+  edges, and its stored f32 coordinates are **exactly** those of that
+  unique shared vertex, resolve the identity once for both operands and all
+  propagated source-face constraints. Verify the source-face plane and
+  barycentric bounds. Never alias two different authored vertices.
+- Occupancy inference for a poorly conditioned fragment may traverse only
+  source-triangulation edges that are not protected contact segments, have
+  exactly two incident subfaces, and belong to the same operand. All
+  reliable anchors and any weak observations must agree. A fragment with
+  contradictory interior observations is ordinarily rejected; the sole
+  exception is a sliver with two identical public-f32 corner coordinates
+  (thus no representable area). Its temporary classification must be
+  consistent with the protected region; if selected for the result, it
+  must actually disappear by existing strict-link quantization. The final
+  topology, orientation, and pair checks are unchanged.
+
+In the old cascade's failing case, a constructed node had stored
+coordinates identical to the common source vertex
+(-.0908041, .4296415, 3.7468793) but a separate internal f64 intersection
+identity. Two contradictory subfragments shared this same represented
+coordinate at two corners. The diagnostic confirmed both had no
+representable area. The eventual output still needs validated exact-bit
+edge contractions; no arbitrary epsilon merge is used. A true
+representable fragment with conflicting occupancy cannot take this path.
+
+The new model suite uses the original repository example's **fur**, **leaf**,
+**wood** and **vase** mesh geometry (no external assets). It independently
+cuts each original mesh 40 times with fixed seeds 0x78ad2212 through
+0x78ad2215. It uniformly chooses a source triangle, selects a
+uniform-barycentric surface location, offsets the sphere center along its
+normal by radius×[-0.2,0.5), and rotates the 16×8 cutter around X/Y in
+[-0.7,0.7). Radius intervals respectively [0.08,0.18), [0.12,0.25),
+[0.05,0.15), [0.07,0.15). Each accepted cut has complete topology/pair
+validation, positive volume smaller than the original, and a closed
+returned f32 mesh. These are independent cuts from each original, not
+cascades, which are separately covered by the terrain suites.
+
+A separate diagnostic timing build of the 8,000-triangle synthetic terrain
+block (4×1×4, subdivisions 40×5×40; 224-triangle radius .4 sphere at
+.17,.5,-.23) recorded five host samples under concurrent cloud load.
+The dominant phases were input preparation/validation (157–263 ms,
+1,529,836 work) and final output validation (141–173 ms, 1,524,738 work).
+Constraints 1–2 ms / 15,490 work, fragments 3–4 ms / 54,398 work,
+quantization 14–24 ms / 244,053 work, output 3–6 ms / 24,384 work.
+Total 323–461 ms, same 8,128 output triangles and 3,392,899 work.
+These are diagnostic wall-clock observations, not a comparison against
+the user's Windows hardware or a speedup claim.
+
+For a reproducible ordinary public API benchmark (including output
+geometry/corner provenance bit digest, but excluding checking/digest from
+the timed interval):
+
+```sh
+cargo run --release -p lutinrs-three --example boolean_terrain_bench -- 5
+cargo run --release -p lutinrs-three --example boolean_model_suite -- all 40
+```
+
+The first actual normal-release terrain check returned 8,128 triangles,
+three near-ULP contractions, zero exact-bit contractions, closed topology,
+3,392,899 work and digest `b1f8dae18ef81467`.
+
+### Final strict normal-release results
+
+Actual native Linux normal release (Rust 1.101.0, no opt-level override);
+all core Boolean source files used by these runs are the exact blobs
+published with this follow-up. The separate r188 comparison fixtures
+added upstream do not participate in these Boolean tests.
+
+| Workload | Observed result |
+| --- | --- |
+| Focused regression tests | 6/6, 0.72 s |
+| Exact-top ground cascades, 8 seeds ×40 | **320/320**, max 6,276 triangles, 3 near-ULP contractions |
+| Elevated (y=.53) companion cascades, same seeds | **319/320** (99.6875%) |
+| Coplanar cylinder holes, sides 3–64 | **62/62** |
+| 0.005 box triples | **3/3**, maximum scale-relative identity absolute error 7.94e-23 |
+| Prior separate cascade | **40/40**, 50.85 s under shared load |
+| Prior overlapping rotated cascade | **40/40**, final 15,664 triangles, volume 494.48472103, elapsed 38.36 s |
+| Prior rotated pairs | box/sphere/cylinder 100/100 each, torus 99/100; **399/400 complete triples**, 1198/1200 operations |
+| Dense 51,600 input + 288 cutter | **success**, 51,636 output triangles, 25,820 geometric vertices, work 24,816,427 |
+| Original fox body 50,204 triangles | **40/40** |
+| Original tree leaves 39,296 triangles | **40/40** |
+| Original tree trunk 28,772 triangles | **40/40** |
+| Original vase 4,032 triangles | **40/40** |
+
+All accepted results were checked by the full production output topology
+and pair predicates, in addition to the benchmark's independent closed
+topology/volume checks. Maximum model output 50,438 triangles and model
+work 24,350,225. The overlap's cut 28 again succeeds, with two exact-bit
+link contractions and volume 499.58440333. Its contradictory diagnostic
+slivers were not selected for output (`discarded_conflicting_slivers=0`);
+no contradictory representable face passed. Actual production old random
+maximum identity absolute error 3.385081992490768e-8. Ordinary roundoff
+volume differences are within the scale-specific suite tolerances.
+
+Only two ordinary fixture categories had remaining explicit rejections:
+elevated seed3 step30 (radius .48229989, x -1.19749713, z -.07566833,
+Precision); and the already-known torus case1 Intersection/Difference
+Precision. No bad topology/physical volume result was accepted in this
+suite. Do not infer a proof of arbitrary exact mesh CSG for all possible
+input, nor equality to the user's independent random seeds. Point tangent,
+unrepresentable narrow features, ill-conditioned or nonmanifold input can
+still reject; no general distance-based weld or validation bypass is used.
+
+All timings are actual host wall time under varying concurrent load,
+not a controlled performance comparison or user Windows measurements.
+Only Boolean-related example/test executions were performed.
+- `42105576f4f8c734a5b1a8fcf9e2591b09c7cc9c88b185bed64b9840eb6c6bc1`  strict-focused.log
+- `faf373c8eca878adc9a9150cdaf85a89a5e4e4c4ee71e17381e5739ba7b8199d`  strict-overlap.log
+- `e29e0a1dc6528b5d56d7a52da324c8594c76a34de19c2dcbd3bac2b3a1233202`  strict-disjoint.log
+- `ab9bbe02d88b1b15df9c53786a6fa0aac4aeb7214419f816f66d48582f8dc484`  strict-random.log
+- `5121515ea4f16ce522b788c0bbdc2a400233c512bad672b1a03b8a6361e40a06`  strict-dense.log
+- `5b8c4dd63c5ce94910be675d75b1e28a9ebad18c2d86c6af53ae43337f5e1875`  strict-ground.log
+- `e58b223130baebe3cb78346c00e38f473063991db169cce8962ad25d1f88d396`  strict-elevated.log
+- `c323053430ce5cfcdbf55687a2a667cef4fbd9c1dbd34b9b8348a1b0ed480cd5`  strict-holes.log
+- `4fd4e4a2a32514996ad9fd16f2bf4024303dc8e2f636a422722b3690f7a13307`  strict-tiny.log
+- `18ec2f6d368639fafc6688de1689ead364bba1729a2f05b82a81b8a0cda7bc55`  strict-models.log

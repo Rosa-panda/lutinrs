@@ -106,7 +106,45 @@ impl Planar{
         }
         hi-lo>64.0*f64::EPSILON
     }
+    fn proper_cross(&self,u:usize,v:usize,a:usize,b:usize)->bool{
+        if u==a||u==b||v==a||v==b{return false;}
+        let signs=[orient(self.q(u),self.q(v),self.q(a)),orient(self.q(u),self.q(v),self.q(b)),orient(self.q(a),self.q(b),self.q(u)),orient(self.q(a),self.q(b),self.q(v))];
+        let opposite=|a:f64,b:f64|(a<0.0&&b>0.0)||(a>0.0&&b<0.0);
+        opposite(signs[0],signs[1])&&opposite(signs[2],signs[3])
+    }
+    // Remove only a diagonal truly crossed by the segment. This avoids
+    // cavity strips enclosing unrelated protected edges around a concave fan.
+    fn flip_towards(&mut self,u:usize,v:usize,work:&mut Work)->R<bool>{
+        let mut edges=BTreeMap::<Edge,Vec<(usize,usize,usize,usize)>>::new();
+        work.take(self.faces.len().checked_mul(3).ok_or(E::Limit)?)?;
+        for (i,f) in self.faces.iter().enumerate(){for k in 0..3{let(a,b,c)=(f[k],f[(k+1)%3],f[(k+2)%3]);edges.entry(edge(a,b)).or_default().push((i,a,b,c));}}
+        for (&key,faces) in &edges{
+            if !self.proper_cross(u,v,key.0,key.1)||self.protected.contains(&key)||faces.len()!=2{continue;}
+            let (i,a,b,c)=faces[0];let(j,bb,aa,d)=faces[1];
+            if a!=aa||b!=bb||c==d||edges.contains_key(&edge(c,d))||self.proper_cross(u,v,c,d){continue;}
+            if let(Ok(x),Ok(y))=(self.triangle([c,d,b]),self.triangle([d,c,a])){
+                self.faces[i]=x;self.faces[j]=y;return Ok(true);
+            }
+        }
+        Ok(false)
+    }
     fn constraint_piece(&mut self,u:usize,v:usize,work:&mut Work)->R<()>{
+        let target=edge(u,v);
+        if self.has_edge(target){self.protected.insert(target);return Ok(());}
+        work.take(self.faces.len())?;
+        let before=self.faces.clone();
+        match self.cavity(u,v,work){
+            Ok(())=>return Ok(()),
+            Err(E::Precision)|Err(E::NonManifold)=>self.faces=before,
+            Err(e)=>return Err(e),
+        }
+        for _ in 0..self.faces.len(){
+            if self.has_edge(target){self.protected.insert(target);return Ok(());}
+            if !self.flip_towards(u,v,work)?{break;}
+        }
+        self.cavity(u,v,work)
+    }
+    fn cavity(&mut self,u:usize,v:usize,work:&mut Work)->R<()>{
         let target=edge(u,v);if self.has_edge(target){self.protected.insert(target);return Ok(());}
         let mut removed=Vec::new();
         work.take(self.faces.len())?;
@@ -213,7 +251,7 @@ impl Planar{
         out.push(self.triangle([ring[0],ring[1],ring[2]])?);Ok(out)
     }
 }
-pub(super) fn triangulate(face:Triangle,which:usize,original:[usize;3],points:&BTreeSet<usize>,segments:&BTreeSet<Edge>,nodes:&Nodes,work:&mut Work)->R<Vec<Face>>{
+pub(super) fn triangulate(face:Triangle,which:usize,original:[usize;3],points:&BTreeSet<usize>,segments:&BTreeSet<Edge>,nodes:&Nodes,work:&mut Work)->R<(Vec<Face>,BTreeSet<Edge>)>{
     if points.len()>MAX_FACE_FRAGMENTS||segments.len()>MAX_FACE_FRAGMENTS{return Err(E::Limit);}
     let axis=(0..3).max_by(|&a,&b|face.normal[a].abs().total_cmp(&face.normal[b].abs())).ok_or(E::Precision)?;
     let sign=if face.normal[axis]>0.0{1.0}else{-1.0};
@@ -247,6 +285,11 @@ pub(super) fn triangulate(face:Triangle,which:usize,original:[usize;3],points:&B
     for &id in points{planar.insert(id,work)?;}
     for &(u,v) in segments{planar.constraint(u,v,work)?;}
     planar.improve(work)?;
-    Ok(planar.faces)
+    // Every protected segment must still be represented by a mesh edge.
+    // Build the final set once, also bounding the additional linear work.
+    work.take(planar.faces.len().checked_mul(3).ok_or(E::Limit)?)?;
+    let edges=planar.faces.iter().flat_map(|f|(0..3).map(move |i|edge(f[i],f[(i+1)%3]))).collect::<BTreeSet<_>>();
+    if !planar.protected.is_subset(&edges){return Err(E::Precision);}
+    Ok((planar.faces,planar.protected))
 }
 
