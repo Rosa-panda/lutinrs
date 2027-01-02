@@ -692,12 +692,18 @@ mod native {
             struct NativeRect { x: usize, y: usize, width: usize, height: usize }
             self.same(&pipeline.pipeline)?;
             self.same(draw.target)?;
+            if plan.preserve_color() && draw.target.initialized_mips.get() & (1 << draw.mip) == 0 {
+                return Err(GpuError::InvalidDescriptor("cannot load uninitialized Metal color attachment"));
+            }
             let mut owners = vec![&pipeline.pipeline, draw.target];
             if let Some((resolve, _)) = draw.resolve { self.same(resolve)?; owners.push(resolve); }
             match (&pipeline.depth, &draw.depth) {
                 (Some(state), Some(depth)) => {
                     self.same(state)?;
                     self.same(depth.texture)?;
+                    if plan.preserve_depth() && depth.texture.initialized_mips.get() & (1 << depth.mip) == 0 {
+                        return Err(GpuError::InvalidDescriptor("cannot load uninitialized Metal depth attachment"));
+                    }
                     owners.push(state);
                     owners.push(depth.texture);
                 }
@@ -732,7 +738,7 @@ mod native {
             let attachment = color_attachment(pass.as_ptr())?;
             send!(attachment, c"setTexture:", (), Object => draw.target.ptr());
             send!(attachment, c"setLevel:", (), usize => draw.mip as usize);
-            send!(attachment, c"setLoadAction:", (), usize => LOAD_CLEAR);
+            send!(attachment, c"setLoadAction:", (), usize => if plan.preserve_color() { 1 } else { LOAD_CLEAR });
             if let Some((resolve, mip)) = draw.resolve {
                 send!(attachment, c"setResolveTexture:", (), Object => resolve.ptr());
                 send!(attachment, c"setResolveLevel:", (), usize => mip as usize);
@@ -748,7 +754,7 @@ mod native {
                 let attachment = object(send!(pass.as_ptr(), c"depthAttachment", Object), "depthAttachment")?;
                 send!(attachment.as_ptr(), c"setTexture:", (), Object => depth.texture.ptr());
                 send!(attachment.as_ptr(), c"setLevel:", (), usize => depth.mip as usize);
-                send!(attachment.as_ptr(), c"setLoadAction:", (), usize => LOAD_CLEAR);
+                send!(attachment.as_ptr(), c"setLoadAction:", (), usize => if plan.preserve_depth() { 1 } else { LOAD_CLEAR });
                 send!(attachment.as_ptr(), c"setStoreAction:", (), usize => STORE);
                 send!(attachment.as_ptr(), c"setClearDepth:", (), f64 => f64::from(depth.clear));
             }

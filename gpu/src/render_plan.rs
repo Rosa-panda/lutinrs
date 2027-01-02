@@ -16,6 +16,10 @@ pub struct GraphRenderDescriptor<'a> {
     pub color: ColorTargetState,
     pub depth: Option<DepthState>,
     pub samples: u32,
+    /// Load the previous initialized color mip rather than clearing it.
+    pub preserve_color: bool,
+    /// Load the previous initialized depth mip rather than clearing it.
+    pub preserve_depth: bool,
     pub topology: PrimitiveTopology,
     pub front_face: FrontFace,
     pub cull: CullMode,
@@ -37,6 +41,8 @@ pub struct RenderPlan {
     pub(crate) color: ColorTargetState,
     pub(crate) depth: Option<DepthState>,
     samples: u32,
+    preserve_color: bool,
+    preserve_depth: bool,
     pub(crate) topology: PrimitiveTopology,
     pub(crate) front_face: FrontFace,
     pub(crate) cull: CullMode,
@@ -77,6 +83,9 @@ impl GraphRenderDescriptor<'_> {
         if self.topology == PrimitiveTopology::PointList {
             return Err(invalid("graph point-size output is not yet implemented"));
         }
+        if self.preserve_color && self.samples != 1 || self.preserve_depth && self.depth.is_none() {
+            return Err(invalid("unsupported graph attachment load policy"));
+        }
         if !matches!(self.samples, 1 | 2 | 4 | 8) { return Err(invalid("unsupported graph sample count")); }
         if self.color.format.is_depth() || self.color.write_mask & !0xf != 0
             || self.depth.is_some_and(|depth| !depth.format.is_depth()) {
@@ -103,7 +112,7 @@ impl GraphRenderDescriptor<'_> {
                 return Err(invalid("vertex layout does not provide required typed graph input"));
             }
         }
-        Ok(RenderPlan { vertex_buffers: layouts, color: self.color, depth: self.depth, samples: self.samples, topology: self.topology,
+        Ok(RenderPlan { vertex_buffers: layouts, color: self.color, depth: self.depth, samples: self.samples, preserve_color: self.preserve_color, preserve_depth: self.preserve_depth, topology: self.topology,
             front_face: self.front_face, cull: self.cull, bindings: bindings.into_values().collect() })
     }
 }
@@ -113,6 +122,8 @@ impl RenderPlan {
     pub const fn color(&self) -> ColorTargetState { self.color }
     pub const fn depth(&self) -> Option<DepthState> { self.depth }
     pub const fn samples(&self) -> u32 { self.samples }
+    pub const fn preserve_color(&self) -> bool { self.preserve_color }
+    pub const fn preserve_depth(&self) -> bool { self.preserve_depth }
     pub const fn topology(&self) -> PrimitiveTopology { self.topology }
     pub const fn front_face(&self) -> FrontFace { self.front_face }
     pub const fn cull_mode(&self) -> CullMode { self.cull }

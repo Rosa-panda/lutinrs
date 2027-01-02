@@ -24,11 +24,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         VertexAttribute { location: 1, offset: 16, format: VertexFormat::Float32x3 },
     ];
     let layouts = [VertexBufferLayout { stride: 28, step: VertexStepMode::Vertex, attributes: &attributes }];
-    let pipeline = device.create_graph_pipeline(GraphRenderDescriptor {
+    let descriptor = GraphRenderDescriptor {
         vertex: &vertex, fragment: &fragment, vertex_buffers: &layouts,
         color: ColorTargetState { format: TextureFormat::Rgba8Unorm, blend: None, write_mask: 0xf },
-        depth: Some(DepthState { format: TextureFormat::Depth32Float, write: true, compare: CompareFunction::Less }), samples: 1, topology: PrimitiveTopology::TriangleList, front_face: FrontFace::CounterClockwise, cull: CullMode::None,
-    })?;
+        depth: Some(DepthState { format: TextureFormat::Depth32Float, write: true, compare: CompareFunction::Less }), samples: 1, preserve_color: false, preserve_depth: false, topology: PrimitiveTopology::TriangleList, front_face: FrontFace::CounterClockwise, cull: CullMode::None,
+    };
+    let pipeline = device.create_graph_pipeline(descriptor)?;
+    let preserve_pipeline = device.create_graph_pipeline(GraphRenderDescriptor { preserve_color: true, preserve_depth: true, ..descriptor })?;
     let values = [
         -0.75f32, -0.75, 0.2, 1.0, 0.0, 1.0, 0.0,
         0.75, -0.75, 0.2, 1.0, 0.0, 1.0, 0.0,
@@ -47,8 +49,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let depth = device.create_texture(TextureDescriptor::new(Extent2d::new(8, 8)?, TextureFormat::Depth32Float, 1, 1, TextureUsage::RENDER_ATTACHMENT)?)?;
     let buffers = [VertexBufferBinding { buffer: &vertices, offset: 0 }];
     let draw = DrawRequest { vertex_buffers: &buffers, index: None,
-        range: DrawRange { first: 0, count: 6 }, instances: DrawRange { first: 0, count: 1 }, base_vertex: 0, bindings: &[], depth: Some(DepthTarget { texture: &depth, mip: 0, clear: 1.0 }), resolve: None };
+        range: DrawRange { first: 0, count: 3 }, instances: DrawRange { first: 0, count: 1 }, base_vertex: 0, bindings: &[], depth: Some(DepthTarget { texture: &depth, mip: 0, clear: 1.0 }), resolve: None };
     device.draw_graph(&pipeline, &target, 0, draw, [0.0, 0.0, 0.0, 1.0])?;
+    device.draw_graph(&preserve_pipeline, &target, 0, DrawRequest { range: DrawRange { first: 3, count: 3 }, ..draw }, [0.0; 4])?;
     let mut pixels = vec![0; 8 * 8 * 4];
     device.read_texture(&target, 0, &mut pixels)?;
     let green = pixels.as_chunks::<4>().0.iter().filter(|pixel| **pixel == [0, 255, 0, 255]).count();

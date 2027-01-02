@@ -315,13 +315,13 @@ pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
     use crate::api::{BlendFactor, BlendOperation, CullMode, FrontFace, PrimitiveTopology, VertexFormat, VertexStepMode};
     let format = super::native_format(plan.color.format);
     let attachment = AttachmentDescription {
-        flags: 0, format, samples: plan.samples(), load_op: 1, store_op: i32::from(plan.samples() != 1), stencil_load_op: 2, stencil_store_op: 1,
+        flags: 0, format, samples: plan.samples(), load_op: i32::from(!plan.preserve_color()), store_op: i32::from(plan.samples() != 1), stencil_load_op: 2, stencil_store_op: 1,
         initial_layout: COLOR_LAYOUT, final_layout: COLOR_LAYOUT,
     };
     let mut attachments = vec![attachment];
     let depth = plan.depth().map(|d| {
         attachments.push(AttachmentDescription { flags: 0, format: super::native_format(d.format),
-            samples: plan.samples(), load_op: 1, store_op: 0, stencil_load_op: 2, stencil_store_op: 1,
+            samples: plan.samples(), load_op: i32::from(!plan.preserve_depth()), store_op: 0, stencil_load_op: 2, stencil_store_op: 1,
             initial_layout: 3, final_layout: 3 });
         AttachmentReference { attachment: 1, layout: 3 }
     });

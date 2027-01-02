@@ -260,3 +260,5 @@ render pipeline paths remain explicitly pending.
 Both persistent native backends implement optional depth attachment clear/test/write/compare for graph color rendering. Depth-only passes and multisample resolve remain pending. Native execution of this stage is not validated here.
 
 Multisample graph descriptors specify `samples` (1/2/4/8). Metal and Vulkan resolve into a separately supplied `DrawRequest.resolve` single-sample color target. Native format/sample support is required. MSAA attachments are not directly readable.
+
+Graph pipelines may preserve prior initialized color and/or depth contents for sequential compositing. The clear values are ignored for preserved attachments; uninitialized loads are rejected, and multisample color preservation is not offered because color samples are discarded on resolve. This is not yet a retained multi-draw encoder.

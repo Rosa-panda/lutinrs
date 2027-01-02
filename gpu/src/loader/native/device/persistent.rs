@@ -467,6 +467,7 @@ const SHADER_STAGE: u32 = 0x8 | 0x80;
 const SHADER_READ_ACCESS: u32 = 0x20;
 const COLOR_STAGE: u32 = 0x400;
 const COLOR_WRITE: u32 = 0x100;
+const COLOR_ACCESS: u32 = 0x80 | COLOR_WRITE;
 const UNKNOWN: i32 = -1;
 const TRANSFER_READ: u32 = 0x800;
 const TRANSFER_WRITE: u32 = 0x1000;
@@ -501,7 +502,7 @@ impl PersistentTexture {
         if matches!(next, TRANSFER_SRC | SHADER_READ) && previous == UNDEFINED {
             return Err(GpuError::InvalidDescriptor("cannot read uninitialized texture mip"));
         }
-        let destination_access = match next { TRANSFER_SRC => TRANSFER_READ, COLOR_ATTACHMENT => COLOR_WRITE, DEPTH_ATTACHMENT => DEPTH_ACCESS, SHADER_READ => SHADER_READ_ACCESS, _ => TRANSFER_WRITE };
+        let destination_access = match next { TRANSFER_SRC => TRANSFER_READ, COLOR_ATTACHMENT => COLOR_ACCESS, DEPTH_ATTACHMENT => DEPTH_ACCESS, SHADER_READ => SHADER_READ_ACCESS, _ => TRANSFER_WRITE };
         Ok((index, stage, ImageBarrier {
             s_type: 45, next: ptr::null(), src_access: access, dst_access: destination_access,
             old_layout: previous, new_layout: next, src_family: u32::MAX, dst_family: u32::MAX,
@@ -857,13 +858,19 @@ impl PersistentDevice {
         }))
     }
 
-    pub(crate) fn draw_graph(&self, pipeline: &Rc<PersistentRenderPipeline>, _plan: &crate::render_plan::RenderPlan,
+    pub(crate) fn draw_graph(&self, pipeline: &Rc<PersistentRenderPipeline>, plan: &crate::render_plan::RenderPlan,
         draw: crate::render_plan::PreparedDraw<'_, PersistentTexture, PersistentBuffer, PersistentResource, PersistentResource>) -> Result<(), GpuError> {
         self.texture_owner(draw.target)?;
+        if plan.preserve_color() && draw.target.layouts.get()[draw.target.mip_index(draw.mip)?] == UNDEFINED {
+            return Err(GpuError::InvalidDescriptor("cannot load uninitialized Vulkan color attachment"));
+        }
         if let Some((resolve, _)) = draw.resolve { self.texture_owner(resolve)?; }
         if let Some(depth) = &draw.depth {
             self.texture_owner(depth.texture)?;
-            depth.texture.mip_index(depth.mip)?;
+            let index = depth.texture.mip_index(depth.mip)?;
+            if plan.preserve_depth() && depth.texture.layouts.get()[index] == UNDEFINED {
+                return Err(GpuError::InvalidDescriptor("cannot load uninitialized Vulkan depth attachment"));
+            }
             if !depth.clear.is_finite() { return Err(GpuError::InvalidDescriptor("invalid depth clear")); }
         }
         if !Rc::ptr_eq(&self.0, &pipeline.context) {
