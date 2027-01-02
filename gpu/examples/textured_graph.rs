@@ -3,7 +3,8 @@ use lutinrs_gpu::{Backend, BufferDescriptor, BufferUsage, Extent2d, TextureDescr
 use lutinrs_gpu::api::{AddressMode, BorderColor, ColorTargetState, PolygonMode, CullMode, DrawRange, FilterMode, FrontFace, PrimitiveTopology, SamplerDescriptor, Scissor, TextureAspect, TextureViewDescriptor, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode};
 use lutinrs_gpu::native_device::{DrawRequest, DrawSpan, GraphBinding, GraphBindingResource, NativeDevice, VertexBufferBinding};
 use lutinrs_gpu::render_plan::GraphRenderDescriptor;
-use lutinrs_gpu::shader::{Float, Float2, Float4, Graph, Interpolation};
+use lutinrs_gpu::shader::{BindingKind, ValueKind, Float, Float2, Float4, Graph, Interpolation};
+use lutinrs_gpu::uniform::{UniformData, pack_uniform};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let backend = if cfg!(any(target_os = "macos", target_os = "ios")) { Backend::Metal } else { Backend::Vulkan };
@@ -153,12 +154,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ..SamplerDescriptor::default()
     })?;
     let matrix = device.create_buffer(BufferDescriptor::new(if palette { 128 } else { 64 }, BufferUsage::UNIFORM | BufferUsage::COPY_DESTINATION)?)?;
-    let identity: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
-    let matrix_bytes: Vec<u8> = identity.into_iter().flat_map(f32::to_ne_bytes).collect();
-    if palette { device.write_buffer(&matrix, 0, &[0; 64])?; }
-    device.write_buffer(&matrix, if palette { 64 } else { 0 }, &matrix_bytes)?;
+    let identity = [[1.0,0.0,0.0,0.0], [0.0,1.0,0.0,0.0], [0.0,0.0,1.0,0.0], [0.0,0.0,0.0,1.0]];
+    let matrix_bytes = if palette { pack_uniform(BindingKind::UniformMat4Array(2), UniformData::Mat4Palette(&[[[0.0;4];4], identity]))? }
+        else { pack_uniform(BindingKind::UniformMat4, UniformData::Mat4(&identity))? };
+    device.write_buffer(&matrix, 0, &matrix_bytes)?;
     let tint = device.create_buffer(BufferDescriptor::new(272, BufferUsage::UNIFORM | BufferUsage::COPY_DESTINATION)?)?;
-    let tint_bytes: Vec<u8> = [1.0f32; 4].into_iter().flat_map(f32::to_ne_bytes).collect();
+    let tint_bytes = pack_uniform(BindingKind::Uniform(ValueKind::Vec4), UniformData::ScalarVector(&[1.0;4]))?;
     device.write_buffer(&tint, 256, &tint_bytes)?;
     let target = device.create_texture(TextureDescriptor::new(
         Extent2d::new(8, 8)?, TextureFormat::Rgba8Unorm, 1, 1,
