@@ -409,7 +409,7 @@ impl Writer {
         if let Some(indices)=indices{if indices.is_empty()||indices.iter().any(|&i|i as usize>=positions.len()){return Err(ExportError::InvalidAttribute);}}
         let mut lo=positions[0];let mut hi=lo;
         for p in positions{lo.x=lo.x.min(p.x);lo.y=lo.y.min(p.y);lo.z=lo.z.min(p.z);hi.x=hi.x.max(p.x);hi.y=hi.y.max(p.y);hi.z=hi.z.max(p.z);}
-        let mut unsupported=mat.maps.clone();if mode==0{unsupported.map=None;}
+        let mut unsupported=mat.maps.clone();unsupported.map=None;
         if unsupported.has_any()||mat.maps.map.as_ref().is_some_and(|map|uvs.is_empty()||map.channel!=0){return Err(ExportError::UnsupportedFeature("line/point texture attributes"));}
         if !uvs.is_empty()&&(uvs.len()!=positions.len()||uvs.iter().any(|uv|!uv.is_finite())){return Err(ExportError::InvalidAttribute);}
         let mut material=mat.clone();
@@ -800,8 +800,8 @@ impl Writer {
                 crate::AdditionalObject::Sprite(_) => return Err(ExportError::UnsupportedFeature("sprite billboard")),
                 crate::AdditionalObject::Line(l) | crate::AdditionalObject::LineLoop(l) | crate::AdditionalObject::LineSegments(l) => {
                     l.geometry.validate().map_err(|_|ExportError::InvalidAttribute)?;
-                    l.validate_colors().map_err(|_|ExportError::InvalidAttribute)?;
-                    format!(",\"mesh\":{}",self.linear_mesh(&l.name,&l.geometry.positions,Some(&l.geometry.indices),&l.colors,&l.vertex_alpha,&[],&l.material,1)?)
+                    l.validate_colors().map_err(|_|ExportError::InvalidAttribute)?;l.validate_uvs().map_err(|_|ExportError::InvalidAttribute)?;
+                    format!(",\"mesh\":{}",self.linear_mesh(&l.name,&l.geometry.positions,Some(&l.geometry.indices),&l.colors,&l.vertex_alpha,&l.uvs,&l.material,1)?)
                 }
                 crate::AdditionalObject::Points(p) => {
                     p.geometry.validate().map_err(|_|ExportError::InvalidAttribute)?;

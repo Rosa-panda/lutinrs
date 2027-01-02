@@ -11,10 +11,10 @@ impl fmt::Display for ObjectError{fn fmt(&self,f:&mut fmt::Formatter<'_>)->fmt::
 impl Error for ObjectError{}
 
 #[derive(Clone,Debug,PartialEq)]
-pub struct LineObject{pub object:Object3D,pub geometry:LineGeometry,pub material:MeshStandardMaterial,pub line_distances:Vec<[f32;2]>,pub colors:Vec<Color>,pub vertex_alpha:Vec<f32>}
+pub struct LineObject{pub object:Object3D,pub geometry:LineGeometry,pub material:MeshStandardMaterial,pub line_distances:Vec<[f32;2]>,pub colors:Vec<Color>,pub vertex_alpha:Vec<f32>,pub uvs:Vec<Vector2>}
 impl LineObject{
     pub(crate) fn new(geometry:LineGeometry,material:MeshStandardMaterial,continuous:bool)->Result<Self,ObjectError>{
-        geometry.validate()?;let mut out=Self{object:Object3D::new(),geometry,material,line_distances:Vec::new(),colors:Vec::new(),vertex_alpha:Vec::new()};out.compute_line_distances(continuous)?;Ok(out)
+        geometry.validate()?;let mut out=Self{object:Object3D::new(),geometry,material,line_distances:Vec::new(),colors:Vec::new(),vertex_alpha:Vec::new(),uvs:Vec::new()};out.compute_line_distances(continuous)?;Ok(out)
     }
     /// Optional linear RGB per geometry position, multiplied by the material
     /// only with vertex_colors enabled. Empty restores uniform line color.
@@ -27,6 +27,8 @@ impl LineObject{
     pub fn set_vertex_alpha(&mut self,alpha:Vec<f32>)->Result<&mut Self,ObjectError>{
         validate_vertex_alpha(&alpha,self.geometry.positions.len())?;self.vertex_alpha=alpha;Ok(self)
     }
+    pub fn set_uvs(&mut self,uvs:Vec<Vector2>)->Result<&mut Self,ObjectError>{validate_linear_uvs(&uvs,self.geometry.positions.len())?;self.uvs=uvs;Ok(self)}
+    pub fn validate_uvs(&self)->Result<(),ObjectError>{validate_linear_uvs(&self.uvs,self.geometry.positions.len())}
     pub fn validate_colors(&self)->Result<(),ObjectError>{
         validate_vertex_alpha(&self.vertex_alpha,self.geometry.positions.len())?;
         if !self.colors.is_empty()&&self.colors.len()!=self.geometry.positions.len()||self.colors.iter().any(|c|!c.is_finite()){return Err(ObjectError::InvalidParameter);}
@@ -92,12 +94,12 @@ impl Points{
     /// Optional authored UV0 read once per point (as in r188 USE_POINTS_UV).
     /// Empty UVs select generated sprite-fragment coordinates instead.
     pub fn set_uvs(&mut self,uvs:Vec<Vector2>)->Result<&mut Self,ObjectError>{
-        validate_point_uvs(&uvs,self.geometry.positions.len())?;self.uvs=uvs;Ok(self)
+        validate_linear_uvs(&uvs,self.geometry.positions.len())?;self.uvs=uvs;Ok(self)
     }
-    pub fn validate_uvs(&self)->Result<(),ObjectError>{validate_point_uvs(&self.uvs,self.geometry.positions.len())}
+    pub fn validate_uvs(&self)->Result<(),ObjectError>{validate_linear_uvs(&self.uvs,self.geometry.positions.len())}
     pub fn from_positions(positions:Vec<Vector3>)->Result<Self,ObjectError>{Self::new(PointsGeometry::new(positions)?,PointsMaterial::default())}
 }
-fn validate_point_uvs(uvs:&[Vector2],count:usize)->Result<(),ObjectError>{if !uvs.is_empty()&&uvs.len()!=count||uvs.iter().any(|uv|!uv.is_finite()){return Err(ObjectError::InvalidParameter);}Ok(())}
+fn validate_linear_uvs(uvs:&[Vector2],count:usize)->Result<(),ObjectError>{if !uvs.is_empty()&&uvs.len()!=count||uvs.iter().any(|uv|!uv.is_finite()){return Err(ObjectError::InvalidParameter);}Ok(())}
 impl Deref for Points{type Target=Object3D;fn deref(&self)->&Object3D{&self.object}}
 impl DerefMut for Points{fn deref_mut(&mut self)->&mut Object3D{&mut self.object}}
 impl From<Points> for Node{fn from(v:Points)->Node{Node::Additional(Box::new(AdditionalObject::Points(v)))}}
