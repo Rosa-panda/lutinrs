@@ -113,8 +113,10 @@ same graph lowers to complete SPIR-V 1.0 and Metal vertex/fragment modules; it e
 shared nodes once, rather than repeatedly expanding an expression tree.
 Arithmetic, dot/cross/normalize/reflect, clamp/mix/pow, vector scaling and
 components are supported. Vertex position and typed interpolated varyings can be linked to fragment
-inputs before native pipeline creation. Compute stages, texture sampling,
-matrices, bindings and control flow are not yet part of this initial lowering.
+inputs before native pipeline creation. Color texture2D and sampler bindings lower to separate Vulkan set-zero
+resources and matching Metal indices; implicit fragment sampling and explicit
+LOD sampling are implemented. Compute stages, depth comparison sampling,
+matrices, uniform/storage shader bindings and control flow remain pending.
 
 The `command_state` module supplies reusable render/compute/copy encoder
 state transitions, checked buffer-copy ranges and monotonic retirement
@@ -130,3 +132,9 @@ and surface owners. The table rejects stale/cross-device identities and returns
 removed owners for native completion-based retirement. An undrained retirement
 queue intentionally retains its owners rather than destroying potentially in-use
 resources. The concrete generic device implementations must manage both.
+
+Backend-independent bind-group and render-target metadata validators check
+binding type, ranges/alignment, sampled view/sampler compatibility, attachment
+format, extent, mip, sample count and resolve compatibility. Native resource
+ownership, descriptor updates, depth/resolve execution and format capabilities
+still require the general Vulkan/Metal device adapter.

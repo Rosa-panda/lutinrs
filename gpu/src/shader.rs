@@ -2,8 +2,8 @@
 //!
 //! A single DAG emits both a complete SPIR-V 1.0 shader module and equivalent
 //! MSL source. This initial scalar/vector subset covers arithmetic, interpolation
-//! and common lighting expressions. Textures, matrices, uniform blocks, control
-//! flow and compute entry points are separate future lowering.
+//! and common lighting expressions, including color texture/sampler bindings.
+//! Matrices, uniform blocks, control flow and compute stages remain future lowering.
 use crate::GpuError;
 use std::fmt::Write;
 use std::marker::PhantomData;
@@ -73,6 +73,7 @@ enum Op {
     Dot(usize, usize), Normalize(usize), Cross(usize, usize), Reflect(usize, usize),
     Clamp(usize, usize, usize), Mix(usize, usize, usize), Pow(usize, usize),
     Compose4(usize, usize), Xyz(usize), Extract(usize, u8),
+    Sample { texture: u8, sampler: u8, uv: usize, lod: Option<usize> },
 }
 
 #[derive(Clone, Copy)]
@@ -82,6 +83,7 @@ pub struct Graph {
     id: u64,
     nodes: Vec<Node>,
     inputs: [Option<usize>; MAX_INPUTS],
+    bindings: [Option<BindingKind>; MAX_INPUTS],
 }
 
 /// Native shader source for one fragment entry named gpu_fragment. SPIR-V
@@ -89,11 +91,24 @@ pub struct Graph {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InterfaceVariable { pub location: u8, pub kind: ValueKind }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BindingKind { ColorTexture2d, Sampler }
+
+/// Fixed descriptor-set zero binding, mapped to the same Metal texture or sampler index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShaderBinding { pub binding: u8, pub kind: BindingKind }
+
+#[derive(Clone, Copy, Debug)]
+pub struct Texture2d { graph: u64, binding: u8 }
+#[derive(Clone, Copy, Debug)]
+pub struct Sampler { graph: u64, binding: u8 }
+
 #[derive(Clone, Debug)]
 pub struct FragmentShader {
     pub spirv: Vec<u32>,
     pub metal: String,
     pub inputs: Vec<InterfaceVariable>,
+    pub bindings: Vec<ShaderBinding>,
 }
 
 #[derive(Clone, Debug)]
@@ -102,6 +117,7 @@ pub struct VertexShader {
     pub metal: String,
     pub inputs: Vec<InterfaceVariable>,
     pub varyings: Vec<InterfaceVariable>,
+    pub bindings: Vec<ShaderBinding>,
 }
 
 /// Typed graph output associated with one interpolated vertex/fragment location.
@@ -130,13 +146,18 @@ pub fn validate_link(vertex: &VertexShader, fragment: &FragmentShader) -> Result
             return Err(GpuError::InvalidDescriptor("vertex varying does not match fragment input"));
         }
     }
+    for binding in &fragment.bindings {
+        if vertex.bindings.iter().any(|other| other.binding == binding.binding && other.kind != binding.kind) {
+            return Err(GpuError::InvalidDescriptor("vertex and fragment shader binding type conflict"));
+        }
+    }
     Ok(())
 }
 
 impl Graph {
     pub fn new() -> Result<Self, GpuError> {
         let id = crate::resource::allocate_id(&NEXT_GRAPH)?;
-        Ok(Self { id, nodes: Vec::new(), inputs: [None; MAX_INPUTS] })
+        Ok(Self { id, nodes: Vec::new(), inputs: [None; MAX_INPUTS], bindings: [None; MAX_INPUTS] })
     }
 
     pub fn len(&self) -> usize { self.nodes.len() }
@@ -178,6 +199,50 @@ impl Graph {
         let expr = self.push(Op::Input(location))?;
         self.inputs[slot] = Some(expr.index);
         Ok(expr)
+    }
+
+    fn bind(&mut self, binding: u8, kind: BindingKind) -> Result<(), GpuError> {
+        let index = usize::from(binding);
+        // Keep within the common Metal sampler-index baseline and one
+        // descriptor-set-zero namespace for Vulkan.
+        if index >= MAX_INPUTS || (kind == BindingKind::Sampler && index >= 16) {
+            return Err(GpuError::InvalidDescriptor("shader resource binding limit"));
+        }
+        if self.bindings[index].is_some_and(|previous| previous != kind) {
+            return Err(GpuError::InvalidDescriptor("shader resource binding type conflict"));
+        }
+        self.bindings[index] = Some(kind);
+        Ok(())
+    }
+
+    pub fn texture2d(&mut self, binding: u8) -> Result<Texture2d, GpuError> {
+        self.bind(binding, BindingKind::ColorTexture2d)?;
+        Ok(Texture2d { graph: self.id, binding })
+    }
+
+    pub fn sampler(&mut self, binding: u8) -> Result<Sampler, GpuError> {
+        self.bind(binding, BindingKind::Sampler)?;
+        Ok(Sampler { graph: self.id, binding })
+    }
+
+    fn sample_node(&mut self, texture: Texture2d, sampler: Sampler, uv: Expr<Float2>, lod: Option<Expr<Float>>) -> Result<Expr<Float4>, GpuError> {
+        if texture.graph != self.id || sampler.graph != self.id
+            || self.bindings[usize::from(texture.binding)] != Some(BindingKind::ColorTexture2d)
+            || self.bindings[usize::from(sampler.binding)] != Some(BindingKind::Sampler) {
+            return Err(GpuError::InvalidDescriptor("foreign or incompatible texture/sampler binding"));
+        }
+        self.push(Op::Sample { texture: texture.binding, sampler: sampler.binding, uv: self.get(uv)?,
+            lod: lod.map(|value| self.get(value)).transpose()? })
+    }
+
+    /// Implicit derivative sampling is available in fragment graphs only.
+    pub fn sample(&mut self, texture: Texture2d, sampler: Sampler, uv: Expr<Float2>) -> Result<Expr<Float4>, GpuError> {
+        self.sample_node(texture, sampler, uv, None)
+    }
+
+    /// Explicit level-of-detail color sampling works in vertex and fragment graphs.
+    pub fn sample_lod(&mut self, texture: Texture2d, sampler: Sampler, uv: Expr<Float2>, lod: Expr<Float>) -> Result<Expr<Float4>, GpuError> {
+        self.sample_node(texture, sampler, uv, Some(lod))
     }
 
     fn binary<T: Value>(&mut self, op: Binary, a: Expr<T>, b: Expr<T>) -> Result<Expr<T>, GpuError> {
@@ -222,12 +287,18 @@ impl Graph {
     /// the DAG size; shared intermediates are calculated once in either output.
     pub fn fragment(&self, output: Expr<Float4>) -> Result<FragmentShader, GpuError> {
         let stage = StageOutput::Fragment(self.get(output)?);
-        Ok(FragmentShader { spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface() })
+        Ok(FragmentShader { spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
     }
 
     fn interface(&self) -> Vec<InterfaceVariable> {
         self.inputs.iter().enumerate().filter_map(|(location, index)| {
             index.map(|index| InterfaceVariable { location: location as u8, kind: self.nodes[index].kind })
+        }).collect()
+    }
+
+    fn resource_interface(&self) -> Vec<ShaderBinding> {
+        self.bindings.iter().enumerate().filter_map(|(binding, kind)| {
+            kind.map(|kind| ShaderBinding { binding: binding as u8, kind })
         }).collect()
     }
 
@@ -240,6 +311,9 @@ impl Graph {
     /// Y to preserve the Vulkan-positive-height viewport convention.
     pub fn vertex(&self, position: Expr<Float4>, varyings: &[Varying]) -> Result<VertexShader, GpuError> {
         let position = self.get(position)?;
+        if self.nodes.iter().any(|node| matches!(node.op, Op::Sample { lod: None, .. })) {
+            return Err(GpuError::InvalidDescriptor("vertex shader sampling requires explicit LOD"));
+        }
         let mut used = [false; MAX_INPUTS];
         for varying in varyings {
             let slot = usize::from(varying.variable.location);
@@ -251,7 +325,7 @@ impl Graph {
         }
         let stage = StageOutput::Vertex { position, varyings };
         Ok(VertexShader { spirv: self.emit_spirv(stage), metal: self.emit_metal(stage),
-            inputs: self.interface(), varyings: varyings.iter().map(|v| v.variable).collect() })
+            inputs: self.interface(), varyings: varyings.iter().map(|v| v.variable).collect(), bindings: self.resource_interface() })
     }
 
     fn emit_metal(&self, output: StageOutput<'_>) -> String {
@@ -271,10 +345,7 @@ impl Graph {
             source.push_str("};\n");
         }
         match output {
-            StageOutput::Fragment(_) => {
-                if has_inputs { source.push_str("fragment float4 gpu_fragment(GpuInput input [[stage_in]]) {\n"); }
-                else { source.push_str("fragment float4 gpu_fragment() {\n"); }
-            }
+            StageOutput::Fragment(_) => source.push_str("fragment float4 gpu_fragment("),
             StageOutput::Vertex { varyings, .. } => {
                 source.push_str("struct GpuOutput {\n  float4 position [[position]];\n");
                 for v in varyings {
@@ -282,11 +353,22 @@ impl Graph {
                     let location = v.variable.location;
                     let _ = writeln!(source, "  {kind} o{location} [[user(locn{location})]];");
                 }
-                source.push_str("};\n");
-                if has_inputs { source.push_str("vertex GpuOutput gpu_vertex(GpuInput input [[stage_in]]) {\n"); }
-                else { source.push_str("vertex GpuOutput gpu_vertex() {\n"); }
+                source.push_str("};\nvertex GpuOutput gpu_vertex(");
             }
         }
+        let mut comma = false;
+        if has_inputs { source.push_str("GpuInput input [[stage_in]]"); comma = true; }
+        for (binding, kind) in self.bindings.iter().enumerate() {
+            if let Some(kind) = kind {
+                if comma { source.push_str(", "); }
+                comma = true;
+                match kind {
+                    BindingKind::ColorTexture2d => { let _ = write!(source, "texture2d<float> t{binding} [[texture({binding})]]"); }
+                    BindingKind::Sampler => { let _ = write!(source, "sampler s{binding} [[sampler({binding})]]"); }
+                }
+            }
+        }
+        source.push_str(") {\n");
 
         for (index, node) in self.nodes.iter().enumerate() {
             let _ = write!(source, "  {} n{} = ", node.kind.msl(), index);
@@ -312,6 +394,11 @@ impl Graph {
                 Op::Compose4(a, b) => { let _ = write!(source, "float4(n{a}, n{b})"); }
                 Op::Xyz(a) => { let _ = write!(source, "n{a}.xyz"); }
                 Op::Extract(a, component) => { let _ = write!(source, "n{a}[{component}]"); }
+                Op::Sample { texture, sampler, uv, lod } => {
+                    let _ = write!(source, "t{texture}.sample(s{sampler}, n{uv}");
+                    if let Some(lod) = lod { let _ = write!(source, ", level(n{lod})"); }
+                    source.push(')');
+                }
             }
             source.push_str(";\n");
         }
@@ -350,6 +437,7 @@ impl Graph {
         let mut globals = Vec::new();
         let mut body = Vec::new();
         let mut vertex_outputs = Vec::new();
+        let mut resource_vars = [0u32; MAX_INPUTS];
 
         inst(&mut globals, 22, &[1, 32]);
         for lanes in 2..=4 { inst(&mut globals, 23, &[lanes, 1, lanes]); }
@@ -357,6 +445,30 @@ impl Graph {
         inst(&mut globals, 33, &[6, 5]);
         for ty in 1..=4 { inst(&mut globals, 32, &[6 + ty, 1, ty]); }
         for ty in 1..=4 { inst(&mut globals, 32, &[10 + ty, 3, ty]); }
+        // Separate image and sampler descriptor bindings in set zero. The
+        // sampled-image object is combined only in the function's SSA block.
+        let image_type = alloc();
+        let sampler_type = alloc();
+        let sampled_type = alloc();
+        let image_pointer = alloc();
+        let sampler_pointer = alloc();
+        if self.bindings.iter().any(Option::is_some) {
+            inst(&mut globals, 25, &[image_type, 1, 1, 0, 0, 0, 1, 0]); // float 2D sampled image
+            inst(&mut globals, 26, &[sampler_type]);
+            inst(&mut globals, 27, &[sampled_type, image_type]);
+            inst(&mut globals, 32, &[image_pointer, 0, image_type]);
+            inst(&mut globals, 32, &[sampler_pointer, 0, sampler_type]);
+            for (binding, kind) in self.bindings.iter().enumerate() {
+                if let Some(kind) = kind {
+                    let variable = alloc();
+                    resource_vars[binding] = variable;
+                    inst(&mut annotations, 71, &[variable, 34, 0]); // DescriptorSet
+                    inst(&mut annotations, 71, &[variable, 33, binding as u32]); // Binding
+                    let pointer = if *kind == BindingKind::ColorTexture2d { image_pointer } else { sampler_pointer };
+                    inst(&mut globals, 59, &[pointer, variable, 0]);
+                }
+            }
+        }
         match output {
             StageOutput::Fragment(_) => {
                 interface.push(OUT);
@@ -418,6 +530,19 @@ impl Graph {
                 Op::Compose4(a, b) => inst(&mut body, 80, &[ty, value, id(a), id(b)]),
                 Op::Xyz(a) => inst(&mut body, 79, &[ty, value, id(a), id(a), 0, 1, 2]),
                 Op::Extract(a, component) => inst(&mut body, 81, &[ty, value, id(a), u32::from(component)]),
+                Op::Sample { texture, sampler, uv, lod } => {
+                    let image = alloc();
+                    let sample = alloc();
+                    let combined = alloc();
+                    inst(&mut body, 61, &[image_type, image, resource_vars[usize::from(texture)]]);
+                    inst(&mut body, 61, &[sampler_type, sample, resource_vars[usize::from(sampler)]]);
+                    inst(&mut body, 86, &[sampled_type, combined, image, sample]);
+                    if let Some(lod) = lod {
+                        inst(&mut body, 88, &[ty, value, combined, id(uv), 2, id(lod)]);
+                    } else {
+                        inst(&mut body, 87, &[ty, value, combined, id(uv)]);
+                    }
+                }
             }
         }
         let mut words = vec![0x0723_0203, 0x0001_0000, 0, next, 0];

@@ -9,7 +9,7 @@ fn main() -> io::Result<()> {
         let bytes: Vec<u8> = module.into_iter().flat_map(u32::to_le_bytes).collect();
         std::fs::write(directory.join(name), bytes)?;
     }
-    use lutinrs_gpu::shader::{Float, Float3, Float4, Graph, validate_link};
+    use lutinrs_gpu::shader::{Float, Float2, Float3, Float4, Graph, validate_link};
     let mut graph = Graph::new().map_err(io::Error::other)?;
     let normal = graph.input::<Float3>(0).map_err(io::Error::other)?;
     let normal = graph.normalize(normal).map_err(io::Error::other)?;
@@ -33,5 +33,14 @@ fn main() -> io::Result<()> {
     let bytes: Vec<u8> = compiled.spirv.into_iter().flat_map(u32::to_le_bytes).collect();
     std::fs::write(directory.join("graph.frag.spv"), bytes)?;
     std::fs::write(directory.join("graph.frag.metal"), compiled.metal)?;
+    let mut texture_graph = Graph::new().map_err(io::Error::other)?;
+    let texture = texture_graph.texture2d(0).map_err(io::Error::other)?;
+    let sampler = texture_graph.sampler(1).map_err(io::Error::other)?;
+    let uv = texture_graph.input::<Float2>(0).map_err(io::Error::other)?;
+    let sampled = texture_graph.sample(texture, sampler, uv).map_err(io::Error::other)?;
+    let sampled = texture_graph.fragment(sampled).map_err(io::Error::other)?;
+    let bytes: Vec<u8> = sampled.spirv.into_iter().flat_map(u32::to_le_bytes).collect();
+    std::fs::write(directory.join("texture.frag.spv"), bytes)?;
+    std::fs::write(directory.join("texture.frag.metal"), sampled.metal)?;
     Ok(())
 }

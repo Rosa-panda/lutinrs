@@ -4,7 +4,7 @@
 //! The fixed native probes in this crate are actual execution paths; general
 //! implementations will implement these traits as backend resource ownership
 //! and asynchronous retirement are completed.
-use crate::{Backend, BufferDescriptor, Extent2d, GpuError, TextureDescriptor, TextureFormat};
+use crate::{Backend, BufferDescriptor, BufferUsage, Extent2d, GpuError, TextureDescriptor, TextureFormat, TextureUsage};
 use std::collections::BTreeSet;
 
 fn invalid(reason: &'static str) -> GpuError { GpuError::InvalidDescriptor(reason) }
@@ -218,6 +218,60 @@ impl BindGroupLayoutDescriptor<'_> {
     }
 }
 
+/// Structural binding metadata, kept separate from the native owner handle.
+#[derive(Clone, Copy, Debug)]
+pub enum BindingMetadata {
+    Buffer { descriptor: BufferDescriptor, offset: u64, size: u64 },
+    Texture { descriptor: TextureDescriptor, view: TextureViewDescriptor },
+    Sampler(SamplerDescriptor),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct BindingMetadataEntry { pub binding: u32, pub resource: BindingMetadata }
+
+/// Validate an entire bind group before passing native resource owners to a backend.
+/// Actual device identity and format features remain backend checks.
+pub fn validate_binding_metadata(layout: BindGroupLayoutDescriptor<'_>, entries: &[BindingMetadataEntry],
+    uniform_alignment: u64, storage_alignment: u64) -> Result<(), GpuError> {
+    layout.validate()?;
+    if entries.len() != layout.entries.len() || uniform_alignment == 0 || storage_alignment == 0 {
+        return Err(invalid("binding count or buffer alignment mismatch"));
+    }
+    let mut seen = BTreeSet::new();
+    for entry in entries {
+        if !seen.insert(entry.binding) { return Err(invalid("duplicate bind-group resource binding")); }
+        let expected = layout.entries.iter().find(|item| item.binding == entry.binding)
+            .ok_or(invalid("binding not declared in layout"))?;
+        match (expected.ty, entry.resource) {
+            (BindingType::UniformBuffer, BindingMetadata::Buffer { descriptor, offset, size }) => {
+                if !descriptor.usage().contains(BufferUsage::UNIFORM) || !offset.is_multiple_of(uniform_alignment) {
+                    return Err(invalid("uniform buffer usage or alignment mismatch"));
+                }
+                descriptor.validate_range(offset, size)?;
+            }
+            (BindingType::StorageBuffer { .. }, BindingMetadata::Buffer { descriptor, offset, size }) => {
+                if !descriptor.usage().contains(BufferUsage::STORAGE) || !offset.is_multiple_of(storage_alignment) {
+                    return Err(invalid("storage buffer usage or alignment mismatch"));
+                }
+                descriptor.validate_range(offset, size)?;
+            }
+            (BindingType::SampledTexture { depth }, BindingMetadata::Texture { descriptor, view }) => {
+                if !descriptor.usage().contains(TextureUsage::SAMPLED) || descriptor.samples() != 1
+                    || depth != descriptor.format().is_depth() {
+                    return Err(invalid("sampled texture usage, sample count or depth mismatch"));
+                }
+                view.validate(descriptor)?;
+            }
+            (BindingType::Sampler { comparison }, BindingMetadata::Sampler(descriptor)) => {
+                descriptor.validate()?;
+                if comparison != descriptor.compare.is_some() { return Err(invalid("sampler comparison mismatch")); }
+            }
+            _ => return Err(invalid("binding resource type mismatch")),
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum BindingResource<'a, B, T, S> {
     Buffer { buffer: &'a B, offset: u64, size: u64 },
@@ -365,6 +419,54 @@ impl<T> RenderPassDescriptor<'_, T> {
     }
 }
 
+/// Metadata for a single color/depth attachment view. The native owner is
+/// passed separately to the actual render pass.
+#[derive(Clone, Copy, Debug)]
+pub struct AttachmentMetadata { pub texture: TextureDescriptor, pub view: TextureViewDescriptor }
+
+impl AttachmentMetadata {
+    pub fn validate(self, extent: Extent2d, format: TextureFormat, samples: u32) -> Result<(), GpuError> {
+        self.view.validate(self.texture)?;
+        if self.texture.format() != format || self.texture.samples() != samples
+            || self.view.mip_count != 1 || !self.texture.usage().contains(TextureUsage::RENDER_ATTACHMENT)
+            || self.texture.extent().mip(self.view.base_mip)? != extent {
+            return Err(invalid("attachment extent, format, usage or sample mismatch"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ColorAttachmentMetadata {
+    pub target: AttachmentMetadata,
+    pub resolve: Option<AttachmentMetadata>,
+}
+
+/// Validate compatibility of a color/depth pass with its pipeline targets.
+/// Does not imply native resolve or format-feature availability.
+pub fn validate_attachment_metadata(
+    extent: Extent2d, samples: u32, targets: &[ColorTargetState], depth_state: Option<DepthState>,
+    colors: &[ColorAttachmentMetadata], depth: Option<AttachmentMetadata>,
+) -> Result<(), GpuError> {
+    if colors.len() != targets.len() || depth.is_some() != depth_state.is_some()
+        || !matches!(samples, 1 | 2 | 4 | 8) {
+        return Err(invalid("pipeline and pass attachment count/sample mismatch"));
+    }
+    for (color, target) in colors.iter().zip(targets) {
+        if target.format.is_depth() { return Err(invalid("color target uses depth format")); }
+        color.target.validate(extent, target.format, samples)?;
+        if let Some(resolve) = color.resolve {
+            if samples == 1 { return Err(invalid("single-sample attachment cannot resolve")); }
+            resolve.validate(extent, target.format, 1)?;
+        }
+    }
+    if let (Some(depth), Some(state)) = (depth, depth_state) {
+        if !state.format.is_depth() { return Err(invalid("depth target uses color format")); }
+        depth.validate(extent, state.format, samples)?;
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Viewport { pub x: f32, pub y: f32, pub width: f32, pub height: f32, pub min_depth: f32, pub max_depth: f32 }
 
@@ -444,6 +546,19 @@ pub struct DeviceLimits {
     pub max_compute_groups: [u32; 3],
     pub uniform_offset_alignment: u64,
     pub storage_offset_alignment: u64,
+}
+
+impl DeviceLimits {
+    pub fn validate_buffer(self, descriptor: BufferDescriptor) -> Result<(), GpuError> {
+        if descriptor.size() > self.max_buffer_bytes { return Err(invalid("buffer exceeds device limit")); }
+        Ok(())
+    }
+    pub fn validate_texture(self, descriptor: TextureDescriptor) -> Result<(), GpuError> {
+        if descriptor.extent().width() > self.max_texture_2d_extent || descriptor.extent().height() > self.max_texture_2d_extent {
+            return Err(invalid("texture exceeds device 2D extent limit"));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
