@@ -1575,6 +1575,8 @@ pub struct NativeWin32Frame { inner: crate::loader::PersistentWindowFrame }
 impl NativeWin32Frame {
     pub fn configuration(&self) -> crate::api::SurfaceConfiguration { self.inner.configuration() }
     pub fn clear(&self, color: [f32;4]) -> Result<(), crate::api::SurfaceError> { self.inner.clear(color) }
+    /// Transfer a same-device offscreen render target's complete mip to the acquired image.
+    pub fn copy_from(&self, source: &NativeTexture, mip: u32) -> Result<(), crate::api::SurfaceError> { self.inner.copy_from(&source.vulkan, mip) }
 }
 
 #[cfg(target_os = "windows")]

@@ -40,3 +40,5 @@ row/readback orientation require local integration validation. This branch does
 not access or modify #182/#185 and supplies only the contract.
 
 - Win32 stage 2 (source): native surface capabilities, exact-format swapchain, bounded acquisition/fence, full-color clear, queue present, resize/discard retirement and uncertain-completion quarantine. Synchronous single-frame baseline; rendered-texture copy and actual local Windows validation pending. Android/Apple presentation still pending.
+
+- Win32 stage 3 (source): complete owned offscreen render target to acquired image copy (same context/format/extent, initialized mip and COPY_SOURCE). No scaling, conversion or foreign resources. Local GPU validation pending.

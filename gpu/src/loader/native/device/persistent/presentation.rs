@@ -157,6 +157,45 @@ struct AcquiredFrame {
 pub(crate) struct PersistentWindowFrame { state: Rc<AcquiredFrame> }
 impl PersistentWindowFrame {
     pub(crate) fn configuration(&self) -> SurfaceConfiguration { self.state.chain.configuration }
+    /// Transfer a complete initialized mip from an owned same-device color texture.
+    pub(crate) fn copy_from(&self, source: &Rc<PersistentTexture>, mip: u32) -> Result<(), SurfaceError> {
+        if self.state.status.get() != FrameStatus::Acquired { return Err(SurfaceError::Outdated); }
+        let chain = &self.state.chain;
+        let context = chain.context();
+        context.active().map_err(map_error)?;
+        if !Rc::ptr_eq(&source.context, &chain.lease.context) || source.descriptor.samples() != 1
+            || source.descriptor.format() != chain.configuration.format
+            || !source.descriptor.usage().contains(crate::TextureUsage::COPY_SOURCE)
+            || source.descriptor.extent().mip(mip).map_err(map_error)? != chain.configuration.extent {
+            return Err(SurfaceError::Device(GpuError::InvalidDescriptor("window copy requires same-device single-sample exact-format and extent COPY_SOURCE mip")));
+        }
+        let (src_index, src_stage, src_barrier) = source.transition(mip, TRANSFER_SRC).map_err(map_error)?;
+        let image = *chain.images.get(self.state.index as usize).ok_or(SurfaceError::Outdated)?;
+        let library = &context.library;
+        let barrier = (|| -> Result<PipelineBarrier, GpuError> { Ok(direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier)) })().map_err(map_error)?;
+        let copy = (|| -> Result<CopyImage, GpuError> { Ok(direct_command!(library, c"vkCmdCopyImage", "vkCmdCopyImage", CopyImage)) })().map_err(map_error)?;
+        let session = CommandSession::begin(context).map_err(map_error)?;
+        let range = || ImageRange { aspect_mask: 1, base_mip: 0, mip_count: 1, base_layer: 0, layer_count: 1 };
+        let to_transfer = ImageBarrier { s_type: 45, next: ptr::null(), src_access: 0, dst_access: TRANSFER_WRITE,
+            old_layout: UNDEFINED, new_layout: TRANSFER_DST, src_family: u32::MAX, dst_family: u32::MAX, image, range: range() };
+        let to_present = ImageBarrier { s_type: 45, next: ptr::null(), src_access: TRANSFER_WRITE, dst_access: 0,
+            old_layout: TRANSFER_DST, new_layout: PRESENT_SRC, src_family: u32::MAX, dst_family: u32::MAX, image, range: range() };
+        let region = ImageCopy { src_layers: [1, mip, 0, 1], src_offset: [0;3], dst_layers: [1, 0, 0, 1], dst_offset: [0;3],
+            extent: [chain.configuration.extent.width(), chain.configuration.extent.height(), 1] };
+        // SAFETY: independently owned initialized source, exact full mip, acquired
+        // destination and host-waited acquisition. Owners live through completion.
+        unsafe {
+            barrier(session.command, src_stage, TRANSFER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (&src_barrier as *const ImageBarrier).cast());
+            barrier(session.command, 1, TRANSFER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (&to_transfer as *const ImageBarrier).cast());
+            copy(session.command, src_barrier.image, TRANSFER_SRC, image, TRANSFER_DST, 1, &region);
+            barrier(session.command, TRANSFER_STAGE, 0x2000, 0, 0, ptr::null(), 0, ptr::null(), 1, (&to_present as *const ImageBarrier).cast());
+        }
+        let done = session.finish(context, || { std::mem::forget(Rc::clone(chain)); std::mem::forget(Rc::clone(source)); });
+        source.set_layout(src_index, if done.is_ok() { TRANSFER_SRC } else { UNKNOWN });
+        self.state.status.set(if done.is_ok() { FrameStatus::Written } else { FrameStatus::Ended });
+        done.map_err(map_error)
+    }
+
     pub(crate) fn clear(&self, color: [f32;4]) -> Result<(), SurfaceError> {
         if self.state.status.get() != FrameStatus::Acquired {
             return Err(SurfaceError::Outdated);

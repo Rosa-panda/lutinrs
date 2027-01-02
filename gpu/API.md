@@ -346,3 +346,5 @@ On Windows, `win32_window::Win32Window` creates and retains only an application-
 
 ### Win32 swapchain baseline
 `NativeDevice::create_win32_surface`, `NativeWin32Frame::{configuration,clear}` and `SurfaceSession` now connect the owned Win32 Vulkan window to an actual swapchain, bounded acquire fence, synchronous full-color clear and queue present. `win32_present` is a local opt-in example. Exact RGBA8/BGRA8 surface format, present mode, alpha, transfer destination capability and extent are required; unsupported configurations error, resize reconfigures, discarded frames retire the chain. No general rendered-image transfer or Windows runtime validation at this checkpoint.
+
+Win32 `NativeWin32Frame::copy_from` also submits a full same-format, same-extent, initialized single-sample COPY_SOURCE offscreen color mip, transitions it and the acquired swapchain destination, then presents without host pixel conversion. The source remains TRANSFER_SRC until its next tracked operation. Validation and ambiguous-completion quarantine retain both owners.
