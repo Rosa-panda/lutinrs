@@ -197,18 +197,49 @@ pub struct BatchedMesh{
     pub object:Object3D,pub material:MeshStandardMaterial,
     pub max_instances:usize,pub max_vertices:usize,pub max_indices:usize,
     pub geometries:Vec<Option<BufferGeometry>>,pub instances:Vec<Option<BatchInstance>>,
+    geometry_reservations:Vec<Option<[usize;2]>>,
 }
 impl BatchedMesh{
     pub fn new(max_instances:usize,max_vertices:usize,max_indices:usize,material:impl Into<MeshStandardMaterial>)->Result<Self,ObjectError>{
         if max_instances==0||max_instances>100_000||max_vertices==0||max_vertices>4_000_000||max_indices==0||max_indices>12_000_000{return Err(ObjectError::TooLarge);}
-        Ok(Self{object:Object3D::new(),material:material.into(),max_instances,max_vertices,max_indices,geometries:Vec::new(),instances:Vec::new()})
+        Ok(Self{object:Object3D::new(),material:material.into(),max_instances,max_vertices,max_indices,geometries:Vec::new(),instances:Vec::new(),geometry_reservations:Vec::new()})
     }
     pub fn add_geometry(&mut self,geometry:BufferGeometry)->Result<usize,ObjectError>{
-        geometry.validate()?;let vertices=self.geometries.iter().flatten().map(|g|g.positions.len()).try_fold(geometry.positions.len(),usize::checked_add).ok_or(ObjectError::TooLarge)?;
-        let indices=self.geometries.iter().flatten().map(|g|g.indices.len()).try_fold(geometry.indices.len(),usize::checked_add).ok_or(ObjectError::TooLarge)?;
-        if vertices>self.max_vertices||indices>self.max_indices{return Err(ObjectError::TooLarge);}
-        if let Some(i)=self.geometries.iter().position(Option::is_none){self.geometries[i]=Some(geometry);return Ok(i);}
-        if self.geometries.len()>=100_000{return Err(ObjectError::TooLarge);}let i=self.geometries.len();self.geometries.push(Some(geometry));Ok(i)
+        let reservation=[geometry.positions.len(),geometry.indices.len()];
+        self.add_geometry_reserved(geometry,reservation[0],reservation[1])
+    }
+    /// Reserve per-slot capacity independently from the currently used
+    /// vertex/index count, so a subsequent replacement cannot consume
+    /// another slot's reserved capacity.
+    pub fn add_geometry_reserved(&mut self,geometry:BufferGeometry,reserved_vertices:usize,reserved_indices:usize)->Result<usize,ObjectError>{
+        geometry.validate()?;
+        if reserved_vertices<geometry.positions.len()||reserved_indices<geometry.indices.len(){return Err(ObjectError::InvalidParameter);}
+        let [vertices,indices]=self.reserved_capacity_used()?;
+        if vertices.checked_add(reserved_vertices).is_none_or(|n|n>self.max_vertices)||
+           indices.checked_add(reserved_indices).is_none_or(|n|n>self.max_indices){return Err(ObjectError::TooLarge);}
+        let reservation=Some([reserved_vertices,reserved_indices]);
+        if let Some(i)=self.geometries.iter().position(Option::is_none){
+            self.geometry_reservations.resize(self.geometries.len(),None);
+            self.geometries[i]=Some(geometry);self.geometry_reservations[i]=reservation;return Ok(i);
+        }
+        if self.geometries.len()>=100_000{return Err(ObjectError::TooLarge);}
+        let i=self.geometries.len();self.geometry_reservations.resize(i,None);
+        self.geometries.push(Some(geometry));self.geometry_reservations.push(reservation);Ok(i)
+    }
+    /// Query reserved counts without exposing transient renderer offsets.
+    pub fn get_geometry_reservation(&self,id:usize)->Result<[usize;2],ObjectError>{
+        let g=self.geometries.get(id).and_then(Option::as_ref).ok_or(ObjectError::InvalidReference)?;
+        let used=[g.positions.len(),g.indices.len()];
+        let reserved=self.geometry_reservations.get(id).copied().flatten().unwrap_or(used);
+        if reserved[0]<used[0]||reserved[1]<used[1]{return Err(ObjectError::InvalidParameter);}Ok(reserved)
+    }
+    fn reserved_capacity_used(&self)->Result<[usize;2],ObjectError>{
+        if self.geometries.len()>100_000||self.max_vertices>4_000_000||self.max_indices>12_000_000{return Err(ObjectError::TooLarge);}
+        let mut total=[0usize;2];
+        for (id,g) in self.geometries.iter().enumerate(){if g.is_some(){
+            let r=self.get_geometry_reservation(id)?;
+            total=[total[0].checked_add(r[0]).ok_or(ObjectError::TooLarge)?,total[1].checked_add(r[1]).ok_or(ObjectError::TooLarge)?];
+        }}Ok(total)
     }
     pub fn add_instance(&mut self,geometry_id:usize)->Result<usize,ObjectError>{
         if self.geometries.get(geometry_id).and_then(Option::as_ref).is_none(){return Err(ObjectError::InvalidReference);}
@@ -216,6 +247,21 @@ impl BatchedMesh{
         if let Some(i)=self.instances.iter().position(Option::is_none){self.instances[i]=v;return Ok(i);}
         if self.instances.len()>=self.max_instances{return Err(ObjectError::TooLarge);}
         let i=self.instances.len();self.instances.push(v);Ok(i)
+    }
+    /// Allocate many live instance IDs atomically. Validate all references
+    /// and capacity first; scan free slots once rather than once per instance.
+    pub fn add_instances(&mut self,geometry_ids:&[usize])->Result<Vec<usize>,ObjectError>{
+        if self.max_instances>100_000||geometry_ids.len()>self.max_instances{return Err(ObjectError::TooLarge);}
+        for &id in geometry_ids{self.validate_geometry_id(id)?;}
+        let active=self.instance_count();
+        if active.checked_add(geometry_ids.len()).is_none_or(|n|n>self.max_instances)||self.instances.len()>self.max_instances{return Err(ObjectError::TooLarge);}
+        let free=self.instances.iter().enumerate().filter_map(|(id,slot)|slot.is_none().then_some(id)).take(geometry_ids.len()).collect::<Vec<_>>();
+        let mut ids=Vec::with_capacity(geometry_ids.len());
+        for (n,&geometry_id) in geometry_ids.iter().enumerate(){
+            let instance=Some(BatchInstance{geometry_id,object:Object3D::new(),color:Color::WHITE});
+            let id=if let Some(&id)=free.get(n){self.instances[id]=instance;id}else{let id=self.instances.len();self.instances.push(instance);id};
+            ids.push(id);
+        }Ok(ids)
     }
     pub fn set_matrix_at(&mut self,id:usize,matrix:Matrix4)->Result<(),ObjectError>{
         if matrix.elements.iter().any(|v|!v.is_finite())||matrix.elements[3]!=0.0||matrix.elements[7]!=0.0||matrix.elements[11]!=0.0||matrix.elements[15]!=1.0{return Err(ObjectError::InvalidParameter);}
@@ -225,11 +271,11 @@ impl BatchedMesh{
     pub fn instance_count(&self)->usize{self.instances.iter().flatten().count()}
     pub fn geometry_count(&self)->usize{self.geometries.iter().flatten().count()}
     pub fn unused_vertex_count(&self)->Result<usize,ObjectError>{
-        let used=self.geometries.iter().flatten().try_fold(0usize,|n,g|n.checked_add(g.positions.len())).ok_or(ObjectError::TooLarge)?;
+        let used=self.reserved_capacity_used()?[0];
         self.max_vertices.checked_sub(used).ok_or(ObjectError::TooLarge)
     }
     pub fn unused_index_count(&self)->Result<usize,ObjectError>{
-        let used=self.geometries.iter().flatten().try_fold(0usize,|n,g|n.checked_add(g.indices.len())).ok_or(ObjectError::TooLarge)?;
+        let used=self.reserved_capacity_used()?[1];
         self.max_indices.checked_sub(used).ok_or(ObjectError::TooLarge)
     }
     pub fn get_matrix_at(&self,id:usize)->Result<Matrix4,ObjectError>{Ok(self.instances.get(id).and_then(Option::as_ref).ok_or(ObjectError::InvalidReference)?.object.local_matrix()?)}
@@ -244,10 +290,12 @@ impl BatchedMesh{
     /// total buffer budgets before committing the replacement.
     pub fn set_geometry_at(&mut self,id:usize,geometry:BufferGeometry)->Result<(),ObjectError>{
         geometry.validate()?;
-        let old=self.geometries.get(id).and_then(Option::as_ref).ok_or(ObjectError::InvalidReference)?;
-        if geometry.positions.len()>self.unused_vertex_count()?.checked_add(old.positions.len()).ok_or(ObjectError::TooLarge)?
-            ||geometry.indices.len()>self.unused_index_count()?.checked_add(old.indices.len()).ok_or(ObjectError::TooLarge)?{return Err(ObjectError::TooLarge);}
-        self.geometries[id]=Some(geometry);Ok(())
+        let reservation=self.get_geometry_reservation(id)?;
+        let total=self.reserved_capacity_used()?;
+        if geometry.positions.len()>reservation[0]||geometry.indices.len()>reservation[1]||
+           total[0]>self.max_vertices||total[1]>self.max_indices{return Err(ObjectError::TooLarge);}
+        self.geometry_reservations.resize(self.geometries.len(),None);
+        self.geometry_reservations[id]=Some(reservation);self.geometries[id]=Some(geometry);Ok(())
     }
     /// Local batch bounds (all active instances, including invisible ones).
     pub fn compute_bounding_box(&self)->Result<Option<crate::Box3>,ObjectError>{
@@ -268,7 +316,14 @@ impl BatchedMesh{
         self.instances.get_mut(id).and_then(Option::as_mut).ok_or(ObjectError::InvalidReference)?.geometry_id=geometry_id;Ok(())
     }
     pub fn delete_instance(&mut self,id:usize)->Result<(),ObjectError>{let v=self.instances.get_mut(id).ok_or(ObjectError::InvalidReference)?;if v.take().is_none(){return Err(ObjectError::InvalidReference);}Ok(())}
-    pub fn delete_geometry(&mut self,id:usize)->Result<(),ObjectError>{if self.instances.iter().flatten().any(|i|i.geometry_id==id){return Err(ObjectError::InvalidParameter);}let v=self.geometries.get_mut(id).ok_or(ObjectError::InvalidReference)?;if v.take().is_none(){return Err(ObjectError::InvalidReference);}Ok(())}
+    pub fn delete_geometry(&mut self,id:usize)->Result<(),ObjectError>{if self.instances.iter().flatten().any(|i|i.geometry_id==id){return Err(ObjectError::InvalidParameter);}let v=self.geometries.get_mut(id).ok_or(ObjectError::InvalidReference)?;if v.take().is_none(){return Err(ObjectError::InvalidReference);}if let Some(r)=self.geometry_reservations.get_mut(id){*r=None;}Ok(())}
+    /// Explicit cascading deletion matching the upstream geometry deletion
+    /// policy, while preserving the older checked non-cascading method.
+    pub fn delete_geometry_and_instances(&mut self,id:usize)->Result<(),ObjectError>{
+        self.validate_geometry_id(id)?;
+        for instance in &mut self.instances{if instance.as_ref().is_some_and(|i|i.geometry_id==id){*instance=None;}}
+        self.delete_geometry(id)
+    }
     pub fn validate_instance_id(&self,id:usize)->Result<(),ObjectError>{
         let instance=self.instances.get(id).and_then(Option::as_ref).ok_or(ObjectError::InvalidReference)?;
         self.validate_geometry_id(instance.geometry_id)
@@ -295,8 +350,7 @@ impl BatchedMesh{
     }
     pub fn set_geometry_size(&mut self,max_vertices:usize,max_indices:usize)->Result<(),ObjectError>{
         if max_vertices==0||max_vertices>4_000_000||max_indices==0||max_indices>12_000_000{return Err(ObjectError::TooLarge);}
-        let used_vertices=self.geometries.iter().flatten().try_fold(0usize,|n,g|n.checked_add(g.positions.len())).ok_or(ObjectError::TooLarge)?;
-        let used_indices=self.geometries.iter().flatten().try_fold(0usize,|n,g|n.checked_add(g.indices.len())).ok_or(ObjectError::TooLarge)?;
+        let [used_vertices,used_indices]=self.reserved_capacity_used()?;
         if used_vertices>max_vertices||used_indices>max_indices{return Err(ObjectError::TooLarge);}
         self.max_vertices=max_vertices;self.max_indices=max_indices;Ok(())
     }
@@ -304,8 +358,9 @@ impl BatchedMesh{
     pub fn optimize(&mut self){
         while self.instances.last().is_some_and(Option::is_none){self.instances.pop();}
         while self.geometries.last().is_some_and(Option::is_none){self.geometries.pop();}
+        self.geometry_reservations.truncate(self.geometries.len());
     }
-    pub fn clear(&mut self){self.instances.clear();self.geometries.clear();}
+    pub fn clear(&mut self){self.instances.clear();self.geometries.clear();self.geometry_reservations.clear();}
     /// Explicit expansion for legacy consumers; the core batch itself retains
     /// shared geometry. Budget expanded geometry before cloning any data.
     pub fn to_group(&self)->Result<Group,ObjectError>{

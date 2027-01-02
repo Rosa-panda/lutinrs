@@ -2713,7 +2713,7 @@
       "rust_path": "lutinrs_three::AdditionalObject",
       "category": "scene objects",
       "source_path": "src/objects.rs",
-      "source_line": 336,
+      "source_line": 391,
       "declared_as": "enum",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2743,7 +2743,7 @@
       "rust_path": "lutinrs_three::ClippingGroup",
       "category": "scene objects",
       "source_path": "src/objects.rs",
-      "source_line": 324,
+      "source_line": 379,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2823,7 +2823,7 @@
       "rust_path": "lutinrs_three::MeshPrimitive",
       "category": "scene objects",
       "source_path": "src/objects.rs",
-      "source_line": 346,
+      "source_line": 401,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2833,7 +2833,7 @@
       "rust_path": "lutinrs_three::MultiMesh",
       "category": "scene objects",
       "source_path": "src/objects.rs",
-      "source_line": 349,
+      "source_line": 404,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2883,7 +2883,7 @@
       "rust_path": "lutinrs_three::TypedMesh",
       "category": "scene objects",
       "source_path": "src/objects.rs",
-      "source_line": 423,
+      "source_line": 478,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -3653,7 +3653,7 @@
       "rust_path": "lutinrs_three::TypedInstancedMesh",
       "category": "scene objects",
       "source_path": "src/objects.rs",
-      "source_line": 520,
+      "source_line": 575,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
