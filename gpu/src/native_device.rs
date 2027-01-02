@@ -319,6 +319,24 @@ impl NativeDevice {
         { Err(GpuError::NotImplemented(self.backend)) }
     }
 
+    /// Generate the complete color mip chain from initialized level zero.
+    /// This uses native linear filtering; exact rounding is backend-specific.
+    pub fn generate_mips(&self, texture: &NativeTexture) -> Result<(), GpuError> {
+        self.require_backend(texture.backend)?;
+        let descriptor = texture.descriptor;
+        if descriptor.samples() != 1 || descriptor.mip_levels() < 2 || descriptor.format().is_depth()
+            || !descriptor.usage().contains(TextureUsage::COPY_SOURCE | TextureUsage::COPY_DESTINATION | TextureUsage::SAMPLED)
+            || descriptor.extent().width() > i32::MAX as u32 || descriptor.extent().height() > i32::MAX as u32 {
+            return Err(GpuError::InvalidDescriptor("mip generation needs a single-sample color texture with transfer and sampling usage"));
+        }
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        { self.metal.generate_mips(&texture.metal, descriptor) }
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        { self.vulkan.generate_mips(&texture.vulkan) }
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
+        { Err(GpuError::NotImplemented(self.backend)) }
+    }
+
     pub fn create_texture_view(&self, texture: &NativeTexture, descriptor: TextureViewDescriptor) -> Result<NativeTextureView, GpuError> {
         self.require_backend(texture.backend)?;
         descriptor.validate(texture.descriptor)?;

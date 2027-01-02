@@ -264,3 +264,5 @@ Multisample graph descriptors specify `samples` (1/2/4/8). Metal and Vulkan reso
 Graph pipelines may preserve prior initialized color and/or depth contents for sequential compositing. The clear values are ignored for preserved attachments; uninitialized loads are rejected, and multisample color preservation is not offered because color samples are discarded on resolve. This is not yet a retained multi-draw encoder.
 
 Each graph draw may set a checked target-bounded viewport (including depth range) and scissor; omitted values cover the full target. Both native backends bind these dynamically.
+
+`NativeDevice::generate_mips` generates all admitted color mip levels from level zero using native Metal blit generation or Vulkan per-level linear blits. It requires initialized base content and sampled/transfer usage. Exact native filtering and rounding are backend-specific; initialized levels are tracked only after completion.

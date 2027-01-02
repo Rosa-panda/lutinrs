@@ -564,6 +564,21 @@ mod native {
             completed
         }
 
+        pub(crate) fn generate_mips(&self, texture: &Rc<PersistentResource>, descriptor: TextureDescriptor) -> Result<(), GpuError> {
+            self.same(texture)?;
+            if texture.initialized_mips.get() & 1 == 0 {
+                return Err(GpuError::InvalidDescriptor("mip generation requires initialized base level"));
+            }
+            let _pool = Pool::new()?;
+            let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
+            let encoder = object(send!(command.as_ptr(), c"blitCommandEncoder", Object), "blitCommandEncoder")?;
+            send!(encoder.as_ptr(), c"generateMipmapsForTexture:", (), Object => texture.ptr());
+            send!(encoder.as_ptr(), c"endEncoding", ());
+            let completed = self.complete(command, &[texture]);
+            for mip in 1..descriptor.mip_levels() { Self::set_initialized(texture, mip, completed.is_ok()); }
+            completed
+        }
+
         pub(crate) fn dispatch_compute(&self, shader: &crate::shader::ComputeMapShader,
             source: &Rc<PersistentResource>, destination: &Rc<PersistentResource>,
             count: &Rc<PersistentResource>, elements: u32) -> Result<(), GpuError> {

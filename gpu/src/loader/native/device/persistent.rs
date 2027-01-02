@@ -453,6 +453,12 @@ struct BufferImageCopy {
 }
 type CopyToImage = unsafe extern "system" fn(Handle, Resource, Resource, i32, u32, *const BufferImageCopy);
 type CopyFromImage = unsafe extern "system" fn(Handle, Resource, i32, Resource, u32, *const BufferImageCopy);
+#[repr(C)]
+struct ImageBlit {
+    src_layers: [u32; 4], src_offsets: [[i32; 3]; 2],
+    dst_layers: [u32; 4], dst_offsets: [[i32; 3]; 2],
+}
+type BlitImage = unsafe extern "system" fn(Handle, Resource, i32, Resource, i32, u32, *const ImageBlit, i32);
 type ClearImage = unsafe extern "system" fn(Handle, Resource, i32, *const [f32; 4], u32, *const ImageRange);
 
 const UNDEFINED: i32 = 0;
@@ -591,6 +597,60 @@ impl PersistentDevice {
         texture.set_layout(index, if completed.is_ok() { TRANSFER_SRC } else { UNKNOWN });
         completed?;
         self.read_buffer(&staging, 0, output)
+    }
+
+    pub(crate) fn generate_mips(&self, texture: &Rc<PersistentTexture>) -> Result<(), GpuError> {
+        self.texture_owner(texture)?;
+        let library = &self.0.library;
+        let get_format = direct_command!(library, c"vkGetPhysicalDeviceFormatProperties", "vkGetPhysicalDeviceFormatProperties", GetFormatProperties);
+        let mut props = FormatProperties::default();
+        // SAFETY: live physical device and exact native format property structure.
+        unsafe { get_format(self.0.physical, offscreen::native_format(texture.descriptor.format()), &mut props) };
+        const REQUIRED: u32 = 0x400 | 0x800 | 0x1000; // blit source, destination, linear filter
+        if props.optimal & REQUIRED != REQUIRED {
+            return Err(GpuError::InvalidDescriptor("native format lacks linear mip blit support"));
+        }
+        let blit = direct_command!(library, c"vkCmdBlitImage", "vkCmdBlitImage", BlitImage);
+        let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
+        let (_, source_stage, base_barrier) = texture.transition(0, TRANSFER_SRC)?;
+        let levels = texture.descriptor.mip_levels();
+        let extent = texture.descriptor.extent();
+        let mut steps = Vec::with_capacity((levels - 1) as usize);
+        for mip in 1..levels {
+            let (_, stage, dest) = texture.transition(mip, TRANSFER_DST)?;
+            let src = extent.mip(mip - 1)?;
+            let dst = extent.mip(mip)?;
+            let region = ImageBlit { src_layers: [1, mip - 1, 0, 1],
+                src_offsets: [[0; 3], [src.width() as i32, src.height() as i32, 1]],
+                dst_layers: [1, mip, 0, 1],
+                dst_offsets: [[0; 3], [dst.width() as i32, dst.height() as i32, 1]] };
+            steps.push((stage, dest, region));
+        }
+        let session = CommandSession::begin(&self.0)?;
+        let image = base_barrier.image;
+        // SAFETY: initialized base mip; each blit uses disjoint source/destination
+        // subresources, and each generated destination is published to next source.
+        unsafe {
+            barrier(session.command, source_stage, TRANSFER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1,
+                (&base_barrier as *const ImageBarrier).cast());
+            for (stage, mut dest, region) in steps {
+                barrier(session.command, stage, TRANSFER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1,
+                    (&dest as *const ImageBarrier).cast());
+                blit(session.command, image, TRANSFER_SRC, image, TRANSFER_DST, 1, &region, 1);
+                dest.old_layout = TRANSFER_DST;
+                dest.new_layout = TRANSFER_SRC;
+                dest.src_access = TRANSFER_WRITE;
+                dest.dst_access = TRANSFER_READ;
+                barrier(session.command, TRANSFER_STAGE, TRANSFER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1,
+                    (&dest as *const ImageBarrier).cast());
+            }
+        }
+        let completed = session.finish(&self.0, || {
+            std::mem::forget(Rc::clone(texture));
+            std::mem::forget(Rc::clone(&self.0));
+        });
+        for mip in 0..levels { texture.set_layout(mip as usize, if completed.is_ok() { TRANSFER_SRC } else { UNKNOWN }); }
+        completed
     }
 
     pub(crate) fn clear_texture(&self, texture: &Rc<PersistentTexture>, mip: u32, color: [f32; 4]) -> Result<(), GpuError> {
