@@ -1,0 +1,134 @@
+//! Optional owned scene arena for stable generational object handles.
+//! Separates hierarchy from payload (no Rc/RefCell, raw pointers or cyclic
+//! shared ownership). The simpler Scene/Group value tree remains available.
+use crate::{Group,MathError,Matrix4,Node,Scene};
+use std::fmt;
+
+const MAX_NODES:usize=100_000;
+const MAX_DEPTH:usize=128;
+#[derive(Clone,Copy,Debug,PartialEq,Eq,Hash,PartialOrd,Ord)]
+pub struct NodeId{slot:u32,generation:u32}
+impl NodeId{pub fn slot(self)->u32{self.slot}pub fn generation(self)->u32{self.generation}}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum ArenaError{InvalidHandle,InvalidParent,Cycle,TooLarge,Unsupported(&'static str),Math(MathError)}
+impl fmt::Display for ArenaError{fn fmt(&self,f:&mut fmt::Formatter<'_>)->fmt::Result{write!(f,"scene arena error: {self:?}")}}
+impl std::error::Error for ArenaError{}
+impl From<MathError> for ArenaError{fn from(e:MathError)->Self{Self::Math(e)}}
+#[derive(Clone,Debug)]
+struct Record{node:Node,parent:Option<NodeId>,children:Vec<NodeId>}
+#[derive(Clone,Debug)]
+struct Slot{generation:u32,record:Option<Record>}
+#[derive(Clone,Debug,Default)]
+pub struct SceneArena{slots:Vec<Slot>,free:Vec<u32>,roots:Vec<NodeId>,len:usize,settings:Scene}
+impl SceneArena{
+    pub fn new()->Self{Self::default()}
+    pub fn len(&self)->usize{self.len}
+    pub fn is_empty(&self)->bool{self.len==0}
+    pub fn roots(&self)->&[NodeId]{&self.roots}
+    pub fn scene_settings(&self)->&Scene{&self.settings}
+    pub fn set_scene_settings(&mut self,settings:Scene)->Result<(),ArenaError>{if !settings.children.is_empty(){return Err(ArenaError::InvalidParent);}self.settings=settings;Ok(())}
+    fn record(&self,id:NodeId)->Result<&Record,ArenaError>{
+        let slot=self.slots.get(id.slot as usize).ok_or(ArenaError::InvalidHandle)?;
+        if slot.generation!=id.generation{return Err(ArenaError::InvalidHandle);}slot.record.as_ref().ok_or(ArenaError::InvalidHandle)
+    }
+    fn record_mut(&mut self,id:NodeId)->Result<&mut Record,ArenaError>{
+        let slot=self.slots.get_mut(id.slot as usize).ok_or(ArenaError::InvalidHandle)?;
+        if slot.generation!=id.generation{return Err(ArenaError::InvalidHandle);}slot.record.as_mut().ok_or(ArenaError::InvalidHandle)
+    }
+    pub fn get(&self,id:NodeId)->Option<&Node>{self.record(id).ok().map(|r|&r.node)}
+    /// Object value editing is allowed, but hierarchy must use arena methods.
+    /// Nested children added directly to the payload are rejected on export.
+    pub fn get_mut(&mut self,id:NodeId)->Option<&mut Node>{self.record_mut(id).ok().map(|r|&mut r.node)}
+    pub fn parent(&self,id:NodeId)->Result<Option<NodeId>,ArenaError>{Ok(self.record(id)?.parent)}
+    pub fn children(&self,id:NodeId)->Result<&[NodeId],ArenaError>{Ok(&self.record(id)?.children)}
+    fn is_lod(node:&Node)->bool{matches!(node,Node::Additional(a) if matches!(a.as_ref(),crate::AdditionalObject::Lod(_)))}
+    fn ancestry(&self,id:NodeId)->Result<Vec<NodeId>,ArenaError>{
+        let mut path=Vec::new();let mut current=Some(id);
+        while let Some(i)=current{if path.len()>=MAX_DEPTH{return Err(ArenaError::TooLarge);}path.push(i);current=self.parent(i)?;}Ok(path)
+    }
+    fn subtree_depth(&self,id:NodeId)->Result<usize,ArenaError>{
+        let mut pending=vec![(id,1usize)];let mut max=0;
+        while let Some((id,depth))=pending.pop(){max=max.max(depth);if depth>MAX_DEPTH{return Err(ArenaError::TooLarge);}for &c in self.children(id)?{pending.push((c,depth+1));}}
+        Ok(max)
+    }
+    fn parent_ok(&self,parent:Option<NodeId>)->Result<usize,ArenaError>{
+        if let Some(id)=parent{if Self::is_lod(&self.record(id)?.node){return Err(ArenaError::Unsupported("LOD level metadata requires object-specific ownership"));}Ok(self.ancestry(id)?.len())}else{Ok(0)}
+    }
+    pub fn insert(&mut self,parent:Option<NodeId>,node:impl Into<Node>)->Result<NodeId,ArenaError>{
+        let node=node.into();if !node.children().is_empty()||Self::is_lod(&node){return Err(ArenaError::Unsupported("insert an empty ordinary arena payload"));}
+        if self.len>=MAX_NODES||self.parent_ok(parent)?+1>MAX_DEPTH{return Err(ArenaError::TooLarge);}
+        let slot=if let Some(s)=self.free.pop(){s}else{if self.slots.len()>=u32::MAX as usize{return Err(ArenaError::TooLarge);}let s=self.slots.len()as u32;self.slots.push(Slot{generation:0,record:None});s};
+        let generation=self.slots[slot as usize].generation;let id=NodeId{slot,generation};
+        self.slots[slot as usize].record=Some(Record{node,parent,children:Vec::new()});
+        if let Some(p)=parent{self.record_mut(p)?.children.push(id);}else{self.roots.push(id);}
+        self.len+=1;Ok(id)
+    }
+    pub fn world_matrix(&self,id:NodeId)->Result<Matrix4,ArenaError>{
+        let path=self.ancestry(id)?;let mut m=Matrix4::new();
+        for id in path.into_iter().rev(){m.multiply(self.record(id)?.node.object().local_matrix()?);}Ok(m)
+    }
+    pub fn find_name(&self,name:&str)->Option<NodeId>{
+        let mut pending:Vec<_>=self.roots.iter().rev().copied().collect();
+        while let Some(id)=pending.pop(){let r=self.record(id).ok()?;if r.node.object().name==name{return Some(id);}pending.extend(r.children.iter().rev().copied());}None
+    }
+    fn detach_edge(&mut self,id:NodeId,parent:Option<NodeId>)->Result<(),ArenaError>{
+        let children=if let Some(p)=parent{&mut self.record_mut(p)?.children}else{&mut self.roots};
+        let i=children.iter().position(|&x|x==id).ok_or(ArenaError::InvalidHandle)?;children.remove(i);Ok(())
+    }
+    /// Reparent without changing identity. Optional world-affine preservation
+    /// uses manual matrix mode (TRS may not represent sheared transformations).
+    pub fn reparent(&mut self,id:NodeId,parent:Option<NodeId>,keep_world:bool)->Result<(),ArenaError>{
+        let old=self.parent(id)?;if old==parent{return Ok(());}
+        let depth=self.parent_ok(parent)?;
+        if let Some(p)=parent{if self.ancestry(p)?.contains(&id){return Err(ArenaError::Cycle);}}
+        if depth+self.subtree_depth(id)?>MAX_DEPTH{return Err(ArenaError::TooLarge);}
+        let transform=if keep_world{
+            let world=self.world_matrix(id)?;let p=if let Some(id)=parent{self.world_matrix(id)?}else{Matrix4::new()};let m=p.inverted()?.multiplied(world);if m.elements.into_iter().any(|v|!v.is_finite()){return Err(ArenaError::Math(MathError::NonFinite));}Some(m)
+        }else{None};
+        self.detach_edge(id,old)?;
+        if let Some(p)=parent{self.record_mut(p)?.children.push(id);}else{self.roots.push(id);}
+        let record=self.record_mut(id)?;record.parent=parent;
+        if let Some(m)=transform{
+            let o=record.node.object_mut();o.matrix=m;o.matrix_auto_update=false;
+            if let Ok((p,q,s))=m.decompose(){o.position=p;o.rotation=crate::Euler::from_quaternion_order(q,crate::EulerOrder::XYZ);o.scale=s;}
+        }Ok(())
+    }
+    /// Remove a subtree and invalidate all its generational handles. Reusable
+    /// slots never match an old handle; generation overflow retires that slot.
+    pub fn remove_subtree(&mut self,id:NodeId)->Result<usize,ArenaError>{
+        let parent=self.parent(id)?;let mut pending=vec![id];let mut order=Vec::new();
+        while let Some(x)=pending.pop(){order.push(x);pending.extend_from_slice(self.children(x)?);}
+        self.detach_edge(id,parent)?;
+        for handle in order.iter().rev(){
+            let slot=&mut self.slots[handle.slot as usize];slot.record=None;
+            if let Some(next)=slot.generation.checked_add(1){slot.generation=next;self.free.push(handle.slot);}
+        }
+        self.len-=order.len();Ok(order.len())
+    }
+    /// Import ordinary owned scene hierarchy, preserving payload transforms.
+    /// Structured LODs are deliberately not flattened into unrelated arena
+    /// children; callers keep those in the value-tree API.
+    pub fn from_scene(mut scene:Scene)->Result<Self,ArenaError>{
+        fn visit(arena:&mut SceneArena,mut node:Node,parent:Option<NodeId>,depth:usize)->Result<(),ArenaError>{
+            if depth>=MAX_DEPTH||SceneArena::is_lod(&node){return Err(ArenaError::Unsupported("LOD or over-depth tree"));}
+            let children=node.children_mut().map(std::mem::take).unwrap_or_default();let id=arena.insert(parent,node)?;
+            for child in children{visit(arena,child,Some(id),depth+1)?;}Ok(())
+        }
+        let children=std::mem::take(&mut scene.children);let mut out=Self::new();out.settings=scene;for node in children{visit(&mut out,node,None,0)?;}Ok(out)
+    }
+    /// Convert arena roots to a value-tree copy. A mesh with children uses a
+    /// Group transform wrapper plus identity-local mesh because the legacy
+    /// Node::Mesh has no child list. Named leaf meshes remain unchanged.
+    pub fn to_scene(&self)->Result<Scene,ArenaError>{
+        fn visit(arena:&SceneArena,id:NodeId,depth:usize)->Result<Node,ArenaError>{
+            if depth>=MAX_DEPTH{return Err(ArenaError::TooLarge);}
+            let r=arena.record(id)?;let mut node=r.node.clone();if !node.children().is_empty(){return Err(ArenaError::Unsupported("mutated nested payload children"));}
+            if r.children.is_empty(){return Ok(node);}
+            let children=r.children.iter().map(|&id|visit(arena,id,depth+1)).collect::<Result<Vec<_>,_>>()?;
+            if let Some(c)=node.children_mut(){*c=children;return Ok(node);}
+            let mut group=Group::new();group.object=node.object().clone();let mut local=crate::Object3D::new();local.name=group.object.name.clone();local.layers=group.object.layers;local.cast_shadow=group.object.cast_shadow;local.receive_shadow=group.object.receive_shadow;local.render_order=group.object.render_order;*node.object_mut()=local;
+            group.children.push(node);group.children.extend(children);Ok(group.into())
+        }
+        let mut scene=self.settings.clone();for &root in &self.roots{scene.add(visit(self,root,0)?);}Ok(scene)
+    }
+}
