@@ -158,6 +158,9 @@ pub struct DrawRequest<'a> {
     pub scissor: Option<crate::api::Scissor>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BufferCopyRegion { pub source_offset: u64, pub destination_offset: u64, pub size: u64 }
+
 /// A bounded rectangle of one single-sample 2D color mip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ColorRegion { pub mip: u32, pub x: u32, pub y: u32, pub extent: crate::Extent2d }
@@ -333,6 +336,37 @@ impl NativeDevice {
                 destination_offset, size, Rc::ptr_eq(&source.vulkan, &destination.vulkan))?;
             self.vulkan.copy_buffer(&source.vulkan, source_offset, &destination.vulkan, destination_offset, size)
         }
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
+        { Err(GpuError::NotImplemented(self.backend)) }
+    }
+
+    /// One native submission for several aligned copies between distinct buffers.
+    /// Destination regions must not overlap; source read ranges may overlap.
+    pub fn copy_buffer_batch(&self, source: &NativeBuffer, destination: &NativeBuffer, regions: &[BufferCopyRegion]) -> Result<(), GpuError> {
+        self.require_backend(source.backend)?; self.require_backend(destination.backend)?;
+        if regions.is_empty() || regions.len() > 4096 { return Err(GpuError::InvalidDescriptor("buffer copy batch count limit")); }
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        let same = Rc::ptr_eq(&source.metal, &destination.metal);
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        let same = Rc::ptr_eq(&source.vulkan, &destination.vulkan);
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
+        let same = false;
+        if same { return Err(GpuError::InvalidDescriptor("copy batch requires distinct buffers")); }
+        let mut destinations = Vec::with_capacity(regions.len());
+        for region in regions {
+            if !region.source_offset.is_multiple_of(4) || !region.destination_offset.is_multiple_of(4) || !region.size.is_multiple_of(4) {
+                return Err(GpuError::InvalidDescriptor("buffer copy batch alignment"));
+            }
+            crate::command_state::validate_buffer_copy(source.descriptor, region.source_offset, destination.descriptor,
+                region.destination_offset, region.size, false)?;
+            destinations.push((region.destination_offset, region.destination_offset + region.size));
+        }
+        destinations.sort_unstable();
+        if destinations.windows(2).any(|pair| pair[0].1 > pair[1].0) { return Err(GpuError::InvalidDescriptor("overlapping buffer copy destinations")); }
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        { self.metal.copy_buffer_batch(&source.metal, &destination.metal, regions) }
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        { self.vulkan.copy_buffer_batch(&source.vulkan, &destination.vulkan, regions) }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { Err(GpuError::NotImplemented(self.backend)) }
     }

@@ -327,3 +327,5 @@ Graph fixed-function blending includes constant color/alpha factors and finite n
 `Graph::fragment_cutout` adds typed scalar-threshold alpha discard, using SPIR-V structured selection/kill and Metal discard_fragment. This is a normal single-color fragment stage, not arbitrary branch injection; derivative nodes are computed before the discard.
 
 `copy_image` directly copies a full matching shaped mip/layer or volume between distinct native images with initialized source, matching format/extent/type and transfer usage. Device-local contents never roundtrip through CPU. Metal 1D copy remains unsupported. `shaped_images` now exercises this before packed readback.
+
+`copy_buffer_batch` uses one Vulkan native copy-region array or one Metal blit encoder and one submission for many aligned regions between distinct buffers. The destination intervals are checked for overlap; source read ranges may overlap. Both host-visible and device-local storage are supported.

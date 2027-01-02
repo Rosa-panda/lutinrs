@@ -1,6 +1,6 @@
 //! Independent public API usage; synchronous native buffer copy, no draw pipeline.
 use lutinrs_gpu::api::{SamplerDescriptor, ShaderSource, TextureAspect, TextureViewDescriptor};
-use lutinrs_gpu::native_device::NativeDevice;
+use lutinrs_gpu::native_device::{BufferCopyRegion, NativeDevice};
 use lutinrs_gpu::{Backend, BufferDescriptor, BufferUsage, Extent2d, TextureDescriptor, TextureFormat, TextureUsage};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -16,6 +16,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     device.copy_buffer(&buffer, 16, &destination, 0, 4)?;
     read.fill(0);
     device.read_buffer(&destination, 0, &mut read)?;
+    assert_eq!(read, bytes);
+    device.copy_buffer_batch(&buffer, &destination, &[
+        BufferCopyRegion { source_offset: 16, destination_offset: 4, size: 4 },
+        BufferCopyRegion { source_offset: 16, destination_offset: 20, size: 4 },
+    ])?;
+    device.read_buffer(&destination, 20, &mut read)?;
     assert_eq!(read, bytes);
 
     let texture = device.create_texture(TextureDescriptor::new(

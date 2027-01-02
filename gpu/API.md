@@ -39,7 +39,7 @@ The concrete facade is `lutinrs_gpu::native_device::NativeDevice`. Public owners
 | Task | Entry points |
 |---|---|
 | Device | `open`, `open_adapter`, `backend` |
-| Buffer | `create_buffer`, `create_buffer_with_placement`, `write_buffer`, `read_buffer`, `copy_buffer` |
+| Buffer | `create_buffer`, `create_buffer_with_placement`, `write_buffer`, `read_buffer`, `copy_buffer`, `copy_buffer_batch` |
 | 2D color/depth textures | `create_texture`, `create_texture_view`, `upload_texture`, `read_texture`, `clear_texture`, `copy_texture`, `generate_mips` |
 | Shaped color images | `create_image`, `create_image_view`, `upload_image`, `read_image`, `copy_image`, `generate_image_mips` |
 | Sampling | `create_sampler` |

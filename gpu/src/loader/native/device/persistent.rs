@@ -651,6 +651,39 @@ impl PersistentDevice {
         session.finish(&self.0, || { std::mem::forget(Rc::clone(resource)); std::mem::forget(Rc::clone(&self.0)); })
     }
 
+    pub(crate) fn copy_buffer_batch(&self, source: &Rc<PersistentBuffer>, destination: &Rc<PersistentBuffer>,
+        regions: &[crate::native_device::BufferCopyRegion]) -> Result<(), GpuError> {
+        if Rc::ptr_eq(source, destination) { return Err(GpuError::InvalidDescriptor("aliased batch buffers")); }
+        let mut copies = Vec::with_capacity(regions.len());
+        let mut first = u64::MAX;
+        let mut last = 0;
+        for region in regions {
+            let length = usize::try_from(region.size).map_err(|_| GpuError::SizeOverflow)?;
+            self.check(source, region.source_offset, length)?;
+            self.check(destination, region.destination_offset, length)?;
+            first = first.min(region.destination_offset);
+            last = last.max(region.destination_offset + region.size);
+            copies.push(BufferCopy { source: region.source_offset, destination: region.destination_offset, size: region.size });
+        }
+        let src = source.buffer.as_ref().ok_or(GpuError::InvalidNativeHandle("batch source"))?.handle;
+        let dst = destination.buffer.as_ref().ok_or(GpuError::InvalidNativeHandle("batch destination"))?.handle;
+        let library = &self.0.library;
+        let copy = direct_command!(library, c"vkCmdCopyBuffer", "vkCmdCopyBuffer", CopyBuffer);
+        let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
+        let session = CommandSession::begin(&self.0)?;
+        let dependency = BufferBarrier { s_type: 44, next: ptr::null(), src_access: 0x1000,
+            dst_access: 0x2000 | 0x800 | 0x1000 | 0x2 | 0x4 | 0x8 | 0x20 | 0x40,
+            src_family: u32::MAX, dst_family: u32::MAX, buffer: dst, offset: first, size: last - first };
+        // SAFETY: validated disjoint destinations, distinct resources and bounded native copy array.
+        unsafe {
+            copy(session.command, src, dst, copies.len() as u32, copies.as_ptr());
+            barrier(session.command, 0x1000, 0x10000 | 0x4000, 0, 0, ptr::null(), 1, &dependency, 0, ptr::null());
+        }
+        session.finish(&self.0, || {
+            std::mem::forget(Rc::clone(source)); std::mem::forget(Rc::clone(destination)); std::mem::forget(Rc::clone(&self.0));
+        })
+    }
+
     pub(crate) fn copy_buffer(&self, source: &Rc<PersistentBuffer>, source_offset: u64,
         destination: &Rc<PersistentBuffer>, destination_offset: u64, size: u64) -> Result<(), GpuError> {
         let length = usize::try_from(size).map_err(|_| GpuError::SizeOverflow)?;

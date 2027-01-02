@@ -647,6 +647,23 @@ mod native {
                 "newSamplerStateWithDescriptor:").map(|object| self.own(object))
         }
 
+        pub(crate) fn copy_buffer_batch(&self, source: &Rc<PersistentResource>, destination: &Rc<PersistentResource>,
+            regions: &[crate::native_device::BufferCopyRegion]) -> Result<(), GpuError> {
+            self.same(source)?; self.same(destination)?;
+            if Rc::ptr_eq(source, destination) { return Err(GpuError::InvalidDescriptor("aliased batch buffers")); }
+            let _pool = Pool::new()?;
+            let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
+            let blit = object(send!(command.as_ptr(), c"blitCommandEncoder", Object), "blitCommandEncoder")?;
+            for region in regions {
+                send!(blit.as_ptr(), c"copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:", (),
+                    Object => source.ptr(), usize => usize::try_from(region.source_offset).map_err(|_| GpuError::SizeOverflow)?,
+                    Object => destination.ptr(), usize => usize::try_from(region.destination_offset).map_err(|_| GpuError::SizeOverflow)?,
+                    usize => usize::try_from(region.size).map_err(|_| GpuError::SizeOverflow)?);
+            }
+            send!(blit.as_ptr(), c"endEncoding", ());
+            self.complete(command, &[source, destination])
+        }
+
         pub(crate) fn copy_buffer(&self, source: &Rc<PersistentResource>, source_offset: u64,
             destination: &Rc<PersistentResource>, destination_offset: u64, size: u64) -> Result<(), GpuError> {
             self.same(source)?;
