@@ -380,6 +380,14 @@ impl BufferGeometryLoader{
         if root.get("isInstancedBufferGeometry").is_some()||root.get("instanceCount").is_some()||root.get("type").and_then(|v|v.string().ok())==Some("InstancedBufferGeometry"){return Err(LoaderError::Unsupported{line:0});}
         Self::parse_geometry_value(root)
     }
+    /// Parse a standalone raw BufferAttribute JSON record without requiring a
+    /// geometry or a position attribute. Interleaved references require the
+    /// containing geometry's buffer table and are deliberately not resolved.
+    pub fn parse_attribute(&self,bytes:&[u8])->Result<crate::AttributeData,LoaderError>{
+        check_bytes(bytes)?;let value=crate::json::parse(bytes)?;
+        if value.get("isInterleavedBufferAttribute").is_some(){return Err(LoaderError::Unsupported{line:0});}
+        attribute(&value)
+    }
     /// Instanced geometry descriptor with ordinary vertex-rate attributes.
     /// Per-instance attribute records cannot be flattened into vertex data.
     pub fn parse_instanced(&self,bytes:&[u8])->Result<crate::InstancedBufferGeometry,LoaderError>{

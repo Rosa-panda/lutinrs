@@ -96,16 +96,63 @@ fn attribute(w:&mut Writer,a:&AttributeData)->Result<(),Error>{
     }
 }
 
+/// Standalone raw typed BufferAttribute record, retaining storage layout,
+/// usage and normalization. Update bookkeeping stays transient.
+impl AttributeData{
+    #[doc(alias="toJSON")]
+    pub fn to_three_json_record(&self)->Result<String,ThreeJsonError>{
+        if self.item_size().checked_mul(self.count()).is_none_or(|n|n>MAX_VALUES-16){return Err(Error::TooLarge);}
+        let mut w=Writer::new();attribute(&mut w,self)?;Ok(w.out)
+    }
+}
+macro_rules! standalone_attribute_record{
+    ($kind:ty,$name:literal,$float:literal)=>{
+        impl BufferAttribute<$kind>{
+            #[doc(alias="toJSON")]
+            pub fn to_three_json_record(&self)->Result<String,ThreeJsonError>{
+                if self.array().len()>MAX_VALUES-16{return Err(Error::TooLarge);}
+                let mut w=Writer::new();attr(&mut w,self,$name,$float,true)?;Ok(w.out)
+            }
+        }
+    };
+}
+standalone_attribute_record!(f32,"Float32Array",true);
+standalone_attribute_record!(f64,"Float64Array",true);
+standalone_attribute_record!(u8,"Uint8Array",false);
+standalone_attribute_record!(u16,"Uint16Array",false);
+standalone_attribute_record!(u32,"Uint32Array",false);
+standalone_attribute_record!(i8,"Int8Array",false);
+standalone_attribute_record!(i16,"Int16Array",false);
+standalone_attribute_record!(i32,"Int32Array",false);
+standalone_attribute_record!(crate::Uint8Clamped,"Uint8ClampedArray",false);
+standalone_attribute_record!(crate::Float16,"Float16Array",true);
+
 /// Serialize ordinary typed BufferGeometry data (not a constructor record).
 /// Scalar storage and normalization are retained, as are groups, morph targets
 /// and draw range. Runtime buffer update bookkeeping is not serialized.
 /// Finite f32/f64 arrays use shortest round-trippable scientific numbers;
 /// integer arrays retain raw integer channels rather than decoded normalized values.
 pub(crate) fn geometry_record(uuid:&str,g:&BufferGeometryData)->Result<String,ThreeJsonError>{
+    geometry_record_inner(uuid,g,None)
+}
+impl crate::InstancedBufferGeometry{
+    /// Descriptor JSON with ordinary vertex-rate attributes and instance
+    /// count. An unbounded count is represented as null, as JSON.stringify
+    /// transports the r188 default Infinity. No per-instance GPU attributes.
+    #[doc(alias="toJSON")]
+    pub fn to_three_json_record(&self,uuid:&str)->Result<String,ThreeJsonError>{
+        geometry_record_inner(uuid,&self.geometry,Some(self.instance_count))
+    }
+}
+fn geometry_record_inner(uuid:&str,g:&BufferGeometryData,instanced:Option<Option<u32>>)->Result<String,ThreeJsonError>{
     check_uuid(uuid)?;g.validate().map_err(Error::Attribute)?;count_values(g)?;
     let mut w=Writer::new();
     w.push("{\"metadata\":{\"version\":4.7,\"type\":\"BufferGeometry\",\"generator\":\"lutinrs-three\"}")?;
-    w.s("uuid",uuid)?;w.s("type","BufferGeometry")?;
+    w.s("uuid",uuid)?;w.s("type",if instanced.is_some(){"InstancedBufferGeometry"}else{"BufferGeometry"})?;
+    if let Some(count)=instanced{
+        w.b("isInstancedBufferGeometry",true)?;
+        if let Some(count)=count{w.i("instanceCount",count)?;}else{w.field("instanceCount")?;w.push("null")?;}
+    }
     w.field("data")?;w.push("{\"attributes\":{")?;
     for(i,(name,a))in g.attributes.iter().enumerate(){
         if i!=0{w.push(",")?;}w.text(name)?;w.push(":")?;attribute(&mut w,a)?;

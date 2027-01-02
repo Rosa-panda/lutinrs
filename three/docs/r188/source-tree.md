@@ -36,16 +36,16 @@
 | `src/cameras/PerspectiveCamera.js` | 部分（见逐符号表） |
 | `src/cameras/StereoCamera.js` | 部分（见逐符号表） |
 | `src/constants.js` | 未审 |
-| `src/core/BufferAttribute.js` | 未审 |
+| `src/core/BufferAttribute.js` | 部分（见逐符号表） |
 | `src/core/BufferGeometry.js` | 本地专项（指定修订） |
 | `src/core/Clock.js` | 部分（见逐符号表） |
 | `src/core/EventDispatcher.js` | 部分（见逐符号表） |
-| `src/core/GLBufferAttribute.js` | 未审 |
-| `src/core/InstancedBufferAttribute.js` | 未审 |
-| `src/core/InstancedBufferGeometry.js` | 未审 |
-| `src/core/InstancedInterleavedBuffer.js` | 未审 |
-| `src/core/InterleavedBuffer.js` | 未审 |
-| `src/core/InterleavedBufferAttribute.js` | 未审 |
+| `src/core/GLBufferAttribute.js` | 后续门控（GPU buffer） |
+| `src/core/InstancedBufferAttribute.js` | 部分（见逐符号表） |
+| `src/core/InstancedBufferGeometry.js` | 部分（见逐符号表） |
+| `src/core/InstancedInterleavedBuffer.js` | 部分（见逐符号表） |
+| `src/core/InterleavedBuffer.js` | 部分（见逐符号表） |
+| `src/core/InterleavedBufferAttribute.js` | 部分（见逐符号表） |
 | `src/core/Layers.js` | 部分（见逐符号表） |
 | `src/core/Object3D.js` | 部分（见逐符号表） |
 | `src/core/Raycaster.js` | 部分（见逐符号表） |

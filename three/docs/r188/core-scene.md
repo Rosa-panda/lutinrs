@@ -10,100 +10,100 @@
 
 | r188 Symbol | Rust 文件 / 符号 | 状态 | 备注 |
 |---|---|---|---|
-| `BufferAttribute.constructor` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.onUploadCallback` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.needsUpdate` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.setUsage` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.addUpdateRange` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.clearUpdateRanges` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.copy` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.copyAt` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.copyArray` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.applyMatrix3` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.applyMatrix4` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.applyNormalMatrix` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.transformDirection` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.set` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.getComponent` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.setComponent` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.getX` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.setX` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.getY` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.setY` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.getZ` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.setZ` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.getW` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.setW` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.setXY` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.setXYZ` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.setXYZW` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.onUpload` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.clone` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.toJSON` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.dispose` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `BufferAttribute.constructor` | `attributes.rs` / `BufferAttribute::new` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferAttribute.onUploadCallback` | `—` / `—` | 后续门控 | GPU upload/binding/lifetime callbacks deferred |
+| `BufferAttribute.needsUpdate` | `attributes.rs` / `BufferAttribute::mark_needs_update` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferAttribute.setUsage` | `attributes.rs` / `BufferAttribute::set_usage` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferAttribute.addUpdateRange` | `attributes.rs` / `BufferAttribute::add_update_range` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferAttribute.clearUpdateRanges` | `attributes.rs` / `BufferAttribute::clear_update_ranges` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferAttribute.copy` | `attributes.rs` / `BufferAttribute::Clone` | 部分 | native owned Clone; not mutable JS copy/source identity |
+| `BufferAttribute.copyAt` | `attributes.rs` / `BufferAttribute::copy_at` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferAttribute.copyArray` | `attributes.rs` / `BufferAttribute::copy_array` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferAttribute.applyMatrix3` | `attributes.rs` / `BufferAttribute::apply_matrix3` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferAttribute.applyMatrix4` | `attributes.rs` / `BufferAttribute::apply_matrix4` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferAttribute.applyNormalMatrix` | `attributes.rs` / `BufferAttribute::apply_normal_matrix` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferAttribute.transformDirection` | `attributes.rs` / `BufferAttribute::transform_direction` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferAttribute.set` | `attributes.rs` / `BufferAttribute::set` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferAttribute.getComponent` | `attributes.rs` / `BufferAttribute::get_component` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferAttribute.setComponent` | `attributes.rs` / `BufferAttribute::set_component` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferAttribute.getX` | `attributes.rs` / `BufferAttribute::get_x` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferAttribute.setX` | `attributes.rs` / `BufferAttribute::set_x` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferAttribute.getY` | `attributes.rs` / `BufferAttribute::get_y` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferAttribute.setY` | `attributes.rs` / `BufferAttribute::set_y` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferAttribute.getZ` | `attributes.rs` / `BufferAttribute::get_z` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferAttribute.setZ` | `attributes.rs` / `BufferAttribute::set_z` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferAttribute.getW` | `attributes.rs` / `BufferAttribute::get_w` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferAttribute.setW` | `attributes.rs` / `BufferAttribute::set_w` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferAttribute.setXY` | `attributes.rs` / `BufferAttribute::set_xy` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferAttribute.setXYZ` | `attributes.rs` / `BufferAttribute::set_xyz` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferAttribute.setXYZW` | `attributes.rs` / `BufferAttribute::set_xyzw` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferAttribute.onUpload` | `—` / `—` | 后续门控 | GPU upload/binding/lifetime callbacks deferred |
+| `BufferAttribute.clone` | `attributes.rs` / `BufferAttribute::Clone` | 部分 | native owned Clone; not mutable JS copy/source identity |
+| `BufferAttribute.toJSON` | `three_json_records.rs` / `BufferAttribute<T>::to_three_json_record / AttributeData::to_three_json_record` | 已实现 | typed standalone JSON; raw storage and usage; update ranges not persisted |
+| `BufferAttribute.dispose` | `—` / `—` | 后续门控 | GPU upload/binding/lifetime callbacks deferred |
 | `BufferAttribute.isBufferAttribute` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.name` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.array` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.itemSize` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.count` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.normalized` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.usage` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.updateRanges` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.gpuType` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferAttribute.version` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `BufferAttribute.name` | `attributes.rs` / `BufferAttribute::name` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferAttribute.array` | `attributes.rs` / `BufferAttribute::array` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferAttribute.itemSize` | `attributes.rs` / `BufferAttribute::item_size` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferAttribute.count` | `attributes.rs` / `BufferAttribute::count` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferAttribute.normalized` | `attributes.rs` / `BufferAttribute::normalized` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferAttribute.usage` | `attributes.rs` / `BufferAttribute::usage` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferAttribute.updateRanges` | `attributes.rs` / `BufferAttribute::update_ranges` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferAttribute.gpuType` | `—` / `—` | 后续门控 | GPU upload/binding/lifetime callbacks deferred |
+| `BufferAttribute.version` | `attributes.rs` / `BufferAttribute::version` | 已实现 | 具体源码已核；本地运行待验 |
 | `BufferAttribute.isFloat16BufferAttribute` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
 
 ### [BufferGeometry](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/core/BufferGeometry.js)
 
 | r188 Symbol | Rust 文件 / 符号 | 状态 | 备注 |
 |---|---|---|---|
-| `BufferGeometry.constructor` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.getIndex` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.setIndex` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.setIndirect` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.getIndirect` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.getAttribute` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.setAttribute` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.deleteAttribute` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.hasAttribute` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.addGroup` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.clearGroups` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.setDrawRange` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.applyMatrix4` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.applyQuaternion` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.rotateX` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.rotateY` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.rotateZ` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.translate` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.scale` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.lookAt` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.center` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.setFromPoints` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.computeBoundingBox` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.computeBoundingSphere` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.computeTangents` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.computeVertexNormals` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.normalizeNormals` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.toNonIndexed` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.toJSON` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.clone` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.copy` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.dispose` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `BufferGeometry.constructor` | `attributes.rs` / `BufferGeometryData::new / BufferGeometry::new` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferGeometry.getIndex` | `attributes.rs` / `BufferGeometryData::get_index` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferGeometry.setIndex` | `attributes.rs` / `BufferGeometryData::set_index` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferGeometry.setIndirect` | `—` / `—` | 后续门控 | renderer indirect GPU buffers/lifetime |
+| `BufferGeometry.getIndirect` | `—` / `—` | 后续门控 | renderer indirect GPU buffers/lifetime |
+| `BufferGeometry.getAttribute` | `attributes.rs` / `BufferGeometryData::get_attribute` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferGeometry.setAttribute` | `attributes.rs` / `BufferGeometryData::set_attribute` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferGeometry.deleteAttribute` | `attributes.rs` / `BufferGeometryData::delete_attribute` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferGeometry.hasAttribute` | `attributes.rs` / `BufferGeometryData::has_attribute` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferGeometry.addGroup` | `attributes.rs` / `BufferGeometryData::add_group` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferGeometry.clearGroups` | `attributes.rs` / `BufferGeometryData::clear_groups` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferGeometry.setDrawRange` | `attributes.rs` / `BufferGeometryData::set_draw_range` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferGeometry.applyMatrix4` | `attributes.rs` / `BufferGeometryData::apply_matrix4` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferGeometry.applyQuaternion` | `attributes.rs` / `BufferGeometryData::apply_quaternion` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferGeometry.rotateX` | `attributes.rs` / `BufferGeometryData::rotate_x` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferGeometry.rotateY` | `attributes.rs` / `BufferGeometryData::rotate_y` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferGeometry.rotateZ` | `attributes.rs` / `BufferGeometryData::rotate_z` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferGeometry.translate` | `attributes.rs` / `BufferGeometryData::translate` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferGeometry.scale` | `attributes.rs` / `BufferGeometryData::scale` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferGeometry.lookAt` | `attributes.rs` / `BufferGeometryData::look_at` | 本地专项 | camera/matrix orientation parity owned by local maintainer |
+| `BufferGeometry.center` | `attributes.rs` / `BufferGeometryData::center` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferGeometry.setFromPoints` | `attributes.rs` / `BufferGeometryData::set_from_points` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferGeometry.computeBoundingBox` | `attributes.rs` / `BufferGeometryData::compute_bounding_box` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferGeometry.computeBoundingSphere` | `attributes.rs` / `BufferGeometryData::compute_bounding_sphere` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferGeometry.computeTangents` | `attributes.rs` / `BufferGeometryData::compute_tangents` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferGeometry.computeVertexNormals` | `attributes.rs` / `BufferGeometryData::compute_vertex_normals` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferGeometry.normalizeNormals` | `attributes.rs` / `BufferGeometryData::normalize_normals` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferGeometry.toNonIndexed` | `attributes.rs` / `BufferGeometryData::to_non_indexed` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferGeometry.toJSON` | `three_json.rs` / `BufferGeometryData::to_three_json_record` | 部分 | typed static raw geometry record; constructor metadata not retained |
+| `BufferGeometry.clone` | `attributes.rs` / `BufferGeometry::Clone` | 部分 | native owned Clone; not mutable JS copy/source identity |
+| `BufferGeometry.copy` | `attributes.rs` / `BufferGeometry::Clone` | 部分 | native owned Clone; not mutable JS copy/source identity |
+| `BufferGeometry.dispose` | `—` / `—` | 后续门控 | renderer indirect GPU buffers/lifetime |
 | `BufferGeometry.isBufferGeometry` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.uuid` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.name` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `BufferGeometry.uuid` | `three_json.rs` / `BufferGeometryData::to_three_json_record(uuid)` | 部分 | external record id; no stored UUID |
+| `BufferGeometry.name` | `—` / `—` | 缺失 | native typed geometry has no corresponding stored metadata fields |
 | `BufferGeometry.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.index` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.indirect` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.indirectOffset` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.attributes` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.morphAttributes` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.morphTargetsRelative` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.groups` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.boundingBox` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.boundingSphere` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.drawRange` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `BufferGeometry.userData` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `BufferGeometry.index` | `attributes.rs` / `BufferGeometryData::index` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferGeometry.indirect` | `—` / `—` | 后续门控 | renderer indirect GPU buffers/lifetime |
+| `BufferGeometry.indirectOffset` | `—` / `—` | 后续门控 | renderer indirect GPU buffers/lifetime |
+| `BufferGeometry.attributes` | `attributes.rs` / `BufferGeometryData::attributes` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferGeometry.morphAttributes` | `attributes.rs` / `BufferGeometryData::morph_attributes` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferGeometry.morphTargetsRelative` | `attributes.rs` / `BufferGeometryData::morph_targets_relative` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferGeometry.groups` | `attributes.rs` / `BufferGeometryData::groups` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferGeometry.boundingBox` | `attributes.rs` / `BufferGeometryData::compute_bounding_box` | 部分 | on-demand bounds, not cached mutable Three fields |
+| `BufferGeometry.boundingSphere` | `attributes.rs` / `BufferGeometryData::compute_bounding_sphere` | 部分 | on-demand bounds, not cached mutable Three fields |
+| `BufferGeometry.drawRange` | `attributes.rs` / `BufferGeometryData::draw_range` | 已实现 | 具体源码已核；本地运行待验 |
+| `BufferGeometry.userData` | `—` / `—` | 缺失 | native typed geometry has no corresponding stored metadata fields |
 
 ### [Clock](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/core/Clock.js)
 
@@ -133,111 +133,111 @@
 
 | r188 Symbol | Rust 文件 / 符号 | 状态 | 备注 |
 |---|---|---|---|
-| `GLBufferAttribute.constructor` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `GLBufferAttribute.needsUpdate` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `GLBufferAttribute.setBuffer` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `GLBufferAttribute.setType` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `GLBufferAttribute.setItemSize` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `GLBufferAttribute.setCount` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `GLBufferAttribute.constructor` | `—` / `—` | 后续门控 | GPU-owned external buffer attribute; backend stage |
+| `GLBufferAttribute.needsUpdate` | `—` / `—` | 后续门控 | GPU-owned external buffer attribute; backend stage |
+| `GLBufferAttribute.setBuffer` | `—` / `—` | 后续门控 | GPU-owned external buffer attribute; backend stage |
+| `GLBufferAttribute.setType` | `—` / `—` | 后续门控 | GPU-owned external buffer attribute; backend stage |
+| `GLBufferAttribute.setItemSize` | `—` / `—` | 后续门控 | GPU-owned external buffer attribute; backend stage |
+| `GLBufferAttribute.setCount` | `—` / `—` | 后续门控 | GPU-owned external buffer attribute; backend stage |
 | `GLBufferAttribute.isGLBufferAttribute` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `GLBufferAttribute.name` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `GLBufferAttribute.buffer` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `GLBufferAttribute.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `GLBufferAttribute.itemSize` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `GLBufferAttribute.elementSize` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `GLBufferAttribute.count` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `GLBufferAttribute.normalized` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `GLBufferAttribute.version` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `GLBufferAttribute.name` | `—` / `—` | 后续门控 | GPU-owned external buffer attribute; backend stage |
+| `GLBufferAttribute.buffer` | `—` / `—` | 后续门控 | GPU-owned external buffer attribute; backend stage |
+| `GLBufferAttribute.type` | `—` / `—` | 后续门控 | GPU-owned external buffer attribute; backend stage |
+| `GLBufferAttribute.itemSize` | `—` / `—` | 后续门控 | GPU-owned external buffer attribute; backend stage |
+| `GLBufferAttribute.elementSize` | `—` / `—` | 后续门控 | GPU-owned external buffer attribute; backend stage |
+| `GLBufferAttribute.count` | `—` / `—` | 后续门控 | GPU-owned external buffer attribute; backend stage |
+| `GLBufferAttribute.normalized` | `—` / `—` | 后续门控 | GPU-owned external buffer attribute; backend stage |
+| `GLBufferAttribute.version` | `—` / `—` | 后续门控 | GPU-owned external buffer attribute; backend stage |
 
 ### [InstancedBufferAttribute](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/core/InstancedBufferAttribute.js)
 
 | r188 Symbol | Rust 文件 / 符号 | 状态 | 备注 |
 |---|---|---|---|
-| `InstancedBufferAttribute.constructor` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InstancedBufferAttribute.copy` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InstancedBufferAttribute.toJSON` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `InstancedBufferAttribute.constructor` | `attributes.rs` / `InstancedBufferAttribute::new` | 已实现 | typed instance-rate descriptor |
+| `InstancedBufferAttribute.copy` | `attributes.rs` / `InstancedBufferAttribute::Clone` | 部分 | native owned Clone; not mutable JS copy/source identity |
+| `InstancedBufferAttribute.toJSON` | `attributes.rs` / `InstancedBufferAttribute::attribute` | 部分 | ordinary underlying data can serialize, native instance-rate descriptor JSON still missing |
 | `InstancedBufferAttribute.isInstancedBufferAttribute` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InstancedBufferAttribute.meshPerAttribute` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `InstancedBufferAttribute.meshPerAttribute` | `attributes.rs` / `InstancedBufferAttribute::mesh_per_attribute` | 已实现 | typed instance-rate descriptor |
 
 ### [InstancedBufferGeometry](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/core/InstancedBufferGeometry.js)
 
 | r188 Symbol | Rust 文件 / 符号 | 状态 | 备注 |
 |---|---|---|---|
-| `InstancedBufferGeometry.constructor` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InstancedBufferGeometry.copy` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InstancedBufferGeometry.toJSON` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `InstancedBufferGeometry.constructor` | `attributes.rs` / `InstancedBufferGeometry::new` | 已实现 | 具体源码已核；本地运行待验 |
+| `InstancedBufferGeometry.copy` | `attributes.rs` / `InstancedBufferGeometry::Clone` | 部分 | native owned Clone; not mutable JS copy/source identity |
+| `InstancedBufferGeometry.toJSON` | `three_json_records.rs` / `InstancedBufferGeometry::to_three_json_record` | 已实现 | static ordinary vertex-rate geometry + count/null; per-instance GPU attrs not serialized |
 | `InstancedBufferGeometry.isInstancedBufferGeometry` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
 | `InstancedBufferGeometry.type` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InstancedBufferGeometry.instanceCount` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `InstancedBufferGeometry.instanceCount` | `attributes.rs` / `InstancedBufferGeometry::instance_count` | 已实现 | 具体源码已核；本地运行待验 |
 
 ### [InstancedInterleavedBuffer](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/core/InstancedInterleavedBuffer.js)
 
 | r188 Symbol | Rust 文件 / 符号 | 状态 | 备注 |
 |---|---|---|---|
-| `InstancedInterleavedBuffer.constructor` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InstancedInterleavedBuffer.copy` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InstancedInterleavedBuffer.clone` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InstancedInterleavedBuffer.toJSON` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `InstancedInterleavedBuffer.constructor` | `attributes.rs` / `InstancedInterleavedBuffer::new` | 已实现 | typed instance-rate descriptor |
+| `InstancedInterleavedBuffer.copy` | `attributes.rs` / `InstancedInterleavedBuffer::Clone` | 部分 | native owned Clone; not mutable JS copy/source identity |
+| `InstancedInterleavedBuffer.clone` | `attributes.rs` / `InstancedInterleavedBuffer::Clone` | 部分 | native owned Clone; not mutable JS copy/source identity |
+| `InstancedInterleavedBuffer.toJSON` | `attributes.rs` / `InstancedInterleavedBuffer::buffer` | 部分 | ordinary underlying data can serialize, native instance-rate descriptor JSON still missing |
 | `InstancedInterleavedBuffer.isInstancedInterleavedBuffer` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InstancedInterleavedBuffer.meshPerAttribute` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `InstancedInterleavedBuffer.meshPerAttribute` | `attributes.rs` / `InstancedInterleavedBuffer::mesh_per_attribute` | 已实现 | typed instance-rate descriptor |
 
 ### [InterleavedBuffer](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/core/InterleavedBuffer.js)
 
 | r188 Symbol | Rust 文件 / 符号 | 状态 | 备注 |
 |---|---|---|---|
-| `InterleavedBuffer.constructor` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBuffer.onUploadCallback` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBuffer.needsUpdate` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBuffer.setUsage` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBuffer.addUpdateRange` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBuffer.clearUpdateRanges` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBuffer.copy` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBuffer.copyAt` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBuffer.set` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBuffer.clone` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBuffer.onUpload` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBuffer.toJSON` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `InterleavedBuffer.constructor` | `attributes.rs` / `InterleavedBuffer::new` | 已实现 | 具体源码已核；本地运行待验 |
+| `InterleavedBuffer.onUploadCallback` | `—` / `—` | 后续门控 | GPU upload callback |
+| `InterleavedBuffer.needsUpdate` | `attributes.rs` / `InterleavedBuffer::mark_needs_update` | 已实现 | 具体源码已核；本地运行待验 |
+| `InterleavedBuffer.setUsage` | `attributes.rs` / `InterleavedBuffer::set_usage` | 已实现 | 具体源码已核；本地运行待验 |
+| `InterleavedBuffer.addUpdateRange` | `attributes.rs` / `InterleavedBuffer::add_update_range` | 已实现 | 具体源码已核；本地运行待验 |
+| `InterleavedBuffer.clearUpdateRanges` | `attributes.rs` / `InterleavedBuffer::clear_update_ranges` | 已实现 | 具体源码已核；本地运行待验 |
+| `InterleavedBuffer.copy` | `attributes.rs` / `InterleavedBuffer::Clone` | 部分 | native owned Clone; not mutable JS copy/source identity |
+| `InterleavedBuffer.copyAt` | `attributes.rs` / `InterleavedBuffer::copy_at` | 已实现 | 具体源码已核；本地运行待验 |
+| `InterleavedBuffer.set` | `attributes.rs` / `InterleavedBuffer::set` | 已实现 | 具体源码已核；本地运行待验 |
+| `InterleavedBuffer.clone` | `attributes.rs` / `InterleavedBuffer::Clone` | 部分 | native owned Clone; not mutable JS copy/source identity |
+| `InterleavedBuffer.onUpload` | `—` / `—` | 后续门控 | GPU upload callback |
+| `InterleavedBuffer.toJSON` | `loaders.rs / buffer_json.rs` / `BufferGeometryLoader::parse / decode_interleaved` | 部分 | geometry loader supports references + deinterleave; standalone shared-buffer table writer missing |
 | `InterleavedBuffer.isInterleavedBuffer` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBuffer.array` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBuffer.stride` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBuffer.count` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBuffer.usage` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBuffer.updateRanges` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBuffer.version` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBuffer.uuid` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `InterleavedBuffer.array` | `attributes.rs` / `InterleavedBuffer::array` | 已实现 | 具体源码已核；本地运行待验 |
+| `InterleavedBuffer.stride` | `attributes.rs` / `InterleavedBuffer::stride` | 已实现 | 具体源码已核；本地运行待验 |
+| `InterleavedBuffer.count` | `attributes.rs` / `InterleavedBuffer::count` | 已实现 | 具体源码已核；本地运行待验 |
+| `InterleavedBuffer.usage` | `attributes.rs` / `InterleavedBuffer::usage` | 已实现 | 具体源码已核；本地运行待验 |
+| `InterleavedBuffer.updateRanges` | `attributes.rs` / `InterleavedBuffer::update_ranges` | 已实现 | 具体源码已核；本地运行待验 |
+| `InterleavedBuffer.version` | `attributes.rs` / `InterleavedBuffer::version` | 已实现 | 具体源码已核；本地运行待验 |
+| `InterleavedBuffer.uuid` | `—` / `—` | 缺失 | native borrowed buffer identity, no persistent UUID property |
 
 ### [InterleavedBufferAttribute](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/core/InterleavedBufferAttribute.js)
 
 | r188 Symbol | Rust 文件 / 符号 | 状态 | 备注 |
 |---|---|---|---|
-| `InterleavedBufferAttribute.constructor` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBufferAttribute.count` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBufferAttribute.array` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBufferAttribute.needsUpdate` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBufferAttribute.applyMatrix4` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBufferAttribute.applyNormalMatrix` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBufferAttribute.transformDirection` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBufferAttribute.getComponent` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBufferAttribute.setComponent` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBufferAttribute.setX` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBufferAttribute.setY` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBufferAttribute.setZ` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBufferAttribute.setW` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBufferAttribute.getX` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBufferAttribute.getY` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBufferAttribute.getZ` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBufferAttribute.getW` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBufferAttribute.setXY` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBufferAttribute.setXYZ` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBufferAttribute.setXYZW` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBufferAttribute.clone` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBufferAttribute.toJSON` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `InterleavedBufferAttribute.constructor` | `attributes.rs` / `InterleavedBuffer::attribute` | 部分 | native borrowed descriptor; explicit parent storage instead of JS object reference |
+| `InterleavedBufferAttribute.count` | `attributes.rs` / `InterleavedBuffer::count` | 部分 | native borrowed descriptor; explicit parent storage instead of JS object reference |
+| `InterleavedBufferAttribute.array` | `attributes.rs` / `InterleavedBuffer::array` | 部分 | native borrowed descriptor; explicit parent storage instead of JS object reference |
+| `InterleavedBufferAttribute.needsUpdate` | `attributes.rs` / `InterleavedBuffer::mark_needs_update` | 部分 | native borrowed descriptor; explicit parent storage instead of JS object reference |
+| `InterleavedBufferAttribute.applyMatrix4` | `attributes.rs` / `InterleavedBufferAttribute::apply_matrix4` | 已实现 | 具体源码已核；本地运行待验 |
+| `InterleavedBufferAttribute.applyNormalMatrix` | `attributes.rs` / `InterleavedBufferAttribute::apply_normal_matrix` | 已实现 | 具体源码已核；本地运行待验 |
+| `InterleavedBufferAttribute.transformDirection` | `attributes.rs` / `InterleavedBufferAttribute::transform_direction` | 已实现 | 具体源码已核；本地运行待验 |
+| `InterleavedBufferAttribute.getComponent` | `attributes.rs` / `InterleavedBufferAttribute::get_component` | 已实现 | 具体源码已核；本地运行待验 |
+| `InterleavedBufferAttribute.setComponent` | `attributes.rs` / `InterleavedBufferAttribute::set_component` | 已实现 | 具体源码已核；本地运行待验 |
+| `InterleavedBufferAttribute.setX` | `attributes.rs` / `InterleavedBufferAttribute::set_x` | 已实现 | 具体源码已核；本地运行待验 |
+| `InterleavedBufferAttribute.setY` | `attributes.rs` / `InterleavedBufferAttribute::set_y` | 已实现 | 具体源码已核；本地运行待验 |
+| `InterleavedBufferAttribute.setZ` | `attributes.rs` / `InterleavedBufferAttribute::set_z` | 已实现 | 具体源码已核；本地运行待验 |
+| `InterleavedBufferAttribute.setW` | `attributes.rs` / `InterleavedBufferAttribute::set_w` | 已实现 | 具体源码已核；本地运行待验 |
+| `InterleavedBufferAttribute.getX` | `attributes.rs` / `InterleavedBufferAttribute::get_x` | 已实现 | 具体源码已核；本地运行待验 |
+| `InterleavedBufferAttribute.getY` | `attributes.rs` / `InterleavedBufferAttribute::get_y` | 已实现 | 具体源码已核；本地运行待验 |
+| `InterleavedBufferAttribute.getZ` | `attributes.rs` / `InterleavedBufferAttribute::get_z` | 已实现 | 具体源码已核；本地运行待验 |
+| `InterleavedBufferAttribute.getW` | `attributes.rs` / `InterleavedBufferAttribute::get_w` | 已实现 | 具体源码已核；本地运行待验 |
+| `InterleavedBufferAttribute.setXY` | `attributes.rs` / `InterleavedBufferAttribute::set_xy` | 已实现 | 具体源码已核；本地运行待验 |
+| `InterleavedBufferAttribute.setXYZ` | `attributes.rs` / `InterleavedBufferAttribute::set_xyz` | 已实现 | 具体源码已核；本地运行待验 |
+| `InterleavedBufferAttribute.setXYZW` | `attributes.rs` / `InterleavedBufferAttribute::set_xyzw` | 已实现 | 具体源码已核；本地运行待验 |
+| `InterleavedBufferAttribute.clone` | `attributes.rs` / `InterleavedBufferAttribute::deinterleave` | 部分 | native descriptor Copy/deinterleave; original interleaved reference topology not cloned as JS |
+| `InterleavedBufferAttribute.toJSON` | `loaders.rs / buffer_json.rs` / `BufferGeometryLoader::parse / decode_interleaved` | 部分 | shared input reference decoding, no shared-buffer table writer |
 | `InterleavedBufferAttribute.isInterleavedBufferAttribute` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBufferAttribute.name` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBufferAttribute.data` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBufferAttribute.itemSize` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBufferAttribute.offset` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
-| `InterleavedBufferAttribute.normalized` | `—` / `—` | 未审 | 源码名录；未核具体 Rust 对应 |
+| `InterleavedBufferAttribute.name` | `—` / `—` | 缺失 | native descriptor has no separate name |
+| `InterleavedBufferAttribute.data` | `attributes.rs` / `explicit InterleavedBuffer argument` | 部分 | native borrowed descriptor; explicit parent storage instead of JS object reference |
+| `InterleavedBufferAttribute.itemSize` | `attributes.rs` / `InterleavedBufferAttribute::item_size` | 已实现 | 具体源码已核；本地运行待验 |
+| `InterleavedBufferAttribute.offset` | `attributes.rs` / `InterleavedBufferAttribute::offset` | 已实现 | 具体源码已核；本地运行待验 |
+| `InterleavedBufferAttribute.normalized` | `attributes.rs` / `InterleavedBufferAttribute::normalized` | 已实现 | 具体源码已核；本地运行待验 |
 
 ### [Layers](https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/core/Layers.js)
 
