@@ -417,13 +417,54 @@ impl MaterialLoader{
             "MeshDepthMaterial"=>M::Depth{packing:match uint("depthPacking",3200)?{3200=>crate::DepthPacking::Basic,3201=>crate::DepthPacking::Rgba,3202=>crate::DepthPacking::Rgb,3203=>crate::DepthPacking::Rg,_=>return Err(LoaderError::Malformed{line:0})}},
             "MeshDistanceMaterial"=>M::Distance{reference:Vector3::from_array(read_array("referencePosition",[0.0;3])?),near:number("nearDistance",1.0)?,far:number("farDistance",1000.0)?},
             "ShadowMaterial"=>M::Shadow,
+            "ShaderMaterial"|"RawShaderMaterial"=>{
+                let mut shader=crate::ShaderParameters::default();
+                let text=|key:&str|->Result<String,LoaderError>{let Some(v)=j.get(key)else{return Ok(String::new());};let v=v.string()?;if v.len()>1024*1024{return Err(LoaderError::Limit);}Ok(v.to_owned())};
+                shader.vertex_shader=text("vertexShader")?;shader.fragment_shader=text("fragmentShader")?;
+                shader.glsl_version=j.get("glslVersion").and_then(|v|if matches!(v,crate::json::Json::Null){None}else{Some(v)}).map(|v|v.string().map(ToOwned::to_owned)).transpose()?;
+                shader.lights=boolean("lights",false)?;shader.clipping=boolean("clipping",false)?;
+                if let Some(defines)=j.get("defines"){let entries=defines.object()?;if entries.len()>4096{return Err(LoaderError::Limit);}
+                    for(key,value)in entries{
+                        check_key(key)?;let value=match value{crate::json::Json::String(s)=>s.clone(),crate::json::Json::Number(n)=>n.to_string(),crate::json::Json::Bool(v)=>v.to_string(),_=>return Err(LoaderError::Unsupported{line:0})};
+                        if value.len()>4096{return Err(LoaderError::Limit);}shader.defines.insert(key.clone(),value);
+                    }
+                }
+                if let Some(uniforms)=j.get("uniforms"){let entries=uniforms.object()?;if entries.len()>4096{return Err(LoaderError::Limit);}
+                    for(key,uniform)in entries{
+                        check_key(key)?;let v=required_json(uniform,"value")?;
+                        let kind=uniform.get("type").map(|t|t.string()).transpose()?.unwrap_or("");
+                        let float=|v:&crate::json::Json|->Result<f32,LoaderError>{let f=v.number()?as f32;if !f.is_finite(){return Err(LoaderError::NonFinite{line:0});}Ok(f)};
+                        fn arr<const N:usize>(j:&crate::json::Json)->Result<[f32;N],LoaderError>{
+                            let a=j.array()?;if a.len()!=N{return Err(LoaderError::Malformed{line:0});}
+                            let mut out=[0.0;N];for(i,v)in a.iter().enumerate(){out[i]=v.number()?as f32;if !out[i].is_finite(){return Err(LoaderError::NonFinite{line:0});}}Ok(out)
+                        }
+                        use crate::UniformValue as U;
+                        let value=match kind{
+                            "t"=>{let id=v.string()?;U::Texture(textures.get(id).cloned().ok_or(LoaderError::Malformed{line:0})?)},
+                            "c"=>{let n=v.uint()?;if n>0xffffff{return Err(LoaderError::Malformed{line:0});}U::Color(crate::Color::hex(n as u32))},
+                            "v2"=>U::Vector2(crate::Vector2::from_array(arr(v)?)),
+                            "v3"=>U::Vector3(crate::Vector3::from_array(arr(v)?)),
+                            "v4"=>U::Vector4(crate::Vector4::from_array(arr(v)?)),
+                            "m3"=>U::Matrix3(crate::Matrix3::from_array(arr(v)?)),
+                            "m4"=>U::Matrix4(crate::Matrix4::from_array(arr(v)?)),
+                            "f"=>U::Float(float(v)?),
+                            "i"=>{let n=v.number()?;if n.fract()!=0.0||n<i32::MIN as f64||n>i32::MAX as f64{return Err(LoaderError::Malformed{line:0});}U::Int(n as i32)},
+                            "b"=>U::Bool(v.boolean()?),
+                            ""=>match v{crate::json::Json::Bool(b)=>U::Bool(*b),crate::json::Json::Number(_)=>U::Float(float(v)?),crate::json::Json::Array(a)=>{
+                                if a.len()>65_536{return Err(LoaderError::Limit);}U::FloatArray(a.iter().map(float).collect::<Result<Vec<_>,_>>()?)},_=>return Err(LoaderError::Unsupported{line:0})},
+                            _=>return Err(LoaderError::Unsupported{line:0}),
+                        };shader.uniforms.insert(key.clone(),value);
+                    }
+                }
+                if kind=="ShaderMaterial"{M::Shader(Box::new(shader))}else{M::RawShader(Box::new(shader))}
+            },
             "LineBasicMaterial"=>M::LineBasic{linewidth:number("linewidth",1.0)?},
             "LineDashedMaterial"=>M::LineDashed{linewidth:number("linewidth",1.0)?,scale:number("scale",1.0)?,dash_size:number("dashSize",3.0)?,gap_size:number("gapSize",1.0)?},
             "PointsMaterial"=>M::Points{size:number("size",1.0)?,size_attenuation:boolean("sizeAttenuation",true)?},
             "SpriteMaterial"=>M::Sprite{rotation:number("rotation",0.0)?,size_attenuation:boolean("sizeAttenuation",true)?},
             _=>return Err(LoaderError::Unsupported{line:0}),
         };
-        for key in j.object()?.keys(){if !matches!(key.as_str(),"metadata"|"uuid"|"type"|"name"|"color"|"normalScale"|"clearcoatNormalScale"|"aoMapIntensity"|"ior"|"transmission"|"thickness"|"attenuationDistance"|"attenuationColor"|"sheen"|"sheenColor"|"sheenRoughness"|"iridescence"|"iridescenceIOR"|"iridescenceThicknessRange"|"anisotropy"|"anisotropyRotation"|"specularIntensity"|"specularColor"|"dispersion"|"roughness"|"metalness"|"emissive"|"emissiveIntensity"|"opacity"|"transparent"|"vertexColors"|"flatShading"|"side"|"alphaTest"|"visible"|"fog"|"toneMapped"|"clearcoat"|"clearcoatRoughness"|"specular"|"shininess"|"linewidth"|"scale"|"dashSize"|"gapSize"|"size"|"sizeAttenuation"|"rotation"|"depthPacking"|"referencePosition"|"nearDistance"|"farDistance"|"map"|"alphaMap"|"lightMap"|"aoMap"|"emissiveMap"|"bumpMap"|"normalMap"|"displacementMap"|"specularMap"|"roughnessMap"|"metalnessMap"|"envMap"|"gradientMap"|"matcap"|"clearcoatMap"|"clearcoatRoughnessMap"|"clearcoatNormalMap"|"transmissionMap"|"thicknessMap"|"sheenColorMap"|"sheenRoughnessMap"|"iridescenceMap"|"iridescenceThicknessMap"|"anisotropyMap"|"specularIntensityMap"|"specularColorMap"|"blending"|"blendSrc"|"blendDst"|"blendEquation"|"depthFunc"|"depthTest"|"depthWrite"|"colorWrite"|"alphaHash"|"premultipliedAlpha"|"wireframe"|"wireframeLinewidth"|"dithering"|"polygonOffset"|"polygonOffsetFactor"|"polygonOffsetUnits"|"stencilWrite"|"stencilFunc"|"stencilRef"|"stencilWriteMask"|"stencilFuncMask"|"stencilFail"|"stencilZFail"|"stencilZPass"|"clipIntersection"|"clipShadows"){return Err(LoaderError::Unsupported{line:0});}}
+        for key in j.object()?.keys(){if !matches!(key.as_str(),"metadata"|"uuid"|"type"|"name"|"color"|"normalScale"|"clearcoatNormalScale"|"aoMapIntensity"|"ior"|"transmission"|"thickness"|"attenuationDistance"|"attenuationColor"|"sheen"|"sheenColor"|"sheenRoughness"|"iridescence"|"iridescenceIOR"|"iridescenceThicknessRange"|"anisotropy"|"anisotropyRotation"|"specularIntensity"|"specularColor"|"dispersion"|"roughness"|"metalness"|"emissive"|"emissiveIntensity"|"opacity"|"transparent"|"vertexColors"|"flatShading"|"side"|"alphaTest"|"visible"|"fog"|"toneMapped"|"clearcoat"|"clearcoatRoughness"|"specular"|"shininess"|"linewidth"|"scale"|"dashSize"|"gapSize"|"size"|"sizeAttenuation"|"rotation"|"depthPacking"|"referencePosition"|"nearDistance"|"farDistance"|"map"|"alphaMap"|"lightMap"|"aoMap"|"emissiveMap"|"bumpMap"|"normalMap"|"displacementMap"|"specularMap"|"roughnessMap"|"metalnessMap"|"envMap"|"gradientMap"|"matcap"|"clearcoatMap"|"clearcoatRoughnessMap"|"clearcoatNormalMap"|"transmissionMap"|"thicknessMap"|"sheenColorMap"|"sheenRoughnessMap"|"iridescenceMap"|"iridescenceThicknessMap"|"anisotropyMap"|"specularIntensityMap"|"specularColorMap"|"blending"|"blendSrc"|"blendDst"|"blendEquation"|"depthFunc"|"depthTest"|"depthWrite"|"colorWrite"|"alphaHash"|"premultipliedAlpha"|"wireframe"|"wireframeLinewidth"|"dithering"|"polygonOffset"|"polygonOffsetFactor"|"polygonOffsetUnits"|"stencilWrite"|"stencilFunc"|"stencilRef"|"stencilWriteMask"|"stencilFuncMask"|"stencilFail"|"stencilZFail"|"stencilZPass"|"clipIntersection"|"clipShadows"|"vertexShader"|"fragmentShader"|"glslVersion"|"defines"|"uniforms"|"lights"|"clipping"){return Err(LoaderError::Unsupported{line:0});}}
         let mut m=crate::MeshStandardMaterial{model,color:color("color",if kind=="ShadowMaterial"{crate::Color::BLACK}else{crate::Color::WHITE})?,roughness:number("roughness",1.0)?,metalness:number("metalness",0.0)?,emissive:color("emissive",crate::Color::BLACK)?,emissive_intensity:number("emissiveIntensity",1.0)?,opacity:number("opacity",1.0)?,transparent:boolean("transparent",matches!(kind,"ShadowMaterial"|"SpriteMaterial"))?,vertex_colors:boolean("vertexColors",false)?,flat_shading:boolean("flatShading",false)?,clearcoat:number("clearcoat",0.0)?,clearcoat_roughness:number("clearcoatRoughness",0.0)?,..Default::default()};
         if let Some(name)=j.get("name"){m.name=name.string()?.to_owned();}
         let vec2=|name:&str,default:[f32;2]|->Result<[f32;2],LoaderError>{let Some(value)=j.get(name)else{return Ok(default);};let a=value.array()?;if a.len()!=2{return Err(LoaderError::Malformed{line:0});}let v=[a[0].number()?as f32,a[1].number()?as f32];if v.iter().any(|x|!x.is_finite()){return Err(LoaderError::NonFinite{line:0});}Ok(v)};
