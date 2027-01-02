@@ -234,6 +234,93 @@ fn append_local_record(out:&mut String,record:&str)->Result<(),ThreeJsonError>{
     out.push_str(record);Ok(())
 }
 impl LocalAssetLibrary{
+    /// Construct a local resource library from existing procedural Rust
+    /// handles without losing their Arc identities. The raw source records
+    /// are serialized/parsed as passive JSON once, but pixel arrays are not
+    /// decoded into another native TextureImage. Static record validators
+    /// remain active; textures/materials used by scenes retain the original
+    /// supplied Arcs rather than normalized descriptor copies.
+    ///
+    /// Only raw source encoding is admitted here, so a lossy codec cannot
+    /// make a stored image differ from the original in-memory samples.
+    /// Ordinary static serialization (e.g. material hex colors) keeps its
+    /// existing precision and format limits.
+    pub fn from_native(
+        sources:&BTreeMap<String,Arc<Source>>,
+        textures:&BTreeMap<String,Arc<Texture>>,
+        materials:&BTreeMap<String,Arc<MeshStandardMaterial>>,
+        options:&LocalAssetExportOptions<'_>,
+    )->Result<Self,ThreeJsonError>{
+        if !options.source_encodings.is_empty(){
+            return Err(ThreeJsonError::UnsupportedFeature("native library requires raw source records"));
+        }
+        let mut ids=std::collections::BTreeSet::new();
+        for key in sources.keys().chain(textures.keys()).chain(materials.keys()){
+            if !ids.insert(key.as_str()){return Err(ThreeJsonError::Invalid);}
+        }
+        let serialized=Self::export_native(sources,textures,materials,options)?;
+        let Json::Object(mut root)=json::parse(serialized.as_bytes()).map_err(|_|ThreeJsonError::Invalid)? else{
+            return Err(ThreeJsonError::Invalid);
+        };
+        let err=|e:LoaderError|match e{
+            LoaderError::Limit=>ThreeJsonError::TooLarge,
+            LoaderError::Unsupported{..}=>ThreeJsonError::UnsupportedFeature("native library record"),
+            _=>ThreeJsonError::Invalid,
+        };
+        let metadata=match root.remove("metadata"){
+            None=>None,Some(value@Json::Object(_))=>Some(LocalJsonDocument::from_native(value)),_=>return Err(ThreeJsonError::Invalid),
+        };
+        let image_records=take_array(&mut root,"images").map_err(err)?;
+        let texture_records=take_array(&mut root,"textures").map_err(err)?;
+        let material_records=take_array(&mut root,"materials").map_err(err)?;
+        let mut library=Self{
+            metadata,images:BTreeMap::new(),image_ids:Vec::new(),texture_records:BTreeMap::new(),
+            textures:BTreeMap::new(),texture_ids:Vec::new(),material_records:BTreeMap::new(),
+            materials:BTreeMap::new(),material_ids:Vec::new(),
+        };
+        for record in image_records{
+            let name=id(&record,"uuid").map_err(err)?;
+            check_image(&record).map_err(err)?;
+            if !sources.contains_key(&name)||library.images.contains_key(&name){return Err(ThreeJsonError::Invalid);}
+            library.image_ids.push(name.clone());
+            library.images.insert(name,LocalJsonDocument::from_native(record));
+        }
+        for record in texture_records{
+            let name=id(&record,"uuid").map_err(err)?;
+            let source_id=id(&record,"image").map_err(err)?;
+            let source=sources.get(&source_id).ok_or(ThreeJsonError::Invalid)?;
+            let texture=textures.get(&name).ok_or(ThreeJsonError::Invalid)?;
+            if !Arc::ptr_eq(source,&texture.source)||library.textures.contains_key(&name){return Err(ThreeJsonError::Invalid);}
+            // Validate the authored descriptor with the already owned source;
+            // no Source::from_three_json_value or codec decoding is involved.
+            let mut entry=TextureAssetRecord::from_three_json_value(record,Arc::clone(source),&source_id)?;
+            if entry.uuid!=name{return Err(ThreeJsonError::Invalid);}
+            entry.texture=(**texture).clone();
+            library.texture_ids.push(name.clone());
+            library.texture_records.insert(name.clone(),entry);
+            library.textures.insert(name,Arc::clone(texture));
+        }
+        for record in material_records{
+            let name=id(&record,"uuid").map_err(err)?;
+            let material=materials.get(&name).ok_or(ThreeJsonError::Invalid)?;
+            if library.materials.contains_key(&name){return Err(ThreeJsonError::Invalid);}
+            let kind=req(&record,"type").map_err(err)?.string().map_err(|_|ThreeJsonError::Invalid)?;
+            if matches!(kind,"ShaderMaterial"|"RawShaderMaterial"|"NodeMaterial"){
+                return Err(ThreeJsonError::UnsupportedFeature("native library material type"));
+            }
+            let mut text=String::new();
+            crate::instanced_geometry_record::write_json(&record,&mut text,0)?;
+            MaterialLoader::new().parse_with_textures(text.as_bytes(),&library.textures).map_err(err)?;
+            library.material_ids.push(name.clone());
+            library.material_records.insert(name.clone(),LocalJsonDocument::from_native(record));
+            library.materials.insert(name,Arc::clone(material));
+        }
+        if library.images.len()!=sources.len()||library.textures.len()!=textures.len()||library.materials.len()!=materials.len(){
+            return Err(ThreeJsonError::Invalid);
+        }
+        Ok(library)
+    }
+
     /// Native construction counterpart of the resource-only parse method.
     /// The caller supplies explicit UUID tables; Arc identity determines
     /// both texture-to-source and material-to-texture associations. Texture
