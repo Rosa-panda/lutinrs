@@ -121,6 +121,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         device.read_buffer(&zipped, 0, &mut readback)?;
         assert!(readback.as_chunks::<4>().0.iter().all(|word| f32::from_ne_bytes(*word) == 3.0));
     }
+    if std::env::args().any(|arg|arg=="--trim") {
+        device.trim_caches()?;
+        device.dispatch_compute_pipeline_map(&compute_pipeline,&input,&computed,3)?;
+        device.read_buffer(&computed,0,&mut readback)?;
+        assert!(readback.as_chunks::<4>().0.iter().all(|word|f32::from_ne_bytes(*word)==1.0));
+    }
     println!("Persistent {:?} buffer, view, sampler and shader owners created, native buffer/texture transfers and bounded compute matched", device.backend());
     Ok(())
 }

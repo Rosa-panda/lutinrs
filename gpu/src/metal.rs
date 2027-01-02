@@ -391,6 +391,12 @@ mod native {
     }
 
     impl PersistentDevice {
+        pub(crate) fn trim_caches(&self)->Result<(),GpuError>{
+            self.active()?;
+            drop(self.1.borrow_mut().take());
+            Ok(())
+        }
+
         pub(crate) fn open(choice: crate::native_device::AdapterChoice) -> Result<Self, GpuError> {
             let _pool = Pool::new()?;
             let device = selected_device(choice)?;

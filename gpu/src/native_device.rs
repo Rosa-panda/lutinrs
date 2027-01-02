@@ -410,6 +410,21 @@ impl NativeShader {
 pub enum AdapterChoice { #[default] Default, Ordinal(u32) }
 
 impl NativeDevice {
+    /// Release device-wrapper-owned reusable staging, count and framebuffer
+    /// caches during app memory pressure. Live caller resources and their
+    /// own descriptor/view caches remain valid. Only known-idle command
+    /// resources are released; a quarantined device reports its error.
+    pub fn trim_caches(&self) -> Result<(),GpuError> {
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        self.metal.trim_caches()?;
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        self.vulkan.trim_caches()?;
+        #[cfg(not(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows")))]
+        return Err(GpuError::NotImplemented(self.backend));
+        #[cfg(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows"))]
+        { drop(self.compute_count.borrow_mut().take());Ok(()) }
+    }
+
     /// Open a persistent graphics device and queue on an available Metal or
     /// Vulkan backend. No mock device is returned when native graphics is absent.
     pub fn open(backend: Backend) -> Result<Self, GpuError> { Self::open_adapter(backend, AdapterChoice::Default) }

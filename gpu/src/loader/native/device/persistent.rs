@@ -110,6 +110,18 @@ fn buffer_usage(usage: BufferUsage) -> u32 {
 }
 
 impl PersistentDevice {
+    pub(crate) fn trim_caches(&self)->Result<(),GpuError>{
+        self.0.active()?;
+        drop(self.2.borrow_mut().take());
+        drop(self.1.borrow_mut().take());
+        if let Some(idle)=self.0.idle_command_pool.borrow_mut().take(){
+            // SAFETY: only acknowledged, resettable idle pools enter this slot;
+            // no caller exposes a live native command buffer.
+            unsafe { idle.release(self.0.device.as_ptr()) };
+        }
+        Ok(())
+    }
+
     pub(super) fn from_parts(library: Library, instance: RawHandle, device: RawHandle, physical: Handle, queue: Handle, family: u32, graphics_options: (u32, bool, bool, bool, bool, bool, [bool; 3], [bool;3])) -> Self {
         let (queue_flags, image_cube_array, independent_blend, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, [multi_draw_indirect, draw_indirect_first_instance, full_draw_index_uint32]) = graphics_options;
         Self(Rc::new(Context { device, #[cfg(any(target_os = "windows", target_os = "android"))] presentation: None, #[cfg(any(target_os = "windows", target_os = "android"))] presentation_claimed: Cell::new(false), _instance: instance, library, physical, queue, family, queue_flags, image_cube_array, independent_blend, multi_draw_indirect, draw_indirect_first_instance, full_draw_index_uint32, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, state: Cell::new(DeviceState::Active), idle_command_pool: RefCell::new(None) }), Rc::new(RefCell::new(None)),Rc::new(RefCell::new(None)))
