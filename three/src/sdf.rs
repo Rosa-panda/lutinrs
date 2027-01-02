@@ -237,6 +237,69 @@ impl Sdf {
             }
         }
     }
+    /// Distance and unnormalized gradient of the *same* signed field.
+    /// Gradients are f64 so very differently scaled primitive leaves may be
+    /// combined before the final normalization. A sharp tie/singular point
+    /// or mesh-distance leaf has no reliable single differential.
+    fn differential(&self,p:Vector3)->(FieldSample,Option<[f64;3]>){
+        match &self.shape{
+            Shape::Sphere(c,_,_)=>{
+                let d=dsub(p,*c);(self.sample(p),unit_gradient(d))
+            }
+            Shape::Capsule(a,b,_,_)=>{
+                let v=dsub(*b,*a);let q=dsub(p,*a);
+                let t=(ddot(q,v)/ddot(v,v)).clamp(0.0,1.0);
+                (self.sample(p),unit_gradient(dminus(q,dscale(v,t))))
+            }
+            Shape::Ellipsoid(c,r,_)=>{
+                let q=dsub(p,*c);let radii=r.to_array().map(f64::from);
+                let scaled=std::array::from_fn(|i|q[i]/radii[i]);
+                let factor=radii.into_iter().fold(f64::INFINITY,f64::min);
+                let gradient=unit_gradient(scaled).map(|n|std::array::from_fn(|i|n[i]*factor/radii[i]));
+                (self.sample(p),gradient)
+            }
+            Shape::Box(c,h,_)=>{
+                let delta=dsub(p,*c);let hs=h.to_array().map(f64::from);
+                let q: [f64;3]=std::array::from_fn(|i|delta[i].abs()-hs[i]);
+                let positive=q.map(|v|v.max(0.0));
+                let grad=if let Some(n)=unit_gradient(positive){
+                    Some(std::array::from_fn(|i|n[i]*delta[i].signum()))
+                }else{
+                    let peak=q.into_iter().fold(f64::NEG_INFINITY,f64::max);
+                    let axis=q.iter().position(|&v|v==peak).unwrap_or(0);
+                    if delta[axis]==0.0||q.iter().filter(|&&v|v==peak).count()!=1{None}
+                    else{Some(std::array::from_fn(|i|if i==axis{delta[i].signum()}else{0.0}))}
+                };
+                (self.sample(p),grad)
+            }
+            Shape::ClosedMesh(_,_) => (self.sample(p),None),
+            Shape::Union(a,b)|Shape::Intersect(a,b)=>{
+                let (sa,ga)=a.differential(p);let (sb,gb)=b.differential(p);
+                let take_a=if matches!(&self.shape,Shape::Union(_, _)){sa.distance<=sb.distance}else{sa.distance>=sb.distance};
+                let sample=if take_a{sa}else{sb};
+                (sample,if sa.distance==sb.distance{None}else if take_a{ga}else{gb})
+            }
+            Shape::Subtract(a,b,color)=>{
+                let (sa,ga)=a.differential(p);let (sb,gb)=b.differential(p);
+                let cutter=-sb.distance;
+                let sample=if sa.distance>=cutter{sa}else{FieldSample{distance:cutter,color:*color}};
+                (sample,if sa.distance==cutter{None}else if sa.distance>cutter{ga}else{gb.map(|v|dscale(v,-1.0))})
+            }
+            Shape::Smooth(a,b,width)=>{
+                let (sa,ga)=a.differential(p);let (sb,gb)=b.differential(p);
+                let h=(0.5+0.5*(sb.distance-sa.distance)/width).clamp(0.0,1.0);
+                let sample=FieldSample{distance:sb.distance+(sa.distance-sb.distance)*h-width*h*(1.0-h),
+                    color:mix(sb.color,sa.color,h)};
+                // Differentiate the polynomial smooth minimum. All dh
+                // terms cancel in its transition interval, leaving
+                // h*grad(a) + (1-h)*grad(b); do not normalize each leaf.
+                let gradient=if h<=0.0{gb}else if h>=1.0{ga}else{
+                    ga.zip(gb).map(|(a,b)|std::array::from_fn(|i|f64::from(h)*a[i]+(1.0-f64::from(h))*b[i]))
+                };
+                (sample,gradient)
+            }
+        }
+    }
     /// Sample a uniform grid and construct a closed, oriented indexed surface.
     /// Caller chooses bounds and cell counts. Every boundary sample must be
     /// strictly outside; closure is verified before returning. Features smaller
@@ -252,6 +315,15 @@ fn dscale(a:D3,s:f64)->D3{a.map(|v|v*s)}
 fn ddot(a:D3,b:D3)->f64{a.into_iter().zip(b).map(|(x,y)|x*y).sum()}
 fn dcross(a:D3,b:D3)->D3{[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]}
 fn dlength(a:D3)->f64{ddot(a,a).sqrt()}
+fn unit_gradient(a:D3)->Option<D3>{
+    let len=dlength(a);
+    if !len.is_finite()||len<=0.0{return None;}
+    Some(dscale(a,1.0/len))
+}
+fn gradient_normal(a:Option<D3>)->Option<Vector3>{
+    let [x,y,z]=unit_gradient(a?)?;let n=Vector3::new(x as f32,y as f32,z as f32);
+    if !n.is_finite()||n==Vector3::ZERO{None}else{Some(n.normalized())}
+}
 fn segment_distance2(a:D3,b:D3)->f64{
     let dir=dminus(b,a);let len=ddot(dir,dir);
     if len==0.0{return ddot(a,a);}
@@ -296,6 +368,7 @@ struct Mesher<'a> {
     samples: Vec<(Vector3, f32)>,
     edges: HashMap<(usize, usize), u32>,
     geometry: BufferGeometry,
+    gradients:Vec<Option<Vector3>>,
 }
 impl Mesher<'_> {
     fn edge(&mut self, a: usize, b: usize) -> Result<u32, SdfError> {
@@ -308,7 +381,8 @@ impl Mesher<'_> {
         // f64 interpolation preserves precision around very small distances.
         let t = (f64::from(dp) / (f64::from(dp) - f64::from(dq))) as f32;
         let point = p + (q - p) * t;
-        let c = self.field.sample(point).color;
+        let (sample,gradient)=self.field.differential(point);
+        let c=sample.color;
         if !point.is_finite() || !checked_color(c) {
             return Err(SdfError::InvalidParameter);
         }
@@ -318,6 +392,7 @@ impl Mesher<'_> {
         let i = self.geometry.positions.len() as u32;
         self.geometry.positions.push(point);
         self.geometry.colors.push(c);
+        self.gradients.push(gradient_normal(gradient));
         self.edges.insert(key, i);
         Ok(i)
     }
@@ -433,6 +508,7 @@ fn mesh_field(field: &Sdf, bounds: Bounds, cells: [usize; 3]) -> Result<BufferGe
         samples,
         edges: HashMap::new(),
         geometry: BufferGeometry::new(),
+        gradients:Vec::new(),
     };
     let index = |x, y, z| (z * (ny + 1) + y) * (nx + 1) + x;
     // The same body diagonal and face diagonals are used in every translated
@@ -468,6 +544,13 @@ fn mesh_field(field: &Sdf, bounds: Bounds, cells: [usize; 3]) -> Result<BufferGe
         return Err(SdfError::Empty);
     }
     mesh.geometry.compute_vertex_normals()?;
+    // Same indexed topology and positions: use the smooth implicit field
+    // differential as the shading normal only when it agrees with the
+    // oriented triangle fan. Sharp/tied/singular or unsupported branches
+    // retain the geometric fallback. Grid-resolution silhouettes remain.
+    for (normal,gradient) in mesh.geometry.normals.iter_mut().zip(mesh.gradients){
+        if let Some(g)=gradient{if normal.dot(g)>0.0{*normal=g;}}
+    }
     let report = mesh.geometry.topology_report()?;
     if !report.is_closed() || mesh.geometry.normals.contains(&Vector3::ZERO) {
         return Err(SdfError::DegenerateSurface);
