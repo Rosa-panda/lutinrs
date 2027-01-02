@@ -364,6 +364,21 @@ mod native {
             new_buffer(&self.0.device, size).map(|object| self.own(object))
         }
 
+        pub(crate) fn create_device_buffer(&self, descriptor: BufferDescriptor) -> Result<Rc<PersistentResource>, GpuError> {
+            self.active()?;
+            let size = usize::try_from(descriptor.size()).map_err(|_| GpuError::SizeOverflow)?;
+            if size > isize::MAX as usize { return Err(GpuError::SizeOverflow); }
+            let _pool = Pool::new()?;
+            let buffer = self.own(Owned::new(send!(self.0.device.ptr(), c"newBufferWithLength:options:", Object,
+                usize => size, usize => STORAGE_PRIVATE << 4), "private MTLBuffer")?);
+            let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
+            let blit = object(send!(command.as_ptr(), c"blitCommandEncoder", Object), "blitCommandEncoder")?;
+            send!(blit.as_ptr(), c"fillBuffer:range:value:", (), Object => buffer.ptr(), Range => Range { location: 0, length: size }, u8 => 0);
+            send!(blit.as_ptr(), c"endEncoding", ());
+            self.complete(command, &[&buffer])?;
+            Ok(buffer)
+        }
+
         pub(crate) fn write_buffer(&self, buffer: &PersistentResource, offset: u64, bytes: &[u8]) -> Result<(), GpuError> {
             self.same(buffer)?;
             let offset = usize::try_from(offset).map_err(|_| GpuError::SizeOverflow)?;

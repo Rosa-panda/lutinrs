@@ -1,7 +1,7 @@
 //! Two depth-tested draws in one retained native pass and submission.
 use lutinrs_gpu::{Backend, BufferDescriptor, BufferUsage, Extent2d, TextureDescriptor, TextureFormat, TextureUsage};
 use lutinrs_gpu::api::{ColorTargetState, CullMode, DrawRange, FrontFace, CompareFunction, DepthState, PrimitiveTopology, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode};
-use lutinrs_gpu::native_device::{DepthTarget, DrawRequest, DrawSpan, NativeDevice, VertexBufferBinding};
+use lutinrs_gpu::native_device::{BufferPlacement, DepthTarget, DrawRequest, DrawSpan, NativeDevice, VertexBufferBinding};
 use lutinrs_gpu::render_plan::GraphRenderDescriptor;
 use lutinrs_gpu::shader::{Float, Float3, Float4, Graph};
 
@@ -39,7 +39,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         0.0, 0.75, 0.8, 1.0, 1.0, 0.0, 0.0,
     ];
     let bytes: Vec<u8> = values.into_iter().flat_map(f32::to_ne_bytes).collect();
-    let vertices = device.create_buffer(BufferDescriptor::new(bytes.len() as u64, BufferUsage::VERTEX | BufferUsage::COPY_DESTINATION)?)?;
+    let vertices = device.create_buffer_with_placement(BufferDescriptor::new(bytes.len() as u64, BufferUsage::VERTEX | BufferUsage::COPY_DESTINATION)?, BufferPlacement::DeviceLocal)?;
     device.write_buffer(&vertices, 0, &bytes)?;
     let target = device.create_texture(TextureDescriptor::new(
         Extent2d::new(8, 8)?, TextureFormat::Rgba8Unorm, 1, 1,

@@ -17,10 +17,14 @@ pub struct NativeDevice {
     vulkan: crate::loader::PersistentDevice,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BufferPlacement { #[default] HostVisible, DeviceLocal }
+
 #[derive(Clone)]
 pub struct NativeBuffer {
     backend: Backend,
     descriptor: BufferDescriptor,
+    placement: BufferPlacement,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     metal: Rc<crate::metal::PersistentResource>,
     #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
@@ -170,6 +174,7 @@ impl ColorRegion {
 impl NativeBuffer {
     pub const fn backend(&self) -> Backend { self.backend }
     pub const fn descriptor(&self) -> BufferDescriptor { self.descriptor }
+    pub const fn placement(&self) -> BufferPlacement { self.placement }
 }
 
 impl NativeTexture {
@@ -230,12 +235,27 @@ impl NativeDevice {
         {
             let metal = self.metal.create_buffer(descriptor)?;
             self.metal.initialize_buffer(&metal, descriptor.size())?;
-            Ok(NativeBuffer { backend: self.backend, descriptor, metal })
+            Ok(NativeBuffer { backend: self.backend, descriptor, placement: BufferPlacement::HostVisible, metal })
         }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-        { Ok(NativeBuffer { backend: self.backend, descriptor, vulkan: self.vulkan.create_buffer(descriptor)? }) }
+        { Ok(NativeBuffer { backend: self.backend, descriptor, placement: BufferPlacement::HostVisible, vulkan: self.vulkan.create_buffer(descriptor)? }) }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { let _ = descriptor; Err(GpuError::NotImplemented(self.backend)) }
+    }
+
+    /// Device-local graphics storage, initialized to zero on the native GPU.
+    /// No direct map is exposed. Explicit staging uploads require 4-byte alignment.
+    pub fn create_buffer_with_placement(&self, descriptor: BufferDescriptor, placement: BufferPlacement) -> Result<NativeBuffer, GpuError> {
+        if placement == BufferPlacement::HostVisible { return self.create_buffer(descriptor); }
+        if !descriptor.size().is_multiple_of(4) || !descriptor.usage().contains(BufferUsage::COPY_DESTINATION) {
+            return Err(GpuError::InvalidDescriptor("device-local buffer requires aligned size and copy destination usage"));
+        }
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        { Ok(NativeBuffer { backend: self.backend, descriptor, placement, metal: self.metal.create_device_buffer(descriptor)? }) }
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        { Ok(NativeBuffer { backend: self.backend, descriptor, placement, vulkan: self.vulkan.create_device_buffer(descriptor)? }) }
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
+        { Err(GpuError::NotImplemented(self.backend)) }
     }
 
     pub fn write_buffer(&self, buffer: &NativeBuffer, offset: u64, bytes: &[u8]) -> Result<(), GpuError> {
@@ -243,7 +263,17 @@ impl NativeDevice {
         if !buffer.descriptor.usage().contains(BufferUsage::COPY_DESTINATION) {
             return Err(GpuError::InvalidDescriptor("native buffer lacks copy destination usage"));
         }
-        buffer.descriptor.validate_range(offset, u64::try_from(bytes.len()).map_err(|_| GpuError::SizeOverflow)?)?;
+        let length = u64::try_from(bytes.len()).map_err(|_| GpuError::SizeOverflow)?;
+        buffer.descriptor.validate_range(offset, length)?;
+        if buffer.placement == BufferPlacement::DeviceLocal {
+            if length == 0 { return Ok(()); }
+            if !offset.is_multiple_of(4) || !length.is_multiple_of(4) {
+                return Err(GpuError::InvalidDescriptor("device-local upload must be 4-byte aligned"));
+            }
+            let staging = self.create_buffer(BufferDescriptor::new(length, BufferUsage::COPY_SOURCE | BufferUsage::COPY_DESTINATION)?)?;
+            self.write_buffer(&staging, 0, bytes)?;
+            return self.copy_buffer(&staging, 0, buffer, offset, length);
+        }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         { self.metal.write_buffer(&buffer.metal, offset, bytes) }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
@@ -257,7 +287,17 @@ impl NativeDevice {
         if !buffer.descriptor.usage().contains(BufferUsage::COPY_SOURCE) {
             return Err(GpuError::InvalidDescriptor("native buffer lacks copy source usage"));
         }
-        buffer.descriptor.validate_range(offset, u64::try_from(bytes.len()).map_err(|_| GpuError::SizeOverflow)?)?;
+        let length = u64::try_from(bytes.len()).map_err(|_| GpuError::SizeOverflow)?;
+        buffer.descriptor.validate_range(offset, length)?;
+        if buffer.placement == BufferPlacement::DeviceLocal {
+            if length == 0 { return Ok(()); }
+            let aligned = offset & !3;
+            let end = offset.checked_add(length).and_then(|n| n.checked_add(3)).ok_or(GpuError::SizeOverflow)? & !3;
+            let span = end - aligned;
+            let staging = self.create_buffer(BufferDescriptor::new(span, BufferUsage::COPY_SOURCE | BufferUsage::COPY_DESTINATION)?)?;
+            self.copy_buffer(buffer, aligned, &staging, 0, span)?;
+            return self.read_buffer(&staging, offset - aligned, bytes);
+        }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         { self.metal.read_buffer(&buffer.metal, offset, bytes) }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]

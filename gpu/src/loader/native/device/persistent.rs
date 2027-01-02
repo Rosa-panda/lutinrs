@@ -42,8 +42,7 @@ pub(crate) struct PersistentDevice(Rc<Context>);
 pub(crate) struct PersistentBuffer {
     // Active coherent map survives the creation call and is unmapped before
     // its resource and memory are destroyed. Synchronous operations wait before host access; uncertain work quarantines the owner.
-    mapped: NonNull<u8>,
-    unmap: UnmapMemory,
+    mapping: Option<(NonNull<u8>, UnmapMemory)>,
     buffer: Option<RawResource>,
     memory: Option<RawResource>,
     size: usize,
@@ -53,9 +52,9 @@ pub(crate) struct PersistentBuffer {
 impl Drop for PersistentBuffer {
     fn drop(&mut self) {
         let device = self.context.device.as_ptr();
-        if let Some(memory) = self.memory.as_ref() {
-            // SAFETY: this owner holds the sole active mapping, and no pending normal operation can access it; quarantined owners are retained.
-            unsafe { (self.unmap)(device, memory.handle) };
+        if let (Some(memory), Some((_, unmap))) = (self.memory.as_ref(), self.mapping.take()) {
+            // SAFETY: sole active mapping and no pending normal operation; quarantined owners retained.
+            unsafe { unmap(device, memory.handle) };
         }
         if let Some(buffer) = self.buffer.take() {
             // SAFETY: unique owner; no work pending; context remains live.
@@ -104,8 +103,20 @@ impl PersistentDevice {
         let (mapped, unmap) = mapping.into_raw();
         let buffer = allocation.buffer.into_raw();
         let memory = allocation.memory.into_raw();
-        Ok(Rc::new(PersistentBuffer { mapped, unmap, buffer: Some(buffer), memory: Some(memory),
+        Ok(Rc::new(PersistentBuffer { mapping: Some((mapped, unmap)), buffer: Some(buffer), memory: Some(memory),
             size, context: Rc::clone(&self.0) }))
+    }
+
+    pub(crate) fn create_device_buffer(&self, descriptor: BufferDescriptor) -> Result<Rc<PersistentBuffer>, GpuError> {
+        self.0.active()?;
+        let size = usize::try_from(descriptor.size()).map_err(|_| GpuError::SizeOverflow)?;
+        if size > isize::MAX as usize { return Err(GpuError::SizeOverflow); }
+        let allocation = buffer::allocate_device_buffer(&self.0.library, self.0.physical, self.0.reference(),
+            descriptor.size(), buffer_usage(descriptor.usage()))?;
+        let resource = Rc::new(PersistentBuffer { mapping: None, buffer: Some(allocation.buffer.into_raw()),
+            memory: Some(allocation.memory.into_raw()), size, context: Rc::clone(&self.0) });
+        self.zero_device_buffer(&resource, descriptor.size())?;
+        Ok(resource)
     }
 
     fn check(&self, buffer: &PersistentBuffer, offset: u64, length: usize) -> Result<usize, GpuError> {
@@ -123,14 +134,16 @@ impl PersistentDevice {
     pub(crate) fn write_buffer(&self, buffer: &PersistentBuffer, offset: u64, bytes: &[u8]) -> Result<(), GpuError> {
         let offset = self.check(buffer, offset, bytes.len())?;
         // SAFETY: checked disjoint caller/internal range, no pending normal GPU operation.
-        unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), buffer.mapped.as_ptr().add(offset), bytes.len()) };
+        let (mapped, _) = buffer.mapping.ok_or(GpuError::InvalidDescriptor("device-local buffer is not mapped"))?;
+        unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), mapped.as_ptr().add(offset), bytes.len()) };
         Ok(())
     }
 
     pub(crate) fn read_buffer(&self, buffer: &PersistentBuffer, offset: u64, bytes: &mut [u8]) -> Result<(), GpuError> {
         let offset = self.check(buffer, offset, bytes.len())?;
         // SAFETY: checked and initialized range, no pending normal native commands.
-        unsafe { ptr::copy_nonoverlapping(buffer.mapped.as_ptr().add(offset), bytes.as_mut_ptr(), bytes.len()) };
+        let (mapped, _) = buffer.mapping.ok_or(GpuError::InvalidDescriptor("device-local buffer is not mapped"))?;
+        unsafe { ptr::copy_nonoverlapping(mapped.as_ptr().add(offset), bytes.as_mut_ptr(), bytes.len()) };
         Ok(())
     }
 }
@@ -589,6 +602,25 @@ impl<'a> CommandSession<'a> {
 }
 
 impl PersistentDevice {
+    fn zero_device_buffer(&self, resource: &Rc<PersistentBuffer>, size: u64) -> Result<(), GpuError> {
+        type FillBuffer = unsafe extern "system" fn(Handle, Resource, u64, u64, u32);
+        self.check(resource, 0, usize::try_from(size).map_err(|_| GpuError::SizeOverflow)?)?;
+        let buffer = resource.buffer.as_ref().ok_or(GpuError::InvalidNativeHandle("device-local buffer"))?.handle;
+        let library = &self.0.library;
+        let fill = direct_command!(library, c"vkCmdFillBuffer", "vkCmdFillBuffer", FillBuffer);
+        let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
+        let session = CommandSession::begin(&self.0)?;
+        let dependency = BufferBarrier { s_type: 44, next: ptr::null(), src_access: 0x1000,
+            dst_access: 0x2 | 0x4 | 0x8 | 0x20 | 0x40 | 0x800 | 0x1000,
+            src_family: u32::MAX, dst_family: u32::MAX, buffer, offset: 0, size };
+        // SAFETY: owned transfer-destination buffer and checked aligned full size.
+        unsafe {
+            fill(session.command, buffer, 0, size, 0);
+            barrier(session.command, 0x1000, 0x10000, 0, 0, ptr::null(), 1, &dependency, 0, ptr::null());
+        }
+        session.finish(&self.0, || { std::mem::forget(Rc::clone(resource)); std::mem::forget(Rc::clone(&self.0)); })
+    }
+
     pub(crate) fn copy_buffer(&self, source: &Rc<PersistentBuffer>, source_offset: u64,
         destination: &Rc<PersistentBuffer>, destination_offset: u64, size: u64) -> Result<(), GpuError> {
         let length = usize::try_from(size).map_err(|_| GpuError::SizeOverflow)?;
@@ -603,7 +635,7 @@ impl PersistentDevice {
         let region = BufferCopy { source: source_offset, destination: destination_offset, size };
         let to_host = BufferBarrier {
             s_type: 44, next: ptr::null(), src_access: 0x1000, // TRANSFER_WRITE
-            dst_access: 0x2000 | 0x800 | 0x1000, // HOST_READ and following transfer
+            dst_access: 0x2000 | 0x800 | 0x1000 | 0x2 | 0x4 | 0x8 | 0x20 | 0x40, // host, transfer, graphics/compute reads
             src_family: u32::MAX, dst_family: u32::MAX,
             buffer: destination_resource.handle, offset: destination_offset, size,
         };
@@ -612,7 +644,7 @@ impl PersistentDevice {
         // precede queue submission; the barrier publishes destination writes.
         unsafe {
             copy(session.command, source_resource.handle, destination_resource.handle, 1, &region);
-            barrier(session.command, 0x1000, 0x1000 | 0x4000, 0, 0, ptr::null(), 1, &to_host, 0, ptr::null());
+            barrier(session.command, 0x1000, 0x10000 | 0x4000, 0, 0, ptr::null(), 1, &to_host, 0, ptr::null());
         }
         session.finish(&self.0, || {
             // Keep pending resources and loader/device alive if driver waits

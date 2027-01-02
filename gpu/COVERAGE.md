@@ -9,7 +9,7 @@ A written operation is not a platform-runtime validation result.
 |---|---|
 | Vulkan loader/graphics queue | Native probe + persistent instance/device/queue owner and explicit adapter ordinal selection (Android/Windows/Linux; availability varies) |
 | Metal default device/queue | Native fixed probe + persistent owner with macOS adapter ordinal and iOS default (system frameworks) |
-| Buffer allocation, coherent host map | Native bounded probes, Vulkan & Metal; persistent Metal shared and Vulkan coherent mapped buffers with checked read/write |
+| Buffer allocation, coherent host map | Native bounded probes, Vulkan & Metal; persistent Metal shared/private and Vulkan coherent mapped/device-local buffers with checked staging read/write |
 | Image creation, RGBA clear/readback | Native fixed offscreen probe plus persistent 2D color mip upload/clear/readback, Vulkan & Metal |
 | Vertex/fragment pipeline, triangle | Native fixed probes both backends; persistent native Vulkan/Metal color/depth graph pipeline + indexed/non-indexed instanced draw; Vulkan/Metal typed uniform/texture/sampler bindings |
 | Shader graph | Actual bounded vertex/fragment SPIR-V/MSL: arithmetic, vector construction/refraction, scalar/vector math and interpolation, varyings, sampled color/depth, uniforms, mat4 transform; bounded vec4 element-map compute source |

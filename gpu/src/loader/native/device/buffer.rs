@@ -178,6 +178,12 @@ pub(super) fn allocate_buffer_with_usage<'a>(library: &Library, physical: Handle
 }
 
 pub(super) fn allocate_buffer_with_limit<'a>(library: &Library, physical: Handle, device: DeviceRef<'a>, size: u64, usage: u32, limit: u64) -> Result<BufferAllocation<'a>, GpuError> {
+    allocate_buffer_config(library, physical, device, size, usage, limit, false)
+}
+pub(super) fn allocate_device_buffer<'a>(library: &Library, physical: Handle, device: DeviceRef<'a>, size: u64, usage: u32) -> Result<BufferAllocation<'a>, GpuError> {
+    allocate_buffer_config(library, physical, device, size, usage, u64::MAX, true)
+}
+fn allocate_buffer_config<'a>(library: &Library, physical: Handle, device: DeviceRef<'a>, size: u64, usage: u32, limit: u64, local: bool) -> Result<BufferAllocation<'a>, GpuError> {
     let create = direct_command!(library, c"vkCreateBuffer", "vkCreateBuffer", CreateBuffer);
     let destroy = direct_command!(library, c"vkDestroyBuffer", "vkDestroyBuffer", DestroyResource);
     let requirements = direct_command!(library, c"vkGetBufferMemoryRequirements", "vkGetBufferMemoryRequirements", GetRequirements);
@@ -204,7 +210,9 @@ pub(super) fn allocate_buffer_with_limit<'a>(library: &Library, physical: Handle
     let mut properties = MemoryProperties::default();
     // SAFETY: physical device belongs to the live instance; exact writable C structure.
     unsafe { memory_properties(physical, &mut properties) };
-    let ty = choose_memory_type(&properties, required.memory_type_bits, required.size)?;
+    let ty = if local {
+        choose_type(&properties, required.memory_type_bits, required.size, 1).ok_or(GpuError::InvalidDescriptor("no compatible device-local buffer memory"))?
+    } else { choose_memory_type(&properties, required.memory_type_bits, required.size)? };
     let allocation = MemoryAllocateInfo {
         s_type: 5, p_next: ptr::null(), allocation_size: required.size, memory_type_index: ty,
     };
