@@ -113,6 +113,102 @@ impl SceneArena{
         let mut pending:Vec<_>=self.roots.iter().rev().copied().collect();
         while let Some(id)=pending.pop(){let r=self.record(id).ok()?;if r.node.object().name==name{return Some(id);}pending.extend(r.children.iter().rev().copied());}None
     }
+    /// Three.js Object3D.traverse: include this object and all descendants
+    /// in authored preorder. With no root, traverse the entire arena.
+    #[doc(alias="traverse")]
+    pub fn visit_subtree(&self,root:Option<NodeId>,mut visit:impl FnMut(NodeId,&Node))->Result<(),ArenaError>{
+        let mut pending=if let Some(id)=root{self.record(id)?;vec![id]}else{self.roots.iter().rev().copied().collect()};
+        while let Some(id)=pending.pop(){let r=self.record(id)?;visit(id,&r.node);pending.extend(r.children.iter().rev().copied());}Ok(())
+    }
+    /// Three.js Object3D.traverseVisible: a hidden object prunes its whole
+    /// branch. A supplied subtree root is treated as the traversal origin.
+    #[doc(alias="traverseVisible")]
+    pub fn visit_visible_subtree(&self,root:Option<NodeId>,mut visit:impl FnMut(NodeId,&Node))->Result<(),ArenaError>{
+        let mut pending=if let Some(id)=root{self.record(id)?;vec![id]}else{self.roots.iter().rev().copied().collect()};
+        while let Some(id)=pending.pop(){let r=self.record(id)?;if !r.node.object().visible{continue;}visit(id,&r.node);pending.extend(r.children.iter().rev().copied());}Ok(())
+    }
+    /// Visit the direct parent first, then each successive ancestor.
+    #[doc(alias="traverseAncestors")]
+    pub fn visit_ancestors(&self,id:NodeId,mut visit:impl FnMut(NodeId,&Node))->Result<(),ArenaError>{
+        for ancestor in self.ancestry(id)?.into_iter().skip(1){visit(ancestor,&self.record(ancestor)?.node);}Ok(())
+    }
+    /// Typed Rust equivalent of Object3D.getObjectByProperty: return the
+    /// first matching object, including the requested root itself.
+    #[doc(alias="getObjectByProperty")]
+    pub fn find_in_subtree(&self,root:Option<NodeId>,mut matches:impl FnMut(&Node)->bool)->Result<Option<NodeId>,ArenaError>{
+        let mut pending=if let Some(id)=root{self.record(id)?;vec![id]}else{self.roots.iter().rev().copied().collect()};
+        while let Some(id)=pending.pop(){let r=self.record(id)?;if matches(&r.node){return Ok(Some(id));}pending.extend(r.children.iter().rev().copied());}Ok(None)
+    }
+    /// Typed Rust equivalent of Object3D.getObjectsByProperty, in preorder.
+    #[doc(alias="getObjectsByProperty")]
+    pub fn find_all_in_subtree(&self,root:Option<NodeId>,mut matches:impl FnMut(&Node)->bool)->Result<Vec<NodeId>,ArenaError>{
+        let mut result=Vec::new();self.visit_subtree(root,|id,node|{if matches(node){result.push(id);}})?;Ok(result)
+    }
+    #[doc(alias="localToWorld")]
+    pub fn local_to_world(&self,id:NodeId,point:crate::Vector3)->Result<crate::Vector3,ArenaError>{
+        Ok(self.world_matrix(id)?.transform_point(point)?)
+    }
+    #[doc(alias="worldToLocal")]
+    pub fn world_to_local(&self,id:NodeId,point:crate::Vector3)->Result<crate::Vector3,ArenaError>{
+        Ok(self.world_matrix(id)?.inverted()?.transform_point(point)?)
+    }
+    #[doc(alias="getWorldPosition")]
+    pub fn world_position(&self,id:NodeId)->Result<crate::Vector3,ArenaError>{
+        self.local_to_world(id,crate::Vector3::ZERO)
+    }
+    #[doc(alias="getWorldQuaternion")]
+    pub fn world_quaternion(&self,id:NodeId)->Result<crate::Quaternion,ArenaError>{
+        let (_,q,_)=self.world_matrix(id)?.decompose()?;Ok(q)
+    }
+    #[doc(alias="getWorldScale")]
+    pub fn world_scale(&self,id:NodeId)->Result<crate::Vector3,ArenaError>{
+        let (_,_,scale)=self.world_matrix(id)?.decompose()?;Ok(scale)
+    }
+    /// Ordinary objects face +Z; the camera subclass faces -Z.
+    #[doc(alias="getWorldDirection")]
+    pub fn world_direction(&self,id:NodeId)->Result<crate::Vector3,ArenaError>{
+        let axis=if matches!(&self.record(id)?.node,Node::Camera(_)){crate::Vector3::Z*(-1.0)}else{crate::Vector3::Z};
+        Ok(self.world_matrix(id)?.transform_direction(axis).normalized())
+    }
+    /// Object3D.removeFromParent equivalent. Detached objects remain owned
+    /// by this arena as roots, retain their local transforms and keep IDs.
+    #[doc(alias="removeFromParent")]
+    pub fn remove_from_parent(&mut self,id:NodeId)->Result<(),ArenaError>{self.reparent(id,None,false)}
+    /// Object3D.clear detaches children; it does not dispose of them.
+    /// Preserve handles and child order as newly detached arena roots.
+    #[doc(alias="clear")]
+    pub fn detach_children(&mut self,id:NodeId)->Result<Vec<NodeId>,ArenaError>{
+        for &child in self.children(id)?{if self.parent(child)?!=Some(id){return Err(ArenaError::InvalidHandle);}}
+        let children=std::mem::take(&mut self.record_mut(id)?.children);
+        for &child in &children{self.record_mut(child)?.parent=None;}
+        self.roots.extend_from_slice(&children);Ok(children)
+    }
+    /// Clone an object (and optionally descendants) with fresh identities,
+    /// matching Object3D.clone(recursive). Payloads use native Rust Clone:
+    /// owned geometry data are copied and Arc-backed resources stay shared.
+    /// Validate the entire clone plan before editing the arena.
+    #[doc(alias="clone")]
+    pub fn clone_subtree(&mut self,source:NodeId,parent:Option<NodeId>,recursive:bool)->Result<NodeId,ArenaError>{
+        let parent_depth=self.parent_ok(parent)?;
+        let mut pending=vec![(source,None,1usize)];
+        let mut plan=Vec::new();
+        while let Some((id,parent_index,depth))=pending.pop(){
+            if parent_depth+depth>MAX_DEPTH||plan.len()>=MAX_NODES-self.len{return Err(ArenaError::TooLarge);}
+            let record=self.record(id)?;
+            if !record.node.children().is_empty()||Self::is_lod(&record.node){return Err(ArenaError::Unsupported("arena clone requires ordinary hierarchy payload"));}
+            let index=plan.len();plan.push((record.node.clone(),parent_index));
+            if recursive{pending.extend(record.children.iter().rev().map(|&child|(child,Some(index),depth+1)));}
+        }
+        // Generational slots that were exhausted are retired, not reusable.
+        let new_slots=plan.len().saturating_sub(self.free.len());
+        if new_slots>u32::MAX as usize-self.slots.len(){return Err(ArenaError::TooLarge);}
+        let mut ids=Vec::with_capacity(plan.len());
+        for (node,parent_index) in plan{
+            let destination=parent_index.map(|i|ids[i]).or(parent);
+            ids.push(self.insert(destination,node)?);
+        }
+        ids.first().copied().ok_or(ArenaError::InvalidHandle)
+    }
     fn detach_edge(&mut self,id:NodeId,parent:Option<NodeId>)->Result<(),ArenaError>{
         let children=if let Some(p)=parent{&mut self.record_mut(p)?.children}else{&mut self.roots};
         let i=children.iter().position(|&x|x==id).ok_or(ArenaError::InvalidHandle)?;children.remove(i);Ok(())
