@@ -549,6 +549,12 @@ pub struct DepthRegion {pub mip:u32,pub x:u32,pub y:u32,pub extent:crate::Extent
 /// Choose minimum or maximum according to the caller's depth convention.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum DepthMipReduction{Minimum,Maximum}
+/// Native multisample pure-depth resolve filter (explicit caller convention).
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum DepthResolveMode{SampleZero,Minimum,Maximum}
+#[derive(Clone,Copy)]
+pub struct NativeDepthResolve<'a>{pub source:&'a NativeTexture,pub destination:&'a NativeTexture,pub destination_mip:u32,pub mode:DepthResolveMode}
+
 /// Component-wise native color mip reduction in shader-visible color space.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum ColorMipReduction{Minimum,Maximum,Average,NormalMapRgb,NormalMapRg}
@@ -1713,6 +1719,37 @@ impl NativeDevice {
         { self.vulkan.clear_depth_textures(&targets.iter().map(|t| (&t.texture.vulkan, t.texture.descriptor, t.mip, t.clear, t.stencil_clear)).collect::<Vec<_>>()) }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { Err(GpuError::NotImplemented(self.backend)) }
+    }
+
+    /// Depth resolve is natively connected on admitted Metal families. The
+    /// baseline Vulkan render-pass API lacks native depth resolve, so returns false.
+    pub fn supports_depth_resolve(&self)->bool{
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        {self.metal.supports_depth_resolve()}
+        #[cfg(not(any(target_os="macos",target_os="ios")))]
+        {false}
+    }
+
+    /// Native resolved depth of already initialized multisampled pure-depth
+    /// textures. Stores the original samples as well as the new resolved mip.
+    /// No color reinterpretation, host depth access or combined stencil.
+    pub fn resolve_depth_textures(&self,resolves:&[NativeDepthResolve<'_>])->Result<(),GpuError>{
+        if resolves.is_empty()||resolves.len()>64{return Err(GpuError::InvalidDescriptor("depth resolve batch requires 1..64 pairs"));}
+        if !self.supports_depth_resolve(){return Err(GpuError::NotImplemented(self.backend));}
+        let mut accepted:Vec<(&NativeTexture,u32)>=Vec::with_capacity(resolves.len()*2);
+        for r in resolves{
+            self.require_backend(r.source.backend)?;self.require_backend(r.destination.backend)?;
+            let src=r.source.descriptor;let dst=r.destination.descriptor;
+            if !matches!(src.format(),crate::TextureFormat::Depth16Unorm|crate::TextureFormat::Depth32Float)||src.format()!=dst.format()||src.samples()<=1||dst.samples()!=1||r.destination_mip>=dst.mip_levels()||src.extent()!=dst.extent().mip(r.destination_mip)?||!src.usage().contains(TextureUsage::RENDER_ATTACHMENT)||!dst.usage().contains(TextureUsage::RENDER_ATTACHMENT){return Err(GpuError::InvalidDescriptor("depth resolve requires matching multisampled source and single-sample pure depth attachment"));}
+            for (texture,mip) in [(r.source,0),(r.destination,r.destination_mip)]{
+                if accepted.iter().any(|(prior,level)|same_native_texture(texture,prior)&&mip==*level){return Err(GpuError::InvalidDescriptor("depth resolve batch repeats a subresource"));}
+                accepted.push((texture,mip));
+            }
+        }
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        {self.metal.resolve_depth_textures(&resolves.iter().map(|r|(&r.source.metal,&r.destination.metal,r.destination_mip,r.mode)).collect::<Vec<_>>())}
+        #[cfg(not(any(target_os="macos",target_os="ios")))]
+        {Err(GpuError::NotImplemented(self.backend))}
     }
 
     /// Copy one complete initialized depth-only mip between distinct, owned

@@ -325,6 +325,8 @@ mod native {
     impl PersistentResource {
         fn ptr(&self) -> Object { self.object.ptr() }
     }
+    type DepthResolvePair<'a>=(&'a Rc<PersistentResource>,&'a Rc<PersistentResource>,u32,crate::native_device::DepthResolveMode);
+
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -1143,6 +1145,43 @@ mod native {
             let owners: Vec<_> = clears.iter().map(|(texture, _, _)| *texture).collect();
             let completed = self.complete(command, &owners);
             for &(texture, mip, _) in clears { Self::set_initialized(texture, mip, completed.is_ok()); }
+            completed
+        }
+
+        pub(crate) fn supports_depth_resolve(&self)->bool{
+            // Apple's family table guarantees depth resolve and combined store/resolve from Apple3/Mac2.
+            metal_supports_family(self.0.device.ptr(),1003)||metal_supports_family(self.0.device.ptr(),2002)
+        }
+
+        pub(crate) fn resolve_depth_textures(&self,resolves:&[DepthResolvePair<'_>])->Result<(),GpuError>{
+            if !self.supports_depth_resolve(){return Err(GpuError::NotImplemented(Backend::Metal));}
+            let mut owners=Vec::with_capacity(resolves.len()*2);
+            for &(source,destination,_,_) in resolves{
+                self.same(source)?;self.same(destination)?;
+                if Rc::ptr_eq(source,destination)||source.initialized_mips.get()&1==0{return Err(GpuError::InvalidDescriptor("depth resolve requires initialized distinct native source"));}
+                owners.push(source);owners.push(destination);
+            }
+            let _pool=Pool::new()?;let class=class(c"MTLRenderPassDescriptor","MTLRenderPassDescriptor")?;
+            let command=object(send!(self.0.queue.ptr(),c"commandBuffer",Object),"commandBuffer")?;
+            for &(source,destination,mip,mode) in resolves{
+                use crate::native_device::DepthResolveMode;
+                let pass=object(send!(class,c"renderPassDescriptor",Object),"renderPassDescriptor")?;
+                let attachment=object(send!(pass.as_ptr(),c"depthAttachment",Object),"depthAttachment")?;
+                // SAFETY: fixed documented selector and admitted GPU family.
+                let selector=unsafe{sel_registerName(c"setDepthResolveFilter:".as_ptr())};
+                if send!(attachment.as_ptr(),c"respondsToSelector:",i8,Sel=>selector)==0{return Err(GpuError::NotImplemented(Backend::Metal));}
+                send!(attachment.as_ptr(),c"setTexture:",(),Object=>source.ptr());
+                send!(attachment.as_ptr(),c"setLevel:",(),usize=>0);
+                send!(attachment.as_ptr(),c"setLoadAction:",(),usize=>1); // Load existing samples
+                send!(attachment.as_ptr(),c"setStoreAction:",(),usize=>3); // StoreAndMultisampleResolve
+                send!(attachment.as_ptr(),c"setResolveTexture:",(),Object=>destination.ptr());
+                send!(attachment.as_ptr(),c"setResolveLevel:",(),usize=>mip as usize);
+                send!(attachment.as_ptr(),c"setDepthResolveFilter:",(),usize=>match mode{DepthResolveMode::SampleZero=>0,DepthResolveMode::Minimum=>1,DepthResolveMode::Maximum=>2});
+                let encoder=object(send!(command.as_ptr(),c"renderCommandEncoderWithDescriptor:",Object,Object=>pass.as_ptr()),"depth resolve encoder")?;
+                send!(encoder.as_ptr(),c"endEncoding",());
+            }
+            let completed=self.complete(command,&owners);
+            for &(source,destination,mip,_) in resolves{Self::set_initialized(destination,mip,completed.is_ok());if completed.is_err(){Self::set_initialized(source,0,false);}}
             completed
         }
 
