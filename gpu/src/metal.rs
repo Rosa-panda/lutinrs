@@ -514,6 +514,10 @@ mod native {
             if descriptor.usage().contains(TextureUsage::STORAGE) && !metal_supports_family(self.0.device.ptr(), 1002) && !metal_supports_family(self.0.device.ptr(), 2002) {
                 return Err(GpuError::NotImplemented(Backend::Metal));
             }
+            // Apple2 packed RGB formats lack shader-write support; Apple3/Mac2 support it.
+            if descriptor.usage().contains(TextureUsage::STORAGE) && matches!(descriptor.format(),TextureFormat::Rgb10a2Unorm|TextureFormat::Rg11b10Float) && !metal_supports_family(self.0.device.ptr(),1003) && !metal_supports_family(self.0.device.ptr(),2002) {
+                return Err(GpuError::NotImplemented(Backend::Metal));
+            }
             if descriptor.format() == TextureFormat::Depth16Unorm && !metal_supports_family(self.0.device.ptr(), 1002) && !metal_supports_family(self.0.device.ptr(), 2002) {
                 return Err(GpuError::NotImplemented(Backend::Metal));
             }

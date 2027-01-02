@@ -154,7 +154,8 @@ impl TextureFormat {
         match self {
             Self::R8Unorm|Self::R8Snorm|Self::R16Unorm|Self::R16Snorm|Self::R16Float|Self::R32Float=>1,
             Self::Rg8Unorm|Self::Rg8Snorm|Self::Rg16Unorm|Self::Rg16Snorm|Self::Rg16Float|Self::Rg32Float=>2,
-            Self::Rgba8Unorm|Self::Rgba8Snorm|Self::Rgba16Unorm|Self::Rgba16Snorm|Self::Rgba16Float|Self::Rgba32Float=>4,
+            Self::Rg11b10Float=>3,
+            Self::Rgba8Unorm|Self::Rgba8Snorm|Self::Rgba16Unorm|Self::Rgba16Snorm|Self::Rgba16Float|Self::Rgba32Float|Self::Rgb10a2Unorm=>4,
             _=>0,
         }
     }
