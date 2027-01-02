@@ -1593,6 +1593,52 @@ impl Graph {
         let zero=self.constant::<Float>(&[0.])?;self.select(ScalarComparison::Greater,valid,zero,transformed,fallback)
     }
 
+    /// Quaternion Hamilton product using ordinary (x,y,z,w) convention.
+    pub fn quaternion_multiply(&mut self,a:Expr<Float4>,b:Expr<Float4>)->Result<Expr<Float4>,GpuError>{
+        let av=self.xyz(a)?;let bv=self.xyz(b)?;let aw=self.extract(a,3)?;let bw=self.extract(b,3)?;
+        let x=self.scale(bv,aw)?;let y=self.scale(av,bw)?;let z=self.cross(av,bv)?;
+        let v=self.add(x,y)?;let v=self.add(v,z)?;
+        let w=self.mul(aw,bw)?;let dot=self.dot(av,bv)?;let w=self.sub(w,dot)?;self.rgba(v,w)
+    }
+    /// Rotate a vector with a unit quaternion; callers may explicitly normalize
+    /// non-unit inputs using quaternion_normalize_safe.
+    pub fn quaternion_rotate_vector(&mut self,quaternion:Expr<Float4>,value:Expr<Float3>)->Result<Expr<Float3>,GpuError>{
+        let axis=self.xyz(quaternion)?;let w=self.extract(quaternion,3)?;
+        let c=self.cross(axis,value)?;let weighted=self.scale(value,w)?;let sum=self.add(c,weighted)?;
+        let c=self.cross(axis,sum)?;let two=self.constant::<Float>(&[2.])?;let c=self.scale(c,two)?;self.add(value,c)
+    }
+    /// Normalize with an explicit fallback for zero/nonfinite squared length.
+    pub fn quaternion_normalize_safe(&mut self,value:Expr<Float4>,epsilon:f32,fallback:Expr<Float4>)->Result<Expr<Float4>,GpuError>{
+        if !epsilon.is_finite()||epsilon<=0.{return Err(GpuError::InvalidDescriptor("quaternion epsilon must be finite positive"));}
+        let length=self.dot(value,value)?;let eps=self.constant::<Float>(&[epsilon])?;let max=self.constant::<Float>(&[f32::MAX])?;
+        let zero=self.constant::<Float>(&[0.])?;let one=self.constant::<Float>(&[1.])?;
+        let nonzero=self.select(ScalarComparison::Greater,length,eps,one,zero)?;
+        let valid=self.select(ScalarComparison::LessEqual,length,max,nonzero,zero)?;
+        let safe=self.select(ScalarComparison::Greater,valid,zero,length,one)?;let reciprocal=self.inverse_sqrt(safe)?;
+        let normalized=self.scale(value,reciprocal)?;
+        self.select(ScalarComparison::Greater,valid,zero,normalized,fallback)
+    }
+    /// Shortest-path quaternion interpolation with finite clamped factor.
+    /// Invalid inputs use the ordinary identity quaternion as fallback.
+    pub fn quaternion_slerp(&mut self,a:Expr<Float4>,b:Expr<Float4>,factor:Expr<Float>)->Result<Expr<Float4>,GpuError>{
+        let identity=self.constant::<Float4>(&[0.,0.,0.,1.])?;
+        let a=self.quaternion_normalize_safe(a,1e-12,identity)?;let b=self.quaternion_normalize_safe(b,1e-12,identity)?;
+        let zero=self.constant::<Float>(&[0.])?;let one=self.constant::<Float>(&[1.])?;let minus=self.constant::<Float>(&[-1.])?;
+        let dot=self.dot(a,b)?;let neg_b=self.scale(b,minus)?;let b=self.select(ScalarComparison::Less,dot,zero,neg_b,b)?;
+        let dot=self.abs(dot)?;let dot=self.clamp(dot,zero,one)?;
+        let factor=self.select(ScalarComparison::Equal,factor,factor,factor,zero)?;let factor=self.clamp(factor,zero,one)?;
+        let left=self.sub(one,factor)?;
+        let l=self.scale(a,left)?;let r=self.scale(b,factor)?;let linear=self.add(l,r)?;
+        let theta=self.acos(dot)?;let denom=self.sin(theta)?;let eps=self.constant::<Float>(&[1e-6])?;let denom=self.max(denom,eps)?;
+        let left_angle=self.mul(theta,left)?;let right_angle=self.mul(theta,factor)?;
+        let wl=self.sin(left_angle)?;let wr=self.sin(right_angle)?;
+        let wl=self.div(wl,denom)?;let wr=self.div(wr,denom)?;
+        let l=self.scale(a,wl)?;let r=self.scale(b,wr)?;let spherical=self.add(l,r)?;
+        let threshold=self.constant::<Float>(&[0.9995])?;
+        let value=self.select(ScalarComparison::Greater,dot,threshold,linear,spherical)?;
+        self.quaternion_normalize_safe(value,1e-12,identity)
+    }
+
     pub fn rgba(&mut self, rgb: Expr<Float3>, alpha: Expr<Float>) -> Result<Expr<Float4>, GpuError> {
         self.push(Op::Compose4(self.get(rgb)?, self.get(alpha)?))
     }
