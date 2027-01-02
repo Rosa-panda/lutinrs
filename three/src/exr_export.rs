@@ -1,7 +1,7 @@
 //! Local ordinary EXR scanline writer: NONE, RLE, ZIPS or ZIP.
 //! OpenEXR File Layout and pinned r188 EXRExporter source contracts.
 //! Static caller-provided image data only; no render-target readback.
-use crate::{ExrAttribute,ExrChannel,ExrChannelData,ExrCompression,ExrError,ExrImage,ExrLineOrder,ExrWindow,Float16,AttributeScalar,PixelFormat,TextureImage};
+use crate::{ExrAttribute,ExrChannel,ExrChannelData,ExrCompression,ExrError,ExrImage,ExrLineOrder,ExrStorage,ExrWindow,Float16,AttributeScalar,PixelFormat,TextureImage};
 use std::collections::BTreeMap;
 const MAX_BYTES:usize=128*1024*1024;
 const MAX_PIXELS:usize=4_194_304;
@@ -91,13 +91,14 @@ impl EXRExporter{
             }
         }}
         let window=ExrWindow{min:options.origin,max:[options.origin[0].checked_add(w as i32-1).ok_or(ExrError::Limit)?,options.origin[1].checked_add(h as i32-1).ok_or(ExrError::Limit)?]};
-        let record=ExrImage{data_window:window,display_window:window,line_order:options.line_order,compression:options.compression,channels,attributes:BTreeMap::new()};
+        let record=ExrImage{data_window:window,display_window:window,line_order:options.line_order,compression:options.compression,storage:ExrStorage::Scanline,channels,attributes:BTreeMap::new()};
         self.parse_image(&record,options.compression,options.line_order)
     }
     /// Write original raw channel words, including arbitrary named channels,
     /// data/display windows, and bounded opaque header metadata. No numeric
     /// changes to raw channel values; PIZ/B44/DWA/PXR24 encoding is not supplied.
     pub fn parse_image(&self,image:&ExrImage,compression:ExrCompression,line_order:ExrLineOrder)->Result<Vec<u8>,ExrError>{
+        if image.storage!=ExrStorage::Scanline||line_order==ExrLineOrder::RandomY{return Err(ExrError::Unsupported("EXR scanline-only export"));}
         let code=match compression{ExrCompression::None=>0,ExrCompression::Rle=>1,ExrCompression::Zips=>2,ExrCompression::Zip=>3,_=>return Err(ExrError::Unsupported("EXR export compression"))};
         let [width,height]=image.data_window.dimensions()?;image.display_window.dimensions()?;
         let pixels=width.checked_mul(height).filter(|&n|n<=MAX_PIXELS&&width<=8192&&height<=8192).ok_or(ExrError::Limit)?;

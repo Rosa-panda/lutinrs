@@ -1,8 +1,8 @@
 //! Original local OpenEXR scanline image parser.
 //! https://openexr.com/en/latest/OpenEXRFileLayout.html
 //! Compared with pinned Three.js r188 EXRLoader for ZIP/RLE byte reconstruction.
-//! Single-part, one-level, full-resolution UINT/HALF/FLOAT channels.
-//! No implicit I/O, tiled/deep data, DWA or external codecs.
+//! Single-part scanline or one-level tile image, full-resolution UINT/HALF/FLOAT channels.
+//! No implicit I/O, multilevel/deep data, DWA or external codecs.
 use crate::{AttributeScalar,Float16,Loader,LoaderError,PixelFormat,TexelData,TextureError,TextureImage};
 use std::{collections::BTreeMap,fmt};
 const MAX_BYTES:usize=128*1024*1024;
@@ -10,6 +10,7 @@ const MAX_HEADER:usize=4*1024*1024;
 const MAX_PIXELS:usize=4_194_304;
 const MAX_SAMPLES:usize=16_777_216;
 const MAX_CHANNELS:usize=32;
+const MAX_CHUNKS:usize=262_144;
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub enum ExrError{Invalid,Truncated,Limit,Unsupported(&'static str),Texture(TextureError)}
 impl fmt::Display for ExrError{fn fmt(&self,f:&mut fmt::Formatter<'_>)->fmt::Result{write!(f,"EXR error: {self:?}")}}
@@ -21,7 +22,9 @@ impl ExrCompression{
     fn rows(self)->usize{match self{Self::Zip|Self::Pxr24=>16,Self::Piz|Self::B44|Self::B44a=>32,_=>1}}
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum ExrLineOrder{IncreasingY,DecreasingY}
+pub enum ExrLineOrder{IncreasingY,DecreasingY,RandomY}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum ExrStorage{Scanline,Tiles{tile_width:usize,tile_height:usize,round_up:bool}}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct ExrWindow{pub min:[i32;2],pub max:[i32;2]}
 impl ExrWindow{
@@ -59,7 +62,7 @@ impl ExrChannelData{
 pub struct ExrChannel{pub name:String,pub perceptually_linear:bool,pub data:ExrChannelData}
 #[derive(Clone,Debug,PartialEq)]
 pub struct ExrImage{
-    pub data_window:ExrWindow,pub display_window:ExrWindow,pub line_order:ExrLineOrder,pub compression:ExrCompression,
+    pub data_window:ExrWindow,pub display_window:ExrWindow,pub line_order:ExrLineOrder,pub compression:ExrCompression,pub storage:ExrStorage,
     pub channels:Vec<ExrChannel>,pub attributes:BTreeMap<String,ExrAttribute>,
 }
 impl ExrImage{
@@ -382,7 +385,8 @@ impl EXRLoader{
         if bytes.len()>MAX_BYTES{return Err(ExrError::Limit);}
         let mut reader=Reader{bytes,at:0};if reader.u32()?!=20000630{return Err(ExrError::Invalid);}
         let version=reader.u32()?;
-        if version&0xff!=2||version&!0x4ff!=0{return Err(ExrError::Unsupported("EXR version/tiled/deep/multipart flags"));}
+        if version&0xff!=2||version&!0x6ff!=0{return Err(ExrError::Unsupported("EXR version/deep/multipart flags"));}
+        let tiled=version&0x200!=0;
         let max_name=if version&0x400!=0{255}else{31};
         let mut attributes=BTreeMap::new();
         loop{
@@ -399,44 +403,72 @@ impl EXRLoader{
         let [width,height]=data_window.dimensions()?;
         let pixels=width.checked_mul(height).filter(|&n|n<=MAX_PIXELS&&width<=8192&&height<=8192).ok_or(ExrError::Limit)?;
         let compression=match attr(&attributes,"compression","compression")?{[0]=>ExrCompression::None,[1]=>ExrCompression::Rle,[2]=>ExrCompression::Zips,[3]=>ExrCompression::Zip,[4]=>ExrCompression::Piz,[5]=>ExrCompression::Pxr24,[6]=>ExrCompression::B44,[7]=>ExrCompression::B44a,_=>return Err(ExrError::Unsupported("EXR compression"))};
-        let line_order=match attr(&attributes,"lineOrder","lineOrder")?{[0]=>ExrLineOrder::IncreasingY,[1]=>ExrLineOrder::DecreasingY,_=>return Err(ExrError::Unsupported("EXR scanline order"))};
+        let line_order=match attr(&attributes,"lineOrder","lineOrder")?{[0]=>ExrLineOrder::IncreasingY,[1]=>ExrLineOrder::DecreasingY,[2] if tiled=>ExrLineOrder::RandomY,_=>return Err(ExrError::Unsupported("EXR line order"))};
         for key in ["pixelAspectRatio","screenWindowWidth"]{
             let b=attr(&attributes,key,"float")?;let v=f32::from_le_bytes(b.try_into().map_err(|_|ExrError::Invalid)?);
             if !v.is_finite()||v<=0.0{return Err(ExrError::Invalid);}
         }
         let center=attr(&attributes,"screenWindowCenter","v2f")?;
         if center.len()!=8||center.chunks_exact(4).any(|v|!f32::from_le_bytes(v.try_into().unwrap_or([0;4])).is_finite()){return Err(ExrError::Invalid);}
-        if let Some(ty)=attributes.get("type"){if ty.type_name!="string"||ty.bytes.as_slice()!=b"scanlineimage".as_slice(){return Err(ExrError::Unsupported("EXR part type"));}}
+        if let Some(ty)=attributes.get("type"){
+            let expected=if tiled{b"tiledimage".as_slice()}else{b"scanlineimage".as_slice()};
+            if ty.type_name!="string"||ty.bytes.as_slice()!=expected{return Err(ExrError::Unsupported("EXR part type"));}
+        }
+        let storage=if tiled{
+            let tile=attr(&attributes,"tiles","tiledesc")?;if tile.len()!=9{return Err(ExrError::Invalid);}
+            let mut r=Reader{bytes:tile,at:0};let w=r.u32()?as usize;let h=r.u32()?as usize;let mode=r.u8()?;
+            if w==0||h==0||w>8192||h>8192{return Err(ExrError::Limit);}
+            if mode!=0&&mode!=0x10{return Err(ExrError::Unsupported("EXR mipmap/ripmap tile levels"));}
+            ExrStorage::Tiles{tile_width:w,tile_height:h,round_up:mode==0x10}
+        }else{ExrStorage::Scanline};
         let mut channels=channels(attr(&attributes,"channels","chlist")?,max_name,pixels)?;
-        let rows=compression.rows();let chunks=height.div_ceil(rows);
+        let rows=compression.rows();
+        let chunks=match storage{
+            ExrStorage::Scanline=>height.div_ceil(rows),
+            ExrStorage::Tiles{tile_width,tile_height,..}=>width.div_ceil(tile_width).checked_mul(height.div_ceil(tile_height)).ok_or(ExrError::Limit)?,
+        };
+        if chunks>MAX_CHUNKS{return Err(ExrError::Limit);}
         if let Some(c)=attributes.get("chunkCount"){if c.type_name!="int"||c.bytes.len()!=4||i32::from_le_bytes(c.bytes.as_slice().try_into().map_err(|_|ExrError::Invalid)?)!=chunks as i32{return Err(ExrError::Invalid);}}
         let mut offsets=Vec::with_capacity(chunks);for _ in 0..chunks{offsets.push(usize::try_from(reader.u64()?).map_err(|_|ExrError::Limit)?);}
-        let header_end=reader.at;let row_bytes=channels.iter().map(|c|c.data.scalar_bytes()*width).sum::<usize>();
+        let header_end=reader.at;let bytes_per_pixel=channels.iter().map(|c|c.data.scalar_bytes()).sum::<usize>();
         let mut spans=Vec::with_capacity(chunks);
         for (i,&offset) in offsets.iter().enumerate(){
             if offset<header_end||offset>=bytes.len(){return Err(ExrError::Invalid);}
-            let mut chunk=Reader{bytes,at:offset};let y=chunk.i32()?;let expected_y=data_window.min[1]as i64+(i*rows)as i64;
-            if y as i64!=expected_y{return Err(ExrError::Invalid);}
+            let mut chunk=Reader{bytes,at:offset};
+            let (x0,y0,chunk_width,line_count)=match storage{
+                ExrStorage::Scanline=>{
+                    let y=chunk.i32()?;let expected_y=data_window.min[1]as i64+(i*rows)as i64;
+                    if y as i64!=expected_y{return Err(ExrError::Invalid);}
+                    if i>0&&(match line_order{ExrLineOrder::IncreasingY=>offset<=offsets[i-1],ExrLineOrder::DecreasingY=>offset>=offsets[i-1],ExrLineOrder::RandomY=>true}){return Err(ExrError::Invalid);}
+                    (0,i*rows,width,(height-i*rows).min(rows))
+                }
+                ExrStorage::Tiles{tile_width,tile_height,..}=>{
+                    let tx=chunk.i32()?;let ty=chunk.i32()?;let lx=chunk.i32()?;let ly=chunk.i32()?;
+                    let cols=width.div_ceil(tile_width);let x=i%cols;let y=i/cols;
+                    if tx!=x as i32||ty!=y as i32||lx!=0||ly!=0{return Err(ExrError::Invalid);}
+                    let x0=x*tile_width;let y0=y*tile_height;
+                    (x0,y0,(width-x0).min(tile_width),(height-y0).min(tile_height))
+                }
+            };
             let size=chunk.i32()?;if size<=0{return Err(ExrError::Invalid);}
-            let size=size as usize;let line_count=(height-i*rows).min(rows);let expected=row_bytes.checked_mul(line_count).ok_or(ExrError::Limit)?;
+            let size=size as usize;let expected=chunk_width.checked_mul(line_count).and_then(|n|n.checked_mul(bytes_per_pixel)).ok_or(ExrError::Limit)?;
             if size>expected||compression==ExrCompression::None&&size!=expected{return Err(ExrError::Invalid);}
             let raw=chunk.take(size)?;spans.push((offset,chunk.at));
-            if i>0&&(match line_order{ExrLineOrder::IncreasingY=>offset<=offsets[i-1],ExrLineOrder::DecreasingY=>offset>=offsets[i-1]}){return Err(ExrError::Invalid);}
             let unpacked;let data=if size==expected{raw}else{
                 unpacked=match compression{
                     ExrCompression::Rle=>undo_preprocess(rle(raw,expected)?),
                     ExrCompression::Zip|ExrCompression::Zips=>undo_preprocess(crate::png_decode::inflate(raw,expected)?),
-                    ExrCompression::Piz=>decode_piz(raw,&channels,width,line_count,expected)?,
-                    ExrCompression::Pxr24=>decode_pxr24(raw,&channels,width,line_count,expected)?,
-                    ExrCompression::B44|ExrCompression::B44a=>decode_b44(raw,&channels,width,line_count,expected,compression==ExrCompression::B44a)?,
+                    ExrCompression::Piz=>decode_piz(raw,&channels,chunk_width,line_count,expected)?,
+                    ExrCompression::Pxr24=>decode_pxr24(raw,&channels,chunk_width,line_count,expected)?,
+                    ExrCompression::B44|ExrCompression::B44a=>decode_b44(raw,&channels,chunk_width,line_count,expected,compression==ExrCompression::B44a)?,
                     ExrCompression::None=>return Err(ExrError::Invalid),
                 };
                 &unpacked[..]
             };
             let mut scan=Reader{bytes:data,at:0};
-            for j in 0..line_count{let dst=(i*rows+j)*width;
+            for j in 0..line_count{let dst=(y0+j)*width+x0;
                 for channel in &mut channels{
-                    let size=channel.data.scalar_bytes();let src=scan.take(width*size)?;
+                    let size=channel.data.scalar_bytes();let src=scan.take(chunk_width*size)?;
                     for (x,v) in src.chunks_exact(size).enumerate(){channel.data.put(dst+x,v)?;}
                 }
             }
@@ -445,7 +477,7 @@ impl EXRLoader{
         spans.sort_unstable();let mut end=header_end;
         for (start,next) in spans{if start!=end{return Err(ExrError::Invalid);}end=next;}
         if end!=bytes.len(){return Err(ExrError::Invalid);}
-        Ok(ExrImage{data_window,display_window,line_order,compression,channels,attributes})
+        Ok(ExrImage{data_window,display_window,line_order,compression,storage,channels,attributes})
     }
 }
 impl Loader for EXRLoader{

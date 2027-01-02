@@ -93,3 +93,5 @@ All these are later source-only code stages. First run exact-head local formatti
 - EXR PIZ admitted single scanline path: independent Huffman/bitmap/14-/16-bit wavelet. Validate local standard PIZ fixture for mixed word planes, full 16-bit compact ranges, odd width/last chunk, table lengths and raw fallback. DWAA/DWAB and other codecs remain explicit unsupported. No active cloud tests.
 
 - `exr_export.rs` and `zlib_encode.rs`: original local HDR write NONE/RLE/ZIPS/ZIP, explicit sample type or preserved raw channels, windows and metadata, valid raw-block fallback. Fixed-Huffman LZ77 uses bounded match search/32KiB dictionary/stored fallback, no change to prior PNG default. Verify independent local EXR reader with half/float/uint, chunk line orders, predictor and compression fallback, and RFC1950/1951 decoder interoperability. No cloud tests.
+
+- EXR one-level tile read added, crop edge tile extents and write into data-window coordinates across all admitted codecs. Test independent local random/decreasing-order tiles and invalid tile/level/offset headers. Remaining mip/ripmap/deep/multipart not decoded, exporter remains scanline only.
