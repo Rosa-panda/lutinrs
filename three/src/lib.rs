@@ -8,6 +8,7 @@
 
 mod attributes;
 mod cameras;
+mod color_style;
 mod core;
 mod curves;
 mod fog;

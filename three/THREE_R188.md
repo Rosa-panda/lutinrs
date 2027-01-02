@@ -81,3 +81,7 @@ Texture CPU utilities now include cube/equirect directional lookup and explicit 
 Authored Scene.environment cube/equirectangular textures now produce actual directional diffuse and roughness-dependent reflected/clearcoat map sampling in both CPU camera paths, with scene environment rotation and explicit format/mapping checks. Five-sample lobe approximation is not exact PMREM/Bevy/Three physically based parity; GLB texture resource embedding and seam-aware prefilter remain pending.
 
 RectAreaLight and LightProbe now convert into owned scene nodes and evaluate CPU illumination: finite 2×2 emitter quadrature with ray visibility and SH-convolved diffuse irradiance. Namespaced GLB extras retain area dimensions/SH coefficients; no external glTF standard area/probe representation. Directional/spot/point LightShadow descriptors provide camera projection/update semantics independently of the CPU ray path. LTC/GPU shadow atlas, IES and projector resources remain renderer-stage requirements.
+
+[Individual math method source ledger](THREE_R188_MATH_METHODS.md) records direct methods and native equivalents/remaining gaps, rather than counting a class name as complete.
+
+Color named CSS sRGB keyword table (148 standard names/aliases), #RGB/#RRGGBB and opaque alpha hex, rgb/rgba and hsl/hsla numeric/percentage parser and conversion back to CSS rgb are now available. Nonopaque colors are explicitly rejected because Color has no alpha channel (material opacity is separate); CSS variables/color() syntax remains outside this parser.

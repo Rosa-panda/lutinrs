@@ -527,7 +527,7 @@ Pin: [official ef8cc6431ec0caea30aa9326dcf5d55d83f77391](https://github.com/mrdo
 | IsolateNode | `src/nodes/core/IsolateNode.js` | #185 renderer pending |
 | LightingModel | `src/nodes/core/LightingModel.js` | #185 renderer pending |
 | MRTNode | `src/nodes/core/MRTNode.js` | #185 renderer pending |
-| Node | `src/nodes/core/Node.js` | `Node` — partial implemented; method/backend parity not established |
+| Node | `src/nodes/core/Node.js` | #185 shader-node pending (same name is not an equivalent Rust type) |
 | NodeAttribute | `src/nodes/core/NodeAttribute.js` | #185 renderer pending |
 | NodeBuilder | `src/nodes/core/NodeBuilder.js` | #185 renderer pending |
 | NodeCache | `src/nodes/core/NodeCache.js` | #185 renderer pending |
