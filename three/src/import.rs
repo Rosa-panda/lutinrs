@@ -1,4 +1,4 @@
-//! Bounded GLB 2.0 reader for the crate's static triangle subset.
+//! Bounded GLB 2.0 reader for static meshes, lines/points, cameras/lights and embedded PNG PBR maps.
 use crate::{
     json::{self, Json},
     BufferGeometry, Color, Euler, GeometryError, Group, Light, LightKind, Mesh, MeshStandardMaterial, Node, Object3D, OrthographicCamera, PerspectiveCamera,
@@ -243,20 +243,13 @@ fn unit(v: f32) -> bool {
 }
 fn material(j: &Json) -> Result<MeshStandardMaterial, ImportError> {
     j.object()?;
-    require_absent(
-        j,
-        &[
-            "normalTexture",
-            "occlusionTexture",
-            "emissiveTexture",
-        ],
-    )?;
+
     let pbr = j.get("pbrMetallicRoughness");
     if let Some(p) = pbr {
         p.object()?;
         require_absent(
             p,
-            &["metallicRoughnessTexture", "extensions"],
+            &["extensions"],
         )?;
     }
     let base = pbr.map_or(Ok([1.0; 4]), |p| vector(p, "baseColorFactor", [1.0; 4]))?;
@@ -374,7 +367,7 @@ struct Reader<'a> {
     bin: &'a [u8],
     visited: Vec<bool>,
     allocated: usize,
-    texture_cache:std::collections::HashMap<usize,std::sync::Arc<crate::Texture>>,
+    texture_cache:std::collections::HashMap<(usize,bool),std::sync::Arc<crate::Texture>>,
 }
 impl<'a> Reader<'a> {
     fn account(&mut self, count: usize, element: usize) -> Result<(), ImportError> {
@@ -462,9 +455,9 @@ impl<'a> Reader<'a> {
         self.account(a.count, N * 4)?;
         a.values()
     }
-    fn base_texture(&mut self,index:usize)->Result<std::sync::Arc<crate::Texture>,ImportError>{
+    fn map_texture(&mut self,index:usize,srgb:bool)->Result<std::sync::Arc<crate::Texture>,ImportError>{
         use crate::{TextureFilter as F,Wrapping as W};
-        if let Some(texture)=self.texture_cache.get(&index){return Ok(texture.clone());}
+        if let Some(texture)=self.texture_cache.get(&(index,srgb)){return Ok(texture.clone());}
         let texture=array(self.doc,"textures")?.get(index).ok_or(ImportError::InvalidReference)?;
         require_absent(texture,&["extensions"])?;
         let image=array(self.doc,"images")?.get(required(texture,"source")?.uint()?).ok_or(ImportError::InvalidReference)?;
@@ -478,7 +471,7 @@ impl<'a> Reader<'a> {
         let img=crate::decode_png_texture(bytes).map_err(|e|ImportError::UnsupportedFeature(format!("PNG texture: {e}")))?;
         self.account(img.width as usize*img.height as usize,img.format.channels())?;
         let mut t=crate::Texture::new(crate::Source::new(crate::SourceData::Image(img)));
-        t.color_space=crate::ColorSpace::Srgb;t.flip_y=false;t.wrap_s=W::Repeat;t.wrap_t=W::Repeat;
+        t.color_space=if srgb{crate::ColorSpace::Srgb}else{crate::ColorSpace::NoColorSpace};t.flip_y=false;t.wrap_s=W::Repeat;t.wrap_t=W::Repeat;
         if let Some(sampler)=texture.get("sampler"){
             let sampler=array(self.doc,"samplers")?.get(sampler.uint()?).ok_or(ImportError::InvalidReference)?;
             require_absent(sampler,&["extensions"])?;
@@ -488,17 +481,25 @@ impl<'a> Reader<'a> {
             if !matches!(t.mag_filter,F::Nearest|F::Linear){return Err(ImportError::InvalidAttribute);}
             t.min_filter=filter(uint(sampler,"minFilter",9987)?)?;t.wrap_s=wrap(uint(sampler,"wrapS",10497)?)?;t.wrap_t=wrap(uint(sampler,"wrapT",10497)?)?;
         }
-        let texture=std::sync::Arc::new(t);self.texture_cache.insert(index,texture.clone());Ok(texture)
+        let texture=std::sync::Arc::new(t);self.texture_cache.insert((index,srgb),texture.clone());Ok(texture)
     }
     fn material_at(&mut self,index:usize)->Result<MeshStandardMaterial,ImportError>{
         let doc=self.doc;
         let j=array(doc,"materials")?.get(index).ok_or(ImportError::InvalidReference)?;
         let mut m=material(j)?;
-        if let Some(info)=j.get("pbrMetallicRoughness").and_then(|p|p.get("baseColorTexture")){
+        let mut resolve=|info:&Json,srgb:bool|->Result<std::sync::Arc<crate::Texture>,ImportError>{
             require_absent(info,&["extensions"])?;
             if uint(info,"texCoord",0)?!=0{return Err(ImportError::UnsupportedFeature("nonzero texture coordinate set".into()));}
-            m.maps.map=Some(self.base_texture(required(info,"index")?.uint()?)?);
-        }Ok(m)
+            self.map_texture(required(info,"index")?.uint()?,srgb)
+        };
+        if let Some(pbr)=j.get("pbrMetallicRoughness"){
+            if let Some(info)=pbr.get("baseColorTexture"){m.maps.map=Some(resolve(info,true)?);}
+            if let Some(info)=pbr.get("metallicRoughnessTexture"){let map=resolve(info,false)?;m.maps.roughness_map=Some(map.clone());m.maps.metalness_map=Some(map);}
+        }
+        if let Some(info)=j.get("normalTexture"){if float(info,"scale",1.0)?!=1.0{return Err(ImportError::UnsupportedFeature("non-unit normal map scale".into()));}m.maps.normal_map=Some(resolve(info,false)?);}
+        if let Some(info)=j.get("occlusionTexture"){if float(info,"strength",1.0)?!=1.0{return Err(ImportError::UnsupportedFeature("non-unit AO map strength".into()));}m.maps.ao_map=Some(resolve(info,false)?);}
+        if let Some(info)=j.get("emissiveTexture"){m.maps.emissive_map=Some(resolve(info,true)?);}
+        Ok(m)
     }
     fn geometry(
         &mut self,
@@ -561,7 +562,7 @@ impl<'a> Reader<'a> {
             },
         )?;
         mat.vertex_colors = !colors.is_empty();
-        if mat.maps.map.is_some()&&uvs.len()!=positions.len(){return Err(ImportError::InvalidAttribute);}
+        if mat.maps.has_any()&&uvs.len()!=positions.len(){return Err(ImportError::InvalidAttribute);}
         let geometry = BufferGeometry {
             positions,
             normals,
@@ -680,13 +681,12 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Read embedded, static GLB 2.0 scenes. Triangle primitives with f32 positions,
-/// normals, UVs and RGB colors and unsigned indices are supported. A default
-/// scene is selected; meshes shared across nodes become independent owned data.
-/// Textures, external URIs, sparse or normalized attributes, matrices, cameras,
-/// skins, animations and unsupported extensions return an explicit error.
-/// Names, TRS hierarchy and metallic-roughness factors are retained; quaternion
-/// rotations are represented as equivalent intrinsic XYZ Euler angles.
+/// Read bounded embedded static GLB 2.0 scenes. Indexed triangles, line and
+/// point modes, f32 vertex data, checked affine transforms, cameras/punctual
+/// lights, and embedded RGB/RGBA8 PNG PBR resources are supported. Shared
+/// nodes become independent owned meshes; textures share immutable Arc data.
+/// Sparse/normalized accessors, external URIs, skins, animation, unsupported
+/// primitive modes/maps/extensions return explicit errors. Rotations use XYZ Euler.
 pub fn import_glb(bytes: &[u8]) -> Result<Scene, ImportError> {
     if bytes.len() > MAX_BYTES {
         return Err(ImportError::TooLarge);

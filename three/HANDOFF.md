@@ -1,0 +1,41 @@
+# #182 local handoff — r188 foundation
+
+Branch `three/modeling`, existing draft PR [#182](https://github.com/Rosa-panda/lutinrs/pull/182), pure std Rust crate `lutinrs-three`. The library is an **implementation-in-progress**, not a completed Three.js replacement. No changes to the base main branch; animation and native real-time renderer remain separate future branches (#184 and #185). All code in the post-`c9b847c` pass is **written but not cloud-compiled or tested**, per maintainer instruction.
+
+## What is present
+
+| Area | Source paths | State |
+| --- | --- | --- |
+| Numeric geometry | `math.rs`, `math_extended.rs`, `math_ops.rs`, `vector_ops.rs`, `color_style.rs` | Value/operator math, matrices, quaternion/Euler, bounds, ray/plane/triangle/SH, CSS color, many r188 direct methods; f32 storage and checked Rust errors differ from JS. |
+| Mesh authoring | `geometry.rs`, `geometry_extended.rs`, `attributes.rs`, `primitives.rs`, `shape.rs`, `curves.rs` | All 21 core geometry constructor families named, typed/interleaved/index/morph/range data, many options, normals/tangents, transforms, curve/path/shape/extrusion; precise remaining signature gaps in parity ledger. |
+| Scene/objects | `scene.rs`, `objects.rs`, `core.rs`, `cameras.rs`, `lights.rs`, `fog.rs`, `helpers.rs` | Owned Scene/Group/Mesh/line/point/sprite/instances/batch/LOD/clipping descriptions, traversal/reparent, layers/rays, cameras, area/SH/punctual lights and shadow descriptors, helper geometry. |
+| Materials/textures | `materials.rs`, `textures.rs`, `targets.rs`, `runtime.rs` | Conventional material classes and state contracts; CPU color/data/mip/cube/array/volume/depth textures, UV and sampler, render-target data, events/timers/uniforms. |
+| Local loaders/GLB | `loaders.rs`, `glb.rs`, `import.rs`, `json.rs`, `png.rs`, `png_decode.rs` | Embedded static JSON/GLB parsing and export, triangle/line/point, standard PNG PBR maps, camera/punctual and custom area/SH extras, raw pixels, basic OBJ/STL, progress/cache. |
+| CPU modeling preview | `studio.rs`, `spatial.rs`, `sdf.rs` | Four fitted orthographic views, explicit camera homogeneous-clipped triangles, PBR/selected simple models, mapped properties, procedural/authored environment, punctual and sampled area/SH, BVH shadow/AO visibility, PNG; approximate mesh-to-field Boolean and smooth union/cut color. |
+
+## Local first pass
+
+On the local branch, use the normal Cargo workflow:
+
+```sh
+cargo fmt -p lutinrs-three --check
+cargo check -p lutinrs-three
+cargo test -p lutinrs-three
+cargo clippy -p lutinrs-three --all-targets -- -D warnings
+cargo doc -p lutinrs-three --no-deps
+```
+
+These commands are **suggested local work, not passed results**. The exact old head `c9b847c` was validated with 27 tests × Linux/Windows/macOS, ARM Android/iOS cross-target checks and real synthetic consumer examples. No later run qualifies that expansion. The current code-only commits require compile/fmt/clippy repair as needed; new APIs and algorithms need actual local behavioral and visual acceptance. Do not conflate static symbol counts with completion.
+
+Prioritize local feature checks for (1) GLB buffer/PNG input and PBR map dimensions/color-space/UV orientation; compare with Khronos validator and external viewer, (2) projection/clipping/normal orientation and texture perspective interpolation, (3) geometric shadow/AO and bound behavior, (4) typed attribute precision, mirrored transforms, scene reparent paths and morph bounds, (5) closed mesh CSG field and intended resolution, (6) original consumer model examples using public docs.
+
+## Remaining work by responsibility
+
+- **#182 modeling foundation:** exact constructor/method argument semantics and remaining source rows, complete shape/curve/tangent edge cases, robust arbitrary exact triangle-mesh constructive Boolean (current grid field is approximate; no self-intersection proof/exact topology), richer material/GLB extension codecs, normalized/sparse/interleaved GLB accessor support, indexed material groups and multiple UV sets, general Three JSON constructor/material/object parsing, GLB trim and texture transform semantics, complete physical material model.
+- **#184 animation:** Bone, Skeleton, SkinnedMesh, all animation tracks, interpolants and blending/binding/mixer/clip/action, motion channels and animated glTF, SkeletonHelper.
+- **#185 real-time renderer:** typed backend and renderer API, actual GPU target/depth/stencil/MSAA/bindings/draw pipeline, WebGPU/WebGL native equivalent shader/TSL graph, material nodes and full physical shading, LTC/PMREM, filtered shadow atlases, real-time camera/LOD/clipping/sprite/points/instance rendering, renderer stages and storage resource descriptors.
+- **Addon/platform adapters:** explicit caller-provided integration for local assets and native input/display/audio interfaces; no browser global or implicit external I/O dependency. Addon leaf names are listed, not blanket implemented.
+
+Source references: [r188 module parity](THREE_R188.md), [core export ledger](THREE_R188_EXPORTS.md), [individual math methods](THREE_R188_MATH_METHODS.md), [TSL/Nodes inventory](THREE_R188_TSL_EXPORTS.md) and [Addons inventory](THREE_R188_ADDONS_EXPORTS.md). All compare the pinned official commit `ef8cc6431ec0caea30aa9326dcf5d55d83f77391`. Algorithms are original Rust; references retain upstream MIT attribution and standard format conventions.
+
+No cloud benchmark or real device claim is made for the expanded draft.

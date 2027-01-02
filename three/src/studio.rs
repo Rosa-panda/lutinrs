@@ -137,6 +137,12 @@ struct Triangle {
     model: StudioModel,
     map: Option<std::sync::Arc<crate::Texture>>,
     alpha_map: Option<std::sync::Arc<crate::Texture>>,
+    roughness_map:Option<std::sync::Arc<crate::Texture>>,
+    metalness_map:Option<std::sync::Arc<crate::Texture>>,
+    normal_map:Option<std::sync::Arc<crate::Texture>>,
+    ao_map:Option<std::sync::Arc<crate::Texture>>,
+    emissive_map:Option<std::sync::Arc<crate::Texture>>,
+    tangent_basis:Option<(Vector3,Vector3)>,
     alpha_test: f32,
     tone_mapped: bool,
     fog: bool,
@@ -158,8 +164,9 @@ fn collect_mesh(
 ) -> Result<(), StudioError> {
     g.validate()?;
     if !mat.options.visible {return Ok(());}
-    if mat.maps.has_advanced()||mat.physical!=crate::PhysicalParameters::default()||mat.options.wireframe||mat.options.alpha_hash||mat.options.stencil_write||!mat.options.clipping_planes.is_empty()||mat.options.blending!=crate::Blending::Normal||!mat.options.depth_test||!mat.options.depth_write||!mat.options.color_write||mat.options.depth_func!=crate::DepthFunction::LessEqual||mat.options.polygon_offset||mat.options.premultiplied_alpha||mat.options.depth_func!=crate::DepthFunction::LessEqual||mat.options.alpha_test!=0.0{return Err(StudioError::UnsupportedMaterial);}
-    if (mat.maps.map.is_some()||mat.maps.alpha_map.is_some())&&g.uvs.is_empty(){return Err(StudioError::UnsupportedMaterial);}
+    let mut unsupported=mat.maps.clone();unsupported.map=None;unsupported.alpha_map=None;unsupported.roughness_map=None;unsupported.metalness_map=None;unsupported.normal_map=None;unsupported.ao_map=None;unsupported.emissive_map=None;
+    if unsupported.has_any()||mat.physical!=crate::PhysicalParameters::default()||mat.options.wireframe||mat.options.alpha_hash||mat.options.stencil_write||!mat.options.clipping_planes.is_empty()||mat.options.blending!=crate::Blending::Normal||!mat.options.depth_test||!mat.options.depth_write||!mat.options.color_write||mat.options.depth_func!=crate::DepthFunction::LessEqual||mat.options.polygon_offset||mat.options.premultiplied_alpha{return Err(StudioError::UnsupportedMaterial);}
+    if mat.maps.has_any()&&g.uvs.is_empty(){return Err(StudioError::UnsupportedMaterial);}
     if !(0.0..=1.0).contains(&mat.options.alpha_test){return Err(StudioError::InvalidScene);}
     let model=match &mat.model{
         crate::MaterialModel::Standard|crate::MaterialModel::Physical=>StudioModel::Pbr,
@@ -257,6 +264,13 @@ fn collect_mesh(
                 p.normal = face;
             }
         }
+        let tangent_basis=if mat.maps.normal_map.is_some(){
+            let a=v[1].position-v[0].position;let b=v[2].position-v[0].position;
+            let u1=v[1].uv.x-v[0].uv.x;let v1=v[1].uv.y-v[0].uv.y;let u2=v[2].uv.x-v[0].uv.x;let v2=v[2].uv.y-v[0].uv.y;
+            let d=u1*v2-u2*v1;if !d.is_finite()||d.abs()<1e-12{return Err(StudioError::UnsupportedFeature("normal map degenerate UV"));}
+            let tangent=(a*v2-b*v1)*(1.0/d);let bitangent=(b*u1-a*u2)*(1.0/d);
+            if !tangent.is_finite()||!bitangent.is_finite(){return Err(StudioError::InvalidScene);}Some((tangent,bitangent))
+        }else{None};
         triangles.push(Triangle {
             vertices: v,
             emissive,
@@ -269,6 +283,7 @@ fn collect_mesh(
             double_sided: mat.double_sided || mat.options.side==crate::MaterialSide::Double,
             back_side: mat.options.side==crate::MaterialSide::Back,
             model, map:mat.maps.map.clone(), alpha_map:mat.maps.alpha_map.clone(),
+            roughness_map:mat.maps.roughness_map.clone(),metalness_map:mat.maps.metalness_map.clone(),normal_map:mat.maps.normal_map.clone(),ao_map:mat.maps.ao_map.clone(),emissive_map:mat.maps.emissive_map.clone(),tangent_basis,
             alpha_test:mat.options.alpha_test, tone_mapped:mat.options.tone_mapped, fog:mat.options.fog, cast_shadow, receive_shadow,
         });
     }
@@ -280,7 +295,7 @@ struct LinearPrimitive { a:Vector3,b:Vector3,color:Color,width:f32,alpha:f32,tra
 struct StudioExtras{linear:Vec<LinearPrimitive>,sprites:Vec<(crate::Sprite,Affine)>}
 fn validate_linear(mat:&MeshStandardMaterial)->Result<(),StudioError>{
     if !mat.color.is_finite()||!mat.opacity.is_finite()||!(0.0..=1.0).contains(&mat.opacity){return Err(StudioError::InvalidScene);}
-    if mat.maps!=crate::MaterialTextures::default()||!mat.options.clipping_planes.is_empty()||!mat.options.depth_test||!mat.options.depth_write||!mat.options.color_write||mat.options.blending!=crate::Blending::Normal||mat.options.alpha_hash||mat.options.stencil_write||mat.options.polygon_offset||mat.options.premultiplied_alpha{return Err(StudioError::UnsupportedMaterial);}
+    if mat.maps!=crate::MaterialTextures::default()||!mat.options.clipping_planes.is_empty()||!mat.options.depth_test||!mat.options.depth_write||!mat.options.color_write||mat.options.blending!=crate::Blending::Normal||mat.options.alpha_hash||mat.options.stencil_write||mat.options.polygon_offset||mat.options.premultiplied_alpha||mat.options.alpha_test!=0.0||mat.options.depth_func!=crate::DepthFunction::LessEqual{return Err(StudioError::UnsupportedMaterial);}
     Ok(())
 }
 fn collect_line(line:&crate::LineObject,world:Affine,extra:&mut StudioExtras)->Result<(),StudioError>{
@@ -680,6 +695,23 @@ fn environment_lobe(texture:&crate::Texture,rotation:crate::Quaternion,direction
         for i in 0..3{sum[i]+=sample[i]*weight;}
     }Ok(sum)
 }
+#[derive(Clone,Copy)]
+struct ShadingMaps{normal:Vector3,roughness:f32,metalness:f32,emissive:Color,ao:f32}
+fn shading_maps(tri:&Triangle,uv:crate::Vector2,normal:Vector3)->Result<ShadingMaps,StudioError>{
+    let sample=|m:&crate::Texture|m.sample(uv,m.mag_filter).map_err(|_|StudioError::UnsupportedMaterial);
+    let roughness=tri.roughness*if let Some(m)=&tri.roughness_map{sample(m)?[1].clamp(0.0,1.0)}else{1.0};
+    let metalness=tri.metalness*if let Some(m)=&tri.metalness_map{sample(m)?[2].clamp(0.0,1.0)}else{1.0};
+    let ao=if let Some(m)=&tri.ao_map{sample(m)?[0].clamp(0.0,1.0)}else{1.0};
+    let emissive=if let Some(m)=&tri.emissive_map{let c=sample(m)?;Color::linear(tri.emissive.r*c[0],tri.emissive.g*c[1],tri.emissive.b*c[2])}else{tri.emissive};
+    let normal=if let Some(map)=&tri.normal_map{
+        let (t,b)=tri.tangent_basis.ok_or(StudioError::InvalidScene)?;
+        let tangent=(t-normal*normal.dot(t)).normalized();let sign=if normal.cross(tangent).dot(b)<0.0{-1.0}else{1.0};
+        let bitangent=normal.cross(tangent)*sign;let rgb=sample(map)?;
+        let local=Vector3::new(rgb[0]*2.0-1.0,rgb[1]*2.0-1.0,rgb[2]*2.0-1.0);
+        let out=(tangent*local.x+bitangent*local.y+normal*local.z).normalized();if out==Vector3::ZERO{normal}else{out}
+    }else{normal};
+    Ok(ShadingMaps{normal,roughness,metalness,emissive,ao})
+}
 fn surface_lighting(
     normal: Vector3,
     view: Vector3,
@@ -687,6 +719,7 @@ fn surface_lighting(
     key: Vector3,
     fill: Vector3,
     tri: &Triangle,
+    roughness:f32,
     scene_lights: &[WorldLight],
     bvh:Option<&ShadowContext<'_>>,
     ao:Option<crate::AmbientOcclusion>,
@@ -696,19 +729,19 @@ fn surface_lighting(
     let grazing = (1.0 - nv).powi(5);
     let coat_transmit = 1.0 - tri.clearcoat * (0.04 + 0.96 * grazing);
     let mut env = if scene_lights.is_empty() && environment.is_none() {
-        environment_terms(normal, view, key, fill, tri.roughness)
+        environment_terms(normal, view, key, fill, roughness)
     } else {
         EnvironmentTerms {
             diffuse: [0.0; 3],
             reflected: [0.0; 3],
             grazing,
-            roughness: tri.roughness,
+            roughness: roughness,
         }
     };
     let reflection=normal*(2.0*nv)-view;
     if let Some((texture,rotation))=environment{
         env.diffuse=environment_lobe(texture,rotation,normal,1.5)?;
-        env.reflected=environment_lobe(texture,rotation,reflection,tri.roughness*tri.roughness*2.0)?;
+        env.reflected=environment_lobe(texture,rotation,reflection,roughness*roughness*2.0)?;
     }
     let mut out = SurfaceLighting::new(env, coat_transmit);
     if let Some((texture,rotation))=environment{if tri.clearcoat>0.0{
@@ -716,7 +749,7 @@ fn surface_lighting(
         for (i,r) in coat.into_iter().enumerate(){out.coat_specular[i]+=(0.04+0.96*grazing)*r*tri.clearcoat;}
     }}
     let direct = |out: &mut SurfaceLighting, direction, intensity, color| {
-        let terms = light_terms(normal, view, direction, tri.roughness, intensity);
+        let terms = light_terms(normal, view, direction, roughness, intensity);
         let coat = (tri.clearcoat > 0.0).then(|| {
             light_terms(normal, view, direction, tri.clearcoat_roughness, intensity)
         });
@@ -1176,16 +1209,17 @@ fn rasterize(
                         (v0.color.g*a+v1.color.g*b+v2.color.g*c)*tex[1],
                         (v0.color.b*a+v1.color.b*b+v2.color.b*c)*tex[2],
                     ];
-                    let light_values=||{let mut l=surface_lighting(normal,camera,point,light,fill,tri,lights,shadow,style.ambient_occlusion,style.environment)?;for v in l.environment.diffuse.iter_mut().chain(l.environment.reflected.iter_mut()){*v*=style.environment_intensity;}Ok::<_,StudioError>(l)};
+                    let maps=shading_maps(tri,uv,normal)?;let normal=maps.normal;
+                    let light_values=||{let mut l=surface_lighting(normal,camera,point,light,fill,tri,maps.roughness,lights,shadow,style.ambient_occlusion,style.environment)?;for v in l.environment.diffuse.iter_mut().chain(l.environment.reflected.iter_mut()){*v*=style.environment_intensity*maps.ao;}Ok::<_,StudioError>(l)};
                     let tone=|v:f32|if tri.tone_mapped{1.0-0.8/(0.8+v.max(0.0))}else{v.clamp(0.0,1.0)};
                     let color=match tri.model{
                         StudioModel::Basic=>base.map(|v|v.clamp(0.0,1.0)),
                         StudioModel::Normal=>[normal.dot(right)*0.5+0.5,normal.dot(up)*0.5+0.5,normal.dot(camera)*0.5+0.5],
                         StudioModel::Depth=>[(z-lo.z)/(hi.z-lo.z).max(1e-6);3],
                         StudioModel::Distance{reference,near,far}=>[((point.distance_to(reference)-near)/(far-near)).clamp(0.0,1.0);3],
-                        StudioModel::Pbr=>{let l=light_values()?;let emissive=tri.emissive.to_array();std::array::from_fn(|i|shade_channel(base[i],emissive[i],tri.metalness,i,l,tri.tone_mapped))},
+                        StudioModel::Pbr=>{let l=light_values()?;let emissive=maps.emissive.to_array();std::array::from_fn(|i|shade_channel(base[i],emissive[i],maps.metalness,i,l,tri.tone_mapped))},
                         StudioModel::Lambert|StudioModel::Phong{..}|StudioModel::Toon{..}=>{
-                            let l=light_values()?;let emissive=tri.emissive.to_array();
+                            let l=light_values()?;let emissive=maps.emissive.to_array();
                             std::array::from_fn(|i|{
                                 let diffuse=if matches!(tri.model,StudioModel::Toon{..}){l.toon[i]}else{l.lambert[i]};
                                 let spec=if let StudioModel::Phong{specular,..}=tri.model{specular.to_array()[i]*l.phong[i]}else{0.0};
@@ -1511,16 +1545,17 @@ pub fn render_camera(scene:&Scene,camera:&crate::CameraNode,width:u32,height:u32
                     let alpha=(tri.opacity*tex[3]*alpha_tex).clamp(0.0,1.0);
                     if alpha<tri.alpha_test||(transparent&&alpha==0.0){continue;}
                     let base=[(a0.color.r*a+b0.color.r*b+c0.color.r*c)*tex[0],(a0.color.g*a+b0.color.g*b+c0.color.g*c)*tex[1],(a0.color.b*a+b0.color.b*b+c0.color.b*c)*tex[2]];
-                    let lit=||{let mut l=surface_lighting(normal,viewer,point,key,fill,tri,&lights,shadow,style.ambient_occlusion,style.environment)?;for v in l.environment.diffuse.iter_mut().chain(l.environment.reflected.iter_mut()){*v*=style.environment_intensity;}Ok::<_,StudioError>(l)};
+                    let maps=shading_maps(tri,uv,normal)?;let normal=maps.normal;
+                    let lit=||{let mut l=surface_lighting(normal,viewer,point,key,fill,tri,maps.roughness,&lights,shadow,style.ambient_occlusion,style.environment)?;for v in l.environment.diffuse.iter_mut().chain(l.environment.reflected.iter_mut()){*v*=style.environment_intensity*maps.ao;}Ok::<_,StudioError>(l)};
                     let tone=|v:f32|if tri.tone_mapped{1.0-0.8/(0.8+v.max(0.0))}else{v.clamp(0.0,1.0)};
                     let mut color=match tri.model{
                         StudioModel::Basic=>base.map(|v|v.clamp(0.0,1.0)),
                         StudioModel::Normal=>[normal.dot(right)*0.5+0.5,normal.dot(up)*0.5+0.5,normal.dot(back)*0.5+0.5],
                         StudioModel::Depth=>[if reverse{z.clamp(0.0,1.0)}else if near_gl{(z*0.5+0.5).clamp(0.0,1.0)}else{(1.0+z).clamp(0.0,1.0)};3],
                         StudioModel::Distance{reference,near,far}=>[((point.distance_to(reference)-near)/(far-near)).clamp(0.0,1.0);3],
-                        StudioModel::Pbr=>{let l=lit()?;let e=tri.emissive.to_array();std::array::from_fn(|i|shade_channel(base[i],e[i],tri.metalness,i,l,tri.tone_mapped))},
+                        StudioModel::Pbr=>{let l=lit()?;let e=maps.emissive.to_array();std::array::from_fn(|i|shade_channel(base[i],e[i],maps.metalness,i,l,tri.tone_mapped))},
                         StudioModel::Lambert|StudioModel::Phong{..}|StudioModel::Toon{..}=>{
-                            let l=lit()?;let e=tri.emissive.to_array();std::array::from_fn(|i|{let diffuse=if matches!(tri.model,StudioModel::Toon{..}){l.toon[i]}else{l.lambert[i]};let spec=if let StudioModel::Phong{specular,..}=tri.model{specular.to_array()[i]*l.phong[i]}else{0.0};tone(base[i]*(l.environment.diffuse[i]+diffuse)+spec+e[i])})
+                            let l=lit()?;let e=maps.emissive.to_array();std::array::from_fn(|i|{let diffuse=if matches!(tri.model,StudioModel::Toon{..}){l.toon[i]}else{l.lambert[i]};let spec=if let StudioModel::Phong{specular,..}=tri.model{specular.to_array()[i]*l.phong[i]}else{0.0};tone(base[i]*(l.environment.diffuse[i]+diffuse)+spec+e[i])})
                         }
                     };
                     if tri.fog{if let Some(fog)=style.fog{let depth=(-view.transform_point(point).map_err(|_|StudioError::InvalidScene)?.z).max(0.0);let amount=fog.factor(depth).map_err(|_|StudioError::InvalidScene)?;let fc=fog.color().to_array();color=std::array::from_fn(|i|color[i]*(1.0-amount)+fc[i]*amount);}}

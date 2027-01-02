@@ -281,3 +281,15 @@ impl TextureMipChain{
         Ok(std::array::from_fn(|i|a[i]+(b[i]-a[i])*t))
     }
 }
+
+impl Texture{
+    pub fn uv_matrix(&self)->Result<crate::Matrix3,TextureError>{
+        if !self.offset.is_finite()||!self.repeat.is_finite()||!self.center.is_finite()||!self.rotation.is_finite(){return Err(TextureError::InvalidData);}
+        let mut m=crate::Matrix3::new();m.set_uv_transform(self.offset,self.repeat,self.rotation,self.center);Ok(m)
+    }
+    /// Wrapped UV result for authoring/inspection. Ordinary sampler keeps
+    /// wrap decisions through texel interpolation (including repeat seams).
+    pub fn transform_uv_wrapped(&self,uv:Vector2)->Result<Vector2,TextureError>{
+        let p=self.transform_uv(uv)?;Ok(Vector2::new(wrapped(p.x,self.wrap_s)?,wrapped(p.y,self.wrap_t)?))
+    }
+}

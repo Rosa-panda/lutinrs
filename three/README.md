@@ -127,8 +127,8 @@ The current draft has a broader portable Rust surface than the initial preview:
 - Auto-fit studio renders triangle meshes, lines/point/sprite and fog/scene
   color, with depth and basic alpha blending. GLB retains native line and
   point primitive modes as well as triangles and supported scene metadata.
-  Embedded base-color PNG maps use standard glTF image/texture/sampler records;
-  other texture formats/map types remain explicit gaps.
+  Embedded PNG base-color, normal, occlusion, emissive and packed metallic/roughness
+  maps use standard glTF image/texture/sampler records; advanced texture formats/maps remain gaps.
   Explicit perspective and orthographic camera rendering supports clipped triangle meshes,
   perspective-correct interpolation and camera-space fog. Authored cube/equirectangular
   environment texture and sampled area/SH lights provide approximate lighting.
@@ -159,7 +159,7 @@ with an independent Python stdlib decoder and produces artifacts.
 
 ## Limits / references
 
-No complete GLTF texture/animation/skin import (embedded RGB/RGBA8 PNG base-color maps only),
+No complete GLTF texture/animation/skin import (embedded RGB/RGBA8 PNG standard PBR maps only),
 external URIs, GPU submission, fully general scene clipping, explicit-camera
 nontriangle rasterization, exact area-light/LTC integration and filtered soft shadows,
 physically prefiltered HDR environment/PMREM or exact Three.js/Bevy visual parity. No
@@ -173,4 +173,4 @@ Conventions: [Three.js](https://threejs.org/docs/), [glTF 2.0](https://registry.
 [PNG](https://www.w3.org/TR/png/), RFC 1950/1951, and
 [Manifold design notes](https://github.com/elalish/manifold/wiki/Manifold-Library)
 for the stricter topology invariants required by exact mesh boolean algorithms.
-Original Rust, no copied third-party implementation. See [r188 source comparison](THREE_R188.md).
+Original Rust, no copied third-party implementation. See [r188 source comparison](THREE_R188.md) and [local handoff](HANDOFF.md).

@@ -357,14 +357,14 @@ impl MathUtils{
     pub fn ceil_power_of_two(n:u32)->Option<u32>{n.checked_next_power_of_two()}
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum ColorSpace{LinearSrgb,Srgb,LinearDisplayP3,DisplayP3}
+pub enum ColorSpace{NoColorSpace,LinearSrgb,Srgb,LinearDisplayP3,DisplayP3}
 pub struct ColorManagement;
 impl ColorManagement{
     fn decode(x:f32)->f32{if x<=0.04045{x/12.92}else{((x+0.055)/1.055).powf(2.4)}}
     fn encode(x:f32)->f32{if x<=0.0031308{x*12.92}else{1.055*x.powf(1.0/2.4)-0.055}}
     /// D65 linear sRGB / Display-P3 conversion, with no gamut clipping.
     pub fn convert(color:Color,source:ColorSpace,target:ColorSpace)->Color{
-        if source==target{return color;}let mut v=color.to_array();
+        if source==target||source==ColorSpace::NoColorSpace||target==ColorSpace::NoColorSpace{return color;}let mut v=color.to_array();
         if matches!(source,ColorSpace::Srgb|ColorSpace::DisplayP3){v=v.map(Self::decode);}
         let from_p3=matches!(source,ColorSpace::LinearDisplayP3|ColorSpace::DisplayP3);
         let to_p3=matches!(target,ColorSpace::LinearDisplayP3|ColorSpace::DisplayP3);
