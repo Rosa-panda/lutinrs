@@ -86,7 +86,7 @@ source-only stages.
 | `examples/jsm/exporters/EXRExporter.js` 0027a99a | parse | `EXRExporter::{parse,parse_image}`, encode_exr_texture | Partial; native admitted scanline encoding, no arbitrary render-target readback. |
 | `examples/jsm/loaders/TGALoader.js` 8ce01aca | parse | `TGALoader::{parse,parse_texture,parse_texture_with_color_space}` | Partial; checked native formats, no host load. |
 | `examples/jsm/loaders/FontLoader.js` 3c2e3798 | load, parse; Font.generateShapes | `FontLoader::parse`, Font::{generate_shapes,generate_shapes_sampled}, native outline assets | Partial; native outline/typeface/SFNT subset, shaping/variation/CFF support not inferred as full. |
-| `examples/jsm/loaders/SVGLoader.js` a392995f | parse, createFillMaterial/createStrokeMaterial/createShapes, getStrokeStyle, pointsToStroke/pointsToStrokeWithBuffers | `SVGLoader::{parse,parse_path_data}`, SvgDocument::{to_shapes,filled_shapes} | Partial; native fill/shape path subset; complete stroke-material/geometry APIs missing, SVG browser integration out of scope. |
+| `examples/jsm/loaders/SVGLoader.js` a392995f | parse, createFillMaterial/createStrokeMaterial/createShapes, getStrokeStyle, pointsToStroke/pointsToStrokeWithBuffers | `SVGLoader::{parse,parse_path_data,create_fill_material,create_stroke_material,get_stroke_style,points_to_stroke,points_to_stroke_with_buffers}`, SvgPath/SvgDocument stroked_geometries | Partial; solid stroke metadata, ordinary simple centerline geometry and fill/stroke material helpers now present. Overlap union, advanced joins/contours, dashed/non-scaling/gradient and browser integration explicitly not complete. |
 | `examples/jsm/loaders/LUTCubeLoader.js` deadbb93 / `LUT3dlLoader.js` 7143e0b9 | parse/load, setType | `LUTCubeLoader,LUT3dlLoader::{parse,set_type}`, Lut3D | Partial; native table data and trilinear sampling, explicit source. |
 | `examples/jsm/loaders/LUTImageLoader.js` b8dd2669 | load, parse; image strip to 3D LUT | `LUTImageLoader::{parse,parse_image,parse_texture_3d,parse_png,parse_jpeg,set_flip}`, Lut3D | Partial; new local RGBA8 volume and horizontal/vertical RGB(A)8 strip packing, no canvas/browser color conversion; explicit native source-row flip, exact browser canvas flip quirks not claimed. |
 
@@ -103,8 +103,7 @@ separately; this asset-specific file does not replace it.
 ## Next ordinary gaps (not all to be filled by one phase)
 
 1. Decoded image-strip LUT loader now present (see latest additions); local orientation/format validation pending.
-2. Native static SVG stroke geometry/material surface, limited honest
-   joins/caps when practical; deeper triangulation can stay local.
+2. Ordinary native solid SVG stroke geometry/material surface now present; exact overlap/complex path handling is a local specialist gap.
 3. Basic explicit KTX2 static writer now present (raw U8 subset), without Basis transcode
    or GPU readback. Core texture layer-dirty descriptor contract if it
    can be added without changing existing owned constructor semantics.
@@ -137,3 +136,5 @@ separately; this asset-specific file does not replace it.
 - LUTImageLoader.js (b8dd2669): native direct red-fastest packed RGBA8, horizontal N²×N and vertical N×N² RGB(A)8 strips, byte-exact RGBA/opaque RGB and explicit source-row flip. Outputs uniform-domain Lut3D or owned Data3DTexture with no-color-space sampling, clamp axes, linear filters, no mips. PNG/JPEG decode via admitted native bytes, no implicit canvas/I/O. No arbitrary square grids, higher bit depths, browser color conversion or canvas transform quirks claimed.
 
 - KTX2Exporter.js (f3e72e00): native static uncompressed U8 2D/3D source or explicitly authored mip levels. Standard explicit VkFormat, Khronos basic DFD with correct color/alpha channel qualifiers, writer metadata, checked level index/LCM alignment/smallest-mip-first layout and unchanged raw texels. Supported R/RG linear and RGB/RGBA linear/sRGB (RGB is a native explicit-format extension). No implicit mip generation, transforms, GPU readback, Basis/supercompression encoding, half/F32 or unsupported color spaces. Source-only; local external-reader roundtrip pending.
+
+- SVGLoader.js (a392995f): ordinary solid stroke style and material helpers, centerline stroke meshes with miter/bevel/round joins and butt/square/round caps, arclength UV, reflected transform winding, and explicit caller buffer adapter. XML stroke attributes now retained beside fills. Reject self-crossing centerlines/reversal/tight segments/dashes/non-scaling/gradient; no overlap union or full CSS/browser behavior. Source-only, local visual and geometry validation pending.

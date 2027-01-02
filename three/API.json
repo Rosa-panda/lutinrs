@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 620,
+  "count": 624,
   "examples": [
     {
       "name": "model",
@@ -1333,7 +1333,7 @@
       "rust_path": "lutinrs_three::SvgDocument",
       "category": "local SVG modeling",
       "source_path": "src/svg.rs",
-      "source_line": 20,
+      "source_line": 34,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -1353,7 +1353,7 @@
       "rust_path": "lutinrs_three::SvgFilledShape",
       "category": "local SVG modeling",
       "source_path": "src/svg.rs",
-      "source_line": 305,
+      "source_line": 331,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -1373,7 +1373,7 @@
       "rust_path": "lutinrs_three::SVGLoader",
       "category": "local SVG modeling",
       "source_path": "src/svg.rs",
-      "source_line": 22,
+      "source_line": 36,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -1383,7 +1383,7 @@
       "rust_path": "lutinrs_three::SvgPath",
       "category": "local SVG modeling",
       "source_path": "src/svg.rs",
-      "source_line": 18,
+      "source_line": 32,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -6244,6 +6244,46 @@
       "category": "static texture data",
       "source_path": "src/ktx.rs",
       "source_line": 407,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "SvgLineJoin",
+      "rust_path": "lutinrs_three::SvgLineJoin",
+      "category": "static SVG asset",
+      "source_path": "src/svg.rs",
+      "source_line": 18,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "SvgLineCap",
+      "rust_path": "lutinrs_three::SvgLineCap",
+      "category": "static SVG asset",
+      "source_path": "src/svg.rs",
+      "source_line": 20,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "SvgStrokeStyle",
+      "rust_path": "lutinrs_three::SvgStrokeStyle",
+      "category": "static SVG asset",
+      "source_path": "src/svg.rs",
+      "source_line": 22,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "SvgStrokedGeometry",
+      "rust_path": "lutinrs_three::SvgStrokedGeometry",
+      "category": "static SVG asset",
+      "source_path": "src/svg.rs",
+      "source_line": 492,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"

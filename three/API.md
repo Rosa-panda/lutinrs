@@ -507,12 +507,12 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 
 ## local SVG modeling
 
-`lutinrs_three::SVGLoader` — [src/svg.rs](src/svg.rs#L22)  
+`lutinrs_three::SVGLoader` — [src/svg.rs](src/svg.rs#L36)  
 `lutinrs_three::SvgError` — [src/svg.rs](src/svg.rs#L10)  
-`lutinrs_three::SvgDocument` — [src/svg.rs](src/svg.rs#L20)  
-`lutinrs_three::SvgPath` — [src/svg.rs](src/svg.rs#L18)  
+`lutinrs_three::SvgDocument` — [src/svg.rs](src/svg.rs#L34)  
+`lutinrs_three::SvgPath` — [src/svg.rs](src/svg.rs#L32)  
 `lutinrs_three::SvgFillRule` — [src/svg.rs](src/svg.rs#L16)  
-`lutinrs_three::SvgFilledShape` — [src/svg.rs](src/svg.rs#L305)
+`lutinrs_three::SvgFilledShape` — [src/svg.rs](src/svg.rs#L331)
 
 ## nonconvex planar mesh cut
 
@@ -787,3 +787,11 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::LUTImageLoader` — [src/lut.rs](src/lut.rs#L184), local RGBA volume/image strip; r188 source-only, no host I/O.
 
 - `lutinrs_three::KTX2Exporter` — [src/ktx.rs](src/ktx.rs#L407), local uncompressed static U8 texture/mip writing; source-only.
+
+### Solid SVG stroke entry points
+
+- `lutinrs_three::SvgLineJoin` — [src/svg.rs](src/svg.rs#L18)
+- `lutinrs_three::SvgLineCap` — [src/svg.rs](src/svg.rs#L20)
+- `lutinrs_three::SvgStrokeStyle` — [src/svg.rs](src/svg.rs#L22)
+- `lutinrs_three::SvgStrokedGeometry` — [src/svg.rs](src/svg.rs#L492)
+- SVGLoader::get_stroke_style, create_fill_material, create_stroke_material, points_to_stroke, points_to_stroke_with_buffers; SvgPath/SvgDocument::stroked_geometries. See SVG_STATIC.md.
