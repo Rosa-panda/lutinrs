@@ -600,7 +600,7 @@ impl ObjectLoader{
         }
         fn object(j:&crate::json::Json)->Result<crate::Object3D,LoaderError>{
             for key in j.object()?.keys(){
-                if !matches!(key.as_str(),"uuid"|"type"|"name"|"matrix"|"matrixAutoUpdate"|"visible"|"layers"|"castShadow"|"receiveShadow"|"renderOrder"|"up"|"userData"|"children"|"geometry"|"material"|"background"|"environment"|"fog"|"morphTargetInfluences"|"morphTargetDictionary"|"fov"|"zoom"|"near"|"far"|"aspect"|"focus"|"filmGauge"|"filmOffset"|"view"|"left"|"right"|"top"|"bottom"|"color"|"intensity"|"groundColor"|"distance"|"decay"|"angle"|"penumbra"|"width"|"height"|"target"|"center"){return Err(LoaderError::Unsupported{line:0});}
+                if !matches!(key.as_str(),"uuid"|"type"|"name"|"matrix"|"matrixAutoUpdate"|"visible"|"layers"|"castShadow"|"receiveShadow"|"renderOrder"|"up"|"userData"|"children"|"geometry"|"material"|"background"|"environment"|"fog"|"morphTargetInfluences"|"morphTargetDictionary"|"fov"|"zoom"|"near"|"far"|"aspect"|"focus"|"filmGauge"|"filmOffset"|"view"|"left"|"right"|"top"|"bottom"|"color"|"intensity"|"groundColor"|"distance"|"decay"|"angle"|"penumbra"|"width"|"height"|"target"|"center"|"levels"|"autoUpdate"|"transition"){return Err(LoaderError::Unsupported{line:0});}
             }
             let mut o=crate::Object3D::new();
             if let Some(n)=j.get("name"){o.name=n.string()?.to_owned();}
@@ -672,6 +672,31 @@ impl ObjectLoader{
             let kind=required_json(j,"type")?.string()?;
             let o=object(j)?;let world=parent.multiplied(o.local_matrix().map_err(|_|LoaderError::Malformed{line:0})?);
             let children=j.get("children").map(|x|x.array()).transpose()?.unwrap_or(&[]);
+            if kind=="LOD"{
+                let levels=required_json(j,"levels")?.array()?;
+                if levels.len()!=children.len()||levels.len()>4096{return Err(LoaderError::Unsupported{line:0});}
+                let mut by_id=BTreeMap::new();
+                for child in children{let id=required_json(child,"uuid")?.string()?;if by_id.insert(id,child).is_some(){return Err(LoaderError::Malformed{line:0});}}
+                let mut lod=crate::Lod::new();lod.object=o;
+                lod.auto_update=j.get("autoUpdate").map(|v|v.boolean()).transpose()?.unwrap_or(true);
+                lod.transition=j.get("transition").map(|v|v.boolean()).transpose()?.unwrap_or(false);
+                let mut previous=0.0f32;
+                for record in levels{
+                    for key in record.object()?.keys(){if !matches!(key.as_str(),"object"|"distance"|"hysteresis"){return Err(LoaderError::Unsupported{line:0});}}
+                    let id=required_json(record,"object")?.string()?;let child=by_id.remove(id).ok_or(LoaderError::Malformed{line:0})?;
+                    let distance=number(record,"distance",0.0)?;let hysteresis=number(record,"hysteresis",0.0)?;
+                    if distance<previous{return Err(LoaderError::Malformed{line:0});}previous=distance;
+                    let node=walk(child,geometry,mats,depth+1,budget,world,target_positions)?;
+                    lod.add_level(node,distance,hysteresis).map_err(|_|LoaderError::Malformed{line:0})?;
+                }
+                if !by_id.is_empty(){return Err(LoaderError::Unsupported{line:0});}
+                lod.current_level=lod.children.iter().position(|n|n.object().visible).unwrap_or(0);
+                // Transition progress is runtime camera state, not serialized
+                // in upstream level records. An explicit update recomputes it.
+                lod.transition_progress=0.0;
+                return Ok(lod.into());
+            }
+            if j.get("levels").is_some()||j.get("autoUpdate").is_some()||j.get("transition").is_some(){return Err(LoaderError::Unsupported{line:0});}
             let drawable:Option<crate::Node>=match kind{
                 "Mesh"=>{
                     let g=geometry.get(required_json(j,"geometry")?.string()?).ok_or(LoaderError::Malformed{line:0})?;

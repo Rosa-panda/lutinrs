@@ -150,6 +150,26 @@ impl Writer{
                 }else{self.finish_object(&id,kind,&o,&extra,&[])}
             }
             Node::Additional(a)=>match a.as_ref(){
+                crate::AdditionalObject::Lod(lod)=>{
+                    if lod.levels.len()!=lod.children.len()||lod.levels.len()>4096{return Err(ThreeJsonError::Invalid);}
+                    if lod.levels.iter().any(|l|!l.distance.is_finite()||l.distance<0.0||!(0.0..=1.0).contains(&l.hysteresis))||
+                        lod.levels.windows(2).any(|l|l[0].distance>l[1].distance){return Err(ThreeJsonError::Invalid);}
+                    let mut children=Vec::with_capacity(lod.children.len());let mut records=Vec::with_capacity(lod.levels.len());
+                    for (node,level) in lod.children.iter().zip(&lod.levels){
+                        let child=self.node(node,depth+1)?;
+                        // All generated object records begin with their actual
+                        // root UUID. A child may expand into an authored Group
+                        // (e.g. light target), so use the emitted root, not a
+                        // guessed writer counter or the original node address.
+                        let suffix=child.strip_prefix("{\"uuid\":\"").ok_or(ThreeJsonError::Invalid)?;
+                        let (uuid,_)=suffix.split_once('"').ok_or(ThreeJsonError::Invalid)?;
+                        if uuid.len()!=36{return Err(ThreeJsonError::Invalid);}
+                        records.push(format!("{{\"object\":{},\"distance\":{},\"hysteresis\":{}}}",quote(uuid),level.distance,level.hysteresis));
+                        children.push(child);
+                    }
+                    let extra=format!(",\"autoUpdate\":{},\"transition\":{},\"levels\":[{}]",lod.auto_update,lod.transition,records.join(","));
+                    self.finish_object(&id,"LOD",&lod.object,&extra,&children)
+                }
                 crate::AdditionalObject::TypedMesh(m)=>{
                     let mut data=m.geometry.clone();
                     if m.materials.len()>1&&data.groups.is_empty(){
@@ -250,5 +270,12 @@ impl MeshStandardMaterial{
     pub fn to_three_json_record(&self,uuid:&str)->Result<String,ThreeJsonError>{
         if uuid.is_empty()||uuid.len()>4096{return Err(ThreeJsonError::Invalid);}
         crate::three_json_records::material_record(uuid,self)
+    }
+}
+
+impl crate::Lod{
+    /// Serialize a complete local scene document containing this LOD.
+    pub fn to_three_json(&self)->Result<String,ThreeJsonError>{
+        let mut scene=Scene::new();scene.add(self.clone());export_three_json(&scene)
     }
 }

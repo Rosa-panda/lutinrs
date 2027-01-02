@@ -638,7 +638,7 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | getObjectForDistance | `get_object_for_distance` — partial, compare signature and semantics |
 | raycast | `Raycaster scene query` — partial; explicit native ownership / signature differences |
 | update | `update` — partial, compare signature and semantics |
-| toJSON | Pending exact equivalent or additional source review |
+| toJSON | `Lod::to_three_json / ObjectLoader::parse` — UUID-linked owned child level records; runtime progress not serialized |
 
 ## Line
 

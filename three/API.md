@@ -130,13 +130,13 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 `lutinrs_three::ObjDocument` — [src/mesh_text_import.rs](src/mesh_text_import.rs#L221)  
 `lutinrs_three::BufferGeometryLoader` — [src/loaders.rs](src/loaders.rs#L375)  
 `lutinrs_three::Cache` — [src/loaders.rs](src/loaders.rs#L37)  
-`lutinrs_three::CompressedTextureLoader` — [src/loaders.rs](src/loaders.rs#L832)  
-`lutinrs_three::CubeTextureLoader` — [src/loaders.rs](src/loaders.rs#L814)  
-`lutinrs_three::DataTextureLoader` — [src/loaders.rs](src/loaders.rs#L808)  
+`lutinrs_three::CompressedTextureLoader` — [src/loaders.rs](src/loaders.rs#L857)  
+`lutinrs_three::CubeTextureLoader` — [src/loaders.rs](src/loaders.rs#L839)  
+`lutinrs_three::DataTextureLoader` — [src/loaders.rs](src/loaders.rs#L833)  
 `lutinrs_three::FileLoader` — [src/loaders.rs](src/loaders.rs#L154)  
 `lutinrs_three::GLTFLoader` — [src/loaders.rs](src/loaders.rs#L179)  
-`lutinrs_three::ImageBitmapLoader` — [src/loaders.rs](src/loaders.rs#L798)  
-`lutinrs_three::ImageLoader` — [src/loaders.rs](src/loaders.rs#L793)  
+`lutinrs_three::ImageBitmapLoader` — [src/loaders.rs](src/loaders.rs#L823)  
+`lutinrs_three::ImageLoader` — [src/loaders.rs](src/loaders.rs#L818)  
 `lutinrs_three::Loader` — [src/loaders.rs](src/loaders.rs#L129)  
 `lutinrs_three::LoaderError` — [src/loaders.rs](src/loaders.rs#L15)  
 `lutinrs_three::LoadingEvent` — [src/loaders.rs](src/loaders.rs#L79)  
@@ -147,10 +147,10 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 `lutinrs_three::MaterialLoader` — [src/loaders.rs](src/loaders.rs#L421)  
 `lutinrs_three::ObjectLoader` — [src/loaders.rs](src/loaders.rs#L537)  
 `lutinrs_three::OBJLoader` — [src/loaders.rs](src/loaders.rs#L232)  
-`lutinrs_three::PngImageLoader` — [src/loaders.rs](src/loaders.rs#L853)  
-`lutinrs_three::RawImageLayout` — [src/loaders.rs](src/loaders.rs#L783)  
+`lutinrs_three::PngImageLoader` — [src/loaders.rs](src/loaders.rs#L878)  
+`lutinrs_three::RawImageLayout` — [src/loaders.rs](src/loaders.rs#L808)  
 `lutinrs_three::STLLoader` — [src/loaders.rs](src/loaders.rs#L299)  
-`lutinrs_three::TextureLoader` — [src/loaders.rs](src/loaders.rs#L799)
+`lutinrs_three::TextureLoader` — [src/loaders.rs](src/loaders.rs#L824)
 
 ## local PLY assets
 
@@ -437,7 +437,7 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 
 ## native Three JSON assets
 
-`lutinrs_three::export_three_json` — [src/three_json.rs](src/three_json.rs#L210)  
+`lutinrs_three::export_three_json` — [src/three_json.rs](src/three_json.rs#L230)  
 `lutinrs_three::ThreeJsonError` — [src/three_json.rs](src/three_json.rs#L10)
 
 ## local image codecs
