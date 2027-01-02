@@ -140,7 +140,7 @@ impl NativeComputePipeline {
     pub fn shader(&self) -> &crate::shader::ComputeMapShader { &self.shader }
 }
 
-/// Reusable native same-coordinate RGBA8 storage-image pipeline.
+/// Reusable native same-coordinate typed RGBA storage-image pipeline.
 #[derive(Clone)]
 pub struct NativeImageComputePipeline {
     backend: Backend,
@@ -153,6 +153,26 @@ pub struct NativeImageComputePipeline {
 impl NativeImageComputePipeline {
     pub const fn backend(&self) -> Backend { self.backend }
     pub fn shader(&self) -> &crate::shader::ComputeImageMapShader { &self.shader }
+}
+
+/// One ordinary owned image-map dispatch. Between passes a destination
+/// may be the initialized source of a later pass.
+#[derive(Clone,Copy)]
+pub struct NativeImageComputePass<'a> {
+    pub pipeline:&'a NativeImageComputePipeline,
+    pub source:(&'a NativeTexture,u32),
+    pub second:Option<(&'a NativeTexture,u32)>,
+    pub destination:(&'a NativeTexture,u32),
+}
+
+#[cfg(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows"))]
+pub(crate) struct PreparedImageComputePass<'a,P,T> {
+    pub pipeline:&'a Rc<P>,
+    pub source:(&'a Rc<T>,TextureDescriptor,u32),
+    pub second:Option<(&'a Rc<T>,TextureDescriptor,u32)>,
+    pub destination:(&'a Rc<T>,TextureDescriptor,u32),
+    pub formats:[Option<crate::TextureFormat>;3],
+    pub groups:[u32;3],
 }
 
 #[derive(Clone, Copy)]
@@ -755,6 +775,11 @@ impl NativeDevice {
     }
 
     fn dispatch_image_compute_inner(&self,pipeline:&NativeImageComputePipeline,source:(&NativeTexture,u32),second:Option<(&NativeTexture,u32)>,destination:(&NativeTexture,u32)) -> Result<(),GpuError> {
+        self.execute_image_compute_passes(&[NativeImageComputePass { pipeline,source,second,destination }])
+    }
+
+    fn validate_image_compute_pass(&self,pass:NativeImageComputePass<'_>) -> Result<[u32;3],GpuError> {
+        let NativeImageComputePass { pipeline,source,second,destination }=pass;
         let (source,source_mip)=source; let (destination,destination_mip)=destination;
         self.require_backend(pipeline.backend)?; self.require_backend(source.backend)?; self.require_backend(destination.backend)?;
         if pipeline.shader.source_count()!=1+u8::from(second.is_some()) || same_native_texture(source,destination) || second.is_some_and(|(texture,_)| same_native_texture(source,texture)||same_native_texture(texture,destination)) {
@@ -768,11 +793,35 @@ impl NativeDevice {
                 return Err(GpuError::InvalidDescriptor("image map requires matched mip extents and exact typed storage formats"));
             }
         }
-        let groups=pipeline.shader.dispatch_groups(extent)?;
+        pipeline.shader.dispatch_groups(extent)
+    }
+
+    /// Execute 1..64 dependent ordinary image-map passes in one native
+    /// submission. Every pass is fully preflighted before encoding. Images
+    /// remain distinct within a pass; later passes may consume earlier outputs.
+    pub fn execute_image_compute_passes(&self,passes:&[NativeImageComputePass<'_>]) -> Result<(),GpuError> {
+        if passes.is_empty() || passes.len()>64 { return Err(GpuError::InvalidDescriptor("image compute sequence requires 1..64 passes")); }
+        let groups=passes.iter().copied().map(|pass|self.validate_image_compute_pass(pass)).collect::<Result<Vec<_>,_>>()?;
         #[cfg(any(target_os="macos",target_os="ios"))]
-        { self.metal.dispatch_image_compute(&pipeline.metal,(&source.metal,source.descriptor,source_mip),second.map(|(texture,level)|(&texture.metal,texture.descriptor,level)),(&destination.metal,destination.descriptor,destination_mip),[Some(pipeline.shader.source_format()),Some(pipeline.shader.format()),pipeline.shader.second_format()],groups) }
+        {
+            let native:Vec<_>=passes.iter().zip(groups).map(|(pass,groups)| PreparedImageComputePass {
+                pipeline:&pass.pipeline.metal,source:(&pass.source.0.metal,pass.source.0.descriptor,pass.source.1),
+                second:pass.second.map(|(texture,level)|(&texture.metal,texture.descriptor,level)),
+                destination:(&pass.destination.0.metal,pass.destination.0.descriptor,pass.destination.1),
+                formats:[Some(pass.pipeline.shader.source_format()),Some(pass.pipeline.shader.format()),pass.pipeline.shader.second_format()],groups,
+            }).collect();
+            self.metal.dispatch_image_compute_passes(&native)
+        }
         #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
-        { self.vulkan.dispatch_image_compute(&pipeline.vulkan,(&source.vulkan,source_mip),second.map(|(texture,level)|(&texture.vulkan,level)),(&destination.vulkan,destination_mip),groups) }
+        {
+            let native:Vec<_>=passes.iter().zip(groups).map(|(pass,groups)| PreparedImageComputePass {
+                pipeline:&pass.pipeline.vulkan,source:(&pass.source.0.vulkan,pass.source.0.descriptor,pass.source.1),
+                second:pass.second.map(|(texture,level)|(&texture.vulkan,texture.descriptor,level)),
+                destination:(&pass.destination.0.vulkan,pass.destination.0.descriptor,pass.destination.1),
+                formats:[Some(pass.pipeline.shader.source_format()),Some(pass.pipeline.shader.format()),pass.pipeline.shader.second_format()],groups,
+            }).collect();
+            self.vulkan.dispatch_image_compute_passes(&native)
+        }
         #[cfg(not(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows")))]
         { let _=groups;Err(GpuError::NotImplemented(self.backend)) }
     }

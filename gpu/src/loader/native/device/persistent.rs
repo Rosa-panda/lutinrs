@@ -1802,60 +1802,70 @@ impl PersistentDevice {
         Ok(descriptors)
     }
 
-    pub(crate) fn dispatch_image_compute(&self, pipeline: &Rc<PersistentComputePipeline>, source: (&Rc<PersistentTexture>,u32),
-        second: Option<(&Rc<PersistentTexture>,u32)>, destination: (&Rc<PersistentTexture>,u32), groups: [u32; 3]) -> Result<(), GpuError> {
-        let (source,source_mip)=source;let (destination,destination_mip)=destination;
-        self.texture_owner(source)?; self.texture_owner(destination)?;
-        let source_index=source.mip_index(source_mip)?;
-        if let Some((second,level)) = second { self.texture_owner(second)?; second.mip_index(level)?; }
-        if !Rc::ptr_eq(&pipeline.context, &self.0) || pipeline.image_format != Some([Some(source.descriptor.format()),Some(destination.descriptor.format()),second.map(|(texture,_)| texture.descriptor.format())]) || pipeline.source_count != 1 + u8::from(second.is_some()) || Rc::ptr_eq(source, destination)
-            || source.layouts.get()[source_index] == UNDEFINED || second.is_some_and(|(second,level)| Rc::ptr_eq(second, source) || Rc::ptr_eq(second, destination) || second.layouts.get()[level as usize] == UNDEFINED) {
-            return Err(GpuError::InvalidDescriptor("image compute pipeline/owner/initialized distinct source required"));
-        }
-        let library = &self.0.library;
-        // Format features were admitted when the immutable native pipeline
-        // was created. Every actual owned texture also passed the exact image
-        // configuration query at allocation; private format identity above
-        // prevents reusing the proof for another format or device.
-        let source_view = self.cached_storage_view(source,source_mip)?;
-        let destination_view = self.cached_storage_view(destination,destination_mip)?;
-        let second_view = second.map(|(texture,level)| self.cached_storage_view(texture,level)).transpose()?;
-        let descriptors = self.cached_compute_image_descriptors(pipeline, &source_view, second_view.as_ref(), &destination_view)?;
-        let bind_pipeline = direct_command!(library, c"vkCmdBindPipeline", "vkCmdBindPipeline", BindPipeline);
-        let bind_sets = direct_command!(library, c"vkCmdBindDescriptorSets", "vkCmdBindDescriptorSets", BindDescriptorSets);
-        let dispatch = direct_command!(library, c"vkCmdDispatch", "vkCmdDispatch", Dispatch);
-        let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
-        let pipeline_handle = pipeline.pipeline.handle()?; let layout = pipeline.layout.handle()?;
-        let (src_index, src_stage, mut src_barrier) = source.transition(source_mip,GENERAL)?;
-        let (dst_index, dst_stage, mut dst_barrier) = destination.transition(destination_mip,GENERAL)?;
-        src_barrier.dst_access = 0x20; dst_barrier.dst_access = 0x40;
-        let second_transition = second.map(|(texture,level)| texture.transition(level,GENERAL).map(|(index, stage, mut barrier)| {
-            barrier.dst_access = 0x20; (index, stage, barrier)
-        })).transpose()?;
-        let session = CommandSession::begin(&self.0)?;
-        // SAFETY: owned distinct typed image mip views, initialized source, matching views,
-        // fixed 8x8 kernel guards both native sizes, and tracked layout transitions.
-        unsafe {
-            barrier(session.command, src_stage, COMPUTE_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (&src_barrier as *const ImageBarrier).cast());
-            barrier(session.command, dst_stage, COMPUTE_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (&dst_barrier as *const ImageBarrier).cast());
-            if let Some((_, stage, transition)) = &second_transition {
-                barrier(session.command, *stage, COMPUTE_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (transition as *const ImageBarrier).cast());
+    pub(crate) fn dispatch_image_compute_passes<'a>(&self,passes:&[crate::native_device::PreparedImageComputePass<'a,PersistentComputePipeline,PersistentTexture>]) -> Result<(),GpuError> {
+        self.0.active()?;
+        let library=&self.0.library;
+        let mut planned=std::collections::BTreeMap::<(*const PersistentTexture,usize),(&'a Rc<PersistentTexture>,i32)>::new();
+        let mut transition=|texture:&'a Rc<PersistentTexture>,mip:u32,write:bool| {
+            self.texture_owner(texture)?;
+            let index=texture.mip_index(mip)?;
+            let key=(Rc::as_ptr(texture),index);
+            let previous=planned.get(&key).map_or(texture.layouts.get()[index],|entry|entry.1);
+            if !write && previous==UNDEFINED { return Err(GpuError::InvalidDescriptor("image compute sequence reads uninitialized mip")); }
+            let (_,stage,mut barrier)=texture.transition_from(mip,index,previous,GENERAL)?;
+            barrier.dst_access=if write {0x40}else{0x20};
+            planned.insert(key,(texture,GENERAL));
+            Ok::<_,GpuError>((stage,barrier))
+        };
+        let mut prepared=Vec::with_capacity(passes.len());
+        for pass in passes {
+            let pipeline=pass.pipeline;
+            let (source,_,source_mip)=pass.source;
+            let (destination,_,destination_mip)=pass.destination;
+            let second=pass.second.map(|(texture,_,level)|(texture,level));
+            if !Rc::ptr_eq(&pipeline.context,&self.0) || pipeline.image_format!=Some([Some(source.descriptor.format()),Some(destination.descriptor.format()),second.map(|(texture,_)|texture.descriptor.format())]) || pipeline.image_format!=Some(pass.formats)
+                || pipeline.source_count!=1+u8::from(second.is_some()) || Rc::ptr_eq(source,destination) || second.is_some_and(|(texture,_)|Rc::ptr_eq(source,texture)||Rc::ptr_eq(destination,texture)) {
+                return Err(GpuError::InvalidDescriptor("image compute sequence pipeline/ownership/format mismatch"));
             }
-            bind_pipeline(session.command, 1, pipeline_handle);
-            bind_sets(session.command, 1, layout, 0, 1, &descriptors.set, 0, ptr::null());
-            dispatch(session.command, groups[0], groups[1], 1);
+            let mut barriers=Vec::with_capacity(3);
+            barriers.push(transition(source,source_mip,false)?);
+            if let Some((texture,level))=second { barriers.push(transition(texture,level,false)?); }
+            barriers.push(transition(destination,destination_mip,true)?);
+            // The exact immutable pipeline format proof is checked above;
+            // each texture passed its own image configuration query at allocation.
+            let source_view=self.cached_storage_view(source,source_mip)?;
+            let destination_view=self.cached_storage_view(destination,destination_mip)?;
+            let second_view=second.map(|(texture,level)|self.cached_storage_view(texture,level)).transpose()?;
+            let descriptors=self.cached_compute_image_descriptors(pipeline,&source_view,second_view.as_ref(),&destination_view)?;
+            let handles=(pipeline.pipeline.handle()?,pipeline.layout.handle()?);
+            prepared.push((pipeline,source_view,destination_view,second_view,descriptors,handles,barriers,pass.groups));
         }
-        let completed = session.finish(&self.0, || {
-            std::mem::forget(Rc::clone(source)); std::mem::forget(Rc::clone(destination));
-            std::mem::forget(Rc::clone(&source_view)); std::mem::forget(Rc::clone(&destination_view));
-            if let Some((second,_)) = second { std::mem::forget(Rc::clone(second)); }
-            if let Some(view) = &second_view { std::mem::forget(Rc::clone(view)); }
-            std::mem::forget(Rc::clone(&descriptors.pool)); std::mem::forget(Rc::clone(pipeline));
+        let bind_pipeline=direct_command!(library,c"vkCmdBindPipeline","vkCmdBindPipeline",BindPipeline);
+        let bind_sets=direct_command!(library,c"vkCmdBindDescriptorSets","vkCmdBindDescriptorSets",BindDescriptorSets);
+        let dispatch=direct_command!(library,c"vkCmdDispatch","vkCmdDispatch",Dispatch);
+        let barrier=direct_command!(library,c"vkCmdPipelineBarrier","vkCmdPipelineBarrier",PipelineBarrier);
+        let session=CommandSession::begin(&self.0)?;
+        for (_,_,_,_,sets,(pipeline,layout),transitions,groups) in &prepared {
+            // SAFETY: preflighted owned distinct views and exact per-mip simulated
+            // previous layouts, with a compute barrier before each dependent pass.
+            unsafe {
+                for (stage,transition) in transitions { barrier(session.command,*stage,COMPUTE_STAGE,0,0,ptr::null(),0,ptr::null(),1,(transition as *const ImageBarrier).cast()); }
+                bind_pipeline(session.command,1,*pipeline);
+                bind_sets(session.command,1,*layout,0,1,&sets.set,0,ptr::null());
+                dispatch(session.command,groups[0],groups[1],1);
+            }
+        }
+        let completed=session.finish(&self.0,|| {
+            for (texture,_) in planned.values() { std::mem::forget(Rc::clone(texture)); }
+            for (pipeline,source,destination,second,sets,_,_,_) in &prepared {
+                std::mem::forget(Rc::clone(pipeline));
+                std::mem::forget(Rc::clone(source));std::mem::forget(Rc::clone(destination));
+                if let Some(second)=second { std::mem::forget(Rc::clone(second)); }
+                std::mem::forget(Rc::clone(&sets.pool));
+            }
             std::mem::forget(Rc::clone(&self.0));
         });
-        source.set_layout(src_index, if completed.is_ok() { GENERAL } else { UNKNOWN });
-        destination.set_layout(dst_index, if completed.is_ok() { GENERAL } else { UNKNOWN });
-        if let (Some((second,_)), Some((index, _, _))) = (second, second_transition) { second.set_layout(index, if completed.is_ok() { GENERAL } else { UNKNOWN }); }
+        for ((_,index),(texture,_)) in planned { texture.set_layout(index,if completed.is_ok() {GENERAL}else{UNKNOWN}); }
         completed
     }
 

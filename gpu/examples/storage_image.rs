@@ -1,11 +1,30 @@
 //! Local graphics consumer: premultiply a tiny caller-owned RGBA8 image.
 use lutinrs_gpu::{Backend, Extent2d, TextureDescriptor, TextureFormat, TextureUsage};
-use lutinrs_gpu::native_device::NativeDevice;
+use lutinrs_gpu::native_device::{NativeDevice,NativeImageComputePass};
 use lutinrs_gpu::shader::{Float4, Graph};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let backend = if cfg!(any(target_os = "macos", target_os = "ios")) { Backend::Metal } else { Backend::Vulkan };
     let device = NativeDevice::open(backend)?;
+    if std::env::args().any(|arg| arg == "--sequence") {
+        let extent=Extent2d::new(9,7)?;
+        let format=TextureFormat::Rgba8Unorm;
+        let source=device.create_texture(TextureDescriptor::new(extent,format,1,1,TextureUsage::STORAGE|TextureUsage::COPY_DESTINATION)?)?;
+        let middle=device.create_texture(TextureDescriptor::new(extent,format,1,1,TextureUsage::STORAGE)?)?;
+        let output=device.create_texture(TextureDescriptor::new(extent,format,1,1,TextureUsage::STORAGE|TextureUsage::COPY_SOURCE)?)?;
+        device.upload_texture(&source,0,&[64,128,192,255].repeat(63))?;
+        let mut first=Graph::new()?;let input=first.input::<Float4>(0)?;let scale=first.constant::<Float4>(&[0.5,0.5,0.5,1.0])?;let value=first.mul(input,scale)?;
+        let pipeline=device.create_image_compute_pipeline(&first.compute_image_map(value)?)?;
+        device.execute_image_compute_passes(&[
+            NativeImageComputePass { pipeline:&pipeline,source:(&source,0),second:None,destination:(&middle,0) },
+            NativeImageComputePass { pipeline:&pipeline,source:(&middle,0),second:None,destination:(&output,0) },
+        ])?;
+        let mut pixels=[0u8;63*4];
+        device.read_texture(&output,0,&mut pixels)?;
+        assert!(pixels.as_chunks::<4>().0.iter().all(|p|p[0].abs_diff(16)<=1&&p[1].abs_diff(32)<=1&&p[2].abs_diff(48)<=1&&p[3]==255));
+        println!("{backend:?}: dependent two-pass storage map in one native submission");
+        return Ok(());
+    }
     if std::env::args().any(|arg| arg == "--mip") {
         let extent=Extent2d::new(18,14)?;
         let source=device.create_texture(TextureDescriptor::new(extent,TextureFormat::Rgba8Unorm,2,1,TextureUsage::STORAGE|TextureUsage::COPY_DESTINATION)?)?;

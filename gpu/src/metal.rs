@@ -1255,42 +1255,55 @@ mod native {
             Ok(view)
         }
 
-        pub(crate) fn dispatch_image_compute(&self,pipeline:&Rc<PersistentResource>,source:(&Rc<PersistentResource>,TextureDescriptor,u32),second:Option<(&Rc<PersistentResource>,TextureDescriptor,u32)>,destination:(&Rc<PersistentResource>,TextureDescriptor,u32),image_formats:[Option<TextureFormat>;3],groups:[u32;3]) -> Result<(),GpuError> {
-            self.same(pipeline)?;
-            let (source,source_descriptor,source_mip)=source;
-            let (destination,destination_descriptor,destination_mip)=destination;
-            self.same(source)?;self.same(destination)?;
-            if let Some((second,_,_))=second { self.same(second)?; }
-            let extent=source_descriptor.extent().mip(source_mip)?;
-            for ((texture,descriptor,level),expected) in [((source,source_descriptor,source_mip),image_formats[0]),((destination,destination_descriptor,destination_mip),image_formats[1])].into_iter().chain(second.map(|entry|(entry,image_formats[2]))) {
-                let expected=expected.ok_or(GpuError::InvalidDescriptor("missing declared storage image format"))?;
-                if level>=descriptor.mip_levels() || descriptor.extent().mip(level)?!=extent || descriptor.format()!=expected || !descriptor.usage().contains(TextureUsage::STORAGE) || descriptor.samples()!=1 || send!(texture.ptr(),c"pixelFormat",usize)!=format(expected) {
-                    return Err(GpuError::InvalidDescriptor("Metal exact storage mip descriptor mismatch"));
-                }
-            }
-            if Rc::ptr_eq(source,destination) || source.initialized_mips.get() & (1<<source_mip)==0 || second.is_some_and(|(second,_,level)| Rc::ptr_eq(second,source)||Rc::ptr_eq(second,destination)||second.initialized_mips.get() & (1<<level)==0) {
-                return Err(GpuError::InvalidDescriptor("image map source mip must be initialized and distinct"));
-            }
+        pub(crate) fn dispatch_image_compute_passes(&self,passes:&[crate::native_device::PreparedImageComputePass<'_,PersistentResource,PersistentResource>]) -> Result<(),GpuError> {
+            self.active()?;
             let _pool=Pool::new()?;
-            let view=|texture:&Rc<PersistentResource>,descriptor:TextureDescriptor,level:u32| self.cached_storage_view(texture,descriptor,level);
-            let source_view=view(source,source_descriptor,source_mip)?;
-            let destination_view=view(destination,destination_descriptor,destination_mip)?;
-            let second_view=second.map(|(texture,descriptor,level)|view(texture,descriptor,level)).transpose()?;
-            let command=object(send!(self.0.queue.ptr(), c"commandBuffer", Object),"commandBuffer")?;
-            let encoder=object(send!(command.as_ptr(),c"computeCommandEncoder",Object),"compute image encoder")?;
-            send!(encoder.as_ptr(),c"setComputePipelineState:",(),Object=>pipeline.ptr());
-            send!(encoder.as_ptr(),c"setTexture:atIndex:",(),Object=>source_view.ptr(),usize=>0);
-            send!(encoder.as_ptr(),c"setTexture:atIndex:",(),Object=>destination_view.ptr(),usize=>1);
-            if let Some(second)=&second_view { send!(encoder.as_ptr(),c"setTexture:atIndex:",(),Object=>second.ptr(),usize=>2); }
-            let group_size=Size { width:groups[0] as usize,height:groups[1] as usize,depth:1 };
-            let threads=Size { width:8,height:8,depth:1 };
-            send!(encoder.as_ptr(),c"dispatchThreadgroups:threadsPerThreadgroup:",(),Size=>group_size,Size=>threads);
-            send!(encoder.as_ptr(),c"endEncoding",());
-            let mut owners=vec![pipeline,source,destination,&source_view,&destination_view];
-            if let Some((second,_,_))=second { owners.push(second); }
-            if let Some(second)=&second_view { owners.push(second); }
+            let mut written=std::collections::BTreeSet::new();
+            let mut prepared=Vec::with_capacity(passes.len());
+            for pass in passes {
+                self.same(pass.pipeline)?;
+                let (source,source_descriptor,source_mip)=pass.source;
+                let (destination,destination_descriptor,destination_mip)=pass.destination;
+                let second=pass.second;
+                self.same(source)?;self.same(destination)?;
+                if let Some((second,_,_))=second { self.same(second)?; }
+                let extent=source_descriptor.extent().mip(source_mip)?;
+                for ((texture,descriptor,level),expected) in [((source,source_descriptor,source_mip),pass.formats[0]),((destination,destination_descriptor,destination_mip),pass.formats[1])].into_iter().chain(second.map(|entry|(entry,pass.formats[2]))) {
+                    let expected=expected.ok_or(GpuError::InvalidDescriptor("missing declared storage image format"))?;
+                    if level>=descriptor.mip_levels() || descriptor.extent().mip(level)?!=extent || descriptor.format()!=expected || !descriptor.usage().contains(TextureUsage::STORAGE) || descriptor.samples()!=1 || send!(texture.ptr(),c"pixelFormat",usize)!=format(expected) {
+                        return Err(GpuError::InvalidDescriptor("Metal exact storage mip descriptor mismatch"));
+                    }
+                }
+                let initialized=|texture:&Rc<PersistentResource>,level:u32| texture.initialized_mips.get() & (1<<level)!=0 || written.contains(&(Rc::as_ptr(texture),level));
+                if Rc::ptr_eq(source,destination) || !initialized(source,source_mip) || second.is_some_and(|(second,_,level)| Rc::ptr_eq(second,source)||Rc::ptr_eq(second,destination)||!initialized(second,level)) {
+                    return Err(GpuError::InvalidDescriptor("Metal image sequence source mip must be initialized and distinct"));
+                }
+                let source_view=self.cached_storage_view(source,source_descriptor,source_mip)?;
+                let destination_view=self.cached_storage_view(destination,destination_descriptor,destination_mip)?;
+                let second_view=second.map(|(texture,descriptor,level)|self.cached_storage_view(texture,descriptor,level)).transpose()?;
+                written.insert((Rc::as_ptr(destination),destination_mip));
+                prepared.push((pass.pipeline,source,destination,destination_mip,second,source_view,destination_view,second_view,pass.groups));
+            }
+            let command=object(send!(self.0.queue.ptr(),c"commandBuffer",Object),"commandBuffer")?;
+            let mut owners=Vec::with_capacity(prepared.len()*7);
+            for (pipeline,source,destination,_,second,source_view,destination_view,second_view,groups) in &prepared {
+                // Serial encoders on one command buffer with default tracked
+                // resource hazard handling; prior encoded stores feed later reads.
+                let encoder=object(send!(command.as_ptr(),c"computeCommandEncoder",Object),"compute image encoder")?;
+                send!(encoder.as_ptr(),c"setComputePipelineState:",(),Object=>pipeline.ptr());
+                send!(encoder.as_ptr(),c"setTexture:atIndex:",(),Object=>source_view.ptr(),usize=>0);
+                send!(encoder.as_ptr(),c"setTexture:atIndex:",(),Object=>destination_view.ptr(),usize=>1);
+                if let Some(second)=second_view { send!(encoder.as_ptr(),c"setTexture:atIndex:",(),Object=>second.ptr(),usize=>2); }
+                let group_size=Size { width:groups[0] as usize,height:groups[1] as usize,depth:1 };
+                let threads=Size { width:8,height:8,depth:1 };
+                send!(encoder.as_ptr(),c"dispatchThreadgroups:threadsPerThreadgroup:",(),Size=>group_size,Size=>threads);
+                send!(encoder.as_ptr(),c"endEncoding",());
+                owners.extend([*pipeline,*source,*destination,source_view,destination_view]);
+                if let Some((second,_,_))=second { owners.push(*second); }
+                if let Some(second)=second_view { owners.push(second); }
+            }
             let completed=self.complete(command,&owners);
-            Self::set_initialized(destination,destination_mip,completed.is_ok());
+            for (_,_,destination,mip,_,_,_,_,_) in &prepared { Self::set_initialized(destination,*mip,completed.is_ok()); }
             completed
         }
 
