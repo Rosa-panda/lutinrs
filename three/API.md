@@ -505,3 +505,8 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 
 - `lutinrs_three::KTX2Loader` — [src/ktx.rs](src/ktx.rs#L326)
 - `lutinrs_three::Ktx2Data` — [src/ktx.rs](src/ktx.rs#L319)
+
+- `lutinrs_three::LUTCubeLoader` — [src/lut.rs](src/lut.rs#L97)
+- `lutinrs_three::LUT3dlLoader` — [src/lut.rs](src/lut.rs#L139)
+- `lutinrs_three::Lut3D` — [src/lut.rs](src/lut.rs#L12)
+- `lutinrs_three::LutStorage` — [src/lut.rs](src/lut.rs#L10)

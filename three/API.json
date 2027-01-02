@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 399,
+  "count": 403,
   "examples": [
     {
       "name": "model",
@@ -4035,6 +4035,46 @@
       "source_path": "src/ktx.rs",
       "source_line": 319,
       "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "LUTCubeLoader",
+      "rust_path": "lutinrs_three::LUTCubeLoader",
+      "category": "textures",
+      "source_path": "src/lut.rs",
+      "source_line": 97,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "LUT3dlLoader",
+      "rust_path": "lutinrs_three::LUT3dlLoader",
+      "category": "textures",
+      "source_path": "src/lut.rs",
+      "source_line": 139,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "Lut3D",
+      "rust_path": "lutinrs_three::Lut3D",
+      "category": "textures",
+      "source_path": "src/lut.rs",
+      "source_line": 12,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "LutStorage",
+      "rust_path": "lutinrs_three::LutStorage",
+      "category": "textures",
+      "source_path": "src/lut.rs",
+      "source_line": 10,
+      "declared_as": "enum",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
     }
