@@ -64,6 +64,8 @@ mod math_extended;
 mod math_ops;
 mod math_foundations;
 mod procedural_paths;
+mod uv_debug;
+pub use uv_debug::{UVsDebug,UvDebugFace,UvDebugLabel,UvDebugLabelKind,UvDebugLayout};
 pub use procedural_paths::GeometryUtils;
 mod math_adapters;
 mod vector_ops;
