@@ -473,6 +473,11 @@ pub(in crate::loader::native::device) fn graph_framebuffer<'a>(library: &Library
     Ok(create!(library, device, info, FramebufferInfo, c"vkCreateFramebuffer", "vkCreateFramebuffer", c"vkDestroyFramebuffer", "vkDestroyFramebuffer"))
 }
 
+pub(in crate::loader::native::device) struct SpanGeometry {
+    pub buffers: Vec<Resource>, pub offsets: Vec<u64>,
+    pub index: Option<(Resource, u64, crate::api::IndexFormat)>,
+}
+
 pub(in crate::loader::native::device) struct GraphDrawCommands<'a> {
     pub pipeline: Resource,
     pub render_pass: Resource,
@@ -495,7 +500,8 @@ pub(in crate::loader::native::device) struct GraphDrawCommands<'a> {
     pub stencil_reference: Option<u8>,
     pub default_stencil_reference: Option<u8>,
     pub blend_constant: Option<[f32; 4]>,
-    pub additional: &'a [crate::native_device::DrawSpan],
+    pub additional: &'a [crate::native_device::DrawSpan<'a>],
+    pub span_geometry: &'a [Option<SpanGeometry>],
 }
 
 type SetViewport = unsafe extern "system" fn(Handle, u32, u32, *const Viewport);
@@ -547,12 +553,23 @@ pub(in crate::loader::native::device) fn record_graph(library: &Library, command
         if let Some((buffer, offset, format)) = draw.index {
             bind_index(command, buffer, offset, if format == crate::api::IndexFormat::Uint16 { 0 } else { 1 });
         }
-        let first = crate::native_device::DrawSpan { range: draw.range, instances: draw.instances, base_vertex: draw.base_vertex, stencil_reference: draw.stencil_reference, blend_constant: None, viewport: None, scissor: None };
+        let first = crate::native_device::DrawSpan { geometry: None, range: draw.range, instances: draw.instances, base_vertex: draw.base_vertex, stencil_reference: draw.stencil_reference, blend_constant: None, viewport: None, scissor: None };
         let mut active_blend = draw.blend_constant;
         if let (Some(set), Some(constant)) = (set_blend_constants, active_blend) { set(command, constant.as_ptr()); }
         let mut active_viewport = draw.viewport;
         let mut active_scissor = draw.scissor;
-        for span in std::iter::once(first).chain(draw.additional.iter().copied()) {
+        let mut previous_override = false;
+        for (number, span) in std::iter::once(first).chain(draw.additional.iter().copied()).enumerate() {
+            let geometry = number.checked_sub(1).and_then(|slot| draw.span_geometry[slot].as_ref());
+            let span_index = geometry.map_or(draw.index, |g| g.index);
+            if geometry.is_some() || previous_override {
+                let (buffers, offsets) = geometry.map_or((&buffers, &offsets), |g| (&g.buffers, &g.offsets));
+                if !buffers.is_empty() { bind_vertices(command, 0, buffers.len() as u32, buffers.as_ptr(), offsets.as_ptr()); }
+                if let Some((buffer, offset, format)) = span_index {
+                    bind_index(command, buffer, offset, if format == crate::api::IndexFormat::Uint16 { 0 } else { 1 });
+                }
+            }
+            previous_override = geometry.is_some();
             let next_viewport = span.viewport.unwrap_or(draw.viewport);
             let next_scissor = span.scissor.unwrap_or(draw.scissor);
             if next_viewport != active_viewport {
@@ -571,7 +588,7 @@ pub(in crate::loader::native::device) fn record_graph(library: &Library, command
                 active_blend = next_blend;
             }
             if let (Some(set), Some(reference)) = (set_stencil_reference, span.stencil_reference.or(draw.default_stencil_reference)) { set(command, 3, u32::from(reference)); }
-            if draw.index.is_some() {
+            if span_index.is_some() {
                 draw_indexed(command, span.range.count, span.instances.count, span.range.first, span.base_vertex, span.instances.first);
             } else {
                 draw_vertices(command, span.range.count, span.instances.count, span.range.first, span.instances.first);

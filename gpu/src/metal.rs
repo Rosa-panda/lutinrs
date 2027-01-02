@@ -1146,6 +1146,10 @@ mod native {
             }
             for (buffer, _) in &draw.vertices { self.same(buffer)?; owners.push(*buffer); }
             if let Some((buffer, _, _)) = draw.index { self.same(buffer)?; owners.push(buffer); }
+            for geometry in draw.span_geometry.iter().flatten() {
+                for (buffer, _) in &geometry.vertices { self.same(buffer)?; owners.push(*buffer); }
+                if let Some((buffer, _, _)) = geometry.index { self.same(buffer)?; owners.push(buffer); }
+            }
             for binding in &draw.bindings {
                 match &binding.resource {
                     PreparedResource::Uniform { buffer, .. } => { self.same(buffer)?; owners.push(*buffer); }
@@ -1272,11 +1276,21 @@ mod native {
                 PrimitiveTopology::PointList => 0, PrimitiveTopology::LineList => 1, PrimitiveTopology::LineStrip => 2,
                 PrimitiveTopology::TriangleList => 3, PrimitiveTopology::TriangleStrip => 4,
             };
-            let first = crate::native_device::DrawSpan { range: draw.range, instances: draw.instances, base_vertex: draw.base_vertex, stencil_reference: draw.stencil_reference, blend_constant: None, viewport: None, scissor: None };
+            let first = crate::native_device::DrawSpan { geometry: None, range: draw.range, instances: draw.instances, base_vertex: draw.base_vertex, stencil_reference: draw.stencil_reference, blend_constant: None, viewport: None, scissor: None };
             let mut active_blend = initial_blend;
             let mut active_viewport = draw.viewport;
             let mut active_scissor = draw.scissor;
-            for span in std::iter::once(first).chain(draw.additional.iter().copied()) {
+            let mut previous_override = false;
+            for (number, span) in std::iter::once(first).chain(draw.additional.iter().copied()).enumerate() {
+                let geometry = number.checked_sub(1).and_then(|slot| draw.span_geometry[slot].as_ref());
+                if geometry.is_some() || previous_override {
+                    for (slot, (buffer, offset)) in geometry.map_or(&draw.vertices, |g| &g.vertices).iter().enumerate() {
+                        let offset = usize::try_from(*offset).map_err(|_| GpuError::SizeOverflow)?;
+                        send!(encoder.as_ptr(), c"setVertexBuffer:offset:atIndex:", (), Object => buffer.ptr(), usize => offset, usize => slot);
+                    }
+                }
+                previous_override = geometry.is_some();
+                let span_index = geometry.map_or(draw.index, |g| g.index);
                 let next_viewport = span.viewport.unwrap_or(draw.viewport);
                 let next_scissor = span.scissor.unwrap_or(draw.scissor);
                 if next_viewport != active_viewport {
@@ -1297,7 +1311,7 @@ mod native {
                 if let Some(reference) = span.stencil_reference.or_else(|| plan.stencil().map(|state| state.reference)) {
                     send!(encoder.as_ptr(), c"setStencilReferenceValue:", (), u32 => u32::from(reference));
                 }
-                if let Some((buffer, offset, format)) = draw.index {
+                if let Some((buffer, offset, format)) = span_index {
                     let offset = u64::from(span.range.first).checked_mul(format.bytes())
                         .and_then(|start| start.checked_add(offset)).ok_or(GpuError::SizeOverflow)?;
                     let offset = usize::try_from(offset).map_err(|_| GpuError::SizeOverflow)?;

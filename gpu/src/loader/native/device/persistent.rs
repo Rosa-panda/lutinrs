@@ -1359,6 +1359,20 @@ impl PersistentDevice {
             let handle = buffer.buffer.as_ref().ok_or(GpuError::InvalidNativeHandle("index buffer"))?.handle;
             Some((handle, offset, format))
         } else { None };
+        let span_geometry = draw.span_geometry.iter().map(|geometry| geometry.as_ref().map(|geometry| {
+            let mut buffers = Vec::with_capacity(geometry.vertices.len());
+            let mut offsets = Vec::with_capacity(geometry.vertices.len());
+            for (buffer, offset) in &geometry.vertices {
+                self.check(buffer, *offset, 0)?;
+                buffers.push(buffer.buffer.as_ref().ok_or(GpuError::InvalidNativeHandle("span vertex buffer"))?.handle);
+                offsets.push(*offset);
+            }
+            let index = if let Some((buffer, offset, format)) = geometry.index {
+                self.check(buffer, offset, 0)?;
+                Some((buffer.buffer.as_ref().ok_or(GpuError::InvalidNativeHandle("span index buffer"))?.handle, offset, format))
+            } else { None };
+            Ok::<_, GpuError>(offscreen::triangle::SpanGeometry { buffers, offsets, index })
+        }).transpose()).collect::<Result<Vec<_>, GpuError>>()?;
         let pipeline_handle = pipeline.pipeline.as_ref().ok_or(GpuError::InvalidNativeHandle("graph pipeline"))?.handle;
         let render_pass = pipeline.render_pass.as_ref().ok_or(GpuError::InvalidNativeHandle("graph render pass"))?.handle;
         let layout = pipeline.layout.as_ref().ok_or(GpuError::InvalidNativeHandle("graph pipeline layout"))?.handle;
@@ -1447,7 +1461,7 @@ impl PersistentDevice {
             pipeline: pipeline_handle, render_pass, framebuffer: framebuffer.handle, layout,
             descriptor_set: descriptors.as_ref().map(|d| d.set), extent: draw.extent,
             clear: draw.clear, depth_clear: draw.depth.as_ref().map(|d| d.clear), extra_clears: &extra_clears, stencil_clear: draw.depth.as_ref().map_or(0, |d| d.stencil_clear), depth_only: plan.is_depth_only(), viewport: draw.viewport, scissor: draw.scissor, buffers: &vertices, index, range: draw.range, instances: draw.instances,
-            base_vertex: draw.base_vertex, stencil_reference: draw.stencil_reference, default_stencil_reference: plan.stencil().map(|state| state.reference), blend_constant: (!plan.is_depth_only()).then(|| draw.blend_constant.unwrap_or(plan.blend_constant())), additional: draw.additional,
+            base_vertex: draw.base_vertex, stencil_reference: draw.stencil_reference, default_stencil_reference: plan.stencil().map(|state| state.reference), blend_constant: (!plan.is_depth_only()).then(|| draw.blend_constant.unwrap_or(plan.blend_constant())), additional: draw.additional, span_geometry: &span_geometry,
         })?;
         let completed = session.finish(&self.0, || {
             std::mem::forget(Rc::clone(pipeline));
@@ -1464,6 +1478,10 @@ impl PersistentDevice {
             for view in &extra_resolve_views { std::mem::forget(Rc::clone(view)); }
             for (buffer, _) in &draw.vertices { std::mem::forget(Rc::clone(buffer)); }
             if let Some((buffer, _, _)) = draw.index { std::mem::forget(Rc::clone(buffer)); }
+            for geometry in draw.span_geometry.iter().flatten() {
+                for (buffer, _) in &geometry.vertices { std::mem::forget(Rc::clone(buffer)); }
+                if let Some((buffer, _, _)) = geometry.index { std::mem::forget(Rc::clone(buffer)); }
+            }
             if let Some(descriptors) = &descriptors { std::mem::forget(Rc::clone(&descriptors.pool)); }
             for binding in &draw.bindings {
                 use crate::render_plan::PreparedResource;

@@ -165,13 +165,21 @@ pub struct ColorTarget<'a> { pub texture: &'a NativeTexture, pub mip: u32, pub c
 #[derive(Clone, Copy)]
 pub struct DepthTarget<'a> { pub texture: &'a NativeTexture, pub mip: u32, pub clear: f32, pub stencil_clear: u8 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DrawSpan {
+#[derive(Clone, Copy)]
+pub struct DrawSpan<'a> {
+    /// None restores the initial geometry; Some can choose indexed or non-indexed geometry.
+    pub geometry: Option<DrawGeometry<'a>>,
     pub range: DrawRange, pub instances: DrawRange, pub base_vertex: i32,
     pub stencil_reference: Option<u8>,
     pub blend_constant: Option<[f32; 4]>,
     /// Override this span's area; None restores the initial request area.
     pub viewport: Option<crate::api::Viewport>, pub scissor: Option<crate::api::Scissor>,
+}
+
+#[derive(Clone, Copy)]
+pub struct DrawGeometry<'a> {
+    pub vertex_buffers: &'a [VertexBufferBinding<'a>],
+    pub index: Option<IndexBufferBinding<'a>>,
 }
 
 #[derive(Clone, Copy)]
@@ -1059,15 +1067,15 @@ impl NativeDevice {
 
     /// Encode one render pass and one native submission containing the first
     /// request plus additional spans. They share attachments, pipeline, bound
-    /// buffers/resources, viewport and scissor; only draw ranges vary.
+    /// material resources, with optional per-span geometry and dynamic state.
     pub fn draw_graph_batch(&self, pipeline: &NativeRenderPipeline, target: &NativeTexture, mip: u32,
-        request: DrawRequest<'_>, additional: &[DrawSpan], clear: [f32; 4]) -> Result<(), GpuError> {
+        request: DrawRequest<'_>, additional: &[DrawSpan<'_>], clear: [f32; 4]) -> Result<(), GpuError> {
         if pipeline.plan.is_depth_only() { return Err(GpuError::InvalidDescriptor("use draw_depth_graph for depth-only pipeline")); }
         self.draw_graph_inner(pipeline, target, mip, request, additional, clear)
     }
 
     /// Draw without any color attachment; depth image is reusable for sampling.
-    pub fn draw_depth_graph(&self, pipeline: &NativeRenderPipeline, depth: DepthTarget<'_>, request: DrawRequest<'_>, additional: &[DrawSpan]) -> Result<(), GpuError> {
+    pub fn draw_depth_graph(&self, pipeline: &NativeRenderPipeline, depth: DepthTarget<'_>, request: DrawRequest<'_>, additional: &[DrawSpan<'_>]) -> Result<(), GpuError> {
         if !pipeline.plan.is_depth_only() || request.depth.is_some() || request.second_color.is_some() || !request.additional_colors.is_empty() || request.resolve.is_some() {
             return Err(GpuError::InvalidDescriptor("draw_depth_graph requires depth pipeline and no extra attachments"));
         }
@@ -1076,7 +1084,7 @@ impl NativeDevice {
     }
 
     fn draw_graph_inner(&self, pipeline: &NativeRenderPipeline, target: &NativeTexture, mip: u32,
-        request: DrawRequest<'_>, additional: &[DrawSpan], clear: [f32; 4]) -> Result<(), GpuError> {
+        request: DrawRequest<'_>, additional: &[DrawSpan<'_>], clear: [f32; 4]) -> Result<(), GpuError> {
         if additional.len() > 4095 { return Err(GpuError::InvalidDescriptor("graph batch draw count limit")); }
         if pipeline.plan.stencil().is_none() && (request.stencil_reference.is_some() || additional.iter().any(|span| span.stencil_reference.is_some())) {
             return Err(GpuError::InvalidDescriptor("stencil reference requires stencil pipeline"));
@@ -1090,13 +1098,18 @@ impl NativeDevice {
         let extent = self.validate_draw(pipeline, target, mip, request, clear)?;
         let (viewport, scissor) = crate::render_plan::validate_draw_area(extent, request.viewport, request.scissor)?;
         for span in additional {
-            self.validate_geometry(pipeline, DrawRequest { range: span.range, instances: span.instances, base_vertex: span.base_vertex, ..request })?;
+            let geometry = span.geometry.unwrap_or(DrawGeometry { vertex_buffers: request.vertex_buffers, index: request.index });
+            self.validate_geometry(pipeline, DrawRequest { vertex_buffers: geometry.vertex_buffers, index: geometry.index, range: span.range, instances: span.instances, base_vertex: span.base_vertex, ..request })?;
             crate::render_plan::validate_draw_area(extent, span.viewport.or(Some(viewport)), span.scissor.or(Some(scissor)))?;
         }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
             let vertices = request.vertex_buffers.iter().map(|binding| (&binding.buffer.metal, binding.offset)).collect();
             let index = request.index.map(|binding| (&binding.buffer.metal, binding.offset, binding.format));
+            let span_geometry = additional.iter().map(|span| span.geometry.map(|geometry| crate::render_plan::PreparedGeometry {
+                vertices: geometry.vertex_buffers.iter().map(|binding| (&binding.buffer.metal, binding.offset)).collect(),
+                index: geometry.index.map(|binding| (&binding.buffer.metal, binding.offset, binding.format)),
+            })).collect();
             let mut bindings = Vec::with_capacity(request.bindings.len());
             for binding in request.bindings {
                 use crate::render_plan::{PreparedBinding, PreparedResource};
@@ -1115,13 +1128,17 @@ impl NativeDevice {
             let additional_colors = request.additional_colors.iter().map(|color| crate::render_plan::PreparedColor { texture: &color.texture.metal, mip: color.mip, clear: color.clear, resolve: color.resolve.map(|(texture, mip)| (&texture.metal, mip)) }).collect();
             let resolve = request.resolve.map(|(texture, mip)| (&texture.metal, mip));
             let draw = crate::render_plan::PreparedDraw { target: &target.metal, mip, extent, clear, depth, second_color, additional_colors, resolve, viewport, scissor,
-                vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex, stencil_reference: request.stencil_reference, blend_constant: request.blend_constant, bindings, additional };
+                vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex, stencil_reference: request.stencil_reference, blend_constant: request.blend_constant, bindings, additional, span_geometry };
             self.metal.draw_graph(&pipeline.metal, &pipeline.plan, draw)
         }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
         {
             let vertices = request.vertex_buffers.iter().map(|binding| (&binding.buffer.vulkan, binding.offset)).collect();
             let index = request.index.map(|binding| (&binding.buffer.vulkan, binding.offset, binding.format));
+            let span_geometry = additional.iter().map(|span| span.geometry.map(|geometry| crate::render_plan::PreparedGeometry {
+                vertices: geometry.vertex_buffers.iter().map(|binding| (&binding.buffer.vulkan, binding.offset)).collect(),
+                index: geometry.index.map(|binding| (&binding.buffer.vulkan, binding.offset, binding.format)),
+            })).collect();
             let mut bindings = Vec::with_capacity(request.bindings.len());
             for binding in request.bindings {
                 use crate::render_plan::{PreparedBinding, PreparedResource};
@@ -1140,7 +1157,7 @@ impl NativeDevice {
             let additional_colors = request.additional_colors.iter().map(|color| crate::render_plan::PreparedColor { texture: &color.texture.vulkan, mip: color.mip, clear: color.clear, resolve: color.resolve.map(|(texture, mip)| (&texture.vulkan, mip)) }).collect();
             let resolve = request.resolve.map(|(texture, mip)| (&texture.vulkan, mip));
             let draw = crate::render_plan::PreparedDraw { target: &target.vulkan, mip, extent, clear, depth, second_color, additional_colors, resolve, viewport, scissor,
-                vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex, stencil_reference: request.stencil_reference, blend_constant: request.blend_constant, bindings, additional };
+                vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex, stencil_reference: request.stencil_reference, blend_constant: request.blend_constant, bindings, additional, span_geometry };
             self.vulkan.draw_graph(&pipeline.vulkan, &pipeline.plan, draw)
         }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]

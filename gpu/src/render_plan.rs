@@ -342,6 +342,12 @@ pub(crate) struct PreparedColor<'a, T> { pub texture: &'a Rc<T>, pub mip: u32, p
 pub(crate) struct PreparedDepth<'a, T> { pub texture: &'a Rc<T>, pub mip: u32, pub clear: f32, pub stencil_clear: u8 }
 
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows"))]
+pub(crate) struct PreparedGeometry<'a, B> {
+    pub vertices: Vec<(&'a Rc<B>, u64)>,
+    pub index: Option<(&'a Rc<B>, u64, IndexFormat)>,
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows"))]
 pub(crate) struct PreparedDraw<'a, T, B, V, S, I, IV> {
     pub target: &'a Rc<T>,
     pub mip: u32,
@@ -360,6 +366,7 @@ pub(crate) struct PreparedDraw<'a, T, B, V, S, I, IV> {
     pub base_vertex: i32,
     pub stencil_reference: Option<u8>,
     pub blend_constant: Option<[f32; 4]>,
-    pub additional: &'a [crate::native_device::DrawSpan],
+    pub additional: &'a [crate::native_device::DrawSpan<'a>],
+    pub span_geometry: Vec<Option<PreparedGeometry<'a, B>>>,
     pub bindings: Vec<PreparedBinding<'a, T, B, V, S, I, IV>>,
 }
