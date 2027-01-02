@@ -1719,6 +1719,7 @@ impl NativeDevice {
             || !source.descriptor.usage().contains(ImageUsage::COPY_SOURCE) || !destination.descriptor.usage().contains(ImageUsage::COPY_DESTINATION) {
             return Err(GpuError::InvalidDescriptor("image copy batch requires 1..64 regions, matching format/shape/usage"));
         }
+        let depth=source.descriptor.format().depth_texture_format().is_some();
         let mut sources = std::collections::BTreeSet::new();
         let mut destinations = std::collections::BTreeSet::new();
         for copy in copies {
@@ -1726,9 +1727,10 @@ impl NativeDevice {
             src.validate(source.descriptor)?; dst.validate(destination.descriptor)?;
             let source_single = crate::image::ImageRegion { layer_count: 1, ..src };
             let destination_single = crate::image::ImageRegion { layer_count: 1, ..dst };
-            source_single.native_packed_bytes(source.descriptor)?;
-            destination_single.native_packed_bytes(destination.descriptor)?;
-            let full = destination_single.is_full_subresource(destination.descriptor)?;
+            let full=destination_single.is_full_subresource(destination.descriptor)?;
+            if depth {
+                if !full||!source_single.is_full_subresource(source.descriptor)?{return Err(GpuError::InvalidDescriptor("depth layer copies require complete matching subresources"));}
+            }else{source_single.native_packed_bytes(source.descriptor)?;destination_single.native_packed_bytes(destination.descriptor)?;}
             if src.layer_count != dst.layer_count || src.extent != dst.extent {
                 return Err(GpuError::InvalidDescriptor("image copy layer counts and extents must match"));
             }

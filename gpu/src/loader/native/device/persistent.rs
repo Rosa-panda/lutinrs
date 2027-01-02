@@ -430,8 +430,9 @@ impl PersistentDevice {
                 destinations.push(destination.transfer_state(dst.mip, dst.base_layer + layer, TRANSFER_DST)?);
             }
             let extent = src.extent;
-            regions.push(ImageCopy { src_layers: [1, src.mip, src.base_layer, src.layer_count], src_offset: offset(src),
-                dst_layers: [1, dst.mip, dst.base_layer, dst.layer_count], dst_offset: offset(dst),
+            let aspect=if source.descriptor.format().has_depth(){2}else{1};
+            regions.push(ImageCopy { src_layers: [aspect, src.mip, src.base_layer, src.layer_count], src_offset: offset(src),
+                dst_layers: [aspect, dst.mip, dst.base_layer, dst.layer_count], dst_offset: offset(dst),
                 extent: [extent.width(), extent.height(), extent.depth()] });
         }
         let library = &self.0.library;
