@@ -322,7 +322,9 @@ pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
     let depth = plan.depth().map(|d| {
         let index = attachments.len() as u32;
         attachments.push(AttachmentDescription { flags: 0, format: super::native_format(d.format),
-            samples: plan.samples(), load_op: i32::from(!plan.preserve_depth()), store_op: 0, stencil_load_op: 2, stencil_store_op: 1,
+            samples: plan.samples(), load_op: i32::from(!plan.preserve_depth()), store_op: 0,
+            stencil_load_op: if plan.stencil().is_some() { i32::from(!plan.preserve_depth()) } else { 2 },
+            stencil_store_op: i32::from(plan.stencil().is_none()),
             initial_layout: 3, final_layout: 3 });
         AttachmentReference { attachment: index, layout: 3 }
     });
@@ -409,13 +411,20 @@ pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
         attachment_count: u32::from(!plan.is_depth_only()), attachments: if plan.is_depth_only() { ptr::null() } else { &blend_attachment }, constants: [0.0; 4] };
     let depth_state = plan.depth().map(|d| {
         use crate::api::CompareFunction::*;
-        let compare = match d.compare { Never => 0, Less => 1, Equal => 2, LessEqual => 3,
+        let compare = |function| match function { Never => 0, Less => 1, Equal => 2, LessEqual => 3,
             Greater => 4, NotEqual => 5, GreaterEqual => 6, Always => 7 };
         let stencil = StencilOpState { fail: 0, pass: 0, depth_fail: 0, compare: 7,
             compare_mask: 0, write_mask: 0, reference: 0 };
+        let (front, back) = if let Some(state) = plan.stencil() {
+            use crate::api::StencilOperation::*;
+            let op = |value| match value { Keep => 0, Zero => 1, Replace => 2, IncrementClamp => 3, DecrementClamp => 4, Invert => 5, IncrementWrap => 6, DecrementWrap => 7 };
+            let face = |face: crate::api::StencilFace| StencilOpState { fail: op(face.fail), pass: op(face.pass), depth_fail: op(face.depth_fail),
+                compare: compare(face.compare), compare_mask: u32::from(state.read_mask), write_mask: u32::from(state.write_mask), reference: u32::from(state.reference) };
+            (face(state.front), face(state.back))
+        } else { (stencil, stencil) };
         DepthStencilState { s_type: 25, next: ptr::null(), flags: 0, depth_test: 1,
-            depth_write: u32::from(d.write), depth_compare: compare, depth_bounds_test: 0,
-            stencil_test: 0, front: stencil, back: stencil, min_depth_bounds: 0.0, max_depth_bounds: 1.0 }
+            depth_write: u32::from(d.write), depth_compare: compare(d.compare), depth_bounds_test: 0,
+            stencil_test: u32::from(plan.stencil().is_some()), front, back, min_depth_bounds: 0.0, max_depth_bounds: 1.0 }
     });
     let info = PipelineInfo {
         s_type: 28, next: ptr::null(), flags: 0, stage_count: stages.len() as u32, stages: stages.as_ptr(),
@@ -458,6 +467,7 @@ pub(in crate::loader::native::device) struct GraphDrawCommands<'a> {
     pub extent: crate::Extent2d,
     pub clear: [f32; 4],
     pub depth_clear: Option<f32>,
+    pub stencil_clear: u8,
     pub depth_only: bool,
     pub viewport: crate::api::Viewport,
     pub scissor: crate::api::Scissor,
@@ -488,7 +498,8 @@ pub(in crate::loader::native::device) fn record_graph(library: &Library, command
     let end = direct_command!(library, c"vkCmdEndRenderPass", "vkCmdEndRenderPass", EndRender);
     let width = draw.extent.width();
     let height = draw.extent.height();
-    let depth_clear = [draw.depth_clear.unwrap_or(1.0), 0.0, 0.0, 0.0];
+    // VkClearDepthStencilValue is f32 depth followed by u32 stencil; preserve the integer bits.
+    let depth_clear = [draw.depth_clear.unwrap_or(1.0), f32::from_bits(u32::from(draw.stencil_clear)), 0.0, 0.0];
     let clear = [if draw.depth_only { depth_clear } else { draw.clear }, depth_clear];
     let pass = RenderBegin { s_type: 43, next: ptr::null(), render_pass: draw.render_pass, framebuffer: draw.framebuffer,
         area: Rect2d { x: 0, y: 0, width, height }, clear_count: 1 + u32::from(!draw.depth_only && draw.depth_clear.is_some()), clear_values: clear.as_ptr() };

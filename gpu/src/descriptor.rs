@@ -116,19 +116,21 @@ pub enum TextureFormat {
     Bgra8Srgb,
     Rgba16Float,
     Depth32Float,
+    Depth32FloatStencil8,
 }
 
 impl TextureFormat {
     pub const fn bytes_per_texel(self) -> u64 {
         match self {
-            Self::Rgba16Float => 8,
+            Self::Rgba16Float | Self::Depth32FloatStencil8 => 8,
             _ => 4,
         }
     }
 
     pub const fn is_depth(self) -> bool {
-        matches!(self, Self::Depth32Float)
+        matches!(self, Self::Depth32Float | Self::Depth32FloatStencil8)
     }
+    pub const fn has_stencil(self) -> bool { matches!(self, Self::Depth32FloatStencil8) }
 }
 
 /// Validated backend-independent 2D texture descriptor.
@@ -160,6 +162,9 @@ impl TextureDescriptor {
         }
         if usage.is_empty() {
             return Err(GpuError::InvalidDescriptor("texture usage must be nonempty"));
+        }
+        if format.has_stencil() && (usage != TextureUsage::RENDER_ATTACHMENT || samples != 1 || mip_levels != 1) {
+            return Err(GpuError::InvalidDescriptor("initial depth-stencil texture supports one-mip single-sample attachment usage only"));
         }
         if samples > 1 && (mip_levels != 1
             || !usage.contains(TextureUsage::RENDER_ATTACHMENT)

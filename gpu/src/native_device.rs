@@ -131,7 +131,7 @@ pub enum GraphBindingResource<'a> { Uniform(&'a NativeBuffer), Texture(&'a Nativ
 pub struct GraphBinding<'a> { pub binding: u8, pub resource: GraphBindingResource<'a> }
 
 #[derive(Clone, Copy)]
-pub struct DepthTarget<'a> { pub texture: &'a NativeTexture, pub mip: u32, pub clear: f32 }
+pub struct DepthTarget<'a> { pub texture: &'a NativeTexture, pub mip: u32, pub clear: f32, pub stencil_clear: u8 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DrawSpan { pub range: DrawRange, pub instances: DrawRange, pub base_vertex: i32 }
@@ -576,7 +576,7 @@ impl NativeDevice {
         let fragment = empty.fragment(output)?;
         self.create_graph_pipeline_inner(GraphRenderDescriptor { vertex: descriptor.vertex, fragment: &fragment,
             vertex_buffers: descriptor.vertex_buffers, color: crate::api::ColorTargetState { format: crate::TextureFormat::Rgba8Unorm, blend: None, write_mask: 0 },
-            depth: Some(descriptor.depth), depth_bias: descriptor.depth_bias, samples: 1, preserve_color: false, preserve_depth: descriptor.preserve_depth,
+            depth: Some(descriptor.depth), depth_bias: descriptor.depth_bias, stencil: descriptor.stencil, samples: 1, preserve_color: false, preserve_depth: descriptor.preserve_depth,
             topology: descriptor.topology, front_face: descriptor.front_face, cull: descriptor.cull }, true)
     }
 
@@ -784,7 +784,7 @@ impl NativeDevice {
                 };
                 bindings.push(PreparedBinding { plan, resource });
             }
-            let depth = request.depth.map(|depth| crate::render_plan::PreparedDepth { texture: &depth.texture.metal, mip: depth.mip, clear: depth.clear });
+            let depth = request.depth.map(|depth| crate::render_plan::PreparedDepth { texture: &depth.texture.metal, mip: depth.mip, clear: depth.clear, stencil_clear: depth.stencil_clear });
             let resolve = request.resolve.map(|(texture, mip)| (&texture.metal, mip));
             let draw = crate::render_plan::PreparedDraw { target: &target.metal, mip, extent, clear, depth, resolve, viewport, scissor,
                 vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex, bindings, additional };
@@ -806,7 +806,7 @@ impl NativeDevice {
                 };
                 bindings.push(PreparedBinding { plan, resource });
             }
-            let depth = request.depth.map(|depth| crate::render_plan::PreparedDepth { texture: &depth.texture.vulkan, mip: depth.mip, clear: depth.clear });
+            let depth = request.depth.map(|depth| crate::render_plan::PreparedDepth { texture: &depth.texture.vulkan, mip: depth.mip, clear: depth.clear, stencil_clear: depth.stencil_clear });
             let resolve = request.resolve.map(|(texture, mip)| (&texture.vulkan, mip));
             let draw = crate::render_plan::PreparedDraw { target: &target.vulkan, mip, extent, clear, depth, resolve, viewport, scissor,
                 vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex, bindings, additional };

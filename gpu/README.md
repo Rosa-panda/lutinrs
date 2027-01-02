@@ -268,7 +268,7 @@ Graph render descriptors now accept one matching depth attachment with a checked
 clear value, format, mip and extent. Metal creates a real depth-stencil state
 (compare/write), binds the depth target and marks initialized depth mips after
 completion. Sampling from the active depth target is rejected as feedback.
-The corresponding Vulkan native depth attachment and later MSAA resolve extensions follow below. Stencil render pipelines remain pending.
+The corresponding Vulkan native depth attachment and later MSAA resolve extensions follow below. The attachment-only stencil baseline is now described below.
 
 Both persistent native backends implement optional depth attachment clear/test/write/compare for graph color rendering. Depth-only passes now use the dedicated vertex-only graph pipeline; multisample resolve is described below. Native execution of this stage is not validated here.
 
@@ -311,3 +311,5 @@ Typed fragment graphs additionally expose `derivative_x`, `derivative_y`, and `f
 Typed vector operations now include checked channel swizzles, scalar splats, four-scalar vector construction and arithmetic negation in both graphics/compute SPIR-V and MSL lowering. These are ordinary graph nodes, not string-injected shaders.
 
 Normal-matrix support uses typed `uniform_mat3` / `transform3`: column-major three vec3 columns padded to 16-byte stride (48 bytes). Both native uniform binding paths validate that range; SPIR-V matrix stride/column-major and Metal float3x3 lower explicitly.
+
+Ordinary stencil masking supports a single-sample attachment-only `Depth32FloatStencil8` format (native support required), per-face compare/fail/depth-fail/pass ops, 8-bit masks/reference and clear, and depth+stencil preservation between passes. Native Metal depth-stencil state and Vulkan front/back stencil states are connected; combined-format texture sampling, direct copies and multisample stencil remain explicitly unsupported. `stencil_graph` writes a triangle mask then tests it during a fullscreen color draw.

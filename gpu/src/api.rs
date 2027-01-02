@@ -58,7 +58,7 @@ impl SamplerDescriptor {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TextureAspect { Color, Depth }
+pub enum TextureAspect { Color, Depth, DepthStencil }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TextureViewDescriptor {
@@ -71,7 +71,11 @@ impl TextureViewDescriptor {
     pub fn validate(self, texture: TextureDescriptor) -> Result<(), GpuError> {
         let end = self.base_mip.checked_add(self.mip_count).ok_or(GpuError::SizeOverflow)?;
         if self.mip_count == 0 || end > texture.mip_levels()
-            || (self.aspect == TextureAspect::Depth) != texture.format().is_depth() {
+            || match self.aspect {
+                TextureAspect::Color => texture.format().is_depth(),
+                TextureAspect::Depth => !texture.format().is_depth() || texture.format().has_stencil(),
+                TextureAspect::DepthStencil => !texture.format().has_stencil(),
+            } {
             return Err(invalid("invalid texture view mip range or aspect"));
         }
         Ok(())
@@ -315,6 +319,13 @@ pub struct ColorTargetState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DepthState { pub format: TextureFormat, pub write: bool, pub compare: CompareFunction }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StencilOperation { Keep, Zero, Replace, IncrementClamp, DecrementClamp, Invert, IncrementWrap, DecrementWrap }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StencilFace { pub compare: CompareFunction, pub fail: StencilOperation, pub depth_fail: StencilOperation, pub pass: StencilOperation }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StencilState { pub front: StencilFace, pub back: StencilFace, pub read_mask: u8, pub write_mask: u8, pub reference: u8 }
 
 /// Portable raster depth bias with no optional nonzero clamp.
 #[derive(Clone, Copy, Debug, PartialEq)]

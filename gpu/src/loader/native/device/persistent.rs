@@ -446,7 +446,7 @@ impl PersistentDevice {
             s_type: 15, next: ptr::null(), flags: 0, image: image.handle, view_type: 1,
             format: offscreen::native_format(source.format()), components: [0; 4],
             range: ViewRange {
-                aspect_mask: if view.aspect == TextureAspect::Color { 1 } else { 2 },
+                aspect_mask: match view.aspect { TextureAspect::Color => 1, TextureAspect::Depth => 2, TextureAspect::DepthStencil => 6 },
                 base_mip_level: view.base_mip, level_count: view.mip_count, base_array_layer: 0, layer_count: 1,
             },
         };
@@ -738,7 +738,7 @@ impl PersistentTexture {
         Ok((index, stage, ImageBarrier {
             s_type: 45, next: ptr::null(), src_access: access, dst_access: destination_access,
             old_layout: previous, new_layout: next, src_family: u32::MAX, dst_family: u32::MAX,
-            image: self.get_image()?, range: ImageRange { aspect_mask: if self.descriptor.format().is_depth() { 2 } else { 1 }, base_mip: mip, mip_count: 1,
+            image: self.get_image()?, range: ImageRange { aspect_mask: if self.descriptor.format().has_stencil() { 6 } else if self.descriptor.format().is_depth() { 2 } else { 1 }, base_mip: mip, mip_count: 1,
                 base_layer: 0, layer_count: 1 },
         }))
     }
@@ -1222,7 +1222,7 @@ impl PersistentDevice {
         let library = &self.0.library;
         let depth_view = if let Some(depth) = &draw.depth {
             Some(self.create_view(depth.texture, depth.texture.descriptor, TextureViewDescriptor {
-                base_mip: depth.mip, mip_count: 1, aspect: TextureAspect::Depth,
+                base_mip: depth.mip, mip_count: 1, aspect: if depth.texture.descriptor.format().has_stencil() { TextureAspect::DepthStencil } else { TextureAspect::Depth },
             })?)
         } else { None };
         let depth_transition = draw.depth.as_ref().map(|d| d.texture.transition(d.mip, DEPTH_ATTACHMENT)).transpose()?;
@@ -1269,7 +1269,7 @@ impl PersistentDevice {
         offscreen::triangle::record_graph(library, session.command, offscreen::triangle::GraphDrawCommands {
             pipeline: pipeline_handle, render_pass, framebuffer: framebuffer.handle, layout,
             descriptor_set: descriptors.as_ref().map(|d| d.set), extent: draw.extent,
-            clear: draw.clear, depth_clear: draw.depth.as_ref().map(|d| d.clear), depth_only: plan.is_depth_only(), viewport: draw.viewport, scissor: draw.scissor, buffers: &vertices, index, range: draw.range, instances: draw.instances,
+            clear: draw.clear, depth_clear: draw.depth.as_ref().map(|d| d.clear), stencil_clear: draw.depth.as_ref().map_or(0, |d| d.stencil_clear), depth_only: plan.is_depth_only(), viewport: draw.viewport, scissor: draw.scissor, buffers: &vertices, index, range: draw.range, instances: draw.instances,
             base_vertex: draw.base_vertex, additional: draw.additional,
         })?;
         let completed = session.finish(&self.0, || {

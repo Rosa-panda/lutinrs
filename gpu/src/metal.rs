@@ -316,6 +316,7 @@ mod native {
             TextureFormat::Bgra8Srgb => 81,
             TextureFormat::Rgba16Float => 115,
             TextureFormat::Depth32Float => 252,
+            TextureFormat::Depth32FloatStencil8 => 260,
         }
     }
 
@@ -854,7 +855,10 @@ mod native {
                 return Err(GpuError::InvalidDescriptor("Metal graph sample count unsupported"));
             }
             send!(desc.ptr(), c"setRasterSampleCount:", (), usize => plan.samples() as usize);
-            if let Some(depth) = plan.depth() { send!(desc.ptr(), c"setDepthAttachmentPixelFormat:", (), usize => format(depth.format)); }
+            if let Some(depth) = plan.depth() {
+                send!(desc.ptr(), c"setDepthAttachmentPixelFormat:", (), usize => format(depth.format));
+                if depth.format.has_stencil() { send!(desc.ptr(), c"setStencilAttachmentPixelFormat:", (), usize => format(depth.format)); }
+            }
             if !plan.is_depth_only() {
             let color = color_attachment(desc.ptr())?;
             send!(color, c"setPixelFormat:", (), usize => format(plan.color.format));
@@ -910,11 +914,32 @@ mod native {
             let pipeline = self.own(Owned::new(send!(self.0.device.ptr(), c"newRenderPipelineStateWithDescriptor:error:", Object,
                 Object => desc.ptr(), *mut Object => &mut error), "native graph render pipeline")?);
             let depth = if let Some(state) = plan.depth() {
-                let class = class(c"MTLDepthStencilDescriptor", "MTLDepthStencilDescriptor")?;
-                let raw = object(send!(class, c"alloc", Object), "MTLDepthStencilDescriptor alloc")?;
+                let depth_class = class(c"MTLDepthStencilDescriptor", "MTLDepthStencilDescriptor")?;
+                let raw = object(send!(depth_class, c"alloc", Object), "MTLDepthStencilDescriptor alloc")?;
                 let desc = Owned::new(send!(raw.as_ptr(), c"init", Object), "MTLDepthStencilDescriptor init")?;
                 send!(desc.ptr(), c"setDepthCompareFunction:", (), usize => compare(state.compare));
                 send!(desc.ptr(), c"setDepthWriteEnabled:", (), i8 => if state.write { 1 } else { 0 });
+                if let Some(stencil) = plan.stencil() {
+                    use crate::api::StencilOperation::*;
+                    let op = |value| match value { Keep => 0, Zero => 1, Replace => 2, IncrementClamp => 3, DecrementClamp => 4,
+                        Invert => 5, IncrementWrap => 6, DecrementWrap => 7 };
+                    let make_face = |face: crate::api::StencilFace| -> Result<Owned, GpuError> {
+                        let class = class(c"MTLStencilDescriptor", "MTLStencilDescriptor")?;
+                        let raw = object(send!(class, c"alloc", Object), "MTLStencilDescriptor alloc")?;
+                        let face_desc = Owned::new(send!(raw.as_ptr(), c"init", Object), "MTLStencilDescriptor init")?;
+                        send!(face_desc.ptr(), c"setStencilCompareFunction:", (), usize => compare(face.compare));
+                        send!(face_desc.ptr(), c"setStencilFailureOperation:", (), usize => op(face.fail));
+                        send!(face_desc.ptr(), c"setDepthFailureOperation:", (), usize => op(face.depth_fail));
+                        send!(face_desc.ptr(), c"setDepthStencilPassOperation:", (), usize => op(face.pass));
+                        send!(face_desc.ptr(), c"setReadMask:", (), u32 => u32::from(stencil.read_mask));
+                        send!(face_desc.ptr(), c"setWriteMask:", (), u32 => u32::from(stencil.write_mask));
+                        Ok(face_desc)
+                    };
+                    let front = make_face(stencil.front)?;
+                    let back = make_face(stencil.back)?;
+                    send!(desc.ptr(), c"setFrontFaceStencil:", (), Object => front.ptr());
+                    send!(desc.ptr(), c"setBackFaceStencil:", (), Object => back.ptr());
+                }
                 Some(self.own(Owned::new(send!(self.0.device.ptr(), c"newDepthStencilStateWithDescriptor:", Object,
                     Object => desc.ptr()), "newDepthStencilStateWithDescriptor:")?))
             } else { None };
@@ -1005,6 +1030,14 @@ mod native {
                 send!(attachment.as_ptr(), c"setLoadAction:", (), usize => if plan.preserve_depth() { 1 } else { LOAD_CLEAR });
                 send!(attachment.as_ptr(), c"setStoreAction:", (), usize => STORE);
                 send!(attachment.as_ptr(), c"setClearDepth:", (), f64 => f64::from(depth.clear));
+                if plan.stencil().is_some() {
+                    let stencil = object(send!(pass.as_ptr(), c"stencilAttachment", Object), "stencilAttachment")?;
+                    send!(stencil.as_ptr(), c"setTexture:", (), Object => depth.texture.ptr());
+                    send!(stencil.as_ptr(), c"setLevel:", (), usize => depth.mip as usize);
+                    send!(stencil.as_ptr(), c"setLoadAction:", (), usize => if plan.preserve_depth() { 1 } else { LOAD_CLEAR });
+                    send!(stencil.as_ptr(), c"setStoreAction:", (), usize => STORE);
+                    send!(stencil.as_ptr(), c"setClearStencil:", (), u32 => u32::from(depth.stencil_clear));
+                }
             }
             let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
             let encoder = object(send!(command.as_ptr(), c"renderCommandEncoderWithDescriptor:", Object,
@@ -1012,6 +1045,7 @@ mod native {
             send!(encoder.as_ptr(), c"setRenderPipelineState:", (), Object => pipeline.pipeline.ptr());
             if let Some(depth) = &pipeline.depth {
                 send!(encoder.as_ptr(), c"setDepthStencilState:", (), Object => depth.ptr());
+                if let Some(stencil) = plan.stencil() { send!(encoder.as_ptr(), c"setStencilReferenceValue:", (), u32 => u32::from(stencil.reference)); }
             }
             debug_assert!(draw.scissor.validate(draw.extent).is_ok());
             let viewport = NativeViewport { x: f64::from(draw.viewport.x), y: f64::from(draw.viewport.y),

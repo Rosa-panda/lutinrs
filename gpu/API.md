@@ -62,7 +62,7 @@ Import `lutinrs_gpu::shader::{Graph, Expr, Float, Float2, Float3, Float4}`. A gr
 - Stage outputs: `varying`, `vertex`, `fragment`, `compute_map`, `validate_link`.
 - Produced stage types expose `spirv()` and `metal()` plus input/binding metadata. The graph path validates resource types and compiled stage linkage before native use.
 
-Construct color/depth graph state in `lutinrs_gpu::render_plan::{GraphRenderDescriptor, GraphDepthDescriptor, RenderPlan}` and fixed-function descriptors in `lutinrs_gpu::api`. These include sampler, view, vertex/instance layouts, draw ranges, blend, color/depth, depth bias, viewport and scissor. Depth-only creates no actual color attachment; MSAA resolves to an explicit separate single-sample color texture.
+Construct color/depth graph state in `lutinrs_gpu::render_plan::{GraphRenderDescriptor, GraphDepthDescriptor, RenderPlan}` and fixed-function descriptors in `lutinrs_gpu::api`. These include sampler, view, vertex/instance layouts, draw ranges, blend, color/depth, attachment-only stencil state, depth bias, viewport and scissor. Depth-only creates no actual color attachment; MSAA resolves to an explicit separate single-sample color texture.
 
 ## Additional crate modules
 
@@ -88,6 +88,7 @@ Run the following from the workspace root on a compatible native graphics host:
 | `textured_graph` | Uniform/mat4 and 2D color sampling |
 | `depth_graph` | Consecutive depth+color draw with preserved initialized contents |
 | `depth_only` | Vertex-only depth pass and later comparison sampling |
+| `stencil_graph` | Write and preserve a stencil mask for a fullscreen color draw |
 | `batch_graph` | One pass for shared-binding draw spans; device-local vertex input |
 | `msaa_graph` | Separate single-sample resolve target |
 | `mip_chain` | Native color mip generation and regional copy |
