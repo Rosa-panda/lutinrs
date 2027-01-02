@@ -3,16 +3,23 @@ use lutinrs_gpu::{Backend, BufferDescriptor, BufferUsage, Extent2d, TextureDescr
 use lutinrs_gpu::api::{ColorTargetState, CullMode, DrawRange, FilterMode, FrontFace, PrimitiveTopology, SamplerDescriptor, TextureAspect, TextureViewDescriptor, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode};
 use lutinrs_gpu::native_device::{DrawRequest, GraphBinding, GraphBindingResource, NativeDevice, VertexBufferBinding};
 use lutinrs_gpu::render_plan::GraphRenderDescriptor;
-use lutinrs_gpu::shader::{Float2, Float4, Graph};
+use lutinrs_gpu::shader::{Float, Float2, Float4, Graph};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let backend = if cfg!(any(target_os = "macos", target_os = "ios")) { Backend::Metal } else { Backend::Vulkan };
     let device = NativeDevice::open(backend)?;
+    let palette = std::env::args().any(|arg| arg == "--palette");
     let mut vertex = Graph::new()?;
     let position = vertex.input::<Float4>(0)?;
     let uv = vertex.input::<Float2>(1)?;
-    let matrix = vertex.uniform_mat4(2)?;
-    let position = vertex.transform(matrix, position)?;
+    let position = if palette {
+        let matrices = vertex.uniform_mat4_array(2, 2)?;
+        let index = vertex.vertex_uint_input_as_float::<Float>(2)?;
+        vertex.transform_palette_dynamic(matrices, index, position)?
+    } else {
+        let matrix = vertex.uniform_mat4(2)?;
+        vertex.transform(matrix, position)?
+    };
     let varying = vertex.varying(0, uv)?;
     let vertex = vertex.vertex(position, &[varying])?;
     let mut fragment = Graph::new()?;
@@ -24,11 +31,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let texel = fragment.sample(texture_input, sampler_input, uv)?;
     let output = fragment.mul(texel, tint)?;
     let fragment = fragment.fragment(output)?;
-    let attributes = [
+    let mut attributes = vec![
         VertexAttribute { location: 0, offset: 0, format: VertexFormat::Float32x4 },
         VertexAttribute { location: 1, offset: 16, format: VertexFormat::Float32x2 },
     ];
-    let layouts = [VertexBufferLayout { stride: 24, step: VertexStepMode::Vertex, attributes: &attributes }];
+    if palette { attributes.push(VertexAttribute { location: 2, offset: 24, format: VertexFormat::Uint32 }); }
+    let layouts = [VertexBufferLayout { stride: if palette { 28 } else { 24 }, step: VertexStepMode::Vertex, attributes: &attributes }];
     let pipeline = device.create_graph_pipeline(GraphRenderDescriptor {
         vertex: &vertex, fragment: &fragment, vertex_buffers: &layouts,
         color: ColorTargetState { format: TextureFormat::Rgba8Unorm, blend: None, write_mask: 0xf }, second_color: None, additional_colors: &[], blend_constant: [0.0; 4], alpha_to_coverage: false,
@@ -36,7 +44,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     })?;
     let values = [-0.75f32, -0.75, 0.0, 1.0, 0.0, 0.0,
         0.75, -0.75, 0.0, 1.0, 1.0, 0.0, 0.0, 0.75, 0.0, 1.0, 0.5, 1.0];
-    let bytes: Vec<u8> = values.into_iter().flat_map(f32::to_ne_bytes).collect();
+    let mut bytes = Vec::new();
+    for value in values.chunks_exact(6) {
+        bytes.extend(value.iter().copied().flat_map(f32::to_ne_bytes));
+        if palette { bytes.extend_from_slice(&1u32.to_ne_bytes()); }
+    }
     let vertices = device.create_buffer(BufferDescriptor::new(bytes.len() as u64, BufferUsage::VERTEX | BufferUsage::COPY_DESTINATION)?)?;
     device.write_buffer(&vertices, 0, &bytes)?;
     let texture = device.create_texture(TextureDescriptor::new(
@@ -51,10 +63,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         min_filter: FilterMode::Nearest, mag_filter: FilterMode::Nearest, mip_filter: FilterMode::Nearest,
         ..SamplerDescriptor::default()
     })?;
-    let matrix = device.create_buffer(BufferDescriptor::new(64, BufferUsage::UNIFORM | BufferUsage::COPY_DESTINATION)?)?;
+    let matrix = device.create_buffer(BufferDescriptor::new(if palette { 128 } else { 64 }, BufferUsage::UNIFORM | BufferUsage::COPY_DESTINATION)?)?;
     let identity: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
     let matrix_bytes: Vec<u8> = identity.into_iter().flat_map(f32::to_ne_bytes).collect();
-    device.write_buffer(&matrix, 0, &matrix_bytes)?;
+    if palette { device.write_buffer(&matrix, 0, &[0; 64])?; }
+    device.write_buffer(&matrix, if palette { 64 } else { 0 }, &matrix_bytes)?;
     let tint = device.create_buffer(BufferDescriptor::new(272, BufferUsage::UNIFORM | BufferUsage::COPY_DESTINATION)?)?;
     let tint_bytes: Vec<u8> = [1.0f32; 4].into_iter().flat_map(f32::to_ne_bytes).collect();
     device.write_buffer(&tint, 256, &tint_bytes)?;

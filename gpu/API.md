@@ -183,3 +183,7 @@ on both native backends. The #185 window/scene integration remains gated.
 Additional typed scalar/vector material math: `tan/asin/acos/atan/atan2`, `sinh/cosh/tanh`, `exp/log`, `trunc/round_even`, `distance/face_forward`, `fma`. Graphics and bounded element compute lower through GLSL.std.450 and corresponding MSL functions; domain/precision remain the native math contract.
 
 `vertex_uint_input_as_float<T>` accepts Uint32 / Uint32x2 / Uint32x4 native attributes and explicitly converts them into float graph values (useful for small bone/material indices). Layout validation checks unsigned source type and lane count; no implicit integer-to-float conversion. Above 2^24, float32 may round; general integer math and dynamic indexing of resources are not supplied by this entry.
+
+`uniform_mat4_array(binding,count)` and `transform_palette_at/transform_palette_dynamic` provide a bounded 1–64 matrix palette (64 bytes each, std140 column-major with 16-byte matrix stride; equivalent MSL inline array). Fixed out-of-range indices are rejected; dynamic index clamps/floors and treats nonfinite as zero. Existing aligned uniform-binding checks require the entire declared palette. This is a generic graphics transform building block, not a scene skinning implementation.
+
+`textured_graph --palette` exercises the actual unsigned vertex attribute plus dynamic two-matrix uniform palette with a zero matrix at slot 0 and identity at slot 1. This optional local consumer mode has not been run manually in the cloud.
