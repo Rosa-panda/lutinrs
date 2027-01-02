@@ -1,7 +1,8 @@
 //! Native local decoded bitmap options. Reference: pinned r188
 //! ImageBitmapLoader.js (46e0772a) setOptions, imageOrientation and
 //! premultiplyAlpha applied to decoded data rather than GPU upload.
-//! No browser bitmap, resize/filtering, async/abort or color-management host.
+//! Explicit nearest resize is native sample-domain data processing; no browser
+//! resize-quality filtering, async/abort or color-management host.
 use crate::{
     EncodedImageFormat,EncodedImageLoader,Loader,LoaderError,PixelFormat,
     TexelData,TextureError,TextureImage,
@@ -63,7 +64,61 @@ fn crop_and_flip<T:Copy>(
     Ok(data)
 }
 
+// Bound output to the existing TextureImage texel ceiling before allocation.
+const MAX_BITMAP_TEXELS:usize=16_777_216;
+fn resize_dimensions(w:u32,h:u32,width:Option<u32>,height:Option<u32>)->Result<(u32,u32),TextureError>{
+    if width==Some(0)||height==Some(0){return Err(TextureError::InvalidSize);}
+    let scaled=|original:u32,target:u32,base:u32|->Result<u32,TextureError>{
+        let rounded=(u64::from(original)*u64::from(target)+u64::from(base)/2)/u64::from(base);
+        u32::try_from(rounded.max(1)).map_err(|_|TextureError::TooLarge)
+    };
+    let (w,h)=match(width,height){
+        (None,None)=>(w,h),
+        (Some(width),None)=>(width,scaled(h,width,w)?),
+        (None,Some(height))=>(scaled(w,height,h)?,height),
+        (Some(width),Some(height))=>(width,height),
+    };
+    (w as usize).checked_mul(h as usize).filter(|&n|n>0&&n<=MAX_BITMAP_TEXELS).ok_or(TextureError::TooLarge)?;
+    Ok((w,h))
+}
+fn nearest_samples<T:Copy>(data:Vec<T>,channels:usize,sw:u32,sh:u32,dw:u32,dh:u32)->Result<Vec<T>,TextureError>{
+    if sw==dw&&sh==dh{return Ok(data);}
+    let len=(dw as usize).checked_mul(dh as usize).and_then(|n|n.checked_mul(channels)).ok_or(TextureError::TooLarge)?;
+    let mut out=Vec::new();out.try_reserve_exact(len).map_err(|_|TextureError::TooLarge)?;
+    // Destination pixel centers mapped to the source sample index, entirely
+    // in integers. Positive dimensions were validated by the caller.
+    let nearest=|index:u32,src:u32,dst:u32|->usize{
+        (((2*u64::from(index)+1)*u64::from(src))/(2*u64::from(dst)))as usize
+    };
+    let stride=sw as usize*channels;
+    for y in 0..dh{
+        let row=nearest(y,sh,dh)*stride;
+        for x in 0..dw{
+            let i=row+nearest(x,sw,dw)*channels;
+            out.extend_from_slice(&data[i..i+channels]);
+        }
+    }
+    Ok(out)
+}
 impl BitmapOptions{
+    /// Apply the existing crop/orientation/alpha options, then explicit
+    /// nearest-pixel resize. A missing second dimension preserves aspect
+    /// ratio rounded to nearest positive pixel. Both omitted keep size.
+    /// Samples and alpha are copied in their native representation; no
+    /// browser resizeQuality, interpolation, or implicit color conversion.
+    pub fn apply_resized(self,image:TextureImage,width:Option<u32>,height:Option<u32>)->Result<TextureImage,TextureError>{
+        let image=self.apply(image)?;
+        let (dw,dh)=resize_dimensions(image.width,image.height,width,height)?;
+        if (dw,dh)==(image.width,image.height){return Ok(image);}
+        let channels=image.format.channels();
+        let data=match image.data{
+            TexelData::U8(v)=>TexelData::U8(nearest_samples(v,channels,image.width,image.height,dw,dh)?),
+            TexelData::U16(v)=>TexelData::U16(nearest_samples(v,channels,image.width,image.height,dw,dh)?),
+            TexelData::F32(v)=>TexelData::F32(nearest_samples(v,channels,image.width,image.height,dw,dh)?),
+        };
+        TextureImage::new(dw,dh,1,image.format,data)
+    }
+
     /// Consume a native validated 2D image and apply explicit decoded-data
     /// orientation/crop and alpha association. Input alpha is straight.
     /// The caller should not subsequently request equivalent texture upload
@@ -144,6 +199,15 @@ impl EncodedBitmapLoader{
     pub fn set_options(&mut self,options:BitmapOptions)->&mut Self{self.options=options;self}
     pub fn parse(&self,bytes:&[u8])->Result<TextureImage,LoaderError>{
         EncodedImageLoader::new(self.format).parse_with_bitmap_options(bytes,self.options)
+    }
+    /// Decode then apply native bitmap options and explicit nearest resize.
+    pub fn parse_resized(&self,bytes:&[u8],width:Option<u32>,height:Option<u32>)->Result<TextureImage,LoaderError>{
+        let image=EncodedImageLoader::new(self.format).parse(bytes)?;
+        self.options.apply_resized(image,width,height).map_err(|e|match e{
+            TextureError::TooLarge=>LoaderError::Limit,
+            TextureError::UnsupportedFeature(_)=>LoaderError::Unsupported{line:0},
+            _=>LoaderError::Malformed{line:0},
+        })
     }
 }
 impl Loader for EncodedBitmapLoader{
