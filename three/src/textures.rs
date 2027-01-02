@@ -198,3 +198,18 @@ external_texture!(VideoTexture,Video);
 external_texture!(VideoFrameTexture,VideoFrame);
 external_texture!(FramebufferTexture,Framebuffer);
 external_texture!(ExternalTexture,GpuExternal);
+
+/// Six independently owned depth faces, with the same bounded CPU sampler
+/// as CubeTexture. GPU comparison sampling is renderer-stage functionality.
+texture_type!(CubeDepthTexture);
+impl CubeDepthTexture{
+    pub fn new(size:u32)->Result<Self,TextureError>{
+        let count=(size as usize).checked_mul(size as usize).filter(|&n|n>0&&n<=MAX_TEXELS/6).ok_or(TextureError::TooLarge)?;
+        let face=TextureImage::new(size,size,1,PixelFormat::Depth,TexelData::F32(vec![1.0;count]))?;
+        let mut texture=CubeTexture::new(std::array::from_fn(|_|face.clone()))?.0;
+        texture.generate_mipmaps=false;texture.min_filter=TextureFilter::Nearest;texture.mag_filter=TextureFilter::Nearest;Ok(Self(texture))
+    }
+}
+/// Source is the r188 name; explicit alias for consumers who prefer the
+/// qualified Rust name.
+pub type TextureSource=Source;

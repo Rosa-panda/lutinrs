@@ -138,7 +138,48 @@ macro_rules! attribute_data { ($($variant:ident:$t:ty),+) => {
         fn all_finite(&self)->bool{match self{$(Self::$variant(v)=>v.array().iter().all(|x|x.decode(false).is_finite())),+}}
     }
 }; }
-attribute_data!(F32:f32,F64:f64,U8:u8,U16:u16,U32:u32,I8:i8,I16:i16,I32:i32);
+/// IEEE 754 binary16 storage. Decoding preserves signed zero and subnormals;
+/// encoding rejects non-finite/out-of-range values, like other safe attributes.
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub struct Float16(pub u16);
+impl AttributeScalar for Float16{
+    fn decode(self,_:bool)->f64{
+        let sign=if self.0&0x8000!=0{-1.0}else{1.0};let exp=(self.0>>10)&31;let frac=self.0&1023;
+        if exp==31{return if frac==0{sign*f64::INFINITY}else{f64::NAN};}
+        if exp==0{sign*f64::from(frac)*2f64.powi(-24)}else{sign*(1.0+f64::from(frac)/1024.0)*2f64.powi(i32::from(exp)-15)}
+    }
+    fn encode(value:f64,_:bool)->Result<Self,AttributeError>{
+        if !value.is_finite()||value.abs()>65504.0{return Err(AttributeError::InvalidValue);}
+        let sign=if value.is_sign_negative(){0x8000}else{0};let v=value.abs();
+        if v<2f64.powi(-14){return Ok(Self(sign| (v*2f64.powi(24)).round_ties_even() as u16));}
+        let mut e=v.log2().floor() as i32;
+        // Correct log2's possible boundary rounding before quantizing.
+        if v<2f64.powi(e){e-=1;}else if v>=2f64.powi(e+1){e+=1;}
+        let mut m=(v*2f64.powi(10-e)).round_ties_even()as u16;
+        if m==2048{e+=1;m=1024;}
+        Ok(Self(sign|((e+15)as u16)<<10|(m-1024)))
+    }
+}
+/// Byte storage with saturating and ties-to-even conversion when unnormalized.
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub struct Uint8Clamped(pub u8);
+impl AttributeScalar for Uint8Clamped{
+    fn decode(self,normalized:bool)->f64{self.0.decode(normalized)}
+    fn encode(value:f64,normalized:bool)->Result<Self,AttributeError>{
+        if !value.is_finite(){return Err(AttributeError::InvalidValue);}
+        let v=if normalized{value*255.0}else{value};Ok(Self(v.clamp(0.0,255.0).round_ties_even() as u8))
+    }
+}
+attribute_data!(F32:f32,F64:f64,U8:u8,U16:u16,U32:u32,I8:i8,I16:i16,I32:i32,F16:Float16,U8Clamped:Uint8Clamped);
+pub type Float32BufferAttribute=BufferAttribute<f32>;
+pub type Float16BufferAttribute=BufferAttribute<Float16>;
+pub type Uint32BufferAttribute=BufferAttribute<u32>;
+pub type Int32BufferAttribute=BufferAttribute<i32>;
+pub type Uint16BufferAttribute=BufferAttribute<u16>;
+pub type Int16BufferAttribute=BufferAttribute<i16>;
+pub type Uint8BufferAttribute=BufferAttribute<u8>;
+pub type Int8BufferAttribute=BufferAttribute<i8>;
+pub type Uint8ClampedBufferAttribute=BufferAttribute<Uint8Clamped>;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct InterleavedBuffer<T:AttributeScalar>{array:Vec<T>,stride:usize,state:UpdateState}
@@ -297,4 +338,14 @@ impl BufferGeometryData{
         let indices=match &self.index{Some(i)=>i.clone(),None=>(0..n as u32).collect()};
         let mesh=BufferGeometry{positions,normals,uvs,colors,indices};mesh.validate()?;Ok(mesh)
     }
+}
+
+/// Instance geometry keeps its base geometry and an independent draw count.
+/// Interleaved instance attributes can be stored with InstancedInterleavedBuffer.
+/// GPU draw submission remains renderer-owned.
+#[derive(Clone,Debug,Default,PartialEq)]
+pub struct InstancedBufferGeometry{pub geometry:BufferGeometryData,pub instance_count:Option<u32>}
+impl InstancedBufferGeometry{
+    pub fn new(geometry:BufferGeometryData,instance_count:Option<u32>)->Result<Self,AttributeError>{geometry.validate()?;Ok(Self{geometry,instance_count})}
+    pub fn effective_instance_count(&self,available:u32)->u32{self.instance_count.map_or(available,|n|n.min(available))}
 }
