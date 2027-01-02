@@ -15,6 +15,7 @@
 - [完整 src 文件索引](docs/r188/source-tree.md)：来自固定 Git tree 的实际 767 个文件（其中 766 个 JavaScript），不是兼容性计数。每个文件均保留，不从文件名推断功能。
 - [Core / Scene / Objects / Camera / Light / Material 逐符号清单](docs/r188/core-scene.md)：依据对应官方 class 源码的方法和字段；已核的映射列出具体文件和 Rust 符号。其他条目保持未审。该表不展开后端节点图、浏览器权限或平台设备交互的内部代码。
 - [UniformsUtils 逐符号清单](docs/r188/uniforms.md)：纯内存 typed uniform map clone/merge/group clone；运行验证待本地。
+- [GeometryCompressionUtils addon 逐符号清单](docs/r188/geometry-compression.md)：native standalone CPU encoding/decoding payload；非原版字节兼容，GPU 阶段未启动。
 - [r188 几何严格数组对照脚本](tests/r188_parity.mjs)：固定官方源码、相同参数、逐 position/normal/uv/index 严格顺序比较；展开诊断不算严格通过。
 
 ## 本地专项交接
