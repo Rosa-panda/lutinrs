@@ -202,6 +202,19 @@ pub struct NativeImageMappedComputePass<'a>{pub pass:NativeImageComputePass<'a>,
 #[derive(Clone,Copy)]
 pub struct NativeShapedImageComputePass<'a>{pub pipeline:&'a NativeImageComputePipeline,pub source:(&'a NativeImage,u32,u32),pub second:Option<(&'a NativeImage,u32,u32)>,pub destination:(&'a NativeImage,u32,u32),pub mapping:Option<ImageComputeMapping>}
 struct ShapedStorageProxy<'a>{image:&'a NativeImage,mip:u32,layer:u32,index:usize,texture:NativeTexture}
+/// A regular owned storage texture mip or a selected owned array/cube mip/layer.
+#[derive(Clone,Copy)]
+pub enum NativeImageComputeTarget<'a>{Texture(&'a NativeTexture,u32),Shaped(&'a NativeImage,u32,u32)}
+/// Ordered typed transformations may mix regular 2D and shaped storage resources.
+#[derive(Clone,Copy)]
+pub struct NativeMixedImageComputePass<'a>{pub pipeline:&'a NativeImageComputePipeline,pub source:NativeImageComputeTarget<'a>,pub second:Option<NativeImageComputeTarget<'a>>,pub destination:NativeImageComputeTarget<'a>,pub mapping:Option<ImageComputeMapping>}
+#[derive(Clone,Copy)]
+enum StorageTargetRef<'a>{Texture(&'a NativeTexture,u32),Proxy(usize)}
+impl<'a> StorageTargetRef<'a>{
+    fn resolve<'b>(self,proxies:&'b [ShapedStorageProxy<'_>])->(&'b NativeTexture,u32) where 'a:'b {
+        match self{Self::Texture(texture,mip)=>(texture,mip),Self::Proxy(slot)=>(&proxies[slot].texture,0)}
+    }
+}
 
 #[cfg(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows"))]
 pub(crate) struct PreparedImageComputePass<'a,P,T,B> {
@@ -998,28 +1011,53 @@ impl NativeDevice {
         let texture={let _=descriptor;return Err(GpuError::NotImplemented(self.backend));};
         let slot=proxies.len();proxies.push(ShapedStorageProxy{image,mip,layer,index,texture});Ok(slot)
     }
+    fn mixed_storage_target<'a>(&self,proxies:&mut Vec<ShapedStorageProxy<'a>>,target:NativeImageComputeTarget<'a>)->Result<StorageTargetRef<'a>,GpuError>{
+        match target {
+            NativeImageComputeTarget::Texture(texture,mip)=>Ok(StorageTargetRef::Texture(texture,mip)),
+            NativeImageComputeTarget::Shaped(image,mip,layer)=>Ok(StorageTargetRef::Proxy(self.shaped_storage_proxy(proxies,(image,mip,layer))?)),
+        }
+    }
+
     /// Native typed storage transforms on selected shaped mip/layers, no copy.
     /// Distinct subresources per pass; ordered passes may consume prior outputs.
     pub fn execute_shaped_image_compute_passes(&self,passes:&[NativeShapedImageComputePass<'_>])->Result<(),GpuError>{
         if passes.is_empty()||passes.len()>64{return Err(GpuError::InvalidDescriptor("shaped image compute requires 1..64 passes"));}
+        let mixed:Vec<_>=passes.iter().map(|pass|NativeMixedImageComputePass{
+            pipeline:pass.pipeline,
+            source:NativeImageComputeTarget::Shaped(pass.source.0,pass.source.1,pass.source.2),
+            second:pass.second.map(|(image,mip,layer)|NativeImageComputeTarget::Shaped(image,mip,layer)),
+            destination:NativeImageComputeTarget::Shaped(pass.destination.0,pass.destination.1,pass.destination.2),
+            mapping:pass.mapping,
+        }).collect();self.execute_mixed_image_compute_passes(&mixed)
+    }
+
+    /// Direct typed native operations between regular 2D mips and shaped layers, with
+    /// optional per-input rectangle origins. No intermediate allocation or image copy.
+    pub fn execute_mixed_image_compute_passes(&self,passes:&[NativeMixedImageComputePass<'_>])->Result<(),GpuError>{
+        if passes.is_empty()||passes.len()>64{return Err(GpuError::InvalidDescriptor("mixed image compute requires 1..64 passes"));}
         let mut proxies=Vec::with_capacity(passes.len()*3);let mut indices=Vec::with_capacity(passes.len());
         for pass in passes{
-            let source=self.shaped_storage_proxy(&mut proxies,pass.source)?;let destination=self.shaped_storage_proxy(&mut proxies,pass.destination)?;let second=pass.second.map(|texture|self.shaped_storage_proxy(&mut proxies,texture)).transpose()?;
-            if source==destination||second.is_some_and(|second|second==source||second==destination){return Err(GpuError::InvalidDescriptor("shaped image compute requires distinct mip/layers within a pass"));}
+            let source=self.mixed_storage_target(&mut proxies,pass.source)?;
+            let destination=self.mixed_storage_target(&mut proxies,pass.destination)?;
+            let second=pass.second.map(|target|self.mixed_storage_target(&mut proxies,target)).transpose()?;
             indices.push((source,destination,second));
         }
         let mut native=Vec::with_capacity(passes.len());
         for (pass,&(source,destination,second)) in passes.iter().zip(&indices){
-            let source=&proxies[source].texture;let destination=&proxies[destination].texture;let second=second.map(|slot|&proxies[slot].texture);
+            let source=source.resolve(&proxies);let destination=destination.resolve(&proxies);let second=second.map(|slot|slot.resolve(&proxies));
+            let native_pass=NativeImageComputePass{pipeline:pass.pipeline,source,destination,second};
+            let extents=self.validate_image_compute_pass(native_pass)?;
             let region=if let Some(mapping)=pass.mapping{mapping}else{
-                let extent=source.descriptor.extent();if destination.descriptor.extent()!=extent||second.is_some_and(|s|s.descriptor.extent()!=extent){return Err(GpuError::InvalidDescriptor("whole shaped image compute requires matching extents"));}
-                ImageComputeMapping{source_origin:[0;2],destination_origin:[0;2],second_origin:second.map(|_|[0;2]),extent}
+                if extents[0]!=extents[1]||extents[0]!=extents[2]{return Err(GpuError::InvalidDescriptor("whole mixed image compute requires matching extents"));}
+                ImageComputeMapping{source_origin:[0;2],destination_origin:[0;2],second_origin:second.map(|_|[0;2]),extent:extents[0]}
             };
-            native.push(NativeImageMappedComputePass{pass:NativeImageComputePass{pipeline:pass.pipeline,source:(source,0),destination:(destination,0),second:second.map(|t|(t,0))},mapping:region});
+            native.push(NativeImageMappedComputePass{pass:native_pass,mapping:region});
         }
         let result=self.execute_image_compute_mapped_regions(&native);
-        if result.is_ok(){for (_,destination,_) in indices{let proxy=&proxies[destination];proxy.image.initialized[proxy.index].set(true);}}
-        else{for proxy in proxies{proxy.image.initialized[proxy.index].set(false);}}result
+        if result.is_ok(){
+            for (_,destination,_) in indices{if let StorageTargetRef::Proxy(slot)=destination{let proxy=&proxies[slot];proxy.image.initialized[proxy.index].set(true);}}
+        }else{for proxy in proxies{proxy.image.initialized[proxy.index].set(false);}}
+        result
     }
 
     pub fn create_compute_pipeline(&self, shader: &crate::shader::ComputeMapShader) -> Result<NativeComputePipeline, GpuError> {
