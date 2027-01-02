@@ -34,6 +34,7 @@ mod mtl;
 mod geometry_utils;
 mod surface_sampler;
 mod hull;
+mod parametric;
 mod lights;
 mod loaders;
 mod materials;
@@ -85,6 +86,7 @@ pub use glb::{export_glb, export_gltf_json, export_glb_with_gpu_instances, expor
 pub use hdr::{HDRLoader,RGBELoader};
 pub use helpers::{ArrowHelper,AxesHelper,Box3Helper,BoxHelper,CameraHelper,GridHelper,PlaneHelper,PolarGridHelper,SphereHelper,DirectionalLightHelper,HemisphereLightHelper,PointLightHelper,SpotLightHelper};
 pub use ies::{IESLoader,IesError,IesVersion,IesHorizontalSymmetry,IesMetadata,IesProfile,IES_TILT_SAMPLES,IES_TWIST_SAMPLES};
+pub use parametric::{ParametricGeometry,ParametricOptions,ParametricFunctions,ParametricPoint};
 pub use hull::{ConvexHull,ConvexGeometry,HullFace};
 pub use surface_sampler::{MeshSurfaceSampler,SurfaceSample};
 pub use geometry_utils::{TangentSpaceGenerator,AngleWeightedTangentSpace,compute_tangent_space_with,compute_corner_tangents,compute_mikk_tspace_tangents,InterleavedAttributes,interleave_attributes,deinterleave_attribute,deinterleave_geometry,compute_morphed_attributes,to_creased_normals,GeometryMergeGroups,TriangleDrawMode,merge_attributes,merge_geometries,merge_geometry_data,deep_clone_attribute,remap_attribute,estimate_bytes_used,merge_vertices,merge_groups,to_triangles_draw_mode};

@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 441,
+  "count": 445,
   "examples": [
     {
       "name": "model",
@@ -4455,6 +4455,46 @@
       "source_path": "src/hull.rs",
       "source_line": 20,
       "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ParametricGeometry",
+      "rust_path": "lutinrs_three::ParametricGeometry",
+      "category": "geometry",
+      "source_path": "src/parametric.rs",
+      "source_line": 24,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ParametricOptions",
+      "rust_path": "lutinrs_three::ParametricOptions",
+      "category": "geometry",
+      "source_path": "src/parametric.rs",
+      "source_line": 11,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ParametricFunctions",
+      "rust_path": "lutinrs_three::ParametricFunctions",
+      "category": "geometry",
+      "source_path": "src/parametric.rs",
+      "source_line": 74,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ParametricPoint",
+      "rust_path": "lutinrs_three::ParametricPoint",
+      "category": "geometry",
+      "source_path": "src/parametric.rs",
+      "source_line": 6,
+      "declared_as": "type",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
     }

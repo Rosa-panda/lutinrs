@@ -423,3 +423,7 @@ Pinned r188 MeshSurfaceSampler: borrowed immutable typed triangle geometry, one-
 ### Native convex hull and ConvexGeometry (source-only)
 
 Pinned r188 addon API comparison. Independent bounded incremental convex hull from finite noncoplanar points: wide initial tetrahedron, outward face planes, visible patch cancellation/single horizon, full input enclosure check and existing independent ConvexSolid manifold validation. Explicit tolerance in world units, point/ray query, flat normals, ordinary Node/Scene base-point traversal with authored transforms/instance matrices. Native algorithm is not the upstream Quickhull acceleration or exact predicates; nearly coplanar/precision-ambiguous cases fail explicitly, work/vertex/face limits apply. This is convex hull generation and not arbitrary exact mesh-vs-mesh CSG. No cloud verification.
+
+### ParametricGeometry and ordinary surface functions (source-only)
+
+Pinned r188 addon source comparison: regular UV-indexed surface grid with original f64 callback contract, bounded central/endpoint differences or caller analytic derivatives/normals, finite f32 mesh output. Explicit options and analytic plane/curved-plane/Möbius/Klein immersion functions. Singular derivatives reject unless the caller supplies valid normals. No callback serialization, closed-solids/topological guarantee for immersed/nonorientable surfaces, or cloud verification.
