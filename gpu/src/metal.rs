@@ -674,6 +674,20 @@ mod native {
             self.complete(command, &[image, &staging])
         }
 
+        #[allow(clippy::too_many_arguments)]
+        pub(crate) fn copy_texture_shaped(&self,texture:&Rc<PersistentResource>,texture_mip:u32,image:&Rc<PersistentResource>,image_mip:u32,layer:u32,extent:crate::Extent2d,to_image:bool)->Result<(),GpuError>{
+            self.same(texture)?;self.same(image)?;
+            if Rc::ptr_eq(texture,image) || to_image&&texture.initialized_mips.get()&(1<<texture_mip)==0 {return Err(GpuError::InvalidDescriptor("texture/image transfer requires distinct resources and initialized source"));}
+            let (source,destination,src_level,dst_level,src_slice,dst_slice)=if to_image {(texture,image,texture_mip,image_mip,0,layer)}else{(image,texture,image_mip,texture_mip,layer,0)};
+            let _pool=Pool::new()?;
+            let command=object(send!(self.0.queue.ptr(),c"commandBuffer",Object),"commandBuffer")?;
+            let blit=object(send!(command.as_ptr(),c"blitCommandEncoder",Object),"blitCommandEncoder")?;
+            let origin=Origin{x:0,y:0,z:0};let size=Size{width:extent.width() as usize,height:extent.height() as usize,depth:1};
+            send!(blit.as_ptr(),c"copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:",(),Object=>source.ptr(),usize=>src_slice as usize,usize=>src_level as usize,Origin=>origin,Size=>size,Object=>destination.ptr(),usize=>dst_slice as usize,usize=>dst_level as usize,Origin=>origin);
+            send!(blit.as_ptr(),c"endEncoding",());let completed=self.complete(command,&[texture,image]);
+            if !to_image{Self::set_initialized(texture,texture_mip,completed.is_ok());}completed
+        }
+
         pub(crate) fn copy_shaped_images(&self, source: &Rc<PersistentResource>, destination: &Rc<PersistentResource>,
             copies: &[crate::native_device::ImageCopyRegion]) -> Result<(), GpuError> {
             self.same(source)?; self.same(destination)?;

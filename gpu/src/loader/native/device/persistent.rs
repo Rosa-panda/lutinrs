@@ -375,6 +375,31 @@ impl PersistentDevice {
         completed
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn copy_texture_shaped(&self,texture:&Rc<PersistentTexture>,texture_mip:u32,image:&Rc<ShapedImage>,image_mip:u32,layer:u32,extent:crate::Extent2d,to_image:bool)->Result<(),GpuError>{
+        self.texture_owner(texture)?;
+        if !Rc::ptr_eq(&self.0,&image.context){return Err(GpuError::InvalidDescriptor("foreign shaped image"));}
+        let (tex_next,img_next)=if to_image {(TRANSFER_SRC,TRANSFER_DST)}else{(TRANSFER_DST,TRANSFER_SRC)};
+        let (tex_index,tex_stage,tex_barrier)=texture.transition(texture_mip,tex_next)?;
+        let (img_index,img_stage,img_barrier,_)=image.transfer_state(image_mip,layer,img_next)?;
+        let (source,destination,src_layers,dst_layers)=if to_image {(tex_barrier.image,img_barrier.image,[1,texture_mip,0,1],[1,image_mip,layer,1])}else{(img_barrier.image,tex_barrier.image,[1,image_mip,layer,1],[1,texture_mip,0,1])};
+        let region=ImageCopy{src_layers,src_offset:[0;3],dst_layers,dst_offset:[0;3],extent:[extent.width(),extent.height(),1]};
+        let library=&self.0.library;
+        let copy=direct_command!(library,c"vkCmdCopyImage","vkCmdCopyImage",CopyImage);
+        let barrier=direct_command!(library,c"vkCmdPipelineBarrier","vkCmdPipelineBarrier",PipelineBarrier);
+        let session=CommandSession::begin(&self.0)?;
+        // SAFETY: both native owners live until completion; exact full extents,
+        // matching formats, distinct allocations and directed transfer layouts.
+        unsafe{
+            barrier(session.command,tex_stage,TRANSFER_STAGE,0,0,ptr::null(),0,ptr::null(),1,(&tex_barrier as *const ImageBarrier).cast());
+            barrier(session.command,img_stage,TRANSFER_STAGE,0,0,ptr::null(),0,ptr::null(),1,(&img_barrier as *const ImageBarrier).cast());
+            copy(session.command,source,TRANSFER_SRC,destination,TRANSFER_DST,1,&region);
+        }
+        let completed=session.finish(&self.0,||{std::mem::forget(Rc::clone(texture));std::mem::forget(Rc::clone(image));std::mem::forget(Rc::clone(&self.0));});
+        texture.set_layout(tex_index,if completed.is_ok(){tex_next}else{UNKNOWN});image.layouts[img_index].set(if completed.is_ok(){img_next}else{UNKNOWN});
+        completed
+    }
+
     pub(crate) fn copy_shaped_images(&self, source: &Rc<ShapedImage>, destination: &Rc<ShapedImage>, copies: &[crate::native_device::ImageCopyRegion]) -> Result<(), GpuError> {
         self.0.active()?;
         if !Rc::ptr_eq(&self.0, &source.context) || !Rc::ptr_eq(&self.0, &destination.context) {

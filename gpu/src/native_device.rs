@@ -1524,6 +1524,38 @@ impl NativeDevice {
         self.copy_image_regions(source, destination, &[ImageCopyRegion { source: source_region, destination: destination_region }])
     }
 
+    /// Transfer a complete rendered/processed 2D color mip into an exact-format
+    /// array layer or cube face, directly on the GPU with no host staging.
+    pub fn copy_texture_to_image(&self,texture:&NativeTexture,texture_mip:u32,image:&NativeImage,image_mip:u32,layer:u32)->Result<(),GpuError>{
+        self.copy_texture_image_inner(texture,texture_mip,image,image_mip,layer,true)
+    }
+    /// Reverse native transfer: a sampled shaped layer into a 2D target.
+    pub fn copy_image_to_texture(&self,image:&NativeImage,image_mip:u32,layer:u32,texture:&NativeTexture,texture_mip:u32)->Result<(),GpuError>{
+        self.copy_texture_image_inner(texture,texture_mip,image,image_mip,layer,false)
+    }
+    fn copy_texture_image_inner(&self,texture:&NativeTexture,texture_mip:u32,image:&NativeImage,image_mip:u32,layer:u32,to_image:bool)->Result<(),GpuError>{
+        use crate::image::{ImageShape,ImageUsage};
+        self.require_backend(texture.backend)?;self.require_backend(image.backend)?;
+        let tex=texture.descriptor;let img=image.descriptor;
+        if !matches!(img.shape(),ImageShape::D2{..}|ImageShape::Cube{..}) || img.format().color_texture_format()!=Some(tex.format()) || tex.samples()!=1 || texture_mip>=tex.mip_levels() || image_mip>=img.mips() {
+            return Err(GpuError::InvalidDescriptor("texture/image copy requires exact color format and single-sample 2D layer"));
+        }
+        let tex_usage=if to_image {TextureUsage::COPY_SOURCE}else{TextureUsage::COPY_DESTINATION};
+        let img_usage=if to_image {ImageUsage::COPY_DESTINATION}else{ImageUsage::COPY_SOURCE};
+        if !tex.usage().contains(tex_usage)||!img.usage().contains(img_usage){return Err(GpuError::InvalidDescriptor("texture/image transfer usage missing"));}
+        let index=img.subresource_index(image_mip,layer)?;
+        let extent=tex.extent().mip(texture_mip)?;let other_extent=img.extent().mip(image_mip)?;
+        if extent.width()!=other_extent.width()||extent.height()!=other_extent.height()||other_extent.depth()!=1 || !to_image&&!image.initialized[index].get(){return Err(GpuError::InvalidDescriptor("texture/image transfer requires matching full extents and initialized source"));}
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        let result=self.metal.copy_texture_shaped(&texture.metal,texture_mip,&image.metal,image_mip,layer,extent,to_image);
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        let result=self.vulkan.copy_texture_shaped(&texture.vulkan,texture_mip,&image.vulkan,image_mip,layer,extent,to_image);
+        #[cfg(not(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows")))]
+        let result=Err(GpuError::NotImplemented(self.backend));
+        if to_image || result.is_err(){image.initialized[index].set(result.is_ok());}
+        result
+    }
+
     /// Copy 1..64 independent matching regions between owned images in one native submission.
     /// For a same-image copy, source and destination mip/layer sets must be disjoint.
     /// No source or destination subresource may repeat within its image.

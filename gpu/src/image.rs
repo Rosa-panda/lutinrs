@@ -90,6 +90,35 @@ pub struct BlockLayout { pub width: u32, pub height: u32, pub bytes: u32 }
 pub enum CompressionFamily { Bc, Etc2Eac, AstcLdr }
 
 impl ImageFormat {
+    // Exact same native texel layout as the ordinary 2D texture vocabulary.
+    pub(crate) const fn color_texture_format(self)->Option<crate::TextureFormat>{
+        match self {
+            Self::R8Unorm=>Some(crate::TextureFormat::R8Unorm),
+            Self::R8Snorm=>Some(crate::TextureFormat::R8Snorm),
+            Self::Rg8Unorm=>Some(crate::TextureFormat::Rg8Unorm),
+            Self::Rg8Snorm=>Some(crate::TextureFormat::Rg8Snorm),
+            Self::Rgba8Unorm=>Some(crate::TextureFormat::Rgba8Unorm),
+            Self::Rgba8Srgb=>Some(crate::TextureFormat::Rgba8Srgb),
+            Self::Rgba8Snorm=>Some(crate::TextureFormat::Rgba8Snorm),
+            Self::Bgra8Unorm=>Some(crate::TextureFormat::Bgra8Unorm),
+            Self::Bgra8Srgb=>Some(crate::TextureFormat::Bgra8Srgb),
+            Self::R16Unorm=>Some(crate::TextureFormat::R16Unorm),
+            Self::R16Snorm=>Some(crate::TextureFormat::R16Snorm),
+            Self::Rg16Unorm=>Some(crate::TextureFormat::Rg16Unorm),
+            Self::Rg16Snorm=>Some(crate::TextureFormat::Rg16Snorm),
+            Self::Rgba16Unorm=>Some(crate::TextureFormat::Rgba16Unorm),
+            Self::Rgba16Snorm=>Some(crate::TextureFormat::Rgba16Snorm),
+            Self::R16Float=>Some(crate::TextureFormat::R16Float),
+            Self::Rg16Float=>Some(crate::TextureFormat::Rg16Float),
+            Self::Rgba16Float=>Some(crate::TextureFormat::Rgba16Float),
+            Self::R32Float=>Some(crate::TextureFormat::R32Float),
+            Self::Rg32Float=>Some(crate::TextureFormat::Rg32Float),
+            Self::Rgba32Float=>Some(crate::TextureFormat::Rgba32Float),
+            Self::Rgb10a2Unorm=>Some(crate::TextureFormat::Rgb10a2Unorm),
+            Self::Rg11b10Float=>Some(crate::TextureFormat::Rg11b10Float),
+            _=>None,
+        }
+    }
     pub const BC1_RGBA_UNORM: Self = Self::Bc1Unorm;
     pub const BC1_RGBA_SRGB: Self = Self::Bc1Srgb;
 
