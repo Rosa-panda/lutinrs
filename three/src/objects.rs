@@ -285,12 +285,22 @@ impl From<MultiMesh> for Node{fn from(v:MultiMesh)->Node{Node::Additional(Box::n
 #[derive(Clone,Debug,PartialEq)]
 pub struct TypedMesh{
     pub object:Object3D,pub geometry:crate::BufferGeometryData,pub materials:Vec<MeshStandardMaterial>,
+    /// Static morph influences in target order. Animation ownership remains separate.
+    pub morph_weights:Vec<f32>,
 }
 impl TypedMesh{
     pub fn new(geometry:crate::BufferGeometryData,materials:Vec<MeshStandardMaterial>)->Result<Self,ObjectError>{
         geometry.validate().map_err(|_|ObjectError::InvalidParameter)?;
         if materials.is_empty()||materials.len()>4096||geometry.groups.iter().any(|g|g.material_index>=materials.len()){return Err(ObjectError::InvalidParameter);}
-        Ok(Self{object:Object3D::new(),geometry,materials})
+        let morph_weights=vec![0.0;geometry.morph_target_count()];
+        Ok(Self{object:Object3D::new(),geometry,materials,morph_weights})
+    }
+    pub fn set_morph_weights(&mut self,weights:&[f32])->Result<(),ObjectError>{
+        if weights.len()!=self.geometry.morph_target_count()||weights.iter().any(|w|!w.is_finite()){return Err(ObjectError::InvalidParameter);}
+        self.morph_weights=weights.to_vec();Ok(())
+    }
+    pub fn baked_geometry(&self)->Result<crate::BufferGeometryData,ObjectError>{
+        self.geometry.bake_morphs(&self.morph_weights).map_err(|_|ObjectError::InvalidParameter)
     }
     pub fn to_group(&self)->Result<Group,ObjectError>{
         // Preview is a derived copy. Keep authoritative typed channels on
@@ -301,7 +311,7 @@ impl TypedMesh{
         if channels.len()>1{return Err(ObjectError::UnsupportedFeature("multiple sampled UV channels in legacy preview"));}
         let channel=channels.iter().copied().next().unwrap_or(0);
         let mut materials=self.materials.clone();
-        let mut data=self.geometry.clone();
+        let mut data=self.baked_geometry()?;
         if channel!=0{
             let name=match channel{1=>"uv1",2=>"uv2",3=>"uv3",_=>return Err(ObjectError::InvalidParameter)};
             let uv=data.attributes.get(name).cloned().ok_or(ObjectError::InvalidReference)?;

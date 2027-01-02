@@ -251,8 +251,9 @@ impl Query<'_>{
         Ok(())
     }
     fn typed_mesh(&mut self,m:&crate::TypedMesh,world:Matrix4,path:&NodePath)->Result<(),RaycastError>{
-        let data=&m.geometry;data.validate().map_err(|_|RaycastError::UnsupportedFeature("invalid typed attributes"))?;
-        if !data.morph_attributes.is_empty(){return Err(RaycastError::UnsupportedFeature("morph target raycast"));}
+        let baked;
+        let data=if m.geometry.morph_attributes.is_empty(){&m.geometry}else{baked=m.baked_geometry().map_err(|_|RaycastError::UnsupportedFeature("invalid morph weights"))?;&baked};
+        data.validate().map_err(|_|RaycastError::UnsupportedFeature("invalid typed attributes"))?;
         let n=data.vertex_count().map_err(|_|RaycastError::TooLarge)?;if n>1_000_000{return Err(RaycastError::TooLarge);}
         let generated;let indices=if let Some(index)=&data.index{index.as_slice()}else{generated=(0..n as u32).collect::<Vec<_>>();generated.as_slice()};
         let lo=data.draw_range.start;let hi=lo.checked_add(data.draw_range.count.unwrap_or(indices.len().saturating_sub(lo))).ok_or(RaycastError::TooLarge)?;
@@ -369,12 +370,14 @@ fn node_bounds(node:&Node,parent:Matrix4,precise:bool,visible:bool,depth:usize,b
         Node::Additional(a)=>match a.as_ref(){
             crate::AdditionalObject::MultiMesh(m)=>for p in &m.primitives{position_bounds(&p.geometry.positions,world,precise,budget,out)?;},
             crate::AdditionalObject::TypedMesh(m)=>{
-                let n=m.geometry.vertex_count().map_err(|_|MathError::InvalidParameter)?;let targets=m.geometry.morph_attributes.get("position").map_or(0,Vec::len);
+                let n=m.geometry.vertex_count().map_err(|_|MathError::InvalidParameter)?;let targets=m.geometry.morph_target_count();
                 let cost=n.checked_mul(targets+1).ok_or(MathError::InvalidParameter)?;*budget=budget.checked_add(cost).filter(|&n|n<=8_000_000).ok_or(MathError::InvalidParameter)?;
-                let b=m.geometry.compute_bounding_box().map_err(|_|MathError::InvalidParameter)?;
-                // Typed data may have morph targets, so use its explicit
-                // conservative authored-target bounds regardless of precise.
-                out.union(b.transformed(world)?);
+                let baked;let data=if targets==0{&m.geometry}else{baked=m.baked_geometry().map_err(|_|MathError::InvalidParameter)?;&baked};
+                if precise{
+                    let a=data.attributes.get("position").ok_or(MathError::InvalidParameter)?;
+                    for i in 0..n{let get=|c|a.get_component(i,c).map(|v|v as f32).map_err(|_|MathError::InvalidParameter);out.expand_by_point(world.transform_point(Vector3::new(get(0)?,get(1)?,get(2)?))?);}
+                }else{out.union(data.compute_bounding_box().map_err(|_|MathError::InvalidParameter)?.transformed(world)?);}
+
             }
             crate::AdditionalObject::Batched(m)=>{
                 let mut local=std::collections::HashMap::new();

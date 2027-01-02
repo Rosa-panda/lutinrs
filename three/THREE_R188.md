@@ -181,3 +181,9 @@ Raycaster now reads typed static positions, normals, UV0 and UV1 directly with m
 ### Math and typed vertex adapters
 
 Checked `from_buffer_attribute`/mutable setters are shared by Vector2/3/4, Quaternion, and Color. Added RGB color-space copy/conversion and interpolation helpers, Euler/OrderedEuler arrays and vector setters, checked flat-slice quaternion multiply/slerp, and typed barycentric interpolation. Matches the relevant r188 public conventions in a native bounded API; no aliasing into caller slices. Not compiled/tested in cloud.
+
+### Static morph deformation
+
+Typed geometries expose bounded morph target count and `bake_morphs(weights)` for relative or absolute inputs; position and authored custom components accumulate in promoted precision, normals/tangents normalize, tangent sign retained. `TypedMesh` stores static influences and CPU raster/raycast/legacy derived preview use baked values. No animation track/mixer is introduced in #182. Current-pose scene bounds use baked values; glTF morph import/export remains to be extended. Unverified code-only stage.
+
+Grouped primitive options now also admit subdivided boxes and angle-limited cylinders, preserving legacy generated vertices/indices and checked cap partition sizes; partial angle cylinders intentionally do not generate an extra wall across the angular cut.

@@ -68,25 +68,84 @@ impl CylinderGeometry{
         radial_segments:usize,height_segments:usize,open_ended:bool,
     )->Result<BufferGeometryData,AttributeError>{
         let g:BufferGeometry=Self::try_new(radius_top,radius_bottom,height,radial_segments,height_segments,open_ended)?.into();
-        let stride=radial_segments.checked_add(1).ok_or(AttributeError::Limit)?;
-        let rows=height_segments.checked_add(1).ok_or(AttributeError::Limit)?;
-        let side_vertices=stride.checked_mul(rows).ok_or(AttributeError::Limit)?;
-        let pointed=(radius_top==0.0) as usize+(radius_bottom==0.0) as usize;
-        let triangles_per_segment=height_segments.checked_mul(2).and_then(|n|n.checked_sub(pointed)).ok_or(AttributeError::InvalidLayout)?;
-        let side_indices=radial_segments.checked_mul(triangles_per_segment).and_then(|n|n.checked_mul(3)).ok_or(AttributeError::Limit)?;
-        let mut parts=Vec::with_capacity(3);
-        parts.push(Part{material_index:0,index_count:side_indices,vertex_count:side_vertices});
-        if !open_ended{
-            let cap_indices=radial_segments.checked_mul(3).ok_or(AttributeError::Limit)?;
-            if radius_top>0.0{parts.push(Part{material_index:1,index_count:cap_indices,vertex_count:stride});}
-            if radius_bottom>0.0{parts.push(Part{material_index:2,index_count:cap_indices,vertex_count:stride});}
-        }
-        grouped_data(g,&parts)
+        cylinder_grouped_data(g,radius_top==0.0,radius_bottom==0.0,radial_segments,height_segments,open_ended,false)
     }
     pub fn new_grouped(
         radius_top:f32,radius_bottom:f32,height:f32,
         radial_segments:usize,height_segments:usize,open_ended:bool,
     )->BufferGeometryData{
         Self::try_new_grouped(radius_top,radius_bottom,height,radial_segments,height_segments,open_ended).expect("valid grouped cylinder")
+    }
+}
+
+// The three distinct grid shapes repeat twice each, in the legacy face order.
+fn grid_part(material_index:usize,u:usize,v:usize)->Result<Part,AttributeError>{
+    let index_count=u.checked_mul(v).and_then(|n|n.checked_mul(6)).ok_or(AttributeError::Limit)?;
+    let vertex_count=u.checked_add(1).and_then(|a|v.checked_add(1).and_then(|b|a.checked_mul(b))).ok_or(AttributeError::Limit)?;
+    Ok(Part{material_index,index_count,vertex_count})
+}
+impl BoxGeometry{
+    /// Subdivided counterpart to try_new_grouped. Each face receives its own
+    /// material slot: +X,-X,+Y,-Y,+Z,-Z. A face with u by v subdivisions
+    /// has (u+1)*(v+1) vertices and 6*u*v indices.
+    /// Geometry is exactly the existing with_segments output, including at
+    /// subdivision counts (1,1,1); no substitution of the legacy constructor.
+    pub fn with_segments_grouped(
+        width:f32,height:f32,depth:f32,
+        width_segments:usize,height_segments:usize,depth_segments:usize,
+    )->Result<BufferGeometryData,AttributeError>{
+        let g:BufferGeometry=Self::with_segments(width,height,depth,width_segments,height_segments,depth_segments)?.into();
+        let parts=[
+            grid_part(0,depth_segments,height_segments)?,
+            grid_part(1,depth_segments,height_segments)?,
+            grid_part(2,width_segments,depth_segments)?,
+            grid_part(3,width_segments,depth_segments)?,
+            grid_part(4,width_segments,height_segments)?,
+            grid_part(5,width_segments,height_segments)?,
+        ];
+        grouped_data(g,&parts)
+    }
+}
+
+// The old full cylinder cap has one center and radial_segments ring vertices.
+// The with_angles constructor has one center and radial_segments+1 arc vertices,
+// including the duplicated seam at a full sweep. Both emit radial_segments
+// cap triangles. The shared side grid contains both endpoints of every row.
+fn cylinder_grouped_data(
+    g:BufferGeometry,pointed_top:bool,pointed_bottom:bool,
+    radial_segments:usize,height_segments:usize,open_ended:bool,cap_has_arc_endpoint:bool,
+)->Result<BufferGeometryData,AttributeError>{
+    let stride=radial_segments.checked_add(1).ok_or(AttributeError::Limit)?;
+    let rows=height_segments.checked_add(1).ok_or(AttributeError::Limit)?;
+    let side_vertices=stride.checked_mul(rows).ok_or(AttributeError::Limit)?;
+    let pointed=(pointed_top as usize)+(pointed_bottom as usize);
+    let triangles_per_segment=height_segments.checked_mul(2).and_then(|n|n.checked_sub(pointed)).ok_or(AttributeError::InvalidLayout)?;
+    let side_indices=radial_segments.checked_mul(triangles_per_segment).and_then(|n|n.checked_mul(3)).ok_or(AttributeError::Limit)?;
+    let mut parts=Vec::with_capacity(3);
+    parts.push(Part{material_index:0,index_count:side_indices,vertex_count:side_vertices});
+    if !open_ended{
+        let cap_indices=radial_segments.checked_mul(3).ok_or(AttributeError::Limit)?;
+        let cap_vertices=stride.checked_add(cap_has_arc_endpoint as usize).ok_or(AttributeError::Limit)?;
+        if !pointed_top{parts.push(Part{material_index:1,index_count:cap_indices,vertex_count:cap_vertices});}
+        if !pointed_bottom{parts.push(Part{material_index:2,index_count:cap_indices,vertex_count:cap_vertices});}
+    }
+    grouped_data(g,&parts)
+}
+impl CylinderGeometry{
+    /// Grouped counterpart to with_angles. Angles are radians, with positive
+    /// sweep length <= TAU and caller-selected start angle. Material slot 0
+    /// is the curved side, slot 1 the top sector and slot 2 the bottom sector.
+    /// Missing caps have no group and never shift the remaining slots.
+    /// Does not generate radial cut walls on a partial sweep; these are open
+    /// boundaries just as in the existing angled primitive. Even a full angle
+    /// uses with_angles' extra cap arc endpoint and original vertex/index data.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_angles_grouped(
+        radius_top:f32,radius_bottom:f32,height:f32,
+        radial_segments:usize,height_segments:usize,open_ended:bool,
+        theta_start:f32,theta_length:f32,
+    )->Result<BufferGeometryData,AttributeError>{
+        let g:BufferGeometry=Self::with_angles(radius_top,radius_bottom,height,radial_segments,height_segments,open_ended,theta_start,theta_length)?.into();
+        cylinder_grouped_data(g,radius_top==0.0,radius_bottom==0.0,radial_segments,height_segments,open_ended,true)
     }
 }

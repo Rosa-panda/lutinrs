@@ -610,3 +610,46 @@ impl InterleavedBufferAttribute{
     pub fn apply_normal_matrix<T:AttributeScalar>(&self,b:&mut InterleavedBuffer<T>,m:crate::Matrix3)->Result<(),AttributeError>{self.transform(b,|a|a.apply_normal_matrix(m).map(|_|()))}
     pub fn transform_direction<T:AttributeScalar>(&self,b:&mut InterleavedBuffer<T>,m:crate::Matrix4)->Result<(),AttributeError>{self.transform(b,|a|a.transform_direction(m).map(|_|()))}
 }
+
+/// Static morph deformation. Animation tracks and interpolation ownership are
+/// separate from this pure geometry operation; the source geometry is immutable.
+impl BufferGeometryData{
+    pub fn morph_target_count(&self)->usize{self.morph_attributes.values().next().map_or(0,Vec::len)}
+    /// Bake relative deltas or absolute target positions/values. Components are
+    /// promoted to f64 during the accumulation and checked before f32 storage.
+    /// Normals are normalized after blending; a degenerate normal is left zero
+    /// rather than inventing a direction. Tangent handedness is preserved from
+    /// the base attribute, and its xyz direction is normalized.
+    pub fn bake_morphs(&self,weights:&[f32])->Result<Self,AttributeError>{
+        self.validate()?;
+        if weights.len()!=self.morph_target_count()||weights.iter().any(|v|!v.is_finite()){return Err(AttributeError::CountMismatch);}
+        if self.morph_attributes.is_empty(){return Ok(self.clone());}
+        let mut out=self.clone();out.morph_attributes.clear();out.morph_targets_relative=false;
+        if weights.iter().all(|w|*w==0.0){return Ok(out);}
+        for(key,targets)in &self.morph_attributes{
+            let base=self.attributes.get(key).ok_or(AttributeError::MissingPosition)?;
+            let size=base.item_size();let count=base.count();
+            if key=="normal"&&size!=3||key=="tangent"&&size!=4{return Err(AttributeError::InvalidLayout);}
+            let mut raw=Vec::with_capacity(count.checked_mul(size).ok_or(AttributeError::Limit)?);
+            for row in 0..count{
+                let begin=raw.len();
+                for col in 0..size{
+                    let original=base.get_component(row,col)?;
+                    let mut value=original;
+                    if key!="tangent"||col<3{for(target,&weight)in targets.iter().zip(weights){
+                        if weight==0.0{continue;}
+                        let q=target.get_component(row,col)?;
+                        value+=weight as f64*if self.morph_targets_relative{q}else{q-original};
+                    }}
+                    let value=value as f32;if !value.is_finite(){return Err(AttributeError::InvalidValue);}raw.push(value);
+                }
+                if key=="normal"||key=="tangent"{
+                    let n=Vector3::new(raw[begin],raw[begin+1],raw[begin+2]).normalized();
+                    raw[begin..begin+3].copy_from_slice(&n.to_array());
+                }
+            }
+            out.set_attribute(key.clone(),BufferAttribute::<f32>::new(raw,size,false)?)?;
+        }
+        out.validate()?;Ok(out)
+    }
+}

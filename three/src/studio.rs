@@ -416,9 +416,9 @@ fn lod_level(lod:&crate::Lod,world:Affine,eye:Option<Vector3>)->Option<&Node>{
 /// Derived CPU mesh view, retaining all sampled UV channels and alpha.
 /// Material groups remap only referenced vertices; source typed data is unchanged.
 fn collect_typed_mesh(mesh:&crate::TypedMesh,world:Affine,triangles:&mut Vec<Triangle>,override_material:Option<&MeshStandardMaterial>)->Result<(),StudioError>{
-    let data=&mesh.geometry;
+    let baked;
+    let data=if mesh.geometry.morph_attributes.is_empty(){&mesh.geometry}else{baked=mesh.baked_geometry().map_err(|_|StudioError::InvalidScene)?;&baked};
     data.validate().map_err(|_|StudioError::InvalidScene)?;
-    if !data.morph_attributes.is_empty(){return Err(StudioError::UnsupportedFeature("typed mesh morph preview"));}
     let count=data.vertex_count().map_err(|_|StudioError::InvalidScene)?;
     if count>1_000_000{return Err(StudioError::TooLarge);}
     let generated;
