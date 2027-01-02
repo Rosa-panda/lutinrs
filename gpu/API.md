@@ -105,4 +105,4 @@ cargo run -p lutinrs-gpu --example batch_graph
 
 No example is a claim of validation on a physical Android/Windows/iOS device. The remaining native presentation, advanced texture/binding/compute formats, full asynchronous and heterogeneous encoder paths are explicit implementation gaps; refer to [COVERAGE.md](COVERAGE.md).
 
-Vulkan cube-array image views require the optional `imageCubeArray` feature; native creation enables it only where the selected adapter reports support. Cube-array graph sampling is not yet connected.
+Vulkan cube-array image views require the optional `imageCubeArray` feature; native creation enables it only where the selected adapter reports support. `texture_cube_array/sample_cube_array_lod` uses a fixed cube index and checks the minimum six-face layer count.

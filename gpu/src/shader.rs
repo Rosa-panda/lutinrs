@@ -129,7 +129,7 @@ pub struct Graph {
 pub struct InterfaceVariable { pub location: u8, pub kind: ValueKind }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BindingKind { ColorTexture1d, ColorTexture2d, ColorTexture3d, ColorTextureCube, ColorTexture2dArray, DepthTexture2d, Sampler, ComparisonSampler, Uniform(ValueKind), UniformMat3, UniformMat4 }
+pub enum BindingKind { ColorTexture1d, ColorTexture2d, ColorTexture3d, ColorTextureCube, ColorTexture2dArray, ColorTextureCubeArray, DepthTexture2d, Sampler, ComparisonSampler, Uniform(ValueKind), UniformMat3, UniformMat4 }
 
 /// Fixed descriptor-set zero binding. Metal texture/sampler indices match the
 /// binding, while uniform buffers reserve indices 0..7 for vertex streams.
@@ -141,7 +141,7 @@ impl ShaderBinding {
         match self.kind {
             BindingKind::Uniform(_) | BindingKind::UniformMat3 | BindingKind::UniformMat4 if self.binding < 23 => Some(self.binding + 8),
             BindingKind::Sampler | BindingKind::ComparisonSampler if self.binding < 16 => Some(self.binding),
-            BindingKind::ColorTexture1d | BindingKind::ColorTexture2d | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::ColorTexture2dArray | BindingKind::DepthTexture2d if self.binding < 32 => Some(self.binding),
+            BindingKind::ColorTexture1d | BindingKind::ColorTexture2d | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::ColorTexture2dArray | BindingKind::ColorTextureCubeArray | BindingKind::DepthTexture2d if self.binding < 32 => Some(self.binding),
             _ => None,
         }
     }
@@ -160,6 +160,8 @@ pub struct Texture1d { graph: u64, binding: u8 }
 pub struct SpatialTexture { graph: u64, binding: u8, kind: BindingKind }
 #[derive(Clone, Copy, Debug)]
 pub struct Texture2dArray { graph: u64, binding: u8 }
+#[derive(Clone, Copy, Debug)]
+pub struct TextureCubeArray { graph: u64, binding: u8 }
 #[derive(Clone, Copy, Debug)]
 pub struct Sampler { graph: u64, binding: u8 }
 #[derive(Clone, Copy, Debug)]
@@ -385,6 +387,24 @@ impl Graph {
         let output = self.push(Op::ArraySample { texture: texture.binding, sampler: sampler.binding, uv: self.get(uv)?,
             layer, lod: self.get(lod)? })?;
         self.array_layers[usize::from(texture.binding)] = self.array_layers[usize::from(texture.binding)].max(layer + 1);
+        Ok(output)
+    }
+
+    pub fn texture_cube_array(&mut self, binding: u8) -> Result<TextureCubeArray, GpuError> {
+        self.bind(binding, BindingKind::ColorTextureCubeArray)?;
+        Ok(TextureCubeArray { graph: self.id, binding })
+    }
+
+    /// Sample a cube direction from a fixed cube index (six image layers).
+    pub fn sample_cube_array_lod(&mut self, texture: TextureCubeArray, sampler: Sampler, direction: Expr<Float3>, cube: u32, lod: Expr<Float>) -> Result<Expr<Float4>, GpuError> {
+        if texture.graph != self.id || sampler.graph != self.id || cube >= 5461
+            || self.bindings[usize::from(texture.binding)] != Some(BindingKind::ColorTextureCubeArray)
+            || self.bindings[usize::from(sampler.binding)] != Some(BindingKind::Sampler) {
+            return Err(GpuError::InvalidDescriptor("foreign or incompatible cube-array texture/sampler/index"));
+        }
+        let output = self.push(Op::ArraySample { texture: texture.binding, sampler: sampler.binding, uv: self.get(direction)?,
+            layer: cube, lod: self.get(lod)? })?;
+        self.array_layers[usize::from(texture.binding)] = self.array_layers[usize::from(texture.binding)].max((cube + 1) * 6);
         Ok(output)
     }
 
@@ -698,6 +718,7 @@ impl Graph {
                     BindingKind::ColorTexture3d => { let _ = write!(source, "texture3d<float> t{binding} [[texture({binding})]]"); }
                     BindingKind::ColorTextureCube => { let _ = write!(source, "texturecube<float> t{binding} [[texture({binding})]]"); }
                     BindingKind::ColorTexture2dArray => { let _ = write!(source, "texture2d_array<float> t{binding} [[texture({binding})]]"); }
+                    BindingKind::ColorTextureCubeArray => { let _ = write!(source, "texturecube_array<float> t{binding} [[texture({binding})]]"); }
                     BindingKind::DepthTexture2d => { let _ = write!(source, "depth2d<float> d{binding} [[texture({binding})]]"); }
                     BindingKind::Sampler | BindingKind::ComparisonSampler => { let _ = write!(source, "sampler s{binding} [[sampler({binding})]]"); }
                     BindingKind::Uniform(kind) => { let _ = write!(source, "constant {}& u{binding} [[buffer({})]]", kind.msl(), binding + 8); }
@@ -1017,6 +1038,9 @@ impl Graph {
         let image_array_type = alloc();
         let sampled_array_type = alloc();
         let image_array_pointer = alloc();
+        let image_cube_array_type = alloc();
+        let sampled_cube_array_type = alloc();
+        let image_cube_array_pointer = alloc();
         let image1_type = alloc();
         let sampled1_type = alloc();
         let image1_pointer = alloc();
@@ -1025,7 +1049,7 @@ impl Graph {
         let mut uniform_ptr = [0u32; 6];
         let mut block_ptr = [0u32; 6];
         let has_images = self.bindings.iter().flatten().any(|kind| matches!(kind,
-            BindingKind::ColorTexture1d | BindingKind::ColorTexture2d | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::ColorTexture2dArray | BindingKind::DepthTexture2d | BindingKind::Sampler | BindingKind::ComparisonSampler));
+            BindingKind::ColorTexture1d | BindingKind::ColorTexture2d | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::ColorTexture2dArray | BindingKind::ColorTextureCubeArray | BindingKind::DepthTexture2d | BindingKind::Sampler | BindingKind::ComparisonSampler));
         let has_uniform = self.bindings.iter().flatten().any(|kind| matches!(kind, BindingKind::Uniform(_) | BindingKind::UniformMat3 | BindingKind::UniformMat4));
         if output.is_vertex() || has_uniform {
             inst(&mut globals, 21, &[UINT, 32, 0]);
@@ -1055,6 +1079,11 @@ impl Graph {
                 inst(&mut globals, 27, &[sampled_cube_type, image_cube_type]);
                 inst(&mut globals, 32, &[image_cube_pointer, 0, image_cube_type]);
             }
+            if self.bindings.contains(&Some(BindingKind::ColorTextureCubeArray)) {
+                inst(&mut globals, 25, &[image_cube_array_type, 1, 3, 0, 1, 0, 1, 0]);
+                inst(&mut globals, 27, &[sampled_cube_array_type, image_cube_array_type]);
+                inst(&mut globals, 32, &[image_cube_array_pointer, 0, image_cube_array_type]);
+            }
             if self.bindings.contains(&Some(BindingKind::ColorTexture2dArray)) {
                 inst(&mut globals, 25, &[image_array_type, 1, 1, 0, 1, 0, 1, 0]);
                 inst(&mut globals, 27, &[sampled_array_type, image_array_type]);
@@ -1073,6 +1102,7 @@ impl Graph {
                     BindingKind::ColorTexture3d => (image3_pointer, 0),
                     BindingKind::ColorTextureCube => (image_cube_pointer, 0),
                     BindingKind::ColorTexture2dArray => (image_array_pointer, 0),
+                    BindingKind::ColorTextureCubeArray => (image_cube_array_pointer, 0),
                     BindingKind::DepthTexture2d => (depth_pointer, 0),
                     BindingKind::Sampler | BindingKind::ComparisonSampler => (sampler_pointer, 0),
                     BindingKind::Uniform(_) | BindingKind::UniformMat3 | BindingKind::UniformMat4 => {
@@ -1219,13 +1249,16 @@ impl Graph {
                     let layer_id = alloc();
                     inst(&mut globals, 43, &[1, layer_id, (layer as f32).to_bits()]);
                     let coordinate = alloc();
-                    inst(&mut body, 80, &[3, coordinate, id(uv), layer_id]);
+                    let (coordinate_type, image_type, sampled_type) = if self.bindings[usize::from(texture)] == Some(BindingKind::ColorTextureCubeArray) {
+                        (4, image_cube_array_type, sampled_cube_array_type)
+                    } else { (3, image_array_type, sampled_array_type) };
+                    inst(&mut body, 80, &[coordinate_type, coordinate, id(uv), layer_id]);
                     let image = alloc();
                     let sample = alloc();
                     let combined = alloc();
-                    inst(&mut body, 61, &[image_array_type, image, resource_vars[usize::from(texture)]]);
+                    inst(&mut body, 61, &[image_type, image, resource_vars[usize::from(texture)]]);
                     inst(&mut body, 61, &[sampler_type, sample, resource_vars[usize::from(sampler)]]);
-                    inst(&mut body, 86, &[sampled_array_type, combined, image, sample]);
+                    inst(&mut body, 86, &[sampled_type, combined, image, sample]);
                     inst(&mut body, 88, &[ty, value, combined, coordinate, 2, id(lod)]);
                 }
                 Op::DepthSample { texture, sampler, uv, reference } => {
@@ -1254,6 +1287,7 @@ impl Graph {
         }
         let mut words = vec![0x0723_0203, 0x0001_0000, 0, next, 0];
         inst(&mut words, 17, &[1]);
+        if self.bindings.contains(&Some(BindingKind::ColorTextureCubeArray)) { inst(&mut words, 17, &[45]); }
         if self.bindings.contains(&Some(BindingKind::ColorTexture1d)) { inst(&mut words, 17, &[43]); } // Shader capability
         let mut import = vec![EXT];
         import.extend(string_words("GLSL.std.450"));

@@ -1212,6 +1212,9 @@ impl PersistentDevice {
     pub(crate) fn create_graph_pipeline(&self, descriptor: crate::render_plan::GraphRenderDescriptor<'_>,
         plan: &crate::render_plan::RenderPlan) -> Result<Rc<PersistentRenderPipeline>, GpuError> {
         self.0.active()?;
+        if !self.0.image_cube_array && plan.bindings().iter().any(|binding| binding.shader.kind == crate::shader::BindingKind::ColorTextureCubeArray) {
+            return Err(GpuError::NotImplemented(crate::Backend::Vulkan));
+        }
         let get_format = direct_command!(&self.0.library, c"vkGetPhysicalDeviceFormatProperties", "vkGetPhysicalDeviceFormatProperties", GetFormatProperties);
         let mut props = FormatProperties::default();
         // SAFETY: live physical device and writable exact Vulkan structure.
@@ -1435,7 +1438,7 @@ fn descriptor_type(kind: crate::shader::BindingKind) -> i32 {
     use crate::shader::BindingKind;
     match kind {
         BindingKind::Uniform(_) | BindingKind::UniformMat3 | BindingKind::UniformMat4 => 6,
-        BindingKind::ColorTexture1d | BindingKind::ColorTexture2d | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::ColorTexture2dArray | BindingKind::DepthTexture2d => 2,
+        BindingKind::ColorTexture1d | BindingKind::ColorTexture2d | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::ColorTexture2dArray | BindingKind::ColorTextureCubeArray | BindingKind::DepthTexture2d => 2,
         BindingKind::Sampler | BindingKind::ComparisonSampler => 0,
     }
 }

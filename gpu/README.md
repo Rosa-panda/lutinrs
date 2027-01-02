@@ -296,7 +296,7 @@ The typed shader graph adds vector construction, length/refraction, unary math (
 
 `Graph::texture3d`, `texture_cube`, and `sample_spatial_lod` produce typed 3D/cube sampled images in SPIR-V/MSL. `GraphBindingResource::ShapedTexture` requires the exact view dimension and initialized mip/layer range. Both persistent native layers bind these resources, retaining owners through completion. The local `spatial_graph` example combines volume and cube samples without a scene/renderer dependency.
 
-`texture2d_array` / `sample_array_lod` lower typed fixed-layer array sampling to Metal and SPIR-V. The graph tracks minimum layer count (maximum fixed index + 1) across stages; the native binding validates the actual initialized view range. Dynamic layer selection and cube-array shader sampling remain pending.
+`texture2d_array` / `sample_array_lod` lower typed fixed-layer array sampling to Metal and SPIR-V. The graph tracks minimum layer count (maximum fixed index + 1) across stages; the native binding validates the actual initialized view range. Cube-array fixed-index graph sampling has its separate typed direction and checked six-layer minimum; dynamic index selection remains pending.
 
 `draw_graph_batch` submits a bounded set of ordinary indexed/nonindexed/instance spans in one native pass using one pipeline, shared attachments, shared bound resources and draw area. All span and index bounds are checked before recording; target clear/load/resolve, descriptor binding and queue completion happen once. Heterogeneous pipelines/bind groups and fully asynchronous encoders remain pending.
 
