@@ -1664,6 +1664,18 @@ impl NativeDevice {
             if request.base_vertex != 0 { return Err(GpuError::InvalidDescriptor("base vertex only valid for indexed draw")); }
             request.range.first.checked_add(request.range.count - 1).ok_or(GpuError::SizeOverflow)?
         };
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        if request.index.is_some_and(|index| index.format == IndexFormat::Uint32) && !self.vulkan.supports_full_u32_indices() {
+            // The scan proves the maximum accessed vertex after baseVertex.
+            // Recover the raw maximum for Vulkan's feature-dependent index
+            // limit. All-restart strips have zero base and zero conservative
+            // vertex, and do not require any actual maximum index.
+            let raw_max = i64::from(maximum_vertex) - i64::from(request.base_vertex);
+            // Khronos guarantees at least 2^24-1 without fullDrawIndexUint32.
+            if raw_max > 0x00ff_ffff {
+                return Err(GpuError::InvalidDescriptor("u32 index exceeds conservative Vulkan limit without fullDrawIndexUint32"));
+            }
+        }
         for (slot, binding) in request.vertex_buffers.iter().enumerate() {
             self.require_backend(binding.buffer.backend)?;
             pipeline.plan.validate_vertex_range(slot, binding.buffer.descriptor, binding.offset, maximum_vertex, request.instances)?;

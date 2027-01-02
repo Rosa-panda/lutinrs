@@ -29,6 +29,7 @@ struct Context {
     independent_blend: bool,
     multi_draw_indirect: bool,
     draw_indirect_first_instance: bool,
+    full_draw_index_uint32: bool,
     fill_mode_non_solid: bool,
     large_points: bool,
     sampler_anisotropy: bool,
@@ -108,9 +109,9 @@ fn buffer_usage(usage: BufferUsage) -> u32 {
 }
 
 impl PersistentDevice {
-    pub(super) fn from_parts(library: Library, instance: RawHandle, device: RawHandle, physical: Handle, queue: Handle, family: u32, graphics_options: (u32, bool, bool, bool, bool, bool, [bool; 3], [bool;2])) -> Self {
-        let (queue_flags, image_cube_array, independent_blend, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, [multi_draw_indirect, draw_indirect_first_instance]) = graphics_options;
-        Self(Rc::new(Context { device, #[cfg(any(target_os = "windows", target_os = "android"))] presentation: None, #[cfg(any(target_os = "windows", target_os = "android"))] presentation_claimed: Cell::new(false), _instance: instance, library, physical, queue, family, queue_flags, image_cube_array, independent_blend, multi_draw_indirect, draw_indirect_first_instance, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, state: Cell::new(DeviceState::Active), idle_command_pool: RefCell::new(None) }), Rc::new(RefCell::new(None)))
+    pub(super) fn from_parts(library: Library, instance: RawHandle, device: RawHandle, physical: Handle, queue: Handle, family: u32, graphics_options: (u32, bool, bool, bool, bool, bool, [bool; 3], [bool;3])) -> Self {
+        let (queue_flags, image_cube_array, independent_blend, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, [multi_draw_indirect, draw_indirect_first_instance, full_draw_index_uint32]) = graphics_options;
+        Self(Rc::new(Context { device, #[cfg(any(target_os = "windows", target_os = "android"))] presentation: None, #[cfg(any(target_os = "windows", target_os = "android"))] presentation_claimed: Cell::new(false), _instance: instance, library, physical, queue, family, queue_flags, image_cube_array, independent_blend, multi_draw_indirect, draw_indirect_first_instance, full_draw_index_uint32, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, state: Cell::new(DeviceState::Active), idle_command_pool: RefCell::new(None) }), Rc::new(RefCell::new(None)))
     }
 
     #[cfg(any(target_os = "windows", target_os = "android"))]
@@ -185,6 +186,7 @@ impl PersistentDevice {
     }
 
     pub(crate) fn supports_indirect_first_instance(&self) -> bool { self.0.draw_indirect_first_instance }
+    pub(crate) fn supports_full_u32_indices(&self) -> bool { self.0.full_draw_index_uint32 }
 
     pub(crate) fn validate_index_buffer_owner(&self, buffer: &PersistentBuffer) -> Result<(), GpuError> { self.check(buffer, 0, 0).map(|_| ()) }
 

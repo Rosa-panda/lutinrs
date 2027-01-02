@@ -61,7 +61,8 @@ struct DeviceQueueCreateInfo {
  // https://docs.vulkan.org/refpages/latest/refpages/source/VkPhysicalDeviceFeatures.html
 #[repr(C)]
 struct PhysicalDeviceFeatures {
-    preceding: [u32; 2],
+    robust_buffer_access: u32,
+    full_draw_index_uint32: u32,
     image_cube_array: u32,
     independent_blend: u32,
     before_indirect: [u32; 5],
@@ -80,11 +81,12 @@ struct PhysicalDeviceFeatures {
 }
 const _: () = {
     assert!(std::mem::size_of::<PhysicalDeviceFeatures>() == 55 * 4);
+    assert!(std::mem::offset_of!(PhysicalDeviceFeatures, full_draw_index_uint32) == 4);
     assert!(std::mem::offset_of!(PhysicalDeviceFeatures, multi_draw_indirect) == 9 * 4);
     assert!(std::mem::offset_of!(PhysicalDeviceFeatures, draw_indirect_first_instance) == 10 * 4);
 };
 impl PhysicalDeviceFeatures {
-    const fn empty() -> Self { Self { preceding: [0; 2], image_cube_array: 0, independent_blend: 0, before_indirect: [0; 5], multi_draw_indirect: 0, draw_indirect_first_instance: 0, before_fill_mode: [0; 2], fill_mode_non_solid: 0, before_large_points: [0; 2], large_points: 0, after_large_points: [0; 2], sampler_anisotropy: 0, compression_etc2: 0, compression_astc: 0, compression_bc: 0, remaining: [0; 32] } }
+    const fn empty() -> Self { Self { robust_buffer_access: 0, full_draw_index_uint32: 0, image_cube_array: 0, independent_blend: 0, before_indirect: [0; 5], multi_draw_indirect: 0, draw_indirect_first_instance: 0, before_fill_mode: [0; 2], fill_mode_non_solid: 0, before_large_points: [0; 2], large_points: 0, after_large_points: [0; 2], sampler_anisotropy: 0, compression_etc2: 0, compression_astc: 0, compression_bc: 0, remaining: [0; 32] } }
 }
 
 #[repr(C)]
@@ -292,6 +294,7 @@ pub(super) fn probe(operation: Operation<'_>) -> Result<GraphicsDeviceInfo, GpuE
             let mut supported = PhysicalDeviceFeatures::empty();
             // SAFETY: physical comes from the live instance; the output has the complete Vulkan 1.0 feature layout.
             unsafe { features(physical, &mut supported) };
+            enabled.full_draw_index_uint32 = u32::from(supported.full_draw_index_uint32 != 0);
             enabled.image_cube_array = u32::from(supported.image_cube_array != 0);
             enabled.independent_blend = u32::from(supported.independent_blend != 0);
             enabled.multi_draw_indirect = u32::from(supported.multi_draw_indirect != 0);
@@ -330,14 +333,14 @@ pub(super) fn probe(operation: Operation<'_>) -> Result<GraphicsDeviceInfo, GpuE
                 let device = device.into_raw();
                 let instance = instance.into_raw();
                 *output = Some(persistent::PersistentDevice::from_parts(library, instance, device, physical, queue, family,
-                    (properties[family as usize].queue_flags, enabled.image_cube_array != 0, enabled.independent_blend != 0, enabled.fill_mode_non_solid != 0, enabled.large_points != 0, enabled.sampler_anisotropy != 0, [enabled.compression_etc2 != 0, enabled.compression_astc != 0, enabled.compression_bc != 0], [enabled.multi_draw_indirect != 0, enabled.draw_indirect_first_instance != 0])).with_window(surface));
+                    (properties[family as usize].queue_flags, enabled.image_cube_array != 0, enabled.independent_blend != 0, enabled.fill_mode_non_solid != 0, enabled.large_points != 0, enabled.sampler_anisotropy != 0, [enabled.compression_etc2 != 0, enabled.compression_astc != 0, enabled.compression_bc != 0], [enabled.multi_draw_indirect != 0, enabled.draw_indirect_first_instance != 0, enabled.full_draw_index_uint32 != 0])).with_window(surface));
                 return Ok(GraphicsDeviceInfo { backend: Backend::Vulkan, graphics_queue_family: Some(family) });
             }
             Operation::Open(_, output) => {
                 let device = device.into_raw();
                 let instance = instance.into_raw();
                 *output = Some(persistent::PersistentDevice::from_parts(library, instance, device, physical, queue, family,
-                    (properties[family as usize].queue_flags, enabled.image_cube_array != 0, enabled.independent_blend != 0, enabled.fill_mode_non_solid != 0, enabled.large_points != 0, enabled.sampler_anisotropy != 0, [enabled.compression_etc2 != 0, enabled.compression_astc != 0, enabled.compression_bc != 0], [enabled.multi_draw_indirect != 0, enabled.draw_indirect_first_instance != 0])));
+                    (properties[family as usize].queue_flags, enabled.image_cube_array != 0, enabled.independent_blend != 0, enabled.fill_mode_non_solid != 0, enabled.large_points != 0, enabled.sampler_anisotropy != 0, [enabled.compression_etc2 != 0, enabled.compression_astc != 0, enabled.compression_bc != 0], [enabled.multi_draw_indirect != 0, enabled.draw_indirect_first_instance != 0, enabled.full_draw_index_uint32 != 0])));
                 return Ok(GraphicsDeviceInfo { backend: Backend::Vulkan, graphics_queue_family: Some(family) });
             }
         };
