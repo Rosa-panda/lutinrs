@@ -263,6 +263,7 @@ mod native {
     pub(crate) struct PersistentResource {
         object: Owned,
         context: Rc<Context>,
+        initialized_mips: Cell<u32>,
     }
 
     impl PersistentResource {
@@ -309,7 +310,7 @@ mod native {
         }
 
         fn own(&self, object: Owned) -> Rc<PersistentResource> {
-            Rc::new(PersistentResource { object, context: Rc::clone(&self.0) })
+            Rc::new(PersistentResource { object, context: Rc::clone(&self.0), initialized_mips: Cell::new(0) })
         }
 
         fn same(&self, resource: &PersistentResource) -> Result<(), GpuError> {
@@ -438,25 +439,125 @@ mod native {
                 Object => source.ptr(), usize => source_offset, Object => destination.ptr(),
                 usize => destination_offset, usize => size);
             send!(blit.as_ptr(), c"endEncoding", ());
+            self.complete(command, &[source, destination])
+        }
+
+
+        fn complete(&self, command: NonNull<c_void>, resources: &[&Rc<PersistentResource>]) -> Result<(), GpuError> {
             send!(command.as_ptr(), c"commit", ());
             send!(command.as_ptr(), c"waitUntilCompleted", ());
             let status = send!(command.as_ptr(), c"status", usize);
             if status == STATUS_COMPLETED { return Ok(()); }
             if status != 5 {
-                // A conforming wait yields Completed or Error. If it does not,
-                // quarantine the involved owners and command rather than assume
-                // that an unrecognized status means safe resource retirement.
+                // A conforming wait yields Completed or Error. Otherwise hold
+                // the command, referenced resources and context indefinitely.
                 self.0.quarantined.set(true);
                 if let Some(retained) = NonNull::new(send!(command.as_ptr(), c"retain", Object)) {
                     std::mem::forget(Owned(retained));
                 }
-                std::mem::forget(Rc::clone(source));
-                std::mem::forget(Rc::clone(destination));
+                for resource in resources { std::mem::forget(Rc::clone(resource)); }
                 std::mem::forget(Rc::clone(&self.0));
             }
             Err(GpuError::MetalCommandFailed(status))
         }
 
+        fn texture_rows(descriptor: TextureDescriptor, mip: u32) -> Result<(usize, usize, usize, usize, usize), GpuError> {
+            let extent = descriptor.extent().mip(mip)?;
+            let width = extent.width() as usize;
+            let height = extent.height() as usize;
+            let row = width.checked_mul(descriptor.format().bytes_per_texel() as usize).ok_or(GpuError::SizeOverflow)?;
+            let padded = row.checked_add(255).ok_or(GpuError::SizeOverflow)? & !255;
+            let total = padded.checked_mul(height).ok_or(GpuError::SizeOverflow)?;
+            if total > isize::MAX as usize { return Err(GpuError::SizeOverflow); }
+            Ok((width, height, row, padded, total))
+        }
+
+        fn staging(&self, size: usize) -> Result<Rc<PersistentResource>, GpuError> {
+            let resource = new_buffer(&self.0.device, size)?;
+            let resource = self.own(resource);
+            self.initialize_buffer(&resource, size as u64)?;
+            Ok(resource)
+        }
+
+        fn set_initialized(texture: &PersistentResource, mip: u32, success: bool) {
+            let mask = 1u32 << mip;
+            let old = texture.initialized_mips.get();
+            texture.initialized_mips.set(if success { old | mask } else { old & !mask });
+        }
+
+        pub(crate) fn upload_texture(&self, texture: &Rc<PersistentResource>, descriptor: TextureDescriptor, mip: u32, bytes: &[u8]) -> Result<(), GpuError> {
+            self.same(texture)?;
+            let (width, height, row, padded, total) = Self::texture_rows(descriptor, mip)?;
+            let _pool = Pool::new()?;
+            let staging = self.staging(total)?;
+            let contents = object(send!(staging.ptr(), c"contents", Object), "MTLBuffer contents")?.cast::<u8>();
+            for y in 0..height {
+                // SAFETY: checked tightly packed caller input, padded native
+                // staging allocation, row extents disjoint and initialized.
+                unsafe { ptr::copy_nonoverlapping(bytes.as_ptr().add(y * row), contents.as_ptr().add(y * padded), row) };
+            }
+            let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
+            let blit = object(send!(command.as_ptr(), c"blitCommandEncoder", Object), "blitCommandEncoder")?;
+            let origin = Origin { x: 0, y: 0, z: 0 };
+            let size = Size { width, height, depth: 1 };
+            send!(blit.as_ptr(), c"copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:", (),
+                Object => staging.ptr(), usize => 0, usize => padded, usize => total, Size => size,
+                Object => texture.ptr(), usize => 0, usize => mip as usize, Origin => origin);
+            send!(blit.as_ptr(), c"endEncoding", ());
+            let completed = self.complete(command, &[texture, &staging]);
+            Self::set_initialized(texture, mip, completed.is_ok());
+            completed
+        }
+
+        pub(crate) fn read_texture(&self, texture: &Rc<PersistentResource>, descriptor: TextureDescriptor, mip: u32, output: &mut [u8]) -> Result<(), GpuError> {
+            self.same(texture)?;
+            if texture.initialized_mips.get() & (1u32 << mip) == 0 {
+                return Err(GpuError::InvalidDescriptor("cannot read uninitialized Metal texture mip"));
+            }
+            let (width, height, row, padded, total) = Self::texture_rows(descriptor, mip)?;
+            let _pool = Pool::new()?;
+            let staging = self.staging(total)?;
+            let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
+            let blit = object(send!(command.as_ptr(), c"blitCommandEncoder", Object), "blitCommandEncoder")?;
+            let origin = Origin { x: 0, y: 0, z: 0 };
+            let size = Size { width, height, depth: 1 };
+            send!(blit.as_ptr(), c"copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:", (),
+                Object => texture.ptr(), usize => 0, usize => mip as usize, Origin => origin, Size => size,
+                Object => staging.ptr(), usize => 0, usize => padded, usize => total);
+            send!(blit.as_ptr(), c"endEncoding", ());
+            let completed = self.complete(command, &[texture, &staging]);
+            if completed.is_err() { Self::set_initialized(texture, mip, false); }
+            completed?;
+            let contents = object(send!(staging.ptr(), c"contents", Object), "MTLBuffer contents")?.cast::<u8>();
+            for y in 0..height {
+                // SAFETY: synchronized initialized staging rows; public output
+                // checked exact tight extent. Padding is not exposed.
+                unsafe { ptr::copy_nonoverlapping(contents.as_ptr().add(y * padded), output.as_mut_ptr().add(y * row), row) };
+            }
+            Ok(())
+        }
+
+        pub(crate) fn clear_texture(&self, texture: &Rc<PersistentResource>, mip: u32, color: [f32; 4]) -> Result<(), GpuError> {
+            self.same(texture)?;
+            let _pool = Pool::new()?;
+            let class = class(c"MTLRenderPassDescriptor", "MTLRenderPassDescriptor")?;
+            let pass = object(send!(class, c"renderPassDescriptor", Object), "renderPassDescriptor")?;
+            let attachment = color_attachment(pass.as_ptr())?;
+            send!(attachment, c"setTexture:", (), Object => texture.ptr());
+            send!(attachment, c"setLevel:", (), usize => mip as usize);
+            send!(attachment, c"setLoadAction:", (), usize => LOAD_CLEAR);
+            send!(attachment, c"setStoreAction:", (), usize => STORE);
+            let color = ClearColor { red: f64::from(color[0]), green: f64::from(color[1]),
+                blue: f64::from(color[2]), alpha: f64::from(color[3]) };
+            send!(attachment, c"setClearColor:", (), ClearColor => color);
+            let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
+            let encoder = object(send!(command.as_ptr(), c"renderCommandEncoderWithDescriptor:", Object,
+                Object => pass.as_ptr()), "renderCommandEncoderWithDescriptor:")?;
+            send!(encoder.as_ptr(), c"endEncoding", ());
+            let completed = self.complete(command, &[texture]);
+            Self::set_initialized(texture, mip, completed.is_ok());
+            completed
+        }
         pub(crate) fn create_shader(&self, source: &str) -> Result<Rc<PersistentResource>, GpuError> {
             self.active()?;
             let _pool = Pool::new()?;

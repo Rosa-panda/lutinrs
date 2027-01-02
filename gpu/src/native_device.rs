@@ -3,7 +3,7 @@
 //! views, samplers and MSL libraries; Vulkan owns a persistent device/queue,
 //! coherent mapped buffers, textures/views, samplers and SPIR-V modules.
 //! A synchronous copy path submits real native commands; general retained encoder/pipeline submission remains pending.
-use crate::{Backend, BufferDescriptor, BufferUsage, GpuError, TextureDescriptor};
+use crate::{Backend, BufferDescriptor, BufferUsage, GpuError, TextureDescriptor, TextureUsage};
 use crate::api::{SamplerDescriptor, ShaderSource, TextureViewDescriptor};
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows"))]
 use std::rc::Rc;
@@ -186,7 +186,7 @@ impl NativeDevice {
     }
 
     /// Create an actual native private-storage 2D texture. Its initial contents
-    /// are not defined; future native encoder commands must initialize it.
+    /// are not defined; upload/clear or future render commands must initialize it.
     pub fn create_texture(&self, descriptor: TextureDescriptor) -> Result<NativeTexture, GpuError> {
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         { Ok(NativeTexture { backend: self.backend, descriptor, metal: self.metal.create_texture(descriptor)? }) }
@@ -194,6 +194,64 @@ impl NativeDevice {
         { Ok(NativeTexture { backend: self.backend, descriptor, vulkan: self.vulkan.create_texture(descriptor)? }) }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { let _ = descriptor; Err(GpuError::NotImplemented(self.backend)) }
+    }
+
+    fn texture_copy_size(&self, texture: &NativeTexture, mip: u32, usage: TextureUsage) -> Result<usize, GpuError> {
+        self.require_backend(texture.backend)?;
+        let descriptor = texture.descriptor;
+        if mip >= descriptor.mip_levels() || descriptor.samples() != 1 || descriptor.format().is_depth()
+            || !descriptor.usage().contains(usage) {
+            return Err(GpuError::InvalidDescriptor("texture color transfer requires valid single-sample mip and copy usage"));
+        }
+        let extent = descriptor.extent().mip(mip)?;
+        let bytes = u64::from(extent.width()).checked_mul(u64::from(extent.height()))
+            .and_then(|pixels| pixels.checked_mul(descriptor.format().bytes_per_texel())).ok_or(GpuError::SizeOverflow)?;
+        let bytes = usize::try_from(bytes).map_err(|_| GpuError::SizeOverflow)?;
+        if bytes > isize::MAX as usize { return Err(GpuError::SizeOverflow); }
+        Ok(bytes)
+    }
+
+    /// Upload a complete tightly packed color mip through an owned staging
+    /// buffer and real native copy. Initialization is tracked per mip.
+    pub fn upload_texture(&self, texture: &NativeTexture, mip: u32, bytes: &[u8]) -> Result<(), GpuError> {
+        if bytes.len() != self.texture_copy_size(texture, mip, TextureUsage::COPY_DESTINATION)? {
+            return Err(GpuError::InvalidDescriptor("texture upload must exactly match mip byte size"));
+        }
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        { self.metal.upload_texture(&texture.metal, texture.descriptor, mip, bytes) }
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        { self.vulkan.upload_texture(&texture.vulkan, mip, bytes) }
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
+        { Err(GpuError::NotImplemented(self.backend)) }
+    }
+
+    /// Native readback of one initialized tightly packed color mip. No
+    /// unwritten row padding or uninitialized image data is exposed.
+    pub fn read_texture(&self, texture: &NativeTexture, mip: u32, output: &mut [u8]) -> Result<(), GpuError> {
+        if output.len() != self.texture_copy_size(texture, mip, TextureUsage::COPY_SOURCE)? {
+            return Err(GpuError::InvalidDescriptor("texture readback must exactly match mip byte size"));
+        }
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        { self.metal.read_texture(&texture.metal, texture.descriptor, mip, output) }
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        { self.vulkan.read_texture(&texture.vulkan, mip, output) }
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
+        { Err(GpuError::NotImplemented(self.backend)) }
+    }
+
+    /// Clear one color mip on the native backend. The initial portable path
+    /// requires both copy-destination and render-attachment usage.
+    pub fn clear_texture(&self, texture: &NativeTexture, mip: u32, color: [f32; 4]) -> Result<(), GpuError> {
+        self.texture_copy_size(texture, mip, TextureUsage::COPY_DESTINATION | TextureUsage::RENDER_ATTACHMENT)?;
+        if color.iter().any(|value| !value.is_finite()) {
+            return Err(GpuError::InvalidDescriptor("non-finite texture clear color"));
+        }
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        { self.metal.clear_texture(&texture.metal, mip, color) }
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        { self.vulkan.clear_texture(&texture.vulkan, mip, color) }
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
+        { Err(GpuError::NotImplemented(self.backend)) }
     }
 
     pub fn create_texture_view(&self, texture: &NativeTexture, descriptor: TextureViewDescriptor) -> Result<NativeTextureView, GpuError> {

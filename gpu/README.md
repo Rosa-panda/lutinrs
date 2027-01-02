@@ -187,3 +187,10 @@ waits for an actual blit command. Host-visible readback only occurs after the
 normal completion path; ambiguous native wait results quarantine the involved
 owners and reject further work on that context. Asynchronous/general encoders
 remain outside this stage.
+
+Persistent 2D color textures now support synchronous full-mip upload, clear
+and tightly packed readback through native staging copies/render clear. Vulkan
+tracks each mip layout and rejects unknown/uninitialized reads; Metal tracks
+initialized mips and uses padded-row shared blit buffers. The same completion
+quarantine protects staging and texture owners. These concrete operations do
+not yet include depth/stencil copies or arbitrary render-pass drawing.

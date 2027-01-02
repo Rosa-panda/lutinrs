@@ -10,10 +10,10 @@ A written operation is not a platform-runtime validation result.
 | Vulkan loader/graphics queue | Native probe + persistent instance/device/queue owner (Android/Windows/Linux; availability varies) |
 | Metal default device/queue | Native fixed probe + persistent owner (macOS/iOS system frameworks) |
 | Buffer allocation, coherent host map | Native bounded probes, Vulkan & Metal; persistent Metal shared and Vulkan coherent mapped buffers with checked read/write |
-| Image creation, RGBA clear/readback | Native fixed offscreen probe, Vulkan & Metal |
+| Image creation, RGBA clear/readback | Native fixed offscreen probe plus persistent 2D color mip upload/clear/readback, Vulkan & Metal |
 | Vertex/fragment pipeline, triangle | Native fixed vertex/fragment shader and color render target; indexed/instanced drawing contract |
 | Shader graph | Actual bounded vertex/fragment SPIR-V/MSL: arithmetic, varyings, sampled color/depth, uniforms, mat4 transform; bounded vec4 element-map compute source |
-| Texture views, sampling, mip and resolve | Persistent native Vulkan/Metal 2D texture/view/sampler creation; descriptor/metadata for 1D/2D/3D/array/cube shapes, uncompressed + BC/ETC/EAC/ASTC formats, block-bound copies/views; native multidimensional textures and resolve pending |
+| Texture views, sampling, mip and resolve | Persistent native Vulkan/Metal 2D texture/view/sampler creation and checked color mip transfer; descriptor/metadata for 1D/2D/3D/array/cube shapes, uncompressed + BC/ETC/EAC/ASTC formats, block-bound copies/views; native multidimensional textures and resolve pending |
 | Uniform/storage binding & pipeline layouts | Persistent native Metal MSL library and Vulkan SPIR-V module owners; contract and metadata validation; typed shader scalar/vector/mat4 uniforms actual source lowering; native dynamic descriptor updates pending |
 | Depth, blend, raster, viewport, scissor | Contract and validation; generic native depth/blend/raster configuration pending |
 | Command/compute | Persistent synchronous native buffer copy on Vulkan and Metal; record-state and draw/dispatch/copy validation, opaque command traits; generic retained native encoders and compute pipelines pending |
