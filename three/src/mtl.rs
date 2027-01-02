@@ -6,7 +6,7 @@ const MAX_BYTES:usize=16*1024*1024;
 const MAX_MATERIALS:usize=4096;
 const MAX_NAME:usize=4096;
 #[derive(Clone,Debug,PartialEq,Eq)]
-pub enum MtlError{Invalid{line:usize},Unsupported{line:usize},TooLarge,MissingMaterial(String),MissingTexture(String),Texture(TextureError)}
+pub enum MtlError{Invalid{line:usize},Unsupported{line:usize},TooLarge,MissingMaterial(String),MissingTexture(String),Texture(TextureError),Geometry(LoaderError)}
 impl fmt::Display for MtlError{fn fmt(&self,f:&mut fmt::Formatter<'_>)->fmt::Result{write!(f,"MTL error: {self:?}")}}
 impl std::error::Error for MtlError{}
 impl From<TextureError> for MtlError{fn from(v:TextureError)->Self{Self::Texture(v)}}
@@ -66,6 +66,12 @@ impl MtlDocument{
     pub fn materials_for_obj(&self,obj:&ObjDocument,textures:&BTreeMap<String,Arc<Texture>>)->Result<Vec<MeshStandardMaterial>,MtlError>{
         if obj.material_names.len()>MAX_MATERIALS{return Err(MtlError::TooLarge);}
         obj.material_names.iter().map(|name|{let mut m=match name{Some(name)=>self.build_material(name,textures),None=>MtlMaterial::new(String::new()).build(textures)}?;m.vertex_colors=!obj.geometry.colors.is_empty();Ok(m)}).collect()
+    }
+    /// Complete local OBJ/MTL composition. This is an explicit owned group,
+    /// retaining authored object/part names and material slots.
+    pub fn into_obj_group(&self,obj:ObjDocument,textures:&BTreeMap<String,Arc<Texture>>)->Result<crate::Group,MtlError>{
+        let materials=self.materials_for_obj(&obj,textures)?;
+        obj.into_named_group(&materials).map_err(MtlError::Geometry)
     }
 }
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]

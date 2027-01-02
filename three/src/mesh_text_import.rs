@@ -77,6 +77,20 @@ impl StlAsciiDocument{
         let groups=self.solids.into_iter().enumerate().map(|(material_index,s)|GeometryGroup{start:s.start,count:s.count,material_index}).collect();
         typed(self.geometry,groups)
     }
+    /// One native mesh per original ASCII solid, preserving the authored name.
+    pub fn into_named_group(self,materials:&[crate::MeshStandardMaterial])->Result<crate::Group,LoaderError>{
+        if self.solids.is_empty()||self.solids.len()>MAX_PARTS||self.solids.len()!=materials.len(){return Err(LoaderError::Malformed{line:0});}
+        let mut end=0usize;for p in &self.solids{
+            if p.start!=end||p.count==0||p.count%3!=0||p.name.len()>MAX_NAME{return Err(LoaderError::Malformed{line:0});}
+            end=end.checked_add(p.count).ok_or(LoaderError::Limit)?;
+        }
+        if end!=self.geometry.indices.len(){return Err(LoaderError::Malformed{line:0});}
+        let groups=self.solids.iter().enumerate().map(|(material_index,p)|GeometryGroup{start:p.start,count:p.count,material_index}).collect();
+        let data=typed(self.geometry,groups)?;let mut result=data.to_material_group(materials).map_err(attrerr)?;
+        if result.children.len()!=self.solids.len(){return Err(LoaderError::Malformed{line:0});}
+        for (node,solid) in result.children.iter_mut().zip(self.solids){node.object_mut().name=solid.name;}
+        Ok(result)
+    }
 }
 fn stl_line<'a>(lines:&mut Enumerate<Lines<'a>>)->Result<Option<(usize,&'a str)>,LoaderError>{
     for (i,line) in lines.by_ref(){
@@ -229,6 +243,39 @@ impl ObjDocument{
     pub fn into_geometry_data(self)->Result<BufferGeometryData,LoaderError>{
         let groups=self.parts.into_iter().map(|p|GeometryGroup{start:p.start,count:p.count,material_index:p.material_index}).collect();
         typed(self.geometry,groups)
+    }
+    /// Materialize the authored object/part structure as an owned native
+    /// group, using explicit materials in material_names slot order.
+    /// One child mesh per authored part; object/group/smoothing labels are
+    /// retained as names/metadata and no per-face topology is invented.
+    pub fn into_named_group(self,materials:&[crate::MeshStandardMaterial])->Result<crate::Group,LoaderError>{
+        if self.parts.len()>MAX_PARTS||self.material_names.len()!=materials.len()||self.parts.is_empty(){return Err(LoaderError::Malformed{line:0});}
+        let mut end=0usize;let mut last=0usize;
+        for (i,p) in self.parts.iter().enumerate(){
+            if p.start!=end||p.count==0||p.count%3!=0||p.material_index>=materials.len()||(i>0&&p.object_index<last)||p.object_name.len()>MAX_NAME||p.group_names.len()>MAX_GROUP_NAMES||p.group_names.iter().any(|v|v.len()>MAX_NAME){return Err(LoaderError::Malformed{line:0});}
+            end=end.checked_add(p.count).ok_or(LoaderError::Limit)?;last=p.object_index;
+        }
+        if end!=self.geometry.indices.len(){return Err(LoaderError::Malformed{line:0});}
+        let groups=self.parts.iter().map(|p|GeometryGroup{start:p.start,count:p.count,material_index:p.material_index}).collect();
+        let data=typed(self.geometry,groups)?;
+        let meshes=data.to_material_group(materials).map_err(attrerr)?.children;
+        if meshes.len()!=self.parts.len(){return Err(LoaderError::Malformed{line:0});}
+        let mut root=crate::Group::new();let mut current=None::<(usize,crate::Group)>;
+        for (p,mut mesh) in self.parts.into_iter().zip(meshes){
+            if current.as_ref().is_none_or(|(n,_)|*n!=p.object_index){
+                if let Some((_,g))=current.take(){root.add(g);}
+                let mut g=crate::Group::new();g.name=p.object_name.clone();g.user_data.insert("obj.object_index".to_owned(),p.object_index.to_string());current=Some((p.object_index,g));
+            }
+            let (_,g)=current.as_mut().ok_or(LoaderError::Malformed{line:0})?;
+            if g.name!=p.object_name{return Err(LoaderError::Malformed{line:0});}
+            let object=mesh.object_mut();
+            object.name=p.group_names.first().cloned().unwrap_or(p.object_name);
+            for (i,name) in p.group_names.into_iter().enumerate(){object.user_data.insert(format!("obj.group.{i}"),name);}
+            object.user_data.insert("obj.material_index".to_owned(),p.material_index.to_string());
+            if let Some(s)=p.smoothing_group{object.user_data.insert("obj.smoothing_group".to_owned(),s.to_string());}
+            g.add(mesh);
+        }
+        if let Some((_,g))=current.take(){root.add(g);}Ok(root)
     }
 }
 #[derive(Clone,Copy)]

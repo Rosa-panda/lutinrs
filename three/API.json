@@ -1893,7 +1893,7 @@
       "rust_path": "lutinrs_three::SeededRandom",
       "category": "math",
       "source_path": "src/lib.rs",
-      "source_line": 126,
+      "source_line": 132,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -3663,7 +3663,7 @@
       "rust_path": "lutinrs_three::ObjDocument",
       "category": "local asset parsing",
       "source_path": "src/mesh_text_import.rs",
-      "source_line": 221,
+      "source_line": 235,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -3673,7 +3673,7 @@
       "rust_path": "lutinrs_three::ObjPart",
       "category": "local asset parsing",
       "source_path": "src/mesh_text_import.rs",
-      "source_line": 216,
+      "source_line": 230,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -4123,7 +4123,7 @@
       "rust_path": "lutinrs_three::MTLLoader",
       "category": "loaders",
       "source_path": "src/mtl.rs",
-      "source_line": 74,
+      "source_line": 80,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -4173,7 +4173,7 @@
       "rust_path": "lutinrs_three::MtlOptions",
       "category": "loaders",
       "source_path": "src/mtl.rs",
-      "source_line": 72,
+      "source_line": 78,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
