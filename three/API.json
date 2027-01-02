@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 391,
+  "count": 397,
   "examples": [
     {
       "name": "model",
@@ -1893,7 +1893,7 @@
       "rust_path": "lutinrs_three::SeededRandom",
       "category": "math",
       "source_path": "src/lib.rs",
-      "source_line": 124,
+      "source_line": 126,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -3955,6 +3955,66 @@
       "source_path": "src/ies.rs",
       "source_line": 13,
       "declared_as": "const",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "KTXLoader",
+      "rust_path": "lutinrs_three::KTXLoader",
+      "category": "local compressed texture codecs",
+      "source_path": "src/ktx.rs",
+      "source_line": 175,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "KtxData",
+      "rust_path": "lutinrs_three::KtxData",
+      "category": "local compressed texture codecs",
+      "source_path": "src/ktx.rs",
+      "source_line": 101,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "KtxError",
+      "rust_path": "lutinrs_three::KtxError",
+      "category": "local compressed texture codecs",
+      "source_path": "src/ktx.rs",
+      "source_line": 14,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "KtxFormat",
+      "rust_path": "lutinrs_three::KtxFormat",
+      "category": "local compressed texture codecs",
+      "source_path": "src/ktx.rs",
+      "source_line": 25,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "KtxKind",
+      "rust_path": "lutinrs_three::KtxKind",
+      "category": "local compressed texture codecs",
+      "source_path": "src/ktx.rs",
+      "source_line": 19,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "KtxLevel",
+      "rust_path": "lutinrs_three::KtxLevel",
+      "category": "local compressed texture codecs",
+      "source_path": "src/ktx.rs",
+      "source_line": 97,
+      "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
     }

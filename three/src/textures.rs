@@ -372,6 +372,19 @@ pub enum TextureMipKind{Image,Array,Volume,Cube}
 #[derive(Clone,Debug,PartialEq)]
 pub struct TextureMipChain{pub levels:Vec<TextureImage>,sampler:Texture,pub kind:TextureMipKind}
 impl TextureMipChain{
+    pub(crate) fn from_authored_levels(levels:Vec<TextureImage>,mut sampler:Texture,kind:TextureMipKind)->Result<Self,TextureError>{
+        let first=levels.first().ok_or(TextureError::InvalidSize)?;
+        if levels.len()>32||matches!(kind,TextureMipKind::Image)&&first.depth!=1||matches!(kind,TextureMipKind::Cube)&&(first.depth!=6||first.width!=first.height){return Err(TextureError::InvalidSize);}
+        let mut dims=[first.width,first.height,first.depth];let mut budget=0usize;
+        for (i,level) in levels.iter().enumerate(){
+            level.validate()?;
+            if level.width!=dims[0]||level.height!=dims[1]||level.depth!=dims[2]||level.format!=first.format{return Err(TextureError::InvalidSize);}
+            if i>0&&levels[i-1].width==1&&levels[i-1].height==1&&(kind!=TextureMipKind::Volume||levels[i-1].depth==1){return Err(TextureError::InvalidSize);}
+            budget=budget.checked_add(level.data.len()).filter(|&n|n<=64*1024*1024).ok_or(TextureError::TooLarge)?;
+            dims[0]=(dims[0]/2).max(1);dims[1]=(dims[1]/2).max(1);if kind==TextureMipKind::Volume{dims[2]=(dims[2]/2).max(1);}
+        }
+        sampler.update_ranges.clear();Ok(Self{levels,sampler,kind})
+    }
     fn filtered(&self,lod:f32,filter:TextureFilter,mut sample:impl FnMut(&TextureImage,TextureFilter)->Result<[f32;4],TextureError>)->Result<[f32;4],TextureError>{
         if self.levels.is_empty()||!lod.is_finite(){return Err(TextureError::InvalidData);}
         let max=(self.levels.len()-1)as f32;let lod=lod.clamp(0.0,max);
