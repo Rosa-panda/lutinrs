@@ -118,7 +118,7 @@ impl Scene{
 pub struct Intersection{
     pub distance_to_ray:Option<f32>,
     pub distance:f32,pub point:Vector3,pub normal:Vector3,pub uv:Option<Vector2>,
-    pub face_index:usize,pub object_name:String,pub path:NodePath,pub instance_id:Option<usize>,
+    pub face_index:usize,pub object_name:String,pub path:NodePath,pub instance_id:Option<usize>,pub primitive_id:Option<usize>,
 }
 #[derive(Clone,Debug,PartialEq)]
 pub enum RaycastError{
@@ -148,7 +148,7 @@ impl Raycaster{
         if !self.ray.origin.is_finite()||!self.ray.direction.is_finite()||self.ray.direction==Vector3::ZERO||!self.near.is_finite()||self.near<0.0||self.far.is_nan()||self.far<self.near{return Err(RaycastError::InvalidRay);}
         let mut q=Query{caster:self,hits:Vec::new(),triangles:0};
         for (i,node) in scene.children.iter().enumerate(){q.visit(node,Matrix4::new(),&mut NodePath(vec![i]))?;}
-        q.hits.sort_by(|a,b|a.distance.total_cmp(&b.distance).then(a.path.cmp(&b.path)).then(a.instance_id.cmp(&b.instance_id)).then(a.face_index.cmp(&b.face_index)));
+        q.hits.sort_by(|a,b|a.distance.total_cmp(&b.distance).then(a.path.cmp(&b.path)).then(a.instance_id.cmp(&b.instance_id)).then(a.primitive_id.cmp(&b.primitive_id)).then(a.face_index.cmp(&b.face_index)));
         Ok(q.hits)
     }
 }
@@ -165,6 +165,9 @@ impl Query<'_>{
                 for (i,instance) in m.instances.iter().enumerate(){if self.caster.visible_only&&!instance.visible{continue;}self.mesh(&m.geometry,m.material.double_sided,world.multiplied(instance.local_matrix()?),&m.name,path,Some(i))?;}
             }
             Node::Additional(extra)=>match extra.as_ref(){
+                crate::AdditionalObject::MultiMesh(m) if self.caster.layers.test(o.layers)=>{
+                    for (i,p) in m.primitives.iter().enumerate(){let start=self.hits.len();self.mesh(&p.geometry,p.material.double_sided,world,&m.name,path,None)?;for hit in &mut self.hits[start..]{hit.primitive_id=Some(i);}}
+                }
                 crate::AdditionalObject::Lod(lod)=>{
                     let index=if lod.auto_update{let p=world.transform_point(Vector3::ZERO)?;lod.levels.partition_point(|l|self.caster.ray.origin.distance_to(p)>=l.distance).saturating_sub(1)}else{lod.current_level};
                     if let Some(c)=lod.children.get(index){path.0.push(index);self.visit(c,world,path)?;let _=path.0.pop();}
@@ -196,7 +199,7 @@ impl Query<'_>{
     fn add_primitive_hit(&mut self,p:Vector3,t:f32,d:f32,name:&str,path:&NodePath,index:usize)->Result<(),RaycastError>{
         if t<self.caster.near||t>self.caster.far{return Ok(());}
         if self.hits.len()>=1_000_000{return Err(RaycastError::TooLarge);}
-        self.hits.push(Intersection{distance_to_ray:Some(d),distance:t,point:p,normal:Vector3::ZERO,uv:None,face_index:index,object_name:name.to_owned(),path:path.clone(),instance_id:None});Ok(())
+        self.hits.push(Intersection{distance_to_ray:Some(d),distance:t,point:p,normal:Vector3::ZERO,uv:None,face_index:index,object_name:name.to_owned(),path:path.clone(),instance_id:None,primitive_id:None});Ok(())
     }
     fn points(&mut self,points:&crate::Points,world:Matrix4,path:&NodePath)->Result<(),RaycastError>{
         points.geometry.validate().map_err(|_|RaycastError::InvalidRay)?;
@@ -242,7 +245,7 @@ impl Query<'_>{
                 let normal=normal_matrix.transform_vector(n).normalized();
                 let uv=(!g.uvs.is_empty()).then(||Vector2::new(g.uvs[a].x*bary.x+g.uvs[b].x*bary.y+g.uvs[c].x*bary.z,g.uvs[a].y*bary.x+g.uvs[b].y*bary.y+g.uvs[c].y*bary.z));
                 if self.hits.len()>=1_000_000{return Err(RaycastError::TooLarge);}
-                self.hits.push(Intersection{distance_to_ray:None,distance,point,normal,uv,face_index:face,object_name:name.to_owned(),path:path.clone(),instance_id});
+                self.hits.push(Intersection{distance_to_ray:None,distance,point,normal,uv,face_index:face,object_name:name.to_owned(),path:path.clone(),instance_id,primitive_id:None});
             }
         }
         Ok(())

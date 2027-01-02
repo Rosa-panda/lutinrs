@@ -676,16 +676,26 @@ impl<'a> Reader<'a> {
             if primitives.is_empty() {
                 return Err(ImportError::InvalidScene);
             }
-            if primitives.len() == 1 && children.is_empty() {
+            if primitives.len()>1&&primitives.iter().all(|p|uint(p,"mode",4).is_ok_and(|m|matches!(m,4|5|6))){
+                let mut parts=Vec::with_capacity(primitives.len());
+                for p in primitives{let(g,m)=self.geometry(p)?;parts.push(crate::MeshPrimitive::new(g,m));}
+                let mut multi=crate::MultiMesh::new(parts).map_err(|_|ImportError::InvalidAttribute)?;
+                if children.is_empty(){multi.object=obj;return Ok(multi.into());}
+                // A mesh with child nodes is represented as a transform group
+                // containing one identity-local mesh plus the original children.
+                multi.name=name(mesh)?;group.add(multi);
+            }else if primitives.len() == 1 && children.is_empty() {
                 let mut primitive=self.primitive(&primitives[0])?;
                 *primitive.object_mut()=obj;
                 return Ok(primitive);
             }
-            let mesh_name = name(mesh)?;
-            for p in primitives {
-                let mut primitive=self.primitive(p)?;
-                primitive.object_mut().name=mesh_name.clone();
-                group.add(primitive);
+            else {
+                let mesh_name = name(mesh)?;
+                for p in primitives {
+                    let mut primitive=self.primitive(p)?;
+                    primitive.object_mut().name=mesh_name.clone();
+                    group.add(primitive);
+                }
             }
         }
         group.object = obj;

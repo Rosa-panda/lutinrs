@@ -196,8 +196,85 @@ impl ClippingGroup{
 impl From<ClippingGroup> for Node{fn from(v:ClippingGroup)->Node{Node::Additional(Box::new(AdditionalObject::Clipping(v)))}}
 
 #[derive(Clone,Debug,PartialEq)]
-pub enum AdditionalObject{Line(LineObject),LineSegments(LineObject),LineLoop(LineObject),Points(Points),Sprite(Sprite),Lod(Lod),Batched(BatchedMesh),Clipping(ClippingGroup)}
+pub enum AdditionalObject{MultiMesh(MultiMesh),Line(LineObject),LineSegments(LineObject),LineLoop(LineObject),Points(Points),Sprite(Sprite),Lod(Lod),Batched(BatchedMesh),Clipping(ClippingGroup)}
 impl AdditionalObject{
-    pub fn object(&self)->&Object3D{match self{Self::Line(v)|Self::LineSegments(v)|Self::LineLoop(v)=>&v.object,Self::Points(v)=>&v.object,Self::Sprite(v)=>&v.object,Self::Lod(v)=>&v.object,Self::Batched(v)=>&v.object,Self::Clipping(v)=>&v.object}}
-    pub fn object_mut(&mut self)->&mut Object3D{match self{Self::Line(v)|Self::LineSegments(v)|Self::LineLoop(v)=>&mut v.object,Self::Points(v)=>&mut v.object,Self::Sprite(v)=>&mut v.object,Self::Lod(v)=>&mut v.object,Self::Batched(v)=>&mut v.object,Self::Clipping(v)=>&mut v.object}}
+    pub fn object(&self)->&Object3D{match self{Self::MultiMesh(v)=>&v.object,Self::Line(v)|Self::LineSegments(v)|Self::LineLoop(v)=>&v.object,Self::Points(v)=>&v.object,Self::Sprite(v)=>&v.object,Self::Lod(v)=>&v.object,Self::Batched(v)=>&v.object,Self::Clipping(v)=>&v.object}}
+    pub fn object_mut(&mut self)->&mut Object3D{match self{Self::MultiMesh(v)=>&mut v.object,Self::Line(v)|Self::LineSegments(v)|Self::LineLoop(v)=>&mut v.object,Self::Points(v)=>&mut v.object,Self::Sprite(v)=>&mut v.object,Self::Lod(v)=>&mut v.object,Self::Batched(v)=>&mut v.object,Self::Clipping(v)=>&mut v.object}}
 }
+
+/// One logical mesh node with multiple independently indexed triangle
+/// primitives and their own material names. Unlike Group, this exports as a
+/// single glTF node with a mesh and multiple primitives.
+#[derive(Clone,Debug,PartialEq)]
+pub struct MeshPrimitive{pub geometry:BufferGeometry,pub material:MeshStandardMaterial}
+impl MeshPrimitive{pub fn new(geometry:BufferGeometry,material:impl Into<MeshStandardMaterial>)->Self{Self{geometry,material:material.into()}}}
+#[derive(Clone,Debug,PartialEq)]
+pub struct MultiMesh{pub object:Object3D,pub primitives:Vec<MeshPrimitive>}
+impl MultiMesh{
+    pub fn new(primitives:Vec<MeshPrimitive>)->Result<Self,ObjectError>{
+        if primitives.is_empty()||primitives.len()>4096{return Err(ObjectError::InvalidParameter);}
+        let mut vertices=0usize;let mut indices=0usize;
+        for p in &primitives{
+            p.geometry.validate()?;vertices=vertices.checked_add(p.geometry.positions.len()).filter(|&n|n<=4_000_000).ok_or(ObjectError::TooLarge)?;
+            indices=indices.checked_add(p.geometry.indices.len()).filter(|&n|n<=12_000_000).ok_or(ObjectError::TooLarge)?;
+        }
+        Ok(Self{object:Object3D::new(),primitives})
+    }
+    /// Pack mesh-only group contents into a single named mesh. Child affine
+    /// transforms are baked into positions, inverse-transpose normals and
+    /// mirrored triangle winding. Material and vertex-color/UV data remain
+    /// separate per primitive; no welding/merging by material name.
+    ///
+    /// `bake_root` also applies the group's own transform and leaves an
+    /// identity node (useful for game assets that consume raw positions).
+    /// Otherwise group metadata/transform is preserved on the packed node.
+    /// Invisible subtrees, nonmesh objects and per-child render state that
+    /// cannot fit the single node are explicit errors.
+    pub fn pack_group(group:&Group,bake_root:bool)->Result<Self,ObjectError>{
+        fn append(out:&mut Vec<MeshPrimitive>,g:&BufferGeometry,m:&MeshStandardMaterial,world:Matrix4,counter:&mut(usize,usize))->Result<(),ObjectError>{
+            g.validate()?;counter.0=counter.0.checked_add(g.positions.len()).filter(|&n|n<=4_000_000).ok_or(ObjectError::TooLarge)?;
+            counter.1=counter.1.checked_add(g.indices.len()).filter(|&n|n<=12_000_000).ok_or(ObjectError::TooLarge)?;
+            if out.len()>=4096{return Err(ObjectError::TooLarge);}
+            let mut geometry=g.clone();let e=world.elements;
+            if !e.into_iter().all(f32::is_finite)||e[3].abs()>1e-6||e[7].abs()>1e-6||e[11].abs()>1e-6||(e[15]-1.0).abs()>1e-6{return Err(ObjectError::InvalidParameter);}
+            let normal_matrix=crate::Matrix3::normal_matrix(world)?;
+            for p in &mut geometry.positions{*p=world.transform_point(*p)?;}
+            for n in &mut geometry.normals{*n=normal_matrix.transform_vector(*n).normalized();if *n==Vector3::ZERO{return Err(ObjectError::InvalidParameter);}}
+            if world.determinant_affine()?<0.0{for tri in geometry.indices.chunks_exact_mut(3){tri.swap(1,2);}}
+            geometry.validate()?;out.push(MeshPrimitive::new(geometry,m.clone()));Ok(())
+        }
+        fn visit(node:&Node,parent:Matrix4,root:&Object3D,depth:usize,out:&mut Vec<MeshPrimitive>,counter:&mut(usize,usize))->Result<(),ObjectError>{
+            if depth>=128{return Err(ObjectError::TooLarge);}
+            let obj=node.object();
+            if !obj.visible||obj.layers!=root.layers||obj.cast_shadow!=root.cast_shadow||obj.receive_shadow!=root.receive_shadow||obj.render_order!=root.render_order||!obj.user_data.is_empty(){return Err(ObjectError::UnsupportedFeature("per-child visibility/layers/render metadata in packed mesh"));}
+            let world=parent.multiplied(obj.local_matrix()?);
+            match node{
+                Node::Mesh(m)=>append(out,&m.geometry,&m.material,world,counter)?,
+                Node::Group(g)=>{for child in &g.children{visit(child,world,root,depth+1,out,counter)?;}}
+                Node::Instanced(m)=>{for instance in &m.instances{
+                    if !instance.visible||instance.layers!=root.layers||!instance.user_data.is_empty(){return Err(ObjectError::UnsupportedFeature("per-instance metadata in packed mesh"));}
+                    append(out,&m.geometry,&m.material,world.multiplied(instance.local_matrix()?),counter)?;
+                }}
+                Node::Additional(a)=>match a.as_ref(){
+                    AdditionalObject::MultiMesh(m)=>{for primitive in &m.primitives{append(out,&primitive.geometry,&primitive.material,world,counter)?;}}
+                    AdditionalObject::Batched(m)=>{for i in m.instances.iter().flatten(){
+                        if !i.object.visible||i.object.layers!=root.layers||!i.object.user_data.is_empty(){return Err(ObjectError::UnsupportedFeature("per-instance metadata in packed mesh"));}
+                        let geometry=m.geometries.get(i.geometry_id).and_then(Option::as_ref).ok_or(ObjectError::InvalidReference)?;
+                        append(out,geometry,&m.material,world.multiplied(i.object.local_matrix()?),counter)?;
+                    }}
+                    _=>return Err(ObjectError::UnsupportedFeature("nontriangle/LOD/clipping object in packed mesh")),
+                },
+                _=>return Err(ObjectError::UnsupportedFeature("nonmesh node in packed mesh")),
+            }Ok(())
+        }
+        let start=if bake_root{group.object.local_matrix()?}else{Matrix4::new()};
+        let mut primitives=Vec::new();let mut counter=(0,0);
+        for child in &group.children{visit(child,start,&group.object,0,&mut primitives,&mut counter)?;}
+        let mut out=Self::new(primitives)?;out.object=group.object.clone();
+        if bake_root{out.object.position=Vector3::ZERO;out.object.rotation=crate::Euler::default();out.object.scale=Vector3::ONE;out.object.matrix=Matrix4::new();out.object.matrix_auto_update=true;}
+        Ok(out)
+    }
+}
+impl Deref for MultiMesh{type Target=Object3D;fn deref(&self)->&Object3D{&self.object}}
+impl DerefMut for MultiMesh{fn deref_mut(&mut self)->&mut Object3D{&mut self.object}}
+impl From<MultiMesh> for Node{fn from(v:MultiMesh)->Node{Node::Additional(Box::new(AdditionalObject::MultiMesh(v)))}}

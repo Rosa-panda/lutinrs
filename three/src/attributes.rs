@@ -495,3 +495,38 @@ impl BufferGeometryData{
         self.attributes.insert("tangent".into(),BufferAttribute::<f32>::new(data,4,false)?.into());Ok(self)
     }
 }
+
+impl BufferGeometryData{
+    /// Convert one static typed geometry's material groups into ordinary owned
+    /// triangle mesh children, respecting draw range. This is an explicit
+    /// adapter for the legacy scene representation, not a GPU multi-draw.
+    /// Each group compacts just its referenced vertices, preserving indexed
+    /// order. Morph targets/unknown legacy attributes fail rather than disappear.
+    pub fn to_material_group(&self,materials:&[crate::MeshStandardMaterial])->Result<crate::Group,AttributeError>{
+        self.validate()?;
+        if materials.is_empty()||!self.morph_attributes.is_empty()||self.attributes.keys().any(|k|!matches!(k.as_str(),"position"|"normal"|"uv"|"color")){return Err(AttributeError::UnsupportedLegacy);}
+        let count=self.vertex_count()?;let index=self.index.clone().unwrap_or_else(||(0..count as u32).collect());
+        let start=self.draw_range.start;let end=start+self.draw_range.count.unwrap_or(index.len()-start);
+        if start>end||end>index.len()||!start.is_multiple_of(3)||!end.is_multiple_of(3){return Err(AttributeError::UnsupportedLegacy);}
+        let all=[GeometryGroup{start:0,count:index.len(),material_index:0}];
+        let groups=if self.groups.is_empty(){&all[..]}else{&self.groups};
+        let mut result=crate::Group::new();let mut accumulated=0usize;
+        for g in groups{
+            let lo=start.max(g.start);let hi=end.min(g.start.checked_add(g.count).ok_or(AttributeError::Limit)?);
+            if hi<=lo{continue;}if !lo.is_multiple_of(3)||!hi.is_multiple_of(3){return Err(AttributeError::UnsupportedLegacy);}
+            let m=materials.get(g.material_index).ok_or(AttributeError::OutOfBounds)?;
+            let mut order=Vec::new();let mut remap=std::collections::HashMap::<u32,u32>::new();let mut dst=Vec::with_capacity(hi-lo);
+            for &source in &index[lo..hi]{
+                let mapped=if let Some(&i)=remap.get(&source){i}else{
+                    let i=u32::try_from(order.len()).map_err(|_|AttributeError::Limit)?;order.push(source);remap.insert(source,i);i
+                };dst.push(mapped);
+            }
+            let scalars=self.attributes.values().try_fold(0usize,|acc,a|acc.checked_add(order.len().checked_mul(a.item_size())?)).ok_or(AttributeError::Limit)?;
+            accumulated=accumulated.checked_add(scalars).filter(|&n|n<=MAX_SCALARS).ok_or(AttributeError::Limit)?;
+            let attributes=self.attributes.iter().map(|(name,a)|Ok((name.clone(),a.gather(&order)?))).collect::<Result<GeometryAttributes,AttributeError>>()?;
+            let sub=Self{attributes,index:Some(dst),groups:Vec::new(),morph_attributes:BTreeMap::new(),morph_targets_relative:false,draw_range:DrawRange::default()};
+            result.add(crate::Mesh::new(sub.to_legacy()?,m.clone()));
+        }
+        Ok(result)
+    }
+}

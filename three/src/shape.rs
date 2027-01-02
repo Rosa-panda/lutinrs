@@ -454,6 +454,8 @@ pub struct ExtrudeOptions {
     pub bevel_size: f32,
     pub bevel_thickness: f32,
     pub bevel_segments: usize,
+    pub steps:usize,
+    pub bevel_offset:f32,
 }
 impl Default for ExtrudeOptions {
     fn default() -> Self {
@@ -464,6 +466,8 @@ impl Default for ExtrudeOptions {
             bevel_size: 0.1,
             bevel_thickness: 0.1,
             bevel_segments: 3,
+            steps:1,
+            bevel_offset:0.0,
         }
     }
 }
@@ -493,7 +497,7 @@ impl ExtrudeGeometry {
         Self::try_new(shape, options).expect("valid extrusion")
     }
     pub fn try_new(shape: &Shape, opt: ExtrudeOptions) -> Result<Self, GeometryError> {
-        if !opt.depth.is_finite() || opt.depth <= 0.0 || shape.holes.len() > 32 {
+        if !opt.depth.is_finite() || opt.depth <= 0.0 || shape.holes.len() > 32 || !(1..=4096).contains(&opt.steps)||!opt.bevel_offset.is_finite()||!opt.bevel_enabled&&opt.bevel_offset!=0.0 {
             return Err(GeometryError::InvalidParameter);
         }
         let mut rings = vec![normalize_ring(shape.get_points(opt.curve_segments)?, true)?];
@@ -520,7 +524,7 @@ impl ExtrudeGeometry {
         }
         let cap = triangulate(&points, bridge_holes(&rings, &points, &starts)?)?;
         let mut offsets = vec![Vector2::default(); points.len()];
-        let mut layers = vec![(0.0, 0.0), (opt.depth, 0.0)];
+        let mut layers:Vec<_>=(0..=opt.steps).map(|i|(opt.depth*i as f32/opt.steps as f32,0.0)).collect();
         if opt.bevel_enabled {
             if rings.len() != 1
                 || !opt.bevel_size.is_finite()
@@ -579,7 +583,19 @@ impl ExtrudeGeometry {
                 .rev()
                 .map(|&(z, inset)| (opt.depth - z, inset))
                 .collect();
+            if opt.steps>1{
+                for i in 1..opt.steps{layers.push((opt.bevel_thickness+(opt.depth-2.0*opt.bevel_thickness)*i as f32/opt.steps as f32,0.0));}
+            }
             layers.extend(top);
+            // Offset is signed relative to the authored outer contour. Check
+            // every distinct offset endpoint; convex intermediate offsets are
+            // linear combinations and remain bounded by the same vertices.
+            if opt.bevel_offset!=0.0{
+                for factor in [-opt.bevel_offset/opt.bevel_size,1.0-opt.bevel_offset/opt.bevel_size]{
+                    let ring:Vec<_>=points.iter().zip(&offsets).map(|(&p,&o)|add(p,scale(o,factor))).collect();
+                    if area(&ring)<=1e-10||ring.iter().enumerate().any(|(i,&p)|dot(sub(ring[(i+1)%n],p),sub(points[(i+1)%n],points[i]))<=0.0){return Err(GeometryError::InvalidParameter);}
+                }
+            }
         }
         let n = points.len();
         if n * (layers.len() + 2) > 1_000_000 {
@@ -587,7 +603,8 @@ impl ExtrudeGeometry {
         }
         let mut g = BufferGeometry::new();
         let at = |i: usize, layer: (f32, f32)| {
-            let p = add(points[i], scale(offsets[i], layer.1));
+            let factor=if opt.bevel_enabled{layer.1-opt.bevel_offset/opt.bevel_size}else{layer.1};
+            let p = add(points[i], scale(offsets[i], factor));
             Vector3::new(p.x, p.y, layer.0)
         };
         // Cap vertices are intentionally separate to keep flat normals.
@@ -634,5 +651,46 @@ impl ExtrudeGeometry {
             return Err(GeometryError::InvalidParameter);
         }
         Ok(Self(g))
+    }
+}
+
+impl ExtrudeGeometry{
+    /// Multiple disjoint authored shapes. Overlap/self-intersection between
+    /// shapes is not interpreted as a solid Boolean; use a field/CSG stage.
+    pub fn try_from_shapes(shapes:&[Shape],options:ExtrudeOptions)->Result<Self,GeometryError>{
+        if shapes.is_empty()||shapes.len()>4096{return Err(GeometryError::InvalidParameter);}
+        let mut out=Self::try_new(&shapes[0],options)?.0;for shape in &shapes[1..]{let next=Self::try_new(shape,options)?.0;if out.positions.len().checked_add(next.positions.len()).is_none_or(|n|n>1_000_000){return Err(GeometryError::TooManyVertices);}out.merge(&next)?;}Ok(Self(out))
+    }
+    /// Straight section swept along an open 3D path with approximately
+    /// uniform arc-length rings and transported frames. Path bevel is not
+    /// supported, matching the r188 path restriction. XY shape lies in the
+    /// transported plane and the cap orientation follows path tangent.
+    pub fn try_from_curve(shape:&Shape,path:&impl crate::Curve3,steps:usize,curve_segments:usize)->Result<Self,GeometryError>{
+        if !(1..=4096).contains(&steps){return Err(GeometryError::InvalidParameter);}
+        let points=path.get_spaced_points(steps).map_err(|_|GeometryError::InvalidParameter)?;
+        if points.len()!=steps+1||points.iter().any(|v|!v.is_finite())||points[0].distance_to(points[steps])<=1e-7{return Err(GeometryError::InvalidParameter);}
+        let mut tangents=Vec::with_capacity(points.len());
+        for i in 0..=steps{
+            let before=points[i.saturating_sub(1)];let after=points[(i+1).min(steps)];
+            let t=(after-before).normalized();if t==Vector3::ZERO{return Err(GeometryError::InvalidParameter);}tangents.push(t);
+        }
+        let t=tangents[0];let axis=if t.y.abs()<0.9{Vector3::Y}else{Vector3::X};
+        let mut normal=axis.cross(t).normalized();let mut frames=Vec::with_capacity(points.len());
+        for i in 0..=steps{
+            if i>0{
+                if tangents[i-1].dot(tangents[i])<=-0.999999{return Err(GeometryError::InvalidParameter);}
+                let q=crate::Quaternion::from_unit_vectors(tangents[i-1],tangents[i]).map_err(|_|GeometryError::InvalidParameter)?;
+                normal=q.rotate(normal);normal=(normal-tangents[i]*normal.dot(tangents[i])).normalized();
+            }
+            if normal==Vector3::ZERO{return Err(GeometryError::InvalidParameter);}
+            frames.push((normal,tangents[i].cross(normal).normalized()));
+        }
+        let mut out=Self::try_new(shape,ExtrudeOptions{depth:1.0,steps,curve_segments,bevel_enabled:false,..Default::default()})?.0;
+        for p in &mut out.positions{
+            let i=(p.z*steps as f32).round().clamp(0.0,steps as f32)as usize;let (u,v)=frames[i];*p=points[i]+u*p.x+v*p.y;
+        }
+        out.compute_vertex_normals()?;
+        if !out.topology_report()?.is_closed(){return Err(GeometryError::InvalidParameter);}
+        Ok(Self(out))
     }
 }

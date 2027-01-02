@@ -27,7 +27,7 @@ cargo doc -p lutinrs-three --no-deps
 
 These commands are **suggested local work, not passed results**. The exact old head `c9b847c` was validated with 27 tests × Linux/Windows/macOS, ARM Android/iOS cross-target checks and real synthetic consumer examples. No later run qualifies that expansion. The current code-only commits require compile/fmt/clippy repair as needed; new APIs and algorithms need actual local behavioral and visual acceptance. Do not conflate static symbol counts with completion.
 
-Prioritize local feature checks for (1) GLB buffer/PNG input and PBR map dimensions/color-space/UV orientation; compare with Khronos validator and external viewer, (2) projection/clipping/normal orientation and texture perspective interpolation, (3) geometric shadow/AO and bound behavior, (4) typed attribute precision, mirrored transforms, scene reparent paths and morph bounds, (5) closed mesh CSG field and intended resolution, (6) original consumer model examples using public docs.
+Prioritize local feature checks for (1) GLB buffer/PNG input and PBR map dimensions/color-space/UV orientation; compare with Khronos validator and external viewer, (2) projection/clipping/normal orientation and texture perspective interpolation, (3) geometric shadow/AO and bound behavior, (4) typed attribute precision, mirrored transforms, scene reparent paths and morph bounds, (5) closed mesh CSG field and intended resolution, (6) original consumer model examples using public docs, including `cargo run -p lutinrs-three --example packed_assets -- output` (verify `pose_a`/`pose_b` directly have `mesh` and per-primitive material names, and floor-aligned animal geometry).
 
 ## Remaining work by responsibility
 

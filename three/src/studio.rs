@@ -359,6 +359,7 @@ fn collect(
             }
         }
         Node::Additional(extra) => match extra.as_ref() {
+            crate::AdditionalObject::MultiMesh(m)=>{if m.layers.test(crate::Layers::default()){for p in &m.primitives{collect_mesh(&p.geometry,override_material.unwrap_or(&p.material),world,triangles,m.cast_shadow,m.receive_shadow)?;}}},
             crate::AdditionalObject::Lod(lod) => {
                 // Auto-fit studio has no fixed world camera distance; use the
                 // selected authored level. Explicit camera renderer will update LOD.
@@ -1406,6 +1407,7 @@ pub fn inspect_studio(scene: &Scene) -> Result<StudioReport, StudioError> {
                 }
             }
             Node::Additional(extra)=>match extra.as_ref(){
+                crate::AdditionalObject::MultiMesh(m)=>{for p in &m.primitives{mesh(&p.geometry,p.geometry.topology_report()?,world,out)?;}}
                 crate::AdditionalObject::Lod(lod)=>{if let Some(child)=lod.selected(){visit(child,world,depth+1,out)?;}}
                 crate::AdditionalObject::Clipping(g)=>{for child in &g.children{visit(child,world,depth+1,out)?;}}
                 crate::AdditionalObject::Batched(batch)=>{

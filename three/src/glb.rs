@@ -389,6 +389,21 @@ impl Writer {
         self.meshes.push(json);
         Ok(i)
     }
+    fn multi_mesh(&mut self,name:&str,mesh:&crate::MultiMesh)->Result<usize,ExportError>{
+        if mesh.primitives.is_empty()||mesh.primitives.len()>4096||name.len()>1024*1024{return Err(ExportError::TooLarge);}
+        let mut primitives=Vec::with_capacity(mesh.primitives.len());
+        for primitive in &mesh.primitives{
+            let mat=&primitive.material;let material=self.material(mat)?;
+            let flat;let geometry=if mat.flat_shading{flat=primitive.geometry.to_flat_shaded()?;&flat}else{&primitive.geometry};
+            let (attrs,indices)=self.geometry(geometry,mat)?;
+            let json=format!("{{\"attributes\":{{{attrs}}},\"indices\":{indices},\"material\":{material},\"mode\":4}}");
+            self.account_json(json.len())?;primitives.push(json);
+        }
+        // The primitive strings have already been budgeted.
+        let i=self.meshes.len();let prefix=format!("{{\"name\":{},\"primitives\":[",quote(name));
+        self.account_json(prefix.len()+primitives.len()+2)?;
+        self.meshes.push(format!("{prefix}{}]}}",primitives.join(",")));Ok(i)
+    }
     fn reserve_node(&mut self, depth: usize) -> Result<usize, ExportError> {
         if depth > MAX_DEPTH || self.nodes.len() >= MAX_NODES {
             return Err(ExportError::TooLarge);
@@ -553,6 +568,7 @@ impl Writer {
                 }
             }
             Node::Additional(a) => match a.as_ref() {
+                crate::AdditionalObject::MultiMesh(m)=>format!(",\"mesh\":{}",self.multi_mesh(&m.name,m)?),
                 crate::AdditionalObject::Batched(batch) => {
                     let mut meshes=HashMap::new();
                     let mut children=Vec::new();
