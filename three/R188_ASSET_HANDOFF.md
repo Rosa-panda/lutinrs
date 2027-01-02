@@ -1,6 +1,6 @@
 # Static asset work: first-round handoff
 
-Source baseline: [official Three.js r188 `ef8cc6431ec0caea30aa9326dcf5d55d83f77391`](https://github.com/mrdoob/three.js/tree/ef8cc6431ec0caea30aa9326dcf5d55d83f77391). Native checkpoint for this overview: [`c2044038ed6f18a96edfd6375ac65d842a481f8b`](https://github.com/Rosa-panda/lutinrs/commit/c2044038ed6f18a96edfd6375ac65d842a481f8b) on draft #182, `three/modeling`. This is a first-round **source implementation handoff**, not a complete Three.js clone or runtime acceptance. As requested, these recent source-only asset stages have not been actively cloud compiled, formatted or tested. Local integration/validation is still required. The earlier separately accepted Boolean regressions are documented elsewhere and are not evidence for asset codecs or this checkpoint.
+Source baseline: [official Three.js r188 `ef8cc6431ec0caea30aa9326dcf5d55d83f77391`](https://github.com/mrdoob/three.js/tree/ef8cc6431ec0caea30aa9326dcf5d55d83f77391). Native checkpoint for this overview: [`e225002cf736760f45bcbb678b94783cc28f990d`](https://github.com/Rosa-panda/lutinrs/commit/e225002cf736760f45bcbb678b94783cc28f990d) on draft #182, `three/modeling`. This is a first-round **source implementation handoff**, not a complete Three.js clone or runtime acceptance. As requested, these recent source-only asset stages have not been actively cloud compiled, formatted or tested. Local integration/validation is still required. The earlier separately accepted Boolean regressions are documented elsewhere and are not evidence for asset codecs or this checkpoint.
 
 ## What can be connected now
 
@@ -17,6 +17,14 @@ Details and exact pinned source-file references:
 - [R188_ASSET_PARITY.md](R188_ASSET_PARITY.md): core loader/texture methods, ordinary extras and admitted static addon interfaces, source-level implementation stages.
 - [R188_ASSET_DIRECT_INVENTORY.md](R188_ASSET_DIRECT_INVENTORY.md): all 53 direct loader JS + 8 direct exporter JS files in r188.
 - [GLTF_STATIC.md](GLTF_STATIC.md), [API.md](API.md) and [API.json](API.json): native contracts and declared paths (not test results).
+
+## Additions through the final source checkpoint
+
+- Shared resource closure: [`59c19a0`](https://github.com/Rosa-panda/lutinrs/commit/59c19a0e19c46444d4ee4f59244411a3e454ea4a) adds `ObjectLoader::parse_with_asset_library` (explicit typed UUID tables, retained resource Arcs and owned scene material values); [`6ab032f`](https://github.com/Rosa-panda/lutinrs/commit/6ab032f298fa0a50cf2c8767c60016bdb4062fc6) adds `Scene::to_three_json_with_asset_library` / free function for reference-only scene JSON without re-encoding shared texture pixels. The paired loader requires the exact library, rejects unresolved/ambiguous references and duplicate declarations. The library's supplied same-type IDs are authoritative. Root background/environment texture UUIDs and bounded finite XYZ metadata are covered in the static self-contained and reference paths; no live JS target ownership, lighting, PMREM or runtime renderer changes.
+- [`ab01a37`](https://github.com/Rosa-panda/lutinrs/commit/ab01a376381514fee147d3ee5c5e0afaf8fcfe61) adds explicit EXR Red/RG F32 projection from already admitted raw named channels. RGB selects R/G; Y expands to (Y,Y), while legacy RGBA/Y+A is unchanged. Explicit named one/two-channel conversion is supported; complex luminance/chroma automatic conversion, half-output storage and unsupported codecs remain outside this addition.
+- [`e225002`](https://github.com/Rosa-panda/lutinrs/commit/e225002cf736760f45bcbb678b94783cc28f990d) adds `LocalAssetLibrary::from_native` to retain procedural Texture/Material Arc identities and original associated Source Arcs. It serializes/parses bounded raw passive records once and applies existing descriptor/material validation; it does not decode new pixel buffers or accept encoded/lossy source options. On-disk native material record precision limits remain. The original procedural Scene can now use the reference-only writer with that same library rather than rebuilding its texture identities.
+
+All additions above are source-only and await local compilation and functional verification. Their APIs and resource restrictions are not evidence of behavior parity, speedup, or completed renderer integration.
 
 ## Remaining source families, not silently completed
 
