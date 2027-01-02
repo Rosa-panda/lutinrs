@@ -37,6 +37,7 @@ mod hull;
 mod parametric;
 mod decal;
 mod jpeg_decode;
+mod jpeg_encode;
 mod lights;
 mod loaders;
 mod materials;
@@ -88,6 +89,7 @@ pub use glb::{export_glb, export_gltf_json, export_glb_with_gpu_instances, expor
 pub use hdr::{HDRLoader,RGBELoader};
 pub use helpers::{ArrowHelper,AxesHelper,Box3Helper,BoxHelper,CameraHelper,GridHelper,PlaneHelper,PolarGridHelper,SphereHelper,DirectionalLightHelper,HemisphereLightHelper,PointLightHelper,SpotLightHelper};
 pub use ies::{IESLoader,IesError,IesVersion,IesHorizontalSymmetry,IesMetadata,IesProfile,IES_TILT_SAMPLES,IES_TWIST_SAMPLES};
+pub use jpeg_encode::{encode_jpeg_gray8,encode_jpeg_rgb8,encode_jpeg_rgba8,JpegEncodeOptions,JpegSubsampling};
 pub use jpeg_decode::decode_jpeg_texture;
 pub use decal::{DecalGeometry,DecalError};
 pub use parametric::{ParametricGeometry,ParametricOptions,ParametricFunctions,ParametricPoint};

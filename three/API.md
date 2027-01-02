@@ -565,3 +565,9 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::DecalError` — [src/decal.rs](src/decal.rs#L10)
 
 - `lutinrs_three::decode_jpeg_texture` — [src/jpeg_decode.rs](src/jpeg_decode.rs#L374)
+
+- `lutinrs_three::JpegEncodeOptions` — [src/jpeg_encode.rs](src/jpeg_encode.rs#L25)
+- `lutinrs_three::JpegSubsampling` — [src/jpeg_encode.rs](src/jpeg_encode.rs#L23)
+- `lutinrs_three::encode_jpeg_gray8` — [src/jpeg_encode.rs](src/jpeg_encode.rs#L190)
+- `lutinrs_three::encode_jpeg_rgb8` — [src/jpeg_encode.rs](src/jpeg_encode.rs#L187)
+- `lutinrs_three::encode_jpeg_rgba8` — [src/jpeg_encode.rs](src/jpeg_encode.rs#L188)

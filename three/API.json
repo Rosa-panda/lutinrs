@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 448,
+  "count": 453,
   "examples": [
     {
       "name": "model",
@@ -4524,6 +4524,56 @@
       "category": "textures",
       "source_path": "src/jpeg_decode.rs",
       "source_line": 374,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "JpegEncodeOptions",
+      "rust_path": "lutinrs_three::JpegEncodeOptions",
+      "category": "textures",
+      "source_path": "src/jpeg_encode.rs",
+      "source_line": 25,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "JpegSubsampling",
+      "rust_path": "lutinrs_three::JpegSubsampling",
+      "category": "textures",
+      "source_path": "src/jpeg_encode.rs",
+      "source_line": 23,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "encode_jpeg_gray8",
+      "rust_path": "lutinrs_three::encode_jpeg_gray8",
+      "category": "textures",
+      "source_path": "src/jpeg_encode.rs",
+      "source_line": 190,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "encode_jpeg_rgb8",
+      "rust_path": "lutinrs_three::encode_jpeg_rgb8",
+      "category": "textures",
+      "source_path": "src/jpeg_encode.rs",
+      "source_line": 187,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "encode_jpeg_rgba8",
+      "rust_path": "lutinrs_three::encode_jpeg_rgba8",
+      "category": "textures",
+      "source_path": "src/jpeg_encode.rs",
+      "source_line": 188,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"

@@ -9,7 +9,7 @@ const MAX_BYTES:usize=64*1024*1024;
 const MAX_BLOCKS:usize=262_144;
 const MAX_PROGRESSIVE_WORK:usize=128_000_000;
 const MAX_PROGRESSIVE_SCANS:usize=128;
-const ZIGZAG:[usize;64]=[
+pub(crate) const ZIGZAG:[usize;64]=[
     0,1,8,16,9,2,3,10,17,24,32,25,18,11,4,5,
     12,19,26,33,40,48,41,34,27,20,13,6,7,14,21,28,
     35,42,49,56,57,50,43,36,29,22,15,23,30,37,44,51,
@@ -153,7 +153,7 @@ impl Frame{
         TextureImage::new(self.width as u32,self.height as u32,1,PixelFormat::Rgba,TexelData::U8(rgba))
     }
 }
-fn basis()->[[f64;8];8]{std::array::from_fn(|x|std::array::from_fn(|u|{
+pub(crate) fn basis()->[[f64;8];8]{std::array::from_fn(|x|std::array::from_fn(|u|{
     let c=if u==0{std::f64::consts::FRAC_1_SQRT_2}else{1.0};
     0.5*c*(((2*x+1)*u)as f64*std::f64::consts::PI/16.0).cos()
 }))}
