@@ -118,6 +118,21 @@ impl NativeRenderPipeline {
     pub fn plan(&self) -> &RenderPlan { &self.plan }
 }
 
+/// Reusable native element-compute pipeline, compiled once and owned by its device.
+#[derive(Clone)]
+pub struct NativeComputePipeline {
+    backend: Backend,
+    shader: Rc<crate::shader::ComputeMapShader>,
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    metal: Rc<crate::metal::PersistentResource>,
+    #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+    vulkan: Rc<crate::loader::PersistentComputePipeline>,
+}
+impl NativeComputePipeline {
+    pub const fn backend(&self) -> Backend { self.backend }
+    pub fn shader(&self) -> &crate::shader::ComputeMapShader { &self.shader }
+}
+
 #[derive(Clone, Copy)]
 pub struct VertexBufferBinding<'a> { pub buffer: &'a NativeBuffer, pub offset: u64 }
 
@@ -382,8 +397,25 @@ impl NativeDevice {
     /// Dispatch a graph-generated bounded vec4 compute map through the native
     /// pipeline. The map source is immutable and created only by the typed
     /// graph; arbitrary unvalidated shader execution is not accepted here.
+    pub fn create_compute_pipeline(&self, shader: &crate::shader::ComputeMapShader) -> Result<NativeComputePipeline, GpuError> {
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        { Ok(NativeComputePipeline { backend: self.backend, shader: Rc::new(shader.clone()), metal: self.metal.create_compute_pipeline(shader)? }) }
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        { Ok(NativeComputePipeline { backend: self.backend, shader: Rc::new(shader.clone()), vulkan: self.vulkan.create_compute_pipeline(shader)? }) }
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
+        { let _ = shader; Err(GpuError::NotImplemented(self.backend)) }
+    }
+
     pub fn dispatch_compute_map(&self, shader: &crate::shader::ComputeMapShader,
         source: &NativeBuffer, destination: &NativeBuffer, elements: u32) -> Result<(), GpuError> {
+        let pipeline = self.create_compute_pipeline(shader)?;
+        self.dispatch_compute_pipeline_map(&pipeline, source, destination, elements)
+    }
+
+    pub fn dispatch_compute_pipeline_map(&self, pipeline: &NativeComputePipeline,
+        source: &NativeBuffer, destination: &NativeBuffer, elements: u32) -> Result<(), GpuError> {
+        self.require_backend(pipeline.backend)?;
+        let shader = &pipeline.shader;
         self.require_backend(source.backend)?;
         self.require_backend(destination.backend)?;
         let count_descriptor = BufferDescriptor::new(16, BufferUsage::UNIFORM | BufferUsage::COPY_DESTINATION)?;
@@ -391,15 +423,22 @@ impl NativeDevice {
         let count = self.create_buffer(count_descriptor)?;
         self.write_buffer(&count, 0, &elements.to_ne_bytes())?;
         #[cfg(any(target_os = "macos", target_os = "ios"))]
-        { self.metal.dispatch_compute(shader, &source.metal, None, &destination.metal, &count.metal, elements) }
+        { self.metal.dispatch_compute(&pipeline.metal, &source.metal, None, &destination.metal, &count.metal, (shader.dispatch_groups(elements)?, shader.workgroup_size())) }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-        { self.vulkan.dispatch_compute(shader, &source.vulkan, None, &destination.vulkan, &count.vulkan, elements) }
+        { self.vulkan.dispatch_compute(&pipeline.vulkan, &source.vulkan, None, &destination.vulkan, &count.vulkan, (elements, shader.dispatch_groups(elements)?)) }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { Err(GpuError::NotImplemented(self.backend)) }
     }
 
     /// Combine matching elements from two owned streams into a distinct destination.
     pub fn dispatch_compute_zip(&self, shader: &crate::shader::ComputeMapShader, sources: [&NativeBuffer; 2], destination: &NativeBuffer, elements: u32) -> Result<(), GpuError> {
+        let pipeline = self.create_compute_pipeline(shader)?;
+        self.dispatch_compute_pipeline_zip(&pipeline, sources, destination, elements)
+    }
+
+    pub fn dispatch_compute_pipeline_zip(&self, pipeline: &NativeComputePipeline, sources: [&NativeBuffer; 2], destination: &NativeBuffer, elements: u32) -> Result<(), GpuError> {
+        self.require_backend(pipeline.backend)?;
+        let shader = &pipeline.shader;
         for source in sources { self.require_backend(source.backend)?; }
         self.require_backend(destination.backend)?;
         #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -414,9 +453,9 @@ impl NativeDevice {
         let count = self.create_buffer(count_descriptor)?;
         self.write_buffer(&count, 0, &elements.to_ne_bytes())?;
         #[cfg(any(target_os = "macos", target_os = "ios"))]
-        { self.metal.dispatch_compute(shader, &sources[0].metal, Some(&sources[1].metal), &destination.metal, &count.metal, elements) }
+        { self.metal.dispatch_compute(&pipeline.metal, &sources[0].metal, Some(&sources[1].metal), &destination.metal, &count.metal, (shader.dispatch_groups(elements)?, shader.workgroup_size())) }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-        { self.vulkan.dispatch_compute(shader, &sources[0].vulkan, Some(&sources[1].vulkan), &destination.vulkan, &count.vulkan, elements) }
+        { self.vulkan.dispatch_compute(&pipeline.vulkan, &sources[0].vulkan, Some(&sources[1].vulkan), &destination.vulkan, &count.vulkan, (elements, shader.dispatch_groups(elements)?)) }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { Err(GpuError::NotImplemented(self.backend)) }
     }

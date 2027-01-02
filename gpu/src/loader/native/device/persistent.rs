@@ -1052,15 +1052,15 @@ type BindPipeline = unsafe extern "system" fn(Handle, i32, Resource);
 type BindDescriptorSets = unsafe extern "system" fn(Handle, i32, Resource, u32, u32, *const Resource, u32, *const u32);
 type Dispatch = unsafe extern "system" fn(Handle, u32, u32, u32);
 
-struct ComputeObjects {
-    // Destroy pipeline and pool (including set) before their layouts.
+pub(crate) struct PersistentComputePipeline {
+    // Pipeline is destroyed before its layout, which retains the set layout.
     pipeline: Rc<PersistentResource>,
-    _pool: Rc<PersistentResource>,
     layout: Rc<PersistentResource>,
-    _set_layout: Rc<PersistentResource>,
-    _shader: Rc<PersistentResource>,
-    set: Resource,
+    set_layout: Rc<PersistentResource>,
+    source_count: u8,
+    context: Rc<Context>,
 }
+struct ComputeDescriptors { pool: Rc<PersistentResource>, set: Resource }
 
 impl PersistentResource {
     fn handle(&self) -> Result<Resource, GpuError> {
@@ -1073,12 +1073,14 @@ impl PersistentDevice {
         Rc::new(PersistentResource { resource: Some(resource), _parent: None, context: Rc::clone(&self.0) })
     }
 
-    fn compute_objects(&self, shader: &crate::shader::ComputeMapShader, source: Resource, second: Option<Resource>, destination: Resource,
-        count: Resource, range: u64) -> Result<ComputeObjects, GpuError> {
+    pub(crate) fn create_compute_pipeline(&self, description: &crate::shader::ComputeMapShader) -> Result<Rc<PersistentComputePipeline>, GpuError> {
+        self.0.active()?;
+        if self.0.queue_flags & 2 == 0 { return Err(GpuError::InvalidDescriptor("Vulkan graphics queue does not support compute")); }
+        let source_count = description.source_count();
         let library = &self.0.library;
         let device = self.0.reference();
-        let shader = self.create_shader(shader.spirv())?;
-        let mut bindings: Vec<_> = [7, 7, 6].into_iter().chain(second.map(|_| 7)).map(|ty| DescriptorBinding {
+        let shader = self.create_shader(description.spirv())?;
+        let mut bindings: Vec<_> = [7, 7, 6].into_iter().chain((source_count == 2).then_some(7)).map(|ty| DescriptorBinding {
             binding: 0, ty, count: 1, stages: 0x20, immutable_samplers: ptr::null(),
         }).collect();
         for (index, binding) in bindings.iter_mut().enumerate() { binding.binding = index as u32; }
@@ -1090,6 +1092,34 @@ impl PersistentDevice {
             set_count: 1, sets: &set_layout_handle, push_count: 0, push_ranges: ptr::null() };
         let layout = self.own_raw(create!(library, device, layout_info, PipelineLayoutInfo,
             c"vkCreatePipelineLayout", "vkCreatePipelineLayout", c"vkDestroyPipelineLayout", "vkDestroyPipelineLayout"));
+        let create_pipeline = direct_command!(library, c"vkCreateComputePipelines", "vkCreateComputePipelines", CreateComputePipelines);
+        let destroy_pipeline = direct_command!(library, c"vkDestroyPipeline", "vkDestroyPipeline", DestroyResource);
+        let info = ComputePipelineInfo {
+            s_type: 29, next: ptr::null(), flags: 0,
+            stage: ComputeStage { s_type: 18, next: ptr::null(), flags: 0, stage: 0x20,
+                module: shader.handle()?, name: c"gpu_compute".as_ptr(), specialization: ptr::null() },
+            layout: layout.handle()?, base: NULL_RESOURCE, base_index: -1,
+        };
+        let mut pipeline = NULL_RESOURCE;
+        // SAFETY: complete fixed compute pipeline with graph-generated bounded
+        // shader and matching descriptor layout.
+        let code = unsafe { create_pipeline(device.as_ptr(), NULL_RESOURCE, 1, &info, ptr::null(), &mut pipeline) };
+        if code != 0 {
+            if pipeline != NULL_RESOURCE {
+                // SAFETY: a partial success handle may be returned even on error.
+                unsafe { destroy_pipeline(device.as_ptr(), pipeline, ptr::null()) };
+            }
+            return Err(GpuError::NativeError(code));
+        }
+        let pipeline = self.own_raw(OwnedResource::new(pipeline, destroy_pipeline, device, "vkCreateComputePipelines")?.into_raw());
+        Ok(Rc::new(PersistentComputePipeline { pipeline, layout, set_layout, source_count, context: Rc::clone(&self.0) }))
+    }
+
+    fn compute_descriptors(&self, pipeline: &PersistentComputePipeline, source: Resource, second: Option<Resource>, destination: Resource,
+        count: Resource, range: u64) -> Result<ComputeDescriptors, GpuError> {
+        let library = &self.0.library;
+        let device = self.0.reference();
+        let set_layout_handle = pipeline.set_layout.handle()?;
         let pool_sizes = [PoolSize { ty: 7, count: 2 + u32::from(second.is_some()) }, PoolSize { ty: 6, count: 1 }];
         let pool_info = DescriptorPoolInfo { s_type: 33, next: ptr::null(), flags: 0,
             max_sets: 1, count: 2, sizes: pool_sizes.as_ptr() };
@@ -1116,34 +1146,16 @@ impl PersistentDevice {
         // SAFETY: exact binding types and descriptor ranges validated by public
         // map dispatch, all buffer owners outlive the submission.
         unsafe { update(device.as_ptr(), writes.len() as u32, writes.as_ptr(), 0, ptr::null()) };
-        let create_pipeline = direct_command!(library, c"vkCreateComputePipelines", "vkCreateComputePipelines", CreateComputePipelines);
-        let destroy_pipeline = direct_command!(library, c"vkDestroyPipeline", "vkDestroyPipeline", DestroyResource);
-        let info = ComputePipelineInfo {
-            s_type: 29, next: ptr::null(), flags: 0,
-            stage: ComputeStage { s_type: 18, next: ptr::null(), flags: 0, stage: 0x20,
-                module: shader.handle()?, name: c"gpu_compute".as_ptr(), specialization: ptr::null() },
-            layout: layout.handle()?, base: NULL_RESOURCE, base_index: -1,
-        };
-        let mut pipeline = NULL_RESOURCE;
-        // SAFETY: complete fixed compute pipeline with graph-generated bounded
-        // shader and matching descriptor layout.
-        let code = unsafe { create_pipeline(device.as_ptr(), NULL_RESOURCE, 1, &info, ptr::null(), &mut pipeline) };
-        if code != 0 {
-            if pipeline != NULL_RESOURCE {
-                // SAFETY: a partial success handle may be returned even on error.
-                unsafe { destroy_pipeline(device.as_ptr(), pipeline, ptr::null()) };
-            }
-            return Err(GpuError::NativeError(code));
-        }
-        let pipeline = self.own_raw(OwnedResource::new(pipeline, destroy_pipeline, device, "vkCreateComputePipelines")?.into_raw());
-        Ok(ComputeObjects { pipeline, _pool: pool, layout, _set_layout: set_layout, _shader: shader, set })
+        Ok(ComputeDescriptors { pool, set })
     }
 
-    pub(crate) fn dispatch_compute(&self, shader: &crate::shader::ComputeMapShader,
-        source: &Rc<PersistentBuffer>, second: Option<&Rc<PersistentBuffer>>, destination: &Rc<PersistentBuffer>, count: &Rc<PersistentBuffer>, elements: u32) -> Result<(), GpuError> {
+    pub(crate) fn dispatch_compute(&self, pipeline: &Rc<PersistentComputePipeline>,
+        source: &Rc<PersistentBuffer>, second: Option<&Rc<PersistentBuffer>>, destination: &Rc<PersistentBuffer>, count: &Rc<PersistentBuffer>, dispatch: (u32, [u32; 3])) -> Result<(), GpuError> {
         self.0.active()?;
-        if self.0.queue_flags & 2 == 0 { return Err(GpuError::InvalidDescriptor("Vulkan graphics queue does not support compute")); }
-        let groups = shader.dispatch_groups(elements)?;
+        if !Rc::ptr_eq(&pipeline.context, &self.0) || pipeline.source_count != 1 + u8::from(second.is_some()) {
+            return Err(GpuError::InvalidDescriptor("compute pipeline device or input count mismatch"));
+        }
+        let (elements, groups) = dispatch;
         let range = u64::from(elements).checked_mul(16).ok_or(GpuError::SizeOverflow)?;
         let size = usize::try_from(range).map_err(|_| GpuError::SizeOverflow)?;
         self.check(source, 0, size)?;
@@ -1154,14 +1166,14 @@ impl PersistentDevice {
         let source_handle = buffer(source)?;
         let destination_handle = buffer(destination)?;
         let count_handle = buffer(count)?;
-        let objects = Rc::new(self.compute_objects(shader, source_handle, second.map(|resource| buffer(resource)).transpose()?, destination_handle, count_handle, range)?);
+        let descriptors = self.compute_descriptors(pipeline, source_handle, second.map(|resource| buffer(resource)).transpose()?, destination_handle, count_handle, range)?;
         let library = &self.0.library;
         let bind_pipeline = direct_command!(library, c"vkCmdBindPipeline", "vkCmdBindPipeline", BindPipeline);
         let bind_sets = direct_command!(library, c"vkCmdBindDescriptorSets", "vkCmdBindDescriptorSets", BindDescriptorSets);
         let dispatch = direct_command!(library, c"vkCmdDispatch", "vkCmdDispatch", Dispatch);
         let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
-        let pipeline = objects.pipeline.handle()?;
-        let layout = objects.layout.handle()?;
+        let pipeline_handle = pipeline.pipeline.handle()?;
+        let layout = pipeline.layout.handle()?;
         let session = CommandSession::begin(&self.0)?;
         let to_host = BufferBarrier {
             s_type: 44, next: ptr::null(), src_access: 0x40, // shader write
@@ -1171,8 +1183,8 @@ impl PersistentDevice {
         // SAFETY: matching owned descriptor/pipeline, checked workgroup/range
         // limits, graph-generated shader guards both runtime array lengths.
         unsafe {
-            bind_pipeline(session.command, 1, pipeline);
-            bind_sets(session.command, 1, layout, 0, 1, &objects.set, 0, ptr::null());
+            bind_pipeline(session.command, 1, pipeline_handle);
+            bind_sets(session.command, 1, layout, 0, 1, &descriptors.set, 0, ptr::null());
             dispatch(session.command, groups[0], 1, 1);
             barrier(session.command, 0x800, 0x800 | 0x1000 | 0x4000, 0, 0, ptr::null(), 1, &to_host, 0, ptr::null());
         }
@@ -1181,7 +1193,8 @@ impl PersistentDevice {
             if let Some(second) = second { std::mem::forget(Rc::clone(second)); }
             std::mem::forget(Rc::clone(destination));
             std::mem::forget(Rc::clone(count));
-            std::mem::forget(Rc::clone(&objects));
+            std::mem::forget(Rc::clone(&descriptors.pool));
+            std::mem::forget(Rc::clone(pipeline));
             std::mem::forget(Rc::clone(&self.0));
         })
     }

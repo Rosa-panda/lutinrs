@@ -836,14 +836,8 @@ mod native {
             completed
         }
 
-        pub(crate) fn dispatch_compute(&self, shader: &crate::shader::ComputeMapShader,
-            source: &Rc<PersistentResource>, second: Option<&Rc<PersistentResource>>, destination: &Rc<PersistentResource>,
-            count: &Rc<PersistentResource>, elements: u32) -> Result<(), GpuError> {
-            self.same(source)?;
-            if let Some(second) = second { self.same(second)?; }
-            self.same(destination)?;
-            self.same(count)?;
-            let groups = shader.dispatch_groups(elements)?;
+        pub(crate) fn create_compute_pipeline(&self, shader: &crate::shader::ComputeMapShader) -> Result<Rc<PersistentResource>, GpuError> {
+            self.active()?;
             let _pool = Pool::new()?;
             let library = self.create_shader(shader.metal())?;
             let name = string(c"gpu_compute")?;
@@ -854,6 +848,20 @@ mod native {
             let limit = send!(pipeline.ptr(), c"maxTotalThreadsPerThreadgroup", usize);
             let threads = shader.workgroup_size() as usize;
             if threads > limit { return Err(GpuError::InvalidDescriptor("Metal compute workgroup exceeds native pipeline limit")); }
+            Ok(pipeline)
+        }
+
+        pub(crate) fn dispatch_compute(&self, pipeline: &Rc<PersistentResource>,
+            source: &Rc<PersistentResource>, second: Option<&Rc<PersistentResource>>, destination: &Rc<PersistentResource>,
+            count: &Rc<PersistentResource>, dispatch: ([u32; 3], u32)) -> Result<(), GpuError> {
+            self.same(pipeline)?;
+            self.same(source)?;
+            if let Some(second) = second { self.same(second)?; }
+            self.same(destination)?;
+            self.same(count)?;
+            let (groups, threads) = dispatch;
+            let threads = threads as usize;
+            let _pool = Pool::new()?;
             let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
             let encoder = object(send!(command.as_ptr(), c"computeCommandEncoder", Object), "computeCommandEncoder")?;
             send!(encoder.as_ptr(), c"setComputePipelineState:", (), Object => pipeline.ptr());
@@ -866,7 +874,7 @@ mod native {
             send!(encoder.as_ptr(), c"dispatchThreadgroups:threadsPerThreadgroup:", (),
                 Size => group_size, Size => threads_per_group);
             send!(encoder.as_ptr(), c"endEncoding", ());
-            let mut owners = vec![source, destination, count, &pipeline, &library];
+            let mut owners = vec![source, destination, count, pipeline];
             if let Some(second) = second { owners.push(second); }
             self.complete(command, &owners)
         }

@@ -60,7 +60,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let values = [2.0f32; 12];
     let bytes: Vec<u8> = values.into_iter().flat_map(f32::to_ne_bytes).collect();
     device.write_buffer(&input, 0, &bytes)?;
-    device.dispatch_compute_map(&compute, &input, &computed, 3)?;
+    let compute_pipeline = device.create_compute_pipeline(&compute)?;
+    device.dispatch_compute_pipeline_map(&compute_pipeline, &input, &computed, 3)?;
     let mut readback = [0u8; 48];
     device.read_buffer(&computed, 0, &mut readback)?;
     assert!(readback.as_chunks::<4>().0.iter().all(|word| f32::from_ne_bytes(*word) == 1.0));
@@ -71,7 +72,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let sum = zip_graph.add(a, b)?;
         let zip_shader = zip_graph.compute_zip_map(sum, 64)?;
         let zipped = device.create_buffer(BufferDescriptor::new(48, BufferUsage::STORAGE | BufferUsage::COPY_SOURCE)?)?;
-        device.dispatch_compute_zip(&zip_shader, [&input, &computed], &zipped, 3)?;
+        let zip_pipeline = device.create_compute_pipeline(&zip_shader)?;
+        device.dispatch_compute_pipeline_zip(&zip_pipeline, [&input, &computed], &zipped, 3)?;
+        device.dispatch_compute_pipeline_zip(&zip_pipeline, [&input, &computed], &zipped, 3)?;
         device.read_buffer(&zipped, 0, &mut readback)?;
         assert!(readback.as_chunks::<4>().0.iter().all(|word| f32::from_ne_bytes(*word) == 3.0));
     }
