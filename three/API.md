@@ -717,4 +717,4 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::TextGeometry` — [src/font.rs](src/font.rs#L169)
 - `lutinrs_three::TextGeometryOptions` — [src/font.rs](src/font.rs#L162)
 
-- `lutinrs_three::TTFLoader` — [src/font/ttf.rs](src/font/ttf.rs#L261)
+- `lutinrs_three::TTFLoader` — [src/font/ttf.rs](src/font/ttf.rs#L343)

@@ -20,6 +20,88 @@ impl<'a> Reader<'a>{
     fn i16(&mut self)->R<i16>{Ok(self.u16()? as i16)}
     fn f2dot14(&mut self)->R<f64>{Ok(f64::from(self.i16()?)/16384.0)}
 }
+// W3C WOFF 1.0 packages each table separately using zlib or original bytes.
+// Reconstruct bounded sfnt storage, never read or decompress private/XML metadata.
+fn woff1(bytes:&[u8])->R<Vec<u8>>{
+    if bytes.len()>128*1024*1024{return Err(FontError::TooLarge);}
+    if bytes.len()<44{return Err(BAD);}
+    if u32at(bytes,0)?!=0x774f4646{return Err(BAD);}
+    let flavor=u32at(bytes,4)?;
+    if !matches!(flavor,0x00010000|0x74727565){
+        return Err(FontError::Unsupported("WOFF container does not contain TrueType outlines"));
+    }
+    if u32at(bytes,8)? as usize!=bytes.len()||u16at(bytes,14)?!=0{return Err(BAD);}
+    let n=usize::from(u16at(bytes,12)?);
+    let total=u32at(bytes,16)? as usize;
+    if n==0||n>128||total>128*1024*1024||total%4!=0{return Err(FontError::TooLarge);}
+    let data_start=44+n*20;
+    let sfnt_start=12+n*16;
+    let records=slice(bytes,44,n*20)?;
+    let align=|v:usize|v.checked_add(3).map(|v|v&!3).ok_or(FontError::TooLarge);
+    let mut size=sfnt_start;
+    let mut intervals=Vec::new();
+    let mut last_tag:Option<[u8;4]>=None;
+    for r in records.chunks_exact(20){
+        let tag:[u8;4]=r[..4].try_into().map_err(|_|BAD)?;
+        if last_tag.is_some_and(|t|t>=tag){return Err(BAD);}
+        last_tag=Some(tag);
+        let (offset,compressed,original)=(u32at(r,4)? as usize,u32at(r,8)? as usize,u32at(r,12)? as usize);
+        if offset<data_start||offset%4!=0||compressed>original{return Err(BAD);}
+        let padded=align(compressed)?;
+        let data=slice(bytes,offset,padded)?;
+        if data[compressed..].iter().any(|&x|x!=0){return Err(BAD);}
+        intervals.push((offset,offset+padded));
+        size=size.checked_add(align(original)?).filter(|&n|n<=total).ok_or(BAD)?;
+    }
+    if size!=total{return Err(BAD);}
+    let meta_offset=u32at(bytes,24)? as usize;let meta_len=u32at(bytes,28)? as usize;
+    let meta_original=u32at(bytes,32)? as usize;
+    let private_offset=u32at(bytes,36)? as usize;let private_len=u32at(bytes,40)? as usize;
+    if (meta_offset==0)!=(meta_len==0)||(meta_offset==0)!=(meta_original==0)||
+        (private_offset==0)!=(private_len==0){return Err(BAD);}
+    for (offset,len) in [(meta_offset,meta_len),(private_offset,private_len)]{
+        if len!=0{
+            if offset<data_start||offset%4!=0{return Err(BAD);}
+            slice(bytes,offset,len)?;intervals.push((offset,offset+len));
+        }
+    }
+    intervals.sort_unstable();
+    if intervals.windows(2).any(|w|w[0].1>w[1].0){return Err(BAD);}
+    let mut sfnt=vec![0u8;total];
+    sfnt[0..4].copy_from_slice(&flavor.to_be_bytes());sfnt[4..6].copy_from_slice(&(n as u16).to_be_bytes());
+    let selector=n.ilog2() as u16;let range=16u16<<selector;
+    sfnt[6..8].copy_from_slice(&range.to_be_bytes());
+    sfnt[8..10].copy_from_slice(&selector.to_be_bytes());
+    sfnt[10..12].copy_from_slice(&((n as u16)*16-range).to_be_bytes());
+    let checksum=|bytes:&[u8]|bytes.chunks_exact(4).fold(0u32,|sum,c|
+        sum.wrapping_add(u32::from_be_bytes([c[0],c[1],c[2],c[3]])));
+    let mut write_at=sfnt_start;let mut head=None;
+    for (i,r) in records.chunks_exact(20).enumerate(){
+        let (offset,compressed,original)=(u32at(r,4)? as usize,u32at(r,8)? as usize,u32at(r,12)? as usize);
+        let raw=slice(bytes,offset,compressed)?;
+        if compressed==original{sfnt[write_at..write_at+original].copy_from_slice(raw);}
+        else{
+            let decoded=crate::png_decode::inflate(raw,original).map_err(|_|BAD)?;
+            if decoded.len()!=original{return Err(BAD);}
+            sfnt[write_at..write_at+original].copy_from_slice(&decoded);
+        }
+        if &r[..4]==b"head"{
+            if original<12{return Err(BAD);}
+            head=Some(write_at+8);sfnt[write_at+8..write_at+12].fill(0);
+        }
+        let end=write_at+align(original)?;
+        if checksum(&sfnt[write_at..end])!=u32at(r,16)?{return Err(BAD);}
+        let d=12+16*i;
+        sfnt[d..d+4].copy_from_slice(&r[..4]);sfnt[d+4..d+8].copy_from_slice(&r[16..20]);
+        sfnt[d+8..d+12].copy_from_slice(&(write_at as u32).to_be_bytes());
+        sfnt[d+12..d+16].copy_from_slice(&(original as u32).to_be_bytes());
+        write_at=end;
+    }
+    let p=head.ok_or(BAD)?;let adjusted=0xb1b0afbAu32.wrapping_sub(checksum(&sfnt));
+    sfnt[p..p+4].copy_from_slice(&adjusted.to_be_bytes());
+    Ok(sfnt)
+}
+
 fn tables(bytes:&[u8])->R<BTreeMap<[u8;4],&[u8]>>{
     if bytes.len()>128*1024*1024{return Err(FontError::TooLarge);}
     let magic=u32at(bytes,0)?;
@@ -254,7 +336,7 @@ fn family_name(bytes:&[u8])->R<Option<String>>{
     Ok(best.map(|(_,s)|s))
 }
 
-/// Standalone TrueType glyf outlines, no font assets, hinting, rasterization,
+/// TrueType glyf outlines in standalone sfnt or WOFF1, no font assets, hinting, rasterization,
 /// shaping, external parser or runtime dependency. Optional reversed winding
 /// corresponds to the r188 converter's reversed switch.
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
@@ -268,6 +350,10 @@ impl TTFLoader{
         selected.insert('?');self.parse_impl(bytes,Some(&selected))
     }
     fn parse_impl(&self,bytes:&[u8],selected:Option<&BTreeSet<char>>)->R<Font>{
+        let unpacked;
+        let bytes=if bytes.starts_with(b"wOFF"){
+            unpacked=woff1(bytes)?;unpacked.as_slice()
+        }else{bytes};
         let t=tables(bytes)?;
         if t.contains_key(b"fvar"){return Err(FontError::Unsupported("variable TrueType font"));}
         let head=table(&t,b"head")?;let maxp=table(&t,b"maxp")?;let hhea=table(&t,b"hhea")?;

@@ -163,3 +163,5 @@ All these are later source-only code stages. First run exact-head local formatti
 - Native TTFLoader: standalone non-variable TrueType sfnt glyf/loca, cmap 4/12, raw design units, metrics and UTF16 family name, simple implied quadratic points and composite affine/real-point attachments, optional winding reversal and selected glyph decode. No TTF hint bytecode execution, phantom attachment points, variable/CFF/collection/WOFF, shaping or embedded font assets. Typeface JSON now also accepts explicit z close. Local comparison with font tools required.
 
 - Font::to_typeface_json emits bounded ordinary typeface JSON from native outlines/design units for interchange, including z closure and Unicode scalar keys; no reconstructed metadata or hinting. Local round-trip required.
+
+- Ordinary WOFF1 TrueType packaging now admitted via TTFLoader: bounded original SFNT size, sorted unique directory, disjoint aligned ranges, per-table zlib/raw, checksum verification and reconstructed head sum adjustment. Metadata/private blocks not decoded. WOFF2/Brotli/other font flavors still unsupported. Local test pending.
