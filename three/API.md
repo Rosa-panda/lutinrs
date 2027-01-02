@@ -471,12 +471,12 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 
 ## local compressed texture codecs
 
-`lutinrs_three::KtxLevel` — [src/ktx.rs](src/ktx.rs#L97)  
-`lutinrs_three::KtxKind` — [src/ktx.rs](src/ktx.rs#L19)  
-`lutinrs_three::KtxFormat` — [src/ktx.rs](src/ktx.rs#L25)  
-`lutinrs_three::KtxError` — [src/ktx.rs](src/ktx.rs#L14)  
-`lutinrs_three::KtxData` — [src/ktx.rs](src/ktx.rs#L101)  
-`lutinrs_three::KTXLoader` — [src/ktx.rs](src/ktx.rs#L175)  
+`lutinrs_three::KtxLevel` — [src/ktx.rs](src/ktx.rs#L98)  
+`lutinrs_three::KtxKind` — [src/ktx.rs](src/ktx.rs#L20)  
+`lutinrs_three::KtxFormat` — [src/ktx.rs](src/ktx.rs#L26)  
+`lutinrs_three::KtxError` — [src/ktx.rs](src/ktx.rs#L15)  
+`lutinrs_three::KtxData` — [src/ktx.rs](src/ktx.rs#L102)  
+`lutinrs_three::KTXLoader` — [src/ktx.rs](src/ktx.rs#L176)  
 `lutinrs_three::DDSLoader` — [src/dds.rs](src/dds.rs#L182)  
 `lutinrs_three::DdsError` — [src/dds.rs](src/dds.rs#L28)  
 `lutinrs_three::DdsFormat` — [src/dds.rs](src/dds.rs#L43)  
@@ -502,3 +502,6 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 `lutinrs_three::MeshCutOptions` — [src/mesh_cut.rs](src/mesh_cut.rs#L53)  
 `lutinrs_three::MeshCutPart` — [src/mesh_cut.rs](src/mesh_cut.rs#L59)  
 `lutinrs_three::MeshCutResult` — [src/mesh_cut.rs](src/mesh_cut.rs#L66)
+
+- `lutinrs_three::KTX2Loader` — [src/ktx.rs](src/ktx.rs#L326)
+- `lutinrs_three::Ktx2Data` — [src/ktx.rs](src/ktx.rs#L319)

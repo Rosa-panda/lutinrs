@@ -2,7 +2,8 @@
 //! Reference Khronos KTX 1.0 spec:
 //! https://registry.khronos.org/KTX/specs/1.0/ktxspec.v1.html
 //! and pinned Three.js r188 examples/jsm/loaders/KTXLoader.js.
-//! No GPU upload, external resource access, or KTX2/Basis transcoding.
+//! No GPU upload, external resource access, or Basis transcoding.
+//! KTX2 explicit VkFormat without supercompression is supported below.
 use crate::{ColorSpace,CompressedMip,PixelFormat,Source,SourceData,TexelData,Texture,TextureError,TextureFilter,TextureImage,TextureMapping,TextureMipChain,TextureMipKind};
 use std::{collections::BTreeMap,fmt};
 const MAGIC:[u8;12]=[0xab,0x4b,0x54,0x58,0x20,0x31,0x31,0xbb,0x0d,0x0a,0x1a,0x0a];
@@ -233,5 +234,161 @@ impl crate::Loader for KTXLoader{
     type Output=KtxData;
     fn parse(&self,bytes:&[u8])->Result<Self::Output,crate::LoaderError>{
         KTXLoader::parse(self,bytes).map_err(|error|match error{KtxError::TooLarge=>crate::LoaderError::Limit,KtxError::Unsupported(_)=>crate::LoaderError::Unsupported{line:0},_=>crate::LoaderError::Malformed{line:0}})
+    }
+}
+
+/// Original local KTX2 parser for explicit, single-plane Vulkan formats.
+/// https://registry.khronos.org/KTX/specs/2.0/ktxspec.v2.html
+/// No supercompression, Basis, YUV, transcode, or GPU upload.
+const MAGIC2:[u8;12]=[0xab,0x4b,0x54,0x58,0x20,0x32,0x30,0xbb,0x0d,0x0a,0x1a,0x0a];
+impl KtxFormat {
+    fn from_vk(id:u32)->Result<Self,KtxError>{
+        use KtxFormat::*;
+        Ok(match id{
+            9=>R8,16=>Rg8,23=>Rgb8,29=>Srgb8,37=>Rgba8,43=>Srgba8,
+            131=>Bc1Rgb,132=>Bc1RgbSrgb,133=>Bc1Rgba,134=>Bc1RgbaSrgb,
+            135=>Bc2,136=>Bc2Srgb,137=>Bc3,138=>Bc3Srgb,139=>Bc4,141=>Bc5,
+            147=>Etc2Rgb,148=>Etc2Srgb,149=>Etc2Punch,150=>Etc2PunchSrgb,151=>Etc2Rgba,152=>Etc2RgbaSrgb,153=>EacR11,155=>EacRg11,
+            157..=184=>{let (block_width,block_height)=ASTC[((id-157)/2) as usize];Astc{block_width,block_height,srgb:id%2==0}}
+            _=>return Err(KtxError::Unsupported("KTX2 VkFormat")),
+        })
+    }
+    fn dfd_model(self)->u8{
+        use KtxFormat::*;
+        match self{
+            R8|Rg8|Rgb8|Rgba8|Srgb8|Srgba8=>1,
+            Bc1Rgb|Bc1RgbSrgb|Bc1Rgba|Bc1RgbaSrgb=>128,
+            Bc2|Bc2Srgb=>129,Bc3|Bc3Srgb=>130,Bc4=>131,Bc5=>132,
+            Etc1=>160,Etc2Rgb|Etc2Srgb|Etc2Punch|Etc2PunchSrgb|Etc2Rgba|Etc2RgbaSrgb|EacR11|EacRg11=>161,
+            Astc{..}=>162,Pvrtc2Rgb|Pvrtc2Rgba|Pvrtc4Rgb|Pvrtc4Rgba=>164,
+        }
+    }
+}
+fn at_u16(bytes:&[u8],at:usize)->Result<u16,KtxError>{let b=bytes.get(at..at+2).ok_or(KtxError::Truncated)?;Ok(u16::from_le_bytes(b.try_into().map_err(|_|KtxError::Truncated)?))}
+fn at_u32(bytes:&[u8],at:usize)->Result<u32,KtxError>{let b=bytes.get(at..at+4).ok_or(KtxError::Truncated)?;Ok(u32::from_le_bytes(b.try_into().map_err(|_|KtxError::Truncated)?))}
+fn at_u64(bytes:&[u8],at:usize)->Result<u64,KtxError>{let b=bytes.get(at..at+8).ok_or(KtxError::Truncated)?;Ok(u64::from_le_bytes(b.try_into().map_err(|_|KtxError::Truncated)?))}
+fn bounded_usize(v:u64)->Result<usize,KtxError>{usize::try_from(v).ok().filter(|&n|n<=MAX_BYTES).ok_or(KtxError::TooLarge)}
+fn ktx2_dfd(bytes:&[u8],format:KtxFormat)->Result<(),KtxError>{
+    let info=format.info()?;
+    if bytes.len()<44||at_u32(bytes,0)? as usize!=bytes.len(){return Err(KtxError::Invalid);}
+    // One Khronos basic descriptor, version 1.3. Additional models, planes,
+    // qualifiers or color spaces are deliberately outside this conversion.
+    let n=at_u16(bytes,10)? as usize;
+    if at_u32(bytes,4)?!=0||at_u16(bytes,8)?!=2||n<40||n%16!=8||n.checked_add(4)!=Some(bytes.len()){
+        return Err(KtxError::Unsupported("KTX2 DFD descriptor"));
+    }
+    if bytes[12]!=format.dfd_model()||bytes[13]>1||bytes[14]!=(if info.space==ColorSpace::Srgb{2}else{1})||bytes[15]!=0{
+        return Err(KtxError::Unsupported("KTX2 DFD color space/model or alpha"));
+    }
+    if bytes[16]as u32+1!=info.block[0]||bytes[17]as u32+1!=info.block[1]||bytes[18..20]!=[0,0]||bytes[20]as usize!=info.bytes||bytes[21..28].iter().any(|&b|b!=0){
+        return Err(KtxError::Invalid);
+    }
+    let samples=&bytes[28..];
+    if !info.compressed&&samples.len()!=info.bytes*16{return Err(KtxError::Invalid);}
+    for (i,sample) in samples.chunks_exact(16).enumerate(){
+        let offset=at_u16(sample,0)? as usize;let length=sample[2] as usize+1;
+        if offset.checked_add(length).filter(|&n|n<=info.bytes*8).is_none(){return Err(KtxError::Invalid);}
+        if !info.compressed{
+            let channel=if i==3{15}else{i as u8};
+            if offset!=i*8||length!=8||(sample[3]&15)!=channel||(sample[3]&0xe0)!=0||
+                sample[4..8]!=[0,0,0,0]||at_u32(sample,8)?!=0||at_u32(sample,12)?!=255{
+                return Err(KtxError::Unsupported("KTX2 raw DFD sample layout"));
+            }
+        }
+    }Ok(())
+}
+fn ktx2_metadata(bytes:&[u8])->Result<BTreeMap<String,Vec<u8>>,KtxError>{
+    if bytes.len()>MAX_METADATA{return Err(KtxError::TooLarge);}
+    let mut reader=Reader{bytes,at:0,little:true};let mut map=BTreeMap::new();
+    while reader.at<bytes.len(){
+        if map.len()>=4096{return Err(KtxError::TooLarge);}
+        let n=reader.word()? as usize;let record=reader.take(n)?;
+        let zero=record.iter().position(|&b|b==0).ok_or(KtxError::Invalid)?;
+        let key=std::str::from_utf8(&record[..zero]).map_err(|_|KtxError::Invalid)?;
+        if key.is_empty()||key.len()>4096||map.insert(key.to_owned(),record[zero+1..].to_vec()).is_some(){return Err(KtxError::Invalid);}
+        reader.pad(n)?;
+    }
+    if let Some(swizzle)=map.get("KTXswizzle"){if swizzle.strip_suffix(&[0]).unwrap_or(swizzle)!=b"rgba"{return Err(KtxError::Unsupported("KTX2 swizzle"));}}
+    Ok(map)
+}
+/// Parsed KTX2 source with data-format descriptor preserved verbatim.
+/// The common KtxData retains mip bytes in level-index order. Orientation metadata
+/// is retained rather than reorienting texels. Compressed block content is opaque
+/// except for the existing BC decoder.
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct Ktx2Data{pub vk_format:u32,pub dfd:Vec<u8>,pub texture:KtxData}
+impl Ktx2Data{
+    pub fn into_compressed_texture(self)->Result<Texture,KtxError>{self.texture.into_compressed_texture()}
+    pub fn to_base_texture(&self)->Result<Texture,KtxError>{self.texture.to_base_texture()}
+    pub fn to_cpu_mip_chain(&self)->Result<TextureMipChain,KtxError>{self.texture.to_cpu_mip_chain()}
+}
+#[derive(Clone,Copy,Debug,Default)]
+pub struct KTX2Loader;
+impl KTX2Loader{
+    pub fn new()->Self{Self}
+    pub fn parse(&self,bytes:&[u8])->Result<Ktx2Data,KtxError>{
+        if bytes.len()>MAX_BYTES{return Err(KtxError::TooLarge);}
+        if bytes.get(..12)!=Some(MAGIC2.as_slice()){return Err(KtxError::Invalid);}
+        if bytes.len()<80{return Err(KtxError::Truncated);}
+        let vk_format=at_u32(bytes,12)?;let size=at_u32(bytes,16)?;
+        let width=at_u32(bytes,20)?;let height=at_u32(bytes,24)?;let depth=at_u32(bytes,28)?;
+        let layers=at_u32(bytes,32)?;let faces=at_u32(bytes,36)?;let mips=at_u32(bytes,40)?;
+        if at_u32(bytes,44)?!=0{return Err(KtxError::Unsupported("KTX2 supercompression/transcoding"));}
+        let format=KtxFormat::from_vk(vk_format)?;let info=format.info()?;
+        if size!=1{return Err(KtxError::Unsupported("KTX2 scalar type size"));}
+        if width==0||width>MAX_DIMENSION||height>MAX_DIMENSION||depth>MAX_LAYERS||layers>MAX_LAYERS{return Err(KtxError::TooLarge);}
+        if height==0{return Err(KtxError::Unsupported("KTX2 1D textures"));}
+        let kind=match (depth,layers,faces){
+            (0,0,1)=>KtxKind::Texture2D,(0,0,6) if width==height=>KtxKind::Cube,
+            (0,l,1) if l>0=>KtxKind::Array2D{layers:l},
+            (d,0,1) if d>0&&!info.compressed=>KtxKind::Volume{depth:d},
+            _=>return Err(KtxError::Unsupported("KTX2 texture dimensions/faces")),
+        };
+        let count=mips.max(1) as usize;let full=(u32::BITS-width.max(height).max(depth).leading_zeros())as usize;
+        if count>full||count>32||mips==0&&info.compressed{return Err(KtxError::Invalid);}
+        let header_end=80+count*24;if header_end>bytes.len(){return Err(KtxError::Truncated);}
+        let dfd_offset=at_u32(bytes,48)? as usize;let dfd_size=at_u32(bytes,52)? as usize;
+        let kv_offset=at_u32(bytes,56)? as usize;let kv_size=at_u32(bytes,60)? as usize;
+        if at_u64(bytes,64)?!=0||at_u64(bytes,72)?!=0{return Err(KtxError::Invalid);}
+        if dfd_size>MAX_METADATA||kv_size>MAX_METADATA{return Err(KtxError::TooLarge);}
+        let dfd_end=dfd_offset.checked_add(dfd_size).ok_or(KtxError::TooLarge)?;
+        if dfd_offset!=header_end||dfd_end>bytes.len(){return Err(KtxError::Invalid);}
+        let dfd=&bytes[dfd_offset..dfd_end];ktx2_dfd(dfd,format)?;
+        let (metadata,data_start)=if kv_size==0{
+            if kv_offset!=0{return Err(KtxError::Invalid);}(BTreeMap::new(),dfd_end)
+        }else{
+            let kv_end=kv_offset.checked_add(kv_size).ok_or(KtxError::TooLarge)?;
+            if kv_offset!=dfd_end||kv_end>bytes.len(){return Err(KtxError::Invalid);}
+            (ktx2_metadata(&bytes[kv_offset..kv_end])?,kv_end)
+        };
+        // For explicit VkFormat no-supercompression KTX2, the data is tightly
+        // packed by layer/face/slice and mip payloads run smallest to largest.
+        let gcd4=if info.bytes%4==0{4}else if info.bytes%2==0{2}else{1};let alignment=info.bytes/gcd4*4;
+        let mut records=Vec::with_capacity(count);let mut total=0usize;
+        for i in 0..count{
+            let at=80+i*24;let offset=bounded_usize(at_u64(bytes,at)?)?;let size=bounded_usize(at_u64(bytes,at+8)?)?;
+            let unpacked=bounded_usize(at_u64(bytes,at+16)?)?;
+            let w=(width>>i).max(1);let h=(height>>i).max(1);let z=kind.depth_at(i);
+            if size!=unpacked||size!=level_size(info,w,h,z,false)?||offset%alignment!=0||offset<data_start{return Err(KtxError::Invalid);}
+            let end=offset.checked_add(size).filter(|&v|v<=bytes.len()).ok_or(KtxError::Truncated)?;
+            total=total.checked_add(size).filter(|&v|v<=MAX_BYTES).ok_or(KtxError::TooLarge)?;
+            records.push((offset,end,w,h,z));
+        }
+        let mut end=data_start;
+        for &(start,next,_,_,_) in records.iter().rev(){
+            let padding=(alignment-end%alignment)%alignment;
+            if end.checked_add(padding)!=Some(start)||bytes.get(end..start).ok_or(KtxError::Truncated)?.iter().any(|&b|b!=0){return Err(KtxError::Invalid);}
+            end=next;
+        }
+        if end!=bytes.len(){return Err(KtxError::Invalid);}
+        let levels=records.into_iter().map(|(start,end,width,height,depth)|KtxLevel{width,height,depth,data:bytes[start..end].to_vec()}).collect();
+        let texture=KtxData{width,height,kind,format,levels,metadata,generate_mipmaps:mips==0};texture.validate()?;
+        Ok(Ktx2Data{vk_format,dfd:dfd.to_vec(),texture})
+    }
+}
+impl crate::Loader for KTX2Loader{
+    type Output=Ktx2Data;
+    fn parse(&self,bytes:&[u8])->Result<Self::Output,crate::LoaderError>{
+        KTX2Loader::parse(self,bytes).map_err(|error|match error{KtxError::TooLarge=>crate::LoaderError::Limit,KtxError::Unsupported(_)=>crate::LoaderError::Unsupported{line:0},_=>crate::LoaderError::Malformed{line:0}})
     }
 }
