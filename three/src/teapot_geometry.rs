@@ -354,7 +354,15 @@ pub struct TeapotOptions {
 }
 impl Default for TeapotOptions {
     fn default() -> Self {
-        Self { size: 50.0, segments: 10.0, bottom: true, lid: true, body: true, fit_lid: true, blinn: true }
+        Self {
+            size: 50.0,
+            segments: 10.0,
+            bottom: true,
+            lid: true,
+            body: true,
+            fit_lid: true,
+            blinn: true,
+        }
     }
 }
 
@@ -369,7 +377,10 @@ const MAX_SEGMENTS: usize = 1024;
 impl TeapotGeometry {
     pub const TYPE: &'static str = "TeapotGeometry";
     pub fn new(options: TeapotOptions) -> Result<Self, GeometryError> {
-        Ok(Self { geometry: build(options)?, parameters: options })
+        Ok(Self {
+            geometry: build(options)?,
+            parameters: options,
+        })
     }
     pub fn geometry(&self) -> &BufferGeometry {
         &self.geometry
@@ -441,8 +452,16 @@ fn build(o: TeapotOptions) -> Result<BufferGeometry, GeometryError> {
     let max_height2 = max_height / 2.0;
     let true_size = o.size / max_height2;
 
-    let mut num_triangles = if bottom { (8 * segments - 4) * segments } else { 0 };
-    num_triangles += if lid { (16 * segments - 4) * segments } else { 0 };
+    let mut num_triangles = if bottom {
+        (8 * segments - 4) * segments
+    } else {
+        0
+    };
+    num_triangles += if lid {
+        (16 * segments - 4) * segments
+    } else {
+        0
+    };
     num_triangles += if body { 40 * segments * segments } else { 0 };
     let mut num_vertices = if bottom { 4 } else { 0 };
     num_vertices += if lid { 8 } else { 0 };
@@ -457,11 +476,18 @@ fn build(o: TeapotOptions) -> Result<BufferGeometry, GeometryError> {
     let mut normals: Vec<Vector3> = Vec::with_capacity(num_vertices);
     let mut uvs: Vec<Vector2> = Vec::with_capacity(num_vertices);
 
-    let ms: M4 = [[-1.0, 3.0, -3.0, 1.0], [3.0, -6.0, 3.0, 0.0], [-3.0, 3.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]];
+    let ms: M4 = [
+        [-1.0, 3.0, -3.0, 1.0],
+        [3.0, -6.0, 3.0, 0.0],
+        [-3.0, 3.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0, 0.0],
+    ];
     let mst = transpose(&ms);
     let mut mgm: [M4; 3] = [[[0.0; 4]; 4]; 3];
 
-    let not_degenerate = |v: &[Vector3], a: usize, b: usize, c: usize| !(v[a] == v[b] || v[a] == v[c] || v[b] == v[c]);
+    let not_degenerate = |v: &[Vector3], a: usize, b: usize, c: usize| {
+        !(v[a] == v[b] || v[a] == v[c] || v[b] == v[c])
+    };
 
     let min_patches = if body { 0 } else { 20 };
     let max_patches = if bottom { 32 } else { 28 };
@@ -476,7 +502,8 @@ fn build(o: TeapotOptions) -> Result<BufferGeometry, GeometryError> {
             let mut g = [0.0f64; 16];
             for r in 0..4 {
                 for c in 0..4 {
-                    g[c * 4 + r] = TEAPOT_VERTICES[TEAPOT_PATCHES[surf * 16 + r * 4 + c] as usize * 3 + i];
+                    g[c * 4 + r] =
+                        TEAPOT_VERTICES[TEAPOT_PATCHES[surf * 16 + r * 4 + c] as usize * 3 + i];
                     if fit_lid && (20..28).contains(&surf) && i != 2 {
                         g[c * 4 + r] *= 1.077;
                     }
@@ -485,7 +512,12 @@ fn build(o: TeapotOptions) -> Result<BufferGeometry, GeometryError> {
                     }
                 }
             }
-            let gmx: M4 = [[g[0], g[1], g[2], g[3]], [g[4], g[5], g[6], g[7]], [g[8], g[9], g[10], g[11]], [g[12], g[13], g[14], g[15]]];
+            let gmx: M4 = [
+                [g[0], g[1], g[2], g[3]],
+                [g[4], g[5], g[6], g[7]],
+                [g[8], g[9], g[10], g[11]],
+                [g[12], g[13], g[14], g[15]],
+            ];
             let tmtx = mul(&gmx, &ms);
             mgm[i] = mul(&mst, &tmtx);
         }
@@ -540,7 +572,11 @@ fn build(o: TeapotOptions) -> Result<BufferGeometry, GeometryError> {
                     (true_size * (vert[2] - max_height2)) as f32,
                     (-true_size * vert[1]) as f32,
                 ));
-                normals.push(Vector3::new(norm_out[0] as f32, norm_out[1] as f32, norm_out[2] as f32));
+                normals.push(Vector3::new(
+                    norm_out[0] as f32,
+                    norm_out[1] as f32,
+                    norm_out[2] as f32,
+                ));
                 uvs.push(Vector2::new((1.0 - t) as f32, (1.0 - s) as f32));
             }
         }

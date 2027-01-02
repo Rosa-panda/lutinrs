@@ -37,7 +37,10 @@ impl fmt::Display for FlowError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::IndexOutOfRange => write!(f, "Flow: Index out of range."),
-            Self::NotANumber => write!(f, "InstancedFlow: Curve index being set is Not a Number (NaN)."),
+            Self::NotANumber => write!(
+                f,
+                "InstancedFlow: Curve index being set is Not a Number (NaN)."
+            ),
             other => write!(f, "curve flow: {other:?}"),
         }
     }
@@ -58,7 +61,11 @@ impl From<GeometryError> for FlowError {
 /// base/shift table lookup (truncating, unlike the crate's ties-to-even
 /// `DataUtils::to_half_float`).
 pub(crate) fn r188_to_half_float(val: f64) -> u16 {
-    let val = if val.is_nan() { val } else { val.clamp(-65504.0, 65504.0) };
+    let val = if val.is_nan() {
+        val
+    } else {
+        val.clamp(-65504.0, 65504.0)
+    };
     let f = (val as f32).to_bits();
     let e = ((f >> 23) & 0x1ff) as usize;
     let (base, shift) = half_table(e);
@@ -121,7 +128,11 @@ impl FlowSplineTexture {
         self.data[at + 3] = r188_to_half_float(1.0);
     }
     /// `updateSplineTexture( texture, splineCurve, offset = 0 )`.
-    pub fn update<C: Curve<Point = Vector3> + ?Sized>(&mut self, spline_curve: &C, offset: usize) -> Result<(), FlowError> {
+    pub fn update<C: Curve<Point = Vector3> + ?Sized>(
+        &mut self,
+        spline_curve: &C,
+        offset: usize,
+    ) -> Result<(), FlowError> {
         let number_of_points = CURVE_FLOW_TEXTURE_WIDTH * (CURVE_FLOW_TEXTURE_HEIGHT / 4);
         // splineCurve.arcLengthDivisions = numberOfPoints / 2; updateArcLengths()
         let table = ArcLengths::new(spline_curve, number_of_points / 2)?;
@@ -180,7 +191,13 @@ pub struct FlowUniforms {
 }
 impl Default for FlowUniforms {
     fn default() -> Self {
-        Self { path_offset: 0.0, path_segment: 1.0, spine_offset: 161.0, spine_length: 400.0, flow: 1 }
+        Self {
+            path_offset: 0.0,
+            path_segment: 1.0,
+            spine_offset: 161.0,
+            spine_length: 400.0,
+            flow: 1,
+        }
     }
 }
 
@@ -223,7 +240,11 @@ impl<T> Flow<T> {
         self.number_of_curves
     }
     /// `updateCurve( index, curve )`.
-    pub fn update_curve(&mut self, index: usize, curve: Box<dyn Curve<Point = Vector3> + Send + Sync>) -> Result<(), FlowError> {
+    pub fn update_curve(
+        &mut self,
+        index: usize,
+        curve: Box<dyn Curve<Point = Vector3> + Send + Sync>,
+    ) -> Result<(), FlowError> {
         if index >= self.curve_array.len() {
             return Err(FlowError::IndexOutOfRange);
         }
@@ -246,7 +267,12 @@ impl<T> Flow<T> {
     /// translation for `USE_INSTANCING`. Returns `transformed` (which the
     /// shader then multiplies by `modelViewMatrix`, as in the source) and
     /// `basis * objectNormal` (before `normalMatrix`).
-    pub fn deform_vertex(&self, world_pos: Vector3, object_normal: Vector3, instance: Option<Vector3>) -> (Vector3, Vector3) {
+    pub fn deform_vertex(
+        &self,
+        world_pos: Vector3,
+        object_normal: Vector3,
+        instance: Option<Vector3>,
+    ) -> (Vector3, Vector3) {
         let u = &self.uniforms;
         let texture_layers = (CURVE_FLOW_TEXTURE_HEIGHT * self.number_of_curves) as f32;
         let texture_stacks = (CURVE_FLOW_TEXTURE_HEIGHT / 4) as f32;
@@ -256,11 +282,20 @@ impl<T> Flow<T> {
             Some(m) => {
                 let path_offset_from_instance_matrix = m.z;
                 let spine_length_from_instance_matrix = m.x;
-                let spine_portion = if bend { (world_pos.x + u.spine_offset) / spine_length_from_instance_matrix } else { 0.0 };
-                (spine_portion * u.path_segment + u.path_offset + path_offset_from_instance_matrix) * texture_stacks
+                let spine_portion = if bend {
+                    (world_pos.x + u.spine_offset) / spine_length_from_instance_matrix
+                } else {
+                    0.0
+                };
+                (spine_portion * u.path_segment + u.path_offset + path_offset_from_instance_matrix)
+                    * texture_stacks
             }
             None => {
-                let spine_portion = if bend { (world_pos.x + u.spine_offset) / u.spine_length } else { 0.0 };
+                let spine_portion = if bend {
+                    (world_pos.x + u.spine_offset) / u.spine_length
+                } else {
+                    0.0
+                };
                 (spine_portion * u.path_segment + u.path_offset) * texture_stacks
             }
         };
@@ -274,18 +309,24 @@ impl<T> Flow<T> {
         // k + rowOffset; wrapT is ClampToEdge (the source sets `wrapY`).
         let row = |k: f32| -> usize {
             let r = (k + row_offset).floor();
-            if r.is_finite() && r >= 0.0 { (r as usize).min((texture_layers as usize).saturating_sub(1)) } else { 0 }
+            if r.is_finite() && r >= 0.0 {
+                (r as usize).min((texture_layers as usize).saturating_sub(1))
+            } else {
+                0
+            }
         };
         let spine_pos = self.spline_texture.sample(mt, row(0.0));
         let a = self.spline_texture.sample(mt, row(1.0));
         let b = self.spline_texture.sample(mt, row(2.0));
         let c = self.spline_texture.sample(mt, row(3.0));
         // mat3(a, b, c) has columns a, b, c.
-        let basis = |v: [f32; 3]| Vector3::new(
-            a[0] * v[0] + b[0] * v[1] + c[0] * v[2],
-            a[1] * v[0] + b[1] * v[1] + c[1] * v[2],
-            a[2] * v[0] + b[2] * v[1] + c[2] * v[2],
-        );
+        let basis = |v: [f32; 3]| {
+            Vector3::new(
+                a[0] * v[0] + b[0] * v[1] + c[0] * v[2],
+                a[1] * v[0] + b[1] * v[1] + c[1] * v[2],
+                a[2] * v[0] + b[2] * v[1] + c[2] * v[2],
+            )
+        };
         let t = basis([world_pos.x * x_weight, world_pos.y * 1.0, world_pos.z * 1.0]);
         let transformed = Vector3::new(t.x + spine_pos[0], t.y + spine_pos[1], t.z + spine_pos[2]);
         let normal = basis([object_normal.x, object_normal.y, object_normal.z]);
@@ -305,7 +346,11 @@ impl<T> Flow<T> {
     }
 }
 
-fn deform_with<T>(flow: &Flow<T>, geometry: &BufferGeometry, instance: Option<Vector3>) -> Result<BufferGeometry, FlowError> {
+fn deform_with<T>(
+    flow: &Flow<T>,
+    geometry: &BufferGeometry,
+    instance: Option<Vector3>,
+) -> Result<BufferGeometry, FlowError> {
     geometry.validate()?;
     let mut out = geometry.clone();
     for i in 0..out.positions.len() {
@@ -334,7 +379,9 @@ pub struct InstancedFlow<T> {
     /// `instanceMatrix.needsUpdate`.
     pub instance_matrix_needs_update: bool,
 }
-const IDENTITY: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+const IDENTITY: [f32; 16] = [
+    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+];
 impl<T> InstancedFlow<T> {
     pub fn new(count: usize, curve_count: usize, instanced_mesh: T) -> Result<Self, FlowError> {
         if count > 1 << 24 {
@@ -354,7 +401,13 @@ impl<T> InstancedFlow<T> {
             return Err(FlowError::IndexOutOfRange);
         }
         let which = self.which_curve[index];
-        let length = self.flow.curve_length_array.get(which).copied().flatten().unwrap_or(f32::NAN);
+        let length = self
+            .flow
+            .curve_length_array
+            .get(which)
+            .copied()
+            .flatten()
+            .unwrap_or(f32::NAN);
         let mut m = IDENTITY;
         m[12] = length;
         m[13] = which as f32;
@@ -364,7 +417,11 @@ impl<T> InstancedFlow<T> {
         Ok(())
     }
     /// `moveIndividualAlongCurve( index, offset )`.
-    pub fn move_individual_along_curve(&mut self, index: usize, offset: f32) -> Result<(), FlowError> {
+    pub fn move_individual_along_curve(
+        &mut self,
+        index: usize,
+        offset: f32,
+    ) -> Result<(), FlowError> {
         if index >= self.offsets.len() {
             return Err(FlowError::IndexOutOfRange);
         }
@@ -387,15 +444,26 @@ impl<T> InstancedFlow<T> {
         self.write_changes(index)
     }
     fn translation(&self, index: usize) -> Option<Vector3> {
-        self.instance_matrices.get(index).map(|m| Vector3::new(m[12], m[13], m[14]))
+        self.instance_matrices
+            .get(index)
+            .map(|m| Vector3::new(m[12], m[13], m[14]))
     }
     /// CPU evaluation of the instanced vertex stage for instance `index`.
-    pub fn deform_vertex(&self, index: usize, world_pos: Vector3, object_normal: Vector3) -> Result<(Vector3, Vector3), FlowError> {
+    pub fn deform_vertex(
+        &self,
+        index: usize,
+        world_pos: Vector3,
+        object_normal: Vector3,
+    ) -> Result<(Vector3, Vector3), FlowError> {
         let t = self.translation(index).ok_or(FlowError::IndexOutOfRange)?;
         Ok(self.flow.deform_vertex(world_pos, object_normal, Some(t)))
     }
     /// Bakes instance `index` into a static geometry (identity model matrix).
-    pub fn deform_geometry(&self, index: usize, geometry: &BufferGeometry) -> Result<BufferGeometry, FlowError> {
+    pub fn deform_geometry(
+        &self,
+        index: usize,
+        geometry: &BufferGeometry,
+    ) -> Result<BufferGeometry, FlowError> {
         let t = self.translation(index).ok_or(FlowError::IndexOutOfRange)?;
         deform_with(&self.flow, geometry, Some(t))
     }
@@ -411,7 +479,10 @@ struct ArcLengths {
     lengths: Vec<f64>,
 }
 impl ArcLengths {
-    fn new<C: Curve<Point = Vector3> + ?Sized>(curve: &C, divisions: usize) -> Result<Self, FlowError> {
+    fn new<C: Curve<Point = Vector3> + ?Sized>(
+        curve: &C,
+        divisions: usize,
+    ) -> Result<Self, FlowError> {
         if divisions == 0 {
             return Err(FlowError::InvalidParameter);
         }
@@ -421,7 +492,11 @@ impl ArcLengths {
         lengths.push(0.0);
         for p in 1..=divisions {
             let current = d3(curve.get_point((p as f64 / divisions as f64) as f32)?);
-            let d = [current[0] - last[0], current[1] - last[1], current[2] - last[2]];
+            let d = [
+                current[0] - last[0],
+                current[1] - last[1],
+                current[2] - last[2],
+            ];
             sum += (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
             lengths.push(sum);
             last = current;
@@ -468,7 +543,11 @@ impl ArcLengths {
         }
         Ok((t as f32).clamp(0.0, 1.0))
     }
-    fn point_at<C: Curve<Point = Vector3> + ?Sized>(&self, curve: &C, u: f64) -> Result<D3, FlowError> {
+    fn point_at<C: Curve<Point = Vector3> + ?Sized>(
+        &self,
+        curve: &C,
+        u: f64,
+    ) -> Result<D3, FlowError> {
         Ok(d3(curve.get_point(self.t_param(u)?)?))
     }
 }
@@ -479,7 +558,11 @@ struct Frames {
     binormals: Vec<D3>,
 }
 fn cross(a: D3, b: D3) -> D3 {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 fn dot(a: D3, b: D3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
@@ -506,7 +589,12 @@ fn rotate_axis(v: D3, axis: D3, angle: f64) -> D3 {
     [dot(m[0], v), dot(m[1], v), dot(m[2], v)]
 }
 /// r188 `Curve.computeFrenetFrames( segments, closed )`, f64.
-fn compute_frenet_frames<C: Curve<Point = Vector3> + ?Sized>(curve: &C, table: &ArcLengths, segments: usize, closed: bool) -> Result<Frames, FlowError> {
+fn compute_frenet_frames<C: Curve<Point = Vector3> + ?Sized>(
+    curve: &C,
+    table: &ArcLengths,
+    segments: usize,
+    closed: bool,
+) -> Result<Frames, FlowError> {
     let mut tangents = Vec::with_capacity(segments + 1);
     for i in 0..=segments {
         let u = i as f64 / segments as f64;
@@ -536,7 +624,7 @@ fn compute_frenet_frames<C: Curve<Point = Vector3> + ?Sized>(curve: &C, table: &
         let v = cross(tangents[i - 1], tangents[i]);
         if length(v) > f64::EPSILON {
             let v = normalize(v);
-                let theta = dot(tangents[i - 1], tangents[i]).clamp(-1.0, 1.0).acos();
+            let theta = dot(tangents[i - 1], tangents[i]).clamp(-1.0, 1.0).acos();
             n = rotate_axis(n, v, theta);
         }
         normals.push(n);
@@ -553,7 +641,11 @@ fn compute_frenet_frames<C: Curve<Point = Vector3> + ?Sized>(curve: &C, table: &
             binormals[i] = cross(tangents[i], normals[i]);
         }
     }
-    Ok(Frames { tangents, normals, binormals })
+    Ok(Frames {
+        tangents,
+        normals,
+        binormals,
+    })
 }
 
 /// r188 `modifyShader` vertex rewrite as text. Replaces the three chunk

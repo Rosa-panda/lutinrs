@@ -22,7 +22,11 @@ fn dot(a: D3, b: D3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 fn cross(a: D3, b: D3) -> D3 {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 fn len(a: D3) -> f64 {
     dot(a, a).sqrt()
@@ -50,7 +54,11 @@ pub struct LoftOptions {
 }
 impl Default for LoftOptions {
     fn default() -> Self {
-        Self { closed: true, cap_start: false, cap_end: false }
+        Self {
+            closed: true,
+            cap_start: false,
+            cap_end: false,
+        }
     }
 }
 
@@ -68,7 +76,11 @@ const MAX_VERTICES: usize = 4_000_000;
 impl LoftGeometry {
     pub fn new(sections: Vec<Vec<Vector3>>, options: LoftOptions) -> Result<Self, GeometryError> {
         let geometry = build(&sections, options)?;
-        Ok(Self { geometry, sections, parameters: options })
+        Ok(Self {
+            geometry,
+            sections,
+            parameters: options,
+        })
     }
     pub fn geometry(&self) -> &BufferGeometry {
         &self.geometry
@@ -110,7 +122,9 @@ fn build(sections: &[Vec<Vector3>], options: LoftOptions) -> Result<BufferGeomet
     }
     let closed = options.closed;
     let points_per_row = if closed { columns + 1 } else { columns };
-    let wall = rows.checked_mul(points_per_row).ok_or(GeometryError::TooManyVertices)?;
+    let wall = rows
+        .checked_mul(points_per_row)
+        .ok_or(GeometryError::TooManyVertices)?;
     if wall.saturating_add(2 * columns) > MAX_VERTICES {
         return Err(GeometryError::TooManyVertices);
     }
@@ -139,9 +153,17 @@ fn build(sections: &[Vec<Vector3>], options: LoftOptions) -> Result<BufferGeomet
         let total_v = col_v[points_per_row - 1];
         for j in 0..points_per_row {
             vertices.push(section[j % columns]);
-            let u = if total_u > 0.0 { row_u[i] / total_u } else { i as f64 / (rows - 1) as f64 };
+            let u = if total_u > 0.0 {
+                row_u[i] / total_u
+            } else {
+                i as f64 / (rows - 1) as f64
+            };
             // JS divides by zero here for a single open point (NaN); kept.
-            let v = if total_v > 0.0 { col_v[j] / total_v } else { j as f64 / (points_per_row - 1) as f64 };
+            let v = if total_v > 0.0 {
+                col_v[j] / total_v
+            } else {
+                j as f64 / (points_per_row - 1) as f64
+            };
             uvs.push(Vector2::new(u as f32, v as f32));
         }
     }
@@ -264,7 +286,8 @@ fn generate_cap(
         contour.reverse();
         points.reverse();
     }
-    let faces = ShapeUtils::triangulate_shape(&contour, &[]).map_err(|_| GeometryError::InvalidParameter)?;
+    let faces = ShapeUtils::triangulate_shape(&contour, &[])
+        .map_err(|_| GeometryError::InvalidParameter)?;
 
     let mut min = Vector2::new(f32::INFINITY, f32::INFINITY);
     let mut max = Vector2::new(f32::NEG_INFINITY, f32::NEG_INFINITY);
@@ -285,7 +308,11 @@ fn generate_cap(
         ));
     }
     for f in faces {
-        indices.extend_from_slice(&[index_offset + f[0], index_offset + f[1], index_offset + f[2]]);
+        indices.extend_from_slice(&[
+            index_offset + f[0],
+            index_offset + f[1],
+            index_offset + f[2],
+        ]);
     }
     Ok(())
 }
