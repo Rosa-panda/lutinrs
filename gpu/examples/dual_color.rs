@@ -1,7 +1,7 @@
 //! Two typed fragment colors written to two distinct native attachments.
 use lutinrs_gpu::{Backend, BufferDescriptor, BufferUsage, Extent2d, TextureDescriptor, TextureFormat, TextureUsage};
-use lutinrs_gpu::api::{ColorTargetState, CullMode, DrawRange, FrontFace, IndexFormat, PrimitiveTopology, Scissor, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode};
-use lutinrs_gpu::native_device::{ColorTarget, DrawRequest, IndexBufferBinding, NativeDevice, PipelineDraw, VertexBufferBinding};
+use lutinrs_gpu::api::{ColorTargetState, CompareFunction, DepthState, CullMode, DrawRange, FrontFace, IndexFormat, PrimitiveTopology, Scissor, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode};
+use lutinrs_gpu::native_device::{ColorTarget, DepthTarget, DrawRequest, IndexBufferBinding, NativeDevice, PipelineDraw, VertexBufferBinding};
 use lutinrs_gpu::render_plan::GraphRenderDescriptor;
 use lutinrs_gpu::shader::{Float, Float3, Float4, Graph};
 
@@ -10,6 +10,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let device = NativeDevice::open(backend)?;
     let samples = if std::env::args().any(|arg| arg == "--msaa") { 4 } else { 1 };
     let sequence = std::env::args().any(|arg| arg == "--sequence");
+    let attachments=std::env::args().any(|arg|arg=="--attachments");
+    let cutout=attachments&&std::env::args().any(|arg|arg=="--cutout");
+    let reject=attachments&&std::env::args().any(|arg|arg=="--depth-reject");
+    if attachments&&samples!=1 { return Err("custom attachment depth requires single sample".into()); }
     let four = std::env::args().any(|arg| arg == "--four");
     let mut vertex = Graph::new()?;
     let position = vertex.input::<Float4>(0)?;
@@ -21,11 +25,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let alpha = fragment.constant::<Float>(&[1.0])?;
     let output = fragment.rgba(color, alpha)?;
     let red = fragment.constant::<Float4>(&[1.0,0.0,0.0,1.0])?;
-    let fragment = if four {
-        let blue = fragment.constant::<Float4>(&[0.0,0.0,1.0,1.0])?;
-        let white = fragment.constant::<Float4>(&[1.0,1.0,1.0,1.0])?;
-        fragment.fragment_colors(&[output, red, blue, white])?
-    } else { fragment.fragment_pair(output, red)? };
+    let mut colors=vec![output,red];
+    if four { colors.push(fragment.constant::<Float4>(&[0.0,0.0,1.0,1.0])?);colors.push(fragment.constant::<Float4>(&[1.0,1.0,1.0,1.0])?); }
+    let fragment=if attachments {
+        let depth=fragment.constant::<Float>(&[0.25])?;
+        let alpha=fragment.constant::<Float>(&[if cutout {0.0}else{1.0}])?;
+        let threshold=fragment.constant::<Float>(&[0.5])?;
+        fragment.fragment_attachments(&colors,Some(depth),Some((alpha,threshold)))?
+    } else { fragment.fragment_colors(&colors)? };
 
     let attributes = [
         VertexAttribute { location: 0, offset: 0, format: VertexFormat::Float32x4 },
@@ -36,7 +43,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let descriptor = GraphRenderDescriptor {
         vertex: &vertex, fragment: &fragment, vertex_buffers: &layouts,
         color: ColorTargetState { format: TextureFormat::Rgba8Unorm, blend: None, write_mask: 0xf }, second_color: Some(ColorTargetState { format: TextureFormat::Rgba8Unorm, blend: None, write_mask: 0xf }), additional_colors: if four { &extra_states } else { &[] }, blend_constant: [0.0; 4], alpha_to_coverage: false,
-        depth: None, depth_bias: None, stencil: None, samples, preserve_color: false, preserve_depth: false, topology: PrimitiveTopology::TriangleList, front_face: FrontFace::CounterClockwise, cull: CullMode::None,
+        depth: attachments.then_some(DepthState {format:TextureFormat::Depth32Float,write:true,compare:CompareFunction::LessEqual}), depth_bias: None, stencil: None, samples, preserve_color: false, preserve_depth: false, topology: PrimitiveTopology::TriangleList, front_face: FrontFace::CounterClockwise, cull: CullMode::None,
     };
     let pipeline = device.create_graph_pipeline(descriptor)?;
     let values = [
@@ -72,8 +79,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let first_color = target_msaa.as_ref().unwrap_or(&target);
     let second_color = second_msaa.as_ref().unwrap_or(&second);
     let buffers = [VertexBufferBinding { buffer: &vertices, offset: 0 }];
+    let depth=if attachments {Some(device.create_texture(TextureDescriptor::new(Extent2d::new(8,8)?,TextureFormat::Depth32Float,1,1,TextureUsage::RENDER_ATTACHMENT)?)?)}else{None};
     let draw = DrawRequest { vertex_buffers: &buffers, index: Some(IndexBufferBinding { buffer: &indices, offset: 0, format: IndexFormat::Uint16 }),
-        range: DrawRange { first: 0, count: 3 }, instances: DrawRange { first: 0, count: 2 }, base_vertex: 0, stencil_reference: None, blend_constant: None, bindings: &[], depth: None, second_color: Some(ColorTarget { texture: second_color, mip: 0, clear: [0.0,0.0,0.0,1.0], resolve: second_msaa.as_ref().map(|_| (&second, 0)) }), additional_colors: &extra_targets, resolve: target_msaa.as_ref().map(|_| (&target, 0)), viewport: None, scissor: Some(Scissor { x: 0, y: 0, extent: Extent2d::new(4, 8)? }) };
+        range: DrawRange { first: 0, count: 3 }, instances: DrawRange { first: 0, count: 2 }, base_vertex: 0, stencil_reference: None, blend_constant: None, bindings: &[], depth: depth.as_ref().map(|texture|DepthTarget {texture,mip:0,clear:if reject{0.1}else{0.5},stencil_clear:0}), second_color: Some(ColorTarget { texture: second_color, mip: 0, clear: [0.0,0.0,0.0,1.0], resolve: second_msaa.as_ref().map(|_| (&second, 0)) }), additional_colors: &extra_targets, resolve: target_msaa.as_ref().map(|_| (&target, 0)), viewport: None, scissor: Some(Scissor { x: 0, y: 0, extent: Extent2d::new(4, 8)? }) };
     if sequence {
         let other = device.create_graph_pipeline(descriptor)?;
         device.draw_graph_sequence(first_color,0,&[
@@ -84,7 +92,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut pixels = vec![0; 8 * 8 * 4];
     device.read_texture(&target, 0, &mut pixels)?;
     let green = pixels.as_chunks::<4>().0.iter().filter(|pixel| **pixel == [0, 255, 0, 255]).count();
-    if samples == 1 && sequence { assert!(green > 9); } else if samples == 1 { assert_eq!(green, 9); } else { assert!(green > 0); }
+    if cutout||reject {assert_eq!(green,0);} else if samples == 1 && sequence { assert!(green > 9); } else if samples == 1 { assert_eq!(green, 9); } else { assert!(green > 0); }
     let green_pixels = pixels.clone();
     device.read_texture(&second, 0, &mut pixels)?;
     for (first, second) in green_pixels.as_chunks::<4>().0.iter().zip(pixels.as_chunks::<4>().0) {
