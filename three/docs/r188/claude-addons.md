@@ -36,7 +36,7 @@
 | math/Lut.js | Lut, ColorMapKeywords | src/color_addons.rs | 已有（DOM canvas 除外） |
 | math/MeshSurfaceSampler.js | MeshSurfaceSampler | src/surface_sampler.rs | 已有 |
 | math/OBB.js | OBB | src/spatial_shapes.rs | 已有 |
-| math/Octree.js | Octree | src/spatial.rs | 已有（穿透向量缺） |
+| math/Octree.js | Octree | src/spatial.rs；src/octree_collision.rs | 已有；穿透查询由 Claude 补（第二批） |
 | math/SimplexNoise.js | SimplexNoise | src/noise.rs | 已有 |
 | modifiers/EdgeSplitModifier.js | EdgeSplitModifier | src/modifiers.rs | 已有 |
 | modifiers/SimplifyModifier.js | SimplifyModifier | src/simplify.rs | 已有 |
@@ -97,6 +97,13 @@
 - `ConvexHullGraph::from_hull(&ConvexHull)` 从现有 `hull.rs` 的三角面建只读半边图：`ConvexHullFace{normal,midpoint,area,constant,edge}`、`ConvexHullHalfEdge{vertex,prev,next,twin,face}`，按 r188 `Face.create(a,b,c)` 的顺序连边（第 i 条边头为 `indices[i]`），法线、中点、面积按 r188 `Triangle` 的公式（f64）。另有 `face_edge`（getEdge）、`face_distance_to_point`、`head`、`tail`、`edge_length(_squared)`、`is_closed_manifold`。
 - 已知差异：`hull.rs` 不是 Quickhull，面的顺序、共面点上的三角剖分、顶点集合可能和 r188 不同，只有单面拓扑与查询公式一致。r188 的 VertexNode / VertexList 是 Quickhull 构建期的外部点链表，这里没有对应物，不导出。`hull.rs` 未改；在 #182 已告诉 pipi，若 pipi 认为应在 `hull.rs` 内做，这个文件可删。
 - 自查（非测试）：单位四面体得 4 面 12 条半边、每条都有互指的 twin，法线朝外。
+
+### math/Octree.js 的穿透查询 → src/octree_collision.rs
+
+- 在现有 `Octree` 上另加一个 `impl`（`spatial.rs` 未改）：`triangle_capsule_intersect`、`triangle_box_intersect`、`triangle_sphere_intersect`（返回 `OctreeTriangleHit{normal,point,depth}`），以及 `box_intersect`、`sphere_intersect`、`capsule_intersect`（返回 `OctreeCollision{normal,depth}`，`None` 对应 JS 的 `false`）。后三个多了 `work`、`limit` 两个参数，照现有 `get_*_triangles` 的上限约定。
+- 照 r188 原式移植：`lineToLineClosestPoints`（EPS 1e-10）、`Plane.setFromCoplanarPoints`、`Triangle.containsPoint`、`Box3.intersectsTriangle` 的 SAT、`Line3.closestPointToPoint`，全部 f64。
+- 已知差异：候选三角形来自现有 `get_*_triangles`，按三角形编号升序；r188 按子树遍历顺序。查询形状每碰一个三角形就移动一次，所以碰到多个三角形时，合成的推出向量可能和 r188 不同。退化三角形（边长为 0）时 JS 的 `Math.min/max` 会传播 NaN，Rust 的 `min/max` 不会。
+- 自查（非测试）：两片三角形拼成的地面上，压进 0.2 的球、压进 0.3 的胶囊、压进 0.25 的盒子都得到朝上的法线和对应深度；离开地面的球返回 None。
 
 ## 下一批
 
