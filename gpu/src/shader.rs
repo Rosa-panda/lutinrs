@@ -3205,7 +3205,7 @@ impl Graph {
                     let mip_id = alloc();
                     let coordinate = alloc();
                     let image = alloc();
-                    inst(&mut globals, 43, &[UINT, mip_id, sample.unwrap_or(mip)]);
+                    inst(&mut globals, 43, &[UINT, mip_id, mip]);
                     let operands = [fetch_coordinate3_type.expect("fetch3 coordinate allocated"), coordinate, components[0], components[1], components[2]];
                     if dynamic { inst(&mut body, 80, &operands); } else { inst(&mut globals, 44, &operands); }
                     let depth=self.bindings[usize::from(texture)]==Some(BindingKind::DepthTexture2dArray);
@@ -3235,7 +3235,7 @@ impl Graph {
                     let mip_id = alloc();
                     let coordinate = alloc();
                     let image = alloc();
-                    inst(&mut globals, 43, &[UINT, mip_id, mip]);
+                    inst(&mut globals, 43, &[UINT, mip_id, sample.unwrap_or(mip)]);
                     let operands = [fetch_coordinate_type.expect("fetch coordinate type allocated"), coordinate, coordinates[0], coordinates[1]];
                     if dynamic { inst(&mut body, 80, &operands); } else { inst(&mut globals, 44, &operands); }
                     let depth=matches!(self.bindings[usize::from(texture)],Some(BindingKind::DepthTexture2d|BindingKind::DepthTexture2dMs(_)));

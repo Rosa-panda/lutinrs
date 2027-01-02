@@ -48,3 +48,8 @@ not access or modify #182/#185 and supplies only the contract.
 - Apple WSI (source): app-supplied validated retained CAMetalLayer; exclusive lease, real drawable configuration/acquisition/clear/same-device rendered texture blit/native presentation, resize by explicit pixel dimensions and layer invalidation. macOS/iOS compile and live display pending; BGRA8 FIFO baseline only.
 
 - Shared WSI negotiation: exact enumerated Vulkan subset, native currentExtent or bounded variable extent, actual per-chain observed client size and resize detection; Apple fixed supported BGRA8 FIFO subset with caller-supplied pixel dimensions. Explicit suspend releases current chain/drawable. No hidden format conversion or platform fallback.
+
+### Later native foundations and handoff
+
+- Bounded CPU `FrameGraph` (`FRAME_GRAPH.md`): typed subresources, initialized import ranges, hazard/explicit dependency order, transient-compatible reuse plan. Does not issue native barriers or submit work.
+- Native color clear-only/resolve-only, retained multisample color, opaque pure-depth multisample graph; programmable sampled regular MSAA (sample-zero/min/max for pure depth; sample-zero/min/max/average for shader-visible colors), direct regular or selected shaped single-sample destinations. Actual lowering and driver validation pending local; fixed-function Vulkan depth resolve and sampled shaped MSAA source still pending.

@@ -2826,6 +2826,15 @@ impl NativeDevice {
         self.draw_graph(&pipeline,destination,destination_mip,DrawRequest{bindings:&bindings,..Self::depth_reduction_request()},[0.;4])
     }
 
+    /// Same shader resolve directly to an admitted native single-sample
+    /// color image layer/cube face.
+    pub fn resolve_color_image_layer_programmable(&self,source:&NativeTexture,image:&NativeImage,mip:u32,layer:u32,mode:ColorSampleReduction)->Result<(),GpuError>{
+        let (target,index)=self.shaped_attachment_proxy(image,mip,layer,false)?;
+        let result=self.resolve_color_texture_programmable(source,&target,0,mode);
+        image.initialized[index].set(result.is_ok());
+        result
+    }
+
     /// Native color reduction directly within selected array layers/cube faces.
     /// Every level reuses its graph pipeline across the selected layers.
     pub fn reduce_color_image_layer_mips(&self,image:&NativeImage,base_layer:u32,layer_count:u32,reduction:ColorMipReduction)->Result<(),GpuError>{
@@ -2906,6 +2915,15 @@ impl NativeDevice {
         let view=self.create_texture_view(source,TextureViewDescriptor{base_mip:0,mip_count:1,aspect:TextureAspect::Depth})?;
         let bindings=[GraphBinding{binding:0,resource:GraphBindingResource::Texture(&view)}];
         self.draw_depth_graph(&pipeline,DepthTarget{texture:destination,mip:destination_mip,clear:1.,stencil_clear:0},DrawRequest{bindings:&bindings,..Self::depth_reduction_request()},&[])
+    }
+
+    /// Programmable pure-depth per-sample resolve to a selected native single
+    /// sample array layer or cube face; no intermediate attachment or readback.
+    pub fn resolve_depth_image_layer_programmable(&self,source:&NativeTexture,image:&NativeImage,mip:u32,layer:u32,mode:DepthResolveMode)->Result<(),GpuError>{
+        let (target,index)=self.shaped_attachment_proxy(image,mip,layer,true)?;
+        let result=self.resolve_depth_texture_programmable(source,&target,0,mode);
+        if result.is_ok(){image.initialized[index].set(true);}
+        result
     }
 
     /// Same native min/max hierarchy for selected owned depth array layers or

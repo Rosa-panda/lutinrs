@@ -671,3 +671,5 @@ Native graph `multisample_color_texture2d` / `multisample_depth_texture2d` bindi
 - `NativeDevice::resolve_depth_texture_programmable`: same-extent pure D16/D32F sampled MSAA 2/4/8 source to single-sample depth target, explicit sample-zero/min/max via per-sample native graph reads and depth-output draw. This is separate from Metal fixed-function resolve; needs native driver/shader validation, no stencil or layered sampled MSAA source.
 
 - `NativeDevice::resolve_color_texture_programmable`: same-extent, exact-format shader-visible color sample-zero/min/max/average from sampled regular MSAA 2/4/8 into single sample attachment. Explicit bounded native draw; real driver validation remains local. No fixed-function resolve fallback, no layered sampled MSAA source.
+
+- `resolve_depth_image_layer_programmable` / `resolve_color_image_layer_programmable` add native selected shaped single-sample attachment destinations through the existing selected-layer owner/proxy path; ordinary regular MSAA source only. Target initialization invalidated conservatively on failure, no intermediate host readback.
