@@ -451,7 +451,7 @@ impl Graph {
     /// precision may round; this is not an integer arithmetic expression.
     pub fn vertex_uint_input_as_float<T: Value>(&mut self, location: u8) -> Result<Expr<T>, GpuError> {
         let slot = usize::from(location);
-        if slot >= MAX_INPUTS || T::KIND == ValueKind::Vec3 { return Err(GpuError::InvalidDescriptor("unsigned vertex input requires 1, 2 or 4 components")); }
+        if slot >= MAX_INPUTS { return Err(GpuError::InvalidDescriptor("unsigned vertex input location out of range")); }
         if let Some(index) = self.inputs[slot] {
             if self.nodes[index].kind != T::KIND || !matches!(self.nodes[index].op, Op::UintInput(_)) {
                 return Err(GpuError::InvalidDescriptor("shader input location type mismatch"));
@@ -1523,7 +1523,7 @@ impl Graph {
                 if let Some(index) = index {
                     if output.is_vertex() {
                         let node = self.nodes[*index];
-                        let kind = if matches!(node.op, Op::UintInput(_)) { match node.kind { ValueKind::Scalar => "uint", ValueKind::Vec2 => "uint2", ValueKind::Vec4 => "uint4", _ => unreachable!("uint input validated") } } else if matches!(node.op,Op::SintInput(_)){match node.kind{ValueKind::Scalar=>"int",ValueKind::Vec2=>"int2",ValueKind::Vec3=>"int3",ValueKind::Vec4=>"int4"}} else { node.kind.msl() };
+                        let kind = if matches!(node.op, Op::UintInput(_)) { match node.kind { ValueKind::Scalar => "uint", ValueKind::Vec2 => "uint2", ValueKind::Vec3 => "uint3", ValueKind::Vec4 => "uint4" } } else if matches!(node.op,Op::SintInput(_)){match node.kind{ValueKind::Scalar=>"int",ValueKind::Vec2=>"int2",ValueKind::Vec3=>"int3",ValueKind::Vec4=>"int4"}} else { node.kind.msl() };
                         let _ = writeln!(source, "  {kind} i{location} [[attribute({location})]];");
                     } else {
                         let qualifier = self.input_interpolation[location].metal();
@@ -2343,7 +2343,7 @@ impl Graph {
         }
         let sample_offset_types=offsets.then_some((sint_types[0],sint_types[1]));
         let fetch_coordinate_type = if uint_lanes[1] || self.nodes.iter().any(|node| matches!(node.op, Op::Fetch2d { .. }) || matches!(node.op, Op::TextureExtent { .. }) && node.kind == ValueKind::Vec2) { Some(alloc()) } else { None };
-        let fetch_coordinate3_type = if self.nodes.iter().any(|node| matches!(node.op, Op::Fetch3 { .. }) || matches!(node.op, Op::TextureExtent { .. }) && node.kind == ValueKind::Vec3) { Some(alloc()) } else { None };
+        let fetch_coordinate3_type = if uint_lanes[2] || self.nodes.iter().any(|node| matches!(node.op, Op::Fetch3 { .. }) || matches!(node.op, Op::TextureExtent { .. }) && node.kind == ValueKind::Vec3) { Some(alloc()) } else { None };
         if output.is_vertex() || has_uniform || has_query || fetch_coordinate_type.is_some() || fetch_coordinate3_type.is_some() || self.nodes.iter().any(|node|matches!(node.op,Op::ColorGather{..})) {
             inst(&mut globals, 21, &[UINT, 32, 0]);
             inst(&mut globals, 43, &[UINT, ZERO, 0]);
@@ -2351,7 +2351,7 @@ impl Graph {
         if let Some(coordinate_type) = fetch_coordinate_type { inst(&mut globals, 23, &[coordinate_type, UINT, 2]); }
         if let Some(coordinate_type) = fetch_coordinate3_type { inst(&mut globals, 23, &[coordinate_type, UINT, 3]); }
         let uint4 = if uint_lanes[3] { let id = alloc(); inst(&mut globals, 23, &[id, UINT, 4]); id } else { 0 };
-        let uint_types = [UINT, fetch_coordinate_type.unwrap_or(0), 0, uint4];
+        let uint_types = [UINT, fetch_coordinate_type.unwrap_or(0), fetch_coordinate3_type.unwrap_or(0), uint4];
         let mut uint_pointers = [0; 4];
         for (lane, used) in uint_lanes.into_iter().enumerate() {
             if used { uint_pointers[lane] = alloc(); inst(&mut globals, 32, &[uint_pointers[lane], 1, uint_types[lane]]); }
