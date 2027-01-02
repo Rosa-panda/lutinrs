@@ -1298,7 +1298,7 @@ fn descriptor_type(kind: crate::shader::BindingKind) -> i32 {
     use crate::shader::BindingKind;
     match kind {
         BindingKind::Uniform(_) | BindingKind::UniformMat4 => 6,
-        BindingKind::ColorTexture2d | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::DepthTexture2d => 2,
+        BindingKind::ColorTexture2d | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::ColorTexture2dArray | BindingKind::DepthTexture2d => 2,
         BindingKind::Sampler | BindingKind::ComparisonSampler => 0,
     }
 }

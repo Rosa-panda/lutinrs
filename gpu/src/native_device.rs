@@ -572,11 +572,12 @@ impl NativeDevice {
                     let same = { let _ = (target, depth_target, resolve_target); false };
                     if same { return Err(GpuError::InvalidDescriptor("graph sampling from current render target is unsupported")); }
                 }
-                (BindingKind::ColorTexture3d | BindingKind::ColorTextureCube, GraphBindingResource::ShapedTexture(view)) => {
+                (BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::ColorTexture2dArray, GraphBindingResource::ShapedTexture(view)) => {
                     use crate::image::{ViewDimension, ImageUsage, ImageAspect};
                     self.require_backend(view.image.backend)?;
-                    let dimension = if expected.shader.kind == BindingKind::ColorTexture3d { ViewDimension::D3 } else { ViewDimension::Cube };
-                    if view.descriptor.dimension != dimension || view.descriptor.aspect != ImageAspect::Color
+                    let dimension = match expected.shader.kind { BindingKind::ColorTexture3d => ViewDimension::D3,
+                        BindingKind::ColorTextureCube => ViewDimension::Cube, _ => ViewDimension::D2Array };
+                    if view.descriptor.dimension != dimension || view.descriptor.layer_count < expected.shader.minimum_layers || view.descriptor.aspect != ImageAspect::Color
                         || !view.image.descriptor.usage().contains(ImageUsage::SAMPLED) {
                         return Err(GpuError::InvalidDescriptor("shaped graph view dimension/usage mismatch"));
                     }

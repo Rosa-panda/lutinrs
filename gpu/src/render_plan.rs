@@ -71,6 +71,7 @@ impl GraphRenderDescriptor<'_> {
                 if let Some(previous) = bindings.get_mut(&shader.binding) {
                     if previous.shader.kind != shader.kind { return Err(invalid("shader binding type conflict")); }
                     previous.visibility = previous.visibility | visibility;
+                    previous.shader.minimum_layers = previous.shader.minimum_layers.max(shader.minimum_layers);
                 } else {
                     bindings.insert(shader.binding, RenderBindingPlan { shader: *shader, visibility });
                 }
