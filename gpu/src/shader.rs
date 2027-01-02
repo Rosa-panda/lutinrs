@@ -824,7 +824,16 @@ impl Graph {
         self.fetch_shaped(texture.binding, coordinate, mip, [extent[0] - 1, extent[1] - 1, 0], layers)
     }
 
-    fn fetch_shaped(&mut self, texture: u8, coordinate: [ArrayLayer; 3], mip: u32, extent: [u32; 3], layers: u32) -> Result<Expr<Float4>, GpuError> {
+    pub fn fetch_depth_array(&mut self,texture:DepthTexture2dArray,x:u32,y:u32,layer:u32,mip:u32)->Result<Expr<Float>,GpuError>{
+        if texture.graph!=self.id||mip>=32||layer>=32768||self.bindings[usize::from(texture.binding)]!=Some(BindingKind::DepthTexture2dArray){return Err(GpuError::InvalidDescriptor("invalid depth-array texel fetch"));}
+        self.fetch_shaped(texture.binding,[ArrayLayer::Fixed(x),ArrayLayer::Fixed(y),ArrayLayer::Fixed(layer)],mip,[x,y,0],layer+1)
+    }
+    pub fn fetch_depth_array_dynamic(&mut self,texture:DepthTexture2dArray,coordinate:[Expr<Float>;2],extent:[u32;2],layer:Expr<Float>,layers:u32,mip:u32)->Result<Expr<Float>,GpuError>{
+        if texture.graph!=self.id||mip>=32||!(1..=32768).contains(&layers)||extent.iter().any(|count|!(1..=32768).contains(count))||self.bindings[usize::from(texture.binding)]!=Some(BindingKind::DepthTexture2dArray){return Err(GpuError::InvalidDescriptor("invalid bounded depth-array texel fetch"));}
+        let coordinate=[ArrayLayer::Bounded{index:self.get(coordinate[0])?,count:extent[0]},ArrayLayer::Bounded{index:self.get(coordinate[1])?,count:extent[1]},ArrayLayer::Bounded{index:self.get(layer)?,count:layers}];
+        self.fetch_shaped(texture.binding,coordinate,mip,[extent[0]-1,extent[1]-1,0],layers)
+    }
+    fn fetch_shaped<T:Value>(&mut self, texture: u8, coordinate: [ArrayLayer; 3], mip: u32, extent: [u32; 3], layers: u32) -> Result<Expr<T>, GpuError> {
         let minimum = |index: u32| -> Result<u32, GpuError> {
             if index == 0 { Ok(1) } else { u32::try_from((u64::from(index) + 1) << mip).map_err(|_| GpuError::SizeOverflow) }
         };
@@ -911,6 +920,9 @@ impl Graph {
     pub fn texture_extent_cube_array(&mut self, texture: TextureCubeArray) -> Result<Expr<Float3>, GpuError> {
         self.texture_extent(texture.graph, texture.binding, BindingKind::ColorTextureCubeArray)
     }
+    /// View-relative depth array width/height/layer count.
+    pub fn texture_extent_depth_array(&mut self,texture:DepthTexture2dArray,mip:u32)->Result<Expr<Float3>,GpuError>{self.texture_extent_at(texture.graph,texture.binding,BindingKind::DepthTexture2dArray,mip)}
+    pub fn texture_levels_depth_array(&mut self,texture:DepthTexture2dArray)->Result<Expr<Float>,GpuError>{self.texture_levels(texture.graph,texture.binding,BindingKind::DepthTexture2dArray)}
     pub fn texture_extent_depth2d(&mut self, texture: DepthTexture2d) -> Result<Expr<Float2>, GpuError> {
         self.texture_extent(texture.graph, texture.binding, BindingKind::DepthTexture2d)
     }
@@ -1764,13 +1776,14 @@ impl Graph {
                         // The admitted native Metal 1D texture/view baseline has one mip.
                         source.push_str("1.0f");
                     } else if levels {
-                        let prefix = if kind == Some(BindingKind::DepthTexture2d) { 'd' } else { 't' };
+                        let prefix = if matches!(kind,Some(BindingKind::DepthTexture2d|BindingKind::DepthTexture2dArray)) { 'd' } else { 't' };
                         let _ = write!(source, "float({prefix}{texture}.get_num_mip_levels())");
                     } else { match kind {
                         Some(BindingKind::ColorTexture1d) => { let _ = write!(source, "float(t{texture}.get_width())"); }
                         Some(BindingKind::ColorTexture1dArray) => { let _ = write!(source, "float2(t{texture}.get_width(), t{texture}.get_array_size())"); }
                         Some(BindingKind::ColorTexture3d) => { let _ = write!(source, "float3(t{texture}.get_width({mip}u), t{texture}.get_height({mip}u), t{texture}.get_depth({mip}u))"); }
                         Some(BindingKind::ColorTexture2dArray) => { let _ = write!(source, "float3(t{texture}.get_width({mip}u), t{texture}.get_height({mip}u), t{texture}.get_array_size())"); }
+                        Some(BindingKind::DepthTexture2dArray)=>{let _=write!(source,"float3(d{texture}.get_width({mip}u),d{texture}.get_height({mip}u),d{texture}.get_array_size())");}
                         Some(BindingKind::ColorTextureCube) => { let _ = write!(source, "float2(t{texture}.get_width({mip}u))"); }
                         Some(BindingKind::ColorTextureCubeArray) => { let _ = write!(source, "float3(t{texture}.get_width({mip}u), t{texture}.get_width({mip}u), t{texture}.get_array_size())"); }
                         Some(BindingKind::DepthTexture2d) => { let _ = write!(source, "float2(d{texture}.get_width({mip}u), d{texture}.get_height({mip}u))"); }
@@ -1779,7 +1792,8 @@ impl Graph {
                 }
                 Op::Fetch3 { texture, coordinate: [x,y,z], mip } => {
                     let volume = self.bindings[usize::from(texture)] == Some(BindingKind::ColorTexture3d);
-                    let _ = write!(source, "t{texture}.read(uint{}(", if volume { 3 } else { 2 });
+                    let prefix=if self.bindings[usize::from(texture)]==Some(BindingKind::DepthTexture2dArray){'d'}else{'t'};
+                    let _ = write!(source, "{prefix}{texture}.read(uint{}(", if volume { 3 } else { 2 });
                     metal_bounded_uint(source, x);
                     source.push_str(", ");
                     metal_bounded_uint(source, y);
@@ -2802,6 +2816,7 @@ impl Graph {
                         Some(BindingKind::ColorTextureCubeArray) => image_cube_array_type,
                         Some(BindingKind::ColorTexture2dArray) => image_array_type,
                         Some(BindingKind::DepthTexture2d) => depth_image_type,
+                        Some(BindingKind::DepthTexture2dArray)=>depth_array_type,
                         _ => image_type,
                     };
                     let size_type = match node.kind {
@@ -2842,9 +2857,10 @@ impl Graph {
                     inst(&mut globals, 43, &[UINT, mip_id, mip]);
                     let operands = [fetch_coordinate3_type.expect("fetch3 coordinate allocated"), coordinate, components[0], components[1], components[2]];
                     if dynamic { inst(&mut body, 80, &operands); } else { inst(&mut globals, 44, &operands); }
-                    let image_type = if self.bindings[usize::from(texture)] == Some(BindingKind::ColorTexture3d) { image3_type } else { image_array_type };
-                    inst(&mut body, 61, &[image_type, image, resource_vars[usize::from(texture)]]);
-                    inst(&mut body, 95, &[ty, value, image, coordinate, 2, mip_id]);
+                    let depth=self.bindings[usize::from(texture)]==Some(BindingKind::DepthTexture2dArray);
+                    let image_type=if depth{depth_array_type}else if self.bindings[usize::from(texture)]==Some(BindingKind::ColorTexture3d){image3_type}else{image_array_type};
+                    inst(&mut body,61,&[image_type,image,resource_vars[usize::from(texture)]]);
+                    if depth{let texel=alloc();inst(&mut body,95,&[4,texel,image,coordinate,2,mip_id]);inst(&mut body,81,&[1,value,texel,0]);}else{inst(&mut body,95,&[ty,value,image,coordinate,2,mip_id]);}
                 }
                 Op::Fetch2d { texture, x, y, mip } => {
                     let mut coordinates = [0; 2];
