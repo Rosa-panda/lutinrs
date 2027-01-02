@@ -13,7 +13,10 @@ fn invalid(reason: &'static str) -> GpuError { GpuError::InvalidDescriptor(reaso
 pub enum FilterMode { Nearest, Linear }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AddressMode { ClampToEdge, Repeat, MirrorRepeat }
+pub enum AddressMode { ClampToEdge, Repeat, MirrorRepeat, ClampToBorder }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BorderColor { #[default] TransparentBlack, OpaqueBlack, OpaqueWhite }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompareFunction { Never, Less, Equal, LessEqual, Greater, NotEqual, GreaterEqual, Always }
@@ -23,6 +26,7 @@ pub struct SamplerDescriptor {
     pub address_u: AddressMode,
     pub address_v: AddressMode,
     pub address_w: AddressMode,
+    pub border_color: BorderColor,
     pub min_filter: FilterMode,
     pub mag_filter: FilterMode,
     pub mip_filter: FilterMode,
@@ -34,19 +38,23 @@ pub struct SamplerDescriptor {
 
 impl Default for SamplerDescriptor {
     fn default() -> Self {
-        Self { address_u: AddressMode::ClampToEdge, address_v: AddressMode::ClampToEdge, address_w: AddressMode::ClampToEdge,
+        Self { address_u: AddressMode::ClampToEdge, address_v: AddressMode::ClampToEdge, address_w: AddressMode::ClampToEdge, border_color: BorderColor::TransparentBlack,
             min_filter: FilterMode::Linear, mag_filter: FilterMode::Linear, mip_filter: FilterMode::Linear,
             min_lod: 0.0, max_lod: 32.0, anisotropy: 1, compare: None }
     }
 }
 
 impl SamplerDescriptor {
-    /// Structural checks; actual anisotropy support is device-specific.
+    pub fn uses_border(&self) -> bool { [self.address_u, self.address_v, self.address_w].contains(&AddressMode::ClampToBorder) }
+
+    /// Structural checks; actual anisotropy/border support is device-specific.
     pub fn validate(&self) -> Result<(), GpuError> {
         if !self.min_lod.is_finite() || !self.max_lod.is_finite()
             || self.min_lod < 0.0 || self.min_lod > self.max_lod {
             return Err(invalid("invalid sampler LOD range"));
         }
+        if !self.uses_border() && self.border_color != BorderColor::TransparentBlack { return Err(invalid("border color needs border address mode")); }
+        if self.uses_border() && self.compare.is_some() { return Err(invalid("initial border sampler supports ordinary color sampling only")); }
         if !(1..=16).contains(&self.anisotropy) {
             return Err(invalid("invalid sampler anisotropy"));
         }

@@ -346,7 +346,7 @@ mod native {
     }
 
     fn address(mode: AddressMode) -> usize {
-        match mode { AddressMode::ClampToEdge => 0, AddressMode::Repeat => 2, AddressMode::MirrorRepeat => 3 }
+        match mode { AddressMode::ClampToEdge => 0, AddressMode::Repeat => 2, AddressMode::MirrorRepeat => 3, AddressMode::ClampToBorder => 5 }
     }
 
     fn compare(mode: CompareFunction) -> usize {
@@ -755,6 +755,9 @@ mod native {
         pub(crate) fn create_sampler(&self, descriptor: SamplerDescriptor) -> Result<Rc<PersistentResource>, GpuError> {
             self.active()?;
             descriptor.validate()?;
+            if descriptor.uses_border() && (!cfg!(target_os = "macos") || !metal_supports_family(self.0.device.ptr(), 2002)) {
+                return Err(GpuError::NotImplemented(Backend::Metal));
+            }
             let _pool = Pool::new()?;
             let class = class(c"MTLSamplerDescriptor", "MTLSamplerDescriptor")?;
             let raw = object(send!(class, c"alloc", Object), "MTLSamplerDescriptor alloc")?;
@@ -762,6 +765,10 @@ mod native {
             send!(desc.ptr(), c"setSAddressMode:", (), usize => address(descriptor.address_u));
             send!(desc.ptr(), c"setTAddressMode:", (), usize => address(descriptor.address_v));
             send!(desc.ptr(), c"setRAddressMode:", (), usize => address(descriptor.address_w));
+            if descriptor.uses_border() {
+                let border = match descriptor.border_color { crate::api::BorderColor::TransparentBlack => 0, crate::api::BorderColor::OpaqueBlack => 1, crate::api::BorderColor::OpaqueWhite => 2 };
+                send!(desc.ptr(), c"setBorderColor:", (), usize => border);
+            }
             send!(desc.ptr(), c"setMinFilter:", (), usize => if descriptor.min_filter == FilterMode::Linear { 1 } else { 0 });
             send!(desc.ptr(), c"setMagFilter:", (), usize => if descriptor.mag_filter == FilterMode::Linear { 1 } else { 0 });
             send!(desc.ptr(), c"setMipFilter:", (), usize => if descriptor.mip_filter == FilterMode::Linear { 2 } else { 1 });

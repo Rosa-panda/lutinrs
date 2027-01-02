@@ -1,6 +1,6 @@
 //! Local consumer: typed matrix uniform, sampled 2D texture and sampler.
 use lutinrs_gpu::{Backend, BufferDescriptor, BufferUsage, Extent2d, TextureDescriptor, TextureFormat, TextureUsage};
-use lutinrs_gpu::api::{ColorTargetState, CullMode, DrawRange, FilterMode, FrontFace, PrimitiveTopology, SamplerDescriptor, Scissor, TextureAspect, TextureViewDescriptor, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode};
+use lutinrs_gpu::api::{AddressMode, BorderColor, ColorTargetState, CullMode, DrawRange, FilterMode, FrontFace, PrimitiveTopology, SamplerDescriptor, Scissor, TextureAspect, TextureViewDescriptor, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode};
 use lutinrs_gpu::native_device::{DrawRequest, DrawSpan, GraphBinding, GraphBindingResource, NativeDevice, VertexBufferBinding};
 use lutinrs_gpu::render_plan::GraphRenderDescriptor;
 use lutinrs_gpu::shader::{Float, Float2, Float4, Graph, Interpolation};
@@ -27,6 +27,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let vertex = vertex.vertex(position, &[varying])?;
     let mut fragment = Graph::new()?;
     let uv = fragment.input_interpolated::<Float2>(0, interpolation)?;
+    let border = std::env::args().any(|arg| arg == "--border");
+    let uv = if border { fragment.constant::<Float2>(&[2.0, 2.0])? } else { uv };
     let texture_input = fragment.texture2d(0)?;
     let sampler_input = fragment.sampler(1)?;
     let tint = fragment.uniform::<Float4>(3)?;
@@ -95,6 +97,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             base_mip: 0, mip_count: 1, base_layer: 0, layer_count: 1 }, ImageFormat::Rgba8Srgb)?)
     } else { None };
     let sampler = device.create_sampler(SamplerDescriptor {
+        address_u: if border { AddressMode::ClampToBorder } else { AddressMode::ClampToEdge },
+        address_v: if border { AddressMode::ClampToBorder } else { AddressMode::ClampToEdge },
+        border_color: if border { BorderColor::OpaqueWhite } else { BorderColor::TransparentBlack },
         min_filter: FilterMode::Nearest, mag_filter: FilterMode::Nearest, mip_filter: FilterMode::Nearest,
         ..SamplerDescriptor::default()
     })?;
@@ -121,7 +126,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         vertex_buffers: &buffers, bindings: &bindings, index: None,
         range: DrawRange { first: 0, count: 3 }, instances: DrawRange { first: 0, count: 1 }, base_vertex: 0, stencil_reference: None, blend_constant: None, depth: None, second_color: None, additional_colors: &[], resolve: None, viewport: None, scissor: None,
     };
-    let span_material = std::env::args().any(|arg| arg == "--span-material") && !srgb_view;
+    let span_material = std::env::args().any(|arg| arg == "--span-material") && !srgb_view && !border;
     if span_material {
         let dark = device.create_buffer(BufferDescriptor::new(16, BufferUsage::UNIFORM | BufferUsage::COPY_DESTINATION)?)?;
         let dark_bytes: Vec<_> = [0.0f32, 0.0, 0.0, 1.0].into_iter().flat_map(f32::to_ne_bytes).collect();
@@ -135,7 +140,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else { device.draw_graph(&pipeline, &target, 0, draw, [0.0, 0.0, 0.0, 1.0])?; }
     let mut pixels = vec![0; 256];
     device.read_texture(&target, 0, &mut pixels)?;
-    if srgb_view {
+    if border {
+        assert_eq!(pixels.as_chunks::<4>().0.iter().filter(|pixel| **pixel == [255; 4]).count(), 18);
+    } else if srgb_view {
         let decoded = pixels.as_chunks::<4>().0.iter().filter(|pixel| pixel[3] == 255 && (54..=56).contains(&pixel[0]) && pixel[0] == pixel[1] && pixel[1] == pixel[2]).count();
         assert_eq!(decoded, 18);
     } else if span_material {

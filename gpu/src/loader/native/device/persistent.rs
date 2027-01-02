@@ -522,7 +522,7 @@ struct ShaderInfo {
 
 
 fn address(mode: AddressMode) -> i32 {
-    match mode { AddressMode::ClampToEdge => 2, AddressMode::Repeat => 0, AddressMode::MirrorRepeat => 1 }
+    match mode { AddressMode::ClampToEdge => 2, AddressMode::Repeat => 0, AddressMode::MirrorRepeat => 1, AddressMode::ClampToBorder => 3 }
 }
 fn compare(mode: CompareFunction) -> i32 {
     match mode {
@@ -579,7 +579,9 @@ impl PersistentDevice {
             address_u: address(descriptor.address_u), address_v: address(descriptor.address_v), address_w: address(descriptor.address_w),
             mip_bias: 0.0, anisotropy_enable: u32::from(descriptor.anisotropy > 1), max_anisotropy: f32::from(descriptor.anisotropy),
             compare_enable: u32::from(descriptor.compare.is_some()), compare_op: descriptor.compare.map_or(0, compare),
-            min_lod: descriptor.min_lod, max_lod: descriptor.max_lod, border_color: 0, unnormalized: 0,
+            min_lod: descriptor.min_lod, max_lod: descriptor.max_lod, border_color: match descriptor.border_color {
+                crate::api::BorderColor::TransparentBlack => 0, crate::api::BorderColor::OpaqueBlack => 2, crate::api::BorderColor::OpaqueWhite => 4,
+            }, unnormalized: 0,
         };
         let resource = create!(&self.0.library, self.0.reference(), info, SamplerInfo,
             c"vkCreateSampler", "vkCreateSampler", c"vkDestroySampler", "vkDestroySampler");
