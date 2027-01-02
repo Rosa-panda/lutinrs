@@ -145,6 +145,7 @@ pub struct Graph {
     id: u64,
     nodes: Vec<Node>,
     inputs: [Option<usize>; MAX_INPUTS],
+    input_interpolation: [Interpolation; MAX_INPUTS],
     bindings: [Option<BindingKind>; MAX_INPUTS],
     array_layers: [u32; MAX_INPUTS],
     fetch_requirements: [[u32; 4]; MAX_INPUTS],
@@ -153,7 +154,14 @@ pub struct Graph {
 /// Native shader source for one fragment entry named gpu_fragment. SPIR-V
 /// is a full module and MSL is a complete fragment translation unit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct InterfaceVariable { pub location: u8, pub kind: ValueKind, pub unsigned_input: bool }
+pub struct InterfaceVariable { pub location: u8, pub kind: ValueKind, pub unsigned_input: bool, pub interpolation: Interpolation }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Interpolation { #[default] Perspective, Flat, NoPerspective }
+impl Interpolation {
+    const fn spirv(self) -> Option<u32> { match self { Self::Perspective => None, Self::Flat => Some(14), Self::NoPerspective => Some(13) } }
+    const fn metal(self) -> &'static str { match self { Self::Perspective => "", Self::Flat => ", flat", Self::NoPerspective => ", center_no_perspective" } }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BindingKind { ColorTexture1d, ColorTexture1dArray, ColorTexture2d, ColorTexture3d, ColorTextureCube, ColorTexture2dArray, ColorTextureCubeArray, DepthTexture2d, Sampler, ComparisonSampler, Uniform(ValueKind), UniformMat3, UniformMat4, UniformMat4Array(u16), UniformMat3Array(u16), UniformVec4Array(u16) }
@@ -363,7 +371,7 @@ pub fn validate_link(vertex: &VertexShader, fragment: &FragmentShader) -> Result
 impl Graph {
     pub fn new() -> Result<Self, GpuError> {
         let id = crate::resource::allocate_id(&NEXT_GRAPH)?;
-        Ok(Self { id, nodes: Vec::new(), inputs: [None; MAX_INPUTS], bindings: [None; MAX_INPUTS], array_layers: [0; MAX_INPUTS], fetch_requirements: [[0; 4]; MAX_INPUTS] })
+        Ok(Self { id, nodes: Vec::new(), inputs: [None; MAX_INPUTS], input_interpolation: [Interpolation::Perspective; MAX_INPUTS], bindings: [None; MAX_INPUTS], array_layers: [0; MAX_INPUTS], fetch_requirements: [[0; 4]; MAX_INPUTS] })
     }
 
     pub fn len(&self) -> usize { self.nodes.len() }
@@ -394,16 +402,22 @@ impl Graph {
 
     /// Unique fragment input location in the bounded portable subset.
     pub fn input<T: Value>(&mut self, location: u8) -> Result<Expr<T>, GpuError> {
+        self.input_interpolated(location, Interpolation::Perspective)
+    }
+
+    /// Fragment inputs may specify a matching interpolation policy.
+    pub fn input_interpolated<T: Value>(&mut self, location: u8, interpolation: Interpolation) -> Result<Expr<T>, GpuError> {
         let slot = usize::from(location);
         if slot >= MAX_INPUTS { return Err(GpuError::InvalidDescriptor("shader input location limit")); }
         if let Some(index) = self.inputs[slot] {
-            if self.nodes[index].kind != T::KIND || !matches!(self.nodes[index].op, Op::Input(_)) {
+            if self.nodes[index].kind != T::KIND || !matches!(self.nodes[index].op, Op::Input(_)) || self.input_interpolation[slot] != interpolation {
                 return Err(GpuError::InvalidDescriptor("shader input location type mismatch"));
             }
             return Ok(Expr { graph: self.id, index, marker: PhantomData });
         }
         let expr = self.push(Op::Input(location))?;
         self.inputs[slot] = Some(expr.index);
+        self.input_interpolation[slot] = interpolation;
         Ok(expr)
     }
 
@@ -1025,7 +1039,7 @@ impl Graph {
 
     fn interface(&self) -> Vec<InterfaceVariable> {
         self.inputs.iter().enumerate().filter_map(|(location, index)| {
-            index.map(|index| InterfaceVariable { location: location as u8, kind: self.nodes[index].kind, unsigned_input: matches!(self.nodes[index].op, Op::UintInput(_)) })
+            index.map(|index| InterfaceVariable { location: location as u8, kind: self.nodes[index].kind, unsigned_input: matches!(self.nodes[index].op, Op::UintInput(_)), interpolation: self.input_interpolation[location] })
         }).collect()
     }
 
@@ -1036,8 +1050,12 @@ impl Graph {
     }
 
     pub fn varying<T: Value>(&self, location: u8, value: Expr<T>) -> Result<Varying, GpuError> {
+        self.varying_interpolated(location, value, Interpolation::Perspective)
+    }
+
+    pub fn varying_interpolated<T: Value>(&self, location: u8, value: Expr<T>, interpolation: Interpolation) -> Result<Varying, GpuError> {
         if usize::from(location) >= MAX_INPUTS { return Err(GpuError::InvalidDescriptor("shader varying location limit")); }
-        Ok(Varying { graph: self.id, index: self.get(value)?, variable: InterfaceVariable { location, kind: T::KIND, unsigned_input: false } })
+        Ok(Varying { graph: self.id, index: self.get(value)?, variable: InterfaceVariable { location, kind: T::KIND, unsigned_input: false, interpolation } })
     }
 
     /// Lower clip-space position and typed vertex outputs. Metal flips clip
@@ -1053,6 +1071,9 @@ impl Graph {
 
     fn vertex_inner(&self, position: Expr<Float4>, varyings: &[Varying], point_size_one: bool) -> Result<VertexShader, GpuError> {
         let position = self.get(position)?;
+        if self.input_interpolation.iter().any(|mode| *mode != Interpolation::Perspective) {
+            return Err(GpuError::InvalidDescriptor("vertex attributes cannot specify varying interpolation"));
+        }
         if self.nodes.iter().any(|node| matches!(node.op, Op::Sample { lod: None, .. } | Op::SampleGrad2d { .. } | Op::SampleBias2d { .. } | Op::ArraySample { lod: None, .. } | Op::DepthSample { .. })) {
             return Err(GpuError::InvalidDescriptor("vertex shader sampling requires explicit level or bounded fetch"));
         }
@@ -1093,7 +1114,8 @@ impl Graph {
                         let kind = if matches!(node.op, Op::UintInput(_)) { match node.kind { ValueKind::Scalar => "uint", ValueKind::Vec2 => "uint2", ValueKind::Vec4 => "uint4", _ => unreachable!("uint input validated") } } else { node.kind.msl() };
                         let _ = writeln!(source, "  {kind} i{location} [[attribute({location})]];");
                     } else {
-                        let _ = writeln!(source, "  {} i{} [[user(locn{})]];", self.nodes[*index].kind.msl(), location, location);
+                        let qualifier = self.input_interpolation[location].metal();
+                        let _ = writeln!(source, "  {} i{} [[user(locn{}){}]];", self.nodes[*index].kind.msl(), location, location, qualifier);
                     }
                 }
             }
@@ -1289,6 +1311,7 @@ impl Graph {
         if !(1..=128).contains(&workgroup_size)
             || self.inputs[..usize::from(source_count)].iter().any(|input| input.is_none_or(|index| self.nodes[index].kind != ValueKind::Vec4))
             || self.inputs[usize::from(source_count)..].iter().any(Option::is_some)
+            || self.input_interpolation.iter().any(|mode| *mode != Interpolation::Perspective)
             || self.bindings.iter().any(Option::is_some) {
             return Err(GpuError::InvalidDescriptor("compute map requires specified vec4 inputs, no extra resource bindings and workgroup 1..128"));
         }
@@ -1392,7 +1415,7 @@ impl Graph {
         self.validate_fragment_inputs()?;
         let output = self.get(output)?;
         if self.inputs[..usize::from(source_count)].iter().any(|input| input.is_none_or(|index| self.nodes[index].kind != ValueKind::Vec4))
-            || self.inputs[usize::from(source_count)..].iter().any(Option::is_some) || self.bindings.iter().any(Option::is_some)
+            || self.inputs[usize::from(source_count)..].iter().any(Option::is_some) || self.input_interpolation.iter().any(|mode| *mode != Interpolation::Perspective) || self.bindings.iter().any(Option::is_some)
             || self.nodes.iter().any(|node| matches!(node.op, Op::Derivative(..))) {
             return Err(GpuError::InvalidDescriptor("image map requires specified vec4 color inputs, no external bindings or derivatives"));
         }
@@ -1876,6 +1899,7 @@ impl Graph {
                     let variable = alloc();
                     interface.push(variable);
                     inst(&mut annotations, 71, &[variable, 30, u32::from(varying.variable.location)]);
+                    if let Some(mode) = varying.variable.interpolation.spirv() { inst(&mut annotations, 71, &[variable, mode]); }
                     inst(&mut globals, 59, &[10 + varying.variable.kind.spirv_type(), variable, 3]);
                     vertex_outputs.push((variable, varying.index));
                 }
@@ -1903,6 +1927,7 @@ impl Graph {
                     let variable = alloc();
                     interface.push(variable);
                     inst(&mut annotations, 71, &[variable, 30, u32::from(location)]);
+                    if !output.is_vertex() { if let Some(mode) = self.input_interpolation[usize::from(location)].spirv() { inst(&mut annotations, 71, &[variable, mode]); } }
                     inst(&mut globals, 59, &[node.kind.input_pointer(), variable, 1]);
                     inst(&mut body, 61, &[ty, value, variable]);
                 }

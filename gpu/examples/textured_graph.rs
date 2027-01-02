@@ -3,7 +3,7 @@ use lutinrs_gpu::{Backend, BufferDescriptor, BufferUsage, Extent2d, TextureDescr
 use lutinrs_gpu::api::{ColorTargetState, CullMode, DrawRange, FilterMode, FrontFace, PrimitiveTopology, SamplerDescriptor, Scissor, TextureAspect, TextureViewDescriptor, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode};
 use lutinrs_gpu::native_device::{DrawRequest, DrawSpan, GraphBinding, GraphBindingResource, NativeDevice, VertexBufferBinding};
 use lutinrs_gpu::render_plan::GraphRenderDescriptor;
-use lutinrs_gpu::shader::{Float, Float2, Float4, Graph};
+use lutinrs_gpu::shader::{Float, Float2, Float4, Graph, Interpolation};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let backend = if cfg!(any(target_os = "macos", target_os = "ios")) { Backend::Metal } else { Backend::Vulkan };
@@ -20,10 +20,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let matrix = vertex.uniform_mat4(2)?;
         vertex.transform(matrix, position)?
     };
-    let varying = vertex.varying(0, uv)?;
+    let interpolation = if std::env::args().any(|arg| arg == "--flat") { Interpolation::Flat }
+        else if std::env::args().any(|arg| arg == "--no-perspective") { Interpolation::NoPerspective }
+        else { Interpolation::Perspective };
+    let varying = vertex.varying_interpolated(0, uv, interpolation)?;
     let vertex = vertex.vertex(position, &[varying])?;
     let mut fragment = Graph::new()?;
-    let uv = fragment.input::<Float2>(0)?;
+    let uv = fragment.input_interpolated::<Float2>(0, interpolation)?;
     let texture_input = fragment.texture2d(0)?;
     let sampler_input = fragment.sampler(1)?;
     let tint = fragment.uniform::<Float4>(3)?;
