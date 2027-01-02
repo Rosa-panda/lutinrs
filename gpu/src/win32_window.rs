@@ -38,6 +38,7 @@ unsafe extern "system" {
     fn PeekMessageW(message: *mut Msg, window: Handle, first: u32, last: u32, remove: u32) -> i32;
     fn TranslateMessage(message: *const Msg) -> i32;
     fn DispatchMessageW(message: *const Msg) -> isize;
+    fn PostQuitMessage(exit_code: i32);
 }
 
 const STYLE: u32 = 0x00cf_0000;
@@ -110,10 +111,21 @@ impl Win32Window {
         let mut count = 0;
         for _ in 0..256 {
             let mut message = std::mem::MaybeUninit::<Msg>::zeroed();
-            // SAFETY: writable MSG and the owned window filter.
+            // SAFETY: writable MSG and own window filter. WM_QUIT is thread
+            // scoped and may bypass the HWND filter; do not consume it.
+            if unsafe { PeekMessageW(message.as_mut_ptr(), self.0.window.as_ptr(), 0, 0, 0) } == 0 { break; }
+            // SAFETY: nonzero Peek populated message without removing it.
+            if unsafe { message.assume_init_ref() }.message == 0x0012 { break; }
+            // SAFETY: same queue and writable storage. A sent message may have
+            // posted thread quit in between; preserve it if it now appears.
             if unsafe { PeekMessageW(message.as_mut_ptr(), self.0.window.as_ptr(), 0, 0, 1) } == 0 { break; }
             // SAFETY: successful PeekMessageW populated this MSG.
             let message = unsafe { message.assume_init() };
+            if message.message == 0x0012 {
+                // SAFETY: restore the current thread's quit signal for its host event loop.
+                unsafe { PostQuitMessage(message.wparam as i32) };
+                break;
+            }
             // SAFETY: dispatch the message returned by our own window's queue.
             unsafe { TranslateMessage(&message); DispatchMessageW(&message); }
             count += 1;

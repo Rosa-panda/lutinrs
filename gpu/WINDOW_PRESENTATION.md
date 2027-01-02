@@ -89,3 +89,5 @@ https://docs.vulkan.org/spec/latest/chapters/VK_KHR_surface/wsi.html
 https://developer.android.com/ndk/reference/group/a-native-window
 https://developer.apple.com/documentation/quartzcore/cametallayer
 https://developer.apple.com/documentation/metal/mtlcommandbuffer/present(_:)
+
+Windowed Vulkan startup requires the exact platform instance extensions plus VK_KHR_swapchain before selecting an eligible device. Missing extensions are explicit native errors. The scoped Win32 event pump preserves a host thread's `WM_QUIT`. Metal capability reports require actual drawable timeout support and, on macOS, the display-sync selector.

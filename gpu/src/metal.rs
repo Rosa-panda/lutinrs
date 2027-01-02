@@ -1672,8 +1672,22 @@ mod native {
             if !self.lease.layer.available.get() { return Err(SurfaceError::Lost); }
             Ok(())
         }
+        fn require_drawable_properties(&self) -> Result<(), SurfaceError> {
+            let layer = self.lease.layer.layer.ptr();
+            // SAFETY: fixed documented drawable timeout property selector.
+            let timeout = unsafe { sel_registerName(c"setAllowsNextDrawableTimeout:".as_ptr()) };
+            if send!(layer, c"respondsToSelector:", i8, Sel => timeout) == 0 { return Err(SurfaceError::Unavailable); }
+            #[cfg(target_os = "macos")]
+            {
+                // SAFETY: fixed documented per-layer display sync selector.
+                let selector = unsafe { sel_registerName(c"setDisplaySyncEnabled:".as_ptr()) };
+                if send!(layer, c"respondsToSelector:", i8, Sel => selector) == 0 { return Err(SurfaceError::Unavailable); }
+            }
+            Ok(())
+        }
         pub(crate) fn support(&self) -> Result<SurfaceSupport, SurfaceError> {
             self.active()?;
+            self.require_drawable_properties()?;
             Ok(SurfaceSupport { extent: None, formats: vec![TextureFormat::Bgra8Unorm, TextureFormat::Bgra8Srgb],
                 present_modes: vec![PresentMode::Fifo], alpha_modes: vec![AlphaMode::Opaque, AlphaMode::Premultiplied] })
         }
@@ -1693,17 +1707,10 @@ mod native {
             }
             let _pool = Pool::new().map_err(SurfaceError::Device)?;
             let layer = self.lease.layer.layer.ptr();
-            // SAFETY: fixed documented availability check for a bounded drawable wait.
-            let timeout = unsafe { sel_registerName(c"setAllowsNextDrawableTimeout:".as_ptr()) };
-            if send!(layer, c"respondsToSelector:", i8, Sel => timeout) == 0 { return Err(SurfaceError::Unavailable); }
+            self.require_drawable_properties()?;
             send!(layer, c"setAllowsNextDrawableTimeout:", (), i8 => 1);
             #[cfg(target_os = "macos")]
-            {
-                // SAFETY: fixed documented optional CAMetalLayer display sync property.
-                let selector = unsafe { sel_registerName(c"setDisplaySyncEnabled:".as_ptr()) };
-                if send!(layer, c"respondsToSelector:", i8, Sel => selector) == 0 { return Err(SurfaceError::Unavailable); }
-                send!(layer, c"setDisplaySyncEnabled:", (), i8 => 1);
-            }
+            send!(layer, c"setDisplaySyncEnabled:", (), i8 => 1);
             send!(layer, c"setDevice:", (), Object => self.lease.device.0.device.ptr());
             send!(layer, c"setPixelFormat:", (), usize => format(configuration.format));
             send!(layer, c"setFramebufferOnly:", (), i8 => 0);

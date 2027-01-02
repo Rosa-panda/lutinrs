@@ -202,6 +202,8 @@ pub(super) fn probe(operation: Operation<'_>) -> Result<GraphicsDeviceInfo, GpuE
     let window = match &operation { Operation::OpenWindow(_, window, _) => Some(*window), _ => None };
     #[cfg(any(target_os = "windows", target_os = "android"))]
     let windowed = window.is_some();
+    #[cfg(any(target_os = "windows", target_os = "android"))]
+    if windowed { wsi::require_instance_extensions(get)?; }
     #[cfg(not(any(target_os = "windows", target_os = "android")))]
     let windowed = false;
     #[cfg(not(target_os = "android"))]

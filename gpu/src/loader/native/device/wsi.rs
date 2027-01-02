@@ -27,6 +27,7 @@ type SurfaceSupport = unsafe extern "system" fn(Handle, u32, Resource, *mut u32)
 #[repr(C)]
 #[derive(Clone)]
 struct ExtensionProperty { name: [u8; 256], _version: u32 }
+type EnumerateInstanceExtensions = unsafe extern "system" fn(*const c_char, *mut u32, *mut ExtensionProperty) -> i32;
 type EnumerateDeviceExtensions = unsafe extern "system" fn(Handle, *const c_char, *mut u32, *mut ExtensionProperty) -> i32;
 
 pub(super) struct SurfaceOwner {
@@ -91,4 +92,28 @@ pub(super) fn supports_swapchain(get: GetInstanceProcAddr, instance: Handle, phy
         let end = property.name.iter().position(|&byte| byte == 0).unwrap_or(property.name.len());
         &property.name[..end] == b"VK_KHR_swapchain"
     }))
+}
+
+/// Admit exactly the two required instance extensions, before creating a
+/// windowed graphics instance. No general extension list is exposed.
+pub(super) fn require_instance_extensions(get: GetInstanceProcAddr) -> Result<(), GpuError> {
+    let enumerate = instance_command!(get, ptr::null_mut(), c"vkEnumerateInstanceExtensionProperties", "vkEnumerateInstanceExtensionProperties", EnumerateInstanceExtensions);
+    let mut count = 0u32;
+    // SAFETY: null layer and properties requests the global extension count.
+    result(unsafe { enumerate(ptr::null(), &mut count, ptr::null_mut()) })?;
+    if count > 4096 { return Err(GpuError::EnumerationLimit); }
+    let mut properties = vec![ExtensionProperty { name: [0;256], _version: 0 }; count as usize];
+    // SAFETY: bounded writable exact extension property ABI.
+    result(unsafe { enumerate(ptr::null(), &mut count, properties.as_mut_ptr()) })?;
+    if count as usize > properties.len() { return Err(GpuError::EnumerationLimit); }
+    let has = |name: &[u8]| properties[..count as usize].iter().any(|property| {
+        let end = property.name.iter().position(|&byte| byte == 0).unwrap_or(property.name.len());
+        &property.name[..end] == name
+    });
+    #[cfg(target_os = "windows")]
+    let platform: &[u8] = b"VK_KHR_win32_surface";
+    #[cfg(target_os = "android")]
+    let platform: &[u8] = b"VK_KHR_android_surface";
+    if !has(b"VK_KHR_surface") || !has(platform) { return Err(GpuError::NativeError(-7)); }
+    Ok(())
 }
