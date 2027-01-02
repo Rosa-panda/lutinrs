@@ -26,7 +26,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let vertex_buffers = [VertexBufferBinding { buffer: &buffer, offset: 0 }];
     let request = DrawRequest { vertex_buffers: &vertex_buffers, index: None, range: DrawRange { first: 0, count: 3 },
         instances: DrawRange { first: 0, count: 1 }, base_vertex: 0, stencil_reference: None, blend_constant: None, bindings: &[], depth: None, second_color: None, additional_colors: &[], resolve: None, viewport: None, scissor: None };
-    if std::env::args().any(|arg| arg == "--clear-only") {
+    let second_depth = if std::env::args().any(|arg| arg == "--clear-batch") {
+        Some(device.create_texture(TextureDescriptor::new(extent, TextureFormat::Depth32Float, 1, 1,
+            TextureUsage::RENDER_ATTACHMENT | TextureUsage::SAMPLED)?)?)
+    } else { None };
+    if let Some(second) = &second_depth {
+        device.clear_depth_textures(&[DepthTarget { texture: &depth, mip: 0, clear: 0.2, stencil_clear: 0 },
+            DepthTarget { texture: second, mip: 0, clear: 0.8, stencil_clear: 0 }])?;
+    } else if std::env::args().any(|arg| arg == "--clear-only") {
         device.clear_depth_texture(DepthTarget { texture: &depth, mip: 0, clear: 0.2, stencil_clear: 0 })?;
     } else {
         device.draw_depth_graph(&depth_pipeline, DepthTarget { texture: &depth, mip: 0, clear: 1.0, stencil_clear: 0 }, request, &[])?;
@@ -57,6 +64,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut pixels = [0;256];
     device.read_texture(&target,0,&mut pixels)?;
     assert_eq!(pixels.as_chunks::<4>().0.iter().filter(|p| **p == [0,255,0,255]).count(),18);
+    if let Some(second) = &second_depth {
+        let other_view = device.create_texture_view(second, TextureViewDescriptor { base_mip: 0, mip_count: 1, aspect: TextureAspect::Depth })?;
+        let other = [GraphBinding { binding: 0, resource: GraphBindingResource::Texture(&other_view) }, GraphBinding { binding: 1, resource: GraphBindingResource::Sampler(&sampler) }];
+        device.draw_graph(&pipeline, &target, 0, DrawRequest { bindings: &other, ..request }, [0.0,0.0,0.0,1.0])?;
+        device.read_texture(&target, 0, &mut pixels)?;
+        assert!(pixels.as_chunks::<4>().0.iter().all(|p| **p == [0,0,0,255]));
+    }
     println!("{backend:?}: native depth-only and depth comparison sample");
     Ok(())
 }

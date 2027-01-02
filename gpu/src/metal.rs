@@ -939,30 +939,33 @@ mod native {
             completed
         }
 
-        pub(crate) fn clear_depth_texture(&self, texture: &Rc<PersistentResource>, descriptor: TextureDescriptor, mip: u32, depth: f32, stencil: u8) -> Result<(), GpuError> {
-            self.same(texture)?;
+        pub(crate) fn clear_depth_textures(&self, targets: &[crate::render_plan::PreparedDepthClear<'_, PersistentResource>]) -> Result<(), GpuError> {
+            for &(texture, _, _, _, _) in targets { self.same(texture)?; }
+            let owners: Vec<_> = targets.iter().map(|target| target.0).collect();
             let _pool = Pool::new()?;
             let class = class(c"MTLRenderPassDescriptor", "MTLRenderPassDescriptor")?;
             let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
-            let pass = object(send!(class, c"renderPassDescriptor", Object), "renderPassDescriptor")?;
-            let attachment = object(send!(pass.as_ptr(), c"depthAttachment", Object), "depthAttachment")?;
-            send!(attachment.as_ptr(), c"setTexture:", (), Object => texture.ptr());
-            send!(attachment.as_ptr(), c"setLevel:", (), usize => mip as usize);
-            send!(attachment.as_ptr(), c"setLoadAction:", (), usize => LOAD_CLEAR);
-            send!(attachment.as_ptr(), c"setStoreAction:", (), usize => STORE);
-            send!(attachment.as_ptr(), c"setClearDepth:", (), f64 => f64::from(depth));
-            if descriptor.format().has_stencil() {
-                let attachment = object(send!(pass.as_ptr(), c"stencilAttachment", Object), "stencilAttachment")?;
+            for &(texture, descriptor, mip, depth, stencil) in targets {
+                let pass = object(send!(class, c"renderPassDescriptor", Object), "renderPassDescriptor")?;
+                let attachment = object(send!(pass.as_ptr(), c"depthAttachment", Object), "depthAttachment")?;
                 send!(attachment.as_ptr(), c"setTexture:", (), Object => texture.ptr());
                 send!(attachment.as_ptr(), c"setLevel:", (), usize => mip as usize);
                 send!(attachment.as_ptr(), c"setLoadAction:", (), usize => LOAD_CLEAR);
                 send!(attachment.as_ptr(), c"setStoreAction:", (), usize => STORE);
-                send!(attachment.as_ptr(), c"setClearStencil:", (), u32 => u32::from(stencil));
+                send!(attachment.as_ptr(), c"setClearDepth:", (), f64 => f64::from(depth));
+                if descriptor.format().has_stencil() {
+                    let attachment = object(send!(pass.as_ptr(), c"stencilAttachment", Object), "stencilAttachment")?;
+                    send!(attachment.as_ptr(), c"setTexture:", (), Object => texture.ptr());
+                    send!(attachment.as_ptr(), c"setLevel:", (), usize => mip as usize);
+                    send!(attachment.as_ptr(), c"setLoadAction:", (), usize => LOAD_CLEAR);
+                    send!(attachment.as_ptr(), c"setStoreAction:", (), usize => STORE);
+                    send!(attachment.as_ptr(), c"setClearStencil:", (), u32 => u32::from(stencil));
+                }
+                let encoder = object(send!(command.as_ptr(), c"renderCommandEncoderWithDescriptor:", Object, Object => pass.as_ptr()), "depth clear encoder")?;
+                send!(encoder.as_ptr(), c"endEncoding", ());
             }
-            let encoder = object(send!(command.as_ptr(), c"renderCommandEncoderWithDescriptor:", Object, Object => pass.as_ptr()), "depth clear encoder")?;
-            send!(encoder.as_ptr(), c"endEncoding", ());
-            let completed = self.complete(command, &[texture]);
-            Self::set_initialized(texture, mip, completed.is_ok());
+            let completed = self.complete(command, &owners);
+            for &(texture, _, mip, _, _) in targets { Self::set_initialized(texture, mip, completed.is_ok()); }
             completed
         }
 

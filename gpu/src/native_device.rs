@@ -665,17 +665,27 @@ impl NativeDevice {
     /// Clear an owned depth attachment (and its stencil aspect, if present)
     /// without a shader pipeline, geometry or copy-destination usage.
     pub fn clear_depth_texture(&self, target: DepthTarget<'_>) -> Result<(), GpuError> {
-        self.require_backend(target.texture.backend)?;
-        let descriptor = target.texture.descriptor;
-        if !descriptor.format().is_depth() || !descriptor.usage().contains(TextureUsage::RENDER_ATTACHMENT)
-            || target.mip >= descriptor.mip_levels() || !target.clear.is_finite() || !(0.0..=1.0).contains(&target.clear)
-            || !descriptor.format().has_stencil() && target.stencil_clear != 0 {
-            return Err(GpuError::InvalidDescriptor("invalid depth/stencil clear target or value"));
+        self.clear_depth_textures(&[target])
+    }
+
+    /// Clear 1..64 independently addressed depth/stencil subresources in one
+    /// native submission, without geometry, shaders or copy usage.
+    pub fn clear_depth_textures(&self, targets: &[DepthTarget<'_>]) -> Result<(), GpuError> {
+        if targets.is_empty() || targets.len() > 64 { return Err(GpuError::InvalidDescriptor("depth clear batch count must be 1..64")); }
+        for (index, target) in targets.iter().enumerate() {
+            self.require_backend(target.texture.backend)?;
+            let descriptor = target.texture.descriptor;
+            if !descriptor.format().is_depth() || !descriptor.usage().contains(TextureUsage::RENDER_ATTACHMENT)
+                || target.mip >= descriptor.mip_levels() || !target.clear.is_finite() || !(0.0..=1.0).contains(&target.clear)
+                || !descriptor.format().has_stencil() && target.stencil_clear != 0
+                || targets[..index].iter().any(|prior| prior.mip == target.mip && same_native_texture(prior.texture, target.texture)) {
+                return Err(GpuError::InvalidDescriptor("invalid or repeated depth/stencil clear target or value"));
+            }
         }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
-        { self.metal.clear_depth_texture(&target.texture.metal, descriptor, target.mip, target.clear, target.stencil_clear) }
+        { self.metal.clear_depth_textures(&targets.iter().map(|t| (&t.texture.metal, t.texture.descriptor, t.mip, t.clear, t.stencil_clear)).collect::<Vec<_>>()) }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-        { self.vulkan.clear_depth_texture(&target.texture.vulkan, target.mip, target.clear, target.stencil_clear) }
+        { self.vulkan.clear_depth_textures(&targets.iter().map(|t| (&t.texture.vulkan, t.texture.descriptor, t.mip, t.clear, t.stencil_clear)).collect::<Vec<_>>()) }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { Err(GpuError::NotImplemented(self.backend)) }
     }
