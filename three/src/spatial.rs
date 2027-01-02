@@ -20,6 +20,7 @@ impl TriangleBvh{
     }
     pub fn len(&self)->usize{self.triangles.len()}
     pub fn is_empty(&self)->bool{self.triangles.is_empty()}
+    pub(crate) fn root_bounds(&self)->Option<Box3>{self.nodes.first().map(|n|n.bounds)}
     fn build(&mut self,start:usize,end:usize)->usize{
         let mut bounds=Box3::default();let mut centroids=Box3::default();
         for &i in &self.order[start..end]{let t=self.triangles[i];for v in [t.a,t.b,t.c]{bounds.expand_by_point(v);}centroids.expand_by_point(t.a*(1.0/3.0)+t.b*(1.0/3.0)+t.c*(1.0/3.0));}

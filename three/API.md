@@ -29,15 +29,15 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## CPU preview
 
-`lutinrs_three::inspect_studio` — [src/studio.rs](src/studio.rs#L1908)  
-`lutinrs_three::render_camera` — [src/studio.rs](src/studio.rs#L2017)  
-`lutinrs_three::render_four_views` — [src/studio.rs](src/studio.rs#L1831)  
-`lutinrs_three::render_four_views_with_settings` — [src/studio.rs](src/studio.rs#L1840)  
-`lutinrs_three::render_studio` — [src/studio.rs](src/studio.rs#L1442)  
-`lutinrs_three::render_studio_with_settings` — [src/studio.rs](src/studio.rs#L1451)  
+`lutinrs_three::inspect_studio` — [src/studio.rs](src/studio.rs#L2011)  
+`lutinrs_three::render_camera` — [src/studio.rs](src/studio.rs#L2120)  
+`lutinrs_three::render_four_views` — [src/studio.rs](src/studio.rs#L1934)  
+`lutinrs_three::render_four_views_with_settings` — [src/studio.rs](src/studio.rs#L1943)  
+`lutinrs_three::render_studio` — [src/studio.rs](src/studio.rs#L1545)  
+`lutinrs_three::render_studio_with_settings` — [src/studio.rs](src/studio.rs#L1554)  
 `lutinrs_three::StudioError` — [src/studio.rs](src/studio.rs#L12)  
 `lutinrs_three::StudioImage` — [src/studio.rs](src/studio.rs#L76)  
-`lutinrs_three::StudioReport` — [src/studio.rs](src/studio.rs#L1902)  
+`lutinrs_three::StudioReport` — [src/studio.rs](src/studio.rs#L2005)  
 `lutinrs_three::StudioSettings` — [src/studio.rs](src/studio.rs#L46)  
 `lutinrs_three::StudioView` — [src/studio.rs](src/studio.rs#L34)
 
@@ -623,10 +623,10 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::SimplifyModifier` — [src/simplify.rs](src/simplify.rs#L35)
 - `lutinrs_three::SimplificationResult` — [src/simplify.rs](src/simplify.rs#L46)
 
-- `lutinrs_three::SpatialClosestPoint` — [src/spatial.rs](src/spatial.rs#L79)
+- `lutinrs_three::SpatialClosestPoint` — [src/spatial.rs](src/spatial.rs#L80)
 
-- `lutinrs_three::Octree` — [src/spatial.rs](src/spatial.rs#L235)
-- `lutinrs_three::OctreeOptions` — [src/spatial.rs](src/spatial.rs#L230)
+- `lutinrs_three::Octree` — [src/spatial.rs](src/spatial.rs#L236)
+- `lutinrs_three::OctreeOptions` — [src/spatial.rs](src/spatial.rs#L231)
 
 - `lutinrs_three::TIFFLoader` — [src/tiff.rs](src/tiff.rs#L154)
 - `lutinrs_three::TiffImage` — [src/tiff.rs](src/tiff.rs#L48)
@@ -668,9 +668,9 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::ToneMapping` — [src/tone_mapping.rs](src/tone_mapping.rs#L7)
 - `lutinrs_three::ToneMappingSettings` — [src/tone_mapping.rs](src/tone_mapping.rs#L21)
 - `lutinrs_three::StudioDisplaySettings` — [src/studio.rs](src/studio.rs#L62)
-- `lutinrs_three::render_studio_with_display` — [src/studio.rs](src/studio.rs#L1461)
-- `lutinrs_three::render_camera_with_display` — [src/studio.rs](src/studio.rs#L2021)
-- `lutinrs_three::render_four_views_with_display` — [src/studio.rs](src/studio.rs#L1848)
+- `lutinrs_three::render_studio_with_display` — [src/studio.rs](src/studio.rs#L1564)
+- `lutinrs_three::render_camera_with_display` — [src/studio.rs](src/studio.rs#L2124)
+- `lutinrs_three::render_four_views_with_display` — [src/studio.rs](src/studio.rs#L1951)
 - `lutinrs_three::EnvironmentShOptions` — [src/environment_sh.rs](src/environment_sh.rs#L9)
 - `lutinrs_three::EnvironmentShError` — [src/environment_sh.rs](src/environment_sh.rs#L17)
 - `lutinrs_three::EnvironmentShProjection` — [src/environment_sh.rs](src/environment_sh.rs#L23)

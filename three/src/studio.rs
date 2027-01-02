@@ -628,6 +628,64 @@ fn collect_scene(scene: &Scene,camera_layers:crate::Layers,eye:Option<Vector3>) 
     }
     Ok((triangles,extras))
 }
+/// CPU analogue of r188's shadow-radius/map-texel Vogel filter. Kernels
+/// are built once per authored light, never with per-fragment trigonometry.
+#[derive(Clone)]
+struct ShadowKernel{
+    offsets:Vec<[f32;2]>,
+    texel_radius:[f32;2],
+    directional_footprint:Option<[f32;2]>,
+}
+impl ShadowKernel{
+    fn new(light:&Light)->Result<Self,StudioError>{
+        let p=light.shadow_parameters;
+        if !light.cast_shadow{return Ok(Self{offsets:vec![[0.0;2]],texel_radius:[0.0;2],directional_footprint:None});}
+        p.validate().map_err(|_|StudioError::InvalidScene)?;
+        if p.radius==0.0||p.blur_samples==1{
+            return Ok(Self{offsets:vec![[0.0;2]],texel_radius:[0.0;2],directional_footprint:None});
+        }
+        let map=if light.kind==LightKind::Point{[p.map_size[0];2]}else{p.map_size};
+        let texels:[f32;2]=std::array::from_fn(|i|p.radius/map[i]as f32);
+        let directional_footprint=if light.kind==LightKind::Directional{
+            match light.shadow_camera.as_deref(){
+                Some(crate::CameraNode::Orthographic(camera))=>{
+                    let m=camera.projection_matrix.elements;
+                    let size=[2.0/m[0].abs(),2.0/m[5].abs()];
+                    if size.iter().any(|v|!v.is_finite()||*v<=0.0){return Err(StudioError::InvalidScene);}
+                    Some([size[0]*texels[0],size[1]*texels[1]])
+                },
+                _=>None,
+            }
+        }else{None};
+        let texel_radius=if light.kind==LightKind::Directional{texels}else{
+            let plane_scale=if light.kind==LightKind::Spot{
+                match light.shadow_camera.as_deref(){
+                    Some(crate::CameraNode::Perspective(camera))=>{
+                        let m=camera.projection_matrix.elements;
+                        [2.0/m[0].abs(),2.0/m[5].abs()]
+                    },
+                    _=>{
+                        let t=2.0*light.angle.min(std::f32::consts::FRAC_PI_2-1e-4).tan();
+                        [t*light.spot_aspect.unwrap_or(1.0),t]
+                    },
+                }
+            }else{[2.0,2.0]};
+            [texels[0]*plane_scale[0],texels[1]*plane_scale[1]]
+        };
+        if texel_radius.iter().any(|v|!v.is_finite()||*v<0.0)||
+            directional_footprint.is_some_and(|v|v.iter().any(|v|!v.is_finite()||*v<0.0)){
+            return Err(StudioError::InvalidScene);
+        }
+        let mut offsets=Vec::with_capacity(p.blur_samples as usize);
+        for i in 0..p.blur_samples{
+            let distance=((i as f32+0.5)/p.blur_samples as f32).sqrt();
+            let phi=i as f32*2.3999631;
+            let (sin,cos)=phi.sin_cos();
+            offsets.push([distance*cos,distance*sin]);
+        }
+        Ok(Self{offsets,texel_radius,directional_footprint})
+    }
+}
 #[derive(Clone)]
 struct WorldLight {
     light: Light,
@@ -635,6 +693,7 @@ struct WorldLight {
     direction: Vector3,
     area_axes:[Vector3;2],
     spot_axes:[Vector3;2],
+    shadow_kernel:ShadowKernel,
 }
 
 fn collect_lights(scene: &Scene,camera_layers:crate::Layers,eye:Option<Vector3>) -> Result<Vec<WorldLight>, StudioError> {
@@ -701,6 +760,7 @@ fn collect_lights(scene: &Scene,camera_layers:crate::Layers,eye:Option<Vector3>)
                     position: world.offset,
                     direction,
                     area_axes:[world.columns[0]*l.area_size.x,world.columns[1]*l.area_size.y],spot_axes,
+                    shadow_kernel:ShadowKernel::new(l)?,
                 });
             }
             Node::Additional(extra) => match extra.as_ref(){
@@ -928,8 +988,13 @@ fn shadow_bvh(triangles:&[Triangle],lights:&[WorldLight],ambient_occlusion:Optio
     }).collect::<Vec<_>>();
     Ok(Some(crate::TriangleBvh::new(geometry).map_err(|_|StudioError::InvalidScene)?))
 }
-struct ShadowContext<'a>{bvh:&'a crate::TriangleBvh,remaining:std::cell::Cell<usize>}
-impl<'a> ShadowContext<'a>{fn new(bvh:&'a crate::TriangleBvh)->Self{Self{bvh,remaining:std::cell::Cell::new(60_000_000)}}}
+struct ShadowContext<'a>{bvh:&'a crate::TriangleBvh,remaining:std::cell::Cell<usize>,caster_span:f32}
+impl<'a> ShadowContext<'a>{
+    fn new(bvh:&'a crate::TriangleBvh)->Self{
+        let caster_span=bvh.root_bounds().map_or(0.0,|b|{let d=b.max-b.min;d.x.max(d.y).max(d.z)});
+        Self{bvh,remaining:std::cell::Cell::new(60_000_000),caster_span}
+    }
+}
 fn ray_occluded(bvh:Option<&ShadowContext<'_>>,point:Vector3,normal:Vector3,direction:Vector3,max:f32)->Result<bool,StudioError>{
     ray_occluded_with_bias(bvh,point,normal,direction,max,0.0)
 }
@@ -941,10 +1006,48 @@ fn ray_occluded_with_bias(bvh:Option<&ShadowContext<'_>>,point:Vector3,normal:Ve
     let (hit,work)=bvh.bvh.occluded_with_work(crate::Ray::new(point+normal*(bias+normal_bias),direction),bias,max-bias,remaining.min(8192)).map_err(|_|StudioError::TooLarge)?;
     bvh.remaining.set(remaining.saturating_sub(work));Ok(hit)
 }
-fn light_visibility(light:&Light,bvh:Option<&ShadowContext<'_>>,point:Vector3,normal:Vector3,direction:Vector3,max:f32,receives:bool)->Result<f32,StudioError>{
-    if !light.cast_shadow||!receives||light.shadow_parameters.intensity<=0.0{return Ok(1.0);}
-    let hit=ray_occluded_with_bias(bvh,point,normal,direction,max,light.shadow_parameters.normal_bias)?;
-    Ok(if hit{1.0-light.shadow_parameters.intensity}else{1.0})
+fn light_visibility(world:&WorldLight,bvh:Option<&ShadowContext<'_>>,point:Vector3,normal:Vector3,direction:Vector3,max:f32,receives:bool)->Result<f32,StudioError>{
+    let light=&world.light;
+    let p=light.shadow_parameters;
+    if !light.cast_shadow||!receives||p.intensity<=0.0{return Ok(1.0);}
+    let Some(context)=bvh else{return Ok(1.0);};
+    if context.bvh.is_empty(){return Ok(1.0);}
+    let kernel=&world.shadow_kernel;
+    if kernel.offsets.len()==1||kernel.texel_radius==[0.0;2]&&kernel.directional_footprint.is_none(){
+        let hit=ray_occluded_with_bias(bvh,point,normal,direction,max,p.normal_bias)?;
+        return Ok(if hit{1.0-p.intensity}else{1.0});
+    }
+    let mut blocked=0usize;
+    if light.kind==LightKind::Directional{
+        // For a directional shadow the PCF-like footprint is measured in
+        // projected world-space texels. The ray origins move on the local
+        // receiver tangent plane, preserving its bias and parallel direction.
+        // With no authored camera, use the caster bounds as the map extent.
+        let footprint=kernel.directional_footprint.unwrap_or([
+            kernel.texel_radius[0]*context.caster_span,kernel.texel_radius[1]*context.caster_span,
+        ]);
+        if footprint.iter().any(|v|!v.is_finite()){return Err(StudioError::InvalidScene);}
+        for &[x,y] in &kernel.offsets{
+            let offset=world.spot_axes[0]*(x*footprint[0])+world.spot_axes[1]*(y*footprint[1]);
+            let offset=offset-normal*normal.dot(offset);
+            if ray_occluded_with_bias(bvh,point+offset,normal,direction,max,p.normal_bias)?{blocked+=1;}
+        }
+    }else{
+        // Finite light: sample a disk perpendicular to the central ray at
+        // the source distance. Use the actual sampled direction AND finite
+        // endpoint distance, without treating blockers behind the light as
+        // occlusion. BRDF evaluation remains at the central light direction.
+        let u=direction.cross(if direction.y.abs()<0.9{Vector3::Y}else{Vector3::X}).normalized();
+        if u==Vector3::ZERO{return Err(StudioError::InvalidScene);}
+        let v=direction.cross(u);
+        for &[x,y] in &kernel.offsets{
+            let sampled=direction+u*(x*kernel.texel_radius[0])+v*(y*kernel.texel_radius[1]);
+            let length=sampled.length();let distance=max*length;
+            if length<=0.0||!length.is_finite()||!distance.is_finite(){return Err(StudioError::InvalidScene);}
+            if ray_occluded_with_bias(bvh,point,normal,sampled*(1.0/length),distance,p.normal_bias)?{blocked+=1;}
+        }
+    }
+    Ok(1.0-p.intensity*blocked as f32/kernel.offsets.len()as f32)
 }
 fn spot_effect(world:&WorldLight,direction_to_light:Vector3)->Result<(f32,Color),StudioError>{
     let l=&world.light;
@@ -964,7 +1067,7 @@ fn shadow_receiver_alpha(point:Vector3,normal:Vector3,receives:bool,lights:&[Wor
         match l.kind{
             LightKind::Directional=>{
                 let d=world.direction;
-                if normal.dot(d)>0.0{visibility*=light_visibility(l,bvh,point,normal,d,f32::INFINITY,true)?;}
+                if normal.dot(d)>0.0{visibility*=light_visibility(world,bvh,point,normal,d,f32::INFINITY,true)?;}
             }
             LightKind::Point|LightKind::Spot=>{
                 let offset=world.position-point;let distance=offset.length();if !distance.is_finite()||distance<=1e-6{continue;}
@@ -972,7 +1075,7 @@ fn shadow_receiver_alpha(point:Vector3,normal:Vector3,receives:bool,lights:&[Wor
                 let d=offset*(1.0/distance);
                 if normal.dot(d)<=0.0{continue;}
                 if l.kind==LightKind::Spot&&spot_effect(world,d)?.0<=0.0{continue;}
-                visibility*=light_visibility(l,bvh,point,normal,d,distance,true)?;
+                visibility*=light_visibility(world,bvh,point,normal,d,distance,true)?;
             }
             LightKind::RectArea=>{
                 let [u,v]=world.area_axes;let mut taps=0u32;let mut visible=0.0f32;
@@ -981,7 +1084,7 @@ fn shadow_receiver_alpha(point:Vector3,normal:Vector3,receives:bool,lights:&[Wor
                     if !r.is_finite()||r<=1e-6{continue;}
                     let d=direction*(1.0/r);
                     if normal.dot(d)<=0.0||world.direction.dot(d*(-1.0))<=0.0{continue;}
-                    taps+=1;visible+=light_visibility(l,bvh,point,normal,d,r,true)?;
+                    taps+=1;visible+=light_visibility(world,bvh,point,normal,d,r,true)?;
                 }}
                 if taps>0{visibility*=visible/taps as f32;}
             }
@@ -1274,11 +1377,11 @@ fn surface_lighting(
                     if r<=1e-6||!r.is_finite(){continue;}
                     let dir=d*(1.0/r);let emit=world.direction.dot(dir*(-1.0)).max(0.0);
                     let intensity=l.intensity*area*emit/(r*r);
-                    if intensity>0.0&&intensity.is_finite(){let v=light_visibility(l,bvh,point,maps.geometric_normal,dir,r,tri.receive_shadow)?;if v>0.0{direct(&mut out,dir,intensity*v,l.color)?;}}
+                    if intensity>0.0&&intensity.is_finite(){let v=light_visibility(world,bvh,point,maps.geometric_normal,dir,r,tri.receive_shadow)?;if v>0.0{direct(&mut out,dir,intensity*v,l.color)?;}}
                 }}
             }
             LightKind::Directional => {
-                let v=light_visibility(l,bvh,point,maps.geometric_normal,world.direction,f32::INFINITY,tri.receive_shadow)?;
+                let v=light_visibility(world,bvh,point,maps.geometric_normal,world.direction,f32::INFINITY,tri.receive_shadow)?;
                 if v>0.0{direct(&mut out,world.direction,l.intensity*v,l.color)?;}
             }
             LightKind::Point | LightKind::Spot => {
@@ -1295,7 +1398,7 @@ fn surface_lighting(
                     tint=Color::linear(tint.r*color.r,tint.g*color.g,tint.b*color.b);
                 }
                 if intensity.is_finite() && intensity > 0.0 {
-                    let v=light_visibility(l,bvh,point,maps.geometric_normal,direction,length,tri.receive_shadow)?;
+                    let v=light_visibility(world,bvh,point,maps.geometric_normal,direction,length,tri.receive_shadow)?;
                     if v>0.0{direct(&mut out,direction,intensity*v,tint)?;}
                 }
             }
