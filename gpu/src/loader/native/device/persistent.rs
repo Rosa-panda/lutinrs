@@ -687,21 +687,28 @@ impl PersistentDevice {
     }
 
     pub(crate) fn create_view(&self, texture: &Rc<PersistentTexture>, source: TextureDescriptor, view: TextureViewDescriptor) -> Result<Rc<PersistentResource>, GpuError> {
-        self.create_view_swizzle(texture,source,view,crate::image::ViewSwizzle::IDENTITY)
+        self.create_view_format(texture,source,view,source.format(),crate::image::ViewSwizzle::IDENTITY)
     }
-    pub(crate) fn create_view_swizzle(&self,texture:&Rc<PersistentTexture>,source:TextureDescriptor,view:TextureViewDescriptor,swizzle:crate::image::ViewSwizzle)->Result<Rc<PersistentResource>,GpuError>{
+    pub(crate) fn create_view_format(&self,texture:&Rc<PersistentTexture>,source:TextureDescriptor,view:TextureViewDescriptor,format:crate::TextureFormat,swizzle:crate::image::ViewSwizzle)->Result<Rc<PersistentResource>,GpuError>{
         self.0.active()?;
         if !Rc::ptr_eq(&self.0, &texture.context) {
             return Err(GpuError::InvalidDescriptor("resource belongs to another Vulkan device owner"));
         }
-        view.validate(source)?;
+        view.validate(source)?;source.validate_view_format(format)?;
         let image = texture.get_image()?;
         if !swizzle.is_identity()&&(view.aspect!=TextureAspect::Color||source.samples()!=1||!source.usage().contains(crate::TextureUsage::SAMPLED)){return Err(GpuError::InvalidDescriptor("swizzle requires sampled single-sample color view"));}
         use crate::image::ViewChannel::*;
         let components=if swizzle.is_identity(){[0;4]}else{swizzle.0.map(|channel|match channel{Zero=>1,One=>2,Red=>3,Green=>4,Blue=>5,Alpha=>6})};
+        if format!=source.format(){
+            let get_format=direct_command!(&self.0.library,c"vkGetPhysicalDeviceFormatProperties","vkGetPhysicalDeviceFormatProperties",GetFormatProperties);
+            let mut props=FormatProperties::default();
+            // SAFETY: exact enabled paired color format and live physical device.
+            unsafe{get_format(self.0.physical,offscreen::native_format(format),&mut props)};
+            if props.optimal&1==0{return Err(GpuError::NotImplemented(crate::Backend::Vulkan));}
+        }
         let info = ViewInfo {
             s_type: 15, next: ptr::null(), flags: 0, image, view_type: 1,
-            format: offscreen::native_format(source.format()), components,
+            format: offscreen::native_format(format), components,
             range: ViewRange {
                 aspect_mask: match view.aspect { TextureAspect::Color => 1, TextureAspect::Depth => 2, TextureAspect::DepthStencil => 6 },
                 base_mip_level: view.base_mip, level_count: view.mip_count, base_array_layer: 0, layer_count: 1,
@@ -2759,7 +2766,7 @@ impl PersistentDevice {
                     counts[1] += 1;
                     key.push(GraphDescriptorKey::Shaped { binding: binding.plan.shader.binding, view: Rc::downgrade(view) });
                 }
-                PreparedResource::Texture { texture, view, descriptor } => {
+                PreparedResource::Texture { texture, view, descriptor,format } => {
                     self.texture_owner(texture)?;
                     if !Rc::ptr_eq(&self.0,&view.context) || (Rc::ptr_eq(texture,draw.target)&&descriptor.contains_mip(draw.mip))
                         || draw.second_color.iter().chain(&draw.additional_colors).any(|c|Rc::ptr_eq(texture,c.texture)&&descriptor.contains_mip(c.mip))
@@ -2767,10 +2774,10 @@ impl PersistentDevice {
                         || draw.resolve.is_some_and(|(resolve,mip)|Rc::ptr_eq(texture,resolve)&&descriptor.contains_mip(mip)) || draw.second_color.iter().chain(&draw.additional_colors).filter_map(|color|color.resolve).any(|(resolve,mip)|Rc::ptr_eq(texture,resolve)&&descriptor.contains_mip(mip)) {
                         return Err(GpuError::InvalidDescriptor("foreign Vulkan texture view or feedback loop"));
                     }
-                    descriptor.validate(texture.descriptor)?;
+                    descriptor.validate(texture.descriptor)?;texture.descriptor.validate_view_format(*format)?;
                     let mut props = FormatProperties::default();
                     // SAFETY: live physical device; exact writable format properties.
-                    unsafe { get_format(self.0.physical, offscreen::native_format(texture.descriptor.format()), &mut props) };
+                    unsafe { get_format(self.0.physical, offscreen::native_format(*format), &mut props) };
                     if props.optimal & 1 == 0 || (needs_linear && props.optimal & 0x1000 == 0) {
                         return Err(GpuError::InvalidDescriptor("native sampled texture/filter feature unavailable"));
                     }

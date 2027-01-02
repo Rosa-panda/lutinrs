@@ -159,6 +159,7 @@ impl TextureFormat {
             _=>0,
         }
     }
+    pub const fn srgb_pair(self)->Option<Self>{match self{Self::Rgba8Unorm=>Some(Self::Rgba8Srgb),Self::Rgba8Srgb=>Some(Self::Rgba8Unorm),Self::Bgra8Unorm=>Some(Self::Bgra8Srgb),Self::Bgra8Srgb=>Some(Self::Bgra8Unorm),_=>None}}
     pub const fn has_stencil(self) -> bool { matches!(self, Self::Depth24Stencil8 | Self::Depth32FloatStencil8) }
 }
 
@@ -173,6 +174,7 @@ pub struct TextureDescriptor {
     mip_levels: u32,
     samples: u32,
     usage: TextureUsage,
+    srgb_views:bool,
 }
 
 impl TextureDescriptor {
@@ -207,11 +209,21 @@ impl TextureDescriptor {
                 "multisample textures require one mip, attachment usage and no direct copies",
             ));
         }
-        let descriptor = Self { extent, format, mip_levels, samples, usage };
+        let descriptor = Self { extent, format, mip_levels, samples, usage,srgb_views:false };
         descriptor.logical_texel_bytes()?;
         Ok(descriptor)
     }
 
+    /// Opt-in same-byte linear/sRGB views for a sampled transfer-only texture.
+    /// Not for storage or attachment images (their native usages differ).
+    pub fn with_srgb_views(mut self)->Result<Self,GpuError>{
+        if self.format.srgb_pair().is_none()||self.samples!=1||!self.usage.contains(TextureUsage::SAMPLED)||self.usage.contains(TextureUsage::STORAGE)||self.usage.contains(TextureUsage::RENDER_ATTACHMENT){return Err(GpuError::InvalidDescriptor("mutable sRGB views require sampled transfer-only RGBA8/BGRA8 texture"));}
+        self.srgb_views=true;Ok(self)
+    }
+    pub const fn allows_srgb_views(self)->bool{self.srgb_views}
+    pub fn validate_view_format(self,format:TextureFormat)->Result<(),GpuError>{
+        if self.format==format||(self.srgb_views&&self.format.srgb_pair()==Some(format)){Ok(())}else{Err(GpuError::InvalidDescriptor("texture view format is not the storage format or enabled sRGB pair"))}
+    }
     pub const fn extent(self) -> Extent2d { self.extent }
     pub const fn format(self) -> TextureFormat { self.format }
     pub const fn mip_levels(self) -> u32 { self.mip_levels }

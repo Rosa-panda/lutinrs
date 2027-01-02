@@ -839,18 +839,18 @@ mod native {
         }
 
         pub(crate) fn create_view(&self, texture: &Rc<PersistentResource>, source: TextureDescriptor, view: TextureViewDescriptor) -> Result<Rc<PersistentResource>, GpuError> {
-            self.create_view_swizzle(texture,source,view,crate::image::ViewSwizzle::IDENTITY)
+            self.create_view_format(texture,source,view,source.format(),crate::image::ViewSwizzle::IDENTITY)
         }
-        pub(crate) fn create_view_swizzle(&self,texture:&Rc<PersistentResource>,source:TextureDescriptor,view:TextureViewDescriptor,swizzle:crate::image::ViewSwizzle)->Result<Rc<PersistentResource>,GpuError>{
+        pub(crate) fn create_view_format(&self,texture:&Rc<PersistentResource>,source:TextureDescriptor,view:TextureViewDescriptor,view_format:crate::TextureFormat,swizzle:crate::image::ViewSwizzle)->Result<Rc<PersistentResource>,GpuError>{
             self.same(texture)?;
-            view.validate(source)?;
+            view.validate(source)?;source.validate_view_format(view_format)?;
             if !swizzle.is_identity()&&(view.aspect!=crate::api::TextureAspect::Color||source.samples()!=1||!source.usage().contains(crate::TextureUsage::SAMPLED)){return Err(GpuError::InvalidDescriptor("swizzle requires sampled single-sample color view"));}
-            if swizzle.is_identity() && view.base_mip == 0 && view.mip_count == source.mip_levels() { return Ok(Rc::clone(texture)); }
+            if swizzle.is_identity() && view_format==source.format() && view.base_mip == 0 && view.mip_count == source.mip_levels() { return Ok(Rc::clone(texture)); }
             let _pool = Pool::new()?;
             let levels = Range { location: view.base_mip as usize, length: view.mip_count as usize };
             let slices = Range { location: 0, length: 1 };
             let texture_type = if source.samples() == 1 { 2 } else { 4 };
-            let native=if swizzle.is_identity(){send!(texture.ptr(),c"newTextureViewWithPixelFormat:textureType:levels:slices:",Object,usize=>format(source.format()),usize=>texture_type,Range=>levels,Range=>slices)}else{
+            let native=if swizzle.is_identity(){send!(texture.ptr(),c"newTextureViewWithPixelFormat:textureType:levels:slices:",Object,usize=>format(view_format),usize=>texture_type,Range=>levels,Range=>slices)}else{
                 let device=self.0.device.ptr();if !metal_supports_family(device,1002)&&!metal_supports_family(device,2002){return Err(GpuError::NotImplemented(Backend::Metal));}
                 // SAFETY: static selector and exact four-byte MTLTextureSwizzleChannels ABI.
                 let selector=unsafe{sel_registerName(c"newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:".as_ptr())};
@@ -858,7 +858,7 @@ mod native {
                 #[repr(C)] #[derive(Clone,Copy)] struct SwizzleChannels {red:u8,green:u8,blue:u8,alpha:u8}
                 use crate::image::ViewChannel::*;
                 let [red,green,blue,alpha]=swizzle.0.map(|channel|match channel{Zero=>0,One=>1,Red=>2,Green=>3,Blue=>4,Alpha=>5});
-                send!(texture.ptr(),c"newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:",Object,usize=>format(source.format()),usize=>texture_type,Range=>levels,Range=>slices,SwizzleChannels=>SwizzleChannels{red,green,blue,alpha})
+                send!(texture.ptr(),c"newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:",Object,usize=>format(view_format),usize=>texture_type,Range=>levels,Range=>slices,SwizzleChannels=>SwizzleChannels{red,green,blue,alpha})
             };
             Owned::new(native,"native texture view").map(|object|self.own(object))
         }
@@ -1636,8 +1636,9 @@ mod native {
                             }
                             owners.push(*image); owners.push(*view);
                         }
-                        PreparedResource::Texture { texture, view, descriptor } => {
-                            self.same(texture)?; self.same(view)?;
+                        PreparedResource::Texture { texture, view, descriptor,format:sampled_format } => {
+                            self.same(texture)?;self.same(view)?;
+                            if send!(view.ptr(),c"pixelFormat",usize)!=format(*sampled_format){return Err(GpuError::InvalidDescriptor("sampled view format mismatch"));}
                             if (Rc::ptr_eq(texture,first.target)&&descriptor.contains_mip(first.mip)) || first.resolve.is_some_and(|(resolve,mip)|Rc::ptr_eq(texture,resolve)&&descriptor.contains_mip(mip)) || first.depth.as_ref().is_some_and(|depth|Rc::ptr_eq(texture,depth.texture)&&descriptor.contains_mip(depth.mip)) || first.second_color.iter().chain(&first.additional_colors).any(|color|(Rc::ptr_eq(texture,color.texture)&&descriptor.contains_mip(color.mip))||color.resolve.is_some_and(|(resolve,mip)|Rc::ptr_eq(texture,resolve)&&descriptor.contains_mip(mip))) { return Err(GpuError::InvalidDescriptor("graph sequence feedback loop")); }
                             let mask = if descriptor.mip_count == 32 { u32::MAX }
                                 else { ((1u32 << descriptor.mip_count) - 1) << descriptor.base_mip };
@@ -1852,9 +1853,9 @@ mod native {
                         if descriptor.aspect != crate::image::ImageAspect::Color || format.has_depth() || format.has_stencil() { return Err(GpuError::InvalidDescriptor("invalid shaped sample aspect")); }
                         owners.push(*image); owners.push(*view);
                     }
-                    PreparedResource::Texture { texture, view, descriptor } => {
-                        self.same(texture)?;
-                        self.same(view)?;
+                    PreparedResource::Texture { texture, view, descriptor,format:sampled_format } => {
+                        self.same(texture)?;self.same(view)?;
+                        if send!(view.ptr(),c"pixelFormat",usize)!=format(*sampled_format){return Err(GpuError::InvalidDescriptor("sampled view format mismatch"));}
                         if (Rc::ptr_eq(texture,draw.target)&&descriptor.contains_mip(draw.mip)) || draw.second_color.iter().chain(&draw.additional_colors).any(|c|Rc::ptr_eq(texture,c.texture)&&descriptor.contains_mip(c.mip)) || draw.depth.as_ref().is_some_and(|depth|Rc::ptr_eq(texture,depth.texture)&&descriptor.contains_mip(depth.mip)) || draw.resolve.is_some_and(|(resolve,mip)|Rc::ptr_eq(texture,resolve)&&descriptor.contains_mip(mip)) || draw.second_color.iter().chain(&draw.additional_colors).filter_map(|color|color.resolve).any(|(resolve,mip)|Rc::ptr_eq(texture,resolve)&&descriptor.contains_mip(mip)) {
                             return Err(GpuError::InvalidDescriptor("graph texture feedback loop"));
                         }

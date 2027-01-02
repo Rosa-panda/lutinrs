@@ -49,6 +49,7 @@ pub struct NativeTextureView {
     backend: Backend,
     descriptor: TextureViewDescriptor,
     swizzle:crate::image::ViewSwizzle,
+    format:crate::TextureFormat,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     metal: Rc<crate::metal::PersistentResource>,
     #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
@@ -426,6 +427,7 @@ impl NativeTextureView {
     pub const fn descriptor(&self) -> TextureViewDescriptor { self.descriptor }
     pub const fn texture_descriptor(&self) -> TextureDescriptor { self.texture.descriptor }
     pub const fn swizzle(&self)->crate::image::ViewSwizzle {self.swizzle}
+    pub const fn format(&self)->crate::TextureFormat{self.format}
 }
 impl NativeSampler {
     pub const fn backend(&self) -> Backend { self.backend }
@@ -1749,18 +1751,22 @@ impl NativeDevice {
     }
     /// Sample-only color channel mapping on an ordinary render/texture target.
     pub fn create_texture_view_swizzle(&self,texture:&NativeTexture,descriptor:TextureViewDescriptor,swizzle:crate::image::ViewSwizzle)->Result<NativeTextureView,GpuError>{
+        self.create_texture_view_format(texture,descriptor,texture.descriptor.format(),swizzle)
+    }
+    /// Same-byte, explicitly enabled paired linear/sRGB sampled view.
+    pub fn create_texture_view_format(&self,texture:&NativeTexture,descriptor:TextureViewDescriptor,format:crate::TextureFormat,swizzle:crate::image::ViewSwizzle)->Result<NativeTextureView,GpuError>{
         self.require_backend(texture.backend)?;
-        descriptor.validate(texture.descriptor)?;
+        descriptor.validate(texture.descriptor)?;texture.descriptor.validate_view_format(format)?;
         if !swizzle.is_identity()&&(descriptor.aspect!=crate::api::TextureAspect::Color||texture.descriptor.samples()!=1||!texture.descriptor.usage().contains(TextureUsage::SAMPLED)){return Err(GpuError::InvalidDescriptor("swizzle requires sampled single-sample color view"));}
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
-            let metal = self.metal.create_view_swizzle(&texture.metal,texture.descriptor,descriptor,swizzle)?;
-            Ok(NativeTextureView { backend: self.backend, descriptor, swizzle, texture: texture.clone(), metal })
+            let metal = self.metal.create_view_format(&texture.metal,texture.descriptor,descriptor,format,swizzle)?;
+            Ok(NativeTextureView { backend: self.backend, descriptor, swizzle, format, texture: texture.clone(), metal })
         }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
         {
-            let vulkan = self.vulkan.create_view_swizzle(&texture.vulkan,texture.descriptor,descriptor,swizzle)?;
-            Ok(NativeTextureView { backend: self.backend, descriptor, swizzle, texture: texture.clone(), vulkan })
+            let vulkan = self.vulkan.create_view_format(&texture.vulkan,texture.descriptor,descriptor,format,swizzle)?;
+            Ok(NativeTextureView { backend: self.backend, descriptor, swizzle, format, texture: texture.clone(), vulkan })
         }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { Err(GpuError::NotImplemented(self.backend)) }
@@ -2262,7 +2268,7 @@ impl NativeDevice {
                     let resource = match binding.resource {
                         GraphBindingResource::Uniform(buffer) => PreparedResource::Uniform { buffer: &buffer.vulkan, offset: 0 },
                         GraphBindingResource::UniformAt { buffer, offset } => PreparedResource::Uniform { buffer: &buffer.vulkan, offset },
-                        GraphBindingResource::Texture(view) => PreparedResource::Texture { texture: &view.texture.vulkan, view: &view.vulkan, descriptor: view.descriptor },
+                        GraphBindingResource::Texture(view) => PreparedResource::Texture { texture: &view.texture.vulkan, view: &view.vulkan, descriptor: view.descriptor,format:view.format },
                         GraphBindingResource::Sampler(sampler) => PreparedResource::Sampler { sampler: &sampler.vulkan, descriptor: sampler.descriptor },
                         GraphBindingResource::ShapedTexture(view) => PreparedResource::ShapedTexture { image: &view.image.vulkan, view: &view._vulkan, descriptor: view.descriptor, format: view.format },
                     };
@@ -2293,7 +2299,7 @@ impl NativeDevice {
                     let resource = match binding.resource {
                         GraphBindingResource::Uniform(buffer) => PreparedResource::Uniform { buffer: &buffer.metal, offset: 0 },
                         GraphBindingResource::UniformAt { buffer, offset } => PreparedResource::Uniform { buffer: &buffer.metal, offset },
-                        GraphBindingResource::Texture(view) => PreparedResource::Texture { texture: &view.texture.metal, view: &view.metal, descriptor: view.descriptor },
+                        GraphBindingResource::Texture(view) => PreparedResource::Texture { texture: &view.texture.metal, view: &view.metal, descriptor: view.descriptor,format:view.format },
                         GraphBindingResource::Sampler(sampler) => PreparedResource::Sampler { sampler: &sampler.metal, descriptor: sampler.descriptor },
                         GraphBindingResource::ShapedTexture(view) => PreparedResource::ShapedTexture { image: &view.image.metal, view: &view._metal, descriptor: view.descriptor, format: view.format },
                     };
@@ -2395,7 +2401,7 @@ impl NativeDevice {
                     let resource = match binding.resource {
                         GraphBindingResource::Uniform(buffer) => PreparedResource::Uniform { buffer: &buffer.metal, offset: 0 },
                         GraphBindingResource::UniformAt { buffer, offset } => PreparedResource::Uniform { buffer: &buffer.metal, offset },
-                        GraphBindingResource::Texture(view) => PreparedResource::Texture { texture: &view.texture.metal, view: &view.metal, descriptor: view.descriptor },
+                        GraphBindingResource::Texture(view) => PreparedResource::Texture { texture: &view.texture.metal, view: &view.metal, descriptor: view.descriptor,format:view.format },
                         GraphBindingResource::Sampler(sampler) => PreparedResource::Sampler { sampler: &sampler.metal, descriptor: sampler.descriptor },
                         GraphBindingResource::ShapedTexture(view) => PreparedResource::ShapedTexture { image: &view.image.metal, view: &view._metal, descriptor: view.descriptor, format: view.format },
                     };
@@ -2433,7 +2439,7 @@ impl NativeDevice {
                     let resource = match binding.resource {
                         GraphBindingResource::Uniform(buffer) => PreparedResource::Uniform { buffer: &buffer.vulkan, offset: 0 },
                         GraphBindingResource::UniformAt { buffer, offset } => PreparedResource::Uniform { buffer: &buffer.vulkan, offset },
-                        GraphBindingResource::Texture(view) => PreparedResource::Texture { texture: &view.texture.vulkan, view: &view.vulkan, descriptor: view.descriptor },
+                        GraphBindingResource::Texture(view) => PreparedResource::Texture { texture: &view.texture.vulkan, view: &view.vulkan, descriptor: view.descriptor,format:view.format },
                         GraphBindingResource::Sampler(sampler) => PreparedResource::Sampler { sampler: &sampler.vulkan, descriptor: sampler.descriptor },
                         GraphBindingResource::ShapedTexture(view) => PreparedResource::ShapedTexture { image: &view.image.vulkan, view: &view._vulkan, descriptor: view.descriptor, format: view.format },
                     };

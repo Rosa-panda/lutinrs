@@ -206,7 +206,7 @@ pub(super) fn allocate_texture<'a>(library: &Library, physical: Handle, device: 
     }
     allocate_image_config(library, physical, device, ImageParameters {
         format: native_format(descriptor.format()), width: descriptor.extent().width(),
-        height: descriptor.extent().height(), depth: 1, layers: 1, mips: descriptor.mip_levels(), image_type: 1, flags: 0,
+        height: descriptor.extent().height(), depth: 1, layers: 1, mips: descriptor.mip_levels(), image_type: 1, flags: if descriptor.allows_srgb_views(){8}else{0},
         samples: descriptor.samples(), usage, logical_bytes: descriptor.logical_texel_bytes()?,
         allocation_limit: u64::MAX,
     })
