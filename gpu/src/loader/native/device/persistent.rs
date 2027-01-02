@@ -361,33 +361,43 @@ impl PersistentDevice {
         completed
     }
 
-    pub(crate) fn read_shaped_image(&self, image: &Rc<ShapedImage>, region: crate::image::ImageRegion, output: &mut [u8]) -> Result<(), GpuError> {
+    pub(crate) fn read_shaped_images(&self, image: &Rc<ShapedImage>, reads: &mut [crate::native_device::ImageRead<'_>]) -> Result<(), GpuError> {
         self.0.active()?;
         if !Rc::ptr_eq(&self.0, &image.context) { return Err(GpuError::InvalidDescriptor("foreign native image")); }
-        let first = image.transfer_state(region.mip, region.base_layer, TRANSFER_SRC)?;
-        let (_, _, _, mut copy_region) = first;
-        let mut transitions = Vec::with_capacity(region.layer_count as usize);
-        transitions.push(first);
-        for layer in region.base_layer + 1..region.base_layer + region.layer_count {
-            transitions.push(image.transfer_state(region.mip, layer, TRANSFER_SRC)?);
+        let mut regions = Vec::with_capacity(reads.len());
+        let mut transitions = Vec::new();
+        let mut total = 0usize;
+        for read in reads.iter() {
+            let region = read.region;
+            let first = image.transfer_state(region.mip, region.base_layer, TRANSFER_SRC)?;
+            let (_, _, _, mut copy_region) = first;
+            transitions.push(first);
+            for layer in region.base_layer + 1..region.base_layer + region.layer_count {
+                transitions.push(image.transfer_state(region.mip, layer, TRANSFER_SRC)?);
+            }
+            total = total.checked_add(15).ok_or(GpuError::SizeOverflow)? & !15;
+            copy_region.buffer_offset = total as u64;
+            total = total.checked_add(read.output.len()).ok_or(GpuError::SizeOverflow)?;
+            copy_region.layers[3] = region.layer_count;
+            copy_region.offset = [region.origin.x as i32, region.origin.y as i32, region.origin.z as i32];
+            copy_region.extent = [region.extent.width(), region.extent.height(), region.extent.depth()];
+            regions.push(copy_region);
         }
-        copy_region.layers[3] = region.layer_count;
-        copy_region.offset = [region.origin.x as i32, region.origin.y as i32, region.origin.z as i32];
-        copy_region.extent = [region.extent.width(), region.extent.height(), region.extent.depth()];
-        let staging = self.staging(output.len())?;
+        if total > isize::MAX as usize { return Err(GpuError::SizeOverflow); }
+        let staging = self.staging(total)?;
         let buffer = staging.buffer.as_ref().ok_or(GpuError::InvalidNativeHandle("shaped readback staging"))?.handle;
         let library = &self.0.library;
         let copy = direct_command!(library, c"vkCmdCopyImageToBuffer", "vkCmdCopyImageToBuffer", CopyFromImage);
         let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
         let host = BufferBarrier { s_type: 44, next: ptr::null(), src_access: TRANSFER_WRITE, dst_access: 0x2000,
-            src_family: u32::MAX, dst_family: u32::MAX, buffer, offset: 0, size: output.len() as u64 };
+            src_family: u32::MAX, dst_family: u32::MAX, buffer, offset: 0, size: total as u64 };
         let session = CommandSession::begin(&self.0)?;
-        // SAFETY: initialized subresource, bounded output and transfer/host synchronization.
+        // SAFETY: checked initialized source regions, independent staging ranges and transfer/host synchronization.
         unsafe {
             for (_, stage, transition, _) in &transitions {
                 barrier(session.command, *stage, TRANSFER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (transition as *const ImageBarrier).cast());
             }
-            copy(session.command, transitions[0].2.image, TRANSFER_SRC, buffer, 1, &copy_region);
+            copy(session.command, transitions[0].2.image, TRANSFER_SRC, buffer, regions.len() as u32, regions.as_ptr());
             barrier(session.command, TRANSFER_STAGE, 0x4000, 0, 0, ptr::null(), 1, &host, 0, ptr::null());
         }
         let completed = session.finish(&self.0, || {
@@ -395,8 +405,10 @@ impl PersistentDevice {
         });
         for (index, _, _, _) in transitions { image.layouts[index].set(if completed.is_ok() { TRANSFER_SRC } else { UNKNOWN }); }
         completed?;
-        self.read_buffer(&staging, 0, output)
+        for (read, region) in reads.iter_mut().zip(&regions) { self.read_buffer(&staging, region.buffer_offset, read.output)?; }
+        Ok(())
     }
+
 }
 
 pub(crate) struct ShapedView {

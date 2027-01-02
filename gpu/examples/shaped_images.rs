@@ -1,5 +1,5 @@
 //! Ordinary owned native 3D, array and cube resources; no rendering claimed.
-use lutinrs_gpu::{Backend, native_device::{NativeDevice, ImageUpload}, image::{Extent3d, ImageDescriptor, ImageShape, ImageFormat, ImageUsage, ImageViewDescriptor, ImageAspect, ViewDimension, ImageRegion, Origin3d}};
+use lutinrs_gpu::{Backend, native_device::{NativeDevice, ImageUpload, ImageRead}, image::{Extent3d, ImageDescriptor, ImageShape, ImageFormat, ImageUsage, ImageViewDescriptor, ImageAspect, ViewDimension, ImageRegion, Origin3d}};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let backend = if cfg!(any(target_os="macos", target_os="ios")) { Backend::Metal } else { Backend::Vulkan };
     let device = NativeDevice::open(backend)?;
@@ -82,8 +82,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ];
         device.upload_image_regions(&compressed, &regions)?;
         let mut compressed_read = vec![0; compressed_bytes.len()];
-        device.read_image_layers(&compressed, 0, 0, 2, &mut compressed_read)?;
+        let mut small_first = [0xff; 16]; let mut small_last = [0xff; 16];
+        device.read_image_regions(&compressed, &mut [
+            ImageRead { region: regions[0].region, output: &mut compressed_read },
+            ImageRead { region: regions[1].region, output: &mut small_first },
+            ImageRead { region: regions[2].region, output: &mut small_last },
+        ])?;
         assert_eq!(compressed_read, compressed_bytes);
+        assert_eq!(small_first, small_payload); assert_eq!(small_last, small_payload);
         let compressed_copy = device.create_image(compressed.descriptor())?;
         for mip in 1..3 {
             let bytes = compressed.descriptor().subresource_bytes(mip, 0)?;

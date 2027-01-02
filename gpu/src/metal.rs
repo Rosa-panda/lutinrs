@@ -644,33 +644,43 @@ mod native {
             self.complete(command, &[image])
         }
 
-        pub(crate) fn read_shaped_image(&self, image: &Rc<PersistentResource>, descriptor: crate::image::ImageDescriptor,
-            region: crate::image::ImageRegion, output: &mut [u8]) -> Result<(), GpuError> {
+        pub(crate) fn read_shaped_images(&self, image: &Rc<PersistentResource>, descriptor: crate::image::ImageDescriptor,
+            reads: &mut [crate::native_device::ImageRead<'_>]) -> Result<(), GpuError> {
             self.same(image)?;
-            let layout = Self::shaped_transfer(descriptor, region)?;
-            let layers = region.layer_count as usize;
-            let total = layout.total.checked_mul(layers).ok_or(GpuError::SizeOverflow)?;
+            let mut regions = Vec::with_capacity(reads.len());
+            let mut total = 0usize;
+            for read in reads.iter() {
+                let layout = Self::shaped_transfer(descriptor, read.region)?;
+                let start = total;
+                total = total.checked_add(layout.total.checked_mul(read.region.layer_count as usize).ok_or(GpuError::SizeOverflow)?).ok_or(GpuError::SizeOverflow)?;
+                let tight = layout.row.checked_mul(layout.rows).and_then(|n| n.checked_mul(layout.size.depth)).ok_or(GpuError::SizeOverflow)?;
+                regions.push((start, tight, layout));
+            }
             if total > isize::MAX as usize { return Err(GpuError::SizeOverflow); }
-            let tight = layout.row.checked_mul(layout.rows).and_then(|n| n.checked_mul(layout.size.depth)).ok_or(GpuError::SizeOverflow)?;
             let _pool = Pool::new()?;
             let staging = self.staging(total)?;
             let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
             let blit = object(send!(command.as_ptr(), c"blitCommandEncoder", Object), "blitCommandEncoder")?;
-            let origin = Origin { x: region.origin.x as usize, y: region.origin.y as usize, z: region.origin.z as usize };
-            for layer in 0..layers {
-                send!(blit.as_ptr(), c"copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:", (),
-                    Object => image.ptr(), usize => region.base_layer as usize + layer, usize => region.mip as usize, Origin => origin, Size => layout.size,
-                    Object => staging.ptr(), usize => layer * layout.total, usize => layout.padded, usize => if matches!(descriptor.shape(), crate::image::ImageShape::D3(_)) { layout.slice } else { 0 });
+            for (read, (start, _, layout)) in reads.iter().zip(&regions) {
+                let region = read.region;
+                let origin = Origin { x: region.origin.x as usize, y: region.origin.y as usize, z: region.origin.z as usize };
+                for layer in 0..region.layer_count as usize {
+                    send!(blit.as_ptr(), c"copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:", (),
+                        Object => image.ptr(), usize => region.base_layer as usize + layer, usize => region.mip as usize, Origin => origin, Size => layout.size,
+                        Object => staging.ptr(), usize => start + layer * layout.total, usize => layout.padded, usize => if matches!(descriptor.shape(), crate::image::ImageShape::D3(_)) { layout.slice } else { 0 });
+                }
             }
             send!(blit.as_ptr(), c"endEncoding", ());
             self.complete(command, &[image, &staging])?;
             let contents = object(send!(staging.ptr(), c"contents", Object), "MTLBuffer contents")?.cast::<u8>();
-            for layer in 0..layers {
-                for z in 0..layout.size.depth {
-                    for y in 0..layout.rows {
-                        // SAFETY: native completion, exact tight caller range; padding remains private.
-                        unsafe { ptr::copy_nonoverlapping(contents.as_ptr().add(layer * layout.total + z * layout.slice + y * layout.padded),
-                            output.as_mut_ptr().add(layer * tight + (z * layout.rows + y) * layout.row), layout.row) };
+            for (read, (start, tight, layout)) in reads.iter_mut().zip(&regions) {
+                for layer in 0..read.region.layer_count as usize {
+                    for z in 0..layout.size.depth {
+                        for y in 0..layout.rows {
+                            // SAFETY: native completion, checked tight caller ranges; row padding remains private.
+                            unsafe { ptr::copy_nonoverlapping(contents.as_ptr().add(start + layer * layout.total + z * layout.slice + y * layout.padded),
+                                read.output.as_mut_ptr().add(layer * tight + (z * layout.rows + y) * layout.row), layout.row) };
+                        }
                     }
                 }
             }

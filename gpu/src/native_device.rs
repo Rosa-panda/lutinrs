@@ -212,6 +212,7 @@ pub struct DrawRequest<'a> {
 
 #[derive(Clone, Copy)]
 pub struct ImageUpload<'a> { pub region: crate::image::ImageRegion, pub bytes: &'a [u8] }
+pub struct ImageRead<'a> { pub region: crate::image::ImageRegion, pub output: &'a mut [u8] }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BufferCopyRegion { pub source_offset: u64, pub destination_offset: u64, pub size: u64 }
@@ -730,47 +731,47 @@ impl NativeDevice {
     }
 
     pub fn read_image_region(&self, image: &NativeImage, region: crate::image::ImageRegion, output: &mut [u8]) -> Result<(), GpuError> {
-        self.require_backend(image.backend)?;
-        let index = image.descriptor.subresource_index(region.mip, region.base_layer)?;
-        if !image.initialized[index].get() || !image.descriptor.usage().contains(crate::image::ImageUsage::COPY_SOURCE)
-            || output.len() != region.native_packed_bytes(image.descriptor)? {
-            return Err(GpuError::InvalidDescriptor("image read requires initialized subresource, exact size and source usage"));
-        }
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
-        let result = self.metal.read_shaped_image(&image.metal, image.descriptor, region, output);
-        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-        let result = self.vulkan.read_shaped_image(&image.vulkan, region, output);
-        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
-        let result = Err(GpuError::NotImplemented(self.backend));
-        if result.is_err() { image.initialized[index].set(false); }
-        result
+        if region.layer_count != 1 { return Err(GpuError::InvalidDescriptor("single image region read requires one layer")); }
+        self.read_image_regions(image, &mut [ImageRead { region, output }])
     }
 
     /// Read consecutive initialized full layers of one mip with one native submission.
-    /// The output contains only tight texel bytes; private staging padding is never returned.
     pub fn read_image_layers(&self, image: &NativeImage, mip: u32, base_layer: u32, layer_count: u32, output: &mut [u8]) -> Result<(), GpuError> {
+        let region = crate::image::ImageRegion::full(image.descriptor, mip, base_layer, layer_count)?;
+        self.read_image_regions(image, &mut [ImageRead { region, output }])
+    }
+
+    /// Read 1..64 initialized, non-repeating regions across mips/layers.
+    /// The caller receives tight payloads only, never native staging padding.
+    pub fn read_image_regions(&self, image: &NativeImage, reads: &mut [ImageRead<'_>]) -> Result<(), GpuError> {
         self.require_backend(image.backend)?;
         let descriptor = image.descriptor;
-        let region = crate::image::ImageRegion::full(descriptor, mip, base_layer, layer_count)?;
-        let one = crate::image::ImageRegion { layer_count: 1, ..region }.native_packed_bytes(descriptor)?;
-        let size = one.checked_mul(layer_count as usize).ok_or(GpuError::SizeOverflow)?;
-        if size > isize::MAX as usize || output.len() != size || !descriptor.usage().contains(crate::image::ImageUsage::COPY_SOURCE) {
-            return Err(GpuError::InvalidDescriptor("image layer read requires exact tightly packed bytes and source usage"));
+        if reads.is_empty() || reads.len() > 64 || !descriptor.usage().contains(crate::image::ImageUsage::COPY_SOURCE) {
+            return Err(GpuError::InvalidDescriptor("image read batch requires 1..64 regions and source usage"));
         }
-        for layer in base_layer..base_layer + layer_count {
-            if !image.initialized[descriptor.subresource_index(mip, layer)?].get() {
-                return Err(GpuError::InvalidDescriptor("all readback layers must be initialized"));
+        let mut accepted = std::collections::BTreeSet::new();
+        for read in reads.iter() {
+            let region = read.region;
+            region.validate(descriptor)?;
+            let one = crate::image::ImageRegion { layer_count: 1, ..region }.native_packed_bytes(descriptor)?;
+            let size = one.checked_mul(region.layer_count as usize).ok_or(GpuError::SizeOverflow)?;
+            if size > isize::MAX as usize || read.output.len() != size {
+                return Err(GpuError::InvalidDescriptor("image region read requires exact tightly packed size"));
+            }
+            for layer in region.base_layer..region.base_layer + region.layer_count {
+                let index = descriptor.subresource_index(region.mip, layer)?;
+                if !accepted.insert(index) || !image.initialized[index].get() {
+                    return Err(GpuError::InvalidDescriptor("image read repeats subresource or source is uninitialized"));
+                }
             }
         }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
-        let result = self.metal.read_shaped_image(&image.metal, descriptor, region, output);
+        let result = self.metal.read_shaped_images(&image.metal, descriptor, reads);
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-        let result = self.vulkan.read_shaped_image(&image.vulkan, region, output);
+        let result = self.vulkan.read_shaped_images(&image.vulkan, reads);
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         let result = Err(GpuError::NotImplemented(self.backend));
-        if result.is_err() {
-            for layer in base_layer..base_layer + layer_count { image.initialized[descriptor.subresource_index(mip, layer)?].set(false); }
-        }
+        if result.is_err() { for index in accepted { image.initialized[index].set(false); } }
         result
     }
 
