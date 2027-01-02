@@ -890,8 +890,8 @@ impl NativeDevice {
         let NativeImageComputePass { pipeline,source,second,destination }=pass;
         let (source,source_mip)=source; let (destination,destination_mip)=destination;
         self.require_backend(pipeline.backend)?; self.require_backend(source.backend)?; self.require_backend(destination.backend)?;
-        if pipeline.shader.source_count()!=1+u8::from(second.is_some()) || same_native_texture(source,destination) || second.is_some_and(|(texture,_)| same_native_texture(source,texture)||same_native_texture(texture,destination)) {
-            return Err(GpuError::InvalidDescriptor("image map requires distinct owned textures"));
+        if pipeline.shader.source_count()!=1+u8::from(second.is_some()) || (same_native_texture(source,destination)&&source_mip==destination_mip) || second.is_some_and(|(texture,level)| (same_native_texture(source,texture)&&source_mip==level)||(same_native_texture(texture,destination)&&level==destination_mip)) {
+            return Err(GpuError::InvalidDescriptor("image map requires distinct owned mip subresources"));
         }
         let extent=source.descriptor.extent().mip(source_mip)?;
         let dest_extent=destination.descriptor.extent().mip(destination_mip)?;
@@ -907,7 +907,7 @@ impl NativeDevice {
     }
 
     /// Execute 1..64 dependent ordinary image-map passes in one native
-    /// submission. Every pass is fully preflighted before encoding. Images
+    /// submission. Every pass is fully preflighted before encoding. Mip subresources
     /// remain distinct within a pass; later passes may consume earlier outputs.
     pub fn execute_image_compute_passes(&self,passes:&[NativeImageComputePass<'_>])->Result<(),GpuError>{
         if passes.is_empty()||passes.len()>64{return Err(GpuError::InvalidDescriptor("image compute sequence requires 1..64 passes"));}

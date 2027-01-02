@@ -1914,7 +1914,7 @@ impl PersistentDevice {
             let (destination,_,destination_mip)=pass.destination;
             let second=pass.second.map(|(texture,_,level)|(texture,level));
             if !Rc::ptr_eq(&pipeline.context,&self.0) || pipeline.image_format!=Some([Some(source.descriptor.format()),Some(destination.descriptor.format()),second.map(|(texture,_)|texture.descriptor.format())]) || pipeline.image_format!=Some(pass.formats)
-                || pipeline.source_count!=1+u8::from(second.is_some()) || Rc::ptr_eq(source,destination) || second.is_some_and(|(texture,_)|Rc::ptr_eq(source,texture)||Rc::ptr_eq(destination,texture)) {
+                || pipeline.source_count!=1+u8::from(second.is_some()) || (Rc::ptr_eq(source,destination)&&source_mip==destination_mip) || second.is_some_and(|(texture,level)|(Rc::ptr_eq(source,texture)&&source_mip==level)||(Rc::ptr_eq(destination,texture)&&destination_mip==level)) {
                 return Err(GpuError::InvalidDescriptor("image compute sequence pipeline/ownership/format mismatch"));
             }
             self.check(pass.bounds,0,32)?;

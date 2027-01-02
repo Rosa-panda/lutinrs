@@ -1347,7 +1347,7 @@ mod native {
                     }
                 }
                 let initialized=|texture:&Rc<PersistentResource>,level:u32| texture.initialized_mips.get() & (1<<level)!=0 || written.contains(&(Rc::as_ptr(texture),level));
-                if Rc::ptr_eq(source,destination) || !initialized(source,source_mip) || pass.partial&&!initialized(destination,destination_mip) || second.is_some_and(|(second,_,level)| Rc::ptr_eq(second,source)||Rc::ptr_eq(second,destination)||!initialized(second,level)) {
+                if (Rc::ptr_eq(source,destination)&&source_mip==destination_mip) || !initialized(source,source_mip) || pass.partial&&!initialized(destination,destination_mip) || second.is_some_and(|(second,_,level)| (Rc::ptr_eq(second,source)&&source_mip==level)||(Rc::ptr_eq(second,destination)&&destination_mip==level)||!initialized(second,level)) {
                     return Err(GpuError::InvalidDescriptor("Metal image sequence source mip must be initialized and distinct"));
                 }
                 let source_view=self.cached_storage_view(source,source_descriptor,source_mip)?;
