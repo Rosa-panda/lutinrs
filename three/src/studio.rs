@@ -2143,7 +2143,7 @@ impl PreparedEnvironment{
         let chain=entry.get_or_init(||{
             let reserve=texture.minified_texels().map_err(sample_error)?;
             use std::sync::atomic::Ordering;
-            self.mip_budget.fetch_update(Ordering::Relaxed,Ordering::Relaxed,|used|used.checked_add(reserve).filter(|&v|v<=16_777_216))
+            self.mip_budget.try_update(Ordering::Relaxed,Ordering::Relaxed,|used|used.checked_add(reserve).filter(|&v|v<=16_777_216))
                 .map_err(|_|StudioError::TooLarge)?;
             let result=texture.generate_minified_chain().map_err(sample_error);
             if result.is_err(){self.mip_budget.fetch_sub(reserve,Ordering::Relaxed);}
@@ -2862,7 +2862,7 @@ fn render_camera_internal(scene:&Scene,camera:&crate::CameraNode,width:u32,heigh
                 let world_t=lo+(hi-lo)*linear;let z=pa.z+(pb.z-pa.z)*t;let pixel=y as usize*width as usize+x as usize;
                 if z<depths[pixel]{continue;}
                 if let Some((scale,on,off,start,end))=primitive.dash{if ((start+(end-start)*world_t)*scale).rem_euclid(on+off)>on{continue;}}
-                let Some((raw,alpha))=linear_fragment(primitive,extras,style.prepared_environment,delta,radius,world_t,if primitive.linear_material.is_some()&&!primitive.screen_point{line_uv_gradient(primitive,dx,dy,denom,if t>0.0&&t<1.0{((hi-lo)as f64/(f64::from(aa.w)*f64::from(bb.w)*f64::from(reciprocal).powi(2)))as f32}else{0.0})}else{None},&mut point_sample)? else{continue;};
+                let Some((raw,alpha))=linear_fragment(primitive,&extras,style.prepared_environment,delta,radius,world_t,if primitive.linear_material.is_some()&&!primitive.screen_point{line_uv_gradient(primitive,dx,dy,denom,if t>0.0&&t<1.0{((hi-lo)as f64/(f64::from(aa.w)*f64::from(bb.w)*f64::from(reciprocal).powi(2)))as f32}else{0.0})}else{None},&mut point_sample)? else{continue;};
                 let mut color=linear_primitive_tone(raw,primitive.tone_mapped,style.display)?;
                 if primitive.fog{if let Some(fog)=style.fog{let point=primitive.a+(primitive.b-primitive.a)*world_t;let d=(-view.transform_point(point).map_err(|_|StudioError::InvalidScene)?.z).max(0.0);let amount=fog.factor(d).map_err(|_|StudioError::InvalidScene)?;let fc=fog.color().to_array();color=std::array::from_fn(|i|color[i]*(1.0-amount)+fc[i]*amount);}}
                 if transparent{if fragments.len()>=MAX_FRAGMENTS{return Err(StudioError::TooLarge);}if alpha>0.0{fragments.push(Fragment{pixel,z,color,alpha});}}

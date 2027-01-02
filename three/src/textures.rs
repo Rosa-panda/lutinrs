@@ -315,9 +315,9 @@ external_texture!(VideoFrameTexture,VideoFrame);
 external_texture!(FramebufferTexture,Framebuffer);
 external_texture!(ExternalTexture,GpuExternal);
 
-/// Six independently owned depth faces, with the same bounded CPU sampler
-/// as CubeTexture. GPU comparison sampling is renderer-stage functionality.
 texture_type!(CubeDepthTexture);
+// Six independently owned depth faces, with the same bounded CPU sampler
+// as CubeTexture. GPU comparison sampling is renderer-stage functionality.
 impl CubeDepthTexture{
     pub fn new(size:u32)->Result<Self,TextureError>{
         let count=(size as usize).checked_mul(size as usize).filter(|&n|n>0&&n<=MAX_TEXELS/6).ok_or(TextureError::TooLarge)?;
