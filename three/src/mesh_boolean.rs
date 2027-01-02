@@ -74,7 +74,7 @@ fn topology(tris:&[Triangle],positions:&[P])->R<()>{
     Ok(())
 }
 struct Source<'a>{
-    mesh:&'a BufferGeometry,triangles:Vec<Triangle>,
+    mesh:&'a BufferGeometry,triangles:Vec<Triangle>,index:TriangleIndex,
     originals:Vec<[usize;3]>,material:Vec<usize>,bounds:Bounds,
 }
 impl<'a> Source<'a>{
@@ -100,10 +100,11 @@ impl<'a> Source<'a>{
             originals.push(tri);material.push(materials.map_or(default,|v|v[i]));
         }
         topology(&triangles,&vertices)?;
-        validate_pairs(&triangles,&vertices,t,work)?;
+        let index=TriangleIndex::new(&triangles,work)?;
+        validate_pairs(&triangles,&index,&vertices,t,work)?;
         let mut bounds=triangles[0].bounds;
         for tri in &triangles[1..]{bounds.include(tri.bounds);}
-        let result=Self{mesh,triangles,originals,material,bounds};
+        let result=Self{mesh,triangles,index,originals,material,bounds};
         result.check_shell_orientation(t,work)?;
         Ok(result)
     }
@@ -132,8 +133,8 @@ impl<'a> Source<'a>{
             let tri=self.triangles[start];
             let center=centroid(&tri.p);
             let step=t.epsilon*4.0;
-            let minus=locate(&self.triangles,self.bounds,sub(center,mul(tri.normal,step)),t,work)?;
-            let plus=locate(&self.triangles,self.bounds,add(center,mul(tri.normal,step)),t,work)?;
+            let minus=locate(&self.triangles,&self.index,self.bounds,sub(center,mul(tri.normal,step)),t,work)?;
+            let plus=locate(&self.triangles,&self.index,self.bounds,add(center,mul(tri.normal,step)),t,work)?;
             if !matches!(minus,Location::Inside)||!matches!(plus,Location::Outside){return Err(E::AmbiguousClassification);}
         }
         Ok(())
@@ -196,13 +197,15 @@ fn intersection_constraints(a:&Source<'_>,b:&Source<'_>,t:Tolerance,work:&mut Wo
     if !a.bounds.overlaps(b.bounds,t.epsilon){return Ok((ap,bp,0));}
     let mut order=(0..b.triangles.len()).collect::<Vec<_>>();
     order.sort_unstable_by(|&i,&j|b.triangles[i].bounds.min[0].total_cmp(&b.triangles[j].bounds.min[0]));
-    let mut n=0usize;
+    let mut rank=vec![0;order.len()];for (r,&i) in order.iter().enumerate(){rank[i]=r;}
+    let mut candidates=Vec::new();let mut n=0usize;
     for (i,&x) in a.triangles.iter().enumerate(){
-        for &j in &order{
-            work.take(1)?;
-            let y=b.triangles[j];
-            if y.bounds.min[0]>x.bounds.max[0]+t.epsilon{break;}
-            if !x.bounds.overlaps(y.bounds,t.epsilon){continue;}
+        b.index.query(&b.triangles,x.bounds,t.epsilon,work,&mut candidates)?;
+        // Maintain the same prior sweep order for narrow-phase anchor
+        // registration and plane clipping, independent of tree traversal.
+        candidates.sort_unstable_by_key(|&i|rank[i]);
+        for &j in &candidates{
+            work.take(1)?;let y=b.triangles[j];
             match relation(x,y,t)?{
                 Relation::Disjoint=>{},
                 Relation::Contact(points)=>{
@@ -259,7 +262,7 @@ fn fragments(
         *total_fragments=(*total_fragments).checked_add(polygons.len()).filter(|&v|v<=MAX_FRAGMENTS).ok_or(E::Limit)?;
         for points in polygons{
             let center=centroid(&points);
-            let (other_minus,other_plus,coincident)=match locate(&other.triangles,other.bounds,center,t,work)?{
+            let (other_minus,other_plus,coincident)=match locate(&other.triangles,&other.index,other.bounds,center,t,work)?{
                 Location::Outside=>(false,false,false),Location::Inside=>(true,true,false),
                 Location::Surface(n)=>{
                     let d=dot(tri.normal,n);
@@ -474,7 +477,8 @@ pub fn boolean_closed_mesh(
     if !output.mesh.topology_report()?.is_closed(){return Err(E::NonManifold);}
     let geometry_positions=nodes.stored.iter().copied().map(|v|sub(p(v),origin)).collect::<Vec<_>>();
     topology(&output.tris,&geometry_positions)?;
-    validate_pairs(&output.tris,&geometry_positions,t,&mut work)?;
+    let output_index=TriangleIndex::new(&output.tris,&mut work)?;
+    validate_pairs(&output.tris,&output_index,&geometry_positions,t,&mut work)?;
     let stats=MeshBooleanStats{intersecting_pairs:pairs,surface_fragments:count,geometric_vertices:nodes.points.len(),
         output_triangles:output.tris.len(),work:work.used()};
     Ok(MeshBooleanResult{mesh:Some(MeshCutPart{geometry:output.mesh,groups:output.groups}),stats,corners:output.corners})

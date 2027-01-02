@@ -37,6 +37,64 @@ impl Bounds{
     pub fn overlaps(self,b:Self,e:f64)->bool{(0..3).all(|k|self.min[k]<=b.max[k]+e&&b.min[k]<=self.max[k]+e)}
     pub fn contains(self,p:P,e:f64)->bool{(0..3).all(|k|p[k]>=self.min[k]-e&&p[k]<=self.max[k]+e)}
 }
+/// Deterministic, bounded f64 AABB hierarchy for exact-boundary CSG
+/// candidate selection. The narrow phase still evaluates original
+/// triangle coordinates and conservative relation predicates.
+#[derive(Clone,Copy)]
+enum IndexKind{Leaf{start:usize,end:usize},Branch{left:usize,right:usize}}
+#[derive(Clone,Copy)]
+struct IndexNode{bounds:Bounds,kind:IndexKind}
+pub(crate) struct TriangleIndex{
+    order:Vec<usize>,nodes:Vec<IndexNode>,
+}
+impl TriangleIndex{
+    pub fn new(tris:&[Triangle],work:&mut Work)->R<Self>{
+        if tris.is_empty(){return Err(E::InvalidParameter);}
+        let mut out=Self{order:(0..tris.len()).collect(),nodes:Vec::new()};
+        out.build(tris,0,tris.len(),work)?;Ok(out)
+    }
+    fn build(&mut self,tris:&[Triangle],start:usize,end:usize,work:&mut Work)->R<usize>{
+        let n=end-start;work.take(n)?;
+        let mut bounds=tris[self.order[start]].bounds;
+        for &id in &self.order[start+1..end]{bounds.include(tris[id].bounds);}
+        let id=self.nodes.len();
+        self.nodes.push(IndexNode{bounds,kind:IndexKind::Leaf{start,end}});
+        if n>8{
+            let span=sub(bounds.max,bounds.min);
+            let axis=(0..3).max_by(|&i,&j|span[i].total_cmp(&span[j])).ok_or(E::Precision)?;
+            let center=|i:usize|{let b=tris[i].bounds;b.min[axis]+(b.max[axis]-b.min[axis])*0.5};
+            // Charge an explicit conservative sort proxy in addition to
+            // bounds visits; balanced nodes keep recursion logarithmic.
+            let levels=(usize::BITS-n.leading_zeros())as usize;
+            work.take(n.checked_mul(levels).ok_or(E::Limit)?)?;
+            self.order[start..end].sort_unstable_by(|&a,&b|center(a).total_cmp(&center(b)).then(a.cmp(&b)));
+            let mid=start+n/2;
+            let left=self.build(tris,start,mid,work)?;
+            let right=self.build(tris,mid,end,work)?;
+            self.nodes[id].kind=IndexKind::Branch{left,right};
+        }
+        Ok(id)
+    }
+    pub fn query(&self,tris:&[Triangle],bounds:Bounds,tol:f64,work:&mut Work,out:&mut Vec<usize>)->R<()>{
+        out.clear();
+        let mut stack=vec![0];
+        while let Some(id)=stack.pop(){
+            work.take(1)?;
+            let node=self.nodes[id];
+            if !node.bounds.overlaps(bounds,tol){continue;}
+            match node.kind{
+                IndexKind::Leaf{start,end}=>{
+                    work.take(end-start)?;
+                    for &i in &self.order[start..end]{
+                        if tris[i].bounds.overlaps(bounds,tol){out.push(i);}
+                    }
+                }
+                IndexKind::Branch{left,right}=>{stack.push(right);stack.push(left);}
+            }
+        }
+        Ok(())
+    }
+}
 #[derive(Clone,Copy)]
 pub(crate) struct Plane{pub point:P,pub normal:P}
 impl Plane{
@@ -231,15 +289,14 @@ pub(crate) fn on_segment(p:P,a:P,b:P,t:Tolerance)->bool{
 /// Embedded-input and final-output pair check. Coincident neighboring
 /// boundary edges/vertices are permitted only when the intersection remains
 /// on the actually shared indexed simplex. No hidden repair of self-contact.
-pub(crate) fn validate_pairs(tris:&[Triangle],positions:&[P],t:Tolerance,work:&mut Work)->R<()>{
-    let mut order=(0..tris.len()).collect::<Vec<_>>();
-    order.sort_unstable_by(|&a,&b|tris[a].bounds.min[0].total_cmp(&tris[b].bounds.min[0]));
-    for (i,&a) in order.iter().enumerate(){
-        let a=tris[a];
-        for &b in &order[i+1..]{
-            let b=tris[b];work.take(1)?;
-            if b.bounds.min[0]>a.bounds.max[0]+t.epsilon{break;}
-            if !a.bounds.overlaps(b.bounds,t.epsilon){continue;}
+pub(crate) fn validate_pairs(tris:&[Triangle],index:&TriangleIndex,positions:&[P],t:Tolerance,work:&mut Work)->R<()>{
+    let mut candidates=Vec::new();
+    for (i,&a) in tris.iter().enumerate(){
+        index.query(tris,a.bounds,t.epsilon,work,&mut candidates)?;
+        candidates.sort_unstable();
+        for &j in &candidates{
+            if j<=i{continue;}
+            let b=tris[j];work.take(1)?;
             let (points,area)=match relation(a,b,t)?{
                 Relation::Disjoint=>continue,Relation::Contact(p)=>(p,0.0),
                 Relation::Coplanar{poly,area}=>(poly,area),
@@ -261,11 +318,13 @@ pub(crate) fn validate_pairs(tris:&[Triangle],positions:&[P],t:Tolerance,work:&m
 pub(crate) enum Location{Outside,Inside,Surface(P)}
 /// Oriented solid angle classification. Surface ownership is separate, so
 /// coincident opposite/same faces can be evaluated on both material sides.
-pub(crate) fn locate(tris:&[Triangle],bounds:Bounds,p:P,t:Tolerance,work:&mut Work)->R<Location>{
+pub(crate) fn locate(tris:&[Triangle],index:&TriangleIndex,bounds:Bounds,p:P,t:Tolerance,work:&mut Work)->R<Location>{
     if !bounds.contains(p,t.epsilon){return Ok(Location::Outside);}
-    work.take(tris.len())?;
+    let mut candidates=Vec::new();index.query(tris,Bounds{min:p,max:p},t.weld(),work,&mut candidates)?;
+    candidates.sort_unstable();
     let mut surface:Option<P>=None;
-    for face in tris{
+    for i in candidates{
+        work.take(1)?;let face=&tris[i];
         if face.on(p,t){
             if surface.is_some_and(|n|dot(n,face.normal)<1.0-1e-8){return Err(E::Precision);}
             surface=Some(face.normal);
