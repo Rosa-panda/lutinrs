@@ -1791,21 +1791,29 @@ impl NativeDevice {
 
     /// Draw 1..64 distinct compatible ordinary color pipelines in one native
     /// render pass/command submission, without intermediate target copies.
-    /// Initial subset: one cleared single-sample color attachment, no depth
-    /// or additional/resolve attachments. Each draw's material and geometry
+    /// Initial subset: one cleared single-sample color attachment and optional
+    /// common cleared non-stencil depth; no additional/resolve attachments. Each material and geometry
     /// may differ; all are validated before beginning the native pass.
     pub fn draw_graph_sequence(&self, target: &NativeTexture, mip: u32, draws: &[PipelineDraw<'_>], clear: [f32;4]) -> Result<(), GpuError> {
         if draws.is_empty() || draws.len() > 64 { return Err(GpuError::InvalidDescriptor("graph sequence requires 1..64 draws")); }
+        let first_depth = draws[0].request.depth;
         let mut areas = Vec::with_capacity(draws.len());
         for draw in draws {
             let plan = &draw.pipeline.plan;
             let request = draw.request;
-            if plan.is_depth_only() || plan.preserve_color() || plan.samples() != 1 || plan.depth().is_some()
-                || plan.second_color().is_some() || !plan.additional_colors().is_empty() || request.depth.is_some()
+            if plan.is_depth_only() || plan.preserve_color() || plan.preserve_depth() || plan.samples() != 1 || plan.stencil().is_some()
+                || plan.second_color().is_some() || !plan.additional_colors().is_empty()
                 || request.resolve.is_some() || request.second_color.is_some() || !request.additional_colors.is_empty()
                 || request.stencil_reference.is_some() || request.blend_constant.is_some_and(|constant| constant.iter().any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))) {
                 return Err(GpuError::InvalidDescriptor("graph sequence requires compatible cleared single-color pipelines"));
             }
+            let shared_depth = match (first_depth, request.depth) {
+                (None, None) => true,
+                (Some(first), Some(depth)) => same_native_texture(first.texture, depth.texture) && first.mip == depth.mip
+                    && first.clear.to_bits() == depth.clear.to_bits() && depth.stencil_clear == 0 && !depth.texture.descriptor.format().has_stencil(),
+                _ => false,
+            };
+            if !shared_depth { return Err(GpuError::InvalidDescriptor("graph sequence requires one matching optional cleared non-stencil depth attachment")); }
             let (extent, _) = self.validate_draw(draw.pipeline, target, mip, request, &[], clear)?;
             let (viewport, scissor) = crate::render_plan::validate_draw_area(extent, request.viewport, request.scissor)?;
             areas.push((extent, viewport, scissor));
@@ -1829,7 +1837,8 @@ impl NativeDevice {
                     };
                     bindings.push(PreparedBinding { plan, resource });
                 }
-                let draw = PreparedDraw { target: &target.vulkan, mip, extent, clear, depth: None, second_color: None, additional_colors: Vec::new(), resolve: None, viewport, scissor,
+                let depth = request.depth.map(|depth| crate::render_plan::PreparedDepth { texture: &depth.texture.vulkan, mip: depth.mip, clear: depth.clear, stencil_clear: depth.stencil_clear });
+                let draw = PreparedDraw { target: &target.vulkan, mip, extent, clear, depth, second_color: None, additional_colors: Vec::new(), resolve: None, viewport, scissor,
                     vertices: request.vertex_buffers.iter().map(|binding| (&binding.buffer.vulkan, binding.offset)).collect(),
                     index: request.index.map(|binding| (&binding.buffer.vulkan, binding.offset, binding.format)), range: request.range, instances: request.instances,
                     base_vertex: request.base_vertex, stencil_reference: None, blend_constant: request.blend_constant, bindings, additional: &[],
@@ -1857,7 +1866,8 @@ impl NativeDevice {
                     };
                     bindings.push(PreparedBinding { plan, resource });
                 }
-                let draw = PreparedDraw { target: &target.metal, mip, extent, clear, depth: None, second_color: None, additional_colors: Vec::new(), resolve: None, viewport, scissor,
+                let depth = request.depth.map(|depth| crate::render_plan::PreparedDepth { texture: &depth.texture.metal, mip: depth.mip, clear: depth.clear, stencil_clear: depth.stencil_clear });
+                let draw = PreparedDraw { target: &target.metal, mip, extent, clear, depth, second_color: None, additional_colors: Vec::new(), resolve: None, viewport, scissor,
                     vertices: request.vertex_buffers.iter().map(|binding| (&binding.buffer.metal, binding.offset)).collect(),
                     index: request.index.map(|binding| (&binding.buffer.metal, binding.offset, binding.format)), range: request.range, instances: request.instances,
                     base_vertex: request.base_vertex, stencil_reference: None, blend_constant: request.blend_constant, bindings, additional: &[],

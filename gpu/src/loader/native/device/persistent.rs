@@ -2062,16 +2062,24 @@ impl PersistentDevice {
     pub(crate) fn draw_graph_sequence(&self, draws: &[VulkanPipelineDraw<'_>]) -> Result<(), GpuError> {
         let (first_pipeline, _, first) = draws.first().ok_or(GpuError::InvalidDescriptor("empty graph sequence"))?;
         self.texture_owner(first.target)?;
+        if let Some(depth) = &first.depth { self.texture_owner(depth.texture)?; }
         let first_render_pass = first_pipeline.render_pass.as_ref().ok_or(GpuError::InvalidNativeHandle("graph sequence render pass"))?.handle;
         let cache = self.cached_color_framebuffer(first_pipeline, first, first_render_pass)?;
         let framebuffer = cache.framebuffer.handle()?;
         let mut prepared = Vec::with_capacity(draws.len());
         for (pipeline, plan, draw) in draws {
             if !Rc::ptr_eq(&pipeline.context, &self.0) || !Rc::ptr_eq(draw.target, first.target) || draw.mip != first.mip || draw.extent != first.extent
-                || plan.depth().is_some() || plan.second_color().is_some() || !plan.additional_colors().is_empty() || plan.samples() != 1
+                || plan.preserve_depth() || plan.stencil().is_some() || plan.second_color().is_some() || !plan.additional_colors().is_empty() || plan.samples() != 1
                 || plan.is_depth_only() || plan.preserve_color() || !draw.additional.is_empty() || draw.indirect.is_some() {
                 return Err(GpuError::InvalidDescriptor("incompatible graph sequence pass"));
             }
+            let shared_depth = match (&first.depth, &draw.depth) {
+                (None, None) => true,
+                (Some(first), Some(depth)) => Rc::ptr_eq(first.texture, depth.texture) && first.mip == depth.mip
+                    && first.clear.to_bits() == depth.clear.to_bits() && depth.stencil_clear == 0 && !depth.texture.descriptor.format().has_stencil(),
+                _ => false,
+            };
+            if !shared_depth { return Err(GpuError::InvalidDescriptor("incompatible graph sequence depth attachment")); }
             let mut vertices = Vec::with_capacity(draw.vertices.len());
             for (buffer, offset) in &draw.vertices {
                 self.check(buffer, *offset, 0)?;
@@ -2089,6 +2097,7 @@ impl PersistentDevice {
         let library = &self.0.library;
         let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
         let color = first.target.transition(first.mip, COLOR_ATTACHMENT)?;
+        let depth_transition = first.depth.as_ref().map(|depth| depth.texture.transition(depth.mip, DEPTH_ATTACHMENT)).transpose()?;
         let session = CommandSession::begin(&self.0)?;
         let mut sampled_seen = std::collections::BTreeSet::new();
         let mut shaped_seen = std::collections::BTreeSet::new();
@@ -2112,14 +2121,18 @@ impl PersistentDevice {
         }
         // SAFETY: shared color attachment transitioned once for this entire pass.
         unsafe { barrier(session.command, color.1, COLOR_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (&color.2 as *const ImageBarrier).cast()) };
+        if let Some((_, stage, transition)) = &depth_transition {
+            // SAFETY: same owned non-stencil depth attachment for entire compatible pass.
+            unsafe { barrier(session.command, *stage, DEPTH_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (transition as *const ImageBarrier).cast()) };
+        }
         for (number, ((_, plan, draw), (pipeline, layout, buffers, index, descriptors))) in draws.iter().zip(&prepared).enumerate() {
             // All admitted render passes have the same sole color format and
-            // sample count, no depth/resolve extras; render-pass compatibility
+            // sample count and optional common depth format, no resolve extras; render-pass compatibility
             // permits switching the graphics pipeline within the first pass.
             offscreen::triangle::record_graph(library, session.command, offscreen::triangle::GraphDrawCommands {
                 pipeline: *pipeline, render_pass: first_render_pass, framebuffer, layout: *layout,
                 descriptor_set: descriptors.as_ref().map(|d| d.set), extent: draw.extent, clear: draw.clear,
-                depth_clear: None, extra_clears: &[], stencil_clear: 0, depth_only: false, viewport: draw.viewport, scissor: draw.scissor,
+                depth_clear: draw.depth.as_ref().map(|depth| depth.clear), extra_clears: &[], stencil_clear: 0, depth_only: false, viewport: draw.viewport, scissor: draw.scissor,
                 buffers, index: *index, range: draw.range, instances: draw.instances, base_vertex: draw.base_vertex,
                 stencil_reference: None, default_stencil_reference: None, blend_constant: Some(draw.blend_constant.unwrap_or(plan.blend_constant())),
                 additional: &[], span_geometry: &[], span_sets: &[], indirect: None, begin_pass: number == 0, end_pass: number + 1 == draws.len(),
@@ -2138,6 +2151,7 @@ impl PersistentDevice {
         }
         let completed = session.finish(&self.0, || {
             std::mem::forget(Rc::clone(first.target));
+            if let Some(depth) = &first.depth { std::mem::forget(Rc::clone(depth.texture)); }
             std::mem::forget(Rc::clone(&cache));
             for (pipeline, _, draw) in draws {
                 std::mem::forget(Rc::clone(pipeline));
@@ -2159,6 +2173,7 @@ impl PersistentDevice {
             std::mem::forget(Rc::clone(&self.0));
         });
         first.target.set_layout(color.0, if completed.is_ok() { final_layout } else { UNKNOWN });
+        if let (Some(depth), Some((index, _, _))) = (&first.depth, depth_transition) { depth.texture.set_layout(index, if completed.is_ok() { DEPTH_ATTACHMENT } else { UNKNOWN }); }
         for (_, _, _, _, descriptors) in prepared {
             if let Some(descriptors) = descriptors {
                 for sampled in descriptors.sampled { sampled.texture.set_layout(sampled.index, if completed.is_ok() { SHADER_READ } else { UNKNOWN }); }

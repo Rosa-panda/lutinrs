@@ -1444,14 +1444,26 @@ mod native {
             let (_, _, first) = draws.first().ok_or(GpuError::InvalidDescriptor("empty graph sequence"))?;
             self.same(first.target)?;
             let mut owners = vec![first.target];
+            if let Some(depth) = &first.depth { self.same(depth.texture)?; owners.push(depth.texture); }
             for (pipeline, plan, draw) in draws {
                 self.same(&pipeline.pipeline)?;
                 if !Rc::ptr_eq(draw.target, first.target) || draw.mip != first.mip || draw.extent != first.extent
-                    || plan.depth().is_some() || pipeline.depth.is_some() || plan.second_color().is_some()
+                    || plan.preserve_depth() || plan.stencil().is_some() || plan.second_color().is_some()
                     || !plan.additional_colors().is_empty() || plan.samples() != 1 || plan.is_depth_only() || plan.preserve_color()
                     || !draw.additional.is_empty() || draw.indirect.is_some() {
                     return Err(GpuError::InvalidDescriptor("incompatible Metal color graph sequence"));
                 }
+                let shared_depth = match (&first.depth, &draw.depth, &pipeline.depth) {
+                    (None, None, None) => true,
+                    (Some(first), Some(depth), Some(state)) => {
+                        self.same(state)?;
+                        owners.push(state);
+                        Rc::ptr_eq(first.texture, depth.texture) && first.mip == depth.mip
+                            && first.clear.to_bits() == depth.clear.to_bits() && depth.stencil_clear == 0 && !depth.texture.descriptor.format().has_stencil()
+                    }
+                    _ => false,
+                };
+                if !shared_depth { return Err(GpuError::InvalidDescriptor("incompatible Metal graph sequence depth attachment")); }
                 owners.push(&pipeline.pipeline);
                 for (buffer, _) in &draw.vertices { self.same(buffer)?; owners.push(*buffer); }
                 if let Some((buffer, _, _)) = draw.index { self.same(buffer)?; owners.push(buffer); }
@@ -1468,7 +1480,7 @@ mod native {
                         }
                         PreparedResource::Texture { texture, view, descriptor } => {
                             self.same(texture)?; self.same(view)?;
-                            if Rc::ptr_eq(texture, first.target) { return Err(GpuError::InvalidDescriptor("graph sequence feedback loop")); }
+                            if Rc::ptr_eq(texture, first.target) || first.depth.as_ref().is_some_and(|depth| Rc::ptr_eq(texture, depth.texture)) { return Err(GpuError::InvalidDescriptor("graph sequence feedback loop")); }
                             let mask = if descriptor.mip_count == 32 { u32::MAX }
                                 else { ((1u32 << descriptor.mip_count) - 1) << descriptor.base_mip };
                             if texture.initialized_mips.get() & mask != mask { return Err(GpuError::InvalidDescriptor("sampling uninitialized Metal texture mip range")); }
@@ -1487,12 +1499,21 @@ mod native {
             send!(attachment, c"setStoreAction:", (), usize => STORE);
             let clear = ClearColor { red: f64::from(first.clear[0]), green: f64::from(first.clear[1]), blue: f64::from(first.clear[2]), alpha: f64::from(first.clear[3]) };
             send!(attachment, c"setClearColor:", (), ClearColor => clear);
+            if let Some(depth) = &first.depth {
+                let attachment = object(send!(pass.as_ptr(), c"depthAttachment", Object), "sequence depth attachment")?;
+                send!(attachment.as_ptr(), c"setTexture:", (), Object => depth.texture.ptr());
+                send!(attachment.as_ptr(), c"setLevel:", (), usize => depth.mip as usize);
+                send!(attachment.as_ptr(), c"setLoadAction:", (), usize => LOAD_CLEAR);
+                send!(attachment.as_ptr(), c"setStoreAction:", (), usize => STORE);
+                send!(attachment.as_ptr(), c"setClearDepth:", (), f64 => f64::from(depth.clear));
+            }
             let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
             let encoder = object(send!(command.as_ptr(), c"renderCommandEncoderWithDescriptor:", Object, Object => pass.as_ptr()), "renderCommandEncoderWithDescriptor")?;
             let mut active_polygon = PolygonMode::Fill;
             let mut had_bias = false;
             for (pipeline, plan, draw) in draws {
                 send!(encoder.as_ptr(), c"setRenderPipelineState:", (), Object => pipeline.pipeline.ptr());
+                if let Some(depth) = &pipeline.depth { send!(encoder.as_ptr(), c"setDepthStencilState:", (), Object => depth.ptr()); }
                 let [red, green, blue, alpha] = draw.blend_constant.unwrap_or(plan.blend_constant());
                 send!(encoder.as_ptr(), c"setBlendColorRed:green:blue:alpha:", (), f32 => red, f32 => green, f32 => blue, f32 => alpha);
                 let viewport = NativeViewport { x: f64::from(draw.viewport.x), y: f64::from(draw.viewport.y),
@@ -1553,6 +1574,7 @@ mod native {
             send!(encoder.as_ptr(), c"endEncoding", ());
             let completed = self.complete(command, &owners);
             Self::set_initialized(first.target, first.mip, completed.is_ok());
+            if let Some(depth) = &first.depth { Self::set_initialized(depth.texture, depth.mip, completed.is_ok()); }
             completed
         }
 

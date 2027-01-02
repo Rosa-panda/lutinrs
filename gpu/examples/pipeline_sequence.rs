@@ -1,7 +1,7 @@
 //! Two compatible material pipelines in one ordinary native color pass.
 use lutinrs_gpu::{Backend, Extent2d, BufferDescriptor, BufferUsage, TextureDescriptor, TextureFormat, TextureUsage,
-    api::{ColorTargetState, CullMode, DrawRange, FrontFace, PrimitiveTopology, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode},
-    native_device::{NativeDevice, DrawRequest, PipelineDraw, VertexBufferBinding},
+    api::{ColorTargetState, CullMode, DrawRange, FrontFace, DepthState, CompareFunction, PrimitiveTopology, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode},
+    native_device::{NativeDevice, DrawRequest, DepthTarget, PipelineDraw, VertexBufferBinding},
     render_plan::GraphRenderDescriptor, shader::{Float4, Graph}};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let backend = if cfg!(any(target_os = "macos", target_os = "ios")) { Backend::Metal } else { Backend::Vulkan };
@@ -18,9 +18,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let red = make_fragment([1.0,0.0,0.0,1.0])?;
     let attributes = [VertexAttribute { location: 0, offset: 0, format: VertexFormat::Float32x4 }];
     let layouts = [VertexBufferLayout { stride: 16, step: VertexStepMode::Vertex, attributes: &attributes }];
+    let with_depth = std::env::args().any(|arg| arg == "--depth");
     let descriptor = GraphRenderDescriptor {
         vertex: &vertex, fragment: &green, vertex_buffers: &layouts, color: ColorTargetState { format: TextureFormat::Rgba8Unorm, blend: None, write_mask: 0xf },
-        second_color: None, additional_colors: &[], blend_constant: [0.0;4], alpha_to_coverage: false, depth: None, depth_bias: None, stencil: None, samples: 1,
+        second_color: None, additional_colors: &[], blend_constant: [0.0;4], alpha_to_coverage: false, depth: with_depth.then_some(DepthState { format: TextureFormat::Depth32Float, write: true, compare: CompareFunction::Less }), depth_bias: None, stencil: None, samples: 1,
         preserve_color: false, preserve_depth: false, topology: PrimitiveTopology::TriangleList, front_face: FrontFace::CounterClockwise, cull: CullMode::None,
     };
     let green_pipeline = device.create_graph_pipeline(descriptor)?;
@@ -30,8 +31,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let buffer = device.create_buffer(BufferDescriptor::new(bytes.len() as u64, BufferUsage::VERTEX | BufferUsage::COPY_DESTINATION)?)?;
     device.write_buffer(&buffer, 0, &bytes)?;
     let bindings = [VertexBufferBinding { buffer: &buffer, offset: 0 }];
+    let depth = if with_depth { Some(device.create_texture(TextureDescriptor::new(Extent2d::new(16,8)?, TextureFormat::Depth32Float, 1, 1, TextureUsage::RENDER_ATTACHMENT)?)?) } else { None };
     let request = DrawRequest { vertex_buffers: &bindings, index: None, range: DrawRange { first: 0, count: 3 }, instances: DrawRange { first: 0, count: 1 }, base_vertex: 0,
-        stencil_reference: None, blend_constant: None, bindings: &[], depth: None, second_color: None, additional_colors: &[], resolve: None, viewport: None, scissor: None };
+        stencil_reference: None, blend_constant: None, bindings: &[], depth: depth.as_ref().map(|texture| DepthTarget { texture, mip: 0, clear: 1.0, stencil_clear: 0 }), second_color: None, additional_colors: &[], resolve: None, viewport: None, scissor: None };
     let target = device.create_texture(TextureDescriptor::new(Extent2d::new(16,8)?, TextureFormat::Rgba8Unorm, 1, 1, TextureUsage::RENDER_ATTACHMENT | TextureUsage::COPY_SOURCE)?)?;
     device.draw_graph_sequence(&target, 0, &[
         PipelineDraw { pipeline: &green_pipeline, request },
